@@ -76,14 +76,15 @@ int host_command(int argc, char** argv, const string& library) {
     // code to execute and never pass deck contents through a shell.
     std::error_code ec;
     auto exe = std::filesystem::read_symlink("/proc/self/exe",ec);
-    const bool pdk = string(argv[1]) == "pdk";
-    const auto tool = exe.parent_path().parent_path() / "tools" / (pdk ? "pdk.py" : "decision.py");
+    const std::string_view command = argv[1];
+    const auto tool = exe.parent_path().parent_path() / "tools" /
+        (command == "pdk" ? "pdk.py" : command == "import" ? "import.py" : "decision.py");
     if (ec || !std::filesystem::is_regular_file(tool,ec)) {
         std::cerr << "E_TOOL Cannot find " << tool << " alongside this build.\n";
         return 2;
     }
     vector<string> words{"python3","-E","-s",tool.string()};
-    if (pdk) {
+    if (command == "pdk") {
         // Render a runnable example even if this build is not on PATH.
         // The host tool only prints these paths. It never runs the solver.
 #ifdef MIRCH_BSIM4
@@ -92,7 +93,7 @@ int host_command(int argc, char** argv, const string& library) {
 #ifdef MIRCH_OSDI
         words.insert(words.end(), {"--osdi-solver", exe.string()});
 #endif
-    } else {
+    } else if (command == "compare") {
         words.insert(words.end(), {"--mirch",exe.string()});
         if (!library.empty()) words.insert(words.end(), {"--osdi",library});
     }
@@ -342,7 +343,7 @@ int main(int argc, char** argv) {
         if (leading) {
             if (name != "ports" && name != "bias" && name != "compare" && name != "pdk" &&
                 name != "noise" && name != "disturb" && name != "skew" && name != "fault" &&
-                name != "tolerance") {
+                name != "tolerance" && name != "import") {
                 std::cerr << "E_OPTION Unknown help topic " << name << ". See mirch --help.\n";
                 return 2;
             }
@@ -360,7 +361,7 @@ int main(int argc, char** argv) {
         if (cmd == "outline") return outline_cli(argc-1,argv+1);
         if (cmd == "ports") return ports_cli(argc-1,argv+1,flags.osdi);
         if (cmd == "bias") return bias_cli(argc-1,argv+1,flags.osdi);
-        if (cmd == "compare" || cmd == "pdk") return host_command(argc,argv,{});
+        if (cmd == "compare" || cmd == "pdk" || cmd == "import") return host_command(argc,argv,{});
         if (cmd == "--quantity") {
             if (argc < 3) { std::cerr << "Expected one or more physical quantities.\n"; return 2; }
             try {

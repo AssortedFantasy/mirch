@@ -119,6 +119,12 @@ line. The optional `.end` ends that file. A source on the first line is a
 device. With `--legacy`, the first line of the top file becomes a title and
 `M` means milli and `F` means femto. All remaining syntax uses the native grammar.
 
+For an inherited ngspice deck, start with `mirch import path.cir`. This
+[read-only inventory](../tools/import_spice/README.md) treats the first line
+as a title, names each analysis and flags unsupported statements. Inspect
+`mirch import path.cir --emit J1` before passing the translated text to
+`mirch check -` or `mirch run -`. Control blocks stay inert and block emission.
+
 Numbers are finite decimal SI quantities with an optional exponent and
 one scale prefix. Write `1Meg` or `1e6` for a megohm and `1m` for a
 milliohm. On a capacitor, write `1` for one farad, `1n` for one nanofarad

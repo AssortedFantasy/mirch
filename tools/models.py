@@ -212,8 +212,11 @@ def install(args, kit):
         (stage / "bin").mkdir()
         (stage / "tools").mkdir()
         for name in ("__init__.py", "decision.py", "decision_cli.py", "pdk.py", "pdk_module.py",
-                     "pdk_cells.py", "models.py"):
+                     "pdk_cells.py", "models.py", "import.py"):
             shutil.copy2(ROOT / "tools" / name, stage / "tools" / name)
+        (stage / "tools/import_spice").mkdir()
+        for source in (ROOT / "tools/import_spice").glob("*.py"):
+            shutil.copy2(source, stage / "tools/import_spice")
         # The same explicit process adapters travel with the offline kit.
         # No downloaded PDK files or locally generated cards go into the kit.
         for name in ("python/mirch/__init__.py", "python/mirch/_worker.py",

@@ -35,10 +35,18 @@ with tempfile.TemporaryDirectory() as tmp:
         edit = "feed.value=2kOhm" if topic == "mi" else "R1.r=2k"
         assert "1.386" in invoke(*args, edit, stdin=body, cwd=tmp)
     for topic in ("run", "check", "outline", "inspect", "bias", "sensitivity", "ports", "noise",
-                  "disturb", "skew", "fault", "tolerance", "compare", "pdk"):
+                  "disturb", "skew", "fault", "tolerance", "compare", "pdk", "import"):
         result = invoke("--help", topic, cwd=tmp)
         assert topic in result and result == invoke(topic, "--help", cwd=tmp), (topic, result)
     assert not invoke("--help", "nonsense", code=2, cwd=tmp)
+    # Neither the working directory nor the deck selects executable code.
+    Path(tmp, "import_spice.py").write_text("raise AssertionError()")
+    sensor = Path("examples/import_spice/sensor.cir").resolve()
+    assert json.loads(invoke("import", sensor, "--json", cwd=tmp))["status"] == "ready"
+    native = invoke("import", "-", "--emit", "J1", stdin=sensor.read_text(), cwd=tmp)
+    assert json.loads(invoke("-", stdin=native, cwd=tmp))["results"]["half"]["status"] == "ok"
+    assert not invoke("import", "-", "--emit", "J1", stdin="Title\n.control\nrun\n.endc\n.end\n",
+                      code=1, cwd=tmp)
 
 args, body = example("stream")
 answers = [json.loads(line) for line in invoke(*args, stdin=body).splitlines()]

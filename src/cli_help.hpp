@@ -10,6 +10,7 @@ inline constexpr auto overview = R"(Mirch   circuit simulation from a file or st
   mirch check DECK [NAME=VALUE ...]
   mirch outline FILE.mi [--json]
   mirch inspect DECK [NODE|DEVICE|MEASUREMENT] [NAME=VALUE ...]
+  mirch import DECK [--json | --emit JOB]    inspect an inherited ngspice deck
 
 Try a circuit       mirch --help mi          checked units and components
                     mirch --help native      SPICE-style input
@@ -73,6 +74,7 @@ CIR
 
 Expect about 693 ns. Add R1.r=2k after the lone dash to double it.
 Line one is part of the circuit. Use --legacy for a SPICE title.
+For ngspice syntax, start with mirch import DECK to see what translates.
 Add --ask 'current i(V1) at=1u' to see negative current into the source.
 See docs/native.md for devices, initial conditions and measurements.
 )";
