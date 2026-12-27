@@ -1,56 +1,18 @@
 """Translate a deliberately small vocabulary, never verbatim foreign input."""
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation, localcontext
 from functools import partial
 import re
 
-NAME = r"[a-zA-Z][a-zA-Z0-9_]*"
-NODE = r"[a-zA-Z0-9_]+"
-PATH = rf"(?:[xX][a-zA-Z0-9_]*\.)*{NODE}"
-NUMBER = re.compile(r"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)([a-zA-Z]*)")
-SCALES = {"": 0, "t": 12, "g": 9, "meg": 6, "k": 3, "m": -3, "u": -6,
-          "n": -9, "p": -12, "f": -15, "a": -18}
-
-
-def literal(token: str, unit: str | None) -> Decimal:
-    """In ngspice a leading scale wins over a unit, even in 1F."""
-    match = NUMBER.fullmatch(token)
-    if not match or len(token) > 128:
-        raise ValueError(f"expected a decimal {unit or 'parameter'} literal, got {token!r}")
-    base, tail = match.groups()
-    tail = tail.lower()
-    scale = "meg" if tail.startswith("meg") else tail[:1] if tail[:1] in SCALES else ""
-    suffixes = ("", "v", "a", "s", "hz", "ohm", "f", "h") if unit is None else ("", unit.lower())
-    if tail[len(scale):] not in suffixes:
-        raise ValueError(f"unrecognized or ambiguous suffix in {token!r} for {unit or 'a parameter'}")
-    try:
-        with localcontext() as ctx:
-            ctx.prec = 160
-            value = Decimal(base)
-            if not -308 <= value.adjusted() <= 308:
-                raise ValueError(f"out-of-range literal {token!r}")
-            value = value.scaleb(SCALES[scale]).normalize()
-    except InvalidOperation as exc:
-        raise ValueError(f"invalid literal {token!r}") from exc
-    if value and not 2.2250738585072014e-308 <= abs(float(value)) <= 1.7976931348623157e308:
-        raise ValueError(f"out-of-range literal {token!r}")
-    return value
-
-
-def positive(token, unit):
-    x = literal(token, unit)
-    if x <= 0:
-        raise ValueError(f"expected positive {unit}, got {token!r}")
-    return x
+from .values import NAME, NODE, PATH, literal, positive, native_value
 
 
 def _render(token, value):
     # Only called after validating the entire literal or {name} token.
-    return token if token.startswith("{") else str(value)
+    return native_value(token) if token.startswith("{") else str(value)
 
 
 def source(text, unit, contacts, read, nominal):
-    wave = re.fullmatch(r"(?:(.*?\S)\s+)?(pulse|pwl|sin)\s*\(([^()]*)\)", text, re.I)
+    wave = re.fullmatch(r"(?:(.*?\S)\s+)?(pulse|pwl|sin)\s*\((.*)\)", text, re.I)
     if wave:
         prefix, kind, args = wave.groups()
         tokens = args.replace(",", " ").split()

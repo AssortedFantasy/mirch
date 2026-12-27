@@ -1,0 +1,9 @@
+Non-inverting amplifier with a trimmed input offset
+.param top=2k bottom=1k bias=0
+Vsrc x 0 0.25
+A1 x y amplifier
+.model amplifier gain(gain={1 + top / bottom} in_offset={bias * 1m})
+R1 y 0 1k
+.tran 1n 100n
+.meas tran readout find v(y) at=50n
+.end

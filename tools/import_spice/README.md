@@ -105,12 +105,49 @@ reference requires review. The planner cannot predict every contact in a
 solved waveform. Inspect event times and refine critical runs.
 
 Run the offline checks with `python3 tools/test.py import_spice`.
-To repeat the six comparisons with a [reference install](../../docs/references.md),
+To repeat the rise and parameter comparisons with a [reference install](../../docs/references.md),
 run the optional checker. It invokes both simulators on these fixtures only.
 
 ```sh
 python3 tests/import_spice/reference.py out/mirch out/references/bin/ngspice-47
 ```
+
+## Keep formulas editable
+
+Changing the sheet resistance of a divider changes both arms. The
+[trim fixture](../../tests/import_spice/trim.cir) uses `lower={sheet / 2}`
+and a local `upper={sheet * squares + trim}` in two instances. At 1 V,
+the left divider gives 1 kΩ / (4.2 kΩ + 1 kΩ) = **0.192308 V**. The
+right divider gives **0.3125 V**. Editing one instance to three squares
+changes only its reading to **0.138889 V**.
+
+Inspect the recipe before starting a [study](../../docs/stream.md).
+The importer emits [native arithmetic](../../docs/native.md) in the
+original scopes. Keep the named parameter edits in the caller.
+
+```sh
+out/mirch import tests/import_spice/trim.cir --emit J1 > out/trim.cir
+out/mirch run out/trim.cir Xright.squares=3
+```
+
+Use braces around formulas, especially if they contain spaces.
+A single-token `.param lower=sheet/2` also transfers. The reader recognizes
+names, numbers, unary signs, parentheses and `+`, `-`, `*`, `/` only.
+Each formula is limited to 4096 characters and 32 nesting levels.
+Scales are converted to SI. Arithmetic on these scalar values performs
+no dimensional analysis. The planner checks nominal formulas, including
+subcircuit defaults. The solver checks actual instance bindings and edits.
+A zero denominator stops that request before solving.
+
+The [XSPICE gain example](../../tests/import_spice/offset.cir) uses
+`gain={1 + top / bottom}` and `in_offset={bias * 1m}`. A zero nominal
+offset still needs its source because a later edit can change it.
+At base `761b27c` the importer blocked both examples. With these changes,
+Mirch and ngspice 47 agreed on the divider readings above and on **0.75 V**
+at zero offset and **0.78 V** at `bias=10`. The offline checks edit a
+frozen study, trigger a division by zero, then restore the original
+result. Compare critical cases with the originating simulator, especially
+where roundoff might change an event decision.
 
 ## What transfers
 
@@ -129,11 +166,11 @@ startup-file configuration or dialect detection.
   (offset, amplitude, Hz), seven explicit PULSE arguments with positive
   ramps and width, or a strictly increasing PWL starting at zero. A leading
   DC value must match the waveform at zero. AC amplitudes are real.
-- `.param` accepts literals and single `{name}` aliases, including local
-  declarations. Use `{name}` as a complete scalar value. Declare parameters
-  before using them in top-level waveforms or analyses. A waveform inside
-  a subcircuit still needs literal arguments. Arithmetic, functions and
-  implicit source or device multipliers require manual review.
+- `.param` accepts literals, aliases and [scalar arithmetic](#keep-formulas-editable),
+  including local declarations. Declare parameters before using them
+  in top-level waveforms or analyses. A waveform inside a subcircuit still
+  needs literal arguments. Functions, powers and implicit source or device
+  multipliers require manual review.
 - Top-level `.subckt` definitions support ordered ports, literal parameter
   defaults, named X arguments and nested calls. The
   [divider example](../../tests/import_spice/scoped.cir) connects three

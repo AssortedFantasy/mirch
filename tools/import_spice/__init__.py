@@ -5,6 +5,7 @@ import re
 from .gain import Gain, expand
 from .hierarchy import Hierarchy
 from .standalone import analysis, measurement
+from .values import compact
 
 
 @dataclass
@@ -89,6 +90,9 @@ def _classify(row, hierarchy, jobs, specs, models):
     code = _code(row)
     words = code.split()
     command = words[0].lower()
+    if not command.startswith(".") or command in (".param", ".subckt", ".model", ".tran", ".ac"):
+        code = compact(code)
+        words = code.split()
     if hierarchy.classify(row, code, command):
         return
     if command in (".include", ".inc", ".lib", ".hdl", ".pre_osdi"):
@@ -103,7 +107,7 @@ def _classify(row, hierarchy, jobs, specs, models):
         row.kind = "output"
     elif command == ".model":
         row.kind = "model"
-        key, model = Gain.parse(code)
+        key, model = Gain.parse(code, row, hierarchy.root)
         if key in models:
             raise ValueError(f"duplicate model {key}")
         models[key] = model
@@ -119,7 +123,7 @@ def _classify(row, hierarchy, jobs, specs, models):
 
 
 def _output(row, scope, jobs, specs):
-    words = re.sub(r"\s*=\s*", "=", _code(row)).split()
+    words = re.sub(r"\s*=\s*", "=", compact(_code(row))).split()
     if len(words) < 3:
         raise ValueError("no explicit scalar request with a matching analysis")
     matches = [j for j in jobs if j.analysis == words[1].lower()]

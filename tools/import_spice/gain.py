@@ -3,27 +3,28 @@ from dataclasses import dataclass
 from decimal import Decimal
 import re
 
-from .standalone import NAME, NODE, literal
+from .values import NAME, NODE
 
 
 @dataclass(frozen=True)
 class Gain:
-    gain: Decimal = Decimal(1)
-    in_offset: Decimal = Decimal(0)
-    out_offset: Decimal = Decimal(0)
+    gain: Decimal | str = Decimal(1)
+    in_offset: Decimal | str = Decimal(0)
+    out_offset: Decimal | str = Decimal(0)
 
     @classmethod
-    def parse(cls, line):
-        match = re.fullmatch(r"\.model\s+(" + NAME + r")\s+gain\s*\(([^()]*)\)", line, re.I)
+    def parse(cls, line, row, scope):
+        match = re.fullmatch(r"\.model\s+(" + NAME + r")\s+gain\s*\((.*)\)", line, re.I)
         if not match:
             raise ValueError("only standard static .model NAME gain(...) can be reduced to linear sources")
         fields = {}
         args = re.sub(r"\s*=\s*", "=", match[2])
         for item in args.split():
-            key, sep, value = item.lower().partition("=")
+            key, sep, value = item.partition("=")
+            key = key.lower()
             if not sep or key in fields or key not in ("gain", "in_offset", "out_offset"):
                 raise ValueError("expected distinct gain, in_offset or out_offset literals")
-            fields[key] = literal(value, "" if key == "gain" else "V")
+            fields[key] = scope.read(row, value, "" if key == "gain" else "V")
         return match[1].lower(), cls(**fields)
 
     def describe(self):

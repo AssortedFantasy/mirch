@@ -1,0 +1,15 @@
+Two trim settings with the same sheet resistance
+.param sheet=2k trim=200 ratio=3
+.param lower={sheet / 2}
+Vrail rail 0 1
+Xleft rail left 0 network squares={ratio - 1}
+Xright rail right 0 network
+.subckt network p tap n params: squares=1
+.param upper={sheet * squares + trim}
+Rtop p tap {upper}
+Rbot tap n {lower}
+.ends
+.tran 1n 100n
+.meas tran first find v(left) at=50n
+.meas tran second find v(right) at=50n
+.end

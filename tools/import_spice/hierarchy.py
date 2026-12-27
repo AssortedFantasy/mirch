@@ -2,9 +2,9 @@
 from dataclasses import dataclass, field
 import re
 
-from .standalone import Circuit, NAME, NODE, literal, positive
+from .standalone import Circuit
+from .values import Formula, NAME, NODE, NUMBER, REFERENCE, compact, literal, native_value, positive
 
-_REFERENCE = re.compile(r"\{(" + NAME + r")\}")
 # Dynamic variables and function names can win over a same-named parameter.
 _RESERVED = set("""
 temper time hertz sin asin atan sinh asinh cos acos cosh acosh tan atanh tanh
@@ -19,7 +19,13 @@ def _checked(token, unit, require_positive):
 
 def _parts(code):
     """Keep original spellings in cards, case-fold only the lookup keys."""
-    words = re.sub(r"\s*=\s*", "=", code).split()
+    normalized = re.sub(r"\s*=\s*", "=", code)
+    if normalized.split()[0].lower() == ".param":
+        # A distinct name followed by '=' starts the next assignment.
+        # Keep unexpected tokens attached to the bad value for diagnostics.
+        words = re.split(r"\s+(?=" + NAME + r"=)", normalized)
+    else:
+        words = normalized.split()
     start = next((i for i, token in enumerate(words) if "=" in token), len(words))
     head, args = words[:start], words[start:]
     if head and head[-1].lower() == "params:" and head[0].lower() != ".param":
@@ -34,10 +40,12 @@ def _parts(code):
             raise ValueError(f"expected a distinct non-reserved parameter name, check {key!r}")
         if name == "m" and head and head[0].lower() != ".param":
             raise ValueError("review subcircuit multiplicity m separately")
+        if head and head[0].lower() == ".param" and not NUMBER.fullmatch(value) and not value.startswith("{"):
+            if len(value.split()) != 1:
+                raise ValueError("put braces around .param arithmetic containing spaces")
+            value = compact("{" + value + "}")
         fields[name] = value
-        if not _REFERENCE.fullmatch(value):
-            value = str(literal(value, None))
-        converted.append(f"{key}={value}")
+        converted.append(f"{key}={native_value(value)}")
     return head, fields, " ".join(converted)
 
 
@@ -64,37 +72,44 @@ class Scope:
 
     def __post_init__(self):
         self.formals = set(self.parameters)
+        self.resolved = {}
 
     def read(self, row, token, unit, require_positive=False):
-        match = _REFERENCE.fullmatch(token)
-        if not match:
+        if not token.startswith("{"):
             return _checked(token, unit, require_positive)
-        self.uses[match[1].lower(), unit, require_positive] = row
-        return token
+        self.uses[token, unit, require_positive] = row
+        return native_value(token)
 
     def nominal(self, token, unit, require_positive=False):
         """Validate coupled constraints on the declared top-level values."""
-        match = _REFERENCE.fullmatch(token)
-        if not match:
-            return _checked(token, unit, require_positive)
-        if self.name:
+        if self.name and token.startswith("{"):
             raise ValueError("waveforms inside a subcircuit require literal arguments")
-        if match[1].lower() not in self.parameters:
-            raise ValueError(f"declare {token} before the waveform or analysis that uses it")
-        return self.bind(match[1].lower(), unit, require_positive, self)
+        return self.number(token, unit, require_positive, self, ())
+
+    def number(self, token, unit, required, root, path):
+        if not token.startswith("{"):
+            return _checked(token, unit, required)
+        ref = REFERENCE.fullmatch(token)
+        if ref:
+            return self.bind(ref[1].lower(), unit, required, root, path)
+        formula = Formula(token)
+        value = formula.value(lambda key: self.bind(key, None, False, root, path))
+        if required and value <= 0:
+            raise ValueError(f"expected positive {unit} from {token}")
+        return value
 
     def declare(self, row, code):
         head, fields, card = _parts(code)
-        if len(head) != 1 or not fields:
-            raise ValueError("use .param name=literal or name={other}")
+        if len(head) != 1 or head[0].lower() != ".param" or not fields:
+            raise ValueError("use .param name=literal or name={expression}")
         for name in fields:
             if name in self.parameters:
                 raise ValueError(f"duplicate parameter {name} in this scope")
         self.parameters.update(fields)
         # Validate even unused aliases and reject cycles at their source.
         for name, value in fields.items():
-            if _REFERENCE.fullmatch(value):
-                self.uses[name, None, False] = row
+            if value.startswith("{"):
+                self.uses["{" + name + "}", None, False] = row
         row.mark("parameter", "mapped", card)
 
     def instance(self, row, code):
@@ -110,25 +125,24 @@ class Scope:
         self.circuit.devices[name.lower()] = card
         row.mark("instance", "mapped", card)
 
-    def bind(self, name, unit, require_positive, root):
-        """Collect the constraints on each formal and free global."""
-        seen = set()
-        while True:
-            if name in seen or len(seen) >= 128:
-                raise ValueError(f"cyclic or too deeply nested parameter {name}")
-            seen.add(name)
-            if name not in self.parameters:
-                if self is root:
-                    raise ValueError(f"undefined parameter {name}. Declare it or pass it explicitly")
-                self.globals_used.add(name)
-                return root.bind(name, unit, require_positive, root)
-            value = self.parameters[name]
-            if name in self.formals:
-                self.formal_units[name].add((unit, require_positive))
-            match = _REFERENCE.fullmatch(value)
-            if not match:
-                return _checked(value, unit, require_positive)
-            name = match[1].lower()
+    def bind(self, name, unit, required, root, path):
+        """Cache expression dependencies and collect constraints on formals."""
+        if name not in self.parameters:
+            if self is root:
+                raise ValueError(f"undefined parameter {name}. Declare it before use or pass it explicitly")
+            self.globals_used.add(name)
+            # A global fallback shares the caller's nesting budget. Resetting
+            # it here can exhaust Python's stack on two individually legal chains.
+            return root.bind(name, unit, required, root, path)
+        binding = (self.name, name)
+        if binding in path or len(path) >= 128:
+            raise ValueError(f"cyclic or too deeply nested parameter {name}")
+        if name in self.formals:
+            self.formal_units[name].add((unit, required))
+        key = (name, unit, required)
+        if key not in self.resolved:
+            self.resolved[key] = self.number(self.parameters[name], unit, required, root, path + (binding,))
+        return self.resolved[key]
 
     def connect(self, call, child):
         if len(call.pins) != len(child.ports):
@@ -142,9 +156,13 @@ class Scope:
         for key, value in call.arguments.items():
             if key not in child.formals:
                 raise ValueError(f"{call.target} has no declared argument {key}")
-            ref = _REFERENCE.fullmatch(value)
-            if ref and ref[1].lower() != key and ref[1].lower() in child.parameters:
-                raise ValueError(f"{value} also names a parameter in {call.target}. Rename it to clarify scope")
+            if value.startswith("{"):
+                names = Formula(value).names
+                if REFERENCE.fullmatch(value):
+                    names.discard(key)
+                ambiguous = names & child.parameters.keys()
+                if ambiguous:
+                    raise ValueError(f"{min(ambiguous)} also names a parameter in {call.target}. Rename it to clarify scope")
             for unit, required in child.formal_units[key] or {(None, False)}:
                 self.read(call.row, value, unit, required)
         # Carry source extrema through exposed port pairs. Either pin can
@@ -192,9 +210,9 @@ class Scope:
             if control.lower() not in self.circuit.branches:
                 row.status = "blocked"
                 row.detail = f"expected an independent voltage source named {control} in this scope"
-        for (name, unit, required), row in self.uses.items():
+        for (token, unit, required), row in self.uses.items():
             try:
-                self.bind(name, unit, required, root)
+                self.number(token, unit, required, root, ())
             except ValueError as exc:
                 row.status, row.detail = "blocked", str(exc)
         self.checked = True
@@ -222,7 +240,7 @@ class Hierarchy:
             if len(ports) != len(set(ports)) or any(
                     p in ("0", "gnd") or not re.fullmatch(NODE, p) for p in ports):
                 raise ValueError("use distinct formal ports. Ground 0 is implicit")
-            if any(_REFERENCE.fullmatch(v) for v in defaults.values()):
+            if any(v.startswith("{") for v in defaults.values()):
                 raise ValueError("use literal header defaults. Pass references on the X line")
             self.current = self.definitions[name.lower()] = Scope(name, ports, defaults)
             row.mark("subcircuit", "mapped", card)

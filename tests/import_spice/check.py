@@ -5,11 +5,14 @@ import json
 import math
 from pathlib import Path
 import subprocess
+import tempfile
 import sys
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "python"))
+from mirch import CaseError, study
 from examples.import_spice.sweep import sweep
 from tools.import_spice import plan
 from tools.import_spice.host import review_sweep
@@ -135,7 +138,7 @@ def scopes(binary):
             assert math.isclose(result["node_" + name], value), (edit, result)
     for before, after in [
         ("base=3kOhm", "base=3pF"), ("base=3kOhm", "base=0"),
-        ("base=3kOhm", "base={rail*3k}"), ("base=3kOhm", "base={alias} alias={base}"),
+        ("base=3kOhm", "base={ln(rail)*3k}"), ("base=3kOhm", "base={alias} alias={base}"),
         ("base=3kOhm", "base=3k BaSe=4k"), ("base=3kOhm", "base=3k temper=27"),
         ("top={base}", "top={unknown}"), ("top={base}", "top={link}"),
         ("top={base}", "top=0"), ("top={base}", "top=1k TOP=2k"),
@@ -201,9 +204,87 @@ Cbus sda 0 150p
         ("step=1n", "step=1u"), ("rise=1n", "rise=0"), ("rise=1n", "rise=1V"),
         ("high=3.3V", "high=33pF"), ("val={trigger}", "val={unknown}"),
         ("target=2.31V", "target=1mA"), ("pulse(0", "DC 3.3 pulse({high}"),
-        ("{step} {stop}", "{step} {stop} 0 {unknown}"), ("stop=3u", "stop={step*1000}"),
+        ("{step} {stop}", "{step} {stop} 0 {unknown}"), ("stop=3u", "stop={step**1000}"),
     ]:
         refused(plan(source.replace(before, after)))
+
+
+def arithmetic(binary):
+    base = Path(__file__).parent
+    trim = (base / "trim.cir").read_text()
+    offset = (base / "offset.cir").read_text()
+    assert "squares={(ratio-1)}" in plan(trim).native()
+    assert "V_ref_in_A1" in plan(offset).native()  # Nominally zero, still editable.
+    assert plan(trim.replace("{sheet / 2}", "sheet/2")).native() == plan(trim).native()
+    refused(plan(trim.replace("{sheet / 2}", "sheet / 2")))
+    assert plan(trim.replace("2k trim=200", "2k trim={100 + 100}")).status == "ready"
+    # Freeze each imported deck once. A direct patch of the edited parameter
+    # would leave stale dependent values, particularly in repeated instances.
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "import.cir"
+        path.write_text(plan(trim).native())
+        with study(path, mirch=Path(binary).resolve(), record=True) as design:
+            for case, a, b in [
+                (design, 1/5.2, 1/3.2), (design.edit("ratio", "4"), 1/7.2, 1/3.2),
+                (design.edit("Xright.squares", "3"), 1/5.2, 1/7.2),
+                (design.edit("sheet", "1k"), .5/2.7, .5/1.7), (design, 1/5.2, 1/3.2),
+            ]:
+                result = case.ask()
+                assert math.isclose(result.value("first", "V"), a)
+                assert math.isclose(result.value("second", "V"), b)
+        path.write_text(plan(offset).native())
+        with study(path, mirch=Path(binary).resolve(), record=True) as design:
+            assert design.ask().value("readout", "V") == .75
+            assert design.edit("top", "3k").ask().value("readout", "V") == 1
+            try:
+                design.edit("bottom", "0").ask()
+            except CaseError as error:
+                assert error.code == "E_PARAM" and error.solve == "not_run"
+            else:
+                raise AssertionError("zero denominator must fail before solving")
+            assert math.isclose(design.edit("bias", "10").ask().value("readout", "V"), .78)
+            assert design.ask().value("readout", "V") == .75
+
+    for bad in ["sheet/(ratio-3)", "missing*2", "lower+1", "sin(sheet)", "sheet ^ 2",
+                "1e308*2", "sheet 1", "1e + 3", "1.2.3", "2**3", "sheet/2)",
+                "("*33+"sheet"+")"*33, "__import__('subprocess')"]:
+        refused(plan(trim.replace("sheet / 2", bad)))
+    refused(plan(trim.replace("ratio - 1", "squares + ratio")))
+    refused(plan(trim.replace(".param sheet", ".param ignored sheet")))
+    refused(plan(offset.replace("top / bottom", "top / 0")))
+
+    def chain(prefix, last):
+        return "\n".join(f".param {prefix}{i}={{{prefix}{i+1}+1}}" for i in range(last))
+
+    # Local and global references share the depth guard even on a cache miss.
+    long = f"""deep
+{chain('g', 125)}
+.param g125=1
+.subckt cell p n
+{chain('x', 125)}
+.param x125={{g0+1}}
+R1 p n {{x0}}
+.ends
+X1 a 0 cell
+V1 a 0 1
+.op
+.end"""
+    refused(plan(long))
+
+    # Native arithmetic is explicit. A name containing '-' is still a name.
+    native = """.param r=4 r-1=12
+V1 p 0 1
+R1 p tap {r-1}
+R2 tap 0 {(r - 1)}
+.op
+.measure reading v(tap)
+"""
+    out = subprocess.run([binary, "-"], input=native, text=True, capture_output=True, check=True)
+    assert math.isclose(json.loads(out.stdout)["results"]["reading"]["value"], .2)
+    for expr in ("r/0", "unknown+1", "1e308*2", "2**3", "1+2 junk", "a()", "1e-2k + 1M"):
+        invalid = native.replace("r - 1", expr)
+        out = subprocess.run([binary, "-"], input=invalid, text=True, capture_output=True)
+        assert out.returncode and json.loads(out.stdout)["solve"] == "not_run", (expr, out)
 
 
 def edges(binary):
@@ -454,6 +535,7 @@ if __name__ == "__main__":
     scopes(sys.argv[1])
     pullup(sys.argv[1])
     parameterized(sys.argv[1])
+    arithmetic(sys.argv[1])
     edges(sys.argv[1])
     gain(sys.argv[1])
     host(sys.argv[1])
