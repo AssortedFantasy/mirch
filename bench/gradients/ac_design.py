@@ -114,16 +114,19 @@ def map_log_grad(derivs, vals):
     ]
 
 
-def analyze_unity_crossings(mirch, deck_path, extra_edits=(), f_lo=1e3, f_hi=1e9, points=97):
-    """Bracket ALL unity-gain crossings across a Bode sweep, unwrap phase
-    continuously, refine each downward crossing with Newton-secant using
+def analyze_unity_crossings(mirch, deck_path, extra_edits=(), f_lo=1e3, f_hi=1e9, points=97, max_steps=12):
+    """Bracket unity-gain crossings across a finite Bode grid, unwrap phase
+    continuously, refine the active downward crossing with Newton-secant using
     zero-cost frequency_derivative, and compute exact implicit moving-crossover
     derivatives d(log UGF)/d(log p) and d(PM(UGF))/d(log p).
 
-    Explicitly reports:
-      - status="no_crossing" when peak |H(f)| < 1 (UGF disappeared)
-      - status="grazing" when |d|H|/d(log f)| < 1e-3 at the crossing
-      - status="ok" (with multiple_crossings=True if >1 crossing exists)
+    Explicitly distinguishes:
+      - status="no_sampled_bracket": no sampled interval crossed unity on this grid
+        (does NOT prove absence of an off-grid peak)
+      - status="multiple_crossings": >1 sampled crossing (branch ambiguous; not marked ok)
+      - status="grazing": |d|H|/d(log f)| < 1e-3 at the refined crossing
+      - status="refinement_unconverged": Newton-secant budget exhausted before |gain-1| <= 1e-12
+      - status="ok": single unambiguous downward crossing refined to <= 1e-12
     """
     ed = " ".join(extra_edits)
     freqs = [f_lo * ((f_hi / f_lo) ** (i / (points - 1))) for i in range(points)]
@@ -141,19 +144,24 @@ def analyze_unity_crossings(mirch, deck_path, extra_edits=(), f_lo=1e3, f_hi=1e9
     dc_shift = round(unwrapped[0] / 360.0) * 360.0
     unwrapped = [p - dc_shift for p in unwrapped]
 
+    # Use half-open brackets so an exact-grid root (gains[i] == 1.0) is counted once.
     brackets = []
+    if gains[0] == 1.0:
+        direction = "down" if len(gains) > 1 and gains[1] < 1.0 else "up"
+        brackets.append((direction, 0, 0))
     for i in range(1, len(freqs)):
         g0, g1 = gains[i - 1], gains[i]
-        if (g0 >= 1.0 > g1) or (g0 > 1.0 >= g1):
+        if g0 > 1.0 and g1 <= 1.0:
             brackets.append(("down", i - 1, i))
-        elif (g0 <= 1.0 < g1) or (g0 < 1.0 <= g1):
+        elif g0 < 1.0 and g1 >= 1.0:
             brackets.append(("up", i - 1, i))
 
     peak_gain = max(gains)
     if not brackets:
         return {
-            "status": "no_crossing",
-            "peak_gain": peak_gain,
+            "status": "no_sampled_bracket",
+            "sampled_peak": peak_gain,
+            "crossing_count": 0,
             "crossings": [],
         }
 
@@ -161,19 +169,24 @@ def analyze_unity_crossings(mirch, deck_path, extra_edits=(), f_lo=1e3, f_hi=1e9
     if not down_brackets:
         return {
             "status": "no_downward_crossing",
-            "peak_gain": peak_gain,
+            "sampled_peak": peak_gain,
+            "crossing_count": len(brackets),
             "crossings": brackets,
         }
 
-    # Refine the highest-frequency downward crossing (active loop-stability crossover)
-    # while recording every bracketed crossing for branch-change diagnostics.
+    # Refine the highest-frequency downward crossing for diagnostics, while
+    # refusing to return status="ok" whenever multiple crossings exist.
     _, i0, i1 = down_brackets[-1]
     lo_f, hi_f = freqs[i0], freqs[i1]
     g_lo, g_hi = gains[i0], gains[i1]
     ph_ref = 0.5 * (unwrapped[i0] + unwrapped[i1])
-    # Initial log-log secant guess
-    u = (0.0 - math.log(g_lo)) / (math.log(g_hi) - math.log(g_lo))
-    f_cur = lo_f * ((hi_f / lo_f) ** max(0.0, min(1.0, u)))
+    if i0 == i1 or g_lo == 1.0:
+        f_cur = lo_f
+    elif g_hi == 1.0:
+        f_cur = hi_f
+    else:
+        u = (0.0 - math.log(g_lo)) / (math.log(g_hi) - math.log(g_lo))
+        f_cur = lo_f * ((hi_f / lo_f) ** max(0.0, min(1.0, u)))
 
     # Stream sensitivity refinement on fixed bias (DC bias solved once!).
     proc = subprocess.Popen(
@@ -182,25 +195,32 @@ def analyze_unity_crossings(mirch, deck_path, extra_edits=(), f_lo=1e3, f_hi=1e9
     )
     first = True
     sens = None
+    f_eval = f_cur
+    err = float("inf")
+    converged = False
     try:
-        for step in range(12):
+        for step in range(max_steps):
             p_arg = f'"{deck_path}"' if first else "-"
             first = False
-            proc.stdin.write(f"s{step} {p_arg} ac.freq={f_cur:.17g} {ed}\n".strip() + "\n")
+            f_eval = f_cur
+            proc.stdin.write(f"s{step} {p_arg} ac.freq={f_eval:.17g} {ed}\n".strip() + "\n")
             proc.stdin.flush()
             sens = json.loads(proc.stdout.readline())
             g_cur = sens["results"]["gain"]["value"]
             dg_df = sens["results"]["gain"]["frequency_derivative"]
             err = g_cur - 1.0
             if abs(err) <= 1e-12:
+                converged = True
+                break
+            if step + 1 == max_steps:
                 break
             if g_cur > 1.0:
-                lo_f = f_cur
+                lo_f = f_eval
             else:
-                hi_f = f_cur
+                hi_f = f_eval
             # Safeguarded Newton step using exact frequency_derivative
-            if dg_df < 0.0 and abs(dg_df * f_cur) > 1e-9:
-                f_next = f_cur - err / dg_df
+            if dg_df < 0.0 and abs(dg_df * f_eval) > 1e-9:
+                f_next = f_eval - err / dg_df
                 if lo_f < f_next < hi_f:
                     f_cur = f_next
                     continue
@@ -209,23 +229,45 @@ def analyze_unity_crossings(mirch, deck_path, extra_edits=(), f_lo=1e3, f_hi=1e9
         proc.stdin.close()
         proc.wait(timeout=10)
 
+    if not converged:
+        return {
+            "status": "refinement_unconverged",
+            "ugf_hz": f_eval,
+            "residual": err,
+            "sampled_peak": peak_gain,
+            "crossing_count": len(brackets),
+            "multiple_crossings": len(brackets) > 1,
+        }
+
     g_res = sens["results"]["gain"]
     p_res = sens["results"]["ph"]
     dg_df = g_res["frequency_derivative"]
     dph_df = p_res["frequency_derivative"]
-    log_slope = dg_df * f_cur
+    log_slope = dg_df * f_eval
     ph_unwrapped = unwrap_near(p_res["value"], ph_ref)
     pm_deg = 180.0 + ph_unwrapped
 
     if abs(log_slope) < 1e-3:
         return {
             "status": "grazing",
-            "ugf_hz": f_cur,
+            "ugf_hz": f_eval,
             "pm_deg": pm_deg,
             "log_gain_slope": log_slope,
-            "peak_gain": peak_gain,
+            "sampled_peak": peak_gain,
             "crossing_count": len(brackets),
             "multiple_crossings": len(brackets) > 1,
+        }
+
+    if len(brackets) > 1:
+        return {
+            "status": "multiple_crossings",
+            "ugf_hz": f_eval,
+            "pm_deg": pm_deg,
+            "log_gain_slope": log_slope,
+            "sampled_peak": peak_gain,
+            "crossing_count": len(brackets),
+            "multiple_crossings": True,
+            "bracket_freqs": [(freqs[a], freqs[b]) for _, a, b in brackets],
         }
 
     # Exact implicit moving-crossover derivatives for EVERY physical parameter p:
@@ -244,12 +286,12 @@ def analyze_unity_crossings(mirch, deck_path, extra_edits=(), f_lo=1e3, f_hi=1e9
 
     return {
         "status": "ok",
-        "ugf_hz": f_cur,
+        "ugf_hz": f_eval,
         "pm_deg": pm_deg,
         "log_gain_slope": log_slope,
-        "peak_gain": peak_gain,
-        "crossing_count": len(brackets),
-        "multiple_crossings": len(brackets) > 1,
+        "sampled_peak": peak_gain,
+        "crossing_count": 1,
+        "multiple_crossings": False,
         "parameters": sens["parameters"],
         "ugf_derivatives": ugf_derivs,
         "pm_derivatives": pm_derivs,
@@ -260,29 +302,45 @@ def analyze_unity_crossings(mirch, deck_path, extra_edits=(), f_lo=1e3, f_hi=1e9
 
 
 def check_crossover_edge_cases(mirch, tmp_dir):
-    """Explicitly exercise disappearance and near-grazing / multiple crossings."""
-    # 1. Disappearance: attenuator with peak |H| = 0.5 < 1 -> no_crossing
+    """Explicitly exercise no_sampled_bracket (including off-grid narrow peak),
+    exact-grid root single-counting, multiple crossings, grazing, and budget exhaustion."""
+    # 1. Attenuator: peak |H| = 0.5 < 1 -> no_sampled_bracket
     atten = Path(tmp_dir) / "atten.cir"
     atten.write_text(
         "V1 in 0 0 ac 1\nR1 in out 1k\nR2 out 0 1k\nC1 out 0 1n\n"
         ".ac freq=1k\n.measure gain v(out) mag\n.measure ph v(out) phase\n"
     )
     res_none = analyze_unity_crossings(mirch, atten, f_lo=1e2, f_hi=1e7, points=41)
-    assert res_none["status"] == "no_crossing", res_none
+    assert res_none["status"] == "no_sampled_bracket", res_none
 
-    # 2. Bandpass resonator that crosses unity TWICE (up then down):
-    #    Peak gain = 1.05 at f0 = 1/(2*pi*sqrt(10u*10n)) = 503.292 kHz.
-    bandpass = Path(tmp_dir) / "bp.cir"
-    bandpass.write_text(
+    # 2. Off-grid narrow resonator (E1 = 2.01, true peak = 1.005 at 503.292 kHz):
+    #    Default 97-point 1 kHz-1 GHz grid misses the narrow peak -> reports
+    #    no_sampled_bracket (not proven absence!), while a local grid catches both crossings!
+    offgrid = Path(tmp_dir) / "offgrid.cir"
+    offgrid.write_text(
         "V1 in 0 0 ac 1\n"
-        "E1 src 0 in 0 2.1\n"
+        "E1 src 0 in 0 2.01\n"
         "R1 src a 10\nL1 a b 10u\nC1 b out 10n\nR2 out 0 10\n"
         ".ac freq=503.292121k\n.measure gain v(out) mag\n.measure ph v(out) phase\n"
     )
-    res_bp = analyze_unity_crossings(mirch, bandpass, f_lo=3e5, f_hi=8e5, points=121)
-    assert res_bp["status"] == "ok" and res_bp["multiple_crossings"] and res_bp["crossing_count"] == 2, res_bp
+    res_offgrid_coarse = analyze_unity_crossings(mirch, offgrid)  # default 97-pt 1 kHz - 1 GHz
+    assert res_offgrid_coarse["status"] == "no_sampled_bracket", res_offgrid_coarse
+    assert res_offgrid_coarse["sampled_peak"] < 1.0, res_offgrid_coarse
+    res_offgrid_fine = analyze_unity_crossings(mirch, offgrid, f_lo=4.5e5, f_hi=5.6e5, points=121)
+    assert res_offgrid_fine["status"] == "multiple_crossings" and res_offgrid_fine["crossing_count"] == 2, res_offgrid_fine
 
-    # 3. Near-grazing peak: |H| peaks at 1.00000004 -> |d|H|/d(log f)| < 1e-3 at crossing -> grazing guard!
+    # 3. Exact-grid root counted ONCE (|H(f0)| == 1.0 on midpoint of grid)
+    f_rc = 1.0 / (2.0 * math.pi * 1e3 * 1e-9)
+    exact_grid = Path(tmp_dir) / "exact_grid.cir"
+    exact_grid.write_text(
+        f"V1 in 0 0 ac 1\nE1 src 0 in 0 {math.sqrt(2.0):.17g}\n"
+        "R1 src out 1k\nC1 out 0 1n\n"
+        f".ac freq={f_rc:.17g}\n.measure gain v(out) mag\n.measure ph v(out) phase\n"
+    )
+    res_exact = analyze_unity_crossings(mirch, exact_grid, f_lo=f_rc / 4.0, f_hi=f_rc * 4.0, points=5)
+    assert res_exact["status"] == "ok" and res_exact["crossing_count"] == 1, res_exact
+
+    # 4. Near-grazing peak: |H| peaks at 1.00000004 -> |d|H|/d(log f)| < 1e-3 -> grazing guard!
     grazing = Path(tmp_dir) / "graze.cir"
     grazing.write_text(
         "V1 in 0 0 ac 1\n"
@@ -293,11 +351,22 @@ def check_crossover_edge_cases(mirch, tmp_dir):
     f0 = 1.0 / (2.0 * math.pi * math.sqrt(10e-6 * 10e-9))
     res_gr = analyze_unity_crossings(mirch, grazing, f_lo=f0 * 0.9995, f_hi=f0 * 1.0005, points=81)
     assert res_gr["status"] == "grazing", res_gr
+
+    # 5. Refinement budget exhaustion fails visibly rather than pairing stale results
+    res_budget = analyze_unity_crossings(mirch, exact_grid, f_lo=f_rc / 10.0, f_hi=f_rc * 5.0,
+                                         points=4, max_steps=1)
+    assert res_budget["status"] == "refinement_unconverged", res_budget
+
     return {
-        "disappearance": res_none["status"],
-        "double_crossing_count": res_bp["crossing_count"],
+        "attenuator": res_none["status"],
+        "offgrid_coarse_status": res_offgrid_coarse["status"],
+        "offgrid_coarse_peak": res_offgrid_coarse["sampled_peak"],
+        "offgrid_fine_status": res_offgrid_fine["status"],
+        "offgrid_fine_crossings": res_offgrid_fine["crossing_count"],
+        "exact_grid_crossings": res_exact["crossing_count"],
         "grazing_status": res_gr["status"],
         "grazing_log_slope": res_gr["log_gain_slope"],
+        "budget_exhausted_status": res_budget["status"],
     }
 
 
@@ -313,11 +382,14 @@ def run_size(mirch):
                      .replace(".measure ph v(out) phase", ".measure vout v(out)")
         )
 
-        # 1a. Verify edge-case handling (disappearance, double crossing & near-grazing resonator)
+        # 1a. Verify edge-case guards (off-grid peak, exact-grid root, multi-crossing, grazing, budget)
         edge_info = check_crossover_edge_cases(mirch, tmp)
-        print(f"Edge-case guards verified: disappearance={edge_info['disappearance']}, "
-              f"double_crossings={edge_info['double_crossing_count']}, "
-              f"near_grazing={edge_info['grazing_status']} (log_slope={edge_info['grazing_log_slope']:.2e})")
+        print(f"Edge-case guards verified: atten={edge_info['attenuator']}, "
+              f"off-grid RLC coarse={edge_info['offgrid_coarse_status']} (sampled_peak={edge_info['offgrid_coarse_peak']:.6f}) "
+              f"vs fine={edge_info['offgrid_fine_status']} ({edge_info['offgrid_fine_crossings']} crossings), "
+              f"exact_grid_crossings={edge_info['exact_grid_crossings']}, "
+              f"grazing={edge_info['grazing_status']} (log_slope={edge_info['grazing_log_slope']:.2e}), "
+              f"budget={edge_info['budget_exhausted_status']}")
 
         # 1b. Compare moving-crossover implicit derivatives vs fixed-frequency
         #     partials AND independent bracketed/refined fresh FD at initial design!
@@ -401,7 +473,7 @@ def run_size(mirch):
                 a0_db = 20.0 * math.log10(low["results"]["gain"]["value"])
                 isup = -op["results"]["isup"]["value"]
                 if cx["status"] != "ok":
-                    return 1e6 + (1.0 - cx.get("peak_gain", 0.0)) ** 2
+                    return 1e6 + (1.0 - cx.get("sampled_peak", 0.0)) ** 2
                 ugf = cx["ugf_hz"]
                 pm = cx["pm_deg"]
                 return (
@@ -568,10 +640,11 @@ def run_size(mirch):
             robust_rows.append({"scenario": sname, "a0_db": sa0, "ugf_mhz": sugf / 1e6,
                                 "pm_deg": spm, "isup_ua": sisup * 1e6, "passed": passed})
 
-        # 1e. Infeasible spec regime: demand impossible UGF >= 200 MHz at Isup <= 100 uA
+        # 1e. Tight-target bounded search check: demand UGF >= 200 MHz at Isup <= 100 uA
         inf_vals, inf_low, inf_op, inf_cx, inf_steps = run_optimizer(
             target_a0_db=70.0, target_ugf_hz=200e6, target_pm_deg=75.0, max_isup=100e-6, max_iters=20
         )
+        inf_a0_db = 20.0 * math.log10(inf_low["results"]["gain"]["value"])
         inf_ugf = inf_cx["ugf_hz"] if inf_cx["status"] == "ok" else 0.0
         inf_pm = inf_cx["pm_deg"] if inf_cx["status"] == "ok" else float("nan")
         inf_isup = -inf_op["results"]["isup"]["value"]
@@ -579,12 +652,15 @@ def run_size(mirch):
             name for (name, _, lo, hi, _), v in zip(DESIGN_VARS, inf_vals)
             if v <= lo * 1.001 or v >= hi * 0.999
         ]
-        feasible_infeasible = (inf_ugf >= 200e6 and inf_pm >= 75.0 and inf_isup <= 100e-6)
-        assert not feasible_infeasible
-        print(f"\nInfeasible-regime check (target UGF>=200 MHz, PM>=75 deg, Isup<=100 uA):")
-        print(f"  Honest status: INFEASIBLE in box after {inf_steps} steps "
-              f"(best reached: UGF={inf_ugf/1e6:.2f} MHz, PM={inf_pm:.2f} deg, Isup={inf_isup*1e6:.1f} uA; "
-              f"saturated bounds: {saturated})")
+        found_feasible = (
+            inf_cx["status"] == "ok" and inf_a0_db >= 70.0 and
+            inf_ugf >= 200e6 and inf_pm >= 75.0 and inf_isup <= 100e-6
+        )
+        assert not found_feasible
+        print(f"\nTight-target search check (A0>=70 dB, UGF>=200 MHz, PM>=75 deg, Isup<=100 uA):")
+        print(f"  Status: no feasible point found in this run ({inf_steps} local steps; "
+              f"best reached: A0={inf_a0_db:.2f} dB, UGF={inf_ugf/1e6:.2f} MHz, PM={inf_pm:.2f} deg, "
+              f"Isup={inf_isup*1e6:.1f} uA; saturated bounds: {saturated})")
 
         return {
             "edge_cases": edge_info,
@@ -595,8 +671,10 @@ def run_size(mirch):
             "initial": {"ugf_mhz": init_ugf / 1e6, "pm_deg": init_pm},
             "final": {"a0_db": fa0_db, "ugf_mhz": fugf / 1e6, "pm_deg": fpm, "isup_ua": fisup * 1e6},
             "robustness": robust_rows,
-            "infeasible_regime": {
-                "feasible": feasible_infeasible,
+            "tight_target_run": {
+                "status": "no_feasible_point_found",
+                "found_feasible": found_feasible,
+                "best_a0_db": inf_a0_db,
                 "best_ugf_mhz": inf_ugf / 1e6,
                 "best_pm_deg": inf_pm,
                 "best_isup_ua": inf_isup * 1e6,
