@@ -111,7 +111,7 @@ struct Reader {
     vector<Token> tokens;
     size_t pos = 0;
     Program program;
-    std::map<string, Block> experiments;
+    std::map<string, Experiment> experiments;
 
     Reader(const string& file, View text, size_t line = 1)
         : path(file), tokens(tokenize(file, text, line)) {}
@@ -386,6 +386,7 @@ struct Reader {
                 auto id = name();
                 auto [it, fresh] = experiments.try_emplace(id.text);
                 if (!fresh) throw Error("E_DUPLICATE", id.source.location() + " repeated experiment " + id.text);
+                it->second.source = id.source;
                 expect("{");
                 block(it->second, Context::Experiment);
             } else {
@@ -396,17 +397,22 @@ struct Reader {
         }
     }
 
-    Program read(string selected, Context context = Context::Main) {
+    void declarations(Context context) {
         auto& top = program.top;
         block(top,context);
+        if (!experiments.empty() && (!top.analyses.empty() || !top.queries.empty()))
+            throw Error("E_EXPERIMENT", path + " move top-level analyses and observations into an experiment");
+    }
+
+    Program read(string selected, Context context = Context::Main) {
+        declarations(context);
+        auto& top = program.top;
         program.shared_params = top.params.size();
         program.shared_instances = top.instances.size();
         program.shared_nets = top.nets.size();
         if (experiments.empty()) {
             if (!selected.empty()) throw Error("E_EXPERIMENT", path + " has no named experiments");
         } else {
-            if (!top.analyses.empty() || !top.queries.empty())
-                throw Error("E_EXPERIMENT", path + " move top-level analyses and observations into an experiment");
             if (selected.empty() && experiments.size() == 1) selected = experiments.begin()->first;
             auto choice = experiments.find(selected);
             if (choice == experiments.end()) {
@@ -633,16 +639,24 @@ Program parse_program(const string& path, std::string_view contents, const strin
     return program;
 }
 
+static string read_root(const string& path) {
+    if (path != "-") return read_library(path);
+    string text{std::istreambuf_iterator<char>(std::cin), {}};
+    if (std::cin.bad()) throw Error("E_IO", "cannot read stdin");
+    return text;
+}
+
+Outline read_outline(const string& path) {
+    const auto text = read_root(path);
+    Reader reader(path, text);
+    reader.declarations(Reader::Context::Main);
+    auto& p = reader.program;
+    return {std::move(p.top), std::move(p.components), std::move(p.imports), std::move(reader.experiments)};
+}
+
 Program read_program(const string& path, const string& experiment,
                      const vector<string>& asks, const InputVisitor& visit, const Overrides& set) {
-    std::ifstream file;
-    if (path != "-") {
-        file.open(path);
-        if (!file) throw Error("E_IO", "cannot open " + path);
-    }
-    std::istream& input = path == "-" ? std::cin : file;
-    string text{std::istreambuf_iterator<char>(input), {}};
-    if (input.bad()) throw Error("E_IO", "cannot read " + path);
+    auto text = read_root(path);
     auto program = parse_program(path, text, experiment, nullptr, set);
     if (visit) {
         visit(path,text);

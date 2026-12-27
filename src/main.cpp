@@ -353,6 +353,7 @@ int main(int argc, char** argv) {
         if (cmd == "sensitivity") { flags.gradients = true; flags.human = true; start = 2; }
         if (cmd == "check") { flags.check = true; start = 2; }
         if (cmd == "inspect") { flags.inspect = true; start = 2; }
+        if (cmd == "outline") return outline_cli(argc-1,argv+1);
         if (cmd == "ports") return ports_cli(argc-1,argv+1,flags.osdi);
         if (cmd == "bias") return bias_cli(argc-1,argv+1,flags.osdi);
         if (cmd == "compare" || cmd == "pdk") return host_command(argc,argv,{});

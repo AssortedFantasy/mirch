@@ -21,6 +21,13 @@ When does the output rise past 500 mV for the billionth time? Look for
 the capacitor voltage, [jumps to the right cycle](../tests/pulse/README.md)
 and solves for the crossing inside it.
 
+A harder question is when the output **stays** within limits.
+Try `out/mirch run tests/settled/startup.cir --explain`. With only 25
+steps allowed, it needs to rule out every later violation through cycle
+one billion. The [last bad cycle](../tests/settled/README.md) is
+340,119,750. A sampled transient can miss a dip between samples, so this
+example uses the structure of the pulse train and RC response.
+
 For a different shortcut, [edit one capacitor in a trillion-section AC ladder](../tests/ac/cascade.md).
 Mirch combines repeated sections without building the internal nodes.
 
@@ -100,6 +107,10 @@ Mirch has no signoff qualification.
 
 A few experiments that changed how we think about simulation.
 
+- [An ADC can pass every repeating scan order](../bench/adc/README.md)
+  and fail when firmware switches between two of them.
+- [A larger eye can leave no safe sampling time](../lab/channel/network.md).
+  What did matching a cable stub do to the steady voltage?
 - [Two circuits look identical from the supply](../lab/observability/README.md).
   Only one trips an internal detector. What can an external measurement prove?
 - [A 1 ns change moves a recovery measurement by 206 µs](../lab/converter/README.md#when-1-ns-moves-the-recovery-window-by-103-cycles).

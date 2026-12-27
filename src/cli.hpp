@@ -7,6 +7,7 @@
 namespace mirch {
 namespace mi { struct Design; }
 string json(const string&);
+int outline_cli(int argc, char** argv);
 void inspect_prebias(const Circuit&, std::ostream&, const Stats* = nullptr);
 string engineering(double x, const string& unit, int digits = 7);
 // Start an object with analysis controls and observations. Caller closes it.

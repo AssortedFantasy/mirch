@@ -3,7 +3,8 @@
 **Current state.** [Build Mirch](../README.md) with a C++20 compiler.
 Use [checked quantities and experiments](language.md), [SPICE-style decks](native.md)
 and [host scripts](stream.md). Mirch runs DC, small-signal AC, adaptive
-charge-based transients and [harmonic balance](../tests/rf/README.md).
+charge-based transients, [multiport scattering](ports.md), [sampled
+noise](../bench/noise/samples.md) and [harmonic balance](../tests/rf/README.md).
 Several solvers exploit circuit structure to avoid time stepping or repeated
 work. [Trace one edge from the CLI into the solver](tour.md) or explore
 the [core implementation](core.md), [combined compact models](models.md)

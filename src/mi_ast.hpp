@@ -101,6 +101,16 @@ struct Program {
     Overrides section_edits; // only edits consumed by declared model imports
 };
 
+// The root alone, before choosing an experiment or opening an import.
+struct Experiment : Block { SourceSpan source; };
+struct Outline {
+    Block shared;
+    vector<Component> components;
+    Imports imports;
+    std::map<string, Experiment> experiments;
+};
+Outline read_outline(const string& path);
+
 using Lookup = std::function<Quantity(const Name&)>;
 using Partials = vector<std::pair<string,long double>>;
 Quantity evaluate(const Expr&, const Lookup& lookup, Partials* partials = nullptr);

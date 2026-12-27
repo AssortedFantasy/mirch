@@ -5,6 +5,27 @@ for the same simulator as [native decks](native.md). It gives each physical
 quantity a unit and each part a name independent of its kind. The grammar
 is still open to change.
 
+## Open an unfamiliar design
+
+```sh
+out/mirch outline examples/filter.mi
+out/mirch inspect examples/filter.mi --experiment charge --experiment-only
+```
+
+The first command lists the experiments, observations, parameters and
+component signatures in one file. Numbers on the left are line numbers.
+It also shows direct imports without opening them, so you can look at a
+[project](../examples/python/stages.mi) before installing its process kit.
+The second command loads the libraries, checks units and binds one
+experiment. Drop `--experiment-only` to see all the devices.
+
+A script can use `outline FILE.mi --json` to find
+`experiments[].name` without reading diagnostic text. A top-level analysis
+has name `null` and needs no `--experiment`. A component library can list
+no experiments at all. Treat this as a view of the declarations. A typo
+in a component name or an invalid operating voltage can still pass the
+parser. Use `check` on each experiment before trusting the bindings.
+
 ## Ask a small question
 
 How long does a discharged one-farad capacitor take to reach half a volt?

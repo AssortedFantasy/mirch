@@ -8,6 +8,7 @@ inline constexpr auto overview = R"(Mirch   circuit simulation from a file or st
 
   mirch run DECK [NAME=VALUE ...] [--ask 'MEASUREMENT'] [--json] [--explain]
   mirch check DECK [NAME=VALUE ...]
+  mirch outline FILE.mi [--json]
   mirch inspect DECK [NODE|DEVICE|MEASUREMENT] [NAME=VALUE ...]
 
 Try a circuit       mirch --help mi          checked units and components
@@ -118,10 +119,21 @@ unless a record was requested. Check each experiment separately.
   mirch check examples/filter.mi --experiment charge dut.c=2nF
 )";
 
+inline constexpr auto outline = R"(mirch outline FILE.mi [--json]
+
+List experiments, observations, component signatures and direct imports
+without opening any libraries. Use - for stdin. This parses the root only.
+Use check or inspect with --experiment NAME to bind an actual circuit.
+
+  mirch outline examples/filter.mi
+  mirch outline examples/filter.mi --json
+)";
+
 inline constexpr auto inspect = R"(mirch inspect DECK [NODE|DEVICE|MEASUREMENT] [NAME=VALUE ...] [--experiment NAME]
 
 Inspect one item or omit the item for the complete JSON description.
 Use --record-inputs with full inspection for source fingerprints.
+Use --experiment-only for settings, observations, imports and DC voltages.
 
   mirch inspect examples/cell/chain.cir C6
   mirch inspect examples/filter.mi --experiment charge --record-inputs
@@ -145,6 +157,7 @@ inline const char* topic(std::string_view name) {
     if (name == "run") return run;
     if (name == "check") return check;
     if (name == "inspect") return inspect;
+    if (name == "outline") return outline;
     if (name == "sensitivity") return sensitivity;
     return nullptr;
 }
