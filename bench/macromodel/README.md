@@ -27,7 +27,8 @@ the original part file into a scratch directory together.
 
 Each case uses the same model, wiring, load and source cards in both
 engines. Only analysis and measurement requests change. A fresh process
-per solve runs at 27 °C with one OpenMP thread and a 30 s timeout.
+per solve uses one OpenMP thread and a 30 s timeout. The original
+eight cases run at 27 °C.
 The script is silent on success. It attempts all cases and exits nonzero
 on a refusal, solve failure, incomplete output, wrong decision or excess
 error. The JSON preserves binary and input hashes, both reference
@@ -86,7 +87,54 @@ beginning `efee3d32`, maximum differences were 11.2 nV on DC voltage,
 0.225 nA on sensor current, 5.05 × 10⁻¹⁰ V/V on gain, 1.67 × 10⁻⁸°
 on phase and 0.615 µV on the transient extrema.
 
-This checks one 1989 PARTS model supplied in the ngspice examples.
-The standalone wrappers exercise the part without the separate dual
-package subcircuit. No conclusion follows about other libraries, modern
-silicon, safe drive current or operation over process and temperature.
+The [offline regression](../../tests/affine/check.py) uses a 1 V AC
+drive and a 10²⁰⁰ Ω resistor in place of the reverse-biased path. The
+two grounded sensors must carry −10⁻²⁰⁰ A and +3 × 10⁻²⁰⁰ A. A relative
+check with zero absolute tolerance catches a lost branch. Run
+`python3 tools/test.py cli/affine` without either external dependency.
+
+## Additional controls
+
+The original eight stay comparable. Add either flag or both to extend
+the comparison. The same DC budgets apply.
+
+```sh
+python3 bench/macromodel/run.py --dual --cold --report out/tl072-extended.json
+```
+
+* `--dual` repeats the two [pair loads](dual.cir) through the original
+  `TL072-dual.lib` beside `TL072.301`, SHA-256
+  `f1caceed9a94c9335395dfd9b655996567ec85806be03abba61b2f74bf80ad12`.
+  The package includes the part inside a subcircuit definition.
+  Both channel voltages and the two nested signed currents matched the
+  standalone pair on the development build with SHA-256 prefix
+  `8b1b09ff`. Merely reading the package would miss a crossed channel.
+* `--cold` asks the [follower](cold.cir) to reach −3 V within 1 mV
+  into 100 Ω at −40 °C. Expect clipping because this requires 30 mA.
+  The first build stopped at `E_CONVERGENCE`. With DC continuation
+  from zero input drive, build `f86e5808` returned −2.578035859 V
+  and −25.780358592 mA, within 19 nV and 0.181 nA of ngspice 47.
+
+Add `--sweep` to repeat the comparison with 42 DC biases and 140 AC
+responses. The full `--dual --cold --sweep` replay runs 193 cases.
+The extra sweeps compare measurements directly against the same budgets.
+They have no preset design verdict. Their `predicted_accept` is null.
+
+* At −40, 27 and 125 °C, drive −12 through 12 V into 100 Ω or 1 kΩ.
+  The largest DC differences from refined ngspice were 29.24 nV on the
+  output and 0.295 nA on the internal current sensor.
+* Change feedback, remove the load capacitor or use 10 pF to 1 nF, and
+  measure at five frequencies from 1 Hz to 10 MHz. With 0.25 V input,
+  a gain of 101 would demand 25.25 V from a 15 V rail. The AC result
+  measures the slope about the resulting bias. Worst differences were
+  7.81 × 10⁻⁸ V/V and 1.30 × 10⁻⁶ degrees.
+
+The sweep directs ngspice to try source stepping if Newton stalls.
+For AC the initial output estimate uses the ideal gain times the DC
+drive, capped at 12 V. Ngspice releases that estimate before solving
+the original equations. Without it the saturated cases triggered
+reference continuation warnings. The runner rejects warning logs.
+
+All of these controls exercise the same 1989 PARTS model from the
+ngspice examples. Agreement says little about other libraries, modern
+silicon, safe drive current or data-sheet accuracy at low temperature.

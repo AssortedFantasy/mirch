@@ -18,6 +18,8 @@ from bench.refpaths import examples_directory, ngspice_executable
 from bench.unfamiliar.reference import read_deck, read_wave, spice_input
 
 MODEL = "TL072.301"
+DUAL = "TL072-dual.lib"
+DUAL_SHA = "f1caceed9a94c9335395dfd9b655996567ec85806be03abba61b2f74bf80ad12"
 SHA = "d57b9f93bcbb4bf03794ca35678670c728e3a6fb320a3beaf119cf6fe8f314a6"
 # (fixture, load, predicted design acceptance). A failed solve never counts.
 CASES = [
@@ -28,10 +30,13 @@ CASES = [
 ]
 DC = {
     "follower": {"output": "v(out)", "drive": "i(v.xbuf.vlim)"},
+    "dual": {"positive": "v(out)", "negative": "v(inv)",
+             "source": "i(v.xpackage.v.xu1a.vlim)", "sink": "i(v.xpackage.v.xu1b.vlim)"},
     "translate": {"output": "v(out,ref)", "drive": "i(v.xbuf.vlim)"},
     "pair": {"positive": "v(out)", "negative": "v(inv)",
              "source": "i(v.xsource.vlim)", "sink": "i(v.xsink.vlim)"},
 }
+DC["cold"] = DC["follower"]
 LIMITS = {
     "follower": {"output": 1e-5, "drive": 2.5e-7},
     "translate": {"output": 1e-5, "drive": 2.5e-7},
@@ -39,11 +44,13 @@ LIMITS = {
     "gain": {"gain": 1e-4, "phase": .01},
     "step": {"peak": 2e-5, "low": 2e-5, "high": 2e-5},
 }
+LIMITS["cold"] = LIMITS["follower"]
+LIMITS["dual"] = LIMITS["pair"]
 
 
 def fixture(name, load):
     deck = (HERE / (name + ".cir")).read_text()
-    if name == "pair":
+    if name in ("pair", "dual"):
         deck = deck.replace("Rload out 0 100", f"Rload out 0 {load}")
         deck = deck.replace("Rsink inv 0 100", f"Rsink inv 0 {load}")
     elif name in ("gain", "step"):
@@ -51,10 +58,53 @@ def fixture(name, load):
     return deck
 
 
+def sweep():
+    """Perturb the fixtures independently of the original design decisions."""
+    for temp in (-40, 27, 125):
+        for resistance in (100, 1000):
+            for drive in (-12, -3, -1, 0, 1, 3, 12):
+                label = f"{temp}C-{resistance}ohm-{drive}V"
+                yield "follower", label, None, None, f"""* Loaded DC follower
+.temp {temp}
+Vp vp 0 15
+Vn vn 0 -15
+Vsig inp 0 {drive}
+Xbuf inp out vp vn out TL072
+Rload out 0 {resistance}
+.include {MODEL}
+.op
+.measure output v(out)
+.measure drive i(Xbuf.VLIM)
+.end
+"""
+    for gain in (1, 2, 5, 10, 11, 20, 101):
+        # At unity, physically remove the feedback network. The last
+        # target demands 25.25 V DC, above the positive supply.
+        feedback = "" if gain == 1 else f"Rfb out fb {gain-1}k\nRg fb 0 1k\n"
+        for load in ("0", "10p", "100p", "1n"):
+            capacitor = "" if load == "0" else f"Cload out 0 {load}\n"
+            for frequency in ("1", "1000", "100000", "1meg", "10meg"):
+                label = f"{gain}x-{load}F-{frequency}Hz"
+                yield "gain", label, None, min(.25 * gain, 12), f"""* Noninverting small-signal response
+Vp vp 0 15
+Vn vn 0 -15
+Vsig inp 0 .25 ac 1
+Xbuf inp {'fb' if feedback else 'out'} vp vn out TL072
+{feedback}Rload out 0 10k
+{capacitor}.include {MODEL}
+.ac freq={frequency}
+.measure gain v(out) mag
+.measure phase v(out) phase
+.end
+"""
+
+
 def decision(name, v):
+    if name == "cold":
+        return abs(v["output"] + 3) <= .001
     if name in ("follower", "translate"):
         return abs(v["output"] - 1) <= .001
-    if name == "pair":
+    if name in ("pair", "dual"):
         return max(abs(v["positive"] - 2), abs(v["negative"] + 2)) <= .001
     if name == "gain":
         return v["gain"] <= 1.2
@@ -78,13 +128,19 @@ def launch(cmd, cwd):
     return proc
 
 
-def reference(ng, cwd, name, deck, fine):
+def reference(ng, cwd, name, deck, fine, sweep, seed):
     # Keep every electrical card. Only translate the host analysis and probes.
-    cards, analysis = deck.split(f".include {MODEL}\n")
+    library = DUAL if name == "dual" else MODEL
+    cards, analysis = deck.split(f".include {library}\n")
     options = ".option klu gmin=" + ("1e-16" if fine else "1e-14")
+    if sweep:
+        # Use source stepping directly if the nominal Newton solve stalls.
+        options += " gminsteps=0"
+        if seed is not None:
+            options += f"\n.nodeset v(out)={seed}"
     if name in DC:
         probes = DC[name]
-        text = cards + f""".include {MODEL}
+        text = cards + f""".include {library}
 {options} reltol=1e-8 abstol=1e-15 vntol=1e-10
 .control
 set numdgt=17
@@ -96,7 +152,7 @@ quit
 """
     else:
         cards, settings, measures = read_deck(cards + analysis)
-        cards.extend([f".include {MODEL}", options])
+        cards.extend([f".include {library}", options])
         text, probes = spice_input((cards, settings, measures), "gear", .125 if fine else .25, False)
     (cwd / "reference.cir").write_text(text)
     proc = launch([ng, "-n", "-b", "reference.cir"], cwd)
@@ -129,9 +185,10 @@ def candidate(mirch, cwd, deck):
     return values
 
 
-def run_case(row, name, load, predicted, model, ng, mirch):
+def run_case(row, name, deck, predicted, seed, files, ng, mirch):
     row["stage"] = "fixture"
-    deck = fixture(name, load)
+    if seed is not None:
+        row["reference_nodeset_V"] = seed
     row.update(predicted_accept=predicted, deck_sha256=hashlib.sha256(deck.encode()).hexdigest())
     # Fresh directories prevent a truncated run reusing the previous trace.
     for label in ["coarse", "fine"] + (["mirch"] if mirch else []):
@@ -139,11 +196,12 @@ def run_case(row, name, load, predicted, model, ng, mirch):
         start = time.monotonic()
         with tempfile.TemporaryDirectory() as directory:
             cwd = Path(directory)
-            (cwd / MODEL).write_bytes(model)
+            for filename, data in files.items():
+                (cwd / filename).write_bytes(data)
             if label == "mirch":
                 values = candidate(mirch, cwd, deck)
             else:
-                values = reference(ng, cwd, name, deck, label == "fine")
+                values = reference(ng, cwd, name, deck, label == "fine", predicted is None, seed)
         row[label + "_s"] = time.monotonic() - start
         if set(values) != set(LIMITS[name]):
             raise ValueError(f"unexpected measurements {list(values)}")
@@ -151,9 +209,10 @@ def run_case(row, name, load, predicted, model, ng, mirch):
             if type(value) not in (int, float) or not math.isfinite(value):
                 raise ValueError(f"invalid {key}={value}")
         row[label] = values
-        row[label + "_accept"] = decision(name, values)
-        if row[label + "_accept"] != predicted:
-            raise ValueError(f"design acceptance differs from prediction {predicted}")
+        if predicted is not None:
+            row[label + "_accept"] = decision(name, values)
+            if row[label + "_accept"] != predicted:
+                raise ValueError(f"design acceptance differs from prediction {predicted}")
         if label == "fine":
             compare(name, row["coarse"], values, .2)
         elif label == "mirch":
@@ -166,31 +225,48 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, default=examples_directory() / "optran/models" / MODEL)
     parser.add_argument("--ngspice", type=Path)
+    parser.add_argument("--dual", action="store_true", help="also test both loads with TL072-dual.lib")
+    parser.add_argument("--cold", action="store_true", help="also test negative drive at -40 C")
+    parser.add_argument("--sweep", action="store_true", help="also compare 42 DC and 140 AC operating points")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--mirch", type=Path, default=Path("out/mirch"))
     group.add_argument("--reference-only", action="store_true")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
-    try:
-        model = args.model.read_bytes()
-    except OSError as error:
-        parser.error(f"{error}. See bench/macromodel/README.md")
-    if hashlib.sha256(model).hexdigest() != SHA:
-        parser.error(f"expected SHA-256 {SHA} for {args.model}")
+    cases = CASES.copy()
+    pins = {MODEL: (args.model, SHA)}
+    if args.dual:
+        pins[DUAL] = (args.model.with_name(DUAL), DUAL_SHA)
+        cases += [("dual", "100", True), ("dual", "50", False)]
+    if args.cold:
+        cases.append(("cold", "100", False))
+    files = {}
+    for filename, (path, digest) in pins.items():
+        try:
+            files[filename] = path.read_bytes()
+        except OSError as error:
+            parser.error(f"{error}. See bench/macromodel/README.md")
+        if hashlib.sha256(files[filename]).hexdigest() != digest:
+            parser.error(f"expected SHA-256 {digest} for {path}")
     ng = ngspice_executable(parser, args.ngspice)
     mirch = None if args.reference_only else args.mirch.resolve()
     report = {"model_sha256": SHA, "limits": LIMITS, "cases": {}}
+    if args.dual:
+        report["dual_sha256"] = DUAL_SHA
     for name, path in (("ngspice", ng), ("mirch", mirch)):
         if path:
             if not path.is_file():
                 parser.error(f"missing {path}")
             report[name + "_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     failed = 0
-    for name, load, predicted in CASES:
+    jobs = [(n, load, predicted, None, fixture(n, load)) for n, load, predicted in cases]
+    if args.sweep:
+        jobs.extend(sweep())
+    for name, load, predicted, seed, deck in jobs:
         key = f"{name}-{load}"
         row = report["cases"][key] = {}
         try:
-            run_case(row, name, load, predicted, model, ng, mirch)
+            run_case(row, name, deck, predicted, seed, files, ng, mirch)
         except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
             failed += 1
             row["error"] = str(error)

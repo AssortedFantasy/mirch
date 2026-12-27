@@ -35,16 +35,24 @@ override at 4 kΩ.
   then the definition name and optional arguments. Each terminal needs a
   distinct formal name. Calls can short two terminals or connect either to
   ground. Node `0` is global.
-- Use global definitions in the deck or a relative `.include` outside a
-  definition. Calls can precede definitions. Nest calls up to 64 levels.
-  Keep model cards, includes, groups, analyses and measurements outside
-  definitions. Unused definitions defer device binding. Recursive calls and
-  expansions above four million devices fail during preflight.
-- Inside a definition, local `.param` aliases and header defaults see local
-  names first, then global parameters. X arguments evaluate in the caller.
-  Pass a parent parameter to a child explicitly, for example
-  `Xr p q rail pair load={tail}`. Only declared header parameters can be
-  supplied on an X line. Use [native literals, references and arithmetic](native.md).
+- A definition can contain private `.subckt` and `.model` declarations.
+  X calls can precede definitions. Lookup for a subcircuit starts in the
+  definition containing the call and moves outward through enclosing
+  definitions to the global deck. A nearer declaration shadows an outer
+  name. Duplicating a declaration in the same scope is an error.
+- A relative `.include` or [selected library section](pdk.md#bring-your-own-electrical-library)
+  resolves from the file containing it. Its contents inherit the current
+  scope. Each file must balance its own `.subckt` and `.ends` delimiters.
+  Keep groups, analyses and measurements outside definitions. Calls and
+  declarations each nest up to 64 levels. Unused definitions defer device
+  binding. Recursive calls and expansions above four million devices fail.
+- X arguments evaluate in the caller. Only declared header parameters can
+  be supplied on an X line. Inside a definition, local `.param` aliases
+  and header defaults see local names first. A **nested** definition can
+  also read parameters from active caller instances back to the enclosing
+  top-level instance. A top-level definition falls back directly to global
+  parameters. To make a dependency explicit, write e.g.
+  `Xr p q rail pair load={tail}`. See [native scalar arithmetic](native.md).
 - Paths are case insensitive. Dots separate instances, private nodes and
   device fields. In hierarchical decks keep dots out of local device and
   node identifiers. Global model names can contain dots. Probe internal
@@ -53,6 +61,28 @@ override at 4 kΩ.
 - Command-line parameter overrides beat X arguments and defaults. Direct
   device overrides win over parameters. Every override must bind. Batch
   reuse keeps source snapshots and rebinds hierarchy for each case.
+
+## Two packages with the same private name
+
+[Four dividers](../tests/hierarchy/nested.cir) each have a 1 kΩ load.
+The [first package](../tests/hierarchy/nested/package.inc) calls a wrapper
+which uses a [private leg](../tests/hierarchy/nested/leg.inc) declared
+in a relative include. The package supplies the leg resistance through
+`r`. A second package declares its own `leg`. The global `leg` uses 7 kΩ.
+
+```sh
+out/mirch run tests/hierarchy/nested.cir --ask 'a v(a)' --ask 'b v(b)' --ask 'c v(c)' --ask 'd v(d)'
+out/mirch inspect tests/hierarchy/nested.cir Xfirst.Xcall.Xtop.Rprivate
+out/references/bin/ngspice-47 -n -b tests/hierarchy/nested.cir
+```
+
+At a 1 V supply, the 2, 3, 4 and 7 kΩ legs predict 1/3, 1/4, 1/5 and
+1/8 V respectively. At base `d355db6` the nested definition was rejected.
+With private definitions enabled, Mirch and ngspice 47 gave these four
+voltages to the precision printed by ngspice. The
+[checks](../tests/hierarchy/check.py) also exercise a caller that shadows
+`r`, two packages including the same file, per-instance diode models,
+a recursive private call and a file attempting to close its caller.
 
 ## One outlier in a synchronized bank
 

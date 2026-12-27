@@ -1,0 +1,12 @@
+* Can a cold buffer attain -3 V into 100 ohms?
+.temp -40
+Vp vp 0 15
+Vn vn 0 -15
+Vsig inp 0 -3
+Xbuf inp out vp vn out TL072
+Rload out 0 100
+.include TL072.301
+.op
+.measure output v(out)
+.measure drive i(Xbuf.VLIM)
+.end

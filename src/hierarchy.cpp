@@ -55,6 +55,8 @@ struct Parameter {
 };
 
 struct Definition {
+    Definition* enclosing = nullptr;
+    Map<Definition*> children;
     Line header;
     string name;
     Map<size_t> ports;
@@ -77,11 +79,12 @@ struct Definition {
 
 struct Scope {
     View path;
-    const Definition* def;
+    Definition* def;
     vector<string> nets;
     Map<Parameter> params;
     Map<double>& overrides;
     const Eval& global;
+    Scope* caller = nullptr;
 
     string node(View name) const {
         if (!def || name == "0") return string(name);
@@ -96,6 +99,7 @@ struct Scope {
         if (expr.starts_with('{') && expr.ends_with('}')) {
             auto it = params.find(lower(expr.substr(1, expr.size() - 2)));
             if (it != params.end()) return resolve(it->first, it->second, depth);
+            if (caller) return caller->eval(expr, depth);
         }
         return global(expr);
     }
@@ -151,22 +155,26 @@ struct Scope {
 struct Expansion {
     std::deque<string>& generated;
     vector<Line>& models;
-    Map<Definition> defs;
+    Map<Definition*> defs;
+    std::deque<Definition> storage;
     vector<Line> result;
     std::unordered_set<string> roots;
 
     // Pass one gathers declarations without instantiating library cells.
-    // Each raw body occupies a contiguous range with no output lines.
+    // Each definition belongs to its declaring scope. The deque keeps
+    // these objects alive at stable addresses for forward references.
     void index(const vector<Line>& raw) {
         Definition* current = nullptr;
         for (auto& line : raw) line.parse([&](Cursor& in) {
             auto token = lower(in.name());
             if (token == ".subckt") {
-                if (current) error("nested .subckt definition. Use a top-level definition and X call");
                 string key = lower(identifier(in));
-                auto [it, ok] = defs.try_emplace(key);
-                if (!ok) fail("duplicate .subckt " + key, "E_DUPLICATE");
-                current = &it->second;
+                auto& declarations = current ? current->children : defs;
+                auto& next = storage.emplace_back();
+                if (!declarations.emplace(key, &next).second)
+                    fail("duplicate .subckt " + key, "E_DUPLICATE");
+                next.enclosing = current;
+                current = &next;
                 current->header = line;
                 current->name = key;
                 for (auto pin : words(in)) {
@@ -181,7 +189,7 @@ struct Expansion {
                 if (!in.empty() && lower(in.name()) != current->name)
                     error("expected .ends " + current->name);
                 if (current->body.empty()) error("empty .subckt " + current->name);
-                current = nullptr;
+                current = current->enclosing;
             } else if (token == ".model" && current) {
                 identifier(in); // keep '.' reserved for generated instance paths
                 current->models.push_back(line);
@@ -203,17 +211,25 @@ struct Expansion {
         if (current) error(current->header.origin() + " missing .ends for " + current->name);
     }
 
-    Definition& target(vector<View>& args) {
+    Definition& target(vector<View>& args, Definition* owner) {
         if (args.empty()) error("expected Xname nodes... subckt");
         auto name = lower(args.back());
         args.pop_back();
-        auto it = defs.find(name);
-        if (it == defs.end()) error("undefined .subckt " + name);
-        auto& def = it->second;
-        if (args.size() != def.ports.size())
-            error(name + " expects " + std::to_string(def.ports.size()) +
-                  " ports, received " + std::to_string(args.size()));
-        return def;
+        // Resolve from the declaring scope, never from unrelated callers.
+        // Use precisely the same lookup for size preflight and expansion.
+        for (;;) {
+            auto& declarations = owner ? owner->children : defs;
+            auto it = declarations.find(name);
+            if (it != declarations.end()) {
+                auto& def = *it->second;
+                if (args.size() != def.ports.size())
+                    error(name + " expects " + std::to_string(def.ports.size()) +
+                          " ports, received " + std::to_string(args.size()));
+                return def;
+            }
+            if (!owner) error("undefined .subckt " + name);
+            owner = owner->enclosing;
+        }
     }
 
     // Reject exponential expansion before touching the allocator. Count
@@ -229,7 +245,7 @@ struct Expansion {
             auto name = identifier(in);
             if (name[0] == 'x' || name[0] == 'X') {
                 auto args = words(in);
-                def.leaves += leaves(target(args), depth+1);
+                def.leaves += leaves(target(args, &def), depth+1);
             } else ++def.leaves;
             if (def.leaves > limit) too_large();
             in.text = {};
@@ -300,15 +316,18 @@ struct Expansion {
             }
             if (depth >= 64) error("X nesting exceeds 64 levels");
             auto args = words(in);
-            auto& def = target(args);
+            auto& def = target(args, parent.def);
             if (!depth && result.size() + leaves(def, 1) > limit) too_large();
             View path = generated.emplace_back(string(parent.path) + string(name) + ".");
-            Scope child{path, &def, {}, def.params, parent.overrides, parent.global};
+            // Nested definitions may read the active enclosing parameter
+            // environment. Global definitions retain their global fallback.
+            Scope child{path, &def, {}, def.params, parent.overrides, parent.global,
+                        def.enclosing ? &parent : nullptr};
             child.nets.reserve(args.size());
             for (auto node : args) child.nets.push_back(parent.node(node));
 
             // Call arguments use the caller's environment. Defaults and
-            // .param aliases use the callee's environment with global fallback.
+            // .param aliases start in the callee's environment.
             Fields assignments(in);
             for (auto& [key, expr] : assignments.items) {
                 auto p = child.params.find(key);
@@ -509,12 +528,12 @@ vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
                     Map<double>& overrides, const std::function<double(View)>& value,
                     vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases,
                     vector<Line>& models) {
-    Expansion expansion{generated, models, {}, {}, {}};
+    Expansion expansion{generated, models, {}, {}, {}, {}};
     expansion.index(raw);
     Scope root{{}, nullptr, {}, {}, overrides, value};
     Banks banks{expansion, root, aliases, {}, {}};
     if (!groups.empty()) banks.selected = requests(overrides, queries);
-    bool inside = false;
+    int nesting = 0;
     size_t group = 0;
     for (size_t i = 0; i < raw.size(); ++i) {
         if (group < groups.size() && i == groups[group].begin) {
@@ -523,9 +542,9 @@ vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
             continue;
         }
         auto token = lower(Cursor{raw[i].text}.name());
-        if (token == ".subckt") inside = true;
-        else if (token == ".ends") inside = false;
-        else if (!inside) expansion.emit(raw[i], root, 0);
+        if (token == ".subckt") ++nesting;
+        else if (token == ".ends") --nesting;
+        else if (!nesting) expansion.emit(raw[i], root, 0);
     }
     groups = std::move(banks.output);
     if (expansion.result.empty()) error("no devices outside .subckt definitions");

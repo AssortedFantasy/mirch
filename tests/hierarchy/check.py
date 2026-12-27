@@ -107,6 +107,75 @@ Rra rt 0 1000
     run(deck, error="E_SCALE", detail=f"{cells}:3 in Xleft.Xdiv")
 
 
+def nested():
+    examples = Path(__file__).parent
+    package = ROOT / "nested"
+    package.mkdir()
+    wrapper = package / "package.inc"
+    leaf = package / "leg.inc"
+    wrapper.write_text((examples / "nested/package.inc").read_text())
+    leaf.write_text((examples / "nested/leg.inc").read_text())
+    deck = (examples / "nested.cir").read_text()
+    probes = [s for n in "abcd" for s in ("--ask", f"{n} v({n})")]
+
+    # A 1 V source and four 1 kΩ loads. A global definition must never
+    # displace a closer one. Each invocation has its own parameter scope.
+    def check(text, resistances, *args):
+        row = run(text, *args, *probes)
+        for n, r in zip("abcd", resistances, strict=True):
+            expect(row, n, 1/(1+r))
+
+    check(deck, (2, 3, 4, 7))
+    check(deck, (1, 3, 4, 5), "Xfirst.r=1k", "r=5k")
+    check(deck, (2, 6, 4, 7), "Xsecond.Xcall.Xtop.Rprivate.r=6k")
+    device = next(d for d in run(deck, "--inspect")["devices"]
+                  if d["name"] == "Xfirst.Xcall.Xtop.Rprivate")
+    assert device["origin"] == f"{leaf}:2 in Xfirst.Xcall.Xtop", device
+
+    # Two parents can include the same file independently. Neither leaks
+    # its local name to a call at the top level.
+    other = deck.replace(".subckt leg x y\nRother x y 4k\n.ends",
+                         ".param r=4k\n.include nested/leg.inc")
+    check(other, (2, 3, 4, 7))
+    run(other.replace("Xfourth in d leg", "Xfourth in d wrapper"),
+        error="E_SUBCKT", detail="undefined .subckt wrapper")
+    run(other.replace(".include nested/leg.inc", ".include nested/leg.inc\n.include nested/leg.inc"),
+        error="E_DUPLICATE", detail="duplicate .subckt leg")
+    wrapper.write_text(wrapper.read_text().replace("wrapper x y", "wrapper x y r=9k"))
+    check(deck, (9, 9, 4, 7))
+    check(deck, (9, 8, 4, 7), "Xsecond.Xcall.r=8k")
+
+    # A raw fragment also belongs to the enclosing definition. Check both
+    # the private model and the parameter that sets its saturation current.
+    leaf.write_text(".param di={leak}\n.model junction d (is={di})\n"
+                    ".subckt branch p n\nD1 n p junction\n.ends\nXdie p n branch\n")
+    pair = """V1 p 0 1
+.subckt package p n leak=1n
+.include nested/leg.inc
+.ends
+X1 p 0 package
+X2 p 0 package leak=3n
+.op
+.measure a i(X1.Xdie.D1)
+.measure b i(X2.Xdie.D1)
+"""
+    row = run(pair)
+    expect(row, "a", -1e-9)
+    expect(row, "b", -3e-9)
+    for text, code, detail in [
+        (".subckt leg a b\nXbad a b wrapper\n.ends", "E_SUBCKT", "recursive .subckt"),
+        (".ends\n.subckt swapped a b", "E_SUBCKT", "unmatched .ends"),
+        (".subckt leg a b\nR1 a b 1k", "E_SUBCKT", "missing .ends"),
+        (".include leg.inc", "E_INCLUDE", "recursive include"),
+        (".op", "E_SUBCKT", "unsupported within"),
+        (".end", "E_SUBCKT", "unsupported within"),
+        (".control\nshell ignored\n.endc", "E_SUBCKT", "unsupported within"),
+        (".subckt leg a b\n" * 64, "E_SUBCKT", "nesting exceeds"),
+    ]:
+        leaf.write_text(text + "\n")
+        run(deck, error=code, detail=detail)
+
+
 def replicas():
     deck = """V1 rail 0 1
 .subckt cell port r=1Meg
@@ -174,6 +243,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         ROOT = Path(folder)
         includes()
+        nested()
         replicas()
         invalid()
         indexed(run, expect)
