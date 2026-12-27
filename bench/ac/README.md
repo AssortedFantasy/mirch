@@ -80,6 +80,10 @@ transporting and consuming hundreds of individual results now matters.
 
 ## Coupled wires
 
+[Can one resistor rescue a quiet wire?](neighbor.md) Try 256 loads on
+a pair of wires with the offline core. A second 12 kΩ resistor saves
+94 choices at 1 kHz. Double the frequency and all 94 fail.
+
 Run `python3 bench/ac/bus.py` to try the
 [RC mesh solver](../../tests/ac/README.md#coupled-rc-networks).
 The script uses only the core build and the Python standard library.

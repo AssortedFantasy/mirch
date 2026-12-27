@@ -1,5 +1,9 @@
 # Scripted edits on coupled interconnects
 
+[Can one resistor rescue a quiet wire?](../ac/neighbor.md) uses the same
+256 loads to test a 25 mV interference limit, with a
+[comparison of ordinary batch and live reuse](../ac/neighbor.md#when-reuse-pays).
+
 For a small design where the choice of event reverses a sizing recommendation,
 see [Which transition changed?](which_transition.md).
 
