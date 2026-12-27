@@ -163,6 +163,15 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
             if (!first) out << ']';
         }
         if (any) out << '}';
+        bool confirmed = false;
+        for (size_t i=0; i<results.size(); ++i) {
+            const auto& r = results[i];
+            if (r.status != "ok" || r.confirmed_at < 0) continue;
+            out << (confirmed ? "," : ",\"confirmed_at\":{")
+                << json(c.queries[i].name) << ':' << r.confirmed_at;
+            confirmed = true;
+        }
+        if (confirmed) out << '}';
     }
     inspect_prebias(c,out,&s);
     if (!s.regions.empty()) {

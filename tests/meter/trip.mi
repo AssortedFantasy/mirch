@@ -1,0 +1,11 @@
+# The first edge touches 500 mV at 1 ns. Which edge can we confirm first?
+param tail = 510mV
+param horizon = 3ns
+net n, x
+drive = V(n, 0, pwl(0s, 499.9mV, 1ns, 500mV, 2ns, 500mV, 3ns, tail))
+load = R(n, 0, 1kOhm)
+ramp = V(x, 0, pwl(0s, 0V, 2ns, 1V))
+step = tran(stop=horizon, start=dc, maxstep=1ns, rtol=.001, atol=10nV)
+trip = crossings(step.v(n), rising=500mV, to=1ns).first
+other = crossings(step.v(x), rising=750mV).first
+delay = elapsed(trip, other)

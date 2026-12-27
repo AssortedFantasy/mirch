@@ -31,7 +31,11 @@ void append_derived(const DerivedPlan& plan, Circuit& c, Results& results) {
             double arrival = input(e->arrival, mi::time_dim);
             if (out.status == "ok") {
                 out.value = arrival - launch;
-                out.sampling = {results[e->launch].sampling[0], results[e->arrival].sampling[0]};
+                const auto& a = results[e->launch];
+                const auto& b = results[e->arrival];
+                out.sampling = {a.sampling[0], b.sampling[0]};
+                if (a.confirmed_at >= 0 && b.confirmed_at >= 0)
+                    out.confirmed_at = std::max(a.confirmed_at, b.confirmed_at);
             }
         } else {
             const auto& d = std::get<Delivered>(item.operation);

@@ -123,11 +123,21 @@ void contacts() {
     };
     auto clean = trace(-1.);
     require(clean.status == "ok" && clean.value == 1, "late evidence for a resolved edge");
-    require(trace(-1e-7).status == "uncertain_crossing", "unresolved small reversal");
+    require(clean.sampling[0].end == 1 && clean.confirmed_at == 3, "time of confirmation");
+    auto reversal = trace(-1e-7);
+    require(reversal.status == "uncertain_crossing" && reversal.confirmed_at < 0,
+            "unresolved small reversal");
+    Meter jump(c);
+    jump.sample(0, {1e-7});
+    jump.sample(1, {1e-7});
+    jump.jump(1, {0});
+    jump.sample(5, {0});
+    require(jump.finish()[0].confirmed_at == 1, "right limit at the corner");
     q.to = 5;
     q.count = 2;
     require(trace(-1e-7).status == "uncertain_crossing", "uncertain ordinal");
-    require(trace(-1.).value == 4.5, "second resolved fall");
+    auto second = trace(-1.);
+    require(second.value == 4.5 && second.confirmed_at == 5, "second resolved fall");
 }
 
 void sources() {

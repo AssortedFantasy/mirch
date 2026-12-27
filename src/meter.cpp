@@ -102,7 +102,10 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
                 }
                 if (offset <= margin()) continue;
                 edge.pending = false;
-                if (edge.count == q.count) r.status = "ok";
+                if (edge.count == q.count) {
+                    r.status = "ok";
+                    r.confirmed_at = t;
+                }
             }
             if (a > b || edge.count >= q.count) continue;
             // Count the arrival once, including a plateau's leading knot.
@@ -121,7 +124,10 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
                 if (++edge.count == q.count) {
                     r.value = event;
                     r.sampling[0] = {begin, t};
-                    if (!edge.pending) r.status = "ok";
+                    if (!edge.pending) {
+                        r.status = "ok";
+                        r.confirmed_at = t;
+                    }
                 }
             }
             continue;

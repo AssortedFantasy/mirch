@@ -175,6 +175,9 @@ struct Result {
     // integral. A difference or elapsed time can have two sampled inputs.
     struct Sampling { double begin = -1, end = -1; int segments = 0; };
     std::array<Sampling,2> sampling{};
+    // Last sample the meter needed to confirm this crossing (or both
+    // elapsed inputs), in seconds. Negative when the evidence is unavailable.
+    double confirmed_at = -1;
 };
 using Results = vector<Result>; // in query order
 inline double get(const Vec& x, int index) { return index < 0 ? 0 : x[index]; }

@@ -177,6 +177,13 @@ CASE DECK [--experiment NAME] [NAME=VALUE ...] [--ask "MEASUREMENT" ...]
   difference can have two inputs. An analytical result can have none.
   The [comparison guide](../bench/decision/README.md#how-selective-refinement-works)
   shows why a higher step count elsewhere can be misleading.
+* `stats.confirmed_at` gives the sample time in seconds at which the
+  [meter](../tests/meter/README.md#when-could-a-controller-act) accepted
+  each successful sampled crossing. It can be later than the interpolation
+  interval and even the measurement window. For `elapsed` it gives the
+  later confirmation when both are known. A missing entry means the
+  confirmation time is unavailable. It gives no guarantee about the solver's
+  use of future inputs or the time hardware would need.
 * `stats.elaboration` reports `fresh` for independent loads, `read` for a new
   snapshot, `rebind` for a new binding, `patch` for direct field updates and
   `probe` for changed requests resolved on an existing layout. The
