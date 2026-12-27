@@ -11,18 +11,23 @@ namespace mirch {
 // internal currents depend only on differences, as do their branch rows.
 // Keep private temperature nodes and all branch currents independent.
 vector<int> contact_groups(const Circuit& c, bool floating_only, ContactMode mode) {
-    bool ac = mode != ContactMode::Bias;
+    bool separated = mode != ContactMode::Bias;
     vector<int> parent(c.nodes+1);
     std::iota(parent.begin(),parent.end(),0);
     // In AC a fixed reference may terminate even a very weak return
     // (e.g. a 100 GOhm bias resistor). Cutting the group there exposes
     // the common voltage of the sensor without moving the reference.
-    Vec ground_path;
-    if (ac) {
+    Vec ground_path, contact;
+    if (mode == ContactMode::DCCut) contact.assign(c.nodes,infinity);
+    if (separated) {
         ground_path.assign(c.nodes,infinity);
         for (const auto& d : c.devices) if (d.kind == Kind::V || d.kind == Kind::R) {
             int a = d.pin[0], b = d.pin[1];
             if (a < 0) std::swap(a,b);
+            if (!contact.empty() && a >= 0 && b >= 0 && d.kind == Kind::R && a != b) {
+                contact[a] = std::min(contact[a], d.value);
+                contact[b] = std::min(contact[b], d.value);
+            }
             if (a >= 0 && b < 0)
                 ground_path[a] = std::min(ground_path[a], d.kind == Kind::V ? 0. : d.value);
         }
@@ -41,9 +46,16 @@ vector<int> contact_groups(const Circuit& c, bool floating_only, ContactMode mod
             [[fallthrough]];
         case Kind::V: case Kind::R: case Kind::L: {
             int a = d.pin[0], b = d.pin[1];
-            if (ac) {
+            if (separated) {
                 if (a < 0 || b < 0) break;
                 double path = std::min(ground_path[a],ground_path[b]);
+                // A leakage bridge between two biased islands can be
+                // stronger than either ground return, yet far weaker
+                // than both islands' internal conductances. Keep their
+                // common voltages independent in the cut equations.
+                if (!contact.empty() && d.kind == Kind::R &&
+                    d.value * std::sqrt(std::numeric_limits<double>::epsilon()) >
+                    std::min(contact[a],contact[b])) break;
                 if (path == 0 || (d.kind == Kind::R && d.value >= path)) break;
             }
             if (floating_only || (a >= 0 && b >= 0))
@@ -53,10 +65,10 @@ vector<int> contact_groups(const Circuit& c, bool floating_only, ContactMode mod
         case Kind::I: case Kind::D: case Kind::K:
             break;
         case Kind::Physics:
-            if (ac) break;
+            if (separated) break;
             if (thermal_sink_pin(d) < 0) return {};
             break;
-        default: if (!ac) return {};
+        default: if (!separated) return {};
         }
     }
     int ground = find(c.nodes);
@@ -76,7 +88,7 @@ vector<int> contact_groups(const Circuit& c, bool floating_only, ContactMode mod
 // cancellation even when elimination rounds a zero pivot up. Switch
 // bases when the subtraction threatens half the significand. This only
 // selects coordinates, it never changes the solve's error allowance.
-void NodalLinear::select(const System& s, double alpha) {
+void select_weak_contacts(vector<int>& root, const System& s, double alpha) {
     const int n = int(root.size());
     Vec row(n), scale(n), anchor(n), total(n);
     auto add = [&](Entry e, double weight) {
@@ -133,7 +145,7 @@ void NodalLinear::solve(const Circuit& c, const System& s, double alpha, Vec& rh
     if (!root.empty() && s.csc) stamp(c,state,time,raw);
     if (screen) {
         screen = false;
-        select(s.csc ? raw : s,alpha);
+        select_weak_contacts(root,s.csc ? raw : s,alpha);
     }
     if (root.empty()) {
         try {

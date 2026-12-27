@@ -15,7 +15,7 @@ different time steps or local tolerances in each engine. A setting
 that worked on one circuit may fail its neighbor. The recommended
 starting point for a new design remains a refinement check.
 
-See the later [connected process sweeps](../bench/pdk/CONNECTED.md),
+See the later [connected process replay](../bench/pdk/CONNECTED.md#recent-connected-replay),
 [width edits and topology changes](../bench/session/sizing.md) and
 [combined checks](integration.md) for subsequent measurements.
 
@@ -81,7 +81,12 @@ and distributed supplies. [Eight connected SKY130 designs](../bench/pdk/CONNECTE
 exercise those costs with bulk BSIM4. At unchanged controls and with
 the original input generator, a 1,152-device write fell from 76.13 to
 2.87 s. With a faster common reader the same build took 2.44 s against
-ngspice's 0.85 s. Every cell was still present. Skipping quiet devices
+ngspice's 0.85 s.
+
+A [later replay](../bench/pdk/CONNECTED.md#recent-connected-replay) with
+every cell present took 864 and 954 ms in two sets against 855 and 878 ms
+for ngspice. Restricting both to four CPUs on the shared host widened
+the gap to 1,416 versus 837 ms. Skipping quiet devices
 would need evidence covering both their own stored states and the
 supply disturbance. See also the [parallel evaluator](../models/bsim4/workers.md)
 for the trade between elapsed and CPU time.

@@ -133,6 +133,44 @@ def xyce(exe, n, sweep):
     return dict(rows=rows)
 
 
+def write_pair(path, n, bridge, params):
+    lines = [*network(n, bridge, params), ".ac freq=1k"]
+    lines += [f".measure {name} {probe} {metric}"
+              for name, (probe, metric) in zip(NAMES, probes(n))]
+    Path(path).write_text("\n".join(lines)+"\n")
+
+
+def client(exe, n, sweep, params, record, batched):
+    from itertools import groupby
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
+    from mirch import CaseError, ask_many, study
+
+    rows, times, methods, columns, elapsed = [], [], {}, [], []
+    resistance, capacitance = ("rl", "cl") if params else ("Rload.r", "Cload.c")
+    # One frozen snapshot per topology. The script timer also counts the
+    # Python import and each worker startup, validation and shutdown.
+    for bridge, cases in groupby(sweep, key=lambda row: row[2]):
+        write_pair("pair.cir", n, bridge, params)
+        with study("pair.cir", mirch=exe, record=record) as base:
+            designs = (base.edit(resistance, r).edit(capacitance, c) for r, c, _ in cases)
+            answers = ask_many(designs) if batched else (design.ask() for design in designs)
+            begin = perf_counter_ns()
+            for answer in answers:
+                if isinstance(answer, CaseError):
+                    raise ValueError(str(answer))
+                rows.append([answer.value(key, "V" if j < 4 else "A") for j, key in enumerate(NAMES)])
+                stats = answer.row["stats"]
+                columns.append(stats["factor_columns"])
+                elapsed.append(stats["seconds"])
+                method = stats["method"]
+                methods[method] = methods.get(method, 0) + 1
+                if not batched:
+                    times.append(perf_counter_ns()-begin)
+                    begin = perf_counter_ns()
+    return dict(rows=rows, roundtrip_ns=times, methods=methods,
+                factor_columns=columns, solver_s=elapsed)
+
+
 def mirch(exe, mode, n, sweep, params):
     rows, times, methods, columns, elapsed = [], [], {}, [], []
     cmd = [exe, "--batch"]
@@ -148,10 +186,7 @@ def mirch(exe, mode, n, sweep, params):
             begin = perf_counter_ns()
             path = "pair.cir"
             if previous != bridge:
-                lines = [*network(n, bridge, params), ".ac freq=1k"]
-                lines += [f".measure {name} {probe} {metric}"
-                          for name, (probe, metric) in zip(NAMES, probes(n))]
-                Path(path).write_text("\n".join(lines)+"\n")
+                write_pair(path, n, bridge, params)
             elif use_snapshot:
                 path = "-"
             previous = bridge
@@ -185,6 +220,9 @@ def worker(mode, exe, n, question, edits, params):
         record = ngspice(exe, int(n), sweep)
     elif mode == "xyce":
         record = xyce(exe, int(n), sweep)
+    elif mode.startswith("client"):
+        record = client(exe, int(n), sweep, params == "yes",
+                        mode.endswith("-record"), "-batch" in mode)
     else:
         record = mirch(exe, mode, int(n), sweep, params == "yes")
     record["simulator_rss_kib"] = (max(map(int, Path("rss").read_text().splitlines()))
@@ -214,7 +252,8 @@ def main():
     parser.add_argument("--ngspice", type=Path)
     parser.add_argument("--xyce", type=Path)
     parser.add_argument("--modes", nargs="+", default=["fresh", "generic", "live", "frozen"],
-                        choices=["fresh", "generic", "live", "frozen"])
+                        choices=["fresh", "generic", "live", "frozen", "client", "client-record",
+                                 "client-batch", "client-batch-record"])
     parser.add_argument("--questions", nargs="+", default=["cold", "sweep", "topology"],
                         choices=["cold", "sweep", "topology"])
     parser.add_argument("--n", type=int, default=1000)
@@ -235,6 +274,10 @@ def main():
                 binary_sha256={e: hashlib.sha256(p.read_bytes()).hexdigest() for e,p in engines.items()},
                 script_sha256=hashlib.sha256(script.read_bytes()).hexdigest(), n=args.n,
                 names=NAMES, abs_tolerance=BUDGET, params=args.params)
+    if any(key.startswith("client") for key in engines):
+        package = script.parents[2] / "python/mirch"
+        meta["client_sha256"] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                                 for p in sorted(package.glob("*.py"))}
     args.out.parent.mkdir(parents=True, exist_ok=True)
     ok = True
     with args.out.open("w") as out:

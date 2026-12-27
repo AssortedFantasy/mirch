@@ -11,6 +11,9 @@ struct Pole {
     Real tau, weight, initial;
 };
 
+// Scalar response after identical forcing cancels, including zero IC.
+bool free_decay(Real tau, Real initial, const Query&, Result&);
+
 struct Signal {
     Real direct = 0;
     vector<Pole> poles;

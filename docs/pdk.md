@@ -104,6 +104,99 @@ In a native deck use `.lib "process.lib" ss`. The
 [extracted mux](../examples/asap7/README.md#does-the-answer-survive-a-corner-change)
 uses one shared circuit with a small file per section.
 
+## Wire a standard cell by name
+
+Build two checked libraries for the ASAP7 cells you need. These commands
+use a [combined build](models.md#build-the-example-once) and a fresh
+directory. Rebuild an older installation to pick up the new command.
+
+```sh
+m=out/models/mirch
+"$m" pdk init asap7 out/logic --all-corners --build-module --fetch
+"$m" pdk cells out/logic MUX2x1 INVx1 --fetch
+"$m" pdk cells out/logic MUX2x1 INVx1 --verify
+cp examples/asap7/path.mi out/logic/
+"$m" --osdi out/logic/process.osdi run out/logic/path.mi plateau=5ps
+"$m" --osdi out/logic/process.osdi run out/logic/path.mi
+```
+
+The [path](../examples/asap7/path.mi) connects a multiplexer to an inverter.
+
+```text
+components cells from "cells-rvt/extracted.mi"
+```
+
+```text
+mux = cells.MUX2x1(S=select, B=vdd, A=0, Y=mux_out, VDD=vdd, VSS=0)
+sink = cells.INVx1(A=mux_out, VSS=0, Y=recv, VDD=vdd)
+```
+
+At 5 ps the receiver output crosses 350 mV twice. The last command
+uses the default 4 ps plateau and exits 1. The mux reaches 572 mV but
+the receiver stays above 423 mV. Change just the import to
+`"cells-rvt/schematic.mi"` to see both crossings at 4 ps.
+[Compare the measurements](../examples/asap7/path.md) against the
+original pin lists in two other simulators.
+
+- Omit the cell names to list all 273 signatures. Use `--json` to read
+  the inventory from a script. Use `--flavor lvt`, `slvt` or `sram` for
+  another threshold option. Each gets its own directory. Use
+  `--name my_lib` for a new selection without overwriting an earlier one.
+- The two files share case-sensitive pin names, even when extracted and
+  schematic pin orders differ. The generated components expose all pins
+  including supply and ground. Edit the circuit, load or stimulus in
+  `path.mi`. An internal name such as `mux.MN_inv.nfin` identifies a
+  particular transistor. Internal names and finger counts can differ
+  between views.
+- With `--all-corners`, pass `cells.process.section=ss` to change the
+  section for that import. A second namespace has its own setting.
+  Each module resolves the project's process library relative to itself.
+  A single-corner project works too, with a fixed section.
+- `pdk cells` verifies the process before converting. Source files go
+  under `cells/` in the ASAP7 source cache. Pass the same `--cache DIR`
+  as for `init`. Only `--fetch` downloads missing files. Repeat the same
+  selection with `--verify` to check both generated libraries and their
+  `cells.json` against those inputs offline. `pdk verify` alone checks
+  only the process. Both views retain the source license.
+
+### Keep the body terminals on SKY130 HD
+
+Use the same command with a verified SKY130 project to obtain a
+schematic library. The example connects two supplies to a level shifter
+and checks whether a pulse returns low before 6 ns.
+
+```sh
+m=out/models/mirch
+"$m" pdk init sky130 out/shift --all-corners --fetch
+"$m" pdk cells out/shift lpflow_lsbuf_lh_isowell_tap_1 --fetch
+"$m" pdk cells out/shift lpflow_lsbuf_lh_isowell_tap_1 --verify
+cp examples/mi/sky130/shift.mi out/shift/
+"$m" inspect out/shift/shift.mi dut.X5
+"$m" run out/shift/shift.mi
+```
+
+Read the body of `dut.X5`. It connects to `LOWLVPWR` even though `VPB`
+is available. Moving it to `VPB` shifts the rising edge by only 2 ps
+but loses the falling edge entirely in this window.
+[Try the wiring change and a startup test](../examples/mi/sky130/shift.md).
+
+The [HD reader](../bench/pdk/skyhd.py) supports **425 MOS schematics**
+at the [pinned SkyWater revision](https://github.com/google/skywater-pdk-libs-sky130_fd_sc_hd/tree/ac7fb61f06e6470b94e8afdf7c25268f62fbd7b1).
+It rejects nine empty fill or tap definitions, `diode_2`, `conb_1`
+and `macro_sparecell`. Omit cell names to list the supported pins.
+Use `components hd from "cells-hd/schematic.mi"` and
+`hd.process.section=fs` with an all-corners project. The high-density
+library has no extracted view in this adapter. It keeps the X instance
+names and replaces `#` in internal node names with `_hash`.
+
+The first `pdk cells --fetch` here downloads a roughly 78 MiB archive.
+The reader verifies it and keeps just `LICENSE` and the 437 SPICE files
+under `hd/` in the SKY130 process cache. For offline setup place the
+unmodified upstream tree there. The reader checks the sorted list of
+file names and hashes against the same pin in both cases. The
+generated library includes the license, the source revision and the
+wrapper defaults used when converting geometry.
+
 ## Bring your own electrical library
 
 When an existing library already uses supported SPICE cards, skip the

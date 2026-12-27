@@ -4,6 +4,14 @@
 
 namespace mirch {
 namespace {
+// Near a falling edge, computing the fraction from the start can
+// round it to one and erase an otherwise resolvable small current.
+double ramp(double t, double left, double right, double a, double b) {
+    if (right-t < t-left && std::abs(b) < std::abs(a))
+        return std::lerp(b,a,(right-t)/(right-left));
+    return std::lerp(a,b,(t-left)/(right-left));
+}
+
 // Index of the first time strictly after t in a validated PWL pair array.
 size_t upper(const Vec& a, double t) {
     size_t lo = 0, hi = a.size() / 2;
@@ -69,14 +77,13 @@ double Source::at(double t, double dc) const {
         size_t i = upper(args, t);
         if (i == 0) return args[1];
         if (i == args.size()) return args.back();
-        double u = (t - args[i - 2]) / (args[i] - args[i - 2]);
-        return std::lerp(args[i - 1], args[i + 1], u);
+        return ramp(t,args[i-2],args[i],args[i-1],args[i+1]);
     }
     if (t < args[2]) return args[0];
     auto [begin, high, down, low, end] = corners(args, t);
-    if (t < high) return std::lerp(args[0], args[1], (t - begin) / (high - begin));
+    if (t < high) return ramp(t,begin,high,args[0],args[1]);
     if (t <= down) return args[1];
-    if (t < low) return std::lerp(args[1], args[0], (t - down) / (low - down));
+    if (t < low) return ramp(t,down,low,args[1],args[0]);
     return args[0];
 }
 

@@ -12,7 +12,8 @@ import sqlite3
 import sys
 import tempfile
 
-from study_worker import Worker, WorkerError
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
+from mirch._worker import Worker, WorkerError
 
 
 SCHEMA = """
@@ -221,8 +222,16 @@ def execute(db, command, study, directory, timeout, commit_every):
                 if position > 1:
                     verify_engine(command, record)
                 worker = Worker([*command, "--stream", "--reuse", "--record", *flags], directory)
+                path = deck
             try:
-                row = worker.ask(case, deck, args, flags[-1] if flags else "", timeout)
+                row = worker.ask(case, path, args, flags[-1] if flags else "", timeout)
+                # A failed request may never have opened a deck. The staged
+                # directory can safely supply the same bytes on the next row.
+                path = "-" if row["solve"] == "ok" else deck
+                if row["solve"] != "ok":
+                    error = row["error"]
+                    if error["code"] in ("E_IO", "E_INTERNAL", "E_SNAPSHOT"):
+                        raise WorkerError(f"{error['code']} {error['message'][:500]}")
                 if row["solve"] != "not_run" or "record" in row:
                     verify_record(row["record"], record, expected)
                 status, reply, problem = row["status"], json.dumps(row), None

@@ -101,6 +101,47 @@ C2 b r 200p
         close(data, "level", 9.9998, 1e-12)
 
 
+def ramp_current():
+    # No forward transit storage. The derivative of depletion charge is
+    # Cje / sqrt(1 - Vbe / Vje). The conduction current is below 1 aA.
+    # Vary the time origin and an unrelated capacitor that swings a full
+    # volt during the same interval. Equal c0 and c1 select the compiled
+    # plan while keeping the capacitor fixed.
+    for start in (0., 125e-12):
+        for ticks in (1, 100, 4096):
+            stop = start + ticks * math.ulp(125e-12)
+            ramp = f"Vextra p 0 pwl({'0 0 ' if start else ''}{start} 0 {stop} 1)"
+            deck = f"""Vbase b 0 pulse(-.2 0 {start} 15p 15p 600p 2n)
+Q1 0 b 0 test
+.model test npn (is=1e-30 cje=1f vje=.75 mje=.5)
+.tran to={stop} maxstep=2p
+.measure initial i(Vbase) at={start}
+.measure base i(Vbase) at={stop}
+"""
+            slope = .2 / ((start + 15e-12) - start)
+            vbe = -.2 + slope * (stop - start)
+            expected = -1e-15 * slope / math.sqrt(1 - vbe / .75)
+            for cap in ("", "1f", "c0=1f c1=1f t1=1p"):
+                other = f"""{ramp}
+Cextra p 0 {cap}
+.measure ir i(Vextra) at={stop}
+""" if cap else ""
+                data = run(deck + other)
+                close(data, "initial", 0., 1e-15)
+                close(data, "base", expected, 1e-14)
+                if cap:
+                    ir = -1e-15 / (stop - start)
+                    close(data, "ir", ir, abs(ir)*1e-12)
+            # Extending the run beyond the sample should preserve the
+            # current. It still cannot time the discontinuity itself.
+            probe = deck.replace(f"to={stop}", "to=150p")
+            probe += ".measure drop i(Vbase) fall=1 level=-5u\n"
+            data = run(probe, "incomplete")
+            close(data, "base", expected, 1e-14)
+            if data["results"]["drop"]["status"] != "uncertain_crossing":
+                raise AssertionError(data)
+
+
 def adjacent_knots():
     # This pulse returns low one representable time before stop. A real
     # ramp occupies that same last interval on an unrelated capacitor.
@@ -649,6 +690,7 @@ if __name__ == "__main__":
         driven()
         balanced_ramps()
         adjacent_knots()
+        ramp_current()
         mixed_storage()
         skew()
         feedback()

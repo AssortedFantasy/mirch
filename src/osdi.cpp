@@ -453,7 +453,7 @@ void bind_osdi(std::shared_ptr<OsdiTeam>& team, const Device& d,
     t.bind(d,team->pairs,d.osdi->columns.data(),s,df,dq);
 }
 
-void DevicePlan::add_cmg107_charge_scale(Vec& scale) const {
+void DevicePlan::add_cmg107_charge_scale(Vec& scale, const System* trial) const {
     if (!osdi) return;
     for (const auto& t : osdi->tasks) {
         if (!t.charge_ready || t.device->model.level != 107 || t.device->osdi_count != 4) continue;
@@ -462,6 +462,18 @@ void DevicePlan::add_cmg107_charge_scale(Vec& scale) const {
         double norm = 0;
         for (int j = 1; j < t.n; ++j) norm += std::abs(t.q[j]);
         for (int j : {5,6}) scale[t.node[j]] += norm;
+        if (!trial) continue;
+        // A CMG channel near zero terminal bias still computes internal
+        // potentials on the thermal voltage scale (Vtm, nVtm in the CV
+        // model). Its final terminal charge can be far smaller than the
+        // terms being subtracted. Include |C| kT/q for this device only
+        // when checking a sampled charge against short-step quadrature.
+        // The Newton and endpoint KCL tests never use this estimate.
+        const double vt = (1.380649e-23 / 1.602176634e-19)*(circuit.opt.temp_c + 273.15);
+        for (unsigned j = 0; j < t.count; ++j) {
+            const auto& e = trial->dq[t.dq+j];
+            scale[e.row] += vt*std::abs(e.value);
+        }
     }
 }
 

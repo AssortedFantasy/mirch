@@ -18,7 +18,9 @@ Vec direct(const Circuit& c, const Basis& b, const System& s, const Vec& rhs,
         int lo = b.start(h), hi = b.start(h+1);
         Vec v(rhs.begin()+lo, rhs.begin()+hi);
         matrix.clear();
-        linear_matrix(s,b.modes[h],0,h == 0,matrix);
+        PoleCheck pole;
+        linear_matrix(s,b,h,0,matrix,&pole);
+        pole.verify(matrix,int(v.size()),stats);
         auto low = solve_ac_linear(c,matrix,solver,v,stats,h == 0);
         if (!low.empty()) {
             if (tail.empty()) tail.resize(x.size());
@@ -71,7 +73,9 @@ Results periodic(const Circuit& c, Stats& stats) {
         case Kind::I: case Kind::G: case Kind::E:
             return false;
         case Kind::T:
-            throw Error("E_HB_DEVICE", d.name + " needs frequency-dependent line stamps.");
+            nonlinear.names.push_back(d.name+" near current");
+            nonlinear.names.push_back(d.name+" far current");
+            return true;
         default:
             // New device models use the full F, Q and derivative path.
             nonlinear.devices.push_back(d);
@@ -109,10 +113,10 @@ Results periodic(const Circuit& c, Stats& stats) {
         }
     }
     rf::Balance equations(nonlinear,basis,rhs,stats);
-    if ((s.df.size()+s.dq.size())*basis.count() > 1000000)
+    if ((s.df.size()+s.dq.size()+16*basis.lines.size())*basis.count() > 1000000)
         throw Error("E_HB_SIZE", "Reduce the number of harmonics or linear elements.");
     for (int h = 0; h < basis.count(); ++h)
-        rf::linear_matrix(s,basis.modes[h],basis.start(h),h == 0,equations.admittance);
+        rf::linear_matrix(s,basis,h,basis.start(h),equations.admittance,&equations.pole);
     Vec tail;
     auto x = rf::steady(equations,rf::bias(c,stats),tail);
     return rf::measure(c,basis,x,tail);

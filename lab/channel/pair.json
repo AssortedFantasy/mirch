@@ -1,0 +1,21 @@
+{
+  "target": "data",
+  "aperture": [0.95, 1.20],
+  "jitter": 0.15,
+  "lanes": {
+    "data": {
+      "clock": "tx", "ramp": 0.15,
+      "modes": [
+        {"td": 0.70, "z": 60, "source": 25, "load": 35, "gain": 0.5},
+        {"td": 0.60, "z": 30, "source": 25, "load": 35, "gain": 0.5}
+      ]
+    },
+    "aggressor": {
+      "clock": "tx", "ramp": 0.15, "skew": 0.40,
+      "modes": [
+        {"td": 0.70, "z": 60, "source": 25, "load": 35, "gain": 0.5},
+        {"td": 0.60, "z": 30, "source": 25, "load": 35, "gain": -0.5}
+      ]
+    }
+  }
+}

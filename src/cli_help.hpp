@@ -1,0 +1,165 @@
+#pragma once
+
+#include <string_view>
+
+namespace mirch::help {
+
+inline constexpr auto overview = R"(Mirch   circuit simulation from a file or stdin
+
+  mirch run DECK [NAME=VALUE ...] [--ask 'MEASUREMENT'] [--json] [--explain]
+  mirch check DECK [NAME=VALUE ...]
+  mirch outline FILE.mi [--json]
+  mirch inspect DECK [NODE|DEVICE|MEASUREMENT] [NAME=VALUE ...]
+
+Try a circuit       mirch --help mi          checked units and components
+                    mirch --help native      SPICE-style input
+Ask another question
+  bias              operating point and terminal currents
+  sensitivity       how an edit affects a measurement
+  compare           compare designs under refinement
+  ports             scattering matrices and Touchstone export
+  noise             spectra and differences between timed samples
+  fault, tolerance  resistor faults and ranges
+  disturb, skew     voltage excursions and launch timing
+  pdk               prepare a process or a cell library
+
+For scripts, mirch DECK runs a case as JSON. Use --stream for repeated edits.
+Use --experiment NAME to select a checked fixture. Use - for stdin.
+See mirch COMMAND --help, mirch --help stream, or mirch --help methods.
+Use mirch --version --json to check the executable and model support.
+)";
+
+inline constexpr auto methods = R"(Only one solver preference can be requested.
+  --generic    use the general numerical path for transient, AC and ports
+  --stage-charge  integrate grounded voltage-source charge with both SDIRK stages
+  --fold       combine eligible synchronized copies before integration
+  --feed       use directed inverter trajectories
+  --logic      use local transistor switching trajectories
+  --memory     integrate charge on MOS storage nodes
+  --extract    reduce a passive network
+Unsupported structures can fall back. Use --explain to see the method.
+With --logic, --race first,second refines two named crossing measurements.
+)";
+
+inline constexpr auto checked = R"(A first .mi circuit
+
+How long does a discharged 1 nF capacitor take to reach half a volt?
+
+mirch run --mi - <<'MI'
+net in, out
+drive = V(in, 0, 1V)
+feed = R(in, out, 1kOhm)
+store = C(out, 0, 1nF)
+step = tran(stop=5us, start=discharged)
+half = crossings(step.v(out), rising=500mV).first
+MI
+
+Expect about 693 ns. Add feed.value=2kOhm after the lone dash to double it.
+A file ending in .mi selects checked input automatically. Add another probe
+with --ask 'ready = settled(step.v(out), lower=900mV)'.
+See docs/language.md for reusable components and named experiments.
+)";
+
+inline constexpr auto native = R"(A first SPICE-style circuit
+
+mirch run - <<'CIR'
+V1 in 0 1
+R1 in out 1k
+C1 out 0 1n ic=0
+.tran to=5u init=given
+.measure half v(out) rise=1 level=.5
+.end
+CIR
+
+Expect about 693 ns. Add R1.r=2k after the lone dash to double it.
+Line one is part of the circuit. Use --legacy for a SPICE title.
+Add --ask 'current i(V1) at=1u' to see negative current into the source.
+See docs/native.md for devices, initial conditions and measurements.
+)";
+
+inline constexpr auto stream = R"(mirch --stream [--reuse] [--record | --record-inputs] [--ask 'MEASUREMENT']
+
+Each input line gives CASE DECK [NAME=VALUE ...] [--ask "MEASUREMENT"].
+A named path reads the live file. With --reuse, - keeps the last frozen
+sources. Every row starts from the original parameters.
+
+mirch --stream --reuse --experiment charge <<'CASES'
+base examples/filter.mi
+slow - dut.c=2nF
+again -
+CASES
+
+Read one JSON reply per line. Check solve first, then each result status.
+An incomplete measurement can coexist with a successful solve. After EOF
+the exit code is nonzero if any request failed or was incomplete.
+Use --stream --inspect to check each edit and read the resulting circuit
+without solving. See docs/stream.md for quoting, records and the Python client.
+)";
+
+inline constexpr auto run = R"(mirch run DECK [NAME=VALUE ...] [--experiment NAME] [--ask 'MEASUREMENT' ...]
+               [--json | --text] [--explain] [--record | --record-inputs]
+
+  mirch run examples/filter.mi --experiment charge dut.c=2nF
+  mirch run examples/filter.mi --experiment charge --ask 'v = at(step.v(out), 1us)'
+  mirch run examples/cell/chain.cir C6.c=40f --explain
+
+Use - for stdin and --mi for checked input without a .mi suffix.
+--record includes build, sources and observations. --record-inputs gives
+just the source fingerprints. --trace FILE creates a new CSV and can
+change the solution method. Compare with --generic on both runs.
+Use mirch --osdi TRUSTED_MODULE run DECK in an OSDI build.
+See mirch --help methods for experimental solver controls.
+)";
+
+inline constexpr auto check = R"(mirch check DECK [NAME=VALUE ...] [--experiment NAME] [--record | --record-inputs]
+
+Check the selected binding without solving. A successful check is silent
+unless a record was requested. Check each experiment separately.
+
+  mirch check examples/filter.mi --experiment charge dut.c=2nF
+)";
+
+inline constexpr auto outline = R"(mirch outline FILE.mi [--json]
+
+List experiments, observations, component signatures and direct imports
+without opening any libraries. Use - for stdin. This parses the root only.
+Use check or inspect with --experiment NAME to bind an actual circuit.
+
+  mirch outline examples/filter.mi
+  mirch outline examples/filter.mi --json
+)";
+
+inline constexpr auto inspect = R"(mirch inspect DECK [NODE|DEVICE|MEASUREMENT] [NAME=VALUE ...] [--experiment NAME]
+
+Inspect one item or omit the item for the complete JSON description.
+Use --record-inputs with full inspection for source fingerprints.
+Use --experiment-only for settings, observations, imports and DC voltages.
+
+  mirch inspect examples/cell/chain.cir C6
+  mirch inspect examples/filter.mi --experiment charge --record-inputs
+)";
+
+inline constexpr auto sensitivity = R"(mirch sensitivity DECK [NAME=VALUE ...] [--experiment NAME] [--wrt NAME]
+                       [--compact-geometry] [--json]
+
+Use --wrt on a .mi input to follow a named edit through dependent quantities.
+Check changes near a threshold or model boundary with finite edits.
+See bench/gradients/README.md for the supported measurements and checks.
+)";
+
+inline bool option(std::string_view arg) { return arg == "--help" || arg == "-h"; }
+
+inline const char* topic(std::string_view name) {
+    if (name == "mi") return checked;
+    if (name == "native") return native;
+    if (name == "stream" || name == "batch") return stream;
+    if (name == "methods") return methods;
+    if (name == "run") return run;
+    if (name == "check") return check;
+    if (name == "inspect") return inspect;
+    if (name == "outline") return outline;
+    if (name == "sensitivity") return sensitivity;
+    return nullptr;
+}
+
+} // namespace mirch::help

@@ -82,8 +82,8 @@ def near_short():
         close("sub-ulp drop", value(result, "diff", "V"), 1e-16, 1e-30)
         close("reversed sub-ulp drop", value(result, "reversed", "V"), -1e-16, 1e-30)
 
-    # Two parallel 2 nΩ resistors force the generic solve. Gathering
-    # coefficients lost part of a 100 Ω branch, despite a tiny matrix residual.
+    # Two parallel 2 nΩ resistors form a cycle. Gathering coefficients
+    # lost part of a 100 Ω branch, despite a tiny matrix residual.
     bridge = """V1 a 0 ac 1
 Ra a b 100
 Rb b c 2n
@@ -299,10 +299,100 @@ def branched_tree():
     for edit in ("", "Cextra n22 n37 2p"):
         deck = "\n".join(devices + [edit, queries])
         baseline = run(deck, generic=True, method="ac")
-        actual = run(deck, method="ac" if edit else "ac-tree")
+        actual = run(deck, method="ac-mesh" if edit else "ac-tree")
         for key, unit in (("ir", "A"), ("ii", "A"), ("re", "V"), ("im", "V")):
             close(f"tree {edit} {key}", value(actual, key, unit),
                   value(baseline, key, unit), 1e-11)
+
+
+
+def mesh():
+    # Two paths share 1 A equally. Individual contacts and a nonadjacent
+    # probe all have finite drops far below the resolution of either node.
+    result = run("""Vsrc 0 a ac -1
+R1 a b 1e-20
+R2 b c 1e-20
+R3 c d 1e-20
+R4 d e 1e-20
+R5 a e 4e-20
+R6 e 0 1
+.ac freq=1
+.measure first v(a,b) real
+.measure pair v(a,c) real
+.measure drop v(d,b) real
+.measure flow i(Vsrc) real""", method="ac-mesh")
+    close("first contact", value(result, "first", "V"), 5e-21, 1e-34)
+    close("two contacts", value(result, "pair", "V"), 1e-20, 1e-34)
+    close("reversed pair", value(result, "drop", "V"), -1e-20, 1e-34)
+    close("contact flow", value(result, "flow", "A"), 1, 1e-14)
+
+    # Opposing 1 A branches leave only the leakage into a parallel resistor.
+    biased = """V1 a 0 ac 1
+V2 b 0 ac 2
+Rtiny a 0 1e20
+R1 a 0 1
+R2 b a 1"""
+    close("source leakage", phasor(biased, 1, "i(V1)", "A", method="ac-mesh"),
+          -1e-20, 1e-34)
+
+    # Grounded injection into a balanced bridge with a reversed ammeter.
+    for a, b, sign in (("0", "x", 1), ("x", "0", -1)):
+        bridge = f"""I1 {a} {b} ac 1
+R1 x b 1
+R2 x a 1
+R3 b c 1
+R4 a c 1
+R5 a b 2
+C1 x 0 1m
+V1 0 c ac 0"""
+        close("bridge current", phasor(bridge, 1000, "i(V1)", "A", method="ac-mesh"),
+              -sign/(1+1j), 1e-14)
+
+    # Too many live neighbors for one star. Their average is exact.
+    hub = "\n".join(f"V{i} n{i} 0 ac {int(i == 0)}\nR{i} out n{i} 1"
+                    for i in range(129))
+    close("wide star", phasor(hub, 1, method="ac"), 1/129, 1e-13)
+
+
+def mesh_sweep():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from bench.ac import bus
+
+    # Unordered frequencies, a wiring change, then an exact undo.
+    sections, lanes = 13, 5
+    f = [2e6, 7e3, 125e6, 2e6]
+    probes = ("v(t0_13)", "v(t4_13)", "i(V0)", "i(V4)")
+    queries = "\n".join(f".measure p{i}{part} {p} {part}" for i, p in enumerate(probes)
+                        for part in ("real", "imag"))
+    with tempfile.TemporaryDirectory() as tmp:
+        requests, expected = [], []
+        for j, bridge in enumerate((False, True, False)):
+            path = Path(tmp) / f"bus{j}.cir"
+            path.write_text(bus.circuit(sections, lanes, bridge) + ".ac freq=10\n" + queries + "\n")
+            for k, hz in enumerate(f):
+                requests.append(f"{len(requests)} {'-' if k else path} ac.freq={hz}\n")
+                expected.append(bus.modes(sections, lanes, hz, bridge))
+        raw = subprocess.check_output([MIRCH, "--stream", "--reuse"], text=True,
+                                      input="".join(requests), timeout=10)
+    rows = []
+    for k, (line, truth) in enumerate(zip(raw.splitlines(), expected, strict=True)):
+        row = json.loads(line)
+        if row["case"] != str(k) or row["status"] != "ok" or row["stats"]["method"] != "ac-mesh":
+            raise AssertionError(row)
+        rows.append(row["results"])
+        for i, ref in enumerate(truth):
+            z = complex(*(value(rows[-1], f"p{i}{p}", "V" if i < 2 else "A")
+                          for p in ("real", "imag")))
+            close(f"bus point {k} {probes[i]}", z, ref, 1e-12 if i < 2 else 1e-14)
+    if rows[:4] != rows[8:] or rows[0] != rows[3] or rows[0] == rows[4]:
+        raise AssertionError("bus sweep did not reflect and undo its edits")
+
+    # A single asymmetric chord breaks the modal decomposition. Compare
+    # both full complex solves at a nonadjacent differential output.
+    changed = bus.circuit(sections, lanes, False) + "Rextra t1_2 t4_8 200"
+    probe = "v(t2_3,t3_10)"
+    close("chord", phasor(changed, 1e7, probe, method="ac-mesh"),
+          phasor(changed, 1e7, probe, generic=True), 1e-12)
 
 
 def transmission():
@@ -442,6 +532,8 @@ if __name__ == "__main__":
         biased_stage()
         ladder()
         branched_tree()
+        mesh()
+        mesh_sweep()
         transmission()
         compact()
         loaded_taps()

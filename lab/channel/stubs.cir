@@ -1,0 +1,11 @@
+Vtx drive 0 0
+Rsource drive j 50
+Tmain j 0 rx 0 z0=50 td=500p
+Ta j 0 a 0 z0=50 td=250p
+Tb j 0 b 0 z0=50 td=250p
+Tc j 0 c 0 z0=50 td=250p
+Ra a 0 450
+Rb b 0 350
+Rc c 0 250
+Rload rx 0 50
+.op

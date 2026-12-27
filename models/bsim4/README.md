@@ -46,6 +46,61 @@ The adapter and external C model units use `-O3`. See the
 and the [charge counterexample](../../bench/compiler_jit/README.md) for a
 case where a small voltage change still requires a new stamp.
 
+## Short ramps
+
+Run `python3 models/bsim4/circuits.py out/mirch-bsim4 "$NGSPICE"`.
+The [short ramp test](circuits.py) starts a 15 ps gate transition at
+125 ps with the transistor at DC equilibrium. The voltage is continuous,
+but gate current can jump. In the quasi-static equations the initial
+slope of voltage times the high-frequency limit of `Im(Y) / (2π f)`
+gives the departing current into the drive source. The reference uses
+ngspice 47 AC at 10¹⁸ and 10¹⁹ Hz to approach that mathematical limit.
+This extrapolates the model equations far beyond physical device bandwidth.
+The two hosts share BSIM4 equations and use different circuit analyses.
+
+For a ramp from −0.2 mV to 0.2 V the reference predicts −20.30977 µA.
+The check tests three short intervals against that limit within 5 pA.
+Stopping the reverse ramp leaves the internal contacts slightly displaced
+from DC. Here the current *change* must match the nearby static estimate
+within 0.1%. At `5691704`, measuring at 125 ps failed Newton. Moving the
+stop to 125.0000000001 ps gave 19.95588 µA instead of the 18.72241 µA
+found with [differential charge increments](../../tests/transient/README.md#displacement-current-near-a-breakpoint).
+The test keeps both distinct times.
+
+### At a source/drain reversal
+
+Crossing zero intrinsic Vds can change the charge derivative abruptly.
+Mirch splits the short-step integral at the zero of each device's
+linearly interpolated Vds, using contact voltages where present. A
+continuous charge can have a derivative jump only normal to that plane.
+The tangent agreement test still checks motion along it and the sampled
+charge test still applies to every row.
+
+The reversal check in [circuits.py](circuits.py) ramps the drain of
+a clamped transistor from 0 V into reversed operation. The reference
+uses ngspice AC at 0.1 nV inside the reversed branch. For NMOS 4.8.3,
+16 time ticks after 125 ps, the solver before the reversal fix gave
+21.376 µA into the drain supply, versus 28.971 µA expected. The check
+requires agreement within 1 pA for either polarity and all four versions.
+
+At a single tick the first stage moves by about 76 aV. At 1 V gate
+bias, reconstructing Vds from Vgs − Vgd can round that to zero and
+select the opposite derivative. Before the host limiter correction this gave 13.208 µA.
+Both GCC and Clang builds now give 28.970853 µA. The regression checks
+the first tick as well as 16 and 4096 ticks.
+
+**Host convention.** Mirch owns Newton limiting. The gate limiter
+leaves Vgs unchanged. If forming Vgd erases a nonzero intrinsic Vds,
+the [host limiter](adapter.c) returns the original drain-to-source
+difference once. In all four ngspice 47 revisions the first call
+handles the intrinsic drop. Later calls can handle external contacts.
+[The adapter](revision.c) checks that BSIM retained the supplied value.
+The external sources are unchanged. [Hidden contact tests](hidden.c)
+compare both signs at 7 aV with the corresponding derivative at 58 pV.
+The correction requires distinct represented intrinsic terminal
+voltages. It cannot recover a difference already rounded away before
+the model call.
+
 ## Process cards and geometry
 
 The default executable rejects level 54. The optional build accepts numeric

@@ -103,18 +103,129 @@ def qualification():
     assert rank(grid, rows, 2)[1]["m"] is None
 
 
+def coupled(binary):
+    from coupled import analytic, errors, fabric, split_capacitor
+
+    n = 12
+    deck = fabric(n)
+    for mode, count in [("--fold", 5), ("--generic", n+3)]:
+        values, stats = solve(binary, mode, deck)
+        assert stats["unknowns"] == count, (mode, stats)
+        delta = errors(values, analytic(n))
+        assert max(delta.values()) < 1, (mode, delta)
+
+    # Splitting a branch in half preserves exact charge. Even an extra
+    # capacitor too small to change a binary64 sum removes that proof.
+    compare(binary, split_capacitor(deck), n+3, 5)
+    pair = deck.replace("R1 bus q1 1k", "R1 bus q1 2k\nRmore q1 bus 2k")
+    compare(binary, pair, n+3, 5)
+    compare(binary, deck + "Ctiny q1 q0 1e-40\n", n+3, n+3)
+
+    # A one-ulp edit at the star center distinguishes q1. This distinction
+    # must propagate along the chain of formerly silent coupling capacitors.
+    changed = "Cmut1 q1 q0 " + str(math.nextafter(2e-15, math.inf))
+    compare(binary, deck.replace("Cmut1 q1 q0 2f", changed), n+3, n+3)
+
+    # Current between two equal-resistance receivers breaks symmetry.
+    # Treat it as forcing even if both ends start in the same class.
+    pair = """V1 in 0 1
+R0 in bus 10
+Ra bus a 1k
+Rb b bus 1k
+Rc bus c 1k
+Rd d bus 1k
+Ihit a b 1u
+Ghit c d in 0 2u
+.tran to=1n
+.measure first v(b,a) at=1n
+.measure second v(d,c) at=1n
+"""
+    values = compare(binary, pair, 7, 7)
+    near("first", values["first"], .002, 1e-12)
+    near("second", values["second"], .004, 1e-12)
+
+    # A floating differential mode must not disappear into a common row.
+    singular = """Ra a 0 1k
+Rb b 0 1k
+Gdrive b a b a -0.0005
+I1 0 a 1u
+.tran to=1n
+.measure difference v(a,b) at=1n
+"""
+    for opt in ("--generic", "--fold"):
+        p = subprocess.run([binary, opt, "-"], input=singular, text=True, capture_output=True)
+        data = json.loads(p.stdout)
+        assert p.returncode and data["solve"] == "failed", data
+
+
+def nonlinear(binary):
+    # Nonideal input and supply. Gates and sources stay explicit. All six
+    # drains follow the same path across the entire switching event.
+    deck = """Vdd vdd 0 1.8
+Vin in 0 pulse(0 1.8 100p 50p 50p 500p 2n)
+Rg in g 20
+Rs vdd rail 5
+.model n nmos (level=1 vto=.45 kp=200u lambda=.04 gamma=.2 cgs=1f cgd=2f)
+.model p pmos (level=1 vto=-.45 kp=100u lambda=.04 cgs=1f cgd=2f)
+.model dx d (is=1f)
+"""
+    for i in range(6):
+        deck += f"""Mn{i} q{i} g 0 0 n w=1u l=180n
+Mp{i} q{i} g rail rail p w=2u l=180n
+R{i} rail q{i} 10k
+C{i} q{i} 0 50f
+D{i} 0 q{i} dx
+"""
+        if i:
+            deck += f"Cmut{i} q{i-1} q{i} {i}f\n"
+    deck += """Dlink q0 q4 dx
+.tran to=1.5n rtol=1e-5 maxstep=5p
+.measure edge v(q5) fall=1 level=.9
+.measure low v(q0) at=500p
+.measure high v(q2) at=1.4n
+.measure supply i(Vdd) integral
+.measure gate i(Vin) at=120p
+"""
+    values = compare(binary, deck, 12, 7)
+    assert values["low"] < .2 and values["high"] > 1.75 and values["gate"] < 0, values
+    compare(binary, deck.replace("Mn0 q0 g 0 0 n w=1u", "Mn0 q0 g 0 0 n w=2u"), 12, 12)
+    compare(binary, deck.replace("D0 0 q0 dx", "D0 q0 0 dx"), 12, 12)
+
+    # Thermal state, physics-law branch and their cached pin mappings
+    # move when earlier receivers fold. Observe each directly.
+    private = """Iload 0 bus pwl(0 0 1u .01)
+Ra bus a 2k
+Ca a 0 1n
+Rb bus b 2k
+Cb b 0 1n
+Cc a b 1n
+D1 bus 0 hot
+.model hot d (is=1e-14 rth=325 cth=1u)
+L1 bus t l0=10u isat=.1 rser=10
+Rt t 0 1k
+.tran to=1u maxstep=10n
+.measure rise v(@D1[dt]) at=1u
+.measure current i(L1) at=1u
+.measure v v(b) at=1u
+"""
+    values = compare(binary, private, 6, 5)
+    assert all(x > 0 for x in values.values())
+
+
 def main(binary):
     qualification()
+    coupled(binary)
+    nonlinear(binary)
     passive_oracle(16, compare(binary, passive(16), 19, 4))
 
-    # A coupling capacitor makes q0 and q1 one distinct two-node component.
-    # Initial conditions split q2 from the remaining copies.
+    # q0 and q1 stay synchronized with the ordinary copies despite
+    # mutual capacitance. Only q2 starts with a different charge.
     deck = ("V1 bus 0 1\n" + loads(12).replace("C2 q2 0 1p", "C2 q2 0 1p ic=0.5") +
             "Cc q0 q1 0.1p\n"
             ".tran to=2n init=given\n"
             ".measure diff v(q2,q11) at=1n\n"
             ".measure supply i(V1) at=1n\n")
-    result = compare(binary, deck, 14, 6)
+    result = compare(binary, deck, 14, 4)
     near("diff", result["diff"], 0.5 / math.e, 5e-5)
     near("supply", result["supply"], -11.5e-3 / math.e, relative=5e-5)
 

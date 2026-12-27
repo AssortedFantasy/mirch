@@ -5,6 +5,27 @@ for the same simulator as [native decks](native.md). It gives each physical
 quantity a unit and each part a name independent of its kind. The grammar
 is still open to change.
 
+## Open an unfamiliar design
+
+```sh
+out/mirch outline examples/filter.mi
+out/mirch inspect examples/filter.mi --experiment charge --experiment-only
+```
+
+The first command lists the experiments, observations, parameters and
+component signatures in one file. Numbers on the left are line numbers.
+It also shows direct imports without opening them, so you can look at a
+[project](../examples/python/stages.mi) before installing its process kit.
+The second command loads the libraries, checks units and binds one
+experiment. Drop `--experiment-only` to see all the devices.
+
+A script can use `outline FILE.mi --json` to find
+`experiments[].name` without reading diagnostic text. A top-level analysis
+has name `null` and needs no `--experiment`. A component library can list
+no experiments at all. Treat this as a view of the declarations. A typo
+in a component name or an invalid operating voltage can still pass the
+parser. Use `check` on each experiment before trusting the bindings.
+
 ## Ask a small question
 
 How long does a discharged one-farad capacitor take to reach half a volt?
@@ -92,6 +113,10 @@ literal `0`. A zero source is `0V` or `0A`. A port is an electrical
 connection with no enforced signal direction. In the filter, `out`,
 `dut.output` and `dut.store.p` are three ways to observe the same node.
 A probe can look inside an instance without wiring to its internals.
+For example, `step.v(bank[1].sample)` can observe a private net. To attach
+a load, expose a port and wire it in the caller. A spelling error reports
+nearby names in the same scope. Mirch never guesses a different lane number
+or array index.
 
 **Components.** The signature lists ports before the semicolon and
 parameters with defaults after it. The default fixes the dimension.
@@ -138,6 +163,66 @@ shells that expand brackets. Copies have independent state and are
 expanded individually, up to one million occurrences including children.
 See [three charge histories](../tests/mi_device/states.mi) and the
 [occurrence and parameter guide](../tests/mi_device/README.md).
+
+## Share components between designs
+
+Could the scope probe itself cause a late reading? Define the sensor and
+probe once in [parts.mi](../examples/mi/probe/parts.mi). Import them by
+name in [readout.mi](../examples/mi/probe/readout.mi).
+
+```text
+components parts from "parts.mi"
+
+net src, sense
+drive = V(src, 0, 1V)
+dut = parts.Sensor(input=src, output=sense, ref=0)
+```
+
+The bench experiment adds `scope = parts.Probe(tip=sense, ref=0)`.
+The detector samples at 1 µs and needs 500 mV.
+
+```sh
+file=examples/mi/probe/readout.mi
+out/mirch run "$file" --experiment bare
+out/mirch run "$file" --experiment bench
+out/mirch run "$file" --experiment bench scope.c=1pF
+```
+
+| Load | Sample | First 500 mV crossing |
+|---|---:|---:|
+| Bare sensor | 864.66 mV | 346.57 ns |
+| 10 MΩ, 10 pF probe | 485.14 mV | 1,044.35 ns |
+| 10 MΩ, 1 pF probe | 806.18 mV | 417.74 ns |
+
+Both probes reduce the final voltage by less than 1%. The first triples
+the sensor's 5 pF capacitance. To check the transient, put the probe
+resistance in parallel with 100 kΩ to get R. The time constant is R
+times the combined capacitance and the final voltage is R times 10 µA.
+
+**What crosses a file boundary?** A component library can contain
+`component` definitions, `param` declarations, inline model cards and
+its own `models` and `components` imports. Keep circuit instances, top-level
+nets and experiments in the caller. Relative paths start at the declaring
+file. Use an absolute path on stdin. Component imports allow 32 levels
+and 1,024 declarations across the design. Cycles fail.
+
+Call a component through a direct import. A definition sees its own
+file's parameters, helpers and cards. Pass caller values through named
+arguments. Importing two libraries that both define `Sensor` is fine.
+Even two aliases for one file have independent edits. An edit to
+`dut.c` affects that occurrence. If `parts.mi` declares a shared
+`param nominal`, `parts.nominal` edits it across that alias. A nested
+`models process from "process.lib" section tt` allows
+`parts.process.section=ss` in a request. If two aliases should share
+a corner, set **both** selectors. Editing one leaves the other at its
+declared section, even when both read the same model file.
+
+Inspect the device by its physical path, such as `dut.feed`. Under
+`--record`, `record.experiment.component_imports` gives the file behind
+each alias and `record.experiment.model_imports` lists the selected
+sections. [Stream replay](stream.md) freezes the full import tree.
+See [isolation and replay checks](../tests/mi_components/check.py) and
+[how large libraries affect edit time](../bench/session/components.md).
 
 ## Quantities
 
@@ -214,11 +299,24 @@ are closed, ordinals start at one, and a threshold has the signal's unit.
 A crossing establishes an observed transition. It cannot establish that
 the signal stayed in a valid interval afterwards.
 
+For a finite capture window, ask when the signal entered its valid range
+and stayed there through the end of the window.
+
+```text
+ready = settled(run.v(out), lower=500mV, upper=1.1V, from=5.1ns, to=7ns)
+```
+
+Supply one or both bounds in the signal's units. The window starts at
+zero and ends at the transient stop unless specified. If the signal was
+valid throughout, the answer is the window start. A last excursion or
+an unresolved contact can change the answer by the full window length.
+See [what counts as settled](../tests/settled/README.md).
+
 Current enters the positive terminal. `step.i(drive.p)` and
 `step.i(drive)` refer to the same branch current. A supply delivering
 power usually measures negative. Current probes require an existing
 branch unknown such as a voltage source or inductor. `elapsed(low, high)`
-subtracts two crossing times. `delivered(drive, charge_in)` computes
+subtracts two crossing or settling times. `delivered(drive, charge_in)` computes
 −VQ only for the integral of current into that same constant voltage
 source. See [timing and energy](../tests/mi_derived/README.md).
 

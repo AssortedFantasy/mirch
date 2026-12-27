@@ -1,0 +1,10 @@
+Vrail rail 0 pwl(0 0 2u 1.8 400u 1.8 401u 0 461u 0 463u 1.8 800u 1.8)
+Rcharge rail reset 15k
+Cstore reset 0 10n
+Rin reset 0 1Meg
+.tran to=800u maxstep=1u
+.measure before v(reset) at=40u
+.measure running v(reset) at=240u
+.measure dropped v(reset) at=455u
+.measure restarted v(reset) at=700u
+.end

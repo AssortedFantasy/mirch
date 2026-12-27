@@ -30,17 +30,78 @@ They shift an antiparallel pair by up to 1,500 V and check its load
 current, floating source offset and return current. An independent
 square-law MOS check moves all three active terminals by about 1 kV.
 
+## When the drop is right and both terminals are wrong
+
+The [shunt](shunt.cir) carries almost 1 A through 1 mΩ. Each end leaks
+through 1 TΩ to ground. Symmetry puts the terminals at
+±1 A × 1 mΩ / (2 + 1 mΩ / 1 TΩ), almost exactly ±500 µV. Will the
+positive terminal exceed 490 µV?
+
+```sh
+out/mirch run tests/dc/shunt.cir
+python3 bench/verify/dc_returns.py out/mirch
+```
+
+The original public build (`5691704`) passed its backward error check
+at 1.08e−17. It got the 1 mV drop right but gave +488.28125 and
+−511.71875 µV. The positive terminal appeared below threshold.
+The revised solve recovers both
+terminals to within 1 fV. This also changes a transient initialized from
+the same DC bias. For a 1 Ω shunt made of a thousand 1 mΩ sections,
+the original calculation even put both ends below ground.
+
+Only the currents crossing the boundary of the pair can set the common
+voltage. Summing completed node balances can lose the leakage next to
+1 A. Mirch keeps a separate sum of external currents from the original
+terminal flows and checks it in addition to each node balance. For the
+Newton step, use one common voltage and differences within the group.
+Writing the change of variables as `x = T y`, the new system uses
+`Tᵀ J T` assembled before combining duplicate matrix entries. A root
+row becomes the sum of the group's rows. The right hand side uses the
+external sum directly. The transformation is invertible and keeps every
+device. The low part of each restored node update survives in the wider
+[DC voltages](#small-voltage-drops-on-high-rails).
+
+This path covers the unshunted DC equations for R, C, L, K, V, I, E,
+G, ordinary diodes and Level 1 MOS. A nonzero current drive also
+enables compensated node sums without grouping. A resistor range
+greater than 2²⁶ triggers a search for weak returns. Groups stop at
+fixed voltage references, resistors no stronger than a direct return
+and bridges over 2²⁶ times a neighboring wire's resistance. The first
+Jacobian must also show a common response below about √ε of the
+internal conductance scale.
+These are conditioning heuristics. A circuit with several nested
+conductance scales can still hide a weak return.
+
+The [independent check](../../bench/verify/dc_returns.py) solves rational
+nodal equations for 60 drive and divider changes and 24 pairs of shunts
+with a leakage bridge. A first attempt merging both shunts into one
+group missed nine cases. Splitting at weak bridges passed all 84, versus
+2 before the change. Every node must agree within 0.1 pV or 1e−10
+relative, whichever is larger. The cases informed the algorithm.
+
+A separate draw used two to five shunts with unequal returns, leakage
+links, positive and negative excitations and shuffled card order.
+Before examining these circuits the revised solver passed 100/100
+versus 1/100 on the original build. Try another seed or change the
+generator to include several nested levels of coupling.
+
+```sh
+python3 bench/verify/dc_returns.py out/mirch --seed 714818
+```
+
 ## Small voltage drops on high rails
 
-For a direct `.op` on R, C, L, independent sources, E, G, ordinary and
+For a direct `.op` on R, C, L, independent sources, E, G, Level 1 MOS,
+bipolar transistors, ordinary and
 [thermal diodes](../ac/README.md#weak-returns-and-near-shorts),
 [BSIM4](../../models/bsim4/README.md#evidence-and-failure-cases) and
-[BSIM-CMG](../../models/osdi/README.md), `op-refined` reports a retry
-with wider node voltages. The accumulator uses binary128 on compilers
+[BSIM-CMG](../../models/osdi/README.md), `op-refined` reports the use
+of wider node voltages. The accumulator uses binary128 on compilers
 with `__float128` and falls back to `long double` elsewhere. The
-tightest regression cases require binary128. This
-happens when a linear solve or a small Newton update still leaves excess
-physical imbalance. The solver subtracts the nodes before rounding a drop
+tightest regression cases require binary128. Beyond the weak returns
+above, this happens when a linear solve or a small Newton update still
+leaves excess physical imbalance. The solver subtracts the nodes before rounding a drop
 to binary64 for device evaluation and for the probe. Jacobians, branch
 currents and linear solves stay in binary64. The original physical checks
 still apply. A failed refinement remains a failed solve.
@@ -51,12 +112,20 @@ through 2 Ω requires 8 fV. With a 64-bit significand the spacing just below
 imbalance. Binary128 recovers 8 fV. Both voltages round to 1,024 V in JSON.
 Subtracting those loses the entire drop and implies 4 fA imbalance.
 
-The spacing calculation bounds rounding of this single known drop.
-It gives no general forward-error guarantee. Residuals within tolerance
-can pass without refinement. The `bias` command preserves the extra
-voltage bits when re-evaluating each device. A temporary shunt stage can
-also refine its initial guess. The next solve starts from the rounded
-voltages. CMG receives source-relative electrical voltages. Explicit 107
+An absolute 1 fA or 1 pV floor can exceed the entire input. At the
+unshunted DC solution Mirch also checks driven KCL rows against the
+sum of their absolute terminal currents and a floating voltage source
+against its nonzero imposed offset, both to √ε relative (about 1.49e−8).
+The tests include a 400 aA drive, a 100 aV offset on a 48 V rail and
+a 100 aA signal between two opposing 1 A loads. Even binary128 cannot
+resolve the same offset on a 10²² V rail. Mirch reports a failed solve.
+
+These local checks give no general forward-error guarantee. A weak
+current in a node with many large currents can still evade detection.
+
+The `bias` command preserves the extra voltage bits when re-evaluating
+each device. A temporary shunt stage can also refine its initial guess.
+The next solve starts from the rounded voltages. CMG receives source-relative electrical voltages. Explicit 107
 contact drops retain their own reference.
 
 A 10 µΩ extracted resistor near 0.7 V has an 11.1 pA current grid in
@@ -72,6 +141,33 @@ with no charge allowance. Each voltage equation must meet `atol`. The
 10 pA test accepts startup at 1 µV but rejects it at 1 pV with
 `E_RESIDUAL`. The original unshunted DC solve must pass its own checks
 in both cases.
+
+## Does a floating driver need to traverse the whole supply?
+
+The [contact tests](check.py) put a Level 1 transistor on a 48 V rail.
+A 450 nA drain current crosses a 1 µΩ lead. Binary64 absolute voltages
+there have a 7.11 nA current grid, too coarse to balance the drain.
+The wider solve recovers the 450 fV drop and supplies the same channel
+bias to small-signal AC. Tests also swap drain and source, reverse
+polarities, move the circuit to −1,024 V and repeat the contact check
+on a bipolar collector with a known base current.
+
+If a transistor's free terminal starts at zero, the two-volt step limit
+can make a perfectly ordinary bias unreachable within 100 iterations.
+After a failed solve, Mirch tries another starting point before applying
+temporary shunts. Preserve ideal source and short-circuit constraints.
+Join remaining trees along resistors, taking the lowest resistance first.
+Assume zero current on the chosen wires only to construct the guess.
+Then solve the original equations. This guess can still fail when two
+strong sources compete, and the fallback does not establish uniqueness.
+
+A different case needs no new guess. A Level 1 switch across a 1,200 V
+divider can sit in cutoff for the whole step. With zero body effect,
+both ends' overdrives are affine along the update. If both stay nonpositive
+there is no channel current. If one stays nonpositive while the other is
+fixed, channel current varies at most linearly through channel-length
+modulation. These channels no longer limit the step. All original balance
+and update checks still apply.
 
 ## Skipping Newton on a CMOS chain
 

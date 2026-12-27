@@ -1,7 +1,11 @@
 """Exercise decision refinement, elimination and inconclusive outcomes."""
 
+from contextlib import redirect_stdout, redirect_stderr
+import hashlib
+import io
 import json
 import math
+import os
 from pathlib import Path
 import random
 import subprocess
@@ -55,7 +59,7 @@ def test_reactivation(levels):
     # A previously excluded C must get back into play.
     series = {"a": [0, 0, 0, 9.02, 9.01, 9], "b": [1, 1, 1, 8.02, 8.01, 8], "c": [3] * 6}
 
-    def simulate(command, selected, goals, cases, levels, history, timeout):
+    def simulate(command, selected, goals, cases, levels, history, read, inputs):
         for key in selected:
             index = len(history[key])
             history[key].append(dict(status="ok", method="mock", steps=index+1, values={"x": series[key][index]}))
@@ -75,7 +79,7 @@ def test_reactivation(levels):
 def test_plateau(levels):
     # Loose tolerances select a shared grid. Rival a appears to fail its
     # limit until the first real refinement. A finer run reverses that.
-    def simulate(command, selected, goals, cases, levels, history, timeout):
+    def simulate(command, selected, goals, cases, levels, history, read, inputs):
         for key in selected:
             i = len(history[key])
             grid = max(i-2, 0)
@@ -174,7 +178,7 @@ def test_launch(exe):
 
 
 def test_direct(exe, root):
-    file = root / "signed supply.cir"
+    file = root / 'signed "supply" \\ λ.cir'
     deck = ("V1 0 in -1\nR1 in out 1k\nC1 out 0 1p ic=0\n.tran to=8n init=given\n"
             ".measure when v(out) rise=1 level=0.5\n.measure q i(V1) integral\n")
     file.write_text(deck)
@@ -211,6 +215,10 @@ def test_direct(exe, root):
     assert run(*edits, *sample, "--maximize", "sample", "1mV", *borderline)["winner"] == "C1.c=1p"
     last = run(*constrained, "--at-most", "when", "900ps", "--model", "when", "300ps", code=1)
     assert last["remaining"] == ["C1.c=1p"] and last["winner"] is None
+    invalid = run("--b", "absent.dc=-2", *goals, code=2)
+    assert "B inspection E_" in invalid["error"], invalid
+    split = run("--b", "V1.dc=-2\nextra x.cir", *goals, code=2)
+    assert "single line" in split["error"], split
     pair = run("--b", "V1.dc=-2", *goals, code=1)
     assert pair["comparisons"]["B"]["relation"] == "tradeoff"
     assert pair["goals"]["V1.energy"]["factor"] == {"A": 1, "B": 2}
@@ -232,6 +240,8 @@ import os
 import sys
 args = sys.argv[1:]
 if "--quantity" not in args:
+    with open({str(root / "invocations")!r}, "a") as log:
+        print("inspect" if "--inspect" in args else "solve", file=log)
     i = args.index("--osdi")
     assert args[i+1] == "trusted library.osdi"
     del args[i:i+2]
@@ -243,8 +253,139 @@ os.execv({str(exe)!r}, [{str(exe)!r}, *args])
            "--osdi", "trusted library.osdi"]
     row = json.loads(subprocess.check_output(cmd, text=True, timeout=15))
     assert row["winner"] == "C1.c=1p" and row["osdi"] == "trusted library.osdi"
+    assert (root / "invocations").read_text().splitlines() == ["inspect", "solve"]
     duplicate = subprocess.run([*cmd, "--osdi", "other"], text=True, capture_output=True, timeout=15)
     assert duplicate.returncode == 2 and "one --osdi" in json.loads(duplicate.stdout)["error"]
+
+
+def test_rounds():
+    # Input, output and diagnostics can all exceed a pipe buffer in one round.
+    # Refuse stale replies and a worker that fails after its final answer.
+    fake = """
+import json, sys
+mode = sys.argv[1]
+for line in sys.stdin:
+    case = line.split()[0]
+    if mode == "short" and case == "d1":
+        sys.exit(0)
+    if mode == "stale":
+        case = "d0"
+    print("!" * len(line), file=sys.stderr)
+    print(json.dumps(dict(case=case, status="ok", solve="ok", echo=line)), flush=True)
+if mode == "extra":
+    print("{}")
+if mode == "failed":
+    sys.exit(2)
+"""
+    def run(mode):
+        count = 128 if mode == "normal" else 1
+        groups = {"x" * 2048 + str(i): [i] for i in range(count)}
+        with decision.batches([sys.executable, "-c", fake, mode], 10) as read:
+            for start in (0, count):
+                rows = list(read(groups))
+                assert [row["case"] for row, _ in rows] == [f"d{i}" for i in range(start, start + count)]
+
+    run("normal")
+    for mode, expected in (("short", "stopped"), ("stale", "unexpected case"),
+                           ("extra", "extra worker output"), ("failed", "worker exited 2")):
+        try:
+            run(mode)
+        except ValueError as e:
+            assert expected in str(e), e
+        else:
+            raise AssertionError(f"accepted {mode} worker")
+
+
+def test_input_versions(exe, root, levels):
+    # Mutate just one invocation and undo before the parent sees its output.
+    # Every measurement comes from the actual solver.
+    def replaced(args, path, data, stage, occurrence):
+        old, stamp = path.read_bytes(), path.stat()
+        actual_run = decision.Worker.batch
+        count = 0
+
+        def invoke(command, *a, **kw):
+            nonlocal count
+            if stage not in command.proc.args:
+                return actual_run(command, *a, **kw)
+            count += 1
+            if count != occurrence:
+                return actual_run(command, *a, **kw)
+            path.write_bytes(data)
+            try:
+                os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                return actual_run(command, *a, **kw)
+            finally:
+                path.write_bytes(old)
+                os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+        output = io.StringIO()
+        argv = ["compare", *map(str, args), "--json", "--reuse", "--mirch", str(exe)]
+        with patch.object(decision.Worker, "batch", invoke), patch.object(sys, "argv", argv), \
+                redirect_stdout(output), redirect_stderr(io.StringIO()):
+            try:
+                decision.main()
+            except SystemExit as e:
+                assert e.code == 2, output.getvalue()
+        row = json.loads(output.getvalue())
+        assert row["status"] == "invalid" and row["winner"] is None, row
+        assert str(path) in row["error"] and "changed" in row["error"], row
+
+    deck = root / "revision.mi"
+    old = Path(__file__).with_name("revisions.mi").read_bytes()
+    new = old.replace(b"1V", b"450mV").replace(b"1nF", b"3nF")
+    args = [deck, "--b", "drive.value=.95V", "store.value=1.2nF", "--energy", "q", "drive", "1pJ"]
+    for data, joules in ((old, 1e-9), (new, .45**2 * 3e-9 * (1 - math.exp(-50/3)))):
+        deck.write_bytes(data)
+        row = json.loads(subprocess.check_output([exe, "compare", *args, "--json"], timeout=10))
+        assert row["winner"] == "A", row
+        assert math.isclose(row["history"]["A"][0]["values"]["drive.energy"], joules)
+    deck.write_bytes(old)
+    replaced(args, deck, new, "--batch", 1)
+    replaced(args, deck, new, "--inspect", 2)
+
+    # Identical relative filenames under distinct roots are independent.
+    # Catch a same-size change to a nested include between refinements.
+    for name, load in (("left", "1k"), ("right", "2k")):
+        folder = root / name
+        (folder / "models").mkdir(parents=True)
+        (folder / "cell.cir").write_text(
+            'V1 a 0 1\n.include "models/rail.inc"\nC1 b 0 1p ic=0\n'
+            '.tran to=8n init=given\n.measure t v(b) rise=1 level=.5\n')
+        (folder / "models/rail.inc").write_text('.include "load.inc"\n')
+        (folder / "models/load.inc").write_text(f"R1 a b {load}\n")
+    plan = root / "different.json"
+    plan.write_text(json.dumps(dict(cases={k: {"deck": f"{k}/cell.cir"} for k in ("left", "right")},
+                                    goals={"t": dict(unit="s", prefer="min", margin=1e-12)}, levels=levels)))
+    row = json.loads(subprocess.check_output([exe, "compare", plan, "--reuse"], timeout=10))
+    assert row["winner"] == "left", row
+    replaced([plan], root / "left/models/load.inc", b"R1 a b 3k\n", "--batch", 2)
+
+    # A dot component never changes the selected file. A symlink
+    # followed by ".." can change its enclosing directory.
+    tree = root / "left"
+    leaf = tree / "models/load.inc"
+    (tree / "models/link").symlink_to(root / "right/models")
+    inputs = decision.Inputs()
+
+    def record(name, include):
+        deck = tree / name
+        deck.write_text((tree / "cell.cir").read_text().replace("models/rail.inc", include))
+        row = json.loads(subprocess.check_output(
+            [exe, "--inspect", "--record-inputs", deck], timeout=10))
+        return row, deck, name
+
+    inputs.check(*record("base.cir", "models/load.inc"))
+    inputs.check(*record("via.cir", "models/link/../models/load.inc"))
+    leaf.write_text("R1 a b 3k\n")
+    alias = record("alias.cir", "models//./load.inc")
+    leaf.unlink()
+    try:
+        inputs.check(*alias)
+    except ValueError as error:
+        assert "changed" in str(error) and str(leaf) in str(error), error
+    else:
+        raise AssertionError("accepted different bytes for a ./ alias")
 
 
 def test_typed(exe):
@@ -281,6 +422,109 @@ def test_typed(exe):
     assert run(*edits, "--energy", "charge_in", "DRIVE", "1pJ", code=2)["status"] == "invalid"
     assert run(*edits, "--minimize", "half", "1ns", "--reuse")["winner"] == "dut.c=1nF"
     assert run("--vary", "supply", "1V", "2V", "--minimize", "half", "1ns", code=2)["status"] == "invalid"
+
+
+def test_event_limits(exe, root):
+    # The node name alone cannot tell an ordinary voltage from a thermal rise.
+    deck = root / "hot.cir"
+    deck.write_text("""V1 @N[dt] 0 pulse(0 1 0 10n 1n 20n 50n)
+R1 @N[dt] 0 10k rth=1k
+.tran to=15n maxstep=100p
+.measure hot v(@R1[dt]) rise=1 level=.05
+.measure safe v(@R1[dt]) settled lower=.05
+.measure voltage v(@N[dt]) settled upper=1.2
+""")
+    p = subprocess.run([exe, "compare", deck, "--vary", "R1.r", "10k", "12k",
+                        "--minimize", "hot", "1ps", "--minimize", "safe", "1ps",
+                        "--minimize", "voltage", "1ps"], capture_output=True, text=True, timeout=15)
+    assert p.returncode == 1 and "crossing #1 at 50 mK" in p.stdout, p
+    assert "50 mK ≤ v(@R1[dt])" in p.stdout and "v(@N[dt]) ≤ 1.2 V" in p.stdout, p
+
+
+def test_sections(exe):
+    deck = Path(__file__).with_name("corners").absolute() / "board.mi"
+    cmd = [exe, "compare", deck, "--reuse", "--minimize", "ready", "1ps",
+           "--b", "right.process.section=ss"]
+    report = subprocess.check_output(cmd, text=True, timeout=15)
+    assert "left.process=tt right.process=ss  (mixed sections" in report, report
+    assert "-60 µA ≤ i(feed) ≤ -40 µA" in report and "through 15 ns" in report, report
+    row = json.loads(subprocess.check_output([*cmd, "--json"], timeout=15))
+    assert row["winner"] == "A" and row["queries"]["ready"]["signal_unit"] == "A"
+    digest = hashlib.sha256(deck.with_name("models.lib").read_bytes()).hexdigest()
+    for case, sections in (("A", ("tt", "tt")), ("B", ("tt", "ss"))):
+        models = row["model_imports"][case]
+        assert (models["left.process"]["section"], models["right.process"]["section"]) == sections
+        assert all(model["sha256"] == digest for model in models.values())
+        # Solve sum((V - Vth)^2) = 0.4 V². Each diode contributes 100 µA/V².
+        threshold = .5 + math.sqrt(.2) if case == "A" else .55 + math.sqrt(.1975)
+        t = row["history"][case][-1]["values"]["ready"]
+        assert math.isclose(t, threshold * 10e-9, abs_tol=1e-14), t
+
+    # Both slow devices draw only 32 µA together at the top of the ramp.
+    p = subprocess.run([*cmd, "left.process.section=SS", "--json"],
+                       capture_output=True, text=True, timeout=15)
+    slow = json.loads(p.stdout)
+    assert p.returncode == 2 and slow["winner"] is None, slow
+    assert slow["failures"]["B"]["error"]["ready"] == "not_settled"
+    assert all(item["section"] == "ss" for item in slow["model_imports"]["B"].values())
+
+
+def test_nested_sections(exe, root):
+    # The exact same .lib file, hardlinked into two process directories,
+    # can load different cards through relative includes. A symlinked
+    # component declaration must still resolve from each import path.
+    fixture = Path(__file__).with_name("corners")
+    board = root / "board.mi"
+    board.write_text((fixture / "board.mi").read_text()
+                     .replace('"pair.mi"', '"first/pair.mi"', 1)
+                     .replace('"pair.mi"', '"second/pair.mi"', 1))
+    a, b = root / "first", root / "second"
+    for directory in (a, b):
+        (directory / "cards").mkdir(parents=True)
+        (directory / "pair.mi").symlink_to(fixture.resolve() / "pair.mi")
+        (directory / "cards/select.inc").write_text('.include "../leaf.inc"\n')
+    (a / "models.lib").write_text('.lib tt\n.include "cards/select.inc"\n.endl tt\n'
+                                  '.lib ss\n.model switch nmos (vto=.6 kp=200u)\n.endl ss\n')
+    os.link(a / "models.lib", b / "models.lib")
+    (a / "leaf.inc").write_text(".model switch nmos (vto=.5 kp=200u)\n")
+    (b / "leaf.inc").write_text(".model switch nmos (vto=.55 kp=200u)\n")
+    args = [exe, "compare", board, "--reuse", "--minimize", "ready", "1ps",
+            "--b", "right.process.section=ss"]
+
+    def inspect(outlier, delta):
+        text = subprocess.check_output(args, text=True, timeout=15)
+        assert ("different included bytes for left.process, right.process" in text) == outlier, text
+        row = json.loads(subprocess.check_output([*args, "--json"], timeout=15))
+        models = row["model_imports"]["A"]
+        assert models["left.process"]["sha256"] == models["right.process"]["sha256"]
+        for alias, directory in (("left.process", a), ("right.process", b)):
+            paths = (directory / "cards/select.inc", directory / "cards/../leaf.inc")
+            assert models[alias]["includes"] == [
+                dict(path=str(p), sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in paths]
+        assert "includes" not in row["model_imports"]["B"]["right.process"]
+        t = row["history"]["A"][-1]["values"]["ready"]
+        # (V - .5)^2 + (V - .5 - delta)^2 = .4 V²
+        expected = (.5 + delta/2 + math.sqrt(.2 - (delta/2)**2)) * 10e-9
+        assert math.isclose(t, expected, abs_tol=1e-14), t
+
+    inspect(True, .05)
+    (b / "leaf.inc").unlink()
+    (b / "leaf.inc").symlink_to(a / "leaf.inc")
+    inspect(False, 0)
+
+    # Frozen inspection must preserve paths and original hashes even
+    # after the include and its symlink target have disappeared.
+    with subprocess.Popen([exe, "--stream", "--inspect", "--reuse", "--record-inputs",
+                           "--experiment-only"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as worker:
+        print("first", board, file=worker.stdin, flush=True)
+        live = json.loads(worker.stdout.readline())
+        (a / "leaf.inc").unlink()
+        print("again -", file=worker.stdin, flush=True)
+        worker.stdin.close()
+        frozen = json.loads(worker.stdout.readline())
+        assert live["model_includes"] and frozen == dict(live, case="again")
+        assert worker.wait(timeout=5) == 0
 
 
 def test_cli(exe, root, levels):
@@ -369,6 +613,7 @@ if __name__ == "__main__":
     test_reactivation(levels)
     test_plateau(levels)
     test_local_plateau()
+    test_rounds()
     test_launch(Path(sys.argv[1]).absolute())
     race = json.loads(subprocess.check_output([
         sys.executable, ROOT / "tools/decision.py", ROOT / "bench/decision/race.json",
@@ -384,3 +629,7 @@ if __name__ == "__main__":
         test_direct(Path(sys.argv[1]).absolute(), Path(tmp))
         test_library(Path(sys.argv[1]).absolute(), Path(tmp))
         test_typed(Path(sys.argv[1]).absolute())
+        test_event_limits(Path(sys.argv[1]).absolute(), Path(tmp))
+        test_sections(Path(sys.argv[1]).absolute())
+        test_nested_sections(Path(sys.argv[1]).absolute(), Path(tmp))
+        test_input_versions(Path(sys.argv[1]).absolute(), Path(tmp), levels)

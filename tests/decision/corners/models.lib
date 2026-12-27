@@ -1,0 +1,6 @@
+.lib tt
+.model switch nmos (vto=.5 kp=200u)
+.endl tt
+.lib ss
+.model switch nmos (vto=.6 kp=200u)
+.endl ss

@@ -1,4 +1,5 @@
 #include "mi_experiment.hpp"
+#include "mi_net_hint.hpp"
 #include "mi_derived.hpp"
 #include "temperature.hpp"
 
@@ -220,6 +221,8 @@ struct Binder {
         if (e.kind == ExprKind::Name) {
             auto it = design.nodes.find(e.text);
             if (it != design.nodes.end()) return it->second;
+            auto hint = net_hint(design.nodes, e.text);
+            if (!hint.empty()) fail(e.source, "E_PROBE", "Unknown net or terminal " + e.text + hint);
         }
         fail(e.source, "E_PROBE", "Unknown net or terminal " + e.text + ". Use a declared net, pin or 0");
     }
@@ -296,6 +299,22 @@ struct Binder {
             check(e, 2);
             crossings(q, e.args[0].expr);
             q.count = count(e.args[1].expr, "crossing ordinal");
+        } else if (e.kind == ExprKind::Call && e.text == "settled") {
+            check(e, 1, {"lower", "upper", "from", "to"});
+            probe(q, e.args[0].expr);
+            q.metric = Metric::Settled;
+            auto dim = q.current ? current_dim : voltage_dim;
+            if (auto lo = field(e, "lower"))
+                q.lower = number(*lo, dim, "lower", ExperimentUse::Threshold, q.name);
+            if (auto hi = field(e, "upper"))
+                q.upper = number(*hi, dim, "upper", ExperimentUse::Threshold, q.name);
+            if (q.lower == -infinity && q.upper == infinity)
+                fail(e.source, "E_MEASURE", "settled needs lower=, upper= or both");
+            if (q.lower >= q.upper)
+                fail(e.source, "E_MEASURE", "settled requires lower < upper");
+            window(q,e);
+            if (q.from == q.to)
+                fail(e.source, "E_WINDOW", "settled requires a window of positive duration");
         } else if (e.kind == ExprKind::Call && e.text == "at") {
             check(e, 2);
             probe(q, e.args[0].expr);
@@ -309,7 +328,7 @@ struct Binder {
             q.metric = e.text == "min" ? Metric::Min : e.text == "max" ? Metric::Max : Metric::Integral;
             window(q, e);
         } else {
-            fail(e.source, "E_MEASURE", "Select at, min, max, integral, crossings(...).first or nth(crossings(...), n)");
+            fail(e.source, "E_MEASURE", "Select at, min, max, integral, settled, crossings(...).first or nth(crossings(...), n)");
         }
         return q;
     }

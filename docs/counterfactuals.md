@@ -39,6 +39,12 @@ predicts 37.5%. The exact range permitted by the data is **0–75%**.
 Packs average 1.5 H parts. Each passing pack consumes two.
 Mixing A and B achieves every fraction in between.
 
+A [paired timing experiment](../lab/paired/README.md) takes this a step
+further. Even every **triple** histogram and both pass rates can hide a
+loss of one in six working boards. Try choosing one extra factory reading
+before seeing its value. A [million-link string](../lab/paired/bank.md)
+needs only seven count classes in one exact yield calculation.
+
 Could a host script bound yield for a mesh given incomplete manufacturing
 data, without enumerating every batch? Try returning two populations that
 attain the extremes and a short argument that no population can do better.

@@ -43,4 +43,7 @@ to **4.394 µs**.
 out/mirch run examples/filter.mi --experiment charge dut.c=2nF
 ```
 
+Run `out/mirch --help mi` or `out/mirch --help native` for a complete
+example you can paste into a shell.
+
 [Process kits](docs/pdk.md) · [Known limits](docs/integration.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY.md)

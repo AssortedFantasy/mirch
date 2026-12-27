@@ -318,6 +318,16 @@ Rl b 0 {rl}
                     check(fast,key,answer["value"],tol)
 
 
+def eye_witness():
+    folder = Path(__file__).resolve().parents[2] / "lab/channel"
+    args = [sys.executable, folder/"eye.py", folder/"pair.json", "--deck", "high",
+            "--ramp", ".05", "--aperture", ".85", "1.3", "--jitter", ".05"]
+    signal = subprocess.check_output(args, timeout=10, text=True)
+    data = run(signal)
+    check(data, "sample", .2580080293388657, 1e-10)
+    subprocess.run([sys.executable, folder/"check_network.py", MIRCH], check=True, timeout=30)
+
+
 def controls():
     deck = RAMP + ".tran to=1 maxsteps=10\n.measure final v(b) at=1\n"
     answer = run(deck, "T1.td=1.2n", "T1.z0=50", "Rl.r=50")
@@ -353,6 +363,7 @@ if __name__ == "__main__":
         periodic()
         detuned()
         compare_periodic()
+        eye_witness()
     except Exception:
         print(f"Replay with python3 tests/line/check.py {MIRCH}", file=sys.stderr)
         raise

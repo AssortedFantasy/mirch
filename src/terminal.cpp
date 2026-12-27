@@ -67,6 +67,13 @@ string question(const Query& q, Analysis analysis) {
     if (analysis == Analysis::Tran) {
         if (q.metric == Metric::Value) return q.probe + " at " + coordinate(q.at);
         string window = "  " + span(q.from,q.to);
+        if (q.metric == Metric::Settled) {
+            string text = q.probe + " settled";
+            const char* u = q.current ? "A" : q.thermal ? "K" : "V";
+            if (q.lower != -infinity) text += " >= " + engineering(q.lower,u);
+            if (q.upper != infinity) text += " <= " + engineering(q.upper,u);
+            return text + window;
+        }
         if (q.metric == Metric::Fall || q.metric == Metric::Rise)
             return q.probe + (q.metric == Metric::Rise ? " rise " : " fall ") +
                    std::to_string(q.count) + " at " + engineering(q.level,q.current ? "A" : q.thermal ? "K" : "V") + window;
@@ -122,6 +129,8 @@ string missing(const string& status) {
     if (status=="no_crossing_in_window") return "no crossing found";
     if (status=="unresolved_jump") return "value unresolved across a jump";
     if (status=="uncertain_crossing") return "crossing unresolved";
+    if (status=="not_settled") return "outside at end";
+    if (status=="uncertain_settling") return "settling unresolved";
     if (status=="uncertain_extremum") return "extremum unresolved";
     if (status=="undefined_phase") return "undefined phase";
     return status;

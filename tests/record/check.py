@@ -44,6 +44,52 @@ assert r["request"]["asks"] == [args[-1]] and r["request"]["overrides"] == [args
 assert r["experiment"]["queries"][-1]["at"] == 2e-6
 assert r["experiment"]["derived"][0]["inputs"] == ["low","high"]
 assert run("check", *args, "--record")["record"] == r
+# The lightweight mode fingerprints the same bytes without binding its
+# output to a specific solver build or requiring the full source record.
+lite = dict(schema="mirch.inputs.v1", inputs=r["inputs"])
+assert run("--inspect", *args, "--record-inputs")["record"] == lite
+# Keep every bound observation, including derived inputs, while omitting
+# the netlist from each comparison request.
+short = run("--inspect", *args, "--experiment-only", "--record-inputs")
+assert short == dict(r["experiment"], record=lite, dc_voltages={"drive": 1})
+for flags in ((filt,), ("inspect", filt, "dut"), ("--stream",)):
+    proc = subprocess.run([exe, *flags, "--experiment-only"], capture_output=True, timeout=10)
+    assert proc.returncode == 2 and b"E_OPTION" in proc.stderr, flags
+assert run("check", *args, "--record-inputs")["record"] == lite
+case = run(*args, "--record-inputs", code=1)
+assert case["record"] == lite and case["results"] == plain["results"]
+for flags in (("--record",), ("--inspect", filt, "dut"), ("sensitivity", filt)):
+    proc = subprocess.run([exe, *flags, "--record-inputs"], capture_output=True, timeout=10)
+    assert proc.returncode == 2 and b"E_OPTION" in proc.stderr, flags
+
+
+# Inspect a sequence of designs before choosing what to solve. A
+# contradictory circuit can still be inspected. A malformed case must
+# not corrupt the next reply or make it look like a completed analysis.
+with tempfile.TemporaryDirectory(prefix="mirch inspect ") as tmp:
+    singular = Path(tmp)/"short.cir"
+    singular.write_bytes(b"V1 a 0 1\nV2 a 0 2\n.op\n.measure a v(a)\n")
+    waveform = Path(tmp)/"wave.cir"
+    waveform.write_text("Vp a 0 pwl(0 1 1n 1)\nVn b 0 -2\nI1 a b 3m\n.tran to=1n\n.measure q i(Vp) integral\n")
+    short = run("--stream", "--inspect", "--experiment-only",
+                data=f'supply "{waveform}" Vn.dc=-3.5\n'.encode())
+    assert short["dc_voltages"] == {"Vn": -3.5} and "devices" not in short, short
+    lines = (f'a {filt} --experiment charge dut.c=3nF --ask "{args[-1]}"\n'
+             'b - --experiment bandwidth\n'
+             'invalid - --experiment\n'
+             f'c "{singular}"\n'
+             f'd {filt} --experiment charge\n')
+    proc = subprocess.run([exe, "--stream", "--inspect", "--reuse", "--record-inputs"],
+                          input=lines, text=True, capture_output=True, timeout=10)
+    assert proc.returncode == 1, proc.stderr
+    a, b, invalid, c, d = map(json.loads, proc.stdout.splitlines())
+    assert invalid["case"] == "invalid" and invalid["status"] == "invalid"
+    assert invalid["solve"] == "not_run" and invalid["error"]["code"] == "E_OPTION"
+    for name, row, binding in (("a", a, args), ("b", b, (filt, "--experiment", "bandwidth")),
+                               ("c", c, (singular,)), ("d", d, (filt, "--experiment", "charge"))):
+        expected = run("--inspect", "--record-inputs", *binding)
+        assert row == dict(expected, case=name, status="ok", solve="not_run"), row
+
 
 with tempfile.TemporaryDirectory(prefix="mirch record λ ") as tmp:
     root = Path(tmp)

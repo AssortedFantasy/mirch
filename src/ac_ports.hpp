@@ -15,13 +15,18 @@ struct Segment {
 
 // One immutable binding apart from opt.freq. The session discards this
 // object before changing any other input, including the selected model.
+struct PoleCheck;
 struct AcSweep {
     System derivatives;
     Entries matrix;
     std::unique_ptr<Linear> factor;
     // Return the number of complex unknowns, including line and ladder
     // ports. A supplied fast path can instead fill answers and return zero.
-    int assemble(const Circuit&, Stats&, Results* fast = nullptr);
+    int assemble(const Circuit&, Stats&, Results* fast = nullptr, PoleCheck* deferred = nullptr);
+    struct Mesh;
+    std::shared_ptr<const Mesh> mesh;
+    bool mesh_declined = false;
+    bool solve_mesh(const Circuit&, double omega, Results&, Stats&);
     Results solve(const Circuit&, Stats&, bool generic);
 };
 
@@ -34,6 +39,10 @@ void append_ac_matrix(const System&, double omega, Entries&, bool transpose = fa
 // is replaced by the solution. An empty low part means exact zero.
 Vec solve_ac_linear(const Circuit&, const Entries&, Linear&, Vec&, Stats&, bool dc = false);
 
+// Optional exact constraints on a failed component. The solver still
+// checks the corrected high and low parts against every original equation.
+using AcProjection = std::function<bool(int, Vec&, Vec&)>;
+
 // One frequency, several right hand sides. The caller keeps the matrix
 // and its solver exclusive to these drives until the last one is solved.
 class AcDrives {
@@ -44,7 +53,7 @@ class AcDrives {
     bool ready = false;
 public:
     AcDrives(const Circuit&, const Entries&, Linear&);
-    Vec solve(Vec&, Stats&, bool refine = false);
+    Vec solve(Vec&, Stats&, bool refine = false, const AcProjection& = {});
 };
 
 Result measure_phasor(Phasor value, const Query& q);

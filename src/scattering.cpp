@@ -1,4 +1,7 @@
 #include "scattering.hpp"
+#include "port_reference.hpp"
+#include "line_phasor.hpp"
+#include "port_balance.hpp"
 #include "physics_models.hpp"
 
 #include <cmath>
@@ -47,11 +50,15 @@ void validate(const Circuit& c, const vector<WavePort>& ports) {
 vector<Phasor> point(const Circuit& c, const vector<WavePort>& ports, AcSweep& sweep, Stats& stats) {
     // Apply terminations only after linearizing the original, unloaded DC
     // operating point. Reuse the same device derivatives for the whole sweep.
-    const int base = sweep.assemble(c,stats);
+    PoleCheck pole;
+    const int base = sweep.assemble(c,stats,nullptr,&pole);
     if (ports.size() > size_t(std::numeric_limits<int>::max()/2 - base))
         throw Error("E_AC_SIZE", "Too many port variables for the AC matrix.");
     const int count = int(ports.size());
     for (int i=0; i<count; ++i) terminate(sweep.matrix,base+i,ports[i]);
+    // An open line may be singular at a cardinal angle, even though the
+    // terminated measurement is perfectly well posed there.
+    pole.verify(sweep.matrix,2*(base+count),stats);
     AcDrives drives(c, sweep.matrix, *sweep.factor);
     vector<Phasor> s(size_t(count)*count);
     Vec x(2*(base+count));
@@ -61,7 +68,9 @@ vector<Phasor> point(const Circuit& c, const vector<WavePort>& ports, AcSweep& s
         if (p >= 0) x[2*p] = 1/z;
         if (n >= 0) x[2*n] = -1/z;
         x[2*(base+j)] = 1;
-        auto tail = drives.solve(x,stats,true);
+        auto tail = drives.solve(x,stats,true,[&](int bad, Vec& high, Vec& low) {
+            return balance_null(c,ports,j,bad,high,low);
+        });
         for (int i=0; i<count; ++i) {
             // One volt incident. Normalize each voltage wave by sqrt(Z)
             // before taking the ratio, even with unequal references.
@@ -78,29 +87,58 @@ vector<Phasor> point(const Circuit& c, const vector<WavePort>& ports, AcSweep& s
             s[size_t(i)*count+j] = {value(k),value(k+1)};
         }
     }
+    // Each pair of transmissions is computed from two different RHSs.
+    // In an RC network the normalized complex values must be reciprocal.
+    // A tiny absolute difference can be the whole signal at a weak tap.
+    if (std::all_of(c.devices.begin(),c.devices.end(),[](const Device& d){
+            return d.kind == Kind::R || d.kind == Kind::C;
+        })) {
+        for (int i=0; i<count; ++i) for (int j=0; j<i; ++j) {
+            auto a = s[size_t(i)*count+j], b = s[size_t(j)*count+i];
+            // Near a null, allow for roundoff in the extended-precision
+            // residual at one volt incident. Apply that test in BOTH
+            // directions, as voltage ratios can differ by many decades.
+            auto [lo,hi] = std::minmax(ports[i].ohms,ports[j].ohms);
+            const auto floor = 8 * std::numeric_limits<long double>::epsilon() *
+                               std::sqrt(static_cast<long double>(lo)/hi);
+            if (std::abs(a-b) > floor + 1e-8*std::max(std::abs(a),std::abs(b)))
+                throw Error("E_RESIDUAL","Cannot resolve reciprocal transmission between ports " +
+                            std::to_string(j+1) + " and " + std::to_string(i+1) +
+                            ". Check impedance ratios or a possible transmission null.");
+        }
+    }
     return s;
 }
 } // namespace
 
-vector<vector<Phasor>> scattering(Circuit& c, const vector<WavePort>& ports, const Vec& hz, Stats& stats) {
+bool rc_waves(const Circuit&, const vector<WavePort>&, const Vec&, vector<vector<Phasor>>&, Stats&);
+
+vector<vector<Phasor>> scattering(Circuit& c, const vector<WavePort>& ports, const Vec& hz, Stats& stats,
+                                  bool generic) {
     validate(c,ports);
     if (hz.empty()) throw Error("E_AC_FREQ", "Specify at least one AC frequency.");
+    vector<vector<Phasor>> points;
+    if (!generic && rc_waves(c,ports,hz,points,stats)) return points;
+    points.clear();
+    Circuit local;
+    vector<WavePort> shifted;
+    bool rebase = local_references(c,ports,local,shifted);
+    Circuit& circuit = rebase ? local : c;
     struct Restore {
         double& value;
         double original;
         ~Restore() { value = original; }
-    } restore{c.opt.freq,c.opt.freq};
+    } restore{circuit.opt.freq,circuit.opt.freq};
     AcSweep sweep;
-    vector<vector<Phasor>> points;
     for (double f : hz) {
-        c.opt.freq = f;
+        circuit.opt.freq = f;
         try {
-            points.push_back(point(c,ports,sweep,stats));
+            points.push_back(point(circuit,rebase ? shifted : ports,sweep,stats));
         } catch (const Error& e) {
             throw Error(e.code,"AC point " + std::to_string(points.size()+1) + " · " + e.what());
         }
     }
-    stats.method = "ac-waves";
+    stats.method = rebase ? "ac-waves-local" : "ac-waves";
     return points;
 }
 

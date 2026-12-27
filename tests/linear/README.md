@@ -184,3 +184,7 @@ a perfect residual would miss the mistake. Move the product through
 each of the four columns and require a singularity diagnostic in every
 case. A second test checks exact manufactured solutions on changing
 unsymmetric matrices with permuted pivot rows, including a sparsity edit.
+
+For wide separators the solver also considers a second graph direction.
+See the [stitched supply grid](../../bench/linear/README.md#does-a-narrower-cut-save-a-whole-simulation)
+for the ordering rule, end-to-end measurements and limitations.

@@ -98,8 +98,10 @@ def run(cmd, cwd):
     return res.stdout
 
 
-def mirch(exe, case, cwd):
-    cmd = [exe, "ports", HERE/f"{case.deck}.cir", case.edit]
+def mirch(exe, case, cwd, *, deck=None):
+    cmd = [exe, "ports", deck or HERE/f"{case.deck}.cir"]
+    if case.edit:
+        cmd.append(case.edit)
     for p in case.ports:
         cmd.extend(["--port", p])
     if len(case.hz) > 1:
@@ -141,14 +143,14 @@ def ngspice(exe, case, cwd):
                     for b in (1, 2, 3)] for a in (1, 2, 3)]
 
 
-def check(case, points):
+def check(case, points, *, limit=2e-9):
     worst = 0.
     for (hz, s), freq, ref in zip(points, case.hz, case.expected, strict=True):
         if hz != freq:
             raise ValueError(f"expected {freq} Hz, got {hz} Hz")
         for i, (measured, predicted) in enumerate(zip(s, ref, strict=True), 1):
             for j, (x, y) in enumerate(zip(measured, predicted, strict=True), 1):
-                tol = 2e-9
+                tol = limit
                 if case.deck == "foil" and (i == 3) != (j == 3):
                     # Don't let the absolute budget erase a tiny monitor wave.
                     tol = min(tol, 2e-6*abs(y))

@@ -114,6 +114,33 @@ static void tiny_junctions(void) {
     mirch_bsim4_destroy(d);
 }
 
+// Keep the external drain at zero. Only the internal contact moves.
+// A gate at 1 V erases this difference in Vgs - (Vgs - Vds).
+// Compare both orientations at 7 aV with the same side at 58 pV.
+static void tiny_vds(MirchBsim4 *d, int n, int drain) {
+    double v[MIRCH_BSIM_MAX] = {0};
+    int sign = pmos ? -1 : 1;
+    v[1] = sign;
+    for (int k = 4; k < n; ++k)
+        if (strstr(mirch_bsim4_suffix(d,k), "gate")) v[k] = sign;
+    int side = reverse ? -1 : 1;
+    v[drain] = side * sign * 0x1p-57;
+    const MirchBsim4Eval tiny = eval(d, v);
+    MirchBsim4Point point = {0};
+    if (mirch_bsim4_point(d, v, &point) || point.vds != side * 0x1p-57)
+        fail("tiny intrinsic Vds", drain, 0, point.vds, side * 0x1p-57);
+    v[drain] = side * sign * 0x1p-34;
+    const MirchBsim4Eval resolved = eval(d, v);
+    for (int j = 0; j < n; ++j) {
+        if (fabs(tiny.c[j][drain]-resolved.c[j][drain]) > 1e-23)
+            fail("one-sided dQ/dV", j, drain, tiny.c[j][drain], resolved.c[j][drain]);
+    }
+    // A subsequent zero must retain the exact equilibrium convention.
+    v[drain] = 0;
+    if (mirch_bsim4_point(d,v,&point) || point.vds != 0)
+        fail("zero after reversal", drain, 0, point.vds, 0);
+}
+
 static void exercise(void) {
     MirchBsim4Param model[] = {
         parameter(1, "rgatemod", rg), parameter(1, "rbodymod", rb),
@@ -169,6 +196,7 @@ static void exercise(void) {
         fail("cached point", 0, 0, 0, 1);
     shift_test(d, v, n);
     check(d, v, n, body, source);
+    tiny_vds(d, n, drain);
     mirch_bsim4_destroy(d);
 }
 

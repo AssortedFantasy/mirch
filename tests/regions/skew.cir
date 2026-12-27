@@ -1,0 +1,14 @@
+Va src_a 0 pulse(0 1 0 1n 1n 4n 10n)
+Ra src_a a 1k
+Ca a 0 1p
+Vb src_b 0 pulse(0 1 1.1n .7n 2n 4n 10n)
+Rb src_b b 1k
+Cb b 0 2p
+.tran to=10 maxsteps=30
+.measure pos v(a,b) max
+.measure neg v(b,a) max
+.measure first v(a,b) rise=1 level=.35
+.measure million v(a,b) rise=1000000 level=.35
+.measure billion v(a,b) rise=1000000000 level=.35
+.measure late v(a,b) fall=1000000000 level=.35
+.measure last_min v(a,b) min from=9.99999999

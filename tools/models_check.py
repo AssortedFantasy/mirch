@@ -79,6 +79,8 @@ def check(temp, family, param, ps):
             names = {item["kit"] for item in kits}
             if not {"gf180", "freepdk45", "ptm-22hp", "asap7"} <= names:
                 raise ValueError("PDK list after relocation failed")
+            if "tools/pdk_cells.py" in manifest["artifacts"]:
+                run(temp, [copy/"mirch", "pdk", "cells", temp/"absent"], error="process.json")
         decision = run(temp, [copy/"mirch", "compare", ROOT/"examples/filter.mi", "--experiment",
                               "charge", "--vary", "dut.c", "1nF", "2nF", "--minimize", "rise", "1ns", "--json"])
         if decision["winner"] != "dut.c=1nF":

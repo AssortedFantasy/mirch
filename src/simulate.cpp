@@ -52,6 +52,13 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
             throw Error("E_OPTION","--stage-charge requires a transient without prebias, lines, traces or races.");
         return stage_charge(c,stats);
     }
+    // A timestamp of the last valid entry needs evidence through the
+    // window end. Do not hand it to a path that only ranks individual edges.
+    bool needs_suffix = std::any_of(c.queries.begin(),c.queries.end(),[](const Query& q) {
+        return q.metric == Metric::Settled;
+    });
+    if (needs_suffix && !flags.races.empty())
+        throw Error("E_RACE", "Settling needs a measured trajectory. Run --race separately.");
     bool generic = flags.strategy == Strategy::Generic || c.prebias;
     if (c.prebias && !flags.races.empty())
         throw Error("E_RACE", "Prebias requires the general transient solver.");
@@ -100,18 +107,21 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
         std::fputc('\n', trace.get());
     } else if (!delayed && !generic && !general && flags.strategy != Strategy::Fold) {
         Results out;
-        if (flags.strategy == Strategy::Feed && !c.queries.empty()) {
-            if (flags.reuse && feed_reuse(c, out, stats)) return out;
-            if (feed(c, out, stats)) return out;
+        if (!needs_suffix) {
+            if (flags.strategy == Strategy::Feed && !c.queries.empty()) {
+                if (flags.reuse && feed_reuse(c, out, stats)) return out;
+                if (feed(c, out, stats)) return out;
+            }
+            if (flags.strategy == Strategy::Logic &&
+                (flags.reuse ? logic_reuse(c,out,stats) : logic(c,out,stats))) return out;
+            if (flags.strategy == Strategy::Extract && extracted(c, out, stats)) return out;
+            if (flags.strategy == Strategy::Memory && memory(c, out, stats)) return out;
+            if (flags.strategy == Strategy::Auto && polynomial_kcl(c,out,stats))
+                return out;
         }
-        if (flags.strategy == Strategy::Logic &&
-            (flags.reuse ? logic_reuse(c,out,stats) : logic(c,out,stats))) return out;
-        if (flags.strategy == Strategy::Extract && extracted(c, out, stats)) return out;
-        if (flags.strategy == Strategy::Memory && memory(c, out, stats)) return out;
-        if ((flags.strategy == Strategy::Auto && polynomial_kcl(c,out,stats)) ||
-            rc_pulse(c, out, stats) || exact_rc(c, out, stats) ||
-            modal(c, out, stats) || analog(c, out, stats) ||
-            (flags.strategy == Strategy::Auto && trajectories(c,flags,out,stats)))
+        if (rc_pulse(c, out, stats) || exact_rc(c, out, stats)) return out;
+        if (!needs_suffix && (modal(c, out, stats) || analog(c, out, stats) ||
+            (flags.strategy == Strategy::Auto && trajectories(c,flags,out,stats))))
             return out;
     }
     Meter meter(c);

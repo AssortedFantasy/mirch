@@ -5,6 +5,34 @@
 
 namespace mirch::input {
 
+template<class Read>
+void thermal_resistor(Cursor& in, Device& d, double ohms, Read read) {
+    Fields fields(in);
+    auto field = [&](const string& key, double fallback, bool required = false) {
+        return read(key,fields.take(key,required),fallback);
+    };
+    double r = positive(field("rth",0,true), "rth");
+    double c = field("cth",0), beta = field("beta",0), tnom = field("tnom",27);
+    fields.finish();
+    if (!std::isfinite(1/r) || !std::isfinite(1/ohms) || c < 0 || beta < 0 || tnom <= -273.15)
+        fail("thermal resistor requires finite conductances, nonnegative cth and beta, "
+             "and tnom above absolute zero", "E_RANGE");
+    d.kind = Kind::Physics;
+    d.physics = std::make_shared<PhysicsDeviceData>();
+    d.physics->model = &thermal_resistor_model();
+    d.physics->params = {ohms,r,c,beta,tnom,0};
+}
+
+inline void validate_thermal_resistor(const Device& d, double celsius) {
+    // In this network a body can warm above ambient, where the NTC
+    // conductance only increases. Do not silently start with an open.
+    const auto& p = d.physics->params;
+    double ref = p[4]+273.15, ambient = celsius+273.15;
+    double g = std::exp((p[3]/ref)*((ambient-ref)/ambient))/p[0];
+    if (!(g > 0 && std::isfinite(g)))
+        fail(d.origin + " " + d.name + " ambient conductance out of range", "E_RANGE");
+}
+
 // Ypad D1 D2 rth=35 cth=10u
 // Yboard Ypad Xother.D3 rth=70
 // Name devices rather than nets so an electrical node can never carry heat.
@@ -23,7 +51,7 @@ struct ThermalCases {
             in = look;
         }
         if (part.children.empty())
-            fail(d.name + " expects a self-heating diode or thermal case before rth", "E_THERMAL");
+            fail(d.name + " expects a self-heating device or thermal case before rth", "E_THERMAL");
         Fields fields(in);
         double r = positive(read("rth", fields.take("rth", true)), "rth");
         double c = read("cth", fields.take("cth"));
@@ -48,7 +76,7 @@ struct ThermalCases {
             for (const auto& name : children) {
                 auto it = instances.find(lower(name));
                 if (it == instances.end() || thermal_sink_pin(devices[it->second]) < 0)
-                    fail(part.origin + " " + part.name + " expected a self-heating diode or thermal case named " +
+                    fail(part.origin + " " + part.name + " expected a self-heating device or thermal case named " +
                          name, "E_THERMAL");
                 int child = it->second;
                 if (parent[child] >= 0)

@@ -545,6 +545,80 @@ struct Partition {
         return true;
     }
 
+    // On a network with directional layers a breadth-first cut can
+    // expose every layer at once. Find a second direction by walking
+    // across the median layer. Half the sum or difference of two graph
+    // distances still changes by at most one along every edge.
+    void project_cut(int first, int end, int& lo, int& hi, int& cut) {
+        int n = end-first;
+        auto walk = [&](int seed) {
+            for (int i = first; i < end; ++i) level[order[i]] = -1;
+            bfs(seed);
+        };
+        for (int i = first; i < end; ++i) scratch[order[i]] = level[order[i]];
+        walk(queue[lo]);
+        int far = n-1;
+        while (scratch[queue[far]] != cut) --far;
+        walk(queue[far]);
+
+        // Keep level and scratch intact until the winning cut is known.
+        auto height = [&](int j, int sign) {
+            return int((static_cast<std::int64_t>(scratch[j]) + sign*level[j]) >> 1);
+        };
+        auto boundary = [&](int j, int h, int sign) {
+            for (int p = start[j]; p < start[j+1]; ++p) {
+                int v = edges[p];
+                if (level[v] >= 0 && height(v,sign) > h) return true;
+            }
+            return false;
+        };
+        struct Layer { int count = 0, exposed = 0; };
+        vector<Layer> layers;
+        int direction = 0, best = 0;
+        double score = .8*(hi-lo);
+        for (int sign : {1,-1}) {
+            int low = height(order[first],sign), high = low;
+            for (int i = first; i < end; ++i) {
+                int h = height(order[i],sign);
+                low = std::min(low,h);
+                high = std::max(high,h);
+            }
+            layers.assign(high-low+1,{});
+            for (int i = first; i < end; ++i) {
+                int j = order[i], h = height(j,sign);
+                ++layers[h-low].count;
+                if (boundary(j,h,sign)) ++layers[h-low].exposed;
+            }
+            int count = 0;
+            for (int h = low; h <= high; ++h) {
+                count += layers[h-low].count;
+                int width = layers[h-low].exposed;
+                int left = count-width, right = n-count;
+                if (width < 3 || std::min(left,right) < n/3) continue;
+                double trial = width*(1+2.*std::abs(left-right)/n);
+                if (trial < score) {
+                    score = trial;
+                    direction = sign;
+                    best = h;
+                    lo = left;
+                    hi = count;
+                }
+            }
+        }
+        if (!direction) {
+            for (int i = first; i < end; ++i) level[order[i]] = scratch[order[i]];
+            return;
+        }
+        // Only points of the cut touching the high side are needed.
+        // Every other point at this height can join the low side.
+        for (int i = first; i < end; ++i) {
+            int j = order[i], h = height(j,direction);
+            queue[j] = h > best ? 2 : h == best && boundary(j,h,direction);
+        }
+        for (int i = first; i < end; ++i) level[order[i]] = queue[order[i]];
+        cut = 1;
+    }
+
     void split(int first, int end, bool try_local = true) {
         int n = end - first;
         if (n <= 64) return leaf(first, n);
@@ -605,6 +679,9 @@ struct Partition {
             for (int p = first; p < end; ++p) level[order[p]] = -2;
             return;
         }
+        // Reserve the extra graph walks for unusually wide layers.
+        if (hi-lo >= 12 && 1LL*(hi-lo)*(hi-lo) > n)
+            project_cut(first,end,lo,hi,cut);
         if (hi-lo >= 3 && hi-lo <= n/4) {
             mid = first + lo;
             stop = end - (hi-lo);
@@ -847,11 +924,13 @@ struct Sparse {
         terms.clear();
         terms.reserve(a.row.size());
         vector<int> rank(n, -1), seen(n, -1), free_rows;
-        struct Frame { int col; size_t next; };
+        auto& scan = degree;  // ordering is finished, reuse its storage
+        struct Frame { int col, left; size_t next; };
         vector<Frame> stack;
         for (int k = 0; k < n; ++k) {
             auto& c = columns[k];
             c.panel = false;
+            scan[k] = -1;
             c.begin = terms.size();
             free_rows.clear();
             // Iterative DFS over previous L columns avoids call-stack
@@ -861,14 +940,18 @@ struct Sparse {
                 seen[r] = k;
                 int p = rank[r];
                 if (p < 0) free_rows.push_back(r);
-                else stack.push_back({p, columns[p].split});
+                else {
+                    const auto& dep = columns[p];
+                    int left = scan[p] >= 0 ? scan[p] : int(dep.end-dep.split);
+                    stack.push_back({p,left,dep.split});
+                }
             };
             int j = order[k];
             for (int t = a.col[j]; t < a.col[j+1]; ++t) {
                 visit(a.row[t]);
                 while (!stack.empty()) {
                     Frame& f = stack.back();
-                    if (f.next < columns[f.col].end) {
+                    if (f.left-- > 0) {
                         visit(terms[f.next++].index);
                     } else {
                         terms.push_back({f.col});
@@ -883,6 +966,22 @@ struct Sparse {
             ++stats.factor_columns;
             update<false>(a, k);
             rank[c.row] = k;
+            // Suppose this DFS reached pivot p and the new pivot row
+            // occurs in L(:,p). All still-free rows in L(:,p) occur in
+            // L(:,k) too. After visiting the new pivot, scanning any
+            // trailing free rows would only rediscover them. Prune
+            // precisely that suffix, preserving DFS order and every
+            // numeric entry, even with unsymmetric stamps and zeros.
+            for (size_t t = c.begin; t < c.split; ++t) {
+                int p = terms[t].index;
+                if (scan[p] >= 0) continue;
+                const auto& dep = columns[p];
+                if (dep.end-dep.split < 12) continue;
+                size_t stop = dep.end;
+                while (stop > dep.split && rank[terms[stop-1].index] < 0) --stop;
+                if (stop > dep.split && terms[stop-1].index == c.row)
+                    scan[p] = int(stop-dep.split);
+            }
         }
         // Avoid setup on narrow factors. Reuse the now-dead rank map.
         if (terms.size() > 16*size_t(n)) group_lower(rank);

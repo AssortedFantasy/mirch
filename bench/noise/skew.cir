@@ -1,0 +1,10 @@
+* Paired readout at thermal equilibrium. Two 10 pF storage nodes share a return.
+Ra a 0 100k
+Rb b 0 100k
+Rlink a b 10k
+Ca a 0 10p
+Cb b 0 10p
+.ac freq=1k
+.measure left v(a) mag
+.measure right v(b) mag
+.end

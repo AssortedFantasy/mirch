@@ -125,25 +125,146 @@ errors and a topology edit.
 
 ## Use ordinary Python
 
-From the repository root, run `python3 bench/session/width.py` for a complete
-example. The [small client](../bench/session/study.py) uses only the standard
-library. It freezes one file at the first request, including any native
-includes. Each edit creates a new design in the calling program.
+The [Python client](../python/mirch/__init__.py) uses the standard library
+on Linux with Python 3.10+. Build the simulator as usual. From the root
+of the checkout, set two paths. You can now work from another directory.
 
-```python
-from bench.session.study import study
-
-with study("tests/mi_experiment/filter.mi", experiment="charge") as base:
-    slower = base.edit("dut.r", "2kOhm")
-    for design in (base, slower, base):
-        answer = design.ask(reading="at(step.v(out), 2us)")
-        print(answer.value("reading", "V"))
+```sh
+make -s -j4
+export MIRCH_ROOT="$PWD"
+export PYTHONPATH="$MIRCH_ROOT/python${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
-Inspect `answer.status(name)` for an optional event. A missing crossing leaves
-other measurements available. The client raises an exception if the deck is
-invalid or the solve fails. The full response stays available in `answer.row`
-when the solve succeeds. A subsequent `ask` can run a new analysis.
+Alternatively, run `python3 -m pip install .` in an active virtual
+environment instead of setting `PYTHONPATH`. The local `mirch-client`
+distribution installs the Python module only. Supply a trusted executable
+path with `mirch=` in either case.
+
+```python
+from os import environ
+from pathlib import Path
+from mirch import study
+
+root = Path(environ["MIRCH_ROOT"])
+with study(root / "examples/filter.mi", mirch=root / "out/mirch",
+           experiment="charge") as base:
+    slower = base.edit("dut.c", "3nF")
+    for design in (base, slower, base):
+        answer = design.ask(reading="at(step.v(out), 2us)")
+        print(answer.value("reading", "V"), answer.status("high"))
+    tone = slower.experiment("bandwidth").ask()
+    print(tone.value("lag", "deg"))
+```
+
+The middle run reaches 487 mV at 2 µs and misses the high crossing.
+The last transient recovers the original 865 mV. The AC run uses the
+larger capacitor. Each `edit` and `experiment` returns a new design,
+retaining all previous edits except a field you replace. Extra probes
+last one `ask`. Use `probes={"name": "expression"}` on `study` to request
+them every time. Native decks accept bodies such as `"v(out) at=2u"`.
+
+- `answer.complete` is false if any measurement was unavailable. Inspect
+  `answer.status(name)` for the reason. `value(name, unit)` raises
+  `ValueError` for a missing value or wrong unit, and `KeyError` for an
+  unknown name. The entire reply is in `answer.row`.
+- Catch `mirch.CaseError` inside the block to try another design. Check
+  `error.solve` for `not_run` (invalid input) or `failed` (solver failure),
+  `error.code` for the diagnostic and `error.row` for details.
+- The first request names the file. All later requests use the frozen
+  snapshot, even after a failed case. Start a new study for a changed file
+  or if the first request failed before loading the design.
+- Catch `mirch.WorkerError` around the block for a transport error, internal
+  error, inconsistent reply, timeout or unexpected exit. The study closes.
+  It never silently retries. `timeout=120` sets the default seconds per
+  request and for shutdown. Replies are limited to 16 MiB. Use a separate
+  study per thread or process.
+
+Pass `generic=True` to request the general solver, `osdi=path` for a
+trusted module or `record=True` for [run records](#pass-a-run-to-another-engineer).
+With records, the client checks each bound request and the measurement
+names and units. It rejects a changed build, module or new input hash
+after the first recorded binding. The records live only in your replies.
+For durable plans and restart, use the [study runner](../tools/study.md).
+
+With the [three-corner ASAP7 project](pdk.md#run-one-design-at-several-corners),
+select the module that goes with the cards and switch corners in memory.
+Use the verified manifest to move every named model import together.
+
+```python
+from mirch import ProcessCorners
+
+project = root / "out/fins"
+with study(project / "inverter.mi", mirch=root / "out/models/mirch",
+           osdi=project / "process.osdi", record=True) as cell:
+    corners = ProcessCorners.bind(project, cell.ask())
+    for corner in corners.sections:
+        result = corners.ask(cell, corner)
+        print(corner, result.value("fall_delay", "s"))
+```
+
+Changing just one of two imports can [reverse a receiver verdict](../examples/python/corners.md).
+Try the [two-probe experiment](../examples/python/README.md) to see how
+a script can distinguish two circuits with identical voltage traces.
+
+### Ask independent questions in groups
+
+When you know several edits in advance, `ask_many` can overlap the
+simulator’s work with sending the next requests. Supply any iterable of
+designs from **one study**. Results arrive in input order. For example,
+the middle edit below has the wrong dimension. The last one still runs.
+
+```python
+from mirch import ask_many, CaseError
+
+with study(root / "examples/filter.mi", mirch=root / "out/mirch",
+           experiment="charge") as base:
+    sizes = ["1nF", "3s", "3nF"]
+    designs = (base.edit("dut.c", size) for size in sizes)
+    results = ask_many(designs, probes={"reading": "at(step.v(out), 2us)"})
+    for size, result in zip(sizes, results, strict=True):
+        if isinstance(result, CaseError):
+            print(size, result.code)
+        else:
+            print(size, result.value("reading", "V"), result.status("high"))
+```
+
+Each rejected or failed case yields a `CaseError` **as a value**. Missing
+measurements still belong to an `Answer`. A `WorkerError` closes the study
+and raises before any result from the affected chunk is released.
+
+The iterator reads and checks a whole chunk before yielding its first
+result. It defaults to `chunk_size=32` and accepts 1 through 128. Breaking
+early can leave some completed work unused. No replies remain in flight.
+For adaptive loops, use `design.ask()` to decide each edit after seeing
+the previous result. Reduce the chunk size for large records. Each chunk
+allows 16 MiB of replies, and multi-case chunks allow 16 MiB of requests.
+The timeout runs until the next complete reply and restarts on each row.
+
+## Inspect before solving
+
+Check what a script actually changed. The second case below selects a
+different experiment and returns to the original component values.
+
+```sh
+out/mirch --stream --inspect --reuse <<'CASES'
+loaded examples/filter.mi --experiment charge dut.c=3nF
+nominal - --experiment bandwidth
+CASES
+```
+
+Each successful reply contains the full `--inspect` object plus `case`,
+`status=ok` and `solve=not_run`. Inspecting a circuit checks bindings and
+prepares models. Even two contradictory voltage sources can pass this
+step. Request a simulation to find out whether the circuit solves.
+Use `--record-inputs` to include the fingerprints of the files read.
+
+For a large circuit add `--experiment-only` to `--inspect`. This keeps
+the analysis settings, observations and imports, skipping the netlist,
+bindings and model cards. The `dc_voltages` object maps each constant
+independent voltage source to its signed voltage in volts after overrides.
+A time-dependent source is absent even if all its samples have the same
+value. This is how [compare](../bench/decision/README.md) checks its
+energy conversion without transferring every device for every edit.
 
 ## Line protocol
 
@@ -186,7 +307,9 @@ CASE DECK [--experiment NAME] [NAME=VALUE ...] [--ask "MEASUREMENT" ...]
   use of future inputs or the time hardware would need.
 * `stats.elaboration` reports `fresh` for independent loads, `read` for a new
   snapshot, `rebind` for a new binding, `patch` for direct field updates and
-  `probe` for changed requests resolved on an existing layout. The
+  `probe` for changed requests resolved on an existing layout. Native
+  `tran.maxstep`, `tran.rtol` and `tran.atol` overrides can use the same patch
+  path as device edits. Each row starts with the deck's controls. The
   [frequency override](#sweep-a-frequency) uses `frequency` for both input
   formats. Other checked edits rebind the parsed program. See the
   [coupled-line experiment](../bench/session/README.md) for cost and accuracy.
@@ -226,4 +349,17 @@ record. The 3 nF example exits 1 and preserves the measurements it did find.
   identify a private project. Check before publishing a record. Treat trusted
   model libraries as immutable while in use.
 
-Normal output without `--record` stays unchanged.
+For a cheaper check across many processes, `--record-inputs` returns
+`record.schema = mirch.inputs.v1` and the same `record.inputs` array.
+It skips the executable and module fingerprints, request and experiment
+metadata. Use it on runs, checks, simulation streams and full JSON
+inspections. Select one recording mode. Both need the OpenSSL 3 runtime.
+Ordinary runs omit the record.
+
+```sh
+out/mirch --inspect examples/filter.mi --experiment charge --record-inputs
+out/mirch run examples/filter.mi --experiment charge --record-inputs
+```
+
+The [comparison tool](../bench/decision/README.md#when-a-file-changes-during-comparison)
+uses these fingerprints to catch edits between inspection and simulation.

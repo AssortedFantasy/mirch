@@ -1,4 +1,5 @@
 #include "magnetics.hpp"
+#include "line_phasor.hpp"
 #include "ac_ports.hpp"
 #include "storage.hpp"
 #include "dc.hpp"
@@ -58,18 +59,8 @@ void linearize(const Circuit& c, const vector<Segment>& ports, size_t lines, Sta
     linearize_at(local,state);
 }
 
-void stamp_ports(const Circuit& c, const vector<Segment>& ports, Entries& matrix) {
-    auto add = [&](int row, int col, Phasor x) {
-        if (row < 0 || col < 0) return;
-        if (x.real()) {
-            matrix.push_back({2*row, 2*col, x.real()});
-            matrix.push_back({2*row+1, 2*col+1, x.real()});
-        }
-        if (x.imag()) {
-            matrix.push_back({2*row, 2*col+1, -x.imag()});
-            matrix.push_back({2*row+1, 2*col, x.imag()});
-        }
-    };
+void stamp_ports(const Circuit& c, const vector<Segment>& ports, Entries& matrix, PoleCheck& pole) {
+    PhasorStamp add{matrix};
     int next = c.size();
     for (const auto& p : ports) {
         // Keeping Iout as an unknown avoids subtracting nearly equal
@@ -82,27 +73,11 @@ void stamp_ports(const Circuit& c, const vector<Segment>& ports, Entries& matrix
         add(i, p.left, -p.t);
         add(i, i, p.z);
     }
+    add.pole = &pole;
     for (const auto& d : c.devices) {
         if (d.kind != Kind::T) continue;
-        // Delayed traveling waves. Unlike cotangent/cosecant admittances
-        // these equations remain finite for half- and full-wave lines.
-        int a = next++, b = next++;
-        auto [p, n, q, m] = d.pin;
-        long double cycles = static_cast<long double>(c.opt.freq) * d.td;
-        double angle = -2 * std::numbers::pi * std::remainder(cycles, 1.L);
-        Phasor t = std::polar(1.0, angle);
-        auto end = [&](int i, int j, int u, int v, int w, int z) {
-            add(u, i, 1);
-            add(v, i, -1);
-            add(i, u, 1);
-            add(i, v, -1);
-            add(i, i, -d.value);
-            add(i, w, -t);
-            add(i, z, t);
-            add(i, j, -d.value * t);
-        };
-        end(a, b, p, n, q, m);
-        end(b, a, q, m, p, n);
+        line_phasor(d,next,next+1,flight_turns(c.opt.freq,d.td),add);
+        next += 2;
     }
 }
 
@@ -162,7 +137,7 @@ Results ac(const Circuit& c, Stats& stats, bool generic) {
     return AcSweep{}.solve(c, stats, generic);
 }
 
-int AcSweep::assemble(const Circuit& c, Stats& stats, Results* fast) {
+int AcSweep::assemble(const Circuit& c, Stats& stats, Results* fast, PoleCheck* deferred) {
     for (const auto& d : c.devices) if (moving_storage(d))
         throw Error("E_AC_MODEL", d.name + " has time-varying storage. AC requires a time-invariant bias.");
     const double omega = (2 * std::numbers::pi) * c.opt.freq;
@@ -179,7 +154,10 @@ int AcSweep::assemble(const Circuit& c, Stats& stats, Results* fast) {
     if (unknowns > std::numeric_limits<int>::max() / 2)
         throw Error("E_AC_SIZE", "AC system exceeds the matrix index range");
 
-    if (fast && !lines && tree_ac(c, ports, *fast, stats)) return 0;
+    if (fast && !lines) {
+        if (!mesh && tree_ac(c, ports, *fast, stats)) return 0;
+        if (ports.empty() && solve_mesh(c, omega, *fast, stats)) return 0;
+    }
     if (coupled) check_winding_constraints(c);
 
     // Linearize F + dQ/dt = B. With exp(+j omega t) the complex matrix
@@ -193,7 +171,11 @@ int AcSweep::assemble(const Circuit& c, Stats& stats, Results* fast) {
     // are not. Linear checks the coordinates before reusing its pattern.
     matrix.clear();
     append_ac_matrix(derivatives, omega, matrix);
-    if (!ports.empty() || lines) stamp_ports(c, ports, matrix);
+    if (!ports.empty() || lines) {
+        PoleCheck pole;
+        stamp_ports(c, ports, matrix, deferred ? *deferred : pole);
+        if (!deferred) pole.verify(matrix,2*unknowns,stats);
+    }
     stats.method = !ports.empty() ? "ac-cascade" : lines ? "ac-line" : "ac";
     return int(unknowns);
 }

@@ -1,3 +1,4 @@
+#include "cli_help.hpp"
 #include "fault.hpp"
 #include "fault_net.hpp"
 #include "frontend.hpp"
@@ -247,6 +248,7 @@ int fault_cli(int argc, char** argv) {
         "[--fault-prefix PREFIX|--to-ground|--wire R[,R...] (--to-ground|--to-node NODE|--wire R[,R...])] "
         "[--scan|--exhaustive|--fresh] [--mi|--legacy] [--experiment NAME] "
         "[--ask MEASUREMENT] [--observe NAME] DECK [NAME=VALUE ...]";
+    if (argc == 2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }
     try {
         faults::check_arithmetic();
         auto start = Clock::now();

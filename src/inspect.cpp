@@ -59,7 +59,7 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
     out << ",\"has_parallel\":" << (c.has_parallel ? "true" : "false")
         << ",\"nodes\":" << c.nodes << ",\"queries\":[";
     static constexpr const char* metrics[] = {"value","rise","fall","min","max","integral",
-                                               "real","imag","mag","phase"};
+                                               "real","imag","mag","phase","settled"};
     for (size_t i=0; i<c.queries.size(); ++i) {
         const auto& q = c.queries[i];
         if (i) out << ',';
@@ -68,6 +68,14 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
         if (c.opt.analysis == Analysis::Tran) {
             if (q.metric == Metric::Value) out << ",\"at\":" << q.at;
             else out << ",\"from\":" << q.from << ",\"to\":" << q.to;
+            // Event times are in seconds. Their limits have the unit of
+            // the signal, including thermal nodes spelled like voltages.
+            if (q.metric == Metric::Settled || q.metric == Metric::Rise || q.metric == Metric::Fall)
+                out << ",\"signal_unit\":" << json(q.current ? "A" : q.thermal ? "K" : "V");
+            if (q.metric == Metric::Settled) {
+                if (q.lower != -infinity) out << ",\"lower\":" << q.lower;
+                if (q.upper != infinity) out << ",\"upper\":" << q.upper;
+            }
             if (q.metric == Metric::Rise || q.metric == Metric::Fall)
                 out << ",\"count\":" << q.count << ",\"level\":" << q.level;
         } else if (c.opt.analysis == Analysis::HB) out << ",\"k\":" << q.k << ",\"l\":" << q.l;
@@ -95,6 +103,16 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
             comma = true;
         }
         out << ']';
+        if (!design->component_imports.empty()) {
+            out << ",\"component_imports\":{";
+            comma = false;
+            for (const auto& [name,path] : design->component_imports) {
+                if (comma) out << ',';
+                out << json(name) << ":{\"path\":" << json(path) << '}';
+                comma = true;
+            }
+            out << '}';
+        }
         if (!design->model_imports.empty()) {
             out << ",\"model_imports\":{";
             comma = false;
@@ -110,7 +128,8 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
     }
 }
 
-void inspect(const Circuit& c, std::ostream& out, const mi::Design* design) {
+void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
+             const string& record, const string& id, bool experiment_only) {
     auto node = [&](int i) { return i < 0 ? string("0") : c.names[i]; };
 #if defined(MIRCH_BSIM4) || defined(MIRCH_OSDI)
     using Params = vector<std::pair<string,double>>;
@@ -137,6 +156,34 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design) {
     };
     static constexpr const char* types[] = {"r","c","l","v","i","d","nmos","pmos","g","e","t","npn","pnp","physics","k"};
     inspect_experiment(c,out,design);
+    if (!id.empty()) out << ",\"case\":" << json(id) << ",\"solve\":\"not_run\",\"status\":\"ok\"";
+    if (!record.empty()) out << ",\"record\":" << record;
+    if (experiment_only) {
+        // Identical library wrappers can resolve relative includes to
+        // different files. Keep their association with each alias.
+        if (design) {
+            bool first = true;
+            for (const auto& [name, item] : design->model_imports) if (!item.includes.empty()) {
+                out << (first ? ",\"model_includes\":{" : ",") << json(name) << ":[";
+                for (size_t i=0; i<item.includes.size(); ++i)
+                    out << (i ? "," : "") << json(item.includes[i]);
+                out << ']';
+                first = false;
+            }
+            if (!first) out << '}';
+        }
+        // The external comparison driver needs signed DC source values to
+        // convert integrated branch currents to delivered energy.
+        out << ",\"dc_voltages\":{";
+        bool comma = false;
+        for (const auto& d : c.devices) if (d.kind == Kind::V && d.source.wave == Wave::DC) {
+            if (comma) out << ',';
+            out << json(d.name) << ':' << d.value;
+            comma = true;
+        }
+        out << "}}\n";
+        return;
+    }
     out << ",\"devices\":[";
     bool first = true;
     for (const auto& d : c.devices) {

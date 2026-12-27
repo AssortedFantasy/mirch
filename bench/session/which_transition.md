@@ -148,7 +148,15 @@ thereafter. The same expression gives the last upward crossings
 shown in the middle column.
 
 For a fixed deadline ask for the window minimum directly.
-To find the earliest sustained high, move the start d of that window
+For the earliest sustained high, request the [settling time](../../tests/settled/README.md).
+
+```sh
+out/mirch run bench/session/after_launch.mi leak.value=1.2kOhm \
+  --ask 'ready = settled(run.v(out), lower=500mV, from=5.1ns)' \
+  --ask 'latency = elapsed(launch, ready)'
+```
+
+To check it another way, move the start d of that window
 while keeping its end fixed. The minimum over [d, 7 ns] can only
 increase as d advances. This permits bisection, provided each
 minimum resolves the threshold. Report a bracket when uncertain.

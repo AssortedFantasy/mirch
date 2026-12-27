@@ -59,6 +59,55 @@ port gives about 2.041 pA/√Hz total referred to that input.
   assumes stationary small-signal operation. It does not establish
   stability or cover periodically switched or quantum noise.
 
+Taking two samples at different times? The
+[thermal sample experiment](samples.md) integrates the entire classical
+spectrum of a passive RC network. It needs no frequency grid or signal
+input. Two channels with zero simultaneous covariance can be correlated
+150 ns apart.
+
+## Which resistor deserves attention?
+
+In this [differential readout](bridge.cir) each amplifier sees the
+opposite signal. Both also pick up noise from Rn. Reverse the polarity of
+that pickup on just one arm and compare the two runs.
+
+```sh
+out/mirch noise bench/noise/bridge.cir --input Vsig --cross left right --contributors
+out/mirch noise bench/noise/bridge.cir --input Vsig --cross left right --contributors coupling=-.01
+```
+
+Both runs report **34.646 nV/√Hz per channel** at 100 kHz. Even their
+signal gains and individual source powers agree. Rn accounts for 100/101
+of each channel's noise power.
+
+| Pickup on the second channel | Noise after subtraction | Would quieting Rn help? |
+|---|---:|---|
+| Same sign | 4.875 nV/√Hz | No. Its noise cancels. |
+| Opposite sign | 69.119 nV/√Hz | Yes. Rn now accounts for 400/402 of the difference power. |
+
+Try `Cb.c=2n` at the original polarity. The mismatch leaves **14.150
+nV/√Hz**. The output fails a 10 nV/√Hz target even with the same noise
+coupling. Add `--ask 'diff v(a,b) mag'` to check the power using a
+direct differential probe.
+
+`--cross FIRST SECOND` takes two selected observations. Repeat it to
+obtain more pairs in the top-level `cross` array. Each point gives the
+one-sided cross spectrum **E[X conj(Y)]** as real and imaginary parts.
+X is FIRST and Y is SECOND. Reversing the arguments conjugates the result.
+For Ra = Rb = Rn = R, define A = 1/(1 + jωR Ca) and B = 1/(1 + jωR Cb).
+Here Ra and Rb are independent and the only shared source is Rn.
+The cross spectrum is 4 k T R × (R Ga) × (R Gb) × A × conj(B).
+
+If the outputs share a unit, `difference_psd` is the power density of X−Y.
+Mirch subtracts the complex transfers to each independent process before
+squaring. Subtracting rounded cross and output powers can erase a weak
+independent noise floor. As with any subtraction, check a direct probe
+where possible if the individual transfer amplitudes nearly coincide.
+The calculation reuses the existing adjoints. It retains one frequency's
+complex source amplitudes for the requested outputs and reports point
+spectra only. The band integration methods below apply to the individual
+traces.
+
 ## Why an adjoint
 
 For the biased matrix `A = dF + jω dQ` and observation c, solve

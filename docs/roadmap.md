@@ -3,7 +3,8 @@
 **Current state.** [Build Mirch](../README.md) with a C++20 compiler.
 Use [checked quantities and experiments](language.md), [SPICE-style decks](native.md)
 and [host scripts](stream.md). Mirch runs DC, small-signal AC, adaptive
-charge-based transients and [harmonic balance](../tests/rf/README.md).
+charge-based transients, [multiport scattering](ports.md), [sampled
+noise](../bench/noise/samples.md) and [harmonic balance](../tests/rf/README.md).
 Several solvers exploit circuit structure to avoid time stepping or repeated
 work. [Trace one edge from the CLI into the solver](tour.md) or explore
 the [core implementation](core.md), [combined compact models](models.md)
@@ -40,11 +41,11 @@ and revision to give two people the same starting point. See
   got six final bits right and two deadline decisions wrong at loose
   tolerances. Could we refine only the parts of a trajectory that can change
   a requested answer? Try a pulse the first trajectory misses entirely.
-- **Do shortcuts compose?** [Independent regions](../tests/regions/check.py)
-  can use different time grids for a voltage difference at a point or over
-  an integral. A threshold on the difference still joins the regions.
-  Can you avoid that cost? Add a coupling capacitor, change the probe and
-  check a failure in an unobserved region.
+- **Do shortcuts compose?** [Independent receivers](../tests/regions/README.md)
+  can rank a billion differential crossings even with different clock
+  phases. One coupling capacitor joins the regions. Can you still skip
+  cycles when leakage or jitter breaks the repeating drive? Check which
+  pulse arrived first and a failure in an unobserved region.
 - **Can we ask the wrong question perfectly?** In a
   [routing bus](../bench/pdk/SELECT.md), replacing a shared select line
   with an ideal voltage changes which switch wins. What would help a

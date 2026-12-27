@@ -205,27 +205,6 @@ bool linear(const Signal& s, const Pulse& drive, const Query& q, Result& result)
     return std::isfinite(result.value);
 }
 
-// Equal time constants can cancel a differential probe's forced
-// response exactly, leaving only the IC difference.
-bool decay(const Pole& p, const Query& q, Result& result) {
-    result = {unit(q)};
-    if (q.metric == Metric::Rise || q.metric == Metric::Fall) {
-        const Real ratio = q.level/p.initial;
-        if ((q.metric == Metric::Rise) == (p.initial < 0) && ratio > 0 && ratio < 1) {
-            const double t = double(-p.tau*std::log(ratio));
-            if (q.count == 1 && q.from <= t && t <= q.to) {
-                result.value = t;
-                return true;
-            }
-        }
-        result.status = "no_crossing_in_window";
-    } else if (q.metric == Metric::Min || q.metric == Metric::Max) {
-        const Real t = (q.metric == Metric::Max) == (p.initial > 0) ? q.from : q.to;
-        result.value = double(p.initial*std::exp(-t/p.tau));
-    } else return false;
-    return std::isfinite(result.value);
-}
-
 // For opposing weights or mixed startup directions, use the extracted
 // solver's bounded search over blocks of complete cycles.
 bool mixed(const Signal& s, const Pulse& drive, const Device& v, const Options& opt,
@@ -249,6 +228,27 @@ bool mixed(const Signal& s, const Pulse& drive, const Device& v, const Options& 
 }
 } // namespace
 
+// Equal time constants can cancel a differential probe's forced
+// response exactly, leaving only the IC difference.
+bool free_decay(Real tau, Real initial, const Query& q, Result& result) {
+    result = {unit(q)};
+    if (q.metric == Metric::Rise || q.metric == Metric::Fall) {
+        const Real ratio = initial ? q.level/initial : 0;
+        if ((q.metric == Metric::Rise) == (initial < 0) && ratio > 0 && ratio < 1) {
+            const double t = double(-tau*std::log(ratio));
+            if (q.count == 1 && q.from <= t && t <= q.to) {
+                result.value = t;
+                return true;
+            }
+        }
+        result.status = "no_crossing_in_window";
+    } else if (q.metric == Metric::Min || q.metric == Metric::Max) {
+        const Real t = (q.metric == Metric::Max) == (initial > 0) ? q.from : q.to;
+        result.value = double(initial*std::exp(-t/tau));
+    } else return false;
+    return std::isfinite(result.value);
+}
+
 bool Signal::measure(const Pulse& drive, const Device& v, const Options& opt,
                      const Query& q, Result& result, bool& spectrum) const {
     if (poles.empty()) return drive.measure(q,0,direct,result);
@@ -260,7 +260,7 @@ bool Signal::measure(const Pulse& drive, const Device& v, const Options& opt,
     if (q.metric == Metric::Value || q.metric == Metric::Integral)
         return linear(*this,drive,q,result);
     if (poles.size() == 1 && !poles[0].weight && !direct)
-        return decay(poles[0],q,result);
+        return free_decay(poles[0].tau,poles[0].initial,q,result);
     if (q.current) {
         Rail rail(drive,*this);
         if (rail.prepare(*this) && rail.measure(q,result)) return true;

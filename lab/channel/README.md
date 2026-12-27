@@ -6,6 +6,9 @@ edges. It returns a bit string, the exact sample it produces and an upper bound
 covering every finite length. It can also prove the exact supremum, which a
 finite input may only approach.
 
+For multiple lanes, shared clock jitter and an entire sample window, see
+[the receiver eye](eye.md).
+
 Run with Python 3.10 or newer from the repository root.
 
 ```sh

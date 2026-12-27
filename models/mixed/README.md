@@ -88,6 +88,57 @@ isolates scheduling and linear work from changes to accuracy.
     bench/unfamiliar/05_mixed_rc_fabric/fabric_coupled.cir
 ```
 
+## Predicting the next nonlinear correction
+
+A simulation can spend three iterations and two factorizations resolving
+a charge a tiny distance from its initial tangent. Can the previous
+step tell us how far the new tangent will miss? The
+[SDIRK predictor](../../tests/transient/README.md#predicting-curvature-on-compact-model-circuits)
+uses that estimate only for an initial guess. The full compact laws
+still supply every residual, charge and derivative.
+
+Use two [combined binaries](../../docs/models.md) built with the same
+options and model archive. Set `baseline` to a build from the public
+snapshot `5691704` and `candidate` to the build under test.
+
+```sh
+python3 models/mixed/steps.py "$baseline" "$candidate" "$OSDI" "$NGSPICE" \
+  --repetitions 4 > out/mixed-steps.json
+```
+
+Each timed trial writes two decks, launches one process, simulates the
+buffer, widens Mbn from 1 to 1.1 µm, undoes that edit and inserts 220 Ω
+between the output and its load. It reads and checks all four rising
+and falling crossings and both signed supply charges on **each** circuit.
+Reference generation is separate. ngspice 47 Gear refines its maximum
+step from 150 to 50 fs. The two solvers share the device equations.
+
+| Four solves per process | Accepted / rejected | Newton iterations | Factorizations | Median wall s (range) | Median CPU s | Peak RSS KiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Before prediction | 58,469 / 150 | 337,186 | 161,723 | 2.219 (2.084–2.271) | 2.205 | 8,448 |
+| Predict initial correction | 58,469 / 150 | 240,945 | 65,482 | 1.517 (1.473–1.635) | 1.505 | 8,448 |
+
+Four alternating pairs, GCC 13.3 default flags on shared Linux x86-64,
+with GNU time reporting CPU and RSS for each child. Both builds differed
+from the finer Gear result by at most 0.099 fs and 0.087 aC, against
+100 fs and 5 aC limits. The [large fabric](../../bench/unfamiliar/README.md#predicting-the-compact-model-correction)
+changes the time grid as well as the iteration count.
+
+### Where prediction lost
+
+A long extrapolation can carry a local change of slope far past its
+useful range. Testing the same predictor on the four- and twelve-stage
+[BSIM4 chains](../../bench/compiler_jit/bsim.py) at `rtol=0.02` and
+`atol=2e-5` actually added one Newton iteration to each run. At
+`rtol=0.01`, `atol=1e-5`, the savings were two and one iterations.
+These experiments used `chain(stages)` with just the indicated tolerance
+changes, one cold `--generic` solve per deck. The solver keeps the original
+initial guess at relative tolerance 0.01 and above. With the same chain
+generator at 1e-5 and 1e-8, iterations fell from 32,673 to 24,140 and
+33,075 to 24,515 in that trial. There is no bound on the benefit for
+unseen circuits. Continue to refine critical measurements, especially
+[regenerative decisions](../../bench/pdk/HELDOUT.md).
+
 ## DC continuation on larger circuits
 
 [Generate a reproducer](continuation.py) and send it to a combined build.

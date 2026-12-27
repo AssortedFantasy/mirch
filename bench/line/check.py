@@ -76,16 +76,16 @@ Rl b 0 {load}
     ]
 
 
-def deck(engine, net, requests, step_ps, default_at):
+def deck(engine, net, requests, step_ps, default_at, stop_ns=4):
     if engine == "mirch":
-        text = net + ".tran to=4n rtol=1e-5\n"
+        text = net + f".tran to={stop_ns}n rtol=1e-5\n"
     else:
         text = "Line comparison\n" + net
         if engine == "xyce":
             text += ".options measure measdgt=16\n.options timeint reltol=1e-6 abstol=1e-12\n"
         else:
             text += ".option reltol=1e-6 abstol=1e-12\n"
-        text += f".tran {step_ps}p 4n 0 {step_ps}p\n"
+        text += f".tran {step_ps}p {stop_ns}n 0 {step_ps}p\n"
     for j, m in enumerate(requests):
         if engine == "mirch":
             op = f"{m.probe} at={m.at_ns}n" if m.level is None else f"{m.probe} rise=1 level={m.level}"
@@ -99,11 +99,11 @@ def deck(engine, net, requests, step_ps, default_at):
     return text + ".end\n"
 
 
-def execute(engine, exe, net, requests, step, default_at=False):
+def execute(engine, exe, net, requests, step, default_at=False, *, stop_ns=4):
     with TemporaryDirectory() as directory:
         work = Path(directory)
         start = perf_counter_ns()
-        text = deck(engine, net, requests, step, default_at)
+        text = deck(engine, net, requests, step, default_at, stop_ns)
         (work / "case.cir").write_text(text, encoding="ascii")
         args = [exe] + (["-n", "-b"] if engine == "ngspice" else []) + ["case.cir"]
         proc = subprocess.run(args, cwd=work, timeout=30, text=True, capture_output=True,

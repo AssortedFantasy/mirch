@@ -1,4 +1,6 @@
 #include "multiplicity.hpp"
+#include "diode.hpp"
+#include "quotient_refine.hpp"
 
 #include <bit>
 #include <cmath>
@@ -44,7 +46,7 @@ struct Hash {
 
 bool describe(const Device& d, Key& k) {
     auto add = [&](double x) { k.push_back(std::bit_cast<uint64_t>(x)); };
-    if (d.branch >= 0) return false;
+    if (d.branch >= 0 || d.physics) return false;
     k.push_back(static_cast<uint64_t>(d.kind));
     add(d.value);
     const auto& m = d.model;
@@ -77,24 +79,189 @@ bool describe(const Device& d, Key& k) {
     }
 }
 
-} // namespace
+bool project(const Circuit& c, const vector<int>& representative,
+             const vector<int>& copies, Circuit& reduced) {
+    Circuit out;
+    out.opt = c.opt;
+    out.has_parallel = c.has_parallel;
+    out.queries = c.queries;
+    vector<int> index(c.size());
+    for (int p = 0; p < c.size(); ++p) {
+        if (representative[p] != p) continue;
+        index[p] = out.size();
+        out.names.push_back(c.names[p]);
+        if (p < c.nodes) ++out.nodes;
+    }
+    auto remap = [&](int& p) {
+        if (p >= 0) p = index[representative[p]];
+    };
+    for (auto& q : out.queries) {
+        remap(q.index);
+        remap(q.negative);
+    }
+    bool physics = false;
+    for (size_t i = 0; i < copies.size(); ++i) {
+        if (!copies[i]) continue;
+        auto& d = out.devices.emplace_back(c.devices[i]);
+        if (copies[i] > 1) {
+            if (!scale_parallel(d, copies[i])) return false;
+            if (d.kind == Kind::D && !valid_diode(diode_data(d.model,c.opt.temp_c))) return false;
+        }
+        for (int& p : d.pin) remap(p);
+        remap(d.branch);
+        // Private nodes stay distinct, in their original contiguous ranges.
+        // Only the range base can change. Refresh any cached IR pin maps
+        // on the projected copy after remapping its branch currents.
+        if (d.physics_count) remap(d.physics_start);
+        physics |= bool(d.physics);
+#ifdef MIRCH_BSIM4
+        if (d.bsim_count) remap(d.bsim_start);
+#endif
+#ifdef MIRCH_OSDI
+        if (d.osdi_count) remap(d.osdi_start);
+#endif
+    }
+    if (physics) prepare_physics(out);
+    reduced = std::move(out);
+    return true;
+}
 
-bool quotient(const Circuit& c, Circuit& reduced) {
-    if (c.opt.analysis != Analysis::Tran || c.prebias) return false;
+// At given port waveforms the interior current is strongly monotone.
+// Each candidate has a resistive path to a port. Diodes are monotone,
+// and at fixed G/S/B a level-1 drain slope is either gds or -gs, both
+// nonnegative. Controlled current sources see only retained controls.
+// Thus the DC solution is unique and so is the trajectory: multiplying
+// the difference equation by the voltage difference shows that the
+// nonnegative difference energy cannot increase from zero. For an
+// explicit start all capacitor voltages are prescribed, so the initial
+// difference energy also vanishes. Retain both ends of every nonzero IC.
+bool equitable(const Circuit& c, Circuit& reduced) {
+    const int n = c.nodes;
+    auto node = [n](int p) { return p < 0 ? n : p; };
+    vector<bool> port(n+1);
+    port[n] = true;
+    Sets resistive(n+1);
+    for (const Device& d : c.devices) {
+        const auto [p, q, a, b] = d.pin;
+        if (d.physics) {
+            for (int pin : d.pin) port[node(pin)] = true;
+            continue;
+        }
+        switch (d.kind) {
+        case Kind::R: resistive.join(node(p), node(q)); break;
+        case Kind::C:
+            if (d.ic != 0) port[node(p)] = port[node(q)] = true;
+            break;
+        case Kind::D: case Kind::I: break;
+        case Kind::G: port[node(a)] = port[node(b)] = true; break;
+        case Kind::NMOS: case Kind::PMOS:
+            if (d.model.level == 1) {
+                port[node(q)] = port[node(a)] = port[node(b)] = true;
+                break;
+            }
+            [[fallthrough]];
+        default: // including every branch-current unknown
+            for (int pin : d.pin) port[node(pin)] = true;
+        }
+    }
+    // Private nodes have no explicit resistive edges, hence remain
+    // singletons too. Branch unknowns never enter the partition.
+    for (int v = 0; v < n; ++v) if (port[v]) resistive.join(v,n);
+    for (int v = 0; v < n; ++v) if (resistive.find(v) != resistive.find(n)) port[v] = true;
+    if (std::count(port.begin(),port.end(),false) < 2) return false;
+
+    vector<int> rep(c.size());
+    std::iota(rep.begin(), rep.end(), 0);
+    Key key;
+    std::unordered_map<Key,int,Hash> labels;
+    {
+        fold::Partition graph(port);
+        for (const Device& d : c.devices) {
+            const auto [p, q, a, b] = d.pin;
+            int u = node(p), v = node(q);
+            if (port[u] && port[v]) continue;
+            key.clear();
+            auto label = [&] { return labels.try_emplace(key, int(labels.size())).first->second; };
+            if (d.kind == Kind::C || d.kind == Kind::R) {
+                // Sum capacitance exactly across each neighboring class.
+                // For R = m * 2^e, count conductance in units of 1/m.
+                // Keep different mantissas separate to avoid comparing
+                // rounded reciprocals.
+                key.push_back(uint64_t(d.kind));
+                double weight = d.value;
+                if (d.kind == Kind::R) {
+                    int exponent;
+                    key.push_back(std::bit_cast<uint64_t>(std::frexp(d.value,&exponent)));
+                    weight = std::ldexp(1.,-exponent);
+                }
+                int id = label();
+                graph.arc(u, v, id, weight);
+                graph.arc(v, u, id, weight);
+                continue;
+            }
+            if (!describe(d,key)) return false;
+            if (d.kind == Kind::G || d.kind == Kind::I) {
+                // A drive injects at each end independently of the other
+                // end's voltage. Never cancel it as an internal branch.
+                if (d.kind == Kind::G) key.insert(key.end(), {uint64_t(node(a)),uint64_t(node(b))});
+                graph.arc(u, n, label());
+                key.push_back(1);
+                graph.arc(v, n, label());
+            } else if (d.kind == Kind::NMOS || d.kind == Kind::PMOS) {
+                for (int pin : {q,a,b}) key.push_back(node(pin));
+                graph.arc(u, n, label());
+            } else if (d.kind == Kind::D) {
+                // Keep distinct orientations and all thermal coefficients.
+                graph.arc(u, v, label());
+                key.push_back(1);
+                graph.arc(v, u, label());
+            } else return false;
+        }
+        graph.refine(rep);
+    }
+    vector<bool> merged(n+1);
+    bool changed = false;
+    for (int v = 0; v < n; ++v) if (rep[v] != v) {
+        merged[rep[v]] = merged[v] = true;
+        changed = true;
+    }
+    if (!changed) return false;
+
+    // All original KCL rows in one class now agree at equal voltages.
+    // Sum those rows, keeping every external current, even when a class
+    // has a different cardinality from its neighbor.
+    labels.clear();
+    vector<int> copies(c.devices.size(), 1);
+    for (size_t i = 0; i < c.devices.size(); ++i) {
+        const Device& d = c.devices[i];
+        if (!merged[node(d.pin[0])] && !merged[node(d.pin[1])]) continue;
+        auto pin = d.pin;
+        for (int& p : pin) if (p >= 0) p = rep[p];
+        if (d.kind == Kind::R || d.kind == Kind::C || d.kind == Kind::D) {
+            if (pin[0] == pin[1]) {
+                copies[i] = 0;
+                continue;
+            }
+            if (d.kind != Kind::D && pin[0] > pin[1]) std::swap(pin[0],pin[1]);
+        }
+        key.clear();
+        if (!describe(d,key)) return false;
+        for (int p : pin) key.push_back(node(p));
+        auto [it, fresh] = labels.try_emplace(key, int(i));
+        if (!fresh) {
+            copies[i] = 0;
+            ++copies[it->second];
+        }
+    }
+    return project(c,rep,copies,reduced);
+}
+
+bool repeated(const Circuit& c, Circuit& reduced) {
     const int n = c.nodes;
     vector<bool> fixed(n), port(n);
     vector<int> degree(n);
     Sets resistive(n + 1), parts(n); // n represents ground in resistive
     for (const auto& d : c.devices) {
-        if (d.kind == Kind::K) return false; // grouping uses electrical pins only
-        if (d.physics) return false; // private nodes and cached pin maps
-        // Hidden nodes invalidate a decomposition based only on d.pin.
-#ifdef MIRCH_BSIM4
-        if (d.bsim_count) return false;
-#endif
-#ifdef MIRCH_OSDI
-        if (d.osdi_count) return false;
-#endif
         for (int p : d.pin)
             if (p >= 0) ++degree[p];
         int a = d.pin[0], b = d.pin[1];
@@ -172,31 +339,25 @@ bool quotient(const Circuit& c, Circuit& reduced) {
     }
     if (!changed) return false;
 
-    Circuit out;
-    out.opt = c.opt;
-    out.queries = c.queries;
-    vector<int> index(c.size());
-    for (int p = 0; p < c.size(); ++p) {
-        if (representative[p] != p) continue;
-        index[p] = out.size();
-        out.names.push_back(c.names[p]);
-        if (p < n) ++out.nodes;
+    return project(c,representative,copies,reduced);
+}
+
+} // namespace
+
+bool quotient(const Circuit& c, Circuit& reduced) {
+    if (c.opt.analysis != Analysis::Tran || c.prebias) return false;
+    if (c.devices.size() > std::numeric_limits<int>::max() / 2) return false;
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::K) return false; // grouping uses electrical pins only
+        if (d.kind == Kind::C && d.source.wave != Wave::DC) return false;
+        if (d.kind == Kind::R || d.kind == Kind::C) {
+            if (!(d.value > 0) || !std::isfinite(d.value)) return false;
+            if (d.kind == Kind::R && !std::isfinite(1 / d.value)) return false;
+        }
     }
-    auto remap = [&](int& p) {
-        if (p >= 0) p = index[representative[p]];
-    };
-    for (auto& q : out.queries) {
-        remap(q.index);
-        remap(q.negative);
-    }
-    for (size_t i = 0; i < copies.size(); ++i) {
-        if (!copies[i]) continue;
-        auto& d = out.devices.emplace_back(c.devices[i]);
-        if (copies[i] > 1 && !scale_parallel(d, copies[i])) return false;
-        for (int& p : d.pin) remap(p);
-        remap(d.branch);
-    }
-    reduced = std::move(out);
+    Circuit compact;
+    if (!equitable(c,compact)) return repeated(c,reduced);
+    if (!repeated(compact,reduced)) reduced = std::move(compact);
     return true;
 }
 

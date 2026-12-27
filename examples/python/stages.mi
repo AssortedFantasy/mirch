@@ -1,0 +1,18 @@
+# Save this beside the generated process.lib and cells-rvt/.
+components driver from "cells-rvt/extracted.mi"
+components receiver from "cells-rvt/extracted.mi"
+param plateau = 5ps
+param rail = 700mV
+net vdd, select, mux_out, recv
+power = V(vdd, 0, rail)
+drive = V(select, 0, pulse(0V, rail, 20ps, 20ps, 20ps, plateau, 1ns))
+mux = driver.MUX2x1(S=select, B=vdd, A=0, Y=mux_out, VDD=vdd, VSS=0)
+sink = receiver.INVx1(A=mux_out, VSS=0, Y=recv, VDD=vdd)
+load = C(recv, 0, 2fF)
+
+step = tran(stop=300ps, maxstep=1ps, rtol=1e-4, atol=1uV, start=dc, temperature=298.15K)
+mux_high = max(step.v(mux_out))
+recv_low = min(step.v(recv))
+dip = crossings(step.v(recv), falling=rail/2).first
+recovery = crossings(step.v(recv), rising=rail/2).first
+charge = integral(step.i(power.p))

@@ -1,7 +1,9 @@
 """Run python3 tests/dc/check.py out/mirch to exercise DC proofs and failures."""
 
+import itertools
 import json
 import math
+from pathlib import Path
 import subprocess
 import sys
 
@@ -187,7 +189,197 @@ C1 out 0 2f
     run(binary, load.replace("1024", "1e24"), error="E_CONVERGENCE")
 
 
+def small_sources(binary):
+    # The imposed 100 aV is below the voltage equation floor. At 48 V
+    # the pins round to the same binary64 value. Check the voltage, the
+    # current and a separately reconstructed terminal charge.
+    load = """Vcm n 0 48
+Vtiny p n 1e-16
+Rload p n 1
+Cact p n 1p
+.op
+.measure drop v(p,n)
+.measure load i(Vtiny)
+"""
+    run(binary, load, {"drop": 1e-16, "load": -1e-16}, abs_tol=0)
+    bias = subprocess.run([binary, "bias", "-", "Cact", "--json"], text=True, input=load,
+                          capture_output=True, timeout=10, check=True)
+    terminal = json.loads(bias.stdout)["devices"]["Cact"]["terminals"]["p"]
+    if not math.isclose(terminal["q"], 1e-28, rel_tol=1e-10):
+        raise AssertionError(f"incorrect capacitor charge {terminal}")
+    # The imposed offset is unresolved even in the wider representation.
+    run(binary, load.replace("n 0 48", "n 0 1e22"), error="E_CONVERGENCE")
+
+    run(binary, """Vrail in 0 1024
+R1 in b 2
+I1 b 0 4e-16
+.op
+.measure drop v(in,b)
+.measure current i(Vrail)
+""", {"drop": 8e-16, "current": -4e-16}, abs_tol=0)
+
+    # A lone source between opposing resistor currents must reach the
+    # probe, even if that signal is below the ULP of either load.
+    run(binary, """Vpos high 0 2
+Vbias rail 0 1
+Vmeter tap rail 0
+Rneg tap 0 1
+Isignal 0 tap 1e-16
+Rpos high tap 1
+.op
+.measure signal i(Vmeter)
+""", {"signal": 1e-16}, abs_tol=0)
+
+
+def weak_returns(binary):
+    # The external divider balances leakage. Getting only the voltage
+    # across the 1 mOhm shunt right does not locate either terminal.
+    deck = Path(__file__).with_name("shunt.cir").read_text()
+    v = .001 / (2 + .001 / 1e12)
+    run(binary, deck, {"plus": v, "minus": -v, "drop": 2*v}, abs_tol=0)
+    run(binary, deck.replace("Ra a 0 1t", "Ra z 0 1t").replace("Rb b 0 1t", ""),
+        error="E_SINGULAR")
+    # The same bias is the starting point of a transient. Both nodes
+    # remain stationary when the drive and leakage are unchanged.
+    run(binary, deck.split(".op")[0] + """Ca a 0 1p
+Cb b 0 1p
+.tran to=1n maxstep=10p
+.measure initial v(a) at=0
+.measure end v(b) at=1n
+""", {"initial": v, "end": -v}, abs_tol=0)
+
+    # Change both arms of the return, insert an ammeter and read the
+    # shunt with a differential amplifier. From the two return currents,
+    # Va + Vb/2 = 100 mV and I_shunt = 1 A + Vb / (2 TOhm).
+    run(binary, """I1 b a 1
+Rlead x b 1m
+Vammeter a x 0
+Ra a 0 1t
+Rb b 0 2t
+Ibias 0 a 1e-13
+Eread read 0 a b 30
+.op
+.measure plus v(a)
+.measure minus v(b)
+.measure shunt i(Vammeter)
+.measure out v(read)
+""", {"plus": .067, "minus": .066, "shunt": 1, "out": .03}, rel_tol=1e-12)
+
+    # Two common voltages coupled by a 100 GOhm bridge. Values from
+    # the independent rational solve in bench/verify/dc_returns.py.
+    run(binary, """I1 b a 1
+I2 d c .5
+R0 a b .001
+R1 c d .05
+R2 a 0 1e12
+R3 b 0 5e12
+R4 c 0 1e12
+R5 d 0 1e13
+R6 b c 1e11
+.op
+.measure ma v(a)
+.measure mb v(b)
+.measure mc v(c)
+.measure md v(d)
+""", {"ma": .0015715460526315732, "mb": .0005715460526315747,
+       "mc": .0007401315789473635, "md": -.024259868421052516})
+
+    # Exercise sparse LU. Replacing a 1 Ohm shunt by a thousand short
+    # sections must leave its ends at opposite signs.
+    n = 1000
+    wire = "".join(f"R{k} n{k} n{k+1} 1m\n" for k in range(n))
+    run(binary, f"""Iload n0 n{n} 1
+Ra n0 0 1t
+Rb n{n} 0 1t
+{wire}.op
+.measure start v(n0)
+.measure end v(n{n})
+""", {"start": -1/(2+1e-12), "end": 1/(2+1e-12)})
+
+    # Opposing independent currents must not erase the third source
+    # before the solve, even with no group of interconnected nodes.
+    for order in itertools.permutations(("Ia 0 p 1", "Ib p 0 1", "Ic 0 p 1e-16")):
+        run(binary, "\n".join(order) + "\nRbias p 0 1e16\n.op\n.measure signal v(p)\n",
+            {"signal": 1})
+
+    # A nonlinear sensor with a prescribed operating point. The external
+    # current equals the lead current, regardless of the bias voltage.
+    thermal = 300.15 * 1.380649e-23 / 1.602176634e-19
+    current = .1/1e12 + 1e-15*math.expm1(.1/thermal)
+    run(binary, f"""I1 0 src {current}
+Rlead src sensor .1
+Rreturn sensor 0 1t
+Da sensor 0 mod
+.model mod d (is=1e-15 n=1)
+.op
+.measure bias v(sensor)
+.measure diff v(src,sensor)
+""", {"bias": .1, "diff": .1*current}, abs_tol=0)
+
+
+def transistor_contacts(binary):
+    # A DC common-mode shift must leave both the channel current and
+    # the linearized transconductance unchanged. The implicit drain drop
+    # is v = 0.1 - R*beta*v*(0.5 - v/2). Iterate the scalar load line,
+    # whose slope magnitude is bounded by 5e-12 on [0, 0.1].
+    lead, beta = 1e-6, 1e-5
+    v = .1
+    for _ in range(3):
+        current = beta*v*(.5 - v/2)
+        v = .1 - lead*current
+    ac_current = beta*v/(1 + lead*beta*(.5-v))
+    for sign, kind in ((1, "nmos"), (-1, "pmos")):
+        for base, pins in ((48, "d g s"), (-1024, "s g d")):
+            network = f"""Vbase s 0 {base}
+Vdrain rail s {sign*.1}
+Vgate g s {sign*.9} ac 1
+Rlead rail d 1u
+M1 {pins} s m
+.model m {kind} (level=1 vto={sign*.4} kp=10u gamma=.25 phi=.6)
+"""
+            run(binary, network + """.op
+.measure lead v(rail,d)
+.measure vds v(d,s)
+.measure supply i(Vdrain)
+""", {"lead": sign*lead*current, "vds": sign*v, "supply": -sign*current}, abs_tol=0)
+            run(binary, network + ".ac freq=1k\n.measure gain i(Vdrain) real\n",
+                {"gain": -ac_current}, abs_tol=0)
+
+        # At fixed gate and source, an off or saturated drain has an
+        # affine current even if its voltage changes by hundreds of volts.
+        for gate in (0, .51):
+            sat = 100e-6*max(gate-.5, 0)**2/2
+            target = (600 - 1000*sat)/(1 + .002*1000*sat)
+            run(binary, f"""Vdd rail 0 {sign*1200}
+Vgate in 0 {sign*gate}
+Rd rail d 2k
+Rs d 0 2k
+M1 d in 0 0 m
+.model m {kind} (level=1 vto={sign*.5} kp=100u lambda=.002)
+.op
+.measure out v(d)
+""", {"out": sign*target}, rel_tol=1e-13)
+
+    # At the intrinsic bipolar terminals Vbc is zero. Add the calculated
+    # drop of the collector contact to the external voltage.
+    vt = 300.15*1.38064852e-23/1.6021766208e-19
+    forward = 1e-16*math.expm1(.65/vt)
+    for sign, kind in ((1, "npn"), (-1, "pnp")):
+        run(binary, f"""Vbase e 0 48
+Vc c e {sign*(.65 + lead*forward)}
+Vb b e {sign*.65}
+Q1 c b e q
+.model q {kind} (is=1e-16 bf=100 rc=1u)
+.op
+.measure collector i(Vc)
+.measure base i(Vb)
+""", {"collector": -sign*forward, "base": -sign*forward/100}, abs_tol=0)
+
+
 def main(binary):
+    small_sources(binary)
+    transistor_contacts(binary)
+    weak_returns(binary)
     sub_ulp_drops(binary)
     differential_steps(binary)
     junction_seed(binary)

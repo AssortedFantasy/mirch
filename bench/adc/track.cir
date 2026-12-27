@@ -1,0 +1,10 @@
+* Voltages relative to the high-impedance sensor. Only the tracking interval.
+.param pad=0 previous=1
+Rsource pin 0 10k
+Cpad pin 0 1u ic={pad}
+Rmux pin adc 1k
+Chold adc 0 10p ic={previous}
+.tran to=200n init=given rtol=1e-8 atol=1e-12
+.measure memory v(pin) at=200n
+.measure reading v(adc) at=200n
+.end

@@ -26,6 +26,43 @@ Rejected trials cannot reach the meter. The regression
 forces the first attempt to fail on RC and diode circuits, then replays
 the successful retry in isolation and compares every unknown exactly.
 
+## Predicting curvature on compact-model circuits
+
+The initial tangent can miss a small but costly amount of nonlinear
+current. For the last accepted increment d, save two KCL vectors
+
+```
+eF = G₀ d − (F₁ − F₀)    with the independent excitation held fixed
+eQ = C₀ d − (Q₁ − Q₀)
+```
+
+Both differences are quadratic in time to leading order for smooth
+motion. If r is the new step divided by the previous step, add
+`r² (eF + eQ/(g h))` times g² to the first stage's initial right hand
+side. The second stage starts from the first and needs only the
+remaining factor 1 − g². If the tangent changes during the first stage,
+discard the second prediction. Reevaluate the full compact laws and
+correct every extrapolation at least once. Keep every ordinary test
+on Newton updates, balances at the rounded state and interpolation.
+The predictor can change Newton's trajectory and the accepted time grid.
+
+Start this trial after a third correction would already cost a fresh
+factorization. Restrict it to BSIM4 or OSDI transients with the ordinary
+device plan, relative tolerance below 0.01, no algebraic projection and
+no explicit time dependence in storage. Require 0.5 ≤ r ≤ 1.5 and the
+previous maximum absolute node increment between the absolute tolerance
+and 10 mV. Drop history after an excitation corner, a rejected step, a
+step using differential charge or a small first correction on the first
+stage. These cutoffs aim to save work. A charge law can change slope
+over just [half a microvolt](../../bench/compiler_jit/README.md).
+The [mixed-model regression](../../models/mixed/check.py) drives through
+that boundary in both source orientations and compares integrated
+stage charge with the difference of independently sampled gate charges.
+See the [paired edit script](../../models/mixed/README.md#predicting-the-next-nonlinear-correction)
+for costs and a case where prediction added work.
+
+## Source and storage increments
+
 For a PWL or PULSE voltage source, both stages impose the change in
 voltage from the slope on the complete source segment. Correcting an
 absolute voltage rounded to the nearest double can perturb a capacitor
@@ -47,16 +84,49 @@ uses total terminal charge. Cancellation between two nonlinear devices
 can still limit the attainable precision. Explicitly time-dependent
 storage and the direct compiled path retain their full charge stamps.
 
-Two distinct knots can be just one representable time apart. A rounded
-nonlinear charge difference can then lose the entire displacement current.
-For `h ≤ 16 ε t` and time-independent storage, each row can use `dQ/dx Δx`
-when its charge-bearing increments are within 64 machine epsilons of the
-bias scale (at least one volt or ampere). The two directional derivatives
-must agree within `√ε` times the sum of their absolute terms. The sampled
-charge difference must also agree within this allowance plus evaluation
-roundoff. Use this tighter balance scale at the endpoint only if both stages
-qualify. This is a local smoothness check. Steep edges still need the full
-charge difference and can fail if no smaller time interval is available.
+## Displacement current near a breakpoint
+
+Two distinct knots can be just one representable time apart. Dividing a
+rounded difference of nearly equal charges by the step width can lose
+an entire displacement current. The same thing happens at time zero,
+where a step can be many orders of magnitude longer than one clock tick
+and still move the voltage by less than one unit in its last place.
+
+For time-independent storage, test a differential estimate if
+`h ≤ √ε t` or if `64 ε |Q| / (g h)` could reach the absolute current
+allowance on any node. Use the accepted charge after separating fixed
+storage where available. The screen decides when to try the estimate.
+It cannot bound roundoff when several large charges cancel in the same row.
+
+- Connect rows and columns of the charge Jacobian, including structural
+  zeros. Decide together for each connected component. An unrelated
+  capacitor can still traverse its entire voltage range on a short step.
+- Apply the charge Jacobian at both ends to the stage displacement and
+  take the average. Require every contributing change to be within
+  `√ε max(1, |x|)` in SI units. The two directional derivatives must
+  agree within the smaller of 1 ppm and `√(0.001 rtol)` times the
+  sum of absolute terms.
+- Compare the average with the sampled charge difference within 64 ε
+  times the charge operand scale. Include individual BSIM4 and CMG 107
+  terminal charges in this check to account for subtraction. CMG 107
+  evaluates internal potentials on a thermal voltage scale even near
+  zero terminal bias. For its rows include the sum of absolute device
+  capacitances times kT/q as a charge scale estimate. This only selects
+  quadrature. Newton and endpoint KCL checks still apply. The second stage uses the estimate
+  only where the first qualified. Retain ordinary charge differences
+  elsewhere. Smooth endpoints can still hide an interior kink. A
+  [BSIM4 reversal](../../models/bsim4/README.md#at-a-sourcedrain-reversal)
+  splits the integral at zero intrinsic drain-source voltage.
+
+The [ramp current test](check.py) starts a bipolar base ramp from −0.2 V.
+For a 1 fF depletion junction with a 0.75 V built-in voltage and exponent
+½, the initial drive current is
+`−1 fF × (0.2 V / 15 ps) / √(1 + 0.2/0.75)`, or −11.84698 µA.
+A step of 2.585×10⁻²⁶ s from zero gave −23.35098 µA at `5691704`,
+despite a successful solve. The regression moves the ramp to 125 ps,
+varies the interval by a factor of 4,096 and adds a separate full-scale
+ramp. Both prepared and compiled plans must recover the base current
+within 10 fA. See also [the BSIM4 gate current check](../../models/bsim4/README.md#short-ramps).
 
 The [adjacent knot test](check.py) ends one double after a 25 ps pulse
 corner. The collector voltage is unchanged to double precision, yet the

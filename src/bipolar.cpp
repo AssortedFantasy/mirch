@@ -1,5 +1,6 @@
 #include "device_plan.hpp"
 #include "bipolar.hpp"
+#include "dc.hpp"
 
 #include <cmath>
 
@@ -114,12 +115,13 @@ struct IntrinsicBipolar {
 };
 
 template<class J>
-IntrinsicBipolar<J> eval_intrinsic(const Device& d, const Vec& x) {
+IntrinsicBipolar<J> eval_intrinsic(const Device& d, const Vec& x, const DCNodes* wide) {
     auto [c,b,e,sub] = d.pin;
     const auto& m = *d.model.bipolar;
     double sign = d.kind == Kind::NPN ? 1 : -1;
-    J be{sign*(get(x,b)-get(x,e)),1,0};
-    J bc{sign*(get(x,b)-get(x,c)),0,1};
+    auto drop = [&](int p, int n) { return wide ? wide->drop(p,n) : get(x,p)-get(x,n); };
+    J be{sign*drop(b,e),1,0};
+    J bc{sign*drop(b,c),0,1};
     J forward = junction(be,m.nf*m.vt,m.is);
     J reverse = junction(bc,m.nr*m.vt,m.is);
     J ibf = forward/J(m.bf) + junction(be,m.ne*m.vt,m.ise);
@@ -171,12 +173,13 @@ IntrinsicBipolar<J> eval_intrinsic(const Device& d, const Vec& x) {
 
 } // namespace
 
-void stamp_bipolar(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents) {
+void stamp_bipolar(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents, const DCNodes* wide) {
     auto [c,b,e,sub] = d.pin;
     const auto& m = *d.model.bipolar;
     double sign = d.kind == Kind::NPN ? 1 : -1;
     double area = d.value;
-    auto res = eval_intrinsic<Jet>(d,x);
+    auto drop = [&](int p, int n) { return wide ? wide->drop(p,n) : get(x,p)-get(x,n); };
+    auto res = eval_intrinsic<Jet>(d,x,wide);
 
     auto entry = [&](PartialWriter& a, int i, int j, double v) {
         if (!std::isfinite(v)) invalid(d, "nonfinite differential");
@@ -206,7 +209,7 @@ void stamp_bipolar(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents
     if (m.iss || m.cjs) {
         int other = m.subs > 0 ? c : b;
         double polarity = sign*m.subs;
-        Jet v{polarity*(get(x,sub)-get(x,other)),1,0};
+        Jet v{polarity*drop(sub,other),1,0};
         Jet i = junction(v,m.ns*m.vt,m.iss);
         Jet q = depletion(v,m.cjs,m.vjs,m.mjs,0);
         auto substrate = [&](int row, double mult) {
@@ -227,18 +230,24 @@ void stamp_bipolar(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents
 }
 
 void bipolar_ac_hessian(const Device& d, const Vec& x_dc, const Vec& lam_ac,
-                        const Vec& x_ac, double omega, Vec& dc_rhs) {
+                        const Vec& x_ac, double omega, Vec& dc_rhs,
+                        const DCNodes* wide, const Vec* lam_tail, const Vec* x_tail) {
     auto [c,b,e,sub] = d.pin;
     const auto& m = *d.model.bipolar;
     double sign = d.kind == Kind::NPN ? 1 : -1;
     double area = d.value;
-    auto res = eval_intrinsic<Jet2>(d,x_dc);
-    auto re = [](const Vec& v, int k) { return k < 0 ? 0. : v[2*k]; };
-    auto im = [](const Vec& v, int k) { return k < 0 ? 0. : v[2*k+1]; };
-    double dbe_r = re(x_ac,b) - re(x_ac,e);
-    double dbe_i = im(x_ac,b) - im(x_ac,e);
-    double dbc_r = re(x_ac,b) - re(x_ac,c);
-    double dbc_i = im(x_ac,b) - im(x_ac,c);
+    auto drop_dc = [&](int p, int n) { return wide ? wide->drop(p,n) : get(x_dc,p)-get(x_dc,n); };
+    auto res = eval_intrinsic<Jet2>(d,x_dc,wide);
+    auto diff = [](const Vec& v, const Vec* t, int p, int n, int part) {
+        long double hi = (p < 0 ? 0.0L : v[2*p+part]) - (n < 0 ? 0.0L : v[2*n+part]);
+        if (t && !t->empty())
+            hi += (p < 0 ? 0.0L : (*t)[2*p+part]) - (n < 0 ? 0.0L : (*t)[2*n+part]);
+        return static_cast<double>(hi);
+    };
+    double dbe_r = diff(x_ac,x_tail,b,e,0);
+    double dbe_i = diff(x_ac,x_tail,b,e,1);
+    double dbc_r = diff(x_ac,x_tail,b,c,0);
+    double dbc_i = diff(x_ac,x_tail,b,c,1);
     bool stored = m.cje || m.cjc || m.tf || m.tr;
 
     auto accum = [&](const Jet2& y, double w, double dbe, double dbc) {
@@ -251,9 +260,11 @@ void bipolar_ac_hessian(const Device& d, const Vec& x_dc, const Vec& lam_ac,
         if (e >= 0) dc_rhs[e] += w * g_be;
         if (c >= 0) dc_rhs[c] += w * g_bc;
     };
-    auto terminal = [&](int row, const Jet2& i, const Jet2& q) {
-        if (row < 0) return;
-        double lr = re(lam_ac,row), li = im(lam_ac,row);
+    // Current and charge conservation (ic + ib + ie = 0, qc + qb + qe = 0)
+    // lets us reference lam_c and lam_b to lam_e with compensated differences.
+    auto terminal_diff = [&](int row, const Jet2& i, const Jet2& q) {
+        double lr = diff(lam_ac,lam_tail,row,e,0);
+        double li = diff(lam_ac,lam_tail,row,e,1);
         accum(i, lr, dbe_r, dbc_r);
         accum(i, li, dbe_i, dbc_i);
         if (stored) {
@@ -261,20 +272,19 @@ void bipolar_ac_hessian(const Device& d, const Vec& x_dc, const Vec& lam_ac,
             accum(q, -omega*lr, dbe_i, dbc_i);
         }
     };
-    terminal(c,res.ic,res.qc);
-    terminal(b,res.ib,res.qb);
-    terminal(e,res.ie,res.qe);
+    terminal_diff(c,res.ic,res.qc);
+    terminal_diff(b,res.ib,res.qb);
 
     if (m.iss || m.cjs) {
         int other = m.subs > 0 ? c : b;
         double polarity = sign*m.subs;
-        Jet2 v{polarity*(get(x_dc,sub)-get(x_dc,other)),1,0};
+        Jet2 v{polarity*drop_dc(sub,other),1,0};
         Jet2 i = junction(v,m.ns*m.vt,m.iss);
         Jet2 q = depletion(v,m.cjs,m.vjs,m.mjs,0);
-        double dl_r = re(lam_ac,sub) - re(lam_ac,other);
-        double dl_i = im(lam_ac,sub) - im(lam_ac,other);
-        double dx_r = re(x_ac,sub) - re(x_ac,other);
-        double dx_i = im(x_ac,sub) - im(x_ac,other);
+        double dl_r = diff(lam_ac,lam_tail,sub,other,0);
+        double dl_i = diff(lam_ac,lam_tail,sub,other,1);
+        double dx_r = diff(x_ac,x_tail,sub,other,0);
+        double dx_i = diff(x_ac,x_tail,sub,other,1);
         double fg = dl_r*dx_r + dl_i*dx_i;
         double fc = omega*(dl_i*dx_r - dl_r*dx_i);
         double delta = polarity * area * ((m.iss ? i.bebe*fg : 0.) + (m.cjs ? q.bebe*fc : 0.));

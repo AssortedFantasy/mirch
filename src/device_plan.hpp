@@ -99,10 +99,12 @@ public:
 #ifdef MIRCH_BSIM4
     // Uses the latest successful evaluation, before another stamp.
     void bsim_charge_scale(Vec&) const;
+    void bsim_reversal(const Vec& x, const Vec& state, const Vec& dx,
+                       const System& accepted, const System& trial, Vec& left, Vec& right) const;
 #endif
 #ifdef MIRCH_OSDI
     // Add private CMG 107 terminal charge operands before cancellation.
-    void add_cmg107_charge_scale(Vec&) const;
+    void add_cmg107_charge_scale(Vec&, const System* trial = nullptr) const;
 #endif
     ~DevicePlan();
     void evaluate(const Vec& x, double time, System& s, Vec* currents = nullptr) {

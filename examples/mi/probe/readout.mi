@@ -1,0 +1,19 @@
+# Will a 500 mV input detector see a high after 1 us?
+components parts from "parts.mi"
+
+net src, sense
+drive = V(src, 0, 1V)
+dut = parts.Sensor(input=src, output=sense, ref=0)
+
+experiment bare {
+    step = tran(stop=2us, start=discharged)
+    read = at(step.v(sense), 1us)
+    trip = crossings(step.v(sense), rising=500mV).first
+}
+
+experiment bench {
+    scope = parts.Probe(tip=sense, ref=0)
+    step = tran(stop=2us, start=discharged)
+    read = at(step.v(sense), 1us)
+    trip = crossings(step.v(sense), rising=500mV).first
+}

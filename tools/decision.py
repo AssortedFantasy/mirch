@@ -7,6 +7,7 @@ numerical drift and model uncertainty.
 The numerical estimate is empirical. See bench/decision/README.md.
 """
 
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import json
 import math
@@ -16,6 +17,10 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "python"))
+from mirch._worker import Worker, WorkerError, arguments, decode
+
+
 CONTROLS = {"rtol": "", "atol": "V", "maxstep": "s"}
 
 
@@ -139,7 +144,65 @@ def parse(plan, root):
     return goals, levels, cases
 
 
-def run_batch(command, selected, goals, cases, levels, history, timeout):
+class Inputs:
+    """Each source path may supply only one version during a comparison."""
+
+    def __init__(self):
+        self.files = {}
+
+    def check(self, row, path, where):
+        files = row.get("record", {}).get("inputs")
+        if not files or files[0]["path"] != str(path):
+            raise ValueError(f"{where} missing source record for {path}")
+        for entry in files:
+            # The record describes the bytes parsed by this invocation.
+            # Looking at the file on disk now could miss an edit and undo.
+            source = entry["path"]
+            # A "." component and duplicate separators never change a
+            # Linux lookup. Keep ".." verbatim. A symlink before it may
+            # lead to an entirely different parent directory.
+            if "/./" in source or "//" in source:
+                source = str(Path(source))
+            digest = entry["sha256"]
+            previous, first = self.files.setdefault(source, (digest, where))
+            if previous != digest:
+                raise ValueError(f"{source} changed between {first} and {where}. "
+                                 "Repeat the comparison with stable inputs.")
+
+
+@contextmanager
+def batches(command, timeout, *, inspect=False):
+    # Keep one process across refinements, with a fresh deadline per round.
+    # Every row still names its deck so even --reuse checks disk changes.
+    worker = None
+    sent = 0
+
+    def read(groups):
+        nonlocal worker, sent
+        if worker is None:
+            worker = Worker([*command, "--record-inputs"], None)
+        requests = [f"d{i} {line}\n" for i, line in enumerate(groups, sent)]
+        replies = worker.batch(requests, timeout)
+        for line, keys in zip(replies, groups.values(), strict=True):
+            row = decode(line, worker.decoder)
+            require(row["case"] == f"d{sent}", f"unexpected case for {keys}")
+            sent += 1
+            expected = "not_run" if inspect else "ok"
+            worker.exit_code |= int(row["status"] != "ok" or row["solve"] != expected)
+            yield row, keys
+
+    try:
+        yield read
+        if worker is not None:
+            worker.finish(timeout)
+    except WorkerError as exc:
+        raise ValueError(worker.diagnostic(exc) if worker else str(exc)) from exc
+    finally:
+        if worker is not None:
+            worker.close()
+
+
+def run_batch(command, selected, goals, cases, levels, history, read, inputs):
     # Multiple measured edges of the same circuit must see exactly the same
     # accepted grid. Group identical requests, including their level.
     groups = {}
@@ -149,17 +212,12 @@ def run_batch(command, selected, goals, cases, levels, history, timeout):
         typed = path.endswith(".mi") or "--mi" in command
         controls = [f"tran.{k}={settings[k]}" + (unit if typed else "")
                     for k, unit in CONTROLS.items()]
-        line = " ".join([json.dumps(path, ensure_ascii=False), *edits, *controls])
+        line = arguments(path, [*edits, *controls])
         groups.setdefault(line, []).append(key)
-    requests = [f"d{i} {line}\n" for i, line in enumerate(groups)]
-    proc = subprocess.run(command, input="".join(requests), text=True,
-                          capture_output=True, timeout=timeout)
-    lines = proc.stdout.splitlines()
-    require(len(lines) == len(groups), f"truncated batch (exit {proc.returncode}) {proc.stderr[-500:]}")
-    success = True
-    for i, (line, keys) in enumerate(zip(lines, groups.values())):
-        row = json.loads(line, object_pairs_hook=unique)
-        require(row["case"] == f"d{i}", f"unexpected case for {keys}")
+    for row, keys in read(groups):
+        if row["solve"] != "not_run":
+            case = keys[0]
+            inputs.check(row, cases[case][0], f"{case} level {len(history[case]) + 1}")
         for key in keys:
             item = {"status": row["status"]}
             if row["status"] == row["solve"] == "ok":
@@ -175,13 +233,11 @@ def run_batch(command, selected, goals, cases, levels, history, timeout):
                 if local:
                     item["sampling"] = local
             else:
-                success = False
                 item["error"] = row.get("error") or {
                     probe: result["status"] for probe, result in row["results"].items()
                     if result["status"] != "ok"
                 }
             history[key].append(item)
-    require(proc.returncode == (0 if success else 1), f"unexpected simulator exit {proc.returncode}")
     return len(groups)
 
 
@@ -368,7 +424,12 @@ def compare(left, right, goals, estimates, history):
     return details
 
 
-def decide(plan, root, command, *, exhaustive=False, timeout=120, automatic=False):
+def decide(plan, root, command, *, exhaustive=False, timeout=120, automatic=False, inputs=None):
+    with batches(command, timeout) as read:
+        return refine(plan, root, command, exhaustive, automatic, inputs or Inputs(), read)
+
+
+def refine(plan, root, command, exhaustive, automatic, inputs, read):
     goals, levels, cases = parse(plan, root)
     objectives = {k: g for k, g in goals.items() if g.limit is None}
     history = {key: [] for key in cases}
@@ -412,7 +473,7 @@ def decide(plan, root, command, *, exhaustive=False, timeout=120, automatic=Fals
         selected = [k for k in cases if cases[k] in advancing]
         if not selected:
             break
-        rounds.append(run_batch(command, selected, goals, cases, levels, history, timeout))
+        rounds.append(run_batch(command, selected, goals, cases, levels, history, read, inputs))
         for key in selected:
             samples = history[key]
             if samples[-1]["status"] != "ok":
@@ -477,8 +538,14 @@ def main():
         require(number(args.timeout) > 0, "timeout must be positive")
         require(not args.race or args.mode == "--logic", "--race requires --logic")
         require(not args.osdi or len(args.osdi) == 1 and args.osdi[0], "supply one --osdi FILE")
+        inputs = Inputs()
+        base = [args.mirch.absolute(), *args.binding]
+        if args.reuse:
+            base.append("--reuse")
         if args.direct:
-            plan, queries = cli.build(args)
+            with batches([*base, "--stream", "--inspect", "--experiment-only"],
+                         args.timeout, inspect=True) as read:
+                plan, queries, imports = cli.build(args, inputs, read)
             root = Path.cwd()
         else:
             path = Path(args.input)
@@ -486,17 +553,17 @@ def main():
             plan = json.loads(text, object_pairs_hook=unique)
             root = path.parent
         pairs = [arg for pair in args.race for arg in ("--race", pair)]
-        command = [args.mirch.absolute(), *args.binding, *([args.mode] if args.mode else []), *pairs, "--batch"]
-        if args.reuse:
-            command.append("--reuse")
+        command = [*base, *([args.mode] if args.mode else []), *pairs, "--batch"]
         result = decide(plan, root, command, exhaustive=args.all, timeout=args.timeout,
-                        automatic=args.direct)
+                        automatic=args.direct, inputs=inputs)
         if args.binding:
             result.update(experiment=args.experiment, asks=args.ask, force_mi=args.mi)
         if args.osdi:
             result["osdi"] = args.osdi[0]
         if args.direct:
             result["queries"] = queries
+            if imports:
+                result["model_imports"] = imports
         if args.explain or (args.direct and not args.json):
             cli.explain(result)
         else:

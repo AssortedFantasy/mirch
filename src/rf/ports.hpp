@@ -10,7 +10,7 @@ struct Ports {
     Circuit circuit;
 
     Ports(const Circuit& c, const Circuit& active)
-        : kept(terminals(active,false)), port(c.size(),-1), inner(c.size(),-1) {
+        : kept(terminals(active,false)), port(active.size(),-1), inner(active.size(),-1) {
         for (int i = 0; i < int(kept.size()); ++i) port[kept[i]] = i;
         circuit.nodes = int(kept.size());
         auto known = [&](int i) { return i < 0 || port[i] >= 0; };
@@ -19,13 +19,26 @@ struct Ports {
                 port[d.branch] = int(kept.size());
                 kept.push_back(d.branch);
             }
-        for (int i = 0; i < c.size(); ++i)
+        // A line directly between retained terminals imposes an ideal
+        // voltage constraint at DC. Its two currents alone cannot be
+        // eliminated there, so keep them with those terminals.
+        int next = c.size();
+        for (const auto& d : c.devices) if (d.kind == Kind::T) {
+            if (std::all_of(d.pin.begin(),d.pin.end(),known)) {
+                for (int i : {next,next+1}) {
+                    port[i] = int(kept.size());
+                    kept.push_back(i);
+                }
+            }
+            next += 2;
+        }
+        for (int i = 0; i < active.size(); ++i)
             if (port[i] < 0) {
                 inner[i] = int(interior.size());
                 interior.push_back(i);
             }
         circuit.opt = c.opt;
-        for (int i : kept) circuit.names.push_back(c.names[i]);
+        for (int i : kept) circuit.names.push_back(active.names[i]);
         circuit.devices = active.devices;
         bool physics = false;
         for (auto& d : circuit.devices) {
@@ -61,7 +74,8 @@ struct Ports {
         for (int h = 0; h < full.count(); ++h) {
             int n = h ? 2 : 1;
             block.clear();
-            linear_matrix(s,full.modes[h],0,!h,block);
+            PoleCheck pole, interior_pole;
+            linear_matrix(s,full,h,0,block,&pole);
             Entries D, B;
             vector<Vec> source(p+1, Vec(interior.size()*n));
             for (int i : interior)
@@ -69,16 +83,29 @@ struct Ports {
                     source[p][n*inner[i]+t] = rhs[full.real(h,i)+t];
             for (int i : kept)
                 small.add(drive,h,port[i],full.get(rhs,h,i));
-            for (auto [r,k,y] : block) {
+            for (size_t e = 0; e < block.size(); ++e) {
+                auto [r,k,y] = block[e];
+                bool weak = !pole.weak.empty() && std::binary_search(pole.weak.begin(),pole.weak.end(),e);
                 int i = r/n, j = k/n;
                 int a = n*port[i]+r%n, b = n*port[j]+k%n;
                 int u = n*inner[i]+r%n, v = n*inner[j]+k%n;
                 if (a >= 0) {
-                    if (b >= 0)
+                    if (b >= 0) {
+                        if (weak) equations.pole.weak.push_back(equations.admittance.size());
                         equations.admittance.push_back({small.start(h)+a,small.start(h)+b,y});
-                    else B.push_back({a,v,y});
-                } else if (b < 0) D.push_back({u,v,y});
-                else if (k%n == 0) source[port[j]][u] -= y;
+                    } else B.push_back({a,v,y});
+                } else if (b < 0) {
+                    if (weak) interior_pole.weak.push_back(D.size());
+                    D.push_back({u,v,y});
+                } else if (k%n == 0) source[port[j]][u] -= y;
+            }
+            try {
+                interior_pole.verify(D,n*int(interior.size()),stats);
+            } catch (const Error& e) {
+                // A singular passive block can still be anchored by a
+                // nonlinear load. Retry without elimination if possible.
+                if (e.code != "E_LINE_POLE") throw;
+                throw Error("E_HB_PORT", "Line resonance makes passive elimination unreliable.");
             }
             for (int j = 0; j <= p; ++j) {
                 auto& v = source[j];
@@ -125,7 +152,7 @@ struct Ports {
         Vec residual = rhs, roundoff(full.size());
         for (int h = 0; h < full.count(); ++h) {
             block.clear();
-            linear_matrix(s,full.modes[h],full.start(h),!h,block);
+            linear_matrix(s,full,h,full.start(h),block);
             subtract_matrix(block,y,tail,residual,roundoff);
         }
         for (int i = 0; i < full.size(); ++i) residual[i] += roundoff[i];
@@ -139,7 +166,8 @@ struct Ports {
                 if (port[i] >= 0) e -= small.get(projected,h,port[i]);
                 double limit = 1e-4*c.opt.rtol*(i < c.nodes ? .001 : 1);
                 if (!(std::abs(e) <= limit))
-                    throw Error("E_HB_PORT", "Inaccurate passive recovery at " + c.names[i]);
+                    throw Error("E_HB_PORT", "Inaccurate passive recovery at " +
+                                (i < c.size() ? c.names[i] : "line current"));
             }
         stats.method = "hb-ports";
         return y;

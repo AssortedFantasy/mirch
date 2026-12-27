@@ -254,11 +254,31 @@ def main():
                       help="offline build inputs (openvaf.tgz and for ASAP7, Xyce/)")
     check = commands.add_parser("verify", help="regenerate the library offline and compare", allow_abbrev=False)
     check.add_argument("directory", type=Path)
-    for sub in (make, check):
+    cells = commands.add_parser("cells", help="list pins or build .mi cell libraries", allow_abbrev=False)
+    cells.add_argument("directory", type=Path, help="ASAP7 or SKY130 project prepared with pdk init")
+    cells.add_argument("cells", nargs="*", metavar="CELL", help="case-sensitive names (omit for inventory)")
+    cells.add_argument("--flavor", help="ASAP7 rvt (default), lvt, slvt, sram or SKY130 hd")
+    cells.add_argument("--name", help="new subdirectory in the project (default cells-FLAVOR)")
+    mode = cells.add_mutually_exclusive_group()
+    mode.add_argument("--fetch", action="store_true", help="download missing pinned cell sources")
+    mode.add_argument("--verify", action="store_true", help="regenerate both views offline and compare")
+    for sub in (make, check, cells):
         sub.add_argument("--cache", type=Path, help="source directory (default $XDG_CACHE_HOME/mirch/KIT)")
-    for sub in (listing, make, check):
+    for sub in (listing, make, check, cells):
         sub.add_argument("--json", action="store_true")
-    args = parser.parse_args()
+    args, rest = parser.parse_known_args()
+    # argparse stops a variadic positional at the first option, and
+    # parse_intermixed_args does not support subcommands. Accept only
+    # additional cell names, never misspelled switches.
+    if rest:
+        if args.action != "cells" or not all(word.isidentifier() for word in rest):
+            parser.error("unrecognized arguments: " + " ".join(rest))
+        args.cells.extend(rest)
+    if args.action == "cells":
+        from tools import pdk_cells
+        process = verify(args)
+        kit = process["kit"]
+        return pdk_cells.run(args, process, source_cache(kit, args.cache), KITS[kit].layout)
     if args.action == "list":
         kits = [describe(name) for name in KITS]
         if args.json:

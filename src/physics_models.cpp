@@ -236,15 +236,56 @@ PhysicsModel make_sat_inductor() {
     return m;
 }
 
+std::vector<PhysicsPort> thermal_ports() {
+    return {
+        {"p",  false, false, 0.0},
+        {"n",  false, false, 0.0},
+        {"dt", true,  false, 0.0}, // body rise above ambient [K]
+        {"sink", false, false, 0.0} // case rise, or zero for ambient
+    };
+}
+
+// Heat flows from the body to its parent. The two electrical pins
+// retain their ordinary signs and exchange no charge with that parent.
+void self_heat(PhysicsBuilder& b, Expr current) {
+    Expr dt = b.var(2), v = b.var(0)-b.var(1);
+    b.add_branch_F(0, 1, current);
+    b.add_branch_F(2, 3, (dt-b.var(3))/b.param("rth"));
+    b.add_F(2, -v*current);
+    b.add_Q(2, b.param("cth")*dt);
+}
+
+PhysicsModel make_thermal_resistor() {
+    PhysicsModel m;
+    m.id = "thermal_resistor";
+    m.ports = thermal_ports();
+    m.params = {
+        {"r",    Stage::Instance, 1.0, true,  false, true},
+        {"rth",  Stage::Instance, 1.0, true,  false, true},
+        {"cth",  Stage::Instance, 0.0, false, true,  true},
+        {"beta", Stage::Model,    0.0, false, true,  true},
+        {"tnom", Stage::Model,   27.0, false, false, false}
+    };
+    m.finalize();
+    m.build = [](PhysicsBuilder& b) {
+        // NTC beta law for conductance. Retain the small temperature
+        // difference explicitly when the nominal point is near ambient.
+        Expr t = b.temp_k() + b.var(2), ref = b.param("tnom") + 273.15;
+        Expr delta = (b.temp_k()-ref) + b.var(2);
+        Expr gain = ir_exp((b.param("beta")/ref)*(delta/t));
+        self_heat(b, (b.var(0)-b.var(1)) * (gain/b.param("r")));
+    };
+    m.damping = [](const std::vector<double>& p, std::vector<DampingHint>& hints) {
+        if (p[3] > 0)
+            hints.push_back({DampingHint::Kind::DeltaCap, 2, -1, 15.0, 0.0});
+    };
+    return m;
+}
+
 PhysicsModel make_thermal_diode() {
     PhysicsModel m;
     m.id = "thermal_diode";
-    m.ports = {
-        {"p",  false, false, 0.0},
-        {"n",  false, false, 0.0},
-        {"dt", true,  false, 0.0}, // Tj - Tamb [K]
-        {"sink", false, false, 0.0} // case rise, or zero for ambient
-    };
+    m.ports = thermal_ports();
     m.params = {
         {"is",   Stage::Model, 1e-14, true,  false, true},
         {"n",    Stage::Model, 1.0,   true,  false, true},
@@ -263,8 +304,6 @@ PhysicsModel make_thermal_diode() {
         Expr n    = b.param("n");
         Expr eg   = b.param("eg");
         Expr xti  = b.param("xti");
-        Expr rth  = b.param("rth");
-        Expr cth  = b.param("cth");
         Expr cj0  = b.param("cj0");
         Expr tnom = b.param("tnom");
 
@@ -284,13 +323,8 @@ PhysicsModel make_thermal_diode() {
         Expr forward = ir_exp(log_prefactor + eg / (n * vt_nom) + (v - eg) / (n * vt_j));
         Expr i_d = ir_select(z < 1.0, is_t * ir_expm1(ir_min(z, 1.0)), forward - is_t);
 
-        b.add_branch_F(0, 1, i_d);
+        self_heat(b, i_d);
         b.add_branch_Q(0, 1, cj0 * v);
-        // The junction stores Cth * dt and sends every watt leaving
-        // through Rth to its thermal parent. Only conduction heats it.
-        b.add_branch_F(2, 3, (dt - b.var(3)) / rth);
-        b.add_F(2, -v * i_d);
-        b.add_Q(2, cth * dt);
     };
 
     m.damping = [](const std::vector<double>& p, std::vector<DampingHint>& hints) {
@@ -437,6 +471,11 @@ const PhysicsModel& thermal_diode_model() {
     return model;
 }
 
+const PhysicsModel& thermal_resistor_model() {
+    static const PhysicsModel model = make_thermal_resistor();
+    return model;
+}
+
 const PhysicsModel& thermal_case_model() {
     static const PhysicsModel model = make_thermal_case();
     return model;
@@ -444,7 +483,8 @@ const PhysicsModel& thermal_case_model() {
 
 int thermal_sink_pin(const Device& d) {
     if (d.physics) {
-        if (d.physics->model == &thermal_diode_model()) return 2;
+        if (d.physics->model == &thermal_diode_model() ||
+            d.physics->model == &thermal_resistor_model()) return 2;
         if (d.physics->model == &thermal_case_model()) return 0;
     }
     return -1;
@@ -472,6 +512,7 @@ const PhysicsModel* find_physics_model(const std::string& id) {
     if (id == "moving_cap") return &moving_cap_model();
     if (id == "sat_inductor") return &sat_inductor_model();
     if (id == "thermal_diode") return &thermal_diode_model();
+    if (id == "thermal_resistor") return &thermal_resistor_model();
     if (id == "thermal_case") return &thermal_case_model();
     if (id == "level1_mos") return &level1_mos_model();
     if (id == "shockley_diode") return &shockley_diode_model();

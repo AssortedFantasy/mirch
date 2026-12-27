@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mirch-client"
+version = "0.1.0.dev0"
+description = "Python client for the Mirch circuit simulator"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+
+[tool.setuptools]
+packages = ["mirch"]
+package-dir = {"" = "python"}

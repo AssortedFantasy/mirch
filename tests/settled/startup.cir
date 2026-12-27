@@ -1,0 +1,8 @@
+V1 in 0 pulse(0 1 0 1n 1n 4n 10n)
+R1 in out 1k
+C1 out 0 1m ic=.8
+.tran to=10 maxsteps=25 init=given
+.measure ready v(out) settled lower=.49 upper=.51
+.measure low v(out) min
+.measure high v(out) max
+.measure last v(out) at=10

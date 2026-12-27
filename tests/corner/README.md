@@ -59,12 +59,22 @@ The unsupported case changes the ramp driver to a dependent voltage source.
 This topology has no exact boundary solve. The SDIRK integrator permits
 an algebraic variable to jump in a short step after the breakpoint
 when the two stages agree to 0.1% of its increment. Nonlinear charge
-can also grant additional current tolerance. When an abrupt change
-uses either exception to exceed the ordinary interpolation tolerance,
-the meter checks its contribution to each probe.
+also grants additional current tolerance. A changing contact current
+can ride on a discontinuity, leaving the two stages farther apart.
+For charge-controlled currents, test for a failed ordinary interpolation
+check regardless of how closely the stages agree.
 
-A point strictly inside that first step has status `unresolved_jump`
-if the abrupt component changes the requested probe. A threshold crossed
+If such a current has a point probe strictly inside the first step,
+retry to land on the earliest affected probe. The new endpoint must
+pass the usual solver checks. The meter sees only accepted values.
+For example, sampling the [BSIM4 gate](../../models/bsim4/README.md#short-ramps)
+one tick after its ramp starts at 125 ps gives −20.31 µA. In the first trial,
+extending the run to 150 ps moved that sample inside an interpolation
+interval and the reported value fell to nearly zero. The regression
+tests both stop times.
+
+An affected point still inside an unresolved jump, for example at a
+dependent voltage source, has status `unresolved_jump`. A threshold crossed
 by the change has status `uncertain_crossing` when it can affect the
 selected arrival, including a crossing that could move into or out of
 the requested window. A missing later crossing is still reported as

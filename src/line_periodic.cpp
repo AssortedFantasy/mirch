@@ -1,4 +1,5 @@
 #include "line_periodic.hpp"
+#include "settling.hpp"
 #include "line_tail.hpp"
 
 #include <cmath>
@@ -227,13 +228,21 @@ bool line_periodic(const Circuit& c, Results& results, Stats& stats) {
             d = -a;
         }
         Real dc = (d*rs + (d+a+b)*rl)/(rs+rl);
+        auto ask = [&](auto measure) {
+            if (query.metric != Metric::Settled) return measure(query,answer[i]);
+            Real scale = std::abs(lo*dc) + std::abs(delta)*(
+                std::abs((d*rs + (d+a)*z)/(rs+z)) +
+                (std::abs(b*launch*(1+load))+std::abs(a*launch*(1+source)*load))/(1-std::abs(q)));
+            return settle_suffix(query,answer[i],scale,period,measure);
+        };
         if (!aligned) {
             line_detail::PulseTail tail{period,rise,width,fall,delay,trip,q};
             Real direct = (d*rs + (d+a)*z)/(rs+z);
-            if (!tail.measure(query,lo*dc,delta*direct,delta*b*launch*(1+load),
-                              delta*a*launch*(1+source)*load,
-                              c.opt.atol*(query.current ? 1e-3L : 1.L),answer[i]))
-                return false;
+            if (!ask([&](const Query& probe, Result& r) {
+                return tail.measure(probe,lo*dc,delta*direct,delta*b*launch*(1+load),
+                                    delta*a*launch*(1+source)*load,
+                                    c.opt.atol*(query.current ? 1e-3L : 1.L),r);
+            })) return false;
             continue;
         }
         if (b && (a || d)) return false;
@@ -256,7 +265,8 @@ bool line_periodic(const Circuit& c, Results& results, Stats& stats) {
             if (m == 1) steady = dc;
             s.trains.push_back({delay + (b ? t->td : 0) + j*trip,delta*first,delta*steady});
         }
-        if (!s.measure(query,answer[i])) return false;
+        if (!ask([&](const Query& probe, Result& r) { return s.measure(probe,r); }))
+            return false;
     }
     results = std::move(answer);
     stats.method = aligned ? "line-periodic" : "line-bounded";

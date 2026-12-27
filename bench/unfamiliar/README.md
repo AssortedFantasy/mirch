@@ -154,3 +154,33 @@ On `98cd093` a single full replay with ngspice Gear passed all 19 checks.
 The two fabric runs took 59.73 s and 73.86 s in Mirch and preserved the
 decision for each victim. Host load differed between replays. Use
 [paired runs](../../docs/experiments.md) for performance comparisons.
+
+## Predicting the compact-model correction
+
+The [SDIRK predictor](../../tests/transient/README.md#predicting-curvature-on-compact-model-circuits)
+addresses a different cost than parallel device dispatch. In a profile
+through 150 ps on the coupled input, stamping consumed about 44% of wall
+time. Sparse solves including factorization took about 46%. Skipping one
+late Newton iteration can save work in **both** places.
+
+| Input and build | Steps / rejected | Newton iterations | Factorizations | Wall s | Peak KiB |
+|---|---:|---:|---:|---:|---:|
+| Coupled, public snapshot `5691704` | 86,694 / 2,569 | 522,508 | 254,898 | 73.56 | 15,896 |
+| Coupled, with prediction | 86,667 / 2,611 | 382,305 | 114,652 | 53.16 | 15,832 |
+| Shielded, public snapshot | 90,231 / 2,843 | 546,306 | 267,281 | 79.30 | 16,532 |
+| Shielded, with prediction | 90,188 / 2,820 | 401,195 | 122,369 | 55.36 | 15,820 |
+
+Both builds preserved both design decisions. Across these ten results,
+each build differed from ngspice 47 Gear by at most 4.82 fs, 2.96 µV
+and 4.05 aC. For the coupled circuit the predictor increased rejected
+steps by 42. It changed the peak low-victim voltage by 0.20 nV and
+the minimum high-victim voltage by 1.33 nV. These differences from the
+previous solver are smaller than its disagreements with Gear.
+
+Use the preceding fabric command separately for each combined build.
+The table uses one cold process per row on a shared Linux x86-64 machine
+with GCC 13.3 and ordinary Makefile flags. The runs were sequential
+within each suite and overlapped other work. Compare the operation
+counts before inferring a timing improvement. For repeated comparisons
+including edits and a new topology, see the
+[mixed buffer script](../../models/mixed/README.md#predicting-the-next-nonlinear-correction).

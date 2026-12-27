@@ -1,5 +1,8 @@
 # Which SKY130 NAND input should get the late signal?
 
+To import other HD cells, [select them by name](../../../docs/pdk.md#keep-the-body-terminals-on-sky130-hd).
+A [two-supply example](shift.md) exercises the original well connections.
+
 At a 100 ps input ramp, **pin A wins** in all three process corners. With
 a 300 ps ramp, pin B wins in the typical and slow corners. Even the
 receiver threshold changes the answer.

@@ -82,8 +82,8 @@ def bias(args,path,temp):
             {k: 1e-9 if k.startswith(("mid","out")) else 1e-12 for k in ours})
 
 
-def wave(args,path,step,temp):
-    deck = (f".temp {temp}\n" + reference(CIRCUIT) + ".options method=gear maxord=2 reltol=1e-7 "
+def wave(args,path,step,temp,circuit=CIRCUIT):
+    deck = (f".temp {temp}\n" + reference(circuit) + ".options method=gear maxord=2 reltol=1e-7 "
             f"abstol=1e-13 vntol=1e-9 chgtol=1e-22\n.tran {step} 850p 0 {step}")
     data = path/"wave.dat"
     data.unlink(missing_ok=True)
@@ -103,6 +103,23 @@ def wave(args,path,step,temp):
     up,down = edges(2)
     return dict(driver_fall=fall,driver_rise=rise,output_rise=up,output_fall=down,
                 bulk_charge=charge(3),fin_charge=charge(4))
+
+
+def charge_kink(args, path):
+    # Compare transient KCL against a static endpoint difference measured by
+    # bench/compiler_jit/taylor.c. CAPMOD=0 changes its charge slope inside
+    # this 0.5 uV excursion. The initial tangent alone misses 30% of dQ.
+    for pins, polarity in (("g 0", 1), ("0 g", -1)):
+        deck = f"""Vd d 0 .7
+Vg {pins} pwl(0 {polarity*.16670025} 50p {polarity*.16670075})
+M1 d g 0 0 core w=1u l=180n
+.model core nmos (level=54 version=4.8.3 capmod=0 vth0=.45 u0=.05)
+.tran to=50p maxstep=2p rtol=1e-5 atol=1e-9
+.measure q i(Vg) integral
+.end
+"""
+        got = solve(args, path, deck, "--stage-charge")
+        compare(f"gate charge at {pins}", got, {"q": -polarity*1.892272061e-21}, {"q": 1e-26})
 
 
 def continuation_bias(args, path):
@@ -183,6 +200,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
         (path/"model.osdi").symlink_to(args.model)
+        charge_kink(args, path)
         workers(args, path)
         continuation_bias(args, path)
         # Eight-device reduction of the coupled fabric. Gate kickback

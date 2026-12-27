@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import subprocess
 
+from mirch._worker import arguments
+
 
 def options(binary):
     parser = argparse.ArgumentParser(
@@ -102,11 +104,27 @@ def invoke(args, *tokens):
     return result.stdout
 
 
-def inspect(args, cases):
-    controls, queries, sources = [], {}, {}
+def inspect(args, cases, inputs, read):
+    controls, queries, sources, imports = [], {}, {}, {}
+    root = str(Path(args.input).absolute())
     for case, spec in cases.items():
         edits = [f"{k}={v}" for k, v in spec.get("set", {}).items()]
-        row = json.loads(invoke(args, "--inspect", *args.binding, args.input, *edits))
+        # A large deck can return megabytes per case. Consume one inspection
+        # before requesting the next, sharing one process across all designs.
+        (row, _), = read({arguments(root, edits): [case]})
+        if row["status"] != "ok" or row["solve"] != "not_run":
+            error = row.get("error", {})
+            raise ValueError(f"{case} inspection {error.get('code', '')} "
+                             f"{error.get('message', 'unexpected solver reply')}")
+        inputs.check(row, root, f"{case} inspection")
+        if models := row.get("model_imports"):
+            # Edits alone omit every alias left on its declared section.
+            digests = {item["path"]: item["sha256"] for item in row["record"]["inputs"]}
+            imports[case] = {name: dict(model, sha256=digests[model["path"]])
+                             for name, model in models.items()}
+            for alias, paths in row.get("model_includes", {}).items():
+                imports[case][alias]["includes"] = [
+                    dict(path=path, sha256=digests[path]) for path in paths]
         observations = row["queries"] + [dict(q, metric="derived") for q in row.get("derived", [])]
         if row["analysis"] != "tran":
             raise ValueError("comparison currently requires a transient deck")
@@ -114,22 +132,21 @@ def inspect(args, cases):
             raise ValueError(f"{case} changes measurement definitions. Check thresholds and windows.")
         queries = observations
         controls.append((row["rtol"], row["atol"], min(row["stop"], row["maxstep"] or row["stop"])))
-        sources[case] = {canonical(args, d["name"]): d["value"] for d in row["devices"]
-                         if d["type"] == "v" and "value" in d}
+        sources[case] = {canonical(args, k): v for k, v in row["dc_voltages"].items()}
     # Never relax a supplied control, even if its value depends on an edited parameter.
     rtol, atol, step = map(min, zip(*controls))
     # Half-decade tolerance changes reduce the chance of jumping past the
     # useful regime into a Newton stall. Allow four decades for a close call.
     levels = [dict(rtol=rtol/10**(i/2), atol=atol/10**(i/2), maxstep=step/2**i)
               for i in range(9)]
-    return levels, {q["name"]: q for q in queries}, sources
+    return levels, {q["name"]: q for q in queries}, sources, imports
 
 
-def build(args):
+def build(args, inputs, read):
     cases = alternatives(args)
     if args.input == "-":
         raise ValueError("direct comparisons require a deck path. Use - for a JSON plan on stdin")
-    levels, queries, sources = inspect(args, cases)
+    levels, queries, sources, imports = inspect(args, cases, inputs, read)
     spelling = {canonical(args, name): name for name in queries}
     goals = {}
     amounts = []
@@ -201,7 +218,7 @@ def build(args):
             raise ValueError(f"duplicate {field} on {key}")
         goals[key][field] = item["value"]
     plan = dict(deck=args.input, cases=cases, goals=goals, levels=levels)
-    return plan, queries
+    return plan, queries, imports
 
 
 def display(value, unit, reference=None, *, digits=5):
@@ -221,11 +238,54 @@ def describe_probe(query):
     if metric == "value":
         return f"{signal} at {display(query['at'], 's', digits=15)}"
     start, stop = (display(query[k], "s", digits=15) for k in ("from", "to"))
+    unit = query.get("signal_unit", "A" if signal.lower().startswith("i(") else "V")
+    if metric == "settled":
+        band = signal
+        if "lower" in query:
+            band = display(query["lower"], unit, digits=15) + " ≤ " + band
+        if "upper" in query:
+            band += " ≤ " + display(query["upper"], unit, digits=15)
+        return f"when {band} holds through {stop}, starting the search at {start}"
     if metric not in ("rise", "fall"):
         return f"{metric} of {signal}, {start} to {stop}"
-    threshold = display(query["level"], "A" if signal.lower().startswith("i(") else "V")
+    threshold = display(query["level"], unit, digits=15)
     edge = "rising" if metric == "rise" else "falling"
     return f"{signal}, {edge} crossing #{query['count']} at {threshold}, {start} to {stop}"
+
+
+def show_sections(result):
+    # Two imports of identical library text may select different sections
+    # deliberately. Report the actual combination without assuming intent.
+    rows = {}
+    for case, models in result.get("model_imports", {}).items():
+        selected, groups, trees = [], {}, {}
+        for alias, model in models.items():
+            if "section" in model:
+                selected.append(f"{alias}={model['section']}")
+                groups.setdefault(model["sha256"], set()).add(model["section"])
+            if "includes" in model:
+                key = model["sha256"], model.get("section")
+                children = tuple(item["sha256"] for item in model["includes"])
+                trees.setdefault(key, {}).setdefault(children, []).append(alias)
+        if any(len(sections) > 1 for sections in groups.values()):
+            selected.append(" (mixed sections of the same library text)")
+        for versions in trees.values():
+            if len(versions) > 1:
+                names = ", ".join(alias for group in versions.values() for alias in group)
+                selected.append(f" (different included bytes for {names})")
+        if selected:
+            rows[case] = " ".join(selected).strip()
+    if not rows:
+        return
+    if len(set(rows.values())) == 1 and len(rows) == len(result["cases"]):
+        print(f"Model sections for all cases  {next(iter(rows.values()))}")
+        return
+    print("Model sections")
+    for index, case in enumerate(sorted(rows, key=lambda name: name != result["winner"])):
+        if index == 6:
+            print(f"  {len(rows)-index} more cases in --json.")
+            break
+        print(f"  {case}  {rows[case]}")
 
 
 def explain(result):
@@ -245,6 +305,7 @@ def explain(result):
         print(f"No selection. A limit remains unresolved for {result['remaining'][0]}.")
     else:
         print(f"No clear winner among {len(result['remaining'])} remaining alternatives.")
+    show_sections(result)
     for key, error in result["failures"].items():
         print(key, error["status"], error["error"])
     # Derived values can change sign under a window edit. Show the primitive

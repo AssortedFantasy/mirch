@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <map>
 #include <set>
+#include <string_view>
 #include <tuple>
 
 namespace mirch {
@@ -203,6 +204,12 @@ void bind_bsim(std::shared_ptr<BsimTeam>& team, const Device& d,
     auto& t = team->tasks.emplace_back();
     t.handle = d.bsim;
     t.pins(d, 0, d.bsim_start, d.bsim_count);
+    t.pmos = d.kind == Kind::PMOS;
+    for (int k = 4; k < t.n; ++k) {
+        std::string_view suffix = mirch_bsim4_suffix(t.handle.get(), k);
+        if (suffix == "drain") t.drain = k;
+        if (suffix == "source") t.source = k;
+    }
     double v[MIRCH_BSIM_MAX];
     for (int j = 0; j < t.n; ++j) v[j] = get(x,t.node[j]);
     // The stamp just filled this cache slot at exactly x. Snapshot
@@ -230,6 +237,45 @@ void DevicePlan::bsim_charge_scale(Vec& scale) const {
         for (int j = 0; j < t.n; ++j) norm += std::abs(t.q[j]);
         for (int j = 0; j < t.n; ++j) {
             if (t.node[j] >= 0 && t.q[j] != 0) scale[t.node[j]] += norm;
+        }
+    }
+}
+
+// BSIM interchanges intrinsic source and drain at Vds=0. A continuous
+// piecewise-smooth Q can have a jump in dQ/dx only normal to that plane.
+// Split the short-step integral there, preserving the tangent agreement
+// check for changes along the plane and the sampled charge check for all
+// directions. Work per device so multiple reversals and tied pins retain
+// distinct knot locations. The derivative entries omit grounded columns.
+void DevicePlan::bsim_reversal(const Vec& x, const Vec& state, const Vec& dx,
+                               const System& accepted, const System& trial,
+                               Vec& left, Vec& right) const {
+    if (!bsim) return;
+    for (const auto& t : bsim->tasks) {
+        int d = t.node[t.drain], s = t.node[t.source];
+        double v = get(x,d) - get(x,s), end = get(state,d) - get(state,s);
+        auto reverse = [&](double z) { return t.pmos ? z > 0 : z < 0; };
+        if (reverse(v) == reverse(end)) continue;
+        double dv = get(dx,d) - get(dx,s);
+        if (dv == 0) continue;
+        double theta = -v/dv;
+        if (!(theta >= 0 && theta <= 1)) continue;
+        if (left.empty()) {
+            left.resize(circuit.nodes);
+            right.resize(circuit.nodes);
+        }
+        // Projection onto (1,-1), or onto the sole ungrounded pin.
+        double normal = (d < 0 || s < 0) ? dv : .5*dv;
+        for (unsigned j = 0; j < t.count; ++j) {
+            auto col = bsim->pairs[t.first+j].col;
+            if (col != t.drain && col != t.source) continue;
+            const auto& a = accepted.dq[t.dq+j];
+            const auto& b = trial.dq[t.dq+j];
+            double jump = (b.value-a.value)*(col == t.drain ? normal : -normal);
+            // Replace the two projections by their piecewise integral:
+            // theta * before + (1-theta) * after, for a pure kink.
+            left[a.row] += (1-theta)*jump;
+            right[a.row] -= theta*jump;
         }
     }
 }

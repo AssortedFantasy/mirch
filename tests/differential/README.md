@@ -83,8 +83,11 @@ Try `out/mirch tests/differential/reference.cir`. The
 [reference](reference.cir) is in a separate electrical region. A point
 sample or integral can be computed separately on each side. If an SDIRK2
 leg has greater magnitude than the resulting difference, Mirch retries
-the affected probes on that pair of regions together. The result method
-shows `joint(sdirk2)`. The statistics include the first solves and the
+the affected probes at their own scale. In this case both terminals have
+[scalar responses](../regions/README.md) and the retry uses
+`difference-ramp`. The 400 V reference is removed before adding the
+excitation. Other networks may need a joint solve, shown as
+`joint(sdirk2)`. The statistics include the first solves and any joint
 retry. Separate single-ended requests keep their original grids. Subtracting
 them in a script can lose precisely the signal the differential probe saved.
 

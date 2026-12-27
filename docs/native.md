@@ -45,6 +45,11 @@ Use `ac.freq=100k` to override the AC frequency in Hz, including when the deck
 takes it from a parameter. Other uses of that parameter keep their own value.
 Voltage differences use `v(a,b)`. Windowed operations default to [0, stop]. Use fall=1 for first falling edge.
 
+`.measure ready v(out) settled lower=.5 upper=1.1 from=5.1n to=7n`
+asks for the earliest time after which the output stays within the
+inclusive bounds through 7 ns. Supply one or both bounds, and use a
+positive-duration window. See [settling and uncertain contacts](../tests/settled/README.md).
+
 ```text
 VDD vdd 0 1.8
 Vin in 0 pulse(0 1.8 1n 100p 100p 2n 5n)
@@ -135,7 +140,9 @@ snapshot. [Session semantics](stream.md) cover escaping and invalidation.
 - `--check` parses and elaborates one case. Success is silent. Convergence
   and connectivity are checked at solve time.
 - `--inspect` prints device names, source locations, pins and effective
-  values. For [replicas](../tests/parser/README.md) it shows the scaled
+  values. A crossing or settling query reports its time in seconds and
+  gives the threshold unit in `signal_unit` (V, A or K).
+  For [replicas](../tests/parser/README.md) it shows the scaled
   circuit. Use `examples/million.cir` to compare the two representations.
 - `bias DECK [DEVICE]` solves the [DC operating point](bias.md) and shows
   node voltages, signed pin currents, charges and transistor slopes.
@@ -144,8 +151,9 @@ snapshot. [Session semantics](stream.md) cover escaping and invalidation.
   status before consuming a trace, which may be partial on failure.
 - `--generic` disables the measurement shortcuts for AC and transients.
   DC initialization still uses its independently checked shortcuts.
-  `--fold` tries [repeated components](../tests/quotient/README.md) on
-  transient decks. `--feed` tries [monotone CMOS forests](../tests/feed/README.md)
+  `--fold` tries [equal-voltage classes](../tests/quotient/coupled.md) and
+  [repeated components](../tests/quotient/README.md) on transient decks.
+  `--feed` tries [monotone CMOS forests](../tests/feed/README.md)
   and accepts mixed batches with operating points. `--logic`, `--memory`
   and `--extract` are additional solver preferences. Choose at most one.
   Only automatic and generic runs accept a full trace. Check the method
@@ -173,6 +181,13 @@ temperature TNOM. The full ordinary card defaults to
 `.model junction d (is=1e-14 n=1 eg=1.11 xti=3 tnom=27)`. Set the operating
 temperature with e.g. `.temp 125`. Both temperatures are in °C. EG is the
 activation energy in eV. The default operating temperature is 27 °C.
+
+Add `rth` in K/W to a diode model or resistor instance to enable
+self-heating. For a [thermistor](physics-ir.md#self-heating-resistors)
+try `Rntc in 0 10k rth=1k cth=1m beta=3950`. A
+[shared case](physics-ir.md#shared-thermal-paths) such as
+`Ycase Dload Rntc rth=20 cth=1m` lets the components exchange heat.
+Measure `v(@Ycase[dt])` for the case rise above ambient in K.
 
 The level 1 channel
 uses signed VTO, KP in A/V² and W/L. It supports reversal, channel length

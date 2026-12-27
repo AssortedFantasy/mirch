@@ -1,5 +1,6 @@
 * Will the temperature sensor trip after the heater returns to standby?
-Iload 0 load pwl(0 1u 10u 250m 5m 250m 5.01m 1u)
+.param idle=1u
+Iload 0 load pwl(0 {idle} 10u 250m 5m 250m 5.01m {idle})
 Dload load 0 power
 Isense 0 sense 10u
 Dsense sense 0 sensor

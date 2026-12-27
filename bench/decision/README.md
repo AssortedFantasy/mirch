@@ -52,8 +52,10 @@ step. Each subsequent level halves the step cap and divides `rtol` and
 It can stop when a winner is separated, or when both members of a pair
 have a clear tie, tradeoff or model overlap. It allows up to nine levels
 and reports any failed solve. Choose an explicit plan to change the controls.
-For many cases, a plan also avoids launching a separate inspection process
-per edit.
+Direct comparisons use [one inspection stream](../../docs/stream.md#inspect-before-solving)
+for all edits. The driver requests `--experiment-only` to check observations,
+controls and supply voltages without transferring the entire netlist for
+each edit. JSON plans skip this inspection step.
 
 Select an experiment and extend its measurements without editing the circuit.
 
@@ -67,11 +69,55 @@ Here 2 nF delays the midpoint by 693.15 ns and draws 154.82 pJ more during
 the first microsecond. Use repeated `--ask` arguments in either deck syntax.
 Every inspection and solve receives the same requests. Checked inputs use
 case-sensitive names and unit-bearing controls. Add `--reuse` to share work
-within each batch.
+across requests.
 Use `--mi` to select checked input for a file without the extension. A change
 to a threshold or observation window blocks the direct form. For example,
 varying `supply` here changes the `supply/2` threshold. Use an explicit plan
 if a change of measurement is deliberate.
+
+### What if one instance stayed on the old corner?
+
+The [two loads](../../tests/decision/corners/board.mi) draw current from a
+1 V ramp. Compare when each design starts drawing 40–60 µA and stays in
+that band until 15 ns. The measured supply current is negative.
+
+```sh
+deck=tests/decision/corners/board.mi
+out/mirch compare "$deck" --minimize ready 1ps --b right.process.section=ss
+out/mirch compare "$deck" --minimize ready 1ps --b right.process.section=ss left.process.section=ss
+```
+
+The first edit leaves the left device at TT and delays entry by about
+472 ps. The second makes 40 µA unreachable. At the end of the ramp,
+each diode-connected MOS draws 100 µA/V² × (1 V − Vth)². Thresholds of
+0.5 V and 0.6 V give 25 µA and 16 µA. Together they draw 41 µA in the
+mixed case and only 32 µA at uniform SS.
+
+Deck comparisons show the resolved model sections. The mixed label
+means that aliases of identical library text selected different sections.
+Such a choice can be intentional. Check `model_imports` in `--json`
+for each case's model paths, section names and library hashes.
+
+Two identical library files can select TT yet load different models.
+Suppose both include `"cards/select.inc"` and each selector includes
+`"../leaf.inc"`. Relative paths start from each referring file, even
+when both top-level names are hardlinks to one file. The
+[regression](../../tests/decision/check.py) changes one leaf threshold
+from 0.5 V to 0.55 V. Entry into the current band moves by about 243 ps
+while both section names and top-level hashes stay the same.
+
+For each import with nested files, `includes` gives their paths and
+SHA-256 hashes in read order. If two aliases with identical top-level
+bytes and section select different sequences of included bytes, the
+summary names the aliases. The change can be intentional or even just a
+comment. It does not disqualify a design.
+
+A [split ASAP7 path](../../examples/python/corners.md) illustrates how
+this can change whether a receiver sees a pulse at all. If your question
+requires a pulse, ask for the crossing too. A signal that never left
+the band already satisfies `settled` at the start of the window.
+
+### Process examples
 
 Try a process example after [generating the SKY130 fixtures](../pdk/README.md#which-load-fits-a-200-ps-delay-target).
 
@@ -93,6 +139,38 @@ supplies the library already needs no additional flag.
 out/mirch-models compare models/osdi/inverter.cir --vary Cload.c 1f 2f \
   --minimize fall_time 0.2ps --energy charge Vdd 1aJ --osdi "$library"
 ```
+
+## When a file changes during comparison
+
+An editor or generator can replace a deck between inspection and a solve.
+Consider [one discharged RC load](../../tests/decision/revisions.mi).
+In 50 µs the source delivers almost C × V².
+
+```sh
+out/mirch compare tests/decision/revisions.mi \
+  --b drive.value=.95V store.value=1.2nF --energy q drive 1pJ
+out/mirch compare tests/decision/revisions.mi --a rail=450mV load=3nF \
+  --b drive.value=.95V store.value=1.2nF --energy q drive 1pJ
+```
+
+Both versions prefer A. Its energy falls from 1 nJ to about 0.6075 nJ.
+B takes 1.083 nJ both times. Multiply the first version's 1 V by the
+second version's 1.35 nC and the resulting 1.35 nJ makes B look better.
+Every numerical refinement can agree on the wrong choice.
+
+`compare` checks the [source fingerprints](../../docs/stream.md#pass-a-run-to-another-engineer)
+of each inspection and solve. This requires the OpenSSL 3 runtime.
+If a source path supplies different bytes, the comparison exits 2.
+With `--json`, look for `status=invalid` and a null winner. Repeat the run
+with stable inputs. The [regression](../../tests/decision/check.py) also
+changes a nested include and restores it before the caller sees the reply.
+
+The check ignores `./` components and redundant separators inside absolute
+paths. It retains `..` because a preceding symlink can change its meaning.
+Hardlinks, symlinks and other distinct names for a file can evade the
+check. It cannot detect a set of mixed revisions already present at
+first read. Keep the executable and trusted modules fixed. To archive
+inputs and replay individual cases, use the [study runner](../../tools/study.md).
 
 ## How narrow can the driver be?
 
@@ -209,8 +287,12 @@ an `unavailable` comparison. A missing event or failed solve blocks the
 selection and retains its case status. Other valid cases are still evaluated.
 Use `--mirch FILE` to choose the executable. Optional `--feed`, `--fold`,
 `--logic`, `--memory`, `--extract` or `--generic` apply to the entire study.
-Use `--reuse` to request reuse within each batch. Check the recorded methods
-for fallback.
+Refinement rounds share one solver process. Each request names its deck
+and checks the source files again. Use `--reuse` to retain eligible work
+across cases and rounds. Check the recorded methods for fallback.
+The solver must flush each [stream reply](../../docs/stream.md#line-protocol)
+before waiting for the next round. A missing or stale reply, a timeout
+or an unexpected final exit status invalidates the comparison.
 
 ## Which edge arrived first?
 
@@ -412,3 +494,37 @@ python3 bench/decision/scale.py --size 32 --repeat 3 --report out/scale-32.jsonl
 python3 bench/decision/scale.py --feed --size 1024 --repeat 5 --report out/scale-1024.jsonl
 python3 bench/decision/scale.py --feed --size 256 --tied --repeat 5 --report out/scale-tie.jsonl
 ```
+
+## When inspection costs more than simulation
+
+Consider a thousand-ohm driver with 10,000 leakage paths in parallel.
+Their combined resistance is 100 MΩ. The capacitor sees 999.990 Ω and
+charges toward 0.999990 V. For 1 pF that puts the first 0.5 V crossing
+at 693.150 ps. With a fixed observation window the smaller capacitor
+draws less charge because the output is higher at every positive time.
+
+```sh
+python3 - <<'PY' > out/shunts.cir
+print("V1 in 0 1\nR1 in out 1k\nC1 out 0 1p ic=0")
+for i in range(10000):
+    print(f"R{i+2} out 0 1e12")
+print(".tran to=8n init=given\n.measure when v(out) rise=1 level=0.5\n.measure q i(V1) integral")
+PY
+out/mirch compare out/shunts.cir --vary C1.c $(seq -f '%gf' 1000 100 2500) \
+  --minimize when 1ps --energy q V1 1aJ --reuse --json
+```
+
+All three versions below preferred 1 pF, returned 693.150 ps and 0.999725 pJ
+for that load, and agreed exactly on the full comparison JSON. These are
+local medians of four interleaved runs after warmup, from launching the CLI
+through decoding that JSON. The deck already existed on disk.
+
+| Work for 16 inspections and 48 solves | Time |
+| --- | ---: |
+| Full netlist inspection stream | 529 ms |
+| Request only the experiment and supply voltages | 274 ms |
+| Also patch native transient controls with the device edits | 69 ms |
+
+The full inspections sent 17.3 MB. The experiment view sent about 11 kB.
+The exact RC method makes the physical calculation unusually cheap here.
+A circuit dominated by transistor evaluation may see little change.

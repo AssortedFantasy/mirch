@@ -9,6 +9,7 @@ import sys
 
 from reference import diode, mixer, switch
 import regions
+import lines
 
 HERE = Path(__file__).parent
 
@@ -135,6 +136,26 @@ R1 n 0 1
     z = run(two.replace('I3 0 n tone(0 2', 'I3 0 n tone(0 1'))
     close(phasor(z, 'third'), phasor(y, 'third'))
     close(z['second'], 1.)
+
+
+def coherent_null():
+    # Opposing drives cancel. The weak source between them must survive
+    # at DC and on both quadratures, regardless of source ordering.
+    for phase in [0, 45, 90, 177, -315]:
+        a = f'I1 0 n tone(1 1 2Meg {phase})'
+        b = f'I2 0 n tone(-1 1 2Meg {phase-180})'
+        weak = 'I3 0 n tone(1f 1f 2Meg 30)'
+        for sources in [(a, weak, b), (b, a, weak)]:
+            y = run('\n'.join(sources)+"""
+R1 n 0 1T
+.hb freq=1Meg harmonics=2
+.measure dc v(n) real
+.measure ac_real v(n) real k=2
+.measure ac_imag v(n) imag k=2
+.end
+""")
+            close(y['dc'], .001, 1e-17)
+            close(phasor(y, 'ac'), .001*cmath.exp(1j*math.pi/6), 1e-17)
 
 
 def cutoff():
@@ -378,8 +399,10 @@ if __name__ == '__main__':
     tiny_drop()
     mixing()
     coherent_drives()
+    coherent_null()
     cutoff()
     regions.check(run, phasor, close)
+    lines.check(run, phasor, close)
     current_scale()
     junction()
     nonlinear()

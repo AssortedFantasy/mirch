@@ -1,11 +1,14 @@
 # How much of a transistor bank needs solving?
 
-The `--fold` transient path recognizes repeated components after parsing an
-explicit deck. `.parallel` describes synchronized replicas compactly at input.
-Both preserve each local voltage and the aggregate current at every port.
+The `--fold` transient path first looks for [equal-voltage classes](coupled.md)
+even with mutual capacitance and a finite supply. A current strike on one
+of 4,096 coupled receivers leaves five unknowns. The next pass looks for
+repeated components, including transistor chains. Both operate on explicit
+decks and preserve each local voltage and the aggregate current at every
+port. `.parallel` describes synchronized replicas compactly at input.
 Run `python3 tests/quotient/check.py out/mirch` for regression checks.
 
-## Why it works
+## How the repeated-component pass works
 
 Remove grounded independent voltage source nodes from the graph. Every device
 joins **all** its remaining pins, including control and body terminals. Within
@@ -35,10 +38,10 @@ freedom. The common driver still sees every load and solves for its voltage.
 The numerical solve can change step counts, pivot choices or the DC branch
 chosen in a multistable network. This method gives a synchronized solution.
 It cannot certify uniqueness, stability to mismatch or behavior under
-independent noise. Components with internal voltage sources, inductors,
-voltage-controlled voltage sources or BSIM4 remain explicit. Full traces use
-the unreduced solver. See [the implementation](../../src/quotient.cpp) and
-[device scaling](../../src/multiplicity.hpp).
+independent noise. Internal voltage sources, inductors,
+voltage-controlled voltage sources and BSIM4 transistors remain explicit.
+Use the unreduced solver for full traces.
+See [the implementation](../../src/quotient.cpp) and [device scaling](../../src/multiplicity.hpp).
 
 ## Measured cold scripts
 

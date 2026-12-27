@@ -132,7 +132,20 @@ static int load(MirchBsim4 *d, MirchBsim4Eval *e, MirchBsim4Point *point) {
     Unit *u = (Unit *)d;
     // The sign of the previous Vds selects a different subtraction order.
     memset(u->state, 0, sizeof u->state);
-    if (B(load)(d->model, &d->circuit)) return 1;
+    // ngspice 47 forms Vgd = Vgs - Vds, limits Vgs, then reconstructs
+    // Vds = Vgs - Vgd. Mirch's gate limiter is the identity. If the
+    // subtraction erased Vds, restore the original terminal difference
+    // through our own limiter. Losing its sign selects the wrong dQ/dV
+    // even when both voltages round to the same sampled charge.
+    const B(instance) *dev = &u->instance;
+    const double source = d->v[dev->B(sNodePrime)];
+    const double vds = u->model.B(type) * (d->v[dev->B(dNodePrime)] - source);
+    const double vgs = u->model.B(type) * (d->v[dev->B(gNodePrime)] - source);
+    const int erased = vds != 0 && vgs - vds == vgs;
+    if (erased) mirch_bsim4_erased_vds = vds;
+    int status = B(load)(d->model, &d->circuit);
+    if (erased) mirch_bsim4_erased_vds = 0;
+    if (status || (erased && u->state[dev->B(vds)] != vds)) return 1;
 #if MIRCH_BSIM_REV == 6
     // 4.6 alone omits charge during a DC sweep. Its small-signal
     // initialization reads the just-computed bias state and stores Q

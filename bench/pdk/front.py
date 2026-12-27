@@ -24,6 +24,7 @@ def rows(files):
                         *([None] * 9),
                         report['sha256'][engine],
                         ' / '.join(case['errors']),
+                        None,
                     ]
             if not case['runs']:
                 continue
@@ -37,6 +38,7 @@ def rows(files):
             for engine, runs in case['runs'].items():
                 timings = [r['wall_s'] * 1e3 for r in runs]
                 processes = [r['process_s'] * 1e3 for r in runs]
+                cpu = [r['simulator_cpu_s'] * 1e3 for r in runs if 'simulator_cpu_s' in r]
                 diagnostics = [v for v in case['errors'] if v.startswith(engine)]
                 status = 'pass' if 'audited_points' in runs[0] else 'unaudited'
                 if diagnostics:
@@ -59,6 +61,7 @@ def rows(files):
                     ),
                     report['sha256'][engine],
                     ' / '.join(diagnostics),
+                    median(cpu) if len(cpu) == len(runs) else None,
                 ]
 
 
@@ -70,7 +73,7 @@ if __name__ == '__main__':
         table = sorted(rows(args.reports), key=lambda r: r[0])
     except (ValueError, OSError, KeyError) as e:
         sys.exit(str(e))
-    output = csv.writer(sys.stdout)
+    output = csv.writer(sys.stdout, lineterminator='\n')
     output.writerow(
         [
             'design',
@@ -89,6 +92,7 @@ if __name__ == '__main__':
             'max_charge_fc',
             'binary_sha256',
             'diagnostic',
+            'simulator_cpu_median_ms',
         ]
     )
     output.writerows(table)

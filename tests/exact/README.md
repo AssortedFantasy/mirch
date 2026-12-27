@@ -38,7 +38,7 @@ loss of significance near cancelled sums and nearly tangent crossings.
 From the repository root, after building Mirch, run
 
 ```sh
-c++ -std=c++20 -O3 -Isrc tests/exact/check.cpp src/exact.cpp src/meter.cpp src/modes.cpp -o out/check-exact
+c++ -std=c++20 -O3 -Isrc tests/exact/check.cpp src/exact.cpp src/meter.cpp src/settling.cpp src/modes.cpp -o out/check-exact
 out/check-exact
 python3 tests/exact/fanout.py out/mirch 1000000
 ```
@@ -63,3 +63,19 @@ The input SHA-256 was
 `e5ca017c312b8e431cd3df38c6770b7c8fa3a98dfe454b04cc1034d942858ef5`.
 The binary SHA-256 was
 `4a2a7655fd63dbd6fc5f84800a2915f69045f72958083e7e0b05eb81f9b8ef24`.
+
+## Cancellation in large fanouts
+
+A small branch can disappear when currents of opposite sign flow
+through a clamp. [The settling tests](../settled/README.md#how-big-was-each-contribution-before-subtraction)
+exercise the same cancellation in nodal injections and repeated poles.
+Mirch keeps extra terms for compensated sums and the magnitude of the
+individual contributions. It allocates the per-node correction array
+only if there is a nonzero injection relative to the local reference
+rail. It assembles current waveforms only when a current was requested.
+
+A single voltage source driving discharged passive loads has like-signed
+current contributions, including their decaying coefficients. Those
+current sums can skip compensation unless the request includes a current
+settling band. A settling check always needs the original magnitudes.
+Asking for the extra check can change the final rounded digits.

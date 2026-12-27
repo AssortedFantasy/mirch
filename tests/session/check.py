@@ -170,6 +170,38 @@ def test(binary):
         seq.check("titled", "R1.r=1M", frozen=True, action="patch")
 
 
+def test_controls(binary):
+    # dt drives a component and a step limit. Overriding only the latter
+    # must neither modify the former nor survive into a subsequent request.
+    Path("adaptive").write_text(
+        ".param dt=20n\nV1 in 0 1\nR1 in x 1k\nC1 x 0 {dt}\n"
+        ".tran init=given to=1u maxstep={dt} rtol=1e-3 atol=5e-6\n"
+        ".measure x v(x) at=750n\n")
+    with Sequence(binary, "--generic") as seq:
+        seq.check("adaptive", "tran.atol=1n", "tran.rtol=2e-6", "tran.maxstep=10n", action="read")
+        seq.check("adaptive", "C1.c=1n", "Tran.MAXstep=2n", frozen=True, action="patch")
+        seq.check("adaptive", frozen=True, action="patch")
+        seq.check("adaptive", "dt=5n", "tran.maxstep=100n", action="rebind")
+        seq.check("adaptive", "dt=5n", "tran.RTOL=1e-5", action="patch")
+        seq.check("adaptive", "dt=5n", action="patch")
+        seq.check("adaptive", "tran.rtol=1e-4", "TrAn.RToL=1e-5", error=True)
+        seq.check("adaptive", "tran.maxstep=0", frozen=True, error=True)
+        seq.check("adaptive", "tran.atol=-1n", frozen=True, error=True)
+        seq.check("adaptive", "tran.stop=200n", error=True)
+        seq.check("adaptive")
+        Path("dc").write_text("V1 in 0 1\nR1 in 0 1k\n.op\n.measure i i(V1)\n")
+        seq.check("dc", "tran.rtol=1e-5", error=True)
+
+    # Compare the actual overrides, too. Numerical results may agree
+    # exactly even when a stale step limit was silently retained.
+    rows = ("a adaptive tran.rtol=2e-8 tran.atol=1e-9 tran.maxstep=5n\n"
+            "b - tran.rtol=1e-5\nc -\n")
+    args = [binary, "--inspect", "--stream", "--reuse"]
+    output = subprocess.check_output(args, input=rows, text=True, timeout=10)
+    controls = [(r["rtol"], r["atol"], r["maxstep"]) for r in map(json.loads, output.splitlines())]
+    assert controls == [(2e-8, 1e-9, 5e-9), (1e-5, 5e-6, 2e-8), (1e-3, 5e-6, 2e-8)], controls
+
+
 def test_frequencies(binary):
     Path("ac").write_text(".param f=1k\n.include stage\n.ac freq={f}\n"
                           ".measure gain v(out) mag\n.measure lag v(out) phase\n")
@@ -340,6 +372,7 @@ if __name__ == "__main__":
         try:
             os.chdir(temp)
             test(binary)
+            test_controls(binary)
             ports.check(binary, Sequence)
             test_script(binary)
             test_checked(binary)

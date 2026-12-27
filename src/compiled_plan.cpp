@@ -1,4 +1,5 @@
 #include "compiled_plan.hpp"
+#include "dc.hpp"
 #include "magnetics.hpp"
 #include "bipolar.hpp"
 #include "diode.hpp"
@@ -1392,7 +1393,7 @@ CompilerStats CompiledPlan::stats() const { return impl_->cstats; }
 // --- Standalone single-device Physics IR stamping (used by stamp(), AC, tests) ---
 
 void stamp_physics_device(const Device& d, double temp_c, const Vec& x, double time,
-                          DeviceOutput& s, Vec* currents, const double* voltage_drop) {
+                          DeviceOutput& s, Vec* currents, const DCNodes* wide) {
     const PhysicsDeviceData* data = d.physics.get();
     if (!data || !data->model)
         throw Error("E_MODEL", d.origin + " " + d.name + " missing Physics IR model.");
@@ -1410,11 +1411,23 @@ void stamp_physics_device(const Device& d, double temp_c, const Vec& x, double t
     batch.build(kernel, {hoisted});
     SimdWorkspace ws;
     ws.ensure(kernel.num_regs, kernel.num_live_vars);
+    // A nearly isothermal contact can lose its heat flow when both
+    // temperatures round to the same double. On a refined bias evaluation,
+    // zero that branch in the kernel and restore its flux below. Only
+    // (Tbody - Tparent) / Rth uses Tparent, so all Jacobian entries, body
+    // temperatures and charges remain valid with Tparent set to Tbody.
+    int sink = wide ? thermal_sink_pin(d) : -1;
+    int parent = sink >= 0 ? d.pin[sink] : -1;
+    double heat = parent >= 0
+        ? wide->drop(d.physics_start,parent) / params[model.find_param("rth")] : 0.0;
     for (int lv = 0; lv < kernel.num_live_vars; ++lv) {
         int port = kernel.live_var_to_port[lv];
-        // Two-terminal devices can use the negative terminal as reference.
-        // Preserve the independent thermal rise in the remaining slot.
-        double v = voltage_drop && port < 2 ? (port ? 0.0 : *voltage_drop) : get(x,pins[port]);
+        double v = get(x,pins[port]);
+        if (parent >= 0 && pins[port] == parent) v = x[d.physics_start];
+        // A case has only thermal ports. Other devices on this refined
+        // path have two electrical pins and can use a local reference.
+        else if (wide && &model != &thermal_case_model() && port < 2)
+            v = port ? 0.0 : wide->drop(pins[0],pins[1]);
         ws.vars[static_cast<size_t>(lv) * kSimdTileWidth] = v;
     }
     execute_tile(batch, 0, 1, time, ws, SimdBackend::Scalar);
@@ -1430,6 +1443,10 @@ void stamp_physics_device(const Device& d, double temp_c, const Vec& x, double t
     for (const auto& o : kernel.out_f) {
         int r = pins[o.row];
         double v = read_out(o);
+        if (parent >= 0) {
+            if (r == d.physics_start) v += heat;
+            if (r == parent) v -= heat;
+        }
         if (r >= 0) {
             s.f[r] += v;
             if (currents && r < n_nodes) (*currents)[r] += std::abs(v);

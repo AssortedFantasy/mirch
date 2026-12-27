@@ -1,6 +1,8 @@
 # Can one calculation cover every bit history?
 
 [Bound and witness experiment](../../lab/channel/README.md) extends this case to off-grid reflections.
+The [receiver eye](../../lab/channel/eye.md) adds several reflected modes,
+launch jitter shared across lanes and a continuous sampling aperture.
 
 Ask for the highest possible sampled voltage on a receiver for **any finite
 input sequence, of any length**. Return an upper bound and a sequence that

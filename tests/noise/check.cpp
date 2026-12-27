@@ -53,6 +53,7 @@ void transpose() {
     diff.name="difference";
     diff.negative=sum;
     req.observations.push_back(diff);
+    req.cross={{req.observations[0].name,"drive"},{req.observations[0].name,"difference"}};
     Stats stats;
     auto r=noise_sweep(c,req,stats);
     require(stats.factors==6,"one factorization per direction and frequency");
@@ -71,6 +72,7 @@ void transpose() {
             return x;
         };
         auto a=direct(sum,-1), b=direct(sum,out);
+        vector<Z> feedback, coherent;
         for (size_t kq=0;kq<req.observations.size();++kq) {
             const auto& q=req.observations[kq];
             auto read=[&](const Vec& x){
@@ -85,7 +87,17 @@ void transpose() {
             auto custom=3e-19/req.hz[f]*std::norm(read(a)+j*read(b));
             close(point.source_psd[1],custom,"coherent injections");
             close(point.output_psd,psd+custom,"sum independent powers");
+            feedback.push_back(read(b));
+            coherent.push_back(read(a)+j*read(b));
         }
+        const double thermal=4*k*T/1e5, extra=3e-19/req.hz[f];
+        for (size_t i=1;i<3;++i)
+            close(r.cross[i-1].psd[f],thermal*feedback[0]*std::conj(feedback[i])+
+                  extra*coherent[0]*std::conj(coherent[i]),"cross phase and coherent injection");
+        require(r.cross[0].difference_psd.empty(),"cannot subtract voltage and current");
+        close(r.cross[1].difference_psd[f],
+              thermal*std::norm(feedback[0]-feedback[2])+extra*std::norm(coherent[0]-coherent[2]),
+              "unsquared subtraction");
         const auto& point=r.traces[0].points[f];
         close(point.gain,-1e5/100001.*1e5/(1.+j*w*1e-5),"TIA transfer");
     }
