@@ -1056,9 +1056,10 @@ public:
 
     // Near zero bias, a compact model can subtract internal charges far
     // larger than its reported Q. The ordinary short-step screen cannot
-    // see those operands. If Newton stalls on a tiny displacement, try
-    // both stages again with the same tangent and charge checks used for
-    // short steps. Shrinking h first can amplify cancellation indefinitely.
+    // see those operands. For tiny displacements, either Newton or
+    // the feedback check can stall. Retry both stages with the same
+    // tangent and charge checks used for short steps. Shrinking h first
+    // can amplify cancellation indefinitely.
     bool retry_storage(const Vec& x) {
         if (try_average || linear_charge || time_varying_charge) return false;
         for (int i=0; i<c.nodes; ++i)
@@ -1654,6 +1655,13 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (error > 1) {
             ++stats.rejected;
             if (profile) ++profile->rejected[step.dominant];
+            // A quiet bias can have sub-ulp motion. Give the first
+            // rejected interval one chance to resolve its curvature
+            // before making the charge subtraction still smaller.
+            if (!retries && step.has_feedback() && step.retry_storage(x)) {
+                ++retries;
+                continue;
+            }
             if (std::nextafter(t,end) == end)
                 throw Error("E_TIME_RESOLUTION", "Transient error test needs a time between " +
                             number(t) + " and " + number(end) + " s. Widen source edges or shorten the run.");

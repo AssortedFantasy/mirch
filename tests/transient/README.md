@@ -142,6 +142,15 @@ both stages once with the short-step charge checks enabled before
 quartering h. This retry still requires both endpoint tangents, the
 sampled-charge comparison below, convergence and rounded KCL. The
 displacement test alone never authorizes a different charge increment.
+For a circuit with feedback controls, also try this check on the first
+error rejection at each accepted point. Rounding the charge change
+to zero can look like excessive curvature on a quiescent gate.
+
+Run `python3 tests/transient/quiet.py "$solver" "$design"` using the
+[TT cell setup](../../examples/asap7/README.md). With both inputs held
+high, a single 2 fF loaded AND2x2 on `6090cf5` failed at 1.48 ps with
+`E_STEP`. The retry completes 50 ps in 206 accepted steps. Check all
+four truth-table rows for rail agreement and less than 2 nV of drift.
 
 On a TT ASAP7 RVT INVx1 with separate 50 ps ramps to 0.7 V on input
 and supply and 2 fF grounded load, the first 100 accepted steps reached
