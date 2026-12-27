@@ -88,8 +88,9 @@ struct Binder {
         return x;
     }
 
-    double positive(const Expr& e, Dimension dim, const string& role) const {
-        double x = number(e, dim, role);
+    double positive(const Expr& e, Dimension dim, const string& role,
+                    ExperimentUse use = ExperimentUse::Control, const string& target = {}) const {
+        double x = number(e, dim, role, use, target);
         if (x <= 0) fail(e.source, "E_RANGE", role + " must be positive");
         return x;
     }
@@ -112,7 +113,8 @@ struct Binder {
         } else if (call.text == "ac") {
             check(call, 0, {"freq", "temperature"});
             opt.analysis = Analysis::AC;
-            opt.freq = positive(required(call, "freq"), frequency_dim, "freq");
+            opt.freq = positive(required(call, "freq"), frequency_dim, "freq",
+                                ExperimentUse::Frequency, trajectory);
         } else if (call.text == "tran") {
             check(call, 0, {"stop", "start", "maxstep", "maxsteps", "rtol", "atol", "temperature"});
             opt.analysis = Analysis::Tran;

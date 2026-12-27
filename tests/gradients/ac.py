@@ -1,0 +1,582 @@
+"""Coupled DC+AC adjoint sensitivity checks across linear, nonlinear, RF and Physics IR circuits."""
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+MIRCH = sys.argv[1] if len(sys.argv) > 1 else str(ROOT / "out/mirch")
+
+
+def run_mirch(*args, text=None, ok=True):
+    p = subprocess.run([MIRCH, *args], input=text, capture_output=True, text=True, timeout=30)
+    assert (p.returncode == 0) == ok, (args, p.returncode, p.stderr, p.stdout)
+    return [json.loads(line) for line in p.stdout.splitlines()]
+
+
+def ac_grad(deck, *extra, mi=False, ok=True):
+    flags = ["sensitivity", "--json"] + (["--mi"] if mi else []) + ["-", *extra]
+    return run_mirch(*flags, text=deck, ok=ok)[0]
+
+
+def ac_eval(deck, *extra, mi=False):
+    flags = ["--generic"] + (["--mi"] if mi else []) + ["-", *extra]
+    return run_mirch(*flags, text=deck, ok=True)[0]["results"]
+
+
+def check_close(label, got, ref, atol=1e-9, rtol=1e-5):
+    tol = atol + rtol * max(abs(got), abs(ref))
+    assert abs(got - ref) <= tol, f"{label}: got={got!r}, ref={ref!r}, diff={abs(got-ref):.3e}, tol={tol:.3e}"
+
+
+def verify_vs_fd(label, deck, params=None, eps=1e-6, atol=1e-8, rtol=2e-5, mi=False, units=None):
+    report = ac_grad(deck, mi=mi)
+    assert report["status"] == "ok", report
+    names = list(report["parameters"].keys()) if params is None else list(params)
+    for name in names:
+        nom = report["parameters"][name]
+        step = eps * abs(nom) if nom != 0 else eps
+        u = (units or {}).get(name, "")
+        plus = ac_eval(deck, f"{name}={nom + step:.17g}{u}", mi=mi)
+        minus = ac_eval(deck, f"{name}={nom - step:.17g}{u}", mi=mi)
+        for qname, item in report["results"].items():
+            assert item["status"] == "ok", (label, qname, item)
+            got = item["derivatives"][name]
+            ref = (plus[qname]["value"] - minus[qname]["value"]) / (2.0 * step)
+            # Scale tolerance by nominal value when parameter is tiny (e.g. fF/um).
+            scale = abs(nom) if nom != 0 else 1.0
+            check_close(f"{label}/{qname}/d({name})", got * scale, ref * scale, atol=atol, rtol=rtol)
+    return report
+
+
+def test_filter_mi_and_frequency():
+    deck = ROOT / "examples/filter.mi"
+    # Base AC sensitivity on examples/filter.mi
+    rows = run_mirch("sensitivity", "--experiment", "bandwidth", "--json", str(deck))
+    r = rows[0]
+    assert r["method"] == "ac" and r["reverse_factors"] == 1 and r["reverse_solves"] == 2
+    assert r["parameters"] == {"dut.feed.value": 1000.0, "dut.store.value": 1e-9}
+    amp = r["results"]["amplitude"]
+    lag = r["results"]["lag"]
+    inv_sqrt2 = 1.0 / math.sqrt(2.0)
+    check_close("filter/amp", amp["value"], inv_sqrt2, atol=1e-14, rtol=1e-14)
+    check_close("filter/lag", lag["value"], -45.0, atol=1e-12, rtol=1e-12)
+    # At wRC = 1: d|H|/d(log R) = d|H|/d(log C) = -1/(2*sqrt(2)), d(phase)/d(log R) = -90/pi deg
+    for field, nom in r["parameters"].items():
+        check_close(f"filter/amp/{field}", amp["derivatives"][field] * nom, -0.5 * inv_sqrt2, atol=1e-13, rtol=1e-13)
+        check_close(f"filter/lag/{field}", lag["derivatives"][field] * nom, -90.0 / math.pi, atol=1e-12, rtol=1e-12)
+
+    # Exact frequency derivative (--wrt tone.freq and --wrt ac.freq) -> exact group delay!
+    for alias in ("tone.freq", "ac.freq"):
+        rf = run_mirch("sensitivity", "--experiment", "bandwidth", "--json", "--wrt", alias, str(deck))[0]
+        assert rf["derivative_scope"]["parameter"] == "checked_binding"
+        assert rf["derivative_scope"]["linked_inputs"] == [{"field": alias, "target": "tone", "input": "freq"}]
+        # d|H|/df = -pi*RC/sqrt(2), d(phase)/df = -180*RC deg/Hz (group delay = RC/2 = 0.5 us)
+        check_close(f"filter/amp/{alias}", rf["results"]["amplitude"]["derivatives"][alias],
+                    -math.pi * 1e-6 * inv_sqrt2, atol=1e-18, rtol=1e-13)
+        check_close(f"filter/lag/{alias}", rf["results"]["lag"]["derivatives"][alias],
+                    -180.0 * 1e-6, atol=1e-18, rtol=1e-13)
+        assert rf["results"]["amplitude"]["fixed_experiment_derivatives"][alias] == 0.0
+
+    # --wrt original_tau (parameter entering tone.freq)
+    rt = run_mirch("sensitivity", "--experiment", "bandwidth", "--json", "--wrt", "original_tau", str(deck))[0]
+    check_close("filter/amp/tau", rt["results"]["amplitude"]["derivatives"]["original_tau"] * 1e-6,
+                +0.5 * inv_sqrt2, atol=1e-13, rtol=1e-13)
+    check_close("filter/lag/tau", rt["results"]["lag"]["derivatives"]["original_tau"] * 1e-6,
+                +90.0 / math.pi, atol=1e-12, rtol=1e-12)
+
+    # --wrt drive.ac (AC excitation amplitude)
+    ra = run_mirch("sensitivity", "--experiment", "bandwidth", "--json", "--wrt", "drive.ac", str(deck))[0]
+    check_close("filter/amp/ac", ra["results"]["amplitude"]["derivatives"]["drive.ac"], inv_sqrt2, atol=1e-14, rtol=1e-14)
+    check_close("filter/lag/ac", ra["results"]["lag"]["derivatives"]["drive.ac"], 0.0, atol=1e-14, rtol=1e-14)
+
+    # Linked corner frequency: freq tracks 1/(2*pi*dut.feed.value*dut.store.value)
+    # -> total d/d(dut.c) is IDENTICALLY ZERO while fixed_experiment_derivatives is nonzero!
+    tracking = """component Filter(input, output, ref; r=1kOhm, c=1nF) {
+    feed = R(input, output, r)
+    store = C(output, ref, c)
+}
+net src, out
+dut = Filter(input=src, output=out, ref=0)
+drive = V(src, 0, 0V, ac=1V)
+tone = ac(freq=1 / (6.283185307179586 * dut.r * dut.c))
+amplitude = mag(tone.v(out))
+lag = phase(tone.v(out))
+"""
+    trk = ac_grad(tracking, "--wrt", "dut.c", mi=True)
+    check_close("tracking/amp/total", trk["results"]["amplitude"]["derivatives"]["dut.c"] * 1e-9, 0.0, atol=1e-13)
+    check_close("tracking/lag/total", trk["results"]["lag"]["derivatives"]["dut.c"] * 1e-9, 0.0, atol=1e-12)
+    check_close("tracking/amp/fixed", trk["results"]["amplitude"]["fixed_experiment_derivatives"]["dut.c"] * 1e-9,
+                -0.5 * inv_sqrt2, atol=1e-13, rtol=1e-13)
+    check_close("tracking/lag/fixed", trk["results"]["lag"]["fixed_experiment_derivatives"]["dut.c"] * 1e-9,
+                -90.0 / math.pi, atol=1e-12, rtol=1e-12)
+
+    # --stream --reuse frequency sweep + edit + undo
+    stream = f'base "{deck}"\nhigh - tone.freq=1MHz\nwide - dut.c=2nF\nundo -\n'
+    srows = run_mirch("sensitivity", "--experiment", "bandwidth", "--stream", "--reuse", "--json", text=stream)
+    assert len(srows) == 4
+    assert srows[0]["results"] == srows[3]["results"]
+    assert srows[1]["results"]["amplitude"]["value"] < srows[0]["results"]["amplitude"]["value"]
+    assert srows[2]["parameters"]["dut.store.value"] == 2e-9
+
+
+def test_twin_t_notch_singularity():
+    # Exact passive twin-T notch at f = 1/(2*pi*1k*1u) = 159.15494309189535 Hz
+    f0 = 1.0 / (2.0 * math.pi * 1e3 * 1e-6)
+    notch = f"""V1 in 0 0 ac 1
+R1 in a 1k
+R2 a out 1k
+C3 a 0 2u
+C1 in b 1u
+C2 b out 1u
+R3 b 0 500
+.ac freq={f0:.17g}
+.measure re v(out) real
+.measure im v(out) imag
+.measure mg v(out) mag
+.measure ph v(out) phase
+"""
+    # Exact null: real & imag are differentiable, mag & phase must refuse cleanly
+    # (note: with exact binary64 f0, v(out) may be ~1e-16; force exact 0 with balanced bridge too!)
+    bridge = """V1 in 0 0 ac 1
+R1 in a 1k
+R2 a 0 1k
+R3 in b 1k
+R4 b 0 1k
+.ac freq=1k
+.measure re v(a,b) real
+.measure im v(a,b) imag
+.measure mg v(a,b) mag
+.measure ph v(a,b) phase
+"""
+    b = ac_grad(bridge, ok=False)
+    assert b["status"] == "incomplete"
+    assert b["results"]["mg"]["status"] == "singular_magnitude"
+    assert "derivatives" not in b["results"]["mg"]
+    assert b["results"]["ph"]["status"] == "undefined_phase"
+    assert "derivatives" not in b["results"]["ph"]
+    assert b["results"]["re"]["status"] == "ok"
+    assert b["results"]["im"]["status"] == "ok"
+    # At balanced bridge v(a,b) = 0: d(v(a)-v(b))/dR1 = -0.25/R1 = -2.5e-4 V/Ohm
+    check_close("bridge/re/R1", b["results"]["re"]["derivatives"]["R1.r"], -2.5e-4, atol=1e-14, rtol=1e-12)
+    check_close("bridge/re/R3", b["results"]["re"]["derivatives"]["R3.r"], +2.5e-4, atol=1e-14, rtol=1e-12)
+
+    # Off-notch twin-T: all four metrics match FD to high precision
+    off = notch.replace(f"freq={f0:.17g}", f"freq={1.05*f0:.17g}")
+    verify_vs_fd("twin_t_off", off, atol=1e-9, rtol=1e-5)
+
+
+def test_nonlinear_mos_bias_shift():
+    # 1. Self-biased common-source stage with AC-bypassed Rbias:
+    #    Rbias is shorted at AC through Cbypass, so its ONLY effect on AC gain
+    #    and phase is via the DC bias shift of M1 (gm, gds)!
+    #    Without the DC-bias-shift adjoint, d(gain)/d(Rbias) would be falsely ~0!
+    cs_bypass = """Vdd vdd 0 2.5
+Vin in 0 0 ac 1
+Cin in g 1u
+Rbias1 vdd g 150k
+Rbias2 g 0 100k
+M1 out g s b nmod w=10u l=1u
+Rs s 0 200
+Cs s 0 10u
+Rd vdd out 2k
+Cload out 0 5p
+Vb b 0 -0.4
+.model nmod nmos (level=1 vto=0.5 kp=200u lambda=0.03 gamma=0.4 phi=0.7 cgs=40f cgd=15f)
+.ac freq=5Meg
+.measure re v(out) real
+.measure im v(out) imag
+.measure gain v(out) mag
+.measure ph v(out) phase
+.measure isup i(Vdd) mag
+"""
+    rep = verify_vs_fd("cs_mos_bias", cs_bypass, atol=1e-8, rtol=2e-5)
+    # Confirm Rbias1/Rbias2 actually have strong nonzero DC-bias-shift derivatives!
+    assert abs(rep["results"]["gain"]["derivatives"]["Rbias1.r"] * 150e3) > 1.0
+    assert abs(rep["results"]["ph"]["derivatives"]["Rbias1.r"] * 150e3) > 1e-3
+
+    # 2. Two-stage Miller-compensated NMOS+PMOS op-amp (16+ parameters)
+    opamp = """Vdd rail 0 1.8
+Vref ref 0 0.9
+Vsignal input ref 0 ac 1
+Rfeed out feedback 30k
+Rref feedback ref 30k
+Rbias rail bias 40k
+Mref bias bias 0 0 n w=5u l=500n
+Mtail tail bias 0 0 n w=10u l=500n
+Mminus left feedback tail 0 n w=12u l=500n
+Mplus right input tail 0 n w=12u l=500n
+Mcopy left left rail rail p w=16u l=500n
+Mload right left rail rail p w=16u l=500n
+Mdrive out right rail rail p w=60u l=500n
+Msink out bias 0 0 n w=20u l=500n
+Rzero right zero 2k
+Cmiller zero out 1.2p
+Cload out 0 2.5p
+.model n nmos (level=1 vto=0.42 kp=220u lambda=0.04 gamma=0.35 phi=0.7 cgs=20f cgd=8f)
+.model p pmos (level=1 vto=-0.44 kp=110u lambda=0.05 gamma=0.3 phi=0.7 cgs=25f cgd=10f)
+.ac freq=2Meg
+.measure gain v(out) mag
+.measure ph v(out) phase
+.measure re v(out) real
+.measure im v(out) imag
+"""
+    verify_vs_fd("opamp_2stage", opamp, atol=1e-7, rtol=3e-5)
+
+    # 3. Triode + reversed-drain + forward-body-bias NMOS and PMOS
+    triode_rev = """Vdd vdd 0 1.2
+Vg g 0 1.15
+Vb b 0 0.3
+Vs src 0 0.1 ac 1
+R1 vdd d 5k
+R2 src s 4k
+Mn d g s b nmod w=4u l=1u
+Mp p g vdd vdd pmod w=6u l=1u
+R3 p 0 8k
+C1 d p 2p
+.model nmod nmos (level=1 vto=0.35 kp=180u lambda=0.03 gamma=0.4 phi=0.65 cgs=10f cgd=5f)
+.model pmod pmos (level=1 vto=-0.35 kp=90u lambda=0.04 gamma=0.35 phi=0.65 cgs=12f cgd=6f)
+.ac freq=10Meg
+.measure vd v(d) mag
+.measure phd v(d) phase
+.measure vp v(p) mag
+"""
+    verify_vs_fd("mos_triode_fwd_body", triode_rev, atol=1e-8, rtol=3e-5)
+
+    # Reversed drain-source (V_source > V_drain on NMOS, V_drain > V_source on PMOS)
+    reversed_mos = """Vhi hi 0 1.8
+Vg g 0 1.2
+Vin in 0 0.2 ac 1
+Rs hi s 2k
+Rd d in 3k
+Mn d g s 0 nmod w=5u l=1u
+Rps lo ps 2k
+Rpd pd hi 3k
+Vlo lo 0 0.1
+Mp pd g ps hi pmod w=8u l=1u
+C1 d pd 5p
+.model nmod nmos (level=1 vto=0.4 kp=200u lambda=0.04 gamma=0.4 phi=0.7 cgs=10f cgd=5f)
+.model pmod pmos (level=1 vto=-0.4 kp=100u lambda=0.05 gamma=0.3 phi=0.7 cgs=12f cgd=6f)
+.ac freq=5Meg
+.measure vd v(d) mag
+.measure phd v(d) phase
+.measure vpd v(pd) mag
+"""
+    verify_vs_fd("mos_reversed", reversed_mos, atol=1e-8, rtol=3e-5)
+
+    # 4. Checked .mi with --wrt on DC rail (pure DC bias shift!)
+    mi_amp = """param rail = 2.0V
+param gain_r = 3kOhm
+nch = NMOS(vto=0.4V, kp=200[uA/V^2], lambda=0.03[1/V], cgs=20fF, cgd=10fF)
+net vdd, g, out
+sup = V(vdd, 0, rail)
+sig = V(g, 0, 0.8V, ac=1V)
+load = R(vdd, out, gain_r)
+cap = C(out, 0, 2pF)
+m1 = MOS(d=out, g=g, s=0, b=0, model=nch, w=8um, l=1um)
+tone = ac(freq=10MHz)
+amp = mag(tone.v(out))
+ph = phase(tone.v(out))
+"""
+    rep_rail = ac_grad(mi_amp, "--wrt", "rail", mi=True)
+    p_hi = ac_eval(mi_amp, "rail=2.0001V", mi=True)
+    p_lo = ac_eval(mi_amp, "rail=1.9999V", mi=True)
+    for key in ("amp", "ph"):
+        got = rep_rail["results"][key]["derivatives"]["rail"]
+        ref = (p_hi[key]["value"] - p_lo[key]["value"]) / 2e-4
+        check_close(f"mi_amp/rail/{key}", got, ref, atol=1e-8, rtol=2e-5)
+    assert abs(rep_rail["results"]["amp"]["derivatives"]["rail"]) > 1e-2
+
+
+def test_diode_and_mi_params():
+    # Native Shockley diode AC attenuator at 125 C
+    diode_deck = """Vbias vdd 0 1.2
+Vac in 0 0 ac 1
+Rb vdd a 1k
+Cin in a 10u
+D1 a 0 dmod
+Cload a 0 10p
+.model dmod d (is=1e-14 n=1.2 eg=1.11 xti=3 tnom=27)
+.temp 125
+.ac freq=5Meg
+.measure mag_a v(a) mag
+.measure ph_a v(a) phase
+"""
+    verify_vs_fd("diode_125c", diode_deck, atol=1e-9, rtol=2e-5)
+
+    # Checked .mi diode parameters via --wrt (is, ideality, eg, xti, tnom) at 125 C
+    mi_diode = """param p_is = 1e-14A
+param p_n = 1.2
+param p_eg = 1.11V
+param p_xti = 3
+param p_tnom = 300.15K
+net vdd, in, a
+vb = V(vdd, 0, 1.2V)
+vac = V(in, 0, 0V, ac=1V)
+rb = R(vdd, a, 1kOhm)
+cin = C(in, a, 10uF)
+d1 = D(a, 0, is=p_is, ideality=p_n, eg=p_eg, xti=p_xti, tnom=p_tnom)
+cl = C(a, 0, 10pF)
+tone = ac(freq=5MHz, temperature=398.15K)
+m = mag(tone.v(a))
+ph = phase(tone.v(a))
+"""
+    for pname, nom, unit in (
+        ("p_is", 1e-14, "A"),
+        ("p_n", 1.2, ""),
+        ("p_eg", 1.11, "V"),
+        ("p_xti", 3.0, ""),
+        ("p_tnom", 300.15, "K"),
+    ):
+        rep = ac_grad(mi_diode, "--wrt", pname, mi=True)
+        step = 1e-5 * nom
+        hi = ac_eval(mi_diode, f"{pname}={nom + step:.17g}{unit}", mi=True)
+        lo = ac_eval(mi_diode, f"{pname}={nom - step:.17g}{unit}", mi=True)
+        for q in ("m", "ph"):
+            got = rep["results"][q]["derivatives"][pname] * nom
+            ref = (hi[q]["value"] - lo[q]["value"]) / (2e-5)
+            check_close(f"mi_diode/{pname}/{q}", got, ref, atol=1e-8, rtol=5e-5)
+
+
+def test_bipolar_gummel_poon():
+    # Full Gummel-Poon NPN and PNP with Early effect, high-level injection,
+    # non-ideal base currents, internal RB/RC/RE, nonlinear depletion caps
+    # (both below and above FC knee!), transit time modulation, and substrate!
+    for kind, sgn, vcc, vbe in (("npn", 1, 5.0, 0.72), ("pnp", -1, -5.0, -0.72)):
+        deck = f"""Vcc cc 0 {vcc}
+Vbb bb 0 {vbe}
+Vac in 0 0 ac 1
+Cin in b 1u
+Rb_ext bb b 10k
+Rc_ext cc c 1.5k
+Re_ext e 0 120
+Ce e 0 20n
+Cload c 0 5p
+Q1 c b e 0 qmod
+.model qmod {kind} (is=2e-15 bf=120 nf=1.02 vaf=45 var=15 ikf=5m ikr=2m nkf=0.6
++ ise=1e-14 ne=1.6 isc=2e-14 nc=1.8 br=4 nr=1.05
++ rb=25 rc=5 re=2
++ cje=2p vje=0.75 mje=0.35 cjc=1p vjc=0.65 mjc=0.33 fc=0.5
++ tf=0.3n xtf=2 vtf=5 itf=2m tr=5n
++ iss=1e-16 cjs=0.8p vjs=0.7 mjs=0.3 subs=1)
+.ac freq=20Meg
+.measure re v(c) real
+.measure im v(c) imag
+.measure mag v(c) mag
+.measure ph v(c) phase
+"""
+        verify_vs_fd(f"bjt_{kind}_full", deck, atol=1e-7, rtol=3e-5)
+
+
+def test_physics_ir_hessian():
+    # 1. EKV MOS (ekvn + ekvp) amplifier with charge-conserving nonlinear C and body bias
+    ekv = """Vdd vdd 0 1.8
+Vg g 0 0.85 ac 1
+Rd vdd out 4k
+Rs s 0 200
+Cload out 0 2p
+M1 out g s 0 emod w=10u l=0.5u
+M2 out g vdd vdd pmod w=8u l=0.5u
+.model emod ekvn vto=0.4 kp=250u cox=12m gamma=0.35 phi=0.7 lambda=0.05 theta=0.1 ucrit=2e6 cgso=200p cgdo=200p
+.model pmod ekvp vto=-0.4 kp=120u cox=12m gamma=0.35 phi=0.7 lambda=0.05 theta=0.1 ucrit=2e6 cgso=200p cgdo=200p
+.ac freq=15Meg
+.measure re v(out) real
+.measure im v(out) imag
+.measure mag v(out) mag
+.measure ph v(out) phase
+"""
+    verify_vs_fd("ekv_mos", ekv, params=["Rd.r", "Rs.r", "Cload.c", "M1.w", "M1.l", "M2.w", "M2.l"],
+                 atol=1e-7, rtol=3e-5)
+
+    # 2. Electro-thermal self-heating diode + shared thermal case in AC!
+    #    Changing heater resistance or thermal resistance shifts DC self-heating
+    #    -> shifts sensor diode dynamic conductance -> shifts AC voltage & phase!
+    thermal = """Vheat vh 0 1.4
+Rheat vh h 30
+Dheat h 0 power
+Vbias vb 0 1.1
+Vac in 0 0 ac 1
+Rsrc in s 50
+Cin s a 10u
+Rb vb a 200
+Cload a 0 50p
+Dsense a 0 sensor
+.model power d is=1e-13 n=1.1 rth=40 cth=50u
+.model sensor d is=1e-13 n=1.1 rth=80 cth=10u
+Ycase Dheat Dsense rth=120 cth=20u
+.ac freq=5Meg
+.measure re v(a) real
+.measure im v(a) imag
+.measure mg v(a) mag
+.measure ph v(a) phase
+"""
+    rep_th = verify_vs_fd("thermal_diode_case_ac", thermal,
+                          params=["Rheat.r", "Rsrc.r", "Rb.r", "Cin.c", "Cload.c"],
+                          atol=1e-8, rtol=3e-5)
+    # Cross-coupled thermal path: Rheat ONLY touches Dheat, which heats Dsense via Ycase!
+    assert abs(rep_th["results"]["mg"]["derivatives"]["Rheat.r"] * 30.0) > 1e-4
+    assert abs(rep_th["results"]["mg"]["derivatives"]["Ycase.rth"] * 120.0) > 1e-4
+
+    # 3. Nonlinear saturating inductor under DC bias current (examples/physics/coil.cir + biased RL)
+    coil = (ROOT / "examples/physics/coil.cir").read_text()
+    rep_coil = ac_grad(coil)
+    # Exact analytical reactance X = omega * L0 / cosh(I/Isat)^2 = 10 / cosh(1)^2 at I=Isat:
+    # dX/dL0 = 1e6 / cosh(1)^2, dX/dIsat = +20 * tanh(1) / (cosh(1)^2 * 0.01)
+    c1 = math.cosh(1.0)
+    check_close("coil/dX_dL0", rep_coil["results"]["reactance"]["derivatives"]["L1.l0"],
+                1e6 / (c1 * c1), atol=1e-9, rtol=1e-10)
+    check_close("coil/dX_dIsat", rep_coil["results"]["reactance"]["derivatives"]["L1.isat"],
+                2000.0 * math.tanh(1.0) / (c1 * c1), atol=1e-9, rtol=1e-10)
+
+    sat_ind = """Vdc vdc 0 2.0
+Vac in 0 0 ac 1
+Rdc vdc a 150
+Cin in a 100u
+L1 a 0 l0=10u isat=10m rser=1
+.ac freq=100k
+.measure re v(a) real
+.measure im v(a) imag
+.measure mg v(a) mag
+.measure ph v(a) phase
+"""
+    rep_sat = verify_vs_fd("sat_inductor_ac", sat_ind, params=["Rdc.r", "Cin.c"], atol=1e-8, rtol=3e-5)
+    assert abs(rep_sat["results"]["mg"]["derivatives"]["Rdc.r"] * 150.0) > 1e-3
+
+
+def test_coupled_transformer_and_tline():
+    # Coupled linear transformer with k > 0 and k < 0
+    for k_val in (0.85, -0.6):
+        xfmr = f"""Vin in 0 0 ac 1
+Rsrc in p 10
+Lp p 0 1m
+Ls s 0 2m
+Kcore Lp Ls {k_val}
+Rload s 0 100
+Csec s 0 10n
+.ac freq=10k
+.measure vs_mag v(s) mag
+.measure vs_ph v(s) phase
+.measure ip_re i(Lp) real
+.measure ip_im i(Lp) imag
+"""
+        verify_vs_fd(f"xfmr_k_{k_val}", xfmr, atol=1e-9, rtol=2e-5)
+
+    # At k = 0 secondary voltage vanishes: real/imag stay differentiable (nonzero d/dk!),
+    # while mag/phase honestly report singular_magnitude / undefined_phase!
+    xfmr0 = """Vin in 0 0 ac 1
+Rsrc in p 10
+Lp p 0 1m
+Ls s 0 2m
+Kcore Lp Ls 0
+Rload s 0 100
+Csec s 0 10n
+.ac freq=10k
+.measure vs_re v(s) real
+.measure vs_im v(s) imag
+.measure vs_mag v(s) mag
+.measure vs_ph v(s) phase
+"""
+    r0 = ac_grad(xfmr0, ok=False)
+    assert r0["status"] == "incomplete"
+    assert r0["results"]["vs_mag"]["status"] == "singular_magnitude"
+    assert r0["results"]["vs_ph"]["status"] == "undefined_phase"
+    p_hi = ac_eval(xfmr0, "Kcore.k=1e-6")
+    p_lo = ac_eval(xfmr0, "Kcore.k=-1e-6")
+    for q in ("vs_re", "vs_im"):
+        got = r0["results"][q]["derivatives"]["Kcore.k"]
+        ref = (p_hi[q]["value"] - p_lo[q]["value"]) / 2e-6
+        check_close(f"xfmr_k0/{q}/dk", got, ref, atol=1e-9, rtol=1e-6)
+        assert abs(got) > 0.1
+
+    # Unbiased lossless transmission line matching network
+    tline = """Vin in 0 0 ac 1
+Rs in a 50
+T1 a 0 b 0 z0=75 td=1.3n
+Rl b 0 100
+C1 b 0 2p
+.ac freq=200Meg
+.measure vb_mag v(b) mag
+.measure vb_ph v(b) phase
+.measure va_re v(a) real
+.measure ia_im i(Vin) imag
+"""
+    verify_vs_fd("tline_linear", tline, atol=1e-9, rtol=2e-5)
+
+    # DC-biased nonlinear MOS amplifier WITH a lossless transmission line matching stub!
+    rf_amp = """Vdd vdd 0 2.0
+Vg g 0 0.85 ac 1
+Rd vdd d 150
+M1 d g 0 0 nmod w=40u l=0.5u
+T1 d 0 out 0 z0=65 td=0.6n
+Rl out 0 50
+Cout out 0 1p
+.model nmod nmos (level=1 vto=0.4 kp=200u lambda=0.03 cgs=25f cgd=10f)
+.ac freq=300Meg
+.measure vo_mag v(out) mag
+.measure vo_ph v(out) phase
+.measure vd_re v(d) real
+"""
+    verify_vs_fd("rf_mos_tline", rf_amp, atol=1e-8, rtol=3e-5)
+
+
+def test_controlled_sources_and_errors():
+    # Controlled sources E & G + V & I DC/AC checked --wrt
+    ctrl = """param k = 1.5
+net a, b, c, d
+v1 = V(a, 0, k*0.8V, ac=k*10mV)
+i1 = I(0, b, k*0.2mA, ac=k*0.1mA)
+r1 = R(b, 0, 1kOhm)
+e1 = E(p=c, n=0, cp=a, cn=b, value=k)
+g1 = G(p=0, n=d, cp=c, cn=0, value=k*2mS)
+rl = R(d, 0, 500Ohm)
+cl = C(d, 0, 5pF)
+d1 = D(d, 0, is=1e-14A, ideality=1.1)
+tone = ac(freq=20MHz)
+vd_mag = mag(tone.v(d))
+vd_ph = phase(tone.v(d))
+ie_re = real(tone.i(e1))
+"""
+    rep = ac_grad(ctrl, "--wrt", "k", mi=True)
+    step = 1e-6 * 1.5
+    hi = ac_eval(ctrl, f"k={1.5 + step:.17g}", mi=True)
+    lo = ac_eval(ctrl, f"k={1.5 - step:.17g}", mi=True)
+    for q in ("vd_mag", "vd_ph", "ie_re"):
+        got = rep["results"][q]["derivatives"]["k"]
+        ref = (hi[q]["value"] - lo[q]["value"]) / (2.0 * step)
+        check_close(f"ctrl_egvi/{q}", got, ref, atol=1e-8, rtol=3e-5)
+
+    # Error handling: --feed on .ac, cascade on .ac, moving_cap on .ac, temperature link
+    rc_ac = "V1 a 0 0 ac 1\nR1 a b 1k\nC1 b 0 1n\n.ac freq=1k\n.measure m v(b) mag\n"
+    r_feed = run_mirch("sensitivity", "--feed", "--json", "-", text=rc_ac, ok=False)[0]
+    assert r_feed["error"]["code"] == "E_SENSITIVITY"
+
+    cascade_ac = "V1 a 0 0 ac 1\n.cascade L1 a b sections=10 r=1 c=1p\n.ac freq=1Meg\n.measure m v(b) mag\n"
+    r_casc = run_mirch("sensitivity", "--json", "-", text=cascade_ac, ok=False)[0]
+    assert r_casc["error"]["code"] == "E_SENSITIVITY"
+
+    temp_mi = """param t = 300.15K
+net a, b
+v = V(a, 0, 0V, ac=1V)
+r = R(a, b, 1kOhm)
+c = C(b, 0, 1nF)
+tone = ac(freq=1kHz, temperature=t)
+m = mag(tone.v(b))
+"""
+    r_temp = ac_grad(temp_mi, "--wrt", "t", mi=True, ok=False)
+    assert r_temp["error"]["code"] == "E_SENSITIVITY"
+
+
+def main():
+    test_filter_mi_and_frequency()
+    test_twin_t_notch_singularity()
+    test_nonlinear_mos_bias_shift()
+    test_diode_and_mi_params()
+    test_bipolar_gummel_poon()
+    test_physics_ir_hessian()
+    test_coupled_transformer_and_tline()
+    test_controlled_sources_and_errors()
+
+
+if __name__ == "__main__":
+    main()

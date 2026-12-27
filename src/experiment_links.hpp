@@ -7,7 +7,7 @@ namespace mirch {
 // In a checked experiment an observation or an initial state may read a
 // resolved device field by name. Keep these sparse links separate from
 // the circuit equations. Derivatives are in SI per unit of the field.
-enum class ExperimentUse { State, Threshold, Sample, From, To, Control };
+enum class ExperimentUse { State, Threshold, Sample, From, To, Frequency, Control };
 struct ExperimentLink {
     string field, target, role;
     ExperimentUse use;

@@ -426,4 +426,35 @@ struct AdjointKernel {
 
 AdjointKernel compile_adjoint_kernel(const PhysicsModel& model);
 
+// Compile an exact second-order contraction evaluator (reverse-over-reverse)
+// for a PhysicsModel. Given DC operating state x, time t, parameters p,
+// left vectors u_f, u_q and right vectors v_f, v_q, computes:
+//   - hx_f[m] = d/dx[m] ( sum_{r,j} u_f[r] * (dF[r]/dx[j]) * v_f[j] )
+//   - hx_q[m] = d/dx[m] ( sum_{r,j} u_q[r] * (dQ[r]/dx[j]) * v_q[j] )
+//   - hp_f[k] = d/dp[k] ( sum_{r,j} u_f[r] * (dF[r]/dx[j]) * v_f[j] )
+//   - hp_q[k] = d/dp[k] ( sum_{r,j} u_q[r] * (dQ[r]/dx[j]) * v_q[j] )
+struct HessianKernel {
+    int num_ports = 0;
+    int num_params = 0;
+    std::vector<int> diff_params;
+    PhysicsGraph graph;
+    std::vector<ExprId> out_hx_f; // size num_ports
+    std::vector<ExprId> out_hx_q; // size num_ports
+    std::vector<ExprId> out_hp_f; // size diff_params.size()
+    std::vector<ExprId> out_hp_q; // size diff_params.size()
+
+    void evaluate(const std::vector<double>& x, double time,
+                  const std::vector<double>& params,
+                  const std::vector<double>& u_f,
+                  const std::vector<double>& v_f,
+                  const std::vector<double>& u_q,
+                  const std::vector<double>& v_q,
+                  std::vector<double>* hx_f,
+                  std::vector<double>* hx_q,
+                  std::vector<double>* hp_f,
+                  std::vector<double>* hp_q) const;
+};
+
+HessianKernel compile_hessian_kernel(const PhysicsModel& model);
+
 } // namespace mirch

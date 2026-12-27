@@ -100,8 +100,10 @@ make the circuit singular. Coupling supplies no electrical return path.
 Each winding circuit still needs a voltage reference.
 
 Use K for operating point, AC, transient or harmonic balance in native
-decks. Noise and sensitivity analysis reject K. Specify winding resistance
-separately. This model omits saturation, hysteresis, remanence and core loss.
+decks. Noise and DC or transient sensitivity reject K; AC sensitivity
+differentiates `K.k` and the mutual-inductance contribution to each winding `L`.
+Specify winding resistance separately. This model omits saturation, hysteresis,
+remanence and core loss.
 
 ## Using the interface
 

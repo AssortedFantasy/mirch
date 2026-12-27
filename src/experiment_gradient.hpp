@@ -19,6 +19,7 @@ class ExperimentGradient {
     };
     vector<std::pair<size_t,long double>> direction;
     vector<Term> initial;
+    vector<Term> frequency;
     vector<vector<Term>> probes;
     vector<vector<std::pair<size_t,long double>>> increments;
 public:
@@ -75,7 +76,8 @@ public:
             if (it == columns.end()) continue;
             if (directed)
                 throw Error("E_SENSITIVITY",link.field+" changes "+link.role+". Retry without --feed.");
-            if (link.use == ExperimentUse::Control || !std::isfinite(link.derivative))
+            if (link.use == ExperimentUse::Control || !std::isfinite(link.derivative) ||
+                (link.use == ExperimentUse::Frequency && c.opt.analysis != Analysis::AC))
                 throw Error("E_SENSITIVITY",link.field+" enters "+link.role+
                             ". Hold this control or discrete expression fixed to request a partial.");
             Term term{it->second,link.derivative,link.use};
@@ -83,12 +85,15 @@ public:
                 term.state = storage.at(link.target);
                 if (term.state->kind == Kind::C) tangent.moving.emplace(term.state,-1);
                 initial.push_back(term);
+            } else if (link.use == ExperimentUse::Frequency) {
+                frequency.push_back(term);
             } else probes.at(queries.at(link.target)).push_back(term);
             out.links.push_back(link);
         }
     }
 
     bool moving_initial() const { return !initial.empty(); }
+    bool moving_frequency() const { return !frequency.empty(); }
 
     void initial_contribution(size_t result, const Vec& lambda, const InitialTangent& tangent) {
         // In the constrained initial Jacobian, a requested voltage or
@@ -97,6 +102,11 @@ public:
             int row = t.state->kind == Kind::C ? tangent.moving.at(t.state) : t.state->branch;
             increments[result].emplace_back(t.column,t.derivative*lambda.at(row));
         }
+    }
+
+    void frequency_contribution(size_t result, long double dphi_df) {
+        for (const auto& t : frequency)
+            increments[result].emplace_back(t.column, t.derivative * dphi_df);
     }
 
     void observation(size_t i, const auto& points, const Query& q, const Result& value) {

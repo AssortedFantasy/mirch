@@ -1360,4 +1360,134 @@ void AdjointKernel::evaluate(const std::vector<double>& x, double time,
     }
 }
 
+// --- HessianKernel (Exact Second-Order Bilinear Contractions for AC Adjoint) ---
+
+HessianKernel compile_hessian_kernel(const PhysicsModel& model) {
+    HessianKernel hk;
+    const int np = model.num_ports();
+    hk.num_ports = np;
+    hk.num_params = static_cast<int>(model.params.size());
+    for (int i = 0; i < hk.num_params; ++i)
+        if (model.params[i].differentiable) hk.diff_params.push_back(i);
+
+    PhysicsGraph raw;
+    PhysicsBuilder builder(raw, np, model.params, model.temp_k_param);
+    model.build(builder);
+
+    // Var slots:
+    //   [0, np)         : state x
+    //   [np, 2*np)      : u_f
+    //   [2*np, 3*np)    : u_q
+    //   [3*np, 4*np)    : v_f
+    //   [4*np, 5*np)    : v_q
+    std::vector<std::pair<ExprId, ExprId>> seeds_f, seeds_q;
+    for (int r = 0; r < np; ++r) {
+        if (!raw.is_zero(builder.F()[r]))
+            seeds_f.emplace_back(builder.F()[r], raw.var(np + r).id());
+        if (!raw.is_zero(builder.Q()[r]))
+            seeds_q.emplace_back(builder.Q()[r], raw.var(2 * np + r).id());
+    }
+
+    std::vector<ExprId> var_ids(np, kInvalidExpr);
+    std::vector<ExprId> param_ids(hk.num_params, kInvalidExpr);
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const auto& nd = raw.node(static_cast<ExprId>(i));
+        if (nd.op == IrOp::Var && nd.index >= 0 && nd.index < np)
+            var_ids[nd.index] = static_cast<ExprId>(i);
+        else if (nd.op == IrOp::Param && nd.index >= 0 && nd.index < hk.num_params)
+            param_ids[nd.index] = static_cast<ExprId>(i);
+    }
+
+    auto adj_f = raw.diff_reverse(seeds_f);
+    auto adj_q = raw.diff_reverse(seeds_q);
+
+    const ExprId zero = raw.constant(0.0).id();
+    auto pick = [&](const std::vector<ExprId>& adj, ExprId id) {
+        return (id >= 0 && static_cast<size_t>(id) < adj.size()) ? adj[id] : zero;
+    };
+
+    std::vector<std::pair<ExprId, ExprId>> seeds_hf, seeds_hq;
+    for (int j = 0; j < np; ++j) {
+        ExprId vj_f = pick(adj_f, var_ids[j]);
+        if (!raw.is_zero(vj_f))
+            seeds_hf.emplace_back(vj_f, raw.var(3 * np + j).id());
+        ExprId vj_q = pick(adj_q, var_ids[j]);
+        if (!raw.is_zero(vj_q))
+            seeds_hq.emplace_back(vj_q, raw.var(4 * np + j).id());
+    }
+
+    auto hess_f = raw.diff_reverse(seeds_hf);
+    auto hess_q = raw.diff_reverse(seeds_hq);
+
+    std::vector<ExprId> roots;
+    for (int m = 0; m < np; ++m) roots.push_back(pick(hess_f, var_ids[m]));
+    for (int m = 0; m < np; ++m) roots.push_back(pick(hess_q, var_ids[m]));
+    for (int p : hk.diff_params) roots.push_back(pick(hess_f, param_ids[p]));
+    for (int p : hk.diff_params) roots.push_back(pick(hess_q, param_ids[p]));
+
+    PhysicsGraph::Specialization spec;
+    spec.hoist_recip = false;
+    auto remapped = raw.specialize_into(hk.graph, spec, roots);
+
+    size_t pos = 0;
+    hk.out_hx_f.assign(remapped.begin() + pos, remapped.begin() + pos + np); pos += np;
+    hk.out_hx_q.assign(remapped.begin() + pos, remapped.begin() + pos + np); pos += np;
+    const size_t ndp = hk.diff_params.size();
+    hk.out_hp_f.assign(remapped.begin() + pos, remapped.begin() + pos + ndp); pos += ndp;
+    hk.out_hp_q.assign(remapped.begin() + pos, remapped.begin() + pos + ndp);
+    return hk;
+}
+
+void HessianKernel::evaluate(const std::vector<double>& x, double time,
+                             const std::vector<double>& params,
+                             const std::vector<double>& u_f,
+                             const std::vector<double>& v_f,
+                             const std::vector<double>& u_q,
+                             const std::vector<double>& v_q,
+                             std::vector<double>* hx_f,
+                             std::vector<double>* hx_q,
+                             std::vector<double>* hp_f,
+                             std::vector<double>* hp_q) const {
+    const auto& nodes = graph.nodes();
+    std::vector<double> vals(nodes.size(), 0.0);
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        const auto& nd = nodes[i];
+        switch (nd.op) {
+        case IrOp::Const: vals[i] = nd.value; break;
+        case IrOp::Param: vals[i] = params[nd.index]; break;
+        case IrOp::Time: vals[i] = time; break;
+        case IrOp::Var:
+            if (nd.index < num_ports) vals[i] = x[nd.index];
+            else if (nd.index < 2 * num_ports) vals[i] = u_f[nd.index - num_ports];
+            else if (nd.index < 3 * num_ports) vals[i] = u_q[nd.index - 2 * num_ports];
+            else if (nd.index < 4 * num_ports) vals[i] = v_f[nd.index - 3 * num_ports];
+            else vals[i] = v_q[nd.index - 4 * num_ports];
+            break;
+        default: {
+            double a = nd.a >= 0 ? vals[nd.a] : 0.0;
+            double b = nd.b >= 0 ? vals[nd.b] : 0.0;
+            double c = nd.c >= 0 ? vals[nd.c] : 0.0;
+            vals[i] = eval_scalar_op(nd.op, a, b, c);
+            break;
+        }
+        }
+    }
+    if (hx_f) {
+        hx_f->resize(num_ports);
+        for (int m = 0; m < num_ports; ++m) (*hx_f)[m] = vals[out_hx_f[m]];
+    }
+    if (hx_q) {
+        hx_q->resize(num_ports);
+        for (int m = 0; m < num_ports; ++m) (*hx_q)[m] = vals[out_hx_q[m]];
+    }
+    if (hp_f) {
+        hp_f->resize(diff_params.size());
+        for (size_t k = 0; k < diff_params.size(); ++k) (*hp_f)[k] = vals[out_hp_f[k]];
+    }
+    if (hp_q) {
+        hp_q->resize(diff_params.size());
+        for (size_t k = 0; k < diff_params.size(); ++k) (*hp_q)[k] = vals[out_hp_q[k]];
+    }
+}
+
 } // namespace mirch

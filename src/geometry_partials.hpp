@@ -153,6 +153,36 @@ public:
         }
     }
 
+    void project_ac(Estimate& sum, const Vec& lam_ac, const Vec& x_ac,
+                    double omega, const Vec* lam_dc) const {
+        auto re = [&](const Vec& v, size_t local) {
+            int k = index[local];
+            return k < 0 ? 0.0L : static_cast<long double>(v[2*k]);
+        };
+        auto im = [&](const Vec& v, size_t local) {
+            int k = index[local];
+            return k < 0 ? 0.0L : static_cast<long double>(v[2*k+1]);
+        };
+        if (lam_dc) {
+            for (size_t i=0; i<index.size(); ++i)
+                sum.add(-static_cast<long double>(get(*lam_dc,index[i])), current[i]);
+        }
+        std::array<long double,5> ac_val{};
+        for (int k=0; k<5; ++k) {
+            long double s = 0;
+            for (auto [r, col, g] : stencil->samples[k].df)
+                s -= (re(lam_ac,r)*re(x_ac,col) + im(lam_ac,r)*im(x_ac,col)) * g;
+            for (auto [r, col, c] : stencil->samples[k].dq)
+                s -= omega * (im(lam_ac,r)*re(x_ac,col) - re(lam_ac,r)*im(x_ac,col)) * c;
+            ac_val[k] = s;
+        }
+        long double lo = ac_val[0], left = ac_val[1], zero = ac_val[2], right = ac_val[3], hi = ac_val[4];
+        long double coarse = (hi - lo)/(2*step);
+        long double fine = (right - left)/step;
+        long double split = (4*((right-zero)+(left-zero)) - ((hi-zero)+(lo-zero)))/(2*step);
+        sum.add(1.0L, {fine, std::max(std::abs(coarse-fine), std::abs(split))});
+    }
+
     double checked(const Estimate& p, const string& observation, double value) const {
         if (!(p.disagreement <= .002L*std::abs(p.fine) + 1e-10L*std::abs(value)))
             reject("has inconsistent projected derivatives for " + observation);

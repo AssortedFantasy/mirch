@@ -103,13 +103,19 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
                 }
                 std::cout << "  d(" << field << ")/d(" << s.edit.name << ") = " << gain << "\n";
             }
-            std::cout << "Unlinked fields, temperature, event selection and time grid stay fixed.\n";
+            std::cout << (c.opt.analysis == Analysis::AC
+                              ? "Unlinked fields, temperature and frequency stay fixed.\n"
+                              : "Unlinked fields, temperature, event selection and time grid stay fixed.\n");
         } else {
             std::cout << "First-order change for +1% in one device field  /  " << s.forward.method
-                      << "\nOther device fields, stimulus, temperature, event selection and time grid stay fixed.\n";
+                      << (c.opt.analysis == Analysis::AC
+                              ? "\nOther device fields, AC drive, temperature and frequency stay fixed.\n"
+                              : "\nOther device fields, stimulus, temperature, event selection and time grid stay fixed.\n");
         }
         if (s.links.empty())
-            std::cout << "Initial specifications, thresholds, sample times and windows stay fixed.\n";
+            std::cout << (c.opt.analysis == Analysis::AC
+                              ? "Operating frequency and AC excitations stay fixed.\n"
+                              : "Initial specifications, thresholds, sample times and windows stay fixed.\n");
         else {
             std::cout << "Includes these linked definitions. Other experiment inputs stay fixed.\n";
             for (const auto& link : s.links)
@@ -162,11 +168,15 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
         out << "}}";
     }
     out << ",\"fixed\":["
-        << (selected ? "\"unlinked_device_fields\"," : "\"other_device_fields\",\"stimulus\",")
-        << "\"temperature\","
-           "\"solver_controls\",\"event_selection\",\"accepted_time_grid\","
-           "\"unlinked_initial_values\",\"unlinked_crossing_thresholds\","
-           "\"unlinked_sample_times\",\"unlinked_window_limits\"]"
+        << (selected ? "\"unlinked_device_fields\"," :
+            c.opt.analysis == Analysis::AC ? "\"other_device_fields\",\"ac_drive\","
+                                           : "\"other_device_fields\",\"stimulus\",")
+        << (c.opt.analysis == Analysis::AC
+                ? "\"temperature\",\"unlinked_frequency\"]"
+                : "\"temperature\","
+                  "\"solver_controls\",\"event_selection\",\"accepted_time_grid\","
+                  "\"unlinked_initial_values\",\"unlinked_crossing_thresholds\","
+                  "\"unlinked_sample_times\",\"unlinked_window_limits\"]")
         << ",\"linked_inputs\":[";
     for (size_t i=0; i<s.links.size(); ++i) {
         const auto& link = s.links[i];
