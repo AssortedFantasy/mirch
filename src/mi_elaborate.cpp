@@ -2,6 +2,7 @@
 #include "model_library.hpp"
 #include "physics_models.hpp"
 
+#include <cctype>
 #include <cmath>
 #include <set>
 #include <span>
@@ -534,8 +535,8 @@ struct Elaboration {
     }
 
     // Resolve a constructor only in the file that uses it or one of that
-    // file's direct imports. The lexical scope and index can differ even
-    // when two aliases share a parsed component definition.
+    // file's direct imports. Aliases can share a parsed definition while
+    // binding the same defaults and cards in separate lexical scopes.
     struct Type {
         const Component* definition;
         Scope* globals;
@@ -570,27 +571,29 @@ struct Elaboration {
         if (found == names.end()) {
             string message = "unknown component " + file->prefix + local + " in " +
                              design.component_imports.at(file->prefix.substr(0, file->prefix.size()-1));
+            // For a library of thousands of cells, show a case mismatch
+            // or neighboring spellings. Never select a substitute.
+            for (const auto& [key,_] : names) {
+                auto same = [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); };
+                if (std::equal(key.begin(), key.end(), local.begin(), local.end(), same))
+                    fail(call.source, message + ". Names are case-sensitive. Found " + key, "E_COMPONENT");
+            }
             if (!names.empty()) {
-                message += ". Available here";
-                size_t i = 0;
-                for (const auto& [key,_] : names) {
-                    if (++i > 4) { message += ", ..."; break; }
-                    message += (i == 1 ? " " : ", ") + key;
-                }
+                auto first = names.lower_bound(local);
+                for (int i = 0; i < 2 && first != names.begin(); ++i) --first;
+                message += ". Nearby names ";
+                size_t n = 0;
+                for (auto it = first; it != names.end() && n < 4; ++it, ++n)
+                    message += (n ? ", " : "") + it->first;
             }
             fail(call.source, message, "E_COMPONENT");
         }
         return {&found->second, file};
     }
 
-    void component(Scope& parent, Type type, const Call& call,
-                   const string& path, Occurrence& instance) {
-        auto& def = *type.definition;
-        instance.definition = def.source;
+    void arguments(Scope& parent, Scope& child, const Component& def, const Call& call,
+                   const string& path, Occurrence& instance) try {
         Arguments args(call.source, path, call.args);
-        Scope child;
-        child.prefix = path + ".";
-        child.globals = type.globals;
         for (auto& port : def.ports) {
             child.declare(port.text, port.source);
             auto t = terminal(parent, path, port.text, args.need(port.text));
@@ -605,7 +608,28 @@ struct Elaboration {
             child.slots.emplace(p.name, std::move(slot));
         }
         args.finish();
-        block(child, def);
+    } catch (const Error& e) {
+        if (e.code != "E_BIND" && e.code != "E_FIELD") throw;
+        string hint = ". " + instance.type + " at " + def.source.location();
+        for (size_t i = 0; i < def.ports.size(); ++i) {
+            if (i == 12) { hint += ", ..."; break; }
+            hint += (i ? ", " : ". Named pins ") + def.ports[i].text;
+        }
+        for (size_t i = 0; i < def.parameters.size(); ++i) {
+            if (i == 8) { hint += ", ..."; break; }
+            hint += (i ? ", " : ". Optional parameters ") + def.parameters[i].name;
+        }
+        throw Error(e.code, e.what() + hint);
+    }
+
+    void component(Scope& parent, Type type, const Call& call,
+                   const string& path, Occurrence& instance) {
+        instance.definition = type.definition->source;
+        Scope child;
+        child.prefix = path + ".";
+        child.globals = type.globals;
+        arguments(parent, child, *type.definition, call, path, instance);
+        block(child, *type.definition);
     }
 
     void block(Scope& scope, Body body) {
@@ -640,7 +664,11 @@ struct Elaboration {
                     if (type.definition) component(scope, type, call, path, instance);
                     else primitive(scope, call, path, instance);
                 } catch (const Error& e) {
-                    throw Error(e.code, call.source.location() + " in " + path + " " + e.what());
+                    // A missing pin already identifies the call site and
+                    // instance. Preserve the enclosing chain for cell errors.
+                    const auto at = call.source.location();
+                    if (std::string_view(e.what()).starts_with(at + " " + path + " ")) throw;
+                    throw Error(e.code, at + " in " + path + " " + e.what());
                 }
             }
         }

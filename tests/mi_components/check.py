@@ -178,6 +178,9 @@ read = bias.i(drive)
     reject("component Cell(p) {}", "E_COMPONENT", design.replace("parts.Cell", "parts.other.Cell"))
     hint = reject("component Cell(p) {}", "E_COMPONENT", design.replace("parts.Cell", "parts.cell"))
     assert "parts.cell" in hint and "Cell" in hint and str(lib) in hint, hint
+    hints = reject("component Cell(p, GND; width=1um) {}", "E_BIND")
+    assert "missing argument GND" in hints and "Named pins p, GND" in hints, hints
+    assert "Optional parameters width" in hints and str(lib) + ":1:" in hints, hints
     reject("component R(p) {}", "E_DUPLICATE")
     reject("component Cell(p) {}\ncomponent Cell(q) {}", "E_DUPLICATE")
     reject("component Cell(p) { x=Missing(p=p) }", "E_COMPONENT", "component Missing(p) {}\n" + design)

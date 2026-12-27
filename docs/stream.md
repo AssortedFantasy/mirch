@@ -188,16 +188,21 @@ For durable plans and restart, use the [study runner](../tools/study.md).
 
 With the [three-corner ASAP7 project](pdk.md#run-one-design-at-several-corners),
 select the module that goes with the cards and switch corners in memory.
+Use the verified manifest to move every named model import together.
 
 ```python
+from mirch import ProcessCorners
+
 project = root / "out/fins"
 with study(project / "inverter.mi", mirch=root / "out/models/mirch",
            osdi=project / "process.osdi", record=True) as cell:
-    for corner in ("tt", "ss", "ff", "tt"):
-        result = cell.edit("process.section", corner).ask()
+    corners = ProcessCorners.bind(project, cell.ask())
+    for corner in corners.sections:
+        result = corners.ask(cell, corner)
         print(corner, result.value("fall_delay", "s"))
 ```
 
+Changing just one of two imports can [reverse a receiver verdict](../examples/python/corners.md).
 Try the [two-probe experiment](../examples/python/README.md) to see how
 a script can distinguish two circuits with identical voltage traces.
 

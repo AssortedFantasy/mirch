@@ -9,8 +9,9 @@ from threading import current_thread
 from typing import Callable, Iterator, Mapping
 
 from ._worker import Worker, WorkerError
+from ._corners import ProcessCorners
 
-__all__ = ["study", "Design", "Answer", "CaseError", "WorkerError"]
+__all__ = ["study", "Design", "Answer", "CaseError", "WorkerError", "ProcessCorners"]
 
 
 class CaseError(RuntimeError):

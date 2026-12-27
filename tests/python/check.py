@@ -13,6 +13,7 @@ FAKE = ROOT / "tests/python/fault_worker.py"
 sys.path[:0] = [str(ROOT / "python"), str(ROOT / "examples/python")]
 from mirch import CaseError, WorkerError, study
 from probe import DECK, delay_bounds
+import corners
 
 
 class ClientTest(unittest.TestCase):
@@ -108,6 +109,9 @@ experiment forced {
             self.assertGreater(delay_bounds(h, l)[0], 250e-9)
             self.assertLess(delay_bounds(h / x, l / y)[1], 250e-9)
             self.assertTrue(base.experiment("removed").ask().complete)
+
+    def test_corners(self):
+        corners.check(self, MIRCH)
 
     def test_transport(self):
         for mode, error in [("slow", "timed out"), ("duplicate", "duplicate JSON"),
