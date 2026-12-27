@@ -1,18 +1,26 @@
-"""End-to-end AC adjoint sizing and scaling benchmarks for analog CAD scripts.
+"""End-to-end AC adjoint benchmarks for analog CAD scripts.
 
-1. --size: Closed-loop sizing of a two-stage Miller-compensated CMOS op-amp
-   to meet open-loop gain (>= 40 dB), unity-gain bandwidth (>= 10 MHz),
-   phase margin (>= 65 deg), and DC supply current (<= 350 uA) using coupled
-   DC+AC adjoint sensitivities, verified with fresh solves.
-2. --race: End-to-end wall-time and accuracy comparison of AC adjoint sensitivity
-   against streaming centered differences (mirch --generic --stream --reuse) on
-   scalable nonlinear biased CMOS amplifier chains.
+1. --size: Moving-crossover UGF and phase-margin implicit differentiation,
+   fixed-frequency vs moving-crossover sign-reversal check, edge-case checks
+   (disappearance, multiple crossings, near-grazing unity), closed-loop
+   two-stage CMOS op-amp sizing directly on moving UGF >= 25 MHz,
+   PM(UGF) >= 70 deg, A0(1 kHz) >= 70 dB, Isup <= 320 uA, followed by an
+   unseen-change robustness challenge (load, extracted parasitics, corners)
+   and an explicit infeasible-spec report.
+2. --sweep: 101-point nonlinear Bode sensitivity sweep comparing cold
+   per-frequency solves against --stream --reuse (reusing DC bias and DC
+   adjoint factorization), including bias-edit, undo, and topology-change
+   invalidation checks.
+3. --race: End-to-end wall-time, memory and accuracy comparison of AC adjoint
+   sensitivity against streaming centered differences on scalable nonlinear
+   biased CMOS amplifier chains (5, 20, 80 stages; 30, 120, 480 parameters).
 """
 import argparse
 import json
 import math
 from pathlib import Path
 import random
+import resource
 import statistics
 import subprocess
 import sys
@@ -23,8 +31,9 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_MIRCH = str(ROOT / "out/mirch")
 
 
-# Clean native open-loop two-stage op-amp using ideal large L/C loop break so
-# DC feedback biases the output at 0.9 V while AC above 10 Hz is purely open-loop.
+# Open-loop two-stage Miller-compensated CMOS op-amp using ideal large L/C
+# DC feedback loop so DC biases the output near 0.9 V while AC above 10 Hz
+# is purely open-loop.
 OPAMP_CIR = """* Two-stage Miller-compensated CMOS op-amp with DC-only feedback loop.
 Vdd rail 0 1.8
 Vref ref 0 0.9
@@ -54,15 +63,15 @@ Cload out 0 10p
 
 DESIGN_VARS = [
     # (logical_name, [(device_field, scale), ...], lo, hi, init)
-    ("Rbias",   [("Rbias.r", 1.0)],                           15e3,   150e3, 90e3),
-    ("Rzero",   [("Rzero.r", 1.0)],                           100.0,  20e3,  200.0),
-    ("Cmiller", [("Cmiller.c", 1.0)],                         150e-15, 8e-12, 250e-15),
-    ("Wref",    [("Mref.w", 1.0)],                            2e-6,   20e-6, 4e-6),
-    ("Wtail",   [("Mtail.w", 1.0)],                           4e-6,   40e-6, 8e-6),
-    ("Wdiff",   [("Mminus.w", 1.0), ("Mplus.w", 1.0)],        4e-6,   60e-6, 10e-6),
-    ("Wload",   [("Mcopy.w", 1.0), ("Mload.w", 1.0)],         4e-6,   60e-6, 12e-6),
-    ("Wdrive",  [("Mdrive.w", 1.0)],                          10e-6,  160e-6, 32e-6),
-    ("Wsink",   [("Msink.w", 1.0)],                           4e-6,   80e-6, 14e-6),
+    ("Rbias",   [("Rbias.r", 1.0)],                           15e3,    150e3,  90e3),
+    ("Rzero",   [("Rzero.r", 1.0)],                           100.0,   20e3,   200.0),
+    ("Cmiller", [("Cmiller.c", 1.0)],                         150e-15, 8e-12,  250e-15),
+    ("Wref",    [("Mref.w", 1.0)],                            2e-6,    20e-6,  4e-6),
+    ("Wtail",   [("Mtail.w", 1.0)],                           4e-6,    40e-6,  8e-6),
+    ("Wdiff",   [("Mminus.w", 1.0), ("Mplus.w", 1.0)],        4e-6,    60e-6,  10e-6),
+    ("Wload",   [("Mcopy.w", 1.0), ("Mload.w", 1.0)],         4e-6,    60e-6,  12e-6),
+    ("Wdrive",  [("Mdrive.w", 1.0)],                          10e-6,   160e-6, 32e-6),
+    ("Wsink",   [("Msink.w", 1.0)],                           4e-6,    80e-6,  14e-6),
 ]
 
 
@@ -74,35 +83,226 @@ def edits_for(values):
     return parts
 
 
-def phase_margin(deg):
-    # Open-loop non-inverting response starts near 0 deg at DC and lags toward -180 deg.
-    return 180.0 + deg if deg <= 0 else deg - 180.0
+def unwrap_phases(phases_deg):
+    """Unwrap a Bode phase sequence continuously across +/-180 deg."""
+    if not phases_deg:
+        return []
+    out = [phases_deg[0]]
+    for ph in phases_deg[1:]:
+        delta = ph - out[-1]
+        while delta > 180.0:
+            delta -= 360.0
+        while delta < -180.0:
+            delta += 360.0
+        out.append(out[-1] + delta)
+    return out
 
 
-def measure_bode_ugf(mirch, ac_path, vals):
-    ed = " ".join(edits_for(vals))
-    freqs = [1e6 * (200.0 ** (i / 80.0)) for i in range(81)]
+def unwrap_near(raw_deg, ref_deg):
+    val = raw_deg
+    while val - ref_deg > 180.0:
+        val -= 360.0
+    while val - ref_deg < -180.0:
+        val += 360.0
+    return val
+
+
+def map_log_grad(derivs, vals):
+    return [
+        sum(derivs.get(f, 0.0) * scale * val for f, scale in fields)
+        for (_, fields, _, _, _), val in zip(DESIGN_VARS, vals)
+    ]
+
+
+def analyze_unity_crossings(mirch, deck_path, extra_edits=(), f_lo=1e3, f_hi=1e9, points=97):
+    """Bracket ALL unity-gain crossings across a Bode sweep, unwrap phase
+    continuously, refine each downward crossing with Newton-secant using
+    zero-cost frequency_derivative, and compute exact implicit moving-crossover
+    derivatives d(log UGF)/d(log p) and d(PM(UGF))/d(log p).
+
+    Explicitly reports:
+      - status="no_crossing" when peak |H(f)| < 1 (UGF disappeared)
+      - status="grazing" when |d|H|/d(log f)| < 1e-3 at the crossing
+      - status="ok" (with multiple_crossings=True if >1 crossing exists)
+    """
+    ed = " ".join(extra_edits)
+    freqs = [f_lo * ((f_hi / f_lo) ** (i / (points - 1))) for i in range(points)]
     sweep_in = "\n".join(
-        f'f{i} "{ac_path if i == 0 else "-"}" ac.freq={f:.12g} {ed}'
+        f'f{i} "{deck_path if i == 0 else "-"}" ac.freq={f:.17g} {ed}'.strip()
         for i, f in enumerate(freqs)
     ) + "\n"
     bode = [json.loads(line) for line in subprocess.check_output(
         [mirch, "--generic", "--stream", "--reuse"], input=sweep_in, text=True, timeout=30
     ).splitlines()]
-    for i in range(1, len(bode)):
-        g0 = bode[i - 1]["results"]["gain"]["value"]
-        g1 = bode[i]["results"]["gain"]["value"]
-        if g0 >= 1.0 >= g1:
-            u = (math.log(1.0) - math.log(g0)) / (math.log(g1) - math.log(g0))
-            ugf_hz = freqs[i - 1] * ((freqs[i] / freqs[i - 1]) ** u)
-            p0 = phase_margin(bode[i - 1]["results"]["ph"]["value"])
-            p1 = phase_margin(bode[i]["results"]["ph"]["value"])
-            return ugf_hz, p0 + u * (p1 - p0)
-    return None, None
+    gains = [row["results"]["gain"]["value"] for row in bode]
+    raw_ph = [row["results"]["ph"]["value"] for row in bode]
+    unwrapped = unwrap_phases(raw_ph)
+    # Normalize DC phase reference to 0 deg (open-loop non-inverting starts near 0 deg).
+    dc_shift = round(unwrapped[0] / 360.0) * 360.0
+    unwrapped = [p - dc_shift for p in unwrapped]
+
+    brackets = []
+    for i in range(1, len(freqs)):
+        g0, g1 = gains[i - 1], gains[i]
+        if (g0 >= 1.0 > g1) or (g0 > 1.0 >= g1):
+            brackets.append(("down", i - 1, i))
+        elif (g0 <= 1.0 < g1) or (g0 < 1.0 <= g1):
+            brackets.append(("up", i - 1, i))
+
+    peak_gain = max(gains)
+    if not brackets:
+        return {
+            "status": "no_crossing",
+            "peak_gain": peak_gain,
+            "crossings": [],
+        }
+
+    down_brackets = [b for b in brackets if b[0] == "down"]
+    if not down_brackets:
+        return {
+            "status": "no_downward_crossing",
+            "peak_gain": peak_gain,
+            "crossings": brackets,
+        }
+
+    # Refine the highest-frequency downward crossing (active loop-stability crossover)
+    # while recording every bracketed crossing for branch-change diagnostics.
+    _, i0, i1 = down_brackets[-1]
+    lo_f, hi_f = freqs[i0], freqs[i1]
+    g_lo, g_hi = gains[i0], gains[i1]
+    ph_ref = 0.5 * (unwrapped[i0] + unwrapped[i1])
+    # Initial log-log secant guess
+    u = (0.0 - math.log(g_lo)) / (math.log(g_hi) - math.log(g_lo))
+    f_cur = lo_f * ((hi_f / lo_f) ** max(0.0, min(1.0, u)))
+
+    # Stream sensitivity refinement on fixed bias (DC bias solved once!).
+    proc = subprocess.Popen(
+        [mirch, "sensitivity", "--stream", "--reuse", "--json"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    )
+    first = True
+    sens = None
+    try:
+        for step in range(12):
+            p_arg = f'"{deck_path}"' if first else "-"
+            first = False
+            proc.stdin.write(f"s{step} {p_arg} ac.freq={f_cur:.17g} {ed}\n".strip() + "\n")
+            proc.stdin.flush()
+            sens = json.loads(proc.stdout.readline())
+            g_cur = sens["results"]["gain"]["value"]
+            dg_df = sens["results"]["gain"]["frequency_derivative"]
+            err = g_cur - 1.0
+            if abs(err) <= 1e-12:
+                break
+            if g_cur > 1.0:
+                lo_f = f_cur
+            else:
+                hi_f = f_cur
+            # Safeguarded Newton step using exact frequency_derivative
+            if dg_df < 0.0 and abs(dg_df * f_cur) > 1e-9:
+                f_next = f_cur - err / dg_df
+                if lo_f < f_next < hi_f:
+                    f_cur = f_next
+                    continue
+            f_cur = math.sqrt(lo_f * hi_f)
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=10)
+
+    g_res = sens["results"]["gain"]
+    p_res = sens["results"]["ph"]
+    dg_df = g_res["frequency_derivative"]
+    dph_df = p_res["frequency_derivative"]
+    log_slope = dg_df * f_cur
+    ph_unwrapped = unwrap_near(p_res["value"], ph_ref)
+    pm_deg = 180.0 + ph_unwrapped
+
+    if abs(log_slope) < 1e-3:
+        return {
+            "status": "grazing",
+            "ugf_hz": f_cur,
+            "pm_deg": pm_deg,
+            "log_gain_slope": log_slope,
+            "peak_gain": peak_gain,
+            "crossing_count": len(brackets),
+            "multiple_crossings": len(brackets) > 1,
+        }
+
+    # Exact implicit moving-crossover derivatives for EVERY physical parameter p:
+    #   d(f_u)/dp  = -(d|H|/dp) / (d|H|/df)
+    #   d(PM)/dp   =  d(phi)/dp + (d(phi)/df) * d(f_u)/dp
+    ugf_derivs = {}
+    pm_derivs = {}
+    fixed_pm_derivs = {}
+    for pname in sens["parameters"]:
+        dg_dp = g_res["derivatives"][pname]
+        dph_dp = p_res["derivatives"][pname]
+        dfu_dp = -dg_dp / dg_df
+        ugf_derivs[pname] = dfu_dp
+        pm_derivs[pname] = dph_dp + dph_df * dfu_dp
+        fixed_pm_derivs[pname] = dph_dp
+
+    return {
+        "status": "ok",
+        "ugf_hz": f_cur,
+        "pm_deg": pm_deg,
+        "log_gain_slope": log_slope,
+        "peak_gain": peak_gain,
+        "crossing_count": len(brackets),
+        "multiple_crossings": len(brackets) > 1,
+        "parameters": sens["parameters"],
+        "ugf_derivatives": ugf_derivs,
+        "pm_derivatives": pm_derivs,
+        "fixed_pm_derivatives": fixed_pm_derivs,
+        "dg_df": dg_df,
+        "dph_df": dph_df,
+    }
+
+
+def check_crossover_edge_cases(mirch, tmp_dir):
+    """Explicitly exercise disappearance and near-grazing / multiple crossings."""
+    # 1. Disappearance: attenuator with peak |H| = 0.5 < 1 -> no_crossing
+    atten = Path(tmp_dir) / "atten.cir"
+    atten.write_text(
+        "V1 in 0 0 ac 1\nR1 in out 1k\nR2 out 0 1k\nC1 out 0 1n\n"
+        ".ac freq=1k\n.measure gain v(out) mag\n.measure ph v(out) phase\n"
+    )
+    res_none = analyze_unity_crossings(mirch, atten, f_lo=1e2, f_hi=1e7, points=41)
+    assert res_none["status"] == "no_crossing", res_none
+
+    # 2. Bandpass resonator that crosses unity TWICE (up then down):
+    #    Peak gain = 1.05 at f0 = 1/(2*pi*sqrt(10u*10n)) = 503.292 kHz.
+    bandpass = Path(tmp_dir) / "bp.cir"
+    bandpass.write_text(
+        "V1 in 0 0 ac 1\n"
+        "E1 src 0 in 0 2.1\n"
+        "R1 src a 10\nL1 a b 10u\nC1 b out 10n\nR2 out 0 10\n"
+        ".ac freq=503.292121k\n.measure gain v(out) mag\n.measure ph v(out) phase\n"
+    )
+    res_bp = analyze_unity_crossings(mirch, bandpass, f_lo=3e5, f_hi=8e5, points=121)
+    assert res_bp["status"] == "ok" and res_bp["multiple_crossings"] and res_bp["crossing_count"] == 2, res_bp
+
+    # 3. Near-grazing peak: |H| peaks at 1.00000004 -> |d|H|/d(log f)| < 1e-3 at crossing -> grazing guard!
+    grazing = Path(tmp_dir) / "graze.cir"
+    grazing.write_text(
+        "V1 in 0 0 ac 1\n"
+        "E1 src 0 in 0 2.00000008\n"
+        "R1 src a 10\nL1 a b 10u\nC1 b out 10n\nR2 out 0 10\n"
+        ".ac freq=503.292121k\n.measure gain v(out) mag\n.measure ph v(out) phase\n"
+    )
+    f0 = 1.0 / (2.0 * math.pi * math.sqrt(10e-6 * 10e-9))
+    res_gr = analyze_unity_crossings(mirch, grazing, f_lo=f0 * 0.9995, f_hi=f0 * 1.0005, points=81)
+    assert res_gr["status"] == "grazing", res_gr
+    return {
+        "disappearance": res_none["status"],
+        "double_crossing_count": res_bp["crossing_count"],
+        "grazing_status": res_gr["status"],
+        "grazing_log_slope": res_gr["log_gain_slope"],
+    }
 
 
 def run_size(mirch):
-    print("=== Experiment 1: Closed-Loop Analog Op-Amp Sizing via Coupled DC+AC Adjoint ===")
+    print("=== Experiment 1: Moving-Crossover UGF/PM Implicit Differentiation & Op-Amp Sizing ===")
     with tempfile.TemporaryDirectory() as tmp:
         ac_path = Path(tmp) / "opamp.cir"
         ac_path.write_text(OPAMP_CIR)
@@ -113,208 +313,402 @@ def run_size(mirch):
                      .replace(".measure ph v(out) phase", ".measure vout v(out)")
         )
 
-        ac_proc = subprocess.Popen(
-            [mirch, "sensitivity", "--stream", "--reuse", "--json"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-        )
-        op_proc = subprocess.Popen(
-            [mirch, "sensitivity", "--stream", "--reuse", "--json"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-        )
-        ac_first = True
-        op_first = True
+        # 1a. Verify edge-case handling (disappearance, double crossing & near-grazing resonator)
+        edge_info = check_crossover_edge_cases(mirch, tmp)
+        print(f"Edge-case guards verified: disappearance={edge_info['disappearance']}, "
+              f"double_crossings={edge_info['double_crossing_count']}, "
+              f"near_grazing={edge_info['grazing_status']} (log_slope={edge_info['grazing_log_slope']:.2e})")
 
-        def eval_point(vals):
-            nonlocal ac_first, op_first
-            ed = " ".join(edits_for(vals))
-            p_ac = f'"{ac_path}"' if ac_first else "-"
-            ac_first = False
-            ac_proc.stdin.write(f"dc {p_ac} ac.freq=1k {ed}\nugf - ac.freq=25Meg {ed}\n")
-            ac_proc.stdin.flush()
-            low = json.loads(ac_proc.stdout.readline())
-            high = json.loads(ac_proc.stdout.readline())
-
-            p_op = f'"{op_path}"' if op_first else "-"
-            op_first = False
-            op_proc.stdin.write(f"op {p_op} {ed}\n")
-            op_proc.stdin.flush()
-            op = json.loads(op_proc.stdout.readline())
-            return low, high, op
-
-        def map_log_grad(derivs, vals):
-            return [
-                sum(derivs.get(f, 0.0) * scale * val for f, scale in fields)
-                for (_, fields, _, _, _), val in zip(DESIGN_VARS, vals)
-            ]
-
+        # 1b. Compare moving-crossover implicit derivatives vs fixed-frequency
+        #     partials AND independent bracketed/refined fresh FD at initial design!
         vals = [v[4] for v in DESIGN_VARS]
-        init_ugf, init_ugf_pm = measure_bode_ugf(mirch, ac_path, vals)
-        t0 = time.perf_counter()
+        init_x = analyze_unity_crossings(mirch, ac_path, edits_for(vals))
+        assert init_x["status"] == "ok", init_x
+        init_ugf = init_x["ugf_hz"]
+        init_pm = init_x["pm_deg"]
 
-        # Targets: A0 >= 70 dB, |A(25 MHz)| in [1.05, 1.30], PM(25 MHz) >= 70 deg, Isup <= 320 uA
-        target_a0_db = 70.0
-        target_g_lo = 1.05
-        target_g_hi = 1.30
-        target_pm = 70.0
-        max_isup = 320e-6
+        log_d_ugf = [g / init_ugf for g in map_log_grad(init_x["ugf_derivatives"], vals)]
+        log_d_pm = map_log_grad(init_x["pm_derivatives"], vals)
+        log_d_pm_fixed = map_log_grad(init_x["fixed_pm_derivatives"], vals)
 
-        def compute_loss(a0_db, g25, pm25, isup):
-            return (
-                0.5 * 2.0 * (max(0.0, target_a0_db - a0_db) / 5.0) ** 2 +
-                0.5 * 5.0 * (max(0.0, target_g_lo - g25) / 0.15) ** 2 +
-                0.5 * 2.0 * (max(0.0, g25 - target_g_hi) / 0.30) ** 2 +
-                0.5 * 6.0 * (max(0.0, target_pm - pm25) / 10.0) ** 2 +
-                0.5 * 5.0 * (max(0.0, isup - max_isup) / 30e-6) ** 2
+        print(f"\nInitial design: UGF={init_ugf/1e6:.2f} MHz, PM(UGF)={init_pm:.2f} deg "
+              f"(critically underdamped; {init_x['crossing_count']} unity crossing)")
+        print("Fixed-frequency vs moving-crossover PM sensitivity (deg per +100% log change):")
+        print(f"  {'Var':8s} {'Fixed-f dPM':>13} {'Moving dPM':>13} {'Fresh-FD dPM':>14} {'d(log UGF)':>12} {'Sign flip?':>11}")
+        max_pm_err = 0.0
+        max_ugf_err = 0.0
+        sign_flips = []
+        for idx, (vname, _, _, _, nom) in enumerate(DESIGN_VARS):
+            eps = 1e-4
+            v_hi = list(vals)
+            v_lo = list(vals)
+            v_hi[idx] = nom * (1.0 + eps)
+            v_lo[idx] = nom * (1.0 - eps)
+            x_hi = analyze_unity_crossings(mirch, ac_path, edits_for(v_hi))
+            x_lo = analyze_unity_crossings(mirch, ac_path, edits_for(v_lo))
+            fd_pm = (x_hi["pm_deg"] - x_lo["pm_deg"]) / (2.0 * eps)
+            fd_ugf = (math.log(x_hi["ugf_hz"]) - math.log(x_lo["ugf_hz"])) / (2.0 * eps)
+            pm_err = abs(log_d_pm[idx] - fd_pm) / max(1e-6, abs(fd_pm))
+            ugf_err = abs(log_d_ugf[idx] - fd_ugf) / max(1e-6, abs(fd_ugf))
+            max_pm_err = max(max_pm_err, pm_err)
+            max_ugf_err = max(max_ugf_err, ugf_err)
+            flipped = (log_d_pm_fixed[idx] * log_d_pm[idx] < 0.0) and abs(log_d_pm[idx]) > 1.0
+            if flipped:
+                sign_flips.append(vname)
+            print(f"  {vname:8s} {log_d_pm_fixed[idx]:+13.3f} {log_d_pm[idx]:+13.3f} "
+                  f"{fd_pm:+14.3f} {log_d_ugf[idx]:+12.4f} {'YES <--' if flipped else 'no':>11}")
+        assert max_pm_err < 2e-3 and max_ugf_err < 2e-3, (max_pm_err, max_ugf_err)
+        assert len(sign_flips) >= 1, "Expected fixed-frequency vs moving-crossover sign reversal!"
+        print(f"Moving-crossover implicit derivative max rel error vs fresh bracketed FD: "
+              f"PM={max_pm_err:.2e}, UGF={max_ugf_err:.2e}; sign reversals on {sign_flips}")
+
+        # 1c. Closed-loop sizing directly on moving UGF and PM(UGF)
+        def run_optimizer(target_a0_db, target_ugf_hz, target_pm_deg, max_isup, max_iters=40):
+            cur = [v[4] for v in DESIGN_VARS]
+            ac_proc = subprocess.Popen(
+                [mirch, "sensitivity", "--stream", "--reuse", "--json"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
             )
+            op_proc = subprocess.Popen(
+                [mirch, "sensitivity", "--stream", "--reuse", "--json"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+            )
+            ac_first = True
+            op_first = True
 
-        history = []
-        m_vec = [0.0] * len(vals)
-        v_vec = [0.0] * len(vals)
-        try:
-            low, high, op = eval_point(vals)
-            for it in range(45):
-                a0 = low["results"]["gain"]["value"]
-                a0_db = 20.0 * math.log10(a0)
-                g25 = high["results"]["gain"]["value"]
-                pm25 = phase_margin(high["results"]["ph"]["value"])
+            def eval_dc_and_op(candidate):
+                nonlocal ac_first, op_first
+                ed = " ".join(edits_for(candidate))
+                p_ac = f'"{ac_path}"' if ac_first else "-"
+                ac_first = False
+                ac_proc.stdin.write(f"dc {p_ac} ac.freq=1k {ed}\n")
+                ac_proc.stdin.flush()
+                low = json.loads(ac_proc.stdout.readline())
+
+                p_op = f'"{op_path}"' if op_first else "-"
+                op_first = False
+                op_proc.stdin.write(f"op {p_op} {ed}\n")
+                op_proc.stdin.flush()
+                op = json.loads(op_proc.stdout.readline())
+                return low, op
+
+            def eval_full(candidate):
+                low, op = eval_dc_and_op(candidate)
+                cx = analyze_unity_crossings(mirch, ac_path, edits_for(candidate))
+                return low, op, cx
+
+            def compute_loss(low, op, cx):
+                a0_db = 20.0 * math.log10(low["results"]["gain"]["value"])
                 isup = -op["results"]["isup"]["value"]
+                if cx["status"] != "ok":
+                    return 1e6 + (1.0 - cx.get("peak_gain", 0.0)) ** 2
+                ugf = cx["ugf_hz"]
+                pm = cx["pm_deg"]
+                return (
+                    0.5 * 2.0 * (max(0.0, target_a0_db - a0_db) / 5.0) ** 2 +
+                    0.5 * 6.0 * (max(0.0, math.log(target_ugf_hz / ugf)) / 0.15) ** 2 +
+                    0.5 * 8.0 * (max(0.0, target_pm_deg - pm) / 10.0) ** 2 +
+                    0.5 * 5.0 * (max(0.0, isup - max_isup) / 30e-6) ** 2
+                )
 
-                if it == 0:
-                    rbias_dg = high["results"]["gain"]["derivatives"]["Rbias.r"] * vals[0]
-                    rbias_dpm = high["results"]["ph"]["derivatives"]["Rbias.r"] * vals[0]
-                    wtail_dpm = high["results"]["ph"]["derivatives"]["Mtail.w"] * vals[4]
-                    print(f"Initial design: A0={a0_db:.2f} dB, |A(25MHz)|={g25:.3f}, "
-                          f"PM(25MHz)={pm25:.2f} deg, UGF={init_ugf/1e6:.2f} MHz "
-                          f"(true PM={init_ugf_pm:.2f} deg -- UNSTABLE), Isup={isup*1e6:.1f} uA")
-                    print(f"  DC-bias-shift coupling (zero direct AC signal path!):")
-                    print(f"    d|A(25MHz)|/d(log Rbias) = {rbias_dg:+.4f}, "
-                          f"dPM/d(log Rbias) = {rbias_dpm:+.2f} deg, "
-                          f"dPM/d(log Wtail) = {wtail_dpm:+.2f} deg")
-
-                loss = compute_loss(a0_db, g25, pm25, isup)
-                grad = [0.0] * len(vals)
-
-                def add_hinge(violation, scale, weight, d_viol):
-                    if violation > 0:
-                        coeff = weight * (violation / scale) / scale
-                        for i in range(len(vals)):
-                            grad[i] += coeff * d_viol[i]
-
-                g_a0 = map_log_grad(low["results"]["gain"]["derivatives"], vals)
-                g_a0_db = [(20.0 / (a0 * math.log(10.0))) * x for x in g_a0]
-                g_g25 = map_log_grad(high["results"]["gain"]["derivatives"], vals)
-                g_pm25 = map_log_grad(high["results"]["ph"]["derivatives"], vals)
-                g_isup = [-x for x in map_log_grad(op["results"]["isup"]["derivatives"], vals)]
-
-                add_hinge(target_a0_db - a0_db, 5.0, 2.0, [-x for x in g_a0_db])
-                add_hinge(target_g_lo - g25, 0.15, 5.0, [-x for x in g_g25])
-                add_hinge(g25 - target_g_hi, 0.30, 2.0, g_g25)
-                add_hinge(target_pm - pm25, 10.0, 6.0, [-x for x in g_pm25])
-                add_hinge(isup - max_isup, 30e-6, 5.0, g_isup)
-
-                history.append((it, a0_db, g25, pm25, isup, loss))
-                if loss == 0.0:
-                    break
-
-                # Project gradient onto active box bounds, then diagonal Adam direction.
-                for i, (_, _, lo, hi, _) in enumerate(DESIGN_VARS):
-                    if (vals[i] <= lo * (1.0 + 1e-12) and grad[i] > 0.0) or \
-                       (vals[i] >= hi * (1.0 - 1e-12) and grad[i] < 0.0):
-                        grad[i] = 0.0
-
-                b1, b2 = 0.7, 0.95
-                t_step = it + 1
-                direction = []
-                for i, g in enumerate(grad):
-                    m_vec[i] = b1 * m_vec[i] + (1.0 - b1) * g
-                    v_vec[i] = b2 * v_vec[i] + (1.0 - b2) * g * g
-                    mh = m_vec[i] / (1.0 - b1 ** t_step)
-                    vh = v_vec[i] / (1.0 - b2 ** t_step)
-                    direction.append(mh / (math.sqrt(vh) + 1e-8))
-                # Ensure descent direction; fall back to raw preconditioned gradient if needed.
-                if sum(d * g for d, g in zip(direction, grad)) <= 0.0:
-                    direction = [g / (math.sqrt(v) + 1e-8) for g, v in zip(grad, v_vec)]
-                dmax = max(abs(d) for d in direction)
-                if dmax == 0.0:
-                    break
-
-                best = None
-                for lr in (0.35, 0.18, 0.08, 0.03, 0.01):
-                    cand = []
-                    for (_, _, lo, hi, _), v, d in zip(DESIGN_VARS, vals, direction):
-                        nv = v * math.exp(-lr * d / max(1.0, dmax))
-                        cand.append(min(hi, max(lo, nv)))
-                    cl, ch, co = eval_point(cand)
-                    closs = compute_loss(
-                        20.0 * math.log10(cl["results"]["gain"]["value"]),
-                        ch["results"]["gain"]["value"],
-                        phase_margin(ch["results"]["ph"]["value"]),
-                        -co["results"]["isup"]["value"],
-                    )
-                    if closs < loss:
-                        best = (cand, cl, ch, co)
+            m_vec = [0.0] * len(cur)
+            v_vec = [0.0] * len(cur)
+            steps_taken = 0
+            try:
+                low, op, cx = eval_full(cur)
+                for it in range(max_iters):
+                    loss = compute_loss(low, op, cx)
+                    steps_taken = it
+                    if loss == 0.0:
                         break
-                if best is None:
-                    break
-                vals, low, high, op = best
-        finally:
-            ac_proc.stdin.close()
-            op_proc.stdin.close()
-            ac_proc.wait(timeout=10)
-            op_proc.wait(timeout=10)
+                    if cx["status"] != "ok":
+                        break
+                    a0 = low["results"]["gain"]["value"]
+                    a0_db = 20.0 * math.log10(a0)
+                    isup = -op["results"]["isup"]["value"]
+                    ugf = cx["ugf_hz"]
+                    pm = cx["pm_deg"]
 
+                    grad = [0.0] * len(cur)
+
+                    def add_hinge(violation, scale, weight, d_viol):
+                        if violation > 0:
+                            coeff = weight * (violation / scale) / scale
+                            for i in range(len(cur)):
+                                grad[i] += coeff * d_viol[i]
+
+                    g_a0 = map_log_grad(low["results"]["gain"]["derivatives"], cur)
+                    g_a0_db = [(20.0 / (a0 * math.log(10.0))) * x for x in g_a0]
+                    g_log_ugf = [x / ugf for x in map_log_grad(cx["ugf_derivatives"], cur)]
+                    g_pm = map_log_grad(cx["pm_derivatives"], cur)
+                    g_isup = [-x for x in map_log_grad(op["results"]["isup"]["derivatives"], cur)]
+
+                    add_hinge(target_a0_db - a0_db, 5.0, 2.0, [-x for x in g_a0_db])
+                    add_hinge(math.log(target_ugf_hz / ugf), 0.15, 6.0, [-x for x in g_log_ugf])
+                    add_hinge(target_pm_deg - pm, 10.0, 8.0, [-x for x in g_pm])
+                    add_hinge(isup - max_isup, 30e-6, 5.0, g_isup)
+
+                    for i, (_, _, lo, hi, _) in enumerate(DESIGN_VARS):
+                        if (cur[i] <= lo * (1.0 + 1e-12) and grad[i] > 0.0) or \
+                           (cur[i] >= hi * (1.0 - 1e-12) and grad[i] < 0.0):
+                            grad[i] = 0.0
+
+                    b1, b2 = 0.7, 0.95
+                    t_step = it + 1
+                    direction = []
+                    for i, g in enumerate(grad):
+                        m_vec[i] = b1 * m_vec[i] + (1.0 - b1) * g
+                        v_vec[i] = b2 * v_vec[i] + (1.0 - b2) * g * g
+                        mh = m_vec[i] / (1.0 - b1 ** t_step)
+                        vh = v_vec[i] / (1.0 - b2 ** t_step)
+                        direction.append(mh / (math.sqrt(vh) + 1e-8))
+                    if sum(d * g for d, g in zip(direction, grad)) <= 0.0:
+                        direction = [g / (math.sqrt(v) + 1e-8) for g, v in zip(grad, v_vec)]
+                    dmax = max(abs(d) for d in direction)
+                    if dmax == 0.0:
+                        break
+
+                    best = None
+                    for lr in (0.35, 0.18, 0.08, 0.03, 0.01):
+                        cand = []
+                        for (_, _, lo, hi, _), v, d in zip(DESIGN_VARS, cur, direction):
+                            cand.append(min(hi, max(lo, v * math.exp(-lr * d / max(1.0, dmax)))))
+                        cl, co, ccx = eval_full(cand)
+                        if compute_loss(cl, co, ccx) < loss:
+                            best = (cand, cl, co, ccx)
+                            break
+                    if best is None:
+                        break
+                    cur, low, op, cx = best
+            finally:
+                ac_proc.stdin.close()
+                op_proc.stdin.close()
+                ac_proc.wait(timeout=10)
+                op_proc.wait(timeout=10)
+
+            return cur, low, op, cx, steps_taken
+
+        t0 = time.perf_counter()
+        vals, _, _, _, steps_taken = run_optimizer(
+            target_a0_db=70.0, target_ugf_hz=25e6, target_pm_deg=70.0, max_isup=320e-6
+        )
         elapsed = time.perf_counter() - t0
 
-        # Independent verification via fresh mirch --generic runs + full Bode sweep
+        # Independent verification via fresh mirch --generic runs + full Bode crossover
         ed = edits_for(vals)
         fresh_low = json.loads(subprocess.check_output(
             [mirch, "--generic", str(ac_path), "ac.freq=1k", *ed], text=True, timeout=15
         ))["results"]
-        fresh_hi = json.loads(subprocess.check_output(
-            [mirch, "--generic", str(ac_path), "ac.freq=25Meg", *ed], text=True, timeout=15
-        ))["results"]
         fresh_op = json.loads(subprocess.check_output(
             [mirch, "--generic", str(op_path), *ed], text=True, timeout=15
         ))["results"]
-        ugf_hz, ugf_pm = measure_bode_ugf(mirch, ac_path, vals)
+        final_x = analyze_unity_crossings(mirch, ac_path, ed)
+        assert final_x["status"] == "ok", final_x
 
         fa0_db = 20.0 * math.log10(fresh_low["gain"]["value"])
-        fg25 = fresh_hi["gain"]["value"]
-        fpm25 = phase_margin(fresh_hi["ph"]["value"])
+        fugf = final_x["ugf_hz"]
+        fpm = final_x["pm_deg"]
         fisup = -fresh_op["isup"]["value"]
 
-        print(f"Final verified design ({len(history)-1} gradient steps, {elapsed*1e3:.1f} ms wall):")
+        print(f"\nFinal verified design ({steps_taken} moving-crossover gradient steps, {elapsed*1e3:.1f} ms wall):")
         print(f"  A0(1kHz)    = {fa0_db:.2f} dB   (spec >= 70.0 dB)")
-        print(f"  |A(25MHz)|  = {fg25:.3f} V/V (spec >= 1.05 V/V)")
-        print(f"  PM(25MHz)   = {fpm25:.2f} deg  (spec >= 70.0 deg)")
-        print(f"  Actual UGF  = {ugf_hz/1e6:.2f} MHz, true PM at UGF = {ugf_pm:.2f} deg")
+        print(f"  Actual UGF  = {fugf/1e6:.2f} MHz  (spec >= 25.0 MHz)")
+        print(f"  PM at UGF   = {fpm:.2f} deg  (spec >= 70.0 deg)")
         print(f"  Isup (DC)   = {fisup*1e6:.1f} uA  (spec <= 320.0 uA)")
         for (name, _, _, _, init), val in zip(DESIGN_VARS, vals):
             print(f"    {name:8s}: {init:.4g} -> {val:.4g}")
 
-        assert fa0_db >= 70.0 and fg25 >= 1.05 and fpm25 >= 70.0 and fisup <= 320e-6
-        assert ugf_hz is not None and ugf_hz >= 25e6 and ugf_pm >= 65.0
+        assert fa0_db >= 70.0 and fugf >= 25e6 and fpm >= 70.0 and fisup <= 320e-6
+
+        # 1d. Unseen-change robustness challenge (loads, extracted parasitics, corners)
+        print("\nUnseen-change robustness challenge (perturbations never seen during sizing):")
+        print(f"  {'Scenario':26s} {'A0 (dB)':>9} {'UGF (MHz)':>10} {'PM (deg)':>10} {'Isup (uA)':>10} {'Status':>10}")
+        scenarios = [
+            ("Nominal (verified)",        OPAMP_CIR, []),
+            ("Half load (Cload=5pF)",     OPAMP_CIR, ["Cload.c=5p"]),
+            ("Double load (Cload=20pF)",  OPAMP_CIR, ["Cload.c=20p"]),
+            ("Extracted parasitics",
+             OPAMP_CIR.replace(".ac freq=25Meg",
+                               "Cpar_right right 0 120f\nRpar_out out out_pad 45\nCpar_pad out_pad 0 1.5p\n.ac freq=25Meg"),
+             []),
+            ("Slow corner (+Vth, -Kp)",
+             OPAMP_CIR.replace("vto=0.42 kp=220u", "vto=0.48 kp=185u")
+                      .replace("vto=-0.44 kp=110u", "vto=-0.50 kp=92u"),
+             []),
+            ("Fast corner (-Vth, +Kp)",
+             OPAMP_CIR.replace("vto=0.42 kp=220u", "vto=0.36 kp=255u")
+                      .replace("vto=-0.44 kp=110u", "vto=-0.38 kp=128u"),
+             []),
+        ]
+        robust_rows = []
+        for sname, sdeck, sex_edits in scenarios:
+            sc_ac = Path(tmp) / f"sc_{len(robust_rows)}.cir"
+            sc_op = Path(tmp) / f"sc_{len(robust_rows)}_op.cir"
+            sc_ac.write_text(sdeck)
+            sc_op.write_text(
+                sdeck.replace(".ac freq=25Meg", ".op")
+                     .replace(".measure gain v(out) mag", ".measure isup i(Vdd)")
+                     .replace(".measure ph v(out) phase", ".measure vout v(out)")
+            )
+            all_ed = ed + sex_edits
+            sl = json.loads(subprocess.check_output(
+                [mirch, "--generic", str(sc_ac), "ac.freq=1k", *all_ed], text=True, timeout=15
+            ))["results"]
+            so = json.loads(subprocess.check_output(
+                [mirch, "--generic", str(sc_op), *all_ed], text=True, timeout=15
+            ))["results"]
+            sx = analyze_unity_crossings(mirch, sc_ac, all_ed)
+            sa0 = 20.0 * math.log10(sl["gain"]["value"])
+            sisup = -so["isup"]["value"]
+            sugf = sx["ugf_hz"] if sx["status"] == "ok" else 0.0
+            spm = sx["pm_deg"] if sx["status"] == "ok" else float("nan")
+            passed = (sx["status"] == "ok" and sa0 >= 70.0 and sugf >= 25e6 and spm >= 70.0 and sisup <= 320e-6)
+            tag = "PASS" if passed else "BREACH"
+            print(f"  {sname:26s} {sa0:9.2f} {sugf/1e6:10.2f} {spm:10.2f} {sisup*1e6:10.1f} {tag:>10}")
+            robust_rows.append({"scenario": sname, "a0_db": sa0, "ugf_mhz": sugf / 1e6,
+                                "pm_deg": spm, "isup_ua": sisup * 1e6, "passed": passed})
+
+        # 1e. Infeasible spec regime: demand impossible UGF >= 200 MHz at Isup <= 100 uA
+        inf_vals, inf_low, inf_op, inf_cx, inf_steps = run_optimizer(
+            target_a0_db=70.0, target_ugf_hz=200e6, target_pm_deg=75.0, max_isup=100e-6, max_iters=20
+        )
+        inf_ugf = inf_cx["ugf_hz"] if inf_cx["status"] == "ok" else 0.0
+        inf_pm = inf_cx["pm_deg"] if inf_cx["status"] == "ok" else float("nan")
+        inf_isup = -inf_op["results"]["isup"]["value"]
+        saturated = [
+            name for (name, _, lo, hi, _), v in zip(DESIGN_VARS, inf_vals)
+            if v <= lo * 1.001 or v >= hi * 0.999
+        ]
+        feasible_infeasible = (inf_ugf >= 200e6 and inf_pm >= 75.0 and inf_isup <= 100e-6)
+        assert not feasible_infeasible
+        print(f"\nInfeasible-regime check (target UGF>=200 MHz, PM>=75 deg, Isup<=100 uA):")
+        print(f"  Honest status: INFEASIBLE in box after {inf_steps} steps "
+              f"(best reached: UGF={inf_ugf/1e6:.2f} MHz, PM={inf_pm:.2f} deg, Isup={inf_isup*1e6:.1f} uA; "
+              f"saturated bounds: {saturated})")
+
         return {
-            "steps": len(history) - 1,
+            "edge_cases": edge_info,
+            "sign_reversals": sign_flips,
+            "moving_deriv_max_rel_err": {"pm": max_pm_err, "ugf": max_ugf_err},
+            "steps": steps_taken,
             "wall_ms": elapsed * 1e3,
-            "initial": {"a0_db": history[0][1], "g25": history[0][2],
-                        "pm25": history[0][3], "ugf_mhz": init_ugf / 1e6,
-                        "ugf_pm": init_ugf_pm, "isup_ua": history[0][4] * 1e6},
-            "final": {"a0_db": fa0_db, "g25": fg25, "pm25": fpm25,
-                      "ugf_mhz": ugf_hz / 1e6, "ugf_pm": ugf_pm, "isup_ua": fisup * 1e6},
+            "initial": {"ugf_mhz": init_ugf / 1e6, "pm_deg": init_pm},
+            "final": {"a0_db": fa0_db, "ugf_mhz": fugf / 1e6, "pm_deg": fpm, "isup_ua": fisup * 1e6},
+            "robustness": robust_rows,
+            "infeasible_regime": {
+                "feasible": feasible_infeasible,
+                "best_ugf_mhz": inf_ugf / 1e6,
+                "best_pm_deg": inf_pm,
+                "best_isup_ua": inf_isup * 1e6,
+                "saturated_bounds": saturated,
+            },
+        }
+
+
+def run_sweep_reuse(mirch, points=101, trials=5):
+    print(f"\n=== Experiment 2: {points}-Point Nonlinear Bode Sensitivity Sweep (Cold vs --stream --reuse) ===")
+    freqs = [1e3 * ((1e8 / 1e3) ** (i / (points - 1))) for i in range(points)]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "opamp.cir"
+        path.write_text(OPAMP_CIR)
+        path_topo = Path(tmp) / "opamp_topo.cir"
+        path_topo.write_text(OPAMP_CIR.replace(".ac freq=25Meg", "Cextra out 0 3p\n.ac freq=25Meg"))
+
+        reuse_in = "\n".join(
+            f'f{i} "{path if i == 0 else "-"}" ac.freq={f:.17g}'
+            for i, f in enumerate(freqs)
+        ) + "\n"
+        cold_in = "\n".join(
+            f'f{i} "{path}" ac.freq={f:.17g}'
+            for i, f in enumerate(freqs)
+        ) + "\n"
+
+        def run_stream(cmd, payload):
+            t0 = time.perf_counter()
+            raw = subprocess.check_output(cmd, input=payload, text=True, timeout=60)
+            dt = time.perf_counter() - t0
+            return dt, [json.loads(line) for line in raw.splitlines()]
+
+        reuse_times, cold_times = [], []
+        reuse_rows = cold_rows = None
+        for k in range(trials):
+            if k % 2 == 0:
+                dt_r, reuse_rows = run_stream([mirch, "sensitivity", "--stream", "--reuse", "--json"], reuse_in)
+                dt_c, cold_rows = run_stream([mirch, "sensitivity", "--stream", "--json"], cold_in)
+            else:
+                dt_c, cold_rows = run_stream([mirch, "sensitivity", "--stream", "--json"], cold_in)
+                dt_r, reuse_rows = run_stream([mirch, "sensitivity", "--stream", "--reuse", "--json"], reuse_in)
+            reuse_times.append(dt_r)
+            cold_times.append(dt_c)
+
+        assert len(reuse_rows) == points and len(cold_rows) == points
+        assert reuse_rows[0]["forward_newton"] > 0 and reuse_rows[0]["reverse_factors"] >= 2
+        assert all(r["elaboration"] == "frequency" and r["forward_newton"] == 0 for r in reuse_rows[1:])
+        assert all(r["forward_newton"] > 0 and r["reverse_factors"] >= 2 for r in cold_rows)
+        assert sum(r["reverse_factors"] for r in reuse_rows) <= sum(r["reverse_factors"] for r in cold_rows) - (points - 10)
+
+        max_rel = 0.0
+        for rr, cr in zip(reuse_rows, cold_rows):
+            for q in ("gain", "ph"):
+                val = abs(cr["results"][q]["value"])
+                for key in ("value", "frequency_derivative"):
+                    a, b = rr["results"][q][key], cr["results"][q][key]
+                    max_rel = max(max_rel, abs(a - b) / max(1e-30, abs(b)))
+                for p, nom in cr["parameters"].items():
+                    a = rr["results"][q]["derivatives"][p] * nom
+                    b = cr["results"][q]["derivatives"][p] * nom
+                    max_rel = max(max_rel, abs(a - b) / max(abs(b), 1e-3 * val, 1e-12))
+        assert max_rel < 1e-11, f"Reuse discrepancy {max_rel}"
+
+        # Invalidation checks: bias edit -> undo -> topology change
+        inv_in = "\n".join([
+            f'base "{path}" ac.freq=25Meg',
+            "bias_edit - ac.freq=25Meg Rbias.r=50k",
+            "undo - ac.freq=25Meg",
+            f'topo "{path_topo}" ac.freq=25Meg',
+        ]) + "\n"
+        inv_rows = [json.loads(l) for l in subprocess.check_output(
+            [mirch, "sensitivity", "--stream", "--reuse", "--json"], input=inv_in, text=True, timeout=30
+        ).splitlines()]
+        cold_topo = json.loads(subprocess.check_output(
+            [mirch, "sensitivity", "--json", str(path_topo), "ac.freq=25Meg"], text=True, timeout=30
+        ))
+        for q in ("gain", "ph"):
+            assert abs(inv_rows[0]["results"][q]["value"] - inv_rows[2]["results"][q]["value"]) < 1e-12
+            assert abs(inv_rows[1]["results"][q]["value"] - inv_rows[0]["results"][q]["value"]) > 1e-3
+            assert abs(inv_rows[3]["results"][q]["value"] - cold_topo["results"][q]["value"]) < 1e-12
+
+        med_c = statistics.median(cold_times) * 1e3
+        med_r = statistics.median(reuse_times) * 1e3
+        speedup = med_c / med_r
+        print(f"  Cold stream ({points} pts):    {med_c:7.2f} ms (newton={sum(r['forward_newton'] for r in cold_rows)}, "
+              f"rev_factors={sum(r['reverse_factors'] for r in cold_rows)})")
+        print(f"  Reuse stream ({points} pts):   {med_r:7.2f} ms (newton={sum(r['forward_newton'] for r in reuse_rows)}, "
+              f"rev_factors={sum(r['reverse_factors'] for r in reuse_rows)})")
+        print(f"  Speedup: {speedup:.2f}x, max rel discrepancy vs cold: {max_rel:.2e} "
+              "(bias-edit, undo & topology-edit invalidations verified)")
+        return {
+            "points": points,
+            "cold_ms": med_c,
+            "reuse_ms": med_r,
+            "speedup": speedup,
+            "cold_newton": sum(r["forward_newton"] for r in cold_rows),
+            "reuse_newton": sum(r["forward_newton"] for r in reuse_rows),
+            "cold_reverse_factors": sum(r["reverse_factors"] for r in cold_rows),
+            "reuse_reverse_factors": sum(r["reverse_factors"] for r in reuse_rows),
+            "max_rel_err": max_rel,
         }
 
 
 def make_amp_chain(stages):
-    """Build an N-stage DC-biased nonlinear CMOS amplifier chain (5*N parameters)."""
+    """Build an N-stage DC-biased nonlinear CMOS amplifier chain (6*N parameters)."""
     lines = [
-        f"* {stages}-stage biased nonlinear CMOS amplifier chain ({5*stages} parameters).",
+        f"* {stages}-stage biased nonlinear CMOS amplifier chain ({6*stages} parameters).",
         "Vdd vdd 0 1.8",
         "Vg0 n0 0 0.72 ac 1",
         ".model n nmos (level=1 vto=0.4 kp=220u lambda=0.04 gamma=0.3 phi=0.7 cgs=12f cgd=5f)",
     ]
     for i in range(1, stages + 1):
-        # Self-biased / AC-coupled stage so bias stays centered even at 80+ stages!
         lines.extend([
             f"Cin{i} n{i-1} g{i} 1p",
             f"Rb{i} n{i} g{i} 120k",
@@ -332,7 +726,7 @@ def make_amp_chain(stages):
 
 
 def run_race(mirch, stage_counts=(5, 20, 80), trials=5):
-    print("\n=== Experiment 2: End-to-End AC Adjoint vs Streaming Centered Differences ===")
+    print("\n=== Experiment 3: End-to-End AC Adjoint vs Streaming Centered Differences ===")
     print(f"{'Stages':>6} {'Params':>6} {'Adjoint ms':>12} {'Stream-FD ms':>14} {'Speedup':>9} {'Max proj err':>14}")
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -370,7 +764,6 @@ def run_race(mirch, stage_counts=(5, 20, 80), trials=5):
                         fd[q][name] = (rp[q]["value"] - rm[q]["value"]) / (2.0 * eps * nom)
                 return time.perf_counter() - t0, fd
 
-            # Warmup & capture parameters
             _, adj_out = time_adjoint()
             params = adj_out["parameters"]
             adj_times, fd_times = [], []
@@ -385,7 +778,6 @@ def run_race(mirch, stage_counts=(5, 20, 80), trials=5):
                 adj_times.append(dt_a)
                 fd_times.append(dt_f)
 
-            # Independent 8-direction seeded random projection check against fresh solves
             rnd = random.Random(492 + stages)
             names = list(params.keys())
             max_rel = 0.0
@@ -393,9 +785,7 @@ def run_race(mirch, stage_counts=(5, 20, 80), trials=5):
                 for name in names:
                     a = adj_out["results"][q]["derivatives"][name] * params[name]
                     f = fd_out[q][name] * params[name]
-                    denom = max(1e-9, abs(f))
-                    max_rel = max(max_rel, abs(a - f) / denom)
-            # Also check 8 full-vector random directional perturbations via fresh solves
+                    max_rel = max(max_rel, abs(a - f) / max(1e-9, abs(f)))
             eps_dir = 1e-5
             proj_lines = []
             vecs = []
@@ -432,25 +822,32 @@ def run_race(mirch, stage_counts=(5, 20, 80), trials=5):
                 "adjoint_ms": med_a, "stream_fd_ms": med_f,
                 "speedup": speedup, "max_rel_err": max_rel,
             })
-    return rows
+    peak_kib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    print(f"Peak child RSS across race: {peak_kib} KiB")
+    return {"rows": rows, "peak_child_kib": peak_kib}
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mirch", default=DEFAULT_MIRCH)
     parser.add_argument("--size", action="store_true")
+    parser.add_argument("--sweep", action="store_true")
     parser.add_argument("--race", action="store_true")
     parser.add_argument("--trials", type=int, default=5)
     parser.add_argument("--report")
     args = parser.parse_args()
-    both = not args.size and not args.race
+    all_runs = not args.size and not args.sweep and not args.race
     report = {}
-    if both or args.size:
+    if all_runs or args.size:
         report["size"] = run_size(args.mirch)
-    if both or args.race:
+    if all_runs or args.sweep:
+        report["sweep"] = run_sweep_reuse(args.mirch, trials=args.trials)
+    if all_runs or args.race:
         report["race"] = run_race(args.mirch, trials=args.trials)
     if args.report:
-        Path(args.report).write_text(json.dumps(report, indent=2) + "\n")
+        out_path = Path(args.report)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(report, indent=2) + "\n")
 
 
 if __name__ == "__main__":
