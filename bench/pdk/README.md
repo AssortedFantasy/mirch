@@ -7,6 +7,9 @@ It runs outside the simulator. It does not load arbitrary foundry libraries.
 For larger circuits, see the [connected transient study](CONNECTED.md).
 It exercises clock skew, coupled interconnect, feedback, analog response
 and a 1,152-transistor memory array on the general solver.
+For BSIM-CMG, try the [connected ASAP7 multiplier](MULTIPLIER.md).
+It checks every 4×4 input pair and compares timing and supply charge on
+a shared transition.
 
 ## Reproduce
 

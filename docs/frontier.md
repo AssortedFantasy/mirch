@@ -16,11 +16,9 @@ the answer another way. Then see how much of the simulation you can eliminate.
 | [Engineering handoffs](#engineering-handoffs) | Can a new engineer discover an improvement and get someone else to verify it? |
 | [Computation](#computation) | Can radically different solvers share an electrical boundary? |
 
-These are proposals. The links take you to starting points, including
-standalone lab experiments. For a quick start without downloads, try the
-case below. Studies involving process cards may need the [model setup](pdk.md).
-Feel free to compete on the same problem with different mathematics, bring
-a circuit we missed, or give a [research prompt](prompts.md) to an agent.
+Run `python3 tools/guide.py Q31` for one question and the evidence behind it.
+Bring a new circuit or a different approach to an existing problem.
+Some studies need [process cards](pdk.md). This first one works offline.
 
 ## Try a question now
 
@@ -312,12 +310,12 @@ muting one contribution physically means.
 
 ### Q25 Can an instrument resolve the voltage across one tiny contact?
 
-Try the [AC impedance comparison](../bench/verify/sharing.md).
-Represent the contact drop directly, then recover it by subtracting node
-voltages. Scale unrelated common-mode signals and reverse the probes.
-Compare changing coordinates automatically with increasing precision only
-along the measurement path. Which errors survive a small residual in the
-full system? Use the known impedance to put a number on the discrepancy.
+The [contact tests](../bench/verify/sharing.md#a-cold-contact-can-hide-the-ac-return)
+stress the difference between two large voltages. On a
+[near-zero AC bridge](../bench/ac/null.md), rounding the conductances alone
+can lose the sign needed for a trim. Can a correction based on branch
+voltages and currents recover both the contact drop and the bridge signal?
+Reverse the probes. Check the exact null and the smallest detuning separately.
 
 ## Models and uncertainty
 
@@ -370,21 +368,24 @@ them both ways. Try adding a second, disconnected region of failures.
 
 ### Q31 What would a script need to recognize the same edge after an edit?
 
-A [new glitch](../bench/session/which_transition.md) can become the first
-crossing after a width change. Try naming an edge by its launch window,
-then by a causal experiment that moves just one input. Construct a case
-where the two definitions disagree. Show the shortest useful diagnostic
-and what a caller can recover from the structured response without
-reading a trace.
+**Known so far.** A [width change](../bench/session/which_transition.md)
+lets a 62 ps glitch through. Even the first rise
+[after launch](../bench/session/which_transition.md#what-if-the-false-pulse-comes-after-launch)
+can favor the only design that misses the capture requirement.
+
+**Still open.** Move just the launch in [this circuit](../bench/session/after_launch.mi).
+When does following the launch select a different edge from checking the
+receiver window? Show how a caller could tell which edge it measured.
+Keep a missing crossing distinct from an unresolved solve.
 
 ### Q32 Can a derivative warn that it is about to stop applying?
 
-Compare a [delay gradient](../bench/gradients/README.md) with fresh
-solutions at increasing perturbations. Move two competing edges together.
-Estimate a safe perturbation radius from curvature or from bounds on
-their separation. Can a script tell which parameter first needs a fresh
-run? Keep the first incorrect prediction and the point where the warning
-should have appeared.
+The [AC adjoint](../src/ac_sensitivity.cpp) gives a local slope. Even its
+sign can mislead when the [crossover moves](../bench/gradients/README.md#can-a-fixed-frequency-derivative-get-the-sign-wrong).
+Try the same test with two competing edges. Can a script bound how far
+to trust a [delay gradient](../bench/gradients/README.md) from curvature or
+edge separation? Save the first failed prediction and the edit where the
+script should have requested a fresh solve.
 
 ### Q33 What survives an interruption between two design edits?
 
@@ -426,12 +427,13 @@ a damaging internal excursion.
 
 ### Q37 When does a local edit require a global factorization?
 
-Move a shunt through the [sparse replay](../bench/linear/README.md)
-cases. Predict the work from the elimination tree, then try low-rank
-updates instead. Force a pivot change near the edited node. Can you
-detect when to rebuild before either the residual or measurement fails?
-Record which matrix entries actually changed and time the complete script
-including rejected updates.
+**Known so far.** For [two coupled wires](../bench/session/README.md),
+reusing the port response saved work on a load sweep. Adding a bridge
+and undoing it cost more than solving fresh in the same trial.
+
+**Still open.** Move the bridge inward. When is it worth preparing more
+ports? Compare low-rank updates with a [fresh factorization](../bench/linear/README.md).
+Force a pivot change and time the script including rejected updates.
 
 ### Q38 Which repeated device evaluations can we prove unnecessary?
 
@@ -464,21 +466,22 @@ regression and describe what a genuinely new trial would have to change.
 
 ### Q41 Can a new engineer improve a design without its author?
 
-Give them the [reset problem](../bench/handoff/README.md) or an unfamiliar
-board, an approved parts list and a requirement. What do they try first?
-Can another engineer establish that the proposed change works from the
-files alone? Repeat with an interrupted study where one old result still
-looks credible after the model library changed.
+**Known so far.** A second engineer [checked the repair](../bench/handoff/replay/independent.md)
+for the [reset problem](../bench/handoff/README.md). All 32 specified corners
+passed. The ideal rail absorbed up to 1.42 mA.
+
+**Still open.** Sketch a rail that can sink less current. How short an
+interruption still resets the board? Give the next engineer enough to
+check the new limit from the files alone.
 
 ### Q42 What is the most valuable candidate nobody simulated?
 
-Take a [shared routing switch](../bench/pdk/SELECT.md). Require a delay
-on every active lane. Try a deliberately sparse set of sizes, then break
-the symmetry of one load. Does the best omitted design change which
-architecture you would keep? Keep the host in charge of proposing
-candidates. Can Mirch expose enough of a near miss to make the next
-experiment worth doing? Compare total engineering effort including
-verification, the new design's margin and the work spent discovering it.
+At [12 fF on one lane](../bench/pdk/SELECT.md#what-if-one-lane-has-a-longer-route),
+all six uniform switch sizes missed the 440 ps deadline. Widening just
+the loaded lane passed all 120 simultaneous traffic patterns under the
+stated symmetry. Can a host script find the fix from a near miss? Break
+the symmetry with unequal arrival times and count the work needed to
+verify the new winner.
 
 ### Q43 Which physical change would reverse a post-layout failure?
 
@@ -500,12 +503,11 @@ circuit. Could loading it change which explanation you would accept?
 
 ### Q45 How much evidence survives a change of scale?
 
-Run the same engineering study on a machine shared by several people
-and one dedicated to a single solve. What happens to completed designs
-per hour, tail latency and energy when more threads buy an earlier first
-answer? Include failed solves, setup and verification. Try useful work
-from another domain while a large array runs. Can one user's speedup
-turn into a slowdown for both?
+On [four SKY130 edits](../bench/pdk/concurrency.md), one four-CPU solver
+gave the first answer soonest. Four single-CPU solvers finished the sweep
+first. Repeat with a second user running a different circuit. Measure tail
+latency, energy and completed designs per hour including setup, failures
+and verification. Can one user's speedup turn into a slowdown for both?
 
 ## What makes a result worth keeping?
 
@@ -515,7 +517,7 @@ would try instead. Distinguish a failed implementation from a limit on an
 entire method. For a speed claim, [measure the whole script](experiments.md)
 at matched error, including failures, setup and fallbacks.
 
-Link the evidence back to the question it changes. Include the command
-someone else can run, the scope of the result and one remaining doubt.
+Keep the question ID when the evidence changes. Link the replay from
+the question and say which experiment could still change the answer.
 See the [roadmap](roadmap.md) for related work and
 [counterfactuals](counterfactuals.md) for assumptions worth challenging.

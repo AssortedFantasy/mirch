@@ -28,6 +28,43 @@ def solve(args, deck=None, code=0):
     return json.loads(run.stdout)
 
 
+def dc_updates():
+    # With R*kp = 1/V, v = (overdrive-v)^2 / 2 in volts. Use the small
+    # root in a form that avoids subtracting nearly equal numbers.
+    def source(u):
+        return u*u / (1 + u + math.sqrt(1 + 2*u))
+
+    deck = DECK.with_name("followers.cir")
+    expected = source(10e-6) - source(6e-6)
+    item = solve(["--generic", deck])["results"]["diff"]
+    if not math.isclose(item["value"], expected, rel_tol=0, abs_tol=1e-18):
+        raise AssertionError(f"{deck}: {item}, expected {expected:.17g} V")
+
+    # Two transconductors draw (1-v) A and -1 A. The resistor leaves
+    # 1/999999 S. Every drain is above the 10 mV saturation boundary,
+    # so the five transistors each draw 100 pA at the solution.
+    bias = ["Vref ref 0 1", ".model mn nmos (level=1 vto=.99 kp=2u)"]
+    probes = [".op"]
+    targets = {}
+    for n in range(30, 35):
+        bias += [f"Gon{n} x{n} 0 ref x{n} 1", f"Goff{n} 0 x{n} ref 0 1",
+                 f"R{n} x{n} 0 .999999", f"Gin{n} 0 x{n} ref 0 {n}n",
+                 f"M{n} x{n} ref 0 0 mn w=1u l=1u"]
+        probes.append(f".measure y{n} v(x{n})")
+        targets[f"y{n}"] = (n*1e-9 - 100e-12) * 999999
+    raw = "\n".join(bias + probes) + "\n"
+    results = solve(["--generic", "-"], raw)["results"]
+    for name, volts in targets.items():
+        if not math.isclose(results[name]["value"], volts, rel_tol=0, abs_tol=0.2e-9):
+            raise AssertionError(f"{raw}\n{name}: {results[name]}, expected {volts:.17g} V")
+
+    # At exactly 1 ohm each net conductance vanishes. A temporary shunt
+    # provides the only way to carry the excess input current.
+    failed = solve(["--generic", "-"], raw.replace(".999999", "1"), code=1)
+    if failed["solve"] != "failed" or failed["error"]["code"] != "E_SINGULAR":
+        raise AssertionError(failed)
+
+
 def filter_response():
     raw = DECK.read_text()
     # Only the floating gain stage output is measured in the second
@@ -111,6 +148,7 @@ def choice():
 
 
 if __name__ == "__main__":
+    dc_updates()
     filter_response()
     reference()
     jump()

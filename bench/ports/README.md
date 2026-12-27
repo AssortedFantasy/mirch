@@ -23,6 +23,13 @@ the fraction at the output is |S₁₂ + S₁₃|²/2. Add `flight=1505p` to the
 command. Just 5 ps more delay on arm 3 changes the 500 MHz fraction to
 **6.1684 × 10⁻⁵**, failing a 50 dB isolation requirement.
 
+## Can the same output drive a second receiver?
+
+Three [attenuators](calibration.md) agree on complex forward transmission
+and input reflection at every frequency. They give **151 or 167 mV** with
+a second 75 Ω load. Two output noise readings with the first load in place
+can decide a 160 mV limit for this family.
+
 ## Which way does the amplifier work?
 
 In the [MOS stage](stage.cir) the ports are gate to ground (75 Ω), drain

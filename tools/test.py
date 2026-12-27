@@ -14,6 +14,11 @@ import tempfile
 import textwrap
 import time
 
+if __package__:
+    from .diagnostics import brief
+else:
+    from diagnostics import brief
+
 ROOT = Path(__file__).resolve().parents[1]
 MIRCH = "out/mirch"
 
@@ -77,6 +82,14 @@ def catalog():
     script("bench/linear-anchors", "bench/linear/check.py", "--anchors")
     script("bench/rc", "bench/rc/run.py", "--waveforms", "--output", "out/check-rc.jsonl",
            build=(MIRCH,))
+    for name, path in (("sram", "sram/check"), ("dc-returns", "verify/dc_returns"),
+                       ("weak-ac", "verify/weak_ac"), ("thermal-zero", "gradients/thermal_zero"),
+                       ("reciprocal", "gradients/reciprocal")):
+        script("bench/" + name, f"bench/{path}.py", MIRCH, build=(MIRCH,))
+    script("bench/verify", "bench/verify/check.py")
+    script("tool/modelcheck", "tools/test_modelcheck.py")
+    checks["tool/fuzz"] = Check((sys.executable, "-m", "unittest", "tools.fuzz.test_campaign"),
+                                source="tools/fuzz/test_campaign.py")
     script("tool/links", "tools/guide.py", "check")
     script("tool/challenge", "tools/test_challenge.py")
     script("tool/guide", "tools/test_guide.py")
@@ -136,83 +149,278 @@ def changed(base):
     return sorted(set(os.fsdecode(tracked + untracked).split("\0")) - {""})
 
 
-# Component-level first passes. Changes to shared machinery need a wider review.
-SHARED = {"main", "parser", "device", "source", "dc", "linear", "transient", "mirch", "simulate"}
-RELATED = {
-    "ac": ("ac", "cli/rf", "ports"), "scattering": ("ports",), "ladder": ("ac",), "periodic": ("rf",),
-    "extraction": ("extracted",), "rc_pulse": ("pulse",), "pulse": ("pulse",), "race": ("logic",),
-    "feed": ("feed", "bench/cell", "gradients/digital"), "sensitivity": ("gradients",), "gradient_cli": ("gradients",),
-    "mi": ("mi", "mi_device", "mi_experiment", "mi_derived", "mi_library", "mi_components", "outline"),
+# Name the components explicitly. Guessing by the first word once made an
+# ac_sensitivity edit look covered even though it skipped cli/gradients/ac.
+COMPONENTS = {
+    "ac ac_grid ac_linear ac_mesh ac_ports ac_stars ac_tree ac_wave_mesh": "ac rf ports cli/gradients/ac",
+    "ac_sensitivity": "cli/gradients/ac cli/gradients ac rf ports",
+    "analog regeneration": "transient differential",
+    "bias bias_cli": "bias prebias cli/gradients/ac",
+    "bipolar bipolar_input": "bipolar prebias cli/gradients/ac",
+    "cascade cascade_input": "ac lab/cascade",
+    "cli cli_help": "help terminal frontend",
+    "compiled_plan device_plan physics_ir physics_models physics_simd":
+        "compiler device diode magnetics thermal thermistor gradients/analog cli/gradients/ac",
+    "physics_partials": "compiler gradients/analog cli/gradients/ac",
+    "dc_balance": "dc bias differential bench/dc-returns cli/gradients/ac",
+    "deck_source": "parser hierarchy sections",
+    "derived": "mi_derived mi_experiment gradients",
+    "disturb disturb_domain disturb_flow disturb_tail": "disturb",
+    "experiment_gradient experiment_links gradient_cli sensitivity": "gradients",
+    "extraction": "extracted",
+    "fault fault_bridge fault_net fault_wire": "fault",
+    "feed feed_internal feed_replay feed_sweep feed_tape": "feed bench/cell gradients/digital",
+    "initial_tangent": "gradients/analog transient",
+    "input_files prepared": "session record sections decision",
+    "inspect": "terminal diagnose outline record parser compiler thermal",
+    "diode": "diode thermal cli/gradients/ac",
+    "ladder": "ac",
+    "level1_bias": "device dc bias cli/gradients/ac",
+    "library_section": "sections mi_library",
+    "line line_periodic line_phasor line_tail": "line settled cli/gradients/ac",
+    "mi mi_ast mi_derived mi_elaborate mi_experiment mi_net_hint mi_outline mi_reader":
+        "mi mi_device mi_experiment mi_derived mi_library mi_components outline",
+    "magnetics": "magnetics cli/gradients/ac",
+    "modes": "modes smoke/modes",
+    "multiplicity": "parser hierarchy mi_device",
+    "nodal_linear": "dc ac ports cli/gradients/ac bench/weak-ac",
+    "noise noise_cli noise_contour noise_gain noise_samples": "noise noise_samples",
+    "periodic rf": "rf",
+    "polynomial": "transient smoke/modes",
+    "port_balance port_reference scattering scattering_cli": "ports touchstone",
+    "pulse_load pulse_wave rc_pulse": "pulse",
+    "quotient quotient_refine": "quotient",
+    "race": "logic",
+    "regions regions_trace": "regions",
+    "session session_ports": "session cli/gradients/ac cli/logic/session",
+    "settling": "settled",
+    "skew skew_response": "skew",
+    "sram": "bench/sram",
+    "storage": "compiler transient magnetics",
+    "trajectory": "trace smoke/trace record",
+    "temperature thermal_input": "thermal thermistor diode cli/gradients/ac bench/thermal-zero",
+    "tolerance tolerance_bound tolerance_cli tolerance_net tolerance_sign": "tolerance",
+}
+# These checks exercise parts of a shared interface or an optional setup.
+# They are useful early feedback, but always leave a verification obligation.
+SHARED = {
+    "analysis circuit error mirch result stats system types": "smoke",
+    "dc": "dc bias prebias differential bench/dc-returns",
+    "device stamp": "device compiler diode bipolar magnetics gradients",
+    "linear": "linear ac dc ports",
+    "main": "help terminal record frontend trace",
+    "parser": "parser hierarchy sections",
+    "query": "meter settled",
+    "simulate": "smoke session trace",
+    "source": "meter pulse smoke/events",
+    "transient": "transient settled gradients/analog",
+    "bsim bsim_team bsim_workspace compact_team osdi osdi_input private_nodes geometry_bins geometry_partials":
+        "model_library mi_device",
 }
 
 
-def affected(path, by_name):
+def expand(groups):
+    return {key: tuple(checks.split()) for keys, checks in groups.items() for key in keys.split()}
+
+
+SOURCE_CHECKS = expand(COMPONENTS)
+BROAD_CHECKS = expand(SHARED)
+
+# List actual consumers. A sibling script or optional fixture in the same
+# directory may need a separate engine or a different command.
+INPUTS = expand({
+    "tools/import.py": "help import_spice",
+    "tests/ac/trillion.cir": "ac bias",
+    "tests/bias/mirror.cir": "bias",
+    "tests/bipolar/cases/amplifier.cir": "rf",
+    "tests/cases/asymptote.cir": "smoke meter regions",
+    "tests/charge/nand.cir tests/charge/read.cir tests/charge/star.cir tests/charge/weak.cir": "charge",
+    "tests/dc/shunt.cir": "dc",
+    "tests/decision/launch.cir tests/decision/monitor.cir tests/decision/revisions.mi": "decision",
+    "tests/decision/corners/board.mi tests/decision/corners/models.lib tests/decision/corners/pair.mi": "decision",
+    "tests/differential/reference.cir tests/differential/shunt.cir tests/differential/followers.cir": "differential",
+    "tests/diode/clamp.mi": "diode",
+    "tests/disturb/bank.py tests/disturb/reversal.cir": "disturb",
+    "tests/fault/bridge.py tests/fault/wire.py": "fault",
+    "tests/frontend/launch.mi": "frontend",
+    "tests/gradients/buffered.cir": "gradients/analog",
+    "tests/gradients/moving.mi": "cli/gradients",
+    "tests/hierarchy/indexed.py": "hierarchy",
+    "tests/line/billion.cir": "line settled",
+    "tests/line/echo_oracle.py": "line",
+    "tests/logic/race.cir": "logic",
+    "tests/logic/race.mi": "cli/logic/race",
+    "tests/magnetics/three.cir": "magnetics",
+    "tests/meter/trip.mi": "meter",
+    "tests/mi_derived/rail.mi": "mi_derived",
+    "tests/mi_device/bias.mi tests/mi_device/cards/bias.cir tests/mi_device/states.mi tests/mi_device/mirror.mi":
+        "mi_device",
+    "tests/mi_experiment/filter.mi": "mi_experiment decision",
+    "tests/noise/diode.cir": "noise",
+    "tests/ports/line.cir": "ports",
+    "tests/prebias/bipolar.cir": "prebias cli/logic/race",
+    "tests/pulse/billion.cir": "pulse regions settled",
+    "tests/quotient/coupled.py tests/quotient/race.py": "quotient",
+    "tests/regions/skew.cir": "regions",
+    "tests/rf/lines.py tests/rf/reference.py tests/rf/resonator.cir tests/rf/physics.cir": "rf",
+    "tests/rf/cutoff.cir tests/rf/diode.cir tests/rf/mixer.cir tests/rf/switch.cir": "rf",
+    "tests/session/ports.py": "session",
+    "tests/settled/startup.cir": "settled",
+    "tests/skew/overlap.cir tests/skew/ringing.cir": "skew",
+    "tests/study/fault_worker.py": "study",
+    "tests/touchstone/buffer.cir": "touchstone",
+    "tests/transient/bjt-coupling.cir tests/transient/buck.cir": "transient",
+    "tools/references.py tools/models.py": "tool/references",
+    "tools/modelcheck.py": "tool/modelcheck",
+    "tools/challenge.py": "tool/challenge",
+    "tools/guide.py": "tool/links tool/guide",
+    "tools/test.py tools/mutations.py tools/diagnostics.py": "tool/runner",
+    "tools/study.py": "study",
+    "tools/decision.py tools/decision_cli.py": "decision",
+    "tools/pdk.py tools/pdk_cells.py bench/asap7/cdl.py": "pdk skyfamily",
+    "tools/fuzz/campaign.py tools/fuzz/gen.py tools/fuzz/oracles.py tools/fuzz/runner.py": "tool/fuzz",
+    "bench/refpaths.py": "bench/refpaths bench/rc",
+    "bench/ac/bus.py": "ac ports",
+    "bench/analog/cancel.cir bench/analog/common.cir bench/analog/latch.cir bench/analog/regen.cir": "transient",
+    "bench/analog/osc.cir bench/analog/settle.cir bench/analog/skew.cir": "transient",
+    "bench/analog/observe/alias.cir bench/analog/observe/driven.cir bench/analog/observe/hidden.cir": "transient",
+    "bench/decision/threshold.py": "threshold",
+    "bench/decision/chain.json bench/decision/race.json": "decision",
+    "bench/fault/grid.py": "fault",
+    "bench/fault/divider.mi": "fault tolerance paired",
+    "bench/gradients/main.cpp bench/gradients/centered.hpp": "gradients/analog gradients/digital",
+    "bench/gradients/experiment.py": "gradients/digital",
+    "bench/linear/build.py": "bench/linear-anchors",
+    "bench/linear/generate.py bench/linear/script.py": "cli/linear",
+    "bench/noise/divider.cir": "noise noise_samples frontend",
+    "bench/noise/bridge.cir bench/noise/tia.cir": "noise",
+    "bench/noise/filter.cir bench/noise/skew.cir": "noise noise_samples",
+    "bench/pdk/skyhd.py bench/pdk/skyfamily.py": "pdk skyfamily",
+    "bench/ports/rc_bus.py": "ports",
+    "bench/rc/worker.py bench/rc/waveform.py": "bench/rc",
+    "bench/session/study.py": "python session study paired",
+    "bench/session/after_launch.mi": "settled",
+    "bench/session/which_transition.cir bench/session/width.py": "cli/session",
+    "bench/sram/reference.cpp bench/sram/deck.py": "bench/sram",
+    "bench/tolerance/grid.py bench/tolerance/verify.py": "tolerance",
+    "bench/verify/audit.py bench/verify/benchmark.py bench/verify/runner.py": "bench/verify",
+    "bench/verify/sensor_compare.py bench/verify/sharing.py": "bench/verify",
+    "examples/filter.mi": "mi frontend terminal outline record study gradients noise noise_samples stage_charge bias",
+    "examples/cell/chain.cir": "feed terminal record",
+    "examples/cell/mirror.cir": "session gradients/analog",
+    "examples/import_spice/sweep.py": "import_spice",
+    "examples/million.cir": "cli/parser/parallel charge",
+    "examples/physics/coil.cir": "compiler cli/gradients/ac",
+    "examples/physics/thermal.cir examples/physics/inverter.cir examples/physics/motion.cir": "compiler",
+    "examples/physics/afterglow.cir": "thermal",
+    "examples/physics/thermistor.cir": "thermistor",
+})
+
+
+def mapping(path, by_name):
+    """Return selector keys and any reason they cannot stand alone."""
     if not (ROOT / path).is_file():
-        return ()  # Deleted sources may have disappeared from the build graph.
+        return (), "missing or deleted"
     if path.endswith(".md"):
-        return ("tool/links",)
-    if path in ("tools/references.py", "tools/models.py"):
-        return ("tool/references",)
-    if path == "tools/challenge.py":
-        return ("tool/challenge",)
-    if path == "tools/guide.py":
-        return ("tool/links", "tool/guide")
-    if path == "tools/test.py":
-        return ("tool/runner",)
+        return ("tool/links",), ""
+    if path in INPUTS:
+        return INPUTS[path], ""
     if path in by_name:
-        return (path,)
+        return (path,), ""
     if path.startswith("tests/cases/") and path.endswith(".cir"):
-        return ("smoke",)
+        return ("smoke",), ""
     if path.startswith("examples/mi/probe/"):
-        return ("mi_components",)
-    if path.startswith("tests/regions/"):
-        return ("regions",)
-    if path == "tests/logic/race.cir":
-        return ("logic",)
+        return ("mi_components",), ""
+    if path == "src/meter.hpp":
+        return ("meter", "settled"), "shared measurement interface"
     if path.startswith("python/mirch/"):
-        return ("python", "session", "study", "decision")
-    if path == "bench/session/study.py":
-        return ("python", "session", "study")
+        consumers = ("python", "session", "study", "decision", "feedback", "comparison")
+        return tuple(k for k in consumers if k in by_name), ""
+    if path == "examples/python/thermostat.py":
+        return ("feedback",), ""
+    if path in ("tests/python/stages_reference.py", "examples/python/stages.py", "examples/python/stages.mi"):
+        return ("python",), "run the affected experiment separately"
     if path.startswith(("examples/python/", "tests/python/")):
-        return ("python",)
-    if path == "tools/study.py":
-        return ("study",)
+        return ("python",), ""
     if path.startswith("tools/import_spice/"):
-        return ("import_spice",)
-    if path in ("tools/decision.py", "tools/decision_cli.py"):
-        return ("decision",)
-    if path == "bench/refpaths.py":
-        return ("bench/refpaths", "bench/rc")
-    if path == "bench/ac/bus.py":
-        return ("ac", "ports")
-    if path == "bench/ports/rc_bus.py":
-        return ("ports",)
-    if path == "bench/linear/build.py":
-        return ("bench/linear-anchors",)
-    if path == "bench/decision/threshold.py":
-        return ("threshold",)
-    if path.startswith("bench/gradients/"):
-        return ("gradients",)
-    root, folder, *_ = path.split("/") + [""]
-    if root == "lab" and "lab/" + folder in by_name:
-        return ("lab/" + folder,)
+        return ("import_spice", "import_sin"), ""
+    root, _, tail = path.partition("/")
+    folder = tail.partition("/")[0]
+    if root == "lab":
+        if folder == "channel":
+            return ("lab/channel", "line"), ""
+        if folder in ("charge", "paired"):
+            return (folder,), ""
+        if "lab/" + folder in by_name:
+            return ("lab/" + folder,), ""
     if root == "src" and Path(path).suffix in (".hpp", ".cpp"):
         component = Path(folder).stem
-        if component in SHARED:
-            return ()
-        if component in RELATED:
-            return RELATED[component]
-        family = component.split("_")[0]
-        if family in RELATED:
-            return RELATED[family]
+        if component in BROAD_CHECKS:
+            return BROAD_CHECKS[component], "shared or optional code"
+        if component in SOURCE_CHECKS:
+            return SOURCE_CHECKS[component], ""
         if component in by_name:
-            return (component,)
-        if family in by_name and family not in SHARED:
-            return (family,)
-    return ()
+            return (component,), ""
+    # Related checks for experiments cannot validate their driver or data.
+    if root in ("bench", "tests") and folder in by_name:
+        return (folder,), "run the affected experiment separately"
+    if path == "tools/pdk_module.py":
+        return ("pdk",), "requires installed models"
+    if path == "tools/models_check.py":
+        return ("tool/references", "tool/modelcheck"), "requires installed models"
+    return (), "unmapped"
 
 
-def select(checks, names, paths):
+def recommendation(path, by_name):
+    """Resolve aliases conservatively even after a check disappears."""
+    keys, reason = mapping(path, by_name)
+    missing = [key for key in keys if key not in by_name]
+    if missing:
+        reason = "missing checks " + ", ".join(missing)
+    return tuple(k for k in keys if k in by_name), reason or ("" if keys else "unmapped")
+
+
+def related(path, by_name):
+    """Useful selectors, including partial associations for shared code."""
+    return recommendation(path, by_name)[0]
+
+
+def affected(path, by_name):
+    """Selectors usable without --partial."""
+    keys, reason = recommendation(path, by_name)
+    return keys if not reason else ()
+
+
+def broader(paths):
+    rebuild = any(not (ROOT / p).is_file() or p == "Makefile" for p in paths)
+    command = "make -B check" if rebuild else "make check"
+    return f"Run {command} and any affected optional suites."
+
+
+def explain(checks, why, covers):
+    by_name = selectors(checks)
+    if covers is not None and covers not in checks:
+        raise ValueError(f"Unknown check {covers!r}. Use --list.")
+    paths = [str(Path(why))] if why is not None else sorted(snapshot())
+    for path in paths:
+        keys, reason = recommendation(path, by_name)
+        ids = {name for key in keys for name in by_name[key]}
+        if why is not None:
+            print(f"{path}  " + ("related checks only" if reason else "focused checks"))
+            for key in keys:
+                label = "" if by_name[key] == {key} else key + " -> "
+                print("  " + label + " ".join(sorted(by_name[key])))
+            if reason:
+                print(f"Broader verification needed ({reason}). {broader(paths)}")
+        elif covers is not None:
+            if covers in ids:
+                print(path + ("  (partial)" if reason else ""))
+        elif reason:
+            print(f"{path}  ({reason})")
+
+
+def select(checks, names, paths, *, partial=None):
+    """Strict by default. Pass a list to collect unresolved paths and keep useful checks."""
     by_name = selectors(checks)
     selected = set()
     for name in names:
@@ -223,35 +431,21 @@ def select(checks, names, paths):
         selected.update(by_name[name])
     broad = []
     for path in paths:
-        mapped = affected(path, by_name)
-        if not mapped or any(key not in by_name for key in mapped):
+        keys, reason = recommendation(path, by_name)
+        if reason:
             broad.append(path)
-        else:
-            for key in mapped:
-                selected.update(by_name[key])
+        for key in keys:
+            selected.update(by_name[key])
     if broad:
-        sample = ", ".join(repr(p) for p in broad[:3])
-        extra = f" and {len(broad) - 3} more" if len(broad) > 3 else ""
-        hint = "Run make check and any affected optional suites."
-        if any(not (ROOT / p).is_file() or p == "Makefile" for p in broad):
-            hint = "Run make -B check and any affected optional suites."
-        raise ValueError(f"Cannot focus {sample}{extra}. {hint}")
+        if partial is None or not selected:
+            sample = ", ".join(repr(p) for p in broad[:3])
+            extra = f" and {len(broad) - 3} more" if len(broad) > 3 else ""
+            hint = " Use --partial for available checks." if selected else ""
+            raise ValueError(f"Cannot focus {sample}{extra}. {broader(broad)}{hint}")
+        partial.extend(broad)
     if "smoke" in selected:
         selected = {name for name in selected if not name.startswith("smoke/")}
     return [name for name in checks if name in selected]
-
-
-def brief(log):
-    """Keep a compiler's first error or the end of a Python traceback."""
-    log.seek(0)
-    tail = []
-    while block := log.readline(8192):
-        line = block.decode("utf-8", "replace").strip()
-        if line:
-            tail = tail[-3:] + [line[:200]]
-        if re.search(r": (fatal )?error:|undefined reference|Assertion .* failed|^AssertionError: .", line):
-            return [line[:200]]
-    return tail
 
 
 def run(name, command, replay, args):
@@ -284,9 +478,14 @@ def main():
     parser.add_argument("checks", nargs="*", help="exact ID, test file or component such as feed")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--list", action="store_true", help="show check IDs")
+    mode.add_argument("--why", metavar="PATH", help="show focused checks for a repository path")
+    mode.add_argument("--covers", metavar="ID", help="list files associated with this check")
+    mode.add_argument("--unmapped", action="store_true", help="list files requiring broader verification")
     mode.add_argument("--changed", dest="base", action="store_const", const="HEAD",
                       help="select from tracked and new files since HEAD")
     mode.add_argument("--since", dest="base", metavar="REV", help="compare working tree with REV")
+    parser.add_argument("--partial", action="store_true",
+                        help="run useful checks even with unresolved paths (exit 2 if incomplete)")
     parser.add_argument("--plan", action="store_true", help="show commands without running them")
     parser.add_argument("--time", action="store_true", help="show elapsed seconds for each command")
     parser.add_argument("--rebuild", action="store_true", help="ask Make to rebuild selected binaries")
@@ -294,6 +493,14 @@ def main():
     args = parser.parse_args()
     if args.j < 1:
         parser.error("-j must be positive")
+    inspect = args.why is not None or args.covers is not None or args.unmapped
+    if args.partial and args.base is None:
+        parser.error("--partial requires --changed or --since REV")
+    if inspect:
+        if args.checks:
+            parser.error("inspection takes no additional checks")
+        explain(catalog(), args.why, args.covers)
+        return
     if args.base is None and not (args.checks or args.list):
         parser.error("choose a check, --list, --changed or --since REV")
     if args.list and args.checks:
@@ -304,7 +511,11 @@ def main():
         print(textwrap.fill(" ".join(checks), width=96, break_long_words=False))
         return
     paths = changed(args.base) if args.base is not None else []
-    chosen = select(checks, args.checks, paths)
+    unresolved = [] if args.partial else None
+    chosen = select(checks, args.checks, paths, partial=unresolved)
+    if unresolved:
+        print("Partial selection. Broader verification needed for " +
+              ", ".join(map(repr, unresolved)) + ". " + broader(unresolved), file=sys.stderr)
     if not chosen:
         verify(before)
         print(f"No changes since {args.base}. No checks selected.", file=sys.stderr)
@@ -320,11 +531,15 @@ def main():
     for name in chosen:
         run(name, checks[name].command, options + [name], args)
     verify(before)
+    if unresolved:
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":
     try:
         main()
+    except BrokenPipeError:
+        sys.exit(1)
     except (OSError, ValueError, SyntaxError) as exc:
         sys.exit(f"test: {exc}")
     except KeyboardInterrupt:

@@ -11,7 +11,8 @@ namespace {
 class Trace {
     const Circuit& c;
     const Request& request;
-    std::unique_ptr<std::FILE, decltype(&std::fclose)> file{nullptr, std::fclose};
+    struct Close { void operator()(std::FILE* f) const { std::fclose(f); } };
+    std::unique_ptr<std::FILE, Close> file;
     double marker = infinity;
     Vec right;
 

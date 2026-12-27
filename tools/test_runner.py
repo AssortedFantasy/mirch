@@ -16,8 +16,9 @@ class RunnerTest(unittest.TestCase):
         self.root = Path(scratch.name)
         for directory in ("src", "tools", "tests/demo", "tests/other"):
             (self.root / directory).mkdir(parents=True)
-        shutil.copy(Path(__file__).with_name("test.py"), self.root / "tools")
-        (self.root / ".gitignore").write_text("/out/\n")
+        for name in ("test.py", "diagnostics.py"):
+            shutil.copy(Path(__file__).with_name(name), self.root / "tools")
+        (self.root / ".gitignore").write_text("/out/\n__pycache__/\n")
         (self.root / "Makefile").write_text(
             "CLI_EXTRA := tests/demo/extra.py\n"
             "cli: out/mirch\n"
@@ -77,6 +78,18 @@ class RunnerTest(unittest.TestCase):
         failure = self.runner("--rebuild", "unit/demo", succeeds=False)
         self.assertIn("model.hpp:5: error: nope", failure)
         self.assertEqual(self.ran.read_text(), "unit\n")
+
+    def test_ci_diagnostic(self):
+        log = self.root / "build.log"
+        for primary in ("cpp:3: fatal error: cannot convert", "ld: undefined reference to f",
+                        "AssertionError: expected 0.001 found 0.002", "cc1plus: Killed"):
+            data = ("a.cpp:2: required from here\n" + primary + "\n" + "note: detail\n"*5000).encode()
+            log.write_bytes(data)
+            result = subprocess.run([sys.executable, "tools/diagnostics.py", log], cwd=self.root,
+                                    text=True, capture_output=True, check=True)
+            self.assertIn(primary, result.stderr)
+            self.assertLess(len(result.stderr), 250)
+            self.assertEqual(data, log.read_bytes())
 
     def test_changes(self):
         self.checkout()

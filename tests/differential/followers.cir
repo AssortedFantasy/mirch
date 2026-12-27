@@ -1,0 +1,12 @@
+* Gate nodes move on the first Newton step. The followers respond on the next.
+Vref ref 0 1
+Epos gp 0 ref 0 .500010
+Eneg gn 0 ref 0 .500006
+.model mn nmos (level=1 vto=.5 kp=1u)
+Mp ref gp p 0 mn w=1u l=1u
+Mn ref gn n 0 mn w=1u l=1u
+Rp p 0 1meg
+Rn n 0 1meg
+.op
+.measure diff v(p,n)
+.end

@@ -396,6 +396,10 @@ double voltage_limit(double scale) {
     return 1e-12 + 128*std::numeric_limits<double>::epsilon()*scale;
 }
 
+double update_limit(const Problem& p, int i, double x) {
+    return (i < p.c.nodes ? 1e-11 : 1e-13) + 1e-10*std::abs(x);
+}
+
 Residual worst(const Problem& p, const Vec& x, const System& s, Vec& scale) {
     scale.resize(p.n, 0);
     if (s.csc && s.csc->pattern) {
@@ -469,6 +473,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
     std::unique_ptr<DCBalance> dc;
     if (!p.given && !shunt) dc = DCBalance::make(p.c,p.rmin,p.rmax,p.current_drive);
     Vec scale, dx, previous, rest;
+    int balanced = 0;
     const bool direct = (use_compiled_plan(p.c) && shunt == 0 && !p.given && p.inductors.empty() && p.dynamic.empty());
     std::unique_ptr<CompiledPlan> plan;
     if (direct) plan = std::make_unique<CompiledPlan>(p.c);
@@ -522,9 +527,10 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
         bool small = true;
         for (int i=0; i<p.n; ++i) {
             if (!std::isfinite(dx[i])) throw Error("E_NONFINITE", "Nonfinite Newton update.");
-            double limit = (i < p.c.nodes ? 1e-11 : 1e-13) + 1e-10*std::abs(x[i]);
+            double limit = update_limit(p,i,x[i]);
             if (std::abs(dx[i]) > limit) small = false;
         }
+        balanced = !small && residual.scaled <= 1 ? balanced + 1 : 0;
         // A relative test on absolute node values can discard tens of
         // nanovolts after the first step into deep reverse bias. Require
         // the junction correction to meet the voltage equation limit.
@@ -537,6 +543,15 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
             }
         }
         if (small && residual.scaled <= 1 && iteration) return;
+        // Near a root, rounding the biases of many weakly coupled devices
+        // can push a different node outside its update limit on every step.
+        // After two balanced steps, hold settled voltages for this trial
+        // only. Recompute every residual and the full Newton correction
+        // before accepting. Leave compensated return solves intact.
+        if (balanced > 2 && rest.empty()) {
+            for (int i=0; i<p.c.nodes; ++i)
+                if (std::abs(dx[i]) <= update_limit(p,i,x[i])) dx[i] = 0;
+        }
         // Avoid evaluating exp() at a full Newton jump from reverse bias.
         for (auto d : p.bipolars) damping = std::min(damping,bipolar_damping(*d,x,dx));
         for (auto d : p.diodes) {

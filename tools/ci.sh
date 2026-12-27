@@ -10,7 +10,7 @@ check() {
     shift
     "$@" >"$log" 2>&1 || {
         status=$?
-        head -n 120 "$log" >&2
+        python3 tools/diagnostics.py "$log" || tail -n 4 "$log" >&2
         printf '\nFailed (%s) · replay from repo root · %s\nLog · %s\n' "$status" "$*" "$log" >&2
         exit "$status"
     }

@@ -10,6 +10,7 @@ import ports
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/"bench/session"))
 from study import study
+import width
 
 
 def compare(i, actual, expected):
@@ -335,6 +336,23 @@ def test_checked(binary):
         assert base.ask().row["results"] == a.row["results"]
 
 
+def test_width(binary):
+    # The README's apparent speedup is a false pulse. For the actual data
+    # delay change, see the independent integral in which_transition.md.
+    narrow, wide, restored = width.measure(binary)
+    assert narrow.row["results"] == restored.row["results"]
+    assert not width.early(narrow) and width.early(wide)
+    assert narrow.status("up") == narrow.status("down") == "no_crossing_in_window"
+    pulse_ps = 1e12 * (wide.value("up", "s") - wide.value("down", "s"))
+    assert abs(pulse_ps - 62) < .05, pulse_ps
+    delays = []
+    for answer, expected_ns in [(narrow, 3.076), (wide, 1.044)]:
+        first_ns = 1e9 * answer.value("first", "s")
+        assert abs(first_ns - expected_ns) < .0005, first_ns
+        delays.append(1e12 * (answer.value("response", "s") - answer.value("input", "s")))
+    assert abs(delays[1] - delays[0] - 4.78455) < .005, delays
+
+
 def test_script(binary):
     path = Path('edited "RC" \\ trial.cir')
     path.write_text("V1 in 0 1\nR1 in out 1k\nC1 out 0 1n\n.tran init=given to=2u\n"
@@ -389,6 +407,7 @@ if __name__ == "__main__":
             test_controls(binary)
             ports.check(binary, Sequence)
             test_script(binary)
+            test_width(binary)
             test_checked(binary)
             test_frequencies(binary)
         finally:

@@ -1,42 +1,68 @@
 # Contributing to Mirch
 
-**You can contribute without knowing how a SPICE solver works.**
-
-- [Start a Codex Cloud task](docs/cloud.md). Bring your own idea or let your
-  agent choose. Any coding setup is welcome.
-- [Report a surprise](.github/ISSUE_TEMPLATE/unexpected_result.md).
-  A circuit that exposes a wrong answer is useful even without a fix.
-- [Propose an experiment](.github/ISSUE_TEMPLATE/experiment.md) we missed,
-  [question an assumption](docs/counterfactuals.md) or browse the
-  [open questions](docs/frontier.md).
+**What decision would you like to make about a circuit?** You can help
+without knowing how a SPICE solver works.
 
 ## Bring a circuit problem
 
-An issue is enough. Describe what has to work, what the designer may
-change and how you would know it worked. A sketch with units or a
-sanitized netlist helps. You can leave the solution open. For example,
-[one board](bench/handoff/reset/README.md) boots normally and sometimes
-keeps stale state after losing power. How would you fix it with two parts?
+- [Report a surprise or a blocker](https://github.com/AssortedFantasy/mirch/issues/new?template=unexpected_result.md).
+  Where did you get stuck or stop believing the answer? If the
+  [ngspice importer](tools/import_spice/README.md) can’t translate a
+  measurement, share a public example and what it means to your script.
+- [Propose an experiment](https://github.com/AssortedFantasy/mirch/issues/new?template=experiment.md).
+  What has to work, what may change and how would you tell? A sketch
+  with units is enough. Bring a field we’ve overlooked.
 
-[Open an engineering question](https://github.com/AssortedFantasy/mirch/issues/new?template=experiment.md)
-or try [handing one off](bench/handoff/README.md) to a new contributor.
+An issue can be the whole contribution. Keep private designs, paths and
+credentials out of public reports. A made-up example that gets stuck at
+the same step works well. [Report security concerns privately](SECURITY.md).
+
+## Pick a question
+
+- **What happens when the board loses power?** The
+  [reset repair](bench/handoff/replay/independent.md) passes 32 corners
+  with an ideal supply that absorbs up to 1.42 mA. Where would that
+  current go on your board? Sketch a path and tell the next designer
+  what to measure. No build needed. [Q41](docs/frontier.md#q41-can-a-new-engineer-improve-a-design-without-its-author)
+- **Which edge should a script compare?** After the [offline build](README.md#try-mirch),
+  run `python3 bench/session/width.py`. Even a [pulse after launch](bench/session/which_transition.md#what-if-the-false-pulse-comes-after-launch)
+  can fool a timing check. Move the pulse in [this input](bench/session/after_launch.mi)
+  and show the smallest extra observation a receiver needs to choose correctly.
+  [Q31](docs/frontier.md#q31-what-would-a-script-need-to-recognize-the-same-edge-after-an-edit)
+- **When does reuse cost time?** With the offline build, run
+  `python3 bench/session/run.py --modes fresh live --repeat 3`.
+  Shorten the [coupled wires](bench/session/README.md) by adding
+  `--n 8 --out out/short.jsonl` for a second run.
+  Compare a single request, 256 load edits and a wiring change with undo.
+  Can you predict the cheaper mode before solving? Keep the error checks.
+  [Q37](docs/frontier.md#q37-when-does-a-local-edit-require-a-global-factorization)
+
+**Want a longer project?** Could we skip a million quiet cells and still
+catch the [one a read disturbs](bench/sram/README.md)? Look at the
+[evidence](docs/evidence.md), [challenge an assumption](docs/counterfactuals.md)
+or pick an [open question](docs/frontier.md). A new algorithm and a tiny
+counterexample that rules out a whole approach are both worth sharing.
 
 ## Try to change one decision
 
-Will the [filter](examples/filter.mi) reach 90% in 5 µs? Follow the
-[build instructions](README.md), then run these commands separately.
+Will the [filter](examples/filter.mi) reach 90% in 5 µs? After the
+[build](README.md#try-mirch), run these commands separately.
 
 ```sh
-out/mirch run examples/filter.mi --experiment charge dut.c=2.17nF
-out/mirch run examples/filter.mi --experiment charge dut.c=2.18nF
+out/mirch run examples/filter.mi --experiment charge dut.c=2.17nF --json
+out/mirch run examples/filter.mi --experiment charge dut.c=2.18nF --json
 ```
 
-For this 1 kΩ filter the crossing time is `R × C × ln(10)`. That's 4.997 µs
-in the first case and 5.020 µs in the second. The second command should
-exit with status 1, report no crossing for `high` and still give a final
-voltage. A script that treats every nonzero exit as a failed solve would
-throw away useful information. Can you find another circuit where that
-distinction matters?
+For this 1 kΩ filter, `R × C × ln(10)` predicts the 90% crossing.
+
+| Capacitor | Prediction | What the script gets | Exit |
+| --- | --- | --- | --- |
+| 2.17 nF | 4.997 µs | `high` at 4.997 µs | 0 |
+| 2.18 nF | 5.020 µs | No crossing for `high`, `final` is 899.1 mV | 1 |
+
+The second solve succeeded. Look for `"solve":"ok"` and
+`"status":"incomplete"`. How would your script distinguish a missed
+deadline from a [failed solve](docs/tour.md#follow-the-result)?
 
 ## Working with agents
 
@@ -47,14 +73,15 @@ before submitting. Say where agents helped and what you couldn't verify.
 
 ## Send a pull request
 
-Look for related issues and pull requests. Independent attempts are welcome.
-Link the other work and say what you can test differently. Coordinate early
-if you're changing a shared interface. See [working together](docs/workflow.md)
-for parallel work and independent review.
+[Fork Mirch](https://github.com/AssortedFantasy/mirch/fork), work on a
+branch and open a pull request back to `main`. Check related issues and
+pull requests. Independent attempts are welcome. Link earlier work and
+say what you can test differently. Coordinate early if you're changing
+a shared interface. See [working together](docs/workflow.md) for parallel
+work and independent review.
 
-Fork the repository, work on a branch and open a pull request back here.
-Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md) to give the reviewer
-a short way to check one result. Keep just the parts that help.
+Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md) to give a reviewer
+one result they can check first. Keep just the parts that help.
 
 | If you bring… | Show us… |
 | --- | --- |
@@ -64,18 +91,21 @@ a short way to check one result. Keep just the parts that help.
 | A speedup | [Time versus measured error](docs/experiments.md) on the same task, including overhead, memory and failures. |
 | A dead end | The experiment or counterexample, which assumption failed and what remains worth trying. |
 
-A reusable counterexample can be the whole patch. Run the
-[focused checks](tools/testing.md) relevant to your change. See
-[CI](docs/ci.md) for the project's automated checks.
+Run [focused checks](tools/testing.md) relevant to your change. [Core CI](docs/ci.md)
+skips external simulators, optional models and process kits. Missing a kit?
+A public test case and the expected behavior let someone else try it.
 
-Give credit in the pull request and in any write-up. Link earlier reports.
-Say who built the circuit, found the failure, tested the fix or reviewed
-the math, using their preferred public attribution. Carry those credits
-forward when combining work.
+## Give credit where the result lives
+
+Link the original report beside the experiment or regression. Ask how to
+credit the people who supplied the circuit, challenged the assumptions or
+verified the answer. Honor requests for anonymity.
+
+**Maintainers**, when closing substantial work, say what survived, where
+to replay it and what remains open. If a report later changes a design or
+a test, let the original contributor know.
 
 Share only material you have permission to contribute. See the
 [license](LICENSE), [third-party notices](THIRD_PARTY.md) and
-[reference guide](docs/references.md) before adding
-outside code, models or data. Keep private decks and credentials out of
-issues and patches. Follow the [code of conduct](CODE_OF_CONDUCT.md) and
-[report security concerns privately](SECURITY.md).
+[reference guide](docs/references.md) before adding outside code,
+models or data. Follow the [code of conduct](CODE_OF_CONDUCT.md).

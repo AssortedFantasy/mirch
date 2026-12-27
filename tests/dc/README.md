@@ -189,6 +189,10 @@ drop on the first resistor. With 1e−26 Ω then 10 GΩ that drop disappears
 even in binary128. The solver rejects the remaining physical imbalance
 despite the small matrix residual.
 
+See the [32 pV differential and five-drain tests](../differential/README.md#can-a-small-dc-residual-hide-the-whole-signal)
+for a failure that survives a small residual and a trial-step change
+that preserves the original Newton acceptance limits.
+
 ## Recovering bias after a failed shunt step
 
 The six-stage chain with a 100 Ω supply wire and body effect reproduces

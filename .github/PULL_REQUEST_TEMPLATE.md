@@ -1,13 +1,13 @@
 <!-- Keep what helps. A small correction may need just one sentence. -->
 
 **What changes for someone using Mirch?**
-<!-- What happened before? Why does this work, or what did you rule out? -->
+<!-- What happened before? What did you fix, learn or rule out? -->
 
-**How can someone else check it?**
-<!-- Give the base revision, input, command, independent prediction and observed result. Which check changed outcome? -->
+**How can someone else check one result?**
+<!-- For an experiment, give the base revision, input, command, independent prediction and observation with units. -->
 
 **Where could this fail?**
-<!-- Mention costs, counterexamples, changed tolerances or checks you couldn't run. -->
+<!-- Include relevant costs, unresolved cases, changed checks or tolerances, and what you skipped. -->
 
 **Related work and credit** (optional)
-<!-- Link earlier results and give preferred public credits. What did an agent do, and what did you check? -->
+<!-- Link earlier attempts. Give public credit with permission, including for circuits or reviews. If an agent helped, what did you verify? -->

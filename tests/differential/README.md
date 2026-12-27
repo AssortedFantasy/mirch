@@ -98,3 +98,45 @@ changes by only 8.3 pV. A future controller could use the sensitivity of
 the decision to each drop to recover some of that cost. Local error
 checks still cannot exclude [pulses between samples](../../bench/analog/observe/README.md),
 or establish comparator accuracy, noise or common-mode rejection in hardware.
+
+## Can a small DC residual hide the whole signal?
+
+```sh
+out/mirch --generic tests/differential/followers.cir
+python3 tests/differential/check.py out/mirch
+```
+
+The two [Level 1 followers](followers.cir) start
+with zero gate voltages. The first Newton step establishes the gate
+drives. The drain currents are then 50 and 18 aA, both below the 1 fA
+absolute KCL allowance. Applying the next correction matters.
+
+With a 1 MΩ load and KP = 1 µA/V², the source voltage satisfies
+`v = (u − v)² / 2` in volts, where `u` is gate voltage minus threshold.
+For 10 and 6 µV of overdrive the difference should be **31.999608 pV**.
+At `cbc5735`, changing only the node update floor from 10 to 100 pV
+reported **0 V**. Both the original solver and the revised one gave
+31.999608 pV. This tests the stated equations at small signal levels.
+It says nothing about noise or the accuracy of Level 1 near threshold.
+
+The [check](check.py) also creates five drains where two transconductors cancel
+nearly all the conductance of a 0.999999 Ω resistor. Each remaining
+conductance is 1/999999 S. The 30 through 34 nA drives leave all five
+transistors in saturation, drawing 100 pA each. Thus a drain should
+read `(drive − 100 pA) × 999999 Ω`. A 50 aA rounding error in the sum of
+ampere-scale currents can move the next correction by about 50 pV.
+Different drains can exceed their update limits on successive steps.
+
+The original solver reported `E_CONVERGENCE`. The revision gave all five
+voltages within 45 pV of the calculation. Changing the resistors to
+exactly 1 Ω removes the return and still gives `E_SINGULAR`.
+
+After three consecutive residual checks pass while Newton updates remain
+too large, Mirch holds each voltage already within its update limit for
+one trial step. It repeats the decision at each iteration. Branch currents
+and compensated weak-return steps keep their full corrections before
+damping. Acceptance still requires a fresh
+full Newton correction and all [DC checks](../dc/README.md) together,
+including a final solve without temporary shunts. This can help when
+several weakly coupled nodes take turns stalling. It cannot guarantee
+convergence or bound forward error in an ill-conditioned circuit.
