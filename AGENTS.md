@@ -114,6 +114,11 @@ running outside contributions.
   input, change a physical model, hide a convergence failure or invent a
   measurement. Make approximations explicit and test their limits. Give users
   a way to tell a missing event from a failed solve.
+- **Come back to the original circuit.** Keep the failing input and its
+  independent prediction. Reduce it to isolate the cause, then replay the
+  original unchanged. A clear refusal earns credit for the diagnostic.
+  The missing capability stays open. Check the [probe matrix](tools/testing.md)
+  for nearby gaps and try a combination it leaves out.
 - **Minimize time to a useful answer at a specified error.** Time the entire
   script from input generation through parsing, elaboration, solving and result
   consumption. Test a cold run, a parameter sweep and a topology edit. Compare
@@ -126,6 +131,11 @@ running outside contributions.
   the size of the gain, the cost elsewhere and a case that could reverse your
   view. Choose for the whole project. Keep evaluation independent of the
   implementation under test.
+- **Challenge the result while the team can act.** Have a fresh reviewer
+  read the limitations, change a bias, connection or measurement, and
+  send the smallest surprising case back to the builder. Test the combined
+  changes together. A [published amplifier](bench/macromodel/README.md)
+  exposed a linear solve failure that the teaching circuit never reached.
 - **Make the next change cheaper.** Maintain short indexes, current status,
   small reproducible cases and searchable evidence, including failed ideas.
   Keep modules easy to inspect and replace. Improve the tools whenever a

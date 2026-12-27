@@ -254,7 +254,11 @@ class RunnerTest(unittest.TestCase):
         for path, expected in {
             "src/ac_sensitivity.cpp": ["cli/gradients/ac", "cli/ac", "unit/ports"],
             "src/derived.cpp": ["cli/trig_targ", "unit/mi_derived"],
-            "src/meter.cpp": ["unit/meter", "cli/current", "cli/trig_targ"],
+            "src/meter.cpp": ["unit/meter", "cli/current", "cli/trig_targ", "cli/drain"],
+            "src/ac.cpp": ["cli/current", "cli/scoreboard", "cli/magnetics"],
+            "src/bias.cpp": ["cli/bias", "cli/drain"],
+            "src/corner.cpp": ["cli/current", "cli/corner"],
+            "src/probe.hpp": ["cli/current", "cli/drain", "cli/scoreboard"],
             "src/trajectory.cpp": ["cli/current", "cli/trace", "cli/profile"],
             "src/native_measure.hpp": ["cli/trig_targ", "cli/import_spice"],
             "src/stability_cli.hpp": ["cli/stability", "cli/noise"],

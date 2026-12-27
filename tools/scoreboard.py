@@ -3,9 +3,12 @@
 import argparse
 import json
 import math
+import os
+import re
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
@@ -80,6 +83,75 @@ def expected(load, analysis):
                 power=voltage * current if voltage is not None else None)
 
 
+def ramp_sample(path, step):
+    points = [tuple(map(float, line.split())) for line in path.read_text().splitlines()]
+    if not points or points[0][0] != 0 or points[-1][0] != 20e-9:
+        raise ValueError("truncated reference ramp")
+    sample = None
+    for (t, v), (end, y) in zip(points, points[1:]):
+        if not (0 < end-t <= 1.01*step and math.isfinite(v) and math.isfinite(y)):
+            raise ValueError("invalid reference ramp")
+        if t < 10e-9 <= end:
+            sample = v + (y-v)*(10e-9-t)/(end-t)
+    if sample is None:
+        raise ValueError("missing reference sample")
+    return sample
+
+
+def reference(engine, load, osdi):
+    """Independent ngspice solve, sharing the compact equations and the CMG module."""
+    engine = Path(engine).absolute()
+    version = subprocess.check_output([engine, "--version"], timeout=5, text=True)
+    if not re.search(r"\bngspice-47\b", version):
+        raise ValueError("expected ngspice 47")
+    card = LOADS[load][1]
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder)
+        setup = ""
+        if load == "CMG":
+            (path/"model.osdi").symlink_to(Path(osdi).resolve(strict=True))
+            setup = "pre_osdi ./model.osdi"
+            card = card.replace("M1 d", "N1 d").replace("nmos (level=111", "bsimcmg_111 (type=1")
+        # A resistive starting estimate avoids an initially singular CMG
+        # tangent at zero bias. A nodeset is released before convergence.
+        (path/"load.cir").write_text(f"""compact load voltages
+I1 0 a dc 1u ac 1u pwl(0 1u 20n 2u)
+Rs a d 1k
+{card}
+.nodeset v(d)=.01 v(a)=.011
+.option reltol=1e-9 abstol=1e-15 vntol=1e-11 method=gear maxord=2 chgtol=1e-21
+.control
+{setup}
+set numdgt=17
+set wr_singlescale
+op
+print v(d)
+ac lin 1 10meg 10meg
+print v(d)
+tran 10p 20n 0 10p
+wrdata coarse.dat v(d)
+tran 5p 20n 0 5p
+wrdata fine.dat v(d)
+quit
+.endc
+.end
+""")
+        run = subprocess.run([engine, "-n", "-b", "load.cir"], cwd=path, capture_output=True,
+                             text=True, timeout=15, env=dict(os.environ, OMP_NUM_THREADS="1"))
+        if run.returncode or re.search("warning|error|aborted", run.stderr + run.stdout, re.I):
+            raise ValueError("ngspice failed or warned: " + (run.stderr or run.stdout)[:200])
+        dc, phasor = re.findall(r"^v\(d\) = (\S+)$", run.stdout, re.M)
+        real, imag = map(float, phasor.split(","))
+        coarse = ramp_sample(path/"coarse.dat", 10e-12)
+        fine = ramp_sample(path/"fine.dat", 5e-12)
+        if not math.isclose(coarse, fine, rel_tol=1e-7):
+            raise ValueError("ngspice ramp did not refine")
+        values = dict(dc=float(dc), ac=math.hypot(real, imag), tran=fine)
+        if not all(math.isfinite(x) and x > 0 for x in values.values()):
+            raise ValueError("invalid ngspice voltage")
+        return values
+
+
 def command(exe, *args, deck=""):
     proc = subprocess.run([exe, *args], input=deck.encode(), capture_output=True, timeout=5)
     if not proc.stdout:
@@ -114,7 +186,8 @@ def grade(case, code, row):
         if analysis == "adjoint":
             if type(actual) not in (int, float) or not math.isfinite(actual):
                 return "error", "invalid primal"
-            primal = expected(case["model"], "dc")[probe]
+            primal = case["dc_expected"]
+            case["dc_actual"] = actual
             if primal is not None and not math.isclose(actual, primal, rel_tol=1e-8, abs_tol=1e-18):
                 return "error", f"wrong primal {actual}, expected {primal}"
             actual = m["derivatives"]["Rs.r"]
@@ -132,13 +205,19 @@ def grade(case, code, row):
     return "pass", ""
 
 
-def matrix(exe, osdi, models):
+def matrix(exe, osdi, models, ngspice=None):
     for load, (device, card) in LOADS.items():
         skip = ""
         if load == "BSIM4" and not models["bsim4"]:
             skip = "build lacks BSIM4"
         if load == "CMG" and (not osdi or not models["osdi"]):
             skip = "supply --osdi and an OSDI build"
+        ref, problem = {}, ""
+        if ngspice and not skip and load in ("BSIM4", "CMG"):
+            try:
+                ref = reference(ngspice, load, osdi)
+            except (OSError, subprocess.SubprocessError, ValueError, IndexError) as error:
+                problem = str(error)
         for analysis, (flags, task, suffix) in ANALYSES.items():
             drive = "pwl(0 1u 20n 2u)" if analysis == "tran" else "1u ac 1u"
             args = (["--osdi", osdi] if load == "CMG" and osdi else []) + flags + ["-"]
@@ -151,17 +230,28 @@ def matrix(exe, osdi, models):
                 unit = UNITS[name] + {"noise": "^2/Hz", "adjoint": "/Ohm"}.get(analysis, "")
                 case = dict(model=load, analysis=analysis, probe=name, unit=unit, args=args,
                             deck=deck, expected=targets[name], status="skipped", detail=skip)
+                if analysis == "adjoint":
+                    case["dc_expected"] = expected(load, "dc")[name]
+                if ref and name == "voltage" and analysis != "noise":
+                    case["reference"] = "ngspice-47"
+                    if analysis == "adjoint":
+                        case["dc_expected"] = ref["dc"]
+                    else:
+                        case["expected"] = ref[analysis]
                 if not skip:
                     try:
                         case["status"], case["detail"] = grade(case, *command(exe, *args, deck=deck))
                     except (OSError, subprocess.TimeoutExpired, WorkerError, KeyError, ValueError, TypeError) as error:
                         case.update(status="error", detail=str(error))
+                if problem and case["status"] == "unverified":
+                    case["detail"] = problem
                 yield case
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mirch", default=str(ROOT / "out/mirch"))
+    parser.add_argument("--ngspice", help="path to ngspice 47 for compact drain references")
     parser.add_argument("--osdi", help="trusted BSIM-CMG 111 module")
     parser.add_argument("--json", action="store_true", help="include each request, reference and reply value")
     args = parser.parse_args(argv)
@@ -169,7 +259,7 @@ def main(argv=None):
         code, build = command(args.mirch, "--version", "--json")
         if code:
             parser.error("cannot identify solver build")
-        cases = list(matrix(args.mirch, args.osdi, build["models"]))
+        cases = list(matrix(args.mirch, args.osdi, build["models"], args.ngspice))
     except (OSError, subprocess.TimeoutExpired, WorkerError, KeyError, TypeError) as error:
         parser.error(str(error))
     if args.json:
@@ -181,7 +271,7 @@ def main(argv=None):
                 cells = [c for c in cases if c["model"] == load and c["analysis"] == analysis]
                 print(f"{load:8} {analysis:12}" + "".join(f"{c['status']:12}" for c in cells).rstrip())
         for c in cases:
-            if c["status"] == "error":
+            if c["status"] == "error" or (args.ngspice and c["status"] == "unverified"):
                 print(c["model"], c["analysis"], c["probe"], c["detail"])
         print("Power is requested only for DC and transient. Use --json for individual decks and reasons.")
     return int(any(c["status"] != "pass" for c in cases))

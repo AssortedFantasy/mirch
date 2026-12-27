@@ -199,7 +199,8 @@ checks would run and which inputs still require broader verification.
 
 ```sh
 python3 tools/scoreboard.py --mirch out/mirch
-python3 tools/scoreboard.py --mirch out/mirch-models --osdi out/models/bsimcmg.osdi --json
+python3 tools/scoreboard.py --mirch out/mirch-models --osdi out/models/bsimcmg.osdi \
+    --ngspice out/references/bin/ngspice-47 --json
 ```
 
 Each cell runs one measurement on a small current-driven load. The
@@ -222,6 +223,21 @@ answers. Any gap exits 1. JSON includes the build identity, stdin deck,
 arguments, prediction and measured value or diagnostic for each cell.
 Use `python3 tools/test.py scoreboard` to test the checker and its known
 working examples.
+
+The optional `--ngspice` path checks BSIM4 and CMG drain voltages with
+ngspice 47. A 10 mV drain estimate starts Newton and is released before
+convergence. The reference uses DC, AC and Gear ramps with 10 ps and
+5 ps limits. The samples at 10 ns must agree within 1e-7 relative.
+The ideal current drive fixes the drain voltage derivative with respect
+to the series resistor at zero. Its DC value still needs the reference.
+Warnings or incomplete reference runs leave these cells unverified.
+Both engines share the compact equations and CMG module. Replay the
+eight checks with the combined build.
+
+```sh
+python3 tests/scoreboard/check.py out/mirch-models --osdi out/models/bsimcmg.osdi \
+    --ngspice out/references/bin/ngspice-47
+```
 
 ## Cost of an edit
 
