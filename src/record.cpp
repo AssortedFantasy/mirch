@@ -17,17 +17,24 @@ void RunRecord::observe(InputSpec& spec) {
     };
 }
 
+string RunRecord::inputs() const {
+    if (files.empty()) throw Error("E_SNAPSHOT","Source data was unavailable.");
+    std::ostringstream out;
+    out << '[';
+    for (size_t i=0; i<files.size(); ++i) out << (i ? "," : "") << files[i];
+    out << ']';
+    return out.str();
+}
+
 string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Request& request,
                          const string& module, const vector<string>& race_names) const {
     static constexpr const char* strategies[] = {"auto","generic","fold","feed","logic","memory","extract","stage-charge"};
-    if (files.empty()) throw Error("E_SNAPSHOT","Source data was unavailable.");
     std::ostringstream out;
     out << std::setprecision(17) << std::boolalpha;
     out << "{\"schema\":\"mirch.record.v1\",\"build\":" << version_json();
     if (!module.empty()) out << ",\"osdi\":" << module;
-    out << ",\"inputs\":[";
-    for (size_t i=0; i<files.size(); ++i) out << (i ? "," : "") << files[i];
-    out << "],\"request\":{\"path\":" << json(spec.path)
+    out << ",\"inputs\":" << inputs();
+    out << ",\"request\":{\"path\":" << json(spec.path)
         << ",\"dialect\":" << json(bound.typed() ? "mi" : spec.legacy ? "legacy" : "native")
         << ",\"experiment\":" << json(spec.experiment)
         << ",\"strategy\":" << json(strategies[int(request.strategy)])

@@ -79,6 +79,26 @@ vector<Phasor> point(const Circuit& c, const vector<WavePort>& ports, AcSweep& s
             s[size_t(i)*count+j] = {value(k),value(k+1)};
         }
     }
+    // Each pair of transmissions is computed from two different RHSs.
+    // In an RC network the normalized complex values must be reciprocal.
+    // A tiny absolute difference can be the whole signal at a weak tap.
+    if (std::all_of(c.devices.begin(),c.devices.end(),[](const Device& d){
+            return d.kind == Kind::R || d.kind == Kind::C;
+        })) {
+        for (int i=0; i<count; ++i) for (int j=0; j<i; ++j) {
+            auto a = s[size_t(i)*count+j], b = s[size_t(j)*count+i];
+            // Near a null, allow for roundoff in the extended-precision
+            // residual at one volt incident. Apply that test in BOTH
+            // directions, as voltage ratios can differ by many decades.
+            auto [lo,hi] = std::minmax(ports[i].ohms,ports[j].ohms);
+            const auto floor = 8 * std::numeric_limits<long double>::epsilon() *
+                               std::sqrt(static_cast<long double>(lo)/hi);
+            if (std::abs(a-b) > floor + 1e-8*std::max(std::abs(a),std::abs(b)))
+                throw Error("E_RESIDUAL","Cannot resolve reciprocal transmission between ports " +
+                            std::to_string(j+1) + " and " + std::to_string(i+1) +
+                            ". Check impedance ratios or a possible transmission null.");
+        }
+    }
     return s;
 }
 } // namespace

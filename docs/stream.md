@@ -282,4 +282,17 @@ record. The 3 nF example exits 1 and preserves the measurements it did find.
   identify a private project. Check before publishing a record. Treat trusted
   model libraries as immutable while in use.
 
-Normal output without `--record` stays unchanged.
+For a cheaper check across many processes, `--record-inputs` returns
+`record.schema = mirch.inputs.v1` and the same `record.inputs` array.
+It skips the executable and module fingerprints, request and experiment
+metadata. Use it on runs, checks, simulation streams and full JSON
+inspections. Select one recording mode. Both need the OpenSSL 3 runtime.
+Ordinary runs omit the record.
+
+```sh
+out/mirch --inspect examples/filter.mi --experiment charge --record-inputs
+out/mirch run examples/filter.mi --experiment charge --record-inputs
+```
+
+The [comparison tool](../bench/decision/README.md#when-a-file-changes-during-comparison)
+uses these fingerprints to catch edits between inspection and simulation.

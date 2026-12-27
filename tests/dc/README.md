@@ -63,7 +63,7 @@ device. The low part of each restored node update survives in the wider
 [DC voltages](#small-voltage-drops-on-high-rails).
 
 This path covers the unshunted DC equations for R, C, L, K, V, I, E,
-G and ordinary diodes. Multiple current drives also enable compensated
+G, ordinary diodes and Level 1 MOS. Multiple current drives also enable compensated
 node sums without grouping. A resistor range greater than 2²⁶ triggers
 a search for weak returns. Groups stop at fixed voltage references,
 resistors no stronger than a direct return and bridges over 2²⁶ times
@@ -81,7 +81,8 @@ relative, whichever is larger. The cases informed the algorithm.
 
 ## Small voltage drops on high rails
 
-For a direct `.op` on R, C, L, independent sources, E, G, ordinary and
+For a direct `.op` on R, C, L, independent sources, E, G, Level 1 MOS,
+bipolar transistors, ordinary and
 [thermal diodes](../ac/README.md#weak-returns-and-near-shorts),
 [BSIM4](../../models/bsim4/README.md#evidence-and-failure-cases) and
 [BSIM-CMG](../../models/osdi/README.md), `op-refined` reports the use
@@ -121,6 +122,33 @@ with no charge allowance. Each voltage equation must meet `atol`. The
 10 pA test accepts startup at 1 µV but rejects it at 1 pV with
 `E_RESIDUAL`. The original unshunted DC solve must pass its own checks
 in both cases.
+
+## Does a floating driver need to traverse the whole supply?
+
+The [contact tests](check.py) put a Level 1 transistor on a 48 V rail.
+A 450 nA drain current crosses a 1 µΩ lead. Binary64 absolute voltages
+there have a 7.11 nA current grid, too coarse to balance the drain.
+The wider solve recovers the 450 fV drop and supplies the same channel
+bias to small-signal AC. Tests also swap drain and source, reverse
+polarities, move the circuit to −1,024 V and repeat the contact check
+on a bipolar collector with a known base current.
+
+If a transistor's free terminal starts at zero, the two-volt step limit
+can make a perfectly ordinary bias unreachable within 100 iterations.
+After a failed solve, Mirch tries another starting point before applying
+temporary shunts. Preserve ideal source and short-circuit constraints.
+Join remaining trees along resistors, taking the lowest resistance first.
+Assume zero current on the chosen wires only to construct the guess.
+Then solve the original equations. This guess can still fail when two
+strong sources compete, and the fallback does not establish uniqueness.
+
+A different case needs no new guess. A Level 1 switch across a 1,200 V
+divider can sit in cutoff for the whole step. With zero body effect,
+both ends' overdrives are affine along the update. If both stay nonpositive
+there is no channel current. If one stays nonpositive while the other is
+fixed, channel current varies at most linearly through channel-length
+modulation. These channels no longer limit the step. All original balance
+and update checks still apply.
 
 ## Skipping Newton on a CMOS chain
 

@@ -31,7 +31,8 @@ inline constexpr std::pair<std::string_view, double Bipolar::*> bipolar_fields[]
     {"xti", &Bipolar::xti}, {"xtb", &Bipolar::xtb}, {"eg", &Bipolar::eg},
 };
 
-void stamp_bipolar(const Device&, const Vec& x, DeviceOutput&, Vec* currents);
+void stamp_bipolar(const Device&, const Vec& x, DeviceOutput&, Vec* currents,
+                   const struct DCNodes* wide = nullptr);
 double bipolar_damping(const Device&, const Vec& x, const Vec& dx);
 
 } // namespace mirch

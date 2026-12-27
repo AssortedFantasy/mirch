@@ -208,26 +208,48 @@ struct Problem {
             return network.find(d->pin[0]+1).root == network.find(d->pin[1]+1).root;
         };
         std::erase_if(diodes, imposed);
-        seed_voltages(network);
+        seed_voltages(network,seed);
         if (overbiased()) {
             // A free terminal can start hundreds of volts from its local
             // reference. Shift entire source trees together, trying zero
             // bias across a spanning forest of the free junctions. These
             // extra joins affect only the guess, never the equations.
             for (auto d : diodes) if (!imposed(d)) network.join(*d, 0);
-            seed_voltages(network);
+            seed_voltages(network,seed);
             // Loops can obstruct zero bias. In that case ramp from zero
             // like the bipolar path before evaluating any exponential.
             if (overbiased()) std::fill_n(seed.begin(), c.nodes, 0.);
         }
     }
 
-    void seed_voltages(Forest& network) {
+    void seed_voltages(Forest& network, Vec& state) const {
         auto ground = network.find(0);
         for (int i=0; i<c.nodes; ++i) {
             auto a = network.find(i+1);
-            seed[i] = a.volts - (a.root == ground.root ? ground.volts : 0);
+            state[i] = a.volts - (a.root == ground.root ? ground.volts : 0);
         }
+    }
+
+    // A drain behind a wire may start hundreds of volts away from its
+    // rail. After an unsuccessful solve, try the zero-load voltage of a
+    // minimum-resistance forest. Preserve all ideal voltage constraints.
+    // These extra joins affect only the guess and carry no current.
+    bool contact_seed(Vec& state) const {
+        if (given || (mos.empty() && bipolars.empty()) || !std::isfinite(rmin)) return false;
+        Forest network(c,false);
+        vector<const Device*> wires;
+        for (const auto& d : c.devices) {
+            if (d.kind == Kind::V) network.join(d,d.source.at(0,d.value));
+            if (d.kind == Kind::L) network.join(d,0);
+            if (d.kind == Kind::R) wires.push_back(&d);
+        }
+        std::stable_sort(wires.begin(),wires.end(),[](auto a,auto b) { return a->value < b->value; });
+        for (auto wire : wires)
+            if (network.find(wire->pin[0]+1).root != network.find(wire->pin[1]+1).root)
+                network.join(*wire,0);
+        state = seed;
+        seed_voltages(network,state);
+        return state != seed;
     }
 
     bool overbiased() const {
@@ -237,8 +259,11 @@ struct Problem {
     }
 
     void evaluate(const Vec& x, System& s, double shunt, Vec& scale, DCBalance* dc = nullptr) const {
-        if (dc) stamp_balanced(c,x,refined && !refined->v.empty() ? refined : nullptr,s,scale,*dc);
-        else if (refined && !refined->v.empty()) stamp_refined(c,x,*refined,s,scale);
+        if (dc) {
+            dc->begin();
+            stamp_balanced(c,x,refined && !refined->v.empty() ? refined : nullptr,s,scale,*dc);
+            dc->finish(s);
+        } else if (refined && !refined->v.empty()) stamp_refined(c,x,*refined,s,scale);
         else stamp(c, x, 0, s, &scale);
         if (!inductors.empty()) {
             std::erase_if(s.df, [&](Entry e) {
@@ -408,6 +433,22 @@ Residual worst(const Problem& p, const Vec& x, const System& s, Vec& scale) {
     throw Error("E_CONVERGENCE", msg.str());
 }
 
+// The Level 1 current is affine along a step if both channel ends
+// remain off, or if the source overdrive is fixed and the other end
+// stays pinched off. In saturation only the linear lambda term moves.
+// Test both endpoints since overdrive is affine without body effect.
+bool affine_channel(const Device& d, const Vec& x, const Vec& dx) {
+    if (d.model.level != 1 || d.model.gamma) return false;
+    auto [a,g,b,body] = d.pin;
+    double sign = d.kind == Kind::NMOS ? 1 : -1;
+    auto off = [&](int node) {
+        double over = sign*(get(x,g)-get(x,node)-d.model.vto);
+        return over <= 0 && over + sign*(get(dx,g)-get(dx,node)) <= 0;
+    };
+    return (off(a) && (off(b) || get(dx,g) == get(dx,b))) ||
+           (off(b) && get(dx,g) == get(dx,a));
+}
+
 void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose) {
     System s;
     NodalLinear linear;
@@ -519,7 +560,8 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
             for (int k = 0; k < d->osdi_count; ++k) include(dx[d->osdi_start+k]);
 #endif
             double limit = d->model.uses_osdi() ? 0.25 : 2;
-            if (hi-lo > limit) damping = std::min(damping, limit/(hi-lo));
+            if (hi-lo > limit && !affine_channel(*d,x,dx))
+                damping = std::min(damping, limit/(hi-lo));
         }
         // A clipped Newton step can bounce indefinitely between two
         // saturation regions. If successive voltage moves cancel almost
@@ -630,6 +672,14 @@ bool retryable(const Error& e) {
 }
 
 void continuation(const Problem& p, Vec& x, Stats& stats) {
+    if (p.contact_seed(x)) {
+        try {
+            newton(p,x,stats,0,true);
+            return;
+        } catch (const Error& e) {
+            if (!retryable(e)) throw;
+        }
+    }
     x = p.seed;
     double from = 1e-3;
     newton(p, x, stats, from, true);
@@ -666,11 +716,12 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
     // Temporary shunt stages only provide a guess for the next solve.
     // A final wide result needs a consumer that retains the extra bits.
     DCNodes preview;
-    if (p.bipolars.empty() &&
-        std::all_of(p.physics_devs.begin(), p.physics_devs.end(), [](auto d){
+    if (std::all_of(p.physics_devs.begin(), p.physics_devs.end(), [](auto d){
             return thermal_sink_pin(*d) >= 0;
         }) &&
-        std::all_of(p.mos.begin(), p.mos.end(), [](auto d){ return d->model.level == 54 || d->model.cmg(); })) {
+        std::all_of(p.mos.begin(), p.mos.end(), [](auto d){
+            return d->model.level == 1 || d->model.level == 54 || d->model.cmg();
+        })) {
         p.refined = refined ? refined : &preview;
         p.wide_result = refined != nullptr;
     }

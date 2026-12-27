@@ -225,3 +225,57 @@ assert jump["stats"]["method"] == "sdirk2"
 assert jump["results"]["early"]["status"] == "unresolved_jump"
 assert jump["results"]["trip"]["status"] == "uncertain_crossing"
 near(jump, "late", .001, 1e-12)
+
+# Deliberately exceed the common-mode range of a long double. The
+# current triangle generates a tiny signal on an independently specified
+# DC offset. All six measurements must agree on the translated signal.
+translated = """Vref ref 0 1e12
+Ibias 0 sense 1e12
+Istep 0 sense pwl(0 0 1 1n 2 0)
+Rf sense 0 1
+Cf sense 0 1
+.tran to=2
+.measure high v(sense,ref) max
+.measure low v(ref,sense) min
+.measure point v(sense,ref) at=1
+.measure total v(sense,ref) integral
+.measure area v(sense,ref) integral from=1.5 to=1.5000001
+.measure up v(sense,ref) rise=1 level=.3n
+"""
+# In nV the first half is t-1+exp(-t). Thereafter the response is
+# 3-t-(2-exp(-1))*exp(1-t). The integral follows by integrating KCL.
+high = run(translated)
+factor = 2-exp(-1)
+near(high, "high", (1-log(factor))*1e-9, 1e-22)
+near(high, "low", -(1-log(factor))*1e-9, 1e-22)
+near(high, "up", root(lambda t: t+expm1(-t)-.3, 0, 1), 2e-15)
+near(high, "point", 1e-9*exp(-1), 1e-22)
+near(high, "total", 1e-9*factor*exp(-1), 1e-22)
+width = 1.5000001-1.5
+near(high, "area", 1e-9*width*(1.5-width/2-factor*exp(-.5-width/2)), 1e-30)
+
+# Matched filters driven by independent copies of the same command
+# retain the initial difference as a homogeneous decay. Underflow
+# cannot be counted as an arrival at zero.
+matched = """Va src_a 0 pulse(0 1 0 1n 1n 4n 10n)
+Ra src_a a 1k
+Ca a 0 1p ic=1
+Vb src_b 0 pulse(0 1 0 1n 1n 4n 10n)
+Rb src_b b 1k
+Cb b 0 1p ic=0
+.tran to=10 maxsteps=30 init=given
+.measure zero v(a,b) fall=1 level=0
+.measure half v(a,b) fall=1 level=.5
+.measure peak v(a,b) max
+"""
+decay = run(matched, "incomplete")
+assert decay["results"]["zero"]["status"] == "no_crossing_in_window"
+assert decay["results"]["zero"]["method"] == "difference-decay"
+near(decay, "half", log(2)*1e-9, 1e-22)
+near(decay, "peak", 1, 0)
+flat = run(matched.replace("ic=1", "ic=0"), "incomplete")
+assert flat["results"]["half"]["status"] == "no_crossing_in_window"
+near(flat, "peak", 0, 0)
+changed = run(matched.replace("Rb src_b b 1k", "Rb src_b b 2k"))
+assert changed["results"]["zero"]["method"] == "difference-periodic"
+assert 5e-9 < changed["results"]["zero"]["value"] < 10e-9

@@ -108,7 +108,7 @@ python3 tests/quotient/coupled.py --count 4096 --repeat 5 --report out/coupled.j
 ```
 
 Add `--before PATH` to include an older binary, built here from the tree
-of `5691704` against the new solver at `c636d1e`. The report preserves
+of `5691704` against the first implementation with exact capacitance sums. The report preserves
 individual measurements, timings, step counts, failures and binary hashes.
 
 For the [combined build](../../docs/models.md) with the 111 module, run

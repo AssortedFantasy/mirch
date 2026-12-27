@@ -57,6 +57,7 @@ and an optional --experiment NAME per line.
 
 Other questions include fault, tolerance, disturb, skew and noise. See docs/native.md.
 Use --record on run, check or --stream for JSON with build, sources and observations.
+Use --record-inputs for just the source fingerprints, also with full --inspect.
 Use --trace FILE for a new CSV. Tracing can change the method. Compare with --generic.
 See --help methods for experimental solver controls.
 )";
@@ -76,7 +77,8 @@ struct Flags : Request {
     InputSpec input;
     bool batch = false, check = false, inspect = false;
     bool human = false, explain = false, gradients = false, geometry = false;
-    bool record = false;
+    bool record = false, inputs_only = false;
+    bool recording() const { return record || inputs_only; }
     string osdi, item, wrt, module;
     vector<string> race_names;
 };
@@ -240,7 +242,7 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
     auto failure = [&](const string& code, const string& message) {
         if (replacing) session->discard();
         std::cerr << id << " " << code << " " << message << '\n';
-        if ((!flags.check || flags.record) && !flags.human)
+        if ((!flags.check || flags.recording()) && !flags.human)
             std::cout << "{\"case\":" << json(id)
                       << ",\"solve\":\"" << (solving ? "failed" : "not_run")
                       << "\",\"status\":\"" << (solving ? "failed" : "invalid")
@@ -270,7 +272,7 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
         }
         replacing = false;
         RunRecord captured;
-        if (flags.record) captured.observe(input);
+        if (flags.recording()) captured.observe(input);
         BoundCase data(input,session,flags.wrt);
         Circuit& full = data.circuit();
         if (full.opt.analysis != Analysis::Tran && (!flags.trace.empty() || flags.strategy == Strategy::Fold))
@@ -278,14 +280,16 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
         const Request request = bind_request(flags,data);
         data.prepare_models();
         if (flags.record) record = captured.encode(input,data,request,flags.module,flags.race_names);
+        if (flags.inputs_only)
+            record = "{\"schema\":\"mirch.inputs.v1\",\"inputs\":" + captured.inputs() + "}";
         if (flags.check) {
-            if (flags.record)
+            if (flags.recording())
                 std::cout << "{\"case\":" << json(id)
                           << ",\"solve\":\"not_run\",\"status\":\"ok\",\"record\":" << record << "}\n";
             return true;
         }
         if (flags.inspect) {
-            if (flags.item.empty()) inspect(full, std::cout, data.design());
+            if (flags.item.empty()) inspect(full, std::cout, data.design(), record);
             else if (data.typed() && describe_binding(*data.design(), flags.item)) return true;
             else describe_item(full, flags.item, data.typed());
             return true;
@@ -396,6 +400,7 @@ int main(int argc, char** argv) {
         if (flags.input.option(argc,argv,k)) continue;
         if (arg == "--explain") flags.explain = true;
         else if (arg == "--record") flags.record = true;
+        else if (arg == "--record-inputs") flags.inputs_only = true;
         else if (arg == "--compact-geometry" && flags.gradients) flags.geometry = true;
         else if (arg == "--wrt" && flags.gradients && flags.wrt.empty() && k+1 < argc && *argv[k+1])
             flags.wrt = argv[++k];
@@ -425,8 +430,12 @@ int main(int argc, char** argv) {
             flags.human = true;
         } else args.push_back(arg);
     }
-    if (flags.record) {
-        if (flags.inspect || flags.gradients) {
+    if (flags.inputs_only && (flags.record || flags.gradients || !flags.item.empty())) {
+        std::cerr << "E_OPTION --record-inputs requires run, check, a simulation stream or full inspection without --record.\n";
+        return 2;
+    }
+    if (flags.recording()) {
+        if ((flags.record && flags.inspect) || flags.gradients) {
             std::cerr << "E_OPTION --record is for run, check and simulation streams.\n";
             return 2;
         }

@@ -223,8 +223,8 @@ bool independent(const Circuit& c, const Evaluate& evaluate, Results& out, RunSt
                 out[i].value += r.value;
                 out[i].sampling[1] = r.sampling[0];
                 // A sampled leg may have used a larger relative allowance
-                // than the requested difference. Solve the affected probes
-                // together so their own scale controls interpolation.
+                // than the requested difference. Retry at the affected
+                // probes' own scale.
                 double magnitude = std::abs(out[i].value);
                 if ((method == "sdirk2" && std::abs(first) > magnitude) ||
                     (work.method == "sdirk2" && std::abs(r.value) > magnitude)) {
@@ -236,7 +236,17 @@ bool independent(const Circuit& c, const Evaluate& evaluate, Results& out, RunSt
             method = "difference(" + (leg%2 ? method + "," + work.method : work.method + "," + method) + ")";
         });
     }
-    for (const auto& [groups, queries] : retry) {
+    // Try the scalar laws before a joint retry. The latter may still
+    // lose small increments when both absolute endpoints round alike.
+    spanning.clear();
+    for (const auto& [_,queries] : retry) for (int i : queries) {
+        total.measured_by[i].clear();
+        spanning.push_back(i);
+    }
+    regional_traces(c,spanning,out,total.measured_by);
+    for (auto& [groups, queries] : retry) {
+        std::erase_if(queries,[&](int i){ return !total.measured_by[i].empty(); });
+        if (queries.empty()) continue;
         prepare(groups.first, groups.second);
         for (int i : queries) {
             auto& q = part.queries.emplace_back(c.queries[i]);

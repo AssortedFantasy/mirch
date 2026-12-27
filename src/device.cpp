@@ -46,9 +46,9 @@ void pair(PartialWriter& a, int p, int n, int cp, int cn, double value) {
     slope(a, p, n, cn, -value);
 }
 
-void capacitor(DeviceOutput& s, const Vec& x, int p, int n, double c) {
+void capacitor(DeviceOutput& s, const Vec& x, int p, int n, double c, const DCNodes* wide = nullptr) {
     if (p == n || c == 0) return;
-    if (!s.split_storage) flow(s.q, p, n, c * (get(x, p) - get(x, n)));
+    if (!s.split_storage) flow(s.q, p, n, c * (wide ? wide->drop(p,n) : get(x,p)-get(x,n)));
     pair(s.dq, p, n, p, n, c);
 }
 
@@ -70,17 +70,18 @@ void diode(DeviceOutput& s, Vec* currents, const Device& d, int p, int n, double
     pair(s.df, p, n, p, n, g);
 }
 
-void mos(DeviceOutput& s, Vec* currents, const Device& d, const Vec& x) {
+void mos(DeviceOutput& s, Vec* currents, const Device& d, const Vec& x,
+         const DCNodes* wide = nullptr, DCBalance* dc = nullptr) {
     const auto [drain, gate, source, body] = d.pin;
     const auto& m = d.model;
     // Overlap capacitors stay attached to the physical pins on reversal.
-    capacitor(s, x, gate, source, m.cgs);
-    capacitor(s, x, gate, drain, m.cgd);
+    capacitor(s, x, gate, source, m.cgs, wide);
+    capacitor(s, x, gate, drain, m.cgd, wide);
     if (drain == source) return;
 
     // Transform to an n-channel device with nonnegative internal Vds.
     const double sign = d.kind == Kind::NMOS ? 1 : -1;
-    const auto [v, over, body_factor, threshold] = level1_bias(d,x);
+    const auto [v, over, body_factor, threshold] = level1_bias(d,x,wide);
     const double dir = v < 0 ? -1 : 1;
     const double vd = std::abs(v);
 
@@ -98,7 +99,7 @@ void mos(DeviceOutput& s, Vec* currents, const Device& d, const Vec& x) {
     const double gs = -(gds + gm + gmb);
     if (!std::isfinite(i) || !std::isfinite(gs) || !std::isfinite(over)) invalid(d);
     // Use physical pin order even at cutoff to preserve the matrix pattern.
-    current(s, currents, drain, source, sign * dir * i);
+    current(s, currents, drain, source, sign * dir * i, dc);
     slope(s.df, drain, source, drain, v < 0 ? -gs : gds);
     slope(s.df, drain, source, gate, dir * gm);
     slope(s.df, drain, source, source, v < 0 ? -gds : gs);
@@ -149,8 +150,8 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
         break;
     }
     case Kind::C:
-        if (d.source.wave != Wave::DC) capacitor(s, x, p, n, storage(d,physics_time));
-        else if constexpr (bind) capacitor(s, x, p, n, op.value);
+        if (d.source.wave != Wave::DC) capacitor(s, x, p, n, storage(d,physics_time), wide);
+        else if constexpr (bind) capacitor(s, x, p, n, op.value, wide);
         else if (!s.split_storage && p != n && op.value != 0) flow(s.q, p, n, op.value*v);
         break;
     case Kind::I:
@@ -193,7 +194,7 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
     }
     case Kind::NPN:
     case Kind::PNP:
-        stamp_bipolar(d, x, s, currents);
+        stamp_bipolar(d, x, s, currents, wide);
         break;
     case Kind::D:
         if (p != n) {
@@ -222,7 +223,7 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
         if (d.model.level != 1)
             throw Error("E_MODEL", d.origin + " " + d.name + " unsupported MOS level " +
                         std::to_string(d.model.level));
-        mos(s, currents, d, x);
+        mos(s, currents, d, x, wide, dc);
         break;
     case Kind::Physics:
         // A thermal case has no electrical voltage drop. Its first two
@@ -254,9 +255,7 @@ void assemble(const Circuit& c, const Vec& x, double time, System& s, Vec* curre
     s.df.clear();
     s.dq.clear();
     DeviceOutput out(s);
-    if (dc) dc->begin();
     for (const auto& d : c.devices) apply<true,false>(c,d,d,x,time,time,out,currents,wide,dc);
-    if (dc) dc->finish(s);
     finish(c,s);
 }
 

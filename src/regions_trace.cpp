@@ -1,5 +1,5 @@
 #include "regions_trace.hpp"
-#include "pulse_wave.hpp"
+#include "pulse_load.hpp"
 #include "extraction/periodic.hpp"
 
 namespace mirch {
@@ -16,7 +16,16 @@ using pulse::Phase;
 struct Tap {
     const Source* drive = nullptr;
     Real dc = 0, gain = 0, conductance = 0, cap = 0, initial = 0, tau = 0, correction = 0;
-    bool valid = true;
+    bool valid = true, simple = true;
+    double resistor = 0;
+
+    // Compare the original component and waveform parameters. Equal
+    // rounded time constants alone cannot establish cancellation.
+    bool matches(const Tap& other) const {
+        return valid && other.valid && simple && other.simple && cap && cap==other.cap &&
+               resistor==other.resistor && gain==other.gain && drive && other.drive &&
+               drive->wave==other.drive->wave && drive->args==other.drive->args;
+    }
 
     void add(const Device& d, Real scale) {
         if (d.kind == Kind::V && d.pin[0] < 0) scale = -scale;
@@ -33,6 +42,28 @@ struct Tap {
 
     Real at(double t) const { return drive ? dc+gain*drive->at(t,0) : dc; }
 
+    // Limit the translation to a voltage present in every drive
+    // endpoint and in the initial state. A large DC supply canceled
+    // by an opposing current need not imply a large observed voltage.
+    Real common() const {
+        Real nearest=dc;
+        auto include=[&](Real v) {
+            if ((v>0)!=(nearest>0)) nearest=0;
+            if (std::abs(v)<std::abs(nearest)) nearest=v;
+        };
+        include(initial);
+        if (drive) {
+            const auto& args=drive->args;
+            if (drive->wave==Wave::Pulse) {
+                include(dc+gain*args[0]);
+                include(dc+gain*args[1]);
+            } else {
+                for (size_t i=1; i<args.size(); i+=2) include(dc+gain*args[i]);
+            }
+        }
+        return nearest;
+    }
+
     void finish(bool given) {
         if (!(conductance > 0)) { valid = false; return; }
         dc = (dc+correction)/conductance;
@@ -47,6 +78,16 @@ struct Arc {
     Phase p;
     Real x;
     Real at(Real t) const { return p.tau ? p.load(x,t) : p.input(t); }
+    Real area(Real l, Real r) const {
+        Real dt=r-l;
+        if (!p.tau) return dt*std::midpoint(at(l),at(r));
+        Real z=dt/p.tau;
+        if (z<1e-3L) return p.short_area(x,l,r,1,0);
+        // Average the local ramp response without subtracting two
+        // primitives measured all the way from the phase origin.
+        Real y=at(l), phi=Phase::ramp(z);
+        return dt*(y+(p.input(l)-y)*phi+p.slope()*dt*(.5L-phi/z));
+    }
     Real tail() const { return p.tau ? (p.u-x)/p.tau-p.slope() : 0; }
     Real derivative(Real t) const {
         if (!p.tau) return p.slope();
@@ -131,7 +172,10 @@ struct Calendar {
         } else {
             for (double t=0; t<end;) {
                 if (parts.size()>=4096) return false;
-                double u=std::min(double(end),drive->next(t));
+                double u=drive->next(t);
+                // Clip the original PWL span in extended precision
+                // when the stop lies inside the last ramp.
+                if (!std::isfinite(u) || (drive->wave==Wave::Pulse && u>end)) u=double(end);
                 if (!(t<u)) return false;
                 parts.push_back({t,u,tap.at(t),tap.at(u)});
                 t=u;
@@ -176,8 +220,19 @@ struct Response {
         return 0;
     }
 
-    bool build(const Tap& a, const Tap& b, const Options& opt) {
+    bool build(Tap a, Tap b, const Options& opt) {
         if (!a.valid || !b.valid || (!a.drive && !b.drive)) return false;
+        // Subtract a common DC component before adding the excitation.
+        // Adding a nanovolt to 10^12 V erases it even in extended precision.
+        if ((a.dc>0)==(b.dc>0) && a.dc && b.dc) {
+            Real u=a.common(), v=b.common();
+            Real reference=std::abs(u)<std::abs(v) ? u : v;
+            for (Tap* tap : {&a,&b}) {
+                tap->dc-=reference;
+                if (opt.given && tap->cap) tap->initial-=reference;
+                else tap->initial=tap->at(0);
+            }
+        }
         bool repeat = true;
         Real first=infinity;
         for (const Tap* tap : {&a,&b}) if (tap->drive) {
@@ -255,6 +310,32 @@ struct Response {
         f.b.x=f.at_rest ? f.b.p.u : f.b.x+n.at(t);
         f.start=origin+t;
         return f;
+    }
+
+    // A sampled leg lost scale against the difference. Reconstruct
+    // the requested linear functional of the finite ramp response.
+    bool linear(const Query& q, Result& out) const {
+        if (period) return false;
+        if (q.metric==Metric::Value) {
+            for (const auto& f:prefix) if (q.at<=f.start+f.width()) {
+                double value=double(f.at(Real(q.at)-f.start));
+                if (!std::isfinite(value)) return false;
+                out=Result{unit(q),value};
+                return true;
+            }
+            return false;
+        }
+        Real value=0, correction=0;
+        for (const auto& f:prefix) {
+            Real l=std::max(0.L,q.from-f.start), r=std::min(f.width(),q.to-f.start);
+            if (l>=r) continue;
+            Real term=f.a.area(l,r)-f.b.area(l,r), sum=value+term;
+            correction+=std::abs(value)>=std::abs(term) ? (value-sum)+term : (term-sum)+value;
+            value=sum;
+        }
+        if (!std::isfinite(double(value+correction))) return false;
+        out=Result{unit(q),double(value+correction)};
+        return true;
     }
 
     Real guard() const { return jitter+256*std::numeric_limits<Real>::epsilon()*scale; }
@@ -436,23 +517,36 @@ void regional_traces(const Circuit& c, const vector<int>& candidates, Results& o
         auto& tap=taps[slot[i]];
         int j=d.pin[k^1];
         if (d.kind==Kind::R && d.value>0 && (j<0 || clamp[j])) {
+            if (tap.resistor) tap.simple=false;
+            tap.resistor=d.value;
             tap.conductance+=1.L/d.value;
             if (j>=0) tap.add(*clamp[j],1.L/d.value);
         } else if (d.kind==Kind::C && d.source.wave==Wave::DC && d.value>0 && j<0) {
             Real v=k ? -d.ic : d.ic;
+            if (tap.cap) tap.simple=false;
             if (c.opt.given && tap.cap && tap.initial!=v) tap.valid=false;
             tap.initial=v;
             tap.cap+=d.value;
-        } else if (d.kind==Kind::I) tap.add(d,k ? 1:-1);
-        else tap.valid=false;
+        } else if (d.kind==Kind::I) {
+            tap.simple=false;
+            tap.add(d,k ? 1:-1);
+        } else tap.valid=false;
     }
     for (auto& tap:taps) tap.finish(c.opt.given);
     for (int i:candidates) {
         const auto& q=c.queries[i];
-        if (q.metric!=Metric::Rise && q.metric!=Metric::Fall &&
+        bool linear=q.metric==Metric::Value || q.metric==Metric::Integral;
+        if (!linear && q.metric!=Metric::Rise && q.metric!=Metric::Fall &&
             q.metric!=Metric::Min && q.metric!=Metric::Max) continue;
+        const auto& a=taps[slot[q.index]];
+        const auto& b=taps[slot[q.negative]];
+        if (!linear && a.matches(b) && pulse::free_decay(a.tau,a.initial-b.initial,q,out[i])) {
+            methods[i]="difference-decay";
+            continue;
+        }
         Response wave;
-        if (wave.build(taps[slot[q.index]],taps[slot[q.negative]],c.opt) && Search{wave,q}.run(out[i]))
+        if (!wave.build(a,b,c.opt)) continue;
+        if (linear ? wave.linear(q,out[i]) : Search{wave,q}.run(out[i]))
             methods[i]=wave.period ? "difference-periodic" : "difference-ramp";
     }
 }

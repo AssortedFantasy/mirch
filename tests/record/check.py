@@ -44,6 +44,17 @@ assert r["request"]["asks"] == [args[-1]] and r["request"]["overrides"] == [args
 assert r["experiment"]["queries"][-1]["at"] == 2e-6
 assert r["experiment"]["derived"][0]["inputs"] == ["low","high"]
 assert run("check", *args, "--record")["record"] == r
+# The lightweight mode fingerprints the same bytes without binding its
+# output to a specific solver build or requiring the full source record.
+lite = dict(schema="mirch.inputs.v1", inputs=r["inputs"])
+assert run("--inspect", *args, "--record-inputs")["record"] == lite
+assert run("check", *args, "--record-inputs")["record"] == lite
+case = run(*args, "--record-inputs", code=1)
+assert case["record"] == lite and case["results"] == plain["results"]
+for flags in (("--record",), ("--inspect", filt, "dut"), ("sensitivity", filt)):
+    proc = subprocess.run([exe, *flags, "--record-inputs"], capture_output=True, timeout=10)
+    assert proc.returncode == 2 and b"E_OPTION" in proc.stderr, flags
+
 
 with tempfile.TemporaryDirectory(prefix="mirch record λ ") as tmp:
     root = Path(tmp)

@@ -123,3 +123,13 @@ The two commands after the first deliberately challenge that build.
 Use `--case` with the reported index to print the input and both port
 lists. The default seed is 148250. Record the seed, Python version and
 revision if you change the draw.
+
+A follow-up checks reciprocity of normalized transmission in passive RC
+networks. At an impedance ratio of 10³⁰, a tiny voltage error can matter
+in one direction when it looks negligible in the other. The check allows
+1e−8 relative discrepancy plus eight units of extended-precision roundoff
+at one volt incident, applied to both voltage ratios. On the same
+extended contact grid, 3,151 cases passed and 161 reported unresolved
+residuals, including all four inaccurate cases above. All 396 ordinary
+contacts and 600 ordinary meshes still passed. Reciprocal errors can
+survive this check. A deep null may also produce an explicit failure.

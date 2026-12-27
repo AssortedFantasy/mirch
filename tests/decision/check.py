@@ -1,7 +1,10 @@
 """Exercise decision refinement, elimination and inconclusive outcomes."""
 
+from contextlib import redirect_stdout, redirect_stderr
+import io
 import json
 import math
+import os
 from pathlib import Path
 import random
 import subprocess
@@ -55,7 +58,7 @@ def test_reactivation(levels):
     # A previously excluded C must get back into play.
     series = {"a": [0, 0, 0, 9.02, 9.01, 9], "b": [1, 1, 1, 8.02, 8.01, 8], "c": [3] * 6}
 
-    def simulate(command, selected, goals, cases, levels, history, timeout):
+    def simulate(command, selected, goals, cases, levels, history, timeout, inputs):
         for key in selected:
             index = len(history[key])
             history[key].append(dict(status="ok", method="mock", steps=index+1, values={"x": series[key][index]}))
@@ -75,7 +78,7 @@ def test_reactivation(levels):
 def test_plateau(levels):
     # Loose tolerances select a shared grid. Rival a appears to fail its
     # limit until the first real refinement. A finer run reverses that.
-    def simulate(command, selected, goals, cases, levels, history, timeout):
+    def simulate(command, selected, goals, cases, levels, history, timeout, inputs):
         for key in selected:
             i = len(history[key])
             grid = max(i-2, 0)
@@ -247,6 +250,71 @@ os.execv({str(exe)!r}, [{str(exe)!r}, *args])
     assert duplicate.returncode == 2 and "one --osdi" in json.loads(duplicate.stdout)["error"]
 
 
+def test_input_versions(exe, root, levels):
+    # Mutate just one invocation and undo before the parent sees its output.
+    # Every measurement comes from the actual solver.
+    def replaced(args, path, data, stage, occurrence):
+        old, stamp = path.read_bytes(), path.stat()
+        actual_run = subprocess.run
+        count = 0
+
+        def invoke(command, *a, **kw):
+            nonlocal count
+            if stage in command:
+                count += 1
+            if stage not in command or count != occurrence:
+                return actual_run(command, *a, **kw)
+            path.write_bytes(data)
+            try:
+                os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                return actual_run(command, *a, **kw)
+            finally:
+                path.write_bytes(old)
+                os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+        output = io.StringIO()
+        argv = ["compare", *map(str, args), "--json", "--reuse", "--mirch", str(exe)]
+        with patch.object(subprocess, "run", invoke), patch.object(sys, "argv", argv), \
+                redirect_stdout(output), redirect_stderr(io.StringIO()):
+            try:
+                decision.main()
+            except SystemExit as e:
+                assert e.code == 2, output.getvalue()
+        row = json.loads(output.getvalue())
+        assert row["status"] == "invalid" and row["winner"] is None, row
+        assert str(path) in row["error"] and "changed" in row["error"], row
+
+    deck = root / "revision.mi"
+    old = Path(__file__).with_name("revisions.mi").read_bytes()
+    new = old.replace(b"1V", b"450mV").replace(b"1nF", b"3nF")
+    args = [deck, "--b", "drive.value=.95V", "store.value=1.2nF", "--energy", "q", "drive", "1pJ"]
+    for data, joules in ((old, 1e-9), (new, .45**2 * 3e-9 * (1 - math.exp(-50/3)))):
+        deck.write_bytes(data)
+        row = json.loads(subprocess.check_output([exe, "compare", *args, "--json"], timeout=10))
+        assert row["winner"] == "A", row
+        assert math.isclose(row["history"]["A"][0]["values"]["drive.energy"], joules)
+    deck.write_bytes(old)
+    replaced(args, deck, new, "--batch", 1)
+    replaced(args, deck, new, "--inspect", 2)
+
+    # Identical relative filenames under distinct roots are independent.
+    # Catch a same-size change to a nested include between refinements.
+    for name, load in (("left", "1k"), ("right", "2k")):
+        folder = root / name
+        (folder / "models").mkdir(parents=True)
+        (folder / "cell.cir").write_text(
+            'V1 a 0 1\n.include "models/rail.inc"\nC1 b 0 1p ic=0\n'
+            '.tran to=8n init=given\n.measure t v(b) rise=1 level=.5\n')
+        (folder / "models/rail.inc").write_text('.include "load.inc"\n')
+        (folder / "models/load.inc").write_text(f"R1 a b {load}\n")
+    plan = root / "different.json"
+    plan.write_text(json.dumps(dict(cases={k: {"deck": f"{k}/cell.cir"} for k in ("left", "right")},
+                                    goals={"t": dict(unit="s", prefer="min", margin=1e-12)}, levels=levels)))
+    row = json.loads(subprocess.check_output([exe, "compare", plan, "--reuse"], timeout=10))
+    assert row["winner"] == "left", row
+    replaced([plan], root / "left/models/load.inc", b"R1 a b 3k\n", "--batch", 2)
+
+
 def test_typed(exe):
     deck = ROOT / "tests/mi_experiment/filter.mi"
     edits = ("--vary", "dut.c", "1nF", "2nF")
@@ -384,3 +452,4 @@ if __name__ == "__main__":
         test_direct(Path(sys.argv[1]).absolute(), Path(tmp))
         test_library(Path(sys.argv[1]).absolute(), Path(tmp))
         test_typed(Path(sys.argv[1]).absolute())
+        test_input_versions(Path(sys.argv[1]).absolute(), Path(tmp), levels)

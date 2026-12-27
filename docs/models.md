@@ -94,7 +94,8 @@ out/models/mirch models/bsim4/mirror.cir
 
 The examples run offline with a POSIX shell and the usual GNU/Linux
 runtime libraries. Keep the installed files together for local use on a
-compatible machine. The `compare` command also needs Python. Use only
+compatible machine. The `compare` command also needs Python and the OpenSSL 3
+runtime for [source fingerprints](stream.md#pass-a-run-to-another-engineer). Use only
 trusted builds. The launcher loads native code from its own
 `bsimcmg.osdi`. A circuit can name a file containing model parameters.
 The launcher selects the executable module. The standard `make` target

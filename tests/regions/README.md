@@ -24,7 +24,7 @@ doesn't count as a rising arrival, leaving 999,999,999 rises.
 
 The [regional solver](../../src/regions.cpp) keeps every electrical
 region, including the ones no probe reads. Direct point and integral
-measurements can use separate grids with a [joint retry](../differential/README.md)
+measurements can use separate grids with a [retry](../differential/README.md)
 when subtraction could lose accuracy. Subtracting two peak heights or
 two arrival times would answer a different question.
 
@@ -50,6 +50,22 @@ then search the resulting monotone arcs in time order. Clip extrema
 to the window. Count arrivals on the full arcs and intersect each event
 with the closed window. A shared knot contributes at most once.
 The method appears as `difference-ramp`.
+
+For point and integral retries on finite ramps, the same responses
+let Mirch remove a shared DC component **before** applying the varying
+drive. The [test](check.py) deliberately combines a 1 nA current
+triangle, 1 Ω resistance and 1 F capacitance with an independent
+10¹² V offset. This arithmetic stress case has a 0.51012 nV peak.
+In an early trial both joint integration and separate extended-precision
+responses returned zero. The translated calculation recovers the peak,
+a crossing, a point and both full and narrow integrals. This requires
+the small drive to survive input representation in the first place.
+
+When two simple RC taps have identical components, polarity and drive
+parameters, their forced responses cancel. The difference is a single
+free decay of the starting voltage mismatch. `difference-decay` uses
+this identity, including when a late value rounds to zero. A positive
+initial mismatch never crosses zero at a finite time.
 
 ## Which cycles matter?
 
@@ -118,7 +134,7 @@ and each voltage a 50 µV budget. All trials passed. The reference shares
 physical inputs and code with the candidates. Use the independent
 calculation above for the billion-cycle case.
 
-| Script | Base 5691704, median ms (range) | 1348a43, median ms (range) | Worst budget fraction, base / new | Peak child KiB, base / new |
+| Script | Base 5691704, median ms (range) | Composed response, median ms (range) | Worst budget fraction, base / new | Peak child KiB, base / new |
 |---|---:|---:|---:|---:|
 | One case | 43.13 (40.51–46.34) | 27.69 (26.10–30.65) | .01556 / .00023 | 14,336 / 14,592 |
 | Six cases | 123.52 (115.11–137.87) | 30.85 (29.80–35.78) | .02365 / .00033 | 14,336 / 14,080 |

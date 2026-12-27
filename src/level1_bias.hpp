@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "dc.hpp"
 #include <cmath>
 
 namespace mirch {
@@ -10,16 +10,19 @@ struct Level1Bias {
 };
 
 // N-channel coordinates. The active source changes on reversal.
-inline Level1Bias level1_bias(const Device& d, const Vec& x) {
+inline Level1Bias level1_bias(const Device& d, const Vec& x, const DCNodes* wide = nullptr) {
     const auto [drain, gate, source, body] = d.pin;
     const auto& m = d.model;
     const double sign = d.kind == Kind::NMOS ? 1 : -1;
-    const double v = sign * (get(x, drain) - get(x, source));
-    const double vs = get(x, v < 0 ? drain : source);
-    double over = sign * (get(x, gate) - vs - m.vto);
+    auto drop = [&](int a, int b) {
+        return wide ? wide->drop(a,b) : get(x,a)-get(x,b);
+    };
+    const double v = sign * drop(drain,source);
+    const int active = v < 0 ? drain : source;
+    double over = sign * (drop(gate,active) - m.vto);
     double body_factor = 0, shift = 0;
     if (m.gamma != 0) {
-        const double vsb = sign * (vs - get(x, body));
+        const double vsb = sign * drop(active,body);
         const double root = std::sqrt(m.phi);
         if (vsb >= 0) {
             const double r = std::sqrt(m.phi + vsb);

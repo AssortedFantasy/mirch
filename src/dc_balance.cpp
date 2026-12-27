@@ -14,6 +14,9 @@ std::unique_ptr<DCBalance> DCBalance::make(const Circuit& c, double rmin, double
         case Kind::R: case Kind::C: case Kind::L: case Kind::K:
         case Kind::V: case Kind::I: case Kind::E: case Kind::G:
         case Kind::D: break;
+        case Kind::NMOS: case Kind::PMOS:
+            if (d.model.level != 1 || d.physics) return {};
+            break;
         default: return {};
         }
     }

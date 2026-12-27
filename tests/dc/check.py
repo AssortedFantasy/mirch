@@ -275,7 +275,67 @@ Da sensor 0 mod
 """, {"bias": .1, "diff": .1*current}, abs_tol=0)
 
 
+def transistor_contacts(binary):
+    # A DC common-mode shift must leave both the channel current and
+    # the linearized transconductance unchanged. The implicit drain drop
+    # is v = 0.1 - R*beta*v*(0.5 - v/2). Iterate the scalar load line,
+    # whose slope magnitude is bounded by 5e-12 on [0, 0.1].
+    lead, beta = 1e-6, 1e-5
+    v = .1
+    for _ in range(3):
+        current = beta*v*(.5 - v/2)
+        v = .1 - lead*current
+    ac_current = beta*v/(1 + lead*beta*(.5-v))
+    for sign, kind in ((1, "nmos"), (-1, "pmos")):
+        for base, pins in ((48, "d g s"), (-1024, "s g d")):
+            network = f"""Vbase s 0 {base}
+Vdrain rail s {sign*.1}
+Vgate g s {sign*.9} ac 1
+Rlead rail d 1u
+M1 {pins} s m
+.model m {kind} (level=1 vto={sign*.4} kp=10u gamma=.25 phi=.6)
+"""
+            run(binary, network + """.op
+.measure lead v(rail,d)
+.measure vds v(d,s)
+.measure supply i(Vdrain)
+""", {"lead": sign*lead*current, "vds": sign*v, "supply": -sign*current}, abs_tol=0)
+            run(binary, network + ".ac freq=1k\n.measure gain i(Vdrain) real\n",
+                {"gain": -ac_current}, abs_tol=0)
+
+        # At fixed gate and source, an off or saturated drain has an
+        # affine current even if its voltage changes by hundreds of volts.
+        for gate in (0, .51):
+            sat = 100e-6*max(gate-.5, 0)**2/2
+            target = (600 - 1000*sat)/(1 + .002*1000*sat)
+            run(binary, f"""Vdd rail 0 {sign*1200}
+Vgate in 0 {sign*gate}
+Rd rail d 2k
+Rs d 0 2k
+M1 d in 0 0 m
+.model m {kind} (level=1 vto={sign*.5} kp=100u lambda=.002)
+.op
+.measure out v(d)
+""", {"out": sign*target}, rel_tol=1e-13)
+
+    # At the intrinsic bipolar terminals Vbc is zero. Add the calculated
+    # drop of the collector contact to the external voltage.
+    vt = 300.15*1.38064852e-23/1.6021766208e-19
+    forward = 1e-16*math.expm1(.65/vt)
+    for sign, kind in ((1, "npn"), (-1, "pnp")):
+        run(binary, f"""Vbase e 0 48
+Vc c e {sign*(.65 + lead*forward)}
+Vb b e {sign*.65}
+Q1 c b e q
+.model q {kind} (is=1e-16 bf=100 rc=1u)
+.op
+.measure collector i(Vc)
+.measure base i(Vb)
+""", {"collector": -sign*forward, "base": -sign*forward/100}, abs_tol=0)
+
+
 def main(binary):
+    transistor_contacts(binary)
     weak_returns(binary)
     sub_ulp_drops(binary)
     differential_steps(binary)

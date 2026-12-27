@@ -1,5 +1,6 @@
 #include "device_plan.hpp"
 #include "bipolar.hpp"
+#include "dc.hpp"
 
 #include <cmath>
 
@@ -61,13 +62,14 @@ Jet depletion(Jet v, double cap, double potential, double grade, double knee) {
 
 } // namespace
 
-void stamp_bipolar(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents) {
+void stamp_bipolar(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents, const DCNodes* wide) {
     auto [c,b,e,sub] = d.pin;
     const auto& m = *d.model.bipolar;
     double sign = d.kind == Kind::NPN ? 1 : -1;
     double area = d.value;
-    Jet be{sign*(get(x,b)-get(x,e)),1,0};
-    Jet bc{sign*(get(x,b)-get(x,c)),0,1};
+    auto drop = [&](int p, int n) { return wide ? wide->drop(p,n) : get(x,p)-get(x,n); };
+    Jet be{sign*drop(b,e),1,0};
+    Jet bc{sign*drop(b,c),0,1};
     Jet forward = junction(be,m.nf*m.vt,m.is);
     Jet reverse = junction(bc,m.nr*m.vt,m.is);
     Jet ibf = forward/m.bf + junction(be,m.ne*m.vt,m.ise);
@@ -140,7 +142,7 @@ void stamp_bipolar(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents
     if (m.iss || m.cjs) {
         int other = m.subs > 0 ? c : b;
         double polarity = sign*m.subs;
-        Jet v{polarity*(get(x,sub)-get(x,other)),1,0};
+        Jet v{polarity*drop(sub,other),1,0};
         Jet i = junction(v,m.ns*m.vt,m.iss);
         Jet q = depletion(v,m.cjs,m.vjs,m.mjs,0);
         auto substrate = [&](int row, double mult) {

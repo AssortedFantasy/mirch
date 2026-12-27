@@ -102,11 +102,12 @@ def invoke(args, *tokens):
     return result.stdout
 
 
-def inspect(args, cases):
+def inspect(args, cases, inputs):
     controls, queries, sources = [], {}, {}
     for case, spec in cases.items():
         edits = [f"{k}={v}" for k, v in spec.get("set", {}).items()]
-        row = json.loads(invoke(args, "--inspect", *args.binding, args.input, *edits))
+        row = json.loads(invoke(args, "--inspect", "--record-inputs", *args.binding, args.input, *edits))
+        inputs.check(row, args.input, f"{case} inspection")
         observations = row["queries"] + [dict(q, metric="derived") for q in row.get("derived", [])]
         if row["analysis"] != "tran":
             raise ValueError("comparison currently requires a transient deck")
@@ -125,11 +126,11 @@ def inspect(args, cases):
     return levels, {q["name"]: q for q in queries}, sources
 
 
-def build(args):
+def build(args, inputs):
     cases = alternatives(args)
     if args.input == "-":
         raise ValueError("direct comparisons require a deck path. Use - for a JSON plan on stdin")
-    levels, queries, sources = inspect(args, cases)
+    levels, queries, sources = inspect(args, cases, inputs)
     spelling = {canonical(args, name): name for name in queries}
     goals = {}
     amounts = []

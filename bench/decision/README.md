@@ -94,6 +94,36 @@ out/mirch-models compare models/osdi/inverter.cir --vary Cload.c 1f 2f \
   --minimize fall_time 0.2ps --energy charge Vdd 1aJ --osdi "$library"
 ```
 
+## When a file changes during comparison
+
+An editor or generator can replace a deck between inspection and a solve.
+Consider [one discharged RC load](../../tests/decision/revisions.mi).
+In 50 µs the source delivers almost C × V².
+
+```sh
+out/mirch compare tests/decision/revisions.mi \
+  --b drive.value=.95V store.value=1.2nF --energy q drive 1pJ
+out/mirch compare tests/decision/revisions.mi --a rail=450mV load=3nF \
+  --b drive.value=.95V store.value=1.2nF --energy q drive 1pJ
+```
+
+Both versions prefer A. Its energy falls from 1 nJ to about 0.6075 nJ.
+B takes 1.083 nJ both times. Multiply the first version's 1 V by the
+second version's 1.35 nC and the resulting 1.35 nJ makes B look better.
+Every numerical refinement can agree on the wrong choice.
+
+`compare` checks the [source fingerprints](../../docs/stream.md#pass-a-run-to-another-engineer)
+of each inspection and solve. This requires the OpenSSL 3 runtime.
+If a source path supplies different bytes, the comparison exits 2.
+With `--json`, look for `status=invalid` and a null winner. Repeat the run
+with stable inputs. The [regression](../../tests/decision/check.py) also
+changes a nested include and restores it before the caller sees the reply.
+
+The check uses absolute path spellings. Distinct names for a file can
+evade it. It cannot detect a set of mixed revisions already present at
+first read. Keep the executable and trusted modules fixed. To archive
+inputs and replay individual cases, use the [study runner](../../tools/study.md).
+
 ## How narrow can the driver be?
 
 Choose a width to save energy subject to an arrival deadline. Here t50 is the

@@ -1,0 +1,9 @@
+# A generator can change the defaults between inspection and simulation.
+param rail = 1V
+param load = 1nF
+net src, out
+drive = V(src, 0, rail)
+feed = R(src, out, 1kOhm)
+store = C(out, 0, load)
+step = tran(stop=50us, start=discharged)
+q = integral(step.i(drive))

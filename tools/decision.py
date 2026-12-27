@@ -139,7 +139,27 @@ def parse(plan, root):
     return goals, levels, cases
 
 
-def run_batch(command, selected, goals, cases, levels, history, timeout):
+class Inputs:
+    """Each source path may supply only one version during a comparison."""
+
+    def __init__(self):
+        self.files = {}
+
+    def check(self, row, path, where):
+        files = row.get("record", {}).get("inputs")
+        require(files and Path(files[0]["path"]).absolute() == Path(path).absolute(),
+                f"{where} missing source record for {path}")
+        for entry in files:
+            # The record describes the bytes parsed by this invocation.
+            # Looking at the file on disk now could miss an edit and undo.
+            source = Path(entry["path"]).absolute()
+            digest = entry["sha256"]
+            previous, first = self.files.setdefault(source, (digest, where))
+            require(previous == digest, f"{source} changed between {first} and {where}. "
+                    "Repeat the comparison with stable inputs.")
+
+
+def run_batch(command, selected, goals, cases, levels, history, timeout, inputs):
     # Multiple measured edges of the same circuit must see exactly the same
     # accepted grid. Group identical requests, including their level.
     groups = {}
@@ -152,7 +172,7 @@ def run_batch(command, selected, goals, cases, levels, history, timeout):
         line = " ".join([json.dumps(path, ensure_ascii=False), *edits, *controls])
         groups.setdefault(line, []).append(key)
     requests = [f"d{i} {line}\n" for i, line in enumerate(groups)]
-    proc = subprocess.run(command, input="".join(requests), text=True,
+    proc = subprocess.run([*command, "--record-inputs"], input="".join(requests), text=True,
                           capture_output=True, timeout=timeout)
     lines = proc.stdout.splitlines()
     require(len(lines) == len(groups), f"truncated batch (exit {proc.returncode}) {proc.stderr[-500:]}")
@@ -160,6 +180,9 @@ def run_batch(command, selected, goals, cases, levels, history, timeout):
     for i, (line, keys) in enumerate(zip(lines, groups.values())):
         row = json.loads(line, object_pairs_hook=unique)
         require(row["case"] == f"d{i}", f"unexpected case for {keys}")
+        if row["solve"] != "not_run":
+            case = keys[0]
+            inputs.check(row, cases[case][0], f"{case} level {len(history[case]) + 1}")
         for key in keys:
             item = {"status": row["status"]}
             if row["status"] == row["solve"] == "ok":
@@ -368,7 +391,9 @@ def compare(left, right, goals, estimates, history):
     return details
 
 
-def decide(plan, root, command, *, exhaustive=False, timeout=120, automatic=False):
+def decide(plan, root, command, *, exhaustive=False, timeout=120, automatic=False, inputs=None):
+    if inputs is None:
+        inputs = Inputs()
     goals, levels, cases = parse(plan, root)
     objectives = {k: g for k, g in goals.items() if g.limit is None}
     history = {key: [] for key in cases}
@@ -412,7 +437,7 @@ def decide(plan, root, command, *, exhaustive=False, timeout=120, automatic=Fals
         selected = [k for k in cases if cases[k] in advancing]
         if not selected:
             break
-        rounds.append(run_batch(command, selected, goals, cases, levels, history, timeout))
+        rounds.append(run_batch(command, selected, goals, cases, levels, history, timeout, inputs))
         for key in selected:
             samples = history[key]
             if samples[-1]["status"] != "ok":
@@ -477,8 +502,9 @@ def main():
         require(number(args.timeout) > 0, "timeout must be positive")
         require(not args.race or args.mode == "--logic", "--race requires --logic")
         require(not args.osdi or len(args.osdi) == 1 and args.osdi[0], "supply one --osdi FILE")
+        inputs = Inputs()
         if args.direct:
-            plan, queries = cli.build(args)
+            plan, queries = cli.build(args, inputs)
             root = Path.cwd()
         else:
             path = Path(args.input)
@@ -490,7 +516,7 @@ def main():
         if args.reuse:
             command.append("--reuse")
         result = decide(plan, root, command, exhaustive=args.all, timeout=args.timeout,
-                        automatic=args.direct)
+                        automatic=args.direct, inputs=inputs)
         if args.binding:
             result.update(experiment=args.experiment, asks=args.ask, force_mi=args.mi)
         if args.osdi:
