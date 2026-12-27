@@ -129,32 +129,19 @@ Level1Ac eval_level1_ac(const Device& d, const Vec& x_dc, const DCNodes* wide,
     if (drain == source) return res;
     const auto& m = d.model;
     const double sign = d.kind == Kind::NMOS ? 1.0 : -1.0;
-    const double v = sign * drop_dc(x_dc, wide, drain, source);
-    const bool rev = v < 0;
+    // Use exactly the same branches and terminal drops as the forward stamp.
+    // A representable small overdrive can carry a real width derivative.
+    const auto bias = level1_bias(d, x_dc, wide);
+    const bool rev = bias.vds < 0;
     const int a = rev ? source : drain;
     const int s = rev ? drain : source;
     res.active_drain = a;
     res.active_source = s;
-    const double vd = std::abs(v);
-
-    const double vg = sign * drop_dc(x_dc, wide, gate, s);
-    double shift = 0, b1 = 0, b2 = 0, vsb = 0;
-    if (m.gamma != 0) {
-        vsb = sign * drop_dc(x_dc, wide, s, body);
-        const double root = std::sqrt(m.phi);
-        if (vsb >= 0) {
-            const double r = std::sqrt(m.phi + vsb);
-            shift = m.gamma * vsb / (root + r);
-            b1 = m.gamma / (2 * r);
-            b2 = -m.gamma / (4 * r * r * r);
-        } else {
-            shift = m.gamma * std::max(-root, vsb / (2 * root));
-            if (vsb > -2 * m.phi) b1 = m.gamma / (2 * root);
-        }
-    }
-    const double over = vg - sign * m.vto - shift;
+    const double vd = std::abs(bias.vds);
+    const double over = bias.over, b1 = bias.body_factor;
+    const double vsb = sign * drop_dc(x_dc, wide, s, body);
+    const double b2 = vsb >= 0 && m.gamma != 0 ? -0.5 * b1 / (m.phi + vsb) : 0;
     const double beta = m.kp * (d.w / d.l);
-    const double over_tol = 1e-14 * std::max(1.0, std::abs(vg) + std::abs(m.vto) + std::abs(shift));
 
     const long double dxd_r = comp_diff(x_ac, x_tail, a, s, 0);
     const long double dxd_i = comp_diff(x_ac, x_tail, a, s, 1);
@@ -188,12 +175,12 @@ Level1Ac eval_level1_ac(const Device& d, const Vec& x_dc, const DCNodes* wide,
             kink_rhss->push_back(std::move(krhs));
     };
 
-    if (std::abs(over) <= over_tol) {
+    if (over == 0) {
         // Exact threshold boundary (over = 0): channel current and AC transconductance
         // vanish, but d(gm)/d(over) (or d(gds)/d(over) at vd = 0) jumps across over = 0.
         if (dc_rhs && kink_rhss) {
             Vec krhs(dc_rhs->size(), 0.0);
-            if (vd > over_tol)
+            if (vd > 0)
                 push_hess(krhs, 0.0, beta * (1.0 + m.lambda * vd), 0.0, 0.0, b1, 0.0);
             else
                 push_hess(krhs, 0.0, 0.0, beta, -beta, b1, 0.0);
@@ -230,24 +217,31 @@ Level1Ac eval_level1_ac(const Device& d, const Vec& x_dc, const DCNodes* wide,
         push_hess(*dc_rhs, io, ioo, iod, idd, b1, b2);
         if (kink_rhss) {
             // Pinch-off boundary (vd == over > 0): second derivatives jump by +/- beta*(1+lambda*vd).
-            const double pinch_tol = 1e-14 * std::max(1.0, vd + over);
-            if (std::abs(vd - over) <= pinch_tol) {
+            if (vd == over) {
                 Vec krhs(dc_rhs->size(), 0.0);
                 const double jump = beta * mod;
                 push_hess(krhs, 0.0, jump, -jump, jump, b1, 0.0);
                 record_kink(std::move(krhs));
             }
-            // Source-drain reversal boundary (v == 0, over > 0): d(gds)/dv flips sign.
-            const double v_tol = 1e-14 * std::max(1.0, std::abs(get(x_dc, drain)) + std::abs(get(x_dc, source)));
-            if (vd <= v_tol && std::abs(2.0 * m.lambda * over - 1.0) > 1e-12) {
+            // For signed v = Vds, swapping the active source changes the
+            // reverse overdrive by -(1+b1)*v to first order. Thus the v²
+            // coefficients of Id/beta are λ*over - 1/2 and
+            // -λ*over - 1/2 - b1. Without modulation or body effect the
+            // two triode laws are the same polynomial through reversal.
+            if (vd == 0 && (m.lambda != 0 || b1 != 0)) {
                 Vec krhs(dc_rhs->size(), 0.0);
-                const double jump_idd = 2.0 * beta * (2.0 * m.lambda * over - 1.0);
+                const double jump_idd = 2.0 * beta * (2.0 * m.lambda * over + b1);
                 push_hess(krhs, 0.0, 0.0, 0.0, jump_idd, 0.0, 0.0);
                 record_kink(std::move(krhs));
             }
-            // Forward body-bias clip kink (vsb == -2*phi, s != body).
-            if (m.gamma != 0 && s != body &&
-                std::abs(vsb + 2.0 * m.phi) <= 1e-14 * std::max(1.0, 2.0 * m.phi)) {
+            // The forward-bias tangent joins the square root with equal
+            // first derivatives but zero curvature on the tangent side.
+            if (b2 != 0 && vsb == 0 && s != body) {
+                Vec krhs(dc_rhs->size(), 0.0);
+                push_hess(krhs, io, 0.0, 0.0, 0.0, b1, b2);
+                record_kink(std::move(krhs));
+            }
+            if (m.gamma != 0 && s != body && vsb == -2 * m.phi) {
                 Vec krhs(dc_rhs->size(), 0.0);
                 const double db1 = m.gamma / (2.0 * std::sqrt(m.phi));
                 const long double lr = comp_diff(lam_ac, lam_tail, a, s, 0);

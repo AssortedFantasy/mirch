@@ -1059,6 +1059,63 @@ M1 d g 0 0 nmod w=1u l=1u
     assert rp["status"] == "incomplete" and rp["results"]["out"]["status"] == "nonsmooth_operating_point"
 
 
+def test_channel_boundaries():
+    # Hold Vds at zero with a symmetric divider. Moving R2 through 1 kΩ
+    # exchanges drain and source. Check both sides using only forward runs.
+    def slopes(deck, left, right):
+        center = ac_eval(deck)["out"]["value"]
+        for step, ref in ((-0.001, left), (0.001, right)):
+            y = ac_eval(deck, f"R2.r={1000+step}")["out"]["value"]
+            check_close("one-sided slope", (y-center)/step, ref, atol=0, rtol=3e-6)
+        result = ac_grad(deck, ok=left == right)["results"]["out"]
+        if left == right:
+            check_close("smooth reversal", result["derivatives"]["R2.r"], left, atol=0, rtol=1e-12)
+        else:
+            assert result["status"] == "nonsmooth_operating_point", result
+            assert "derivatives" not in result
+
+    for sign, model in ((1, "nmos"), (-1, "pmos")):
+        channel = f"""Vp p 0 {sign} ac 1
+Vn n 0 {-sign}
+Vg g 0 {sign}
+R1 p d 1k
+R2 d n 1k
+M1 d g 0 0 nmod w=1u l=1u
+.model nmod {model} (level=1 vto={sign*0.5} kp=1m lambda=0)
+.ac freq=1k
+.measure out v(d) real
+"""
+        slopes(channel, 2.24e-4, 2.24e-4)
+        slopes(channel.replace("lambda=0", "lambda=1"), 2.88e-4, 1.60e-4)
+
+    # At Vsb=0 the body effect switches from a square root to its tangent.
+    body = """Vp p 0 1 ac 2
+Vn n 0 -1
+Vg g 0 1
+Vd d 0 1
+R1 p b 1k
+R2 b n 1k
+M1 d g 0 b nmod w=1u l=1u
+.model nmod nmos (level=1 vto=.5 kp=1m lambda=0 gamma=.4 phi=1)
+.ac freq=1k
+.measure out i(Vd) real
+"""
+    slopes(body, -9.5e-8, -7e-8)
+
+    # One representable step above threshold is a conducting channel.
+    vg = math.nextafter(0.5, 1.0)
+    weak = f"""Vd d 0 1
+Vg g 0 {vg:.17g} ac 1
+M1 d g 0 0 nch w=1u l=1u
+.model nch nmos level=1 vto=.5 kp=1m
+.ac freq=1k
+.measure out i(Vd) real
+"""
+    value = ac_grad(weak)["results"]["out"]
+    check_close("weak gm width", value["derivatives"]["M1.w"],
+                -1e3 * (vg - 0.5), atol=0, rtol=1e-12)
+
+
 def main():
     test_filter_mi_and_frequency()
     test_twin_t_notch_singularity()
@@ -1074,6 +1131,7 @@ def main():
     test_bode_sweep_reuse_and_invalidation()
     test_dc_adjoint_weak_return_and_reuse()
     test_level1_mos_kinks()
+    test_channel_boundaries()
     test_controlled_sources_and_errors()
 
 
