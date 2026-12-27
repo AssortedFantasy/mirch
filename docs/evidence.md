@@ -8,6 +8,7 @@ of the current comparisons. Use the
 
 | Question | Try it | What could invalidate the conclusion? |
 |---|---|---|
+| Can a colleague reproduce the fix? | [Board reset handoff](../bench/handoff/README.md) | The receiving team may assume a different supply model. |
 | Which pin should get a late signal? | [NAND input timing](../examples/mi/sky130/README.md) and [all receiver thresholds](../bench/decision/threshold.md) | The winner can reverse with process, temperature or input slew. |
 | Should I widen a transistor? | [Compare widths](../bench/decision/README.md) and [differentiate delay](../bench/gradients/README.md) | [A fresh glitch](../bench/session/which_transition.md) or [wrong integration window](../tests/mi_derived/README.md) changes the winner. |
 | Does a register keep its bit? | [SRAM writes](../bench/sram/README.md), [coupled disturbance](../bench/disturb/README.md), [hidden state](../tests/mi_experiment/README.md), [latch prebias](../tests/prebias/README.md) | [Disturbance bounds](../tests/disturb/README.md) only cover supported devices. A bit can flip and recover. |

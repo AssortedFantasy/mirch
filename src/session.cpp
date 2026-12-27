@@ -35,6 +35,7 @@ string lowercase(string text) {
 }
 
 double Device::* target(const Device& d, const string& suffix) {
+    if (suffix == "ic" && (d.kind == Kind::C || d.kind == Kind::L)) return &Device::ic;
     switch (d.kind) {
     case Kind::R: if (suffix == "r") return &Device::value; break;
     case Kind::C: if (suffix == "c") return &Device::value; break;
@@ -170,7 +171,10 @@ struct Session::Data {
         auto& d = circuit->devices[index];
         auto field = target(d, suffix);
         if (!field) return false;
-        if (d.kind != Kind::V && d.kind != Kind::I && d.kind != Kind::K && !(x > 0)) return false;
+        if (field == &Device::ic) {
+            if (!circuit->opt.given) return false;
+        } else if (d.kind != Kind::V && d.kind != Kind::I && d.kind != Kind::K && !(x > 0))
+            return false;
         changed.push_back({index, field, d.*field});
         d.*field = x;
         return true;

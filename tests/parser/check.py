@@ -47,6 +47,13 @@ C1 a 0 1e+3p
         cap, = run(binary, deck, "C1 a 0 1" + suffix + "\n.op\n")
         if cap["value"] != value:
             raise AssertionError(f"Wrong scale in {cap}")
+    storage = ".param bias=1\nC1 a 0 1n ic={bias}\nL1 a b 1m\n.tran to=1u init=given\n"
+    cap, coil = run(binary, deck, storage, "C1.ic=-2", "bias=5", "l1.IC=-3m")
+    assert (cap["ic"], coil["ic"]) == (-2, -.003)
+    moving, = run(binary, deck, "C1 a 0 c0=1n c1=3n t1=2u\n.tran to=2u init=given\n", "C1.ic=-1")
+    assert moving["ic"] == -1
+    run(binary, deck, case, "C1.ic=0", error="E_IC")
+    run(binary, deck, storage, "C1.ic=1", "c1.IC=2", error="E_OVERRIDE")
     run(binary, deck, "C1 a 0 1F\n.op\n", error="E_SCALE", detail="farads")
     run(binary, deck, "C1 a 0 1nF\n.op\n", error="E_SCALE")
     run(binary, deck, ".param load=1F\nC1 a 0 {load}\n.op\n", error="E_SCALE")

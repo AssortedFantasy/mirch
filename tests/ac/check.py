@@ -93,6 +93,44 @@ Rl out 0 1k"""
     close("lost conductance", phasor(bridge, 1e3), 1e3/(1200+1e-9), 1e-10)
 
 
+def reciprocal_returns():
+    # Swap the ports used for the 1 A drive and the voltage probe. Driving
+    # b -> a sends no current through the weak return, so b must be at 0 V.
+    omega = math.tau * 1e6
+    expected = 1 / (1 + 1j*omega*1e-9)
+    for generic in (False, True):
+        for start, probe in (("0", "v(a,b)"), ("b", "v(a)")):
+            devices = f"I1 {start} a ac 1\nRlink a b 1\nRret b 0 1e18\nClink a b 1n"
+            actual = phasor(devices, omega, probe, generic=generic)
+            close(f"reciprocal {probe}", actual, expected, 1e-12)
+        # The entire current through Rret is smaller than one ulp of
+        # either injection from I1. Move that current to the other node
+        # and change the order in which the two drives are assembled.
+        for node in ("a", "b"):
+            for first in (True, False):
+                sources = ["I1 b a ac 1", f"I2 0 {node} ac 1e-18"]
+                if first:
+                    sources.reverse()
+                for link in ("Rlink a b 1\nClink a b 1n", "Clink a b 1u", "Llink a b 1u"):
+                    devices = "\n".join(sources) + "\nRret b 0 1e18\n" + link
+                    actual = phasor(devices, omega, "v(b)", generic=generic)
+                    close("net current through Rret", actual, 1, 1e-12)
+
+    # An idle loop hangs from b. Driving c forces a real drop in that
+    # same loop, even though that drive is 21 decades below I1.
+    loop = """I1 b a ac 1
+R1 a b 3.7
+C1 a b 230n
+R2 b c 2
+R3 c d 3
+R4 d b 5
+Rret a 0 1e21"""
+    close("idle loop", phasor(loop, omega, "v(c,b)"), 0, 0)
+    active = loop + "\nI2 0 c ac 1e-21"
+    close("active loop", phasor(active, omega, "v(c,b)"), 1.6e-21, 1e-32)
+    close("remote return", phasor(active, omega, "v(a)"), 1, 1e-12)
+
+
 def weak_returns():
     # With at most 1e-12 A of bias the change in junction temperature
     # and electrothermal feedback is negligible here. Each leg sees
@@ -525,6 +563,7 @@ if __name__ == "__main__":
     try:
         corner()
         near_short()
+        reciprocal_returns()
         weak_returns()
         resonance()
         controlled()

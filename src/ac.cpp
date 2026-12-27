@@ -184,35 +184,67 @@ Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
     Results results;
     int unknowns = assemble(c, stats, generic ? nullptr : &results);
     if (!unknowns) return results;
-    Vec x(2 * unknowns), correction;
+    Vec x(2 * unknowns), correction, weak, weak_correction;
+    double peak = 0;
+    for (const auto& d : c.devices) if (d.kind == Kind::I)
+        peak = std::max(peak,std::abs(d.source.ac));
+    const double cutoff = peak * std::sqrt(std::numeric_limits<double>::epsilon());
     // Opposing independent currents can hide a much smaller excitation
     // before it reaches either the solve or its residual check.
-    auto inject = [&](int node, double value) {
+    auto inject = [&](Vec& drive, Vec& error, int node, double value) {
         if (node < 0) return;
-        double& prior = x[2*node];
+        double& prior = drive[2*node];
         double sum = prior + value;
         double low = std::abs(prior) >= std::abs(value) ? (prior-sum)+value : (value-sum)+prior;
         if (low) {
-            if (correction.empty()) correction.resize(c.nodes);
-            correction[node] += low;
+            if (error.empty()) error.resize(c.nodes);
+            error[node] += low;
         }
         prior = sum;
     };
     for (const auto& d : c.devices) {
         if (d.kind == Kind::V) {
             x[2*d.branch] = d.source.ac;
-        } else if (d.kind == Kind::I) {
+        } else if (d.kind == Kind::I && d.source.ac) {
+            // Separate sources before stamping either terminal. A weak
+            // return can be dominated by cancellation even if no pair
+            // of sources shares a node.
+            bool small = std::abs(d.source.ac) < cutoff;
+            if (small && weak.empty()) weak.resize(x.size());
+            auto& drive = small ? weak : x;
+            auto& error = small ? weak_correction : correction;
             // A positive current flows out of the positive node.
-            inject(d.pin[0],-d.source.ac);
-            inject(d.pin[1],d.source.ac);
+            inject(drive,error,d.pin[0],-d.source.ac);
+            inject(drive,error,d.pin[1],d.source.ac);
         }
     }
-    for (size_t j=0; j<correction.size(); ++j) x[2*j] += correction[j];
-    auto tail = solve_ac_linear(c,matrix,*factor,x,stats);
+    // Normalize each injection, retaining the part rounded out of a large
+    // local drive. It can be the entire net current of a contact group.
+    Vec residual_drive;
+    for (size_t j=0; j<correction.size(); ++j) {
+        double a = x[2*j], b = correction[j], sum = a + b;
+        double low = std::abs(a) >= std::abs(b) ? (a-sum)+b : (b-sum)+a;
+        if (low) {
+            if (residual_drive.empty()) residual_drive.resize(x.size());
+            residual_drive[2*j] = low;
+        }
+        x[2*j] = sum;
+    }
+    for (size_t j=0; j<weak_correction.size(); ++j) weak[2*j] += weak_correction[j];
+    // Reuse the same factor and check each excitation independently.
+    AcDrives drives(c,matrix,*factor);
+    auto tail = drives.solve(x,stats);
+    Vec residual_tail, weak_tail;
+    if (!residual_drive.empty()) residual_tail = drives.solve(residual_drive,stats);
+    if (!weak.empty()) weak_tail = drives.solve(weak,stats);
     results.reserve(c.queries.size());
     for (const auto& q : c.queries) {
         auto v = difference(x, q);
+        if (!residual_drive.empty()) v += difference(residual_drive, q);
+        if (!weak.empty()) v += difference(weak, q);
         if (!tail.empty()) v += difference(tail, q);
+        if (!residual_tail.empty()) v += difference(residual_tail, q);
+        if (!weak_tail.empty()) v += difference(weak_tail, q);
         results.push_back(measure_phasor(v, q));
     }
     return results;

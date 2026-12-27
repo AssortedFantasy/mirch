@@ -206,6 +206,22 @@ The initial solve imposes these constraints, including consistency around
 capacitor loops. Explicit ICs require this mode. Use a DC or prebias
 start for models with internal charge.
 
+You can edit the starting voltage or current in a native transient with
+`init=given`. Set `Cstore.ic=1.6` for +1.6 V from its first terminal to
+its second, or `L1.ic=-3m` for −3 mA in the same reference direction.
+The edit can replace an explicit value or the implicit zero. It also
+works on a moving capacitor. A frozen stream restores the deck value on
+the next row without that edit. Checked `.mi` designs put the initial
+state in the [experiment](language.md).
+
+Try a [lossless tank](../tests/cases/lc.cir) starting with 0.5 V and
+−2 mA. A quarter cycle later the initial voltage alone sets the current.
+Look for 5 mA, equal to 0.5 V times √(C/L).
+
+```sh
+out/mirch run tests/cases/lc.cir C1.ic=0.5 L1.ic=-2m
+```
+
 For example, prepare a [bipolar latch](../tests/prebias/bipolar.cir)
 with the following transient settings.
 

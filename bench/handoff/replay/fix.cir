@@ -1,0 +1,17 @@
+.param H=1.8
+Vrail rail 0 pwl(0 0 2u {H} 400u {H} 401u 0 461u 0 463u {H} 800u {H})
+Rcharge rail reset 15k
+Cstore reset 0 10n
+Rin reset 0 1Meg
+Ddis reset cathode stock
+Rdis cathode rail 1.2k
+.model stock d (is=1e-7 n=1.1)
+.temp 27
+.tran to=800u maxstep=100n rtol=1e-6 atol=1e-9
+.measure before v(reset) max from=0 to=40u
+.measure running v(reset) min from=240u to=400u
+.measure dropped v(reset) max from=455u to=461u
+.measure restarted v(reset) min from=700u to=800u
+.measure supplied i(Vrail) min
+.measure returned i(Vrail) max
+.end

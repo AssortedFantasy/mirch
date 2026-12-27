@@ -169,6 +169,10 @@ taskset -c 0-3 python3 bench/pdk/connected.py "$cache" --mirch out/mirch-models 
 python3 bench/pdk/front.py "$work/all.json" "$work/replay.json" "$work/four.json"
 ```
 
+For a different use of the same CPU budget, see
+[four edits on four CPUs](concurrency.md). The configuration that
+finished the whole sweep first took longer to deliver its first answer.
+
 ## Measurements on the shared Linux host
 
 The earlier baseline was `a1a55b3`, the integrated build was `759dfbb` and the

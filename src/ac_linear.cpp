@@ -2,6 +2,7 @@
 #include "nodal_linear.hpp"
 
 #include <cmath>
+#include <map>
 
 namespace mirch {
 namespace {
@@ -30,7 +31,20 @@ vector<int> select_contacts(const Circuit& c, const Entries& matrix, ContactMode
         if (!total[k] || anchor[k] > threshold * total[k]) group[i] = i;
         changed |= group[i] != i;
     }
-    if (!changed) group.clear();
+    if (!changed) return {};
+    // When there is one grounded return, keep its endpoint as the
+    // common unknown. This avoids recovering it by cancellation and
+    // leaves the local coordinates free to carry tiny branch drops.
+    vector<int> pin(c.nodes,-1);
+    for (const auto& d : c.devices) if (d.kind == Kind::R || d.kind == Kind::C) {
+        auto a = d.pin[0], b = d.pin[1];
+        if (a < 0) std::swap(a,b);
+        if (b >= 0 || a < 0) continue;
+        auto& p = pin[group[a]];
+        if (p == -1) p = a;
+        else if (p != a) p = -2;
+    }
+    for (int& root : group) if (pin[root] >= 0) root = pin[root];
     return group;
 }
 
@@ -63,6 +77,113 @@ struct Sum {
     }
     long double value() const { return high + low; }
 };
+
+// The common voltage is fixed by net current *leaving* a contact group.
+// Enforce that balance before factorization. Two opposite internal drives
+// can each be many orders larger than the entire ground return.
+template<int parts>
+void sum_drives(const vector<int>& group, Vec& rhs) {
+    if (group.empty()) return;
+    vector<Sum> net(parts*group.size());
+    for (int i=0; i<int(group.size()); ++i)
+        for (int k=0; k<parts; ++k)
+            net[parts*group[i]+k].add(rhs[parts*i+k]);
+    for (int i=0; i<int(group.size()); ++i) if (group[i] == i)
+        for (int k=0; k<parts; ++k)
+            rhs[parts*i+k] = net[parts*i+k].value();
+}
+
+// Do not sum rounded local residuals to correct a common voltage. Even a
+// single rounding error in an internal current may swamp the whole return.
+// Cancel internal stamps by column before multiplying by any voltages.
+template<int parts>
+void correct_net(const vector<int>& group, const Entries& matrix, const Vec& drive,
+                 const Vec& x, const Vec& tail, Vec& rhs) {
+    if (group.empty()) return;
+    vector<bool> active(group.size());
+    for (int i=0; i<int(group.size()); ++i) if (group[i] != i) active[group[i]] = true;
+    std::map<std::pair<int,int>,Sum> column;
+    for (auto [r,j,g] : matrix) if (r/parts < int(group.size())) {
+        int root = group[r/parts];
+        if (active[root]) column[{parts*root+r%parts,j}].add(g);
+    }
+    vector<Sum> net(parts*group.size());
+    for (int i=0; i<int(group.size()); ++i) if (active[group[i]])
+        for (int k=0; k<parts; ++k) net[parts*group[i]+k].add(drive[parts*i+k]);
+    for (const auto& [indices,g] : column) {
+        auto [r,j] = indices;
+        net[r].add(-g.value()*x[j]);
+        if (!tail.empty()) net[r].add(-g.value()*tail[j]);
+    }
+    for (int i=0; i<int(group.size()); ++i) if (active[i])
+        for (int k=0; k<parts; ++k) rhs[parts*i+k] = net[parts*i+k].value();
+}
+
+// An undriven passive subnetwork attached at just one node must be at
+// that node's voltage. Even one bit of roundoff on a dangling loop can
+// make its relative KCL error one. Walk from a driven terminal and treat
+// each other drive as a back edge to the start. Every proposed
+// equality still has to pass the original branch residuals.
+bool tie_idle(const Circuit& c, const Vec& drive, Vec& x, Vec& tail) {
+    if (c.opt.analysis != Analysis::AC || int(x.size()) != 2*c.nodes || !c.cascades.empty())
+        return false;
+    vector<vector<int>> adjacent(c.nodes+1);
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::I) continue;
+        if ((d.kind != Kind::R && d.kind != Kind::C) || !(d.value > 0)) return false;
+        int a = d.pin[0]+1, b = d.pin[1]+1;
+        adjacent[a].push_back(b);
+        adjacent[b].push_back(a);
+    }
+    // For one differential excitation the ground node itself draws zero
+    // net current. Its entire limb may be idle. Require exact opposition.
+    vector<int> driven;
+    for (int i=0; i<c.nodes; ++i) if (drive[2*i] || drive[2*i+1]) driven.push_back(i);
+    int start = 0;
+    if (driven.size() == 2 && drive[2*driven[0]] == -drive[2*driven[1]] &&
+        drive[2*driven[0]+1] == -drive[2*driven[1]+1]) start = driven[0]+1;
+    vector<int> parent(c.nodes+1), visit(c.nodes+1,-1), low(c.nodes+1), order{start}, stack{start};
+    parent[start] = start;
+    visit[start] = 0;
+    while (!stack.empty()) {
+        int i = stack.back();
+        auto& row = adjacent[i];
+        if (row.empty()) {
+            stack.pop_back();
+            low[parent[i]] = std::min(low[parent[i]],low[i]);
+            continue;
+        }
+        int j = row.back();
+        row.pop_back();
+        if (visit[j] >= 0) {
+            low[i] = std::min(low[i],visit[j]);
+            continue;
+        }
+        parent[j] = i;
+        visit[j] = int(order.size());
+        low[j] = j && (drive[2*j-2] || drive[2*j-1]) ? -1 : visit[j];
+        order.push_back(j);
+        stack.push_back(j);
+    }
+    vector<int> ref(c.nodes+1);
+    ref[start] = start;
+    for (int i : order) if (i != start) {
+        int p = parent[i];
+        ref[i] = ref[p] != p || low[i] >= visit[p] ? ref[p] : i;
+    }
+    bool changed = false;
+    for (int i : order) if (i) {
+        int anchor = ref[i] == ref[0] ? 0 : ref[i];
+        if (anchor == i) continue;
+        changed = true;
+        for (int k=0; k<2; ++k) {
+            int j = 2*(i-1)+k, p = 2*(anchor-1)+k;
+            x[j] = anchor ? x[p] : 0;
+            if (!tail.empty()) tail[j] = anchor ? tail[p] : 0;
+        }
+    }
+    return changed;
+}
 
 // Verify the original, unassembled device equations including nonlinear and
 // private terminal rows. For terms at nearly the same voltage, subtract
@@ -132,43 +253,30 @@ int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tai
 }
 
 template<int parts>
-void fold_rhs(const vector<int>& group, Vec& b) {
-    if (group.empty()) return;
-    vector<Sum> root(b.size());
-    for (int i = 0; i < int(group.size()); ++i)
-        for (int k = 0; k < parts; ++k)
-            root[parts * group[i] + k].add(b[parts * i + k]);
-    for (int i = 0; i < int(group.size()); ++i) if (group[i] == i)
-        for (int k = 0; k < parts; ++k)
-            b[parts * i + k] = static_cast<double>(root[parts * i + k].value());
-}
-
-template<int parts>
 Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec& x, Stats& stats,
                     const Vec& drive, const vector<int>& group, bool reuse = false, bool refine = false,
                     const AcProjection& project = {}) {
     Vec rhs;
-    if (!group.empty()) fold_rhs<parts>(group, x);
+    sum_drives<parts>(group,x);
     if (reuse) factor.resolve(x,stats);
     else if (group.empty()) factor.solve(matrix,x,stats);
     else {
-        // Apply symmetric similarity P^T A P with x_i = y_root + y_i and
-        // root row = sum of rows in the group. Internal high-admittance
-        // ties cancel cleanly in the root row (via Linear's compensated
-        // duplicate sum), preserving weak shunts regardless of pin order.
+        // x_i = y_root + y_i. Transform both sides as T' A T y = T' b
+        // so that the root equation sums the original KCL rows. Work
+        // with raw entries before duplicate reduction in either block.
         Entries shifted;
-        shifted.reserve(4*matrix.size());
-        auto emit = [&](int r, int col, double val) {
-            shifted.push_back({r,col,val});
-            int i = r/parts;
-            if (i < c.nodes && group[i] != i)
-                shifted.push_back({parts*group[i]+r%parts,col,val});
+        shifted.reserve(2*matrix.size());
+        auto common = [&](int j) {
+            return j/parts < c.nodes ? parts*group[j/parts]+j%parts : j;
         };
         for (auto e : matrix) {
-            emit(e.row,e.col,e.value);
-            int j = e.col/parts;
-            if (j < c.nodes && group[j] != j)
-                emit(e.row,parts*group[j]+e.col%parts,e.value);
+            shifted.push_back(e);
+            int i = common(e.row), j = common(e.col);
+            if (j != e.col) shifted.push_back({e.row,j,e.value});
+            if (i != e.row) {
+                shifted.push_back({i,e.col,e.value});
+                if (j != e.col) shifted.push_back({i,j,e.value});
+            }
         }
         factor.solve(shifted,x,stats);
     }
@@ -178,10 +286,12 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
         // error need not resolve its *reflected* wave, so let the caller
         // ask for one correction even when the ordinary test passes.
         int bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine);
+        if (bad >= 0 && !pass && parts == 2 && !project && tie_idle(c,drive,x,tail))
+            bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine);
         if (bad < 0 && (!refine || std::all_of(rhs.begin(),rhs.end(),[](double v){return v == 0;})))
             return tail;
         refine = false;
-        if (pass == 4 && project && project(bad,x,tail)) {
+        if (pass == 4 && (project ? project(bad,x,tail) : parts == 2 && tie_idle(c,drive,x,tail))) {
             bad = defect<parts>(c,matrix,x,tail,drive,rhs,false);
             if (bad < 0) return tail;
         }
@@ -189,7 +299,7 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
             throw Error("E_RESIDUAL", "AC small-signal balance unresolved at " +
                         (bad < c.size() ? c.names[bad] : "port") +
                         ". Check extreme admittance ratios.");
-        if (!group.empty()) fold_rhs<parts>(group, rhs);
+        correct_net<parts>(group,matrix,drive,x,tail,rhs);
         factor.resolve(rhs,stats);
         auto extra = restore<parts>(group,rhs);
         if (tail.empty()) tail.resize(x.size());

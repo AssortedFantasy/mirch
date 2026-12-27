@@ -23,6 +23,57 @@ The [comparison driver](main.cpp) adds `--centered WORKERS` to run the
 independent finite-difference benchmark and `--widths` to filter output.
 Build it separately with `make -j8 out/sensitivity`.
 
+## Does swapping the drive and probe change the answer?
+
+```sh
+python3 bench/gradients/reciprocal.py --show
+python3 bench/gradients/reciprocal.py --show --networks 799
+```
+
+Connect a parallel RC between A and B and return B to ground through
+a large resistor. Inject 1 A from ground to A and measure V(A,B).
+Now inject 1 A from B to A and measure V(A). Both voltages should be
+`Z = R / (1 + jωRC)`, with slope `dZ/dR = (Z/R)²`. In the second
+experiment the return carries zero current. Losing that constraint
+can give the right differential voltage and the wrong voltage to ground.
+
+The script runs 120 generic AC cases, each at three resistance settings.
+It reverses drive polarity and branch order and varies the return from
+10¹⁰ to 10³⁰ times the link resistance. The slope is a centered difference
+of independent forward solves. This checks a prerequisite for a transpose
+solve without depending on a sensitivity implementation.
+
+The second command adds 200 seeded RC networks in two declaration orders.
+An internal 1 A source can move current around the network. Only the
+second source injects net current, 10⁻¹² to 10⁻³⁰ A. One resistive path
+to ground must carry all of it, placing the return node at 1 V. This
+checks a different failure from losing a small differential drop.
+Summing independently rounded current residuals during refinement once
+amplified roundoff into a return voltage above 10¹¹ V on seed 799.
+Seeds 799, 17, 811 and 4127 now pass all 1,600 checks with worst
+absolute error 2.23 × 10⁻¹⁶ V or less. The check concerns the return,
+leaving other node voltages and the [bridge null](../ac/null.md) open.
+
+## Can a zero signal have a large slope?
+
+```sh
+python3 bench/gradients/thermal_zero.py
+python3 bench/gradients/thermal_zero.py --deck 0 | out/mirch run -
+```
+
+At balance a diode between two equal resistors carries no DC current.
+Its AC temperature rise is zero, yet the slope with respect to R1
+is **−9.71677 + 6.14096j K/Ω** at 1 kHz. Both terms in
+the derivative of power, I + V dI/dV, vanish at zero bias. On
+differentiating again each contributes the same conductance.
+
+The [check](thermal_zero.py) chooses three DC biases analytically,
+including reverse and forward conduction. It differentiates the two
+small-signal equations by hand, then compares against ordinary AC
+solves with two sizes of centered resistance edits. The synthetic
+diode has temperature-independent saturation current to keep the
+operating points explicit.
+
 ## Which parameter would you edit?
 
 ```sh
@@ -144,6 +195,10 @@ Explicit initial conditions hold capacitor voltages and inductor currents fixed 
 Both paths differentiate the selected numerical trajectory at fixed accepted times. Step selection, changes of event identity, motion across model discontinuities and transitions between solution branches are outside that derivative. A near-tangent event can be arbitrarily sensitive. Refine the grid and test perturbations before relying on an optimization. The general path stores O(steps × unknowns) doubles. The directed path stores O(active gate intervals), with a four-million-record limit. Neither path currently checkpoints the reverse solve.
 
 ## Compact MOS geometry
+
+A geometry edit can move the bias through a terminal reversal.
+[Why a 10 µV bias difference gives the wrong slope](bias_stencil.md)
+uses forward AC measurements to isolate this effect.
 
 `--compact-geometry` adds numerical BSIM4 width and length partials and
 CMG length partials. Fin count is discrete. Mirch holds all other resolved
