@@ -14,7 +14,9 @@ real and imaginary unknowns. Zero drive at DC gives an exact zero bias
 in linear circuits. For that case it can skip a DC factorization, including
 when a capacitor leaves a voltage unconstrained at DC. Drive amplitudes are
 real and all reported phases use the positive-frequency convention.
-The phase of exactly zero has status `undefined_phase`.
+The phase of a computed zero has status `undefined_phase`. A physical
+null can still acquire a spurious phase, and a small real signal can
+round to zero. See the [bridge experiment](../../bench/ac/null.md).
 
 The tree path handles one grounded ideal voltage source
 with zero DC drive, positive R and C, arbitrary shunts to ground and a tree
