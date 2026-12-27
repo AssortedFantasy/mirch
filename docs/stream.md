@@ -125,25 +125,81 @@ errors and a topology edit.
 
 ## Use ordinary Python
 
-From the repository root, run `python3 bench/session/width.py` for a complete
-example. The [small client](../bench/session/study.py) uses only the standard
-library. It freezes one file at the first request, including any native
-includes. Each edit creates a new design in the calling program.
+The [Python client](../python/mirch/__init__.py) uses the standard library
+on Linux with Python 3.10+. Build the simulator as usual. From the root
+of the checkout, set two paths. You can now work from another directory.
 
-```python
-from bench.session.study import study
-
-with study("tests/mi_experiment/filter.mi", experiment="charge") as base:
-    slower = base.edit("dut.r", "2kOhm")
-    for design in (base, slower, base):
-        answer = design.ask(reading="at(step.v(out), 2us)")
-        print(answer.value("reading", "V"))
+```sh
+make -s -j4
+export MIRCH_ROOT="$PWD"
+export PYTHONPATH="$MIRCH_ROOT/python${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
-Inspect `answer.status(name)` for an optional event. A missing crossing leaves
-other measurements available. The client raises an exception if the deck is
-invalid or the solve fails. The full response stays available in `answer.row`
-when the solve succeeds. A subsequent `ask` can run a new analysis.
+Alternatively, run `python3 -m pip install .` in an active virtual
+environment instead of setting `PYTHONPATH`. The local `mirch-client`
+distribution installs the Python module only. Supply a trusted executable
+path with `mirch=` in either case.
+
+```python
+from os import environ
+from pathlib import Path
+from mirch import study
+
+root = Path(environ["MIRCH_ROOT"])
+with study(root / "examples/filter.mi", mirch=root / "out/mirch",
+           experiment="charge") as base:
+    slower = base.edit("dut.c", "3nF")
+    for design in (base, slower, base):
+        answer = design.ask(reading="at(step.v(out), 2us)")
+        print(answer.value("reading", "V"), answer.status("high"))
+    tone = slower.experiment("bandwidth").ask()
+    print(tone.value("lag", "deg"))
+```
+
+The middle run reaches 487 mV at 2 µs and misses the high crossing.
+The last transient recovers the original 865 mV. The AC run uses the
+larger capacitor. Each `edit` and `experiment` returns a new design,
+retaining all previous edits except a field you replace. Extra probes
+last one `ask`. Use `probes={"name": "expression"}` on `study` to request
+them every time. Native decks accept bodies such as `"v(out) at=2u"`.
+
+- `answer.complete` is false if any measurement was unavailable. Inspect
+  `answer.status(name)` for the reason. `value(name, unit)` raises
+  `ValueError` for a missing value or wrong unit, and `KeyError` for an
+  unknown name. The entire reply is in `answer.row`.
+- Catch `mirch.CaseError` inside the block to try another design. Check
+  `error.solve` for `not_run` (invalid input) or `failed` (solver failure),
+  `error.code` for the diagnostic and `error.row` for details.
+- The first request names the file. All later requests use the frozen
+  snapshot, even after a failed case. Start a new study for a changed file
+  or if the first request failed before loading the design.
+- Catch `mirch.WorkerError` around the block for a transport error, internal
+  error, inconsistent reply, timeout or unexpected exit. The study closes.
+  It never silently retries. `timeout=120` sets the default seconds per
+  request and for shutdown. Replies are limited to 16 MiB. Use a separate
+  study per thread or process.
+
+Pass `generic=True` to request the general solver, `osdi=path` for a
+trusted module or `record=True` for [run records](#pass-a-run-to-another-engineer).
+With records, the client checks each bound request and the measurement
+names and units. It rejects a changed build, module or new input hash
+after the first recorded binding. The records live only in your replies.
+For durable plans and restart, use the [study runner](../tools/study.md).
+
+With the [three-corner ASAP7 project](pdk.md#run-one-design-at-several-corners),
+select the module that goes with the cards and switch corners in memory.
+
+```python
+project = root / "out/fins"
+with study(project / "inverter.mi", mirch=root / "out/models/mirch",
+           osdi=project / "process.osdi", record=True) as cell:
+    for corner in ("tt", "ss", "ff", "tt"):
+        result = cell.edit("process.section", corner).ask()
+        print(corner, result.value("fall_delay", "s"))
+```
+
+Try the [two-probe experiment](../examples/python/README.md) to see how
+a script can distinguish two circuits with identical voltage traces.
 
 ## Line protocol
 

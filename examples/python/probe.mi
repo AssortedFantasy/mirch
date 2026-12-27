@@ -1,0 +1,18 @@
+# Same board, two experiments. The scope adds capacitance at the detector.
+net src, pad
+lead = R(src, pad, 100kOhm)
+storage = C(pad, 0, 1pF)
+
+experiment attached {
+    drive = V(src, 0, 0V, ac=700mV)
+    probe = C(pad, 0, 9pF)
+    tone = ac(freq=1MHz)
+    level = mag(tone.v(pad))
+}
+
+experiment removed {
+    drive = V(src, 0, 1V)
+    step = tran(stop=250ns, start=discharged)
+    half = crossings(step.v(pad), rising=500mV).first
+    final = at(step.v(pad), 250ns)
+}

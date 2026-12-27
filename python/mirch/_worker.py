@@ -8,8 +8,8 @@ import subprocess
 import time
 
 
-class WorkerError(Exception):
-    """No complete, attributable solver reply. The case remains pending."""
+class WorkerError(RuntimeError):
+    """The solver stream failed or returned an inconsistent reply."""
 
 
 def decode(data):
@@ -49,29 +49,30 @@ def verify_request(row, path, args, experiment):
         raise WorkerError("worker recorded a different request")
 
 
-def reply(data, case, path, args, experiment):
+def reply(data, case, path, args, experiment, record):
     row = decode(data)
     try:
         if row["case"] != case:
             raise WorkerError(f"expected {case}, received {str(row['case'])[:100]}")
         status = row["status"]
-        if row["solve"] != "not_run":
+        if record and row["solve"] != "not_run":
             verify_request(row, path, args, experiment)
         if row["solve"] == "ok":
             results = row["results"]
             if not isinstance(results, dict) or not isinstance(row["stats"]["method"], str):
                 raise ValueError()
-            design = row["record"]["experiment"]
-            queries = design["queries"] + design.get("derived", [])
-            units = {q["name"]: q["unit"] for q in queries}
-            if len(units) != len(queries) or units != {k: v["unit"] for k, v in results.items()}:
-                raise WorkerError("measurement names or units differ from the record")
+            if record:
+                design = row["record"]["experiment"]
+                queries = design["queries"] + design.get("derived", [])
+                units = {q["name"]: q["unit"] for q in queries}
+                if len(units) != len(queries) or units != {k: v["unit"] for k, v in results.items()}:
+                    raise WorkerError("measurement names or units differ from the record")
             complete = True
             for result in results.values():
                 if not isinstance(result["unit"], str) or not isinstance(result["status"], str):
                     raise ValueError()
                 if result["status"] == "ok":
-                    if type(result["value"]) not in (float, int):
+                    if type(result["value"]) not in (float, int) or not math.isfinite(result["value"]):
                         raise ValueError()
                 elif "value" in result:
                     raise ValueError()
@@ -82,16 +83,16 @@ def reply(data, case, path, args, experiment):
         elif (row["solve"], status) in (("not_run", "invalid"), ("failed", "failed")):
             error = row["error"]
             if isinstance(error["code"], str) and isinstance(error["message"], str):
-                if error["code"] in ("E_IO", "E_INTERNAL", "E_SNAPSHOT"):
-                    raise WorkerError(f"{error['code']} {error['message'][:500]}")
                 return row
-    except (KeyError, ValueError, TypeError, AttributeError, StopIteration):
+    except (KeyError, ValueError, TypeError, AttributeError, StopIteration, OverflowError):
         pass
     raise WorkerError("inconsistent solver reply")
 
 
 def request(case, path, args):
     def quote(field):
+        if any(c in field for c in "\r\n\0"):
+            raise ValueError("Stream arguments must fit on a single line")
         return '"' + field.replace('\\', '\\\\').replace('"', '\\"') + '"'
     return (case + " " + " ".join(map(quote, [path, *args])) + "\n").encode()
 
@@ -104,7 +105,6 @@ class Worker:
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE)
         self.stderr = bytearray()
-        self.loaded = False
         self.exit_code = 0
 
     def _pump(self, line, deadline):
@@ -153,13 +153,11 @@ class Worker:
                             return out
             return out
 
-    def ask(self, case, deck, args, experiment, timeout):
-        path = "-" if self.loaded else deck
+    def ask(self, case, path, args, experiment, timeout, *, record=True):
         data = request(case, path, args)
-        row = reply(self._pump(data, time.monotonic() + timeout), case, path, args, experiment)
+        output = self._pump(data, time.monotonic() + timeout)
+        row = reply(output, case, path, args, experiment, record)
         self.exit_code |= int(row["status"] != "ok")
-        # An invalid first override may have failed before opening the deck.
-        self.loaded = row["solve"] == "ok"
         return row
 
     def finish(self, timeout, check=False):

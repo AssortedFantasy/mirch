@@ -165,6 +165,12 @@ def affected(path, by_name):
         return ("smoke",)
     if path == "tests/logic/race.cir":
         return ("logic",)
+    if path.startswith("python/mirch/") or path == "bench/session/study.py":
+        return ("python", "session", "study")
+    if path.startswith(("examples/python/", "tests/python/")):
+        return ("python",)
+    if path == "tools/study.py":
+        return ("study",)
     if path.startswith("tools/import_spice/"):
         return ("import_spice",)
     if path in ("tools/decision.py", "tools/decision_cli.py"):
