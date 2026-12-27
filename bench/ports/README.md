@@ -81,3 +81,45 @@ the residual check and 40 failed the backward error check. The smallest
 ratio of largest to smallest impedance among failures was 10²⁴.
 These synthetic cases probe arithmetic limits. They provide no bound
 for arbitrary active networks or unmeasured frequencies.
+
+## Can a change of reference break a measurement?
+
+```sh
+python3 bench/ports/mesh.py --show
+python3 bench/ports/mesh.py --bridges --case 3
+python3 bench/ports/mesh.py --wide --show
+```
+
+The [mesh generator](mesh.py) builds 300 four-node resistor networks
+with four to seven ports. Each gets a second trial with the port order
+reversed and alternate terminal pairs swapped. To calculate the reference,
+terminate each port with its own resistance and drive one at a time with
+a 2 V source in series. Solve for the node voltages as rational numbers.
+Subtract the 1 V incident wave on the driven port, then normalize each
+outgoing voltage by the ratio of the square roots of the impedances.
+Only this final conversion requires floating point. Check the new matrix
+by permuting the original rows and columns and applying both polarity signs.
+
+An early solver with outgoing wave refinement failed 40 of these 600
+trials, even though all impedances were between 25 Ω and 100 Ω. Every
+failure involved a network that could be separated at a single node.
+Using that node as a local voltage reference resolved all 600 trials.
+The two commands after the first deliberately challenge that build.
+
+* `--wide` adds 1,500 meshes extending from 10⁻¹² to 10¹² Ω. With local
+  references, 3,428 of 3,600 trials passed and 172 failed the residual check.
+  At this stage the separate extreme contact sweep above also changed.
+  It returned 3,153 passes, 155 residual failures and **four inaccurate
+  monitor transmissions** at impedance ratios of 10³⁰.
+* `--bridges` replaces the random examples with 1,024 bridge circuits.
+  In case 3 the voltages of nodes 2, 3 and 4 agree exactly under excitation
+  at port 1. Every current at node 4 vanishes. Removing any single node
+  leaves a connected graph. Local references cannot separate this null.
+  The full sweep gave 265 residual failures in 1,024 balanced trials.
+  Increasing one resistance by just 1 µΩ resolved all 1,024 perturbed
+  trials. Their smallest forward transmission was about 1.35 × 10⁻¹⁰,
+  so this sweep tightens the absolute error limit to 2 × 10⁻¹³.
+
+Use `--case` with the reported index to print the input and both port
+lists. The default seed is 148250. Record the seed, Python version and
+revision if you change the draw.

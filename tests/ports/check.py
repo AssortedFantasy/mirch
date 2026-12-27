@@ -97,3 +97,17 @@ run(series.replace(".ac freq=1Meg", ".op"), *pair, error="E_PORT")
 run("I1 tx 0 ac 1\n"+series, *pair, error="E_PORT_DRIVE")
 run("Dhot p 0 heat\n.model heat d rth=1k cth=160n\n.ac freq=1k\n",
     "--port", "@Dhot[dt],0,50", error="E_PORT")
+
+# Each terminal can be a return for an entire unexcited block. The three
+# references are local to their loads, including an AC-only capacitive loop.
+isolated = """R1 p q 100
+Rb p 0 1
+C1 q r 1n
+.ac freq=1Meg
+"""
+cut = run(isolated, "--port", "p,0,50", "--port", "p,q,50", "--port", "q,r,50")
+u = 1j * math.tau * 1e6 * 50e-9
+check(cut["points"][0]["s"], [[-49/51,0,0], [0,1/3,0], [0,0,(1-u)/(1+u)]])
+assert cut["stats"]["method"] == "ac-waves-local"
+joined = run("Rlo r 0 1k\n"+isolated, "--port", "p,0,50", "--port", "p,q,50", "--port", "q,r,50")
+assert abs(complex(*joined["points"][0]["s"][1][0])) > 1e-6

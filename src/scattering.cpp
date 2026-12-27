@@ -1,4 +1,5 @@
 #include "scattering.hpp"
+#include "port_reference.hpp"
 #include "physics_models.hpp"
 
 #include <cmath>
@@ -85,22 +86,26 @@ vector<Phasor> point(const Circuit& c, const vector<WavePort>& ports, AcSweep& s
 vector<vector<Phasor>> scattering(Circuit& c, const vector<WavePort>& ports, const Vec& hz, Stats& stats) {
     validate(c,ports);
     if (hz.empty()) throw Error("E_AC_FREQ", "Specify at least one AC frequency.");
+    Circuit local;
+    vector<WavePort> shifted;
+    bool rebase = local_references(c,ports,local,shifted);
+    Circuit& circuit = rebase ? local : c;
     struct Restore {
         double& value;
         double original;
         ~Restore() { value = original; }
-    } restore{c.opt.freq,c.opt.freq};
+    } restore{circuit.opt.freq,circuit.opt.freq};
     AcSweep sweep;
     vector<vector<Phasor>> points;
     for (double f : hz) {
-        c.opt.freq = f;
+        circuit.opt.freq = f;
         try {
-            points.push_back(point(c,ports,sweep,stats));
+            points.push_back(point(circuit,rebase ? shifted : ports,sweep,stats));
         } catch (const Error& e) {
             throw Error(e.code,"AC point " + std::to_string(points.size()+1) + " · " + e.what());
         }
     }
-    stats.method = "ac-waves";
+    stats.method = rebase ? "ac-waves-local" : "ac-waves";
     return points;
 }
 
