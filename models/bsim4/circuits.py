@@ -156,7 +156,7 @@ print i(vg)
             raise ValueError(f"ramp jump at {stop} s {jump} A, expected near {expected} A")
 
 
-def reversals(directory, engine, ng_engine, ticks=(16, 4096)):
+def reversals(directory, engine, ng_engine):
     """Right derivative at Vds=0 on the reversed branch, with no series contacts."""
     path = directory / "reversal.cir"
     for version in ("4.5", "4.6.5", "4.7", "4.8.3"):
@@ -181,7 +181,7 @@ print i(vg) i(vd)
                         for name, v in re.findall(r"^i\(v([gd])\) = (\S+)$", text, re.M)}
             if set(currents) != {"g", "d"}:
                 raise ValueError(f"missing reversed admittance\n{text}")
-            for count in ticks:
+            for count in (1, 16, 4096):
                 stop = 125e-12 + count*math.ulp(125e-12)
                 path.write_text(dut + f"""Vd d 0 pulse(0 {-sign*.1} 125p 10p 10p 600p 2n)
 .tran to={stop} maxstep=2p rtol=1e-5 atol=1e-8

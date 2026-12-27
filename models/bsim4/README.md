@@ -83,13 +83,23 @@ uses ngspice AC at 0.1 nV inside the reversed branch. For NMOS 4.8.3,
 21.376 µA into the drain supply, versus 28.971 µA expected. The check
 requires agreement within 1 pA for either polarity and all four versions.
 
-**Resolution limit.** At just one tick the first stage moves by about
-76 aV. The model's internal reconstruction of Vds from Vgs − Vgd can
-round that to zero at 1 V gate bias, selecting the opposite derivative.
-This still gives 13.208 µA in the NMOS example. To reproduce, set
-`ticks=(1,)` in `reversals` and rerun the short ramp test. Resolving a
-time knot and satisfying KCL cannot certify the one-sided derivative
-when a compact model loses the sign of its own terminal voltage.
+At a single tick the first stage moves by about 76 aV. At 1 V gate
+bias, reconstructing Vds from Vgs − Vgd can round that to zero and
+select the opposite derivative. Before the host limiter correction this gave 13.208 µA.
+Both GCC and Clang builds now give 28.970853 µA. The regression checks
+the first tick as well as 16 and 4096 ticks.
+
+**Host convention.** Mirch owns Newton limiting. The gate limiter
+leaves Vgs unchanged. If forming Vgd erases a nonzero intrinsic Vds,
+the [host limiter](adapter.c) returns the original drain-to-source
+difference once. In all four ngspice 47 revisions the first call
+handles the intrinsic drop. Later calls can handle external contacts.
+[The adapter](revision.c) checks that BSIM retained the supplied value.
+The external sources are unchanged. [Hidden contact tests](hidden.c)
+compare both signs at 7 aV with the corresponding derivative at 58 pV.
+The correction requires distinct represented intrinsic terminal
+voltages. It cannot recover a difference already rounded away before
+the model call.
 
 ## Process cards and geometry
 
