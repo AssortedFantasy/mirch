@@ -40,12 +40,28 @@ struct Flags : Request {
     bool recording() const { return record || inputs_only; }
     string osdi, item, wrt, module;
     vector<string> race_names;
+    vector<string> trace_names;
+    string window_start, window_end;
 };
 
 // Resolve against this row's binding, before any solver can accept or
 // decline the circuit. A stream can alternate checked and native decks.
 Request bind_request(const Flags& flags, const BoundCase& data) {
     Request request = flags;
+    for (const auto& name : flags.trace_names) {
+        const int index = data.observation(name);
+        auto& probes = request.trace_probes;
+        if (std::find(probes.begin(),probes.end(),index) != probes.end())
+            throw Error("E_PROBE", "Duplicate --trace-probe " + name);
+        probes.push_back(index);
+    }
+    if (!flags.window_start.empty()) {
+        request.trace_from = data.quantity(flags.window_start,mi::time_dim,"--trace-window start");
+        request.trace_to = data.quantity(flags.window_end,mi::time_dim,"--trace-window end");
+        if (!(0 <= request.trace_from && request.trace_from < request.trace_to &&
+              request.trace_to <= data.circuit().opt.stop))
+            throw Error("E_WINDOW", "Expected --trace-window 0 <= START < END <= transient stop.");
+    }
     auto crossing = [&](const string& name) {
         int index;
         try {
@@ -411,7 +427,15 @@ int main(int argc, char** argv) {
         else if (arg == "--check") flags.check = true;
         else if (arg == "--inspect") flags.inspect = true;
         else if (arg == "--experiment-only") flags.experiment_only = true;
-        else if (arg == "--trace" && k+1<argc) flags.trace = argv[++k];
+        else if (arg == "--trace" && flags.trace.empty() && k+1<argc && *argv[k+1])
+            flags.trace = argv[++k];
+        else if (arg == "--trace-probe" && k+1<argc && *argv[k+1])
+            flags.trace_names.emplace_back(argv[++k]);
+        else if (arg == "--trace-window" && flags.window_start.empty() &&
+                 k+2<argc && *argv[k+1] && *argv[k+2]) {
+            flags.window_start = argv[++k];
+            flags.window_end = argv[++k];
+        }
         else if (arg.starts_with("--")) {
             std::cerr << "E_OPTION Unknown or incomplete option " << arg << ". See mirch --help.\n";
             return 2;
@@ -438,6 +462,10 @@ int main(int argc, char** argv) {
     if (flags.gradients && (flags.check || flags.inspect || !flags.trace.empty() ||
                             (flags.specialized() && flags.strategy != Strategy::Feed))) {
         std::cerr << "E_OPTION sensitivity supports the general solver and --feed, without --trace.\n";
+        return 2;
+    }
+    if (flags.trace.empty() && (!flags.trace_names.empty() || !flags.window_start.empty())) {
+        std::cerr << "E_OPTION --trace-probe and --trace-window require --trace FILE.\n";
         return 2;
     }
     if (!flags.trace.empty() && flags.specialized()) {

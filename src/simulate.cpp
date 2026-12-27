@@ -1,13 +1,8 @@
 #include "simulate.hpp"
 #include "storage.hpp"
 #include "dc.hpp"
-#include <cmath>
 #include "race.hpp"
 #include "line_periodic.hpp"
-
-#include <cerrno>
-#include <cstdio>
-#include <cstring>
 
 namespace mirch {
 Results stage_charge(const Circuit&, Stats&);
@@ -15,7 +10,6 @@ bool polynomial_kcl(const Circuit&, Results&, Stats&);
 bool has_line(const Circuit& c) {
     return std::any_of(c.devices.begin(), c.devices.end(), [](const Device& d){return d.kind==Kind::T;});
 }
-
 
 // Classification is per connected electrical region. Only propose methods
 // whose constitutive laws could match. Each implementation also has to
@@ -94,18 +88,7 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
         Results out;
         if (line_periodic(c,out,stats)) return out;
     }
-    auto close_trace = [](std::FILE* file) { std::fclose(file); };
-    std::unique_ptr<std::FILE, decltype(close_trace)> trace;
-    if (!flags.trace.empty()) {
-        // An accidental --trace pointing at the deck or an include must
-        // never truncate it, including through a symlink or hard link.
-        trace.reset(std::fopen(flags.trace.c_str(), "wx"));
-        if (!trace) throw Error("E_IO", flags.trace + " " + std::strerror(errno));
-        std::fputs("time", trace.get());
-        for (int k=0; k<c.size(); ++k)
-            std::fprintf(trace.get(), k < c.nodes ? ",v(%s)" : ",%s", c.names[k].c_str());
-        std::fputc('\n', trace.get());
-    } else if (!delayed && !generic && !general && flags.strategy != Strategy::Fold) {
+    if (flags.trace.empty() && !delayed && !generic && !general && flags.strategy != Strategy::Fold) {
         Results out;
         if (!needs_suffix) {
             if (flags.strategy == Strategy::Feed && !c.queries.empty()) {
@@ -124,39 +107,7 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
             (flags.strategy == Strategy::Auto && trajectories(c,flags,out,stats))))
             return out;
     }
-    Meter meter(c);
-    auto write = [&](double t, const Vec& x) {
-        if (trace) {
-            std::fprintf(trace.get(), "%.17g", t);
-            for (double val : x) std::fprintf(trace.get(), ",%.17g", val);
-            std::fputc('\n', trace.get());
-            if (std::ferror(trace.get())) throw Error("E_IO", "Writing " + flags.trace + " failed");
-        }
-    };
-    // CSV rows stay strictly ordered. The meter gets the actual corner
-    // time, while a trace marker uses the next representable instant.
-    double marker = infinity;
-    Vec right;
-    auto jump = [&](double t, const Vec& x) {
-        meter.jump(t,x);
-        if (trace) {
-            marker = std::nextafter(t,infinity);
-            right = x;
-        }
-    };
-    auto sample = [&](double t, const Vec& x) {
-        meter.sample(t,x);
-        if (marker < t) write(marker,right);
-        marker = infinity;
-        write(t,x);
-    };
-    if (delayed) line(c, sample, stats, generic);
-    else transient(c, sample, stats, jump, [&](double end, const Vec& exempted) {
-        meter.unresolved(end,exempted);
-    });
-    if (trace && std::fclose(trace.release()))
-        throw Error("E_IO", "Closing " + flags.trace + " failed");
-    return meter.finish();
+    return integrate(c,flags,stats,delayed,generic);
 }
 
 Results simulate(const Circuit& c, const Request& request, RunStats& stats) {

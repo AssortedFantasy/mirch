@@ -109,6 +109,8 @@ Use - for stdin and --mi for checked input without a .mi suffix.
 --record includes build, sources and observations. --record-inputs gives
 just the source fingerprints. --trace FILE creates a new CSV and can
 change the solution method. Compare with --generic on both runs.
+Use --trace-window START END and repeat --trace-probe NAME to save only
+the raw signals behind named measurements, on accepted samples in that interval.
 Use mirch --osdi TRUSTED_MODULE run DECK in an OSDI build.
 See mirch --help methods for experimental solver controls.
 )";

@@ -45,6 +45,13 @@ string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Re
         out << ']';
     };
     array("races",race_names);
+    if (!request.trace_probes.empty()) {
+        vector<string> probes;
+        for (int i : request.trace_probes) probes.push_back(bound.circuit().queries.at(i).name);
+        array("trace_probes",probes);
+    }
+    if (request.trace_to != infinity)
+        out << ",\"trace_window\":[" << request.trace_from << ',' << request.trace_to << ']';
     array("asks",spec.asks);
     vector<string> overrides;
     for (const auto& [key,value] : spec.overrides) overrides.push_back(key+"="+value);

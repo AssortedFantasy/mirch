@@ -13,6 +13,8 @@ struct Request {
     Strategy strategy = Strategy::Auto;
     bool reuse = false;
     string trace;
+    vector<int> trace_probes; // primitive observation indices, empty for all unknowns
+    double trace_from = 0, trace_to = infinity;
     vector<std::pair<int,int>> races; // indices in this circuit's primitive queries
     bool specialized() const { return strategy != Strategy::Auto && strategy != Strategy::Generic; }
 };
@@ -26,6 +28,7 @@ struct RunStats : Stats {
 };
 
 bool has_line(const Circuit&);
+Results integrate(const Circuit&, const Request&, Stats&, bool delayed, bool generic);
 Results simulate(const Circuit&, const Request&, RunStats&);
 using Evaluate = std::function<Results(const Circuit&, Stats&)>;
 bool independent(const Circuit&, const Evaluate&, Results&, RunStats&);

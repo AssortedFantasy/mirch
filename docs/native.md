@@ -155,6 +155,15 @@ snapshot. [Session semantics](stream.md) cover escaping and invalidation.
 - `--trace FILE` creates a new CSV file, with seconds followed by V and A
   columns. It selects the ordinary transient integrator. Check the exit
   status before consuming a trace, which may be partial on failure.
+  Repeat `--trace-probe NAME` to save just the **signals** behind named
+  primitive measurements, in that order. For instance, trace the raw output
+  voltage and source current through a portion of a rise with
+  `out/mirch run examples/filter.mi --experiment charge --trace rise.csv --trace-probe high --trace-probe charge_in --trace-window 1us 2us`.
+  The window includes both ends and keeps only existing rows. A short
+  interval can have no samples. Filtering never changes the step grid or
+  inserts interpolated points. Use the deck’s time syntax, e.g. `1u 2u`
+  for native input. Derived results such as elapsed times have no single
+  signal. Select their inputs instead.
 - `--generic` disables the measurement shortcuts for AC and transients.
   DC initialization still uses its independently checked shortcuts.
   `--fold` tries [equal-voltage classes](../tests/quotient/coupled.md) and
