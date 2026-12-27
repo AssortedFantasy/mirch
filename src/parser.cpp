@@ -825,6 +825,13 @@ struct Binding : CardBinding {
 
         switch (tag) {
         case 'r': case 'c': case 'l': {
+            auto initial = [&](View token) {
+                if (token.empty() && overrides.empty()) return;
+                const string name = key + ".ic";
+                if (token.empty() && !overrides.contains(name)) return;
+                if (!c.opt.given) fail("ic requires .tran init=given", "E_IC");
+                d.ic = replace(name, token.empty() ? 0. : value(token, 0, "ic"));
+            };
             Cursor look = in;
             look.word();
             bool named = look.eat('=');
@@ -835,10 +842,7 @@ struct Binding : CardBinding {
                 double c1 = positive(replace(key + ".c1", value(fields.take("c1", true))), "c1");
                 double t0 = replace(key + ".t0", field(fields, "t0", 0.0));
                 double t1 = positive(replace(key + ".t1", value(fields.take("t1", true))), "t1");
-                if (auto ic = fields.take("ic"); !ic.empty()) {
-                    if (!c.opt.given) fail("ic requires .tran init=given", "E_IC");
-                    d.ic = value(ic);
-                }
+                initial(fields.take("ic"));
                 if (t0 < 0 || !(t1 > t0)) fail("moving capacitor requires 0 <= t0 < t1", "E_RANGE");
                 fields.finish();
                 const auto& cm = moving_cap_model();
@@ -885,10 +889,9 @@ struct Binding : CardBinding {
             }
             d.kind = tag == 'r' ? Kind::R : tag == 'c' ? Kind::C : Kind::L;
             d.value = positive(replace(key + "." + tag, value(in.word(), 0, View(&tag, 1))), d.name);
-            if (tag != 'r' && !in.empty()) {
+            if (tag != 'r' && (!in.empty() || !overrides.empty())) {
                 Fields fields(in);
-                d.ic = value(fields.take("ic", true));
-                if (!c.opt.given) fail("ic requires .tran init=given", "E_IC");
+                initial(fields.take("ic"));
                 fields.finish();
             }
             break;

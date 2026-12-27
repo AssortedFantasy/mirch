@@ -159,6 +159,20 @@ def test(binary):
         seq.check("voltage")
         seq.check("voltage", "V2.dc=2", frozen=True, error=True)
         seq.check("voltage", frozen=True)
+        seq.check("voltage", "C1.ic=1", frozen=True, error=True)
+        seq.check("voltage", frozen=True)
+        Path("tank").write_text(
+            ".param start=1\nC1 x 0 1n ic={start}\nL1 x 0 1m\n"
+            ".tran to=1u init=given\n.measure v v(x) at=0\n.measure i i(L1) at=0\n")
+        seq.check("tank")
+        for edits, voltage, current in [
+            (["start=2", "C1.ic=-.5", "L1.ic=-1m"], -.5, -.001),
+            (["C1.ic=0", "start=-2"], 0, 0),
+            (["start=-1", "L1.ic=2m"], -1, .002),
+            ([], 1, 0),
+        ]:
+            values = seq.check("tank", *edits, frozen=True, action="patch")["results"]
+            assert (values["v"]["value"], values["i"]["value"]) == (voltage, current)
     root = Path(__file__).resolve().parents[2]
     with Sequence(binary, "--generic") as seq:
         mirror = str(root/"examples/cell/mirror.cir")
