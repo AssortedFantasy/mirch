@@ -50,6 +50,31 @@ def pair():
     assert middle < 24e-6 < min(early, late)
 
 
+def lag_sweep():
+    # Interleave two different observations and permute the lags. Exercise
+    # both ends of the shared factor interval and the first point beyond.
+    lags = [1e-6, 2e-6, 150e-9, 125e-9] + [125e-9*8**(i/40) for i in range(40)]
+    args = [w for t in lags for name in ("left","right")
+            for w in ("--difference", "left", name, t)]
+    row = run(PAIR, *args)
+    assert row["stats"]["moment_tables"] == 4, row["stats"]
+    assert row["stats"]["factors"] == 3
+    for i, item in enumerate(row["differences"]):
+        t = lags[i//2]
+        assert t == item["lag_s"]
+        a, b = math.exp(-1e6*t), math.exp(-21e6*t)
+        close(item["rms"],math.sqrt(K*T/1e-11*(2-a+(b if i%2 else -b))))
+
+    # Sweep decades of rate/shift ratios against the one-pole formula,
+    # repeatedly reusing the low end of each group for all other lags.
+    for exponent in range(-22, 4, 2):
+        lags = [10.**exponent*(1+i/8) for i in range(57)]
+        args = [w for t in lags for w in ("--difference","noise","noise",t)]
+        row = run(ROOT / "bench/noise/filter.cir", *args)
+        for t,item in zip(lags,row["differences"],strict=True):
+            close(item["rms"],math.sqrt(2*K*T/1e-6*(-math.expm1(-t/.005))))
+
+
 def repeated():
     typed = (ROOT / "examples/filter.mi", "--experiment", "bandwidth")
     # 1e-30 s is 1e-24 time constants. Computing 1-exp(-1e-24) in
@@ -195,6 +220,7 @@ Cab a b 10p
 
 
 pair()
+lag_sweep()
 exposure()
 repeated()
 unbounded()

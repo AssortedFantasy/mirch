@@ -3,6 +3,7 @@
 #include <cmath>
 #include <numbers>
 #include <numeric>
+#include <map>
 
 namespace mirch {
 namespace {
@@ -116,7 +117,7 @@ struct Laplacian {
                 flow[j->n]+=flow[j->p];
             }
             if (!std::isfinite(bound)) unresolved();
-            if (pass==2 || bound<=1e-26L*energy(edges,x)) {
+            if (pass==2 || bound<=1e-29L*energy(edges,x)) {
                 error=std::sqrt(bound);
                 return x;
             }
@@ -163,14 +164,11 @@ struct Network {
             throw Error("E_NOISE_BIAS","Every free node needs a resistive path to ground.");
     }
 
-    Row tap(const Query& q) const {
+    std::pair<int,int> terminals(const Query& q) const {
         auto valid=[&](int i) {return i>=-1 && i<int(node.size())-1;};
         if (q.current || !valid(q.index) || !valid(q.negative))
             throw Error("E_NOISE_PROBE","Sample differences need voltage probes.");
-        Row v(size);
-        v[node[q.index+1]]+=1;
-        v[node[q.negative+1]]-=1;
-        return v;
+        return {node[q.index+1],node[q.negative+1]};
     }
 
     Edges shifted(Real alpha) const {
@@ -343,6 +341,119 @@ Real rate_bound(const Network& net,const Laplacian& cap) {
     }
     return bound;
 }
+
+// Multiple lags can share all spatial work. For a fixed shift alpha,
+// express both variance factors as functions of s=(1-alpha*r)/(1+alpha*r)
+// for each modal decay rate r. Only their values at the Chebyshev nodes
+// depend on the lag. Precompute the weighted spatial moments once.
+struct SampleWeights {
+    static constexpr int count=40;
+    using Values=std::array<Real,count>;
+    Values minus{},plus{};
+    Real reference=0;
+
+    struct Nodes {
+        Values x{};
+        std::array<Values,count> cosines{};
+        Nodes() {
+            for (int j=0;j<count;++j) {
+                Real theta=std::numbers::pi_v<Real>*(j+.5L)/count;
+                Real t=std::tan(theta/2);
+                x[j]=t*t;
+                for (int k=1;k<count;++k) cosines[j][k]=2*std::cos(k*theta);
+            }
+        }
+    };
+
+    static const Nodes& nodes() {
+        static const Nodes grid;
+        return grid;
+    }
+
+    Real eval(Real rho) const {
+        const auto& x=nodes().x;
+        Real value=0;
+        for (int k=0;k<count;++k) {
+            Real f=-std::expm1(-rho*x[k]);
+            value+=minus[k]*(1-f/2)+plus[k]*(1+x[k])*f/(2*x[k]);
+        }
+        // Both scalar weights are >= 1/2. The upper bound follows
+        // from 1-exp(-z) <= min(1,z). Do not turn overflow or unresolved
+        // cancellation into a plausible low noise floor.
+        if (!(value>=(.5L-1e-9L)*reference && value<=((1+rho)/2+1e-9L)*reference))
+            unresolved();
+        return value;
+    }
+
+    // Store vectors for the C or M metric where M = C - C K^-1 C.
+    // With y = K^-1 C u and d = u - y, u' M u = d' C d + alpha y' G y.
+    static Real dot(const Edges& edges,const Row& a,const Row& b) {
+        Real result=0;
+        for (auto [i,j,v]:edges) result+=v*(a[i]-a[j])*(b[i]-b[j]);
+        return result;
+    }
+
+    bool project(Delay& op,const Row& u,Real solve_error,Real upper,bool sum) {
+        const auto& net=op.net;
+        Values moment{};
+        Row prev(net.size),v=u,prev_d,prev_y,rhs(net.size);
+        Real step=0;
+        Real gain=sum ? std::sqrt(std::min(1.L,op.alpha*upper)) : 1;
+        Real err=gain*solve_error;
+        bool small=sum && op.alpha*energy(net.g,v)<energy(net.c,v);
+        for (int j=0;j<=count/2;++j) {
+            std::fill(rhs.begin(),rhs.end(),0);
+            if (small) for (const auto& e:net.g) e.apply(v,rhs,op.alpha);
+            else for (const auto& e:net.c) e.apply(v,rhs);
+            Real residual;
+            Row y=op.system.solve(rhs,residual,op.stats), d=v;
+            for (int i=0;i<net.size;++i) d[i]-=y[i];
+            if (small) d.swap(y);
+
+            // T_(2j) = 2 T_j^2 - 1 and T_(2j-1) = 2 T_j T_(j-1) - T_1.
+            // Only half as many matrix applications as moments are needed.
+            auto product=[&](const Row& a,const Row& b) {
+                return sum ? dot(net.c,d,a)+op.alpha*dot(net.g,y,b) : dot(net.c,v,a);
+            };
+            if (!j) moment[0]=product(sum ? d : v,y);
+            else {
+                Real cross=product(sum ? prev_d : prev,prev_y);
+                moment[2*j-1]=j==1 ? cross : 2*cross-moment[1];
+                if (2*j<count) moment[2*j]=2*product(sum ? d : v,y)-moment[0];
+            }
+            if (!(err+(sum ? residual : 0) <= 1e-12L*std::sqrt(moment[0]))) return false;
+            if (j==count/2) break;
+            Real scale=j ? 2 : 1;
+            for (int i=0;i<net.size;++i) prev[i]=scale*(y[i]-d[i])-prev[i];
+            prev.swap(v);
+            if (sum) { prev_d.swap(d); prev_y.swap(y); }
+            // A local error of size epsilon contributes at most j*epsilon
+            // after j further steps (Chebyshev polynomials of the second kind).
+            step+=2*scale*gain*residual;
+            err+=step;
+        }
+        if (!(moment[0]>0)) return false;
+        reference+=moment[0];
+        auto& values=sum ? plus : minus;
+        for (int j=0;j<count;++j) {
+            Real weight=moment[0];
+            for (int k=1;k<count;++k) weight+=nodes().cosines[j][k]*moment[k];
+            values[j]=weight/count;
+        }
+        return true;
+    }
+
+    bool build(Delay& op,Laplacian& cap,const Row& diff,const Row& sum,Real upper) {
+        for (bool add:{false,true}) {
+            const auto& p=add ? sum : diff;
+            if (std::all_of(p.begin(),p.end(),[](Real v){return v==0;})) continue;
+            Real err;
+            auto u=cap.solve(p,err,op.stats);
+            if (!project(op,u,err,upper,add)) return false;
+        }
+        return true;
+    }
+};
 } // namespace
 
 vector<std::optional<double>> noise_differences(const Circuit& c,double kelvin,
@@ -367,16 +478,31 @@ vector<std::optional<double>> noise_differences(const Circuit& c,double kelvin,
         throw Error("E_NOISE_LAG","Expected a finite nonnegative sample lag in seconds.");
     std::sort(order.begin(),order.end(),[&](size_t i,size_t j){return pairs[i].lag<pairs[j].lag;});
     vector<std::optional<double>> result(pairs.size());
+    std::map<std::array<int,4>,SampleWeights> moments;
+    auto rms=[&](Real variance) {
+        auto value=double(std::sqrt(1.380649e-23L*kelvin*variance));
+        if (!std::isfinite(value) || (value==0 && variance!=0)) unresolved();
+        return value;
+    };
     for (size_t index:order) {
         const auto& q=pairs[index];
-        auto x=net.tap(q.first), y=net.tap(q.second);
-        Row diff=x,sum=x;
-        for (int i=0;i<net.size;++i) {
-            diff[i]-=y[i];
-            sum[i]+=y[i];
+        auto [a,b]=net.terminals(q.first);
+        auto [p,n]=net.terminals(q.second);
+        const std::array key{a,b,p,n};
+        bool reuse=q.lag>0 && !aperture;
+        if (reuse && q.lag<=8*Real(last)) {
+            auto it=moments.find(key);
+            if (it!=moments.end()) {
+                result[index]=rms(it->second.eval(q.lag/delay->alpha));
+                continue;
+            }
         }
+        Row diff(net.size),sum(net.size);
+        diff[a]++; diff[b]--; diff[p]--; diff[n]++;
+        sum[a]++; sum[b]--; sum[p]++; sum[n]--;
         if (!aperture && (!filtered(cap,diff) || (q.lag && !filtered(cap,sum)))) continue;
-        if (!white && q.lag!=last) {
+        if (!white && (reuse ? q.lag>8*Real(last) : q.lag!=last)) {
+            moments.clear();
             delay.reset();
             overlap.reset();
             if (q.lag!=aperture)
@@ -384,6 +510,23 @@ vector<std::optional<double>> noise_differences(const Circuit& c,double kelvin,
             if (q.lag<aperture)
                 overlap=std::make_unique<Delay>(net,q.lag,stats);
             last=q.lag;
+        }
+        if (reuse) {
+            auto& weights=moments[key];
+            if (weights.build(*delay,cap,diff,sum,upper)) {
+                ++stats.steps;
+                result[index]=rms(weights.eval(q.lag/delay->alpha));
+                continue;
+            }
+            // A poorly resolved forward recurrence can still work in
+            // the backward direction with rapidly decaying coefficients.
+            ++stats.rejected;
+            moments.erase(key);
+            if (q.lag!=last) {
+                moments.clear();
+                last=q.lag;
+                delay=std::make_unique<Delay>(net,last,stats);
+            }
         }
         Real variance=0, error=0;
         for (bool add:{false,true}) {
@@ -425,9 +568,7 @@ vector<std::optional<double>> noise_differences(const Circuit& c,double kelvin,
             }
         }
         if (!(error<=1e-7L*std::sqrt(variance))) unresolved();
-        auto rms=double(std::sqrt(1.380649e-23L*kelvin*variance));
-        if (!std::isfinite(rms) || (rms==0 && variance!=0)) unresolved();
-        result[index]=rms;
+        result[index]=rms(variance);
     }
     stats.method=aperture ? "equilibrium-rc-average" : "equilibrium-rc";
     return result;

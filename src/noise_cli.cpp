@@ -140,7 +140,8 @@ int differences(const BoundCase& bound,const vector<std::array<string,3>>& args,
         out << '}';
     }
     out << "],\"status\":" << json(complete?"ok":"incomplete") << ",\"stats\":{\"method\":"
-        << json(stats.method) << ",\"factors\":" << stats.factors << ",\"solves\":" << stats.solves << "}}\n";
+        << json(stats.method) << ",\"factors\":" << stats.factors << ",\"solves\":" << stats.solves
+        << ",\"moment_tables\":" << stats.steps << ",\"direct_retries\":" << stats.rejected << "}}\n";
     if (!(std::cout << out.str() << std::flush)) return 3;
     return complete ? 0:1;
 }

@@ -70,7 +70,8 @@ def main():
     n = args.side
     if n < 3 or args.repeats < 1:
         cmd.error("Use --side >= 3 and --repeats >= 1")
-    for width, lags in [(n, [150e-9]), (n, [0, 1e-9, 150e-9, 1e-6]), (n+1, [150e-9])]:
+    sweep = [125e-9*8**(i/16) for i in range(17)]
+    for width, lags in [(n, [150e-9]), (n, sweep), (n+1, [150e-9])]:
         times, errors, stats = zip(*(trial(args.mirch, width, n, lags) for _ in range(args.repeats)))
         print(json.dumps(dict(width=width, height=n, lag_s=lags, seconds=times,
                               median_s=statistics.median(times), worst_relative=max(errors),

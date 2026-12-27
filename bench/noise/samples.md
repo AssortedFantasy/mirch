@@ -100,10 +100,11 @@ Both terms are nonnegative even when a pair of samples almost cancel.
 At zero lag only the first term remains. A capacitive solve against the
 difference probe gives the answer directly.
 
-At positive lag the [solver](../../src/noise_samples.cpp) approximates
-two smooth scalar functions in s = (8 − x)/(8 + x), using 40 Chebyshev
-coefficients for each. It applies these polynomials to the voltage
-vectors from capacitive solves on the difference and sum probes.
+At positive lag the [solver](../../src/noise_samples.cpp) uses sparse
+shifted systems. The direct method approximates two smooth scalar
+functions in s = (8 − x)/(8 + x), using 40 Chebyshev coefficients for
+each. It applies these polynomials to the voltage vectors from capacitive
+solves on the difference and sum probes.
 
 ```text
 h(s) = sqrt((1 + exp(−x))/2)
@@ -130,6 +131,33 @@ in exact arithmetic. The implementation refines difficult solves and
 rejects an estimated residual effect exceeding 10⁻⁷ of the RMS result.
 The estimate excludes coefficient approximation and some floating-point
 effects. It provides no end-to-end error certificate.
+
+### Sharing the work across lags
+
+For instantaneous samples, group nearby lags between d₀ and 8d₀. Fix
+α = d₀/8 and K = C + αG. Write z = αλ and ρ = d/α, so 8 ≤ ρ ≤ 64.
+The two scalar weights become
+
+```text
+(1 + exp(−ρz))/2
+(1 − exp(−ρz)) (1 + z)/(2z)
+```
+
+The second expression leaves z/(1+z) in the quadratic form
+M = C − C K⁻¹ C. Both weights are at least 1/2. For each probe pair,
+compute moments of the Chebyshev polynomials in (1−z)/(1+z) once, in
+the C and M metrics respectively. The identities T₂ⱼ = 2 Tⱼ² − 1 and
+T₂ⱼ₋₁ = 2 Tⱼ Tⱼ₋₁ − T₁ give 40 moments from 21 shifted solves per
+nonzero probe combination. Each additional lag for this pair then needs
+just 40 scalar evaluations, independent of network size.
+
+`stats.moment_tables` counts these tables. If estimated recurrence errors
+exceed 10⁻¹² of the initial norm, the solver retries with the direct
+method and counts the attempt in `stats.direct_retries`. These checks
+cover the linear solve residuals. Polynomial approximation and arithmetic
+roundoff still need independent tests.
+
+### Averaging over a finite window
 
 For a rectangular aperture w, set x = λw. Direct integration of the mode
 correlation gives two normalized quantities. The mean-square average is
@@ -162,9 +190,17 @@ python3 bench/noise/grid.py --side 64 --repeats 3
 The tests compare an irregular network with an independent time integral
 and include a lag of 10⁻²⁴ time constants. The [grid trial](grid.py)
 checks an anisotropic mesh against every spatial mode. On the 64 × 64
-grid a 150 ns lag gave 19.333853 µV RMS using two factorizations and
-81 solves. The largest relative error across the single lag, four lags
-and an added column was below 2 × 10⁻¹⁵ in one Linux x86-64 trial.
-Each timing includes generation, a fresh process and JSON consumption.
-The independent check runs outside the timer. The reported child peak
-memory is cumulative across the trials.
+grid a 150 ns lag gave 19.333853 µV RMS. The largest relative error across
+the following cases was below 2 × 10⁻¹⁵ in one Linux x86-64 trial.
+
+| Circuit and query | Direct time | Shared moments | Factorizations | Solves |
+|---|---:|---:|---:|---:|
+| 64 × 64, 150 ns | 89 ms | 72 ms | 2 → 2 | 81 → 44 |
+| Same, 17 lags from 125 ns to 1 µs | 929 ms | 75 ms | 18 → 2 | 1377 → 44 |
+| 65 × 64, 150 ns | 86 ms | 74 ms | 2 → 2 | 81 → 44 |
+
+These are medians of three trials on a shared host. To compare builds,
+pass `--mirch PATH` to the same script. The baseline used the direct
+method before moment sharing. Timings include generation, a fresh process
+and JSON consumption. The independent check runs outside the timer.
+Peak child RSS was about 30 MiB, cumulative over the trials.
