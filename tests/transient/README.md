@@ -8,6 +8,9 @@ out/check-transient
 python3 tests/transient/check.py out/mirch
 ```
 
+The [experimental charge BDF solver](../../lab/bdf/README.md) compares a
+separate multistep method on amplified seeds, the ring and a compact multiplier.
+
 The solver advances terminal charge and flux from the last accepted state.
 For `F + Q' = 0`, set `g = 1 − 1/√2`. A step of length h solves
 
@@ -60,7 +63,8 @@ step can coexist with a tighter source corner or maximum step.
 
 The accepted counts sum to `stats.steps`. Add `newton_retries`,
 `other_solve_retries` (device, linear or nonfinite failures) and
-`probe_retries` (shorter charge probe) to the rejected counts to recover
+`probe_retries` (shorter step to a charge probe or [clipped window](../corner/README.md#clipped-windows))
+to the rejected counts to recover
 `stats.rejected`. A failed case keeps its ordinary diagnostic.
 
 ## Predicting curvature on compact-model circuits
