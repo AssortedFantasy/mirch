@@ -267,6 +267,7 @@ class Integrator {
     vector<const Device*> body_effect, bipolars, voltage_branches;
     vector<bool> dynamic;
     vector<int> exempted;
+    vector<int> unresolved_ramps;
     bool nonlinear = false, controlled = false;
     vector<Control> probes;
     vector<std::array<int,4>> compact_pins;
@@ -953,11 +954,40 @@ public:
         return target;
     }
 
-    void report_jumps(double end, const Sample& unresolved) const {
-        if (exempted.empty()) return;
+    void report_unresolved(double end, const Sample& unresolved, bool corner) const {
+        if ((!corner || exempted.empty()) && unresolved_ramps.empty()) return;
         Vec changes(c.size());
-        for (int i : exempted) changes[i] = last[i];
+        if (corner) for (int i : exempted) changes[i] = last[i];
+        for (int i : unresolved_ramps) changes[i] = last[i];
         unresolved(end,changes);
+    }
+
+    // A grounded, capacitance-free junction driven only by independent
+    // ramps has no electrical state. Near zero current its *voltage*
+    // may need sub-ulp times for linear interpolation. If no such sample
+    // time exists, keep both solved endpoints. Never infer a crossing
+    // or integrate an unresolved chord. Keep the thermal and KCL tests.
+    bool ramp_junction(int i, double t, double end) const {
+        if (i < 0 || i >= c.nodes || forcing[i] == 0 ||
+            first[i] < std::min(0.,last[i]) || first[i] > std::max(0.,last[i])) return false;
+        for (const auto& q : c.queries) {
+            if ((q.index != i && q.negative != i) || q.metric == Metric::Value) continue;
+            if (q.metric == Metric::Integral && q.from < end && q.to > t) return false;
+            if (q.index >= 0 && q.negative >= 0 && q.from <= end && q.to >= t) return false;
+        }
+        bool found = false;
+        for (const auto& d : c.devices) {
+            if (std::find(d.pin.begin(),d.pin.end(),i) == d.pin.end()) continue;
+            if (d.kind == Kind::I && (d.source.wave == Wave::DC || d.source.wave == Wave::PWL ||
+                                     d.source.wave == Wave::Pulse)) continue;
+            if (found || !((d.pin[0] == i && d.pin[1] < 0) ||
+                           (d.pin[1] == i && d.pin[0] < 0))) return false;
+            if (d.kind != Kind::D &&
+                !(d.physics && d.physics->model == &thermal_diode_model() &&
+                  d.physics->params[d.physics->model->find_param("cj0")] == 0)) return false;
+            found = true;
+        }
+        return found;
     }
 
     bool has_feedback() const { return !probes.empty(); }
@@ -975,7 +1005,7 @@ public:
     }
 
     double attempt(const Vec& x, double t, double end, bool allow_jump,
-                   SlopeCorners& limits, [[maybe_unused]] bool allow_repeat) {
+                   SlopeCorners& limits, [[maybe_unused]] bool allow_repeat, bool can_report) {
         const double alpha = 1 / (gamma * (end - t));
         if (!std::isfinite(alpha)) throw Error("E_TIME_RESOLUTION", "Step is too small for 1/h.");
         excitation(t, end);
@@ -1075,6 +1105,7 @@ public:
             linear_step(x, end, alpha);
         }
         exempted.clear();
+        unresolved_ramps.clear();
         if (allow_jump) {
             std::fill(dynamic.begin(), dynamic.end(), false);
             for_each_dq(sys, [&](int, int col, double) { dynamic[col] = true; });
@@ -1128,6 +1159,12 @@ public:
                 }
                 tol += charge_floor[i];
             }
+            if (defect > factor*tol && can_report && std::nextafter(t,end) == end &&
+                ramp_junction(i,t,end)) {
+                unresolved_ramps.push_back(i);
+                error = std::max(error, 0.75); // stay on consecutive timestamps
+                continue;
+            }
             error = std::max(error, defect / (factor * tol));
         }
         // A DC offset can dwarf a terminal voltage. Check physical drops
@@ -1135,6 +1172,8 @@ public:
         // before rounding back to absolute voltages, except when the
         // requested signal can depend on a projected algebraic state.
         for (auto [p,n] : drops) {
+            if (!unresolved_ramps.empty() && std::any_of(unresolved_ramps.begin(),unresolved_ramps.end(),
+                    [&](int i) { return i == p || i == n; })) continue;
             double start = x[p] - x[n];
             double a = first[p] - first[n], b = last[p] - last[n];
             if (limits.projects()) {
@@ -1266,6 +1305,11 @@ public:
                 double a = limits.projects() ? read(observed_first,*q) - start : read(first,*q);
                 double limit = factor * std::max(tol / 64, relative * std::abs(b)) + roundoff;
                 double slope_error = std::abs(a - gamma*b) / limit;
+                if (slope_error > 1 && can_report && std::nextafter(t,end) == end &&
+                    (ramp_junction(q->index,t,end) || ramp_junction(q->negative,t,end))) {
+                    unresolved_ramps.push_back(std::max(q->index,q->negative));
+                    continue;
+                }
                 if (slope_error > 1) error = std::max(error, slope_error);
             }
         }
@@ -1425,7 +1469,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         }
         // Avoid leaving a tiny trailing interval immediately before an edge.
         double span = corner - t;
-        double end = span <= h ? corner : t + (span < 1.1*h ? 0.5*span : h);
+        double end = t+h >= corner ? corner : t + (span < 1.1*h ? 0.5*span : h);
         end = std::min({end, corner, probe});
         probe = infinity;
         if (!(end > t)) {
@@ -1442,7 +1486,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         double error;
         try {
             error = step.attempt(x, t, end, h <= jump_limit, limits,
-                !charge && !observer && !tangent && !restart && !retries);
+                !charge && !observer && !tangent && !restart && !retries, bool(unresolved));
         } catch (const Error& e) {
             if (e.code != "E_NEWTON" && e.code != "E_DEVICE" && e.code != "E_SINGULAR" &&
                 e.code != "E_BACKWARD" && e.code != "E_NONFINITE") throw;
@@ -1454,6 +1498,9 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         }
         if (error > 1) {
             ++stats.rejected;
+            if (std::nextafter(t,end) == end)
+                throw Error("E_TIME_RESOLUTION", "Transient error test needs a time between " +
+                            number(t) + " and " + number(end) + " s. Widen source edges or shorten the run.");
             if (++retries >= 32)
                 throw Error("E_STEP", "Transient error test failed at " + number(t) +
                             " s, scaled error " + number(error) + ". Check source slopes and tolerances.");
@@ -1465,6 +1512,11 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                 retries >= 8 && shrink > 0.5)
                 h = std::max(0.1*h, 0.9*jump_limit);
             else h *= shrink;
+            // A fractional reduction of a two-ulp step can round back
+            // to the same rejected endpoint. Always try a strict interior
+            // timestamp before declaring that the grid is exhausted.
+            if (!(t+h < end)) h = std::nextafter(end,t)-t;
+            if (!(t+h > t)) h = std::nextafter(t,end)-t;
             continue;
         }
         if (restart && !limits.supported()) {
@@ -1474,8 +1526,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                 ++retries;
                 continue;
             }
-            if (unresolved) step.report_jumps(end, unresolved);
         }
+        if (unresolved) step.report_unresolved(end,unresolved,restart && !limits.supported());
         if (marker) {
             // A flat sample consumer requires strictly increasing times.
             double after = std::nextafter(t,end);

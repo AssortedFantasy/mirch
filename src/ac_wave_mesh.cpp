@@ -16,11 +16,15 @@ struct Part {
     double value;
 };
 
+int rebase(int pin, int reference) {
+    return pin == reference ? -1 : pin < 0 ? reference : pin;
+}
+
 struct Network : Plan {
     vector<Part> parts;
     vector<int> ports;
 
-    bool build(const Circuit& c, const vector<WavePort>& terminals) {
+    bool build(const Circuit& c, const vector<WavePort>& terminals, int reference = -1) {
         if (!c.cascades.empty() || c.devices.size() + size_t(c.nodes) + terminals.size() >
             size_t(std::numeric_limits<int>::max()) - (1<<24)) return false;
         for (const auto& d : c.devices)
@@ -28,7 +32,8 @@ struct Network : Plan {
                 d.source.wave != Wave::DC) return false;
         return compile(c.nodes,vector<bool>(c.nodes),0,[&](auto connect) {
             for (const auto& d : c.devices)
-                parts.push_back({slot(connect(d.pin[0],d.pin[1])), d.kind == Kind::C, d.value});
+                parts.push_back({slot(connect(rebase(d.pin[0],reference),rebase(d.pin[1],reference))),
+                                 d.kind == Kind::C, d.value});
             for (const auto& t : terminals) {
                 int e = connect(t.p,t.n);
                 ports.push_back(e);
@@ -56,7 +61,7 @@ struct Waves {
     vector<double> scale;
     double tree_r = 0;
     vector<int> cut, chords;
-    bool refine = false;
+    bool refine = false, wide_range = false, unresolved = false;
 
     explicit Waves(const Network& g) : g(g), y(g.edges.size()), inv(g.order.size()),
         stamps(g.original), rhs(g.order.size()), drop(g.edges.size()), residual(rhs.size()),
@@ -76,7 +81,8 @@ struct Waves {
         // Wide ratios can erase the same small signal in BOTH directions,
         // leaving reciprocal but incorrect transmission. Retry before that
         // regime. Beyond 18 decades also reconstruct the strong branches.
-        if (std::is_same_v<Real,double> && max_y > min_y*1e8) {
+        wide_range = max_y > min_y*1e8;
+        if (std::is_same_v<Real,double> && wide_range) {
             // At low frequency a tiny quadrature component need not mean
             // a weak return. For any drop, Cauchy-Schwarz along its tree
             // path bounds |d|² by tree()*sum_e (G+B)_e |d_e|². Require
@@ -318,8 +324,11 @@ struct Waves {
                     auto [lo,hi] = std::minmax(ports[i].ohms,ports[j].ohms);
                     const auto floor = 8*std::numeric_limits<long double>::epsilon() *
                                        std::sqrt(static_cast<long double>(lo)/hi);
-                    if (std::abs(s-other) > floor + 1e-8*std::max(std::abs(s),std::abs(other)))
-                        return false;
+                    double tol = 1e-8*std::max(std::abs(s),std::abs(other));
+                    if (wide_range && std::abs(s-other) > tol) {
+                        if (std::is_same_v<Real,double>) return false;
+                        unresolved = true;
+                    } else if (std::abs(s-other) > floor + tol) return false;
                 }
                 power += std::norm(s);
                 out[i*n+j] = s;
@@ -342,7 +351,41 @@ bool rc_waves(const Circuit& c, const vector<WavePort>& ports, const Vec& hz,
         auto& row = points.emplace_back();
         if (Waves<double>(network).solve(ports,omega,row,stats)) continue;
 #if defined(__SIZEOF_FLOAT128__)
-        if (Waves<__float128>(network).solve(ports,omega,row,stats)) continue;
+        Waves<__float128> wide(network);
+        bool solved = wide.solve(ports,omega,row,stats);
+        if (solved && !wide.unresolved) continue;
+        if (!wide.wide_range) return false;
+        // A leak can sit below the absolute reciprocity screen yet even
+        // have its sign reversed by cancellation. For pure RC networks
+        // the datum is arbitrary. Try the busiest port terminals first
+        // to keep return currents local. Bound the extra work even on
+        // meshes with many ports.
+        vector<int> count(c.nodes);
+        for (auto p : ports) {
+            if (p.p >= 0) ++count[p.p];
+            if (p.n >= 0) ++count[p.n];
+        }
+        auto retry = [&] {
+            auto it = std::max_element(count.begin(),count.end());
+            if (it == count.end() || *it == 0) return false;
+            int ref = int(it-count.begin());
+            *it = 0;
+            auto shifted = ports;
+            for (auto& port : shifted) {
+                port.p = rebase(port.p,ref);
+                port.n = rebase(port.n,ref);
+            }
+            Network local;
+            if (!local.build(c,shifted,ref)) return false;
+            Waves<__float128> attempt(local);
+            return attempt.solve(shifted,omega,row,stats) && !attempt.unresolved;
+        };
+        bool resolved = false;
+        for (int k=0; k<4 && !resolved; ++k) resolved = retry();
+        if (resolved) continue;
+        if (!wide.unresolved) return false;
+        throw Error("E_RESIDUAL","Cannot resolve weak reciprocal transmission at " +
+                    std::to_string(f) + " Hz after changing the AC reference node.");
 #endif
         return false;
     }

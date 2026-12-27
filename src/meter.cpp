@@ -43,8 +43,9 @@ void Meter::jump(double t, const Vec& right) {
 }
 
 // The step was valid for integration but certain algebraic components
-// did not meet the ordinary interpolation test at a source breakpoint.
-// Do not turn a line drawn across such a jump into evidence of an event.
+// did not meet the ordinary interpolation test at a source breakpoint
+// or between adjacent representable times. Do not infer an event from
+// the chord, even if its interpolated arrival rounds to a window edge.
 void Meter::unresolved(double end, const Vec& exempted) {
     size_t settling = 0;
     for (size_t j = 0; j < results.size(); ++j) {
@@ -58,7 +59,7 @@ void Meter::unresolved(double end, const Vec& exempted) {
         if (delta == 0) continue;
         if (q.metric == Metric::Value && time < q.at && q.at < end)
             results[j].status = "unresolved_jump";
-        if (arrivals[j].count >= q.count || q.to < time || end <= q.from) continue;
+        if (arrivals[j].count >= q.count || q.to < time || end < q.from) continue;
         bool rise = q.metric == Metric::Rise && last[j] < q.level && last[j]+delta >= q.level;
         bool fall = q.metric == Metric::Fall && last[j] > q.level && last[j]+delta <= q.level;
         if (!rise && !fall) continue;

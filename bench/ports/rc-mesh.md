@@ -63,7 +63,7 @@ a false wave on an idle return in a [mixed RC case](../../tests/ports/check.py).
 
 The mesh path requires passive R and C with no independent sources,
 a grounded network after termination, and bounded fill. An unsupported
-case or failed check sends the sweep back through the general solver.
+case or failed factorization can send the sweep back through the general solver.
 A wide retry can be expensive. The solver can skip one reason for that
 retry when all ports share ground. Let T be the sum of inverse tree
 weights. Cauchy–Schwarz along a tree path bounds any squared voltage
@@ -71,6 +71,30 @@ drop by T times the weighted squared norm of all drops. When
 `T sum(B) < 1/8`, at least 7/8 of that norm squared is resistive.
 This distinguishes a small quadrature term from a weak return.
 The resistive range, matching and residual checks still apply.
+
+## Can the choice of ground reverse a leak?
+
+Run `python3 bench/ports/isolation.py --show`. A four-port network has three
+low-impedance contacts sharing a return. The fourth port measures a leak
+into a high-impedance load. Change which node is named ground and keep
+every device and port on its original pair of terminals. Both transmission
+directions must retain their sign and magnitude. The check uses rational
+nodal elimination on the binary64 input values before wave normalization.
+
+On the first network the absolute reciprocity screen accepted S₂₁ of
+3.723 × 10⁻²⁸ against 3.162 × 10⁻²⁸ expected. On the second, S₂₁ was
+−5.681 × 10⁻²⁸ against +3.162 × 10⁻³⁹. Treat these as numerical tests.
+The sign would matter in predicting whether a second path adds or cancels.
+Physical parasitics would swamp such extreme isolation.
+
+Above eight decades of admittance spread the mesh now checks reciprocal
+transmission to 10⁻⁸ relative, even below the usual absolute floor. With
+binary128 available, it can retry at up to four other reference nodes,
+starting where the most ports meet. A persistent disagreement raises
+`E_RESIDUAL`. All four networks pass at all five choices of ground.
+A fifth network with five ports needs more than two alternate grounds
+to resolve S₄₅ near 9.984 × 10⁻⁴² in the original ordering.
+Agreement still cannot detect an error shared by both directions.
 
 ## Eight coupled wires
 

@@ -127,6 +127,26 @@ electrical unknowns using the inverse diode equation. It integrates the
 three thermal states with RK4 at two resolutions, tests the small-signal
 transfer and checks the effect of case edits on crossing times.
 
+Try switching the load all the way off. The two added probes below
+are one binary64 timestamp apart.
+
+```sh
+out/mirch run examples/physics/afterglow.cir idle=0 \
+  --ask 'last v(load) at=0.005009999999999999' --ask 'off v(load) at=5.01m'
+```
+
+The load voltage drops from about 10.637 mV to zero in this interval.
+At the earlier sample, the falling ramp still supplies 21.68 fA.
+At `477536e` the step controller kept retrying a rounded endpoint
+until `E_STEP`. Mirch now samples consecutive times when a grounded
+diode without electrical storage follows an independent current ramp.
+Both endpoints still have to pass the circuit equations, and all
+thermal error tests apply. A falling 1 mV crossing inside this gap
+reports `uncertain_crossing`. A voltage integral requiring this chord
+fails with `E_TIME_RESOLUTION`. Adding junction capacitance changes
+the physics and restores the ordinary interpolation requirement.
+
+
 ```text
 Ycase Dload Dsense rth=100 cth=20u
 Yboard Ycase Xother.D1 rth=30

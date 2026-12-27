@@ -1,7 +1,7 @@
 """Verify shared junction heating by eliminating all electrical unknowns."""
 
 import json
-from math import exp, log1p, pi
+from math import exp, log1p, nextafter, pi
 from pathlib import Path
 import subprocess
 import sys
@@ -122,7 +122,7 @@ def transfer():
             close(analysis, transfer, expected, limit*abs(expected))
 
 
-def pulse(cth, step_us):
+def pulse(cth, step_us, standby=1e-6):
     # Three thermal ODEs in seconds. Instantaneous electrical currents
     # are known over each ramp, so we invert the diode law exactly.
     def slope(i, state):
@@ -134,12 +134,12 @@ def pulse(cth, step_us):
     def add(x, k, dt):
         return tuple(a+dt*b for a, b in zip(x,k))
 
-    state = equilibrium(1e-6)
+    state = equilibrium(standby)
     v = volts(SENSE,state[1])
     result = {"start": v, "minimum": v, "sensor_peak": state[1], "case_peak": state[2]}
     # Subdivide each 10 us edge separately. No step straddles a corner.
-    for a,b,lo,hi in [(0,10,1e-6,.25), (10,5000,.25,.25),
-                      (5000,5010,.25,1e-6), (5010,25000,1e-6,1e-6)]:
+    for a,b,lo,hi in [(0,10,standby,.25), (10,5000,.25,.25),
+                      (5000,5010,.25,standby), (5010,25000,standby,standby)]:
         n = (b-a)//step_us if lo==hi else 100//step_us
         dt = (b-a)*1e-6/n
         for j in range(n):
@@ -159,6 +159,7 @@ def pulse(cth, step_us):
             result["case_peak"] = max(result["case_peak"], state[2])
         if b == 5010:
             result["standby"] = v
+            result["heater"] = state[0]
     return result
 
 
@@ -191,6 +192,57 @@ def delayed_trip():
         want = (b[key]-a[key])/2e-7
         factor = 1e-4 if key == "standby" else .01
         close(key+" slope", slopes[key]["derivatives"]["Ycase.cth"], want, factor*abs(want))
+
+
+def turn_off():
+    # One binary64 timestamp before turn-off the drive is still 21.68 fA.
+    # The voltage can change by millivolts before the next representable
+    # sample. Use a temperature obtained by integrating heat alone.
+    stop = .00501
+    before = nextafter(stop,0)
+    amps = .25*(stop-before)/(stop-.005)
+    ramp = "pwl(0 0 10u 250m 5m 250m 5.01m 0)"
+    zero = PULSE.replace("{idle}","0")
+    assert ramp in zero
+    reference = pulse(20e-6,2,0)
+    points = f""".measure before v(load) at={before}
+.measure off v(load) at=5.01m
+.measure tiny v(load) fall=1 level=1m
+.measure edge v(load) fall=1 level=1m from=5.01m
+"""
+    for drive in (ramp, "pulse(0 250m 0 10u 10u 4.99m 25m)"):
+        circuit = zero.replace(ramp,drive).replace(".end",points)
+        row = run(circuit, code=1)
+        assert row["solve"] == "ok" and row["status"] == "incomplete"
+        rows = row["results"]
+        close("last driven point", rows["before"]["value"], volts(amps,reference["heater"]), 1e-7)
+        close("heater off", rows["off"]["value"], 0, 1e-9)
+        assert rows["tiny"]["status"] == "uncertain_crossing" and "value" not in rows["tiny"]
+        assert rows["edge"]["status"] == "uncertain_crossing" and "value" not in rows["edge"]
+        for key in ("trip","release","standby","minimum","case_peak","sensor_peak"):
+            close(key, rows[key]["value"], reference[key], 1e-4 if key.endswith("peak") else 1e-6)
+    simple = f"""I1 0 load {ramp}
+D1 load 0 d
+.model d d
+.tran to=5.1m maxstep=50u rtol=1e-5 atol=1e-8
+"""
+    plain = run(simple+points, code=1)["results"]
+    close("ambient inversion", plain["before"]["value"], volts(amps,0), 1e-9)
+    # Start an edge late enough to encounter the same limit going up.
+    up = nextafter(.005,1.)
+    delayed = simple.replace(ramp,"pwl(0 0 5m 0 5.01m 250m)")
+    rise = run(delayed+f".measure up v(load) at={up}\n.measure edge v(load) rise=1 level=1m\n",
+               code=1)["results"]
+    close("rise inversion", rise["up"]["value"], volts(amps,0), 1e-9)
+    assert rise["edge"]["status"] == "uncertain_crossing"
+    # A real capacitance holds the drop up when the source switches off.
+    stored = run(simple.replace("d d","d d rth=40 cth=50u cj0=10p")+points, code=1)["results"]
+    assert stored["tiny"]["status"] == "no_crossing_in_window" and stored["off"]["value"] > .5
+    # Never silently integrate the unresolved voltage chord.
+    integral = run(simple+".measure area v(load) integral\n", code=1)
+    assert integral["error"]["code"] == "E_TIME_RESOLUTION", integral
+    after = run(simple+".measure area v(load) integral from=5.01m\n")
+    close("after turn-off", after["results"]["area"]["value"], 0, 1e-14)
 
 
 def invalid():
@@ -286,6 +338,7 @@ if __name__ == "__main__":
     hierarchy()
     transfer()
     delayed_trip()
+    turn_off()
     invalid()
     inspect()
     units()
