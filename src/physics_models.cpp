@@ -242,7 +242,8 @@ PhysicsModel make_thermal_diode() {
     m.ports = {
         {"p",  false, false, 0.0},
         {"n",  false, false, 0.0},
-        {"dt", true,  false, 0.0} // Internal private thermal node: dT = Tj - Tamb [K]
+        {"dt", true,  false, 0.0}, // Tj - Tamb [K]
+        {"sink", false, false, 0.0} // case rise, or zero for ambient
     };
     m.params = {
         {"is",   Stage::Model, 1e-14, true,  false, true},
@@ -285,8 +286,10 @@ PhysicsModel make_thermal_diode() {
 
         b.add_branch_F(0, 1, i_d);
         b.add_branch_Q(0, 1, cj0 * v);
-        // Thermal KCL at internal node dt: dt/Rth + d(Cth*dt)/dt - V*I_d = 0
-        b.add_F(2, dt / rth - v * i_d);
+        // The junction stores Cth * dt and sends every watt leaving
+        // through Rth to its thermal parent. Only conduction heats it.
+        b.add_branch_F(2, 3, (dt - b.var(3)) / rth);
+        b.add_F(2, -v * i_d);
         b.add_Q(2, cth * dt);
     };
 
@@ -296,6 +299,22 @@ PhysicsModel make_thermal_diode() {
         hints.push_back({DampingHint::Kind::DeltaCap, 2, -1, 15.0, 0.0});
     };
 
+    return m;
+}
+
+PhysicsModel make_thermal_case() {
+    PhysicsModel m;
+    m.id = "thermal_case";
+    m.ports = {{"dt", true}, {"sink"}};
+    m.params = {
+        {"rth", Stage::Instance, 1.0, true, false, true},
+        {"cth", Stage::Instance, 0.0, false, true, true}
+    };
+    m.finalize();
+    m.build = [](PhysicsBuilder& b) {
+        b.add_branch_F(0, 1, (b.var(0) - b.var(1)) / b.param("rth"));
+        b.add_Q(0, b.var(0) * b.param("cth"));
+    };
     return m;
 }
 
@@ -418,6 +437,26 @@ const PhysicsModel& thermal_diode_model() {
     return model;
 }
 
+const PhysicsModel& thermal_case_model() {
+    static const PhysicsModel model = make_thermal_case();
+    return model;
+}
+
+int thermal_sink_pin(const Device& d) {
+    if (d.physics) {
+        if (d.physics->model == &thermal_diode_model()) return 2;
+        if (d.physics->model == &thermal_case_model()) return 0;
+    }
+    return -1;
+}
+
+bool is_thermal_node(const Circuit& c, int index) {
+    if (index < 0 || index >= c.nodes || !c.names[index].starts_with("@")) return false;
+    return std::any_of(c.devices.begin(), c.devices.end(), [index](const Device& d) {
+        return d.physics_start == index && thermal_sink_pin(d) >= 0;
+    });
+}
+
 const PhysicsModel& level1_mos_model() {
     static const PhysicsModel model = make_level1_mos();
     return model;
@@ -433,6 +472,7 @@ const PhysicsModel* find_physics_model(const std::string& id) {
     if (id == "moving_cap") return &moving_cap_model();
     if (id == "sat_inductor") return &sat_inductor_model();
     if (id == "thermal_diode") return &thermal_diode_model();
+    if (id == "thermal_case") return &thermal_case_model();
     if (id == "level1_mos") return &level1_mos_model();
     if (id == "shockley_diode") return &shockley_diode_model();
     return nullptr;

@@ -9,18 +9,22 @@
 namespace mirch {
 
 struct Device;
+struct Circuit;
 void bind_physics_card(Device&);
+bool is_thermal_node(const Circuit&, int index);
+// Slot in Device::pin for the upstream thermal node, or -1 for other laws.
+int thermal_sink_pin(const Device&);
 
 // Declarative physical law catalog — every law written ONCE via PhysicsModel.
 const PhysicsModel& ekv_mos_model();
 const PhysicsModel& moving_cap_model();
 const PhysicsModel& sat_inductor_model();
 const PhysicsModel& thermal_diode_model();
+const PhysicsModel& thermal_case_model();
 const PhysicsModel& level1_mos_model();
 const PhysicsModel& shockley_diode_model();
 
-// Lookup by model id ("ekv_mos", "moving_cap", "sat_inductor", "thermal_diode",
-// "level1_mos", "shockley_diode").
+// Lookup by model id.
 const PhysicsModel* find_physics_model(const std::string& id);
 
 // Per-device instance binding to a PhysicsModel stored on Device::physics.

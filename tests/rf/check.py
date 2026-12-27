@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from reference import diode, mixer, switch
+import regions
 
 HERE = Path(__file__).parent
 
@@ -106,6 +107,34 @@ def mixing():
     resonant = deck.replace('101Meg', '200Meg')
     run(resonant, 'E_HB_COLLISION')
     run(deck.replace('mix(10m 101Meg 30 100Meg -60 16)', 'pwl(0 0 1 1)'), 'E_ANALYSIS')
+
+
+def coherent_drives():
+    # The second and third tones share a 1 MHz period. The relative phases
+    # are meaningful and must remain coherent after superposition.
+    deck = """I1 0 n tone(.1 2 2Meg 90)
+I2 0 n tone(-.1 3 3Meg 45)
+I3 0 n tone(0 2 2Meg -90)
+R1 n 0 1
+.hb freq=1Meg harmonics=3
+.measure third_real v(n) real k=3
+.measure third_imag v(n) imag k=3
+.measure second v(n) mag k=2
+.measure dc v(n) real
+.end
+"""
+    y = run(deck)
+    close(phasor(y, 'third'), 3*cmath.exp(1j*math.pi/4))
+    close(y['second'], 0.)
+    close(y['dc'], 0.)
+    run(deck.replace('3Meg', '3000000.000000001'), 'E_RANGE')
+    run(deck.replace('3Meg', '4Meg'), 'E_RANGE')
+    # Both independent axes can carry harmonics at once.
+    two = deck.replace('2Meg', '2.2Meg').replace('harmonics=3',
+                'harmonics=3 freq2=1.1Meg harmonics2=2').replace('k=2', 'l=2')
+    z = run(two.replace('I3 0 n tone(0 2', 'I3 0 n tone(0 1'))
+    close(phasor(z, 'third'), phasor(y, 'third'))
+    close(z['second'], 1.)
 
 
 def cutoff():
@@ -348,7 +377,9 @@ if __name__ == '__main__':
     resonance()
     tiny_drop()
     mixing()
+    coherent_drives()
     cutoff()
+    regions.check(run, phasor, close)
     current_scale()
     junction()
     nonlinear()

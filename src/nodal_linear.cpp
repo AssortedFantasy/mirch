@@ -54,8 +54,7 @@ vector<int> contact_groups(const Circuit& c, bool floating_only, ContactMode mod
             break;
         case Kind::Physics:
             if (ac) break;
-            if (!d.physics || !d.physics->model || d.physics->model->id != "thermal_diode")
-                return {};
+            if (thermal_sink_pin(d) < 0) return {};
             break;
         default: if (!ac) return {};
         }

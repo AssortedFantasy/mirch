@@ -25,13 +25,18 @@ C1 out 0 159.15494309189535p
   `mix(amplitude RF_Hz RF_deg LO_Hz LO_deg gain)` drives the product of
   the RF cosine and tanh(gain × LO cosine). Zero gain selects the plain
   cosine product. The [product deck](mixer.cir) uses this built-in source.
-  Independent DC sources work too. Use exact axis frequencies for drives.
+  Independent DC sources work too. Use the two exact axis frequencies
+  for `mix`. A `tone` can drive **any retained positive integer harmonic**
+  of either axis. For coherent 2 and 3 MHz drives, set `.hb freq=1Meg
+  harmonics=3` and use two sources. The phase argument belongs to that
+  harmonic. The parsed frequency must equal the integer times the axis
+  frequency exactly. Mirch rejects detuned or out-of-range drives.
 * Omit both `freq2` and `harmonics2` for one tone. The signed indices
   select k × freq + l × freq2, each defaulting to zero. Return DC directly
   and other modes as **peak** phasors with exp(+jωt). Choose `real`, `imag`,
   `mag` or `phase` in degrees for a voltage, voltage difference or branch
   current. Reversing both indices conjugates the result.
-* `samples` sets a minimum quadrature grid on each driven axis. Grid
+* `samples` sets a minimum quadrature grid on each driven axis. FFT
   sizes round up to powers of two. Raise `harmonics` independently of
   `samples`. Keep refining orders until the requested results stabilize.
   `rtol` defaults to 1e-5. Newton targets a maximum per-coefficient
@@ -74,17 +79,41 @@ orders (7, 2). The number of grid points depends on the waveform.
   All 154,050 real coefficients reduce to 300 for the coupled solve.
   The full and reduced answers agree to 1e-12 in volts or amps.
 
-[A missed pulse](cutoff.cir) shows why agreement between grids is
-insufficient. A gate with 1 mV peak overdrive conducts for about 8.1°
-per cycle. Phasing the crest midway between the initial sample points
-made both 16- and 32-point rules return exactly zero for a 6.003 nA
-mean current. For a level-1 MOS with constant threshold and no sampled
-conduction, Mirch bounds the peak overdrive from the harmonic amplitudes
-and the interpolation error on each phase axis. A possible missed
-excursion forces refinement. The NMOS and PMOS fixtures agree with an
-analytic integral to within 0.1 pA. This check covers wholly missed
-conduction in that model only. Shorter pulses alongside broader ones
-and more complex device models still need external refinement checks.
+## Would a 10 nA third harmonic limit pass?
+
+The [transistor](triode.cir) **conducts throughout the cycle**. Its drain
+voltage briefly dips below the 200 mV overdrive, taking it out of saturation.
+At 16 and 32 evenly spaced phases, both grids missed the dip and predicted
+a zero spur. The third harmonic is **11.967 nA peak**, over the limit.
+
+The missing current in amperes is
+`max(0, 0.4 cos(θ) − 0.399)² / 2`, where θ includes the drain phase.
+The [check](regions.py) integrates that expression on its positive arc
+and checks complex phase, source/drain reversal, both polarities and a
+second tone on the gate. The [cutoff](cutoff.cir) example has that same
+pulse as its entire current.
+
+For one Fourier axis, Mirch splits the phase integral at zeros of Vgs−Vto
+and Vgd−Vto for level-1 devices with constant threshold. With channel
+length modulation it also checks Vds. [The search](../../src/rf/panels.hpp)
+uses the retained Fourier coefficients to bound curvature and locate
+crossings between samples. The solver recomputes the boundaries as the
+voltage changes, applies a 12-point Gauss rule on smooth panels and
+checks a finer subdivision. It keeps the FFT if there are no cuts.
+Roundoff limits the resolution of nearly tangential contacts. Excessive
+subdivision reports `E_HB_ALIAS` or `E_HB_SIZE`.
+
+For two axes Mirch keeps the FFT and checks the sign of each surface
+separately. If all samples are on one side but a curvature bound allows
+a crossing, it refines. A second hidden excursion on a surface already
+crossed elsewhere can still escape that check. Other device models and
+body-dependent thresholds lack these region tests.
+
+**An accurate integral can still give the wrong decision.** With a 5 Ω
+drain load in [the same test](regions.py), order 3 gives a 6.133 mA spur,
+below a 7 mA limit. Order 32 gives 7.4664 mA, within 31 nA of a direct
+quadratic load-line solution at 32,768 phases. The difference comes from
+omitted voltage harmonics. Raising only the quadrature density misses it.
 
 ## Time-invariant device laws
 
@@ -128,8 +157,7 @@ The regression integrates the square-law current over its conducting arc
 and checks DC and all four complex harmonics. At `kp=89` the DC result
 is −0.38897833303 A and the fundamental magnitude is 0.71849242884 A.
 Scaling the transconductance parameter and the load conductance together
-leaves the 0.143698486 V drain fundamental unchanged. The narrow pulse
-test now needs 98,240 samples at `rtol=1e-7` instead of 12,224. The
+leaves the 0.143698486 V drain fundamental unchanged. The
 refinement budget allows 12 grids, subject to the memory limits below.
 
 **Limits.** This is a driven finite Fourier projection. Stability,
@@ -162,6 +190,36 @@ python3 tests/rf/compare.py --xyce "$refs/Xyce-7.10.0" --ngspice "$refs/ngspice-
 python3 tests/rf/compare.py --xyce "$refs/Xyce-7.10.0" --ngspice "$refs/ngspice-47" \
     --rss --cases mixer switch near near-switch >out/rf-memory.jsonl
 ```
+
+## Short conduction pulses
+
+[Time the cutoff example](panels.py) on the public launch tree
+(`5691704`) and with phase subdivision. Use a previous executable
+built with the same flags as the candidate.
+
+```sh
+python3 tests/rf/panels.py path/to/previous/mirch out/mirch --repeat 7
+python3 tests/rf/panels.py path/to/previous/mirch out/mirch --rss
+```
+
+Medians in milliseconds on shared Linux x86-64, Makefile defaults,
+seven alternating trials per setting, warm filesystem. Timing includes
+deck generation, a fresh process per input, JSON parsing and scoring.
+Every result met 10 fA absolute error on DC and third harmonic magnitude
+at `rtol=1e-7`. Peak child RSS from separate GNU time trials was
+9,324 KiB before and 6,656 KiB after.
+
+| Script | Previous ms (range) | Subdivision ms (range) | Nonlinear samples, before → after |
+|---|---:|---:|---:|
+| Cutoff | 20.23 (19.28–21.56) | 1.60 (1.14–1.84) | 98,240 → 892 |
+| Seven gate phases | 117.79 (113.11–118.97) | 9.38 (8.47–9.95) | 589,632 → 6,196 |
+| 100 Ω and 200 pF drain network | 20.01 (19.27–22.45) | 1.39 (1.27–1.73) | 98,240 → 892 |
+| Always saturated | 1.50 (1.08–1.61) | 1.32 (1.03–1.68) | 96 → 96 |
+
+The loaded reference filters the current by the parallel RC transfer.
+The smooth case has no resolved speed difference. Panel projection costs
+more per point than the uniform FFT, particularly at high harmonic orders.
+These measurements apply to the small one-axis examples.
 
 ## Measured error and time
 

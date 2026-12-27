@@ -1,0 +1,17 @@
+* Will the temperature sensor trip after the heater returns to standby?
+Iload 0 load pwl(0 1u 10u 250m 5m 250m 5.01m 1u)
+Dload load 0 power
+Isense 0 sense 10u
+Dsense sense 0 sensor
+.model power d rth=40 cth=50u
+.model sensor d rth=20 cth=100u
+Ycase Dload Dsense rth=100 cth=20u
+.tran to=25m maxstep=25u rtol=1e-5 atol=1e-8
+.measure start v(sense) at=0
+.measure standby v(sense) at=5.01m
+.measure minimum v(sense) min
+.measure trip v(sense) fall=1 level=.529
+.measure release v(sense) rise=1 level=.529
+.measure case_peak v(@Ycase[dt]) max
+.measure sensor_peak v(@Dsense[dt]) max
+.end

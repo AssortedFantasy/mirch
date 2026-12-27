@@ -39,7 +39,8 @@ Layout layout(const Device& d) {
     case Kind::Physics: {
         if (!d.physics || !d.physics->model) unsupported(d);
         const auto& law = *d.physics->model;
-        if (law.num_external_ports() != 2 || (law.num_internal_nodes() && law.id != "thermal_diode"))
+        if (law.id == "thermal_case") return {law.id.c_str(),{}};
+        if (law.id != "thermal_diode" && (law.num_external_ports() != 2 || law.num_internal_nodes()))
             unsupported(d);
         return {law.id.c_str(),{"p","n"}};
     }
@@ -176,6 +177,19 @@ BiasPoint BiasSolution::read(size_t index) const {
     auto [type,pins] = layout(original);
     BiasPoint result;
     result.type = type;
+    int sink = thermal_sink_pin(original);
+    if (sink >= 0) {
+        double rise = x.at(original.physics_start);
+        double parent = get(x,original.pin[sink]);
+        const auto& data = *original.physics;
+        double rth = data.params.at(data.model->find_param("rth"));
+        double watts = (rise-parent)/rth;
+        if (!std::isfinite(watts)) throw Error("E_BIAS",original.name+" nonfinite heat flow.");
+        result.fields.push_back({"rise",rise,"K"});
+        result.fields.push_back({"sink_rise",parent,"K"});
+        result.fields.push_back({"heat",watts,"W"});
+        if (pins.empty()) return result;
+    }
     if (pins.empty()) {
         // Mutual coupling has no electrical terminals of its own.
         result.fields.push_back({"k",original.value,""});
@@ -205,6 +219,7 @@ BiasPoint BiasSolution::read(size_t index) const {
         auto r = bjt && node>=0 ? contact[node] : nullptr;
         d.pin[j] = append(r ? r->pin[0] : node);
     }
+    if (sink >= 0 && original.pin[sink] >= 0) d.pin[sink] = append(original.pin[sink]);
     // Include the elaborated contact network when computing both DC
     // terminal currents and external slopes. Preserve the intrinsic Q.
     if (bjt) for (int j=0; j<3; ++j) {
@@ -261,7 +276,6 @@ BiasPoint BiasSolution::read(size_t index) const {
         auto drop = [&](int i, int j) { return precise.v.empty() ? v[i]-v[j] : precise.drop(i,j); };
         result.fields.push_back({"v",drop(0,1),"V"});
         if (pins.size()==4) result.fields.push_back({"v2",drop(2,3),"V"});
-        if (d.physics_count) result.fields.push_back({"rise",v[d.physics_start],"K"});
     }
     for (auto f : result.fields) if (!std::isfinite(f.value))
         throw Error("E_BIAS",d.name + " nonfinite " + f.name + " at this operating point.");

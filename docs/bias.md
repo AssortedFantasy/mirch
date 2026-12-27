@@ -60,8 +60,10 @@ Subtracting separately reported node voltages can lose the drop.
 - `internal` maps private electrical nodes to volts and coulombs. Include
   these nodes when summing charge. A resistive contact can carry current
   while its charge sits entirely on the far side of the resistor. BJT
-  series resistors are included with the transistor. A thermal diode's
-  `rise` is its junction temperature rise in K. `temp_c` is ambient °C.
+  series resistors are included with the transistor. For a thermal diode
+  or [shared case](physics-ir.md#shared-thermal-paths), `rise` and
+  `sink_rise` are local and parent rises in K above `temp_c`, the ambient
+  in °C. `heat` in W flows toward the parent through the part's Rth.
   A [parallel block](../tests/parser/README.md) reports aggregate flows
   for the represented copies.
 - MOS `w,l` are metres. CMG uses `nfin` and `l`. `m`, `nf` and bipolar

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "basis.hpp"
+#include "panels.hpp"
 
 namespace mirch::rf {
 // Accumulate only distinct device terminal pairs. A Fourier coefficient
@@ -9,10 +9,11 @@ namespace mirch::rf {
 struct Stream {
     int row, col;
     Spectrum f, q;
-    void transform(const Grid& grid) {
+    void transform(const Grid& grid, const Panels& panels) {
         auto analyze = [&](Spectrum& v) {
-            if (std::any_of(v.begin(),v.end(),[](Complex y) { return y != 0.; }))
-                grid.transform(v,true);
+            if (std::none_of(v.begin(),v.end(),[](Complex y) { return y != 0.; })) return;
+            if (panels.rule.empty()) grid.transform(v,true);
+            else panels.project(v);
         };
         analyze(f);
         analyze(q);
@@ -71,10 +72,11 @@ struct Balance {
     Entries admittance;
     vector<int> pins, reduced;
     vector<bool> external;
+    const vector<Surface> surfaces;
 
     Balance(const Circuit& active, const Basis& basis, const Vec& rhs, Stats& counters)
         : nonlinear(active), b(basis), drive(rhs), stats(counters),
-          pins(terminals(active)), reduced(b.n,-1) {
+          pins(terminals(active)), reduced(b.n,-1), surfaces(mos_surfaces(active)) {
         for (int i = 0; i < int(pins.size()); ++i) reduced[pins[i]] = i;
         if (b.size() > 2048 || pins.size() > 128)
             throw Error("E_HB_SIZE", "Reduce nonlinear harmonics or circuit size for dense mode coupling.");
@@ -134,51 +136,48 @@ struct Balance {
         bool hidden_a = false, hidden_z = false;
     };
 
-    // Two successive trapezoidal rules can agree exactly at zero while
-    // missing an entire narrow MOS conduction pulse. For constant threshold,
-    // bound the possible crest between samples of either gate overdrive.
+    // A two-axis FFT can miss an entire region, even with conduction
+    // everywhere. Check both signs of each switching surface separately.
     // Bilinear interpolation errs by at most sum(max|v''| * step^2/8).
     void coverage(const Grid& grid, const Vec& x, const vector<Spectrum>& nodes,
                   HalfGrids& test) const {
         auto sample = [&](int i, int t) { return i < 0 ? 0. : nodes[reduced[i]][t].real(); };
         auto coeff = [&](int i, int h) { return i < 0 ? Complex{} : b.get(x,h,i); };
-        for (const auto& d : nonlinear.devices) {
-            if ((d.kind != Kind::NMOS && d.kind != Kind::PMOS) ||
-                d.model.level != 1 || d.model.gamma != 0 || d.pin[0] == d.pin[2]) continue;
-            auto [drain,gate,source,body] = d.pin;
-            double sign = d.kind == Kind::NMOS ? 1. : -1.;
-            double peak = -infinity;
-            for (int t = 0; t < grid.size() && peak <= 0; ++t) {
-                double vg = sign*(sample(gate,t) - d.model.vto);
-                double vs = std::min(sign*sample(drain,t),sign*sample(source,t));
-                peak = std::max(peak,vg-vs);
+        auto check = [&](int p, int n, double threshold) {
+            double lo = infinity, hi = -infinity;
+            for (int t = 0; t < grid.size(); ++t) {
+                double v = sample(p,t) - sample(n,t) - threshold;
+                lo = std::min(lo,v);
+                hi = std::max(hi,v);
+                if (lo < 0 && hi > 0) return;
             }
-            if (peak > 0) continue;
-            for (int channel : {source,drain}) {
-                double bias = sign*((coeff(gate,0)-coeff(channel,0)).real()-d.model.vto);
-                double swing = 0, a = 0, z = 0;
-                for (int h = 1; h < b.count(); ++h) {
-                    const auto& m = b.modes[h];
-                    double amplitude = 2*std::abs(coeff(gate,h)-coeff(channel,h));
-                    swing += amplitude;
-                    a += amplitude*m.k*m.k;
-                    z += amplitude*m.l*m.l;
-                }
-                a *= (turn/grid.a.n)*(turn/grid.a.n)/8;
-                z *= (turn/grid.b.n)*(turn/grid.b.n)/8;
-                double limit = std::min(bias+swing,peak+a+z);
-                if (limit <= 32*std::numeric_limits<double>::epsilon()*(std::abs(bias)+swing))
-                    continue;
-                if (a >= z) test.hidden_a = true;
-                else test.hidden_z = true;
+            double bias = (coeff(p,0)-coeff(n,0)).real()-threshold;
+            double swing = 0, a = 0, z = 0;
+            for (int h = 1; h < b.count(); ++h) {
+                const auto& m = b.modes[h];
+                double amplitude = 2*std::abs(coeff(p,h)-coeff(n,h));
+                swing += amplitude;
+                a += amplitude*m.k*m.k;
+                z += amplitude*m.l*m.l;
             }
-        }
+            a *= (turn/grid.a.n)*(turn/grid.a.n)/8;
+            z *= (turn/grid.b.n)*(turn/grid.b.n)/8;
+            double limit = hi <= 0 ? std::min(bias+swing,hi+a+z)
+                                   : std::min(swing-bias,a+z-lo);
+            if (limit <= 32*std::numeric_limits<double>::epsilon()*(std::abs(bias)+swing))
+                return;
+            if (a >= z) test.hidden_a = true;
+            else test.hidden_z = true;
+        };
+        for (auto [p,n,threshold] : surfaces) check(p,n,threshold);
     }
 
     void evaluate(const Grid& g, const Vec& x, const Vec& low, Residual& out,
                     Entries* jac = nullptr,
                     HalfGrids* half = nullptr) const {
-        const int n = g.size(), p = int(pins.size());
+        const Panels panels(nonlinear.opt,b,g,x,surfaces);
+        const int n = panels.rule.empty() ? g.size() : int(panels.rule.size());
+        const int p = int(pins.size());
         if (n > (1<<20) || 3LL*n*p > 8000000)
             throw Error("E_HB_SIZE", "HB sample grid too large. Reduce samples or harmonic orders.");
         auto& [residual,scale] = out;
@@ -203,7 +202,9 @@ struct Balance {
                 if (h) y[g.index(-m.k,-m.l)] = std::conj(v);
             }
             // Preserve exact single-axis inputs without repeating identical FFTs.
-            if (!second) {
+            if (!panels.rule.empty()) {
+                panels.synthesize(y);
+            } else if (!second) {
                 g.a.apply(y.data(),1,false);
                 for (int l = 1; l < g.b.n; ++l)
                     std::copy_n(y.begin(),g.a.n,y.begin()+l*g.a.n);
@@ -254,7 +255,7 @@ struct Balance {
         std::fill_n(scale.begin(),nonlinear.nodes,.001);
         for (auto& row : rows) {
             double peak = 0;
-            row.transform(g);
+            row.transform(g,panels);
             for (int h = 0; h < b.count(); ++h) {
                 auto m = b.modes[h];
                 auto v = row.value(g.index(m.k,m.l),m.omega);
@@ -278,11 +279,11 @@ struct Balance {
         if (jac) {
             *jac = admittance;
             for (auto& d : derivatives) {
-                d.transform(g);
+                d.transform(g,panels);
                 add_slope(d,g,*jac);
             }
         }
-        if (half) coverage(g,x,nodes,*half);
+        if (half && g.b.n > 1) coverage(g,x,nodes,*half);
     }
 
     double correction(const Vec& x, const Vec& delta) const {
@@ -435,7 +436,7 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
             }
         }
     }
-    throw Error("E_HB_ALIAS", "Unresolved nonlinear phase grid or hidden MOS conduction peak. "
+    throw Error("E_HB_ALIAS", "Unresolved nonlinear phase grid or hidden MOS region crossing. "
                 "Increase samples and verify the chosen harmonic orders.");
 }
 } // namespace mirch::rf

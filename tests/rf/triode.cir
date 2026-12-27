@@ -1,0 +1,10 @@
+* Conducting all cycle, but briefly leaving saturation around the drain trough.
+Vd d 0 tone(.599 -.4 1Meg 5.625)
+Vg g 0 .65
+M1 d g 0 0 n w=1u l=1u
+.model n nmos (level=1 vto=.45 kp=1)
+.hb freq=1Meg harmonics=3 rtol=1e-7
+.measure dc i(Vd) real
+.measure third_real i(Vd) real k=3
+.measure third_imag i(Vd) imag k=3
+.end

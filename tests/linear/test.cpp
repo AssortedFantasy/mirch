@@ -182,6 +182,31 @@ void quiet_block() {
     }
 }
 
+void isolated_scales(int n) {
+    // An ideal source clamps node 0. Two capacitive branches have
+    // different currents at the end of a very short time step. Leakage
+    // of correction roundoff from row 1 used to swamp the row 2 signal.
+    const double g = 1e11;
+    Entries a{{0,0,11*g},{0,1,-7*g},{1,0,-7*g},{1,1,8*g},
+              {0,2,-4*g},{2,0,-4*g},{2,2,5*g},{0,3,1},{3,0,1}};
+    pad(a,4,n);
+    // Stored zeros exercise the same ordering in the sparse case.
+    if (n >= 12) for (int i=4; i<12; ++i)
+        for (int j=1; j<=3; ++j) a.push_back({i,j,0});
+    Linear solver;
+    Stats stats;
+    for (double drive : {1e-28, -1e-28, 0.}) {
+        Vec b(n);
+        b[1] = .3;
+        b[2] = drive;
+        solver.solve(a,b,stats);
+        check(b[0] == 0 && std::abs(b[1]*8*g-.3) < 1e-10 &&
+              std::abs(b[2]*5*g-drive) <= 2e-10*std::abs(drive) &&
+              std::abs(b[3]-.3*7/8) < 1e-10 && stats.worst_backward_error <= 1e-10,
+              "lost a small contact current behind a clamp");
+    }
+}
+
 void subnormal(int n) {
     if (std::numeric_limits<long double>::min_exponent >=
         std::numeric_limits<double>::min_exponent) return;
@@ -254,6 +279,60 @@ void manufactured(int n) {
         Vec b(n);
         for (auto [i,j,v] : a) b[i] += v*want[j];
         solve(solver, stats, a, b, want);
+    }
+}
+
+void broad_factors() {
+    // Keep the structural pattern full, including zeros. In turn, each
+    // of four early columns is solely responsible for a cancellation at
+    // the final pivot. The zero RHS would pass the residual guard even
+    // if we accidentally accepted that unresolved pivot.
+    constexpr int n = 48;
+    Linear solver;
+    Stats stats;
+    Entries a;
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) a.push_back({i,j,double(i == j)});
+    Vec zero(n);
+    for (int j = 0; j < 4; ++j) {
+        auto& lower = a[(n-1)*n+j].value;
+        auto& upper = a[j*n+n-1].value;
+        lower = .5;
+        upper = 2;
+        for (double d : {2.,3.}) {
+            a.back().value = d;
+            solve(solver,stats,a,zero,zero);
+        }
+        a.back().value = 1+6*std::numeric_limits<double>::epsilon();
+        fail(solver,stats,a,zero,"E_SINGULAR");
+        lower = upper = 0;
+    }
+
+    // Scramble the row pivots and change the numerical support while
+    // reusing the same symbolic columns. Every RHS is an exact product
+    // of small integers. A second RHS exercises the same saved factors.
+    std::mt19937 gen(243);
+    std::shuffle(a.begin(),a.end(),gen);
+    for (auto& e : a) {
+        e.value = e.row == e.col ? 160 : int(gen()%5)-2;
+        e.row = (e.row+7)%n;
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass) std::erase_if(a,[](Entry e) { return e.col == 2 && e.row > 24; });
+        for (int rep = 0; rep < 12; ++rep) {
+            for (int k = 0; k < 12; ++k) {
+                auto& e = a[gen()%a.size()];
+                if (std::abs(e.value) <= 2) e.value = int(gen()%5)-2;
+            }
+            for (bool repeat : {false,true}) {
+                Vec x(n), b(n);
+                for (double& v : x) v = (1+gen()%13)*(gen()%2 ? 1. : -1.);
+                for (auto e : a) b[e.row] += e.value*x[e.col];
+                if (repeat) solver.resolve(b,stats);
+                else solver.solve(a,b,stats);
+                compare(b,x);
+            }
+        }
     }
 }
 
@@ -512,6 +591,7 @@ int main() try {
         sources(n);
         cancellation(n);
         subnormal(n);
+        isolated_scales(n);
     }
     for (int n : {3, 16, 17, 50, 135}) manufactured(n);
     for (int n : {4, 10, 16, 17, 80}) {
@@ -519,6 +599,7 @@ int main() try {
         paired_stamps(n);
     }
     for (int n : {4, 80, 300}) derivative_plan(n);
+    broad_factors();
     quiet_block();
     islands();
     rail(50000);

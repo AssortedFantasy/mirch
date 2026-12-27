@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fourier.hpp"
+#include "tone.hpp"
 
 namespace mirch::rf {
 struct Mode {
@@ -111,12 +112,11 @@ inline Vec drive(const Circuit& c, const Basis& b) {
             put(0, d.value);
         } else if (d.source.wave == Wave::Tone) {
             put(0, a.at(0));
-            int second = axis(a.at(2));
-            for (int h = 1; h < b.count(); ++h) {
-                auto m = b.modes[h];
-                if (m.k == 1-second && m.l == second)
-                    put(h, (0.5*a.at(1))*phase(a.at(3)));
-            }
+            int k = tone_order(a.at(2),c.opt.freq,c.opt.harmonics);
+            int l = tone_order(a.at(2),c.opt.freq2,c.opt.harmonics2);
+            if (!k && !l)
+                throw Error("E_HB_DRIVE", d.name+" needs a retained harmonic on one HB axis.");
+            put(k*(2*c.opt.harmonics2+1)+l, (0.5*a.at(1))*phase(a.at(3)));
         } else if (d.source.wave == Wave::Mix) {
             int second = axis(a.at(1));
             if (axis(a.at(3)) == second || !(a.at(5) >= 0))

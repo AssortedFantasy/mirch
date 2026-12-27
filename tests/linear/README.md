@@ -48,6 +48,23 @@ ordering. The previous solver reported a backward error of 0.843 in
 row 2. Adding a 0.1 fA drive must restore both small, nonzero responses
 with the same factors.
 
+## Two nonzero currents behind the same clamp
+
+The `isolated_scales` regression forces one branch with 0.3 A and the
+other with 10⁻²⁸ A. An ideal voltage source between them holds the common
+voltage at zero. The second node must reach 2×10⁻⁴⁰ V with its 5×10¹¹ S
+shunt. The raw scales resemble a Newton correction on a charge model at
+two adjacent timestamps. At `5691704` ordinary iterative refinement still
+left componentwise backward errors of 5.6×10⁻⁶ (dense) and 1.1×10⁻⁵
+(sparse). Roundoff from a correction to the large current was bigger
+than the small row's entire error budget.
+
+When fresh factors and up to three refinement steps fail, retry up to
+three times with zeros in the correction RHS for rows already within
+their budget. Every correction still solves the entire coupled system.
+Test every original row again with the original RHS and 10⁻¹⁰ limit.
+A change in one variable can put a previously good row over budget.
+
 ## The perimeter trap
 
 Ordering only by increasing degree eliminates the edge of a rectangular grid
@@ -146,3 +163,24 @@ and all larger-scale rows still fail. This allowance measures a necessary
 rounding floor and does not certify the forward solution. The
 `underflow_rows` counter counts affected rows across accepted linear solves.
 `worst_backward_error` includes the full unadjusted discrepancy.
+
+## Four columns, one scatter
+
+A wide mesh can produce a run of lower triangular factor columns with
+identical row sets below their internal triangle. The [solver](../../src/linear.cpp)
+compares actual row identities after pivoting. It aligns these entries in
+place, reusing the row rank map as scratch. Four columns can then share
+a single visit to each destination while subtracting every contribution
+in the same order. The forward solve uses each such block. Numeric replay
+uses it only when all four dependencies occur consecutively in order.
+A partial match takes the original scalar path. Fresh pivoting rediscovers
+the blocks. Setup currently requires over 16 off-diagonal factor entries
+per unknown on average and at least 12 common rows per block.
+
+In the [broad factor test](test.cpp), a saved pivot shrinks from 2 to
+six binary64 epsilons. Omitting just one product in the cancellation
+history could let that pivot survive. All right sides are zero, so even
+a perfect residual would miss the mistake. Move the product through
+each of the four columns and require a singularity diagnostic in every
+case. A second test checks exact manufactured solutions on changing
+unsymmetric matrices with permuted pivot rows, including a sparsity edit.

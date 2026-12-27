@@ -1,4 +1,5 @@
 #include "scattering.hpp"
+#include "physics_models.hpp"
 
 #include <cmath>
 #include <set>
@@ -32,12 +33,9 @@ void validate(const Circuit& c, const vector<WavePort>& ports) {
             throw Error("E_PORT_DRIVE", "Remove the AC drive from " + d.name +
                         ". Keep its DC bias. Ports supply the small-signal excitation.");
     if (ports.empty()) throw Error("E_PORT", "Specify at least one --port POS,NEG,Z.");
-    std::set<int> thermal;
-    for (const auto& d : c.devices)
-        if (d.physics_count && d.physics_start >= 0) thermal.insert(d.physics_start);
     std::set<std::pair<int,int>> seen;
     for (const auto& [p,n,z] : ports) {
-        if (thermal.contains(p) || thermal.contains(n) || p == n || std::min(p,n) < -1 || std::max(p,n) >= c.nodes)
+        if (is_thermal_node(c,p) || is_thermal_node(c,n) || p == n || std::min(p,n) < -1 || std::max(p,n) >= c.nodes)
             throw Error("E_PORT", "Each port needs two distinct electrical nodes.");
         if (!seen.emplace(std::minmax(p,n)).second)
             throw Error("E_PORT", "Two ports use the same terminal pair.");

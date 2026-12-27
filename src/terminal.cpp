@@ -273,11 +273,14 @@ void describe_item(const Circuit& c, const string& name, bool typed) {
         bool bjt = d.kind==Kind::NPN || d.kind==Kind::PNP;
         bool four = mos || bjt || d.kind==Kind::T || d.kind==Kind::E || d.kind==Kind::G;
         auto nodes = mos ? "dgsb" : bjt ? "cbes" : "pn";
-        for (int i=0;i<(four ? 4 : 2);++i) {
+        bool package = d.physics && d.physics->model == &thermal_case_model();
+        for (int i=0;i<(package ? 0 : four ? 4 : 2);++i) {
             if (i>=2 && !mos && !bjt) out << "  " << (i==2 ? "p2" : "n2");
             else out << "  " << nodes[i];
             out << "=" << (d.pin[i]<0 ? "0" : c.names[d.pin[i]]);
         }
+        if (int slot = thermal_sink_pin(d); slot >= 0)
+            out << "  thermal_sink=" << (d.pin[slot]<0 ? "ambient" : c.names[d.pin[slot]]);
         out << '\n';
         if (!d.model.name.empty()) {
             out << "  model=" << d.model.name;

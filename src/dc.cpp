@@ -306,10 +306,10 @@ void check_ground(const Circuit& c, bool given) {
             }
         } else if (d.kind == Kind::Physics && d.physics && d.physics->model) {
             const auto& m = *d.physics->model;
-            if (m.id == "thermal_diode") {
+            if (int sink = thermal_sink_pin(d); sink >= 0) {
                 // Heat can leave through Rth, but charge cannot.
-                connect(d.pin[0], d.pin[1]);
-                connect(d.physics_start, -1);
+                if (m.id == "thermal_diode") connect(d.pin[0], d.pin[1]);
+                connect(d.physics_start, d.pin[sink]);
             } else if (m.id == "moving_cap") {
                 if (given) connect(d.pin[0], d.pin[1]);
             } else if (m.id == "sat_inductor") {
@@ -646,7 +646,7 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
     DCNodes preview;
     if (p.bipolars.empty() &&
         std::all_of(p.physics_devs.begin(), p.physics_devs.end(), [](auto d){
-            return d->physics && d->physics->model && d->physics->model->id == "thermal_diode";
+            return thermal_sink_pin(*d) >= 0;
         }) &&
         std::all_of(p.mos.begin(), p.mos.end(), [](auto d){ return d->model.level == 54 || d->model.cmg(); })) {
         p.refined = refined ? refined : &preview;

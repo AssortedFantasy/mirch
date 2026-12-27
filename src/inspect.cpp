@@ -152,7 +152,8 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design) {
                 << "],\"value\":" << d.value << ",\"mutual\":" << mutual_inductance(c,d) << '}';
             continue;
         }
-        for (int i=0; i<(mos || control || bipolar ? 4 : 2); ++i)
+        bool package = d.physics && d.physics->model == &thermal_case_model();
+        for (int i=0; i<(package ? 0 : mos || control || bipolar ? 4 : 2); ++i)
             out << (i ? "," : "") << json(node(d.pin[i]));
         out << ']';
         if (d.physics) {
@@ -161,6 +162,8 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design) {
             if (!d.model.name.empty()) out << ",\"model\":" << json(d.model.name);
             if (law.id == "moving_cap") out << ",\"ic\":" << d.ic;
             if (d.physics_count) internal_nodes(d.physics_start,d.physics_count);
+            if (int slot = thermal_sink_pin(d); slot >= 0 && d.pin[slot] >= 0)
+                out << ",\"thermal_sink\":" << json(node(d.pin[slot]));
             for (size_t i=0; i<law.params.size(); ++i)
                 if (int(i) != law.temp_k_param)
                     out << ',' << json(law.params[i].name) << ':' << d.physics->params.at(i);

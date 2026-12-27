@@ -631,6 +631,7 @@ struct Sparse {
     struct Column {
         size_t begin, split, end;
         int row;
+        bool panel = false;
         double pivot;
     };
     // A U term remembers where its L column contributes to the saved
@@ -641,6 +642,83 @@ struct Sparse {
     vector<Term> terms;
     vector<int> order, changed, position;
     Vec x, scale;
+
+    // Some neighboring columns of L have exactly the same rows after
+    // their internal triangle. Align their tails after pivoting. Moving a
+    // complete (row, value) pair within one scatter preserves its action,
+    // even when the next column turns out to have a different row set.
+    void group_lower(vector<int>& where) {
+        auto align = [&](const Column& left, const Column& right) {
+            size_t size = left.end-left.split;
+            if (size != 1+right.end-right.split) return false;
+            auto* dst = terms.data()+left.split;
+            for (size_t i = 0; i < size; ++i) where[dst[i].index] = int(i);
+            for (size_t i = 0; i < size; ++i) {
+                int row = i ? terms[right.split+i-1].index : right.row;
+                // An absent row can have a stale offset from another column.
+                size_t j = where[row];
+                if (j >= size || dst[j].index != row) return false;
+                where[dst[i].index] = int(j);
+                std::swap(dst[i],dst[j]);
+            }
+            return true;
+        };
+        for (int k = 0; k < int(columns.size())-3; ++k) {
+            Column* c = &columns[k];
+            if (c[3].end-c[3].split >= 12 && align(c[2],c[3]) &&
+                align(c[1],c[2]) && align(c[0],c[1])) {
+                c->panel = true;
+                k += 3;
+            }
+        }
+    }
+
+    // Solve a four-column triangle, then visit each shared target once.
+    // Keep the original sequence of subtractions. During refactorization
+    // also save the four U entries and accumulate all four contributions
+    // to the cancellation check on the next pivot.
+    double scatter_four(const Column* c, Vec& dst, Term* u = nullptr,
+                        int row = -1, double history = 0) const {
+        const auto *l0 = &terms[c[0].split], *l1 = &terms[c[1].split],
+                   *l2 = &terms[c[2].split], *l3 = &terms[c[3].split];
+        double u0 = dst[c[0].row];
+        double u1 = dst[c[1].row] - u0*l0[0].value;
+        double u2 = dst[c[2].row] - u0*l0[1].value - u1*l1[0].value;
+        double u3 = dst[c[3].row] - u0*l0[2].value - u1*l1[1].value - u2*l2[0].value;
+        l0 += 3; l1 += 2; l2 += 1;
+        size_t size = c[3].end-c[3].split;
+        if (u) {
+            u[0].value = u0;
+            u[1].value = u1;
+            u[2].value = u2;
+            u[3].value = u3;
+            for (int i = 0; i < 4; ++i) dst[c[i].row] = 0;
+            int& offset = u[3].offset;
+            if (offset == unvisited) {
+                offset = absent;
+                for (size_t i = 0; i < size; ++i)
+                    if (l3[i].index == row) { offset = int(i); break; }
+            }
+            if (offset >= 0) {
+                history += std::abs(u0*l0[offset].value);
+                history += std::abs(u1*l1[offset].value);
+                history += std::abs(u2*l2[offset].value);
+                history += std::abs(u3*l3[offset].value);
+            }
+        } else {
+            dst[c[1].row] = u1;
+            dst[c[2].row] = u2;
+            dst[c[3].row] = u3;
+        }
+        for (size_t i = 0; i < size; ++i) {
+            double& v = dst[l3[i].index];
+            v -= u0*l0[i].value;
+            v -= u1*l1[i].value;
+            v -= u2*l2[i].value;
+            v -= u3*l3[i].value;
+        }
+        return history;
+    }
 
     // Triangular scatter into one column. The reach set supplies a complete
     // list of rows to visit and clear, even when an update cancels to zero.
@@ -654,6 +732,17 @@ struct Sparse {
         double history = cache ? std::abs(x[c.row]) : 0;
         for (size_t t = c.begin; t < c.split; ++t) {
             const auto& dep = columns[terms[t].index];
+            if constexpr (cache) {
+                // A panel is usable only if this U column consumes
+                // all four pivots consecutively in their original order.
+                int j = terms[t].index;
+                if (dep.panel && t+3 < c.split && terms[t+1].index == j+1 &&
+                    terms[t+2].index == j+2 && terms[t+3].index == j+3) {
+                    history = scatter_four(&dep,x,&terms[t],c.row,history);
+                    t += 3;
+                    continue;
+                }
+            }
             double u = terms[t].value = x[dep.row];
             x[dep.row] = 0;
             if constexpr (cache) {
@@ -762,6 +851,7 @@ struct Sparse {
         vector<Frame> stack;
         for (int k = 0; k < n; ++k) {
             auto& c = columns[k];
+            c.panel = false;
             c.begin = terms.size();
             free_rows.clear();
             // Iterative DFS over previous L columns avoids call-stack
@@ -794,6 +884,8 @@ struct Sparse {
             update<false>(a, k);
             rank[c.row] = k;
         }
+        // Avoid setup on narrow factors. Reuse the now-dead rank map.
+        if (terms.size() > 16*size_t(n)) group_lower(rank);
     }
 
     bool refactor(const Matrix& a, Stats& stats) {
@@ -830,19 +922,28 @@ struct Sparse {
     }
 
     void apply(Vec& b) {
+        // The forward solve scatters in original row coordinates. Save
+        // each settled value in pivot order, so the upper solve can use
+        // the column index directly with no lookup through the pivot map.
         int n = int(b.size());
         for (int k = 0; k < n; ++k) {
             const auto& c = columns[k];
+            if (c.panel) {
+                scatter_four(&c,b);
+                for (int i = 0; i < 4; ++i) x[k+i] = b[columns[k+i].row];
+                k += 3;
+                continue;
+            }
+            double v = x[k] = b[c.row];
             for (size_t t = c.split; t < c.end; ++t)
-                b[terms[t].index] -= terms[t].value * b[c.row];
+                b[terms[t].index] -= terms[t].value * v;
         }
         for (int k = n-1; k >= 0; --k) {
             const auto& c = columns[k];
-            double v = x[order[k]] = b[c.row] / c.pivot;
+            double v = b[order[k]] = x[k] / c.pivot;
             for (size_t t = c.begin; t < c.split; ++t)
-                b[columns[terms[t].index].row] -= terms[t].value * v;
+                x[terms[t].index] -= terms[t].value * v;
         }
-        b.swap(x);
         std::fill(x.begin(), x.end(), 0);
     }
 };
@@ -1022,6 +1123,45 @@ struct GuardedSolver {
         finish(rhs, s, true);
     }
 
+    void refine(const Vec& rhs, Stats& s, double& eta, bool selective) {
+        for (int it = 0; it < 3 && eta > error_limit && std::isfinite(eta); ++it) {
+            // A clamped node can separate KCL rows with wildly different
+            // scales. Solving again for roundoff on an already balanced
+            // large row can swamp every correction on a small row. On a
+            // last retry mask ONLY the correction RHS. Recompute and check
+            // every original equation after each solve.
+            if (selective) {
+                for (int i = 0; i < a.n; ++i)
+                    if (std::abs(residual[i]) <= error_limit * denominator[i]) residual[i] = 0;
+            }
+            // A subnormal residual can round to zero on conversion,
+            // even when the corresponding correction is representable.
+            // Rescale the entire correction system by a power of two.
+            bool tiny = std::any_of(residual.begin(), residual.end(), [](long double r) {
+                return r != 0 && std::abs(r) < std::numeric_limits<double>::min();
+            });
+            if (tiny) {
+                correction.resize(a.n);
+                for (int i = 0; i < a.n; ++i) correction[i] = residual[i] * 0x1p512L;
+                apply(correction, s);
+                tiny = std::all_of(correction.begin(), correction.end(),
+                                   [](double v) { return std::isfinite(v); });
+            }
+            if (!tiny) {
+                correction.assign(residual.begin(), residual.end());
+                apply(correction, s);
+            }
+            bool improved = false;
+            for (int i = 0; i < a.n; ++i) {
+                double old = solution[i];
+                solution[i] += tiny ? correction[i] * 0x1p-512 : correction[i];
+                improved |= solution[i] != old;
+            }
+            if (improved || selective) eta = error(rhs);
+            if (!improved) break;
+        }
+    }
+
     void finish(Vec& rhs, Stats& s, bool ready) {
         for (double v : rhs)
             if (!std::isfinite(v)) throw Error("E_NONFINITE", "nonfinite right hand side");
@@ -1034,32 +1174,9 @@ struct GuardedSolver {
             solution = rhs;
             apply(solution, s);
             double eta = error(rhs);
-            for (int it = 0; it < 3 && eta > error_limit && std::isfinite(eta); ++it) {
-                // A subnormal residual can round to zero on conversion,
-                // even when the corresponding correction is representable.
-                // Rescale the entire correction system by a power of two.
-                bool tiny = std::any_of(residual.begin(), residual.end(), [](long double r) {
-                    return r != 0 && std::abs(r) < std::numeric_limits<double>::min();
-                });
-                if (tiny) {
-                    correction.resize(a.n);
-                    for (int i = 0; i < a.n; ++i) correction[i] = residual[i] * 0x1p512L;
-                    apply(correction, s);
-                    tiny = std::all_of(correction.begin(), correction.end(),
-                                       [](double v) { return std::isfinite(v); });
-                }
-                if (!tiny) {
-                    correction.assign(residual.begin(), residual.end());
-                    apply(correction, s);
-                }
-                bool improved = false;
-                for (int i = 0; i < a.n; ++i) {
-                    double old = solution[i];
-                    solution[i] += tiny ? correction[i] * 0x1p-512 : correction[i];
-                    improved |= solution[i] != old;
-                }
-                if (!improved) break;
-                eta = error(rhs);
+            if (eta > error_limit) {
+                refine(rhs, s, eta, false);
+                if (!ready && eta > error_limit) refine(rhs, s, eta, true);
             }
             if (eta <= error_limit || (std::isfinite(eta) && rounded_subnormal(s))) {
                 s.worst_backward_error = std::max(s.worst_backward_error, eta);

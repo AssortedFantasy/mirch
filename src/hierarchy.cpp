@@ -238,6 +238,9 @@ struct Expansion {
             if (tag != 'x') {
                 string text(name);
                 int pins = View("megt").find(tag) == View::npos ? 2 : 4;
+                // Y has a variable list of device references. Resolve
+                // those relative to the instance after expanding parameters.
+                if (tag == 'y') pins = 0;
                 if (tag == 'q') {
                     // Q c b e [substrate] model [area=...]. The model
                     // token can include a bin suffix and remains unscoped.

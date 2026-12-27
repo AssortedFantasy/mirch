@@ -63,8 +63,9 @@ Rth is positive in K/W. Cth in J/K and constant Cj0 in F default to
 zero. Defaults are Eg = 1.11 eV, Xti = 3, n = 1, Is = 10⁻¹⁴ A and
 Tnom = 27 °C. Each diode has a private state. Probe `v(@Dhot[dt])` for
 a rise in kelvin. A 50 mA drive gives approximately 0.742922 V and
-9.28652 K, satisfying `ΔT = 250 × 0.05 × V`. This one-pole thermal
-network omits heat transfer between devices. Operating points can lose
+9.28652 K, satisfying `ΔT = 250 × 0.05 × V`. Add a
+[shared case](#shared-thermal-paths) to transfer heat between devices.
+Operating points can lose
 stability under positive thermal feedback.
 
 **An inverter moves charge even with insulated gates.**
@@ -102,6 +103,52 @@ per width and cgbo per length, plus lumped cgs and cgd per device.
 The channel model omits body junctions, leakage through the gate,
 breakdown and noise. Use [compact models](models.md) for designs
 requiring their process-specific behavior.
+
+## Shared thermal paths
+
+Can a sensor trip **after** its neighbor returns to standby?
+[This native deck](../examples/physics/afterglow.cir) pulses a load
+diode at 250 mA and watches a separately powered 10 µA sense diode.
+They share a case, with no electrical signal from one to the other.
+
+```sh
+out/mirch run examples/physics/afterglow.cir
+out/mirch run examples/physics/afterglow.cir Ycase.cth=100u
+```
+
+| Case heat capacity | Sensor as load returns to 1 µA at 5.01 ms | Minimum | Below 529 mV |
+|---|---:|---:|---|
+| 20 µJ/K | 529.830 mV | 527.492 mV | 5.527–13.899 ms |
+| 100 µJ/K | 532.150 mV | 529.560 mV | No crossing in 25 ms |
+
+The second run exits 1 with a successful solve and two missing events.
+The [independent check](../tests/thermal/check.py) eliminates the
+electrical unknowns using the inverse diode equation. It integrates the
+three thermal states with RK4 at two resolutions, tests the small-signal
+transfer and checks the effect of case edits on crossing times.
+
+```text
+Ycase Dload Dsense rth=100 cth=20u
+Yboard Ycase Xother.D1 rth=30
+```
+
+A native Y card names one or more self-heating diodes or other cases.
+Each child's Rth now conducts to this case. Its previous direct path to
+ambient is replaced. For example, a diode with Rth = 40 K/W in the stack
+above would see 170 K/W to ambient with the other heat sources off.
+Use junction-to-case data for such a diode. A case has its own positive
+`rth` in K/W and optional nonnegative `cth` in J/K, default zero.
+Unattached cases and diodes conduct to ambient. Each device can have
+only one parent and the thermal paths must form trees.
+
+For local rise θ, parent rise θp (zero at ambient) and incoming heat P,
+the case sends (θ − θp)/Rth watts to its parent. The remainder of P
+changes stored energy Cth θ. Use `v(@Ycase[dt])` to measure θ in K or
+`v(@Dload[dt],@Ycase[dt])` for the junction-to-case difference.
+Inspect a device to see its parent and use [bias](bias.md) for DC heat flow.
+Device names resolve within the enclosing subcircuit, including forward
+references. The example parameters are synthetic. Real heat spreading
+can have multiple paths and temperature-dependent material properties.
 
 ## What Mirch compiles
 

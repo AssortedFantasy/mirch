@@ -15,7 +15,9 @@
 #include "multiplicity.hpp"
 #include "model_library.hpp"
 #include "prepared.hpp"
+#include "rf/tone.hpp"
 #include "temperature.hpp"
+#include "thermal_input.hpp"
 
 #include <bit>
 #include <cstdint>
@@ -298,13 +300,7 @@ struct Observations {
                 q.negative = lookup(other);
             }
             // Exposed private thermal unknowns use kelvin, never volts.
-            auto thermal = [&](int i) {
-                if (i < 0 || !c.names[i].starts_with("@")) return false;
-                return std::any_of(c.devices.begin(), c.devices.end(), [i](const Device& d) {
-                    return d.physics_start == i && d.physics->model->id == "thermal_diode";
-                });
-            };
-            bool a = thermal(q.index), b = thermal(q.negative);
+            bool a = is_thermal_node(c,q.index), b = is_thermal_node(c,q.negative);
             if (a != b && q.index >= 0 && q.negative >= 0)
                 fail("cannot subtract voltage and temperature rise", "E_PROBE");
             q.thermal = a || b;
@@ -652,6 +648,7 @@ struct Binding : CardBinding {
         std::array<string,2> names;
     };
     vector<PendingPair> pairs;
+    ThermalCases thermal_cases;
 
     void analysis(Cursor& in) {
         auto kind = lower(in.word());
@@ -716,8 +713,9 @@ struct Binding : CardBinding {
             if (type == "tone") {
                 d.source.wave = Wave::Tone;
                 if (args.size() != 4) fail("expected TONE(offset amplitude Hz phase_deg)");
-                if (!(args[2] > 0) || (args[2] != c.opt.freq && args[2] != c.opt.freq2))
-                    fail("TONE frequency must match .hb freq or freq2", "E_RANGE");
+                if (!rf::tone_order(args[2],c.opt.freq,c.opt.harmonics) &&
+                    !rf::tone_order(args[2],c.opt.freq2,c.opt.harmonics2))
+                    fail("TONE frequency must be a retained harmonic of .hb freq or freq2", "E_RANGE");
             } else if (type == "mix") {
                 d.source.wave = Wave::Mix;
                 if (args.size() != 6) fail("expected MIX(amplitude Hz1 phase_deg1 Hz2 phase_deg2 gain)");
@@ -780,6 +778,13 @@ struct Binding : CardBinding {
         auto key = lower(d.name);
         if (!instances.emplace(key, c.devices.size() - 1).second)
             fail("duplicate device " + d.name, "E_DUPLICATE");
+        if (tag == 'y') {
+            thermal_cases.parse(in, line, d, device_index, [&](const string& field, View token) {
+                return replace(key + "." + field, token.empty() ? 0.0 : value(token));
+            });
+            has_physics = true;
+            return;
+        }
         if (tag == 'k') {
             d.kind = Kind::K;
             auto& pair = pairs.emplace_back();
@@ -1099,6 +1104,7 @@ struct Binding : CardBinding {
         if (has_physics) {
             int first = c.nodes;
             prepare_physics(c);
+            thermal_cases.connect(c,instances);
             for (int i = first; i < c.nodes; ++i)
                 if (!nodes.emplace(lower(c.names[i]), i).second)
                     fail("private node conflicts with " + c.names[i], "E_DUPLICATE");
