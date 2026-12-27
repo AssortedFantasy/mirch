@@ -84,3 +84,22 @@ This synthetic model assumes each preceding channel fully presets the
 sampling capacitor. A converter that discharges it before every acquisition
 would remove this history. Switch charge injection, source drift, noise
 and component tolerances are outside the calculation.
+
+## Does the closest miss survive continuous switching?
+
+The optional [ngspice deck](continuous.sp) keeps both capacitors in the
+circuit through all 720 acquisitions of the 2 kΩ case. It precharges
+through 1 kΩ and ramps switch conductance over 1 ps during acquisition.
+A single reference run could have reversed the decision.
+
+```sh
+for tol in 1e-7 1e-9 1e-10
+do
+  sed "s/reltol=1e-7/reltol=$tol/" bench/adc/continuous.sp | ngspice -b
+done
+```
+
+With ngspice 42 and Gear, `last` moved from **244.1097 µV** (pass) to
+**244.2357** and **244.2405 µV** (both fail). The ideal-switch prediction
+was 244.2430 µV. These settings test numerical resolution on this deck.
+A change of just 0.1 µV can consume nearly the entire margin.
