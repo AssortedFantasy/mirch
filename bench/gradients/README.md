@@ -27,6 +27,7 @@ Build it separately with `make -j8 out/sensitivity`.
 
 ```sh
 python3 bench/gradients/reciprocal.py --show
+python3 bench/gradients/reciprocal.py --show --networks 799
 ```
 
 Connect a parallel RC between A and B and return B to ground through
@@ -41,6 +42,17 @@ It reverses drive polarity and branch order and varies the return from
 10¹⁰ to 10³⁰ times the link resistance. The slope is a centered difference
 of independent forward solves. This checks a prerequisite for a transpose
 solve without depending on a sensitivity implementation.
+
+The second command adds 200 seeded RC networks in two declaration orders.
+An internal 1 A source can move current around the network. Only the
+second source injects net current, 10⁻¹² to 10⁻³⁰ A. One resistive path
+to ground must carry all of it, placing the return node at 1 V. This
+checks a different failure from losing a small differential drop.
+Summing independently rounded current residuals during refinement once
+amplified roundoff into a return voltage above 10¹¹ V on seed 799.
+Seeds 799, 17, 811 and 4127 now pass all 1,600 checks with worst
+absolute error 2.23 × 10⁻¹⁶ V or less. The check concerns the return,
+leaving other node voltages and the [bridge null](../ac/null.md) open.
 
 ## Can a zero signal have a large slope?
 

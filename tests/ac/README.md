@@ -36,6 +36,17 @@ computes drops on adjacent nodes directly from the loaded admittance.
 Both methods recover 1 A and 10⁻¹⁶ V in this example. Nonadjacent tree
 probes can still lose very small differences.
 
+In a weakly grounded group the generic solver uses one common voltage
+and local differences. Its common equation sums the original current
+balances before elimination. When refining it, cancel internal stamps by
+column before multiplying by voltage. Independent current drives below
+√ε times the peak current are solved separately using the same factor.
+If a passive RC solve fails the local current check, a graph traversal
+can prove that an undriven limb connects at only one voltage. The solver
+copies that voltage to the limb and checks the original equations again.
+The [reciprocity experiment](../../bench/gradients/README.md#does-swapping-the-drive-and-probe-change-the-answer)
+exercises both the common voltage and the differences.
+
 ## Coupled RC networks
 
 The [mesh solver](../../src/ac_mesh.cpp) accepts passive networks with
