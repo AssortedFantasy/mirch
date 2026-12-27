@@ -1,6 +1,7 @@
 #include "mi_ast.hpp"
 #include "model_library.hpp"
 
+#include <array>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
@@ -8,6 +9,7 @@
 #include <map>
 #include <set>
 #include <string_view>
+#include <tuple>
 
 namespace mirch::mi {
 namespace {
@@ -104,6 +106,7 @@ int precedence(View op) {
 }
 
 struct Reader {
+    enum class Context { Main, Library, Component, Experiment };
     string path;
     vector<Token> tokens;
     size_t pos = 0;
@@ -284,10 +287,17 @@ struct Reader {
         }
         expect(")");
         expect("{");
-        block(cell, false, true);
+        block(cell, Context::Component);
     }
 
-    void statement(Block& body, bool component) {
+    [[noreturn]] void misplaced(const SourceSpan& at) const {
+        throw Error("E_LIBRARY", at.location() +
+                    " component libraries can declare only components, parameters, cards and imports."
+                    " Move the circuit and experiments to the caller");
+    }
+
+    void statement(Block& body, Context context) {
+        if (context == Context::Library && peek().text == "net") misplaced(here());
         if (take("net")) {
             do body.nets.push_back(name()); while (take(","));
             return;
@@ -303,73 +313,92 @@ struct Reader {
         expect("=");
         auto value = expression();
         const bool call = value.kind == Kind::Call;
+        if (context == Context::Library && (!call || (value.text != "NMOS" && value.text != "PMOS")))
+            misplaced(id.source);
         const bool analysis = call && analyses.contains(value.text);
-        if (call && !analysis && !observations.contains(value.text) && value.text.find('.') == string::npos) {
+        // Qualified constructors take named arguments. The existing DC
+        // probes trajectory.v(...) and trajectory.i(...) take positional
+        // arguments, even if a library exports a cell named v or i.
+        const bool probe = (value.text.ends_with(".v") || value.text.ends_with(".i")) &&
+                           !value.args.empty() && value.args.front().key.empty();
+        if (call && !analysis && !observations.contains(value.text) && !probe) {
             body.instances.push_back({id.text,count,value.text,std::move(value.args),id.source,array});
         } else {
             if (array) syntax(id.source, "only circuit instances can be arrays");
-            if (component) syntax(id.source, "use a component instance or 'param' in a component body");
+            if (context == Context::Component)
+                syntax(id.source, "use a component instance or 'param' in a component body");
             auto& entries = analysis ? body.analyses : body.queries;
             entries.push_back({id.text,std::move(value),id.source});
         }
     }
 
-    void model_import() {
+    void library_import(bool components) {
         auto alias = name();
         expect("from");
         auto at = here();
         std::filesystem::path file = quoted();
         if (file.is_relative()) {
             if (path == "-")
-                throw Error("E_INCLUDE", at.location() + " use an absolute model library path on stdin");
+                throw Error("E_INCLUDE", at.location() + " use an absolute library path on stdin");
             file = std::filesystem::path(path).parent_path() / file;
         }
         // Preserve lexical paths for symlink replacement and nested includes.
         string resolved = file.string();
+        if (components) {
+            for (const auto& previous : program.imports.components)
+                if (alias.text == previous.name)
+                    throw Error("E_DUPLICATE", alias.source.location() + " repeated component namespace " +
+                                alias.text + ", first declared at " + previous.source.location());
+            program.imports.components.push_back({alias.text, resolved, alias.source, {}});
+            return;
+        }
         string section;
         if (take("section")) {
             section = peek().type == Token::Quoted ? quoted() : name().text;
             if (section.empty()) syntax(at, "expected a nonempty model library section");
             for (char& c : section) if ('A' <= c && c <= 'Z') c += 'a' - 'A';
         }
-        for (auto& previous : program.models) {
+        for (auto& previous : program.imports.models) {
             if (alias.text == previous.name || (resolved == previous.path && section == previous.section))
                 throw Error("E_DUPLICATE", alias.source.location() + " repeated model " +
                             (alias.text == previous.name ? "namespace " + alias.text : "path " + resolved) +
                             ", first declared at " + previous.source.location());
         }
-        program.models.push_back({alias.text, resolved, alias.source, {}, section, section});
+        program.imports.models.push_back({alias.text, resolved, alias.source, {}, section, section});
     }
 
-    void block(Block& body, bool top, bool in_component = false) {
+    void block(Block& body, Context context) {
+        const bool top = context == Context::Main || context == Context::Library;
         for (;;) {
             while (take("\n") || take(";")) {}
             if (top && peek().type == Token::End) return;
             if (!top && take("}")) return;
             if (peek().type == Token::End) error("expected '}'");
-            if (peek().text == "models" && tokens[pos+1].type == Token::Word) {
-                if (!top) error("declare model libraries at file scope");
+            if ((peek().text == "models" || peek().text == "components") && tokens[pos+1].type == Token::Word) {
+                if (!top) error("declare libraries at file scope");
+                bool components = peek().text == "components";
                 ++pos;
-                model_import();
+                library_import(components);
             } else if (top && take("component")) {
                 component();
             } else if (top && take("experiment")) {
+                if (context == Context::Library) misplaced(here());
                 auto id = name();
                 auto [it, fresh] = experiments.try_emplace(id.text);
                 if (!fresh) throw Error("E_DUPLICATE", id.source.location() + " repeated experiment " + id.text);
                 expect("{");
-                block(it->second,false);
+                block(it->second, Context::Experiment);
             } else {
-                statement(body,in_component);
+                statement(body,context);
             }
             if (peek().type != Token::End && peek().text != "\n" && peek().text != ";" && peek().text != "}")
                 error("expected a line break between statements");
         }
     }
 
-    Program read(string selected) {
+    Program read(string selected, Context context = Context::Main) {
         auto& top = program.top;
-        block(top,true);
+        block(top,context);
         program.shared_params = top.params.size();
         program.shared_instances = top.instances.size();
         program.shared_nets = top.nets.size();
@@ -400,6 +429,94 @@ struct Reader {
     }
 };
 
+string read_library(const string& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) throw Error("E_IO", "cannot open " + path);
+    string contents;
+    std::array<char, 16384> chunk;
+    while (input.read(chunk.data(), chunk.size()) || input.gcount())
+        contents.append(chunk.data(), input.gcount());
+    if (input.bad() || !input.eof()) throw Error("E_IO", "cannot read " + path);
+    return contents;
+}
+
+// Keep lexical declarations separate from physical occurrences. Importing
+// the same file twice creates two independent sets of editable defaults.
+// Each source is read once, and only its declarations can be reused.
+struct Libraries {
+    Imports& imports;
+    const Imports& previous;
+    bool frozen;
+    std::map<string, std::shared_ptr<const ComponentLibrary>> sources;
+    std::set<string> active;
+
+    std::shared_ptr<const ComponentLibrary> open(const ComponentImport& item) {
+        if (frozen) {
+            size_t i = imports.components.size();
+            auto& old = previous.components;
+            if (i >= old.size() || old[i].path != item.path ||
+                old[i].name != item.name || !old[i].library)
+                throw Error("E_SNAPSHOT", "missing frozen library " + item.path);
+            return old[i].library;
+        }
+        auto& file = sources[item.path];
+        if (file) return file;
+        auto contents = read_library(item.path);
+        for (const auto& old : previous.components)
+            if (old.path == item.path && old.library && old.library->contents == contents)
+                return file = old.library;
+        auto unit = Reader(item.path, contents).read({}, Reader::Context::Library);
+        auto result = std::make_shared<ComponentLibrary>();
+        result->contents = std::move(contents);
+        result->globals = std::move(unit.top);
+        result->declarations = std::move(unit.imports);
+        for (auto& def : unit.components) {
+            auto name = def.name;
+            if (intrinsic(name) || !result->definitions.try_emplace(name, std::move(def)).second)
+                throw Error("E_DUPLICATE", def.source.location() + " duplicate or reserved component " + name);
+        }
+        return file = std::move(result);
+    }
+
+    void load(ComponentImport item, const string& prefix) {
+        item.name = prefix + item.name;
+        const string next = item.name + ".";
+        const string where = item.source.location() + " importing components " + item.name + " ";
+        auto [identity, fresh] = active.insert(item.path);
+        if (!fresh)
+            throw Error("E_INCLUDE", where + "recursive import of " + item.path);
+        if (active.size() - 1 > 32 || imports.components.size() >= 1024)
+            throw Error("E_INCLUDE", where + "component imports exceed 32 levels or 1024 files");
+        try {
+            item.library = open(item);
+            const auto& declarations = item.library->declarations;
+            imports.components.push_back(std::move(item));
+            for (auto model : declarations.models) {
+                model.name = next + model.name;
+                imports.models.push_back(std::move(model));
+            }
+            for (const auto& child : declarations.components) load(child, next);
+        } catch (const Error& e) {
+            throw Error(e.code, where + e.what());
+        }
+        active.erase(identity);
+    }
+};
+
+Program read_sources(const string& path, View contents, const string& experiment,
+                     const Imports& previous, bool frozen) {
+    auto program = Reader(path, contents).read(experiment);
+    if (!program.imports.components.empty()) {
+        Libraries loader{program.imports, previous, frozen, {}, {path}};
+        vector<ComponentImport> pending;
+        pending.swap(program.imports.components);
+        for (auto& item : pending) loader.load(std::move(item), {});
+    }
+    if (frozen && program.imports.components.size() != previous.components.size())
+        throw Error("E_SNAPSHOT", path + " changed component imports since capture");
+    return program;
+}
+
 // A model namespace owns its section selector only when the declaration
 // itself names a section. Instance parameters called "section" remain
 // ordinary checked quantities in every other namespace.
@@ -407,7 +524,7 @@ void select_sections(Program& program, const Overrides& set) {
     for (const auto& edit : set) {
         const auto& [target, value] = edit;
         if (!target.ends_with(".section")) continue;
-        for (auto& item : program.models) if (target == item.name + ".section") {
+        for (auto& item : program.imports.models) if (target == item.name + ".section") {
             auto fail = [&](const string& message) {
                 throw Error("E_OVERRIDE", item.source.location() + " " + target + " " + message);
             };
@@ -425,56 +542,84 @@ void select_sections(Program& program, const Overrides& set) {
     }
     if (program.section_edits.empty()) return;
     // Check the final assignment, allowing two imports to swap sections.
-    std::set<std::pair<string, string>> selected;
-    for (const auto& item : program.models)
-        if (!selected.emplace(item.path, item.section).second)
+    std::set<std::tuple<string,string,string>> selected;
+    for (const auto& item : program.imports.models)
+        if (!selected.emplace(item.name.substr(0, item.name.rfind('.')+1), item.path, item.section).second)
             throw Error("E_DUPLICATE", item.source.location() + " repeated model path " +
                         item.path + " section " + item.section);
 }
 } // namespace
 
+bool Imports::unchanged() const {
+    try {
+        std::set<const ComponentLibrary*> seen;
+        for (const auto& item : components)
+            if (seen.insert(item.library.get()).second &&
+                item.library->contents != read_library(item.path)) return false;
+    } catch (const Error&) {
+        return false;
+    }
+    std::set<const ModelLibrary*> seen;
+    for (const auto& item : models)
+        if (seen.insert(item.library.get()).second && !item.library->unchanged()) return false;
+    return true;
+}
+
+void Imports::visit_sources(const InputVisitor& visit) const {
+    for (const auto& item : components) visit(item.path, item.library->contents);
+    for (const auto& item : models) item.library->visit_sources(visit);
+}
+
 Program parse_live_program(const string& path, std::string_view contents, const string& experiment,
-                           const vector<ModelImport>& previous, const Overrides& set) {
-    auto program = Reader(path, contents).read(experiment);
+                           const Imports& previous, const Overrides& set) {
+    auto program = read_sources(path, contents, experiment, previous, false);
     select_sections(program, set);
-    for (auto& item : program.models) {
-        // The namespace and declaration location belong to the new program.
-        // Only the immutable library and its own source records are shared.
-        auto old = std::find_if(previous.begin(), previous.end(), [&](const ModelImport& m) {
-            return m.path == item.path && m.section == item.section;
-        });
-        if (old != previous.end() && old->library && old->library->unchanged()) {
-            item.library = old->library;
+    std::map<std::pair<string,string>, std::shared_ptr<const ModelLibrary>> loaded;
+    for (auto& item : program.imports.models) {
+        auto& shared = loaded[{item.path, item.section}];
+        if (shared) {
+            item.library = shared;
             continue;
         }
-        try {
-            item.library = std::make_shared<const ModelLibrary>(item.path, item.section);
-        } catch (const Error& e) {
-            throw Error(e.code, item.source.location() + " importing models " + item.name + " " + e.what());
+        // The namespace and declaration location belong to the new program.
+        // Only the immutable library and its own source records are shared.
+        auto old = std::find_if(previous.models.begin(), previous.models.end(), [&](const ModelImport& m) {
+            return m.path == item.path && m.section == item.section;
+        });
+        if (old != previous.models.end() && old->library && old->library->unchanged()) {
+            shared = old->library;
+        } else {
+            try {
+                shared = std::make_shared<const ModelLibrary>(item.path, item.section);
+            } catch (const Error& e) {
+                throw Error(e.code, item.source.location() + " importing models " + item.name + " " + e.what());
+            }
         }
+        item.library = shared;
     }
     return program;
 }
 
 Program parse_program(const string& path, std::string_view contents, const string& experiment,
-                      const vector<ModelImport>* captured, const Overrides& set) {
+                      const Imports* captured, const Overrides& set) {
     if (!captured) return parse_live_program(path, contents, experiment, {}, set);
-    auto program = Reader(path, contents).read(experiment);
+    auto program = read_sources(path, contents, experiment, *captured, true);
     select_sections(program, set);
-    if (captured->size() != program.models.size())
+    const auto& models = captured->models;
+    if (models.size() != program.imports.models.size())
         throw Error("E_SNAPSHOT", path + " changed model imports since capture");
-    for (size_t i = 0; i < program.models.size(); ++i) {
-        auto& item = program.models[i];
-        const auto& old = captured->at(i);
+    for (size_t i = 0; i < program.imports.models.size(); ++i) {
+        auto& item = program.imports.models[i];
+        const auto& old = models[i];
         if (!old.library || old.name != item.name || old.path != item.path ||
             old.declared_section != item.declared_section)
             throw Error("E_SNAPSHOT", item.source.location() + " changed model import " + item.name);
         // Two namespaces can swap sections of the same path. Reuse the
         // exact section and its own includes if either captured it.
-        auto match = std::find_if(captured->begin(), captured->end(), [&](const ModelImport& m) {
+        auto match = std::find_if(models.begin(), models.end(), [&](const ModelImport& m) {
             return m.path == item.path && m.section == item.section && m.library;
         });
-        if (match != captured->end()) {
+        if (match != models.end()) {
             item.library = match->library;
             continue;
         }
@@ -501,7 +646,7 @@ Program read_program(const string& path, const string& experiment,
     auto program = parse_program(path, text, experiment, nullptr, set);
     if (visit) {
         visit(path,text);
-        for (const auto& item : program.models) item.library->visit_sources(visit);
+        program.imports.visit_sources(visit);
     }
     append_asks(program, asks);
     return program;

@@ -1,9 +1,13 @@
 """Offline entry, diagnostics and isolation from the host's working directory."""
+from collections import Counter
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.pdk_cells import component
 
 exe = Path(sys.argv[1]).resolve()
 
@@ -47,3 +51,35 @@ with tempfile.TemporaryDirectory(prefix="pdk µ ") as tmp:
     pdk("init", "gf180", "example", "--fet", "--cache", root, error="unrecognized arguments")
     pdk("init", "gf180", "example", "--build-module", "--cache", root, error="BSIM4")
     pdk("init", "asap7", "example", "--sources", root, error="requires --build-module")
+    pdk("cells", root, "--fet", error="unrecognized arguments")
+    pdk("cells", root, "--fetch", "--verify", error="not allowed with argument")
+    pdk("cells", root, error="E_PDK")
+
+    # Offline example of the translation, including differently cased rails,
+    # numeric ports and a distinct internal extraction node. No kit required.
+    bodies = {
+        "PM_BUF%Y": [".subckt PM_BUF%Y 1 2 vss", "r1 1 3 1000", "r2 3 2 1000",
+                     "c3 2 VSS 250f", ".ends"],
+        "BUF": [".subckt BUF A Y VSS", "x@1 a y vss PM_BUF%Y", ".ends"],
+    }
+    counts = Counter()
+    deck = root/"check.mi"
+    lines = [line for block, name in [("PM_BUF%Y", "PM_BUF_pct_Y"), ("BUF", "BUF")]
+             for line in component(bodies, block, name, counts)]
+    assert counts == {"x": 1, "r": 2, "c": 1}
+    lines.extend(["net input, output", "source = V(input, 0, 1V)",
+                  "dut = BUF(Y=output, VSS=0, A=input)",
+                  "step = tran(stop=2ns, maxstep=1ps, start=discharged)",
+                  "half = crossings(step.v(output), rising=500mV).first"])
+    deck.write_text("\n".join(lines)+"\n")
+    half = json.loads(subprocess.check_output([exe, deck]))["results"]["half"]
+    assert half["unit"] == "s" and abs(half["value"] - 346.57359e-12) < 1e-15, half
+
+    # Encoding the numeric node 3 as n3 must not short it to an existing n3.
+    bodies["PM_BUF%Y"].insert(-1, "c4 n3 vss 1e-18")
+    try:
+        list(component(bodies, "PM_BUF%Y", "RC", Counter()))
+    except ValueError as exc:
+        assert "collision" in str(exc), exc
+    else:
+        raise AssertionError("CDL names silently collided")

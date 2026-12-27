@@ -1,5 +1,9 @@
 # Will the ASAP7 mux pass this pulse?
 
+Want to wire your own circuit in `.mi`? [Choose cells by name](../../docs/pdk.md#wire-a-standard-cell-by-name)
+or try the [mux driving an extracted inverter](path.md). The native
+examples below use positional calls and the full library.
+
 The public [7.5-track cell library](https://github.com/The-OpenROAD-Project/asap7sc7p5t_28/tree/97f13d43256d3c43e76688d90e6d4f708669351c/CDL)
 contains schematic LVS netlists and Calibre xACT 3D extractions. The latter
 include explicit resistance, capacitance and coupling. Use the
@@ -60,7 +64,7 @@ It does not vary metal resistance, dielectric dimensions or temperature.
 the design. For another library add `--flavor lvt`, `--flavor slvt`
 or `--flavor sram`. Each has 273 standard cells. SRAM here denotes a
 threshold option. Each pair of views comes from its own
-[pinned sources](files.sha256). Only `--fetch` may download missing inputs.
+[pinned sources](../../bench/asap7/files.sha256). Only `--fetch` may download missing inputs.
 These public predictive libraries are for research.
 
 In a native circuit in the design directory, include `process.inc` once,

@@ -83,3 +83,61 @@ transporting and consuming hundreds of individual results now matters.
 Run `python3 bench/ac/bus.py` to try the
 [RC mesh solver](../../tests/ac/README.md#coupled-rc-networks).
 The script uses only the core build and the Python standard library.
+
+A 1 V AC source drives the first of eight parallel wires. The other
+drivers hold 0 V. Each wire carries 1 kΩ and 1 nF distributed equally
+over 512 sections. Adjacent wires share 0.5 nF distributed the same way.
+Measure both far-end voltages on the outermost wires and the currents
+entering their sources. At 10 Hz the quiet wire should see almost nothing.
+Add 330 Ω bridges between the wires and their mirror images at section 170.
+Its voltage rises to **334 mV**. Remove the bridges and check exact replay.
+
+The independent calculation in [bus.py](bus.py) uses transverse cosine
+modes. Mode k has capacitance per section multiplied by
+`2 − cos(kπ / lanes)`. Reflection preserves even modes and negates odd
+modes, so the bridges add a shunt conductance of 2/330 S only to odd
+modes. A closed-form power of the two-by-two transmission matrix carries
+each mode along a wire. Mirch receives ordinary resistors and capacitors.
+An [asymmetric chord test](../../tests/ac/check.py) also breaks this
+symmetry and uses the general solver as a cross-check.
+
+Supply any of the optional comparisons below. Use `--baseline` for a
+previous executable with the same build flags and frequency reuse.
+Leave out `--output` to print just summaries.
+
+```sh
+python3 bench/ac/bus.py --baseline /path/to/earlier/mirch \
+  --ngspice out/references/bin/ngspice-47 \
+  --xyce out/references/bin/Xyce-7.10.0 --output out/bus.jsonl
+```
+
+Three alternating trials on a shared Linux x86-64 host, GCC 13.3
+Makefile defaults, Python 3.12. Median wall milliseconds, with ranges
+for the 113-point sweep. The timer includes a fresh Python interpreter,
+generation, process startup, reading the results and returning them to
+the parent. The independent calculation runs outside the timer.
+Frequencies span 10 Hz to 100 MHz, 16 intervals per decade.
+Mirch uses one stream with a new binding for each circuit. The reference
+engines use one process per circuit. Peak child RSS in KiB includes pages
+inherited from the script.
+
+| Solver | Cold | Sweep | Sweep range | Add and undo, 339 points | Peak KiB |
+|---|---:|---:|---:|---:|---:|
+| Mirch with RC mesh, prototype | 47.2 | 122.2 | 115.0–136.8 | 290.1 | 16,844 |
+| Mirch before RC mesh, source tree of `5691704` | 66.7 | 588.3 | 588.0–670.3 | 1786.5 | 30,456 |
+| ngspice 47 KLU | 105.5 | 174.1 | 166.8–176.9 | 438.2 | 88,584 |
+| Xyce 7.10.0 serial | 228.0 | 680.6 | 680.1–730.2 | 1949.3 | 109,340 |
+
+All 36 runs passed. Worst complex errors over all engines were 24.9 pV
+and 50 fA against absolute limits of 100 nV and 100 pA. On the mesh path
+they were below 6.7 fV and 20 aA. The cosine sum can itself lose tiny
+values through cancellation. These checks say little about relative error
+in the quiet signal near zero. They also do not establish an advantage on
+a long sweep dominated by factorization instead of startup.
+
+**Width matters.** A separate trial with `--lanes 32 --sections 128`
+had the same number of sections. The mesh reduction reached its fill
+limit and declined. The 113-point sweep took 1915 ms with fallback,
+1841 ms before the change and 324 ms in ngspice. This single observation
+motivates better ordering and a cheaper way to reconstruct differences
+in wide networks.

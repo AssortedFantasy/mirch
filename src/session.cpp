@@ -108,7 +108,7 @@ struct Sweep {
 struct Session::Typed {
     string path, contents, experiment;
     mi::Program program;
-    vector<mi::ModelImport> captured;
+    mi::Imports captured;
     mi::Design design;
     std::optional<Sweep> sweep;
 #ifdef MIRCH_BSIM4
@@ -116,27 +116,21 @@ struct Session::Typed {
 #endif
 
     Typed(const string& path, string contents, const string& experiment,
-          const vector<mi::ModelImport>& previous, const Overrides& set)
+          const mi::Imports& previous, const Overrides& set)
         : path(path), contents(std::move(contents)), experiment(experiment),
           program(mi::parse_live_program(path, this->contents, experiment, previous, set)),
-          captured(program.models) {}
+          captured(program.imports) {}
 
     bool same_sections(const Overrides& set) const {
         size_t i = 0;
         for (const auto& edit : set) {
             if (!edit.first.ends_with(".section")) continue;
-            for (const auto& item : program.models) if (edit.first == item.name + ".section") {
+            for (const auto& item : program.imports.models) if (edit.first == item.name + ".section") {
                 if (i == program.section_edits.size() || edit != program.section_edits[i++]) return false;
                 break;
             }
         }
         return i == program.section_edits.size();
-    }
-
-    bool libraries_unchanged() const {
-        for (const auto& item : program.models)
-            if (!item.library->unchanged()) return false;
-        return true;
     }
 };
 
@@ -382,16 +376,16 @@ mi::Design& Session::load_mi(const string& path, const Overrides& set, const str
                 contents.append(block.data(), input.gcount());
             if (input.bad() || !input.eof()) throw Error("E_IO", "cannot read " + path);
             if (!typed || typed->path != path || typed->contents != contents ||
-                !typed->same_sections(set) || !typed->libraries_unchanged()) {
-                vector<mi::ModelImport> previous;
-                if (typed) previous = std::move(typed->program.models);
+                !typed->same_sections(set) || !typed->program.imports.unchanged()) {
+                mi::Imports previous;
+                if (typed) previous = std::move(typed->program.imports);
                 typed.reset();
                 typed = std::make_unique<Typed>(path, std::move(contents), experiment, previous, set);
                 action = "read";
             } else {
                 // A live path establishes a new snapshot, even after a
                 // frozen request selected a different dependency subset.
-                typed->captured = typed->program.models;
+                typed->captured = typed->program.imports;
             }
         } catch (...) {
             typed.reset();
@@ -400,7 +394,7 @@ mi::Design& Session::load_mi(const string& path, const Overrides& set, const str
     }
     if (!typed) throw Error("E_SNAPSHOT", "No checked design is loaded. Supply a path first.");
     if (typed->experiment != experiment || !typed->same_sections(set)) {
-        // Freeze the source and its complete model dependency tree together.
+        // A section or experiment switch must not reopen any source.
         auto next = mi::parse_program(typed->path, typed->contents, experiment, &typed->captured, set);
         typed->sweep.reset();
         typed->experiment = experiment;
@@ -428,7 +422,7 @@ mi::Design& Session::load_mi(const string& path, const Overrides& set, const str
 void Session::visit_sources(const InputVisitor& visit) const {
     if (typed) {
         visit(typed->path, typed->contents);
-        for (const auto& item : typed->program.models) item.library->visit_sources(visit);
+        typed->program.imports.visit_sources(visit);
     } else if (data) data->deck.visit_sources(visit);
     else throw Error("E_SNAPSHOT", "No sources have been bound.");
 }

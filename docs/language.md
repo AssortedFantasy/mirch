@@ -139,6 +139,66 @@ expanded individually, up to one million occurrences including children.
 See [three charge histories](../tests/mi_device/states.mi) and the
 [occurrence and parameter guide](../tests/mi_device/README.md).
 
+## Share components between designs
+
+Could the scope probe itself cause a late reading? Define the sensor and
+probe once in [parts.mi](../examples/mi/probe/parts.mi). Import them by
+name in [readout.mi](../examples/mi/probe/readout.mi).
+
+```text
+components parts from "parts.mi"
+
+net src, sense
+drive = V(src, 0, 1V)
+dut = parts.Sensor(input=src, output=sense, ref=0)
+```
+
+The bench experiment adds `scope = parts.Probe(tip=sense, ref=0)`.
+The detector samples at 1 µs and needs 500 mV.
+
+```sh
+file=examples/mi/probe/readout.mi
+out/mirch run "$file" --experiment bare
+out/mirch run "$file" --experiment bench
+out/mirch run "$file" --experiment bench scope.c=1pF
+```
+
+| Load | Sample | First 500 mV crossing |
+|---|---:|---:|
+| Bare sensor | 864.66 mV | 346.57 ns |
+| 10 MΩ, 10 pF probe | 485.14 mV | 1,044.35 ns |
+| 10 MΩ, 1 pF probe | 806.18 mV | 417.74 ns |
+
+Both probes reduce the final voltage by less than 1%. The first triples
+the sensor's 5 pF capacitance. To check the transient, put the probe
+resistance in parallel with 100 kΩ to get R. The time constant is R
+times the combined capacitance and the final voltage is R times 10 µA.
+
+**What crosses a file boundary?** A component library can contain
+`component` definitions, `param` declarations, inline model cards and
+its own `models` and `components` imports. Keep circuit instances, top-level
+nets and experiments in the caller. Relative paths start at the declaring
+file. Use an absolute path on stdin. Component imports allow 32 levels
+and 1,024 declarations across the design. Cycles fail.
+
+Call a component through a direct import. A definition sees its own
+file's parameters, helpers and cards. Pass caller values through named
+arguments. Importing two libraries that both define `Sensor` is fine.
+Even two aliases for one file have independent edits. An edit to
+`dut.c` affects that occurrence. If `parts.mi` declares a shared
+`param nominal`, `parts.nominal` edits it across that alias. A nested
+`models process from "process.lib" section tt` allows
+`parts.process.section=ss` in a request. If two aliases should share
+a corner, set **both** selectors. Editing one leaves the other at its
+declared section, even when both read the same model file.
+
+Inspect the device by its physical path, such as `dut.feed`. Under
+`--record`, `record.experiment.component_imports` gives the file behind
+each alias and `record.experiment.model_imports` lists the selected
+sections. [Stream replay](stream.md) freezes the full import tree.
+See [isolation and replay checks](../tests/mi_components/check.py) and
+[how large libraries affect edit time](../bench/session/components.md).
+
 ## Quantities
 
 Write the unit adjacent to the number, including for zero. Prefixes are

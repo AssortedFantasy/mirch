@@ -39,6 +39,7 @@ const char* usage = R"(Mirch   circuit simulation from a file or stdin
   mirch sensitivity DECK [NAME=VALUE ...] [--wrt NAME] [--compact-geometry] [--json]
   mirch compare DECK --vary FIELD A B --minimize NAME MARGIN
   mirch pdk list | verify DIR
+  mirch pdk cells DIR [CELL ...] [--flavor NAME] [--fetch | --verify]
   mirch pdk init KIT DIR [--corner NAME] [--all-corners] [--fetch] [--build-module | --ngspice47]
   mirch --osdi TRUSTED_MODULE run DECK [NAME=VALUE ...]   (OSDI builds)
   mirch --version [--json]   executable SHA-256, compiler and model support

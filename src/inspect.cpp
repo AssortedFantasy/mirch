@@ -95,6 +95,16 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
             comma = true;
         }
         out << ']';
+        if (!design->component_imports.empty()) {
+            out << ",\"component_imports\":{";
+            comma = false;
+            for (const auto& [name,path] : design->component_imports) {
+                if (comma) out << ',';
+                out << json(name) << ":{\"path\":" << json(path) << '}';
+                comma = true;
+            }
+            out << '}';
+        }
         if (!design->model_imports.empty()) {
             out << ",\"model_imports\":{";
             comma = false;

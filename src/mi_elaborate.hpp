@@ -41,6 +41,7 @@ struct Design {
     std::map<string, Binding> parameters; // parameters and explicit device properties
     struct Import { string path, section; };
     std::map<string, Import> model_imports;
+    std::map<string, string> component_imports;
     std::map<string, SourceSpan> initial;  // explicit initial conditions by device path
     DerivedPlan derived;
     ExperimentLinks links;

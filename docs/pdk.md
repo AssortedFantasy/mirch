@@ -104,6 +104,61 @@ In a native deck use `.lib "process.lib" ss`. The
 [extracted mux](../examples/asap7/README.md#does-the-answer-survive-a-corner-change)
 uses one shared circuit with a small file per section.
 
+## Wire a standard cell by name
+
+Build two checked libraries for the ASAP7 cells you need. These commands
+use a [combined build](models.md#build-the-example-once) and a fresh
+directory. Rebuild an older installation to pick up the new command.
+
+```sh
+m=out/models/mirch
+"$m" pdk init asap7 out/logic --all-corners --build-module --fetch
+"$m" pdk cells out/logic MUX2x1 INVx1 --fetch
+"$m" pdk cells out/logic MUX2x1 INVx1 --verify
+cp examples/asap7/path.mi out/logic/
+"$m" --osdi out/logic/process.osdi run out/logic/path.mi plateau=5ps
+"$m" --osdi out/logic/process.osdi run out/logic/path.mi
+```
+
+The [path](../examples/asap7/path.mi) connects a multiplexer to an inverter.
+
+```text
+components cells from "cells-rvt/extracted.mi"
+```
+
+```text
+mux = cells.MUX2x1(S=select, B=vdd, A=0, Y=mux_out, VDD=vdd, VSS=0)
+sink = cells.INVx1(A=mux_out, VSS=0, Y=recv, VDD=vdd)
+```
+
+At 5 ps the receiver output crosses 350 mV twice. The last command
+uses the default 4 ps plateau and exits 1. The mux reaches 572 mV but
+the receiver stays above 423 mV. Change just the import to
+`"cells-rvt/schematic.mi"` to see both crossings at 4 ps.
+[Compare the measurements](../examples/asap7/path.md) against the
+original pin lists in two other simulators.
+
+- Omit the cell names to list all 273 signatures. Use `--json` to read
+  the inventory from a script. Use `--flavor lvt`, `slvt` or `sram` for
+  another threshold option. Each gets its own directory. Use
+  `--name my_lib` for a new selection without overwriting an earlier one.
+- The two files share case-sensitive pin names, even when extracted and
+  schematic pin orders differ. The generated components expose all pins
+  including supply and ground. Edit the circuit, load or stimulus in
+  `path.mi`. An internal name such as `mux.MN_inv.nfin` identifies a
+  particular transistor. Internal names and finger counts can differ
+  between views.
+- With `--all-corners`, pass `cells.process.section=ss` to change the
+  section for that import. A second namespace has its own setting.
+  Each module resolves the project's process library relative to itself.
+  A single-corner project works too, with a fixed section.
+- `pdk cells` verifies the process before converting. Source files go
+  under `cells/` in the ASAP7 source cache. Pass the same `--cache DIR`
+  as for `init`. Only `--fetch` downloads missing files. Repeat the same
+  selection with `--verify` to check both generated libraries and their
+  `cells.json` against those inputs offline. `pdk verify` alone checks
+  only the process. Both views retain the source license.
+
 ## Bring your own electrical library
 
 When an existing library already uses supported SPICE cards, skip the

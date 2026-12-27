@@ -1,0 +1,10 @@
+# Thevenin source with output capacitance and a simple passive probe.
+component Sensor(input, output, ref; r=100kOhm, c=5pF) {
+    feed = R(input, output, r)
+    pad = C(output, ref, c)
+}
+
+component Probe(tip, ref; r=10MOhm, c=10pF) {
+    leak = R(tip, ref, r)
+    load = C(tip, ref, c)
+}

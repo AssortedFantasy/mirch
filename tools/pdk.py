@@ -254,11 +254,22 @@ def main():
                       help="offline build inputs (openvaf.tgz and for ASAP7, Xyce/)")
     check = commands.add_parser("verify", help="regenerate the library offline and compare", allow_abbrev=False)
     check.add_argument("directory", type=Path)
-    for sub in (make, check):
+    cells = commands.add_parser("cells", help="list ASAP7 pins or build .mi cell libraries", allow_abbrev=False)
+    cells.add_argument("directory", type=Path, help="ASAP7 project prepared with pdk init")
+    cells.add_argument("cells", nargs="*", metavar="CELL", help="case-sensitive names (omit for inventory)")
+    cells.add_argument("--flavor", choices=("rvt", "lvt", "slvt", "sram"), default="rvt")
+    cells.add_argument("--name", help="new subdirectory in the project (default cells-FLAVOR)")
+    mode = cells.add_mutually_exclusive_group()
+    mode.add_argument("--fetch", action="store_true", help="download missing pinned cell sources")
+    mode.add_argument("--verify", action="store_true", help="regenerate both views offline and compare")
+    for sub in (make, check, cells):
         sub.add_argument("--cache", type=Path, help="source directory (default $XDG_CACHE_HOME/mirch/KIT)")
-    for sub in (listing, make, check):
+    for sub in (listing, make, check, cells):
         sub.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    if args.action == "cells":
+        from tools import pdk_cells
+        return pdk_cells.run(args, verify(args), source_cache("asap7", args.cache))
     if args.action == "list":
         kits = [describe(name) for name in KITS]
         if args.json:

@@ -211,12 +211,14 @@ def install(args, kit):
         solver = "bin/solver"
         (stage / "bin").mkdir()
         (stage / "tools").mkdir()
-        for name in ("__init__.py", "decision.py", "decision_cli.py", "pdk.py", "pdk_module.py", "models.py"):
+        for name in ("__init__.py", "decision.py", "decision_cli.py", "pdk.py", "pdk_module.py",
+                     "pdk_cells.py", "models.py"):
             shutil.copy2(ROOT / "tools" / name, stage / "tools" / name)
         # The same explicit process adapters travel with the offline kit.
         # No downloaded PDK files or locally generated cards go into the kit.
         for name in ("models/__init__.py", "models/osdi/build107.py",
                      "bench/__init__.py", "bench/gf180/gf180.py", "bench/asap7/cards.py",
+                     "bench/asap7/cdl.py", "bench/asap7/files.sha256",
                      "bench/academic/convert.py", "bench/academic/files.sha256",
                      "bench/ihp/build.py", "bench/ihp/sg13.py",
                      "bench/pdk/sky130.py", "bench/pdk/files.sha256",

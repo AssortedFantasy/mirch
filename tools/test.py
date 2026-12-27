@@ -142,7 +142,7 @@ RELATED = {
     "ac": ("ac", "cli/rf"), "ladder": ("ac",), "periodic": ("rf",),
     "extraction": ("extracted",), "rc_pulse": ("pulse",), "pulse": ("pulse",), "race": ("logic",),
     "feed": ("feed", "bench/cell", "gradients/digital"), "sensitivity": ("gradients",), "gradient_cli": ("gradients",),
-    "mi": ("mi", "mi_device", "mi_experiment", "mi_derived"),
+    "mi": ("mi", "mi_device", "mi_experiment", "mi_derived", "mi_library", "mi_components"),
 }
 
 
@@ -163,6 +163,8 @@ def affected(path, by_name):
         return (path,)
     if path.startswith("tests/cases/") and path.endswith(".cir"):
         return ("smoke",)
+    if path.startswith("examples/mi/probe/"):
+        return ("mi_components",)
     if path == "tests/logic/race.cir":
         return ("logic",)
     if path.startswith("python/mirch/") or path == "bench/session/study.py":

@@ -7,6 +7,12 @@
 #include <span>
 
 namespace mirch::mi {
+
+bool intrinsic(const string& type) {
+    static const std::set<string> names{"R","C","L","V","I","E","G","D","MOS","NMOS","PMOS"};
+    return names.contains(type);
+}
+
 namespace {
 
 [[noreturn]] void fail(const SourceSpan& at, const string& message, const string& code = "E_BIND") {
@@ -80,9 +86,15 @@ struct Slot {
 
 struct Scope {
     string prefix;
+    // A component closes over its defining file, never its caller.
+    Scope* globals = nullptr;
+    const ComponentLibrary* library = nullptr;
     std::map<string, SourceSpan> names;
     std::map<string, Slot> slots;
     std::map<string, int> nets;
+
+    Scope& file() { return globals ? *globals : *this; }
+    Scope& lookup(const string& name) { return names.contains(name) ? *this : file(); }
 
     void declare(const string& name, const SourceSpan& at) {
         auto [it, ok] = names.emplace(name, at);
@@ -170,11 +182,21 @@ string override_hint(const Design& d, const string& key) {
 struct Elaboration {
     Design design;
     Scope top;
+    std::map<string, Scope> modules;
     std::map<string, const Component*> types;
     std::map<string, Card> cards;
     std::shared_ptr<const DiodeCard> last_diode;
     std::map<string, const ModelImport*> libraries;
     std::map<string, std::pair<Quantity, SourceSpan>> overrides;
+
+    Scope& module(const string& prefix) {
+        return prefix.empty() ? top : modules.at(prefix);
+    }
+
+    void declare_import(const string& name, const SourceSpan& source) {
+        const auto begin = name.rfind('.') + 1;
+        module(name.substr(0, begin)).declare(name.substr(begin), source);
+    }
 
     Elaboration(const Overrides& edits, const string& wrt) {
         design.edit.name = wrt;
@@ -215,17 +237,17 @@ struct Elaboration {
         return it->second;
     }
 
-    // A component body sees its own locals and the program's outer scope.
+    // A component body sees its own locals and its file's outer scope.
     // Only explicit port/argument bindings cross an instance boundary.
     Pending evaluate_in(Scope& scope, const Expr& e, const SourceSpan& decl, int depth = 0) {
         Pending b{{{}, decl, e.source, {}, false}, {}};
         Partials partials;
         b.value = evaluate(e, [&](const Name& name) {
-            auto& env = scope.names.contains(name.text) ? scope : top;
+            auto& env = scope.lookup(name.text);
             auto found = env.slots.find(name.text);
             if (found == env.slots.end())
                 fail(name.source, "unknown parameter " + name.text +
-                     ". Pass experiment quantities as component arguments", "E_PARAM");
+                     ". Pass caller quantities as component arguments", "E_PARAM");
             b.dependencies.push_back(env.prefix + name.text);
             return resolve(env, found->first, found->second, depth).value;
         }, design.edit.name.empty() ? nullptr : &partials);
@@ -395,7 +417,7 @@ struct Elaboration {
         if (ref.kind != Expr::Kind::Name && ref.kind != Expr::Kind::ModelRef)
             fail(ref.source, d.name + " requires a model reference", "E_MODEL");
         if (dot == string::npos) {
-            auto& env = scope.names.contains(ref.text) ? scope : top;
+            auto& env = scope.lookup(ref.text);
             auto it = cards.find(env.prefix + ref.text);
             if (!mos || !env.names.contains(ref.text) || it == cards.end())
                 fail(ref.source, d.name + " expected a declared model or library.card", "E_MODEL");
@@ -405,17 +427,18 @@ struct Elaboration {
             d.model = it->second.model;
             instance.model = d.model.name;
         } else {
-            auto ns = ref.text.substr(0, dot);
+            auto local = ref.text.substr(0, dot);
+            auto ns = scope.file().prefix + local;
             auto it = libraries.find(ns);
             if (it == libraries.end())
                 fail(ref.source, "unknown model namespace " + ns, "E_MODEL");
-            if (!scope.prefix.empty() && scope.names.contains(ns))
-                fail(ref.source, ns + " hides the model library declared at " +
+            if (scope.globals && scope.names.contains(local))
+                fail(ref.source, local + " hides the model library declared at " +
                      it->second->source.location() + ". Rename the local declaration", "E_MODEL");
             auto& library = *it->second->library;
             auto name = ref.text.substr(dot+1);
             if (ref.kind == Expr::Kind::Name && name.find_first_of(".[") != string::npos)
-                fail(ref.source, "quote the foreign card name as " + model_reference(ns, name), "E_MODEL");
+                fail(ref.source, "quote the foreign card name as " + model_reference(local, name), "E_MODEL");
             // A family can select a different card after a width or length
             // edit. Resolve only after binding the final physical quantities.
             auto select = [&](auto get) {
@@ -510,12 +533,64 @@ struct Elaboration {
         c.devices.push_back(std::move(d));
     }
 
-    void component(Scope& parent, const Component& def, const Call& call,
+    // Resolve a constructor only in the file that uses it or one of that
+    // file's direct imports. The lexical scope and index can differ even
+    // when two aliases share a parsed component definition.
+    struct Type {
+        const Component* definition;
+        Scope* globals;
+    };
+    Type resolve_type(Scope& scope, const Call& call) {
+        auto& name = call.constructor;
+        if (intrinsic(name)) return {};
+        auto* file = &scope.file();
+        auto dot = name.find('.');
+        if (dot != string::npos) {
+            if (dot != name.rfind('.'))
+                fail(call.source, "address a component through a direct import, e.g. cells.Inverter", "E_COMPONENT");
+            auto alias = name.substr(0, dot);
+            if (scope.globals && scope.names.contains(alias))
+                fail(call.source, alias + " hides the component library. Rename the local declaration", "E_COMPONENT");
+            auto found = modules.find(file->prefix + alias + ".");
+            if (found == modules.end())
+                fail(call.source, "unknown component namespace " + alias +
+                     ". Declare components " + alias + " from \"cells.mi\" in this file", "E_COMPONENT");
+            file = &found->second;
+        }
+        if (!file->library) {
+            auto found = types.find(name);
+            if (found == types.end()) fail(call.source, "unknown component " + name, "E_COMPONENT");
+            // Main-file components never capture the selected experiment's
+            // additional declarations, even when instantiated there.
+            return {found->second, &top};
+        }
+        const string local = name.substr(dot + 1);
+        const auto& names = file->library->definitions;
+        auto found = names.find(local);
+        if (found == names.end()) {
+            string message = "unknown component " + file->prefix + local + " in " +
+                             design.component_imports.at(file->prefix.substr(0, file->prefix.size()-1));
+            if (!names.empty()) {
+                message += ". Available here";
+                size_t i = 0;
+                for (const auto& [key,_] : names) {
+                    if (++i > 4) { message += ", ..."; break; }
+                    message += (i == 1 ? " " : ", ") + key;
+                }
+            }
+            fail(call.source, message, "E_COMPONENT");
+        }
+        return {&found->second, file};
+    }
+
+    void component(Scope& parent, Type type, const Call& call,
                    const string& path, Occurrence& instance) {
+        auto& def = *type.definition;
         instance.definition = def.source;
         Arguments args(call.source, path, call.args);
         Scope child;
         child.prefix = path + ".";
+        child.globals = type.globals;
         for (auto& port : def.ports) {
             child.declare(port.text, port.source);
             auto t = terminal(parent, path, port.text, args.need(port.text));
@@ -553,17 +628,17 @@ struct Elaboration {
         for (auto& call : body.instances) if (is_card(call.constructor)) model(scope, call);
         for (auto& call : body.instances) {
             if (is_card(call.constructor)) continue;
-            auto def = types.find(call.constructor);
+            auto type = resolve_type(scope, call);
             for (int i = 0; i < call.count; ++i) {
                 string path = scope.prefix + call.name;
                 if (call.array) path += "[" + std::to_string(i) + "]";
                 auto& instance = design.occurrences[path];
-                instance.type = call.constructor;
+                instance.type = type.definition ? type.globals->prefix + type.definition->name : call.constructor;
                 instance.source = call.source;
                 instance.array_count = call.array ? call.count : 0;
                 try {
-                    if (def == types.end()) primitive(scope, call, path, instance);
-                    else component(scope, *def->second, call, path, instance);
+                    if (type.definition) component(scope, type, call, path, instance);
+                    else primitive(scope, call, path, instance);
                 } catch (const Error& e) {
                     throw Error(e.code, call.source.location() + " in " + path + " " + e.what());
                 }
@@ -581,12 +656,7 @@ struct Elaboration {
     };
     std::map<const Block*, Expansion> counts;
     std::set<const Block*> active;
-    static bool intrinsic(const string& type) {
-        static const std::set<string> names{"R","C","L","V","I","E","G","D","MOS","NMOS","PMOS"};
-        return names.contains(type);
-    }
-
-    Expansion count(const Block& block) {
+    Expansion count(const Block& block, Scope& scope) {
         if (auto it = counts.find(&block); it != counts.end()) return it->second;
         active.insert(&block);
         constexpr size_t limit = 1'000'000;
@@ -594,15 +664,13 @@ struct Elaboration {
         for (auto& c : block.instances) {
             if (c.count < 1 || (!c.array && c.count != 1))
                 fail(c.source, "invalid array length for " + c.name, "E_RANGE");
-            auto it = types.find(c.constructor);
-            if (it == types.end() && !intrinsic(c.constructor))
-                fail(c.source, "unknown component " + c.constructor, "E_COMPONENT");
+            auto type = resolve_type(scope, c);
             Expansion child;
-            if (it != types.end()) {
-                if (active.contains(it->second))
+            if (type.definition) {
+                if (active.contains(type.definition))
                     fail(c.source, "recursive component " + c.constructor, "E_COMPONENT");
                 constexpr size_t max_levels = 64;
-                if (active.size() <= max_levels) child = count(*it->second);
+                if (active.size() <= max_levels) child = count(*type.definition, *type.globals);
                 if (active.size() + child.levels > max_levels)
                     fail(c.source, "component nesting exceeds 64 levels at " + c.name, "E_COMPONENT");
                 total.levels = std::max(total.levels, 1 + child.levels);
@@ -618,8 +686,17 @@ struct Elaboration {
     }
 
     Design run(const Program& p) {
-        for (auto& imported : p.models) {
-            top.declare(imported.name, imported.source);
+        for (auto& imported : p.imports.components) {
+            declare_import(imported.name, imported.source);
+            const string prefix = imported.name + ".";
+            modules[prefix].prefix = prefix;
+            if (!imported.library)
+                fail(imported.source, "missing component library " + imported.name, "E_COMPONENT");
+            modules[prefix].library = imported.library.get();
+            design.component_imports.emplace(imported.name, imported.path);
+        }
+        for (auto& imported : p.imports.models) {
+            declare_import(imported.name, imported.source);
             if (!imported.library)
                 fail(imported.source, "missing model library " + imported.name, "E_MODEL");
             libraries.emplace(imported.name, &imported);
@@ -631,7 +708,9 @@ struct Elaboration {
             if (!def.analyses.empty() || !def.queries.empty())
                 fail(def.source, "move analyses and probes to the experiment");
         }
-        count(p.top);
+        count(p.top, top);
+        for (auto& imported : p.imports.components)
+            block(module(imported.name + "."), imported.library->globals);
         if (p.experiment.empty()) {
             block(top, p.top);
         } else {
