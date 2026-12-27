@@ -123,7 +123,7 @@ struct Options {
     double freq2 = 0;
     int harmonics = 1, harmonics2 = 0, samples = 0;
 };
-enum class Metric { Value, Rise, Fall, Min, Max, Integral, Real, Imag, Mag, Phase };
+enum class Metric { Value, Rise, Fall, Min, Max, Integral, Real, Imag, Mag, Phase, Settled };
 struct Query {
     string name, probe;
     int index = -1, negative = -1; // x[index] - x[negative], branch for i(), -1 for ground
@@ -133,6 +133,7 @@ struct Query {
     int count = 1;
     int k = 0, l = 0; // harmonic indices
     bool thermal = false; // private junction temperature rise, in K
+    double lower = -infinity, upper = infinity; // settling band, in probe units
 };
 struct Prebias {
     struct Clamp { int node; double volts; string origin; };
@@ -175,7 +176,7 @@ struct Result {
     // integral. A difference or elapsed time can have two sampled inputs.
     struct Sampling { double begin = -1, end = -1; int segments = 0; };
     std::array<Sampling,2> sampling{};
-    // Last sample the meter needed to confirm this crossing (or both
+    // Last sample needed to confirm a crossing or settlement (or both
     // elapsed inputs), in seconds. Negative when the evidence is unavailable.
     double confirmed_at = -1;
 };
@@ -192,6 +193,15 @@ class Meter {
         bool pending = false;
     };
     vector<Arrival> arrivals;
+    // Only a settling request needs to retain the current valid suffix.
+    struct Settlement {
+        enum State { Start, Outside, Entering, Inside, Ambiguous, Gap } state = Start;
+        double last_roundoff = 0;
+        int side = 0;
+        void segment(const Options&, const Query&, Result&, double begin, double t,
+                     double prev, double y, double roundoff, bool jump);
+    };
+    vector<Settlement> settlements;
     Results results;
     double time = -1;
     void segment(double t, const Vec&, bool jump, const Vec* mean_currents = nullptr);

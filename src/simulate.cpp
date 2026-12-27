@@ -52,6 +52,13 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
             throw Error("E_OPTION","--stage-charge requires a transient without prebias, lines, traces or races.");
         return stage_charge(c,stats);
     }
+    // A timestamp of the last valid entry needs evidence through the
+    // window end. Do not hand it to a path that only ranks individual edges.
+    bool needs_suffix = std::any_of(c.queries.begin(),c.queries.end(),[](const Query& q) {
+        return q.metric == Metric::Settled;
+    });
+    if (needs_suffix && !flags.races.empty())
+        throw Error("E_RACE", "Settling needs a measured trajectory. Run --race separately.");
     bool generic = flags.strategy == Strategy::Generic || c.prebias;
     if (c.prebias && !flags.races.empty())
         throw Error("E_RACE", "Prebias requires the general transient solver.");
@@ -83,7 +90,7 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
     // transient propagation needs a history of delayed device responses.
     if (general && delayed)
         throw Error("E_ANALYSIS", "Compiled device laws and moving storage do not support line transients.");
-    if (delayed && !generic && flags.trace.empty() && !c.queries.empty()) {
+    if (delayed && !generic && !needs_suffix && flags.trace.empty() && !c.queries.empty()) {
         Results out;
         if (line_periodic(c,out,stats)) return out;
     }
@@ -98,7 +105,7 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
         for (int k=0; k<c.size(); ++k)
             std::fprintf(trace.get(), k < c.nodes ? ",v(%s)" : ",%s", c.names[k].c_str());
         std::fputc('\n', trace.get());
-    } else if (!delayed && !generic && !general && flags.strategy != Strategy::Fold) {
+    } else if (!delayed && !generic && !general && !needs_suffix && flags.strategy != Strategy::Fold) {
         Results out;
         if (flags.strategy == Strategy::Feed && !c.queries.empty()) {
             if (flags.reuse && feed_reuse(c, out, stats)) return out;

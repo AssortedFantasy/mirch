@@ -87,6 +87,75 @@ def compare(label, values, reference, fraction, limits=LIMITS):
                              f"expected {reference[key]:.17g} ± {fraction*limit:g}")
 
 
+def short_ramps(directory, engine, ng_engine):
+    # From a DC equilibrium, a unit ramp excites the high-frequency
+    # capacitive part of the admittance at t=0+. Contact resistances
+    # make the internal voltages dynamic. The oracle uses a different
+    # circuit analysis, but shares the device equations with Mirch.
+    dut = """Vd drain 0 .8
+M1 drain gate 0 0 nb w=1.1u l=180n nrs=1 nrd=1
+.model nb nmos (level=54 version=4.8.3 vth0=.32 u0=.05 rsh=10)
+"""
+    path = directory / "ramp.cir"
+    path.write_text("Short ramp reference\n" + dut + """Vg gate 0 -.0002 ac 1
+.option reltol=1e-10 abstol=1e-15 vntol=1e-10
+.control
+set numdgt=17
+ac lin 1 1e18 1e18
+print i(vg)
+ac lin 1 1e19 1e19
+print i(vg)
+.endc
+.end
+""")
+    output = run(directory, [ng_engine, "-n", "-b", path])
+    values = re.findall(r"^i\(vg\) = (\S+)$", output, re.M)
+    if len(values) != 2:
+        raise ValueError(f"missing ngspice ramp admittance\n{output}")
+    caps = [-float(v.split(",")[1])/(2*math.pi*f)
+            for v, f in zip(values, (1e18, 1e19))]
+    if not (caps[1] > 0 and math.isclose(*caps, rel_tol=1e-8)):
+        raise ValueError(f"unresolved ramp capacitance {caps}")
+    start = 125e-12
+    expected = -caps[1] * (.2002 / 15e-12)
+
+    def endpoint(pulse, sample, stop=None):
+        path.write_text(dut + f"""Vg gate 0 pulse({pulse} 15p 15p 600p 2n)
+.tran to={sample if stop is None else stop} maxstep=2p rtol=1e-5 atol=1e-8
+.measure gate i(Vg) at={sample}
+""")
+        return json.loads(run(directory, [engine, "--generic", path]))["results"]["gate"]["value"]
+
+    for ticks in (1, 4096, 65536):
+        for stop in (None, 150e-12):
+            measured = endpoint("-.0002 .2 125p", start + ticks*math.ulp(start), stop)
+            if not math.isclose(measured, expected, abs_tol=5e-12):
+                raise ValueError(f"ramp +{ticks} ticks {measured} A, expected {expected} A")
+
+    # With no intermediate probe, drawing a line from the old current
+    # through the first step made a crossing appear after the actual jump.
+    path.write_text(dut + """Vg gate 0 pulse(-.0002 .2 125p 15p 15p 600p 2n)
+.tran to=150p maxstep=2p rtol=1e-5 atol=1e-8
+.measure late i(Vg) fall=1 level=-10u from=125.000001p
+""")
+    p = subprocess.run([engine, "--generic", path], capture_output=True, text=True, timeout=10)
+    report = json.loads(p.stdout)
+    if (p.returncode != 1 or report["solve"] != "ok" or
+            report["results"]["late"]["status"] != "uncertain_crossing"):
+        raise ValueError(f"expected an unresolved current crossing, got {report}")
+
+    # Stop a falling ramp. Its contacts have not yet relaxed to the DC
+    # bias. Compare the current jump to the nearby static limit at 0.1%.
+    # Probe both the very next tick and the gap at which a former solve
+    # could return a plausible current that was 6.6% too high.
+    fall = ".2 -.0002 110p"
+    before = endpoint(fall, math.nextafter(start, 0))
+    for stop in (start, 1.250000000001e-10):
+        jump = endpoint(fall, stop) - before
+        if not math.isclose(jump, expected, rel_tol=1e-3):
+            raise ValueError(f"ramp jump at {stop} s {jump} A, expected near {expected} A")
+
+
 def mirror(directory, mirch_engine, ng_engine, report):
     deck = DECK.with_name("mirror.cir")
     text = deck.read_text().partition(".op")[0]
@@ -370,6 +439,7 @@ def main():
         reject_unsupported(directory, args.mirch.resolve())
         layout_changes(directory, args.mirch.resolve())
         contacts(directory, args.mirch.resolve())
+        short_ramps(directory, args.mirch.resolve(), args.ngspice.resolve())
         terminals(directory, args.mirch.resolve(), args.ngspice.resolve())
         gate_cycle(directory, args.mirch.resolve(), args.ngspice.resolve())
         mirror(directory, args.mirch.resolve(), args.ngspice.resolve(), args.report)

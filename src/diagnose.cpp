@@ -30,11 +30,15 @@ bool mos(const Device& d) { return d.kind == Kind::NMOS || d.kind == Kind::PMOS;
 bool bipolar(const Device& d) { return d.kind == Kind::NPN || d.kind == Kind::PNP; }
 
 int pins(const Device& d) {
-    if (d.kind == Kind::K) return 0;
+    if (d.kind == Kind::K || (d.physics && d.physics->model == &thermal_case_model())) return 0;
     return mos(d) || bipolar(d) || d.kind == Kind::G || d.kind == Kind::E || d.kind == Kind::T ? 4 : 2;
 }
 
 bool touches(const Device& d, int pin) {
+    if (pin >= 0 && d.physics) {
+        int slot = thermal_sink_pin(d);
+        if (slot >= 0 && (d.physics_start == pin || d.pin[slot] == pin)) return true;
+    }
     auto end = d.pin.begin()+pins(d);
     return std::find(d.pin.begin(),end,pin) != end;
 }
@@ -226,7 +230,8 @@ string unresolved(const Circuit& c, bool given, const LinearFailure& failure,
         !pivot && i-c.size() < int(caps.size()) ? "initial voltage on " + label(*caps[i-c.size()])
                                               : "a capacitor voltage slope";
     string msg = given ? "Initialization" : "DC bias";
-    if (shunt) msg += " with temporary shunt " + quantity(shunt,"S");
+    bool thermal = is_thermal_node(c,i);
+    if (shunt) msg += " with temporary shunt " + quantity(shunt,thermal ? "W/K" : "S");
     if (!pivot) {
         string parts = connected(c,i);
         if (!parts.empty()) eq += " near " + parts;
@@ -257,6 +262,9 @@ string unresolved(const Circuit& c, bool given, const LinearFailure& failure,
         }
     }
     msg += " could not resolve the pivot for " + eq + ".";
+    if (thermal)
+        return msg + " Temperature rise " + quantity(x[i],"K") + " at this iterate. Check " +
+               connected(c,i) + " for thermal feedback and a path to ambient.";
     if (i < c.nodes) {
         bool flat = std::none_of(matrix.begin(),matrix.end(),
             [i](Entry e){return e.row == i && e.value != 0;});
@@ -293,6 +301,22 @@ string unresolved(const Circuit& c, bool given, const LinearFailure& failure,
 void describe_node(const Circuit& c, int index, std::ostream& out) {
     using diagnostic::quantity;
     if (index < -1 || index >= c.nodes) throw Error("E_NAME", "Unknown node index.");
+    if (is_thermal_node(c,index)) {
+        out << "Temperature rise " << node(c,index) << "  (K above ambient)\n";
+        for (const auto& d : c.devices) if (d.physics_start == index) {
+            int slot = thermal_sink_pin(d);
+            if (slot < 0) continue;
+            int parent = d.pin[slot];
+            const auto& data = *d.physics;
+            auto read = [&](const char* name) { return data.params.at(data.model->find_param(name)); };
+            out << "  " << d.name << " to " << (parent < 0 ? "ambient" : node(c,parent))
+                << " via " << quantity(read("rth"),"K/W")
+                << "  heat capacity " << quantity(read("cth"),"J/K") << '\n';
+            break;
+        }
+        out << "  Connected to " << diagnostic::connected(c,index,8) << '\n';
+        return;
+    }
     const bool given = c.opt.analysis == Analysis::Tran && c.opt.given;
     out << "Node " << node(c,index);
     if (index == -1) out << "  (ground reference)";

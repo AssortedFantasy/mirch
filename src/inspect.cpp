@@ -59,7 +59,7 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
     out << ",\"has_parallel\":" << (c.has_parallel ? "true" : "false")
         << ",\"nodes\":" << c.nodes << ",\"queries\":[";
     static constexpr const char* metrics[] = {"value","rise","fall","min","max","integral",
-                                               "real","imag","mag","phase"};
+                                               "real","imag","mag","phase","settled"};
     for (size_t i=0; i<c.queries.size(); ++i) {
         const auto& q = c.queries[i];
         if (i) out << ',';
@@ -68,6 +68,10 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
         if (c.opt.analysis == Analysis::Tran) {
             if (q.metric == Metric::Value) out << ",\"at\":" << q.at;
             else out << ",\"from\":" << q.from << ",\"to\":" << q.to;
+            if (q.metric == Metric::Settled) {
+                if (q.lower != -infinity) out << ",\"lower\":" << q.lower;
+                if (q.upper != infinity) out << ",\"upper\":" << q.upper;
+            }
             if (q.metric == Metric::Rise || q.metric == Metric::Fall)
                 out << ",\"count\":" << q.count << ",\"level\":" << q.level;
         } else if (c.opt.analysis == Analysis::HB) out << ",\"k\":" << q.k << ",\"l\":" << q.l;

@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <iomanip>
+#include <numeric>
 #include <sstream>
 
 namespace mirch {
@@ -251,7 +252,8 @@ class Integrator {
 #endif
     Vec first, last, rhs, state, forcing, scale, stage_q, delta_q, charge_floor;
     StageCharge* charge;
-    vector<const Query*> crossings;
+    struct Threshold { const Query* query; Metric direction; double level; };
+    vector<Threshold> crossings;
     struct Stimulus {
         const Device* device;
         double edge = 0;
@@ -484,30 +486,66 @@ class Integrator {
     // Knots a few ulps apart can move a charged terminal by less than
     // one ulp of its bias. Differencing rounded Q then loses displacement
     // current. Check both tangents against each other and sampled charge.
-    // Decide per row so a simultaneous, steep edge keeps its nonlinear
-    // difference without spoiling a quiet junction on another net.
     struct ChargeChoice { bool first, current; };
     vector<ChargeChoice> choices;
-    bool cmg_network = false;
-    bool short_cmg_step(double t, double h) const {
-        return cmg_network && h <= std::sqrt(eps)*t;
+    bool short_storage_step(double t, double h) const {
+        if (h <= std::sqrt(eps)*t) return true;
+        // Near t=0 the clock spacing says little about charge roundoff.
+        // Test whether 64 eps |Q|/(gamma h) could reach the absolute
+        // current scale. This selects a check, never a looser tolerance.
+        const double threshold = (1e-3*c.opt.atol) * (gamma*h) / (64*eps);
+        for (int i = 0; i < c.nodes; ++i)
+            if (std::abs(accepted.q[i]) >= threshold) return true;
+        return false;
+    }
+    bool try_average = false;
+
+    // Differentiate a connected charge network as a unit. A simultaneous
+    // fast ramp on a separate capacitor may need its full charge change.
+    // This prepared device plan records even zero partials, so the groups
+    // are invariant under bias changes, Newton trials and rejected steps.
+    vector<int> charge_group;
+    void group_storage() {
+        charge_group.resize(c.size());
+        std::iota(charge_group.begin(),charge_group.end(),0);
+        auto root = [&](int i) {
+            while (i != charge_group[i]) {
+                charge_group[i] = charge_group[charge_group[i]];
+                i = charge_group[i];
+            }
+            return i;
+        };
+        if (accepted.csc && accepted.csc->pattern) {
+            const auto& pat = *accepted.csc->pattern;
+            vector<bool> dynamic(pat.row.size());
+            for (int t : pat.dyn_q_slots) dynamic[t] = true;
+            for (int j = 0; j < pat.n; ++j)
+                for (int t = pat.col[j]; t < pat.col[j+1]; ++t)
+                    if (dynamic[t] || pat.fixed_q_abs[t] != 0)
+                        charge_group[root(pat.row[t])] = root(j);
+        } else {
+            for (auto e : accepted.dq) charge_group[root(e.row)] = root(e.col);
+        }
+        for (int i = 0; i < c.size(); ++i) charge_group[i] = root(i);
     }
     bool differential(int i) const { return !choices.empty() && choices[i].current; }
 
     void differential_charge(const Vec& x, const Vec& dx, bool second) {
-        struct Row { double start = 0, end = 0, motion = 0, bias = 0; bool small = true; };
+        struct Row { double start = 0, end = 0, motion = 0, bias = 0; bool small = true, valid = true; };
+        if (charge_group.empty()) group_storage();
         vector<Row> rows(c.size());
-        // For the simple 107 circuit class, integrate the charge
+        // For a short step with smooth charge, integrate the charge
         // Jacobian along dx by the trapezoid rule. Both Jacobians
         // include all terminal stamps. Never mix this quadrature on one
         // terminal with a sampled difference on another.
-        const double step_limit = cmg_network ? std::sqrt(eps) : 64*eps;
+        const double step_limit = std::sqrt(eps);
         Vec operands;
+#ifdef MIRCH_BSIM4
+        plan.bsim_charge_scale(operands);
+#endif
 #ifdef MIRCH_OSDI
-        if (cmg_network) {
-            operands.resize(c.size());
-            plan.add_cmg107_charge_scale(operands);
-        }
+        operands.resize(c.size());
+        plan.add_cmg107_charge_scale(operands);
 #endif
         choices.resize(c.size());
         for (auto s : {&accepted,&sys}) {
@@ -521,38 +559,44 @@ class Integrator {
         }
         for (int i = 0; i < c.size(); ++i) {
             auto& r = rows[i];
-            double change = std::sqrt(eps)*r.motion;
+            double change = std::min(1e-6,std::sqrt(.001*c.opt.rtol))*r.motion;
             double roundoff = 64*eps*(r.bias + std::abs(accepted.q[i]) + std::abs(sys.q[i]));
-            if (cmg_network) {
-                // Source charge is itself a subtraction of terminal
-                // charges. Use its operands only to test consistency,
-                // never to enlarge a Newton or endpoint KCL allowance.
-                roundoff += 64*eps*operands[i];
-                change = std::min(1e-6,std::sqrt(.001*c.opt.rtol))*r.motion;
-                double average = .5*(r.start+r.end);
-                if (!(r.small && (!second || choices[i].first) &&
-                      std::abs(r.end-r.start) <= change &&
-                      std::abs(delta_q[i]-average) <= roundoff)) {
-                    for (auto& d : choices) {
-                        d.current = false;
-                        if (!second) d.first = false;
-                    }
-                    return;
-                }
-                continue;
-            }
-            auto& use = choices[i];
-            use.current = (!second || use.first) && r.small &&
-                          std::abs(r.end-r.start) <= change &&
-                          std::abs(delta_q[i]-r.end) <= roundoff + change;
-            if (!second) use.first = use.current;
-            if (use.current) delta_q[i] = r.end;
+            // Source charge is itself a subtraction of terminal
+            // charges. Use its operands only to test consistency,
+            // never to enlarge a Newton or endpoint KCL allowance.
+            if (size_t(i) < operands.size()) roundoff += 64*eps*operands[i];
+            double average = std::midpoint(r.start,r.end);
+            if (!(r.small && std::isfinite(change) && std::isfinite(roundoff) &&
+                  (!second || choices[i].first) &&
+                  std::abs(r.end-r.start) <= change &&
+                  std::abs(delta_q[i]-average) <= roundoff))
+                rows[charge_group[i]].valid = false;
         }
-        if (cmg_network) {
-            for (int i = 0; i < c.size(); ++i) {
-                delta_q[i] = .5*(rows[i].start+rows[i].end);
-                choices[i] = {true,true};
-            }
+        for (int i = 0; i < c.size(); ++i) {
+            auto& use = choices[i];
+            use.current = rows[charge_group[i]].valid;
+            if (!second) use.first = use.current;
+            if (use.current) delta_q[i] = std::midpoint(rows[i].start,rows[i].end);
+        }
+    }
+
+    // For d = x1 - x0, save the nonlinear defects G0*d - (F1-F0)
+    // and C0*d - (Q1-Q0) in each KCL row. Along a smooth trajectory
+    // both are quadratic in elapsed time to leading order. Remove
+    // independent forcing before taking the static chord.
+    Vec current_defect_history, charge_defect_history;
+    double history_h = 0, predict_scale = 0;
+    bool retain_history = false;
+
+    void prepare_predictor(double h) {
+        retain_history = false;
+        predict_scale = 0;
+        if (!history_h) return;
+        double r = h / history_h;
+        history_h = 0; // a rejected trial must retry without prediction
+        if (r >= .5 && r <= 1.5) {
+            predict_scale = r*r;
+            retain_history = true;
         }
     }
 
@@ -592,12 +636,28 @@ class Integrator {
             for (int i = 0; i < c.size(); ++i)
                 rhs[i] = gamma * forcing[i] - accepted.f[i];
         }
+        // Only the first solve of a stage gets a predictor. Stage two
+        // starts from the converged first stage, so it needs the remaining
+        // fraction of the quadratic defect. All subsequent corrections and
+        // acceptance tests use freshly evaluated physical F and Q.
+        if (predict_scale) {
+            double weight = predict_scale * (second ? 1 - gamma*gamma : gamma*gamma);
+            for (int i = 0; i < c.nodes; ++i)
+                rhs[i] += weight * (current_defect_history[i] + alpha * charge_defect_history[i]);
+        }
         if (!second) correct(rhs);
         voltage_constraints(dx,second,false);
         double update = infinity;
         constexpr int iterations = 24;
         for (int k = 1;; ++k) {
             ++stats.newton;
+            // Try prediction after paying for a third correction. The
+            // refreshed tangent no longer starts at x0, so abandon any
+            // remaining prediction for the current step.
+            if (k == 3 && !current_defect_history.empty()) {
+                predict_scale = 0;
+                retain_history = true;
+            }
             // Modified Newton within this attempted step only. The two
             // stages have identical alpha. When Q depends explicitly on t,
             // never reuse a tangent across distinct stage times (t0 -> t1 -> t2).
@@ -641,8 +701,7 @@ class Integrator {
                 // entire change under the bias of a uF coupling capacitor.
                 for (int i = 0; i < c.size(); ++i) delta_q[i] = sys.q[i] - accepted.q[i];
                 plan.add_storage(dx,delta_q);
-                if (!time_varying_charge && (end-t <= 16*eps*t || short_cmg_step(t,end-t)))
-                    differential_charge(x,dx,second);
+                if (try_average) differential_charge(x,dx,second);
                 for (int i = 0; i < c.size(); ++i) {
                     rhs[i] -= alpha * (delta_q[i] - (second ? ratio * stage_q[i] : 0));
                     if (check && !differential(i))
@@ -718,14 +777,19 @@ class Integrator {
             // The endpoint starts on the first stage's tangent. When a
             // channel crosses cutoff, even a small predictor can miss the
             // entire newly induced current. Correct it at least once.
-            if (worst <= 1 && update <= 0.1 && (k > 1 || !second || update == 0)) {
+            // Also correct every extrapolation at least once, even if the
+            // extrapolated right hand side cancels the initial residual.
+            if (k == 1 && !second) retain_history = false;
+            bool predicted = predict_scale || (second && update != 0);
+            if (worst <= 1 && update <= 0.1 && (k > 1 || !predicted)) {
                 if (!linear_charge && !second) stage_q.swap(delta_q);
                 return;
             }
             if (k == iterations) {
                 throw Error("E_NEWTON", "Transient Newton stalled after " + std::to_string(k) +
                     " iterations at " + c.names[row] + ", residual " + number(-rhs[row]) +
-                    (row < c.nodes ? " A" : " V") + ", scaled " + number(worst) +
+                    (is_thermal_node(c,row) ? " W" : row < c.nodes ? " A" : " V") +
+                    ", scaled " + number(worst) +
                     ", scaled update " + number(update) + ". Check bias and device parameters.");
             }
         }
@@ -750,7 +814,12 @@ public:
             // A terminal current can jump when a charge derivative changes.
             if (q.current || q.thermal) continue;
             track(q.index, q.negative);
-            if (q.metric == Metric::Rise || q.metric == Metric::Fall) crossings.push_back(&q);
+            if (q.metric == Metric::Rise || q.metric == Metric::Fall)
+                crossings.push_back({&q,q.metric,q.level});
+            if (q.metric == Metric::Settled) {
+                if (q.lower != -infinity) crossings.push_back({&q,Metric::Rise,q.lower});
+                if (q.upper != infinity) crossings.push_back({&q,Metric::Fall,q.upper});
+            }
         }
         for (const auto& d : c.devices) {
             if (d.kind == Kind::R || d.kind == Kind::C || ramp_cap(d))
@@ -814,6 +883,14 @@ public:
             delta_q.resize(c.size());
             if (!direct && !time_varying_charge) plan.split_storage();
         }
+        // Coarse steps rarely save a refactor in the compact chain sweep.
+        if (c.opt.rtol < .01 && !direct && !projects && !time_varying_charge && !linear_charge &&
+            std::any_of(c.devices.begin(), c.devices.end(), [](const Device& d) {
+                return d.model.level == 54 || d.model.uses_osdi();
+            })) {
+            current_defect_history.resize(c.nodes);
+            charge_defect_history.resize(c.nodes);
+        }
         if (nonlinear || controlled) probes = feedback(c, drivers);
         if (!drivers.empty()) drive.resize(c.nodes);
         if (!probes.empty() && !linear_charge) {
@@ -828,7 +905,7 @@ public:
         // A 107 terminal charge depends on state, regardless of how
         // independent sources drive it. Adding a zero-valued current
         // waveform must preserve the calculation of charge increments.
-        cmg_network = !cmg_contact_row.empty() && !projects && !time_varying_charge &&
+        bool cmg_network = !cmg_contact_row.empty() && !projects && !time_varying_charge &&
             std::all_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
                 if (d.kind == Kind::V || d.kind == Kind::I) return true;
                 if (d.source.wave != Wave::DC) return false;
@@ -848,6 +925,25 @@ public:
     // The cached residual belongs to the arriving state. Re-evaluate
     // after changing the algebraic variables to their departing values.
     void invalidate_limit() { accepted.f.clear(); }
+
+    // A charge-based error allowance controls delivered charge. It
+    // cannot justify a point current interpolated across a source corner.
+    // Land on the earliest affected probe so that the departing segment
+    // starts with a solved value. Leave unrepresentable probes unresolved.
+    double charge_probe(double t, double end) const {
+        if (exempted.empty() || charge_floor.empty()) return infinity;
+        double target = infinity;
+        for (const auto& q : c.queries) {
+            if (!q.current || q.metric != Metric::Value || q.at <= t || q.at >= end ||
+                q.at >= target || !std::isfinite(1/(gamma*(q.at-t)))) continue;
+            auto affected = [&](int i) {
+                return i >= 0 && charge_floor[i] > 0 &&
+                       std::find(exempted.begin(),exempted.end(),i) != exempted.end();
+            };
+            if (affected(q.index) || affected(q.negative)) target = q.at;
+        }
+        return target;
+    }
 
     void report_jumps(double end, const Sample& unresolved) const {
         if (exempted.empty()) return;
@@ -875,11 +971,12 @@ public:
         const double alpha = 1 / (gamma * (end - t));
         if (!std::isfinite(alpha)) throw Error("E_TIME_RESOLUTION", "Step is too small for 1/h.");
         excitation(t, end);
+        prepare_predictor(end-t);
         bool repeat = false;
 #ifdef MIRCH_OSDI
         // Very short steps can select a different charge calculation
         // based on absolute time, even with the same representable h.
-        quiet = allow_repeat && can_repeat && !short_cmg_step(t,end-t) &&
+        quiet = allow_repeat && can_repeat && end-t > std::sqrt(eps)*t &&
             std::all_of(stimuli.begin(), stimuli.end(),
                         [](const Stimulus& s) { return s.slope == 0; });
         // Only the immediately preceding committed step may be replayed.
@@ -893,6 +990,7 @@ public:
 #endif
         if (nonlinear && !repeat) {
             if (accepted.f.empty()) evaluate(x, t, t, accepted);
+            try_average = !linear_charge && !time_varying_charge && short_storage_step(t,end-t);
             stage(x, t, end, alpha, first, false);
             if (charge && !linear_charge && !limits.projects()) {
                 // Recover the first-stage static residual with excitation
@@ -1001,8 +1099,11 @@ public:
             double tol = tolerance(i, std::max(std::abs(x[i]), std::abs(y)));
             // Record only jumps that escaped the ordinary interpolation
             // test, including those admitted by a charge-based allowance.
-            if (abrupt(i) && defect > factor*tol &&
-                ((allow_jump && !dynamic[i]) || (!linear_charge && charge_floor[i] > 0)))
+            // A changing contact current can ride on top of a jump.
+            // The stages need not agree to 0.1% when charge, rather
+            // than current, admitted the step.
+            if (defect > factor*tol &&
+                ((allow_jump && !dynamic[i] && abrupt(i)) || (!linear_charge && charge_floor[i] > 0)))
                 exempted.push_back(i);
             if (allow_jump && !dynamic[i] && abrupt(i)) continue;
             if (!linear_charge) {
@@ -1130,6 +1231,8 @@ public:
                     scale[r] += std::abs(val) *
                         (c.opt.rtol * physical + 64 * eps * magnitude);
                 });
+                if (sptr == &accepted && retain_history)
+                    std::copy_n(rhs.begin(), c.nodes, current_defect_history.begin());
                 for (int i = 0; i < c.nodes; ++i) {
                     error = std::max(error, std::abs(rhs[i]) / (8 * scale[i]));
                 }
@@ -1142,14 +1245,14 @@ public:
         // ordinary value test. Leave jumps and tiny contacts to Meter.
         if (error <= 1 && !allow_jump && !crossings.empty()) {
             const double relative = std::sqrt(c.opt.rtol) / 32;
-            for (auto q : crossings) {
+            for (auto [q,direction,level] : crossings) {
                 if (end < q->from || t > q->to) continue;
                 double start = read(x,*q);
                 double b = limits.projects() ? read(observed_last,*q) - start : read(last,*q);
-                bool hit = q->metric == Metric::Rise ? start < q->level && start+b >= q->level
-                                                     : start > q->level && start+b <= q->level;
+                bool hit = direction == Metric::Rise ? start < level && start+b >= level
+                                                     : start > level && start+b <= level;
                 if (!hit) continue;
-                double tol = tolerance(q->index,std::abs(q->level));
+                double tol = tolerance(q->index,std::abs(level));
                 double roundoff = 32 * eps * (std::abs(get(x,q->index)) + std::abs(get(x,q->negative)));
                 if (std::abs(b) <= 5*tol + roundoff) continue;
                 double a = limits.projects() ? read(observed_first,*q) - start : read(first,*q);
@@ -1161,7 +1264,7 @@ public:
         return error;
     }
 
-    void commit(Vec& x, double t, double end) {
+    void commit(Vec& x, double t, double end, bool at_corner) {
         // A tiny voltage difference across a large conductance can round
         // to zero even when the linear solve has small backward error.
         // Verify the actual terminal balance at the rounded endpoint.
@@ -1214,12 +1317,31 @@ public:
         for (int i = 0; i < c.nodes; ++i) {
             double limit = 0.5 * (1e-3 * c.opt.atol + c.opt.rtol * currents[i]) +
                            64 * eps * scale[i];
-            if (!std::isfinite(limit) || !(std::abs(rhs[i]) <= limit))
+            if (!std::isfinite(limit) || !(std::abs(rhs[i]) <= limit)) {
+                if (is_thermal_node(c,i))
+                    throw Error("E_RESIDUAL", "At " + number(end) + " s, heat imbalance at " +
+                        c.names[i] + " is " + number(rhs[i]) + " W, limit " + number(limit) +
+                        " W. Check the thermal time constants and conditioning.");
                 throw Error("E_RESIDUAL", "At " + number(end) + " s, KCL residual at " +
                     c.names[i] + " is " + number(rhs[i]) + " A, limit " + number(limit) +
                     " A. Check unresolved voltage differences and conditioning.");
+            }
         }
         if (charge) charge->capture(x,first,last);
+        // Reuse only on a smooth continuation, after acceptance. A large
+        // swing, an excitation corner or differential-charge arithmetic
+        // invalidates this local expansion. Charge includes split storage.
+        if (retain_history && !at_corner && choices.empty()) {
+            double swing = 0;
+            for (int i = 0; i < c.nodes; ++i) swing = std::max(swing, std::abs(last[i]));
+            if (swing > c.opt.atol && swing <= .01) {
+                for (int i = 0; i < c.nodes; ++i) charge_defect_history[i] = -delta_q[i];
+                for_each_dq(accepted, [&](int i, int j, double v) {
+                    if (i < c.nodes) charge_defect_history[i] += v * last[j];
+                });
+                history_h = end - t;
+            }
+        }
         if (nonlinear) std::swap(accepted, sys);
         // Charges on all four compact MOS ports share the same terminal
         // differences. Measure accepted motion in those differences,
@@ -1279,6 +1401,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     double t = 0, corner = step.boundary(t);
     double h = std::min(step.maxstep(), corner);
     double jump_span = h, previous_corner = 0;
+    double probe = infinity;
     bool restart = true, marker = false;
     int retries = 0;
     while (t < c.opt.stop) {
@@ -1295,7 +1418,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         // Avoid leaving a tiny trailing interval immediately before an edge.
         double span = corner - t;
         double end = span <= h ? corner : t + (span < 1.1*h ? 0.5*span : h);
-        end = std::min(end, corner);
+        end = std::min({end, corner, probe});
+        probe = infinity;
         if (!(end > t)) {
             if (!limits.supported() && std::any_of(c.devices.begin(), c.devices.end(),
                     [](const Device& d) { return d.source.wave == Wave::Sin; }))
@@ -1335,15 +1459,22 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             else h *= shrink;
             continue;
         }
-        if (restart && unresolved && !limits.supported())
-            step.report_jumps(end, unresolved);
+        if (restart && !limits.supported()) {
+            probe = step.charge_probe(t,end);
+            if (probe < end) {
+                ++stats.rejected;
+                ++retries;
+                continue;
+            }
+            if (unresolved) step.report_jumps(end, unresolved);
+        }
         if (marker) {
             // A flat sample consumer requires strictly increasing times.
             double after = std::nextafter(t,end);
             if (after < end) sample(after,x);
             marker = false;
         }
-        step.commit(x, t, end);
+        step.commit(x, t, end, end == corner);
         if (verify) verify(end,x);
         if (observer) step.observe(end, observer);
         ++stats.steps;

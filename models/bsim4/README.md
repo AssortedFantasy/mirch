@@ -46,6 +46,27 @@ The adapter and external C model units use `-O3`. See the
 and the [charge counterexample](../../bench/compiler_jit/README.md) for a
 case where a small voltage change still requires a new stamp.
 
+## Short ramps
+
+Run `python3 models/bsim4/circuits.py out/mirch-bsim4 "$NGSPICE"`.
+The [short ramp test](circuits.py) starts a 15 ps gate transition at
+125 ps with the transistor at DC equilibrium. The voltage is continuous,
+but gate current can jump. In the quasi-static equations the initial
+slope of voltage times the high-frequency limit of `Im(Y) / (2π f)`
+gives the departing current into the drive source. The reference uses
+ngspice 47 AC at 10¹⁸ and 10¹⁹ Hz to approach that mathematical limit.
+This extrapolates the model equations far beyond physical device bandwidth.
+The two hosts share BSIM4 equations and use different circuit analyses.
+
+For a ramp from −0.2 mV to 0.2 V the reference predicts −20.30977 µA.
+The check tests three short intervals against that limit within 5 pA.
+Stopping the reverse ramp leaves the internal contacts slightly displaced
+from DC. Here the current *change* must match the nearby static estimate
+within 0.1%. At `4c26dfb`, measuring at 125 ps failed Newton. Moving the
+stop to 125.0000000001 ps gave 19.95588 µA instead of the 18.72241 µA
+found with [differential charge increments](../../tests/transient/README.md#displacement-current-near-a-breakpoint).
+The test keeps both distinct times.
+
 ## Process cards and geometry
 
 The default executable rejects level 54. The optional build accepts numeric

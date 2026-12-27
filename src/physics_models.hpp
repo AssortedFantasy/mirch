@@ -20,6 +20,7 @@ const PhysicsModel& ekv_mos_model();
 const PhysicsModel& moving_cap_model();
 const PhysicsModel& sat_inductor_model();
 const PhysicsModel& thermal_diode_model();
+const PhysicsModel& thermal_resistor_model();
 const PhysicsModel& thermal_case_model();
 const PhysicsModel& level1_mos_model();
 const PhysicsModel& shockley_diode_model();

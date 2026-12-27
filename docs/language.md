@@ -274,11 +274,24 @@ are closed, ordinals start at one, and a threshold has the signal's unit.
 A crossing establishes an observed transition. It cannot establish that
 the signal stayed in a valid interval afterwards.
 
+For a finite capture window, ask when the signal entered its valid range
+and stayed there through the end of the window.
+
+```text
+ready = settled(run.v(out), lower=500mV, upper=1.1V, from=5.1ns, to=7ns)
+```
+
+Supply one or both bounds in the signal's units. The window starts at
+zero and ends at the transient stop unless specified. If the signal was
+valid throughout, the answer is the window start. A last excursion or
+an unresolved contact can change the answer by the full window length.
+See [what counts as settled](../tests/settled/README.md).
+
 Current enters the positive terminal. `step.i(drive.p)` and
 `step.i(drive)` refer to the same branch current. A supply delivering
 power usually measures negative. Current probes require an existing
 branch unknown such as a voltage source or inductor. `elapsed(low, high)`
-subtracts two crossing times. `delivered(drive, charge_in)` computes
+subtracts two crossing or settling times. `delivered(drive, charge_in)` computes
 −VQ only for the integral of current into that same constant voltage
 source. See [timing and energy](../tests/mi_derived/README.md).
 

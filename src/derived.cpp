@@ -22,7 +22,8 @@ void append_derived(const DerivedPlan& plan, Circuit& c, Results& results) {
                 throw Error("E_RESULTS", "Missing or mistyped input for " + item.name);
             const auto& r = results[i];
             // An uncertain dependency takes precedence over a known absence.
-            if (r.status != "ok" && (out.status == "ok" || out.status == "no_crossing_in_window"))
+            if (r.status != "ok" && (out.status == "ok" || out.status == "no_crossing_in_window" ||
+                                     out.status == "not_settled"))
                 out.status = r.status;
             return r.value;
         };

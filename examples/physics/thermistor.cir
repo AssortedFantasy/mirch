@@ -1,0 +1,10 @@
+* A 1 us bias ramp followed by a slow escape from a thermal bottleneck.
+.param supply=9.6
+Vbias pad 0 pwl(0 0 1u {supply})
+Rntc pad 0 10k rth=1k cth=1m beta=3950 tnom=27
+.tran to=40 maxstep=10m rtol=1e-6 atol=1e-8
+.measure slow v(@Rntc[dt]) at=20
+.measure trip v(@Rntc[dt]) rise=1 level=40
+.measure final v(@Rntc[dt]) at=40
+.measure draw i(Vbias) at=40
+.end

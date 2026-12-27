@@ -4,7 +4,7 @@ Run from the project root with a C++20 compiler.
 
 ```sh
 mkdir -p out
-c++ -std=c++20 -O2 -Isrc src/meter.cpp src/source.cpp tests/meter/check.cpp -o out/meter-test
+c++ -std=c++20 -O2 -Isrc src/meter.cpp src/settling.cpp src/source.cpp tests/meter/check.cpp -o out/meter-test
 out/meter-test
 ```
 

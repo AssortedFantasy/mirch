@@ -45,6 +45,11 @@ Use `ac.freq=100k` to override the AC frequency in Hz, including when the deck
 takes it from a parameter. Other uses of that parameter keep their own value.
 Voltage differences use `v(a,b)`. Windowed operations default to [0, stop]. Use fall=1 for first falling edge.
 
+`.measure ready v(out) settled lower=.5 upper=1.1 from=5.1n to=7n`
+asks for the earliest time after which the output stays within the
+inclusive bounds through 7 ns. Supply one or both bounds, and use a
+positive-duration window. See [settling and uncertain contacts](../tests/settled/README.md).
+
 ```text
 VDD vdd 0 1.8
 Vin in 0 pulse(0 1.8 1n 100p 100p 2n 5n)
@@ -172,6 +177,13 @@ temperature TNOM. The full ordinary card defaults to
 `.model junction d (is=1e-14 n=1 eg=1.11 xti=3 tnom=27)`. Set the operating
 temperature with e.g. `.temp 125`. Both temperatures are in °C. EG is the
 activation energy in eV. The default operating temperature is 27 °C.
+
+Add `rth` in K/W to a diode model or resistor instance to enable
+self-heating. For a [thermistor](physics-ir.md#self-heating-resistors)
+try `Rntc in 0 10k rth=1k cth=1m beta=3950`. A
+[shared case](physics-ir.md#shared-thermal-paths) such as
+`Ycase Dload Rntc rth=20 cth=1m` lets the components exchange heat.
+Measure `v(@Ycase[dt])` for the case rise above ambient in K.
 
 The level 1 channel
 uses signed VTO, KP in A/V² and W/L. It supports reversal, channel length

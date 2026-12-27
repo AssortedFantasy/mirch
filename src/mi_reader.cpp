@@ -95,7 +95,7 @@ vector<Token> tokenize(const string& path, View text, size_t line) {
 const std::set<string> analyses = {"tran", "op", "ac"};
 const std::set<string> observations = {
     "at","min","max","integral","crossings","nth","real","imag","mag","phase",
-    "elapsed","delivered"
+    "elapsed","delivered","settled"
 };
 
 int precedence(View op) {

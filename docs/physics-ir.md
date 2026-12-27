@@ -132,13 +132,14 @@ Ycase Dload Dsense rth=100 cth=20u
 Yboard Ycase Xother.D1 rth=30
 ```
 
-A native Y card names one or more self-heating diodes or other cases.
+A native Y card names one or more self-heating diodes, self-heating
+resistors or other cases.
 Each child's Rth now conducts to this case. Its previous direct path to
 ambient is replaced. For example, a diode with Rth = 40 K/W in the stack
 above would see 170 K/W to ambient with the other heat sources off.
 Use junction-to-case data for such a diode. A case has its own positive
 `rth` in K/W and optional nonnegative `cth` in J/K, default zero.
-Unattached cases and diodes conduct to ambient. Each device can have
+All devices without a parent conduct to ambient. Each device can have
 only one parent and the thermal paths must form trees.
 
 For local rise θ, parent rise θp (zero at ambient) and incoming heat P,
@@ -146,9 +147,79 @@ the case sends (θ − θp)/Rth watts to its parent. The remainder of P
 changes stored energy Cth θ. Use `v(@Ycase[dt])` to measure θ in K or
 `v(@Dload[dt],@Ycase[dt])` for the junction-to-case difference.
 Inspect a device to see its parent and use [bias](bias.md) for DC heat flow.
+Run `out/mirch inspect examples/physics/afterglow.cir '@Ycase[dt]'`
+to see the case capacity, resistance to ambient and connected devices.
+An unresolved heat balance reports its residual in watts.
 Device names resolve within the enclosing subcircuit, including forward
 references. The example parameters are synthetic. Real heat spreading
 can have multiple paths and temperature-dependent material properties.
+
+## Self-heating resistors
+
+How long would you wait to decide that a thermistor has settled?
+Twenty seconds into a [9.6 V test](../examples/physics/thermistor.cir)
+the body is 26.36 K above ambient. It crosses 40 K at **39.145 s**.
+Dropping the supply to 9.5 V keeps the rise below 24 K.
+
+```sh
+out/mirch run examples/physics/thermistor.cir
+out/mirch run examples/physics/thermistor.cir supply=9.5
+```
+
+On a native R card, `rth` enables self-heating with the same thermal
+paths and units as a diode. For example, `Rh h 0 10 rth=10` is a 10 Ω
+heater that rises 9 K at 3 V when mounted directly to ambient.
+To sense both its own heat and the heater's, attach a negative
+temperature coefficient (NTC) thermistor to the same case.
+
+```text
+Vh h 0 3
+Rh h 0 10 rth=10
+Is 0 sensor 10u
+Rs sensor 0 10k rth=200 beta=3950 tnom=27
+Ycase Rh Rs rth=20 cth=1m
+.op
+.measure reading v(sensor)
+```
+
+At 27 °C expect about 47.49 mV. The resistance printed on the card
+applies at `tnom` in °C (default 27). With absolute temperatures in K
+and nonnegative `beta` in K (default zero), the resistance at body
+temperature T is Rnom exp(β (1/T − 1/Tnom)). Electrical power V²/R
+heats the body. See `v(@Rs[dt])` for its rise above ambient.
+
+For an isolated thermistor with ambient equal to Tnom, the steady
+voltage squared at rise θ is θ R(Tnom+θ)/Rth. When β > 4 Tnom, the
+first maximum occurs at the smaller solution of β θ = (Tnom + θ)².
+In the 10 kΩ example with Rth = 1000 K/W, that gives **9.54634 V**.
+Just above the maximum, net heating remains small but positive
+near the lost equilibrium. The [check](../tests/thermistor/check.py)
+integrates time as a function of temperature up to the trip and
+compares the crossing and its β derivative with Mirch's transient
+and adjoint. At 9.5 V the missing crossing gives a nonzero exit.
+
+The constant-β model is synthetic. Extrapolation to very high
+temperatures has no physical guarantee. A failed bias solve alone
+does not establish thermal runaway. The transient here assumes an
+ambient start and a 1 µs voltage ramp.
+
+## Finding every hot cell
+
+`python3 bench/physics/thermal_array.py` checks 50,000 heaters at 1 mW
+each sharing a 0.3 K/W case. Their individual paths add 1–97 mK to
+the case's 15 K rise. None exceeds 15.5 K. A fault that increases one
+heater's power tenfold puts one over the limit. Restoring its power
+and adding a shared 0.5 K/W pad under 1,000 heaters puts all 1,000 over.
+The [script](../bench/physics/thermal_array.py) checks each reading
+against the sum of power times resistance along that cell's path.
+
+At `1f118d1` each temperature probe searched the devices for its owner.
+Indexing thermal nodes once per batch cut the median cold run from
+1.071 s to 0.317 s and the three-case script from 3.293 s to 0.742 s.
+Three repeats on a shared Linux host included generation, solving,
+JSON decoding and verification. Peak child RSS stayed below 133 MiB,
+with no failures and worst error below 2.4 × 10⁻¹⁰ K. This workload
+observes every cell. One probe still requires a scan.
 
 ## What Mirch compiles
 

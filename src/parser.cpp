@@ -264,6 +264,20 @@ struct Observations {
     const Map<string>& aliases;
     std::function<double(View)> value;
     std::unordered_set<string> measures{};
+    vector<bool> thermal{};
+
+    bool temperature(int node) {
+        if (node < 0 || !c.names[node].starts_with("@")) return false;
+        // The node name alone is ambiguous. Index private temperatures
+        // once per batch instead of scanning all devices for every probe.
+        if (thermal.empty()) {
+            thermal.resize(c.nodes);
+            for (const auto& d : c.devices)
+                if (d.physics_start >= 0 && thermal_sink_pin(d) >= 0)
+                    thermal[d.physics_start] = true;
+        }
+        return thermal[node];
+    }
 
     double field(Fields& fields, View key, double fallback) const {
         auto val = fields.take(key);
@@ -300,7 +314,7 @@ struct Observations {
                 q.negative = lookup(other);
             }
             // Exposed private thermal unknowns use kelvin, never volts.
-            bool a = is_thermal_node(c,q.index), b = is_thermal_node(c,q.negative);
+            bool a = temperature(q.index), b = temperature(q.negative);
             if (a != b && q.index >= 0 && q.negative >= 0)
                 fail("cannot subtract voltage and temperature rise", "E_PROBE");
             q.thermal = a || b;
@@ -336,6 +350,7 @@ struct Observations {
         if (mode == "min") q.metric = Metric::Min;
         else if (mode == "max") q.metric = Metric::Max;
         else if (mode == "integral") q.metric = Metric::Integral;
+        else if (mode == "settled") q.metric = Metric::Settled;
         else in = start;
         Fields fields(in);
         if (q.metric == Metric::Value) {
@@ -347,15 +362,24 @@ struct Observations {
             }
             auto rise = fields.take("rise");
             auto fall = fields.take("fall");
-            if (rise.empty() == fall.empty()) fail("expected at, rise, fall, min, max or integral");
+            if (rise.empty() == fall.empty()) fail("expected at, rise, fall, min, max, settled or integral");
             q.metric = rise.empty() ? Metric::Fall : Metric::Rise;
             q.count = count(value(rise.empty() ? fall : rise), "crossing count");
             q.level = value(fields.take("level", true));
+        }
+        if (q.metric == Metric::Settled) {
+            q.lower = field(fields, "lower", -infinity);
+            q.upper = field(fields, "upper", infinity);
+            if (q.lower == -infinity && q.upper == infinity)
+                fail("settled needs lower=, upper= or both", "E_MEASURE");
+            if (q.lower >= q.upper) fail("settled requires lower < upper", "E_MEASURE");
         }
         q.from = field(fields, "from", 0);
         q.to = field(fields, "to", c.opt.stop);
         if (q.from < 0 || q.to < q.from || q.to > c.opt.stop)
             fail("expected 0 <= from <= to <= stop", "E_WINDOW");
+        if (q.metric == Metric::Settled && q.from == q.to)
+            fail("settled requires a window of positive duration", "E_WINDOW");
         fields.finish();
     }
 
@@ -851,6 +875,14 @@ struct Binding : CardBinding {
                 has_physics = true;
                 break;
             }
+            if (tag == 'r' && !look.empty()) {
+                auto r = positive(replace(key + ".r", value(in.word())), d.name);
+                thermal_resistor(in, d, r, [&](const string& field, View token, double fallback) {
+                    return replace(key + "." + field, token.empty() ? fallback : value(token));
+                });
+                has_physics = true;
+                break;
+            }
             d.kind = tag == 'r' ? Kind::R : tag == 'c' ? Kind::C : Kind::L;
             d.value = positive(replace(key + "." + tag, value(in.word(), 0, View(&tag, 1))), d.name);
             if (tag != 'r' && !in.empty()) {
@@ -1113,6 +1145,8 @@ struct Binding : CardBinding {
             fail("unknown or inapplicable override " + overrides.begin()->first, "E_OVERRIDE");
         for (auto& d : c.devices) {
             if (d.kind == Kind::D) validate_diode(d, c.opt.temp_c);
+            if (d.physics && d.physics->model == &thermal_resistor_model())
+                validate_thermal_resistor(d,c.opt.temp_c);
             bool phys_branch = d.kind == Kind::Physics && d.physics && d.physics->model &&
                                d.physics->model->num_branches() > 0;
             if (d.kind == Kind::V || d.kind == Kind::L || d.kind == Kind::E || phys_branch) {

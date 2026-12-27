@@ -38,7 +38,7 @@ loss of significance near cancelled sums and nearly tangent crossings.
 From the repository root, after building Mirch, run
 
 ```sh
-c++ -std=c++20 -O3 -Isrc tests/exact/check.cpp src/exact.cpp src/meter.cpp src/modes.cpp -o out/check-exact
+c++ -std=c++20 -O3 -Isrc tests/exact/check.cpp src/exact.cpp src/meter.cpp src/settling.cpp src/modes.cpp -o out/check-exact
 out/check-exact
 python3 tests/exact/fanout.py out/mirch 1000000
 ```

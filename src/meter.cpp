@@ -6,7 +6,8 @@ namespace mirch {
 string unit(const Query& q) {
     switch (q.metric) {
     case Metric::Rise:
-    case Metric::Fall: return "s";
+    case Metric::Fall:
+    case Metric::Settled: return "s";
     case Metric::Integral: return q.current ? "C" : q.thermal ? "K*s" : "V*s";
     case Metric::Phase: return "deg";
     default: return q.current ? "A" : q.thermal ? "K" : "V";
@@ -20,6 +21,10 @@ Meter::Meter(const Circuit& c)
         Result r{unit(q)};
         if (q.metric == Metric::Rise || q.metric == Metric::Fall)
             r.status = "no_crossing_in_window";
+        if (q.metric == Metric::Settled) {
+            r.status = "uncertain_settling";
+            settlements.emplace_back();
+        }
         if (q.metric == Metric::Min) r.value = infinity;
         if (q.metric == Metric::Max) r.value = -infinity;
         results.push_back(std::move(r));
@@ -41,9 +46,15 @@ void Meter::jump(double t, const Vec& right) {
 // did not meet the ordinary interpolation test at a source breakpoint.
 // Do not turn a line drawn across such a jump into evidence of an event.
 void Meter::unresolved(double end, const Vec& exempted) {
+    size_t settling = 0;
     for (size_t j = 0; j < results.size(); ++j) {
         const auto& q = circuit.queries[j];
         double delta = read(exempted,q);
+        if (q.metric == Metric::Settled) {
+            auto& suffix = settlements[settling++];
+            if (delta != 0 && q.to > time && q.from < end) suffix.state = Settlement::Gap;
+            continue;
+        }
         if (delta == 0) continue;
         if (q.metric == Metric::Value && time < q.at && q.at < end)
             results[j].status = "unresolved_jump";
@@ -60,6 +71,7 @@ void Meter::unresolved(double end, const Vec& exempted) {
 
 void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents) {
     const double begin = time < 0 ? 0 : time;
+    size_t settling = 0;
     for (size_t j = 0; j < results.size(); ++j) {
         const auto& q = circuit.queries[j];
         auto& r = results[j];
@@ -67,6 +79,12 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite sample for " + q.name);
         const double prev = time < 0 ? y : last[j];
         last[j] = y;
+        if (q.metric == Metric::Settled) {
+            double roundoff = 8 * std::numeric_limits<double>::epsilon() *
+                              (std::abs(get(x,q.index)) + std::abs(get(x,q.negative)));
+            settlements[settling++].segment(circuit.opt,q,r,begin,t,prev,y,roundoff,jump);
+            continue;
+        }
 
         auto at = [&](double s) {
             if (s == t) return y;

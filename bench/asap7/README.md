@@ -175,26 +175,14 @@ time increment. Omitting branch updates in an earlier diagnostic still
 failed the separate source-node KCL check at 204 fA against a 127 fA
 limit. Both checks remain enabled.
 
-For an unprojected 107 network with resistors, fixed capacitors
-and independent current and voltage sources, the solver now tests
-a charge increment along the Newton displacement when `h ≤ √ε t`.
-It averages the two endpoint charge Jacobians applied to that displacement.
-Each contributing voltage change must be within `√ε max(1 V, |V|)`.
-The directional derivatives must agree within the smaller of 1 ppm
-and `√(0.001 rtol)` times the sum of their absolute terms. Each estimate
-must agree with the sampled difference within 64 machine epsilons times
-the charge operand scale, including the terminal charges used to form
-the source charge. The operand allowance applies only to this comparison.
-
-The same quadrature applies to every terminal together, preserving the
-charge balance of each Jacobian. Any failed check keeps sampled
-differences for the stage. The endpoint stage also requires an accepted
-first-stage estimate. The tighter Newton and KCL roundoff scales for
-[differential increments](../../tests/transient/README.md) apply when
-using the estimate. Stationary stage reuse separately requires that
-any time-dependent drives be piecewise affine voltage sources.
-Agreement at the two endpoints cannot rule out
-a hidden change of capacitance between them.
+The [differential charge check](../../tests/transient/README.md#displacement-current-near-a-breakpoint)
+now applies to static charge models beyond CMG 107. It tests a short
+step when `h ≤ √ε t` or when rounding a node charge could compete with
+the absolute current allowance. It keeps the same choice of charge
+integration across all terminals in each connected charge network,
+including the internal contacts. Stationary stage reuse separately
+requires that any time-dependent drives be piecewise affine voltage
+sources.
 
 At `37360fd` this run took 53,137 accepted and 64 rejected steps. Falling
 and rising delays were 29.37637 ps and 33.85403 ps, with signed rail charge

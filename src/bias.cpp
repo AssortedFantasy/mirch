@@ -40,7 +40,7 @@ Layout layout(const Device& d) {
         if (!d.physics || !d.physics->model) unsupported(d);
         const auto& law = *d.physics->model;
         if (law.id == "thermal_case") return {law.id.c_str(),{}};
-        if (law.id != "thermal_diode" && (law.num_external_ports() != 2 || law.num_internal_nodes()))
+        if (thermal_sink_pin(d) < 0 && (law.num_external_ports() != 2 || law.num_internal_nodes()))
             unsupported(d);
         return {law.id.c_str(),{"p","n"}};
     }
@@ -276,6 +276,13 @@ BiasPoint BiasSolution::read(size_t index) const {
         auto drop = [&](int i, int j) { return precise.v.empty() ? v[i]-v[j] : precise.drop(i,j); };
         result.fields.push_back({"v",drop(0,1),"V"});
         if (pins.size()==4) result.fields.push_back({"v2",drop(2,3),"V"});
+        if (d.physics && d.physics->model == &thermal_resistor_model()) {
+            // At fixed body temperature this law is ohmic. The diagonal
+            // gives G even at zero bias where V/I would be undefined.
+            double g = 0;
+            for (const auto& e : s.df) if (e.row == 0 && e.col == 0) g += e.value;
+            result.fields.push_back({"resistance",1/g,"Ohm"});
+        }
     }
     for (auto f : result.fields) if (!std::isfinite(f.value))
         throw Error("E_BIAS",d.name + " nonfinite " + f.name + " at this operating point.");

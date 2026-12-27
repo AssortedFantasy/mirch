@@ -343,7 +343,7 @@ void check_ground(const Circuit& c, bool given) {
             const auto& m = *d.physics->model;
             if (int sink = thermal_sink_pin(d); sink >= 0) {
                 // Heat can leave through Rth, but charge cannot.
-                if (m.id == "thermal_diode") connect(d.pin[0], d.pin[1]);
+                if (m.id != "thermal_case") connect(d.pin[0], d.pin[1]);
                 connect(d.physics_start, d.pin[sink]);
             } else if (m.id == "moving_cap") {
                 if (given) connect(d.pin[0], d.pin[1]);
@@ -418,16 +418,18 @@ Residual worst(const Problem& p, const Vec& x, const System& s, Vec& scale) {
     auto& c = p.c;
     std::ostringstream msg;
     msg << (p.given ? "Initialization" : "DC bias") << " failed after " << iterations << " iterations";
-    if (shunt) msg << " with a temporary shunt of " << diagnostic::quantity(shunt,"S");
+    bool thermal = is_thermal_node(c,r.row);
+    if (shunt) msg << " with a temporary shunt of " << diagnostic::quantity(shunt,thermal ? "W/K" : "S");
     if (r.row >= 0) {
         string name = r.row < c.size() ? c.names[r.row] : p.ic[r.row-c.size()]->name;
         string where = r.row < c.size() ? diagnostic::connected(c,r.row)
                                        : p.ic[r.row-c.size()]->origin;
         msg << ". Largest residual " << (r.cut ? "across weak returns around " : "at ") << name << " is "
-            << diagnostic::quantity(r.physical,r.amps ? "A" : "V")
+            << diagnostic::quantity(r.physical,thermal ? "W" : r.amps ? "A" : "V")
             << " (" << r.scaled << " times the limit).";
         if (!where.empty()) msg << " Check " << where << ".";
-        if (p.nonlinear) msg << " Verify bias and connectivity.";
+        if (thermal) msg << " Verify thermal paths and bias. Try a transient with a load ramp.";
+        else if (p.nonlinear) msg << " Verify bias and connectivity.";
         else msg << " Check for small voltage drops lost to rounding.";
     } else msg << ". Newton updates stalled. Check bias and connectivity.";
     throw Error("E_CONVERGENCE", msg.str());
@@ -800,7 +802,7 @@ Vec transient_bias(const Circuit& c, Stats& stats) {
         bool amps = i < c.nodes;
         double limit = amps ? 0.5 * (1e-3*c.opt.atol + c.opt.rtol*currents[i]) : c.opt.atol;
         if (!std::isfinite(limit) || !(std::abs(s.f[i]) <= limit)) {
-            const char* unit = amps ? "A" : "V";
+            const char* unit = is_thermal_node(c,i) ? "W" : amps ? "A" : "V";
             throw Error("E_RESIDUAL", "Rounding the initial bias leaves " +
                 diagnostic::quantity(s.f[i],unit) + " at " + c.names[i] + ", limit " +
                 diagnostic::quantity(limit,unit) + ". Check small voltage differences and conditioning.");

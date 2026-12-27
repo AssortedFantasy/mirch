@@ -215,8 +215,35 @@ def invalid():
     assert row["error"]["code"] == "E_SINGULAR", row
 
 
+def inspect():
+    def describe(name):
+        return subprocess.check_output([MIRCH, "inspect", DECK, name], text=True, timeout=10)
+    case = describe("@Ycase[dt]")
+    assert "Dload" in case and "Dsense" in case and "100 K/W" in case and "20 uJ/K" in case, case
+    assert "@Ycase[dt]" in describe("@Dsense[dt]")
+    assert "Ycase" not in describe("0")
+
+
+def units():
+    # Spelling alone does not make a private node. Query the electrical
+    # lookalike first to make sure a batch indexes both kinds correctly.
+    deck = """V1 @N[dt] 0 1
+R1 @N[dt] 0 10k rth=1k
+Ycase R1 rth=200
+.op
+.measure a v(@N[dt])
+.measure b v(@R1[dt],@Ycase[dt])
+"""
+    rows = run(deck)["results"]
+    assert rows["a"]["unit"] == "V" and rows["b"]["unit"] == "K"
+    close("voltage", rows["a"]["value"], 1, 1e-12)
+    close("temperature", rows["b"]["value"], .1, 1e-12)
+
+
 if __name__ == "__main__":
     hierarchy()
     transfer()
     delayed_trip()
     invalid()
+    inspect()
+    units()
