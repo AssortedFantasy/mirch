@@ -24,6 +24,6 @@ struct TransientProfile {
     long long newton_retries = 0, other_solve_retries = 0, probe_retries = 0;
 };
 
-void transient(const Circuit&, const Sample&, Stats&, const Sample& jump, const Sample& unresolved,
+void transient(const Circuit&, const Sample&, Stats&, const Sample& jump, const UnresolvedSample& unresolved,
                TransientProfile*);
 } // namespace mirch

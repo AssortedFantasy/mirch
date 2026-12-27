@@ -125,8 +125,8 @@ Observation scan(const Circuit& c, vector<Probe> group, double threshold, Stats&
         transient(c,sample,stats,[&](double t, const Vec& x) {
             meter.jump(t,x);
             watch(t,x);
-        },[&](double t, const Vec& changes) {
-            meter.unresolved(t,changes);
+        },[&](double t, const Vec& changes, const Vec& mean) {
+            meter.unresolved(t,changes,mean);
             // A finite chord across an unresolved jump can change the
             // first crossing, return time or winning peak on every grid.
             for (const auto& p : group)

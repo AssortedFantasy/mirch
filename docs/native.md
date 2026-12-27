@@ -435,7 +435,12 @@ A continuous PWL or PULSE drive can cause a [jump](../tests/corner/README.md)
 in inductor voltage or source current. On supported topologies SDIRK
 computes both limits and keeps the arriving value at the exact corner.
 On other topologies a point inside a restart interval with an exempted
-algebraic jump can return `unresolved_jump`. An affected threshold time
+algebraic jump can return `unresolved_jump`. An extremum or area can also
+return that status if a window boundary still needs interpolation through
+the jump. For complete affected intervals, voltage and branch current
+integrals use the SDIRK stage weights when available. See
+[corner measurements](../tests/corner/README.md#clipped-windows).
+An affected threshold time
 can return `uncertain_crossing`. The [sampled meter](../tests/meter/README.md)
 also withholds small threshold contacts that cannot be distinguished from
 numerical overshoot. Other probes retain their own statuses.

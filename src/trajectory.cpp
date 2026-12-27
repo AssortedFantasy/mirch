@@ -96,8 +96,8 @@ Results integrate(const Circuit& c, const Request& flags, Stats& stats, bool del
         meter.jump(t,x);
         trace.jump(t,x);
     };
-    auto unresolved = [&](double end, const Vec& exempted) {
-        meter.unresolved(end,exempted);
+    auto unresolved = [&](double end, const Vec& exempted, const Vec& mean) {
+        meter.unresolved(end,exempted,mean);
     };
     if (delayed) line(c,sample,stats,generic,jump,unresolved);
     else transient(c,sample,stats,jump,unresolved,flags.profile);

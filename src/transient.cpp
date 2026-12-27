@@ -120,6 +120,7 @@ class Integrator {
     StageCharge* charge;
     struct Threshold { const Query* query; Metric direction; double level; };
     vector<Threshold> crossings;
+    bool solved_integrals = false;
     struct Stimulus {
         const Device* device;
         double edge = 0;
@@ -722,6 +723,7 @@ public:
             if (p >= 0 && n >= 0 && p != n) drops.emplace_back(p,n);
         };
         for (const auto& q : c.queries) {
+            if (q.metric == Metric::Integral && q.device_current < 0) solved_integrals = true;
             // A terminal current can jump when a charge derivative changes.
             if (q.current || q.thermal) continue;
             track(q.index, q.negative);
@@ -835,31 +837,58 @@ public:
     // after changing the algebraic variables to their departing values.
     void invalidate_limit() { accepted.f.clear(); }
 
-    // A charge-based error allowance controls delivered charge. It
-    // cannot justify a point current interpolated across a source corner.
-    // Land on the earliest affected probe so that the departing segment
-    // starts with a solved value. Leave unrepresentable probes unresolved.
-    double charge_probe(double t, double end) const {
-        if (exempted.empty() || charge_floor.empty()) return infinity;
+    // Land on a clipped window edge instead of interpolating an exempted
+    // component there. A full SDIRK interval then supplies its own area.
+    // Also retry charge-controlled point currents as before.
+    double corner_probe(double t, double end) const {
+        if (exempted.empty()) return infinity;
         double target = infinity;
+        double point = infinity;
+        auto consider = [&](double s) {
+            if (s > t && s < end && s < target && std::isfinite(1/(gamma*(s-t)))) target = s;
+        };
         for (const auto& q : c.queries) {
-            if (!q.current || q.metric != Metric::Value || q.at <= t || q.at >= end ||
-                q.at >= target || !std::isfinite(1/(gamma*(q.at-t)))) continue;
             auto affected = [&](int i) {
-                return i >= 0 && charge_floor[i] > 0 &&
-                       std::find(exempted.begin(),exempted.end(),i) != exempted.end();
+                return i >= 0 && std::find(exempted.begin(),exempted.end(),i) != exempted.end();
             };
-            if (affected(q.index) || affected(q.negative)) target = q.at;
+            if (q.metric == Metric::Value && q.current && !charge_floor.empty()) {
+                if (affected(q.index) && charge_floor[q.index] > 0 && q.at > t && q.at < end &&
+                    std::isfinite(1/(gamma*(q.at-t)))) point = std::min(point,q.at);
+            } else if ((q.metric == Metric::Min || q.metric == Metric::Max ||
+                        (q.metric == Metric::Integral && q.from < q.to)) &&
+                       (affected(q.index) || affected(q.negative))) {
+                consider(q.from);
+                consider(q.to);
+            }
+        }
+        // Current drives are differenced at rounded endpoints. On a
+        // biased ramp that subtraction may lose the drive increment,
+        // and therefore L di/dt. Keep the original valid step if the new
+        // endpoint cannot resolve that change to relative tolerance.
+        if (target >= point) return point;
+        for (const auto& drive : stimuli) {
+            const auto& d = *drive.device;
+            if (d.kind != Kind::I) continue;
+            double start = d.source.at(t,d.value);
+            if (start == d.source.at(end,d.value)) continue;
+            double change = d.source.at(target,d.value)-start;
+            if (2*eps*std::abs(start) > c.opt.rtol*std::abs(change)) return point;
         }
         return target;
     }
 
-    void report_unresolved(double end, const Sample& unresolved, bool corner) const {
+    void report_unresolved(double end, const Vec& x, const UnresolvedSample& unresolved, bool corner) const {
         if ((!corner || exempted.empty()) && unresolved_ramps.empty()) return;
         Vec changes(c.size());
         if (corner) for (int i : exempted) changes[i] = last[i];
         for (int i : unresolved_ramps) changes[i] = last[i];
-        unresolved(end,changes);
+        Vec mean;
+        if (solved_integrals && unresolved_ramps.empty()) {
+            mean.resize(c.size());
+            for (int i=0; i<c.size(); ++i)
+                mean[i] = std::lerp(x[i]+first[i],x[i]+last[i],gamma);
+        }
+        unresolved(end,changes,mean);
     }
 
     // A grounded, capacitance-free junction driven only by independent
@@ -1288,7 +1317,7 @@ public:
 
 static void integrate(const Circuit& original, const Sample& sample, Stats& stats,
                       const std::function<void(double,const Vec&,const Vec&)>& observer,
-                      const Sample& jump, const Sample& unresolved, InitialTangent* tangent,
+                      const Sample& jump, const UnresolvedSample& unresolved, InitialTangent* tangent,
                       StageCharge* charge = nullptr, Profile* profile = nullptr) {
     std::unique_ptr<Circuit> released;
     Vec x;
@@ -1314,7 +1343,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     double t = 0, corner = step.boundary(t);
     double h = std::min(step.maxstep(), corner);
     double jump_span = h, previous_corner = 0;
-    double probe = infinity;
+    double probe = infinity, probe_span = 0;
     bool restart = true, marker = false;
     int retries = 0;
     while (t < c.opt.stop) {
@@ -1394,15 +1423,16 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             continue;
         }
         if (restart && !limits.supported()) {
-            probe = step.charge_probe(t,end);
+            probe = step.corner_probe(t,end);
             if (probe < end) {
+                probe_span = h;
                 ++stats.rejected;
                 if (profile) ++profile->probe_retries;
                 ++retries;
                 continue;
             }
         }
-        if (unresolved) step.report_unresolved(end,unresolved,restart && !limits.supported());
+        if (unresolved) step.report_unresolved(end,x,unresolved,restart && !limits.supported());
         if (marker) {
             // A flat sample consumer requires strictly increasing times.
             double after = std::nextafter(t,end);
@@ -1424,7 +1454,11 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             previous_corner = t;
         }
         double growth = error == 0 ? 5 : std::clamp(0.85 / std::sqrt(error), 0.5, 5.0);
-        h = std::min(step.maxstep(), h * growth);
+        // A requested sample can be only one tick past a corner. Retry
+        // the previously viable span with the usual error checks. Growing
+        // from one tick can amplify roundoff in a biased storage variable.
+        h = std::min(step.maxstep(), std::max(h * growth,probe_span));
+        probe_span = 0;
     }
 }
 Results stage_charge(const Circuit& c, Stats& stats) {
@@ -1432,23 +1466,23 @@ Results stage_charge(const Circuit& c, Stats& stats) {
     Meter meter(c,&stats);
     integrate(c, [&](double t, const Vec& x) { meter.sample(t,x,&charge.mean); }, stats, {},
               [&](double t, const Vec& x) { meter.jump(t,x); },
-              [&](double t, const Vec& x) { meter.unresolved(t,x); }, nullptr, &charge);
+              [&](double t, const Vec& x, const Vec& mean) { meter.unresolved(t,x,mean); }, nullptr, &charge);
     return meter.finish();
 }
 
 void transient_stages(const Circuit& c, const Sample& sample, Stats& stats,
                       const std::function<void(double,const Vec&,const Vec&)>& observer,
-                      InitialTangent* tangent, const Sample& unresolved) {
+                      InitialTangent* tangent, const UnresolvedSample& unresolved) {
     integrate(c, sample, stats, observer, {}, unresolved, tangent);
 }
 
 void transient(const Circuit& c, const Sample& sample, Stats& stats,
-               const Sample& jump, const Sample& unresolved) {
+               const Sample& jump, const UnresolvedSample& unresolved) {
     transient(c,sample,stats,jump,unresolved,nullptr);
 }
 
 void transient(const Circuit& c, const Sample& sample, Stats& stats,
-               const Sample& jump, const Sample& unresolved, TransientProfile* profile) {
+               const Sample& jump, const UnresolvedSample& unresolved, TransientProfile* profile) {
     integrate(c, sample, stats, {}, jump, unresolved, nullptr, nullptr, profile);
 }
 } // namespace mirch

@@ -8,19 +8,22 @@
 namespace mirch {
 
 using Sample = std::function<void(double, const Vec&)>;
+// Accepted end time, unresolved state increments, and (when available)
+// the SDIRK mean of the state over the complete interval.
+using UnresolvedSample = std::function<void(double, const Vec&, const Vec&)>;
 
 Vec op(const Circuit&, Stats&); // DC operating point
 // init=given consistent x(0). Impose IC constraints instead of solving for steady state.
 struct InitialTangent;
 Vec initial(const Circuit&, Stats&, InitialTangent* = nullptr);
 void transient(const Circuit&, const Sample&, Stats&,
-               const Sample& jump = {}, const Sample& unresolved = {});
+               const Sample& jump = {}, const UnresolvedSample& unresolved = {});
 Vec line_op(const Circuit&, Stats&);
 void line(const Circuit&, const Sample&, Stats&, bool generic = false,
-          const Sample& jump = {}, const Sample& unresolved = {});
+          const Sample& jump = {}, const UnresolvedSample& unresolved = {});
 void transient_stages(const Circuit&, const Sample&, Stats&,
                       const std::function<void(double,const Vec&,const Vec&)>&,
-                      InitialTangent* = nullptr, const Sample& unresolved = {});
+                      InitialTangent* = nullptr, const UnresolvedSample& unresolved = {});
 Results periodic(const Circuit&, Stats&);
 Results ac(const Circuit&, Stats&, bool generic = false);
 

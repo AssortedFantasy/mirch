@@ -10,7 +10,8 @@ import tempfile
 EXE = Path(sys.argv[1] if len(sys.argv) > 1 else "out/mirch").resolve()
 
 
-def check(deck, exact, missing=(), trace=False, tolerance=1e-8, uncertain=None):
+def check(deck, exact, missing=(), trace=False, tolerance=1e-8, uncertain=None,
+          abs_tol=1e-19, quadratures=None):
     for flags in ([], ["--generic"]):
         with tempfile.TemporaryDirectory() as scratch:
             output = Path(scratch)/"jump.csv"
@@ -23,8 +24,10 @@ def check(deck, exact, missing=(), trace=False, tolerance=1e-8, uncertain=None):
             for name, goal in exact.items():
                 answer = data["results"][name]
                 if answer["status"] != "ok" or not math.isclose(answer["value"], goal,
-                                                                 rel_tol=tolerance, abs_tol=1e-19):
+                                                                 rel_tol=tolerance, abs_tol=abs_tol):
                     raise AssertionError(f"{deck}\n{name} expected {goal}, got {answer}")
+            if quadratures is not None and data["stats"].get("jump_quadratures") != quadratures:
+                raise AssertionError(f"Wrong jump quadrature counts: {data['stats']}")
             for name in missing:
                 if data["results"][name]["status"] != "no_crossing_in_window":
                     raise AssertionError(f"{name} is a fictitious crossing: {data['results'][name]}")
@@ -142,6 +145,54 @@ C1 out 0 .5p
                          clipped="uncertain_crossing"))
 
 
+def clipped_windows():
+    # These dependent sources prevent exact corner projection. Inside
+    # the ramp the waveforms still follow i = -C dv/dt and v = L di/dt.
+    capacitor = """Vin src 0 pwl(0 0 1n 0 2n 1 3n 1)
+E1 out 0 src 0 2
+C1 out 0 .5p"""
+    inductor = """I1 0 x pwl(0 0 1n 0 2n 1m 3n 1m)
+L1 x 0 1n
+E1 y 0 x 0 1"""
+    for circuit, signal, level in [(capacitor, "i(E1)", -.001),
+                                   (inductor, "v(y)", .001),
+                                   (inductor, "v(0,y)", -.001)]:
+        extreme = "max" if level > 0 else "min"
+        edge = 1.00000001e-9
+        deck = f"""{circuit}
+.tran to=3n
+.measure peak {signal} {extreme} from=1n to={edge}
+.measure local {signal} integral from=1n to={edge}
+.measure whole {signal} integral
+.measure later {signal} at=1.5n
+"""
+        exact = dict(peak=level, local=level*(edge-1e-9), whole=level*1e-9, later=level)
+        counts = dict(local=1, whole=2)
+        check(deck, exact, abs_tol=0, quadratures=counts)
+        check(deck+f".measure launch {signal} at={edge}\n", dict(exact, launch=level),
+              abs_tol=0, quadratures=counts)
+        # A window's left endpoint must be sampled even if the first
+        # right-hand value is the only extremum of interest.
+        check(f"""{circuit}
+.tran to=3n
+.measure tail {signal} integral from={edge} to=2n
+.measure point {signal} {extreme} from={edge} to={edge}
+""", dict(tail=level*(2e-9-edge), point=level), abs_tol=0)
+
+    # The difference between rounded source currents cannot resolve the
+    # slope one tick past this biased corner. Retain independent answers.
+    biased = inductor.replace("0 0 1n 0 2n 1m 3n 1m", "0 1m 1n 1m 2n 2m 3n 2m")
+    tick = math.nextafter(1e-9, math.inf)
+    check(f"""{biased}
+.tran to=3n
+.measure peak v(y) max from=1n to={tick}
+.measure local v(y) integral from=1n to={tick}
+.measure whole v(y) integral
+.measure later v(y) at=1.5n
+""", dict(whole=1e-12, later=.001), abs_tol=0, quadratures=dict(whole=2),
+          uncertain=dict(peak="unresolved_jump", local="unresolved_jump"))
+
+
 def small_jump():
     # E1 prevents exact corner projection. L di/dt is 1.43 nV, giving
     # the same 1.042 scaled defect on every attempted step until the
@@ -174,5 +225,6 @@ if __name__ == "__main__":
     capacitor()
     mixed()
     unsupported()
+    clipped_windows()
     continuous()
     small_jump()

@@ -85,7 +85,7 @@ bool same_voltage(double a, double b) {
 // never touches them. The earliest known last knot is t + min(TD), so
 // no step can outrun the certified history even when maxstep is infinite.
 void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stats,
-             const Sample& jump, const Sample& unresolved) {
+             const Sample& jump, const UnresolvedSample& unresolved) {
     const size_t start = network.devices.size();
     for (const auto& p : dc.ports) {
         Device d;
@@ -149,11 +149,11 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                 throw Error("E_LINE", "Cannot propagate an instantaneous port voltage jump.");
         }
         if (jump) jump(t,x);
-    }, [&](double end, const Vec& changes) {
+    }, [&](double end, const Vec& changes, const Vec& mean) {
         for (const auto& p : dc.ports)
             if (launch+p.delay < network.opt.stop && p.voltage(changes) != 0)
                 throw Error("E_LINE", "Cannot propagate an unresolved port voltage change.");
-        if (unresolved) unresolved(end,changes);
+        if (unresolved) unresolved(end,changes,mean);
     });
     stats.method = "line-sdirk2";
 }
@@ -309,7 +309,7 @@ Vec line_op(const Circuit& c, Stats& stats) {
 }
 
 void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic,
-          const Sample& jump, const Sample& unresolved) {
+          const Sample& jump, const UnresolvedSample& unresolved) {
     if (c.opt.given || c.opt.analysis != Analysis::Tran)
         throw Error("E_LINE", "Use .tran init=op for transmission line transients.");
     auto dc = bias(c,stats);

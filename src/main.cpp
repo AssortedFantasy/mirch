@@ -232,6 +232,15 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
         };
         timestamps("confirmed_at",&Result::confirmed_at);
         timestamps("extremum_at",&Result::extremum_at);
+        bool first = true;
+        for (size_t i=0; i<results.size(); ++i) {
+            const auto& r = results[i];
+            if (r.status != "ok" || !r.jump_quadratures) continue;
+            out << (first ? ",\"jump_quadratures\":{" : ",") << json(c.queries[i].name)
+                << ':' << r.jump_quadratures;
+            first = false;
+        }
+        if (!first) out << '}';
     }
     if (profile) report_profile(out,*profile,elapsed,false);
     inspect_prebias(c,out,&s);

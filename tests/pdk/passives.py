@@ -109,11 +109,38 @@ def check_grid(report):
         (20, 5, 40), (22, 5, 45), (24, 5, 40)]
 
 
+def check_biased(report):
+    expected = {
+        'nominal_0.5um': (True, 'typical', 'typical', 'typical'),
+        'nominal_1um': (True, 'typical', 'typical', 'typical'),
+        'hot_0.5um': (False, 'ss', 'ss', 'ss'),
+        'hot_1um': (True, 'ss', 'ss', 'ss'),
+        'return': (False, 'fs', 'ff', 'ss'),
+        'poly': (False, 'sf', 'ss', 'ff'),
+    }
+    assert report['deadline_s'] == 1.7e-9 and report['cases'].keys() == expected.keys()
+    for key, (passed, mos, res, mim) in expected.items():
+        row = report['cases'][key]
+        assert (row['mos'], row['res'], row['mim']) == (mos, res, mim)
+        assert row['reference'] == ('reordered' if key == 'poly' else 'original')
+        assert row['passed'] == passed
+        for engine in ('mirch', 'coarse', 'fine'):
+            reading = row[engine]
+            assert (reading['edge'] <= 1.7e-9) == passed
+            assert abs(reading['initial'] - (3 if key == 'return' else .8)) < 1e-7
+            assert abs(reading['edge'] - row['fine']['edge']) <= 1e-12
+            assert abs(reading['sense'] - row['fine']['sense']) <= 5e-6
+    assert report['cases']['poly']['original']['edge'] < 1.7e-9
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cache', type=Path)
     parser.add_argument('--grid', type=Path, help='report from the default filter sweep')
+    parser.add_argument('--biased', type=Path, help='report from the biased receiver comparison')
     args = parser.parse_args()
     check(args.cache)
     if args.grid:
         check_grid(json.loads(args.grid.read_text()))
+    if args.biased:
+        check_biased(json.loads(args.biased.read_text()))

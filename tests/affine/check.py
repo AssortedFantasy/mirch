@@ -80,3 +80,25 @@ run(flat.replace("-.2 -.1 .5", "-.2 -.1 .5 1"), error="E_POLY")
 run(flat.replace("-.2 -.1 .5", "-.2 -.1"), error="E_POLY")
 run(flat.replace("POLY(2)", "POLY(0)"), error="E_RANGE")
 run(flat.replace("V1 V2", "V1 ghost"), error="E_CONTROL")
+
+# Recover a tiny sensed current coupled to a much larger driven RC network.
+# Both voltage sources hold lim at AC ground. Rweak conducts 1e-200 A
+# into lim. At vp, i(Vrail) + i(Vbias) + 2*i(Vbias) = 0. Use no absolute
+# tolerance here. The ordinary expect() would accept losing both currents.
+tiny = run("""Rout w u 73
+Vrail vp 0 0
+Vbias vp lim 0
+Eamp w 0 out 0 1
+Vdrive out 0 0 ac 1
+Rbleed u 0 1
+Rweak out lim 1e200
+Cfeed out u 1n
+Fgain 0 u Vbias 1e6
+Fmore vp u Vbias 2
+.ac freq=1k
+.measure sense i(Vbias) real
+.measure rail i(Vrail) real
+.end
+""")
+assert math.isclose(tiny["sense"], -1e-200, rel_tol=1e-12), tiny
+assert math.isclose(tiny["rail"], 3e-200, rel_tol=1e-12), tiny

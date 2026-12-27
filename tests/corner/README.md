@@ -81,6 +81,29 @@ the requested window. A missing later crossing is still reported as
 missing. The continuous output voltage remains available at the same
 instant as the unresolved current.
 
+### Clipped windows
+
+The dependent source in `clipped_windows()` doubles a 1 V/ns ramp.
+Charging 0.5 pF draws 1 mA. In the first 10 attoseconds, `i(E1)` therefore
+reaches −1 mA and integrates to −10⁻²⁰ C. On `761b27c` the meter joined
+the arriving zero current to the first accepted current across a jump.
+It returned −10 µA and −5 × 10⁻²³ C, both with status `ok`.
+Run `python3 tests/corner/check.py out/mirch` to check the recovery
+with and without a point probe and the dual inductor voltage.
+
+For a voltage or branch current exempted from the restart interpolation
+test, SDIRK retries at the first interior boundary of a minimum, maximum
+or integral window. A biased current ramp can lose its increment to
+roundoff on a shorter step. If the source difference cannot resolve it,
+the meter withholds clipped answers with `unresolved_jump`. A complete
+sampled extremum needs only the accepted endpoints. For complete affected
+intervals an integral uses the two SDIRK stages with weights 1−γ and γ,
+preserving the solver's charge or flux quadrature. Other intervals keep
+the usual clipped trapezoids. JSON `stats.jump_quadratures` counts these
+replacements, which cannot be reconstructed from an accepted-point CSV.
+Without stage means, including in the endpoint-only adjoint, an affected
+nonempty integral returns `unresolved_jump`.
+
 This is a local diagnostic. It does not enclose the interpolation error
 for arbitrary smooth or nonlinear waveforms, find hidden pulses, or
 bound extrema or integral errors. Refine those measurements separately.

@@ -46,6 +46,7 @@ void append_derived(const DerivedPlan& plan, Circuit& c, Results& results) {
             if (out.status == "ok") {
                 out.value = -d.volts * charge;
                 out.sampling = results[d.charge].sampling;
+                out.jump_quadratures = results[d.charge].jump_quadratures;
                 if (out.value == 0 && d.volts != 0 && charge != 0)
                     out.status = "out_of_range";
             }

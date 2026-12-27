@@ -77,6 +77,45 @@ void windows() {
     rejects("E_TRACE", [&] { partial.sample(1, {infinity,0,0}); });
 }
 
+void unresolved_windows() {
+    Circuit c;
+    c.nodes = 2;
+    c.opt.stop = 1;
+    c.opt.analysis = Analysis::Tran;
+    auto probe = [&](Metric metric, double a, double b) {
+        auto& q = c.queries.emplace_back();
+        q.metric = metric;
+        q.index = 0;
+        q.negative = 1;
+        q.from = a;
+        q.to = b;
+    };
+    probe(Metric::Min, 0, .5);
+    probe(Metric::Max, .5, 1);
+    probe(Metric::Max, 0, 1);
+    probe(Metric::Integral, .5, .5);
+    probe(Metric::Integral, .5, 1);
+    probe(Metric::Integral, 0, 1);
+    probe(Metric::Integral, 0, 1);
+    c.queries.back().negative = -1;
+    for (bool stages : {false, true}) {
+        Meter m(c);
+        m.sample(0, {1,1});
+        m.unresolved(1, {0,-2}, stages ? Vec{1,-1} : Vec{});
+        m.sample(1, {1,-1});
+        auto r = m.finish();
+        for (int i : {0,1,4}) require(r[i].status == "unresolved_jump", "clipped jump");
+        require(r[2].status == "ok" && r[2].value == 2, "complete sampled peak");
+        require(r[3].status == "ok" && r[3].value == 0, "zero width");
+        if (stages)
+            require(r[5].status == "ok" && r[5].value == 2 && r[5].jump_quadratures == 1,
+                    "stage mean for a differential voltage");
+        else require(r[5].status == "unresolved_jump", "missing stage data");
+        require(r[6].status == "ok" && r[6].value == 1 && !r[6].jump_quadratures,
+                "unaffected channel");
+    }
+}
+
 void balance() {
     Circuit c;
     c.names = {"I"};
@@ -187,6 +226,7 @@ void sources() {
 int main() {
     try {
         windows();
+        unresolved_windows();
         balance();
         contacts();
         sources();

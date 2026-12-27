@@ -16,6 +16,7 @@ struct Result {
     // Last sample needed to confirm a crossing or settlement (or both
     // elapsed inputs), in seconds. Negative when the evidence is unavailable.
     double confirmed_at = -1;
+    int jump_quadratures = 0; // trapezoids replaced by complete SDIRK intervals
     double extremum_at = -1; // winning time in s on a sampled trajectory
 };
 using Results = vector<Result>; // in query order

@@ -634,7 +634,10 @@ Sensitivity sensitivity(const Circuit& c, bool directed, bool compact_geometry,
                 delta = first;
                 charge_step.resize(c.size());
                 for (int i=0; i<c.size(); ++i) charge_step[i] = last[i] - ratio*first[i];
-            }, &tangent, [&](double t, const Vec& changes) { meter.unresolved(t,changes); });
+            }, &tangent, [&](double t, const Vec& changes, const Vec&) {
+                // Adjoint weights differentiate endpoint trapezoids only.
+                meter.unresolved(t,changes);
+            });
     }
     out.values = meter.finish();
     out.records = points.size();

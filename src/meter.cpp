@@ -142,7 +142,7 @@ void Meter::jump(double t, const Vec& right) {
 // did not meet the ordinary interpolation test at a source breakpoint
 // or between adjacent representable times. Do not infer an event from
 // the chord, even if its interpolated arrival rounds to a window edge.
-void Meter::unresolved(double end, const Vec& exempted) {
+void Meter::unresolved(double end, const Vec& exempted, const Vec& mean) {
     size_t settling = 0;
     for (size_t j = 0; j < results.size(); ++j) {
         const auto& q = circuit.queries[j];
@@ -167,16 +167,29 @@ void Meter::unresolved(double end, const Vec& exempted) {
         if (q.metric == Metric::Value && time < q.at && q.at < end)
             results[j].status = "unresolved_jump";
         if (arrivals[j].count >= q.count || q.to < time || end < q.from) continue;
+        // An area needs every overlapping segment. A sampled extremum
+        // only needs interpolation where its window clips a segment.
+        if (q.metric == Metric::Integral) {
+            if (q.from < end && q.to > time && q.from < q.to) {
+                // A complete SDIRK interval needs no interpolation. Its
+                // weights are valid for solved quantities, not device laws.
+                auto& interval = arrivals[j];
+                interval.unresolved = true;
+                interval.stage_mean = !mean.empty() && q.device_current < 0 &&
+                                      q.from <= time && end <= q.to ? read(mean,q) : infinity;
+            }
+            continue;
+        }
+        if (q.metric == Metric::Min || q.metric == Metric::Max) {
+            if ((time < q.from && q.from < end) || (time < q.to && q.to < end))
+                results[j].status = "unresolved_jump";
+            continue;
+        }
         // For a nonlinear current the voltage increment is insufficient.
         // Test the actual current at the next accepted endpoint.
         if (q.device_current >= 0) {
             if (q.metric == Metric::Rise || q.metric == Metric::Fall)
                 arrivals[j].unresolved = true;
-            if (q.metric == Metric::Integral && q.from < end && q.to > time && q.from < q.to)
-                results[j].status = "unresolved_jump";
-            if ((q.metric == Metric::Min || q.metric == Metric::Max) &&
-                ((time < q.from && q.from < end) || (time < q.to && q.to < end)))
-                results[j].status = "unresolved_jump";
             continue;
         }
         double delta = read(exempted,q);
@@ -317,14 +330,23 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             break;
         }
         case Metric::Integral: {
+            if (r.status != "ok") break;
             if (b > a) ++r.sampling[0].segments;
             // Neumaier compensation preserves small signed contributions
             // between much larger charge and discharge pulses.
             double mean = std::midpoint(ya, yb);
+            bool gap = std::exchange(arrivals[j].unresolved,false);
             if (mean_currents && q.current && b > a) {
                 if (a != begin || b != t)
                     throw Error("E_TRACE", "Cannot clip a stage current average for " + q.name);
                 mean = read(*mean_currents,q);
+            } else if (gap) {
+                mean = arrivals[j].stage_mean;
+                if (!std::isfinite(mean)) {
+                    r.status = "unresolved_jump";
+                    break;
+                }
+                ++r.jump_quadratures;
             }
             const double area = (b - a) * mean;
             const double sum = r.value + area;

@@ -315,6 +315,10 @@ CASE DECK [--experiment NAME] [NAME=VALUE ...] [--ask "MEASUREMENT" ...]
 * `--generic --profile` adds [SDIRK timings and trial counts](../tests/transient/README.md#profile-a-transient)
   to `stats.profile` for each solved transient without transmission lines.
   A new row starts all counters at zero, including with `--reuse`.
+* `stats.jump_quadratures` maps an integral or its derived energy to the
+  number of [post-corner intervals](../tests/corner/README.md#clipped-windows)
+  where the SDIRK stage mean replaced an unresolved trapezoid. Zero counts
+  are omitted. These internal stages are absent from the accepted-point CSV.
 * `stats.confirmed_at` gives the sample time in seconds at which the
   [meter](../tests/meter/README.md#when-could-a-controller-act) accepted
   each successful sampled crossing. It can be later than the interpolation

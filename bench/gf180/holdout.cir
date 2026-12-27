@@ -1,0 +1,16 @@
+* Return edge, two resistive layers, reversed plates and a second DC rail
+.temp -40
+Vin in 0 pwl(0 3 1n 3 1.2n .8 6n .8)
+Vdd dd 0 3.3
+Vref ref 0 .4
+Xwire in mid rm2 r_length=2000u r_width=.5u
+Xtap mid rc rm3 r_length=500u r_width=.5u
+Xcap ref rc mim_1p0fF c_length=30u c_width=40u
+Xn out rc 0 0 nmos_3p3 w=1.2u l=280n
+Xp out rc dd dd pmos_3p3 w=2.4u l=280n
+Cload out 0 20f
+.tran to=6n maxstep=1p rtol=1e-6 atol=1e-8
+.measure edge v(out) rise=1 level=1.65
+.measure sense v(rc) at=2n
+.measure initial v(rc) at=0
+.end

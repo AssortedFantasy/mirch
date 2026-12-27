@@ -84,6 +84,15 @@ def receiver(exe, work, mos, freqs):
     return dict(library_sha256=library, models=models, gate_admittance_S=admittance, gate_dc_A=0)
 
 
+def reorder_body(raw):
+    start = raw.index(b'.subckt ppolyf_u_1k ')
+    end = raw.index(b'.ends', start)
+    changed, count = re.subn(rb'(_body) (l=r_l w=r_w)(\r?\n\+r=[^\r\n]+)',
+                             rb'\1\3 \2', raw[start:end])
+    require(count == 1, 'expected exactly one resistor body')
+    return raw[:start] + changed + raw[end:]
+
+
 def diagnose(ng, root, work, report):
     """Keep original wrappers and the one explicitly requested field change separate."""
     report['ngspice_sha256'] = sha256(ng.read_bytes()).hexdigest()
@@ -94,12 +103,7 @@ def diagnose(ng, root, work, report):
         (work / name).write_bytes(data)
     source = work / 'sm141064.ngspice'
     raw = source.read_bytes()
-    start = raw.index(b'.subckt ppolyf_u_1k ')
-    end = raw.index(b'.ends', start)
-    changed, count = re.subn(rb'(_body) (l=r_l w=r_w)(\r?\n\+r=[^\r\n]+)',
-                             rb'\1\3 \2', raw[start:end])
-    require(count == 1, 'expected exactly one resistor body')
-    reordered = raw[:start] + changed + raw[end:]
+    reordered = reorder_body(raw)
     report['reordered_sha256'] = sha256(reordered).hexdigest()
     report['isolated_ohm'] = {}
     worst = {'raw': 0, 'reordered': 0}

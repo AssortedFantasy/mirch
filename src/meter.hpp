@@ -15,6 +15,7 @@ class Meter {
         int count = 0;
         bool pending = false;
         bool unresolved = false;
+        double stage_mean = 0;
     };
     vector<Arrival> arrivals;
     // Only a settling request needs to retain the current valid suffix.
@@ -35,7 +36,7 @@ public:
     // Optional stage means replace trapezoids for complete branch-current integrals.
     void sample(double t, const Vec& x, const Vec* mean_currents = nullptr);
     void jump(double t, const Vec& right);
-    void unresolved(double end, const Vec& exempted);
+    void unresolved(double end, const Vec& exempted, const Vec& mean = {});
     // Only trace-selected signals are guaranteed to have point samples.
     const Vec& signals() const { return last; }
     Results finish() const;

@@ -1,6 +1,6 @@
-# GF180MCU MOS families and a mixed AC filter
+# GF180MCU MOS families, resistors and MIM capacitors
 
-For a loaded inverter driven through a process resistor and MIM capacitor,
+Start with a [biased transient receiver](#does-the-receiver-switch-by-17-ns) or
 [screen the filter at independent MOS and passive corners](FILTER.md).
 That zero-bias AC workflow uses the same cache as the MOS library below.
 
@@ -45,6 +45,65 @@ with explicit total W, L and layout values as shown. The MOS library contains
 only the numeric cards. It excludes Monte Carlo, SAB devices, diode, passive
 and bipolar sections. The reader checks the exact input bytes and wrapper
 connections before resolving values.
+
+## Does the receiver switch by 1.7 ns?
+
+Use [pdk gf180](../../docs/pdk.md#bind-gf180-resistors-capacitors-and-transistors)
+on the [receiver](biased.cir). From a 0.8 V operating point the input ramps
+to 3 V between 1 and 1.2 ns. A 2 mm metal-1 resistor feeds a 30 × 40 µm
+MIM and the gates of a loaded 3.3 V inverter. The illustrative deadline
+is for a falling 1.65 V **output** edge. It was set after checking one
+nominal ramp, before running the hot and reverse cases.
+
+At 25 °C the drawn 0.5 µm route gives 4000 squares × 0.09 Ω = 360 Ω.
+The area and perimeter terms give 1817.06 fF. Before gate loading and
+voltage corrections the time constant is 654 ps. At SS, 125 °C, the
+resistance grows to 543.864 Ω and the time constant to about 1.15 ns.
+Doubling width halves both estimates. Expect the narrow route to be
+vulnerable at the hot corner.
+
+```sh
+python3 bench/gf180/biased.py "$cache" --mirch out/mirch-bsim4 \
+    --ngspice "$NGSPICE" --report "$cache/biased.json"
+python3 tests/pdk/passives.py "$cache" --biased "$cache/biased.json"
+```
+
+The [comparison](biased.py) uses the same X lines for the pinned
+ngspice 47 libraries and the Mirch host. Global variation and mismatch
+are disabled. Mirch uses generic SDIRK with a 1 ps step ceiling. Refine
+ngspice Gear from 1 ps to 0.5 ps, reducing relative tolerance from
+10⁻⁷ to 10⁻⁸. Check one reference crossing and a completed trace.
+Require edge agreement within 1 ps, initial gate bias within 0.1 µV
+and the gate voltage at 2 ns within 5 µV. Allow half these discrepancies
+between reference runs. All three runs must give the same decision.
+
+| Width | Typical, 25 °C | SS, 125 °C |
+|---|---:|---:|
+| 0.5 µm | 1.519515 ns | **1.812514 ns** |
+| 1 µm | 1.358309 ns | 1.527965 ns |
+
+Choose **1 µm** for this screen. The [holdout](holdout.cir) changes to
+a falling input, a two-layer route, reversed 1.0 fF/µm² plates on a
+0.4 V reference, doubled output load, −40 °C and independent FS/FF/SS
+MOS/resistor/MIM corners. Its rising edge takes until 1.916929 ns.
+On base `761b27c` with the capacitor law from `b3c3877`, all five cases
+agreed with the **unmodified** wrappers within 0.735 fs and 0.572 µV.
+Freezing the nominal MIM at its zero-bias value moved the 2 ns gate
+sample by 36.3 µV. The pinned MIM uses the ngspice `c=` differential
+law. Mirch integrates it analytically. The ngspice 47 behavioral
+realization adds a 1 fs internal RC and a 10¹⁵ Ω shunt, absent from
+the ideal charge law.
+
+A sixth run connects both substrate capacitors of a 20 × 1 µm poly
+resistor to 0.2 V at 85 °C. Keep it separate because of the
+[field-order discrepancy](FILTER.md#keep-the-original-ngspice-result).
+Original ngspice 47 aborted at 1 ns with the fine settings. A loose
+diagnostic (reltol 10⁻⁴, abstol 10⁻¹⁰ A, vntol 10⁻⁶ V) gave 1.187325 ns.
+The temporary reordered wrapper gave 3.136447 ns and Mirch 3.136448 ns,
+reversing the deadline decision. The JSON records which reference was
+used. Neither the lumped metal model nor this screen includes routing
+capacitance beyond the specified loads. Physical signoff needs layout
+extraction, more corners and silicon evidence.
 
 ## The 700 nm boundary
 
