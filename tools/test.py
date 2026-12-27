@@ -91,6 +91,8 @@ def catalog():
                        ("reciprocal", "gradients/reciprocal")):
         script("bench/" + name, f"bench/{path}.py", MIRCH, build=(MIRCH,))
     script("bench/verify", "bench/verify/check.py")
+    script("bench/sta", "bench/sta/test_timing.py")
+    script("bench/stability", "bench/noise/stability.py", "--mirch", MIRCH, build=(MIRCH,))
     script("tool/modelcheck", "tools/test_modelcheck.py")
     checks["tool/fuzz"] = Check((sys.executable, "-m", "unittest", "tools.fuzz.test_campaign"),
                                 source="tools/fuzz/test_campaign.py")
@@ -159,6 +161,8 @@ COMPONENTS = {
     "ac ac_grid ac_linear ac_mesh ac_ports ac_stars ac_tree ac_wave_mesh": "ac rf ports cli/gradients/ac",
     "ac_sensitivity": "cli/gradients/ac cli/gradients ac rf ports",
     "analog regeneration": "transient differential",
+    "affine_source hierarchy": "parser hierarchy",
+    "parameter_arithmetic": "parser hierarchy session",
     "bias bias_cli": "bias prebias cli/gradients/ac",
     "bipolar bipolar_input": "bipolar prebias cli/gradients/ac",
     "cascade cascade_input": "ac lab/cascade",
@@ -171,11 +175,12 @@ COMPONENTS = {
     "enclosure": "stability fault tolerance",
     "node_groups": "stability noise_samples noise",
     "probe": "current meter settled trace amplifier",
-    "stability stability_cli": "stability noise noise_samples ac",
+    "stability stability_cli": "stability noise noise_samples ac bench/stability",
     "profile": "profile transient trace record",
     "dc_balance": "dc bias differential bench/dc-returns cli/gradients/ac",
     "deck_source": "parser hierarchy sections current amplifier trig_targ import_spice",
-    "derived": "mi_derived mi_experiment gradients",
+    "derived": "mi_derived mi_experiment gradients trig_targ",
+    "meter": "meter settled current trig_targ trace",
     "disturb disturb_domain disturb_flow disturb_tail": "disturb",
     "experiment_gradient experiment_links gradient_cli sensitivity": "gradients",
     "extraction": "extracted",
@@ -224,7 +229,7 @@ SHARED = {
     "query": "meter settled current trig_targ",
     "simulate": "smoke session trace current profile",
     "source": "meter pulse smoke/events",
-    "transient": "transient settled gradients/analog current amplifier profile",
+    "transient transient_feedback": "transient settled gradients/analog current amplifier profile",
     "bsim bsim_team bsim_workspace compact_team osdi osdi_input private_nodes geometry_bins geometry_partials":
         "model_library mi_device",
 }
@@ -249,27 +254,34 @@ INPUTS = expand({
     "tests/cases/coupled.cir tests/cases/diode.cir tests/cases/lc.cir": "smoke",
     "tests/cases/polynomial.cir tests/cases/pulse.cir": "smoke",
     "tests/charge/nand.cir tests/charge/read.cir tests/charge/star.cir tests/charge/weak.cir": "charge",
+    "tests/comparison/filter.mi": "comparison",
+    "tests/current/pad.cir": "current trace",
     "tests/dc/shunt.cir": "dc",
+    "tests/diagnose/last_update.cir tests/diagnose/shunt.cir": "diagnose",
+    "tests/differential/cancellation.cir": "differential",
     "tests/decision/launch.cir tests/decision/monitor.cir tests/decision/revisions.mi": "decision",
     "tests/decision/corners/board.mi tests/decision/corners/models.lib tests/decision/corners/pair.mi": "decision",
     "tests/differential/reference.cir tests/differential/shunt.cir tests/differential/followers.cir": "differential",
-    "tests/diode/clamp.mi": "diode",
+    "tests/diode/clamp.mi": "diode current",
     "tests/disturb/bank.py tests/disturb/reversal.cir": "disturb",
     "tests/fault/bridge.py tests/fault/wire.py": "fault",
     "tests/frontend/launch.mi": "frontend",
     "tests/gradients/buffered.cir": "gradients/analog",
     "tests/gradients/moving.mi": "cli/gradients",
     "tests/hierarchy/indexed.py": "hierarchy",
-    "tests/line/billion.cir": "line settled",
+    "tests/import_spice/pullup.cir tests/import_spice/pullup-pair.cir": "import_spice",
+    "tests/import_spice/pullup-param.cir tests/import_spice/pullup-subckt.cir": "import_spice",
+    "tests/import_spice/second.cir tests/import_spice/second-pair.cir tests/import_spice/scoped.cir": "import_spice",
+    "tests/line/billion.cir": "line settled profile",
     "tests/line/echo_oracle.py": "line",
     "tests/logic/race.cir": "logic",
     "tests/logic/race.mi": "cli/logic/race",
     "tests/magnetics/three.cir": "magnetics",
     "tests/meter/trip.mi": "meter",
     "tests/mi_derived/rail.mi": "mi_derived",
-    "tests/mi_device/bias.mi tests/mi_device/cards/bias.cir tests/mi_device/states.mi tests/mi_device/mirror.mi":
-        "mi_device",
-    "tests/mi_experiment/filter.mi": "mi_experiment decision",
+    "tests/mi_device/bias.mi tests/mi_device/cards/bias.cir": "mi_device record",
+    "tests/mi_device/states.mi tests/mi_device/mirror.mi": "mi_device",
+    "tests/mi_experiment/filter.mi": "mi_experiment decision session",
     "tests/noise/diode.cir": "noise",
     "tests/ports/line.cir": "ports",
     "tests/prebias/bipolar.cir": "prebias cli/logic/race",
@@ -289,7 +301,8 @@ INPUTS = expand({
     "tools/challenge.py": "tool/challenge",
     "tools/guide.py": "tool/links tool/guide",
     "tools/test.py tools/mutations.py tools/diagnostics.py": "tool/runner",
-    "tools/study.py": "study",
+    "tests/trig_targ/edges.cir": "trig_targ",
+    "tools/study.py": "study comparison",
     "tools/decision.py tools/decision_cli.py": "decision",
     "tools/pdk.py tools/pdk_cells.py bench/asap7/cdl.py": "pdk skyfamily",
     "tools/fuzz/campaign.py tools/fuzz/gen.py tools/fuzz/oracles.py tools/fuzz/runner.py": "tool/fuzz",
@@ -308,6 +321,8 @@ INPUTS = expand({
     "bench/linear/generate.py bench/linear/script.py": "cli/linear",
     "bench/noise/divider.cir": "noise noise_samples frontend",
     "bench/noise/bridge.cir bench/noise/tia.cir": "noise",
+    "bench/noise/hidden.cir": "stability",
+    "bench/sta/timing.py": "bench/sta",
     "bench/noise/filter.cir bench/noise/skew.cir": "noise noise_samples stability",
     "bench/pdk/skyhd.py bench/pdk/skyfamily.py": "pdk skyfamily",
     "bench/ports/rc_bus.py": "ports",
@@ -320,8 +335,12 @@ INPUTS = expand({
     "bench/verify/audit.py bench/verify/benchmark.py bench/verify/runner.py": "bench/verify",
     "bench/verify/weak_ac.py": "bench/weak-ac bench/verify",
     "bench/verify/sensor_compare.py bench/verify/sharing.py": "bench/verify",
-    "examples/filter.mi": "mi frontend terminal outline record study gradients noise noise_samples stage_charge bias",
-    "examples/cell/chain.cir": "feed terminal record",
+    "examples/filter.mi":
+        "mi frontend terminal outline record study gradients noise noise_samples stage_charge bias trace profile",
+    "examples/amplifier/amp.inc examples/amplifier/follower.inc": "amplifier",
+    "examples/amplifier/gain.cir examples/amplifier/follower.cir": "amplifier",
+    "examples/import_spice/sensor.cir": "help",
+    "examples/cell/chain.cir": "feed terminal record profile",
     "examples/cell/mirror.cir": "session gradients/analog",
     "examples/import_spice/sweep.py": "import_spice",
     "examples/million.cir": "cli/parser/parallel charge",
@@ -344,7 +363,7 @@ def mapping(path, by_name):
     if path in by_name:
         return (path,), ""
     if path == "src/meter.hpp":
-        return ("meter", "settled"), "shared measurement interface"
+        return SOURCE_CHECKS["meter"], "shared measurement interface"
     if path.startswith("python/mirch/"):
         consumers = ("python", "session", "study", "decision")
         for extra in ("feedback", "comparison"):
@@ -371,14 +390,28 @@ def mapping(path, by_name):
     if root == "src" and Path(path).suffix in (".hpp", ".cpp"):
         component = Path(folder).stem
         if component in BROAD_CHECKS:
-            return BROAD_CHECKS[component], "shared or optional code"
-        if component in SOURCE_CHECKS:
-            return SOURCE_CHECKS[component], ""
-        if component in by_name:
-            return (component,), ""
+            keys, reason = BROAD_CHECKS[component], "shared or optional code"
+        elif component in SOURCE_CHECKS:
+            keys, reason = SOURCE_CHECKS[component], ""
+        elif component in by_name:
+            keys, reason = (component,), ""
+        else:
+            return (), "unmapped"
+        if component in ("transient", "transient_feedback") and "transient_feedback" in by_name:
+            keys += ("transient_feedback",)
+        if component in ("affine_source", "parser", "hierarchy", "parameter_arithmetic") and "affine" in by_name:
+            keys += ("affine",)
+        # Explicit relationships complement a matching newly discovered suite.
+        if component in by_name and component not in keys:
+            keys += (component,)
+        return keys, reason
     # Related checks for experiments cannot validate their driver or data.
     if root in ("bench", "tests") and folder in by_name:
         return (folder,), "run the affected experiment separately"
+    if path == "bench/sta/handoff.py":
+        return ("bench/sta",), "requires the PDK and timing reader"
+    if path == "tools/scoreboard.py":
+        return ("scoreboard",), ""
     if path == "tools/pdk_module.py":
         return ("pdk",), "requires installed models"
     if path == "tools/models_check.py":
@@ -574,6 +607,8 @@ def main():
     targets = sorted({target for name in chosen for target in checks[name].build})
     options = (["--rebuild"] if args.rebuild else []) + ([f"-j{args.j}"] if args.j != 4 else [])
     if args.no_build:
+        if args.base is not None and targets and not args.plan:
+            parser.error("--no-build cannot verify binaries for --changed or --since. Omit --no-build.")
         options.append("--no-build")
     elif targets:
         make = ["make", "-s", f"-j{args.j}"] + (["-B"] if args.rebuild else [])

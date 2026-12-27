@@ -1,0 +1,348 @@
+#include "transient_feedback.hpp"
+#include "bipolar.hpp"
+#include "compiled_plan.hpp"
+#include "device_plan.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace mirch::sdirk {
+
+bool nonlinear_storage(const Device& d) {
+    if (d.kind == Kind::NMOS || d.kind == Kind::PMOS) return d.model.level != 1;
+    if (d.kind != Kind::NPN && d.kind != Kind::PNP) return false;
+    const auto& m = *d.model.bipolar;
+    return m.tf || m.tr || m.cje || m.cjc || m.cjs;
+}
+
+Feedback::Feedback(const Circuit& circuit, bool linear_charge, bool sample_integrals)
+    : c(circuit) {
+    locate_controls();
+    if (!active()) return;
+    if (!drivers.empty()) drive.resize(c.nodes);
+    if (!linear_charge) {
+        for (const auto& d : c.devices)
+            if (d.model.level == 54 || d.model.uses_osdi()) compact_pins.push_back(d.pin);
+        if (!compact_pins.empty()) port_motion.resize(c.nodes);
+    }
+    if (!linear_charge && sample_integrals) {
+        for (const auto& q : c.queries)
+            if (q.current && q.index >= c.nodes && q.negative < 0 && q.metric == Metric::Integral)
+                sampled_charge.push_back(&q);
+    }
+}
+
+// Locate gates and controlled sources participating in a feedback path.
+// A voltage imposed by an independent ideal source cannot transmit feedback
+// from a load to its driver. Remove such nodes before finding cycles.
+void Feedback::locate_controls() {
+    // A clamped terminal can still transmit feedback via its source
+    // current. Keep sensed sources in the graph, including a branch
+    // vertex for the actual F/H input. Unsensed rails stay fixed.
+    vector<bool> sensed;
+    for (const auto& d : c.devices) if (d.control >= 0) {
+        if (sensed.empty()) sensed.resize(c.size());
+        sensed[d.control] = true;
+    }
+    int vertices = sensed.empty() ? c.nodes : c.size();
+    vector<vector<int>> adj(vertices), back(vertices);
+    vector<int> stack, order(vertices);
+    vector<bool> fixed(vertices);
+    auto mark = [&](int p) {
+        if (p >= 0 && !fixed[p]) { stack.push_back(p); fixed[p] = true; }
+    };
+    for (const auto& d : c.devices) if (d.kind == Kind::V) {
+        if (!sensed.empty() && sensed[d.branch]) continue;
+        int p = d.pin[0], n = d.pin[1];
+        if (p < 0 || n < 0) mark(std::max(p,n));
+        else { adj[p].push_back(n); adj[n].push_back(p); }
+    }
+    while (!stack.empty()) {
+        int p = stack.back();
+        stack.pop_back();
+        for (int n : adj[p]) mark(n);
+        adj[p].clear();
+    }
+    auto variable = [&](int i) { return i >= 0 && !fixed[i]; };
+    auto edge = [&](int i, int j) {
+        if (variable(i) && variable(j)) { adj[i].push_back(j); back[j].push_back(i); }
+    };
+    auto conduct = [&](int i, int j) { edge(i,j); edge(j,i); };
+    for (const auto& d : c.devices) {
+        auto [p,n,u,v] = d.pin;
+        switch (d.kind) {
+        case Kind::F: case Kind::H:
+            if (d.kind == Kind::H) conduct(p,n);
+            edge(d.control,p); edge(d.control,n);
+            break;
+        case Kind::G: case Kind::E:
+            if (d.kind == Kind::E) conduct(p,n);
+            edge(u,p); edge(u,n); edge(v,p); edge(v,n);
+            break;
+        case Kind::NPN: case Kind::PNP:
+            conduct(p,n); conduct(p,u); conduct(n,u);
+            if (d.model.bipolar->iss || d.model.bipolar->cjs)
+                conduct(d.model.bipolar->subs > 0 ? p : n,v);
+            break;
+        case Kind::NMOS: case Kind::PMOS: {
+            conduct(p,u);
+            edge(n,p); edge(n,u);
+            if (d.model.level != 1 || d.model.gamma != 0) { edge(v,p); edge(v,u); }
+            // Intrinsic charge coupling alone must not classify an
+            // entire feed-forward chain as regenerative. The compact
+            // evaluator declares whether a static gate path exists.
+            // Keep the conservative reverse edges on unknown devices.
+            bool gate_path = d.model.level != 1 && d.model.level != 2;
+#ifdef MIRCH_BSIM4
+            if (d.model.level == 54) gate_path = d.bsim_gate_current;
+#endif
+#ifdef MIRCH_OSDI
+            if (d.model.uses_osdi()) gate_path = osdi_gate_current(d);
+#endif
+            if (gate_path || d.model.cgd) edge(p,n);
+            if (gate_path || d.model.cgs) edge(u,n);
+            if (d.model.level != 1 && d.model.level != 2) { edge(p,v); edge(u,v); }
+            break;
+        }
+        case Kind::Physics: {
+            if (d.physics && d.physics->model) {
+                const auto& props = physics_model_props(*d.physics->model);
+                std::vector<int> pins = d.physics->resolved_pins;
+                if (pins.empty()) resolve_physics_pins(d, pins);
+                // A branch current is outside the voltage graph. Project
+                // the two-terminal inductor onto its conductance path.
+                if (d.physics->model->num_branches()) conduct(p,n);
+                for (auto [r, col] : props.df_sparsity)
+                    if (pins.at(col) < c.nodes && pins.at(r) < c.nodes)
+                        edge(pins[col], pins[r]);
+            }
+            break;
+        }
+        case Kind::K: {
+            auto [a,b] = d.windings;
+            for (int i : c.devices[a].pin) for (int j : c.devices[b].pin) conduct(i,j);
+            break;
+        }
+        case Kind::V:
+            if (!sensed.empty() && sensed[d.branch]) {
+                conduct(p,d.branch); conduct(n,d.branch);
+            }
+            break;
+        case Kind::I: break;
+        default: conduct(p,n); break;
+        }
+    }
+
+    // Iterative Kosaraju traversal keeps a long inverter chain off the stack.
+    vector<int> finish;
+    vector<bool> seen = fixed;
+    for (int i=0; i<vertices; ++i) if (!seen[i]) {
+        stack.push_back(i);
+        seen[i] = true;
+        while (!stack.empty()) {
+            int j = stack.back();
+            if (adj[j].empty()) {
+                stack.pop_back();
+                finish.push_back(j);
+            } else {
+                int k = adj[j].back();
+                adj[j].pop_back();
+                if (!seen[k]) { stack.push_back(k); seen[k] = true; }
+            }
+        }
+    }
+    for (auto it = finish.rbegin(); it != finish.rend(); ++it) if (!order[*it]) {
+        stack.push_back(*it);
+        order[*it] = *it+1;
+        while (!stack.empty()) {
+            int j = stack.back();
+            stack.pop_back();
+            for (int k : back[j]) if (!order[k]) {
+                order[k] = *it+1;
+                stack.push_back(k);
+            }
+        }
+    }
+    auto same = [&](int a, int b) { return variable(a) && variable(b) && order[a] == order[b]; };
+    auto guard = [&](int a, int b, bool transistor, bool stored = false, int gate = -1) {
+        if (a != b) probes.emplace_back(std::max(a,b), std::min(a,b), transistor, stored, gate);
+    };
+    for (const auto& d : c.devices) {
+        auto [p,n,u,v] = d.pin;
+        if (d.control >= 0 && (same(d.control,p) || same(d.control,n)))
+            guard(d.control,-1,false);
+        if ((d.kind == Kind::G || d.kind == Kind::E) &&
+            (same(u,p) || same(u,n) || same(v,p) || same(v,n))) guard(u,v,false);
+        bool transistor = d.kind == Kind::NMOS || d.kind == Kind::PMOS ||
+                          d.kind == Kind::NPN || d.kind == Kind::PNP;
+        if (transistor && (same(n,p) || same(n,u))) {
+            int gate = d.model.level == 54 || d.model.uses_osdi() ? n : -1;
+            guard(n,p,true,nonlinear_storage(d),gate);
+            guard(n,u,true,nonlinear_storage(d),gate);
+        }
+    }
+    std::sort(probes.begin(), probes.end());
+    probes.erase(std::unique(probes.begin(), probes.end()), probes.end());
+    // Keep a local drive scale for a response starting quadratically
+    // at a voltage ramp. A remote source or shared ideal rail must not
+    // conceal regeneration in a quiet part of the circuit.
+    if (std::any_of(probes.begin(), probes.end(), [](const Control& p) { return p.transistor; })) {
+        // The SCC traversal consumed every edge of adj.
+        for (const auto& d : c.devices) {
+            if (d.kind != Kind::V || d.source.wave == Wave::DC) continue;
+            for (int j : d.pin) if (j >= 0) adj[j].push_back(d.branch);
+        }
+        for (const auto& d : c.devices) {
+            for (int j : d.pin) if (j >= 0) for (int k : adj[j])
+                for (int i : d.pin) if (variable(i) && i != j) drivers.emplace_back(i,k);
+        }
+        std::sort(drivers.begin(), drivers.end());
+        drivers.erase(std::unique(drivers.begin(), drivers.end()), drivers.end());
+    }
+}
+
+vector<bool> Feedback::controllers() const {
+    vector<bool> controller(c.size());
+    for (const auto& probe : probes) if (!probe.transistor) {
+        if (probe.p >= 0) controller[probe.p] = true;
+        if (probe.n >= 0) controller[probe.n] = true;
+    }
+    return controller;
+}
+
+double Feedback::check(const Trial& trial, double error) {
+    const auto& [t,end,x,first,last,forcing,nonlinear] = trial;
+    constexpr double eps = std::numeric_limits<double>::epsilon();
+    for (auto [i,k] : drivers) drive[i] = 0;
+    for (auto [i,k] : drivers) drive[i] = std::max(drive[i], std::abs(forcing[k]));
+    // An L-stable step can damp even an unstable differential signal.
+    // Check increments of the actual control voltage. A common ramp can
+    // hide the entire excursion from independent per-node error checks.
+    const double relative = probes.empty() ? 0 : 0.2 * std::sqrt(c.opt.rtol);
+    // For a real growing mode z = lambda*h, D = a - gamma*b
+    // satisfies |D/b| = (factor/8)*z/(1 - gamma^2*z) below the
+    // stage pole. Translate the same relative limit to the change
+    // in D/h^2 between accepted and trial intervals. This stays
+    // well scaled when a quadratic response starts from rest.
+    double growth_limit = 0;
+    const double r = prior_h ? (end - t)/prior_h : 0;
+    // Limit history rescaling in both directions to the controller's
+    // maximum step growth. A distant previous sample need not be smooth.
+    if (r >= 0.2 && r <= 5 && relative < gamma) {
+        double z = relative / (factor/8 + gamma*gamma*relative);
+        double base = (1 - 2*gamma)/r;
+        // 1 - r^2 Dprev/D = 1 - (1 - gamma*z)^2/(1 + base*z).
+        growth_limit = z * (base + 2*gamma - gamma*gamma*z) / (1 + base*z);
+    }
+    // For a requested branch integral, compare trapezoidal and SDIRK
+    // mean current over each overlapping step. Their difference is
+    // (1-gamma)*D. A terminal charge allowance can hide this discrepancy
+    // in the ordinary current test. Require the current budget itself
+    // before using curvature history to take a larger step.
+    double integral_error = 0;
+    if (growth_limit > 0) {
+        for (const Query* q : sampled_charge) if (q->to > t && q->from < end) {
+            int i = q->index;
+            double tol = tolerance(c,i,std::max(std::abs(x[i]), std::abs(x[i]+last[i])));
+            double change = (1-gamma)*std::abs(first[i]-gamma*last[i]);
+            integral_error = std::max(integral_error, change/tol);
+        }
+    }
+    for (const auto& [p,n,transistor,stored,gate,swing,mean_h,prior,rate] : probes) {
+        double a = get(first,p) - get(first,n);
+        double b = get(last,p) - get(last,n);
+        // For a stable real pole gamma <= a/b <= 1. MOS terminals
+        // also have a nonlinear chord check. In mixed networks keep
+        // the unconditional G/E check for nonlinear feedback paths.
+        bool decay = b >= 0 ? a >= gamma*b && a <= b : a <= gamma*b && a >= b;
+        if (decay && (transistor || !nonlinear)) continue;
+        double excursion = std::max(std::abs(a), std::abs(b));
+        double roundoff = std::abs(get(x,p)) + std::abs(get(x,n)) +
+                          std::abs(get(last,p)) + std::abs(get(last,n));
+        double absolute = tolerance(c,p,0);
+        double limit = relative * excursion +
+                       32 * eps * roundoff + 0.02 * c.opt.rtol * absolute;
+        if (!transistor) {
+            // A controlled voltage can itself be a derivative, e.g.
+            // the drop across a coupled winding. Near an extremum its
+            // displacement vanishes as h² but charge roundoff grows as
+            // 1/h. Use only recent accepted motion of this difference.
+            // A quiescent controller has no extra allowance.
+            limit += std::min(absolute, 0.01*swing);
+        } else {
+            // Relative curvature alone asks for vanishing h at
+            // every turning point and for x ~ t² after a ramp.
+            // Use recent motion of this differential, plus local
+            // forcing for same-direction accelerating increments.
+            // Preserve the quiet-start check for sign reversals.
+            double neighbor = 0;
+            if (std::signbit(a) == std::signbit(b) && std::abs(a) < gamma * std::abs(b)) {
+                if (!drivers.empty()) neighbor = std::max(get(drive,p),get(drive,n));
+                // Nonlinear charge is differenced at rounded voltages.
+                // Below this displacement one rounding unit already
+                // exceeds the requested fraction of the increment.
+                // Cap the allowance well below the voltage tolerance.
+                if (stored && a != 0)
+                    limit = std::max(limit, std::min(0.05*c.opt.atol, eps*roundoff/relative));
+            }
+            // Near a charge-slope change, a small difference can be
+            // driven by much larger motion at a second terminal.
+            // Preserve the tighter quiet-start test and the existing
+            // five-percent absolute cap on this additional scale.
+            if (gate >= 0)
+                limit = std::max(limit, std::min(0.05*c.opt.atol, relative*swing));
+            limit += std::min(c.opt.atol, 2*c.opt.rtol*swing +
+                              0.5*std::sqrt(c.opt.rtol)*neighbor);
+        }
+        double defect = a - gamma*b;
+        double guard = std::abs(defect) / limit;
+        // Beyond the stage pole D/h^2 can look constant again.
+        // Subtract the previous endpoint slope to remove any affine
+        // drift. For a scalar mode (1-gamma)*(a-r*rate) =
+        // -(1-gamma*z)*D, so the sign test excludes that alias.
+        if (transistor && growth_limit > 0 && prior != 0 && guard > error) {
+            double bend = a - r*rate;
+            if (std::signbit(bend) != std::signbit(defect) &&
+                std::min(std::abs(bend), std::abs(defect)) > 32*eps*roundoff) {
+                double change = std::abs(defect - prior*(r*r));
+                double curvature_error = change / (std::abs(defect)*growth_limit);
+                guard = std::min(guard, std::max(curvature_error,integral_error));
+            }
+        }
+        error = std::max(error, guard);
+    }
+    return error;
+}
+
+void Feedback::commit(const Vec& first, const Vec& last, double h, bool at_corner) {
+    // Charges on all four compact MOS ports share the same terminal
+    // differences. Measure accepted motion in those differences,
+    // excluding common-mode translation and every rejected trial.
+    if (!compact_pins.empty()) {
+        std::fill(port_motion.begin(), port_motion.end(), 0);
+        for (auto [d,g,s,b] : compact_pins) {
+            double gate = get(last,g);
+            double motion = std::max({std::abs(gate-get(last,d)), std::abs(gate-get(last,s)),
+                                      std::abs(gate-get(last,b))});
+            if (g >= 0) port_motion[g] = std::max(port_motion[g], motion);
+        }
+    }
+    prior_h = at_corner ? 0 : h;
+    for (auto& [p,n,transistor,stored,gate,swing,mean_h,prior,rate] : probes) {
+        double a = get(first,p)-get(first,n), b = get(last,p)-get(last,n);
+        prior = a - gamma*b;
+        rate = b - ratio*a; // Endpoint rate times gamma*h for a linear storage state.
+        // Retain recent motion for its physical duration. A sudden
+        // cluster of tiny accepted steps near a corner should not erase
+        // it. At uniform h this is a 7/8 decay per accepted step.
+        double retention = mean_h ? 1 / (1 + h/mean_h/7) : 0;
+        double motion = std::abs(b);
+        if (gate >= 0)
+            motion = std::max(motion, port_motion[gate]);
+        swing = retention*swing + motion;
+        if (motion) mean_h += (h-mean_h)*(motion/swing);
+    }
+}
+
+} // namespace mirch::sdirk

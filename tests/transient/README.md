@@ -313,6 +313,14 @@ step selection. Verify critical results by refinement.
 
 ## Quadratic motion in a feedback path
 
+[Feedback](../../src/transient_feedback.hpp) identifies control paths
+once per circuit. The integrator calls `check` on candidate steps and
+`commit` only after acceptance. Run `python3 tools/test.py transient_feedback`
+to exercise the [guard directly](../transient_feedback/check.cpp) with
+synthetic stage increments. The checks cover sensed-current loops, local
+forcing, rejected steps, source corners, the growing-mode alias below and
+a sampled branch integral.
+
 When a control voltage starts from rest under a current ramp, the
 fractional change of its slope can be large even if SDIRK integrates
 the state exactly. Let a and b be the stage and endpoint increments

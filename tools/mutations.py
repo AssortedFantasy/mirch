@@ -25,6 +25,8 @@ FAULTS = {
     "frequency": Fault("ac_sensitivity.cpp", "experiment.frequency_contribution(qi, dphi_df);",
                        "experiment.frequency_contribution(qi, -dphi_df);",
                        "cli/gradients/ac", "filter/amp/tone.freq"),
+    "confirmation": Fault("derived.cpp", "std::max(a.confirmed_at, b.confirmed_at)",
+                          "b.confirmed_at", "cli/trig_targ", "confirmed_at"),
     "orientation": Fault("bipolar.cpp", "J be{sign*drop(b,e)", "J be{sign*drop(e,b)",
                          "unit/bipolar", "central derivative"),
     "cache": Fault("session.cpp", " || !data->deck.unchanged()", "",

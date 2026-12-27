@@ -42,7 +42,9 @@ limit, or one worker without a number. Both paths cap CLI workers at four
 and the available CPUs. Other Make recipes can run alongside these workers.
 Set `CLI_JOBS=1` on memory-limited machines or to isolate timing failures.
 Make uses `--no-build` because it has just built the executable. Replays
-with that option reuse the existing binary. Omit it after editing sources.
+with that option reuse the existing binary. For checks selected with
+`--changed` or `--since`, omit `--no-build`. The runner consults Make
+whenever those checks require a binary.
 
 On a shared Linux host at `cbc5735` with this runner and a prebuilt core,
 `taskset -c 12-15 make -s -o out/mirch -j4 cli` took 20.96 s (median of
@@ -162,9 +164,10 @@ python3 tools/mutations.py -j2
 
 [The replay](mutations.py) works in a temporary local clone of committed
 HEAD. It ignores uncommitted edits. The first command challenges the AC
-derivative. The second also reverses a transistor junction, skips deck
-invalidation and a waveform breakpoint, changes an SI prefix, drops a
-terminal charge and reports an uncertain settling time as successful.
+derivative. The second also reports a paired observation too early, reverses
+a transistor junction, skips deck invalidation and a waveform breakpoint,
+changes an SI prefix, drops a terminal charge and reports an uncertain
+settling time as successful.
 It first requires the unmodified checks to pass. Each fault must then
 produce its expected failure and diagnostic via `--changed`. The shared
 waveform source requires `--partial`. A build failure or unrelated
@@ -174,9 +177,19 @@ At `cbc5735`, negating the frequency contribution passed all four
 automatically selected checks. With a 1 V input and RC = 1 µs, the filter
 slope at its corner is −π RC / √2 ≈ −2.221441469079183 µV/Hz. The fault
 returned the opposite sign. The revised plan includes `cli/gradients/ac`,
-which detects this error. The selector changes caught all seven faults with
-`CXXFLAGS='-O1 -g0 -std=c++20' python3 tools/mutations.py -j2`.
-This small sample cannot establish detection of other faults.
+which detects this error. The selector changes caught the original seven
+faults with `CXXFLAGS='-O1 -g0 -std=c++20' python3 tools/mutations.py -j2`.
+
+A new paired measurement exposed another gap. In
+[edges.cir](../tests/trig_targ/edges.cir) the target falls at 3 ns and the
+trigger rises at 11 ns. The simulator confirms them at 4 ns and 12 ns.
+Using just the target confirmation in [derived.cpp](../src/derived.cpp)
+keeps the signed width of −8 ns but reports it at 4 ns, before the trigger.
+All seven checks selected for that file passed with the previous runner
+(SHA-256 prefix `bb3a6ef68d82`). The revised plan includes `cli/trig_targ`,
+which checks that both observations are confirmed. Replay this fault with
+`python3 tools/mutations.py confirmation`. This small sample cannot
+establish detection of other faults.
 
 To test selection on your own change history, run
 `python3 tools/test.py --since HEAD~5 --partial --plan`. Inspect which
@@ -213,6 +226,8 @@ Make discover these paths and the extra Python drivers in
 `python3 tools/test.py --plan NAME`. Add special commands or relationships
 in [the runner](test.py) only when needed. Use `COMPONENTS` for source
 stems and `INPUTS` for fixtures consumed by particular checks. Reserve
-`SHARED` for source stems needing broader review. Run
-`python3 tools/test.py tool/runner` to verify discovery, relationships,
-replay, failure capture and stale-run detection.
+`SHARED` for source stems needing broader review. CI checks that every
+tracked C++ source and header under `src/` has a recommendation, including
+partial ones. Run `python3 tools/test.py tool/runner` to verify discovery,
+relationships, partial exit status, replay, failure capture and stale-run
+detection.

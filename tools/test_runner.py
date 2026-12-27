@@ -180,6 +180,30 @@ class RunnerTest(unittest.TestCase):
         unknown.unlink()
         self.assertIn("cli/demo", self.runner("--since", "HEAD", "--partial", "--plan"))
 
+    def test_changed_requires_fresh_build(self):
+        self.checkout()
+        self.runner("demo")
+        (self.root / "src/demo.cpp").write_text("// revision after build")
+        for base in (("--changed",), ("--since", "HEAD")):
+            diagnostic = self.runner(*base, "--no-build", exit_code=2)
+            self.assertIn("Omit --no-build", diagnostic)
+        self.assertEqual(self.ran.read_text(), "unit\ncli\n")
+
+    def test_partial_parallel(self):
+        # A shared source may offer checks by itself. CI must still see an
+        # incomplete result even if all parallel CLI commands succeed.
+        cli = self.root / "tests/meter/check.py"
+        cli.parent.mkdir()
+        cli.write_text("open('out/ran','a').write('meter\\n')")
+        (self.root / "tests/check.py").write_text("GROUPS = ()")
+        self.checkout()
+        (self.root / "src/source.cpp").touch()
+        args = ("--test-jobs", "2", "--changed", "--partial", "cli/demo")
+        self.assertIn("src/source.cpp", self.runner(*args, exit_code=2))
+        self.assertCountEqual(self.ran.read_text().splitlines(), ["cli", "meter"])
+        cli.write_text("raise AssertionError('meter regression')")
+        self.assertIn("meter regression", self.runner(*args, exit_code=1))
+
     def test_inspect(self):
         self.checkout()
         (self.root / "src/unrelated.cpp").touch()
@@ -196,6 +220,32 @@ class RunnerTest(unittest.TestCase):
         self.assertNotIn("src/demo.cpp", report)
         self.assertFalse(self.ran.exists())
 
+    def test_source_recommendations(self):
+        # New implementations must have at least one useful check. Shared
+        # and optional sources can still require a separate integration run.
+        checks = runner.catalog()
+        aliases = runner.selectors(checks)
+        if (runner.ROOT / ".git").exists():
+            paths = os.fsdecode(runner.git("ls-files", "-z", "--", "src")).split("\0")
+        else:
+            paths = [str(p.relative_to(runner.ROOT)) for p in (runner.ROOT / "src").rglob("*")]
+        for path in paths:
+            if path.endswith((".cpp", ".hpp")) and (runner.ROOT / path).is_file():
+                keys, reason = runner.recommendation(path, aliases)
+                self.assertTrue(keys, f"{path} has no checks ({reason}). Add a COMPONENTS or SHARED entry.")
+        self.assertTrue(runner.recommendation("src/transient.cpp", aliases)[1])
+        if "affine" in aliases:
+            for path in ("src/parser.cpp", "src/hierarchy.cpp", "src/affine_source.hpp"):
+                keys, _ = runner.recommendation(path, aliases)
+                self.assertIn("affine", keys)
+                self.assertIn("hierarchy", keys)
+                self.assertIn("parser", keys)
+        if "transient_feedback" in aliases:
+            for path in ("src/transient.cpp", "src/transient_feedback.cpp"):
+                keys, reason = runner.recommendation(path, aliases)
+                self.assertTrue(reason, path)
+                self.assertIn("transient_feedback", keys)
+
     def test_relationships(self):
         # Exercise the real catalog too. A fake discovery tree won't catch
         # a missing CLI_EXTRA entry, renamed driver or stale alias.
@@ -203,9 +253,12 @@ class RunnerTest(unittest.TestCase):
         aliases = runner.selectors(checks)
         for path, expected in {
             "src/ac_sensitivity.cpp": ["cli/gradients/ac", "cli/ac", "unit/ports"],
+            "src/derived.cpp": ["cli/trig_targ", "unit/mi_derived"],
+            "src/meter.cpp": ["unit/meter", "cli/current", "cli/trig_targ"],
             "src/trajectory.cpp": ["cli/current", "cli/trace", "cli/profile"],
             "src/native_measure.hpp": ["cli/trig_targ", "cli/import_spice"],
             "src/stability_cli.hpp": ["cli/stability", "cli/noise"],
+            "src/hierarchy.cpp": ["cli/parser", "cli/hierarchy"],
             "src/ac_sensitivity.hpp": ["cli/gradients/ac"],
             "src/physics_ir.cpp": ["unit/compiler", "cli/compiler", "gradients/analog"],
             "src/physics_simd.hpp": ["unit/compiler", "cli/compiler"],
@@ -217,6 +270,14 @@ class RunnerTest(unittest.TestCase):
             "src/regeneration.cpp": ["unit/transient", "cli/transient"],
             "src/thermal_input.hpp": ["cli/thermal", "cli/thermistor", "cli/gradients/ac"],
             "src/noise_samples.cpp": ["cli/noise_samples"],
+            "examples/amplifier/amp.inc": ["cli/amplifier"],
+            "tests/current/pad.cir": ["cli/current", "cli/trace"],
+            "tests/import_spice/second-pair.cir": ["cli/import_spice"],
+            "tests/diagnose/last_update.cir": ["cli/diagnose"],
+            "tests/trig_targ/edges.cir": ["cli/trig_targ"],
+            "tools/study.py": ["cli/comparison", "cli/study"],
+            "bench/noise/hidden.cir": ["cli/stability"],
+            "bench/sta/timing.py": ["bench/sta"],
             "tools/modelcheck.py": ["tool/modelcheck"],
             "tools/fuzz/campaign.py": ["tool/fuzz"],
             "bench/verify/runner.py": ["bench/verify"],
