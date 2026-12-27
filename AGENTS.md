@@ -42,6 +42,12 @@ Look beyond the solver. A better experiment, a language feature that makes
 a mistake impossible, a script that exposes a hidden assumption or an
 unexpected use for someone else's mathematics can change the project.
 
+If every candidate fails, what has actually been ruled out? Try changing
+the candidate set or the evidence available to the next engineer. Time
+saved on a solve, a better design and a result another person can verify
+are different achievements. Try a [fresh handoff](bench/handoff/README.md)
+to find where the whole process fails.
+
 [Open questions](docs/frontier.md), [counterfactuals](docs/counterfactuals.md)
 and `python3 tools/challenge.py` can spark ideas. Go beyond them. If you draw
 a challenge, keep the seed. Check [existing evidence](docs/evidence.md),

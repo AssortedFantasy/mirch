@@ -13,6 +13,7 @@ the answer another way. Then see how much of the simulation you can eliminate.
 | [Analog and RF](#analog-and-rf) | Can two converged spectra miss the same pulse? |
 | [Models and uncertainty](#models-and-uncertainty) | Which new observation would settle a design dispute? |
 | [Design scripts](#design-scripts) | What can we safely reuse after a designer changes one line? |
+| [Engineering handoffs](#engineering-handoffs) | Can a new engineer discover an improvement and get someone else to verify it? |
 | [Computation](#computation) | Can radically different solvers share an electrical boundary? |
 
 These are proposals. The links take you to starting points, including
@@ -458,6 +459,53 @@ reverses the decision before running Mirch. Use a different representation
 for the [independent check](../bench/verify/README.md). Intentionally damage
 one answer to test the judge. After revealing the case, preserve it as a
 regression and describe what a genuinely new trial would have to change.
+
+## Engineering handoffs
+
+### Q41 Can a new engineer improve a design without its author?
+
+Give them the [reset problem](../bench/handoff/README.md) or an unfamiliar
+board, an approved parts list and a requirement. What do they try first?
+Can another engineer establish that the proposed change works from the
+files alone? Repeat with an interrupted study where one old result still
+looks credible after the model library changed.
+
+### Q42 What is the most valuable candidate nobody simulated?
+
+Take a [shared routing switch](../bench/pdk/SELECT.md). Require a delay
+on every active lane. Try a deliberately sparse set of sizes, then break
+the symmetry of one load. Does the best omitted design change which
+architecture you would keep? Keep the host in charge of proposing
+candidates. Can Mirch expose enough of a near miss to make the next
+experiment worth doing? Compare total engineering effort including
+verification, the new design's margin and the work spent discovering it.
+
+### Q43 Which physical change would reverse a post-layout failure?
+
+Start with [schematic and extracted cells](../examples/asap7/README.md).
+A local derivative picks out the most sensitive parasitic. Can you
+actually change that capacitance without changing coupling, resistance
+or the driver load? Try a realizable wiring intervention, repeat extraction
+if available and check another receiver. Keep discrete fin counts discrete
+when testing alternatives. Find a case where a sensitivity ranking sends
+the engineer to the wrong fix.
+
+### Q44 What can a designer learn with one more measurement?
+
+Two transformer models fit the same terminal data and disagree on
+[startup current](../bench/magnetics/README.md). What would distinguish
+them within the available bandwidth and resolution? Try a different
+initial flux or source impedance. Then include the instrument in the
+circuit. Could loading it change which explanation you would accept?
+
+### Q45 How much evidence survives a change of scale?
+
+Run the same engineering study on a machine shared by several people
+and one dedicated to a single solve. What happens to completed designs
+per hour, tail latency and energy when more threads buy an earlier first
+answer? Include failed solves, setup and verification. Try useful work
+from another domain while a large array runs. Can one user's speedup
+turn into a slowdown for both?
 
 ## What makes a result worth keeping?
 

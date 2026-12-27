@@ -10,6 +10,17 @@
   [question an assumption](docs/counterfactuals.md) or browse the
   [open questions](docs/frontier.md).
 
+## Bring a circuit problem
+
+An issue is enough. Describe what has to work, what the designer may
+change and how you would know it worked. A sketch with units or a
+sanitized netlist helps. You can leave the solution open. For example,
+[one board](bench/handoff/reset/README.md) boots normally and sometimes
+keeps stale state after losing power. How would you fix it with two parts?
+
+[Open an engineering question](https://github.com/AssortedFantasy/mirch/issues/new?template=experiment.md)
+or try [handing one off](bench/handoff/README.md) to a new contributor.
+
 ## Try to change one decision
 
 Will the [filter](examples/filter.mi) reach 90% in 5 µs? Follow the
