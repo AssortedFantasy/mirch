@@ -1,0 +1,106 @@
+"""Check the optional GF180 AC adapter against a local, unmodified cache."""
+import argparse
+from itertools import product
+import json
+import math
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from bench.gf180.passives import Passives
+
+
+def close(a, b):
+    assert math.isclose(a, b, rel_tol=2e-14), (a, b)
+
+
+def check(cache):
+    reader = Passives(cache)
+    request = dict(res='typical', mim='typical', r_length_m=20e-6, r_width_m=1e-6,
+                   c_length_m=20e-6, c_width_m=20e-6)
+
+    def bind(**edits):
+        return reader.bind(**(request | edits))
+
+    def reject(**edits):
+        try:
+            bind(**edits)
+        except ValueError:
+            return
+        raise AssertionError(f'accepted {edits}')
+
+    typical = bind()
+    r, c = typical['resistor'], typical['capacitor']
+    close(r['total_ohm'], 20786.091302555647)
+    close(r['substrate_each_F'], 8.588006936046e-16)
+    close(c['total_F'], 618.32e-15)
+    # Doubling drawn length leaves both contacts intact. Only the effective
+    # length ratio matters for body resistance and both shunts.
+    long = bind(r_length_m=40e-6)['resistor']
+    ratio = long['effective_length_m'] / r['effective_length_m']
+    close(long['body_ohm'], ratio*r['body_ohm'])
+    close(long['substrate_each_F'], ratio*r['substrate_each_F'])
+    close(long['terminal_each_ohm'], r['terminal_each_ohm'])
+    near = bind(r_length_m=20e-6-r['effective_length_m']+1e-16)['resistor']
+    assert 0 < near['body_ohm'] < 1e-6
+    close(near['total_ohm']-near['body_ohm'], 2*r['terminal_each_ohm'])
+    wide = bind(c_width_m=40e-6)['capacitor']
+    assert wide['total_F'] == bind(c_length_m=40e-6)['capacitor']['total_F']
+    close(wide['area_F'], 2*c['area_F'])
+    close(wide['perimeter_F'], 1.5*c['perimeter_F'])
+    for corner, sheet, scale in [('ff', 800, .845), ('ss', 1200, 1.155)]:
+        assert bind(res=corner)['capacitor'] == c
+        assert bind(mim=corner)['resistor'] == r
+        close(bind(res=corner)['resistor']['sheet_ohm'], sheet)
+        close(bind(mim=corner)['capacitor']['total_F'], scale*c['total_F'])
+    for invalid in [dict(analysis='tran'), dict(temp_c=26), dict(bias_v=1e-9),
+                    dict(substrate='bulk'), dict(res='fs'), dict(mim='statistical'),
+                    dict(c_width_m=0), dict(r_length_m=1e-12), dict(r_width_m=1e-9),
+                    dict(c_width_m=math.inf), dict(c_length_m=math.nan)]:
+        reject(**invalid)
+    # Never edit the cache. Reorder equivalent assignments only in memory.
+    lines = reader.sections['res']
+    index, = (i for i, line in enumerate(lines[:lines.index('.ends ppolyf_u_1k')])
+              if line.startswith('rb ') and ' ppolyf_u_1k_body ' in line)
+    prefix, value = lines[index].split(' l=r_l w=r_w ')
+    lines[index] = prefix + ' ' + value + ' l=r_l w=r_w'
+    assert bind() == typical
+    reader.sections['res_typical'].append(".lib 'sm141064.ngspice' unexpected")
+    reject()
+
+
+def check_grid(report):
+    # Independent expectations for the default fixture. A duplicate row
+    # must not compensate for a missing corner or changed frequency.
+    mos = ('typical', 'ff', 'ss', 'fs', 'sf')
+    passive = ('typical', 'ff', 'ss')
+    expected = set(product([20, 22, 24], mos, passive, passive))
+    for case in report['cases']:
+        side = case['side_um']
+        res = case['resistor']['section'].removeprefix('res_')
+        mim = case['capacitor']['section'].removeprefix('mimcap_')
+        key = (side, case['mos'], res, mim)
+        assert key in expected, key
+        expected.remove(key)
+        low, high = case['points']
+        assert (low['frequency_Hz'], high['frequency_Hz']) == (2e6, 12e6)
+        assert (abs(complex(*low['gain'])) < .96) == (side == 24 and res == mim == 'ss'), key
+        assert (abs(complex(*high['gain'])) > .80) == (side == 20 and res == mim == 'ff'), key
+        for point in case['points']:
+            for k, limit in [('gain', 1e-10), ('source_A', 1e-13)]:
+                assert abs(complex(*point[k])-complex(*point['predicted_'+k])) <= limit, (key, k)
+        if 'reordered_passed' in case:
+            assert case['reordered_passed'] == case['passed'], key
+    assert not expected, expected
+    assert [(r['side_um'], r['nominal_passed'], r['passed']) for r in report['summary']] == [
+        (20, 5, 40), (22, 5, 45), (24, 5, 40)]
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('cache', type=Path)
+    parser.add_argument('--grid', type=Path, help='report from the default filter sweep')
+    args = parser.parse_args()
+    check(args.cache)
+    if args.grid:
+        check_grid(json.loads(args.grid.read_text()))

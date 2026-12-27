@@ -1,4 +1,8 @@
-# GF180MCU MOS families
+# GF180MCU MOS families and a mixed AC filter
+
+For a loaded inverter driven through a process resistor and MIM capacitor,
+[screen the filter at independent MOS and passive corners](FILTER.md).
+That zero-bias AC workflow uses the same cache as the MOS library below.
 
 Use the [BSIM4 build](../../models/bsim4/README.md) and Python 3.10+.
 The [adapter](gf180.py) reads two files from the

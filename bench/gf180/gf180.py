@@ -46,7 +46,7 @@ def files(root, fetch=False):
 
 
 def number(text, params):
-    """Only literals, names, +, -, *, and the noise switch comparison."""
+    """Only literals, names, +, -, *, / and the noise switch comparison."""
     def read(node):
         if isinstance(node, ast.Constant) and type(node.value) in (int, float):
             return float(node.value)
@@ -58,6 +58,10 @@ def number(text, params):
             op = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul}.get(type(node.op))
             if op:
                 return op(read(node.left), read(node.right))
+            if isinstance(node.op, ast.Div):
+                denominator = read(node.right)
+                require(denominator != 0, f'zero divisor in GF180 expression {text!r}')
+                return read(node.left) / denominator
         if isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq):
             return float(read(node.left) == read(node.comparators[0]))
         raise ValueError(f'unsupported GF180 expression {text!r}')
@@ -118,9 +122,8 @@ def wrapper(section, device):
     require(forwarded == expected, f'{device} unexpected primitive {fet}')
 
 
-def cards(root, corner):
-    """Read the selected section, preserving declaration order for bin lookup."""
-    require(corner in CORNERS, f'unknown GF180 corner {corner!r}, choose from {CORNERS}')
+def source_sections(root):
+    """Check the pinned inputs before selecting MOS or passive sections."""
     files(root)
     switches, = statements((root / 'design.ngspice').read_text())
     defaults = fields(switches.removeprefix('.param '))
@@ -136,6 +139,13 @@ def cards(root, corner):
         elif current is not None:
             current.append(line)
 
+    return sections, defaults
+
+
+def cards(root, corner):
+    """Read the selected section, preserving declaration order for bin lookup."""
+    require(corner in CORNERS, f'unknown GF180 corner {corner!r}, choose from {CORNERS}')
+    sections, _ = source_sections(root)
     selected = sections[corner]
     refs = [s.split()[2] for s in selected if s.startswith(".lib 'sm141064.ngspice' ")]
     require(len(refs) == 7 and refs[-2:] == ['noise_corner', 'fets_mm'], 'unexpected library sections')
