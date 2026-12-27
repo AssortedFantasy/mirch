@@ -142,8 +142,9 @@ snapshot. [Session semantics](stream.md) cover escaping and invalidation.
   status before consuming a trace, which may be partial on failure.
 - `--generic` disables the measurement shortcuts for AC and transients.
   DC initialization still uses its independently checked shortcuts.
-  `--fold` tries [repeated components](../tests/quotient/README.md) on
-  transient decks. `--feed` tries [monotone CMOS forests](../tests/feed/README.md)
+  `--fold` tries [equal-voltage classes](../tests/quotient/coupled.md) and
+  [repeated components](../tests/quotient/README.md) on transient decks.
+  `--feed` tries [monotone CMOS forests](../tests/feed/README.md)
   and accepts mixed batches with operating points. `--logic`, `--memory`
   and `--extract` are additional solver preferences. Choose at most one.
   Only automatic and generic runs accept a full trace. Check the method

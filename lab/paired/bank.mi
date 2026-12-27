@@ -1,0 +1,9 @@
+# Two-terminal equivalent of an unloaded series string at DC.
+net rail
+supply = V(rail, 0, 1V)
+chain = R(rail, 0, 102400Ohm)
+
+experiment test {
+    bias = op()
+    current = bias.i(supply.p)
+}

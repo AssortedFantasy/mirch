@@ -72,9 +72,10 @@ def reference():
                                          f"{target:.17g} ± {budget:g}")
             if "quiet" in result and result["quiet"]["value"] != 2:
                 raise AssertionError(result)
-    # A crossing forces a joint trajectory in automatic mode.
+    # A direct scalar response must retain the small drop across regions.
     data = solve(["-", "--ask", "trip v(sense,ref) rise=1 level=60u"], deck)
-    if abs(data["results"]["trip"]["value"] - trip) > 100e-12:
+    if (data["results"]["trip"]["method"] != "difference-ramp" or
+            abs(data["results"]["trip"]["value"] - trip) > 1e-15):
         raise AssertionError(data)
 
 

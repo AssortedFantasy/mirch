@@ -13,6 +13,7 @@ import sys
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
+from check_eye import check as check_eye
 from peak import Line, solve
 
 OFF_GRID = Line(clamp=25, trip=Q("0.7"), ramp=Q("0.25"), phase=Q("0.15"))
@@ -131,6 +132,7 @@ def main():
     parser.add_argument("--show", action="store_true")
     parser.add_argument("--benchmark", action="store_true", help="time the validated CLI on Unix")
     args = parser.parse_args()
+    check_eye()
     if args.benchmark:
         benchmark()
     for line, bound, bits in [(Line(), Q("1.2"), "10101"),

@@ -1,5 +1,6 @@
 #include "simulate.hpp"
 #include "physics_models.hpp"
+#include "regions_trace.hpp"
 
 #include <cmath>
 
@@ -9,7 +10,7 @@ namespace {
 // other islands is ground. Every device, including an unprobed device,
 // belongs to exactly one island. Sampling and integration distribute
 // over subtraction on distinct time grids. A crossing or peak of a
-// difference still requires the joint trajectory.
+// difference needs either a scalar response for both terminals or a joint solve.
 class Islands {
     vector<int> parent;
 public:
@@ -102,10 +103,22 @@ bool independent(const Circuit& c, const Evaluate& evaluate, Results& out, RunSt
         });
     }
     if (sets.count == 1) return false;
-    for (const auto& q : c.queries)
-        if (q.metric != Metric::Value && q.metric != Metric::Integral)
-            sets.join(q.index,q.negative);
-    if (sets.count == 1) return false;
+    vector<int> spanning;
+    for (int i=0; i<int(c.queries.size()); ++i) {
+        const auto& q = c.queries[i];
+        if (q.metric != Metric::Value && q.metric != Metric::Integral &&
+            q.index>=0 && q.negative>=0 && sets.root(q.index)!=sets.root(q.negative))
+            spanning.push_back(i);
+    }
+    total.measured_by.resize(c.queries.size());
+    out.resize(c.queries.size());
+    regional_traces(c,spanning,out,total.measured_by);
+    for (int i:spanning) if (total.measured_by[i].empty())
+        sets.join(c.queries[i].index,c.queries[i].negative);
+    if (sets.count == 1) {
+        total.measured_by.clear();
+        return false;
+    }
 
     Lists variables(c.size(),c.size()), devices(c.size(),c.devices.size()), probes(c.size(),2*c.queries.size());
     for (int i=c.size(); i-- > 0;) variables.put(sets.root(i),i);
@@ -116,6 +129,7 @@ bool independent(const Circuit& c, const Evaluate& evaluate, Results& out, RunSt
     }
     for (int i=int(c.queries.size()); i-- > 0;) {
         const auto& q = c.queries[i];
+        if (!total.measured_by[i].empty()) continue;
         // Use the low bit to distinguish the negative leg. Keep both
         // legs in query order within their own electrical regions.
         if (q.index >= 0 && q.negative >= 0 && sets.root(q.index) != sets.root(q.negative)) {
@@ -130,8 +144,6 @@ bool independent(const Circuit& c, const Evaluate& evaluate, Results& out, RunSt
     Circuit part;
     part.opt = c.opt;
     total.method = "independent";
-    total.measured_by.resize(c.queries.size());
-    out.resize(c.queries.size());
     auto prepare = [&](int group, int other = -1) {
         part.nodes = 0;
         part.names.clear();

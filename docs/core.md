@@ -24,8 +24,10 @@ For a coupled nonlinear path use [this mixed buffer](../models/mixed/README.md).
    and observations. [Independent regions](../src/regions.cpp) split
    components sharing only ground. Every component is checked, even if
    unobserved. A sample or integral distributes over subtraction. A peak
-   or crossing generally does not. A specialized evaluator may decline
-   before solving. Preserve a genuine failure after it accepts the problem.
+   or crossing can use [two scalar responses](../tests/regions/README.md)
+   on the union of their drive knots, or require a joint solve. A
+   specialized evaluator may decline before solving. Preserve a genuine
+   failure after it accepts the problem.
 4. [DC](../src/dc.cpp) obtains bias or a consistent initial state.
    [Transient integration](../src/transient.cpp) advances the physical
    equations. [AC](../src/ac.cpp) linearizes them at the operating point.

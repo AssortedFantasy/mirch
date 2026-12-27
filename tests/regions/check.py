@@ -1,4 +1,5 @@
 """An added circuit can fail on its own merits, but must not corrupt its neighbors."""
+from math import exp, expm1, log, sqrt
 from pathlib import Path
 import json
 import subprocess
@@ -75,3 +76,152 @@ for pair in (reference+pulse, pulse+reference):
         assert abs(results[name+"_diff"]["value"] - expected) < 1e-14
         assert abs(results[name+"_rev"]["value"] + expected) < 1e-14
         assert results[name+"_diff"]["method"].startswith("difference(pulse-rc,")
+
+
+def near(row, name, target, budget):
+    item = row["results"][name]
+    assert item["status"] == "ok" and abs(item["value"] - target) <= budget, (name, item, target)
+
+
+# The pulse has a billionth arrival, even with an external comparator.
+# Changing the orientation flips edge direction and exchanges extrema.
+for pair in (reference+pulse, pulse+reference):
+    row = run(pair + """.measure up v(out,ref) rise=1000000000 level=.25
+.measure rev v(ref,out) fall=1000000000 level=-.25
+.measure negative v(ref,out) min
+""")
+    for name in ("up", "rev"):
+        near(row, name, row["results"]["riseN"]["value"], 2e-15)
+    near(row, "negative", .25-row["results"]["high"]["value"], 1e-14)
+    assert row["stats"]["steps"] == 0
+
+
+# The first maximum falls inside B's ramp, after A enters its
+# hold. A' = B' gives a quadratic in z = exp(-(t-1.1 ns)/2 ns).
+def deficit(ramp, tau):
+    return -expm1(-ramp/tau)*tau/ramp
+
+
+def rising(t, ramp, tau, initial):
+    settled = (t+tau*expm1(-t/tau))/ramp if t <= ramp else 1-deficit(ramp, tau)*exp(-(t-ramp)/tau)
+    return settled + initial*exp(-t/tau)
+
+
+def diff(t, x=0, y=0):
+    return rising(t, 1, 1, x)-rising(t-1.1, .7, 2, y)
+
+
+skew = (tests / "regions/skew.cir").read_text()
+row = run(skew)
+assert row["stats"]["regions"] == {"pulse-rc": 2} and row["stats"]["steps"] == 0
+assert all(item["method"] == "difference-periodic" for item in row["results"].values())
+z = 2/(1+sqrt(1+4*.7*deficit(1, 1)*exp(-.1)))
+near(row, "pos", diff(1.1-2*log(z)), 1e-14)
+
+
+# Superpose the last falling and rising ramps, then sum prior
+# periods geometrically. Startup vanishes long before cycle 10^9.
+def low(up, down, tau):
+    return (deficit(down, tau)*exp(-(10-up-4-down)/tau)
+            - deficit(up, tau)*exp(-(10-up)/tau)) / -expm1(-10/tau)
+
+
+def root(f, left, right):
+    assert f(left) < 0 < f(right)
+    for _ in range(64):
+        mid = (left+right)/2
+        if f(mid) > 0:
+            right = mid
+        else:
+            left = mid
+    return left
+
+
+turn_on = root(lambda t: rising(t, 1, 1, 0)-.35, 0, 1.0)
+near(row, "first", turn_on*1e-9, 2e-23)
+x, y = low(1, 1, 1), low(.7, 2, 2)
+on = root(lambda t: diff(t, x, y)-.35, 1.1, 1.5)
+off = root(lambda t: .35-diff(t, x, y), 2, 4)
+near(row, "million", .01+(on-10)*1e-9, 5e-18)
+near(row, "billion", 10+(on-10)*1e-9, 2e-15)
+near(row, "late", 10+(off-10)*1e-9, 2e-15)
+
+# Equality at t=0 contributes no arrival. The billionth fall is in
+# the window. The billionth rise would be in the next cycle.
+zero = run(skew.replace("level=.35", "level=0"), "incomplete")
+assert zero["results"]["billion"]["status"] == "no_crossing_in_window"
+assert zero["results"]["first"]["value"] > 10e-9
+assert zero["results"]["late"]["status"] == "ok"
+
+# Two frequencies share a 20 ns superperiod. Compare both cases
+# to direct joint integration for 10 fast cycles, including the
+# clipped final minimum. One ULP of frequency drift cannot be folded.
+for second in ("10n", "20n"):
+    short = (skew.replace("2n 4n 10n", "2n 4n "+second)
+             .replace("10 maxsteps=30", "100n rtol=1e-7")
+             .replace("1000000000", "10").replace("1000000", "5")
+             .replace("9.99999999", "90n"))
+    answer, reference_run = run(short), run(short, "ok", "--generic")
+    assert answer["stats"]["steps"] == 0
+    for name, item in reference_run["results"].items():
+        near(answer, name, item["value"], 2e-15 if item["unit"] == "s" else 2e-6)
+drift = run(skew.replace("2n 4n 10n", "2n 4n 10.000000000000002n"), "failed")
+assert drift["error"]["code"] == "E_STEPS", drift
+
+# A 50% duty cycle has a primitive deviation from its mean of
+# range <= 2.5 ns. Integrating by parts bounds the total ripple below
+# 2.5 ns * (1/1 ms + 1/2 ms). The mean reaches 1/8 V at 2 ms * ln(2),
+# deep in the interior of the billion cycles.
+slow = run("""Va p 0 pulse(0 1 0 1n 1n 4n 10n)
+Ra p a 1k
+Ca 0 a 1u
+Vb 0 n pulse(0 -1 0 1n 1n 4n 10n)
+Rb n b 2k
+Cb b 0 1u
+.tran to=10 maxsteps=30
+.measure peak v(a,b) max
+.measure before v(a,b) max to=100u
+.measure after v(a,b) max from=1
+""")
+near(slow, "peak", .125, 3.75e-6)
+near(slow, "before", .5*(exp(-.05)-exp(-.1)), 3.75e-6)
+near(slow, "after", 0, 3.75e-6)
+
+# PWL knots on different grids. Count the arrival at a plateau
+# once, even if the closed measurement window begins there.
+knots = """Va a 0 pwl(0 0 1 1 2 1 3 0 4 1 5 0)
+Vb b 0 pwl(0 .25 2 .25 3 .5 4 .5 6 0)
+.tran to=6
+.measure hit v(a,b) rise=1 level=.75 from=1 to=2
+.measure back v(b,a) rise=1 level=.5
+.measure dip v(a,b) min from=1.5 to=4
+.measure twice v(a,b) rise=2 level=0
+"""
+knotted = run(knots)
+for name, target in [("hit", 1), ("back", 3), ("dip", -.5), ("twice", 3.5)]:
+    near(knotted, name, target, 1e-15)
+    assert knotted["results"][name]["method"] == "difference-ramp"
+
+# A single coupling path, however small, invalidates the split.
+# A failure in an unrelated region must still reach the caller.
+assert run("Cc a b 1e-18\n"+skew, "failed")["error"]["code"] == "E_STEPS"
+bad = run(skew+"Vx broken 0 0\nVy broken 0 1\n", "failed")
+assert "broken" in bad["error"]["message"]
+
+# An independent reference cannot justify interpolating a jump. A
+# driven inductor and the dependent source need the joint restart.
+jump = run("""Vref ref 0 400
+Vbus bus 0 400
+Iforce 0 x pwl(0 0 1u 1u)
+L1 x 0 1m
+Ecopy out bus x 0 1
+Rload out bus 1k
+.tran to=1u
+.measure early v(out,ref) at=1f
+.measure trip v(out,ref) rise=1 level=500u
+.measure late v(out,ref) at=100n
+""", "incomplete")
+assert jump["stats"]["method"] == "sdirk2"
+assert jump["results"]["early"]["status"] == "unresolved_jump"
+assert jump["results"]["trip"]["status"] == "uncertain_crossing"
+near(jump, "late", .001, 1e-12)

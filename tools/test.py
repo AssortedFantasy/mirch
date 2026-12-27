@@ -165,6 +165,8 @@ def affected(path, by_name):
         return ("smoke",)
     if path.startswith("examples/mi/probe/"):
         return ("mi_components",)
+    if path.startswith("tests/regions/"):
+        return ("regions",)
     if path == "tests/logic/race.cir":
         return ("logic",)
     if path.startswith("python/mirch/") or path == "bench/session/study.py":

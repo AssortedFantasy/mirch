@@ -1,0 +1,17 @@
+# Select one of two RC timing modes on an existing board.
+# The four link resistances belong to the board, not to the mode.
+param trim = 20Ohm
+param load = 1nF
+net drive, p, q, r, s, out
+a = R(drive, p, 95Ohm)
+b = R(p, q, 95Ohm)
+c = R(q, r, 95Ohm)
+d = R(r, s, 95Ohm)
+link = R(s, out, trim)
+cap = C(out, 0, load)
+
+experiment test {
+    input = V(drive, 0, 1V)
+    step = tran(stop=1us, start=discharged)
+    half = crossings(step.v(out), rising=500mV).first
+}
