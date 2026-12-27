@@ -2,7 +2,7 @@
 #include "magnetics.hpp"
 #include "storage.hpp"
 #include "compiled_plan.hpp"
-#include "dc.hpp"
+#include "dc_balance.hpp"
 #include "initial_tangent.hpp"
 #include "bipolar.hpp"
 #include "nodal_linear.hpp"
@@ -93,6 +93,8 @@ struct Problem {
     Vec seed;
     DCNodes* refined = nullptr;
     bool wide_result = false;
+    double rmin = infinity, rmax = 0;
+    int drives = 0;
     vector<const Device*> ic, inductors, diodes, bipolars, physics_devs, mos;
     vector<bool> fixed_current;
     struct Capacitor {
@@ -106,6 +108,13 @@ struct Problem {
         vector<const Device*> caps;
         for (auto& d : c.devices) {
             switch (d.kind) {
+            case Kind::R:
+                rmin = std::min(rmin,d.value);
+                rmax = std::max(rmax,d.value);
+                break;
+            case Kind::I:
+                ++drives;
+                break;
             case Kind::V:
                 network.join(d, d.source.at(0, d.value), given ? slope(d.source) : 0);
                 break;
@@ -227,8 +236,9 @@ struct Problem {
         return false;
     }
 
-    void evaluate(const Vec& x, System& s, double shunt, Vec& scale) const {
-        if (refined && !refined->v.empty()) stamp_refined(c,x,*refined,s,scale);
+    void evaluate(const Vec& x, System& s, double shunt, Vec& scale, DCBalance* dc = nullptr) const {
+        if (dc) stamp_balanced(c,x,refined && !refined->v.empty() ? refined : nullptr,s,scale,*dc);
+        else if (refined && !refined->v.empty()) stamp_refined(c,x,*refined,s,scale);
         else stamp(c, x, 0, s, &scale);
         if (!inductors.empty()) {
             std::erase_if(s.df, [&](Entry e) {
@@ -343,7 +353,7 @@ struct Residual {
     int row = -1;
     double scaled = 0;
     double physical = 0;
-    bool amps = false;
+    bool amps = false, cut = false;
 };
 
 double voltage_limit(double scale) {
@@ -388,7 +398,7 @@ Residual worst(const Problem& p, const Vec& x, const System& s, Vec& scale) {
         string name = r.row < c.size() ? c.names[r.row] : p.ic[r.row-c.size()]->name;
         string where = r.row < c.size() ? diagnostic::connected(c,r.row)
                                        : p.ic[r.row-c.size()]->origin;
-        msg << ". Largest residual at " << name << " is "
+        msg << ". Largest residual " << (r.cut ? "across weak returns around " : "at ") << name << " is "
             << diagnostic::quantity(r.physical,r.amps ? "A" : "V")
             << " (" << r.scaled << " times the limit).";
         if (!where.empty()) msg << " Check " << where << ".";
@@ -402,7 +412,9 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
     System s;
     NodalLinear linear;
     if (!p.diodes.empty() || !p.physics_devs.empty()) linear.prepare(p.c);
-    Vec scale, dx, previous;
+    std::unique_ptr<DCBalance> dc;
+    if (!p.given && !shunt) dc = DCBalance::make(p.c,p.rmin,p.rmax,p.drives);
+    Vec scale, dx, previous, rest;
     const bool direct = (use_compiled_plan(p.c) && shunt == 0 && !p.given && p.inductors.empty() && p.dynamic.empty());
     std::unique_ptr<CompiledPlan> plan;
     if (direct) plan = std::make_unique<CompiledPlan>(p.c);
@@ -414,8 +426,16 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
         // Once a retry starts, use the scalar stamps for refined drops.
         const bool packed = direct && !(wide && !wide->v.empty());
         if (packed) plan->evaluate_direct(x, 0, 0, s, &scale, false);
-        else p.evaluate(x, s, shunt, scale);
+        else p.evaluate(x, s, shunt, scale, dc.get());
         auto residual = worst(p, x, s, scale);
+        if (dc) for (int k : dc->roots) {
+            double limit = 1e-15 + 1e-10*dc->magnitude[k];
+            double ratio = std::abs(dc->external[k])/limit;
+            if (!std::isfinite(limit) || !std::isfinite(ratio))
+                throw Error("E_NONFINITE", "Nonfinite DC return current.");
+            if (ratio > residual.scaled)
+                residual = {k,ratio,dc->external[k],true,true};
+        }
         if (iteration && !p.nonlinear && residual.scaled <= 1) return;
         if (iteration >= (p.nonlinear ? max_iterations : 2)) failure(p, residual, iteration, shunt);
         dx = s.f;
@@ -424,7 +444,8 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
         // Require a solvable original Jacobian even at an exact zero-residual
         // initial guess. A shunt-only solution must never escape to the caller.
         try {
-            linear.solve(p.c,s,0,dx,stats,x,0);
+            if (dc && !dc->roots.empty()) dc->solve(s.df,dx,rest,stats);
+            else linear.solve(p.c,s,0,dx,stats,x,0);
         } catch (const LinearFailure& e) {
             if (!diagnose) throw;
             if (packed) {
@@ -519,13 +540,14 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
         // Below one ulp of common mode, rounding the node sum can erase
         // an entire branch current. Preserve the correction until after
         // subtraction, using the same device stamps and physical checks.
-        if (wide && wide->v.empty() && (shunt || p.wide_result) && iteration &&
-            (!p.nonlinear || small) && residual.scaled > 1)
+        if (wide && wide->v.empty() && (shunt || p.wide_result) &&
+            (!rest.empty() || (iteration && (!p.nonlinear || small) && residual.scaled > 1)))
             wide->v.assign(x.begin(),x.begin()+p.c.nodes);
         int i = 0;
         if (wide && !wide->v.empty()) {
             for (; i<p.c.nodes; ++i) {
                 wide->v[i] += damping*dx[i];
+                if (!rest.empty()) wide->v[i] += damping*rest[i];
                 x[i] = double(wide->v[i]);
                 if (!std::isfinite(x[i])) throw Error("E_NONFINITE", "Nonfinite DC voltage.");
             }

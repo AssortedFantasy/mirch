@@ -3,9 +3,10 @@
 Run `python3 tests/ac/check.py` from the repository root after building
 `out/mirch`. It checks a 10,000-Q resonator, feedback gain, source polarity,
 a biased MOS stage against a centered DC slope, a loaded ladder and a
-shuffled tree with a cycle added.
+shuffled tree with a cycle added. It also exercises coupled buses,
+current injection and differential probes across near shorts.
 
-## Two AC methods
+## Generic and tree methods
 
 The generic solver computes a DC operating point, forms the derivatives of
 current and charge at that bias, and solves `(G + jωC)x = b` with adjacent
@@ -23,15 +24,57 @@ to its parent, and store g/(g+Y). This avoids cancellation in
 `g - g²/(g+Y)`. At the root the input current is known. A reverse pass
 multiplies each parent voltage by the stored factor to recover its children.
 A third pass checks both real and imaginary KCL at every original node with
-a componentwise backward error limit of 1e-10. Unsupported cases, cycles
-and failed checks fall back to the generic method. Use `--generic` to force
-that method. The tree method takes linear time and space.
+a componentwise backward error limit of 1e-10. A cycle can still use the
+mesh method. Otherwise a failed tree check returns to the generic method.
+Use `--generic` to force that method. The tree method takes linear time and space.
 
 With 1 V across 10⁻¹⁶ Ω and 1 Ω in series, rounded node voltages can lose
 the entire current. The tree recursion retains the branch current and
 computes drops on adjacent nodes directly from the loaded admittance.
 Both methods recover 1 A and 10⁻¹⁶ V in this example. Nonadjacent tree
 probes can still lose very small differences.
+
+## Coupled RC networks
+
+The [mesh solver](../../src/ac_mesh.cpp) accepts passive networks with
+distinct grounded voltage sources and zero DC drive. Alternatively use
+one grounded AC current source with optional zero-volt ammeters to ground.
+A single voltage source driving a tree still gets the tree method above.
+Look for `stats.method=ac-mesh` in the response.
+
+The solver removes a free node in order of fewest remaining neighbors.
+If the node has branches of admittance `y[j]` and `S = sum(y)`, add
+`y[j] y[k] / S` between each pair of its neighbors. Ground is a neighbor
+too. A current injection `I` passes `I y[j] / S` to neighbor j. This
+is exact elimination in complex arithmetic. Each frequency reuses the
+order and edge indices in a [fixed binding](../../docs/stream.md#sweep-a-frequency).
+All admittances and drops are computed anew.
+
+To measure a voltage difference, include a zero-admittance branch in
+the graph. In reverse order recover each branch drop from known drops
+between the remaining neighbors,
+
+```text
+V[i] - V[j] = (I + sum_k y[k] (V[k] - V[j])) / S
+```
+
+This retains a 10⁻²⁰ V difference between two nodes which both round to
+1 V in the [contact test](check.py). Source currents use compensated
+sums over original devices, including parallel branches. The solver checks
+node current balance using those original connections and the reduced
+boundary currents. It checks voltage consistency on every edge including
+fill. Both checks use a relative tolerance of 10⁻¹⁰ on sums of complex
+one-norms. As with the tree check, a small residual gives no guarantee of
+relative accuracy on a nearly cancelled measurement.
+
+The generic method takes over on unsupported inputs, extreme admittance
+ranges, failed checks and large fill. A star may have at most 128 live
+neighbors besides ground. The schedule may store up to 64 pairs per
+initial edge slot on average, including one ground slot per node, and
+at most 2²⁴ pairs in total. A differential probe can change the order
+or tip a graph over one of those limits. Compare an
+[eight-wire bus](../../bench/ac/README.md#coupled-wires) with a bridge
+added and removed.
 
 ## Weak returns and near shorts
 

@@ -77,3 +77,9 @@ timings overlapped and the changed dense refactorization broke exact replay
 of a small checked RC example by one ulp. The simpler implementation keeps
 the general guarded sparse refactorization. With one Newton solve per grid,
 transporting and consuming hundreds of individual results now matters.
+
+## Coupled wires
+
+Run `python3 bench/ac/bus.py` to try the
+[RC mesh solver](../../tests/ac/README.md#coupled-rc-networks).
+The script uses only the core build and the Python standard library.

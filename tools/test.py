@@ -171,6 +171,8 @@ def affected(path, by_name):
         return ("decision",)
     if path == "bench/refpaths.py":
         return ("bench/refpaths", "bench/rc")
+    if path == "bench/ac/bus.py":
+        return ("ac",)
     if path == "bench/linear/build.py":
         return ("bench/linear-anchors",)
     if path == "bench/decision/threshold.py":

@@ -5,7 +5,7 @@
 #include "level1_bias.hpp"
 #include "bipolar.hpp"
 #include "compiled_plan.hpp"
-#include "dc.hpp"
+#include "dc_balance.hpp"
 
 #include <cmath>
 
@@ -27,8 +27,9 @@ void flow(Vec& v, int p, int n, double value) {
     add(v, n, -value);
 }
 
-void current(DeviceOutput& s, Vec* currents, int p, int n, double value) {
-    flow(s.f, p, n, value);
+void current(DeviceOutput& s, Vec* currents, int p, int n, double value, DCBalance* dc = nullptr) {
+    if (dc) dc->flow(s.f,p,n,value);
+    else flow(s.f, p, n, value);
     if (currents) {
         add(*currents, p, std::abs(value));
         add(*currents, n, std::abs(value));
@@ -57,7 +58,7 @@ void capacitor(DeviceOutput& s, const Vec& x, int p, int n, double c) {
 }
 
 void diode(DeviceOutput& s, Vec* currents, const Device& d, int p, int n, double v,
-           DiodeData<double> data) {
+           DiodeData<double> data, DCBalance* dc = nullptr) {
     const auto [is, scale] = data;
     const double z = v / scale;
     // expm1 keeps tiny biases accurate. In strong forward bias scale in
@@ -65,7 +66,7 @@ void diode(DeviceOutput& s, Vec* currents, const Device& d, int p, int n, double
     const double i = z < 700 ? is * std::expm1(z) : std::exp(z + std::log(is)) - is;
     const double g = (z < -0.5 ? is * std::exp(z) : i + is) / scale;
     if (!std::isfinite(i) || !std::isfinite(g)) invalid(d);
-    current(s, currents, p, n, i);
+    current(s, currents, p, n, i, dc);
     pair(s.df, p, n, p, n, g);
 }
 
@@ -109,7 +110,7 @@ void mos(DeviceOutput& s, Vec* currents, const Device& d, const Vec& x) {
 // constant Jacobian slots, in exactly the same order as ordinary stamping.
 template<bool bind, bool packed, class Op>
 void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double time, double physics_time,
-           DeviceOutput& s, Vec* currents, const DCNodes* wide = nullptr) {
+           DeviceOutput& s, Vec* currents, const DCNodes* wide = nullptr, DCBalance* dc = nullptr) {
     const auto [p, n, cp, cn] = op.pin;
     auto drop = [&](int a, int b) {
         if constexpr (!packed) {
@@ -143,7 +144,7 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
             g = 1 / d.value;
             if (!std::isfinite(g)) invalid(d);
         }
-        current(s, currents, p, n, g * v);
+        current(s, currents, p, n, g * v, dc);
         if constexpr (bind) pair(s.df, p, n, p, n, g);
         break;
     }
@@ -153,11 +154,11 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
         else if (!s.split_storage && p != n && op.value != 0) flow(s.q, p, n, op.value*v);
         break;
     case Kind::I:
-        if (p != n) current(s, currents, p, n, d.source.at(time, op.value));
+        if (p != n) current(s, currents, p, n, d.source.at(time, op.value), dc);
         break;
     case Kind::G:
         if (p != n && cp != cn) {
-            current(s, currents, p, n, op.value * drop(cp,cn));
+            current(s, currents, p, n, op.value * drop(cp,cn), dc);
             if constexpr (bind) pair(s.df, p, n, cp, cn, op.value);
         }
         break;
@@ -166,7 +167,7 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
     case Kind::L: {
         const int k = op.branch;
         if (p != n) {
-            current(s, currents, p, n, x[k]);
+            current(s, currents, p, n, x[k], dc);
             if constexpr (bind) {
                 slope(s.df, p, n, k, 1);
                 add(s.df, k, p, 1);
@@ -197,7 +198,7 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
     case Kind::D:
         if (p != n) {
             if constexpr (packed) diode(s, currents, d, p, n, v, {op.value, op.scale});
-            else diode(s, currents, d, p, n, v, diode_data(d.model, c.opt.temp_c));
+            else diode(s, currents, d, p, n, v, diode_data(d.model, c.opt.temp_c), dc);
         }
         break;
     case Kind::NMOS:
@@ -246,14 +247,16 @@ void finish(const Circuit& c, const System& s) {
 }
 
 void assemble(const Circuit& c, const Vec& x, double time, System& s, Vec* currents,
-              const DCNodes* wide) {
+              const DCNodes* wide, DCBalance* dc = nullptr) {
     s.layout.reset();
     s.csc.reset();
     begin(c,s,currents);
     s.df.clear();
     s.dq.clear();
     DeviceOutput out(s);
-    for (const auto& d : c.devices) apply<true,false>(c,d,d,x,time,time,out,currents,wide);
+    if (dc) dc->begin();
+    for (const auto& d : c.devices) apply<true,false>(c,d,d,x,time,time,out,currents,wide,dc);
+    if (dc) dc->finish(s);
     finish(c,s);
 }
 
@@ -265,6 +268,11 @@ void stamp(const Circuit& c, const Vec& x, double time, System& s, Vec* currents
 
 void stamp_refined(const Circuit& c, const Vec& x, const DCNodes& wide, System& s, Vec& currents) {
     assemble(c,x,0,s,&currents,&wide);
+}
+
+void stamp_balanced(const Circuit& c, const Vec& x, const DCNodes* wide, System& s, Vec& currents,
+                    DCBalance& dc) {
+    assemble(c,x,0,s,&currents,wide,&dc);
 }
 
 DevicePlan::DevicePlan(const Circuit& c) : circuit(c) {

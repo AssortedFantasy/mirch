@@ -179,7 +179,10 @@ int AcSweep::assemble(const Circuit& c, Stats& stats, Results* fast) {
     if (unknowns > std::numeric_limits<int>::max() / 2)
         throw Error("E_AC_SIZE", "AC system exceeds the matrix index range");
 
-    if (fast && !lines && tree_ac(c, ports, *fast, stats)) return 0;
+    if (fast && !lines) {
+        if (!mesh && tree_ac(c, ports, *fast, stats)) return 0;
+        if (ports.empty() && solve_mesh(c, omega, *fast, stats)) return 0;
+    }
     if (coupled) check_winding_constraints(c);
 
     // Linearize F + dQ/dt = B. With exp(+j omega t) the complex matrix

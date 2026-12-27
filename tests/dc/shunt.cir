@@ -1,0 +1,8 @@
+Idiff b a 1
+Rshunt a b 1m
+Ra a 0 1t
+Rb b 0 1t
+.op
+.measure plus v(a)
+.measure minus v(b)
+.measure drop v(a,b)

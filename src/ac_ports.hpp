@@ -22,6 +22,10 @@ struct AcSweep {
     // Return the number of complex unknowns, including line and ladder
     // ports. A supplied fast path can instead fill answers and return zero.
     int assemble(const Circuit&, Stats&, Results* fast = nullptr);
+    struct Mesh;
+    std::shared_ptr<const Mesh> mesh;
+    bool mesh_declined = false;
+    bool solve_mesh(const Circuit&, double omega, Results&, Stats&);
     Results solve(const Circuit&, Stats&, bool generic);
 };
 
