@@ -6,7 +6,7 @@
    two-stage CMOS op-amp sizing directly on moving UGF >= 25 MHz,
    PM(UGF) >= 70 deg, A0(1 kHz) >= 70 dB, Isup <= 320 uA, followed by an
    unseen-change robustness challenge (load, extracted parasitics, corners)
-   and an explicit infeasible-spec report.
+   and a bounded search with tighter specifications.
 2. --sweep: 101-point nonlinear Bode sensitivity sweep comparing cold
    per-frequency solves against --stream --reuse (reusing DC bias and DC
    adjoint factorization), including bias-edit, undo, and topology-change
@@ -117,7 +117,7 @@ def map_log_grad(derivs, vals):
 def analyze_unity_crossings(mirch, deck_path, extra_edits=(), f_lo=1e3, f_hi=1e9, points=97, max_steps=12):
     """Bracket unity-gain crossings across a finite Bode grid, unwrap phase
     continuously, refine the active downward crossing with Newton-secant using
-    zero-cost frequency_derivative, and compute exact implicit moving-crossover
+    frequency_derivative from the adjoint, and compute exact implicit moving-crossover
     derivatives d(log UGF)/d(log p) and d(PM(UGF))/d(log p).
 
     Explicitly distinguishes:
@@ -404,7 +404,7 @@ def run_size(mirch):
         log_d_pm_fixed = map_log_grad(init_x["fixed_pm_derivatives"], vals)
 
         print(f"\nInitial design: UGF={init_ugf/1e6:.2f} MHz, PM(UGF)={init_pm:.2f} deg "
-              f"(critically underdamped; {init_x['crossing_count']} unity crossing)")
+              f"({init_x['crossing_count']} unity crossing)")
         print("Fixed-frequency vs moving-crossover PM sensitivity (deg per +100% log change):")
         print(f"  {'Var':8s} {'Fixed-f dPM':>13} {'Moving dPM':>13} {'Fresh-FD dPM':>14} {'d(log UGF)':>12} {'Sign flip?':>11}")
         max_pm_err = 0.0
@@ -632,13 +632,16 @@ def run_size(mirch):
             sx = analyze_unity_crossings(mirch, sc_ac, all_ed)
             sa0 = 20.0 * math.log10(sl["gain"]["value"])
             sisup = -so["isup"]["value"]
-            sugf = sx["ugf_hz"] if sx["status"] == "ok" else 0.0
-            spm = sx["pm_deg"] if sx["status"] == "ok" else float("nan")
-            passed = (sx["status"] == "ok" and sa0 >= 70.0 and sugf >= 25e6 and spm >= 70.0 and sisup <= 320e-6)
-            tag = "PASS" if passed else "BREACH"
-            print(f"  {sname:26s} {sa0:9.2f} {sugf/1e6:10.2f} {spm:10.2f} {sisup*1e6:10.1f} {tag:>10}")
-            robust_rows.append({"scenario": sname, "a0_db": sa0, "ugf_mhz": sugf / 1e6,
-                                "pm_deg": spm, "isup_ua": sisup * 1e6, "passed": passed})
+            resolved = sx["status"] == "ok"
+            sugf = sx["ugf_hz"] / 1e6 if resolved else None
+            spm = sx["pm_deg"] if resolved else None
+            passed = (sa0 >= 70.0 and sugf >= 25 and spm >= 70.0 and sisup <= 320e-6) if resolved else None
+            tag = ("PASS" if passed else "BREACH") if resolved else sx["status"]
+            margins = f"{sugf:10.2f} {spm:10.2f}" if resolved else f"{'-':>10} {'-':>10}"
+            print(f"  {sname:26s} {sa0:9.2f} {margins} {sisup*1e6:10.1f} {tag:>10}")
+            robust_rows.append({"scenario": sname, "a0_db": sa0, "ugf_mhz": sugf,
+                                "pm_deg": spm, "isup_ua": sisup * 1e6,
+                                "crossover_status": sx["status"], "passed": passed})
 
         # 1e. Tight-target bounded search check: demand UGF >= 200 MHz at Isup <= 100 uA
         inf_vals, inf_low, inf_op, inf_cx, inf_steps = run_optimizer(
@@ -656,10 +659,12 @@ def run_size(mirch):
             inf_cx["status"] == "ok" and inf_a0_db >= 70.0 and
             inf_ugf >= 200e6 and inf_pm >= 75.0 and inf_isup <= 100e-6
         )
-        assert not found_feasible
+        outcome = "feasible point found" if found_feasible else "no feasible point found in this run"
+        margins = (f"UGF={inf_ugf/1e6:.2f} MHz, PM={inf_pm:.2f} deg"
+                   if inf_cx["status"] == "ok" else inf_cx["status"])
         print(f"\nTight-target search check (A0>=70 dB, UGF>=200 MHz, PM>=75 deg, Isup<=100 uA):")
-        print(f"  Status: no feasible point found in this run ({inf_steps} local steps; "
-              f"best reached: A0={inf_a0_db:.2f} dB, UGF={inf_ugf/1e6:.2f} MHz, PM={inf_pm:.2f} deg, "
+        print(f"  Status: {outcome} ({inf_steps} local steps; "
+              f"A0={inf_a0_db:.2f} dB, {margins}, "
               f"Isup={inf_isup*1e6:.1f} uA; saturated bounds: {saturated})")
 
         return {
@@ -672,11 +677,12 @@ def run_size(mirch):
             "final": {"a0_db": fa0_db, "ugf_mhz": fugf / 1e6, "pm_deg": fpm, "isup_ua": fisup * 1e6},
             "robustness": robust_rows,
             "tight_target_run": {
-                "status": "no_feasible_point_found",
+                "status": "feasible_point_found" if found_feasible else "no_feasible_point_found",
+                "crossover_status": inf_cx["status"],
                 "found_feasible": found_feasible,
                 "best_a0_db": inf_a0_db,
-                "best_ugf_mhz": inf_ugf / 1e6,
-                "best_pm_deg": inf_pm,
+                "best_ugf_mhz": inf_ugf / 1e6 if inf_cx["status"] == "ok" else None,
+                "best_pm_deg": inf_pm if inf_cx["status"] == "ok" else None,
                 "best_isup_ua": inf_isup * 1e6,
                 "saturated_bounds": saturated,
             },
@@ -925,7 +931,7 @@ def main():
     if args.report:
         out_path = Path(args.report)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(report, indent=2) + "\n")
+        out_path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
 
 
 if __name__ == "__main__":
