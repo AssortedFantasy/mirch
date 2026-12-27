@@ -538,8 +538,9 @@ def main():
         if args.reuse:
             base.append("--reuse")
         if args.direct:
-            with batches([*base, "--stream", "--inspect"], args.timeout, inspect=True) as read:
-                plan, queries = cli.build(args, inputs, read)
+            with batches([*base, "--stream", "--inspect", "--experiment-only"],
+                         args.timeout, inspect=True) as read:
+                plan, queries, imports = cli.build(args, inputs, read)
             root = Path.cwd()
         else:
             path = Path(args.input)
@@ -556,6 +557,8 @@ def main():
             result["osdi"] = args.osdi[0]
         if args.direct:
             result["queries"] = queries
+            if imports:
+                result["model_imports"] = imports
         if args.explain or (args.direct and not args.json):
             cli.explain(result)
         else:

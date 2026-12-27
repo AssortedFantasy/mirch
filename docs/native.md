@@ -138,7 +138,9 @@ snapshot. [Session semantics](stream.md) cover escaping and invalidation.
 - `--check` parses and elaborates one case. Success is silent. Convergence
   and connectivity are checked at solve time.
 - `--inspect` prints device names, source locations, pins and effective
-  values. For [replicas](../tests/parser/README.md) it shows the scaled
+  values. A crossing or settling query reports its time in seconds and
+  gives the threshold unit in `signal_unit` (V, A or K).
+  For [replicas](../tests/parser/README.md) it shows the scaled
   circuit. Use `examples/million.cir` to compare the two representations.
 - `bias DECK [DEVICE]` solves the [DC operating point](bias.md) and shows
   node voltages, signed pin currents, charges and transistor slopes.

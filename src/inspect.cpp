@@ -68,6 +68,10 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
         if (c.opt.analysis == Analysis::Tran) {
             if (q.metric == Metric::Value) out << ",\"at\":" << q.at;
             else out << ",\"from\":" << q.from << ",\"to\":" << q.to;
+            // Event times are in seconds. Their limits have the unit of
+            // the signal, including thermal nodes spelled like voltages.
+            if (q.metric == Metric::Settled || q.metric == Metric::Rise || q.metric == Metric::Fall)
+                out << ",\"signal_unit\":" << json(q.current ? "A" : q.thermal ? "K" : "V");
             if (q.metric == Metric::Settled) {
                 if (q.lower != -infinity) out << ",\"lower\":" << q.lower;
                 if (q.upper != infinity) out << ",\"upper\":" << q.upper;
@@ -125,7 +129,7 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
 }
 
 void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
-             const string& record, const string& id) {
+             const string& record, const string& id, bool experiment_only) {
     auto node = [&](int i) { return i < 0 ? string("0") : c.names[i]; };
 #if defined(MIRCH_BSIM4) || defined(MIRCH_OSDI)
     using Params = vector<std::pair<string,double>>;
@@ -154,6 +158,19 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
     inspect_experiment(c,out,design);
     if (!id.empty()) out << ",\"case\":" << json(id) << ",\"solve\":\"not_run\",\"status\":\"ok\"";
     if (!record.empty()) out << ",\"record\":" << record;
+    if (experiment_only) {
+        // The external comparison driver needs signed DC source values to
+        // convert integrated branch currents to delivered energy.
+        out << ",\"dc_voltages\":{";
+        bool comma = false;
+        for (const auto& d : c.devices) if (d.kind == Kind::V && d.source.wave == Wave::DC) {
+            if (comma) out << ',';
+            out << json(d.name) << ':' << d.value;
+            comma = true;
+        }
+        out << "}}\n";
+        return;
+    }
     out << ",\"devices\":[";
     bool first = true;
     for (const auto& d : c.devices) {

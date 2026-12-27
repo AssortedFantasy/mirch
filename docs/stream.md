@@ -224,6 +224,14 @@ prepares models. Even two contradictory voltage sources can pass this
 step. Request a simulation to find out whether the circuit solves.
 Use `--record-inputs` to include the fingerprints of the files read.
 
+For a large circuit add `--experiment-only` to `--inspect`. This keeps
+the analysis settings, observations and imports, skipping the netlist,
+bindings and model cards. The `dc_voltages` object maps each constant
+independent voltage source to its signed voltage in volts after overrides.
+A time-dependent source is absent even if all its samples have the same
+value. This is how [compare](../bench/decision/README.md) checks its
+energy conversion without transferring every device for every edit.
+
 ## Line protocol
 
 ```text

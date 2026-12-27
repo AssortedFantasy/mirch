@@ -34,7 +34,7 @@ constexpr auto usage = help::overview;
 
 struct Flags : Request {
     InputSpec input;
-    bool batch = false, check = false, inspect = false;
+    bool batch = false, check = false, inspect = false, experiment_only = false;
     bool human = false, explain = false, gradients = false, geometry = false;
     bool record = false, inputs_only = false;
     bool recording() const { return record || inputs_only; }
@@ -252,9 +252,10 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
                 // A late inspection error must not leave a partial row on the stream.
                 std::ostringstream row;
                 row << std::setprecision(17);
-                inspect(full, row, data.design(), record, id);
+                inspect(full, row, data.design(), record, id, flags.experiment_only);
                 std::cout << row.view();
-            } else if (flags.item.empty()) inspect(full, std::cout, data.design(), record);
+            } else if (flags.item.empty())
+                inspect(full, std::cout, data.design(), record, {}, flags.experiment_only);
             else if (data.typed() && describe_binding(*data.design(), flags.item)) return true;
             else describe_item(full, flags.item, data.typed());
             return true;
@@ -403,6 +404,7 @@ int main(int argc, char** argv) {
         else if (arg == "--batch" || arg == "--stream") flags.batch = true;
         else if (arg == "--check") flags.check = true;
         else if (arg == "--inspect") flags.inspect = true;
+        else if (arg == "--experiment-only") flags.experiment_only = true;
         else if (arg == "--trace" && k+1<argc) flags.trace = argv[++k];
         else if (arg.starts_with("--")) {
             std::cerr << "E_OPTION Unknown or incomplete option " << arg << ". See mirch --help.\n";
@@ -411,6 +413,10 @@ int main(int argc, char** argv) {
             flags.item = arg;
             flags.human = true;
         } else args.push_back(arg);
+    }
+    if (flags.experiment_only && (!flags.inspect || !flags.item.empty())) {
+        std::cerr << "E_OPTION --experiment-only requires inspection without an item name.\n";
+        return 2;
     }
     if (flags.inputs_only && (flags.record || flags.gradients || !flags.item.empty())) {
         std::cerr << "E_OPTION --record-inputs requires run, check, a simulation stream or full inspection without --record.\n";

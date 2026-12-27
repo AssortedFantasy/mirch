@@ -69,3 +69,28 @@ At 0.2 and 0.1 ps step caps, ngspice found minima of 338.459 and
 same BSIM-CMG module. The check uses the [two-cell error budgets](../asap7/path.md#reproduce-the-checks)
 including refinement of both engines. The earlier three-way comparison
 also checks the uniform corners against Xyce's separate CMG equations.
+
+## Does a smaller settling time mean faster recovery?
+
+Ask when the receiver stays above 350 mV until 200 ps. The comparison
+reports the model section of both stages, including the unchanged mux.
+
+```sh
+out/models/mirch --osdi out/logic/process.osdi compare out/logic/stages.mi \
+  --vary receiver.process.section tt ss --minimize ready 1ps \
+  --ask 'ready = settled(step.v(sink.Y), lower=rail/2, from=20ps, to=200ps)'
+```
+
+The mixed pair recovers about 3.04 ps earlier than the nominal pair.
+At uniform SS, `ready` is **20 ps**. The receiver was already above the
+threshold and stayed there. Keep `dip` and `recovery` in the experiment
+to tell a disappearing pulse from a faster recovery.
+
+The reference check above goes from the mixed pair to uniform SS and
+back to TT in one Python study. At TT it repeats the fifth refinement
+level of [a deck comparison](../../bench/decision/README.md), with
+a 62.5 fs step cap, relative tolerance 10⁻⁶ and absolute tolerance 10 nV.
+This exposed a Newton stall just after the select ramp started at 20 ps.
+With the short-step charge correction, Mirch found 94.1461 ps for both
+`ready` and `recovery`. The original-order ngspice trace with a 0.1 ps
+step cap has just one returning edge, at 94.1456 ps.

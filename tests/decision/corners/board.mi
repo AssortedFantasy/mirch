@@ -1,0 +1,8 @@
+components left from "pair.mi"
+components right from "pair.mi"
+net bus
+feed = V(bus, 0, pulse(0V, 1V, 0ns, 10ns, 1ns, 20ns, 50ns))
+a = left.Load(g=bus)
+b = right.Load(g=bus)
+run = tran(stop=15ns, start=dc, maxstep=500ps)
+ready = settled(run.i(feed), lower=-60uA, upper=-40uA)

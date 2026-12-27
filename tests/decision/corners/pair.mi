@@ -1,0 +1,4 @@
+models process from "models.lib" section tt
+component Load(g) {
+    d = MOS(d=g, g=g, s=0, b=0, model=process.switch, w=1um, l=1um)
+}

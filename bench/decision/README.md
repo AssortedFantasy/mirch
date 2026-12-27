@@ -53,8 +53,9 @@ It can stop when a winner is separated, or when both members of a pair
 have a clear tie, tradeoff or model overlap. It allows up to nine levels
 and reports any failed solve. Choose an explicit plan to change the controls.
 Direct comparisons use [one inspection stream](../../docs/stream.md#inspect-before-solving)
-for all edits. The driver reads one design at a time to bound memory use
-on large decks. JSON plans skip this inspection step.
+for all edits. The driver requests `--experiment-only` to check observations,
+controls and supply voltages without transferring the entire netlist for
+each edit. JSON plans skip this inspection step.
 
 Select an experiment and extend its measurements without editing the circuit.
 
@@ -73,6 +74,35 @@ Use `--mi` to select checked input for a file without the extension. A change
 to a threshold or observation window blocks the direct form. For example,
 varying `supply` here changes the `supply/2` threshold. Use an explicit plan
 if a change of measurement is deliberate.
+
+### What if one instance stayed on the old corner?
+
+The [two loads](../../tests/decision/corners/board.mi) draw current from a
+1 V ramp. Compare when each design starts drawing 40–60 µA and stays in
+that band until 15 ns. The measured supply current is negative.
+
+```sh
+deck=tests/decision/corners/board.mi
+out/mirch compare "$deck" --minimize ready 1ps --b right.process.section=ss
+out/mirch compare "$deck" --minimize ready 1ps --b right.process.section=ss left.process.section=ss
+```
+
+The first edit leaves the left device at TT and delays entry by about
+472 ps. The second makes 40 µA unreachable. At the end of the ramp,
+each diode-connected MOS draws 100 µA/V² × (1 V − Vth)². Thresholds of
+0.5 V and 0.6 V give 25 µA and 16 µA. Together they draw 41 µA in the
+mixed case and only 32 µA at uniform SS.
+
+Deck comparisons show the resolved model sections. The mixed label
+means that aliases of identical library text selected different sections.
+Such a choice can be intentional. Check `model_imports` in `--json`
+for each case's model paths, section names and library hashes. A
+[split ASAP7 path](../../examples/python/corners.md) illustrates how
+this can change whether a receiver sees a pulse at all. If your question
+requires a pulse, ask for the crossing too. A signal that never left
+the band already satisfies `settled` at the start of the window.
+
+### Process examples
 
 Try a process example after [generating the SKY130 fixtures](../pdk/README.md#which-load-fits-a-200-ps-delay-target).
 

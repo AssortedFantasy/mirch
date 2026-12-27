@@ -1,6 +1,7 @@
 """Exercise decision refinement, elimination and inconclusive outcomes."""
 
 from contextlib import redirect_stdout, redirect_stderr
+import hashlib
 import io
 import json
 import math
@@ -397,6 +398,51 @@ def test_typed(exe):
     assert run("--vary", "supply", "1V", "2V", "--minimize", "half", "1ns", code=2)["status"] == "invalid"
 
 
+def test_event_limits(exe, root):
+    # The node name alone cannot tell an ordinary voltage from a thermal rise.
+    deck = root / "hot.cir"
+    deck.write_text("""V1 @N[dt] 0 pulse(0 1 0 10n 1n 20n 50n)
+R1 @N[dt] 0 10k rth=1k
+.tran to=15n maxstep=100p
+.measure hot v(@R1[dt]) rise=1 level=.05
+.measure safe v(@R1[dt]) settled lower=.05
+.measure voltage v(@N[dt]) settled upper=1.2
+""")
+    p = subprocess.run([exe, "compare", deck, "--vary", "R1.r", "10k", "12k",
+                        "--minimize", "hot", "1ps", "--minimize", "safe", "1ps",
+                        "--minimize", "voltage", "1ps"], capture_output=True, text=True, timeout=15)
+    assert p.returncode == 1 and "crossing #1 at 50 mK" in p.stdout, p
+    assert "50 mK ≤ v(@R1[dt])" in p.stdout and "v(@N[dt]) ≤ 1.2 V" in p.stdout, p
+
+
+def test_sections(exe):
+    deck = Path(__file__).with_name("corners").absolute() / "board.mi"
+    cmd = [exe, "compare", deck, "--reuse", "--minimize", "ready", "1ps",
+           "--b", "right.process.section=ss"]
+    report = subprocess.check_output(cmd, text=True, timeout=15)
+    assert "left.process=tt right.process=ss  (mixed sections" in report, report
+    assert "-60 µA ≤ i(feed) ≤ -40 µA" in report and "through 15 ns" in report, report
+    row = json.loads(subprocess.check_output([*cmd, "--json"], timeout=15))
+    assert row["winner"] == "A" and row["queries"]["ready"]["signal_unit"] == "A"
+    digest = hashlib.sha256(deck.with_name("models.lib").read_bytes()).hexdigest()
+    for case, sections in (("A", ("tt", "tt")), ("B", ("tt", "ss"))):
+        models = row["model_imports"][case]
+        assert (models["left.process"]["section"], models["right.process"]["section"]) == sections
+        assert all(model["sha256"] == digest for model in models.values())
+        # Solve sum((V - Vth)^2) = 0.4 V². Each diode contributes 100 µA/V².
+        threshold = .5 + math.sqrt(.2) if case == "A" else .55 + math.sqrt(.1975)
+        t = row["history"][case][-1]["values"]["ready"]
+        assert math.isclose(t, threshold * 10e-9, abs_tol=1e-14), t
+
+    # Both slow devices draw only 32 µA together at the top of the ramp.
+    p = subprocess.run([*cmd, "left.process.section=SS", "--json"],
+                       capture_output=True, text=True, timeout=15)
+    slow = json.loads(p.stdout)
+    assert p.returncode == 2 and slow["winner"] is None, slow
+    assert slow["failures"]["B"]["error"]["ready"] == "not_settled"
+    assert all(item["section"] == "ss" for item in slow["model_imports"]["B"].values())
+
+
 def test_cli(exe, root, levels):
     (root / "load.cir").write_text(
         "V1 in 0 1\nR1 in out 1k\nC1 out 0 1p ic=0\n.tran to=8n init=given\n"
@@ -499,4 +545,6 @@ if __name__ == "__main__":
         test_direct(Path(sys.argv[1]).absolute(), Path(tmp))
         test_library(Path(sys.argv[1]).absolute(), Path(tmp))
         test_typed(Path(sys.argv[1]).absolute())
+        test_event_limits(Path(sys.argv[1]).absolute(), Path(tmp))
+        test_sections(Path(sys.argv[1]).absolute())
         test_input_versions(Path(sys.argv[1]).absolute(), Path(tmp), levels)
