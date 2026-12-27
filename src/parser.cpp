@@ -569,7 +569,7 @@ struct CardBinding {
                 if (desc.name == "sign") x = type == "pjf" ? -1 : 1;
                 else if (desc.stage == Stage::Model) x = field(fields, desc.name, x);
                 if ((desc.positive && x <= 0) || (desc.nonnegative && x < 0) ||
-                    (desc.name == "fc" && x >= 1) || (desc.name == "tnom" && x <= -273.15))
+                    (desc.name == "fc" && x > .95) || (desc.name == "tnom" && x <= -273.15))
                     fail("invalid JFET parameter " + desc.name, "E_RANGE");
                 data->params.push_back(x);
             }

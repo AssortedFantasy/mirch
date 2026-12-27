@@ -121,8 +121,39 @@ J1 {drain} g {source} card 2
             close("charge balance", sum(pin["q"] for pin in pins.values()), 0, 1e-25)
             qg = 4*sign*(cg*(1-math.sqrt(1.5)) + cd*(1-math.sqrt(2.5)))
             close("gate charge", pins["g"]["q"], qg, 1e-24)
-    run(deck.replace("vto=-1", "fc=1"), error="E_RANGE")
+    run(deck.replace("vto=-1", "fc=.951"), error="E_RANGE")
+    run(deck.replace("vto=-1", "pb=.01") + ".temp 125\n", error="E_RANGE")
+    run(deck.replace("vto=-1", "level=2"), error="E_MODEL")
     run(deck.replace("vto=-1", "rd=9"), error="E_FIELD")
+
+
+def junctions():
+    # Probe the channel and both PN junctions, including the continuation
+    # of depletion charge beyond FC * PB and a non-default model TNOM.
+    from reference import junction
+    for family, sign in (("njf", 1), ("pjf", -1)):
+        for t in (-40, 27, 125):
+            for vd, vg in ((.2, .45), (-.3, -.8), (0, 0), (2, -.4), (3, -2)):
+                devices = f"""* gate-driven JFET
+.temp {t}
+Vd d 0 {vd*sign}
+Vg g 0 {vg*sign} ac 1
+J1 d g 0 jmod 1.5
+.model jmod {family} (beta=.34m lambda=.04 vto=-1.3 is=1p cgs=2p cgd=5p pb=.7 fc=.4 tcv=1m bex=-1.5 xti=2 tnom=23)
+"""
+                dc = run(devices + ".op\n.measure id i(Vd)\n.measure ig i(Vg)\n")
+                ac = run(devices + """.ac freq=1Meg
+.measure dr i(Vd) real
+.measure di i(Vd) imag
+.measure gr i(Vg) real
+.measure gi i(Vg) imag
+""")
+                data = dc["results"] | ac["results"]
+                ref = junction(options.ngspice, devices)
+                for key, goal in zip(("id", "ig", "dr", "di", "gr", "gi"), ref, strict=True):
+                    # ngspice-47 uses older physical constants and nonzero GMIN.
+                    tol = 1e-15 + (2e-7 if key in ("di", "gi") else 5e-5) * abs(goal)
+                    close(f"{family} {t}C {vd=} {vg=} {key}", data[key]["value"], goal, tol)
 
 
 def equivalent():
@@ -317,6 +348,8 @@ if __name__ == "__main__":
     options = parser.parse_args()
     binding()
     jfet()
+    if options.ngspice:
+        junctions()
     equivalent()
     dynamics()
     follower()

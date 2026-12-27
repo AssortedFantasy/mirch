@@ -10,6 +10,32 @@ import subprocess
 import tempfile
 
 
+def simulate(binary, tmp, deck):
+    (tmp / "job.cir").write_text(deck)
+    proc = subprocess.run([binary.resolve(), "-n", "-b", "job.cir"], cwd=tmp,
+                          capture_output=True, text=True, timeout=30)
+    if proc.returncode or re.search(r"(?im)^\s*(error|warning|fatal)", proc.stderr + proc.stdout):
+        raise ValueError(f"ngspice failed {proc.stderr[:400]} {proc.stdout[-400:]}")
+    return proc.stdout
+
+
+def junction(binary, devices):
+    deck = devices + """.option gmin=1e-16 reltol=1e-10 vntol=1e-14 abstol=1e-18
+.control
+set numdgt=17
+op
+print i(vd) i(vg)
+ac lin 1 1Meg 1Meg
+print i(vd) i(vg)
+.endc
+.end
+"""
+    with tempfile.TemporaryDirectory() as directory:
+        output = simulate(binary, Path(directory), deck)
+    drain, gate, ydg, ygg = re.findall(r"^i\(v[dg]\) = (\S+)$", output, re.M)
+    return (float(drain), float(gate), *map(float, ydg.split(",")), *map(float, ygg.split(",")))
+
+
 def ngspice(binary, example, load, step):
     # Keep every device and source card. Translate the host analysis
     # requests only. The DC and AC input share the transient's 200 mV start.
@@ -36,12 +62,8 @@ wrdata wave.dat v(out) i(h.xamp.hdrive) i(vpos)
         fixture = fixture.replace("Rload out 0 10k", "Rload out 0 " + load[0])
         fixture = fixture.replace("Cload out 0 220p", "Cload out 0 " + load[1])
         (tmp / "follower.inc").write_text(fixture)
-        (tmp / "job.cir").write_text(deck)
-        proc = subprocess.run([binary.resolve(), "-n", "-b", "job.cir"], cwd=tmp,
-                              capture_output=True, text=True, timeout=30)
-        if proc.returncode or re.search(r"(?im)^\s*(error|warning|fatal)", proc.stderr + proc.stdout):
-            raise ValueError(f"ngspice failed {proc.stderr[:400]} {proc.stdout[-400:]}")
-        bias, ac = re.findall(r"^v\(out\) = (\S+)$", proc.stdout, re.M)
+        output = simulate(binary, tmp, deck)
+        bias, ac = re.findall(r"^v\(out\) = (\S+)$", output, re.M)
         phasor = complex(*map(float, ac.split(",")))
         lines = (tmp / "wave.dat").read_text().splitlines()
     assert lines[0].split() == ["time", "v(out)", "i(h.xamp.hdrive)", "i(vpos)"]

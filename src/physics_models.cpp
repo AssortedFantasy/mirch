@@ -544,6 +544,50 @@ PhysicsModel make_shockley_diode() {
 
 } // namespace
 
+// Temperature-dependent junction potentials and capacitances for the
+// abrupt junction. Always start from the original model card. Rebuilding
+// the compiled plan after a topology edit must not compound the correction.
+void bind_jfet_temperature(Device& d, double t) {
+    const auto& m = jfet_model();
+    const auto& card = d.model.physics_model->params;
+    auto nominal = [&](const char* name) { return card.at(m.find_param(name)); };
+    auto& values = d.physics->params;
+    auto require_positive = [&](double x, const char* name) {
+        if (!(x > 0.) || !std::isfinite(x))
+            throw Error("E_RANGE", d.origin + " " + d.name + " invalid JFET " + name +
+                        " at the specified temperature");
+        return x;
+    };
+    const double tn = nominal("tnom") + 273.15;
+    const double ratio = t / tn, area = values.at(m.find_param("area"));
+    require_positive(area * nominal("beta") * std::pow(ratio, nominal("bex")), "beta");
+    const double thermal = nominal("n") * kBoltzmannOverQ * t;
+    require_positive(area * nominal("is") * std::exp((ratio-1.)*nominal("eg")/thermal)
+                     * std::pow(ratio, nominal("xti")), "is");
+
+    constexpr double ref = 300.15;
+    auto offset = [](double k) {
+        double gap = 1.16 - 7.02e-4*k*k/(k+1108.);
+        return gap - (k/ref)*1.1150877 - 3.*kBoltzmannOverQ*k*std::log(k/ref);
+    };
+    const double pn = nominal("pb");
+    double pb = pn, scale = 1.;
+    if (t != tn && (nominal("cgs") || nominal("cgd"))) {
+        double p0 = require_positive((pn-offset(tn))*ref/tn, "reference potential");
+        pb = require_positive(p0*t/ref + offset(t), "pb");
+        auto factor = [&](double k, double p) {
+            return require_positive(1. + .5*(4e-4*(k-ref) - (p-p0)/p0), "capacitance scale");
+        };
+        scale = factor(t,pb) / factor(tn,pn);
+    }
+    values.at(m.find_param("pb")) = pb;
+    for (auto name : {"cgs", "cgd"}) {
+        double cap = nominal(name)*scale;
+        if (nominal(name)) require_positive(area * cap, name);
+        values.at(m.find_param(name)) = cap;
+    }
+}
+
 const PhysicsModel& jfet_model() {
     static const PhysicsModel model = make_jfet();
     return model;

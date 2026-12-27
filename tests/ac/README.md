@@ -39,8 +39,12 @@ probes can still lose very small differences.
 In a weakly grounded group the generic solver uses one common voltage
 and local differences. Its common equation sums the original current
 balances before elimination. When refining it, cancel internal stamps by
-column before multiplying by voltage. Independent current drives below
-√ε times the peak current are solved separately using the same factor.
+column before multiplying by voltage. Parallel current sources are combined
+as a sum of non-overlapping terms before separating drives below √ε times
+the peak current for a second solve with the same factor. Splitting earlier
+lost a 100 mV signal in the [parallel source test](check.py). Two large
+sources leave 2⁻⁵³ A, a third cancels it and the last injects 10⁻³³ A into
+10³² Ω. This numerical stress test assumes ideal current sources.
 If a passive RC solve fails the local current check, a graph traversal
 can prove that an undriven limb connects at only one voltage. The solver
 copies that voltage to the limb and checks the original equations again.

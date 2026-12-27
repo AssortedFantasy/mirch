@@ -17,6 +17,7 @@ int thermal_sink_pin(const Device&);
 
 // Declarative physical law catalog — every law written ONCE via PhysicsModel.
 const PhysicsModel& jfet_model();
+void bind_jfet_temperature(Device&, double temp_k);
 const PhysicsModel& ekv_mos_model();
 const PhysicsModel& moving_cap_model();
 const PhysicsModel& voltage_cap_model();

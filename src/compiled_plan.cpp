@@ -67,6 +67,7 @@ void prepare_physics(Circuit& c) {
             throw Error("E_MODEL", d.name + " requires the complete parameter vector for " + m.id);
         if (m.temp_k_param >= 0)
             d.physics->params[m.temp_k_param] = temp_k;
+        if (&m == &jfet_model()) bind_jfet_temperature(d, temp_k);
         const int n_int = m.num_internal_nodes();
         if (n_int > 0 && d.physics_start < 0) {
             d.physics_start = c.nodes + static_cast<int>(internal_names.size());

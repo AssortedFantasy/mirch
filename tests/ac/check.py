@@ -86,6 +86,16 @@ def opposing_conductances():
                                                   generic=True), reactive, 1e-14)
 
 
+def parallel_drives():
+    # Strong and weak sets have equal and opposite totals except for
+    # the sensor. Rounding either solve before summing loses its signal.
+    sources = ["Ibig 0 out AC 1", "Ireturn out 0 AC 0.9999999999999999",
+               f"Irest out 0 AC {2.**-53}", "Isensor 0 out AC 1e-33"]
+    for order in (sources, list(reversed(sources)), sources[1::2] + sources[::2]):
+        devices = "\n".join(order + ["Rload out 0 1e32"])
+        close("parallel source cancellation", phasor(devices, 1e3), .1, 1e-15)
+
+
 def near_short():
     devices = "Vin in 0 ac 1\nR1 in out 1e-16\nR2 out 0 1"
     for generic in (False, True):
@@ -579,6 +589,7 @@ if __name__ == "__main__":
     try:
         corner()
         opposing_conductances()
+        parallel_drives()
         near_short()
         reciprocal_returns()
         weak_returns()

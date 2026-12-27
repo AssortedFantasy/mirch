@@ -10,6 +10,7 @@
 #include <complex>
 #include <cmath>
 #include <numbers>
+#include <map>
 
 namespace mirch {
 namespace {
@@ -214,14 +215,38 @@ int AcSweep::assemble(const Circuit& c, Stats& stats, Results* fast, PoleCheck* 
     return int(unknowns);
 }
 
-Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
-    Results results;
-    int unknowns = assemble(c, stats, generic ? nullptr : &results);
-    if (!unknowns) return results;
-    Vec x(2 * unknowns), correction, weak, weak_correction;
+AcExcitation::AcExcitation(const Circuit& c, int unknowns) : x(2*unknowns) {
+    // Parallel sources can cancel *across* the strong/weak split. Defer
+    // that split until we have their net current as non-overlapping
+    // terms. FastTwoSum passes the exact rounding error to the next
+    // expansion, so even a signal below the low part can survive.
+    std::map<std::pair<int,int>, Vec> currents;
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::V) x[2*d.branch] = d.source.ac;
+        if (d.kind != Kind::I || !d.source.ac || d.pin[0] == d.pin[1]) continue;
+        int a = d.pin[0], b = d.pin[1];
+        double value = d.source.ac;
+        if (a > b) {
+            std::swap(a,b);
+            value = -value;
+        }
+        auto& terms = currents[{a,b}];
+        size_t n = 0;
+        for (double term : terms) {
+            if (std::abs(term) > std::abs(value)) std::swap(term,value);
+            double next = value + term;
+            if (!std::isfinite(next)) throw Error("E_AC_RANGE", "AC drive outside floating-point range");
+            double low = (value-next) + term;
+            if (low) terms[n++] = low;
+            value = next;
+        }
+        terms.resize(n);
+        if (value) terms.push_back(value);
+    }
+    Vec correction, weak_correction;
     double peak = 0;
-    for (const auto& d : c.devices) if (d.kind == Kind::I)
-        peak = std::max(peak,std::abs(d.source.ac));
+    for (const auto& [pins,terms] : currents)
+        if (!terms.empty()) peak = std::max(peak,std::abs(terms.back()));
     const double cutoff = peak * std::sqrt(std::numeric_limits<double>::epsilon());
     // Opposing independent currents can hide a much smaller excitation
     // before it reaches either the solve or its residual check.
@@ -236,25 +261,20 @@ Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
         }
         prior = sum;
     };
-    for (const auto& d : c.devices) {
-        if (d.kind == Kind::V) {
-            x[2*d.branch] = d.source.ac;
-        } else if (d.kind == Kind::I && d.source.ac) {
-            // Separate sources before stamping either terminal. A weak
-            // return can be dominated by cancellation even if no pair
-            // of sources shares a node.
-            bool small = std::abs(d.source.ac) < cutoff;
+    for (const auto& [pins,terms] : currents) {
+        for (double value : terms) {
+            // Keep small differential excitations separate even when a
+            // weak return spans several different pairs of terminals.
+            bool small = std::abs(value) < cutoff;
             if (small && weak.empty()) weak.resize(x.size());
             auto& drive = small ? weak : x;
             auto& error = small ? weak_correction : correction;
-            // A positive current flows out of the positive node.
-            inject(drive,error,d.pin[0],-d.source.ac);
-            inject(drive,error,d.pin[1],d.source.ac);
+            inject(drive,error,pins.first,-value);
+            inject(drive,error,pins.second,value);
         }
     }
     // Normalize each injection, retaining the part rounded out of a large
     // local drive. It can be the entire net current of a contact group.
-    Vec residual_drive;
     for (size_t j=0; j<correction.size(); ++j) {
         double a = x[2*j], b = correction[j], sum = a + b;
         double low = std::abs(a) >= std::abs(b) ? (a-sum)+b : (b-sum)+a;
@@ -265,6 +285,13 @@ Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
         x[2*j] = sum;
     }
     for (size_t j=0; j<weak_correction.size(); ++j) weak[2*j] += weak_correction[j];
+}
+
+Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
+    Results results;
+    int unknowns = assemble(c, stats, generic ? nullptr : &results);
+    if (!unknowns) return results;
+    auto [x,residual_drive,weak] = AcExcitation(c,unknowns);
     // Reuse the same factor and check each excitation independently.
     AcDrives drives(c,matrix,*factor);
     auto tail = drives.solve(x,stats);

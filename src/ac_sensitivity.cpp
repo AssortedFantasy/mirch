@@ -721,46 +721,7 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
     }
 
     // 3. Forward AC solve (matching ac.cpp split weak-drive & refinement).
-    Vec x_ac(2 * unknowns, 0.0), correction, weak, weak_correction;
-    double peak = 0.0;
-    for (const auto& d : c.devices)
-        if (d.kind == Kind::I) peak = std::max(peak, std::abs(d.source.ac));
-    const double cutoff = peak * std::sqrt(std::numeric_limits<double>::epsilon());
-    auto inject = [&](Vec& drive, Vec& error, int node, double value) {
-        if (node < 0) return;
-        double& prior = drive[2*node];
-        double sum = prior + value;
-        double low = std::abs(prior) >= std::abs(value) ? (prior - sum) + value : (value - sum) + prior;
-        if (low) {
-            if (error.empty()) error.resize(c.nodes);
-            error[node] += low;
-        }
-        prior = sum;
-    };
-    for (const auto& d : c.devices) {
-        if (d.kind == Kind::V) {
-            x_ac[2*d.branch] = d.source.ac;
-        } else if (d.kind == Kind::I && d.source.ac) {
-            bool small = std::abs(d.source.ac) < cutoff;
-            if (small && weak.empty()) weak.resize(x_ac.size());
-            auto& drive = small ? weak : x_ac;
-            auto& error = small ? weak_correction : correction;
-            inject(drive, error, d.pin[0], -d.source.ac);
-            inject(drive, error, d.pin[1], d.source.ac);
-        }
-    }
-    Vec residual_drive;
-    for (size_t j = 0; j < correction.size(); ++j) {
-        double a = x_ac[2*j], b = correction[j], sum = a + b;
-        double low = std::abs(a) >= std::abs(b) ? (a - sum) + b : (b - sum) + a;
-        if (low) {
-            if (residual_drive.empty()) residual_drive.resize(x_ac.size());
-            residual_drive[2*j] = low;
-        }
-        x_ac[2*j] = sum;
-    }
-    for (size_t j = 0; j < weak_correction.size(); ++j) weak[2*j] += weak_correction[j];
-
+    auto [x_ac,residual_drive,weak] = AcExcitation(c,unknowns);
     Vec x_tail;
     try {
         AcDrives fwd_drives(c, ac_mat, *cache.ac_factor);

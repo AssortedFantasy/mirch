@@ -532,6 +532,19 @@ Cout out 0 1p
 
 
 def test_compensated_ac_and_adjoint_drops():
+    # The same drive decomposition must reach the forward and adjoint paths.
+    balanced = ac_grad("""Iplus 0 x AC 1
+Iminus x 0 AC 0.9999999999999999
+Irest x 0 AC 1.1102230246251565e-16
+Isense 0 x AC 1e-33
+Rload x 0 1e32
+.ac freq=1k
+.measure out v(x) real
+""")["results"]["out"]
+    check_close("parallel drives", balanced["value"], .1, atol=1e-15, rtol=0)
+    check_close("parallel drives/slope", balanced["derivatives"]["Rload.r"],
+                1e-33, atol=0, rtol=1e-13)
+
     # Both endpoints of the R/G pair move. For gain 1 S,
     # V = I R/(1-R) and dV/dR = I/(1-R)^2 on the parsed inputs.
     r = math.nextafter(1., 0.)
