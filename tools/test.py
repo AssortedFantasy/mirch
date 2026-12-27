@@ -139,7 +139,7 @@ def changed(base):
 # Component-level first passes. Changes to shared machinery need a wider review.
 SHARED = {"main", "parser", "device", "source", "dc", "linear", "transient", "mirch", "simulate"}
 RELATED = {
-    "ac": ("ac", "cli/rf"), "ladder": ("ac",), "periodic": ("rf",),
+    "ac": ("ac", "cli/rf", "ports"), "scattering": ("ports",), "ladder": ("ac",), "periodic": ("rf",),
     "extraction": ("extracted",), "rc_pulse": ("pulse",), "pulse": ("pulse",), "race": ("logic",),
     "feed": ("feed", "bench/cell", "gradients/digital"), "sensitivity": ("gradients",), "gradient_cli": ("gradients",),
     "mi": ("mi", "mi_device", "mi_experiment", "mi_derived", "mi_library", "mi_components"),
@@ -169,7 +169,9 @@ def affected(path, by_name):
         return ("regions",)
     if path == "tests/logic/race.cir":
         return ("logic",)
-    if path.startswith("python/mirch/") or path == "bench/session/study.py":
+    if path.startswith("python/mirch/"):
+        return ("python", "session", "study", "decision")
+    if path == "bench/session/study.py":
         return ("python", "session", "study")
     if path.startswith(("examples/python/", "tests/python/")):
         return ("python",)
@@ -182,7 +184,9 @@ def affected(path, by_name):
     if path == "bench/refpaths.py":
         return ("bench/refpaths", "bench/rc")
     if path == "bench/ac/bus.py":
-        return ("ac",)
+        return ("ac", "ports")
+    if path == "bench/ports/rc_bus.py":
+        return ("ports",)
     if path == "bench/linear/build.py":
         return ("bench/linear-anchors",)
     if path == "bench/decision/threshold.py":

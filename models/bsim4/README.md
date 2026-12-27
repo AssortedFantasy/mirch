@@ -67,6 +67,30 @@ stop to 125.0000000001 ps gave 19.95588 µA instead of the 18.72241 µA
 found with [differential charge increments](../../tests/transient/README.md#displacement-current-near-a-breakpoint).
 The test keeps both distinct times.
 
+### At a source/drain reversal
+
+Crossing zero intrinsic Vds can change the charge derivative abruptly.
+Mirch splits the short-step integral at the zero of each device's
+linearly interpolated Vds, using contact voltages where present. A
+continuous charge can have a derivative jump only normal to that plane.
+The tangent agreement test still checks motion along it and the sampled
+charge test still applies to every row.
+
+The reversal check in [circuits.py](circuits.py) ramps the drain of
+a clamped transistor from 0 V into reversed operation. The reference
+uses ngspice AC at 0.1 nV inside the reversed branch. For NMOS 4.8.3,
+16 time ticks after 125 ps, the solver before the reversal fix gave
+21.376 µA into the drain supply, versus 28.971 µA expected. The check
+requires agreement within 1 pA for either polarity and all four versions.
+
+**Resolution limit.** At just one tick the first stage moves by about
+76 aV. The model's internal reconstruction of Vds from Vgs − Vgd can
+round that to zero at 1 V gate bias, selecting the opposite derivative.
+This still gives 13.208 µA in the NMOS example. To reproduce, set
+`ticks=(1,)` in `reversals` and rerun the short ramp test. Resolving a
+time knot and satisfying KCL cannot certify the one-sided derivative
+when a compact model loses the sign of its own terminal voltage.
+
 ## Process cards and geometry
 
 The default executable rejects level 54. The optional build accepts numeric

@@ -89,5 +89,9 @@ The reference uses Gear with 0.5 and 0.25 ps caps.
 
 An earlier refinement attempt at 2 × 10⁻⁵ failed the current residual
 check at X5's internal body contact just after 3.1 ns in the 1.2 V TT
-case. The reported refinement above uses 5 × 10⁻⁵. Replay the harder step
-with `low=1.2V t.maxstep=5ps t.atol=100nV t.rtol=2e-5` on the same fixture.
+case. With [charge integration split at intrinsic drain–source
+reversals](../../../models/bsim4/README.md), this run reached 6 ns.
+The rise and fall differed from the finer ngspice grid by −0.42 fs
+and +1.12 fs respectively. Append `--tight` to the second check to replay
+`low=1.2V t.maxstep=5ps t.atol=100nV t.rtol=2e-5` and require agreement
+with both the ordinary refinement and the raw reference.

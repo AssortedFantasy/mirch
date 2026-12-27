@@ -1,3 +1,4 @@
+#include "cli_help.hpp"
 #include "noise.hpp"
 #include "ac_grid.hpp"
 #include "cli.hpp"
@@ -15,7 +16,7 @@ constexpr auto usage = "usage: mirch --noise --input SOURCE [--band LO_HZ HI_HZ 
     "[--kelvin T] [--mute-noise RNAME] [--inject-current-noise INAME A_PER_SQRT_HZ] "
     "[--contributors] [--cross FIRST SECOND] [--sampled] [--mi|--legacy] [--experiment NAME] "
     "[--ask MEASUREMENT] [--observe NAME] AC_DECK [NAME=VALUE ...]\n"
-    "       mirch noise AC_DECK --difference FIRST SECOND LAG [--difference ...] [--kelvin T]";
+    "       mirch noise AC_DECK --difference FIRST SECOND LAG [--difference ...] [--aperture TIME] [--kelvin T]";
 
 void strings(std::ostream& out, const vector<string>& names) {
     out << '[';
@@ -109,7 +110,8 @@ int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats) 
     return complete ? 0 : 1;
 }
 
-int differences(const BoundCase& bound,const vector<std::array<string,3>>& args,double kelvin) {
+int differences(const BoundCase& bound,const vector<std::array<string,3>>& args,double kelvin,
+                double aperture) {
     vector<NoiseDifference> pairs;
     const auto& c=bound.circuit();
     auto probe=[&](const string& name) {
@@ -121,11 +123,11 @@ int differences(const BoundCase& bound,const vector<std::array<string,3>>& args,
     for (const auto& [x,y,lag]:args)
         pairs.push_back({probe(x),probe(y),bound.quantity(lag,mi::time_dim,"sample lag")});
     Stats stats;
-    auto result=noise_differences(c,kelvin,pairs,stats);
+    auto result=noise_differences(c,kelvin,pairs,stats,aperture);
     bool complete=true;
     std::ostringstream out;
     out << std::setprecision(17) << "{\"resistor_kelvin\":" << kelvin
-        << ",\"unit\":\"V\",\"differences\":[";
+        << ",\"aperture_s\":" << aperture << ",\"unit\":\"V\",\"differences\":[";
     for (size_t i=0;i<pairs.size();++i) {
         const auto& pair=pairs[i];
         out << (i?",":"") << "{\"first\":" << json(pair.first.name)
@@ -150,7 +152,7 @@ int run(int argc,char** argv) {
     vector<string> observations;
     vector<std::array<string,3>> pairs;
     std::optional<std::array<string,3>> range;
-    std::optional<string> kelvin;
+    std::optional<string> kelvin, aperture;
     for (int i=1;i<argc;++i) {
         auto next = [&]() -> string {
             if (++i==argc) throw Error("E_OPTION",usage);
@@ -164,6 +166,7 @@ int run(int argc,char** argv) {
         else if (arg=="--cross") request.cross.push_back({next(),next()});
         else if (arg=="--band" && !range) range=std::array{next(),next(),next()};
         else if (arg=="--kelvin" && !kelvin) kelvin=next();
+        else if (arg=="--aperture" && !aperture) aperture=next();
         else if (arg=="--mute-noise") request.mute_resistors.push_back(next());
         else if (arg=="--inject-current-noise") {
             string name=next();
@@ -174,6 +177,7 @@ int run(int argc,char** argv) {
         else input.argument(arg);
     }
     if (input.path.empty() || (request.input.empty() && pairs.empty())) throw Error("E_OPTION",usage);
+    if (pairs.empty() && aperture) throw Error("E_OPTION","--aperture requires --difference.");
     if (!pairs.empty() && (!request.input.empty() || range || !observations.empty() ||
         !request.cross.empty() || !request.mute_resistors.empty() || request.contributors ||
         request.sampled_only || !extra.empty()))
@@ -192,7 +196,11 @@ int run(int argc,char** argv) {
                         bound.quantity(count,mi::scalar_dim,"--band count"),true,"E_NOISE_FREQ");
     }
     if (kelvin) request.resistor_kelvin=bound.quantity(*kelvin,mi::scalar_dim,"--kelvin");
-    if (!pairs.empty()) return differences(bound,pairs,request.resistor_kelvin.value_or(c.opt.temp_c+273.15));
+    if (!pairs.empty()) {
+        double width=aperture ? bound.quantity(*aperture,mi::time_dim,"sample aperture") : 0;
+        if (aperture && !(width>0)) throw Error("E_NOISE_LAG","--aperture needs a positive duration.");
+        return differences(bound,pairs,request.resistor_kelvin.value_or(c.opt.temp_c+273.15),width);
+    }
     std::set<int> selected;
     for (const auto& name : observations) {
         int i=bound.observation(name);
@@ -226,6 +234,7 @@ int run(int argc,char** argv) {
 } // namespace
 
 int noise_cli(int argc,char** argv) {
+    if (argc == 2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }
     try {
         return run(argc,argv);
     } catch (const Error& error) {

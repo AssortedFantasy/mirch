@@ -90,7 +90,7 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
     // transient propagation needs a history of delayed device responses.
     if (general && delayed)
         throw Error("E_ANALYSIS", "Compiled device laws and moving storage do not support line transients.");
-    if (delayed && !generic && !needs_suffix && flags.trace.empty() && !c.queries.empty()) {
+    if (delayed && !generic && flags.trace.empty() && !c.queries.empty()) {
         Results out;
         if (line_periodic(c,out,stats)) return out;
     }
@@ -105,20 +105,23 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
         for (int k=0; k<c.size(); ++k)
             std::fprintf(trace.get(), k < c.nodes ? ",v(%s)" : ",%s", c.names[k].c_str());
         std::fputc('\n', trace.get());
-    } else if (!delayed && !generic && !general && !needs_suffix && flags.strategy != Strategy::Fold) {
+    } else if (!delayed && !generic && !general && flags.strategy != Strategy::Fold) {
         Results out;
-        if (flags.strategy == Strategy::Feed && !c.queries.empty()) {
-            if (flags.reuse && feed_reuse(c, out, stats)) return out;
-            if (feed(c, out, stats)) return out;
+        if (!needs_suffix) {
+            if (flags.strategy == Strategy::Feed && !c.queries.empty()) {
+                if (flags.reuse && feed_reuse(c, out, stats)) return out;
+                if (feed(c, out, stats)) return out;
+            }
+            if (flags.strategy == Strategy::Logic &&
+                (flags.reuse ? logic_reuse(c,out,stats) : logic(c,out,stats))) return out;
+            if (flags.strategy == Strategy::Extract && extracted(c, out, stats)) return out;
+            if (flags.strategy == Strategy::Memory && memory(c, out, stats)) return out;
+            if (flags.strategy == Strategy::Auto && polynomial_kcl(c,out,stats))
+                return out;
         }
-        if (flags.strategy == Strategy::Logic &&
-            (flags.reuse ? logic_reuse(c,out,stats) : logic(c,out,stats))) return out;
-        if (flags.strategy == Strategy::Extract && extracted(c, out, stats)) return out;
-        if (flags.strategy == Strategy::Memory && memory(c, out, stats)) return out;
-        if ((flags.strategy == Strategy::Auto && polynomial_kcl(c,out,stats)) ||
-            rc_pulse(c, out, stats) || exact_rc(c, out, stats) ||
-            modal(c, out, stats) || analog(c, out, stats) ||
-            (flags.strategy == Strategy::Auto && trajectories(c,flags,out,stats)))
+        if (rc_pulse(c, out, stats) || exact_rc(c, out, stats)) return out;
+        if (!needs_suffix && (modal(c, out, stats) || analog(c, out, stats) ||
+            (flags.strategy == Strategy::Auto && trajectories(c,flags,out,stats))))
             return out;
     }
     Meter meter(c);

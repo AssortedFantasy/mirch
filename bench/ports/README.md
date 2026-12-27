@@ -1,5 +1,8 @@
 # Will two equal signals cancel?
 
+For a passive RC network, see [the contact stress test and eight-port
+sweep](rc-mesh.md), including a transmission smaller than 10⁻³⁸.
+
 Connect two 100 Ω lines to a 50 Ω output at a tee. Drive both lines with
 the same incident wave and terminate the output. At **500 MHz** the waves
 arrive half a cycle apart. The output gets zero power. At **1 GHz** it
@@ -152,4 +155,20 @@ capacitance defeats the equality test. The method can miss other exact
 nulls. Run `python3 bench/ports/mesh.py --bridges --show` to check all
 2,048 trials. All passed with this correction, including the perturbed
 circuits. With the nested reference fix the wide sweep passed 3,437 of
-3,600 trials before and after the correction.
+3,600 trials before and after the correction in a build without the
+reciprocity check. Adding that check gave 3,343 passes and 257 explicit
+residual failures on the wide sweep.
+
+Equal divider ratios also work with unequal resistors. Replacing one
+25 Ω + 25 Ω leg with 37.5 Ω + 37.5 Ω scales both exterior currents by
+2/3. If the exterior current sums are positive multiples of one another,
+each must vanish when their sum does. Mirch now checks this relation by
+comparing exact ratios of the binary input values. Capacitor admittance
+scales with capacitance, resistor admittance with inverse resistance.
+Every exterior edge must have a corresponding edge of the same kind to
+the same outside node. Splitting one resistor in two can defeat the test.
+
+Run `python3 bench/ports/mesh.py --scaled --show` for ten divider scales,
+monitor and polarity changes, and 1 µΩ imbalances. The equal-value check
+failed 68 of 5,120 trials. The proportional check resolved all 5,120
+under the same 2 × 10⁻¹³ absolute limit.

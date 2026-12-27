@@ -156,6 +156,44 @@ print i(vg)
             raise ValueError(f"ramp jump at {stop} s {jump} A, expected near {expected} A")
 
 
+def reversals(directory, engine, ng_engine, ticks=(16, 4096)):
+    """Right derivative at Vds=0 on the reversed branch, with no series contacts."""
+    path = directory / "reversal.cir"
+    for version in ("4.5", "4.6.5", "4.7", "4.8.3"):
+        for kind, sign in (("n", 1), ("p", -1)):
+            dut = f"""M1 d g 0 0 nb w=1.1u l=180n
+.model nb {kind}mos (level=54 version={version} vth0={sign*.32} u0=.05)
+Vg g 0 {sign}
+"""
+            # All pins are clamped. At any frequency the imaginary
+            # part of the AC admittance is omega times capacitance.
+            path.write_text("Reversed terminal admittance\n" + dut + f"""Vd d 0 {-sign*1e-10} ac 1
+.option reltol=1e-10 abstol=1e-15 vntol=1e-10
+.control
+set numdgt=17
+ac lin 1 1e9 1e9
+print i(vg) i(vd)
+.endc
+.end
+""")
+            text = run(directory, [ng_engine, "-n", "-b", path])
+            currents = {name: -sign*1e10*float(v.split(",")[1])/(2*math.pi*1e9)
+                        for name, v in re.findall(r"^i\(v([gd])\) = (\S+)$", text, re.M)}
+            if set(currents) != {"g", "d"}:
+                raise ValueError(f"missing reversed admittance\n{text}")
+            for count in ticks:
+                stop = 125e-12 + count*math.ulp(125e-12)
+                path.write_text(dut + f"""Vd d 0 pulse(0 {-sign*.1} 125p 10p 10p 600p 2n)
+.tran to={stop} maxstep=2p rtol=1e-5 atol=1e-8
+.measure g i(Vg) at={stop}
+.measure d i(Vd) at={stop}
+""")
+                result = json.loads(run(directory, [engine, "--generic", path]))["results"]
+                compare(f"{kind}mos {version} reversal +{count} ticks",
+                        {k: result[k]["value"] for k in currents}, currents, 1,
+                        dict(g=1e-12, d=1e-12))
+
+
 def mirror(directory, mirch_engine, ng_engine, report):
     deck = DECK.with_name("mirror.cir")
     text = deck.read_text().partition(".op")[0]
@@ -440,6 +478,7 @@ def main():
         layout_changes(directory, args.mirch.resolve())
         contacts(directory, args.mirch.resolve())
         short_ramps(directory, args.mirch.resolve(), args.ngspice.resolve())
+        reversals(directory, args.mirch.resolve(), args.ngspice.resolve())
         terminals(directory, args.mirch.resolve(), args.ngspice.resolve())
         gate_cycle(directory, args.mirch.resolve(), args.ngspice.resolve())
         mirror(directory, args.mirch.resolve(), args.ngspice.resolve(), args.report)

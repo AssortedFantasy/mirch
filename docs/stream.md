@@ -206,6 +206,24 @@ Changing just one of two imports can [reverse a receiver verdict](../examples/py
 Try the [two-probe experiment](../examples/python/README.md) to see how
 a script can distinguish two circuits with identical voltage traces.
 
+## Inspect before solving
+
+Check what a script actually changed. The second case below selects a
+different experiment and returns to the original component values.
+
+```sh
+out/mirch --stream --inspect --reuse <<'CASES'
+loaded examples/filter.mi --experiment charge dut.c=3nF
+nominal - --experiment bandwidth
+CASES
+```
+
+Each successful reply contains the full `--inspect` object plus `case`,
+`status=ok` and `solve=not_run`. Inspecting a circuit checks bindings and
+prepares models. Even two contradictory voltage sources can pass this
+step. Request a simulation to find out whether the circuit solves.
+Use `--record-inputs` to include the fingerprints of the files read.
+
 ## Line protocol
 
 ```text

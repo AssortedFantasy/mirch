@@ -405,3 +405,37 @@ Substitute any family and size from the table. The planes sweep changes
 the driver to 115 and 85 mΩ. Its topology edit adds the strap. Compare
 the smaller grid, reverse the layer directions or move the missing vias
 before projecting these results to an extracted layout.
+
+## How much of the first solve is graph traversal?
+
+Hold the same remote load at 80 mA and remove all capacitors. This
+emphasizes fresh factorization over repeated solves.
+
+```sh
+python3 bench/linear/generate.py planes 128 --dc | out/mirch --generic -
+python3 bench/linear/generate.py planes 128 --dc --strap | out/mirch --generic -
+```
+
+In a left-looking LU, column k visits the pivot of an earlier column p.
+Every remaining free row of p therefore enters k, even if its numeric
+contribution vanishes. Suppose the new pivot of k is also a row in p,
+with only free rows after it. Any subsequent graph search through p
+will reach those trailing rows via k. Stop the search after the shared
+pivot. This skips only redundant visits, preserving depth-first order.
+The numeric solve still reads every entry. Long columns repay the search
+for such a suffix more often. The current threshold is 12 rows.
+
+On the same setup, the 128 × 128 grid took 233 ms before and 204 ms
+after pruning. Adding the strap gave 296 and 256 ms. Three shuffled runs
+per case included generating the deck with `planes(128, strap, dc=True)`,
+sending it to a fresh process and consuming both JSON measurements.
+The results agreed exactly and the source current was −80 mA within 1 nA.
+The 32 × 32 differences were under 0.3 ms. Separate file-input runs
+peaked at 78,652 and 78,656 KiB for the larger grid without the strap.
+The linear source prefixes were `488324fbd1fc` and `8197c67cc5ae`.
+
+The previous transient table predates this last change. Rerunning
+`planes 32`, `mesh 48` and `miller 32` produced identical measurements
+with and without pruning. The time differences went both ways. On
+`planes 32` the edit median increased from 159 to 173 ms. Reusing a
+factor leaves little opportunity to save work in its initial search.

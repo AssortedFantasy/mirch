@@ -216,7 +216,8 @@ def install(args, kit):
             shutil.copy2(ROOT / "tools" / name, stage / "tools" / name)
         # The same explicit process adapters travel with the offline kit.
         # No downloaded PDK files or locally generated cards go into the kit.
-        for name in ("models/__init__.py", "models/osdi/build107.py",
+        for name in ("python/mirch/__init__.py", "python/mirch/_worker.py",
+                     "models/__init__.py", "models/osdi/build107.py",
                      "bench/__init__.py", "bench/gf180/gf180.py", "bench/asap7/cards.py",
                      "bench/asap7/cdl.py", "bench/asap7/files.sha256",
                      "bench/academic/convert.py", "bench/academic/files.sha256",

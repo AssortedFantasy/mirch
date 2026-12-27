@@ -11,6 +11,8 @@ namespace mirch {
 
 struct BsimTask : CompactTask<MirchBsim4, MIRCH_BSIM_MAX> {
     bool failed;
+    bool pmos;
+    unsigned char drain = 0, source = 2;
 
     void evaluate(const vector<CompactPair>& pairs, const Vec& x, System& s) noexcept {
         double v[MIRCH_BSIM_MAX];

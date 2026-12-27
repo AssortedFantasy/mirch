@@ -49,11 +49,6 @@ inline vector<int> terminals(const Circuit& active, bool branches = true) {
 // Store sub-ulp corrections through Newton and through each linear row.
 // Without the second component a well-resolved 1 uA load can disappear
 // when only a 1 aV drop separates its terminal and the supply.
-inline double add_error(double a, double b, double sum) {
-    double z = sum - a;
-    return (a - (sum-z)) + (b-z);
-}
-
 inline void subtract_matrix(const Entries& matrix, const Vec& x, const Vec& low,
                             Vec& residual, Vec& roundoff) {
     for (auto [r,k,a] : matrix) {

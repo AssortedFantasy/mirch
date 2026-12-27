@@ -52,8 +52,9 @@ step. Each subsequent level halves the step cap and divides `rtol` and
 It can stop when a winner is separated, or when both members of a pair
 have a clear tie, tradeoff or model overlap. It allows up to nine levels
 and reports any failed solve. Choose an explicit plan to change the controls.
-For many cases, a plan also avoids launching a separate inspection process
-per edit.
+Direct comparisons use [one inspection stream](../../docs/stream.md#inspect-before-solving)
+for all edits. The driver reads one design at a time to bound memory use
+on large decks. JSON plans skip this inspection step.
 
 Select an experiment and extend its measurements without editing the circuit.
 
@@ -67,7 +68,7 @@ Here 2 nF delays the midpoint by 693.15 ns and draws 154.82 pJ more during
 the first microsecond. Use repeated `--ask` arguments in either deck syntax.
 Every inspection and solve receives the same requests. Checked inputs use
 case-sensitive names and unit-bearing controls. Add `--reuse` to share work
-within each batch.
+across requests.
 Use `--mi` to select checked input for a file without the extension. A change
 to a threshold or observation window blocks the direct form. For example,
 varying `supply` here changes the `supply/2` threshold. Use an explicit plan
@@ -239,8 +240,12 @@ an `unavailable` comparison. A missing event or failed solve blocks the
 selection and retains its case status. Other valid cases are still evaluated.
 Use `--mirch FILE` to choose the executable. Optional `--feed`, `--fold`,
 `--logic`, `--memory`, `--extract` or `--generic` apply to the entire study.
-Use `--reuse` to request reuse within each batch. Check the recorded methods
-for fallback.
+Refinement rounds share one solver process. Each request names its deck
+and checks the source files again. Use `--reuse` to retain eligible work
+across cases and rounds. Check the recorded methods for fallback.
+The solver must flush each [stream reply](../../docs/stream.md#line-protocol)
+before waiting for the next round. A missing or stale reply, a timeout
+or an unexpected final exit status invalidates the comparison.
 
 ## Which edge arrived first?
 

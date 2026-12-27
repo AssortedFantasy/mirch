@@ -325,6 +325,7 @@ def eye_witness():
     signal = subprocess.check_output(args, timeout=10, text=True)
     data = run(signal)
     check(data, "sample", .2580080293388657, 1e-10)
+    subprocess.run([sys.executable, folder/"check_network.py", MIRCH], check=True, timeout=30)
 
 
 def controls():

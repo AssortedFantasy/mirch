@@ -58,7 +58,7 @@ def test_reactivation(levels):
     # A previously excluded C must get back into play.
     series = {"a": [0, 0, 0, 9.02, 9.01, 9], "b": [1, 1, 1, 8.02, 8.01, 8], "c": [3] * 6}
 
-    def simulate(command, selected, goals, cases, levels, history, timeout, inputs):
+    def simulate(command, selected, goals, cases, levels, history, read, inputs):
         for key in selected:
             index = len(history[key])
             history[key].append(dict(status="ok", method="mock", steps=index+1, values={"x": series[key][index]}))
@@ -78,7 +78,7 @@ def test_reactivation(levels):
 def test_plateau(levels):
     # Loose tolerances select a shared grid. Rival a appears to fail its
     # limit until the first real refinement. A finer run reverses that.
-    def simulate(command, selected, goals, cases, levels, history, timeout, inputs):
+    def simulate(command, selected, goals, cases, levels, history, read, inputs):
         for key in selected:
             i = len(history[key])
             grid = max(i-2, 0)
@@ -177,7 +177,7 @@ def test_launch(exe):
 
 
 def test_direct(exe, root):
-    file = root / "signed supply.cir"
+    file = root / 'signed "supply" \\ λ.cir'
     deck = ("V1 0 in -1\nR1 in out 1k\nC1 out 0 1p ic=0\n.tran to=8n init=given\n"
             ".measure when v(out) rise=1 level=0.5\n.measure q i(V1) integral\n")
     file.write_text(deck)
@@ -214,6 +214,10 @@ def test_direct(exe, root):
     assert run(*edits, *sample, "--maximize", "sample", "1mV", *borderline)["winner"] == "C1.c=1p"
     last = run(*constrained, "--at-most", "when", "900ps", "--model", "when", "300ps", code=1)
     assert last["remaining"] == ["C1.c=1p"] and last["winner"] is None
+    invalid = run("--b", "absent.dc=-2", *goals, code=2)
+    assert "B inspection E_" in invalid["error"], invalid
+    split = run("--b", "V1.dc=-2\nextra x.cir", *goals, code=2)
+    assert "single line" in split["error"], split
     pair = run("--b", "V1.dc=-2", *goals, code=1)
     assert pair["comparisons"]["B"]["relation"] == "tradeoff"
     assert pair["goals"]["V1.energy"]["factor"] == {"A": 1, "B": 2}
@@ -235,6 +239,8 @@ import os
 import sys
 args = sys.argv[1:]
 if "--quantity" not in args:
+    with open({str(root / "invocations")!r}, "a") as log:
+        print("inspect" if "--inspect" in args else "solve", file=log)
     i = args.index("--osdi")
     assert args[i+1] == "trusted library.osdi"
     del args[i:i+2]
@@ -246,8 +252,47 @@ os.execv({str(exe)!r}, [{str(exe)!r}, *args])
            "--osdi", "trusted library.osdi"]
     row = json.loads(subprocess.check_output(cmd, text=True, timeout=15))
     assert row["winner"] == "C1.c=1p" and row["osdi"] == "trusted library.osdi"
+    assert (root / "invocations").read_text().splitlines() == ["inspect", "solve"]
     duplicate = subprocess.run([*cmd, "--osdi", "other"], text=True, capture_output=True, timeout=15)
     assert duplicate.returncode == 2 and "one --osdi" in json.loads(duplicate.stdout)["error"]
+
+
+def test_rounds():
+    # Input, output and diagnostics can all exceed a pipe buffer in one round.
+    # Refuse stale replies and a worker that fails after its final answer.
+    fake = """
+import json, sys
+mode = sys.argv[1]
+for line in sys.stdin:
+    case = line.split()[0]
+    if mode == "short" and case == "d1":
+        sys.exit(0)
+    if mode == "stale":
+        case = "d0"
+    print("!" * len(line), file=sys.stderr)
+    print(json.dumps(dict(case=case, status="ok", solve="ok", echo=line)), flush=True)
+if mode == "extra":
+    print("{}")
+if mode == "failed":
+    sys.exit(2)
+"""
+    def run(mode):
+        count = 128 if mode == "normal" else 1
+        groups = {"x" * 2048 + str(i): [i] for i in range(count)}
+        with decision.batches([sys.executable, "-c", fake, mode], 10) as read:
+            for start in (0, count):
+                rows = list(read(groups))
+                assert [row["case"] for row, _ in rows] == [f"d{i}" for i in range(start, start + count)]
+
+    run("normal")
+    for mode, expected in (("short", "stopped"), ("stale", "unexpected case"),
+                           ("extra", "extra worker output"), ("failed", "worker exited 2")):
+        try:
+            run(mode)
+        except ValueError as e:
+            assert expected in str(e), e
+        else:
+            raise AssertionError(f"accepted {mode} worker")
 
 
 def test_input_versions(exe, root, levels):
@@ -255,14 +300,15 @@ def test_input_versions(exe, root, levels):
     # Every measurement comes from the actual solver.
     def replaced(args, path, data, stage, occurrence):
         old, stamp = path.read_bytes(), path.stat()
-        actual_run = subprocess.run
+        actual_run = decision.Worker.batch
         count = 0
 
         def invoke(command, *a, **kw):
             nonlocal count
-            if stage in command:
-                count += 1
-            if stage not in command or count != occurrence:
+            if stage not in command.proc.args:
+                return actual_run(command, *a, **kw)
+            count += 1
+            if count != occurrence:
                 return actual_run(command, *a, **kw)
             path.write_bytes(data)
             try:
@@ -274,7 +320,7 @@ def test_input_versions(exe, root, levels):
 
         output = io.StringIO()
         argv = ["compare", *map(str, args), "--json", "--reuse", "--mirch", str(exe)]
-        with patch.object(subprocess, "run", invoke), patch.object(sys, "argv", argv), \
+        with patch.object(decision.Worker, "batch", invoke), patch.object(sys, "argv", argv), \
                 redirect_stdout(output), redirect_stderr(io.StringIO()):
             try:
                 decision.main()
@@ -437,6 +483,7 @@ if __name__ == "__main__":
     test_reactivation(levels)
     test_plateau(levels)
     test_local_plateau()
+    test_rounds()
     test_launch(Path(sys.argv[1]).absolute())
     race = json.loads(subprocess.check_output([
         sys.executable, ROOT / "tools/decision.py", ROOT / "bench/decision/race.json",

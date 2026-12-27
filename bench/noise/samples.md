@@ -61,6 +61,26 @@ separation gives `unbounded_white_noise` and `rms: null`. Exit 1 preserves
 other answers. See the [floating capacitor test](../../tests/noise_samples/check.py).
 A circuit, model or numerical failure exits 3 with a diagnostic.
 
+## Give the sampler a finite aperture
+
+Use `--aperture TIME` to average each probe over a rectangular window of
+the same positive duration. The lag is the separation of the starts,
+including when the windows overlap. The readout still draws no current.
+On the same two-node circuit a 100 ns aperture cuts the simultaneous
+result to 21.436 µV. This time both the simultaneous and 150 ns cases pass.
+
+```sh
+out/mirch noise bench/noise/skew.cir --aperture 100n \
+    --difference left right 0 --difference left right 150n
+out/mirch noise bench/noise/divider.cir --aperture 1u \
+    --difference noise noise 500n --difference noise noise 1u
+```
+
+The [resistive divider](divider.cir) has a 5 kΩ Thevenin resistance R.
+The overlap cancels. Two samples of width w separated by d have difference
+variance 4 k T R min(d/w, 1)/w. The results above are 6.437 and 9.104 µV.
+When d reaches w the two averages are independent in this white model.
+
 ## Calculating the entire spectrum without sampling it
 
 Short the noiseless voltage sources. In each mode of G v = λ C v, normalized
@@ -110,6 +130,27 @@ in exact arithmetic. The implementation refines difficult solves and
 rejects an estimated residual effect exceeding 10⁻⁷ of the RMS result.
 The estimate excludes coefficient approximation and some floating-point
 effects. It provides no end-to-end error certificate.
+
+For a rectangular aperture w, set x = λw. Direct integration of the mode
+correlation gives two normalized quantities. The mean-square average is
+D = 2(x − 1 + exp(−x))/x². Its covariance with a point at the boundary
+is B = (1 − exp(−x))/x. Two disjoint windows with a gap g therefore have
+covariance B² exp(−λg). Their variance minus covariance is the sum of two
+nonnegative pieces,
+
+```text
+D − B²  +  B² (1 − exp(−λg)).
+```
+
+The solver uses shifted solves on C + (w/8) G for the first piece and
+for B, then the point-sample calculation for the gap. The shifted system
+retains algebraic nodes, so the white modes contribute even when C is
+singular. For overlapping windows of one probe, the subtraction leaves
+two disjoint intervals of width d, separated by w − d. Scale the result
+by d/w in amplitude. For different probes, recover the cross term from
+the difference between the variances of the sum and difference probes.
+The [independent checks](../../tests/noise_samples/check.py) integrate the
+original overlapping correlation in 120-digit decimal arithmetic.
 
 ## Check beyond two channels
 

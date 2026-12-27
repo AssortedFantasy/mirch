@@ -5,7 +5,7 @@ from functools import cache
 from itertools import product
 from pathlib import Path
 
-from eye import Lane, Mode, read, solve
+from eye import Lane, Mode, display_interval, read, solve
 
 PAIR = Path(__file__).with_name("pair.json")
 
@@ -92,6 +92,10 @@ def enumerate_eye(lanes, prior, future):
 
 
 def check_windows():
+    ends = [Q(-1, 3), Q(1, 3)]
+    expect("rounded inner interval", display_interval(ends, 2, True), ("-0.33", "0.33"))
+    expect("rounded outer interval", display_interval(ends, 2), ("-0.34", "0.34"))
+    expect("exact singleton", display_interval([ends[1]]*2, 2, True), ("1/3", "1/3"))
     # The matched load reaches 3/4 of its swing after 3/16 UI. The
     # earliest following edge can advance 1/16 UI into a 1/4 UI ramp.
     lane = Lane("tx", [Mode("1/2")], "1/4")

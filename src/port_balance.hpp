@@ -2,11 +2,34 @@
 
 #include "scattering.hpp"
 
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <map>
+#include <numeric>
 #include <tuple>
 
 namespace mirch {
+
+// Exact ratio of two positive admittances of the same kind. The common
+// jω factor cancels for capacitors. Store the ratio as an odd numerator,
+// odd denominator and binary exponent, avoiding rounded cross products.
+inline auto port_admittance_ratio(Kind kind, double a, double b) {
+    auto split = [](double x) {
+        static_assert(std::numeric_limits<double>::radix == 2 &&
+                      std::numeric_limits<double>::digits <= 64);
+        int e;
+        const double fraction = std::frexp(x,&e);
+        auto m = std::uint64_t(std::ldexp(fraction,std::numeric_limits<double>::digits));
+        int zeros = std::countr_zero(m);
+        return std::pair{m >> zeros, e + zeros};
+    };
+    if (kind == Kind::R) std::swap(a,b);
+    auto [num,p] = split(a);
+    auto [den,q] = split(b);
+    auto divisor = std::gcd(num,den);
+    return std::tuple{num/divisor,den/divisor,p-q};
+}
 
 // A relative current check cannot certify an exact null if rounding leaves
 // a tiny voltage across every incident resistor. Try to prove that the
@@ -33,9 +56,9 @@ inline bool balance_null(const Circuit& c, const vector<WavePort>& ports, int ac
     if (member[0] || member[ports[active].p+1] || member[ports[active].n+1]) return false;
 
     // Contract this star. At a common voltage all internal branch currents
-    // vanish. Each original KCL is then empty or identical to all the other
-    // nonempty KCLs. The contracted equation enforces their sum, so it also
-    // enforces every member's original equation. Match full edge lists to
+    // vanish. Each original KCL is then empty or a positive multiple of
+    // the first nonempty one. If their sum vanishes, each original equation
+    // must therefore hold independently. Match full edge lists to
     // avoid rounding two nearly equal admittances into an apparent tie.
     using Edge = std::tuple<int,Kind,double>;
     std::map<int,vector<Edge>> exterior;
@@ -51,7 +74,15 @@ inline bool balance_null(const Circuit& c, const vector<WavePort>& ports, int ac
     const auto& [anchor,first] = *exterior.begin();
     for (auto& [k,row] : exterior) {
         std::sort(row.begin(),row.end());
-        if (row != first) return false;
+        if (row == first) continue;
+        if (row.size() != first.size()) return false;
+        auto [node,type,weight] = row.front();
+        auto ratio = port_admittance_ratio(type,weight,std::get<2>(first.front()));
+        for (size_t i=0; i<row.size(); ++i) {
+            auto [a,kind,value] = row[i];
+            auto [b,other,base] = first[i];
+            if (a != b || kind != other || port_admittance_ratio(kind,value,base) != ratio) return false;
+        }
     }
     for (size_t k=0; k<x.size(); ++k)
         if (!std::isfinite(x[k]) || (!tail.empty() && !std::isfinite(tail[k]))) return false;

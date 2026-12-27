@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 import subprocess
 import sys
+from startup import ready
 
 EXE = sys.argv[1]
 
@@ -119,3 +120,86 @@ for args, code in [("", "E_MEASURE"), (", lower=1mA", "E_UNIT"), (", lower=0V, u
                    (", lower=0V, from=2ns, to=2ns", "E_WINDOW"), (", upper=1V, above=0V", "E_ARGUMENT")]:
     assert run(fixture.read_text(), "--mi", "--ask", f"bad = settled(run.v(out){args})",
                status="invalid")["error"]["code"] == code
+
+
+# Prepared analytical waveforms can inspect extrema over the entire suffix.
+# Do not fabricate a sample bracket to accompany these answers.
+
+here = Path(__file__).resolve().parent
+startup = (here / "startup.cir").read_text()
+row = run(startup, "--ask", "near v(out) settled upper=.510000000020005", status="incomplete")
+assert row["stats"]["method"] == "pulse-rc" and row["stats"]["steps"] == 0, row
+assert "sampling" not in row["stats"] and "confirmed_at" not in row["stats"], row
+time(row, "ready", float(ready()), 5e-15)
+# This changes the limit by just 20 pV and puts a peak on the boundary.
+missing(row, "near", "uncertain_settling")
+
+rc = """V1 x 0 1
+R1 x y 1k
+C1 y 0 1n
+.tran to=5u init=given
+.measure ready v(y) settled lower=.9 upper=1.01
+.measure wide v(y) settled lower=-.1 upper=1.1 from=1u
+"""
+for args, tol in [((), 3e-21), (("--generic",), 8e-12)]:
+    row = run(rc, *args)
+    if not args:
+        assert row["stats"]["method"] == "exact-rc"
+    time(row, "ready", 1e-6*math.log(10), tol)
+    time(row, "wide", 1e-6)
+
+pulse = (here.parent / "pulse/billion.cir").read_text()
+row = run(pulse, "--ask", "ready v(out) settled upper=.5",
+          "--ask", "missing v(out) settled lower=.5", status="incomplete")
+time(row, "ready", row["results"]["fallN"]["value"], 2e-15)
+missing(row, "missing", "not_settled")
+
+reflected = (here.parent / "line/billion.cir").read_text()
+for args, method in [((), "line-periodic"), (("T1.td=873p",), "line-bounded")]:
+    row = run(reflected, *args, "--ask", "ready v(b) settled upper=.25")
+    assert row["stats"]["method"] == method and row["stats"]["steps"] == 0
+    time(row, "ready", row["results"]["trailing"]["value"], 1e-15)
+row = run(reflected, "--ask", "grazing v(b) settled upper=.5", status="incomplete")
+missing(row, "grazing", "uncertain_settling")
+
+# Residuals below machine epsilon are possible when opposite currents
+# share a clamp, a free node or a pole. Keep the residual, even when
+# it is too small for a confident comparison with the requested band.
+for bias, probe in [("Vref x 0 1", "i(Vref)"), ("Rload x 0 1", "v(x)")]:
+    for currents in [(1, 1e-20, -1), (-1, 1, 1e-20), (1e-20, -1, 1)]:
+        residual = bias + "\n" + "".join(f"I{i} x 0 {a}\n" for i, a in enumerate(currents))
+        row = run(residual + f""".tran to=1
+.measure leakage {probe} min
+.measure ready {probe} settled lower=-1e-21 upper=1e-21
+""", status="incomplete")
+        assert row["results"]["leakage"]["value"] == -1e-20, row
+        missing(row, "ready", "uncertain_settling")
+
+loads = """Vref x 0 0
+R1 x a 1
+C1 a 0 1 ic=1
+R2 x b 1
+C2 b 0 1 ic=1e-20
+R3 x c 1
+C3 c 0 1 ic=-1
+.tran to=1 init=given
+.measure leakage i(Vref) at=1
+.measure ready i(Vref) settled lower=-1e-21 upper=1e-21
+"""
+row = run(loads, status="incomplete")
+assert math.isclose(row["results"]["leakage"]["value"], 1e-20/math.e, rel_tol=1e-15), row
+missing(row, "ready", "uncertain_settling")
+
+# Two identically driven nodes differ by their initial decaying offset.
+# Subtracting the low rail before merging poles can erase that difference.
+pair = """V1 x 0 pulse(1 0 0 .1 .1 .5 1)
+R1 x a 1
+C1 a 0 1 ic=0
+R2 x b 1
+C2 b 0 1 ic=1e-20
+.tran to=1 init=given
+.measure ready v(a,b) settled lower=-1e-21 upper=1e-21
+"""
+row = run(pair, status="incomplete")
+assert row["stats"]["method"] == "pulse-rc"
+missing(row, "ready", "uncertain_settling")

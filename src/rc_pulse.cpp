@@ -1,4 +1,5 @@
 #include "pulse_load.hpp"
+#include "settling.hpp"
 
 namespace mirch {
 namespace {
@@ -9,7 +10,8 @@ struct Branch {
 
     // KCL gives G*x + C*dx/dt = gin*u. A node has either one time
     // constant or an instantaneous divider. Multiple R and C are fine.
-    void add(Signal& s, Real factor, Real low, bool given, bool current) const {
+    // Return a scale for contact tests before same-pole terms cancel.
+    Real add(Signal& s, Real factor, Real low, Real peak, bool given, bool current) const {
         const Real g = input+shunt;
         const Real gain = input/g;
         // For source current avoid subtracting two nearly equal voltages
@@ -17,6 +19,8 @@ struct Branch {
         s.direct += factor * (current ? -shunt/g : gain);
         if (cap)
             s.add(cap/g, factor*gain, given ? factor*(ic-gain*low) : 0);
+        Real rail = std::max(gain*peak, cap && given ? std::abs(ic) : Real(0));
+        return std::abs(factor)*(rail + (current ? peak : 0));
     }
 };
 
@@ -80,13 +84,16 @@ bool rc_pulse(const Circuit& c, Results& results, Stats& stats) {
             else return false;
         }
     }
+    const Real peak = std::max(std::abs(lo),std::abs(hi));
+    Real supply_scale = std::abs(supply.direct)*peak;
     const bool current = std::any_of(c.queries.begin(), c.queries.end(),
                                      [](const Query& q) { return q.current; });
     for (int j=0; j<c.nodes; ++j) {
         const auto& x = loads[j];
         if (j == in) continue;
         if (!(x.input+x.shunt > 0)) return false;
-        if (current && x.input) x.add(supply,sign*x.input,lo,c.opt.given,true);
+        if (current && x.input)
+            supply_scale += x.add(supply,sign*x.input,lo,peak,c.opt.given,true);
     }
     supply.collect();
     bool spectrum = false;
@@ -94,19 +101,29 @@ bool rc_pulse(const Circuit& c, Results& results, Stats& stats) {
     for (size_t j=0; j<c.queries.size(); ++j) {
         const auto& q = c.queries[j];
         Signal voltage;
+        Real scale = 0;
         if (q.current) {
             if (q.index != v->branch || q.negative != -1) return false;
+            scale = supply_scale;
         } else {
             auto add = [&](int p, int factor) {
-                if (p == in) voltage.direct += factor;
-                else if (p >= 0) loads[p].add(voltage,factor,lo,c.opt.given,false);
+                if (p == in) {
+                    voltage.direct += factor;
+                    scale += peak;
+                } else if (p >= 0)
+                    scale += loads[p].add(voltage,factor,lo,peak,c.opt.given,false);
             };
             add(q.index,1);
             add(q.negative,-1);
             voltage.collect();
         }
         const Signal& signal = q.current ? supply : voltage;
-        if (!signal.measure(drive,*v,c.opt,q,output[j],spectrum)) return false;
+        auto measure = [&](const Query& probe, Result& r) {
+            return signal.measure(drive,*v,c.opt,probe,r,spectrum);
+        };
+        if (q.metric == Metric::Settled) {
+            if (!settle_suffix(q,output[j],scale,period,measure)) return false;
+        } else if (!measure(q,output[j])) return false;
     }
     stats.method = spectrum ? "pulse-rc-spectrum" : "pulse-rc";
     results = std::move(output);

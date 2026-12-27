@@ -1,4 +1,5 @@
 #include "mirch.hpp"
+#include "settling.hpp"
 
 #include <cmath>
 #include <numeric>
@@ -8,11 +9,26 @@ namespace {
 // Keep extra precision for differences, summing rail currents and forming RC
 // products. The public measurement still has to be representable as a double.
 using Real = long double;
+
+// A small leakage branch can arrive between two equal and opposite loads.
+// Retain its contribution independently of the order of the devices.
+void accumulate(Real& sum, Real& correction, Real x) {
+    const Real next = sum+x;
+    correction += std::abs(sum) >= std::abs(x) ? (sum-next)+x : (x-next)+sum;
+    sum = next;
+}
+
 struct Node {
     int sign = 0, branch = -1; // ground or the orientation of an ideal voltage clamp
     double anchor = 0, smallest_r = infinity;
     Real g = 0, drive = 0, cap = 0;
     Real ic = 0, tau = 0;
+    Real correction = 0, scale = 0;
+
+    void inject(Real i) {
+        accumulate(drive,correction,i);
+        scale += std::abs(i);
+    }
 
     // Keep the small drop to the strongest rail separately. Subtracting
     // two rounded voltages can erase the entire current in a stiff branch.
@@ -24,29 +40,45 @@ struct Term { Real tau, amplitude; };
 
 // x(t) = dc + sum A exp(-t/tau). Store x(0) independently for early times.
 struct Signal {
-    Real start = 0, dc = 0;
+    Real start = 0, dc = 0, scale = 0;
+    Real start_error = 0, dc_error = 0, term_error = 0;
     vector<Term> terms;
 
-    void add(Real initial, Real final, Real tau) {
-        start += initial;
-        dc += final;
-        if (initial == final) return;
-        if (terms.empty() || terms.back().tau != tau) terms.push_back({tau, 0});
-        terms.back().amplitude += initial - final;
+    void close_term() {
+        if (terms.empty()) return;
+        terms.back().amplitude += term_error;
+        term_error = 0;
         if (terms.back().amplitude == 0) terms.pop_back();
     }
 
+    void add(Real initial, Real final, Real tau, Real drive_scale = 0) {
+        accumulate(start,start_error,initial);
+        accumulate(dc,dc_error,final);
+        // Record the scale before combining opposing loads or equal poles.
+        scale += std::max(std::abs(initial),std::abs(final)) + drive_scale;
+        if (initial == final) return;
+        if (terms.empty() || terms.back().tau != tau) {
+            close_term();
+            terms.push_back({tau,0});
+        }
+        accumulate(terms.back().amplitude,term_error,initial-final);
+    }
+
     void combine() {
+        start += start_error;
+        dc += dc_error;
+        start_error = dc_error = 0;
+        close_term();
         if (terms.size() < 2) return;
         std::sort(terms.begin(), terms.end(), [](Term a, Term b) { return a.tau < b.tau; });
         size_t count = 0;
-        for (auto term : terms) {
-            if (count && term.tau == terms[count - 1].tau) {
-                terms[count - 1].amplitude += term.amplitude;
-                if (terms[count - 1].amplitude == 0) --count;
-            } else {
-                terms[count++] = term;
-            }
+        for (size_t i=0; i<terms.size();) {
+            const Real tau = terms[i].tau;
+            Real sum = 0, correction = 0;
+            do {
+                accumulate(sum,correction,terms[i++].amplitude);
+            } while (i < terms.size() && terms[i].tau == tau);
+            if (sum+correction != 0) terms[count++] = {tau,sum+correction};
         }
         terms.resize(count);
     }
@@ -176,6 +208,11 @@ struct Signal {
     }
 
     bool measure(const Query& q, double stop, Result& result) const {
+        if (q.metric == Metric::Settled) {
+            return settle_suffix(q,result,scale,infinity,[&](const Query& probe, Result& r) {
+                return measure(probe,stop,r);
+            });
+        }
         result.unit = unit(q);
         if (q.metric == Metric::Value) {
             result.value = at(q.at);
@@ -232,8 +269,8 @@ bool exact_rc(const Circuit& c, Results& results, Stats& stats) {
         Node& p = node(d.pin[0]);
         Node& n = node(d.pin[1]);
         if (d.kind == Kind::I) {
-            if (!p.sign) p.drive -= d.value;
-            if (!n.sign) n.drive += d.value;
+            if (!p.sign) p.inject(-d.value);
+            if (!n.sign) n.inject(d.value);
         } else if (d.kind == Kind::R) {
             if (!p.sign && !n.sign) return false;
             Node& free = p.sign ? n : p;
@@ -241,12 +278,12 @@ bool exact_rc(const Circuit& c, Results& results, Stats& stats) {
             const Real g = 1.L / d.value;
             const double v = p.sign ? p.anchor : n.anchor;
             if (d.value < free.smallest_r) {
-                free.drive += free.g * (Real(free.anchor) - v);
+                free.inject(free.g * (Real(free.anchor) - v));
                 free.anchor = v;
                 free.smallest_r = d.value;
             }
             free.g += g;
-            free.drive += g * (Real(v) - free.anchor);
+            free.inject(g * (Real(v) - free.anchor));
         } else if (d.kind == Kind::C) {
             if (d.pin[0] >= 0 && d.pin[1] >= 0) return false;
             Node& free = d.pin[0] >= 0 ? p : n;
@@ -260,7 +297,8 @@ bool exact_rc(const Circuit& c, Results& results, Stats& stats) {
     for (Node& x : nodes) {
         if (x.sign) continue;
         if (!(x.g > 0)) return false;
-        x.drive /= x.g;
+        x.drive = (x.drive+x.correction)/x.g;
+        x.scale /= x.g;
         if (c.opt.given) x.tau = x.cap / x.g;
         if (!std::isfinite(double(x.dc())) || !std::isfinite(double(x.start()))) return false;
     }
@@ -281,7 +319,8 @@ bool exact_rc(const Circuit& c, Results& results, Stats& stats) {
                 } else {
                     const Node& other = node(d.pin[1-k]);
                     const Real g = Real(rail.sign) / d.value;
-                    s.add(g * other.start(rail.anchor), g * other.dc(rail.anchor), other.tau);
+                    s.add(g * other.start(rail.anchor), g * other.dc(rail.anchor),
+                          other.tau, std::abs(g)*other.scale);
                 }
             }
         }
@@ -298,11 +337,11 @@ bool exact_rc(const Circuit& c, Results& results, Stats& stats) {
         } else {
             const Node& p = node(q.index);
             const Node& n = node(q.negative);
-            difference.start = difference.dc = 0;
+            difference.start = difference.dc = difference.scale = 0;
             difference.terms.clear();
             const Real ref = p.anchor == n.anchor ? p.anchor : 0;
-            difference.add(p.start(ref), p.dc(ref), p.tau);
-            difference.add(-n.start(ref), -n.dc(ref), n.tau);
+            difference.add(p.start(ref), p.dc(ref), p.tau, p.scale);
+            difference.add(-n.start(ref), -n.dc(ref), n.tau, n.scale);
             difference.combine();
             if (!difference.measure(q, c.opt.stop, output[i])) return false;
         }

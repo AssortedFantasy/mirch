@@ -45,6 +45,15 @@ C1 out 0 159.15494309189535p
   last Jacobian to estimate the correction. This tests quadrature on the
   retained modes. Omitted modes can still affect a spur.
 
+**Keep weak drives at a null.** With two opposed 1 A tones at ±90°
+and a 1 fA in-phase tone in parallel on 1 TΩ, the voltage is 1 mV.
+Direct sine and cosine evaluation had left 122 µV of false response.
+Mirch now reduces each angle around the nearest exact quadrant and
+compensates current summation in each Fourier coordinate. The
+[check](check.py) varies the opposing phases and the order of sources.
+A null between different circuit paths still depends on the accuracy
+of the network solution.
+
 ## How the computation scales
 
 Each independent phase has its own Fourier axis. Moving the RF from

@@ -1,3 +1,4 @@
+#include "cli_help.hpp"
 #include "disturb.hpp"
 #include "disturb_domain.hpp"
 #include "disturb_flow.hpp"
@@ -262,6 +263,8 @@ bool write(const Observation& obs, const Circuit& c, int full_size, int count, i
 } // namespace
 
 int disturb_cli(int argc, char** argv) {
+    constexpr auto usage = "Usage: mirch --disturb LEVEL --watch FILE [--generic|--no-cut] DECK [NAME=VALUE ...]";
+    if (argc == 2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }
     const auto start = Clock::now();
     bool solving = false;
     auto fail = [&](const string& code, const string& reason) {
@@ -274,7 +277,7 @@ int disturb_cli(int argc, char** argv) {
     };
     try {
         if (argc < 5)
-            return fail("E_OPTION", "Usage: mirch --disturb LEVEL --watch FILE [--generic|--no-cut] DECK [NAME=VALUE ...]");
+            return fail("E_OPTION", usage);
         string file;
         bool generic = false, uncut = false;
         InputSpec input;

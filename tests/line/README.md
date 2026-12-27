@@ -24,6 +24,11 @@ The ideal model has neither dispersion nor attenuation in transit. Resolve
 frequency-dependent losses separately. Explicit line initial conditions
 and direct `i(T1)` probes are unsupported.
 
+For a static linear termination network, the [all-history eye
+experiment](../../lab/channel/network.md) reads a circuit through
+`inspect`, bounds reflections over arbitrary words and emits the
+worst witnesses as native transient decks.
+
 ## Bias-dependent loads
 
 Operating point and AC support [time-invariant compiled laws](../../docs/physics-ir.md).

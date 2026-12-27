@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import subprocess
 
+from mirch._worker import arguments
+
 
 def options(binary):
     parser = argparse.ArgumentParser(
@@ -102,12 +104,19 @@ def invoke(args, *tokens):
     return result.stdout
 
 
-def inspect(args, cases, inputs):
+def inspect(args, cases, inputs, read):
     controls, queries, sources = [], {}, {}
+    root = str(Path(args.input).absolute())
     for case, spec in cases.items():
         edits = [f"{k}={v}" for k, v in spec.get("set", {}).items()]
-        row = json.loads(invoke(args, "--inspect", "--record-inputs", *args.binding, args.input, *edits))
-        inputs.check(row, args.input, f"{case} inspection")
+        # A large deck can return megabytes per case. Consume one inspection
+        # before requesting the next, sharing one process across all designs.
+        (row, _), = read({arguments(root, edits): [case]})
+        if row["status"] != "ok" or row["solve"] != "not_run":
+            error = row.get("error", {})
+            raise ValueError(f"{case} inspection {error.get('code', '')} "
+                             f"{error.get('message', 'unexpected solver reply')}")
+        inputs.check(row, root, f"{case} inspection")
         observations = row["queries"] + [dict(q, metric="derived") for q in row.get("derived", [])]
         if row["analysis"] != "tran":
             raise ValueError("comparison currently requires a transient deck")
@@ -126,11 +135,11 @@ def inspect(args, cases, inputs):
     return levels, {q["name"]: q for q in queries}, sources
 
 
-def build(args, inputs):
+def build(args, inputs, read):
     cases = alternatives(args)
     if args.input == "-":
         raise ValueError("direct comparisons require a deck path. Use - for a JSON plan on stdin")
-    levels, queries, sources = inspect(args, cases, inputs)
+    levels, queries, sources = inspect(args, cases, inputs, read)
     spelling = {canonical(args, name): name for name in queries}
     goals = {}
     amounts = []

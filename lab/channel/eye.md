@@ -64,7 +64,8 @@ The acceptable set has two pieces. Intervals [0.85, 0.98547] and
 0.98548 through 1.16600 UI can fail. A receiver needing a 0.10 UI
 window could choose [0.87, 0.97] UI. JSON gives exact endpoints in
 `guaranteed_UI` and `possible_UI`. The first is an inner bound. The
-second includes every acceptable phase. A phase between those sets
+second includes every acceptable phase. The summary rounds guaranteed
+windows inward and possible windows outward. A phase between those sets
 needs more evidence. The voltage tolerance imposes no direct limit on
 time uncertainty. A flat response close to either voltage limit could
 leave a wide range unresolved.
@@ -93,6 +94,10 @@ is ±0.5 V. Despite no intervening ramp corners, the 0.125 V / 0.375 V
 mask is met throughout [31/32, 33/32] UI.
 
 ## Run a different channel
+
+For arbitrary small networks of resistors, sources and lossless lines,
+[read a Mirch circuit directly](network.md). That route uses the same
+clock and mask calculation with a different proof for the returning waves.
 
 Edit the JSON or call [solve](eye.py) from Python. Each lane supplies
 independent binary 0 V or 1 V data. Its edge at bit i starts at

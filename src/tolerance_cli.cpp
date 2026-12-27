@@ -1,3 +1,4 @@
+#include "cli_help.hpp"
 #include "tolerance.hpp"
 #include "tolerance_net.hpp"
 #include "frontend.hpp"
@@ -171,6 +172,7 @@ int run(int argc, char** argv) {
 } // namespace
 
 int tolerance_cli(int argc, char** argv) {
+    if (argc == 2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }
     try {
         return run(argc,argv);
     } catch (const std::exception& e) {

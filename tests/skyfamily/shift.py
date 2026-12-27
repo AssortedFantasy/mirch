@@ -68,7 +68,7 @@ def reference(path, args, section, low, mode, step):
                 peak=max(before, max(r[1] for r in rows[i:])), qh=math.fsum(high_q), ql=math.fsum(low_q))
 
 
-def mirch(project, args, section, low, mode, fine):
+def mirch(project, args, section, low, mode, refine=None):
     deck = project/'shift.mi'
     source = DECK.read_text()
     if mode == 'changed':
@@ -81,11 +81,11 @@ def mirch(project, args, section, low, mode, fine):
     command = [args.mirch, deck, f'hd.process.section={section}', f'low={low}V']
     if mode == 'ramp':
         command.extend(['initial_low=0V', 'initial_high=0V'])
-    if fine:
-        command.extend(['t.maxstep=5ps', 't.atol=100nV', 't.rtol=5e-5'])
+    if refine:
+        command.extend(['t.maxstep=5ps', 't.atol=100nV', f't.rtol={refine}'])
     proc = subprocess.run(command, text=True, capture_output=True, timeout=60)
     row = json.loads(proc.stdout)
-    assert row['solve'] == 'ok', (section, low, mode, fine, proc.stderr[:300])
+    assert row['solve'] == 'ok', (section, low, mode, refine, proc.stderr[:300])
     result = {}
     for key, unit in UNITS.items():
         item = row['results'][key]
@@ -126,9 +126,16 @@ def test(args, work):
     for section, low, mode, count in TRIALS:
         case = (section, low, mode)
         raw = [reference(work, args, *case, step) for step in (.5, .25)]
-        ours = [mirch(project, args, *case, fine) for fine in (False, True)]
+        ours = [mirch(project, args, *case, refine) for refine in (None, '5e-5')]
+        result = dict(section=section, low=low, mode=mode, raw=raw, mirch=ours)
+        if args.tight and case == ('tt', 1.2, 'original'):
+            # This case previously failed KCL just after the start of the
+            # falling ramp, at the private body contact of X5.
+            result['tight'] = mirch(project, args, *case, '2e-5')
+            compare(result['tight'], ours[1], .2)
+            compare(result['tight'], raw[1])
         if args.report:
-            print(json.dumps(dict(section=section, low=low, mode=mode, raw=raw, mirch=ours)), flush=True)
+            print(json.dumps(result), flush=True)
         for coarse, fine in [raw, ours]:
             compare(coarse, fine, .2)
             assert (('tr' in fine), ('tf' in fine)) == (count > 0, count > 1), (case, fine)
@@ -147,6 +154,7 @@ if __name__ == '__main__':
     for item in ('cache', 'mirch', 'ngspice'):
         parser.add_argument(item, type=lambda text: Path(text).resolve())
     parser.add_argument('--report', action='store_true')
+    parser.add_argument('--tight', action='store_true', help='also replay the TT 1.2 V contact regression')
     args = parser.parse_args()
     if any(ch in str(args.cache) for ch in ('"', '\n', '\r')):
         parser.error('quote or newline in raw ngspice path')

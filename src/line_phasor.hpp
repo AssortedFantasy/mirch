@@ -68,18 +68,23 @@ struct PhasorStamp {
     }
 };
 
+// Keep exact quarter turns and exact opposition. Computing cos(pi/2)
+// directly can hide a singular open line behind a 1e16 gain or leave a
+// spurious current after cancellation between coherent sources.
+inline std::complex<double> quarter_phasor(int quarter, double remainder) {
+    constexpr std::complex<double> rotations[] = {{1,0},{0,1},{-1,0},{0,-1}};
+    return rotations[unsigned(quarter)%4] * std::polar(1.,remainder);
+}
+
 // At either end of a lossless line, V - Z I equals the other end's
 // delayed V + Z I. Keeping both currents avoids the cotangent and
 // cosecant poles in a pure admittance formulation.
 inline void line_phasor(const Device& d, int a, int b, long double turns, PhasorStamp add) {
     auto [p,n,q,m] = d.pin;
-    // cos(pi/2) is not zero in floating point. Using that value at an
-    // exact quarter-wave can hide a singular open line behind a 1e16 gain.
-    constexpr std::complex<double> quadrants[] = {{1,0},{0,-1},{-1,0},{0,1}};
     int quarter = int(std::round(4*turns));
     double angle = -2 * std::numbers::pi * (turns-.25L*quarter);
     if (std::abs(angle) > 4*std::numeric_limits<double>::epsilon()) add.pole = nullptr;
-    auto t = quadrants[unsigned(quarter)%4] * std::polar(1.,angle);
+    auto t = quarter_phasor(-quarter,angle);
     auto end = [&](int i, int j, int u, int v, int w, int z) {
         add(u, i, 1);
         add(v, i, -1);

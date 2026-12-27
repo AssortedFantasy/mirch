@@ -1,0 +1,8 @@
+{
+  "ui_s": 1e-9,
+  "probe": ["rx", "0"],
+  "target": "Vtx",
+  "aperture": [0.63, 1.40],
+  "jitter": 0.05,
+  "lanes": {"Vtx": {"clock": "tx", "ramp": 0.10}}
+}

@@ -1,3 +1,4 @@
+#include "cli_help.hpp"
 #include "skew.hpp"
 #include "frontend.hpp"
 #include "skew/response.hpp"
@@ -262,6 +263,7 @@ int run(int argc,char** argv) {
 
 namespace mirch {
 int skew_cli(int argc,char** argv) {
+    if (argc == 2 && help::option(argv[1])) { std::cout << skew::usage << '\n'; return 0; }
     try {
         return skew::run(argc,argv);
     } catch (const std::exception& e) {

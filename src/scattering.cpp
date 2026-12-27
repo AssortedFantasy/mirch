@@ -111,9 +111,15 @@ vector<Phasor> point(const Circuit& c, const vector<WavePort>& ports, AcSweep& s
 }
 } // namespace
 
-vector<vector<Phasor>> scattering(Circuit& c, const vector<WavePort>& ports, const Vec& hz, Stats& stats) {
+bool rc_waves(const Circuit&, const vector<WavePort>&, const Vec&, vector<vector<Phasor>>&, Stats&);
+
+vector<vector<Phasor>> scattering(Circuit& c, const vector<WavePort>& ports, const Vec& hz, Stats& stats,
+                                  bool generic) {
     validate(c,ports);
     if (hz.empty()) throw Error("E_AC_FREQ", "Specify at least one AC frequency.");
+    vector<vector<Phasor>> points;
+    if (!generic && rc_waves(c,ports,hz,points,stats)) return points;
+    points.clear();
     Circuit local;
     vector<WavePort> shifted;
     bool rebase = local_references(c,ports,local,shifted);
@@ -124,7 +130,6 @@ vector<vector<Phasor>> scattering(Circuit& c, const vector<WavePort>& ports, con
         ~Restore() { value = original; }
     } restore{circuit.opt.freq,circuit.opt.freq};
     AcSweep sweep;
-    vector<vector<Phasor>> points;
     for (double f : hz) {
         circuit.opt.freq = f;
         try {

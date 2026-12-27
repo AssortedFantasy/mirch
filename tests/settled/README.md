@@ -74,3 +74,65 @@ of 2,048 generated piecewise-linear trajectories. It also tests
 common-mode cancellation, directional entry, touches and unresolved
 jumps. [The CLI check](check.py) adds a real line delay, a capacitor
 current jump, component edits, independent domains and malformed inputs.
+
+## Which of a billion cycles was the last to overshoot?
+
+[This RC startup](startup.cir) has a 1 s time constant and a 100 MHz
+drive. It starts at 800 mV and approaches a ripple around 500 mV. When
+does it enter **and stay in** 490–510 mV through the end of the run?
+
+```sh
+out/mirch tests/settled/startup.cir
+python3 tests/settled/startup.py
+python3 tests/settled/reflections.py out/mirch
+```
+
+The last offending peak is in cycle **340,119,750**, about 20 pV above
+the upper limit. Mirch returned 3.4011974956900248 s using `pulse-rc`
+with zero time steps. The [independent calculation](startup.py) gives
+3.401197495690024873 s for the same binary64 inputs. It integrates
+each ramp in 65-digit decimal arithmetic. On the falling ramp, check
+the instant the input passes 510 mV. If the capacitor is above the
+limit then, it must still come down. Otherwise it cannot cross upward
+again that cycle. The excess over the periodic response at this phase
+decays geometrically, so a logarithm selects the last cycle directly.
+We solve for the final entry only on that cycle. Raising the bound by
+roughly 20 pV puts this peak so close to the limit that Mirch reports
+`uncertain_settling`. The nominal precision assumes exact circuit
+parameters. Component uncertainty can move the answer by many cycles.
+
+Mirch takes a different route. As the start of a suffix moves later,
+its minimum can only increase and its maximum can only decrease.
+[Search the ordered timestamps](../../src/settling.cpp) for the first
+suffix passing both limits. At most 63 bisections suffice for binary64
+times. Each probe asks the existing RC or reflected-line method for
+extrema over the remaining interval. A clear violation just before
+entry and a clear suffix just after it must survive a roundoff margin
+of 256 machine epsilons times a waveform scale. This checks sensitivity
+to nearby contacts without providing a rigorous error bound.
+Analytical answers have no sample bracket or confirmation sample.
+
+[The reflection check](reflections.py) varies termination, delay, probe
+and capture window across 160 circuits. On this revision 54 used
+`line-periodic`, 11 used `line-bounded` and 95 fell back to direct
+propagation. All statuses agreed with direct event replay and the
+largest time difference was 1.06e-22 s. The fallback cases check
+dispatch only. Replay uses the same device laws and checks how the
+waveform was reduced.
+
+## How big was each contribution before subtraction?
+
+Three currents of +1 A, +1e-20 A and −1 A leave a residual of +1e-20 A.
+Ordinary accumulation can erase the middle branch, making a clamp look
+quiet inside a ±1e-21 A band. The [regression](check.py) varies the
+device order, then repeats the experiment with a resistor and three
+decaying RC loads. The DC-driven RC method keeps compensated sums of
+drives, endpoint currents and equal-pole coefficients. For all three
+experiments the reported residual agrees with the direct calculation.
+The settling check still reports `uncertain_settling` because the band
+is far smaller than the roundoff margin on the original contributions.
+
+The same caution applies to a pair of pulse-driven loads. Tiny differences
+can disappear when forming initial offsets from a shared rail. The
+settling check considers each branch before subtraction. It can decline
+a true match, including when symmetry would prove the difference is zero.

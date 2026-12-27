@@ -545,7 +545,7 @@ class Integrator {
 #endif
 #ifdef MIRCH_OSDI
         operands.resize(c.size());
-        plan.add_cmg107_charge_scale(operands);
+        plan.add_cmg107_charge_scale(operands, &sys);
 #endif
         choices.resize(c.size());
         for (auto s : {&accepted,&sys}) {
@@ -557,6 +557,14 @@ class Integrator {
                 r.bias += std::abs(v*x[j]);
             });
         }
+#ifdef MIRCH_BSIM4
+        Vec left, right;
+        plan.bsim_reversal(x,state,dx,accepted,sys,left,right);
+        for (size_t i = 0; i < left.size(); ++i) {
+            rows[i].start += left[i];
+            rows[i].end += right[i];
+        }
+#endif
         for (int i = 0; i < c.size(); ++i) {
             auto& r = rows[i];
             double change = std::min(1e-6,std::sqrt(.001*c.opt.rtol))*r.motion;

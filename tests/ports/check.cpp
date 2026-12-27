@@ -43,6 +43,12 @@ int main() {
     reject(0);
     ports.pop_back();
 
+    // The two exterior admittance vectors differ by a factor of 2/3.
+    c.devices[1].value = 37.5;
+    c.devices[2].value = 3*0x1p-40;
+    c.devices[3].value = std::nextafter(2*0x1p-40,1.);
+    reject(0);
+    c.devices[3].value = 2*0x1p-40;
     assert(balance_null(c,ports,0,3,x,low));
     assert(x == Vec({1,0, 2,3, 2,3, 2,3, 8,9, 0,0}));
     assert(low[8] == 1e-18 && low[10] == 0 && low[11] == 0);

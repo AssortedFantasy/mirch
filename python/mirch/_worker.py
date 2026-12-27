@@ -1,4 +1,4 @@
-"""Bounded, one-request-at-a-time transport for Mirch studies (Linux)."""
+"""Pipe transport for Mirch studies and comparison rounds (Linux)."""
 import json
 import math
 import os
@@ -92,12 +92,16 @@ def reply(data, case, path, args, experiment, record, decoder=None):
     raise WorkerError("inconsistent solver reply")
 
 
-def request(case, path, args):
+def arguments(path, args):
     def quote(field):
         if "\r" in field or "\n" in field or "\0" in field:
             raise ValueError("Stream arguments must fit on a single line")
         return '"' + field.replace('\\', '\\\\').replace('"', '\\"') + '"'
-    return (case + " " + " ".join(map(quote, [path, *args])) + "\n").encode()
+    return " ".join(map(quote, [path, *args]))
+
+
+def request(case, path, args):
+    return (case + " " + arguments(path, args) + "\n").encode()
 
 
 class Worker:
@@ -127,7 +131,7 @@ class Worker:
             raise WorkerError("worker closed stdin") from None
         return None if sent == len(data) else memoryview(data)[sent:]
 
-    def _pump(self, line, deadline):
+    def _pump(self, line, deadline, replies=1, limit=16 * 1024 * 1024):
         proc = self.proc
         ready = self.ready
         if line is None:
@@ -162,13 +166,25 @@ class Worker:
                     del self.stderr[:-8192]
                 else:
                     out.extend(chunk)
-                    if len(out) > 16 * 1024 * 1024:
+                    if limit is not None and len(out) > limit:
                         raise WorkerError("worker output exceeds 16 MiB")
-                    if line is not None and b"\n" in chunk:
-                        if unsent or chunk.index(b"\n") != len(chunk)-1:
+                    if line is not None:
+                        replies -= chunk.count(b"\n")
+                        if replies > 0:
+                            continue
+                        if replies < 0 or unsent or not chunk.endswith(b"\n"):
                             raise WorkerError("unsolicited worker output")
                         return out
         return out
+
+    def batch(self, requests, timeout):
+        # Compare accepts a complete round of arbitrary size. Keep the
+        # study's 16 MiB cap on single-case recovery unchanged.
+        if not requests:
+            return []
+        payload = "".join(requests).encode()
+        return self._pump(payload, time.monotonic() + timeout,
+                          replies=len(requests), limit=None).splitlines()
 
     def ask(self, case, path, args, experiment, timeout, *, record=True):
         data = request(case, path, args)

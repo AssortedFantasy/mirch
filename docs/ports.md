@@ -73,7 +73,15 @@ to see how a reversed order could go unnoticed on a reciprocal cable.
 
 ## What gets solved
 
-Mirch linearizes the original circuit at its own DC operating point.
+For passive RC networks, `stats.method=ac-waves-mesh` means Mirch
+included the reference resistors directly in the graph, reused one
+elimination per frequency and reconstructed the differential drops.
+Run the same command with `--generic` to compare the general solver on the
+same network and port order. Compare individual complex entries, especially
+the weakest transmission between two ports.
+See [the method and its numerical limits](../bench/ports/rc-mesh.md).
+
+The general solver linearizes the original circuit at its own DC operating point.
 Only then does it add the reference loads. For incident and outgoing
 **voltage** waves a and b at a port, V = a + b and I = (a − b)/Z.
 Keeping b as an unknown avoids converting an open-circuit impedance

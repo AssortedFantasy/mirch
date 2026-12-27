@@ -65,7 +65,7 @@ def edits(pdk, solver, project, cache):
     run(*cmd, *names, '--name', '../unsafe', error='single directory name')
     manifest = run(*cmd, *names, '--json')
     run(*cmd, *names, error='already exists')
-    assert run(*cmd, *reversed(names), '--verify', '--json') == manifest
+    assert run(*cmd, 'INVx1', '--flavor', 'rvt', 'MUX2x1', '--verify', '--json') == manifest
     path = project/'path.mi'
     fixture = FIXTURE.read_text()
     path.write_text(fixture.replace('S=select', 's=select'))

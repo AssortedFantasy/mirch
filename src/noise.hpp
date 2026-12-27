@@ -62,8 +62,10 @@ struct NoiseReport {
 NoiseReport noise_sweep(const Circuit&, const NoiseRequest&, Stats&);
 // RMS of V_first(t) - V_second(t + lag) at thermal equilibrium. A null
 // result means unbounded white noise with ideal instantaneous sampling.
+// A positive aperture averages both samples over equal rectangular windows.
 struct NoiseDifference { Query first, second; double lag; };
 vector<std::optional<double>> noise_differences(const Circuit&,double kelvin,
-                                                const vector<NoiseDifference>&,Stats&);
+                                                const vector<NoiseDifference>&,Stats&,
+                                                double aperture=0);
 int noise_cli(int argc, char** argv); // argv[0] is --noise
 } // namespace mirch

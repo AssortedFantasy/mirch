@@ -9,11 +9,14 @@ import json
 from math import ceil, floor
 from pathlib import Path
 import sys
+import subprocess
 
 if __package__:
     from .peak import exact_text, rational
+    from .network import Network, inspect
 else:
     from peak import exact_text, rational
+    from network import Network, inspect
 
 
 @dataclass(frozen=True)
@@ -47,8 +50,8 @@ class Lane:
         object.__setattr__(self, "ramp", Q(self.ramp))
         object.__setattr__(self, "skew", Q(self.skew))
         object.__setattr__(self, "modes", tuple(self.modes))
-        if not isinstance(self.clock, str) or not self.clock or not self.modes:
-            raise ValueError("each lane needs a clock name and at least one mode")
+        if not isinstance(self.clock, str) or not self.clock:
+            raise ValueError("each lane needs a clock name")
 
 
 class Response:
@@ -73,10 +76,10 @@ class Response:
         return y + slope*(t-self.knots[i])
 
 
-def impulses(lane, mode, last, budget):
+def impulses(mode, last, budget):
     """Retain arrivals through a delay cutoff or until the tail is small."""
     a, q = mode.echo()
-    d = lane.skew + mode.td
+    d = mode.td
     taps = []
     cutoff = budget*(1-abs(q))
     while d <= last and abs(a) > cutoff:
@@ -91,17 +94,32 @@ def impulses(lane, mode, last, budget):
     return taps, sorted((Q(0), a/(1-q)))
 
 
-def response(lane, last, budget):
-    changes = defaultdict(Q)
+def arrivals(lanes, network, cutoff, tolerance):
+    if network is not None:
+        # An unresolved wave can reach any source. For the all-history
+        # bound stop at the earliest source cutoff. For a finite drive
+        # include every path up to the latest possible contribution.
+        end = (max if tolerance is None else min)(cutoff.values())
+        return network.taps(end, tolerance)
+    budget = Q(0) if tolerance is None else Q(tolerance)/sum(len(l.modes) for l in lanes.values())
     lo = hi = Q(0)
-    for mode in lane.modes:
-        taps, (lower, upper) = impulses(lane, mode, last, budget)
-        lo += lower
-        hi += upper
-        for d, a in taps:
-            changes[d] += a/lane.ramp
-            changes[d+lane.ramp] -= a/lane.ramp
-    return Response(changes), lo, hi
+    signals = {}
+    for name, lane in lanes.items():
+        signals[name] = []
+        for mode in lane.modes:
+            taps, (lower, upper) = impulses(mode, cutoff[name], budget)
+            signals[name].extend(taps)
+            lo += lower
+            hi += upper
+    return signals, lo, hi
+
+
+def response(lane, taps):
+    changes = defaultdict(Q)
+    for d, a in taps:
+        changes[d+lane.skew] += a/lane.ramp
+        changes[d+lane.skew+lane.ramp] -= a/lane.ramp
+    return Response(changes)
 
 
 class Clock:
@@ -124,7 +142,18 @@ class Clock:
     def choices(self, age):
         # With a fixed word the objective is affine between successive knots.
         a, b = age-self.jitter, age+self.jitter
-        knots = self.knots[bisect_right(self.knots, a):bisect_left(self.knots, b)]
+        left = bisect_right(self.knots, a)
+        right = bisect_left(self.knots, b)
+        if len(self.functions) == 1 and right-left > 2:
+            # A singleton clock multiplies this scalar by -1, 0 or +1.
+            # Only the largest and smallest interior knot can improve any
+            # word. Signed combinations of several lanes need more points.
+            values = self.functions[0].parts
+            indices = range(left, right)
+            peaks = {op(indices, key=lambda i: values[i][0]) for op in (min, max)}
+            knots = [self.knots[i] for i in sorted(peaks)]
+        else:
+            knots = self.knots[left:right]
         previous = None
         for x in [a, *knots, b] if a < b else [a]:
             values = tuple(f.value(x) for f in self.functions)
@@ -216,22 +245,21 @@ def windows(clocks, phases, first, last, target, levels):
     return parts
 
 
-def replay(lane, word, shifts, first, phase):
+def replay(lane, word, shifts, first, phase, taps):
     """Evaluate a concrete witness from rest, including all its delayed echoes."""
-    launches = [i+shift for i, shift in enumerate(shifts, first)]
+    launches = [i+shift+lane.skew for i, shift in enumerate(shifts, first)]
     total = Q(0)
-    for mode in lane.modes:
-        taps, _ = impulses(lane, mode, phase-launches[0], Q(0))
-        for d, a in taps:
-            t = phase-d
-            i = bisect_right(launches, t)-1
+    for d, a in taps:
+        t = phase-d
+        i = bisect_right(launches, t)-1
+        if i >= 0:
             prev = int(word[i-1]) if i else 0
             w = min(1, (t-launches[i])/lane.ramp)
             total += a*(prev + (int(word[i])-prev)*w)
     return total
 
 
-def extreme(lanes, clocks, phases, first, last, target, bit, omitted):
+def extreme(lanes, network, clocks, phases, first, last, target, bit, omitted):
     better = min if bit else max
 
     def candidate(t):
@@ -249,7 +277,9 @@ def extreme(lanes, clocks, phases, first, last, target, bit, omitted):
             shifts[name].append(shift)
             rows.append(bits)
         words.update((lane, "".join(word)) for lane, word in zip(clocks[name].names, zip(*rows)))
-    witness = sum(replay(lane, words[name], shifts[lane.clock], first, phase)
+    cutoff = {name: phase-first-shifts[lane.clock][0]-lane.skew for name, lane in lanes.items()}
+    signals, _, _ = arrivals(lanes, network, cutoff, None)
+    witness = sum(replay(lane, words[name], shifts[lane.clock], first, phase, signals[name])
                   for name, lane in lanes.items())
     bound = peak + omitted
     if better(bound, witness) != bound:
@@ -258,7 +288,8 @@ def extreme(lanes, clocks, phases, first, last, target, bit, omitted):
                 witness_V=witness, bound_V=bound, gap_V=abs(witness-bound))
 
 
-def solve(lanes, target, aperture, jitter, *, tolerance=Q(1, 1000000), limit=256, mask=None):
+def solve(lanes, target, aperture, jitter, *, tolerance=Q(1, 1000000), limit=256,
+          mask=None, network=None):
     """Set tolerance=None to use exactly limit preceding bits from rest."""
     left, right = map(Q, aperture)
     jitter = Q(jitter)
@@ -272,28 +303,32 @@ def solve(lanes, target, aperture, jitter, *, tolerance=Q(1, 1000000), limit=256
         low_max, high_min = map(Q, mask)
         if low_max >= high_min:
             raise ValueError("receiver low limit must be below the high limit")
+    if network is None:
+        if not all(lane.modes for lane in lanes.values()):
+            raise ValueError("each lane needs modes or an inspected network")
+    elif set(lanes) != set(network.sources) or any(l.modes for l in lanes.values()):
+        raise ValueError("give every network voltage source a lane without modes")
     fixed = tolerance is None
-    budget = Q(0) if fixed else Q(tolerance)/sum(len(l.modes) for l in lanes.values())
+    # For any history keep only taps sampling after the earliest retained
+    # bit's ramp, even for the earliest phase and latest launch. A finite
+    # sequence from rest includes all taps up to the opposite extremes.
+    cutoff = {name: ((right+limit+jitter) if fixed else (left+limit-jitter-lane.ramp))-lane.skew
+              for name, lane in lanes.items()}
+    signals, lower, upper = arrivals(lanes, network, cutoff, tolerance)
+    if fixed:
+        lower = upper = Q(0)
     responses = {}
     groups = defaultdict(list)
-    lower = upper = Q(0)
     first = -limit if fixed else 0
     last = 0
     for name, lane in lanes.items():
-        # An unknown bit before the retained history might still be visible
-        # during the first ramp. For all lengths only keep taps sampling
-        # *after* that ramp, even for the earliest phase and latest launch.
-        end = right+limit+jitter if fixed else left+limit-jitter-lane.ramp
-        f, lo, hi = response(lane, end, budget)
+        f = response(lane, signals[name])
         responses[name] = f
         groups[lane.clock].append(name)
-        if not fixed:
-            lower += lo
-            upper += hi
-            if f.knots:
+        if f.knots:
+            if not fixed:
                 first = min(first, floor(left-jitter-f.knots[-1]))
-        for mode in lane.modes:
-            last = max(last, floor(right+jitter-mode.td-lane.skew))
+            last = max(last, floor(right+jitter-f.knots[0]))
     if last-first > 4096:
         raise ValueError("more than 4096 bit intervals, narrow the aperture or history")
     clocks = {key: Clock(names, responses, jitter) for key, names in groups.items()}
@@ -304,13 +339,18 @@ def solve(lanes, target, aperture, jitter, *, tolerance=Q(1, 1000000), limit=256
     # value. Its maximum over the slab must occur at an endpoint (also for
     # a minimum). No intersection of winning policies needs to be visited.
     phases = sorted(phases)
-    low = extreme(lanes, clocks, phases, first, last, target, 0, upper)
-    high = extreme(lanes, clocks, phases, first, last, target, 1, lower)
+    low = extreme(lanes, network, clocks, phases, first, last, target, 0, upper)
+    high = extreme(lanes, network, clocks, phases, first, last, target, 1, lower)
     status = "fixed_length" if fixed else (
         "bounded" if max(low["gap_V"], high["gap_V"]) <= tolerance else "unresolved")
     result = dict(status=status, target=target, first=first, last=last, phases=len(phases),
                   low=low, high=high, opening_V=[high["bound_V"]-low["bound_V"],
                                                 high["witness_V"]-low["witness_V"]])
+    if network is not None:
+        result["network"] = dict(probe=network.probe, ui_s=network.ui,
+                                 closure_flights=None if fixed else network.invariant()[2],
+                                 taps={name: len(items) for name, items in signals.items()},
+                                 omitted_V=[lower, upper])
     if mask is not None:
         # Tighten by the worst omitted sum to prove acceptance. Relax by
         # the most favorable omitted sum to rule out every phase outside.
@@ -324,21 +364,21 @@ def solve(lanes, target, aperture, jitter, *, tolerance=Q(1, 1000000), limit=256
     return result
 
 
-def deck(lanes, result, side):
-    """A native replay of an attained sample, with one ns per bit."""
+def deck(lanes, result, side, network=None):
+    """A native replay of an attained sample, with one ns per bit for modal input."""
     witness = result[side]
     first = result["first"]
     sample = witness["phase_UI"]
     start = min(first+lane.skew+witness["shifts_UI"][lane.clock][0] for lane in lanes.values())
     origin = 1 - min(start, sample)
-    lines = []
-    j = 0
-    previous = "0"
 
-    def ns(t):
+    def time(t):
+        if network is not None:
+            return f"{float((t+origin)*network.ui):.17g}"
         return f"{float(t+origin):.17g}n"
 
-    for k, (name, lane) in enumerate(lanes.items()):
+    drives = {}
+    for name, lane in lanes.items():
         bits = witness["words"][name]
         shifts = witness["shifts_UI"][lane.clock]
         points = [(Q(-origin), "0")]
@@ -350,9 +390,22 @@ def deck(lanes, result, side):
             if end != t:
                 points.append((t, old))
             points.append((t+lane.ramp, bit))
-        source = " ".join(f"{ns(t)} {b}" for t, b in points)
-        drive = f"pwl({source})" if len(points) > 1 else "0"
-        lines.append(f"V{k} d{k} 0 {drive}")
+        source = " ".join(f"{time(t)} {b}" for t, b in points)
+        drives[name] = f"pwl({source})" if len(points) > 1 else "0"
+    if network is None:
+        lines, probe = modal_deck(lanes, drives)
+    else:
+        lines, probe = network.render(drives)
+    lines.extend([f".tran to={time(sample+1)}", f".measure sample v({probe}) at={time(sample)}"])
+    return "\n".join(lines) + "\n"
+
+
+def modal_deck(lanes, drives):
+    lines = []
+    j = 0
+    previous = "0"
+    for k, (name, lane) in enumerate(lanes.items()):
+        lines.append(f"V{k} d{k} 0 {drives[name]}")
         for m in lane.modes:
             lines.extend([f"Rs{j} d{k} a{j} {float(m.source):.17g}",
                           f"T{j} a{j} 0 b{j} 0 z0={float(m.z):.17g} td={float(m.td):.17g}n",
@@ -360,11 +413,10 @@ def deck(lanes, result, side):
                           f"E{j} y{j} {previous} b{j} 0 {float(m.gain):.17g}"])
             previous = f"y{j}"
             j += 1
-    lines.extend([f".tran to={ns(sample+1)}", f".measure sample v({previous}) at={ns(sample)}"])
-    return "\n".join(lines) + "\n"
+    return lines, previous
 
 
-def read(path, independent=False, ramp=None):
+def read(path, independent=False, ramp=None, *, circuit=None, mirch="out/mirch", edits=()):
     def unique(pairs):
         result = {}
         for key, value in pairs:
@@ -375,26 +427,54 @@ def read(path, independent=False, ramp=None):
 
     spec = json.loads(path.read_text(), parse_float=Q, object_pairs_hook=unique)
     fields = {"lanes", "target", "aperture", "jitter"}
+    if circuit is not None:
+        fields.update(["probe", "ui_s"])
+    elif edits:
+        raise ValueError("--set requires --network")
     if not isinstance(spec, dict) or set(spec) != fields or not isinstance(spec["lanes"], dict):
-        raise ValueError("expected lanes object, target, aperture and jitter")
+        raise ValueError(f"expected JSON keys {sorted(fields)} and a lanes object")
     if not isinstance(spec["aperture"], list):
         raise ValueError("expected a pair of sample times in aperture")
     lanes = {}
     for name, item in spec.pop("lanes").items():
-        if not name or not isinstance(item, dict) or not isinstance(item.get("modes"), list):
-            raise ValueError("expected named lane with a list of modes")
-        modes = [Mode(**m) for m in item.pop("modes")]
+        if not name or not isinstance(item, dict):
+            raise ValueError("expected a named lane")
+        if circuit is not None and "modes" in item:
+            raise ValueError("remove modes from lanes used with --network")
+        modes = [Mode(**m) for m in item.pop("modes", [])]
         if independent:
             item["clock"] = name
         if ramp is not None:
             item["ramp"] = ramp
         lanes[name] = Lane(modes=modes, **item)
+    if circuit is not None:
+        spec["network"] = Network(inspect(mirch, circuit, edits), lanes,
+                                  spec.pop("probe"), spec.pop("ui_s"))
     return dict(lanes=lanes, **spec)
+
+
+def display_interval(bounds, places, inward=False):
+    """Preserve the direction of a bound even in a rounded summary."""
+    scale = 10**places
+    left, right = (ceil, floor) if inward else (floor, ceil)
+    lo, hi = left(bounds[0]*scale), right(bounds[1]*scale)
+    if hi < lo:  # a singleton or a very narrow guaranteed window
+        return tuple(map(exact_text, bounds))
+
+    def decimal(x):
+        a, b = divmod(abs(x), scale)
+        sign = "-" if x < 0 else ""
+        return f"{sign}{a}.{b:0{places}d}".rstrip("0").rstrip(".")
+
+    return decimal(lo), decimal(hi)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=Path, help="channel JSON (see pair.json)")
+    parser.add_argument("--network", type=Path, help="inspect an .op network instead of modal paths")
+    parser.add_argument("--mirch", type=Path, default=Path("out/mirch"), help="executable for --network")
+    parser.add_argument("--set", action="append", default=[], help="apply NAME=VALUE to --network")
     parser.add_argument("--aperture", nargs=2, type=rational, metavar=("FROM", "TO"),
                         help="closed sample interval in bit periods from bit zero")
     parser.add_argument("--mask", nargs=2, type=rational, metavar=("LOW", "HIGH"),
@@ -403,7 +483,7 @@ def main():
     parser.add_argument("--ramp", type=rational, help="set all edge durations in bit periods")
     parser.add_argument("--independent", action="store_true", help="give each lane its own clock")
     output = parser.add_mutually_exclusive_group()
-    output.add_argument("--deck", choices=("low", "high"), help="print a native witness at 1 ns/bit")
+    output.add_argument("--deck", choices=("low", "high"), help="print a native witness")
     output.add_argument("--summary", action="store_true", help="print rounded levels and bit patterns")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prior", type=int, help="use exactly this many bits before bit zero from rest")
@@ -414,7 +494,8 @@ def main():
     if args.prior is not None and args.tolerance is not None:
         parser.error("--tolerance requires an all-history search")
     try:
-        spec = read(args.file, args.independent, args.ramp)
+        spec = read(args.file, args.independent, args.ramp, circuit=args.network,
+                    mirch=args.mirch, edits=args.set)
         if args.aperture is not None:
             spec["aperture"] = args.aperture
         if args.jitter is not None:
@@ -426,14 +507,21 @@ def main():
                         limit=args.limit)
         result = solve(**spec, mask=args.mask)
         if args.deck:
-            print(deck(spec["lanes"], result, args.deck), end="")
+            print(deck(spec["lanes"], result, args.deck, spec.get("network")), end="")
         elif args.summary:
-            lo, hi = result["opening_V"]
-            print(f"{result['status']} eye opening {float(lo)*1000:.6f} to {float(hi)*1000:.6f} mV")
+            lo, hi = display_interval([x*1000 for x in result["opening_V"]], 6)
+            print(f"{result['status']} eye opening {lo} to {hi} mV")
             print(f"Bits {result['first']} to {result['last']}, target {result['target']} at bit 0")
+            if args.network:
+                net = result["network"]
+                print(f"{sum(net['taps'].values())} retained arrivals, {result['phases']} sample phases")
+                if net["closure_flights"] is not None:
+                    n = net["closure_flights"]
+                    print(f"Wave bound closes over {n} {'flight' if n == 1 else 'flights'}")
             if args.mask:
                 for name in ("guaranteed_UI", "possible_UI"):
-                    parts = [f"[{float(a):.12g}, {float(b):.12g}]" for a, b in result[name]]
+                    parts = ["[{}, {}]".format(*display_interval(span, 12, name == "guaranteed_UI"))
+                             for span in result[name]]
                     print(name, " ".join(parts) or "none")
             for side in ("low", "high"):
                 row = result[side]
@@ -444,7 +532,7 @@ def main():
         else:
             print(json.dumps(result, default=exact_text))
         return int(result["status"] == "unresolved")
-    except (ArithmeticError, KeyError, OSError, TypeError, ValueError) as exc:
+    except (ArithmeticError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
 
 

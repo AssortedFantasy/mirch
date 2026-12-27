@@ -266,7 +266,14 @@ def main():
         sub.add_argument("--cache", type=Path, help="source directory (default $XDG_CACHE_HOME/mirch/KIT)")
     for sub in (listing, make, check, cells):
         sub.add_argument("--json", action="store_true")
-    args = parser.parse_args()
+    args, rest = parser.parse_known_args()
+    # argparse stops a variadic positional at the first option, and
+    # parse_intermixed_args does not support subcommands. Accept only
+    # additional cell names, never misspelled switches.
+    if rest:
+        if args.action != "cells" or not all(word.isidentifier() for word in rest):
+            parser.error("unrecognized arguments: " + " ".join(rest))
+        args.cells.extend(rest)
     if args.action == "cells":
         from tools import pdk_cells
         process = verify(args)

@@ -139,7 +139,63 @@ R4 a b 500
         close(item["rms"], math.sqrt(variance*K*T*1e12))
 
 
+def exposure():
+    # Integrate exp(-|t|/tau) over two rectangular windows directly in
+    # decimal arithmetic, including tiny skew and partially overlapping
+    # apertures. The solver uses a boundary decomposition independently.
+    from decimal import Decimal, localcontext
+
+    def mode(width, lag, tau):
+        x, y = Decimal(width)/tau, Decimal(lag)/tau
+        end = (-x).exp()
+        auto = 2*(x-1+end)
+        if y >= x:
+            cross = (x-y).exp()*(1-end)**2
+        else:
+            cross = 2*(x-y)+(y-x).exp()+(-x-y).exp()-2*(-y).exp()
+        return (float((auto-cross)/x**2) if y else 0., float((auto+cross)/x**2))
+
+    args = ("--difference", "left", "right")
+    with localcontext() as ctx:
+        ctx.prec = 120
+        for width in ["1e-24", "1e-6", "1e-3"]:
+            lags = ["0", "1e-27", "1.5e-7", width, "1.1e-3", "1"]
+            probes = [w for d in lags for w in (*args, d, "--difference", "left", "left", d)]
+            row = run(PAIR, "--aperture", width, *probes)
+            assert row["aperture_s"] == float(width)
+            for j, lag in enumerate(lags):
+                c = mode(width, lag, Decimal("1e-6"))
+                d = mode(width, lag, Decimal("1e-6")/21)
+                for k in range(2):
+                    expected = K*T*(c[0]+d[1-k])/1e-11
+                    close(row["differences"][2*j+k]["rms"], math.sqrt(expected))
+
+        # White common mode plus a finite differential mode. This circuit
+        # has unbounded point samples but finite rectangular averages.
+        deck = """Ra a 0 100k
+Rb b 0 100k
+Cab a b 10p
+.ac freq=1
+.measure left v(a) mag
+.measure right v(b) mag
+"""
+        for lag in ["0", "1e-7", "1e-6", "2e-6"]:
+            r = run("-", *args, lag, "--aperture", "1u", deck=deck)
+            white = 2*1e5/1e-6*min(1, float(lag)/1e-6)
+            rc = mode("1e-6", lag, Decimal("2e-6"))[1]/2e-11
+            close(r["differences"][0]["rms"], math.sqrt(K*T*(white+rc)))
+
+    divider = ROOT / "bench/noise/divider.cir"
+    for lag in [0., 1e-20, .5e-6, 1e-6, 2e-6]:
+        row = run(divider, "--aperture", "1u", "--difference", "noise", "noise", lag)
+        expected = math.sqrt(4*K*T*5000/1e-6*min(1, lag/1e-6))
+        close(row["differences"][0]["rms"], expected)
+    assert run(PAIR, "--aperture", 0, *args, 0, code=3)["error"]["code"] == "E_NOISE_LAG"
+    assert run(divider, "--input", "V1", "--aperture", "1u", code=3)["error"]["code"] == "E_OPTION"
+
+
 pair()
+exposure()
 repeated()
 unbounded()
 irregular()

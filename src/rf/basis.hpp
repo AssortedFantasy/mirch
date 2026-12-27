@@ -68,7 +68,9 @@ struct Basis {
 };
 
 inline Complex phase(double deg) {
-    return std::polar(1., std::remainder(deg, 360.)*(turn/360));
+    int quadrant;
+    double reduced = std::remquo(deg,90.,&quadrant);
+    return quarter_phasor(quadrant,reduced*(turn/360));
 }
 
 // Fourier coefficients of tanh(gain*cos(theta)), computed on successively
@@ -98,15 +100,36 @@ inline Vec local_oscillator(double gain, int order, int samples) {
     throw Error("E_HB_ALIAS", "LO coefficients failed phase-grid refinement. Reduce mixer gain.");
 }
 
+inline double add_error(double a, double b, double sum) {
+    double z = sum - a;
+    return (a - (sum-z)) + (b-z);
+}
+
 inline Vec drive(const Circuit& c, const Basis& b) {
-    Vec rhs(b.size());
+    // A weak current can be the entire signal after stronger drives
+    // cancel. Keep the low part separately in each real or imaginary row.
+    Vec rhs(b.size()), low;
+    auto inject = [&](int row, double value) {
+        double previous = rhs[row];
+        rhs[row] += value;
+        if (!std::isfinite(rhs[row]))
+            throw Error("E_HB_RANGE", "Harmonic source current outside floating-point range.");
+        double error = add_error(previous,value,rhs[row]);
+        if (error != 0) {
+            if (low.empty()) low.resize(rhs.size());
+            low[row] += error;
+        }
+    };
     for (const auto& d : c.devices) {
         if (d.kind != Kind::I && d.kind != Kind::V) continue;
         auto put = [&](int h, Complex value) {
             if (d.kind == Kind::V) b.add(rhs,h,d.branch,value);
-            else {
-                b.add(rhs,h,d.pin[0],-value);
-                b.add(rhs,h,d.pin[1],value);
+            else if (d.pin[0] != d.pin[1]) {
+                for (int end : {0,1}) if (d.pin[end] >= 0) {
+                    int r = b.real(h,d.pin[end]);
+                    inject(r,end ? value.real() : -value.real());
+                    if (h) inject(r+1,end ? value.imag() : -value.imag());
+                }
             }
         };
         const auto& a = d.source.args;
@@ -141,6 +164,7 @@ inline Vec drive(const Circuit& c, const Basis& b) {
             throw Error("E_HB_DRIVE", d.origin + " HB requires DC, TONE or MIX excitation.");
         }
     }
+    for (size_t i = 0; i < low.size(); ++i) rhs[i] += low[i];
     return rhs;
 }
 

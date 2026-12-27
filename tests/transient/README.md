@@ -108,10 +108,15 @@ It cannot bound roundoff when several large charges cancel in the same row.
   sum of absolute terms.
 - Compare the average with the sampled charge difference within 64 ε
   times the charge operand scale. Include individual BSIM4 and CMG 107
-  terminal charges in this check to account for subtraction. Newton and
-  endpoint KCL checks still apply. The second stage uses the estimate
+  terminal charges in this check to account for subtraction. CMG 107
+  evaluates internal potentials on a thermal voltage scale even near
+  zero terminal bias. For its rows include the sum of absolute device
+  capacitances times kT/q as a charge scale estimate. This only selects
+  quadrature. Newton and endpoint KCL checks still apply. The second stage uses the estimate
   only where the first qualified. Retain ordinary charge differences
-  elsewhere. Smooth endpoints can still hide an interior kink.
+  elsewhere. Smooth endpoints can still hide an interior kink. A
+  [BSIM4 reversal](../../models/bsim4/README.md#at-a-sourcedrain-reversal)
+  splits the integral at zero intrinsic drain-source voltage.
 
 The [ramp current test](check.py) starts a bipolar base ramp from −0.2 V.
 For a 1 fF depletion junction with a 0.75 V built-in voltage and exponent

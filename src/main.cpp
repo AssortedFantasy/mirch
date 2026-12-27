@@ -2,6 +2,7 @@
 #include "session.hpp"
 #include "simulate.hpp"
 #include "cli.hpp"
+#include "cli_help.hpp"
 #include "frontend.hpp"
 #include "gradient_cli.hpp"
 #include "bias.hpp"
@@ -29,49 +30,7 @@
 namespace mirch {
 namespace {
 using Clock = std::chrono::steady_clock;
-const char* usage = R"(Mirch   circuit simulation from a file or stdin
-
-  mirch run DECK [NAME=VALUE ...] [--ask 'MEASUREMENT'] [--json] [--explain]
-  mirch check DECK [NAME=VALUE ...]
-  mirch inspect DECK [NODE|DEVICE|MEASUREMENT] [NAME=VALUE ...]
-  mirch ports AC_DECK --port POS,NEG,Z [--port ...] [--freq F ...]
-  mirch bias DECK [DEVICE] [NAME=VALUE ...] [--json]
-  mirch sensitivity DECK [NAME=VALUE ...] [--wrt NAME] [--compact-geometry] [--json]
-  mirch compare DECK --vary FIELD A B --minimize NAME MARGIN
-  mirch pdk list | verify DIR
-  mirch pdk cells DIR [CELL ...] [--flavor NAME] [--fetch | --verify]
-  mirch pdk init KIT DIR [--corner NAME] [--all-corners] [--fetch] [--build-module | --ngspice47]
-  mirch --osdi TRUSTED_MODULE run DECK [NAME=VALUE ...]   (OSDI builds)
-  mirch --version [--json]   executable SHA-256, compiler and model support
-
-  mirch run examples/cell/chain.cir C6.c=40f
-  mirch inspect examples/cell/chain.cir C6
-  mirch run tests/pulse/billion.cir --ask 'output v(out) at=5n'
-
-Use - for stdin. Use a .mi file or --mi for checked units and named components.
-Select a named fixture with --experiment NAME. Use --legacy for a SPICE title.
-For scripts, mirch DECK is shorthand for mirch run DECK --json.
---stream reads CASE "DECK" [NAME=VALUE ...] [--ask "MEASUREMENT"]
-and an optional --experiment NAME per line.
---reuse enables a checked cache. A - path then selects the original frozen file.
-
-Other questions include fault, tolerance, disturb, skew and noise. See docs/native.md.
-Use --record on run, check or --stream for JSON with build, sources and observations.
-Use --record-inputs for just the source fingerprints, also with full --inspect.
-Use --trace FILE for a new CSV. Tracing can change the method. Compare with --generic.
-See --help methods for experimental solver controls.
-)";
-const char* methods = R"(Only one solver preference can be requested.
-  --generic    use the general numerical path for transient and AC
-  --stage-charge  integrate grounded voltage-source charge with both SDIRK stages
-  --fold       combine eligible synchronized copies before integration
-  --feed       use directed inverter trajectories
-  --logic      use local transistor switching trajectories
-  --memory     integrate charge on MOS storage nodes
-  --extract    reduce a passive network
-Unsupported structures can fall back. Use --explain to see the method.
-With --logic, --race first,second refines two named crossing measurements.
-)";
+constexpr auto usage = help::overview;
 
 struct Flags : Request {
     InputSpec input;
@@ -289,7 +248,13 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
             return true;
         }
         if (flags.inspect) {
-            if (flags.item.empty()) inspect(full, std::cout, data.design(), record);
+            if (flags.batch) {
+                // A late inspection error must not leave a partial row on the stream.
+                std::ostringstream row;
+                row << std::setprecision(17);
+                inspect(full, row, data.design(), record, id);
+                std::cout << row.view();
+            } else if (flags.item.empty()) inspect(full, std::cout, data.design(), record);
             else if (data.typed() && describe_binding(*data.design(), flags.item)) return true;
             else describe_item(full, flags.item, data.typed());
             return true;
@@ -362,6 +327,23 @@ int main(int argc, char** argv) {
         } else flags.osdi = library;
     }
 #endif
+    // Both help spellings reach the command's own parser, without
+    // treating a topic as a path or opening a file called "mi".
+    if (argc == 3 && (help::option(argv[1]) || help::option(argv[2]))) {
+        bool leading = help::option(argv[1]);
+        std::string_view name = argv[leading ? 2 : 1];
+        if (name.starts_with("--")) name.remove_prefix(2);
+        if (auto topic = help::topic(name)) { std::cout << topic; return 0; }
+        if (leading) {
+            if (name != "ports" && name != "bias" && name != "compare" && name != "pdk" &&
+                name != "noise" && name != "disturb" && name != "skew" && name != "fault" &&
+                name != "tolerance") {
+                std::cerr << "E_OPTION Unknown help topic " << name << ". See mirch --help.\n";
+                return 2;
+            }
+            std::swap(argv[1],argv[2]);
+        }
+    }
     int start = 1;
     if (argc > 1) {
         string cmd = argv[1];
@@ -394,7 +376,7 @@ int main(int argc, char** argv) {
     for (int k=start; k<argc; ++k) {
         string arg = argv[k];
         if (arg == "--help" || arg == "-h") {
-            std::cout << (k+1<argc && string(argv[k+1])=="methods" ? methods : usage);
+            std::cout << usage;
             return 0;
         }
         if (flags.input.option(argc,argv,k)) continue;
@@ -453,7 +435,7 @@ int main(int argc, char** argv) {
     if ((!flags.race_names.empty() && (flags.strategy != Strategy::Logic || flags.check || flags.inspect)) ||
         (flags.check && flags.inspect) || (flags.reuse && !flags.batch) ||
         (!flags.trace.empty() && (flags.specialized() || flags.batch || flags.check || flags.inspect)) ||
-        (flags.batch ? flags.human || !args.empty() || flags.check || flags.inspect : args.empty())) {
+        (flags.batch ? flags.human || !args.empty() || flags.check : args.empty())) {
         std::cerr << usage;
         return 2;
     }

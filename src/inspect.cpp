@@ -124,7 +124,8 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
     }
 }
 
-void inspect(const Circuit& c, std::ostream& out, const mi::Design* design, const string& record) {
+void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
+             const string& record, const string& id) {
     auto node = [&](int i) { return i < 0 ? string("0") : c.names[i]; };
 #if defined(MIRCH_BSIM4) || defined(MIRCH_OSDI)
     using Params = vector<std::pair<string,double>>;
@@ -151,6 +152,7 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design, cons
     };
     static constexpr const char* types[] = {"r","c","l","v","i","d","nmos","pmos","g","e","t","npn","pnp","physics","k"};
     inspect_experiment(c,out,design);
+    if (!id.empty()) out << ",\"case\":" << json(id) << ",\"solve\":\"not_run\",\"status\":\"ok\"";
     if (!record.empty()) out << ",\"record\":" << record;
     out << ",\"devices\":[";
     bool first = true;

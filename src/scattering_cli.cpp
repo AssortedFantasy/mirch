@@ -13,7 +13,7 @@ namespace mirch {
 namespace {
 constexpr auto help = R"(usage: mirch ports AC_DECK --port POS,NEG,Z [--port POS,NEG,Z ...]
        [--freq F ... | --band LO HI COUNT | --linear LO HI COUNT]
-       [--touchstone] [NAME=VALUE ...] [--mi | --legacy] [--experiment NAME]
+       [--touchstone] [--generic] [NAME=VALUE ...] [--mi | --legacy] [--experiment NAME]
 
 Measure the full scattering matrix. Define each port in order, using two
 nodes and a positive real reference resistance. Use no independent AC drive.
@@ -25,6 +25,7 @@ the given frequencies replace the deck's AC frequency in the requested order.
   mirch ports pair.mi --port hi,lo,100Ohm --freq 1MHz
 
 JSON points contain s[receiver][drive] as [real, imaginary].
+--generic skips the passive RC mesh reduction.
 --touchstone writes a Touchstone 2.0 file to stdout. Use increasing frequencies.
 )";
 
@@ -72,7 +73,7 @@ void report(const vector<Spec>& ports, const Vec& hz, const vector<vector<Phasor
 } // namespace
 
 int ports_cli(int argc, char** argv, [[maybe_unused]] string library) {
-    bool solving = false;
+    bool solving = false, generic = false;
     const bool export_file = std::any_of(argv+1,argv+argc,[](std::string_view s){return s=="--touchstone";});
     try {
         InputSpec input;
@@ -83,6 +84,7 @@ int ports_cli(int argc, char** argv, [[maybe_unused]] string library) {
             string arg = argv[i];
             if (arg == "--help" || arg == "-h") { std::cout << help; return 0; }
             if (arg == "--touchstone") continue;
+            else if (arg == "--generic") generic = true;
             else if (arg == "--port" && i+1<argc) specs.emplace_back(argv[++i]);
             else if (arg == "--freq" && !grid && i+1<argc) frequencies.emplace_back(argv[++i]);
             else if ((arg == "--band" || arg == "--linear") && !grid && frequencies.empty() && i+3<argc) {
@@ -128,7 +130,7 @@ int ports_cli(int argc, char** argv, [[maybe_unused]] string library) {
         data.prepare_models();
         Stats stats;
         solving = true;
-        auto points = scattering(data.circuit(),ports,hz,stats);
+        auto points = scattering(data.circuit(),ports,hz,stats,generic);
         if (export_file) {
             Vec ohms;
             for (const auto& p : ports) ohms.push_back(p.ohms);

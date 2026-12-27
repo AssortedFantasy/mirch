@@ -81,6 +81,18 @@ def bridges():
             yield parts, ports
 
 
+def scaled_bridges():
+    # Hold the second tap resistance at 25 Ω and rescale one whole leg.
+    # All products are exact binary fractions for these resistor values.
+    for index, (parts, ports) in enumerate(bridges()):
+        if index % 4:
+            continue
+        for ratio in ("1/4", "3/5", "7/5", "3/2", "2", "5/2", "3", "5", "10", "12"):
+            scale = Fraction(ratio)
+            scaled = [(p, q, r*scale if j in (1, 3) else r) for j, (p, q, r) in enumerate(parts)]
+            yield scaled, ports
+
+
 def variants(parts, ports):
     s = reference(parts, ports)
     yield "original", ports, s
@@ -99,6 +111,7 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--wide", action="store_true", help="add 1500 networks with wider impedance ratios")
     group.add_argument("--bridges", action="store_true", help="replace random meshes by balance tests")
+    group.add_argument("--scaled", action="store_true", help="use bridges with proportional divider legs")
     parser.add_argument("--case", type=int, help="run one zero-based case and show its inputs")
     parser.add_argument("--show", action="store_true")
     args = parser.parse_args()
@@ -107,7 +120,9 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         cwd = Path(tmp)
         path = cwd/"mesh.cir"
-        suite = bridges() if args.bridges else cases(args.seed, args.wide)
+        suite = cases(args.seed, args.wide)
+        if args.bridges or args.scaled:
+            suite = scaled_bridges() if args.scaled else bridges()
         for k, (parts, ports) in enumerate(suite):
             if args.case is not None and args.case != k:
                 continue
@@ -122,8 +137,8 @@ def main():
                     print(label, *("--port "+p for p in specs))
                 try:
                     points = list(mirch(exe, trial, cwd, deck=path))
-                    # The perturbed bridge can transmit as little as 1.35e-10.
-                    check(trial, points, limit=2e-13 if args.bridges else 2e-9)
+                    # Even a perturbed bridge can transmit less than the default limit.
+                    check(trial, points, limit=2e-13 if args.bridges or args.scaled else 2e-9)
                 except SolveFailure as exc:
                     code, message = exc.args
                 except ValueError as exc:
@@ -145,6 +160,8 @@ def main():
             cmd.append("--wide")
         if args.bridges:
             cmd.append("--bridges")
+        if args.scaled:
+            cmd.append("--scaled")
         print(f"{label} {code} in case {k}. {message}\nReplay {shlex.join(cmd)}", file=sys.stderr)
     return int(bool(examples))
 

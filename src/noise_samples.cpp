@@ -185,21 +185,48 @@ struct Network {
 // x/(8+x) analytically from 1-exp(-x) avoids cancellation at small lags.
 struct Coefficients {
     static constexpr int count=40;
-    std::array<Real,count> minus{},plus{};
+    using Series = std::array<Real,count>;
+    Series minus{},plus{},window{},remaining{},transfer{};
     Coefficients() {
         for (int j=0;j<count;++j) {
             Real theta=std::numbers::pi_v<Real>*(j+.5L)/count;
             Real t=std::tan(theta/2), x=8*t*t;
             Real h=std::sqrt((1+std::exp(-x))/2);
             Real g=std::sqrt(-std::expm1(-x)*(8+x)/(2*x));
+            // D is the variance after a boxcar, B its correlation with
+            // a sample at its boundary, relative to one RC mode.
+            Real b=-std::expm1(-x)/x;
+            Real d=2*(x+std::expm1(-x))/(x*x);
+            Real residual=d-b*b;
+            if (x<.1L) {
+                // (2x-3+4 exp(-x)-exp(-2x))/x² starts at 2x/3.
+                d=1;
+                residual=0;
+                Real term=.5L;
+                for (int n=1;n<=12;++n) {
+                    term*=-x/(n+2);
+                    d+=2*term;
+                    residual+=(4-(4<<n))*term;
+                }
+            }
+            Real shift=1+x/8;
+            Real avg=std::sqrt(d*shift), loss=shift*std::sqrt(4*residual/x);
             for (int k=0;k<count;++k) {
                 Real a=(k ? 2.L:1.L)*std::cos(k*theta)/count;
                 minus[k]+=a*h;
                 plus[k]+=a*g;
+                window[k]+=a*avg;
+                remaining[k]+=a*loss;
+                transfer[k]+=a*shift*b;
             }
         }
     }
 };
+
+const Coefficients& weights() {
+    static const Coefficients coeffs;
+    return coeffs;
+}
 
 struct Delay {
     const Network& net;
@@ -212,12 +239,10 @@ struct Delay {
         net(net),alpha(Real(lag)/8),k(net.shifted(alpha)),system(net.size,k,true),stats(stats) {}
 
     // Clenshaw evaluation with S = 2 (C+alpha G)^-1 C - I. S contracts
-    // in the C seminorm, including when C has a null space. An additive
+    // in the K norm and the C seminorm, even for singular C. An additive
     // recurrence error at step j reaches the result through T_j(S),
     // whose norm is at most one on the entire spectrum.
-    Row filter(const Row& x,bool sum,Real& error) {
-        static const Coefficients coeffs;
-        const auto& a=sum ? coeffs.plus : coeffs.minus;
+    Row filter(const Row& x,const Coefficients::Series& a,Real& error) {
         Row next(net.size),prev(net.size),rhs(net.size);
         for (int j=Coefficients::count-1;j>=0;--j) {
             if (j==Coefficients::count-1) {
@@ -250,6 +275,42 @@ struct Delay {
         for (int i=0;i<net.size;++i) d[i]-=y[i];
         if (short_lag) d.swap(y);
         return energy(net.c,d)+alpha*energy(net.g,y);
+    }
+
+    Real changed(const Row& x,Real upper,Real err,Real& error) {
+        Real correction;
+        auto u=filter(x,weights().plus,err);
+        Real value=innovation(u,correction);
+        error+=2*err*std::sqrt(std::min(1.L,alpha*upper))+correction;
+        return value;
+    }
+
+    // Variance of the average itself. The shifted solve remains regular
+    // for pure resistor nodes with white noise at arbitrarily high frequency.
+    Real average(const Row& probe,Real& error) {
+        Real err;
+        auto v=system.solve(probe,err,stats);
+        auto u=filter(v,weights().window,err);
+        error+=2*err;
+        return energy(k,u);
+    }
+
+    // One half of the variance of two nonoverlapping windows of this
+    // width, separated by a gap. D-B² has no dependence on the gap.
+    // The remaining B²(1-exp(-gap/tau)) uses the point-sample solver.
+    Real decorrelation(const Row& probe,Delay* gap,Real upper,bool proper,Real& error) {
+        Real err;
+        auto v=system.solve(probe,err,stats);
+        Real residual=err;
+        auto u=filter(v,weights().remaining,residual);
+        // Without a white mode the low-rate bound also applies to G.
+        error+=2*residual*(proper ? std::sqrt(std::min(1.L,alpha*upper)) : 1);
+        Real total=alpha*energy(net.g,u);
+        if (gap) {
+            auto effective=filter(v,weights().transfer,err);
+            total+=gap->changed(effective,upper,2*err,error);
+        }
+        return total;
     }
 };
 
@@ -285,13 +346,20 @@ Real rate_bound(const Network& net,const Laplacian& cap) {
 } // namespace
 
 vector<std::optional<double>> noise_differences(const Circuit& c,double kelvin,
-                                                const vector<NoiseDifference>& pairs,Stats& stats) {
+                                                const vector<NoiseDifference>& pairs,Stats& stats,
+                                                double aperture) {
     if (!(kelvin>0 && std::isfinite(kelvin)))
         throw Error("E_NOISE","Resistor temperature must be finite and positive in kelvin.");
+    if (!(aperture>=0 && std::isfinite(aperture)))
+        throw Error("E_NOISE_LAG","Expected a finite nonnegative aperture in seconds.");
     Network net(c);
     Laplacian cap(net.size,net.c,false);
     const Real upper=rate_bound(net,cap);
-    std::unique_ptr<Delay> delay;
+    const bool proper=int(cap.tree.size())==net.size-1;
+    std::unique_ptr<Delay> delay,window,overlap;
+    std::unique_ptr<Laplacian> white;
+    if (aperture && net.c.empty()) white=std::make_unique<Laplacian>(net.size,net.g,true);
+    else if (aperture) window=std::make_unique<Delay>(net,aperture,stats);
     double last=0;
     vector<size_t> order(pairs.size());
     std::iota(order.begin(),order.end(),0);
@@ -307,9 +375,14 @@ vector<std::optional<double>> noise_differences(const Circuit& c,double kelvin,
             diff[i]-=y[i];
             sum[i]+=y[i];
         }
-        if (!filtered(cap,diff) || (q.lag && !filtered(cap,sum))) continue;
-        if (q.lag!=last) {
-            delay=std::make_unique<Delay>(net,q.lag,stats);
+        if (!aperture && (!filtered(cap,diff) || (q.lag && !filtered(cap,sum)))) continue;
+        if (!white && q.lag!=last) {
+            delay.reset();
+            overlap.reset();
+            if (q.lag!=aperture)
+                delay=std::make_unique<Delay>(net,std::abs(q.lag-aperture),stats);
+            if (q.lag<aperture)
+                overlap=std::make_unique<Delay>(net,q.lag,stats);
             last=q.lag;
         }
         Real variance=0, error=0;
@@ -317,16 +390,38 @@ vector<std::optional<double>> noise_differences(const Circuit& c,double kelvin,
             if (add && !q.lag) break;
             const auto& probe=add ? sum : diff;
             if (std::all_of(probe.begin(),probe.end(),[](Real v){return v==0;})) continue;
-            Real err;
-            auto u=cap.solve(probe,err,stats);
-            if (delay) u=delay->filter(u,add,err);
-            if (add) {
-                Real correction;
-                variance+=delay->innovation(u,correction);
-                error+=2*err*std::sqrt(std::min(1.L,delay->alpha*upper))+correction;
+            if (white) {
+                // The correlation coefficient of two rectangular averages
+                // of white noise is the fractional overlap.
+                Real fraction=std::min(1.L,Real(q.lag)/aperture);
+                Real weight=(add ? fraction : 2-fraction)/aperture;
+                Real err;
+                auto u=white->solve(probe,err,stats);
+                variance+=weight*energy(net.g,u);
+                error+=std::sqrt(weight)*err;
+            } else if (window) {
+                // For one probe, subtracting overlapping averages leaves
+                // only the two end intervals of width min(lag,aperture).
+                // Polarization gives the two-probe result. The subtracted
+                // term is at most half the first, so no deep cancellation.
+                if (!add) variance=window->average(probe,error);
+                if (q.lag) {
+                    auto& part=overlap ? *overlap : *window;
+                    Real weight=part.alpha/window->alpha, err=0;
+                    Real value=weight*weight*part.decorrelation(probe,delay.get(),upper,proper,err);
+                    if (!add && value>(.5L+1e-7L)*variance) unresolved();
+                    variance+=add ? value : -value;
+                    error+=weight*err;
+                }
             } else {
-                variance+=energy(net.c,u);
-                error+=err;
+                Real err;
+                auto u=cap.solve(probe,err,stats);
+                if (add) variance+=delay->changed(u,upper,err,error);
+                else {
+                    if (delay) u=delay->filter(u,weights().minus,err);
+                    variance+=energy(net.c,u);
+                    error+=err;
+                }
             }
         }
         if (!(error<=1e-7L*std::sqrt(variance))) unresolved();
@@ -334,7 +429,7 @@ vector<std::optional<double>> noise_differences(const Circuit& c,double kelvin,
         if (!std::isfinite(rms) || (rms==0 && variance!=0)) unresolved();
         result[index]=rms;
     }
-    stats.method="equilibrium-rc";
+    stats.method=aperture ? "equilibrium-rc-average" : "equilibrium-rc";
     return result;
 }
 } // namespace mirch
