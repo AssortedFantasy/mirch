@@ -477,3 +477,37 @@ python3 bench/decision/scale.py --size 32 --repeat 3 --report out/scale-32.jsonl
 python3 bench/decision/scale.py --feed --size 1024 --repeat 5 --report out/scale-1024.jsonl
 python3 bench/decision/scale.py --feed --size 256 --tied --repeat 5 --report out/scale-tie.jsonl
 ```
+
+## When inspection costs more than simulation
+
+Consider a thousand-ohm driver with 10,000 leakage paths in parallel.
+Their combined resistance is 100 MΩ. The capacitor sees 999.990 Ω and
+charges toward 0.999990 V. For 1 pF that puts the first 0.5 V crossing
+at 693.150 ps. With a fixed observation window the smaller capacitor
+draws less charge because the output is higher at every positive time.
+
+```sh
+python3 - <<'PY' > out/shunts.cir
+print("V1 in 0 1\nR1 in out 1k\nC1 out 0 1p ic=0")
+for i in range(10000):
+    print(f"R{i+2} out 0 1e12")
+print(".tran to=8n init=given\n.measure when v(out) rise=1 level=0.5\n.measure q i(V1) integral")
+PY
+out/mirch compare out/shunts.cir --vary C1.c $(seq -f '%gf' 1000 100 2500) \
+  --minimize when 1ps --energy q V1 1aJ --reuse --json
+```
+
+All three versions below preferred 1 pF, returned 693.150 ps and 0.999725 pJ
+for that load, and agreed exactly on the full comparison JSON. These are
+local medians of four interleaved runs after warmup, from launching the CLI
+through decoding that JSON. The deck already existed on disk.
+
+| Work for 16 inspections and 48 solves | Time |
+| --- | ---: |
+| Full netlist inspection stream | 529 ms |
+| Request only the experiment and supply voltages | 274 ms |
+| Also patch native transient controls with the device edits | 69 ms |
+
+The full inspections sent 17.3 MB. The experiment view sent about 11 kB.
+The exact RC method makes the physical calculation unusually cheap here.
+A circuit dominated by transistor evaluation may see little change.

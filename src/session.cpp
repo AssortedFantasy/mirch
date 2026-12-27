@@ -142,6 +142,7 @@ struct Session::Data {
     Overrides fixed;
     vector<string> questions;
     vector<Patch> changed;
+    std::optional<Options> original_tran;
     SessionPorts ports;
     std::optional<Sweep> sweep;
 #ifdef MIRCH_BSIM4
@@ -157,6 +158,7 @@ struct Session::Data {
     void clear() {
         models_ready = false;
         ports.reset();
+        original_tran.reset();
         changed.clear();
         fixed.clear();
         circuit = nullptr;
@@ -174,6 +176,10 @@ struct Session::Data {
 
     bool apply(const Overrides& set) {
         // Every case starts at the baseline, even after a failed solve.
+        if (original_tran) {
+            circuit->opt = *original_tran;
+            original_tran.reset();
+        }
         for (const auto& p : changed) circuit->devices[p.index].*p.field = p.base;
         changed.clear();
         std::unordered_set<string> seen;
@@ -182,6 +188,21 @@ struct Session::Data {
             string name = lowercase(key);
             if (!seen.insert(name).second) return false;
             if (!direct_name(key)) continue;
+            // The native binder applies these three overrides after
+            // evaluating the deck fields. They have no other consumers
+            // during elaboration. A parameter feeding a field still goes
+            // through the normal dependency checks.
+            auto& opt = circuit->opt;
+            if (opt.analysis == Analysis::Tran &&
+                (name == "tran.maxstep" || name == "tran.rtol" || name == "tran.atol")) {
+                double x = parse_literal(value, legacy);
+                if (!(x > 0)) return false;
+                if (!original_tran) original_tran = opt;
+                if (name == "tran.maxstep") opt.maxstep = x;
+                else if (name == "tran.rtol") opt.rtol = x;
+                else opt.atol = x;
+                continue;
+            }
             instances = true;
             auto dot = name.rfind('.');
             int index = deck.device_index(name.substr(0, dot));

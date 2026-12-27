@@ -273,7 +273,9 @@ CASE DECK [--experiment NAME] [NAME=VALUE ...] [--ask "MEASUREMENT" ...]
   use of future inputs or the time hardware would need.
 * `stats.elaboration` reports `fresh` for independent loads, `read` for a new
   snapshot, `rebind` for a new binding, `patch` for direct field updates and
-  `probe` for changed requests resolved on an existing layout. The
+  `probe` for changed requests resolved on an existing layout. Native
+  `tran.maxstep`, `tran.rtol` and `tran.atol` overrides can use the same patch
+  path as device edits. Each row starts with the deck's controls. The
   [frequency override](#sweep-a-frequency) uses `frequency` for both input
   formats. Other checked edits rebind the parsed program. See the
   [coupled-line experiment](../bench/session/README.md) for cost and accuracy.
