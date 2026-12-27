@@ -113,6 +113,10 @@ literal `0`. A zero source is `0V` or `0A`. A port is an electrical
 connection with no enforced signal direction. In the filter, `out`,
 `dut.output` and `dut.store.p` are three ways to observe the same node.
 A probe can look inside an instance without wiring to its internals.
+For example, `step.v(bank[1].sample)` can observe a private net. To attach
+a load, expose a port and wire it in the caller. A spelling error reports
+nearby names in the same scope. Mirch never guesses a different lane number
+or array index.
 
 **Components.** The signature lists ports before the semicolon and
 parameters with defaults after it. The default fixes the dimension.

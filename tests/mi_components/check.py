@@ -47,6 +47,43 @@ def loading():
         expect(result, "trip", "s", -tau * math.log1p(-0.5/final))
 
 
+def wiring(root):
+    # A private spare node and a similarly named caller net should not
+    # compete with a misspelled formal port inside a repeated cell.
+    library = root / "channels.mi"
+    declaration = """component Tap(SENSE1, ref) {
+    net sample
+    feed = R(SENSE1, sample, 100kOhm)
+    load = R(sample, ref, 100kOhm)
+}
+"""
+    design = f"""components kit from "{library}"
+net sense1, SENSE2
+drive = V(sense1, 0, 1V)
+other = V(SENSE2, 0, 2V)
+bank[2] = kit.Tap(SENSE1=sense1, ref=0)
+point = op()
+reading = point.v(bank[1].sample)
+"""
+    library.write_text(declaration.replace("R(SENSE1", "R(sense1"))
+    case = run(text=design, error="E_NET")
+    assert "bank[0].feed.p" in case and f"SENSE1 at {library}:1:" in case, case
+    assert "SENSE2" not in case, case
+    library.write_text(declaration)
+    expect(run(text=design), "reading", "V", 0.5)
+    for typo in ("sampl", "samples", "samplx", "sapmle", "Sample"):
+        bad = design.replace("bank[1].sample", "bank[1]." + typo)
+        probe = run(text=bad, error="E_PROBE")
+        assert "bank[1].sample" in probe and "bank[0]" not in probe, probe
+    for name in ("SENSE3", "SENSE", "SENSE12"):
+        wrong_lane = run(text=design.replace("SENSE1=sense1", "SENSE1=" + name), error="E_NET")
+        assert "SENSE2 at" not in wrong_lane and "sense1 at" not in wrong_lane, wrong_lane
+    hidden = run(text=design + "extra = R(bank[1].sample, 0, 10kOhm)\n", error="E_NET")
+    assert "named port" in hidden and "bank[1].sample" in hidden, hidden
+    wrong_kind = run(text=design.replace("SENSE1=sense1", "SENSE1=drive"), error="E_NET")
+    assert "declaration at -:3:" in wrong_kind and "neither a net nor a port" in wrong_kind, wrong_kind
+
+
 def snapshot(root):
     # Identical exports under distinct aliases use distinct edits and
     # physical paths. Neither library gets to use the caller's 'width'.
@@ -199,5 +236,6 @@ component i(p) { d = MOS(d=p, g=p, s=0, b=0, model=local, w=2um, l=1um) }
 
 loading()
 with tempfile.TemporaryDirectory(prefix="mirch-parts-") as directory:
+    wiring(Path(directory))
     snapshot(Path(directory))
     boundaries(Path(directory))

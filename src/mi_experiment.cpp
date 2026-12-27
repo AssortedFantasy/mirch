@@ -1,4 +1,5 @@
 #include "mi_experiment.hpp"
+#include "mi_net_hint.hpp"
 #include "mi_derived.hpp"
 #include "temperature.hpp"
 
@@ -218,6 +219,8 @@ struct Binder {
         if (e.kind == ExprKind::Name) {
             auto it = design.nodes.find(e.text);
             if (it != design.nodes.end()) return it->second;
+            auto hint = net_hint(design.nodes, e.text);
+            if (!hint.empty()) fail(e.source, "E_PROBE", "Unknown net or terminal " + e.text + hint);
         }
         fail(e.source, "E_PROBE", "Unknown net or terminal " + e.text + ". Use a declared net, pin or 0");
     }

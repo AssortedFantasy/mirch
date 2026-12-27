@@ -1,4 +1,5 @@
 #include "mi_elaborate.hpp"
+#include "mi_net_hint.hpp"
 #include "model_library.hpp"
 #include "physics_models.hpp"
 
@@ -285,9 +286,17 @@ struct Elaboration {
         int node = -1;
         if (expr.kind == Expr::Kind::Name) {
             auto it = scope.nets.find(net);
-            if (it == scope.nets.end())
-                fail(expr.source, path + "." + pin + " unknown net " + net +
-                     ". Declare a local net or use a port", "E_NET");
+            if (it == scope.nets.end()) {
+                auto message = path + "." + pin + " unknown net " + net;
+                if (net.find('.') != string::npos)
+                    fail(expr.source, message + ". A probe can use a path inside an instance."
+                         " To wire across the boundary, pass a local net through a named port", "E_NET");
+                if (auto site = scope.names.find(net); site != scope.names.end())
+                    fail(expr.source, message + ". The declaration at " + site->second.location() +
+                         " is neither a net nor a port", "E_NET");
+                auto hint = net_hint(scope.nets, net, &scope.names);
+                fail(expr.source, message + (hint.empty() ? ". Declare a local net or use a port" : hint), "E_NET");
+            }
             node = it->second;
             net = scope.prefix + net;
         } else if (expr.kind != Expr::Kind::Literal || net != "0") {
