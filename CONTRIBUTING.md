@@ -24,10 +24,11 @@ the same step works well. [Report security concerns privately](SECURITY.md).
   with an ideal supply that absorbs up to 1.42 mA. Where would that
   current go on your board? Sketch a path and tell the next designer
   what to measure. No build needed. [Q41](docs/frontier.md#q41-can-a-new-engineer-improve-a-design-without-its-author)
-- **Which edge should a script compare?** After the [offline build](README.md#try-mirch),
+- **Which edge should a script compare?** After the [offline build](README.md#build-and-run),
   run `python3 bench/session/width.py`. Even a [pulse after launch](bench/session/which_transition.md#what-if-the-false-pulse-comes-after-launch)
-  can fool a timing check. Move the pulse in [this input](bench/session/after_launch.mi)
-  and show the smallest extra observation a receiver needs to choose correctly.
+  can fool a timing check. Move the launch in [this input](bench/session/after_launch.mi).
+  How can a script tell when the first edge no longer predicts what the
+  receiver will see?
   [Q31](docs/frontier.md#q31-what-would-a-script-need-to-recognize-the-same-edge-after-an-edit)
 - **When does reuse cost time?** With the offline build, run
   `python3 bench/session/run.py --modes fresh live --repeat 3`.
@@ -36,6 +37,9 @@ the same step works well. [Report security concerns privately](SECURITY.md).
   Compare a single request, 256 load edits and a wiring change with undo.
   Can you predict the cheaper mode before solving? Keep the error checks.
   [Q37](docs/frontier.md#q37-when-does-a-local-edit-require-a-global-factorization)
+
+Look up a question offline with `python3 tools/guide.py Q31` or
+[find the relevant code](docs/roadmap.md).
 
 **Want a longer project?** Could we skip a million quiet cells and still
 catch the [one a read disturbs](bench/sram/README.md)? Look at the
@@ -46,7 +50,7 @@ counterexample that rules out a whole approach are both worth sharing.
 ## Try to change one decision
 
 Will the [filter](examples/filter.mi) reach 90% in 5 µs? After the
-[build](README.md#try-mirch), run these commands separately.
+[build](README.md#build-and-run), run these commands separately.
 
 ```sh
 out/mirch run examples/filter.mi --experiment charge dut.c=2.17nF --json
