@@ -98,6 +98,88 @@ def live():
     return report
 
 
+def sections(directory, run):
+    # The active model import may shed an include without changing any
+    # captured bytes. A third, never captured dependency remains off limits.
+    deck = directory / "probe.mi"
+    deck.write_text("""models kit from "process.lib" section typical
+net d
+power = V(d, 0, 1V)
+dut = MOS(d=d, g=d, s=0, b=0, model=kit.mn, w=1um, l=1um)
+bias = op()
+drain = bias.i(power.p)
+""")
+    (directory / "process.lib").write_text(""".lib typical
+.include used.inc
+.endl
+.lib direct
+.model mn nmos level=1 vto=.2 kp=200u
+.endl
+.lib extra
+.include other.inc
+.endl
+""")
+    card = ".model mn nmos level=1 vto=.4 kp=200u\n"
+    (directory / "used.inc").write_text(card)
+    (directory / "other.inc").write_text(card)
+    patches = {"nominal": {}, "alternate": {"kit.section": "DIRECT"}, "restore": {}}
+
+    def comparison(edits):
+        return Comparison(edits, {"room": {}}, {"dc": ("", {})},
+                          {"bias": Limit(("dc", "drain"), "A", at_least=-50e-6)})
+
+    plan = comparison(patches)
+    with study(deck, mirch=SOLVER, record=True) as base:
+        live = plan.live(base)
+        invalid = comparison({"new": {"kit.section": "extra"}}).live(base)
+        invalid_dc = invalid["candidates"]["new"]["points"]["room"]["issues"]["dc"]
+        assert invalid_dc["error"]["code"] == "E_SNAPSHOT"
+    assert [c["verdict"] for c in live["candidates"].values()] == ["pass", "fail", "pass"]
+    for item, threshold in zip(live["candidates"].values(), (.4, .2, .4), strict=True):
+        current = item["points"]["room"]["checks"]["bias"]["value"]
+        assert math.isclose(current, -100e-6 * (1-threshold)**2, rel_tol=1e-12)
+    assert [len(b["inputs"]) for b in live["identity"]["bindings"]] == [3, 2]
+
+    def archive(plan, name):
+        (directory / "plan").write_text("".join(json.dumps(row) + "\n" for row in plan.plan()))
+        run("run", name, deck, "plan", "--mirch", SOLVER)
+        rows = run("show", name)
+        names = [row["case"].split("/")[0] for row in rows]
+        assert plan.report(rows)["candidates"] == {k: live["candidates"][k] for k in names}
+        return rows
+
+    rows = archive(plan, "nominal.db")
+    assert [len(row["reply"]["record"]["inputs"]) for row in rows] == [3, 2, 3]
+    # The other section has an identical card under a path outside the
+    # capture. The runner must leave it pending, even with a live file.
+    outside = comparison({"nominal": {}, "new": {"kit.section": "extra"}})
+    (directory / "plan").write_text("".join(json.dumps(row) + "\n" for row in outside.plan()))
+    run("run", "outside.db", deck, "plan", "--mirch", SOLVER, code=2)
+    pending = run("show", "outside.db")
+    assert "E_SNAPSHOT" in pending[1]["problem"]
+    assert outside.report(pending)["candidates"]["new"]["verdict"] == "unknown"
+
+    # Fresh worker or resume beginning on an edited section. The comparison
+    # must use the captured default tree, even with a two-input first reply.
+    alternate = comparison({"alternate": patches["alternate"], "restore": {}})
+    short = archive(alternate, "short.db")
+    assert [len(row["reply"]["record"]["inputs"]) for row in short] == [2, 3]
+    (directory / "used.inc").write_text(card.replace(".4", ".7"))
+    run("replay", "short.db", "again.db", "--mirch", SOLVER)
+    assert alternate.report(run("show", "again.db")) == alternate.report(short)
+
+    for index, change in (
+        (1, lambda record: record["inputs"][1].update(sha256="0"*64)),
+        (1, lambda record: record["inputs"].pop()),
+        (1, lambda record: record["inputs"].append(dict(record["inputs"][1], path="input/other.inc"))),
+        (1, lambda record: record["experiment"]["model_imports"]["kit"].update(section="wrong")),
+        (2, lambda record: record["inputs"].pop()),
+    ):
+        wrong = copy.deepcopy(rows)
+        change(wrong[index]["reply"]["record"])
+        reject(lambda: plan.report(wrong), "changed")
+
+
 def durable(directory, original):
     def run(*args, code=0):
         proc = subprocess.run([sys.executable, ROOT / "tools/study.py", *args], cwd=directory,
@@ -137,6 +219,7 @@ def durable(directory, original):
     wrong[2]["reply"]["results"]["extra"]["status"] = "uncertain_crossing"
     changed = plan.report(wrong)["candidates"]["small"]
     assert changed["verdict"] == "unknown"
+    sections(directory, run)
 
 
 with TemporaryDirectory() as temp:

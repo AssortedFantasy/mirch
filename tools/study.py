@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from mirch._worker import Worker, WorkerError
+from mirch._worker import FrozenInputs, Worker, WorkerError
 
 
 SCHEMA = """
@@ -133,12 +133,11 @@ def source_keys(record, root):
     return [(os.path.relpath(s["path"], root), s["sha256"]) for s in record["inputs"]]
 
 
-def verify_record(actual, stored, expected):
+def verify_record(actual, stored):
     if (actual["build"]["sha256"] != stored["build"]["sha256"]
             or (actual.get("osdi") or {}).get("sha256") != (stored.get("osdi") or {}).get("sha256")):
         raise ValueError("worker build or OSDI differs from the study")
-    if (any(os.path.isabs(s["path"]) for s in actual["inputs"])
-            or source_keys(actual, "input") != expected):
+    if any(os.path.isabs(s["path"]) for s in actual["inputs"]):
         raise ValueError("worker inputs differ from the study. Use relative includes and model paths")
 
 
@@ -165,8 +164,20 @@ def restore(db, command, directory):
         raise ValueError("unsafe deck path")
     deck = "input/" + expected[0][0]
     actual = check(command, deck, flags, directory)
-    verify_record(actual, record, expected)
-    return deck, flags, record, expected
+    verify_record(actual, record)
+    if source_keys(actual, "input") != expected:
+        raise ValueError("staged inputs differ from the study. Use relative includes and model paths")
+    frozen = FrozenInputs(actual)
+    if any("section" in item for item in frozen.models.values()):
+        # The first requested case can be narrower than the unedited
+        # capture. Carry its staged names through show, even if interrupted.
+        snapshot = dict(inputs=frozen.inputs, request={"overrides": []},
+                        experiment=dict(component_imports=frozen.components, model_imports=frozen.models))
+        if info.get("snapshot") != snapshot:
+            info["snapshot"] = snapshot
+            with db:
+                db.execute("UPDATE study SET manifest=?", (json.dumps(info),))
+    return deck, flags, record, frozen
 
 
 @contextmanager
@@ -209,7 +220,7 @@ def create(path, args, command, directory):
 
 
 def execute(db, command, study, directory, timeout, commit_every):
-    deck, flags, record, expected = study
+    deck, flags, record, frozen = study
     worker = None
     position = 0
     reported = False
@@ -232,15 +243,19 @@ def execute(db, command, study, directory, timeout, commit_every):
                 path = deck
             try:
                 row = worker.ask(case, path, args, flags[-1] if flags else "", timeout)
-                # A failed request may never have opened a deck. The staged
-                # directory can safely supply the same bytes on the next row.
-                path = "-" if row["solve"] == "ok" else deck
                 if row["solve"] != "ok":
                     error = row["error"]
                     if error["code"] in ("E_IO", "E_INTERNAL", "E_SNAPSHOT"):
                         raise WorkerError(f"{error['code']} {error['message'][:500]}")
                 if row["solve"] != "not_run" or "record" in row:
-                    verify_record(row["record"], record, expected)
+                    verify_record(row["record"], record)
+                    if not frozen.accepts(row["record"]):
+                        raise ValueError(f"{case}: worker inputs differ from the frozen study")
+                # A restarted worker's first section may see only part of the
+                # captured tree. A named path reopens the staged bytes safely.
+                if path == deck:
+                    complete = row.get("record", {}).get("inputs") == frozen.inputs
+                path = "-" if row["solve"] == "ok" and complete else deck
                 status, reply, problem = row["status"], json.dumps(row), None
             except WorkerError as e:
                 status, reply, problem = "pending", None, worker.diagnostic(e)
@@ -271,7 +286,7 @@ def counts(db):
 
 
 def show(db):
-    manifest(db)
+    snapshot = manifest(db).get("snapshot")
     # Do not hold a read lock while a slow consumer blocks on stdout.
     position = 0
     while True:
@@ -280,8 +295,12 @@ def show(db):
         if row is None:
             break
         position, case, args, status, failures, reply, problem = row
-        print(json.dumps(dict(case=case, args=json.loads(args), status=status, failures=failures,
-                              reply=json.loads(reply) if reply else None, problem=problem)))
+        item = dict(case=case, args=json.loads(args), status=status, failures=failures,
+                    reply=json.loads(reply) if reply else None, problem=problem)
+        if snapshot:
+            item["snapshot"] = snapshot
+            snapshot = None
+        print(json.dumps(item))
 
 
 def options():

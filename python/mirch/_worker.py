@@ -1,4 +1,6 @@
 """Pipe transport for Mirch studies and comparison rounds (Linux)."""
+from collections import Counter
+from copy import deepcopy
 import json
 import math
 import os
@@ -10,6 +12,59 @@ import time
 
 class WorkerError(RuntimeError):
     """The solver stream failed or returned an inconsistent reply."""
+
+
+class FrozenInputs:
+    """Keep the snapshot and the ordered visits for each selected set of sections."""
+
+    def __init__(self, record):
+        self.inputs = deepcopy(record["inputs"])
+        experiment = record.get("experiment", {})
+        self.components = deepcopy(experiment.get("component_imports", {}))
+        self.models = deepcopy(experiment.get("model_imports", {}))
+        self._defaults = {}
+        self.sections = {self._selection(self.models): self.inputs}
+        self._sources = {(src["path"], src["sha256"], src.get("bytes")) for src in self.inputs}
+        if self.models and not self.accepts(record):
+            raise ValueError("Selected model section differs from the request")
+
+    @staticmethod
+    def _selection(models):
+        return tuple(sorted((name, item.get("section")) for name, item in models.items()))
+
+    def accepts(self, record):
+        inputs = record["inputs"]
+        if not self.models:
+            return inputs == self.inputs
+        experiment = record["experiment"]
+        models = experiment.get("model_imports", {})
+        if (not inputs or inputs[0] != self.inputs[0]
+                or experiment.get("component_imports", {}) != self.components
+                or models.keys() != self.models.keys()
+                or any(item["path"] != self.models[name]["path"] for name, item in models.items())):
+            return False
+        sections = self._selection(models)
+        overrides = dict(edit.split("=", 1) for edit in record["request"]["overrides"])
+        for name, section in sections:
+            edit = overrides.get(name + ".section")
+            if edit is not None:
+                if edit.lower() != section:
+                    return False
+            elif self._defaults.setdefault(name, section) != section:
+                return False
+        if sections in self.sections:
+            return inputs == self.sections[sections]
+        # The root and all declared imports must survive, even if several
+        # aliases visit the same file. Only nested model includes can vary.
+        required = Counter(item["path"] for group in (self.components, self.models)
+                           for item in group.values())
+        if (record["request"]["dialect"] != "mi"
+                or not required <= Counter(src["path"] for src in inputs[1:])
+                or any((src["path"], src["sha256"], src.get("bytes")) not in self._sources
+                       for src in inputs)):
+            return False
+        self.sections[sections] = deepcopy(inputs)
+        return True
 
 
 def _decoder():

@@ -76,6 +76,23 @@ the receiver. Avoid treating a missing time as zero.
   consistency across bound rows. Only the caller knows which files and
   assumptions should be current. Keep the report and database private.
 
+## When a section skips a file
+
+Start a live comparison with a case that reads all the needed inputs.
+A different model section may read fewer nested includes. Every file it
+reads must still have its original path and hash. Repeating the same set
+of sections must reproduce the same ordered file visits. When multiple
+selections occur, `identity.bindings` records the inputs for each.
+
+In the [section test](../tests/comparison/check.py), a 1 V diode-connected
+MOS draws 100 µA/V² × (1 V − Vth)². The default section includes a 0.4 V
+threshold card. The alternate defines a 0.2 V card inline. The sequence
+draws 36, 64 and 36 µA as the source count changes from three to two and
+back to three. A third section needs an unrecorded path. Even with
+identical bytes there, the comparison leaves the answer unknown.
+The [study runner](../tools/study.md#replay-a-process-sweep) captures the
+unedited default first, so a saved plan may start with the shorter section.
+
 ## Compensation across three loads
 
 The [amplifier](../examples/compensation/amplifier.mi) adapts the

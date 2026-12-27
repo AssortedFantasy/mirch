@@ -8,7 +8,7 @@ from math import isfinite
 from typing import Callable
 
 from . import Answer, ask_many
-from ._worker import validate_reply
+from ._worker import FrozenInputs, validate_reply
 
 
 def _number(value):
@@ -108,6 +108,10 @@ def _edits(*groups):
 def _read(item, case, args, evidence):
     if not item or item["case"] != case or item["args"] != args:
         raise ValueError(f"Expected request {case} with arguments {args}")
+    if "snapshot" in item:
+        if "_frozen" in evidence:
+            raise ValueError(f"Unexpected snapshot at {case}")
+        evidence["_frozen"] = FrozenInputs(item["snapshot"])
     reply = item["reply"]
     if reply is None:
         if item["status"] != "pending":
@@ -117,15 +121,18 @@ def _read(item, case, args, evidence):
     if reply["solve"] != "not_run":
         if not record:
             raise ValueError("Use study(..., record=True) for comparisons")
-        if (record["schema"] != "mirch.record.v1" or record["request"]["reuse"] is not True
+        if (not record["inputs"] or record["schema"] != "mirch.record.v1"
+                or record["request"]["reuse"] is not True
                 or record["request"]["path"] not in ("-", record["inputs"][0]["path"])):
             raise ValueError(f"Unexpected study binding at {case}")
         identity = dict(build=record["build"]["sha256"], module=record.get("osdi", {}).get("sha256"),
-                        inputs=record["inputs"], strategy=record["request"]["strategy"],
+                        strategy=record["request"]["strategy"],
                         dialect=record["request"]["dialect"])
         if evidence["identity"] is None:
             evidence["identity"] = identity
-        elif identity != evidence["identity"]:
+            if "_frozen" not in evidence:
+                evidence["_frozen"] = FrozenInputs(record)
+        if identity != evidence["identity"] or not evidence["_frozen"].accepts(record):
             raise ValueError(f"Build or inputs changed at {case}")
     path = record["request"]["path"] if record else "-"
     validate_reply(reply, case, path, args, "", True)
@@ -252,4 +259,11 @@ class Comparison:
                 verdict=_combine(point["verdict"] for point in points.values()))
         if next(records, None) is not None:
             raise ValueError("Unexpected extra study rows")
+        frozen = evidence.pop("_frozen", None)
+        if frozen and evidence["identity"]:
+            evidence["identity"]["inputs"] = frozen.inputs
+            if len(frozen.sections) > 1:
+                evidence["identity"]["bindings"] = [
+                    dict(sections=dict(sections), inputs=inputs)
+                    for sections, inputs in frozen.sections.items()]
         return evidence

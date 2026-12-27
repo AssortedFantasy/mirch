@@ -77,6 +77,15 @@ order. Inputs required by a different section must already be present
 in the captured snapshot. A section whose unique include files have
 never been read needs its own live capture.
 
+A section may omit a nested include. The runner checks every active file
+against the frozen paths and hashes and keeps the ordered visits for each
+selection. When a worker starts with fewer files, it can reopen the staged
+deck to recover the full selection. The original files can stay offline.
+For sectioned model libraries, `show` includes a `snapshot` on the first
+row with the staged input identities and default import bindings. This lets a
+[comparison](../docs/comparison.md#when-a-section-skips-a-file) verify the
+plan even if the first reply used only part of the captured tree.
+
 ## Stop, resume or repeat
 
 ```sh
