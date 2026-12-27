@@ -135,3 +135,75 @@ Grouped Mirch differed from the explicit references by at most 0.008 ps,
 8.09 µV and 0.051 fC on these six cases. On the grouped five-unit solo
 case, the median simulator process took 46 ms of a 110 ms script. At
 this size, startup and script work can cost more than the solver.
+
+## What if one lane has a longer route?
+
+An outside review suggested increasing one moving mux load from 8 to
+11 fF. Keep 14 of 16 lanes moving, the 440 ps deadline and the shared
+SRAM. Each row sets both pass devices on **every** lane to the same
+multiplicity. Here are the last rising output delays in ps from the
+[new replay](skew.py). The review selected the load near this boundary
+after exploring neighboring cases.
+
+| Units | 11 fF Mirch | 11 fF ngspice | 12 fF Mirch | 12 fF ngspice |
+|---:|---:|---:|---:|---:|
+| 1 | 572.480 | 572.479 | 593.124 | 593.123 |
+| 2 | 448.640 | 448.640 | 463.385 | 463.385 |
+| 3 | **436.235** | **436.234** | 450.577 | 450.576 |
+| 4 | 440.774 | 440.773 | 455.503 | 455.503 |
+| 5 | 450.237 | 450.236 | 465.566 | 465.565 |
+| 6 | 461.318 | 461.317 | 477.296 | 477.295 |
+
+The original two candidates both fail at 11 fF. Three units pass.
+At 12 fF all six fail. **Can the bus still meet the deadline?**
+
+Leave fifteen lanes at two units and give the 12 fF lane three.
+Its delay drops to 388.593 ps. The ordinary lanes now finish last at
+409.291 ps. Giving the loaded lane five units speeds it up to 344.266 ps
+but slows the bus to 421.670 ps. The shared select dips another 8 mV.
+
+### Can a quiet lane pay for the extra units?
+
+Take one unit from each pass device on a quiet lane to keep the total
+at 64 parallel NMOS units across the 32 switches. Now swap which lanes
+are quiet. The table uses refined Mirch delays. Every run contains
+all 118 MOS cards. Ordinary lanes are interchangeable by relabeling,
+so four runs cover all 120 ways to choose two quiet lanes in this model.
+
+| 12 fF lane | Donor | Masks | Bus delay with donor | Without borrowing |
+|---|---|---:|---:|---:|
+| Moves | Quiet | 14 | 410.599 ps | 409.291 ps |
+| Moves | Moves | 91 | 760.802 ps | 409.291 ps |
+| Quiet | Quiet | 1 | 404.354 ps | 403.082 ps |
+| Quiet | Moves | 14 | 743.964 ps | 403.082 ps |
+
+Borrowing misses the deadline on all 105 masks that move the donor.
+With one extra unit on each loaded switch and every other switch left
+alone, all 120 pass. The count assumes simultaneous identical ramps
+and identical ordinary lanes. It gives no traffic probabilities or
+guarantee for unequal arrival times, other corners or a physical layout.
+
+### Replay the unequal loads
+
+Use the same setup as [above](#replay). The default includes 8 and 10 fF
+controls. Use `--cases` to select rows and `--json` for full precision,
+per-lane delays, traces' measurements and deck digests.
+
+```sh
+python3 bench/pdk/skew.py "$cache" --mirch "$MIRCH" --ngspice "$NGSPICE"
+python3 bench/pdk/skew.py "$cache" --mirch "$MIRCH" --ngspice "$NGSPICE" \
+    --cases 11f_m4 --quarter --json
+```
+
+The checker counts edges independently from each trace, including both
+quiet outputs. It applies the connected budgets between engines and one
+tenth within each engine across step caps (2 and 0.5 ps for Mirch,
+1 and 0.5 ps for ngspice). All four verdicts must agree and the smallest
+absolute margin must exceed ten times the observed delay range. Across
+32 cases the widest range was 3.64 fs and the largest refined difference
+was 0.92 fs. This measures numerical drift with shared device equations.
+
+The four-unit miss at 11 fF is smaller than the usual 1 ps crossing
+budget. At 0.25 ps caps both engines gave 440.774 ps. An attempt at
+ngspice relative tolerance 5 × 10⁻⁹ stalled on the wordline source at
+200 ps. The extra grid keeps its relative tolerance at 2 × 10⁻⁸.

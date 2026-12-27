@@ -206,6 +206,40 @@ Changing just one of two imports can [reverse a receiver verdict](../examples/py
 Try the [two-probe experiment](../examples/python/README.md) to see how
 a script can distinguish two circuits with identical voltage traces.
 
+### Ask independent questions in groups
+
+When you know several edits in advance, `ask_many` can overlap the
+simulator’s work with sending the next requests. Supply any iterable of
+designs from **one study**. Results arrive in input order. For example,
+the middle edit below has the wrong dimension. The last one still runs.
+
+```python
+from mirch import ask_many, CaseError
+
+with study(root / "examples/filter.mi", mirch=root / "out/mirch",
+           experiment="charge") as base:
+    sizes = ["1nF", "3s", "3nF"]
+    designs = (base.edit("dut.c", size) for size in sizes)
+    results = ask_many(designs, probes={"reading": "at(step.v(out), 2us)"})
+    for size, result in zip(sizes, results, strict=True):
+        if isinstance(result, CaseError):
+            print(size, result.code)
+        else:
+            print(size, result.value("reading", "V"), result.status("high"))
+```
+
+Each rejected or failed case yields a `CaseError` **as a value**. Missing
+measurements still belong to an `Answer`. A `WorkerError` closes the study
+and raises before any result from the affected chunk is released.
+
+The iterator reads and checks a whole chunk before yielding its first
+result. It defaults to `chunk_size=32` and accepts 1 through 128. Breaking
+early can leave some completed work unused. No replies remain in flight.
+For adaptive loops, use `design.ask()` to decide each edit after seeing
+the previous result. Reduce the chunk size for large records. Each chunk
+allows 16 MiB of replies, and multi-case chunks allow 16 MiB of requests.
+The timeout runs until the next complete reply and restarts on each row.
+
 ## Inspect before solving
 
 Check what a script actually changed. The second case below selects a

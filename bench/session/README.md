@@ -148,3 +148,39 @@ for Python workers including inherited pages, rounded up. These modes
 use child resource usage directly. The transport source hash prefixes
 were `ace3ec3a59ea` and `7ccda1da26ac`. This measures the cost of
 asking small questions repeatedly, with no change to the AC solver.
+
+## What if the next 32 edits are already known?
+
+```sh
+python3 bench/session/run.py --n 1000 --edits 4096 --repeat 3 \
+    --modes client client-batch client-record client-batch-record \
+    --out out/session-forward.jsonl
+python3 bench/session/run.py --n 1000 --edits 4096 --repeat 3 \
+    --modes client-batch-record client-record client-batch client \
+    --out out/session-reverse.jsonl
+```
+
+[Grouped requests](../../docs/stream.md#ask-independent-questions-in-groups)
+keep the solver busy while Python sends edits. Each chunk is consumed
+together, so the benchmark omits individual round trips for grouped runs.
+One solver still processes the same edits in order. A topology change opens
+a new study even if the previous chunk had only one item.
+
+Six paired trials on a shared Linux machine gave these whole-script
+medians in milliseconds. Solver build `419466ce2ab6` was from `5102047`
+and the Python transport hash prefix was `b42947fc1137`.
+
+| Requests | Cold | 4,096 edits | Add bridge and undo |
+|---|---:|---:|---:|
+| Single | 46.98 | 204.51 | 69.93 |
+| Groups of 32 | 47.22 | 154.55 | 69.79 |
+| Single with records | 94.97 | 539.15 | 209.57 |
+| Groups of 32 with records | 94.70 | 490.70 | 210.23 |
+
+All 72 scripts passed. Every reading matched across modes and trials.
+Worst error used 4.07 × 10⁻⁸ of budget. Linux reported peak RSS of
+22 MiB for Mirch and 108 MiB for Python including inherited pages,
+rounded up. Sweep times ranged from 192–217 ms for single requests
+and 153–174 ms in groups. With records the ranges overlap at 513–578
+and 476–521 ms. The gain depends on having many independent edits and
+a cheap solve. Cold and topology timings show no clear change.

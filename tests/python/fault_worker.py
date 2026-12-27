@@ -18,7 +18,13 @@ for line in sys.stdin:
     mode = Path(deck).name
     if mode == "large" and case == "1":
         assert args == ["R.r=" + "1" * 160000]
-    if mode == "slow":
+    if mode == "oversized":
+        sys.stdout.write(" " * (9 * 1024 * 1024))
+    if mode == "foreign-second" and case == "2":
+        case = "1"
+    if mode == "paced":
+        time.sleep(.2)
+    if mode == "slow" or (mode == "slow-second" and case == "2"):
         time.sleep(10)
     if mode == "gone":
         sys.exit()
@@ -37,5 +43,7 @@ for line in sys.stdin:
         record["osdi"] = dict(path=sys.argv[2], sha256="a" * 64)
     row = dict(case="wrong" if mode == "foreign" else case,
                status="ok", solve="ok", results={}, stats=dict(method="fake"), record=record)
+    if mode == "internal-second" and case == "2":
+        row.update(status="failed", solve="failed", error=dict(code="E_INTERNAL", message="broken"))
     print(json.dumps(row), flush=True)
 sys.exit(2 if mode == "exit" else 0)

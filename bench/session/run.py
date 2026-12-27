@@ -140,10 +140,10 @@ def write_pair(path, n, bridge, params):
     Path(path).write_text("\n".join(lines)+"\n")
 
 
-def client(exe, n, sweep, params, record):
+def client(exe, n, sweep, params, record, batched):
     from itertools import groupby
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
-    from mirch import study
+    from mirch import CaseError, ask_many, study
 
     rows, times, methods, columns, elapsed = [], [], {}, [], []
     resistance, capacitance = ("rl", "cl") if params else ("Rload.r", "Cload.c")
@@ -152,16 +152,21 @@ def client(exe, n, sweep, params, record):
     for bridge, cases in groupby(sweep, key=lambda row: row[2]):
         write_pair("pair.cir", n, bridge, params)
         with study("pair.cir", mirch=exe, record=record) as base:
-            for r, c, _ in cases:
-                begin = perf_counter_ns()
-                answer = base.edit(resistance, r).edit(capacitance, c).ask()
+            designs = (base.edit(resistance, r).edit(capacitance, c) for r, c, _ in cases)
+            answers = ask_many(designs) if batched else (design.ask() for design in designs)
+            begin = perf_counter_ns()
+            for answer in answers:
+                if isinstance(answer, CaseError):
+                    raise ValueError(str(answer))
                 rows.append([answer.value(key, "V" if j < 4 else "A") for j, key in enumerate(NAMES)])
                 stats = answer.row["stats"]
                 columns.append(stats["factor_columns"])
                 elapsed.append(stats["seconds"])
                 method = stats["method"]
                 methods[method] = methods.get(method, 0) + 1
-                times.append(perf_counter_ns()-begin)
+                if not batched:
+                    times.append(perf_counter_ns()-begin)
+                    begin = perf_counter_ns()
     return dict(rows=rows, roundtrip_ns=times, methods=methods,
                 factor_columns=columns, solver_s=elapsed)
 
@@ -215,8 +220,9 @@ def worker(mode, exe, n, question, edits, params):
         record = ngspice(exe, int(n), sweep)
     elif mode == "xyce":
         record = xyce(exe, int(n), sweep)
-    elif mode in ("client", "client-record"):
-        record = client(exe, int(n), sweep, params == "yes", mode == "client-record")
+    elif mode.startswith("client"):
+        record = client(exe, int(n), sweep, params == "yes",
+                        mode.endswith("-record"), "-batch" in mode)
     else:
         record = mirch(exe, mode, int(n), sweep, params == "yes")
     record["simulator_rss_kib"] = (max(map(int, Path("rss").read_text().splitlines()))
@@ -246,7 +252,8 @@ def main():
     parser.add_argument("--ngspice", type=Path)
     parser.add_argument("--xyce", type=Path)
     parser.add_argument("--modes", nargs="+", default=["fresh", "generic", "live", "frozen"],
-                        choices=["fresh", "generic", "live", "frozen", "client", "client-record"])
+                        choices=["fresh", "generic", "live", "frozen", "client", "client-record",
+                                 "client-batch", "client-batch-record"])
     parser.add_argument("--questions", nargs="+", default=["cold", "sweep", "topology"],
                         choices=["cold", "sweep", "topology"])
     parser.add_argument("--n", type=int, default=1000)

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from functools import partial
+from math import isfinite
 
 from sky130 import Fet, require
 
@@ -354,7 +355,7 @@ def sense(pdk, uv, winner):
 SELECT_LANES = {'ideal': 16, 'solo': 1, 'all': 16, **{f'n{i}': i for i in range(2, 16)}}
 
 
-def select_bus(pdk, copies, activity, grouped=False):
+def select_bus(pdk, copies, activity, grouped=False, *, overrides=None):
     """A 16-bit route with one shared configuration cell and one falling data edge."""
     active = SELECT_LANES[activity]
     # At ABSTOL 1 fA ngspice 47 stalled even before the data edge.
@@ -386,22 +387,28 @@ def select_bus(pdk, copies, activity, grouped=False):
 
     # Each synchronous group has identical local equations and history.
     # Scale all its KCL rows, including the currents into the two shared gates.
+    # Override individual lanes with (switch multiplicity, mux capacitance in fF).
+    overrides = overrides or {}
+    require(overrides.keys() <= set(range(16)), 'expected lane index 0 through 15')
     groups = {}
     for lane in range(16):
         drive = 'a' if lane < active else '0'
-        groups.setdefault((drive, None if grouped else lane), []).append(lane)
-    for (a, _), lanes in groups.items():
+        size, load_ff = overrides.get(lane, (copies, 8))
+        require(type(size) is int and size > 0, 'expected positive integer multiplicity')
+        require(isfinite(load_ff) and load_ff > 0, 'expected positive finite load in fF')
+        groups.setdefault((drive, size, load_ff, None if grouped else lane), []).append(lane)
+    for (a, size, load_ff, _), lanes in groups.items():
         tag, n = str(lanes[0]), len(lanes)
         moving = a == 'a'
         d, x, z = (node + tag for node in 'dxz')
         mos('dn' + tag, d, a, '0', 'n', 2 * n)
         mos('dp' + tag, d, a, 'vdd', 'p', 2 * n)
-        mos('on' + tag, d, 'sel', x, 'n', copies * n)
-        mos('off' + tag, 'vdd', 'off', x, 'n', copies * n)
+        mos('on' + tag, d, 'sel', x, 'n', size * n)
+        mos('off' + tag, 'vdd', 'off', x, 'n', size * n)
         mos('rn' + tag, z, x, '0', 'n', n)
         mos('rp' + tag, z, x, 'vdd', 'p', n)
         mos('keep' + tag, x, z, 'vdd', 'p', n)
-        net.add(f'Cd{tag} {d} 0 {1.5*n}f', f'Cx{tag} {x} 0 {8*n}f', f'Cz{tag} {z} 0 {4*n}f')
+        net.add(f'Cd{tag} {d} 0 {1.5*n}f', f'Cx{tag} {x} 0 {load_ff*n}f', f'Cz{tag} {z} 0 {4*n}f')
         net.pulse(z, False, int(moving))
         # Reuse each representative signal under every corresponding probe
         # name. The reference measures the physical lanes separately.

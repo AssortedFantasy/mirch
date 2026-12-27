@@ -2,16 +2,17 @@
 
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from itertools import islice
 from math import isfinite
 from os import getpid
 from pathlib import Path
 from threading import current_thread
-from typing import Callable, Iterator, Mapping
+from typing import Callable, Iterable, Iterator, Mapping
 
 from ._worker import Worker, WorkerError
 from ._corners import ProcessCorners
 
-__all__ = ["study", "Design", "Answer", "CaseError", "WorkerError", "ProcessCorners"]
+__all__ = ["study", "ask_many", "Design", "Answer", "CaseError", "WorkerError", "ProcessCorners"]
 
 
 class CaseError(RuntimeError):
@@ -76,7 +77,33 @@ class Design:
 
     def ask(self, /, **probes: str) -> Answer:
         """Run once, adding any named measurements to the ones in the deck."""
-        return self._submit(self.edits, self._experiment, probes)
+        answer, = self._submit((self,), probes)
+        if isinstance(answer, CaseError):
+            raise answer
+        return answer
+
+
+def ask_many(designs: Iterable[Design], *, probes: Mapping[str, str] | None = None,
+             chunk_size: int = 32) -> Iterator[Answer | CaseError]:
+    """Ask independent designs from one study in order, in bounded chunks.
+
+    A rejected case yields CaseError. A worker failure raises WorkerError.
+    Each chunk is fully received and checked before yielding its first item.
+    """
+    if type(chunk_size) is not int or not 1 <= chunk_size <= 128:
+        raise ValueError("Expected a chunk size from 1 to 128")
+    extra = dict(probes) if probes is not None else {}
+    source = iter(designs)
+    submit = None
+    while chunk := tuple(islice(source, chunk_size)):
+        for design in chunk:
+            if not isinstance(design, Design):
+                raise TypeError("Expected designs from one study")
+            if submit is None:
+                submit = design._submit
+            elif design._submit is not submit:
+                raise ValueError("Expected designs from one study")
+        yield from submit(chunk, extra)
 
 
 def _snapshot(record, deck, generic, module):
@@ -132,44 +159,58 @@ def study(path: str | Path, *, mirch: str | Path, experiment: str | None = None,
     count = 0
     closed = False
 
-    def submit(edits, selection, extra):
-        nonlocal worker, snapshot, count, closed
+    def answer(row, extra):
+        nonlocal snapshot
+        if row["solve"] != "ok" and row["error"]["code"] == "E_INTERNAL":
+            raise WorkerError("E_INTERNAL " + row["error"]["message"])
+        if record and row["solve"] != "not_run":
+            current = _snapshot(row["record"], deck, generic, module)
+            if snapshot is None:
+                snapshot = current
+            # A changed library section may need fewer frozen includes.
+            if current[:2] != snapshot[:2] or not current[2] <= snapshot[2]:
+                raise WorkerError("solver, module or input changed during a frozen study")
+        if row["solve"] == "ok":
+            missing = (shared.keys() | extra.keys()) - row["results"].keys()
+            if missing:
+                raise WorkerError(f"missing measurement {min(missing)}")
+            return Answer(row)
+        return CaseError(row)
+
+    def submit(designs, extra):
+        nonlocal worker, count, closed
         if closed:
             raise RuntimeError("Study has closed")
         if getpid() != pid or current_thread() is not owner:
             raise RuntimeError("Use one study per process and thread")
-        args = [f"{name}={value}" for name, value in edits]
-        if selection:
-            args.extend(["--experiment", selection])
+        questions = []
         for group in (shared, extra):
             for name, expression in group.items():
                 if not name or any(c.isspace() for c in name):
                     raise ValueError("Expected a measurement name without whitespace")
                 text = f"{name} = {expression}" if checked else f"{name} {expression}"
-                args.extend(["--ask", text])
+                questions.extend(["--ask", text])
 
-        # Never name the file again, even after a bad edit. Doing so could
-        # silently compare two versions of a library in a single study.
+        # Only the first row names the file, even after a bad edit.
+        def specification(index, design):
+            args = [f"{name}={value}" for name, value in design.edits]
+            if design._experiment:
+                args.extend(["--experiment", design._experiment])
+            args.extend(questions)
+            return str(index + 1), "-" if index else deck, args, design._experiment
+
         case = str(count + 1)
         try:
             if worker is None:
                 worker = Worker(command, None)
-            row = worker.ask(case, "-" if count else deck, args, selection, timeout, record=record)
-            count += 1
-            if row["solve"] != "ok" and row["error"]["code"] == "E_INTERNAL":
-                raise WorkerError("E_INTERNAL " + row["error"]["message"])
-            if record and row["solve"] != "not_run":
-                current = _snapshot(row["record"], deck, generic, module)
-                if snapshot is None:
-                    snapshot = current
-                # A changed library section may need fewer frozen includes.
-                if current[:2] != snapshot[:2] or not current[2] <= snapshot[2]:
-                    raise WorkerError("solver, module or input changed during a frozen study")
-            if row["solve"] == "ok":
-                missing = (shared.keys() | extra.keys()) - row["results"].keys()
-                if missing:
-                    raise WorkerError(f"missing measurement {min(missing)}")
-                return Answer(row)
+            if len(designs) == 1:
+                rows = [worker.ask(*specification(count, designs[0]), timeout, record=record)]
+            else:
+                case += "-" + str(count + len(designs))
+                specs = (specification(i, design) for i, design in enumerate(designs, count))
+                rows = worker.ask_many(specs, timeout, record=record)
+            count += len(rows)
+            return [answer(row, extra) for row in rows]
         except (OSError, WorkerError) as error:
             closed = True
             if worker is not None:
@@ -184,7 +225,6 @@ def study(path: str | Path, *, mirch: str | Path, experiment: str | None = None,
             if worker is not None:
                 worker.close()
             raise
-        raise CaseError(row)
 
     base = Design(submit, checked)
     try:

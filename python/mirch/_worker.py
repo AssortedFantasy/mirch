@@ -131,7 +131,7 @@ class Worker:
             raise WorkerError("worker closed stdin") from None
         return None if sent == len(data) else memoryview(data)[sent:]
 
-    def _pump(self, line, deadline, replies=1, limit=16 * 1024 * 1024):
+    def _pump(self, line, deadline, replies=1, limit=16 * 1024 * 1024, per_reply=None):
         proc = self.proc
         ready = self.ready
         if line is None:
@@ -169,8 +169,11 @@ class Worker:
                     if limit is not None and len(out) > limit:
                         raise WorkerError("worker output exceeds 16 MiB")
                     if line is not None:
-                        replies -= chunk.count(b"\n")
+                        received = chunk.count(b"\n")
+                        replies -= received
                         if replies > 0:
+                            if received and per_reply is not None:
+                                deadline = time.monotonic() + per_reply
                             continue
                         if replies < 0 or unsent or not chunk.endswith(b"\n"):
                             raise WorkerError("unsolicited worker output")
@@ -185,6 +188,29 @@ class Worker:
         payload = "".join(requests).encode()
         return self._pump(payload, time.monotonic() + timeout,
                           replies=len(requests), limit=None).splitlines()
+
+    def ask_many(self, specs, timeout, *, record):
+        # Validate and encode every line before touching the pipe. A
+        # malformed local edit must leave the worker ready for the next ask.
+        payload = bytearray()
+        requests = []
+        for spec in specs:
+            line = request(*spec[:3])
+            if len(payload) + len(line) > 16 * 1024 * 1024:
+                raise ValueError("Request chunk exceeds 16 MiB")
+            payload.extend(line)
+            requests.append(spec)
+        output = self._pump(payload, time.monotonic() + timeout,
+                            replies=len(requests), per_reply=timeout)
+        rows = []
+        # _pump guarantees one newline per request and a final newline.
+        lines = output.split(b"\n")
+        lines.pop()
+        for data, spec in zip(lines, requests, strict=True):
+            row = reply(data, *spec, record, self.decoder)
+            self.exit_code |= int(row["status"] != "ok")
+            rows.append(row)
+        return rows
 
     def ask(self, case, path, args, experiment, timeout, *, record=True):
         data = request(case, path, args)

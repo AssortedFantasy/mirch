@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MIRCH = Path(sys.argv[1]).absolute()
 FAKE = ROOT / "tests/python/fault_worker.py"
 sys.path[:0] = [str(ROOT / "python"), str(ROOT / "examples/python")]
-from mirch import CaseError, WorkerError, study
+from mirch import CaseError, WorkerError, ask_many, study
 from probe import DECK, delay_bounds
 import corners
 
@@ -78,6 +78,74 @@ experiment forced {
                 base.edit("storage.value", "10s").ask()
             self.deck.unlink()
             self.assertAlmostEqual(base.ask().value("half", "s") * 1e9, 100 * math.log(2))
+
+    def test_independent_asks(self):
+        with study(self.deck, mirch=MIRCH, experiment="removed", record=True) as base:
+            designs = iter([base.edit("storage.value", "1s"), base,
+                            base.edit("storage.value", "11pF"), base.experiment("forced"),
+                            base.experiment("attached"), base])
+            pending = ask_many(designs, chunk_size=2)
+            bad = next(pending)
+            self.assertEqual((bad.solve, bad.code), ("not_run", "E_UNIT"))
+            self.deck.unlink()
+            first, late, failed, tone, repeat = list(pending)
+            self.assertEqual([r.row["case"] for r in (bad, first, late, failed, tone, repeat)],
+                             list("123456"))
+            self.assertFalse(late.complete)
+            self.assertEqual(late.status("half"), "no_crossing_in_window")
+            self.assertEqual((failed.solve, failed.code), ("failed", "E_CONFLICT"))
+            self.assertGreater(tone.value("level", "V"), 0)
+            self.assertEqual(first.row["results"], repeat.row["results"])
+            self.assertEqual(first.row["results"], base.ask().row["results"])
+
+    def test_bounded_prefetch(self):
+        with study(self.deck, mirch=MIRCH, experiment="attached") as base:
+            with study(self.deck, mirch=MIRCH) as other:
+                with self.assertRaisesRegex(ValueError, "one study"):
+                    next(ask_many([base, other]))
+            with self.assertRaises(ValueError):
+                next(ask_many([base, base.edit("probe.value", "1pF\nnext -")]))
+            for size in (True, 0, 129):
+                with self.assertRaises(ValueError):
+                    next(ask_many([base], chunk_size=size))
+            self.assertEqual(list(ask_many([])), [])
+
+            with self.assertRaisesRegex(ValueError, "16 MiB"):
+                large = base.edit("probe.value", "1" * (256 * 1024))
+                next(ask_many([large] * 128, chunk_size=128))
+
+            consumed = []
+
+            def designs():
+                for i in itertools.count():
+                    consumed.append(i)
+                    yield base
+
+            pending = ask_many(designs(), probes={"source": "mag(tone.v(src))"}, chunk_size=3)
+            answer = next(pending)
+            self.assertEqual(answer.row["case"], "1")
+            self.assertEqual(answer.value("source", "V"), .7)
+            self.assertEqual(consumed, [0, 1, 2])
+            pending.close()
+            # An early break leaves no stray replies in the pipe.
+            self.assertEqual(base.ask().row["case"], "4")
+
+    def test_chunk_transport(self):
+        for mode, error in [("drift", "input changed"), ("slow-second", "timed out"),
+                            ("foreign-second", "expected 2"), ("oversized", "16 MiB"),
+                            ("internal-second", "E_INTERNAL")]:
+            with study(mode, mirch=FAKE, timeout=1 if mode == "slow-second" else 5,
+                       record=True) as base:
+                with self.assertRaisesRegex(WorkerError, error):
+                    next(ask_many([base, base]))
+                with self.assertRaisesRegex(RuntimeError, "closed"):
+                    base.ask()
+        # The whole chunk exceeds this deadline. Individual rows do not.
+        with study("paced", mirch=FAKE, timeout=1) as base:
+            self.assertEqual(sum(r.complete for r in ask_many([base] * 6)), 6)
+        with study("large", mirch=FAKE, generic=True, timeout=5) as base:
+            large = base.edit("R.r", "1" * 160000)
+            self.assertTrue(all(r.complete for r in ask_many([large, base])))
 
     def test_probe(self):
         with study(self.deck, mirch=MIRCH, experiment="attached") as base:
