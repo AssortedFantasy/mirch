@@ -167,7 +167,7 @@ One solver still processes the same edits in order. A topology change opens
 a new study even if the previous chunk had only one item.
 
 Six paired trials on a shared Linux machine gave these whole-script
-medians in milliseconds. Solver build `419466ce2ab6` was from `5102047`
+medians in milliseconds. Solver build `419466ce2ab6` included the BSIM4 reversal fix
 and the Python transport hash prefix was `b42947fc1137`.
 
 | Requests | Cold | 4,096 edits | Add bridge and undo |

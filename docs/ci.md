@@ -67,3 +67,56 @@ so that the [security policy](../SECURITY.md) has a private channel.
    budgets, skipped cases and scoring. A passing core job says nothing
    about an optional comparison such as `tests/parser/bins.py`. Ask which
    relevant check ran and how its outcome changed.
+
+## Recheck public models and process kits
+
+On a reviewed revision, a maintainer can run [modelcheck](../tools/modelcheck.py)
+after a solver change or from a periodic job in a trusted, disposable Linux
+environment. Keep it separate from fork CI. The build executes upstream code
+and the solver loads native modules. Use trusted binaries and public inputs.
+
+For initial setup on Linux x86-64, follow the [model](models.md#build-the-example-once)
+and [reference](references.md) prerequisites. Supply the serial Xyce 7.10.0
+executable as `out/references/bin/Xyce-7.10.0` after installing ngspice.
+From a fresh checkout, the online preparation commands are
+
+```sh
+python3 tools/models.py --fetch -j4
+python3 tools/references.py install --fetch -j4
+python3 bench/pdk/sky130.py fetch out/sky130
+out/models/mirch pdk init asap7 out/fins --cache out/asap7 --build-module --fetch
+```
+
+For a new revision, rebuild the candidate from the reviewed sources.
+With the model builder's default cache, the offline replay is
+
+```sh
+python3 tools/models.py --sources out/model-sources --rebuild -j4
+python3 tools/references.py verify
+python3 tools/modelcheck.py
+```
+
+Use `--help` for alternate paths. `--mirch` takes the **mixed solver binary**
+such as `out/mirch-models`. The default is `out/models/bin/solver`. `--refs`
+names a directory containing both `ngspice-47` and `Xyce-7.10.0`. Each suite
+has a 600-second limit, adjustable with `--timeout`.
+
+* The model suites compare bulk and multigate devices, a mixed buffer,
+  gradients and startup. [SKY130](../bench/pdk/README.md) checks six
+  inverter and NAND anchors. [ASAP7](../bench/asap7/README.md) exercises
+  three corners, four threshold flavors and two transient refinements.
+* The [audit](../bench/verify/README.md) runs with both reference engines
+  and three timing repetitions. Compare the same settings and error budgets
+  in `audit.json` across revisions. Suite durations include reference runs.
+  Shared model equations limit the independence of comparisons.
+* Each run creates a new directory under `out/modelcheck/`. Look in
+  `report.json` for the harness revision and dirty flag, solver and engine
+  identities, module digests, kit pins, commands, logs and measured results.
+  The harness revision alone cannot identify a prebuilt solver. A wrapper
+  digest covers only the wrapper. Archive underlying build records separately.
+  Review local paths before sharing reports.
+* Exit 0 requires every suite to pass. Exit 2 with an `incomplete` report
+  means inputs were missing. Exit 1 means a check failed, an input was
+  invalid or a binary changed. Independent suites still run. A report
+  marked `running` is unfinished. Exercise reporting without models using
+  `python3 tools/test_modelcheck.py`.
