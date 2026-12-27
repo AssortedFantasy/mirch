@@ -96,8 +96,23 @@ mixed case and only 32 µA at uniform SS.
 Deck comparisons show the resolved model sections. The mixed label
 means that aliases of identical library text selected different sections.
 Such a choice can be intentional. Check `model_imports` in `--json`
-for each case's model paths, section names and library hashes. A
-[split ASAP7 path](../../examples/python/corners.md) illustrates how
+for each case's model paths, section names and library hashes.
+
+Two identical library files can select TT yet load different models.
+Suppose both include `"cards/select.inc"` and each selector includes
+`"../leaf.inc"`. Relative paths start from each referring file, even
+when both top-level names are hardlinks to one file. The
+[regression](../../tests/decision/check.py) changes one leaf threshold
+from 0.5 V to 0.55 V. Entry into the current band moves by about 243 ps
+while both section names and top-level hashes stay the same.
+
+For each import with nested files, `includes` gives their paths and
+SHA-256 hashes in read order. If two aliases with identical top-level
+bytes and section select different sequences of included bytes, the
+summary names the aliases. The change can be intentional or even just a
+comment. It does not disqualify a design.
+
+A [split ASAP7 path](../../examples/python/corners.md) illustrates how
 this can change whether a receiver sees a pulse at all. If your question
 requires a pulse, ask for the crossing too. A signal that never left
 the band already satisfies `settled` at the start of the window.
@@ -150,8 +165,10 @@ With `--json`, look for `status=invalid` and a null winner. Repeat the run
 with stable inputs. The [regression](../../tests/decision/check.py) also
 changes a nested include and restores it before the caller sees the reply.
 
-The check uses absolute path spellings. Distinct names for a file can
-evade it. It cannot detect a set of mixed revisions already present at
+The check ignores `./` components and redundant separators inside absolute
+paths. It retains `..` because a preceding symlink can change its meaning.
+Hardlinks, symlinks and other distinct names for a file can evade the
+check. It cannot detect a set of mixed revisions already present at
 first read. Keep the executable and trusted modules fixed. To archive
 inputs and replay individual cases, use the [study runner](../../tools/study.md).
 

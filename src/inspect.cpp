@@ -159,6 +159,19 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
     if (!id.empty()) out << ",\"case\":" << json(id) << ",\"solve\":\"not_run\",\"status\":\"ok\"";
     if (!record.empty()) out << ",\"record\":" << record;
     if (experiment_only) {
+        // Identical library wrappers can resolve relative includes to
+        // different files. Keep their association with each alias.
+        if (design) {
+            bool first = true;
+            for (const auto& [name, item] : design->model_imports) if (!item.includes.empty()) {
+                out << (first ? ",\"model_includes\":{" : ",") << json(name) << ":[";
+                for (size_t i=0; i<item.includes.size(); ++i)
+                    out << (i ? "," : "") << json(item.includes[i]);
+                out << ']';
+                first = false;
+            }
+            if (!first) out << '}';
+        }
         // The external comparison driver needs signed DC source values to
         // convert integrated branch currents to delivered energy.
         out << ",\"dc_voltages\":{";

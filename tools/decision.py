@@ -158,6 +158,11 @@ class Inputs:
             # The record describes the bytes parsed by this invocation.
             # Looking at the file on disk now could miss an edit and undo.
             source = entry["path"]
+            # A "." component and duplicate separators never change a
+            # Linux lookup. Keep ".." verbatim. A symlink before it may
+            # lead to an entirely different parent directory.
+            if "/./" in source or "//" in source:
+                source = str(Path(source))
             digest = entry["sha256"]
             previous, first = self.files.setdefault(source, (digest, where))
             if previous != digest:

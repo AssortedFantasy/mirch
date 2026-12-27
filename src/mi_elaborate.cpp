@@ -737,7 +737,13 @@ struct Elaboration {
             if (!imported.library)
                 fail(imported.source, "missing model library " + imported.name, "E_MODEL");
             libraries.emplace(imported.name, &imported);
-            design.model_imports.emplace(imported.name, Design::Import{imported.path, imported.section});
+            Design::Import item{imported.path, imported.section, {}};
+            bool root = true;
+            imported.library->visit_sources([&](const string& path, const string&) {
+                if (!root) item.includes.push_back(path);
+                root = false;
+            });
+            design.model_imports.emplace(imported.name, std::move(item));
         }
         for (auto& def : p.components) {
             if (intrinsic(def.name) || !types.emplace(def.name, &def).second)

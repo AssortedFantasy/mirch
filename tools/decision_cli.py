@@ -122,6 +122,9 @@ def inspect(args, cases, inputs, read):
             digests = {item["path"]: item["sha256"] for item in row["record"]["inputs"]}
             imports[case] = {name: dict(model, sha256=digests[model["path"]])
                              for name, model in models.items()}
+            for alias, paths in row.get("model_includes", {}).items():
+                imports[case][alias]["includes"] = [
+                    dict(path=path, sha256=digests[path]) for path in paths]
         observations = row["queries"] + [dict(q, metric="derived") for q in row.get("derived", [])]
         if row["analysis"] != "tran":
             raise ValueError("comparison currently requires a transient deck")
@@ -255,14 +258,23 @@ def show_sections(result):
     # deliberately. Report the actual combination without assuming intent.
     rows = {}
     for case, models in result.get("model_imports", {}).items():
-        selected, groups = [], {}
+        selected, groups, trees = [], {}, {}
         for alias, model in models.items():
             if "section" in model:
                 selected.append(f"{alias}={model['section']}")
                 groups.setdefault(model["sha256"], set()).add(model["section"])
+            if "includes" in model:
+                key = model["sha256"], model.get("section")
+                children = tuple(item["sha256"] for item in model["includes"])
+                trees.setdefault(key, {}).setdefault(children, []).append(alias)
+        if any(len(sections) > 1 for sections in groups.values()):
+            selected.append(" (mixed sections of the same library text)")
+        for versions in trees.values():
+            if len(versions) > 1:
+                names = ", ".join(alias for group in versions.values() for alias in group)
+                selected.append(f" (different included bytes for {names})")
         if selected:
-            mixed = any(len(sections) > 1 for sections in groups.values())
-            rows[case] = " ".join(selected) + ("  (mixed sections of the same library text)" if mixed else "")
+            rows[case] = " ".join(selected).strip()
     if not rows:
         return
     if len(set(rows.values())) == 1 and len(rows) == len(result["cases"]):

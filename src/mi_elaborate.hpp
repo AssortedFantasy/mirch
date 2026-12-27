@@ -39,7 +39,10 @@ struct Design {
     std::map<string, int> nodes, devices; // qualified paths, including terminal aliases
     std::map<string, Occurrence> occurrences;
     std::map<string, Binding> parameters; // parameters and explicit device properties
-    struct Import { string path, section; };
+    struct Import {
+        string path, section;
+        vector<string> includes; // paths read by the selected section, in order
+    };
     std::map<string, Import> model_imports;
     std::map<string, string> component_imports;
     std::map<string, SourceSpan> initial;  // explicit initial conditions by device path

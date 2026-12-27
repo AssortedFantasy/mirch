@@ -361,6 +361,32 @@ def test_input_versions(exe, root, levels):
     assert row["winner"] == "left", row
     replaced([plan], root / "left/models/load.inc", b"R1 a b 3k\n", "--batch", 2)
 
+    # A dot component never changes the selected file. A symlink
+    # followed by ".." can change its enclosing directory.
+    tree = root / "left"
+    leaf = tree / "models/load.inc"
+    (tree / "models/link").symlink_to(root / "right/models")
+    inputs = decision.Inputs()
+
+    def record(name, include):
+        deck = tree / name
+        deck.write_text((tree / "cell.cir").read_text().replace("models/rail.inc", include))
+        row = json.loads(subprocess.check_output(
+            [exe, "--inspect", "--record-inputs", deck], timeout=10))
+        return row, deck, name
+
+    inputs.check(*record("base.cir", "models/load.inc"))
+    inputs.check(*record("via.cir", "models/link/../models/load.inc"))
+    leaf.write_text("R1 a b 3k\n")
+    alias = record("alias.cir", "models//./load.inc")
+    leaf.unlink()
+    try:
+        inputs.check(*alias)
+    except ValueError as error:
+        assert "changed" in str(error) and str(leaf) in str(error), error
+    else:
+        raise AssertionError("accepted different bytes for a ./ alias")
+
 
 def test_typed(exe):
     deck = ROOT / "tests/mi_experiment/filter.mi"
@@ -441,6 +467,64 @@ def test_sections(exe):
     assert p.returncode == 2 and slow["winner"] is None, slow
     assert slow["failures"]["B"]["error"]["ready"] == "not_settled"
     assert all(item["section"] == "ss" for item in slow["model_imports"]["B"].values())
+
+
+def test_nested_sections(exe, root):
+    # The exact same .lib file, hardlinked into two process directories,
+    # can load different cards through relative includes. A symlinked
+    # component declaration must still resolve from each import path.
+    fixture = Path(__file__).with_name("corners")
+    board = root / "board.mi"
+    board.write_text((fixture / "board.mi").read_text()
+                     .replace('"pair.mi"', '"first/pair.mi"', 1)
+                     .replace('"pair.mi"', '"second/pair.mi"', 1))
+    a, b = root / "first", root / "second"
+    for directory in (a, b):
+        (directory / "cards").mkdir(parents=True)
+        (directory / "pair.mi").symlink_to(fixture.resolve() / "pair.mi")
+        (directory / "cards/select.inc").write_text('.include "../leaf.inc"\n')
+    (a / "models.lib").write_text('.lib tt\n.include "cards/select.inc"\n.endl tt\n'
+                                  '.lib ss\n.model switch nmos (vto=.6 kp=200u)\n.endl ss\n')
+    os.link(a / "models.lib", b / "models.lib")
+    (a / "leaf.inc").write_text(".model switch nmos (vto=.5 kp=200u)\n")
+    (b / "leaf.inc").write_text(".model switch nmos (vto=.55 kp=200u)\n")
+    args = [exe, "compare", board, "--reuse", "--minimize", "ready", "1ps",
+            "--b", "right.process.section=ss"]
+
+    def inspect(outlier, delta):
+        text = subprocess.check_output(args, text=True, timeout=15)
+        assert ("different included bytes for left.process, right.process" in text) == outlier, text
+        row = json.loads(subprocess.check_output([*args, "--json"], timeout=15))
+        models = row["model_imports"]["A"]
+        assert models["left.process"]["sha256"] == models["right.process"]["sha256"]
+        for alias, directory in (("left.process", a), ("right.process", b)):
+            paths = (directory / "cards/select.inc", directory / "cards/../leaf.inc")
+            assert models[alias]["includes"] == [
+                dict(path=str(p), sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in paths]
+        assert "includes" not in row["model_imports"]["B"]["right.process"]
+        t = row["history"]["A"][-1]["values"]["ready"]
+        # (V - .5)^2 + (V - .5 - delta)^2 = .4 V²
+        expected = (.5 + delta/2 + math.sqrt(.2 - (delta/2)**2)) * 10e-9
+        assert math.isclose(t, expected, abs_tol=1e-14), t
+
+    inspect(True, .05)
+    (b / "leaf.inc").unlink()
+    (b / "leaf.inc").symlink_to(a / "leaf.inc")
+    inspect(False, 0)
+
+    # Frozen inspection must preserve paths and original hashes even
+    # after the include and its symlink target have disappeared.
+    with subprocess.Popen([exe, "--stream", "--inspect", "--reuse", "--record-inputs",
+                           "--experiment-only"], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as worker:
+        print("first", board, file=worker.stdin, flush=True)
+        live = json.loads(worker.stdout.readline())
+        (a / "leaf.inc").unlink()
+        print("again -", file=worker.stdin, flush=True)
+        worker.stdin.close()
+        frozen = json.loads(worker.stdout.readline())
+        assert live["model_includes"] and frozen == dict(live, case="again")
+        assert worker.wait(timeout=5) == 0
 
 
 def test_cli(exe, root, levels):
@@ -547,4 +631,5 @@ if __name__ == "__main__":
         test_typed(Path(sys.argv[1]).absolute())
         test_event_limits(Path(sys.argv[1]).absolute(), Path(tmp))
         test_sections(Path(sys.argv[1]).absolute())
+        test_nested_sections(Path(sys.argv[1]).absolute(), Path(tmp))
         test_input_versions(Path(sys.argv[1]).absolute(), Path(tmp), levels)
