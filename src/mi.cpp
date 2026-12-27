@@ -1,4 +1,5 @@
 #include "mi.hpp"
+#include "error.hpp"
 #include "mi_experiment.hpp"
 
 #include <algorithm>

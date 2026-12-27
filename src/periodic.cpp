@@ -1,7 +1,12 @@
+#include "analysis.hpp"
+#include "stamp.hpp"
 #include "magnetics.hpp"
 #include "storage.hpp"
 #include "ac_ports.hpp"
 #include "rf/ports.hpp"
+#include <algorithm>
+#include <complex>
+#include <cmath>
 
 namespace mirch {
 
@@ -70,7 +75,7 @@ Results periodic(const Circuit& c, Stats& stats) {
     filter_devices(linear, [&](const Device& d) {
         switch (d.kind) {
         case Kind::R: case Kind::C: case Kind::L: case Kind::K: case Kind::V:
-        case Kind::I: case Kind::G: case Kind::E:
+        case Kind::I: case Kind::G: case Kind::E: case Kind::F: case Kind::H:
             return false;
         case Kind::T:
             nonlinear.names.push_back(d.name+" near current");

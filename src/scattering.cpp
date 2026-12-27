@@ -4,6 +4,7 @@
 #include "port_balance.hpp"
 #include "physics_models.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <set>
 
@@ -135,7 +136,7 @@ vector<vector<Phasor>> scattering(Circuit& c, const vector<WavePort>& ports, con
         try {
             points.push_back(point(circuit,rebase ? shifted : ports,sweep,stats));
         } catch (const Error& e) {
-            throw Error(e.code,"AC point " + std::to_string(points.size()+1) + " · " + e.what());
+            throw Error(e.code,"AC point " + std::to_string(points.size()+1) + " · " + e.what(),e.dc);
         }
     }
     stats.method = rebase ? "ac-waves-local" : "ac-waves";

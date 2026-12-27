@@ -1,0 +1,81 @@
+"""Generate integer conductance matrices with a prescribed number of growing modes."""
+
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import random
+import subprocess
+import tempfile
+
+
+def family():
+    rng = random.Random(6090)
+    for size in range(1, 11):
+        for trial in range(20):
+            rates = [(-k if rng.random() < .2 and trial >= 4 else k)
+                     for k in rng.sample(range(1, 30), size)]
+            g = [[rates[i] if i == j else 0 for j in range(size)] for i in range(size)]
+            # Conjugate by an elementary shear. The row operation multiplies
+            # by S on the left, the column operation by its inverse on the right.
+            for _ in range(2 * size if size > 1 else 0):
+                x, y = rng.sample(range(size), 2)
+                sign = rng.choice((-1, 1))
+                for j in range(size):
+                    g[x][j] += sign * g[y][j]
+                for i in range(size):
+                    g[i][y] -= sign * g[i][x]
+            # Each node has 1 F to ground, so the poles are -rates in 1/s.
+            yield g, sum(k < 0 for k in rates)
+
+
+def deck(g, single):
+    lines = [f"Iin{i} 0 x{i} 0 ac {i+1}" for i in range(1 if single else len(g))]
+    for i, row in enumerate(g):
+        lines.append(f"C{i} x{i} 0 1")
+        lines.extend(f"G{i}_{j} x{i} 0 x{j} 0 {v}" for j, v in enumerate(row) if v)
+    return "\n".join([*lines, ".ac freq=.001", ".measure r v(x0) mag", ".end", ""])
+
+
+def run(exe, path, requests):
+    result = subprocess.run([exe.resolve(), "--stream"], cwd=path, text=True,
+                            input=requests, capture_output=True, timeout=30)
+    if result.returncode not in (0, 1):
+        raise RuntimeError(result.stderr[:500])
+    return [json.loads(row) for row in result.stdout.splitlines()]
+
+
+def check(exe, baseline, single, path):
+    expected = []
+    for index, (g, count) in enumerate(family()):
+        (path / f"{index}.cir").write_text(deck(g, single))
+        expected.append(count)
+    requests = "".join(f"{i} {i}.cir\n" for i in range(len(expected)))
+    answers = run(exe, path, requests)
+    earlier = run(baseline, path, requests) if baseline else answers
+    counts, failures = Counter(), []
+    for i, (n, row, old) in enumerate(zip(expected, answers, earlier, strict=True)):
+        if row["case"] != str(i) or old["case"] != str(i):
+            raise ValueError(f"out of order response at case {i}")
+        if row["status"] != old["status"] or row.get("results") != old.get("results"):
+            raise ValueError(f"formal result changed at case {i}")
+        if row["status"] == "failed" and row["error"] == old["error"] and single:
+            if row["error"]["code"] == "E_RESIDUAL":
+                failures.append(i)
+                continue
+        wanted = "unstable" if n else "stable"
+        s = row.get("stability", {})
+        if row["status"] != "ok" or s.get("status") != wanted or s.get("growing_modes") != n:
+            raise ValueError(f"case {i} expected {n} growing modes, received {row}")
+        counts[wanted] += 1
+    print(json.dumps(dict(drive="first" if single else "all", **counts, E_RESIDUAL=failures)))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mirch", type=Path, default=Path("out/mirch"))
+    parser.add_argument("--baseline", type=Path, help="also check unchanged formal results")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        for one in (False, True):
+            check(args.mirch, args.baseline, one, Path(tmp))

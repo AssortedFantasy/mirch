@@ -1,7 +1,11 @@
+#include "analysis.hpp"
+#include "probe.hpp"
+#include "stamp.hpp"
 #include "multiplicity.hpp"
 #include "diode.hpp"
 #include "quotient_refine.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -109,6 +113,7 @@ bool project(const Circuit& c, const vector<int>& representative,
         }
         for (int& p : d.pin) remap(p);
         remap(d.branch);
+        remap(d.control);
         // Private nodes stay distinct, in their original contiguous ranges.
         // Only the range base can change. Refresh any cached IR pin maps
         // on the projected copy after remapping its branch currents.
@@ -345,7 +350,7 @@ bool repeated(const Circuit& c, Circuit& reduced) {
 } // namespace
 
 bool quotient(const Circuit& c, Circuit& reduced) {
-    if (c.opt.analysis != Analysis::Tran || c.prebias) return false;
+    if (c.opt.analysis != Analysis::Tran || c.prebias || has_device_current(c)) return false;
     if (c.devices.size() > std::numeric_limits<int>::max() / 2) return false;
     for (const auto& d : c.devices) {
         if (d.kind == Kind::K) return false; // grouping uses electrical pins only

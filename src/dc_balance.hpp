@@ -1,5 +1,6 @@
 #pragma once
 
+#include "linear.hpp"
 #include "dc.hpp"
 
 #include <cmath>
@@ -17,6 +18,7 @@ private:
     bool screen = false;
 
 public:
+    bool refine_linear = false;
     vector<int> roots;
     Vec external, magnitude;
 
@@ -25,24 +27,27 @@ public:
     void finish(System&);
     void solve(const Entries&, Vec& dx, Vec& rest, Stats&) const;
 
-    void flow(Vec& f, int p, int n, double value) {
-        auto add = [](double& sum, double& error, double v) {
+    // A product remainder belongs to the same physical branch. Keep
+    // its sign in both sums without inflating the row or cut scale.
+    void flow(Vec& f, int p, int n, double value, double remainder = 0) {
+        auto add = [](double& sum, double& error, double v, double rem) {
             double next = sum+v;
             error += std::abs(sum) >= std::abs(v) ? (sum-next)+v : (v-next)+sum;
+            error += rem;
             sum = next;
         };
-        if (p >= 0) add(f[p],low[p],value);
-        if (n >= 0) add(f[n],low[n],-value);
+        if (p >= 0) add(f[p],low[p],value,remainder);
+        if (n >= 0) add(f[n],low[n],-value,-remainder);
         if (group.empty()) return;
         int a = p < 0 ? -1 : group[p], b = n < 0 ? -1 : group[n];
         if (a == b) return;
-        auto cross = [&](int k, double v) {
+        auto cross = [&](int k, double v, double rem) {
             if (k < 0) return;
-            add(external[k],tail[k],v);
+            add(external[k],tail[k],v,rem);
             magnitude[k] += std::abs(v);
         };
-        cross(a,value);
-        cross(b,-value);
+        cross(a,value,remainder);
+        cross(b,-value,-remainder);
     }
 };
 

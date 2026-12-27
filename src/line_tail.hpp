@@ -1,7 +1,9 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "query.hpp"
+#include "result.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <numeric>

@@ -65,6 +65,29 @@ def dc_updates():
         raise AssertionError(failed)
 
 
+def cancellation():
+    # Drive the small conductance left after a 1 S negative load
+    # cancels the resistor. Use the actual binary64 resistance.
+    deck = DECK.with_name("cancellation.cir")
+    r = .9999998
+    expected = (26e-9 - 100e-12)*r/(1-r)
+    item = solve(["--generic", deck])["results"]["drain"]
+    if not math.isclose(item["value"], expected, rel_tol=0, abs_tol=30e-12):
+        raise AssertionError(f"{deck}: {item}, expected {expected:.17g} V")
+
+    # With no MOS, the first linear solve used to pass a tiny residual
+    # even when adding the 1 nA drive first lost 363 nV at the output.
+    r = .99999999
+    expected = 128*7.8125e-12*r/(1-r)
+    parts = ["Gin 0 x ref 0 7.8125p", "Gon x 0 ref x 1", "Goff 0 x ref 0 1",
+             "R1 x 0 .99999999"]
+    for order in (parts, reversed(parts)):
+        raw = "\n".join(["Vref ref 0 128", *order, ".op", ".measure drain v(x)", ""])
+        item = solve(["--generic", "-"], raw)["results"]["drain"]
+        if not math.isclose(item["value"], expected, rel_tol=0, abs_tol=30e-12):
+            raise AssertionError(f"{raw}\n{item}, expected {expected:.17g} V")
+
+
 def filter_response():
     raw = DECK.read_text()
     # Only the floating gain stage output is measured in the second
@@ -149,6 +172,7 @@ def choice():
 
 if __name__ == "__main__":
     dc_updates()
+    cancellation()
     filter_response()
     reference()
     jump()

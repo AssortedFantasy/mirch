@@ -1,4 +1,6 @@
-#include "mirch.hpp"
+#include "error.hpp"
+#include "analysis.hpp"
+#include "stamp.hpp"
 #include "session.hpp"
 #include "simulate.hpp"
 #include "cli.hpp"
@@ -8,6 +10,8 @@
 #include "bias.hpp"
 #include "noise.hpp"
 #include "scattering.hpp"
+#include "stability_cli.hpp"
+#include <algorithm>
 #include <filesystem>
 #include <unistd.h>
 #include "quantity.hpp"
@@ -17,6 +21,7 @@
 #include "tolerance.hpp"
 #include "version.hpp"
 #include "record.hpp"
+#include "profile.hpp"
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -36,7 +41,7 @@ struct Flags : Request {
     InputSpec input;
     bool batch = false, check = false, inspect = false, experiment_only = false;
     bool human = false, explain = false, gradients = false, geometry = false;
-    bool record = false, inputs_only = false;
+    bool record = false, inputs_only = false, profiling = false;
     bool recording() const { return record || inputs_only; }
     string osdi, item, wrt, module;
     vector<string> race_names;
@@ -122,8 +127,40 @@ int host_command(int argc, char** argv, const string& library) {
     return 2;
 }
 
+void report_profile(std::ostream& out, const TransientProfile& p, double elapsed, bool human) {
+    double initial = p.initial.seconds(), device = p.device.seconds(), linear = p.linear.seconds();
+    double other = std::max(0.,elapsed - (initial + device + linear));
+    if (human) {
+        out << "Wall time   initial " << engineering(initial,"s",4)
+            << "   devices + stamps " << engineering(device,"s",4) << " (" << p.device.calls << " evaluations)"
+            << "   linear " << engineering(linear,"s",4) << " (" << p.linear.calls << " calls)"
+            << "   other " << engineering(other,"s",4) << '\n'
+            << "Retries    Newton " << p.newton_retries << "   other solve " << p.other_solve_retries
+            << "   charge probe " << p.probe_retries << '\n';
+    } else {
+        out << ",\"profile\":{\"initial_seconds\":" << initial << ",\"device_seconds\":" << device
+            << ",\"linear_seconds\":" << linear << ",\"other_seconds\":" << other
+            << ",\"device_evaluations\":" << p.device.calls << ",\"linear_calls\":" << p.linear.calls
+            << ",\"newton_retries\":" << p.newton_retries << ",\"other_solve_retries\":" << p.other_solve_retries
+            << ",\"probe_retries\":" << p.probe_retries;
+    }
+    auto histogram = [&](const char* name, const TransientProfile::Counts& counts) {
+        if (human) out << "Largest error (" << name << ")";
+        else out << "," << json(name) << ":{";
+        for (size_t i=0; i<counts.size(); ++i) {
+            if (human) out << "   " << p.names[i] << " " << counts[i];
+            else out << (i ? "," : "") << json(p.names[i]) << ":" << counts[i];
+        }
+        out << (human ? '\n' : '}');
+    };
+    histogram("accepted",p.accepted);
+    histogram("rejected",p.rejected);
+    if (!human) out << '}';
+}
+
 bool report(const string& id, const Results& results, const Circuit& c, const RunStats& s,
-            int before, double elapsed, const string& mode, const Flags& flags, const string& record) {
+            int before, double elapsed, const string& mode, const Flags& flags, const string& record,
+            const Stability& stability, const TransientProfile* profile) {
     if (results.size() != c.queries.size())
         throw Error("E_RESULTS", "Incomplete measurement vector.");
     const bool ok = std::all_of(results.begin(), results.end(),
@@ -132,6 +169,13 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
         if (!std::isfinite(r.value)) throw Error("E_RESULTS", "Nonfinite measurement.");
     if (flags.human) {
         show(c,results,s,elapsed,flags.input.asks);
+        if (c.opt.analysis == Analysis::AC) {
+            std::cout << "Small-signal equilibrium stability  " << stability.status;
+            if (stability.growing_modes>0)
+                std::cout << "  (" << stability.growing_modes << " growing)";
+            std::cout << '\n';
+        }
+        if (profile) report_profile(std::cout,*profile,elapsed,true);
         return ok;
     }
     std::ostringstream out;
@@ -147,6 +191,7 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
         out << '}';
     }
     out << '}';
+    if (c.opt.analysis == Analysis::AC) write_stability(out,stability);
     if (!record.empty()) out << ",\"record\":" << record;
     out << ",\"stats\":{\"method\":" << json(s.method) << ",\"elaboration\":" << json(mode)
         << ",\"original_unknowns\":" << before << ",\"unknowns\":" << c.size()
@@ -173,16 +218,22 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
             if (!first) out << ']';
         }
         if (any) out << '}';
-        bool confirmed = false;
-        for (size_t i=0; i<results.size(); ++i) {
-            const auto& r = results[i];
-            if (r.status != "ok" || r.confirmed_at < 0) continue;
-            out << (confirmed ? "," : ",\"confirmed_at\":{")
-                << json(c.queries[i].name) << ':' << r.confirmed_at;
-            confirmed = true;
-        }
-        if (confirmed) out << '}';
+        auto timestamps = [&](const char* name, double Result::* field) {
+            bool first = true;
+            for (size_t i=0; i<results.size(); ++i) {
+                const auto& r = results[i];
+                if (r.status != "ok" || r.*field < 0) continue;
+                if (first) out << ',' << json(name) << ":{";
+                else out << ',';
+                out << json(c.queries[i].name) << ':' << r.*field;
+                first = false;
+            }
+            if (!first) out << '}';
+        };
+        timestamps("confirmed_at",&Result::confirmed_at);
+        timestamps("extremum_at",&Result::extremum_at);
     }
+    if (profile) report_profile(out,*profile,elapsed,false);
     inspect_prebias(c,out,&s);
     if (!s.regions.empty()) {
         out << ",\"largest_region\":" << s.largest << ",\"regions\":{";
@@ -215,15 +266,14 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
     bool solving = false;
     string record;
     bool replacing = session && (args.empty() || args.front() != "-");
-    auto failure = [&](const string& code, const string& message) {
+    auto failure = [&](const Error& error) {
         if (replacing) session->discard();
-        std::cerr << id << " " << code << " " << message << '\n';
+        std::cerr << id << " " << error.code << " " << error.what() << '\n';
         if ((!flags.check || flags.recording()) && !flags.human)
             std::cout << "{\"case\":" << json(id)
                       << ",\"solve\":\"" << (solving ? "failed" : "not_run")
                       << "\",\"status\":\"" << (solving ? "failed" : "invalid")
-                      << "\",\"error\":{\"code\":" << json(code)
-                      << ",\"message\":" << json(message) << "}"
+                      << "\",\"error\":" << json_error(error)
                       << (record.empty() ? "" : ",\"record\":" + record) << "}\n";
         return false;
     };
@@ -253,7 +303,11 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
         Circuit& full = data.circuit();
         if (full.opt.analysis != Analysis::Tran && (!flags.trace.empty() || flags.strategy == Strategy::Fold))
             throw Error("E_OPTION", "--trace and --fold require a transient analysis.");
-        const Request request = bind_request(flags,data);
+        if (flags.profiling && (full.opt.analysis != Analysis::Tran || has_line(full)))
+            throw Error("E_OPTION","--profile requires a transient analysis without transmission lines.");
+        Request request = bind_request(flags,data);
+        TransientProfile profile;
+        if (flags.profiling) request.profile = &profile;
         data.prepare_models();
         if (flags.record) record = captured.encode(input,data,request,flags.module,flags.race_names);
         if (flags.inputs_only)
@@ -277,6 +331,13 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
             else describe_item(full, flags.item, data.typed());
             return true;
         }
+        // Reporting appends labels for derived results. A retained session
+        // must never hand those labels to the solver on the next request.
+        struct RestoreQueries {
+            Circuit& c;
+            size_t count = c.queries.size();
+            ~RestoreQueries() { c.queries.resize(count); }
+        } restore{full};
         solving = true;
         if (flags.gradients) {
             Sensitivity grad;
@@ -285,7 +346,7 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
             if (!session || flags.strategy == Strategy::Feed ||
                 !session->measure_sensitivity(full, grad, flags.geometry, links, edit))
                 grad = sensitivity(full, flags.strategy == Strategy::Feed, flags.geometry, links, edit);
-            if (data.typed()) complete_gradients(full, data.design()->derived, grad);
+            complete_gradients(full, grad);
             if (flags.explain) {
                 RunStats work;
                 static_cast<Stats&>(work) = grad.forward;
@@ -304,17 +365,21 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
         if (!session || flags.specialized() ||
             !session->measure(c, results, stats, flags.strategy == Strategy::Generic))
             results = simulate(c, request, stats);
-        if (data.typed()) {
-            append_derived(data.design()->derived,c,results);
+        if (!full.derived.empty()) {
+            append_derived(full.derived,c,results);
             if (!stats.measured_by.empty()) stats.measured_by.resize(results.size(),"derived");
         }
+        Stability stability;
+        if (c.opt.analysis == Analysis::AC)
+            stability = session ? session->stability(c) : equilibrium_stability(c);
         const double elapsed = std::chrono::duration<double>(Clock::now()-start).count();
         if (flags.explain) explain(c,stats,request,std::cerr);
-        return report(id, results, c, stats, full.size(), elapsed, session ? session->mode() : "fresh", flags, record);
+        return report(id, results, c, stats, full.size(), elapsed, session ? session->mode() : "fresh",
+                      flags, record, stability, request.profile);
     } catch (const Error& e) {
-        return failure(e.code, e.what());
+        return failure(e);
     } catch (const std::exception& e) {
-        return failure("E_INTERNAL", e.what());
+        return failure(Error("E_INTERNAL", e.what()));
     }
 }
 } // namespace
@@ -326,6 +391,17 @@ int main(int argc, char** argv) {
     std::cout << std::setprecision(17);
     Flags flags;
 #ifdef MIRCH_OSDI
+    // Only the public executable uses the module pinned by tools/models.py.
+    // Verify it on first use, before dlopen, even without --record. Resolve
+    // against the running image, never argv[0], a deck or the caller's cwd.
+    set_default_cmg([&flags] {
+        std::error_code ec;
+        auto exe = std::filesystem::read_symlink("/proc/self/exe",ec);
+        if (ec || exe.filename() != "mirch") return;
+        flags.module = load_recorded_module(
+            exe.parent_path() / "models/ng/bsimcmg.osdi",
+            "e4f510cc290b127e0ee7b8ed2b55106bc74d163cceb729f7854d6ac623b7540b");
+    });
     // A packaged launcher can bind its trusted library before *any*
     // command without injecting extra arguments into that command's
     // grammar. Compare starts a separate solver, so forward that binding.
@@ -404,6 +480,7 @@ int main(int argc, char** argv) {
         }
         if (flags.input.option(argc,argv,k)) continue;
         if (arg == "--explain") flags.explain = true;
+        else if (arg == "--profile") flags.profiling = true;
         else if (arg == "--record") flags.record = true;
         else if (arg == "--record-inputs") flags.inputs_only = true;
         else if (arg == "--compact-geometry" && flags.gradients) flags.geometry = true;
@@ -415,6 +492,12 @@ int main(int argc, char** argv) {
         else if (arg == "--reuse") flags.reuse = true;
 #ifdef MIRCH_OSDI
         else if (arg == "--osdi" && k+1<argc && flags.osdi.empty()) flags.osdi = argv[++k];
+#else
+        else if (arg == "--osdi") {
+            std::cerr << "E_OPTION --osdi needs model support. "
+                      << "Run 'python3 tools/models.py' in the checkout. See docs/models.md.\n";
+            return 2;
+        }
 #endif
         else if (arg == "--stage-charge" && flags.strategy == Strategy::Auto) flags.strategy = Strategy::StageCharge;
         else if (arg == "--generic" && flags.strategy == Strategy::Auto) flags.strategy = Strategy::Generic;
@@ -443,6 +526,10 @@ int main(int argc, char** argv) {
             flags.item = arg;
             flags.human = true;
         } else args.push_back(arg);
+    }
+    if (flags.profiling && (flags.strategy != Strategy::Generic || flags.gradients || flags.check || flags.inspect)) {
+        std::cerr << "E_OPTION --profile requires a --generic transient solve.\n";
+        return 2;
     }
     if (flags.experiment_only && (!flags.inspect || !flags.item.empty())) {
         std::cerr << "E_OPTION --experiment-only requires inspection without an item name.\n";

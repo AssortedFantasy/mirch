@@ -1,3 +1,4 @@
+#include "analysis.hpp"
 #include "device_plan.hpp"
 #include "compiled_plan.hpp"
 

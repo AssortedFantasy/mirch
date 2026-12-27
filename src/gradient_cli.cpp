@@ -1,6 +1,8 @@
 #include "gradient_cli.hpp"
+#include "error.hpp"
 #include "cli.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
@@ -9,10 +11,11 @@
 
 namespace mirch {
 
-void complete_gradients(Circuit& c, const DerivedPlan& plan, Sensitivity& s) {
+void complete_gradients(Circuit& c, Sensitivity& s) {
+    const auto& plan = c.derived;
     // Device field names are physical identifiers in the checked dialect.
     // MOS length shares the classic .l spelling with inductance.
-    if (s.edit.name.empty()) {
+    if (s.checked && s.edit.name.empty()) {
         std::unordered_set<string> passives;
         for (const auto& d : c.devices)
             if (d.kind == Kind::R || d.kind == Kind::C || d.kind == Kind::L)

@@ -39,6 +39,7 @@ inline constexpr auto methods = R"(Only one solver preference can be requested.
   --memory     integrate charge on MOS storage nodes
   --extract    reduce a passive network
 Unsupported structures can fall back. Use --explain to see the method.
+With --generic, --profile reports SDIRK wall time and error test counts.
 With --logic, --race first,second refines two named crossing measurements.
 )";
 
@@ -111,7 +112,9 @@ just the source fingerprints. --trace FILE creates a new CSV and can
 change the solution method. Compare with --generic on both runs.
 Use --trace-window START END and repeat --trace-probe NAME to save only
 the raw signals behind named measurements, on accepted samples in that interval.
-Use mirch --osdi TRUSTED_MODULE run DECK in an OSDI build.
+Use --generic --profile for transient timing and retries without transmission lines.
+Enable optional models with python3 tools/models.py. See docs/models.md.
+Use mirch --osdi TRUSTED_MODULE run DECK to select a process module.
 See mirch --help methods for experimental solver controls.
 )";
 

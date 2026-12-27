@@ -3,7 +3,8 @@ from dataclasses import dataclass, field
 import re
 
 from .gain import Gain, expand
-from .standalone import Circuit, analysis, measurement
+from .hierarchy import Hierarchy
+from .standalone import analysis, measurement
 
 
 @dataclass
@@ -84,17 +85,19 @@ _ANALYSES = {".op", ".tran", ".ac", ".dc", ".noise", ".tf", ".pz", ".disto", ".s
 _OUTPUTS = {".print", ".plot", ".save", ".meas", ".measure", ".four", ".probe", ".printbias"}
 
 
-def _classify(row, circuit, jobs, specs, models):
+def _classify(row, hierarchy, jobs, specs, models):
     code = _code(row)
     words = code.split()
     command = words[0].lower()
+    if hierarchy.classify(row, code, command):
+        return
     if command in (".include", ".inc", ".lib", ".hdl", ".pre_osdi"):
         row.mark("dependency", "blocked", "External dependency left unopened. Review its contents separately.")
     elif command in _ANALYSES:
         job = Job(f"J{len(jobs) + 1}", row.line, command[1:])
         jobs.append(job)
         row.kind = "analysis"
-        specs[job.id] = analysis(words)
+        specs[job.id] = analysis(words, hierarchy.root.nominal)
         row.mark("analysis", "mapped", specs[job.id][0])
     elif command in _OUTPUTS:
         row.kind = "output"
@@ -111,11 +114,12 @@ def _classify(row, circuit, jobs, specs, models):
         row.mark("directive", "blocked", "Resolve this directive and its effect on the circuit before migration.")
     else:
         row.kind = "device"
-        row.mark("device", "mapped", circuit.add(code))
+        scope = hierarchy.current
+        row.mark("device", "mapped", scope.circuit.add(row, code, scope))
 
 
-def _output(row, circuit, jobs, specs):
-    words = _code(row).split()
+def _output(row, scope, jobs, specs):
+    words = re.sub(r"\s*=\s*", "=", _code(row)).split()
     if len(words) < 3:
         raise ValueError("no explicit scalar request with a matching analysis")
     matches = [j for j in jobs if j.analysis == words[1].lower()]
@@ -126,9 +130,9 @@ def _output(row, circuit, jobs, specs):
     if job.id not in specs:
         raise ValueError("analysis is unsupported")
     if words[0].lower() in (".meas", ".measure"):
-        translated = [measurement(circuit, words, specs[job.id][1])]
+        translated = [measurement(scope, words, specs[job.id][1])]
     elif words[0].lower() == ".print" and job.analysis == "op":
-        translated = [f".measure print_{row.line}_{i} {circuit.probe(p)}"
+        translated = [f".measure print_{row.line}_{i} {scope.circuit.probe(p)}"
                       for i, p in enumerate(words[2:], start=1)]
     else:
         raise ValueError("choose scalar probes explicitly or handle waveform recording and display in Python")
@@ -161,7 +165,8 @@ def plan(text: str) -> Plan:
     """Inventory one complete file. Never follow includes or enter control code."""
     title, rows = _lines(text)
     control = ended = False
-    circuit = Circuit()
+    hierarchy = Hierarchy()
+    circuit = hierarchy.root.circuit
     jobs, specs, issues, models = [], {}, [], {}
     for row in rows:
         code = _code(row)
@@ -183,9 +188,12 @@ def plan(text: str) -> Plan:
             row.mark("end", "metadata", "End of standalone deck.")
         else:
             try:
-                _classify(row, circuit, jobs, specs, models)
+                _classify(row, hierarchy, jobs, specs, models)
             except ValueError as exc:
                 row.status, row.detail = "blocked", str(exc)
+    if hierarchy.current.name:
+        issues.append(f"Expected .ends {hierarchy.current.name} before .end.")
+    hierarchy.validate()
     private = set()
     for row in rows:
         if row.kind == "device" and _code(row).lower().startswith("a"):
@@ -208,7 +216,7 @@ def plan(text: str) -> Plan:
     for row in rows:
         if row.kind == "output":
             try:
-                _output(row, circuit, jobs, specs)
+                _output(row, hierarchy.root, jobs, specs)
             except ValueError as exc:
                 row.status, row.detail = "unhandled", str(exc)
     if issues or any(r.status == "blocked" for r in rows):
@@ -222,6 +230,7 @@ def plan(text: str) -> Plan:
         if status == "ready":
             if not job.observations:
                 _defaults(circuit, job)
-            cards = [*circuit.devices.values(), specs[job.id][0], *job.observations, ".end"]
+            cards = [r.detail for r in rows if r.kind in ("device", "parameter", "instance", "subcircuit")]
+            cards.extend([specs[job.id][0], *job.observations, ".end"])
             job.native = "\n".join(cards) + "\n"
     return Plan(title, rows, jobs, issues, status)

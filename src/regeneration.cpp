@@ -1,5 +1,9 @@
 #include "regeneration.hpp"
+#include "error.hpp"
+#include "stamp.hpp"
+#include "system.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <sstream>

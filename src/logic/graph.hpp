@@ -1,6 +1,9 @@
 #pragma once
 
+#include "device.hpp"
 #include "logic/step.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace mirch::directed {
 

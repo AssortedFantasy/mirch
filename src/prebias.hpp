@@ -1,5 +1,6 @@
 #pragma once
-#include "mirch.hpp"
+#include "circuit.hpp"
+#include "stats.hpp"
 
 namespace mirch {
 // Replace the temporary voltage constraints in a private circuit copy

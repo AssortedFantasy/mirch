@@ -82,10 +82,10 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
         out << '}';
     }
     out << ']';
-    if (design) {
+    if (design || !c.derived.empty()) {
         out << ",\"derived\":[";
         bool comma = false;
-        for (const auto& q : design->derived) {
+        for (const auto& q : c.derived) {
             if (comma) out << ',';
             out << "{\"name\":" << json(q.name) << ",\"probe\":" << json(q.probe)
                 << ",\"unit\":" << json(q.unit()) << ",\"inputs\":[";
@@ -103,9 +103,11 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
             comma = true;
         }
         out << ']';
+    }
+    if (design) {
         if (!design->component_imports.empty()) {
             out << ",\"component_imports\":{";
-            comma = false;
+            bool comma = false;
             for (const auto& [name,path] : design->component_imports) {
                 if (comma) out << ',';
                 out << json(name) << ":{\"path\":" << json(path) << '}';
@@ -115,7 +117,7 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
         }
         if (!design->model_imports.empty()) {
             out << ",\"model_imports\":{";
-            comma = false;
+            bool comma = false;
             for (const auto& [name,item] : design->model_imports) {
                 if (comma) out << ',';
                 out << json(name) << ":{\"path\":" << json(item.path);
@@ -154,7 +156,7 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
             out << (i ? "," : "") << json(node(start+i));
         out << ']';
     };
-    static constexpr const char* types[] = {"r","c","l","v","i","d","nmos","pmos","g","e","t","npn","pnp","physics","k"};
+    static constexpr const char* types[] = {"r","c","l","v","i","d","nmos","pmos","g","e","t","npn","pnp","physics","k","f","h"};
     inspect_experiment(c,out,design);
     if (!id.empty()) out << ",\"case\":" << json(id) << ",\"solve\":\"not_run\",\"status\":\"ok\"";
     if (!record.empty()) out << ",\"record\":" << record;
@@ -271,6 +273,7 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
             out << ",\"z0\":" << d.value << ",\"td\":" << d.td;
         } else {
             out << ",\"value\":" << d.value;
+            if (d.control >= 0) out << ",\"control\":" << json(c.names[d.control]);
             if (d.kind == Kind::L || d.kind == Kind::C) out << ",\"ic\":" << d.ic;
         }
         out << '}';

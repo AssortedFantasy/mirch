@@ -80,7 +80,7 @@ def main():
     p.add_argument('family', choices=('chain', 'miller', 'mesh', 'bus', 'clamps', 'planes'))
     p.add_argument('size', type=int)
     p.add_argument('--repeats', type=int, default=5)
-    p.add_argument('--native', default=ROOT/'out/mirch', type=Path)
+    p.add_argument('--native', default=ROOT/'out/mirch-core', type=Path)
     p.add_argument('--klu', default=ROOT/'out/replay/mirch-klu', type=Path)
     p.add_argument('--old', type=Path)
     opts = p.parse_args()

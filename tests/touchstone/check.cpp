@@ -1,3 +1,4 @@
+#include "error.hpp"
 #include "touchstone.hpp"
 
 #include <cassert>

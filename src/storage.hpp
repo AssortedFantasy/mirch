@@ -1,8 +1,10 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "device.hpp"
+#include "error.hpp"
 #include "physics_models.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 

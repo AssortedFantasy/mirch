@@ -1,6 +1,8 @@
+#include "error.hpp"
 #include "mi_ast.hpp"
 #include "model_library.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <filesystem>

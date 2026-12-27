@@ -60,39 +60,115 @@ print(project.native("J1"))
 Calling `native()` without an ID requires exactly one job. The method raises
 `ValueError` for incomplete plans. There is no automatic execution step.
 
+## Carry a rise time through a refactor
+
+A 2 kΩ pull-up charges 150 pF from a rail that ramps to 3.3 V in 1 ns.
+How long does the bus spend rising from 30% to 70%? Inspect
+[the paired measurement](../../tests/import_spice/pullup-pair.cir) first.
+
+```sh
+python3 -m tools.import_spice tests/import_spice/pullup-pair.cir
+python3 -m tools.import_spice tests/import_spice/pullup-pair.cir --emit J1 | out/mirch -
+```
+
+Read `duration`, `duration.trig` and `duration.targ` in seconds. Both events
+occur after the rail finishes ramping. The remaining voltage decays as
+an exponential, so the unknown starting amplitude cancels. The prediction
+is (2 kΩ)(150 pF) ln(0.7/0.3) = **254.189358 ns**. The
+[literal deck](../../tests/import_spice/pullup.cir),
+[scoped capacitor](../../tests/import_spice/pullup-subckt.cir) and
+[parameterized resistance](../../tests/import_spice/pullup-param.cir) use
+two WHEN measurements. Subtract `low` from `high` for those three.
+
+At base `cbc5735` only the literal deck had a ready plan. With these
+changes all four gave 254.189358 ns in Mirch and about 254.189 ns in
+ngspice 47. To change the design, edit `rp` in the source and rerun the
+importer. At 3 kΩ expect 381.284037 ns. The recipe also keeps the
+parameter available as a native override.
+
+**Which rise?** In [two separate measurements](../../tests/import_spice/second.cir)
+and [a trigger and target](../../tests/import_spice/second-pair.cir), 20%
+to 80% takes **2.4 ns** on rise 2. Rise 1 would give 0.6 ns. Both
+simulators gave 2.4 ns. The two edge numbers count independently from time
+zero. Keep the second trigger and change only the target to rise 1 for
+−9 ns. A missing third target leaves a successful trigger and an
+unavailable duration. See [native paired measurements](../../docs/native.md#measuring-the-time-between-crossings).
+
+Try replacing the first peak `2n 1 3n 1` with `2n 0.2 3n 0`. The drive
+now touches the lower threshold and turns back. The planner reports
+`partial` on the TRIG line. Review whether a touch should count before
+choosing the measurement. Mirch can count an arrival where ngspice
+requires a crossing. The planner can flag endpoints and extrema on
+directly driven nodes, including a source grounded through an X call.
+A crossing at either pin of a waveform source with a non-ground
+reference requires review. The planner cannot predict every contact in a
+solved waveform. Inspect event times and refine critical runs.
+
+Run the offline checks with `python3 tools/test.py import_spice`.
+To repeat the six comparisons with a [reference install](../../docs/references.md),
+run the optional checker. It invokes both simulators on these fixtures only.
+
+```sh
+python3 tests/import_spice/reference.py out/mirch out/references/bin/ngspice-47
+```
+
 ## What transfers
 
 Line 1 is the title even if it looks like a device. Check it before trusting
 an unfamiliar file. The planner expects a complete file ending in `.end`,
-explicit ground `0`, simple names, literal values and ordinary ngspice scale
-rules. In particular **1M means 0.001** and **1F means 1e−15**. Compare the
+explicit ground `0`, simple names and ordinary ngspice scale
+rules. **1M means 0.001**, **1F means 1e−15** and **1A means 1e−18**. Compare the
 original with the normalized SI values. A capacitance of `1nF` becomes `1E-9`.
 Deck comments and adjacent `+` continuations are supported. There is no
 startup-file configuration or dialect detection.
 
-- R, C, L, independent V and I, and linear E and G sources are supported.
+- R, C, L, independent V and I, and linear E, G, F and H sources are supported.
+  F and H sense the signed current through a named independent V source
+  in the same scope. Use a scalar gain for F and ohms for H.
   Sources accept ordinary DC, real AC, three explicit SIN arguments
   (offset, amplitude, Hz), seven explicit PULSE arguments with positive
   ramps and width, or a strictly increasing PWL starting at zero. A leading
   DC value must match the waveform at zero. AC amplitudes are real.
+- `.param` accepts literals and single `{name}` aliases, including local
+  declarations. Use `{name}` as a complete scalar value. Declare parameters
+  before using them in top-level waveforms or analyses. A waveform inside
+  a subcircuit still needs literal arguments. Arithmetic, functions and
+  implicit source or device multipliers require manual review.
+- Top-level `.subckt` definitions support ordered ports, literal parameter
+  defaults, named X arguments and nested calls. The
+  [divider example](../../tests/import_spice/scoped.cir) connects three
+  instances with independent settings. See the [native scope rules](../../docs/hierarchy.md).
+  A free parameter might resolve to a caller's local in ngspice and a
+  global in Mirch. The planner blocks this ambiguity. Declare a formal
+  and pass the intended value explicitly. Keep local model cards, nested
+  definitions and implicit ground aliases out of the recipe.
 - A standard XSPICE `gain` model with voltage ports (bare nodes, `%v node`,
   `%vd(a,b)`) maps to a linear E source and, when needed, offset supplies.
   Review the assumed equation `Vout = out_offset + gain * (Vin + in_offset)`.
   Defaults are zero offsets and unity gain. Internal nodes and supplies
   appear in the native recipe. Probes still use original pins. Noise terms,
   current ports, name collisions and unknown model fields block emission.
-- `.op` reports node voltages and branch currents, or explicit simple
+- `.op` reports top-level node voltages and branch currents, or explicit simple
   `.print op` probes. `.ac lin 1 f f` reports real and imaginary node voltages.
   Choose the frequency grid in Python for sweeps.
 - `.tran step stop [0 [maxstep]]` starts at bias. The default step cap is the
-  smaller of `step` and `stop/50`. The numerical method, accepted grid and
+  smaller of `step` and `stop/50`. This choice uses the imported values.
+  If the cap would need a parameter expression, specify `maxstep` explicitly.
+  Re-import after changing timing or waveform values to repeat the checks.
+  The numerical method, accepted grid and
   interpolation can differ from ngspice. There is no promise of a uniformly
   sampled trace. A transient without scalar observations needs a separate
   recording or observation request.
 - Named `.meas tran` and `.measure tran` requests support FIND AT, MIN, MAX,
   INTEG and WHEN with an explicit RISE or FALL index. Use `v(a)`, `v(a,b)` or
-  `i(Vsource)`. Source current is positive into the first terminal.
-- Expressions, other models, hierarchy, UIC, unresolved options, multi-frequency
+  `i(Vsource)`. WHEN requires a single-ended voltage or source current.
+  Source current is positive into the first terminal.
+  Private voltage paths such as `v(Xstage.mid)` work. Use the parent
+  node when probing a formal port.
+- TRIG and TARG each require `v(node)` or `i(Vsource)`, `VAL=level` and a
+  positive explicit `RISE=N` or `FALL=N`. Review TD, CROSS, LAST,
+  differential endpoints and omitted or repeated fields manually.
+- Other expressions and models, UIC, unresolved options, multi-frequency
   grids and unsupported outputs stay visible for manual review. A successful
   recipe says nothing about the original deck's external dependencies or
   the fidelity of an unmodeled device.

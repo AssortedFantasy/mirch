@@ -1,7 +1,12 @@
 #pragma once
 
+#include "analysis.hpp"
+#include "stamp.hpp"
 #include "panels.hpp"
 #include "../bias.hpp"
+#include <algorithm>
+#include <complex>
+#include <cmath>
 
 namespace mirch::rf {
 // Accumulate only distinct device terminal pairs. A Fourier coefficient

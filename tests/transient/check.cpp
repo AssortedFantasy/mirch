@@ -1,4 +1,6 @@
-#include "mirch.hpp"
+#include "analysis.hpp"
+#include "error.hpp"
+#include <algorithm>
 #include "corner.hpp"
 
 #include <cmath>

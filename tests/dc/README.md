@@ -64,7 +64,9 @@ device. The low part of each restored node update survives in the wider
 
 This path covers the unshunted DC equations for R, C, L, K, V, I, E,
 G, ordinary diodes and Level 1 MOS. A nonzero current drive also
-enables compensated node sums without grouping. A resistor range
+enables compensated node sums without grouping. With a voltage-controlled
+current source this also captures low parts of [linear branch currents](../differential/README.md#what-if-even-one-drain-stalls)
+and checks the full correction even on a linear network. A resistor range
 greater than 2²⁶ triggers a search for weak returns. Groups stop at
 fixed voltage references, resistors no stronger than a direct return
 and bridges over 2²⁶ times a neighboring wire's resistance. The first

@@ -1,6 +1,9 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "device.hpp"
+#include "error.hpp"
+#include "linear.hpp"
+#include <complex>
 #include <cmath>
 #include <numbers>
 

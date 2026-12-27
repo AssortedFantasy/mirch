@@ -1,0 +1,21 @@
+#pragma once
+
+#include "types.hpp"
+
+namespace mirch {
+
+struct Stats {
+    string method;
+    long long steps = 0, rejected = 0, newton = 0, solves = 0, factors = 0;
+    long long factor_columns = 0;
+    double worst_backward_error = 0;
+    long long underflow_rows = 0, hb_samples = 0;
+    long long active_states = 0, device_evals = 0;
+    long long logic_reused = 0, logic_computed = 0, logic_pruned = 0;
+    long long feed_reused = 0, feed_computed = 0;
+    double feed_step = 0;
+    int feed_ramps = 0;
+    Vec clamp_currents; // signed A from each prebiased node to ground at t=0
+};
+
+} // namespace mirch

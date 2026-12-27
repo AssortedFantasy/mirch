@@ -1,5 +1,8 @@
+#include "analysis.hpp"
 #include "feed_internal.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <numeric>
 
 namespace mirch {

@@ -1,6 +1,8 @@
+#include "error.hpp"
 #include "ac_ports.hpp"
 #include "nodal_linear.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 

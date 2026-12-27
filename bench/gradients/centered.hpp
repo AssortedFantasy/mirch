@@ -1,5 +1,6 @@
 #pragma once
 
+#include "error.hpp"
 #include "sensitivity.hpp"
 #include "feed_tape.hpp"
 #include <atomic>

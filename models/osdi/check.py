@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -199,8 +200,14 @@ def negative(args, path):
     for text in cases:
         (path / "bad.cir").write_text(text)
         run(path, [args.mirch, "--osdi", args.model, "--check", "bad.cir"], ok=False)
-    # Presence of an adjacent .osdi must not activate a model by itself.
-    run(path, [args.mirch, HERE / "bias.cir"], ok=False)
+    # Isolate the executable from the verified module in its installation.
+    # A model supplied beside the deck or in the working directory alone
+    # must never activate. Check that the same copy accepts an explicit path.
+    isolated = path / "mirch"
+    shutil.copy2(args.mirch, isolated)
+    (path / "bias.cir").write_text(original)
+    run(path, [isolated, "bias.cir"], ok=False)
+    run(path, [isolated, "--osdi", args.model, "bias.cir"])
     run(path, [args.mirch, "--osdi", "model.osdi", HERE / "bias.cir"], ok=False)
     run(path, [args.mirch, "--osdi", args.model, "--osdi", args.model, HERE / "bias.cir"], ok=False)
 

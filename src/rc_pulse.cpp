@@ -1,5 +1,8 @@
+#include "analysis.hpp"
 #include "pulse_load.hpp"
 #include "settling.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace mirch {
 namespace {

@@ -1,3 +1,4 @@
+#include "error.hpp"
 #include "mi_ast.hpp"
 
 #include <charconv>

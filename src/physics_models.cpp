@@ -1,7 +1,8 @@
 #include "diode.hpp"
 #include "physics_models.hpp"
-#include "mirch.hpp"
+#include "circuit.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <mutex>
 #include <unordered_map>

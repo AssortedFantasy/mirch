@@ -1,4 +1,7 @@
 #include "bias.hpp"
+#include "error.hpp"
+#include "linear.hpp"
+#include "stamp.hpp"
 #include "compiled_plan.hpp"
 #include "level1_bias.hpp"
 #include "simulate.hpp"
@@ -6,6 +9,7 @@
 #include "../models/bsim4/bsim4.h"
 #endif
 
+#include <algorithm>
 #include <cmath>
 
 namespace mirch {
@@ -29,6 +33,8 @@ Layout layout(const Device& d) {
     case Kind::V: return {"v",{"p","n"}};
     case Kind::I: return {"i",{"p","n"}};
     case Kind::D: return {"d",{"p","n"}};
+    case Kind::F: return {"f",{"p","n"}};
+    case Kind::H: return {"h",{"p","n"}};
     case Kind::G: return {"g",{"p","n","cp","cn"}};
     case Kind::E: return {"e",{"p","n","cp","cn"}};
     case Kind::T: return {"t",{"p1","n1","p2","n2"}};
@@ -244,6 +250,7 @@ BiasPoint BiasSolution::read(size_t index) const {
     remap(d.physics_start,d.physics_count);
     local.nodes = int(v.size());
     if (d.branch>=0) d.branch = append(original.branch);
+    if (d.control>=0) d.control = append(original.control);
     if (d.physics) {
         d.physics = std::make_shared<PhysicsDeviceData>(*d.physics);
         resolve_physics_pins(d,d.physics->resolved_pins);

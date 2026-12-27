@@ -27,6 +27,40 @@ replaying. The largest accepted componentwise backward error on the assembled
 matrix is available in solver statistics. A small backward error alone cannot
 guarantee accurate current through a near-short.
 
+## Which end of a contact becomes the pivot?
+
+The same branch current enters one node and leaves another. Its two KCL
+coefficients can tie for the largest absolute value in a sparse column.
+If one end is a shared terminal, taking that row can link every branch
+in the remaining factor. For an exact tie on a fresh factorization,
+prefer the candidate with the smaller accumulated absolute sum in the
+pivot cancellation check. If that too is equal, prefer the row with
+fewer original columns, counting stored zeros. Replay keeps the saved
+row and the usual pivot and residual checks.
+
+Run `python3 tools/test.py -j2 unit/linear` for the [contact test](test.cpp).
+A bus feeds 16 pairs of coupled loads. With the bus ordered last, a
+series resistance edit should reach only four factor columns, those
+of the branch current, both local voltages and the bus. With the bus
+stamp first, `cbc5735` revisited all 65 columns. The tie rule revisits
+four. The solution can still change everywhere. The test manufactures
+each right side as an exact integer product with a known solution.
+
+The shortest row alone can fail. In the second fixture one candidate
+reaches 1 after subtracting 2⁵¹ from 2⁵¹ + 1, while another starts at 1
+and stays there. The shorter row fails the cancellation check. Both
+stamp orders must pick the reliable candidate. Original row width only
+estimates future fill, and a different pivot can change roundoff and
+the number of refinement steps.
+
+A good local choice can also expose a weak pivot later. The third fixture
+ties at 1 in column 0. The shorter row leaves a peak of 2 in column 1,
+which the cancellation check rejects. Taking the first maximum leaves
+2.5 and passes. If a changed tie leads to an unresolved pivot, retry the
+factorization once with the first maximum in every column and count both
+attempts. All guards still apply. Making two rows proportional must fail
+even when the right side is consistent.
+
 ## Zero updates behind a voltage source
 
 At a settled input, an ideal source imposes an exact zero Newton

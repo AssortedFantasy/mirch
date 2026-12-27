@@ -26,6 +26,43 @@ Rejected trials cannot reach the meter. The regression
 forces the first attempt to fail on RC and diode circuits, then replays
 the successful retry in isolation and compares every unknown exactly.
 
+## Profile a transient
+
+```sh
+out/mirch run --generic --profile tests/transient/ring.cir
+out/mirch --generic --profile examples/cell/chain.cir
+python3 tools/test.py profile
+```
+
+Use the first command for a text summary and the second for JSON. With
+`--profile`, choose `--generic` and a transient without transmission lines.
+A solved case reports four parts of `stats.seconds` in `stats.profile`.
+
+- `initial_seconds` covers DC bias, given initial conditions or prebias.
+- `device_seconds` and `device_evaluations` cover whole device plan calls
+  including derivative assembly. A single call can stamp many devices.
+- `linear_seconds` and `linear_calls` cover SDIRK stage solves, including
+  factorization, reuse and checks inside the linear solver.
+- `other_seconds` is the remainder, including input, model setup, step
+  control, measurements and any trace writes. Output formatting and host
+  work fall outside the case timer.
+
+Device and linear counts include discarded trials. Initialization and
+corner projections have separate work outside these counts. Timers
+perturb small solves. Omit `--profile` when benchmarking throughput.
+
+`accepted` and `rejected` count the test with the largest scaled error
+per trial. Ties go to the first test. The order is state interpolation,
+differential drops, feedback, MOS body-effect kink, nonlinear KCL chord
+and crossing slope. `zero` means no positive error. Crossing refinement
+only enters the maximum on rejection. A dominant test on an accepted
+step can coexist with a tighter source corner or maximum step.
+
+The accepted counts sum to `stats.steps`. Add `newton_retries`,
+`other_solve_retries` (device, linear or nonfinite failures) and
+`probe_retries` (shorter charge probe) to the rejected counts to recover
+`stats.rejected`. A failed case keeps its ordinary diagnostic.
+
 ## Predicting curvature on compact-model circuits
 
 The initial tangent can miss a small but costly amount of nonlinear
@@ -97,6 +134,22 @@ For time-independent storage, test a differential estimate if
 allowance on any node. Use the accepted charge after separating fixed
 storage where available. The screen decides when to try the estimate.
 It cannot bound roundoff when several large charges cancel in the same row.
+
+A compact model near zero bias can also subtract much larger internal
+charges than its reported Q. When Newton stalls and every node moved
+by at most √ε times the larger of its absolute bias and 1 V, retry
+both stages once with the short-step charge checks enabled before
+quartering h. This retry still requires both endpoint tangents, the
+sampled-charge comparison below, convergence and rounded KCL. The
+displacement test alone never authorizes a different charge increment.
+
+On a TT ASAP7 RVT INVx1 with separate 50 ps ramps to 0.7 V on input
+and supply and 2 fF grounded load, the first 100 accepted steps reached
+1.55 × 10⁻²¹ s on `cbc5735`. The retry reaches 18.39 ps. The fixture
+uses 25 °C, a 1 ps cap, rtol 5 × 10⁻⁵ and atol 10⁻⁷ V. Tying the
+input directly to the supply preserves the electrical drive and lets
+the original solver pass startup. With the change, both arrangements
+give 3.88612 mV at 50 ps and agree within 0.12 nV.
 
 - Connect rows and columns of the charge Jacobian, including structural
   zeros. Decide together for each connected component. An unrelated
@@ -204,7 +257,9 @@ step selection. Verify critical results by refinement.
   a quadratic onset can give a stage ratio of 2g². For same-direction
   accelerating motion, include the largest voltage-source excursion
   across one neighboring device. Cap this drive and history term at
-  the absolute voltage tolerance.
+  the absolute voltage tolerance. For transistor controls an additional
+  [curvature comparison](#quadratic-motion-in-a-feedback-path) can
+  distinguish smooth acceleration from a growing mode.
 - For BSIM4 and BSIM-CMG feedback the control history uses the largest
   accepted change of gate-to-drain, gate-to-source and gate-to-body
   voltage among compact devices sharing that gate. Terminal charge can
@@ -246,6 +301,87 @@ step selection. Verify critical results by refinement.
   to a tangent peak or asymptotic limit can be ambiguous under refinement.
   Dense sampling and smaller tolerances help test a specific result.
   Arbitrary intersample pulses remain possible.
+
+## Quadratic motion in a feedback path
+
+When a control voltage starts from rest under a current ramp, the
+fractional change of its slope can be large even if SDIRK integrates
+the state exactly. Let a and b be the stage and endpoint increments
+of that voltage, D = a − g b, and r = h/h₀ with h₀ the preceding
+accepted step. A quadratic response to an affine drive on a constant
+capacitor gives the same D/h² on both steps.
+
+Compare the two estimates using the same growing-mode scale as the
+original increment check. For x′ = λx with z = λh and 0 < z < 1/g,
+the SDIRK equations give
+
+```
+k = g/2 − g²
+D = −k z² x/(1 − g z)²
+|D/b| = k z/(1 − g² z)
+1 − r² D₀/D = 1 − (1 − g z)²/(1 + (1 − 2g) z/r)
+```
+
+Both ratios increase on this interval. At the z where the first ratio
+reaches 0.2 √rtol, use the second as the allowed fractional change in
+D/h². An eligible control uses the smaller of the two normalized error
+estimates. Every ordinary voltage, current, KCL, static tangent and
+crossing test still applies. Use only accepted history, clear it at
+source corners and restrict r to [1/5, 5].
+
+The second ratio alone has an alias. At r = 1 and z = 1/g², SDIRK
+returns to its initial state and D repeats despite exponential growth.
+Subtract the affine displacement predicted by the last endpoint slope
+v₀ from the first increment. The identity
+`(1−g)(a − g h v₀) = −(1 − g z)D` gives opposite signs for
+`a − g h v₀` and D below the pole. Keep the original
+guard when this sign test fails or either difference is near roundoff.
+The derivation covers one real mode with an optional affine drift.
+It gives a step-selection heuristic for nonlinear storage and mixed
+modes. Their combined curvature can conceal a growing component.
+
+A branch current integral can reveal a different failure. For a
+complete step, the trapezoidal mean seen by the sampled meter and
+the SDIRK mean differ by (1−g)D, with D computed from branch-current
+increments. A terminal-charge allowance may hide a large current
+defect. For nonlinear storage, compare the two means on each step
+overlapping a requested integral of an unprojected branch current.
+Before admitting a larger step by the curvature comparison, require
+agreement to the ordinary current tolerance. This check leaves the
+reported quadrature unchanged. The explicit `--stage-charge` mode
+already uses the stages. Neither comparison bounds accumulated error.
+
+The [regression](check.py) charges a 1 pF capacitor with a ramp to
+100 µA in 1 ns. A diode-connected MOS stays below threshold. The
+predicted 50 mV endpoint and 500 ps crossing of 12.5 mV pass with
+503 accepted steps, down from 1,270 on `cbc5735`. A second test
+drives a balanced latch in both directions. Its differential response
+also starts quadratically, then grows exponentially. Check both sides
+of the current corner against the exact solution.
+
+The [oscillator](ring.py) exercises sustained nonlinear feedback.
+Run `python3 tests/transient/ring.py out/mirch "$NGSPICE" --report`
+with ngspice 47. On the supplied deck the change reduced accepted
+steps from 36,149 to 22,803 and retries from 685 to 340. Against
+the 20 fs Gear reference, the tenth edge error increased from
+2.40 to 2.88 fs and supply-charge error fell from 1.66 to 0.087 aC.
+The refined Mirch grid gave 0.12 fs and 0.027 aC. The 100 fs Gear
+grid differed from the 20 fs grid by 3.55 fs on that edge.
+
+The powered-up ASAP7 4×4 multiplier exposed the integral error.
+With A moving from 7 to 8 and B fixed at 15, curvature history alone
+moved the trial-grid supply charge 5.048 aC from the
+0.25 ps ngspice 47 Gear reference. This misses the 5 aC screen.
+Checking the two means gave 4.362 aC on trial and 2.009 aC on fine.
+The respective last-bit differences were 3.06 and 3.10 fs. Both
+engines used the same CMG module. Replay with the TT process, RVT
+schematics and raw model cache from the [cell example](../../examples/asap7/README.md).
+
+```sh
+python3 bench/pdk/multiplier.py tran --b 15 --power-up --controls trial fine \
+    --mirch "$solver" --asap7 "$design" --ngspice "$NGSPICE" \
+    --cache "$work/models" --report "$work/feedback.jsonl"
+```
 
 ## Compact-model gate paths
 

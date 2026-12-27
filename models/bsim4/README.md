@@ -23,7 +23,8 @@ mkdir -p "$NGBUILD/build"
 ```
 
 An existing configured tree needs only the following commands from the
-Mirch root. Rebuild with `make -B` if the external tree changes.
+Mirch root. Make fingerprints the external model sources and headers and
+rebuilds the adapter archive when they change.
 
 ```sh
 make -j4 bsim4 NGBUILD="$NGBUILD"

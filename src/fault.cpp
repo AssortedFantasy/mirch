@@ -3,6 +3,8 @@
 #include "fault_net.hpp"
 #include "frontend.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <iostream>
 
 namespace mirch {

@@ -1,12 +1,14 @@
+#include "probe.hpp"
 #include "simulate.hpp"
+#include "analysis.hpp"
+#include "meter.hpp"
 #include "storage.hpp"
 #include "dc.hpp"
+#include <algorithm>
 #include "race.hpp"
 #include "line_periodic.hpp"
 
 namespace mirch {
-Results stage_charge(const Circuit&, Stats&);
-bool polynomial_kcl(const Circuit&, Results&, Stats&);
 bool has_line(const Circuit& c) {
     return std::any_of(c.devices.begin(), c.devices.end(), [](const Device& d){return d.kind==Kind::T;});
 }
@@ -53,7 +55,11 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
     });
     if (needs_suffix && !flags.races.empty())
         throw Error("E_RACE", "Settling needs a measured trajectory. Run --race separately.");
-    bool generic = flags.strategy == Strategy::Generic || c.prebias;
+    // Reduced trajectories address solved unknowns and can regroup devices.
+    // The sampled meter needs the physical instance and both terminal values.
+    bool generic = flags.strategy == Strategy::Generic || c.prebias || has_device_current(c);
+    if (!flags.races.empty() && has_device_current(c))
+        throw Error("E_RACE", "Device currents require a measured trajectory. Run --race separately.");
     if (c.prebias && !flags.races.empty())
         throw Error("E_RACE", "Prebias requires the general transient solver.");
     // The compact trajectory and line solvers know the built-in device
@@ -112,7 +118,8 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
 
 Results simulate(const Circuit& c, const Request& request, RunStats& stats) {
     Results out;
-    if (!c.prebias && request.strategy == Strategy::Auto && request.trace.empty() && request.races.empty()
+    if (!c.prebias && !has_device_current(c) && request.strategy == Strategy::Auto &&
+        request.trace.empty() && request.races.empty()
         && c.opt.analysis == Analysis::Tran && independent(c, [&](const Circuit& part, Stats& work) {
             return local(part, request, work);
         }, out, stats)) return out;

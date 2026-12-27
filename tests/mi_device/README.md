@@ -85,9 +85,9 @@ front ends use the same device equations, so matching results establish
 binding consistency.
 
 ```sh
-out/models/mirch run tests/mi_device/buffer.mi --experiment switching dut.fins=7
-out/models/mirch inspect tests/mi_device/buffer.mi dut.bn --experiment response
-python3 tests/mi_device/models.py out/models/mirch
+out/mirch run tests/mi_device/buffer.mi --experiment switching dut.fins=7
+out/mirch inspect tests/mi_device/buffer.mi dut.bn --experiment response
+python3 tests/mi_device/models.py out/mirch
 ```
 
 | Model | Checked geometry |

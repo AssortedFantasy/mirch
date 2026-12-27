@@ -1,8 +1,13 @@
 #pragma once
 
+#include "circuit.hpp"
+#include "system.hpp"
 #include "fourier.hpp"
 #include "tone.hpp"
 #include "../line_phasor.hpp"
+#include <algorithm>
+#include <complex>
+#include <cmath>
 
 namespace mirch::rf {
 struct Mode {

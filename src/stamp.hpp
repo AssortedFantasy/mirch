@@ -1,0 +1,28 @@
+#pragma once
+#include <functional>
+
+#include "device.hpp"
+
+namespace mirch {
+
+struct Circuit;
+struct System;
+struct DeviceOutput;
+void prepare_physics(Circuit&);
+// If requested, collect the sum of absolute terminal currents per node.
+// This measures KCL against physical flows even when |J| |x| is enormous.
+void stamp(const Circuit&, const Vec& x, double time, System&, Vec* currents = nullptr);
+#ifdef MIRCH_BSIM4
+void validate_bsim(const Model&);
+void prepare_bsim(Circuit&);
+void stamp_bsim(const Device&, const Vec&, DeviceOutput&, Vec* currents, const struct DCNodes* = nullptr);
+#endif
+#ifdef MIRCH_OSDI
+void load_osdi(const string& path);
+void set_default_cmg(std::function<void()> load);
+void validate_osdi(const Model&, Kind kind = Kind::NMOS);
+void prepare_osdi(Circuit&);
+void stamp_osdi(const Device&, const Vec&, DeviceOutput&, Vec* currents, const struct DCNodes* = nullptr);
+#endif
+
+} // namespace mirch

@@ -1,0 +1,33 @@
+#pragma once
+
+#include "circuit.hpp"
+#include <algorithm>
+
+namespace mirch {
+
+// A solved branch has an index in x. An algebraic current needs the
+// instance itself, including edits applied after probe binding in a stream.
+inline bool bind_current(Query& q, const Circuit& c, int device, Analysis analysis) {
+    const auto& d = c.devices.at(device);
+    q.current = true;
+    q.index = d.branch;
+    if (q.index >= 0) return true;
+    if (analysis != Analysis::Op && analysis != Analysis::Tran) return false;
+    if (d.kind != Kind::R && d.kind != Kind::I && d.kind != Kind::G &&
+        d.kind != Kind::F && d.kind != Kind::D)
+        return false;
+    q.device_current = device;
+    return true;
+}
+
+inline bool has_device_current(const Circuit& c) {
+    return std::any_of(c.queries.begin(), c.queries.end(),
+                       [](const Query& q) { return q.device_current >= 0; });
+}
+
+// Evaluate at an actual accepted state. The meter interpolates the
+// resulting signal, so a trace can independently reproduce its results.
+double read_probe(const Circuit&, const Query&, const Vec&, double t,
+                  const struct DCNodes* wide = nullptr);
+
+} // namespace mirch

@@ -1,3 +1,4 @@
+#include "analysis.hpp"
 #include "extraction/residual.hpp"
 
 #include <cassert>
@@ -5,10 +6,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <random>
-
-namespace mirch {
-bool extracted(const Circuit&,Results&,Stats&);
-}
 
 using namespace mirch::extraction;
 

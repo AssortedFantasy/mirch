@@ -1,6 +1,8 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "stats.hpp"
+#include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace mirch::directed {

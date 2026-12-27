@@ -1,4 +1,9 @@
+#include "probe.hpp"
 #include "sensitivity.hpp"
+#include "analysis.hpp"
+#include "linear.hpp"
+#include "meter.hpp"
+#include "stamp.hpp"
 #include "ac_sensitivity.hpp"
 #include "physics_partials.hpp"
 #include "feed_internal.hpp"
@@ -7,6 +12,7 @@
 #include "geometry_partials.hpp"
 #include "experiment_gradient.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace mirch {
@@ -589,6 +595,8 @@ void Sensitivity::check_projection(size_t result, const string& observation) con
 Sensitivity sensitivity(const Circuit& c, bool directed, bool compact_geometry,
                         const ExperimentLinks* links, const CheckedEdit* edit) {
     check(!c.prebias, "Prebias needs derivatives of the solved clamp currents.");
+    check(!has_device_current(c), "Sensitivity of a device current needs the device law's "
+                                  "derivatives. Use a series 0 V source and probe its branch.");
     check(!directed || !compact_geometry,"Compact geometry requires general sensitivity.");
     check(!edit || links, "A binding direction requires a checked experiment.");
     if (c.opt.analysis == Analysis::AC) {

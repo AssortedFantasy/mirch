@@ -1,5 +1,7 @@
 #pragma once
-#include "mirch.hpp"
+#include "query.hpp"
+#include "result.hpp"
+#include <functional>
 
 namespace mirch {
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dc.hpp"
+#include <algorithm>
 #include <cmath>
 
 namespace mirch {

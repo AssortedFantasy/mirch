@@ -1,0 +1,29 @@
+#pragma once
+
+#include "analysis.hpp"
+#include <array>
+#include <chrono>
+
+namespace mirch {
+
+// One CLI case. Device and linear counts cover the transient stages,
+// including discarded trials. Initial conditions have their own bucket.
+struct TransientProfile {
+    using Clock = std::chrono::steady_clock;
+    struct Phase {
+        Clock::duration elapsed{};
+        long long calls = 0;
+        double seconds() const { return std::chrono::duration<double>(elapsed).count(); }
+    };
+    Phase initial, device, linear;
+
+    enum Test { Zero, State, Difference, Feedback, Body, Chord, Crossing };
+    static constexpr std::array names{"zero","state","difference","feedback","body","chord","crossing"};
+    using Counts = std::array<long long,names.size()>;
+    Counts accepted{}, rejected{};
+    long long newton_retries = 0, other_solve_retries = 0, probe_retries = 0;
+};
+
+void transient(const Circuit&, const Sample&, Stats&, const Sample& jump, const Sample& unresolved,
+               TransientProfile*);
+} // namespace mirch

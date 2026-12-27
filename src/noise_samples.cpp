@@ -1,5 +1,10 @@
+#include "error.hpp"
+#include "analysis.hpp"
+#include "linear.hpp"
 #include "noise.hpp"
+#include "node_groups.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <numeric>
@@ -9,20 +14,6 @@ namespace mirch {
 namespace {
 using Real = long double;
 using Row = vector<Real>;
-
-struct Groups {
-    vector<int> parent;
-    explicit Groups(int n) : parent(n) { std::iota(parent.begin(),parent.end(),0); }
-    int find(int i) {
-        while (i!=parent[i]) i=parent[i]=parent[parent[i]];
-        return i;
-    }
-    bool join(int i,int j) {
-        i=find(i); j=find(j);
-        parent[std::max(i,j)]=std::min(i,j);
-        return i!=j;
-    }
-};
 
 struct Edge {
     int p, n;
@@ -61,7 +52,7 @@ struct Laplacian {
     bool ready=false;
 
     Laplacian(int size,const Edges& input,bool require_ground) : fixed(size),edges(input) {
-        Groups group(size);
+        NodeGroups group(size);
         vector<vector<std::pair<int,Real>>> neighbors(size);
         for (auto [p,n,y]:edges) {
             neighbors[p].emplace_back(n,y);
@@ -134,7 +125,7 @@ struct Network {
     explicit Network(const Circuit& network) : node(network.nodes+1) {
         if (network.opt.analysis!=Analysis::AC || network.has_parallel || !network.cascades.empty())
             throw Error("E_NOISE_UNSUPPORTED","Sample differences need an explicit passive RC AC deck.");
-        Groups wires(network.nodes+1);
+        NodeGroups wires(network.nodes+1);
         for (const auto& d:network.devices) {
             if (d.kind==Kind::V) {
                 if (!wires.join(d.pin[0]+1,d.pin[1]+1))
@@ -148,7 +139,7 @@ struct Network {
             int root=wires.find(i);
             node[i]=root==i ? size++ : node[root];
         }
-        Groups grounded(size);
+        NodeGroups grounded(size);
         for (const auto& d:network.devices) {
             if (d.kind==Kind::V || d.kind==Kind::I) continue;
             int p=node[d.pin[0]+1], n=node[d.pin[1]+1];

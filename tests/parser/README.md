@@ -44,10 +44,14 @@ python3 tests/parser/parallel.py out/mirch
   source or transistor sensing a local node is also a connection and is
   rejected. A probe is allowed because it does not alter the circuit.
 - All replicas have identical parameters, initial conditions and stimuli.
-  Overrides apply to each replica before scaling. To edit one instance, reduce
-  N and write a separate copy with distinct internal node and device names.
-- `v(common)` observes one synchronized replica. `i(Vin)` includes all
-  copies and all external loads. `--inspect` shows effective parameters after
+  Overrides apply to each replica before scaling. To edit one instance of
+  a flat group, reduce N and write a separate copy with distinct internal
+  node and device names. A bank declared by one X call supports indexed edits.
+- `v(common)` observes one synchronized replica. `i(Rcell)` measures the
+  sum across all synchronized copies of the resistor. For a single copy
+  use an [indexed subcircuit](../../docs/hierarchy.md#one-outlier-in-a-synchronized-bank)
+  such as `i(Xbank[3].Rcell)`. `i(Vin)` includes
+  all copies and all external loads. `--inspect` shows effective parameters after
   scaling. Statistics count the retained system. The grouping applies even
   with `--generic` because it is part of elaborating this input.
 

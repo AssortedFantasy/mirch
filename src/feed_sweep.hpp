@@ -1,6 +1,7 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "circuit.hpp"
+#include "stats.hpp"
 #include <optional>
 #include <span>
 

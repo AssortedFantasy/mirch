@@ -2,8 +2,10 @@
 
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import difflib
+from itertools import groupby
 import os
 from pathlib import Path
 import re
@@ -12,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from threading import Event
 import time
 
 if __package__:
@@ -46,16 +49,6 @@ def catalog():
     unit("linear", "tests/linear/test.cpp")
     unit("mesh", "tests/linear/mesh.cpp")
 
-    for path in sorted(ROOT.glob("tests/*/check.py")):
-        script("cli/" + path.parent.name, str(path.relative_to(ROOT)), MIRCH, build=(MIRCH,))
-    # CLI_EXTRA is a whitespace-separated list of scripts invoked with out/mirch.
-    makefile = (ROOT / "Makefile").read_text().replace("\\\n", " ")
-    extras = re.search(r"^CLI_EXTRA[ \t]*:=(.*)$", makefile, re.MULTILINE)
-    if extras:
-        for path in extras[1].split():
-            name = Path(path).relative_to("tests").with_suffix("")
-            script(f"cli/{name}", path, MIRCH, build=(MIRCH,))
-
     # Read GROUPS without importing any test code during discovery.
     smoke = "tests/check.py"
     script("smoke", smoke, MIRCH, build=(MIRCH,))
@@ -70,6 +63,16 @@ def catalog():
                     if isinstance(fn, ast.Name):
                         script("smoke/" + fn.id, smoke, MIRCH, fn.id, build=(MIRCH,))
 
+    for path in sorted(ROOT.glob("tests/*/check.py")):
+        script("cli/" + path.parent.name, str(path.relative_to(ROOT)), MIRCH, build=(MIRCH,))
+    # CLI_EXTRA is a whitespace-separated list of scripts invoked with out/mirch.
+    makefile = (ROOT / "Makefile").read_text().replace("\\\n", " ")
+    extras = re.search(r"^CLI_EXTRA[ \t]*:=(.*)$", makefile, re.MULTILINE)
+    if extras:
+        for path in extras[1].split():
+            name = Path(path).relative_to("tests").with_suffix("")
+            script(f"cli/{name}", path, MIRCH, build=(MIRCH,))
+
     for name in ("analog", "digital"):
         script("gradients/" + name, f"tests/gradients/{name}.py", build=(MIRCH, "out/sensitivity"))
     for name in ("channel", "cascade", "periodic"):
@@ -82,8 +85,9 @@ def catalog():
     script("bench/linear-anchors", "bench/linear/check.py", "--anchors")
     script("bench/rc", "bench/rc/run.py", "--waveforms", "--output", "out/check-rc.jsonl",
            build=(MIRCH,))
-    for name, path in (("sram", "sram/check"), ("dc-returns", "verify/dc_returns"),
-                       ("weak-ac", "verify/weak_ac"), ("thermal-zero", "gradients/thermal_zero"),
+    script("bench/sram", "bench/sram/check.py", MIRCH, "--engines", "memory", build=(MIRCH,))
+    script("bench/weak-ac", "bench/verify/weak_ac.py", MIRCH, "--sensor", build=(MIRCH,))
+    for name, path in (("dc-returns", "verify/dc_returns"), ("thermal-zero", "gradients/thermal_zero"),
                        ("reciprocal", "gradients/reciprocal")):
         script("bench/" + name, f"bench/{path}.py", MIRCH, build=(MIRCH,))
     script("bench/verify", "bench/verify/check.py")
@@ -162,8 +166,15 @@ COMPONENTS = {
     "compiled_plan device_plan physics_ir physics_models physics_simd":
         "compiler device diode magnetics thermal thermistor gradients/analog cli/gradients/ac",
     "physics_partials": "compiler gradients/analog cli/gradients/ac",
+    "dc_failure error_cli": "diagnose dc bias ports noise",
+    "native_measure derived_plan": "trig_targ mi_derived import_spice session gradients",
+    "enclosure": "stability fault tolerance",
+    "node_groups": "stability noise_samples noise",
+    "probe": "current meter settled trace amplifier",
+    "stability stability_cli": "stability noise noise_samples ac",
+    "profile": "profile transient trace record",
     "dc_balance": "dc bias differential bench/dc-returns cli/gradients/ac",
-    "deck_source": "parser hierarchy sections",
+    "deck_source": "parser hierarchy sections current amplifier trig_targ import_spice",
     "derived": "mi_derived mi_experiment gradients",
     "disturb disturb_domain disturb_flow disturb_tail": "disturb",
     "experiment_gradient experiment_links gradient_cli sensitivity": "gradients",
@@ -184,7 +195,7 @@ COMPONENTS = {
     "modes": "modes smoke/modes",
     "multiplicity": "parser hierarchy mi_device",
     "nodal_linear": "dc ac ports cli/gradients/ac bench/weak-ac",
-    "noise noise_cli noise_contour noise_gain noise_samples": "noise noise_samples",
+    "noise noise_cli noise_contour noise_gain noise_samples": "noise noise_samples stability",
     "periodic rf": "rf",
     "polynomial": "transient smoke/modes",
     "port_balance port_reference scattering scattering_cli": "ports touchstone",
@@ -197,7 +208,7 @@ COMPONENTS = {
     "skew skew_response": "skew",
     "sram": "bench/sram",
     "storage": "compiler transient magnetics",
-    "trajectory": "trace smoke/trace record",
+    "trajectory": "trace smoke/trace record profile current",
     "temperature thermal_input": "thermal thermistor diode cli/gradients/ac bench/thermal-zero",
     "tolerance tolerance_bound tolerance_cli tolerance_net tolerance_sign": "tolerance",
 }
@@ -207,13 +218,13 @@ SHARED = {
     "analysis circuit error mirch result stats system types": "smoke",
     "dc": "dc bias prebias differential bench/dc-returns",
     "device stamp": "device compiler diode bipolar magnetics gradients",
-    "linear": "linear ac dc ports",
-    "main": "help terminal record frontend trace",
-    "parser": "parser hierarchy sections",
-    "query": "meter settled",
-    "simulate": "smoke session trace",
+    "linear csc": "linear ac dc ports",
+    "main": "help terminal record frontend trace stability profile",
+    "parser": "parser hierarchy sections current amplifier trig_targ import_spice",
+    "query": "meter settled current trig_targ",
+    "simulate": "smoke session trace current profile",
     "source": "meter pulse smoke/events",
-    "transient": "transient settled gradients/analog",
+    "transient": "transient settled gradients/analog current amplifier profile",
     "bsim bsim_team bsim_workspace compact_team osdi osdi_input private_nodes geometry_bins geometry_partials":
         "model_library mi_device",
 }
@@ -234,6 +245,9 @@ INPUTS = expand({
     "tests/bias/mirror.cir": "bias",
     "tests/bipolar/cases/amplifier.cir": "rf",
     "tests/cases/asymptote.cir": "smoke meter regions",
+    "tests/cases/alias.cir tests/cases/alias-body.cir tests/cases/alias-small.cir tests/cases/alias-pmos.cir": "smoke",
+    "tests/cases/coupled.cir tests/cases/diode.cir tests/cases/lc.cir": "smoke",
+    "tests/cases/polynomial.cir tests/cases/pulse.cir": "smoke",
     "tests/charge/nand.cir tests/charge/read.cir tests/charge/star.cir tests/charge/weak.cir": "charge",
     "tests/dc/shunt.cir": "dc",
     "tests/decision/launch.cir tests/decision/monitor.cir tests/decision/revisions.mi": "decision",
@@ -294,7 +308,7 @@ INPUTS = expand({
     "bench/linear/generate.py bench/linear/script.py": "cli/linear",
     "bench/noise/divider.cir": "noise noise_samples frontend",
     "bench/noise/bridge.cir bench/noise/tia.cir": "noise",
-    "bench/noise/filter.cir bench/noise/skew.cir": "noise noise_samples",
+    "bench/noise/filter.cir bench/noise/skew.cir": "noise noise_samples stability",
     "bench/pdk/skyhd.py bench/pdk/skyfamily.py": "pdk skyfamily",
     "bench/ports/rc_bus.py": "ports",
     "bench/rc/worker.py bench/rc/waveform.py": "bench/rc",
@@ -304,12 +318,14 @@ INPUTS = expand({
     "bench/sram/reference.cpp bench/sram/deck.py": "bench/sram",
     "bench/tolerance/grid.py bench/tolerance/verify.py": "tolerance",
     "bench/verify/audit.py bench/verify/benchmark.py bench/verify/runner.py": "bench/verify",
+    "bench/verify/weak_ac.py": "bench/weak-ac bench/verify",
     "bench/verify/sensor_compare.py bench/verify/sharing.py": "bench/verify",
     "examples/filter.mi": "mi frontend terminal outline record study gradients noise noise_samples stage_charge bias",
     "examples/cell/chain.cir": "feed terminal record",
     "examples/cell/mirror.cir": "session gradients/analog",
     "examples/import_spice/sweep.py": "import_spice",
     "examples/million.cir": "cli/parser/parallel charge",
+    "examples/mi/probe/parts.mi examples/mi/probe/readout.mi": "mi_components",
     "examples/physics/coil.cir": "compiler cli/gradients/ac",
     "examples/physics/thermal.cir examples/physics/inverter.cir examples/physics/motion.cir": "compiler",
     "examples/physics/afterglow.cir": "thermal",
@@ -327,15 +343,14 @@ def mapping(path, by_name):
         return INPUTS[path], ""
     if path in by_name:
         return (path,), ""
-    if path.startswith("tests/cases/") and path.endswith(".cir"):
-        return ("smoke",), ""
-    if path.startswith("examples/mi/probe/"):
-        return ("mi_components",), ""
     if path == "src/meter.hpp":
         return ("meter", "settled"), "shared measurement interface"
     if path.startswith("python/mirch/"):
-        consumers = ("python", "session", "study", "decision", "feedback", "comparison")
-        return tuple(k for k in consumers if k in by_name), ""
+        consumers = ("python", "session", "study", "decision")
+        for extra in ("feedback", "comparison"):
+            if extra in by_name or path == f"python/mirch/{extra}.py":
+                consumers += (extra,)
+        return consumers, ""
     if path == "examples/python/thermostat.py":
         return ("feedback",), ""
     if path in ("tests/python/stages_reference.py", "examples/python/stages.py", "examples/python/stages.mi"):
@@ -377,12 +392,7 @@ def recommendation(path, by_name):
     missing = [key for key in keys if key not in by_name]
     if missing:
         reason = "missing checks " + ", ".join(missing)
-    return tuple(k for k in keys if k in by_name), reason or ("" if keys else "unmapped")
-
-
-def related(path, by_name):
-    """Useful selectors, including partial associations for shared code."""
-    return recommendation(path, by_name)[0]
+    return tuple(k for k in keys if k in by_name), reason
 
 
 def affected(path, by_name):
@@ -461,16 +471,45 @@ def run(name, command, replay, args):
             start = time.monotonic()
             proc = subprocess.run(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
             if args.time:
-                print(f"{time.monotonic() - start:.3f}s  {name}", file=sys.stderr)
+                sys.stderr.write(f"{time.monotonic() - start:.3f}s  {name}\n")
             if proc.returncode:
                 failed = True
-                print(f"{name} failed (exit {proc.returncode})", *brief(log),
-                      "Replay with " + shlex.join(["python3", "tools/test.py", *replay]),
-                      "Log " + str(Path(log.name).relative_to(ROOT)), sep="\n", file=sys.stderr)
-                raise SystemExit(1)
+                raise SystemExit("\n".join([
+                    f"{name} failed (exit {proc.returncode})", *brief(log),
+                    "Replay with " + shlex.join(["python3", "tools/test.py", *replay]),
+                    "Log " + str(Path(log.name).relative_to(ROOT))]))
         finally:
             if not failed:
                 Path(log.name).unlink()
+
+
+def run_checks(checks, chosen, options, args):
+    """Only overlap independent CLI drivers. Report failures in plan order."""
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    workers = min(args.test_jobs, cpus or 1, 4)
+    stopped = Event()
+
+    def check(name):
+        if stopped.is_set():
+            return
+        try:
+            run(name, checks[name].command, options + [name], args)
+        except (SystemExit, OSError):
+            stopped.set()
+            raise
+
+    def independent(name):
+        return name == "smoke" or name.startswith(("cli/", "smoke/"))
+
+    for parallel, group in groupby(chosen, independent):
+        if parallel and workers > 1 and not args.plan:
+            # map rethrows in input order. Stop launching new commands after
+            # a failure and join active drivers before printing its log.
+            with ThreadPoolExecutor(workers) as pool:
+                list(pool.map(check, group))
+        else:
+            for name in group:
+                check(name)
 
 
 def main():
@@ -490,7 +529,15 @@ def main():
     parser.add_argument("--time", action="store_true", help="show elapsed seconds for each command")
     parser.add_argument("--rebuild", action="store_true", help="ask Make to rebuild selected binaries")
     parser.add_argument("-j", metavar="N", type=int, default=4, help="parallel build jobs (default 4)")
+    parser.add_argument("--test-jobs", metavar="N", type=int, default=1,
+                        help="overlap up to N smoke and CLI checks (default 1, capped at 4 and available CPUs)")
+    parser.add_argument("--no-build", action="store_true",
+                        help="use existing binaries without consulting Make (used by make cli)")
     args = parser.parse_args()
+    if args.test_jobs < 1:
+        parser.error("--test-jobs must be positive")
+    if args.no_build and args.rebuild:
+        parser.error("--no-build conflicts with --rebuild")
     if args.j < 1:
         parser.error("-j must be positive")
     inspect = args.why is not None or args.covers is not None or args.unmapped
@@ -514,8 +561,10 @@ def main():
     unresolved = [] if args.partial else None
     chosen = select(checks, args.checks, paths, partial=unresolved)
     if unresolved:
-        print("Partial selection. Broader verification needed for " +
-              ", ".join(map(repr, unresolved)) + ". " + broader(unresolved), file=sys.stderr)
+        print("Partial selection. " + broader(unresolved), file=sys.stderr)
+        by_name = selectors(checks)
+        for path in unresolved:
+            print(f"  {path!r} ({recommendation(path, by_name)[1]})", file=sys.stderr)
     if not chosen:
         verify(before)
         print(f"No changes since {args.base}. No checks selected.", file=sys.stderr)
@@ -524,12 +573,13 @@ def main():
         parser.error("Python assertions disabled. Unset PYTHONOPTIMIZE and omit -O.")
     targets = sorted({target for name in chosen for target in checks[name].build})
     options = (["--rebuild"] if args.rebuild else []) + ([f"-j{args.j}"] if args.j != 4 else [])
-    if targets:
+    if args.no_build:
+        options.append("--no-build")
+    elif targets:
         make = ["make", "-s", f"-j{args.j}"] + (["-B"] if args.rebuild else [])
         run("build", make + targets, options + chosen, args)
         verify(before)
-    for name in chosen:
-        run(name, checks[name].command, options + [name], args)
+    run_checks(checks, chosen, options, args)
     verify(before)
     if unresolved:
         raise SystemExit(2)

@@ -32,9 +32,18 @@ def check(args, cwd):
     report = json.loads(call("--version", "--json"))
     assert report["schema"] == "mirch.version.v1" and report["name"] == "Mirch", report
     assert report["sha256"] == digest.hexdigest(), report
+    if not args.solver:
+        assert report["profile"] in {"release", "dev", "custom"}, report
+        assert len(report["compile_sha256"]) == 64, report
     assert {"stream", "reuse", "mi", "tran", "ac"} <= set(report["features"]), report
     models = report["models"]
-    assert models["mos1"] and models["bsim4"] is args.bsim4 and models["osdi"] is args.osdi, report
+    bsim4, osdi = args.bsim4, args.osdi
+    marker = command.parent / "models/active"
+    if not (bsim4 or osdi or args.solver) and command.name == "mirch" and marker.exists():
+        active = marker.read_text().strip()
+        assert active in {"core", "bsim4", "osdi", "models"}, active
+        bsim4, osdi = active in {"bsim4", "models"}, active in {"osdi", "models"}
+    assert models["mos1"] and models["bsim4"] is bsim4 and models["osdi"] is osdi, report
     human = call("--version")
     assert human.startswith("Mirch") and digest.hexdigest() in human, human
     assert report["compiler"] and report["compiler"] in human, human

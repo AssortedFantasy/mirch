@@ -1,0 +1,38 @@
+#pragma once
+
+#include "circuit.hpp"
+#include "result.hpp"
+
+namespace mirch {
+
+class Meter {
+    const Circuit& circuit;
+    Vec last, compensation;
+    struct Arrival {
+        int count = 0;
+        bool pending = false;
+        bool unresolved = false;
+    };
+    vector<Arrival> arrivals;
+    // Only a settling request needs to retain the current valid suffix.
+    struct Settlement {
+        enum State { Start, Outside, Entering, Inside, Ambiguous, Gap } state = Start;
+        double last_roundoff = 0;
+        int side = 0;
+        void segment(const Options&, const Query&, Result&, double begin, double t,
+                     double prev, double y, double roundoff, bool jump);
+    };
+    vector<Settlement> settlements;
+    Results results;
+    double time = -1;
+    void segment(double t, const Vec&, bool jump, const Vec* mean_currents = nullptr);
+public:
+    explicit Meter(const Circuit&);
+    // Optional stage means replace trapezoids for complete branch-current integrals.
+    void sample(double t, const Vec& x, const Vec* mean_currents = nullptr);
+    void jump(double t, const Vec& right);
+    void unresolved(double end, const Vec& exempted);
+    Results finish() const;
+};
+
+} // namespace mirch

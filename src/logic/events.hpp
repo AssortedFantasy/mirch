@@ -2,6 +2,8 @@
 
 #include "logic/arc.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <optional>
 
 namespace mirch::directed {

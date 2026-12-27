@@ -64,7 +64,7 @@ def frequency(mode, count, start, stop, limit):
 def dc(rows, name, start, stop, delta, limit):
     if not re.fullmatch(NAME, name) or name[0].lower() not in "vi":
         raise ValueError("only one independent voltage or current source can be swept")
-    source = next((r.detail for r in rows if r.kind == "device" and r.status == "mapped"
+    source = next((r.detail for r in rows if r.scope == "deck" and r.kind == "device" and r.status == "mapped"
                    and _code(r).split()[0].lower() == name.lower()), "")
     if not source or "(" in source:
         raise ValueError(f"expected an existing DC source named {name} without a transient waveform")
@@ -111,7 +111,7 @@ def review_sweep(source: bytes, *, expected_sha256: str, external: dict[int, str
             required.add(row.line)
         elif row.kind == "analysis":
             grid = code.lower().split()
-        elif row.kind in ("model", "device") and row.status == "mapped":
+        elif row.kind in ("model", "device", "subcircuit", "instance", "parameter") and row.status == "mapped":
             cards.append(code)
         elif row.kind not in ("comment", "end"):
             raise ValueError(f"line {row.line} {row.detail}")
@@ -124,6 +124,9 @@ def review_sweep(source: bytes, *, expected_sha256: str, external: dict[int, str
     if grid[0] == ".ac":
         points = frequency(*grid[1:], max_points)
         parameter, unit = "import_hz", "Hz"
+        declared = {name.lower() for card in cards for name in re.findall(r"(" + NAME + r")\s*=", card)}
+        while parameter in declared:
+            parameter += "_"
         analysis = f".ac lin 1 {points[0]} {points[0]}"
     else:
         unit, points = dc(original.statements, *grid[1:], max_points)
@@ -136,5 +139,5 @@ def review_sweep(source: bytes, *, expected_sha256: str, external: dict[int, str
     native = reduced.native()
     if unit == "Hz":
         ac = next(r.detail for r in reduced.statements if r.kind == "analysis")
-        native = f".param {parameter}={points[0]}\n" + native.replace(ac, ".ac freq={import_hz}")
+        native = f".param {parameter}={points[0]}\n" + native.replace(ac, f".ac freq={{{parameter}}}")
     return Sweep(digest, original, dict(external), native, parameter, unit, points)

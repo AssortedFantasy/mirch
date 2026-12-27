@@ -1,5 +1,7 @@
 #include "tolerance_sign.hpp"
+#include "error.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>

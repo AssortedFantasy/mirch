@@ -1,6 +1,9 @@
+#include "error.hpp"
 #include "ac_stars.hpp"
 #include "scattering.hpp"
 
+#include <algorithm>
+#include <complex>
 #include <cmath>
 #include <numbers>
 #include <numeric>

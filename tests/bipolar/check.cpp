@@ -1,3 +1,5 @@
+#include "stamp.hpp"
+#include "system.hpp"
 #include "bipolar.hpp"
 #include "bipolar_input.hpp"
 

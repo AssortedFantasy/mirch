@@ -1,5 +1,7 @@
 #pragma once
 
+#include "query.hpp"
+#include "result.hpp"
 #include "logic/step.hpp"
 #include "logic/wave.hpp"
 

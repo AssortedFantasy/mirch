@@ -1,4 +1,5 @@
 // Off-nominal Junction I and dI/dV through every stamping path.
+#include "analysis.hpp"
 #include "compiled_plan.hpp"
 #include "device_plan.hpp"
 

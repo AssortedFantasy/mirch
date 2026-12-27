@@ -1,5 +1,7 @@
 #pragma once
+#include "stamp.hpp"
 #include "deck_source.hpp"
+#include <functional>
 
 namespace mirch::input {
 

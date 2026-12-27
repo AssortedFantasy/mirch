@@ -2,6 +2,7 @@
 #include "magnetics.hpp"
 #include "storage.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 

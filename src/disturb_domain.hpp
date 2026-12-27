@@ -1,5 +1,5 @@
 #pragma once
-#include "mirch.hpp"
+#include "circuit.hpp"
 
 namespace mirch {
 // For each original node, either a reduced node index or an exact voltage.

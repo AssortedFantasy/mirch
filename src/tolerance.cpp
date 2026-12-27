@@ -1,5 +1,8 @@
+#include "error.hpp"
+#include "linear.hpp"
 #include "tolerance_sign.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace mirch::tolerance {

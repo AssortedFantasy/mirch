@@ -3,10 +3,11 @@
 #ifdef MIRCH_BSIM4
 #include "bsim_team.hpp"
 #endif
-#include "mirch.hpp"
+#include "stamp.hpp"
 #include "deck_source.hpp"
 #include "dc.hpp"
 #include "private_nodes.hpp"
+#include <algorithm>
 #include <osdi.h>
 
 #include <bit>
@@ -205,8 +206,13 @@ struct Module {
 };
 
 std::unique_ptr<Module> module;
+std::function<void()> default_cmg;
 
 } // namespace
+
+void set_default_cmg(std::function<void()> load) {
+    default_cmg = std::move(load);
+}
 
 void load_osdi(const string& path) {
     if (module) fail("Only one --osdi library is supported");
@@ -406,6 +412,8 @@ static double checked(const Device& d, double y) {
 }
 
 struct OsdiTask : CompactTask<OsdiDevice, node_count+1> {
+    // CMG evaluations amortize a larger team well before 512 devices.
+    static constexpr size_t full_team = 256;
     const Device* device;
     bool shared;
     bool charge_ready = false;
@@ -500,6 +508,8 @@ void collect_osdi(const OsdiTeam& team, size_t index, DeviceOutput& s, Vec* curr
 }
 
 void validate_osdi(const Model& card, Kind kind) {
+    // Only a host can bind a module. Explicit bindings take priority.
+    if (!module && card.level == 111 && default_cmg) default_cmg();
     if (!module) fail("Level " + std::to_string(card.level) + " needs --osdi with a trusted " +
                       (card.psp() ? "PSP103VA" : "BSIM-CMG") +
                       " file. For a design prepared with pdk init --build-module, "

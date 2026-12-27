@@ -1,4 +1,5 @@
 #pragma once
+#include "circuit.hpp"
 #include "diode.hpp"
 #include "physics_models.hpp"
 #include <cmath>

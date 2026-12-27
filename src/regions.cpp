@@ -1,7 +1,9 @@
+#include "error.hpp"
 #include "simulate.hpp"
 #include "physics_models.hpp"
 #include "regions_trace.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace mirch {
@@ -40,6 +42,7 @@ void unknowns(const Circuit& c, const Device& d, F visit) {
         for (int i : d.windings) visit(c.devices[i].branch);
     for (int p : d.pin) if (p >= 0) visit(p);
     if (d.branch >= 0) visit(d.branch);
+    if (d.control >= 0) visit(d.control);
     for (int j=0; j<d.physics_count; ++j) visit(d.physics_start+j);
 #ifdef MIRCH_BSIM4
     for (int j=0; j<d.bsim_count; ++j) visit(d.bsim_start+j);
@@ -159,6 +162,7 @@ bool independent(const Circuit& c, const Evaluate& evaluate, Results& out, RunSt
             auto& d = part.devices.emplace_back(c.devices[i]);
             for (int& p : d.pin) p = map(p);
             d.branch = map(d.branch);
+            d.control = map(d.control);
             if (d.physics_count) d.physics_start = map(d.physics_start);
             if (d.physics) {
                 auto copy = std::make_shared<PhysicsDeviceData>(*d.physics);
@@ -181,7 +185,7 @@ bool independent(const Circuit& c, const Evaluate& evaluate, Results& out, RunSt
         try {
             results = evaluate(part,work);
         } catch (const Error& e) {
-            throw Error(e.code, "In circuit containing " + part.names.front() + ". " + e.what());
+            throw Error(e.code, "In circuit containing " + part.names.front() + ". " + e.what(),e.dc);
         }
         if (results.size() != part.queries.size()) throw Error("E_RESULTS","Missing regional measurement.");
         accumulate(total,work,part.size());

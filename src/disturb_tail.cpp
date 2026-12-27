@@ -1,5 +1,7 @@
 #include "disturb_tail.hpp"
+#include "system.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <queue>
 

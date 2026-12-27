@@ -1,6 +1,8 @@
 #pragma once
 
 #include "newton.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace mirch::rf {
 // Keep the nonlinear terminals and ideal voltage constraints between them.

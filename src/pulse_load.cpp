@@ -1,5 +1,7 @@
 #include "pulse_load.hpp"
 #include "extraction/periodic.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace mirch::pulse {
 

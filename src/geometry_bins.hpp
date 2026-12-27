@@ -1,6 +1,8 @@
 #pragma once
 
+#include "device.hpp"
 #include "deck_source.hpp"
+#include <cmath>
 
 namespace mirch::input {
 

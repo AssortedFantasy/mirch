@@ -1,5 +1,6 @@
-"""Compare a connected CMG chain and its edits with serial evaluation."""
+"""Compare a connected CMG chain and its edits across compact-model worker schedules."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -54,32 +55,67 @@ def run(engine, model, root, serial, report):
     return rows, None
 
 
+def compare(rows, reference, name):
+    for got, want in zip(rows, reference, strict=True):
+        for key in sorted(got.keys() | want.keys()):
+            if key not in got or key not in want or got[key] != want[key]:
+                raise ValueError(f"CMG plan mismatch on {name} {want['case']} {key}\n"
+                                 f"expected {want.get(key, '<absent>')}\ngot {got.get(key, '<absent>')}")
+
+
+def concurrent(engine, model, clients, report):
+    def batch(_):
+        with tempfile.TemporaryDirectory() as tmp:
+            return run(engine, model, Path(tmp), False, report)
+
+    start = time.perf_counter()
+    with ThreadPoolExecutor(clients) as pool:
+        results, costs = zip(*pool.map(batch, range(clients)))
+    wall = time.perf_counter() - start
+    for index, rows in enumerate(results[1:], 1):
+        compare(rows, results[0], f"{engine} client {index}")
+    if report:
+        _, cpu, rss = zip(*costs)
+        return results[0], (wall, sum(cpu), max(rss))
+    return results[0], None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("solver", type=Path)
     ap.add_argument("model", type=Path)
-    ap.add_argument("--baseline", type=Path, help="compare a different serial binary")
+    ap.add_argument("--baseline", type=Path, help="compare a different binary, serial by default")
+    ap.add_argument("--clients", type=int,
+                    help="compare both worker builds with N simultaneous sessions each")
     ap.add_argument("--report", action="store_true")
     args = ap.parse_args()
     modes = {"serial": (args.baseline or args.solver).resolve(), "workers": args.solver.resolve()}
+    if args.clients is not None:
+        if not args.baseline or args.clients < 1:
+            ap.error("--clients needs a positive count and --baseline")
+        modes = {"baseline_workers": args.baseline.resolve(), "workers": args.solver.resolve()}
     costs = {name: [] for name in modes}
     reference = None
     with tempfile.TemporaryDirectory() as tmp:
         for i in range(5 if args.report else 1):
             for name in modes if i%2 == 0 else reversed(modes):
-                rows, cost = run(modes[name],args.model.resolve(),Path(tmp),name == "serial",args.report)
+                if args.clients:
+                    rows, cost = concurrent(modes[name], args.model.resolve(), args.clients, args.report)
+                else:
+                    rows, cost = run(modes[name], args.model.resolve(), Path(tmp), name == "serial", args.report)
                 if reference is None:
                     reference = rows
-                for got, want in zip(rows,reference,strict=True):
-                    if got != want:
-                        raise ValueError(f"CMG plan mismatch on {name}\nexpected {want}\ngot {got}")
+                compare(rows, reference, name)
                 costs[name].append(cost)
     if args.report:
         for name, data in costs.items():
             wall, cpu, rss = zip(*data)
-            print(json.dumps(dict(mode=name, seconds=wall, median_wall=statistics.median(wall),
-                                  median_cpu=statistics.median(cpu), peak_KiB=max(rss),
-                                  results=[row["results"] for row in reference])))
+            report = dict(mode=name, seconds=wall, median_wall=statistics.median(wall),
+                          median_cpu=statistics.median(cpu), peak_KiB=max(rss),
+                          results=[row["results"] for row in reference])
+            if args.clients:
+                report.update(clients=args.clients, cpu_seconds=cpu, peak_per_child_KiB=rss)
+            print(json.dumps(report))
 
 
 if __name__ == "__main__":

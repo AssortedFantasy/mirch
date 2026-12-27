@@ -73,9 +73,9 @@ void BoundCase::prepare_models() {
 }
 
 void BoundCase::require_primitive(const string& tool) const {
-    if (design_ && !design_->derived.empty())
+    if (!circuit().derived.empty())
         throw Error("E_PROBE", tool + " requires primitive observations. " +
-                    design_->derived.front().name + " is derived.");
+                    circuit().derived.front().name + " is derived.");
 }
 
 void BoundCase::select_one(const string& tool, const std::optional<string>& name) {

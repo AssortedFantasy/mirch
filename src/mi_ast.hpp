@@ -3,6 +3,8 @@
 
 #include "quantity.hpp"
 
+#include <functional>
+#include <memory>
 #include <map>
 
 namespace mirch { class ModelLibrary; }

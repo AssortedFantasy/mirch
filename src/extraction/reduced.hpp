@@ -1,6 +1,10 @@
 #pragma once
+#include "analysis.hpp"
+#include "linear.hpp"
 #include "extraction/jacobi.hpp"
 #include "extraction/residual.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace mirch::extraction {
 namespace reduction {

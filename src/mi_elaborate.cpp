@@ -1,8 +1,11 @@
 #include "mi_elaborate.hpp"
+#include "error.hpp"
+#include "stamp.hpp"
 #include "mi_net_hint.hpp"
 #include "model_library.hpp"
 #include "physics_models.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <set>

@@ -1,0 +1,7 @@
+Pull-up rise time
+Vrail rail 0 pulse(0 3.3 10n 1n 1n 10u 20u)
+Rpull rail sda 2k
+Cbus sda 0 150p
+.tran 1n 3u
+.meas tran duration trig v(sda) val=0.99 rise=1 targ v(sda) val=2.31 rise=1
+.end

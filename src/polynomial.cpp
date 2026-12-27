@@ -1,6 +1,9 @@
 // Direct polynomial propagation through a feed-forward network of charged
 // nodes. Work scales with source segments, independently of transient h.
+#include "analysis.hpp"
 #include "skew/interval.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace mirch {
 namespace {

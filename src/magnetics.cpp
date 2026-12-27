@@ -1,5 +1,7 @@
 #include "magnetics.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <map>
 #include <numeric>
 #include <set>
@@ -83,7 +85,13 @@ void factor(const Circuit& c, bool solving, const Vec* initial) {
     if (solving) {
         parent.resize(c.nodes+1);
         std::iota(parent.begin(),parent.end(),0);
-        for (const auto& d : c.devices) if (d.kind == Kind::V || d.kind == Kind::E) {
+        // A circulating current through a sensed branch changes other
+        // equations. Only contract paths whose current is unobserved.
+        std::set<int> sensed;
+        for (const auto& d : c.devices) if (d.control >= 0 && d.value) sensed.insert(d.control);
+        for (const auto& d : c.devices) {
+            if (d.kind != Kind::V && d.kind != Kind::E && d.kind != Kind::H) continue;
+            if (sensed.contains(d.branch)) continue;
             int p = root(d.pin[0]+1), n = root(d.pin[1]+1);
             parent[std::max(p,n)] = std::min(p,n);
         }

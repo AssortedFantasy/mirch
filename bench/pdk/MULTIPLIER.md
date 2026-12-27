@@ -89,3 +89,147 @@ factor columns. Timed-out processes can have no reply. The final
 largest child peak RSS (KiB on Linux) and campaign wall seconds including
 setup and row writes. Per-case CPU seconds apply only to sequential runs.
 The child RSS also includes the launcher's footprint at fork.
+
+## Differentiate initialization from integration
+
+An equilibrium solve and a brief power-up can both produce 105 at
+the initial pins. They can leave different voltages inside the stacks.
+Use a second experiment to give two integrators the **same named
+waveforms**, including the supply. With ngspice 47, KLU and the raw TT
+cache from the setup above, run
+
+```sh
+python3 bench/pdk/multiplier.py tran --b 15 --power-up --controls trial \
+    --ngspice "$NGSPICE" --cache "$work/models" --report "$run/ramp.jsonl"
+```
+
+All sources start at zero. Vdd and the initial inputs ramp together
+over 0–50 ps. Wait 500 ps. Launch at 550 ps and stop at 1,300 ps.
+The other observations shift by the same 500 ps. The report still gives
+absolute times. Subtract 500 ps to compare against the original time axis.
+Omit `--ngspice` for Mirch alone. The `--emit` option writes Mirch
+decks only.
+
+[The reference driver](multiplier_gear.py) reads the pinned TT model
+source, loads the same CMG module, and runs second-order Gear with
+step caps of 0.5 and 0.25 ps. Relative tolerances are 10⁻⁵ and 10⁻⁶.
+It rejects warnings and incomplete traces. It independently interpolates
+the last band entry, samples and clipped trapezoidal integral from
+the recorded output voltages and supply current. The comparison uses
+the finer ngspice grid as reference, including a check of ngspice's
+own refinement. The shared CMG implementation and cell conversion leave
+common model errors untested.
+
+## Observations
+
+On `cbc5735` the DC sweep gave 27 correct words and 229
+`E_CONVERGENCE` failures. Zero completed words were wrong. After
+[the DC update change](../../tests/differential/README.md), all 256
+completed with a worst rail error of 0.200 µV. Reversing the order of
+instance and load declarations also passed all 256. So did replacing
+all three FIFO removals by `col.pop()`, which changes the compressor
+wiring. Those controls address DC only.
+
+For a transient sensitivity check, restrict the benchmark to one
+available logical CPU on Linux. Include the loose profile to reproduce
+a charge-budget failure. This command is expected to exit nonzero on
+the baseline.
+
+```sh
+cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+taskset -c "$cpu" python3 bench/pdk/multiplier.py tran --b 15 \
+    --controls loose trial fine default --report "$run/grids.jsonl"
+```
+
+The table uses `cbc5735`, executable SHA-256 beginning `0c96a498cb57`
+and CMG `8dd6b3fa5ea0`. The last two columns compare each profile to
+defaults. Wall seconds include generating and consuming each case.
+The host was shared. A separate run with automatic worker selection
+took 286 s at defaults with the same 54,678 steps. Wall time is sensitive
+to contention and available workers.
+
+| B = 15 | Wall s | CPU s | Steps | Rejected | Newton | Solves | Factors | Worst bit Δ fs | Charge Δ aC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| loose | 16.49 | 16.46 | 2,134 | 110 | 11,234 | 11,600 | 4,538 | 1.283 | **15.610** |
+| trial | 51.84 | 51.76 | 8,178 | 120 | 36,241 | 37,266 | 11,398 | 0.106 | 3.449 |
+| fine | 115.85 | 113.31 | 18,076 | 224 | 78,098 | 80,796 | 23,278 | 0.025 | 1.226 |
+| default | 329.93 | 321.15 | 54,678 | 342 | 229,981 | 247,081 | 64,958 | — | — |
+
+The four cases took 514 s in all. Peak child RSS was 21 MiB.
+Bit 6 settled last at 212.232077 ps with −42.720234 fC signed charge
+at defaults. The loose result changed the word time by just 0.611 fs
+while exceeding the charge budget threefold. B = 9 originally failed
+at startup. On the DC fix candidate (`4a24d0c6faa6`), bit 4 settled
+last at 129.866027 ps and charge was −13.974088 fC at defaults.
+The loose grid again passed timing but missed charge by 7.799 aC.
+
+With the prescribed power-up, Mirch trial gave bit 6 at **712.026904 ps**.
+The refined ngspice trace gave **712.029959 ps**. Maximum differences
+over all eight bits were 3.33 fs for band entry, 2.72 µV for extrema
+and 0.39 µV for sampled voltages. Charge differed by 4.122 aC.
+Ngspice refinement alone moved the last bit 8.75 fs and charge 0.067 aC.
+Subtracting the 500 ps offset, the powered-up Mirch bit arrived 205 fs
+earlier than its trial result from equilibrium. Simply trusting the
+correct prelaunch word would hide a difference larger than the entire
+100 fs budget. This check gives no independent timing reference for the
+equilibrium experiment.
+
+## A smaller power-up stall
+
+On `cbc5735` a separate 4×4 powered-up run at `fine` timed out after
+400 s. With `maxsteps=3000` and a full trace, trial reached 567 ps but
+fine reached just 3.31 × 10⁻²⁰ s. The discrepancy is already visible
+on one loaded inverter. This deliberately limited experiment should
+stop with `E_STEPS`. Compare the **time reached** in that diagnostic.
+
+```sh
+"$MIRCH" --osdi "$ASAP7/process.osdi" - <<EOF
+.include "$ASAP7/process.inc"
+.include "$ASAP7/rvt/schematic/INVx1_ASAP7_75t_R.inc"
+Vdd vdd 0 pwl(0 0 50p .7)
+.temp 25
+Va a 0 pwl(0 0 50p .7)
+Xg a vdd 0 y INVx1_ASAP7_75t_R
+Cload y 0 2f
+.measure out v(y) at=50p
+.tran to=50p maxsteps=100 maxstep=1p rtol=5e-5 atol=1e-7
+.end
+EOF
+```
+
+Use an absolute `ASAP7` directory for stdin. The original run reached
+1.55 × 10⁻²¹ s. Remove Va and change the Xg input from `a` to `vdd`.
+Both pins still see the same prescribed ramp, and the output should
+be unchanged. This version reached 18.82 ps. Tying the pins changes
+the source currents, so compare only the voltages. Keeping the separate
+sources and removing the load reached 18.18 ps. A passing isolated
+inverter with no load would have missed the stall.
+
+### Regression after the charge retry
+
+The [short check](inverter_start.py) raises the step limit to 2,000.
+Both source arrangements must finish at trial and fine settings.
+Compare a 1 ps grid of output voltages and the peak to within 1 µV,
+about 0.01% of the peak. The first command compares against fine with
+tied pins. The second also checks ngspice Gear with 0.025 and 0.0125 ps
+step caps and uses the finer trace as reference.
+
+```sh
+python3 bench/pdk/inverter_start.py
+python3 bench/pdk/inverter_start.py --ngspice "$NGSPICE" \
+    --cache "$work/models" --report "$run/inverter.json"
+```
+
+On the baseline the separate-source fine run stalled at 4.54 × 10⁻²⁰ s
+after 2,000 steps. With the charge-difference retry (executable SHA-256
+beginning `68651d341943`), the fine runs finished in 418 steps with
+separate sources and 411 tied. At 50 ps the outputs agreed within
+0.113 nV. Across all four runs the worst difference against refined
+ngspice was 0.273 µV. Ngspice refinement changed the results by at most
+0.023 µV. The refined peak was 10.377573 mV.
+
+The earlier retry candidate (`e8b1aee8e231`) also completed the full
+4×4 power-up case at trial and fine in 9,118 and 19,245 steps.
+Against the same 0.25 ps ngspice grid the last bit differed by 3.06
+and 3.10 fs, charge by 4.37 and 2.01 aC. Replay with
+`--power-up --controls trial fine` and the ngspice options above.

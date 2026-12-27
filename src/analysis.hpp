@@ -1,0 +1,43 @@
+#pragma once
+
+#include "circuit.hpp"
+#include "result.hpp"
+#include "stats.hpp"
+#include <functional>
+
+namespace mirch {
+
+using Sample = std::function<void(double, const Vec&)>;
+
+Vec op(const Circuit&, Stats&); // DC operating point
+// init=given consistent x(0). Impose IC constraints instead of solving for steady state.
+struct InitialTangent;
+Vec initial(const Circuit&, Stats&, InitialTangent* = nullptr);
+void transient(const Circuit&, const Sample&, Stats&,
+               const Sample& jump = {}, const Sample& unresolved = {});
+Vec line_op(const Circuit&, Stats&);
+void line(const Circuit&, const Sample&, Stats&, bool generic = false);
+void transient_stages(const Circuit&, const Sample&, Stats&,
+                      const std::function<void(double,const Vec&,const Vec&)>&,
+                      InitialTangent* = nullptr);
+Results periodic(const Circuit&, Stats&);
+Results ac(const Circuit&, Stats&, bool generic = false);
+
+Results stage_charge(const Circuit&, Stats&);
+
+// Specialized methods return false for unsupported circuits or requests.
+bool polynomial_kcl(const Circuit&, Results&, Stats&);
+bool ladder(const Circuit&, Results&, Stats&);
+bool rc_pulse(const Circuit&, Results&, Stats&);
+bool exact_rc(const Circuit&, Results&, Stats&);
+bool logic(const Circuit&, Results&, Stats&);
+bool analog(const Circuit&, Results&, Stats&);
+bool extracted(const Circuit&, Results&, Stats&);
+bool memory(const Circuit&, Results&, Stats&);
+bool feed_reuse(const Circuit&, Results&, Stats&);
+bool feed(const Circuit&, Results&, Stats&);
+bool quotient(const Circuit&, Circuit& reduced);
+bool modal(const Circuit&, Results&, Stats&);
+bool modes(const Query&, double constant, const Vec& coeff, const Vec& rate, Result&);
+
+} // namespace mirch

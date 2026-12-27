@@ -1,6 +1,8 @@
 #include "derived.hpp"
+#include "error.hpp"
 #include "quantity.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace mirch {

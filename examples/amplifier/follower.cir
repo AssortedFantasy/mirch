@@ -1,0 +1,15 @@
+* Loaded follower, overdrive both ways and return to linear operation.
+.include "follower.inc"
+Vin in 0 pwl(0 .2 .5u .2 .7u 2.4 3.2u 2.4 3.4u .2 6u .2 6.2u -2.4 8.8u -2.4 9u .2 12u .2)
+.tran to=12u maxstep=10n rtol=1e-5 atol=1e-8
+.measure high v(out) at=3.2u
+.measure low v(out) at=8.8u
+.measure drive i(Xamp.Hdrive) at=3.2u
+.measure rail i(Vpos) at=3.2u
+.measure half v(out) rise=1 level=.5
+.measure onehalf v(out) rise=1 level=1.5
+.measure enters v(out) fall=1 level=.2 from=3.4u to=6u
+.measure undershoot v(out) min from=3.4u to=6u
+.measure recovered v(out) settled lower=.196 upper=.200 from=3.4u to=6u
+.measure final v(out) at=12u
+.end

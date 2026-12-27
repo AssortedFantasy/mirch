@@ -1,5 +1,5 @@
 #pragma once
-#include "mirch.hpp"
+#include "analysis.hpp"
 
 namespace mirch {
 // Return an optional, observation-independent check on an accepted state.

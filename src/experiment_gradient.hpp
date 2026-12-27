@@ -1,8 +1,10 @@
 #pragma once
+#include "error.hpp"
 #include "experiment_links.hpp"
 #include "initial_tangent.hpp"
 #include "sensitivity.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 

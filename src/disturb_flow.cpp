@@ -1,5 +1,8 @@
 #include "disturb_flow.hpp"
+#include "error.hpp"
+#include "system.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 

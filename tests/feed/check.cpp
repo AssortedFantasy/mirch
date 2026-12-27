@@ -1,3 +1,5 @@
+#include "analysis.hpp"
+#include "error.hpp"
 #include "feed_tape.hpp"
 #include "feed_sweep.hpp"
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "error.hpp"
 #include "simulate.hpp"
 
 #include <iosfwd>
@@ -7,6 +8,7 @@
 namespace mirch {
 namespace mi { struct Design; }
 string json(const string&);
+string json_error(const Error&);
 int outline_cli(int argc, char** argv);
 void inspect_prebias(const Circuit&, std::ostream&, const Stats* = nullptr);
 string engineering(double x, const string& unit, int digits = 7);

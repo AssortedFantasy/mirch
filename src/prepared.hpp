@@ -1,7 +1,7 @@
 #pragma once
 #include "input_files.hpp"
 
-#include "mirch.hpp"
+#include "circuit.hpp"
 
 namespace mirch {
 

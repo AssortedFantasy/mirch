@@ -1,0 +1,19 @@
+* A powered neighbour drives the pad twice while the rail has no supply.
+Vsrc input 0 pulse(0 3.3 1u 10n 10n 10u 100u)
+Rfeed input pad 1k
+Cpad pad 0 100p
+Dclamp pad rail protection
+.model protection d (is=1p)
+Crail rail 0 100n
+Rbleed rail 0 20k
+.tran to=115u maxstep=100n rtol=1e-5 atol=1e-8
+.measure first v(rail) max to=20u
+.measure held v(rail) at=101u
+.measure second v(rail) max from=101u
+.measure final v(rail) at=115u
+.measure source i(Vsrc) min
+.measure peak i(Dclamp) max
+.measure injection i(Dclamp) integral
+.measure loss i(Rbleed) integral
+.measure feed i(Rfeed) max
+.end

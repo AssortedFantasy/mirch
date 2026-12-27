@@ -3,6 +3,7 @@
 #include "frontend.hpp"
 #include "skew/response.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <iomanip>
 #include <iostream>

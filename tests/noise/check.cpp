@@ -1,3 +1,5 @@
+#include "stamp.hpp"
+#include "error.hpp"
 #include "noise.hpp"
 #include "ac_ports.hpp"
 
@@ -56,6 +58,8 @@ void transpose() {
     req.cross={{req.observations[0].name,"drive"},{req.observations[0].name,"difference"}};
     Stats stats;
     auto r=noise_sweep(c,req,stats);
+    require(r.stability.status=="stable" && r.stability.finite_modes==1,
+            "controlled source leaves one finite mode");
     require(stats.factors==6,"one factorization per direction and frequency");
     require(r.input_unit=="A" && r.traces[1].unit=="A","branch and input units");
     System s;
@@ -121,6 +125,7 @@ void provider() {
     };
     auto r=run();
     require(calls==1,"bias must be prepared once");
+    require(r.stability.status=="unknown","device bias does not prove stability");
     close(*r.traces[0].output_rms,3e-12,"branch current band");
     req.model=[](const Device&,const Vec&){return vector<CurrentNoise>{};};
     error(run,"E_NOISE_MODEL");

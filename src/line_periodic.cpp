@@ -2,6 +2,7 @@
 #include "settling.hpp"
 #include "line_tail.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <numeric>

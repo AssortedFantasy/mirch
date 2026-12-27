@@ -1,5 +1,6 @@
 #include "ac_stars.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace mirch {

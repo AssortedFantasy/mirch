@@ -1,6 +1,9 @@
 #include "feed_sweep.hpp"
+#include "error.hpp"
 #include "feed_internal.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <map>
 
 namespace mirch {

@@ -1,9 +1,11 @@
 #include "cli_help.hpp"
 #include "noise.hpp"
+#include "stability_cli.hpp"
 #include "ac_grid.hpp"
 #include "cli.hpp"
 #include "frontend.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
@@ -33,6 +35,8 @@ int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats) 
         << ",\"spectrum\":\"one_sided\",\"resistor_kelvin\":" << data.resistor_kelvin
         << ",\"muted_resistors\":";
     strings(out,req.mute_resistors);
+    write_stability(out,data.stability);
+    out << R"(,"assumptions":["stationary_small_signal","independent_noise_sources"])";
     out << ",\"source_count\":" << data.sources.size();
     if (req.contributors) {
         out << ",\"sources\":";
@@ -126,7 +130,11 @@ int differences(const BoundCase& bound,const vector<std::array<string,3>>& args,
     auto result=noise_differences(c,kelvin,pairs,stats,aperture);
     bool complete=true;
     std::ostringstream out;
-    out << std::setprecision(17) << "{\"resistor_kelvin\":" << kelvin
+    out << std::setprecision(17) << "{\"resistor_kelvin\":" << kelvin;
+    auto stability=equilibrium_stability(c);
+    stability.equilibrium="source_free";
+    write_stability(out,stability);
+    out << R"(,"assumptions":["thermal_equilibrium","independent_noise_sources"])"
         << ",\"aperture_s\":" << aperture << ",\"unit\":\"V\",\"differences\":[";
     for (size_t i=0;i<pairs.size();++i) {
         const auto& pair=pairs[i];
@@ -240,8 +248,7 @@ int noise_cli(int argc,char** argv) {
         return run(argc,argv);
     } catch (const Error& error) {
         std::cerr << error.code << ' ' << error.what() << '\n';
-        std::cout << "{\"status\":\"failed\",\"error\":{\"code\":" << json(error.code)
-                  << ",\"message\":" << json(error.what()) << "}}\n";
+        std::cout << "{\"status\":\"failed\",\"error\":" << json_error(error) << "}\n";
         return 3;
     }
 }

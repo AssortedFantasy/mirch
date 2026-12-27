@@ -1,6 +1,6 @@
 #pragma once
+#include "circuit.hpp"
 #include "mi_ast.hpp"
-#include "derived.hpp"
 #include "experiment_links.hpp"
 
 #include <map>
@@ -46,7 +46,6 @@ struct Design {
     std::map<string, Import> model_imports;
     std::map<string, string> component_imports;
     std::map<string, SourceSpan> initial;  // explicit initial conditions by device path
-    DerivedPlan derived;
     ExperimentLinks links;
     CheckedEdit edit;
     std::map<string,long double> direction; // sparse d(binding)/d(edit)

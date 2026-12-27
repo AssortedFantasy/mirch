@@ -1,3 +1,6 @@
+#include "meter.hpp"
+#include "analysis.hpp"
+#include "error.hpp"
 #include "mi.hpp"
 #include "mi_experiment.hpp"
 

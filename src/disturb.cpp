@@ -1,11 +1,15 @@
+#include "error.hpp"
 #include "cli_help.hpp"
 #include "disturb.hpp"
+#include "analysis.hpp"
+#include "meter.hpp"
 #include "disturb_domain.hpp"
 #include "disturb_flow.hpp"
 #include "disturb_tail.hpp"
 #include "frontend.hpp"
 #include "cli.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -267,17 +271,16 @@ int disturb_cli(int argc, char** argv) {
     if (argc == 2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }
     const auto start = Clock::now();
     bool solving = false;
-    auto fail = [&](const string& code, const string& reason) {
-        std::cerr << code << " " << reason << '\n';
+    auto fail = [&](const Error& error) {
+        std::cerr << error.code << " " << error.what() << '\n';
         std::cout << "{\"case\":\"default\",\"solve\":\"" << (solving ? "failed" : "not_run")
                   << "\",\"status\":\"" << (solving ? "failed" : "invalid")
-                  << "\",\"error\":{\"code\":" << quote(code) << ",\"message\":"
-                  << quote(reason) << "}}\n";
+                  << "\",\"error\":" << json_error(error) << "}\n";
         return 1;
     };
     try {
         if (argc < 5)
-            return fail("E_OPTION", usage);
+            throw Error("E_OPTION", usage);
         string file;
         bool generic = false, uncut = false;
         InputSpec input;
@@ -287,17 +290,17 @@ int disturb_cli(int argc, char** argv) {
             if (arg == "--watch" && file.empty() && i+1 < argc) file = argv[++i];
             else if (arg == "--generic") generic = true;
             else if (arg == "--no-cut") uncut = true;
-            else if (arg.starts_with("--")) return fail("E_OPTION","Unexpected option " + arg);
+            else if (arg.starts_with("--")) throw Error("E_OPTION","Unexpected option " + arg);
             else input.argument(arg);
         }
-        if (file.empty() || input.path.empty()) return fail("E_OPTION","Supply both a watch list and a deck.");
+        if (file.empty() || input.path.empty()) throw Error("E_OPTION","Supply both a watch list and a deck.");
         BoundCase data(input);
         data.require_primitive("disturb");
         double threshold = data.quantity(argv[1],mi::voltage_dim,"disturb level");
         auto& c = data.circuit();
         if (c.prebias) generic = true; // Preserve the clamped OP and current ramps on every grid.
         if (c.opt.analysis != Analysis::Tran || !c.cascades.empty())
-            return fail("E_OPTION","Use --disturb with a transient device deck.");
+            throw Error("E_OPTION","Use --disturb with a transient device deck.");
         auto probes = watches(data,file);
         int full_size = c.size(), count = static_cast<int>(probes.size());
         data.prepare_models();
@@ -338,9 +341,9 @@ int disturb_cli(int argc, char** argv) {
         return write(observation,c,full_size,count,static_cast<int>(probes.size()),stats,
                      std::chrono::duration<double>(Clock::now()-start).count()) ? 0 : 1;
     } catch (const Error& e) {
-        return fail(e.code,e.what());
+        return fail(e);
     } catch (const std::exception& e) {
-        return fail("E_INTERNAL",e.what());
+        return fail(Error("E_INTERNAL",e.what()));
     }
 }
 } // namespace mirch

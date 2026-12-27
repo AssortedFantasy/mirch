@@ -1,3 +1,4 @@
+#include "error.hpp"
 #include "derived.hpp"
 #include <cassert>
 

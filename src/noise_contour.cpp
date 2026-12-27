@@ -1,6 +1,9 @@
 #include "noise_contour.hpp"
+#include "error.hpp"
 #include "ac_ports.hpp"
 
+#include <algorithm>
+#include <complex>
 #include <cmath>
 #include <numbers>
 

@@ -1,5 +1,8 @@
+#include "probe.hpp"
 #include "disturb_domain.hpp"
+#include "stamp.hpp"
 #include "magnetics.hpp"
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 
@@ -164,7 +167,7 @@ struct Cut {
 Projection localize(Circuit& c, bool generic) {
     Projection map{vector<int>(c.size()), Vec(c.nodes, infinity)};
     std::iota(map.index.begin(), map.index.end(), 0);
-    if (generic || c.opt.given) return map;
+    if (generic || c.opt.given || has_device_current(c)) return map;
     Cut cut{c,vector<Domain>(c.nodes),vector<bool>(c.nodes),Vec(c.nodes,infinity)};
     if (!cut.classify()) return map;
     int removed = 0;
@@ -206,6 +209,7 @@ Projection localize(Circuit& c, bool generic) {
     for (auto& d : c.devices) {
         for (int& p : d.pin) remap(p);
         remap(d.branch);
+        remap(d.control);
         remap(d.physics_start);
         physics |= bool(d.physics);
     }

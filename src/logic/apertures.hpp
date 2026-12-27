@@ -1,5 +1,6 @@
 #pragma once
 
+#include "error.hpp"
 #include "logic/events.hpp"
 
 namespace mirch::directed {

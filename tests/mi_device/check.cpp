@@ -1,4 +1,6 @@
 // Exercise the component binder directly and through the full reader.
+#include "analysis.hpp"
+#include "error.hpp"
 #include "mi_experiment.hpp"
 #include "simulate.hpp"
 

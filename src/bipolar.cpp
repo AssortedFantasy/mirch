@@ -2,6 +2,7 @@
 #include "bipolar.hpp"
 #include "dc.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace mirch {

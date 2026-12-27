@@ -1,4 +1,6 @@
 // Experimental recorder. One solver pass, two interpolants, same observers.
+#include "analysis.hpp"
+#include "error.hpp"
 #include "cli.hpp"
 #include "logic/events.hpp"
 

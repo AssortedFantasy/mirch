@@ -1,4 +1,9 @@
 #include "simulate.hpp"
+#include "probe.hpp"
+#include "profile.hpp"
+#include "analysis.hpp"
+#include "meter.hpp"
+#include "error.hpp"
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -30,14 +35,14 @@ class Trace {
         std::fputc('"',file.get());
     }
 
-    void row(double t, const Vec& x) {
+    void row(double t, const Vec& x, double physical_time) {
         if (t < request.trace_from || t > request.trace_to) return;
         std::fprintf(file.get(),"%.17g",t);
         if (request.trace_probes.empty()) {
             for (double val : x) std::fprintf(file.get(),",%.17g",val);
         } else {
             for (int i : request.trace_probes)
-                std::fprintf(file.get(),",%.17g",read(x,c.queries[i]));
+                std::fprintf(file.get(),",%.17g",read_probe(c,c.queries[i],x,physical_time));
         }
         std::fputc('\n',file.get());
         if (std::ferror(file.get())) throw Error("E_IO", "Writing " + request.trace + " failed");
@@ -69,9 +74,9 @@ public:
     }
     void sample(double t, const Vec& x) {
         if (!file) return;
-        if (marker < t) row(marker,right);
+        if (marker < t) row(marker,right,std::nextafter(marker,0.0));
         marker = infinity;
-        row(t,x);
+        row(t,x,t);
     }
     void finish() {
         if (file && std::fclose(file.release()))
@@ -93,7 +98,7 @@ Results integrate(const Circuit& c, const Request& flags, Stats& stats, bool del
         trace.jump(t,x);
     },[&](double end, const Vec& exempted) {
         meter.unresolved(end,exempted);
-    });
+    },flags.profile);
     trace.finish();
     return meter.finish();
 }

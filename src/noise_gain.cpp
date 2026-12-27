@@ -1,6 +1,8 @@
 #include "noise_gain.hpp"
 #include "ac_ports.hpp"
 
+#include <algorithm>
+#include <complex>
 #include <cmath>
 
 namespace mirch {

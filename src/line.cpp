@@ -1,7 +1,10 @@
 #include "magnetics.hpp"
-#include "mirch.hpp"
+#include "analysis.hpp"
+#include "linear.hpp"
+#include "stamp.hpp"
 #include "bias.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 

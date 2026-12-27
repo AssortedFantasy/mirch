@@ -1,5 +1,6 @@
 #include "quotient_refine.hpp"
-#include "mirch.hpp"
+#include "analysis.hpp"
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <map>

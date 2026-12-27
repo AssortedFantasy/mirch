@@ -77,7 +77,7 @@ C1 a 0 1e+3p
         ("V1 a 0 +1e+3.2", "E_NUMBER"),
         ("V1 a 0 1e-310f", "E_NUMBER"),
         ("V1 a 0 1\nv1 b 0 2", "E_DUPLICATE"),
-        ("R1 a 0 1k\n.measure bad i(R1)", "E_PROBE"),
+        ("C1 a 0 1n\n.measure bad i(C1)", "E_PROBE"),
         ("C1 a 0 1n ic=1", "E_IC"),
         ("D1 a 0 n\n.model n nmos (level=1)", "E_MODEL"),
         ("D1 a 0 n\n.model n d (typo=1)", "E_FIELD"),

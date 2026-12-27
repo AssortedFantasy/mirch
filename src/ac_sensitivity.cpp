@@ -1,4 +1,6 @@
 #include "ac_sensitivity.hpp"
+#include "analysis.hpp"
+#include "stamp.hpp"
 #include "ac_ports.hpp"
 #include "bipolar.hpp"
 #include "compiled_plan.hpp"
@@ -11,6 +13,8 @@
 #include "physics_models.hpp"
 #include "storage.hpp"
 
+#include <algorithm>
+#include <complex>
 #include <cmath>
 #include <limits>
 #include <map>

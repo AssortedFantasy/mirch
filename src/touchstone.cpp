@@ -1,4 +1,5 @@
 #include "touchstone.hpp"
+#include "error.hpp"
 
 #include <charconv>
 #include <cmath>

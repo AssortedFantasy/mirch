@@ -140,3 +140,55 @@ full Newton correction and all [DC checks](../dc/README.md) together,
 including a final solve without temporary shunts. This can help when
 several weakly coupled nodes take turns stalling. It cannot guarantee
 convergence or bound forward error in an ill-conditioned circuit.
+
+### What if even one drain stalls?
+
+The [one-drain case](cancellation.cir) removes the possibility of
+different nodes taking turns. With a 0.9999998 Ω resistor the net return
+is 4,999,999 Ω. At 26 nA drive the solution should be **129.4999741 mV**.
+Holding settled voltages alone left the first command at `E_CONVERGENCE`.
+Replacing only the three branches by their exact equivalent recovered
+the prediction. Both now agree within 9 pV.
+
+```sh
+out/mirch --generic tests/differential/cancellation.cir
+sed '/^Gon/d; /^Goff/d; s/\.9999998$/4999999/' tests/differential/cancellation.cir | out/mirch --generic -
+```
+
+For the listed order with individually rounded binary64 branch currents,
+`Gon`, `Goff` and `R1` near this root all contribute multiples of 2⁻⁵⁵ A.
+That is the spacing at the smallest magnitude, about 0.1295 A. The
+nearest multiple to 25.9 nA misses by 5.796 aA. The remaining currents
+at 26 nA and 100 pA have much finer spacing. Even this best mismatch
+requires about **29.0 pV** of unshunted Newton correction against a
+**22.95 pV** limit.
+
+On [supported DC networks](../dc/README.md#when-the-drop-is-right-and-both-terminals-are-wrong)
+containing an active voltage-controlled current source, Mirch now carries
+the low parts of resistor and controlled currents into the compensated
+node and weak-return sums. It evaluates the voltage difference and the
+product or division in extended precision. The Jacobian stays binary64.
+Even linear circuits on this path must pass the full update check before
+acceptance. This costs extra arithmetic and at least one extra linear
+solve. The 128 V [regression](check.py) previously missed by 363 nV
+when the small current came first. Compensation alone still missed by
+110 pV. With the correction check, both orders agree with the calculation
+from the rounded inputs within 1 pV.
+
+### How often did the wrong voltage look converged?
+
+```sh
+python3 tests/differential/cancellation.py out/mirch --show
+python3 tests/differential/cancellation.py out/mirch --seed 271828 --show
+```
+
+The [sweep](cancellation.py) varies transconductance, drive, return and
+card order. It uses rational arithmetic on the binary64 inputs to check
+a 1 nV absolute error budget. With seed 913226, holding settled nodes
+alone gave 405 wrong voltages in 1,200 linear runs. With a saturated
+transistor present, 718 of 1,200 failed explicitly and 240 gave a wrong
+voltage. These cases informed the fix. The revised solve passed all
+2,400 with at most 30 pV absolute error. Seed 271828 passed another
+2,400 with at most 27 pV error. This covers a family of single-node
+balances. A nearly singular Jacobian or cancellation inside a compact
+model can still defeat the check.

@@ -165,7 +165,7 @@ def git(*args):
 def main():
     now = datetime.now(timezone.utc)
     parser = argparse.ArgumentParser(description=__doc__)
-    defaults = dict(mirch="out/models/bin/solver", cmg111="out/models/bsimcmg.osdi",
+    defaults = dict(mirch="out/mirch", cmg111="out/models/ng/bsimcmg.osdi",
                     cmg107="out/fins/process.osdi", sky130="out/sky130", asap7="out/asap7",
                     refs="out/references/bin", out=now.strftime("out/modelcheck/%Y%m%dT%H%M%S.%fZ"))
     for name, path in defaults.items():

@@ -1,7 +1,9 @@
 #pragma once
 
+#include "circuit.hpp"
 #include "deck_source.hpp"
 #include "physics_models.hpp"
+#include <cmath>
 
 namespace mirch::input {
 

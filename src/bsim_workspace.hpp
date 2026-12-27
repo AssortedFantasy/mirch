@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "circuit.hpp"
 #include <cstdint>
 
 namespace mirch {

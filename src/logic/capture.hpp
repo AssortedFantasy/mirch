@@ -1,5 +1,8 @@
 #pragma once
 
+#include "circuit.hpp"
+#include "result.hpp"
+#include "stats.hpp"
 #include "logic/arc.hpp"
 
 namespace mirch::directed {

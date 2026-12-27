@@ -1,4 +1,6 @@
 #include "record.hpp"
+#include "error.hpp"
+#include "stamp.hpp"
 #include "cli.hpp"
 #include "version.hpp"
 #include <iomanip>
@@ -45,6 +47,7 @@ string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Re
         out << ']';
     };
     array("races",race_names);
+    if (request.profile) out << ",\"profile\":true";
     if (!request.trace_probes.empty()) {
         vector<string> probes;
         for (int i : request.trace_probes) probes.push_back(bound.circuit().queries.at(i).name);
@@ -65,7 +68,7 @@ string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Re
 #ifdef MIRCH_OSDI
 // Pin the inode for both operations. A later atomic replacement of the
 // pathname, even between stream rows, must not relabel the mapped model.
-string load_recorded_module(const string& path) {
+string load_recorded_module(const string& path, const string& expected) {
     struct File {
         int fd;
         ~File() { if (fd >= 0) close(fd); }
@@ -73,6 +76,9 @@ string load_recorded_module(const string& path) {
     if (file.fd < 0) throw Error("E_OSDI","Cannot open trusted module " + path);
     const string held = "/proc/self/fd/" + std::to_string(file.fd);
     auto hash = sha256_file(held);
+    if (!expected.empty() && hash != expected)
+        throw Error("E_OSDI", "Unexpected installed module SHA-256 at " + path +
+                    ". Rebuild with python3 tools/models.py --rebuild or supply --osdi FILE.");
     load_osdi(held);
     return "{\"path\":" + json(path) + ",\"sha256\":" + json(hash) + "}";
 }

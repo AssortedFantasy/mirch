@@ -44,10 +44,10 @@ commands use a new output directory and keep the default build in place.
 dest=$(mktemp -d)
 make -j4 bsim4 NGBUILD="$NGBUILD"
 cp out/mirch-bsim4 "$dest/workers"
-make -W src/bsim.cpp -j4 bsim4 NGBUILD="$NGBUILD" \
+make -j4 bsim4 NGBUILD="$NGBUILD" \
   CXXFLAGS="-O3 -g -std=c++20 -Wall -Wextra -Wpedantic -DMIRCH_BSIM_THREADS=1"
 cp out/mirch-bsim4 "$dest/serial"
-make -W src/bsim.cpp -j4 bsim4 NGBUILD="$NGBUILD"
+make -j4 bsim4 NGBUILD="$NGBUILD"
 run_worker_decks() {
   name=$1
   shift

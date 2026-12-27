@@ -1,3 +1,4 @@
+#include "stamp.hpp"
 #include "bipolar_input.hpp"
 #include "cascade_input.hpp"
 #include "compiled_plan.hpp"
@@ -14,16 +15,22 @@
 #endif
 #include "multiplicity.hpp"
 #include "model_library.hpp"
+#include "native_measure.hpp"
 #include "prepared.hpp"
+#include "probe.hpp"
 #include "rf/tone.hpp"
 #include "temperature.hpp"
 #include "thermal_input.hpp"
 
+#include <algorithm>
+#include <functional>
+#include <cmath>
 #include <bit>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <span>
 #include <unordered_set>
 
 namespace mirch {
@@ -254,6 +261,10 @@ struct Deck {
     }
 };
 
+// One request can add two primitive queries and a derived result. Keep
+// both boundaries when replacing a session's row-local --ask requests.
+struct QueryPrefix { size_t primitive = 0, derived = 0; };
+
 // A measurement can read resolved names and physical values. It never
 // changes the devices. Both initial binding and later script probes use
 // this same grammar, terminal lookup, windows and validation.
@@ -261,7 +272,7 @@ struct Observations {
     const Circuit& c;
     const Map<int>& nodes;
     const Map<int>& instances;
-    const Map<string>& aliases;
+    const Map<ReplicaAlias>& aliases;
     std::function<double(View)> value;
     std::unordered_set<string> measures{};
     vector<bool> thermal{};
@@ -284,25 +295,31 @@ struct Observations {
         return val.empty() ? fallback : value(val);
     }
 
+    void reserve_name(const string& name) {
+        if (!measures.insert(lower(name)).second)
+            fail("duplicate measurement " + name, "E_DUPLICATE");
+    }
+
     void query(Cursor& in, Query& q) {
-        in.word();
-        q.name = in.name();
-        if (!measures.insert(lower(q.name)).second)
-            fail("duplicate measurement " + q.name, "E_DUPLICATE");
         auto type = lower(in.word());
         in.require('(');
         auto pin = in.name();
         q.probe = type + "(" + string(pin);
         if (type == "i") {
-            auto it = instances.find(lower(pin));
+            auto key = lower(pin);
+            if (auto alias = aliases.find(key); alias != aliases.end()) {
+                key = alias->second.name;
+                q.current_copies = alias->second.copies;
+            }
+            auto it = instances.find(key);
             if (it == instances.end()) fail("unknown device " + string(pin), "E_PROBE");
-            q.current = true;
-            q.index = c.devices[it->second].branch;
-            if (q.index < 0) fail("current probes require a V, E or L branch", "E_PROBE");
+            if (!bind_current(q,c,it->second,c.opt.analysis))
+                fail("current through " + string(pin) + " requires a solved branch "
+                     "or an R, I, G, F or ordinary diode in .op or .tran", "E_PROBE");
         } else if (type == "v") {
             auto lookup = [&](View name) {
                 auto key = lower(name);
-                if (auto alias = aliases.find(key); alias != aliases.end()) key = alias->second;
+                if (auto alias = aliases.find(key); alias != aliases.end()) key = alias->second.name;
                 auto it = nodes.find(key);
                 if (it == nodes.end()) fail("unknown node " + string(name), "E_PROBE");
                 return it->second;
@@ -383,10 +400,34 @@ struct Observations {
         fields.finish();
     }
 
-    void append(const vector<Line>& lines, vector<Query>& queries) {
-        for (const auto& q : queries) measures.insert(lower(q.name));
-        for (const auto& line : lines)
-            line.parse([&](Cursor& in) { query(in, queries.emplace_back()); });
+    void append(std::span<const Line> lines, vector<Query>& queries, DerivedPlan& derived) {
+        if (measures.empty()) {
+            for (const auto& q : queries) reserve_name(q.name);
+            for (const auto& q : derived) reserve_name(q.name);
+        }
+        for (const auto& line : lines) line.parse([&](Cursor& in) {
+            auto [label, first, target] = measurement(in);
+            auto add = [&](string name, View body) {
+                reserve_name(name);
+                auto& q = queries.emplace_back();
+                q.name = std::move(name);
+                Cursor probe{body};
+                query(probe, q);
+                probe.finish();
+                if (!target.empty() && q.metric != Metric::Rise && q.metric != Metric::Fall)
+                    fail(q.name + " requires a rise or fall crossing", "E_MEASURE");
+            };
+            string name(label);
+            if (target.empty()) return add(std::move(name), first);
+            if (c.opt.analysis != Analysis::Tran)
+                fail("trig and targ require .tran", "E_MEASURE");
+            reserve_name(name);
+            size_t i = queries.size();
+            add(name + ".trig", first);
+            add(name + ".targ", target);
+            string probe = "elapsed(" + queries[i].name + ", " + queries[i+1].name + ")";
+            derived.push_back({std::move(name), std::move(probe), Elapsed{i, i+1}});
+        });
     }
 };
 
@@ -465,6 +506,11 @@ struct CardBinding {
         return val.empty() ? fallback : value(val, 0, direct ? key : View{});
     }
 
+    void missing_model(const string& item, const string& family) {
+        fail(item + " requires a build with " + family + " enabled. "
+             "Run 'python3 tools/models.py' in the checkout. See docs/models.md.", "E_MODEL");
+    }
+
     void model(Cursor& in, const Line& line, Map<Line>* locations) {
         in.word();
         Model m;
@@ -516,7 +562,7 @@ struct CardBinding {
             kind = polarity > 0 ? Kind::NMOS : Kind::PMOS;
             parse_osdi(m, fields, [&](View token) { return value(token); }, kind);
 #else
-            fail("PSP103VA requires a build with OSDI enabled", "E_MODEL");
+            missing_model("PSP103VA", "OSDI");
 #endif
         } else if (type == "npn" || type == "pnp") {
             kind = type == "npn" ? Kind::NPN : Kind::PNP;
@@ -600,13 +646,13 @@ struct CardBinding {
                 m.bsim_params = std::move(params);
                 validate_bsim(m);
 #else
-                fail("level=54 requires a build with BSIM4 enabled", "E_MODEL");
+                missing_model("level=54", "BSIM4");
 #endif
             } else if (m.cmg()) {
 #ifdef MIRCH_OSDI
                 parse_osdi(m, fields, [&](View token) { return value(token); }, kind);
 #else
-                fail("level=" + std::to_string(m.level) + " requires a build with OSDI enabled", "E_MODEL");
+                missing_model("level=" + std::to_string(m.level), "OSDI");
 #endif
             } else fail("unsupported MOS level " + std::to_string(m.level), "E_MODEL");
         } else fail("unsupported model type " + type, "E_MODEL");
@@ -647,7 +693,7 @@ struct CardBinding {
                 fail(".bins " + name + " is shadowed by an exact model name", "E_BIN");
             local.bins.configure(name, lower(in.name()));
 #else
-            fail(".bins requires a build with BSIM4 enabled", "E_MODEL");
+            missing_model(".bins", "BSIM4");
 #endif
         });
         reading_cards = false;
@@ -665,13 +711,14 @@ struct Binding : CardBinding {
     using CardBinding::CardBinding;
     Circuit c;
     Map<int> nodes{{"0", -1}}, instances;
-    Map<string> aliases;
+    Map<ReplicaAlias> aliases;
     bool has_bipolar = false, has_physics = false;
     struct PendingPair {
         size_t index;
         std::array<string,2> names;
     };
     vector<PendingPair> pairs;
+    vector<std::pair<size_t,string>> controls;
     ThermalCases thermal_cases;
 
     void analysis(Cursor& in) {
@@ -818,7 +865,7 @@ struct Binding : CardBinding {
             return;
         }
         bool four = tag == 'm' || tag == 'e' || tag == 'g' || tag == 't';
-        if (View("rclvidmegtq").find(tag) == View::npos)
+        if (View("rclvidmegtqfh").find(tag) == View::npos)
             fail("unsupported device " + d.name, "E_DEVICE");
         int pins = four ? 4 : tag == 'q' ? 3 : 2;
         for (int i = 0; i < pins; ++i) d.pin[i] = node(in.name());
@@ -910,6 +957,11 @@ struct Binding : CardBinding {
             fields.finish();
             break;
         }
+        case 'f': case 'h':
+            d.kind = tag == 'f' ? Kind::F : Kind::H;
+            controls.emplace_back(device_index, string(line.scope) + string(in.name()));
+            d.value = replace(key + ".gain", value(in.word()));
+            break;
         case 'g': case 'e':
             d.kind = tag == 'g' ? Kind::G : Kind::E;
             d.value = value(in.word());
@@ -996,8 +1048,8 @@ struct Binding : CardBinding {
     }
 
     // An explicit group describes N synchronized replicas. Check every pin,
-    // including high-impedance MOS and controlled-source inputs. Probe names
-    // refer to the one retained replica. Only ideal rails collect N currents.
+    // including high-impedance MOS and controlled-source inputs. Each retained
+    // stamp carries the group current. Indexed probes recover a single copy.
     void parallel_groups(const vector<Deck::Group>& groups) {
         if (groups.empty()) return;
         constexpr size_t outside = 0, unseen = size_t(-1);
@@ -1112,7 +1164,7 @@ struct Binding : CardBinding {
             fail("supply .prebias v(node)=volts current_ramp=seconds", "E_IC");
     }
 
-    Circuit build(const vector<Line>& queries) {
+    Circuit build(const vector<Line>& queries, QueryPrefix& keep, size_t extra = 0) {
         resolve_parameters();
         deck.analyses.front().parse([&](Cursor& in) { analysis(in); });
         resolve_cards();
@@ -1152,17 +1204,30 @@ struct Binding : CardBinding {
                 validate_thermal_resistor(d,c.opt.temp_c);
             bool phys_branch = d.kind == Kind::Physics && d.physics && d.physics->model &&
                                d.physics->model->num_branches() > 0;
-            if (d.kind == Kind::V || d.kind == Kind::L || d.kind == Kind::E || phys_branch) {
+            if (d.kind == Kind::V || d.kind == Kind::L || d.kind == Kind::E || d.kind == Kind::H || phys_branch) {
                 d.branch = c.size();
                 c.names.push_back("i(" + d.name + ")");
             }
+        }
+        // Resolve after allocating every branch. A forward reference and
+        // a control in a child instance must see the same solved unknown.
+        for (const auto& [index, name] : controls) {
+            auto& d = c.devices[index];
+            auto it = instances.find(lower(name));
+            if (it == instances.end() || c.devices[it->second].kind != Kind::V)
+                fail(d.origin + " " + d.name + " expected an independent voltage source named " +
+                     name + " for current control", "E_CONTROL");
+            d.control = c.devices[it->second].branch;
         }
         if (has_physics) {
             for (auto& d : c.devices)
                 if (d.physics && d.physics->model) resolve_physics_pins(d, d.physics->resolved_pins);
         }
-        Observations{c, nodes, instances, aliases, [&](View text) { return value(text); }}
-            .append(queries, c.queries);
+        Observations obs{c, nodes, instances, aliases, [&](View text) { return value(text); }};
+        std::span lines{queries};
+        obs.append(lines.first(lines.size() - extra), c.queries, c.derived);
+        keep = {c.queries.size(), c.derived.size()};
+        if (extra) obs.append(lines.last(extra), c.queries, c.derived);
         return std::move(c);
     }
 };
@@ -1238,10 +1303,11 @@ struct PreparedDeck::Data {
     std::unique_ptr<const CardTable> table;
     Circuit circuit;
     input::Map<int> instances, nodes;
-    input::Map<string> aliases;
+    input::Map<input::ReplicaAlias> aliases;
     bool accepts_probes = false;
     input::Map<Param> params;
     vector<string> questions;
+    QueryPrefix keep;
     bool started = false;
     string frequency_parameter;
     bool patchable = false;
@@ -1307,7 +1373,7 @@ Circuit& PreparedDeck::bind(const Overrides& set, const vector<string>& extra) {
     Binding binding(data->source, set);
     if (data->table) binding.table = data->table.get();
     if (data->questions.empty() && extra.empty()) {
-        data->circuit = binding.build(data->source.queries);
+        data->circuit = binding.build(data->source.queries, data->keep);
     } else {
         // Hierarchical expansion needs all probes up front to preserve
         // selected replica aliases. Keep the loaded sources immutable.
@@ -1315,7 +1381,7 @@ Circuit& PreparedDeck::bind(const Overrides& set, const vector<string>& extra) {
         requests.lines = data->source.queries;
         requests.append(data->questions);
         requests.append(extra);
-        data->circuit = binding.build(requests.lines);
+        data->circuit = binding.build(requests.lines, data->keep, extra.size());
     }
     // Publish only a completely validated table. Moving an unordered_map
     // preserves the card addresses referenced by its geometry bins.
@@ -1366,13 +1432,15 @@ bool PreparedDeck::replace_requests(const vector<string>& extra) {
         Requests requests;
         requests.append(extra, data->questions.size());
         auto& c = data->circuit;
-        auto keep = data->source.queries.size() + data->questions.size();
-        if (keep > c.queries.size()) return false;
-        vector<Query> next(c.queries.begin(), c.queries.begin()+keep);
+        auto [primitive, derived] = data->keep;
+        if (primitive > c.queries.size() || derived > c.derived.size()) return false;
+        vector<Query> next(c.queries.begin(), c.queries.begin()+primitive);
+        DerivedPlan plan(c.derived.begin(), c.derived.begin()+derived);
         Observations{c, data->nodes, data->instances, data->aliases,
                      [&](View text) { return input::literal(text, data->source.legacy); }}
-            .append(requests.lines, next);
+            .append(requests.lines, next, plan);
         c.queries.swap(next);
+        c.derived.swap(plan);
         return true;
     } catch (const Error&) {
         // Rebinding reports diagnostics in the ordinary validation order.

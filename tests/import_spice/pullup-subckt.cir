@@ -1,0 +1,11 @@
+Pull-up rise time
+Vrail rail 0 pulse(0 3.3 10n 1n 1n 10u 20u)
+Rpull rail sda 2k
+.subckt load p n
+Cbus p n 150p
+.ends load
+Xload sda 0 load
+.tran 1n 3u
+.meas tran low when v(sda)=0.99 rise=1
+.meas tran high when v(sda)=2.31 rise=1
+.end

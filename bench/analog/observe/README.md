@@ -166,9 +166,17 @@ bounds outward, and compares strict witnesses after that rounding.
 
 ## Design conclusions
 
-Keep the accepted trajectory independent of its readers. Tests reorder
-requests, add a probe and compare every increment, sampled CSV value and
-prior observation. The recorder stays opt-in because retaining stages
+Reordering requests and adding an uncrossed threshold must preserve
+every accepted point, stage increment and prior observation here.
+A **crossed** threshold can request finer steps. Since `6d68d8e`, the
+adaptive solver also controls the slope at requested voltage crossings.
+On `driven.cir` at `cbc5735`, adding a 0.1 V fall narrowed the interval
+around the analytic crossing at 1.5177912 ns from 28.95 ps to 6.86 ps.
+The [check](check.py) requires refinement there, identical earlier
+samples and measurements, agreement with both CSV traces and independent
+rise and fall bounds. A later crossing can change subsequent steps.
+
+The recorder stays opt-in because retaining stages
 for every voltage is expensive. A future reader could select coordinates
 and retain local residual envelopes online.
 

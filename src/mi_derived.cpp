@@ -1,4 +1,5 @@
 #include "mi_derived.hpp"
+#include "error.hpp"
 
 namespace mirch::mi {
 namespace {

@@ -1,4 +1,6 @@
-#include "mirch.hpp"
+#include "error.hpp"
+#include "linear.hpp"
+#include <algorithm>
 
 #include <cmath>
 #include <iostream>
@@ -87,6 +89,64 @@ void pivots(int n) {
     solve(solver, stats, a, b, {3,-1});
     a[3].value = 1 + 6*std::numeric_limits<double>::epsilon();
     fail(solver, stats, a, b, "E_SINGULAR");
+}
+
+void tied_contacts() {
+    // A common bus and 16 pairs of coupled loads. Each branch current
+    // stamps +1000 at the bus first, then -1000 at its private contact.
+    // Eliminating the bus row first links every other branch to this one.
+    constexpr int branches = 32, n = 2*branches+1;
+    Entries a{{0,0,1}};
+    for (int k = 0; k < branches; ++k) {
+        int i = 1+k, u = 1+branches+k;
+        a.insert(a.end(), {{0,i,1000},{u,i,-1000},{i,i,1},{i,0,-1},{i,u,1},
+                           {u,u,2},{u,1+branches+(k^1),-1}});
+    }
+    Linear solver;
+    Stats stats;
+    Vec want(n);
+    std::iota(want.begin(),want.end(),1.);
+    for (double r : {1.,2.,1.}) {
+        a[3].value = r;
+        Vec b(n);
+        for (auto e : a) b[e.row] += e.value*want[e.col];
+        auto before = stats.factor_columns;
+        solve(solver,stats,a,b,want);
+        if (before) check(stats.factor_columns <= before+4,
+                          "contact edit touched " + std::to_string(stats.factor_columns-before) +
+                          " factor columns, expected at most four");
+    }
+
+    // In column 1 the shorter row reaches 1 by subtracting 2^51 from
+    // 2^51+1. It would fail the pivot guard. Row 1 starts at 1 exactly.
+    // Stored zeros put column 2 last and make row 1 longer than row 2.
+    Entries tied{{0,0,2},{1,1,1},{0,1,0x1p52},{1,2,1},{1,3,0},
+                 {2,0,1},{2,1,0x1p51+1}};
+    pad(tied,3,17);
+    for (int i = 3; i <= 6; ++i) tied.push_back({i,2,0});
+    Vec b(17);
+    b[0] = 2;
+    b[2] = 1;
+    solve(solver,stats,tied,b,{1});
+    std::swap(tied[1],tied[2]);
+    solve(solver,stats,tied,b,{1});
+
+    // Column 0 ties at 1. The shorter row leaves a peak of 2 for
+    // column 1, just inside the cancellation guard. The first row
+    // leaves 2.5. Retry with that order, then challenge both orders.
+    constexpr double q = 0x1p51;
+    Entries later{{0,0,1},{0,1,q},{0,2,0},{0,3,0},
+                  {1,0,1},{1,1,q+1},{1,2,1},
+                  {2,0,.5},{2,1,.5*q+2.5},{2,2,0}};
+    pad(later,3,17);
+    for (int i = 3; i <= 5; ++i) later.insert(later.end(),{{i,1,0},{i,2,0}});
+    b[0] = b[1] = 1;
+    b[2] = .5;
+    auto before = stats.factors;
+    solve(solver,stats,later,b,{1});
+    check(stats.factors == before+2, "missed tie retry in a later column");
+    later[8].value = .5*q;
+    fail(solver,stats,later,b,"E_SINGULAR");
 }
 
 void shunts(int n) {
@@ -599,6 +659,7 @@ int main() try {
         paired_stamps(n);
     }
     for (int n : {4, 80, 300}) derivative_plan(n);
+    tied_contacts();
     broad_factors();
     quiet_block();
     islands();

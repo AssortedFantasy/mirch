@@ -1,9 +1,11 @@
+#include "stamp.hpp"
 #include "scattering.hpp"
 #include "touchstone.hpp"
 #include "ac_grid.hpp"
 #include "cli.hpp"
 #include "frontend.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
@@ -141,7 +143,7 @@ int ports_cli(int argc, char** argv, [[maybe_unused]] string library) {
         if (e.code == "E_PORT" || e.code == "E_PORT_DRIVE") solving = false;
         std::cerr << e.code << ' ' << e.what() << '\n';
         if (!export_file) std::cout << "{\"solve\":\"" << (solving ? "failed" : "not_run")
-                  << "\",\"error\":{\"code\":" << json(e.code) << ",\"message\":" << json(e.what()) << "}}\n";
+                  << "\",\"error\":" << json_error(e) << "}\n";
         return solving ? 1 : 2;
     } catch (const std::exception& e) {
         std::cerr << "E_INTERNAL " << e.what() << '\n';

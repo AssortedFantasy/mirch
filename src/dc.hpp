@@ -1,21 +1,27 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "circuit.hpp"
+#include "result.hpp"
 
 namespace mirch {
+
+struct Stats;
+struct System;
 
 // A 10 microohm contact near 0.7 V has a 5.42 fA current grid even
 // with 64 significand bits. Use a wider accumulator where available.
 // The solver still checks every physical residual on either path.
 struct DCNodes {
 #if defined(__SIZEOF_FLOAT128__)
-    vector<__float128> v;
+    using Wide = __float128;
 #else
-    vector<long double> v;
+    using Wide = long double;
 #endif
-    double drop(int p, int n) const {
-        return double((p < 0 ? 0.L : v[p]) - (n < 0 ? 0.L : v[n]));
+    vector<Wide> v;
+    Wide wide_drop(int p, int n) const {
+        return (p < 0 ? 0.L : v[p]) - (n < 0 ? 0.L : v[n]);
     }
+    double drop(int p, int n) const { return double(wide_drop(p,n)); }
 };
 
 Vec transient_bias(const Circuit&, Stats&);

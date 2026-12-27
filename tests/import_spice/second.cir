@@ -1,0 +1,7 @@
+Two ramps with different slopes
+Vsrc x 0 PWL(0 0 1n 0 2n 1 3n 1 4n 0 10n 0 14n 1 18n 1)
+R1 x 0 1k
+.tran 10p 18n
+.meas tran low when v(x)=0.2 rise=2
+.meas tran high when v(x)=0.8 rise=2
+.end

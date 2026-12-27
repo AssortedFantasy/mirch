@@ -1,4 +1,6 @@
+#include "error.hpp"
 #include "tolerance_net.hpp"
+#include <algorithm>
 #include <cfenv>
 #include <cmath>
 

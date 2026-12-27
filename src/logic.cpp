@@ -1,9 +1,13 @@
+#include "error.hpp"
+#include "analysis.hpp"
 #include "race.hpp"
 #include "logic/capture.hpp"
 #include "logic/charge.hpp"
 #include "logic/session.hpp"
 #include "logic/graph.hpp"
 #include "logic/wave.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace mirch {
 namespace directed {

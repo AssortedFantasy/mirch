@@ -1,8 +1,10 @@
 #include "mi_experiment.hpp"
 #include "mi_net_hint.hpp"
 #include "mi_derived.hpp"
+#include "probe.hpp"
 #include "temperature.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <set>
 #include <string_view>
@@ -248,13 +250,13 @@ struct Binder {
         string path = target.text;
         if (target.kind != ExprKind::Name)
             fail(target.source, "E_PROBE", "A current probe requires a branch name");
-        // Several solvers require q.index to be the branch unknown. Never
-        // encode reversed orientation as 0 - i(branch) in q.negative.
+        // Current is positive into the p pin, also when omitted.
         if (!design.devices.contains(path) && path.ends_with(".p")) path.resize(path.size() - 2);
         auto it = design.devices.find(path);
-        if (it == design.devices.end() || (q.index = design.circuit.devices.at(it->second).branch) < 0)
-            fail(target.source, "E_PROBE", "No positive branch current for " + target.text +
-                 ". Use a voltage source or inductor, e.g. " + trajectory + ".i(drive.p)");
+        if (it == design.devices.end() || !bind_current(q,design.circuit,it->second,opt.analysis))
+            fail(target.source, "E_PROBE", "No positive terminal current for " + target.text +
+                 ". Use a solved branch or, in op or tran, R, I, G or an ordinary diode, e.g. " +
+                 trajectory + ".i(drive.p)");
         q.probe = "i(" + path + ")";
     }
 
@@ -356,7 +358,7 @@ void bind_experiment(const Program& program, Design& design) {
     for (const auto& [index, value] : b.state) design.circuit.devices[index].ic = value;
     design.initial = std::move(b.initial);
     design.links = std::move(b.links);
-    design.derived = std::move(derived);
+    design.circuit.derived = std::move(derived);
     design.circuit.opt = b.opt;
     design.circuit.prebias = std::move(b.prebias);
     design.circuit.queries = std::move(queries);

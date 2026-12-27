@@ -1,4 +1,6 @@
-#include "mirch.hpp"
+#include "analysis.hpp"
+#include "meter.hpp"
+#include "stamp.hpp"
 #include "magnetics.hpp"
 #include "storage.hpp"
 #include "compiled_plan.hpp"
@@ -7,7 +9,10 @@
 #include "bipolar.hpp"
 #include "nodal_linear.hpp"
 #include "diagnose.hpp"
+#include "dc_failure.hpp"
+#include "probe.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 #include <sstream>
@@ -94,7 +99,7 @@ struct Problem {
     DCNodes* refined = nullptr;
     bool wide_result = false;
     double rmin = infinity, rmax = 0;
-    bool current_drive = false;
+    bool current_drive = false, controlled_drive = false;
     vector<std::pair<int,double>> driven;
     vector<const Device*> ic, inductors, diodes, bipolars, physics_devs, mos;
     vector<bool> fixed_current;
@@ -112,6 +117,10 @@ struct Problem {
             case Kind::R:
                 rmin = std::min(rmin,d.value);
                 rmax = std::max(rmax,d.value);
+                break;
+            case Kind::G:
+                if (d.value && d.pin[0] != d.pin[1] && d.pin[2] != d.pin[3])
+                    controlled_drive = true;
                 break;
             case Kind::I: {
                 if (given || d.pin[0] == d.pin[1]) break;
@@ -389,7 +398,9 @@ struct Residual {
     int row = -1;
     double scaled = 0;
     double physical = 0;
-    bool amps = false, cut = false;
+    bool amps = false;
+    double limit = 0;
+    enum Scope { Equation, Drive, WeakReturn } scope = Equation;
 };
 
 double voltage_limit(double scale) {
@@ -424,22 +435,62 @@ Residual worst(const Problem& p, const Vec& x, const System& s, Vec& scale) {
         if (!std::isfinite(s.f[i]) || !std::isfinite(limit))
             throw Error("E_NONFINITE", "Nonfinite initial balance. Check initial voltages and device values.");
         double ratio = std::abs(s.f[i])/limit;
-        if (ratio > r.scaled) r = {i, ratio, s.f[i], amps};
+        if (ratio > r.scaled) r = {i, ratio, s.f[i], amps, limit};
     }
     return r;
 }
 
-[[noreturn]] void failure(const Problem& p, Residual r, int iterations, double shunt) {
+string row_name(const Problem& p, int row) {
+    return row < p.c.size() ? p.c.names[row] : p.ic[row-p.c.size()]->name;
+}
+
+DCCheck residual_check(const Problem& p, Residual r) {
+    if (r.row < 0) return {};
+    const char* kind = r.scope == Residual::WeakReturn ? "weak_return" :
+                       r.scope == Residual::Drive ? "drive" : "equation";
+    const char* unit = is_thermal_node(p.c,r.row) ? "W" : r.amps ? "A" : "V";
+    return {row_name(p,r.row),kind,unit,r.physical,r.limit,r.scaled};
+}
+
+// Only revisit the last rejected correction. A large residual need not
+// belong to the variable that prevented the update test from passing.
+DCCheck update_check(const Problem& p, const Vec& x, const Vec& dx) {
+    int row = 0;
+    double worst = -1;
+    bool small = true;
+    for (int i=0; i<p.n; ++i) {
+        double limit = update_limit(p,i,x[i]);
+        if (std::abs(dx[i]) > limit) small = false;
+        double ratio = std::abs(dx[i])/limit;
+        if (ratio > worst) { worst = ratio; row = i; }
+    }
+    bool node = row < p.c.nodes;
+    DCCheck check{row_name(p,row),node ? "node" : row < p.c.size() ? "current" : "slope",
+                  is_thermal_node(p.c,row) ? "K" : node ? "V" : "A",
+                  dx[row],update_limit(p,row,x[row]),worst};
+    if (small) for (auto d : p.diodes) {
+        int a = d->pin[0], b = d->pin[1];
+        double limit = voltage_limit(std::abs(get(x,a)) + std::abs(get(x,b)));
+        double dv = get(dx,a)-get(dx,b);
+        double ratio = std::abs(dv)/limit;
+        if (ratio > check.ratio) check = {d->name,"junction","V",dv,limit,ratio};
+    }
+    return check;
+}
+
+[[noreturn]] void failure(const Problem& p, Residual r, int iterations, double shunt,
+                          std::shared_ptr<DCFailure> detail) {
     auto& c = p.c;
     std::ostringstream msg;
     msg << (p.given ? "Initialization" : "DC bias") << " failed after " << iterations << " iterations";
     bool thermal = is_thermal_node(c,r.row);
     if (shunt) msg << " with a temporary shunt of " << diagnostic::quantity(shunt,thermal ? "W/K" : "S");
     if (r.row >= 0) {
-        string name = r.row < c.size() ? c.names[r.row] : p.ic[r.row-c.size()]->name;
+        string name = row_name(p,r.row);
         string where = r.row < c.size() ? diagnostic::connected(c,r.row)
                                        : p.ic[r.row-c.size()]->origin;
-        msg << ". Largest residual " << (r.cut ? "across weak returns around " : "at ") << name << " is "
+        msg << ". Largest residual " << (r.scope == Residual::WeakReturn ? "across weak returns around " : "at ")
+            << name << " is "
             << diagnostic::quantity(r.physical,thermal ? "W" : r.amps ? "A" : "V")
             << " (" << r.scaled << " times the limit).";
         if (!where.empty()) msg << " Check " << where << ".";
@@ -447,7 +498,19 @@ Residual worst(const Problem& p, const Vec& x, const System& s, Vec& scale) {
         else if (p.nonlinear) msg << " Verify bias and connectivity.";
         else msg << " Check for small voltage drops lost to rounding.";
     } else msg << ". Newton updates stalled. Check bias and connectivity.";
-    throw Error("E_CONVERGENCE", msg.str());
+    if (detail) {
+        detail->endpoint_residual = residual_check(p,r);
+        const auto& u = detail->update;
+        msg << " The last full Newton check failed "
+            << (detail->failed_test == "both" ? "both tests" : "the " + detail->failed_test + " test")
+            << ". Largest scaled update at " << u.name << " was "
+            << diagnostic::quantity(u.value,u.unit) << " (" << u.ratio << " times the limit).";
+    } else {
+        detail = std::make_shared<DCFailure>();
+        detail->residual = residual_check(p,r);
+        detail->failed_test = "residual";
+    }
+    throw Error("E_CONVERGENCE", msg.str(), std::move(detail));
 }
 
 // The Level 1 current is affine along a step if both channel ends
@@ -471,7 +534,15 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
     NodalLinear linear;
     if (!p.diodes.empty() || !p.physics_devs.empty()) linear.prepare(p.c);
     std::unique_ptr<DCBalance> dc;
-    if (!p.given && !shunt) dc = DCBalance::make(p.c,p.rmin,p.rmax,p.current_drive);
+    if (!p.given && !shunt) {
+        // A controlled current can nearly cancel a passive conductance.
+        // Rounding the individual currents can give a false zero residual.
+        dc = DCBalance::make(p.c,p.rmin,p.rmax,p.current_drive || p.controlled_drive);
+        if (dc) dc->refine_linear = p.controlled_drive;
+    }
+    // A tiny net conductance can amplify even an acceptable KCL error.
+    // Check the correction on those linear networks too.
+    const bool check_updates = p.nonlinear || (dc && dc->refine_linear);
     Vec scale, dx, previous, rest;
     int balanced = 0;
     const bool direct = (use_compiled_plan(p.c) && shunt == 0 && !p.given && p.inductors.empty() && p.dynamic.empty());
@@ -480,6 +551,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
     auto* wide = p.refined;
     if (wide) wide->v.clear();
     constexpr int max_iterations = 100;
+    std::shared_ptr<DCFailure> detail;
     for (int iteration=0;; ++iteration) {
         // The compiled path consumes absolute binary64 node voltages.
         // Once a retry starts, use the scalar stamps for refined drops.
@@ -495,7 +567,8 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
             bool amps = row < p.c.nodes;
             double reference = amps ? std::max(signal,scale[row]) : signal;
             double ratio = std::abs(s.f[row]/reference)/std::sqrt(std::numeric_limits<double>::epsilon());
-            if (ratio > residual.scaled) residual = {row,ratio,s.f[row],amps};
+            if (ratio > residual.scaled) residual = {row,ratio,s.f[row],amps,
+                reference*std::sqrt(std::numeric_limits<double>::epsilon()),Residual::Drive};
         }
         if (dc) for (int k : dc->roots) {
             double limit = 1e-15 + 1e-10*dc->magnitude[k];
@@ -503,10 +576,11 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
             if (!std::isfinite(limit) || !std::isfinite(ratio))
                 throw Error("E_NONFINITE", "Nonfinite DC return current.");
             if (ratio > residual.scaled)
-                residual = {k,ratio,dc->external[k],true,true};
+                residual = {k,ratio,dc->external[k],true,limit,Residual::WeakReturn};
         }
-        if (iteration && !p.nonlinear && residual.scaled <= 1) return;
-        if (iteration >= (p.nonlinear ? max_iterations : 2)) failure(p, residual, iteration, shunt);
+        if (iteration && !check_updates && residual.scaled <= 1) return;
+        if (iteration >= (check_updates ? max_iterations : 2))
+            failure(p, residual, iteration, shunt, std::move(detail));
         dx = s.f;
         for (auto& z : dx) z = -z;
         ++stats.newton;
@@ -515,13 +589,20 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
         try {
             if (dc && !dc->roots.empty()) dc->solve(s.df,dx,rest,stats);
             else linear.solve(p.c,s,0,dx,stats,x,0);
-        } catch (const LinearFailure& e) {
+        } catch (LinearFailure& e) {
+            // An auxiliary slope can represent several capacitors. Its
+            // pivot cannot be identified by the constraint row's name.
+            e.dc = std::make_shared<DCFailure>();
+            if (e.index >= 0 && e.index < p.n) {
+                if (e.code != "E_SINGULAR") e.dc->equation = row_name(p,e.index);
+                else if (e.index < p.c.size()) e.dc->pivot = p.c.names[e.index];
+            }
             if (!diagnose) throw;
             if (packed) {
                 // Materialize triplets once on diagnostic failure path.
                 p.evaluate(x, s, shunt, scale);
             }
-            throw Error(e.code, diagnostic::unresolved(p.c,p.given,e,s.df,x,p.ic,shunt));
+            throw Error(e.code, diagnostic::unresolved(p.c,p.given,e,s.df,x,p.ic,shunt), e.dc);
         }
         double damping = 1;
         bool small = true;
@@ -543,6 +624,14 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
             }
         }
         if (small && residual.scaled <= 1 && iteration) return;
+        // The iteration cap still checks the endpoint residual, but it
+        // does not solve for another correction. Keep the last pair intact.
+        if (iteration+1 == max_iterations) {
+            detail = std::make_shared<DCFailure>();
+            detail->failed_test = small ? "residual" : residual.scaled > 1 ? "both" : "update";
+            detail->residual = residual_check(p,residual);
+            detail->update = update_check(p,x,dx);
+        }
         // Near a root, rounding the biases of many weakly coupled devices
         // can push a different node outside its update limit on every step.
         // After two balanced steps, hold settled voltages for this trial
@@ -709,10 +798,34 @@ bool retryable(const Error& e) {
            e.code == "E_DEVICE" || e.code == "E_BACKWARD" || e.code == "E_NONFINITE";
 }
 
-void continuation(const Problem& p, Vec& x, Stats& stats) {
+// Preserve one physical failure if a later temporary shunt fails. A
+// successful return still requires a solve on the original equations.
+using History = std::shared_ptr<const DCFailure>;
+void attempt(const Problem& p, Vec& x, Stats& stats, History& last_unshunted,
+             const char* stage, double shunt, bool diagnose = true) {
+    auto before = stats.newton;
+    try {
+        newton(p,x,stats,shunt,diagnose);
+    } catch (Error& e) {
+        if (!e.dc) e.dc = std::make_shared<DCFailure>();
+        e.dc->code = e.code;
+        e.dc->stage = stage;
+        e.dc->given = p.given;
+        e.dc->shunt = shunt;
+        e.dc->iterations = stats.newton - before;
+        if (shunt) e.dc->last_unshunted = last_unshunted;
+        else {
+            e.dc->message = e.what();
+            last_unshunted = e.dc;
+        }
+        throw;
+    }
+}
+
+void continuation(const Problem& p, Vec& x, Stats& stats, History& last_unshunted) {
     if (p.contact_seed(x)) {
         try {
-            newton(p,x,stats,0,true);
+            attempt(p,x,stats,last_unshunted,"contact",0);
             return;
         } catch (const Error& e) {
             if (!retryable(e)) throw;
@@ -720,7 +833,7 @@ void continuation(const Problem& p, Vec& x, Stats& stats) {
     }
     x = p.seed;
     double from = 1e-3;
-    newton(p, x, stats, from, true);
+    attempt(p,x,stats,last_unshunted,"shunt",from);
     // Retain the usual targets, including the unshunted solve. A large
     // drop can switch many devices in a chain at once. Split a failed
     // interval into four equal log steps and restart at the last bias.
@@ -730,7 +843,7 @@ void continuation(const Problem& p, Vec& x, Stats& stats) {
         double to = pending.back();
         Vec trial = x;
         try {
-            newton(p, trial, stats, to, true);
+            attempt(p,trial,stats,last_unshunted,to ? "shunt" : "unshunted",to);
         } catch (const Error& e) {
             if (!retryable(e) || ++splits > 8) throw;
             if (to == 0) {
@@ -770,11 +883,12 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
     }
     check_ground(c, given);
     if (p.n == 0) return x;
+    History last_unshunted;
     try {
-        newton(p, x, stats, 0, !p.nonlinear);
+        attempt(p,x,stats,last_unshunted,"direct",0,!p.nonlinear);
     } catch (const Error& err) {
         if (!p.nonlinear || !retryable(err)) throw;
-        continuation(p, x, stats);
+        continuation(p,x,stats,last_unshunted);
     }
     if (tangent) {
         // Retain the actual independent constraint equations. For partials
@@ -839,9 +953,15 @@ Vec transient_bias(const Circuit& c, Stats& stats) {
         double limit = amps ? 0.5 * (1e-3*c.opt.atol + c.opt.rtol*currents[i]) : c.opt.atol;
         if (!std::isfinite(limit) || !(std::abs(s.f[i]) <= limit)) {
             const char* unit = is_thermal_node(c,i) ? "W" : amps ? "A" : "V";
-            throw Error("E_RESIDUAL", "Rounding the initial bias leaves " +
+            auto dc = std::make_shared<DCFailure>();
+            dc->code = "E_RESIDUAL";
+            dc->stage = "rounding";
+            dc->failed_test = "residual";
+            double ratio = limit > 0 && std::isfinite(limit) ? std::abs(s.f[i])/limit : infinity;
+            dc->residual = {c.names[i],"equation",unit,s.f[i],limit,ratio};
+            throw Error(dc->code, "Rounding the initial bias leaves " +
                 diagnostic::quantity(s.f[i],unit) + " at " + c.names[i] + ", limit " +
-                diagnostic::quantity(limit,unit) + ". Check small voltage differences and conditioning.");
+                diagnostic::quantity(limit,unit) + ". Check small voltage differences and conditioning.", dc);
         }
     }
     return x;
@@ -859,9 +979,7 @@ Results measure_op(const Circuit& c, Stats& stats) {
     Results out;
     out.reserve(c.queries.size());
     for (const auto& q : c.queries) {
-        double value = q.current ? read(x,q) : wide.drop(q.index,q.negative);
-        if (!std::isfinite(value)) throw Error("E_TRACE", "Nonfinite sample for " + q.name);
-        out.push_back({unit(q),value});
+        out.push_back({unit(q),read_probe(c,q,x,0,&wide)});
     }
     return out;
 }

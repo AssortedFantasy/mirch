@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "stamp.hpp"
 #include "magnetics.hpp"
 #include "ac_ports.hpp"
 #include "ac_sensitivity.hpp"
@@ -9,7 +10,9 @@
 #include "mi.hpp"
 #include "model_library.hpp"
 #include "session_ports.hpp"
+#include "stability.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <unordered_set>
 
@@ -66,6 +69,7 @@ struct Sweep {
     Overrides fixed;
     vector<string> questions;
     AcSweep ac;
+    std::optional<Stability> stability;
     AcSensitivityCachePtr ac_sens;
 
     bool frequency(const string& name) const {
@@ -389,6 +393,19 @@ bool Session::measure(const Circuit& c, Results& result, Stats& stats, bool gene
     return true;
 }
 
+Stability Session::stability(const Circuit& c) {
+    // Just as for the bias derivatives, a frequency-only retune leaves
+    // every coefficient of the homogeneous pencil unchanged.
+    if (data || typed) {
+        auto& sweep = data ? data->sweep : typed->sweep;
+        if (sweep && sweep->circuit == &c) {
+            if (!sweep->stability) sweep->stability = equilibrium_stability(c);
+            return *sweep->stability;
+        }
+    }
+    return equilibrium_stability(c);
+}
+
 bool Session::measure_sensitivity(const Circuit& c, Sensitivity& result, bool compact_geometry,
                                   const ExperimentLinks* links, const CheckedEdit* edit) {
     if (c.opt.analysis != Analysis::AC || (!data && !typed)) return false;
@@ -446,7 +463,7 @@ mi::Design& Session::load_mi(const string& path, const Overrides& set, const str
     design = {};
     design = mi::bind_program(typed->program, set, asks, wrt);
     if (design.circuit.opt.analysis == Analysis::AC && wrt.empty() &&
-        design.derived.empty() && design.links.empty()) {
+        design.circuit.derived.empty() && design.links.empty()) {
         auto alias = typed->program.top.analyses.front().name + ".freq";
         // The ordinary binder diagnoses physical paths shadowing a control.
         if (!design.parameters.contains(alias) && !design.parameters.contains("ac.freq"))

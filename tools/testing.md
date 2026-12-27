@@ -18,10 +18,42 @@ The runner deduplicates selections and asks Make for the required binaries
 once, using up to four build jobs by default. Override with `-j N`.
 Each selected check runs again, even after a pass.
 
-Success is silent. The first failure stops the run, prints a short diagnostic
-and a replay command, and keeps the complete output in `out/tests/`.
+Success is silent. On failure the runner stops launching checks, waits for
+active drivers and reports the first failure in plan order with a replay
+command. Each failed driver keeps its own complete log in `out/tests/`.
 Use `--time` for elapsed seconds per command and `--plan` to inspect the
 commands without building or running them.
+
+## Parallel CLI checks
+
+```sh
+python3 tools/test.py --test-jobs 2 smoke cli/python cli/study
+make -j4 cli
+make -j4 check CLI_JOBS=1
+```
+
+Focused checks run serially by default. `--test-jobs N` overlaps smoke and
+CLI drivers after the build. Unit tests, tools and benchmarks still run
+individually in the focused runner. Keep each CLI driver's writable
+fixtures in a private temporary directory.
+
+`make cli` and the CLI portion of `make check` use the numeric Make `-j`
+limit, or one worker without a number. Both paths cap CLI workers at four
+and the available CPUs. Other Make recipes can run alongside these workers.
+Set `CLI_JOBS=1` on memory-limited machines or to isolate timing failures.
+Make uses `--no-build` because it has just built the executable. Replays
+with that option reuse the existing binary. Omit it after editing sources.
+
+On a shared Linux host at `cbc5735` with this runner and a prebuilt core,
+`taskset -c 12-15 make -s -o out/mirch -j4 cli` took 20.96 s (median of
+three) versus 49.25 s with `-j1` (one run). These timings include process
+startup and both benchmarks and exclude compilation. The plan matched all
+65 original smoke and CLI commands. All 12 RC measurement groups matched
+the original serial run. Starting the two drivers that test timeouts first
+took 20.87 s (median of three), too close to justify reordering.
+In another four-worker run the sum of process RSS sampled every 25 ms
+peaked at 244 MiB. Sampling may miss short peaks and count shared pages
+multiple times.
 
 ## Select from edits
 
@@ -42,11 +74,113 @@ editing `tests/logic/session.py` selects `cli/logic/session`. Editing
 add explicit IDs for other consumers. Both modes check file metadata
 after building and testing and report concurrent edits as failures.
 
-A shared header such as `src/mirch.hpp`, a deletion, or an unmapped file
+Inspect these relationships before running the checks.
+
+```sh
+python3 tools/test.py --why src/ac_sensitivity.cpp
+python3 tools/test.py --covers cli/gradients/ac
+python3 tools/test.py --unmapped
+python3 tools/test.py --changed --partial unit/compiler
+```
+
+`--why` expands the selectors for a repository-relative path. `--covers`
+lists paths associated with an exact check ID. `--unmapped` lists paths
+that prevent a strict plan, including shared code and optional experiments.
+The last two queries consider files present in the Git worktree, including
+new, unignored files. These associations describe likely consumers. They
+do not measure code coverage.
+
+`--partial` keeps useful checks and explicit IDs when some paths require
+broader verification. Use it with `--changed` or `--since REV`, optionally
+with `--plan`. It reports unresolved paths and exits **2** if any remain
+after a successful run or plan. A failed check still exits **1**. If
+nothing can be selected, the runner refuses to proceed. With a complete
+selection the usual success status is **0**.
+
+A shared header such as `src/circuit.hpp`, a deletion, or an unmapped file
 stops automatic selection with a suggested broader check. Run affected
 optional suites separately, including `make check-bsim4` or `make check-osdi`
-when relevant. Make relies on timestamps. Use `--rebuild` for focused
-checks or `make -B check` after changing compilers, flags or build rules.
+when relevant.
+
+## Development and optimized builds
+
+Use the smaller core build to iterate. It leaves the selected `out/mirch`
+and its objects alone, including when optional models are active.
+
+```sh
+make -j4 dev out/dev/check-feed
+out/dev/check-feed
+python3 tests/check.py out/mirch-dev alias
+make -j4 dev-unit
+```
+
+`make dev` uses `DEVFLAGS` (default `-O1 -g0`) and writes `out/mirch-dev`.
+The ordinary build, focused runner and `make check` use `CXXFLAGS` (default
+`-O3 -g`). Both defaults enable C++20 and the same warnings. Rerun
+`make -j4 check` with default flags before integrating, and use the optimized
+binary for timing claims. Run one Make invocation per checkout at a time.
+Use `V=1` to see commands or `make -nB out/mirch` to inspect the full recipe.
+
+Make compares the compiler command, executable digest and version, flags,
+build rules, source list, model selection and external model inputs.
+Reverting a setting is also a change. A linker flag change only relinks.
+`out/mirch --version --json` reports the C++ profile and the common compile
+settings digest (`compile_sha256`). Record these alongside the executable
+`sha256`, model features and exact build command. The compile digest alone
+doesn't identify sources, model-specific switches or link settings.
+
+Source files and project headers still use timestamps. For older files
+restored over newer ones, changes inside system libraries or hidden compiler
+wrapper settings, use `--rebuild` on focused checks or `make -B check`.
+Run `python3 tools/test_runner.py BuildTest` for small offline regressions
+covering altered compilers, flags, missing objects and model inputs.
+
+### Profile measurements
+
+On a shared Linux host with GCC 13.3, the smaller build cut both
+compilation time and the cost of one edit. The base was `cbc5735` with
+the initial profile change (Makefile SHA-256 prefix `e59013e227f0`).
+These are single wall-clock samples in seconds. Each profile rebuilt every CLI object,
+then simulated an edit and made another request without changes. Use
+`make -j3 -B TARGET`, `make -j3 -W src/feed.cpp TARGET` and `make -j3 TARGET`
+to repeat. Host load varied between builds.
+
+| Target | Full build | One edit | No change |
+| --- | ---: | ---: | ---: |
+| `all` | 101.00 | 2.07 | 0.03 |
+| `dev` | 42.52 | 1.10 | 0.03 |
+
+Both profiles passed the alias smoke check and unit tests. The optimized
+build also passed `make -j3 check`. These measure build time only.
+
+## Challenge the selection
+
+```sh
+python3 tools/mutations.py frequency
+python3 tools/mutations.py -j2
+```
+
+[The replay](mutations.py) works in a temporary local clone of committed
+HEAD. It ignores uncommitted edits. The first command challenges the AC
+derivative. The second also reverses a transistor junction, skips deck
+invalidation and a waveform breakpoint, changes an SI prefix, drops a
+terminal charge and reports an uncertain settling time as successful.
+It first requires the unmodified checks to pass. Each fault must then
+produce its expected failure and diagnostic via `--changed`. The shared
+waveform source requires `--partial`. A build failure or unrelated
+assertion fails the replay.
+
+At `cbc5735`, negating the frequency contribution passed all four
+automatically selected checks. With a 1 V input and RC = 1 µs, the filter
+slope at its corner is −π RC / √2 ≈ −2.221441469079183 µV/Hz. The fault
+returned the opposite sign. The revised plan includes `cli/gradients/ac`,
+which detects this error. The selector changes caught all seven faults with
+`CXXFLAGS='-O1 -g0 -std=c++20' python3 tools/mutations.py -j2`.
+This small sample cannot establish detection of other faults.
+
+To test selection on your own change history, run
+`python3 tools/test.py --since HEAD~5 --partial --plan`. Inspect which
+checks would run and which inputs still require broader verification.
 
 ## Cost of an edit
 
@@ -77,5 +211,8 @@ drivers receive `out/mirch` as their first argument. Both the runner and
 Make discover these paths and the extra Python drivers in
 `CLI_EXTRA` in the [Makefile](../Makefile). Check the plan with
 `python3 tools/test.py --plan NAME`. Add special commands or relationships
-in [the runner](test.py) only when needed. Run `python3 tools/test.py tool/runner`
-to verify discovery, replay, failure capture and stale-run detection.
+in [the runner](test.py) only when needed. Use `COMPONENTS` for source
+stems and `INPUTS` for fixtures consumed by particular checks. Reserve
+`SHARED` for source stems needing broader review. Run
+`python3 tools/test.py tool/runner` to verify discovery, relationships,
+replay, failure capture and stale-run detection.

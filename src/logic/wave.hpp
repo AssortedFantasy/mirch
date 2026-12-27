@@ -1,6 +1,10 @@
 #pragma once
 
+#include "query.hpp"
+#include "result.hpp"
 #include "logic/events.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace mirch::directed {
 

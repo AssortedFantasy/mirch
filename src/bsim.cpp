@@ -1,12 +1,14 @@
 #ifdef MIRCH_BSIM4
 #include "device_plan.hpp"
 #include "dc.hpp"
-#include "mirch.hpp"
+#include "stamp.hpp"
 #include "private_nodes.hpp"
 #include "bsim_workspace.hpp"
 #include "bsim_team.hpp"
 #include "../models/bsim4/bsim4.h"
 
+#include <algorithm>
+#include <cmath>
 #include <bit>
 #include <bitset>
 #include <cstdint>

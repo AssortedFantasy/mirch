@@ -187,13 +187,21 @@ charges in circuit order. All lanes use the same scalar evaluator. A hit
 requires exact voltages on every private and external pin. No tangent
 approximation enters a Newton residual. Failures return in device order.
 Remapping a region can put a mutable handle in two lanes. That plan runs
-serially. Worker selection mirrors [bulk MOS](../bsim4/workers.md) with
-up to four lanes from 16 devices and up to eight from 512, subject to CPU
-affinity. On [mixed decks](../mixed/README.md#worker-dispatch) with at
-least 64 devices of each family, the eight-lane limit applies from 256
-total. Slow dispatches trigger a temporary return to serial evaluation.
-Build with
-`-DMIRCH_OSDI_THREADS=1` to disable them.
+serially. OSDI plans use up to four lanes from 16 devices and up to
+eight from 512, subject to CPU affinity. When the allowed CPU count
+exceeds the configured team limit, OSDI uses the larger team from
+256 devices. [Bulk MOS](../bsim4/workers.md) alone keeps the 512-device
+threshold. On [mixed decks](../mixed/README.md#worker-dispatch) with
+at least 64 devices of each family, both caps rise to eight from 256
+total.
+
+A lane owns a range of devices with private model handles and caches.
+The caller evaluates lane zero. Each remaining lane goes to the first
+thread that claims it, including the caller once it finishes its own
+range. A late worker can sleep through a whole dispatch. The caller
+waits for every claimed range to finish before collecting the results.
+Slow dispatches trigger a temporary return to serial evaluation.
+Build with `-DMIRCH_OSDI_THREADS=1` to disable workers.
 
 [Plan checks](plan_test.cpp) alternate scalar stamps and worker evaluations
 across a large gate step. A prototype updated G and C through the module's
@@ -202,6 +210,8 @@ At a repeated 0.8 V gate bias it returned 48.378 µA again but 18.7 pS of
 transconductance in place of 309 µS. The check compares all I, Q, G and C
 bits against scalar evaluation, including private nodes, alternating output
 buffers, simultaneous failed devices, recovery and region reordering.
+A 257-transistor bank exercises uneven ranges above the larger team
+threshold, including failures in the first and last range.
 
 [The script](plan.py) times deck generation through JSON consumption for
 eight connected inverters with resistive gate and contact nodes, a fin-count
@@ -227,6 +237,79 @@ make -j4 out/osdi-plan-test NGSOURCE="$NGSOURCE"
 out/osdi-plan-test "$OSDI"
 python3 models/osdi/plan.py out/mirch-osdi "$OSDI" --report
 ```
+
+### When a worker wakes up late
+
+If two threads share one CPU, the caller can finish several ranges in
+the time it takes a worker to wake up. We predicted that letting the
+caller take unclaimed ranges would matter most under contention. The
+risk is a missed or duplicated stamp when a worker sees a new voltage
+buffer. Compare every result and non-timing statistic across sessions
+and builds, including the geometry edit and topology change above.
+
+Use two combined builds with identical flags and CMG 111. The candidate
+changes compact-model dispatch and the OSDI team threshold relative to
+`cbc5735`. With `--clients`, both builds use workers.
+Choose any two allowed CPUs for the shared runs.
+
+```sh
+python3 models/osdi/plan.py "$candidate" "$OSDI" --baseline "$baseline" --clients 1 --report
+taskset -c 6,7 python3 models/osdi/plan.py "$candidate" "$OSDI" --baseline "$baseline" --clients 3 --report
+```
+
+Five alternating pairs per row on a shared 16-core Linux x86-64 host,
+GCC 13.3. Wall time covers all sessions from generation through JSON
+checks. CPU seconds sum the solver processes. Peak RSS is the largest
+single solver in KiB. All checks agreed.
+
+| Sessions and affinity | Median wall s, before → after | Median CPU s | Peak KiB |
+|---|---:|---:|---:|
+| One, all CPUs | 0.486 → 0.478 | 1.88 → 1.78 | 8960 → 8704 |
+| Three, CPUs 6 and 7 | 2.121 → 1.786 | 4.04 → 3.36 | 8704 → 8704 |
+| Three, CPUs 0 and 1 | 1.600 → 1.179 | 2.84 → 2.28 | 8704 → 8704 |
+
+All ten two-CPU pairs finished sooner with the new dispatch. The single
+session went both ways. These small decks only use two or four lanes.
+
+For the larger OSDI team, replay the 432-transistor ASAP7 multiplier
+with its TT process and RVT schematic cells. Set `ASAP7` to the prepared
+process directory and use a fresh report path for each build and run.
+
+```sh
+MIRCH="$candidate" python3 bench/pdk/multiplier.py tran --b 15 --controls trial --report "$report"
+```
+
+Predict 7 × 15 = 105 followed by 8 × 15 = 120. All 24 trial runs
+below matched both words. Bit 6 entered its final band last at
+212.2321605 ps. Signed supply charge was −42.7236828 fC. All 57
+measurements and every non-timing statistic agreed, including 8,178
+steps and 120 rejections. In a separate baseline probe, counting
+`OsdiTask::evaluate` calls and those reaching `api.eval` gave 15,498,864
+prepared transient stamps and 15,402,400 model calls. No device had the
+same voltage bits on every pin in two consecutive stamps.
+
+The first prototype allowed eight lanes from 256 devices regardless of
+CPU availability. Three alternating pairs on all 32 logical CPUs gave
+36.48 → 26.62 s median wall and 62.13 → 66.46 s median CPU relative to
+`cbc5735`. Two of the three pairs were slower. Restricting both builds
+with `taskset -c 8-15` reversed the medians in another three pairs,
+23.57 → 27.84 s wall and 43.28 → 53.97 s CPU.
+
+To isolate the choice, repeat with the same dispatch and compile the
+four-lane control with `-DMIRCH_OSDI_THREADS=4`. For the eight-lane
+prototype use `Task::full_team` as the threshold on both CPU masks in
+`CompactTeam::width`. Two pairs per mask gave these wall seconds.
+
+| Allowed CPUs | Four lanes | Eight lanes |
+|---|---:|---:|
+| 8–15 | 15.82, 14.75 | 18.40, 20.54 |
+| All 32 | 18.75, 23.25 | 14.65, 14.07 |
+
+This led to keeping the four-lane cap on narrow masks. A final pair
+against `cbc5735` on CPUs 8–15 took 15.50 → 14.86 s. Another on all
+CPUs took 19.10 → 22.09 s. Peak reported child RSS was 21,248 KiB
+throughout the study. Other jobs ran during the experiment. Affinity
+alone cannot predict contention or guarantee a speedup.
 
 ### Distinguishing gate current from charge coupling
 

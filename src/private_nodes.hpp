@@ -1,6 +1,7 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "circuit.hpp"
+#include "error.hpp"
 
 namespace mirch {
 
@@ -12,8 +13,10 @@ inline void append_private_nodes(Circuit& c, const vector<string>& names) {
         throw Error("E_MODEL", "Internal model nodes exceed the circuit size limit.");
     const int count = static_cast<int>(names.size());
     c.names.insert(c.names.begin() + c.nodes, names.begin(), names.end());
-    for (auto& d : c.devices)
+    for (auto& d : c.devices) {
         if (d.branch >= c.nodes) d.branch += count;
+        if (d.control >= c.nodes) d.control += count;
+    }
     for (auto& q : c.queries) {
         if (q.index >= c.nodes) q.index += count;
         if (q.negative >= c.nodes) q.negative += count;

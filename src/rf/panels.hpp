@@ -1,6 +1,9 @@
 #pragma once
 
 #include "basis.hpp"
+#include <algorithm>
+#include <complex>
+#include <cmath>
 #include <set>
 #include <tuple>
 

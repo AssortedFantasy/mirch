@@ -1,5 +1,6 @@
 // Benchmark-only TU. Both solver families receive identical ordered stamps,
 // assembly, pivot retry policy on a failed guard and acceptance criteria.
+#include "error.hpp"
 #include <klu.h>
 #include "session.hpp"
 #include <chrono>

@@ -1,6 +1,9 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "circuit.hpp"
+#include "error.hpp"
+#include "stamp.hpp"
+#include "system.hpp"
 
 #include <memory>
 

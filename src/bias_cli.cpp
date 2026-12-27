@@ -1,3 +1,5 @@
+#include "error.hpp"
+#include "stamp.hpp"
 #include "bias.hpp"
 #include "cli.hpp"
 #include "frontend.hpp"
@@ -147,7 +149,7 @@ int bias_cli(int argc, char** argv, [[maybe_unused]] string library) {
     } catch (const Error& e) {
         std::cerr << e.code << ' ' << e.what() << '\n';
         if (machine) std::cout << "{\"solve\":\"" << (solving ? "failed" : "not_run")
-            << "\",\"error\":{\"code\":" << json(e.code) << ",\"message\":" << json(e.what()) << "}}\n";
+            << "\",\"error\":" << json_error(e) << "}\n";
         return solving ? 1 : 2;
     } catch (const std::exception& e) {
         std::cerr << "E_INTERNAL " << e.what() << '\n';

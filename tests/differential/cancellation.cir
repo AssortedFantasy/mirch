@@ -1,0 +1,11 @@
+* Effective return 4,999,999 ohm. Expect (26 nA - 100 pA) times the return.
+Vref ref 0 1
+.model mn nmos (level=1 vto=.99 kp=2u)
+Gon x 0 ref x 1
+Goff 0 x ref 0 1
+R1 x 0 .9999998
+Gin 0 x ref 0 26n
+M1 x ref 0 0 mn w=1u l=1u
+.op
+.measure drain v(x)
+.end

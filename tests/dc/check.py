@@ -15,7 +15,7 @@ def run(binary, deck, expected=None, error=None, *, rel_tol=1e-10, abs_tol=1e-13
     if error is not None:
         if proc.returncode <= 0 or data["solve"] != "failed" or data["error"]["code"] != error:
             raise AssertionError(f"expected {error}, got {data}")
-        return
+        return data["error"]
     if proc.returncode or data["status"] != "ok":
         raise AssertionError(f"{deck[:150]} ... {proc.stderr}")
     for name, target in expected.items():
@@ -179,11 +179,20 @@ C1 out 0 2f
     run(binary, contact+".op\n.measure drop v(in,out)\n.measure current i(V1)\n",
         {"drop": 1e-16, "current": -1e-11}, abs_tol=0)
     for tol in ("1e-6", "1e-12"):
-        run(binary, contact+f""".tran to=2p maxstep=1p rtol=1e-6 atol={tol}
+        report = run(binary, contact+f""".tran to=2p maxstep=1p rtol=1e-6 atol={tol}
 .measure out v(out) at=2p
 .measure current i(V1) at=0
 """, {"out": .7, "current": -1e-11}, abs_tol=0,
             error="E_RESIDUAL" if tol=="1e-12" else None)
+        if tol == "1e-12":
+            dc = report["dc"]
+            assert dc["stage"] == "rounding" and dc["iterations"] == 0 and "update" not in dc, dc
+            kcl = dc["residual"]
+            rounded = math.ulp(0.7)/1e-5
+            limit = 0.5 * (1e-15 + 1e-6 * (rounded + 1e-11))
+            assert (kcl["name"], kcl["unit"]) == ("in", "A"), kcl
+            assert math.isclose(kcl["value"], rounded-1e-11) and math.isclose(kcl["limit"], limit), kcl
+            assert math.isclose(kcl["ratio"], (rounded-1e-11)/limit), kcl
 
     # The drop disappears again when even extended precision is exhausted.
     run(binary, load.replace("1024", "1e24"), error="E_CONVERGENCE")

@@ -76,6 +76,46 @@ M1 y x 0 0 n w=1u l=1u
     close(run(latch), "edge", math.log(0.1/2e-9)*1e-9, 1e-12)
 
 
+def quadratic_feedback():
+    # With the diode-connected MOS off, C x' = I gives x = 50 mV (t/ns)^2.
+    # The control voltage starts from rest. Its relative slope change
+    # diverges towards t=0, even though its acceleration is constant.
+    deck = """I1 0 x pwl(0 0 1n 100u)
+Cx x 0 1p ic=0
+M1 x x 0 0 n w=1u l=1u
+.model n nmos (vto=.25 kp=2m)
+.tran to=1n init=given maxsteps=750
+.measure end v(x) at=1n
+.measure mid v(x) at=.375n
+.measure when v(x) rise=1 level=.0125
+"""
+    result = run(deck)
+    close(result, "end", .05, 1e-13)
+    close(result, "mid", .05*.375**2, 9e-8)
+    close(result, "when", .5e-9, 1e-15)
+
+    # A nominally balanced latch also departs quadratically, then
+    # grows exponentially. Up to 12 ns all channels stay saturated.
+    # With t in ns, d = Va - Vb obeys d' = d + 2000 I(t).
+    latch = (DECKS / "latch.cir").read_text().partition(".tran")[0]
+    latch = latch.replace("0.500000001", "0.5").replace("0.499999999", "0.5")
+    latch += """Idrive b a pwl(0 0 6n .5n 12n 0)
+.tran to=12n init=given
+.measure kink v(a,b) at=6n
+.measure last v(a,b) at=12n
+"""
+
+    def ramp(t):
+        return 1e-6/6 * (math.expm1(t) - t)
+
+    for sign in (1, -1):
+        drive = latch if sign > 0 else latch.replace("Idrive b a", "Idrive a b")
+        for controls, tol in (("", 2e-6), (" rtol=1e-6", 2e-7)):
+            result = run(drive.replace("init=given", "init=given" + controls))
+            close(result, "kink", sign*ramp(6), tol/500)
+            close(result, "last", sign*(ramp(12) - 2*ramp(6)), tol)
+
+
 def balanced_ramps():
     # Opposite 1 V/ns ramps deliver equal and opposite currents. The
     # supply sees only reverse leakage, including on 2 fs timesteps.
@@ -688,6 +728,7 @@ if __name__ == "__main__":
         differential()
         differential(generic=False)
         driven()
+        quadratic_feedback()
         balanced_ramps()
         adjacent_knots()
         ramp_current()

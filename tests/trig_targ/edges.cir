@@ -1,0 +1,5 @@
+.param mark=.5
+V1 targ 0 pwl(0 0 2n 1 4n 0 10n 0 12n 1 14n 0)
+R1 targ 0 1k
+.tran to=15n
+.measure width trig v(targ) rise=2 level={mark} targ v(targ) fall=1 level=.5

@@ -1,0 +1,15 @@
+* The average follows the input. A difference can grow without being driven.
+.param feedback=-1m
+Vin in 0 0 ac 1
+Ra in a 1k
+Rb in b 1k
+Ca a 0 1n
+Cb b 0 1n
+Gfb a b a b {feedback}
+Ea mid 0 a 0 .5
+Eb out mid b 0 .5
+.ac freq=100k
+.measure mean v(out) mag
+.measure left v(a) mag
+.measure right v(b) mag
+.end

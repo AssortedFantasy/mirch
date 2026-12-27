@@ -1,5 +1,7 @@
 // Generate one common sizing script, run it through a selected solver and
 // emit every measurement as full-precision doubles in row-major order.
+#include "analysis.hpp"
+#include "meter.hpp"
 #include "feed_sweep.hpp"
 #include "feed_tape.hpp"
 #include <chrono>

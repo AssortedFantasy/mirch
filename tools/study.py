@@ -58,7 +58,14 @@ def verify_engine(command, record):
                              f"For an installed kit use --mirch {direct} and supply --osdi FILE if needed.")
         raise ValueError("Mirch executable differs from the recorded build")
     library = record.get("osdi")
-    if bool(library) != (len(command) > 1) or library and digest(command[-1]) != library["sha256"]:
+    # Never take an executable path from the handoff. The public solver
+    # verifies its own pinned CMG artifact before loading it on first use.
+    if len(command) > 1:
+        matches = library and digest(command[-1]) == library["sha256"]
+    else:
+        installed = command[0].resolve().parent / "models/ng/bsimcmg.osdi"
+        matches = not library or installed.is_file() and digest(installed) == library["sha256"]
+    if not matches:
         raise ValueError("supply the study's matching --osdi file")
 
 

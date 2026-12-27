@@ -52,10 +52,10 @@ With the [combined model build](../../docs/models.md), try both families.
 For the external comparisons, follow the [reference setup](../../docs/references.md).
 
 ```sh
-out/models/mirch run tests/prebias/latch.mi --experiment bulk
-out/models/mirch run tests/prebias/latch.mi --experiment fin initial=180mV
-out/models/mirch run tests/prebias/ring.cir
-python3 tests/prebias/compact.py out/models/bin/solver out/models/bsimcmg.osdi \
+out/mirch run tests/prebias/latch.mi --experiment bulk
+out/mirch run tests/prebias/latch.mi --experiment fin initial=180mV
+out/mirch run tests/prebias/ring.cir
+python3 tests/prebias/compact.py out/mirch out/models/ng/bsimcmg.osdi \
     out/references/bin/ngspice-47 --report
 ```
 

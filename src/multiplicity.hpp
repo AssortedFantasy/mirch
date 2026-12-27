@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "device.hpp"
 
 #include <cmath>
 

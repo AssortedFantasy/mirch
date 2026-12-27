@@ -1,6 +1,7 @@
 #pragma once
 
 #include "scattering.hpp"
+#include <algorithm>
 
 namespace mirch {
 

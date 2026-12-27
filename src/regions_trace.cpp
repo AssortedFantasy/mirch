@@ -1,6 +1,8 @@
 #include "regions_trace.hpp"
 #include "pulse_load.hpp"
 #include "extraction/periodic.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace mirch {
 namespace {

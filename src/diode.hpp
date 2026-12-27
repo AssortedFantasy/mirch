@@ -1,6 +1,7 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "device.hpp"
+#include "error.hpp"
 
 #include <cmath>
 #include <type_traits>
@@ -47,6 +48,12 @@ DiodeData<T> diode_data(T is, T n, T eg, T xti, T tnom, T temp_k) {
 inline DiodeData<double> diode_data(const Model& model, double celsius) {
     const auto& m = model.diode();
     return diode_data(m.is, m.n, m.eg, m.xti, m.tnom, celsius + 273.15);
+}
+
+inline double diode_current(double is, double z) {
+    // expm1 preserves tiny biases. For strong forward bias, scale in
+    // log space so a small IS can keep the result representable.
+    return z < 700 ? is * std::expm1(z) : std::exp(z + std::log(is)) - is;
 }
 
 inline bool valid_diode(DiodeData<double> data) {

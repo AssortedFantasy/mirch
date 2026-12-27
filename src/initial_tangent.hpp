@@ -1,5 +1,6 @@
 #pragma once
-#include "mirch.hpp"
+#include "device.hpp"
+#include "system.hpp"
 #include <map>
 
 namespace mirch {

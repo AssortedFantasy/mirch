@@ -1,5 +1,7 @@
 #include "cascade_input.hpp"
 
+#include <functional>
+#include <cmath>
 #include <map>
 
 namespace mirch::input {

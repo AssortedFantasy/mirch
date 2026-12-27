@@ -1,5 +1,8 @@
 #pragma once
+#include "meter.hpp"
 #include "feed_tape.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace mirch::feed_detail {
 inline double tolerance_scale(const Options& opt) {

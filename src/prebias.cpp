@@ -1,4 +1,6 @@
 #include "prebias.hpp"
+#include "error.hpp"
+#include "analysis.hpp"
 #include <cmath>
 
 namespace mirch {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "system.hpp"
 #include "noise.hpp"
 
 namespace mirch {

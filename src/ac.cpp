@@ -1,9 +1,13 @@
+#include "analysis.hpp"
+#include "stamp.hpp"
 #include "magnetics.hpp"
 #include "line_phasor.hpp"
 #include "ac_ports.hpp"
 #include "storage.hpp"
 #include "dc.hpp"
 
+#include <algorithm>
+#include <complex>
 #include <cmath>
 #include <numbers>
 
@@ -14,7 +18,8 @@ namespace {
 // equations. This also admits a floating DC node grounded at AC through C.
 bool needs_bias(const Device& d) {
     switch (d.kind) {
-    case Kind::R: case Kind::L: case Kind::K: case Kind::C: case Kind::G: case Kind::E: case Kind::T:
+    case Kind::R: case Kind::L: case Kind::K: case Kind::C:
+    case Kind::G: case Kind::E: case Kind::F: case Kind::H: case Kind::T:
         return false;
     case Kind::V: case Kind::I:
         return d.source.at(0, d.value) != 0;

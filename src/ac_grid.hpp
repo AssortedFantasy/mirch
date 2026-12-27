@@ -1,6 +1,7 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "types.hpp"
+#include "error.hpp"
 #include <cmath>
 
 namespace mirch {

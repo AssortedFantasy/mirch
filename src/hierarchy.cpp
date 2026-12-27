@@ -1,5 +1,8 @@
 #include "hierarchy.hpp"
+#include "native_measure.hpp"
 
+#include <algorithm>
+#include <functional>
 #include <bit>
 #include <cstdint>
 #include <map>
@@ -259,7 +262,9 @@ struct Expansion {
                     if (depth) text += " " + (tag == 'k' ? string(pin) : parent.node(pin));
                 }
                 if (depth) {
-                    if (tag == 'd' || tag == 'm' || tag == 'q') text += " " + string(in.name());
+                    // Keep the F/H branch reference out of node and parameter substitution.
+                    if (tag == 'd' || tag == 'm' || tag == 'q' || tag == 'f' || tag == 'h')
+                        text += " " + string(in.name());
                     parent.values(text, in.text);
                     line.text = generated.emplace_back(std::move(text));
                 }
@@ -311,14 +316,16 @@ Map<Requests> requests(const Map<double>& overrides, const vector<Line>& queries
     for (auto& q : queries) {
         if (q.text.find('[') == View::npos) continue;
         q.parse([&](Cursor& in) {
-            in.word();
-            in.name();
-            if (lower(in.word()) == "v") {
-                in.require('(');
-                collect(in.name(), false);
-                if (in.eat(',')) collect(in.name(), false);
+            auto request = measurement(in);
+            for (auto body : {request.first, request.target}) {
+                Cursor probe{body};
+                if (probe.empty()) continue;
+                auto type = lower(probe.word());
+                if (type != "v" && type != "i") continue;
+                probe.require('(');
+                collect(probe.name(), false);
+                if (type == "v" && probe.eat(',')) collect(probe.name(), false);
             }
-            in.text = {};
         });
     }
     return result;
@@ -331,7 +338,7 @@ Map<Requests> requests(const Map<double>& overrides, const vector<Line>& queries
 struct Banks {
     Expansion& expansion;
     Scope& root;
-    Map<string>& aliases;
+    Map<ReplicaAlias>& aliases;
     Map<Requests> selected;
     vector<Group> output;
 
@@ -397,14 +404,13 @@ struct Banks {
                 for (auto& edit : it->first) root.overrides.erase(prefix + edit.first);
             }
         }
-        for (auto& name : selection.probes) {
-            int i = index(name);
-            auto rep = representatives.find(i);
-            if (rep == representatives.end()) aliases[name] = key + name.substr(name.find('.'));
-            else if (rep->second != i)
-                aliases[name] = indexed(key, rep->second) + name.substr(name.find('.'));
-        }
         const int remaining = total - static_cast<int>(edited.size());
+        for (const auto& name : selection.probes) {
+            auto rep = representatives.find(index(name));
+            auto suffix = name.substr(name.find('.'));
+            if (rep == representatives.end()) aliases[name] = {key + suffix, remaining};
+            else aliases[name] = {indexed(key,rep->second) + suffix, multiplicity.at(rep->second)};
+        }
         auto emit = [&](Line line, int copies) {
             Line header = group.header;
             header.text = expansion.generated.emplace_back(
@@ -462,7 +468,7 @@ struct Banks {
 
 vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
                     Map<double>& overrides, const std::function<double(View)>& value,
-                    vector<Group>& groups, const vector<Line>& queries, Map<string>& aliases) {
+                    vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases) {
     Expansion expansion{generated, {}, {}, {}};
     expansion.index(raw);
     Scope root{{}, nullptr, {}, {}, overrides, value};

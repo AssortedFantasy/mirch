@@ -1,7 +1,10 @@
 // Capacitively stored MOS networks with prescribed rails. Topology reduction
 // is exact for these device equations. Only time integration is approximate.
-#include "mirch.hpp"
+#include "error.hpp"
+#include "analysis.hpp"
+#include "meter.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>

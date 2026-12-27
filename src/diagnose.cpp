@@ -1,7 +1,9 @@
 #include "diagnose.hpp"
+#include "circuit.hpp"
 #include "storage.hpp"
 #include "bipolar.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cctype>
@@ -123,7 +125,7 @@ string connected(const Circuit& c, int row, int limit) {
     string names;
     int count = 0;
     for (const auto& d : c.devices) {
-        if (d.branch != row && !touches(d,row)) continue;
+        if (d.branch != row && d.control != row && !touches(d,row)) continue;
         if (++count <= limit) names += (count == 1 ? "" : ", ") + label(d);
     }
     if (count > limit) names += " and " + std::to_string(count-limit) + " more";
@@ -245,6 +247,7 @@ string unresolved(const Circuit& c, bool given, const LinearFailure& failure,
         bool voltage_control = true;
         for (const auto& d : c.devices) {
             if (d.branch == i) branch = &d;
+            if (d.control >= 0) voltage_control = false;
             if ((d.kind == Kind::G || d.kind == Kind::E) &&
                 (d.pin[2] >= c.nodes || d.pin[3] >= c.nodes)) voltage_control = false;
         }

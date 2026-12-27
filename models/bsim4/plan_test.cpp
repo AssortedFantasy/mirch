@@ -2,6 +2,7 @@
 // including failures that must not invalidate a later successful trial.
 #include "device_plan.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>

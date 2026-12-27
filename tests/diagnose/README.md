@@ -52,3 +52,60 @@ To measure the voltage without driving it, remove `Vprobe` and use
 Diagnostics do not insert a return resistor or relax convergence tests.
 Use the JSON error code for automation. Messages may evolve as Mirch
 learns to identify additional causes.
+
+## Which Newton test failed?
+
+These two deliberately difficult circuits show how to interpret the
+machine-readable details. Both commands exit nonzero.
+
+```sh
+out/mirch --generic tests/diagnose/last_update.cir
+out/mirch --generic --record --stream --reuse <<'CASES'
+high tests/diagnose/shunt.cir
+low - Vrail.dc=1
+CASES
+```
+
+The [first circuit](last_update.cir) drives an unloaded gate through
+5 × 10²¹ Ω. Its target is 500 V. The MOS step limiter allows 2 V per
+iteration. After 99 steps the gate still needs about 302 V, while the
+largest normalized residual is at `sense` and uses only 0.302 of its
+allowance. The solver rejects the update. Looking at the residual alone
+would miss the failure.
+
+In the [second circuit](shunt.cir), a temporary 1 mS path to ground
+changes the divider target from 500 V to 333⅓ V. The last full check at
+198 V finds a gate imbalance of −0.406 A and a correction of 135⅓ V.
+Read `last_unshunted` to see the earlier failure on the physical network.
+The next request sets the rail to 1 V and returns the expected 0.5 V.
+
+Use the top-level `solve` and `error.code` to classify a case. When a DC
+Newton attempt or the check on the rounded initial bias fails, `error.dc`
+adds the following fields.
+
+* `phase` is `bias` or `initialization` for specified initial conditions.
+  `stage` is `direct`, `contact` (an alternate starting guess), `shunt`
+  or `unshunted` (the original equations after a shunt).
+  `shunt` gives the temporary diagonal coefficient in S for electrical
+  nodes and W/K for thermal nodes. `iterations` counts Newton solves
+  attempted in that stage. A failed shunt includes the most recent
+  `last_unshunted` attempt with its own code and message.
+* At the iteration limit, `failed_test` identifies `residual`, `update`
+  or `both`. Linear solves check only the residual. Nonlinear solves
+  give the paired `residual` and undamped `update` at the last full
+  check, plus `endpoint_residual` after applying the final damped step.
+  The ordinary message quotes that endpoint residual. A failed pivot
+  can interrupt Newton before a complete check. For a linear solve
+  failure, look for `pivot` (an unknown) or `equation` (a row) when
+  the solver can name it.
+* At stage `rounding`, Newton already converged but the initial bias
+  lost too much precision for [transient startup](../dc/README.md).
+  `residual` gives the first failed equation at the rounded voltages.
+  That check requires no more Newton solves.
+* Each check gives the worst `ratio` (absolute value divided by limit),
+  the associated `name`, signed `value`, positive `limit` and `unit`.
+  Residual `kind` distinguishes `equation`, `drive` and `weak_return`.
+  Update `kind` distinguishes `node`, `current`, diode `junction` and
+  `slope` (an auxiliary voltage slope scaled by capacitance, in A).
+  A zero residual without a worst row gives only `ratio`. A quantity
+  outside the representable range is `null`.

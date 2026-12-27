@@ -1,4 +1,5 @@
 #pragma once
+#include "circuit.hpp"
 #include "interval.hpp"
 #include "deck_source.hpp"
 

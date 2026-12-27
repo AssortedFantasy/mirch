@@ -20,6 +20,10 @@ python3 bench/linear/build.py
 python3 bench/linear/check.py
 ```
 
+The builder uses `out/mirch-core` for the native comparison, even when
+optional models are active in `out/mirch`. Use `-j N` to change the default
+of four parallel Make jobs.
+
 The check exercises five replay modes, a pivot failure, a mesh and a
 wire whose conductance hides a return path twenty orders of magnitude
 weaker. Both full CLIs must recover 1 V on the far side of the wire
@@ -398,7 +402,7 @@ peak simulator RSS in KiB was 21,660 / 21,144 / 16,516 on planes 48 and
 ```sh
 python3 bench/linear/script.py planes 48 --repeats 3 --old "$old"
 python3 bench/linear/generate.py planes 48 > out/planes.cir
-/usr/bin/time -f '%M KiB' out/mirch --generic out/planes.cir
+/usr/bin/time -f '%M KiB' out/mirch-core --generic out/planes.cir
 ```
 
 Substitute any family and size from the table. The planes sweep changes

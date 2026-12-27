@@ -1,5 +1,8 @@
 #include "bipolar_input.hpp"
 #include "bipolar.hpp"
+#include <algorithm>
+#include <functional>
+#include <cmath>
 
 namespace mirch::input {
 namespace {

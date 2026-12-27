@@ -1,3 +1,4 @@
+#include "stamp.hpp"
 #include "diode.hpp"
 #include "magnetics.hpp"
 #include "device_plan.hpp"
@@ -7,6 +8,7 @@
 #include "compiled_plan.hpp"
 #include "dc_balance.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace mirch {
@@ -27,8 +29,9 @@ void flow(Vec& v, int p, int n, double value) {
     add(v, n, -value);
 }
 
-void current(DeviceOutput& s, Vec* currents, int p, int n, double value, DCBalance* dc = nullptr) {
-    if (dc) dc->flow(s.f,p,n,value);
+void current(DeviceOutput& s, Vec* currents, int p, int n, double value,
+             DCBalance* dc = nullptr, double remainder = 0) {
+    if (dc) dc->flow(s.f,p,n,value,remainder);
     else flow(s.f, p, n, value);
     if (currents) {
         add(*currents, p, std::abs(value));
@@ -61,9 +64,7 @@ void diode(DeviceOutput& s, Vec* currents, const Device& d, int p, int n, double
            DiodeData<double> data, DCBalance* dc = nullptr) {
     const auto [is, scale] = data;
     const double z = v / scale;
-    // expm1 keeps tiny biases accurate. In strong forward bias scale in
-    // log space so a small IS can keep the result representable.
-    const double i = z < 700 ? is * std::expm1(z) : std::exp(z + std::log(is)) - is;
+    const double i = diode_current(is,z);
     const double g = (z < -0.5 ? is * std::exp(z) : i + is) / scale;
     if (!std::isfinite(i) || !std::isfinite(g)) invalid(d);
     current(s, currents, p, n, i, dc);
@@ -119,6 +120,9 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
         }
         return get(x,a)-get(x,b);
     };
+    auto wide_drop = [&](int a, int b) {
+        return wide ? wide->wide_drop(a,b) : DCNodes::Wide(get(x,a)) - get(x,b);
+    };
     const double v = drop(p,n);
     switch (op.kind) {
     case Kind::K: {
@@ -145,7 +149,11 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
             g = 1 / d.value;
             if (!std::isfinite(g)) invalid(d);
         }
-        current(s, currents, p, n, g * v, dc);
+        double i = g * v;
+        // Divide by the input resistance before rounding the low part.
+        // The binary64 reciprocal itself may lose a weak net conductance.
+        double rem = dc && dc->refine_linear ? double(wide_drop(p,n) / d.value - i) : 0;
+        current(s, currents, p, n, i, dc, rem);
         if constexpr (bind) pair(s.df, p, n, p, n, g);
         break;
     }
@@ -157,14 +165,25 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
     case Kind::I:
         if (p != n) current(s, currents, p, n, d.source.at(time, op.value), dc);
         break;
+    case Kind::F:
+        // Only voltages have refined differences. A controlling current
+        // is already an independent signed unknown, even at zero burden.
+        if (p != n) {
+            current(s, currents, p, n, op.value * x[d.control], dc);
+            if constexpr (bind) slope(s.df, p, n, d.control, op.value);
+        }
+        break;
     case Kind::G:
         if (p != n && cp != cn) {
-            current(s, currents, p, n, op.value * drop(cp,cn), dc);
+            double i = op.value * drop(cp,cn);
+            double rem = dc && dc->refine_linear ? double(op.value * wide_drop(cp,cn) - i) : 0;
+            current(s, currents, p, n, i, dc, rem);
             if constexpr (bind) pair(s.df, p, n, cp, cn, op.value);
         }
         break;
     case Kind::V:
     case Kind::E:
+    case Kind::H:
     case Kind::L: {
         const int k = op.branch;
         if (p != n) {
@@ -178,6 +197,9 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
         s.f[k] = v;
         if (op.kind == Kind::V) {
             s.f[k] -= d.source.at(time, op.value);
+        } else if (op.kind == Kind::H) {
+            s.f[k] -= op.value * x[d.control];
+            if constexpr (bind) add(s.df, k, d.control, -op.value);
         } else if (op.kind == Kind::E) {
             s.f[k] -= op.value * drop(cp,cn);
             if constexpr (bind) {
@@ -400,7 +422,8 @@ void DevicePlan::evaluate(const Vec& x, double time, double physics_time, System
             if (op.device->model.uses_osdi()) bind_osdi(osdi, *op.device, s, f, q);
 #endif
             bool fixed = op.kind == Kind::R || op.kind == Kind::C || op.kind == Kind::L ||
-                         op.kind == Kind::V || op.kind == Kind::E || op.kind == Kind::G || op.kind == Kind::K;
+                         op.kind == Kind::V || op.kind == Kind::E || op.kind == Kind::G ||
+                         op.kind == Kind::F || op.kind == Kind::H || op.kind == Kind::K;
             if (fixed) {
                 op.fixed_f = s.df.size()-f;
                 if (!driven_storage(*op.device)) op.fixed_q = s.dq.size()-q;

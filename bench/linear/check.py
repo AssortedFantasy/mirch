@@ -33,7 +33,7 @@ def check(directory):
     lines += [f'Rpad{i} pad{i} 0 1k' for i in range(15)]  # force sparse
     lines += ['.tran to=1n maxstep=100p', '.measure finish v(p) at=1n']
     weak.write_text('\n'.join(lines)+'\n')
-    for cli in (ROOT/'out/mirch', BUILD/'mirch-klu'):
+    for cli in (ROOT/'out/mirch-core', BUILD/'mirch-klu'):
         record = json.loads(subprocess.check_output([cli, '--generic', weak]))
         if not math.isclose(record['results']['finish']['value'], 1., rel_tol=1e-12):
             raise SystemExit(f'{cli}: weak return did not reach 1 V')

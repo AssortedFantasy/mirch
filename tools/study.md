@@ -53,9 +53,10 @@ commits visible when each was read. A pending row has a null reply.
 ## Replay a process sweep
 
 Use the [ASAP7 example](../docs/pdk.md#run-one-design-at-several-corners)
-with its three sections in one library. The study verifies the direct
-executable. In the [combined installation](../docs/models.md) this is
-`out/models/bin/solver`. Pass the trusted module explicitly each time.
+with its three sections in one library. The study verifies the
+[model-enabled executable](../docs/models.md) at `out/mirch`. Pass
+the trusted ASAP7 module explicitly each time. For the bundled CMG 111
+examples the solver selects and verifies its installed module.
 
 ```sh
 cat >out/process-plan.jsonl <<'PLAN'
@@ -64,9 +65,9 @@ cat >out/process-plan.jsonl <<'PLAN'
 ["default"]
 PLAN
 python3 tools/study.py run out/process-study.db out/fins/inverter.mi out/process-plan.jsonl \
-    --mirch out/models/bin/solver --osdi out/fins/process.osdi
+    --mirch out/mirch --osdi out/fins/process.osdi
 python3 tools/study.py replay out/process-study.db out/process-repeat.db \
-    --mirch out/models/bin/solver --osdi out/fins/process.osdi
+    --mirch out/mirch --osdi out/fins/process.osdi
 python3 tools/study.py show out/process-repeat.db
 ```
 

@@ -1,6 +1,7 @@
 """Check electrical evidence and failure classification from the CLI."""
 
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -25,7 +26,7 @@ def check(binary, directory):
         for detail in details:
             if detail not in msg or detail not in p.stderr:
                 raise AssertionError(f"{text}\nmissing {detail!r} in {msg!r}")
-        return msg
+        return row["error"]
 
     def inspect(text, node, *details):
         p = call(text, "inspect", path, node)
@@ -89,29 +90,104 @@ Vprobe sense 0 3""", "E_CONFLICT", "v(sense) = 3 V", "1 V", "Xleft.Vshift",
     failure("Iload s 0 2m\nRwire s t 1\nChold t 0 1p",
             "E_SINGULAR", "s, t", "Iload", "2 mA", "Chold", "open at DC")
     msg = failure("Iin 0 s 2m\nIout s 0 2m\nC1 s 0 1p",
-                  "E_SINGULAR", "reference voltage")
+                  "E_SINGULAR", "reference voltage")["message"]
     if "a net" in msg:
         raise AssertionError(f"balanced sources reported as a net current {msg}")
     failure("Vrail vdd 0 5\nM1 vdd drive 0 0 m\n.model m nmos (vto=0.6)",
             "E_SINGULAR", "drive", "M1", "insulated gate")
     failure("Qc c b 0 tap m\nVc c 0 1\nVb b 0 0.5\n.model m npn (bf=150)",
             "E_SINGULAR", "tap", "Qc", "substrate", "ISS = 0")
-    msg = failure("Vg g 0 0\nM1 out g 0 0 m\n.model m nmos (vto=0.6)",
-                  "E_SINGULAR", "v(out)", "M1", "v(g) = 0 V", "VTO = 600 mV")
+    cutoff = failure("Vg g 0 0\nM1 out g 0 0 m\n.model m nmos (vto=0.6)",
+                     "E_SINGULAR", "v(out)", "M1", "v(g) = 0 V", "VTO = 600 mV")
+    assert cutoff["dc"]["stage"] == "unshunted" and "failed_test" not in cutoff["dc"], cutoff
+    assert cutoff["dc"]["pivot"] == "out" and "equation" not in cutoff["dc"], cutoff
+    msg = cutoff["message"]
     if "no DC return" in msg:
         raise AssertionError(f"cutoff mistaken for proven disconnection {msg}")
     failure("Vin in 0 1\nE1 out 0 in 0 3\nV2 out 0 3",
             "E_SINGULAR", "ideal loop", "E1", "V2", "current")
-    failure("R2 out 0 1\nR1 in out 1e-35\nV1 in 0 1",
-            "E_CONVERGENCE", "out", "R1", "R2", "board.cir:2", "times the limit")
+    dc = failure("R2 out 0 1\nR1 in out 1e-35\nV1 in 0 1",
+                 "E_CONVERGENCE", "out", "R1", "R2", "board.cir:2", "times the limit")["dc"]
+    assert (dc["phase"], dc["stage"], dc["iterations"]) == ("bias", "direct", 2), dc
+    assert dc["failed_test"] == "residual" and "update" not in dc, dc
+    check_quantity(dc["residual"], "out", "A", 1, 1.00001e-10)
 
     # The last closing branch has 200 implied drops. Retain both ends.
     chain = "".join(f"V{k} {k} {k-1} 1\n" for k in range(1,201))
-    msg = failure(chain + "Vlast 200 0 199", "E_CONFLICT", "Vlast", "200 V", "V200", "V1 ", "more")
+    msg = failure(chain + "Vlast 200 0 199", "E_CONFLICT", "Vlast", "200 V",
+                  "V200", "V1 ", "more")["message"]
     if len(msg) > 1200:
         raise AssertionError("unbounded loop diagnostic")
+
+
+def check_quantity(item, name, unit, value, limit):
+    assert (item["name"], item["unit"]) == (name, unit), item
+    assert math.isclose(item["value"], value, rel_tol=1e-5), item
+    assert math.isclose(item["limit"], limit, rel_tol=1e-8), item
+    assert math.isclose(item["ratio"], abs(item["value"]) / item["limit"], rel_tol=1e-14), item
+
+
+def check_newton(binary):
+    def run(*args, data=None):
+        proc = subprocess.run([binary, *args], input=data, text=True, capture_output=True, timeout=10)
+        assert proc.returncode == 1, proc
+        return [json.loads(line) for line in proc.stdout.splitlines()]
+
+    # With 2 V steps toward the gate's 500 V target, the last full
+    # correction starts near 198 V. Sense sees the same damping on its
+    # way toward 50 V. Its 1e17 ohm path carries the larger imbalance.
+    update = Path(__file__).with_name("last_update.cir")
+    row, = run("--generic", update)
+    assert row["solve"] == "failed" and row["error"]["code"] == "E_CONVERGENCE", row
+    assert "update test" in row["error"]["message"], row
+    dc = row["error"]["dc"]
+    assert dc["phase"] == "initialization" and dc["stage"] == "unshunted", dc
+    assert dc["iterations"] == 100 and dc["shunt"] == 0 and "last_unshunted" not in dc, dc
+    assert dc["failed_test"] == "update" and dc["residual"]["ratio"] < 1, dc
+    check_quantity(dc["update"], "gate", "V", 302, 1e-11 + 198e-10)
+    check_quantity(dc["residual"], "sense", "A", -30.2e-17, 1e-15)
+    check_quantity(dc["endpoint_residual"], "sense", "A", -30e-17, 1e-15)
+
+    # A 1 mS shunt changes the target. Keep the last failed physical
+    # solve, including its different starting point and limiting current.
+    shunt = Path(__file__).with_name("shunt.cir")
+    failed, ok, invalid, again = run("--batch", "--reuse", "--generic", "--record",
+                                    data=f'a "{shunt}"\nb - Vrail.dc=1\nc - --experiment\nd -\n')
+    assert failed["solve"] == "failed" and failed["status"] == "failed", failed
+    assert "record" in failed and "results" not in failed, failed
+    assert ok["solve"] == "ok" and ok["results"]["result"]["value"] == 0.5, ok
+    assert invalid["solve"] == "not_run" and "dc" not in invalid["error"], invalid
+    assert again["error"] == failed["error"], again
+    dc = failed["error"]["dc"]
+    assert (dc["stage"], dc["shunt"], dc["failed_test"]) == ("shunt", 1e-3, "both"), dc
+    check_quantity(dc["residual"], "gate", "A", (3*198-1000)/1000, 1e-15 + 1.198e-10)
+    check_quantity(dc["update"], "gate", "V", 1000/3-198, 1e-11 + 198e-10)
+    prev = dc["last_unshunted"]
+    assert (prev["stage"], prev["code"], prev["shunt"]) == ("contact", "E_CONVERGENCE", 0), prev
+    assert "last_unshunted" not in prev and prev["update"]["kind"] == "current", prev
+    check_quantity(prev["residual"], "gate", "A", 0.604, 1e-15 + 1e-10)
+    check_quantity(prev["update"], "i(Vrail)", "A", -0.302, 1e-13 + 0.198e-10)
+    bias, = run("bias", "--json", shunt)
+    assert bias["error"] == failed["error"], bias
+    # A wrapper adding AC point context must retain the underlying DC failure.
+    ac = shunt.read_text().split(".op")[0] + ".ac freq=10\n"
+    ports, = run("ports", "--generic", "--port", "gate,0,50", "-", data=ac)
+    assert "AC point 1" in ports["error"]["message"], ports
+    assert ports["error"]["dc"]["update"] == dc["update"], ports
+
+    # A finite correction divided by its tiny allowance can overflow.
+    extreme = """Iin 0 gate 1e8
+R1 gate 0 1e295
+M1 0 gate 0 0 nn
+.model nn nmos (vto=0.6)
+.op
+"""
+    row, = run("--generic", "-", data=extreme)
+    check = row["error"]["dc"]["last_unshunted"]["update"]
+    assert math.isclose(check["value"], 1e303) and check["ratio"] is None, check
 
 
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
         check(Path(sys.argv[1]).resolve(), Path(tmp))
+    check_newton(Path(sys.argv[1]).resolve())

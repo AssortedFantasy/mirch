@@ -1,5 +1,10 @@
+#include "probe.hpp"
 #include "session_ports.hpp"
+#include "error.hpp"
+#include "linear.hpp"
 
+#include <algorithm>
+#include <complex>
 #include <cmath>
 #include <numbers>
 #include <numeric>
@@ -373,7 +378,7 @@ void SessionPorts::reset() {
 }
 
 bool SessionPorts::measure(const Circuit& c, const vector<size_t>& edits, Results& out, Stats& stats) {
-    if (c.queries.empty() || edits.size() > max_edits ||
+    if (c.queries.empty() || edits.size() > max_edits || has_device_current(c) ||
         (c.opt.analysis != Analysis::Op && c.opt.analysis != Analysis::AC)) return false;
     try {
         // An undo must give the original answer. Using the union of earlier

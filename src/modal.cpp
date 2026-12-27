@@ -1,6 +1,7 @@
-#include "mirch.hpp"
+#include "analysis.hpp"
 #include "extraction/jacobi.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace mirch {
@@ -113,8 +114,6 @@ bool decompose(const Matrix& g, const Matrix& c, const Row& b, const Row& initia
 }
 
 } // namespace
-
-bool ladder(const Circuit&, Results&, Stats&);
 
 bool modal(const Circuit& circuit, Results& results, Stats& stats) {
     if (circuit.opt.analysis != Analysis::Tran || !circuit.opt.given ||

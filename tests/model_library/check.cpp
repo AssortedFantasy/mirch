@@ -1,3 +1,5 @@
+#include "error.hpp"
+#include "stamp.hpp"
 #include "model_library.hpp"
 #include "mi.hpp"
 #include "session.hpp"

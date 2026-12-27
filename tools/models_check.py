@@ -46,10 +46,12 @@ def check(temp, family, param, ps):
     if levels != expected[family]:
         raise ValueError(f"mapped {family} to {levels}")
     moved = run(temp,[copy/"mirch"],offline=True)
-    if (moved["status"] != "ok" or moved["results"] != run(temp,cmd)["results"]
+    # Replaying archived examples must leave the public selection unchanged.
+    original = [kit/"mirch", kit/deck.name]
+    if (moved["status"] != "ok" or moved["results"] != run(temp,original)["results"]
             or not abs(moved["results"][crossing]["value"]*1e12 - ps) < 0.1):
         raise ValueError(f"wrong {family} crossing {moved}")
-    changed = run(temp, [*cmd,param])["results"]
+    changed = run(temp, [*original,param])["results"]
     if changed == moved["results"] or changed != run(temp,[copy/"mirch",deck,param],
                                                      offline=True)["results"]:
         raise ValueError(f"{family} overrides failed after relocation")
@@ -87,8 +89,53 @@ def check(temp, family, param, ps):
             raise ValueError("compare after relocation failed")
     # A failed rebuild must preserve the usable kit.
     run(temp,[*cmd,"--rebuild","--sources",temp/"absent"],"missing")
-    if moved["results"] != run(temp,cmd)["results"]:
+    if moved["results"] != run(temp,original)["results"]:
         raise ValueError(f"{family} example changed after failed setup")
+
+
+def check_public(temp):
+    sys.path.insert(0, str(ROOT/"python"))
+    from mirch import study
+
+    exe = ROOT/"out/mirch"
+    marker = ROOT/"out/models/active"
+    active = marker.read_text().strip() if marker.is_file() else "core"
+    version = run(temp, [exe, "--version", "--json"], offline=True)
+    expected = {"bsim4": active in ("models", "bsim4"), "osdi": active in ("models", "osdi")}
+    if any(version["models"][k] != v for k, v in expected.items()):
+        raise ValueError(f"{active} differs from installed solver {version['models']}")
+    if version["sha256"] != sha256(exe.read_bytes()).hexdigest():
+        raise ValueError("public executable differs from running solver")
+    if active == "core":
+        return
+    example = "mixed/buffer.cir" if active == "models" else f"{active}/inverter.cir"
+    deck = ROOT/"models"/example
+    decoy = temp/"models/ng/bsimcmg.osdi"
+    decoy.parent.mkdir(parents=True)
+    decoy.write_bytes(b"untrusted working directory")
+    actual = run(temp, [exe, deck, "--record"], offline=True)
+    with study(deck, mirch=exe, record=True) as design:
+        reply = design.ask().row
+        if (reply["results"] != actual["results"] or reply["record"]["build"] != version
+                or reply["record"].get("osdi") != actual["record"].get("osdi")):
+            raise ValueError("Python and CLI used different models or builds")
+    plan = temp/"cases.jsonl"
+    plan.write_text('["base"]\n')
+    study_cli = [sys.executable, ROOT/"tools/study.py"]
+    run(temp, [*study_cli, "run", "study.db", deck, plan, "--mirch", exe])
+    run(temp, [*study_cli, "replay", "study.db", "replay.db", "--mirch", exe])
+    if expected["osdi"]:
+        library = ROOT/"out/models/ng/bsimcmg.osdi"
+        if actual["record"]["osdi"] != dict(path=str(library), sha256=sha256(library.read_bytes()).hexdigest()):
+            raise ValueError("wrong default CMG module")
+        # Moving the executable next to an unrelated library must fail
+        # before dlopen. Ordinary decks and explicit bindings still work.
+        copy = temp/"mirch"
+        shutil.copy2(exe, copy)
+        run(temp, [copy, deck], error="Unexpected installed module SHA-256", offline=True)
+        run(temp, [copy, ROOT/"examples/filter.mi", "--experiment", "charge"], offline=True)
+        if run(temp, [copy, "--osdi", library, deck], offline=True)["results"] != actual["results"]:
+            raise ValueError("explicit module selection failed")
 
 
 if __name__ == "__main__":
@@ -101,5 +148,6 @@ if __name__ == "__main__":
                 raise ValueError("Run python3 tools/models.py first")
             for example in installed:
                 check(Path(directory), *example)
+            check_public(Path(directory))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
         sys.exit(f"Model example check failed. {e}")

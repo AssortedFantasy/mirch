@@ -1,8 +1,76 @@
-#include "mirch.hpp"
+#include "meter.hpp"
+#include "probe.hpp"
+#include "dc.hpp"
+#include "diode.hpp"
+#include "error.hpp"
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 
 namespace mirch {
+namespace {
+
+double device_current(const Circuit& c, const Device& d, const Vec& x, double t, const DCNodes* wide) {
+    auto drop = [&](int p, int n) {
+        return wide ? wide->drop(p,n) : get(x,p)-get(x,n);
+    };
+    const auto [p,n,cp,cn] = d.pin;
+    switch (d.kind) {
+    case Kind::R: return p == n ? 0 : (1/d.value)*drop(p,n);
+    case Kind::D: {
+        const auto [is, scale] = diode_data(d.model,c.opt.temp_c);
+        return diode_current(is,drop(p,n)/scale);
+    }
+    // These sources can still carry a terminal current when their
+    // output pins coincide, even though they then make no net KCL stamp.
+    case Kind::I: return d.source.at(t,d.value);
+    case Kind::G: return d.value*drop(cp,cn);
+    case Kind::F: return d.value*x.at(d.control);
+    default: throw Error("E_PROBE", "Unsupported current through " + d.name);
+    }
+}
+
+// A small device current can result from a drop between nearly equal
+// voltages. Translate the existing subtraction allowance to amperes.
+double current_roundoff(const Circuit& c, const Device& d, const Vec& x, double y, int copies) {
+    auto magnitude = [&](int p, int n) {
+        return p == n ? 0 : std::abs(get(x,p)) + std::abs(get(x,n));
+    };
+    const auto [p,n,cp,cn] = d.pin;
+    double scale = std::abs(y);
+    if (d.kind == Kind::R) scale += magnitude(p,n)/d.value/copies;
+    if (d.kind == Kind::G) scale += std::abs(d.value)*magnitude(cp,cn);
+    if (d.kind == Kind::D) {
+        const auto data = diode_data(d.model,c.opt.temp_c);
+        scale += magnitude(p,n)*((y+data.is/copies)/data.scale);
+    }
+    return 8 * std::numeric_limits<double>::epsilon() * scale;
+}
+
+// A current defined by a voltage drop inherits any unresolved change
+// in that drop. A prescribed current is independent of all solved nodes.
+bool affected(const Circuit& c, const Query& q, const Vec& exempted) {
+    if (q.device_current < 0) return read(exempted,q) != 0;
+    const auto& d = c.devices.at(q.device_current);
+    const auto [p,n,cp,cn] = d.pin;
+    if (d.kind == Kind::I) return false;
+    if (d.kind == Kind::F) return d.value && exempted.at(d.control) != 0;
+    if (d.kind == Kind::G) return d.value && get(exempted,cp) != get(exempted,cn);
+    return get(exempted,p) != get(exempted,n);
+}
+
+} // namespace
+
+double read_probe(const Circuit& c, const Query& q, const Vec& x, double t, const DCNodes* wide) {
+    double y;
+    if (q.device_current >= 0)
+        y = device_current(c,c.devices.at(q.device_current),x,t,wide) / q.current_copies;
+    else if (wide && !q.current) y = wide->drop(q.index,q.negative);
+    else y = read(x,q);
+    if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite sample for " + q.name);
+    return y;
+}
+
 string unit(const Query& q) {
     switch (q.metric) {
     case Metric::Rise:
@@ -50,16 +118,29 @@ void Meter::unresolved(double end, const Vec& exempted) {
     size_t settling = 0;
     for (size_t j = 0; j < results.size(); ++j) {
         const auto& q = circuit.queries[j];
-        double delta = read(exempted,q);
+        const bool gap = affected(circuit,q,exempted);
         if (q.metric == Metric::Settled) {
             auto& suffix = settlements[settling++];
-            if (delta != 0 && q.to > time && q.from < end) suffix.state = Settlement::Gap;
+            if (gap && q.to > time && q.from < end) suffix.state = Settlement::Gap;
             continue;
         }
-        if (delta == 0) continue;
+        if (!gap) continue;
         if (q.metric == Metric::Value && time < q.at && q.at < end)
             results[j].status = "unresolved_jump";
         if (arrivals[j].count >= q.count || q.to < time || end < q.from) continue;
+        // For a nonlinear current the voltage increment is insufficient.
+        // Test the actual current at the next accepted endpoint.
+        if (q.device_current >= 0) {
+            if (q.metric == Metric::Rise || q.metric == Metric::Fall)
+                arrivals[j].unresolved = true;
+            if (q.metric == Metric::Integral && q.from < end && q.to > time && q.from < q.to)
+                results[j].status = "unresolved_jump";
+            if ((q.metric == Metric::Min || q.metric == Metric::Max) &&
+                ((time < q.from && q.from < end) || (time < q.to && q.to < end)))
+                results[j].status = "unresolved_jump";
+            continue;
+        }
+        double delta = read(exempted,q);
         bool rise = q.metric == Metric::Rise && last[j] < q.level && last[j]+delta >= q.level;
         bool fall = q.metric == Metric::Fall && last[j] > q.level && last[j]+delta <= q.level;
         if (!rise && !fall) continue;
@@ -76,14 +157,17 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
     for (size_t j = 0; j < results.size(); ++j) {
         const auto& q = circuit.queries[j];
         auto& r = results[j];
-        const double y = read(x, q);
-        if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite sample for " + q.name);
+        const double y = read_probe(circuit,q,x,t);
+        auto roundoff = [&] {
+            if (q.device_current >= 0)
+                return current_roundoff(circuit,circuit.devices[q.device_current],x,y,q.current_copies);
+            return 8 * std::numeric_limits<double>::epsilon() *
+                   (std::abs(get(x,q.index)) + std::abs(get(x,q.negative)));
+        };
         const double prev = time < 0 ? y : last[j];
         last[j] = y;
         if (q.metric == Metric::Settled) {
-            double roundoff = 8 * std::numeric_limits<double>::epsilon() *
-                              (std::abs(get(x,q.index)) + std::abs(get(x,q.negative)));
-            settlements[settling++].segment(circuit.opt,q,r,begin,t,prev,y,roundoff,jump);
+            settlements[settling++].segment(circuit.opt,q,r,begin,t,prev,y,roundoff(),jump);
             continue;
         }
 
@@ -109,10 +193,9 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             // and seek evidence on the far side, even past the window.
             auto margin = [&] {
                 return circuit.opt.atol * (q.current ? 1e-3 : 1) +
-                       circuit.opt.rtol * std::abs(q.level) +
-                       8 * std::numeric_limits<double>::epsilon() *
-                           (std::abs(get(x,q.index)) + std::abs(get(x,q.negative)));
+                       circuit.opt.rtol * std::abs(q.level) + roundoff();
             };
+            const bool gap = std::exchange(edge.unresolved,false);
             if (edge.pending) {
                 double offset = q.metric == Metric::Rise ? y - q.level : q.level - y;
                 if (offset < 0) {
@@ -133,6 +216,10 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             bool hit = q.metric == Metric::Rise ? prev < q.level && y >= q.level
                                                 : prev > q.level && y <= q.level;
             if (!hit) continue;
+            if (gap && (edge.count+1 == q.count || q.from > begin || q.to < t)) {
+                r.status = "uncertain_crossing";
+                continue;
+            }
             const long double fraction = (static_cast<long double>(q.level) - prev) /
                                          (static_cast<long double>(y) - prev);
             const double event = std::lerp(begin, t, double(fraction));
@@ -158,11 +245,13 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         switch (q.metric) {
         case Metric::Min: case Metric::Max: {
             const double value = q.metric == Metric::Min ? std::min(ya, yb) : std::max(ya, yb);
-            // If the first sample wins, track the segment leaving it.
-            // A later tie must not erase the winning bracket.
+            // Prefer the segment leaving a winning initial sample only
+            // if the departing value also wins. After a jump at the left
+            // boundary a later tie must preserve the arriving limit.
             if ((q.metric == Metric::Min ? value < r.value : value > r.value) ||
-                (value == r.value && a == q.from && b > a)) {
+                (value == r.value && value == ya && a == q.from && b > a)) {
                 r.value = value;
+                r.extremum_at = value == ya ? a : b;
                 r.sampling[0] = {begin, t};
             }
             break;

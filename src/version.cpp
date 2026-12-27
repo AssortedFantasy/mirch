@@ -1,4 +1,5 @@
 #include "version.hpp"
+#include "error.hpp"
 #include "cli.hpp"
 
 #include <dlfcn.h>
@@ -73,6 +74,11 @@ const string& executable_hash() {
     return hash;
 }
 
+#ifndef MIRCH_BUILD_PROFILE
+#define MIRCH_BUILD_PROFILE "unknown"
+#define MIRCH_COMPILE_ID ""
+#endif
+
 #ifdef MIRCH_BSIM4
 constexpr bool bsim4 = true;
 #else
@@ -113,6 +119,8 @@ string version_json() {
     std::ostringstream out;
     out << R"({"schema":"mirch.version.v1","name":"Mirch","sha256":)" << json(executable_hash())
         << R"(,"compiler":)" << json(compiler)
+        << R"(,"profile":)" << json(MIRCH_BUILD_PROFILE)
+        << R"(,"compile_sha256":)" << json(MIRCH_COMPILE_ID)
         << R"(,"features":["mi","op","ac","tran","hb","stream","reuse","trace","sensitivity","record","bias","prebias","coupled_inductors","sin","physics_ir"])"
         << R"(,"models":{"diode":true,"bjt":true,"mos1":true,"bsim4":)" << std::boolalpha << bsim4
         << R"(,"osdi":)" << osdi << "}}";
@@ -128,7 +136,7 @@ int version_cli(int argc, char** argv) {
         if (argc == 2) std::cout << version_json() << '\n';
         else {
             const auto& hash = executable_hash();
-            std::cout << "Mirch  " << compiler << "\nSHA-256  " << hash
+            std::cout << "Mirch  " << compiler << "  " << MIRCH_BUILD_PROFILE << "\nSHA-256  " << hash
                       << "\nModels  diode, BJT, MOS level 1"
                       << "\nBSIM4  " << (bsim4 ? "yes" : "no")
                       << "\nBSIM-CMG and PSP103 via OSDI  " << (osdi ? "yes" : "no") << '\n';

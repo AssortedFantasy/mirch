@@ -4,6 +4,7 @@
 #include "magnetics.hpp"
 #include "mi.hpp"
 #include "physics_models.hpp"
+#include <algorithm>
 #include <cctype>
 
 #include <charconv>
@@ -217,7 +218,7 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
 }
 
 bool describe_binding(const mi::Design& d, const string& name) {
-    for (const auto& q : d.derived) if (q.name==name) {
+    for (const auto& q : d.circuit.derived) if (q.name==name) {
         std::cout << q.name << "  " << q.probe << "  [" << q.unit() << "]\n";
         return true;
     }
@@ -264,13 +265,17 @@ void describe_item(const Circuit& c, const string& name, bool typed) {
     };
     bool found = false;
     std::ostringstream out;
+    for (const auto& q : c.derived) if (matches(q.name)) {
+        out << q.name << "  " << q.probe << "  [" << q.unit() << "]\n";
+        found = true;
+    }
     for (const auto& q : c.queries) if (matches(q.name)) {
         out << q.name << "  " << question(q,c.opt.analysis) << "  [" << unit(q) << "]\n";
         found = true;
     }
     for (const auto& d : c.devices) if (matches(d.name)) {
         found = true;
-        static constexpr const char* types[] = {"R","C","L","V","I","D","NMOS","PMOS","G","E","T","NPN","PNP","Physics","K"};
+        static constexpr const char* types[] = {"R","C","L","V","I","D","NMOS","PMOS","G","E","T","NPN","PNP","Physics","K","F","H"};
         out << d.name << "  " << types[int(d.kind)] << "  " << d.origin << '\n';
         if (d.kind == Kind::K) {
             auto [a,b] = d.windings;
@@ -335,6 +340,9 @@ void describe_item(const Circuit& c, const string& name, bool typed) {
             if (c.opt.given && law.id == "moving_cap")
                 out << "  initial=" << engineering(d.ic, "V");
         }
+        else if (d.control >= 0)
+            out << "  control=" << c.names[d.control] << "  gain="
+                << (d.kind == Kind::H ? engineering(d.value,"Ohm",12) : number(d.value,12));
         else out << "  gain=" << d.value;
         out << '\n';
     }

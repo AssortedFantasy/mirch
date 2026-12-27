@@ -2,6 +2,8 @@
 
 #include "device_plan.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -21,6 +23,7 @@ struct CompactPair { unsigned char row, col; };
 
 template<class ModelHandle, size_t Capacity>
 struct CompactTask {
+    static constexpr size_t full_team = 512;
     std::shared_ptr<ModelHandle> handle;
     int n, node[Capacity];
     size_t df, dq, first;
@@ -92,8 +95,10 @@ struct CompactTeam {
         cpu_set_t allowed;
         if (sched_getaffinity(0, sizeof allowed, &allowed) == 0) cpu = CPU_COUNT(&allowed);
 #endif
-        // More lanes amortize wakeups on larger device populations.
-        unsigned cap = n < 512 ? std::min(4u, limit) : limit;
+        // Grow a medium OSDI team early only if the affinity mask
+        // leaves room beyond the team. Otherwise keep the smaller cap.
+        const size_t threshold = cpu > limit ? Task::full_team : 512;
+        unsigned cap = n < threshold ? std::min(4u, limit) : limit;
 #if defined(MIRCH_BSIM4) && defined(MIRCH_OSDI)
         // With both families in a single dispatch the per-lane work
         // includes their combined cost, even for a smaller population.
@@ -114,7 +119,6 @@ struct CompactTeam {
     using Clock = std::chrono::steady_clock;
     struct alignas(64) Worker {
         std::thread thread;
-        std::atomic<unsigned> done{0};
         size_t begin = 0, end = 0;
         Clock::duration elapsed{};
     };
@@ -173,6 +177,7 @@ private:
 
     void start_lanes(unsigned count) {
         lanes = count;
+        cursor.store(lanes, std::memory_order_relaxed);
         try {
             launch();
         } catch (const std::system_error&) {
@@ -182,28 +187,38 @@ private:
 
     void launch() {
         for (unsigned i = 1; i < lanes; ++i) {
-            workers[i].thread = std::thread([this,i] {
-                const unsigned spins = partner ? 1024u : 4096u;
-                unsigned last = 0;
-                while (true) {
+            workers[i].thread = std::thread([this] {
+                const unsigned spins = partner || lanes > 4 ? 1024u : 4096u;
+                for (;;) {
                     unsigned next;
-                    for (unsigned spin = 0; (next = epoch.load(std::memory_order_acquire)) == last; ++spin) {
+                    for (unsigned spin = 0; (next = cursor.load(std::memory_order_relaxed)) == lanes; ++spin) {
                         if (spin < spins) pause();
-                        else epoch.wait(last, std::memory_order_acquire);
+                        else cursor.wait(lanes, std::memory_order_relaxed);
                     }
                     if (next == stop) return;
-                    evaluate(i);
-                    last = next;
-                    workers[i].done.store(last, std::memory_order_release);
-                    workers[i].done.notify_one();
+                    claim(next);
                 }
             });
         }
     }
 
+    // A lane owns a disjoint range of mutable model handles. Any thread
+    // can evaluate it, once. A late wakeup can miss a dispatch entirely.
+    // Only a successful claim acquires the current buffers, even if the
+    // cursor has wrapped back to the same index on a later dispatch.
+    void claim(unsigned next) {
+        while (next < lanes) {
+            if (!cursor.compare_exchange_weak(next, next+1, std::memory_order_acquire,
+                                              std::memory_order_relaxed)) continue;
+            evaluate(next);
+            if (remaining.fetch_sub(1, std::memory_order_release) == 1) remaining.notify_one();
+            next = cursor.load(std::memory_order_relaxed);
+        }
+    }
+
     void retire() {
-        epoch.store(stop, std::memory_order_release);
-        epoch.notify_all();
+        cursor.store(stop, std::memory_order_release);
+        cursor.notify_all();
         for (auto& w : workers)
             if (w.thread.joinable()) w.thread.join();
         lanes = 1;
@@ -219,21 +234,22 @@ public:
             if (partner) partner(stop,x,s);
             return;
         }
-        unsigned next = epoch.load(std::memory_order_relaxed) + 1;
-        if (next == stop) next = 0;
         auto start = Clock::now();
         point = &x;
         system = &s;
-        epoch.store(next, std::memory_order_release);
-        epoch.notify_all();
+        // Reserve lane zero for the caller. It can finish unclaimed
+        // ranges itself instead of waiting for a descheduled worker.
+        remaining.store(lanes-1, std::memory_order_relaxed);
+        cursor.store(1, std::memory_order_release);
+        cursor.notify_all();
         evaluate(0);
-        for (unsigned i = 1; i < lanes; ++i) {
-            auto& done = workers[i].done;
-            unsigned value;
-            for (unsigned spin = 0; (value = done.load(std::memory_order_acquire)) != next; ++spin) {
-                if (spin < 1024) pause();
-                else done.wait(value, std::memory_order_acquire);
-            }
+        claim(cursor.load(std::memory_order_relaxed));
+        // All decrements are RMWs. Acquiring zero observes the writes
+        // from every completed lane before we release the stage buffers.
+        unsigned value;
+        for (unsigned spin = 0; (value = remaining.load(std::memory_order_acquire)); ++spin) {
+            if (spin < 1024) pause();
+            else remaining.wait(value, std::memory_order_acquire);
         }
         point = nullptr;
         system = nullptr;
@@ -243,7 +259,7 @@ public:
         // active lane. Neither case saves time for the caller.
         wall += Clock::now() - start;
         for (unsigned i = 0; i < lanes; ++i) work += workers[i].elapsed;
-        if ((next & 127) == 0) {
+        if ((++dispatches & 127) == 0) {
             // A short scheduling delay need not serialize a long solve.
             // Back off in serial windows while contention persists.
             if (wall * 10 >= work * 9) {
@@ -258,7 +274,9 @@ private:
     static constexpr unsigned stop = ~0u;
     unsigned cooldown = 0, backoff = 128;
     Clock::duration wall{}, work{};
-    alignas(64) std::atomic<unsigned> epoch{0};
+    unsigned dispatches = 0;
+    alignas(64) std::atomic<unsigned> cursor{0};
+    alignas(64) std::atomic<unsigned> remaining{0};
     const Vec* point = nullptr; // borrowed between release/acquire barriers
     System* system = nullptr;
 

@@ -1,3 +1,4 @@
+#include "error.hpp"
 #include "cli_help.hpp"
 #include "tolerance.hpp"
 #include "tolerance_net.hpp"

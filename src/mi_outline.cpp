@@ -1,3 +1,4 @@
+#include "error.hpp"
 #include "cli.hpp"
 #include "mi_ast.hpp"
 

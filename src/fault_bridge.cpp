@@ -1,5 +1,7 @@
 #include "fault_net.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <iostream>
 
 namespace mirch::faults {

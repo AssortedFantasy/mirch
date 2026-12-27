@@ -1,9 +1,13 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "error.hpp"
+#include "system.hpp"
 #include <iosfwd>
 
 namespace mirch {
+
+struct Circuit;
+struct Device;
 
 // Keep matrix coordinates typed until the caller can supply a circuit
 // name. A pivot identifies a column, a residual identifies a row.

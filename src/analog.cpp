@@ -1,5 +1,10 @@
+#include "error.hpp"
+#include "linear.hpp"
+#include "stamp.hpp"
 #include "regeneration.hpp"
 
+#include <algorithm>
+#include <complex>
 #include <cmath>
 #include <numbers>
 #include <iomanip>
@@ -30,7 +35,8 @@ struct Flow {
                 if (n == 2 || d.value <= 0) return false;
                 storage[n++] = &d;
                 break;
-            case Kind::I: case Kind::V: case Kind::R: case Kind::G: case Kind::E:
+            case Kind::I: case Kind::V: case Kind::R:
+            case Kind::G: case Kind::E: case Kind::F: case Kind::H:
                 break;
             default: return false;
             }

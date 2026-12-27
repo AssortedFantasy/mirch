@@ -1,6 +1,9 @@
 #pragma once
 
+#include "error.hpp"
 #include "compiled_plan.hpp"
+#include "device.hpp"
+#include <algorithm>
 
 namespace mirch::detail {
 

@@ -1,3 +1,4 @@
+#include "error.hpp"
 #include "session.hpp"
 #include "mi.hpp"
 

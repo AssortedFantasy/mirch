@@ -2,6 +2,7 @@
 
 #include "ac_ports.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <unordered_map>
 

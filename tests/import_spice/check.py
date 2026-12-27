@@ -15,8 +15,8 @@ from tools.import_spice import plan
 from tools.import_spice.host import review_sweep
 
 
-def run(binary, project, job=None):
-    command = subprocess.run([binary, "-"], input=project.native(job), text=True, capture_output=True)
+def run(binary, project, job=None, edits=()):
+    command = subprocess.run([binary, "-", *edits], input=project.native(job), text=True, capture_output=True)
     if command.returncode != 0:
         raise AssertionError((project.native(job), command.stdout, command.stderr))
     return {key: row["value"] for key, row in json.loads(command.stdout)["results"].items()}
@@ -79,6 +79,7 @@ R1 a 0 1k
 
     scales = plan("title\nR1 a 0 1M\nC1 a 0 1F\n.tran 1n 1u\n.end")
     assert "0.001" in scales.native() and "1E-15" in scales.native(), scales
+    assert "1E-18" in plan("scale\nI1 x 0 1A\nR1 x 0 1\n.op\n.end").native()
     for pf, result in sweep(binary):
         tau = pf * 1e-9
         x = 20e-9 / tau
@@ -89,6 +90,181 @@ R1 a 0 1k
             assert math.isclose(result["half"]["value"], half, rel_tol=1e-6)
         else:
             assert result["half"]["status"] == "no_crossing_in_window"
+
+
+def controlled(binary):
+    source = """Current controlled signed gains
+Vrail rail 0 1
+Xone rail a b 0 pair
+Xtwo rail c d 0 pair ratio=-3 trans=-2k
+.subckt pair pos outi outv neg params: ratio=2 trans=1k
+Fmirror outi neg VSENSE {ratio}
+Hread outv neg Vsense {trans}
+Vsense pos x 0
+Rin x neg 1k
+Rload outi neg 1k
+.ends
+.op
+.end
+"""
+    result = run(binary, plan(source))
+    # Each sense source carries +1 mA. F sinks from its first pin,
+    # H imposes its positive voltage on the first pin.
+    for node, volts in zip("abcd", (-2, 1, 3, -2), strict=True):
+        assert math.isclose(result["node_" + node], volts), result
+    for before, after in [
+        ("VSENSE", "Vrail"), ("VSENSE", "E1"), ("VSENSE", "Xone.Vsense"),
+        ("VSENSE", "POLY(1) Vsense"), ("Vsense {trans}", "Vsense 1k extra"),
+        ("trans=-2k", "trans=20pF"), ("ratio=-3", "ratio=2kOhm"),
+    ]:
+        refused(plan(source.replace(before, after)))
+
+
+def scopes(binary):
+    base = Path(__file__).parent
+    source = (base / "scoped.cir").read_text()
+    project = plan(source)
+    assert project.statements[7].scope == "subckt pair"
+    assert "Xone in left 0 Pair top={base}" in project.native()
+    assert ".param base=3E+3 rail=1" in project.native()
+    for edit, expected in [((), (.25, .5, 1/3)), (("base=4k",), (.2, .5, 1/3)),
+                           (("Xtwo.top=9k",), (.25, .1, 1/3)),
+                           (("Xone.Xinner.bot=3k",), (.5, .5, 1/3))]:
+        result = run(binary, project, edits=edit)
+        for name, value in zip(("left", "right", "center"), expected, strict=True):
+            assert math.isclose(result["node_" + name], value), (edit, result)
+    for before, after in [
+        ("base=3kOhm", "base=3pF"), ("base=3kOhm", "base=0"),
+        ("base=3kOhm", "base={rail*3k}"), ("base=3kOhm", "base={alias} alias={base}"),
+        ("base=3kOhm", "base=3k BaSe=4k"), ("base=3kOhm", "base=3k temper=27"),
+        ("top={base}", "top={unknown}"), ("top={base}", "top={link}"),
+        ("top={base}", "top=0"), ("top={base}", "top=1k TOP=2k"),
+        ("top={base}", "link=2k"), ("top={base}", "m=3"),
+        ("Xtwo", "xone"), ("Xtwo in right", "Xtwo right"),
+        ("Xtwo in right 0 Pair", "Xtwo in right 0 missing"),
+        ("pair p y n", "pair p P n"), ("pair p y n", "pair p y 0"),
+        ("divider pull={link}", "pair top={link}"), ("Rhi", "Rlo"),
+        (".ends pair", ".ends divider"), (".ends pair", ""),
+        ("Rhi p", ".include library.inc\nRhi p"), ("Rhi p", ".op\nRhi p"),
+        ("Rhi p", ".subckt inner x y\nRhi p"), ("Rhi p", "A1 p"),
+        ("Rhi p", ".param pull=2k\nRhi p"), ("Rhi p", "Rhi p  global.nodes"),
+    ]:
+        edited = plan(source.replace(before, after))
+        assert edited.status == "blocked", (before, after, edited)
+        refused(edited)
+
+    private = source.replace("Rlo tap n {bot}", "Rlo tap mid {bot}\nRtail mid n 1k")
+    private = private.replace(".op", ".op\n.print op v(Xtwo.Xinner.mid)")
+    assert math.isclose(run(binary, plan(private))["print_18_1"], 1/3)
+    for path in ("Xtwo.Xinner.tap", "Xtwo.mid", "Xbad.Xinner.mid", "Xtwo.Xinner.0"):
+        refused(plan(private.replace("Xtwo.Xinner.mid", path)))
+
+    # An unbound child reference may resolve to the caller in ngspice,
+    # but native free references always resolve to a global parameter.
+    captured = source.replace("rail=1V", "rail=1V top=2k").replace("tap {pull}", "tap {top}")
+    blocked = plan(captured)
+    assert blocked.status == "blocked" and "capture" in blocked.statements[7].detail, blocked
+    refused(blocked)
+
+
+def pullup(binary):
+    base = Path(__file__).parent
+    # Both readings are on the exponential tail after the rail finishes
+    # ramping. Its unknown initial amplitude and time origin cancel.
+    for variant in ("", "-param", "-subckt", "-pair"):
+        project = plan((base / f"pullup{variant}.cir").read_text())
+        result = run(binary, project)
+        duration = result["duration"] if variant == "-pair" else result["high"] - result["low"]
+        assert math.isclose(duration, 2000 * 150e-12 * math.log(7/3), rel_tol=1e-9)
+    edited = (base / "pullup-param.cir").read_text().replace("rp=2k", "rp=3k")
+    result = run(binary, plan(edited))
+    assert math.isclose(result["high"] - result["low"], 3000 * 150e-12 * math.log(7/3))
+
+
+def parameterized(binary):
+    source = """Refactor the drive, measurement and analysis together
+.param high=3.3V trigger=.99V target=2.31V step=1n stop=3u delay=10n rise=1n
+Vrail rail 0 pulse(0 {high} {delay} {rise} {rise} 10u 20u)
+Rpull rail sda 2k
+Cbus sda 0 150p
+.tran {step} {stop}
+.meas tran duration trig v(sda) val={trigger} rise=1 targ v(sda) val={target} rise=1
+.end
+"""
+    project = plan(source)
+    assert ".tran to={stop} maxstep={step}" in project.native()
+    for high, target in [(3.3, 2.31), (4.2, 2.7)]:
+        edits = (f"high={high}", f"target={target}")
+        expected = 300e-9 * math.log((high - .99)/(high - target))
+        assert math.isclose(run(binary, project, edits=edits)["duration"], expected)
+    for before, after in [
+        ("step=1n", "step=1u"), ("rise=1n", "rise=0"), ("rise=1n", "rise=1V"),
+        ("high=3.3V", "high=33pF"), ("val={trigger}", "val={unknown}"),
+        ("target=2.31V", "target=1mA"), ("pulse(0", "DC 3.3 pulse({high}"),
+        ("{step} {stop}", "{step} {stop} 0 {unknown}"), ("stop=3u", "stop={step*1000}"),
+    ]:
+        refused(plan(source.replace(before, after)))
+
+
+def edges(binary):
+    base = Path(__file__).parent
+    separate = run(binary, plan((base / "second.cir").read_text()))
+    assert math.isclose(separate["high"] - separate["low"], 2.4e-9)
+    source = (base / "second-pair.cir").read_text()
+    project = plan(source)
+    assert project.jobs[0].requests == [5] and project.statements[3].end_line == 6
+    assert ".measure duration trig v(x) rise=2 level=0.2 targ v(x) rise=2 level=0.8" in project.native()
+    for edited, start, stop in [
+        (source, 10.8, 13.2),
+        (source.replace("rise=2", "RISE = 1"), 1.2, 1.8),
+        (source.replace("0.8 rise=2", "0.8 rise=1"), 10.8, 1.8),
+        (source.replace("0.2 rise=2", "0.2 fall=1"), 3.8, 13.2),
+        (source.replace("v(x) val=0.2 rise=2", "i(Vsrc) val=-200u fall=2"), 10.8, 13.2),
+    ]:
+        result = run(binary, plan(edited))
+        assert math.isclose(result["duration.trig"], start * 1e-9), result
+        assert math.isclose(result["duration.targ"], stop * 1e-9), result
+        assert math.isclose(result["duration"], (stop - start) * 1e-9), result
+    missing = plan(source.replace("0.8 rise=2", "0.8 rise=3"))
+    command = subprocess.run([binary, "-"], input=missing.native(), text=True, capture_output=True)
+    assert command.returncode == 1
+    result = json.loads(command.stdout)
+    assert result["solve"] == "ok" and result["status"] == "incomplete", result
+    assert result["results"]["duration.trig"]["status"] == "ok", result
+    for key in ("duration.targ", "duration"):
+        assert result["results"][key] == {"status": "no_crossing_in_window", "unit": "s"}, result
+    # The reference pin is grounded only at the X call, and the sense
+    # polarity can be reversed. Check both exposed and private nodes.
+    nested = source.replace("Vsrc x 0", ".subckt ramp p n\nVsrc p n").replace(
+        "R1 x 0 1k", "R1 p n 1k\n.ends ramp\nXdrive x 0 ramp")
+    assert math.isclose(run(binary, plan(nested))["duration"], 2.4e-9)
+    tangent = nested.replace("2n 1 3n 1", "2n 0.2 3n 0")
+    refused(plan(tangent))
+    refused(plan(tangent.replace("Xdrive x 0", "Xdrive 0 x").replace("val=0.2", "val=-0.2")))
+    private = tangent.replace("Vsrc p n", "Vsrc mid n").replace("R1 p n", "R1 mid n")
+    refused(plan(private.replace("v(x)", "v(Xdrive.mid)")))
+    wrapped = tangent.replace("Xdrive x 0 ramp", "Xdrive x 0 wrap\n.subckt wrap a b\nX1 a b ramp\n.ends")
+    when = wrapped.split(".meas")[0] + ".meas tran low when v(x)=0.2 rise=1\n.end"
+    # A 0.1 V bias shifts the tangent to 0.3 V. The single-ended
+    # probe cannot compare its threshold directly to source arguments.
+    biased = when.replace("Xdrive x 0", "Vbias ref 0 0.1\nXdrive x ref").replace("=0.2", "=0.3")
+    for deck in (wrapped, when, biased, when.replace("v(x)=0.2", "v(x,0)=0.3")):
+        partial = plan(deck)
+        assert partial.status == "partial", partial
+        refused(partial)
+    for before, after, side in [
+        ("rise=2", "rise=0", "TRIG"), ("rise=2", "rise=-1", "TRIG"),
+        ("rise=2", "rise=LAST", "TRIG"), ("rise=2", "cross=2", "TRIG"),
+        ("val=0.2", "val=0.2 td=2n", "TRIG"), ("val=0.2", "val=0.2 rise=1", "TRIG"),
+        ("val=0.8", "val=0.8 from=1n", "TARG"), ("val=0.8", "", "TARG"),
+        ("targ v(x)", "targ v(x,0)", "TARG"), ("targ v(x)", "targ v(missing)", "TARG"),
+        ("targ", "targ targ", "TARG"), ("val=0.8 rise=2", "val=0.8", "TARG"),
+        # A tangent at 2 ns can count as an arrival before a later clean rise.
+        ("2n 1 3n 1", "2n 0.2 3n 0", "TRIG"),
+    ]:
+        edited = plan(source.replace(before, after))
+        assert edited.status == "partial" and side in edited.statements[3].detail, edited
+        refused(edited)
 
 
 def gain(binary):
@@ -179,6 +355,24 @@ write none.raw all
             changed = data.replace(before, after)
             refused_review(changed, expected_sha256=sha256(changed).hexdigest(), external=external)
 
+    # Keep the caller's sweep independent of a similarly named component value.
+    scoped = b"""Caller frequency
+.param import_hz=1k
+V1 in 0 AC 1
+Xload in out 0 divider
+.subckt divider p y n
+Rhi p y {import_hz}
+Rlo y n 1k
+.ends
+.ac lin 3 1 3
+.end
+"""
+    grid = review_sweep(scoped, expected_sha256=sha256(scoped).hexdigest(), external={})
+    assert grid.parameter != "import_hz"
+    out = subprocess.run([binary, "-", grid.edits()[-1]], input=grid.native,
+                         text=True, capture_output=True, check=True)
+    assert json.loads(out.stdout)["results"]["node_out_real"]["value"] == .5
+
     assert dc.points == (1e-3, .5e-3, 0, -.5e-3, -1e-3)
     for edit, expected in zip(dc.edits(), (2, 1, 0, -1, -2), strict=True):
         out = subprocess.run([binary, "-", edit], input=dc.native, text=True,
@@ -256,5 +450,10 @@ end
 if __name__ == "__main__":
     inert()
     standalone(sys.argv[1])
+    controlled(sys.argv[1])
+    scopes(sys.argv[1])
+    pullup(sys.argv[1])
+    parameterized(sys.argv[1])
+    edges(sys.argv[1])
     gain(sys.argv[1])
     host(sys.argv[1])

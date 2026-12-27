@@ -1,6 +1,7 @@
 // Exercise the same mutable CMG handles through both stamp paths.
 #include "device_plan.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -22,10 +23,10 @@ void compare(const System& a, const System& b) {
         throw Error("E_TEST","CMG plan disagrees with the ordered scalar stamp");
 }
 
-Circuit bank(bool contacts) {
+Circuit bank(bool contacts, int count = 64) {
     Circuit c;
     c.opt.analysis = Analysis::Tran;
-    c.nodes = 67;
+    c.nodes = count+3;
     for (int j = 0; j < c.nodes; ++j) c.names.push_back("v" + std::to_string(j));
     Device d;
     d.model.name = "nf";
@@ -35,10 +36,10 @@ Circuit bank(bool contacts) {
             {"rdsmod",contacts}, {"rgatemod",contacts}, {"rgext",5}});
     d.l = 30e-9;
     d.nfin = 3;
-    for (int j = 0; j < 64; ++j) {
+    for (int j = 0; j < count; ++j) {
         d.name = "M" + std::to_string(j);
         d.kind = contacts && j%2 ? Kind::PMOS : Kind::NMOS;
-        d.pin = {64,j,65,66};
+        d.pin = {count,j,count+1,count+2};
         if (contacts && j%4 == 0) d.pin = {j,j,-1,-1};
         c.devices.push_back(d);
     }
@@ -78,7 +79,7 @@ void exercise(const Circuit& c, const string& first) {
         if (k == 5 || k == 135) {
             const Vec saved = x;
             x[1] = infinity;
-            x[62] = std::numeric_limits<double>::quiet_NaN();
+            x[c.devices.size()-2] = std::numeric_limits<double>::quiet_NaN();
             try {
                 plan.evaluate(x,0,trial,&scale);
                 throw Error("E_TEST","accepted nonfinite CMG biases");
@@ -106,6 +107,9 @@ int main(int argc, char** argv) try {
     // Repartition after setup. One handle can now appear in multiple lanes.
     std::rotate(c.devices.begin(),c.devices.begin()+4,c.devices.end());
     exercise(c,"M62");
+    // Cross the large-team threshold with uneven ranges. Check errors
+    // in the first and last range and reuse both buffers after each.
+    exercise(bank(true,257),"M1");
 } catch (const std::exception& e) {
     std::cerr << e.what() << "\nReplay out/osdi-plan-test $OSDI\n";
     return 1;

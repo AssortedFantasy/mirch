@@ -1,6 +1,9 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "circuit.hpp"
+#include "result.hpp"
+#include "stats.hpp"
+#include <functional>
 #include <map>
 
 namespace mirch {
@@ -9,6 +12,7 @@ namespace mirch {
 // observe in the circuit and leave the solver choice open.
 enum class Strategy { Auto, Generic, Fold, Feed, Logic, Memory, Extract, StageCharge };
 
+struct TransientProfile;
 struct Request {
     Strategy strategy = Strategy::Auto;
     bool reuse = false;
@@ -16,6 +20,7 @@ struct Request {
     vector<int> trace_probes; // primitive observation indices, empty for all unknowns
     double trace_from = 0, trace_to = infinity;
     vector<std::pair<int,int>> races; // indices in this circuit's primitive queries
+    TransientProfile* profile = nullptr;
     bool specialized() const { return strategy != Strategy::Auto && strategy != Strategy::Generic; }
 };
 

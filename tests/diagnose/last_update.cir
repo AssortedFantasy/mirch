@@ -1,0 +1,9 @@
+* The unloaded MOS gate needs 500 V. Even a 302 V correction
+* leaves a tiny KCL error through 5e21 ohms. Sense targets 50 V.
+Iin 0 gate 1e-19
+R1 gate 0 5e21
+Iref 0 sense 5e-16
+Rref sense 0 1e17
+M1 0 gate 0 0 nn
+.model nn nmos (vto=0.6)
+.tran to=1n init=given

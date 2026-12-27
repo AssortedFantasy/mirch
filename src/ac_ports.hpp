@@ -1,6 +1,10 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "circuit.hpp"
+#include "linear.hpp"
+#include "result.hpp"
+#include <complex>
+#include <functional>
 
 namespace mirch {
 using Phasor = std::complex<double>;

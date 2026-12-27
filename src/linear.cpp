@@ -1,7 +1,8 @@
-#include "mirch.hpp"
-#include "compiled_plan.hpp"
+#include "linear.hpp"
+#include "csc.hpp"
 #include "diagnose.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <numeric>
@@ -799,7 +800,8 @@ struct Sparse {
 
     // Triangular scatter into one column. The reach set supplies a complete
     // list of rows to visit and clear, even when an update cancels to zero.
-    template<bool fixed, bool cache = false> bool update(const Matrix& a, int k) {
+    template<bool fixed, bool cache = false>
+    bool update(const Matrix& a, int k, bool* broke_tie = nullptr) {
         int j = order[k];
         Column& c = columns[k];
         for (int t = a.col[j]; t < a.col[j+1]; ++t) {
@@ -847,13 +849,24 @@ struct Sparse {
         // On replay reject a weak saved pivot and rebuild with new row
         // choices. A fresh factorization includes the pivot in the tail.
         double peak = 0;
-        size_t best = c.split;
+        size_t best = c.split, first = best;
         for (size_t t = c.split; t < c.end; ++t) {
-            double z = std::abs(x[terms[t].index]);
-            if (z > peak) { peak = z; best = t; }
+            int i = terms[t].index;
+            double z = std::abs(x[i]);
+            if (z > peak) { peak = z; first = best = t; }
+            else if (broke_tie && z == peak && z != 0) {
+                // A branch can stamp equal and opposite coefficients at a
+                // shared terminal and a private contact. Break exact ties
+                // by least cancellation first, then shortest original row.
+                int p = terms[best].index;
+                auto width = [&](int r) { return a.starts[r+1] - a.starts[r]; };
+                if (scale[i] < scale[p] || (scale[i] == scale[p] && width(i) < width(p)))
+                    best = t;
+            }
         }
         if (!fixed) {
             if (peak == 0) singular(j);
+            if (broke_tie && first != best) *broke_tie = true;
             c.row = terms[best].index;
             terms[best] = terms.back();
             terms.pop_back();
@@ -919,12 +932,26 @@ struct Sparse {
             position.resize(n);
             for (int k = 0; k < n; ++k) position[order[k]] = k;
         }
+        // A tie can change cancellation in a later column. If that pivot
+        // fails, retry once with the first maximum in each column. Reuse
+        // the ordering and its scratch space, rebuilding all factor data.
+        bool broke_tie = false;
+        try {
+            eliminate(a, stats, degree, &broke_tie);
+        } catch (const LinearFailure& e) {
+            if (!broke_tie || e.code != "E_SINGULAR") throw;
+            ++stats.factors;
+            eliminate(a, stats, degree, nullptr);
+        }
+    }
+
+    void eliminate(const Matrix& a, Stats& stats, vector<int>& scan, bool* broke_tie) {
+        int n = a.n;
         x.assign(n, 0);
         scale.assign(n, 0);
         terms.clear();
         terms.reserve(a.row.size());
         vector<int> rank(n, -1), seen(n, -1), free_rows;
-        auto& scan = degree;  // ordering is finished, reuse its storage
         struct Frame { int col, left; size_t next; };
         vector<Frame> stack;
         for (int k = 0; k < n; ++k) {
@@ -964,7 +991,7 @@ struct Sparse {
             for (int i : free_rows) terms.push_back({i});
             c.end = terms.size();
             ++stats.factor_columns;
-            update<false>(a, k);
+            update<false>(a, k, broke_tie);
             rank[c.row] = k;
             // Suppose this DFS reached pivot p and the new pivot row
             // occurs in L(:,p). All still-free rows in L(:,p) occur in

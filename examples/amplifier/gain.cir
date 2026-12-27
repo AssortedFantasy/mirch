@@ -1,0 +1,7 @@
+* Loaded follower, unit AC about 200 mV.
+.include "follower.inc"
+Vin in 0 .2 ac 1
+.ac freq=500k
+.measure gain v(out) mag
+.measure phase v(out) phase
+.end

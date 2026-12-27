@@ -1,3 +1,4 @@
+#include "error.hpp"
 #include "prepared.hpp"
 
 #include <cassert>

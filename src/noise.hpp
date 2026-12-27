@@ -1,6 +1,10 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "circuit.hpp"
+#include "stability.hpp"
+#include "stats.hpp"
+#include <complex>
+#include <functional>
 #include <optional>
 
 namespace mirch {
@@ -57,6 +61,7 @@ struct NoiseReport {
     vector<string> sources;
     vector<NoiseTrace> traces;
     vector<NoiseCross> cross;
+    Stability stability;
 };
 
 NoiseReport noise_sweep(const Circuit&, const NoiseRequest&, Stats&);

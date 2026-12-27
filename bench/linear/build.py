@@ -84,8 +84,11 @@ def build():
     parser.add_argument('--include', type=Path, help='directory containing klu.h')
     parser.add_argument('--lib', type=Path, help='directory containing libklu.so')
     parser.add_argument('--compiler', default='g++')
+    parser.add_argument('-j', '--jobs', type=int, default=4, help='parallel Make jobs (default 4)')
     parser.add_argument('--ngbuild', type=Path, help='configured ngspice tree for BSIM4')
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error('expected one or more build jobs')
     build_dir = BUILD/'bsim4' if args.ngbuild else BUILD
     build_dir.mkdir(parents=True, exist_ok=True)
     solver = instrument(build_dir)
@@ -98,7 +101,7 @@ def build():
     obj = 'out/bsim/' if args.ngbuild else 'out/'
     objects = [obj+p.stem+'.o' for p in sorted((ROOT/'src').glob('*.cpp'))
                if p.stem not in ('main', 'linear', 'transient')]
-    make = ['make', '-s', '-j4', 'CXX='+args.compiler]
+    make = ['make', '-s', f'-j{args.jobs}', 'CXX='+args.compiler]
     flags = [args.compiler, '-std=c++20', '-O3', '-g', '-Wall', '-Wextra', '-Isrc',
              '-Ibench/linear', '-iquote'+str(build_dir)]
     if args.ngbuild:
@@ -106,7 +109,7 @@ def build():
         make.extend(['NGBUILD='+str(args.ngbuild.resolve()), 'out/mirch-bsim4'])
         flags.extend(['-DMIRCH_BSIM4', '-pthread'])
     else:
-        make.append('out/mirch')
+        make.append('out/mirch-core')
     subprocess.run(make, cwd=ROOT, check=True)
     link = [*objects, '-ldl', *klu]
     subprocess.run([*flags, 'bench/linear/replay.cpp', *link, '-o', str(build_dir/'replay')],

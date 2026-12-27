@@ -1,4 +1,5 @@
 #include "compiled_plan.hpp"
+#include "stamp.hpp"
 #include "dc.hpp"
 #include "magnetics.hpp"
 #include "bipolar.hpp"
@@ -568,7 +569,10 @@ struct CompiledPlan::Impl {
         };
         for (size_t idx = 0; idx < c.devices.size(); ++idx) {
             const auto& d = c.devices[idx];
-            const auto [p, n, cp, cn] = d.pin;
+            auto [p, n, cp, cn] = d.pin;
+            // The compiled linear kernels accept any MNA column. Lower
+            // current controls here, keeping branches out of node graphs.
+            if (d.control >= 0) cp = d.control;
             if ((d.kind == Kind::C || d.kind == Kind::L) && d.source.wave != Wave::DC)
                 throw Error("E_MODEL", d.name + " requires time-dependent storage stamping");
             switch (d.kind) {
@@ -615,13 +619,13 @@ struct CompiledPlan::Impl {
             case Kind::I:
                 if (p != n) isources.push_back({p, n, d.value, &d});
                 break;
-            case Kind::G:
+            case Kind::F: case Kind::G:
                 if (p != n && cp != cn) {
                     vccs.push_back({p, n, cp, cn, d.value});
                     push_pair(fixed_f_entries, p, n, cp, cn, d.value);
                 }
                 break;
-            case Kind::E: {
+            case Kind::H: case Kind::E: {
                 int k = d.branch;
                 vcvs.push_back({p, n, cp, cn, k, d.value});
                 if (p != n) {

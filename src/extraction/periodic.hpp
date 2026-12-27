@@ -1,5 +1,7 @@
 #pragma once
 #include "extraction/spectrum.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace mirch::extraction {
 

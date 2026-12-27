@@ -1,5 +1,5 @@
 #include "version.hpp"
-#include "mirch.hpp"
+#include "error.hpp"
 #include <cassert>
 
 int main() {

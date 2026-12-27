@@ -56,8 +56,10 @@ port gives about 2.041 pA/√Hz total referred to that input.
   add no fluctuations of their own. The CLI rejects semiconductor models
   with `E_NOISE_MODEL`. Transmission lines, compact cascades and
   synchronized replicas return `E_NOISE_UNSUPPORTED`. The experiment
-  assumes stationary small-signal operation. It does not establish
-  stability or cover periodically switched or quantum noise.
+  assumes stationary small-signal operation. Read `stability.status`
+  before using a stationary noise budget. Two circuits can give
+  [identical spectra with opposite startup](stability.md).
+  Periodically switched and quantum noise remain outside this model.
 
 Taking two samples at different times? The
 [thermal sample experiment](samples.md) integrates the entire classical

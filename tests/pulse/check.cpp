@@ -1,10 +1,9 @@
-#include "mirch.hpp"
+#include "analysis.hpp"
 
 #include <cassert>
 #include <cmath>
 
 using namespace mirch;
-namespace mirch { bool rc_pulse(const Circuit&, Results&, Stats&); }
 
 int main() {
     Circuit c = parse("tests/pulse/billion.cir");

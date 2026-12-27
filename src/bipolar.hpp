@@ -1,10 +1,12 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "device.hpp"
 
 #include <string_view>
 
 namespace mirch {
+
+struct DeviceOutput;
 
 // Level-1 modified Gummel-Poon card. Zero VAF/VAR and IKF/IKR turn
 // off the corresponding Early and high-injection corrections.

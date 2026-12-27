@@ -1,9 +1,13 @@
 #include "noise.hpp"
+#include "analysis.hpp"
+#include "stamp.hpp"
 #include "noise_gain.hpp"
 #include "noise_contour.hpp"
 #include "ac_ports.hpp"
 #include "deck_source.hpp"
 
+#include <algorithm>
+#include <complex>
 #include <cmath>
 #include <numbers>
 #include <unordered_set>
@@ -396,6 +400,7 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
             }
         }
     }
+    report.stability=equilibrium_stability(c);
     return report;
 }
 } // namespace mirch

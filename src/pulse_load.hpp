@@ -1,5 +1,6 @@
 #pragma once
 
+#include "device.hpp"
 #include "pulse_wave.hpp"
 
 namespace mirch::pulse {

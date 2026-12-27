@@ -50,3 +50,13 @@ with tempfile.TemporaryDirectory() as tmp:
            stdin=native)
     labels, *samples = rows(missing)
     assert labels == ["time", "delta[V]"] and samples and all(float(s[1]) == -2 for s in samples)
+
+    # A diode has no separate branch variable. Save its physical current
+    # while leaving the peak measurement and its accepted sample intact.
+    clip = Path(tmp, "pad.csv")
+    report = record("tests/current/pad.cir", "--trace", clip, "--trace-window", "1u", "2u",
+                    "--trace-probe", "peak", "--trace-probe", "feed")
+    labels, *samples = rows(clip)
+    assert labels == ["time", "peak[A]", "feed[A]"]
+    assert max(float(row[1]) for row in samples) == report["results"]["peak"]["value"]
+    assert max(float(row[2]) for row in samples) > 0.003

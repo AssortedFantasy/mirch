@@ -1,0 +1,17 @@
+Three divider loads share the same definitions
+.param base=3kOhm rail=1V
+V1 in 0 {rail}
+Xone in left 0 Pair top={base}
+Xtwo in right 0 Pair
+Xthree in center 0 Pair top=2k
+.subckt pair p y n params: top=1k
+.param link={top}
+Xinner p y n divider pull={link}
+.ends pair
+.subckt divider p tap n params: pull=4k
+.param bot=1k
+Rhi p tap {pull}
+Rlo tap n {bot}
+.ends
+.op
+.end

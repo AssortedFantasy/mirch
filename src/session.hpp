@@ -1,11 +1,14 @@
 #pragma once
 #include "experiment_links.hpp"
 #include "input_files.hpp"
-#include "mirch.hpp"
+#include "circuit.hpp"
+#include "result.hpp"
+#include "stats.hpp"
 
 namespace mirch {
 namespace mi { struct Design; }
 struct Sensitivity;
+struct Stability;
 
 // Resolve private voltages and branch probes once for every active family.
 void prepare_models(Circuit&);
@@ -29,6 +32,7 @@ public:
     void prepare_models(Circuit&);
     const string& mode() const { return action; }
     bool measure(const Circuit& circuit, Results& results, Stats& stats, bool generic = false);
+    Stability stability(const Circuit&);
     bool measure_sensitivity(const Circuit& circuit, Sensitivity& result,
                              bool compact_geometry = false,
                              const ExperimentLinks* links = nullptr,

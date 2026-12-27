@@ -1,6 +1,7 @@
 #pragma once
 
-#include "mirch.hpp"
+#include "circuit.hpp"
+#include "linear.hpp"
 
 namespace mirch {
 

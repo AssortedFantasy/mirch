@@ -1,9 +1,12 @@
-#include "mirch.hpp"
+#include "error.hpp"
+#include "analysis.hpp"
 #include "extraction/spectrum.hpp"
 #include "extraction/reduced.hpp"
 #include "extraction/rank_one.hpp"
 #include "extraction/timeline.hpp"
 #include "extraction/periodic.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace mirch {
 namespace {

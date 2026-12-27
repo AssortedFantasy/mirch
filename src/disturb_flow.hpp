@@ -1,5 +1,5 @@
 #pragma once
-#include "mirch.hpp"
+#include "analysis.hpp"
 
 namespace mirch {
 bool disturb_flow(const Circuit&, const Sample&, double threshold, Stats&);

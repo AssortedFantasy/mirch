@@ -1,7 +1,9 @@
 #include "nodal_linear.hpp"
+#include "stamp.hpp"
 #include "diagnose.hpp"
 #include "physics_models.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 
