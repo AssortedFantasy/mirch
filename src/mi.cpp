@@ -59,7 +59,9 @@ Design bind_program(Program& program, const Overrides& set, const vector<string>
         if (slot == args.end()) args.push_back(std::move(edit));
         else *slot = std::move(edit);
     }
-    auto design = elaborate(program, physical, wrt);
+    const bool wrt_freq = analysis && analysis->expr.text == "ac" && !wrt.empty() &&
+        (wrt == analysis->name + ".freq" || wrt == "ac.freq");
+    auto design = elaborate(program, physical, wrt_freq ? string() : wrt);
     for (const auto& edit : program.section_edits)
         if (design.parameters.contains(edit.first))
             throw Error("E_OVERRIDE", "Ambiguous model section and quantity " + edit.first);
@@ -69,7 +71,17 @@ Design bind_program(Program& program, const Overrides& set, const vector<string>
                         analysis->name + "." + field + " for the solver or rename the physical '" +
                         target.substr(0, target.rfind('.')) + "' instance");
     }
+    if (wrt_freq && design.parameters.contains(wrt))
+        throw Error("E_SENSITIVITY", "Ambiguous " + wrt + ". Use " +
+                    analysis->name + ".freq for the AC frequency or rename the physical '" +
+                    wrt.substr(0, wrt.rfind('.')) + "' instance");
     bind_experiment(program, design);
+    if (wrt_freq) {
+        design.edit.name = wrt;
+        design.edit.unit = "Hz";
+        design.edit.nominal = design.circuit.opt.freq;
+        design.links.push_back({wrt, analysis->name, "freq", ExperimentUse::Frequency, 1.0L});
+    }
     return design;
 }
 

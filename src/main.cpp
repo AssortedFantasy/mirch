@@ -262,19 +262,23 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
         }
         solving = true;
         if (flags.gradients) {
-            auto grad = sensitivity(full,flags.strategy == Strategy::Feed,flags.geometry,
-                                    data.typed() ? &data.design()->links : nullptr,
-                                    flags.wrt.empty() ? nullptr : &data.design()->edit);
-            if (data.typed()) complete_gradients(full,data.design()->derived,grad);
+            Sensitivity grad;
+            const auto* links = data.typed() ? &data.design()->links : nullptr;
+            const auto* edit = flags.wrt.empty() ? nullptr : &data.design()->edit;
+            if (!session || flags.strategy == Strategy::Feed ||
+                !session->measure_sensitivity(full, grad, flags.geometry, links, edit))
+                grad = sensitivity(full, flags.strategy == Strategy::Feed, flags.geometry, links, edit);
+            if (data.typed()) complete_gradients(full, data.design()->derived, grad);
             if (flags.explain) {
                 RunStats work;
                 static_cast<Stats&>(work) = grad.forward;
-                explain(full,work,flags,std::cerr);
+                explain(full, work, flags, std::cerr);
                 std::cerr << grad.reverse.solves << " reverse solves. ";
                 if (grad.edit.name.empty()) std::cerr << "Derivatives hold other physical fields fixed.\n";
                 else std::cerr << "Following the checked override of " << grad.edit.name << ".\n";
             }
-            return report_gradients(full,grad,id,flags.human,false,flags.geometry);
+            return report_gradients(full, grad, id, flags.human, false, flags.geometry,
+                                    session ? session->mode() : "");
         }
         Circuit compact;
         Circuit& c = flags.strategy == Strategy::Fold && !has_line(full) && quotient(full, compact) ? compact : full;

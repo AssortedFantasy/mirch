@@ -43,16 +43,17 @@ Vec solve_ac_linear(const Circuit&, const Entries&, Linear&, Vec&, Stats&, bool 
 // checks the corrected high and low parts against every original equation.
 using AcProjection = std::function<bool(int, Vec&, Vec&)>;
 
-// One frequency, several right hand sides. The caller keeps the matrix
-// and its solver exclusive to these drives until the last one is solved.
+// One frequency (or one DC Jacobian), several right hand sides. The caller
+// keeps the matrix and its solver exclusive to these drives until the last one.
 class AcDrives {
     const Circuit& circuit;
     const Entries& matrix;
     Linear& factor;
     vector<int> group;
+    bool dc = false;
     bool ready = false;
 public:
-    AcDrives(const Circuit&, const Entries&, Linear&);
+    AcDrives(const Circuit&, const Entries&, Linear&, bool dc = false);
     Vec solve(Vec&, Stats&, bool refine = false, const AcProjection& = {});
 };
 

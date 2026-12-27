@@ -24,40 +24,151 @@ Jet operator/(Jet a, Jet b) {
     double q = a.v/b.v;
     return {q, (a.be-q*b.be)/b.v, (a.bc-q*b.bc)/b.v};
 }
-Jet compose(Jet x, double value, double slope) { return {value, x.be*slope, x.bc*slope}; }
+Jet compose(Jet x, double value, double slope, double = 0) {
+    return {value, x.be*slope, x.bc*slope};
+}
+
+// Second-order jet in (Vbe, Vbc) coordinates for exact AC bias-shift adjoints.
+struct Jet2 {
+    double v, be, bc, bebe, bebc, bcbc;
+    Jet2(double v, double be = 0, double bc = 0,
+         double bebe = 0, double bebc = 0, double bcbc = 0)
+        : v(v), be(be), bc(bc), bebe(bebe), bebc(bebc), bcbc(bcbc) {}
+};
+
+Jet2 operator+(Jet2 a, Jet2 b) {
+    return {a.v+b.v, a.be+b.be, a.bc+b.bc, a.bebe+b.bebe, a.bebc+b.bebc, a.bcbc+b.bcbc};
+}
+Jet2 operator-(Jet2 a, Jet2 b) {
+    return {a.v-b.v, a.be-b.be, a.bc-b.bc, a.bebe-b.bebe, a.bebc-b.bebc, a.bcbc-b.bcbc};
+}
+Jet2 operator*(Jet2 a, Jet2 b) {
+    return {a.v*b.v,
+            a.be*b.v + a.v*b.be,
+            a.bc*b.v + a.v*b.bc,
+            a.bebe*b.v + 2*a.be*b.be + a.v*b.bebe,
+            a.bebc*b.v + a.be*b.bc + a.bc*b.be + a.v*b.bebc,
+            a.bcbc*b.v + 2*a.bc*b.bc + a.v*b.bcbc};
+}
+Jet2 operator/(Jet2 a, Jet2 b) {
+    double q = a.v/b.v;
+    double qbe = (a.be - q*b.be)/b.v;
+    double qbc = (a.bc - q*b.bc)/b.v;
+    return {q, qbe, qbc,
+            (a.bebe - 2*qbe*b.be - q*b.bebe)/b.v,
+            (a.bebc - qbe*b.bc - qbc*b.be - q*b.bebc)/b.v,
+            (a.bcbc - 2*qbc*b.bc - q*b.bcbc)/b.v};
+}
+Jet2 compose(Jet2 x, double value, double d1, double d2) {
+    return {value,
+            x.be*d1,
+            x.bc*d1,
+            x.bebe*d1 + x.be*x.be*d2,
+            x.bebc*d1 + x.be*x.bc*d2,
+            x.bcbc*d1 + x.bc*x.bc*d2};
+}
 
 // The traditional cubic tail below -3 emission voltages matches both
 // Shockley current and differential conductance at the join.
-Jet junction(Jet voltage, double scale, double saturation) {
-    if (!saturation) return 0;
+template<class J>
+J junction(J voltage, double scale, double saturation) {
+    if (!saturation) return J(0);
     double z = voltage.v/scale;
     if (z < -3) {
         double a = -3/z;
         double tail = saturation * std::exp(-3.) * a*a*a;
-        return compose(voltage, tail-saturation, -3*tail/voltage.v);
+        double d1 = -3*tail/voltage.v;
+        double d2 = 12*tail/(voltage.v*voltage.v);
+        return compose(voltage, tail-saturation, d1, d2);
     }
     double i = z < 700 ? saturation*std::expm1(z)
                        : std::exp(std::log(saturation)+z)-saturation;
-    return compose(voltage, i, (i+saturation)/scale);
+    double d1 = (i+saturation)/scale;
+    return compose(voltage, i, d1, d1/scale);
 }
 
 // Integrate C(V) to the forward-bias knee, then integrate its tangent.
 // Both the charge and its first derivative are continuous at the knee.
-Jet depletion(Jet v, double cap, double potential, double grade, double knee) {
-    if (!cap) return 0;
-    if (!grade) return cap*v;
+template<class J>
+J depletion(J v, double cap, double potential, double grade, double knee) {
+    if (!cap) return J(0);
+    if (!grade) return J(cap)*v;
     double u = std::min(v.v/potential, knee);
     double a = std::log1p(-u);
     double q = -cap*potential*std::expm1((1-grade)*a)/(1-grade);
     double c = cap*std::exp(-grade*a);
     double excess = std::max(v.v-knee*potential, 0.);
     double dc = c*grade*excess/(potential*(1-knee));
-    return compose(v, q+excess*(c+0.5*dc), c+dc);
+    double d2 = c*grade/(potential*(1-u));
+    return compose(v, q+excess*(c+0.5*dc), c+dc, d2);
 }
 
 [[noreturn]] void invalid(const Device& d, const char* reason) {
     throw Error("E_DEVICE", d.origin + " " + d.name + " " + reason +
                 ". Check bipolar junction biases, area and model parameters.");
+}
+
+template<class J>
+struct IntrinsicBipolar {
+    J ic, ib, ie;
+    J qc, qb, qe;
+};
+
+template<class J>
+IntrinsicBipolar<J> eval_intrinsic(const Device& d, const Vec& x, const DCNodes* wide) {
+    auto [c,b,e,sub] = d.pin;
+    const auto& m = *d.model.bipolar;
+    double sign = d.kind == Kind::NPN ? 1 : -1;
+    auto drop = [&](int p, int n) { return wide ? wide->drop(p,n) : get(x,p)-get(x,n); };
+    J be{sign*drop(b,e),1,0};
+    J bc{sign*drop(b,c),0,1};
+    J forward = junction(be,m.nf*m.vt,m.is);
+    J reverse = junction(bc,m.nr*m.vt,m.is);
+    J ibf = forward/J(m.bf) + junction(be,m.ne*m.vt,m.ise);
+    J ibr = reverse/J(m.br) + junction(bc,m.nc*m.vt,m.isc);
+
+    // Work per unit emitter area. Using the reciprocal base charge avoids
+    // division by a large Early factor on a saturated trial iterate.
+    J inverse_charge = 1;
+    if (m.vaf) inverse_charge = inverse_charge - bc/J(m.vaf);
+    if (m.var) inverse_charge = inverse_charge - be/J(m.var);
+    if (!(inverse_charge.v > 0)) invalid(d, "nonpositive Early factor");
+    if (m.ikf || m.ikr) {
+        J injection = 1;
+        if (m.ikf) injection = injection + J(4)*(forward/J(m.ikf));
+        if (m.ikr) injection = injection + J(4)*(reverse/J(m.ikr));
+        if (!(injection.v > 0)) invalid(d, "invalid high-injection charge");
+        double power = m.nkf == .5 ? std::sqrt(injection.v) : std::pow(injection.v,m.nkf);
+        double d1 = m.nkf*power/injection.v;
+        double d2 = d1*(m.nkf-1)/injection.v;
+        J high = compose(injection,power,d1,d2);
+        inverse_charge = J(2)*inverse_charge/(J(1)+high);
+    }
+    J transport = (forward-reverse)*inverse_charge;
+    J qbe = depletion(be,m.cje,m.vje,m.mje,m.fc);
+    J qbc = depletion(bc,m.cjc,m.vjc,m.mjc,m.fc) + J(m.tr)*reverse;
+    if (m.tf) {
+        J storage = forward;
+        if (be.v > 0) {
+            storage = storage*inverse_charge;
+            if (m.xtf) {
+                J modulation = m.xtf;
+                if (m.vtf) {
+                    J z = bc/J(1.44*m.vtf);
+                    double factor = std::exp(z.v);
+                    modulation = modulation*compose(z,factor,factor,factor);
+                }
+                if (m.itf) {
+                    J u = forward/(forward+J(m.itf));
+                    modulation = modulation*u*u;
+                }
+                storage = storage*(J(1)+modulation);
+            }
+        }
+        qbe = qbe + J(m.tf)*storage;
+    }
+    return {transport-ibr, ibf+ibr, J(0)-transport-ibf,
+            J(0)-qbc, qbe+qbc, J(0)-qbe};
 }
 
 } // namespace
@@ -68,51 +179,7 @@ void stamp_bipolar(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents
     double sign = d.kind == Kind::NPN ? 1 : -1;
     double area = d.value;
     auto drop = [&](int p, int n) { return wide ? wide->drop(p,n) : get(x,p)-get(x,n); };
-    Jet be{sign*drop(b,e),1,0};
-    Jet bc{sign*drop(b,c),0,1};
-    Jet forward = junction(be,m.nf*m.vt,m.is);
-    Jet reverse = junction(bc,m.nr*m.vt,m.is);
-    Jet ibf = forward/m.bf + junction(be,m.ne*m.vt,m.ise);
-    Jet ibr = reverse/m.br + junction(bc,m.nc*m.vt,m.isc);
-
-    // Work per unit emitter area. Using the reciprocal base charge avoids
-    // division by a large Early factor on a saturated trial iterate.
-    Jet inverse_charge = 1;
-    if (m.vaf) inverse_charge = inverse_charge-bc/m.vaf;
-    if (m.var) inverse_charge = inverse_charge-be/m.var;
-    if (!(inverse_charge.v > 0)) invalid(d, "nonpositive Early factor");
-    if (m.ikf || m.ikr) {
-        Jet injection = 1;
-        if (m.ikf) injection = injection+4*(forward/m.ikf);
-        if (m.ikr) injection = injection+4*(reverse/m.ikr);
-        if (!(injection.v > 0)) invalid(d, "invalid high-injection charge");
-        double power = m.nkf == .5 ? std::sqrt(injection.v) : std::pow(injection.v,m.nkf);
-        Jet high = compose(injection,power,m.nkf*power/injection.v);
-        inverse_charge = 2*inverse_charge/(1+high);
-    }
-    Jet transport = (forward-reverse)*inverse_charge;
-    Jet qbe = depletion(be,m.cje,m.vje,m.mje,m.fc);
-    Jet qbc = depletion(bc,m.cjc,m.vjc,m.mjc,m.fc) + m.tr*reverse;
-    if (m.tf) {
-        Jet storage = forward;
-        if (be.v > 0) {
-            storage = storage*inverse_charge;
-            if (m.xtf) {
-                Jet modulation = m.xtf;
-                if (m.vtf) {
-                    Jet z = bc/(1.44*m.vtf);
-                    double factor = std::exp(z.v);
-                    modulation = modulation*compose(z,factor,factor);
-                }
-                if (m.itf) {
-                    Jet u = forward/(forward+m.itf);
-                    modulation = modulation*u*u;
-                }
-                storage = storage*(1+modulation);
-            }
-        }
-        qbe = qbe + m.tf*storage;
-    }
+    auto res = eval_intrinsic<Jet>(d,x,wide);
 
     auto entry = [&](PartialWriter& a, int i, int j, double v) {
         if (!std::isfinite(v)) invalid(d, "nonfinite differential");
@@ -135,9 +202,9 @@ void stamp_bipolar(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents
         partials(s.df,i);
         if (stored) partials(s.dq,q);
     };
-    terminal(c,transport-ibr,0-qbc);
-    terminal(b,ibf+ibr,qbe+qbc);
-    terminal(e,0-transport-ibf,0-qbe);
+    terminal(c,res.ic,res.qc);
+    terminal(b,res.ib,res.qb);
+    terminal(e,res.ie,res.qe);
 
     if (m.iss || m.cjs) {
         int other = m.subs > 0 ? c : b;
@@ -159,6 +226,71 @@ void stamp_bipolar(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents
         };
         substrate(sub,area);
         substrate(other,-area);
+    }
+}
+
+void bipolar_ac_hessian(const Device& d, const Vec& x_dc, const Vec& lam_ac,
+                        const Vec& x_ac, double omega, Vec& dc_rhs,
+                        const DCNodes* wide, const Vec* lam_tail, const Vec* x_tail) {
+    auto [c,b,e,sub] = d.pin;
+    const auto& m = *d.model.bipolar;
+    double sign = d.kind == Kind::NPN ? 1 : -1;
+    double area = d.value;
+    auto drop_dc = [&](int p, int n) { return wide ? wide->drop(p,n) : get(x_dc,p)-get(x_dc,n); };
+    auto res = eval_intrinsic<Jet2>(d,x_dc,wide);
+    auto diff = [](const Vec& v, const Vec* t, int p, int n, int part) {
+        long double hi = (p < 0 ? 0.0L : v[2*p+part]) - (n < 0 ? 0.0L : v[2*n+part]);
+        if (t && !t->empty())
+            hi += (p < 0 ? 0.0L : (*t)[2*p+part]) - (n < 0 ? 0.0L : (*t)[2*n+part]);
+        return static_cast<double>(hi);
+    };
+    double dbe_r = diff(x_ac,x_tail,b,e,0);
+    double dbe_i = diff(x_ac,x_tail,b,e,1);
+    double dbc_r = diff(x_ac,x_tail,b,c,0);
+    double dbc_i = diff(x_ac,x_tail,b,c,1);
+    bool stored = m.cje || m.cjc || m.tf || m.tr;
+
+    auto accum = [&](const Jet2& y, double w, double dbe, double dbc) {
+        if (!w) return;
+        double g_be = sign * area * (y.bebe*dbe + y.bebc*dbc);
+        double g_bc = sign * area * (y.bebc*dbe + y.bcbc*dbc);
+        if (!std::isfinite(g_be) || !std::isfinite(g_bc))
+            invalid(d, "nonfinite second differential");
+        if (b >= 0) dc_rhs[b] -= w * (g_be + g_bc);
+        if (e >= 0) dc_rhs[e] += w * g_be;
+        if (c >= 0) dc_rhs[c] += w * g_bc;
+    };
+    // Current and charge conservation (ic + ib + ie = 0, qc + qb + qe = 0)
+    // lets us reference lam_c and lam_b to lam_e with compensated differences.
+    auto terminal_diff = [&](int row, const Jet2& i, const Jet2& q) {
+        double lr = diff(lam_ac,lam_tail,row,e,0);
+        double li = diff(lam_ac,lam_tail,row,e,1);
+        accum(i, lr, dbe_r, dbc_r);
+        accum(i, li, dbe_i, dbc_i);
+        if (stored) {
+            accum(q,  omega*li, dbe_r, dbc_r);
+            accum(q, -omega*lr, dbe_i, dbc_i);
+        }
+    };
+    terminal_diff(c,res.ic,res.qc);
+    terminal_diff(b,res.ib,res.qb);
+
+    if (m.iss || m.cjs) {
+        int other = m.subs > 0 ? c : b;
+        double polarity = sign*m.subs;
+        Jet2 v{polarity*drop_dc(sub,other),1,0};
+        Jet2 i = junction(v,m.ns*m.vt,m.iss);
+        Jet2 q = depletion(v,m.cjs,m.vjs,m.mjs,0);
+        double dl_r = diff(lam_ac,lam_tail,sub,other,0);
+        double dl_i = diff(lam_ac,lam_tail,sub,other,1);
+        double dx_r = diff(x_ac,x_tail,sub,other,0);
+        double dx_i = diff(x_ac,x_tail,sub,other,1);
+        double fg = dl_r*dx_r + dl_i*dx_i;
+        double fc = omega*(dl_i*dx_r - dl_r*dx_i);
+        double delta = polarity * area * ((m.iss ? i.bebe*fg : 0.) + (m.cjs ? q.bebe*fc : 0.));
+        if (!std::isfinite(delta)) invalid(d, "nonfinite substrate second differential");
+        if (sub >= 0) dc_rhs[sub] -= delta;
+        if (other >= 0) dc_rhs[other] += delta;
     }
 }
 

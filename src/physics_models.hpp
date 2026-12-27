@@ -41,7 +41,8 @@ struct PhysicsDeviceData {
     std::vector<std::pair<std::string, int>> exposed_params;
 };
 
-// Cached AdjointKernel lookup per PhysicsModel id (compiled once per model type).
+// Cached AdjointKernel and HessianKernel lookups per PhysicsModel id (compiled once per model type).
 const AdjointKernel& cached_adjoint_kernel(const PhysicsModel& model);
+const HessianKernel& cached_hessian_kernel(const PhysicsModel& model);
 
 } // namespace mirch

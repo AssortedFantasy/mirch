@@ -531,4 +531,16 @@ const AdjointKernel& cached_adjoint_kernel(const PhysicsModel& model) {
     return ref;
 }
 
+const HessianKernel& cached_hessian_kernel(const PhysicsModel& model) {
+    static std::mutex mtx;
+    static std::unordered_map<std::string, std::unique_ptr<HessianKernel>> cache;
+    std::lock_guard<std::mutex> lock(mtx);
+    auto it = cache.find(model.id);
+    if (it != cache.end()) return *it->second;
+    auto hk = std::make_unique<HessianKernel>(compile_hessian_kernel(model));
+    const auto& ref = *hk;
+    cache.emplace(model.id, std::move(hk));
+    return ref;
+}
+
 } // namespace mirch

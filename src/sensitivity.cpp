@@ -1,4 +1,5 @@
 #include "sensitivity.hpp"
+#include "ac_sensitivity.hpp"
 #include "physics_partials.hpp"
 #include "feed_internal.hpp"
 #include "device_plan.hpp"
@@ -590,6 +591,10 @@ Sensitivity sensitivity(const Circuit& c, bool directed, bool compact_geometry,
     check(!c.prebias, "Prebias needs derivatives of the solved clamp currents.");
     check(!directed || !compact_geometry,"Compact geometry requires general sensitivity.");
     check(!edit || links, "A binding direction requires a checked experiment.");
+    if (c.opt.analysis == Analysis::AC) {
+        check(!directed, "Directed gate analysis requires transient .tran.");
+        return ac_sensitivity(c, compact_geometry, links, edit);
+    }
     Design design(c, compact_geometry, edit);
     auto& out = design.out;
     InitialTangent tangent;

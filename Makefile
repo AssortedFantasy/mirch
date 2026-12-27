@@ -75,7 +75,7 @@ $(DRIVERS): out/%: out/drivers/%.o out/testlib.a
 -include $(DRIVER_OBJ:.o=.d)
 
 # tools/test.py also reads this list for focused CLI checks.
-CLI_EXTRA := tests/parser/parallel.py tests/logic/race.py tests/logic/session.py
+CLI_EXTRA := tests/parser/parallel.py tests/logic/race.py tests/logic/session.py tests/gradients/ac.py
 .PHONY: unit cli labs check-bsim4
 check: unit cli labs
 	@python3 tools/guide.py check

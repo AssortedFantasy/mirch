@@ -1,10 +1,11 @@
 #pragma once
+#include "experiment_links.hpp"
 #include "input_files.hpp"
-
 #include "mirch.hpp"
 
 namespace mirch {
 namespace mi { struct Design; }
+struct Sensitivity;
 
 // Resolve private voltages and branch probes once for every active family.
 void prepare_models(Circuit&);
@@ -28,6 +29,10 @@ public:
     void prepare_models(Circuit&);
     const string& mode() const { return action; }
     bool measure(const Circuit& circuit, Results& results, Stats& stats, bool generic = false);
+    bool measure_sensitivity(const Circuit& circuit, Sensitivity& result,
+                             bool compact_geometry = false,
+                             const ExperimentLinks* links = nullptr,
+                             const CheckedEdit* edit = nullptr);
     // Both dialects share one most-recent source. Frozen loads never fall
     // back to a previous file after a switch or failed replacement.
     mi::Design& load_mi(const string& path, const Overrides& set, const string& experiment = {},

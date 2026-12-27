@@ -8,5 +8,6 @@ namespace mirch {
 // contributions have been collected in a common parameter basis.
 void complete_gradients(Circuit&, const DerivedPlan&, Sensitivity&);
 bool report_gradients(const Circuit&, const Sensitivity&, const string& id,
-                      bool human = false, bool widths_only = false, bool geometry = false);
+                      bool human = false, bool widths_only = false, bool geometry = false,
+                      const string& elaboration = {});
 } // namespace mirch

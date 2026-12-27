@@ -175,13 +175,87 @@ z_previous = α C₀ᵀ (λ₁ + (1−r) λ₂)
 
 Each stage contributes minus its multiplier times the partial derivative of its balance with respect to the device parameters. Measurement weights enter z at the relevant endpoints. The adjoint includes initial bias, linear interpolation and clipped trapezoidal windows. For an event with measured level y and slope s, the local time derivative is −dy/s. Missing events, ambiguous knot hits and crossings at a window boundary have explicit statuses and no invented derivative. An incomplete case exits nonzero and retains valid measurements.
 
-This path handles `.op`, transient values, integrals and directional crossings on explicit RLC networks, independent V/I sources, E/G controlled sources, diodes, NPN/PNP bipolar devices and MOS. The ordinary derivatives cover explicit R/L/C values and level 1 MOS geometry. With `--wrt`, a checked edit may also change [diode](../../tests/diode/README.md) IS, ideality, EG, XTI or TNOM at fixed operating temperature. BSIM4 and CMG contribute their full charge, current and private-node Jacobians in [model-enabled builds](../../docs/models.md). Generated bipolar series resistors stay inside the model.
+This path handles `.op`, `.ac`, and transient values, integrals and directional crossings on explicit RLC networks, independent V/I sources, E/G controlled sources, diodes, NPN/PNP bipolar devices, Physics IR models and MOS. The ordinary derivatives cover explicit R/L/C values, level 1 MOS geometry, and in `.ac` also coupled inductors (`K.k` plus the mutual-inductance term on each coupled `L`) and lossless transmission lines (`T.z0`, `T.td`). With `--wrt`, a checked edit may also change [diode](../../tests/diode/README.md) IS, ideality, EG, XTI or TNOM at fixed operating temperature, independent AC amplitudes (`V.ac`, `I.ac`), or the AC operating frequency (`ac.freq` / `tone.freq` or any parameter linked to `ac(freq=...)`). BSIM4 and CMG contribute their full charge, current and private-node Jacobians in [model-enabled builds](../../docs/models.md). Generated bipolar series resistors stay inside the model.
 
 Explicit initial conditions hold capacitor voltages and inductor currents fixed unless linked to the edited field. A probe involving the initial point uses the same independent slope constraints as the forward solver. Even a dependent capacitor parallel to a voltage source contributes its actual current. If a later source slope change triggers an instantaneous boundary solve, sensitivity stops with `E_SENSITIVITY`. Compact devices with internal charge require operating-point startup.
 
 **Directed path.** `--feed` asks for an inverter forest with a single monotone full-swing PWL ramp, level 1 complementary pairs with bodies tied to sources, grounded capacitors, ideal input and supply, and no gate charge. It supports voltage samples, directional voltage crossings and full-window source-current integrals. A gate retains its four RK4 stage voltages only over active intervals. The reverse pass accumulates contributions from every fanout at the corresponding parent stages. Event times use the derivative of the slope-limited cubic Hermite interpolant. A constant extension after a gate retires still depends on its terminal voltage. The implementation declines unsupported topologies or oversized trajectories.
 
 Both paths differentiate the selected numerical trajectory at fixed accepted times. Step selection, changes of event identity, motion across model discontinuities and transitions between solution branches are outside that derivative. A near-tangent event can be arbitrarily sensitive. Refine the grid and test perturbations before relying on an optimization. The general path stores O(steps × unknowns) doubles. The directed path stores O(active gate intervals), with a four-million-record limit. Neither path currently checkpoints the reverse solve.
+
+## How does the bias change an AC measurement?
+
+```sh
+out/mirch sensitivity examples/filter.mi --experiment bandwidth
+out/mirch sensitivity examples/filter.mi --experiment bandwidth --wrt tone.freq --json
+python3 tests/gradients/ac.py out/mirch
+python3 bench/gradients/ac_design.py --trials 5 --report out/ac-design.json
+```
+
+Changing a resistance can change both the signal path and the operating
+point. For each real, imaginary, magnitude or phase measurement, Mirch
+solves the transpose of the AC system. The same factorization serves
+all measurements at that frequency. A second adjoint accounts for the
+change in the DC operating point. Both paths retain small voltage
+differences across contacts. The [tests](../../tests/gradients/ac.py)
+include a 1 Ω link with a 10³⁰ Ω return.
+
+The DC contribution uses second derivatives of the device laws. The
+implementation covers Shockley diodes, level 1 MOS, Gummel–Poon bipolar
+devices and Physics IR laws including EKV and electrothermal models.
+BSIM4 and OSDI AC sensitivities currently return `E_SENSITIVITY`.
+Their ordinary forward AC analyses remain available.
+
+- `frequency_derivative` in the JSON result gives the local change per Hz
+  without another solve. Use `--stream --reuse` to retain the bias,
+  linearization and DC adjoint factorization across a fixed-bias sweep.
+- At a level 1 model boundary, a detected jump in the requested slope
+  gives `nonsmooth_operating_point`. For example, drain and source can
+  exchange roles smoothly when body effect and channel-length modulation
+  vanish. With modulation, the two one-sided slopes can disagree.
+- At a computed zero phasor, real and imaginary derivatives remain
+  available. Magnitude and phase report `singular_magnitude` and
+  `undefined_phase`. A [physical null](../ac/null.md) can still pick up
+  a spurious phase through rounding.
+
+### Can a fixed-frequency derivative get the sign wrong?
+
+Yes. In [this two-stage amplifier](ac_design.py), changing the Miller
+capacitor moves the unity-gain frequency. At the initial 48.65 MHz
+crossover, the phase margin is 6.42°. The slopes below are degrees per
+unit change in the natural logarithm of each parameter.
+
+| Parameter | Phase at fixed frequency | Phase margin at moving crossover |
+| --- | ---: | ---: |
+| Miller capacitance | −2.90 | +5.55 |
+| Tail width | +2.05 | −3.19 |
+| Differential pair width | +0.20 | −5.08 |
+
+For a simple crossing, `dfu/dp = −(∂|H|/∂p)/(∂|H|/∂f)`. Add
+`(∂phase/∂f) dfu/dp` to the fixed-frequency phase derivative. Across
+nine parameters the resulting phase-margin derivatives agreed with
+fresh bracketed perturbations to 5.71 × 10⁻⁹ relative error.
+
+The host script took nine steps to reach 89.03 dB at 1 kHz, 27.22 MHz
+unity gain, 77.46° phase margin and 134.4 µA supply current. Doubling
+the load reduced unity gain to 21.55 MHz and phase margin to 60.31°,
+below the 25 MHz and 70° targets. The slow corner also missed the
+frequency target. A separate 20-step search found no feasible point
+for tighter targets. Other designs may still meet them.
+
+Only a single resolved downward crossing qualifies for a pass. A finite
+grid can miss crossings. The off-grid RLC check peaks at 1.005 while the
+97-point sweep samples at most 0.999579. It reports `no_sampled_bracket`.
+A finer local sweep finds two crossings. The report preserves the
+crossover status and uses JSON null for unresolved margins.
+
+In the original four-vCPU Linux benchmark, reusing the bias for 101
+frequencies reduced Newton iterations from 5,555 to 55 and reverse
+factorizations from 202 to 104. Median wall time fell from 75.93 to
+22.53 ms. For the 80-stage chain with 480 parameters, the adjoint took
+10.54 ms versus 878.56 ms for streaming centered differences. The
+maximum projection error was 1.63 × 10⁻⁸ and peak child RSS was 20,224
+KiB. These comparisons use different methods in Mirch on those circuits.
 
 ## Compact MOS geometry
 

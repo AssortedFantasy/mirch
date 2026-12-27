@@ -29,10 +29,10 @@ class Geometry {
     vector<int> index;
     struct Stencil {
         std::array<Circuit,5> trial;
-        std::array<System,5> samples;
-        Vec local;
     };
     std::shared_ptr<Stencil> stencil;
+    std::array<System,5> samples;
+    Vec local;
     vector<Estimate> current, charge;
 
     [[noreturn]] void reject(const string& reason) const {
@@ -40,7 +40,7 @@ class Geometry {
     }
 
     Estimate slope(size_t row, Vec System::*field) const {
-        auto at = [&](int i) -> long double { return (stencil->samples[i].*field)[row]; };
+        auto at = [&](int i) -> long double { return (samples[i].*field)[row]; };
         long double lo = at(0), left = at(1), zero = at(2), right = at(3), hi = at(4);
         long double coarse = (hi-lo)/(2*step);
         long double fine = (right-left)/step;
@@ -51,8 +51,8 @@ class Geometry {
 public:
     // Compact model setup shares a handle only for identical physical
     // inputs. Its identity is valid while this frozen circuit is alive.
-    // Keep device bindings per handle, but terminal mappings and partial
-    // derivatives per instance, even for different biases on one card.
+    // Keep device bindings per handle, but terminal mappings, evaluated
+    // samples and partial derivatives per instance.
     using Cache = std::map<const void*, std::array<std::shared_ptr<Stencil>,2>>;
 
     Geometry(const Circuit& c, const Device& d, bool width, Cache& cache)
@@ -87,17 +87,17 @@ public:
         }
 #endif
         for (int k=0; k<count; ++k) index.push_back(start+k);
+        local.resize(index.size());
         current.resize(index.size());
         charge.resize(index.size());
         if (!handle) reject("requires a prepared compact model");
         auto& saved = cache[handle][width];
         if (saved) {
-            if (saved->local.size() != index.size()) reject("has incompatible internal nodes");
+            if (saved->trial[0].nodes != int(index.size())) reject("has incompatible internal nodes");
             stencil = saved;
             return;
         }
         stencil = std::make_shared<Stencil>();
-        stencil->local.resize(index.size());
         for (int k=0; k<5; ++k) {
             auto& cell = stencil->trial[k];
             cell.opt = c.opt;
@@ -134,9 +134,8 @@ public:
     }
 
     void evaluate(const Vec& x) {
-        auto& local = stencil->local;
         for (size_t i=0; i<index.size(); ++i) local[i] = get(x,index[i]);
-        for (int k=0; k<5; ++k) stamp(stencil->trial[k],local,0,stencil->samples[k]);
+        for (int k=0; k<5; ++k) stamp(stencil->trial[k],local,0,samples[k]);
         for (size_t i=0; i<index.size(); ++i) {
             current[i] = slope(i,&System::f);
             charge[i] = slope(i,&System::q);
@@ -151,6 +150,41 @@ public:
             sum.add(-l,current[i]);
             sum.add(gain*next-alpha*l,charge[i]);
         }
+    }
+
+    void project_ac(Estimate& sum, const Vec& lam_ac, const Vec& x_ac,
+                    double omega, const Vec* lam_dc,
+                    const Vec* lam_tail = nullptr, const Vec* x_tail = nullptr) const {
+        // Reference all pins to the source pin (local index 2) via compensated
+        // differences so huge common-mode voltages cannot cancel small drops.
+        const int ref_pin = index[2];
+        auto diff = [&](const Vec& v, const Vec* t, size_t loc, int part) {
+            int p = index[loc];
+            long double hi = (p < 0 ? 0.0L : v[2*p+part]) - (ref_pin < 0 ? 0.0L : v[2*ref_pin+part]);
+            if (t && !t->empty())
+                hi += (p < 0 ? 0.0L : (*t)[2*p+part]) - (ref_pin < 0 ? 0.0L : (*t)[2*ref_pin+part]);
+            return hi;
+        };
+        if (lam_dc) {
+            for (size_t i=0; i<index.size(); ++i)
+                sum.add(-static_cast<long double>(get(*lam_dc,index[i])), current[i]);
+        }
+        std::array<long double,5> ac_val{};
+        for (int k=0; k<5; ++k) {
+            long double s = 0;
+            for (auto [r, col, g] : samples[k].df)
+                s -= (diff(lam_ac,lam_tail,r,0)*diff(x_ac,x_tail,col,0)
+                    + diff(lam_ac,lam_tail,r,1)*diff(x_ac,x_tail,col,1)) * g;
+            for (auto [r, col, c] : samples[k].dq)
+                s -= omega * (diff(lam_ac,lam_tail,r,1)*diff(x_ac,x_tail,col,0)
+                            - diff(lam_ac,lam_tail,r,0)*diff(x_ac,x_tail,col,1)) * c;
+            ac_val[k] = s;
+        }
+        long double lo = ac_val[0], left = ac_val[1], zero = ac_val[2], right = ac_val[3], hi = ac_val[4];
+        long double coarse = (hi - lo)/(2*step);
+        long double fine = (right - left)/step;
+        long double split = (4*((right-zero)+(left-zero)) - ((hi-zero)+(lo-zero)))/(2*step);
+        sum.add(1.0L, {fine, std::max(std::abs(coarse-fine), std::abs(split))});
     }
 
     double checked(const Estimate& p, const string& observation, double value) const {
