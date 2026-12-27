@@ -1,0 +1,12 @@
+* Source releases the rail at 401 us. Only the reset capacitor keeps state.
+Rbleed rail 0 10k
+Rcharge rail reset 15k
+Cstore reset 0 10n ic=1.6050867052399875
+Rin reset 0 1Meg
+Ddis reset cathode stock
+Rdis cathode rail 1.2k
+.model stock d (is=1e-7 n=1.1)
+.tran to=60u init=given maxstep=50n rtol=1e-7 atol=1e-10
+.measure dropped v(reset) at=54u
+.measure sag v(rail) at=54u
+.end
