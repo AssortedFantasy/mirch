@@ -362,6 +362,7 @@ void describe_node(const Circuit& c, int index, std::ostream& out) {
             if (capacitor_device(d) || d.kind == Kind::L) {
                 bool cap = capacitor_device(d);
                 if (moving_storage(d)) out << "  time-dependent";
+                else if (voltage_cap(d)) out << "  voltage-dependent";
                 else out << "  " << quantity(d.value,cap ? "F" : "H");
                 if (given) out << "  initial " << quantity(d.ic,cap ? "V" : "A");
                 else out << (cap ? "  open at DC" : "  short at DC");

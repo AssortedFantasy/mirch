@@ -16,11 +16,22 @@ namespace mirch {
 inline bool ramp_cap(const Device& d) {
     return d.kind == Kind::Physics && d.physics && d.physics->model == &moving_cap_model();
 }
+inline bool voltage_cap(const Device& d) {
+    return d.kind == Kind::Physics && d.physics && d.physics->model == &voltage_cap_model();
+}
+// For slope constraints, evaluate dQ/dV at the actual terminal bias.
+inline double differential_cap(const Device& d, double v) {
+    const auto& p = d.physics->params;
+    double c = p[0] * (1 + v*(p[1] + v*p[2]));
+    if (!(c > 0) || !std::isfinite(c))
+        throw Error("E_STORAGE", d.name + " has unresolved differential capacitance.");
+    return c;
+}
 inline bool saturating_coil(const Device& d) {
     return d.kind == Kind::Physics && d.physics && d.physics->model == &sat_inductor_model();
 }
 inline bool capacitor_device(const Device& d) {
-    return d.kind == Kind::C || ramp_cap(d);
+    return d.kind == Kind::C || ramp_cap(d) || voltage_cap(d);
 }
 inline bool driven_storage(const Device& d) {
     return (d.kind == Kind::C || d.kind == Kind::L) && d.source.wave != Wave::DC;

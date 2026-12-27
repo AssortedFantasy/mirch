@@ -3,7 +3,7 @@
 #include "mi.hpp"
 #include "bipolar.hpp"
 #include "magnetics.hpp"
-#include "physics_models.hpp"
+#include "storage.hpp"
 #include <map>
 #ifdef MIRCH_BSIM4
 #include "../models/bsim4/bsim4.h"
@@ -209,7 +209,7 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
             const auto& law = *d.physics->model;
             out << ",\"law\":" << json(law.id);
             if (!d.model.name.empty()) out << ",\"model\":" << json(d.model.name);
-            if (law.id == "moving_cap") out << ",\"ic\":" << d.ic;
+            if (capacitor_device(d)) out << ",\"ic\":" << d.ic;
             if (d.physics_count) internal_nodes(d.physics_start,d.physics_count);
             if (int slot = thermal_sink_pin(d); slot >= 0 && d.pin[slot] >= 0)
                 out << ",\"thermal_sink\":" << json(node(d.pin[slot]));

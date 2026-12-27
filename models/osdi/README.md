@@ -153,6 +153,16 @@ after a tag repeats. A hit requires a bitwise match on every voltage,
 including private nodes. Hash collisions can cost a model call.
 There is no tolerance on cache keys. Cache lifetime ends with the solve.
 
+Store one pair of conductance and charge derivatives per distinct local
+Jacobian position after ideal shorts. All descriptor entries that collapse
+onto a position keep pointers to the same pair, preserving accumulation
+order. Allocation happens before publishing the pointers. Every new
+bias clears every pair, including positions whose last value was zero.
+The prepared plan checks global matrix coordinates once and records a
+one-byte index for each pair to scatter. For CMG 107 with all contacts,
+the Jacobian payload shrinks from two 14 × 14 arrays (3,136 bytes) to
+40 pairs plus one absent-entry slot (656 bytes).
+
 A five-repeat run pinned to one logical CPU gave these median script times
 in milliseconds. GNU time reported peak child RSS below 13 MiB throughout.
 Each version completed all cases. The comparison is between versions of

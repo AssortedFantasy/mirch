@@ -3,7 +3,7 @@
 #include "diode.hpp"
 #include "magnetics.hpp"
 #include "mi.hpp"
-#include "physics_models.hpp"
+#include "storage.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -337,7 +337,7 @@ void describe_item(const Circuit& c, const string& name, bool typed) {
             for (size_t i=0; i<law.params.size(); ++i)
                 if (int(i) != law.temp_k_param)
                     out << "  " << law.params[i].name << "=" << number(d.physics->params.at(i), 12);
-            if (c.opt.given && law.id == "moving_cap")
+            if (c.opt.given && capacitor_device(d))
                 out << "  initial=" << engineering(d.ic, "V");
         }
         else if (d.control >= 0)

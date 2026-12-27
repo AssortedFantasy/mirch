@@ -29,8 +29,8 @@ void capacitors(const Circuit& c, const Callback& apply) {
     for (const auto& d : c.devices) {
         if (ramp_cap(d) && d.physics->params[0] == d.physics->params[1])
             apply(d.pin[0],d.pin[1],d.physics->params[0],nullptr);
-        else if (d.kind == Kind::C || ramp_cap(d))
-            apply(d.pin[0], d.pin[1], d.value, moving_storage(d) ? &d : nullptr);
+        else if (capacitor_device(d))
+            apply(d.pin[0], d.pin[1], d.value, moving_storage(d) || voltage_cap(d) ? &d : nullptr);
         if (d.kind == Kind::NMOS || d.kind == Kind::PMOS) {
             if (d.model.cgs) apply(d.pin[1], d.pin[2], d.model.cgs,nullptr);
             if (d.model.cgd) apply(d.pin[1], d.pin[0], d.model.cgd,nullptr);
@@ -42,6 +42,7 @@ void capacitors(const Circuit& c, const Callback& apply) {
 // For Phi = L0 Is tanh(i/Is), sech² avoids subtracting two nearly
 // equal terms as the core approaches saturation.
 double incremental(const Device& d, const Vec& x, double t) {
+    if (voltage_cap(d)) return differential_cap(d, get(x,d.pin[0])-get(x,d.pin[1]));
     if (!saturating_coil(d)) return storage(d,t);
     const auto& a = d.physics->params;
     double sech = 1/std::cosh(x[d.branch]/a[1]);
@@ -70,7 +71,7 @@ SlopeCorners::SlopeCorners(const Circuit& c): given(c.opt.given) {
         case Kind::I: i |= d.source.wave != Wave::DC; break;
         case Kind::Physics:
             if (saturating_coil(d)) { ind = i = true; break; }
-            if (!ramp_cap(d)) return;
+            if (!capacitor_device(d)) return;
             [[fallthrough]];
         case Kind::C: cap = true; v |= moving_storage(d); break;
         case Kind::L: ind = true; i |= moving_storage(d); break;
@@ -227,7 +228,7 @@ bool SlopeCorners::Boundary::update(double t, bool given, Vec& x, Stats& stats) 
         if (input.minus >= 0) rhs[input.minus] -= change;
     }
     for (auto& [d,a,b,next,rate] : moving) {
-        if (saturating_coil(*d)) continue;
+        if (saturating_coil(*d) || voltage_cap(*d)) continue;
         // Smooth motion contributes a jump only from the DC state to t=0+.
         if (driven_storage(*d)) {
             if (next != t) continue;

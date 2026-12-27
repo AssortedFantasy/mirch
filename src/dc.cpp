@@ -173,7 +173,7 @@ struct Problem {
                                 " has internal charge without explicit initial data. Use a DC or prebias start.");
                 break;
             case Kind::Physics:
-                if (ramp_cap(d)) {
+                if (capacitor_device(d)) {
                     if (given) caps.push_back(&d);
                     break;
                 }
@@ -197,6 +197,9 @@ struct Problem {
             for (int i=0; i<=c.nodes; ++i) sources.push_back(network.find(i));
             vector<int> aux(c.nodes+1, -1);
             Vec scale(c.nodes+1);
+            auto initial_cap = [](const Device& d) {
+                return voltage_cap(d) ? differential_cap(d,d.ic) : storage(d,0);
+            };
             for (auto d : caps) {
                 int k = network.join(*d, d->ic);
                 if (k < 0) continue;
@@ -205,12 +208,12 @@ struct Problem {
             }
             for (auto d : caps) {
                 auto& s = scale[network.find(d->pin[0]+1).root];
-                s = std::max(s, storage(*d,0));
+                s = std::max(s, initial_cap(*d));
             }
             for (auto d : caps) {
                 int p = d->pin[0], m = d->pin[1];
                 auto a = sources[p+1], b = sources[m+1];
-                const double c0 = storage(*d,0);
+                const double c0 = initial_cap(*d);
                 double g = c0 / scale[network.find(p+1).root];
                 // At an imposed v(0), Q' = C v' + C' v(0).
                 double bias = c0*(a.rate-b.rate) + storage_rate(*d,0)*d->ic;
@@ -365,7 +368,7 @@ void check_ground(const Circuit& c, bool given) {
                 // Heat can leave through Rth, but charge cannot.
                 if (m.id != "thermal_case") connect(d.pin[0], d.pin[1]);
                 connect(d.physics_start, d.pin[sink]);
-            } else if (m.id == "moving_cap") {
+            } else if (capacitor_device(d)) {
                 if (given) connect(d.pin[0], d.pin[1]);
             } else if (m.id == "sat_inductor") {
                 if (!given) connect(d.pin[0], d.pin[1]);

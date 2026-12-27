@@ -905,9 +905,26 @@ struct Binding : CardBinding {
             look.word();
             bool named = look.eat('=');
             if (tag == 'c' && named) {
-                // Time-varying Moving Capacitor: Cname p n c0=... c1=... [t0=...] t1=...
                 Fields fields(in);
                 double c0 = positive(replace(key + ".c0", value(fields.take("c0", true))), "c0");
+                auto vc1 = fields.take("vc1"), vc2 = fields.take("vc2");
+                if (!vc1.empty() || !vc2.empty()) {
+                    double a = replace(key + ".vc1", vc1.empty() ? 0. : value(vc1));
+                    double b = replace(key + ".vc2", vc2.empty() ? 0. : value(vc2));
+                    if (!positive_capacitance(a,b))
+                        fail("voltage capacitor requires vc1² < 4 vc2 or both coefficients zero", "E_RANGE");
+                    initial(fields.take("ic"));
+                    fields.finish();
+                    d.kind = Kind::Physics;
+                    d.physics = std::make_shared<PhysicsDeviceData>();
+                    d.physics->model = &voltage_cap_model();
+                    d.physics->params = {c0, a, b};
+                    d.physics->params.resize(d.physics->model->params.size());
+                    d.physics->exposed_params = {{"c0", 0}, {"vc1", 1}, {"vc2", 2}};
+                    has_physics = true;
+                    break;
+                }
+                // Moving capacitor: Cname p n c0=... c1=... [t0=...] t1=...
                 double c1 = positive(replace(key + ".c1", value(fields.take("c1", true))), "c1");
                 double t0 = replace(key + ".t0", field(fields, "t0", 0.0));
                 double t1 = positive(replace(key + ".t1", value(fields.take("t1", true))), "t1");

@@ -56,6 +56,36 @@ def storage():
         close(row['results']['supplied_negative']['value'], -delta * 1e-12)
 
 
+def voltage_cap():
+    # Strong coefficients distinguish dQ/dV, Q/V and a frozen zero-bias C.
+    cap = "Cprobe p 0 c0=1p vc1=-.25 vc2=.5"
+    ac = f"""Vdrive p 0 2 ac 1
+{cap}
+.ac freq=1Meg
+.measure cap i(Vdrive) imag
+"""
+    close(run('-', stdin=ac)['results']['cap']['value'], -2 * math.pi * 1e6 * 2.5e-12)
+    bias = run('bias', '-', '--json', stdin=ac)['devices']['Cprobe']
+    for pin, sign in [('p', 1), ('n', -1)]:
+        close(bias['terminals'][pin]['q'], sign * (2 - .5 + 8/6)*1e-12)
+    for start, ic in [('op', ''), ('given', ' ic=-1')]:
+        deck = f"""Vdrive p 0 pwl(0 -1 1u 2 2u 2)
+{cap}{ic}
+.tran to=2u maxstep=2n init={start}
+.measure start i(Vdrive) at=0
+.measure mid i(Vdrive) at=.5u
+.measure end i(Vdrive) at=1.5u
+.measure q i(Vdrive) integral
+"""
+        row = run('--stage-charge', '-', stdin=deck)['results']
+        close(row['start']['value'], 0 if start == 'op' else -5.25e-6)
+        close(row['mid']['value'], -3e-6)
+        close(row['end']['value'], 0)
+        close(row['q']['value'], -4.125e-12)
+    run('-', 'Cprobe.vc1=2', stdin=ac, error='E_RANGE')
+    run('-', stdin=ac.replace('vc2=.5', 'vc2=-.5'), error='E_RANGE')
+
+
 def thermal():
     path = CASES / 'thermal.cir'
     hot = inspect('thermal')['Dhot']
@@ -114,5 +144,6 @@ experiment one {
 
 
 storage()
+voltage_cap()
 thermal()
 channel()

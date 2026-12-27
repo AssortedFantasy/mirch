@@ -15,7 +15,19 @@ out/mirch --inspect examples/physics/inverter.cir
 out/mirch sensitivity examples/physics/inverter.cir --json
 ```
 
-## Four checks by hand
+## Five checks by hand
+
+**A biased capacitor stores the integral of its differential capacitance.**
+Use `Cprobe p n c0=1p vc1=-.25 vc2=.5` with voltage `V = v(p,n)`.
+Here `dQ/dV = c0 (1 + vc1 V + vc2 V²)`. The conserved positive-plate
+charge is `Q = c0 V (1 + vc1 V/2 + vc2 V²/3)`. At 2 V the AC slope is
+2.5 pF and the charge is 2.83333 pC. The two terminals carry opposite
+charges. Reversing the pins changes the sign of the linear correction.
+Use farads for positive `c0`, inverse volts for `vc1` and inverse square
+volts for `vc2`. Supply at least one voltage coefficient. An omitted
+coefficient defaults to zero. To keep capacitance positive at every
+bias, require `vc1² < 4 vc2` or both zero. With `.tran init=given`,
+`ic` is the initial voltage in the same orientation.
 
 **A clamp supplies charge at fixed voltage.**
 In [motion.cir](../examples/physics/motion.cir),

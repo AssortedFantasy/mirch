@@ -23,6 +23,7 @@ struct CompactPair { unsigned char row, col; };
 
 template<class ModelHandle, size_t Capacity>
 struct CompactTask {
+    using Position = CompactPair;
     static constexpr size_t full_team = 512;
     std::shared_ptr<ModelHandle> handle;
     int n, node[Capacity];
@@ -40,8 +41,15 @@ struct CompactTask {
         for (int j = 0; j < extra; ++j) node[base+4+j] = start+j;
     }
 
-    void bind(const Device& d, vector<CompactPair>& pairs, const unsigned* columns,
-              const System& s, size_t f, size_t charge) {
+    static CompactPair coordinate(int row, int col) {
+        return {static_cast<unsigned char>(row), static_cast<unsigned char>(col)};
+    }
+
+    // Record either the local coordinates or the model's packed slot
+    // after verifying both derivative ranges in physical pin order.
+    template<class Index, class Encode = decltype(&coordinate)>
+    void bind(const Device& d, vector<Index>& pairs, const unsigned* columns,
+              const System& s, size_t f, size_t charge, Encode encode = coordinate) {
         first = pairs.size();
         df = f;
         dq = charge;
@@ -63,8 +71,7 @@ struct CompactTask {
                 const auto& b = s.dq[dq + count];
                 if (a.row != node[j] || a.col != node[k] ||
                     b.row != a.row || b.col != a.col) mismatch();
-                pairs[first + count++] =
-                    {static_cast<unsigned char>(j), static_cast<unsigned char>(k)};
+                pairs[first + count++] = encode(j,k);
             }
         }
         if (count != entries) mismatch();
@@ -115,7 +122,7 @@ struct CompactTeam {
     }
 
     vector<Task> tasks;
-    vector<CompactPair> pairs;
+    vector<typename Task::Position> pairs;
     using Clock = std::chrono::steady_clock;
     struct alignas(64) Worker {
         std::thread thread;

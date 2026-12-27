@@ -174,6 +174,26 @@ PhysicsModel make_ekv_mos() {
     return m;
 }
 
+PhysicsModel make_voltage_cap() {
+    PhysicsModel m;
+    m.id = "voltage_cap";
+    m.ports = {{"p", false, false, 0.0}, {"n", false, false, 0.0}};
+    m.params = {
+        {"c0", Stage::Instance, 1e-12, true},
+        {"vc1", Stage::Instance, 0.0},
+        {"vc2", Stage::Instance, 0.0, false, true}
+    };
+    m.finalize();
+    m.build = [](PhysicsBuilder& b) {
+        // Differential C(V) = C0 (1 + vc1 V + vc2 V²). Integrate once
+        // for the conserved charge. AC and Newton differentiate this law.
+        Expr v = b.var(0) - b.var(1);
+        Expr q = b.param("c0") * v * (1 + v * (0.5 * b.param("vc1") + v * b.param("vc2") / 3.0));
+        b.add_branch_Q(0, 1, q);
+    };
+    return m;
+}
+
 PhysicsModel make_moving_cap() {
     PhysicsModel m;
     m.id = "moving_cap";
@@ -457,6 +477,16 @@ const PhysicsModel& ekv_mos_model() {
     return model;
 }
 
+bool positive_capacitance(double vc1, double vc2) {
+    // The quadratic minimum must stay above zero at every bias.
+    return (vc1 == 0 && vc2 == 0) || (vc2 > 0 && std::abs(vc1) < 2*std::sqrt(vc2));
+}
+
+const PhysicsModel& voltage_cap_model() {
+    static const PhysicsModel model = make_voltage_cap();
+    return model;
+}
+
 const PhysicsModel& moving_cap_model() {
     static const PhysicsModel model = make_moving_cap();
     return model;
@@ -510,6 +540,7 @@ const PhysicsModel& shockley_diode_model() {
 
 const PhysicsModel* find_physics_model(const std::string& id) {
     if (id == "ekv_mos") return &ekv_mos_model();
+    if (id == "voltage_cap") return &voltage_cap_model();
     if (id == "moving_cap") return &moving_cap_model();
     if (id == "sat_inductor") return &sat_inductor_model();
     if (id == "thermal_diode") return &thermal_diode_model();

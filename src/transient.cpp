@@ -894,7 +894,7 @@ public:
             }
         }
         for (const auto& d : c.devices) {
-            if (d.kind == Kind::R || d.kind == Kind::C || ramp_cap(d))
+            if (d.kind == Kind::R || capacitor_device(d))
                 track(d.pin[0], d.pin[1]);
             if (d.kind == Kind::G || d.kind == Kind::E || d.control >= 0) controlled = true;
             // Sampling an integer number of cycles can alias to a steady state.

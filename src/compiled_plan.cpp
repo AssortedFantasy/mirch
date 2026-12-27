@@ -1262,6 +1262,7 @@ struct CompiledPlan::Impl {
         if (g.model == &shockley_diode_model() &&
             !valid_diode(diode_data(params[0], params[1], params[2], params[3], params[4], params[5])))
             return false;
+        if (g.model == &voltage_cap_model() && !positive_capacitance(params[1], params[2])) return false;
         if (g.model->id == "moving_cap" && !(params[3] > params[2])) return false;
         if (!folded_rails.empty() && !unfolded().update_instance_params(dev_idx,params)) return false;
         g.inst_params[lane] = params;

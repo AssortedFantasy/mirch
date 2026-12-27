@@ -223,9 +223,15 @@ struct OsdiDevice {
     const OsdiDescriptor& api;
     Block model, instance;
     vector<string> private_names;
+    // Collapse aliases once, then keep only the derivative pairs that
+    // the module can write. Slot zero represents an absent entry.
+    static_assert((node_count+1)*(node_count+1) <= 255);
+    struct Partial { double g, c; };
+    using Indices = std::array<unsigned char,node_count+1>;
+    std::array<Indices,node_count+1> indices{};
     struct Stamp {
         Voltages bias{}, currents{}, charges{};
-        std::array<Voltages,node_count + 1> g{}, c{};
+        vector<Partial> jac;
     };
     Stamp last;
     bool cached = false;
@@ -350,6 +356,10 @@ struct OsdiDevice {
             }
         }
         if (api.num_terminals == 5 && map[4] != 0) fail("The CMG thermal node must collapse to ground");
+        // Published pointers must stay valid through every evaluation.
+        // Each descriptor entry can create at most one new slot.
+        last.jac.reserve(api.num_jacobian_entries+1);
+        last.jac.emplace_back();
         auto** jac = field<double*>(api.jacobian_ptr_resist_offset, api.num_jacobian_entries);
         for (unsigned j = 0; j < api.num_jacobian_entries; ++j) {
             const auto& entry = api.jacobian_entries[j];
@@ -357,9 +367,14 @@ struct OsdiDevice {
             if (a >= api.num_nodes || b >= api.num_nodes) fail("Invalid OSDI Jacobian index");
             if (module->level == 103 && !map[a] && map[b])
                 fail("PSP103VA noise flow depends on an electrical unknown");
-            jac[j] = &last.g[map[a]][map[b]];
+            auto& index = indices[map[a]][map[b]];
+            if (!index) {
+                index = static_cast<unsigned char>(last.jac.size());
+                last.jac.emplace_back();
+            }
+            jac[j] = &last.jac[index].g;
             if (entry.react_ptr_off != UINT32_MAX)
-                *field<double*>(entry.react_ptr_off) = &last.c[map[a]][map[b]];
+                *field<double*>(entry.react_ptr_off) = &last.jac[index].c;
             if (map[a] && map[b]) columns[map[a]] |= 1u << map[b];
         }
     }
@@ -384,17 +399,19 @@ struct OsdiDevice {
         Diagnostic log{d.name.c_str()};
         if (api.eval(&log, instance.get(), model.get(), &info) || log.failed)
             throw Error("E_DEVICE", d.origin + " " + d.name + " OSDI evaluation failed");
-        last.g = {};
-        last.c = {};
+        std::fill(last.jac.begin(),last.jac.end(),Partial{});
         last.currents = {};
         last.charges = {};
         api.load_residual_resist(instance.get(), model.get(), last.currents.data());
         api.load_residual_react(instance.get(), model.get(), last.charges.data());
         api.load_jacobian_resist(instance.get(), model.get());
         api.load_jacobian_react(instance.get(), model.get(), 1.);
-        if (d.model.psp() && (last.currents[0] != 0 || last.charges[0] != 0 ||
-                              std::abs(last.g[0][0]) != 1 || last.c[0][0] != 0))
-            fail("Unexpected PSP103VA noise flow equation at " + d.name);
+        if (d.model.psp()) {
+            const auto& noise = last.jac[indices[0][0]];
+            if (last.currents[0] != 0 || last.charges[0] != 0 ||
+                std::abs(noise.g) != 1 || noise.c != 0)
+                fail("Unexpected PSP103VA noise flow equation at " + d.name);
+        }
         cached = true;
         if (slot) {
             if (!slot->stamp) slot->stamp = std::make_unique<Stamp>();
@@ -417,9 +434,10 @@ struct OsdiTask : CompactTask<OsdiDevice, node_count+1> {
     const Device* device;
     bool shared;
     bool charge_ready = false;
+    using Position = unsigned char;
     std::exception_ptr failure;
 
-    void evaluate(const vector<CompactPair>& pairs, const Vec& x, System& s) noexcept {
+    void evaluate(const vector<Position>& pairs, const Vec& x, System& s) noexcept {
         try {
             failure = nullptr;
             Voltages v{};
@@ -434,9 +452,9 @@ struct OsdiTask : CompactTask<OsdiDevice, node_count+1> {
             }
             charge_ready = true;
             for (unsigned j = 0; j < count; ++j) {
-                auto [row,col] = pairs[first+j];
-                s.df[df+j].value = checked(*device,e.g[row][col]);
-                s.dq[dq+j].value = checked(*device,e.c[row][col]);
+                const auto& partial = e.jac[pairs[first+j]];
+                s.df[df+j].value = checked(*device,partial.g);
+                s.dq[dq+j].value = checked(*device,partial.c);
             }
         } catch (...) {
             // A cache allocation can also fail. Never unwind a worker or
@@ -458,7 +476,8 @@ void bind_osdi(std::shared_ptr<OsdiTeam>& team, const Device& d,
     t.shared = d.osdi.use_count() > 1;
     t.handle = d.osdi;
     t.pins(d,1,d.osdi_start,d.osdi_count);
-    t.bind(d,team->pairs,d.osdi->columns.data(),s,df,dq);
+    t.bind(d,team->pairs,d.osdi->columns.data(),s,df,dq,
+           [&](int row, int col) { return d.osdi->indices[row][col]; });
 }
 
 void DevicePlan::add_cmg107_charge_scale(Vec& scale, const System* trial) const {
@@ -625,8 +644,9 @@ void stamp_osdi(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents, c
             unsigned j = std::countr_zero(bits);
             int col = pin[j];
             if (col < 0) continue;
-            s.df.push_back({row,col,checked(d,e.g[i][j])});
-            s.dq.push_back({row,col,checked(d,e.c[i][j])});
+            const auto& partial = e.jac[m.indices[i][j]];
+            s.df.push_back({row,col,checked(d,partial.g)});
+            s.dq.push_back({row,col,checked(d,partial.c)});
         }
     }
 }

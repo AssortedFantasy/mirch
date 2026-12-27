@@ -18,6 +18,8 @@ int thermal_sink_pin(const Device&);
 // Declarative physical law catalog — every law written ONCE via PhysicsModel.
 const PhysicsModel& ekv_mos_model();
 const PhysicsModel& moving_cap_model();
+const PhysicsModel& voltage_cap_model();
+bool positive_capacitance(double vc1, double vc2);
 const PhysicsModel& sat_inductor_model();
 const PhysicsModel& thermal_diode_model();
 const PhysicsModel& thermal_resistor_model();
