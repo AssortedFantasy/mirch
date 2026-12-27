@@ -18,12 +18,12 @@ design nor its includes get to run code or select a shared library.
 
 ## Make an inverter your own
 
-Start with a [BSIM4 build](models.md). The example uses the installed
-combined launcher. A bare `out/mirch` can prepare the files but lacks the
-optional transistor engines. A fresh project directory protects your edits.
+Start with a [BSIM4 build](models.md). A bare `out/mirch` can prepare
+the files. Enable the optional models to run them. A fresh project
+directory protects your edits.
 
 ```sh
-m=out/models/mirch
+m=out/mirch
 "$m" pdk list
 "$m" pdk init sky130 out/my-cell --corner tt --fetch
 "$m" run out/my-cell/inverter.mi
@@ -66,7 +66,7 @@ compiler. See [module setup](#use-the-corresponding-compiled-model) for
 trust and offline options.
 
 ```sh
-m=out/models/mirch
+m=out/mirch
 "$m" pdk init asap7 out/fins --all-corners --build-module --fetch
 "$m" pdk verify out/fins
 "$m" --osdi out/fins/process.osdi run out/fins/inverter.mi process.section=ss
@@ -111,7 +111,7 @@ use a [combined build](models.md#build-the-example-once) and a fresh
 directory. Rebuild an older installation to pick up the new command.
 
 ```sh
-m=out/models/mirch
+m=out/mirch
 "$m" pdk init asap7 out/logic --all-corners --build-module --fetch
 "$m" pdk cells out/logic MUX2x1 INVx1 --fetch
 "$m" pdk cells out/logic MUX2x1 INVx1 --verify
@@ -166,7 +166,7 @@ schematic library. The example connects two supplies to a level shifter
 and checks whether a pulse returns low before 6 ns.
 
 ```sh
-m=out/models/mirch
+m=out/mirch
 "$m" pdk init sky130 out/shift --all-corners --fetch
 "$m" pdk cells out/shift lpflow_lsbuf_lh_isowell_tap_1 --fetch
 "$m" pdk cells out/shift lpflow_lsbuf_lh_isowell_tap_1 --verify
@@ -258,7 +258,7 @@ frozen requests and diagnostics.
 | Kit | Process choices | Device scope and engine |
 |---|---|---|
 | `sky130` | tt, ss, ff, sf, fs | Eight [SkyWater families](../bench/pdk/SKYFAMILY.md), 807 BSIM4 cards per corner. Regular, low and high threshold options, high-voltage devices and a native device with discrete sizes. |
-| `gf180` | typical, ff, ss, fs, sf | Five [GF180MCU families](../bench/gf180/README.md), including 3.3 V and 6 V, with 36 BSIM4 cards per corner. |
+| `gf180` | typical, ff, ss, fs, sf | Five [GF180MCU families](../bench/gf180/README.md), including 3.3 V and 6 V, with 36 BSIM4 cards per corner. The separate [mixed filter](../bench/gf180/FILTER.md) adds one resistor and one MIM family for zero-bias AC at 25 °C. |
 | `asap7` | tt, ss, ff | [Four threshold options](../bench/asap7/README.md) of each polarity, BSIM-CMG 107. This is a [predictive research kit](https://asap.asu.edu/). Use fin counts. |
 | `sg13g2` | tt, ss, ff, sf, fs | [IHP PSP103VA](../bench/ihp/README.md) low-voltage pair. The card equations depend on geometry. Widths are fixed at 1 µm NMOS and 2 µm PMOS, both 130 nm long. Other sizes require regeneration. |
 | `freepdk45` | nom, ff, ss | Four MOS pairs, including thick oxide. Requires `--ngspice47`. |
@@ -281,7 +281,7 @@ mapping. The manifest also records repeated fields and the values
 retained. `pdk verify` regenerates this information along with the cards.
 
 ```sh
-m=out/models/mirch
+m=out/mirch
 "$m" pdk init freepdk45 out/free45 --all-corners --ngspice47 --fetch
 "$m" run out/free45/inverter.mi process.section=ss
 "$m" pdk verify out/free45
@@ -298,17 +298,16 @@ the full names. These examples exclude multigate PTM and BSIM3.
 ## Use the corresponding compiled model
 
 OSDI modules are executable code. Build the expected module from verified
-inputs and pass its path explicitly. The combined launcher's default
-BSIM-CMG 111 library is a different revision. Put `--osdi` first to select
-another revision explicitly. A development build can use `out/mirch-models`
-with the same syntax.
+inputs and pass its path explicitly. The default BSIM-CMG 111 library
+is a different revision. Put `--osdi` before the command to select the
+process module.
 With `--build-module`, `init` can fetch the pinned source and compiler
 inputs, verify them, execute the verified compiler and check the resulting
 module against its expected hash. This path targets Linux x86-64.
 `pdk verify` checks the module offline without executing it.
 
 ```sh
-solver=out/models/mirch
+solver=out/mirch
 "$solver" pdk init asap7 out/rvt --build-module --fetch
 "$solver" pdk verify out/rvt
 "$solver" --osdi out/rvt/process.osdi run out/rvt/inverter.mi
@@ -332,7 +331,7 @@ The smaller BSIM-CMG 111 cache alone lacks the 107 sources.
 
 ```sh
 sources=../mirch-references
-solver=out/models/mirch
+solver=out/mirch
 "$solver" pdk init asap7 out/standalone --corner tt --fetch
 python3 models/osdi/build107.py "$sources/Xyce" "$sources/openvaf.tgz" out/cmg107.osdi
 "$solver" --osdi out/cmg107.osdi run out/standalone/inverter.mi pull_down.nfin=4
@@ -380,7 +379,7 @@ For example, with the caches from `pdk init` at their default locations,
 
 ```sh
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/mirch
-python3 tests/pdk/roundtrip.py out/models/mirch --show \
+python3 tests/pdk/roundtrip.py out/mirch --show \
     --sky130 "$cache/sky130" --asap7 "$cache/asap7" out/fins/process.osdi
 ```
 

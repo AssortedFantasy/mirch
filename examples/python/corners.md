@@ -24,7 +24,7 @@ to create and verify `out/logic` with MUX2x1 and INVx1. Then run the
 
 ```sh
 cp examples/python/stages.mi out/logic/
-PYTHONPATH=python python3 examples/python/stages.py out/models/mirch out/logic
+PYTHONPATH=python python3 examples/python/stages.py out/mirch out/logic
 ```
 
 `ProcessCorners.bind(project, sample)` uses a recorded answer and the
@@ -61,7 +61,7 @@ to the [reference executable](../../docs/references.md) and run
 
 ```sh
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/mirch/asap7
-python3 tests/python/stages_reference.py "$cache" out/logic out/models/mirch "$NGSPICE"
+python3 tests/python/stages_reference.py "$cache" out/logic out/mirch "$NGSPICE"
 ```
 
 At 0.2 and 0.1 ps step caps, ngspice found minima of 338.459 and
@@ -76,7 +76,7 @@ Ask when the receiver stays above 350 mV until 200 ps. The comparison
 reports the model section of both stages, including the unchanged mux.
 
 ```sh
-out/models/mirch --osdi out/logic/process.osdi compare out/logic/stages.mi \
+out/mirch --osdi out/logic/process.osdi compare out/logic/stages.mi \
   --vary receiver.process.section tt ss --minimize ready 1ps \
   --ask 'ready = settled(step.v(sink.Y), lower=rail/2, from=20ps, to=200ps)'
 ```

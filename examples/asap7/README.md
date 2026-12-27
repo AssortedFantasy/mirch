@@ -11,7 +11,7 @@ include explicit resistance, capacitance and coupling. Use the
 to build the CMG 107 module. Run from the project root.
 
 ```sh
-solver=out/models/mirch
+solver=out/mirch
 work=$(mktemp -d)
 design="$work/design"
 module="$design/process.osdi"

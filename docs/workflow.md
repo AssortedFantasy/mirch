@@ -1,58 +1,42 @@
 # Working together
 
-Find the [current work](roadmap.md) and the [goals](../AGENTS.md). Search for
-a previous attempt by workload, method or symptom. Read only what helps you
-make the next decision. When collaborating, agree on the question and
-where changes need to meet. Let the people doing the work choose the methods
-and divide the effort. Leave room for another approach.
-Use [focused checks](../tools/testing.md) as you iterate. Rebuild after
-changing compiler, flags or build rules. See [continuous integration](ci.md)
-for shared checks and their limits.
+[Contributing](../CONTRIBUTING.md) covers issues and pull requests.
+Use [parallel Git work](#parallel-git-work) for concurrent edits and
+[independent review](#independent-review) before running outside code.
+
+For faster iteration, `make -j4 dev` builds a separate
+[development executable](../tools/testing.md#development-and-optimized-builds).
+Validate with optimized `make -j4 check` before integration.
 
 ## What would change your mind?
 
-Can we replace a block with a smaller one that draws exactly the same
-current from its supply? If we care about an internal detector, look at
-[these two passive networks](../lab/observability/README.md). They draw
-the same current for every drive. With a 1 V step only one trips the
+Two [passive networks](../lab/observability/README.md) draw the same supply
+current for every drive. With a 1 V step, only one trips an internal
 detector. Two distinct test loads at the hidden node resolve the DC
-ambiguity under the stated assumptions. That tells the next engineer which
-measurements to collect before attempting a million-device reduction.
+ambiguity under the stated assumptions. Which observations must your
+shortcut preserve?
 
-- **Try to break the premise cheaply.** Name the decision, the baseline and
-  an observation that would kill the idea. Ask someone else to derive an
-  answer or surprise you with a circuit. Working alone? Write down the
-  expected result before looking at the solver output.
-- **Find out how far the result travels.** Change the topology, model,
-  initial condition or requested measurement. Save the first failure. If the
-  method works only on a subset, can you recognize that subset cheaply and
-  safely? Who pays the cost of checking it on every other circuit?
-- **Share the part worth keeping.** An issue can carry an unexpected result
-  that still needs explaining. A pull request can contribute a minimal
-  failing example with an independent calculation, a useful bound, a
-  reproducible negative result or a working improvement. Explain exactly
-  which assumption failed and what might rescue the idea.
+Agree on the decision, baseline and interfaces. Predict a result before
+running the solver, or ask a colleague for an independent circuit.
+Change the topology, model, initial state or measurement. Keep the smallest
+case that defeats the idea and explain what might rescue it.
 
 ## Where does it belong?
 
-Use `lab/` for an isolated experiment and `bench/` for a repeatable comparison.
-Keep a short explanation with the files. Link back from the relevant
-[engineering question](evidence.md) or [research page](research/README.md).
-A dead end may need only the two input decks and a derivation. Keep working
-examples in `examples/` and regression checks in `tests/`.
+| Contribution | Place |
+|---|---|
+| Isolated trial or counterexample | `lab/` with the decks and derivation |
+| Repeatable comparison | `bench/` with the [procedure and results](experiments.md#evidence-to-keep) |
+| Runnable example or regression | `examples/` or `tests/` respectively |
+| Simulator change | Follow a request through the [core](core.md) in `src/` |
 
-For a promising shortcut, follow one request through the [core](core.md).
-Once the method can check its assumptions and preserve the requested
-measurements, try it in `src/` with the actual CLI and host script.
-Show both an eligible case and a near miss. Verify that the latter still
-gets a correct answer or a clear diagnostic. A method can decline before it
-takes over. Preserve a real failure after it accepts the problem.
-
-Before making it the default, compare against the previous behavior on
-fresh inputs at matched error. Count dispatch, retries and fallback in the
-[whole script](experiments.md). Exercise the interaction most likely to
-fail, such as a second request after a rejected step. A lab result only
-describes that experiment.
+Link the result from the relevant [decision](evidence.md) or
+[research page](research/README.md). Exercise a shortcut through the CLI
+and host script on an eligible case and a near miss. It may decline before
+solving. Preserve failures after acceptance. Try a second request after a
+rejected step. Before changing defaults, compare fresh inputs against the
+previous behavior at [matched error](experiments.md#decide-whether-a-change-wins),
+including dispatch, retries and fallback.
 
 ## Parallel Git work
 
@@ -95,21 +79,17 @@ Use `git --no-optional-locks status --short` for background checks.
 
 ## When two workloads need different things
 
-Suppose reusing setup cuts a fixed-topology sizing sweep from 10 s to 6 s
-but raises a topology-changing sweep from 10 s to 11 s. At equal error,
-one sizing sweep saves as much time as four edit sweeps lose. The two
-engineers can measure the actual mix and ask a reviewer to insert a topology
-edit between identical parameter updates. Compare each result with a fresh
-run. Stale answers disqualify that optimization. If the mix is unknown, report
-both costs and consider a cheaper way to detect changes.
+Suppose reuse cuts a sizing sweep from 10 s to 6 s but raises an edit
+sweep from 10 s to 11 s at equal error. One sizing sweep offsets four
+edit sweeps. Measure the actual mix or report both costs. Insert a wiring
+change between identical parameter updates and compare each answer to a
+fresh run. A stale result rules out the optimization.
 
 ## Independent review
 
-Consider a contribution that changes the solver and the tests. Decide what
-you expect using the original inputs and a trusted verifier. Inspect changes
-to budgets, omitted cases and failure handling separately. If a criterion
-was wrong, show why and preserve results under both criteria where possible.
-After tuning on a surprise case, keep it as a regression and seek a new one.
+Use the original inputs and a trusted verifier. Inspect changes to budgets,
+omitted cases and failure handling separately. After tuning on a surprise
+case, keep it as a regression and seek a new one.
 
 Treat outside patches, build files, tests and native modules as untrusted
 code. Inspect the diff first. For manual review use a disposable cloud VM
@@ -134,37 +114,18 @@ for reporting concerns.
 
 ## Give discoveries a lasting credit
 
-When you combine two patches, keep both sources in the note beside the
-experiment. A review that ruled out an unsafe shortcut deserves credit
-even if none of its code landed. Ask which public name or handle to use.
-A closing comment can be as simple as this.
-
-> The original report found the missed edge. The independent replay
-> narrowed it to one capacitor. We kept that circuit in the regression
-> suite. The faster path is still open for circuits without that coupling.
-
-Link each contribution where you describe it. If someone would prefer to
-stay anonymous, honor that. When a patch supersedes another, link the
-earlier evidence in the surviving PR and explain what carried over.
+[Credit contributors](../CONTRIBUTING.md#give-credit-where-the-result-lives)
+beside the result. When merging or replacing patches, link earlier evidence
+and explain what survived, including reviews that ruled out a shortcut.
 
 ## Leave a short trail
 
-Document a consequential decision where the next contributor will look.
-Include the invariant, what changed, why and what evidence would reverse it.
-Keep hypotheses distinct from derivations, citations and measured outcomes.
-For [experiments](experiments.md), record the measured revision, local
-changes, settings, input or generator with seed, reference and replay command.
-Try it from a clean checkout. If a revision is unavailable there, identify
-the gap and give a public replay when possible. Keep the original result
-distinct from the rerun. A matching file alone cannot establish that two
-builds were identical. See [historical examples](history.md).
+Record the invariant, what changed, why and what evidence would reverse the
+decision. Distinguish hypotheses, derivations, citations and measurements.
+Point to a [replay](history.md) and name the open question. Update any status
+others rely on. Run `python3 tools/guide.py check` to find broken links.
 
-Update status when others depend on it. A useful handoff says what works,
-where it lives, what remains uncertain and which decision is open. Credit
-the people who supplied the circuit, broke the idea or reproduced it. Run
-`python3 tools/guide.py check` to catch missing links and topics.
-
-Periodically have a fresh contributor try the README, locate a claim and
-reproduce it. Judge the experience against the project values. Fix recurring
-friction directly, whether that means fewer instructions, a better diagnostic
-or a selective test that runs in seconds.
+Have a [fresh contributor](../bench/handoff/README.md) try the README and
+reproduce a claim. Fix the first obstacle, whether it needs fewer instructions,
+a clearer diagnostic or a [focused check](../tools/testing.md). See [CI](ci.md)
+for shared checks and omissions.

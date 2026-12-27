@@ -1,64 +1,45 @@
 # Mirch roadmap
 
-**Current state.** [Build Mirch](../README.md) with a C++20 compiler.
-Use [checked quantities and experiments](language.md), [SPICE-style decks](native.md)
-and [host scripts](stream.md). Mirch runs DC, small-signal AC, adaptive
-charge-based transients, [multiport scattering](ports.md), [sampled
-noise](../bench/noise/samples.md) and [harmonic balance](../tests/rf/README.md).
-Several solvers exploit circuit structure to avoid time stepping or repeated
-work. [Trace one edge from the CLI into the solver](tour.md) or explore
-the [core implementation](core.md), [combined compact models](models.md)
-and [process adapters](pdk.md). Start with the [engineering questions](evidence.md),
-[measured gains](results.md) and [unresolved cases](integration.md).
+[Build and run Mirch](../README.md), [follow one edge through the solver](tour.md)
+or start with a [design decision](evidence.md). Check the [measured gains](results.md)
+and [unresolved cases](integration.md) before choosing a speed target.
 
-## What could become possible?
+## Find an entry point
 
-Can a designer explore an entire sizing tradeoff while dragging one control?
-Can we skip a million quiet devices and still catch the one disturbed memory
-cell? Could we find the first crossing of a receiver threshold on a coupled
-bus without marching through time? Bring a stronger question if you have one.
+```sh
+python3 tools/guide.py Q31
+python3 tools/guide.py where src/ac_sensitivity.cpp
+python3 tools/guide.py where E_NEWTON
+python3 tools/guide.py where "charge conservation"
+```
 
-The people doing the work decide how to break it up, what to build first and
-which decisions to defer. Pick a consequential uncertainty and get evidence.
-Combine, replace or skip the ideas below. A dependency is real when you can
-name what would be missing if you tried the work now.
+A [question ID](frontier.md) opens its evidence and next experiment.
+Try [Q31](frontier.md#q31-what-would-a-script-need-to-recognize-the-same-edge-after-an-edit)
+when two designs appear to switch in the wrong order. Run the guide without
+arguments for broad topics or give it an ID from the table below.
 
-Want a starting point? Browse the [open research questions](frontier.md),
-[challenge a hidden assumption](counterfactuals.md) or run
-`python3 tools/challenge.py` to draw a problem. Save the replay command
-and revision to give two people the same starting point. See
-[how to help](../CONTRIBUTING.md), [cloud setup](cloud.md) and
-[agent prompts](prompts.md).
+`where` looks up a file or component, then falls back to text search. It
+shows a few matching locations, direct includes, related notes and suggestions
+from the [focused runner](../tools/testing.md). Inspect a mapping with
+`python3 tools/test.py --why src/ac_sensitivity.cpp`. Shared code can require
+broader checks. A link or a text match alone says little about coverage.
 
 ## Where the evidence runs out
 
-- **What can we safely ignore?** Narrow one pull-down in a
-  [four-cell memory](../bench/sram/README.md) and reading a cell can flip
-  its neighbor. How much of an array can we skip if nominally quiet cells
-  leak, share supply impedance or differ by one device? Try to catch a flip
-  that recovers before the final sample.
-- **Which quantities need more accuracy?** A [comparator test](../bench/pdk/HELDOUT.md)
-  got six final bits right and two deadline decisions wrong at loose
-  tolerances. Could we refine only the parts of a trajectory that can change
-  a requested answer? Try a pulse the first trajectory misses entirely.
-- **Do shortcuts compose?** [Independent receivers](../tests/regions/README.md)
-  can rank a billion differential crossings even with different clock
-  phases. One coupling capacitor joins the regions. Can you still skip
-  cycles when leakage or jitter breaks the repeating drive? Check which
-  pulse arrived first and a failure in an unobserved region.
-- **Can we ask the wrong question perfectly?** In a
-  [routing bus](../bench/pdk/SELECT.md), replacing a shared select line
-  with an ideal voltage changes which switch wins. What would help a
-  designer notice the assumption in time? Try a circuit from a field
-  that our [workloads](workloads.md) miss.
-- **What survives the next edit?** Go beyond a [width sweep](../bench/session/sizing.md).
-  Change a process corner, cross a model bin boundary, replace an included
-  file, then undo. Can a host script tell which physical device changed
-  and whether a frozen snapshot or the latest file supplied its parameters?
-  Compare with fresh runs on the corresponding inputs.
+- [One SRAM read can flip a neighbor](../bench/sram/README.md).
+  [How much of an array can stay asleep?](frontier.md#q06-how-much-of-a-memory-must-wake-up-for-one-write)
+- [Loose settings got six bits right and two deadline decisions wrong](../bench/pdk/HELDOUT.md).
+  [Which interval deserved a smaller step?](frontier.md#q01-can-a-deadline-choose-the-time-steps)
+- [Independent receivers](../tests/regions/README.md) can rank a billion
+  crossings. One coupling capacitor joins the regions. Can we still skip
+  cycles when leakage or jitter breaks the repeating drive?
+- [At 12 fF all six uniform switch sizes failed](../bench/pdk/SELECT.md#what-if-one-lane-has-a-longer-route).
+  [Which candidate did the search omit?](frontier.md#q42-what-is-the-most-valuable-candidate-nobody-simulated)
 
-See [working together](workflow.md) for moving from an idea to a test,
-a negative result or an integrated change.
+Bring a circuit we missed, [challenge a hidden assumption](counterfactuals.md)
+or draw an experiment with `python3 tools/challenge.py`. Keep the replay
+command and revision. See [how to help](../CONTRIBUTING.md), [working
+together](workflow.md), [cloud setup](cloud.md) and [agent prompts](prompts.md).
 
 ## Ideas
 
@@ -87,11 +68,10 @@ a negative result or an integrated change.
 | VERIFY | [Challenge a numerical result](../bench/verify/README.md) | Reproduce a decision with a different formulation. What model assumptions do the two checks share? |
 | AUDIT | [Make the next contribution easier](workflow.md) | Ask a fresh contributor to reproduce a claim or locate a seeded fault. Fix avoidable delays and unclear diagnostics. |
 
-Run `python3 tools/guide.py` for just the titles or add a topic such as
-`TRACE`. IDs are lookup keys. The [research index](research/README.md)
-includes optional experiments for all seven workload families, including
-longer-term questions about periodic analysis, model reduction and gradients.
-
-Keep current capability here and working installation instructions in the
-[README](../README.md). Link findings and decisions from their subject pages.
-Keep unsuccessful trials discoverable. Retire stale ideas as evidence accumulates.
+The [research index](research/README.md) covers longer-term experiments
+in periodic analysis, model reduction and gradients. Keep setup instructions
+in the [README](../README.md) and link results, including unsuccessful
+trials, from the [question they change](frontier.md). Run
+`python3 tools/guide.py check` for broken links and duplicate question IDs.
+It also warns about experiment READMEs in `bench/` and `lab/` that a reader
+cannot reach from the README or contributor instructions.

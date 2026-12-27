@@ -33,7 +33,7 @@ Use the same ASAP7 cache as for `pdk init` and `pdk cells`.
 
 ```sh
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/mirch/asap7
-solver=out/models/mirch
+solver=out/mirch
 model=out/logic/process.osdi
 python3 tests/pdk/cells.py "$cache" "$solver" "$model"
 python3 examples/asap7/path_check.py "$cache" "$solver" "$model" "$NGSPICE" "$XYCE" --report

@@ -3,6 +3,7 @@
 import argparse
 import posixpath
 import re
+import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -103,10 +104,171 @@ def check_links(root):
                 print(f"guide: no link to {path.relative_to(root)} from the guide", file=sys.stderr)
 
 
+def project_files(root):
+    """Search the source, docs and experiments without walking build or download trees."""
+    areas = ("src", "python", "tools", "models", "tests", "docs", "bench", "lab", "examples")
+    for area in areas:
+        for path in sorted((root / area).rglob("*")):
+            if path.suffix not in (".cpp", ".hpp", ".py", ".md", ".mi", ".cir"):
+                continue
+            if path.is_file() and not path.is_symlink():
+                yield str(path.relative_to(root)), path.read_text(encoding="utf-8")
+
+
+def matches(files, query):
+    """Prefer named files to incidental mentions. Treat the user's text literally."""
+    if not query:
+        raise ValueError("give a file, identifier or phrase to look up")
+    name = posixpath.normpath(query)
+    if "/" in name:
+        if name not in files:
+            raise ValueError(f"no indexed file {name!r}")
+        return {name: 0}
+    words = r"[\s_-]+".join(map(re.escape, query.split()))
+    needle = re.compile(words, re.I)
+    named = {p: 0 for p in files if name == Path(p).name or needle.fullmatch(Path(p).stem)}
+    if named:
+        return named
+    if query.upper().startswith("E_"):
+        needle = re.compile(r"\b" + words + r"\b", re.I)
+    hits = {}
+    for path, body in files.items():
+        if match := needle.search(body):
+            line = body.count("\n", 0, match.start()) + 1
+            if not (path.endswith(".md") and "tools/guide.py where" in body.splitlines()[line - 1]):
+                hits[path] = line
+    if not hits:
+        raise ValueError(f"no match for {query!r} in code, tests or experiment notes")
+    return hits
+
+
+def includers(files, header):
+    """Quoted includes search the including directory before the Makefile's -Isrc."""
+    for path, body in files.items():
+        if not path.endswith((".hpp", ".cpp")):
+            continue
+        for name in re.findall(r'^\s*#\s*include\s+"([^"]+)"', body, re.M):
+            local = posixpath.normpath(posixpath.join(posixpath.dirname(path), name))
+            target = local if local in files else posixpath.normpath("src/" + name)
+            if target == header:
+                yield path
+                break
+
+
+def backlinks(files, targets):
+    for path, body in files.items():
+        if path.endswith(".md"):
+            for match in LINK.finditer(body):
+                target = posixpath.join(posixpath.dirname(path), match[2].split("#")[0])
+                if posixpath.normpath(target) in targets:
+                    yield path, body.count("\n", 0, match.start()) + 1
+                    break
+
+
+def check_suggestions(runner, source, cases):
+    """Prefer matching test drivers, then selectors for the first code hits."""
+    lines = []
+    checks = runner.catalog()
+    by_name = runner.selectors(checks)
+    selected = {}
+    reasons = {}
+    drivers = [p for p in cases if p in by_name or not cases[p]]
+    for path in drivers[:3] + list(source)[:3]:
+        keys, reason = runner.recommendation(path, by_name)
+        if reason:
+            reasons[path] = reason
+        for key in keys:
+            for check in sorted(by_name[key]):
+                selected[check] = checks[check].source
+    if selected:
+        lines.append("Try       " + shlex.join(["python3", "tools/test.py", *list(selected)[:6]]))
+    for path, reason in reasons.items():
+        lines.append(f"Partial   {path} ({reason})")
+    if reasons or len(selected) > 6:
+        path = next(iter(reasons or source or cases))
+        lines.append("Inspect   " + shlex.join(["python3", "tools/test.py", "--why", path]))
+    return lines, next(iter(selected.values()), None)
+
+
+def where(root, query, runner):
+    """Follow direct includes, Markdown links and the focused runner's current selectors."""
+    files = dict(project_files(root))
+    hits = matches(files, query.strip())
+    source, cases, notes = {}, {}, {}
+    for path, line in hits.items():
+        if path.endswith(".md"):
+            notes[path] = line
+        elif path.startswith(("src/", "python/", "tools/", "models/")):
+            source[path] = line
+        else:
+            cases[path] = line
+
+    lines = []
+
+    def show(label, rows, limit=3):
+        for path, line in list(rows.items())[:limit]:
+            location = path
+            if line:
+                snippet = files[path].splitlines()[line - 1].strip()
+                location += f":{line}  {snippet[:88]}"
+            lines.append(f"{label:<10}{location}")
+
+    show("Code", source)
+    # Show who includes the public header, including the implementation if queried by header.
+    for path, line in source.items():
+        header = Path(path).with_suffix(".hpp")
+        if line or not path.endswith((".cpp", ".hpp")) or str(header) not in files:
+            continue
+        if str(header) not in source:
+            lines.append(f"Header    {header}")
+        show("Used by", {p: 0 for p in includers(files, str(header)) if p not in source})
+        break
+    show("Test", {p: n for p, n in cases.items() if p.startswith("tests/")})
+    show("Case", {p: n for p, n in cases.items() if not p.startswith("tests/")}, 2)
+    suggestions, driver = check_suggestions(runner, source, cases)
+    lines.extend(suggestions)
+
+    # Look for evidence linked to the primary check before suggesting nearby READMEs.
+    targets = set(source) | set(cases) | {p for p in notes if not notes[p]}
+    if targets:
+        for path, line in backlinks(files, targets):
+            notes.setdefault(path, line)
+    if driver:
+        for path, line in backlinks(files, {driver}):
+            notes.setdefault(path, line)
+        family = Path(driver).parent.name
+        for candidate in (f"tests/{family}/README.md", f"bench/{family}/README.md",
+                          f"lab/{family}/README.md", f"docs/{family}.md"):
+            if candidate in files:
+                notes.setdefault(candidate, 0)
+                targets.add(candidate)
+    show("Read", notes)
+    questions = []
+    for _, text in read_questions(root / "docs/frontier.md").values():
+        links = {posixpath.normpath("docs/" + link.split("#")[0]) for _, link in LINK.findall(text)}
+        if links.intersection(targets) or ("docs/frontier.md" in hits and query.lower() in text.lower()):
+            questions.append("Question  " + text.splitlines()[0])
+    lines.extend(questions[:3])
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("view", nargs="?", help="a topic ID, a question such as Q31 or check")
-    view = parser.parse_args().view
+    parser.add_argument("view", nargs="?", help="a topic ID, a question such as Q31, where or check")
+    parser.add_argument("query", nargs="?", help="with where, a file, identifier or quoted phrase")
+    args = parser.parse_args()
+    view = args.view
+    if view == "where":
+        if not args.query:
+            parser.error("where needs a file, identifier or quoted phrase")
+        if __package__:
+            from . import test as runner
+        else:
+            import test as runner
+        print(where(ROOT, args.query, runner))
+        return
+    if args.query:
+        parser.error("only where accepts a second argument")
     topics = read_topics(ROOT / "docs/roadmap.md")
     if view == "check":
         read_questions(ROOT / "docs/frontier.md")

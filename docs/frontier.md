@@ -181,12 +181,15 @@ delay-only comparison incomplete.
 
 ### Q11 How far can one broken symmetry travel?
 
-Start with [coupled wires](../bench/extracted/README.md). Double the
-capacitance at one tap near a quiet receiver. Compare correcting the
-symmetric network through a small set of ports with recomputing a local
-region and bounding its influence outside. Scatter further edits, then
-cluster them. Report the number and placement of edits at which a fresh
-solve gets cheaper at the same peak error.
+On [two coupled wires](../bench/ac/neighbor.md#find-one-load-that-works-at-both-frequencies)
+with an extra 3.3 kΩ termination, 31 of 256 loads met both receiver limits
+at 1 and 2 kHz. None passed after adding 1 kΩ at the quiet driver.
+
+Move the edit inside a [wire array](../bench/extracted/README.md). Double
+one tap capacitance. Can a small set of ports correct the symmetric
+solution? Compare with solving locally and bounding the effect outside.
+Scatter further edits, then cluster them. When is a fresh solve cheaper
+at the same peak error?
 
 ### Q12 Can a trillion-section ladder contain a defect you can see?
 
@@ -398,21 +401,26 @@ measurement.
 
 ### Q34 How much of a tradeoff curve needs a full solve?
 
-Let a host script ask for [delay and supply energy](../bench/decision/README.md)
-over a small grid of device sizes and loads. Compute every point once as
-a check. Now try eliminating dominated points with bounds or following
-nearby solutions by continuation. Add a discrete fin count or a new corner.
-Did the shortcut lose any design that was best for at least one deadline?
+An amplifier passed a sampled 0.5 dB peaking limit until
+[one extra sample](comparison.md#one-more-ac-point) at 11.4 MHz exposed a violation.
+Can a host script decide which near misses to refine before ranking edits?
+Try bounding [delay and supply energy](../bench/decision/README.md) over a
+grid of sizes and loads. Check the full grid with one extra corner. Did
+the shortcut lose a design that was best for at least one deadline?
 Include the cost of checking close calls.
 
 ### Q35 Can a newcomer recover the electrical intent of an inherited deck?
 
-Use one [migration example](../tools/import_spice/README.md). Make two
-versions differing only in the time window or current direction. Give
-another reader just the input, CLI and documentation. Can they reproduce
-the intended quantity from a host script, or identify the exact unsupported
-operation? Keep their earliest wrong turn. Check any proposed language or
-diagnostic change on a second deck written independently.
+**Known so far.** With [two measurements](../tests/import_spice/second.cir)
+or [one trigger and target](../tests/import_spice/second-pair.cir), the
+[importer](../tools/import_spice/README.md#carry-a-rise-time-through-a-refactor)
+preserves the second rise. From 20% to 80% it takes 2.4 ns. The first rise
+would give 0.6 ns.
+
+**Still open.** Let the first ramp touch the lower threshold and turn
+back. Give another reader only the deck, CLI and documentation. Can they
+tell which event counts? Repeat at the output of an RC filter, where the
+node voltage depends on the solve. Save the first ambiguous result.
 
 ## Computation
 
@@ -427,9 +435,10 @@ a damaging internal excursion.
 
 ### Q37 When does a local edit require a global factorization?
 
-**Known so far.** For [two coupled wires](../bench/session/README.md),
-reusing the port response saved work on a load sweep. Adding a bridge
-and undoing it cost more than solving fresh in the same trial.
+**Known so far.** On [two coupled wires](../bench/session/README.md),
+reusing the port response saved time across 256 load edits. Adding a
+bridge and undoing it [cost more than solving fresh](../bench/ac/neighbor.md#when-reuse-pays)
+in the same trial.
 
 **Still open.** Move the bridge inward. When is it worth preparing more
 ports? Compare low-rank updates with a [fresh factorization](../bench/linear/README.md).

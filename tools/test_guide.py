@@ -1,6 +1,9 @@
 """Run with python3 tools/test_guide.py. Uses only temporary fixtures."""
 
 import io
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
@@ -59,6 +62,52 @@ class GuideTest(unittest.TestCase):
         with redirect_stderr(io.StringIO()) as warnings:
             check_links(self.root)
             self.assertFalse(warnings.getvalue())
+
+    def test_where(self):
+        for folder in ("src", "src/nested", "tools", "tests/demo", "bench/demo"):
+            (self.root / folder).mkdir(parents=True)
+        for tool in ("guide.py", "test.py", "diagnostics.py"):
+            shutil.copy(Path(__file__).with_name(tool), self.root / "tools")
+        (self.root / "Makefile").touch()
+        (self.root / "src/demo.hpp").touch()
+        (self.root / "src/nested/demo.hpp").touch()
+        (self.root / "src/nested/local.cpp").write_text('#include "demo.hpp"\n')
+        (self.root / "src/outside.cpp").write_text('#include "nested/demo.hpp"\n')
+        (self.root / "src/demo.cpp").write_text('#include "demo.hpp"\nthrow Error("E_DEMO");\n')
+        (self.root / "src/other.cpp").write_text('#include "demo.hpp"\nint reuse_demo;\n')
+        (self.root / "tests/demo/check.py").write_text("raise AssertionError('must not run')\n")
+        (self.root / "bench/demo/README.md").write_text("[test](../../tests/demo/check.py)\n")
+        (self.root / "docs/frontier.md").write_text(
+            "### Q05 Can it fail?\n[See the study](../bench/demo/README.md)\n")
+
+        def lookup(term, success=True):
+            result = subprocess.run([sys.executable, "tools/guide.py", "where", term], cwd=self.root,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode == 0, success, result.stderr)
+            return result.stdout if success else result.stderr
+
+        report = lookup("src/demo.cpp")
+        for clue in ("src/demo.hpp", "src/other.cpp", "python3 tools/test.py cli/demo",
+                     "bench/demo/README.md:1"):
+            self.assertIn(clue, report)
+        self.assertNotIn("Partial", report)
+        self.assertNotIn("src/nested/local.cpp", report)
+        nested = lookup("src/nested/demo.hpp")
+        self.assertIn("src/nested/local.cpp", nested)
+        self.assertIn("src/outside.cpp", nested)
+        self.assertNotIn("src/demo.cpp", nested)
+        self.assertEqual(lookup("demo.cpp"), report)
+        diagnostic = lookup("e_demo")
+        self.assertIn("src/demo.cpp:2", diagnostic)
+        self.assertNotIn("src/other.cpp", diagnostic)
+        self.assertIn("Q05 Can it fail?", lookup("bench/demo/README.md"))
+        self.assertIn("no match", lookup("E_NO_SUCH", False))
+        self.assertIn("no indexed file", lookup("../secret.cpp", False))
+        (self.root / "tests/demo/check.py").unlink()
+        report = lookup("src/demo.cpp")
+        self.assertIn("Partial", report)
+        self.assertIn("--why src/demo.cpp", report)
+        self.assertNotIn("cli/demo", report)
 
     def test_index(self):
         (self.root / "AGENTS.md").write_text("[go](docs/roadmap.md#first-test)")

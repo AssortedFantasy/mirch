@@ -50,15 +50,10 @@ Use `sha256sum` on the executable to check a reported binary digest.
   changes one ordering decision in today's solver. It can test whether
   the old failure mechanism survives. The original builds and times in
   the [solver tables](../bench/linear/README.md) are historical.
-* The two separate evaluations in the [integration report](integration.md)
-  have no public inputs or raw results here. Their counts cannot serve as
-  acceptance tests. The linked public circuits exercise related questions.
 
 ## Leave the next experiment reproducible
 
-Preserve the smallest useful input, independent prediction, exact command
-and observed failure, even when you abandon the idea. Record the measured
-revision, any local changes and the public replay separately. If the old
-build is unavailable, mark the gap and give a current test with its limits.
-For [new measurements](experiments.md), keep the old result alongside
-the new one. Explain any change to the workload or error budget.
+Follow the [evidence guide](experiments.md#evidence-to-keep). Try the
+smallest public replay from a clean checkout. If the original build is
+unavailable, say which mechanism the replay can still test and where
+the comparison ends.

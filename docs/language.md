@@ -314,8 +314,11 @@ See [what counts as settled](../tests/settled/README.md).
 
 Current enters the positive terminal. `step.i(drive.p)` and
 `step.i(drive)` refer to the same branch current. A supply delivering
-power usually measures negative. Current probes require an existing
-branch unknown such as a voltage source or inductor. `elapsed(low, high)`
+power usually measures negative. Probe any solved branch such as a voltage
+source or inductor. In `op` and `tran`, R, I, G and ordinary diodes also
+support [direct measurements](../tests/current/README.md) such as
+`peak = max(step.i(clamp.p))` and `injected = integral(step.i(clamp))`.
+`elapsed(low, high)`
 subtracts two crossing or settling times. `delivered(drive, charge_in)` computes
 −VQ only for the integral of current into that same constant voltage
 source. See [timing and energy](../tests/mi_derived/README.md).

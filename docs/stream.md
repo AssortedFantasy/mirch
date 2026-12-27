@@ -114,7 +114,10 @@ pivots can cause roundoff differences from a fresh process. The next point
 reuses work only for the same snapshot, experiment, probes and ordered list
 of other edits. Repeat every non-frequency edit on every row that needs it.
 Changing or omitting a bias edit or switching experiments discards the sweep.
-A failed DC solve never supplies a linearization.
+A failed DC solve never supplies a linearization. A frequency-only retune
+also reuses the [equilibrium stability check](../bench/noise/stability.md)
+for this binding. Check `stability.status` again after an edit. The gain
+can stay identical while a hidden mode starts growing.
 
 `stats.elaboration=frequency` means the frequency changed on an existing
 binding, including a repeat at the same frequency. Look for `stats.newton=0`
@@ -124,6 +127,11 @@ the effective frequency in Hz for every point. See the
 errors and a topology edit.
 
 ## Use ordinary Python
+
+To screen edits across bias, frequency and transient experiments,
+[compare candidates](comparison.md) under named loads. A report keeps
+missing events, rejected requests, failed solves and requirement verdicts
+separate. It can also consume a resumed study.
 
 The [Python client](../python/mirch/__init__.py) uses the standard library
 on Linux with Python 3.10+. Build the simulator as usual. From the root
@@ -169,7 +177,9 @@ them every time. Native decks accept bodies such as `"v(out) at=2u"`.
   unknown name. The entire reply is in `answer.row`.
 - Catch `mirch.CaseError` inside the block to try another design. Check
   `error.solve` for `not_run` (invalid input) or `failed` (solver failure),
-  `error.code` for the diagnostic and `error.row` for details.
+  `error.code` for the diagnostic and `error.row` for details. For a failed
+  DC Newton attempt, `error.row["error"]["dc"]` identifies the stage and
+  any [failed convergence tests](../tests/diagnose/README.md#which-newton-test-failed).
 - The first request names the file. All later requests use the frozen
   snapshot, even after a failed case. Start a new study for a changed file
   or if the first request failed before loading the design.
@@ -194,7 +204,7 @@ Use the verified manifest to move every named model import together.
 from mirch import ProcessCorners
 
 project = root / "out/fins"
-with study(project / "inverter.mi", mirch=root / "out/models/mirch",
+with study(project / "inverter.mi", mirch=root / "out/mirch",
            osdi=project / "process.osdi", record=True) as cell:
     corners = ProcessCorners.bind(project, cell.ask())
     for corner in corners.sections:
@@ -205,6 +215,10 @@ with study(project / "inverter.mi", mirch=root / "out/models/mirch",
 Changing just one of two imports can [reverse a receiver verdict](../examples/python/corners.md).
 Try the [two-probe experiment](../examples/python/README.md) to see how
 a script can distinguish two circuits with identical voltage traces.
+
+To choose the next drive from a measurement in the same transient,
+try [sampled feedback](feedback.md). The Python controller replays the
+physical history and checks predicted commands against actual readings.
 
 ### Ask independent questions in groups
 
@@ -298,6 +312,9 @@ CASE DECK [--experiment NAME] [NAME=VALUE ...] [--ask "MEASUREMENT" ...]
   difference can have two inputs. An analytical result can have none.
   The [comparison guide](../bench/decision/README.md#how-selective-refinement-works)
   shows why a higher step count elsewhere can be misleading.
+* `--generic --profile` adds [SDIRK timings and trial counts](../tests/transient/README.md#profile-a-transient)
+  to `stats.profile` for each solved transient without transmission lines.
+  A new row starts all counters at zero, including with `--reuse`.
 * `stats.confirmed_at` gives the sample time in seconds at which the
   [meter](../tests/meter/README.md#when-could-a-controller-act) accepted
   each successful sampled crossing. It can be later than the interpolation

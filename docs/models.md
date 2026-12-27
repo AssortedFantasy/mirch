@@ -4,16 +4,15 @@ For verified process corners and editable designs, see the [PDK guide](pdk.md).
 
 ## Run a mixed circuit
 
-One optional Mirch executable solves circuits with bulk BSIM4 and
-multigate BSIM-CMG transistors together. For a fresh checkout,
-[build it once](#build-the-example-once). With the installed example,
-run the following from the project root.
+Use `out/mirch` for ordinary circuits and circuits that mix bulk BSIM4
+and multigate BSIM-CMG transistors. [Enable the models once](#build-the-example-once)
+on a fresh checkout. From the project root, try
 
 ```sh
-out/models/mirch
-out/models/mirch inspect models/mixed/buffer.cir Mfp
-out/models/mirch run models/mixed/buffer.cir Mfp.nfin=7 Mbp.w=2.1u
-out/models/mirch run out/models/buffer.mi --experiment switching step.temperature=233.15K
+out/mirch run models/mixed/buffer.cir
+out/mirch inspect models/mixed/buffer.cir Mfp
+out/mirch run models/mixed/buffer.cir Mfp.nfin=7 Mbp.w=2.1u
+out/mirch run out/models/buffer.mi --experiment switching step.temperature=233.15K
 ```
 
 The [two-stage buffer](../models/mixed/buffer.cir) drives a FinFET
@@ -32,13 +31,13 @@ The [checked version](../tests/mi_device/buffer.mi) uses the same four
 [model cards](../tests/mi_device/cards/buffer.cir), imported as parameters
 with the [checked reader](language.md#reuse-model-cards). It lets us ask
 whether a wider FinFET pull-down is worth the change in rising delay
-and supply energy. Use a current mixed build. Rebuild an older installation
-with `python3 tools/models.py --rebuild` if needed.
+and supply energy. Use `make` after editing Mirch. The build retains the
+enabled model families.
 
 ```sh
 for fins in 3 7
 do
-    out/models/mirch run tests/mi_device/buffer.mi --experiment switching \
+    out/mirch run tests/mi_device/buffer.mi --experiment switching \
       dut.fins="$fins" \
       --ask 'up = elapsed(driver_fall, output_rise)' \
       --ask 'down = elapsed(driver_rise, output_fall)' \
@@ -65,7 +64,7 @@ model cards. The following `-` selects a different experiment against
 that frozen source, even if a card has since changed on disk.
 
 ```sh
-out/models/mirch --stream --reuse <<'CASES'
+out/mirch --stream --reuse <<'CASES'
 drive tests/mi_device/buffer.mi --experiment switching dut.fins=7
 gain - --experiment response dut.fins=7
 CASES
@@ -79,27 +78,27 @@ Read `results.fall_time.value` and `results.rise_time.value` in seconds.
 
 | Example | Output falling | Output rising | Change one parameter |
 |---|---:|---:|---|
-| [Bulk BSIM4 4.8.3](../models/bsim4/inverter.cir) | 575.047 ps | 2118.625 ps | `out/models/mirch models/bsim4/inverter.cir Mp.w=4u` |
-| [FinFET BSIM-CMG 111.2.1](../models/osdi/inverter.cir) | 114.437 ps | 421.186 ps | `out/models/mirch models/osdi/inverter.cir Mp.nfin=9` |
+| [Bulk BSIM4 4.8.3](../models/bsim4/inverter.cir) | 575.047 ps | 2118.625 ps | `out/mirch models/bsim4/inverter.cir Mp.w=4u` |
+| [FinFET BSIM-CMG 111.2.1](../models/osdi/inverter.cir) | 114.437 ps | 421.186 ps | `out/mirch models/osdi/inverter.cir Mp.nfin=9` |
 
 The FinFET change increases the PMOS from five to nine fins. The falling
 crossing moves to about 114.913 ps. Inspect the changed geometry or run
 your own deck with the same solver.
 
 ```sh
-out/models/mirch inspect models/osdi/inverter.cir Mp.nfin=9
-out/models/mirch models/osdi/sheets.cir
-out/models/mirch models/bsim4/mirror.cir
+out/mirch inspect models/osdi/inverter.cir Mp.nfin=9
+out/mirch models/osdi/sheets.cir
+out/mirch models/bsim4/mirror.cir
 ```
 
-The examples run offline with a POSIX shell and the usual GNU/Linux
-runtime libraries. Keep the installed files together for local use on a
-compatible machine. The `compare` command also needs Python and the OpenSSL 3
-runtime for [source fingerprints](stream.md#pass-a-run-to-another-engineer). Use only
-trusted builds. The launcher loads native code from its own
-`bsimcmg.osdi`. A circuit can name a file containing model parameters.
-The launcher selects the executable module. The standard `make` target
-remains independent of these extensions.
+The examples run offline on GNU/Linux. At the first level 111 card, Mirch loads
+`out/models/ng/bsimcmg.osdi` alongside the running executable. Mirch verifies
+its pinned SHA-256 first, using the OpenSSL 3 runtime. Ordinary circuits
+skip this load. To select a different trusted module, use
+`out/mirch --osdi FILE run DECK`. A circuit can name a file containing
+model parameters. Only the host can select executable code. The
+`compare` command also needs Python and OpenSSL 3 for
+[source fingerprints](stream.md#pass-a-run-to-another-engineer).
 
 ## Build the example once
 
@@ -111,7 +110,8 @@ add Git and explicitly allow the builder to download missing inputs.
 python3 tools/models.py --fetch -j8
 ```
 
-This builds and smoke-tests the combined solver. The cache under
+This checks both families against the mixed buffer, then enables them
+in `out/mirch`. Run `out/mirch --version` to check the selection. The cache in
 `out/model-sources` holds a shallow ngspice 47 checkout, the model
 source files used from Xyce 7.10.0 and the OpenVAF Reloaded archive.
 The builder checks the Git revision before checkout and the selected
@@ -130,20 +130,22 @@ to select exactly one location. To use the default search, run
 python3 tools/models.py
 ```
 
-To build with only one family, use `python3 tools/models.py bsim4` or
-`python3 tools/models.py cmg`. These keep separate launchers at
-`out/models/bsim4/mirch` and `out/models/cmg/mirch`. If the CMG example
-is already installed, reuse its verified library to build the combined
-solver with `python3 tools/models.py --osdi out/models/cmg/bsimcmg.osdi`.
+To enable just one family, run `python3 tools/models.py bsim4` or
+`python3 tools/models.py cmg`. Running the builder without a family selects
+both. To reuse an existing verified CMG library for the combined build,
+pass `--osdi out/models/cmg/bsimcmg.osdi`.
 
-The [builder](../tools/models.py) defaults to offline use. It checks the inputs,
-builds in a temporary directory and tests the crossing times before
-installing under `out/models/`. Output is a JSON measurement record on
-stdout. Setup progress goes to stderr. Use `--sources DIR` for a different
-input directory, `-j 8` for eight parallel jobs or `--rebuild` to replace
-an installed example after changing the solver. A normal repeat uses the
-installed copy, even after the sources change. Save deck edits in a
-separate file before rebuilding.
+The [builder](../tools/models.py) keeps verified build inputs under
+`out/models/ng` and the selected family in `out/models/active`. Subsequent
+`make` runs use these local inputs and the current checkout. A fresh
+checkout builds offline with the built-in models alone. To return to
+that configuration, remove `out/models/active` and run `make`.
+
+Both the [Python client](stream.md) and subprocesses can use the same
+`out/mirch` path. Setup progress goes to stderr and the example's JSON
+measurement record goes to stdout. Pass `--deck FILE` to run a different
+deck, or `--rebuild` to recheck inputs and refresh the portable example
+after a solver change. Save edits to the example separately.
 
 The input directory holds ordinary source snapshots. No simulator
 installation or configuration is required. Skip the downloads below for
@@ -176,22 +178,29 @@ the pinned inputs or follow the lower-level model guide for other builds.
 
 ## What is installed
 
-Use `out/mirch --version` on a bare build or `out/models/mirch --version` on
-a new installation. Append `--json` for one `mirch.version.v1` object.
+Use `out/mirch --version`. Append `--json` for one `mirch.version.v1` object.
 `sha256` identifies the bytes of the running Linux executable, including
 debug data. A launcher reports its `bin/solver` digest. The report works
 outside a checkout and includes the compiler, selected interface features
 and compiled model support. `models.bsim4` indicates the linked level 54
 evaluators. `models.osdi` indicates support for loading the pinned
-BSIM-CMG 107 and 111 or PSP103VA modules, one at a time. A bare OSDI build still needs a trusted module to solve
-those circuits. The executable hash excludes that file, the launcher,
+BSIM-CMG 107 and 111 or PSP103VA modules, one at a time. CMG 107 and PSP103VA
+require an explicit trusted module. The executable hash excludes that file, the launcher,
 Python helpers and system libraries.
 
 Hashing reads `/proc/self/exe` directly and uses the OpenSSL 3 runtime
 (`libcrypto.so.3`). An unreadable executable or unavailable hash returns
 `E_HASH` on stderr with exit code 1. Ordinary solves skip this work.
-Check an installed mixed launcher against its executable with
-`python3 tests/version/check.py out/models/mirch --solver out/models/bin/solver --bsim4 --osdi`.
+Check the selected models and executable identity with
+`python3 tests/version/check.py out/mirch`.
+
+### Portable examples
+
+Setup also exports a self-contained snapshot under `out/models/` for
+the combined build, or its `bsim4/` and `cmg/` subdirectories for the
+individual families. Keep its files together on a compatible host. Its
+POSIX shell launcher, for example `out/models/mirch`, runs the bundled
+circuit by default. This copy stays frozen until `--rebuild`.
 
 Each example includes a `manifest.json` with input revisions and file digests.
 New builds also record `mirch_source_sha256` for the snapshotted implementation.
@@ -208,8 +217,8 @@ profile. It verifies an aggregate digest over 235 ngspice source and
 header files. The CMG adapter uses the OSDI interface header from the
 same ngspice revision, plus the eight verified Verilog-A files from Xyce.
 No external source tree is modified. Run `python3 tools/models_check.py`
-after installation to check relocation, parameter edits and
-recovery from a failed rebuild.
+after installation to check the public CLI, Python client, study replay,
+module selection, relocation and recovery from a failed rebuild.
 
 See the [BSIM4 revision and card guide](../models/bsim4/README.md),
 [CMG device and reference checks](../models/osdi/README.md) and

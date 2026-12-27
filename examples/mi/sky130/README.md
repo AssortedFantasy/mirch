@@ -58,7 +58,7 @@ At a 100 ps ramp A was faster throughout all 36 waveform pairs. At
 300 ps the choice depended on the process corner and temperature across
 the whole interval. The comparison keeps the two waveform resolutions
 separate. To try a single cold run with the deck prepared below, use
-`out/models/mirch run "$deck" --experiment late_B ramp=300ps step.temperature=233.15K`.
+`out/mirch run "$deck" --experiment late_B ramp=300ps step.temperature=233.15K`.
 
 ## Reproduce and edit
 
@@ -71,13 +71,13 @@ foundry comparison. Only the explicit fetch accesses the network.
 cache=$(mktemp -d)
 python3 bench/pdk/sky130.py fetch "$cache"
 python3 examples/mi/sky130/study.py "$cache" "$cache/study" \
-    --mirch out/models/mirch --ngspice "$NGSPICE"
+    --mirch out/mirch --ngspice "$NGSPICE"
 deck="$cache/study/tt/nand.mi"
-out/models/mirch inspect "$deck" dut.upper --experiment late_A
+out/mirch inspect "$deck" dut.upper --experiment late_A
 for pin in late_A late_B
 do
-    out/models/mirch run "$deck" --experiment "$pin" ramp=300ps threshold=1.44V
-    out/models/mirch run "$deck" --experiment "$pin" ramp=300ps threshold=900mV
+    out/mirch run "$deck" --experiment "$pin" ramp=300ps threshold=1.44V
+    out/mirch run "$deck" --experiment "$pin" ramp=300ps threshold=900mV
 done
 ```
 
@@ -89,7 +89,7 @@ full-precision measurements in `report.json`. Add `--ngspice` for the
 four-run comparison. Try changing `load.c=30fF` or asking a new question.
 
 ```sh
-out/models/mirch run "$deck" --experiment late_B ramp=300ps \
+out/mirch run "$deck" --experiment late_B ramp=300ps \
     --ask 'stack_at_launch = at(step.v(dut.stack), 1ns + ramp/2)'
 ```
 

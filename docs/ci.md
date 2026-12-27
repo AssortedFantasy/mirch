@@ -84,7 +84,7 @@ From a fresh checkout, the online preparation commands are
 python3 tools/models.py --fetch -j4
 python3 tools/references.py install --fetch -j4
 python3 bench/pdk/sky130.py fetch out/sky130
-out/models/mirch pdk init asap7 out/fins --cache out/asap7 --build-module --fetch
+out/mirch pdk init asap7 out/fins --cache out/asap7 --build-module --fetch
 ```
 
 For a new revision, rebuild the candidate from the reviewed sources.
@@ -96,8 +96,8 @@ python3 tools/references.py verify
 python3 tools/modelcheck.py
 ```
 
-Use `--help` for alternate paths. `--mirch` takes the **mixed solver binary**
-such as `out/mirch-models`. The default is `out/models/bin/solver`. `--refs`
+Use `--help` for alternate paths. The default `--mirch out/mirch`
+requires the combined model build. `--refs`
 names a directory containing both `ngspice-47` and `Xyce-7.10.0`. Each suite
 has a 600-second limit, adjustable with `--timeout`.
 

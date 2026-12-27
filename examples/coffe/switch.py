@@ -138,7 +138,7 @@ def main():
     parser.add_argument('--switch', choices=deck.DECKS, required=True)
     parser.add_argument('--retarget-ptm-4.8.3', action='store_true', required=True,
                         help='use BSIM4 4.8.3 with the PTM 4.0 parameter set')
-    parser.add_argument('--mirch', type=Path, default=Path('out/models/mirch'))
+    parser.add_argument('--mirch', type=Path, default=Path('out/mirch'))
     parser.add_argument('--ngspice', type=Path, help='check each point against ngspice 47 KLU')
     parser.add_argument('--freeze-first-wires', action='store_true',
                         help='diagnostic control only, reuse wire R and C from the first width')

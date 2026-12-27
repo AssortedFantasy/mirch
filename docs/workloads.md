@@ -1,20 +1,31 @@
 # Competitive workloads
 
-Can Mirch finish the same engineering task faster at the required accuracy? Answer separately for each family. These are proposed tests. Use [ngspice](https://ngspice.sourceforge.io/index.html) and [Xyce](https://xyce.sandia.gov/about-xyce/) wherever the model equations and analyses match. Add the specialist comparisons below when available. A competitor's output alone cannot establish correctness.
+Choose a family or bring one we missed. These are proposed tests.
+See [existing evidence](evidence.md) for runnable studies and
+[experiments](experiments.md) for scoring. Compare with [ngspice](https://ngspice.sourceforge.io/index.html)
+and [Xyce](https://xyce.sandia.gov/about-xyce/) wherever the equations and
+analyses match. Add a specialist when available. Check correctness independently.
 
-| Family | Starter → stress case | Measurements and independent checks | Comparisons |
-| --- | --- | --- | --- |
-| Transistor-level digital | Loaded CMOS inverter → near-threshold chains, sparsely accessed SRAM, densely switching multiplier | Check bits, rail margins and missing edges before rising and falling delays, slew and supply energy. Refine the transient reference for timing. | ngspice, Xyce, [PrimeSim XA](https://www.synopsys.com/implementation-and-signoff/ams-simulation/primesim-xa.html) |
-| Precision analog ICs | Matched current mirror → differential pair at tiny input, compensated two-stage amplifier | Identical terminal biases imply equal mirror drain currents. Sweep output bias separately. Compare low-frequency gain with a centered DC slope and measure settling after a step. | ngspice, [Spectre](https://www.cadence.com/en_US/home/resources/datasheets/spectre-simulation-platform-ds.html) |
-| Extracted interconnect | Two coupled RC branches → large meshes with few nonlinear drivers | Compare far-end delay and peak victim voltage with a small independent matrix-exponential solution, then a refined unreduced simulation. Vary coupling and probe count separately. | Xyce, [Spectre X](https://www.cadence.com/en_US/home/tools/custom-ic-analog-rf-design/circuit-simulation/spectre-x-simulator.html/) |
-| Power electronics | Ideal buck in continuous conduction → fast switching through a long feedback transient | At periodic steady state check mean output against duty times input for the ideal buck. Resolve ripple, load-step recovery and switching loss in the nonideal circuit. Check energy balance including storage. | ngspice, [LTspice](https://www.analog.com/en/resources/design-tools-and-calculators/ltspice-simulator/lt-spice-demo-circuits.html) |
-| RF and periodic systems | Driven series RLC → high-Q resonator and nonlinear mixer | Check complex gain against impedance division. Compare conversion gain and spurs from harmonic balance and settled transient over whole common periods. Refine harmonics and time resolution separately. | Xyce, [Spectre RF](https://www.cadence.com/en_US/home/resources/datasheets/spectre-rf-option-ds.html) |
-| Signal and power integrity | Matched lossless line → mismatched load, coupled traces and package supply network | Drive a 50 Ω line through 50 Ω with a 1 V step. After one flight time expect 0.5 V into 50 Ω or ⅔ V into 100 Ω. Check crosstalk and simultaneous-switching droop against refined transients. | ngspice, [PrimeSim HSPICE](https://www.synopsys.com/glossary/what-is-circuit-simulation.html) |
-| Scripted throughput | Inverter width sweep → changing chain length, then cell characterization across process, voltage, temperature, slew and load | Compare each result with an isolated solve. Shuffle cases and revisit a geometry bin after a temperature change. Count valid results per wall second including parsing, elaboration and output. | [ngspice scripting](https://ngspice.sourceforge.io/extras.html), [Xyce sweeps](https://xyce.sandia.gov/files/xyce/Xyce_Users_Guide_7.7.pdf#page=83) and fresh processes for both |
+| Family | Starter → stress case | Independent checks | Specialist or baseline |
+|---|---|---|---|
+| Digital | Loaded CMOS inverter → near-threshold chains, sparse SRAM writes, dense multiplier | Check bits, rail margins and missing edges before delay, slew and energy. Refine the timing reference for both edges. | [PrimeSim XA](https://www.synopsys.com/implementation-and-signoff/ams-simulation/primesim-xa.html) |
+| Precision analog | Matched mirror → differential pair at tiny input, compensated amplifier | Expect equal drain currents at equal terminal biases. Sweep output bias separately. Compare low-frequency gain to a centered DC slope. Check step settling. | [Spectre](https://www.cadence.com/en_US/home/resources/datasheets/spectre-simulation-platform-ds.html) |
+| Extracted wiring | Two coupled RC branches → meshes with few nonlinear drivers | Check delay and peak victim voltage by matrix exponential, then refined unreduced simulation. Vary coupling and probe count separately. | [Spectre X](https://www.cadence.com/en_US/home/tools/custom-ic-analog-rf-design/circuit-simulation/spectre-x-simulator.html/) |
+| Power conversion | Ideal continuous-conduction buck → fast switching with long feedback transients | Expect mean output = duty × input at ideal periodic steady state. Resolve ripple, load-step recovery and switching loss. Balance energy including storage. | [LTspice](https://www.analog.com/en/resources/design-tools-and-calculators/ltspice-simulator/lt-spice-demo-circuits.html) |
+| RF | Driven series RLC → high-Q resonator, nonlinear mixer | Check complex gain by impedance division. Compare conversion gain and spurs over whole common periods. Refine harmonic balance and settled transient separately. | [Spectre RF](https://www.cadence.com/en_US/home/resources/datasheets/spectre-rf-option-ds.html) |
+| Signal and power integrity | Matched lossless line → mismatch, coupled traces, package rail | Step 1 V through 50 Ω into a 50 Ω line. After one flight expect 0.5 V into 50 Ω or ⅔ V into 100 Ω. Refine crosstalk and simultaneous-switching droop. | [PrimeSim HSPICE](https://www.synopsys.com/glossary/what-is-circuit-simulation.html) |
+| Scripted throughput | Inverter width sweep → chain growth, cell characterization across process, voltage, temperature, slew and load | Compare every result with a fresh solve. Shuffle cases and revisit a geometry bin after a temperature change. Count valid results per wall second. | [ngspice scripts](https://ngspice.sourceforge.io/extras.html), [Xyce sweeps](https://xyce.sandia.gov/files/xyce/Xyce_Users_Guide_7.7.pdf#page=83), fresh processes |
 
 ## Examples for selecting cases
 
-- **Calibrate the measurements.** Reproduce the [RC experiment](experiments.md) and its exact half-rise time, `RC ln(2)`. Run both fixed-topology and topology-changing scripts. Then drive one coupled branch while holding the other input low. Equal waveforms can conceal a missing coupling capacitor.
-- **Pair digital speed with analog precision.** Use the same public [model cards](models.md) for the inverter and mirror. Sweep load on a six-stage chain. Keep the mirror in the comparison even when optimizing switching performance.
-- **Isolate activity from size.** Generate 2-, 4-, 8- and 16-bit ripple-carry adders. On each fixed circuit, compare single-input transitions, full carry propagation and seeded simultaneous operand changes. Time each sensitized arc from the input midpoint to the last expected-direction output crossing of half the supply within its window. Record glitches, final rails, switching fraction and location. Repeat the 4-bit case with parasitics. Change fanout, repetition and simulation length independently.
-- **Challenge a broad claim.** Pick a small reproducible case and an adverse variant with a documented reference, error budget and known failure mode. Choose a second family's sensitive case if it might overturn the result. Report the fastest passing time at each error budget, memory, failures and unsupported cases. Leave numerical disagreements visible until resolved.
+- **Reveal coupling.** After the [RC calibration](experiments.md#first-experiment),
+  drive one branch and hold the other low. Equal waveforms can hide a missing
+  coupling capacitor.
+- **Protect precision.** Sweep load on a six-stage chain and keep a current
+  mirror using the same [model cards](models.md) in the comparison.
+- **Separate activity from size.** On 2-, 4-, 8- and 16-bit ripple adders,
+  compare single-input transitions, full carry and seeded simultaneous
+  operand changes. Time sensitized arcs from input midpoint to the last
+  expected-direction half-supply crossing in the output window. Record
+  glitches, rails, switching fraction and location. Repeat 4 bits with
+  parasitics. Vary fanout, repetition and duration independently.

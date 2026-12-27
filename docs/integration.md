@@ -18,6 +18,29 @@ cache, solver or measurement.
 | How would a design exploration script use Mirch? | [Routing circuits](../bench/fpga/README.md), [simultaneous switching](../bench/pdk/SELECT.md) and [stale wire loads](../examples/coffe/README.md) | The host constructs designs and ranks results. A fixed select voltage, unloaded wire or incomplete set of corners can reverse the choice. |
 | Can I bring an existing SPICE script? | [Import diagnostics](../tools/import_spice/README.md) and [public examples](../examples/import_spice/replay.py) | Converting the deck does not execute its host language. Keep the loop and its decision policy in the caller. |
 
+## When the circuits are connected
+
+- The [432-transistor multiplier](../bench/pdk/MULTIPLIER.md) distinguishes a
+  wrong product from a failed operating point. Check all inputs before
+  comparing timing on the successful ones. The [DC counterexamples](../tests/differential/README.md)
+  show how relaxing a limit can erase a real signal.
+- The [SKY130 timing handoff](../bench/sta/README.md) exports a Liberty
+  table and uses it in OpenSTA. A simultaneous transition can reverse
+  the single-input pin ranking. Check the connected circuit again after
+  editing the load.
+- The [GF180 filter](../bench/gf180/FILTER.md) passes with three capacitor
+  sizes at nominal passive values. Only one passes when the passives
+  vary independently. This adapter covers a small-signal operating point.
+- A good [frequency response](../bench/noise/stability.md) can conceal a
+  growing disturbance. Read the stability status before interpreting a
+  noise integral. A [second receiver](../bench/ports/calibration.md) can
+  also expose a difference that no forward sweep could resolve.
+- Compare [direct protection current](../tests/current/README.md) with
+  supply current, [overload recovery](../examples/amplifier/README.md)
+  with first band entry, or [compensation choices](comparison.md)
+  before and after an extra measurement. In a [feedback loop](feedback.md),
+  verify predictions against the measured history before accepting a command.
+
 ## Replaying process checks
 
 The following checks answer different questions. In particular, two
@@ -58,21 +81,6 @@ well-conditioned formulation of the same circuit against the direct one.
 The [generated DC tests](../tools/fuzz/README.md) use analytical load
 lines and keep small reproducers. No set of generated cases closes the
 space of future inputs.
-
-Two additional evaluations used separate inputs. The original frozen
-results are preserved independently of follow-up runs.
-
-| Evaluation | Engineering decisions | Broader checks |
-|---|---:|---:|
-| Historical integration `12826eb` | 1/5 | 19/24 |
-| First combined build `f6522c3`, before examining outcomes | 2/5 | 23/24 |
-| Post-discovery replay `febf3bd` | 4/5 | 23/24 |
-| Post-discovery replay `6f254bf` | 4/5 | untested |
-
-The last engineering failure was a 120 s timeout. The remaining
-broader disagreement was a numeric reference comparison. Neither is
-counted as success. These counts are context for the development history.
-The public scripts above provide the reproducible evidence.
 
 ## What stayed experimental
 

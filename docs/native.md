@@ -75,6 +75,73 @@ For reflection and transmission, use [`mirch ports`](ports.md) on an AC
 deck without independent AC drive. It returns the full scattering matrix
 at each frequency and can write Touchstone 2.0.
 
+## Current-controlled sources
+
+```text
+Vdrive in 0 1
+Rin in tap 1k
+Vsense tap 0 0
+Fmirror 0 copy Vsense 2
+Rload copy 0 500
+Hread out 0 Vsense -3k
+.op
+.measure copy v(copy)
+.measure output v(out)
+.measure mirrored i(Fmirror)
+```
+
+`Fmirror` sends twice the signed current of `Vsense` from its first pin
+to its second. Here 1 mA flows into the first pin of the zero-volt
+sensor, so the load receives 2 mA and `v(copy)` is 1 V. `Hread` sets
+`v(out,0)` to that same **sensor current** times −3 kΩ, giving −3 V.
+Swapping the sensor pins reverses both outputs. The H output has its
+own branch current, measurable as `i(Hread)`.
+
+Use a named independent V source, including forward references and
+relative paths like `Xsense.Vread`. A subcircuit resolves its own local
+devices first and cannot silently capture a source in a parent instance.
+Inspection reports the resolved current in `control`. Both cards accept
+signed scalar gains or parameter references. Try `Hread.gain=1k`.
+Operating point, transient, AC and harmonic balance support these linear
+cards. Noise and sensitivity do not accept F or H. Polynomial sources,
+switches, JFETs and behavioral `LIMIT` expressions remain unsupported.
+
+Try both cards in the [loaded amplifier](../examples/amplifier/README.md).
+Its first band entry and overload recovery give opposite load rankings.
+
+## Measuring the time between crossings
+
+Measure the inverter's propagation delay at 900 mV by adding a crossing
+pair to the inverter deck above.
+
+```text
+.measure delay trig v(in) rise=1 level=.9 targ v(out) fall=1 level=.9
+```
+
+Mirch reports three results in seconds. `delay.trig` and `delay.targ` give
+the two event times. `delay` is the signed difference **target − trigger**,
+using the same [elapsed time calculation](../tests/mi_derived/README.md)
+as a checked experiment. All three names must be unique ignoring case.
+
+Each side takes a voltage or current probe, `level`, either `rise=N` or
+`fall=N`, and optional `from` and `to` limits. The two counts start at one
+in their own windows. The target can come first. In the
+[two-pulse example](../tests/trig_targ/edges.cir), the second rise is at
+11 ns and the first fall is at 3 ns. Their difference is **−8 ns**.
+Request the second fall to measure the 2 ns width of the second pulse.
+
+```sh
+out/mirch run tests/trig_targ/edges.cir \
+  --ask 'second trig v(targ) rise=2 level=.5 targ v(targ) fall=2 level=.5'
+```
+
+If either event is missing or uncertain the interval has no value.
+Uncertainty takes precedence over absence. Inspect the two event statuses
+to see which one failed. The interval inherits the [crossing rules](#interpreting-a-result)
+and numerical limits of both inputs. Check [sampling and confirmation
+times](stream.md#line-protocol) before using a small
+difference between late events.
+
 ## Linear transformers
 
 ```text
@@ -185,11 +252,31 @@ snapshot. [Session semantics](stream.md) cover escaping and invalidation.
 
 ## Physical conventions
 
-Voltages are node differences. Current through a V, E or L branch flows
-from its first pin to its second. Current **delivered** by a supply is
-`-i(VDD)`. The integral of current has units C. The voltage integral uses
-V·s. AC uses real drive amplitudes and exp(+jωt). Specify one frequency
-in Hz per case. A source with a waveform uses its time-zero value for DC.
+Voltages are node differences. Current is positive into the first pin.
+Current **delivered** by a supply is `-i(VDD)`. The integral of current
+has units C. The voltage integral uses V·s. AC uses real drive amplitudes
+and exp(+jωt). Specify one frequency in Hz per case. A source with a
+waveform uses its time-zero value for DC.
+
+Use `i(name)` for solved branches such as V, E, H or L. In `.op` and `.tran`
+you can also probe R, I, G, F and ordinary Shockley diodes directly.
+
+```text
+.measure peak i(Dclamp) max
+.measure injected i(Dclamp) integral from=1u to=15u
+.measure discharge i(Rbleed) at=15u
+```
+
+These [device currents](../tests/current/README.md) use the device law
+at each accepted state. They add no circuit unknowns. Transient requests
+select the sampled solver, which interpolates **current** and integrates
+clipped trapezoids. Check critical peaks on a finer grid. For capacitors,
+self-heating devices, AC, harmonic balance or sensitivity, use a series
+0 V source and measure its branch instead.
+
+In a [synchronized bank](hierarchy.md#one-outlier-in-a-synchronized-bank),
+`i(Xbank[3].R1)` measures one copy. The unindexed `i(Xbank.R1)` sums
+the copies without indexed edits. The external supply sees every copy.
 
 The [Shockley diode](../tests/diode/README.md) uses IS at the reference
 temperature TNOM. The full ordinary card defaults to
@@ -263,11 +350,18 @@ refining both step size and tolerance. Analytical paths have no time grid.
 
 ## Interpreting a result
 
+For an ordinary AC solve, read `stability.status` separately from
+numerical success. A growing mode can hide from every measured gain.
+See [identical spectra with opposite startup](../bench/noise/stability.md)
+for the supported linear circuits and the meaning of `unknown`.
+
 A measurement name is unique ignoring case. Its spelling in the output
 matches the deck. The crossing number counts arrivals of the requested
 direction inside the closed window, starting at one. The
 [sampled meter](../tests/meter/README.md) linearly interpolates accepted
-points and integrates clipped segments. A trace starting exactly at the
+points and integrates clipped segments. For a sampled minimum or maximum,
+JSON `stats.extremum_at` gives the earliest winning time in seconds and
+`stats.sampling` gives its interpolation interval. A trace starting exactly at the
 level has no incoming edge there. Analytical methods instead locate edges
 on continuous solutions. The reported results can consequently differ.
 
@@ -282,6 +376,10 @@ slightly change other measurements. A saved trace keeps its original grid.
 | `incomplete` | Solve succeeded. A result has `no_crossing_in_window`, `uncertain_crossing`, `uncertain_extremum`, `unresolved_jump` or `undefined_phase`. |
 | `invalid` | Invalid request or deck. Solve was never started. |
 | `failed` | The solver or trace writer reported a failure. |
+
+For a failed DC Newton solve, read `error.dc` for the stage and
+[convergence checks](../tests/diagnose/README.md#which-newton-test-failed).
+A small current imbalance can coincide with a large voltage correction.
 
 Only `ok` results carry a value. Any unsuccessful case makes the process
 exit nonzero, including in a batch. The stats timer covers parsing through

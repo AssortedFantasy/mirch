@@ -45,7 +45,7 @@ half-cycle symmetry to predict the limiting waveform.
 
 1. [run](../src/main.cpp) passes the request to [BoundCase](../src/frontend.cpp).
    For this deck, `Observations::query` in [parser.cpp](../src/parser.cpp)
-   turns `.measure` into a [Query](../src/mirch.hpp). A checked
+   turns `.measure` into a [Query](../src/query.hpp). A checked
    [.mi experiment](../src/mi_experiment.cpp) reaches the same representation
    through `crossings`.
 2. In [simulate.cpp](../src/simulate.cpp), `local` tries methods eligible

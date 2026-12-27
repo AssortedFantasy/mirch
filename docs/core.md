@@ -1,102 +1,97 @@
 # Working on the simulator
 
-The [filter](../examples/filter.mi) is a short path through the system.
-Try `out/mirch run examples/filter.mi --experiment charge --explain`,
-then add `--generic`. The first can use an exponential. The second
-assembles the same physical circuit and advances its charge equations.
-For a coupled nonlinear path use [this mixed buffer](../models/mixed/README.md).
+Run `out/mirch run examples/filter.mi --experiment charge --explain`.
+With the [filter](../examples/filter.mi), `exact-rc` evaluates exponentials.
+Add `--generic` to see `sdirk2` advance the same charge equations.
+Try the [mixed buffer](../models/mixed/README.md) for nonlinear coupling.
 
 ## Follow one request
 
-1. [InputSpec and BoundCase](../src/frontend.hpp) bind one request.
+1. **Bind.** [InputSpec and BoundCase](../src/frontend.hpp) turn
    [SPICE-style decks](native.md) and [checked components](language.md)
-   produce the same [Circuit](../src/mirch.hpp). Checked designs keep
-   occurrence paths, typed parameter dependencies, aliases and derived
-   observations alongside it. Use the [binding API](../tests/frontend/README.md)
-   for tool-specific questions. An instance name survives a solver's
-   renumbering. An index in a reduced system has only local meaning.
-2. [Session](../src/session.cpp) owns the previous snapshot and reusable
-   setup. A borrowed native circuit expires on the next request. For a
-   comparison, copy out results or keep separate ownership. Read the
-   [stream contract](stream.md) before changing cache invalidation.
-   Model preparation may add private nodes and move branch indices.
-3. [simulate](../src/simulate.cpp) chooses a path for the physical system
-   and observations. [Independent regions](../src/regions.cpp) split
-   components sharing only ground. Every component is checked, even if
-   unobserved. A sample or integral distributes over subtraction. A peak
-   or crossing can use [two scalar responses](../tests/regions/README.md)
-   on the union of their drive knots, or require a joint solve. A
-   specialized evaluator may decline before solving. Preserve a genuine
-   failure after it accepts the problem.
-4. [DC](../src/dc.cpp) obtains bias or a consistent initial state.
-   [Transient integration](../src/transient.cpp) advances the physical
-   equations. [AC](../src/ac.cpp) linearizes them at the operating point.
-   [Harmonic balance](../src/periodic.cpp) seeks a periodic state.
-5. [Meter](../src/meter.cpp) consumes accepted samples, including
-   [one-sided limits](../src/corner.cpp) for supported jumps. Direct
-   methods can reduce a continuous solution instead. [Derived observations](../src/derived.cpp)
-   combine identified primitive answers and propagate missing inputs.
-   Keep result order and units intact through [reporting](../src/main.cpp).
+   into a [Circuit](../src/circuit.hpp). The [binding API](../tests/frontend/README.md)
+   retains checked occurrence paths, typed dependencies, aliases and derived
+   observations. Track instances by name. Model preparation may add private
+   nodes and renumber branches.
+2. **Reuse.** [Session](../src/session.cpp) owns the previous snapshot and
+   setup. A borrowed native circuit expires on the next request. Copy
+   results before comparing. See [cache invalidation](stream.md).
+3. **Dispatch.** [simulate](../src/simulate.cpp) considers both circuit
+   and observations. [Regions](../src/regions.cpp) sharing only ground
+   can split. Check even unobserved regions. Samples and integrals distribute
+   over subtraction. Peaks and crossings need [both responses](../tests/regions/README.md)
+   on their combined drive knots or a joint solve. A method may decline
+   before solving. Preserve failures after acceptance.
+4. **Solve.** [DC](../src/dc.cpp) finds bias or consistent startup,
+   [transient](../src/transient.cpp) advances the equations, [AC](../src/ac.cpp)
+   linearizes at bias and [harmonic balance](../src/periodic.cpp) seeks
+   periodic state.
+5. **Measure.** [Meter](../src/meter.cpp) consumes accepted samples and
+   supported [one-sided limits](../src/corner.cpp). Direct methods may
+   reduce a continuous solution. [Derived observations](../src/derived.cpp)
+   combine primitive answers and propagate missing inputs. Preserve order
+   and units through [reporting](../src/main.cpp).
 
-For a change that crosses these layers, choose a [combined
-experiment](integration.md) and verify its assumptions first. A
-[process adapter](pdk.md) resolves model parameters outside the solver.
-A new model law can use the [expression compiler](physics-ir.md) or a
-separate evaluator when its state and equations require one.
+## Include the interface you use
+
+Clients can include [mirch.hpp](../src/mirch.hpp). Inside Mirch choose
+[circuit.hpp](../src/circuit.hpp) for assembled inputs, [analysis.hpp](../src/analysis.hpp)
+for individual methods, [meter.hpp](../src/meter.hpp) for sampled measurements
+and [result.hpp](../src/result.hpp) for direct answers.
+[Linear](../src/linear.hpp) takes a [System](../src/system.hpp) independently
+of the circuit and models. The compiler shares its [compressed column layout](../src/csc.hpp).
+
+Check rebuild scope in a warm tree with
+`make -n -W src/meter.hpp out/mirch-core | grep -c ' -c src/'`.
+Before this split, editing Meter, Linear or System in `src/mirch.hpp` invalidated
+93 of 97 core objects. After splitting these interfaces the counts were
+12, 34 and 42. Circuit edits still reached 87 objects. Counts exclude
+linking, test drivers and optional builds.
 
 ## Change the physical equations
 
-A device contributes current balance `F(x,t)`, stored charge or flux
-`Q(x)`, and their partial derivatives `G` and `C`. The equation is
-`F + dQ/dt = 0`. A positive current leaves the first terminal for the
-second. Ground has index −1. Branch variables follow voltage unknowns.
-Look at the inductor in [device.cpp](../src/device.cpp) for the negative
-flux sign and [bipolar.cpp](../src/bipolar.cpp) for a nonlinear charge law.
+Devices contribute current balance `F(x,t)`, charge or flux `Q(x)` and
+their state derivatives `G` and `C`. Solve `F + dQ/dt = 0`. Positive current
+flows from first terminal to second. Ground is −1. Branch variables follow
+voltage unknowns. See [inductor flux sign](../src/device.cpp) and
+[nonlinear charge](../src/bipolar.cpp).
 
-Write contributions in physical pin order, including structural zeros at
-cutoff. A terminal can be grounded or tied to another terminal. Keep
-duplicate derivatives until assembly, and accumulate absolute terminal
-flows separately for the physical KCL check. A small linear residual can
-coexist with an unacceptable error in the device equations.
+Stamp in physical pin order, keeping structural zeros at cutoff and
+duplicate derivatives for tied or grounded pins until assembly. Accumulate
+absolute terminal flows separately for physical KCL. A tiny linear residual
+can hide a device error.
 
-[DevicePlan](../src/device_plan.hpp) borrows a circuit after binding.
-The first real state records ordered derivative destinations. Subsequent
-evaluations reuse constant passive coefficients and write the variable
-slots. A new output buffer starts from the same template. The
-[linear solver](../src/linear.cpp) can trust the layout token only while
-the ordered coordinates and every marked constant retain their identity.
-A new binding gets a new plan. Tied pins, reversal, zero values, alternating
-buffers and a fresh plan are exercised in [the device tests](../tests/device/check.cpp).
+[DevicePlan](../src/device_plan.hpp) borrows one bound circuit. The first
+real state fixes ordered derivative destinations. Later evaluations fill
+variable slots over a constant passive template, including in new buffers.
+[Linear](../src/linear.cpp) can trust the layout token only while coordinates,
+order and marked constants retain their identity. Rebind with a new plan.
+[Test](../tests/device/check.cpp) tied pins, reversal, zeros and alternating buffers.
 
-For another device, update the reader, effective-value inspection, physical
-kernel and startup rules together. Audit every specialized eligibility
-check for the new kind. Review time-step limits, initialization, storage
-classification, AC, noise and adjoints explicitly. A new model can start
-with the general path and clear unsupported diagnostics elsewhere.
-A bias-dependent sparsity pattern needs a fixed superset or reassembly.
-A dynamic internal state needs an explicit numerical unknown or trial
-and rollback rules. Time-dependent charge would also change how stages
-reuse an accepted tangent. The present reuse assumes explicit time
-dependence enters through known excitation. Test at constant terminal
-voltage, where `d(C(t)V)/dt` can still be nonzero.
+- Resolve model parameters in a [process adapter](pdk.md). Choose the
+  [expression compiler](physics-ir.md) or a dedicated evaluator for the law.
+- Update the reader, effective-value inspection, kernel and startup. Check
+  method eligibility, step limits, storage, AC, noise and adjoints. Diagnose
+  unsupported cases explicitly.
+- Bias-dependent sparsity needs a fixed superset or reassembly. Internal
+  state needs an explicit unknown or trial and rollback rules.
+- Tangent reuse assumes explicit time dependence enters through known
+  excitation. For time-dependent charge test constant voltage, where
+  `d(C(t)V)/dt` can still be nonzero.
 
 ## Change the numerical method
 
-Each SDIRK stage solves a system involving `G + αC`. The
-[transient notes](../tests/transient/README.md) give the step and error
-controls. Updates become observable only after acceptance. In particular,
-retry an intentionally rejected step and check that the first new edge,
-integrated current and terminal charge are independent of the discarded
-trial. [Sensitivity](../src/sensitivity.cpp) uses the accepted stage
-increments, which can retain information lost in endpoint subtraction.
+Each [SDIRK stage](../tests/transient/README.md) uses `G + αC`. Reject
+a step deliberately. After retry, check that the discarded trial leaves
+the first edge, integrated current and terminal charge unchanged.
+[Sensitivity](../src/sensitivity.cpp) uses accepted stage increments to
+retain information lost in endpoint subtraction.
 
-A new measurement needs an explicit unit, window, event convention and
-missing-result behavior. Separate sampled evidence from continuous
-exclusion. A solver that does not implement the new semantics must decline
-or produce an explicit unresolved status. Try an event at a window end,
-a plateau, a pulse shorter than one accepted step and an added probe on
-an unrelated region. The [meter cases](../tests/meter/README.md) and
-[decision reversals](../bench/decision/README.md) are useful starting points.
+Define measurement units, window, event convention and missing status.
+Separate sampled evidence from continuous exclusion. Unsupported methods
+must decline or report an unresolved result. Test a window endpoint,
+plateau, substep pulse and unrelated probe against the [meter cases](../tests/meter/README.md)
+and [decision reversals](../bench/decision/README.md).
 
 ## Test a change
 
@@ -106,9 +101,6 @@ python3 tools/test.py device linear transient
 make -s -j8 check
 ```
 
-The [focused runner](../tools/testing.md) selects tests for iteration.
-Use [the optional model checks](models.md) for changes to common device,
-solver or binding code. For performance work compare the same engineering
-question on an unmodified build and your revision. Hold out a different
-topology, preserve full results and include failed cases in the comparison.
-See [workflows](workflow.md) and [evidence](evidence.md).
+Start with [focused checks](../tools/testing.md). For changes across layers,
+try a [combined experiment](integration.md) and [optional models](models.md).
+Compare [speed at matched error](experiments.md) on a held-out topology.

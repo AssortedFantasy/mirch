@@ -72,6 +72,12 @@ same key. Probe `v(Xbank[42].out)` to follow that exact copy through edits.
 The unindexed spelling `v(Xbank.out)` addresses the unedited representative,
 which disappears if every copy has an indexed override.
 
+An indexed current such as `i(Xbank[3].R1)` also follows **one copy**.
+With 1 V across 2 kΩ it reads 0.5 mA, even when a matching edit to
+copy 2 or 4 lets Mirch solve them together. The unindexed
+`i(Xbank.R1)` sums the copies without indexed overrides. Probe the
+external supply for the whole bank, including any other loads on that supply.
+
 Indexed edits require one X call inside a
 [validated synchronized group](../tests/parser/README.md). Every actual
 port must be ground or a declared rail driven by an external ideal voltage
@@ -88,7 +94,11 @@ For each class of size N, scaling all local currents and charges by N
 preserves its local balance. Because shared rail voltages are imposed, the
 classes interact only through the sum of rail currents. These assumptions
 exclude independent noise, distinct latch states and shared supply impedance.
-`--inspect` and traces show representatives with scaled device parameters.
+`--inspect` shows representatives with scaled device parameters. An
+indexed current question divides the representative current by its group
+size before measuring events, integrating charge or saving the signal with
+`--trace-probe`. A full state trace still contains one set of unknowns
+per representative.
 
 ## Measurement and stress tests
 

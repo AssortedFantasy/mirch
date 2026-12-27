@@ -34,7 +34,7 @@ Both commands exit 1 because the requested crossings after 950 ps are
 missing. Both solves finished.
 
 ```sh
-m=out/models/mirch
+m=out/mirch
 "$m" run out/shift/shift.mi hd.process.section=ss low=800mV
 "$m" run out/shift/shift.mi hd.process.section=ss low=800mV initial_high=0V initial_low=0V
 ```
@@ -67,8 +67,8 @@ With [ngspice 47](../../../docs/references.md) in `NGSPICE`, run
 
 ```sh
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/mirch/sky130
-python3 tests/pdk/cells.py "$cache" out/models/mirch --sky130
-python3 tests/skyfamily/shift.py "$cache" out/models/mirch "$NGSPICE" --report
+python3 tests/pdk/cells.py "$cache" out/mirch --sky130
+python3 tests/skyfamily/shift.py "$cache" out/mirch "$NGSPICE" --report
 ```
 
 The [first check](../../../tests/pdk/cells.py) elaborates 425 cells at

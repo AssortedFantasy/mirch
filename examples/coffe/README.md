@@ -35,10 +35,10 @@ done
 ```
 
 Use a **new output directory** each time. Omit `--ngspice "$ng"` for Mirch
-alone. Set `--mirch PATH` to change the default `out/models/mirch`. Add
+alone. Set `--mirch PATH` to change the default `out/mirch`. Add
 `--refine` to tighten both solves. The output includes COFFE's generated
 sources, the actual parameters, runnable decks, logs and full precision
-`results.json`. For instance, run `out/models/mirch out/coffe/ptran/x3/mirch.cir`
+`results.json`. For instance, run `out/mirch out/coffe/ptran/x3/mirch.cir`
 to inspect the 135 nm case. Keep generated materials local and review
 upstream terms before redistributing any code, decks or models.
 

@@ -1,7 +1,7 @@
 # Mirch in action
 
 Run the first three experiments from the repository root with the
-[offline build](../README.md#try-mirch). The last one downloads a process kit.
+[offline build](../README.md#build-and-run). The last one downloads a process kit.
 
 - [Find a particular edge a billion cycles into a run](#find-the-billionth-rising-edge)
 - [See what a script gets back when a signal misses its deadline](#what-if-the-edge-never-comes)
@@ -81,11 +81,11 @@ arrives about 2 ns earlier and the intended edge arrives 4.8 ps *later*.
 
 On Linux x86-64 with Git, Python, GNU Make, GCC and G++, these commands
 fetch [pinned model sources and a compiler](models.md#build-the-example-once),
-build the optional simulator and prepare an editable ASAP7 inverter.
+enable optional models in Mirch and prepare an editable ASAP7 inverter.
 
 ```sh
 python3 tools/models.py --fetch -j4
-m=out/models/mirch
+m=out/mirch
 "$m" pdk init asap7 out/fins --all-corners --build-module --fetch
 "$m" --osdi out/fins/process.osdi run out/fins/inverter.mi process.section=ss
 ```
