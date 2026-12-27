@@ -1720,8 +1720,8 @@ Results stage_charge(const Circuit& c, Stats& stats) {
 
 void transient_stages(const Circuit& c, const Sample& sample, Stats& stats,
                       const std::function<void(double,const Vec&,const Vec&)>& observer,
-                      InitialTangent* tangent) {
-    integrate(c, sample, stats, observer, {}, {}, tangent);
+                      InitialTangent* tangent, const Sample& unresolved) {
+    integrate(c, sample, stats, observer, {}, unresolved, tangent);
 }
 
 void transient(const Circuit& c, const Sample& sample, Stats& stats,

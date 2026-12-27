@@ -29,7 +29,7 @@ struct Probe {
     double possible_back = infinity, certain_back = infinity;
     void update(double v, double level, double t0, double t, double bound) {
         if (!std::isfinite(v)) throw Error("E_SAMPLE", "Nonfinite voltage at " + name);
-        if (t == 0) {
+        if (direction == 0) { // Only the first sample sets the reference, even on a jump at zero.
             if (v == level) throw Error("E_THRESHOLD", name + " starts exactly on threshold.");
             initial = previous = v;
             direction = v < level ? 1 : -1;
@@ -110,16 +110,29 @@ Observation scan(const Circuit& c, vector<Probe> group, double threshold, Stats&
                  bool fast, double bound, double dt) {
     Meter meter(c);
     double previous = 0;
-    auto sample = [&](double t, const Vec& x) {
-        meter.sample(t,x);
+    auto watch = [&](double t, const Vec& x) {
         for (auto& probe : group) probe.update(x[probe.index],threshold,previous,t,bound);
         previous = t;
+    };
+    auto sample = [&](double t, const Vec& x) {
+        meter.sample(t,x);
+        watch(t,x);
     };
     if (!c.size()) {
         sample(0,{});
         sample(c.opt.stop,{});
     } else if (!fast || !disturb_flow(c,sample,threshold,stats)) {
-        transient(c,sample,stats);
+        transient(c,sample,stats,[&](double t, const Vec& x) {
+            meter.jump(t,x);
+            watch(t,x);
+        },[&](double t, const Vec& changes) {
+            meter.unresolved(t,changes);
+            // A finite chord across an unresolved jump can change the
+            // first crossing, return time or winning peak on every grid.
+            for (const auto& p : group)
+                if (changes[p.index] != 0)
+                    throw Error("E_UNRESOLVED","Cannot resolve a voltage jump at watch " + p.name);
+        });
     }
     Observation obs;
     obs.results = meter.finish();

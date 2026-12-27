@@ -92,13 +92,15 @@ Results integrate(const Circuit& c, const Request& flags, Stats& stats, bool del
         meter.sample(t,x);
         trace.sample(t,x);
     };
-    if (delayed) line(c,sample,stats,generic);
-    else transient(c,sample,stats,[&](double t, const Vec& x) {
+    auto jump = [&](double t, const Vec& x) {
         meter.jump(t,x);
         trace.jump(t,x);
-    },[&](double end, const Vec& exempted) {
+    };
+    auto unresolved = [&](double end, const Vec& exempted) {
         meter.unresolved(end,exempted);
-    },flags.profile);
+    };
+    if (delayed) line(c,sample,stats,generic,jump,unresolved);
+    else transient(c,sample,stats,jump,unresolved,flags.profile);
     trace.finish();
     return meter.finish();
 }

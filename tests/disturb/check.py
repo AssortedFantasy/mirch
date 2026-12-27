@@ -57,6 +57,39 @@ Cfeed drive q 6f
     d = run(binary, overshoot, "Q")["disturb"]
     assert d["status"] == "clear" and "time" not in d and d["peak"] < 1e-9
 
+    # A 1 V/ns ramp charges 1 pF. Its 1 mA vanishes when the ramp
+    # stops, so the mirror also drops from 2 mA to zero at 1 ns.
+    mirror = """V1 a 0 pwl(0 0 1n 1 2n 1)
+C1 a 0 1p
+F1 0 b V1 -2
+R1 b 0 1k
+.tran to=2n
+.measure left i(F1) at=1n
+.measure after i(F1) at=1.000000001n
+.measure trip i(F1) fall=1 level=1m
+.measure draw i(V1) at=1.000000001n
+"""
+    for options in [(), ("--generic",)]:
+        row = run(binary, mirror, "a", *options, ok=False)
+        assert row["solve"] == "ok" and row["status"] == "incomplete", row
+        close("known input crossing", row["disturb"]["time"], .6e-9, 1e-20)
+        close("approaching mirror current", row["results"]["left"]["value"], .002, 1e-14)
+        for key in ("after", "draw"):
+            assert row["results"][key] == {"status": "unresolved_jump", "unit": "A"}, row
+        assert row["results"]["trip"] == {"status": "uncertain_crossing", "unit": "s"}, row
+        bad = run(binary, mirror, "b", *options, ok=False)
+        assert bad["error"]["code"] == "E_UNRESOLVED" and "watch b" in bad["error"]["message"]
+
+    # With known one-sided limits, preserve the initial DC reference.
+    coil = """I1 0 a pwl(0 0 1 1 2 1)
+L1 a 0 1
+.tran to=2
+.measure hit v(a) rise=1 level=.5
+"""
+    row = run(binary, coil, "a", level=".5")
+    assert row["disturb"]["time"] == row["results"]["hit"]["value"] == 0, row
+    assert row["disturb"]["return_time"] == 1 and row["disturb"]["peak"] == 1, row
+
     # Removing idle shifts every subsequent IR port. With s=t/(1 us),
     # C=(1+s) nF and drive=s V, (1+s) v' + 2v = s until s=1.
     # The remaining 1 us has a 2 us time constant and a fixed 1 V drive.

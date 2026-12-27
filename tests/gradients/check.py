@@ -34,6 +34,23 @@ for field, nominal in base["parameters"].items():
     assert math.isclose(denergy, expected*1e-9, rel_tol=.0002), denergy
 assert "mid" in run(deck, "--ask", "mid = at(step.v(out), 2us)")[0]["results"]
 
+# The ideal source's current drops to zero at 1 ns, but the buffer
+# precludes exact slope projection. No derivative of a fictitious ramp.
+corner = """V1 a 0 pwl(0 0 1n 1 2n 1)
+C1 a 0 1p
+E1 b 0 a 0 1
+.tran to=2n
+.measure after i(V1) at=1.000000001n
+.measure trip i(V1) rise=1 level=-.5m
+.measure held v(b) at=1.5n
+"""
+case = subprocess.run([sys.argv[1], "sensitivity", "--json", "-"], timeout=15,
+                      capture_output=True, text=True, input=corner)
+answer = json.loads(case.stdout)["results"]
+assert case.returncode == 1 and answer["held"]["derivatives"]["C1.c"] == 0, answer
+assert answer["after"] == {"status": "unresolved_jump", "unit": "A"}, answer
+assert answer["trip"] == {"status": "uncertain_crossing", "unit": "s"}, answer
+
 # Nonlinear depletion capacitance, negligible conduction. At the last
 # point the source has deposited 0.7 pC independently of Cextra. For this
 # constitutive law |Q| = Cextra |v| + 2 Cje (1 - sqrt(1 - |v|)).

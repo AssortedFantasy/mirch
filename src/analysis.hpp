@@ -16,10 +16,11 @@ Vec initial(const Circuit&, Stats&, InitialTangent* = nullptr);
 void transient(const Circuit&, const Sample&, Stats&,
                const Sample& jump = {}, const Sample& unresolved = {});
 Vec line_op(const Circuit&, Stats&);
-void line(const Circuit&, const Sample&, Stats&, bool generic = false);
+void line(const Circuit&, const Sample&, Stats&, bool generic = false,
+          const Sample& jump = {}, const Sample& unresolved = {});
 void transient_stages(const Circuit&, const Sample&, Stats&,
                       const std::function<void(double,const Vec&,const Vec&)>&,
-                      InitialTangent* = nullptr);
+                      InitialTangent* = nullptr, const Sample& unresolved = {});
 Results periodic(const Circuit&, Stats&);
 Results ac(const Circuit&, Stats&, bool generic = false);
 

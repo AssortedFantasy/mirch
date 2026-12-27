@@ -62,6 +62,11 @@ enforces these conditions, including the nonlinear bias solve.
   PWL histories. Their known future corners constrain the adaptive solver
   so neither stage extrapolates delayed data. Check convergence by tightening
   tolerances and `maxstep`, especially over repeated reflections.
+  A local current can change instantly at a ramp corner. The meter checks
+  both limits when known and flags unresolved samples and crossings.
+  A port voltage discontinuity that would propagate within the simulation
+  stops with `E_LINE` because the delayed history needs a single launch
+  voltage per timestamp. See [the matched line and buffer checks](check.py).
 * **line-periodic** answers measurements on the grounded source, series
   resistor, line and resistive load topology above with one PULSE source.
   A matched load admits an arbitrary flight time. For mismatched loads the

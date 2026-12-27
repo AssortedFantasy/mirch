@@ -30,6 +30,21 @@ node in the watch list, which compares voltages.
   exact equilibrium reduction and uses the full implicit transient solver.
   Neither option is required for detection.
 
+## What if a source current jumps?
+
+[The mirror check](check.py) drives 1 pF at 1 V/ns. Its 1 mA capacitor
+current ends at 1 ns. A mirror with gain −2 should then supply zero,
+down from 2 mA. On `9f4f373`, watching the input and asking for the mirror
+current at 1.000000001 ns gave about **1.997 mA** on the refined grid.
+Both grids had connected the limits with a short ramp. Replay with
+`python3 tests/disturb/check.py out/mirch`.
+
+When the solver cannot resolve that jump, the current sample now gets
+`unresolved_jump` and a crossing through the gap gets `uncertain_crossing`.
+An unrelated watch still reports its result. A watch on the jumping mirror
+output itself stops with `E_UNRESOLVED`. For a known instantaneous jump,
+a watch checks both limits at the same time, even at time zero.
+
 ## What lets us stop tracing a path?
 
 [Equilibrium reduction](../../src/disturb_domain.cpp) starts at grounded

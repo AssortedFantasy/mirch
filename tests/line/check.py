@@ -329,6 +329,37 @@ def eye_witness():
 
 
 def controls():
+    # The line sees a continuous buffered ramp even though the local
+    # capacitor current jumps. Its uncertain segment is local to the probe.
+    buffered = """V1 a 0 pwl(0 0 1n 1 2n 1)
+C1 a 0 1p
+E1 b 0 a 0 1
+T1 b 0 c 0 z0=50 td=1.2n
+Rl c 0 50
+.tran to=2n
+.measure after i(V1) at=1.000000001n
+.measure trip i(V1) rise=1 level=-.5m
+.measure far v(c) at=1.5n
+"""
+    answer = run(buffered, status="incomplete")
+    check(answer, "far", .3)
+    assert answer["results"]["after"] == {"status": "unresolved_jump", "unit": "A"}, answer
+    assert answer["results"]["trip"] == {"status": "uncertain_crossing", "unit": "s"}, answer
+    # Removing the buffer lets the solver project both limits exactly.
+    # On the matched line the 20 mA launch continues after C stops drawing.
+    direct = buffered.replace("E1 b 0 a 0 1\nT1 b", "T1 a").replace("-.5m", "-20.5m")
+    answer = run(direct + ".measure left i(V1) at=1n\n")
+    check(answer, "left", -.021)
+    check(answer, "after", -.020)
+    check(answer, "trip", 1e-9, 0)
+    assert answer["stats"]["sampling"]["trip"] == [[1e-9, 1e-9]], answer
+
+    # Mirroring the same current directly into the port would launch
+    # an unresolved voltage discontinuity into the history.
+    launch = buffered.replace("E1 b 0 a 0 1", "F1 0 b V1 -2")
+    failed = run(launch, status="failed")
+    assert failed["error"]["code"] == "E_LINE" and "port voltage" in failed["error"]["message"]
+
     deck = RAMP + ".tran to=1 maxsteps=10\n.measure final v(b) at=1\n"
     answer = run(deck, "T1.td=1.2n", "T1.z0=50", "Rl.r=50")
     check(answer, "final", .5)

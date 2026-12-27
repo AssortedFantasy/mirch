@@ -84,7 +84,8 @@ bool same_voltage(double a, double b) {
 // accepted point extends both incoming PWL histories. A rejected trial
 // never touches them. The earliest known last knot is t + min(TD), so
 // no step can outrun the certified history even when maxstep is infinite.
-void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stats) {
+void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stats,
+             const Sample& jump, const Sample& unresolved) {
     const size_t start = network.devices.size();
     for (const auto& p : dc.ports) {
         Device d;
@@ -95,7 +96,10 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
         d.source.args = {0,p.bias/p.z};
         network.devices.push_back(std::move(d));
     }
+    Vec voltage(dc.ports.size());
+    double launch = 0;
     transient(network, [&](double t, const Vec& x) {
+        launch = t;
         if (t == 0) {
             // The Norton network can have several nonlinear operating points.
             // Starting it on a different branch would create a fictitious edge.
@@ -113,7 +117,8 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                 double arrival = t+p.delay;
                 if (!(arrival > t && std::isfinite(arrival))) resolution();
                 double input = network.devices[start+j].source.at(t,0);
-                double out = 2*(p.voltage(x)/p.z) - input;
+                voltage[j] = p.voltage(x);
+                double out = 2*(voltage[j]/p.z) - input;
                 if (!std::isfinite(out)) throw Error("E_LINE", "Nonfinite delayed line current.");
                 if (arrival == history[history.size()-2]) {
                     if (!same_voltage(history.back()*p.z,out*p.z)) resolution();
@@ -135,7 +140,21 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
             }
         }
         sample(t,x);
-    }, stats);
+    }, stats, [&](double t, const Vec& x) {
+        // The outgoing PWL history has only one value per launch time.
+        // A local current jump is fine if the port voltage stays continuous.
+        for (size_t j=0; j<dc.ports.size(); ++j) {
+            const auto& p = dc.ports[j];
+            if (t+p.delay < network.opt.stop && !same_voltage(voltage[j],p.voltage(x)))
+                throw Error("E_LINE", "Cannot propagate an instantaneous port voltage jump.");
+        }
+        if (jump) jump(t,x);
+    }, [&](double end, const Vec& changes) {
+        for (const auto& p : dc.ports)
+            if (launch+p.delay < network.opt.stop && p.voltage(changes) != 0)
+                throw Error("E_LINE", "Cannot propagate an unresolved port voltage change.");
+        if (unresolved) unresolved(end,changes);
+    });
     stats.method = "line-sdirk2";
 }
 
@@ -289,7 +308,8 @@ Vec line_op(const Circuit& c, Stats& stats) {
     return bias(c,stats).x;
 }
 
-void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic) {
+void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic,
+          const Sample& jump, const Sample& unresolved) {
     if (c.opt.given || c.opt.analysis != Analysis::Tran)
         throw Error("E_LINE", "Use .tran init=op for transmission line transients.");
     auto dc = bias(c,stats);
@@ -309,7 +329,7 @@ void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic) {
         r.value = p.z;
         network.devices.push_back(std::move(r));
     }
-    if (generic) delayed(network,dc,sample,stats);
+    if (generic) delayed(network,dc,sample,stats,jump,unresolved);
     else events(network,dc,sample,stats);
 }
 } // namespace mirch
