@@ -47,6 +47,31 @@ copies that voltage to the limb and checks the original equations again.
 The [reciprocity experiment](../../bench/gradients/README.md#does-swapping-the-drive-and-probe-change-the-answer)
 exercises both the common voltage and the differences.
 
+## When does rounding one resistor halve the answer?
+
+```spice
+I0 0 out AC 1e-17
+R1 out 0 .9999999999999999
+Gneg 0 out out 0 1
+.ac freq=1k
+.measure answer v(out) real
+```
+
+The source cancels almost all of the resistor's conductance. On the parsed
+inputs the voltage is `I R / (1 − R)`, **90.071993 mV**. Rounding `1/R`
+first doubled the net conductance and gave 45.035996 mV. Even a perfect
+solve of that rounded matrix would give the wrong decision at 70 mV.
+
+For rows with opposing signs, generic AC keeps the remainder of the
+reciprocal `g = 1/R` as another branch contribution, `fma(-g,R,1)/R`.
+It survives until the solver combines entries at the same row and column.
+The [AC checks](check.py) use exact fractions of the parsed values and
+add a shunt capacitor. The [adjoint check](../gradients/ac.py) puts the
+pair between two non-ground nodes and checks both voltage and slope.
+This protects a local cancellation during assembly. It gives no guarantee
+for later cancellation between different pivots or a physical component
+whose tolerance exceeds the tiny conductance difference.
+
 ## Coupled RC networks
 
 The [mesh solver](../../src/ac_mesh.cpp) accepts passive networks with

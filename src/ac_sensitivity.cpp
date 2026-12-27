@@ -663,6 +663,7 @@ struct AcSensitivityCache {
             dc_mat_t.reserve(dc_sys.df.size());
             for (auto e : dc_sys.df) dc_mat_t.push_back({e.col, e.row, e.value});
         }
+        retain_ac_reciprocals(c, ac_sys);
     }
 
     bool matches(const Circuit& c, bool compact_geo) const {

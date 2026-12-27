@@ -139,7 +139,7 @@ The [64-stage check](../../tests/stability/check.py) puts 1 kΩ and
 1 nF at each node. Each stage after the first draws −2 mS times the
 previous voltage. A return transconductance g from the last stage back
 to the first gives (1 + s × 1 µs)⁶⁴ = −1000 g × 2⁶³ with g in siemens.
-Run `python3 tools/test.py stability`. At base `761b27c` all three
+Run `python3 tools/test.py stability`. At base `d381c6c` all three
 verdicts were `unknown`. All three still read 0.537029272146315 V at
 the first node with 1 V drive at 250 kHz.
 

@@ -1,6 +1,7 @@
 """AC integration checks. Run python3 tests/ac/check.py [path/to/mirch]."""
 
 import cmath
+from fractions import Fraction
 import json
 import math
 from pathlib import Path
@@ -68,6 +69,21 @@ C1 out 0 1n
         close(f"voltage difference {name}", value(results, name, "V"), -0.5, 1e-12)
     for name in ("ir", "ii"):
         close(f"input current {name}", value(results, name, "A"), -5e-4, 1e-15)
+
+
+def opposing_conductances():
+    # Use exact arithmetic on the binary64 inputs before dividing by
+    # the small difference. R=3 even has 1/R rounded exactly to G.
+    for r, g, current in [(1 - 10.**-k, 1., 10.**(-1-k)) for k in (8, 12, 15, 16)] + [
+            (3., 1/3, 1e-18), (math.nextafter(1., 2.), 1., 1e-17)]:
+        net = 1/Fraction(r) - Fraction(g)
+        expected = float(Fraction(current)/net)
+        devices = f"I0 0 out AC {current}\nR1 out 0 {r}\nGneg 0 out out 0 {g}"
+        close(f"opposing G at {r}", phasor(devices, 1e3), expected, 1e-14)
+        cap = abs(float(net)) / 1e3
+        reactive = current / complex(float(net), 1e3*cap)
+        close(f"opposing G with C at {r}", phasor(devices + f"\nC1 out 0 {cap}", 1e3,
+                                                  generic=True), reactive, 1e-14)
 
 
 def near_short():
@@ -562,6 +578,7 @@ def invalid_compact():
 if __name__ == "__main__":
     try:
         corner()
+        opposing_conductances()
         near_short()
         reciprocal_returns()
         weak_returns()

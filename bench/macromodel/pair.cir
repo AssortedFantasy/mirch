@@ -1,0 +1,19 @@
+* Can two stages on the same rails source and sink 2 V into these loads?
+Vp vp 0 15
+Vn vn 0 -15
+Vsig inp 0 1
+Xsource inp fb vp vn out TL072
+Rf out fb 10k
+Rg fb 0 10k
+Xsink 0 fb2 vp vn inv TL072
+Ri inp fb2 10k
+Rf2 inv fb2 20k
+Rload out 0 100
+Rsink inv 0 100
+.include TL072.301
+.op
+.measure positive v(out)
+.measure negative v(inv)
+.measure source i(Xsource.VLIM)
+.measure sink i(Xsink.VLIM)
+.end

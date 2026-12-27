@@ -532,6 +532,21 @@ Cout out 0 1p
 
 
 def test_compensated_ac_and_adjoint_drops():
+    # Both endpoints of the R/G pair move. For gain 1 S,
+    # V = I R/(1-R) and dV/dR = I/(1-R)^2 on the parsed inputs.
+    r = math.nextafter(1., 0.)
+    cancelled = ac_grad(f"""Vb b 0 AC 1
+I0 b x AC 1e-17
+R1 x b {r}
+Gneg b x x b 1
+.ac freq=1000
+.measure out v(x,b) real
+""")["results"]["out"]
+    check_close("opposing G/value", cancelled["value"], 1e-17*r/(1-r),
+                atol=1e-14, rtol=0)
+    check_close("opposing G/adjoint", cancelled["derivatives"]["R1.r"], 1e-17/(1-r)**2,
+                atol=0, rtol=1e-13)
+
     # 1. Forward extreme contact ratio (1e-30 ohm wire): check raw SI d(drop)/d(Rw.r) == 1.0 V/Ohm!
     fwd_stress = """V1 a 0 ac 1
 Rw a b 1e-30

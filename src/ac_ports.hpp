@@ -34,6 +34,10 @@ struct AcSweep {
     Results solve(const Circuit&, Stats&, bool generic);
 };
 
+// After stamping, keep the low conductance terms where an active
+// element can oppose the contribution of a resistor in the same slot.
+void retain_ac_reciprocals(const Circuit&, System&);
+
 // Append dF + j omega dQ. Transpose exchanges complex row and column
 // indices before real expansion, retaining the sign of j omega dQ.
 void append_ac_matrix(const System&, double omega, Entries&, bool transpose = false);

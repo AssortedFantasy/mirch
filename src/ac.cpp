@@ -119,6 +119,34 @@ Result measure_ac(const Vec& x, const Query& q) {
     return measure_phasor(difference(x, q), q);
 }
 
+void retain_ac_reciprocals(const Circuit& c, System& s) {
+    // A positive resistor adds a positive diagonal and negative cross
+    // terms. Only rows with an opposing sign can cancel those stamps.
+    vector<bool> opposed;
+    for (auto [i,j,g] : s.df) {
+        if (i >= c.nodes || j >= c.nodes || !(i == j ? g < 0 : g > 0)) continue;
+        if (opposed.empty()) opposed.resize(c.nodes);
+        opposed[i] = true;
+    }
+    if (opposed.empty()) return;
+    for (const auto& d : c.devices) if (d.kind == Kind::R) {
+        int a = d.pin[0], b = d.pin[1];
+        if (a == b || ((a < 0 || !opposed[a]) && (b < 0 || !opposed[b]))) continue;
+        // Compute 1/R - g without first rounding the product g*R.
+        // Preserve the complete branch for KCL, including the transpose.
+        // The compensated duplicate gather combines high and low only
+        // after cancellation with the other devices in the same entry.
+        double low = std::fma(-1/d.value, d.value, 1.0) / d.value;
+        if (!low) continue;
+        if (a >= 0) s.df.push_back({a,a,low});
+        if (b >= 0) s.df.push_back({b,b,low});
+        if (a >= 0 && b >= 0) {
+            s.df.push_back({a,b,-low});
+            s.df.push_back({b,a,-low});
+        }
+    }
+}
+
 void append_ac_matrix(const System& s, double omega, Entries& matrix, bool transpose) {
     matrix.reserve(matrix.size() + 2 * (s.df.size() + s.dq.size()));
     for (auto [r, k, g] : s.df) {
@@ -170,6 +198,7 @@ int AcSweep::assemble(const Circuit& c, Stats& stats, Results* fast, PoleCheck* 
     // entries adjacent so a narrow-band network stays narrow.
     if (!factor) {
         linearize(c, ports, lines, stats, derivatives);
+        retain_ac_reciprocals(c, derivatives);
         factor = std::make_unique<Linear>();
     }
     // The Jacobians are frequency independent. Delay and cascade stamps

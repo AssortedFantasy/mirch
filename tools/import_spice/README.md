@@ -142,7 +142,7 @@ A zero denominator stops that request before solving.
 The [XSPICE gain example](../../tests/import_spice/offset.cir) uses
 `gain={1 + top / bottom}` and `in_offset={bias * 1m}`. A zero nominal
 offset still needs its source because a later edit can change it.
-At base `761b27c` the importer blocked both examples. With these changes,
+At base `d381c6c` the importer blocked both examples. With these changes,
 Mirch and ngspice 47 agreed on the divider readings above and on **0.75 V**
 at zero offset and **0.78 V** at `bias=10`. The offline checks edit a
 frozen study, trigger a division by zero, then restore the original

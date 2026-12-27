@@ -338,6 +338,7 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
     sources.attach(c,req,bias,report);
     System system;
     stamp(c,bias,0,system);
+    retain_ac_reciprocals(c,system);
     stats.method = "noise-adjoint";
     Linear solve;
     NoiseGain guard;

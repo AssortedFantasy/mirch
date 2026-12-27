@@ -1,0 +1,13 @@
+* Is the last 1.4 us of this step within 1 mV of 1.1 V?
+Vp vp 0 15
+Vn vn 0 -15
+Vsig inp 0 pwl(0 1 100n 1 120n 1.1 2000n 1.1)
+Xbuf inp out vp vn out TL072
+Rload out 0 1k
+Cload out 0 100p
+.include TL072.301
+.tran to=2000n maxstep=2n rtol=1e-6 atol=1e-9
+.measure peak v(out) max
+.measure low v(out) min from=600n to=2000n
+.measure high v(out) max from=600n to=2000n
+.end

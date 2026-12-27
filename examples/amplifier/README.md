@@ -80,7 +80,9 @@ device noise or data-sheet calibration. No vendor library was run.
 A second family using a hysteretic switch is still blocked. This
 minimal case returns `E_MODEL` on the switch declaration. Replacing the
 switch with static gain would lose the history inside the hysteresis
-band. JFET, POLY and behavioral clamp cards remain separate gaps.
+band. Behavioral clamp expressions also remain unsupported. For a published
+model using P-channel JFETs, affine POLY sources and diode clamps, see
+the [TL072 checks](../../bench/macromodel/README.md).
 
 ```text
 V1 p 0 1

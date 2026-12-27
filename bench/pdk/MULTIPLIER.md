@@ -174,6 +174,39 @@ correct prelaunch word would hide a difference larger than the entire
 100 fs budget. This check gives no independent timing reference for the
 equilibrium experiment.
 
+### Same host, same controls, integrated solver
+
+With the 432 devices connected, all 256 DC starts passed on `d381c6c`.
+The same census failed on 229 inputs at `cbc5735`. For the 105 → 120
+transition we ran both executables against identical decks and the same
+CMG module on eight allowed logical CPUs. Use the commands above with
+`taskset -c` and an available CPU list, `--controls trial` or
+`--controls default` and a new report per run. The solver selected
+SDIRK2 in each case. Trial shows medians of three pairs in AB, BA, AB
+order. Default is one BA pair. Both binaries used automatic worker
+selection inside the same mask.
+
+| Build | Control | Wall s | CPU s | Steps | Rejected | Newton | Solves | Factors |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| cbc5735 | trial | 13.50 | 38.85 | 8,178 | 120 | 36,241 | 37,266 | 11,398 |
+| d381c6c | trial | 9.75 | 32.37 | 7,369 | 103 | 33,185 | 36,756 | 10,821 |
+| cbc5735 | default | 87.20 | 249.83 | 54,678 | 342 | 229,981 | 247,081 | 64,958 |
+| d381c6c | default | 59.81 | 198.37 | 47,935 | 240 | 203,099 | 264,745 | 58,613 |
+
+At defaults the new solve took **more** linear solves despite fewer
+Newton iterations and factorizations. The maximum changes across builds
+were 0.0028 fs on individual bit times, 5.6 nV on sampled voltages and
+0.025 aC on rail charge. The new trial result differed from its own
+default by up to 0.120 fs and 3.633 aC. Peak child RSS stayed at or
+below 24 MiB. The shared host affects timing. Executable hashes begin
+`0c96a498cb57` and `bd0cadab1af4`, respectively.
+
+Power-up on `d381c6c` needed 9,121 trial and 19,240 fine steps.
+Against the finer ngspice run with that same ramp, the worst bit times
+differed by 3.29 and 3.34 fs and charge by 4.361 and 2.008 aC. Both
+engines used the same compact model. The equilibrium comparison above
+still compares two versions of Mirch.
+
 ## A smaller power-up stall
 
 On `cbc5735` a separate 4×4 powered-up run at `fine` timed out after

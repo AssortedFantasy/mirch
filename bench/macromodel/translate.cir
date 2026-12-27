@@ -1,0 +1,12 @@
+* Same signal translated by 5 V, including its load return.
+Vref ref 0 5
+Vp vp ref 15
+Vn vn ref -15
+Vsig inp ref 1
+Xbuf inp out vp vn out TL072
+Rload out ref 1k
+.include TL072.301
+.op
+.measure output v(out,ref)
+.measure drive i(Xbuf.VLIM)
+.end

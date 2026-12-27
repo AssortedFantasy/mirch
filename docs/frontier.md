@@ -129,6 +129,8 @@ Compare an envelope for all future extrema with checking individual
 turning points. Add a weak, slow mode. How small can its amplitude get
 while still changing the last exit time? Give a stopping rule or two
 traces it cannot distinguish within its error budget.
+Repeat the decision on the [loaded TL072](../bench/macromodel/README.md)
+with its published model, then change the load.
 
 ## Memory and logic
 

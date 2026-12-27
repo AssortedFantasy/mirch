@@ -34,7 +34,7 @@ node in the watch list, which compares voltages.
 
 [The mirror check](check.py) drives 1 pF at 1 V/ns. Its 1 mA capacitor
 current ends at 1 ns. A mirror with gain −2 should then supply zero,
-down from 2 mA. On `9f4f373`, watching the input and asking for the mirror
+down from 2 mA. On `d381c6c`, watching the input and asking for the mirror
 current at 1.000000001 ns gave about **1.997 mA** on the refined grid.
 Both grids had connected the limits with a short ramp. Replay with
 `python3 tests/disturb/check.py out/mirch`.

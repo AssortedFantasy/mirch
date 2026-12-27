@@ -103,8 +103,23 @@ devices first and cannot silently capture a source in a parent instance.
 Inspection reports the resolved current in `control`. Both cards accept
 signed scalar gains or parameter references. Try `Hread.gain=1k`.
 Operating point, transient, AC and harmonic balance support these linear
-cards. Noise and sensitivity do not accept F or H. Polynomial sources,
-switches, JFETs and behavioral `LIMIT` expressions remain unsupported.
+cards. Noise and sensitivity do not accept F or H. Switches and behavioral
+`LIMIT` expressions remain unsupported.
+
+Use `POLY(n)` for a weighted sum with a constant term. In this example
+the voltage follows the midpoint of two rails. The current is twice
+the first sensor current minus the second, plus 1 µA.
+
+```text
+Eref mid 0 POLY(2) (vp,0) (vn,0) 0 .5 .5
+Fsum out 0 POLY(2) Vfirst Vsecond 1u 2 -1
+```
+
+E and G read voltage pairs. F and H read voltage-source currents.
+Supply exactly one constant followed by one gain per control. A missing
+gain or higher-order term stops elaboration. Inspection shows the auxiliary
+sources that form the sum. The named output retains its pins and its
+total current. See the [TL072 checks](../bench/macromodel/README.md).
 
 Try both cards in the [loaded amplifier](../examples/amplifier/README.md).
 Its first band entry and overload recovery give opposite load rankings.
