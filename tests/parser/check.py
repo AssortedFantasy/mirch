@@ -42,6 +42,27 @@ C1 a 0 1e+3p
         if ([a["value"], b["value"]] != expected or c["value"] != 1e-9
                 or a["pins"] != ["in", "a"] or b["origin"] != f"{load}:2"):
             raise AssertionError(f"Parameter or instance mismatch after {args}: {v,a,b,c}")
+    # Each instantiation owns its model parameters, including references
+    # from a nested X call. A local declaration may follow its first use.
+    scoped = """.model j d (is=1e-14)
+.subckt leaf a
+Dlocal a 0 j
+.ends
+.subckt outer p scale=2p
+Xchild p leaf
+.model j d (is={scale})
+.ends
+X1 a outer
+X2 b outer scale=3p
+Dglobal c 0 j
+.op
+"""
+    cards = run(binary, deck, scoped, "X1.scale=4p")
+    assert [(d["model"], d["is"]) for d in cards] == [
+        ("X1.j", 4e-12), ("X2.j", 3e-12), ("j", 1e-14)]
+    run(binary, deck, scoped.partition("\n")[2], error="E_MODEL", detail="Dglobal")
+    run(binary, deck, scoped.replace(".model j d (is={scale})", ".model J d\n.model j d"),
+        error="E_DUPLICATE", detail="X1.j")
     # A unit letter mistaken for a scale changes a capacitor by 10^15.
     for suffix, value in [("", 1.0), ("f", 1e-15)]:
         cap, = run(binary, deck, "C1 a 0 1" + suffix + "\n.op\n")

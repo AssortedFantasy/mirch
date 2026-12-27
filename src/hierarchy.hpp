@@ -21,6 +21,7 @@ struct ReplicaAlias {
 // map a probed synchronized copy to its representative's node or device.
 vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
                     Map<double>& overrides, const std::function<double(View)>& value,
-                    vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases);
+                    vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases,
+                    vector<Line>& models);
 
 } // namespace mirch::input

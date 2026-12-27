@@ -44,7 +44,7 @@ override at 4 kΩ.
   names first, then global parameters. X arguments evaluate in the caller.
   Pass a parent parameter to a child explicitly, for example
   `Xr p q rail pair load={tail}`. Only declared header parameters can be
-  supplied on an X line. Use [native literals and references](native.md).
+  supplied on an X line. Use [native literals, references and arithmetic](native.md).
 - Paths are case insensitive. Dots separate instances, private nodes and
   device fields. In hierarchical decks keep dots out of local device and
   node identifiers. Global model names can contain dots. Probe internal

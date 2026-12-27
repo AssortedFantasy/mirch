@@ -1,4 +1,6 @@
 #include "hierarchy.hpp"
+#include "affine_source.hpp"
+#include "parameter_arithmetic.hpp"
 #include "native_measure.hpp"
 
 #include <algorithm>
@@ -57,7 +59,7 @@ struct Definition {
     string name;
     Map<size_t> ports;
     Map<Parameter> params;
-    vector<Line> body;
+    vector<Line> body, models;
     std::unordered_set<string> names;
     size_t leaves = 0;
     bool active = false;
@@ -89,6 +91,8 @@ struct Scope {
     }
 
     double eval(View expr, int depth = 0) {
+        if (expr.starts_with("{("))
+            return arithmetic(expr, [&](View token) { return eval(token, depth); });
         if (expr.starts_with('{') && expr.ends_with('}')) {
             auto it = params.find(lower(expr.substr(1, expr.size() - 2)));
             if (it != params.end()) return resolve(it->first, it->second, depth);
@@ -146,6 +150,7 @@ struct Scope {
 
 struct Expansion {
     std::deque<string>& generated;
+    vector<Line>& models;
     Map<Definition> defs;
     vector<Line> result;
     std::unordered_set<string> roots;
@@ -177,6 +182,10 @@ struct Expansion {
                     error("expected .ends " + current->name);
                 if (current->body.empty()) error("empty .subckt " + current->name);
                 current = nullptr;
+            } else if (token == ".model" && current) {
+                identifier(in); // keep '.' reserved for generated instance paths
+                current->models.push_back(line);
+                in.text = {};
             } else if (token == ".param" && current) {
                 current->declare(line, in, false);
             } else {
@@ -239,6 +248,22 @@ struct Expansion {
             auto name = identifier(in);
             char tag = lower(name)[0];
             if (tag != 'x') {
+                if (affine_source(Cursor{line.text})) {
+                    lower_affine(Cursor{line.text}, line.scope,
+                        [&](Cursor& pins) { return parent.node(identifier(pins)); },
+                        [&](View token) {
+                            string text;
+                            parent.values(text, token);
+                            return text;
+                        },
+                        [&](string text) {
+                            if (result.size() >= limit) too_large();
+                            line.text = generated.emplace_back(std::move(text));
+                            result.push_back(line);
+                        });
+                    in.text = {};
+                    return;
+                }
                 string text(name);
                 int pins = View("megt").find(tag) == View::npos ? 2 : 4;
                 // Y has a variable list of device references. Resolve
@@ -292,6 +317,19 @@ struct Expansion {
                 child.finish(key, p->second);
             }
             for (auto& [key, p] : child.params) child.resolve(key, p, 0);
+            // Each invocation has its own parameter environment. Keep model
+            // declarations out of electrical device and replica indices.
+            for (auto card : def.models) {
+                if (models.size() >= limit) too_large();
+                card.scope = child.path;
+                card.parse([&](Cursor& cursor) {
+                    string text;
+                    child.values(text, cursor.text);
+                    card.text = generated.emplace_back(std::move(text));
+                    cursor.text = {};
+                });
+                models.push_back(card);
+            }
             for (auto& body : def.body) emit(body, child, depth + 1);
         });
     }
@@ -468,8 +506,9 @@ struct Banks {
 
 vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
                     Map<double>& overrides, const std::function<double(View)>& value,
-                    vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases) {
-    Expansion expansion{generated, {}, {}, {}};
+                    vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases,
+                    vector<Line>& models) {
+    Expansion expansion{generated, models, {}, {}, {}};
     expansion.index(raw);
     Scope root{{}, nullptr, {}, {}, overrides, value};
     Banks banks{expansion, root, aliases, {}, {}};

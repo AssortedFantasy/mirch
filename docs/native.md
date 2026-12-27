@@ -142,6 +142,12 @@ and numerical limits of both inputs. Check [sampling and confirmation
 times](stream.md#line-protocol) before using a small
 difference between late events.
 
+A `.model` inside a `.subckt` belongs to each invocation. A device can
+refer to a later local declaration. Lookup walks from that instance
+toward its parent instances, then to the global cards. Local declarations
+can use subcircuit parameters, so two calls can give the same local
+model name different values. Inspect the qualified name on the device.
+
 ## Linear transformers
 
 ```text
@@ -197,10 +203,21 @@ one scale prefix. Write `1Meg` or `1e6` for a megohm and `1m` for a
 milliohm. On a capacitor, write `1` for one farad, `1n` for one nanofarad
 and `1f` for one femtofarad. Native input rejects `1F` because a legacy
 deck would read it as 10⁻¹⁵ F. Explicit units such as `1nF` are unsupported.
-Parameters are literals or simple references. For example,
+Parameters accept literals, references and scalar arithmetic. For example,
 `.param base=1k load={base}` allows `R1 in out {load}`. The command line
 can override `base=2k` or target only `R1.r=2k`. Each override must
 resolve exactly once. Device overrides take precedence over parameters.
+
+Use `{(expression)}` for arithmetic. For example, `.param base=1k gain=2`
+and `R1 in out {(base * gain + 50)}` give 2050 Ω. Editing `base=2k`
+changes it to 4050 Ω. The outer parentheses distinguish `{(r-1)}`,
+a subtraction, from `{r-1}`, a reference to the name `r-1`. Operands
+are numbers and simple names beginning with a letter. Use unary signs,
+parentheses, multiplication, division, addition and subtraction.
+Multiplication and division have higher precedence than addition and
+subtraction. Each operation uses binary64. Nonfinite intermediate values,
+division by zero and nesting beyond 32 levels are errors. Use
+[the checked language](language.md) for dimensional analysis.
 
 Read standard input with `out/mirch -`. Includes from this stream must
 be absolute. An included file can itself use paths relative to its own

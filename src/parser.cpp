@@ -9,6 +9,8 @@
 #include "deck_source.hpp"
 #include "library_section.hpp"
 #include "hierarchy.hpp"
+#include "affine_source.hpp"
+#include "parameter_arithmetic.hpp"
 #include "magnetics.hpp"
 #ifdef MIRCH_BSIM4
 #include "geometry_bins.hpp"
@@ -153,7 +155,7 @@ struct Deck {
                 if (in.text.front() != '.') {
                     if (purpose == Purpose::Models)
                         fail("a model library cannot contain circuit instances", "E_LIBRARY");
-                    if (in.text.front() == 'x' || in.text.front() == 'X') hierarchy = true;
+                    if (in.text.front() == 'x' || in.text.front() == 'X' || affine_source(in)) hierarchy = true;
                     devices.push_back(line);
                 } else {
                     auto keyword = lower(in.word());
@@ -171,7 +173,7 @@ struct Deck {
                         } else if (keyword == ".ends") {
                             if (!subckt) fail("unmatched .ends", "E_SUBCKT");
                             subckt = false;
-                        } else if (keyword != ".param") {
+                        } else if (keyword != ".param" && keyword != ".model") {
                             fail(keyword + " is unsupported within .subckt", "E_SUBCKT");
                         }
                         hierarchy = true;
@@ -466,6 +468,8 @@ struct CardBinding {
     }
 
     double value(View expr, int depth = 0, View suffix = {}) {
+        if (expr.starts_with("{("))
+            return arithmetic(expr, [&](View token) { return value(token, depth); });
         if (!expr.starts_with('{') || !expr.ends_with('}')) return literal(expr, legacy);
         auto name = lower(expr.substr(1, expr.size() - 2));
         double number = resolve(name, depth);
@@ -511,10 +515,11 @@ struct CardBinding {
              "Run 'python3 tools/models.py' in the checkout. See docs/models.md.", "E_MODEL");
     }
 
-    void model(Cursor& in, const Line& line, Map<Line>* locations) {
+    void model(Cursor& in, const Line& line, Map<Line>* locations, CardTable* scoped = nullptr) {
         in.word();
         Model m;
-        m.name = in.name();
+        m.name = line.scope;
+        m.name += in.name();
         auto type = lower(in.word());
         Kind kind;
         Fields fields(in, in.eat('('));
@@ -657,11 +662,12 @@ struct CardBinding {
             } else fail("unsupported MOS level " + std::to_string(m.level), "E_MODEL");
         } else fail("unsupported model type " + type, "E_MODEL");
         fields.finish();
-        auto [it, added] = local.cards.emplace(lower(m.name), std::pair{kind, m});
+        auto& cards = scoped ? scoped->cards : local.cards;
+        auto [it, added] = cards.emplace(lower(m.name), std::pair{kind, m});
         if (!added) fail("duplicate model " + m.name, "E_DUPLICATE");
         if (locations) locations->emplace(it->first, line);
 #ifdef MIRCH_BSIM4
-        local.bins.add(it->first, it->second, line);
+        if (!scoped) local.bins.add(it->first, it->second, line);
 #endif
     }
 
@@ -717,6 +723,22 @@ struct Binding : CardBinding {
         size_t index;
         std::array<string,2> names;
     };
+    CardTable scoped;
+
+    const std::pair<Kind,Model>* lookup(View scope, const string& name) const {
+        if (!scoped.cards.empty() && name.find('.') == string::npos) {
+            while (!scope.empty()) {
+                auto it = scoped.cards.find(lower(scope) + name);
+                if (it != scoped.cards.end()) return &it->second;
+                scope.remove_suffix(1);
+                auto dot = scope.rfind('.');
+                if (dot == View::npos) break;
+                scope = scope.substr(0,dot+1);
+            }
+        }
+        return exact(name);
+    }
+
     vector<PendingPair> pairs;
     vector<std::pair<size_t,string>> controls;
     ThermalCases thermal_cases;
@@ -978,7 +1000,7 @@ struct Binding : CardBinding {
                     name = in.name();
                 }
             }
-            auto card = exact(lower(name));
+            auto card = lookup(line.scope, lower(name));
             if (!card || !card->second.bipolar)
                 fail(d.name + " needs an NPN or PNP model, got " + string(name), "E_MODEL");
             d.kind = card->first;
@@ -991,7 +1013,7 @@ struct Binding : CardBinding {
         }
         case 'd': case 'm': {
             auto name = lower(in.name());
-            const auto* named = exact(name);
+            const auto* named = lookup(line.scope, name);
             const auto* card = named;
             Fields fields(in);
             auto dimensions = [&](double default_w, double default_l) {
@@ -1172,9 +1194,12 @@ struct Binding : CardBinding {
         if (deck.hierarchy) {
             std::deque<string> generated;
             auto groups = deck.groups;
+            vector<Line> models;
             auto flat = expand(deck.devices, generated, overrides,
                                [&](View token) { return value(token); },
-                               groups, queries, aliases);
+                               groups, queries, aliases, models);
+            for (const auto& line : models)
+                line.parse([&](Cursor& in) { model(in, line, nullptr, &scoped); });
             place(flat, groups);
         } else {
             place(deck.devices, deck.groups);
@@ -1391,7 +1416,8 @@ Circuit& PreparedDeck::bind(const Overrides& set, const vector<string>& extra) {
     // Explicit X leaves have unique qualified names and ordinary primitive
     // values. A scoped parameter such as X1.w cannot alias X1.Mn.w because
     // parameter names exclude dots. Indexed banks still require expansion.
-    data->patchable = !binding.has_bipolar && !binding.has_physics && data->source.groups.empty() &&
+    data->patchable = !binding.has_bipolar && !binding.has_physics &&
+        binding.scoped.cards.empty() && data->source.groups.empty() &&
         data->source.cascades.empty() &&
         (data->source.models.empty() ||
          std::none_of(data->circuit.devices.begin(), data->circuit.devices.end(),

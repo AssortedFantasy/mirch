@@ -44,6 +44,16 @@ struct Cursor {
 
     View word() {
         empty();
+        // Parentheses distinguish arithmetic from existing names like {r-1}.
+        if (text.starts_with("{(")) {
+            size_t end = text.find('}');
+            if (end == View::npos || (end+1 < text.size() &&
+                View(" \r\t,)").find(text[end+1]) == View::npos))
+                fail("expected a complete {(expression)} token", "E_PARAM");
+            auto item = text.substr(0, end+1);
+            text.remove_prefix(item.size());
+            return item;
+        }
         size_t n = 0;
         for (char c : text) {
             if (c == ' ' || c == '\r' || c == '\t' || c == '=' || c == '(' || c == ')' || c == ',')
