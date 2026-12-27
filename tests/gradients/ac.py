@@ -575,6 +575,53 @@ R2 b 0 1e18
     check_close("cap_1e18/df", r_cap["results"]["v"]["frequency_derivative"],
                 1.0 / (2.0 * math.pi * 1e6 * c1), atol=1e-12, rtol=1e-12)
 
+    # 4. Reciprocal parallel-RC pair up to 1e30 ratio in both port orientations and pin orders
+    #    (matching bench/gradients/reciprocal.py analytic complex formulas).
+    omega_rec = 2.0 * math.pi * 1e6
+    for r_val in (1.0, 80.0):
+        for ratio in (1e10, 1e18, 1e30):
+            for transpose in (False, True):
+                for reverse in (False, True):
+                    i_pin, sense = ("b", "a") if transpose else ("0", "a,b")
+                    ends = "b a" if reverse else "a b"
+                    rec_deck = f"""Iexc {i_pin} a ac 1
+Rlink {ends} {r_val:.17g}
+Clink {ends} 1n
+Rret b 0 {ratio * r_val:.17g}
+.ac freq=1Meg
+.measure re v({sense}) real
+.measure im v({sense}) imag
+"""
+                    rr = ac_grad(rec_deck)
+                    re_r, im_r = rr["results"]["re"], rr["results"]["im"]
+                    z = 1.0 / (1.0 / r_val + 1j * omega_rec * 1e-9)
+                    got_v = complex(re_r["value"], im_r["value"])
+                    got_dr = complex(re_r["derivatives"]["Rlink.r"], im_r["derivatives"]["Rlink.r"])
+                    got_dc = complex(re_r["derivatives"]["Clink.c"], im_r["derivatives"]["Clink.c"])
+                    got_df = complex(re_r["frequency_derivative"], im_r["frequency_derivative"])
+                    ref_dr = (z / r_val) ** 2
+                    ref_dc = -1j * omega_rec * (z ** 2)
+                    ref_df = -1j * (2.0 * math.pi) * 1e-9 * (z ** 2)
+                    assert abs(got_v / z - 1.0) < 1e-12
+                    assert abs(got_dr / ref_dr - 1.0) < 1e-12
+                    assert abs(got_dc / ref_dc - 1.0) < 1e-12
+                    assert abs(got_df / ref_df - 1.0) < 1e-12
+
+    # 5. Split weak AC drive (1 A internal + 1e-30 A return on 1e30 ohm shunt)
+    split_deck = """I1 a b ac 1
+I2 0 b ac 1e-30
+R1 a b 2
+Rret b 0 1e30
+.ac freq=1
+.measure va v(a) real
+.measure vb v(b) real
+"""
+    rs = ac_grad(split_deck)
+    check_close("split_weak/vb", rs["results"]["vb"]["value"], 1.0, atol=1e-12, rtol=1e-12)
+    check_close("split_weak/va", rs["results"]["va"]["value"], -1.0, atol=1e-12, rtol=1e-12)
+    check_close("split_weak/dva_dR1", rs["results"]["va"]["derivatives"]["R1.r"], -1.0, atol=1e-12, rtol=1e-12)
+    check_close("split_weak/dvb_dRret", rs["results"]["vb"]["derivatives"]["Rret.r"], 1e-30, atol=1e-42, rtol=1e-12)
+
 
 def test_line_poles_and_refined_dc_drops():
     # Exact open quarter-wave line must report E_SINGULAR (matching ac.cpp::line_phasor)
@@ -671,6 +718,52 @@ D1 x 0 d
     lo = ac_eval(deck, "R1.r=0.99999")
     check_close("thermal_zero_bias/dR1_fd", got_r1, (hi["hot"]["value"] - lo["hot"]["value"]) / 2e-5,
                 atol=1e-9, rtol=1e-6)
+
+    # Complex electrothermal benchmark at z in (-1, 0, +1.5) with cth=1u, cj0=1u
+    # matching bench/gradients/thermal_zero.py analytic complex slopes.
+    k_boltz = 1.380649e-23 / 1.602176634e-19
+    s_jw = 2j * math.pi * 1000.0
+    for z in (-1.0, 0.0, 1.5):
+        i_dc = 0.01 * math.expm1(z)
+        t_j = 300.15 / (1.0 - 100.0 * k_boltz * z * i_dc)
+        v_dc = k_boltz * t_j * z
+        supply = 1.0 + 2.0 * v_dc + i_dc
+        g_j = 0.01 * math.exp(z) / (k_boltz * t_j)
+        h_j = -g_j * v_dc / t_j
+
+        def lin_solve(s_val, elec, therm):
+            a, b = 2.0 + g_j + s_val * 1e-6, h_j
+            c_m, d_m = -i_dc - v_dc * g_j, 0.01 - v_dc * h_j + s_val * 1e-6
+            det = a * d_m - b * c_m
+            return (d_m * elec - b * therm) / det, (a * therm - c_m * elec) / det
+
+        ac_v, heat = lin_solve(s_jw, 1.0, 0.0)
+        dv, dt = lin_solve(0.0, v_dc - supply, 0.0)
+        dz = (dv - k_boltz * z * dt) / (k_boltz * t_j)
+        dg = g_j * (dz - dt / t_j)
+        dh = -k_boltz * (g_j * dz + z * dg)
+        di = g_j * dv + h_j * dt
+        _, ref_slope = lin_solve(
+            s_jw,
+            -1.0 + (1.0 - dg) * ac_v - dh * heat,
+            (di + dv * g_j + v_dc * dg) * ac_v + (dv * h_j + v_dc * dh) * heat,
+        )
+        cdeck = f"""Vp p 0 {supply:.17g} ac 1
+Vn n 0 -1
+R1 p x 1
+R2 n x 1
+D1 x 0 sensor
+.model sensor d is=.01 eg=0 xti=0 rth=100 cth=1u cj0=1u
+.ac freq=1k
+.measure re v(@D1[dt]) real
+.measure im v(@D1[dt]) imag
+"""
+        crep = ac_grad(cdeck)
+        got_heat = complex(crep["results"]["re"]["value"], crep["results"]["im"]["value"])
+        got_slope = complex(crep["results"]["re"]["derivatives"]["R1.r"],
+                            crep["results"]["im"]["derivatives"]["R1.r"])
+        assert abs(got_heat - heat) < 1e-12, (z, got_heat, heat)
+        assert abs(got_slope - ref_slope) / abs(ref_slope) < 1e-12, (z, got_slope, ref_slope)
 
 
 def test_cli_parameter_identity_and_scope():
