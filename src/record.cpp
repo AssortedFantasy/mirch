@@ -18,7 +18,7 @@ void RunRecord::observe(InputSpec& spec) {
 }
 
 string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Request& request,
-                         const string& module) const {
+                         const string& module, const vector<string>& race_names) const {
     static constexpr const char* strategies[] = {"auto","generic","fold","feed","logic","memory","extract","stage-charge"};
     if (files.empty()) throw Error("E_SNAPSHOT","Source data was unavailable.");
     std::ostringstream out;
@@ -37,7 +37,7 @@ string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Re
         for (size_t i=0; i<a.size(); ++i) out << (i ? "," : "") << json(a[i]);
         out << ']';
     };
-    array("races",request.races);
+    array("races",race_names);
     array("asks",spec.asks);
     vector<string> overrides;
     for (const auto& [key,value] : spec.overrides) overrides.push_back(key+"="+value);

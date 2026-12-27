@@ -1,0 +1,4 @@
+* A 75 ohm quarter-wave transformer between two 50 ohm ports at 250 MHz.
+Tlink tx 0 rx 0 z0=75 td=1n
+.ac freq=250Meg
+.end

@@ -1,0 +1,4 @@
+.param contact=1m
+Rfoil p n {contact}
+.ac freq=1Meg
+.end

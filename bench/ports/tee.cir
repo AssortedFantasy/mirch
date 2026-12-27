@@ -1,0 +1,6 @@
+.param flight=1.5n
+T1 out 0 tee 0 z0=50 td=1n
+T2 a 0 tee 0 z0=100 td=500p
+T3 b 0 tee 0 z0=100 td={flight}
+.ac freq=500Meg
+.end

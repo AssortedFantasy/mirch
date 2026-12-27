@@ -1,0 +1,13 @@
+.param drive=1
+Vgate bias 0 {drive}
+Vdd supply 0 3.3
+Vref ref 0 .4
+Rg g bias 75
+Rd d supply 200
+Rt d tap 100
+Cg g 0 4p
+Cd d 0 .7p
+M1 d g 0 0 nch w=40u l=1u
+.model nch nmos (level=1 vto=.5 kp=1m lambda=0)
+.ac freq=1
+.end

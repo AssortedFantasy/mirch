@@ -84,6 +84,27 @@ reversed that ordering despite good individual times. This sensitivity
 heuristic can miss ordering errors. Check important rankings against
 successively tighter controls and a design-specific margin.
 
+### Which crossing did we refine?
+
+The [checked version](race.mi) adds `TX`, the input crossing, ahead of
+`tx`, the corresponding output. Only the two outputs form a close race.
+
+```sh
+out/mirch --logic --race tx,ty tests/logic/race.mi
+out/mirch --generic tests/logic/race.mi step.rtol=1e-9 step.maxstep=.25ps step.atol=.1nV
+```
+
+Subtract `tx` from `ty`. We measured +0.9893 fs with race refinement
+and +0.9995 fs with the tighter general solve. Looking up `tx` as `TX`
+instead gave −0.08156 fs for the output difference. That request refined
+neither output. The choice of a name had reversed the apparent winner.
+
+`--race` now follows the case-sensitive rules of a checked file and
+ignores ASCII case in a native file. This applies separately to each
+request in a mixed stream. Invalid names, repeated measurements and
+non-crossing probes give `E_MEASURE` before any solve. A valid request
+on a circuit outside the solver's scope can still fail with `E_RACE`.
+
 ### Electrical scope
 
 * Level 1 NMOS and PMOS channels with signed threshold, W/L, KP,

@@ -19,6 +19,9 @@ struct AcSweep {
     System derivatives;
     Entries matrix;
     std::unique_ptr<Linear> factor;
+    // Return the number of complex unknowns, including line and ladder
+    // ports. A supplied fast path can instead fill answers and return zero.
+    int assemble(const Circuit&, Stats&, Results* fast = nullptr);
     Results solve(const Circuit&, Stats&, bool generic);
 };
 
@@ -30,6 +33,19 @@ void append_ac_matrix(const System&, double omega, Entries&, bool transpose = fa
 // real/imaginary entries, HB also has one real DC block. The excitation
 // is replaced by the solution. An empty low part means exact zero.
 Vec solve_ac_linear(const Circuit&, const Entries&, Linear&, Vec&, Stats&, bool dc = false);
+
+// One frequency, several right hand sides. The caller keeps the matrix
+// and its solver exclusive to these drives until the last one is solved.
+class AcDrives {
+    const Circuit& circuit;
+    const Entries& matrix;
+    Linear& factor;
+    vector<int> group;
+    bool ready = false;
+public:
+    AcDrives(const Circuit&, const Entries&, Linear&);
+    Vec solve(Vec&, Stats&, bool refine = false);
+};
 
 Result measure_phasor(Phasor value, const Query& q);
 Result measure_ac(const Vec&, const Query&);

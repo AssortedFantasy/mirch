@@ -70,7 +70,7 @@ struct Sum {
 // voltage separately retains a weak shunt among large opposing terms.
 template<int parts>
 int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tail,
-           const Vec& drive, Vec& rhs) {
+           const Vec& drive, Vec& rhs, bool refine) {
     struct Anchor {
         Sum coefficient;
         double weight = -1;
@@ -104,7 +104,10 @@ int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tai
         if (j/parts < c.nodes && ref >= 0 && std::abs(x[j]-x[ref]) <= .25*std::abs(x[ref])) {
             a.coefficient.add(g);
             row.add(g*((x[j]-x[ref]) + (low(j)-low(ref))));
-        } else row.add(g*(x[j]+low(j)));
+        } else {
+            row.add(static_cast<long double>(g)*x[j]);
+            if (!tail.empty()) row.add(g*low(j));
+        }
     }
     int bad = -1;
     for (int r=0; r<int(x.size()); r+=parts) {
@@ -121,7 +124,7 @@ int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tai
         // current when the AC drive is small.
         if (bad < 0 && (!(error <= 1e-10L*scale) || !std::isfinite(scale))) bad = r/parts;
     }
-    if (bad >= 0) {
+    if (bad >= 0 || refine) {
         rhs.resize(x.size());
         for (size_t i=0; i<x.size(); ++i) rhs[i] = -rows[i].residual.value();
     }
@@ -130,9 +133,10 @@ int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tai
 
 template<int parts>
 Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec& x, Stats& stats,
-                    const Vec& drive, const vector<int>& group) {
+                    const Vec& drive, const vector<int>& group, bool reuse = false, bool refine = false) {
     Vec rhs;
-    if (group.empty()) factor.solve(matrix,x,stats);
+    if (reuse) factor.resolve(x,stats);
+    else if (group.empty()) factor.solve(matrix,x,stats);
     else {
         // x_i = y_root + y_i. Sum the root column over raw stamps before
         // combining duplicate entries in either real or imaginary block.
@@ -148,8 +152,13 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
     }
     auto tail = restore<parts>(group,x);
     for (int pass=0; ; ++pass) {
-        int bad = defect<parts>(c,matrix,x,tail,drive,rhs);
-        if (bad < 0) return tail;
+        // A port can be almost perfectly matched. A small relative KCL
+        // error need not resolve its *reflected* wave, so let the caller
+        // ask for one correction even when the ordinary test passes.
+        int bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine);
+        if (bad < 0 && (!refine || std::all_of(rhs.begin(),rhs.end(),[](double v){return v == 0;})))
+            return tail;
+        refine = false;
         if (pass == 4)
             throw Error("E_RESIDUAL", "AC small-signal balance unresolved at " +
                         (bad < c.size() ? c.names[bad] : "port") +
@@ -166,21 +175,32 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
 } // namespace
 
 Vec solve_ac_linear(const Circuit& c, const Entries& a, Linear& factor, Vec& x, Stats& stats, bool dc) {
+    if (dc) return solve_component<1>(c,a,factor,x,stats,Vec(x),select_contacts<1>(c,a));
+    return AcDrives(c,a,factor).solve(x,stats);
+}
+
+AcDrives::AcDrives(const Circuit& c, const Entries& a, Linear& solver)
+    : circuit(c), matrix(a), factor(solver), group(select_contacts<2>(c,a)) {}
+
+Vec AcDrives::solve(Vec& x, Stats& stats, bool refine) {
     const Vec drive = x;
-    if (dc) return solve_component<1>(c,a,factor,x,stats,drive,select_contacts<1>(c,a));
-    auto group = select_contacts<2>(c,a);
+    const bool reuse = std::exchange(ready, false);
+    Vec tail;
     try {
-        return solve_component<2>(c,a,factor,x,stats,drive,group);
+        tail = solve_component<2>(circuit,matrix,factor,x,stats,drive,group,reuse,refine);
     } catch (const Error& e) {
         // A coupling capacitor can also mask a much smaller shunt.
-        // Only retry a failed component, and only if the actual AC
-        // matrix selects different coordinates. All checks still apply.
+        // If a new drive reveals that risk, retain the new coordinates
+        // with their matching factor for all subsequent right hand sides.
         if (e.code != "E_SINGULAR" && e.code != "E_BACKWARD" && e.code != "E_RESIDUAL") throw;
-        auto reactive = select_contacts<2>(c,a,ContactMode::ACWithCapacitors);
+        auto reactive = select_contacts<2>(circuit,matrix,ContactMode::ACWithCapacitors);
         if (reactive.empty() || reactive == group) throw;
+        group = std::move(reactive);
         x = drive;
-        return solve_component<2>(c,a,factor,x,stats,drive,reactive);
+        tail = solve_component<2>(circuit,matrix,factor,x,stats,drive,group,false,refine);
     }
+    ready = true;
+    return tail;
 }
 
 } // namespace mirch

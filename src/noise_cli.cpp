@@ -1,4 +1,5 @@
 #include "noise.hpp"
+#include "ac_grid.hpp"
 #include "cli.hpp"
 #include "frontend.hpp"
 
@@ -14,17 +15,6 @@ constexpr auto usage = "usage: mirch --noise --input SOURCE [--band LO_HZ HI_HZ 
     "[--kelvin T] [--mute-noise RNAME] [--inject-current-noise INAME A_PER_SQRT_HZ] "
     "[--contributors] [--sampled] [--mi|--legacy] [--experiment NAME] "
     "[--ask MEASUREMENT] [--observe NAME] AC_DECK [NAME=VALUE ...]";
-
-Vec band(double lo, double hi, double points) {
-    if (!(lo > 0 && hi > lo && points >= 2 && points <= 1000000 && std::trunc(points)==points))
-        throw Error("E_NOISE_FREQ", "Expected 0 < low < high and 2 to 1000000 logarithmic points");
-    Vec hz(static_cast<size_t>(points));
-    hz.front() = lo;
-    hz.back() = hi;
-    for (size_t i=1;i+1<hz.size();++i)
-        hz[i]=std::exp(std::lerp(std::log(lo),std::log(hi),i/(points-1)));
-    return hz;
-}
 
 void strings(std::ostream& out, const vector<string>& names) {
     out << '[';
@@ -135,9 +125,9 @@ int run(int argc,char** argv) {
     request.case_sensitive_names=bound.typed();
     if (range) {
         const auto& [lo,hi,count]=*range;
-        request.hz=band(bound.quantity(lo,mi::frequency_dim,"--band low"),
+        request.hz=ac_grid(bound.quantity(lo,mi::frequency_dim,"--band low"),
                         bound.quantity(hi,mi::frequency_dim,"--band high"),
-                        bound.quantity(count,mi::scalar_dim,"--band count"));
+                        bound.quantity(count,mi::scalar_dim,"--band count"),true,"E_NOISE_FREQ");
     }
     if (kelvin) request.resistor_kelvin=bound.quantity(*kelvin,mi::scalar_dim,"--kelvin");
     std::set<int> selected;

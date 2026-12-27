@@ -1,0 +1,109 @@
+#include "scattering.hpp"
+
+#include <cmath>
+#include <set>
+
+namespace mirch {
+namespace {
+
+// Use the outgoing voltage wave b as an independent unknown. With a
+// incident, Vp - Vn = a + b and I into the circuit = (a - b)/Z. This
+// avoids both converting an open-circuit impedance matrix (it might
+// not exist) and subtracting the full incident wave after the solve.
+void terminate(Entries& matrix, int k, WavePort port) {
+    const auto [p,n,z] = port;
+    auto add = [&](int i, int j, double x) {
+        if (i < 0 || j < 0) return;
+        matrix.push_back({2*i,2*j,x});
+        matrix.push_back({2*i+1,2*j+1,x});
+    };
+    add(p,k,1/z);
+    add(n,k,-1/z);
+    add(k,p,1);
+    add(k,n,-1);
+    add(k,k,-1);
+}
+
+void validate(const Circuit& c, const vector<WavePort>& ports) {
+    if (c.opt.analysis != Analysis::AC)
+        throw Error("E_PORT", "Use an AC deck to set the bias and frequency.");
+    for (const auto& d : c.devices)
+        if ((d.kind == Kind::V || d.kind == Kind::I) && d.source.ac != 0)
+            throw Error("E_PORT_DRIVE", "Remove the AC drive from " + d.name +
+                        ". Keep its DC bias. Ports supply the small-signal excitation.");
+    if (ports.empty()) throw Error("E_PORT", "Specify at least one --port POS,NEG,Z.");
+    std::set<int> thermal;
+    for (const auto& d : c.devices)
+        if (d.physics_count && d.physics_start >= 0) thermal.insert(d.physics_start);
+    std::set<std::pair<int,int>> seen;
+    for (const auto& [p,n,z] : ports) {
+        if (thermal.contains(p) || thermal.contains(n) || p == n || std::min(p,n) < -1 || std::max(p,n) >= c.nodes)
+            throw Error("E_PORT", "Each port needs two distinct electrical nodes.");
+        if (!seen.emplace(std::minmax(p,n)).second)
+            throw Error("E_PORT", "Two ports use the same terminal pair.");
+        if (!(z > 0 && std::isfinite(z) && std::isfinite(1/z)))
+            throw Error("E_PORT", "A port reference must be a positive finite resistance.");
+    }
+}
+
+vector<Phasor> point(const Circuit& c, const vector<WavePort>& ports, AcSweep& sweep, Stats& stats) {
+    // Apply terminations only after linearizing the original, unloaded DC
+    // operating point. Reuse the same device derivatives for the whole sweep.
+    const int base = sweep.assemble(c,stats);
+    if (ports.size() > size_t(std::numeric_limits<int>::max()/2 - base))
+        throw Error("E_AC_SIZE", "Too many port variables for the AC matrix.");
+    const int count = int(ports.size());
+    for (int i=0; i<count; ++i) terminate(sweep.matrix,base+i,ports[i]);
+    AcDrives drives(c, sweep.matrix, *sweep.factor);
+    vector<Phasor> s(size_t(count)*count);
+    Vec x(2*(base+count));
+    for (int j=0; j<count; ++j) {
+        auto [p,n,z] = ports[j];
+        std::fill(x.begin(), x.end(), 0);
+        if (p >= 0) x[2*p] = 1/z;
+        if (n >= 0) x[2*n] = -1/z;
+        x[2*(base+j)] = 1;
+        auto tail = drives.solve(x,stats,true);
+        for (int i=0; i<count; ++i) {
+            // One volt incident. Normalize each voltage wave by sqrt(Z)
+            // before taking the ratio, even with unequal references.
+            long double scale = std::sqrt(static_cast<long double>(z)) / std::sqrt(static_cast<long double>(ports[i].ohms));
+            auto value = [&](int k) {
+                long double v = x[k];
+                if (!tail.empty()) v += tail[k];
+                double y = double(v * scale);
+                if (!std::isfinite(y) || (y == 0 && v != 0))
+                    throw Error("E_PORT_RANGE","Power wave outside floating-point range.");
+                return y;
+            };
+            int k = 2*(base+i);
+            s[size_t(i)*count+j] = {value(k),value(k+1)};
+        }
+    }
+    return s;
+}
+} // namespace
+
+vector<vector<Phasor>> scattering(Circuit& c, const vector<WavePort>& ports, const Vec& hz, Stats& stats) {
+    validate(c,ports);
+    if (hz.empty()) throw Error("E_AC_FREQ", "Specify at least one AC frequency.");
+    struct Restore {
+        double& value;
+        double original;
+        ~Restore() { value = original; }
+    } restore{c.opt.freq,c.opt.freq};
+    AcSweep sweep;
+    vector<vector<Phasor>> points;
+    for (double f : hz) {
+        c.opt.freq = f;
+        try {
+            points.push_back(point(c,ports,sweep,stats));
+        } catch (const Error& e) {
+            throw Error(e.code,"AC point " + std::to_string(points.size()+1) + " · " + e.what());
+        }
+    }
+    stats.method = "ac-waves";
+    return points;
+}
+
+} // namespace mirch

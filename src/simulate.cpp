@@ -5,7 +5,6 @@
 #include "race.hpp"
 #include "line_periodic.hpp"
 
-#include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -64,25 +63,8 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
     if (general && !flags.races.empty())
         throw Error("E_RACE", "These device laws require the generic transient path.");
     if (!flags.races.empty()) {
-        vector<std::pair<int,int>> pairs;
-        auto index = [&](string name) {
-            for (auto& ch : name) ch = std::tolower(static_cast<unsigned char>(ch));
-            for (size_t i = 0; i < c.queries.size(); ++i) {
-                string candidate = c.queries[i].name;
-                for (auto& ch : candidate) ch = std::tolower(static_cast<unsigned char>(ch));
-                if (candidate == name) return int(i);
-            }
-            throw Error("E_MEASURE", "Unknown --race measurement " + name);
-        };
-        for (const auto& pair : flags.races) {
-            auto comma = pair.find(',');
-            if (comma == string::npos) throw Error("E_MEASURE", "Expected --race first,second");
-            int a = index(pair.substr(0,comma)), b = index(pair.substr(comma+1));
-            if (a == b) throw Error("E_MEASURE", "Expected two distinct measurements in a race.");
-            pairs.emplace_back(a,b);
-        }
         Results out;
-        if (!logic(c, out, stats, pairs))
+        if (!logic(c, out, stats, flags.races))
             throw Error("E_RACE", "This circuit does not support local timing refinement.");
         return out;
     }

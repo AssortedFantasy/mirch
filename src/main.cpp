@@ -6,6 +6,7 @@
 #include "gradient_cli.hpp"
 #include "bias.hpp"
 #include "noise.hpp"
+#include "scattering.hpp"
 #include <filesystem>
 #include <unistd.h>
 #include "quantity.hpp"
@@ -33,6 +34,7 @@ const char* usage = R"(Mirch   circuit simulation from a file or stdin
   mirch run DECK [NAME=VALUE ...] [--ask 'MEASUREMENT'] [--json] [--explain]
   mirch check DECK [NAME=VALUE ...]
   mirch inspect DECK [NODE|DEVICE|MEASUREMENT] [NAME=VALUE ...]
+  mirch ports AC_DECK --port POS,NEG,Z [--port ...] [--freq F ...]
   mirch bias DECK [DEVICE] [NAME=VALUE ...] [--json]
   mirch sensitivity DECK [NAME=VALUE ...] [--wrt NAME] [--compact-geometry] [--json]
   mirch compare DECK --vary FIELD A B --minimize NAME MARGIN
@@ -75,7 +77,37 @@ struct Flags : Request {
     bool human = false, explain = false, gradients = false, geometry = false;
     bool record = false;
     string osdi, item, wrt, module;
+    vector<string> race_names;
 };
+
+// Resolve against this row's binding, before any solver can accept or
+// decline the circuit. A stream can alternate checked and native decks.
+Request bind_request(const Flags& flags, const BoundCase& data) {
+    Request request = flags;
+    auto crossing = [&](const string& name) {
+        int index;
+        try {
+            index = data.observation(name);
+        } catch (const Error& e) {
+            if (e.code != "E_PROBE") throw;
+            throw Error("E_MEASURE", "Unknown --race measurement " + name);
+        }
+        const auto metric = data.circuit().queries[index].metric;
+        if (metric != Metric::Rise && metric != Metric::Fall)
+            throw Error("E_MEASURE", "--race needs a crossing measurement for " + name);
+        return index;
+    };
+    for (const auto& pair : flags.race_names) {
+        auto comma = pair.find(',');
+        if (comma == 0 || comma == string::npos || comma+1 == pair.size() ||
+            pair.find(',',comma+1) != string::npos)
+            throw Error("E_MEASURE", "Expected --race first,second");
+        int a = crossing(pair.substr(0,comma)), b = crossing(pair.substr(comma+1));
+        if (a == b) throw Error("E_MEASURE", "Expected two distinct measurements in a race.");
+        request.races.emplace_back(a,b);
+    }
+    return request;
+}
 
 int host_command(int argc, char** argv, const string& library) {
     // Bind to this installation. Never search the working directory for
@@ -119,7 +151,6 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
                                 [](const Result& r) { return r.status == "ok"; });
     for (const auto& r : results)
         if (!std::isfinite(r.value)) throw Error("E_RESULTS", "Nonfinite measurement.");
-    if (flags.explain) explain(c,s,flags,std::cerr);
     if (flags.human) {
         show(c,results,s,elapsed,flags.input.asks);
         return ok;
@@ -243,8 +274,9 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
         Circuit& full = data.circuit();
         if (full.opt.analysis != Analysis::Tran && (!flags.trace.empty() || flags.strategy == Strategy::Fold))
             throw Error("E_OPTION", "--trace and --fold require a transient analysis.");
+        const Request request = bind_request(flags,data);
         data.prepare_models();
-        if (flags.record) record = captured.encode(input,data,flags,flags.module);
+        if (flags.record) record = captured.encode(input,data,request,flags.module,flags.race_names);
         if (flags.check) {
             if (flags.record)
                 std::cout << "{\"case\":" << json(id)
@@ -279,12 +311,13 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
         Results results;
         if (!session || flags.specialized() ||
             !session->measure(c, results, stats, flags.strategy == Strategy::Generic))
-            results = simulate(c, flags, stats);
+            results = simulate(c, request, stats);
         if (data.typed()) {
             append_derived(data.design()->derived,c,results);
             if (!stats.measured_by.empty()) stats.measured_by.resize(results.size(),"derived");
         }
         const double elapsed = std::chrono::duration<double>(Clock::now()-start).count();
+        if (flags.explain) explain(c,stats,request,std::cerr);
         return report(id, results, c, stats, full.size(), elapsed, session ? session->mode() : "fresh", flags, record);
     } catch (const Error& e) {
         return failure(e.code, e.what());
@@ -332,6 +365,7 @@ int main(int argc, char** argv) {
         if (cmd == "sensitivity") { flags.gradients = true; flags.human = true; start = 2; }
         if (cmd == "check") { flags.check = true; start = 2; }
         if (cmd == "inspect") { flags.inspect = true; start = 2; }
+        if (cmd == "ports") return ports_cli(argc-1,argv+1,flags.osdi);
         if (cmd == "bias") return bias_cli(argc-1,argv+1,flags.osdi);
         if (cmd == "compare" || cmd == "pdk") return host_command(argc,argv,{});
         if (cmd == "--quantity") {
@@ -366,7 +400,7 @@ int main(int argc, char** argv) {
             flags.wrt = argv[++k];
         else if (arg == "--json") flags.human = false;
         else if (arg == "--text") flags.human = true;
-        else if (arg == "--race" && k+1<argc) flags.races.emplace_back(argv[++k]);
+        else if (arg == "--race" && k+1<argc) flags.race_names.emplace_back(argv[++k]);
         else if (arg == "--reuse") flags.reuse = true;
 #ifdef MIRCH_OSDI
         else if (arg == "--osdi" && k+1<argc && flags.osdi.empty()) flags.osdi = argv[++k];
@@ -406,7 +440,7 @@ int main(int argc, char** argv) {
         std::cerr << "E_OPTION --trace requires a complete trajectory. Remove the specialized solver option.\n";
         return 2;
     }
-    if ((!flags.races.empty() && (flags.strategy != Strategy::Logic || flags.check || flags.inspect)) ||
+    if ((!flags.race_names.empty() && (flags.strategy != Strategy::Logic || flags.check || flags.inspect)) ||
         (flags.check && flags.inspect) || (flags.reuse && !flags.batch) ||
         (!flags.trace.empty() && (flags.specialized() || flags.batch || flags.check || flags.inspect)) ||
         (flags.batch ? flags.human || !args.empty() || flags.check || flags.inspect : args.empty())) {

@@ -1,0 +1,30 @@
+# Same two paths as race.cir. TX observes the input, tx observes the output.
+component Inv(d, q, vdd; load=10fF) {
+    n = NMOS(vto=450mV, kp=200[uA/V^2], lambda=.04[1/V])
+    p = PMOS(vto=-500mV, kp=100[uA/V^2], lambda=.025[1/V])
+    lower = MOS(d=q, g=d, s=0, b=0, model=n, w=1um, l=180nm)
+    upper = MOS(d=q, g=d, s=vdd, b=vdd, model=p, w=1.7um, l=180nm)
+    storage = C(q, 0, load)
+}
+
+component Path(in, out, vdd; load=10fF) {
+    net q1, q2, q3, q4, q5
+    i1 = Inv(d=in, q=q1, vdd=vdd)
+    i2 = Inv(d=q1, q=q2, vdd=vdd)
+    i3 = Inv(d=q2, q=q3, vdd=vdd)
+    i4 = Inv(d=q3, q=q4, vdd=vdd)
+    i5 = Inv(d=q4, q=q5, vdd=vdd)
+    i6 = Inv(d=q5, q=out, vdd=vdd, load=load)
+}
+
+net rail, ix, iy, ox, oy
+supply = V(rail, 0, 1.8V)
+vx = V(ix, 0, pwl(0s, 0V, 1000ps, 0V, 1100ps, 1.8V, 10ns, 1.8V))
+vy = V(iy, 0, pwl(0s, 0V, 965.977649087674ps, 0V, 1065.977649087674ps, 1.8V, 10ns, 1.8V))
+x = Path(in=ix, out=ox, vdd=rail)
+y = Path(in=iy, out=oy, vdd=rail, load=40fF)
+
+step = tran(stop=10ns, start=dc, maxstep=10ns, rtol=.01, atol=.001V)
+TX = crossings(step.v(ix), rising=.9V).first
+tx = crossings(step.v(ox), rising=.9V).first
+ty = crossings(step.v(oy), rising=.9V).first

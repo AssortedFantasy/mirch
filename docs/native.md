@@ -66,6 +66,10 @@ at a corner can fail explicitly. L inductors use ic= for current.
 G and E use p n cp cn gain. Diodes use `D1 p n model` and `.model model d (is=1e-14 n=1)`.
 MOS parameters also include gamma, phi, cgs and cgd (constant F per device).
 
+For reflection and transmission, use [`mirch ports`](ports.md) on an AC
+deck without independent AC drive. It returns the full scattering matrix
+at each frequency and can write Touchstone 2.0.
+
 ## Linear transformers
 
 ```text

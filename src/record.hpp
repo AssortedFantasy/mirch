@@ -11,7 +11,8 @@ class RunRecord {
     vector<string> files;
 public:
     void observe(InputSpec&);
-    string encode(const InputSpec&, const BoundCase&, const Request&, const string& module) const;
+    string encode(const InputSpec&, const BoundCase&, const Request&, const string& module,
+                  const vector<string>& race_names) const;
 };
 
 #ifdef MIRCH_OSDI

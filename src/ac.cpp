@@ -162,7 +162,7 @@ Results ac(const Circuit& c, Stats& stats, bool generic) {
     return AcSweep{}.solve(c, stats, generic);
 }
 
-Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
+int AcSweep::assemble(const Circuit& c, Stats& stats, Results* fast) {
     for (const auto& d : c.devices) if (moving_storage(d))
         throw Error("E_AC_MODEL", d.name + " has time-varying storage. AC requires a time-invariant bias.");
     const double omega = (2 * std::numbers::pi) * c.opt.freq;
@@ -179,8 +179,7 @@ Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
     if (unknowns > std::numeric_limits<int>::max() / 2)
         throw Error("E_AC_SIZE", "AC system exceeds the matrix index range");
 
-    Results results;
-    if (!generic && !lines && tree_ac(c, ports, results, stats)) return results;
+    if (fast && !lines && tree_ac(c, ports, *fast, stats)) return 0;
     if (coupled) check_winding_constraints(c);
 
     // Linearize F + dQ/dt = B. With exp(+j omega t) the complex matrix
@@ -195,6 +194,14 @@ Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
     matrix.clear();
     append_ac_matrix(derivatives, omega, matrix);
     if (!ports.empty() || lines) stamp_ports(c, ports, matrix);
+    stats.method = !ports.empty() ? "ac-cascade" : lines ? "ac-line" : "ac";
+    return int(unknowns);
+}
+
+Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
+    Results results;
+    int unknowns = assemble(c, stats, generic ? nullptr : &results);
+    if (!unknowns) return results;
     Vec x(2 * unknowns), correction;
     // Opposing independent currents can hide a much smaller excitation
     // before it reaches either the solve or its residual check.
@@ -219,7 +226,6 @@ Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
         }
     }
     for (size_t j=0; j<correction.size(); ++j) x[2*j] += correction[j];
-    stats.method = !ports.empty() ? "ac-cascade" : lines ? "ac-line" : "ac";
     auto tail = solve_ac_linear(c,matrix,*factor,x,stats);
     results.reserve(c.queries.size());
     for (const auto& q : c.queries) {

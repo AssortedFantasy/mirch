@@ -13,7 +13,7 @@ struct Request {
     Strategy strategy = Strategy::Auto;
     bool reuse = false;
     string trace;
-    vector<string> races;
+    vector<std::pair<int,int>> races; // indices in this circuit's primitive queries
     bool specialized() const { return strategy != Strategy::Auto && strategy != Strategy::Generic; }
 };
 

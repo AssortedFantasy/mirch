@@ -1,0 +1,8 @@
+Rin a 0 50
+Edrive u 0 a 0 2
+Rfilter u x 1k
+Cfilter x 0 100p
+Ebuffer y 0 x 0 1
+Rout y b 75
+.ac freq=1Meg
+.end
