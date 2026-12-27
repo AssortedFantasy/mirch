@@ -1,0 +1,12 @@
+* Two eigenmodes, large shared ramp, tiny unstable anti-symmetric perturbation
+G1 a 0 b a 500u
+G2 b 0 a b 500u
+C1 a 0 1p ic=1n
+C2 b 0 1p ic=-1n
+I1 0 a 50u
+I2 0 b 50u
+.tran to=20n init=given
+.measure edge v(a,b) rise=1 level=0.1
+.measure last v(a,b) at=20n
+.measure a v(a) at=20n
+.measure b v(b) at=20n

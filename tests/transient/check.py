@@ -1,0 +1,664 @@
+"""Differential feedback and precision analog regressions against exact solutions."""
+
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+MIRCH = Path(sys.argv[1] if len(sys.argv) > 1 else "out/mirch").resolve()
+DECKS = Path(__file__).resolve().parents[2] / "bench/analog"
+
+
+def run(deck, status="ok", generic=True):
+    cmd = [MIRCH, "--generic", "-"] if generic else [MIRCH, "-"]
+    trial = subprocess.run(cmd, input=deck, capture_output=True, text=True, timeout=8)
+    if (trial.returncode == 0) != (status == "ok"):
+        raise AssertionError(f"{deck}\n{trial.stderr}\n{trial.stdout}")
+    report = json.loads(trial.stdout)
+    if report["status"] != status:
+        raise AssertionError(report)
+    return report
+
+
+def close(result, key, target, budget):
+    got = result["results"][key]["value"]
+    if not abs(got - target) <= budget:
+        raise AssertionError(f"{key} got {got:.17g}, expected {target:.17g} ± {budget:.5g}")
+
+
+def differential(generic=True):
+    # In both cases d' = d/(1 ns) through |d|=0.1. The latch stays
+    # exponential only while all channels remain saturated (|d| <= VTO).
+    crossing = math.log(0.1 / 2e-9) * 1e-9
+    for name in ["common", "latch"]:
+        deck = (DECKS / f"{name}.cir").read_text()
+        for polarity in (1, -1):
+            if polarity < 0:
+                deck = deck.replace("v(a,b)", "v(b,a)")
+                p, q = (("0.500000001", "0.499999999") if name == "latch" else ("1n", "-1n"))
+                deck = deck.replace("ic="+p, "ic=TEMP").replace("ic="+q, "ic="+p)
+                deck = deck.replace("ic=TEMP", "ic="+q)
+            result = run(deck, generic=generic)
+            close(result, "edge", crossing, 1e-12)
+            target = math.exp(20)*2e-9 if name == "common" else 1
+            close(result, "last", target, 1e-4)
+            if name == "common":
+                close(result, "a", 1+polarity*target/2, 5e-5)
+                close(result, "b", 1-polarity*target/2, 5e-5)
+        if name == "latch":
+            zero = deck.replace("0.500000001", "0.5").replace("0.499999999", "0.5")
+            result = run(zero, "incomplete", generic=generic)
+            if result["results"]["edge"]["status"] != "no_crossing_in_window":
+                raise AssertionError(result)
+            close(result, "last", 0, 0)
+
+
+
+def driven():
+    # The inactive channel contributes its Miller capacitance. Subtract
+    # the two KCL rows to obtain 3 ns d' + d = Vin, with d(0) = 0.
+    deck = """Vin in 0 pwl(0 0 1n 1)
+R1 in x 1k
+R2 y 0 1k
+C1 x 0 1p
+C2 y 0 1p
+M1 y x 0 0 n w=1u l=1u
+.model n nmos (vto=2 kp=2m cgd=1p)
+.tran to=1n
+.measure d v(x,y) at=1n
+"""
+    close(run(deck), "d", 1 + 3*math.expm1(-1/3), 2e-7)
+
+    # A large independent ramp must not hide a tiny regenerative seed.
+    latch = (DECKS / "latch.cir").read_text() + "V2 unused 0 pwl(0 0 30n 1)\n"
+    close(run(latch), "edge", math.log(0.1/2e-9)*1e-9, 1e-12)
+
+
+def balanced_ramps():
+    # Opposite 1 V/ns ramps deliver equal and opposite currents. The
+    # supply sees only reverse leakage, including on 2 fs timesteps.
+    deck = """Vref r 0 12
+Vhi a 0 pwl(0 0 10n 10)
+Vlo b 0 pwl(0 10 10n 0)
+C1 a r 200p
+C2 b r 200p
+.tran to=200f maxstep=2f rtol=1e-5 atol=1e-8
+.measure high i(Vhi) at=20f
+.measure low i(Vlo) at=20f
+.measure supply_max i(Vref) max
+.measure supply_min i(Vref) min
+.measure level v(b) at=200f
+"""
+    for leakage in (0, 1e-12):
+        diode = "D1 0 r dm\n.model dm d(is=1p)\n" if leakage else ""
+        data = run(diode + deck)
+        close(data, "high", -.2, 1e-13)
+        close(data, "low", .2, 1e-13)
+        close(data, "supply_max", -leakage, 1e-14)
+        close(data, "supply_min", -leakage, 1e-14)
+        close(data, "level", 9.9998, 1e-12)
+
+
+def adjacent_knots():
+    # This pulse returns low one representable time before stop. A real
+    # ramp occupies that same last interval on an unrelated capacitor.
+    stop = 25e-12
+    edge = math.nextafter(stop, 0)
+    deck = f"""Vdd r 0 .7
+Vb b 0 pulse(.2 .5 5p 5p 5p 10p 50p)
+Rd r d 1200
+C1 d 0 12f
+Q1 d b 0 test
+.model test npn (is=1e-30 cjc=.5f vjc=.75 mjc=.5)
+Vr p 0 pwl(0 0 {edge!r} 0 25p 1)
+Cr p 0 1f
+.tran to=25p maxstep=1p rtol=.001 atol=1e-6
+.measure vc v(d) at=25p
+.measure arrival i(Vb) at={edge!r}
+.measure ib i(Vb) at=25p
+.measure vr v(p) at=25p
+.measure ir i(Vr) at=25p
+"""
+    data = run(deck)
+    # At departure the collector current divides between C1 and the
+    # reverse-biased depletion junction. During arrival add C1 |dVb/dt|.
+    vc = data["results"]["vc"]["value"]
+    cbc = .5e-15 / math.sqrt(1 + (vc - .2)/.75)
+    fraction = cbc / (cbc + 12e-15)
+    supply = (.7 - vc) / 1200
+    close(data, "arrival", fraction * (supply + 12e-15*.3/5e-12), 1e-7)
+    close(data, "ib", fraction * supply, 1e-15)
+    close(data, "vr", 1, 0)
+    close(data, "ir", -1e-15/(stop-edge), .01)
+
+
+def mixed_storage():
+    # Refined ngspice samples, reproduced by reference.py. Keep both
+    # ramp departures and the near-coincident last pulse and stop time.
+    folder = Path(__file__).resolve().parent
+    amplifier = run((folder / "bjt-coupling.cir").read_text())
+    close(amplifier, "vpeak", 2.5133017053, 2e-5)
+    close(amplifier, "vtrough", -4.7268251722, 3e-6)
+    buck = (folder / "buck.cir").read_text()
+    data = run(buck.replace("rtol=1e-5", "rtol=1e-3"))
+    close(data, "vout_end", 5.8684179030, 5e-6)
+    close(data, "vout_max", 5.8684179030, 5e-6)
+    close(data, "vout_min", 4.1014198083, 5e-6)
+    close(data, "il_max", 4.7975887305, 5e-6)
+
+
+def skew():
+    # x = (1,2)*t/(20 ns) + (2,-1)*exp(t/(1 ns))*1 nV. Neither
+    # single-ended control cancels the neutral drift. Inject an unrelated
+    # diode to exercise Newton as well as the linear stamp.
+    deck = (DECKS / "skew.cir").read_text()
+    mixed = deck + "R1 aux 0 1k\nD1 aux 0 d\n.model d d(is=1e-15)\n"
+    for result in [run(deck), run(mixed), run(deck,generic=False)]:
+        close(result,"last",1+2e-9*math.exp(20),1e-4)
+        close(result,"b",2-1e-9*math.exp(20),1e-4)
+        close(result,"edge",19.39565061878e-9,1e-12)
+
+
+def flow(deck, status="ok"):
+    data = run(deck, status, generic=False)
+    if data["stats"]["method"] != "linear-flow" or data["stats"]["steps"]:
+        raise AssertionError(data)
+    return data
+
+
+def feedback():
+    # Two cascaded single-pole stages. The transfer denominator is
+    # (1 + s * 1ms) (1 + s * 10ns) +/- 100000.
+    settle = (DECKS / "settle.cir").read_text()
+    data = flow(settle)
+    alpha = (1e3+1e8)/2
+    omega = math.sqrt(100001*1e11-alpha**2)
+    dc = 1e-3*100000/100001
+    peak = dc*(1+math.exp(-5*math.pi*alpha/omega))
+    close(data, "fifth", peak, 1e-16)
+    close(data, "enter", 165.3200940466e-9, 1e-18)
+    close(data, "exit", 176.6073722078e-9, 1e-18)
+    close(data, "settle", 187.0722380276e-9, 1e-18)
+    for name in ["inside", "recovered"]:
+        if abs(data["results"][name]["value"]-dc) >= 1e-7:
+            raise AssertionError(data)
+    tangent = settle.replace("0.001000090000099999", f"{peak:.17g}")
+    for delta, expected in [(0, "uncertain_crossing"), (-1e-12, "ok"),
+                            (1e-12, "no_crossing_in_window")]:
+        changed = tangent.replace(f"{peak:.17g}", f"{peak+delta:.17g}")
+        result = flow(changed, "ok" if expected == "ok" else "incomplete")
+        if result["results"]["exit"]["status"] != expected:
+            raise AssertionError(result)
+
+    regen = (DECKS / "regen.cir").read_text()
+    omega = math.sqrt(alpha**2+99999*1e11)
+    for polarity in (-1,0,1):
+        deck = regen.replace("drive=1n", f"drive={polarity}n")
+        if polarity < 0:
+            deck = deck.replace("rise=1 level=0.1", "fall=1 level=-0.1")
+        result = flow(deck, "ok" if polarity else "incomplete")
+        final = 1e-9*polarity*100000/99999 * (math.exp(-alpha*320e-9) *
+                  (math.cosh(omega*320e-9) + alpha/omega*math.sinh(omega*320e-9))-1)
+        close(result, "final", final, 1e-14)
+        if polarity:
+            close(result, "latch", 303.2906600766e-9, 1e-18)
+        elif result["results"]["latch"]["status"] != "no_crossing_in_window":
+            raise AssertionError(result)
+
+
+def tank():
+    data = flow((DECKS / "osc.cir").read_text())
+    close(data, "nth", math.pi*(2e9-1.5)*1e-8, 2e-14)
+    close(data, "peak", .01, 1e-15)
+    close(data, "valley", -1, 1e-15)
+    # The decimal components are rounded to doubles at input. A relative
+    # frequency perturbation of 1e-16 becomes 6.3e-7 rad at this time.
+    close(data, "end", math.cos(63e8), 1e-6)
+    close(data, "area", 1e-10*(1-data["results"]["end"]["value"]), 2e-25)
+
+
+    # The final amplitude for the middle case is about 1e-274 V.
+    # Recovering the equilibrium by subtracting modal amplitudes can
+    # introduce a fictitious DC tail around 1e-19 V and lose this edge.
+    for r in [1e6, 5e5, 2e5]:
+        result = flow(f"""C1 q 0 100p ic=1
+L1 q 0 1u
+R1 q 0 {r}
+.tran to=63m init=given
+.measure nth v(q) fall=1000000 level=0
+.measure end v(q) at=63m
+""")
+        alpha = 1/(2*r*1e-10)
+        omega = math.sqrt(1e16-alpha*alpha)
+        phase = math.atan2(omega,alpha)
+        close(result,"nth",(phase+2*math.pi*999999)/omega,3e-17)
+        t = .063
+        amplitude = math.exp(-alpha*t)
+        v = amplitude*(math.cos(omega*t)-alpha/omega*math.sin(omega*t))
+        close(result,"end",v,amplitude*2e-9)
+
+
+def spirals():
+    # Independent exhaustive oracle for x = exp(h*t)*cos(w*t+phase).
+    # Enumerate all extrema. The solver instead skips spans by parity.
+    w, phase = 17.4, 0.567
+    for h in [-.21, 0, .16]:
+        deck = f"""C1 x 0 1 ic={math.cos(phase)}
+C2 y 0 1 ic={math.sin(phase)}
+Ga 0 x x 0 {h}
+Gb 0 y y 0 {h}
+Gc x 0 y 0 {w}
+Gd 0 y x 0 {w}
+.tran to=20 init=given
+"""
+        expected = {}
+        def value(t):
+            return math.exp(h*t)*math.cos(phase+w*t)
+        turns = [(k*math.pi+math.atan(h/w)-phase)/w for k in range(1,120)]
+        for a,b in [(0,20), (.4,3.25), (11.2,18.6), (9.31,9.35)]:
+            ts = [a]+[t for t in turns if a < t < b]+[b]
+            def request(metric, target):
+                name = f"q{len(expected)}"
+                expected[name] = target
+                return f".measure {name} v(x) {metric} from={a} to={b}\n"
+            deck += request("min",min(map(value,ts)))
+            deck += request("max",max(map(value,ts)))
+            for sign, label in [(1,"rise"),(-1,"fall")]:
+                for level in [-.53,0,.17,2.5]:
+                    events = []
+                    for left,right in zip(ts,ts[1:]):
+                        if sign*(value(left)-level) < 0 <= sign*(value(right)-level):
+                            for _ in range(60):
+                                mid = (left+right)/2
+                                if sign*(value(mid)-level) < 0:
+                                    left = mid
+                                else:
+                                    right = mid
+                            events.append(right)
+                    for k in sorted({1,2,len(events),len(events)+1}-{0}):
+                        deck += request(f"{label}={k} level={level}",
+                                        events[k-1] if k <= len(events) else None)
+        data = flow(deck, "incomplete")
+        for key,target in expected.items():
+            if target is None:
+                if data["results"][key]["status"] != "no_crossing_in_window":
+                    raise AssertionError((h,key,data["results"][key]))
+            else:
+                close(data,key,target,1e-12)
+
+
+def projection():
+    # A measured difference and an ideal VCVS reading it must agree.
+    # Adding either must leave pre-existing measurements unchanged.
+    for seed,stop in [(1e-15,35),(1e-30,70)]:
+        deck = f"""Elink bridge 0 x y 1
+G1 x 0 x 0 1
+G2 0 y y 0 1
+C1 x 0 1 ic=1
+C2 y 0 1 ic={seed}
+.tran to={stop} init=given
+.measure final v(y) at={stop}
+.measure bit v(y) rise=1 level=.5
+"""
+        alone = flow(deck)
+        both = flow(deck+f".measure diff v(x,y) at={stop}\n.measure tap v(bridge) at={stop}\n")
+        for key,entry in alone["results"].items():
+            if both["results"][key] != entry:
+                raise AssertionError((key,entry,both))
+        close(both,"final",seed*math.exp(stop),1e-14)
+        for key in ["tap","diff"]:
+            close(both,key,math.exp(-stop)-seed*math.exp(stop),1e-14)
+
+    # x'+y'/2 = x+y/2 + I. Starting on the exact stable manifold,
+    # the only seed of the growing component is the injected current.
+    result = flow("""C1 x 0 1 ic=-.5
+C2 y 0 1 ic=1
+Gx 0 x x 0 1
+Gy 0 x y 0 1
+G2 y 0 y 0 1
+I1 0 x 1e-30
+.tran to=70 init=given
+.measure x v(x) at=70
+.measure edge v(x) rise=1 level=.1
+""")
+    close(result,"x",1e-30*math.expm1(70)-.5*math.exp(-70),1e-14)
+    close(result,"edge",math.log(1e29),1e-13)
+
+
+def growth_checks():
+    # The generic integrator may improve. Accept an accurate state or a
+    # useful failure, never a solve that silently loses its growing mode.
+    decks = [(DECKS / "cancel.cir").read_text(), """C1 x 0 1
+G1 0 x x 0 1
+Iplus 0 x 1
+Ismall 0 x 1e-30
+Iminus x 0 1
+.tran to=70 init=given
+.measure x v(x) at=70
+.measure edge v(x) rise=1 level=.1
+"""]
+    for deck in decks:
+        exact = 1e-30*math.expm1(70)
+        reference = flow(deck)
+        close(reference,"x",exact,1e-14)
+        for trace in [False,True]:
+            with tempfile.TemporaryDirectory() as directory:
+                args = ["--trace",str(Path(directory)/"wave.csv")] if trace else ["--generic"]
+                trial = subprocess.run([MIRCH,*args,"-"],input=deck,capture_output=True,
+                                       text=True,timeout=10)
+                data = json.loads(trial.stdout)
+                if data["status"] == "ok" and not trial.returncode:
+                    close(data,"x",exact,.02)
+                elif (not trial.returncode or data["solve"] != "failed" or
+                      data["error"]["code"] != "E_GROWTH" or
+                      not all(k in data["error"]["message"] for k in ["C1","projected","--trace"])):
+                    raise AssertionError((deck,data))
+
+
+def startup_witness():
+    def observed(deck):
+        trial = subprocess.run([MIRCH,"--generic","-"],input=deck,text=True,
+                               capture_output=True,timeout=10)
+        data = json.loads(trial.stdout)
+        if not trial.returncode and data["status"] == "ok":
+            return data
+        if (data["solve"] == "failed" and data["error"]["code"] == "E_GROWTH" and
+                "startup mode" in data["error"]["message"]):
+            return None
+        raise AssertionError(data)
+
+    # In saturation d'=d/ns+I/C. A 1 aA drive must become visible.
+    latch = (DECKS / "latch.cir").read_text()
+    latch = latch.replace("0.500000001","0.5").replace("0.499999999","0.5").replace("30n","65n")
+    for amp in [1e-18,1e-22]:
+        for ramp in [False,True]:
+            drive = f"pwl(0 0 1n 0 1.1n {amp})" if ramp else str(amp)
+            delay = 1.1-math.log(math.expm1(.1)/.1) if ramp else 0
+            result = observed(f"I1 0 a {drive}\n"+latch)
+            if result:
+                close(result,"edge",(math.log1p(1e-4/amp)+delay)*1e-9,1e-11)
+                close(result,"last",1,1e-4)
+
+    # Equal common-mode currents do not alter d' through saturation.
+    # A sum of per-device absolute curvature bounds loses this fact.
+    for amp in [1e-18,1e-22]:
+        for common in [1e-10,1e-8,1e-6]:
+            drive = f"Iac 0 a {common}\nIbc 0 b {common}\n"
+            result = observed(f"I1 0 a {amp}\n"+latch+drive)
+            if result:
+                close(result,"edge",math.log1p(1e-4/amp)*1e-9,1e-11)
+
+    # An even loop of one-sided current-biased inverters. For z_i equal to
+    # alternating signed displacements from 0.5 V, inside the 50 mV box
+    # every z_i stays nonnegative and sum(z)' >= .45e9*sum(z) + I/C.
+    # Thus the driven trajectory must leave the box within 130 ns.
+    for n in [4,12]:
+        deck = ".model lo nmos (vto=.25 kp=2m)\n"
+        for j in range(n):
+            deck += (f"M{j} q{j} q{(j+1)%n} 0 0 lo w=1u l=1u\n"
+                     f"I{j} 0 q{j} 62.5u\nC{j} q{j} 0 1p ic=.5\n")
+        deck += ".tran to=130n init=given\n"
+        deck += "".join(f".measure p{i} v(q{i}) {'max' if i%2 == 0 else 'min'}\n"
+                        for i in range(n))
+        balanced = run(deck)
+        for i in range(n):
+            close(balanced,f"p{i}",.5,1e-14)
+        result = observed("Ikick 0 q0 1e-18\n"+deck)
+        if result and max(abs(r["value"]-.5) for r in result["results"].values()) < .049:
+            raise AssertionError(result)
+
+
+def extreme_ratio():
+    # Many early trial points have exactly zero derivative by underflow.
+    # Keep the bracket, and retain arrival at a closed left boundary.
+    data = flow("""C1 y 0 1 ic=1
+G1 y 0 y 0 1
+.tran to=1e100 init=given
+.measure half v(y) fall=1 level=.5 from=0.6931471805599453
+.measure late v(y) fall=1 level=1e-300
+.measure last v(y) at=1e100
+""")
+    close(data,"half",math.log(2),1e-16)
+    close(data,"late",-math.log(1e-300),1.2e-13)
+    close(data,"last",0,0)
+
+
+def eligibility():
+    # Validate orientation and source branch polarity. R and C both span a
+    # non-grounded reference. A gain-two E buffer supplies an independent load.
+    deck = """Vbias ref 0 .75
+I1 ref out 1m
+C1 ref out 1p ic=.25
+R1 ref out 1k
+E1 sense 0 out ref 2
+R2 sense 0 1k
+.tran to=5n init=given
+.measure pos v(out,ref) at=1n
+.measure current i(E1) at=1n
+.measure charge i(E1) integral from=1n to=2n
+"""
+    data = flow(deck)
+    close(data, "pos", 1-1.25/math.e, 1e-15)
+    close(data, "current", -2e-3*(1-1.25/math.e), 1e-17)
+    close(data, "charge", -2e-12*(1-1.25*(1/math.e-math.exp(-2))), 1e-26)
+    for changed in [
+        deck.replace("1m", "pwl(0 0 5n 1m)"),
+        deck+"C2 ref out 3p ic=.25\n",  # dependent but consistent IC
+        deck+"C2 b 0 3p\nC3 c 0 2p\nR3 b c 1k\n",
+        deck+"D1 sense 0 d\n.model d d(is=1e-20)\n",
+        deck.replace("init=given","init=op").replace(" ic=.25",""),
+        "C1 a 0 1p ic=1\nL1 a 0 1u\nR1 a 0 500\n"
+        ".tran to=1n init=given\n.measure test v(a) at=1n\n",  # critically damped
+    ]:
+        result = run(changed, generic=False)
+        if result["stats"]["method"] == "linear-flow":
+            raise AssertionError((changed, result))
+    bad = deck+"C2 ref out 3p ic=.125\n"
+    if run(bad, "failed", generic=False)["error"]["code"] != "E_IC":
+        raise AssertionError("conflicting IC bypassed")
+
+
+def polynomial_events():
+    # Both controls deliberately hide a pulse from endpoint interpolation.
+    for name in ("hidden","alias"):
+        deck = (DECKS / "observe" / f"{name}.cir").read_text()
+        generic = run(deck,"incomplete")
+        if generic["results"]["hit"]["status"] != "no_crossing_in_window":
+            raise AssertionError(("expected a one-step counterexample",generic))
+        data = run(deck,"incomplete",generic=False)
+        if (data["stats"]["method"] != "polynomial-kcl" or
+            data["results"]["above_peak"]["status"] != "no_crossing_in_window"):
+            raise AssertionError(data)
+        if name == "hidden":
+            close(data,"hit",.25e-6,1e-15)
+            close(data,"peak",1.000001,1e-14)
+        else:
+            # Integrate the two KCL rows analytically, retaining the
+            # parsed IC rather than substituting its rounded idealization.
+            g = 1-math.sqrt(.5)
+            x0 = 1.0000003431457505-1
+            def delta(s):
+                return x0*s + 4e-6*(-g*s*s+s**3/6)
+            a,b = 0,.15
+            for _ in range(60):
+                m = (a+b)/2
+                if delta(m) > 1.000000015-1:
+                    b = m
+                else:
+                    a = m
+            close(data,"hit",m*1e-6,1e-15)
+            close(data,"peak",1+delta((2-math.sqrt(2))*g),1e-14)
+
+    # y=t-t²/2 on the first segment. Later segments alternate sign.
+    deck = """C1 0 y 1 ic=0
+I1 0 y pwl(0 1 2 -1 4 1 6 -1 8 1)
+V1 0 ref -1
+G1 ref 0 y 0 1
+.tran to=8 init=given
+.measure rise v(y) rise=1 level=.25
+.measure fall v(y) fall=1 level=.25
+.measure rank v(y) rise=2 level=.25
+.measure window v(y) rise=1 level=.25 from=2 to=7
+.measure high v(y) max
+.measure low v(y) min
+.measure charge i(V1) integral to=2
+.measure area v(y) integral from=.5 to=1.5
+.measure current i(V1) at=1
+.measure difference v(ref,y) at=1
+.measure tangent v(y) rise=1 level=.5
+.measure near v(y) rise=1 level=.5001
+"""
+    data = run(deck,"incomplete",generic=False)
+    for name,value in [("rise",1-math.sqrt(.5)),("fall",1+math.sqrt(.5)),
+                       ("rank",5-math.sqrt(.5)),("window",5-math.sqrt(.5)),
+                       ("high",.5),("low",-.5),("charge",2/3),("area",11/24),
+                       ("current",.5),("difference",.5)]:
+        close(data,name,value,1e-13)
+    assert data["results"]["tangent"]["status"] == "uncertain_crossing", data
+    assert data["results"]["near"]["status"] == "no_crossing_in_window", data
+
+    # A degree-eight voltage built in reverse declaration order.
+    lines = ["I2 0 x2 pwl(0 0 1 2)","C2 x2 0 1"]
+    for k in range(3,9):
+        lines.extend([f"G{k} 0 x{k} x{k-1} 0 {k}", f"C{k} x{k} 0 1"])
+    ladder = "\n".join(reversed(lines))+"\n.tran to=1 init=given\n.measure e v(x8) rise=1 level=.1\n"
+    close(run(ladder,generic=False),"e",.1**(1/8),1e-13)
+    for extra in ("Gfb x2 0 x8 0 .01\n","R1 x8 0 100\n"):
+        if run(ladder+extra,generic=False)["stats"]["method"] == "polynomial-kcl":
+            raise AssertionError("feedback accepted as feed-forward")
+
+
+def saturating_flux():
+    # A current cutset fixes i(t). Integrate the output voltage to check
+    # endpoint flux independently of the differential inductance.
+    deck = """I1 0 a pwl(0 0 100n .2 300n -.2)
+L1 a 0 l0=1u isat=100m rser=1
+.tran to=300n maxstep=1n rtol=1e-6 atol=1e-9
+.measure up v(a) at=50n
+.measure corner v(a) at=100n
+.measure down v(a) at=150n
+.measure reverse v(a) at=250n
+.measure integral v(a) integral
+"""
+    for generic in (True,False):
+        result = run(deck,generic=generic)
+        d = 2/math.cosh(1)**2
+        close(result,"up",.1+d,1e-6)
+        close(result,"corner",.2+2/math.cosh(2)**2,1e-10)
+        close(result,"down",.1-d,1e-6)
+        close(result,"reverse",-.1-d,1e-6)
+        close(result,"integral",1e-8-1e-7*math.tanh(2),1e-13)
+
+
+def moving_storage():
+    # The one-sided jump belongs at the knot, even on a single-step ramp.
+    clamp = """V1 a 0 1
+C1 a 0 c0=1p c1=2p t0=0 t1=1u
+.tran to=2u rtol=1e-7 atol=1e-10
+.measure mid i(V1) at=.5u
+.measure left i(V1) at=1u
+.measure after i(V1) at=1.5u
+.measure charge i(V1) integral
+"""
+    for generic in (True,False):
+        for deck,mid,left,q in [
+            (clamp, -1e-6, -1e-6, -1e-12),
+            (clamp.replace("c0=1p c1=2p","c0=2p c1=1p"), 1e-6, 1e-6, 1e-12),
+            (clamp.replace("V1 a 0 1","V1 a 0 pwl(0 1 1u 2)"), -3e-6, -4e-6, -3e-12),
+            (clamp.replace("t0=0","t0=.25u"), -1e-6/.75, -1e-6/.75, -1e-12),
+            (clamp.replace("t0=0","ic=1").replace(".tran",".tran init=given"), -1e-6,-1e-6,-1e-12),
+        ]:
+            result = run(deck,generic=generic)
+            close(result,"mid",mid,1e-15)
+            close(result,"left",left,1e-15)
+            close(result,"after",0,1e-15)
+            close(result,"charge",q,1e-21)
+    with tempfile.TemporaryDirectory() as tmp:
+        trace = Path(tmp)/"moving.csv"
+        trial = subprocess.run([MIRCH,"-","--trace",trace,"C1.c1=3p"],
+                               input=clamp,text=True,capture_output=True,check=True)
+        close(json.loads(trial.stdout),"charge",-2e-12,1e-21)
+        samples = [list(map(float,s.split(","))) for s in trace.read_text().splitlines()[1:]]
+        assert all(a[0] < b[0] for a,b in zip(samples,samples[1:])), samples
+        assert abs(samples[1][2]+2e-6) < 1e-15 and abs(samples[-1][2]) < 1e-15, samples
+
+    # A moving and a fixed capacitor in series with fixed total voltage. Internal
+    # charge is conserved and the induced source current must split by KCL.
+    series = """V1 a 0 1
+C1 a b c0=1p c1=2p t1=1u ic=.5
+C2 b 0 1p ic=.5
+.tran to=1u init=given rtol=1e-7 atol=1e-11
+.measure v v(b) at=1u
+.measure left i(V1) at=1u
+.measure charge i(V1) integral
+"""
+    result = run(series)
+    close(result,"v",2/3,1e-8)
+    close(result,"left",-1e-6/9,1e-13)
+    close(result,"charge",-1e-12/6,1e-19)
+    if run(series.replace("ic=.5","ic=.7",1),"failed")["error"]["code"] != "E_IC":
+        raise AssertionError("moving IC conflict missed")
+
+    # A 200 kOhm series resistor gives v=5/6 + (1+t/1us)^-6/6.
+    rc = """V1 in 0 1
+R1 in a 200k
+C1 a 0 c0=1p c1=2p t1=1u
+.tran to=1u maxstep=1u rtol=1e-7 atol=1e-11
+.measure mid v(a) at=.5u
+.measure end v(a) at=1u
+.measure charge i(V1) integral
+"""
+    result = run(rc)
+    if not result["stats"]["rejected"]:
+        raise AssertionError("moving RC no longer forces a retry")
+    for trial in (result,run(rc.replace("maxstep=1u","maxstep=.1n"))):
+        close(trial,"mid",5/6+1.5**-6/6,1e-7)
+        close(trial,"end",5/6+2**-6/6,1e-7)
+        close(trial,"charge",-6.71875e-13,1e-19)
+    grad = subprocess.run([MIRCH,"sensitivity","--json","-"],input=rc,
+                          text=True,capture_output=True,check=True)
+    derivatives = json.loads(grad.stdout)["results"]["end"]["derivatives"]
+
+    def exact(c0,c1):
+        k = 200e3*(c1-c0)/1e-6
+        return (1+k*(c1/c0)**(-1-1/k))/(1+k)
+
+    h = 1e-17
+    for field,a,b in (("C1.c0",h,0),("C1.c1",0,h)):
+        expected = (exact(1e-12+a,2e-12+b)-exact(1e-12-a,2e-12-b))/(2*h)
+        assert math.isclose(derivatives[field],expected,rel_tol=1e-5), (field,expected,derivatives)
+
+    ac = rc.split(".tran")[0] + ".ac freq=1Meg\n.measure gain v(a) mag\n"
+    if run(ac,"failed")["error"]["code"] != "E_AC_MODEL":
+        raise AssertionError("AC silently froze motion")
+    dependent = "Vr r 0 1\n" + clamp.replace("V1 a 0 1","E1 a 0 r 0 1").replace("i(V1)","i(E1)")
+    if run(dependent,"failed")["error"]["code"] != "E_STORAGE":
+        raise AssertionError("unsupported moving clamp accepted")
+    close(run("Vr r 0 1\nEcopy copy 0 r 0 1\n" + rc),"end",5/6+2**-6/6,1e-7)
+
+
+if __name__ == "__main__":
+    try:
+        polynomial_events()
+        saturating_flux()
+        moving_storage()
+        differential()
+        differential(generic=False)
+        driven()
+        balanced_ramps()
+        adjacent_knots()
+        mixed_storage()
+        skew()
+        feedback()
+        tank()
+        spirals()
+        projection()
+        growth_checks()
+        startup_witness()
+        extreme_ratio()
+        eligibility()
+    except Exception:
+        print(f"Replay with python3 tests/transient/check.py {MIRCH}", file=sys.stderr)
+        raise

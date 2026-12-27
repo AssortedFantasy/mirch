@@ -1,0 +1,59 @@
+"""Check executable identity from an unrelated directory without helper tools."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def check(args, cwd):
+    command = args.command.resolve()
+    solver = command if args.solver is None else args.solver.resolve()
+    digest = hashlib.sha256()
+    with solver.open("rb") as f:
+        while block := f.read(65536):
+            digest.update(block)
+    # A caller controls argv[0]. Point it at an unrelated file for bare runs.
+    (cwd / "decoy").write_text("unrelated")
+    argv0 = command if args.solver else "./decoy"
+
+    def call(*options, code=0, error="", **env):
+        result = subprocess.run([argv0, *options], executable=command, text=True, cwd=cwd, timeout=10,
+                                env={**os.environ, "PATH": "/nonexistent", **env},
+                                capture_output=True, stdin=subprocess.DEVNULL)
+        if (result.returncode != code or (error and not result.stderr.startswith(error))
+                or (not error and result.stderr) or (code and result.stdout)):
+            raise AssertionError(f"{options} exit {result.returncode} "
+                                 f"{result.stderr[:300]} {result.stdout[:300]}")
+        return result.stdout
+
+    report = json.loads(call("--version", "--json"))
+    assert report["schema"] == "mirch.version.v1" and report["name"] == "Mirch", report
+    assert report["sha256"] == digest.hexdigest(), report
+    assert {"stream", "reuse", "mi", "tran", "ac"} <= set(report["features"]), report
+    models = report["models"]
+    assert models["mos1"] and models["bsim4"] is args.bsim4 and models["osdi"] is args.osdi, report
+    human = call("--version")
+    assert human.startswith("Mirch") and digest.hexdigest() in human, human
+    assert report["compiler"] and report["compiler"] in human, human
+    call("--version", "ignored.cir", code=2, error="E_OPTION")
+    call("--version", "--json", "--json", code=2, error="E_OPTION")
+
+    # An unusable runtime must fail explicitly, without breaking ordinary solves.
+    (cwd / "libcrypto.so.3").touch()
+    call("--version", "--json", LD_LIBRARY_PATH=str(cwd), code=1, error="E_HASH")
+    (cwd / "test.cir").write_text("V1 a 0 1\nR1 a 0 1k\n.op\n.measure v v(a)\n")
+    solved = json.loads(call("test.cir", LD_LIBRARY_PATH=str(cwd)))
+    assert solved["results"]["v"]["value"] == 1, solved
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", type=Path)
+    parser.add_argument("--solver", type=Path, help="underlying executable when testing a launcher")
+    parser.add_argument("--bsim4", action="store_true")
+    parser.add_argument("--osdi", action="store_true")
+    with tempfile.TemporaryDirectory(prefix="version µ ") as tmp:
+        check(parser.parse_args(), Path(tmp))

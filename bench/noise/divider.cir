@@ -1,0 +1,6 @@
+* Equal loads from ngspice examples/noise/resdiv.cir
+V1 in 0 0 ac 1
+R1 in out 10k
+R2 out 0 10k
+.ac freq=1
+.measure noise v(out) mag

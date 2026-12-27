@@ -1,0 +1,7 @@
+* Resonance at 1122.0184543 Hz, halfway between two log-frequency samples
+I1 0 out 0 ac 1
+R1 out 0 1Meg
+C1 out 0 1u
+L1 out 0 0.02012056923569825
+.ac freq=1k
+.measure noise v(out) mag

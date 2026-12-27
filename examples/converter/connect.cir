@@ -1,0 +1,30 @@
+Synchronous buck, frozen control on cycle 2000
+Vrail in 0 12
+Vpm gp in PWL(0 0 2n -12 816.27536581156858n -12 818.27536581156858n 0 2u 0)
+Vnm gn 0 PWL(0 0 838.27536581156858n 0 840.27536581156858n 12 1978n 12 1980n 0 2u 0)
+Cgp gp in 100p ic=0
+Cgn gn 0 100p ic=0
+Mp sw gp in in hi l=1u w=1m
+Mn sw gn 0 0 lo l=1u w=1m
+.model hi pmos level=1 vto=-2 kp=4m lambda=0 gamma=0 is=1e-30
+.model lo nmos level=1 vto=2 kp=4m lambda=0 gamma=0 is=1e-30
+Dp sw in body
+Dn 0 sw body
+.model body d(is=1e-12 n=1)
+Lsw sw w 10u ic=1.709348995710483
+Rw w out .02
+Co out 0 22u ic=4.798331407578929
+Rout out 0 2.4
+Ven en 0 PWL(0 0 800.99950000000001n 0 801.00049999999999n 1 2u 1)
+Bload out 0 I={V(out)*V(en)/2.4}
+.temp 27
+.options reltol=1e-6 vntol=1e-8 abstol=1e-11 gmin=1e-14
+.control
+set wr_vecnames
+set wr_singlescale
+set numdgt=17
+tran 20p 2u 0 20p uic
+wrdata wave v(out) i(Lsw) v(sw) i(Vrail)
+quit
+.endc
+.end

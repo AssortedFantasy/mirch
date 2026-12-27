@@ -1,0 +1,267 @@
+"""Independent partials at a declared observation time and fixed rail."""
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(__file__).resolve().parents[2]
+deck = root/"examples/filter.mi"
+cmd = [sys.argv[1], "sensitivity", "--experiment", "charge", "--json"]
+
+
+def run(*args, success=True, text=""):
+    result = subprocess.run([*cmd, *args], capture_output=True, text=True, input=text, timeout=15)
+    assert (result.returncode == 0) == success, (result.stderr, result.stdout)
+    return [json.loads(row) for row in result.stdout.splitlines()]
+
+
+rows = run("--stream", "--reuse", success=False, text=f'base "{deck}"\nslow - dut.c=3nF\nundo -\n')
+base, slow, undo = rows
+assert base["results"] == undo["results"]
+assert base["parameters"] == {"dut.feed.value": 1000, "dut.store.value": 1e-9}
+assert slow["status"] == "incomplete"
+assert "derivatives" not in slow["results"]["rise"]
+assert "derivatives" in slow["results"]["energy"]
+r = base["results"]
+for field, nominal in base["parameters"].items():
+    delay = r["rise"]["derivatives"][field] * nominal
+    assert math.isclose(delay, math.log(9)*1e-6, rel_tol=.005), delay
+    denergy = r["energy"]["derivatives"][field] * nominal
+    expected = -5*math.exp(-5)
+    if field == "dut.store.value":
+        expected += 1-math.exp(-5)
+    assert math.isclose(denergy, expected*1e-9, rel_tol=.0002), denergy
+assert "mid" in run(deck, "--ask", "mid = at(step.v(out), 2us)")[0]["results"]
+
+# Nonlinear depletion capacitance, negligible conduction. At the last
+# point the source has deposited 0.7 pC independently of Cextra. For this
+# constitutive law |Q| = Cextra |v| + 2 Cje (1 - sqrt(1 - |v|)).
+for kind, source, edge, sign in [('npn', '0 a', 'rise', 1), ('pnp', 'a 0', 'fall', -1)]:
+    text = f"""I1 {source} pwl(0 0 1n 1m 2n 1m)
+Q1 0 a 0 stage
+.model stage {kind} (is=1e-30 bf=100 cje=1p vje=1 mje=.5 fc=.6)
+Cextra a 0 .5p
+.tran to=1.2n maxstep=5p rtol=1e-4
+.measure edge v(a) {edge}=1 level={sign*.4}
+.measure final v(a) at=1.2n
+"""
+    case = subprocess.run([sys.argv[1], "sensitivity", "--json", "-"], timeout=15,
+                          capture_output=True, text=True, input=text, check=True)
+    report = json.loads(case.stdout)
+    assert report["reverse_factors"] <= 2*report["steps"]+1 < report["reverse_solves"]
+    answer = report["results"]
+    value = answer["final"]["value"]
+    knee = math.sqrt(1-sign*value)
+    assert abs(.5*sign*value + 2*(1-knee) - .7) < 2e-6
+    exact = -value / (.5e-12 + 1e-12/knee)
+    assert math.isclose(answer["final"]["derivatives"]["Cextra.c"], exact, rel_tol=1e-10)
+    assert abs(answer["edge"]["derivatives"]["Cextra.c"] - 400) < 1
+
+# A checked edit may also change how a trajectory starts or is observed.
+def typed(source, *edits, gradient=True, fail=False, incomplete=False):
+    flags = ["sensitivity", "--json"] if gradient else ["--generic"]
+    p = subprocess.run([sys.argv[1], *flags, "--mi", "-", *edits],
+                       input=source, text=True, capture_output=True, timeout=15)
+    assert (p.returncode != 0) == (fail or incomplete), (source, p.stderr, p.stdout)
+    row = json.loads(p.stdout)
+    if incomplete:
+        assert row["status"] == "incomplete", row
+    if fail:
+        assert row["error"]["code"] == "E_SENSITIVITY" and "results" not in row, row
+    return row
+
+
+# A 1 V RC step on a 10 V common mode has the same 40%-to-60%
+# travel time in either direction. Linear interpolation can locate the
+# crossings accurately while distorting their slopes in opposite directions.
+for direction, rail, start, first, second in (("rising", 1, 0, 400, 600),
+                                               ("falling", 0, 1, 600, 400)):
+    rc = f"""net src, out, ref
+offset = V(ref, 0, 10V)
+drive = V(src, ref, {rail}V)
+feed = R(src, out, 1kOhm)
+store = C(out, ref, 1nF)
+step = tran(stop=3us, start=state(store.v={start}V))
+sample = at(step.v(out,ref), 2.5us)
+"""
+    events = rc + f"""a = crossings(step.v(out,ref), {direction}={first}mV).first
+b = crossings(step.v(out,ref), {direction}={second}mV).first
+span = elapsed(a,b)
+"""
+    plain = typed(rc, gradient=False)
+    forward = typed(events, gradient=False)
+    reverse = typed(events)
+    assert forward["stats"]["steps"] == reverse["steps"]
+    # An extra event request can change the mesh. Both runs still have
+    # to resolve the independent point sample at the requested tolerance.
+    exact = rail + (start - rail) * math.exp(-2.5)
+    for row in (plain, forward):
+        assert math.isclose(row["results"]["sample"]["value"], exact, rel_tol=1e-5)
+    for name, scale in (("a", math.log(5/3)), ("b", math.log(5/2)), ("span", math.log(3/2))):
+        result = reverse["results"][name]
+        assert result["value"] == forward["results"][name]["value"]
+        assert math.isclose(result["value"], 1e-6 * scale, rel_tol=1e-5)
+        slope = result["derivatives"]["store.value"]
+        assert math.isclose(slope, 1e3 * scale, rel_tol=.002 if name == "span" else .001), (
+            direction, name, slope, 1e3 * scale)
+
+
+def verify(source, expected):
+    row = typed(source)
+    assert row["derivative_scope"]["parameter"] == "checked_device_field"
+    assert row["derivative_scope"]["linked_inputs"]
+    low, high = [typed(source, f"store.value={value}nF", gradient=False)["results"]
+                 for value in (.999, 1.001)]
+    for name, slope in expected.items():
+        actual = row["results"][name]["derivatives"]["store.value"] * 1e-9
+        independent = (high[name]["value"] - low[name]["value"]) / .002
+        assert math.isclose(actual, slope, rel_tol=.002), (name, actual, slope)
+        assert math.isclose(actual, independent, rel_tol=.002), (name, actual, independent)
+    return row["results"]
+
+
+linked = Path(__file__).with_name("moving.mi").read_text()
+time_slope = (math.log(2)-1)*1e-6
+sample_slope = .5*math.exp(-.5)
+rows = verify(linked, dict(half=time_slope, sample=sample_slope))
+assert rows["half"]["fixed_experiment_derivatives"]["store.value"] > 0
+assert rows["sample"]["fixed_experiment_derivatives"]["store.value"] < 0
+printed = subprocess.check_output([sys.argv[1], "sensitivity", "--mi", "-"],
+                                  input=linked, text=True, timeout=15)
+assert "store.value affects initial store.v" in printed
+assert "store.value  -" in printed and "store.value  +" in printed
+
+# A dependent static voltage at the source drops an earlier storage row.
+# It must not move the gradient onto a different initial condition.
+fixed_loop = linked.replace("store = C", "fixed = C(src, 0, 1pF)\nstore = C").replace(
+    "state(store", "state(fixed.v=1V, store")
+verify(fixed_loop, dict(half=time_slope, sample=sample_slope))
+# A tied storage voltage is invalid after a field edit, even when the
+# initializer retained its row and dropped the *other* capacitor.
+for when in ("store = C", "step = tran"):
+    tied = linked.replace(when, "pinned = C(out, 0, 1pF)\n" + when).replace(
+        "state(store", "state(pinned.v=0V, store")
+    typed(tied, fail=True)
+
+blank = linked.replace("state(store.v=1V*(store.value/1nF-1))", "discharged")
+tracking = blank.replace("500mV", "500mV*1nF/store.value")
+verify(tracking, dict(half=time_slope, sample=-sample_slope))
+# At nominal threshold the source starts exactly on the level. Raising
+# the threshold a little selects an earlier edge, despite a clean slope
+# on the nominal first event. The separate fixed sample remains useful.
+corner = tracking.replace("V(src, 0, 1V)", "V(src, 0, pwl(0s, 500mV, 100ns, 750mV, 200ns, 250mV, 300ns, 1V))").replace(
+    "crossings(step.v(out)", "crossings(step.v(src)")
+tied = typed(corner, incomplete=True)["results"]
+assert tied["half"]["status"] == "ambiguous_crossing"
+assert "derivatives" not in tied["half"] and "derivatives" in tied["sample"]
+typed(corner.replace("500ns", "100ns*store.value/1nF"), fail=True)
+
+observed = tracking + """
+late = crossings(step.v(out), rising=750mV).first
+interval = elapsed(half, late)
+moving = at(step.v(out), 500.125ns*(store.value/1nF)^2)
+charge = integral(step.i(drive), from=feed.value*store.value/4, to=3*store.value*feed.value/4)
+energy = delivered(drive, charge)
+"""
+joules = 1e-9 * (math.exp(-.25)-math.exp(-.75))
+values = verify(observed, dict(interval=(math.log(2)+1)*1e-6, energy=joules,
+                               charge=-joules, moving=.500125*math.exp(-.500125)))
+for key in ("derivatives", "fixed_experiment_derivatives"):
+    d = {name: v[key]["store.value"] for name,v in values.items()}
+    assert d["interval"] == d["late"]-d["half"]
+    assert d["energy"] == -d["charge"]
+
+rl = """net a
+feed = R(a, 0, 1kOhm)
+coil = L(a, 0, 1uH)
+step = tran(stop=1ns, start=state(coil.i=1mA*(coil.value/1uH)^2), maxstep=1ps)
+initial = at(step.i(coil), 0s)
+sample = at(step.i(coil), 500ps)
+"""
+values = typed(rl)["results"]
+for name, t in (("initial",0), ("sample",.5)):
+    expected = 1e-3*math.exp(-t)
+    actual = values[name]["derivatives"]["coil.value"] * 1e-6
+    assert math.isclose(actual, (2+t)*expected, rel_tol=1e-5), (name,actual)
+for case in (
+    blank.replace("500ns", "0s*store.value/1nF"),
+    blank.replace("500ns", "2us*store.value/1nF"),
+    blank.replace("maxstep=1ns", "maxstep=1ns*store.value/1nF"),
+    blank.replace("start=discharged", "start=dc, temperature=300.15K*store.value/1nF"),
+    blank.replace("500mV", "500mV*(store.value/1nF)^(store.value/1nF)"),
+    blank + "\nz = integral(step.i(drive), to=2us*store.value/1nF)\n",
+):
+    typed(case,fail=True)
+
+# An explicit checked override follows every active branch of a binding.
+base, large, undo = run("--stream", "--reuse", "--wrt", "dut.c",
+                        text=f'base "{deck}"\nlarge - dut.c=1.5nF\nundo -\n')
+assert base["results"] == undo["results"]
+assert large["parameters"] == {"dut.c":1.5e-9}
+assert base["derivative_scope"]["binding"] == dict(
+    name="dut.c", unit="F", field_derivatives={"dut.store.value":1})
+assert base["results"]["rise"]["derivatives"]["dut.c"] == r["rise"]["derivatives"]["dut.store.value"]
+assert base["reverse_solves"] == undo["reverse_solves"]
+rail = run(deck, "--wrt", "rail")[0]
+assert rail["derivative_scope"]["binding"]["field_derivatives"] == {"drive.value":1}
+results = rail["results"]
+assert abs(results["rise"]["derivatives"]["rail"]) < 1e-17
+assert results["rise"]["fixed_experiment_derivatives"]["rail"] < -8e-6
+assert math.isclose(results["energy"]["derivatives"]["rail"], 2*results["energy"]["value"],
+                    rel_tol=1e-10)
+run(deck, "--wrt", "dut.c", "dut.store.value=200pF", success=False)
+
+coupled = """param scale = 1
+component Stage(src, out, ref; ratio=1) {
+    param r = 1kOhm / ratio
+    feed = R(src, out, r)
+    store = C(out, ref, 1nF * ratio^2)
+}
+net src, out
+drive = V(src, 0, 1V)
+dut = Stage(src=src, out=out, ref=0, ratio=scale+scale-1)
+step = tran(stop=2us, start=state(dut.store.v=1V*(scale-1)), maxstep=1ns, rtol=1e-6)
+half = crossings(step.v(out), rising=500mV/dut.ratio).first
+"""
+for param, opts, expected, fields in (
+    ("scale", [], 2*math.log(2)-3, {"dut.feed.value":-2000, "dut.store.value":4e-9}),
+    ("dut.ratio", [], math.log(2)-1, {"dut.feed.value":-1000, "dut.store.value":2e-9}),
+    ("scale", ["dut.feed.value=1kOhm"], 4*math.log(2)-3, {"dut.store.value":4e-9}),
+    ("scale", ["dut.ratio=1"], -1, {}),
+):
+    row = typed(coupled, "--wrt", param, *opts)
+    assert row["derivative_scope"]["parameter"] == "checked_binding"
+    assert row["derivative_scope"]["binding"]["field_derivatives"] == fields
+    actual = row["results"]["half"]["derivatives"][param]
+    a,b = [typed(coupled, *opts, f"{param}={v}", gradient=False)["results"]["half"]["value"]
+           for v in (.999, 1.001)]
+    assert abs(actual-expected*1e-6) < 3e-9, (param,actual,expected)
+    assert abs(actual-(b-a)/.002) < 3e-9, (param,actual,b,a)
+
+# All four source signs, with repeated dependence through the control pins.
+sources = """param gain = 2
+net a, b, out
+drive = V(a, 0, gain*1V)
+buf = E(p=b, n=0, cp=a, cn=0, value=gain)
+gm = G(p=0, n=out, cp=b, cn=0, value=gain*1mS)
+bias = I(0, out, gain*1mA)
+load = R(out, 0, 1kOhm)
+dc = op()
+y = dc.v(out)
+"""
+assert math.isclose(typed(sources, "--wrt", "gain")["results"]["y"]["derivatives"]["gain"],13)
+mirror = (root/"tests/mi_device/mirror.mi").read_text()
+args = ("--experiment", "match", "--wrt")
+match = typed(mirror,*args,"dut.width")
+assert match["derivative_scope"]["binding"]["field_derivatives"] == {"dut.copy.w":1,"dut.diode.w":1}
+assert abs(match["results"]["source_current"]["derivatives"]["dut.width"]) < 1e-10
+assert match["results"]["gate_bias"]["derivatives"]["dut.width"] < -6e4
+assert typed(mirror,*args,"offset.value")["results"]["drain_offset"]["derivatives"]["offset.value"] == 1
+typed(mirror,*args,"nch.kp",fail=True)
+typed(fixed_loop,"--wrt","drive.value",fail=True)
+for invalid in (coupled.replace("1ns,", "1ns*scale,"),
+                coupled.replace("1V)", "pwl(0s, 1V, 1us, scale*1V))"),
+                coupled.replace("ratio^2", "ratio^scale")):
+    typed(invalid, "--wrt","scale",fail=True)
+typed(coupled,"--wrt","no_such_parameter",fail=True)

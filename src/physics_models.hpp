@@ -1,0 +1,42 @@
+#pragma once
+
+#include "physics_ir.hpp"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace mirch {
+
+struct Device;
+void bind_physics_card(Device&);
+
+// Declarative physical law catalog — every law written ONCE via PhysicsModel.
+const PhysicsModel& ekv_mos_model();
+const PhysicsModel& moving_cap_model();
+const PhysicsModel& sat_inductor_model();
+const PhysicsModel& thermal_diode_model();
+const PhysicsModel& level1_mos_model();
+const PhysicsModel& shockley_diode_model();
+
+// Lookup by model id ("ekv_mos", "moving_cap", "sat_inductor", "thermal_diode",
+// "level1_mos", "shockley_diode").
+const PhysicsModel* find_physics_model(const std::string& id);
+
+// Per-device instance binding to a PhysicsModel stored on Device::physics.
+struct PhysicsDeviceData {
+    const PhysicsModel* model = nullptr;
+    std::vector<double> params; // Length model->params.size() (last entry filled with temp_k)
+    // Optional model-card identity for grouping & Session/Sensitivity inspection.
+    std::string model_name;
+    // Resolved physical pin indices (external pins + private internal nodes + branch index).
+    // Filled after prepare_physics() and branch assignment.
+    std::vector<int> resolved_pins;
+    // Which parameters are exposed to user-visible sensitivity (name + param index).
+    std::vector<std::pair<std::string, int>> exposed_params;
+};
+
+// Cached AdjointKernel lookup per PhysicsModel id (compiled once per model type).
+const AdjointKernel& cached_adjoint_kernel(const PhysicsModel& model);
+
+} // namespace mirch

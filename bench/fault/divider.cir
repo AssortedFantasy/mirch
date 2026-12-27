@@ -1,0 +1,6 @@
+V1 rail 0 1
+R1 rail mid 500k
+R2 mid out 499k
+R3 out 0 1k
+.op
+.measure output v(out)

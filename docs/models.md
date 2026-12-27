@@ -1,0 +1,242 @@
+# Device models
+
+For verified process corners and editable designs, see the [PDK guide](pdk.md).
+
+## Run a mixed circuit
+
+One optional Mirch executable solves circuits with bulk BSIM4 and
+multigate BSIM-CMG transistors together. For a fresh checkout,
+[build it once](#build-the-example-once). With the installed example,
+run the following from the project root.
+
+```sh
+out/models/mirch
+out/models/mirch inspect models/mixed/buffer.cir Mfp
+out/models/mirch run models/mixed/buffer.cir Mfp.nfin=7 Mbp.w=2.1u
+out/models/mirch run out/models/buffer.mi --experiment switching step.temperature=233.15K
+```
+
+The [two-stage buffer](../models/mixed/buffer.cir) drives a FinFET
+inverter from a bulk CMOS inverter. The 0.2 fF coupling capacitor and
+device charges feed changes in the output back to the intermediate node.
+The baseline driver falls through 0.4 V at about 192.82 ps. The output
+rises through 0.4 V at about 220.88 ps. These are absolute crossing
+times. The second stage takes about 28.05 ps between those crossings.
+See the [reference checks and limits](../models/mixed/README.md).
+To start from a chosen bit or launch an oscillator, try the
+[charged latch and ring examples](../tests/prebias/README.md#compact-models-without-external-capacitors).
+
+## Edit a checked device
+
+The [checked version](../tests/mi_device/buffer.mi) uses the same four
+[model cards](../tests/mi_device/cards/buffer.cir), imported as parameters
+with the [checked reader](language.md#reuse-model-cards). It lets us ask
+whether a wider FinFET pull-down is worth the change in rising delay
+and supply energy. Use a current mixed build. Rebuild an older installation
+with `python3 tools/models.py --rebuild` if needed.
+
+```sh
+for fins in 3 7
+do
+    out/models/mirch run tests/mi_device/buffer.mi --experiment switching \
+      dut.fins="$fins" \
+      --ask 'up = elapsed(driver_fall, output_rise)' \
+      --ask 'down = elapsed(driver_rise, output_fall)' \
+      --ask 'receiver_energy = delivered(fin, fin_charge)'
+done
+```
+
+| Receiver NMOS | Output rising delay | Output falling delay | Receiver supply energy |
+|---|---:|---:|---:|
+| 3 fins | 28.055 ps | 36.977 ps | 1.5304 fJ |
+| 7 fins | 28.555 ps | 27.017 ps | 1.5559 fJ |
+
+These delays run between 400 mV crossings. Energy covers the receiver's
+800 mV supply from zero through 850 ps. The driver's supply is separate.
+The falling transition improves by about 10 ps. The rising transition
+costs about half a picosecond. These figures describe the synthetic cards,
+the specified load and that window. Tightening to
+`tran.maxstep=250fs tran.rtol=1e-6 tran.atol=1nV` preserved the figures
+at the precision shown.
+
+The same file has a 1 GHz small-signal experiment. Compare the two
+questions in one stream. A named request reads the complete source and
+model cards. The following `-` selects a different experiment against
+that frozen source, even if a card has since changed on disk.
+
+```sh
+out/models/mirch --stream --reuse <<'CASES'
+drive tests/mi_device/buffer.mi --experiment switching dut.fins=7
+gain - --experiment response dut.fins=7
+CASES
+```
+
+## Try one family
+
+The same executable runs either of the synthetic single-stage examples.
+The decks use different supplies, input pulses and device geometries.
+Read `results.fall_time.value` and `results.rise_time.value` in seconds.
+
+| Example | Output falling | Output rising | Change one parameter |
+|---|---:|---:|---|
+| [Bulk BSIM4 4.8.3](../models/bsim4/inverter.cir) | 575.047 ps | 2118.625 ps | `out/models/mirch models/bsim4/inverter.cir Mp.w=4u` |
+| [FinFET BSIM-CMG 111.2.1](../models/osdi/inverter.cir) | 114.437 ps | 421.186 ps | `out/models/mirch models/osdi/inverter.cir Mp.nfin=9` |
+
+The FinFET change increases the PMOS from five to nine fins. The falling
+crossing moves to about 114.913 ps. Inspect the changed geometry or run
+your own deck with the same solver.
+
+```sh
+out/models/mirch inspect models/osdi/inverter.cir Mp.nfin=9
+out/models/mirch models/osdi/sheets.cir
+out/models/mirch models/bsim4/mirror.cir
+```
+
+The examples run offline with a POSIX shell and the usual GNU/Linux
+runtime libraries. Keep the installed files together for local use on a
+compatible machine. The `compare` command also needs Python. Use only
+trusted builds. The launcher loads native code from its own
+`bsimcmg.osdi`. A circuit can name a file containing model parameters.
+The launcher selects the executable module. The standard `make` target
+remains independent of these extensions.
+
+## Build the example once
+
+Use GNU/Linux with Python 3.10+, GNU make, GCC and G++ with C++20 support.
+The pinned CMG compiler targets Linux x86-64. From a clean checkout,
+add Git and explicitly allow the builder to download missing inputs.
+
+```sh
+python3 tools/models.py --fetch -j8
+```
+
+This builds and smoke-tests the combined solver. The cache under
+`out/model-sources` holds a shallow ngspice 47 checkout, the model
+source files used from Xyce 7.10.0 and the OpenVAF Reloaded archive.
+The builder checks the Git revision before checkout and the selected
+source files, compiler and resulting module by digest. It executes
+the compiler and smoke-tests the executable with that module.
+A later offline rebuild can use
+`python3 tools/models.py --sources out/model-sources --rebuild`.
+`--fetch` and `--sources` are mutually exclusive. The separate
+[process setup](pdk.md) fetches only on explicit request too.
+
+Offline builds look first in `out/model-sources`. If required inputs are
+missing, a complete `../mirch-references` tree also works. Give `--sources`
+to select exactly one location. To use the default search, run
+
+```sh
+python3 tools/models.py
+```
+
+To build with only one family, use `python3 tools/models.py bsim4` or
+`python3 tools/models.py cmg`. These keep separate launchers at
+`out/models/bsim4/mirch` and `out/models/cmg/mirch`. If the CMG example
+is already installed, reuse its verified library to build the combined
+solver with `python3 tools/models.py --osdi out/models/cmg/bsimcmg.osdi`.
+
+The [builder](../tools/models.py) defaults to offline use. It checks the inputs,
+builds in a temporary directory and tests the crossing times before
+installing under `out/models/`. Output is a JSON measurement record on
+stdout. Setup progress goes to stderr. Use `--sources DIR` for a different
+input directory, `-j 8` for eight parallel jobs or `--rebuild` to replace
+an installed example after changing the solver. A normal repeat uses the
+installed copy, even after the sources change. Save deck edits in a
+separate file before rebuilding.
+
+The input directory holds ordinary source snapshots. No simulator
+installation or configuration is required. Skip the downloads below for
+inputs already available. These commands show how to populate an empty
+directory using the public release tags.
+
+```sh
+sources=../mirch-references
+mkdir -p "$sources"
+git clone --depth 1 --branch ngspice-47 https://git.code.sf.net/p/ngspice/ngspice "$sources/ngspice"
+```
+
+The BSIM4-only build is ready at this point. For CMG also obtain Xyce and the
+[OpenVAF Reloaded compiler archive](https://github.com/OpenVAF/OpenVAF-Reloaded/releases/tag/v24.0.3mob).
+Leave the archive packed.
+
+```sh
+git clone --depth 1 --branch Release-7.10.0 https://github.com/Xyce/Xyce.git "$sources/Xyce"
+curl -fL https://github.com/OpenVAF/OpenVAF-Reloaded/releases/download/v24.0.3mob/openvaf-r-v24.0.3mob-linux-x86_64.tar.gz -o "$sources/openvaf.tgz"
+```
+
+For a compiler already on disk, add `--openvaf PATH` to the CMG build.
+The builder verifies the archive and extracted executable by SHA-256.
+If you have the exact generic library generated by the
+[CMG build](../models/osdi/README.md), use `--osdi PATH` instead. That
+path skips Xyce and OpenVAF. The combined build still requires the ngspice
+device sources and OSDI header. A hash
+mismatch means the file differs from the pinned artifact. Rebuild from
+the pinned inputs or follow the lower-level model guide for other builds.
+
+## What is installed
+
+Use `out/mirch --version` on a bare build or `out/models/mirch --version` on
+a new installation. Append `--json` for one `mirch.version.v1` object.
+`sha256` identifies the bytes of the running Linux executable, including
+debug data. A launcher reports its `bin/solver` digest. The report works
+outside a checkout and includes the compiler, selected interface features
+and compiled model support. `models.bsim4` indicates the linked level 54
+evaluators. `models.osdi` indicates support for loading the pinned
+BSIM-CMG 107 and 111 or PSP103VA modules, one at a time. A bare OSDI build still needs a trusted module to solve
+those circuits. The executable hash excludes that file, the launcher,
+Python helpers and system libraries.
+
+Hashing reads `/proc/self/exe` directly and uses the OpenSSL 3 runtime
+(`libcrypto.so.3`). An unreadable executable or unavailable hash returns
+`E_HASH` on stderr with exit code 1. Ordinary solves skip this work.
+Check an installed mixed launcher against its executable with
+`python3 tests/version/check.py out/models/mirch --solver out/models/bin/solver --bsim4 --osdi`.
+
+Each example includes a `manifest.json` with input revisions and file digests.
+New builds also record `mirch_source_sha256` for the snapshotted implementation.
+Each launcher uses `bin/solver` with the `tools` directory beside `bin`.
+The combined installation includes `buffer.mi` and its `cards` directory,
+so both the switching and frequency response experiments travel with the
+executable. The launcher binds its trusted CMG module before dispatching
+the requested command. Individual commands still enforce their own
+physical scope. For example, resistance noise is available on the mixed
+build, while a BSIM4 noise law remains unsupported.
+
+The BSIM4 adapter compiles only the device units against a hosted GNU C
+profile. It verifies an aggregate digest over 235 ngspice source and
+header files. The CMG adapter uses the OSDI interface header from the
+same ngspice revision, plus the eight verified Verilog-A files from Xyce.
+No external source tree is modified. Run `python3 tools/models_check.py`
+after installation to check relocation, parameter edits and
+recovery from a failed rebuild.
+
+See the [BSIM4 revision and card guide](../models/bsim4/README.md),
+[CMG device and reference checks](../models/osdi/README.md) and
+[synthetic cell checks](../bench/cell/README.md). The UC Berkeley BSIM
+Research Group developed both model families. Review upstream terms
+before redistributing a linked executable or model. Prebuilt public
+packages remain a release goal. Process-specific predictions still
+require a suitable process card.
+
+## What compilation buys
+
+A compact model supplies equations. A model card supplies numbers for a particular process. A transistor instance adds geometry and connections. During a solve, the simulator tries terminal voltages and needs currents, charges and their slopes. For example, the slope of drain current against gate voltage tells the Newton solver how strongly a change at the gate affects the drain.
+
+A compiler can turn a Verilog-A description into executable functions and generate those derivatives automatically. [OpenVAF](https://openvaf.semimod.de/docs/help/faq/) does this ahead of time. [ngspice can load the result through OSDI](https://ngspice.sourceforge.io/osdi.html). Mirch could do that work at release time. Compare generated and hand-tuned implementations on accuracy, build cost, portability and [end-to-end time](experiments.md) before choosing. Test whether reusing geometry-dependent calculations pays off when bias changes often but width changes rarely.
+
+## Candidates for comparison
+
+Choose the simplest model that can answer the question. A basic MOS device can expose wiring errors. A claim about a process needs evidence for the actual model revision and options in use. Bulk and multigate coverage can advance independently.
+
+1. **Pin a target.** [BSIM4 4.8.3](https://www.bsim.berkeley.edu/models/bsim4/) covers bulk MOSFETs and includes C source and benchmarks. [BSIM-CMG 112.1.0](https://www.bsim.berkeley.edu/models/bsimcmg/) describes common multigate devices such as FinFETs in Verilog-A. Record source URL, checksums, patches, build flags, card and include hashes, defaults and notices. Check [Berkeley's terms](https://www.bsim.berkeley.edu/agreement-for-bsim-use/) and each package and card separately before redistribution.
+2. **Find a matched reference.** Record actual revisions and enabled features in ngspice and Xyce. For example, try CMG 111.2.1 through [Xyce level 111](https://xyce.sandia.gov/files/xyce/Release_Notes_7.9.pdf#page=2) and an independent Verilog-A build in ngspice. Report 112.1.0 coverage separately. A shared evaluator tests integration only. Check equations against an independent implementation or published vectors, following [CMC guidance on comparing outputs](https://si2.org/cmc-releases-coding-standard-guidelines-for-verilog-a-model-code/) where applicable.
+3. **Isolate the device.** Sweep bias through cutoff, turn-on and source/drain reversal at several temperatures. Compare terminal currents, charges and operating points with declared absolute and relative tolerances. Check conservation and verify slopes by step-refined finite differences in smooth regions. Preserve the smallest failing card and bias point.
+4. **Exercise reuse.** Cross a BSIM4 width bin boundary in both directions and change temperature, then restore the original inputs. Compare every point with a fresh run. Repeat with CMG fin count. Measure [mirror current, loaded inverter rise and fall delays and supply energy](workloads.md). Run the same vectors on scalar and optimized paths across supported targets.
+
+Publish coverage by revision, analysis and option. Track multiplicity, fingers, internal nodes, layout effects, noise, self-heating and non-quasi-static behavior separately. Prioritize further [BSIM families](https://www.bsim.berkeley.edu/models/) by blocked designs, including BSIM-BULK for charge-based bulk modeling, BSIM-SOI for silicon on insulator and BSIM-IMG for independent gates.
+
+## Compatibility decisions
+
+Resolve family and revision explicitly. Keep vendor aliases and defaults in the [selected dialect](interface.md). For an unsupported parameter, identify the instance, include chain, source span, model revision and known remedy. Never silently drop a parameter or load executable extensions on a deck's authority alone.
+
+[XSPICE](https://ngspice.sourceforge.io/xspice.html) adds behavioral blocks and digital events synchronized with analog simulation. Count unique blocked designs per block in the compatibility corpus. Reduce one analog limiter and one mixed-signal feedback loop to tests. Compare clipping, transition times and event order before deciding which blocks translate directly and which require event scheduling.

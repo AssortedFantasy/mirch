@@ -1,0 +1,92 @@
+# How far do the combined results travel?
+
+The same simulator handles a checked project, an imported device library
+and a stream of edits. The tests below ask where the apparent agreement
+between two runs could still mislead a designer. They describe particular
+revisions and inputs. Recheck the relevant rows after changing a model,
+cache, solver or measurement.
+
+## From an existing circuit to a working comparison
+
+| Question | Evidence | Limits |
+|---|---|---|
+| Can I run a process I already use? | [Local sections and process adapters](pdk.md), [ASAP7 schematic and extracted cells](../examples/asap7/README.md), [SKY130 sizing](../bench/pdk/SKYFAMILY.md), [GF180MCU](../bench/gf180/README.md), [IHP](../bench/ihp/README.md) and [academic bulk models](pdk.md#academic-bulk-models) | Coverage is per device, equation revision and wrapper. No arbitrary vendor program execution. |
+| Can I trust the corner change? | [Geometry edits and repeated setup](../bench/session/sizing.md), [supply and terminal bias](bias.md), [raw SKY130 AC](../tests/skyfamily/ac.py) | Even a 1 nm bin boundary can depend on unit conversion. The recorded card and the requested width are both relevant. |
+| Can I reproduce a decision? | [Source records](stream.md), [resumable trials](../tools/study.md), [frequency sweeps](../bench/ac/README.md) | Frozen input deliberately ignores disk edits. An additional measurement can change the time grid or method. |
+| Can fresh and reused answers both be wrong? | [High-side monitor](../tests/differential/README.md) and [comparison monitor](../bench/decision/README.md) | A large common voltage can hide a small difference. Additional samples far from the measurement do not refine it. |
+| Will the DC answer survive startup? | [Thermal sharing and high-impedance sensing](../bench/verify/sharing.md), [magnetic startup](../bench/magnetics/README.md), [prebias](../tests/prebias/README.md) | Stability, load history and stored energy can change a verdict. Nominal equations omit manufacturing variation. |
+| How would a design exploration script use Mirch? | [Routing circuits](../bench/fpga/README.md), [simultaneous switching](../bench/pdk/SELECT.md) and [stale wire loads](../examples/coffe/README.md) | The host constructs designs and ranks results. A fixed select voltage, unloaded wire or incomplete set of corners can reverse the choice. |
+| Can I bring an existing SPICE script? | [Import diagnostics](../tools/import_spice/README.md) and [public examples](../examples/import_spice/replay.py) | Converting the deck does not execute its host language. Keep the loop and its decision policy in the caller. |
+
+## Replaying process checks
+
+The following checks answer different questions. In particular, two
+engines can agree on an incorrect card translation when both read the
+same converted file. The comparisons against raw inputs below help
+isolate that risk.
+
+| Check | Coverage | What is independent? |
+|---|---|---|
+| [Section selection](../tests/pdk/roundtrip.py) | 21 sections across SKY130, GF180MCU, SG13G2, ASAP7 and FreePDK45, including edits and undo | The same solver reads separate exports and the combined library. This checks selection, snapshot and binding behavior. |
+| [SKY130](../bench/pdk/SKYFAMILY.md) | Two 4,962-point DC runs, 50 AC cases and ten inverter runs | ngspice reads the raw wrappers. Model bin identities matched throughout both DC runs on `d4fcf94`. Maximum current differences were 0.574 and 4.84 fA. |
+| [GF180MCU](../bench/gf180/README.md) and [academic bulk](../bench/academic/README.md) | 855 GF180 currents and 60 edges, plus 21 FreePDK45 and PTM pairs | Raw ngspice inputs and its circuit solver. The underlying BSIM4 evaluators are shared. |
+| [SG13G2](../bench/ihp/README.md) | 144 current components and an inverter | Different host, wrappers and circuit integration. Both hosts load the same PSP module. |
+| [ASAP7](../bench/asap7/README.md) and [standard cells](../examples/asap7/README.md) | 216 DC currents, 26 inverter cases and 24 schematic or extracted cell transients | ngspice shares the module. Xyce has its own compiled implementation. The reference cell decks retain the original pin order. |
+
+## Public and independent checks
+
+The [unfamiliar circuit suite](../bench/unfamiliar/README.md) contains
+19 inputs including an amplifier, a regenerative comparator, a switched
+capacitor sensor, a package rail and a mixed-model coupled fabric. At
+`ddd5f11` 12 completed. At `febf3bd` all 19 met the suite's checks with
+ngspice 47 Gear as the external comparison and a 480 s timeout. One
+amplifier deliberately misses a crossing. Its correct response is an
+incomplete measurement with a successful solve. The two large fabric
+runs exceeded 120 s on that host. In a later run at `98cd093` all
+19 still passed. The coupled and shielded fabrics completed in 59.73 s
+and 73.86 s respectively. A further replay at `d4fcf94` after the
+contact charge and section changes passed all 19. The coupled fabric
+still missed the noise targets and the shielded one met them. The runs
+took 63.17 s and 65.24 s. Machine load varied across these runs.
+
+At `febf3bd` the [independent audit](../bench/verify/README.md)
+passed four timed groups and twelve falsification groups with no skips.
+A later high-impedance AC counterexample still found accurate-looking
+answers with tiny linear residuals and the wrong terminal current.
+The [sensor comparison](../bench/verify/sensor_compare.py) now tests a
+well-conditioned formulation of the same circuit against the direct one.
+The [generated DC tests](../tools/fuzz/README.md) use analytical load
+lines and keep small reproducers. No set of generated cases closes the
+space of future inputs.
+
+Two additional evaluations used separate inputs. The original frozen
+results are preserved independently of follow-up runs.
+
+| Evaluation | Engineering decisions | Broader checks |
+|---|---:|---:|
+| Historical integration `12826eb` | 1/5 | 19/24 |
+| First combined build `f6522c3`, before examining outcomes | 2/5 | 23/24 |
+| Post-discovery replay `febf3bd` | 4/5 | 23/24 |
+| Post-discovery replay `6f254bf` | 4/5 | untested |
+
+The last engineering failure was a 120 s timeout. The remaining
+broader disagreement was a numeric reference comparison. Neither is
+counted as success. These counts are context for the development history.
+The public scripts above provide the reproducible evidence.
+
+## What stayed experimental
+
+- The [device compiler](physics-ir.md) compiles expression plans for
+  explicit laws. It does not compile arbitrary transistor libraries.
+  Production-style BSIM and PSP examples use their own compiled evaluators.
+- The [compact-model trials](../bench/compiler_jit/README.md) include
+  failed voltage-based approximations, a reverse-loading counterexample
+  and a comparison of kernel cost against script time. The default
+  simulator retains full evaluations when an exact reuse rule fails.
+- [Pulse reconstruction](../bench/analog/observe/README.md) compares
+  sample interpolation with the stronger result available for certain
+  polynomial inputs and linear circuits. A smooth fitted curve alone
+  cannot certify that no hidden crossing occurred.
+- [Connected designs](../bench/pdk/CONNECTED.md) include failed settings
+  and a tight [latch experiment](../bench/pdk/HELDOUT.md). Do not infer a
+  global speed ordering from the fastest passing row of a parameter grid.

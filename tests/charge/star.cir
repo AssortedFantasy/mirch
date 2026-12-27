@@ -1,0 +1,13 @@
+* Two fresh storage nodes accessed one after another.
+Vfirst a 0 pwl(0 2 400p 2 420p 0)
+Vsecond b 0 pwl(0 0 500p 0 520p 2)
+Ma y a z1 0 pass w=1u l=1u
+Mb z2 b y 0 pass w=1u l=1u
+Cy y 0 10f ic=1
+C1 z1 0 10f ic=0
+C2 z2 0 10f ic=0
+.model pass nmos (level=1 vto=.2 kp=1m)
+.tran to=1n init=given maxstep=1p rtol=1e-6
+.measure half v(y) at=400p
+.measure low v(y) min
+.measure final v(y) at=1n

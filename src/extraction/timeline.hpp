@@ -1,0 +1,68 @@
+#pragma once
+#include "extraction/spectrum.hpp"
+
+namespace mirch::extraction {
+
+// Clip each query to consecutive source segments. Carry edge counts and
+// signed integral sums through breakpoints, handling one endpoint only
+// once for point samples.
+class Timeline {
+    const Circuit& circuit;
+    Results answers;
+    vector<int> remaining;
+    Row integral;
+    vector<bool> seen;
+public:
+    explicit Timeline(const Circuit& c) : circuit(c), integral(c.queries.size()),
+                                           seen(c.queries.size()) {
+        for (const auto& q:c.queries) {
+            Result r{unit(q)};
+            if (q.metric==Metric::Rise || q.metric==Metric::Fall)
+                r.status="no_crossing_in_window";
+            answers.push_back(r);
+            remaining.push_back(q.count);
+        }
+    }
+
+    bool record(size_t i, const Spectrum& state, double start, double end) {
+        Query q=circuit.queries[i];
+        auto& r=answers[i];
+        if (q.metric==Metric::Value) {
+            if (!seen[i] && q.at>=start && q.at<=end) {
+                r.value=state.value(Real(q.at)-start);
+                seen[i]=true;
+            }
+            return true;
+        }
+        const double a=std::max(start,q.from), b=std::min(end,q.to);
+        if (a>b) return true;
+        const bool edge=q.metric==Metric::Rise || q.metric==Metric::Fall;
+        if (edge && r.status!="no_crossing_in_window") return true;
+        if (q.metric==Metric::Integral) {
+            if (a<b) integral[i]+=state.value(Real(a)-start,Real(b)-a);
+        } else {
+            q.from=a-start;
+            q.to=b-start;
+            Result local;
+            if (!state.measure(q,local,&remaining[i])) return false;
+            if (edge) {
+                if (local.status=="ok") local.value+=start;
+                r=local;
+            } else if (!seen[i] || (q.metric==Metric::Min ? local.value<r.value : local.value>r.value)) {
+                r=local;
+            }
+        }
+        seen[i]=true;
+        return true;
+    }
+
+    bool finish(Results& out) {
+        for (size_t i=0; i<answers.size(); ++i) {
+            if (circuit.queries[i].metric==Metric::Integral) answers[i].value=integral[i];
+            if (!seen[i] || !std::isfinite(answers[i].value)) return false;
+        }
+        out=std::move(answers);
+        return true;
+    }
+};
+} // namespace mirch::extraction

@@ -1,0 +1,7 @@
+Va a 0 pwl(0 0 1n 0 1.1n 1)
+Vb b 0 pwl(0 0 1n 0 1.1n 1)
+R1 a x 20
+L1 x y 100n
+C1 y b 10p
+.tran to=10n
+.measure worst v(y,b) max

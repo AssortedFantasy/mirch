@@ -1,0 +1,15 @@
+* i(V1) in mA is (z - .25)(z - .5)(z - .75) with z = exp(-t / 3us)
+V1 rail 0 0
+I0 0 rail -93.75u
+R1 rail n1 1k
+C1 n1 0 3n ic=0.6875
+R2 rail n2 1k
+C2 n2 0 1.5n ic=-1.5
+R3 rail n3 1k
+C3 n3 0 1n ic=1
+.tran to=3000 init=given
+.measure first i(V1) fall=1 level=0
+.measure second i(V1) rise=1 level=0
+.measure third i(V1) fall=2 level=0
+.measure dip i(V1) min from=1u to=2u
+.measure crest i(V1) max from=2u to=4u

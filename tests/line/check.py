@@ -1,0 +1,358 @@
+"""Exercise T cards against reflection coefficients, closed-form loads and echoes."""
+
+import csv
+import json
+import math
+from pathlib import Path
+from random import Random
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from echo_oracle import expected_detuned
+
+MIRCH = Path(sys.argv[1] if len(sys.argv) > 1 else "out/mirch").resolve()
+RAMP = """Vdrive d 0 pwl(0 0 0.5n 0 0.6n 1)
+Rs d a 50
+T1 a 0 b 0 z0=50 td=1n
+Rl b 0 100
+"""
+
+
+def run(deck, *args, options=(), status="ok"):
+    result = subprocess.run([MIRCH, *options, "-", *args], input=deck, text=True,
+                            capture_output=True, timeout=10)
+    if not result.stdout or (result.returncode == 0) != (status == "ok"):
+        raise ValueError(f"{deck}\n{result.stderr}\n{result.stdout}")
+    data = json.loads(result.stdout)
+    if data["status"] != status:
+        raise ValueError(f"{deck}\n{data}")
+    return data
+
+
+def check(data, name, target, tol=1e-12):
+    actual = data["results"][name]["value"]
+    if not abs(actual-target) <= tol:
+        raise ValueError(f"{name}: got {actual!r}, expected {target!r} ± {tol:g}")
+
+
+def reflections():
+    for load in (25, 50, 100):
+        v = load/(load+50)
+        gamma = (load-50)/(load+50)
+        for shift in (0, 0.0037):
+            deck = RAMP.replace("0.5n 0 0.6n", f"{0.5+shift}n 0 {0.6+shift}n")
+            deck += f""".tran to=4n
+.measure far v(b) at=2n
+.measure near v(a) at=3n
+.measure launch v(a) at=2n
+.measure i1 i(Vdrive) at=2n
+.measure i2 i(Vdrive) at=3n
+.measure first v(b) rise=1 level={v/2}
+.measure later v(b) rise=2 level={v/2}
+.measure area v(b) integral
+"""
+            if gamma:
+                deck += f".measure bounce v(a) {'rise' if gamma > 0 else 'fall'}=1 level={0.5+gamma/4}\n"
+            for options, method in [((), "line-pwl"), (("--generic",), "line-sdirk2")]:
+                data = run(deck, f"Rl.r={load}", options=options, status="incomplete")
+                if data["stats"]["method"] != method:
+                    raise ValueError(data["stats"])
+                if data["results"]["later"]["status"] != "no_crossing_in_window":
+                    raise ValueError(data["results"]["later"])
+                check(data, "far", v)
+                check(data, "launch", .5)
+                check(data, "near", .5 + gamma/2)
+                check(data, "i1", -.01)
+                check(data, "i2", -.01 + gamma/100)
+                check(data, "first", (1.55+shift)*1e-9, 1e-20)
+                check(data, "area", v*(2.45-shift)*1e-9, 1e-20)
+                if gamma:
+                    check(data, "bounce", (2.55+shift)*1e-9, 1e-20)
+
+
+def topology():
+    # Open stub at the launch junction sees +1 reflection, then the parallel
+    # matched source and line give -1/3 on each subsequent visit.
+    stub = RAMP + """Tstub a 0 tap 0 td=315p z0=50
+.tran to=3.2n
+.measure tap v(tap) at=1n
+.measure initial v(b) at=1.8n
+.measure first v(b) at=2.3n
+.measure second v(b) at=3.05n
+"""
+    for options in [(), ("--generic",)]:
+        result = run(stub, "Rl.r=50", options=options)
+        check(result, "tap", 2/3)
+        check(result, "initial", 1/3)
+        check(result, "first", 5/9)
+        check(result, "second", 13/27)
+
+    # Explicit nonzero return references and DC bias, cascaded sections.
+    floating = """Vn n 0 0.3
+Vm m 0 -0.1
+V1 d n pwl(0 1 0.5n 1 0.6n 2)
+Rs d a 50
+T1 a n mid 0 z0=50 td=275p
+T2 mid 0 b m z0=50 td=625p
+Rl b m 100
+"""
+    dc = run(floating + ".op\n.measure dc v(b,m)\n.measure draw i(V1)\n")
+    check(dc, "dc", 2/3)
+    check(dc, "draw", -1/150)
+    tran = run(floating + """.tran to=3n
+.measure bias v(b,m) at=0
+.measure before v(b) at=1.39n
+.measure edge v(b,m) rise=1 level=1
+.measure after v(b,m) at=2n
+""")
+    check(tran, "bias", 2/3)
+    check(tran, "before", 2/3-.1)
+    check(tran, "edge", 1.45e-9, 1e-20)
+    check(tran, "after", 4/3)
+
+    # One bit every round trip. The load obeys v[k] = 9/8*b[k] - v[k-1]/4.
+    history = """Vdrive d 0 pulse(0 1 1n 125p 125p 875p 2n)
+Rs d a 16.666666666666668
+T1 a 0 b 0 td=0.5n z0=50
+Rl b 0 150
+.tran to=6.25n
+.measure final v(b) at=6n
+.measure high v(b) max
+"""
+    data = run(history)
+    check(data, "final", 1.19970703125)
+    check(data, "high", 1.19970703125)
+
+    # A current source driving an ideal inverting amplifier and a shorted end.
+    active = """I1 0 s pwl(0 0 0.5n 0 0.6n 1m)
+R1 s 0 1k
+E1 out 0 s 0 -1
+R2 out a 50
+T1 a 0 b 0 z0=50 td=0.5n
+Vsense b 0 0
+.tran to=2n
+.measure near v(a) at=1n
+.measure far i(Vsense) at=1.2n
+.measure end v(a) at=2n
+"""
+    data = run(active)
+    check(data, "near", -.5)
+    check(data, "far", -.02)
+    check(data, "end", 0)
+
+
+def biased_coil():
+    # The DC line is a short. At 50 mV across 50 ohms I = Isat, so
+    # the incremental inductance is L0 / cosh(1)^2. Exercise the AC path
+    # both fresh and with cached derivatives while the line phase changes.
+    base = """V1 source 0 dc 50m ac 1
+T1 source 0 load 0 z0=50 td=1n
+L1 load 0 l0=1u isat=1m rser=50
+"""
+    dc = run(base + ".op\n.measure current i(L1)\n")
+    check(dc, "current", 1e-3)
+    deck = base + """.ac freq=1G
+.measure load_real v(load) real
+.measure load_imag v(load) imag
+.measure current i(L1) mag
+"""
+    freqs = [1e9, 5e8, 2.5e8]
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "termination.cir"
+        path.write_text(deck)
+        batch = "".join(f'{i} "{path if i == 0 else "-"}" ac.freq={f}\n'
+                        for i, f in enumerate(freqs))
+        proc = subprocess.run([MIRCH, "--stream", "--reuse"], input=batch, text=True,
+                              capture_output=True, timeout=10, check=True)
+        points = list(map(json.loads, proc.stdout.splitlines()))
+    assert len(points) == len(freqs)
+    for f, saved in zip(freqs, points):
+        fresh = run(deck, f"ac.freq={f}")
+        assert fresh["results"] == saved["results"], (fresh, saved)
+        angle = math.tau*f*1e-9
+        z = 50 + 1j*math.tau*f*1e-6/math.cosh(1)**2
+        current = 1/(z*math.cos(angle) + 50j*math.sin(angle))
+        check(fresh, "load_real", (current*z).real)
+        check(fresh, "load_imag", (current*z).imag)
+        check(fresh, "current", abs(current))
+    delayed = run(base + ".tran to=1n\n", status="failed")
+    assert delayed["error"]["code"] == "E_ANALYSIS", delayed
+
+
+def storage():
+    # A matched source absorbs all returns. The far load is driven by the
+    # retarded Thevenin ramp through Z. Its RC time constant is 100/3 ps.
+    data = run(RAMP + """C1 b 0 1p
+.tran to=3n rtol=1e-5
+.measure v1 v(b) at=1.55n
+.measure v2 v(b) at=1.6n
+.measure v3 v(b) at=1.7n
+.measure back v(a) at=2.7n
+""")
+    if data["stats"]["method"] != "line-sdirk2" or not data["stats"]["rejected"]:
+        raise ValueError("expected a rejected attempt before the accepted wave")
+    for name, u in [("v1", .5), ("v2", 1.), ("v3", 2.), ("back", 2.)]:
+        target = (min(u,1) + math.expm1(-3*min(u,1))/3 * math.exp(-3*max(0,u-1))) * 2/3
+        check(data, name, target, 1e-5)
+
+    # Solve KCL directly for the loaded plateau using a monotone bisection.
+    vt = 1.380649e-23 * 300.15 / 1.602176634e-19
+    lo, hi = 0., 1.
+    for _ in range(80):
+        v = (lo+hi)/2
+        if (1-v)/50 > v/100 + 1e-14*math.expm1(v/vt):
+            lo = v
+        else:
+            hi = v
+    result = run(RAMP + """Dclamp b 0 md
+.model md d (is=1e-14)
+.tran to=3n
+.measure clamp v(b) at=2n
+.measure back v(a) at=3n
+""")
+    for name in ("clamp", "back"):
+        check(result, name, lo, 1e-6)
+
+
+def periodic():
+    deck = Path(__file__).with_name("billion.cir").read_text()
+    data = run(deck + ".measure never v(b) rise=1 level=0.5\n", status="incomplete")
+    if data["stats"]["method"] != "line-periodic" or data["stats"]["steps"]:
+        raise ValueError(data["stats"])
+    if data["results"]["never"]["status"] != "no_crossing_in_window":
+        raise ValueError("finite echoes cannot reach the asymptote")
+    check(data, "leading", 1.99999999955, 1e-15)
+    check(data, "trailing", 2.00000000015, 1e-15)
+    check(data, "last", .5)
+    check(data, "peak", .5)
+    check(data, "area", .3-1e-10, 1e-15)
+    check(data, "charge", -(.5e9+1/3)*.6e-9/150, 1e-17)
+
+    # Negative round-trip product. Only every other echo exceeds the
+    # limiting amplitude, even after it rounds to that same amplitude.
+    base = deck.split(".measure")[0]
+    data = run(base + """.measure odd v(b) rise=500000000 level=0.9375
+.measure next v(b) rise=500000001 level=0.9375
+""", "Rs.r=10", status="incomplete")
+    check(data, "odd", 1.9999999976, 1e-15)
+    if data["results"]["next"]["status"] != "no_crossing_in_window":
+        raise ValueError(data)
+
+    # Matched loads remain exact for arbitrary flight time. Detuning a
+    # mismatched line, even slightly, must disable clock-aligned reuse.
+    data = run(base + ".measure last v(b) rise=1000000000 level=0.125\n",
+               "T1.td=731p", "Rl.r=50")
+    check(data, "last", 1.999999999281, 1e-15)
+    # A near-asymptotic contact lies within the echo remainder. The
+    # bounded method must decline, triggering the deck's ordinary step cap.
+    unresolved = run(deck + ".measure touch v(b) rise=1 level=.5\n",
+                     "T1.td=1.000000001n", status="failed")
+    if unresolved["error"]["code"] != "E_STEPS":
+        raise ValueError(unresolved)
+
+
+def detuned():
+    deck = Path(__file__).with_name("billion.cir").read_text()
+    data = run(deck, "T1.td=873p")
+    if data["stats"]["method"] != "line-bounded":
+        raise ValueError(data)
+    for key,target in expected_detuned(10**9).items():
+        tol = {"peak":1e-12,"last":1e-12,"charge":1e-17}.get(key,1e-15)
+        check(data,key,target,tol)
+
+    # Negative feedback, mixed phases and clipped windows against all
+    # actual wave arrivals for a shorter case.
+    short = deck.split(".tran")[0]+""".tran to=270n
+.measure cross v(b) rise=51 level=.35 from=20n to=250n
+.measure low v(a,b) min from=119.2n to=141n
+.measure net i(Vdrive) integral from=8.9n to=264.72n
+.measure point v(b) at=201.934n
+"""
+    edits = ("Rs.r=20","T1.td=2.391n")
+    data = run(short,*edits)
+    if data["stats"]["method"] != "line-bounded":
+        raise ValueError(data)
+    with TemporaryDirectory() as tmp:
+        direct = run(short,*edits,options=("--trace",Path(tmp)/"wave.csv"))
+    for key,tol in [("cross",1e-18),("low",1e-10),("net",1e-18),("point",1e-10)]:
+        check(data,key,direct["results"][key]["value"],tol)
+
+
+def compare_periodic(trials=12):
+    # The trace forces ordinary wave propagation. Compare against the
+    # geometric algorithm including arbitrary clipped windows and both signs.
+    random = Random(45)
+    with TemporaryDirectory() as directory:
+        for i in range(trials):
+            m = random.choice([1,2,4,8])
+            rs = random.choice([5,50,75,150,300])
+            rl = random.choice([15,25,100,150,321])
+            delay = random.randint(0,2000)
+            stop = random.randint(4,12)*2000*m+delay
+            deck = f"""Vd d 0 pulse(-.25 1 {delay}p 137p 193p 260p {2*m}n)
+Rs d a {rs}
+T1 a 0 b 0 td=1n z0=50
+Rl b 0 {rl}
+.tran to={stop}p
+"""
+            for j,probe in enumerate(["v(d)", "v(a)", "v(b)", "v(a,d)", "v(0,b)", "i(Vd)"]):
+                left = random.randint(0,stop-1)
+                right = random.randint(left+1,stop)
+                window = f"from={left}p to={right}p"
+                level = -.0007 if j == 5 else .084
+                for name, op in [("lo","min"),("hi","max"),("area","integral"),
+                                 ("up",f"rise=2 level={level}"),("down",f"fall=1 level={level}")]:
+                    deck += f".measure {name}{j} {probe} {op} {window}\n"
+                deck += f".measure sample{j} {probe} at={left}p\n"
+            deck += ".measure miss v(b) rise=7 level=8\n"
+            fast = run(deck, status="incomplete")
+            direct = run(deck, options=("--trace", Path(directory)/f"{i}.csv"), status="incomplete")
+            if (fast["stats"]["method"], direct["stats"]["method"]) != ("line-periodic","line-pwl"):
+                raise ValueError(deck)
+            for key,answer in direct["results"].items():
+                if fast["results"][key]["status"] != answer["status"]:
+                    raise ValueError(f"case {i} status mismatch {key}, {deck}")
+                if "value" in answer:
+                    tol = {"s":1e-19,"A":1e-11,"V":1e-9,"C":1e-18,"V*s":1e-16}[answer["unit"]]
+                    check(fast,key,answer["value"],tol)
+
+
+def controls():
+    deck = RAMP + ".tran to=1 maxsteps=10\n.measure final v(b) at=1\n"
+    answer = run(deck, "T1.td=1.2n", "T1.z0=50", "Rl.r=50")
+    check(answer, "final", .5)
+    limited = run(deck.replace("maxsteps=10", "maxsteps=2"), status="failed")
+    if limited["error"]["code"] != "E_STEPS":
+        raise ValueError(limited)
+    # Both physical corners would land on a single binary64 timestamp.
+    tiny = RAMP.replace("0.5n 0 0.6n", "1p 0 1.0000000001p")
+    for option in [(), ("--generic",)]:
+        result = run(tiny + ".tran to=2m\n", "T1.td=1m", options=option, status="failed")
+        if result["error"]["code"] != "E_TIME_RESOLUTION":
+            raise ValueError(result)
+
+    with TemporaryDirectory() as directory:
+        trace = Path(directory) / "trace.csv"
+        run(RAMP + ".tran to=4n maxstep=123p\n", options=("--trace", trace))
+        with trace.open() as f:
+            rows = list(csv.reader(f))[1:]
+        times = [float(row[0]) for row in rows]
+        if times[0] != 0 or times[-1] != 4e-9 or any(
+                not (0 < b-a < 123.0001e-12) for a,b in zip(times,times[1:])):
+            raise ValueError(f"invalid trace grid {times[:10]}")
+
+
+if __name__ == "__main__":
+    try:
+        reflections()
+        topology()
+        biased_coil()
+        storage()
+        controls()
+        periodic()
+        detuned()
+        compare_periodic()
+    except Exception:
+        print(f"Replay with python3 tests/line/check.py {MIRCH}", file=sys.stderr)
+        raise

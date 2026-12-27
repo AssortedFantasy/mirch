@@ -1,0 +1,22 @@
+* Synchronous buck with floating upper gate and explicit body diodes
+Vin vin 0 12
+Vgate_hi gh sw pulse(0 10 0 10n 10n 400n 1u)
+Vgate_lo gl 0 pulse(10 0 0 10n 10n 420n 1u)
+Mhi vin gh sw sw nfet w=20m l=1u
+Mlo sw gl 0 0 nfet w=20m l=1u
+Dlo 0 sw dmod
+Dhi sw vin dmod
+L1 sw lx 10u
+Rl lx out 0.05
+Cout out esr 10u
+Resr esr 0 0.02
+Rload out 0 5
+.model nfet nmos (level=1 vto=2.0 kp=100u lambda=0.01 cgs=500p cgd=200p)
+.model dmod d (is=1e-12 n=1.1)
+
+.tran to=20u maxstep=5n rtol=1e-5 atol=1e-8
+.measure vout_end v(out) at=20u
+.measure vout_max v(out) max from=15u to=20u
+.measure vout_min v(out) min from=15u to=20u
+.measure il_max i(L1) max from=15u to=20u
+.end

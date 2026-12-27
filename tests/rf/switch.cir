@@ -1,0 +1,15 @@
+* One bidirectional MOS switch with a shared grounded load.
+Vrf in 0 tone(0 10m 101Meg 30)
+Vlo lo 0 tone(0.45 0.4 100Meg -60)
+M1 in lo out 0 nsw w=10u l=1u
+.model nsw nmos (level=1 vto=0.45 kp=500u lambda=0.04)
+R1 out 0 1k
+C1 out 0 159.15494309189535p
+.hb freq=100Meg harmonics=7 freq2=101Meg harmonics2=2
+.measure if_real v(out) real k=-1 l=1
+.measure if_imag v(out) imag k=-1 l=1
+.measure spur_real v(out) real k=3 l=-1
+.measure spur_imag v(out) imag k=3 l=-1
+.measure dc v(out) real
+.measure rf v(out) mag k=0 l=1
+.end

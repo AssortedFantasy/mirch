@@ -1,0 +1,13 @@
+* Change Vcopy.dc to 10m or -10m. Positive drain currents are ref and -copy.
+.model nmod nmos (level=1 vto=0.45 kp=200u lambda=0.04)
+Iref 0 g 10u
+Vref g d 0
+Mref d g 0 0 nmod w=1u l=180n
+E1 c 0 g 0 1
+Vcopy b c 0m
+Mcopy b g 0 0 nmod w=1u l=180n
+.op
+.measure gate v(g)
+.measure ref i(Vref)
+.measure copy i(Vcopy)
+.end

@@ -1,0 +1,149 @@
+Vdd vdd 0 1.8
+.model nm nmos (level=1 vto=.45 kp=200u lambda=.04)
+.model pm pmos (level=1 vto=-.5 kp=100u lambda=.025)
+Va0 a0 0 1.8
+Va1 a1 0 1.8
+Vb0 b0 0 pwl(0 0 500p 0 600p 1.8 3300p 1.8 3400p 0)
+Vb1 b1 0 pwl(0 0 1900p 0 2000p 1.8 4700p 1.8 4800p 0)
+Mp0p0 p0 a0 vdd vdd pm w=1.7u l=180n
+Mp0p1 p0 b0 vdd vdd pm w=1.7u l=180n
+Mp0n0 p0 a0 mp0 0 nm w=2u l=180n
+Mp0n1 mp0 b0 0 0 nm w=2u l=180n
+Cp0 p0 0 10f ic=1.8
+Cmp0 mp0 0 5f ic=1.8
+Mu0p0 u0 a0 vdd vdd pm w=1.7u l=180n
+Mu0p1 u0 p0 vdd vdd pm w=1.7u l=180n
+Mu0n0 u0 a0 mu0 0 nm w=2u l=180n
+Mu0n1 mu0 p0 0 0 nm w=2u l=180n
+Cu0 u0 0 10f ic=0
+Cmu0 mu0 0 5f ic=0
+Mv0p0 v0 b0 vdd vdd pm w=1.7u l=180n
+Mv0p1 v0 p0 vdd vdd pm w=1.7u l=180n
+Mv0n0 v0 b0 mv0 0 nm w=2u l=180n
+Mv0n1 mv0 p0 0 0 nm w=2u l=180n
+Cv0 v0 0 10f ic=1.8
+Cmv0 mv0 0 5f ic=0
+Ms0p0 s0 u0 vdd vdd pm w=1.7u l=180n
+Ms0p1 s0 v0 vdd vdd pm w=1.7u l=180n
+Ms0n0 s0 u0 ms0 0 nm w=2u l=180n
+Ms0n1 ms0 v0 0 0 nm w=2u l=180n
+Cs0 s0 0 10f ic=1.8
+Cms0 ms0 0 5f ic=0
+Mc0p0 c0 p0 vdd vdd pm w=1.7u l=180n
+Mc0p1 c0 p0 vdd vdd pm w=1.7u l=180n
+Mc0n0 c0 p0 mc0 0 nm w=2u l=180n
+Mc0n1 mc0 p0 0 0 nm w=2u l=180n
+Cc0 c0 0 10f ic=0
+Cmc0 mc0 0 5f ic=0
+Mp1p0 p1 a1 vdd vdd pm w=1.7u l=180n
+Mp1p1 p1 b1 vdd vdd pm w=1.7u l=180n
+Mp1n0 p1 a1 mp1 0 nm w=2u l=180n
+Mp1n1 mp1 b1 0 0 nm w=2u l=180n
+Cp1 p1 0 10f ic=1.8
+Cmp1 mp1 0 5f ic=1.8
+Mu1p0 u1 a1 vdd vdd pm w=1.7u l=180n
+Mu1p1 u1 p1 vdd vdd pm w=1.7u l=180n
+Mu1n0 u1 a1 mu1 0 nm w=2u l=180n
+Mu1n1 mu1 p1 0 0 nm w=2u l=180n
+Cu1 u1 0 10f ic=0
+Cmu1 mu1 0 5f ic=0
+Mv1p0 v1 b1 vdd vdd pm w=1.7u l=180n
+Mv1p1 v1 p1 vdd vdd pm w=1.7u l=180n
+Mv1n0 v1 b1 mv1 0 nm w=2u l=180n
+Mv1n1 mv1 p1 0 0 nm w=2u l=180n
+Cv1 v1 0 10f ic=1.8
+Cmv1 mv1 0 5f ic=0
+Mx1p0 x1 u1 vdd vdd pm w=1.7u l=180n
+Mx1p1 x1 v1 vdd vdd pm w=1.7u l=180n
+Mx1n0 x1 u1 mx1 0 nm w=2u l=180n
+Mx1n1 mx1 v1 0 0 nm w=2u l=180n
+Cx1 x1 0 10f ic=1.8
+Cmx1 mx1 0 5f ic=0
+Mq1p0 q1 x1 vdd vdd pm w=1.7u l=180n
+Mq1p1 q1 c0 vdd vdd pm w=1.7u l=180n
+Mq1n0 q1 x1 mq1 0 nm w=2u l=180n
+Mq1n1 mq1 c0 0 0 nm w=2u l=180n
+Cq1 q1 0 10f ic=1.8
+Cmq1 mq1 0 5f ic=1.8
+Mr1p0 r1 x1 vdd vdd pm w=1.7u l=180n
+Mr1p1 r1 q1 vdd vdd pm w=1.7u l=180n
+Mr1n0 r1 x1 mr1 0 nm w=2u l=180n
+Mr1n1 mr1 q1 0 0 nm w=2u l=180n
+Cr1 r1 0 10f ic=0
+Cmr1 mr1 0 5f ic=0
+Mt1p0 t1 c0 vdd vdd pm w=1.7u l=180n
+Mt1p1 t1 q1 vdd vdd pm w=1.7u l=180n
+Mt1n0 t1 c0 mt1 0 nm w=2u l=180n
+Mt1n1 mt1 q1 0 0 nm w=2u l=180n
+Ct1 t1 0 10f ic=1.8
+Cmt1 mt1 0 5f ic=0
+Ms1p0 s1 r1 vdd vdd pm w=1.7u l=180n
+Ms1p1 s1 t1 vdd vdd pm w=1.7u l=180n
+Ms1n0 s1 r1 ms1 0 nm w=2u l=180n
+Ms1n1 ms1 t1 0 0 nm w=2u l=180n
+Cs1 s1 0 10f ic=1.8
+Cms1 ms1 0 5f ic=0
+Mc1p0 c1 p1 vdd vdd pm w=1.7u l=180n
+Mc1p1 c1 q1 vdd vdd pm w=1.7u l=180n
+Mc1n0 c1 p1 mc1 0 nm w=2u l=180n
+Mc1n1 mc1 q1 0 0 nm w=2u l=180n
+Cc1 c1 0 10f ic=0
+Cmc1 mc1 0 5f ic=0
+.tran to=6100p init=given maxstep=10p rtol=0.001 atol=1e-05
+.measure q0 i(Vdd) integral from=500p to=1900p
+.measure s0w0rail v(s0) at=1900p
+.measure s0w0t20 v(s0) fall=1 level=0.36 from=500p to=1900p
+.measure s0w0t50 v(s0) fall=1 level=0.9 from=500p to=1900p
+.measure s0w0t80 v(s0) fall=1 level=1.44 from=500p to=1900p
+.measure s1w0rail v(s1) at=1900p
+.measure s1w0t20 v(s1) fall=1 level=0.36 from=500p to=1900p
+.measure s1w0t50 v(s1) fall=1 level=0.9 from=500p to=1900p
+.measure s1w0t80 v(s1) fall=1 level=1.44 from=500p to=1900p
+.measure c0w0rail v(c0) at=1900p
+.measure c0w0t20 v(c0) rise=1 level=0.36 from=500p to=1900p
+.measure c0w0t50 v(c0) rise=1 level=0.9 from=500p to=1900p
+.measure c0w0t80 v(c0) rise=1 level=1.44 from=500p to=1900p
+.measure c1w0rail v(c1) at=1900p
+.measure c1w0t20 v(c1) rise=1 level=0.36 from=500p to=1900p
+.measure c1w0t50 v(c1) rise=1 level=0.9 from=500p to=1900p
+.measure c1w0t80 v(c1) rise=1 level=1.44 from=500p to=1900p
+.measure q1 i(Vdd) integral from=1900p to=3300p
+.measure s0w1rail v(s0) at=3300p
+.measure s0w1glitch v(s0) max from=1900p to=3300p
+.measure s1w1rail v(s1) at=3300p
+.measure s1w1t20 v(s1) rise=1 level=0.36 from=1900p to=3300p
+.measure s1w1t50 v(s1) rise=1 level=0.9 from=1900p to=3300p
+.measure s1w1t80 v(s1) rise=1 level=1.44 from=1900p to=3300p
+.measure c0w1rail v(c0) at=3300p
+.measure c0w1glitch v(c0) min from=1900p to=3300p
+.measure c1w1rail v(c1) at=3300p
+.measure c1w1glitch v(c1) min from=1900p to=3300p
+.measure q2 i(Vdd) integral from=3300p to=4700p
+.measure s0w2rail v(s0) at=4700p
+.measure s0w2t20 v(s0) rise=1 level=0.36 from=3300p to=4700p
+.measure s0w2t50 v(s0) rise=1 level=0.9 from=3300p to=4700p
+.measure s0w2t80 v(s0) rise=1 level=1.44 from=3300p to=4700p
+.measure s1w2rail v(s1) at=4700p
+.measure s1w2t20 v(s1) fall=1 level=0.36 from=3300p to=4700p
+.measure s1w2t50 v(s1) fall=1 level=0.9 from=3300p to=4700p
+.measure s1w2t80 v(s1) fall=1 level=1.44 from=3300p to=4700p
+.measure c0w2rail v(c0) at=4700p
+.measure c0w2t20 v(c0) fall=1 level=0.36 from=3300p to=4700p
+.measure c0w2t50 v(c0) fall=1 level=0.9 from=3300p to=4700p
+.measure c0w2t80 v(c0) fall=1 level=1.44 from=3300p to=4700p
+.measure c1w2rail v(c1) at=4700p
+.measure c1w2glitch v(c1) min from=3300p to=4700p
+.measure q3 i(Vdd) integral from=4700p to=6100p
+.measure s0w3rail v(s0) at=6100p
+.measure s0w3glitch v(s0) min from=4700p to=6100p
+.measure s1w3rail v(s1) at=6100p
+.measure s1w3t20 v(s1) rise=1 level=0.36 from=4700p to=6100p
+.measure s1w3t50 v(s1) rise=1 level=0.9 from=4700p to=6100p
+.measure s1w3t80 v(s1) rise=1 level=1.44 from=4700p to=6100p
+.measure c0w3rail v(c0) at=6100p
+.measure c0w3glitch v(c0) max from=4700p to=6100p
+.measure c1w3rail v(c1) at=6100p
+.measure c1w3t20 v(c1) fall=1 level=0.36 from=4700p to=6100p
+.measure c1w3t50 v(c1) fall=1 level=0.9 from=4700p to=6100p
+.measure c1w3t80 v(c1) fall=1 level=1.44 from=4700p to=6100p
+.end

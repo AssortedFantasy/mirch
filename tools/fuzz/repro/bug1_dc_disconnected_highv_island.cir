@@ -1,0 +1,12 @@
+.model dmod d (is=9.957e-10 n=1.773)
+V1 in 0 -2.653
+R1 in a 793.3
+R2 a 0 16289
+D1 a 0 dmod
+D2 0 a dmod
+V_iso iso_ref 0 500
+R_iso iso_ref iso_out 10k
+R_iso2 iso_out 0 10k
+.op
+.measure va v(a)
+.end

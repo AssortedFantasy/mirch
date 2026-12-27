@@ -1,0 +1,20 @@
+#pragma once
+
+#include "frontend.hpp"
+#include "simulate.hpp"
+
+namespace mirch {
+
+// Collect just the fingerprints while the parser owns the exact input bytes.
+// Construct one per request, and publish only after an entire binding succeeds.
+class RunRecord {
+    vector<string> files;
+public:
+    void observe(InputSpec&);
+    string encode(const InputSpec&, const BoundCase&, const Request&, const string& module) const;
+};
+
+#ifdef MIRCH_OSDI
+string load_recorded_module(const string& path);
+#endif
+} // namespace mirch

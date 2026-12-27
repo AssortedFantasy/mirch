@@ -1,0 +1,10 @@
+Vbase base 0 400
+Vg g base pwl(0 0.49 1n 0.51)
+Vd d base pwl(0 0.02 1n 0)
+Mn d g base base nominal w=100u l=1u
+.model nominal nmos (level=1 kp=10m vto=0.5)
+.tran to=1n
+.measure peak i(Vd) min
+.measure enter i(Vd) fall=1 level=-8u
+.measure exit i(Vd) rise=1 level=-8u
+.measure charge i(Vd) integral

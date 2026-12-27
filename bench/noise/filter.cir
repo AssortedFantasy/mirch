@@ -1,0 +1,7 @@
+* Divider with a 5 ms time constant
+V1 in 0 0 ac 1
+R1 in out 10k
+R2 out 0 10k
+C1 out 0 1u
+.ac freq=1
+.measure noise v(out) mag

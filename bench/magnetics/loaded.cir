@@ -1,0 +1,19 @@
+* Synthetic 2:1 transformer. Both dotted pins appear first.
+.param hz=50 ballast=1.1 load=4 coupling=.98
+Vdrive in 0 ac 12
+Rsource in z .4
+Rballast z a {ballast}
+Rp a p .6
+Lp p 0 100m
+Ls s ref 25m
+Kiron Lp Ls {coupling}
+Rs s out .15
+Rload out ref {load}
+* Force the secondary common mode and check for return current.
+Vref ref 0 7 ac 3
+.ac freq={hz}
+.measure output v(out,ref) mag
+.measure phase v(out,ref) phase
+.measure primary i(Lp) mag
+.measure isolation i(Vref) mag
+.end

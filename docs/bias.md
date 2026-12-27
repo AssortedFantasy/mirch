@@ -1,0 +1,105 @@
+# Find a bias fault
+
+A [two-transistor mirror](../tests/bias/mirror.cir) has a 90 µA reference.
+Its output transistor carries just 50 µA. Compare the devices and change
+one load without editing the deck.
+
+```sh
+out/mirch bias tests/bias/mirror.cir
+out/mirch bias tests/bias/mirror.cir Mout
+out/mirch bias tests/bias/mirror.cir Mout Rload.r=5k
+out/mirch bias tests/bias/mirror.cir Mout --json | jq '.devices.Mout | [.region,.vds,.terminals.d.i]'
+```
+
+| Load | Vgs | Vds | Vdsat | Id | gm | Level 1 region |
+|---|---|---|---|---|---|---|
+| 20 kΩ | 1 V | 0.20 V | 0.60 V | 50 µA | 100 µS | triode |
+| 5 kΩ | 1 V | 0.75 V | 0.60 V | 90 µA | 300 µS | saturation |
+
+At 90 µA the 20 kΩ load alone would need 1.8 V from a 1.2 V supply.
+Reducing the load leaves enough voltage for saturation. This example
+uses a synthetic square-law model with zero channel-length modulation.
+
+## Scope
+
+`mirch bias DECK [DEVICE] [NAME=VALUE ...] [--json]` solves one DC
+equilibrium. With no device name it shows **all node voltages and
+devices**, including ground. A device name selects just that part and its
+nodes. Use qualified instance paths in a hierarchy. [Checked
+designs](language.md) use case-sensitive names and support
+`--experiment NAME`. [Native](native.md) names match case-insensitively.
+Use `-` for standard input. The [compact build](models.md) accepts a
+trusted `--osdi FILE` before the command or among its arguments.
+
+The deck still needs a valid analysis. Bias freezes sources and
+time-varying storage at time zero, ignores transient initial conditions
+and solves independently of the deck's measurement list. This can give
+a different state from the first sample of a discharged or precharged
+transient. A DC root alone establishes neither stability nor uniqueness.
+Distributed AC cascades have no DC readout. A failed solve or unsupported
+model exits nonzero with a diagnostic and no partial device list.
+
+## Signs and units
+
+JSON preserves double precision. `nodes` maps names to volts.
+When a [small drop needs extra precision](../tests/dc/README.md#small-voltage-drops-on-high-rails),
+the solver keeps those bits for terminal currents and voltage differences.
+Subtracting separately reported node voltages can lose the drop.
+`devices` maps instance names to the following data.
+
+- `terminals` maps each pin to its `node`, voltage `v` in V, DC current
+  `i` in A and stored electrical charge `q` in C. Current is **positive
+  into that pin**. A supply delivering power typically has negative
+  `terminals.p.i`. A capacitor carries zero DC current even when charged.
+  T lines report currents at both ports and omit distributed charge.
+- Pins use `p,n`, with `cp,cn` for control inputs. T uses `p1,n1,p2,n2`.
+  MOS uses `d,g,s,b` and BJT uses `c,b,e,s` with substrate last.
+  Voltage drops use first pin minus second, including on PMOS and PNP.
+  For ordinary two-terminal parts `v` is the drop. `v2` is the drop at a
+  control input or the far port.
+- `internal` maps private electrical nodes to volts and coulombs. Include
+  these nodes when summing charge. A resistive contact can carry current
+  while its charge sits entirely on the far side of the resistor. BJT
+  series resistors are included with the transistor. A thermal diode's
+  `rise` is its junction temperature rise in K. `temp_c` is ambient °C.
+  A [parallel block](../tests/parser/README.md) reports aggregate flows
+  for the represented copies.
+- MOS `w,l` are metres. CMG uses `nfin` and `l`. `m`, `nf` and bipolar
+  `area` are dimensionless multipliers or counts. The type gives polarity.
+  Level 1 reports the active-end threshold `vth`, overdrive and saturation
+  voltage in n-channel coordinates, accounting for body bias and reversal.
+  Its `region` follows the exact branch of the level 1 law.
+- BSIM4 reports its own `vth`, `vdsat` and `intrinsic_vds` in n-channel
+  coordinates. For a normally oriented PMOS, `vds` is negative and
+  `intrinsic_vds` is positive. The latter includes contact drops and
+  changes sign on reversal. `saturation_margin` is
+  `abs(intrinsic_vds) - vdsat`. A negative value means insufficient
+  intrinsic drain voltage to meet this criterion. Smooth compact laws
+  get no discrete region label. CMG and the EKV-like law omit threshold
+  and saturation voltages.
+- Conductances use S. MOS `gm,gds,gmb` are the signed derivatives of
+  **external drain current** with respect to gate, drain and body
+  voltage. `gm_over_id` in 1/V is omitted at zero drain current. BJT
+  `gm,go` are collector current derivatives with respect to base and
+  collector voltage. Other external terminal voltages stay fixed.
+  Tied and grounded pins stay independent for these local derivatives.
+  MOS `cgs,cgd` in F are the negatives of the low-frequency gate
+  admittance coefficients for source and drain drive.
+
+## How to check it
+
+[Readout](../src/bias.cpp) evaluates the device at the converged bias,
+assigning a distinct local row to every pin before any circuit-level
+summation. To include contact networks, it eliminates internal rows of
+the local admittance matrix `G + s C` through first order in `s` using
+the same checked linear solver as DC. The conductances come from the
+constant term and the capacitances from the linear term.
+
+`python3 tests/bias/check.py out/mirch` checks current and charge
+conservation, reversal, body and gate ties, external BJT derivatives by
+fresh solves, typed names and failures. [Compact
+checks](../tests/bias/compact.py) run under `make check-models`. They
+compare DC currents, intrinsic BSIM4 voltages and 1 kHz small-signal
+slopes against ngspice 47 with independently driven pins. Cases include
+a reversed hot PMOS and a CMG device with internal gate, drain and
+source nodes. Both simulators use the same underlying compact models.

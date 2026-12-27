@@ -1,0 +1,16 @@
+Vdd vdd 0 1.8
+Vin in 0 pulse(0 1.8 1n 100p 100p 2n 5n)
+.model nmod nmos (level=1 vto=0.45 kp=200u lambda=0.04)
+.model pmod pmos (level=1 vto=-0.45 kp=100u lambda=0.04)
+.include chain.inc
+.param copies=1000000
+.parallel {copies} vdd in
+Xbank in vdd chain
+.endparallel
+.tran to=5n maxstep=10p rtol=1e-5
+.measure rise v(Xbank[42].out) rise=1 level=0.9
+.measure fall v(Xbank[42].out) fall=1 level=0.9
+.measure edited_rise v(Xbank[999999].out) rise=1 level=0.9
+.measure edited_fall v(Xbank[999999].out) fall=1 level=0.9
+.measure charge i(Vdd) integral
+.end

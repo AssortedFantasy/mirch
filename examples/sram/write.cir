@@ -1,0 +1,91 @@
+* 6T SRAM accesses, 1 V nominal supply
+.model dn nmos (level=1 vto=0.3 kp=100u)
+.model up pmos (level=1 vto=-0.3 kp=50u)
+.model sw nmos (level=1 vto=0 kp=10m)
+Vdd dd 0 1
+Vwl wl 0 pwl(0p 0 3100p 0 3110p 1 5110p 1 5120p 0 8320p 0 8330p 1 10330p 1 10340p 0 13540p 0 13550p 1 15550p 1 15560p 0)
+Vpre pre 0 pwl(0p -0.75 2000p -0.75 2001p 1.5 2999p 1.5 3000p -0.75 7220p -0.75 7221p 1.5 8219p 1.5 8220p -0.75 12440p -0.75 12441p 1.5 13439p 1.5 13440p -0.75)
+Vdrive1 drive1 0 pwl(0p -0.75 2000p -0.75 2001p 1.5 2999p 1.5 3000p -0.75 7220p -0.75 7221p 1.5 10439p 1.5 10440p -0.75 12440p -0.75 12441p 1.5 13439p 1.5 13440p -0.75)
+Vdrive0 drive0 0 pwl(0p -0.75 8220p -0.75 8221p 1 10439p 1 10440p -0.75)
+Cb0 b0 0 20f ic=1
+Eb0 gb0 drive1 b0 0 0.5
+Mb0 b0 gb0 dd 0 sw w=1u l=1u
+Cz0 z0 0 20f ic=1
+Ez0 gz0 pre z0 0 0.5
+Mz0 z0 gz0 dd 0 sw w=1u l=1u
+Elz0 lz0 drive0 z0 0 0.5
+Mlz0 z0 lz0 0 0 sw w=1u l=1u
+Cq0_0 q0_0 0 2f ic=0
+Mdq0_0 q0_0 n0_0 0 0 dn w=4u l=1u
+Mpq0_0 q0_0 n0_0 dd dd up w=1u l=1u
+Maq0_0 q0_0 wl b0 0 dn w=2u l=1u
+Cn0_0 n0_0 0 2f ic=1
+Mdn0_0 n0_0 q0_0 0 0 dn w=4u l=1u
+Mpn0_0 n0_0 q0_0 dd dd up w=1u l=1u
+Man0_0 n0_0 wl z0 0 dn w=2u l=1u
+Cq1_0 q1_0 0 2f ic=1
+Mdq1_0 q1_0 n1_0 0 0 dn w=4u l=1u
+Mpq1_0 q1_0 n1_0 dd dd up w=1u l=1u
+Maq1_0 q1_0 0 b0 0 dn w=2u l=1u
+Cn1_0 n1_0 0 2f ic=0
+Mdn1_0 n1_0 q1_0 0 0 dn w=4u l=1u
+Mpn1_0 n1_0 q1_0 dd dd up w=1u l=1u
+Man1_0 n1_0 0 z0 0 dn w=2u l=1u
+Cb1 b1 0 20f ic=1
+Eb1 gb1 pre b1 0 0.5
+Mb1 b1 gb1 dd 0 sw w=1u l=1u
+Cz1 z1 0 20f ic=1
+Ez1 gz1 pre z1 0 0.5
+Mz1 z1 gz1 dd 0 sw w=1u l=1u
+Cq0_1 q0_1 0 2f ic=1
+Mdq0_1 q0_1 n0_1 0 0 dn w=4u l=1u
+Mpq0_1 q0_1 n0_1 dd dd up w=1u l=1u
+Maq0_1 q0_1 wl b1 0 dn w=2u l=1u
+Cn0_1 n0_1 0 2f ic=0
+Mdn0_1 n0_1 q0_1 0 0 dn w=4u l=1u
+Mpn0_1 n0_1 q0_1 dd dd up w=1u l=1u
+Man0_1 n0_1 wl z1 0 dn w=2u l=1u
+Cq1_1 q1_1 0 2f ic=0
+Mdq1_1 q1_1 n1_1 0 0 dn w=4u l=1u
+Mpq1_1 q1_1 n1_1 dd dd up w=1u l=1u
+Maq1_1 q1_1 0 b1 0 dn w=2u l=1u
+Cn1_1 n1_1 0 2f ic=1
+Mdn1_1 n1_1 q1_1 0 0 dn w=4u l=1u
+Mpn1_1 n1_1 q1_1 dd dd up w=1u l=1u
+Man1_1 n1_1 0 z1 0 dn w=2u l=1u
+.tran to=17660p init=given maxstep=10p rtol=0.0001 atol=1e-06
+.measure s0_q0_0 v(q0_0) at=7220p
+.measure s0_n0_0 v(n0_0) at=7220p
+.measure s0_q0_1 v(q0_1) at=7220p
+.measure s0_n0_1 v(n0_1) at=7220p
+.measure s0_q1_0 v(q1_0) at=7220p
+.measure s0_n1_0 v(n1_0) at=7220p
+.measure s0_q1_1 v(q1_1) at=7220p
+.measure s0_n1_1 v(n1_1) at=7220p
+.measure half0 v(n0_1) max from=3100p to=7220p
+.measure quiet0 v(n1_0) max from=2000p to=7220p
+.measure read0 v(z0,b0) rise=1 level=0.1 from=3100p to=5120p
+.measure sense0 v(z0,b0) at=5110p
+.measure s1_q0_0 v(q0_0) at=12440p
+.measure s1_n0_0 v(n0_0) at=12440p
+.measure s1_q0_1 v(q0_1) at=12440p
+.measure s1_n0_1 v(n0_1) at=12440p
+.measure s1_q1_0 v(q1_0) at=12440p
+.measure s1_n1_0 v(n1_0) at=12440p
+.measure s1_q1_1 v(q1_1) at=12440p
+.measure s1_n1_1 v(n1_1) at=12440p
+.measure half1 v(n0_1) max from=8320p to=12440p
+.measure quiet1 v(n1_0) max from=7220p to=12440p
+.measure s2_q0_0 v(q0_0) at=17660p
+.measure s2_n0_0 v(n0_0) at=17660p
+.measure s2_q0_1 v(q0_1) at=17660p
+.measure s2_n0_1 v(n0_1) at=17660p
+.measure s2_q1_0 v(q1_0) at=17660p
+.measure s2_n1_0 v(n1_0) at=17660p
+.measure s2_q1_1 v(q1_1) at=17660p
+.measure s2_n1_1 v(n1_1) at=17660p
+.measure half2 v(n0_1) max from=13540p to=17660p
+.measure quiet2 v(n1_0) max from=12440p to=17660p
+.measure read2 v(b0,z0) rise=1 level=0.1 from=13540p to=15560p
+.measure sense2 v(b0,z0) at=15550p
+.end

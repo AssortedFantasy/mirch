@@ -1,0 +1,34 @@
+# A NAND whose output should stay high while A rises and B stays low.
+# The charge trapped inside the NMOS stack is part of the experiment.
+
+component Nand(a, b, q, vdd, vss; load=10fF) {
+    net z
+    n = NMOS(vto=200mV, kp=400[uA/V^2], lambda=0.02[1/V])
+    p = PMOS(vto=-200mV, kp=100[uA/V^2], lambda=0.02[1/V])
+
+    pullA = MOS(d=q, g=a, s=vdd, b=vdd, model=p, w=500nm, l=1um)
+    pullB = MOS(d=q, g=b, s=vdd, b=vdd, model=p, w=500nm, l=1um)
+    upper = MOS(d=q, g=a, s=z,   b=vss, model=n, w=5um,   l=1um)
+    lower = MOS(d=z, g=b, s=vss, b=vss, model=n, w=5um,   l=1um)
+
+    output = C(q, vss, load)
+    stack = C(z, vss, 50fF)
+}
+
+param supply = 1V
+param trapped = 0V
+
+net rail, input, out
+drive = V(rail, 0, supply)
+edge = V(input, 0, pwl(0s, 0V, 1ns, 0V, 1.02ns, supply))
+gate = Nand(a=input, b=0, q=out, vdd=rail, vss=0)
+
+step = tran(stop=10ns, maxstep=2ps, start=state(
+    gate.output.v=supply,
+    gate.stack.v=trapped
+))
+
+idle = at(step.v(out), 1ns)
+read = at(step.v(out), 1.1ns)
+low = min(step.v(out), from=1ns)
+final = at(step.v(out), 10ns)

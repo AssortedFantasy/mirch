@@ -1,0 +1,11 @@
+* Resonant frequency equals 1e8 rad/s. Q=10000.
+V1 in 0 tone(0 1 15915494.309189534 0)
+L1 in mid 1u
+C1 mid out 100p
+R1 out 0 10m
+.hb freq=15915494.309189534 harmonics=1
+.measure re v(out) real k=1
+.measure im v(out) imag k=1
+.measure amps i(V1) real k=1
+.measure cap v(mid,out) mag k=1
+.end

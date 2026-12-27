@@ -1,0 +1,16 @@
+Check X multiplicity propagation in ngspice
+V1 p 0 1
+.subckt leaf a params: load=1k
+R1 a 0 {load}
+.ends leaf
+.subckt pair a params: tail=1k
+Xfirst a leaf
+Xnext a leaf
+.ends pair
+Xbank p pair m=5
+.control
+op
+print i(v1)
+listing e
+.endc
+.end

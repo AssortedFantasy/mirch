@@ -1,0 +1,272 @@
+"""Run python3 tests/dc/check.py out/mirch to exercise DC proofs and failures."""
+
+import json
+import math
+import subprocess
+import sys
+
+
+def run(binary, deck, expected=None, error=None, *, rel_tol=1e-10, abs_tol=1e-13):
+    proc = subprocess.run([binary, "--generic", "-"], text=True, input=deck,
+                          capture_output=True, timeout=10)
+    data = json.loads(proc.stdout)
+    if error is not None:
+        if proc.returncode <= 0 or data["solve"] != "failed" or data["error"]["code"] != error:
+            raise AssertionError(f"expected {error}, got {data}")
+        return
+    if proc.returncode or data["status"] != "ok":
+        raise AssertionError(f"{deck[:150]} ... {proc.stderr}")
+    for name, target in expected.items():
+        measured = data["results"][name]["value"]
+        if not math.isclose(measured, target, rel_tol=rel_tol, abs_tol=abs_tol):
+            raise AssertionError(f"{name} measured {measured} expected {target}")
+    return data["stats"]
+
+
+def chain(stages, drive, modulation):
+    parts = ["VDD rail 0 1.8", f"Vin n0 0 {drive}",
+             f".model mn nmos (level=1 vto=0.45 kp=200u lambda={modulation})",
+             f".model mp pmos (level=1 vto=-0.45 kp=100u lambda={modulation})"]
+    # Reverse declaration order to expose a single forward pass.
+    for k in reversed(range(stages)):
+        parts += [f"Mn{k} n{k+1} n{k} 0 0 mn w=1u l=180n",
+                  f"Mp{k} n{k+1} n{k} rail rail mp w=2u l=180n"]
+    parts += [".op"] + [f".measure v{k} v(n{k})" for k in range(1, stages+1)]
+    return "\n".join(parts) + "\n"
+
+
+def differential_steps(binary):
+    # Choose the current first, invert Shockley's law, then add a known IR
+    # drop. The split and unsplit resistors have exactly the same endpoints.
+    thermal = 300.15 * 1.380649e-23 / 1.602176634e-19
+    junction = 1.25 * thermal * math.log1p(0.75 / 2e-13)
+    for sign in (-1, 1):
+        i, v = sign * 0.75, sign * junction
+        pins = "a 0" if sign > 0 else "0 a"
+        base = f""".model dmod d (is=2e-13 n=1.25)
+Vdrive in 0 {v+2048*i}
+D1 {pins} dmod
+"""
+        probes = ".op\n.measure drop v(a)\n.measure supply i(Vdrive)\n"
+        expected = {"drop": v, "supply": -i}
+        whole = base + "R1 in a 2048\n"
+        run(binary, whole + probes, expected)
+        run(binary, base + "R1 in mid 768\nR2 mid a 1280\n" +
+            probes + ".measure tap v(mid)\n", {**expected, "tap": v + 1280*i})
+        # A second grounded network must also reach its own bias.
+        run(binary, whole + f"""Vaux ref 0 {sign*4096}
+R3 ref out 30k
+R4 out 0 10k
+""" + probes + ".measure out v(out)\n.measure aux i(Vaux)\n",
+            {**expected, "out": sign*1024, "aux": -sign*4096/40000})
+
+    # At -350 V the usual relative step test permits a 35 nV correction.
+    # Reverse current is -IS, so the shunted divider rises by IS * 1 kOhm.
+    run(binary, """.model dmod d (is=1e-15 n=1)
+V1 in 0 -700
+R1 in a 2k
+R2 a 0 2k
+D1 a 0 dmod
+.op
+.measure va v(a)
+""", {"va": -350 + 1e-12}, rel_tol=1e-14)
+
+    # All three channel terminals move about 1 kV together. At the root
+    # Vgs=1 V, Vds=0.5 V, Id=KP*(Vgs-Vt)^2/2=100 uA. Bulk is inactive.
+    run(binary, """.model mn nmos (level=1 vto=0.5 kp=800u)
+Vbase ref 0 1000
+Vdrain bias ref 0.7
+Vgate ctrl ref 1.1
+Rd bias d 1k
+Rg ctrl g 1k
+Rs s ref 1k
+M1 d g s 0 mn
+.op
+.measure vgs v(g,s)
+.measure vds v(d,s)
+.measure supply i(Vdrain)
+""", {"vgs": 1, "vds": 0.5, "supply": -1e-4})
+
+
+def junction_seed(binary):
+    # Invert an antiparallel pair, including its resistive load. A floating
+    # source fixes the offset between two free nodes throughout the shift.
+    scale = 1.25 * 300.15 * 1.380649e-23 / 1.602176634e-19
+    v = -scale * math.asinh(1e-4 / (2 * 2e-13))
+    total = -1e-4 + v/47000
+    for shift in (0, 10, -100, 1500):
+        run(binary, f""".model dmod d (is=2e-13 n=1.25)
+Vdrive in ref {v+0.25+12000*total}
+R1 in tap 12k
+Voffset tap a 0.25
+R2 a ref 47k
+D1 a ref dmod
+D2 ref a dmod
+Vshift ref 0 {shift}
+.op
+.measure drop v(a,ref)
+.measure tap v(tap,ref)
+.measure load i(Voffset)
+.measure ground i(Vshift)
+""", {"drop": v, "tap": v+0.25, "load": total, "ground": 0})
+
+    # Two equal diodes in series cannot both start unbiased while preserving
+    # their total voltage. Each drops half the imposed voltage at the root.
+    run(binary, """.model dmod d (is=2e-13 n=1.25)
+Vdrive in ref 1.25
+Vshift ref 0 1600
+D1 in a dmod
+D2 a ref dmod
+.op
+.measure drop v(a,ref)
+.measure supply i(Vdrive)
+""", {"drop": 0.625, "supply": -2e-13 * math.expm1(0.625/scale)})
+
+    # A genuinely imposed overvoltage must still fail at full bias.
+    run(binary, """.model dmod d (is=2e-13 n=1.25)
+V1 a 0 100
+D1 a 0 dmod
+.op
+.measure supply i(V1)
+""", error="E_DEVICE")
+
+
+def sub_ulp_drops(binary):
+    # At 1024 V both endpoints round to 1024 in binary64. Directly probing
+    # their difference must still recover 2 ohm * 4 fA. At this magnitude
+    # half the downward spacing of 64-bit-significand voltages is 2^-55 V.
+    load = """V1 in 0 1024
+R1 in b 2
+I1 b 0 4f
+E1 diff 0 in b 1
+G1 0 gout in b 1
+R2 gout 0 1
+.op
+.measure vi v(in)
+.measure vb v(b)
+.measure drop v(in,b)
+.measure supply i(V1)
+.measure diff v(diff)
+.measure gout v(gout)
+"""
+    stats = run(binary, load, {"vi": 1024, "vb": 1024, "drop": 8e-15,
+                               "supply": -4e-15, "diff": 8e-15, "gout": 8e-15},
+                abs_tol=2**-55, rel_tol=0)
+    if stats["method"] != "op-refined":
+        raise AssertionError(f"expected extended precision on 8 fV drop {stats}")
+
+    # Full reverse saturation through 1.5 ohm. The same drop must drive
+    # the nonlinear balance and appear in the requested differential.
+    run(binary, """.model dmod d (is=3.45p n=1)
+V1 in 0 -1024
+R1 in b 1.5
+D1 b 0 dmod
+.op
+.measure drop v(b,in)
+.measure supply i(V1)
+""", {"drop": 1.5 * 3.45e-12, "supply": 3.45e-12}, abs_tol=2**-55)
+
+    # One binary64 ulp at the drain changes the contact current by
+    # 11.1 pA. Only the actual drop gives 10 pA. Starting the transient
+    # also requires the rounded state to fit the transient KCL budget.
+    contact = """V1 in 0 .7
+R1 in out 10u
+I1 out 0 10p
+C1 out 0 2f
+"""
+    run(binary, contact+".op\n.measure drop v(in,out)\n.measure current i(V1)\n",
+        {"drop": 1e-16, "current": -1e-11}, abs_tol=0)
+    for tol in ("1e-6", "1e-12"):
+        run(binary, contact+f""".tran to=2p maxstep=1p rtol=1e-6 atol={tol}
+.measure out v(out) at=2p
+.measure current i(V1) at=0
+""", {"out": .7, "current": -1e-11}, abs_tol=0,
+            error="E_RESIDUAL" if tol=="1e-12" else None)
+
+    # The drop disappears again when even extended precision is exhausted.
+    run(binary, load.replace("1024", "1e24"), error="E_CONVERGENCE")
+
+
+def main(binary):
+    sub_ulp_drops(binary)
+    differential_steps(binary)
+    junction_seed(binary)
+    for drive, modulation in [(0, 0), (1.8, 0.04)]:
+        rails = {f"v{k}": (1.8-drive if k % 2 else drive) for k in range(1, 1025)}
+        stats = run(binary, chain(1024, drive, modulation), rails)
+        if stats["solves"] or stats["newton"]:
+            raise AssertionError(f"unnecessary linear solves on unloaded CMOS chain {stats}")
+
+    # The analog midpoint has both devices conducting. It cannot use the proof.
+    stats = run(binary, chain(1, 0.9, 0.04), {"v1": 0.9})
+    if not stats["solves"]:
+        raise AssertionError("missed CMOS contention")
+    # An off channel has zero current but cannot anchor the drain.
+    run(binary, """Vg g 0 0
+M1 d g 0 0 m
+.model m nmos (level=1 vto=0.45)
+.op
+.measure v v(d)
+""", error="E_SINGULAR")
+
+    # A tiny drop on a large common mode can pass a matrix residual
+    # check even though the physical resistor currents disagree.
+    def divider(series, load):
+        return f'''V1 in 0 1
+R1 in out {series}
+R2 out 0 {load}
+.op
+.measure supply i(V1)
+'''
+    run(binary, divider("1m", "1k"), {"supply": -1/1000.001})
+    # These three drops formerly exceeded the precision of long double.
+    for series, load, amps in [("1e-16", "1", 1), ("1u", "10g", 1e-10), ("1e-7", "1g", 1e-9)]:
+        run(binary, divider(series,load)+".measure drop v(in,out)\n",
+            {"supply": -amps, "drop": 1e-16}, abs_tol=0)
+    for series, load in [("1e-35", "1"), ("1e-26", "10g"), ("1e-27", "1g")]:
+        run(binary, divider(series,load), error="E_CONVERGENCE")
+
+    # Redundant constraints still carry current. One 1 nF capacitor in
+    # parallel with a series pair of 2 nF gives 2 A under a 1 V/ns ramp.
+    caps = """V1 in 0 pwl(0 0 1n 1)
+C1 in 0 1n
+C2 a in 2n
+C3 a 0 2n
+.tran to=1n init=given
+.measure initial i(V1) at=0
+.measure end v(a) at=1n
+"""
+    run(binary, caps, {"initial": -2, "end": 0.5})
+    run(binary, caps.replace("C3 a 0 2n", "C3 a 0 2n ic=1m"), error="E_IC")
+    run(binary, """V1 in 0 5
+L1 in a 100u ic=0
+C1 a 0 2n ic=1
+.tran to=1n init=given
+.measure v v(a) at=0
+.measure current i(L1) at=0
+""", {"v": 1, "current": 0})
+    for devices, code in [("V1 a 0 1\nV2 0 a -1", "E_SINGULAR"),
+                          ("V1 a 0 1\nV2 a 0 2", "E_CONFLICT"),
+                          ("C1 a 0 1n", "E_SINGULAR")]:
+        run(binary, devices + "\n.op\n.measure v v(a)\n", error=code)
+
+    # A single 1 mS -> 10 uS jump once produced near-unit backward
+    # error on n2. The final, unshunted state has no load or rail drop.
+    parts = ["Vhi src 0 1.2", "Rwire src rail 100", "Vin n0 0 0",
+             ".model mn nmos (level=1 vto=.39 gamma=.1 kp=1m)",
+             ".model mp pmos (level=1 vto=-.39 gamma=.1 kp=1m)"]
+    for k in range(6):
+        parts += [f"Mn{k} n{k+1} n{k} 0 0 mn w=1u l=180n",
+                  f"Mp{k} n{k+1} n{k} rail rail mp w=1u l=180n"]
+    parts += [".op", ".measure supply i(Vhi)"]
+    expected = {"supply": 0}
+    for k in range(1, 7):
+        parts.append(f".measure v{k} v(n{k})")
+        expected[f"v{k}"] = 1.2 if k % 2 else 0
+    stats = run(binary, "\n".join(parts) + "\n", expected)
+    if stats["worst_backward_error"] > 1e-10:
+        raise AssertionError(f"inaccurate Newton correction accepted {stats}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

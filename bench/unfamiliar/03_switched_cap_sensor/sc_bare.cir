@@ -1,0 +1,22 @@
+* Switched-capacitor sensor front-end — Bare BSIM4 NMOS sampling switch + NPN BJT buffer
+Vdd vdd 0 1.8
+Vee vee 0 -1.2
+Vsens sens 0 0.6
+Rsrc sens sw_in 200
+Vclk clk 0 pulse(1.8 0 5n 50p 50p 15n 30n)
+Msw hold clk sw_in 0 nch w=4u l=180n nrs=1 nrd=1
+Chold hold 0 50f
+Qbuf vdd hold buf npnbjt area=1
+Rtail buf vee 20k
+Cbuf buf 0 20f
+.model nch nmos (level=54 version=4.8.3 vth0=0.40 u0=0.045 rsh=10)
+.model npnbjt npn (is=5f bf=300 br=4 vaf=80 rb=30 rc=10 re=1 cje=5f cjc=3f tf=50p tr=1n)
+.tran to=10n maxstep=5p rtol=1e-6 atol=1e-9
+.measure v_track v(hold) at=4n
+.measure v_hold_6n v(hold) at=6n
+.measure v_hold_9n v(hold) at=9n
+.measure v_buf_6n v(buf) at=6n
+.measure v_hold_min v(hold) min from=4.9n to=6.5n
+.measure read_min v(hold) min from=6n to=9n
+.measure read_max v(hold) max from=6n to=9n
+.end

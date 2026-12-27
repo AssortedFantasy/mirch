@@ -1,0 +1,10 @@
+V1 in 0 1
+R1 in a 1k
+C1 a 0 1n ic=0
+Ebuf b 0 a 0 1
+R2 b out 2k
+C2 out 0 1n ic=0
+.tran to=2u init=given maxstep=1u rtol=1e-8
+.measure t v(out) rise=1 level=0.25
+.measure sample v(out) at=1u
+.measure charge i(V1) integral

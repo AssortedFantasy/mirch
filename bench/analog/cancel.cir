@@ -1,0 +1,9 @@
+C1 x 0 1 ic=-.5
+C2 y 0 1 ic=1
+Gx 0 x x 0 1
+Gy 0 x y 0 1
+G2 y 0 y 0 1
+I1 0 x 1e-30
+.tran to=70 init=given
+.measure x v(x) at=70
+.measure edge v(x) rise=1 level=.1

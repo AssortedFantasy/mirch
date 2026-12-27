@@ -1,0 +1,13 @@
+# How fast is the transition, and what does this rail deliver during it?
+param supply = 1V
+net src, out
+drive = V(src, 0, supply)
+feed = R(src, out, 1kOhm)
+store = C(out, 0, 1nF)
+
+step = tran(stop=3us, start=discharged)
+transition = elapsed(low, high)
+energy = delivered(drive, charge)
+low = crossings(step.v(out), rising=supply/4).first
+high = crossings(step.v(out), rising=3*supply/4).first
+charge = integral(step.i(drive.p), from=250ns, to=1.5us)

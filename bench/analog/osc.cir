@@ -1,0 +1,9 @@
+* A billion periods of an ideal tank. Phase tolerance depends on representation.
+C1 q 0 100p ic=1
+L1 q 0 1u
+.tran to=63 init=given
+.measure nth v(q) fall=1000000000 level=0
+.measure peak i(L1) max
+.measure valley v(q) min from=62 to=63
+.measure area i(L1) integral
+.measure end v(q) at=63

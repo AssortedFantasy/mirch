@@ -1,0 +1,7 @@
+* At I = Isat, small-signal inductance is L0 / cosh(1)^2.
+I1 0 mid DC 10m AC 1
+L1 mid 0 l0=10u isat=10m rser=1
+.ac freq=159154.94309189535
+.measure resistance v(mid) real
+.measure reactance v(mid) imag
+.end

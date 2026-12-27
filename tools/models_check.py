@@ -1,0 +1,103 @@
+"""Check installed model examples, including relocation without a build toolchain."""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(where, cmd, error=None, offline=False):
+    env = {"PATH": "/nonexistent"} if offline else os.environ
+    result = subprocess.run(cmd, cwd=where, text=True, capture_output=True, env=env, timeout=30)
+    if error is not None:
+        if result.returncode <= 0 or error not in result.stderr:
+            raise ValueError(f"expected {error} from {cmd}, got {result.stderr[:300]}")
+        return
+    if result.returncode or result.stderr:
+        raise ValueError(f"{cmd} failed {result.stderr[:300]}")
+    return json.loads(result.stdout)
+
+
+def check(temp, family, param, ps):
+    kit = ROOT / "out/models" / family
+    copy = temp / (family or "combined")
+    manifest = json.loads((kit/"manifest.json").read_text())
+    for name,digest in manifest["artifacts"].items():
+        (copy/name).parent.mkdir(parents=True,exist_ok=True)
+        shutil.copy2(kit/name,copy/name)
+        if sha256((copy/name).read_bytes()).hexdigest() != digest:
+            raise ValueError(f"artifact hash mismatch for {name}")
+    cmd = [sys.executable, ROOT/"tools/models.py"]
+    if not family:
+        run(temp, [*cmd,"--fet"], error="unrecognized arguments")
+        run(temp, [*cmd,"--sources",temp,"--fetch"], error="not allowed with argument")
+    if family:
+        cmd.append(family)
+    deck = copy/("inverter.cir" if family else "buffer.cir")
+    crossing = "fall_time" if family else "driver_fall"
+    metadata = run(temp,[copy/"mirch","--inspect" if family else "inspect",deck],offline=True)
+    levels = {d["level"] for d in metadata["devices"] if "level" in d}
+    expected = {"bsim4": {54}, "cmg": {111}, "": {54,111}}
+    if levels != expected[family]:
+        raise ValueError(f"mapped {family} to {levels}")
+    moved = run(temp,[copy/"mirch"],offline=True)
+    if (moved["status"] != "ok" or moved["results"] != run(temp,cmd)["results"]
+            or not abs(moved["results"][crossing]["value"]*1e12 - ps) < 0.1):
+        raise ValueError(f"wrong {family} crossing {moved}")
+    changed = run(temp, [*cmd,param])["results"]
+    if changed == moved["results"] or changed != run(temp,[copy/"mirch",deck,param],
+                                                     offline=True)["results"]:
+        raise ValueError(f"{family} overrides failed after relocation")
+    # Only run the new interface checks on rebuilt, self-contained kits.
+    if "mirch_source_sha256" in manifest:
+        if run(temp, [copy/"mirch", "--quantity", "1V"], offline=True) != {"unit": "V", "value": 1}:
+            raise ValueError("library binding leaked into quantity arguments")
+        noise = copy / "noise.cir"
+        noise.write_text("V1 in 0 0 ac 1\nR1 in out 1k\nR2 out 0 1k\n.ac freq=1k\n.measure n v(out) mag\n")
+        if run(temp, [copy/"mirch", "noise", "--input", "V1", noise], offline=True)["source_count"] != 2:
+            raise ValueError("noise after relocation failed")
+        if not family:
+            switched = run(temp, [copy/"mirch", copy/"buffer.mi", "--experiment", "switching"], offline=True)
+            if switched["results"] != moved["results"]:
+                raise ValueError("checked buffer differs after relocation")
+        if "tools/pdk.py" in manifest["artifacts"]:
+            if family != "bsim4":
+                explicit = run(temp, [copy/"mirch", "--osdi", copy/"bsimcmg.osdi", deck],
+                               offline=True)
+                if explicit["results"] != moved["results"]:
+                    raise ValueError("explicit module selection failed after relocation")
+                wrong = copy / "level107.cir"
+                wrong.write_text(".model nf nmos level=107\nVd d 0 1\nM1 d d 0 0 nf l=21n nfin=3\n"
+                                 ".op\n.measure current i(Vd)\n")
+                run(temp, [copy/"mirch", wrong], error="--osdi FILE", offline=True)
+            kits = run(temp, [copy/"mirch", "pdk", "list", "--json"])
+            names = {item["kit"] for item in kits}
+            if not {"gf180", "freepdk45", "ptm-22hp", "asap7"} <= names:
+                raise ValueError("PDK list after relocation failed")
+        decision = run(temp, [copy/"mirch", "compare", ROOT/"examples/filter.mi", "--experiment",
+                              "charge", "--vary", "dut.c", "1nF", "2nF", "--minimize", "rise", "1ns", "--json"])
+        if decision["winner"] != "dut.c=1nF":
+            raise ValueError("compare after relocation failed")
+    # A failed rebuild must preserve the usable kit.
+    run(temp,[*cmd,"--rebuild","--sources",temp/"absent"],"missing")
+    if moved["results"] != run(temp,cmd)["results"]:
+        raise ValueError(f"{family} example changed after failed setup")
+
+
+if __name__ == "__main__":
+    try:
+        with TemporaryDirectory(prefix="model examples ") as directory:
+            examples = [("", "Mfp.nfin=7", 192.821), ("bsim4", "Mp.w=4u", 575.047),
+                        ("cmg", "Mp.nfin=9", 114.437)]
+            installed = [ex for ex in examples if (ROOT/"out/models"/ex[0]/"mirch").exists()]
+            if not installed:
+                raise ValueError("Run python3 tools/models.py first")
+            for example in installed:
+                check(Path(directory), *example)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+        sys.exit(f"Model example check failed. {e}")

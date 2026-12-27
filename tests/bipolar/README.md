@@ -1,0 +1,173 @@
+# Can a faster bipolar switch be trusted?
+
+A design change removes 1 pF from a load but increases reverse transit time
+by 147.8 ps. Which design discharges faster?
+
+At 27 °C design B wins by 0.182 ps in this model. The ordering reverses
+between 27 and 27.01 °C. Anyone who needs one winner over that interval
+should treat the designs as unresolved. More accurate time integration
+alone cannot settle that question.
+
+This example uses synthetic cards and a deliberately close tradeoff. Run
+the following from the project root.
+
+```sh
+make -s out/mirch out/check-bipolar
+out/check-bipolar
+python3 tests/bipolar/check.py out/mirch --report
+```
+
+## A benchmark with an exact answer for the change
+
+Tie a transistor's collector and emitter to ground. Both junctions see
+the same positive base voltage. Drive the base at 1 mA, then sink 50 µA.
+Measure the time **between** two falling crossings after the ramp. The
+history before the upper crossing drops out of this scalar problem.
+
+The [generator](check.py) uses a 20 pF load and 1 ns reverse transit time
+in design A, and 19 pF and 1.1478 ns in B. Both devices have a forward
+transit time of 200 ps. The thresholds are 0.6575572335519461 V and
+0.5800728669252809 V. These correspond to base currents of 200 and 10 µA
+at 27 °C.
+
+Set `NF=NR=1`, zero leakage, and let a = 1/BF + 1/BR. The junction
+current J = IS × (exp(V/VT) − 1) gives base current I = aJ. Write P for
+the constant pull-down current. Charge balance gives
+
+```text
+−(P + I) dt = C dV + (TF + TR) dJ
+dV = VT dI / (I + a IS)
+```
+
+Integrating between the two thresholds gives an affine duration in C and
+transit time. With H and L the base currents at the high and low thresholds,
+
+```text
+w = log((H + P)/(L + P))
+α = (Vhigh − Vlow − VT w)/(P − a IS)
+β = w/a
+duration = α C + β (TF + TR)
+```
+
+At 27 °C the coefficients are 811.4424106 Ω and 5.48890906. This also
+proves an exact difference for a pure TR change even with arbitrary shared
+depletion and forward storage laws. The extra charge increments are common
+to both integrals. The test repeats that comparison with Early effect,
+high injection, modulated TF, nonlinear junction capacitances and two loads.
+
+| Setting | B minus A at 27 °C | Larger individual timing error |
+| --- | ---: | ---: |
+| Exact | −0.181652 ps | — |
+| rtol=0.001, maxstep=2n | +1.348539 ps | 10.779589 ps |
+| rtol=1e-5, maxstep=2n | −0.206674 ps | 0.047846 ps |
+| rtol=1e-6, maxstep=1n | −0.180649 ps | 0.007681 ps |
+
+The coarsest run passes a 20 ps budget for both measurements while
+choosing the wrong design. The test preserves this example without
+requiring a future solver to repeat the mistake.
+
+Now hold the **voltage** thresholds fixed and change temperature. The
+model changes VT and IS, hence H and L. The exact difference crosses zero
+near 27.0038161 °C. At 27.01 °C it is +0.294357 ps, compared with
++0.294152 ps in the refined simulation. The many digits locate a property
+of the equations. No physical transistor calibration is implied. Even at
+27 °C a 0.224 fF change in differential load can reverse this comparison.
+
+## What the device supports
+
+```text
+Vcc supply 0 5
+Rc supply out 2.2k
+Vin input 0 0.65
+Q1 out input 0 gain area=1
+.model gain npn (is=7f bf=150 vaf=80 rb=25 cje=8p cjc=3p tf=350p tr=15n)
+.op
+.measure output v(out)
+.measure rail i(Vcc)
+```
+
+Use `Qname collector base emitter [substrate] model [area=...]` with
+`.model name npn (...)` or `pnp`. Substrate defaults to ground. The model
+is a level 1 modified Gummel–Poon subset. DC, AC and transient share the
+same terminal currents, charges and derivatives. Use `init=op` or
+[prebias](../prebias/README.md) when the device stores charge.
+
+| Effect | Parameters |
+| --- | --- |
+| Transport, leakage and gain | IS, BF, BR, NF, NR, ISE, NE, ISC, NC |
+| Early effect and high injection | VAF, VAR, IKF, IKR, NKF |
+| Constant series resistances | RC, RB, RE |
+| Depletion charge | CJE, VJE, MJE, CJC, VJC, MJC, FC |
+| Diffusion charge | TF, XTF, VTF, ITF, TR |
+| Substrate | SUBS, ISS, NS, CJS, VJS, MJS |
+| Temperature | TNOM, EG, XTI, XTB and deck `.temp` in °C |
+
+[The card](../../src/bipolar.hpp) lists defaults. [Binding](../../src/bipolar_input.cpp)
+creates ordinary resistor branches at intrinsic terminals and applies
+temperature corrections. Vertical substrate (`subs=1`) connects to the
+internal collector and lateral (`subs=-1`) to the internal base. These
+are the defaults for NPN and PNP respectively. A device area multiplier
+scales all intrinsic currents and charges linearly and divides all three
+series resistances. In particular, doubling area models two identical
+parallel devices even in reverse operation. ngspice 47's default shared
+IS path can scale the reverse saturation current twice for nonunit area.
+The cross-simulator fixtures therefore use area one.
+
+[The evaluator](../../src/bipolar.cpp) uses a continuous cubic reverse tail
+below −3 emission voltages and the thermal constants of ngspice 47.
+Excess phase, current-dependent base resistance, split external-base
+capacitance, quasi-saturation extensions, breakdown and noise parameters
+are unsupported. Unrecognized model options are errors. See the
+[ngspice model description](https://ngspice.sourceforge.io/docs/ngspice-html-manual/manual.xhtml#magicparlabel-9009)
+for background.
+
+## What a second simulator can check
+
+```sh
+python3 tests/bipolar/circuits.py out/mirch /path/to/ngspice-47 --report
+```
+
+The [amplifier](cases/amplifier.cir) tests both polarities at −40, 27 and
+125 °C. Compare the DC operating point, complex gain and input current
+from 1 Hz through 100 MHz. An independent centered DC perturbation checks
+the low-frequency gain. The [switch](cases/switch.cir) checks the effect
+of stored reverse charge. At TR=0 and 15 ns the turn-off delays were
+38.914336 and 113.055871 ns. The 5 V rail delivered 6.7734 and 8.5952 nJ
+respectively over 600 ns. Across both Mirch settings, turn-on and turn-off
+crossings differed from the 25 ps maximum-step ngspice reference by at
+most 0.075 ps. [The script](circuits.py) also checks reference refinement,
+voltage, peak base extraction current and integrated rail charge.
+
+The [device checks](check.cpp) independently test terminal conservation,
+charge and current derivatives, polarity and area across 72 combinations
+of bias, geometry, substrate orientation and temperature. None of these
+checks validate a particular process or measured part.
+
+## When the reference itself needs checking
+
+Should doubling the emitter area give the same base current as putting
+two unit devices in parallel? Reverse the usual active bias. Set both
+base and emitter to 0.6 V, collector to zero, IS to 7 fA and BR to 4.
+With no leakage the unit base current is IS × expm1(0.6 / VT) / BR.
+
+| Engine | Unit base current | Two unit devices | One device, area 2 |
+| --- | ---: | ---: | ---: |
+| Mirch | 20.775935 µA | 41.551870 µA | 41.551870 µA |
+| ngspice 47 | 20.775935 µA | 41.551870 µA | 83.103740 µA |
+| Xyce 7.10.0 | 20.789554 µA | 41.579108 µA | 41.579108 µA |
+
+All three agree with the unit-current equation using their respective
+thermal constants. Xyce's slight offset follows from the k/q ratio in
+`N_DEV_Const.h`. The ratio between area 2 and two copies cancels those
+constants entirely. In the shared-IS path of ngspice 47's `bjttemp.c`,
+the reverse saturation current inherits the area-scaled saturation
+current and is then multiplied by junction area. The usual unit-area
+test would miss this. Switching to forward bias restores the expected
+ratio in all three engines.
+
+The [replay](area.py) returns nonzero on any discrepancy, including
+the one above. Omit the reference paths to check Mirch alone.
+
+```sh
+python3 tests/bipolar/area.py out/mirch --ngspice /path/to/ngspice-47 --xyce /path/to/Xyce-7.10.0
+```

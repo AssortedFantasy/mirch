@@ -1,0 +1,48 @@
+# A bulk MOS driver feeds a FinFET receiver. Separate supplies let us
+# measure switching charge and small-signal current at each rail.
+models process from "cards/buffer.cir"
+
+component Buffer(input, output, bulk, fin, ref; width=1um, fins=3) {
+    net mid
+    fn = MOS(d=output, g=mid, s=ref, b=ref, model=process.nf, l=30nm, nfin=fins)
+    bp = MOS(d=mid, g=input, s=bulk, b=bulk, model=process.pb,
+             w=2*width, l=180nm, nrs=1, nrd=1)
+    fp = MOS(d=output, g=mid, s=fin, b=fin, model=process.pf, l=30nm, nfin=5)
+    bn = MOS(d=mid, g=input, s=ref, b=ref, model=process.nb,
+             w=width, l=180nm, nrs=1, nrd=1)
+
+    load = C(output, ref, 2fF)
+    wire = C(mid, ref, 1fF)
+    feedback = C(mid, output, 0.2fF)
+}
+
+net vdd, rail, input, out
+bulk = V(vdd, 0, 800mV)
+fin = V(rail, 0, 800mV)
+dut = Buffer(input=input, output=out, bulk=vdd, fin=rail, ref=0)
+
+experiment switching {
+    drive = V(input, 0, pulse(0V, 800mV, 100ps, 30ps, 30ps, 350ps, 1ns))
+    step = tran(stop=850ps, start=dc, maxstep=1ps)
+
+    driver_fall = crossings(step.v(dut.mid), falling=400mV).first
+    output_rise = crossings(step.v(out), rising=400mV).first
+    output_fall = crossings(step.v(out), falling=400mV).first
+    driver_rise = crossings(step.v(dut.mid), rising=400mV).first
+    bulk_charge = integral(step.i(bulk.p))
+    fin_charge = integral(step.i(fin.p))
+}
+
+experiment response {
+    drive = V(input, 0, 410mV, ac=1V)
+    tone = ac(freq=1GHz)
+
+    midreal = real(tone.v(dut.mid))
+    midimag = imag(tone.v(dut.mid))
+    outreal = real(tone.v(out))
+    outimag = imag(tone.v(out))
+    bulkreal = real(tone.i(bulk.p))
+    bulkimag = imag(tone.i(bulk.p))
+    finreal = real(tone.i(fin.p))
+    finimag = imag(tone.i(fin.p))
+}

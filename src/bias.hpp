@@ -1,0 +1,42 @@
+#pragma once
+
+#include "dc.hpp"
+
+namespace mirch {
+
+// Retain each T branch current into the near port in device order.
+Vec line_op(const Circuit&, Stats&, Vec& near);
+
+// The electrical rows of one device before projecting onto circuit nodes.
+// External pin order follows the card, even with ground or tied pins.
+struct BiasPoint {
+    string type, law, region, version;
+    struct Pin {
+        string name, node;
+        double v, i, q;
+    };
+    vector<Pin> terminals;
+    vector<Pin> internal;
+    struct Field {
+        const char* name;
+        double value;
+        const char* unit;
+    };
+    vector<Field> fields;
+};
+
+struct BiasSolution {
+    const Circuit& circuit;
+    Vec x, line_current;
+    DCNodes wide;
+    vector<bool> thermal;
+    // Generated BJT contact resistors, indexed by their private node.
+    vector<const Device*> contact;
+    explicit BiasSolution(const Circuit& circuit);
+    BiasPoint read(size_t index) const;
+};
+
+bool bipolar_contact(const Device&);
+int bias_cli(int argc, char** argv, string library);
+
+} // namespace mirch

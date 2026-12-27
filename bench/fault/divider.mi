@@ -1,0 +1,17 @@
+# A 1 mV output with a midpoint 500 kOhm from either supply.
+component Divider(input, output, ref) {
+    net mid
+    Feed = R(input, mid, 500kOhm)
+    feed = R(mid, output, 499kOhm)
+    load = R(output, ref, 1kOhm)
+}
+
+net rail, out
+supply = V(rail, 0, 1V)
+dut = Divider(input=rail, output=out, ref=0)
+
+experiment operating {
+    bias = op()
+    output = bias.v(dut.output)
+    midpoint = bias.v(dut.mid)
+}

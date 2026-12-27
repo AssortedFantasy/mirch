@@ -1,0 +1,8 @@
+Sensor input settling after a 20 ns ramp
+Vstep source 0 pulse(0 1 100n 20n 20n 10u 25u)
+Rlead source sense 1k
+Cload sense 0 1nF
+.tran 10n 5u
+.meas tran half when v(sense)=0.5 rise=1
+.meas tran sample find v(sense) at=2u
+.end

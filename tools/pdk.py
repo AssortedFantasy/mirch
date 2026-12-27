@@ -1,0 +1,306 @@
+"""Materialize pinned process cards and an editable, checked inverter.
+
+No solver loads Python from the deck or a PDK directory. Only the explicit
+--fetch switch permits this command to download the public inputs.
+"""
+import argparse
+from dataclasses import dataclass
+import hashlib
+import importlib
+import json
+import os
+from pathlib import Path
+import sys
+import subprocess
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from bench.academic import convert
+
+
+@dataclass(frozen=True)
+class Kit:
+    module: str | convert.Compatible
+    engine: str
+    rail: str
+    n: str
+    p: str
+    length: str
+    nsize: str
+    psize: str
+    layout: str
+    scope: str
+
+    def adapter(self):
+        if isinstance(self.module, convert.Compatible):
+            return self.module
+        return importlib.import_module("bench." + self.module)
+
+
+ZERO = (", nf=1, ad=0[m^2], as=0[m^2], pd=0m, ps=0m,\n"
+        "           sa=0m, sb=0m, sd=0m, nrd=0, nrs=0")
+KITS = {
+    "sky130": Kit("pdk.skyfamily", "BSIM4", "1.8V", "sky130_fd_pr__nfet_01v8",
+                  "sky130_fd_pr__pfet_01v8", "150nm", "w=650nm", "w=1um", ZERO,
+                  "SkyWater MOS. Deterministic process sections and nominal mismatch."),
+    "asap7": Kit("asap7.cards", "BSIM-CMG 107 via OSDI", "700mV", "nmos_rvt",
+                 "pmos_rvt", "21nm", "nfin=3", "nfin=3", "",
+                 "Predictive FinFET models for research. Requires a separate CMG 107 module."),
+    "sg13g2": Kit("ihp.build", "PSP103VA via OSDI", "1.2V", "sg13_lv_nmos",
+                  "sg13_lv_pmos", "130nm", "w=1um", "w=2um", "",
+                  "IHP low-voltage MOS at fixed geometry. Requires a separate PSP103VA module."),
+    "gf180": Kit("gf180.gf180", "BSIM4", "3.3V", "nmos_3p3", "pmos_3p3",
+                 "280nm", "w=1um", "w=2um", ZERO,
+                 "GF180MCU MOS. Statistical variation and mismatch disabled."),
+}
+
+
+def academic_kit(key):
+    adapter = convert.Compatible(key)
+    volts, length, width = convert.geometry(key, "vtg" if adapter.free else "")
+    suffix = "_vtg" if adapter.free else ""
+    return Kit(adapter, "BSIM4.5", f"{volts:g}V", "nmos"+suffix, "pmos"+suffix,
+               f"{length}nm", f"w={width}nm", f"w={width*2}nm", "",
+               "Requires --ngspice47 to interpret BSIM4 4.0 cards using 4.5.0 equations.")
+
+
+KITS["freepdk45"] = academic_kit("freepdk45-nom")
+for key in convert.KITS:
+    if key not in convert.FREE:
+        KITS[key.lower()] = academic_kit(key)
+
+
+def example(kit, section=None):
+    library = "process.lib" if section else "process.inc"
+    selection = f" section {section}" if section else ""
+
+    def transistor(name, model, source, size):
+        return (f"{name} = MOS(d=out, g=input, s={source}, b={source}, model=process.{model},\n"
+                f"           l={kit.length}, {size}{kit.layout})")
+    return f'''# Edit this design freely. Keep the adjacent {library} for this corner.
+# Ideal input, lumped load and no extracted layout. Supply energy excludes the driver.
+models process from "{library}"{selection}
+param supply = {kit.rail}
+net rail, input, out
+power = V(rail, 0, supply)
+drive = V(input, 0, pulse(0V, supply, 500ps, 50ps, 50ps, 2ns, 5ns))
+{transistor("pull_down", kit.n, "0", kit.nsize)}
+{transistor("pull_up", kit.p, "rail", kit.psize)}
+load = C(out, 0, 5fF)
+
+experiment switching {{
+    step = tran(stop=5ns, maxstep=5ps, start=dc, temperature=298.15K)
+    input_up = crossings(step.v(input), rising=supply/2).first
+    input_down = crossings(step.v(input), falling=supply/2).first
+    output_up = crossings(step.v(out), rising=supply/2).first
+    output_down = crossings(step.v(out), falling=supply/2).first
+    fall_delay = elapsed(input_up, output_down)
+    rise_delay = elapsed(input_down, output_up)
+    low = at(step.v(out), 2ns)
+    high = at(step.v(out), 5ns)
+    charge = integral(step.i(power.p))
+    energy = delivered(power, charge)
+}}
+'''
+
+
+def describe(name):
+    kit = KITS[name]
+    adapter = kit.adapter()
+    info = dict(kit=name, engine=kit.engine, scope=kit.scope, sources=adapter.SOURCES,
+                devices=list(adapter.DEVICES), corners=list(adapter.CORNERS))
+    if isinstance(adapter, convert.Compatible):
+        info["compatibility"] = "ngspice47"
+    return info
+
+
+def source_cache(name, cache):
+    if cache is not None:
+        return cache
+    home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home()/".cache")
+    return home/"mirch"/name
+
+
+def resolve(name, corner, cache, fetch=False, *, all_corners=False, ngspice47=False):
+    info = describe(name)
+    if "compatibility" in info and not ngspice47:
+        raise ValueError(f"{name} requires --ngspice47. {convert.MAPPING}")
+    if "compatibility" not in info and ngspice47:
+        raise ValueError(f"--ngspice47 does not apply to {name}")
+    if corner not in info["corners"]:
+        raise ValueError(f"unknown {name} corner {corner!r}. Choose from {', '.join(info['corners'])}")
+    adapter = KITS[name].adapter()
+    cache = source_cache(name, cache)
+    selection = info["corners"] if all_corners else [corner]
+    reports = []
+    try:
+        if ngspice47:
+            libraries, inputs, reports = adapter.read(cache, selection, fetch)
+        else:
+            inputs = adapter.files(cache, fetch=fetch)
+            libraries = {section: adapter.library(cache, section) for section in selection}
+    except (ValueError, OSError) as e:
+        hint = "" if fetch else " Use --cache DIR with verified inputs or init --fetch for missing files."
+        raise ValueError(f"cannot verify {name} inputs in {cache}. {e}.{hint}") from e
+
+    def body(section):
+        text = libraries[section]
+        if not text.strip():
+            raise ValueError(f"empty process library for {name} {section}")
+        return text.encode()
+
+    if all_corners:
+        # Keep each section byte-identical to the corresponding single export.
+        # Bind the starter choice in the library digest, leaving inverter.mi editable.
+        parts = [f"* Initial {name} section {corner}\n".encode()]
+        for section in info["corners"]:
+            label = section.upper()
+            parts.extend((f".lib {label}\n".encode(), body(section), f".endl {label}\n".encode()))
+        cards = b"".join(parts)
+    else:
+        cards = body(corner)
+    lock = dict(schema="mirch.pdk.v1", kit=name, corner=corner, engine=info["engine"],
+                sources=info["sources"], inputs_sha256=inputs,
+                library_sha256=hashlib.sha256(cards).hexdigest())
+    if reports:
+        lock.update(compatibility=info["compatibility"], conversion=reports)
+    if all_corners:
+        lock["sections"] = info["corners"]
+    return cards, lock
+
+
+def library_name(lock):
+    return "process.lib" if "sections" in lock else "process.inc"
+
+
+def init(args):
+    dst = args.directory
+    if dst.exists() or dst.is_symlink():
+        raise ValueError(f"{dst} already exists. Choose a new directory to preserve your edits.")
+    corner = args.corner if args.corner is not None else describe(args.kit)["corners"][0]
+    if args.sources and not args.build_module:
+        raise ValueError("--sources requires --build-module")
+    if args.build_module:
+        from tools import pdk_module
+        expected = pdk_module.digest(args.kit)
+    cache = source_cache(args.kit, args.cache)
+    cards, lock = resolve(args.kit, corner, cache, args.fetch, all_corners=args.all_corners,
+                          ngspice47=args.ngspice47)
+    if args.build_module:
+        module = pdk_module.build(args.kit, cache, args.sources, args.fetch)
+        lock["module_sha256"] = expected
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    # mkdir reserves the destination exclusively even if two initializers race.
+    dst.mkdir()
+    if args.build_module:
+        with (dst/"process.osdi").open("xb") as output:
+            output.write(module)
+    design = example(KITS[args.kit], corner if args.all_corners else None)
+    for name, data in ((library_name(lock), cards), ("inverter.mi", design.encode()),
+                       ("process.json", (json.dumps(lock, indent=2, sort_keys=True)+"\n").encode())):
+        with (dst/name).open("xb") as output:
+            output.write(data)
+    return lock
+
+
+def verify(args):
+    dst = args.directory
+    lock = json.loads((dst/"process.json").read_bytes())
+    if not isinstance(lock, dict) or lock.get("schema") != "mirch.pdk.v1":
+        raise ValueError(f"{dst}/process.json is not a Mirch process manifest")
+    name = lock.get("kit")
+    if not isinstance(name, str) or name not in KITS:
+        raise ValueError(f"unknown process kit in {dst}/process.json")
+    # Regenerate from known sources. A matching pair of edited files is insufficient.
+    # Refuse a downgraded manifest alongside an unverified process.lib.
+    all_corners = "sections" in lock
+    other = dst / ("process.inc" if all_corners else "process.lib")
+    if other.exists() or other.is_symlink():
+        raise ValueError(f"unexpected {other} for {dst}/process.json")
+    cards, expected = resolve(name, lock.get("corner"), args.cache, all_corners=all_corners,
+                              ngspice47=lock.get("compatibility") == "ngspice47")
+    module = dst/"process.osdi"
+    if "module_sha256" in lock or module.exists() or module.is_symlink():
+        from tools import pdk_module
+        expected["module_sha256"] = pdk_module.digest(name)
+        if hashlib.sha256(module.read_bytes()).hexdigest() != expected["module_sha256"]:
+            raise ValueError(f"{module} differs from the pinned {name} module")
+    if lock != expected:
+        raise ValueError(f"{dst}/process.json differs from the pinned {name} process")
+    library = dst / library_name(expected)
+    if library.read_bytes() != cards:
+        raise ValueError(f"{library} differs from the verified {name} library")
+    return lock
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="mirch pdk", description=__doc__, allow_abbrev=False)
+    parser.add_argument("--bsim4-solver", help=argparse.SUPPRESS)
+    parser.add_argument("--osdi-solver", help=argparse.SUPPRESS)
+    commands = parser.add_subparsers(dest="action", required=True)
+    listing = commands.add_parser("list", help="show supported adapters and required engines", allow_abbrev=False)
+    make = commands.add_parser("init", help="write process cards, process.json and inverter.mi", allow_abbrev=False)
+    make.add_argument("kit", metavar="KIT", choices=KITS, help="see mirch pdk list for names and model requirements")
+    make.add_argument("directory", type=Path, help="new design directory")
+    make.add_argument("--corner", help="initial process corner (default first listed)")
+    make.add_argument("--ngspice47", action="store_true",
+                      help="interpret FreePDK45 and bulk PTM version 4.0 as BSIM4v5, keeping last repeats")
+    make.add_argument("--all-corners", action="store_true",
+                      help="write every process corner as a named section in process.lib")
+    make.add_argument("--fetch", action="store_true", help="allow downloading missing pinned files")
+    make.add_argument("--build-module", action="store_true",
+                      help="compile pinned ASAP7 or SG13G2 model to process.osdi with verified OpenVAF")
+    make.add_argument("--sources", type=Path, metavar="DIR",
+                      help="offline build inputs (openvaf.tgz and for ASAP7, Xyce/)")
+    check = commands.add_parser("verify", help="regenerate the library offline and compare", allow_abbrev=False)
+    check.add_argument("directory", type=Path)
+    for sub in (make, check):
+        sub.add_argument("--cache", type=Path, help="source directory (default $XDG_CACHE_HOME/mirch/KIT)")
+    for sub in (listing, make, check):
+        sub.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    if args.action == "list":
+        kits = [describe(name) for name in KITS]
+        if args.json:
+            print(json.dumps(kits))
+        else:
+            for info in kits:
+                if info["kit"].startswith("ptm-"):
+                    continue
+                print(f"{info['kit']}  {info['engine']}  {' '.join(info['corners'])}")
+                print("  " + info["scope"])
+                print("  " + ", ".join(info["devices"]))
+            print("Bulk PTM  BSIM4.5  nom")
+            print("  " + KITS["freepdk45"].scope)
+            print("  " + ", ".join(name for name in KITS if name.startswith("ptm-")))
+        return
+    lock = init(args) if args.action == "init" else verify(args)
+    if args.json:
+        print(json.dumps(lock))
+    else:
+        status = "Wrote" if args.action == "init" else "Verified"
+        sections = " ".join(lock.get("sections", [lock["corner"]]))
+        print(f"{status} {lock['kit']} {sections}  {args.directory/library_name(lock)}")
+        if "compatibility" in lock:
+            print(convert.MAPPING)
+        if args.action == "init":
+            import shlex
+            osdi = args.kit in ("asap7", "sg13g2")
+            solver = args.osdi_solver if osdi else args.bsim4_solver
+            words = [solver or "mirch"]
+            if args.build_module:
+                words.extend(["--osdi", str(args.directory/"process.osdi")])
+            elif osdi:
+                words.extend(["--osdi", "PATH_TO_MATCHING_MODULE"])
+            if not solver:
+                print(f"Use a build with {lock['engine']}.")
+            elif osdi and not args.build_module:
+                print(f"Supply a trusted {lock['engine']} module or prepare a new design with --build-module.")
+            print(shlex.join([*words, "run", str(args.directory/"inverter.mi")]))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, ImportError, subprocess.SubprocessError) as error:
+        sys.exit(f"E_PDK {error}")

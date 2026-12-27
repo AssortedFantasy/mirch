@@ -1,0 +1,192 @@
+# Reading an inherited ngspice deck
+
+Start by finding out what the file asks for. From the repository root, inspect
+[the sensor example](../../examples/import_spice/sensor.cir) with Python 3.10+.
+
+```sh
+python3 -m tools.import_spice examples/import_spice/sensor.cir
+python3 -m tools.import_spice examples/import_spice/sensor.cir --emit J1
+```
+
+The first command shows the title, intended standalone analyses, line numbers,
+original statements and proposed interpretations. The second prints a native
+deck. Nothing in the input runs. The reader opens only the named file or
+standard input with `-`. It never looks up a library, includes another file,
+invokes ngspice, runs a shell command, or writes a requested output file.
+
+If the file has a control block, **stop at the inventory**. Its lines remain
+inert. Work out which parameter changes, analyses and outputs you want.
+Put those operations in the calling program. Deleting the block can change
+the experiment or remove every analysis. Check the source of models and
+include files independently before choosing how to represent them.
+For declarative AC and DC grids, see [reviewed host sweeps](#keep-a-reviewed-sweep-in-the-caller).
+
+Use `--json` for the entire plan, including the original text of unresolved
+statements. Exit 0 means a native recipe is ready for review. Exit 1 means an
+incomplete plan or missing job. Usage and input errors exit 2.
+
+| Plan | Meaning |
+| --- | --- |
+| `ready` | Each standalone job can be inspected by its ID. |
+| `partial` | There is an untranslated output request. No deck can be emitted. |
+| `blocked` | The circuit, analysis or file contents need review. No deck can be emitted. |
+
+## Run an experiment from Python
+
+After reviewing the recipe, check it with a local build. A successful parse
+does not establish convergence or accuracy.
+
+```sh
+make -s out/mirch
+python3 -m tools.import_spice examples/import_spice/sensor.cir --emit J1 | out/mirch --check -
+python3 -m examples.import_spice.sweep
+```
+
+[The sweep](../../examples/import_spice/sweep.py) reads a reviewed source once.
+It passes the native deck as standard input, varying only the load capacitance.
+The 1 nF load reaches half voltage around 0.8032 µs. The 10 nF load misses
+the threshold in the 5 µs window. Its voltage at 2 µs is still available.
+
+```python
+from pathlib import Path
+from tools.import_spice import plan
+
+project = plan(Path("examples/import_spice/sensor.cir").read_text(encoding="utf-8"))
+for job in project.jobs:
+    print(job.id, job.analysis, job.line, job.status)
+print(project.native("J1"))
+```
+
+Calling `native()` without an ID requires exactly one job. The method raises
+`ValueError` for incomplete plans. There is no automatic execution step.
+
+## What transfers
+
+Line 1 is the title even if it looks like a device. Check it before trusting
+an unfamiliar file. The planner expects a complete file ending in `.end`,
+explicit ground `0`, simple names, literal values and ordinary ngspice scale
+rules. In particular **1M means 0.001** and **1F means 1e−15**. Compare the
+original with the normalized SI values. A capacitance of `1nF` becomes `1E-9`.
+Deck comments and adjacent `+` continuations are supported. There is no
+startup-file configuration or dialect detection.
+
+- R, C, L, independent V and I, and linear E and G sources are supported.
+  Sources accept ordinary DC, real AC, three explicit SIN arguments
+  (offset, amplitude, Hz), seven explicit PULSE arguments with positive
+  ramps and width, or a strictly increasing PWL starting at zero. A leading
+  DC value must match the waveform at zero. AC amplitudes are real.
+- A standard XSPICE `gain` model with voltage ports (bare nodes, `%v node`,
+  `%vd(a,b)`) maps to a linear E source and, when needed, offset supplies.
+  Review the assumed equation `Vout = out_offset + gain * (Vin + in_offset)`.
+  Defaults are zero offsets and unity gain. Internal nodes and supplies
+  appear in the native recipe. Probes still use original pins. Noise terms,
+  current ports, name collisions and unknown model fields block emission.
+- `.op` reports node voltages and branch currents, or explicit simple
+  `.print op` probes. `.ac lin 1 f f` reports real and imaginary node voltages.
+  Choose the frequency grid in Python for sweeps.
+- `.tran step stop [0 [maxstep]]` starts at bias. The default step cap is the
+  smaller of `step` and `stop/50`. The numerical method, accepted grid and
+  interpolation can differ from ngspice. There is no promise of a uniformly
+  sampled trace. A transient without scalar observations needs a separate
+  recording or observation request.
+- Named `.meas tran` and `.measure tran` requests support FIND AT, MIN, MAX,
+  INTEG and WHEN with an explicit RISE or FALL index. Use `v(a)`, `v(a,b)` or
+  `i(Vsource)`. Source current is positive into the first terminal.
+- Expressions, other models, hierarchy, UIC, unresolved options, multi-frequency
+  grids and unsupported outputs stay visible for manual review. A successful
+  recipe says nothing about the original deck's external dependencies or
+  the fidelity of an unmodeled device.
+
+The [offline checks](../../tests/import_spice/check.py) compare native results
+with circuit equations and try incomplete and side-effecting inputs.
+
+## Keep a reviewed sweep in the caller
+
+A legacy script can change topology, discard earlier results or depend on
+state across runs. The inventory remains blocked. For a file with a single
+standalone AC or DC grid, a Python caller can **define a new experiment**
+with [review_sweep](host.py). It takes the exact source bytes, the previously
+reviewed file's digest, and the caller's account of what will happen to each
+output statement and each complete control block. Use the opening line of
+each block. Review the whole block, including any loops and changes of state.
+A missing, blank or extra decision, changed file, incomplete block, dependency,
+unsupported device or unresolved circuit option prevents translation.
+
+Use the [reference setup](../../docs/references.md) to populate
+`out/model-sources/ngspice` or substitute your own ngspice 47 checkout.
+For the pinned [bandpass example](../../bench/first_use/profiles.sha256),
+line 8 asks for a plot. Lines 9–12 run and display a logarithmic view. This
+experiment keeps the full grid, including points outside the display limits.
+
+```python
+from pathlib import Path
+from tools.import_spice.host import review_sweep
+
+source = Path("out/model-sources/ngspice/examples/wave/rcsim.cir").read_bytes()
+grid = review_sweep(
+    source,
+    expected_sha256="55d33d81c779e5ea44124b1dc24ee8e3ba03db9534f1536f2f67b790d6a19430",
+    external={8: "Collect both parts of v(3).",
+              9: "One solve per frequency, calculate dB in Python, omit display."},
+)
+print(grid.native)
+for hz, edit in zip(grid.points, grid.edits(), strict=True):
+    print(hz, edit)
+```
+
+`grid.inventory` preserves the original plan and all inert statements.
+`grid.native` describes one operating point or AC frequency. The caller owns
+the order, repetition, overrides, observations, output files and comparisons.
+`external` contains notes for reviewers. The reader cannot verify that the
+caller fulfilled those decisions. Store a reviewed hash separately from the
+deck. Computing the expected hash from each fresh input would defeat the
+edit check.
+
+The AC forms are LIN with both endpoints and at least two samples, or DEC
+and OCT spanning whole decades and octaves. A single DC voltage or current
+source can sweep in either direction with an explicit step landing exactly
+on the endpoint. Each solve starts afresh. Grid points are derived from
+decimal inputs and rounded independently, so a legacy loop accumulating
+roundoff can differ. The default cap is 100,000 points. Set `max_points` to
+bound the work for your script. Check result status and units before using
+a sample. If the deck requires warm starts, conditional operations or an
+unavailable physical model, an independent grid can answer a different
+question.
+
+## Challenge the migration on the pinned examples
+
+Run [the replay](../../examples/import_spice/replay.py) against the same
+[531-file manifest](../../bench/first_use/README.md). It checks the manifest
+before solving. Only newly generated native recipes and explicit caller
+edits reach Mirch. Omit `--details` for a silent check.
+
+```sh
+python3 -m examples.import_spice.replay out/model-sources/ngspice/examples --details out/import-study.json
+```
+
+At `10c703a` with the new reader, 7 standalone files produced recipes,
+522 remained blocked and 2 could not decode as UTF-8. The previous reader
+at `ddd5f11` produced none on the same manifest. All seven are related
+standard XSPICE voltage gain examples. Several are syntax variations.
+They provide no scalar observations. We added 129 evenly spaced voltage
+samples per observed node in the host. The worst absolute error against circuit equations across the seven was 41.89 µV at the
+default tolerances and 0.423 µV with `tran.rtol=1e-7 tran.atol=1e-10`.
+Two cases include a DC offset, AC coupling and a 3.9× inverting gain.
+Their reference subtracts the RC low-pass startup response from the drive,
+then applies the gain, offset and any output attenuation. These checks
+compare against the intended equations, without running ngspice or any
+model library.
+
+Three **additional blocked files** are useful after explicit host decisions.
+The [caller](../../examples/import_spice/replay.py) imports their physical
+cards and standalone grids, then tests the following choices.
+
+| Reviewed file | Host choice | Independent check |
+| --- | --- | --- |
+| `various/param_sweep.cir` | Repeat the source grid at ten R1 values and retain all readings in memory. | 110 divider voltages within 1 pV of the DC ratio. |
+| `wave/rcsim.cir` | Retain the full complex output and calculate dB for the 1 V excitation. | 50 complex voltages within 0.1 nV of series and parallel impedance reduction. The sampled peak is 160 Hz. |
+| `probe/ac-test.cir` | Insert an ideal ammeter in R2 alone. Keep its parallel capacitor between the original nodes. | 16 complex impedance estimates within 0.1 µΩ of 1 kΩ, with voltages and current checked separately. |
+
+This deliberately small set has no automatic conversion rate for control
+scripts. Full CIDER device equations, mixed digital code models, arbitrary
+behavioral sources and vendor libraries remain open work.

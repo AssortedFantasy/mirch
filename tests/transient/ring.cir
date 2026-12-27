@@ -1,0 +1,20 @@
+* Asymmetric three-stage oscillator kicked by a finite ramp with Miller feedback.
+Vdd vdd 0 1.8
+Vk kick 0 pwl(0 0 20p 0 30p 1.8 100p 1.8 110p 0)
+Rk kick a 20k
+Ma a c 0 0 n w=1u l=180n
+Mb b a 0 0 n w=1u l=180n
+Mc c b 0 0 n w=1u l=180n
+Mpa a c vdd vdd p w=2u l=180n
+Mpb b a vdd vdd p w=2u l=180n
+Mpc c b vdd vdd p w=2u l=180n
+.model n nmos (vto=.45 kp=180u lambda=.1 cgd=1f cgs=1f)
+.model p pmos (vto=-.45 kp=90u lambda=.1 cgd=1f cgs=1f)
+Ca a 0 10f
+Cb b 0 12f
+Cc c 0 10f
+.tran to=4n maxstep=20p rtol=1e-4 atol=1e-7
+.measure r1 v(a) rise=1 level=.9
+.measure r5 v(a) rise=5 level=.9
+.measure r10 v(a) rise=10 level=.9
+.measure q i(Vdd) integral

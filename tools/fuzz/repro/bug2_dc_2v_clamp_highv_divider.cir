@@ -1,0 +1,8 @@
+.model dmod d (is=1e-14 n=1)
+V1 in 0 1000
+R1_a in m 569.51
+R1_b m a 430.49
+D1 a 0 dmod
+.op
+.measure va v(a)
+.end

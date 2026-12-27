@@ -1,0 +1,10 @@
+* The endpoints and any sample before halfway all show zero current
+Vg g 0 pwl(0 0 1n 1)
+Vd d 0 pwl(0 1 1n 0)
+Mn d g 0 0 nominal w=1u l=1u
+.model nominal nmos (level=1 kp=10m vto=0.5)
+.tran to=1n
+.measure peak i(Vd) min
+.measure enter i(Vd) fall=1 level=-200u
+.measure exit i(Vd) rise=1 level=-200u
+.measure charge i(Vd) integral

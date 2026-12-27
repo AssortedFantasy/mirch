@@ -1,0 +1,158 @@
+#include "bias.hpp"
+#include "cli.hpp"
+#include "frontend.hpp"
+
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+
+namespace mirch {
+namespace {
+
+constexpr auto help = R"(usage: mirch bias DECK [DEVICE] [NAME=VALUE ...] [--json]
+       [--mi | --legacy] [--experiment NAME] [--osdi FILE]
+
+Solve the DC operating point with time-zero source values. Print node voltages
+and signed currents into each terminal. DEVICE limits the report to one part.
+Tied pins stay separate. Charges include private electrical nodes. MOS and BJT
+slopes include internal series resistances. See docs/bias.md for conventions.
+)";
+
+void text_device(std::ostream& out, const Device& d, const BiasPoint& p) {
+    out << '\n' << d.name << "  " << p.type;
+    if (!d.model.name.empty()) out << "  " << d.model.name;
+    if (!p.version.empty()) out << "  " << p.version;
+    if (!p.law.empty()) out << "  " << p.law;
+    if (!p.region.empty()) out << "  " << p.region;
+    for (size_t j=0; j<p.fields.size(); ++j) {
+        const auto& [name,value,unit] = p.fields[j];
+        if (j%4==0) out << '\n';
+        out << "  " << name << '=' << engineering(value,unit);
+    }
+    out << '\n';
+    for (const auto& pin : p.terminals) {
+        out << "  " << std::left << std::setw(4) << pin.name << std::setw(14) << pin.node
+            << std::right << ' ' << std::setw(16) << engineering(pin.v,"V")
+            << "  " << std::setw(16) << engineering(pin.i,"A");
+        if (d.kind != Kind::T) out << "  " << std::setw(16) << engineering(pin.q,"C");
+        out << '\n';
+    }
+    for (const auto& pin : p.internal)
+        out << "  internal " << pin.node << "  " << engineering(pin.v,"V")
+            << "  " << engineering(pin.q,"C") << '\n';
+}
+
+void json_device(std::ostream& out, const Device& d, const BiasPoint& p) {
+    out << json(d.name) << ":{\"type\":" << json(p.type);
+    if (!d.model.name.empty()) out << ",\"model\":" << json(d.model.name);
+    if (!p.version.empty()) out << ",\"version\":" << json(p.version);
+    if (!p.region.empty()) out << ",\"region\":" << json(p.region);
+    if (!p.law.empty()) out << ",\"law\":" << json(p.law);
+    for (const auto& f : p.fields) out << ',' << json(f.name) << ':' << f.value;
+    out << ",\"terminals\":{";
+    bool comma = false;
+    for (const auto& pin : p.terminals) {
+        if (comma) out << ',';
+        comma = true;
+        out << json(pin.name) << ":{\"node\":" << json(pin.node)
+            << ",\"v\":" << pin.v << ",\"i\":" << pin.i;
+        if (d.kind != Kind::T) out << ",\"q\":" << pin.q;
+        out << '}';
+    }
+    out << "},\"internal\":{";
+    comma = false;
+    for (const auto& pin : p.internal) {
+        if (comma) out << ',';
+        comma = true;
+        out << json(pin.node) << ":{\"v\":" << pin.v << ",\"q\":" << pin.q << '}';
+    }
+    out << "}}";
+}
+
+void report(const Circuit& c, int selected, bool machine) {
+    BiasSolution bias(c);
+    // Buffer the report so a model or derivative failure can never leave
+    // a partial JSON object or a plausible-looking truncated device list.
+    std::ostringstream out;
+    if (machine) {
+        out << std::setprecision(17) << "{\"solve\":\"ok\",\"analysis\":\"bias\",\"temp_c\":" << c.opt.temp_c
+            << ",\"has_parallel\":" << (c.has_parallel ? "true" : "false")
+            << ",\"ignored_initial_conditions\":" << (c.opt.given ? "true" : "false");
+        if (selected < 0) {
+            out << ",\"nodes\":{\"0\":0";
+            for (int j=0; j<c.nodes; ++j)
+                if (!bias.thermal[j]) out << ',' << json(c.names[j]) << ':' << bias.x[j];
+            out << '}';
+        }
+        out << ",\"devices\":{";
+    } else {
+        out << std::setprecision(7) << "DC bias at " << c.opt.temp_c << " °C"
+            << "  /  currents into pins  /  sources at t=0\n";
+        if (c.opt.given) out << "Solving DC independently of transient initial conditions.\n";
+        if (c.has_parallel) out << "Currents and charges sum synchronized replicas.\n";
+        if (selected < 0) {
+            out << "\nNodes\n  0  0 V\n";
+            for (int j=0; j<c.nodes; ++j)
+                if (!bias.thermal[j]) out << "  " << c.names[j] << "  " << engineering(bias.x[j],"V") << '\n';
+        }
+    }
+    bool comma = false;
+    for (size_t k=0; k<c.devices.size(); ++k) {
+        const auto& d = c.devices[k];
+        if (selected>=0 ? int(k)!=selected : bipolar_contact(d)) continue;
+        auto point = bias.read(k);
+        if (machine) {
+            if (comma) out << ',';
+            comma = true;
+            json_device(out,d,point);
+        } else text_device(out,d,point);
+    }
+    if (machine) out << "}}\n";
+    std::cout << out.view();
+}
+
+} // namespace
+
+int bias_cli(int argc, char** argv, [[maybe_unused]] string library) {
+    bool machine = false, solving = false;
+    try {
+        InputSpec input;
+        string item;
+        for (int k=1; k<argc; ++k) {
+            string arg = argv[k];
+            if (arg=="--help" || arg=="-h") { std::cout << help; return 0; }
+            if (arg=="--json") machine = true;
+            else if (arg=="--text") machine = false;
+#ifdef MIRCH_OSDI
+            else if (arg=="--osdi" && library.empty() && k+1<argc && *argv[k+1]) library = argv[++k];
+#endif
+            else if (arg!="--ask" && input.option(argc,argv,k)) continue;
+            else if (arg.starts_with("--"))
+                throw Error("E_OPTION","Unknown or incomplete bias option " + arg + ". See mirch bias --help.");
+            else if (!input.path.empty() && arg.find('=')==string::npos) {
+                if (!item.empty() || arg.empty()) throw Error("E_OPTION","Select one device or omit it for all.");
+                item = arg;
+            } else input.argument(arg);
+        }
+        if (input.path.empty()) throw Error("E_OPTION",help);
+#ifdef MIRCH_OSDI
+        if (!library.empty()) load_osdi(library);
+#endif
+        BoundCase data(input);
+        int selected = item.empty() ? -1 : data.device(item);
+        data.prepare_models();
+        solving = true;
+        report(data.circuit(),selected,machine);
+        return std::cout.flush() ? 0 : 1;
+    } catch (const Error& e) {
+        std::cerr << e.code << ' ' << e.what() << '\n';
+        if (machine) std::cout << "{\"solve\":\"" << (solving ? "failed" : "not_run")
+            << "\",\"error\":{\"code\":" << json(e.code) << ",\"message\":" << json(e.what()) << "}}\n";
+        return solving ? 1 : 2;
+    } catch (const std::exception& e) {
+        std::cerr << "E_INTERNAL " << e.what() << '\n';
+        return 1;
+    }
+}
+
+} // namespace mirch

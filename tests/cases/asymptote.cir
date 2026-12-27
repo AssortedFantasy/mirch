@@ -1,0 +1,9 @@
+* The exact exponential reaches neither limit at any finite time
+V1 src 0 1
+R1 src out 1k
+C1 out 0 1n ic=0
+.tran to=1m init=given
+.measure rail v(out) rise=1 level=1
+.measure zero i(V1) rise=1 level=0
+.measure final v(out) at=1m
+.measure peak v(out) max

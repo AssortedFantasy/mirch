@@ -1,0 +1,101 @@
+"""Verify unidirectional level 1 logic with an analytic charge/discharge limit."""
+
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+
+
+def circuit(reverse=False, cap="1p", stop="1m", ramp="1e-18"):
+    a, b = (1, 0) if reverse else (0, 1)
+    direction = "rise" if reverse else "fall"
+    return f"""Vhigh rail 0 1
+vin gate 0 pwl(0 {a} {ramp} {b})
+.model modn nmos (vto=0.25 kp=1m)
+.model modp pmos (vto=-0.25 kp=1m)
+mp out gate rail rail modp
+mn out gate 0 0 modn
+c1 0 out {cap}
+.tran to={stop} rtol=1e-6 maxsteps=1000
+.measure t v(out) {direction}=1 level=0.5
+.measure v v(out) at={stop}
+.measure charge i(Vhigh) integral
+.measure drive i(vin) integral
+"""
+
+
+def solve(deck, *, fast=True, complete=True):
+    path = sys.argv[1] if len(sys.argv) > 1 else "out/mirch"
+    result = subprocess.run([Path(path).resolve(), "--feed", "-"], input=deck,
+                            text=True, capture_output=True, timeout=5)
+    assert result.returncode == (0 if complete else 1), (deck, result)
+    data = json.loads(result.stdout)
+    assert data["solve"] == "ok", data
+    assert (data["stats"]["method"] == "feed-rk4") == fast, data
+    if fast:
+        assert data["stats"]["solves"] == 0, data
+    return data["results"]
+
+
+def close(r, name, expected, error):
+    got = r[name]["value"]
+    if abs(got-expected) > error:
+        raise AssertionError(f"{name} = {got} vs {expected} ± {error}")
+
+
+def main():
+    # After the fast input ramp, the sink is in saturation until 3/4 V.
+    # At unit normalized time C/KP the saturation slope is -9/32.
+    # Triode discharge follows 1.5/(1+exp(.75*(t-8/9))).
+    cross = 8/9 + math.log(2)/.75
+    for reverse in (False, True):
+        for cap, stop, scale in [("1p", "1m", 1e-9), ("1m", "1Meg", 1)]:
+            r = solve(circuit(reverse, cap, stop))
+            close(r, "t", cross*scale, 1e-5*scale)
+            close(r, "v", float(reverse), 1.1e-12)
+            close(r, "charge", -1e-3*scale*reverse, 1e-11*scale)
+            close(r, "drive", 0, 0)
+
+    # A PWL input can reach a prescribed endpoint. Its loaded output
+    # approaches the opposite rail only asymptotically.
+    for reverse in (False, True):
+        drive, output = ("fall", "rise") if reverse else ("rise", "fall")
+        rail = circuit(reverse, stop="10n", ramp="100p") + (
+            f".measure input v(gate) {drive}=1 level={int(not reverse)}\n"
+            f".measure target v(out) {output}=1 level={int(reverse)}\n")
+        r = solve(rail, complete=False)
+        close(r, "input", 1e-10, 0)
+        assert r["target"]["status"] == "no_crossing_in_window"
+
+    # Split one capacitor, add two more gates in deliberately scrambled
+    # order. One drives the same direction, the next the opposite.
+    base = circuit().replace("c1 0 out 1p", """c1 0 out 600f
+c2 out 0 400f
+mn2 fan out 0 0 modn
+mp2 fan out rail rail modp
+c3 fan 0 1p
+mp3 dup gate rail rail modp w=2u
+mn3 dup gate 0 0 modn w=2u
+c4 dup 0 2p""")
+    r = solve(base + """.measure delta v(out,dup) at=1.9n
+.measure mid v(out) at=2n
+.measure foo v(fan) rise=1 level=0.5
+.measure missing v(out) fall=2 level=0.5
+""", complete=False)
+    assert r["missing"]["status"] == "no_crossing_in_window"
+    assert r["foo"]["value"] > r["t"]["value"]
+    close(r, "delta", 0, 1e-13)
+    close(r, "mid", 1.5/(1+math.exp(.75*(2-8/9))), 2e-6)
+    close(r, "t", cross*1e-9, 1e-14)
+
+    # Capacitance at the gate and a second input edge invalidate the
+    # reduction, even though these voltages still look like inverter arcs.
+    short = circuit(stop="10n", ramp="100p").replace("maxsteps=1000", "")
+    solve(short.replace("kp=1m)", "kp=1m cgd=1f)"), fast=False)
+    solve(short.replace("100p 1)", "100p 1 5n 1 5.1n 0)"), fast=False)
+    solve(short + ".measure current i(Vhigh) at=5n\n")
+
+
+if __name__ == "__main__":
+    main()

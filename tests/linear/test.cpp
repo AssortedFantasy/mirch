@@ -1,0 +1,528 @@
+#include "mirch.hpp"
+
+#include <cmath>
+#include <iostream>
+#include <numeric>
+#include <random>
+
+using namespace mirch;
+
+namespace {
+void check(bool ok, const string& message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+void compare(const Vec& got, const Vec& expected) {
+    for (size_t i = 0; i < expected.size(); ++i) {
+        double eps = 2e-11 * std::max(1e-12, std::abs(expected[i]));
+        if (!(std::abs(got[i] - expected[i]) <= eps))
+            throw std::runtime_error("unknown " + std::to_string(i) + " expected "
+                                     + std::to_string(expected[i]) + ", got " + std::to_string(got[i]));
+    }
+}
+
+void solve(Linear& solver, Stats& stats, const Entries& a, Vec b, Vec want) {
+    // Pad manufactured examples to force the sparse path without changing
+    // the equations in the active block.
+    want.resize(b.size());
+    solver.solve(a, b, stats);
+    compare(b, want);
+    check(stats.worst_backward_error <= 1e-10, "accepted excessive backward error");
+}
+
+void fail(Linear& solver, Stats& stats, const Entries& a, Vec b, const string& code) {
+    Vec saved = b;
+    try {
+        solver.solve(a, b, stats);
+    } catch (const Error& e) {
+        check(e.code == code, string(e.what()) + ", expected " + code);
+        check(b == saved, "failed solve leaked state into RHS");
+        return;
+    }
+    throw std::runtime_error("expected " + code);
+}
+
+void pad(Entries& a, int from, int n) {
+    for (int k = from; k < n; ++k) a.push_back({k,k,1});
+}
+
+void pivots(int n) {
+    Entries a{{0,0,2},{1,0,1},{0,1,1},{1,1,1}};
+    pad(a, 2, n);
+    Linear solver;
+    Stats stats;
+    Vec b(n);
+    b[0] = 1;
+    solve(solver, stats, a, b, {1,-1});
+    auto before = stats.factors;
+    b[0] = 2;
+    solve(solver, stats, a, b, {2,-2});
+    check(stats.factors == before, "unchanged matrix refactored");
+    a[0].value = 0; // old pivot disappears, storage stays unchanged
+    solve(solver, stats, a, b, {-2,2});
+    a[0].value = 1;
+    fail(solver, stats, a, b, "E_SINGULAR");
+    a[0].value = 2;
+    solve(solver, stats, a, b, {2,-2});
+    a[0].value = infinity;
+    fail(solver, stats, a, b, "E_NONFINITE");
+    a[0].value = 2;
+    a[0].row = -1;
+    fail(solver, stats, a, b, "E_INDEX");
+    a[0].row = 0;
+    solve(solver, stats, a, b, {2,-2});
+
+    // Warm an unchanged pivot pattern. In the final update the pivot
+    // survives a check against its original diagonal alone. Its full
+    // cancellation history must still force a fresh factor and failure.
+    // The spare dense block steers the sparse case through cached offsets.
+    if (n == 80)
+        for (int i = 2; i < 22; ++i)
+            for (int j = 2; j < 22; ++j)
+                if (i != j) a.push_back({i,j,0});
+    a[0].value = 1;
+    a[3].value = 2;
+    solve(solver, stats, a, b, {4,-2});
+    a[3].value = 3;
+    solve(solver, stats, a, b, {3,-1});
+    a[3].value = 1 + 6*std::numeric_limits<double>::epsilon();
+    fail(solver, stats, a, b, "E_SINGULAR");
+}
+
+void shunts(int n) {
+    Entries a{{0,0,2},{1,0,-1},{0,1,-1},{1,1,2},{1,1,1},{2,1,-1},{1,2,-1},{2,2,2}};
+    pad(a, 3, n);
+    Linear solver;
+    Stats stats;
+    Vec b(n);
+    b[1] = 1;
+    for (double d : {1.,2.,-1.+0x1p-30,-1.,1.}) {
+        a[4].value = d;
+        if (d == -1.) fail(solver, stats, a, b, "E_SINGULAR");
+        else {
+            double v = 1 / (1+d);
+            auto before = stats.factor_columns;
+            solve(solver, stats, a, b, {0.5*v, v, 0.5*v});
+            if (n == 80 && d == 2)
+                check(stats.factor_columns == before + 1, "central shunt must touch one pivot");
+        }
+    }
+    auto before = stats.factor_columns;
+    a[0].value = 3;
+    solve(solver, stats, a, b, {2./13,6./13,3./13});
+    if (n == 80) check(stats.factor_columns == before + 2, "end shunt must touch two pivots");
+    a[7].value = 3;
+    a[4].value = 2;
+    solve(solver, stats, a, b, {.1,.3,.1});
+    a[0].value = a[7].value = 2;
+    a[4].value = 1;
+    std::reverse(a.begin(), a.end());
+    solve(solver, stats, a, b, {.25,.5,.25});
+}
+
+void sources(int n) {
+    Linear solver;
+    Stats stats;
+    // An ideal source pins x[0] to zero. Without preserving this exact
+    // constraint, roundoff survives even three refinement iterations.
+    Entries pinned{{0,0,2},{0,1,-2},{1,0,-2},{1,1,15},{0,2,1},{2,0,1}};
+    pad(pinned, 3, n);
+    Vec drive(n);
+    drive[1] = 0.3;
+    solve(solver, stats, pinned, drive, {0,0.02,0.04});
+    // A second branch behind the same source must remain exactly quiet.
+    // One nonzero update leaked here leaves relative backward error 1.
+    Entries quiet{{0,0,5},{0,1,-2},{1,0,-2},{1,1,4},{0,2,-3},
+                  {2,0,-3},{2,2,4},{0,3,1},{3,0,1}};
+    pad(quiet, 4, n);
+    solve(solver, stats, quiet, drive, {0,0.075,0,0.15});
+    if (n == 80) {
+        // Stored zeros change the sparse ordering without adding coupling.
+        quiet[0].value = 21;
+        quiet[1].value = quiet[2].value = -18;
+        quiet[3].value = 76;
+        for (int j = 1; j < 4; ++j)
+            for (int i = 4; i < 12; ++i) quiet.push_back({i,j,0});
+        solve(solver, stats, quiet, drive, {0,0.3/76,0,5.4/76});
+    }
+    for (double g : {0x1p-40, 0x1p30}) {
+        Entries a{{0,0,g},{0,1,-g},{1,0,-g},{1,1,g},{0,2,1},{1,3,1},{2,0,1},{3,1,1}};
+        pad(a, 4, n);
+        for (double d : {0.,0x1p-40,0.}) {
+            Vec b(n);
+            b[2] = 1;
+            b[3] = 1+d;
+            solve(solver, stats, a, b, {1,1+d,g*d,-g*d});
+        }
+    }
+    Entries a{{0,0,1},{1,1,0x1p-100},{2,2,0x1p100}};
+    pad(a, 3, n);
+    solve(solver, stats, a, Vec(n), {});
+    a[1].value = 0;
+    fail(solver, stats, a, Vec(n), "E_SINGULAR");
+}
+
+void quiet_block() {
+    // x[0] is grounded by a voltage source. The two-node resistor
+    // ladder x[2:4] sees that same source but no drive from x[1].
+    // Stored zeros make the sparse ordering expose its roundoff.
+    Entries a{{0,0,67},{0,1,-18},{1,0,-18},{1,1,34},{0,2,-49},{2,0,-49},
+              {2,2,69},{2,3,-20},{3,2,-20},{3,3,68},{0,4,1},{4,0,1}};
+    pad(a,5,80);
+    for (int i=5; i<12; ++i)
+        for (int j=1; j<5; ++j) a.push_back({i,j,0});
+    Linear solver;
+    Stats stats;
+    for (double drive : {0., 1e-16, 0.}) {
+        Vec b(80);
+        b[1] = .3;
+        b[3] = drive;
+        double x1 = .3/34, x2 = 20*drive/4292, x3 = 69*drive/4292;
+        solve(solver, stats, a, b, {0,x1,x2,x3,18*x1+49*x2});
+    }
+}
+
+void subnormal(int n) {
+    if (std::numeric_limits<long double>::min_exponent >=
+        std::numeric_limits<double>::min_exponent) return;
+    const double quantum = std::numeric_limits<double>::denorm_min();
+    Linear solver;
+    Stats stats;
+    Entries a{{0,0,3}};
+    pad(a, 1, n);
+    Vec b(n);
+    b[0] = 4*quantum;
+    b[1] = 1;
+    solver.solve(a, b, stats);
+    check(b[0] == quantum && b[1] == 1 && stats.underflow_rows == 1,
+          "missed rounding of the smallest nonzero solution");
+    check(std::abs(stats.worst_backward_error - 1./7) < 1e-15,
+          "underflow allowance hid a nonzero backward error");
+    // A quarter-quantum residual rounds to zero in binary64. The
+    // correction, two quanta, is representable and must be recovered.
+    Entries scaled{{0,0,1},{1,0,quantum},{1,1,.125}};
+    pad(scaled, 2, n);
+    b.assign(n,0);
+    b[0] = .25;
+    solver.solve(scaled, b, stats);
+    check(b[1] == -2 * quantum && stats.underflow_rows == 1,
+          "lost a representable subnormal correction");
+    // A large coefficient can turn even a subnormal voltage into a
+    // significant current. Its unresolved row must never get this waiver.
+    a[0].value = 1e300;
+    b[0] = 1e-100;
+    fail(solver, stats, a, b, "E_BACKWARD");
+    check(stats.underflow_rows == 1, "waived a non-negligible KCL residual");
+}
+
+void cancellation(int n) {
+    // Two opposed transconductances at a node with a tiny shunt. The
+    // summed diagonal is exactly 1 in all six input orders.
+    Vec b(n);
+    b[0] = 1;
+    Linear solver;
+    Stats stats;
+    Vec stamps{-0x1p90, 1, 0x1p90};
+    do {
+        Entries a;
+        for (double value : stamps) a.push_back({0,0,value});
+        pad(a, 1, n);
+        solve(solver, stats, a, b, {1});
+    } while (std::next_permutation(stamps.begin(), stamps.end()));
+    check(stats.factors == 1, "equivalent coefficient order changed the matrix");
+}
+
+void manufactured(int n) {
+    // Independent exact products with small integer coefficients. Permute
+    // rows so pivots visit arbitrary locations, including structural zeros.
+    std::mt19937 gen(1234+n);
+    vector<int> rows(n);
+    std::iota(rows.begin(), rows.end(), 0);
+    std::shuffle(rows.begin(), rows.end(), gen);
+    Vec want(n);
+    Entries a;
+    for (int i = 0; i < n; ++i) {
+        want[i] = 1 + (i%13);
+        a.push_back({rows[i],i,32});
+        for (int j = 0; j < 5; ++j)
+            a.push_back({rows[i],int(gen()%n),double(int(gen()%5)-2)});
+    }
+    Linear solver;
+    Stats stats;
+    for (int repeat = 0; repeat < 100; ++repeat) {
+        a[6*(gen()%n)+1+gen()%5].value = double(int(gen()%5)-2);
+        Vec b(n);
+        for (auto [i,j,v] : a) b[i] += v*want[j];
+        solve(solver, stats, a, b, want);
+    }
+}
+
+void paired_stamps(int n) {
+    // Alternate between separately allocated stage states sharing one
+    // coordinate layout. Never cache a pointer to the last state's values.
+    System states[2];
+    System& first = states[0];
+    auto shape = std::make_shared<JacobianLayout>();
+    first.layout = shape;
+    Vec want(n);
+    for (int i = 0; i < n; ++i) {
+        want[i] = 1 + i%9;
+        first.df.push_back({i,i,16});
+        first.dq.push_back({i,i,2});
+        first.df.push_back({i,(i+1)%n,-1});
+    }
+    shape->fixed_df.assign(2*n,0);
+    shape->fixed_dq.assign(n,0);
+    for (int i = 0; i < n; ++i) {
+        shape->fixed_df[2*i] = (i%3 == 0);
+        shape->fixed_dq[i] = (i%3 == 1);
+    }
+    states[1] = first;
+    Linear solver;
+    Stats stats;
+    std::mt19937 rng(n+123);
+    for (int run = 0; run < 100; ++run) {
+        System& s = states[run%2];
+        int i = rng()%n;
+        if (!shape->fixed_df[2*i]) s.df[2*i].value = 12+rng()%8;
+        if (!shape->fixed_dq[i]) s.dq[i].value = rng()%4;
+        s.df[2*i+1].value = double(rng()%5)-2;
+        double alpha = (run/6)%4;
+        Vec b(n);
+        for (auto e : s.df) b[e.row] += e.value*want[e.col];
+        for (auto e : s.dq) b[e.row] += alpha*e.value*want[e.col];
+        solver.solve(s,alpha,b,stats);
+        compare(b,want);
+    }
+    check(stats.worst_backward_error <= 1e-10, "paired stamp residual failed");
+}
+
+void compiled_pivots(int n) {
+    // A nontrivial row permutation and a scalar update at the very end.
+    System sys;
+    sys.df = {{0,0,2},{0,1,1},{1,0,1},{1,1,1}};
+    for (int i = 2; i < n; ++i)
+        sys.df.push_back({i+1 == n ? 2 : i+1,i,2});
+    sys.layout = std::make_shared<JacobianLayout>();
+    Linear solver;
+    Stats stats;
+    Vec result(n);
+    auto run = [&] {
+        result.assign(n,2);
+        result[1] = 0;
+        solver.solve(sys,1,result,stats);
+    };
+    run();
+    auto before = stats.factor_columns;
+    sys.df.back().value = 4;
+    run();
+    check(result.back() == .5, "late-column update ignored the saved row order");
+    if (n <= 16) check(stats.factor_columns == before+1, "lost an unchanged dense prefix");
+    sys.df[0].value = 0;
+    run();
+    check(result[0] == -2 && result[1] == 2, "weak saved pivot survived");
+    sys.df[0].value = 1;
+    try {
+        run();
+        check(false, "compiled pivot accepted a singular system");
+    } catch (const Error& e) { check(e.code == "E_SINGULAR", e.what()); }
+    sys.df[0].value = 2;
+    run();
+    check(result[0] == 2 && result[1] == -2, "failed compiled pivot poisoned retry");
+}
+
+void derivative_plan(int n) {
+    Linear solver, reference;
+    Stats stats, baseline;
+    System s;
+    auto bind = [&] {
+        auto plan = std::make_shared<JacobianLayout>();
+        plan->fixed_df.assign(s.df.size(),1);
+        plan->fixed_dq.assign(s.dq.size(),1);
+        plan->fixed_df.back() = 0;
+        plan->fixed_dq.back() = 0;
+        s.layout = plan;
+    };
+    auto attempt = [&](double alpha) {
+        Entries joined = s.df;
+        for (auto e : s.dq) joined.push_back({e.row,e.col,alpha*e.value});
+        Vec b(n);
+        for (int i = 0; i < n; ++i) b[i] = i+1;
+        Vec x = b;
+        reference.solve(joined,b,baseline);
+        solver.solve(s,alpha,x,stats);
+        check(x == b, "compiled Jacobian changed the solution");
+        auto count = stats.factors;
+        for (int i = 0; i < n; ++i) b[i] = n-i;
+        x = b;
+        reference.solve(joined,b,baseline);
+        solver.resolve(x,stats);
+        check(x == b && stats.factors == count, "repeated RHS changed matrix");
+    };
+    // Duplicate, tied and opposed stamps. A variable contribution on
+    // the same destination as a fixed one must still be accumulated.
+    s.df = {{0,0,0x1p90},{0,0,3},{0,0,-0x1p90}};
+    for (int i = 1; i < n; ++i) {
+        s.df.push_back({i,i,3});
+        s.df.push_back({i,i-1,-1});
+        s.df.push_back({i-1,i,-1});
+        s.dq.push_back({i,i,.125});
+    }
+    s.df.push_back({n-1,n-1,0});
+    s.dq.push_back({0,0,.25});
+    bind();
+    for (double alpha : {4.,4.,8.,.25,4.,0.,4.}) {
+        attempt(alpha);
+        auto count = stats.factors;
+        attempt(alpha);
+        check(stats.factors == count, "unchanged derivatives refactored");
+        s.df.back().value += .125;
+        attempt(alpha);
+        s.dq.back().value += .25;
+        attempt(alpha);
+    }
+    // A parameter edit can change a fixed coefficient without changing
+    // any coordinates. A second edit moves a single stored entry.
+    s.df[1].value = 8;
+    bind();
+    attempt(4);
+    s.df.back().row = 0;
+    bind();
+    attempt(4);
+    s.layout.reset();
+    attempt(4);
+    s.df.back().col = 1;
+    attempt(4);
+    bind();
+    attempt(4);
+    Vec b(n,1);
+    s.df.back().value = infinity;
+    try {
+        solver.solve(s,4,b,stats);
+        check(false, "accepted nonfinite dynamic contribution");
+    } catch (const Error& e) { check(e.code == "E_NONFINITE", e.what()); }
+    try {
+        solver.resolve(b,stats);
+        check(false, "reused a failed assembly");
+    } catch (const Error& e) { check(e.code == "E_LINEAR", e.what()); }
+    check(b == Vec(n,1), "failed assembly altered RHS");
+    s.df.back().value = .125;
+    attempt(4);
+    s.layout = std::make_shared<JacobianLayout>();
+    attempt(4);
+    Vec x = b;
+    solver.solve(s.df,s.dq,4,x,stats);
+    solver.solve(s,4,b,stats);
+    check(x == b, "derivative overloads differ");
+    auto invalid = std::make_shared<JacobianLayout>();
+    invalid->fixed_df.assign(1,1);
+    s.layout = invalid;
+    try {
+        solver.solve(s,4,b,stats);
+        check(false, "accepted invalid Jacobian mask");
+    } catch (const Error& e) { check(e.code == "E_INDEX", e.what()); }
+    bind();
+    attempt(4);
+}
+
+void islands() {
+    // Two RC grids attached only at the forced terminal of an ideal
+    // source. The one-way controlled stamps defeat directed dissection.
+    constexpr int w = 16, n = 2+2*w*w;
+    Entries a{{0,1,1},{1,0,1},{2,0,-2},{2+w*w,0,-1}};
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int p = 0; p < w*w; ++p) {
+            int i = p + 2 + pass*w*w;
+            a.push_back({i,i,6});
+            if (p%w) a.push_back({i,i-1,-1});
+            if (p%w != w-1) a.push_back({i,i+1,-1});
+            if (p >= w) a.push_back({i,i-w,-1});
+            if (p < w*(w-1)) a.push_back({i,i+w,-1});
+        }
+    }
+    Linear solver;
+    Stats stats;
+    Vec want(n,1);
+    for (double g : {6.,7.,5.}) {
+        a[4].value = g;
+        Vec b(n);
+        for (auto e : a) b[e.row] += e.value;
+        auto before = stats.factor_columns;
+        solve(solver, stats, a, b, want);
+        if (before) check(stats.factor_columns <= before+4,
+                          "a port change refactored the passive interior");
+    }
+    // Move the variable shunt deep inside an island. The compiled plan
+    // knows this column even though no explicit source touches the node.
+    System sys;
+    sys.df = a;
+    auto layout = std::make_shared<JacobianLayout>();
+    layout->fixed_df.assign(a.size(),1);
+    int sensor = 2+w*7+6;
+    for (size_t t = 0; t < a.size(); ++t)
+        if (a[t].row == sensor && a[t].col == sensor) layout->fixed_df[t] = 0;
+    sys.layout = layout;
+    for (double g : {8.,10.,7.}) {
+        Vec b(n);
+        for (auto& e : sys.df) {
+            if (e.row == sensor && e.col == sensor) e.value = g;
+            b[e.row] += e.value;
+        }
+        auto before = stats.factor_columns;
+        solver.solve(sys,1,b,stats);
+        compare(b,want);
+        if (g != 8) check(stats.factor_columns == before+1,
+                          "an internal shunt refactored the surrounding mesh");
+    }
+}
+
+void rail(int n) {
+    // One shared supply rail, a ladder of shunted nodes, and one ideal
+    // voltage source. Bad ordering turns the rail into a dense clique.
+    Entries a;
+    a.reserve(6*n);
+    int v = n+1;
+    a.push_back({0,v,1});
+    a.push_back({v,0,1});
+    Vec b(n+2), want(n+2, 1);
+    want[0] = 2;
+    want[v] = -n;
+    b[v] = 2;
+    for (int i = 1; i <= n; ++i) {
+        a.push_back({0,0,1});
+        a.push_back({0,i,-1});
+        a.push_back({i,0,-1});
+        a.push_back({i,i,double(2+(i>1)+(i<n))});
+        if (i > 1) a.push_back({i,i-1,-1});
+        if (i < n) a.push_back({i,i+1,-1});
+    }
+    Linear solver;
+    Stats stats;
+    solve(solver, stats, a, b, want);
+    a[0].value = 2;
+    want[v] *= 0.5;
+    solve(solver, stats, a, b, want);
+}
+} // namespace
+
+int main() try {
+    for (int n : {4, 80}) {
+        pivots(n);
+        shunts(n);
+        sources(n);
+        cancellation(n);
+        subnormal(n);
+    }
+    for (int n : {3, 16, 17, 50, 135}) manufactured(n);
+    for (int n : {4, 10, 16, 17, 80}) {
+        compiled_pivots(n);
+        paired_stamps(n);
+    }
+    for (int n : {4, 80, 300}) derivative_plan(n);
+    quiet_block();
+    islands();
+    rail(50000);
+} catch (const std::exception& e) {
+    std::cerr << "linear: " << e.what() << '\n';
+    return 1;
+}

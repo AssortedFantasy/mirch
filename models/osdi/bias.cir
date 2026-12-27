@@ -1,0 +1,11 @@
+* Two-fin device at 27 degrees Celsius
+Vd d 0 0.7
+Vg g 0 0.8 ac 1
+Vs s 0 0
+Ve e 0 0
+M1 d g s e nf l=30n nfin=2
+.model nf nmos (level=111 rdsmod=2)
+.op
+.measure drain i(Vd)
+.measure source i(Vs)
+.end

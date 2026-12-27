@@ -1,0 +1,22 @@
+# A 1 mA step charges the pad until its diode carries the drive current.
+net pad
+drive = I(0, pad, 1mA, ac=1mA)
+clamp = D(pad, 0, is=10fA, ideality=1.2, eg=1.09V, xti=2.8, tnom=298.15K)
+store = C(pad, 0, 1pF)
+
+experiment bias {
+    point = op()
+    drop = point.v(pad)
+}
+
+experiment response {
+    tone = ac(freq=3GHz)
+    re = real(tone.v(pad))
+    im = imag(tone.v(pad))
+}
+
+experiment charge {
+    step = tran(stop=1.2ns, start=discharged, maxstep=0.25ps, rtol=1e-8, atol=0.1nV)
+    middle = at(step.v(pad), 750ps)
+    late = at(step.v(pad), 1.2ns)
+}

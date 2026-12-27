@@ -1,0 +1,613 @@
+#ifdef MIRCH_OSDI
+#include "compact_team.hpp"
+#ifdef MIRCH_BSIM4
+#include "bsim_team.hpp"
+#endif
+#include "mirch.hpp"
+#include "deck_source.hpp"
+#include "dc.hpp"
+#include "private_nodes.hpp"
+#include <osdi.h>
+
+#include <bit>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#include <exception>
+#include <map>
+#include <numeric>
+
+#ifndef MIRCH_OSDI_THREADS
+#define MIRCH_OSDI_THREADS 8
+#endif
+
+namespace mirch {
+namespace {
+
+[[noreturn]] void fail(const string& message) { throw Error("E_OSDI", message); }
+
+// Maximum across the pinned OSDI modules (four pins, optional T, private nodes).
+// Local index 0 represents ground. T must collapse in isothermal operation.
+constexpr unsigned node_count = 13;
+constexpr unsigned terminals = 4;
+using Voltages = std::array<double, node_count + 1>;
+using Block = std::unique_ptr<void, decltype(&std::free)>;
+Block allocate(size_t size) {
+    auto ptr = std::calloc(1, size);
+    if (!ptr) throw std::bad_alloc();
+    return {ptr, &std::free};
+}
+
+struct Diagnostic {
+    const char* name;
+    bool failed = false;
+};
+
+void log_message(void* context, char* msg, uint32_t level) {
+    auto& diagnostic = *static_cast<Diagnostic*>(context);
+    std::fprintf(stderr, "OSDI %s %s\n", diagnostic.name, msg ? msg : "invalid diagnostic");
+    // CMG 107 diagnoses some invalid geometries using $strobe("Fatal: ...").
+    if (level >= LOG_LVL_ERR || (msg && std::strstr(msg, "Fatal:"))) diagnostic.failed = true;
+}
+
+// The pinned source only uses $simparam for GMIN and MINR. Leave MINR
+// unspecified so the source's documented default applies.
+OsdiSimParas parameters() {
+    static char gmin[] = "gmin";
+    static char* names[] = {gmin, nullptr};
+    static char* no_strings[] = {nullptr};
+    static double values[] = {1e-12};
+    return {names, values, no_strings, nullptr};
+}
+
+// The Xyce source allows these geometry values on model cards, but the
+// compiled OSDI interface stores them in each instance.
+bool geometry(const string& key) {
+    return key == "tfin" || key == "fpitch" || key == "d" || key == "tgaa" ||
+           key == "tsus" || key == "hpff" || key == "wgaa" || key == "ngaa";
+}
+
+struct Module {
+    struct Close {
+        void operator()(void* handle) const { dlclose(handle); }
+    };
+    std::unique_ptr<void, Close> file;
+    const OsdiDescriptor* desc;
+    int level;
+    input::Map<uint32_t> ids;
+
+    template<class T>
+    T& symbol(const char* name) {
+        auto* address = dlsym(file.get(), name);
+        if (!address) fail(string("Missing OSDI symbol ") + name);
+        return *static_cast<T*>(address);
+    }
+
+    explicit Module(const string& path) {
+        if (path.find('/') == string::npos)
+            fail("Use an explicit trusted file path for --osdi, e.g. ./bsimcmg.osdi");
+        file.reset(dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL));
+        if (!file) fail("Cannot load " + path + " " + dlerror());
+        // OSDI 0.5 keeps the ngspice 47 header as a prefix, followed by
+        // metadata. Only one descriptor is allowed, so no stride ambiguity.
+        if (symbol<uint32_t>("OSDI_VERSION_MAJOR") != 0 ||
+            symbol<uint32_t>("OSDI_VERSION_MINOR") != 5 ||
+            symbol<uint32_t>("OSDI_DESCRIPTOR_SIZE") < sizeof(OsdiDescriptor) ||
+            symbol<uint32_t>("OSDI_NUM_DESCRIPTORS") != 1)
+            fail("Expected one OpenVAF Reloaded OSDI 0.5 descriptor");
+        desc = &symbol<OsdiDescriptor>("OSDI_DESCRIPTORS");
+        if (string(desc->name) == "bsimcmg_111" && desc->num_terminals == 5 &&
+            desc->num_nodes == 13 && desc->num_instance_params == 52 &&
+            desc->num_params == 1831 && desc->num_jacobian_entries == 93)
+            level = 111;
+        else if (string(desc->name) == "bsimcmg_107" && desc->num_terminals == 4 &&
+                 desc->num_nodes == 8 && desc->num_instance_params == 25 &&
+                 desc->num_params == 910 && desc->num_jacobian_entries == 40)
+            level = 107;
+        else if (string(desc->name) == "PSP103VA" && desc->num_terminals == 4 &&
+                 desc->num_nodes == 13 && desc->num_instance_params == 35 &&
+                 desc->num_params == 888 && desc->num_jacobian_entries == 56)
+            level = 103;
+        else fail("Expected pinned BSIM-CMG 107.0.0, 111.2.1 or PSP103VA 103.8.2 OSDI module");
+        if (desc->num_states != 0 || desc->num_nodes > node_count)
+            fail("Unexpected OSDI state or node count");
+        const char* pins[] = {"d", "g", "s", "e", "t"};
+        // 107 retains the intrinsic nodes and two explicit contact drops.
+        const char* cmg107[] = {"di", "si", "ddrop", "sdrop"};
+        if (level == 107) for (unsigned n = terminals; n < desc->num_nodes; ++n)
+            if (std::strcmp(cmg107[n-terminals], desc->nodes[n].name))
+                fail("Unexpected CMG 107 private node layout");
+        const char* psp[] = {"D", "G", "S", "B", "NOI", "GP", "SI", "DI", "BP",
+                             "BI", "BS", "BD", "flow(NOII)"};
+        for (unsigned n = 0; n < desc->num_nodes; ++n) {
+            const auto& node = desc->nodes[n];
+            if (level == 103) {
+                if (node.is_flow != (n == 12) || std::strcmp(psp[n], node.name))
+                    fail("Unexpected PSP103VA node or flow unknown");
+            } else if (node.is_flow || (n < desc->num_terminals && std::strcmp(pins[n], node.name)))
+                fail("Unexpected CMG terminal order or flow unknown");
+        }
+        for (uint32_t n = 0; n < desc->num_params; ++n) {
+            const auto& p = desc->param_opvar[n];
+            if (!ids.emplace(input::lower(p.name[0]), n).second)
+                fail(string("Ambiguous OSDI parameter ") + p.name[0]);
+        }
+        symbol<decltype(&log_message)>("osdi_log") = log_message;
+    }
+
+    void set(void* model, void* instance, const string& name, double value) const {
+        auto pos = ids.find(name);
+        if (pos == ids.end()) fail("Unknown OSDI parameter " + name);
+        const auto id = pos->second;
+        const auto& p = desc->param_opvar[id];
+        if ((id < desc->num_instance_params) != (instance != nullptr))
+            fail("Wrong scope for OSDI parameter " + name);
+        if (p.len || !std::isfinite(value)) fail("Expected finite scalar for " + name);
+        auto* dest = desc->access(instance, model, id, ACCESS_FLAG_SET |
+                                  (instance ? ACCESS_FLAG_INSTANCE : 0));
+        if (!dest) fail("OSDI refused parameter " + name);
+        switch (p.flags & PARA_TY_MASK) {
+        case PARA_TY_REAL:
+            *static_cast<double*>(dest) = value;
+            break;
+        case PARA_TY_INT:
+            if (std::trunc(value) != value || value > INT32_MAX || value < INT32_MIN)
+                fail("Expected integer for " + name);
+            *static_cast<int32_t*>(dest) = static_cast<int32_t>(value);
+            break;
+        default:
+            fail("Unsupported OSDI parameter type for " + name);
+        }
+    }
+
+    void check(const Diagnostic& log, const OsdiInitInfo& result) const {
+        Block cleanup(result.errors, &std::free);
+        if (result.num_errors) {
+            auto error = result.errors[0];
+            uint32_t id = error.payload.parameter_id;
+            if (error.code == INIT_ERR_OUT_OF_BOUNDS && id < desc->num_params)
+                fail(string(log.name) + " out of bounds " + desc->param_opvar[id].name[0]);
+            fail(string(log.name) + " model setup error " + std::to_string(error.code));
+        }
+        if (log.failed || result.flags) fail(string(log.name) + " model setup failed");
+    }
+
+    Block setup(const Model& card, int polarity) const {
+        if (level != card.level)
+            fail("Level " + std::to_string(card.level) + " does not match --osdi " + desc->name +
+                 ". Select the matching trusted module before the command with --osdi FILE. "
+                 "For a design prepared with pdk init --build-module, use its verified process.osdi.");
+        auto data = allocate(desc->model_size);
+        if (card.osdi_params) for (auto& [name, value] : *card.osdi_params) {
+            if (level == 103) {
+                if (!name.starts_with("fixed_")) set(data.get(), nullptr, name, value);
+                continue;
+            }
+            if (geometry(name) || (level == 107 && name == "l")) continue;
+            if (name == "type" || name == "devtype")
+                fail("Set polarity with nmos or pmos instead of " + name);
+            if (level == 107 && name == "rgatemod" && value != 0)
+                fail("RGATEMOD must be zero for the pinned CMG 107 source");
+            if ((name == "shmod" || name == "nqsmod") && value != 0)
+                fail("Only isothermal quasi-static CMG is supported. Set " + name + "=0");
+            set(data.get(), nullptr, name, value);
+        }
+        if (level == 107) set(data.get(), nullptr, "devtype", polarity > 0 ? 1 : 0);
+        else set(data.get(), nullptr, "type", polarity);
+        auto sim = parameters();
+        Diagnostic log{card.name.c_str()};
+        OsdiInitInfo result{};
+        desc->setup_model(&log, data.get(), &sim, &result);
+        check(log, result);
+        return data;
+    }
+};
+
+std::unique_ptr<Module> module;
+
+} // namespace
+
+void load_osdi(const string& path) {
+    if (module) fail("Only one --osdi library is supported");
+    module = std::make_unique<Module>(path);
+}
+
+struct OsdiDevice {
+    const OsdiDescriptor& api;
+    Block model, instance;
+    vector<string> private_names;
+    struct Stamp {
+        Voltages bias{}, currents{}, charges{};
+        std::array<Voltages,node_count + 1> g{}, c{};
+    };
+    Stamp last;
+    bool cached = false;
+    bool gate_current = true;
+    std::array<unsigned,node_count + 1> columns{};
+    // Remember short cycles of exact biases across interleaved devices.
+    // Allocate the larger stamps only after a bias actually repeats.
+    struct Slot {
+        uint64_t tag = 0;
+        bool valid = false;
+        std::unique_ptr<Stamp> stamp;
+    };
+    struct Set {
+        std::array<Slot,4> slots;
+        unsigned next = 0;
+    };
+    std::array<Set,16> sets;
+
+    Slot* find(const Voltages& v) {
+        // Tags select candidates only. Always compare all voltage bits.
+        uint64_t hash = 0;
+        for (size_t j = 1; j <= terminals + private_names.size(); ++j)
+            hash = std::rotl(hash,11) ^ std::bit_cast<uint64_t>(v[j]);
+        hash ^= hash >> 31;
+        hash *= UINT64_C(0x9e3779b97f4a7c15);
+        auto& set = sets[hash >> 60];
+        hash |= 1;
+        for (auto& slot : set.slots) if (slot.tag == hash) return &slot;
+        auto& slot = set.slots[set.next++ % set.slots.size()];
+        slot.tag = hash;
+        slot.valid = false;
+        return nullptr;
+    }
+
+    template<class T>
+    T* field(uint32_t offset, unsigned count = 1) {
+        if (offset > api.instance_size || offset % alignof(T) ||
+            count > (api.instance_size - offset) / sizeof(T))
+            fail("Invalid OSDI instance layout");
+        return reinterpret_cast<T*>(static_cast<char*>(instance.get()) + offset);
+    }
+
+    OsdiDevice(const Device& d, double temperature)
+        : api(*module->desc), model(module->setup(d.model, d.kind == Kind::PMOS ? -1 : 1)),
+          instance(allocate(api.instance_size)) {
+        if (d.model.psp()) {
+            // SG13G2 evaluates some model expressions using W, L and NF.
+            // Its card and its instance geometry form one immutable binding.
+            bool w = false, l = false;
+            if (d.model.osdi_params) for (const auto& [name, value] : *d.model.osdi_params) {
+                if (!name.starts_with("fixed_")) continue;
+                if (name == "fixed_w") w = value == d.w && value > 0;
+                if (name == "fixed_l") l = value == d.l && value > 0;
+                module->set(model.get(), instance.get(), name.substr(6), value);
+            }
+            if (!w || !l)
+                fail("PSP103VA needs positive fixed_w and fixed_l matching W and L. "
+                     "Regenerate the card for a geometry change");
+        } else {
+            module->set(model.get(), instance.get(), "l", d.l);
+            module->set(model.get(), instance.get(), "nfin", d.nfin);
+            if (d.model.osdi_params) {
+                for (auto& [name, value] : *d.model.osdi_params)
+                    if (geometry(name)) module->set(model.get(), instance.get(), name, value);
+            }
+        }
+        Diagnostic log{d.name.c_str()};
+        auto sim = parameters();
+        OsdiInitInfo result{};
+        api.setup_instance(&log, instance.get(), model.get(), temperature + 273.15,
+                           terminals, &sim, &result);
+        module->check(log, result);
+        connect();
+        if (d.model.psp()) return; // retain all gate feedback paths
+        // In the pinned isothermal QS module these two selectors control
+        // every DC path from the gate electrode to the other terminals.
+        // Read effective model values, including defaults. A missing or
+        // unfamiliar selector must keep the conservative feedback edges.
+        auto enabled = [&](const char* key) {
+            auto pos = module->ids.find(key);
+            if (pos == module->ids.end() || pos->second < api.num_instance_params) return true;
+            const auto& field = api.param_opvar[pos->second];
+            if (field.len || (field.flags & PARA_TY_MASK) != PARA_TY_INT) return true;
+            auto* value = api.access(nullptr, model.get(), pos->second, ACCESS_FLAG_READ);
+            return !value || *static_cast<const int32_t*>(value) != 0;
+        };
+        gate_current = enabled("igcmod") || enabled("igbmod");
+    }
+
+    void connect() {
+        // Resolve model-supplied ideal shorts before allocating local unknowns.
+        // The smallest representative preserves a terminal over a private node.
+        std::array<unsigned,node_count+1> parent;
+        std::iota(parent.begin(), parent.end(), 0);
+        auto root = [&](unsigned n) {
+            if (n > api.num_nodes) fail("Invalid OSDI node number");
+            while (n != parent[n]) n = parent[n];
+            return n;
+        };
+        auto* collapsed = api.num_collapsible ?
+            field<bool>(api.collapsed_offset, api.num_collapsible) : nullptr;
+        for (unsigned j = 0; j < api.num_collapsible; ++j) {
+            if (!collapsed[j]) continue;
+            auto [a,b] = api.collapsible[j];
+            unsigned p = root(a+1), q = root(b == UINT32_MAX ? 0 : b+1);
+            if (p == q) continue;
+            if (std::max(p,q) <= terminals) fail("OSDI shorted distinct external terminals");
+            parent[std::max(p,q)] = std::min(p,q);
+        }
+        auto* map = field<uint32_t>(api.node_mapping_offset, api.num_nodes);
+        for (unsigned j = 0; j < api.num_nodes; ++j) {
+            unsigned r = root(j+1);
+            // In PSP103_module.include branch NOII is a white-noise
+            // source only. Its deterministic flow is identically zero.
+            // Reserve row 0 for that equation and verify it at every bias.
+            if (module->level == 103 && api.nodes[j].is_flow) map[j] = 0;
+            else if (r <= terminals) map[j] = r;
+            else if (r != j+1) map[j] = map[r-1];
+            else {
+                private_names.emplace_back(api.nodes[j].name);
+                map[j] = terminals + private_names.size();
+            }
+        }
+        if (api.num_terminals == 5 && map[4] != 0) fail("The CMG thermal node must collapse to ground");
+        auto** jac = field<double*>(api.jacobian_ptr_resist_offset, api.num_jacobian_entries);
+        for (unsigned j = 0; j < api.num_jacobian_entries; ++j) {
+            const auto& entry = api.jacobian_entries[j];
+            auto [a,b] = entry.nodes;
+            if (a >= api.num_nodes || b >= api.num_nodes) fail("Invalid OSDI Jacobian index");
+            if (module->level == 103 && !map[a] && map[b])
+                fail("PSP103VA noise flow depends on an electrical unknown");
+            jac[j] = &last.g[map[a]][map[b]];
+            if (entry.react_ptr_off != UINT32_MAX)
+                *field<double*>(entry.react_ptr_off) = &last.c[map[a]][map[b]];
+            if (map[a] && map[b]) columns[map[a]] |= 1u << map[b];
+        }
+    }
+
+    const Stamp& evaluate(const Device& d, const Voltages& v, bool shared) {
+        auto match = [&](const Voltages& x) {
+            return !std::memcmp(v.data(), x.data(), v.size()*sizeof(double));
+        };
+        if (cached && match(last.bias)) return last;
+        auto* slot = shared ? find(v) : nullptr;
+        if (slot && slot->valid && match(slot->stamp->bias)) return *slot->stamp;
+        for (unsigned j = 1; j <= terminals + private_names.size(); ++j)
+            if (!std::isfinite(v[j]))
+                throw Error("E_DEVICE", d.origin + " " + d.name + " nonfinite OSDI bias.");
+        cached = false;
+        last.bias = v;
+        // The pinned OSDI modules have no time-dependent forcing or stored simulator state.
+        // Request both F and Q at one bias, without analog-simulator limiting.
+        OsdiSimInfo info{parameters(), 0, last.bias.data(), nullptr, nullptr,
+                          CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL |
+                          CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN | ANALYSIS_TRAN};
+        Diagnostic log{d.name.c_str()};
+        if (api.eval(&log, instance.get(), model.get(), &info) || log.failed)
+            throw Error("E_DEVICE", d.origin + " " + d.name + " OSDI evaluation failed");
+        last.g = {};
+        last.c = {};
+        last.currents = {};
+        last.charges = {};
+        api.load_residual_resist(instance.get(), model.get(), last.currents.data());
+        api.load_residual_react(instance.get(), model.get(), last.charges.data());
+        api.load_jacobian_resist(instance.get(), model.get());
+        api.load_jacobian_react(instance.get(), model.get(), 1.);
+        if (d.model.psp() && (last.currents[0] != 0 || last.charges[0] != 0 ||
+                              std::abs(last.g[0][0]) != 1 || last.c[0][0] != 0))
+            fail("Unexpected PSP103VA noise flow equation at " + d.name);
+        cached = true;
+        if (slot) {
+            if (!slot->stamp) slot->stamp = std::make_unique<Stamp>();
+            *slot->stamp = last;
+            slot->valid = true;
+        }
+        return last;
+    }
+};
+
+static double checked(const Device& d, double y) {
+    if (!std::isfinite(y)) throw Error("E_DEVICE", d.origin + " " + d.name +
+                                       " nonfinite OSDI stamp. Check bias and geometry.");
+    return y;
+}
+
+struct OsdiTask : CompactTask<OsdiDevice, node_count+1> {
+    const Device* device;
+    bool shared;
+    bool charge_ready = false;
+    std::exception_ptr failure;
+
+    void evaluate(const vector<CompactPair>& pairs, const Vec& x, System& s) noexcept {
+        try {
+            failure = nullptr;
+            Voltages v{};
+            for (int j = 1; j < n; ++j) v[j] = get(x,node[j]);
+            // The OSDI instance has permanent pointers into its last stamp.
+            // Use the scalar evaluator so its cache always owns matching
+            // current, charge and derivative data at one exact bias.
+            const auto& e = handle->evaluate(*device,v,shared);
+            for (int j = 1; j < n; ++j) {
+                i[j] = checked(*device,e.currents[j]);
+                q[j] = checked(*device,e.charges[j]);
+            }
+            charge_ready = true;
+            for (unsigned j = 0; j < count; ++j) {
+                auto [row,col] = pairs[first+j];
+                s.df[df+j].value = checked(*device,e.g[row][col]);
+                s.dq[dq+j].value = checked(*device,e.c[row][col]);
+            }
+        } catch (...) {
+            // A cache allocation can also fail. Never unwind a worker or
+            // leave one running after the caller releases the stage buffers.
+            failure = std::current_exception();
+        }
+    }
+};
+
+struct OsdiTeam : CompactTeam<OsdiTask, MIRCH_OSDI_THREADS> {
+    bool paired = false;
+};
+
+void bind_osdi(std::shared_ptr<OsdiTeam>& team, const Device& d,
+               const System& s, size_t df, size_t dq) {
+    if (!team) team = std::make_shared<OsdiTeam>();
+    auto& t = team->tasks.emplace_back();
+    t.device = &d;
+    t.shared = d.osdi.use_count() > 1;
+    t.handle = d.osdi;
+    t.pins(d,1,d.osdi_start,d.osdi_count);
+    t.bind(d,team->pairs,d.osdi->columns.data(),s,df,dq);
+}
+
+void DevicePlan::add_cmg107_charge_scale(Vec& scale) const {
+    if (!osdi) return;
+    for (const auto& t : osdi->tasks) {
+        if (!t.charge_ready || t.device->model.level != 107 || t.device->osdi_count != 4) continue;
+        // The CMG 107 CV model sets qs = -qg - qd - qb and swaps
+        // source and drain on reversal. Include grounded pins as well.
+        double norm = 0;
+        for (int j = 1; j < t.n; ++j) norm += std::abs(t.q[j]);
+        for (int j : {5,6}) scale[t.node[j]] += norm;
+    }
+}
+
+void start_osdi(OsdiTeam& team, const Circuit& c) { team.start(c); }
+
+#ifdef MIRCH_BSIM4
+void start_mixed(BsimTeam& bulk, const std::shared_ptr<OsdiTeam>& fin, const Circuit& c) {
+    fin->paired = bulk.combine(c,fin);
+    if (!fin->paired) {
+        bulk.start(c);
+        fin->start(c);
+    }
+}
+#endif
+
+void evaluate_osdi(OsdiTeam& team, const Vec& x, System& s) {
+    if (!team.paired) team.run(x,s);
+}
+
+void collect_osdi(const OsdiTeam& team, size_t index, DeviceOutput& s, Vec* currents) {
+    const auto& t = team.tasks[index];
+    if (t.failure) std::rethrow_exception(t.failure);
+    t.collect(s,currents);
+}
+
+void validate_osdi(const Model& card, Kind kind) {
+    if (!module) fail("Level " + std::to_string(card.level) + " needs --osdi with a trusted " +
+                      (card.psp() ? "PSP103VA" : "BSIM-CMG") +
+                      " file. For a design prepared with pdk init --build-module, "
+                      "use --osdi DIR/process.osdi before the command.");
+    // Check the compiler's geometry bounds even for an unused card.
+    if (card.psp() || card.level == 107 || (card.osdi_params && std::ranges::any_of(*card.osdi_params,
+        [](auto& p) { return geometry(p.first); }))) {
+        Device probe;
+        probe.kind = kind;
+        probe.name = card.name;
+        probe.model = card;
+        probe.l = card.cmg_length();
+        if (card.psp() && card.osdi_params) for (const auto& [name, value] : *card.osdi_params) {
+            if (name == "fixed_w") probe.w = value;
+            if (name == "fixed_l") probe.l = value;
+        }
+        OsdiDevice instance(probe, 27);
+    } else module->setup(card, kind == Kind::PMOS ? -1 : 1);
+}
+
+bool osdi_gate_current(const Device& d) {
+    return !d.osdi || d.osdi->gate_current;
+}
+
+// The current through each series contact cancels when we sum the KCL
+// rows on either side. Charge at the intrinsic terminal then contributes
+// to the source branch's interpolation scale. A collapsed contact already
+// stamps that charge at the external pin.
+void osdi_contact_charges(const Device& d, vector<std::pair<int,int>>& contacts) {
+    if (!d.osdi || !(d.model.psp() || d.model.level == 107)) return;
+    auto& m = *d.osdi;
+    auto* map = m.field<uint32_t>(m.api.node_mapping_offset, m.api.num_nodes);
+    auto add = [&](unsigned pin, unsigned intrinsic) {
+        if (d.pin[pin] >= 0 && map[intrinsic] > terminals)
+            contacts.emplace_back(d.pin[pin], d.osdi_start + int(map[intrinsic]-terminals-1));
+    };
+    // Descriptor node order checked at module load, before ideal shorts.
+    if (d.model.psp()) {
+        add(0,7); // D–DI
+        add(1,5); // G–GP
+        add(2,6); // S–SI
+    } else {
+        add(0,4); // d–di
+        add(2,5); // s–si
+    }
+}
+
+void prepare_osdi(Circuit& circuit) {
+    // Instance and model storage is mutable scratch. Share an exact cache
+    // within each lane, never across simultaneous calls into the module.
+    const size_t n = std::count_if(circuit.devices.begin(),circuit.devices.end(),
+                                   [](const Device& d) { return d.model.uses_osdi(); });
+    if (!n) return;
+    const unsigned lanes = OsdiTeam::width(circuit,n);
+    size_t ordinal = 0;
+    using Key = std::tuple<const void*,Kind,uint64_t,uint64_t,size_t>;
+    std::map<Key,std::shared_ptr<OsdiDevice>> handles;
+    vector<string> internal;
+    for (auto& d : circuit.devices) {
+        if (!d.model.uses_osdi()) continue;
+        if (!module) fail("Missing --osdi for level " + std::to_string(d.model.level));
+        auto& handle = handles[{d.model.osdi_params.get(),d.kind,std::bit_cast<uint64_t>(d.l),
+                                std::bit_cast<uint64_t>(d.model.psp() ? d.w : d.nfin),ordinal++ * lanes / n}];
+        if (!handle) {
+            try {
+                handle = std::make_shared<OsdiDevice>(d, circuit.opt.temp_c);
+            } catch (const Error& e) {
+                throw Error(e.code, d.origin + " " + d.name + " " + e.what());
+            }
+        }
+        d.osdi = handle;
+        int count = static_cast<int>(handle->private_names.size());
+        if (d.osdi_count) {
+            if (d.osdi_count != count) fail("OSDI internal topology changed. Rebind the deck.");
+            continue;
+        }
+        d.osdi_count = count;
+        d.osdi_start = circuit.nodes + static_cast<int>(internal.size());
+        for (auto& suffix : handle->private_names) internal.push_back("@" + d.name + "[" + suffix + "]");
+    }
+    append_private_nodes(circuit, internal);
+}
+
+void stamp_osdi(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents, const DCNodes* wide) {
+    if (!d.osdi) fail(d.name + " missing OSDI setup");
+    auto& m = *d.osdi;
+    std::array<int,node_count+1> pin{};
+    for (unsigned j = 0; j < terminals; ++j) pin[j+1] = d.pin[j];
+    for (int j = 0; j < d.osdi_count; ++j) pin[terminals+j+1] = d.osdi_start+j;
+    unsigned n = terminals + d.osdi_count;
+    Voltages v{};
+    if (wide) {
+        // CMG is isothermal. Subtract the common source in extended
+        // precision before passing binary64 biases to the evaluator.
+        // The two explicit CMG 107 contact drops already use a local
+        // reference and must stay unchanged under a common shift.
+        for (unsigned j = 1; j <= n; ++j) {
+            bool drop = d.model.level == 107 && j > terminals &&
+                (m.private_names[j-terminals-1] == "ddrop" || m.private_names[j-terminals-1] == "sdrop");
+            v[j] = drop ? get(x,pin[j]) : wide->drop(pin[j],d.pin[2]);
+        }
+    } else for (unsigned j = 1; j <= n; ++j) v[j] = get(x,pin[j]);
+    auto& e = m.evaluate(d, v, d.osdi.use_count() > 1);
+    for (unsigned i = 1; i <= n; ++i) {
+        int row = pin[i];
+        auto f = checked(d,e.currents[i]);
+        auto q = checked(d,e.charges[i]);
+        if (row < 0) continue;
+        s.f[row] += f;
+        s.q[row] += q;
+        if (currents) (*currents)[row] += std::abs(f);
+        for (unsigned bits = m.columns[i]; bits; bits &= bits-1) {
+            unsigned j = std::countr_zero(bits);
+            int col = pin[j];
+            if (col < 0) continue;
+            s.df.push_back({row,col,checked(d,e.g[i][j])});
+            s.dq.push_back({row,col,checked(d,e.c[i][j])});
+        }
+    }
+}
+
+} // namespace mirch
+#endif

@@ -1,0 +1,22 @@
+* PDN AC impedance at analytical LC resonance f0 = 265.26 MHz (1 A test current between vdd_die and vss_die)
+Vvrm vrm 0 1.2
+Rvrm vrm vpcb 0.02
+Cpcb vpcb 0 20n
+Rpcb vpcb vpcb_d 0.08
+Cpcb2 vpcb_d 0 5n
+Rpkg_vdd vpcb p1 0.05
+Lpkg_vdd p1 lv1 1.5n
+Em_vdd lv1 vdd_die vss_die lv2 -0.4
+Lpkg_vss vss_die lv2 1.5n
+Em_vss lv2 p2 p1 lv1 -0.4
+Rpkg_vss p2 0 0.05
+Cdie vdd_die dc_mid 200p
+Resr dc_mid vss_die 0.05
+Desd vss_die vdd_die dclamp
+Rleak vdd_die vss_die 2k
+Itest vss_die vdd_die 0 ac 1
+.model dclamp d (is=1e-14 n=1.05)
+.ac freq=265.26Meg
+.measure zpdn_mag v(vdd_die,vss_die) mag
+.measure zpdn_phase v(vdd_die,vss_die) phase
+.end

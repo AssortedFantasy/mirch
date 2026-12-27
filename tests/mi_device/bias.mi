@@ -1,0 +1,15 @@
+# A fixed drain bias makes the transistor and diode currents additive.
+models process from "cards/bias.cir"
+
+component Load(drain, gate, ref; width=2um) {
+    channel = MOS(d=drain, g=gate, s=ref, b=ref,
+                  model=process["N-device.1"], w=width, l=1um)
+    clamp = D(drain, ref, model=process.junction)
+}
+
+net d, g
+supply = V(d, 0, 500mV)
+control = V(g, 0, 700mV)
+dut = Load(drain=d, gate=g, ref=0)
+bias = op()
+current = bias.i(supply.p)

@@ -1,0 +1,27 @@
+* Two-stage BSIM4 non-inverting amplifier, nominal closed-loop gain 2.
+.param f=1
+Vdd rail 0 1.5
+Vref ref 0 0.8
+Vsignal input ref 0 ac 1
+Rfeed out feedback 30k
+Rref feedback ref 30k
+
+Rbias rail bias 47k
+Mref bias bias 0 0 n w=5u l=500n
+Mtail tail bias 0 0 n w=10u l=500n
+Mminus left feedback tail 0 n w=12u l=500n
+Mplus right input tail 0 n w=12u l=500n
+Mcopy left left rail rail p w=16u l=500n
+Mload right left rail rail p w=16u l=500n
+Mdrive out right rail rail p w=64u l=500n
+Msink out bias 0 0 n w=20u l=500n
+
+Rzero right zero 2k
+Cmiller zero out 1.2p
+Cload out 0 2.5p
+.model n nmos (level=54 version=4.8.3 vth0=0.43 u0=0.05)
+.model p pmos (level=54 version=4.8.3 vth0=-0.43 u0=0.024)
+.ac freq={f}
+.measure gain v(out) mag
+.measure phase v(out) phase
+.end

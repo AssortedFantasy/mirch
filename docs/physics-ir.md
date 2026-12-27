@@ -1,0 +1,171 @@
+# Experimental device laws
+
+Use these explicit cards to test how motion, magnetic saturation, self-heating
+or channel charge changes a circuit. Their equations are small enough to
+check independently. They have no process calibration. Ordinary capacitors,
+inductors, diodes, level-1 MOS, BSIM4 and BSIM-CMG keep their own laws.
+
+```sh
+make -s out/mirch
+out/mirch run examples/physics/motion.cir
+out/mirch run examples/physics/coil.cir
+out/mirch run examples/physics/thermal.cir
+out/mirch run examples/physics/inverter.cir
+out/mirch --inspect examples/physics/inverter.cir
+out/mirch sensitivity examples/physics/inverter.cir --json
+```
+
+## Four checks by hand
+
+**A clamp supplies charge at fixed voltage.**
+In [motion.cir](../examples/physics/motion.cir),
+`C1 plate 0 c0=1p c1=2p t0=0 t1=1u` means `Q = C(t) V`. Capacitance
+ramps linearly from C0 to C1 between T0 and T1 and holds the endpoint
+values outside that interval. Both capacitances must be positive and
+`0 <= t0 < t1`. T0 defaults to zero. For `.tran init=given` use `ic`
+in volts with the positive pin first.
+
+The 1 V clamp supplies 1 µA during motion. The sign of `i(V1)` is
+negative because Mirch measures current entering the positive terminal.
+The source delivers 1 pC and 1 pJ. The electric field gains 0.5 pJ.
+Prescribed mechanical motion accounts for the remaining 0.5 pJ.
+A fixed-C approximation drops the entire current here. The winding and
+moving-plate corner tests exercise changes in the slope of a continuous
+storage law. Use transient analysis for prescribed motion.
+
+**A coil has a bias-dependent incremental inductance.**
+[coil.cir](../examples/physics/coil.cir) uses
+`L1 mid 0 l0=10u isat=10m rser=1`. Flux linkage is
+`Φ(i) = L0 Isat tanh(i / Isat)` and terminal voltage is
+`Rser i + dΦ/dt`. The incremental inductance is
+`L0 / cosh²(i / Isat)`. At 10 mA and one million radians per second
+the expected impedance is 1 + j4.199743416 Ω. The example uses a 1 A
+small-signal excitation. L0 and Isat must be positive, and nonnegative
+Rser defaults to zero. The law is single-valued. It omits hysteresis,
+core loss and remanence. Extreme saturation can make the incremental
+inductance numerically unresolved.
+
+**A diode heats its own junction.**
+In [thermal.cir](../examples/physics/thermal.cir) the model parameter
+`rth=250` enables a thermal equation. For voltage V, junction temperature
+T in kelvin, `U(T) = kT/q` and temperature rise ΔT above ambient, the
+default parameters give
+
+```text
+T           = Tambient + ΔT
+Is(T)       = Is (T / Tnom)^(Xti / n) exp((Eg / n) (1/U(Tnom) - 1/U(T)))
+I           = Is(T) expm1(V / (n U(T)))
+Cth dΔT/dt  = V I - ΔT/Rth
+Q           = Cj0 V
+```
+
+Rth is positive in K/W. Cth in J/K and constant Cj0 in F default to
+zero. Defaults are Eg = 1.11 eV, Xti = 3, n = 1, Is = 10⁻¹⁴ A and
+Tnom = 27 °C. Each diode has a private state. Probe `v(@Dhot[dt])` for
+a rise in kelvin. A 50 mA drive gives approximately 0.742922 V and
+9.28652 K, satisfying `ΔT = 250 × 0.05 × V`. This one-pole thermal
+network omits heat transfer between devices. Operating points can lose
+stability under positive thermal feedback.
+
+**An inverter moves charge even with insulated gates.**
+[inverter.cir](../examples/physics/inverter.cir) uses explicit `.model n ekvn`
+and `.model p ekvp` cards. These select an experimental EKV-inspired
+planar channel law. SPICE `nmos level=2` remains unsupported. The law
+uses bulk-referenced, polarity-normalized voltages and a signed Vto.
+The effective threshold magnitude changes by `-tcv (T - Tnom)`, and
+Kp scales by `(T / Tnom)^bex`. With gamma, lambda, theta and ucrit zero,
+an n-channel device has
+
+```text
+qf = log(1 + exp((Vg - Vto - Vs) / (2 U)))
+qr = log(1 + exp((Vg - Vto - Vd) / (2 U)))
+Id = 2 Kp m (W / L) U² (qf² - qr²)
+```
+
+For example, at 27 °C with gate and drain at 1 V, grounded source and
+body, Vto = 0.4 V, Kp = 100 µA/V², W/L = 2 and m = 1, expect 36.000057 µA.
+The [CLI test](../tests/compiler/check.py) checks this value and its
+width derivative using a model imported by a checked `.mi` circuit.
+
+Nonzero gamma adds body effect with surface potential phi. Lambda adds
+channel-length modulation and theta reduces mobility. A positive ucrit
+in V/m activates a smooth field correction. Applying the entire drain
+voltage to this correction produced negative output conductance after
+pinch-off and a false inverter operating point. The revised effective
+drop uses `2 U ((drive² + 1/16)^(1/4) - 1/2)` with `drive = qf² - qr²`.
+The [drain sweep](../tests/compiler/check.cpp) checks the tested bias range.
+
+Cox in F/m² sets the intrinsic charge scale. A Ward–Dutton partition
+approaches 40% drain and 60% source in forward saturation. The gate
+balances the other three charges. Overlap terms use cgso and cgdo
+per width and cgbo per length, plus lumped cgs and cgd per device.
+The channel model omits body junctions, leakage through the gate,
+breakdown and noise. Use [compact models](models.md) for designs
+requiring their process-specific behavior.
+
+## What Mirch compiles
+
+The [device catalog](../src/physics_models.cpp) defines currents and
+charges in C++. A card selects a law and supplies numbers. The
+[intermediate representation](../src/physics_ir.hpp) records operations
+and dependencies for the circuit equations `F(x,t) + dQ(x,t)/dt = 0`.
+It differentiates them for Newton matrices, explicit time dependence
+and parameter sensitivities. The transient adjoint projects parameter
+derivatives at the accepted time grid. Event choices, adaptive step
+selection and other fixed inputs appear in the JSON derivative scope.
+A sensitivity is local to that solution and event choice.
+
+The [transient plan](../src/compiled_plan.cpp) specializes grounded
+or tied pins and disabled model features. It computes terms depending
+only on model, geometry or temperature outside Newton iteration.
+[Vector kernels](../src/physics_simd.cpp) evaluate groups in tiles of up
+to 64 devices using scalar, AVX2 or AVX-512 code selected at runtime.
+Derivatives scatter into preassigned compressed sparse column slots.
+The default keeps rail unknowns. Model changes that enable previously
+removed terms require a new plan. Batch edits to these laws rebind
+the deck. A mixed BSIM4 or OSDI deck retains its compact model evaluator
+and uses ordinary assembly.
+
+AC and harmonic balance apply to the time-invariant laws. The RF checks
+retain the thermal state and winding current in the full and reduced
+systems. [Transmission lines](../tests/line/README.md#bias-dependent-loads)
+support these loads in operating point and AC. Delayed transients and
+the noise command remain unsupported for these laws. Some constraints
+prevent a projected transient or its adjoint. In particular, a moving capacitor clamped by a voltage source
+may require a projection at each stage. Check the reported solve and
+measurement status before using a result.
+
+## Cost of an unnecessary ramp
+
+```sh
+make -s out/check-compiler out/mirch
+out/check-compiler
+python3 tests/compiler/check.py out/mirch
+python3 bench/physics/run.py --repeats 9
+```
+
+The [script](../bench/physics/run.py) drives 128 parallel 1 pF capacitors
+through a 1 V ramp. It compares ordinary C with exactly equal C0 and C1.
+Each fresh process includes deck generation, parsing, solving and JSON
+consumption. The ten-case process also changes a capacitor eight times,
+then adds a second rail and a capacitor. Both use `--generic`. Each result
+must agree with the integrated plate charge to 10⁻²⁰ C.
+
+One nine-repeat run on a shared Linux host gave these medians in ms.
+The original assembly and both specializations used the same solver
+snapshot and compiler options.
+
+| Representation | Fresh case | Ten cases | Newton iterations in ten cases |
+| --- | ---: | ---: | ---: |
+| Ordinary C, paired with final run | 1.65 | 2.33 | 10 |
+| Explicit ramp, evaluated at every stage | 2.16 | 7.30 | 850 |
+| Equal endpoints with fixed charge stamp | 1.93 | 4.43 | 850 |
+| Also using the fixed coefficient in the corner solve | 1.61 | 3.00 | 10 |
+
+All cases passed. Maximum absolute charge error was below 9 × 10⁻²⁵ C
+and the largest child RSS including launch was 14.5 MiB. Scheduling
+noise is substantial at this scale. The paired ordinary ten-case medians
+ranged from 2.33 to 2.70 ms. Equal endpoints prove the capacitance is
+constant. A one-ulp difference keeps the moving law. The final script
+still rebinds all eight edits, leaving setup cost to attack. These
+timings apply only to this fixed-capacitance workload.

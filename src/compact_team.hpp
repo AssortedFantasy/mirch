@@ -1,0 +1,282 @@
+#pragma once
+
+#include "device_plan.hpp"
+
+#include <atomic>
+#include <bit>
+#include <chrono>
+#include <functional>
+#include <map>
+#include <thread>
+#ifdef __linux__
+#include <sched.h>
+#endif
+
+namespace mirch {
+
+// The first DevicePlan stamp records physical pin order and disjoint ranges
+// in both derivative arrays. Each later evaluation writes those ranges and
+// private I,Q. The caller accumulates I,Q in the original circuit order.
+struct CompactPair { unsigned char row, col; };
+
+template<class ModelHandle, size_t Capacity>
+struct CompactTask {
+    std::shared_ptr<ModelHandle> handle;
+    int n, node[Capacity];
+    size_t df, dq, first;
+    unsigned count;
+    double i[Capacity], q[Capacity];
+
+    // The local index starts at 0 for bulk MOS and 1 for CMG, which
+    // reserves index 0 for the collapsed ground node.
+    void pins(const Device& d, int base, int start, int extra) {
+        n = base + 4 + extra;
+        if (n > int(Capacity)) throw Error("E_PATTERN",d.name + " too many compact device pins.");
+        if (base) node[0] = -1;
+        for (int j = 0; j < 4; ++j) node[base+j] = d.pin[j];
+        for (int j = 0; j < extra; ++j) node[base+4+j] = start+j;
+    }
+
+    void bind(const Device& d, vector<CompactPair>& pairs, const unsigned* columns,
+              const System& s, size_t f, size_t charge) {
+        first = pairs.size();
+        df = f;
+        dq = charge;
+        auto mismatch = [&] {
+            throw Error("E_PATTERN", d.name + " inconsistent compact device derivative ranges.");
+        };
+        const size_t entries = s.df.size() - df;
+        if (entries != s.dq.size() - dq) mismatch();
+        pairs.resize(first + entries);
+        count = 0;
+        for (int j = 0; j < n; ++j) {
+            if (node[j] < 0) continue;
+            for (unsigned bits = columns[j]; bits; bits &= bits - 1) {
+                int k = std::countr_zero(bits);
+                if (k >= n) mismatch();
+                if (node[k] < 0) continue;
+                if (count >= entries) mismatch();
+                const auto& a = s.df[df + count];
+                const auto& b = s.dq[dq + count];
+                if (a.row != node[j] || a.col != node[k] ||
+                    b.row != a.row || b.col != a.col) mismatch();
+                pairs[first + count++] =
+                    {static_cast<unsigned char>(j), static_cast<unsigned char>(k)};
+            }
+        }
+        if (count != entries) mismatch();
+    }
+
+    void collect(DeviceOutput& s, Vec* currents) const {
+        for (int j = 0; j < n; ++j) {
+            int r = node[j];
+            if (r < 0) continue;
+            s.f[r] += i[j];
+            if (currents) (*currents)[r] += std::abs(i[j]);
+            s.q[r] += q[j];
+        }
+        s.df.advance(count);
+        s.dq.advance(count);
+    }
+};
+
+template<class Task, unsigned Limit>
+struct CompactTeam {
+    static constexpr unsigned limit = Limit;
+    static_assert(limit >= 1);
+
+    static unsigned width(const Circuit& c, size_t n) {
+        if (limit == 1 || c.opt.analysis != Analysis::Tran || n < 16) return 1;
+        unsigned cpu = std::thread::hardware_concurrency();
+#ifdef __linux__
+        cpu_set_t allowed;
+        if (sched_getaffinity(0, sizeof allowed, &allowed) == 0) cpu = CPU_COUNT(&allowed);
+#endif
+        // More lanes amortize wakeups on larger device populations.
+        unsigned cap = n < 512 ? std::min(4u, limit) : limit;
+#if defined(MIRCH_BSIM4) && defined(MIRCH_OSDI)
+        // With both families in a single dispatch the per-lane work
+        // includes their combined cost, even for a smaller population.
+        if (n >= 64 && cap < limit) {
+            unsigned bulk = 0, fin = 0;
+            for (const auto& d : c.devices) {
+                bulk += d.model.level == 54;
+                fin += d.model.uses_osdi();
+            }
+            if (bulk >= 64 && fin >= 64 && bulk + fin >= 256) cap = limit;
+        }
+#endif
+        return std::clamp(cpu, 1u, cap);
+    }
+
+    vector<Task> tasks;
+    vector<CompactPair> pairs;
+    using Clock = std::chrono::steady_clock;
+    struct alignas(64) Worker {
+        std::thread thread;
+        std::atomic<unsigned> done{0};
+        size_t begin = 0, end = 0;
+        Clock::duration elapsed{};
+    };
+    std::array<Worker, limit> workers;
+    unsigned lanes = 1;
+
+    void start(const Circuit& c) {
+        const unsigned count = width(c,tasks.size());
+        if (count > 1 && partition(count)) start_lanes(count);
+    }
+
+    // Keep only one pool awake for both models. The partner's prebound
+    // task ranges are independent of ours and the shared stage buffers.
+    template<class Other>
+    bool combine(const Circuit& c, const std::shared_ptr<Other>& other) {
+        const unsigned count = width(c,tasks.size());
+        if (count <= 1 || count != Other::width(c,other->tasks.size()) ||
+            !partition(count) || !other->partition(count)) return false;
+        partner = [other](unsigned lane, const Vec& x, System& s) noexcept {
+            if (lane == stop) other->serial(x,s);
+            else other->part(lane,x,s);
+        };
+        start_lanes(count);
+        return true;
+    }
+
+private:
+    template<class, unsigned> friend struct CompactTeam;
+
+    bool partition(unsigned width) {
+        const size_t n = tasks.size();
+        for (auto& worker : workers) worker.begin = worker.end = 0;
+        // Regions can reorder devices or change the population. No mutable
+        // model handle may occur in more than one lane of this actual plan.
+        std::map<const void*, unsigned> owners;
+        for (size_t i = 0; i < n; ++i) {
+            unsigned lane = i * width / n;
+            auto [it, first] = owners.emplace(tasks[i].handle.get(), lane);
+            if (!first && it->second != lane) return false;
+            auto& w = workers[lane];
+            if (!w.end) w.begin = i;
+            w.end = i+1;
+        }
+        return true;
+    }
+
+    void part(unsigned lane, const Vec& x, System& s) noexcept {
+        const auto& w = workers[lane];
+        for (size_t i = w.begin; i < w.end; ++i) tasks[i].evaluate(pairs,x,s);
+    }
+    void serial(const Vec& x, System& s) noexcept {
+        for (auto& t : tasks) t.evaluate(pairs,x,s);
+    }
+
+    std::function<void(unsigned,const Vec&,System&)> partner;
+
+    void start_lanes(unsigned count) {
+        lanes = count;
+        try {
+            launch();
+        } catch (const std::system_error&) {
+            retire();
+        }
+    }
+
+    void launch() {
+        for (unsigned i = 1; i < lanes; ++i) {
+            workers[i].thread = std::thread([this,i] {
+                const unsigned spins = partner ? 1024u : 4096u;
+                unsigned last = 0;
+                while (true) {
+                    unsigned next;
+                    for (unsigned spin = 0; (next = epoch.load(std::memory_order_acquire)) == last; ++spin) {
+                        if (spin < spins) pause();
+                        else epoch.wait(last, std::memory_order_acquire);
+                    }
+                    if (next == stop) return;
+                    evaluate(i);
+                    last = next;
+                    workers[i].done.store(last, std::memory_order_release);
+                    workers[i].done.notify_one();
+                }
+            });
+        }
+    }
+
+    void retire() {
+        epoch.store(stop, std::memory_order_release);
+        epoch.notify_all();
+        for (auto& w : workers)
+            if (w.thread.joinable()) w.thread.join();
+        lanes = 1;
+    }
+
+public:
+    ~CompactTeam() { retire(); }
+
+    void run(const Vec& x, System& s) {
+        if (lanes == 1 || cooldown) {
+            if (cooldown) --cooldown;
+            serial(x,s);
+            if (partner) partner(stop,x,s);
+            return;
+        }
+        unsigned next = epoch.load(std::memory_order_relaxed) + 1;
+        if (next == stop) next = 0;
+        auto start = Clock::now();
+        point = &x;
+        system = &s;
+        epoch.store(next, std::memory_order_release);
+        epoch.notify_all();
+        evaluate(0);
+        for (unsigned i = 1; i < lanes; ++i) {
+            auto& done = workers[i].done;
+            unsigned value;
+            for (unsigned spin = 0; (value = done.load(std::memory_order_acquire)) != next; ++spin) {
+                if (spin < 1024) pause();
+                else done.wait(value, std::memory_order_acquire);
+            }
+        }
+        point = nullptr;
+        system = nullptr;
+        // Workers can sleep between sparse solves. Measure useful lane
+        // time against the whole dispatch, including wakeup and waiting.
+        // A single descheduled worker is either an overhead or the only
+        // active lane. Neither case saves time for the caller.
+        wall += Clock::now() - start;
+        for (unsigned i = 0; i < lanes; ++i) work += workers[i].elapsed;
+        if ((next & 127) == 0) {
+            // A short scheduling delay need not serialize a long solve.
+            // Back off in serial windows while contention persists.
+            if (wall * 10 >= work * 9) {
+                cooldown = backoff;
+                backoff = std::min(4096u,2*backoff);
+            } else backoff = 128;
+            wall = work = {};
+        }
+    }
+
+private:
+    static constexpr unsigned stop = ~0u;
+    unsigned cooldown = 0, backoff = 128;
+    Clock::duration wall{}, work{};
+    alignas(64) std::atomic<unsigned> epoch{0};
+    const Vec* point = nullptr; // borrowed between release/acquire barriers
+    System* system = nullptr;
+
+    static void pause() {
+#if defined(__i386__) || defined(__x86_64__)
+        __builtin_ia32_pause();
+#elif defined(__aarch64__)
+        __asm__ volatile("yield");
+#endif
+    }
+
+    void evaluate(unsigned lane) {
+        auto begin = Clock::now();
+        auto& w = workers[lane];
+        part(lane,*point,*system);
+        if (partner) partner(lane,*point,*system);
+        w.elapsed = Clock::now()-begin;
+    }
+};
+
+} // namespace mirch

@@ -1,0 +1,10 @@
+* Opposite polarity with physical drain and source exchanged
+Vg g 0 pwl(0 0 1n -1)
+Vd d 0 pwl(0 -1 1n 0)
+Mp 0 g d 0 nominal w=1u l=1u
+.model nominal pmos (level=1 kp=10m vto=-0.5)
+.tran to=1n
+.measure peak i(Vd) max
+.measure enter i(Vd) rise=1 level=200u
+.measure exit i(Vd) fall=1 level=200u
+.measure charge i(Vd) integral

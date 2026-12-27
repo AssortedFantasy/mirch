@@ -1,0 +1,108 @@
+#include "extraction/residual.hpp"
+
+#include <cassert>
+
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+
+namespace mirch {
+bool extracted(const Circuit&,Results&,Stats&);
+}
+
+using namespace mirch::extraction;
+
+// Dense generalized eigensolve on the physical network. Exercise both
+// source orientations, shuffled declarations, differential taps, signed
+// currents and local edits over several decades of component ratios.
+static bool compare(int seed) {
+    using namespace mirch;
+    std::mt19937 rng(seed);
+    auto unit=[&] { return std::generate_canonical<double,53>(rng); };
+    int m=2+rng()%6,n=1+rng()%7;
+    Circuit c;
+    c.nodes=m*(n+1);
+    c.names.resize(c.nodes+m);
+    c.opt.analysis=Analysis::Tran;
+    c.opt.given=true;
+    c.opt.stop=5e-6;
+    auto add=[&](Kind kind,int i,int j,double value,int branch=-1) {
+        Device d;
+        d.kind=kind;
+        if (rng()%2) std::swap(i,j);
+        d.pin={i,j,-1,-1};
+        d.branch=branch;
+        d.value=value;
+        c.devices.push_back(d);
+    };
+    int type=seed%5,at=rng()%(m*n);
+    if (type>=3) at=n+rng()%((m-1)*n);
+    double ratio=std::pow(10.,5*unit()-2.5),edit=std::pow(10.,4*unit()-2);
+    for (int j=0; j<m; ++j) {
+        add(Kind::V,m*n+j,-1,2*unit()-1,c.nodes+j);
+        for (int i=0; i<n; ++i) {
+            int p=j*n+i;
+            add(Kind::R,p,i ? p-1:m*n+j,1e3*(p==at && type==1 ? edit:1));
+            add(Kind::C,p,-1,1e-9*(p==at && type==2 ? edit:1));
+            if (j && !(type==4 && p==at))
+                add(Kind::C,p,p-n,1e-9*ratio*(p==at && type==3 ? edit:1));
+        }
+    }
+    std::shuffle(c.devices.begin(),c.devices.end(),rng);
+    for (int k=0; k<9; ++k) {
+        Query q;
+        q.to=c.opt.stop;
+        q.index=rng()%c.nodes;
+        q.negative=rng()%c.nodes;
+        if (k%3==0) {
+            q.current=true;
+            q.index=c.nodes+rng()%m;
+            q.negative=-1;
+        }
+        q.metric=k%3==0 || k==7 ? Metric::Integral:Metric::Value;
+        q.at=c.opt.stop*unit();
+        c.queries.push_back(q);
+    }
+    Stats a,b;
+    Results got,want;
+    // Without a complete row the lane order is unknown.
+    if (!extracted(c,got,a)) return type==4 && n==1;
+    if (!modal(c,want,b)) return false;
+    for (int k=0; k<9; ++k) {
+        auto& q=c.queries[k];
+        double scale=(q.current ? 1e-3:1)*(q.metric==Metric::Integral ? 1e-6:1);
+        if (!(std::abs(got[k].value-want[k].value)<=scale*1e-10)) {
+            std::fprintf(stderr,"query %d got %.17g, dense %.17g\n",k,got[k].value,want[k].value);
+            return false;
+        }
+    }
+    return true;
+}
+
+
+int main(int argc,char** argv) {
+    int trials=argc==2 ? std::atoi(argv[1]):64;
+    for (int seed=0; seed<trials; ++seed) {
+        if (!compare(seed)) {
+            std::fprintf(stderr,"replay seed %d with out/check-extracted %d\n",seed,seed+1);
+            return 1;
+        }
+    }
+    // r=3 exp(-2t). A=9/4, B=9/32. Cauchy bound >= 3/2.
+    Residual scalar({2});
+    scalar.add({3},{2},1);
+    assert(std::abs(scalar.integral()-std::sqrt(pi*std::sqrt(81.L/128)))<1e-12L);
+    assert(std::abs(scalar.peak()-3)<1e-15L);
+
+    // Opposite coefficients, near-coincident rates. Exact L1 integral
+    // is delta/(1+delta), way below the resolution of a direct Gram sum.
+    for (Real delta : {1e-5L,1e-9L,1e-12L}) {
+        Row rates{1,1+delta};
+        Residual pair(rates);
+        pair.add({1,-1},rates,1);
+        Real area=delta/(1+delta);
+        Real peak=area*std::exp(-std::log1p(delta)/delta);
+        assert(pair.integral()>=area && pair.integral()<2*area);
+        assert(pair.peak()>=peak && pair.peak()<4*peak);
+    }
+}

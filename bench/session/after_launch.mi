@@ -1,0 +1,16 @@
+# One data transition, with a neighboring pulse after the input crosses.
+net data, neighbor, out
+command = V(data, 0, pwl(0s, 0V, 5ns, 0V, 5.1ns, 510mV, 6ns, 510mV, 6.1ns, 1V))
+disturb = V(neighbor, 0, pwl(0s, 0V, 5.6ns, 0V, 5.601ns, 800mV,
+                             5.661ns, 800mV, 5.662ns, 0V))
+feed = R(data, out, 1kOhm)
+leak = R(neighbor, out, 5kOhm)
+load = C(out, 0, 100fF)
+
+run = tran(stop=7ns, start=dc, maxstep=10ps)
+launch = crossings(run.v(data), rising=500mV).first
+first = crossings(run.v(out), rising=500mV, from=5.1ns).first
+delay = elapsed(launch, first)
+
+# Capture needs a high throughout [6.1 ns, 7 ns].
+held = min(run.v(out), from=6.1ns, to=7ns)

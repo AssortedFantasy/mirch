@@ -1,0 +1,14 @@
+* A trillion nominal sections, two replacements and two internal ports
+Vin in 0 ac 1
+.cascade bus in out sections=1000000000000 r=1n c=1e-21
+.tap bus 500000000000 mid
+.tap bus 500000000001 next
+.edit bus 500000000000 r=100 c=200p
+.edit bus 500000000001 r=10 c=10p
+.ac freq=159154.94309189534
+.measure mid v(mid) mag
+.measure next v(next) mag
+.measure far v(out) mag
+.measure phase v(out) phase
+.measure ir i(Vin) real
+.measure ii i(Vin) imag

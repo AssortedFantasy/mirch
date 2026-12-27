@@ -1,0 +1,19 @@
+* A precharged SRAM read. Both bitlines are floating after initialization.
+Vdd rail 0 1
+Vwl word 0 pulse(0 1 1n 10p 10p 2n 5n)
+Mpd q  qb 0    0    n w=4u l=1u
+Mpu q  qb rail rail p w=1u l=1u
+Mnd qb q  0    0    n w=4u l=1u
+Mnu qb q  rail rail p w=1u l=1u
+Ma  bl  word q  0 n w=2u l=1u
+Mab blb word qb 0 n w=2u l=1u
+Cq   q   0 2f  ic=0
+Cqb  qb  0 2f  ic=1
+Cbl  bl  0 20f ic=1
+Cblb blb 0 20f ic=1
+.model n nmos (level=1 vto=.3 kp=100u)
+.model p pmos (level=1 vto=-.3 kp=50u)
+.tran to=10n init=given maxstep=2p rtol=1e-5
+.measure upset v(q) max
+.measure high v(qb) min
+.measure stored v(q) at=10n

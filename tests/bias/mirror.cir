@@ -1,0 +1,8 @@
+* A 90 uA mirror runs out of headroom. Compare Rload.r=5k.
+Vs rail 0 1.2
+Iref rail ref 90u
+Mref ref ref 0 0 nch w=2u l=1u
+Mout out ref 0 0 nch w=2u l=1u
+Rload rail out 20k
+.model nch nmos (level=1 vto=.4 kp=250u cgs=8f cgd=2f)
+.op

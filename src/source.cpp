@@ -1,0 +1,96 @@
+#include "mirch.hpp"
+#include <cmath>
+#include <numbers>
+
+namespace mirch {
+namespace {
+// Index of the first time strictly after t in a validated PWL pair array.
+size_t upper(const Vec& a, double t) {
+    size_t lo = 0, hi = a.size() / 2;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (a[2 * mid] <= t) lo = mid + 1;
+        else hi = mid;
+    }
+    return 2 * lo;
+}
+
+[[noreturn]] void unresolved() {
+    throw Error("E_TIME_RESOLUTION",
+                "PULSE edges cannot be represented at this time. Shorten the run or widen the edges.");
+}
+
+// Both evaluation and scheduling use these same rounded *absolute* times.
+// Repeated addition drifts. Using fmod for evaluation can also put a scheduled
+// corner on the wrong side of the modulo wrap.
+std::array<double, 5> corners(const Vec& a, double t) {
+    const long double delay = a[2], rise = a[3], fall = a[4], width = a[5], period = a[6];
+    long double n = std::floor((t - delay) / period);
+    if (!(n >= 0 && n < 0x1p53L)) unresolved();
+    auto start = [&](long double k) { return delay + k * period; };
+    // A rounded-down cycle start can give the preceding cycle via floor.
+    if (double(start(n + 1)) <= t) ++n;
+    else if (double(start(n)) > t) --n;
+
+    const long double base = start(n);
+    const double begin = double(base), end = double(start(n + 1));
+    const double high = double(base + rise), down = double(base + (rise + width));
+    const long double duration = rise + width + fall;
+    // A decimal pulse filling its period can leave an artificial one-ulp
+    // low plateau. Merge coincident low knots within input rounding.
+    const double low = period - duration <= 2 * std::numeric_limits<double>::epsilon() * period
+                     ? end : double(base + duration);
+    if (!(begin <= t && t < end && begin < high && high <= down &&
+          down < low && low <= end && std::isfinite(low))) unresolved();
+    return {begin, high, down, low, end};
+}
+} // namespace
+
+double Source::sin_slope(double t) const {
+    constexpr long double tau = 2*std::numbers::pi_v<long double>;
+    return tau*args[1]*args[2] * std::cos(tau*args[2]*t);
+}
+
+double Source::at(double t, double dc) const {
+    if (wave == Wave::DC) return dc;
+    if (wave == Wave::Sin) {
+        constexpr long double tau = 2*std::numbers::pi_v<long double>;
+        return args[0] + args[1]*std::sin(tau*args[2]*t);
+    }
+    if (wave == Wave::Tone || wave == Wave::Mix) {
+        auto cosine = [t](double f, double phase) {
+            return std::cos(2*std::numbers::pi*(f*t + std::remainder(phase,360.)/360));
+        };
+        if (wave == Wave::Tone) return args[0] + args[1]*cosine(args[2],args[3]);
+        double lo = cosine(args[3],args[4]);
+        return args[0]*cosine(args[1],args[2])*(args[5] ? std::tanh(args[5]*lo) : lo);
+    }
+    if (wave == Wave::PWL) {
+        size_t i = upper(args, t);
+        if (i == 0) return args[1];
+        if (i == args.size()) return args.back();
+        double u = (t - args[i - 2]) / (args[i] - args[i - 2]);
+        return std::lerp(args[i - 1], args[i + 1], u);
+    }
+    if (t < args[2]) return args[0];
+    auto [begin, high, down, low, end] = corners(args, t);
+    if (t < high) return std::lerp(args[0], args[1], (t - begin) / (high - begin));
+    if (t <= down) return args[1];
+    if (t < low) return std::lerp(args[1], args[0], (t - down) / (low - down));
+    return args[0];
+}
+
+double Source::next(double t) const {
+    if (wave == Wave::DC || wave == Wave::Sin) return infinity;
+    if (wave == Wave::Tone || wave == Wave::Mix)
+        throw Error("E_HB_DRIVE", "TONE and MIX require harmonic balance.");
+    if (wave == Wave::PWL) {
+        size_t i = upper(args, t);
+        return i < args.size() ? args[i] : infinity;
+    }
+    if (t < args[2]) return args[2];
+    for (double edge : corners(args, t))
+        if (edge > t) return edge;
+    unresolved();
+}
+} // namespace mirch

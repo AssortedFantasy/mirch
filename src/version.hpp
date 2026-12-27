@@ -1,0 +1,12 @@
+#pragma once
+
+#include <string>
+#include <string_view>
+
+namespace mirch {
+// Lowercase SHA-256 of the exact bytes. Throw Error("E_HASH", ...) on failure.
+std::string sha256(std::string_view content);
+std::string sha256_file(const std::string& path);
+std::string version_json();
+int version_cli(int argc, char** argv);
+} // namespace mirch

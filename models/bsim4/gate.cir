@@ -1,0 +1,14 @@
+.temp 25
+M1 d g s b test w=2u l=180n nf=2 m=2.5 ad=1e-13 as=2e-13 pd=2.4u ps=2.8u nrd=2 nrs=1
+.model test nmos (level=54 version=4.5 rgatemod=3 rbodymod=1 rdsmod=1 rsh=17 rshg=8 tnom=30 vth0=0.44 u0=0.06)
+Vd d 0 0.8
+Vg g 0 pwl(0 0.15 100p 0.15 300p 1 600p 1 800p 0.15 1n 0.15)
+Vs s 0 0.1
+Vb b 0 -0.05
+.tran to=1n maxstep=2p rtol=1e-4 atol=1e-6
+.measure gate i(Vg) integral from=0 to=500p
+.measure closed i(Vg) integral
+.measure d i(Vd) integral
+.measure s i(Vs) integral
+.measure b i(Vb) integral
+.end

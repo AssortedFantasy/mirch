@@ -1,0 +1,453 @@
+#include "diode.hpp"
+#include "physics_models.hpp"
+#include "mirch.hpp"
+
+#include <cmath>
+#include <mutex>
+#include <unordered_map>
+
+namespace mirch {
+
+void bind_physics_card(Device& d) {
+    d.physics = std::make_shared<PhysicsDeviceData>(*d.model.physics_model);
+    if (d.kind == Kind::D) {
+        d.kind = Kind::Physics;
+        return;
+    }
+    d.physics->params[17] = d.w;
+    d.physics->params[18] = d.l;
+    d.physics->params[19] = d.mult;
+    d.physics->exposed_params = {{"w", 17}, {"l", 18}, {"vto", 1}, {"kp", 2}, {"cox", 3}};
+}
+
+
+namespace {
+
+constexpr double kBoltzmannOverQ = 1.380649e-23 / 1.602176634e-19;
+
+PhysicsModel make_ekv_mos() {
+    PhysicsModel m;
+    m.id = "ekv_mos";
+    m.ports = {
+        {"d", false, false, 0.0},
+        {"g", false, false, 0.0},
+        {"s", false, false, 0.0},
+        {"b", false, false, 0.0}
+    };
+    m.params = {
+        {"sign",   Stage::Instance,  1.0,    false, false, false}, // +1 NMOS, -1 PMOS
+        {"vto",    Stage::Model,     0.4,    false, false, true},  // signed threshold at Tnom
+        {"kp",     Stage::Model,     200e-6, true,  false, true},  // mu0 * Cox [A/V^2]
+        {"cox",    Stage::Model,     1e-2,   false, true,  true},  // Cox [F/m^2]
+        {"phi",    Stage::Model,     0.7,    true,  false, true},  // 2*phi_F [V]
+        {"gamma",  Stage::Model,     0.4,    false, true,  true},  // body factor [V^0.5]
+        {"lambda", Stage::Model,     0.05,   false, true,  true},  // CLM [1/V]
+        {"theta",  Stage::Model,     0.1,    false, true,  true},  // vertical field mob deg [1/V]
+        {"ucrit",  Stage::Model,     2e6,    false, true,  true},  // critical lateral field [V/m]
+        {"cgso",   Stage::Model,     0.0,    false, true,  true},  // overlap cap per width [F/m]
+        {"cgdo",   Stage::Model,     0.0,    false, true,  true},  // overlap cap per width [F/m]
+        {"cgbo",   Stage::Model,     0.0,    false, true,  true},  // overlap cap per length [F/m]
+        {"cgs",    Stage::Model,     0.0,    false, true,  true},  // lumped overlap [F]
+        {"cgd",    Stage::Model,     0.0,    false, true,  true},  // lumped overlap [F]
+        {"tnom",   Stage::Model,     27.0,   false, false, false}, // nominal temp [C]
+        {"tcv",    Stage::Model,     1.5e-3, false, false, true},  // Vth tempco [V/K]
+        {"bex",    Stage::Model,    -1.5,    false, false, true},  // mobility temp exponent
+        {"w",      Stage::Instance,  1e-6,   true,  false, true},
+        {"l",      Stage::Instance,  0.18e-6,true,  false, true},
+        {"m",      Stage::Instance,  1.0,    true,  false, true}
+    };
+    m.finalize();
+
+    m.build = [](PhysicsBuilder& b) {
+        Expr vd_pin = b.var(0), vg_pin = b.var(1), vs_pin = b.var(2), vb_pin = b.var(3);
+        Expr sign   = b.param("sign");
+        Expr vto    = b.param("vto");
+        Expr kp     = b.param("kp");
+        Expr cox    = b.param("cox");
+        Expr phi    = b.param("phi");
+        Expr gamma  = b.param("gamma");
+        Expr lambda = b.param("lambda");
+        Expr theta  = b.param("theta");
+        Expr ucrit  = b.param("ucrit");
+        Expr cgso   = b.param("cgso");
+        Expr cgdo   = b.param("cgdo");
+        Expr cgbo   = b.param("cgbo");
+        Expr cgs    = b.param("cgs");
+        Expr cgd    = b.param("cgd");
+        Expr tnom   = b.param("tnom");
+        Expr tcv    = b.param("tcv");
+        Expr bex    = b.param("bex");
+        Expr w      = b.param("w");
+        Expr l      = b.param("l");
+        Expr mult   = b.param("m");
+
+        // Stage 3: Temperature-adjusted threshold and mobility.
+        Expr tk = b.temp_k();
+        Expr tnom_k = tnom + 273.15;
+        Expr ut = b.vt();
+        Expr vto_t = sign * vto - tcv * (tk - tnom_k);
+        Expr kp_t = kp * ir_pow(tk / tnom_k, bex);
+        Expr beta = kp_t * (w / l) * mult;
+
+        // Intrinsically symmetric bulk-referenced potentials (C-infinity across Vds=0 reversal).
+        Expr vg = sign * (vg_pin - vb_pin);
+        Expr vs = sign * (vs_pin - vb_pin);
+        Expr vd = sign * (vd_pin - vb_pin);
+
+        // Smooth pinch-off voltage Vp and slope factor n (body effect vanishes cleanly when gamma==0).
+        Expr root_phi = ir_sqrt(phi);
+        Expr sg = 2.0 * ut;
+        Expr eps_g = 0.01 * phi;
+        Expr vg_prime = vg - vto_t + phi + gamma * root_phi;
+        Expr vg_eff = ir_softplus((vg_prime - eps_g) / sg) * sg + eps_g;
+        Expr half_g = 0.5 * gamma;
+        Expr rad = ir_sqrt(vg_eff + half_g * half_g);
+        Expr vp_body = vg_eff - phi - gamma * (rad - half_g);
+        Expr vp = ir_select(gamma > 0.0, vp_body, vg - vto_t);
+        Expr vp_pos = ir_softplus(vp / sg) * sg;
+        Expr n_slope = 1.0 + gamma / (2.0 * ir_sqrt(vp_pos + phi));
+
+        // Smooth normalized forward/reverse inversion charges (weak -> strong inversion).
+        Expr uf = (vp - vs) / ut;
+        Expr ur = (vp - vd) / ut;
+        Expr qf = ir_softplus(0.5 * uf);
+        Expr qr = ir_softplus(0.5 * ur);
+
+        // qf² - qr² must vanish exactly at reversal. Nearby the two
+        // rounded charges can be equal even for distinct voltages. Use
+        // sp(b+d)-sp(b) = log1p(sigmoid(b)*expm1(d)), with d from the
+        // physical terminals. Bound the inactive exponential too.
+        Expr vds = sign * (vd_pin - vs_pin);
+        Expr du = vds / (2.0 * ut);
+        Expr near_diff = ir_log1p(ir_sigmoid(0.5 * ur) * ir_expm1(ir_clamp(du, -1.0, 1.0)));
+        Expr diff = ir_select(ir_abs(du) < 1.0, near_diff, qf - qr);
+        Expr drive = diff * (qf + qr);
+
+        // Symmetric mobility degradation, velocity saturation, and channel-length modulation.
+        Expr delta = 0.01 * ut;
+        Expr vds_eff = ir_sqrt(vds * vds + delta * delta) - delta;
+        // The field across the inversion layer saturates at pinch-off.
+        // Using all of Vds here creates a falling Id(Vds) in saturation
+        // and spurious Newton roots even for a single loaded inverter.
+        // Scale with the square root of the normalized current to
+        // preserve monotonicity as the reverse component vanishes.
+        // Smooth the origin symmetrically over one thermal voltage.
+        Expr drop = 2.0 * ut * (ir_sqrt(ir_sqrt(drive * drive + 0.0625)) - 0.5);
+        Expr critical = ir_select(ucrit > 0.0, ucrit * l, 1.0);
+        Expr vel_term = ir_select(ucrit > 0.0, drop / critical, 0.0);
+        Expr d_mob = 1.0 + theta * ut * (qf + qr) + vel_term;
+        Expr m_clm = 1.0 + lambda * vds_eff;
+
+        Expr ispec = 2.0 * n_slope * beta * ut * ut;
+        Expr ids = (ispec * drive * m_clm) / d_mob;
+        b.add_branch_F(0, 2, sign * ids);
+
+        // Ward-Dutton 40/60 charge-conserving terminal charges: Qg + Qd + Qs + Qb == 0 identically.
+        Expr cox_tot = cox * w * l * mult;
+        Expr s = qf + qr;
+        Expr s_safe = ir_max(s, 1e-120);
+        Expr s2 = s_safe * s_safe;
+        Expr q_scale = -cox_tot * (2.0 * n_slope * ut);
+        Expr qf2 = qf * qf, qr2 = qr * qr;
+        Expr qd_num = 3.0 * qr2 * qr + 6.0 * qr2 * qf + 4.0 * qr * qf2 + 2.0 * qf2 * qf;
+        Expr qs_num = 3.0 * qf2 * qf + 6.0 * qf2 * qr + 4.0 * qf * qr2 + 2.0 * qr2 * qr;
+        Expr active_q = s > 1e-120;
+        Expr qd = ir_select(active_q, q_scale * ((2.0 / 15.0) * qd_num / s2), 0.0);
+        Expr qs = ir_select(active_q, q_scale * ((2.0 / 15.0) * qs_num / s2), 0.0);
+        Expr qi = qd + qs;
+        Expr qb = -cox_tot * gamma * (rad - half_g - root_phi)
+                  - ((n_slope - 1.0) / n_slope) * qi;
+        Expr qg = -(qd + qs + qb);
+
+        b.add_Q(0, sign * qd);
+        b.add_Q(1, sign * qg);
+        b.add_Q(2, sign * qs);
+        b.add_Q(3, sign * qb);
+
+        // Physical overlap capacitances (attached to physical terminals through reversal).
+        b.add_branch_Q(1, 2, (cgso * w * mult + cgs * mult) * (vg_pin - vs_pin));
+        b.add_branch_Q(1, 0, (cgdo * w * mult + cgd * mult) * (vg_pin - vd_pin));
+        b.add_branch_Q(1, 3, (cgbo * l * mult) * (vg_pin - vb_pin));
+    };
+
+    return m;
+}
+
+PhysicsModel make_moving_cap() {
+    PhysicsModel m;
+    m.id = "moving_cap";
+    m.ports = {
+        {"p", false, false, 0.0},
+        {"n", false, false, 0.0}
+    };
+    m.params = {
+        {"c0", Stage::Instance, 1e-12, true,  false, true},
+        {"c1", Stage::Instance, 2e-12, true,  false, true},
+        {"t0", Stage::Instance, 0.0,   false, true,  false},
+        {"t1", Stage::Instance, 1e-6,  true,  false, false}
+    };
+    m.finalize();
+
+    m.build = [](PhysicsBuilder& b) {
+        Expr vp = b.var(0), vn = b.var(1);
+        Expr c0 = b.param("c0"), c1 = b.param("c1");
+        Expr t0 = b.param("t0"), t1 = b.param("t1");
+        // Compare physical times directly. Rounding the normalized time
+        // can move its apparent endpoint by a representable time tick.
+        Expr time = b.time();
+        Expr u = (time - t0) / (t1 - t0);
+        Expr ct = ir_select(time < t0, c0,
+                            ir_select(time < t1, c0 + (c1 - c0) * u, c1));
+        b.add_branch_Q(0, 1, ct * (vp - vn));
+    };
+
+    m.breakpoints = [](const std::vector<double>& p, std::vector<double>& out) {
+        out.push_back(p[2]); // t0
+        out.push_back(p[3]); // t1
+    };
+
+    return m;
+}
+
+PhysicsModel make_sat_inductor() {
+    PhysicsModel m;
+    m.id = "sat_inductor";
+    m.ports = {
+        {"p",      false, false, 0.0},
+        {"n",      false, false, 0.0},
+        {"branch", false, true,  0.0}
+    };
+    m.params = {
+        {"l0",   Stage::Instance, 1e-6, true,  false, true},
+        {"isat", Stage::Instance, 1e-2, true,  false, true},
+        {"rser", Stage::Instance, 0.0,  false, true,  true}
+    };
+    m.finalize();
+
+    m.build = [](PhysicsBuilder& b) {
+        Expr vp = b.var(0), vn = b.var(1), i = b.var(2);
+        Expr l0 = b.param("l0"), isat = b.param("isat"), rser = b.param("rser");
+        b.add_branch_F(0, 1, i);
+        // v_p - v_n - R_ser*i - dPhi(i)/dt = 0  ==>  F = v_p - v_n - R_ser*i, Q = -Phi(i)
+        b.add_F(2, (vp - vn) - rser * i);
+        b.add_Q(2, -(l0 * isat) * ir_tanh(i / isat));
+    };
+
+    return m;
+}
+
+PhysicsModel make_thermal_diode() {
+    PhysicsModel m;
+    m.id = "thermal_diode";
+    m.ports = {
+        {"p",  false, false, 0.0},
+        {"n",  false, false, 0.0},
+        {"dt", true,  false, 0.0} // Internal private thermal node: dT = Tj - Tamb [K]
+    };
+    m.params = {
+        {"is",   Stage::Model, 1e-14, true,  false, true},
+        {"n",    Stage::Model, 1.0,   true,  false, true},
+        {"eg",   Stage::Model, 1.11,  false, true,  true},
+        {"xti",  Stage::Model, 3.0,   false, false, true},
+        {"rth",  Stage::Model, 200.0, true,  false, true},
+        {"cth",  Stage::Model, 0.0,   false, true,  true},
+        {"cj0",  Stage::Model, 0.0,   false, true,  true},
+        {"tnom", Stage::Model, 27.0,  false, false, false}
+    };
+    m.finalize();
+
+    m.build = [](PhysicsBuilder& b) {
+        Expr vp = b.var(0), vn = b.var(1), dt = b.var(2);
+        Expr is   = b.param("is");
+        Expr n    = b.param("n");
+        Expr eg   = b.param("eg");
+        Expr xti  = b.param("xti");
+        Expr rth  = b.param("rth");
+        Expr cth  = b.param("cth");
+        Expr cj0  = b.param("cj0");
+        Expr tnom = b.param("tnom");
+
+        Expr v = vp - vn;
+        Expr t_amb = b.temp_k();
+        Expr t_nom = tnom + 273.15;
+        Expr tj = t_amb + dt;
+        Expr vt_j = tj * kBoltzmannOverQ;
+        Expr vt_nom = t_nom * kBoltzmannOverQ;
+        Expr ratio = tj / t_nom;
+        Expr log_prefactor = ir_log(is) + (xti / n) * ir_log(ratio);
+        Expr is_t = ir_exp(log_prefactor + (eg / n) * (1.0 / vt_nom - 1.0 / vt_j));
+        Expr z = v / (n * vt_j);
+        // At low T, Is(T) alone can underflow well before exp(z) overflows.
+        // Combine the forward exponents before taking exp. Near zero bias
+        // keep expm1 to avoid cancellation between nearly equal currents.
+        Expr forward = ir_exp(log_prefactor + eg / (n * vt_nom) + (v - eg) / (n * vt_j));
+        Expr i_d = ir_select(z < 1.0, is_t * ir_expm1(ir_min(z, 1.0)), forward - is_t);
+
+        b.add_branch_F(0, 1, i_d);
+        b.add_branch_Q(0, 1, cj0 * v);
+        // Thermal KCL at internal node dt: dt/Rth + d(Cth*dt)/dt - V*I_d = 0
+        b.add_F(2, dt / rth - v * i_d);
+        b.add_Q(2, cth * dt);
+    };
+
+    m.damping = [](const std::vector<double>& p, std::vector<DampingHint>& hints) {
+        double n_id = p[1];
+        hints.push_back({DampingHint::Kind::Junction, 0, 1, 0.1 * n_id, 0.55 * n_id});
+        hints.push_back({DampingHint::Kind::DeltaCap, 2, -1, 15.0, 0.0});
+    };
+
+    return m;
+}
+
+PhysicsModel make_level1_mos() {
+    PhysicsModel m;
+    m.id = "level1_mos";
+    m.ports = {
+        {"d", false, false, 0.0},
+        {"g", false, false, 0.0},
+        {"s", false, false, 0.0},
+        {"b", false, false, 0.0}
+    };
+    m.params = {
+        {"sign",   Stage::Instance, 1.0,  false, false, false},
+        {"vto",    Stage::Model,    0.0,  false, false, true},
+        {"kp",     Stage::Model,    2e-5, true,  false, true},
+        {"lambda", Stage::Model,    0.0,  false, true,  true},
+        {"gamma",  Stage::Model,    0.0,  false, true,  true},
+        {"phi",    Stage::Model,    0.6,  true,  false, true},
+        {"cgs",    Stage::Model,    0.0,  false, true,  true},
+        {"cgd",    Stage::Model,    0.0,  false, true,  true},
+        {"w",      Stage::Instance, 1e-6, true,  false, true},
+        {"l",      Stage::Instance, 1e-6, true,  false, true}
+    };
+    m.finalize();
+
+    m.build = [](PhysicsBuilder& b) {
+        Expr vd_pin = b.var(0), vg_pin = b.var(1), vs_pin = b.var(2), vb_pin = b.var(3);
+        Expr sign   = b.param("sign");
+        Expr vto    = b.param("vto");
+        Expr kp     = b.param("kp");
+        Expr lambda = b.param("lambda");
+        Expr gamma  = b.param("gamma");
+        Expr phi    = b.param("phi");
+        Expr cgs    = b.param("cgs");
+        Expr cgd    = b.param("cgd");
+        Expr w      = b.param("w");
+        Expr l      = b.param("l");
+
+        // Overlap capacitors stay on physical pins through reversal.
+        b.add_branch_Q(1, 2, cgs * (vg_pin - vs_pin));
+        b.add_branch_Q(1, 0, cgd * (vg_pin - vd_pin));
+
+        Expr v = sign * (vd_pin - vs_pin);
+        Expr rev = v < 0.0;
+        Expr vd = ir_select(rev, -v, v);
+        Expr vs = ir_select(rev, vd_pin, vs_pin);
+        Expr vsb = sign * (vs - vb_pin);
+        Expr root = ir_sqrt(phi);
+        Expr pos_body = vsb / (root + ir_sqrt(ir_max(phi + vsb, 1e-30)));
+        Expr neg_body = ir_select(vsb > -2.0 * phi, vsb / (2.0 * root), -root);
+        Expr body_shift = gamma * ir_select(vsb >= 0.0, pos_body, neg_body);
+        Expr over = sign * (vg_pin - vs - vto) - body_shift;
+        Expr over_pos = ir_max(over, 0.0);
+        Expr beta = kp * (w / l);
+        Expr channel = ir_min(vd, over_pos);
+        Expr unmod = beta * channel * (over_pos - 0.5 * channel);
+        Expr i_mag = unmod * (1.0 + lambda * vd);
+        Expr i_ds = ir_select(rev, -sign * i_mag, sign * i_mag);
+        b.add_branch_F(0, 2, i_ds);
+    };
+
+    return m;
+}
+
+PhysicsModel make_shockley_diode() {
+    PhysicsModel m;
+    m.id = "shockley_diode";
+    m.ports = {
+        {"p", false, false, 0.0},
+        {"n", false, false, 0.0}
+    };
+    m.params = {
+        {"is",   Stage::Model, 1e-14, true,  false, true},
+        {"n",    Stage::Model, 1.0,  true,  false, true},
+        {"eg",   Stage::Model, 1.11, false, true,  true},
+        {"xti",  Stage::Model, 3.0,  false, false, true},
+        {"tnom", Stage::Model, 27.0, false, false, true}
+    };
+    m.finalize();
+
+    m.build = [](PhysicsBuilder& b) {
+        Expr v = b.var(0) - b.var(1);
+        auto [is, scale] = diode_data(b.param("is"), b.param("n"), b.param("eg"),
+                                      b.param("xti"), b.param("tnom"), b.temp_k());
+        Expr z = v / scale;
+        Expr i = ir_select(z < 700.0,
+                           is * ir_expm1(ir_min(z, 700.0)),
+                           ir_exp(ir_max(z, 0.0) + ir_log(is)) - is);
+        b.add_branch_F(0, 1, i);
+    };
+
+    m.damping = [](const std::vector<double>& p, std::vector<DampingHint>& hints) {
+        double n_id = p[1];
+        hints.push_back({DampingHint::Kind::Junction, 0, 1, 0.1 * n_id, 0.6 * n_id});
+    };
+
+    return m;
+}
+
+} // namespace
+
+const PhysicsModel& ekv_mos_model() {
+    static const PhysicsModel model = make_ekv_mos();
+    return model;
+}
+
+const PhysicsModel& moving_cap_model() {
+    static const PhysicsModel model = make_moving_cap();
+    return model;
+}
+
+const PhysicsModel& sat_inductor_model() {
+    static const PhysicsModel model = make_sat_inductor();
+    return model;
+}
+
+const PhysicsModel& thermal_diode_model() {
+    static const PhysicsModel model = make_thermal_diode();
+    return model;
+}
+
+const PhysicsModel& level1_mos_model() {
+    static const PhysicsModel model = make_level1_mos();
+    return model;
+}
+
+const PhysicsModel& shockley_diode_model() {
+    static const PhysicsModel model = make_shockley_diode();
+    return model;
+}
+
+const PhysicsModel* find_physics_model(const std::string& id) {
+    if (id == "ekv_mos") return &ekv_mos_model();
+    if (id == "moving_cap") return &moving_cap_model();
+    if (id == "sat_inductor") return &sat_inductor_model();
+    if (id == "thermal_diode") return &thermal_diode_model();
+    if (id == "level1_mos") return &level1_mos_model();
+    if (id == "shockley_diode") return &shockley_diode_model();
+    return nullptr;
+}
+
+const AdjointKernel& cached_adjoint_kernel(const PhysicsModel& model) {
+    static std::mutex mtx;
+    static std::unordered_map<std::string, std::unique_ptr<AdjointKernel>> cache;
+    std::lock_guard<std::mutex> lock(mtx);
+    auto it = cache.find(model.id);
+    if (it != cache.end()) return *it->second;
+    auto ak = std::make_unique<AdjointKernel>(compile_adjoint_kernel(model));
+    const auto& ref = *ak;
+    cache.emplace(model.id, std::move(ak));
+    return ref;
+}
+
+} // namespace mirch

@@ -1,0 +1,369 @@
+#include "feed_internal.hpp"
+
+#include <numeric>
+
+namespace mirch {
+namespace feed_detail {
+void Observations::add(size_t j) {
+    if (!meter) {
+        meter = std::make_unique<Meter>(circuit);
+        samples.resize(circuit.size());
+        partial.resize(circuit.queries.size());
+    }
+    indices.push_back(j);
+}
+
+void Observations::sample(double t, const Vec& x, int supply, double current, double charge) {
+    std::copy_n(x.begin(),circuit.nodes,samples.begin());
+    samples[supply] = current;
+    meter->sample(t,samples);
+    // Interpolate cumulative charge at cut boundaries. Adjacent windows
+    // telescope to exactly the same quadrature as the complete interval.
+    for (auto j : indices) {
+        const auto& q = circuit.queries[j];
+        if (!q.current || q.index!=supply || q.metric!=Metric::Integral) continue;
+        auto at = [&](double s) {
+            if (s<=previous || s>t) return 0.;
+            return std::lerp(before,charge,(s-previous)/(t-previous));
+        };
+        partial[j] += at(q.to)-at(q.from);
+    }
+    previous=t;
+    before=charge;
+}
+
+void Observations::apply(Results& results) const {
+    if (!meter) return;
+    auto supplemental = meter->finish();
+    for (auto j : indices) {
+        const auto& q = circuit.queries[j];
+        if (q.current && q.metric==Metric::Integral)
+            supplemental[j].value=partial[j];
+        results[j] = std::move(supplemental[j]);
+    }
+}
+
+struct Node {
+    const Device *source = nullptr, *n = nullptr, *p = nullptr;
+    double cap = 0;
+    int first = -1, last = -1, next = -1;
+};
+
+bool Forest::compile() {
+    if (!c.cascades.empty()) return false;
+    int vdd = -1;
+    vector<Node> nodes(c.nodes);
+    sources.reserve(2);
+    for (const auto& d : c.devices) {
+        const auto [out, in, s, b] = d.pin;
+        if (d.kind == Kind::V) {
+            if (out < 0 || in >= 0 || nodes[out].source) return false;
+            nodes[out].source = &d;
+            sources.push_back(&d);
+        } else if (d.kind == Kind::C) {
+            if ((out < 0) == (in < 0)) return false;
+            nodes[std::max(out,in)].cap += d.value;
+        } else if (d.kind == Kind::NMOS || d.kind == Kind::PMOS) {
+            if (out < 0 || in < 0 || b != s || d.model.level != 1 ||
+                d.model.cgs != 0 || d.model.cgd != 0) return false;
+            if (d.kind == Kind::NMOS) {
+                if (s >= 0 || nodes[out].n) return false;
+                nodes[out].n = &d;
+                // Keep fanout in declaration order without a heap allocation per gate.
+                if (nodes[in].last < 0) nodes[in].first = out;
+                else nodes[nodes[in].last].next = out;
+                nodes[in].last = out;
+            } else {
+                if (s < 0 || nodes[out].p || (vdd >= 0 && vdd != s)) return false;
+                vdd = s;
+                nodes[out].p = &d;
+            }
+        } else return false;
+    }
+    if (vdd < 0 || !nodes[vdd].source) return false;
+    const auto& power = *nodes[vdd].source;
+    if (power.source.wave != Wave::DC || !(power.value > 0)) return false;
+    rail = power.value;
+    supply = power.branch;
+    margin = std::min(1e-12*rail, 0.01*c.opt.atol);
+    vector<int> todo;
+    todo.reserve(nodes.size());
+    gates.reserve(nodes.size()-sources.size());
+    for (auto d : sources) {
+        int i = d->pin[0];
+        if (nodes[i].cap || nodes[i].n || nodes[i].p) return false;
+        double start = d->source.at(0,d->value);
+        if (start != 0 && start != rail) return false;
+        if (d->source.wave != Wave::DC && d->source.wave != Wave::PWL) return false;
+        double last = start;
+        for (size_t j=1; j<d->source.args.size(); j+=2) {
+            double u = d->source.args[j];
+            if (u < 0 || u > rail || (start == 0 ? u < last : u > last)) return false;
+            last = u;
+        }
+        state[i] = start;
+        todo.push_back(i);
+    }
+
+    // Every gate must be reachable from a prescribed input. This rules
+    // out feedback, floating nodes, series stacks and shared drains.
+    auto mos = [](const Device& d) {
+        return Mos{d.model.kp*(d.w/d.l),
+                   d.kind == Kind::NMOS ? d.model.vto : -d.model.vto, d.model.lambda};
+    };
+    for (size_t k=0; k<todo.size(); ++k) {
+        int i = todo[k];
+        for (int j=nodes[i].first; j>=0; j=nodes[j].next) {
+            const auto& a = nodes[j];
+            if (!(a.cap > 0) || !std::isfinite(a.cap) || !a.p || a.p->pin[1] != i) return false;
+            Gate g{i, j, 1/a.cap, mos(*a.n), mos(*a.p)};
+            if (!(g.n.threshold > 0 && g.p.threshold > 0 &&
+                  g.n.threshold + g.p.threshold < rail)) return false;
+            // The inward current divided by distance to either rail is
+            // bounded by beta*(Vdd-Vt)*(1+lambda*Vdd). Bound explicit h.
+            double slope = std::max(g.n.bound(rail),g.p.bound(rail));
+            margin = std::min({margin, g.n.threshold/4, g.p.threshold/4});
+            if (!(slope > 0) || !std::isfinite(slope) || !std::isfinite(g.invc)) return false;
+            hmax = std::min(hmax, a.cap/slope);
+            state[j] = rail - state[i]; // unique, exact zero-current operating point
+            gates.push_back(g);
+            todo.push_back(j);
+        }
+    }
+    if (todo.size() != nodes.size() || gates.empty()) return false;
+    double scale = tolerance_scale(c.opt);
+    replay_step = replay_cap(c.opt,hmax);
+    hmax = std::min(c.opt.maxstep, 0.8*scale*hmax);
+    ramp_step = scale/16;
+    return hmax > 0 && std::isfinite(hmax);
+}
+
+// Resolve voltage contacts before any quiet tail can be replaced by its
+// limit. At either rail the distance d of a loaded output obeys
+// d' >= -g*d/C, using the same global conductance bound as compile().
+// Thus once d>0 it remains positive for every finite time, even during
+// a changing gate drive. Starting on a rail is not an arrival either.
+bool Forest::boundary(const Query& q, Result& r) const {
+    if (q.current || (q.metric!=Metric::Rise && q.metric!=Metric::Fall)) return false;
+    auto absent = [&] { r.status="no_crossing_in_window"; return true; };
+    if (q.index==q.negative || std::abs(q.level)>rail) return absent();
+    auto source = [&](int pin) -> const Device* {
+        for (auto* d : sources) if (d->pin[0]==pin) return d;
+        return nullptr;
+    };
+    auto fixed = [&](int pin, const Device* d) {
+        return pin<0 || (d && (d->source.wave==Wave::DC || d->source.args.back()==state[pin]));
+    };
+    auto* a=source(q.index);
+    auto* b=source(q.negative);
+    bool left=fixed(q.index,a), right=fixed(q.negative,b);
+    if (left && right) return absent();
+    if (!left && !right) {
+        // At a differential extremum both nodes must touch opposite
+        // rails. A source can reach its target while an output still
+        // holds its initial rail, so do not exclude that case.
+        if (std::abs(q.level)==rail) {
+            double high=q.level>0 ? rail : 0;
+            if ((!a && !b) || (!a && state[q.index]!=high) ||
+                (!b && state[q.negative]!=rail-high)) return absent();
+        }
+        return false;
+    }
+    // One varying pin against ground or a fixed source, in either order.
+    double offset=get(state,left ? q.index : q.negative);
+    double low=left ? offset-rail : -offset;
+    double high=left ? offset : rail-offset;
+    bool rising=q.metric==Metric::Rise;
+    if (q.count!=1 || q.level<low || q.level>high) return absent();
+    if (auto* drive=left ? b : a) {
+        // Prescribed PWL knots really can reach a rail in finite time.
+        // Resolve the leading contact exactly, even on a long plateau.
+        auto& v=drive->source.args;
+        auto probe=[&](double x) { return left ? offset-x : x-offset; };
+        for (size_t k=2; k<v.size(); k+=2) {
+            double y=probe(v[k-1]), z=probe(v[k+1]);
+            if (rising ? y<q.level && z>=q.level : y>q.level && z<=q.level) {
+                double t=std::lerp(v[k-2],v[k],(q.level-y)/(z-y));
+                if (t<q.from || t>q.to) return absent();
+                r.value=t;
+                return true;
+            }
+        }
+        return absent();
+    }
+    if (q.level==low || q.level==high) return absent();
+    if (std::min(q.level-low,high-q.level)>edge_guard()) return false;
+    if (rising ? read(state,q)>=q.level : read(state,q)<=q.level) return absent();
+    // A level just inside the rail may be reached in the portion of the
+    // waveform lost to rounding or to the certified voltage approximation.
+    r.status="uncertain_crossing";
+    return true;
+}
+
+// Simultaneously evaluate all slopes and the entering supply current.
+double Forest::eval(const Vec& x, Vec& f) const {
+    double current = 0;
+    for (const auto& g : gates) {
+        double u = x[g.in], y = x[g.out];
+        if (!(y >= 0 && y <= rail)) return std::numeric_limits<double>::quiet_NaN();
+        double up = g.p.current(rail-u, rail-y);
+        double down = g.n.current(u, y);
+        f[g.out] = (up-down)*g.invc;
+        current -= up;
+    }
+    return current;
+}
+
+// A constant input and a unidirectional forest give a box invariant.
+// Each gate must be near the *correct* rail, with its opposing channel
+// cut off for the whole box. The remaining charge drawn from Vdd is
+// bounded by margin times the sum of capacitances targeting high.
+bool Forest::settled(const Vec& x) const {
+    for (const auto& g : gates) {
+        double u = x[g.in], y = x[g.out];
+        if (y <= margin && rail-u+margin <= g.p.threshold) continue;
+        if (rail-y <= margin && u+margin <= g.n.threshold) continue;
+        return false;
+    }
+    return true;
+}
+
+bool Forest::solve(Results& result, Stats& stats) {
+    if (!compile()) return false;
+    result.reserve(c.queries.size());
+    vector<size_t> edges, samples;
+    Observations extra(c);
+    for (size_t j=0; j<c.queries.size(); ++j) {
+        const Query& q = c.queries[j];
+        Result r{unit(q)};
+        if (q.metric == Metric::Integral && q.current && q.from == 0 && q.to == c.opt.stop) {
+            // Gate drives have zero current, all p-channel sources share Vdd.
+        } else if (q.metric == Metric::Value && !q.current) {
+            samples.push_back(j);
+        } else if (interior(q)) {
+            r.status = "no_crossing_in_window";
+            if (q.count == 1) edges.push_back(j);
+        } else if (!boundary(q,r)) extra.add(j);
+        result.push_back(std::move(r));
+    }
+    std::sort(samples.begin(), samples.end(), [&](size_t a, size_t b) {
+        return c.queries[a].at > c.queries[b].at;
+    });
+
+    Vec a(c.nodes), b(c.nodes), d(c.nodes), e(c.nodes), x(c.nodes), next(c.nodes);
+    double t = 0, charge = 0;
+    double ia = eval(state, a);
+    if (extra) extra.sample(0,state,supply,ia,0);
+    while (t < c.opt.stop) {
+        double end = c.opt.stop;
+        for (auto s : sources) end = std::min(end, s->source.next(t));
+        // The source is affine up to the next breakpoint. Independently
+        // resolve a fast ramp even if the time constant is much longer.
+        double swing = 0;
+        for (auto s : sources) {
+            double delta = s->source.at(end,s->value) - state[s->pin[0]];
+            swing = std::max(swing,std::abs(delta));
+        }
+        bool skip = swing == 0 && settled(state);
+        double limit = hmax;
+        if (swing > 0) limit = std::min(limit, (end-t)*(rail/swing)*ramp_step);
+        while (t < end) {
+            if (++stats.steps > c.opt.maxsteps) return false;
+            double u = std::min(end, t + (skip ? c.opt.maxstep : limit));
+            if (!(u > t)) return false;
+            double h = u-t;
+            for (auto s : sources) {
+                int i = s->pin[0];
+                next[i] = s->source.at(u,s->value);
+                a[i] = (next[i] - state[i])/h;
+            }
+            double inext = ia;
+            if (!skip) {
+                // Fourth order RK on voltages and integral i(Vdd) together.
+                for (auto s : sources) {
+                    int i = s->pin[0];
+                    x[i] = std::midpoint(state[i],next[i]);
+                }
+                for (const auto& g : gates) x[g.out] = state[g.out] + h*0.5*a[g.out];
+                double ib = eval(x,b);
+                for (const auto& g : gates) x[g.out] = state[g.out] + h*0.5*b[g.out];
+                double id = eval(x,d);
+                for (const auto& g : gates) x[g.out] = state[g.out] + h*d[g.out];
+                for (auto s : sources) x[s->pin[0]] = next[s->pin[0]];
+                double ie = eval(x,e);
+                charge += (ia+2*(ib+id)+ie)*(h/6);
+                for (const auto& g : gates) {
+                    int i = g.out;
+                    next[i] = state[i] + (a[i]+2*(b[i]+d[i])+e[i])*(h/6);
+                    if (!(next[i] >= 0 && next[i] <= rail)) return false;
+                }
+                inext = eval(next,b);
+                for (auto s : sources) b[s->pin[0]] = a[s->pin[0]];
+            } else {
+                next = state;
+                b = a;
+            }
+
+            for (size_t j : edges) {
+                const auto& q = c.queries[j];
+                int i = q.index;
+                if (q.metric == Metric::Rise ? state[i] < q.level && next[i] >= q.level
+                                             : state[i] > q.level && next[i] <= q.level) {
+                    // A monotone input drives a monotone output of opposite
+                    // direction. Isolate its single crossing on a Hermite arc.
+                    double lo = 0, hi = 1;
+                    for (int k=0; k<45; ++k) {
+                        double m = (lo+hi)*0.5;
+                        double y = interpolate(state[i],next[i],h*a[i],h*b[i],m);
+                        if (q.metric == Metric::Rise ? y >= q.level : y <= q.level) hi = m;
+                        else lo = m;
+                    }
+                    double hit = next[i] == q.level ? u : std::lerp(t,u,hi);
+                    if (hit >= q.from && hit <= q.to) {
+                        result[j].value = hit;
+                        result[j].status = "ok";
+                    }
+                }
+            }
+            while (!samples.empty() && c.queries[samples.back()].at <= u) {
+                auto j = samples.back();
+                samples.pop_back();
+                const auto& q = c.queries[j];
+                auto at = [&](int i) {
+                    if (i < 0) return 0.0;
+                    if (skip || q.at == u) return next[i];
+                    return interpolate(state[i], next[i], h*a[i], h*b[i], (q.at-t)/h);
+                };
+                result[j].value = at(q.index) - at(q.negative);
+            }
+            ia = inext;
+            a.swap(b);
+            state.swap(next);
+            t = u;
+            if (!skip && swing == 0) skip = settled(state);
+            if (extra) extra.sample(t,state,supply,skip ? 0. : ia,charge);
+        }
+    }
+    if (!std::isfinite(charge)) return false;
+    for (size_t j=0; j<c.queries.size(); ++j) {
+        const auto& q = c.queries[j];
+        if (q.current && q.index == supply) result[j].value = charge;
+        if (!std::isfinite(result[j].value)) return false;
+    }
+    extra.apply(result);
+    stats.method = "feed-rk4";
+    return true;
+}
+} // namespace feed_detail
+
+bool feed(const Circuit& c, Results& results, Stats& stats) {
+    if (c.opt.analysis != Analysis::Tran || c.opt.given) return false;
+    feed_detail::Forest forest(c);
+    Results out;
+    Stats counters;
+    if (!forest.solve(out,counters)) return false;
+    results = std::move(out);
+    stats = counters;
+    return true;
+}
+} // namespace mirch

@@ -1,0 +1,12 @@
+* coupled cell wakes up with wl still at ground
+.model dn nmos (level=1 kp=100u vto=.3)
+Vclk clk 0 pwl(0 0 100p 0 110p 1 900p 1)
+Cbl b 0 10f ic=1
+Cq q 0 2f ic=0
+Cc b q 4f ic=1
+Mpull b clk 0 0 dn w=10u l=1u
+Moff q 0 0 0 dn w=10u l=1u
+.tran to=1n init=given maxstep=10p rtol=1e-4 atol=1e-6
+.measure nadir v(q) min
+.measure held v(q) at=1n
+.end

@@ -1,0 +1,1107 @@
+#include "mirch.hpp"
+#include "compiled_plan.hpp"
+#include "diagnose.hpp"
+
+#include <bit>
+#include <cmath>
+#include <numeric>
+#include <set>
+#include <sstream>
+
+namespace mirch {
+namespace {
+
+constexpr int dense_limit = 16;
+constexpr double error_limit = 1e-10;
+
+// Avoid absolute pivot thresholds. An isolated attofarad may be perfectly
+// conditioned. Check for cancellation in the individual reduced entry.
+bool unreliable(double x, double scale) {
+    return !std::isfinite(x) || std::abs(x) <= 4 * std::numeric_limits<double>::epsilon() * scale;
+}
+
+[[noreturn]] void singular(int col) {
+    throw LinearFailure("E_SINGULAR", "zero or unresolved pivot at unknown " + std::to_string(col)
+                + " (zero based). Check DC paths, ideal source loops and conditioning", col);
+}
+
+// View df followed by alpha*dq, without copying either stamp sequence.
+struct Derivatives {
+    const Entries& df;
+    const Entries* dq = nullptr;
+    double alpha = 0;
+    const std::shared_ptr<const JacobianLayout>* token = nullptr;
+    size_t size() const { return df.size() + (dq ? dq->size() : 0); }
+    const Entry& operator[](size_t k) const {
+        return k < df.size() ? df[k] : (*dq)[k-df.size()];
+    }
+    const JacobianLayout* layout() const { return token ? token->get() : nullptr; }
+};
+
+// Build one scatter plan from the ordered device stamps into CSC. Keep
+// structural zeros so a device can switch on without a symbolic rebuild.
+struct Matrix {
+    int n = -1;
+    vector<std::pair<int,int>> pattern;
+    vector<int> col, row, begin, stamps;
+    struct Fixed { int row, col, slot; };
+    vector<Fixed> constraints;
+    // The row view shares every coefficient with the CSC. It preserves
+    // ascending column order and keeps both residual sums in registers.
+    struct Product { int col, slot; };
+    vector<Product> products;
+    vector<int> starts;
+    Vec values, previous;
+    std::shared_ptr<const JacobianLayout> layout;
+    std::shared_ptr<const CscPattern> csc_pattern;
+    size_t split = 0;
+    struct Target { int slot, col; };
+    struct Single { Target dst; int stamp; };
+    struct Pair { Target dst; int conductance, charge; };
+    vector<Single> singles;
+    vector<Pair> pairs;
+    vector<Target> dynamic, scaled;
+    vector<unsigned char> dirty;
+    vector<int> dirty_columns, variable_columns;
+    double last_alpha = 0;
+
+    bool matches_compiled(const CompiledCsc& csc, int size) const {
+        return csc_pattern && csc.pattern.get() == csc_pattern.get() && size == n;
+    }
+    void setup_compiled(const CompiledCsc& csc, int size) {
+        const auto& pat = *csc.pattern;
+        if (pat.n != size)
+            throw Error("E_INDEX", "compiled CSC dimension differs from right-hand side");
+        n = size;
+        layout.reset();
+        pattern.clear();
+        begin.clear();
+        stamps.clear();
+        split = 0;
+        col = pat.col;
+        row = pat.row;
+        constraints.resize(pat.constraints.size());
+        for (size_t i = 0; i < pat.constraints.size(); ++i)
+            constraints[i] = {pat.constraints[i].row, pat.constraints[i].col, pat.constraints[i].slot};
+        starts = pat.starts;
+        products.resize(pat.products.size());
+        for (size_t i = 0; i < pat.products.size(); ++i)
+            products[i] = {pat.products[i].col, pat.products[i].slot};
+        dynamic.resize(pat.dynamic.size());
+        for (size_t i = 0; i < pat.dynamic.size(); ++i)
+            dynamic[i] = {pat.dynamic[i].slot, pat.dynamic[i].col};
+        scaled.resize(pat.scaled.size());
+        for (size_t i = 0; i < pat.scaled.size(); ++i)
+            scaled[i] = {pat.scaled[i].slot, pat.scaled[i].col};
+        dirty.assign(n, 0);
+        dirty_columns.clear();
+        values.clear();
+        previous.clear();
+        variable_columns.clear();
+        for (auto [slot, j] : dynamic)
+            if (variable_columns.empty() || variable_columns.back() != j) variable_columns.push_back(j);
+        csc_pattern = csc.pattern;
+    }
+    bool gather_compiled(const CompiledCsc& csc, double alpha, bool reuse) {
+        const double* df = csc.df_val.data();
+        const double* dq = csc.dq_val.data();
+        const size_t nnz = row.size();
+        if (reuse && values.size() == nnz) {
+            for (int j : dirty_columns) dirty[j] = 0;
+            dirty_columns.clear();
+            auto refresh = [&](const vector<Target>& group) {
+                for (auto [t, j] : group) {
+                    double x = alpha != 0.0 ? df[t] + alpha * dq[t] : df[t];
+                    if (x == values[t]) continue;
+                    if (!std::isfinite(x))
+                        throw Error("E_NONFINITE", "nonfinite matrix coefficient");
+                    values[t] = x;
+                    if (!dirty[j]) {
+                        dirty[j] = 1;
+                        dirty_columns.push_back(j);
+                    }
+                }
+            };
+            refresh(dynamic);
+            if (alpha != last_alpha) refresh(scaled);
+            last_alpha = alpha;
+            return dirty_columns.empty();
+        }
+        values.resize(nnz);
+        if (alpha != 0.0) {
+            for (size_t t = 0; t < nnz; ++t) {
+                double x = df[t] + alpha * dq[t];
+                if (!std::isfinite(x)) throw Error("E_NONFINITE", "nonfinite matrix coefficient");
+                values[t] = x;
+            }
+        } else {
+            for (size_t t = 0; t < nnz; ++t) {
+                double x = df[t];
+                if (!std::isfinite(x)) throw Error("E_NONFINITE", "nonfinite matrix coefficient");
+                values[t] = x;
+            }
+        }
+        last_alpha = alpha;
+        return false;
+    }
+    bool has_fast_dirty() const { return bool(layout) || bool(csc_pattern); }
+
+    bool matches(const Derivatives& a, int size) const {
+        if (csc_pattern) return false;
+        if (size != n || split != a.df.size() || stamps.size() != a.size()) return false;
+        if (a.layout() || layout) return a.layout() == layout.get();
+        if (pattern.size() != a.size()) return false;
+        for (size_t k = 0; k < a.size(); ++k)
+            if (pattern[k].first != a[k].row || pattern[k].second != a[k].col) return false;
+        return true;
+    }
+    void setup(const Derivatives& a, int size) {
+        csc_pattern.reset();
+        if (a.size() > std::numeric_limits<int>::max())
+            throw Error("E_INDEX", "too many entries in linear system");
+        n = size;
+        layout.reset();
+        split = a.df.size();
+        pattern.clear();
+        col.assign(n+1, 0);
+        row.clear();
+        vector<int> slot(a.size());
+        vector<int> head(n, -1), next(a.size()), last(n, -1);
+        for (int k = int(a.size())-1; k >= 0; --k) {
+            auto [i,j,v] = a[k];
+            if (i < 0 || j < 0 || i >= n || j >= n)
+                throw Error("E_INDEX", "matrix entry outside the linear system");
+            next[k] = head[j];
+            head[j] = k;
+        }
+        for (int j = 0; j < n; ++j) {
+            for (int k = head[j]; k >= 0; k = next[k]) {
+                int i = a[k].row;
+                if (last[i] < col[j]) {
+                    last[i] = int(row.size());
+                    row.push_back(i);
+                }
+                slot[k] = last[i];
+            }
+            col[j+1] = int(row.size());
+        }
+        // In a row with a single coefficient, the unknown is explicit.
+        // last[i] and the first slot coincide exactly for such rows.
+        constraints.clear();
+        for (int j = 0; j < n; ++j)
+            for (int t = col[j]; t < col[j+1]; ++t) {
+                int i = row[t];
+                if (last[i] == t) constraints.push_back({i,j,t});
+                last[i] = -1;
+            }
+        begin.assign(row.size()+1, 0);
+        for (int i : slot) ++begin[i+1];
+        std::partial_sum(begin.begin(), begin.end(), begin.begin());
+        stamps.resize(a.size());
+        vector<int> pos = begin;
+        for (int k = 0; k < int(a.size()); ++k) stamps[pos[slot[k]]++] = k;
+        starts.assign(n+1, 0);
+        for (int i : row) ++starts[i+1];
+        std::partial_sum(starts.begin(), starts.end(), starts.begin());
+        products.resize(row.size());
+        pos = starts;
+        for (int j = 0; j < n; ++j)
+            for (int t = col[j]; t < col[j+1]; ++t)
+                products[pos[row[t]]++] = {j,t};
+        variable_columns.clear();
+        if (!a.layout()) {
+            for (size_t k = 0; k < a.size(); ++k) {
+                const Entry& e = a[k];
+                pattern.emplace_back(e.row,e.col);
+            }
+            return;
+        }
+        const auto& f = a.layout()->fixed_df;
+        const auto& q = a.layout()->fixed_dq;
+        if ((!f.empty() && f.size() != split) || (!q.empty() && q.size() != a.size()-split))
+            throw Error("E_INDEX", "compiled Jacobian mask size differs from stamp count");
+
+        // A CSC destination is dynamic if ANY of its summands can move.
+        // Charge-only changes need refreshing only when alpha changes.
+        singles.clear();
+        pairs.clear();
+        dynamic.clear();
+        scaled.clear();
+        dirty.assign(n,0);
+        dirty_columns.clear();
+        for (int j = 0; j < n; ++j)
+            for (int t = col[j]; t < col[j+1]; ++t) {
+                bool variable = false, charge = false;
+                for (int p = begin[t]; p < begin[t+1]; ++p) {
+                    size_t k = stamps[p];
+                    if (k < split) variable |= f.empty() || !f[k];
+                    else {
+                        variable |= q.empty() || !q[k-split];
+                        charge = true;
+                    }
+                }
+                if (!variable) {
+                    if (charge) scaled.push_back({t,j});
+                    continue;
+                }
+                if (variable_columns.empty() || variable_columns.back() != j)
+                    variable_columns.push_back(j);
+                // Local conductance and matching charge stamps often
+                // form a single pair. Bind their input offsets directly,
+                // so copied stage states can use the same plan.
+                int k = stamps[begin[t]], count = begin[t+1]-begin[t];
+                if (count == 1 && !charge) singles.push_back({{t,j},k});
+                else if (count == 2 && size_t(k) < split && charge)
+                    pairs.push_back({{t,j},k,stamps[begin[t]+1]-int(split)});
+                else dynamic.push_back({t,j});
+            }
+        layout = *a.token;
+    }
+    template<bool with_charge>
+    bool gather(const Derivatives& a, bool reuse) {
+        auto value = [&](int k) {
+            if constexpr (with_charge) {
+                if (size_t(k) >= split) return a.alpha * (*a.dq)[k-split].value;
+            }
+            return a.df[k].value;
+        };
+        auto coefficient = [&](size_t i) {
+            int p = begin[i], stop = begin[i+1];
+            double x = value(stamps[p++]);
+            if (stop-p == 1) x += value(stamps[p]);
+            else if (p < stop) {
+                // Three or more stamps on one entry can lose a small shunt
+                // completely when two much larger contributions cancel.
+                double low = 0;
+                for (; p < stop; ++p) {
+                    double y = value(stamps[p]);
+                    double sum = x + y;
+                    low += std::abs(x) >= std::abs(y) ? (x-sum)+y : (y-sum)+x;
+                    x = sum;
+                }
+                x += low;
+            }
+            return x;
+        };
+        if (layout && reuse) {
+            for (int j : dirty_columns) dirty[j] = 0;
+            dirty_columns.clear();
+            auto write = [&](Target dst, double x) {
+                auto [t,j] = dst;
+                if (x == values[t]) return;
+                if (!std::isfinite(x))
+                    throw Error("E_NONFINITE", "nonfinite matrix coefficient");
+                values[t] = x;
+                if (!dirty[j]) {
+                    dirty[j] = 1;
+                    dirty_columns.push_back(j);
+                }
+            };
+            for (auto [dst,k] : singles) write(dst,a.df[k].value);
+            for (auto [dst,g,q] : pairs) write(dst,a.df[g].value + a.alpha*(*a.dq)[q].value);
+            for (auto dst : dynamic) write(dst,coefficient(dst.slot));
+            if (a.alpha != last_alpha)
+                for (auto dst : scaled) write(dst,coefficient(dst.slot));
+            last_alpha = a.alpha;
+            return dirty_columns.empty();
+        }
+        previous.swap(values);
+        values.resize(row.size());
+        for (size_t t = 0; t < row.size(); ++t) values[t] = coefficient(t);
+        for (double v : values)
+            if (!std::isfinite(v)) throw Error("E_NONFINITE", "nonfinite matrix coefficient");
+        last_alpha = a.alpha;
+        return reuse && values == previous;
+    }
+};
+
+struct Dense {
+    Vec lu, scale;
+    vector<int> pivot;
+    int rank[dense_limit];
+
+    void factor(const Matrix& a, Stats& stats) {
+        int n = a.n;
+        pivot.resize(n);
+        lu.assign(n*n, 0);
+        for (int j = 0; j < n; ++j)
+            for (int t = a.col[j]; t < a.col[j+1]; ++t)
+                lu[a.row[t]*n+j] = a.values[t];
+        scale.resize(n*n);
+        for (int t = 0; t < n*n; ++t) scale[t] = std::abs(lu[t]);
+
+        for (int k = 0; k < n; ++k) {
+            ++stats.factor_columns;
+            int p = k;
+            for (int i = k+1; i < n; ++i)
+                if (std::abs(lu[i*n+k]) > std::abs(lu[p*n+k])) p = i;
+            // Prefer a row that directly fixes this variable, including
+            // a source held constant across a Newton correction. This
+            // avoids cancellation propagating into entire quiet branches.
+            double floor = 1e-12 * std::abs(lu[p*n+k]);
+            for (int i = k; i < n; ++i) {
+                double x = lu[i*n+k];
+                if (std::abs(x) < floor || unreliable(x, scale[i*n+k])) continue;
+                if (std::all_of(lu.begin()+i*n+k+1, lu.begin()+(i+1)*n,
+                                [](double v) { return v == 0; })) {
+                    p = i;
+                    break;
+                }
+            }
+            pivot[k] = p;
+            if (unreliable(lu[p*n+k], scale[p*n+k])) singular(k);
+            if (p != k) {
+                for (int j = 0; j < n; ++j) {
+                    std::swap(lu[p*n+j], lu[k*n+j]);
+                    std::swap(scale[p*n+j], scale[k*n+j]);
+                }
+            }
+            for (int i = k+1; i < n; ++i) {
+                if (lu[i*n+k] == 0) continue;
+                double m = (lu[i*n+k] /= lu[k*n+k]);
+                for (int j = k+1; j < n; ++j) {
+                    double delta = m * lu[k*n+j];
+                    lu[i*n+j] -= delta;
+                    scale[i*n+j] += std::abs(delta);
+                }
+            }
+        }
+        if (a.layout) {
+            int order[dense_limit];
+            std::iota(order,order+n,0);
+            for (int i = 0; i < n; ++i) std::swap(order[i],order[pivot[i]]);
+            for (int i = 0; i < n; ++i) rank[order[i]] = i;
+        }
+    }
+
+    // Left-looking replay in saved row order. An unchanged prefix in the
+    // compiled matrix leaves the corresponding factor columns untouched.
+    bool refactor(const Matrix& a, Stats& stats) {
+        int n = a.n;
+        int start = n;
+        for (int j : a.dirty_columns) start = std::min(start,j);
+        for (int k = start; k < n; ++k) {
+            ++stats.factor_columns;
+            double work[dense_limit]{};
+            for (int t = a.col[k]; t < a.col[k+1]; ++t)
+                work[rank[a.row[t]]] = a.values[t];
+            double history = std::abs(work[k]);
+            for (int j = 0; j < k; ++j) {
+                double u = lu[j*n+k] = work[j];
+                if (u == 0) continue;
+                history += std::abs(lu[k*n+j]*u);
+                for (int i = j+1; i < n; ++i) work[i] -= lu[i*n+j]*u;
+            }
+            double p = lu[k*n+k] = work[k];
+            if (unreliable(p,history)) return false;
+            for (int i = k+1; i < n; ++i) {
+                if (!std::isfinite(work[i]) || std::abs(p) < 0.1*std::abs(work[i])) return false;
+                lu[i*n+k] = work[i]/p;
+            }
+        }
+        return true;
+    }
+    void apply(Vec& x) const {
+        int n = int(x.size());
+        for (int k = 0; k < n; ++k) std::swap(x[k], x[pivot[k]]);
+        for (int i = 0; i < n; ++i) {
+            double y = x[i];
+            for (int j = 0; j < i; ++j) y -= lu[i*n+j] * x[j];
+            x[i] = y;
+        }
+        for (int i = n-1; i >= 0; --i) {
+            double y = x[i];
+            for (int j = i+1; j < n; ++j) y -= lu[i*n+j] * x[j];
+            x[i] = y / lu[i*n+i];
+        }
+    }
+};
+
+// Breadth-first nested dissection on the graph of A + Aᵀ. Every
+// edge spans at most one level, even when a device stamps only one
+// direction. Eliminating both sides delays fill across the separator.
+struct Partition {
+    vector<int> start, edges;
+    vector<int>& order;
+    vector<int> level, queue, scratch, mark;
+
+    Partition(const Matrix& a, vector<int>& order)
+        : start(a.n+1), order(order), level(a.n, -2), queue(a.n), scratch(a.n) {
+        for (int i : a.row) ++start[i+1];
+        for (int j = 0; j < a.n; ++j) start[j+1] += start[j] + a.col[j+1] - a.col[j];
+        edges.resize(start.back());
+        vector<int> pos = start;
+        for (int j = 0; j < a.n; ++j)
+            for (int t = a.col[j]; t < a.col[j+1]; ++t) {
+                int i = a.row[t];
+                edges[pos[j]++] = i;
+                edges[pos[i]++] = j;
+            }
+    }
+
+    int bfs(int seed) {
+        level[seed] = 0;
+        queue[0] = seed;
+        int tail = 1;
+        for (int h = 0; h < tail; ++h) {
+            int j = queue[h];
+            for (int t = start[j]; t < start[j+1]; ++t) {
+                int i = edges[t];
+                if (level[i] == -1) {
+                    queue[tail++] = i;
+                    level[i] = level[j] + 1;
+                }
+            }
+        }
+        return tail;
+    }
+    // Within a leaf, one machine word stores the evolving graph of
+    // each vertex. Eliminate minimum local degree plus a static penalty
+    // for edges to separators and delayed terminals.
+    void leaf(int first, int n) {
+        using Mask = std::uint64_t;
+        Mask neighbors[64]{};
+        int degree[64], outside[64]{};
+        for (int i = 0; i < n; ++i) level[order[first+i]] = i;
+        for (int i = 0; i < n; ++i) {
+            int j = order[first+i];
+            for (int t = start[j]; t < start[j+1]; ++t) {
+                int k = level[edges[t]];
+                if (k < 0) ++outside[i];
+                else if (k != i) neighbors[i] |= Mask{1} << k;
+            }
+            degree[i] = outside[i] + 2*std::popcount(neighbors[i]);
+        }
+        for (int t = 0; t < n; ++t) {
+            int best = 0;
+            for (int i = 1; i < n; ++i)
+                if (degree[i] < degree[best]) best = i;
+            scratch[t] = order[first+best];
+            level[scratch[t]] = -2;
+            degree[best] = std::numeric_limits<int>::max();
+            for (Mask bits = neighbors[best]; bits; bits &= bits-1) {
+                int i = std::countr_zero(bits);
+                neighbors[i] |= neighbors[best];
+                neighbors[i] &= ~((Mask{1} << i) | (Mask{1} << best));
+                degree[i] = outside[i] + 2*std::popcount(neighbors[i]);
+            }
+        }
+        std::copy_n(scratch.begin(), n, order.begin()+first);
+    }
+
+    // Tight local blocks can be nearly cliques even when the whole system
+    // is sparse. A graph separator that cuts through many such blocks may
+    // expose most of their pins at once. Try exact minimum degree while the
+    // evolving neighborhoods remain small. On broader meshes, leave the
+    // order untouched and use separator recursion instead.
+    bool local_order(int first, int end) {
+        constexpr size_t max_width = 96, max_degree = 192;
+        mark.resize(order.size(),-1);
+        vector<vector<int>> adj(end-first);
+        std::set<std::pair<int,int>> by_degree;
+        for (int i = first; i < end; ++i) {
+            int j = order[i];
+            auto& v = adj[i-first];
+            scratch[j] = i;
+            for (int t = start[j]; t < start[j+1]; ++t)
+                if (edges[t] != j) v.push_back(edges[t]);
+            std::sort(v.begin(),v.end());
+            v.erase(std::unique(v.begin(),v.end()),v.end());
+            by_degree.emplace(int(v.size()),i);
+        }
+        vector<int> trial;
+        trial.reserve(end-first);
+        for (int t = first; t < end; ++t) {
+            auto it = by_degree.begin();
+            int pivot = order[it->second];
+            const auto& neighbors = adj[it->second-first];
+            by_degree.erase(it);
+            // A small final front can be dense even after a long run of
+            // cheap eliminations. Keep it, but avoid paying for broad
+            // fronts throughout a large two-dimensional mesh.
+            if (neighbors.size() > max_width || (neighbors.size() > 24 && end-t > 128))
+                return false;
+            trial.push_back(pivot);
+            // Removing a vertex connects its surviving neighbors. Terminals
+            // delayed until after this pass contribute to degree but require
+            // no explicit clique updates on their own rows.
+            for (int j : neighbors) {
+                if (level[j] < 0) continue;
+                auto& v = adj[scratch[j]-first];
+                int before = int(v.size());
+                v.erase(std::find(v.begin(),v.end(),pivot));
+                for (int i : v) mark[i] = j;
+                for (int i : neighbors)
+                    if (i != j && mark[i] != j) v.push_back(i);
+                for (int i : v) mark[i] = -1;
+                if (v.size() > max_degree) return false;
+                if (before != int(v.size())) {
+                    by_degree.erase({before,scratch[j]});
+                    by_degree.emplace(int(v.size()),scratch[j]);
+                }
+            }
+        }
+        std::copy(trial.begin(),trial.end(),order.begin()+first);
+        return true;
+    }
+
+    void split(int first, int end, bool try_local = true) {
+        int n = end - first;
+        if (n <= 64) return leaf(first, n);
+        for (int p = first; p < end; ++p) level[order[p]] = -1;
+        int count = bfs(order[first]);
+        if (count != n) {
+            // A removed hub, interface or separator may leave several
+            // islands. Preserve the degree ordering within each island.
+            vector<int> ends;
+            int next = first;
+            for (int p = first; p < end; ++p) {
+                if (p != first) {
+                    if (level[order[p]] != -1) continue;
+                    count = bfs(order[p]);
+                }
+                next += count;
+                for (int q = 0; q < count; ++q) scratch[queue[q]] = next;
+                ends.push_back(next);
+            }
+            for (int p = first; p < end; ++p) level[order[p]] = -2;
+            std::stable_sort(order.begin()+first, order.begin()+end, [&](int i, int j) {
+                return scratch[i] < scratch[j];
+            });
+            for (int stop : ends) {
+                split(first, stop, try_local);
+                first = stop;
+            }
+            return;
+        }
+        int mid = first, stop = end;
+        // A second traversal starts at a far endpoint.
+        for (int p = first; p < end; ++p) level[order[p]] = -1;
+        bfs(queue[n-1]);
+        // A narrow layer order is already banded. Global degree ties
+        // can otherwise interleave one real/imaginary chain ahead of
+        // the other and turn a tapped AC ladder into a dense clique.
+        // Wider strips pay for keeping the entire exposed edge active.
+        // For them, let the recursive separator schedule take over.
+        constexpr int width = 4;
+        bool banded = n >= 128;
+        for (int i = width; i < n && banded; ++i)
+            banded = level[queue[i]] != level[queue[i-width]];
+        if (banded) {
+            std::copy_n(queue.begin(), n, order.begin()+first);
+            for (int i = 0; i < n; ++i) level[queue[i]] = -2;
+            return;
+        }
+        int cut = level[queue[n/2]];
+        int lo = n/2, hi = n/2 + 1;
+        while (lo > 0 && level[queue[lo-1]] == cut) --lo;
+        while (hi < n && level[queue[hi]] == cut) ++hi;
+        // Wide five-point stencils already have good separators and
+        // would usually exceed the local elimination budget.
+        if (try_local && n >= 128 &&
+            (hi-lo <= 24 || std::any_of(order.begin()+first,order.begin()+end,
+                [&](int j) { return start[j+1]-start[j] > 10; })) &&
+            local_order(first,end)) {
+            for (int p = first; p < end; ++p) level[order[p]] = -2;
+            return;
+        }
+        if (hi-lo >= 3 && hi-lo <= n/4) {
+            mid = first + lo;
+            stop = end - (hi-lo);
+            int l = first, r = mid, s = stop;
+            for (int k = first; k < end; ++k) {
+                int j = order[k];
+                int p = level[j] < cut ? l++ : level[j] > cut ? r++ : s++;
+                scratch[p] = j;
+            }
+            std::copy(scratch.begin()+first, scratch.begin()+end, order.begin()+first);
+        }
+        for (int k = first; k < end; ++k) level[order[k]] = -2;
+        if (first < mid) {
+            split(first, mid, false);
+            split(mid, stop, false);
+        }
+    }
+};
+
+// Left-looking LU. Each column stores U above the pivot in topological
+// order, then L below the pivot. U indices are earlier factor columns.
+// L indices are original rows, including those selected as later pivots.
+struct Sparse {
+    struct Column {
+        size_t begin, split, end;
+        int row;
+        double pivot;
+    };
+    // A U term remembers where its L column contributes to the saved
+    // pivot. A column-relative offset fits in the padding on x86-64.
+    static constexpr int unvisited = -2, absent = -1;
+    struct Term { int index, offset = unvisited; double value = 0; };
+    vector<Column> columns;
+    vector<Term> terms;
+    vector<int> order, changed, position;
+    Vec x, scale;
+
+    // Triangular scatter into one column. The reach set supplies a complete
+    // list of rows to visit and clear, even when an update cancels to zero.
+    template<bool fixed, bool cache = false> bool update(const Matrix& a, int k) {
+        int j = order[k];
+        Column& c = columns[k];
+        for (int t = a.col[j]; t < a.col[j+1]; ++t) {
+            x[a.row[t]] = a.values[t];
+            if (!cache) scale[a.row[t]] = std::abs(a.values[t]);
+        }
+        double history = cache ? std::abs(x[c.row]) : 0;
+        for (size_t t = c.begin; t < c.split; ++t) {
+            const auto& dep = columns[terms[t].index];
+            double u = terms[t].value = x[dep.row];
+            x[dep.row] = 0;
+            if constexpr (cache) {
+                // Only the saved pivot needs the cancellation test on
+                // replay. Learn its position once, on the first update.
+                int& offset = terms[t].offset;
+                if (offset == unvisited) {
+                    offset = absent;
+                    for (size_t s = dep.split; s < dep.end; ++s) {
+                        if (terms[s].index == c.row) {
+                            offset = int(s-dep.split);
+                            break;
+                        }
+                    }
+                }
+                if (offset >= 0) history += std::abs(u * terms[dep.split + offset].value);
+            } else scale[dep.row] = 0;
+            for (size_t s = dep.split; s < dep.end; ++s) {
+                int i = terms[s].index;
+                double delta = u * terms[s].value;
+                x[i] -= delta;
+                if (!cache) scale[i] += std::abs(delta);
+            }
+        }
+        // On replay reject a weak saved pivot and rebuild with new row
+        // choices. A fresh factorization includes the pivot in the tail.
+        double peak = 0;
+        size_t best = c.split;
+        for (size_t t = c.split; t < c.end; ++t) {
+            double z = std::abs(x[terms[t].index]);
+            if (z > peak) { peak = z; best = t; }
+        }
+        if (!fixed) {
+            if (peak == 0) singular(j);
+            c.row = terms[best].index;
+            terms[best] = terms.back();
+            terms.pop_back();
+            --c.end;
+        }
+        c.pivot = x[c.row];
+        if (unreliable(c.pivot, cache ? history : scale[c.row]) || std::abs(c.pivot) < 0.1 * peak) {
+            if (fixed) return false;
+            singular(j);
+        }
+        x[c.row] = 0;
+        if (!cache) scale[c.row] = 0;
+        for (size_t t = c.split; t < c.end; ++t) {
+            int i = terms[t].index;
+            terms[t].value = x[i] / c.pivot;
+            x[i] = 0;
+            if (!cache) scale[i] = 0;
+        }
+        return true;
+    }
+
+    void factor(const Matrix& a, Stats& stats) {
+        int n = a.n;
+        columns.resize(n);
+        order.resize(n);
+        std::iota(order.begin(), order.end(), 0);
+        // Postpone hubs, in particular shared rails. Stable ties retain
+        // locality along ladders and device chains.
+        vector<int> degree(n);
+        for (int i : a.row) ++degree[i];
+        for (int j = 0; j < n; ++j) degree[j] += a.col[j+1] - a.col[j];
+        std::stable_sort(order.begin(), order.end(), [&](int i, int j) {
+            return degree[i] < degree[j];
+        });
+        if (n >= 128 && a.row.size()*2 >= size_t(n)*7) {
+            // A small set of moving columns forms an exact interface at
+            // a fixed step. Put it last, including internal controls.
+            int end = n;
+            while (end && degree[order[end-1]] > 64) --end;
+            vector<char> border(n);
+            int limit = std::min(32,n/8);
+            if (!a.variable_columns.empty() && int(a.variable_columns.size()) <= limit) {
+                for (int j : a.variable_columns) border[j] = 1;
+            } else {
+                // Without a small certified set, use the neighborhood of
+                // explicit voltage constraints as a structural hint.
+                vector<char> forced(n);
+                for (auto e : a.constraints) forced[e.col] = 1;
+                for (int j = 0; j < n; ++j) {
+                    for (int t = a.col[j]; t < a.col[j+1]; ++t) {
+                        int i = a.row[t];
+                        if (forced[j] || forced[i]) border[j] = border[i] = 1;
+                    }
+                }
+            }
+            // Large retained interfaces can make the Schur complement dense.
+            if (std::count(border.begin(),border.end(),1) <= limit)
+                end = std::stable_partition(order.begin(),order.begin()+end,
+                                            [&](int i) {return !border[i];}) - order.begin();
+            if (end >= 128) Partition(a, order).split(0,end);
+        }
+        if (a.has_fast_dirty()) {
+            position.resize(n);
+            for (int k = 0; k < n; ++k) position[order[k]] = k;
+        }
+        x.assign(n, 0);
+        scale.assign(n, 0);
+        terms.clear();
+        terms.reserve(a.row.size());
+        vector<int> rank(n, -1), seen(n, -1), free_rows;
+        struct Frame { int col; size_t next; };
+        vector<Frame> stack;
+        for (int k = 0; k < n; ++k) {
+            auto& c = columns[k];
+            c.begin = terms.size();
+            free_rows.clear();
+            // Iterative DFS over previous L columns avoids call-stack
+            // growth on a path spanning the entire network.
+            auto visit = [&](int r) {
+                if (seen[r] == k) return;
+                seen[r] = k;
+                int p = rank[r];
+                if (p < 0) free_rows.push_back(r);
+                else stack.push_back({p, columns[p].split});
+            };
+            int j = order[k];
+            for (int t = a.col[j]; t < a.col[j+1]; ++t) {
+                visit(a.row[t]);
+                while (!stack.empty()) {
+                    Frame& f = stack.back();
+                    if (f.next < columns[f.col].end) {
+                        visit(terms[f.next++].index);
+                    } else {
+                        terms.push_back({f.col});
+                        stack.pop_back();
+                    }
+                }
+            }
+            std::reverse(terms.begin()+c.begin, terms.end());
+            c.split = terms.size();
+            for (int i : free_rows) terms.push_back({i});
+            c.end = terms.size();
+            ++stats.factor_columns;
+            update<false>(a, k);
+            rank[c.row] = k;
+        }
+    }
+
+    bool refactor(const Matrix& a, Stats& stats) {
+        changed.resize(a.n);
+        // Very short columns cost less to scan directly than to index.
+        bool cache = terms.size() > 4*size_t(a.n);
+        int first = 0;
+        if (a.has_fast_dirty() && a.dirty_columns.size() < size_t(a.n)/4) {
+            first = a.n;
+            for (int j : a.dirty_columns) first = std::min(first, position[j]);
+        }
+        bool touched = false;
+        for (int k = first; k < a.n; ++k) {
+            const Column& c = columns[k];
+            int j = order[k];
+            // An unchanged input column is reusable iff its complete
+            // triangular dependency cone was also unchanged.
+            bool dirty = a.has_fast_dirty() ? bool(a.dirty[j]) :
+                !std::equal(a.values.begin()+a.col[j], a.values.begin()+a.col[j+1],
+                            a.previous.begin()+a.col[j]);
+            // Delayed ports often leave an unchanged interior prefix.
+            // Its triangular dependencies cannot have changed yet.
+            if (touched)
+                for (size_t t = c.begin; t < c.split && !dirty; ++t)
+                    dirty = terms[t].index >= first && changed[terms[t].index];
+            changed[k] = dirty;
+            touched |= dirty;
+            if (dirty) {
+                ++stats.factor_columns;
+                if (!(cache ? update<true,true>(a, k) : update<true>(a, k))) return false;
+            }
+        }
+        return true;
+    }
+
+    void apply(Vec& b) {
+        int n = int(b.size());
+        for (int k = 0; k < n; ++k) {
+            const auto& c = columns[k];
+            for (size_t t = c.split; t < c.end; ++t)
+                b[terms[t].index] -= terms[t].value * b[c.row];
+        }
+        for (int k = n-1; k >= 0; --k) {
+            const auto& c = columns[k];
+            double v = x[order[k]] = b[c.row] / c.pivot;
+            for (size_t t = c.begin; t < c.split; ++t)
+                b[columns[terms[t].index].row] -= terms[t].value * v;
+        }
+        b.swap(x);
+        std::fill(x.begin(), x.end(), 0);
+    }
+};
+// A replay can substitute another sparse backend while keeping assembly,
+// pivot recovery, refinement and residual acceptance identical.
+template<class Engine>
+struct GuardedSolver {
+    Matrix a;
+    Dense dense;
+    Engine sparse;
+    Vec solution, correction;
+    vector<long double> residual, denominator;
+    bool valid = false;
+
+    // Follow homogeneous rows with one coefficient left. Inspect just
+    // those rows in the product view, then propagate through the CSC.
+    // XOR recovers the remaining column without another traversal.
+    bool restore_zeros(const Vec& b) {
+        vector<int> count(a.n), key(a.n), queue;
+        vector<bool> fixed(a.n);
+        for (int i = 0; i < a.n; ++i) {
+            if (b[i] != 0) continue;
+            for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
+                auto [j,k] = a.products[t];
+                if (a.values[k] == 0) continue;
+                ++count[i];
+                key[i] ^= j;
+            }
+            if (count[i] == 1) queue.push_back(i);
+        }
+        bool changed = false;
+        for (size_t t = 0; t < queue.size(); ++t) {
+            int row = queue[t];
+            if (count[row] == 0) continue;
+            int j = key[row];
+            changed |= solution[j] != 0 || std::signbit(solution[j]);
+            solution[j] = 0;
+            fixed[j] = true;
+            for (int p = a.col[j]; p < a.col[j+1]; ++p) {
+                int i = a.row[p];
+                if (a.values[p] == 0 || b[i] != 0) continue;
+                key[i] ^= j;
+                if (--count[i] == 1) queue.push_back(i);
+            }
+        }
+        // Keep homogeneous square blocks driven only by the known zeros.
+        // After removing singleton pivots, any surviving row i whose
+        // column i also survives can be in such a block. Propagate every
+        // possible nonzero column through its dependent rows. What remains
+        // is closed and square, hence nonsingular whenever A is nonsingular.
+        queue.clear();
+        for (int i = 0; i < a.n; ++i)
+            if (!count[i] && !fixed[i]) queue.push_back(i);
+        for (size_t t = 0; t < queue.size(); ++t) {
+            int j = queue[t];
+            for (int p = a.col[j]; p < a.col[j+1]; ++p) {
+                int i = a.row[p];
+                if (a.values[p] == 0 || !count[i] || fixed[i]) continue;
+                count[i] = 0;
+                queue.push_back(i);
+            }
+        }
+        for (int j = 0; j < a.n; ++j) if (count[j] && !fixed[j]) {
+            changed |= solution[j] != 0 || std::signbit(solution[j]);
+            solution[j] = 0;
+        }
+        return changed;
+    }
+
+    double error(const Vec& b, bool retry = true) {
+        // Restore explicit constraints before evaluating ALL equations.
+        // A grounded ideal source may force dx=0 exactly. Any roundoff
+        // in dx gives unit relative error in that row, even after multiple
+        // refinement passes. Recheck adjoining KCL after this correction.
+        for (auto [i,j,t] : a.constraints)
+            solution[j] = b[i] / a.values[t];
+        for (double value : solution)
+            if (!std::isfinite(value)) return infinity;
+        residual.resize(a.n);
+        denominator.resize(a.n);
+        long double worst = 0;
+        for (int i = 0; i < a.n; ++i) {
+            long double r = b[i], d = std::abs(r);
+            for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
+                auto [j,k] = a.products[t];
+                long double v = static_cast<long double>(a.values[k]) * solution[j];
+                r -= v;
+                d += std::abs(v);
+            }
+            if (!std::isfinite(d)) return infinity;
+            // Divide only for contenders. Equality includes a product
+            // rounded up to the same representable value as |r|.
+            if (d != 0 && std::abs(r) >= d*worst)
+                worst = std::max(worst, std::abs(r)/d);
+            residual[i] = r;
+            denominator[i] = d;
+        }
+        // With every solution bit unchanged, the full measured residual
+        // above is already the correction RHS, even for a failed check.
+        if (retry && worst > error_limit && restore_zeros(b)) return error(b, false);
+        return double(worst);
+    }
+
+    // At the bottom of the subnormal range, rounding a correct x[j] to
+    // binary64 can exceed the componentwise budget. Allow at most half a
+    // subnormal quantum in each affected unknown. Only accept rows whose
+    // ENTIRE scale is below 1e-300 and preserve the measured raw error.
+    bool rounded_subnormal(Stats& stats) {
+        if (std::numeric_limits<long double>::min_exponent >=
+            std::numeric_limits<double>::min_exponent) return false;
+        constexpr double tiny = std::numeric_limits<double>::min();
+        constexpr long double half = 0.5L * std::numeric_limits<double>::denorm_min();
+        vector<long double> allowance(a.n, 0);
+        for (int j = 0; j < a.n; ++j) {
+            if (std::abs(solution[j]) >= tiny) continue;
+            for (int t = a.col[j]; t < a.col[j+1]; ++t)
+                allowance[a.row[t]] += half * std::abs(a.values[t]);
+        }
+        int affected = 0;
+        for (int i = 0; i < a.n; ++i) {
+            long double excess = std::abs(residual[i]) - error_limit * denominator[i];
+            if (excess <= 0) continue;
+            if (denominator[i] > 1e-300L || !(excess <= allowance[i])) return false;
+            ++affected;
+        }
+        if (affected) stats.underflow_rows += affected;
+        return affected > 0;
+    }
+
+    void apply(Vec& b, Stats& s) {
+        ++s.solves;
+        if (a.n <= dense_limit) dense.apply(b);
+        else sparse.apply(b);
+    }
+
+    void solve(const Entries& entries, Vec& rhs, Stats& s) {
+        solve(Derivatives{entries}, rhs, s);
+    }
+
+    void solve_compiled(const CompiledCsc& csc, double alpha, Vec& rhs, Stats& s) {
+        bool reuse = valid;
+        valid = false;
+        if (!a.matches_compiled(csc, int(rhs.size()))) {
+            reuse = false;
+            a.setup_compiled(csc, int(rhs.size()));
+        }
+        bool ready = a.gather_compiled(csc, alpha, reuse);
+        if (!ready && reuse && a.n > dense_limit) {
+            ++s.factors;
+            ready = sparse.refactor(a, s);
+        }
+        finish(rhs, s, ready);
+    }
+
+    void solve(const Derivatives& entries, Vec& rhs, Stats& s) {
+        // Invalidate before touching any storage. Even an exception midway
+        // through assembly must prevent reuse of partially updated factors.
+        bool reuse = valid;
+        valid = false;
+        if (!a.matches(entries, int(rhs.size()))) {
+            reuse = false;
+            a.setup(entries, int(rhs.size()));
+        }
+        bool ready = entries.dq ? a.gather<true>(entries, reuse)
+                                : a.gather<false>(entries, reuse);
+        if (!ready && reuse && (a.n > dense_limit || a.layout)) {
+            ++s.factors;
+            ready = a.n > dense_limit ? sparse.refactor(a, s) : dense.refactor(a, s);
+        }
+        finish(rhs, s, ready);
+    }
+
+    void resolve(Vec& rhs, Stats& s) {
+        bool ok = valid && rhs.size() == size_t(a.n);
+        valid = false;
+        if (!ok) throw Error("E_LINEAR", "no compatible matrix for repeated solve");
+        finish(rhs, s, true);
+    }
+
+    void finish(Vec& rhs, Stats& s, bool ready) {
+        for (double v : rhs)
+            if (!std::isfinite(v)) throw Error("E_NONFINITE", "nonfinite right hand side");
+        for (;;) {
+            if (!ready) {
+                ++s.factors;
+                if (a.n <= dense_limit) dense.factor(a, s);
+                else sparse.factor(a, s);
+            }
+            solution = rhs;
+            apply(solution, s);
+            double eta = error(rhs);
+            for (int it = 0; it < 3 && eta > error_limit && std::isfinite(eta); ++it) {
+                // A subnormal residual can round to zero on conversion,
+                // even when the corresponding correction is representable.
+                // Rescale the entire correction system by a power of two.
+                bool tiny = std::any_of(residual.begin(), residual.end(), [](long double r) {
+                    return r != 0 && std::abs(r) < std::numeric_limits<double>::min();
+                });
+                if (tiny) {
+                    correction.resize(a.n);
+                    for (int i = 0; i < a.n; ++i) correction[i] = residual[i] * 0x1p512L;
+                    apply(correction, s);
+                    tiny = std::all_of(correction.begin(), correction.end(),
+                                       [](double v) { return std::isfinite(v); });
+                }
+                if (!tiny) {
+                    correction.assign(residual.begin(), residual.end());
+                    apply(correction, s);
+                }
+                bool improved = false;
+                for (int i = 0; i < a.n; ++i) {
+                    double old = solution[i];
+                    solution[i] += tiny ? correction[i] * 0x1p-512 : correction[i];
+                    improved |= solution[i] != old;
+                }
+                if (!improved) break;
+                eta = error(rhs);
+            }
+            if (eta <= error_limit || (std::isfinite(eta) && rounded_subnormal(s))) {
+                s.worst_backward_error = std::max(s.worst_backward_error, eta);
+                rhs.swap(solution);
+                valid = true;
+                return;
+            }
+            if (!ready) {
+                if (!std::isfinite(eta)) throw Error("E_NONFINITE", "nonfinite linear solution");
+                int row = 0;
+                while (row < a.n && std::abs(residual[row]) <= error_limit * denominator[row]) ++row;
+                std::ostringstream detail;
+                detail.precision(17);
+                detail << "componentwise backward error " << eta << " exceeds " << error_limit
+                       << ", first failing row " << row << " (zero based). Check scaling and conditioning";
+                throw LinearFailure("E_BACKWARD", detail.str(), row);
+            }
+            ready = false;
+        }
+    }
+};
+
+} // namespace
+
+struct Linear::Data : GuardedSolver<Sparse> {};
+
+Linear::Linear() : data(new Data) {}
+Linear::~Linear() { delete data; }
+void Linear::solve(const Entries& entries, Vec& rhs, Stats& stats) {
+    data->solve(entries, rhs, stats);
+}
+void Linear::solve(const System& sys, double alpha, Vec& rhs, Stats& stats) {
+    if (sys.csc && sys.csc->pattern) {
+        data->solve_compiled(*sys.csc, alpha, rhs, stats);
+        return;
+    }
+    data->solve(Derivatives{sys.df, &sys.dq, alpha, &sys.layout}, rhs, stats);
+}
+void Linear::solve(const Entries& df, const Entries& dq, double alpha, Vec& rhs, Stats& stats) {
+    data->solve(Derivatives{df, &dq, alpha}, rhs, stats);
+}
+void Linear::resolve(Vec& rhs, Stats& stats) {
+    data->resolve(rhs, stats);
+}
+} // namespace mirch

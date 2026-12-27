@@ -1,0 +1,118 @@
+"""Exercise the explicit device laws through the public deck and script interfaces."""
+
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+MIRCH = Path(sys.argv[1] if len(sys.argv) > 1 else 'out/mirch').resolve()
+CASES = Path(__file__).resolve().parents[2] / 'examples' / 'physics'
+KB_Q = 1.380649e-23 / 1.602176634e-19
+
+
+def run(*args, stdin=None, error=None):
+    cmd = [MIRCH, *args]
+    p = subprocess.run(cmd, cwd=CASES, input=stdin, capture_output=True, text=True, timeout=15)
+    if (p.returncode != 0) != bool(error):
+        raise AssertionError((cmd, p.returncode, p.stderr, p.stdout[:300]))
+    if '--batch' in args:
+        return [json.loads(line) for line in p.stdout.splitlines()]
+    result = json.loads(p.stdout)
+    assert result.get('error', {}).get('code') == error, result
+    return result
+
+
+def inspect(name):
+    data = run('--inspect', CASES / (name + '.cir'))
+    return {d['name']: d for d in data['devices']}
+
+
+def close(actual, expected):
+    assert math.isclose(actual, expected, rel_tol=1e-10, abs_tol=1e-22), (actual, expected)
+
+
+def storage():
+    coil = inspect('coil')['L1']
+    assert coil['law'] == 'sat_inductor' and coil['rser'] == 1
+    close(coil['l0'], 1e-5)
+    close(coil['isat'], .01)
+    ac = run(CASES / 'coil.cir')['results']
+    close(ac['resistance']['value'], 1)
+    close(ac['reactance']['value'], 10 / math.cosh(1)**2)
+
+    cap = inspect('motion')['C1']
+    assert cap['law'] == 'moving_cap' and cap['ic'] == 0
+    for name, value in dict(c0=1e-12, c1=2e-12, t0=0, t1=1e-6).items():
+        close(cap[name], value)
+    # Check that a field change and then its removal both reach the compiled law.
+    batch = "a motion.cir\nb - C1.c1=3p\nc - C1.c1=1p\nd -\n"
+    rows = run('--batch', '--reuse', stdin=batch)
+    assert [row['case'] for row in rows] == list('abcd'), rows
+    for row, delta in zip(rows, [1, 2, 0, 1]):
+        assert row['status'] == 'ok', row
+        close(row['results']['source_current']['value'], -delta * 1e-6)
+        close(row['results']['supplied_negative']['value'], -delta * 1e-12)
+
+
+def thermal():
+    path = CASES / 'thermal.cir'
+    hot = inspect('thermal')['Dhot']
+    assert hot['law'] == 'thermal_diode' and hot['internal_nodes'] == ['@Dhot[dt]']
+    assert hot['rth'] == 250 and hot['cth'] == 1e-6
+    op = run(path)['results']
+    v = op['drop']['value']
+    assert op['rise']['unit'] == 'K'
+    close(op['rise']['value'], .05 * 250 * v)
+    t = 300.15 + .05 * 250 * v
+    saturation = 1e-14 * (t/300.15)**3 * math.exp(1.11/KB_Q * (1/300.15 - 1/t))
+    close(v, KB_Q * t * math.log1p(.05 / saturation))
+    run('-', stdin=path.read_text().replace('.end', '.measure mixed v(d,@Dhot[dt])'),
+        error='E_PROBE')
+    run('--tolerance', '.1', path, '--observe', 'drop', error='E_TOLERANCE')
+
+
+def channel():
+    models = inspect('inverter')
+    for name, sign in [('Mp', -1), ('Mn', 1)]:
+        d = models[name]
+        assert d['law'] == 'ekv_mos' and d['sign'] == sign and d['vto'] == sign * .4
+    inv = run(CASES / 'inverter.cir')
+    assert inv['status'] == 'ok' and 1e-10 < inv['results']['fall']['value'] < 1e-9, inv
+    ac = """Vbias d 0 1 ac 1
+M1 d d 0 0 n w=2u l=1u
+.model n ekvn gamma=0
+.ac freq=1
+.measure test i(Vbias) mag
+"""
+    run('--noise', '--input', 'Vbias', '-', stdin=ac, error='E_NOISE_MODEL')
+    run('-', stdin=ac.replace('ekvn', 'nmos level=2'), error='E_MODEL')
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'probe.mi'
+        path.with_name('cards.cir').write_text('.model n ekvn gamma=0 vto=.4 kp=100u\n')
+        path.write_text("""models process from "cards.cir"
+param width = 2um
+net rail
+drive = V(rail, 0, 1V)
+dut = MOS(d=rail, g=rail, s=0, b=0, model=process.n, w=width, l=1um)
+experiment one {
+    point = op()
+    current = point.i(drive.p)
+}
+""")
+        data = run('sensitivity', path, '--experiment', 'one', '--json', '--wrt', 'width')
+    result = data['results']['current']
+    # With the mobility corrections and body factor zero the tied-rail
+    # current is a single difference of squared softplus terms, linear in W.
+    ut = KB_Q * 300.15
+    qf = math.log1p(math.exp(.6 / (2*ut)))
+    qr = math.log1p(math.exp(-.4 / (2*ut)))
+    current = -2 * 100e-6 * 2 * ut**2 * (qf**2 - qr**2)
+    close(result['value'], current)
+    close(result['derivatives']['width'], current / 2e-6)
+
+
+storage()
+thermal()
+channel()

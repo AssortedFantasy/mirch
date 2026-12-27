@@ -1,0 +1,5 @@
+Vbias d 0 0.2 ac 1
+D1 d 0 diode
+.model diode d (is=1e-14 n=1)
+.ac freq=1
+.measure test i(Vbias) mag

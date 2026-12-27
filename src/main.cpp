@@ -1,0 +1,439 @@
+#include "mirch.hpp"
+#include "session.hpp"
+#include "simulate.hpp"
+#include "cli.hpp"
+#include "frontend.hpp"
+#include "gradient_cli.hpp"
+#include "bias.hpp"
+#include "noise.hpp"
+#include <filesystem>
+#include <unistd.h>
+#include "quantity.hpp"
+#include "skew.hpp"
+#include "disturb.hpp"
+#include "fault.hpp"
+#include "tolerance.hpp"
+#include "version.hpp"
+#include "record.hpp"
+#include <chrono>
+#include <cctype>
+#include <cmath>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+
+namespace mirch {
+namespace {
+using Clock = std::chrono::steady_clock;
+const char* usage = R"(Mirch   circuit simulation from a file or stdin
+
+  mirch run DECK [NAME=VALUE ...] [--ask 'MEASUREMENT'] [--json] [--explain]
+  mirch check DECK [NAME=VALUE ...]
+  mirch inspect DECK [NODE|DEVICE|MEASUREMENT] [NAME=VALUE ...]
+  mirch bias DECK [DEVICE] [NAME=VALUE ...] [--json]
+  mirch sensitivity DECK [NAME=VALUE ...] [--wrt NAME] [--compact-geometry] [--json]
+  mirch compare DECK --vary FIELD A B --minimize NAME MARGIN
+  mirch pdk list | verify DIR
+  mirch pdk init KIT DIR [--corner NAME] [--all-corners] [--fetch] [--build-module | --ngspice47]
+  mirch --osdi TRUSTED_MODULE run DECK [NAME=VALUE ...]   (OSDI builds)
+  mirch --version [--json]   executable SHA-256, compiler and model support
+
+  mirch run examples/cell/chain.cir C6.c=40f
+  mirch inspect examples/cell/chain.cir C6
+  mirch run tests/pulse/billion.cir --ask 'output v(out) at=5n'
+
+Use - for stdin. Use a .mi file or --mi for checked units and named components.
+Select a named fixture with --experiment NAME. Use --legacy for a SPICE title.
+For scripts, mirch DECK is shorthand for mirch run DECK --json.
+--stream reads CASE "DECK" [NAME=VALUE ...] [--ask "MEASUREMENT"]
+and an optional --experiment NAME per line.
+--reuse enables a checked cache. A - path then selects the original frozen file.
+
+Other questions include fault, tolerance, disturb, skew and noise. See docs/native.md.
+Use --record on run, check or --stream for JSON with build, sources and observations.
+Use --trace FILE for a new CSV. Tracing can change the method. Compare with --generic.
+See --help methods for experimental solver controls.
+)";
+const char* methods = R"(Only one solver preference can be requested.
+  --generic    use the general numerical path for transient and AC
+  --stage-charge  integrate grounded voltage-source charge with both SDIRK stages
+  --fold       combine eligible synchronized copies before integration
+  --feed       use directed inverter trajectories
+  --logic      use local transistor switching trajectories
+  --memory     integrate charge on MOS storage nodes
+  --extract    reduce a passive network
+Unsupported structures can fall back. Use --explain to see the method.
+With --logic, --race first,second refines two named crossing measurements.
+)";
+
+struct Flags : Request {
+    InputSpec input;
+    bool batch = false, check = false, inspect = false;
+    bool human = false, explain = false, gradients = false, geometry = false;
+    bool record = false;
+    string osdi, item, wrt, module;
+};
+
+int host_command(int argc, char** argv, const string& library) {
+    // Bind to this installation. Never search the working directory for
+    // code to execute and never pass deck contents through a shell.
+    std::error_code ec;
+    auto exe = std::filesystem::read_symlink("/proc/self/exe",ec);
+    const bool pdk = string(argv[1]) == "pdk";
+    const auto tool = exe.parent_path().parent_path() / "tools" / (pdk ? "pdk.py" : "decision.py");
+    if (ec || !std::filesystem::is_regular_file(tool,ec)) {
+        std::cerr << "E_TOOL Cannot find " << tool << " alongside this build.\n";
+        return 2;
+    }
+    vector<string> words{"python3","-E","-s",tool.string()};
+    if (pdk) {
+        // Render a runnable example even if this build is not on PATH.
+        // The host tool only prints these paths. It never runs the solver.
+#ifdef MIRCH_BSIM4
+        words.insert(words.end(), {"--bsim4-solver", exe.string()});
+#endif
+#ifdef MIRCH_OSDI
+        words.insert(words.end(), {"--osdi-solver", exe.string()});
+#endif
+    } else {
+        words.insert(words.end(), {"--mirch",exe.string()});
+        if (!library.empty()) words.insert(words.end(), {"--osdi",library});
+    }
+    for (int k=2; k<argc; ++k) words.emplace_back(argv[k]);
+    vector<char*> pointers;
+    for (auto& w : words) pointers.push_back(w.data());
+    pointers.push_back(nullptr);
+    execvp("python3", pointers.data());
+    std::cerr << "E_TOOL Could not start python3. " << std::strerror(errno) << '\n';
+    return 2;
+}
+
+bool report(const string& id, const Results& results, const Circuit& c, const RunStats& s,
+            int before, double elapsed, const string& mode, const Flags& flags, const string& record) {
+    if (results.size() != c.queries.size())
+        throw Error("E_RESULTS", "Incomplete measurement vector.");
+    const bool ok = std::all_of(results.begin(), results.end(),
+                                [](const Result& r) { return r.status == "ok"; });
+    for (const auto& r : results)
+        if (!std::isfinite(r.value)) throw Error("E_RESULTS", "Nonfinite measurement.");
+    if (flags.explain) explain(c,s,flags,std::cerr);
+    if (flags.human) {
+        show(c,results,s,elapsed,flags.input.asks);
+        return ok;
+    }
+    std::ostringstream out;
+    out << std::setprecision(17) << "{\"case\":" << json(id)
+        << ",\"solve\":\"ok\",\"status\":\"" << (ok ? "ok" : "incomplete") << "\",\"results\":{";
+    for (size_t i=0; i<results.size(); ++i) {
+        const auto& r = results[i];
+        if (i) out << ',';
+        out << json(c.queries[i].name) << ":{\"unit\":" << json(r.unit)
+            << ",\"status\":" << json(r.status);
+        if (!s.measured_by.empty()) out << ",\"method\":" << json(s.measured_by[i]);
+        if (r.status == "ok") out << ",\"value\":" << r.value;
+        out << '}';
+    }
+    out << '}';
+    if (!record.empty()) out << ",\"record\":" << record;
+    out << ",\"stats\":{\"method\":" << json(s.method) << ",\"elaboration\":" << json(mode)
+        << ",\"original_unknowns\":" << before << ",\"unknowns\":" << c.size()
+        << ",\"steps\":" << s.steps << ",\"rejected\":" << s.rejected
+        << ",\"newton\":" << s.newton << ",\"solves\":" << s.solves
+        << ",\"factors\":" << s.factors << ",\"worst_backward_error\":" << s.worst_backward_error
+        << ",\"factor_columns\":" << s.factor_columns
+        << ",\"seconds\":" << elapsed;
+    if (c.opt.analysis == Analysis::Tran) {
+        bool any = false;
+        for (size_t i=0; i<results.size(); ++i) {
+            if (results[i].status != "ok") continue;
+            bool first = true;
+            for (auto [begin,end,segments] : results[i].sampling) {
+                if (begin < 0 && !segments) continue;
+                if (first) {
+                    out << (any ? "," : ",\"sampling\":{") << json(c.queries[i].name) << ":[";
+                    first = false;
+                    any = true;
+                } else out << ',';
+                if (segments) out << segments;
+                else out << '[' << begin << ',' << end << ']';
+            }
+            if (!first) out << ']';
+        }
+        if (any) out << '}';
+    }
+    inspect_prebias(c,out,&s);
+    if (!s.regions.empty()) {
+        out << ",\"largest_region\":" << s.largest << ",\"regions\":{";
+        bool comma = false;
+        for (const auto& [method,n] : s.regions) {
+            if (comma) out << ',';
+            out << json(method) << ':' << n;
+            comma = true;
+        }
+        out << '}';
+    }
+    if (s.underflow_rows) out << ",\"underflow_rows\":" << s.underflow_rows;
+    if (s.hb_samples) out << ",\"hb_samples\":" << s.hb_samples;
+    if (s.active_states) out << ",\"active_states\":" << s.active_states;
+    if (s.device_evals) out << ",\"device_evals\":" << s.device_evals;
+    if (s.logic_pruned) out << ",\"logic_pruned\":" << s.logic_pruned;
+    if (s.logic_reused || s.logic_computed)
+        out << ",\"logic_reused\":" << s.logic_reused << ",\"logic_computed\":" << s.logic_computed;
+    if (s.feed_ramps)
+        out << ",\"feed_step\":" << s.feed_step << ",\"feed_ramps\":" << s.feed_ramps;
+    if (s.feed_reused || s.feed_computed)
+        out << ",\"feed_reused\":" << s.feed_reused << ",\"feed_computed\":" << s.feed_computed;
+    if (c.opt.stop > 0 && elapsed > 0 && std::isfinite(c.opt.stop / elapsed))
+        out << ",\"simulated_per_second\":" << c.opt.stop / elapsed;
+    std::cout << out.str() << "}}\n";
+    return ok;
+}
+
+bool run(const Flags& flags, const string& id, const vector<string>& args, Session* session = nullptr) {
+    bool solving = false;
+    string record;
+    bool replacing = session && (args.empty() || args.front() != "-");
+    auto failure = [&](const string& code, const string& message) {
+        if (replacing) session->discard();
+        std::cerr << id << " " << code << " " << message << '\n';
+        if ((!flags.check || flags.record) && !flags.human)
+            std::cout << "{\"case\":" << json(id)
+                      << ",\"solve\":\"" << (solving ? "failed" : "not_run")
+                      << "\",\"status\":\"" << (solving ? "failed" : "invalid")
+                      << "\",\"error\":{\"code\":" << json(code)
+                      << ",\"message\":" << json(message) << "}"
+                      << (record.empty() ? "" : ",\"record\":" + record) << "}\n";
+        return false;
+    };
+    try {
+        const auto start = Clock::now();
+        if (args.empty() || (flags.batch && !session && args.front() == "-"))
+            throw Error("E_CASE", "Expected an explicit deck path.");
+        InputSpec input = flags.input;
+        bool selected = false;
+        for (size_t i=0; i<args.size(); ++i) {
+            const auto& arg = args[i];
+            if (flags.batch && i && (arg=="--ask" || arg=="--experiment")) {
+                if (i+1 == args.size() || args[i+1].empty())
+                    throw Error("E_OPTION",arg+" requires a value in this case.");
+                if (arg=="--ask") input.asks.push_back(args[++i]);
+                else {
+                    if (selected) throw Error("E_OPTION","Choose one experiment per case.");
+                    input.experiment = args[++i];
+                    selected = true;
+                }
+            } else input.argument(arg);
+        }
+        replacing = false;
+        RunRecord captured;
+        if (flags.record) captured.observe(input);
+        BoundCase data(input,session,flags.wrt);
+        Circuit& full = data.circuit();
+        if (full.opt.analysis != Analysis::Tran && (!flags.trace.empty() || flags.strategy == Strategy::Fold))
+            throw Error("E_OPTION", "--trace and --fold require a transient analysis.");
+        data.prepare_models();
+        if (flags.record) record = captured.encode(input,data,flags,flags.module);
+        if (flags.check) {
+            if (flags.record)
+                std::cout << "{\"case\":" << json(id)
+                          << ",\"solve\":\"not_run\",\"status\":\"ok\",\"record\":" << record << "}\n";
+            return true;
+        }
+        if (flags.inspect) {
+            if (flags.item.empty()) inspect(full, std::cout, data.design());
+            else if (data.typed() && describe_binding(*data.design(), flags.item)) return true;
+            else describe_item(full, flags.item, data.typed());
+            return true;
+        }
+        solving = true;
+        if (flags.gradients) {
+            auto grad = sensitivity(full,flags.strategy == Strategy::Feed,flags.geometry,
+                                    data.typed() ? &data.design()->links : nullptr,
+                                    flags.wrt.empty() ? nullptr : &data.design()->edit);
+            if (data.typed()) complete_gradients(full,data.design()->derived,grad);
+            if (flags.explain) {
+                RunStats work;
+                static_cast<Stats&>(work) = grad.forward;
+                explain(full,work,flags,std::cerr);
+                std::cerr << grad.reverse.solves << " reverse solves. ";
+                if (grad.edit.name.empty()) std::cerr << "Derivatives hold other physical fields fixed.\n";
+                else std::cerr << "Following the checked override of " << grad.edit.name << ".\n";
+            }
+            return report_gradients(full,grad,id,flags.human,false,flags.geometry);
+        }
+        Circuit compact;
+        Circuit& c = flags.strategy == Strategy::Fold && !has_line(full) && quotient(full, compact) ? compact : full;
+        RunStats stats;
+        Results results;
+        if (!session || flags.specialized() ||
+            !session->measure(c, results, stats, flags.strategy == Strategy::Generic))
+            results = simulate(c, flags, stats);
+        if (data.typed()) {
+            append_derived(data.design()->derived,c,results);
+            if (!stats.measured_by.empty()) stats.measured_by.resize(results.size(),"derived");
+        }
+        const double elapsed = std::chrono::duration<double>(Clock::now()-start).count();
+        return report(id, results, c, stats, full.size(), elapsed, session ? session->mode() : "fresh", flags, record);
+    } catch (const Error& e) {
+        return failure(e.code, e.what());
+    } catch (const std::exception& e) {
+        return failure("E_INTERNAL", e.what());
+    }
+}
+} // namespace
+} // namespace mirch
+
+int main(int argc, char** argv) {
+    using namespace mirch;
+    std::ios::sync_with_stdio(false);
+    std::cout << std::setprecision(17);
+    Flags flags;
+#ifdef MIRCH_OSDI
+    // A packaged launcher can bind its trusted library before *any*
+    // command without injecting extra arguments into that command's
+    // grammar. Compare starts a separate solver, so forward that binding.
+    if (argc >= 3 && string(argv[1]) == "--osdi") {
+        const string library = argv[2];
+        if (library.empty()) {
+            std::cerr << "E_OPTION Expected a trusted file path after --osdi.\n";
+            return 2;
+        }
+        argc -= 2;
+        argv += 2;
+        if (argc > 1 && string(argv[1]) == "compare") return host_command(argc,argv,library);
+        // Other commands have independent argument parsers. For normal
+        // runs wait until we know if a module fingerprint was requested.
+        string cmd = argc > 1 ? argv[1] : "";
+        if (cmd.starts_with("--")) cmd.erase(0,2);
+        if (cmd == "noise" || cmd == "disturb" || cmd == "skew" || cmd == "fault" ||
+            cmd == "tolerance" || cmd == "quantity" || cmd == "version") {
+            try { load_osdi(library); }
+            catch (const Error& e) { std::cerr << e.code << ' ' << e.what() << '\n'; return 2; }
+        } else flags.osdi = library;
+    }
+#endif
+    int start = 1;
+    if (argc > 1) {
+        string cmd = argv[1];
+        if (cmd == "--version") return version_cli(argc-1, argv+1);
+        if (cmd == "run") { flags.human = true; start = 2; }
+        if (cmd == "sensitivity") { flags.gradients = true; flags.human = true; start = 2; }
+        if (cmd == "check") { flags.check = true; start = 2; }
+        if (cmd == "inspect") { flags.inspect = true; start = 2; }
+        if (cmd == "bias") return bias_cli(argc-1,argv+1,flags.osdi);
+        if (cmd == "compare" || cmd == "pdk") return host_command(argc,argv,{});
+        if (cmd == "--quantity") {
+            if (argc < 3) { std::cerr << "Expected one or more physical quantities.\n"; return 2; }
+            try {
+                for (int k=2; k<argc; ++k) {
+                    const auto q = mi::parse_quantity(argv[k]);
+                    std::cout << "{\"unit\":" << json(mi::unit_name(q.dim))
+                              << ",\"value\":" << q.value << "}\n";
+                }
+            } catch (const Error& e) { std::cerr << e.code << ' ' << e.what() << '\n'; return 2; }
+            return std::cout.flush() ? 0 : 1;
+        }
+        if (cmd == "--noise" || cmd == "noise") return noise_cli(argc-1, argv+1);
+        if (cmd == "--disturb" || cmd == "disturb") return disturb_cli(argc-1, argv+1);
+        if (cmd == "--skew" || cmd == "skew") return skew_cli(argc-1, argv+1);
+        if (cmd == "--fault" || cmd == "fault") return fault_cli(argc-1, argv+1);
+        if (cmd == "--tolerance" || cmd == "tolerance") return tolerance_cli(argc-1, argv+1);
+    }
+    vector<string> args;
+    for (int k=start; k<argc; ++k) {
+        string arg = argv[k];
+        if (arg == "--help" || arg == "-h") {
+            std::cout << (k+1<argc && string(argv[k+1])=="methods" ? methods : usage);
+            return 0;
+        }
+        if (flags.input.option(argc,argv,k)) continue;
+        if (arg == "--explain") flags.explain = true;
+        else if (arg == "--record") flags.record = true;
+        else if (arg == "--compact-geometry" && flags.gradients) flags.geometry = true;
+        else if (arg == "--wrt" && flags.gradients && flags.wrt.empty() && k+1 < argc && *argv[k+1])
+            flags.wrt = argv[++k];
+        else if (arg == "--json") flags.human = false;
+        else if (arg == "--text") flags.human = true;
+        else if (arg == "--race" && k+1<argc) flags.races.emplace_back(argv[++k]);
+        else if (arg == "--reuse") flags.reuse = true;
+#ifdef MIRCH_OSDI
+        else if (arg == "--osdi" && k+1<argc && flags.osdi.empty()) flags.osdi = argv[++k];
+#endif
+        else if (arg == "--stage-charge" && flags.strategy == Strategy::Auto) flags.strategy = Strategy::StageCharge;
+        else if (arg == "--generic" && flags.strategy == Strategy::Auto) flags.strategy = Strategy::Generic;
+        else if (arg == "--feed" && flags.strategy == Strategy::Auto) flags.strategy = Strategy::Feed;
+        else if (arg == "--fold" && flags.strategy == Strategy::Auto) flags.strategy = Strategy::Fold;
+        else if (arg == "--logic" && flags.strategy == Strategy::Auto) flags.strategy = Strategy::Logic;
+        else if (arg == "--extract" && flags.strategy == Strategy::Auto) flags.strategy = Strategy::Extract;
+        else if (arg == "--memory" && flags.strategy == Strategy::Auto) flags.strategy = Strategy::Memory;
+        else if (arg == "--batch" || arg == "--stream") flags.batch = true;
+        else if (arg == "--check") flags.check = true;
+        else if (arg == "--inspect") flags.inspect = true;
+        else if (arg == "--trace" && k+1<argc) flags.trace = argv[++k];
+        else if (arg.starts_with("--")) {
+            std::cerr << "E_OPTION Unknown or incomplete option " << arg << ". See mirch --help.\n";
+            return 2;
+        } else if (flags.inspect && args.size() && flags.item.empty() && arg.find('=')==string::npos) {
+            flags.item = arg;
+            flags.human = true;
+        } else args.push_back(arg);
+    }
+    if (flags.record) {
+        if (flags.inspect || flags.gradients) {
+            std::cerr << "E_OPTION --record is for run, check and simulation streams.\n";
+            return 2;
+        }
+        flags.human = false;
+    }
+    if (flags.gradients && (flags.check || flags.inspect || !flags.trace.empty() ||
+                            (flags.specialized() && flags.strategy != Strategy::Feed))) {
+        std::cerr << "E_OPTION sensitivity supports the general solver and --feed, without --trace.\n";
+        return 2;
+    }
+    if (!flags.trace.empty() && flags.specialized()) {
+        std::cerr << "E_OPTION --trace requires a complete trajectory. Remove the specialized solver option.\n";
+        return 2;
+    }
+    if ((!flags.races.empty() && (flags.strategy != Strategy::Logic || flags.check || flags.inspect)) ||
+        (flags.check && flags.inspect) || (flags.reuse && !flags.batch) ||
+        (!flags.trace.empty() && (flags.specialized() || flags.batch || flags.check || flags.inspect)) ||
+        (flags.batch ? flags.human || !args.empty() || flags.check || flags.inspect : args.empty())) {
+        std::cerr << usage;
+        return 2;
+    }
+#ifdef MIRCH_OSDI
+    if (!flags.osdi.empty()) {
+        try {
+            if (flags.record) flags.module = load_recorded_module(flags.osdi);
+            else load_osdi(flags.osdi);
+        }
+        catch (const Error& e) { std::cerr << e.code << ' ' << e.what() << '\n'; return 2; }
+    }
+#endif
+    if (!flags.batch) return run(flags, "default", args) && std::cout.flush() ? 0 : 1;
+
+    Session session;
+    bool ok = true, any = false;
+    string line;
+    while (std::getline(std::cin, line)) {
+        std::istringstream fields(line);
+        string id, field;
+        if (!(fields >> id)) continue;
+        any = true;
+        args.clear();
+        while (fields >> std::ws && fields.peek() != EOF) {
+            if (!(fields >> std::quoted(field)) || (fields.good() && !std::isspace(fields.peek()) && !fields.eof())) {
+                args.clear();
+                break;
+            }
+            args.push_back(field);
+        }
+        if (!run(flags, id, args, flags.reuse ? &session : nullptr)) ok = false;
+        if (!std::cout.flush()) return 1;
+    }
+    if (!any) std::cerr << "E_CASE No cases supplied.\n";
+    return ok && any && std::cin.eof() ? 0 : 1;
+}

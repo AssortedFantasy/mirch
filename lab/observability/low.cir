@@ -1,0 +1,12 @@
+* Terminal measurements cannot distinguish this from high.cir.
+Vin p 0 1
+Rfeed p w 780
+Cw w 0 1n ic=0
+Rtap w x 1560
+Rload x 0 520
+Rbleed w 0 6240
+.tran to=5u init=given
+.measure i i(Vin) at=1u
+.measure x v(x) at=1u
+.measure peak v(x) max
+.measure bit v(x) rise=1 level=0.3333333333333333

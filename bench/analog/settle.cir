@@ -1,0 +1,16 @@
+* Vinf = 0.999990000099999 mV. 100 nV half-band.
+V1 in 0 1m
+G1 0 x in y 100u
+R1 x 0 10Meg
+C1 x 0 100p
+G2 0 y x 0 1m
+R2 y 0 100k
+C2 y 0 100f
+.tran to=400n init=given
+.measure enter v(y) rise=1 level=0.000999890000099999 from=155n
+.measure exit v(y) rise=1 level=0.001000090000099999 from=155n
+.measure settle v(y) fall=1 level=0.001000090000099999 from=155n
+.measure inside v(y) at=175n
+.measure fifth v(y) max from=175n to=187.5n
+.measure recovered v(y) at=187.5n
+.measure area v(y) integral

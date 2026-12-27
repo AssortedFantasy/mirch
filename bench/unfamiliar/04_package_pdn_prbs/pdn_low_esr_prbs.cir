@@ -1,0 +1,54 @@
+* Package and PDN with alternating data and 0.05 ohm decoupling ESR
+Vvrm vrm 0 1.2
+Rvrm vrm vpcb 0.02
+Cpcb vpcb 0 20n
+Rpcb vpcb vpcb_d 0.08
+Cpcb2 vpcb_d 0 5n
+Rpkg_vdd vpcb p1 0.05
+Lpkg_vdd p1 lv1 1.5n
+Em_vdd lv1 vdd_die vss_die lv2 -0.4
+Lpkg_vss vss_die lv2 1.5n
+Em_vss lv2 p2 p1 lv1 -0.4
+Rpkg_vss p2 0 0.05
+Cdie vdd_die dc_mid 200p
+Resr dc_mid vss_die 0.05
+Desd vss_die vdd_die dclamp
+Rleak vdd_die vss_die 2k
+Vdata in_bus 0 pwl(0 0 2e-09 0 2.06e-09 1.2 3.885e-09 1.2 3.945e-09 0 5.77e-09 0 5.83e-09 1.2 7.655e-09 1.2 7.715e-09 0 9.54e-09 0 9.6e-09 1.2 1.1425e-08 1.2 1.1485e-08 0 1.331e-08 0 1.337e-08 1.2 1.5195e-08 1.2 1.5255e-08 0 1.708e-08 0 1.714e-08 1.2 1.8965e-08 1.2 1.9025e-08 0 2.085e-08 0 2.091e-08 1.2 2.2735e-08 1.2 2.2795e-08 0 2.462e-08 0 2.468e-08 1.2 2.6505e-08 1.2 2.6565e-08 0)
+Mpn0 p0 din0 vss_die vss_die nch w=6u l=180n nrs=1 nrd=1
+Mpp0 p0 din0 vdd_die vdd_die pch w=12u l=180n nrs=1 nrd=1
+Mdn0 q0 p0 vss_die vss_die nch w=48u l=180n nrs=1 nrd=1
+Mdp0 q0 p0 vdd_die vdd_die pch w=96u l=180n nrs=1 nrd=1
+Rd0 q0 pad0 12
+Cl0 pad0 vss_die 4p
+Rin0 in_bus din0 5
+Mpn1 p1d din1 vss_die vss_die nch w=6u l=180n nrs=1 nrd=1
+Mpp1 p1d din1 vdd_die vdd_die pch w=12u l=180n nrs=1 nrd=1
+Mdn1 q1 p1d vss_die vss_die nch w=48u l=180n nrs=1 nrd=1
+Mdp1 q1 p1d vdd_die vdd_die pch w=96u l=180n nrs=1 nrd=1
+Rd1 q1 pad1 12
+Cl1 pad1 vss_die 4p
+Rin1 in_bus din1 5
+Mpn2 p2d din2 vss_die vss_die nch w=6u l=180n nrs=1 nrd=1
+Mpp2 p2d din2 vdd_die vdd_die pch w=12u l=180n nrs=1 nrd=1
+Mdn2 q2 p2d vss_die vss_die nch w=48u l=180n nrs=1 nrd=1
+Mdp2 q2 p2d vdd_die vdd_die pch w=96u l=180n nrs=1 nrd=1
+Rd2 q2 pad2 12
+Cl2 pad2 vss_die 4p
+Rin2 in_bus din2 5
+Mpn3 p3d din3 vss_die vss_die nch w=6u l=180n nrs=1 nrd=1
+Mpp3 p3d din3 vdd_die vdd_die pch w=12u l=180n nrs=1 nrd=1
+Mdn3 q3 p3d vss_die vss_die nch w=48u l=180n nrs=1 nrd=1
+Mdp3 q3 p3d vdd_die vdd_die pch w=96u l=180n nrs=1 nrd=1
+Rd3 q3 pad3 12
+Cl3 pad3 vss_die 4p
+Rin3 in_bus din3 5
+.model nch nmos (level=54 version=4.8.3 vth0=0.40 u0=0.045 rsh=10)
+.model pch pmos (level=54 version=4.8.3 vth0=-0.40 u0=0.022 rsh=10)
+.model dclamp d (is=1e-14 n=1.05)
+.tran to=30n maxstep=10p rtol=1e-5 atol=1e-8
+.measure vrail_min v(vdd_die,vss_die) min
+.measure vrail_max v(vdd_die,vss_die) max
+.measure vss_max v(vss_die) max
+.measure vdd_min v(vdd_die) min
+.end

@@ -1,0 +1,15 @@
+* One K before both windings, one between, one after.
+K12 l1 L2 0.5
+L1 a 0 1m
+K13 L1 L3 -0.25
+L2 b 0 4m
+L3 c 0 9m
+K23 L2 L3 0.25
+I1 0 a 2
+I2 b 0 1
+I3 0 c 0.5
+.op
+.measure pri i(L1)
+.measure sec i(L2)
+.measure tap i(L3)
+.measure drop v(b)

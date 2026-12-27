@@ -1,0 +1,198 @@
+// Exercise every KCL row including each private body, gate and contact node.
+#include "bsim4.h"
+#include <float.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int rev, pmos, reverse, rg, rd, rb;
+static MirchBsim4Param parameter(int model, const char *key, double x) {
+    MirchBsim4Param p;
+    const char *err = mirch_bsim4_param(rev, model, key, x, &p);
+    if (err) {
+        fprintf(stderr, "%d %s %s\n", rev, key, err);
+        exit(1);
+    }
+    return p;
+}
+
+static void fail(const char *label, int j, int k, double got, double expected) {
+    fprintf(stderr, "BSIM %d p=%d reverse=%d rg=%d rd=%d rb=%d %s[%d,%d] got %.17g expected %.17g\n",
+            rev, pmos, reverse, rg, rd, rb, label, j, k, got, expected);
+    exit(1);
+}
+
+static MirchBsim4Eval eval(MirchBsim4 *model, double *v) {
+    const MirchBsim4Eval *e = mirch_bsim4_load(model, v);
+    if (!e) fail("invalid bias", 0, 0, v[0], v[1]);
+    return *e;
+}
+
+// Exact binary biases let us shift every node without perturbing any
+// difference. Every row, including the private contact rows, is floating.
+static void shift_test(MirchBsim4 *model, const double *v, int n) {
+    double a[MIRCH_BSIM_MAX], b[MIRCH_BSIM_MAX];
+    for (int j = 0; j < n; ++j) {
+        a[j] = round(v[j]*4096)/4096;
+        b[j] = 1024 + a[j];
+    }
+    MirchBsim4Eval lo = eval(model, a), hi = eval(model, b);
+    for (int j = 0; j < n; ++j) {
+        if (hi.i[j] != lo.i[j]) fail("common-mode current", j, 0, hi.i[j], lo.i[j]);
+        if (hi.q[j] != lo.q[j]) fail("common-mode charge", j, 0, hi.q[j], lo.q[j]);
+        double g = 0, gs = 0, c = 0, cs = 0;
+        for (int k = 0; k < n; ++k) {
+            g += lo.g[j][k];
+            gs += fabs(lo.g[j][k]);
+            c += lo.c[j][k];
+            cs += fabs(lo.c[j][k]);
+        }
+        if (fabs(g) > 16*DBL_EPSILON*gs) fail("common-mode dI", j, 0, g, 0);
+        if (fabs(c) > 16*DBL_EPSILON*cs) fail("common-mode dQ", j, 0, c, 0);
+    }
+}
+
+static void check(MirchBsim4 *model, double *v, int n, int body, int source) {
+    const MirchBsim4Eval base = eval(model, v);
+    double i = 0, q = 0, scale = 0;
+    for (int j = 0; j < n; ++j) {
+        i += base.i[j];
+        q += base.q[j];
+        // The rb=2 network can have 1 kS edges between nearby voltages.
+        for (int k = 0; k < n; ++k) scale += fabs(base.g[j][k] * v[k]);
+    }
+    if (fabs(i) > 1e-15 + 4*DBL_EPSILON*scale) fail("KCL", 0, 0, i, 0);
+    if (fabs(q) > 1e-28) fail("charge", 0, 0, q, 0);
+    for (int k = 0; k < n; ++k) {
+        const double old = v[k], h = 1e-5;
+        v[k] = old+h;
+        const MirchBsim4Eval plus = eval(model, v);
+        v[k] = old-h;
+        const MirchBsim4Eval minus = eval(model, v);
+        v[k] = old;
+        // 4.5's body-bias linearization differs from its centered slope,
+        // including the source column by conservation. Replay body-slope.cir.
+        int legacy = rev == 45 && (k == body || k == source);
+        for (int j = 0; j < n; ++j) {
+            if (!(base.columns[j] & (1u << k)) && (base.g[j][k] || base.c[j][k]))
+                fail("missing structural entry", j, k, 0, 1);
+            double g = (plus.i[j] - minus.i[j])/(2*h);
+            double c = (plus.q[j] - minus.q[j])/(2*h);
+            if (fabs(g-base.g[j][k]) > 3e-11 + (legacy ? 1.1e-4 : 1e-5)*fabs(g))
+                fail("dI/dV", j, k, base.g[j][k], g);
+            if (fabs(c-base.c[j][k]) > 1e-22 + (legacy ? 2.5e-3 : 1e-5)*fabs(c))
+                fail("dQ/dV", j, k, base.c[j][k], c);
+        }
+    }
+    const MirchBsim4Eval again = eval(model, v);
+    if (memcmp(&base, &again, sizeof base)) fail("bias history", 0, 0, 0, 1);
+}
+
+// Resolve both isolated junction charges at 10 fV reverse bias. A direct
+// power difference loses digits and can force wrong Newton decisions.
+static void tiny_junctions(void) {
+    MirchBsim4Param model[] = {parameter(1, "rbodymod", 1)};
+    MirchBsim4Param inst[] = {
+        parameter(0, "ad", 1e-13), parameter(0, "as", 2e-13),
+        parameter(0, "pd", 2.4e-6), parameter(0, "ps", 2.8e-6),
+    };
+    MirchBsim4 *d = mirch_bsim4_build(rev, pmos, 1e-6, 180e-9, 25, model, 1, inst, 4);
+    if (!d || mirch_bsim4_nodes(d) != 7) fail("junction setup", 0, 0, 0, 1);
+    double v[MIRCH_BSIM_MAX] = {0, 1, 0.1, 0};
+    if (pmos) v[1] = -1;
+    for (int j = 4; j < 7; ++j) {
+        const char *suffix = mirch_bsim4_suffix(d, j);
+        int k = !strcmp(suffix, "dbody") ? 0 : !strcmp(suffix, "sbody") ? 2 : -1;
+        if (k == -1) continue;
+        v[j] = v[k] + (pmos ? 1e-14 : -1e-14);
+        MirchBsim4Eval e = eval(d, v);
+        double limit = e.c[j][j] * (v[j] - v[k]);
+        if (!limit || fabs(e.q[j] - limit) > 1e-12*fabs(limit))
+            fail("zero-bias charge", j, k, e.q[j], limit);
+    }
+    mirch_bsim4_destroy(d);
+}
+
+static void exercise(void) {
+    MirchBsim4Param model[] = {
+        parameter(1, "rgatemod", rg), parameter(1, "rbodymod", rb),
+        parameter(1, "rdsmod", rd), parameter(1, "rsh", 17),
+        parameter(1, "rshg", 8), parameter(1, "vth0", pmos ? -0.44 : 0.44),
+        parameter(1, "tnom", 30), parameter(1, "u0", 0.06),
+    };
+    MirchBsim4Param inst[] = {
+        parameter(0, "nrd", 2), parameter(0, "nrs", 1),
+        parameter(0, "ad", 1e-13), parameter(0, "as", 2e-13),
+        parameter(0, "pd", 2.4e-6), parameter(0, "ps", 2.8e-6),
+        parameter(0, "nf", 2), parameter(0, "m", 2.5),
+    };
+    MirchBsim4 *d = mirch_bsim4_build(rev, pmos, 2e-6, 180e-9, pmos ? 125 : 25,
+                                      model, sizeof model/sizeof *model,
+                                      inst, sizeof inst/sizeof *inst);
+    if (!d) fail("setup", 0, 0, 0, 1);
+    if (reverse) mirch_bsim4_reserve(d, 8);
+    int n = mirch_bsim4_nodes(d), want = 6 + (rg > 0) + (rg == 3) + 3*(rb > 0);
+    if (n != want) fail("terminal count", 0, 0, n, want);
+    double v[MIRCH_BSIM_MAX] = {reverse ? 0.1 : 0.8, 1.0, reverse ? 0.8 : 0.1, -0.05};
+    int body = 3, source = -1;
+    for (int k = 4; k < n; ++k) {
+        const char *s = mirch_bsim4_suffix(d, k);
+        if (!strcmp(s, "body")) body = k;
+        if (!strcmp(s, reverse ? "drain" : "source")) source = k;
+        if (!strcmp(s, "drain")) v[k] = v[0] - 0.01;
+        else if (!strcmp(s, "source")) v[k] = v[2] + 0.02;
+        else if (!strcmp(s, "gate")) v[k] = v[1] - 0.004;
+        else if (!strcmp(s, "midgate")) v[k] = v[1] - 0.001;
+        else if (strstr(s, "body")) v[k] = v[3] + k*0.001;
+        else fail("unexpected node", 0, k, 0, 1);
+    }
+    if (pmos)
+        for (int k = 0; k < n; ++k) v[k] = 1.2 - v[k];
+    // Interleave two drain biases on a shared handle. The intrinsic
+    // readout must track the exact cached stamp, including on reversal.
+    int drain = 0;
+    for (int k = 4; k < n; ++k)
+        if (!strcmp(mirch_bsim4_suffix(d,k), "drain")) drain = k;
+    double save = v[drain];
+    MirchBsim4Point one, two, again;
+    if (mirch_bsim4_point(d,v,&one) || !(one.vth > 0 && one.vdsat > 0))
+        fail("intrinsic point", 0, 0, 0, 1);
+    double expected = reverse ? -0.73 : 0.67;
+    if (fabs(one.vds-expected) > 1e-14) fail("intrinsic Vds", 0, 0, one.vds, expected);
+    v[drain] += 0.05;
+    if (mirch_bsim4_point(d,v,&two) || one.vds == two.vds)
+        fail("second point", 0, 0, 0, 1);
+    v[drain] = save;
+    if (mirch_bsim4_point(d,v,&again) || one.vth != again.vth ||
+        one.vdsat != again.vdsat || one.vds != again.vds)
+        fail("cached point", 0, 0, 0, 1);
+    shift_test(d, v, n);
+    check(d, v, n, body, source);
+    mirch_bsim4_destroy(d);
+}
+
+int main(void) {
+    const int revisions[] = {45, 46, 47, 483};
+    for (size_t r = 0; r < sizeof revisions/sizeof *revisions; ++r) {
+        rev = revisions[r];
+        for (int i = 0; i < 4; ++i) {
+            MirchBsim4Param model[] = {parameter(1, "igcmod", i & 1),
+                                       parameter(1, "igbmod", i >> 1)};
+            MirchBsim4 *d = mirch_bsim4_build(rev, 0, 1e-6, 180e-9, 25,
+                                              model, 2, NULL, 0);
+            if (!d || mirch_bsim4_gate_current(d) != (i != 0))
+                fail("gate path", 0, 0, -1, i != 0);
+            shift_test(d, (double[]){0.8, 1.0, 0.1, -0.05}, 4);
+            mirch_bsim4_destroy(d);
+        }
+        for (pmos = 0; pmos <= 1; ++pmos) {
+            tiny_junctions();
+            for (reverse = 0; reverse <= 1; ++reverse)
+                for (rg = 0; rg <= 3; ++rg)
+                    for (rb = 0; rb <= 2; ++rb)
+                        for (rd = 0; rd <= 1; ++rd) exercise();
+        }
+    }
+    return 0;
+}

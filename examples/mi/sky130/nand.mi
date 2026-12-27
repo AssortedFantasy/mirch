@@ -1,0 +1,68 @@
+# Which NAND input should receive the late rising edge?
+# Run study.py to prepare this file beside one verified process corner.
+models sky from "process.inc"
+
+# Nand adapts sky130_fd_sc_hd__nand2_1.spice.
+# Copyright 2020 The SkyWater PDK Authors
+# Licensed under Apache-2.0. See LICENSES/Apache-2.0.txt and THIRD_PARTY.md.
+# https://www.apache.org/licenses/LICENSE-2.0
+# The Mirch version names the MOS instances, uses SI dimensions and renames
+# the internal net. It preserves terminal order and source/drain orientation.
+# Unspecified wrapper parasitics are zero for these four devices.
+component Nand(A, B, Y, VPWR, VGND, VPB, VNB) {
+    net stack
+    pullA = MOS(d=Y, g=A, s=VPWR, b=VPB, model=sky.sky130_fd_pr__pfet_01v8_hvt__model,
+                w=1um, l=150nm, nf=1, ad=0[m^2], as=0[m^2], pd=0m, ps=0m,
+                sa=0m, sb=0m, sd=0m, nrd=0, nrs=0)
+    pullB = MOS(d=VPWR, g=B, s=Y, b=VPB, model=sky.sky130_fd_pr__pfet_01v8_hvt__model,
+                w=1um, l=150nm, nf=1, ad=0[m^2], as=0[m^2], pd=0m, ps=0m,
+                sa=0m, sb=0m, sd=0m, nrd=0, nrs=0)
+    lower = MOS(d=VGND, g=B, s=stack, b=VNB, model=sky.sky130_fd_pr__nfet_01v8__model,
+                w=650nm, l=150nm, nf=1, ad=0[m^2], as=0[m^2], pd=0m, ps=0m,
+                sa=0m, sb=0m, sd=0m, nrd=0, nrs=0)
+    upper = MOS(d=stack, g=A, s=Y, b=VNB, model=sky.sky130_fd_pr__nfet_01v8__model,
+                w=650nm, l=150nm, nf=1, ad=0[m^2], as=0[m^2], pd=0m, ps=0m,
+                sa=0m, sb=0m, sd=0m, nrd=0, nrs=0)
+}
+
+# A zero-volt sense source measures signed charge into the external load.
+component Load(pin, ref; c=10fF) {
+    net sensed
+    probe = V(pin, sensed, 0V)
+    store = C(sensed, ref, c)
+}
+
+param supply = 1.8V
+param ramp = 100ps
+param threshold = supply/2
+net rail, input, out
+power = V(rail, 0, supply)
+drive = V(input, 0, pwl(0s, 0V, 1ns, 0V, 1ns+ramp, supply, 10ns, supply))
+
+experiment late_A {
+    dut = Nand(A=input, B=rail, Y=out, VPWR=rail, VGND=0, VPB=rail, VNB=0)
+    load = Load(pin=out, ref=0)
+    step = tran(stop=10ns, maxstep=5ps, start=dc)
+
+    stored = at(step.v(dut.stack), 0s)
+    launch = crossings(step.v(input), rising=supply/2).first
+    fall = crossings(step.v(out), falling=threshold).first
+    delay = elapsed(launch, fall)
+    qload = integral(step.i(load.probe.p))
+    charge = integral(step.i(power.p))
+    energy = delivered(power, charge)
+}
+
+experiment late_B {
+    dut = Nand(A=rail, B=input, Y=out, VPWR=rail, VGND=0, VPB=rail, VNB=0)
+    load = Load(pin=out, ref=0)
+    step = tran(stop=10ns, maxstep=5ps, start=dc)
+
+    stored = at(step.v(dut.stack), 0s)
+    launch = crossings(step.v(input), rising=supply/2).first
+    fall = crossings(step.v(out), falling=threshold).first
+    delay = elapsed(launch, fall)
+    qload = integral(step.i(load.probe.p))
+    charge = integral(step.i(power.p))
+    energy = delivered(power, charge)
+}

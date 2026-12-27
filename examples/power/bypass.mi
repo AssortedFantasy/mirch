@@ -1,0 +1,29 @@
+# What damping resistor should we fit in series with a ceramic bypass?
+# The supply is AC ground behind the package impedance.
+param tone = 100MHz
+param package_L = 800pH
+net rail, pkg, bulk_r, bulk_l
+feed = R(0, pkg, 20mOhm)
+package = L(pkg, rail, package_L)
+bulk_loss = R(rail, bulk_r, 20mOhm)
+bulk_loop = L(bulk_r, bulk_l, 1nH)
+bulk = C(bulk_l, 0, 47nF)
+test = I(0, rail, 0A, ac=100mA)
+
+experiment bare {
+    response = ac(freq=tone)
+    ripple = mag(response.v(rail))
+}
+
+experiment fitted {
+    param damping = 100mOhm
+    param ratio = 1
+    param bypass_C = 4.7nF
+    net local_r, local_l
+    series = R(rail, local_r, 10mOhm + ratio*damping)
+    local_loop = L(local_r, local_l, 200pH)
+    bypass = C(local_l, 0, bypass_C)
+
+    response = ac(freq=tone)
+    ripple = mag(response.v(rail))
+}

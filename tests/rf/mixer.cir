@@ -1,0 +1,10 @@
+* Carrier at +30 degrees, local oscillator at -60 degrees.
+Vmix in 0 mix(10m 101Meg 30 100Meg -60 16)
+R1 in out 1k
+C1 out 0 159.15494309189535p
+.hb freq=100Meg harmonics=5 freq2=101Meg harmonics2=1
+.measure if_real v(out) real k=-1 l=1
+.measure if_imag v(out) imag k=-1 l=1
+.measure spur_real v(out) real k=3 l=-1
+.measure spur_imag v(out) imag k=3 l=-1
+.end

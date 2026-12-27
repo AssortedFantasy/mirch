@@ -1,0 +1,325 @@
+# BSIM4 in Mirch
+
+The optional `out/mirch-bsim4` executable links the UC Berkeley BSIM
+Research Group's device equations from ngspice 47 into Mirch. Mirch runs
+the circuit solver. The [inverter](inverter.cir) and [current mirror](mirror.cir)
+use synthetic cards for integration tests. They make no process predictions.
+
+## Build and run
+
+Use a configured ngspice 47 tree. Set `NGBUILD` to the directory containing
+the unpacked source in `src/` and its out-of-tree configuration in `build/`.
+The adapter reads `src/src/spicelib/devices/bsim4{,v5,v6,v7}` and the generated
+`build/src/include/ngspice/config.h`. For a fresh build, put the
+[ngspice sources](https://ngspice.sourceforge.io/gitaccess.html) at commit
+`a80f6e3e95d51534905b1f23410a951802666656` in `$NGBUILD/src`.
+The following configuration worked on GNU/Linux.
+
+```sh
+(cd "$NGBUILD/src" && ./autogen.sh)
+mkdir -p "$NGBUILD/build"
+(cd "$NGBUILD/build" && ../src/configure --without-x --without-fftw3 \
+    --enable-klu --enable-xspice --enable-osdi CC=gcc CFLAGS="-m64 -O2")
+```
+
+An existing configured tree needs only the following commands from the
+Mirch root. Rebuild with `make -B` if the external tree changes.
+
+```sh
+make -j4 bsim4 NGBUILD="$NGBUILD"
+out/mirch-bsim4 models/bsim4/inverter.cir Mp.w=4u
+out/mirch-bsim4 models/bsim4/mirror.cir
+python3 models/bsim4/check.py out/bsim4.a
+python3 models/bsim4/reuse.py out/mirch-bsim4
+python3 models/bsim4/plan.py out/mirch-bsim4
+```
+
+The C adapter also exposes `mirch_bsim4_point` in [bsim4.h](bsim4.h).
+Pass the same bias vector as `mirch_bsim4_load`, including private nodes.
+The evaluator returns its threshold, saturation voltage and intrinsic Vds
+in n-channel coordinates. Negative Vds selects the reversed orientation.
+The exact-bias cache retains these values beside each terminal stamp,
+including when multiple devices share a handle.
+
+The adapter and external C model units use `-O3`. See the
+[comparison with the previous build](../../bench/compiler_jit/README.md#compiling-the-exact-model)
+and the [charge counterexample](../../bench/compiler_jit/README.md) for a
+case where a small voltage change still requires a new stamp.
+
+## Process cards and geometry
+
+The default executable rejects level 54. The optional build accepts numeric
+NMOS and PMOS cards and resolves their keys with the requested revision's
+writable parameter table. Here is a self-contained synthetic example.
+
+```spice
+Vd d 0 0.8
+Vg g 0 1
+.temp 25
+M1 d g 0 0 nch w=2u l=180n nf=2 m=2 ad=1e-13 as=1e-13 nrd=2 nrs=1
+.model nch nmos (level=54 version=4.5 tnom=30 vth0=0.45 u0=0.05 rbodymod=1 rsh=10)
+.op
+.measure drain i(Vd)
+.end
+```
+
+| Card version | ngspice 47 evaluator |
+|---|---|
+| `4.5`, `4.5.0` | BSIM4v5, 4.5.0 |
+| `4.6`, `4.6.5` | BSIM4v6, 4.6.5 |
+| `4.7`, `4.7.0` | BSIM4v7, 4.7.0 |
+| `4.8`, `4.8.3`, omitted | BSIM4, 4.8.3 |
+
+- Use SI geometry, signed VTH0 in volts, U0 in m²/(V·s) and temperatures
+  in °C. Width and length each default to 1 µm. A nonzero LU0, WU0 or
+  PU0 allows a U0 intercept outside (0, 1]. In that case the adapter
+  checks the fit at the evaluator's effective channel length and
+  per-finger width for each device. The corrected value must be in
+  (0, 1] before temperature scaling. This prevents an implicit conversion
+  from cm²/(V·s) when a geometry edit pushes the fit above 1. Operating
+  and nominal temperatures default to 27 °C. The adapter uses 1 pS
+  junction GMIN.
+- Bind a card by name or provide numbered bins such as `nch.1` and
+  `nch.2` with WMIN, WMAX, LMIN and LMAX. Exact names win. Family
+  selection uses total W and L after overrides. A bin beginning at a
+  shared boundary wins over one ending there. The final upper edge
+  is included. Ambiguities and overlapping interiors at the requested
+  geometry are errors by default. Add `.bins nch ngspice47` for the
+  [ngspice 47 boundary rule](../../tests/parser/README.md#follow-ngspice-47-boundaries-for-one-family)
+  on just `nch`. The last matching declaration wins with a strict 1 nm
+  endpoint tolerance. Preserve declaration order and check `--inspect`
+  against `show`, especially at exactly 1 nm from an edge.
+- Supply nonnegative instance distances SA, SB, SD, SC and nonnegative
+  SCA, SCB, SCC well-proximity integrals. Negative SA, SB or SD can
+  silently suppress the channel stress correction in the underlying
+  evaluator. Zero remains a valid explicit setting. NGCON must be 1 or 2
+  on the model and on the device.
+- The solver adds up to seven private voltage nodes per device for
+  contacts, the distributed gate and the body network. It assembles
+  their currents, charges and derivatives and shifts all branch probes
+  together. The external card's parameter checker runs during setup.
+  Diagnostics go to stderr and the checker cannot write `bsim4.out`.
+  `--inspect` lists each bound card once under `compact_models`, including
+  the linked evaluator revision and supplied parameters. Each device
+  lists its parameter overrides and `internal_nodes`.
+- The interface supports quasi-static DC, AC and transients initialized
+  at the operating point. It excludes NQS charge nodes, noise analysis,
+  device ICs, per-instance DTEMP, MULT_* variability and nonnumeric
+  coefficients. Supply resolved process cards in Mirch syntax. Use
+  explicit operating temperature for the whole deck.
+
+No deck can supply executable code to this adapter. External source and
+generated libraries stay outside version control. Review the upstream
+file headers, `B4TERMS_OF_USE` and ngspice notices before redistributing
+a linked build.
+
+## Evidence and failure cases
+
+Set `NGSPICE` to the ngspice 47 executable for circuit checks. Both programs
+use the same underlying device equations. These tests can expose errors in
+assembly, dynamics and measurements. Independent equation validation remains
+open.
+
+```sh
+python3 models/bsim4/check.py out/bsim4.a --ngspice "$NGSPICE"
+python3 models/bsim4/circuits.py out/mirch-bsim4 "$NGSPICE" --report
+```
+
+- The C adapter evaluates nonlinear terminal charge and a static Norton
+  stamp at the supplied bias. Each row depends only on voltage differences,
+  including junction GMIN. It evaluates `Gv − rhs` relative to the voltage
+  of that row. A 0.1 Ω contact at 1.4 V would otherwise have to subtract
+  two rounded products of about 14 A to reconstruct the contact current.
+  At 1 rad/s the imaginary AC stamp gives `dQ/dV` for this quasi-static
+  device. Resetting the previous drain voltage avoids a bias-order rounding
+  difference of about 10⁻³¹ C. The solver owns all accepted history.
+  BSIM4v6 omits charge during a DC sweep. A second, small-signal
+  initialization pass at that same bias recovers Q for that revision.
+- [Device checks](check.py) cover 48 NMOS and PMOS bias cases, including
+  reversed terminals and −40, 27 and 125 °C. They check all four currents,
+  charge conservation, both 4×4 Jacobians against centered differences at
+  10 and 5 µV, and all columns of the 1 GHz complex reference stamp.
+- [Internal rows](hidden.c) cover 384 configurations across all four
+  revisions, both polarities and directions, gate modes 0–3, body modes
+  0–2 and contact modes 0–1. They verify KCL, total charge, every
+  differential term, structural support and repeatability after changing
+  a private bias. An exact 1,024 V common shift must preserve every current
+  and charge. Each row of both Jacobians must sum to zero to within 16
+  machine epsilons times the absolute row sum. [Terminal comparisons](circuits.py) drive each external
+  terminal at 1 GHz with all seven internal nodes active.
+- The [gate cycle](gate.cir) tests a charged and discharged seven-node
+  internal network for all four revisions. It compares all four
+  integrated terminal currents against Gear runs at 0.5 and 0.125 ps
+  maximum step and checks terminal balance within 0.01 aC. Gate charge
+  at 500 ps is about −12.28 fC. After the return ramp its magnitude must
+  be below 0.2 aC. A separate reusable deck changes the number of
+  private voltages from two to seven to zero and back to two, comparing
+  drain currents with fresh solves after each edit.
+- **Small contact drops.** At 1.4 V a 0.1 Ω contact has 2.22 fA between
+  adjacent binary64 current estimates. A SKY130 high-threshold PMOS landed
+  between them, leaving a 1.103 fA private drain imbalance against a 1 fA
+  limit. Direct `.op` and `bias` can [retry in extended precision](../../tests/dc/README.md#small-voltage-drops-on-high-rails).
+  The evaluator receives source-relative voltages in binary64. The solver
+  applies the same Norton stamp to voltage differences formed in extended
+  precision before rounding. This recovers small contact drops while
+  retaining the original KCL checks. [Circuit checks](circuits.py) move
+  a 10 mΩ contact from zero to ±11.375 V and compare all four supply and
+  terminal currents to within 1 fA for both polarities and all revisions.
+- **Tiny junction charges.** Each isolated source and drain body junction
+  has bottom, sidewall and gate-sidewall terms. For reverse biases under
+  1 mV, the adapter integrates each existing depletion capacitance
+  `C0 (1 − V/φ)^−m` using
+  `−C0 φ expm1((1 − m) log1p(−V/φ)) / (1 − m)`.
+  It applies the opposite correction to the contact charge to preserve
+  balance. At 10 fV the direct power difference returned −1.24415 × 10⁻²⁹ C
+  for a test drain whose zero-bias capacitance predicts −1.25 × 10⁻²⁹ C.
+  [The test](hidden.c) checks 10⁻¹² relative accuracy for both polarities
+  and all four revisions. This matters when a nearly unbiased transistor
+  reverses direction. In a 0 °C slow-corner SKY130 NAND, a 6 nV initial
+  drain bias forced the first step of an input ramp down to attoseconds.
+  The original cancellation error prevented convergence at a 10 nV
+  absolute tolerance. The reformulation resolved that same launch with
+  the original Newton and charge checks.
+- **BSIM4v5 slope discrepancy.** Run
+  `"$NGSPICE" -n -b models/bsim4/body-slope.cir` in ngspice 47. The real
+  drain supply current response for bulk drive is −235.622050555 µS.
+  A centered 10 µV DC perturbation gives −235.631822623 µS. Changing
+  the card to 4.8.3 gives −235.643402090 µS by either path. Mirch uses
+  the selected evaluator's AC linearization. The 4.5 body and intrinsic
+  source columns have separate finite-difference limits in the test,
+  0.011% for conductance and 0.25% for capacitance. Other columns and
+  revisions retain the tighter 0.001% relative term.
+- [Circuit checks](circuits.py) compare the mirror at matched and unequal
+  drain bias and verify its AC output admittance against a DC slope. With
+  100 µA reference current, the simulated gate bias is 0.95051925 V and
+  the output at 0.8 V draws 95.85622 µA. Matching drain voltages restores
+  100 µA within 1 pA.
+- A 1 fF load lets the inverter swing above and below the supply rails.
+  Drain/source reversal can leave charge continuous with a jump in its
+  slope. Shrinking the timestep to eliminate the resulting supply-current
+  jump stalled near 500 ps. Mirch controls the charge error over that step.
+  The test checks both 0.6 V crossings, extrema and supply charge for 2
+  and 4 µm PMOS widths, with respective limits of 0.25 ps, 1 mV and
+  0.025 fC. It refines Mirch separately and compares against ngspice
+  Gear transients at maximum steps of 0.5 and 0.125 ps. Repeating with
+  `--reference-step 0.25p` exposed an ngspice 47 timestep failure at
+  2.05 ns for the 2 µm case. The check propagates such failures.
+- ngspice's measurement transcript rounded the times to six significant
+  digits. The comparison uses 17-digit accepted samples, linear interpolation
+  and trapezoidal integration. On the development run at Mirch `3259ff9`
+  with these adapter changes, the largest differences from the finer
+  ngspice run across both widths were under 0.24 fs, 11 µV and 0.00025 fC.
+  Those differences include reference error.
+
+## What can be reused?
+
+[Setup](../../src/bsim.cpp) shares one handle per distinct revision,
+immutable card, polarity, W, L, instance data and temperature in a serial
+solve. Each device retains its own internal voltages. Revision-specific
+coefficient indices accelerate card validation. The host records every
+matrix address requested by the model at setup. Only those slots can be
+written, including slots that are zero at the present bias.
+
+A cached evaluation requires bitwise equality of every terminal voltage,
+including private nodes. Each lookup checks at most four candidates.
+Four or more devices sharing the same setup can use up to 16 sets of
+four entries. A hash selects one set and a collision always receives
+a full key check. This adds at most 60 entries per handle, about
+133 KiB.
+
+A [prepared transient plan](../../src/bsim_team.hpp) records device
+coordinates on the first stamp. Later passes write the two derivative
+matrices directly into disjoint ranges. Currents, charges and errors
+still accumulate in input order. With at least 16 BSIM4 instances,
+up to four lanes including the caller evaluate devices. The limit rises
+to eight at 512 instances, or at 256 total compact devices on an
+[eligible mixed deck](../mixed/README.md#worker-dispatch). Linux CPU
+affinity further bounds the team.
+Each lane has private handles, scratch and caches. The plan verifies
+handle ownership after any remapping and falls back to serial operation
+if startup fails. Every 128 evaluations the plan compares total elapsed
+dispatch time with the sum of individual lane durations. If dispatch
+takes at least 90% of that sum, the team sleeps through 128 serial
+evaluations before trying again. Consecutive slow windows double the
+pause up to 4096 evaluations. This allows recovery after a temporary
+scheduling delay.
+Compile with `-DMIRCH_BSIM_THREADS=1` to force serial execution or save CPU
+for concurrent simulations. One active solve owns the plan and handles.
+
+[Plan checks](plan.py) compare repeated source and width edits against
+fresh solves of a chain spanning all four revisions, with alternating
+body resistance. Tests with 15, 16, 511 and 512 devices flank both
+thresholds. On Linux each fresh check runs on one allowed CPU. Cached
+batch sessions use both a two-CPU mask and the normal allowed set.
+The [direct comparison](plan_test.cpp) checks every current, charge,
+KCL scale and derivative entry bit for bit. It injects two nonfinite
+biases on different devices and verifies deterministic diagnostics,
+recovery and safe handling of reordered model handles.
+An optional `--deck FILE` times complete fresh solver invocations in
+alternating order and compares all non-timing statistics and results.
+[Worker measurements](workers.md) include CPU cost, peak memory, host
+contention and a replay on connected SKY130 designs.
+
+`--batch --reuse` retains up to 32 such contexts inside one deck
+snapshot. Eligible source and passive edits retain an already prepared
+layout. A BSIM4 geometry edit always triggers binding, including new
+bin selection and private node allocation. Reusing a device setup across
+bindings requires exact revision, polarity, W, L, temperature,
+instance arguments and ordered numeric card fields. A model name alone
+cannot identify a setup. A changed file or include replaces the entire
+workspace. Model setup diagnostics are emitted when a context is built.
+[Session checks](circuits.py) compare fresh and reused drain currents
+across geometry-bin changes, mobility and temperature sweeps, rejected
+layout edits, private-node changes and eviction after 40 temperature edits.
+
+To replay a source sweep, use the public [SKY130 input cache](../../bench/pdk/README.md)
+and a fresh output directory.
+
+```sh
+python3 bench/pdk/check.py "$cache" --suite mirror --emit-only \
+    --report out/mirror-inputs.jsonl --emit out/mirrors
+python3 models/bsim4/reuse.py out/mirch-bsim4 \
+    --mirror out/mirrors/0000_mirror_tt_0mV_mirch.cir --repetitions 6
+```
+
+The replay checks 600 edits of Vcopy from −7 through +7 mV against
+fresh solves at all 15 voltages. A development run interleaved three
+versions in alternating order. At `2cae459` the six-run median was
+74.37 ms (73.76–74.96). Retaining setups at `e0b0bea` took 61.37 ms
+(60.34–62.10). Retaining the bound layout on source edits took 20.35 ms
+(19.36–22.32). Each run reads and writes the generated deck, creates
+the batch, launches one process and decodes all answers. Download and
+corner extraction are outside the interval. These timings compare
+Mirch implementations on the same machine.
+
+For the synthetic coincident-bias experiment, run the same script with
+a transistor count.
+
+```sh
+python3 models/bsim4/reuse.py out/mirch-bsim4 --count 16384
+python3 models/bsim4/reuse.py out/mirch-bsim4 --count 16384 --biases 5
+```
+
+The script checks each device against a separate solve, reverses the order,
+and revisits a bias after a 1 pV change. Pass several executable paths to
+interleave them. Each timed run includes deck generation, a new process and
+result decoding from a warm Python driver. This is an implementation
+experiment. For the same solver sources at `3259ff9`, substitute
+[bsim.cpp](../../src/bsim.cpp) and [adapter.c](adapter.c) from the revisions
+below to isolate each change. GNU C++ used the Makefile defaults and GCC
+compiled the adapter with `-O2`.
+
+| Adapter and setup revision | 16,384 parallel NMOS, four biases, seven-run median (range) | Peak child RSS |
+|---|---:|---:|
+| `3259ff9` individual setup | 177.81 ms (174.97–185.65) | 258,416 KiB |
+| `82a232e` shared setup | 37.58 ms (36.71–38.70) | 16,112 KiB |
+| `70a5ffb` shared setup and exact bias reuse | 17.02 ms (16.03–19.38) | 15,852 KiB |
+
+All three returned −1.0057001617147523 A into the supply. RSS came from
+separate `/usr/bin/time -f %M` runs on the same deck. The small difference
+between the last two memory results can reflect measurement variation.
+A cyclic sequence of five biases evicts every imminent hit from a four-slot
+FIFO (`7443ade`). Deterministic scattered replacement reduced that median
+from 38.58 to 25.62 ms. With a unique bias on every call the cache still
+costs comparisons and copies. Count those misses on a target circuit
+before increasing the cache size.

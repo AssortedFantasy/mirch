@@ -1,0 +1,28 @@
+* Open-loop AC spot check (unity-gain loop broken with 1 GH inductor, injected via 1 GF cap)
+Vdd vdd 0 1.8
+Iref vdd nb 20u
+Mnref nb nb 0 0 nch w=4u l=500n nrs=1 nrd=1
+Mntail tail nb 0 0 nch w=8u l=500n nrs=1 nrd=1
+Mn1 d1 fb tail 0 nch w=8u l=360n nrs=1 nrd=1
+Mn2 d2 inp tail 0 nch w=8u l=360n nrs=1 nrd=1
+Mp1 d1 d1 vdd vdd pch w=10u l=500n nrs=1 nrd=1
+Mp2 d2 d1 vdd vdd pch w=10u l=500n nrs=1 nrd=1
+Mpout out d2 vdd vdd pch w=24u l=360n nrs=1 nrd=1
+Mnout out nb 0 0 nch w=16u l=500n nrs=1 nrd=1
+Cc d2 nz 400f
+Rz nz out 2k
+Cload out 0 500f
+Rload out 0 100k
+Dhi out vdd dclamp
+Dlo 0 out dclamp
+Lfb out fb 1G
+Cinj fb inj 1G
+Vinj inj 0 0 ac 1
+Vin inp 0 0.9
+.model nch nmos (level=54 version=4.8.3 vth0=0.42 u0=0.045 rsh=10)
+.model pch pmos (level=54 version=4.8.3 vth0=-0.42 u0=0.022 rsh=10)
+.model dclamp d (is=1e-14 n=1.05)
+.ac freq=10Meg
+.measure loop_mag v(out) mag
+.measure loop_phase v(out) phase
+.end

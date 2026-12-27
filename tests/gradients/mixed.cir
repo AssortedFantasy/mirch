@@ -1,0 +1,24 @@
+* Collector and MOS drain interact through a shared load, supply inductance
+* and a capacitive path from the loaded drain back to the bipolar base.
+Vs rail 0 1.2
+Lwire rail supply 12n
+Rpull supply out 2.1k
+Rback supply col 1.6k
+Vbase raw 0 pwl(0 .62 100p .62 340p .68 800p .68)
+Rb raw base 820
+Q1 col base 0 qcard
+.model qcard npn (is=2f bf=115 rb=17 rc=5 re=2 cje=53f cjc=25f tf=52p tr=320p xtf=1.9 itf=200u vtf=2)
+Vg gate 0 pwl(0 .31 100p .31 280p .95 800p .95)
+M1 out gate 0 0 planar w=470n l=180n
+.model planar nmos (level=54 version=4.8.3 rbodymod=1 vth0=.48 u0=.05)
+M2 col gate 0 0 fin l=30n nfin=2
+.model fin nmos (level=111 rdsmod=2)
+Cfeed out base 7f
+Cload out 0 18f
+.tran to=600p maxstep=0.5p rtol=2e-5 atol=1e-7
+.measure bias v(col) at=0
+.measure delta v(out,col) at=280p
+.measure current i(Lwire) at=340p
+.measure charge i(Vs) integral from=80p to=501p
+.measure end v(out) at=600p
+.measure edge v(col) fall=1 level=.9

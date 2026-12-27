@@ -1,0 +1,24 @@
+#pragma once
+
+#include "mirch.hpp"
+
+namespace mirch {
+
+// Compact model setup discovers extra voltage unknowns after parser probes
+// have been resolved. Keep every branch index in the final (current) block.
+inline void append_private_nodes(Circuit& c, const vector<string>& names) {
+    if (names.empty()) return;
+    if (names.size() > static_cast<size_t>(std::numeric_limits<int>::max() - c.size()))
+        throw Error("E_MODEL", "Internal model nodes exceed the circuit size limit.");
+    const int count = static_cast<int>(names.size());
+    c.names.insert(c.names.begin() + c.nodes, names.begin(), names.end());
+    for (auto& d : c.devices)
+        if (d.branch >= c.nodes) d.branch += count;
+    for (auto& q : c.queries) {
+        if (q.index >= c.nodes) q.index += count;
+        if (q.negative >= c.nodes) q.negative += count;
+    }
+    c.nodes += count;
+}
+
+} // namespace mirch

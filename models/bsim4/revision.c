@@ -1,0 +1,165 @@
+// Compiled independently for each layout. Model generations differ in
+// both the physics and the identities of several numeric input parameters.
+#include "bridge.h"
+
+#if MIRCH_BSIM_REV == 5
+#include "bsim4v5def.h"
+#include "bsim4v5ext.h"
+#define B(token) BSIM4v5 ## token
+#define REV mirch_bsim45
+#define MODEL_VERSION "4.5.0"
+#elif MIRCH_BSIM_REV == 6
+#include "bsim4v6def.h"
+#include "bsim4v6ext.h"
+#define B(token) BSIM4v6 ## token
+#define REV mirch_bsim46
+#define MODEL_VERSION "4.6.5"
+#elif MIRCH_BSIM_REV == 7
+#include "bsim4v7def.h"
+#include "bsim4v7ext.h"
+#define B(token) BSIM4v7 ## token
+#define REV mirch_bsim47
+#define MODEL_VERSION "4.7.0"
+#elif MIRCH_BSIM_REV == 8
+#include "bsim4def.h"
+#include "bsim4ext.h"
+#define B(token) BSIM4 ## token
+#define REV mirch_bsim483
+#define MODEL_VERSION "4.8.3"
+#endif
+
+extern IFparm B(pTable)[], B(mPTable)[];
+extern int B(pTSize), B(mPTSize);
+
+typedef struct {
+    MirchBsim4 d;
+    B(model) model;
+    B(instance) instance;
+    double state[B(numStates)];
+} Unit;
+
+static int setup(MirchBsim4 *d, int pmos, double w, double l,
+                 const MirchBsim4Param *model, int nmodel,
+                 const MirchBsim4Param *instance, int ninstance) {
+    Unit *u = (Unit *)d;
+    B(model) *m = &u->model;
+    const B(instance) init = {
+        .B(dNode) = 1, .B(gNodeExt) = 2, .B(sNode) = 3, .B(bNode) = 4,
+        .gen = {.GENmodPtr = &m->gen, .GENname = "M1"},
+        .B(w) = w, .B(l) = l, .B(wGiven) = 1, .B(lGiven) = 1
+    };
+    memcpy(&u->instance, &init, sizeof init);
+    m->gen.GENinstances = &u->instance.gen;
+    m->B(type) = pmos ? PMOS : NMOS;
+    m->B(typeGiven) = 1;
+    m->B(modName) = d->name;
+    m->B(version) = strdup(MODEL_VERSION);
+    if (!m->B(version)) return 1;
+    m->B(versionGiven) = 1;
+    d->model = &m->gen;
+    d->circuit.CKTstate0 = u->state;
+    for (int j = 0; j < nmodel + ninstance; ++j) {
+        const MirchBsim4Param *p = j < nmodel ? model + j : instance + (j - nmodel);
+        IFvalue v = {0};
+        if (p->integer) v.iValue = (int)p->value;
+        else v.rValue = p->value;
+        if (j < nmodel ? B(mParam)(p->id, &v, d->model)
+                       : B(param)(p->id, &v, &u->instance.gen, NULL)) return 1;
+    }
+    int count = 0;
+    if (B(setup)((SMPmatrix *)d, d->model, &d->circuit, &count) ||
+        count != B(numStates) || B(temp)(d->model, &d->circuit)) return 1;
+    // The external evaluator divides a geometry-corrected U0 above 1 by
+    // 10,000, assuming cm^2/Vs. Mirch accepts SI only. Reconstruct the
+    // pre-conversion fit at the evaluator's effective per-finger dimensions.
+    double leff = u->instance.pParam->B(leff), weff = u->instance.pParam->B(weff);
+    int um = m->B(binUnit) == 1;
+    double inv_l = (um ? 1e-6 : 1.) / leff;
+    double inv_w = (um ? 1e-6 : 1.) / weff;
+    double inv_lw = (um ? 1e-12 : 1.) / (leff * weff);
+    double u0 = m->B(u0) + m->B(lu0) * inv_l + m->B(wu0) * inv_w + m->B(pu0) * inv_lw;
+    if (!(u0 > 0 && u0 <= 1)) {
+        fprintf(stderr, "BSIM4 geometry-corrected u0 = %.17g must be in (0, 1] m^2/Vs.\n", u0);
+        return 1;
+    }
+    // Capture effective options after revision defaults. An insulated
+    // gate still carries dynamic charge and keeps its full Jacobian.
+    d->gate_current = m->B(igcMod) || m->B(igbMod);
+    return 0;
+}
+
+// Integrate C(v)=C0*(1-v/phi)^(-m) from zero, preserving relative
+// precision as a junction approaches equilibrium. The direct difference
+// of two powers near one can lose the entire charge at femtovolt biases.
+static double depletion(double v, double c0, double phi, double m) {
+    if (c0 <= 0 || v == 0) return 0;
+    return -phi * c0 * expm1((1-m)*log1p(-v/phi)) / (1-m);
+}
+
+static void junction(Unit *u, MirchBsim4Eval *e, int drain, double scale) {
+    const B(model) *m = &u->model;
+    const B(instance) *x = &u->instance;
+    int body = drain ? x->B(dbNode) : x->B(sbNode);
+    int contact = drain ? x->B(dNodePrime) : x->B(sNodePrime);
+    double q = u->state[drain ? x->B(qbd) : x->B(qbs)];
+    // Measure the junction drop directly, without a common-mode bias.
+    double v = m->B(type) * (u->d.v[body] - u->d.v[contact]);
+    if (v <= 0 && v > -1e-3 && isfinite(q)) {
+        double gate = x->pParam->B(weffCJ) * x->B(nf);
+        double accurate;
+        if (drain) {
+            accurate = depletion(v, m->B(DunitAreaTempJctCap) * x->B(Adeff),
+                                 m->B(PhiBD), m->B(DbulkJctBotGradingCoeff))
+                     + depletion(v, m->B(DunitLengthSidewallTempJctCap) * x->B(Pdeff),
+                                 m->B(PhiBSWD), m->B(DbulkJctSideGradingCoeff))
+                     + depletion(v, m->B(DunitLengthGateSidewallTempJctCap) * gate,
+                                 m->B(PhiBSWGD), m->B(DbulkJctGateSideGradingCoeff));
+        } else {
+            accurate = depletion(v, m->B(SunitAreaTempJctCap) * x->B(Aseff),
+                                 m->B(PhiBS), m->B(SbulkJctBotGradingCoeff))
+                     + depletion(v, m->B(SunitLengthSidewallTempJctCap) * x->B(Pseff),
+                                 m->B(PhiBSWS), m->B(SbulkJctSideGradingCoeff))
+                     + depletion(v, m->B(SunitLengthGateSidewallTempJctCap) * gate,
+                                 m->B(PhiBSWGS), m->B(SbulkJctGateSideGradingCoeff));
+        }
+        e->q[contact-1] += scale * (q - accurate);
+        q = accurate;
+    }
+    e->q[body-1] = scale * q;
+}
+
+static int load(MirchBsim4 *d, MirchBsim4Eval *e, MirchBsim4Point *point) {
+    Unit *u = (Unit *)d;
+    // The sign of the previous Vds selects a different subtraction order.
+    memset(u->state, 0, sizeof u->state);
+    if (B(load)(d->model, &d->circuit)) return 1;
+#if MIRCH_BSIM_REV == 6
+    // 4.6 alone omits charge during a DC sweep. Its small-signal
+    // initialization reads the just-computed bias state and stores Q
+    // without touching the Norton stamp or requesting time integration.
+    int mode = d->circuit.CKTmode;
+    d->circuit.CKTmode = MODEINITSMSIG;
+    int error = B(load)(d->model, &d->circuit);
+    d->circuit.CKTmode = mode;
+    if (error) return 1;
+#endif
+    B(instance) *x = &u->instance;
+    *point = (MirchBsim4Point){x->B(von), x->B(vdsat), u->state[x->B(vds)]};
+    double s = u->model.B(type) * x->B(m);
+    memset(e->q, 0, sizeof e->q);
+    e->q[x->B(dNodePrime)-1] = s * u->state[x->B(qd)];
+    e->q[x->B(gNodePrime)-1] = s * u->state[x->B(qg)];
+    e->q[x->B(sNodePrime)-1] = s * u->state[x->B(qs)];
+    e->q[x->B(bNodePrime)-1] = s * u->state[x->B(qb)];
+    if (x->B(rgateMod) == 3) e->q[x->B(gNodeMid)-1] = s * u->state[x->B(qgmid)];
+    if (x->B(rbodyMod)) {
+        junction(u, e, 1, s);
+        junction(u, e, 0, s);
+    }
+    return 0;
+}
+
+const struct Revision REV = {
+    MODEL_VERSION, sizeof(Unit), B(mPTable), B(pTable), &B(mPTSize), &B(pTSize),
+    setup, load, B(acLoad), B(mDelete)
+};

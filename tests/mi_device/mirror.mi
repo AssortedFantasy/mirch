@@ -1,0 +1,21 @@
+# The bias source sets the reference current. An ideal follower sets
+# both drain voltages equal unless the offset source is changed.
+nch = NMOS(vto=450mV, kp=200[uA/V^2], lambda=0.04[1/V])
+
+component Mirror(input, output, common; width=1um, length=180nm) {
+    diode = MOS(d=input,  g=input, s=common, b=common, model=nch, w=width, l=length)
+    copy  = MOS(d=output, g=input, s=common, b=common, model=nch, w=width, l=length)
+}
+
+experiment match {
+    net gate, tracked, drain
+    bias = I(0, gate, 10uA)
+    follower = E(p=tracked, n=0, cp=gate, cn=0, value=1)
+    offset = V(drain, tracked, 0V)
+    dut = Mirror(input=gate, output=drain, common=0)
+
+    dc = op()
+    gate_bias = dc.v(dut.input, dut.common)
+    drain_offset = dc.v(dut.output, dut.input)
+    source_current = dc.i(offset.p)
+}

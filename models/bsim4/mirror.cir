@@ -1,0 +1,9 @@
+Iref 0 ref 100u
+Vout out 0 0.8 ac 1
+Mref ref ref 0 0 nmod w=1u l=180n
+Mout out ref 0 0 nmod w=1u l=180n
+.model nmod nmos (level=54 vth0=0.45 u0=0.05)
+.op
+.measure bias v(ref)
+.measure drain i(Vout)
+.end

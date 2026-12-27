@@ -1,0 +1,142 @@
+#include "version.hpp"
+#include "cli.hpp"
+
+#include <dlfcn.h>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <sstream>
+
+struct evp_md_ctx_st;
+struct evp_md_st;
+
+namespace mirch {
+namespace {
+// Resolve the opaque OpenSSL 3 EVP interface only on a request for a hash.
+// A normal solve needs neither libcrypto nor its development headers.
+struct Crypto {
+    struct Close { void operator()(void* handle) const { dlclose(handle); } };
+    std::unique_ptr<void, Close> library{dlopen("libcrypto.so.3", RTLD_NOW | RTLD_LOCAL)};
+
+    template<class T>
+    T symbol(const char* name) {
+        if (!library) throw Error("E_HASH", "SHA-256 requires the OpenSSL 3 runtime (libcrypto.so.3).");
+        auto* address = dlsym(library.get(), name);
+        if (!address) throw Error("E_HASH", string("Missing libcrypto.so.3 symbol ") + name);
+        return reinterpret_cast<T>(address);
+    }
+
+    using Context = evp_md_ctx_st;
+    Context* (*create)() = symbol<decltype(create)>("EVP_MD_CTX_new");
+    void (*destroy)(Context*) = symbol<decltype(destroy)>("EVP_MD_CTX_free");
+    const evp_md_st* (*algorithm)() = symbol<decltype(algorithm)>("EVP_sha256");
+    int (*init)(Context*, const evp_md_st*) = symbol<decltype(init)>("EVP_DigestInit");
+    int (*update)(Context*, const void*, size_t) = symbol<decltype(update)>("EVP_DigestUpdate");
+    int (*finish)(Context*, unsigned char*, unsigned*) = symbol<decltype(finish)>("EVP_DigestFinal_ex");
+};
+
+const Crypto& crypto() {
+    static const Crypto api;
+    return api;
+}
+
+struct Digest {
+    const Crypto& api = crypto();
+    std::unique_ptr<Crypto::Context, decltype(api.destroy)> context{api.create(), api.destroy};
+    Digest() {
+        if (!context || api.init(context.get(), api.algorithm()) != 1)
+            throw Error("E_HASH", "Cannot initialize SHA-256.");
+    }
+    void update(std::string_view bytes) {
+        if (!bytes.empty() && api.update(context.get(), bytes.data(), bytes.size()) != 1)
+            throw Error("E_HASH", "Cannot update SHA-256.");
+    }
+    string finish() {
+        unsigned char bytes[32];
+        unsigned size;
+        if (api.finish(context.get(), bytes, &size) != 1 || size != sizeof bytes)
+            throw Error("E_HASH", "Cannot finish SHA-256.");
+        constexpr char hex[] = "0123456789abcdef";
+        string result;
+        result.reserve(2 * sizeof bytes);
+        for (unsigned char c : bytes) {
+            result += hex[c >> 4];
+            result += hex[c & 15];
+        }
+        return result;
+    }
+};
+
+const string& executable_hash() {
+    // Open the running image directly, even if its pathname has been replaced.
+    static const string hash = sha256_file("/proc/self/exe");
+    return hash;
+}
+
+#ifdef MIRCH_BSIM4
+constexpr bool bsim4 = true;
+#else
+constexpr bool bsim4 = false;
+#endif
+#ifdef MIRCH_OSDI
+constexpr bool osdi = true;
+#else
+constexpr bool osdi = false;
+#endif
+#if defined(__clang__)
+constexpr auto compiler = "Clang " __clang_version__;
+#elif defined(__GNUC__)
+constexpr auto compiler = "GCC " __VERSION__;
+#else
+constexpr auto compiler = "unknown";
+#endif
+} // namespace
+
+string sha256(std::string_view content) {
+    Digest digest;
+    digest.update(content);
+    return digest.finish();
+}
+
+string sha256_file(const string& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) throw Error("E_HASH", "Cannot open " + path + " for SHA-256.");
+    Digest digest;
+    char block[65536];
+    while (input.read(block, sizeof block) || input.gcount())
+        digest.update({block, static_cast<size_t>(input.gcount())});
+    if (input.bad() || !input.eof()) throw Error("E_HASH", "Cannot read " + path + " for SHA-256.");
+    return digest.finish();
+}
+
+string version_json() {
+    std::ostringstream out;
+    out << R"({"schema":"mirch.version.v1","name":"Mirch","sha256":)" << json(executable_hash())
+        << R"(,"compiler":)" << json(compiler)
+        << R"(,"features":["mi","op","ac","tran","hb","stream","reuse","trace","sensitivity","record","bias","prebias","coupled_inductors","sin","physics_ir"])"
+        << R"(,"models":{"diode":true,"bjt":true,"mos1":true,"bsim4":)" << std::boolalpha << bsim4
+        << R"(,"osdi":)" << osdi << "}}";
+    return out.str();
+}
+
+int version_cli(int argc, char** argv) {
+    if (argc != 1 && !(argc == 2 && std::string_view(argv[1]) == "--json")) {
+        std::cerr << "E_OPTION Expected mirch --version [--json].\n";
+        return 2;
+    }
+    try {
+        if (argc == 2) std::cout << version_json() << '\n';
+        else {
+            const auto& hash = executable_hash();
+            std::cout << "Mirch  " << compiler << "\nSHA-256  " << hash
+                      << "\nModels  diode, BJT, MOS level 1"
+                      << "\nBSIM4  " << (bsim4 ? "yes" : "no")
+                      << "\nBSIM-CMG and PSP103 via OSDI  " << (osdi ? "yes" : "no") << '\n';
+        }
+        return std::cout.flush() ? 0 : 1;
+    } catch (const Error& e) {
+        std::cerr << e.code << ' ' << e.what() << '\n';
+        return 1;
+    }
+}
+} // namespace mirch

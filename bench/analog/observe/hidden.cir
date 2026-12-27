@@ -1,0 +1,7 @@
+* y = 1 + 4 uV * s(1-s), s=t/(1 us). Equal endpoints.
+C1 y 0 1n ic=1
+I1 0 y pwl(0 4n 1u -4n)
+.tran to=1u init=given
+.measure hit v(y) rise=1 level=1.00000075
+.measure above_peak v(y) rise=1 level=1.00000125
+.measure peak v(y) max

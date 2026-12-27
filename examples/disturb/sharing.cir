@@ -1,0 +1,20 @@
+Vdd dd 0 1.8
+Vbus bus 0 pwl(0 1.8 100p 1.8 120p 0 700p 0)
+.model ndev nmos (level=1 vto=0.45 kp=200u lambda=0.04)
+.model pdev pmos (level=1 vto=-0.45 kp=100u lambda=0.04)
+Mn0 a 0 0 0 ndev w=0.24u l=0.18u
+Mp0 a 0 dd dd pdev w=0.4u l=0.18u
+Ca a 0 4f
+Mn1 x a 0 0 ndev w=1u l=0.18u
+Mp1 x a dd dd pdev w=2u l=0.18u
+Cx x 0 4f
+Mn2 b 0 0 0 ndev w=0.24u l=0.18u
+Mp2 b 0 dd dd pdev w=0.5u l=0.18u
+Cb b 0 4f
+Mn3 y b 0 0 ndev w=1u l=0.18u
+Mp3 y b dd dd pdev w=2u l=0.18u
+Cy y 0 4f
+Cab a b 0.5f
+Cleft bus a 10f
+Cright bus b 6f
+.tran to=700p maxstep=5p rtol=1e-4 atol=1e-8

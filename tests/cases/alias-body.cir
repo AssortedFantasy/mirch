@@ -1,0 +1,11 @@
+* Only the interior conducts as the forward-body extrapolation clips
+Vg g 0 pwl(0 0.42 1n 0.24)
+Vb b 0 pwl(0 0 1n 0.3333333333333333)
+Vd d 0 1
+Mn d g 0 b nominal w=1u l=1u
+.model nominal nmos (level=1 kp=10m vto=0.5 gamma=0.7 phi=0.1)
+.tran to=1n
+.measure peak i(Vd) min
+.measure enter i(Vd) fall=1 level=-3u
+.measure exit i(Vd) rise=1 level=-3u
+.measure charge i(Vd) integral

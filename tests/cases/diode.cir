@@ -1,0 +1,9 @@
+* The charging trajectory has a closed form in exp(-v / Vt)
+Iin 0 out 1m
+D1 out 0 ideal
+.model ideal d (is=1p n=1)
+C1 out 0 1p ic=0
+.tran to=2n init=given rtol=1e-5
+.measure edge v(out) rise=1 level=0.5
+.measure knee v(out) at=530p
+.measure final v(out) at=2n

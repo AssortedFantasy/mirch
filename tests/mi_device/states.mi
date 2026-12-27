@@ -1,0 +1,24 @@
+# Same circuit and drive, three independent initial states.
+component Cell(rail, ref; resistance=1kOhm, capacity=1nF) {
+    net out
+    series = R(rail, out, resistance)
+    store = C(out, ref, capacity)
+}
+
+net bus
+drive = V(bus, 0, 1V)
+bank[3] = Cell(rail=bus, ref=0)
+
+experiment restore {
+    step = tran(stop=5us, start=state(
+        bank[0].store.v=0V,
+        bank[1].store.v=250mV,
+        bank[2].store.v=1.25V
+    ))
+
+    low = at(step.v(bank[0].out), 1us)
+    middle = at(step.v(bank[1].store.p), 1us)
+    high = at(step.v(bank[2].out), 1us)
+    half = crossings(step.v(bank[1].out), rising=0.5V).first
+    charge = integral(step.i(drive.p), to=1us)
+}

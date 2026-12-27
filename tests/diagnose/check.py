@@ -1,0 +1,117 @@
+"""Check electrical evidence and failure classification from the CLI."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+def check(binary, directory):
+    path = directory / "board.cir"
+
+    def call(text, *args):
+        path.write_text(text)
+        return subprocess.run([binary, *args], text=True, capture_output=True, timeout=10)
+
+    def failure(text, code, *details):
+        if ".tran" not in text:
+            text += "\n.op\n"
+        p = call(text, path, "--generic")
+        row = json.loads(p.stdout)
+        if p.returncode <= 0 or row["solve"] != "failed" or row["error"]["code"] != code:
+            raise AssertionError(f"{text}\nexpected {code}, got {p.stdout}")
+        msg = row["error"]["message"]
+        for detail in details:
+            if detail not in msg or detail not in p.stderr:
+                raise AssertionError(f"{text}\nmissing {detail!r} in {msg!r}")
+        return msg
+
+    def inspect(text, node, *details):
+        p = call(text, "inspect", path, node)
+        if p.returncode or any(detail not in p.stdout for detail in details):
+            raise AssertionError(f"{text}\ninspect {node} expected {details}, got {p}")
+        return p.stdout
+
+    bias = """Vdd rail 0 1
+Rbias rail n 10k
+Cload n 0 2n
+.op
+.measure bias v(n)
+"""
+    inspect(bias, "N", "DC path  n -- Rbias -- rail -- Vdd -- 0",
+            "10 kOhm", "board.cir:2", "2 nF", "open at DC", "board.cir:3")
+    inspect(bias, "0", "ground reference", "rail to 0", "Cload")
+    crowded = "".join(f"R{k} n 0 1k\n" for k in range(40)) + ".op\n"
+    inspect(crowded, "n", "32 more connections")
+    active = """Vg gate 0 1
+M1 out gate 0 0 m
+.model m nmos (vto=0.6)
+.op
+.measure result v(out)
+"""
+    msg = inspect(active, "out", "Other paths may depend on the model", "M1",
+                  "drain", "gate=gate", "source=0", "body=0", "model=m")
+    p = call(active, path, "--generic")
+    if "no DC return" in msg or p.returncode or json.loads(p.stdout)["solve"] != "ok":
+        raise AssertionError(f"valid transistor return misdiagnosed {msg}\n{p}")
+
+    path = directory / "filters.mi"
+    hierarchy = """component Stage(input, output, ref) {
+    feed = R(input, output, 1kOhm)
+    store = C(output, ref, 1nF)
+}
+net src, a
+drive = V(src, 0, 1V)
+left = Stage(input=src, output=a, ref=0)
+step = tran(stop=5us, start=discharged)
+final = at(step.v(a), 5us)
+"""
+    inspect(hierarchy, "left.ref", "ground reference", "left.store")
+    inspect(hierarchy, "left.output", "Initial-state path  a -- left.store -- 0",
+            "initial 0 V", "filters.mi:3")
+    path = directory / "board.cir"
+
+    (directory/"frontend.inc").write_text(
+        ".subckt bias a b\nVshift a b 1\n.ends bias\n")
+    failure("""Vbus rail 0 2
+.include frontend.inc
+Xleft rail sense bias
+Vprobe sense 0 3""", "E_CONFLICT", "v(sense) = 3 V", "1 V", "Xleft.Vshift",
+            "frontend.inc:2", "[-1 V]", "Vbus", "board.cir:1", "Vprobe", "board.cir:4")
+    failure("V1 rail 0 2\nV2 0 rail -2", "E_SINGULAR", "V1", "V2", "currents")
+    failure("V1 rail 0 2\nLshort rail 0 1u", "E_CONFLICT", "Lshort", "0 V", "2 V", "DC")
+    failure("Vloop a a 1", "E_CONFLICT", "Vloop", "Both terminals", "a")
+    failure("C1 0 out 1p ic=1\nV1 out 0 1\n.tran to=1n init=given\n",
+            "E_IC", "C1", "V1", "v(0,out)", "-1 V")
+    failure("L1 n 0 1m ic=1m\n.tran to=1n init=given\n",
+            "E_SINGULAR", "L1", "initialization", "1 mA")
+    failure("Iload s 0 2m\nRwire s t 1\nChold t 0 1p",
+            "E_SINGULAR", "s, t", "Iload", "2 mA", "Chold", "open at DC")
+    msg = failure("Iin 0 s 2m\nIout s 0 2m\nC1 s 0 1p",
+                  "E_SINGULAR", "reference voltage")
+    if "a net" in msg:
+        raise AssertionError(f"balanced sources reported as a net current {msg}")
+    failure("Vrail vdd 0 5\nM1 vdd drive 0 0 m\n.model m nmos (vto=0.6)",
+            "E_SINGULAR", "drive", "M1", "insulated gate")
+    failure("Qc c b 0 tap m\nVc c 0 1\nVb b 0 0.5\n.model m npn (bf=150)",
+            "E_SINGULAR", "tap", "Qc", "substrate", "ISS = 0")
+    msg = failure("Vg g 0 0\nM1 out g 0 0 m\n.model m nmos (vto=0.6)",
+                  "E_SINGULAR", "v(out)", "M1", "v(g) = 0 V", "VTO = 600 mV")
+    if "no DC return" in msg:
+        raise AssertionError(f"cutoff mistaken for proven disconnection {msg}")
+    failure("Vin in 0 1\nE1 out 0 in 0 3\nV2 out 0 3",
+            "E_SINGULAR", "ideal loop", "E1", "V2", "current")
+    failure("R2 out 0 1\nR1 in out 1e-35\nV1 in 0 1",
+            "E_CONVERGENCE", "out", "R1", "R2", "board.cir:2", "times the limit")
+
+    # The last closing branch has 200 implied drops. Retain both ends.
+    chain = "".join(f"V{k} {k} {k-1} 1\n" for k in range(1,201))
+    msg = failure(chain + "Vlast 200 0 199", "E_CONFLICT", "Vlast", "200 V", "V200", "V1 ", "more")
+    if len(msg) > 1200:
+        raise AssertionError("unbounded loop diagnostic")
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as tmp:
+        check(Path(sys.argv[1]).resolve(), Path(tmp))

@@ -1,0 +1,86 @@
+"""Exercise front-end behavior without invoking a solver."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def run(binary, path, body, *args, error="", detail=""):
+    path.write_text(body)
+    cmd = [binary, "--inspect", path, *args]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    record = json.loads(p.stdout)
+    if error:
+        if (p.returncode and record.get("status") == "invalid"
+                and record["error"]["code"] == error and detail in record["error"]["message"]):
+            return
+        expected = f"{error} {detail}"
+    elif p.returncode == 0 and not p.stderr:
+        return record["devices"]
+    else:
+        expected = "successful elaboration"
+    raise AssertionError(f"Expected {expected}, got {p.stdout} {p.stderr}\n{body}\nOverrides {args}")
+
+
+def check(binary, directory):
+    deck = directory / "top.cir"
+    load = directory / "my load.inc"
+    load.write_text("RA In a {res}\nRB in b {res}\n")
+    case = """V1 in 0 1
+.include "my load.inc"
+.param res={nominal} nominal=1k
+C1 a 0 1e+3p
+.tran to=1u
+.measure edge v(a,b) rise=1 level=0.5 from=1000n to=1e-6
+.measure sample v(a) at=1000n
+"""
+    for args, expected in [((), [1000, 1000]), (("NOMINAL=2k", "rb.r=1m"), [2000, .001]),
+                           (("res=1Meg",), [1e6, 1e6]), ((), [1000, 1000])]:
+        v, a, b, c = run(binary, deck, case, *args)
+        if ([a["value"], b["value"]] != expected or c["value"] != 1e-9
+                or a["pins"] != ["in", "a"] or b["origin"] != f"{load}:2"):
+            raise AssertionError(f"Parameter or instance mismatch after {args}: {v,a,b,c}")
+    # A unit letter mistaken for a scale changes a capacitor by 10^15.
+    for suffix, value in [("", 1.0), ("f", 1e-15)]:
+        cap, = run(binary, deck, "C1 a 0 1" + suffix + "\n.op\n")
+        if cap["value"] != value:
+            raise AssertionError(f"Wrong scale in {cap}")
+    run(binary, deck, "C1 a 0 1F\n.op\n", error="E_SCALE", detail="farads")
+    run(binary, deck, "C1 a 0 1nF\n.op\n", error="E_SCALE")
+    run(binary, deck, ".param load=1F\nC1 a 0 {load}\n.op\n", error="E_SCALE")
+    run(binary, deck, case, "C1.c=1F", error="E_SCALE", detail="1f for femto")
+    cap, = run(binary, deck, "Legacy title\nC1 a 0 1F\n.op\n", "--legacy")
+    if cap["value"] != 1e-15:
+        raise AssertionError(f"Lost legacy scale in {cap}")
+    run(binary, deck, case, "RB.r=10kk", error="E_SCALE", detail="10k?")
+    run(binary, deck, case, "RB.r=1MM", error="E_SCALE", detail="m for milli or Meg for mega")
+    run(binary, deck, case, "C1.c=1FF", error="E_SCALE", detail="f for femto")
+    run(binary, deck, case, "C1.c=1fF", error="E_SCALE", detail="1f?")
+    run(binary, deck, case.replace("nominal=1k", "nominal={res}"),
+        error="E_PARAM", detail="cyclic")
+    load.write_text(".include top.cir\n")
+    run(binary, deck, case, error="E_INCLUDE", detail="recursive")
+    load.write_text("RA in 0 1M\n")
+    run(binary, deck, case, error="E_SCALE", detail=f"{load}:1")
+    for text, code in [
+        ("V1 a 0 pwl(0 0 1u 1 1000n 0)", "E_RANGE"),
+        ("V1 a 0 pulse(0 1 0 1n 1n 1n 2n)", "E_RANGE"),
+        ("V1 a 0 +1e+3.2", "E_NUMBER"),
+        ("V1 a 0 1e-310f", "E_NUMBER"),
+        ("V1 a 0 1\nv1 b 0 2", "E_DUPLICATE"),
+        ("R1 a 0 1k\n.measure bad i(R1)", "E_PROBE"),
+        ("C1 a 0 1n ic=1", "E_IC"),
+        ("D1 a 0 n\n.model n nmos (level=1)", "E_MODEL"),
+        ("D1 a 0 n\n.model n d (typo=1)", "E_FIELD"),
+        ("M1 a a 0 0 n\n.model n nmos (level=42)", "E_MODEL"),
+        ("V1 a 0 1\n.tran to=1u", "E_ANALYSIS"),
+    ]:
+        run(binary, deck, text + "\n.op\n", error=code)
+    run(binary, deck, "V1 a 0 pwl(0 0 1u 1)\n.tran to=1u\n", "V1.dc=2", error="E_OVERRIDE")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        check(Path(sys.argv[1]).resolve(), Path(directory))

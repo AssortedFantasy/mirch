@@ -1,0 +1,14 @@
+* A width change that makes "first fall" and propagation delay disagree.
+.model n nmos (level=1 vto=0.45 kp=200u)
+Venable en 0 1.8
+Vneighbor other 0 PWL(0 1.8 1n 1.8 1.01n 0 1.08n 0 1.09n 1.8 5n 1.8)
+Vdata in 0 PWL(0 1.8 3n 1.8 3.01n 0 5n 0)
+Rdriver in out 2k
+Cload out 0 50f
+Mpass out en other 0 n w=500n l=180n
+.tran to=5n maxstep=1p rtol=1e-6 atol=1e-9
+.measure input v(in) fall=1 level=.9
+.measure first v(out) fall=1 level=.9
+.measure response v(out) fall=1 level=.9 from=3n
+.measure quiet_low v(out) min from=.5n to=2.5n
+.measure settled v(out) at=5n

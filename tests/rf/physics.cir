@@ -1,0 +1,23 @@
+* Prescribed winding current, small thermal modulation and a driven channel.
+I1 0 mid tone(0 2m 1k 0)
+L1 mid 0 l0=10m isat=1m rser=4
+Vd hot 0 tone(.1 1u 1k 0)
+Dhot hot 0 heat
+.model heat d is=10u n=1 rth=1k cth=160n eg=0 xti=0
+Vg gate 0 tone(.5 .1 1k 0)
+Vb d 0 1
+M1 d gate 0 0 channel w=1u l=1u
+.model channel ekvn gamma=0 kp=200u cox=0
+.hb freq=1k harmonics=5 rtol=1e-8
+.measure r1 v(mid) real k=1
+.measure x1 v(mid) imag k=1
+.measure x3 v(mid) imag k=3
+.measure i1 i(L1) real k=1
+.measure rise v(@Dhot[dt]) real
+.measure bias i(Vd) real
+.measure t_real v(@Dhot[dt]) real k=1
+.measure t_imag v(@Dhot[dt]) imag k=1
+.measure amp_real i(Vd) real k=1
+.measure amp_imag i(Vd) imag k=1
+.measure fet i(Vb) real k=1
+.end

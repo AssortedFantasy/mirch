@@ -1,0 +1,120 @@
+{
+  "nominal": {
+    "node": "zd3e2f435",
+    "status": "clear",
+    "peak": 0.8881022292099104,
+    "peak_time": 1.264e-10,
+    "checked_nodes": 64
+  },
+  "width": {
+    "node": "zc89ecdfe",
+    "status": "crossing",
+    "peak": 0.9089869446728212,
+    "peak_time": 1.264e-10,
+    "checked_nodes": 64,
+    "time": 1.2551206420008526e-10,
+    "return_time": 1.2682845339739245e-10
+  },
+  "restore": {
+    "node": "zd3e2f435",
+    "status": "clear",
+    "peak": 0.8881022292099104,
+    "peak_time": 1.264e-10,
+    "checked_nodes": 64
+  },
+  "retie": {
+    "node": "zc89ecdfe",
+    "status": "crossing",
+    "peak": 0.947681703312512,
+    "peak_time": 1.204e-10,
+    "checked_nodes": 64,
+    "time": 1.191879726493436e-10,
+    "return_time": 1.2270733665810854e-10
+  },
+  "skew": {
+    "node": "zd3e2f435",
+    "status": "crossing",
+    "peak": 0.9110808546691973,
+    "peak_time": 1.244e-10,
+    "checked_nodes": 64,
+    "time": 1.2318122165806954e-10,
+    "return_time": 1.24902699810886e-10
+  },
+  "regenerate": {
+    "node": "ze8f94204",
+    "status": "crossing",
+    "peak": 1.227597366754517,
+    "peak_time": 1.309922948073702e-10,
+    "checked_nodes": 64,
+    "time": 1.262176785770776e-10,
+    "return_time": 1.3620615877459925e-10
+  },
+  "mesh": {
+    "node": "z06b8d930",
+    "status": "crossing",
+    "peak": 0.9050058125837043,
+    "peak_time": 1.264e-10,
+    "checked_nodes": 64,
+    "time": 1.2590272633732879e-10,
+    "return_time": 1.2663309190114885e-10
+  },
+  "opposite": {
+    "node": "zeeaed2f7",
+    "status": "crossing",
+    "peak": 0.9209932794749222,
+    "peak_time": 1.443e-10,
+    "checked_nodes": 64,
+    "time": 1.4128268154765069e-10,
+    "return_time": 1.452177839847531e-10
+  },
+  "spread": {
+    "node": "z06b8d930",
+    "status": "crossing",
+    "peak": 0.9986692558938752,
+    "peak_time": 1.264e-10,
+    "checked_nodes": 64,
+    "time": 1.2006697095964338e-10,
+    "return_time": 1.315143185353457e-10
+  },
+  "dense": {
+    "node": "zf1a236b9",
+    "status": "crossing",
+    "peak": 0.9076833124000702,
+    "peak_time": 1.264e-10,
+    "checked_nodes": 64,
+    "time": 1.2568755889344673e-10,
+    "return_time": 1.2679482047178202e-10
+  },
+  "graze": {
+    "node": "zc89ecdfe",
+    "status": "crossing",
+    "peak": 0.9000803027810106,
+    "peak_time": 1.264e-10,
+    "checked_nodes": 64,
+    "time": 1.2639158263464694e-10,
+    "return_time": 1.264037249971231e-10
+  },
+  "near_miss": {
+    "node": "zc89ecdfe",
+    "status": "clear",
+    "peak": 0.8999231999095406,
+    "peak_time": 1.264e-10,
+    "checked_nodes": 64
+  },
+  "smooth_clear": {
+    "node": "zb05c9c1b",
+    "status": "clear",
+    "peak": 0.8999758635347992,
+    "peak_time": 1.3023371351895338e-10,
+    "checked_nodes": 16
+  },
+  "smooth_hit": {
+    "node": "zb05c9c1b",
+    "status": "crossing",
+    "peak": 0.9000274005051097,
+    "peak_time": 1.3023371351895338e-10,
+    "checked_nodes": 16,
+    "time": 1.3018514564149772e-10,
+    "return_time": 1.3027969757830667e-10
+  }
+}

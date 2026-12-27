@@ -1,0 +1,117 @@
+#include "bipolar.hpp"
+#include "bipolar_input.hpp"
+
+#include <cassert>
+#include <cmath>
+#include <iostream>
+
+using namespace mirch;
+
+namespace {
+Circuit intrinsic(Kind kind, double area, int substrate, double temp) {
+    Circuit c;
+    c.names = {"collector","base","emitter","substrate"};
+    c.nodes = 4;
+    c.opt.temp_c = temp;
+    Device& d = c.devices.emplace_back();
+    d.pin = {0,1,2,3};
+    d.name = "Q1";
+    d.kind = kind;
+    d.value = area;
+    auto m = std::make_shared<Bipolar>();
+    m->is = 1e-15;
+    m->bf = 145; m->br = 6;
+    m->nf = 1.02; m->nr = 1.04;
+    m->vaf = 80; m->var = 20;
+    m->ikf = .015; m->ikr = .004;
+    m->nkf = 0.63;
+    m->ise = 3e-14; m->isc = 5e-13;
+    m->tf = 200e-12; m->tr = 4e-9;
+    m->xtf = 1.5; m->vtf = 5; m->itf = 4e-3;
+    m->cje = 3e-12; m->cjc = 1e-12;
+    m->cjs = 2e-12; m->mjs = 0.37;
+    m->iss = 5e-15; m->ns = 1.2; m->subs = substrate;
+    m->tnom = 25; m->xtb = 1.7;
+    d.model.bipolar = m;
+    input::expand_bipolar(c);
+    return c;
+}
+
+void close(const char* label, double got, double want, double eps) {
+    if (!(std::abs(got-want) <= eps)) {
+        std::cerr.precision(17);
+        std::cerr << label << " observed " << got << ", expected " << want
+                  << " within " << eps << "\nReplay out/check-bipolar\n";
+        std::abort();
+    }
+}
+
+double partial(const Entries& jac, int row, int col) {
+    double sum = 0;
+    for (auto e : jac) if (e.row == row && e.col == col) sum += e.value;
+    return sum;
+}
+
+void check(const Circuit& c, const Vec& x) {
+    System s;
+    stamp(c,x,0,s);
+    for (auto y : {&s.f,&s.q}) {
+        double norm = 0, sum = 0;
+        for (double z : *y) {
+            norm += std::abs(z);
+            sum += z;
+        }
+        close("terminal conservation",sum,0,1e-14*norm);
+    }
+    for (int k=0; k<4; ++k) {
+        for (auto jac : {&s.df,&s.dq}) {
+            double sum = 0, norm = 0;
+            for (auto e : *jac) if (e.col == k) {
+                sum += e.value;
+                norm += std::abs(e.value);
+            }
+            close("Jacobian conservation",sum,0,1e-14*norm);
+        }
+        constexpr double h = 1e-6;
+        Vec y = x;
+        System plus, minus;
+        y[k] += h;
+        stamp(c,y,0,plus);
+        y[k] = x[k]-h;
+        stamp(c,y,0,minus);
+        for (int row=0; row<4; ++row) {
+            auto secant = [&](const Entries& jac, const Vec& p, const Vec& m) {
+                double slope = partial(jac,row,k);
+                double rounding = 2e-15*(std::abs(p[row])+std::abs(m[row]))/h;
+                close("central derivative",(p[row]-m[row])/(2*h),slope,
+                      1e-7*std::abs(slope)+rounding);
+            };
+            secant(s.df,plus.f,minus.f);
+            secant(s.dq,plus.q,minus.q);
+        }
+    }
+}
+
+} // namespace
+
+int main() {
+    // Cutoff, active, high injection, saturation and reverse active.
+    for (auto [vbe,vbc] : {std::pair{-0.12,-0.4}, {0.63,-2.7}, {0.83,-2.0},
+                           {0.77,0.68}, {-0.26,0.68}, {0.15,0.1}}) {
+        for (int subs : {-1,1}) for (double temp : {-40.,27.,125.}) {
+            auto npn = intrinsic(Kind::NPN,1,subs,temp);
+            auto pnp = intrinsic(Kind::PNP,2,subs,temp);
+            Vec x{-vbc,0,-vbe,(subs > 0 ? -vbc : 0)+subs*0.21};
+            check(npn,x);
+            System a, b;
+            stamp(npn,x,0,a);
+            for (auto& v : x) v = -v;
+            check(pnp,x);
+            stamp(pnp,x,0,b);
+            for (int i=0; i<4; ++i) {
+                close("polarity and area, current", b.f[i], -2*a.f[i], 0);
+                close("polarity and area, charge", b.q[i], -2*a.q[i], 0);
+            }
+        }
+    }
+}

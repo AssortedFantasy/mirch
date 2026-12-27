@@ -1,0 +1,609 @@
+* Mixed BSIM4 + BSIM-CMG switching fabric (8 lanes x 12 stages + 4 keepers, Cc=4.0f, vic_nfin=1)
+Vbulk vdd_b0 0 0.8
+Vfin vdd_f0 0 0.8
+Rbg0 vdd_b0 vdd_b 0.5
+Rfg0 vdd_f0 vdd_f 0.5
+Cbg vdd_b 0 20f
+Cfg vdd_f 0 20f
+Vin0 l0_s0 0 pulse(0 0.8 100p 15p 15p 600p 2n)
+Vin1 l1_s0 0 0
+Vin2 l2_s0 0 pulse(0 0.8 100p 15p 15p 600p 2n)
+Vin3 l3_s0 0 pulse(0 0.8 175p 20p 20p 600p 2n)
+Vin4 l4_s0 0 pulse(0.8 0 110p 15p 15p 600p 2n)
+Vin5 l5_s0 0 0.8
+Vin6 l6_s0 0 pulse(0.8 0 110p 15p 15p 600p 2n)
+Vin7 l7_s0 0 pulse(0 0.8 235p 20p 20p 600p 2n)
+Mbn_0_0 l0_m0 l0_s0 0 0 nb w=0.90u l=180n nrs=1 nrd=1
+Mbp_0_0 l0_m0 l0_s0 vdd_b vdd_b pb w=1.80u l=180n nrs=1 nrd=1
+Rw_0_0 l0_m0 l0_s1 180.0
+Cw1_0_0 l0_m0 0 0.50f
+Cw2_0_0 l0_s1 0 0.35f
+Mfn_0_1 l0_m1 l0_s1 0 0 nf l=30n nfin=5
+Mfp_0_1 l0_m1 l0_s1 vdd_f vdd_f pf l=30n nfin=7
+Rw_0_1 l0_m1 l0_s2 238.0
+Cw1_0_1 l0_m1 0 0.98f
+Cw2_0_1 l0_s2 0 0.69f
+Cc_0_1 l0_s2 l1_s2 4.00f
+Mbna_0_2 l0_m2 l0_s2 nint_0_2 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_0_2 nint_0_2 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_0_2 l0_m2 l0_s2 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_0_2 l0_m2 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_0_2 l0_m2 l0_s3 296.0
+Cw1_0_2 l0_m2 0 0.62f
+Cw2_0_2 l0_s3 0 0.43f
+Mfn_0_3 l0_m3 l0_s3 0 0 nf l=30n nfin=4
+Mfp_0_3 l0_m3 l0_s3 vdd_f vdd_f pf l=30n nfin=6
+Rw_0_3 l0_m3 l0_s4 354.0
+Cw1_0_3 l0_m3 0 1.10f
+Cw2_0_3 l0_s4 0 0.77f
+Cc_0_3 l0_s4 l1_s4 1.60f
+Mbn_0_4 l0_m4 l0_s4 0 0 nb w=0.90u l=180n nrs=1 nrd=1
+Mbp_0_4 l0_m4 l0_s4 vdd_b vdd_b pb w=1.80u l=180n nrs=1 nrd=1
+Rw_0_4 l0_m4 l0_s5 412.0
+Cw1_0_4 l0_m4 0 0.74f
+Cw2_0_4 l0_s5 0 0.52f
+Mfn_0_5 l0_m5 l0_s5 0 0 nf l=30n nfin=6
+Mfp_0_5 l0_m5 l0_s5 vdd_f vdd_f pf l=30n nfin=8
+Rw_0_5 l0_m5 l0_s6 470.0
+Cw1_0_5 l0_m5 0 1.22f
+Cw2_0_5 l0_s6 0 0.85f
+Cc_0_5 l0_s6 l1_s6 1.60f
+Mbna_0_6 l0_m6 l0_s6 nint_0_6 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_0_6 nint_0_6 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_0_6 l0_m6 l0_s6 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_0_6 l0_m6 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_0_6 l0_m6 l0_s7 209.0
+Cw1_0_6 l0_m6 0 0.86f
+Cw2_0_6 l0_s7 0 0.60f
+Mfn_0_7 l0_m7 l0_s7 0 0 nf l=30n nfin=4
+Mfp_0_7 l0_m7 l0_s7 vdd_f vdd_f pf l=30n nfin=6
+Rw_0_7 l0_m7 l0_s8 267.0
+Cw1_0_7 l0_m7 0 0.50f
+Cw2_0_7 l0_s8 0 0.35f
+Cc_0_7 l0_s8 l1_s8 1.60f
+Mbn_0_8 l0_m8 l0_s8 0 0 nb w=0.90u l=180n nrs=1 nrd=1
+Mbp_0_8 l0_m8 l0_s8 vdd_b vdd_b pb w=1.80u l=180n nrs=1 nrd=1
+Rw_0_8 l0_m8 l0_s9 325.0
+Cw1_0_8 l0_m8 0 0.98f
+Cw2_0_8 l0_s9 0 0.69f
+Mfn_0_9 l0_m9 l0_s9 0 0 nf l=30n nfin=4
+Mfp_0_9 l0_m9 l0_s9 vdd_f vdd_f pf l=30n nfin=6
+Rw_0_9 l0_m9 l0_s10 383.0
+Cw1_0_9 l0_m9 0 0.62f
+Cw2_0_9 l0_s10 0 0.43f
+Cc_0_9 l0_s10 l1_s10 1.60f
+Mbna_0_10 l0_m10 l0_s10 nint_0_10 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_0_10 nint_0_10 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_0_10 l0_m10 l0_s10 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_0_10 l0_m10 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_0_10 l0_m10 l0_s11 441.0
+Cw1_0_10 l0_m10 0 1.10f
+Cw2_0_10 l0_s11 0 0.77f
+Mfn_0_11 l0_m11 l0_s11 0 0 nf l=30n nfin=4
+Mfp_0_11 l0_m11 l0_s11 vdd_f vdd_f pf l=30n nfin=6
+Rw_0_11 l0_m11 l0_s12 180.0
+Cw1_0_11 l0_m11 0 0.74f
+Cw2_0_11 l0_s12 0 0.52f
+Mbn_1_0 l1_m0 l1_s0 0 0 nb w=1.00u l=180n nrs=1 nrd=1
+Mbp_1_0 l1_m0 l1_s0 vdd_b vdd_b pb w=2.00u l=180n nrs=1 nrd=1
+Rw_1_0 l1_m0 l1_s1 383.0
+Cw1_1_0 l1_m0 0 1.10f
+Cw2_1_0 l1_s1 0 0.77f
+Mfn_1_1 l1_m1 l1_s1 0 0 nf l=30n nfin=1
+Mfp_1_1 l1_m1 l1_s1 vdd_f vdd_f pf l=30n nfin=1
+Rw_1_1 l1_m1 l1_s2 900.0
+Cw1_1_1 l1_m1 0 0.74f
+Cw2_1_1 l1_s2 0 0.52f
+Cc_1_1 l1_s2 l2_s2 4.00f
+Mbna_1_2 l1_m2 l1_s2 nint_1_2 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_1_2 nint_1_2 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_1_2 l1_m2 l1_s2 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_1_2 l1_m2 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_1_2 l1_m2 l1_s3 180.0
+Cw1_1_2 l1_m2 0 1.22f
+Cw2_1_2 l1_s3 0 0.85f
+Mfn_1_3 l1_m3 l1_s3 0 0 nf l=30n nfin=4
+Mfp_1_3 l1_m3 l1_s3 vdd_f vdd_f pf l=30n nfin=6
+Rw_1_3 l1_m3 l1_s4 238.0
+Cw1_1_3 l1_m3 0 0.86f
+Cw2_1_3 l1_s4 0 0.60f
+Cc_1_3 l1_s4 l2_s4 1.60f
+Mbn_1_4 l1_m4 l1_s4 0 0 nb w=1.00u l=180n nrs=1 nrd=1
+Mbp_1_4 l1_m4 l1_s4 vdd_b vdd_b pb w=2.00u l=180n nrs=1 nrd=1
+Rw_1_4 l1_m4 l1_s5 296.0
+Cw1_1_4 l1_m4 0 0.50f
+Cw2_1_4 l1_s5 0 0.35f
+Mfn_1_5 l1_m5 l1_s5 0 0 nf l=30n nfin=4
+Mfp_1_5 l1_m5 l1_s5 vdd_f vdd_f pf l=30n nfin=6
+Rw_1_5 l1_m5 l1_s6 354.0
+Cw1_1_5 l1_m5 0 0.98f
+Cw2_1_5 l1_s6 0 0.69f
+Cc_1_5 l1_s6 l2_s6 1.60f
+Mbna_1_6 l1_m6 l1_s6 nint_1_6 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_1_6 nint_1_6 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_1_6 l1_m6 l1_s6 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_1_6 l1_m6 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_1_6 l1_m6 l1_s7 412.0
+Cw1_1_6 l1_m6 0 0.62f
+Cw2_1_6 l1_s7 0 0.43f
+Mfn_1_7 l1_m7 l1_s7 0 0 nf l=30n nfin=4
+Mfp_1_7 l1_m7 l1_s7 vdd_f vdd_f pf l=30n nfin=6
+Rw_1_7 l1_m7 l1_s8 470.0
+Cw1_1_7 l1_m7 0 1.10f
+Cw2_1_7 l1_s8 0 0.77f
+Cc_1_7 l1_s8 l2_s8 1.60f
+Mbn_1_8 l1_m8 l1_s8 0 0 nb w=1.00u l=180n nrs=1 nrd=1
+Mbp_1_8 l1_m8 l1_s8 vdd_b vdd_b pb w=2.00u l=180n nrs=1 nrd=1
+Rw_1_8 l1_m8 l1_s9 209.0
+Cw1_1_8 l1_m8 0 0.74f
+Cw2_1_8 l1_s9 0 0.52f
+Mfn_1_9 l1_m9 l1_s9 0 0 nf l=30n nfin=5
+Mfp_1_9 l1_m9 l1_s9 vdd_f vdd_f pf l=30n nfin=7
+Rw_1_9 l1_m9 l1_s10 267.0
+Cw1_1_9 l1_m9 0 1.22f
+Cw2_1_9 l1_s10 0 0.85f
+Cc_1_9 l1_s10 l2_s10 1.60f
+Mbna_1_10 l1_m10 l1_s10 nint_1_10 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_1_10 nint_1_10 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_1_10 l1_m10 l1_s10 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_1_10 l1_m10 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_1_10 l1_m10 l1_s11 325.0
+Cw1_1_10 l1_m10 0 0.86f
+Cw2_1_10 l1_s11 0 0.60f
+Mfn_1_11 l1_m11 l1_s11 0 0 nf l=30n nfin=4
+Mfp_1_11 l1_m11 l1_s11 vdd_f vdd_f pf l=30n nfin=6
+Rw_1_11 l1_m11 l1_s12 383.0
+Cw1_1_11 l1_m11 0 0.50f
+Cw2_1_11 l1_s12 0 0.35f
+Mbn_2_0 l2_m0 l2_s0 0 0 nb w=1.10u l=180n nrs=1 nrd=1
+Mbp_2_0 l2_m0 l2_s0 vdd_b vdd_b pb w=2.20u l=180n nrs=1 nrd=1
+Rw_2_0 l2_m0 l2_s1 267.0
+Cw1_2_0 l2_m0 0 0.86f
+Cw2_2_0 l2_s1 0 0.60f
+Mfn_2_1 l2_m1 l2_s1 0 0 nf l=30n nfin=4
+Mfp_2_1 l2_m1 l2_s1 vdd_f vdd_f pf l=30n nfin=6
+Rw_2_1 l2_m1 l2_s2 325.0
+Cw1_2_1 l2_m1 0 0.50f
+Cw2_2_1 l2_s2 0 0.35f
+Cc_2_1 l2_s2 l3_s2 1.60f
+Mbna_2_2 l2_m2 l2_s2 nint_2_2 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_2_2 nint_2_2 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_2_2 l2_m2 l2_s2 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_2_2 l2_m2 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_2_2 l2_m2 l2_s3 383.0
+Cw1_2_2 l2_m2 0 0.98f
+Cw2_2_2 l2_s3 0 0.69f
+Mfn_2_3 l2_m3 l2_s3 0 0 nf l=30n nfin=4
+Mfp_2_3 l2_m3 l2_s3 vdd_f vdd_f pf l=30n nfin=6
+Rw_2_3 l2_m3 l2_s4 441.0
+Cw1_2_3 l2_m3 0 0.62f
+Cw2_2_3 l2_s4 0 0.43f
+Cc_2_3 l2_s4 l3_s4 1.60f
+Mbn_2_4 l2_m4 l2_s4 0 0 nb w=1.10u l=180n nrs=1 nrd=1
+Mbp_2_4 l2_m4 l2_s4 vdd_b vdd_b pb w=2.20u l=180n nrs=1 nrd=1
+Rw_2_4 l2_m4 l2_s5 180.0
+Cw1_2_4 l2_m4 0 1.10f
+Cw2_2_4 l2_s5 0 0.77f
+Mfn_2_5 l2_m5 l2_s5 0 0 nf l=30n nfin=5
+Mfp_2_5 l2_m5 l2_s5 vdd_f vdd_f pf l=30n nfin=7
+Rw_2_5 l2_m5 l2_s6 238.0
+Cw1_2_5 l2_m5 0 0.74f
+Cw2_2_5 l2_s6 0 0.52f
+Cc_2_5 l2_s6 l3_s6 1.60f
+Mbna_2_6 l2_m6 l2_s6 nint_2_6 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_2_6 nint_2_6 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_2_6 l2_m6 l2_s6 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_2_6 l2_m6 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_2_6 l2_m6 l2_s7 296.0
+Cw1_2_6 l2_m6 0 1.22f
+Cw2_2_6 l2_s7 0 0.85f
+Mfn_2_7 l2_m7 l2_s7 0 0 nf l=30n nfin=4
+Mfp_2_7 l2_m7 l2_s7 vdd_f vdd_f pf l=30n nfin=6
+Rw_2_7 l2_m7 l2_s8 354.0
+Cw1_2_7 l2_m7 0 0.86f
+Cw2_2_7 l2_s8 0 0.60f
+Cc_2_7 l2_s8 l3_s8 1.60f
+Mbn_2_8 l2_m8 l2_s8 0 0 nb w=1.10u l=180n nrs=1 nrd=1
+Mbp_2_8 l2_m8 l2_s8 vdd_b vdd_b pb w=2.20u l=180n nrs=1 nrd=1
+Rw_2_8 l2_m8 l2_s9 412.0
+Cw1_2_8 l2_m8 0 0.50f
+Cw2_2_8 l2_s9 0 0.35f
+Mfn_2_9 l2_m9 l2_s9 0 0 nf l=30n nfin=6
+Mfp_2_9 l2_m9 l2_s9 vdd_f vdd_f pf l=30n nfin=8
+Rw_2_9 l2_m9 l2_s10 470.0
+Cw1_2_9 l2_m9 0 0.98f
+Cw2_2_9 l2_s10 0 0.69f
+Cc_2_9 l2_s10 l3_s10 1.60f
+Mbna_2_10 l2_m10 l2_s10 nint_2_10 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_2_10 nint_2_10 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_2_10 l2_m10 l2_s10 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_2_10 l2_m10 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_2_10 l2_m10 l2_s11 209.0
+Cw1_2_10 l2_m10 0 0.62f
+Cw2_2_10 l2_s11 0 0.43f
+Mfn_2_11 l2_m11 l2_s11 0 0 nf l=30n nfin=4
+Mfp_2_11 l2_m11 l2_s11 vdd_f vdd_f pf l=30n nfin=6
+Rw_2_11 l2_m11 l2_s12 267.0
+Cw1_2_11 l2_m11 0 1.10f
+Cw2_2_11 l2_s12 0 0.77f
+Mbn_3_0 l3_m0 l3_s0 0 0 nb w=1.20u l=180n nrs=1 nrd=1
+Mbp_3_0 l3_m0 l3_s0 vdd_b vdd_b pb w=2.40u l=180n nrs=1 nrd=1
+Rw_3_0 l3_m0 l3_s1 470.0
+Cw1_3_0 l3_m0 0 0.62f
+Cw2_3_0 l3_s1 0 0.43f
+Mfn_3_1 l3_m1 l3_s1 0 0 nf l=30n nfin=5
+Mfp_3_1 l3_m1 l3_s1 vdd_f vdd_f pf l=30n nfin=7
+Rw_3_1 l3_m1 l3_s2 209.0
+Cw1_3_1 l3_m1 0 1.10f
+Cw2_3_1 l3_s2 0 0.77f
+Cc_3_1 l3_s2 l4_s2 1.60f
+Mbna_3_2 l3_m2 l3_s2 nint_3_2 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_3_2 nint_3_2 l4_s2 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_3_2 l3_m2 l3_s2 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_3_2 l3_m2 l4_s2 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_3_2 l3_m2 l3_s3 267.0
+Cw1_3_2 l3_m2 0 0.74f
+Cw2_3_2 l3_s3 0 0.52f
+Mfn_3_3 l3_m3 l3_s3 0 0 nf l=30n nfin=4
+Mfp_3_3 l3_m3 l3_s3 vdd_f vdd_f pf l=30n nfin=6
+Rw_3_3 l3_m3 l3_s4 325.0
+Cw1_3_3 l3_m3 0 1.22f
+Cw2_3_3 l3_s4 0 0.85f
+Cc_3_3 l3_s4 l4_s4 1.60f
+Mbn_3_4 l3_m4 l3_s4 0 0 nb w=1.20u l=180n nrs=1 nrd=1
+Mbp_3_4 l3_m4 l3_s4 vdd_b vdd_b pb w=2.40u l=180n nrs=1 nrd=1
+Rw_3_4 l3_m4 l3_s5 383.0
+Cw1_3_4 l3_m4 0 0.86f
+Cw2_3_4 l3_s5 0 0.60f
+Mfn_3_5 l3_m5 l3_s5 0 0 nf l=30n nfin=6
+Mfp_3_5 l3_m5 l3_s5 vdd_f vdd_f pf l=30n nfin=8
+Rw_3_5 l3_m5 l3_s6 441.0
+Cw1_3_5 l3_m5 0 0.50f
+Cw2_3_5 l3_s6 0 0.35f
+Cc_3_5 l3_s6 l4_s6 1.60f
+Mbna_3_6 l3_m6 l3_s6 nint_3_6 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_3_6 nint_3_6 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_3_6 l3_m6 l3_s6 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_3_6 l3_m6 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_3_6 l3_m6 l3_s7 180.0
+Cw1_3_6 l3_m6 0 0.98f
+Cw2_3_6 l3_s7 0 0.69f
+Mfn_3_7 l3_m7 l3_s7 0 0 nf l=30n nfin=4
+Mfp_3_7 l3_m7 l3_s7 vdd_f vdd_f pf l=30n nfin=6
+Rw_3_7 l3_m7 l3_s8 238.0
+Cw1_3_7 l3_m7 0 0.62f
+Cw2_3_7 l3_s8 0 0.43f
+Cc_3_7 l3_s8 l4_s8 1.60f
+Mbn_3_8 l3_m8 l3_s8 0 0 nb w=1.20u l=180n nrs=1 nrd=1
+Mbp_3_8 l3_m8 l3_s8 vdd_b vdd_b pb w=2.40u l=180n nrs=1 nrd=1
+Rw_3_8 l3_m8 l3_s9 296.0
+Cw1_3_8 l3_m8 0 1.10f
+Cw2_3_8 l3_s9 0 0.77f
+Mfn_3_9 l3_m9 l3_s9 0 0 nf l=30n nfin=4
+Mfp_3_9 l3_m9 l3_s9 vdd_f vdd_f pf l=30n nfin=6
+Rw_3_9 l3_m9 l3_s10 354.0
+Cw1_3_9 l3_m9 0 0.74f
+Cw2_3_9 l3_s10 0 0.52f
+Cc_3_9 l3_s10 l4_s10 1.60f
+Mbna_3_10 l3_m10 l3_s10 nint_3_10 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_3_10 nint_3_10 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_3_10 l3_m10 l3_s10 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_3_10 l3_m10 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_3_10 l3_m10 l3_s11 412.0
+Cw1_3_10 l3_m10 0 1.22f
+Cw2_3_10 l3_s11 0 0.85f
+Mfn_3_11 l3_m11 l3_s11 0 0 nf l=30n nfin=4
+Mfp_3_11 l3_m11 l3_s11 vdd_f vdd_f pf l=30n nfin=6
+Rw_3_11 l3_m11 l3_s12 470.0
+Cw1_3_11 l3_m11 0 0.86f
+Cw2_3_11 l3_s12 0 0.60f
+Mbn_4_0 l4_m0 l4_s0 0 0 nb w=0.90u l=180n nrs=1 nrd=1
+Mbp_4_0 l4_m0 l4_s0 vdd_b vdd_b pb w=1.80u l=180n nrs=1 nrd=1
+Rw_4_0 l4_m0 l4_s1 354.0
+Cw1_4_0 l4_m0 0 1.22f
+Cw2_4_0 l4_s1 0 0.85f
+Mfn_4_1 l4_m1 l4_s1 0 0 nf l=30n nfin=6
+Mfp_4_1 l4_m1 l4_s1 vdd_f vdd_f pf l=30n nfin=8
+Rw_4_1 l4_m1 l4_s2 412.0
+Cw1_4_1 l4_m1 0 0.86f
+Cw2_4_1 l4_s2 0 0.60f
+Cc_4_1 l4_s2 l5_s2 4.00f
+Mbna_4_2 l4_m2 l4_s2 nint_4_2 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_4_2 nint_4_2 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_4_2 l4_m2 l4_s2 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_4_2 l4_m2 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_4_2 l4_m2 l4_s3 470.0
+Cw1_4_2 l4_m2 0 0.50f
+Cw2_4_2 l4_s3 0 0.35f
+Mfn_4_3 l4_m3 l4_s3 0 0 nf l=30n nfin=4
+Mfp_4_3 l4_m3 l4_s3 vdd_f vdd_f pf l=30n nfin=6
+Rw_4_3 l4_m3 l4_s4 209.0
+Cw1_4_3 l4_m3 0 0.98f
+Cw2_4_3 l4_s4 0 0.69f
+Cc_4_3 l4_s4 l5_s4 1.60f
+Mbn_4_4 l4_m4 l4_s4 0 0 nb w=0.90u l=180n nrs=1 nrd=1
+Mbp_4_4 l4_m4 l4_s4 vdd_b vdd_b pb w=1.80u l=180n nrs=1 nrd=1
+Rw_4_4 l4_m4 l4_s5 267.0
+Cw1_4_4 l4_m4 0 0.62f
+Cw2_4_4 l4_s5 0 0.43f
+Mfn_4_5 l4_m5 l4_s5 0 0 nf l=30n nfin=4
+Mfp_4_5 l4_m5 l4_s5 vdd_f vdd_f pf l=30n nfin=6
+Rw_4_5 l4_m5 l4_s6 325.0
+Cw1_4_5 l4_m5 0 1.10f
+Cw2_4_5 l4_s6 0 0.77f
+Cc_4_5 l4_s6 l5_s6 1.60f
+Mbna_4_6 l4_m6 l4_s6 nint_4_6 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_4_6 nint_4_6 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_4_6 l4_m6 l4_s6 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_4_6 l4_m6 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_4_6 l4_m6 l4_s7 383.0
+Cw1_4_6 l4_m6 0 0.74f
+Cw2_4_6 l4_s7 0 0.52f
+Mfn_4_7 l4_m7 l4_s7 0 0 nf l=30n nfin=4
+Mfp_4_7 l4_m7 l4_s7 vdd_f vdd_f pf l=30n nfin=6
+Rw_4_7 l4_m7 l4_s8 441.0
+Cw1_4_7 l4_m7 0 1.22f
+Cw2_4_7 l4_s8 0 0.85f
+Cc_4_7 l4_s8 l5_s8 1.60f
+Mbn_4_8 l4_m8 l4_s8 0 0 nb w=0.90u l=180n nrs=1 nrd=1
+Mbp_4_8 l4_m8 l4_s8 vdd_b vdd_b pb w=1.80u l=180n nrs=1 nrd=1
+Rw_4_8 l4_m8 l4_s9 180.0
+Cw1_4_8 l4_m8 0 0.86f
+Cw2_4_8 l4_s9 0 0.60f
+Mfn_4_9 l4_m9 l4_s9 0 0 nf l=30n nfin=5
+Mfp_4_9 l4_m9 l4_s9 vdd_f vdd_f pf l=30n nfin=7
+Rw_4_9 l4_m9 l4_s10 238.0
+Cw1_4_9 l4_m9 0 0.50f
+Cw2_4_9 l4_s10 0 0.35f
+Cc_4_9 l4_s10 l5_s10 1.60f
+Mbna_4_10 l4_m10 l4_s10 nint_4_10 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_4_10 nint_4_10 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_4_10 l4_m10 l4_s10 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_4_10 l4_m10 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_4_10 l4_m10 l4_s11 296.0
+Cw1_4_10 l4_m10 0 0.98f
+Cw2_4_10 l4_s11 0 0.69f
+Mfn_4_11 l4_m11 l4_s11 0 0 nf l=30n nfin=4
+Mfp_4_11 l4_m11 l4_s11 vdd_f vdd_f pf l=30n nfin=6
+Rw_4_11 l4_m11 l4_s12 354.0
+Cw1_4_11 l4_m11 0 0.62f
+Cw2_4_11 l4_s12 0 0.43f
+Mbn_5_0 l5_m0 l5_s0 0 0 nb w=1.00u l=180n nrs=1 nrd=1
+Mbp_5_0 l5_m0 l5_s0 vdd_b vdd_b pb w=2.00u l=180n nrs=1 nrd=1
+Rw_5_0 l5_m0 l5_s1 238.0
+Cw1_5_0 l5_m0 0 0.98f
+Cw2_5_0 l5_s1 0 0.69f
+Mfn_5_1 l5_m1 l5_s1 0 0 nf l=30n nfin=1
+Mfp_5_1 l5_m1 l5_s1 vdd_f vdd_f pf l=30n nfin=1
+Rw_5_1 l5_m1 l5_s2 900.0
+Cw1_5_1 l5_m1 0 0.62f
+Cw2_5_1 l5_s2 0 0.43f
+Cc_5_1 l5_s2 l6_s2 4.00f
+Mbna_5_2 l5_m2 l5_s2 nint_5_2 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_5_2 nint_5_2 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_5_2 l5_m2 l5_s2 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_5_2 l5_m2 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_5_2 l5_m2 l5_s3 354.0
+Cw1_5_2 l5_m2 0 1.10f
+Cw2_5_2 l5_s3 0 0.77f
+Mfn_5_3 l5_m3 l5_s3 0 0 nf l=30n nfin=4
+Mfp_5_3 l5_m3 l5_s3 vdd_f vdd_f pf l=30n nfin=6
+Rw_5_3 l5_m3 l5_s4 412.0
+Cw1_5_3 l5_m3 0 0.74f
+Cw2_5_3 l5_s4 0 0.52f
+Cc_5_3 l5_s4 l6_s4 1.60f
+Mbn_5_4 l5_m4 l5_s4 0 0 nb w=1.00u l=180n nrs=1 nrd=1
+Mbp_5_4 l5_m4 l5_s4 vdd_b vdd_b pb w=2.00u l=180n nrs=1 nrd=1
+Rw_5_4 l5_m4 l5_s5 470.0
+Cw1_5_4 l5_m4 0 1.22f
+Cw2_5_4 l5_s5 0 0.85f
+Mfn_5_5 l5_m5 l5_s5 0 0 nf l=30n nfin=5
+Mfp_5_5 l5_m5 l5_s5 vdd_f vdd_f pf l=30n nfin=7
+Rw_5_5 l5_m5 l5_s6 209.0
+Cw1_5_5 l5_m5 0 0.86f
+Cw2_5_5 l5_s6 0 0.60f
+Cc_5_5 l5_s6 l6_s6 1.60f
+Mbna_5_6 l5_m6 l5_s6 nint_5_6 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_5_6 nint_5_6 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_5_6 l5_m6 l5_s6 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_5_6 l5_m6 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_5_6 l5_m6 l5_s7 267.0
+Cw1_5_6 l5_m6 0 0.50f
+Cw2_5_6 l5_s7 0 0.35f
+Mfn_5_7 l5_m7 l5_s7 0 0 nf l=30n nfin=4
+Mfp_5_7 l5_m7 l5_s7 vdd_f vdd_f pf l=30n nfin=6
+Rw_5_7 l5_m7 l5_s8 325.0
+Cw1_5_7 l5_m7 0 0.98f
+Cw2_5_7 l5_s8 0 0.69f
+Cc_5_7 l5_s8 l6_s8 1.60f
+Mbn_5_8 l5_m8 l5_s8 0 0 nb w=1.00u l=180n nrs=1 nrd=1
+Mbp_5_8 l5_m8 l5_s8 vdd_b vdd_b pb w=2.00u l=180n nrs=1 nrd=1
+Rw_5_8 l5_m8 l5_s9 383.0
+Cw1_5_8 l5_m8 0 0.62f
+Cw2_5_8 l5_s9 0 0.43f
+Mfn_5_9 l5_m9 l5_s9 0 0 nf l=30n nfin=6
+Mfp_5_9 l5_m9 l5_s9 vdd_f vdd_f pf l=30n nfin=8
+Rw_5_9 l5_m9 l5_s10 441.0
+Cw1_5_9 l5_m9 0 1.10f
+Cw2_5_9 l5_s10 0 0.77f
+Cc_5_9 l5_s10 l6_s10 1.60f
+Mbna_5_10 l5_m10 l5_s10 nint_5_10 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_5_10 nint_5_10 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_5_10 l5_m10 l5_s10 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_5_10 l5_m10 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_5_10 l5_m10 l5_s11 180.0
+Cw1_5_10 l5_m10 0 0.74f
+Cw2_5_10 l5_s11 0 0.52f
+Mfn_5_11 l5_m11 l5_s11 0 0 nf l=30n nfin=4
+Mfp_5_11 l5_m11 l5_s11 vdd_f vdd_f pf l=30n nfin=6
+Rw_5_11 l5_m11 l5_s12 238.0
+Cw1_5_11 l5_m11 0 1.22f
+Cw2_5_11 l5_s12 0 0.85f
+Mbn_6_0 l6_m0 l6_s0 0 0 nb w=1.10u l=180n nrs=1 nrd=1
+Mbp_6_0 l6_m0 l6_s0 vdd_b vdd_b pb w=2.20u l=180n nrs=1 nrd=1
+Rw_6_0 l6_m0 l6_s1 441.0
+Cw1_6_0 l6_m0 0 0.74f
+Cw2_6_0 l6_s1 0 0.52f
+Mfn_6_1 l6_m1 l6_s1 0 0 nf l=30n nfin=5
+Mfp_6_1 l6_m1 l6_s1 vdd_f vdd_f pf l=30n nfin=7
+Rw_6_1 l6_m1 l6_s2 180.0
+Cw1_6_1 l6_m1 0 1.22f
+Cw2_6_1 l6_s2 0 0.85f
+Cc_6_1 l6_s2 l7_s2 1.60f
+Mbna_6_2 l6_m2 l6_s2 nint_6_2 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_6_2 nint_6_2 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_6_2 l6_m2 l6_s2 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_6_2 l6_m2 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_6_2 l6_m2 l6_s3 238.0
+Cw1_6_2 l6_m2 0 0.86f
+Cw2_6_2 l6_s3 0 0.60f
+Mfn_6_3 l6_m3 l6_s3 0 0 nf l=30n nfin=4
+Mfp_6_3 l6_m3 l6_s3 vdd_f vdd_f pf l=30n nfin=6
+Rw_6_3 l6_m3 l6_s4 296.0
+Cw1_6_3 l6_m3 0 0.50f
+Cw2_6_3 l6_s4 0 0.35f
+Cc_6_3 l6_s4 l7_s4 1.60f
+Mbn_6_4 l6_m4 l6_s4 0 0 nb w=1.10u l=180n nrs=1 nrd=1
+Mbp_6_4 l6_m4 l6_s4 vdd_b vdd_b pb w=2.20u l=180n nrs=1 nrd=1
+Rw_6_4 l6_m4 l6_s5 354.0
+Cw1_6_4 l6_m4 0 0.98f
+Cw2_6_4 l6_s5 0 0.69f
+Mfn_6_5 l6_m5 l6_s5 0 0 nf l=30n nfin=6
+Mfp_6_5 l6_m5 l6_s5 vdd_f vdd_f pf l=30n nfin=8
+Rw_6_5 l6_m5 l6_s6 412.0
+Cw1_6_5 l6_m5 0 0.62f
+Cw2_6_5 l6_s6 0 0.43f
+Cc_6_5 l6_s6 l7_s6 1.60f
+Mbna_6_6 l6_m6 l6_s6 nint_6_6 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_6_6 nint_6_6 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_6_6 l6_m6 l6_s6 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_6_6 l6_m6 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_6_6 l6_m6 l6_s7 470.0
+Cw1_6_6 l6_m6 0 1.10f
+Cw2_6_6 l6_s7 0 0.77f
+Mfn_6_7 l6_m7 l6_s7 0 0 nf l=30n nfin=4
+Mfp_6_7 l6_m7 l6_s7 vdd_f vdd_f pf l=30n nfin=6
+Rw_6_7 l6_m7 l6_s8 209.0
+Cw1_6_7 l6_m7 0 0.74f
+Cw2_6_7 l6_s8 0 0.52f
+Cc_6_7 l6_s8 l7_s8 1.60f
+Mbn_6_8 l6_m8 l6_s8 0 0 nb w=1.10u l=180n nrs=1 nrd=1
+Mbp_6_8 l6_m8 l6_s8 vdd_b vdd_b pb w=2.20u l=180n nrs=1 nrd=1
+Rw_6_8 l6_m8 l6_s9 267.0
+Cw1_6_8 l6_m8 0 1.22f
+Cw2_6_8 l6_s9 0 0.85f
+Mfn_6_9 l6_m9 l6_s9 0 0 nf l=30n nfin=4
+Mfp_6_9 l6_m9 l6_s9 vdd_f vdd_f pf l=30n nfin=6
+Rw_6_9 l6_m9 l6_s10 325.0
+Cw1_6_9 l6_m9 0 0.86f
+Cw2_6_9 l6_s10 0 0.60f
+Cc_6_9 l6_s10 l7_s10 1.60f
+Mbna_6_10 l6_m10 l6_s10 nint_6_10 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_6_10 nint_6_10 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_6_10 l6_m10 l6_s10 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_6_10 l6_m10 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_6_10 l6_m10 l6_s11 383.0
+Cw1_6_10 l6_m10 0 0.50f
+Cw2_6_10 l6_s11 0 0.35f
+Mfn_6_11 l6_m11 l6_s11 0 0 nf l=30n nfin=4
+Mfp_6_11 l6_m11 l6_s11 vdd_f vdd_f pf l=30n nfin=6
+Rw_6_11 l6_m11 l6_s12 441.0
+Cw1_6_11 l6_m11 0 0.98f
+Cw2_6_11 l6_s12 0 0.69f
+Mbn_7_0 l7_m0 l7_s0 0 0 nb w=1.20u l=180n nrs=1 nrd=1
+Mbp_7_0 l7_m0 l7_s0 vdd_b vdd_b pb w=2.40u l=180n nrs=1 nrd=1
+Rw_7_0 l7_m0 l7_s1 325.0
+Cw1_7_0 l7_m0 0 0.50f
+Cw2_7_0 l7_s1 0 0.35f
+Mfn_7_1 l7_m1 l7_s1 0 0 nf l=30n nfin=6
+Mfp_7_1 l7_m1 l7_s1 vdd_f vdd_f pf l=30n nfin=8
+Rw_7_1 l7_m1 l7_s2 383.0
+Cw1_7_1 l7_m1 0 0.98f
+Cw2_7_1 l7_s2 0 0.69f
+Mbna_7_2 l7_m2 l7_s2 nint_7_2 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_7_2 nint_7_2 l6_s2 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_7_2 l7_m2 l7_s2 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_7_2 l7_m2 l6_s2 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_7_2 l7_m2 l7_s3 441.0
+Cw1_7_2 l7_m2 0 0.62f
+Cw2_7_2 l7_s3 0 0.43f
+Mfn_7_3 l7_m3 l7_s3 0 0 nf l=30n nfin=4
+Mfp_7_3 l7_m3 l7_s3 vdd_f vdd_f pf l=30n nfin=6
+Rw_7_3 l7_m3 l7_s4 180.0
+Cw1_7_3 l7_m3 0 1.10f
+Cw2_7_3 l7_s4 0 0.77f
+Mbn_7_4 l7_m4 l7_s4 0 0 nb w=1.20u l=180n nrs=1 nrd=1
+Mbp_7_4 l7_m4 l7_s4 vdd_b vdd_b pb w=2.40u l=180n nrs=1 nrd=1
+Rw_7_4 l7_m4 l7_s5 238.0
+Cw1_7_4 l7_m4 0 0.74f
+Cw2_7_4 l7_s5 0 0.52f
+Mfn_7_5 l7_m5 l7_s5 0 0 nf l=30n nfin=4
+Mfp_7_5 l7_m5 l7_s5 vdd_f vdd_f pf l=30n nfin=6
+Rw_7_5 l7_m5 l7_s6 296.0
+Cw1_7_5 l7_m5 0 1.22f
+Cw2_7_5 l7_s6 0 0.85f
+Mbna_7_6 l7_m6 l7_s6 nint_7_6 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_7_6 nint_7_6 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_7_6 l7_m6 l7_s6 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_7_6 l7_m6 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_7_6 l7_m6 l7_s7 354.0
+Cw1_7_6 l7_m6 0 0.86f
+Cw2_7_6 l7_s7 0 0.60f
+Mfn_7_7 l7_m7 l7_s7 0 0 nf l=30n nfin=4
+Mfp_7_7 l7_m7 l7_s7 vdd_f vdd_f pf l=30n nfin=6
+Rw_7_7 l7_m7 l7_s8 412.0
+Cw1_7_7 l7_m7 0 0.50f
+Cw2_7_7 l7_s8 0 0.35f
+Mbn_7_8 l7_m8 l7_s8 0 0 nb w=1.20u l=180n nrs=1 nrd=1
+Mbp_7_8 l7_m8 l7_s8 vdd_b vdd_b pb w=2.40u l=180n nrs=1 nrd=1
+Rw_7_8 l7_m8 l7_s9 470.0
+Cw1_7_8 l7_m8 0 0.98f
+Cw2_7_8 l7_s9 0 0.69f
+Mfn_7_9 l7_m9 l7_s9 0 0 nf l=30n nfin=5
+Mfp_7_9 l7_m9 l7_s9 vdd_f vdd_f pf l=30n nfin=7
+Rw_7_9 l7_m9 l7_s10 209.0
+Cw1_7_9 l7_m9 0 0.62f
+Cw2_7_9 l7_s10 0 0.43f
+Mbna_7_10 l7_m10 l7_s10 nint_7_10 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbnb_7_10 nint_7_10 vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mbpa_7_10 l7_m10 l7_s10 vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mbpb_7_10 l7_m10 vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw_7_10 l7_m10 l7_s11 267.0
+Cw1_7_10 l7_m10 0 1.10f
+Cw2_7_10 l7_s11 0 0.77f
+Mfn_7_11 l7_m11 l7_s11 0 0 nf l=30n nfin=4
+Mfp_7_11 l7_m11 l7_s11 vdd_f vdd_f pf l=30n nfin=6
+Rw_7_11 l7_m11 l7_s12 325.0
+Cw1_7_11 l7_m11 0 0.74f
+Cw2_7_11 l7_s12 0 0.52f
+Mk1n_0 l0_kb l0_s12 0 0 nb w=0.5u l=180n nrs=1 nrd=1
+Mk1p_0 l0_kb l0_s12 vdd_b vdd_b pb w=0.8u l=180n nrs=1 nrd=1
+Mk2n_0 l0_s12 l0_kb 0 0 nb w=0.3u l=360n nrs=1 nrd=1
+Mk2p_0 l0_s12 l0_kb vdd_b vdd_b pb w=0.5u l=360n nrs=1 nrd=1
+Ckb_0 l0_kb 0 0.8f
+Mk1n_2 l2_kb l2_s12 0 0 nb w=0.5u l=180n nrs=1 nrd=1
+Mk1p_2 l2_kb l2_s12 vdd_b vdd_b pb w=0.8u l=180n nrs=1 nrd=1
+Mk2n_2 l2_s12 l2_kb 0 0 nb w=0.3u l=360n nrs=1 nrd=1
+Mk2p_2 l2_s12 l2_kb vdd_b vdd_b pb w=0.5u l=360n nrs=1 nrd=1
+Ckb_2 l2_kb 0 0.8f
+Mk1n_4 l4_kb l4_s12 0 0 nb w=0.5u l=180n nrs=1 nrd=1
+Mk1p_4 l4_kb l4_s12 vdd_b vdd_b pb w=0.8u l=180n nrs=1 nrd=1
+Mk2n_4 l4_s12 l4_kb 0 0 nb w=0.3u l=360n nrs=1 nrd=1
+Mk2p_4 l4_s12 l4_kb vdd_b vdd_b pb w=0.5u l=360n nrs=1 nrd=1
+Ckb_4 l4_kb 0 0.8f
+Mk1n_6 l6_kb l6_s12 0 0 nb w=0.5u l=180n nrs=1 nrd=1
+Mk1p_6 l6_kb l6_s12 vdd_b vdd_b pb w=0.8u l=180n nrs=1 nrd=1
+Mk2n_6 l6_s12 l6_kb 0 0 nb w=0.3u l=360n nrs=1 nrd=1
+Mk2p_6 l6_s12 l6_kb vdd_b vdd_b pb w=0.5u l=360n nrs=1 nrd=1
+Ckb_6 l6_kb 0 0.8f
+.model nb nmos (level=54 version=4.8.3 vth0=0.32 u0=0.05 rsh=10)
+.model pb pmos (level=54 version=4.8.3 vth0=-0.32 u0=0.025 rsh=10)
+.model nf nmos (level=111 rdsmod=1 rgatemod=1 rgext=5)
+.model pf pmos (level=111 rdsmod=1 rgatemod=1 rgext=5)
+.tran to=1.6n maxstep=2p rtol=1e-5 atol=1e-8
+.measure t_l0_out v(l0_s12) rise=1 level=0.4
+.measure v_vic1_pk v(l1_s2) max
+.measure v_vic5_min v(l5_s2) min
+.measure q_bulk i(Vbulk) integral
+.measure q_fin i(Vfin) integral
+.end

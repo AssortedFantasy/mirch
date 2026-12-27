@@ -1,0 +1,15 @@
+* One million identical loaded CMOS inverters driven in lockstep.
+VDD vdd 0 1.8
+Vin in 0 pulse(0 1.8 1n 100p 100p 2n 5n)
+.param n=1000000
+.parallel {n} vdd in
+Mn out in 0 0 nmod w=1u l=180n
+Mp out in vdd vdd pmod w=2u l=180n
+Cload out 0 20f
+.endparallel
+.model nmod nmos (level=1 vto=0.45 kp=200u lambda=0.04)
+.model pmod pmos (level=1 vto=-0.45 kp=100u lambda=0.04)
+.tran to=5n maxstep=10p
+.measure down v(out) fall=1 level=0.9
+.measure up v(out) rise=1 level=0.9
+.measure charge i(VDD) integral

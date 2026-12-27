@@ -1,0 +1,237 @@
+#pragma once
+#include "mirch.hpp"
+
+#include <charconv>
+#include <cmath>
+#include <deque>
+#include <string_view>
+#include <unordered_map>
+
+namespace mirch::input {
+using View = std::string_view;
+template<class T> using Map = std::unordered_map<string, T>;
+
+[[noreturn]] inline void fail(const string& msg, const string& code = "E_SYNTAX") {
+    throw Error(code, msg);
+}
+
+inline string lower(View s) {
+    string value(s);
+    for (char& c : value)
+        if ('A' <= c && c <= 'Z') c += 'a' - 'A';
+    return value;
+}
+
+struct Cursor {
+    View text;
+
+    bool empty() {
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\r' || text.front() == '\t'))
+            text.remove_prefix(1);
+        return text.empty();
+    }
+
+    bool eat(char c) {
+        if (empty() || text.front() != c) return false;
+        text.remove_prefix(1);
+        return true;
+    }
+
+    void require(char c) {
+        if (!eat(c)) fail(string("expected '") + c + "'");
+    }
+
+    View word() {
+        empty();
+        size_t n = 0;
+        for (char c : text) {
+            if (c == ' ' || c == '\r' || c == '\t' || c == '=' || c == '(' || c == ')' || c == ',')
+                break;
+            ++n;
+        }
+        auto item = text.substr(0, n);
+        if (item.empty()) fail("expected a name or value near '" + string(text) + "'");
+        text.remove_prefix(item.size());
+        return item;
+    }
+
+    View name() {
+        View id = word();
+        for (unsigned char c : id)
+            if (c < 33 || c > 126 || c == '{' || c == '}' || c == '"' || c == '\'')
+                fail("invalid identifier '" + string(id) + "'");
+        return id;
+    }
+
+    void finish() {
+        if (!empty()) fail("unexpected '" + string(text) + "'");
+    }
+};
+
+// Consume each key exactly once so an unknown parameter, misspelling
+// or analysis mismatch can never be silently ignored.
+struct Fields {
+    vector<std::pair<string, View>> items;
+
+    explicit Fields(Cursor& in, bool parens = false) {
+        // Most devices take a handful of fields. Index long model cards
+        // after the first few names to avoid quadratic duplicate checks.
+        // Slots store index+1, so reallocation cannot dangle a name.
+        constexpr size_t small = 16;
+        vector<size_t> slots;
+        auto index = [&](const string& key, size_t position) {
+            size_t mask = slots.size() - 1;
+            size_t j = std::hash<string>{}(key) & mask;
+            while (slots[j]) {
+                if (items[slots[j]-1].first == key) fail("duplicate field " + key, "E_DUPLICATE");
+                j = (j + 1) & mask;
+            }
+            slots[j] = position + 1;
+        };
+        while (!in.empty() && !(parens && in.text.front() == ')')) {
+            auto key = lower(in.name());
+            in.require('=');
+            if (items.size() < small) {
+                for (const auto& old : items)
+                    if (old.first == key) fail("duplicate field " + key, "E_DUPLICATE");
+            } else {
+                if (2 * items.size() >= slots.size()) {
+                    slots.assign(slots.empty() ? 128 : 2 * slots.size(), 0);
+                    for (size_t i = 0; i < items.size(); ++i) index(items[i].first, i);
+                }
+                index(key, items.size());
+            }
+            items.emplace_back(std::move(key), in.word());
+            if (in.eat(',') && (in.empty() || in.text.front() == ')')) fail("trailing comma");
+        }
+        if (parens) in.require(')');
+        in.finish();
+    }
+
+    View take(View key, bool required = false) {
+        for (auto& item : items) {
+            if (item.first == key) return std::exchange(item.second, {});
+        }
+        if (required) fail("missing field " + string(key));
+        return {};
+    }
+
+    void finish() const {
+        for (const auto& [key, val] : items)
+            if (!val.empty()) fail("unsupported field " + key, "E_FIELD");
+    }
+};
+
+inline int scale_exponent(View value, View suffix, bool legacy) {
+    if (!legacy && suffix == "F") {
+        const string x(value.substr(0, value.size() - 1));
+        fail("ambiguous F in " + string(value) + ". Write " + x +
+             " for base units (farads on a capacitor) or " + x +
+             "f for femto (10^-15)", "E_SCALE");
+    }
+    if (!legacy && suffix == "M")
+        fail("ambiguous M in " + string(value) + ". Use m for milli or Meg for mega", "E_SCALE");
+    static constexpr std::pair<View, int> scales[] = {
+        {"f", -15}, {"p", -12}, {"n", -9}, {"u", -6}, {"m", -3},
+        {"k", 3}, {"meg", 6}, {"g", 9}, {"t", 12}
+    };
+    auto scale = lower(suffix);
+    for (auto [s, exponent] : scales) if (s == scale) return exponent;
+    string message = "invalid scale '" + string(suffix) + "' in " + string(value);
+    if (scale.size() == 2 && scale[0] == scale[1] && View("fpnumkgt").find(scale[0]) != View::npos) {
+        message += " at character " + std::to_string(value.size());
+        // Dropping one character must never suggest an ambiguous native
+        // spelling. Keep both possible magnitudes visible.
+        if (!legacy && suffix.front() == 'M')
+            message += ". Use m for milli or Meg for mega";
+        else if (!legacy && suffix.front() == 'F')
+            message += ". Omit the suffix for base units or use f for femto";
+        else
+            message += ". Did you mean " + string(value.substr(0, value.size() - 1)) + "?";
+    }
+    fail(message, "E_SCALE");
+}
+
+inline double literal(View value, bool legacy) {
+    View token = value;
+    auto invalid = [&] {
+        fail("expected a finite numeric literal, got '" + string(value) + "'", "E_NUMBER");
+    };
+    if (token.starts_with('+')) {
+        token.remove_prefix(1);
+        if (token.starts_with('-')) invalid();
+    }
+    if (token.empty()) invalid();
+    size_t n = token.size();
+    while (n && (('a' <= token[n-1] && token[n-1] <= 'z')
+              || ('A' <= token[n-1] && token[n-1] <= 'Z'))) --n;
+    if (!n) invalid();
+    string shifted;
+    if (n < token.size()) {
+        // Apply the scale in decimal before the one rounding to double.
+        // A product like 1000 * 1e-9 rounds above 1e-6 and would exclude
+        // an at=1000n sample from a closed window ending at 1u.
+        int shift = scale_exponent(value, token.substr(n), legacy);
+        View number = token.substr(0, n);
+        auto e = number.find_first_of("eE");
+        int exponent = 0;
+        if (e != View::npos) {
+            View digits = number.substr(e + 1);
+            if (digits.starts_with('+')) {
+                digits.remove_prefix(1);
+                if (digits.starts_with('-')) invalid();
+            }
+            auto end = digits.data() + digits.size();
+            auto [pos, ec] = std::from_chars(digits.data(), end, exponent);
+            if (ec != std::errc() || pos != end) invalid();
+        }
+        shifted = number.substr(0, e);
+        shifted += "e";
+        shifted += std::to_string(static_cast<long long>(exponent) + shift);
+        token = shifted;
+    }
+    double x;
+    auto end = token.data() + token.size();
+    auto [pos, ec] = std::from_chars(token.data(), end, x);
+    if (ec != std::errc() || pos != end || !std::isfinite(x)) invalid();
+    return x;
+}
+
+inline double positive(double x, View field) {
+    if (!(x > 0)) fail(string(field) + " must be positive", "E_RANGE");
+    return x;
+}
+
+inline int count(double x, View field) {
+    if (x < 1 || x > std::numeric_limits<int>::max() || x != std::floor(x))
+        fail(string(field) + " must be a positive integer", "E_RANGE");
+    return static_cast<int>(x);
+}
+
+struct File {
+    string path, contents, parent;
+};
+struct Line {
+    const File* file;
+    int line;
+    View text;
+    View scope{}; // Dot-terminated instance path, empty at the top level
+
+    string origin() const {
+        auto location = file->path + ":" + std::to_string(line);
+        if (!scope.empty()) location += " in " + string(scope.substr(0, scope.size() - 1));
+        return location;
+    }
+
+    template<class F> void parse(F f) const {
+        Cursor in{text};
+        try {
+            f(in);
+            in.finish();
+        } catch (const Error& e) {
+            throw Error(e.code, origin() + " " + e.what() + file->parent);
+        }
+    }
+};
+
+} // namespace mirch::input

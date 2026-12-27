@@ -1,0 +1,46 @@
+--- a/lab/corner/grid.cpp
++++ b/lab/corner/grid.cpp
+@@ -121,31 +121,23 @@ struct Solver {
+ // Direct cosine sums propose a rational approximation. Its exact KCL error
+ // accounts for transform errors without relying on a floating point FFT bound.
+ Fixed green(int m) {
+-    // Combine modes k and m-k and use both coordinate reflections and
+-    // x/y exchange. Only one octant of this square torus has to be solved.
+-    const int n=m/2, len=n+1;
+-    vector<long double> c(len*len), tmp(len*len);
+-    vector<long double> mult(len,2);
+-    mult[0]=mult[n]=1;
+-    for (int i=0;i<len;++i)
+-        for (int j=0;j<len;++j)
+-            c[i*len+j]=std::cos((2*std::numbers::pi_v<long double>/m)*((i*j)%m));
+-    for (int a=0;a<len;++a)
+-        for (int b=0;b<len;++b) if (a+b) {
+-            long double f=mult[a]*mult[b]/(4-2*c[len+a]-2*c[len+b]);
+-            for (int x=0;x<len;++x) tmp[a*len+x]+=f*c[b*len+x];
++    vector<long double> c(m*m), tmp(m*m);
++    for (int i=0;i<m;++i)
++        for (int j=0;j<m;++j)
++            c[i*m+j]=std::cos((2*std::numbers::pi_v<long double>/m)*((i*j)%m));
++    for (int a=0;a<m;++a)
++        for (int b=0;b<m;++b) if (a+b) {
++            long double f=1/(4-2*c[m+a]-2*c[m+b]);
++            for (int x=0;x<m;++x) tmp[a*m+x]+=f*c[b*m+x];
+         }
+     Fixed out(m*m);
+     const Int unit=(Int(1)<<61)/(m*m);
+-    for (int y=0;y<len;++y)
+-        for (int x=0;x<=y;++x) {
++    for (int y=0;y<m;++y)
++        for (int x=0;x<m;++x) {
+             long double v=0;
+-            for (int a=0;a<len;++a) v+=tmp[a*len+x]*c[a*len+y];
++            for (int a=0;a<m;++a) v+=tmp[a*m+x]*c[a*m+y];
+             check(std::abs(v*unit)<(Int(1)<<62),"Green function range");
+-            Int value=std::llround(v*unit);
+-            for (int i:{x,(m-x)%m})
+-                for (int j:{y,(m-y)%m})
+-                    out[i*m+j]=out[j*m+i]=value;
++            out[y*m+x]=std::llround(v*unit);
+         }
+     return out;
+ }

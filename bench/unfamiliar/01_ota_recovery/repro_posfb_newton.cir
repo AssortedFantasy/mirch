@@ -1,0 +1,21 @@
+* BSIM4 OTA variant with positive feedback and ideal contacts
+Vdd vdd 0 1.8
+Iref vdd nb 20u
+Mnref nb nb 0 0 nch w=4u l=500n
+Mntail tail nb 0 0 nch w=8u l=500n
+Mn1 d1 inp tail 0 nch w=8u l=360n
+Mn2 d2 out tail 0 nch w=8u l=360n
+Mp1 d1 d1 vdd vdd pch w=10u l=500n
+Mp2 d2 d1 vdd vdd pch w=10u l=500n
+Mpout out d2 vdd vdd pch w=24u l=360n
+Mnout out nb 0 0 nch w=16u l=500n
+Cc d2 nz 400f
+Rz nz out 2k
+Cload out 0 500f
+Rload out 0 100k
+Vin inp 0 pulse(0.9 1.75 2n 0.2n 0.2n 15n 200n)
+.model nch nmos (level=54 version=4.8.3 vth0=0.42 u0=0.045)
+.model pch pmos (level=54 version=4.8.3 vth0=-0.42 u0=0.022)
+.tran to=60n maxstep=20p rtol=1e-5 atol=1e-8
+.measure v_end v(out) at=60n
+.end

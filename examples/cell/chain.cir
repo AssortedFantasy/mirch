@@ -1,0 +1,36 @@
+* Six stages. Delay = t50 - 1.05 ns. Supply energy = -1.8 V * charge.
+* Try C6.c=40f or Mn6.w=1.1u Mp6.w=1.87u.
+.model nmod nmos (level=1 vto=0.45 kp=200u lambda=0.04)
+.model pmod pmos (level=1 vto=-0.5 kp=100u lambda=0.025)
+Vdd vdd 0 1.8
+Vin x0 0 pwl(0 0 1n 0 1.1n 1.8 10n 1.8)
+Mn1 x1 x0 0 0 nmod w=1u l=180n
+Mp1 x1 x0 vdd vdd pmod w=1.7u l=180n
+C1 x1 0 10f
+Mn2 x2 x1 0 0 nmod w=1u l=180n
+Mp2 x2 x1 vdd vdd pmod w=1.7u l=180n
+C2 x2 0 10f
+Mn3 x3 x2 0 0 nmod w=1u l=180n
+Mp3 x3 x2 vdd vdd pmod w=1.7u l=180n
+C3 x3 0 10f
+Mn4 x4 x3 0 0 nmod w=1u l=180n
+Mp4 x4 x3 vdd vdd pmod w=1.7u l=180n
+C4 x4 0 10f
+Mn5 x5 x4 0 0 nmod w=1u l=180n
+Mp5 x5 x4 vdd vdd pmod w=1.7u l=180n
+C5 x5 0 10f
+Mn6 x6 x5 0 0 nmod w=1u l=180n
+Mp6 x6 x5 vdd vdd pmod w=1.7u l=180n
+C6 x6 0 10f
+.tran to=10n maxstep=10n rtol=0.001 atol=1e-05
+.measure t20 v(x6) rise=1 level=0.36
+.measure t50 v(x6) rise=1 level=0.9
+.measure t80 v(x6) rise=1 level=1.44
+.measure charge i(Vdd) integral
+.measure rail1 v(x1) at=10n
+.measure rail2 v(x2) at=10n
+.measure rail3 v(x3) at=10n
+.measure rail4 v(x4) at=10n
+.measure rail5 v(x5) at=10n
+.measure rail6 v(x6) at=10n
+.end

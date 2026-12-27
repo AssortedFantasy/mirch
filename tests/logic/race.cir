@@ -1,0 +1,45 @@
+.model n nmos (level=1 vto=.45 kp=200u lambda=.04)
+.model p pmos (level=1 vto=-.5 kp=100u lambda=.025)
+Vdd vdd 0 1.8
+Vix x0 0 pwl(0 0 1000p 0 1100p 1.8 10n 1.8)
+Mnx1 x1 x0 0 0 n w=1u l=180n
+Mpx1 x1 x0 vdd vdd p w=1.7u l=180n
+Cx1 x1 0 10f
+Mnx2 x2 x1 0 0 n w=1u l=180n
+Mpx2 x2 x1 vdd vdd p w=1.7u l=180n
+Cx2 x2 0 10f
+Mnx3 x3 x2 0 0 n w=1u l=180n
+Mpx3 x3 x2 vdd vdd p w=1.7u l=180n
+Cx3 x3 0 10f
+Mnx4 x4 x3 0 0 n w=1u l=180n
+Mpx4 x4 x3 vdd vdd p w=1.7u l=180n
+Cx4 x4 0 10f
+Mnx5 x5 x4 0 0 n w=1u l=180n
+Mpx5 x5 x4 vdd vdd p w=1.7u l=180n
+Cx5 x5 0 10f
+Mnx6 x6 x5 0 0 n w=1u l=180n
+Mpx6 x6 x5 vdd vdd p w=1.7u l=180n
+Cx6 x6 0 10f
+Viy y0 0 pwl(0 0 965.977649087674p 0 1065.977649087674p 1.8 10n 1.8)
+Mny1 y1 y0 0 0 n w=1u l=180n
+Mpy1 y1 y0 vdd vdd p w=1.7u l=180n
+Cy1 y1 0 10f
+Mny2 y2 y1 0 0 n w=1u l=180n
+Mpy2 y2 y1 vdd vdd p w=1.7u l=180n
+Cy2 y2 0 10f
+Mny3 y3 y2 0 0 n w=1u l=180n
+Mpy3 y3 y2 vdd vdd p w=1.7u l=180n
+Cy3 y3 0 10f
+Mny4 y4 y3 0 0 n w=1u l=180n
+Mpy4 y4 y3 vdd vdd p w=1.7u l=180n
+Cy4 y4 0 10f
+Mny5 y5 y4 0 0 n w=1u l=180n
+Mpy5 y5 y4 vdd vdd p w=1.7u l=180n
+Cy5 y5 0 10f
+Mny6 y6 y5 0 0 n w=1u l=180n
+Mpy6 y6 y5 vdd vdd p w=1.7u l=180n
+Cy6 y6 0 40f
+.tran to=10n maxstep=10n rtol=.01 atol=.001
+.measure tx v(x6) rise=1 level=.9
+.measure ty v(y6) rise=1 level=.9
+.end

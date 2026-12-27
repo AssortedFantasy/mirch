@@ -1,0 +1,452 @@
+"""AC integration checks. Run python3 tests/ac/check.py [path/to/mirch]."""
+
+import cmath
+import json
+import math
+from pathlib import Path
+import random
+import subprocess
+import sys
+import tempfile
+
+
+MIRCH = Path(sys.argv[1] if len(sys.argv) > 1 else "out/mirch").resolve()
+
+
+def run(deck, incomplete=False, *, generic=False, method=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "test.cir"
+        path.write_text(deck + "\n.end\n", encoding="utf-8")
+        args = [MIRCH, "--generic", path] if generic else [MIRCH, path]
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=10)
+    if (proc.returncode == 0) == incomplete:
+        raise AssertionError(f"unexpected exit {proc.returncode}\n{deck}\n{proc.stdout}{proc.stderr}")
+    response = json.loads(proc.stdout)
+    status = "incomplete" if incomplete else "ok"
+    if response["status"] != status or response["solve"] != "ok":
+        raise AssertionError(f"{deck}\n{response}")
+    if method and response["stats"]["method"] != method:
+        raise AssertionError(f"expected {method}, got {response['stats']}")
+    return response["results"]
+
+
+def value(results, name, unit):
+    entry = results[name]
+    if entry["unit"] != unit or entry["status"] != "ok" or not math.isfinite(entry["value"]):
+        raise AssertionError(f"{name} expected a finite {unit} result, got {entry}")
+    return entry["value"]
+
+
+def close(name, actual, expected, limit):
+    if not abs(actual - expected) <= limit:
+        raise AssertionError(f"{name} got {actual}, expected {expected} within {limit}")
+
+
+def phasor(devices, omega, probe="v(out)", unit="V", **options):
+    results = run(f"""{devices}
+.ac freq={omega / math.tau:.17g}
+.measure re {probe} real
+.measure im {probe} imag""", **options)
+    return complex(value(results, "re", unit), value(results, "im", unit))
+
+
+def corner():
+    # The static offset must have no effect on the linear AC solution.
+    results = run(f"""Vin in 0 3 ac 1
+R1 in out 1k
+C1 out 0 1n
+.ac freq={1e6 / math.tau:.17g}
+.measure gain v(out) mag
+.measure lag v(out) phase
+.measure re v(out,in) real
+.measure im v(out,in) imag
+.measure ir i(Vin) real
+.measure ii i(Vin) imag""")
+    close("RC magnitude", value(results, "gain", "V"), math.sqrt(0.5), 1e-12)
+    close("RC phase", value(results, "lag", "deg"), -45, 1e-10)
+    for name in ("re", "im"):
+        close(f"voltage difference {name}", value(results, name, "V"), -0.5, 1e-12)
+    for name in ("ir", "ii"):
+        close(f"input current {name}", value(results, name, "A"), -5e-4, 1e-15)
+
+
+def near_short():
+    devices = "Vin in 0 ac 1\nR1 in out 1e-16\nR2 out 0 1"
+    for generic in (False, True):
+        result = run(devices + """
+.ac freq=1
+.measure i i(Vin) real
+.measure diff v(in,out) real
+.measure reversed v(out,in) real""", generic=generic, method="ac" if generic else "ac-tree")
+        close("stiff divider", value(result, "i", "A"), -1, 1e-14)
+        close("sub-ulp drop", value(result, "diff", "V"), 1e-16, 1e-30)
+        close("reversed sub-ulp drop", value(result, "reversed", "V"), -1e-16, 1e-30)
+
+    # Two parallel 2 nΩ resistors force the generic solve. Gathering
+    # coefficients lost part of a 100 Ω branch, despite a tiny matrix residual.
+    bridge = """V1 a 0 ac 1
+Ra a b 100
+Rb b c 2n
+Rc c b 2n
+Rd c out 100
+Rl out 0 1k"""
+    close("lost conductance", phasor(bridge, 1e3), 1e3/(1200+1e-9), 1e-10)
+
+
+def weak_returns():
+    # With at most 1e-12 A of bias the change in junction temperature
+    # and electrothermal feedback is negligible here. Each leg sees
+    # g = (I/2 + Is(T))/(kT/q) in series with one contact.
+    k = 1.380649e-23 / 1.602176634e-19
+    temp, nominal = 233.15, 300.15
+    saturation = 1e-14 * (temp/nominal)**3 * math.exp(1.11/k*(1/nominal-1/temp))
+    tests = [(0,1e-22,.209), (1e-17,1e-22,.209), (2e-16,1e-12,.209)]
+    # The contact must first carry 0.5 pA in DC and then 0.5 fA in AC.
+    tests += [(1e-12,1e-15,r) for r in (20e-6,2e-9,2e-13)]
+    for bias, amplitude, resistance in tests:
+        result = run(f"""Iload 0 bus DC {bias} AC {amplitude}
+Vprobe bus sense 0
+R1 sense a {resistance}
+R2 b bus {resistance}
+D1 a 0 cold
+D2 b 0 cold
+.model cold d is=1e-14 rth=325 cth=1u
+.temp -40
+.ac freq=1k
+.measure bus v(bus) real
+.measure drop v(bus,a) real
+.measure sense i(Vprobe) real""")
+        expected = amplitude/2 * (resistance + k*temp/(bias/2+saturation))
+        close("cold common voltage", value(result, "bus", "V"), expected, expected*1e-8)
+        close("cold contact drop", value(result, "drop", "V"),
+              resistance*amplitude/2, resistance*amplitude*1e-9)
+        close("cold probe", value(result, "sense", "A"), amplitude/2, amplitude*1e-9)
+
+    # Shift the return so the scalar retry must preserve the electrical
+    # difference while leaving the private thermal rise independent.
+    pair = """Vref ref 0 10
+Iload ref bus DC 1p AC 1f
+R1 bus a 20u
+R2 bus b 20u
+D1 a ref cold
+D2 b ref cold
+.model cold d is=1e-14 rth=325 cth=1u
+.temp -40"""
+    shifted = phasor(pair,math.tau*1e3,"v(bus,ref)")
+    expected = .5e-15 * (20e-6 + k*temp/(.5e-12+saturation))
+    close("raised thermal return",shifted,expected,expected*1e-8)
+
+    # A reference source terminates the weak return. A unilateral readout
+    # must see the same impedance as the uninstrumented input.
+    sensor = """R1 bus p 1m
+R2 p rail 100G
+Vref rail 0 0
+C1 p 0 1p
+Gbuf 0 out bus 0 1m
+Rload out 0 1k"""
+    z = .001 + 1/(1e-11 + 1j*math.tau*1e-12)
+    for a in (1e-22, 1e-15, 1e-10, 1.):
+        response = phasor(f"Iload 0 bus AC {a}\n{sensor}",math.tau)
+        close("sensor impedance", response/a, z, abs(z)*1e-11)
+    # An additional 1 Ohm return can make the full resistive component
+    # look well grounded while the local contact remains ill conditioned.
+    split = sensor.replace("Vref rail 0 0", "Rref rail 0 1").replace("p 1m", "p 1u")
+    expected = 1e-6 + 1/(1/(1e11+1) + 1j*math.tau*1e-12)
+    close("split return", phasor(f"Iload 0 bus AC 1f\n{split}",math.tau)/1e-15,
+          expected, abs(expected)*1e-11)
+    result = run(f"""Iload 0 bus tone(1f 1f 1 0)
+{sensor}
+.hb freq=1 harmonics=1
+.measure dc v(out) real
+.measure re v(out) real k=1
+.measure im v(out) imag k=1""", method="hb-linear")
+    close("sensor DC", value(result,"dc","V"), (1e11+.001)*1e-15, 1e-15)
+    close("sensor tone", complex(value(result,"re","V"),value(result,"im","V")),
+          z*1e-15, 1e-15)
+
+    # A coupling capacitor can erase the return even with no series R.
+    # Keep the tiny coupling drop. An actual floating pair stays singular.
+    floating = "I1 0 bus AC 1e-22\nC1 bus p 10u\n"
+    queries = ".ac freq=1\n.measure vr v(p) real\n.measure vi v(p) imag\n.measure drop v(bus,p) imag"
+    for shunt, g in (("",0.), ("R1 p 0 1e20",1e-20)):
+        result = run(f"{floating}C2 p 0 1e-21\n{shunt}\n{queries}")
+        expected = 1e-22 / (g+1j*math.tau*1e-21)
+        close("capacitive return", complex(value(result,"vr","V"), value(result,"vi","V")),
+              expected, abs(expected)*1e-12)
+        close("coupling drop", value(result,"drop","V"), -1e-22/(math.tau*1e-5), 1e-30)
+    proc = subprocess.run([MIRCH, "-"], text=True, capture_output=True, input=floating+queries+"\n")
+    if not proc.returncode or json.loads(proc.stdout).get("error", {}).get("code") != "E_SINGULAR":
+        raise AssertionError(f"floating capacitor accepted: {proc.stdout}")
+
+    # The solve and the check must both see a small net drive between
+    # opposing large independent sources.
+    drive = "I1 0 out AC 1\nI2 0 out AC 1e-22\nI3 out 0 AC 1\nR1 out 0 1"
+    close("net source", phasor(drive,1), 1e-22, 1e-35)
+    # A controlled device senses a voltage much smaller than an ulp of
+    # either input terminal, with neither pin at the output potential.
+    tiny = """Vin in 0 AC 1
+R1 in mid 1e-30
+R2 mid 0 1
+G1 0 out in mid 1
+R3 out 0 1"""
+    close("remote contact", phasor(tiny,1), 1e-30, 1e-43)
+
+
+def resonance():
+    # Include the Q=10000 case in docs/research/periodic.md. At resonance
+    # its tiny resistive drop is recovered beside 10000 V reactive voltages.
+    for resistance in (10, 0.01):
+        devices = f"""V1 in 0 0 ac 1
+L1 in mid 1u
+C1 mid out 100p
+R1 out 0 {resistance}"""
+        for omega in (1e8, 2e8):
+            expected = resistance / (resistance + 1j * (omega * 1e-6 - 1 / (omega * 1e-10)))
+            close(f"RLC R={resistance}, omega={omega}", phasor(devices, omega), expected, 1e-9)
+
+
+def controlled():
+    # Two-pole amplifier from docs/research/analog.md, with a gain-2
+    # output monitor. Flip from open to closed loop via the G1 input pin.
+    for feedback in (False, True):
+        devices = f"""V1 in 0 0 ac 1
+G1 0 x in {'y' if feedback else '0'} 100u
+R1 x 0 10Meg
+C1 x 0 100p
+G2 0 y x 0 1m
+R2 y 0 100k
+C2 y 0 100f
+E1 out 0 y 0 2"""
+        for omega in (math.tau * 0.1, 1e8):
+            denom = (1 + 1j * omega * 1e-3) * (1 + 1j * omega * 1e-8)
+            expected = 2e5 / (denom + (1e5 if feedback else 0))
+            close(f"feedback={feedback}, omega={omega}", phasor(devices, omega),
+                  expected, abs(expected) * 1e-10)
+
+
+def currents():
+    # Two simultaneous, opposed excitations give a net 1 mA injection.
+    devices = """Iin 0 out 0 ac 2m
+Iout out 0 0 ac 1m
+C1 out 0 1n"""
+    close("current drive", phasor(devices, 1e6), -1j, 1e-12)
+    results = run("""V1 in 0 0 ac 1
+R1 in out 1k
+.ac freq=1
+.measure missing v(out,out) phase
+.measure good v(out) mag""", incomplete=True)
+    missing = results["missing"]
+    if missing["status"] != "undefined_phase" or "value" in missing:
+        raise AssertionError(f"undefined phase at zero magnitude, got {missing}")
+    close("retained voltage", value(results, "good", "V"), 1, 1e-12)
+
+
+def biased_stage():
+    # Check the common-source stage against independent centered differences
+    # at two steps, then test the complex charge contribution at high frequency.
+    stage = """Vdd vdd 0 1.8
+R1 vdd out 2k
+M1 out in 0 0 nmod w=4u l=1u
+.model nmod nmos (level=1 kp=200u vto=0.45 lambda=0.1 cgd=1p)"""
+    def dc(v):
+        return value(run(f"{stage}\nV1 in 0 {v}\n.op\n.measure bias v(out)"), "bias", "V")
+
+    driven = f"{stage}\nV1 in 0 0.95 ac 1"
+    gain = phasor(driven, 1)
+    for h in (1e-3, 5e-4):
+        slope = (dc(0.95 + h) - dc(0.95 - h)) / (2*h)
+        close(f"biased MOS DC slope h={h}", gain, slope, 2e-6)
+    omega = 5e8
+    beta = 4 * 200e-6
+    gm = beta * 0.5 * (1 + 0.1 * dc(0.95))
+    gds = 0.5 * beta * 0.5**2 * 0.1
+    yc = 1j * omega * 1e-12
+    close("Miller capacitor", phasor(driven, omega), (yc - gm) / (5e-4 + gds + yc), 1e-7)
+
+
+def ladder():
+    # An independent sequence of impedance dividers also exercises sparse LU.
+    devices = ["V1 n0 0 0 ac 1"]
+    count = 256
+    for k in range(1, count + 1):
+        devices += [f"R{k} n{k-1} n{k} 1k", f"C{k} n{k} 0 1p"]
+    omega = 2e4
+    downstream, expected = 0, 1
+    for _ in range(count):
+        shunt = downstream + 1j * omega * 1e-12
+        ratio = 1 / (1 + 1000 * shunt)
+        downstream = shunt * ratio
+        expected *= ratio
+    for generic in (False, True):
+        response = phasor("\n".join(devices), omega, f"v(n{count})",
+                          generic=generic, method="ac" if generic else "ac-tree")
+        close(f"RC ladder generic={generic}", response, expected, 1e-9)
+
+
+def branched_tree():
+    # Reversed source, mixed edge types, shuffled devices and a cyclic edit.
+    devices = ["Vin 0 n0 0 ac 1"]
+    for k in range(1, 64):
+        parent = (k-1) // 2
+        edge, size = ("R", "100") if k % 3 else ("C", "3p")
+        devices += [f"{edge}{k} n{k} n{parent} {size}", f"Rs{k} 0 n{k} 10k"]
+    random.Random(708).shuffle(devices)
+    queries = """.ac freq=200Meg
+.measure ir i(Vin) real
+.measure ii i(Vin) imag
+.measure re v(n37,n22) real
+.measure im v(n37,n22) imag"""
+    for edit in ("", "Cextra n22 n37 2p"):
+        deck = "\n".join(devices + [edit, queries])
+        baseline = run(deck, generic=True, method="ac")
+        actual = run(deck, method="ac" if edit else "ac-tree")
+        for key, unit in (("ir", "A"), ("ii", "A"), ("re", "V"), ("im", "V")):
+            close(f"tree {edit} {key}", value(actual, key, unit),
+                  value(baseline, key, unit), 1e-11)
+
+
+def transmission():
+    # Matched 50-ohm source. The load reflects once, then the source absorbs.
+    # Include quarter-, half-, and full-wave cases, reversed receiving pins
+    # and a DC component, forcing the separate bias equations.
+    for load in (25, 50, 100):
+        for freq in (1e6, 250e6, 500e6, 1e9):
+            reverse = load == 25
+            deck = f"""Vin src 0 1 ac 1
+Rs src in 50
+T1 in 0 {'0 out' if reverse else 'out 0'} z0=50 td=1n
+Rl out 0 {load}"""
+            omega = math.tau * freq
+            expected = load / (50 + load) * cmath.exp(-1j * omega * 1e-9)
+            actual = phasor(deck, omega, method="ac-line")
+            close(f"line R={load}, f={freq}", actual, -expected if reverse else expected, 1e-12)
+
+
+def compact():
+    # Independent closed form over the two unedited runs. These inputs also
+    # exercise a pair of adjacent probes and typed indexed batch overrides.
+    path = Path(__file__).with_name("trillion.cir").resolve()
+    n = 10**12
+    h = 2 * cmath.asinh(cmath.sqrt(1j)/(2*n))
+
+    def uniform(k, v, i):
+        a = cmath.cosh(k*h)
+        b = cmath.sinh(k*h)/cmath.sinh(h)
+        d = 0.5j*b/n**2
+        return ((a+d)*v + 1e-9*b*i, 1e-15j*b*v + (a-d)*i)
+
+    restore = " ".join(f"bus[{k}].r=1n bus[{k}].c=1e-21" for k in (n//2, n//2+1))
+    cases = [("edited", ""), ("plain", restore), ("again", "")]
+    proc = subprocess.run([MIRCH, "--batch"], check=True, text=True, capture_output=True,
+                          input="".join(f"{name} {path} {overrides}\n" for name, overrides in cases))
+    for (name, overrides), line in zip(cases, proc.stdout.splitlines(), strict=True):
+        response = json.loads(line)
+        if (response["case"] != name or response["status"] != "ok" or
+                response["stats"]["method"] != "ac-cascade-tree"):
+            raise AssertionError(response)
+        result = response["results"]
+        v, i = uniform(n//2-1, 1, 0)
+        vn = v
+        for r, c in ([(1e-9, 1e-21)]*2 if overrides else [(10, 1e-11), (100, 2e-10)]):
+            vm = v
+            i += 1j*1e6*c*v
+            v += r*i
+        source, current = uniform(n//2-1, v, i)
+        for probe, voltage in (("mid", vm), ("next", vn), ("far", 1)):
+            close(f"{name} {probe}", value(result, probe, "V"), abs(voltage/source), 1e-12)
+        close(name + " phase", value(result, "phase", "deg"), math.degrees(cmath.phase(1/source)), 1e-10)
+        close(name + " current", complex(value(result, "ir", "A"), value(result, "ii", "A")),
+              -current/source, 1e-14)
+
+
+def loaded_taps():
+    # Compare against ordinary R,C devices, including a tap load, a return
+    # bridge between taps, an externally driven endpoint and a biased diode.
+    compact = """.param n=17
+.tap bus 11 n11
+.edit bus 8 r=90
+.cascade bus n0 n17 sections={n} r=20 c=8p
+.tap bus 3 n3
+.edit bus 17 c=100p
+.edit bus 1 c=2p r=30"""
+    flat = []
+    for k in range(1, 18):
+        r = {1: 30, 8: 90}.get(k, 20)
+        c = {1: 2, 17: 100}.get(k, 8)
+        flat += [f"R{k} n{k-1} n{k} {r}", f"C{k} n{k} 0 {c}p"]
+    ordinary = """Vin in 0 0.8 ac 1
+Rs in n0 35
+Rtap n3 0 2k
+Ctap n11 0 10p
+Rbridge n3 n11 200
+Rout n17 0 800
+Iback 0 n17 0 ac 2m
+.model dm d (is=1e-14)
+Dload n17 0 dm"""
+    for freq in (0.01, 1e6, 1e8):
+        probes = ("i(Vin)", "v(n3,n11)", "v(n17)")
+        query = f".ac freq={freq}\n" + "\n".join(
+            f".measure q{k}{mode} {probe} {mode}"
+            for k, probe in enumerate(probes) for mode in ("real", "imag"))
+        full = run("\n".join([ordinary, *flat, query]), generic=True)
+        reduced = run("\n".join([ordinary, compact, query]), method="ac-cascade")
+        for name, x in full.items():
+            close(f"{freq} Hz loaded tap {name}", value(reduced, name, x["unit"]),
+                  x["value"], 2e-9 if x["unit"] == "V" else 2e-11)
+
+
+def dense_taps():
+    # Every tap has an actual load. Numbering all voltages before all
+    # segment currents caused quadratic work in the initial LU approach.
+    n = 128
+    deck = ["Vin in 0 ac 1", "Rsrc in n0 50",
+            f".cascade bus n0 n{n} sections={n} r=10 c=1p"]
+    for k in range(1, n):
+        deck += [f".tap bus {k} n{k}", f"Rs{k} n{k} 0 10Meg"]
+    deck += [f"Cout n{n} 0 2p", ".ac freq=1Meg",
+             f".measure fv v(n{n}) imag", ".measure si i(Vin) real"]
+    v, i = 1, 2e-12j*math.tau*1e6
+    for k in range(n, 0, -1):
+        i += v * (1e-12j*math.tau*1e6 + (1e-7 if k < n else 0))
+        v += 10*i
+    vin = v + 50*i
+    for generic in (False, True):
+        result = run("\n".join(deck), generic=generic,
+                     method="ac-cascade" if generic else "ac-cascade-tree")
+        close("dense tap far voltage", value(result, "fv", "V"), (1/vin).imag, 1e-12)
+        close("dense tap source current", value(result, "si", "A"), (-i/vin).real, 1e-14)
+
+
+def invalid_compact():
+    base = "V1 a 0 ac 1\n.cascade bus a b sections=17 r=1k c=1p\n"
+    for extra in (".tap bus 17 b", ".edit bus 18 c=1", ".edit bus 3 r=0", ".tap unknown 1 n",
+                  ".tap bus 2 n\n.tap bus 2 m", ".edit bus 1 c=1p\n.edit bus 1 r=1"):
+        proc = subprocess.run([MIRCH, "-"], input=base + extra + "\n.ac freq=1e6\n",
+                              text=True, capture_output=True)
+        if not proc.returncode or json.loads(proc.stdout).get("status") != "invalid":
+            raise AssertionError(f"accepted {extra}: {proc.stdout}")
+    proc = subprocess.run([MIRCH, "-"], text=True, capture_output=True,
+                          input=base.replace("17", "1000000000000") + ".ac freq=1e9\n")
+    if not proc.returncode or json.loads(proc.stdout).get("error", {}).get("code") != "E_AC_RANGE":
+        raise AssertionError(f"silent transmission underflow: {proc.stdout}")
+
+
+if __name__ == "__main__":
+    try:
+        corner()
+        near_short()
+        weak_returns()
+        resonance()
+        controlled()
+        currents()
+        biased_stage()
+        ladder()
+        branched_tree()
+        transmission()
+        compact()
+        loaded_taps()
+        dense_taps()
+        invalid_compact()
+    except Exception:
+        print(f"Replay with python3 tests/ac/check.py {MIRCH}", file=sys.stderr)
+        raise

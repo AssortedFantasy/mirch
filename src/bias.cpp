@@ -1,0 +1,271 @@
+#include "bias.hpp"
+#include "compiled_plan.hpp"
+#include "level1_bias.hpp"
+#include "simulate.hpp"
+#ifdef MIRCH_BSIM4
+#include "../models/bsim4/bsim4.h"
+#endif
+
+#include <cmath>
+
+namespace mirch {
+namespace {
+
+[[noreturn]] void unsupported(const Device& d) {
+    throw Error("E_BIAS", d.origin + " " + d.name + " has no supported DC terminal readout.");
+}
+
+struct Layout {
+    const char* type;
+    vector<string> pins;
+};
+
+Layout layout(const Device& d) {
+    switch (d.kind) {
+    case Kind::R: return {"r",{"p","n"}};
+    case Kind::C: return {"c",{"p","n"}};
+    case Kind::K: return {"k",{}};
+    case Kind::L: return {"l",{"p","n"}};
+    case Kind::V: return {"v",{"p","n"}};
+    case Kind::I: return {"i",{"p","n"}};
+    case Kind::D: return {"d",{"p","n"}};
+    case Kind::G: return {"g",{"p","n","cp","cn"}};
+    case Kind::E: return {"e",{"p","n","cp","cn"}};
+    case Kind::T: return {"t",{"p1","n1","p2","n2"}};
+    case Kind::NMOS: return {"nmos",{"d","g","s","b"}};
+    case Kind::PMOS: return {"pmos",{"d","g","s","b"}};
+    case Kind::NPN: return {"npn",{"c","b","e","s"}};
+    case Kind::PNP: return {"pnp",{"c","b","e","s"}};
+    case Kind::Physics: {
+        if (!d.physics || !d.physics->model) unsupported(d);
+        const auto& law = *d.physics->model;
+        if (law.num_external_ports() != 2 || (law.num_internal_nodes() && law.id != "thermal_diode"))
+            unsupported(d);
+        return {law.id.c_str(),{"p","n"}};
+    }
+    }
+    unsupported(d);
+}
+
+// Y(s) = G + s C. Hold each external pin independently and eliminate
+// private nodes through first order in s. The private voltage response
+// X + s Z satisfies Gii X = -Gip and Gii Z = -(Cip + Cii X).
+// In particular a purely resistive gate contact has a *nonzero* input
+// capacitance even when its own charge row vanishes.
+struct Slopes {
+    long double g[4][4]{}, c[4][4]{};
+
+    explicit Slopes(const System& s) {
+        for (auto [r,k,v] : s.df) if (r<4 && k<4) g[r][k] += v;
+        for (auto [r,k,v] : s.dq) if (r<4 && k<4) c[r][k] += v;
+        int count = int(s.f.size())-4;
+        if (!count) return;
+        Entries internal;
+        for (auto [r,k,v] : s.df)
+            if (r>=4 && k>=4) internal.push_back({r-4,k-4,v});
+        Linear lu;
+        Stats work;
+        for (int p=0; p<4; ++p) {
+            Vec x(count), z(count);
+            for (auto [r,k,v] : s.df)
+                if (r>=4 && k==p) x[r-4] -= v;
+            if (p==0) lu.solve(internal,x,work);
+            else lu.resolve(x,work);
+            for (auto [r,k,v] : s.dq) {
+                if (r>=4) z[r-4] -= v * (k>=4 ? x[k-4] : double(k==p));
+                else if (k>=4) c[r][p] += (long double)v * x[k-4];
+            }
+            lu.resolve(z,work);
+            for (auto [r,k,v] : s.df) if (r<4 && k>=4) {
+                g[r][p] += (long double)v * x[k-4];
+                c[r][p] += (long double)v * z[k-4];
+            }
+        }
+    }
+};
+
+void transistor(const Device& d, const Vec& v, const System& s, BiasPoint& result) {
+    auto field = [&](const char* name, double value, const char* unit = "") {
+        result.fields.push_back({name,value,unit});
+    };
+    Slopes slope(s);
+    bool mos = d.kind==Kind::NMOS || d.kind==Kind::PMOS;
+    if (mos) {
+        if (d.physics && d.physics->model) result.law = d.physics->model->id;
+        else field("level",d.model.level);
+        field("l",d.l,"m");
+#ifdef MIRCH_OSDI
+        if (d.model.cmg()) field("nfin",d.nfin);
+        else
+#endif
+            field("w",d.w,"m");
+        if (result.law=="ekv_mos") field("m",d.mult);
+        field("vgs",v[1]-v[2],"V");
+        field("vds",v[0]-v[2],"V");
+        field("vbs",v[3]-v[2],"V");
+        if (d.model.level == 1) {
+            auto b = level1_bias(d,v);
+            field("vth",b.threshold,"V");
+            field("overdrive",b.over,"V");
+            field("vdsat",std::max(b.over,0.),"V");
+            result.region = b.over<=0 ? "cutoff" : std::abs(b.vds)<b.over ? "triode" : "saturation";
+            if (b.vds < 0) result.region = "reverse " + result.region;
+        }
+#ifdef MIRCH_BSIM4
+        if (d.model.level == 54) {
+            MirchBsim4Point b;
+            if (mirch_bsim4_point(d.bsim.get(),v.data(),&b))
+                throw Error("E_BIAS",d.name + " could not read intrinsic BSIM4 voltages.");
+            result.version = mirch_bsim4_version(d.bsim.get());
+            for (const auto& [name,value] : d.bsim_params) {
+                if (name=="nf") field("nf",value);
+                if (name=="m") field("m",value);
+            }
+            field("vth",b.vth,"V");
+            field("vdsat",b.vdsat,"V");
+            field("intrinsic_vds",b.vds,"V");
+            field("saturation_margin",std::abs(b.vds)-b.vdsat,"V");
+        }
+#endif
+        field("gds",slope.g[0][0],"S");
+        field("gmb",slope.g[0][3],"S");
+        field("cgs",-slope.c[1][2],"F");
+        field("cgd",-slope.c[1][0],"F");
+    } else {
+        field("area",d.value);
+        field("vbe",v[1]-v[2],"V");
+        field("vbc",v[1]-v[0],"V");
+        field("vce",v[0]-v[2],"V");
+        field("go",slope.g[0][0],"S");
+    }
+    field("gm",slope.g[0][1],"S");
+    if (mos && s.f[0]!=0) field("gm_over_id",slope.g[0][1]/s.f[0],"1/V");
+}
+
+} // namespace
+
+bool bipolar_contact(const Device& d) {
+    // expand_bipolar reserves parentheses outside the input grammar.
+    return d.kind == Kind::R && d.name.starts_with("r(");
+}
+
+BiasSolution::BiasSolution(const Circuit& c) : circuit(c), thermal(c.nodes), contact(c.nodes) {
+    if (!c.cascades.empty())
+        throw Error("E_BIAS","Distributed AC cascades have no DC terminal model.");
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::Physics) {
+            layout(d); // Check units of private states before solving.
+            if (d.physics_count) thermal.at(d.physics_start) = true;
+        }
+        if (bipolar_contact(d)) contact.at(d.pin[1]) = &d;
+    }
+    Stats stats;
+    if (!has_line(c)) x = op_refined(c,stats,wide);
+    else {
+        Vec near;
+        x = line_op(c,stats,near);
+        size_t k = 0;
+        line_current.resize(c.devices.size());
+        for (size_t i=0; i<c.devices.size(); ++i)
+            if (c.devices[i].kind == Kind::T) line_current[i] = near.at(k++);
+    }
+}
+
+BiasPoint BiasSolution::read(size_t index) const {
+    const auto& original = circuit.devices.at(index);
+    auto [type,pins] = layout(original);
+    BiasPoint result;
+    result.type = type;
+    if (pins.empty()) {
+        // Mutual coupling has no electrical terminals of its own.
+        result.fields.push_back({"k",original.value,""});
+        return result;
+    }
+
+    // Re-evaluate the solved device with one row per pin, so even tied
+    // or grounded terminals have individual currents and charge. Reuse
+    // its prepared model and *all* its private voltages at this bias.
+    Circuit local;
+    local.opt = circuit.opt;
+    local.devices.reserve(4); // one intrinsic device and up to three contacts
+    auto& d = local.devices.emplace_back(original);
+    Vec v;
+    DCNodes precise;
+    auto append = [&](int node) {
+        int row = int(v.size());
+        local.names.push_back(node < 0 ? "0" : circuit.names.at(node));
+        v.push_back(get(x,node));
+        if (!wide.v.empty() && node < circuit.nodes)
+            precise.v.push_back(node < 0 ? 0.L : wide.v.at(node));
+        return row;
+    };
+    bool bjt = d.kind == Kind::NPN || d.kind == Kind::PNP;
+    for (size_t j=0; j<pins.size(); ++j) {
+        int node = original.pin[j];
+        auto r = bjt && node>=0 ? contact[node] : nullptr;
+        d.pin[j] = append(r ? r->pin[0] : node);
+    }
+    // Include the elaborated contact network when computing both DC
+    // terminal currents and external slopes. Preserve the intrinsic Q.
+    if (bjt) for (int j=0; j<3; ++j) {
+        int node = original.pin[j];
+        if (node<0 || !contact[node]) continue;
+        auto& r = local.devices.emplace_back(*contact[node]);
+        r.pin[0] = j;
+        r.pin[1] = d.pin[j] = append(node);
+    }
+    auto remap = [&](int& start, int count) {
+        int old = start;
+        if (count) start = int(v.size());
+        for (int j=0; j<count; ++j) append(old+j);
+    };
+#ifdef MIRCH_BSIM4
+    remap(d.bsim_start,d.bsim_count);
+#endif
+#ifdef MIRCH_OSDI
+    remap(d.osdi_start,d.osdi_count);
+#endif
+    remap(d.physics_start,d.physics_count);
+    local.nodes = int(v.size());
+    if (d.branch>=0) d.branch = append(original.branch);
+    if (d.physics) {
+        d.physics = std::make_shared<PhysicsDeviceData>(*d.physics);
+        resolve_physics_pins(d,d.physics->resolved_pins);
+    }
+
+    System s;
+    if (d.kind == Kind::T) {
+        double i = line_current.at(index);
+        s.f = {i,-i,-i,i};
+        s.q.resize(4);
+    } else if (!precise.v.empty()) {
+        Vec currents;
+        stamp_refined(local,v,precise,s,currents);
+    } else stamp(local,v,0,s);
+    for (size_t j=0; j<pins.size(); ++j)
+        result.terminals.push_back({pins[j],local.names[j],v[j],s.f[j],s.q[j]});
+    if (!d.physics_count)
+        for (int j=int(pins.size()); j<local.nodes; ++j)
+            result.internal.push_back({{},local.names[j],v[j],s.f[j],s.q[j]});
+    if (bjt || d.kind == Kind::NMOS || d.kind == Kind::PMOS) {
+        try {
+            // Report the same source-centered bias used by the BSIM4
+            // evaluator. The absolute pin voltages above remain unchanged.
+            if (!precise.v.empty())
+                for (int j=0; j<local.nodes; ++j) v[j] = precise.drop(j,2);
+            transistor(d,v,s,result);
+        } catch (const Error& e) {
+            throw Error(e.code,d.name + " DC terminal derivatives failed. " + e.what());
+        }
+    } else {
+        auto drop = [&](int i, int j) { return precise.v.empty() ? v[i]-v[j] : precise.drop(i,j); };
+        result.fields.push_back({"v",drop(0,1),"V"});
+        if (pins.size()==4) result.fields.push_back({"v2",drop(2,3),"V"});
+        if (d.physics_count) result.fields.push_back({"rise",v[d.physics_start],"K"});
+    }
+    for (auto f : result.fields) if (!std::isfinite(f.value))
+        throw Error("E_BIAS",d.name + " nonfinite " + f.name + " at this operating point.");
+    return result;
+}
+
+} // namespace mirch

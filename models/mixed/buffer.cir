@@ -1,0 +1,23 @@
+* Bulk driver connected to a FinFET receiver, with resistive contacts
+Vbulk vdd 0 0.8
+Vfin rail 0 0.8
+Vin in 0 pulse(0 0.8 100p 30p 30p 350p 1n)
+Mfn out mid 0 0 nf l=30n nfin=3
+Mbp mid in vdd vdd pb w=2u l=180n nrs=1 nrd=1
+Mfp out mid rail rail pf l=30n nfin=5
+Mbn mid in 0 0 nb w=1u l=180n nrs=1 nrd=1
+.model nb nmos (level=54 version=4.8.3 vth0=0.32 u0=0.05 rsh=10)
+.model pb pmos (level=54 version=4.8.3 vth0=-0.32 u0=0.025 rsh=10)
+.model nf nmos (level=111 rdsmod=1 rgatemod=1 rgext=5)
+.model pf pmos (level=111 rdsmod=1 rgatemod=1 rgext=5)
+Cload out 0 2f
+Cmid mid 0 1f
+Cfeedback mid out 0.2f
+.tran to=850p maxstep=1p rtol=1e-5 atol=1e-8
+.measure driver_fall v(mid) fall=1 level=0.4
+.measure output_rise v(out) rise=1 level=0.4
+.measure output_fall v(out) fall=1 level=0.4
+.measure driver_rise v(mid) rise=1 level=0.4
+.measure bulk_charge i(Vbulk) integral
+.measure fin_charge i(Vfin) integral
+.end

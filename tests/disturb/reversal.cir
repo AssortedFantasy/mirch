@@ -1,0 +1,7 @@
+Vg g 0 PWL(0 0 1n 1.2)
+Vs s 0 PWL(0 1.2 1n 0)
+M1 q g s s n w=10u l=100n
+.model n nmos (level=1 kp=10m vto=1.1999)
+R1 q 0 100k
+C1 q 0 1f
+.tran to=1.1n rtol=1e-4 atol=1e-12

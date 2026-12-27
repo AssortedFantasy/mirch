@@ -1,0 +1,15 @@
+* BSIM4 inverter with 0.1 ohm resistors in both supply rails
+Vvrm vdd_src 0 1.2
+Rpkg_vdd vdd_src vdd_die 0.1
+Rpkg_vss vss_die 0 0.1
+Cdie vdd_die vss_die 200p
+Vdata in_bus 0 pulse(0 1.2 2n 60p 60p 1.8n 4n)
+Rin0 in_bus din0 5
+Mpn0 p0 din0 vss_die vss_die nch w=6u l=180n
+Mpp0 p0 din0 vdd_die vdd_die pch w=12u l=180n
+Cl0 p0 vss_die 100f
+.model nch nmos (level=54 version=4.8.3 vth0=0.40 u0=0.045)
+.model pch pmos (level=54 version=4.8.3 vth0=-0.40 u0=0.022)
+.tran to=6n maxstep=10p rtol=1e-5 atol=1e-8
+.measure p0_end v(p0) at=3n
+.end

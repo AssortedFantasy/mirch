@@ -1,0 +1,14 @@
+* A held driver, a wire, and the gate loads of a disabled CMOS stage.
+* 0.4 fF of drain-to-gate coupling drives the wire during a 1 V / ps ramp.
+Vdd d 0 1.2
+Vout out 0 pulse(0 1 1p 1p 1p 2p 10p)
+Rwire g 0 200
+Cwire g 0 2f
+.model n nmos (level=1 vto=1.5 kp=2e-4 cgs=0.5f cgd=0.2f)
+.model p pmos (level=1 vto=-1.5 kp=1e-4 cgs=0.5f cgd=0.2f)
+Mn out g 0 0 n w=1u l=180n
+Mp out g d d p w=2u l=180n
+.tran to=3p maxstep=2f rtol=1e-6 atol=1e-9
+.measure kick v(g) at=2p
+.measure decay v(g) at=3p
+.end

@@ -1,0 +1,10 @@
+* 100 mA current step across a 1 milliohm shunt on a 400 V bus.
+Vbus bus 0 400
+Isurge bus shunt pulse(0 100m 100n 10n 10n 1600n 2u)
+Rsense shunt bus 1m
+Rf shunt sense 1k
+Cf sense bus 100p
+.tran to=1.2u
+.measure trip v(sense,bus) rise=1 level=60u
+.measure early v(sense,bus) at=120n
+.end

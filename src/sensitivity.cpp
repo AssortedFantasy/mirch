@@ -1,0 +1,635 @@
+#include "sensitivity.hpp"
+#include "physics_partials.hpp"
+#include "feed_internal.hpp"
+#include "device_plan.hpp"
+#include "initial_tangent.hpp"
+#include "geometry_partials.hpp"
+#include "experiment_gradient.hpp"
+
+#include <cmath>
+
+namespace mirch {
+namespace {
+// The accepted SDIRK2 equations use increments in Q, with both Jacobians
+// of form G(x) + C(x)/(gamma*h). Charge gradients may vary at every stage.
+constexpr double gamma = 1 - 0.7071067811865475244;
+constexpr double ratio = (1 - gamma)/gamma;
+
+void check(bool valid, const string& message) {
+    if (!valid) throw Error("E_SENSITIVITY", message);
+}
+
+struct Design {
+    Sensitivity out;
+    detail::ExperimentGradient experiment;
+    struct Part { const Device* device; size_t column; };
+    vector<Part> parts;
+    vector<detail::PhysicsPartials> physics;
+    vector<bool> is_log;
+    bool has_tv_charge = false;
+    vector<detail::Geometry> geometry;
+    Design(const Circuit& c, bool compact_geometry, const CheckedEdit* edit) {
+        if (edit) out.edit = *edit;
+        check(c.cascades.empty() && (c.opt.analysis == Analysis::Op || c.opt.analysis == Analysis::Tran),
+              "Expected .op or .tran on explicit devices.");
+        check(!c.queries.empty(), "Request at least one measurement.");
+        for (const auto& q : c.queries)
+            check(q.metric == Metric::Value || q.metric == Metric::Integral ||
+                  q.metric == Metric::Rise || q.metric == Metric::Fall,
+                  q.name + " needs a sample, integral or directional crossing.");
+        for (auto& d : c.devices) {
+            size_t first = out.parameters.size();
+            auto add = [&](const string& field, double value, bool log_coord = true) {
+                out.parameters.push_back(d.name + "." + field);
+                out.nominal.push_back(value);
+                is_log.push_back(log_coord);
+            };
+            auto ir_fields = [&](const PhysicsDeviceData& data) {
+                const auto& m = *data.model;
+                for (const auto& [name, index] : data.exposed_params)
+                    add(name, data.params.at(index), false);
+                if (data.exposed_params.empty())
+                    for (size_t p=0; p<m.params.size(); ++p)
+                        if (m.params[p].differentiable) add(m.params[p].name, data.params.at(p), false);
+                physics.emplace_back(d,data,c.opt.temp_c,first);
+            };
+            switch (d.kind) {
+            case Kind::R:
+                // Bipolar model series resistances are internal unknowns,
+                // not independent component fields in the input.
+                if (d.name.starts_with("r(")) continue;
+                add("r", d.value);
+                break;
+            case Kind::C: case Kind::L:
+                check(d.source.wave == Wave::DC, d.name + " has no single storage parameter.");
+                add(d.kind == Kind::C ? "c" : "l", d.value);
+                break;
+            case Kind::NMOS: case Kind::PMOS:
+                if (d.model.level == 2 && d.physics && d.physics->model) {
+                    ir_fields(*d.physics);
+                    continue;
+                }
+                // Opaque models contribute all terminal and internal node
+                // derivatives through the circuit Jacobians. Only level 1
+                // exposes an analytic independent W/L partial here.
+                if (d.model.level != 1) {
+#ifdef MIRCH_BSIM4
+                    if (d.model.level == 54 && d.bsim) continue;
+#endif
+#ifdef MIRCH_OSDI
+                    if (d.model.uses_osdi() && d.osdi) continue;
+#endif
+                    throw Error("E_SENSITIVITY", d.name + " requires a prepared compact model.");
+                }
+                add("w", d.w);
+                add("l", d.l);
+                break;
+            case Kind::Physics:
+                if (d.physics && d.physics->model) {
+                    const auto& m = *d.physics->model;
+                    if (physics_model_props(m).has_time_varying_charge) {
+                        check(!c.opt.given, d.name + " needs init=op for moving storage derivatives.");
+                        has_tv_charge = true;
+                    }
+                    ir_fields(*d.physics);
+                    continue;
+                }
+                throw Error("E_SENSITIVITY",d.name+" needs a prepared physics model.");
+            case Kind::V: case Kind::I: case Kind::E: case Kind::G:
+                // A checked edit may change an independent DC source or
+                // controlled gain. Use SI coordinates, even at zero bias.
+                if (!edit || !edit->fields.contains(d.name+".value")) continue;
+                check(d.source.wave == Wave::DC, "Expected a constant source for "+d.name);
+                add("value",1);
+                break;
+            case Kind::D: {
+                if (!edit) continue;
+                auto data = make_shockley_diode_data(d, c.opt.temp_c);
+                for (int i = 0; i < data.model->temp_k_param; ++i) {
+                    string key = data.model->params[i].name;
+                    if (key == "n") key = "ideality";
+                    if (edit->fields.contains(d.name+"."+key)) data.exposed_params.emplace_back(key, i);
+                }
+                // TNOM changes one degree Celsius per kelvin. The public
+                // nominal value comes from the original checked binding.
+                if (!data.exposed_params.empty()) ir_fields(data);
+                continue;
+            }
+            case Kind::NPN: case Kind::PNP: continue;
+            default: throw Error("E_SENSITIVITY", "Unsupported device " + d.name);
+            }
+            parts.push_back({&d,first});
+        }
+        if (compact_geometry) {
+            detail::Geometry::Cache cache;
+            check(!c.has_parallel, "Compact geometry requires explicit independent devices.");
+            for (const auto& d : c.devices) {
+                if (d.kind != Kind::NMOS && d.kind != Kind::PMOS) continue;
+                if (d.model.level == 1 || d.physics) continue;
+                auto append = [&](bool width) {
+                    string field = d.name + (width ? ".w" : ".l");
+                    if (edit && !edit->fields.contains(field)) return;
+                    geometry.emplace_back(c,d,width,cache);
+                    out.parameters.push_back(field);
+                    out.nominal.push_back(width ? d.w : d.l);
+                    is_log.push_back(true);
+                };
+                if (d.model.level == 54) append(true);
+                append(false);
+            }
+            check(!geometry.empty(), "No compact MOS geometry to differentiate. Omit --compact-geometry.");
+            if (edit) out.compact_error.resize(c.queries.size());
+        }
+        check(edit || !out.parameters.empty(), "No independent R, L, C or level 1 geometry. "
+              "Use --compact-geometry to request numerical compact MOS partials.");
+        out.gradients.resize(c.queries.size());
+    }
+};
+
+struct Point {
+    double t;
+    Vec x, delta1, charge_step;
+};
+
+// Differentiate the exact same piecewise-linear observation as Meter, with
+// accepted times frozen. Sign and selection were resolved in the forward run.
+Vec weights(const vector<Point>& points, const Query& q, Result& r) {
+    Vec w(points.size());
+    if (r.status != "ok") return {};
+    if (q.metric == Metric::Value && q.at == 0) {
+        w[0] = 1;
+        return w;
+    }
+    const bool crossing = q.metric == Metric::Rise || q.metric == Metric::Fall;
+    if (crossing && (r.value == q.from || r.value == q.to)) {
+        r.status = "crossing_on_window_boundary";
+        return {};
+    }
+    for (size_t i = 1; i < points.size(); ++i) {
+        auto& a = points[i-1];
+        auto& b = points[i];
+        double h = b.t-a.t;
+        if (q.metric == Metric::Integral) {
+            double lo = std::max(a.t, q.from), hi = std::min(b.t, q.to);
+            if (hi <= lo) continue;
+            double s = ((lo-a.t)+(hi-a.t))/(2*h);
+            w[i-1] += (hi-lo)*(1-s);
+            w[i] += (hi-lo)*s;
+            continue;
+        }
+        if (crossing && q.from < b.t) {
+            // At a previous touch, a tiny edit can create or remove an
+            // arrival and thus change which event an ordinal selects.
+            double y = read(a.x,q);
+            if (a.t < q.from) y = std::lerp(y,read(b.x,q),(q.from-a.t)/h);
+            if (y == q.level) {
+                r.status = "ambiguous_crossing";
+                return {};
+            }
+        }
+        double t = crossing ? r.value : q.at;
+        if (t > b.t) continue;
+        double s = (t-a.t)/h;
+        double gain = 1;
+        if (crossing) {
+            double y = read(a.x,q), z = read(b.x,q);
+            if (s == 0 || s == 1 || z == y) {
+                r.status = "ambiguous_crossing";
+                return {};
+            }
+            gain = -h/(z-y);
+        }
+        w[i-1] = gain*(1-s);
+        w[i] = gain*s;
+        break;
+    }
+    return w;
+}
+
+class Reverse {
+    const Circuit& c;
+    Design& design;
+    DevicePlan plan{c};
+    System sys, single;
+    Linear linear;
+    Entries jac;
+    Vec terminals = Vec(4);
+    Circuit channel;
+    Vec drain;
+
+    // The level 1 channel current is proportional to W/L, even through
+    // reversal. Reuse the production device equation on isolated terminals.
+    double drain_current(const Device& d, const Vec& x) {
+        auto& dev = channel.devices[0];
+        dev.kind = d.kind;
+        dev.model = d.model;
+        dev.w = d.w;
+        dev.l = d.l;
+        for (int j=0; j<4; ++j) terminals[j] = get(x,d.pin[j]);
+        stamp(channel, terminals, 0, single);
+        return single.f[0];
+    }
+
+    void scatter(Vec& gradient, const Vec& x, const Vec& lambda, double alpha,
+                 const Vec& cap_delta, const Vec* initial_currents = nullptr) {
+        size_t cap = 0, mos = 0;
+        for (auto [d,k] : design.parts) {
+            int p = d->pin[0], n = d->pin[1];
+            double flow = get(lambda,p) - get(lambda,n);
+            if (d->kind == Kind::R) {
+                gradient[k] += flow * ((get(x,p)-get(x,n))/d->value);
+            } else if (d->kind == Kind::C) {
+                if (initial_currents) gradient[k] -= flow * initial_currents->at(cap++);
+                else if (alpha)
+                    gradient[k] -= flow * alpha * d->value * (get(cap_delta,p)-get(cap_delta,n));
+            } else if (d->kind == Kind::L) {
+                if (alpha) gradient[k] += lambda[d->branch]*alpha*d->value*cap_delta[d->branch];
+            } else if (d->kind == Kind::V || d->kind == Kind::I) {
+                gradient[k] += d->kind == Kind::V ? lambda[d->branch] : -flow;
+            } else if (d->kind == Kind::E || d->kind == Kind::G) {
+                double control = get(x,d->pin[2]) - get(x,d->pin[3]);
+                gradient[k] += (d->kind == Kind::E ? lambda[d->branch] : -flow)*control;
+            } else if ((d->kind == Kind::NMOS || d->kind == Kind::PMOS) && d->model.level == 1) {
+                double term = (get(lambda,p)-get(lambda,d->pin[2])) * drain[mos++];
+                gradient[k] -= term;
+                gradient[k+1] += term;
+            }
+        }
+    }
+
+    void prepare(const Vec& x, double t, double alpha, const InitialTangent* initial = nullptr) {
+        // Re-evaluate the two physical stage states once per block of
+        // observations. Retain duplicate entries and hidden node equations.
+        if (!initial || design.experiment.moving_initial()) plan.evaluate(x,t,sys);
+        jac.clear();
+        for (auto e : initial ? initial->jacobian : sys.df)
+            jac.push_back({e.col,e.row,e.value});
+        if (alpha)
+            for (auto e : sys.dq) jac.push_back({e.col,e.row,alpha*e.value});
+        for (auto& g : design.geometry) g.evaluate(x);
+        drain.clear();
+        for (auto [d,k] : design.parts)
+            if ((d->kind == Kind::NMOS || d->kind == Kind::PMOS) && d->model.level == 1)
+                drain.push_back(drain_current(*d,x));
+    }
+
+    // Carry the multiplier of Q(x), not of x. Only the NEXT reverse
+    // iteration has the charge Jacobian at the right physical endpoint.
+    struct Objective {
+        size_t index;
+        Vec weights, first, second;
+        bool active = false;
+        vector<detail::Estimate> partials;
+    };
+
+    void block(const vector<Point>& points, const InitialTangent& tangent,
+               vector<Objective>& rows) {
+        auto& out = design.out;
+        Vec x1(c.size());
+        double next_alpha = 0;
+        for (size_t j = points.size(); j-- > 0;) {
+            // A fixed initial state annihilates the implicit Q pullback.
+            // For a linked initial value, carry it through the constrained
+            // initial Jacobian to the defining voltage or current instead.
+            const auto* initial = !j && c.opt.given ? &tangent : nullptr;
+            const bool history = !initial || design.experiment.moving_initial();
+            if (std::none_of(rows.begin(),rows.end(),[&](const Objective& r) {
+                return r.weights[j] != 0 || (r.active && history);
+            })) continue;
+            const auto& end = points[j];
+            double alpha = j ? 1/(gamma*(end.t - points[j-1].t)) : 0;
+            prepare(end.x,end.t,alpha,initial);
+            bool factored = false;
+            auto solve = [&](Vec& rhs) {
+                if (factored) linear.resolve(rhs,out.reverse);
+                else linear.solve(jac,rhs,out.reverse);
+                factored = true;
+            };
+            for (auto& r : rows) {
+                if (!r.active && !r.weights[j]) continue;
+                auto& adj = r.second;
+                adj.assign(initial ? initial->size : c.size(),0.);
+                if (r.active && history)
+                    for (auto e : sys.dq) adj[e.col] += next_alpha * e.value * r.first[e.row];
+                const auto& q = c.queries[r.index];
+                if (q.index >= 0) adj[q.index] += r.weights[j];
+                if (q.negative >= 0) adj[q.negative] -= r.weights[j];
+                double gain = r.active ? next_alpha : 0;
+                r.active = std::any_of(adj.begin(),adj.end(),[](double v){ return v != 0; });
+                if (r.active) solve(adj);
+                // Include the next step's Q0 partial even if its state
+                // projection vanishes at a fixed-voltage terminal.
+                for (size_t k=0; k<design.geometry.size(); ++k)
+                    design.geometry[k].project(r.partials[k],adj,alpha,r.first,gain);
+                for (auto& p : design.physics)
+                    p.project(out.gradients[r.index],end.x,end.t,adj,alpha,r.first,gain);
+                if (!r.active) continue;
+                if (initial) design.experiment.initial_contribution(r.index,adj,tangent);
+                scatter(out.gradients[r.index],end.x,adj,alpha,end.charge_step,
+                        initial ? &initial->capacitor_currents : nullptr);
+            }
+            if (!j || !factored) continue;
+
+            // Differentiate Q1-Q0 and (Q2-Q0) - ratio*(Q1-Q0).
+            // In particular A1^T lambda1 = ratio*alpha*C1^T lambda2,
+            // where C1 is evaluated at stage one (t1 = t_prev + gamma*h for Q(x,t)).
+            for (int i=0; i<c.size(); ++i) x1[i] = points[j-1].x[i] + end.delta1[i];
+            double t1 = design.has_tv_charge ? (points[j-1].t + gamma*(end.t - points[j-1].t)) : end.t;
+            prepare(x1,t1,alpha);
+            factored = false;
+            for (auto& r : rows) if (r.active) {
+                auto& first = r.first;
+                first.assign(c.size(),0.);
+                for (auto e : sys.dq)
+                    first[e.col] += ratio*alpha*e.value*r.second[e.row];
+                solve(first);
+                for (size_t k=0; k<design.geometry.size(); ++k)
+                    design.geometry[k].project(r.partials[k],first,alpha,r.second,ratio*alpha);
+                for (auto& p : design.physics)
+                    p.project(out.gradients[r.index],x1,t1,first,alpha,r.second,ratio*alpha);
+                scatter(out.gradients[r.index],x1,first,alpha,end.delta1);
+                for (int i=0; i<c.size(); ++i) first[i] += (1-ratio)*r.second[i];
+            }
+            next_alpha = alpha;
+        }
+        size_t col = out.nominal.size() - design.geometry.size();
+        for (const auto& r : rows) for (size_t k=0; k<design.geometry.size(); ++k) {
+            out.gradients[r.index][col+k] = design.geometry[k].checked(
+                r.partials[k], c.queries[r.index].name, out.values[r.index].value);
+            if (!out.compact_error.empty()) {
+                long double gain = std::abs(out.edit.fields.at(out.parameters[col+k])) / out.nominal[col+k];
+                out.fractional_gain = std::max(out.fractional_gain,gain);
+                out.compact_error[r.index] += gain * r.partials[k].disagreement;
+            }
+        }
+    }
+
+public:
+    Reverse(const Circuit& circuit, Design& vars) : c(circuit), design(vars) {
+        channel.nodes = 4;
+        channel.names.resize(4);
+        channel.devices.emplace_back().pin = {0,1,2,3};
+    }
+
+    void solve(const vector<Point>& points, const InitialTangent& tangent) {
+        auto& out = design.out;
+        vector<Objective> rows;
+        // Limit additional weight and state storage for large query lists.
+        constexpr size_t batch = 16;
+        for (size_t i=0; i<c.queries.size(); ++i) {
+            Vec w = weights(points,c.queries[i],out.values[i]);
+            if (w.empty()) continue;
+            design.experiment.observation(i,points,c.queries[i],out.values[i]);
+            out.gradients[i].assign(out.nominal.size(),0.);
+            rows.push_back({i,std::move(w),{},{},false,vector<detail::Estimate>(design.geometry.size())});
+            if (rows.size() == batch) {
+                block(points,tangent,rows);
+                rows.clear();
+            }
+        }
+        if (!rows.empty()) block(points,tangent,rows);
+        for (auto& gradient : out.gradients) for (size_t i=0; i<gradient.size(); ++i) {
+            if (design.is_log[i]) gradient[i] /= out.nominal[i];
+            check(std::isfinite(gradient[i]), "Nonfinite derivative for " + out.parameters[i]);
+        }
+    }
+};
+
+// The active wave of a feed-forward gate carries four different RK stage
+// voltages on every tick. A child can contribute to any of those stages.
+// Constant continuation past the final tick depends on the final voltage.
+struct DualStep {
+    double y[4]{};
+    double slope = 0;
+};
+struct Channel {
+    feed_detail::Mos mos{};
+    size_t width = 0;
+    struct Partial { double current, gm, gds; };
+    Partial eval(double gate, double drain) const {
+        double over = gate - mos.threshold;
+        if (over <= 0) return {};
+        double v = std::min(over,drain);
+        double base = mos.beta * v * (over-.5*v);
+        double scale = 1 + mos.lambda*drain;
+        return {base*scale, mos.beta*v*scale, mos.beta*(over-v)*scale + mos.lambda*base};
+    }
+};
+
+struct Gate {
+    Channel n, p;
+    double cap = 0;
+    vector<size_t> loads;
+    vector<DualStep> dual; // includes the terminal sample
+};
+
+class FeedReverse {
+    const FeedTape& tape;
+    const FeedGrid& grid;
+    Sensitivity& out;
+    vector<int> by_pin;
+    vector<Gate> gates;
+    int supply = -1;
+
+    // Pull a voltage sample or an event time back through the monotone
+    // cubic used by feed_tape. Account for the secant limiter if active.
+    bool seed(int pin, double t, double sign, bool edge) {
+        if (pin < 0 || by_pin[pin] < 0) return true; // ideal source
+        int j = by_pin[pin];
+        auto& w = tape.gates[j].wave;
+        auto& y = gates[j].dual;
+        if (t <= grid.time(w.first)) return !edge;
+        if (t >= grid.time(w.end())) {
+            y.back().y[0] += sign;
+            return !edge;
+        }
+        int k = w.first, hi = w.end();
+        while (hi-k > 1) {
+            int m = k+(hi-k)/2;
+            if (t < grid.time(m)) hi = m;
+            else k = m;
+        }
+        auto a = w.at(k), b = w.at(k+1);
+        double h = grid.time(k+1)-grid.time(k);
+        double u = (t-grid.time(k))/h;
+        double v = 1-u, dy = b.y[0]-a.y[0];
+        double ratio0 = dy ? h*a.slope/dy : 0;
+        double ratio1 = dy ? h*b.slope/dy : 0;
+        if (edge) {
+            double slope = dy*(6*u*v + v*(1-3*u)*std::clamp(ratio0,0.,3.) +
+                               u*(3*u-2)*std::clamp(ratio1,0.,3.));
+            if (slope == 0 || u <= 0 || u >= 1) return false;
+            sign *= -h/slope;
+        }
+        double c0 = sign*u*v*v, c1 = -sign*u*u*v;
+        double b1 = sign*u*u*(3-2*u);
+        if (ratio0 >= 3) b1 += 3*c0;
+        else if (ratio0 > 0) y[k-w.first].slope += h*c0;
+        if (ratio1 >= 3) b1 += 3*c1;
+        else if (ratio1 > 0) y[k+1-w.first].slope += h*c1;
+        y[k-w.first].y[0] += sign-b1;
+        y[k+1-w.first].y[0] += b1;
+        return true;
+    }
+
+    void pull_gate(int j, Vec& grad, double charge) {
+        auto& gate = gates[j];
+        auto& entry = tape.gates[j];
+        auto& wave = entry.wave;
+        auto& drive = entry.parent < 0 ? tape.input : tape.gates[entry.parent].wave;
+        double pn = 0, pp = 0, pc = 0;
+        // One scalar balance f = (Ip-In)/C. The current entering the
+        // supply is -Ip. Track log derivatives for W, L and the total C.
+        auto local = [&](int k, int s, double u, double y, double df, double dq) {
+            auto p = gate.p.eval(grid.rail-u,grid.rail-y);
+            auto n = gate.n.eval(u,y);
+            double dp = df/gate.cap - dq, dn = -df/gate.cap;
+            pp += dp*p.current;
+            pn += dn*n.current;
+            pc -= (df/gate.cap)*(p.current-n.current);
+            if (entry.parent >= 0 && k >= drive.first) {
+                auto& parent = gates[entry.parent].dual;
+                double du = dn*n.gm-dp*p.gm;
+                if (k < drive.end()) parent[k-drive.first].y[s] += du;
+                else parent.back().y[0] += du;
+            }
+            return dn*n.gds-dp*p.gds;
+        };
+        const auto& terminal = gate.dual.back();
+        double adj = terminal.y[0];
+        if (terminal.slope)
+            adj += local(wave.end(),0,drive.at(wave.end()).y[0],wave.final,terminal.slope,0);
+        for (int k=wave.end()-1; k>=wave.first; --k) {
+            const auto& stage = wave.steps[k-wave.first];
+            const auto& dual = gate.dual[k-wave.first];
+            const auto input = drive.at(k);
+            double h = grid.time(k+1)-grid.time(k);
+            double next = adj, carry = 0;
+            for (int s=3; s>=0; --s) {
+                double weight = (s == 0 || s == 3) ? h/6 : h/3;
+                double df = weight*next + carry + (s == 0 ? dual.slope : 0);
+                double dy = dual.y[s] + local(k,s,input.y[s],stage.y[s],df,weight*charge);
+                adj += dy;
+                carry = dy * (s == 3 ? h : h/2);
+            }
+        }
+        grad[gate.n.width] = pn;
+        grad[gate.n.width+1] = -pn;
+        grad[gate.p.width] = pp;
+        grad[gate.p.width+1] = -pp;
+        for (size_t k : gate.loads) grad[k] = pc*(out.nominal[k]/gate.cap);
+    }
+
+public:
+    FeedReverse(const Circuit& c, const FeedTape& tape, Sensitivity& answer)
+        : tape(tape), grid(tape.grid), out(answer), by_pin(c.nodes,-1), gates(tape.gates.size()) {
+        for (size_t j=0; j<gates.size(); ++j) {
+            by_pin[tape.gates[j].out] = int(j);
+            out.records += tape.gates[j].wave.steps.size();
+        }
+        size_t k = 0;
+        for (auto& d : c.devices) {
+            if (d.kind == Kind::V) {
+                if (d.pin[0] == tape.supply) supply = d.branch;
+            } else if (d.kind == Kind::C) {
+                Gate& g = gates.at(by_pin.at(std::max(d.pin[0],d.pin[1])));
+                g.cap += d.value;
+                g.loads.push_back(k++);
+            } else {
+                Gate& g = gates.at(by_pin.at(d.pin[0]));
+                bool nmos = d.kind == Kind::NMOS;
+                (nmos ? g.n : g.p) = {{d.model.kp*(d.w/d.l),nmos ? d.model.vto : -d.model.vto,
+                                      d.model.lambda},k};
+                k += 2;
+            }
+        }
+        check(k == out.nominal.size() && supply >= 0, "Invalid feed tape parameter map.");
+    }
+
+    void solve(size_t i, const Query& q) {
+        auto& r = out.values[i];
+        if (r.status != "ok") return;
+        for (size_t j=0; j<gates.size(); ++j)
+            gates[j].dual.assign(tape.gates[j].wave.steps.size()+1,{});
+        if (!q.current) {
+            bool edge = q.metric == Metric::Rise || q.metric == Metric::Fall;
+            double t = edge ? r.value : q.at;
+            if (edge && (t == q.from || t == q.to)) {
+                r.status = "crossing_on_window_boundary";
+                return;
+            }
+            if (!seed(q.index,t,1,edge) || !seed(q.negative,t,-1,edge)) {
+                r.status = "ambiguous_crossing";
+                return;
+            }
+        }
+        Vec& grad = out.gradients[i];
+        grad.assign(out.nominal.size(),0);
+        double charge = q.current && q.index == supply ? 1 : 0;
+        for (size_t j=gates.size(); j-- > 0;) pull_gate(int(j),grad,charge);
+        for (size_t k=0;k<grad.size();++k) {
+            grad[k] /= out.nominal[k];
+            check(std::isfinite(grad[k]), "Nonfinite derivative for " + out.parameters[k]);
+        }
+    }
+};
+} // namespace
+
+void Sensitivity::check_projection(size_t result, const string& observation) const {
+    if (compact_error.empty() || values.at(result).status != "ok") return;
+    auto accept = [&](const vector<Vec>& rows) {
+        return compact_error.at(result) <= .002L*std::abs(rows.at(result).at(0))
+             + 1e-10L*std::abs(values.at(result).value)*fractional_gain;
+    };
+    if (!accept(gradients) || (!fixed_gradients.empty() && !accept(fixed_gradients)))
+        throw Error("E_SENSITIVITY",edit.name+" has inconsistent combined compact derivatives for "+observation);
+}
+
+Sensitivity sensitivity(const Circuit& c, bool directed, bool compact_geometry,
+                        const ExperimentLinks* links, const CheckedEdit* edit) {
+    check(!c.prebias, "Prebias needs derivatives of the solved clamp currents.");
+    check(!directed || !compact_geometry,"Compact geometry requires general sensitivity.");
+    check(!edit || links, "A binding direction requires a checked experiment.");
+    Design design(c, compact_geometry, edit);
+    auto& out = design.out;
+    InitialTangent tangent;
+    design.experiment.bind(c,links,out,directed,tangent);
+    if (directed && c.opt.analysis == Analysis::Tran) {
+        FeedTape tape;
+        check(feed_tape(c,out.values,out.forward,tape),
+              "Directed gate analysis unavailable for this deck or step limit. Use the general path.");
+        FeedReverse reverse(c,tape,out);
+        for (size_t i=0; i<c.queries.size(); ++i) reverse.solve(i,c.queries[i]);
+        design.experiment.complete(out);
+        return std::move(out);
+    }
+    Meter meter(c);
+    vector<Point> points;
+    Vec delta, charge_step;
+    auto observe = [&](double t, const Vec& x) {
+        meter.sample(t,x);
+        points.push_back({t,x,std::move(delta),std::move(charge_step)});
+    };
+    if (c.opt.analysis == Analysis::Op) {
+        observe(0, op(c,out.forward));
+        out.forward.method = "op";
+    } else {
+        transient_stages(c,observe,out.forward,
+            [&](double, const Vec& last, const Vec& first) {
+                // Subtracting stored endpoints loses charge increments below
+                // one ulp of the bias even when their derivative is resolvable.
+                delta = first;
+                charge_step.resize(c.size());
+                for (int i=0; i<c.size(); ++i) charge_step[i] = last[i] - ratio*first[i];
+            }, &tangent);
+    }
+    out.values = meter.finish();
+    out.records = points.size();
+    Reverse reverse(c, design);
+    reverse.solve(points,tangent);
+    design.experiment.complete(out);
+    if (!out.compact_error.empty())
+        for (size_t i=0; i<c.queries.size(); ++i) out.check_projection(i,c.queries[i].name);
+    return std::move(out);
+}
+} // namespace mirch

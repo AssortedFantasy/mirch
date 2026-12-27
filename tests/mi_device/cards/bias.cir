@@ -1,0 +1,4 @@
+* Local card parameters use the native library's own scale rules.
+.param threshold=0.4
+.model N-device.1 nmos (level=1 vto={threshold} kp=200u lambda=.04)
+.model junction d (is=2p n=1.5)

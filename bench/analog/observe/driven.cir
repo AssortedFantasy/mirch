@@ -1,0 +1,7 @@
+V1 u 0 1
+C1 z 0 1p ic=0
+R1 z u 1k
+I1 z 0 pwl(0 0 1n 0 1.2n 2m 2n 2m)
+.tran to=2n init=given rtol=.001
+.measure pulse v(z) rise=1 level=.5
+.measure clear v(z) rise=1 level=.8

@@ -1,0 +1,148 @@
+# Linear systems
+
+From the repository root, build with the same C++20 compiler as Mirch.
+Both tests are silent without arguments.
+
+```sh
+mkdir -p out
+g++ -std=c++20 -O3 -Isrc tests/linear/test.cpp src/linear.cpp -o out/test-linear
+g++ -std=c++20 -O3 -Isrc tests/linear/mesh.cpp src/linear.cpp -o out/test-mesh
+out/test-linear
+out/test-mesh
+```
+
+The tiny dense and sparse cases exercise changing pivots, a singular
+intermediate system, compensating duplicate stamps, homogeneous constraints
+and low-rank edits. An 80-row version of the [three-node shunt
+trial](../../docs/research/sparse.md) pads the circuit with independent
+unit diagonals. The center edit changes one pivot, an end edit changes two,
+and both change all three active voltages. A separate test covers a
+50,000-node ladder sharing an ideal supply.
+
+The sparse solver caches the entire triangular dependency graph, including
+structurally present zeros. A change reaches later columns through their
+upper factor entries. A weak saved pivot forces a fresh factorization. A
+failed residual check triggers refinement and a fresh factorization if
+replaying. The largest accepted componentwise backward error on the assembled
+matrix is available in solver statistics. A small backward error alone cannot
+guarantee accurate current through a near-short.
+
+## Zero updates behind a voltage source
+
+At a settled input, an ideal source imposes an exact zero Newton
+correction. A quiet resistor ladder behind it can still receive a tiny
+nonzero update from pivoting. In an extracted flip-flop the resulting
+componentwise backward error at a clock tap was 1.
+
+After a failed residual check the solver first propagates exact zeros
+through singleton equations. The remaining homogeneous rows can contain
+a square block driven only by those zeros. Starting with columns whose
+same-index row is unavailable or driven, propagate possible nonzeros
+through the matrix. The unvisited block is closed. It must be nonsingular
+when the factored system is nonsingular, so its solution is zero. The
+solver rechecks **every** original equation after applying this result.
+
+The five-unknown regression in [test.cpp](test.cpp) has two quiet nodes
+joined by a 20 S link behind a pinned supply. Padding forces sparse
+ordering. The previous solver reported a backward error of 0.843 in
+row 2. Adding a 0.1 fA drive must restore both small, nonzero responses
+with the same factors.
+
+## The perimeter trap
+
+Ordering only by increasing degree eliminates the edge of a rectangular grid
+before its interior. Eliminating an entire long edge can couple almost every
+node of the adjacent row to every other. Instead, two breadth-first walks
+pick a median level and hold it back while recursively ordering each side.
+This separates nearest-neighbor grids even with shuffled numbering.
+Disconnected subgraphs, very broad levels and paths keep degree order.
+The heuristic can still fill badly on irregular graphs. Unsymmetric entries
+may bypass a separator and numerical pivoting can change the effective order.
+
+Compare the current solver with a copy using only the initial degree order.
+Each node has a 1 S shunt, 1 S links to its neighbors and a 1 A injection.
+Increasing the center shunt and injection by 0.5 S and 0.5 A preserves every
+1 V solution. The executable checks every node to 10 pV before reporting.
+Use a virtual memory limit for degree order, especially on thin strips.
+
+After the build above, disable the second ordering pass on a copy in
+`out/`. The small cases below keep both the solver and the mesh driver
+identical apart from that change. The command checks the source before
+editing so a changed guard cannot silently produce two identical builds.
+
+```sh
+(
+set -e
+python3 - <<'PY'
+from pathlib import Path
+source = Path("src/linear.cpp").read_text()
+guard = "if (n >= 128 && a.row.size()*2 >= size_t(n)*7) {"
+if source.count(guard) != 1:
+    raise SystemExit("ordering changed, inspect Sparse::factor")
+Path("out/degree.cpp").write_text(source.replace(guard, "if (false) {"))
+PY
+g++ -std=c++20 -O3 -Isrc tests/linear/mesh.cpp out/degree.cpp -o out/test-degree
+for solver in out/test-degree out/test-mesh
+do
+    (ulimit -v 524288 && "$solver" 64)
+    (ulimit -v 524288 && "$solver" 4 256)
+done
+)
+```
+
+Try to predict the edit time from the number of changed columns. On
+the 4 × 256 strip with GCC 13.3, the solver revisited **more**
+columns than degree order (517 vs 253) yet spent less time on the edit
+(0.047 vs 34.6 ms in one run). A narrow column can cost much less to
+update. Compare the square too. The column counts there went the other
+way (95 vs 1,891). These observations test the choice of metric. The
+run used the commands above on Linux x86-64 with sources at `4a4a050`
+(SHA-256 prefixes `efb0a8599b6c` for `src/linear.cpp` and `d5fd174af265`
+for `tests/linear/mesh.cpp`).
+
+The [historical comparison](../../docs/history.md) used a separate
+degree solver from `3a25c59`, larger meshes and GCC 13.3 on Linux
+x86-64. Times cover `Linear::solve` only. Peak RSS covers the test
+process. These single observations motivate the ordering and carry no
+end-to-end speed claim.
+
+| Dimensions | Order | First solve | Center edit | Changed pivots | Peak RSS (KiB) | Worst backward error |
+|---|---|---:|---:|---:|---:|---:|
+| 128 × 128 | Degree | 7,387 ms | 2,294 ms | 7,875 | 332,848 | 1.32e−15 |
+| 128 × 128 | Separators | 85.6 ms | 11.9 ms | 191 | 27,596 | 1.87e−15 |
+| 4 × 16,384 | Degree | Allocation failed | — | — | 314,724 | — |
+| 4 × 16,384 | Separators | 44.0 ms | 5.5 ms | 57 | 42,964 | 3.78e−16 |
+
+An earlier uncapped degree run on the thin strip was stopped after peak RSS
+exceeded 9 GiB. The historical capped run failed allocation instead.
+
+The optional third argument shuffles unknown indices while preserving
+connectivity. This exposes ordering sensitivity even on a regular grid.
+With seeds 1 through 4 on the same build, all solution checks passed but
+the first solve on the shuffled square took 271–365 ms and the center edit
+revisited 85–177 columns. The strip took 60–62 ms initially and the edit
+revisited 1–49 columns. See whether a different separator choice can cut
+that sensitivity. The exact shuffle can vary by standard library.
+
+```sh
+for seed in 1 2 3 4
+do
+    out/test-mesh 128 128 "$seed"
+    out/test-mesh 4 16384 "$seed"
+done
+```
+
+## Subnormal rounding
+
+A nominally quiet SRAM node can decay to a subnormal voltage during
+Newton correction. For the smallest binary64 quantum u, even the scalar
+system 3x = 4u has a best representable solution x = u with relative
+backward error 1/7. Shrinking the time step cannot fix this.
+
+After refinement, on platforms with extended exponent range, a failing
+row of scale at most 10⁻³⁰⁰ may exceed its relative budget by at most
+(u/2) times the sum of |aᵢⱼ| over subnormal or zero xⱼ. Larger residuals
+and all larger-scale rows still fail. This allowance measures a necessary
+rounding floor and does not certify the forward solution. The
+`underflow_rows` counter counts affected rows across accepted linear solves.
+`worst_backward_error` includes the full unadjusted discrepancy.

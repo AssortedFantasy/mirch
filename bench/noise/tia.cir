@@ -1,0 +1,8 @@
+* Ideal finite-gain transimpedance stage
+Iphoto 0 sum 0 ac 1
+Eamp out 0 0 sum 100k
+Rf out sum 100k
+Cf out sum 100p
+Cl out 0 1p
+.ac freq=1k
+.measure noise v(out) mag

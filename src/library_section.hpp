@@ -1,0 +1,76 @@
+#pragma once
+#include "deck_source.hpp"
+
+namespace mirch::input {
+
+// Both .include and .lib use the spelling at the point of declaration.
+// The path is relative to that source, even when another alias reaches it.
+inline View reference_path(Cursor& in) {
+    if (in.empty()) fail("missing include path", "E_INCLUDE");
+    char quote = in.text.front();
+    if (quote != '"' && quote != '\'') return in.word();
+    in.text.remove_prefix(1);
+    auto n = in.text.find(quote);
+    if (n == View::npos) fail("unterminated include path", "E_INCLUDE");
+    View target = in.text.substr(0, n);
+    if (target.empty()) fail("missing include path", "E_INCLUDE");
+    in.text.remove_prefix(n+1);
+    return target;
+}
+
+// Locate the requested section before opening even one nested file. Keep
+// the complete source for snapshot comparison and the true line offsets
+// for diagnostics. Inactive bodies may belong to other simulator dialects.
+inline View select_section(const File& file, const string& wanted, int& number) {
+    View tail = file.contents, selected;
+    string active;
+    size_t start = 0;
+    int line = 0;
+    bool found = false;
+    while (!tail.empty()) {
+        View head = tail.substr(0, tail.find('\n'));
+        tail.remove_prefix(head.size() + (head.size() < tail.size()));
+        Line here{&file, ++line, head};
+        Cursor in{head};
+        if (in.empty() || in.eat('*')) continue;
+        auto error = [&](const string& why) {
+            fail(here.origin() + " " + why + file.parent, "E_LIBRARY");
+        };
+        if (in.text.find('\0') != View::npos) error("embedded null byte");
+        string op = in.text.front() == '.' ? lower(in.word()) : "";
+        if (op == ".lib") {
+            // .lib FILE SECTION inside a section is a reference, not a
+            // nested definition. Interpret its arguments only when active.
+            if (in.empty()) error("expected a section name");
+            if (in.text.front() != '\'' && in.text.front() != '"') {
+                auto name = in.word();
+                if (in.empty()) {
+                    if (!active.empty()) error("nested section inside " + active);
+                    active = lower(name);
+                    if (active == wanted) {
+                        if (found) error("duplicate section " + wanted);
+                        found = true;
+                        start = file.contents.size() - tail.size();
+                        number = line;
+                    }
+                    continue;
+                }
+            }
+        } else if (op == ".endl") {
+            if (active.empty()) error("unmatched .endl");
+            if (!in.empty() && (lower(in.word()) != active || !in.empty()))
+                error("expected .endl " + active);
+            if (active == wanted)
+                selected = View(file.contents).substr(start, head.data() - file.contents.data() - start);
+            active.clear();
+            continue;
+        }
+        if (active.empty()) error("content outside a .lib section. Include shared declarations explicitly.");
+    }
+    if (!active.empty()) fail(file.path + " missing .endl for " + active + file.parent, "E_LIBRARY");
+    if (!found) fail(file.path + " has no .lib section " + wanted + file.parent, "E_LIBRARY");
+    if (selected.empty()) fail(file.path + " empty .lib section " + wanted + file.parent, "E_LIBRARY");
+    return selected;
+}
+
+} // namespace mirch::input

@@ -1,0 +1,13 @@
+* Choose either polarity with drive=1n or drive=-1n.
+.param drive=1n
+V1 in 0 {drive}
+G1 0 x in 0 100u
+Gy 0 x y 0 100u
+R1 x 0 10Meg
+C1 x 0 100p
+G2 0 y x 0 1m
+R2 y 0 100k
+C2 y 0 100f
+.tran to=320n init=given
+.measure latch v(y) rise=1 level=0.1
+.measure final v(y) at=320n

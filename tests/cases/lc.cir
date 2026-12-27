@@ -1,0 +1,8 @@
+* Free oscillation from explicit stored charge with no DC path through a resistor
+L1 out 0 1u ic=0
+C1 out 0 100p ic=1
+.tran to=630n init=given rtol=1e-6
+.measure quarter i(L1) at=15.707963267948966n
+.measure late v(out) fall=10 level=0
+.measure endv v(out) at=630n
+.measure endi i(L1) at=630n

@@ -1,0 +1,33 @@
+#pragma once
+
+#include "mirch.hpp"
+#include <map>
+
+namespace mirch {
+
+// Overrides for experiments. Ordinary callers state what they want to
+// observe in the circuit and leave the solver choice open.
+enum class Strategy { Auto, Generic, Fold, Feed, Logic, Memory, Extract, StageCharge };
+
+struct Request {
+    Strategy strategy = Strategy::Auto;
+    bool reuse = false;
+    string trace;
+    vector<string> races;
+    bool specialized() const { return strategy != Strategy::Auto && strategy != Strategy::Generic; }
+};
+
+// A rank, an extremum and a sample can have different evidence even when
+// asked together. Preserve the method per answer when combining regions.
+struct RunStats : Stats {
+    std::map<string,int> regions;
+    vector<string> measured_by;
+    int largest = 0;
+};
+
+bool has_line(const Circuit&);
+Results simulate(const Circuit&, const Request&, RunStats&);
+using Evaluate = std::function<Results(const Circuit&, Stats&)>;
+bool independent(const Circuit&, const Evaluate&, Results&, RunStats&);
+
+} // namespace mirch

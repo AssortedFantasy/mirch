@@ -1,0 +1,7 @@
+* At a constant 1 V the clamp supplies 1 pC, even though its voltage is fixed.
+V1 plate 0 1
+C1 plate 0 c0=1p c1=2p t0=0 t1=1u
+.tran to=2u maxstep=200n rtol=1e-7 atol=1e-10
+.measure source_current i(V1) at=.5u
+.measure supplied_negative i(V1) integral
+.end

@@ -1,0 +1,12 @@
+V1 in 0 tone(0.5 0.1 10Meg 20)
+R1 in out 1k
+D1 out 0 junction
+.model junction d (is=1p n=1)
+C1 out 0 10p
+.hb freq=10Meg harmonics=9
+.measure dc v(out) real
+.measure fund_real v(out) real k=1
+.measure fund_imag v(out) imag k=1
+.measure second_real v(out) real k=2
+.measure second_imag v(out) imag k=2
+.end

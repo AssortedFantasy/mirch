@@ -1,0 +1,10 @@
+* A triangular current charges and discharges a prebiased sense capacitor.
+.param bias=1
+C1 y 0 1n ic={bias}
+I1 0 y pwl(0 800p 1u -800p 2u 0)
+Ebuffer out 0 y 0 1
+.tran to=50u init=given
+.measure target v(out) at=.5u
+.measure peak v(out) max to=1u
+.measure area v(out) integral to=1u
+.measure tail v(out) at=34u

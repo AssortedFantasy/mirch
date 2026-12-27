@@ -1,0 +1,33 @@
+* Mixed inverters and tied-high NAND load on resistive supply rails
+Vbulk vdd_b0 0 0.8
+Vfin vdd_f0 0 0.8
+Rbg0 vdd_b0 vdd_b 0.5
+Rfg0 vdd_f0 vdd_f 0.5
+Cbg vdd_b 0 20f
+Cfg vdd_f 0 20f
+Vin input 0 pulse(0 0.8 100p 15p 15p 600p 2n)
+Mbn bulk_out input 0 0 nb w=0.90u l=180n nrs=1 nrd=1
+Mbp bulk_out input vdd_b vdd_b pb w=1.80u l=180n nrs=1 nrd=1
+Rw0 bulk_out gate 180.0
+Ca0 bulk_out 0 0.50f
+Cb0 gate 0 0.35f
+Mfn fin_out gate 0 0 nf l=30n nfin=5
+Mfp fin_out gate vdd_f vdd_f pf l=30n nfin=7
+Rw1 fin_out nand_in 238.0
+Ca1 fin_out 0 0.98f
+Cb1 nand_in 0 0.69f
+Mn1 nand_out nand_in stack 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mn2 stack vdd_b 0 0 nb w=1.4u l=180n nrs=1 nrd=1
+Mp1 nand_out nand_in vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Mp2 nand_out vdd_b vdd_b vdd_b pb w=1.8u l=180n nrs=1 nrd=1
+Rw2 nand_out load 296.0
+Ca2 nand_out 0 0.62f
+Cb2 load 0 0.43f
+.model nb nmos (level=54 version=4.8.3 vth0=0.32 u0=0.05 rsh=10)
+.model pb pmos (level=54 version=4.8.3 vth0=-0.32 u0=0.025 rsh=10)
+.model nf nmos (level=111 rdsmod=1 rgatemod=1 rgext=5)
+.model pf pmos (level=111 rdsmod=1 rgatemod=1 rgext=5)
+.tran to=117p maxsteps=5000 maxstep=2p rtol=1e-5 atol=1e-8
+.measure data v(gate) at=117p
+.measure charge i(Vbulk) integral
+.end

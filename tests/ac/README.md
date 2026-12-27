@@ -1,0 +1,137 @@
+# AC response and a 100,000-section ladder
+
+Run `python3 tests/ac/check.py` from the repository root after building
+`out/mirch`. It checks a 10,000-Q resonator, feedback gain, source polarity,
+a biased MOS stage against a centered DC slope, a loaded ladder and a
+shuffled tree with a cycle added.
+
+## Two AC methods
+
+The generic solver computes a DC operating point, forms the derivatives of
+current and charge at that bias, and solves `(G + jωC)x = b` with adjacent
+real and imaginary unknowns. Zero drive at DC gives an exact zero bias
+in linear circuits. For that case it can skip a DC factorization, including
+when a capacitor leaves a voltage unconstrained at DC. Drive amplitudes are
+real and all reported phases use the positive-frequency convention.
+The phase of exactly zero has status `undefined_phase`.
+
+The tree path handles one grounded ideal voltage source
+with zero DC drive, positive R and C, arbitrary shunts to ground and a tree
+of inter-node branches. Let a leaf have total shunt admittance Y and let
+the edge to its parent have admittance g. Remove the leaf, add gY/(g+Y)
+to its parent, and store g/(g+Y). This avoids cancellation in
+`g - g²/(g+Y)`. At the root the input current is known. A reverse pass
+multiplies each parent voltage by the stored factor to recover its children.
+A third pass checks both real and imaginary KCL at every original node with
+a componentwise backward error limit of 1e-10. Unsupported cases, cycles
+and failed checks fall back to the generic method. Use `--generic` to force
+that method. The tree method takes linear time and space.
+
+With 1 V across 10⁻¹⁶ Ω and 1 Ω in series, rounded node voltages can lose
+the entire current. The tree recursion retains the branch current and
+computes drops on adjacent nodes directly from the loaded admittance.
+Both methods recover 1 A and 10⁻¹⁶ V in this example. Nonadjacent tree
+probes can still lose very small differences.
+
+## Weak returns and near shorts
+
+At −40 °C a pair of diodes behind 209 mΩ contacts can present a very
+high impedance. Adding each diode's small-signal conductance to the
+contact's diagonal can round away the entire return. At 10⁻¹⁷ A bias
+and 10⁻²² A AC drive, the ordinary assembled matrix gave −9.69 × 10²⁶ V
+with a small backward error. The expected bus voltage is 200.087 nV.
+The [independent comparison](../../bench/verify/sharing.md) also checks
+asymmetric contacts and a sensor with 100 GΩ bias and a 1 pF shunt.
+
+Low-resistance contacts can also lose the DC drop **before**
+linearization. With 1 pA of bias the same pair needs 10 aV across a
+20 µΩ contact. If ordinary Newton updates stall, the solver can
+[retain wider DC voltages](../dc/README.md#small-voltage-drops-on-high-rails).
+The small-signal stamp is then evaluated at that bias. For a thermal
+diode the electrical terminals use the refined difference and the
+private thermal node keeps its own temperature rise. At 1 kHz, 1 fA
+of AC drive gives about 20.0913 µV. The test shifts the return to 10 V
+and separately checks contacts down to 200 fΩ.
+
+Generic AC and linear harmonic balance use the same
+[frequency-component solve](../../src/ac_linear.cpp). For each group
+connected by R, V and L, the solver compares the response to a common
+voltage with the sum of the absolute admittances. It stops groups at
+fixed references and at resistors no stronger than a direct resistive
+return. If the ratio is below the square root of machine epsilon,
+one unknown becomes the common voltage and the others become voltage
+differences. The common column is the sum of the original device
+derivatives before duplicate entries are combined. This coordinate
+change preserves every branch and both frequency components. On a
+failed non-DC solve the same screen can also group nodes across coupling
+capacitors. Mirch retries only if this selects a different basis. The
+check includes a 10 µF coupling capacitor with a 10⁻²¹ F shunt and
+the corresponding floating circuit with the return removed.
+
+A second check evaluates the original device stamps, including
+linearized nonlinear and private equations. In a nodal row it subtracts
+nearby voltages before multiplication and accumulates the coefficient
+of the common voltage with compensation. It compares the combined
+absolute real and imaginary residual against 10⁻¹⁰ of the summed
+magnitudes in these coordinates, with no fixed current floor. It
+reuses the factors for up to four corrections and keeps the low parts
+of restored voltages for differential probes. A failed check gives
+`E_RESIDUAL`. This local test gives no global forward-error guarantee,
+especially near a pole or when the DC bias is itself inaccurate.
+
+## Lossless lines
+
+Four-terminal `T1 a b c d z0=50 td=1n` devices propagate differential
+traveling waves with a factor exp(−jωTD) in either direction. Two port
+current unknowns avoid singular admittance coefficients at half- and
+full-wave frequencies. AC uses the same zero-delay bias solution as
+transient initialization. The checks include reversed terminals, three
+loads and a DC offset.
+
+## Reproduce the comparison
+
+Supply the two optional executable paths to run the competition.
+
+```sh
+python3 tests/ac/ladder.py --ngspice /path/to/ngspice-47 \
+  --xyce /path/to/Xyce-7.10.0 > out/ac.jsonl
+```
+
+A 1 V AC source drives N series resistors of 1 kΩ/N. Each section ends in a
+1 nF/N capacitor to ground. At ω = 10⁶ rad/s, measure the far voltage and
+the current entering the positive terminal of the source. For a reference
+independent of either solver, the finite difference equation is
+`V[k−1] + V[k+1] = (2 + j/N²)V[k]` with `V[0]=1` and `V[N+1]=V[N]`.
+Its solution is `V[k]=cosh((N+½−k)h)/cosh((N+½)h)` with
+`h=2 asinh(√j/(2N))`. The script evaluates source current using a
+difference-of-coshes identity to preserve small voltage drops.
+Require complex errors ≤100 nV and ≤100 pA respectively.
+
+[Raw trials](results.jsonl) used revision `71f85ec` with the Makefile defaults
+(GCC 13.3, C++20, -O3), ngspice 47 with KLU and Xyce 7.10.0 serial with
+default AC settings. The record identifies the executables by hash, including
+the Xyce wrapper. Three shuffled rounds used one thread, fresh processes
+and ordinary filesystem caches on a shared Linux host. The clock includes
+Python worker startup, deck generation, simulator execution, reading the four
+result components and shutdown. Scoring runs outside the clock.
+Memory is maximum child peak RSS observed by the worker, in MiB.
+The table reports median time and full range. All 24 trials passed.
+
+| Sections | Method | ms (range) | MiB | Max error V | Max error A |
+|---:|---|---:|---:|---:|---:|
+| 10k | Mirch tree | 38.8 (36.5–39.3) | 18 | 4.8e-14 | 2.2e-16 |
+| 10k | Mirch generic | 43.6 (42.7–45.4) | 19 | 5.9e-11 | 1.4e-13 |
+| 10k | ngspice | 154 (148–158) | 184 | 3.9e-11 | 4.7e-14 |
+| 10k | Xyce | 314 (313–326) | 138 | 1.2e-11 | 2.0e-14 |
+| 100k | Mirch tree | 201 (189–203) | 102 | 4.2e-13 | 2.1e-15 |
+| 100k | Mirch generic | 252 (243–276) | 166 | 1.3e-9 | 1.7e-12 |
+| 100k | ngspice | 1435 (1427–1507) | 1744 | 1.1e-9 | 2.2e-11 |
+| 100k | Xyce | 3565 (3557–3695) | 874 | 3.5e-9 | 3.8e-12 |
+
+This trial covers one frequency, two ladder lengths and cold invocations.
+No advantage is established for meshes, sweeps, nonlinear analysis or
+different solver options.
+
+[Native compact cascades](cascade.md) now support named internal nodes and
+sparse edits. The follow-up compares expanded and compact inputs, including
+a load at every internal node and a 1,024-case trillion-section sweep.

@@ -1,0 +1,212 @@
+"""Independent checks for native K binding, power, polarity and corners."""
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+binary = Path(sys.argv[1]).resolve()
+
+
+def run(deck, *args, error=""):
+    cmd = [binary] + [a for a in args if "=" not in a] + ["-"] + [a for a in args if "=" in a]
+    p = subprocess.run(cmd, input=deck, text=True, capture_output=True, timeout=10)
+    assert p.stdout, (deck, cmd, p.stderr)
+    data = json.loads(p.stdout)
+    if error:
+        assert p.returncode and data["error"]["code"] == error, (deck, p.stdout, p.stderr)
+    else:
+        assert p.returncode == 0 and not p.stderr, (deck, p.stdout, p.stderr)
+    return data
+
+
+def expect(data, **values):
+    for name, goal in values.items():
+        actual = data["results"][name]["value"]
+        assert math.isclose(actual, goal, rel_tol=2e-11, abs_tol=1e-13), (name, goal, data)
+
+
+def binding():
+    base = "L1 a 0 1m\nL2 b 0 4m\nL3 c 0 9m\nR4 d 0 1\n.op\n"
+    for body in ["K1 L1 L1 .1", "K1 L1 l4 .1", "K1 L1 R4 .1",
+                 "K1 L1 L2 -1.01", "K1 L1 L2 1.001", "K1 L1 L2 .5\nK2 L2 L1 .5",
+                 # Missing pairs are zero. Pairwise |k| <= 1 is insufficient.
+                 "K1 L1 L2 .8\nK2 L1 L3 .8",
+                 "K1 L1 L2 .9\nK2 L1 L3 .9\nK3 L2 L3 -.9",
+                 # A zero pivot with a nonzero remainder is also indefinite.
+                 "K1 L1 L2 1\nK2 L1 L3 .3\nK3 L2 L3 .31"]:
+        run(base + body + "\n", "--inspect", error="E_COUPLING")
+    run(base + "K1 L1 L2 .6\nK2 L1 L3 .8\n", "--inspect")
+    run(base + "K1 L1 L2 1\nK2 L1 L3 -.4\nK3 L2 L3 -.4\n", "--inspect")
+    run(base + "K1 L1 L2 .1\n.measure bad i(K1)\n", "--inspect", error="E_PROBE")
+    run(base + "Lsat y 0 l0=1m isat=1\nK1 L1 Lsat .9\n", "--inspect", error="E_COUPLING")
+    # Dots are electrical terminal conventions. No path to a reference
+    # can be inferred through a magnetic link.
+    run("L1 a 0 1m\nL2 b c 1m\nK1 L1 L2 1\n.op\n", error="E_SINGULAR")
+    # A winding name can coincide with a subcircuit port name.
+    deck = """.subckt pair lp s params: k=.5
+Kx Lp ls {k}
+Lp lp 0 1m
+Ls s 0 4m
+.ends
+X1 p s pair
+X2 a b pair k=-.5
+.op
+"""
+    devices = run(deck, "--inspect", "X1.Kx.k=-.25")["devices"]
+    a,b = devices[0], devices[3]
+    assert a["pins"] == [] and a["windings"] == ["X1.Lp","X1.Ls"] and a["mutual"] == -.0005, a
+    assert b["windings"] == ["X2.Lp","X2.Ls"] and b["mutual"] == -.001, b
+    link = run("Ktop X1.Ls x2.ls .1\n" + deck,"--inspect")["devices"][0]
+    assert link["windings"] == ["X1.Ls","X2.Ls"] and link["mutual"] == .0004, link
+
+
+def compare_reuse(path, edits):
+    requests = "".join(f'{i} "{path if i == 0 else "-"}" {edit}\n'
+                       for i,edit in enumerate(edits))
+    p = subprocess.run([binary,"--stream","--reuse"], input=requests, capture_output=True,
+                       text=True, timeout=10)
+    assert p.returncode and len(p.stdout.splitlines()) == len(edits), (p.stdout,p.stderr)
+    rows = list(map(json.loads,p.stdout.splitlines()))
+    for data,edit in zip(rows,edits):
+        fresh = subprocess.run([binary,path,*edit.split()], text=True, capture_output=True, timeout=10)
+        ref = json.loads(fresh.stdout)
+        for field in ["solve","status","error","results"]:
+            assert data.get(field) == ref.get(field), (edit,data,ref)
+    return rows
+
+
+def ac_and_reuse():
+    # Open secondary. One ampere primary excitation implies v2 = jwM.
+    deck = """.param coupling=.5
+Klink l1 l2 {coupling}
+I1 0 p ac 1
+L1 p 0 1m
+L2 s 0 4m
+.ac freq=1k
+.measure secondary v(s) imag
+.measure i1 i(l1) real
+.measure i2 i(l2) real
+"""
+    for prefix in ["", "T1 x 0 y 0 z0=50 td=1n\nRx x 0 50\nRy y 0 50\n"]:
+        expect(run(prefix + deck), secondary=math.tau, i1=1, i2=0)
+    run(deck.split(".measure")[0] + ".measure noise v(s) mag\n",
+        "--noise", "--input", "I1", error="E_NOISE_UNSUPPORTED")
+    # The same voltage phasor in the Fourier solver after removing
+    # a nonlinear branch from the linear device list.
+    hb = deck.split(".ac")[0].replace("ac 1", "tone(0 1 1k 0)")
+    hb += ".hb freq=1k harmonics=1\n.measure secondary v(s) mag k=1\n"
+    for extra in ["", "Daux z 0 test\nRaux z 0 1k\n.model test d\n"]:
+        expect(run(extra + hb), secondary=math.tau)
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "linked.cir"
+        path.write_text(deck)
+        edits = [("",1), ("L1.l=4m",2), ("coupling=-.5",-1), ("Klink.k=1",2),
+                 ("Klink.k=1.1",None), ("Klink.k=0",0), ("",1)]
+        rows = compare_reuse(path,[edit for edit,_ in edits])
+        for data,(edit,scale) in zip(rows,edits):
+            if edit == "coupling=-.5":
+                assert data["stats"]["elaboration"] == "patch", data
+            if scale is None:
+                assert data["error"]["code"] == "E_COUPLING", data
+            else:
+                expect(data, secondary=math.tau*scale, i1=1, i2=0)
+
+        # Compare a valid simultaneous pair edit whose intermediate matrix
+        # would be indefinite, a failed matrix and a change below numeric range.
+        body = """L1 x 0 1
+L2 y 0 1
+L3 z 0 1
+K1 L1 L2 .3
+K2 L1 L3 .9
+.op
+.measure first i(L1)
+"""
+        path.write_text(body)
+        edits = ["", "K1.k=.9 K2.k=.3", "K1.k=.9", "", "K1.k=1e-300", "K1.k=1e-300 L1.l=1e-100", ""]
+        rows = compare_reuse(path,edits)
+        assert [row["status"] for row in rows] == ["ok","ok","invalid","ok","ok","invalid","ok"]
+
+
+def corners():
+    deck = """I1 0 p PWL(0 0 1m 0 2m 1 3m 1)
+K1 L1 L2 -.5
+L1 p 0 1m
+L2 s 0 4m
+.tran to=3m
+.measure left v(s) at=1m
+.measure right v(s) at=1.000000001m
+.measure end v(s) at=2m
+.measure after v(s) at=2.000000001m
+.measure flux v(s) integral
+.measure tap i(l1) at=1.5m
+"""
+    # An unrelated region forces renumbering even on automatic paths.
+    for args in [(),("--generic",),("--fold",)]:
+        expect(run("Rdummy x 0 1k\n" + deck, *args), left=0, right=-1,
+               end=-1, after=0, flux=-.001, tap=.5)
+    # An independent rank-one transformer inside a resistive island must
+    # not make the corner matrix singular, even without region splitting.
+    fixed = "L3 a 0 1m\nL4 b 0 1m\nK2 L3 L4 1\nR3 a 0 1\nR4 b 0 1\n"
+    expect(run(fixed + deck, "--generic"), right=-1)
+    # A moving capacitor forces the direct compiled path.
+    moving = "Vrail r 0 1\nCmov r 0 c0=1n c1=2n t1=2m\n"
+    expect(run(moving + deck, "--generic"), left=0, right=-1, tap=.5)
+    # With a loaded secondary its initial voltage cannot jump. The primary
+    # immediately sees L1 - M^2/L2 = 0.75 mH.
+    loaded = deck.split(".measure")[0] + "R2 s 0 10\n.measure leak v(p) at=1.000000001m\n"
+    expect(run(loaded), leak=.75 + .25*(-math.expm1(-2.5e-9)))
+    run(deck, "sensitivity", "--json", error="E_SENSITIVITY")
+
+
+def degeneracy():
+    # Rounding sqrt(2) before forming jwM can fake a nonzero leakage
+    # pivot. Both branch currents are indeterminate even at a compatible
+    # drive ratio. A physical series resistor fixes the ambiguity.
+    forced = """L1 p 0 1m
+L2 s 0 2m
+K1 L1 L2 1
+V1 p 0 ac 1
+V2 s 0 ac 1
+.ac freq=100
+.measure i i(l1) mag
+"""
+    run(forced, error="E_SINGULAR")
+    run(forced.replace("V2 s", "R2 y s 1\nV2 y"))
+    # Each ideal pair is well posed on its own. Identical ratios permit
+    # a common circulating mode. Different ratios constrain both voltages.
+    parallel = """L1 p 0 1m
+L2 s 0 4m
+L3 p 0 1m
+L4 s 0 4m
+K1 L1 L2 1
+K2 L3 L4 1
+I1 0 p ac 1
+.ac freq=100
+.measure i i(l1) real
+"""
+    run(parallel, error="E_SINGULAR")
+    expect(run(parallel.replace("L4 s 0 4m","L4 s 0 9m")), i=-2)
+    deck = """V1 a 0 1
+R1 a p 1
+L1 p 0 1m
+K1 L1 L2 1
+L2 s 0 1m
+R2 s 0 1
+.tran to=1m init=given
+.measure primary i(L1) at=1m
+"""
+    run(deck, error="E_IC")
+    # One null-flux mode sets an algebraic winding ratio. The ramp
+    # starts compatibly and gives v2=1-exp(-t/2ms) during the ramp.
+    ramp = deck.replace("V1 a 0 1","V1 a 0 pwl(0 0 1m 1)") + ".measure out v(s) at=1m\n"
+    result = run(ramp, "tran.rtol=1e-7")
+    assert math.isclose(result["results"]["out"]["value"], -math.expm1(-.5), rel_tol=1e-6), result
+
+
+binding()
+ac_and_reuse()
+corners()
+degeneracy()

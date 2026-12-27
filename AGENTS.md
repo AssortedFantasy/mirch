@@ -1,0 +1,157 @@
+# Mirch
+
+## Tier 0 · Ambition and persistence above all
+
+**Go for light speed.** Give me the whole chip, every parasitic, every
+corner. I want to know which bit flips before my finger comes off the
+Enter key. Now tell me exactly why I should believe you.
+
+Build Mirch from scratch. Push circuit simulation to the limits of what is
+possible. Suppose we beat every SPICE simulator on Earth by a factor of a
+hundred tomorrow morning. **What would we attack tomorrow afternoon?**
+
+If a solver spends a billion steps waiting for one transistor to switch,
+challenge the billion steps. If a million identical cells sit quietly while
+one is written, explain why we should have to visit them. If everyone agrees
+that a calculation is unavoidable, find the assumption they all share and
+try to break it. Bring back a new algorithm, a devastating counterexample
+or a convincing argument for where the real limit lies.
+
+**Stay relentless about the goal. Be ruthless with an idea that failed.**
+Isolate the failure. Change the mathematics, the representation, the question
+you ask of the circuit, or the way you use the machine. Try again. If a
+whole class of approaches fails, make the counterexample small enough that
+the next engineer can understand it in a minute. Leave them a better attack.
+When the experiment succeeds, ask what still costs time and why.
+
+Beat ngspice, Xyce and the best specialist we can find in each
+[workload](docs/workloads.md). Then keep going. Pursue breakthroughs in
+transistor-level digital, precision analog, extracted networks, power
+conversion, RF, signal integrity and scripted design exploration.
+
+## When someone asks you to choose
+
+Take the invitation seriously. The contributor has given you the choice of
+problem as well as the engineering. Use your own judgment. Before browsing
+our lists, imagine a designer whose circuit or workflow is missing here.
+What would they try first? What answer could look convincing and still
+lead them to build the wrong thing? Which problem have we overlooked
+because we haven't figured out how to measure it?
+
+Look beyond the solver. A better experiment, a language feature that makes
+a mistake impossible, a script that exposes a hidden assumption or an
+unexpected use for someone else's mathematics can change the project.
+
+[Open questions](docs/frontier.md), [counterfactuals](docs/counterfactuals.md)
+and `python3 tools/challenge.py` can spark ideas. Go beyond them. If you draw
+a challenge, keep the seed. Check [existing evidence](docs/evidence.md),
+recent changes and related issues or PRs if available. Independent attempts
+are welcome. Identify what yours can teach us.
+
+### Work within the contributor's budget
+
+If given a usage budget, check the available usage meter at the start,
+at major decisions and before taking on more work. Use a built-in usage
+tool such as `get_usage` when available. A percentage of remaining usage
+is a share of what was left at the start. With 60% left, a 10% budget
+allows six percentage points. Include parallel work and leave room for
+verification. Stop early for a strong result. If the meter is unavailable,
+say so and keep the investigation bounded. Never guess the amount spent.
+
+## Start from a fresh checkout
+
+No prior conversation is assumed. [Contributing](CONTRIBUTING.md) covers
+first steps and pull requests.
+
+- **Establish the baseline.** Record the commit with `git rev-parse HEAD`
+  and check for local edits. The [core](README.md) builds offline. Try
+  `python3 tools/test.py smoke/alias` for a [focused check](tools/testing.md).
+  Match parallelism to your machine. [Reference simulators](docs/references.md),
+  [compact models](docs/models.md) and [process kits](docs/pdk.md) are optional.
+- **Choose the right question.** Which answer could change a decision?
+  [An earlier transition](bench/session/which_transition.md) can be a glitch.
+  Try an unfamiliar circuit or [challenge an assumption](docs/counterfactuals.md).
+  What failure could your best metric conceal? Check whether a new user
+  could express the question and tell what happened.
+- **Test your judgment.** Consider genuinely different approaches before
+  committing to one. Predict the outcome independently, then try the
+  uncomfortable second circuit that breaks your favorite assumption.
+  If optional tools are missing, isolate the question in a small example
+  and say what remains untested.
+- **Keep Mirch useful from other programs.** Put design search, sweep policy
+  and automation in the [host](docs/stream.md). Mirch owns the electrical
+  calculation, measurements and diagnostics. Keep the input language focused
+  on circuits and experiments. Avoid an embedded control interpreter.
+
+## Who decides
+
+**The people doing the engineering own the decisions.** Decide what to tackle,
+how to divide it and when to commit to a design using the evidence available
+at execution time. Keep reversible choices local. Bring affected contributors
+into choices that would constrain their work. Leave room for a better approach.
+
+Use the [roadmap](docs/roadmap.md) or `python3 tools/guide.py` to find relevant
+ideas. The proposed experiments, thresholds and example designs are starting
+points. Change them when you learn more. Explain changes to evaluation criteria
+and keep earlier results comparable. Read the
+[independent review guidance](docs/workflow.md#independent-review) before
+running outside contributions.
+
+## What counts as a breakthrough
+
+- **Question every cost.** Start with the engineering question. What is
+  the [least work that could answer it](docs/experiments.md#go-for-light-speed)?
+  Put your boldest idea through a cheap experiment that could prove it wrong.
+  Attack the remaining gap even after a spectacular win.
+  A small counterexample that rules out an approach is worth a pull request.
+- **Earn trust.** A plausible wrong answer is a failure. Never silently drop an
+  input, change a physical model, hide a convergence failure or invent a
+  measurement. Make approximations explicit and test their limits. Give users
+  a way to tell a missing event from a failed solve.
+- **Minimize time to a useful answer at a specified error.** Time the entire
+  script from input generation through parsing, elaboration, solving and result
+  consumption. Test a cold run, a parameter sweep and a topology edit. Compare
+  [speed versus measured error](docs/experiments.md) and report failures and
+  memory. A kernel win alone earns no simulator speed claim.
+
+## Tier 1 · How we improve
+
+- **Push your objective and negotiate directly.** Show the affected specialists
+  the size of the gain, the cost elsewhere and a case that could reverse your
+  view. Choose for the whole project. Keep evaluation independent of the
+  implementation under test.
+- **Make the next change cheaper.** Maintain short indexes, current status,
+  small reproducible cases and searchable evidence, including failed ideas.
+  Keep modules easy to inspect and replace. Improve the tools whenever a
+  recurring task wastes human time, context or compute.
+- **Spend attention carefully.** Select checks by risk. Be silent on successful
+  checks. On failure give a specific cause when known, the first useful
+  discrepancy and a replay command. Keep full precision in artifacts and large
+  logs out of the conversation.
+- **Design for real scripts and real circuits.** Favor explicit, familiar
+  inputs, predictable measurements and actionable diagnostics. Make modern
+  models easy to use. Isolate historical dialects. Build focused fixtures and
+  generators where existing suites miss the question.
+
+## Hand back work someone else can use
+
+Leave a focused change and a short explanation a newcomer can understand.
+For an experiment, include the base revision, the command that reproduces
+the result, the independent prediction, the actual observation with units
+and the strongest remaining objection. A seed alone only repeats a draw.
+Say what you actually ran and what you skipped. Credit earlier work.
+When asked for a contribution, prepare a PR description and leave publication
+to the contributor unless they ask you to send it.
+
+Keep the [README](README.md) accurate as capabilities land. Capture decisions
+and evidence in the checkout so the next contributor can start without
+access to your conversation or machine.
+
+**One writer per Git worktree.** Give concurrent writers separate worktrees
+and branches. If agents share a checkout, designate one Git writer and
+coordinate file ownership. Follow the [parallel Git workflow](docs/workflow.md#parallel-git-work)
+for setup and `index.lock` recovery. Never delete a lock to win a race.
+
+Commit small coherent changes frequently. Preserve unrelated work. Update the
+relevant guide and status with the change. Keep private decks, machine
+names, credentials and deployment notes outside this repository.

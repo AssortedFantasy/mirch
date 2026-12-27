@@ -1,0 +1,158 @@
+# Hierarchical circuits
+
+A single deck can instantiate the same circuit many times, measure a
+private node and change one component from the command line. For example,
+save this divider as `out/div.cir` after [building Mirch](../README.md).
+
+```text
+V1 rail 0 1
+.subckt divider pos neg params: top=1k bottom=1k
+Vsense pos a 0
+Rtop a mid {top}
+Rbottom mid neg {bottom}
+.ends divider
+Xleft rail 0 divider
+Xright rail 0 divider top=2k
+.op
+.measure delta v(Xleft.mid,Xright.mid)
+.measure right i(Xright.Vsense)
+```
+
+```sh
+out/mirch out/div.cir
+out/mirch out/div.cir Xright.top=3k
+out/mirch --inspect out/div.cir Xright.top=3k Xright.Rtop.r=4k
+```
+
+The first run gives 1/6 V and 1/3 mA. With a 3 kΩ top resistor on the
+right, the results are 1/4 V and 1/4 mA. Inspection shows the direct device
+override at 4 kΩ.
+
+## Names and scope
+
+- Write `.subckt NAME ports... [params:] key=value ...` and close it with
+  `.ends` or `.ends NAME`. An X call lists actual nodes in formal port order,
+  then the definition name and optional arguments. Each terminal needs a
+  distinct formal name. Calls can short two terminals or connect either to
+  ground. Node `0` is global.
+- Use global definitions in the deck or a relative `.include` outside a
+  definition. Calls can precede definitions. Nest calls up to 64 levels.
+  Keep model cards, includes, groups, analyses and measurements outside
+  definitions. Unused definitions defer device binding. Recursive calls and
+  expansions above four million devices fail during preflight.
+- Inside a definition, local `.param` aliases and header defaults see local
+  names first, then global parameters. X arguments evaluate in the caller.
+  Pass a parent parameter to a child explicitly, for example
+  `Xr p q rail pair load={tail}`. Only declared header parameters can be
+  supplied on an X line. Use [native literals and references](native.md).
+- Paths are case insensitive. Dots separate instances, private nodes and
+  device fields. In hierarchical decks keep dots out of local device and
+  node identifiers. Global model names can contain dots. Probe internal
+  nodes with `v(Xcell.Xstage.mid)` and branches with `i(Xcell.Vsense)`.
+  Probe a formal terminal by its connected parent node.
+- Command-line parameter overrides beat X arguments and defaults. Direct
+  device overrides win over parameters. Every override must bind. Batch
+  reuse keeps source snapshots and rebinds hierarchy for each case.
+
+## One outlier in a synchronized bank
+
+[The example](../tests/hierarchy/bank.cir) drives one million independent
+[six-stage chains](../tests/hierarchy/chain.inc). Increase the load on just
+the last chain and inspect the retained devices.
+
+```sh
+out/mirch --logic tests/hierarchy/bank.cir 'Xbank[999999].tail=40f'
+out/mirch --inspect tests/hierarchy/bank.cir 'Xbank[999999].tail=40f'
+out/mirch --logic tests/hierarchy/bank.cir 'Xbank[999999].Xr.Xlast.Cload.c=40f'
+```
+
+Quote brackets in the shell. Indices start at zero with no leading zeros.
+`Xbank.tail=30f` changes the whole bank. A specific index overrides the
+same key. Probe `v(Xbank[42].out)` to follow that exact copy through edits.
+The unindexed spelling `v(Xbank.out)` addresses the unedited representative,
+which disappears if every copy has an indexed override.
+
+Indexed edits require one X call inside a
+[validated synchronized group](../tests/parser/README.md). Every actual
+port must be ground or a declared rail driven by an external ideal voltage
+source to ground. Put all private connections inside the subcircuit.
+A second X call that shares a hidden node with the first would invalidate
+the independent-copy argument. Wrap the whole coupled network in a single
+definition or spell out the interacting copies.
+
+The [expander](../src/hierarchy.cpp) partitions the edited indices by sorted
+field suffixes and exact binary64 values. Equal edits in different argument
+orders share one synchronized state. A one-bit value difference separates
+them. An indexed probe maps to its representative without adding a state.
+For each class of size N, scaling all local currents and charges by N
+preserves its local balance. Because shared rail voltages are imposed, the
+classes interact only through the sum of rail currents. These assumptions
+exclude independent noise, distinct latch states and shared supply impedance.
+`--inspect` and traces show representatives with scaled device parameters.
+
+## Measurement and stress tests
+
+For the external comparisons, follow the [reference setup](references.md).
+
+```sh
+python3 tests/hierarchy/check.py out/mirch
+python3 tests/hierarchy/reference.py out/mirch out/references/bin/ngspice-47
+python3 tests/hierarchy/sweep.py out/mirch out/references/bin/ngspice-47
+python3 tests/hierarchy/sweep.py out/mirch out/references/bin/ngspice-47 --edits 65536
+```
+
+The [checks](../tests/hierarchy/check.py) cover nested relative includes,
+case folding, invalid syntax and replay after a failed override.
+[Coupled-cell checks](../tests/hierarchy/indexed.py) compare edited and
+explicit circuits, reject hidden shared nodes and check the last bit of a
+resistance. The [reference](../tests/hierarchy/reference.py) drives two flat
+chains in ngspice 47 KLU with separate ideal supplies. For K edited
+chains in a bank of N, the expected charge is
+`(N − K) Q20f + K Q40f`. We interpolate both crossings and integrate
+each current on the returned grid. The level 1 reference sets MOS junction
+IS to 10⁻³⁰ A and GMIN to 10⁻²⁰ S. It uses explicit load capacitors.
+
+At 1 ps and 0.25 ps maximum reference steps, the largest crossing change
+was 2.43 fs and the largest per-chain charge change was 23.4 ppm. For
+2, 10⁶ and 10⁹ chains with one outlier, both Mirch methods were within
+1.21 fs and 5.29 ppm of the finer reference. The limits are 100 fs and
+200 ppm. Agreement inside the reference refinement spread does not
+establish femtosecond absolute accuracy.
+
+The [sweep](../tests/hierarchy/sweep.py) times a fresh Python worker from
+launch through generating edits, launching Mirch, processing all results
+and shutdown. A single `--batch --reuse` session reads the deck and
+rebinds snapshots for 0, 1, K, 1, 0 outliers among 10⁹ chains. Only the last
+load changes from 20 to 40 fF. The final repeated cases must match exactly.
+The two methods used `tran.atol=1e-6`, `rtol=1e-5` and 10 ps maximum steps.
+Three alternating trials of each used GCC 13.3 with default Makefile flags,
+Python 3.12 on x86-64 Linux, warm filesystem caches and concurrent system
+load. Solver revision `f3c464e`, harness `fd1ee59`. All 60 cases passed.
+Peak child RSS includes memory inherited from Python. ngspice supplied
+the accuracy check outside the timer.
+
+| K | Mirch method | Median script ms | Range ms | Peak child MiB |
+| ---: | --- | ---: | ---: | ---: |
+| 4,096 | logic-radau | 45.63 | 29.91–46.07 | 12.75 |
+| 4,096 | sdirk2 | 830.11 | 829.93–1007.59 | 12.75 |
+| 65,536 | logic-radau | 172.57 | 133.92–172.97 | 36.92 |
+| 65,536 | sdirk2 | 1305.74 | 1128.27–1445.55 | 37.13 |
+
+Both paths retained 10 or 16 unknowns. Increasing K still cost time to
+generate, parse and group 1.51 MB of overrides at K = 65,536. These
+measurements apply to synchronized cells and these settings.
+
+## Failure cases
+
+- With 10⁹ copies, generic SDIRK at default absolute tolerance hit one
+  million steps near 1.025 ns on revision `c8eec72`. Replay with
+  `out/mirch --generic tests/hierarchy/bank.cir copies=1000000000 'Xbank[999999].tail=40f'`.
+  The default branch-current tolerance is 10⁻¹¹ A on the aggregate source.
+  Explicit `tran.atol=1e-6` allowed the comparison to finish. The logic
+  method passed at default tolerances.
+- Verify the meaning of nested X multipliers in a reference engine.
+  `out/references/bin/ngspice-47 -n -b tests/hierarchy/nested-m.ng`
+  ran the [small reproducer](../tests/hierarchy/nested-m.ng) and reported
+  −2 mA. Its expanded listing contained two 1 kΩ loads without leaf
+  multipliers. Five copies would draw 10 mA. This is why the independent
+  comparison uses flat chains and explicit current summation.

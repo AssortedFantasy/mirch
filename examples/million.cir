@@ -1,0 +1,13 @@
+* One million branches on an ideal rail. One branch has twice the resistance.
+Vin rail 0 1
+.param copies=999999
+.parallel {copies} rail
+Rcell rail common 1Meg
+Ccell common 0 1p ic=0
+.endparallel
+Redit rail edited 2Meg
+Cedit edited 0 1p ic=0
+.tran to=5u init=given
+.measure typical v(common) rise=1 level=0.5
+.measure edited v(edited) rise=1 level=0.5
+.measure rail_current i(Vin) at=1u

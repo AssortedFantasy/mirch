@@ -1,0 +1,30 @@
+* Two-stage Miller-compensated BSIM4 OTA recovering from rail saturation (Iref=20u, Cc=400f)
+Vdd vdd 0 1.8
+Iref vdd nb 20u
+Mnref nb nb 0 0 nch w=4u l=500n nrs=1 nrd=1
+Mntail tail nb 0 0 nch w=8u l=500n nrs=1 nrd=1
+Mn1 d1 out tail 0 nch w=8u l=360n nrs=1 nrd=1
+Mn2 d2 inp tail 0 nch w=8u l=360n nrs=1 nrd=1
+Mp1 d1 d1 vdd vdd pch w=10u l=500n nrs=1 nrd=1
+Mp2 d2 d1 vdd vdd pch w=10u l=500n nrs=1 nrd=1
+Mpout out d2 vdd vdd pch w=24u l=360n nrs=1 nrd=1
+Mnout out nb 0 0 nch w=16u l=500n nrs=1 nrd=1
+Cc d2 nz 400f
+Rz nz out 2k
+Cload out 0 500f
+Rload out 0 100k
+Dhi out vdd dclamp
+Dlo 0 out dclamp
+Vin inp 0 pulse(0.9 1.78 2n 0.2n 0.2n 15n 200n)
+.model nch nmos (level=54 version=4.8.3 vth0=0.42 u0=0.045 rsh=10)
+.model pch pmos (level=54 version=4.8.3 vth0=-0.42 u0=0.022 rsh=10)
+.model dclamp d (is=1e-14 n=1.05)
+.tran to=60n maxstep=20p rtol=1e-5 atol=1e-8
+.measure v0 v(out) at=1n
+.measure v_sat v(out) at=16n
+.measure v_end v(out) at=60n
+.measure v_min v(out) min from=17.2n to=60n
+.measure t_901 v(out) fall=1 level=0.901 from=17.2n to=60n
+.measure t_899 v(out) fall=1 level=0.899 from=17.2n to=60n
+.measure q_vdd i(Vdd) integral
+.end

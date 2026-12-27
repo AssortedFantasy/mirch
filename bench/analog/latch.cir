@@ -1,0 +1,13 @@
+* A level 1 cross-coupled latch released near its unstable midpoint.
+V1 vdd 0 1
+Mn1 a b 0 0 lo w=1u l=1u
+Mp1 a b vdd vdd hi w=1u l=1u
+Mn2 b a 0 0 lo w=1u l=1u
+Mp2 b a vdd vdd hi w=1u l=1u
+.model lo nmos (vto=0.25 kp=2m)
+.model hi pmos (vto=-0.25 kp=2m)
+C1 a 0 1p ic=0.500000001
+C2 b 0 1p ic=0.499999999
+.tran to=30n init=given
+.measure edge v(a,b) rise=1 level=0.1
+.measure last v(a,b) at=30n

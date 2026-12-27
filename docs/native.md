@@ -1,0 +1,246 @@
+# SPICE-style input
+
+Use positional cards for existing generators, conventional terminal
+order and compact model files. For unit-checked expressions such as
+`1nF` and named experiments, see the [checked language](language.md).
+Both feed the [same circuit and solver](core.md).
+
+```sh
+out/mirch check examples/cell/chain.cir
+out/mirch inspect examples/cell/chain.cir x6
+out/mirch run examples/cell/chain.cir C6.c=40f --ask 'early v(x6) at=1.1n'
+out/mirch examples/cell/chain.cir C6.c=40f
+```
+
+The first command checks the input silently. The last one prints a single
+JSON object. `run` uses engineering units for a terminal. Add `--json` for
+machine output, `--explain` for a method summary on stderr, or `--ask`
+for one more measurement. A [stream](stream.md) can issue different
+questions for each edit.
+
+Use `.lib "views.lib" typical` to select a named [process
+section](pdk.md#bring-your-own-electrical-library) or `.include "cards.inc"`
+to read the full file. Relative paths use the directory of the source
+that contains the directive.
+
+## A first netlist
+
+```text
+V1 in 0 1
+R1 in out 1k
+C1 out 0 1n ic=0
+.tran to=5u init=given maxstep=50n rtol=1e-5 atol=1e-8
+.measure time v(out) rise=1 level=0.5 from=0 to=5u
+.measure sample v(out) at=1u
+.measure current i(V1) at=1u
+.measure peak v(out) max
+.measure low v(out) min
+.measure charge i(V1) integral from=0 to=5u
+.end
+```
+
+One analysis per deck. Transient defaults to init=op. Also support `.op` with `.measure bias v(out)`,
+and `.ac freq=1Meg` with `.measure gain v(out) mag` (or real, imag, phase in degrees).
+Use `ac.freq=100k` to override the AC frequency in Hz, including when the deck
+takes it from a parameter. Other uses of that parameter keep their own value.
+Voltage differences use `v(a,b)`. Windowed operations default to [0, stop]. Use fall=1 for first falling edge.
+
+```text
+VDD vdd 0 1.8
+Vin in 0 pulse(0 1.8 1n 100p 100p 2n 5n)
+Mn out in 0 0 nmod w=1u l=180n
+Mp out in vdd vdd pmod w=2u l=180n
+.model nmod nmos (level=1 vto=0.45 kp=200u lambda=0.04)
+.model pmod pmos (level=1 vto=-0.45 kp=100u lambda=0.04)
+Cload out 0 20f
+.tran to=6n maxstep=10p
+.measure edge v(out) fall=1 level=0.9
+```
+
+Sources support DC, AC (e.g. `V1 in 0 0 ac 1`), PWL(t0 v0 t1 v1 ...) starting at 0,
+PULSE with seven arguments and positive rise and fall, and `SIN(offset amplitude Hz)`.
+SIN starts at its offset, uses positive frequency and limits the transient
+step to at most 1/16 of a period. Phase, delay and damping arguments are
+unsupported. A topology requiring an unavailable instantaneous derivative
+at a corner can fail explicitly. L inductors use ic= for current.
+G and E use p n cp cn gain. Diodes use `D1 p n model` and `.model model d (is=1e-14 n=1)`.
+MOS parameters also include gamma, phi, cgs and cgd (constant F per device).
+
+## Linear transformers
+
+```text
+Vin in 0 ac 1
+Rsource in p 10
+Lp p 0 1m
+Ls s 0 1m
+Kcore Lp Ls 0.99
+Rload s 0 100
+.ac freq=10k
+.measure output v(s) mag
+.measure primary i(Lp) phase
+```
+
+At 10 kHz the loaded output is 0.892107 V. `Kcore` references two
+constant linear inductors by name. Forward references, local names
+in subcircuits and paths like `Xa.Lp` work. The first pin of each L is
+dotted. With positive k, increasing current into that pin induces positive voltage
+at the other dot. Reversing either winding or negating k reverses the
+polarity. Override `Kcore.k=-0.99` to try it. Probe each winding current
+by its L name. The K card has no terminals or branch current of its own.
+
+Mutual inductance is `M = k √(Lp Ls)` in henries. Use one declaration
+per distinct pair, with −1 ≤ k ≤ 1. An omitted pair has zero coupling.
+Mirch checks the [complete energy matrix](../tests/magnetics/README.md)
+before solving. Perfect coupling can constrain the initial voltages or
+make the circuit singular. Coupling supplies no electrical return path.
+Each winding circuit still needs a voltage reference.
+
+Use K for operating point, AC, transient or harmonic balance in native
+decks. Noise and sensitivity analysis reject K. Specify winding resistance
+separately. This model omits saturation, hysteresis, remanence and core loss.
+
+## Using the interface
+
+The input grammar is intentionally small. A file contains exactly one
+analysis and zero or more measurement requests. A missing analysis, unknown
+parameter or trailing token is an error. A leading `*` starts a comment
+line. The optional `.end` ends that file. A source on the first line is a
+device. With `--legacy`, the first line of the top file becomes a title and
+`M` means milli and `F` means femto. All remaining syntax uses the native grammar.
+
+Numbers are finite decimal SI quantities with an optional exponent and
+one scale prefix. Write `1Meg` or `1e6` for a megohm and `1m` for a
+milliohm. On a capacitor, write `1` for one farad, `1n` for one nanofarad
+and `1f` for one femtofarad. Native input rejects `1F` because a legacy
+deck would read it as 10⁻¹⁵ F. Explicit units such as `1nF` are unsupported.
+Parameters are literals or simple references. For example,
+`.param base=1k load={base}` allows `R1 in out {load}`. The command line
+can override `base=2k` or target only `R1.r=2k`. Each override must
+resolve exactly once. Device overrides take precedence over parameters.
+
+Read standard input with `out/mirch -`. Includes from this stream must
+be absolute. An included file can itself use paths relative to its own
+directory. There is no startup file, executable control language or search
+path. Use `--stream` (also `--batch`) with a case ID, quoted path
+and optional edits per line. Cases bind afresh by default. With `--reuse`,
+a named input is checked against disk and `-` selects the original frozen
+snapshot. [Session semantics](stream.md) cover escaping and invalidation.
+
+- `--check` parses and elaborates one case. Success is silent. Convergence
+  and connectivity are checked at solve time.
+- `--inspect` prints device names, source locations, pins and effective
+  values. For [replicas](../tests/parser/README.md) it shows the scaled
+  circuit. Use `examples/million.cir` to compare the two representations.
+- `bias DECK [DEVICE]` solves the [DC operating point](bias.md) and shows
+  node voltages, signed pin currents, charges and transistor slopes.
+- `--trace FILE` creates a new CSV file, with seconds followed by V and A
+  columns. It selects the ordinary transient integrator. Check the exit
+  status before consuming a trace, which may be partial on failure.
+- `--generic` disables the measurement shortcuts for AC and transients.
+  DC initialization still uses its independently checked shortcuts.
+  `--fold` tries [repeated components](../tests/quotient/README.md) on
+  transient decks. `--feed` tries [monotone CMOS forests](../tests/feed/README.md)
+  and accepts mixed batches with operating points. `--logic`, `--memory`
+  and `--extract` are additional solver preferences. Choose at most one.
+  Only automatic and generic runs accept a full trace. Check the method
+  and unknown counts to detect fallback.
+- `--stage-charge` uses [both SDIRK stages](../tests/stage_charge/README.md)
+  for full-window integrals of grounded independent voltage-source currents.
+  This transient method rejects other current integration windows, prebias,
+  lines, traces and sensitivity analysis. It keeps the ordinary voltage and
+  point measurements. The selected method is `sdirk2-charge`.
+- `sensitivity` returns [local derivatives](../bench/gradients/README.md).
+  `compare` evaluates [constraints and tradeoffs](../bench/decision/README.md).
+  The [evidence index](evidence.md) links to noise, skew, fault, tolerance
+  and disturbance analyses with their own input restrictions.
+
+## Physical conventions
+
+Voltages are node differences. Current through a V, E or L branch flows
+from its first pin to its second. Current **delivered** by a supply is
+`-i(VDD)`. The integral of current has units C. The voltage integral uses
+V·s. AC uses real drive amplitudes and exp(+jωt). Specify one frequency
+in Hz per case. A source with a waveform uses its time-zero value for DC.
+
+The [Shockley diode](../tests/diode/README.md) uses IS at the reference
+temperature TNOM. The full ordinary card defaults to
+`.model junction d (is=1e-14 n=1 eg=1.11 xti=3 tnom=27)`. Set the operating
+temperature with e.g. `.temp 125`. Both temperatures are in °C. EG is the
+activation energy in eV. The default operating temperature is 27 °C.
+
+The level 1 channel
+uses signed VTO, KP in A/V² and W/L. It supports reversal, channel length
+modulation and body bias. Forward body bias continues the square root by
+its tangent and clips it at zero. The only gate charges are the declared
+linear capacitors. The model excludes junction currents, intrinsic channel
+charge and geometry-dependent capacitances. The
+[compact build](models.md) adds BSIM4 level 54 and BSIM-CMG level 111.
+See [bipolars](../tests/bipolar/README.md), [lossless lines](../tests/line/README.md),
+[harmonic balance](../tests/rf/README.md) and [subcircuits](hierarchy.md)
+for additional cards and model restrictions.
+
+Transient `init=op` starts at the operating point. With `init=given`,
+C and L use their stated initial voltage and current, defaulting to zero.
+The initial solve imposes these constraints, including consistency around
+capacitor loops. Explicit ICs require this mode. Use a DC or prebias
+start for models with internal charge.
+
+For example, prepare a [bipolar latch](../tests/prebias/bipolar.cir)
+with the following transient settings.
+
+```text
+.tran to=100n init=prebias
+.prebias v(q)=1.8 v(qb)=0.1 current_ramp=1n
+```
+
+The ordinary DC solve temporarily clamps each named node to its voltage.
+The model evaluates its own stored charge at that bias. From time zero,
+each clamp supplies its solved **current** ramping linearly to zero at
+`current_ramp`. Node voltages are free to move throughout the ramp. The
+ramp duration must be positive and shorter than the transient. Every
+source, observation and integral uses the original time axis. Inspect
+`stats.prebias.clamps[].amps_to_ground` for the signed initial currents.
+See [limits and checks](../tests/prebias/README.md).
+
+For the adaptive solver,
+`maxstep` caps the interval in seconds, `maxsteps` caps accepted steps
+(default 1,000,000), `rtol` defaults to 1e−5 and `atol` to 1e−8 V.
+The branch current allowance in A is 0.001 times the voltage allowance.
+These controls guide local error. Check a critical measurement by
+refining both step size and tolerance. Analytical paths have no time grid.
+
+## Interpreting a result
+
+A measurement name is unique ignoring case. Its spelling in the output
+matches the deck. The crossing number counts arrivals of the requested
+direction inside the closed window, starting at one. The
+[sampled meter](../tests/meter/README.md) linearly interpolates accepted
+points and integrates clipped segments. A trace starting exactly at the
+level has no incoming edge there. Analytical methods instead locate edges
+on continuous solutions. The reported results can consequently differ.
+
+When a voltage crosses a requested level, SDIRK2 can retry the step to
+resolve the [local slope](../bench/gradients/README.md#crossing-slopes).
+Adding a crossing request can therefore change the accepted grid and
+slightly change other measurements. A saved trace keeps its original grid.
+
+| Case status | Meaning |
+| --- | --- |
+| `ok` | All requested measurements returned finite values. |
+| `incomplete` | Solve succeeded. A result has `no_crossing_in_window`, `uncertain_crossing`, `uncertain_extremum`, `unresolved_jump` or `undefined_phase`. |
+| `invalid` | Invalid request or deck. Solve was never started. |
+| `failed` | The solver or trace writer reported a failure. |
+
+Only `ok` results carry a value. Any unsuccessful case makes the process
+exit nonzero, including in a batch. The stats timer covers parsing through
+measurement, excluding process launch and JSON emission. Use the
+[external benchmark clocks](experiments.md) for timing claims.
+
+A continuous PWL or PULSE drive can cause a [jump](../tests/corner/README.md)
+in inductor voltage or source current. On supported topologies SDIRK
+computes both limits and keeps the arriving value at the exact corner.
+On other topologies a point inside a restart interval with an exempted
+algebraic jump can return `unresolved_jump`. An affected threshold time
+can return `uncertain_crossing`. The [sampled meter](../tests/meter/README.md)
+also withholds small threshold contacts that cannot be distinguished from
+numerical overshoot. Other probes retain their own statuses.

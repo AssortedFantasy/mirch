@@ -1,0 +1,18 @@
+* Common emitter, pF junctions share rows with uF coupling capacitors
+Vcc vcc 0 12
+Vin in 0 pulse(0 0.05 1u 100n 100n 5u 12u)
+Cin in b 1u
+R1 vcc b 47k
+R2 b 0 10k
+Rc vcc c 2.2k
+Re e 0 470
+Ce e 0 10u
+Cout c out 1u
+Rload out 0 10k
+Q1 c b e qmod
+.model qmod npn (is=1e-14 bf=150 vaf=100 tf=0.3n cje=5p cjc=3p)
+
+.tran to=12u maxstep=50n rtol=1e-5 atol=1e-8
+.measure vpeak v(out) max
+.measure vtrough v(out) min
+.end

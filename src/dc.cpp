@@ -1,0 +1,764 @@
+#include "mirch.hpp"
+#include "magnetics.hpp"
+#include "storage.hpp"
+#include "compiled_plan.hpp"
+#include "dc.hpp"
+#include "initial_tangent.hpp"
+#include "bipolar.hpp"
+#include "nodal_linear.hpp"
+#include "diagnose.hpp"
+
+#include <cmath>
+#include <numeric>
+#include <sstream>
+
+namespace mirch {
+namespace {
+
+// Weighted union-find. Each parent link holds the voltage and slope
+// difference to the parent. Slot zero represents ground.
+struct Offset {
+    int root;
+    double volts = 0, rate = 0;
+};
+class Forest {
+    const Circuit& c;
+    bool given;
+    vector<Offset> link;
+    vector<int> size;
+public:
+    Forest(const Circuit& c, bool given)
+        : c(c), given(given), link(c.nodes+1), size(c.nodes+1, 1) {
+        for (int i=0; i<=c.nodes; ++i) link[i].root = i;
+    }
+    Offset find(int i) {
+        auto& a = link[i];
+        if (i != a.root) {
+            auto r = find(a.root);
+            a.root = r.root;
+            a.volts += r.volts;
+            a.rate += r.rate;
+        }
+        return a;
+    }
+    // Returns the representative absorbed by this constraint, or -1
+    // for a consistent redundant capacitor voltage.
+    int join(const Device& d, double value, double slope = 0) {
+        auto a = find(1+d.pin[0]), b = find(1+d.pin[1]);
+        double diff = value - (a.volts - b.volts);
+        if (a.root == b.root) {
+            double scale = std::abs(value) + std::abs(a.volts) + std::abs(b.volts);
+            if (!std::isfinite(diff) || std::abs(diff) > 64*std::numeric_limits<double>::epsilon()*scale) {
+                throw Error(capacitor_device(d) ? "E_IC" : "E_CONFLICT",
+                            diagnostic::constraints(c,given,d,value,a.volts-b.volts,true));
+            }
+            if (capacitor_device(d)) return -1;
+            throw Error("E_SINGULAR",diagnostic::constraints(c,given,d,value,a.volts-b.volts,false));
+        }
+        double rate = slope - (a.rate - b.rate);
+        if (size[a.root] > size[b.root]) {
+            std::swap(a, b);
+            diff = -diff;
+            rate = -rate;
+        }
+        link[a.root] = {b.root, diff, rate};
+        size[b.root] += size[a.root];
+        return a.root;
+    }
+};
+
+double slope(const Source& src) {
+    auto& a = src.args;
+    if (src.wave == Wave::Sin) return src.sin_slope();
+    if (src.wave == Wave::Pulse && a[2] == 0) return (a[1]-a[0])/a[3];
+    if (src.wave == Wave::PWL && a.size() >= 4 && a[0] == 0) return (a[3]-a[1])/(a[2]-a[0]);
+    return 0;
+}
+
+double diode_step(const Device& d, double v) {
+    double ideality = d.model.diode().n;
+    return std::max(0.1*ideality, 0.6*ideality-v);
+}
+
+// For init=given, V sources fix relative voltages AND relative slopes.
+// Contract each source tree for the purpose of computing slopes. On that
+// graph each C forest edge gives one independent IC and one extra unknown,
+// a relative dV/dt scaled by capacitance. KCL uses ALL capacitors, including
+// cycle edges. This also computes source current when C is parallel to V.
+struct Problem {
+    const Circuit& c;
+    bool nonlinear = false;
+    bool given;
+    int n;
+    Vec seed;
+    DCNodes* refined = nullptr;
+    bool wide_result = false;
+    vector<const Device*> ic, inductors, diodes, bipolars, physics_devs, mos;
+    vector<bool> fixed_current;
+    struct Capacitor {
+        int p, m, a, b;
+        double g, bias;
+    };
+    vector<Capacitor> dynamic;
+
+    Problem(const Circuit& c, bool given) : c(c), given(given), n(c.size()), seed(n) {
+        Forest network(c,given);
+        vector<const Device*> caps;
+        for (auto& d : c.devices) {
+            switch (d.kind) {
+            case Kind::V:
+                network.join(d, d.source.at(0, d.value), given ? slope(d.source) : 0);
+                break;
+            case Kind::L:
+                if (given) {
+                    if (fixed_current.empty()) fixed_current.resize(c.size());
+                    fixed_current[d.branch] = true;
+                    inductors.push_back(&d);
+                    seed[d.branch] = d.ic;
+                } else network.join(d, 0);
+                break;
+            case Kind::C:
+                if (given) caps.push_back(&d);
+                break;
+            case Kind::NPN:
+            case Kind::PNP: {
+                const auto& m = *d.model.bipolar;
+                if (given && (m.tf || m.tr || m.cje || m.cjc || m.cjs))
+                    throw Error("E_IC", d.origin + " " + d.name +
+                                " has internal charge without explicit initial data. Use a DC or prebias start.");
+                bipolars.push_back(&d);
+                nonlinear = true;
+                break;
+            }
+            case Kind::D:
+                diodes.push_back(&d);
+                nonlinear = true;
+                break;
+            case Kind::NMOS:
+            case Kind::PMOS:
+                nonlinear = true;
+                if (d.physics) physics_devs.push_back(&d);
+                mos.push_back(&d);
+                if (given && (d.model.level != 1 || d.model.cgs || d.model.cgd))
+                    throw Error("E_IC", d.origin + " " + d.name +
+                                " has internal charge without explicit initial data. Use a DC or prebias start.");
+                break;
+            case Kind::Physics:
+                if (ramp_cap(d)) {
+                    if (given) caps.push_back(&d);
+                    break;
+                }
+                if (d.physics && d.physics->model) {
+                    const auto& props = physics_model_props(*d.physics->model);
+                    if (!props.is_linear) nonlinear = true;
+                    if (given && props.has_charge)
+                        throw Error("E_IC", d.origin + " " + d.name +
+                                    " has internal charge without explicit initial data. Use a DC or prebias start.");
+                    if (!given && d.physics->model->id == "sat_inductor" && d.physics->params[2] == 0.0)
+                        network.join(d, 0);
+                    physics_devs.push_back(&d);
+                }
+                break;
+            default: break;
+            }
+        }
+        if (!caps.empty()) {
+            vector<Offset> sources;
+            sources.reserve(c.nodes+1);
+            for (int i=0; i<=c.nodes; ++i) sources.push_back(network.find(i));
+            vector<int> aux(c.nodes+1, -1);
+            Vec scale(c.nodes+1);
+            for (auto d : caps) {
+                int k = network.join(*d, d->ic);
+                if (k < 0) continue;
+                aux[k] = n++;
+                ic.push_back(d);
+            }
+            for (auto d : caps) {
+                auto& s = scale[network.find(d->pin[0]+1).root];
+                s = std::max(s, storage(*d,0));
+            }
+            for (auto d : caps) {
+                int p = d->pin[0], m = d->pin[1];
+                auto a = sources[p+1], b = sources[m+1];
+                const double c0 = storage(*d,0);
+                double g = c0 / scale[network.find(p+1).root];
+                // At an imposed v(0), Q' = C v' + C' v(0).
+                double bias = c0*(a.rate-b.rate) + storage_rate(*d,0)*d->ic;
+                dynamic.push_back({p, m, aux[a.root], aux[b.root], g, bias});
+            }
+            seed.resize(n);
+        }
+        // A PNP emitter connected directly to a positive supply may
+        // otherwise start dozens of thermal voltages above its free base.
+        // Ramp from zero under the same junction damping used in Newton.
+        if (!bipolars.empty()) return;
+        // Voltage constraints already prescribe these junction biases.
+        // They cannot be changed by damping a free voltage update.
+        auto imposed = [&](const Device* d) {
+            return network.find(d->pin[0]+1).root == network.find(d->pin[1]+1).root;
+        };
+        std::erase_if(diodes, imposed);
+        seed_voltages(network);
+        if (overbiased()) {
+            // A free terminal can start hundreds of volts from its local
+            // reference. Shift entire source trees together, trying zero
+            // bias across a spanning forest of the free junctions. These
+            // extra joins affect only the guess, never the equations.
+            for (auto d : diodes) if (!imposed(d)) network.join(*d, 0);
+            seed_voltages(network);
+            // Loops can obstruct zero bias. In that case ramp from zero
+            // like the bipolar path before evaluating any exponential.
+            if (overbiased()) std::fill_n(seed.begin(), c.nodes, 0.);
+        }
+    }
+
+    void seed_voltages(Forest& network) {
+        auto ground = network.find(0);
+        for (int i=0; i<c.nodes; ++i) {
+            auto a = network.find(i+1);
+            seed[i] = a.volts - (a.root == ground.root ? ground.volts : 0);
+        }
+    }
+
+    bool overbiased() const {
+        for (auto d : diodes)
+            if (get(seed,d->pin[0]) - get(seed,d->pin[1]) > diode_step(*d,0)) return true;
+        return false;
+    }
+
+    void evaluate(const Vec& x, System& s, double shunt, Vec& scale) const {
+        if (refined && !refined->v.empty()) stamp_refined(c,x,*refined,s,scale);
+        else stamp(c, x, 0, s, &scale);
+        if (!inductors.empty()) {
+            std::erase_if(s.df, [&](Entry e) {
+                return fixed_current[e.row];
+            });
+            for (auto d : inductors) {
+                int k = d->branch;
+                s.f[k] = x[k] - d->ic;
+                s.df.push_back({k,k,1});
+            }
+        }
+        if (!dynamic.empty()) {
+            s.f.resize(n);
+            for (auto [p, m, a, b, g, bias] : dynamic) {
+                double i = bias + g*(get(x,a)-get(x,b));
+                auto add = [&](int row, double sign) {
+                    if (row < 0) return;
+                    s.f[row] += sign*i;
+                    scale[row] += std::abs(i);
+                    if (a >= 0) s.df.push_back({row,a,sign*g});
+                    if (b >= 0) s.df.push_back({row,b,-sign*g});
+                };
+                add(p, 1);
+                add(m, -1);
+            }
+            int k = c.size();
+            for (auto d : ic) {
+                int p = d->pin[0], m = d->pin[1];
+                s.f[k] = get(x,p) - get(x,m) - d->ic;
+                if (p >= 0) s.df.push_back({k,p,1});
+                if (m >= 0) s.df.push_back({k,m,-1});
+                ++k;
+            }
+        }
+        if (shunt) {
+            for (int i=0; i<c.nodes; ++i) {
+                s.f[i] += shunt*x[i];
+                scale[i] += std::abs(shunt*x[i]);
+                s.df.push_back({i,i,shunt});
+            }
+        }
+    }
+};
+
+// A component exchanging only prescribed currents with the rest of the
+// circuit has a dependent sum of KCL rows, even at zero net current.
+void check_ground(const Circuit& c, bool given) {
+    vector<int> parent(c.nodes+1);
+    std::iota(parent.begin(), parent.end(), 0);
+    auto root = [&](int k) {
+        while (k != parent[k]) {
+            parent[k] = parent[parent[k]];
+            k = parent[k];
+        }
+        return k;
+    };
+    auto connect = [&](int p, int m) { parent[root(p+1)] = root(m+1); };
+    for (auto& d : c.devices) {
+        if (d.kind == Kind::I || (!given && d.kind == Kind::C) || (given && d.kind == Kind::L)) continue;
+        if (d.kind == Kind::NPN || d.kind == Kind::PNP) {
+            connect(d.pin[0],d.pin[1]);
+            connect(d.pin[0],d.pin[2]);
+            if (d.model.bipolar->iss) connect(d.pin[0],d.pin[3]);
+        } else if (d.kind == Kind::NMOS || d.kind == Kind::PMOS) {
+            connect(d.pin[0], d.pin[2]);
+            if (d.model.level != 1 && d.model.level != 2) {
+                connect(d.pin[0], d.pin[1]);
+                connect(d.pin[0], d.pin[3]);
+#ifdef MIRCH_BSIM4
+                for (int i = 0; i < d.bsim_count; ++i) connect(d.pin[0], d.bsim_start+i);
+#endif
+#ifdef MIRCH_OSDI
+                for (int i = 0; i < d.osdi_count; ++i) connect(d.pin[0], d.osdi_start+i);
+#endif
+            }
+        } else if (d.kind == Kind::Physics && d.physics && d.physics->model) {
+            const auto& m = *d.physics->model;
+            if (m.id == "thermal_diode") {
+                // Heat can leave through Rth, but charge cannot.
+                connect(d.pin[0], d.pin[1]);
+                connect(d.physics_start, -1);
+            } else if (m.id == "moving_cap") {
+                if (given) connect(d.pin[0], d.pin[1]);
+            } else if (m.id == "sat_inductor") {
+                if (!given) connect(d.pin[0], d.pin[1]);
+            } else {
+                const auto& props = physics_model_props(m);
+                std::vector<int> pins = d.physics->resolved_pins;
+                if (pins.empty()) resolve_physics_pins(d, pins);
+                for (auto [r, col] : props.df_sparsity) {
+                    if (r < int(pins.size()) && col < int(pins.size()) &&
+                        pins[r] < c.nodes && pins[col] < c.nodes)
+                        connect(pins[r], pins[col]);
+                }
+                // Internal thermal/self-damped nodes connect to reference ground via their self-path.
+                for (int p = 0; p < m.num_ports(); ++p) {
+                    if (m.ports[p].is_internal && p < int(pins.size()) && pins[p] >= 0 && pins[p] < c.nodes)
+                        connect(pins[p], -1);
+                }
+            }
+        } else connect(d.pin[0], d.pin[1]);
+    }
+    for (int i=0; i<c.nodes; ++i) {
+        if (root(i+1) == root(0)) continue;
+        vector<bool> island(c.nodes);
+        for (int j=i; j<c.nodes; ++j) island[j] = root(j+1) == root(i+1);
+        throw Error("E_SINGULAR",diagnostic::isolated(c,given,i,island));
+    }
+}
+
+struct Residual {
+    int row = -1;
+    double scaled = 0;
+    double physical = 0;
+    bool amps = false;
+};
+
+double voltage_limit(double scale) {
+    return 1e-12 + 128*std::numeric_limits<double>::epsilon()*scale;
+}
+
+Residual worst(const Problem& p, const Vec& x, const System& s, Vec& scale) {
+    scale.resize(p.n, 0);
+    if (s.csc && s.csc->pattern) {
+        const auto& pat = *s.csc->pattern;
+        const auto& fa = s.csc->df_abs;
+        for (int j = 0; j < pat.n; ++j) {
+            double ax = std::abs(x[j]);
+            for (int t = pat.col[j]; t < pat.col[j + 1]; ++t)
+                if (pat.row[t] >= p.c.nodes) scale[pat.row[t]] += fa[t] * ax;
+        }
+    } else {
+        for (auto e : s.df)
+            if (e.row >= p.c.nodes) scale[e.row] += std::abs(e.value*x[e.col]);
+    }
+    Residual r;
+    for (int i=0; i<p.n; ++i) {
+        bool amps = i < p.c.nodes || (i < p.c.size() && !p.fixed_current.empty() && p.fixed_current[i]);
+        // A 1 V common mode across a tiny resistor can make |J| |x|
+        // arbitrarily large while true branch currents remain small.
+        double limit = amps ? 1e-15 + 1e-10*scale[i]
+                            : voltage_limit(scale[i]);
+        if (!std::isfinite(s.f[i]) || !std::isfinite(limit))
+            throw Error("E_NONFINITE", "Nonfinite initial balance. Check initial voltages and device values.");
+        double ratio = std::abs(s.f[i])/limit;
+        if (ratio > r.scaled) r = {i, ratio, s.f[i], amps};
+    }
+    return r;
+}
+
+[[noreturn]] void failure(const Problem& p, Residual r, int iterations, double shunt) {
+    auto& c = p.c;
+    std::ostringstream msg;
+    msg << (p.given ? "Initialization" : "DC bias") << " failed after " << iterations << " iterations";
+    if (shunt) msg << " with a temporary shunt of " << diagnostic::quantity(shunt,"S");
+    if (r.row >= 0) {
+        string name = r.row < c.size() ? c.names[r.row] : p.ic[r.row-c.size()]->name;
+        string where = r.row < c.size() ? diagnostic::connected(c,r.row)
+                                       : p.ic[r.row-c.size()]->origin;
+        msg << ". Largest residual at " << name << " is "
+            << diagnostic::quantity(r.physical,r.amps ? "A" : "V")
+            << " (" << r.scaled << " times the limit).";
+        if (!where.empty()) msg << " Check " << where << ".";
+        if (p.nonlinear) msg << " Verify bias and connectivity.";
+        else msg << " Check for small voltage drops lost to rounding.";
+    } else msg << ". Newton updates stalled. Check bias and connectivity.";
+    throw Error("E_CONVERGENCE", msg.str());
+}
+
+void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose) {
+    System s;
+    NodalLinear linear;
+    if (!p.diodes.empty() || !p.physics_devs.empty()) linear.prepare(p.c);
+    Vec scale, dx, previous;
+    const bool direct = (use_compiled_plan(p.c) && shunt == 0 && !p.given && p.inductors.empty() && p.dynamic.empty());
+    std::unique_ptr<CompiledPlan> plan;
+    if (direct) plan = std::make_unique<CompiledPlan>(p.c);
+    auto* wide = p.refined;
+    if (wide) wide->v.clear();
+    constexpr int max_iterations = 100;
+    for (int iteration=0;; ++iteration) {
+        // The compiled path consumes absolute binary64 node voltages.
+        // Once a retry starts, use the scalar stamps for refined drops.
+        const bool packed = direct && !(wide && !wide->v.empty());
+        if (packed) plan->evaluate_direct(x, 0, 0, s, &scale, false);
+        else p.evaluate(x, s, shunt, scale);
+        auto residual = worst(p, x, s, scale);
+        if (iteration && !p.nonlinear && residual.scaled <= 1) return;
+        if (iteration >= (p.nonlinear ? max_iterations : 2)) failure(p, residual, iteration, shunt);
+        dx = s.f;
+        for (auto& z : dx) z = -z;
+        ++stats.newton;
+        // Require a solvable original Jacobian even at an exact zero-residual
+        // initial guess. A shunt-only solution must never escape to the caller.
+        try {
+            linear.solve(p.c,s,0,dx,stats,x,0);
+        } catch (const LinearFailure& e) {
+            if (!diagnose) throw;
+            if (packed) {
+                // Materialize triplets once on diagnostic failure path.
+                p.evaluate(x, s, shunt, scale);
+            }
+            throw Error(e.code, diagnostic::unresolved(p.c,p.given,e,s.df,x,p.ic,shunt));
+        }
+        double damping = 1;
+        bool small = true;
+        for (int i=0; i<p.n; ++i) {
+            if (!std::isfinite(dx[i])) throw Error("E_NONFINITE", "Nonfinite Newton update.");
+            double limit = (i < p.c.nodes ? 1e-11 : 1e-13) + 1e-10*std::abs(x[i]);
+            if (std::abs(dx[i]) > limit) small = false;
+        }
+        // A relative test on absolute node values can discard tens of
+        // nanovolts after the first step into deep reverse bias. Require
+        // the junction correction to meet the voltage equation limit.
+        if (small) for (auto d : p.diodes) {
+            int a = d->pin[0], b = d->pin[1];
+            double tolerance = voltage_limit(std::abs(get(x,a)) + std::abs(get(x,b)));
+            if (std::abs(get(dx,a)-get(dx,b)) > tolerance) {
+                small = false;
+                break;
+            }
+        }
+        if (small && residual.scaled <= 1 && iteration) return;
+        // Avoid evaluating exp() at a full Newton jump from reverse bias.
+        for (auto d : p.bipolars) damping = std::min(damping,bipolar_damping(*d,x,dx));
+        for (auto d : p.diodes) {
+            int a = d->pin[0], b = d->pin[1];
+            double v = get(x,a)-get(x,b), dv = get(dx,a)-get(dx,b);
+            double allowed = diode_step(*d,v);
+            if (dv > allowed) damping = std::min(damping, allowed/dv);
+        }
+        for (auto d : p.physics_devs) {
+            if (!d->physics || !d->physics->model || !d->physics->model->damping) continue;
+            std::vector<DampingHint> hints;
+            d->physics->model->damping(d->physics->params, hints);
+            std::vector<int> pins = d->physics->resolved_pins;
+            if (pins.empty()) resolve_physics_pins(*d, pins);
+            for (const auto& h : hints) {
+                int pp = (h.pin_p >= 0 && h.pin_p < int(pins.size())) ? pins[h.pin_p] : -1;
+                int pn = (h.pin_n >= 0 && h.pin_n < int(pins.size())) ? pins[h.pin_n] : -1;
+                if (h.kind == DampingHint::Kind::Junction) {
+                    double v = get(x, pp) - get(x, pn), dv = get(dx, pp) - get(dx, pn);
+                    double allowed = std::max(h.scale, h.knee - v);
+                    if (dv > allowed) damping = std::min(damping, allowed / dv);
+                } else {
+                    double dv = std::abs(get(dx, pp) - get(dx, pn));
+                    if (dv > h.scale) damping = std::min(damping, h.scale / dv);
+                }
+            }
+        }
+        // Bound the span of MOS voltage changes. Only terminal differences
+        // affect the model. Neither a linear divider nor a rigid common-mode
+        // shift should have to travel two volts at a time.
+        for (auto d : p.mos) {
+            double lo = get(dx,d->pin[0]), hi = lo;
+            auto include = [&](double change) {
+                lo = std::min(lo,change);
+                hi = std::max(hi,change);
+            };
+            include(get(dx,d->pin[1]));
+            include(get(dx,d->pin[2]));
+            if (d->model.level != 1 || d->model.gamma) include(get(dx,d->pin[3]));
+#ifdef MIRCH_BSIM4
+            for (int k = 0; k < d->bsim_count; ++k) include(dx[d->bsim_start+k]);
+#endif
+#ifdef MIRCH_OSDI
+            for (int k = 0; k < d->osdi_count; ++k) include(dx[d->osdi_start+k]);
+#endif
+            double limit = d->model.uses_osdi() ? 0.25 : 2;
+            if (hi-lo > limit) damping = std::min(damping, limit/(hi-lo));
+        }
+        // A clipped Newton step can bounce indefinitely between two
+        // saturation regions. If successive voltage moves cancel almost
+        // completely, try their midpoint and re-evaluate the full model.
+        // Do not mix branch currents and volts in the distance test.
+        if (p.nonlinear && !small && iteration >= 3) {
+            if (!previous.empty()) {
+                double step = 0, progress = 0;
+                for (int i=0; i<p.c.nodes; ++i) {
+                    step = std::max(step, std::abs(previous[i]));
+                    progress = std::max(progress, std::abs(previous[i] + damping*dx[i]));
+                }
+                if (step > 0 && progress < 0.125*step) damping *= 0.5;
+            }
+            previous.resize(p.c.nodes);
+            for (int i=0; i<p.c.nodes; ++i) previous[i] = damping*dx[i];
+        } else previous.clear();
+        // Below one ulp of common mode, rounding the node sum can erase
+        // an entire branch current. Preserve the correction until after
+        // subtraction, using the same device stamps and physical checks.
+        if (wide && wide->v.empty() && (shunt || p.wide_result) && iteration &&
+            (!p.nonlinear || small) && residual.scaled > 1)
+            wide->v.assign(x.begin(),x.begin()+p.c.nodes);
+        int i = 0;
+        if (wide && !wide->v.empty()) {
+            for (; i<p.c.nodes; ++i) {
+                wide->v[i] += damping*dx[i];
+                x[i] = double(wide->v[i]);
+                if (!std::isfinite(x[i])) throw Error("E_NONFINITE", "Nonfinite DC voltage.");
+            }
+        }
+        for (; i<p.n; ++i) x[i] += damping*dx[i];
+    }
+}
+
+// Prove an unloaded CMOS bias point in one graph traversal. For a level-1
+// channel without body effect, equal terminals and positive overdrive give
+// gm=0 and gds>0. Off channels have zero derivatives. If every unknown is
+// reached through such conductances from a prescribed voltage, the reduced
+// Jacobian is a grounded resistive Laplacian and hence nonsingular. Any
+// unresolved node or conflicting drive sends the untouched seed to Newton.
+bool rails(const Circuit& c, Vec& x) {
+    struct Link { const Device* d; int next; };
+    vector<Link> links;
+    vector<int> head(c.nodes+1, -1), queue;
+    vector<bool> known(c.nodes+1);
+    auto set = [&](int pin, double value) {
+        if (known[pin+1]) return get(x,pin) == value;
+        known[pin+1] = true;
+        if (pin >= 0) x[pin] = value;
+        queue.push_back(pin);
+        return true;
+    };
+    set(-1, 0);
+    for (auto& d : c.devices) {
+        int p = d.pin[0], n = d.pin[1];
+        if (d.kind == Kind::V) {
+            if (p >= 0 && n >= 0) return false;
+            double v = d.source.at(0, d.value);
+            if (!set(std::max(p,n), p >= 0 ? v : -v)) return false;
+            continue;
+        }
+        if (d.kind == Kind::C) continue;
+        bool mos = d.kind == Kind::NMOS || d.kind == Kind::PMOS;
+        if (!mos && d.kind != Kind::R) return false;
+        if (mos && (d.model.level != 1 || d.model.gamma != 0)) return false;
+        for (int i=0; i<(mos ? 3 : 2); ++i) {
+            int& slot = head[d.pin[i]+1];
+            links.push_back({&d,slot});
+            slot = int(links.size())-1;
+        }
+    }
+    for (size_t k=0; k<queue.size(); ++k) {
+        for (int j=head[queue[k]+1]; j>=0; j=links[j].next) {
+            auto& d = *links[j].d;
+            int p = d.pin[0], n = d.pin[1];
+            if (d.kind == Kind::R) {
+                if (p != queue[k]) std::swap(p,n);
+                if (!(d.value > 0) || !std::isfinite(1/d.value) || !set(n,get(x,p))) return false;
+                continue;
+            }
+            int gate = n;
+            n = d.pin[2];
+            if (!known[gate+1]) continue;
+            double sign = d.kind == Kind::NMOS ? 1 : -1;
+            auto propagate = [&](int a, int b) {
+                if (!known[a+1]) return true;
+                double over = sign*(get(x,gate) - get(x,a) - d.model.vto);
+                if (over <= 0) return true;
+                double g = d.model.kp*(d.w/d.l)*over;
+                return g > 0 && std::isfinite(g) && set(b,get(x,a));
+            };
+            if (!propagate(p,n) || !propagate(n,p)) return false;
+        }
+    }
+    if (int(queue.size()) != c.nodes+1) return false;
+    System s;
+    stamp(c, x, 0, s);
+    return std::all_of(s.f.begin(), s.f.end(), [](double v){ return v == 0; });
+}
+
+bool retryable(const Error& e) {
+    // Even a finite high-gain chain can overflow a Newton correction
+    // far from bias. An invalid device must still fail at the final bias.
+    return e.code == "E_SINGULAR" || e.code == "E_CONVERGENCE" ||
+           e.code == "E_DEVICE" || e.code == "E_BACKWARD" || e.code == "E_NONFINITE";
+}
+
+void continuation(const Problem& p, Vec& x, Stats& stats) {
+    x = p.seed;
+    double from = 1e-3;
+    newton(p, x, stats, from, true);
+    // Retain the usual targets, including the unshunted solve. A large
+    // drop can switch many devices in a chain at once. Split a failed
+    // interval into four equal log steps and restart at the last bias.
+    vector<double> pending = {0, 1e-9, 1e-7, 1e-5};
+    int splits = 0;
+    while (!pending.empty()) {
+        double to = pending.back();
+        Vec trial = x;
+        try {
+            newton(p, trial, stats, to, true);
+        } catch (const Error& e) {
+            if (!retryable(e) || ++splits > 8) throw;
+            if (to == 0) {
+                pending.push_back(from/2);
+            } else {
+                double mid = std::sqrt(from*to);
+                pending.insert(pending.end(), {std::sqrt(mid*to), mid, std::sqrt(from*mid)});
+            }
+            continue;
+        }
+        x.swap(trial);
+        from = to;
+        pending.pop_back();
+    }
+}
+
+Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = nullptr,
+          DCNodes* refined = nullptr) {
+    Problem p(c, given);
+    // Refinement requires every device to consume the extra voltage bits.
+    // Temporary shunt stages only provide a guess for the next solve.
+    // A final wide result needs a consumer that retains the extra bits.
+    DCNodes preview;
+    if (p.bipolars.empty() &&
+        std::all_of(p.physics_devs.begin(), p.physics_devs.end(), [](auto d){
+            return d->physics && d->physics->model && d->physics->model->id == "thermal_diode";
+        }) &&
+        std::all_of(p.mos.begin(), p.mos.end(), [](auto d){ return d->model.level == 54 || d->model.cmg(); })) {
+        p.refined = refined ? refined : &preview;
+        p.wide_result = refined != nullptr;
+    }
+    Vec x = p.seed;
+    if (!given && p.nonlinear) {
+        if (rails(c, x)) return x;
+        x = p.seed;
+    }
+    check_ground(c, given);
+    if (p.n == 0) return x;
+    try {
+        newton(p, x, stats, 0, !p.nonlinear);
+    } catch (const Error& err) {
+        if (!p.nonlinear || !retryable(err)) throw;
+        continuation(p, x, stats);
+    }
+    if (tangent) {
+        // Retain the actual independent constraint equations. For partials
+        // the auxiliary slope normalization is fixed at its nominal value.
+        // The contribution from log(C) to KCL is the physical C current,
+        // including on dependent cycle edges without their own unknown.
+        System sys;
+        Vec scale;
+        p.evaluate(x, sys, 0, scale);
+        auto& moving = tangent->moving;
+        if (!moving.empty()) {
+            if (p.ic.size() < p.dynamic.size()) {
+                // Insert fixed constraints first. A changing capacitor
+                // voltage in any cycle could invalidate another imposed
+                // voltage, even if its own row survived elimination.
+                Forest fixed(c,true);
+                for (const auto& d : c.devices)
+                    if (d.kind == Kind::V && !moving.contains(&d)) fixed.join(d,d.source.at(0,d.value));
+                for (const auto& d : c.devices)
+                    if (d.kind == Kind::C && !moving.contains(&d)) fixed.join(d,d.ic);
+                for (const auto& d : c.devices) if (moving.contains(&d)) {
+                    if (fixed.find(1+d.pin[0]).root == fixed.find(1+d.pin[1]).root)
+                        throw Error("E_SENSITIVITY",d.name +
+                            " has a moving initial voltage tied to another imposed voltage.");
+                    fixed.join(d,d.kind == Kind::V ? d.value : d.ic);
+                }
+            }
+            int row = c.size();
+            for (const auto* d : p.ic) {
+                if (auto it = moving.find(d); it != moving.end()) it->second = row;
+                ++row;
+            }
+        }
+        tangent->size = p.n;
+        tangent->jacobian = std::move(sys.df);
+        tangent->capacitor_currents.clear();
+        for (auto& d : p.dynamic)
+            tangent->capacitor_currents.push_back(d.bias + d.g * (get(x,d.a)-get(x,d.b)));
+    }
+    x.resize(c.size());
+    return x;
+}
+
+} // namespace
+Vec op_refined(const Circuit& c, Stats& stats, DCNodes& wide) {
+    return solve(c,stats,false,nullptr,&wide);
+}
+
+Vec transient_bias(const Circuit& c, Stats& stats) {
+    DCNodes wide;
+    Vec x = op_refined(c,stats,wide);
+    if (wide.v.empty()) return x;
+    // Newton met the original DC limits on the wide voltages. The
+    // integrator starts from their binary64 projections. Re-evaluate
+    // those exact values at t=0 and require the same physical endpoint
+    // budget as for accepted steps, with no charge-roundoff allowance.
+    System s;
+    Vec currents;
+    stamp(c,x,0,s,&currents);
+    for (int i=0; i<c.size(); ++i) {
+        bool amps = i < c.nodes;
+        double limit = amps ? 0.5 * (1e-3*c.opt.atol + c.opt.rtol*currents[i]) : c.opt.atol;
+        if (!std::isfinite(limit) || !(std::abs(s.f[i]) <= limit)) {
+            const char* unit = amps ? "A" : "V";
+            throw Error("E_RESIDUAL", "Rounding the initial bias leaves " +
+                diagnostic::quantity(s.f[i],unit) + " at " + c.names[i] + ", limit " +
+                diagnostic::quantity(limit,unit) + ". Check small voltage differences and conditioning.");
+        }
+    }
+    return x;
+}
+
+Results measure_op(const Circuit& c, Stats& stats) {
+    DCNodes wide;
+    Vec x = op_refined(c,stats,wide);
+    if (wide.v.empty()) {
+        Meter meter(c);
+        meter.sample(0,x);
+        return meter.finish();
+    }
+    stats.method = "op-refined";
+    Results out;
+    out.reserve(c.queries.size());
+    for (const auto& q : c.queries) {
+        double value = q.current ? read(x,q) : wide.drop(q.index,q.negative);
+        if (!std::isfinite(value)) throw Error("E_TRACE", "Nonfinite sample for " + q.name);
+        out.push_back({unit(q),value});
+    }
+    return out;
+}
+
+Vec op(const Circuit& c, Stats& stats) { return solve(c, stats, false); }
+Vec initial(const Circuit& c, Stats& stats, InitialTangent* tangent) {
+    auto x = solve(c, stats, true, tangent);
+    check_winding_constraints(c,&x);
+    return x;
+}
+} // namespace mirch

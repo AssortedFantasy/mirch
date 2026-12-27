@@ -1,0 +1,320 @@
+# A checked circuit language
+
+Use a `.mi` file or pass `--mi` explicitly. This is an experimental reader
+for the same simulator as [native decks](native.md). It gives each physical
+quantity a unit and each part a name independent of its kind. The grammar
+is still open to change.
+
+## Ask a small question
+
+How long does a discharged one-farad capacitor take to reach half a volt?
+
+```sh
+out/mirch run --mi - <<'MI'
+net src, out
+drive = V(src, 0, 1V)
+feed = R(src, out, 1kOhm)
+store = C(out, 0, 1F)
+step = tran(stop=feed.value * store.value, start=discharged)
+half = crossings(step.v(out), rising=500mV).first
+MI
+```
+
+The answer is about 693.147 seconds. Change `1F` to `1nF` for 693.147 ns
+or `1fF` for 0.693147 ps. The stop time tracks the edited part because
+resistance times capacitance has units of time. Both `1` and `1f` fail
+on this capacitor. An unadorned number is dimensionless. A prefix alone
+cannot specify a capacitance.
+
+A scratch file needs no title, wrapper or terminator. Newlines separate
+statements, except inside parentheses. A semicolon also separates statements.
+Comments start with `#` or `//`. Names are case-sensitive and use ASCII
+letters, digits and underscores, starting with a letter or underscore.
+
+## Keep the circuit, change the question
+
+[examples/filter.mi](../examples/filter.mi) wires a component once and
+gives it different sources in two named experiments.
+
+```text
+component Filter(input, output, ref; r=1kOhm, c=1nF) {
+    feed = R(input, output, r)
+    store = C(output, ref, c)
+}
+
+param rail = 1V
+net src, out
+dut = Filter(input=src, output=out, ref=0)
+```
+
+Run both experiments. Then try tripling the capacitance without touching
+the file.
+
+```sh
+out/mirch run examples/filter.mi --experiment charge
+out/mirch run examples/filter.mi --experiment bandwidth
+out/mirch run examples/filter.mi --experiment charge dut.c=3nF
+out/mirch run examples/filter.mi --experiment bandwidth dut.c=3nF
+```
+
+| Question | 1 nF | 3 nF |
+|---|---:|---:|
+| Time from 10% to 90% | 2.197 µs | No 90% crossing by 5 µs |
+| Output at 5 µs | 993.26 mV | 811.12 mV |
+| Energy supplied through 5 µs | 993.26 pJ | 2.4334 nJ |
+| Response to 1 V at the original corner | 707.11 mV | 316.23 mV |
+| Phase at that frequency | −45° | −71.565° |
+
+The third command exits nonzero. The solve succeeded, but two observations
+are incomplete. The missing crossing and the rise time that depends on it
+have no numeric value. Other results remain available. Omit `run` for JSON
+with a status and unit per result.
+
+Add another observation without editing the experiment. Repeat `--ask` to
+ask several questions in one run.
+
+```sh
+out/mirch run examples/filter.mi --experiment charge \
+  --ask 'half = crossings(step.v(out), rising=rail/2).first' \
+  --ask 'drop = at(step.v(src, out), 1us)'
+```
+
+An analysis and its observations can sit at top level as in the scratch
+file, or inside an `experiment name { ... }` block. Pick a name when there
+is more than one. All blocks are parsed. Only the selected experiment and
+the components it uses are bound. Check each experiment separately.
+
+## Reading a binding
+
+**Wires.** Declare nets explicitly. A misspelled connection must fail
+at the pin instead of creating another node. Ground is the terminal
+literal `0`. A zero source is `0V` or `0A`. A port is an electrical
+connection with no enforced signal direction. In the filter, `out`,
+`dut.output` and `dut.store.p` are three ways to observe the same node.
+A probe can look inside an instance without wiring to its internals.
+
+**Components.** The signature lists ports before the semicolon and
+parameters with defaults after it. The default fixes the dimension.
+All arguments to a user component are named. Two-terminal primitives
+allow the familiar positive pin, negative pin, value order. Named
+arguments follow any positional ones. Each argument binds once.
+Unknown or repeated fields are errors.
+
+**Names.** Use `param` for a quantity such as `param bias = rail/2`.
+Forward references between parameters are allowed. A reference cycle
+is an error. Reusable components see their own declarations and shared
+parameters and model cards. Caller-local quantities have to cross the
+boundary explicitly as arguments. In particular, adding a parameter to
+an experiment cannot silently change a shared cell definition.
+
+**Edits.** `dut.c=3nF` edits the public interface. Every use of `c` in that
+instance follows the edit. `dut.store.value=3nF` changes just one part.
+Edits take quantity literals, checked against the existing dimension.
+A trajectory can use bound paths such as `dut.store.value` in its time or
+threshold expressions. To override solver controls, use e.g.
+`step.rtol=1e-5 step.atol=1uV step.maxstep=10ns`. Scripts may address
+those same fields through `tran` if unambiguous.
+For `tone = ac(freq=1MHz)`, use `tone.freq=100kHz` or the unambiguous
+alias `ac.freq=100kHz`. Both require a positive frequency with units.
+
+**Temperature.** Set the operating temperature on `op`, `ac` or `tran` in
+kelvin. For example, `param ambient = 298.15K` and
+`tone = ac(freq=1GHz, temperature=ambient + 10K)` run at 35 °C.
+Use `tone.temperature=233.15K` or `ac.temperature=233.15K` to run at
+−40 °C. The default is 300.15 K (27 °C). `C` means coulombs. Native
+`.temp` and the JSON inspection field `temp` use degrees Celsius.
+
+The operating temperature must exceed absolute zero. Changing it requires a
+temperature-dependent device. A [Shockley diode](../tests/diode/README.md)
+uses both temperature-adjusted saturation current and thermal voltage.
+A Level 1 MOS in the same circuit still requires 27 °C. Compare both
+small-signal gain and switching delay at a new temperature. Convergence
+at one bias point gives no guarantee that a second bias will settle.
+
+**Copies.** `bank[3] = Cell(rail=bus, ref=0)` declares three distinct
+instances with the same port arguments. The first is `bank[0]`.
+`bank[1].store.value=3nF` edits one capacitor. Quote indexed paths in
+shells that expand brackets. Copies have independent state and are
+expanded individually, up to one million occurrences including children.
+See [three charge histories](../tests/mi_device/states.mi) and the
+[occurrence and parameter guide](../tests/mi_device/README.md).
+
+## Quantities
+
+Write the unit adjacent to the number, including for zero. Prefixes are
+case-sensitive. `1MOhm` is a megohm and `1mOhm` a milliohm. `1m` is one
+metre. The same literal keeps its meaning in every field.
+
+| Category | Spellings |
+|---|---|
+| Base and derived symbols | `V A s m K Hz Ohm Ω S F H W J C` |
+| Prefixes | `a f p n u µ μ m k M G T` |
+| Compound units | `200[uA/V^2]`, `0.04[1/V]`, `1[um^2]`, `1[V*s]` |
+| Expressions | `1V/1mA`, `r*c`, `(2*width)^2`, `1MHz^-1` |
+
+Use `+` and `-` on like dimensions. Multiplication and division combine
+dimensions. Exponentiation binds more tightly than unary minus and
+associates to the right. Exponents are dimensionless integers from −16
+through 16. Use parentheses to group arithmetic. Bracketed unit products
+and quotients run left to right and have no spaces.
+
+The reader combines decimal prefixes with scientific exponents before
+rounding literals. `1000ns` and `1us` therefore share a binary64 endpoint.
+Expressions retain guard digits on platforms with extended precision.
+This remains finite-precision arithmetic. Cancellation can lose information,
+and a sample strictly beyond the rounded stop time is rejected.
+
+## Parts and experiments
+
+| Part | Arguments |
+|---|---|
+| `R`, `C`, `L` | `p, n, value` in Ohm, F or H respectively |
+| `V`, `I` | `p, n, value` and optional `ac=`, in V or A |
+| `D` | `p, n` and optional `is=` in A, `ideality=`, `eg=` in V, `xti=` and `tnom=` in K, or an imported `model=` |
+| `E`, `G` | Named `p, n, cp, cn, value` for voltage gain or transconductance in S |
+| `NMOS`, `PMOS` | Model cards with named `vto` in V, `kp` in A/V², optional `lambda` in 1/V, `cgs` and `cgd` in F |
+| `MOS` | Named `d, g, s, b, model, w, l` with both lengths in metres |
+
+A source value can be a constant, a pulse or piecewise linear points.
+For example, `V(src, 0, pulse(0V, 1V, 1ns, 10ps, 10ps, 2ns, 5ns))`
+gives low, high, delay, rise, fall, width and period in that order.
+`pwl(0s, 0V, 1ns, 1V)` uses increasing time/value pairs starting at zero.
+
+Each experiment has one named trajectory. The name identifies which
+voltage or current an observation refers to.
+
+| Trajectory | Observation |
+|---|---|
+| `bias = op()` | `output = bias.v(out)` |
+| `tone = ac(freq=1MHz)` | `lag = phase(tone.v(out))` in degrees, or `mag`, `real`, `imag` |
+| `step = tran(stop=5us, start=dc)` | `peak = max(step.v(out), from=1us, to=4us)` |
+
+For transients choose DC equilibrium, prebias, discharged capacitors and
+inductors, or explicit state. For example, `start=state(dut.store.v=100mV)` requires
+every explicit capacitor voltage and inductor current. Use
+`start=state(rest=discharged, dut.store.v=100mV)` to zero unspecified
+storage deliberately. Preparing a trajectory leaves component definitions
+unchanged. See [one filter, five questions](../tests/mi_experiment/README.md).
+
+To prepare a latch or start an oscillator with internal device charge,
+specify one or more node voltages in a temporary DC bias solve.
+
+```text
+step = tran(stop=2ns, start=prebias(clamp(dut.q, 800mV), current_ramp=5ps))
+```
+
+Use net names or terminal paths. At time zero the voltages are released.
+Each clamp's solved **current** ramps linearly to zero over the stated
+duration, which must end before `stop`. Measurements include this interval.
+See [startup examples and limits](../tests/prebias/README.md).
+
+Use `at` for samples, `min`, `max` or `integral` for reductions, and
+`crossings(...).first` or `nth(crossings(...), 2)` for events. Windows
+are closed, ordinals start at one, and a threshold has the signal's unit.
+A crossing establishes an observed transition. It cannot establish that
+the signal stayed in a valid interval afterwards.
+
+Current enters the positive terminal. `step.i(drive.p)` and
+`step.i(drive)` refer to the same branch current. A supply delivering
+power usually measures negative. Current probes require an existing
+branch unknown such as a voltage source or inductor. `elapsed(low, high)`
+subtracts two crossing times. `delivered(drive, charge_in)` computes
+−VQ only for the integral of current into that same constant voltage
+source. See [timing and energy](../tests/mi_derived/README.md).
+
+## Reuse model cards
+
+Keep the manufacturer's card spelling in a separate native file. Only the
+card data crosses the boundary. A native model import cannot add a device,
+set a temperature or run an analysis.
+
+For a small example, save the following as `process.cir`.
+
+```text
+.param threshold=0.5
+.model nmod nmos (level=1 vto={threshold} kp=200u)
+```
+
+Save this circuit as `probe.mi` alongside it.
+
+```text
+models process from "process.cir"
+
+net rail
+drive = V(rail, 0, 1V)
+dut = MOS(d=rail, g=rail, s=0, b=0, model=process.nmod, w=2um, l=1um)
+
+bias = op()
+current = bias.i(drive.p)
+```
+
+Run `out/mirch run probe.mi` for −50 µA into the supply. Try
+`out/mirch inspect probe.mi dut dut.w=3um` to see the selected card's
+definition and the edited geometry. `process` is a name you choose.
+Any shared cell can refer to it. Parameters inside the library are
+private, so a caller's `param threshold` cannot change the card.
+
+The import lives at file scope. A relative path starts in the directory
+of the declaring `.mi` file. Use an absolute path for stdin. The quotes
+delimit a literal path, including spaces or `#`. There is no interpolation,
+search path or backslash escaping. Use
+`models process from "views.lib" section typical` to select a
+[named process section](pdk.md#bring-your-own-electrical-library).
+A section name can also be quoted. Each namespace must be unique.
+The same path can supply distinct sections in separate namespaces.
+With an explicit section, `process.section=slow` selects a different
+section on a request. The namespace is case-sensitive. Section labels
+ignore ASCII case. This edit cannot supply a file path. A missing edit
+restores the declaration. See the [corner sweep](pdk.md#run-one-design-at-several-corners).
+
+Inside that file the [native number conventions](native.md) apply.
+For example, the card reads `kp=200u`. Its checked inline equivalent
+uses `kp=200[uA/V^2]`. The library accepts native `.model`, `.param`,
+`.include`, `.lib`, per-family [`.bins` rules](../tests/parser/README.md#follow-ngspice-47-boundaries-for-one-family),
+comments and an optional `.end`. Nested includes use the
+directory of their own file. The restriction to model data applies at
+every depth. A complete SPICE deck or vendor control script must be
+converted to the supported card subset first.
+
+The namespace is case-sensitive. Card lookup follows native spelling
+rules, including case-insensitive names. Use `process["n-oxide.7"]` for a
+literal key with punctuation. Dots and brackets inside quotes belong
+to the foreign name. A diode can use `D(a, 0, model=process.clamp)`.
+The optional [compact-model build](models.md) supports BSIM4 with
+`w` and `l` lengths and BSIM-CMG with a length `l` and a dimensionless
+`nfin`. For a binned family, naming the family lets an edited width
+or length select another valid card. Naming a numbered card directly
+selects that card. See the [mixed example](../tests/mi_device/buffer.mi)
+and [how to run it](models.md#edit-a-checked-device).
+A model file supplies parameters. Choosing a trusted native device
+module remains a separate build or command-line decision.
+
+With `--stream --reuse`, a named run reads the source and checks the
+contents of every imported file, including nested includes. The frozen
+`-` form uses the entire captured set even if an include changes on
+disk. An unreadable named replacement clears the snapshot. The
+[session checks](../tests/mi_library/check.cpp) exercise both paths.
+
+## Moving a deck
+
+Choose the reader explicitly. Reusing a suffix by habit can change the
+physical experiment. The following values occupy a **capacitor** field.
+
+| Input | Checked `.mi` | Native `.cir` | Native with `--legacy` |
+|---|---|---|---|
+| `1` | Dimension error | 1 F | 1 F |
+| `1F` | 1 F | Ambiguity error | 1 fF |
+| `1f` | Incomplete unit | 1 fF | 1 fF |
+| `1fF` | 1 fF | Error | Error |
+| `1nF` | 1 nF | Error | Error |
+
+The legacy reader also consumes a title line. The checked reader has
+a smaller device and analysis vocabulary. Use [native input](native.md)
+for general circuit includes, transmission lines and compact replica
+declarations. There is no automatic dialect fallback.
+
+For a transistor example, try the [NAND read](../examples/mi/charge_sharing.mi).
+The [acceptance checks](../tests/mi/check.py) run the examples against
+analytic RC results and exercise invalid edits. See the
+[experiment design discussion](research/experiment-language.md) for
+alternatives and open questions.

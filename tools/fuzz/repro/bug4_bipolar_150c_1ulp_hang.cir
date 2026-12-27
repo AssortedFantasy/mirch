@@ -1,0 +1,15 @@
+.temp 150
+.model qm npn (is=1e-14 bf=100 br=5 vaf=50 var=20 ikf=50m ikr=20m rb=10 rc=0 re=5 cje=2p cjc=1p tf=200p tr=5n xtb=1.5 xti=3 eg=1.11)
+Vcc rail 0 5
+Vin in 0 pulse(0 3.3 10n 1n 1n 100n 500n)
+Rin in b 1000
+Rc rail out 500
+Re e 0 330
+Q1 out b e qm
+Cl out 0 10p
+.tran maxsteps=50000 to=300n maxstep=0.5n rtol=1e-5 atol=1e-8
+.measure von v(out) at=100n
+.measure vfall v(out) at=112n
+.measure qcc i(Vcc) integral
+.measure vend v(out) at=300n
+.end

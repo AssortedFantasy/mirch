@@ -1,0 +1,112 @@
+// Exercise the same mutable CMG handles through both stamp paths.
+#include "device_plan.hpp"
+
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+
+using namespace mirch;
+
+namespace {
+bool same(double a, double b) {
+    return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b);
+}
+
+void compare(const System& a, const System& b) {
+    auto entries = [](const Entry& x, const Entry& y) {
+        return x.row == y.row && x.col == y.col && same(x.value,y.value);
+    };
+    if (!std::ranges::equal(a.f,b.f,same) || !std::ranges::equal(a.q,b.q,same) ||
+        !std::ranges::equal(a.df,b.df,entries) || !std::ranges::equal(a.dq,b.dq,entries))
+        throw Error("E_TEST","CMG plan disagrees with the ordered scalar stamp");
+}
+
+Circuit bank(bool contacts) {
+    Circuit c;
+    c.opt.analysis = Analysis::Tran;
+    c.nodes = 67;
+    for (int j = 0; j < c.nodes; ++j) c.names.push_back("v" + std::to_string(j));
+    Device d;
+    d.model.name = "nf";
+    d.model.level = 111;
+    d.model.osdi_params = std::make_shared<vector<std::pair<string,double>>>(
+        std::initializer_list<std::pair<string,double>>{
+            {"rdsmod",contacts}, {"rgatemod",contacts}, {"rgext",5}});
+    d.l = 30e-9;
+    d.nfin = 3;
+    for (int j = 0; j < 64; ++j) {
+        d.name = "M" + std::to_string(j);
+        d.kind = contacts && j%2 ? Kind::PMOS : Kind::NMOS;
+        d.pin = {64,j,65,66};
+        if (contacts && j%4 == 0) d.pin = {j,j,-1,-1};
+        c.devices.push_back(d);
+    }
+    prepare_osdi(c);
+    return c;
+}
+
+void interleave() {
+    auto c = bank(false);
+    DevicePlan plan(c);
+    System before, between, after;
+    Vec on(c.size(),0.8);
+    on[64] = 0.7;
+    on[65] = 0.1;
+    on[66] = 0;
+    Vec off = on;
+    std::fill_n(off.begin(),64,0.1);
+    // The module holds pointers into its last Jacobian. A parallel write
+    // must never leave the old bias and currents paired with new G and C.
+    plan.evaluate(on,0,between);
+    stamp(c,on,0,before);
+    plan.evaluate(off,0,between);
+    stamp(c,on,0,after);
+    compare(before,after);
+    if (between.f == before.f) throw Error("E_TEST","CMG gate change had no effect");
+}
+
+void exercise(const Circuit& c, const string& first) {
+    Circuit fresh = c;
+    prepare_osdi(fresh); // independent scratch and cache for the scalar reference
+    DevicePlan plan(c);
+    System a, b, ref;
+    Vec x(c.size()), scale, expected;
+    for (int k = 0; k < 144; ++k) {
+        System& trial = k%2 ? a : b;
+        for (int j = 0; j < c.size(); ++j) x[j] = 0.35 + 0.35*std::sin(0.011*j*k);
+        if (k == 5 || k == 135) {
+            const Vec saved = x;
+            x[1] = infinity;
+            x[62] = std::numeric_limits<double>::quiet_NaN();
+            try {
+                plan.evaluate(x,0,trial,&scale);
+                throw Error("E_TEST","accepted nonfinite CMG biases");
+            } catch (const Error& e) {
+                if (e.code != "E_DEVICE" || string(e.what()).find(first + " ") == string::npos)
+                    throw;
+            }
+            x = saved;
+        }
+        plan.evaluate(x,0,trial,&scale);
+        stamp(fresh,x,0,ref,&expected);
+        compare(trial,ref);
+        if (!std::ranges::equal(scale,expected,same))
+            throw Error("E_TEST","CMG current scale disagrees with scalar stamp");
+    }
+}
+}
+
+int main(int argc, char** argv) try {
+    if (argc != 2) throw Error("E_TEST","Expected one explicit OSDI file");
+    load_osdi(argv[1]);
+    interleave();
+    auto c = bank(true);
+    exercise(c,"M1");
+    // Repartition after setup. One handle can now appear in multiple lanes.
+    std::rotate(c.devices.begin(),c.devices.begin()+4,c.devices.end());
+    exercise(c,"M62");
+} catch (const std::exception& e) {
+    std::cerr << e.what() << "\nReplay out/osdi-plan-test $OSDI\n";
+    return 1;
+}

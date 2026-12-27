@@ -1,0 +1,17 @@
+{
+  "deck": "nand-limit.cir",
+  "cases": {
+    "8fF": {},
+    "16fF": {"set": {"Cload.c": "16f"}}
+  },
+  "goals": {
+    "t50": {"unit": "s", "prefer": "min", "margin": 1e-12},
+    "energy": {"probe": "charge", "unit": "C", "factor": -1.7, "output_unit": "J",
+               "prefer": "min", "margin": 1e-15}
+  },
+  "levels": [
+    {"rtol": 1e-4, "atol": 1e-6, "maxstep": 1e-11},
+    {"rtol": 3e-5, "atol": 3e-7, "maxstep": 5e-12},
+    {"rtol": 1e-5, "atol": 1e-7, "maxstep": 2e-12}
+  ]
+}

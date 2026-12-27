@@ -1,0 +1,333 @@
+#include "cli.hpp"
+#include "diagnose.hpp"
+#include "diode.hpp"
+#include "magnetics.hpp"
+#include "mi.hpp"
+#include "physics_models.hpp"
+#include <cctype>
+
+#include <charconv>
+#include <cmath>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+
+namespace mirch {
+namespace {
+string number(double x, int digits = 7) {
+    char buf[64];
+    auto result = std::to_chars(buf,buf+sizeof(buf),x,std::chars_format::general,digits);
+    return string(buf,result.ptr);
+}
+
+constexpr const char* prefixes[] = {"a","f","p","n","u","m","","k","M","G","T"};
+
+} // namespace
+
+string engineering(double x, const string& unit, int digits) {
+    if (unit.empty() || unit == "1") return number(x,digits);
+    if (x == 0) return "0 " + unit;
+    // A prefix on a powered base unit is itself raised to that power.
+    // Keep the decimal scale explicit for compound dimensions.
+    if (unit.find_first_of("^*/") != string::npos || unit == "deg" || std::abs(x)<1e-18 || std::abs(x)>=1e15)
+        return number(x,digits) + " " + unit;
+    int group = std::clamp(int(std::floor(std::log10(std::abs(x))/3)),-6,4);
+    double value = x/std::pow(1000.,group);
+    if (std::abs(value) >= 999.999999 && group < 4) { value /= 1000; ++group; }
+    return number(value,digits) + " " + prefixes[group+6] + unit;
+}
+
+namespace {
+// Requested coordinates are inputs. Preserve their shortest round-trip
+// decimal so a point just after a corner cannot appear to be on it.
+// Shift the decimal point as text: floating-point rescaling can lose a bit.
+string coordinate(double t) {
+    if (!(t > 0) || !std::isfinite(t)) return number(t) + " s";
+    char buf[32];
+    auto result = std::to_chars(buf,buf+sizeof(buf),t,std::chars_format::scientific);
+    string text(buf,result.ptr);
+    auto e = text.find('e');
+    int exponent = std::stoi(text.substr(e+1));
+    if (exponent < -18 || exponent >= 15) return text + " s";
+    text.resize(e);
+    if (text.size() > 1) text.erase(1,1);
+    size_t lead = (exponent+18)%3+1;
+    if (text.size() <= lead) text.resize(lead,'0');
+    else text.insert(lead,1,'.');
+    return text + " " + prefixes[(exponent+18)/3] + "s";
+}
+
+string span(double a, double b) {
+    return coordinate(a) + " to " + coordinate(b);
+}
+
+string question(const Query& q, Analysis analysis) {
+    if (analysis == Analysis::Op || q.probe.starts_with("elapsed(") || q.probe.starts_with("delivered("))
+        return q.probe;
+    if (analysis == Analysis::Tran) {
+        if (q.metric == Metric::Value) return q.probe + " at " + coordinate(q.at);
+        string window = "  " + span(q.from,q.to);
+        if (q.metric == Metric::Fall || q.metric == Metric::Rise)
+            return q.probe + (q.metric == Metric::Rise ? " rise " : " fall ") +
+                   std::to_string(q.count) + " at " + engineering(q.level,q.current ? "A" : q.thermal ? "K" : "V") + window;
+        return q.probe + (q.metric == Metric::Integral ? " integral" :
+                          q.metric == Metric::Min ? " minimum" : " maximum") + window;
+    }
+    string op = q.metric == Metric::Mag ? "magnitude" : q.metric == Metric::Phase ? "phase" :
+                q.metric == Metric::Real ? "real" : "imaginary";
+    if (analysis == Analysis::HB)
+        op += " (" + std::to_string(q.k) + "," + std::to_string(q.l) + ")";
+    return q.probe + " " + op;
+}
+
+string describe(const Circuit& c) {
+    if (c.opt.analysis == Analysis::Op) return "Operating point";
+    if (c.opt.analysis == Analysis::Tran)
+        return "Transient to " + coordinate(c.opt.stop) +
+               (c.prebias ? " from prebias" : c.opt.given ? " from initial conditions" : " from DC bias");
+    if (c.opt.analysis == Analysis::AC) return "Small signal at " + engineering(c.opt.freq,"Hz");
+    return "Harmonic balance at " + engineering(c.opt.freq,"Hz") +
+           (c.opt.freq2 ? " and " + engineering(c.opt.freq2,"Hz") : "");
+}
+
+string reason(const string& m) {
+    if (m=="exact-rc") return "Independent RC responses evaluated as exponentials.";
+    if (m=="modal-rc" || m=="ladder-rc") return "RC modes evaluated in continuous time.";
+    if (m=="polynomial-kcl") return "Integrated feed-forward current polynomials with bounded event searches.";
+    if (m=="linear-flow") return "A linear system reduced to at most two storage states.";
+    if (m=="pulse-rc-spectrum") return "Repeated pulses measured by combining the modes of all loaded branches.";
+    if (m=="pulse-rc") return "One ramped pulse period propagated analytically across repeated cycles.";
+    if (m=="line-periodic") return "Repeated lossless line reflections evaluated by period.";
+    if (m=="line-bounded") return "Delayed echoes summed until discarded voltage and slope tails are bounded.";
+    if (m=="coupled-grid" || m=="coupled-edit") return "Continuous RC modes on a coupled array with structured ports.";
+    if (m=="projected-rc") return "Reduced passive RC dynamics checked against the original equations.";
+    if (m=="line-pwl") return "The line is propagated between delayed ramp and reflection events.";
+    if (m=="logic-radau") return "Local switching trajectories integrated on separate time grids.";
+    if (m=="feed-rk4" || m=="feed-replay")
+        return "Feed-forward transistor stages integrated using their upstream drive.";
+    if (m=="memory") return "MOS storage and coupled capacitances integrated in local coordinates.";
+    if (m=="sdirk2-charge")
+        return "Full-window source charge uses both SDIRK stages. Other measurements use accepted endpoints.";
+    if (m=="sdirk2" || m=="line-sdirk2")
+        return "Sampled at accepted steps. Interpolation can miss pulses between samples.";
+    if (m=="op-refined") return "DC equilibrium with extended precision. Probe small voltage differences directly to avoid rounding each endpoint.";
+    if (m=="op") return "DC equilibrium. This alone does not establish stability.";
+    if (m.starts_with("ac") || m=="ports-ac")
+        return "Linearized about DC bias. Complex voltages use real input phasors.";
+    if (m.starts_with("hb")) return "Periodic response on a finite set of harmonics. Check spectral refinement.";
+    return "See the method documentation for scope and error controls.";
+}
+
+string missing(const string& status) {
+    if (status=="no_crossing_in_window") return "no crossing found";
+    if (status=="unresolved_jump") return "value unresolved across a jump";
+    if (status=="uncertain_crossing") return "crossing unresolved";
+    if (status=="uncertain_extremum") return "extremum unresolved";
+    if (status=="undefined_phase") return "undefined phase";
+    return status;
+}
+} // namespace
+
+void explain(const Circuit& c, const RunStats& s, const Request& request, std::ostream& out) {
+    if (request.specialized()) {
+        const bool used = (request.strategy==Strategy::Feed && s.method.starts_with("feed-"))
+            || (request.strategy==Strategy::Logic && s.method=="logic-radau")
+            || (request.strategy==Strategy::Extract && (s.method=="projected-rc" || s.method.starts_with("coupled-")))
+            || (request.strategy==Strategy::Memory && s.method=="memory")
+            || (request.strategy==Strategy::StageCharge && s.method=="sdirk2-charge")
+            || request.strategy==Strategy::Fold;
+        if (!used) out << "Requested method unavailable for this circuit and its measurements. Used " << s.method << ".\n";
+    }
+    if (s.regions.empty()) out << s.method << "  " << reason(s.method) << '\n';
+    else {
+        out << "Independent circuit regions, largest " << s.largest << " unknowns\n";
+        for (const auto& [method,n] : s.regions)
+            out << "  " << n << " x " << method << "  " << reason(method) << '\n';
+    }
+    if (c.has_parallel) out << "Replicas follow the same history within each synchronized group.\n";
+    if (!request.trace.empty())
+        out << "Recording the trace selects an integrated trajectory. Compare results from this run.\n";
+    if (s.steps || s.rejected)
+        out << s.steps << " steps, " << s.rejected << " rejected. Local controls rtol="
+            << number(c.opt.rtol) << ", atol=" << engineering(c.opt.atol,"V")
+            << ". Refine before deciding a close comparison.\n";
+    if (!request.races.empty())
+        out << "Race refinement tests numerical sensitivity. It cannot certify event identity or order.\n";
+}
+
+void show(const Circuit& c, const Results& results, const RunStats& s, double elapsed, const vector<string>& asks) {
+    std::ostream& out = std::cout;
+    out << describe(c);
+    if (c.opt.temp_c != 27) out << " at " << number(c.opt.temp_c) << " °C";
+    out << "  /  " << s.method << "  /  " << engineering(elapsed,"s",3) << '\n';
+    if (c.prebias) {
+        out << "Clamp currents to ground ramp linearly to zero by "
+            << coordinate(c.prebias.current_ramp) << '\n';
+        for (size_t i=0; i<c.prebias.clamps.size(); ++i) {
+            const auto& clamp = c.prebias.clamps[i];
+            out << "  " << c.names[clamp.node] << "  " << engineering(clamp.volts,"V")
+                << "  " << engineering(s.clamp_currents.at(i),"A") << '\n';
+        }
+    }
+    if (results.empty()) {
+        out << "No measurements requested.";
+        if (c.nodes > 0) out << " Try --ask 'sample v(" << c.names[0] << ")"
+            << (c.opt.analysis == Analysis::Tran ? " at=0" : c.opt.analysis == Analysis::Op ? "" : " mag") << "'.";
+        out << '\n';
+        return;
+    }
+    size_t width = 8;
+    for (const auto& q : c.queries) width = std::max(width, q.name.size());
+    // Show explicit requests first within each success/failure group.
+    vector<bool> requested(results.size());
+    for (const auto& line : asks) {
+        auto a = line.find_first_not_of(" \t");
+        if (a==string::npos) continue;
+        auto name = line.substr(a,line.find_first_of(" \t=",a)-a);
+        for (size_t i=0; i<c.queries.size(); ++i) requested[i] = requested[i] || c.queries[i].name == name;
+    }
+    size_t hidden = 0, shown = 0, unresolved = 0;
+    for (bool ok : {false,true}) for (bool added : {true,false}) {
+        for (size_t i=0; i<results.size(); ++i) {
+            const auto& r = results[i];
+            if (ok != (r.status=="ok") || requested[i]!=added) continue;
+            if (!added && ++shown>20) { ++hidden; unresolved += !ok; continue; }
+            const auto& q = c.queries[i];
+            out << (ok ? "  " : "! ") << std::left << std::setw(int(width)+2) << q.name
+                << std::right << std::setw(17) << (ok ? engineering(r.value,r.unit,r.unit=="s" && q.count>10000 ? 14 : 7) : missing(r.status))
+                << "  " << question(q,c.opt.analysis);
+            if (i < s.measured_by.size()) out << "  [" << s.measured_by[i] << ']';
+            out << '\n';
+        }
+    }
+    if (hidden) {
+        out << "  " << hidden << " additional measurements";
+        if (unresolved) out << ", including " << unresolved << " unresolved";
+        out << ". Use --json for all results.\n";
+    }
+}
+
+bool describe_binding(const mi::Design& d, const string& name) {
+    for (const auto& q : d.derived) if (q.name==name) {
+        std::cout << q.name << "  " << q.probe << "  [" << q.unit() << "]\n";
+        return true;
+    }
+    auto binding = [&](const string& key, const mi::Binding& b) {
+        std::cout << "  " << key << " = " << engineering(b.value.value,mi::unit_name(b.value.dim),12)
+                  << "  " << b.source.location();
+        if (b.overridden) std::cout << "  (overridden)";
+        std::cout << '\n';
+        for (const auto& dep : b.dependencies) {
+            const auto& v = d.parameters.at(dep);
+            std::cout << "    from " << dep << " = " << engineering(v.value.value,mi::unit_name(v.value.dim),12)
+                      << "  " << v.source.location() << '\n';
+        }
+    };
+    if (auto it=d.parameters.find(name); it!=d.parameters.end()) {
+        binding(it->first,it->second);
+        return true;
+    }
+    if (auto node=d.nodes.find(name); node!=d.nodes.end()) {
+        describe_node(d.circuit,node->second,std::cout);
+        return true;
+    }
+    auto it=d.occurrences.find(name);
+    if (it==d.occurrences.end()) return false;
+    const auto& o=it->second;
+    std::cout << name << "  " << o.type << "  " << o.source.location() << '\n';
+    for (const auto& t : o.terminals) std::cout << "  " << t.name << '=' << t.net;
+    std::cout << '\n';
+    if (!o.model.empty()) std::cout << "  model=" << o.model << '\n';
+    if (o.definition) std::cout << "  defined at " << o.definition->location() << '\n';
+    string prefix=name+".";
+    for (auto j=d.parameters.lower_bound(prefix); j!=d.parameters.end() && j->first.starts_with(prefix); ++j)
+        if (j->first.find('.',prefix.size())==string::npos) binding(j->first,j->second);
+    auto initial=d.initial.find(name);
+    if (initial!=d.initial.end()) std::cout << "  initial state at " << initial->second.location() << '\n';
+    return true;
+}
+
+void describe_item(const Circuit& c, const string& name, bool typed) {
+    auto matches = [&](const string& text) {
+        if (typed) return name == text;
+        return text.size() == name.size() && std::equal(name.begin(),name.end(),text.begin(),
+            [](unsigned char a, unsigned char b) {return std::tolower(a)==std::tolower(b);});
+    };
+    bool found = false;
+    std::ostringstream out;
+    for (const auto& q : c.queries) if (matches(q.name)) {
+        out << q.name << "  " << question(q,c.opt.analysis) << "  [" << unit(q) << "]\n";
+        found = true;
+    }
+    for (const auto& d : c.devices) if (matches(d.name)) {
+        found = true;
+        static constexpr const char* types[] = {"R","C","L","V","I","D","NMOS","PMOS","G","E","T","NPN","PNP","Physics","K"};
+        out << d.name << "  " << types[int(d.kind)] << "  " << d.origin << '\n';
+        if (d.kind == Kind::K) {
+            auto [a,b] = d.windings;
+            out << "  " << c.devices[a].name << " " << c.devices[b].name
+                << "  k=" << number(d.value,12) << "  M=" << engineering(mutual_inductance(c,d),"H",12) << '\n';
+            continue;
+        }
+        bool mos = d.kind==Kind::NMOS || d.kind==Kind::PMOS;
+        bool bjt = d.kind==Kind::NPN || d.kind==Kind::PNP;
+        bool four = mos || bjt || d.kind==Kind::T || d.kind==Kind::E || d.kind==Kind::G;
+        auto nodes = mos ? "dgsb" : bjt ? "cbes" : "pn";
+        for (int i=0;i<(four ? 4 : 2);++i) {
+            if (i>=2 && !mos && !bjt) out << "  " << (i==2 ? "p2" : "n2");
+            else out << "  " << nodes[i];
+            out << "=" << (d.pin[i]<0 ? "0" : c.names[d.pin[i]]);
+        }
+        out << '\n';
+        if (!d.model.name.empty()) {
+            out << "  model=" << d.model.name;
+            if (d.physics) out << "  law=" << d.physics->model->id;
+            else out << "  level=" << d.model.level;
+            out << '\n';
+        }
+        if (mos) {
+            out << "  l=" << engineering(d.l,"m");
+#ifdef MIRCH_OSDI
+            if (d.model.cmg()) out << "  nfin=" << d.nfin;
+            else
+#endif
+                out << "  w=" << engineering(d.w,"m");
+        } else if (d.kind==Kind::T)
+            out << "  Z0=" << engineering(d.value,"Ohm") << "  delay=" << engineering(d.td,"s");
+        else if (d.kind==Kind::R || d.kind==Kind::C || d.kind==Kind::L) {
+            const auto u = d.kind==Kind::R ? "Ohm" : d.kind==Kind::C ? "F" : "H";
+            out << "  " << engineering(d.value,u,12);
+            if (c.opt.given && d.kind!=Kind::R) out << "  initial=" << engineering(d.ic,d.kind==Kind::C?"V":"A");
+        } else if (d.kind==Kind::V || d.kind==Kind::I) {
+            static constexpr const char* waves[] = {"DC","PWL","pulse","tone","mix","sin"};
+            out << "  " << waves[int(d.source.wave)];
+            const char* u = d.kind==Kind::V?"V":"A";
+            if (d.source.wave==Wave::DC) out << " " << engineering(d.value,u);
+            else out << "  " << d.source.args.size() << " parameters";
+            if (d.source.ac) out << "  AC " << engineering(d.source.ac,u);
+        } else if (bjt) out << "  area=" << d.value;
+        else if (d.kind==Kind::D) {
+            const auto& m = d.model.diode();
+            auto [is, scale] = diode_data(d.model, c.opt.temp_c);
+            out << "  Is=" << engineering(m.is,"A") << " at " << number(m.tnom) << " °C"
+                << "  n=" << m.n << "  eg=" << m.eg << " eV  xti=" << m.xti
+                << "\n  Is(T)=" << engineering(is,"A") << " at " << number(c.opt.temp_c) << " °C"
+                << "  nVT=" << engineering(scale,"V");
+        }
+        else if (d.kind==Kind::Physics && d.physics && d.physics->model) {
+            if (d.model.name.empty()) out << "  law=" << d.physics->model->id;
+            const auto& law = *d.physics->model;
+            for (size_t i=0; i<law.params.size(); ++i)
+                if (int(i) != law.temp_k_param)
+                    out << "  " << law.params[i].name << "=" << number(d.physics->params.at(i), 12);
+            if (c.opt.given && law.id == "moving_cap")
+                out << "  initial=" << engineering(d.ic, "V");
+        }
+        else out << "  gain=" << d.value;
+        out << '\n';
+    }
+    if (!found && !typed) found = describe_node(c,name,out);
+    if (!found) throw Error("E_NAME","No node, device or measurement named " + name + ". Use --inspect for the full circuit.");
+    std::cout << out.str();
+}
+} // namespace mirch

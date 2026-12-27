@@ -1,0 +1,95 @@
+"""Generate switched level-1 CMOS with Miller feedback, an RC grid or coupled ladders."""
+import argparse
+import random
+
+
+def bus(n):
+    """Eight adjacent ladders with independently perturbed parasitics."""
+    rng = random.Random(184)
+    for lane in range(8):
+        if lane == 0:
+            src = 'in'
+        else:
+            src = f'g{lane}'
+            if lane in (1, 4):
+                yield f'Vg{lane} {src} 0 1.8'
+            else:
+                a, b = (0, 1.8) if lane%2 else (1.8, 0)
+                t = 100 + 25*lane
+                yield (f'Vg{lane} {src} 0 pwl(0 {a} {t}p {a} {t+100}p {b} '
+                       f'{t+900}p {b} {t+1000}p {a})')
+        yield f'Mn{lane} y{lane} {src} 0 0 n w=1u l=180n'
+        yield f'Mp{lane} y{lane} {src} vdd vdd p w=2u l=180n'
+        for step in range(1,n+1):
+            i = 8*step + lane
+            yield f'Rw{i} y{i-8} y{i} {rng.uniform(2400,4000)/n:.17g}'
+            yield f'Cg{i} y{i} 0 {rng.uniform(120,200)/n:.17g}f'
+            if lane:
+                yield f'Cc{i} y{i-1} y{i} {rng.uniform(45,85)/n:.17g}f'
+    yield '.tran to=2n maxstep=50p rtol=.01 atol=.001'
+    yield f'.measure sample v(y{8*n}) at=1n'
+    yield f'.measure final v(y{8*n}) at=2n'
+    yield f'.measure victim v(y{8*n+1}) max'
+    yield '.measure charge i(Vdd) integral'
+
+
+def clamps(n):
+    """A distributed RC grid with four internal diode clamps."""
+    yield 'Vdd drive 0 pwl(0 0 100p 0 200p 1.8 1n 1.8 1.1n 0)'
+    yield '.model d d (is=1e-14)'
+    yield 'Rdriver drive y0 100'
+    for i in range(n*n):
+        yield f'C{i} y{i} 0 {420/n/n:.17g}f'
+        if i%n:
+            yield f'R{i} y{i-1} y{i} 50'
+        if i >= n:
+            yield f'Rv{i} y{i-n} y{i} 50'
+    for k, i in enumerate((n*n//8, n*n//3, n*n//2, 3*n*n//4)):
+        yield f'D{k} y{i} 0 d'
+    yield '.tran to=2n maxstep=40p rtol=.005 atol=.0005'
+    yield f'.measure sample v(y{n*n-1}) at=1n'
+    yield f'.measure final v(y{n*n-1}) at=2n'
+    yield '.measure charge i(Vdd) integral'
+
+
+def deck(family, n):
+    if family == 'clamps':
+        yield from clamps(n)
+        return
+    coupling = ' cgd=1f' if family == 'miller' else ''
+    yield f'.model n nmos (level=1 vto=.45 kp=200u lambda=.04{coupling})'
+    yield '.model p pmos (level=1 vto=-.45 kp=100u lambda=.04)'
+    yield 'Vdd vdd 0 1.8'
+    yield 'Vin in 0 pwl(0 0 100p 0 200p 1.8 1n 1.8 1.1n 0)'
+    if family == 'bus':
+        yield from bus(n)
+        return
+    for j in range(n if family in ('chain', 'miller') else 1):
+        src = 'in' if not j else f'y{j-1}'
+        yield f'Mn{j} y{j} {src} 0 0 n w=1u l=180n'
+        yield f'Mp{j} y{j} {src} vdd vdd p w=2u l=180n'
+        yield f'C{j} y{j} 0 10f'
+    if family == 'mesh':
+        for j in range(n*n):
+            yield f'Cg{j} y{j} 0 1f'
+            if j % n:
+                yield f'Rh{j} y{j} y{j-1} 100'
+                yield f'Ch{j} y{j} y{j-1} 0.5f'
+            if j >= n:
+                yield f'Rv{j} y{j} y{j-n} 100'
+        n *= n
+    yield '.tran to=2n maxstep=50p rtol=.01 atol=.001'
+    if family == 'miller':
+        yield '.measure overshoot v(y0) max'
+        yield '.measure undershoot v(y0) min'
+    yield f'.measure sample v(y{n-1}) at=1n'
+    yield f'.measure final v(y{n-1}) at=2n'
+    yield '.measure charge i(Vdd) integral'
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('family', choices=['chain', 'miller', 'mesh', 'bus', 'clamps'])
+    p.add_argument('size', type=int)
+    args = p.parse_args()
+    print('\n'.join(deck(args.family, args.size)))

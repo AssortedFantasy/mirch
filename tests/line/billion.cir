@@ -1,0 +1,11 @@
+Vdrive d 0 pulse(0 1 500p 100p 100p 500p 2n)
+Rs d a 150
+T1 a 0 b 0 z0=50 td=1n
+Rl b 0 150
+.tran to=2.0000000004 maxsteps=16
+.measure leading v(b) rise=1000000000 level=0.25
+.measure trailing v(b) fall=1000000000 level=0.25
+.measure last v(b) at=1.9999999998
+.measure peak v(b) max
+.measure area v(b) integral
+.measure charge i(Vdrive) integral

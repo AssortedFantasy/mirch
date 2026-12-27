@@ -1,0 +1,348 @@
+# Generic transient solver
+
+Run the standalone checks from the repository root with a C++20 compiler.
+
+```bash
+make out/check-transient out/mirch
+out/check-transient
+python3 tests/transient/check.py out/mirch
+```
+
+The solver advances terminal charge and flux from the last accepted state.
+For `F + Q' = 0`, set `g = 1 − 1/√2`. A step of length h solves
+
+- `F₁ + (Q₁ − Q₀)/(g h) = 0` at fraction g
+- `F₂ + [Q₂ − Q₀ − (1−g)/g (Q₁ − Q₀)]/(g h) = 0` at the endpoint
+
+Both stages have Jacobian `dF + dQ/(g h)`. Linear circuits use one stamp
+for both solves in increments, allowing factor reuse. The solver stamps the
+rounded endpoint again to check KCL against actual terminal currents. Nonlinear circuits
+reevaluate the balances and require both a small residual and a small
+Newton update. The endpoint evaluation supplies the next initial tangent.
+The first two corrections in each stage can use the same factorization,
+then each further correction uses a fresh Jacobian. Every attempted step
+starts with the accepted state and its own step size on the diagonal.
+Rejected trials cannot reach the meter. The regression
+forces the first attempt to fail on RC and diode circuits, then replays
+the successful retry in isolation and compares every unknown exactly.
+
+For a PWL or PULSE voltage source, both stages impose the change in
+voltage from the slope on the complete source segment. Correcting an
+absolute voltage rounded to the nearest double can perturb a capacitor
+current by order `C ulp(V)/h`. Shrinking the step magnifies this effect.
+The solver also checks KVL at the rounded state to catch accumulated
+drift. The [opposing ramp test](check.py) drives two 200 pF capacitors
+at ±1 V/ns and recovers a 1 pA rail leakage beneath two 0.2 A currents.
+After a nonzero nonlinear endpoint predictor, perform another correction
+to include channel currents first appearing beyond cutoff.
+
+In a circuit with nonlinear terminal storage the ordinary device plan
+keeps constant C, L and level 1 gate overlap charges separate. Compute
+`Qnonlinear(x + dx) − Qnonlinear(x)` first, then add `C ΔV` and `−L ΔI`
+from the same increments used by Newton. This avoids losing junction
+charge changes when a large coupling capacitor shares the row. Both
+stages retain the full Jacobian. The endpoint KCL check uses the same
+charge increments and the meter's current interpolation allowance still
+uses total terminal charge. Cancellation between two nonlinear devices
+can still limit the attainable precision. Explicitly time-dependent
+storage and the direct compiled path retain their full charge stamps.
+
+Two distinct knots can be just one representable time apart. A rounded
+nonlinear charge difference can then lose the entire displacement current.
+For `h ≤ 16 ε t` and time-independent storage, each row can use `dQ/dx Δx`
+when its charge-bearing increments are within 64 machine epsilons of the
+bias scale (at least one volt or ampere). The two directional derivatives
+must agree within `√ε` times the sum of their absolute terms. The sampled
+charge difference must also agree within this allowance plus evaluation
+roundoff. Use this tighter balance scale at the endpoint only if both stages
+qualify. This is a local smoothness check. Steep edges still need the full
+charge difference and can fail if no smaller time interval is available.
+
+The [adjacent knot test](check.py) ends one double after a 25 ps pulse
+corner. The collector voltage is unchanged to double precision, yet the
+base current after the corner is about 140 nA through the depletion
+capacitance. The test also checks a separate 1 V ramp spanning exactly
+that last interval. Both timestamps reach the meter.
+
+## Mixed storage and switching checks
+
+The [common emitter](bjt-coupling.cir) and [synchronous buck](buck.cir)
+both failed Newton at revision `ddd5f11`. The first amplifier ramp
+exposed cancellation of absolute charges. The buck switched a floating
+gate against a grounded ramp, magnifying the voltage rounding error in
+the gate currents. At looser tolerance a newly conducting channel could
+also escape the initial endpoint predictor.
+
+```sh
+python3 tests/transient/reference.py out/mirch /path/to/ngspice-47 --report
+```
+
+The [comparison](reference.py) requires complete, increasing ngspice
+traces at two maximum steps. It includes both endpoints of the buck's
+15–20 µs window. The reference uses Gear 2 with reltol=1e-5 on the
+amplifier and trapezoidal integration with reltol=1e-6 on the buck.
+At 500 ps maximum step, a separate trapezoidal amplifier trial aborted
+near 0.37 ns. A partial trace cannot establish the peak.
+
+| Observation | Mirch 9481722, rtol=1e-5 | ngspice 47, 250 ps | ngspice 47, 100 ps |
+| --- | ---: | ---: | ---: |
+| Amplifier peak (V) | 2.51331151 | 2.51330267 | 2.51330171 |
+| Amplifier trough (V) | −4.72682510 | −4.72682498 | −4.72682517 |
+| Buck final and peak (V) | 5.86841777 | 5.86841790 | 5.86841790 |
+| Buck minimum (V) | 4.10141962 | 4.10141988 | 4.10141981 |
+| Buck peak inductor current (A) | 4.79758903 | 4.79758874 | 4.79758873 |
+
+ngspice 47 ignores model parameters `cgs` and `cgd` for level 1.
+The comparison wires the four capacitors explicitly and sets the
+additional MOS junction saturation current to 1e−30 A. Both simulators
+keep the two freewheel diodes. The fixtures check specific observations.
+The fine buck still takes 492,657 accepted steps. Tight control of
+internal voltage-source currents can dominate this output-only query.
+
+## Error controls and failure cases
+
+For a smooth differential state, the difference between the internal
+stage and the chord joining both endpoints is approximately
+`(g² − g/2) h² x''`. Scale it to estimate the midpoint interpolation
+error. The default absolute allowance is 10 nV for voltage and 10 pA
+for current, plus the relative tolerance. Controller estimates guide
+step selection. Verify critical results by refinement.
+
+- A large DC offset can hide a differential response. Check the same
+  interpolation defect across resistors, capacitors, declared MOS gate
+  capacitances and requested differential voltages. Adding a new probe
+  can change the accepted grid. The [high-side current monitor](../differential/README.md)
+  shows why three different step counts once picked the wrong filter.
+- A tiny regenerative perturbation can grow into a rail decision. For
+  `x' = x/(1 ns)` from 1 nV, a single 20 ns implicit step can damp the
+  seed to 0.39 nV. The true result is 0.485 V. Locate feedback paths
+  through G/E controllers and MOS gates by strongly connected components,
+  removing prescribed voltage rails. Check the curvature of each control
+  voltage increment, including differences that a shared ramp can mask.
+  A ramp with unequal slopes may hide growth even in the control
+  increments. On linear storage rows in a G/E control path, additionally
+  check the change in net device current, which vanishes on an affine
+  ramp. For linear circuits and MOS controls, skip the stricter check
+  on increments with a stage-to-end ratio between g and 1, consistent
+  with a real decaying mode. Controls also retain recent differential
+  motion, updated only on acceptance. Each increment is
+  weighted by its absolute magnitude. For a step h and a motion-weighted
+  mean step H, retain 1/(1 + h/(7H)) of previous motion before adding the
+  new increment. This gives 7/8 retention at uniform step sizes and keeps
+  recent motion visible through clusters of very short steps. This avoids
+  forcing the step towards zero at every turning point. At a voltage ramp
+  a quadratic onset can give a stage ratio of 2g². For same-direction
+  accelerating motion, include the largest voltage-source excursion
+  across one neighboring device. Cap this drive and history term at
+  the absolute voltage tolerance.
+- For BSIM4 and BSIM-CMG feedback the control history uses the largest
+  accepted change of gate-to-drain, gate-to-source and gate-to-body
+  voltage among compact devices sharing that gate. Terminal charge can
+  couple those differences even when one difference is barely moving.
+  Common translation of all the terminals contributes zero. Apply the
+  same `0.2 sqrt(rtol)` factor as for the trial displacement to this
+  history, with a separate cap of 5% of the absolute voltage tolerance.
+  This is a local step-selection heuristic. The [mixed fabric](../../bench/unfamiliar/README.md)
+  exercises the difference between an inactive gate and one driven
+  through its other terminals. Tiny signals after a large local disturbance
+  can still be masked. These checks cannot certify stability. See the
+  [differential ramp and latch cases](../../bench/analog/README.md).
+- On DC-driven linear feedback with given ICs and one or two independent
+  storage elements, a successful [modal decomposition](../../bench/analog/README.md)
+  also permits a disagreement check during ordinary stepping. If a mode
+  grows by at least one e-fold, compare every storage state on the first
+  accepted step, after each further half e-fold of growth and at stop.
+  The guard permits 16 absolute allowances plus 64 times the relative
+  tolerance (clamped between 0.5% and 25%) of the summed modal magnitudes.
+  A larger discrepancy returns `E_GROWTH` with the time, device and two
+  estimates. This catches gross disagreement. The estimates share the
+  input and parts of their matrix assembly, so agreement is no guarantee.
+  The guard does not cover higher rank, near-coalescent poles, failed
+  decompositions, time-dependent drive or nonlinear devices.
+- Source scheduling lands on every PWL and PULSE corner. Algebraic
+  currents can jump at a ramp endpoint. A short restart step can
+  accept a jump when both internal and final values agree. A nonlinear
+  charge law may also change slope on terminal reversal. Voltage-source
+  current error then includes an allowance of one quarter of the relative
+  tolerance times terminal charge divided by h. Check integrated charge
+  and peak current separately. A pointwise current at a jump depends on
+  the chosen side.
+- An off transistor can become conducting at exactly zero drain voltage.
+  All three sample currents may vanish while a large pulse lies between
+  them. Check both endpoint tangents against the static balance chord.
+  Also subdivide near the level 1 forward-body clipping kink. The
+  [hidden pulse tests](../check.py) exercise these cases.
+- The meter sees accepted points and interpolates linearly. Events close
+  to a tangent peak or asymptotic limit can be ambiguous under refinement.
+  Dense sampling and smaller tolerances help test a specific result.
+  Arbitrary intersample pulses remain possible.
+
+## Compact-model gate paths
+
+```sh
+out/mirch-bsim4 tests/transient/bsim.cir
+```
+
+The synthetic six-inverter chain uses intrinsic gate charge with DC
+gate leakage disabled. A conservative reverse graph edge for every
+intrinsic capacitance classified the whole chain as regenerative.
+With quiet nodes near charge roundoff, the extra curvature test forced
+14,979 steps and could drive other chains into a Newton failure as the
+step approached one time ulp. Using the evaluator's actual gate-current
+switches brought this test to 2,787 steps. The deck exercises a 6,000-step
+budget. Unknown gate behavior retains the conservative graph edges.
+All charge terms and the ordinary error controls remain active.
+
+## Nonlinear startup check
+
+The [startup monitor](../../src/regeneration.cpp) looks for a growing
+coordinate in the initial Jacobian A of an explicit storage system.
+It runs once at startup for a given-IC feedback circuit with 1–24 free
+nodes, each on one grounded capacitor. Other nodes must be grounded
+DC voltage supplies. Supported devices are R, G, independent current
+sources and level 1 MOS with zero body effect, channel-length modulation
+and gate capacitances. The test uses no probes or device-pair matching.
+
+Let x₀ be the initial voltage vector. Shifted power iteration supplies
+a candidate left eigenvector w with unit 1-norm and a real rate λ large
+enough for an e-fold within the run. Decline slow convergence and charge
+the measured defect r = ‖wA − λw‖₁ to the allowance. Project the
+individual device currents at x₀ using compensated summation to get
+f(t). Source scheduling makes f affine between successive accepted times.
+For u = w(x − x₀), while all voltage excursions are at most ρ,
+
+```text
+u′ = λ u + f(t) + η(t),    |η| ≤ r ρ + K ρ².
+```
+
+In all regions including reversal, each MOS channel is the signed
+difference of two squared positive overdrives, scaled by β/2. Each
+overdrive moves by at most 2ρ. The derivative of max(v,0)²/2 is
+1-Lipschitz, so one channel contributes at most 4βρ² in current
+remainder. Scale by the terminal projection weights to accumulate K.
+
+That bound alone misses a 1 aA differential kick superposed on two
+equal 100 pA currents. Common motion increases the radius while the
+nonlinear terms actually cancel in the differential equation. Within
+the nearest overdrive sign change the vector field is quadratic.
+Accumulate its signed coefficients after projection and use their
+absolute sum as a tighter K there. Recompute the projected tangent
+with compensated extended precision to measure the eigenvector defect.
+Regressions include common drive up to 1 µA and differential drive down
+to 10⁻²² A. Outside that region the broader bound still applies.
+
+Propagate the scalar forcing and allowance analytically between accepted
+steps. Test the hypothesis that the interior excursion stayed within
+twice the larger endpoint displacement from x₀ plus a roundoff floor.
+A disagreement beyond the integrated allowance and the same absolute
+and relative margins as the linear check raises `E_GROWTH`. Either a
+sample is inaccurate or a larger excursion may have gone unobserved.
+The calculation is a diagnostic. It uses floating-point device data
+and a conditional bound, monitors one real direction, and stops when
+the accumulated allowance becomes uninformative. Agreement says little
+about other directions, later instabilities or missed interior events.
+
+[Startup tests](check.py) include complementary latches and even loops
+of one-sided current-biased inverters. In the latter, alternating signed
+displacements zᵢ from 0.5 V remain nonnegative within a 50 mV box.
+A positive kick on the first node gives
+`(∑zᵢ)′ ≥ 0.45×10⁹ ∑zᵢ + I/C`, so a 1 aA kick must leave the box by
+130 ns. The unperturbed controls must remain centered. The longer
+[stress sweep](../../bench/analog/README.md) exchanges node and device
+ordering and compares DC and scheduled current drives.
+
+## Repeated oscillation through Miller capacitance
+
+[ring.cir](ring.cir) starts a three-inverter loop with a finite ramp.
+The grounded loads differ, the input remains connected through 20 kΩ,
+and both rails carry gate displacement current. The [reference check](ring.py)
+expands the six pairs of gate capacitances into explicit capacitors for
+ngspice 47. It compares rising edges 1, 5 and 10 and the 4 ns signed
+supply integral. The two simulators share the Level 1 equations. Mirch
+tightens both tolerances tenfold. The Gear reference uses 100 fs and
+20 fs step caps and a separate crossing and quadrature calculation.
+
+```sh
+python3 tests/transient/ring.py out/mirch "$NGSPICE" --report
+```
+
+One alternating, five-process-pair run of
+`out/mirch --generic tests/transient/ring.cir`, including process startup
+and JSON consumption, gave the following results. The historical build
+used the transient core at `91471db`. The revised build includes the
+compiled device and linear plans, shared stage factors and adaptive
+feedback check through `1b38bcb`, with the separate startup audit enabled.
+
+| Core | Accepted steps | Newton solves | Factorizations | Median wall time | Edge 10 error vs 20 fs run |
+|---|---:|---:|---:|---:|---:|
+| Historical | 88,647 | 345,968 | 329,141 | 321 ms | 3.20 fs |
+| Revised | 34,688 | 156,582 | 50,778 | 91.9 ms | 3.25 fs |
+
+At tighter tolerances the revised tenth edge is within 0.17 fs of the
+20 fs reference. The two Gear runs differ by 3.28 fs on that edge.
+These are discrepancies at the specified controls. They do not provide
+an absolute phase bound or a speed comparison with ngspice.
+
+## Moving storage
+
+In a native transient deck, a positive ramp can replace the usual
+constant capacitance. Both `c0` and `c1` are in farads. `t0` defaults
+to zero. The coefficient stays constant before `t0` and after `t1`.
+
+```
+V1 a 0 1
+C1 a 0 c0=1p c1=2p t0=0 t1=1u
+.tran to=2u
+.measure mid i(V1) at=.5u
+.measure charge i(V1) integral
+```
+
+The source current is −1 µA during the ramp. The source supplies 1 pC
+and 1 pJ. Half the work increases stored electrical energy. The other
+0.5 pJ goes to the mechanism changing the capacitance. Reverse the ramp
+with `C1.c0=2p C1.c1=1p` to reverse the energy transfer. For
+`init=given`, add `ic=1` here to impose a consistent initial voltage.
+For `init=op`, the initial sample is the DC solution and the departing
+limit includes the motion. A point exactly at a later corner also uses
+the arriving limit. Integrals account for both sides.
+
+Each SDIRK stage evaluates the whole `Q(x,t)` and its state Jacobian at
+the stage time. A stage derivative is a weighted charge difference.
+For a clamped capacitor with both C and V ramping, Q is quadratic.
+The endpoint derivative estimate then has a first-order error of
+`(1−g) h Q″/2`. Even the first small step of a smooth cosine C at 1 V
+missed by 4.16 nA in the original 1 MHz test. The independent endpoint
+KCL check still uses the raw stages. For output and interpolation control
+the solver recovers instantaneous algebraic currents from
+`C v′ + C′ v` and imposed source slopes. It also solves the dual
+inductive cutset equations with `v = L i′ + L′ i`. The projection holds
+the stored states fixed and uses the same graph as the corner solves.
+
+Programmatic C and L devices can supply continuous PWL, PULSE or positive
+TONE coefficients through `Device::source`. TONE motion caps the step at
+1/32 of a period to limit aliasing. The native ramp uses the compiled
+charge law. It supports ordinary transient simulation, DC bias, and
+`c0` and `c1` sensitivity from `init=op` when no instantaneous output
+projection is needed. AC cannot represent this time variation. When
+other devices prevent the corner solve, the fallback requires one free
+capacitor terminal or a path through R, C or V across the inductor. Otherwise it
+returns `E_STORAGE`. Ordinary error estimates and crossing limitations
+still apply.
+
+The CLI checks cover the clamp, edited ramp, trace ticks, simultaneous
+voltage and capacitance ramps, a series pair, inconsistent initial data
+and a loaded RC response. With 200 kΩ and the example ramp, a 1 V step
+held from DC gives `v(t) = 5/6 + (1+t/1µs)⁻⁶/6` during motion. A
+deliberately oversized step forces retries. The test compares the
+response, integrated source charge and both parameter derivatives
+against the analytical solution. The C++ checks include a smooth clamp,
+isolated-charge conservation, a current-clamped L ramp, and a shorted
+inductor whose current halves when L doubles.
+
+The same projection covers saturating coils. For
+`Φ = L₀ Iₛ tanh(i/Iₛ)` it uses incremental inductance
+`L₀ / cosh²(i/Iₛ)`. A 1 µH coil with a 100 mA saturation scale and
+1 Ω winding resistance, driven 0 → 200 mA → −200 mA, previously exhausted
+a million steps. With the projection, the 300 ns regression checks both
+ramp directions, the arriving voltage at the reversal, and the integral
+`ΔΦ + R ∫i dt`.

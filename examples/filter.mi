@@ -1,0 +1,31 @@
+# Will a larger output capacitor still reach 90% within 5 us?
+# What happens to the response at the original corner frequency?
+component Filter(input, output, ref; r=1kOhm, c=1nF) {
+    feed = R(input, output, r)
+    store = C(output, ref, c)
+}
+
+param rail = 1V
+net src, out
+dut = Filter(input=src, output=out, ref=0)
+
+experiment charge {
+    drive = V(src, 0, rail)
+    step = tran(stop=5us, start=discharged)
+
+    low = crossings(step.v(out), rising=0.1*rail).first
+    high = crossings(step.v(out), rising=0.9*rail).first
+    rise = elapsed(low, high)
+    final = at(step.v(out), 5us)
+    charge_in = integral(step.i(drive.p))
+    energy = delivered(drive, charge_in)
+}
+
+experiment bandwidth {
+    drive = V(src, 0, 0V, ac=1V)
+    param original_tau = 1kOhm * 1nF
+    tone = ac(freq=1 / (6.283185307179586 * original_tau))
+
+    amplitude = mag(tone.v(out))
+    lag = phase(tone.v(out))
+}

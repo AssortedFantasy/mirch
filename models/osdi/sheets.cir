@@ -1,0 +1,8 @@
+* Two stacks, each with three gate-all-around sheets
+Vd d 0 0.7
+Vg g 0 0.8 ac 1
+M1 d g 0 0 stack l=30n nfin=2
+.model stack nmos (level=111 geomod=5 ngaa=3 tgaa=5n wgaa=25n tsus=3n hpff=7n rdsmod=2)
+.op
+.measure drain i(Vd)
+.end

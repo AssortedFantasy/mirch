@@ -1,0 +1,95 @@
+#pragma once
+#include "input_files.hpp"
+
+#include "quantity.hpp"
+
+namespace mirch { class ModelLibrary; }
+
+namespace mirch::mi {
+
+struct SourceSpan {
+    string file;
+    size_t line = 1, column = 1;
+    string location() const {
+        return file + ":" + std::to_string(line) + ":" + std::to_string(column);
+    }
+};
+
+struct Name {
+    string text;
+    SourceSpan source;
+};
+
+struct Arg;
+struct Expr {
+    enum class Kind { Name, Literal, Call, Unary, Binary, Member, ModelRef };
+    Kind kind = Kind::Name;
+    // Dotted name/path, model namespace + "." + literal foreign key,
+    // exact literal, callee (e.g. step.v), operator,
+    // or member suffix (e.g. first, with base expression as args[0]).
+    string text;
+    SourceSpan source;
+    vector<Arg> args;
+};
+struct Arg {
+    string key; // empty for positional arguments
+    Expr expr;
+    SourceSpan source;
+};
+struct Param {
+    string name;
+    Expr expr;
+    SourceSpan source;
+};
+struct Call {
+    string name;
+    int count = 1;
+    string constructor;
+    vector<Arg> args;
+    SourceSpan source;
+    bool array = false; // Distinguish a one-element array from a scalar
+};
+struct Block {
+    vector<Param> params;
+    vector<Name> nets;
+    vector<Call> instances;
+    vector<Param> analyses, queries;
+};
+struct Component : Block {
+    string name;
+    vector<Name> ports;
+    vector<Param> parameters; // public defaults declared in the signature
+    SourceSpan source;
+};
+struct ModelImport {
+    string name, path; // explicit namespace and path relative to the declaring file
+    SourceSpan source;
+    std::shared_ptr<const ModelLibrary> library;
+    string section, declared_section; // effective selection and frozen declaration
+};
+struct Program {
+    vector<Component> components;
+    Block top; // selected experiment, including shared top-level params
+    string experiment;
+    // Prefixes visible to component definitions, excluding experiment locals.
+    size_t shared_params = 0, shared_instances = 0, shared_nets = 0;
+    vector<ModelImport> models;
+    Overrides section_edits; // only edits consumed by declared model imports
+};
+
+using Lookup = std::function<Quantity(const Name&)>;
+using Partials = vector<std::pair<string,long double>>;
+Quantity evaluate(const Expr&, const Lookup& lookup, Partials* partials = nullptr);
+// Parse a live replacement, checking the full import tree against disk
+// before sharing an immutable library at the same lexical path.
+Program parse_live_program(const string& path, std::string_view contents, const string& experiment,
+                           const vector<ModelImport>& previous, const Overrides& set = {});
+// A frozen session can select another experiment from the same source
+// bytes without resolving its library paths on disk again.
+Program parse_program(const string& path, std::string_view contents, const string& experiment = {},
+                      const vector<ModelImport>* captured = nullptr, const Overrides& set = {});
+void append_asks(Program&, const vector<string>& asks);
+Program read_program(const string& path, const string& experiment = {},
+                     const vector<string>& asks = {}, const InputVisitor& visit = {},
+                     const Overrides& set = {});
+} // namespace mirch::mi

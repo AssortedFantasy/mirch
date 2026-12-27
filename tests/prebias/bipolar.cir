@@ -1,0 +1,16 @@
+.param q0=1.8 qb0=.1
+Vdd vdd 0 2
+Rc1 vdd q 1k
+Rc2 vdd qb 1k
+Rb1 qb b1 20k
+Rb2 q b2 20k
+Q1 q b1 0 n
+Q2 qb b2 0 n
+.model n npn (is=1f bf=120 vaf=100 rb=5 cje=1p cjc=300f tf=200p tr=1n)
+.tran to=100n init=prebias maxstep=0.25n
+.prebias v(q)={q0} v(qb)={qb0} current_ramp=1n
+.measure bit v(q,qb) at=100n
+.measure ramp v(q,qb) at=1n
+.measure start v(q,qb) at=0
+.measure rail i(Vdd) at=0
+.measure charge i(Vdd) integral

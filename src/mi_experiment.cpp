@@ -1,0 +1,344 @@
+#include "mi_experiment.hpp"
+#include "mi_derived.hpp"
+#include "temperature.hpp"
+
+#include <cmath>
+#include <set>
+#include <string_view>
+
+namespace mirch::mi {
+namespace {
+using ExprKind = Expr::Kind;
+using std::string_view;
+
+[[noreturn]] void fail(const SourceSpan& at, const char* code, const string& message) {
+    throw Error(code, at.location() + " " + message);
+}
+
+// A closed signature for each operation. Even unused or misspelled keywords
+// must fail before the request reaches a solver.
+void check(const Expr& call, size_t positional, std::initializer_list<string_view> keys = {}) {
+    size_t n = 0;
+    std::set<string> seen;
+    for (const auto& arg : call.args) {
+        if (arg.key.empty()) {
+            if (!seen.empty() || ++n > positional)
+                fail(arg.source, "E_ARGUMENT", "Unexpected positional argument to " + call.text);
+        } else {
+            if (std::find(keys.begin(), keys.end(), arg.key) == keys.end())
+                fail(arg.source, "E_ARGUMENT", "Unknown " + call.text + " argument " + arg.key);
+            if (!seen.insert(arg.key).second)
+                fail(arg.source, "E_DUPLICATE", "Repeated " + call.text + " argument " + arg.key);
+        }
+    }
+    if (n != positional)
+        fail(call.source, "E_ARGUMENT", call.text + " expects " + std::to_string(positional) +
+             " positional argument(s)");
+}
+
+const Expr* field(const Expr& call, string_view key) {
+    for (const auto& arg : call.args) if (arg.key == key) return &arg.expr;
+    return nullptr;
+}
+
+const Expr& required(const Expr& call, const string& key) {
+    if (auto value = field(call, key)) return *value;
+    fail(call.source, "E_ARGUMENT", call.text + " requires " + key + "=");
+}
+
+struct Binder {
+    const Design& design;
+    string trajectory;
+    Options opt;
+    std::map<string, SourceSpan> initial;
+    std::map<int, double> state;
+    Prebias prebias;
+    mutable ExperimentLinks links;
+
+    explicit Binder(const Design& d) : design(d) {}
+
+    Quantity expression(const Expr& e, const string& role, ExperimentUse use,
+                        const string& target) const {
+        Partials partials;
+        auto result = evaluate(e, [&](const Name& name){ return design.lookup(name); }, &partials);
+        // For an explicit edit follow its whole binding direction. For
+        // ordinary physical partials, field edits do not flow back up
+        // into parameters that supplied the device values.
+        std::map<string,long double> terms;
+        for (const auto& [name, slope] : partials) {
+            if (!design.edit.name.empty()) {
+                auto d = design.direction.find(name);
+                if (d != design.direction.end()) terms[design.edit.name] += d->second*slope;
+                continue;
+            }
+            auto dot = name.rfind('.');
+            if (dot != string::npos && design.devices.contains(name.substr(0,dot)))
+                terms[name] += slope;
+        }
+        for (const auto& [name, slope] : terms)
+            links.push_back({name,target,role,use,slope});
+        return result;
+    }
+
+    double number(const Expr& e, Dimension dim, const string& role,
+                  ExperimentUse use = ExperimentUse::Control, const string& target = {}) const {
+        const auto quantity = expression(e,role,use,target);
+        double x = require(quantity, dim, e.source.location() + " " + role);
+        if (!std::isfinite(x)) fail(e.source, "E_RANGE", role + " must be finite");
+        return x;
+    }
+
+    double positive(const Expr& e, Dimension dim, const string& role) const {
+        double x = number(e, dim, role);
+        if (x <= 0) fail(e.source, "E_RANGE", role + " must be positive");
+        return x;
+    }
+
+    int count(const Expr& e, const string& role) const {
+        double x = positive(e, scalar_dim, role);
+        if (x > std::numeric_limits<int>::max() || std::trunc(x) != x)
+            fail(e.source, "E_RANGE", role + " must be a positive integer up to 2147483647");
+        return static_cast<int>(x);
+    }
+
+    void analysis(const Param& named) {
+        const auto& call = named.expr;
+        if (!trajectory.empty())
+            fail(named.source, "E_ANALYSIS", "One trajectory per experiment. Already bound " + trajectory);
+        trajectory = named.name;
+        if (call.text == "op") {
+            check(call, 0, {"temperature"});
+            opt.analysis = Analysis::Op;
+        } else if (call.text == "ac") {
+            check(call, 0, {"freq", "temperature"});
+            opt.analysis = Analysis::AC;
+            opt.freq = positive(required(call, "freq"), frequency_dim, "freq");
+        } else if (call.text == "tran") {
+            check(call, 0, {"stop", "start", "maxstep", "maxsteps", "rtol", "atol", "temperature"});
+            opt.analysis = Analysis::Tran;
+            opt.stop = positive(required(call, "stop"), time_dim, "stop");
+            prepare(required(call, "start"));
+            if (auto e = field(call, "maxstep")) opt.maxstep = positive(*e, time_dim, "maxstep");
+            if (auto e = field(call, "maxsteps")) opt.maxsteps = count(*e, "maxsteps");
+            if (auto e = field(call, "rtol")) opt.rtol = positive(*e, scalar_dim, "rtol");
+            if (auto e = field(call, "atol")) opt.atol = positive(*e, voltage_dim, "atol");
+        } else {
+            fail(call.source, "E_ANALYSIS", "Choose op(), ac(freq=...) or tran(stop=..., start=...)");
+        }
+        if (auto e = field(call, "temperature")) {
+            const string label = e->source.location() + " temperature";
+            const auto q = expression(*e,"temperature",ExperimentUse::Control,trajectory);
+            require(q, temperature_dim, label);
+            // Convert before rounding so 300.15 K and native .temp 27
+            // select the very same device setup, including cache keys.
+            opt.temp_c = static_cast<double>(q.wide - 273.15L);
+            validate_temperature(design.circuit, opt.temp_c, label);
+        }
+        for (const auto& d : design.circuit.devices)
+            if (d.kind == Kind::D) validate_diode(d, opt.temp_c);
+    }
+
+    void prepare_prebias(const Expr& start) {
+        // Voltage targets are physical node names, including terminal aliases.
+        // Binding them as operands avoids reserving a net named current_ramp.
+        std::set<int> clamped;
+        for (const auto& arg : start.args) {
+            const auto& e = arg.expr;
+            if (arg.key == "current_ramp") {
+                if (prebias.current_ramp)
+                    fail(arg.source, "E_DUPLICATE", "Repeated current_ramp in prebias()");
+                prebias.current_ramp = positive(e, time_dim, arg.key);
+                if (prebias.current_ramp >= opt.stop)
+                    fail(e.source, "E_RANGE", "current_ramp must end before the transient stop");
+                continue;
+            }
+            if (!arg.key.empty() || e.kind != ExprKind::Call || e.text != "clamp" || prebias.current_ramp)
+                fail(arg.source, "E_IC", "Use prebias(clamp(node, voltage), current_ramp=duration)");
+            check(e, 2);
+            const auto& target = e.args[0].expr;
+            int i = node(target);
+            if (i < 0) fail(target.source, "E_IC", "Cannot prebias ground");
+            if (!clamped.insert(i).second)
+                fail(target.source, "E_DUPLICATE", "Repeated clamp for " + target.text);
+            double volts = number(e.args[1].expr, voltage_dim, "clamp voltage");
+            prebias.clamps.push_back({i, volts, target.source.location()});
+        }
+        if (!prebias || !prebias.current_ramp)
+            fail(start.source, "E_IC", "Use prebias(clamp(node, voltage), current_ramp=duration)");
+    }
+
+    // Initial constraints belong to a particular run, never to a reusable
+    // cell. No silently discharged storage in a partially specified start.
+    void prepare(const Expr& start) {
+        if (start.kind == ExprKind::Name && start.text == "dc") return;
+        if (start.kind == ExprKind::Call && start.text == "prebias") return prepare_prebias(start);
+        opt.given = true;
+        if (start.kind == ExprKind::Name && start.text == "discharged") return;
+        if (start.kind != ExprKind::Call || start.text != "state")
+            fail(start.source, "E_IC", "Choose start=dc, start=discharged, start=state(...) or start=prebias(...)");
+
+        bool discharged = false;
+        for (const auto& arg : start.args) {
+            if (arg.key == "rest") {
+                if (discharged) fail(arg.source, "E_DUPLICATE", "Repeated rest= in state()");
+                if (arg.expr.kind != ExprKind::Name || arg.expr.text != "discharged")
+                    fail(arg.source, "E_IC", "Use rest=discharged for zero voltage and current in remaining storage");
+                discharged = true;
+                continue;
+            }
+            auto dot = arg.key.rfind('.');
+            string path = arg.key.substr(0, dot);
+            auto found = design.devices.find(path);
+            if (dot == string::npos || found == design.devices.end())
+                fail(arg.source, "E_IC", "Unknown storage path " + arg.key + ". Use capacitor.v or inductor.i");
+            const int index = found->second;
+            const auto kind = design.circuit.devices.at(index).kind;
+            if (kind != Kind::C && kind != Kind::L)
+                fail(arg.source, "E_IC", path + " is neither a capacitor nor an inductor");
+            const string suffix = kind == Kind::C ? ".v" : ".i";
+            if (arg.key.substr(dot) != suffix)
+                fail(arg.source, "E_IC", "Use " + path + suffix + " to set this initial state");
+            if (state.contains(index)) fail(arg.source, "E_DUPLICATE", "Repeated initial state for " + path);
+            state[index] = number(arg.expr, kind == Kind::C ? voltage_dim : current_dim, arg.key, ExperimentUse::State, path);
+            initial[path] = arg.source;
+        }
+        if (state.empty())
+            fail(start.source, "E_IC", "Set at least one capacitor.v or inductor.i, or choose start=discharged");
+        if (discharged) return;
+        for (const auto& [path, i] : design.devices) {
+            auto kind = design.circuit.devices.at(i).kind;
+            if ((kind == Kind::C || kind == Kind::L) && !state.contains(i))
+                fail(start.source, "E_IC", "Missing initial state for " + path +
+                     (kind == Kind::C ? ".v" : ".i") + ". Supply a value or specify rest=discharged");
+        }
+    }
+
+    int node(const Expr& e) const {
+        if (e.kind == ExprKind::Literal && e.text == "0") return -1;
+        if (e.kind == ExprKind::Name) {
+            auto it = design.nodes.find(e.text);
+            if (it != design.nodes.end()) return it->second;
+        }
+        fail(e.source, "E_PROBE", "Unknown net or terminal " + e.text + ". Use a declared net, pin or 0");
+    }
+
+    void probe(Query& q, const Expr& e) const {
+        if (e.kind != ExprKind::Call || (e.text != trajectory + ".v" && e.text != trajectory + ".i"))
+            fail(e.source, "E_PROBE", "Expected " + trajectory + ".v(node[, reference]) or " +
+                 trajectory + ".i(branch.p)");
+        q.current = e.text == trajectory + ".i";
+        const bool differential = !q.current && e.args.size() == 2;
+        check(e, differential ? 2 : 1);
+        const auto& target = e.args[0].expr;
+        if (!q.current) {
+            q.index = node(target);
+            q.probe = "v(" + target.text;
+            if (differential) {
+                q.negative = node(e.args[1].expr);
+                q.probe += "," + e.args[1].expr.text;
+            }
+            q.probe += ")";
+            return;
+        }
+        string path = target.text;
+        if (target.kind != ExprKind::Name)
+            fail(target.source, "E_PROBE", "A current probe requires a branch name");
+        // Several solvers require q.index to be the branch unknown. Never
+        // encode reversed orientation as 0 - i(branch) in q.negative.
+        if (!design.devices.contains(path) && path.ends_with(".p")) path.resize(path.size() - 2);
+        auto it = design.devices.find(path);
+        if (it == design.devices.end() || (q.index = design.circuit.devices.at(it->second).branch) < 0)
+            fail(target.source, "E_PROBE", "No positive branch current for " + target.text +
+                 ". Use a voltage source or inductor, e.g. " + trajectory + ".i(drive.p)");
+        q.probe = "i(" + path + ")";
+    }
+
+    void window(Query& q, const Expr& e) const {
+        if (auto start = field(e, "from")) q.from = number(*start, time_dim, "from", ExperimentUse::From, q.name);
+        if (auto stop = field(e, "to")) q.to = number(*stop, time_dim, "to", ExperimentUse::To, q.name);
+        if (q.from < 0 || q.from > q.to || q.to > opt.stop)
+            fail(e.source, "E_WINDOW", "Expected 0s <= from <= to <= " + trajectory + ".stop");
+    }
+
+    void crossings(Query& q, const Expr& e) const {
+        if (e.kind != ExprKind::Call || e.text != "crossings")
+            fail(e.source, "E_MEASURE", "Select an event from crossings(signal, rising=... or falling=...)");
+        check(e, 1, {"rising", "falling", "from", "to"});
+        probe(q, e.args[0].expr);
+        auto up = field(e, "rising"), down = field(e, "falling");
+        if ((up != nullptr) == (down != nullptr)) fail(e.source, "E_MEASURE", "Choose exactly one rising= or falling= threshold");
+        q.metric = up ? Metric::Rise : Metric::Fall;
+        q.level = number(up ? *up : *down, q.current ? current_dim : voltage_dim,
+                         "crossing threshold", ExperimentUse::Threshold, q.name);
+        window(q, e);
+    }
+
+    Query observation(const Param& named) const {
+        Query q;
+        q.name = named.name;
+        q.to = opt.stop;
+        const auto& e = named.expr;
+        if (opt.analysis == Analysis::Op) {
+            probe(q, e);
+        } else if (opt.analysis == Analysis::AC) {
+            if (e.kind != ExprKind::Call ||
+                (e.text != "mag" && e.text != "real" && e.text != "imag" && e.text != "phase"))
+                fail(e.source, "E_MEASURE", "Select mag, real, imag or phase of an AC signal");
+            check(e, 1);
+            probe(q, e.args[0].expr);
+            q.metric = e.text == "mag" ? Metric::Mag : e.text == "real" ? Metric::Real :
+                       e.text == "imag" ? Metric::Imag : Metric::Phase;
+        } else if (e.kind == ExprKind::Member && e.text == "first" && e.args.size() == 1) {
+            crossings(q, e.args[0].expr);
+        } else if (e.kind == ExprKind::Call && e.text == "nth") {
+            check(e, 2);
+            crossings(q, e.args[0].expr);
+            q.count = count(e.args[1].expr, "crossing ordinal");
+        } else if (e.kind == ExprKind::Call && e.text == "at") {
+            check(e, 2);
+            probe(q, e.args[0].expr);
+            q.at = number(e.args[1].expr, time_dim, "sample time", ExperimentUse::Sample, q.name);
+            if (q.at < 0 || q.at > opt.stop)
+                fail(e.args[1].source, "E_WINDOW", "Sample outside [0s, " + trajectory + ".stop]");
+        } else if (e.kind == ExprKind::Call &&
+                   (e.text == "min" || e.text == "max" || e.text == "integral")) {
+            check(e, 1, {"from", "to"});
+            probe(q, e.args[0].expr);
+            q.metric = e.text == "min" ? Metric::Min : e.text == "max" ? Metric::Max : Metric::Integral;
+            window(q, e);
+        } else {
+            fail(e.source, "E_MEASURE", "Select at, min, max, integral, crossings(...).first or nth(crossings(...), n)");
+        }
+        return q;
+    }
+};
+
+} // namespace
+
+void bind_experiment(const Program& program, Design& design) {
+    Binder b(design);
+    if (program.top.analyses.empty())
+        throw Error("E_ANALYSIS", "Bind a trajectory, e.g. step = tran(stop=5us, start=dc)");
+    for (const auto& entry : program.top.analyses) b.analysis(entry);
+    std::set<string> names{b.trajectory};
+    vector<Query> queries;
+    for (const auto& named : program.top.queries) {
+        if (!names.insert(named.name).second)
+            fail(named.source, "E_DUPLICATE", "Repeated result or trajectory name " + named.name);
+        if (!derived_observation(named.expr)) queries.push_back(b.observation(named));
+    }
+    auto derived = bind_derived(program, design, queries, b.opt.analysis);
+    // Commit only once every binding has passed. Rebinding never inherits
+    // the last trajectory's stored charge.
+    for (auto& d : design.circuit.devices)
+        if (d.kind == Kind::C || d.kind == Kind::L) d.ic = 0;
+    for (const auto& [index, value] : b.state) design.circuit.devices[index].ic = value;
+    design.initial = std::move(b.initial);
+    design.links = std::move(b.links);
+    design.derived = std::move(derived);
+    design.circuit.opt = b.opt;
+    design.circuit.prebias = std::move(b.prebias);
+    design.circuit.queries = std::move(queries);
+}
+
+} // namespace mirch::mi

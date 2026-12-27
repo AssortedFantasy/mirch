@@ -1,0 +1,13 @@
+{
+  "deck": "../../tests/logic/race.cir",
+  "cases": {"X": {}, "Y": {}},
+  "goals": {
+    "arrival": {"probe": {"X": "tx", "Y": "ty"}, "unit": "s", "prefer": "min", "margin": 1e-16}
+  },
+  "levels": [
+    {"rtol": 0.01, "atol": 1e-4, "maxstep": 1e-8},
+    {"rtol": 1e-4, "atol": 1e-6, "maxstep": 1e-11},
+    {"rtol": 1e-6, "atol": 1e-8, "maxstep": 1e-12},
+    {"rtol": 1e-8, "atol": 1e-10, "maxstep": 2e-13}
+  ]
+}

@@ -1,0 +1,10 @@
+# Editing store.value also changes the voltage left on it at startup.
+net src, out
+drive = V(src, 0, 1V)
+feed = R(src, out, 1kOhm)
+store = C(out, 0, 1nF)
+
+step = tran(stop=2us, start=state(store.v=1V*(store.value/1nF-1)),
+            maxstep=1ns, rtol=1e-6)
+half = crossings(step.v(out), rising=500mV).first
+sample = at(step.v(out), 500ns)

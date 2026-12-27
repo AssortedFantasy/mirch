@@ -1,0 +1,8 @@
+* A source drives 50 mA into a diode. Read the exposed junction rise in K.
+Iload 0 d 50m
+Dhot d 0 junction
+.model junction d is=1e-14 n=1 rth=250 cth=1u
+.op
+.measure drop v(d)
+.measure rise v(@Dhot[dt])
+.end

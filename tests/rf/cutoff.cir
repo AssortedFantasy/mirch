@@ -1,0 +1,9 @@
+* The 8.1 degree conduction interval misses both the 16 and 32 phase grids.
+Vd d 0 1
+Vg g 0 tone(.051 .4 1Meg 5.625)
+M1 d g 0 0 n w=1u l=1u
+.model n nmos (level=1 vto=.45 kp=1)
+.hb freq=1Meg harmonics=3 rtol=1e-7
+.measure dc i(Vd) real
+.measure third i(Vd) mag k=3
+.end

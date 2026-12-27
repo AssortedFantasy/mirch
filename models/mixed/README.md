@@ -1,0 +1,197 @@
+# Bulk CMOS driving a FinFET inverter
+
+[buffer.cir](buffer.cir) connects BSIM4 4.8.3 and BSIM-CMG 111.2.1 devices
+in a single nonlinear system. These are synthetic devices on separate
+0.8 V supplies with a common ground. The driver sees the receiver gate
+charge, an explicit 1 fF capacitance at `mid` and 0.2 fF of coupling to
+`out`. The receiver drives 2 fF. The coupling makes the receiver's
+response relevant to the driver throughout a transition.
+
+## Reproduce
+
+[Install the combined example](../../docs/models.md#build-the-example-once)
+and run these commands from the project root. Set `NGSPICE` to the ngspice
+47 executable built with OSDI.
+
+```sh
+out/models/mirch run models/mixed/buffer.cir
+out/models/mirch inspect models/mixed/buffer.cir
+python3 models/mixed/check.py out/models/bin/solver out/models/bsimcmg.osdi "$NGSPICE" --report
+```
+
+An alternative developer build uses the configured ngspice tree described
+in the [BSIM4 guide](../bsim4/README.md). Set `NGSOURCE` to the ngspice
+source tree and `OSDI` to a trusted [CMG module](../osdi/README.md).
+No module loads automatically with this binary.
+
+```sh
+make -j4 models NGBUILD="$NGBUILD" NGSOURCE="$NGSOURCE"
+out/mirch-models run models/mixed/buffer.cir --osdi "$OSDI"
+make check-models NGBUILD="$NGBUILD" NGSOURCE="$NGSOURCE" OSDI="$OSDI" NGSPICE="$NGSPICE"
+```
+
+## What the regression covers
+
+- The four transistors alternate by family in the input. The compact
+  models add four bulk contact voltages and six FinFET contact and gate
+  voltages. All three voltage-source currents must still be addressed
+  correctly after each insertion. The circuit has 18 unknowns in all.
+- [check.py](check.py) compares the two internal signal voltages and both
+  supply currents at a 0.41 V input bias and with unit 1 GHz AC excitation.
+  The componentwise limits are 1 nV and 1 pA. It replays source and load
+  edits, changes both private topologies and both device geometries, then
+  deliberately fails one CMG instance after bulk model setup. Every valid
+  result must equal a fresh solve.
+- The transient compares four 0.4 V crossings and both signed supply
+  current integrals with ngspice. The external simulator uses its native
+  BSIM4 device and the same OSDI library. This checks the integration of
+  the devices with two solvers. The references share the device equations.
+  The maximum step, relative tolerance and voltage tolerance in Mirch
+  progress from 1 ps, 1e-5, 10 nV through 500 fs, 5e-6, 5 nV to 250 fs,
+  1e-6, 1 nV. ngspice uses second-order Gear with 150 fs and 50 fs caps.
+  Each refinement must fit within 20% of the cross-solver limits of 0.1 ps
+  and 0.005 fC.
+
+## Worker dispatch
+
+For transient plans with at least 16 devices of each family, equal lane
+counts and exclusive ownership of each mutable handle within a lane,
+the families share a single worker pool. Each lane evaluates its assigned
+bulk devices followed by its FinFETs. Workers write private currents and
+charges and disjoint derivative ranges. One barrier precedes collection
+in circuit order. The caller can run both families serially while the pool
+sleeps if scheduling delays make dispatch too expensive. Each family
+retains its own lane cap and ownership checks. With at least 64 devices
+of each family and at least 256 total, the default cap rises from four
+to eight lanes including the caller. Different caps or mappings can lead
+to independent dispatch.
+
+[check.py](check.py) drives 128 interleaved pairs with contact and gate
+resistances, changes both geometries in a reused session and restores the
+original deck. On Linux it compares all measurements and solver statistics
+except timing on one, two and all allowed CPUs.
+
+One cold CLI run of the public
+[coupled fabric](../../bench/unfamiliar/05_mixed_rc_fabric/fabric_coupled.cir)
+took 96.97 s wall, 411.44 s user plus system and 15,544 KiB peak RSS at
+`1a80021`. With the shared pool, retry policy and the unchanged-residual
+optimization in `7b19c14` the same command took 74.53 s wall, 315.97 s
+user plus system and 15,724 KiB peak RSS. A preceding build with the
+same schedule took 87.48 s. Timings include deck read through JSON output,
+exclude compilation and vary with host load. All five measurements and
+every solver statistic except timing matched, including 86,721 accepted
+steps, 2,587 rejections and 522,729 Newton iterations. This comparison
+isolates scheduling and linear work from changes to accuracy.
+
+```sh
+/usr/bin/time -f '%e %U %S %M' out/mirch-models --osdi "$OSDI" \
+    bench/unfamiliar/05_mixed_rc_fabric/fabric_coupled.cir
+```
+
+## DC continuation on larger circuits
+
+[Generate a reproducer](continuation.py) and send it to a combined build.
+Use `adder`, `fin`, `bulk` or `wired`. Add `--transient` after the case
+name for the corresponding switching experiment.
+
+```sh
+python3 models/mixed/continuation.py fin | out/mirch-models --osdi "$OSDI" -
+python3 models/mixed/continuation.py adder --transient | out/mirch-models --osdi "$OSDI" -
+```
+
+The regression runs DC at 27 °C. Each row compares two voltages and
+the signed current entering the positive supply terminal against ngspice
+47. Both use the same device equations. We also check the logic states
+within 1 µV of their expected rails and the direction of supply current.
+The limits for cross-solver differences are 1 nV and 2 pA.
+
+| Circuit | Bias probes | Result at `ddd5f11` | Current difference at `7634a80` |
+|---|---|---|---:|
+| `adder` · 16-bit BSIM4 carry chain, 576 FETs | s15, c16 | E_BACKWARD | 1.82 fA |
+| `fin` · 32 CMG inverters sharing a 10 Ω rail | n31, n32 | E_CONVERGENCE | 0.075 fA |
+| `bulk` · 32 BSIM4 inverters sharing a 10 Ω rail | n31, n32 | Solved | 0.063 fA |
+| `wired` · 500 BSIM4 inverters with resistive contacts and 200 Ω links | n499, n500 | E_NONFINITE | 0.81 pA |
+
+Absolute differences are rounded up. All eight voltages agreed within
+10 fV in this run. ngspice failed at an intermediate bias on the CMG
+chain without help. Its `.nodeset` starts the rail and 32 inverter outputs
+at nominal logic levels and releases them before checking the final
+solution. Mirch gets no initial guesses from the test. The
+[retry and rollback rules](../../tests/dc/README.md#recovering-bias-after-a-failed-shunt-step)
+apply even when a Newton correction overflows in the 500-stage chain.
+
+The switching examples preserve short observation windows. A high first
+carry at 3 ns does not establish when a 16-bit addition settles. The
+`bulk` example reached 3 ns without a 0.6 V rise at the last stage on the
+accepted samples. That measurement is incomplete even though the solve
+succeeded. The DC checks make no timing or speed claim.
+
+## Temperature sweep
+
+The check sets the native `.temp` directive for each run. All other model
+parameters remain fixed. The table shows baseline Mirch crossings in ps
+and signed supply integrals over 850 ps in fC. Rising receiver delay
+is the difference between the first two crossings.
+
+| °C | mid ↓ | out ↑ | mid ↑ | out ↓ | Bulk charge | Fin charge |
+|---:|---:|---:|---:|---:|---:|---:|
+| −40 | 180.946 | 204.359 | 550.225 | 578.254 | −9.0222 | −1.8958 |
+| 25 | 192.461 | 219.909 | 561.376 | 597.480 | −9.1479 | −1.9102 |
+| 27 | 192.822 | 220.877 | 561.720 | 598.697 | −9.1517 | −1.9130 |
+| 125 | 211.685 | 270.442 | 579.162 | 672.227 | −9.3267 | −2.0167 |
+
+Across the four temperatures, the largest baseline differences from
+the 50 fs ngspice run were 0.123 fs and 0.000097 fC, rounded up.
+The two ngspice grids differed by up to 0.918 fs. These differences
+measure agreement on this circuit. The `--report` output includes
+full-precision measurements and elapsed seconds for each transient
+subprocess including deck I/O and result parsing.
+
+The previous ngspice grids failed at input ramp edges with “Timestep too
+small” on `vin#branch` at 480 ps (100 fs cap, −40 °C) and 130 ps
+(200 fs cap, 125 °C). The new grids keep ngspice tolerances unchanged
+across temperatures. At −40 °C Mirch initially cycled between two
+DC estimates about 250 mV apart at the receiver output. Halving a
+Newton update when it nearly reverses the preceding voltage step lets
+the cold operating point converge in 17 iterations.
+
+## Transient regression history
+
+The first input ramp exposed two numerical problems. At 100 ps an
+early trial changed `mid` by 1.38 pV, far below the 10 nV voltage
+tolerance. A feedback check rejected it repeatedly. The controller
+now tracks recent motion over physical time and allows a driven
+quadratic onset. Keep the coupling capacitor in this regression.
+
+A tighter run at `tran.rtol=2e-6 tran.atol=2e-9 tran.maxstep=0.5p` exposed
+roundoff in BSIM4 source charge. At the NMOS source contact a residual
+charge of order 1e-23 C can result from subtracting charges of order
+1e-15 C. When a small Newton correction leaves an apparent imbalance,
+the solver uses the sum of absolute terminal charges of that device
+to estimate roundoff in the subtraction. It still checks KCL separately
+at the rounded endpoint. At 27 °C the regression repeats the 250 fs solve
+with a 1 fA additional load on the bulk supply and checks its current difference
+at 50 ps to 0.1 aA. This tests a change under fixed bias, with no claim of
+absolute current accuracy at that scale.
+
+## Feedback around a resistive rail
+
+The [eight-device regression](reversal.cir) retains the first three stages
+of lane 0 from the [mixed fabric](../../bench/unfamiliar/README.md).
+The first inverter and the NAND load share a 0.5 Ω bulk rail. The NAND
+has one input tied to that rail. The intervening FinFET inverter uses
+a separate supply.
+
+```sh
+out/mirch-models run models/mixed/reversal.cir --osdi out/models/bsimcmg.osdi
+```
+
+At 117 ps the gate reaches 1.146615 V, above the synthetic 0.8 V supply.
+Net charge into the positive terminal of Vbulk is +3.269054 fC.
+For the same deck, ngspice 47 Gear and trapezoidal integration and
+Xyce 7.10.0 with 1, 0.5, 0.2 and 0.1 ps maximum steps gave
+1.1466066–1.1466152 V and 3.2690207–3.2690474 fC. The regression allows
+20 µV around 1.14661 V and 0.1 aC around 3.26904 fC. The 5,000-step
+budget catches a return to the 6,110 steps of `148dd66`. The compact
+[gate history](../../tests/transient/README.md#error-controls-and-failure-cases)
+in `7f1f4c9` took 3,003 steps with unchanged electrical controls.

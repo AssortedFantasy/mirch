@@ -1,0 +1,9 @@
+* The entire pulse is less than one tenth of the step ceiling
+V1 in 0 pulse(0 1 173.7p 10p 20p 30p 4.69n)
+R1 in 0 1k
+.tran to=9n maxstep=1n
+.measure edge v(in) rise=2 level=0.5
+.measure tail v(in) fall=1 level=0.5
+.measure charge i(V1) integral
+.measure peak v(in) max from=4.7n to=5n
+.measure middle v(in) at=178.7p

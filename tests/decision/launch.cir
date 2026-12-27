@@ -1,0 +1,7 @@
+* Probe one picosecond after the start of a 1 A / 100 us current ramp.
+I1 0 rail pwl(0 0 1m 0 1.1m 1 2m 1)
+L1 rail base 100n
+Voff base 0 0
+.tran to=2m
+.measure launch v(rail) at=1.000000001m
+.end

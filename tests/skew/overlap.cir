@@ -1,0 +1,11 @@
+Va a 0 pwl(0 0 1n 0 1.01n 1 10n 1)
+Vb d 0 pwl(0 0 1n 0 1.01n 1 10n 1)
+Rb d q 1k
+Cb q 0 1p
+Eb b 0 q 0 1
+Cbase v 0 1f
+Rbleed v 0 250k
+Cax a v 1f
+Cbx b v 2f
+.tran to=6n rtol=1e-6 atol=1e-9
+.measure peak v(v) max

@@ -1,0 +1,13 @@
+* Experimental charge-conserving planar devices at 85 C.
+Vdd vdd 0 1.8
+Vin in 0 PWL(0 0 100p 0 200p 1.8 1n 1.8)
+.model n ekvn vto=.4 kp=250u cox=12m gamma=.35 phi=.7 lambda=.05 theta=.1 ucrit=2e6 cgso=200p cgdo=200p
+.model p ekvp vto=-.4 kp=120u cox=12m gamma=.35 phi=.7 lambda=.05 theta=.1 ucrit=2e6 cgso=200p cgdo=200p
+Mp out in vdd vdd p w=4u l=.18u
+Mn out in 0 0 n w=2u l=.18u
+Cl out 0 20f
+.temp 85
+.tran to=1n maxstep=10p rtol=1e-6 atol=1e-9
+.measure fall v(out) fall=1 level=.9
+.measure charge i(Vdd) integral
+.end

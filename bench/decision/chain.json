@@ -1,0 +1,21 @@
+{
+  "deck": "../../examples/cell/chain.cir",
+  "cases": {
+    "lighter": {"set": {"C6.c": "10.185f"}},
+    "heavier": {"set": {"C6.c": "10.186f"}},
+    "large": {"set": {"C6.c": "40f"}}
+  },
+  "goals": {
+    "t50": {"prefer": "min", "unit": "s", "margin": 2e-16},
+    "energy": {"probe": "charge", "unit": "C", "factor": -1.8, "output_unit": "J",
+               "prefer": "min", "margin": 1e-18}
+  },
+  "levels": [
+    {"rtol": 0.01, "atol": 0.001, "maxstep": 1e-8},
+    {"rtol": 1e-3, "atol": 1e-5, "maxstep": 1e-9},
+    {"rtol": 1e-4, "atol": 1e-6, "maxstep": 1e-10},
+    {"rtol": 1e-5, "atol": 1e-7, "maxstep": 1e-11},
+    {"rtol": 1e-6, "atol": 1e-8, "maxstep": 5e-12},
+    {"rtol": 1e-7, "atol": 1e-9, "maxstep": 2e-12}
+  ]
+}

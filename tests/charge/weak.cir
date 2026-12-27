@@ -1,0 +1,9 @@
+* Including x pays its entire initial deficit. Cutting between y and z
+* pays for a strong resistor. Cutting between z and x is far cheaper.
+Rstrong y z 1k
+Rweak z x 1Meg
+Cy y 0 100f ic=1
+Cz z 0 10f ic=0
+Cx x 0 1p ic=0
+.tran to=1n init=given
+.measure low v(y) min

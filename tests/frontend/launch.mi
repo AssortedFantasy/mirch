@@ -1,0 +1,13 @@
+# Simultaneous starts hold the peak to 0.5 V. Delaying only the first
+# source by 1 ns can line up both crests and double the output.
+net left, right, out
+Drive = V(left, 0, pwl(0s, 0V, 1ns, 1V, 2ns, 0V))
+drive = V(right, 0, pwl(0s, 0V, 1ns, 0V, 2ns, 1V, 3ns, 0V))
+Feed = R(left, out, 1kOhm)
+feed = R(right, out, 1kOhm)
+
+experiment overlap {
+    step = tran(stop=3ns, start=dc)
+    peak = max(step.v(out))
+    final = at(step.v(out), 3ns)
+}

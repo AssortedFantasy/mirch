@@ -1,0 +1,33 @@
+* StrongARM comparator with 30 fF total on the high-impedance input
+Vdd vdd 0 0.8
+Vclk clk 0 pulse(0 0.8 100p 10p 10p 600p 2n)
+Vsp sp 0 0.552
+Vsn sn 0 0.548
+Rsp sp inp 40k
+Rsn sn inn 1k
+Csp inp 0 30f
+Csn inn 0 2f
+Mtail tail clk 0 0 nf l=30n nfin=8
+M1 dp inp tail 0 nf l=30n nfin=6
+M2 dn inn tail 0 nf l=30n nfin=6
+M3 outp outn dp 0 nf l=30n nfin=4
+M4 outn outp dn 0 nf l=30n nfin=4
+M5 outp outn vdd vdd pf l=30n nfin=4
+M6 outn outp vdd vdd pf l=30n nfin=4
+M7 outp clk vdd vdd pf l=30n nfin=3
+M8 outn clk vdd vdd pf l=30n nfin=3
+M9 dp clk vdd vdd pf l=30n nfin=2
+M10 dn clk vdd vdd pf l=30n nfin=2
+Clp outp 0 2f
+Cln outn 0 2f
+.model nf nmos (level=111 rdsmod=1 rgatemod=1 rgext=5)
+.model pf pmos (level=111 rdsmod=1 rgatemod=1 rgext=5)
+.tran to=500p maxstep=1p rtol=1e-5 atol=1e-8
+.measure vout_diff v(outn,outp) at=450p
+.measure voutp v(outp) at=450p
+.measure voutn v(outn) at=450p
+.measure vinp_min v(inp) min from=100p to=250p
+.measure vinn_min v(inn) min from=100p to=250p
+.measure q_vdd i(Vdd) integral
+.measure vin_diff_min v(inp,inn) min from=100p to=250p
+.end

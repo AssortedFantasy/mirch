@@ -1,0 +1,16 @@
+* Saturated switch with reverse charge storage on turnoff
+Vcc rail 0 5
+Vin in 0 pulse(0 3.3 20n 2n 2n 250n 1u)
+Rin in b 3.3k
+Rc rail out 1k
+Cl out 0 10p
+Q1 out b 0 sw
+.model sw npn (is=7f bf=150 nf=1.02 vaf=80 ikf=80m ise=100f ne=1.5 br=4 nr=1.03 var=28 ikr=30m isc=200f nc=2 rb=25 rc=1.2 re=0.4 cje=8p vje=0.8 mje=0.4 cjc=3p vjc=0.7 mjc=0.33 tf=350p tr=15n xtf=1.2 vtf=5 itf=10m fc=0.45)
+.tran to=600n maxstep=0.25n rtol=1e-5 atol=1e-8
+.measure turn_on v(out) fall=1 level=2.5
+.measure turn_off v(out) rise=1 level=2.5
+.measure vce_sat v(out) at=250n
+.measure drive_out i(Vin) max from=274n
+.measure rail_charge i(Vcc) integral
+.measure rail_high v(out) at=600n
+.end

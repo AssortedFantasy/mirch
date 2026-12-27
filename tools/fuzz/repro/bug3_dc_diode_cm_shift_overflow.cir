@@ -1,0 +1,10 @@
+.model dmod d (is=3.35e-13 n=1.416)
+V1 in g -3.585
+R1 in a 10.72k
+R2 a g 37.99k
+D1 a g dmod
+D2 g a dmod
+Vcm g 0 100
+.op
+.measure va v(a,g)
+.end

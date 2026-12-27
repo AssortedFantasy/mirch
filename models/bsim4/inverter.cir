@@ -1,0 +1,15 @@
+* Synthetic BSIM4 4.8.3 inverter. All geometry and capacitances are in SI units.
+Vdd vdd 0 1.2
+Vin in 0 pulse(0 1.2 500p 50p 50p 1500p 4n)
+Mn out in 0 0 nmod w=1u l=180n
+Mp out in vdd vdd pmod w=2u l=180n
+.model nmod nmos (level=54 vth0=0.45 u0=0.05)
+.model pmod pmos (level=54 vth0=-0.45 u0=0.025)
+Cload out 0 1f
+.tran to=3n maxstep=1p rtol=1e-5 atol=1e-8
+.measure fall_time v(out) fall=1 level=0.6
+.measure rise_time v(out) rise=1 level=0.6
+.measure charge i(Vdd) integral
+.measure peak v(out) max
+.measure trough v(out) min
+.end

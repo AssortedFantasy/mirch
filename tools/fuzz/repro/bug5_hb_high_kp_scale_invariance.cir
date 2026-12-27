@@ -1,0 +1,8 @@
+.model nmod nmos (level=1 vto=0.5366 kp=89 lambda=0)
+Vd d 0 1
+Vg g 0 tone(0.332 0.427 3.109Meg -3.36)
+M1 d g 0 0 nmod w=1u l=1u
+.hb freq=3.109Meg harmonics=4 rtol=1e-7
+.measure dc i(Vd) real
+.measure h1 i(Vd) mag k=1
+.end

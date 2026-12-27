@@ -1,0 +1,114 @@
+"""An exact storage-time tradeoff. Run with out/mirch and optionally --report."""
+
+import argparse
+import json
+import math
+import subprocess
+
+
+# Both base junctions see v. Between the high and low crossings the pull
+# current is fixed, so the pulse edge and initial history disappear.
+HIGH, LOW, OFF = 200e-6, 10e-6, 50e-6
+A = 1/100 + 1/4
+S = A*7e-15
+VT = 300.15*1.38064852e-23/1.6021766208e-19
+VH = VT*math.log1p(HIGH/S)
+VL = VT*math.log1p(LOW/S)
+LOG = math.log((HIGH+OFF)/(LOW+OFF))
+ALPHA = VT/(OFF-S)*(math.log((HIGH+S)/(LOW+S))-LOG)
+BETA = LOG/A
+TF = 200e-12
+PAIR = ((20e-12, 1e-9), (19e-12, 1.1478e-9))
+
+
+def thermal_change(celsius):
+    # Thresholds are fixed voltages, so their current equivalents move
+    # even when we retain the same device geometry and transit times.
+    ratio = (celsius+273.15)/300.15
+    vt = VT*ratio
+    sat = S*math.exp((ratio-1)*1.11/vt)*ratio**3
+    high, low = (sat*math.expm1(v/vt) for v in (VH, VL))
+    decay = math.log((high+OFF)/(low+OFF))
+    alpha = ((VH-VL)-vt*decay)/(OFF-sat)
+    beta = decay/A
+    return alpha*(PAIR[1][0]-PAIR[0][0]) + beta*(PAIR[1][1]-PAIR[0][1])
+
+
+def duration(exe, load, tr, rtol, step="2n", extra="", temp=27):
+    deck = f"""Q1 0 b 0 sw
+.model sw npn (is=7f bf=100 br=4 tf={TF} tr={tr} {extra})
+Cload b 0 {load}
+.temp {temp}
+Iin 0 b pwl(0 1m 1n 1m 1.001n -50u)
+.tran to=160n rtol={rtol} maxstep={step}
+.measure high v(b) fall=1 level={VH} from=1.001n
+.measure low v(b) fall=1 level={VL} from=1.001n
+"""
+    proc = subprocess.run([exe, "--generic", "-"], input=deck, capture_output=True,
+                          text=True, timeout=10)
+    if proc.returncode:
+        raise ValueError(f"{deck}\n{proc.stderr} {proc.stdout}")
+    row = json.loads(proc.stdout)
+    result = row["results"]
+    if row["solve"] != "ok" or row["status"] != "ok" or any(
+            result[key]["unit"] != "s" or result[key]["status"] != "ok" for key in ("high", "low")):
+        raise ValueError(row)
+    return result["low"]["value"] - result["high"]["value"]
+
+
+def close(label, observed, expected, limit):
+    if not abs(observed-expected) <= limit:
+        raise ValueError(f"{label} observed {observed:.17g} expected {expected:.17g} ± {limit:g}")
+
+
+def main(exe, report):
+    exact = [ALPHA*c + BETA*(TF+tr) for c, tr in PAIR]
+    change = exact[1]-exact[0]
+    if report:
+        print(f"Exact duration change {change*1e12:+.6f} ps")
+        print(f"Break-even TR change {1e12*ALPHA*(PAIR[0][0]-PAIR[1][0])/BETA:.6f} ps")
+        print(f"Break-even load uncertainty {1e15*abs(change)/ALPHA:.6f} fF")
+    for rtol, step in [(1e-3, "2n"), (1e-5, "2n"), (1e-6, "1n")]:
+        values = [duration(exe, *case, rtol, step) for case in PAIR]
+        delta = values[1]-values[0]
+        errors = [abs(v-e) for v, e in zip(values, exact)]
+        if report:
+            print(f"rtol={rtol:g} maxstep={step} change {delta*1e12:+.6f} ps, "
+                  f"worst absolute duration error {max(errors)*1e12:.6f} ps")
+        # Keep the coarse run as a counterexample. Future solvers may
+        # resolve the pair even there. Never require them to be wrong.
+        for i in range(2):
+            close(f"duration {i}", values[i], exact[i], 20e-12)
+        if rtol <= 1e-5:
+            close("difference", delta, change, 0.06e-12)
+    # Check that the reported numerical winner also reverses when the
+    # temperature moves across the analytically predicted tie.
+    lo, hi = 27., 27.01
+    if not thermal_change(lo) < 0 < thermal_change(hi):
+        raise ValueError("missing temperature crossover")
+    a, b = [duration(exe, *case, 1e-6, "1n", temp=hi) for case in PAIR]
+    close("warm difference", b-a, thermal_change(hi), 0.06e-12)
+    if report:
+        print(f"Exact change at {hi:g} °C {thermal_change(hi)*1e12:+.6f} ps, "
+              f"measured {(b-a)*1e12:+.6f} ps")
+        for _ in range(45):
+            mid = (lo+hi)/2
+            if thermal_change(mid) > 0:
+                hi = mid
+            else:
+                lo = mid
+        print(f"Tie near {lo:.7f} °C in this model")
+    # The TR contribution survives arbitrary common depletion and
+    # forward storage laws. Only the absolute-duration formula changes.
+    common = "vaf=50 var=25 ikf=25m ikr=20m xtf=0.7 itf=8m vtf=5 cje=5p cjc=3p"
+    for load in (20e-12, 60e-12):
+        a, b = [duration(exe, load, tr, 1e-6, "1n", common) for tr in (0.,2.6e-9)]
+        close("storage identity", b-a, BETA*2.6e-9, 0.2e-12)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mirch")
+    parser.add_argument("--report", action="store_true")
+    args = parser.parse_args()
+    main(args.mirch, args.report)

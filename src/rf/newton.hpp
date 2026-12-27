@@ -1,0 +1,441 @@
+#pragma once
+
+#include "basis.hpp"
+
+namespace mirch::rf {
+// Accumulate only distinct device terminal pairs. A Fourier coefficient
+// of a device slope contributes to every pair of harmonics separated by
+// that difference. Evaluate the slope once, then reuse it in the convolution.
+struct Stream {
+    int row, col;
+    Spectrum f, q;
+    void transform(const Grid& grid) {
+        auto analyze = [&](Spectrum& v) {
+            if (std::any_of(v.begin(),v.end(),[](Complex y) { return y != 0.; }))
+                grid.transform(v,true);
+        };
+        analyze(f);
+        analyze(q);
+    }
+    Complex value(int index, double omega) const {
+        return q.empty() ? f[index] : f[index] + Complex(0,omega)*q[index];
+    }
+};
+
+// The Fourier equations need every nonlinear unknown, including private
+// states and branch currents. Port selection starts with node rows only
+// and appends branch rows after the node block.
+inline vector<int> terminals(const Circuit& active, bool branches = true) {
+    vector<int> pins;
+    auto include = [&](int i) { if (i >= 0) pins.push_back(i); };
+    for (const auto& d : active.devices) {
+        for (int i : d.pin) include(i);
+        for (int i = 0; i < d.physics_count; ++i) include(d.physics_start+i);
+        if (branches) include(d.branch);
+#ifdef MIRCH_BSIM4
+        for (int i = 0; i < d.bsim_count; ++i) include(d.bsim_start+i);
+#endif
+#ifdef MIRCH_OSDI
+        for (int i = 0; i < d.osdi_count; ++i) include(d.osdi_start+i);
+#endif
+    }
+    std::sort(pins.begin(),pins.end());
+    pins.erase(std::unique(pins.begin(),pins.end()),pins.end());
+    return pins;
+}
+
+// Store sub-ulp corrections through Newton and through each linear row.
+// Without the second component a well-resolved 1 uA load can disappear
+// when only a 1 aV drop separates its terminal and the supply.
+inline double add_error(double a, double b, double sum) {
+    double z = sum - a;
+    return (a - (sum-z)) + (b-z);
+}
+
+inline void subtract_matrix(const Entries& matrix, const Vec& x, const Vec& low,
+                            Vec& residual, Vec& roundoff) {
+    for (auto [r,k,a] : matrix) {
+        double term = -a*x[k];
+        double sum = residual[r]+term;
+        roundoff[r] += add_error(residual[r],term,sum)
+                       + (std::fma(-a,x[k],-term) - a*low[k]);
+        residual[r] = sum;
+    }
+}
+
+struct Balance {
+    const Circuit& nonlinear;
+    const Basis& b;
+    const Vec& drive;
+    Stats& stats;
+    Entries admittance;
+    vector<int> pins, reduced;
+    vector<bool> external;
+
+    Balance(const Circuit& active, const Basis& basis, const Vec& rhs, Stats& counters)
+        : nonlinear(active), b(basis), drive(rhs), stats(counters),
+          pins(terminals(active)), reduced(b.n,-1) {
+        for (int i = 0; i < int(pins.size()); ++i) reduced[pins[i]] = i;
+        if (b.size() > 2048 || pins.size() > 128)
+            throw Error("E_HB_SIZE", "Reduce nonlinear harmonics or circuit size for dense mode coupling.");
+    }
+
+    // At a junction connected only to nonlinear devices the terminal
+    // sum is the residual itself. Dividing by it cannot show convergence.
+    // Mark rows with a separate linear current or independent drive.
+    void identify_external_rows() {
+        external.assign(b.n,false);
+        auto mark = [&](int r) {
+            // DC has one slot per unknown. Each subsequent mode has two.
+            int i = r < b.n ? r : ((r-b.n)/2)%b.n;
+            external[i] = true;
+        };
+        for (auto [r,k,a] : admittance) if (a != 0) mark(r);
+        for (int r = 0; r < b.size(); ++r) if (drive[r] != 0) mark(r);
+    }
+
+    void add_slope(const Stream& d, const Grid& g, Entries& jac) const {
+        for (int h = 0; h < b.count(); ++h) {
+            const auto& out = b.modes[h];
+            int r = b.real(h,d.row);
+            for (int m = 0; m < b.count(); ++m) {
+                const auto& in = b.modes[m];
+                int k = b.real(m,d.col);
+                Complex a = d.value(g.index(out.k-in.k,out.l-in.l),out.omega);
+                Complex v = m ? d.value(g.index(out.k+in.k,out.l+in.l),out.omega) : 0.;
+                // Positive and negative input modes move as a conjugate pair.
+                // d/dRe = A+B, d/dIm = j(A-B). DC has no imaginary column.
+                jac.push_back({r,k,(a+v).real()});
+                if (m) jac.push_back({r,k+1,(v-a).imag()});
+                if (h) jac.push_back({r+1,k,(a+v).imag()});
+                if (h && m) jac.push_back({r+1,k+1,(a-v).real()});
+            }
+        }
+    }
+
+    struct Residual {
+        Vec value, scale;
+    };
+
+    double norm(const Vec& residual, const Vec& scale) const {
+        double worst = 0;
+        for (int h = 0; h < b.count(); ++h) {
+            for (int i = 0; i < b.n; ++i) {
+                double error = std::abs(b.get(residual,h,i)) / scale[i];
+                if (!std::isfinite(error)) throw Error("E_HB_RANGE", "Nonfinite harmonic residual.");
+                worst = std::max(worst,error);
+            }
+        }
+        return worst;
+    }
+
+    struct HalfGrids {
+        Vec a, z;
+        bool hidden_a = false, hidden_z = false;
+    };
+
+    // Two successive trapezoidal rules can agree exactly at zero while
+    // missing an entire narrow MOS conduction pulse. For constant threshold,
+    // bound the possible crest between samples of either gate overdrive.
+    // Bilinear interpolation errs by at most sum(max|v''| * step^2/8).
+    void coverage(const Grid& grid, const Vec& x, const vector<Spectrum>& nodes,
+                  HalfGrids& test) const {
+        auto sample = [&](int i, int t) { return i < 0 ? 0. : nodes[reduced[i]][t].real(); };
+        auto coeff = [&](int i, int h) { return i < 0 ? Complex{} : b.get(x,h,i); };
+        for (const auto& d : nonlinear.devices) {
+            if ((d.kind != Kind::NMOS && d.kind != Kind::PMOS) ||
+                d.model.level != 1 || d.model.gamma != 0 || d.pin[0] == d.pin[2]) continue;
+            auto [drain,gate,source,body] = d.pin;
+            double sign = d.kind == Kind::NMOS ? 1. : -1.;
+            double peak = -infinity;
+            for (int t = 0; t < grid.size() && peak <= 0; ++t) {
+                double vg = sign*(sample(gate,t) - d.model.vto);
+                double vs = std::min(sign*sample(drain,t),sign*sample(source,t));
+                peak = std::max(peak,vg-vs);
+            }
+            if (peak > 0) continue;
+            for (int channel : {source,drain}) {
+                double bias = sign*((coeff(gate,0)-coeff(channel,0)).real()-d.model.vto);
+                double swing = 0, a = 0, z = 0;
+                for (int h = 1; h < b.count(); ++h) {
+                    const auto& m = b.modes[h];
+                    double amplitude = 2*std::abs(coeff(gate,h)-coeff(channel,h));
+                    swing += amplitude;
+                    a += amplitude*m.k*m.k;
+                    z += amplitude*m.l*m.l;
+                }
+                a *= (turn/grid.a.n)*(turn/grid.a.n)/8;
+                z *= (turn/grid.b.n)*(turn/grid.b.n)/8;
+                double limit = std::min(bias+swing,peak+a+z);
+                if (limit <= 32*std::numeric_limits<double>::epsilon()*(std::abs(bias)+swing))
+                    continue;
+                if (a >= z) test.hidden_a = true;
+                else test.hidden_z = true;
+            }
+        }
+    }
+
+    void evaluate(const Grid& g, const Vec& x, const Vec& low, Residual& out,
+                    Entries* jac = nullptr,
+                    HalfGrids* half = nullptr) const {
+        const int n = g.size(), p = int(pins.size());
+        if (n > (1<<20) || 3LL*n*p > 8000000)
+            throw Error("E_HB_SIZE", "HB sample grid too large. Reduce samples or harmonic orders.");
+        auto& [residual,scale] = out;
+        residual = drive;
+        Vec roundoff(b.size());
+        subtract_matrix(admittance,x,low,residual,roundoff);
+        for (int i = 0; i < b.size(); ++i) residual[i] += roundoff[i];
+        if (half && g.b.n > 1) half->a = half->z = residual;
+        vector<Spectrum> nodes(p, Spectrum(n));
+        vector<Stream> rows, derivatives;
+        vector<int> offset(p*p, -1);
+        for (int d = 0; d < p; ++d) {
+            auto& y = nodes[d];
+            bool first = false, second = false;
+            for (int h = 0; h < b.count(); ++h) {
+                auto m = b.modes[h];
+                Complex v = b.get(x,h,pins[d]);
+                if (v == 0.) continue;
+                first |= m.k != 0;
+                second |= m.l != 0;
+                y[g.index(m.k,m.l)] = v;
+                if (h) y[g.index(-m.k,-m.l)] = std::conj(v);
+            }
+            // Preserve exact single-axis inputs without repeating identical FFTs.
+            if (!second) {
+                g.a.apply(y.data(),1,false);
+                for (int l = 1; l < g.b.n; ++l)
+                    std::copy_n(y.begin(),g.a.n,y.begin()+l*g.a.n);
+            } else if (!first) {
+                g.b.apply(y.data(),g.a.n,false);
+                for (int l = 0; l < g.b.n; ++l)
+                    std::fill_n(y.begin()+l*g.a.n,g.a.n,y[l*g.a.n]);
+            } else g.transform(y,false);
+            rows.push_back({pins[d],-1,Spectrum(n),Spectrum(n)});
+        }
+
+        System s;
+        Vec state(b.n);
+        auto accumulate = [&](const Entries& entries, int sample, bool reactive) {
+            for (auto [r,k,y] : entries) {
+                if (reduced[r] < 0 || reduced[k] < 0)
+                    throw Error("E_HB_DEVICE", "Unknown nonlinear terminal in harmonic Jacobian.");
+                int& pos = offset[reduced[r]*p+reduced[k]];
+                if (pos < 0) {
+                    pos = int(derivatives.size());
+                    if ((3LL*p+2LL*(pos+1))*n > 8000000 ||
+                        4LL*b.count()*b.count()*(pos+1) > 4000000)
+                        throw Error("E_HB_SIZE", "HB derivative storage exceeded. Reduce harmonic orders.");
+                    derivatives.push_back({r,k,Spectrum(n),{}});
+                }
+                auto& target = reactive ? derivatives[pos].q : derivatives[pos].f;
+                if (target.empty()) target.resize(n);
+                target[sample] += y;
+            }
+        };
+        for (int t = 0; t < n; ++t) {
+            for (int d = 0; d < p; ++d) state[pins[d]] = nodes[d][t].real();
+            ++stats.hb_samples;
+            stamp(nonlinear,state,0,s);
+            for (int d = 0; d < p; ++d) {
+                rows[d].f[t] = s.f[pins[d]];
+                rows[d].q[t] = s.q[pins[d]];
+            }
+            if (jac) {
+                accumulate(s.df,t,false);
+                accumulate(s.dq,t,true);
+            }
+        }
+        // Keep the 1 V / 1 mA references for voltage constraints and
+        // ordinary KCL. Base a terminal's current scale on its own spectrum,
+        // so a large current elsewhere cannot hide a weak signal.
+        scale.assign(b.n,1.);
+        std::fill_n(scale.begin(),nonlinear.nodes,.001);
+        for (auto& row : rows) {
+            double peak = 0;
+            row.transform(g);
+            for (int h = 0; h < b.count(); ++h) {
+                auto m = b.modes[h];
+                auto v = row.value(g.index(m.k,m.l),m.omega);
+                peak = std::max({peak,std::abs(v),std::abs(b.get(drive,h,row.row))});
+                b.add(residual,h,row.row,-v);
+                if (half && g.b.n > 1) {
+                    // Downsampling by two folds exactly one Nyquist image
+                    // onto each retained mode. Retrieve both axis probes
+                    // from the fine FFT without further device evaluation.
+                    auto a = row.value(g.index(m.k,m.l+g.b.n/2),m.omega);
+                    auto z = row.value(g.index(m.k+g.a.n/2,m.l),m.omega);
+                    b.add(half->a,h,row.row,-(v+a));
+                    b.add(half->z,h,row.row,-(v+z));
+                }
+            }
+            // At either extreme bound the tolerated fraction of that
+            // spectrum between 1e-4 and 0.1 times rtol (before refinement).
+            if (!std::isfinite(peak)) throw Error("E_HB_RANGE", "Nonfinite harmonic current.");
+            if (external[row.row] && peak > 0) scale[row.row] = std::clamp(.001,peak,1e3*peak);
+        }
+        if (jac) {
+            *jac = admittance;
+            for (auto& d : derivatives) {
+                d.transform(g);
+                add_slope(d,g,*jac);
+            }
+        }
+        if (half) coverage(g,x,nodes,*half);
+    }
+
+    double correction(const Vec& x, const Vec& delta) const {
+        double worst = 0;
+        for (int i = 0; i < b.n; ++i) {
+            double peak = 0, step = 0;
+            for (int h = 0; h < b.count(); ++h) {
+                if (i >= nonlinear.nodes) peak = std::max(peak,std::abs(b.get(x,h,i)));
+                double change = std::abs(b.get(delta,h,i));
+                if (!std::isfinite(change)) throw Error("E_HB_RANGE", "Nonfinite harmonic correction.");
+                step = std::max(step,change);
+            }
+            double unit = i < nonlinear.nodes ? 1. : std::max(.001,peak);
+            worst = std::max(worst,step/unit);
+        }
+        return worst;
+    }
+
+    // Try the previous grid's conversion Jacobian as a chord iteration.
+    // On the initial grid we can instead start with the linearized
+    // response to the full drive. Turning on a device may create a large
+    // KCL error before the source currents catch up on the next step.
+    void newton(const Grid& grid, Vec& x, Vec& low, double tol, Entries& jac,
+                Linear& solve, Residual current, bool predict = false) const {
+        Vec candidate(b.size()), candidate_low(b.size());
+        Residual trial;
+        bool fresh = jac.empty();
+        if (fresh) evaluate(grid,x,low,current,&jac);
+        double error = norm(current.value,current.scale);
+        for (int iter = 0; iter < 40; ++iter) {
+            // A picoampere can drive a high-impedance node to volts. Check
+            // the state correction even when the KCL residual is tiny.
+            ++stats.newton;
+            solve.solve(jac,current.value,stats);
+            double change = correction(x,current.value);
+            if ((iter || !fresh || error == 0) && error <= tol && change <= tol) return;
+            bool progress = false;
+            double previous = error;
+            for (double alpha = 1; alpha >= 1./4096; alpha *= .5) {
+                for (int i = 0; i < b.size(); ++i) {
+                    double step = low[i] + alpha*current.value[i];
+                    candidate[i] = x[i] + step;
+                    candidate_low[i] = add_error(x[i],step,candidate[i]);
+                }
+                try {
+                    evaluate(grid,candidate,candidate_low,trial);
+                    double next = norm(trial.value,trial.scale);
+                    // Freeze units during backtracking. Merely raising the
+                    // current scale must never count as residual reduction.
+                    if ((predict && !iter && alpha == 1) ||
+                        norm(trial.value,current.scale) < (1-.001*alpha)*error) {
+                        x.swap(candidate);
+                        low.swap(candidate_low);
+                        error = next;
+                        std::swap(current,trial);
+                        progress = true;
+                        break;
+                    }
+                } catch (const Error& e) {
+                    // A tentative diode bias can overflow on a full step.
+                    if (e.code != "E_DEVICE" && e.code != "E_HB_RANGE") throw;
+                }
+                ++stats.rejected;
+                if (!fresh) break;
+            }
+            if (!progress && fresh)
+                throw Error("E_HB_NEWTON", "Harmonic balance stalled at iteration " +
+                            std::to_string(iter+1) + ". Check bias, drive and retained harmonics.");
+            // Preserve quadratic Newton convergence for large steps. Once
+            // close, reuse the previous factorization while it contracts.
+            fresh = !progress || (error > tol && (change > 1e-3 || error > .05*previous));
+            if (fresh) {
+                evaluate(grid,x,low,current,&jac);
+                error = norm(current.value,current.scale);
+            }
+        }
+        throw Error("E_HB_NEWTON", "Harmonic balance exhausted 40 Newton iterations.");
+    }
+};
+
+inline Vec bias(const Circuit& c, Stats& stats) {
+    Circuit dc = c;
+    for (auto& d : dc.devices) {
+        if (d.source.wave == Wave::Tone) d.value = d.source.args[0];
+        if (d.source.wave == Wave::Mix) d.value = 0;
+        d.source = {};
+    }
+    return op(dc,stats);
+}
+
+inline Vec steady(Balance& equations, Vec x, Vec& low) {
+    equations.identify_external_rows();
+    const auto& c = equations.nonlinear;
+    x.resize(equations.b.size());
+    low.assign(x.size(),0);
+    auto init = [&](int h) {
+        return h ? round_grid(std::max({16,c.opt.samples,4*h+1})) : 1;
+    };
+    int a = init(c.opt.harmonics), z = init(c.opt.harmonics2);
+    const double tol = 1e-4*c.opt.rtol;
+    Balance::Residual trial;
+    Entries jac;
+    Linear solve;
+    for (int iteration = 0; iteration < 12; ++iteration) {
+        Grid grid{Axis(a),Axis(z)};
+        Vec seed;
+        if (!iteration) seed = x;
+        try {
+            equations.newton(grid,x,low,tol,jac,solve,std::move(trial),!iteration);
+        } catch (const Error& e) {
+            // The linearized drive can overbias a junction. Retry from
+            // the DC point with damping from the very first correction.
+            if (iteration || x == seed || (e.code != "E_HB_NEWTON" && e.code != "E_SINGULAR" &&
+                e.code != "E_NONFINITE" && e.code != "E_BACKWARD" && e.code != "E_HB_RANGE")) throw;
+            ++equations.stats.rejected;
+            x = std::move(seed);
+            low.assign(x.size(),0);
+            jac.clear();
+            equations.newton(grid,x,low,tol,jac,solve,{});
+        }
+        // Test retained harmonics on an independent refinement. This checks
+        // aliasing in nonlinear samples, not omitted Fourier coefficients.
+        Grid fine{Axis(2*a),Axis(z > 1 ? 2*z : 1)};
+        Balance::HalfGrids half;
+        equations.evaluate(fine,x,low,trial,nullptr,&half);
+        auto unresolved = [&](const Vec& residual, double limit) {
+            if (equations.norm(residual,trial.scale) > limit) return true;
+            // A small alias in amperes can still move a high-impedance
+            // node. Estimate this change with the last accepted factors.
+            Vec correction = residual;
+            solve.resolve(correction,equations.stats);
+            return equations.correction(x,correction) > limit;
+        };
+        if (!half.hidden_a && !half.hidden_z && !unresolved(trial.value,8*tol)) {
+            equations.stats.method = "hb-newton";
+            return x;
+        }
+        if (z == 1) a *= 2;
+        else {
+            // A hard LO switch may require hundreds of phases but the RF
+            // side can remain smooth. Refine only offending axes if possible.
+            bool need_a = half.hidden_a || unresolved(half.a,4*tol);
+            bool need_z = half.hidden_z || unresolved(half.z,4*tol);
+            if (need_a != need_z) {
+                if (need_a) { a *= 2; trial.value.swap(half.a); }
+                else { z *= 2; trial.value.swap(half.z); }
+            } else {
+                a *= 2;
+                z *= 2;
+            }
+        }
+    }
+    throw Error("E_HB_ALIAS", "Unresolved nonlinear phase grid or hidden MOS conduction peak. "
+                "Increase samples and verify the chosen harmonic orders.");
+}
+} // namespace mirch::rf

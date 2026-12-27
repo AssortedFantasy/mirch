@@ -1,0 +1,16 @@
+# A single field edit can hide one event while the solve still succeeds.
+component Branch(input, output, ref; r=1kOhm, c=1nF) {
+    feed = R(input, output, r)
+    store = C(output, ref, c)
+}
+
+net src, a, b
+drive = V(src, 0, 1V)
+left = Branch(input=src, output=a, ref=0)
+right = Branch(input=src, output=b, ref=0)
+
+param deadline = 1us
+step = tran(stop=5us, start=discharged)
+ta = crossings(step.v(a), rising=500mV, to=deadline).first
+tb = crossings(step.v(b), rising=500mV, to=deadline).first
+current = at(step.i(drive.p), 1us)

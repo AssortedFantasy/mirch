@@ -1,0 +1,13 @@
+Va in 0 1
+Vb quiet 0 0
+Ra in a 1k
+Rb quiet b 1k
+Ca a 0 1n ic=0
+Cb b 0 1n ic=0
+Cab a b 0.5n ic=0
+.tran to=5u init=given rtol=1e-5
+.measure edge v(a) rise=1 level=0.5
+.measure peak v(b) max
+.measure diff v(a,b) at=1u
+.measure ia i(Va) at=1u
+.measure ib i(Vb) at=1u

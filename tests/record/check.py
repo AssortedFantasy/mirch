@@ -1,0 +1,96 @@
+"""Fingerprint the bound sources, including snapshots changed on disk."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+exe = Path(sys.argv[1]).resolve()
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+def run(*args, data=None, code=0):
+    proc = subprocess.run([exe, *args], input=data, capture_output=True, timeout=15)
+    assert proc.returncode == code, (args, proc.stderr, proc.stdout[:500])
+    return json.loads(proc.stdout)
+
+def check_files(record, files):
+    assert record["schema"] == "mirch.record.v1"
+    assert record["build"]["sha256"] == build
+    assert record["inputs"] == [{"path": str(p), "bytes": len(data), "sha256": digest(data)}
+                                 for p, data in files]
+
+build = digest(exe.read_bytes())
+deck = b"Vs in 0 1\nRa in out 1k\nRb out 0 1k\n.op\n.measure result v(out)\n"
+row = run("run", "-", "--record", data=deck)
+check_files(row["record"], [("-",deck)])
+assert row["results"]["result"]["value"] == .5
+bad = run("check", "-", "--record", data=b"bad\n", code=1)
+assert bad["status"] == "invalid" and "record" not in bad
+failed = run("-", "--record", data=b"V1 a 0 1\nV2 a 0 2\n.op\n.measure a v(a)\n", code=1)
+assert failed["solve"] == "failed" and failed["record"]["inputs"]
+
+filt = Path("examples/filter.mi")
+args = (filt, "--experiment", "charge", "dut.c=3nF", "--ask", "extra = at(step.v(out), 2us)")
+case = run(*args, "--record", code=1)
+plain = run(*args, code=1)
+assert case["results"] == plain["results"] and case["status"] == "incomplete"
+assert "record" not in plain and case["stats"]["method"] == plain["stats"]["method"]
+r = case["record"]
+assert r["request"]["asks"] == [args[-1]] and r["request"]["overrides"] == [args[3]]
+assert r["experiment"]["queries"][-1]["at"] == 2e-6
+assert r["experiment"]["derived"][0]["inputs"] == ["low","high"]
+assert run("check", *args, "--record")["record"] == r
+
+with tempfile.TemporaryDirectory(prefix="mirch record λ ") as tmp:
+    root = Path(tmp)
+    cards = root/"cards"
+    cards.mkdir()
+    typed = root/"part.mi"
+    typed.write_bytes(Path("tests/mi_device/bias.mi").read_bytes())
+    outer = cards/"bias.cir"
+    inner = cards/"active.cir"
+    outer.write_text('.include "active.cir"\n')
+    first = Path("tests/mi_device/cards/bias.cir").read_bytes()
+    inner.write_bytes(first)
+    native = root/"part.cir"
+    native.write_text('V1 in 0 1\n.include "resistors"\n.op\n.measure v v(out)\n')
+    resistors = root/"resistors"
+    resistors.write_text("Ra in out 1k\nRb out 0 1k\n")
+
+    p = subprocess.Popen([exe, "--stream", "--reuse", "--record"], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    def ask(path, edit=""):
+        print('q', json.dumps(str(path), ensure_ascii=False), edit, file=p.stdin, flush=True)
+        return json.loads(p.stdout.readline())
+
+    before = ask(typed)
+    old = [(typed, typed.read_bytes()), (outer, outer.read_bytes()), (inner, first)]
+    check_files(before["record"], old)
+    ts = inner.stat()
+    second = first.replace(b"0.4",b"0.6")
+    assert len(first) == len(second)
+    inner.write_bytes(second)
+    os.utime(inner, ns=(ts.st_atime_ns, ts.st_mtime_ns))
+    frozen = ask("-")
+    check_files(frozen["record"], old)
+    assert frozen["results"] == before["results"]
+    assert frozen["record"]["request"]["path"] == "-"
+    live = ask(typed)
+    check_files(live["record"], old[:2]+[(inner,second)])
+    assert live["results"] != before["results"]
+    check_files(ask(native)["record"], [(native,native.read_bytes()), (resistors,resistors.read_bytes())])
+    resistors.unlink()
+    assert ask("-", "Ra.r=3k")["results"]["v"]["value"] == .25
+    assert ask(native)["status"] == "invalid"
+    assert ask("-")["error"]["code"] == "E_SNAPSHOT"
+    p.stdin.close()
+    assert p.wait(timeout=5) == 1
+
+    trace = root/"run.csv"
+    v = run("examples/cell/chain.cir", "--record", "--trace", trace)
+    assert v["record"]["request"]["trace"] == str(trace)
+    assert trace.stat().st_size > 0

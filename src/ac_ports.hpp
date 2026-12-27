@@ -1,0 +1,38 @@
+#pragma once
+
+#include "mirch.hpp"
+
+namespace mirch {
+using Phasor = std::complex<double>;
+
+// A reciprocal segment between exposed nodes. The extra MNA unknown Iout
+// flows into the external load. Iin = y Vin + t Iout, Vout = t Vin - z Iout.
+struct Segment {
+    int left, right;
+    Phasor y, z, t, delta; // delta = t - 1, retained before rounding t
+    double resistance;
+};
+
+// One immutable binding apart from opt.freq. The session discards this
+// object before changing any other input, including the selected model.
+struct AcSweep {
+    System derivatives;
+    Entries matrix;
+    std::unique_ptr<Linear> factor;
+    Results solve(const Circuit&, Stats&, bool generic);
+};
+
+// Append dF + j omega dQ. Transpose exchanges complex row and column
+// indices before real expansion, retaining the sign of j omega dQ.
+void append_ac_matrix(const System&, double omega, Entries&, bool transpose = false);
+
+// Solve and check one linear frequency component. AC uses interleaved
+// real/imaginary entries, HB also has one real DC block. The excitation
+// is replaced by the solution. An empty low part means exact zero.
+Vec solve_ac_linear(const Circuit&, const Entries&, Linear&, Vec&, Stats&, bool dc = false);
+
+Result measure_phasor(Phasor value, const Query& q);
+Result measure_ac(const Vec&, const Query&);
+
+vector<Segment> segments(const Circuit& c, double omega);
+} // namespace mirch

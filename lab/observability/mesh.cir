@@ -1,0 +1,18 @@
+* Independent ports. The hidden triangle has one positive shunt per node.
+Va a 0 1
+Vb b 0 1
+Ra a 0 1000
+Rb b 0 2000
+Rax a x 1000
+Rby b y 1000
+Rx x 0 2000
+Ry y 0 2000
+Rz z 0 1000
+Rxy x y 1000
+Rxz x z 1000
+Ryz y z 2000
+Cx x 0 1n
+Cy y 0 2n
+Cz z 0 4n
+.op
+.measure latent v(z)

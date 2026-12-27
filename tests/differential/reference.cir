@@ -1,0 +1,10 @@
+* A 100 uV excursion around a 400 V operating point. Independent reference.
+Vref ref 0 400
+Ibias 0 sense 400m
+Istep 0 sense pulse(0 100n 100n 10n 10n 1600n 2u)
+Rf sense 0 1k
+Cf sense 0 100p
+.tran to=1.2u
+.measure early v(sense,ref) at=120n
+.measure reversed v(ref,sense) at=120n
+.measure area v(sense,ref) integral from=110n to=120n

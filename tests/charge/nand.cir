@@ -1,0 +1,17 @@
+* NAND. With both inputs low, z has no DC channel path.
+.param hidden=0
+Vdd rail 0 1
+Va a 0 pwl(0 0 1n 0 1.02n 1)
+Vb b 0 0
+Mpa y a rail rail pmod w=500n l=1u
+Mpb y b rail rail pmod w=500n l=1u
+Mna y a z 0 nmod w=5u l=1u
+Mnb z b 0 0 nmod w=5u l=1u
+Cy y 0 10f ic=1
+Cz z 0 50f ic={hidden}
+.model nmod nmos (level=1 vto=0.2 kp=400u lambda=0.02)
+.model pmod pmos (level=1 vto=-0.2 kp=100u lambda=0.02)
+.tran to=10n init=given maxstep=2p rtol=1e-5
+.measure low v(y) min
+.measure read v(y) at=1.1n
+.measure final v(y) at=10n

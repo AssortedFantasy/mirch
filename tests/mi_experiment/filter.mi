@@ -1,0 +1,50 @@
+# Reuse one circuit with different preparations. The capacitor is always
+# the same part. Its voltage at startup belongs to the experiment.
+
+component LowPass(input, output, ref; r=1kOhm, c=1nF) {
+    feed = R(input, output, r)
+    store = C(output, ref, c)
+}
+
+param supply = 1V
+net src, out
+drive = V(src, 0, supply, ac=1V)
+dut = LowPass(input=src, output=out, ref=0)
+
+experiment charge {
+    step = tran(stop=5us, start=discharged)
+
+    half = crossings(step.v(out), rising=supply/2).first
+    drop = at(step.v(src, out), 1us)
+    current = at(step.i(drive.p), 1000ns)
+    charge_in = integral(step.i(drive), from=0s, to=1us)
+    peak = max(step.v(dut.store.p), to=1us)
+}
+
+experiment restore {
+    step = tran(stop=5us, start=state(dut.store.v=100mV))
+
+    half = crossings(step.v(out), rising=500mV).first
+    earliest = min(step.v(out))
+}
+
+experiment settled {
+    bias = op()
+
+    output = bias.v(dut.output)
+    current = bias.i(drive.p)
+}
+
+experiment response {
+    tone = ac(freq=1MHz)
+
+    amplitude = mag(tone.v(out))
+    lag = phase(tone.v(out))
+}
+
+experiment partial {
+    step = tran(stop=1us, start=dc)
+
+    second = nth(crossings(step.v(out), falling=500mV), 2)
+    final = at(step.v(out), 1000ns)
+}

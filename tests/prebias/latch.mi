@@ -1,0 +1,42 @@
+# Opposite bits on the same supply. All storage is inside the transistors.
+models process from "../mi_device/cards/buffer.cir"
+param rail = 800mV
+param initial = 620mV
+net vdd, q, qb
+power = V(vdd, 0, rail)
+
+component Bulk(input, output, supply) {
+    n = MOS(d=output, g=input, s=0, b=0, model=process.nb,
+            w=1um, l=180nm, nrs=1, nrd=1)
+    p = MOS(d=output, g=input, s=supply, b=supply, model=process.pb,
+            w=2um, l=180nm, nrs=1, nrd=1)
+}
+
+component Fin(input, output, supply) {
+    n = MOS(d=output, g=input, s=0, b=0, model=process.nf, l=30nm, nfin=3)
+    p = MOS(d=output, g=input, s=supply, b=supply, model=process.pf, l=30nm, nfin=5)
+}
+
+experiment bulk {
+    left = Bulk(input=qb, output=q, supply=vdd)
+    right = Bulk(input=q, output=qb, supply=vdd)
+    step = tran(stop=500ps, maxstep=1ps, rtol=0.001,
+                start=prebias(clamp(left.output, initial),
+                              clamp(right.output, rail-initial), current_ramp=5ps))
+    start = at(step.v(q, qb), 0s)
+    release = at(step.v(q, qb), 5ps)
+    bit = at(step.v(q, qb), 500ps)
+    charge = integral(step.i(power))
+}
+
+experiment fin {
+    left = Fin(input=qb, output=q, supply=vdd)
+    right = Fin(input=q, output=qb, supply=vdd)
+    step = tran(stop=500ps, maxstep=1ps, rtol=0.001,
+                start=prebias(clamp(left.output, initial),
+                              clamp(right.output, rail-initial), current_ramp=5ps))
+    start = at(step.v(q, qb), 0s)
+    release = at(step.v(q, qb), 5ps)
+    bit = at(step.v(q, qb), 500ps)
+    charge = integral(step.i(power))
+}

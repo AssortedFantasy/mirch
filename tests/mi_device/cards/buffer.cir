@@ -1,0 +1,4 @@
+.model nb nmos (level=54 version=4.8.3 vth0=0.32 u0=0.05 rsh=10)
+.model pb pmos (level=54 version=4.8.3 vth0=-0.32 u0=0.025 rsh=10)
+.model nf nmos (level=111 rdsmod=1 rgatemod=1 rgext=5)
+.model pf pmos (level=111 rdsmod=1 rgatemod=1 rgext=5)

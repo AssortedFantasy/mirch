@@ -1,0 +1,13 @@
+* Neutral drift (1,2) and tiny growing mode (2,-1), single-ended controls
+Gaa 0 a a 0 800u
+Gab a 0 b 0 400u
+Gba b 0 a 0 400u
+Gbb 0 b b 0 200u
+C1 a 0 1p ic=2n
+C2 b 0 1p ic=-1n
+I1 0 a 50u
+I2 0 b 100u
+.tran to=20n init=given
+.measure last v(a) at=20n
+.measure b v(b) at=20n
+.measure edge v(a) rise=1 level=1.5

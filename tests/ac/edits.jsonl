@@ -1,0 +1,10 @@
+{"child_kib": 14336, "cases": 1024, "rep": 0, "reuse": false, "ns": 78419500, "max_error_V": 5.551115123125783e-16, "max_error_A": 7.047314121155779e-19}
+{"child_kib": 14336, "cases": 1024, "rep": 0, "reuse": true, "ns": 82477577, "max_error_V": 5.551115123125783e-16, "max_error_A": 7.047314121155779e-19}
+{"child_kib": 14336, "cases": 1024, "rep": 1, "reuse": true, "ns": 89033383, "max_error_V": 5.551115123125783e-16, "max_error_A": 7.047314121155779e-19}
+{"child_kib": 14336, "cases": 1024, "rep": 1, "reuse": false, "ns": 112952374, "max_error_V": 5.551115123125783e-16, "max_error_A": 7.047314121155779e-19}
+{"child_kib": 14592, "cases": 1024, "rep": 2, "reuse": false, "ns": 163079994, "max_error_V": 5.551115123125783e-16, "max_error_A": 7.047314121155779e-19}
+{"child_kib": 14336, "cases": 1024, "rep": 2, "reuse": true, "ns": 166407466, "max_error_V": 5.551115123125783e-16, "max_error_A": 7.047314121155779e-19}
+{"child_kib": 14592, "cases": 1024, "rep": 3, "reuse": true, "ns": 136230219, "max_error_V": 5.551115123125783e-16, "max_error_A": 7.047314121155779e-19}
+{"child_kib": 14336, "cases": 1024, "rep": 3, "reuse": false, "ns": 165135863, "max_error_V": 5.551115123125783e-16, "max_error_A": 7.047314121155779e-19}
+{"child_kib": 14592, "cases": 1024, "rep": 4, "reuse": false, "ns": 116005299, "max_error_V": 5.551115123125783e-16, "max_error_A": 7.047314121155779e-19}
+{"child_kib": 14336, "cases": 1024, "rep": 4, "reuse": true, "ns": 173504430, "max_error_V": 5.551115123125783e-16, "max_error_A": 7.047314121155779e-19}

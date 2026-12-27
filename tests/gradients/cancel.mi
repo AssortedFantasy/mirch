@@ -1,0 +1,13 @@
+# Nearly matched loads leave a tiny common-width signal in delta.
+# Their independent width derivatives lose leading digits when added.
+models process from "../mi_device/cards/buffer.cir"
+param width = 1um
+net supply, gate, a, b
+drive = V(supply, 0, 800mV)
+bias = V(gate, 0, 650mV)
+r1 = R(supply, a, 1kOhm)
+r2 = R(supply, b, 1000.000001Ohm)
+left = MOS(d=a, g=gate, s=0, b=0, model=process.nb, w=width, l=180nm)
+right = MOS(d=b, g=gate, s=0, b=0, model=process.nb, w=width, l=180nm)
+dc = op()
+delta = dc.v(a,b)

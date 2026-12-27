@@ -1,0 +1,356 @@
+"""Exercise signed-tone, nonlinear and failure paths through the public CLI."""
+
+import cmath
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+
+from reference import diode, mixer, switch
+
+HERE = Path(__file__).parent
+
+
+def run(deck, fail=None, method=None):
+    cmd = subprocess.run([sys.argv[1], '-'], input=deck, capture_output=True, text=True)
+    result = json.loads(cmd.stdout)
+    if fail:
+        assert cmd.returncode and result['error']['code'] == fail, (deck, result)
+        return
+    assert cmd.returncode == 0 and result['status'] == 'ok', (deck, result)
+    if method:
+        assert result['stats']['method'] == method, result
+    return {key: value['value'] for key, value in result['results'].items()}
+
+
+def phasor(y, key):
+    return complex(y[key + '_real'], y[key + '_imag'])
+
+
+def close(a, b, tol=1e-13):
+    assert abs(a-b) < tol, (a, b, abs(a-b), tol)
+
+
+def resonance():
+    deck = (HERE / 'resonator.cir').read_text()
+    y = run(deck)
+    close(complex(y['re'], y['im']), 1, 1e-9)
+    close(y['amps'], -100, 1e-7)
+    close(y['cap'], 10000, 1e-6)
+    y = run(deck.replace('10m', '10').replace('15915494.309189534', '31830988.618379068'))
+    close(complex(y['re'], y['im']), 1/(1+15j))
+    # A cycle-difference stopping rule of 0.001 would claim convergence here.
+    decay = math.pi/10000
+    envelope = math.exp(-1000*decay)
+    assert envelope > .73 and envelope*(1-math.exp(-decay)) < .001
+
+
+def tiny_drop():
+    # The 1 aV wire drop is below a double-precision ulp at either endpoint.
+    y = run("""V1 in 0 tone(1 1 1Meg 30)
+Rwire in out 1e-12
+R1 out 0 1Meg
+.hb freq=1Meg harmonics=1
+.measure drop v(in,out) mag k=1
+.measure current i(V1) mag k=1
+.measure drop_dc v(in,out) real
+.measure current_dc i(V1) real
+.end
+""")
+    close(y['drop'], 1e-18, 1e-27)
+    close(y['drop_dc'], 1e-18, 1e-27)
+    close(y['current'], 1e-6, 1e-15)
+    close(y['current_dc'], -1e-6, 1e-15)
+    y = run("""I1 0 n tone(-1m 1m 1Meg 90)
+R1 n 0 1k
+.hb freq=1Meg harmonics=2
+.measure voltage v(n) imag k=1
+.measure bias v(n) real
+.end
+""")
+    close(y['voltage'], 1.)
+    close(y['bias'], -1.)
+    # Reverse element order and add a diode. Independently integrate
+    # its fundamental current at a prescribed 100 mV peak bias. The
+    # actual drop on the way to the diode is about 0.1 aV.
+    y = run("""V1 in 0 tone(0 .1 1Meg 30)
+R1 out 0 1Meg
+Rwire in out 1e-12
+D1 out 0 j
+.model j d (is=1p)
+.hb freq=1Meg harmonics=2 rtol=1e-8
+.measure drop v(in,out) mag k=1
+.measure current i(V1) mag k=1
+.end
+""")
+    vt = 300.15 * 1.380649e-23 / 1.602176634e-19
+    angles = (math.cos(math.tau*i/2048) for i in range(2048))
+    expected = 1e-7 + 2e-12/2048 * math.fsum(math.expm1(.1*u/vt)*u for u in angles)
+    close(y['current'], expected, 1e-16)
+    close(y['drop'], expected*1e-12, 1e-28)
+
+
+def mixing():
+    deck = (HERE / 'mixer.cir').read_text()
+    for gain in [0, 16]:
+        for rf in [101e6, 100.01e6]:
+            expected = mixer(gain, rf)
+            case = deck.replace('101Meg', str(rf)).replace('-60 16)', f'-60 {gain})')
+            for actual in [run(case), run(case.replace('freq=100Meg harmonics=5 '
+                         f'freq2={rf} harmonics2=1', f'freq={rf} harmonics=1 '
+                         'freq2=100Meg harmonics2=5 samples=128')
+                         .replace('k=-1 l=1', 'k=1 l=-1').replace('k=3 l=-1', 'k=-1 l=3'))]:
+                close(phasor(actual, 'if'), expected[0])
+                close(phasor(actual, 'spur'), expected[1])
+    resonant = deck.replace('101Meg', '200Meg')
+    run(resonant, 'E_HB_COLLISION')
+    run(deck.replace('mix(10m 101Meg 30 100Meg -60 16)', 'pwl(0 0 1 1)'), 'E_ANALYSIS')
+
+
+def cutoff():
+    # Gate overdrive is .4*cos(theta)-.399. Both the initial 16 phases and
+    # the first 32-phase check sample exclusively the nonconducting region.
+    # Integrate beta*overdrive^2/2 analytically on [-angle,angle].
+    angle = math.acos(.399/.4)
+    assert angle < math.radians(5.625)
+    integral = ((.399**2 + .4**2/2)*angle - 2*.399*.4*math.sin(angle)
+                + .4**2*math.sin(2*angle)/4)
+    expected = integral / math.tau
+    deck = (HERE / 'cutoff.cir').read_text()
+    close(run(deck)['dc'], -expected, 1e-13)
+    mirror = deck.replace('d 0 1', 'd 0 -1').replace('tone(.051 .4', 'tone(-.051 -.4')
+    mirror = mirror.replace('nmos', 'pmos').replace('vto=.45', 'vto=-.45')
+    close(run(mirror)['dc'], expected, 1e-13)
+
+
+def current_scale():
+    # Saturated MOS, overdrive a*cos(theta)-b. Integrate cos(k*theta)
+    # on the conducting arc, then shift k by the modes of overdrive^2/2.
+    a, b = .427, .5366-.332
+    arc = math.acos(b/a)
+
+    def window(k):
+        return (math.sin(k*arc)/k if k else arc) / math.tau
+
+    def mode(k):
+        mean = ((b*b+a*a/2)*window(k) - a*b*(window(k-1)+window(k+1))
+                + a*a/4*(window(k-2)+window(k+2)))
+        return (2 if k else 1)*mean*cmath.exp(1j*k*math.radians(-3.36))
+
+    # Even with the load the truncated voltage stays in saturation:
+    # each two-sided current coefficient is bounded by the mean.
+    assert 1 - 9*.2*89*mode(0).real > a-b
+    for kp, loaded in [(.89, False), (89, False), (8.9e6, False),
+                       (8.9e-16, False), (8.9e-16, True), (89, True)]:
+        supply = f'Vd in 0 1\nR1 in d {.2*89/kp}' if loaded else 'Vd d 0 1'
+        probes = ''.join(f'.measure h{k}_{part} i(Vd) {part} k={k}\n'
+                         for k in range(5) for part in ['real', 'imag'])
+        deck = f"""Vg g 0 tone(.332 .427 3.109Meg -3.36)
+{supply}
+M1 d g 0 0 n w=1u l=1u
+.model n nmos (level=1 vto=.5366 kp={kp} lambda=0)
+.hb freq=3.109Meg harmonics=4 rtol=1e-7
+.measure drain v(d) mag k=1
+{probes}.end
+"""
+        y = run(deck)
+        for k in range(5):
+            close(phasor(y, f'h{k}')/(-kp), mode(k), 1e-9 if kp < 1e-12 else 1e-11)
+        if loaded:
+            close(y['drain'], .2*89*abs(mode(1)), 1e-10)
+        elif kp == 8.9e-16:
+            # A much stronger device on the same gate is always on.
+            # Its exactly quadratic response cannot set the weak row's scale.
+            mixed = run("""Vs s 0 1
+M2 s g 0 0 strong w=1u l=1u
+.model strong nmos (level=1 vto=-.1 kp=8.9e6 lambda=0)
+.measure strong i(Vs) mag k=2
+"""+deck)
+            close(mixed['strong']/8.9e6, a*a/4)
+            close(phasor(mixed, 'h1')/(-kp), mode(1), 1e-9)
+
+
+def junction():
+    # At the internal node, equal forward currents imply
+    # 2*u^2-u-exp(Vin/Vt)=0 with u=exp(Vmid/Vt).
+    y = run("""Vin in 0 tone(.2 .01 1Meg 0)
+D1 in mid j
+D2 mid 0 k
+.model j d (is=1p)
+.model k d (is=2p)
+.hb freq=1Meg harmonics=8 rtol=1e-7
+.measure dc v(mid) real
+.measure ac v(mid) real k=1
+.end
+""")
+    vt = 300.15 * 1.380649e-23 / 1.602176634e-19
+    cosine = [math.cos(math.tau*i/1024) for i in range(1024)]
+    mid = [vt*math.log((1+math.sqrt(1+8*math.exp((.2+.01*c)/vt)))/4) for c in cosine]
+    close(y['dc'], math.fsum(mid)/1024, 1e-10)
+    close(y['ac'], math.fsum(v*c for v,c in zip(mid,cosine))/512, 1e-10)
+
+
+def nonlinear():
+    # Always in triode. The exact -i(Vd) is beta*Vd*(Vg-Vt-Vd/2).
+    y = run("""Vg g 0 tone(.65 .01 101Meg 30)
+Vd d 0 tone(.05 .02 100Meg -60)
+M1 d g 0 0 n w=10u l=1u
+.model n nmos (level=1 kp=1m vto=.4)
+.hb freq=100Meg harmonics=2 freq2=101Meg harmonics2=1
+.measure dc i(Vd) real
+.measure if_real i(Vd) real k=-1 l=1
+.measure if_imag i(Vd) imag k=-1 l=1
+.measure image i(Vd) imag k=1 l=-1
+.measure lo_real i(Vd) real k=1
+.measure lo_imag i(Vd) imag k=1
+.end
+""")
+    close(y['dc'], -.01*(.05*.25-.5*(.05**2+.02**2/2)))
+    close(phasor(y, 'if'), -1e-6j)
+    close(y['image'], 1e-6)
+    close(phasor(y, 'lo'), -4e-5*cmath.exp(-1j*math.pi/3))
+    small = run("""I1 0 out tone(0 1f 1Meg 0)
+D1 out 0 d
+.model d d (is=1e-30 n=1)
+R1 out 0 1t
+.hb freq=1Meg harmonics=2
+.measure amp v(out) mag k=1
+.end
+""")
+    close(small['amp'], .001)
+    dc, fund, second = diode()
+    y = run((HERE / 'diode.cir').read_text())
+    close(y['dc'], dc, 1e-9)
+    close(phasor(y, 'fund'), fund, 1e-9)
+    close(phasor(y, 'second'), second, 1e-9)
+    # The undamped linearized prediction overbiases the junction.
+    # A half-cycle time shift flips only the odd harmonics.
+    strong = (HERE / 'diode.cir').read_text().replace('0.1 10Meg', '10 10Meg')
+    forward = run(strong)
+    shifted = run(strong.replace('10Meg 20)', '10Meg 200)'))
+    close(forward['dc'], shifted['dc'], 1e-8)
+    close(phasor(forward, 'fund'), -phasor(shifted, 'fund'), 1e-8)
+    close(phasor(forward, 'second'), phasor(shifted, 'second'), 1e-8)
+    dc, difference, spur, rf = switch()
+    y = run((HERE / 'switch.cir').read_text())
+    close(y['dc'], dc, 1e-10)
+    close(phasor(y, 'if'), difference, 3e-9)
+    close(phasor(y, 'spur'), spur, 5e-11)
+    close(y['rf'], abs(rf), 1e-10)
+    # Force the opposite axis to require refinement. Both folds of the
+    # fine transform must agree with the original phase ordering.
+    swapped = (HERE / 'switch.cir').read_text()
+    swapped = swapped.replace('freq=100Meg harmonics=7 freq2=101Meg harmonics2=2',
+                              'freq=101Meg harmonics=2 freq2=100Meg harmonics2=7')
+    swapped = swapped.replace('k=-1 l=1', 'k=1 l=-1').replace('k=3 l=-1', 'k=-1 l=3')
+    z = run(swapped.replace('k=0 l=1', 'k=1 l=0'))
+    for key in y:
+        close(y[key], z[key], 1e-12)
+    # Check the same orbit after a load change and compare adjacent periods
+    # from a fresh zero-energy transient. A period-two response must fail.
+    edited = run((HERE / 'switch.cir').read_text().replace("1k", "820"))
+    prev = switch(20000, load=820, cycles=3)
+    final = switch(20000, load=820, cycles=4)
+    for a, b in zip(prev, final):
+        close(a, b, 1e-10)
+    close(phasor(edited, 'if'), final[1], 2e-8)
+    close(phasor(edited, 'spur'), final[2], 1e-10)
+
+
+def amplifier():
+    deck = (HERE.parent / 'bipolar/cases/amplifier.cir').read_text()
+    ac = run(deck)
+    hb = deck.replace('1.04 ac 1', 'tone(1.04 1u 1Meg 0)')
+    hb = hb.replace('.ac freq=1Meg', '.hb freq=1Meg harmonics=5')
+    y = run(hb.replace(' real\n', ' real k=1\n').replace(' imag\n', ' imag k=1\n'))
+    for key in ac:
+        close(y[key]*1e6, ac[key], abs(ac[key])*1e-6)
+
+
+def ports():
+    # Resistor subdivision changes the matrix size without changing the
+    # impedance, internal tap, excitation or branch currents. Include a
+    # capacitor and current source in the eliminated part of the network.
+    def solve(n, method):
+        deck = (HERE / 'switch.cir').read_text()
+        nodes = ['out']+[f'q{i}' for i in range(1, n+1)]+['0']
+        ladder = '\n'.join(f"R{i} {a} {b} {200/n if i<n else 800}"
+                           for i, (a, b) in enumerate(zip(nodes, nodes[1:])))
+        deck = deck.replace('Vrf in', 'Vrf drive')
+        deck = deck.replace('R1 out 0 1k', ladder+f"""
+C2 q{n} 0 1p
+Irf 0 q{n} tone(0 1u 101Meg -3)
+Rdrive drive in 50
+.measure iz i(Vrf) imag k=1 l=-1
+.measure mid v(q{n}) real k=0 l=1""")
+        return run(deck.replace('.hb ', '.hb rtol=.001 '), method=method)
+
+    full = solve(1, 'hb-newton')
+    reduced = solve(2048, 'hb-ports')
+    for key in full:
+        close(reduced[key], full[key], 1e-12)
+
+
+def physics():
+    deck = (HERE / 'physics.cir').read_text()
+    # A drain shunt has no AC current under the ideal DC clamp. Place
+    # its internal nodes ahead of every device to move all retained pins.
+    ladder = 'R0 x0 0 1k\n' + ''.join(f'R{i} x{i} x{i-1} 1k\n' for i in range(1, 18))
+    ladder += 'R18 d x17 1k\n'
+    omega = math.tau*1e3
+    k = 1.380649e-23/1.602176634e-19
+
+    # At prescribed I and V the flux and channel current are explicit.
+    # Integrate each cosine coefficient on a separate phase grid.
+    def cosine(f, h):
+        n = 1024
+        return 2/n * math.fsum(f(math.cos(math.tau*i/n)) * math.cos(h*math.tau*i/n)
+                               for i in range(n))
+
+    def flux(c):
+        return 1e-5 * math.tanh(2*c)
+
+    def channel(c):
+        vt = k*300.15
+        def square(v):
+            return math.log1p(math.exp((.1+.1*c-v)/(2*vt)))**2
+        return 2*200e-6*vt**2 * (square(0) - square(1))
+
+    # Linearize the heat equation at the independently solved bias.
+    # I=Is expm1(V/kT), so dI/dT = -(V/T) dI/dV at eg=xti=0.
+    temp = 300.15
+    for _ in range(6):
+        bias = 1e-5 * math.expm1(.1/(k*temp))
+        temp = 300.15 + 100*bias
+    g = (bias+1e-5)/(k*temp)
+    gt = -.1*g/temp
+    rise = (bias+.1*g)*1e-6/(.001 + 1j*omega*160e-9 - .1*gt)
+    source = -(g*1e-6 + gt*rise)
+    for prefix, method in [('', 'hb-newton'), (ladder, 'hb-ports')]:
+        y = run(prefix + deck, method=method)
+        close(y['r1'], .008)
+        close(y['i1'], .002)
+        for h in [1, 3]:
+            close(y[f'x{h}'], h*omega*cosine(flux, h))
+        close(y['fet'], -cosine(channel, 1), 1e-15)
+        close(y['rise'], temp-300.15, 1e-10)
+        close(y['bias'], -bias, 1e-12)
+        close(phasor(y, 't'), rise, 1e-14)
+        close(phasor(y, 'amp'), source, 1e-16)
+
+    run('C1 a 0 c0=1p c1=2p t1=1u\nR1 a 0 1k\n.hb freq=1k harmonics=1\n'
+        '.measure v v(a) real\n', 'E_ANALYSIS')
+
+
+if __name__ == '__main__':
+    physics()
+    resonance()
+    tiny_drop()
+    mixing()
+    cutoff()
+    current_scale()
+    junction()
+    nonlinear()
+    amplifier()
+    ports()

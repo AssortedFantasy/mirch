@@ -1,0 +1,10 @@
+* drain and gate ramps, simultaneous zero current at both endpoints
+.model dn nmos (level=1 kp=100u vto=.3)
+Vd d 0 pwl(0 1 1n 0)
+Vg g 0 pwl(0 -.7 1n .4)
+Cq q 0 2f ic=0
+M1 d g q 0 dn w=20u l=1u
+.tran to=1n init=given maxstep=1n rtol=.0001 atol=1u
+.measure saved v(q) at=1n
+.measure peak v(q) max
+.end

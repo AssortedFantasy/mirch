@@ -1,0 +1,10 @@
+* At both SDIRK2 stages x=1, hiding the current in G1.
+V1 ref 0 1
+C1 x 0 1n ic=1.0000003431457505
+I1 0 x pwl(0 -2.34314575050762n 1u 1.65685424949238n)
+C2 y 0 1n ic=1
+G1 0 y x ref 1m
+.tran to=1u init=given
+.measure hit v(y) rise=1 level=1.000000015
+.measure above_peak v(y) rise=1 level=1.00000005
+.measure peak v(y) max

@@ -1,0 +1,19 @@
+* Odd inverter ring. Only q is clamped. The two free stages settle at DC.
+Vdd vdd 0 .8
+Mn1 q b 0 0 n w=1u l=180n nrs=1 nrd=1
+Mp1 q b vdd vdd p w=2u l=180n nrs=1 nrd=1
+Mn2 a q 0 0 n w=1u l=180n nrs=1 nrd=1
+Mp2 a q vdd vdd p w=2u l=180n nrs=1 nrd=1
+Mn3 b a 0 0 n w=1u l=180n nrs=1 nrd=1
+Mp3 b a vdd vdd p w=2u l=180n nrs=1 nrd=1
+.model n nmos (level=54 version=4.8.3 vth0=0.32 u0=0.05 rsh=10)
+.model p pmos (level=54 version=4.8.3 vth0=-0.32 u0=0.025 rsh=10)
+.tran to=2n init=prebias maxstep=1p rtol=.001
+.prebias v(q)=.8 current_ramp=5p
+.measure rise v(q) rise=1 level=.4
+.measure fall v(q) fall=1 level=.4
+.measure next v(q) rise=2 level=.4
+.measure start v(q) at=0
+.measure a v(a) at=0
+.measure b v(b) at=0
+.measure charge i(Vdd) integral
