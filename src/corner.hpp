@@ -11,6 +11,7 @@ namespace mirch {
 // Reuse the two boundary problems for instantaneous algebraic outputs
 // when C, L or a source derivative varies. Static networks keep their cached factors.
 class SlopeCorners {
+    friend class CapacitorCurrents;
     struct Drive {
         const Device* d;
         int plus, minus;
@@ -32,20 +33,36 @@ class SlopeCorners {
             sinusoidal |= d.source.wave == Wave::Sin;
         }
         bool projects() const { return sinusoidal || !moving.empty(); }
+        void current_network(const Circuit&, vector<int>* mapping);
         bool solve(double t, Vec& x, Stats&);
         bool update(double t, bool given, Vec& x, Stats&);
         void project(double t, Vec& x, const Vec& f, Stats&);
     };
     Boundary capacitive, inductive;
     bool given, complete = false;
-    void current_jumps(const Circuit&);
     bool voltage_jumps(const Circuit&);
+    SlopeCorners(const Circuit&, vector<int>* mapping);
 public:
-    explicit SlopeCorners(const Circuit&);
+    explicit SlopeCorners(const Circuit& c) : SlopeCorners(c,nullptr) {}
     bool update(double t, Vec&, Stats&);
     bool supported() const { return complete; }
     bool projects() const { return capacitive.projects() || inductive.projects(); }
     void project(double t, Vec& x, const Vec& f, Stats&);
+};
+
+// Recover instantaneous capacitor currents from the same derivative
+// equations as the algebraic corner projection. Allocate only on demand.
+class CapacitorCurrents {
+    vector<int> node;
+    SlopeCorners slopes;
+    System system;
+    std::unique_ptr<struct DCBalance> balance;
+    Stats* stats;
+public:
+    CapacitorCurrents(const Circuit&, Stats*);
+    ~CapacitorCurrents();
+    void sample(const Circuit&, const Vec&, double begin, double t, bool jump);
+    double current(const Device&) const;
 };
 
 void check_open_motion(const Circuit&);

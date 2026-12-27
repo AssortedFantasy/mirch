@@ -108,7 +108,7 @@ struct Observation {
 
 Observation scan(const Circuit& c, vector<Probe> group, double threshold, Stats& stats,
                  bool fast, double bound, double dt) {
-    Meter meter(c);
+    Meter meter(c,&stats);
     double previous = 0;
     auto watch = [&](double t, const Vec& x) {
         for (auto& probe : group) probe.update(x[probe.index],threshold,previous,t,bound);

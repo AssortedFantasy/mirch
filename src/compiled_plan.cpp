@@ -1,6 +1,7 @@
 #include "compiled_plan.hpp"
 #include "stamp.hpp"
 #include "dc.hpp"
+#include "dc_balance.hpp"
 #include "magnetics.hpp"
 #include "bipolar.hpp"
 #include "diode.hpp"
@@ -293,14 +294,13 @@ inline void flow_vec(Vec& v, int p, int n, double val) {
     if (n >= 0) v[n] -= val;
 }
 
-inline void flow_current(Vec& f, Vec* currents, int p, int n, double val) {
-    if (p >= 0) {
-        f[p] += val;
-        if (currents) (*currents)[p] += std::abs(val);
-    }
-    if (n >= 0) {
-        f[n] -= val;
-        if (currents) (*currents)[n] += std::abs(val);
+inline void flow_current(Vec& f, Vec* currents, DCBalance* balance, int p, int n,
+                         double val, double rem = 0) {
+    if (balance) balance->flow(f,p,n,val,rem);
+    else flow_vec(f,p,n,val);
+    if (currents) {
+        add_vec(*currents,p,std::abs(val));
+        add_vec(*currents,n,std::abs(val));
     }
 }
 
@@ -375,7 +375,7 @@ struct KernelGroup {
     }
 };
 
-struct PassiveR { int p, n; double g; };
+struct PassiveR { int p, n; double g, resistance; };
 struct PassiveC { int p, n; double c; };
 struct PassiveL { int p, n, branch; double l; };
 struct PassiveV { int p, n, branch; double value; const Device* d; };
@@ -583,7 +583,7 @@ struct CompiledPlan::Impl {
                 if (p != n) {
                     double g = 1.0 / d.value;
                     if (!std::isfinite(g)) device_invalid(d);
-                    resistors.push_back({p, n, g});
+                    resistors.push_back({p, n, g, d.value});
                     push_pair(fixed_f_entries, p, n, p, n, g);
                 }
                 break;
@@ -886,10 +886,10 @@ struct CompiledPlan::Impl {
     }
 
     void evaluate_direct(const Vec& x, double source_time, double physics_time,
-                         System& sys, Vec* currents, bool include_dq) {
+                         System& sys, Vec* currents, bool include_dq, DCBalance* balance) {
         // Guard DC rail folding: if any folded rail differs from its DC value, use unfolded plan!
         if (!folded_rails.empty() && !rails_match(x)) {
-            unfolded().evaluate_direct(x, source_time, physics_time, sys, currents, include_dq);
+            unfolded().evaluate_direct(x, source_time, physics_time, sys, currents, include_dq, balance);
             return;
         }
 
@@ -985,29 +985,37 @@ struct CompiledPlan::Impl {
         };
 
         // 1. Evaluate packed linear passives (zero Jacobian writes!).
-        for (const auto& r : resistors)
-            flow_current(sys.f, currents, r.p, r.n, r.g * (get(x, r.p) - get(x, r.n)));
+        const bool refine = balance && balance->refine_linear;
+        auto drop = [&](int p,int n) { return DCNodes::Wide(get(x,p)) - get(x,n); };
+        for (const auto& r : resistors) {
+            double i = r.g * (get(x, r.p) - get(x, r.n));
+            double rem = refine ? double(drop(r.p,r.n) / r.resistance - i) : 0;
+            flow_current(sys.f, currents, balance, r.p, r.n, i, rem);
+        }
         if (include_dq) {
             for (const auto& cap : capacitors)
                 flow_vec(sys.q, cap.p, cap.n, cap.c * (get(x, cap.p) - get(x, cap.n)));
         }
         for (const auto& l : inductors) {
-            if (l.p != l.n) flow_current(sys.f, currents, l.p, l.n, x[l.branch]);
+            if (l.p != l.n) flow_current(sys.f, currents, balance, l.p, l.n, x[l.branch]);
             sys.f[l.branch] = get(x, l.p) - get(x, l.n);
             if (include_dq) sys.q[l.branch] = -l.l * x[l.branch];
         }
         if (include_dq)
             for (auto [i,j,m] : mutual) sys.q[i] += m * x[j];
         for (const auto& v : vsources) {
-            if (v.p != v.n) flow_current(sys.f, currents, v.p, v.n, x[v.branch]);
+            if (v.p != v.n) flow_current(sys.f, currents, balance, v.p, v.n, x[v.branch]);
             sys.f[v.branch] = (get(x, v.p) - get(x, v.n)) - v.d->source.at(source_time, v.value);
         }
         for (const auto& isrc : isources)
-            flow_current(sys.f, currents, isrc.p, isrc.n, isrc.d->source.at(source_time, isrc.value));
-        for (const auto& g : vccs)
-            flow_current(sys.f, currents, g.p, g.n, g.gm * (get(x, g.cp) - get(x, g.cn)));
+            flow_current(sys.f, currents, balance, isrc.p, isrc.n, isrc.d->source.at(source_time, isrc.value));
+        for (const auto& g : vccs) {
+            double i = g.gm * (get(x, g.cp) - get(x, g.cn));
+            double rem = refine ? double(g.gm * drop(g.cp,g.cn) - i) : 0;
+            flow_current(sys.f, currents, balance, g.p, g.n, i, rem);
+        }
         for (const auto& e : vcvs) {
-            if (e.p != e.n) flow_current(sys.f, currents, e.p, e.n, x[e.branch]);
+            if (e.p != e.n) flow_current(sys.f, currents, balance, e.p, e.n, x[e.branch]);
             sys.f[e.branch] = (get(x, e.p) - get(x, e.n)) - e.gain * (get(x, e.cp) - get(x, e.cn));
         }
 
@@ -1381,8 +1389,8 @@ bool CompiledPlan::uses_folded_rails() const { return !impl_->folded_rails.empty
 void CompiledPlan::breakpoints(std::vector<double>& out) const { impl_->collect_breakpoints(out); }
 double CompiledPlan::damping(const Vec& x, const Vec& dx) const { return impl_->compute_damping(x, dx); }
 void CompiledPlan::evaluate_direct(const Vec& x, double source_time, double physics_time,
-                                   System& sys, Vec* currents, bool include_dq) {
-    impl_->evaluate_direct(x, source_time, physics_time, sys, currents, include_dq);
+                                   System& sys, Vec* currents, bool include_dq, DCBalance* balance) {
+    impl_->evaluate_direct(x, source_time, physics_time, sys, currents, include_dq, balance);
 }
 void CompiledPlan::evaluate_dq_dt(const Vec& x, double time, Vec& dq_dt_out) {
     impl_->evaluate_dq_dt(x, time, dq_dt_out);

@@ -317,7 +317,7 @@ struct Observations {
             if (it == instances.end()) fail("unknown device " + string(pin), "E_PROBE");
             if (!bind_current(q,c,it->second,c.opt.analysis))
                 fail("current through " + string(pin) + " requires a solved branch "
-                     "or an R, I, G, F or ordinary diode in .op or .tran", "E_PROBE");
+                     "or an R, fixed C, I, G, F or ordinary diode in .op or .tran", "E_PROBE");
         } else if (type == "v") {
             auto lookup = [&](View name) {
                 auto key = lower(name);

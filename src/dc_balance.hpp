@@ -3,6 +3,7 @@
 #include "linear.hpp"
 #include "dc.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace mirch {
@@ -16,12 +17,19 @@ private:
     Vec low, tail;
     std::unique_ptr<Linear> factor;
     bool screen = false;
+    static std::unique_ptr<DCBalance> node_sums(int nodes);
 
 public:
     bool refine_linear = false;
     vector<int> roots;
     Vec external, magnitude;
 
+    // Transient flows have no DC cut transformation.
+    static std::unique_ptr<DCBalance> currents(const Circuit&);
+    void reset_nodes() { std::fill(low.begin(),low.end(),0); }
+    void finish_nodes(Vec& f) const {
+        for (size_t i=0; i<low.size(); ++i) f[i] += low[i];
+    }
     static std::unique_ptr<DCBalance> make(const Circuit&, double rmin, double rmax, bool current_drive);
     void begin();
     void finish(System&);
@@ -51,6 +59,7 @@ public:
     }
 };
 
+void stamp_currents(const Circuit&, const Vec&, double time, System&, DCBalance*);
 void stamp_balanced(const Circuit&, const Vec&, const DCNodes*, System&, Vec&, DCBalance&);
 
 } // namespace mirch

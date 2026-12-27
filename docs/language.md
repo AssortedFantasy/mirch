@@ -315,9 +315,12 @@ See [what counts as settled](../tests/settled/README.md).
 Current enters the positive terminal. `step.i(drive.p)` and
 `step.i(drive)` refer to the same branch current. A supply delivering
 power usually measures negative. Probe any solved branch such as a voltage
-source or inductor. In `op` and `tran`, R, I, G and ordinary diodes also
+source or inductor. In `op` and `tran`, R, fixed C, I, G and ordinary diodes also
 support [direct measurements](../tests/current/README.md) such as
 `peak = max(step.i(clamp.p))` and `injected = integral(step.i(clamp))`.
+For a fixed capacitor, `integral(step.i(store))` measures the change in
+stored charge. Instantaneous capacitor current requires a
+[supported derivative network](native.md#physical-conventions).
 `elapsed(low, high)`
 subtracts two crossing or settling times. `delivered(drive, charge_in)` computes
 −VQ only for the integral of current into that same constant voltage

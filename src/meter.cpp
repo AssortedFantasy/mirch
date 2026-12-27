@@ -1,4 +1,5 @@
 #include "meter.hpp"
+#include "corner.hpp"
 #include "probe.hpp"
 #include "dc.hpp"
 #include "diode.hpp"
@@ -10,12 +11,17 @@
 namespace mirch {
 namespace {
 
-double device_current(const Circuit& c, const Device& d, const Vec& x, double t, const DCNodes* wide) {
+double device_current(const Circuit& c, const Device& d, const Vec& x, double t,
+                      const DCNodes* wide, const CapacitorCurrents* capacitors) {
     auto drop = [&](int p, int n) {
         return wide ? wide->drop(p,n) : get(x,p)-get(x,n);
     };
     const auto [p,n,cp,cn] = d.pin;
     switch (d.kind) {
+    case Kind::C:
+        if (capacitors) return capacitors->current(d);
+        if (c.opt.analysis == Analysis::Op) return 0;
+        throw Error("E_PROBE", "Transient capacitor current needs the endpoint slope solve.");
     case Kind::R: return p == n ? 0 : (1/d.value)*drop(p,n);
     case Kind::D: {
         const auto [is, scale] = diode_data(d.model,c.opt.temp_c);
@@ -54,6 +60,9 @@ bool affected(const Circuit& c, const Query& q, const Vec& exempted) {
     const auto& d = c.devices.at(q.device_current);
     const auto [p,n,cp,cn] = d.pin;
     if (d.kind == Kind::I) return false;
+    // Even a remote branch can contribute to the derivative network.
+    if (d.kind == Kind::C)
+        return std::any_of(exempted.begin(),exempted.end(),[](double v) { return v != 0; });
     if (d.kind == Kind::F) return d.value && exempted.at(d.control) != 0;
     if (d.kind == Kind::G) return d.value && get(exempted,cp) != get(exempted,cn);
     return get(exempted,p) != get(exempted,n);
@@ -61,10 +70,11 @@ bool affected(const Circuit& c, const Query& q, const Vec& exempted) {
 
 } // namespace
 
-double read_probe(const Circuit& c, const Query& q, const Vec& x, double t, const DCNodes* wide) {
+double read_probe(const Circuit& c, const Query& q, const Vec& x, double t,
+                  const DCNodes* wide, const CapacitorCurrents* capacitors) {
     double y;
     if (q.device_current >= 0)
-        y = device_current(c,c.devices.at(q.device_current),x,t,wide) / q.current_copies;
+        y = device_current(c,c.devices.at(q.device_current),x,t,wide,capacitors) / q.current_copies;
     else if (wide && !q.current) y = wide->drop(q.index,q.negative);
     else y = read(x,q);
     if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite sample for " + q.name);
@@ -82,10 +92,28 @@ string unit(const Query& q) {
     }
 }
 
-Meter::Meter(const Circuit& c)
+Meter::~Meter() = default;
+
+Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
     : circuit(c), last(c.queries.size()), compensation(last.size()), arrivals(last.size()) {
+    // A selected trace always shows the instantaneous physical signal,
+    // including when the named measurement asks for a charge integral.
+    for (int i : trace) {
+        const auto& q = c.queries.at(i);
+        if (q.device_current >= 0 && c.devices[q.device_current].kind == Kind::C) {
+            capacitors = std::make_unique<CapacitorCurrents>(c,stats);
+            break;
+        }
+    }
     results.reserve(last.size());
     for (const auto& q : c.queries) {
+        if (c.opt.analysis == Analysis::Tran && q.device_current >= 0 &&
+            c.devices[q.device_current].kind == Kind::C) {
+            // Stored charge alone needs only the two endpoint voltages.
+            if (q.metric == Metric::Integral) charge.emplace_back();
+            if (!capacitors && q.metric != Metric::Integral)
+                capacitors = std::make_unique<CapacitorCurrents>(c,stats);
+        }
         Result r{unit(q)};
         if (q.metric == Metric::Rise || q.metric == Metric::Fall)
             r.status = "no_crossing_in_window";
@@ -118,6 +146,17 @@ void Meter::unresolved(double end, const Vec& exempted) {
     size_t settling = 0;
     for (size_t j = 0; j < results.size(); ++j) {
         const auto& q = circuit.queries[j];
+        // Fixed C charge depends only on the two window voltages. Only
+        // a clipped endpoint with an unresolved drop can affect the result.
+        if (q.metric == Metric::Integral && q.device_current >= 0 &&
+            circuit.devices[q.device_current].kind == Kind::C) {
+            const auto& pin = circuit.devices[q.device_current].pin;
+            auto inside = [&](double t) { return time < t && t < end; };
+            if (q.from < q.to && (inside(q.from) || inside(q.to)) &&
+                get(exempted,pin[0]) != get(exempted,pin[1]))
+                results[j].status = "unresolved_jump";
+            continue;
+        }
         const bool gap = affected(circuit,q,exempted);
         if (q.metric == Metric::Settled) {
             auto& suffix = settlements[settling++];
@@ -153,11 +192,33 @@ void Meter::unresolved(double end, const Vec& exempted) {
 
 void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents) {
     const double begin = time < 0 ? 0 : time;
-    size_t settling = 0;
+    if (capacitors) capacitors->sample(circuit,x,begin,t,jump);
+    size_t settling = 0, stored = 0;
     for (size_t j = 0; j < results.size(); ++j) {
         const auto& q = circuit.queries[j];
         auto& r = results[j];
-        const double y = read_probe(circuit,q,x,t);
+        const double a = std::max(begin, q.from), b = std::min(t, q.to);
+        if (q.metric == Metric::Integral && q.device_current >= 0 &&
+            circuit.devices[q.device_current].kind == Kind::C) {
+            // Charge is an endpoint observable. Keep the voltage difference
+            // until the final subtraction, even over many complete cycles.
+            if (capacitors) last[j] = read_probe(circuit,q,x,t,nullptr,capacitors.get());
+            auto& window = charge[stored++];
+            const auto& d = circuit.devices[q.device_current];
+            long double volts = static_cast<long double>(get(x,d.pin[0])) - get(x,d.pin[1]);
+            auto voltage = [&](double s) {
+                if (s == t) return volts;
+                return std::lerp(window.previous,volts,(s-begin)/(t-begin));
+            };
+            if (b > a) {
+                ++r.sampling[0].segments;
+                if (a == q.from) window.start = voltage(a);
+                if (b == q.to) r.value = d.value*(voltage(b)-window.start)/q.current_copies;
+            }
+            window.previous = volts;
+            continue;
+        }
+        const double y = read_probe(circuit,q,x,t,nullptr,capacitors.get());
         auto roundoff = [&] {
             if (q.device_current >= 0)
                 return current_roundoff(circuit,circuit.devices[q.device_current],x,y,q.current_copies);
@@ -183,7 +244,6 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             }
             continue;
         }
-        const double a = std::max(begin, q.from), b = std::min(t, q.to);
         if (q.metric == Metric::Rise || q.metric == Metric::Fall) {
             auto& edge = arrivals[j];
             if (r.status == "uncertain_crossing") continue;

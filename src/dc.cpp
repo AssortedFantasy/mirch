@@ -559,8 +559,11 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
         // The compiled path consumes absolute binary64 node voltages.
         // Once a retry starts, use the scalar stamps for refined drops.
         const bool packed = direct && !(wide && !wide->v.empty());
-        if (packed) plan->evaluate_direct(x, 0, 0, s, &scale, false);
-        else p.evaluate(x, s, shunt, scale, dc.get());
+        if (packed) {
+            if (dc) dc->begin();
+            plan->evaluate_direct(x, 0, 0, s, &scale, false, dc.get());
+            if (dc) dc->finish(s);
+        } else p.evaluate(x, s, shunt, scale, dc.get());
         auto residual = worst(p, x, s, scale);
         // A fixed absolute tolerance must not accept the loss of an
         // entire source. Compare a floating voltage constraint to its

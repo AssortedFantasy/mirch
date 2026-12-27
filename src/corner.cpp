@@ -1,4 +1,5 @@
 #include "corner.hpp"
+#include "dc_balance.hpp"
 #include "magnetics.hpp"
 #include "storage.hpp"
 
@@ -63,7 +64,7 @@ void stamp_pair(Entries& matrix, int a, int b, double g) {
 }
 } // namespace
 
-SlopeCorners::SlopeCorners(const Circuit& c): given(c.opt.given) {
+SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping): given(c.opt.given) {
     bool v = false, i = false, cap = false, ind = false;
     for (const auto& d : c.devices) {
         switch (d.kind) {
@@ -73,7 +74,11 @@ SlopeCorners::SlopeCorners(const Circuit& c): given(c.opt.given) {
             if (saturating_coil(d)) { ind = i = true; break; }
             if (!capacitor_device(d)) return;
             [[fallthrough]];
-        case Kind::C: cap = true; v |= moving_storage(d); break;
+        case Kind::C:
+            if (mapping && moving_storage(d)) return; // fixed capacitor probes only
+            cap = true;
+            v |= moving_storage(d);
+            break;
         case Kind::L: ind = true; i |= moving_storage(d); break;
         case Kind::R: case Kind::D: case Kind::G: case Kind::K: break;
         case Kind::NMOS: case Kind::PMOS:
@@ -84,7 +89,7 @@ SlopeCorners::SlopeCorners(const Circuit& c): given(c.opt.given) {
         }
     }
     if (ind && i && !voltage_jumps(c)) return;
-    if (cap && v) current_jumps(c);
+    if (mapping || (cap && v)) capacitive.current_network(c,mapping);
     complete = true;
 }
 
@@ -93,13 +98,15 @@ SlopeCorners::SlopeCorners(const Circuit& c): given(c.opt.given) {
 // resistor voltages are continuous too. Thus delta i_V balances only
 // C * delta v' + delta C' * v. Solve KCL on the C,V graph in *slopes*, removing one
 // arbitrary common-mode slope per connected component.
-void SlopeCorners::current_jumps(const Circuit& c) {
+void SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapping) {
     Islands graph(c.nodes);
     capacitors(c, [&](int a, int b, double, const Device*) { graph.join(a,b); });
     bool loop = false;
     for (auto& d : c.devices) if (d.kind == Kind::V) loop |= !graph.join(d);
-    if (!loop) return;
-    auto& net = capacitive;
+    // A tree has no voltage-source current jump to project. Its capacitor
+    // currents are still observable, so the meter needs the tree as well.
+    if (!loop && !mapping) return;
+    auto& net = *this;
     int size = 0;
     vector<int> node(c.nodes+1,-1);
     for (int i=1; i<=c.nodes; ++i) if (graph.root(i) != i) node[i] = size++;
@@ -118,10 +125,60 @@ void SlopeCorners::current_jumps(const Circuit& c) {
         net.outputs.emplace_back(j,d.branch);
         net.input(d,j,-1);
     }
-    if (net.projects())
+    if (net.projects() || mapping)
         for (int i=1; i<=c.nodes; ++i)
             if (node[i] >= 0) net.balance.emplace_back(node[i],i-1);
     net.rhs.resize(size);
+    if (mapping) *mapping = std::move(node);
+}
+
+CapacitorCurrents::CapacitorCurrents(const Circuit& c, Stats* work)
+    : slopes(c,&node), balance(DCBalance::currents(c)), stats(work) {
+    if (c.prebias)
+        throw Error("E_PROBE","Capacitor current needs the released clamp currents. "
+                              "Use an explicit current ramp instead of prebias.");
+    if (!slopes.supported())
+        throw Error("E_PROBE","Instantaneous capacitor current needs a supported slope projection "
+                    "with fixed capacitors. For net charge alone, use an integral without a current trace.");
+}
+
+CapacitorCurrents::~CapacitorCurrents() = default;
+
+void CapacitorCurrents::sample(const Circuit& c, const Vec& x, double begin, double t, bool jump) {
+    auto& net = slopes.capacitive;
+    std::fill(net.rhs.begin(),net.rhs.end(),0);
+    // The arriving bias is DC. Given-state startup instead includes the
+    // source slopes at t=0+. A right-limit callback can replace the bias.
+    if (net.rhs.empty() || (t == 0 && !jump && !c.opt.given)) return;
+    stamp_currents(c,x,t,system,balance.get());
+    // F already contains the solved voltage-source currents, so the
+    // extra unknowns here are *corrections* to those branch currents.
+    for (auto [row,pin] : net.balance) net.rhs[row] = -system.f[pin];
+    for (auto& drive : net.inputs) {
+        const auto& s = drive.d->source;
+        // Use the entire source segment, keeping its slope at the arriving
+        // endpoint. Short accepted steps can lose the voltage difference.
+        if (s.wave == Wave::Sin) drive.slope = s.sin_slope(t);
+        else if (drive.next <= begin) {
+            double start = drive.next;
+            drive.next = s.next(start);
+            drive.slope = std::isfinite(drive.next) ?
+                (s.at(drive.next,0)-s.at(start,0))/(drive.next-start) : 0;
+        }
+        net.rhs[drive.plus] = drive.slope;
+    }
+    Stats temporary;
+    Stats& work = stats ? *stats : temporary;
+    if (net.factored) net.linear.resolve(net.rhs,work);
+    else {
+        net.linear.solve(net.matrix,net.rhs,work);
+        net.factored = true;
+    }
+}
+
+double CapacitorCurrents::current(const Device& d) const {
+    auto slope = [&](int pin) { return get(slopes.capacitive.rhs,node[pin+1]); };
+    return d.value*(slope(d.pin[0])-slope(d.pin[1]));
 }
 
 // Sum differentiated KCL over each R,C,V island. Internal currents

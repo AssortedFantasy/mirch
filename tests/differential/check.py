@@ -88,6 +88,58 @@ def cancellation():
             raise AssertionError(f"{raw}\n{item}, expected {expected:.17g} V")
 
 
+def transient_balance():
+    # With no storage or changing sources the bias is the entire trace.
+    r = .999999999999999
+    constant = [("I0 0 x 1e-16\nR1 x 0 .999999999999999\nGneg 0 x x 0 1", 1e-16*r/(1-r)),
+                ("Iload 0 x 1\nIsensor 0 x 100f\nIdummy x 0 1\nR1 x 0 1T", .1)]
+    for devices, expected in constant:
+        raw = devices + """
+.tran to=1n maxstep=1p atol=1e-12 rtol=1e-8
+.measure out v(x) at=1n
+.measure initial v(x) at=0
+.measure trip v(x) fall=1 level=.09995
+"""
+        for args in (["-"], ["--generic", "-"]):
+            reply = solve(args, raw, code=1)
+            readings = reply["results"]
+            if (reply["solve"] != "ok" or readings["trip"]["status"] != "no_crossing_in_window" or
+                    any(abs(readings[name]["value"]-expected) > 30e-12 for name in ("initial", "out"))):
+                raise AssertionError(f"{raw}\n{reply}")
+
+    # tau = 1 s. After a ramp of width h the exact response is
+    # Vfinal * (1 - exp(-t) * expm1(h) / h), with t and h in seconds.
+    def check(raw, h, end):
+        left = math.expm1(h)/h
+        expected = {"initial": 0, "out": .1*(1 - math.exp(-end)*left), "trip": math.log(2*left)}
+        for args in (["-"], ["--generic", "-"]):
+            values = solve(args, raw)["results"]
+            for name, target in expected.items():
+                limit = 1e-6 if name == "trip" else 50e-9
+                if not math.isclose(values[name]["value"], target, rel_tol=0, abs_tol=limit):
+                    raise AssertionError(f"{raw}\n{name}: {values[name]}, expected {target:.17g}")
+
+    sensor = DECK.with_name("sensor.cir").read_text()
+    for extra in ("", "Ddark 0 x dark\n.model dark d (is=1e-30)",
+                  "Q1 x 0 0 off\n.model off npn (is=1e-30 bf=100)", "R2 0 x 1e30 rth=1k cth=1u"):
+        check(sensor.replace(".tran", extra + "\n.tran"), .001, 10)
+    check(sensor.replace("0 x 1\n", "0 x pwl(0 0 1m 1)\n")
+          .replace("x 0 1\n", "x 0 pwl(0 0 1m 1)\n"), .001, 10)
+
+    # Set capacitance equal to the true net conductance, in SI units.
+    # Rounding 1/R before the subtraction shifts the time constant.
+    net = (1-r)/r
+    check(f"""I0 0 x pwl(0 0 .1 {.1*net:.17g})
+R1 x 0 {r}
+Gneg 0 x x 0 1
+C1 x 0 {net:.17g}
+.tran to=2 maxstep=10m rtol=1e-6 atol=1e-9
+.measure out v(x) at=2
+.measure initial v(x) at=0
+.measure trip v(x) rise=1 level=.05
+""", .1, 2)
+
+
 def filter_response():
     raw = DECK.read_text()
     # Only the floating gain stage output is measured in the second
@@ -173,6 +225,7 @@ def choice():
 if __name__ == "__main__":
     dc_updates()
     cancellation()
+    transient_balance()
     filter_response()
     reference()
     jump()

@@ -8,6 +8,9 @@ namespace mirch {
 class Meter {
     const Circuit& circuit;
     Vec last, compensation;
+    std::unique_ptr<class CapacitorCurrents> capacitors;
+    struct ChargeWindow { long double previous = 0, start = 0; };
+    vector<ChargeWindow> charge;
     struct Arrival {
         int count = 0;
         bool pending = false;
@@ -27,11 +30,14 @@ class Meter {
     double time = -1;
     void segment(double t, const Vec&, bool jump, const Vec* mean_currents = nullptr);
 public:
-    explicit Meter(const Circuit&);
+    explicit Meter(const Circuit&, struct Stats* = nullptr, const vector<int>& trace = {});
+    ~Meter();
     // Optional stage means replace trapezoids for complete branch-current integrals.
     void sample(double t, const Vec& x, const Vec* mean_currents = nullptr);
     void jump(double t, const Vec& right);
     void unresolved(double end, const Vec& exempted);
+    // Only trace-selected signals are guaranteed to have point samples.
+    const Vec& signals() const { return last; }
     Results finish() const;
 };
 

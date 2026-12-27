@@ -113,7 +113,8 @@ public:
     void evaluate(const Vec& x, double time, System& s, Vec* currents = nullptr) {
         evaluate(x,time,time,s,currents);
     }
-    void evaluate(const Vec&, double source_time, double physics_time, System&, Vec* currents);
+    void evaluate(const Vec&, double source_time, double physics_time, System&, Vec* currents,
+                  struct DCBalance* = nullptr);
 
     // Direct-to-CSC compiled SoA SIMD evaluation (zero triplet vectors, zero gather copy).
     CompiledPlan& compiled();

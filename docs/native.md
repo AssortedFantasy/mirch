@@ -291,20 +291,33 @@ and exp(+jωt). Specify one frequency in Hz per case. A source with a
 waveform uses its time-zero value for DC.
 
 Use `i(name)` for solved branches such as V, E, H or L. In `.op` and `.tran`
-you can also probe R, I, G, F and ordinary Shockley diodes directly.
+you can also probe R, fixed C, I, G, F and ordinary Shockley diodes directly.
 
 ```text
 .measure peak i(Dclamp) max
 .measure injected i(Dclamp) integral from=1u to=15u
 .measure discharge i(Rbleed) at=15u
+.measure stored i(Crail) integral from=1u to=15u
 ```
 
 These [device currents](../tests/current/README.md) use the device law
 at each accepted state. They add no circuit unknowns. Transient requests
 select the sampled solver, which interpolates **current** and integrates
-clipped trapezoids. Check critical peaks on a finer grid. For capacitors,
-self-heating devices, AC, harmonic balance or sensitivity, use a series
-0 V source and measure its branch instead.
+clipped trapezoids except for fixed capacitor charge. Check critical peaks
+on a finer grid.
+
+For a fixed capacitor, `i(Crail)` is zero at DC. Its transient integral
+is **C times the change in terminal voltage**. A window edge between
+samples uses linear voltage interpolation. This needs no extra solve.
+
+For instantaneous capacitor current, including `--trace-probe stored`,
+Mirch solves KCL for the voltage slopes at each accepted state. This
+supports networks of fixed capacitors, R, L, K, V, I, G, ordinary diodes
+and level-1 MOS without prebias. At a slope change, an exact-time point
+keeps the arriving current. A trace can show both limits. See the
+[capacitor checks](../tests/current/README.md#capacitor-current-and-charge).
+For other device laws, AC, harmonic balance or sensitivity, a series
+0 V source may expose the branch current.
 
 In a [synchronized bank](hierarchy.md#one-outlier-in-a-synchronized-bank),
 `i(Xbank[3].R1)` measures one copy. The unindexed `i(Xbank.R1)` sums

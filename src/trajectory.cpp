@@ -1,5 +1,4 @@
 #include "simulate.hpp"
-#include "probe.hpp"
 #include "profile.hpp"
 #include "analysis.hpp"
 #include "meter.hpp"
@@ -14,7 +13,7 @@ namespace {
 // Keep waveform recording downstream of accepted steps. A change to the
 // saved window or channel list must never alter the integration grid.
 class Trace {
-    const Circuit& c;
+    const Meter& meter;
     const Request& request;
     struct Close { void operator()(std::FILE* f) const { std::fclose(f); } };
     std::unique_ptr<std::FILE, Close> file;
@@ -35,20 +34,20 @@ class Trace {
         std::fputc('"',file.get());
     }
 
-    void row(double t, const Vec& x, double physical_time) {
+    void row(double t, const Vec& x) {
         if (t < request.trace_from || t > request.trace_to) return;
         std::fprintf(file.get(),"%.17g",t);
         if (request.trace_probes.empty()) {
             for (double val : x) std::fprintf(file.get(),",%.17g",val);
         } else {
             for (int i : request.trace_probes)
-                std::fprintf(file.get(),",%.17g",read_probe(c,c.queries[i],x,physical_time));
+                std::fprintf(file.get(),",%.17g",x[i]);
         }
         std::fputc('\n',file.get());
         if (std::ferror(file.get())) throw Error("E_IO", "Writing " + request.trace + " failed");
     }
 public:
-    Trace(const Circuit& circuit, const Request& flags) : c(circuit), request(flags) {
+    Trace(const Circuit& c, const Request& flags, const Meter& m) : meter(m), request(flags) {
         if (request.trace.empty()) return;
         // Do not truncate the input, even through a symlink or hard link.
         file.reset(std::fopen(request.trace.c_str(),"wx"));
@@ -70,13 +69,14 @@ public:
         // The meter sees the physical corner. Mark the right limit in CSV
         // only if there is room before the next accepted sample.
         marker = std::nextafter(t,infinity);
-        if (marker >= request.trace_from && marker <= request.trace_to) right = x;
+        if (marker >= request.trace_from && marker <= request.trace_to)
+            right = request.trace_probes.empty() ? x : meter.signals();
     }
     void sample(double t, const Vec& x) {
         if (!file) return;
-        if (marker < t) row(marker,right,std::nextafter(marker,0.0));
+        if (marker < t) row(marker,right);
         marker = infinity;
-        row(t,x,t);
+        row(t,request.trace_probes.empty() ? x : meter.signals());
     }
     void finish() {
         if (file && std::fclose(file.release()))
@@ -86,8 +86,8 @@ public:
 } // namespace
 
 Results integrate(const Circuit& c, const Request& flags, Stats& stats, bool delayed, bool generic) {
-    Meter meter(c);
-    Trace trace(c,flags);
+    Meter meter(c,&stats,flags.trace_probes);
+    Trace trace(c,flags,meter);
     auto sample = [&](double t, const Vec& x) {
         meter.sample(t,x);
         trace.sample(t,x);

@@ -64,7 +64,8 @@ public:
     // directly into sys.csc->df_val and sys.csc->dq_val (zero triplet buffers!).
     // source_time evaluates independent V/I sources; physics_time evaluates time-varying IR devices.
     void evaluate_direct(const Vec& x, double source_time, double physics_time,
-                         System& sys, Vec* currents = nullptr, bool include_dq = true);
+                         System& sys, Vec* currents = nullptr, bool include_dq = true,
+                         struct DCBalance* balance = nullptr);
 
     // Exact analytic time derivative dQ/dt(x, time) from compiled Physics IR (right-continuous).
     void evaluate_dq_dt(const Vec& x, double time, Vec& dq_dt_out);

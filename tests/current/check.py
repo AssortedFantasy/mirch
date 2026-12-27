@@ -298,3 +298,160 @@ for load, sign in (("20k", 1), ("5k", -1)):
     close(row, "injection", sign*value(meter, "injection", "C"), "C", absolute=1e-15, rel=0)
     stored = 100e-9*value(row,"final","V")
     close(row, "injection", stored + value(row, "loss", "C"), "C", absolute=1e-15, rel=0)
+
+# A fixed capacitor driven across a source corner has three distinct
+# current limits. The rising and falling ramps have only one step each.
+triangle = """Vdrive a 0 pwl(0 0 1n 1 2n 0 3n 0)
+C1 a 0 1p
+.tran to=3n
+.measure state v(a) at=1n
+"""
+cap_signals = """.measure bias i(C1) at=0
+.measure peak i(C1) at=1n
+.measure half i(C1) at=1.5n
+.measure tail i(C1) at=2.5n
+.measure first i(C1) integral to=1n
+.measure net i(C1) integral
+.measure down i(C1) fall=1 level=0
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    a, b, selected = (Path(tmp)/n for n in ("a", "b", "cap"))
+    plain = run(triangle, "--trace", a)
+    row = run(triangle+cap_signals, "--trace", b)
+    assert a.read_bytes() == b.read_bytes()
+    for key in ("steps", "rejected", "unknowns"):
+        assert plain["stats"][key] == row["stats"][key]
+    assert row["stats"]["factors"] == plain["stats"]["factors"] + 1
+    traced = run(triangle+cap_signals, "--trace", selected,
+                 "--trace-probe", "peak", "--trace-probe", "state")
+    assert traced["results"] == row["results"]
+    with selected.open() as file:
+        header, *records = csv.reader(file)
+    assert header == ["time","peak[A]","state[V]"]
+    csv_at = {float(t): float(i) for t, i, _ in records}
+    for t, arrival, departure in ((0, 0, .001), (1e-9, .001, -.001), (2e-9, -.001, 0)):
+        assert math.isclose(csv_at[t], arrival)
+        assert math.isclose(csv_at[math.nextafter(t, math.inf)], departure)
+close(row, "bias", 0)
+close(row, "peak", .001)
+close(row, "half", -.001)
+close(row, "tail", 0)
+close(row, "first", 1e-12, "C")
+close(row, "net", 0, "C")
+close(row, "down", 1e-9, "s")
+close(run("V1 a 0 2\nC1 a 0 1p\n.op\n.measure bias i(C1)\n"), "bias", 0)
+
+# KCL fixes the total through a parallel pair, but the two capacitances
+# set the split. Check the reverse pin order and a clipped charge window.
+row = run("""V1 in 0 pwl(0 0 1n 1 2n 0)
+C1 in mid 3p
+C2 mid 0 2p
+C3 0 mid 1p
+R1 mid 0 1e15
+.tran to=2n
+.measure cap i(C1) at=1n
+.measure a i(C2) at=1n
+.measure b i(C3) at=1n
+.measure rev i(C3) integral from=.2n to=.8n
+""")
+close(row, "cap", .0015)
+close(row, "a", .001)
+close(row, "b", -.0005)
+close(row, "rev", -3e-13, "C")
+
+# The charging time constant is 1 ns. Given-state startup has current
+# even at zero voltage. Charge agrees with the final stored state exactly
+# to roundoff, including on a grid too coarse for accurate trapezoids.
+rc = """V1 in 0 1
+R1 in a 1k
+C1 a 0 1p
+.tran to=1n init=given rtol=1e-6
+.measure initial i(C1) at=0
+.measure last i(C1) at=1n
+.measure volts v(a) at=1n
+.measure half i(C1) at=.5n
+.measure net i(C1) integral
+.measure down i(C1) fall=1 level=500u
+"""
+row = run(rc)
+close(row, "initial", .001)
+close(row, "half", .001*math.exp(-.5), rel=2e-6)
+close(row, "last", .001/math.e, rel=2e-6)
+close(row, "net", 1e-12*(1-1/math.e), "C", rel=2e-6)
+close(row, "down", 1e-9*math.log(2), "s", rel=2e-6)
+for run_rc in (row, run(rc, edits=["tran.rtol=.01"])):
+    close(run_rc, "net", 1e-12*value(run_rc, "volts", "V"), "C")
+
+# A nonlinear KCL check from the same closed form as the diode above.
+row = run(checked, "--mi", "--experiment", "charge",
+          "--ask", "displacement = at(step.i(store.p), 750ps)",
+          "--ask", "stored = integral(step.i(store))")
+close(row, "displacement", .001-sat*math.expm1(voltage_at(750)/scale), rel=5e-6)
+close(row, "stored", 1e-12*voltage_at(1200), "C", rel=5e-6)
+
+# A class representing multiple edited copies stores their total charge.
+row = run("""V1 in 0 pwl(0 0 1n 1 2n 0)
+.subckt cell a
+C1 a 0 1p
+.ends
+.parallel 7 in
+Xbank in cell
+.endparallel
+.tran to=2n
+.measure single i(Xbank[3].C1) at=1n
+.measure stored i(Xbank[3].C1) integral from=.125n to=.875n
+.measure sum i(Xbank.C1) at=1n
+""", edits=["Xbank[3].C1.c=2p", "Xbank[4].C1.c=2p"])
+close(row, "single", .002)
+close(row, "stored", 1.5e-12, "C")
+close(row, "sum", .005)
+
+# A delayed line terminal requires the history left out of the static stamp.
+run("""V1 a 0 1
+T1 a 0 b 0 z0=50 td=1n
+C1 b 0 1p
+.tran to=2n
+.measure missing i(C1) at=.5n
+""", error="E_PROBE")
+
+# Charge alone needs only the observable voltage on each boundary. A
+# trace asking for that same signal in amperes still needs the full law.
+line = """V1 a 0 pwl(0 0 1n 1)
+T1 a 0 b 0 z0=50 td=1n
+C1 b 0 1p
+.tran to=2n
+.measure stored i(C1) integral
+.measure final v(b) at=2n
+"""
+row = run(line)
+close(row, "stored", 1e-12*value(row,"final","V"), "C")
+with tempfile.TemporaryDirectory() as tmp:
+    run(line, "--trace", Path(tmp)/"bad.csv", "--trace-probe", "stored", error="E_PROBE")
+    selected = Path(tmp)/"charge.csv"
+    total = triangle + ".measure stored i(C1) integral to=1n\n"
+    row = run(total)
+    assert row["stats"]["solves"] == plain["stats"]["solves"]
+    traced = run(total, "--trace", selected, "--trace-probe", "stored")
+    assert traced["results"] == row["results"]
+    with selected.open() as file:
+        header, *records = csv.reader(file)
+    assert header == ["time", "stored[A]"]
+    assert math.isclose(max(float(i) for t, i in records), .001)
+
+# Across a sinusoidal source, C sees the analytical derivative. Even the
+# last sample must retain the nonzero current at the end of the cycle.
+row = run("""V1 in 0 sin(.5 .25 1Meg)
+C1 in 0 1n
+.tran to=1u
+.measure phase i(C1) at=.5u
+.measure back i(C1) at=1u
+""")
+close(row, "phase", -.0005*math.pi, rel=1e-5)
+close(row, "back", .0005*math.pi)
+
+# A 1 ms linear turn-on drives a 1 s time constant. Integrate its
+# slope against exp(-t/tau) to predict the remaining displacement current.
+# The 100 aA excitation sits between two opposing 1 A stamps.
+sensor = (here.parent/"differential"/"sensor.cir").read_text()
+row = run(sensor, "--ask", "sense i(C1) at=.5")
+close(row, "sense", 1e-16*math.exp(-.5)*math.expm1(.001)/.001, rel=2e-6)

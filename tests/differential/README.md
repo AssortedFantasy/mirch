@@ -192,3 +192,41 @@ voltage. These cases informed the fix. The revised solve passed all
 2,400 with at most 27 pV error. This covers a family of single-node
 balances. A nearly singular Jacobian or cancellation inside a compact
 model can still defeat the check.
+
+## Can a 100 aA drive disappear between two 1 A sources?
+
+```sh
+out/mirch --generic tests/differential/sensor.cir
+python3 tests/differential/check.py out/mirch
+```
+
+The two large sources in the [sensor](sensor.cir) cancel at all times.
+The remaining current ramps up in 1 ms and then holds. Its final value
+of 100 aA through 1 PΩ gives 100 mV. The 1 fF capacitor sets a one-second
+time constant. After the ramp the exact voltage in volts is
+`0.1 × (1 − exp(−t) × expm1(0.001) / 0.001)` with t in seconds.
+Expect a 50 mV rise near 0.69364722 s and 99.99546 mV at 10 s.
+
+Before compensation reached the transient stages, adding the small
+current to 1 A rounded it away. The simulator missed the crossing.
+The revised run found it at 0.69364715 s and reported 99.995458 mV.
+The [check](check.py) also varies both large currents together and
+adds a dark diode, BJT or self-heating resistor to change the evaluator.
+
+A companion test needs **no motion at all**. A 100 aA source drives
+0.999999999999999 Ω in parallel with a negative 1 S transconductance.
+The entered binary64 resistance implies 100.079991719 mV. Previously
+the bias passed, the transient ended at 87.579991709 mV and a 95 mV
+fall was reported. Now the start and end both agree within 30 pV
+and the crossing is absent.
+
+The two SDIRK stages preserve low parts of branch currents and source
+changes. Mixed devices can share these sums even when the DC weak-return
+transformation is unavailable. Individual compact models still evaluate
+their own currents at their usual precision. Active voltage-controlled
+current sources also trigger repeated stage corrections, even in a
+linear circuit. Both linear stages start from the accepted state so
+identical algebraic equations receive identical treatment. This costs
+extra solves and storage. The dynamic test chooses capacitance equal
+in SI units to the small net conductance. Rounding the conductance
+before cancellation would change the one-second time constant.

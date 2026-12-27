@@ -1,0 +1,11 @@
+* The opposing 1 A sources cancel. The 100 aA sensor alone drives x.
+Iload 0 x 1
+Isensor 0 x pwl(0 0 1m 1e-16)
+Idummy x 0 1
+R1 x 0 1e15
+C1 x 0 1f
+.tran to=10 maxstep=10m rtol=1e-6 atol=1e-9
+.measure out v(x) at=10
+.measure initial v(x) at=0
+.measure trip v(x) rise=1 level=.05
+.end

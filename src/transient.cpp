@@ -7,6 +7,7 @@
 #include "regeneration.hpp"
 #include "prebias.hpp"
 #include "dc.hpp"
+#include "dc_balance.hpp"
 #include "bipolar.hpp"
 #include "nodal_linear.hpp"
 #include "profile.hpp"
@@ -100,6 +101,7 @@ class Integrator {
     Stats& stats;
     Profile* profile;
     DevicePlan plan{c};
+    std::unique_ptr<DCBalance> balance = DCBalance::currents(c);
     NodalLinear linear;
     System sys, accepted;
     Vec currents;
@@ -143,10 +145,17 @@ class Integrator {
 
     bool direct = use_compiled_plan(c);
 
+    // A rounded G+C/h can lose a nearly cancelled return. Recheck the
+    // stage correction against the actual currents without classifying
+    // the linear network as nonlinear in the feedback error controller.
+    bool iterate_stages() const { return nonlinear || (balance && balance->refine_linear); }
+
     void evaluate(const Vec& x, double source_time, double physics_time, System& s, Vec* currents = nullptr) {
         Timer timer(profile ? &profile->device : nullptr);
-        if (direct) plan.evaluate_direct(x, source_time, physics_time, s, currents);
-        else plan.evaluate(x, source_time, physics_time, s, currents);
+        if (balance) balance->reset_nodes();
+        if (direct) plan.compiled().evaluate_direct(x, source_time, physics_time, s, currents, true, balance.get());
+        else plan.evaluate(x, source_time, physics_time, s, currents, balance.get());
+        if (balance) balance->finish_nodes(s.f);
     }
 
     template<class Fn>
@@ -201,6 +210,7 @@ class Integrator {
         std::fill(forcing.begin(), forcing.end(), 0);
         curvature.clear();
         prescribed.clear();
+        if (balance) balance->reset_nodes();
         for (auto& drive : stimuli) {
             auto d = drive.device;
             // A ramp segment has one slope even across retries and
@@ -229,10 +239,26 @@ class Integrator {
                 }
             }
             if (d->kind == Kind::V) forcing[d->branch] = diff;
+            else if (balance) balance->flow(forcing,d->pin[0],d->pin[1],-diff);
             else {
                 if (d->pin[0] >= 0) forcing[d->pin[0]] -= diff;
                 if (d->pin[1] >= 0) forcing[d->pin[1]] += diff;
             }
+        }
+        // Opposing current ramps can erase a small drive in the first
+        // stage even when the endpoint KCL sum is compensated.
+        if (balance) balance->finish_nodes(forcing);
+        if (balance && curvature.size() > 1) {
+            balance->reset_nodes();
+            std::fill(scale.begin(),scale.end(),0);
+            for (auto [i,delta] : curvature) {
+                if (i < c.nodes) balance->flow(scale,i,-1,delta);
+                else scale[i] += delta;
+            }
+            balance->finish_nodes(scale);
+            curvature.clear();
+            for (int i=0; i<c.size(); ++i)
+                if (scale[i]) curvature.emplace_back(i,scale[i]);
         }
     }
 
@@ -492,6 +518,15 @@ class Integrator {
                 double delta = sys.q[i] - accepted.q[i];
                 rhs[i] -= alpha * (delta - (second ? ratio * stage_q[i] : 0));
             }
+        } else if (second && !nonlinear) {
+            // Match linear_step: start both stages at the accepted state.
+            // With no forcing or storage the two systems are identical.
+            std::fill(dx.begin(), dx.end(), 0);
+            state = x;
+            for (int i = 0; i < c.size(); ++i) rhs[i] = forcing[i] - accepted.f[i];
+            for_each_dq(accepted, [&](int r, int col, double val) {
+                rhs[r] += ratio * alpha * val * first[col];
+            });
         } else if (second) {
             dx = first;
             for (int i = 0; i < c.size(); ++i) rhs[i] = -sys.f[i];
@@ -656,7 +691,7 @@ class Integrator {
             // Also correct every extrapolation at least once, even if the
             // extrapolated right hand side cancels the initial residual.
             if (k == 1 && !second) retain_history = false;
-            bool predicted = predict_scale || (second && update != 0);
+            bool predicted = predict_scale || (second && nonlinear && update != 0);
             if (worst <= 1 && update <= 0.1 && (k > 1 || !predicted)) {
                 if (!linear_charge && !second) stage_q.swap(delta_q);
                 return;
@@ -908,7 +943,7 @@ public:
         // check accumulates the dynamic terms, and rerun every error test.
         if (repeat) currents = repeat_currents;
 #endif
-        if (nonlinear && !repeat) {
+        if (iterate_stages() && !repeat) {
             if (accepted.f.empty()) evaluate(x, t, t, accepted);
             try_average = !linear_charge && !time_varying_charge &&
                           (retry_average || short_storage_step(t,end-t));
@@ -985,7 +1020,7 @@ public:
                     }
                 }
             }
-        } else if (!nonlinear) {
+        } else if (!iterate_stages()) {
             linear_step(x, end, alpha);
         }
         exempted.clear();
@@ -1240,7 +1275,7 @@ public:
                 history_h = end - t;
             }
         }
-        if (nonlinear) std::swap(accepted, sys);
+        if (iterate_stages()) std::swap(accepted, sys);
         if (feedback) feedback->commit(first,last,end-t,at_corner);
         if (observed_last.empty()) x.swap(state);
         else {
@@ -1394,7 +1429,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
 }
 Results stage_charge(const Circuit& c, Stats& stats) {
     StageCharge charge(c);
-    Meter meter(c);
+    Meter meter(c,&stats);
     integrate(c, [&](double t, const Vec& x) { meter.sample(t,x,&charge.mean); }, stats, {},
               [&](double t, const Vec& x) { meter.jump(t,x); },
               [&](double t, const Vec& x) { meter.unresolved(t,x); }, nullptr, &charge);

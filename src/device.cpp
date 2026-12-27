@@ -220,7 +220,7 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
         break;
     case Kind::D:
         if (p != n) {
-            if constexpr (packed) diode(s, currents, d, p, n, v, {op.value, op.scale});
+            if constexpr (packed) diode(s, currents, d, p, n, v, {op.value, op.scale}, dc);
             else diode(s, currents, d, p, n, v, diode_data(d.model, c.opt.temp_c), dc);
         }
         break;
@@ -288,6 +288,15 @@ void stamp_refined(const Circuit& c, const Vec& x, const DCNodes& wide, System& 
     assemble(c,x,0,s,&currents,&wide);
 }
 
+void stamp_currents(const Circuit& c, const Vec& x, double time, System& s, DCBalance* balance) {
+    if (balance) balance->reset_nodes();
+    assemble(c,x,time,s,nullptr,nullptr,balance);
+    if (balance) {
+        balance->finish_nodes(s.f);
+        finish(c,s);
+    }
+}
+
 void stamp_balanced(const Circuit& c, const Vec& x, const DCNodes* wide, System& s, Vec& currents,
                     DCBalance& dc) {
     assemble(c,x,0,s,&currents,wide,&dc);
@@ -353,7 +362,8 @@ void DevicePlan::evaluate_direct(const Vec& x, double source_time, double physic
     compiled().evaluate_direct(x, source_time, physics_time, sys, currents, include_dq);
 }
 
-void DevicePlan::evaluate(const Vec& x, double time, double physics_time, System& s, Vec* currents) {
+void DevicePlan::evaluate(const Vec& x, double time, double physics_time, System& s,
+                          Vec* currents, DCBalance* balance) {
     s.csc.reset();
     begin(circuit,s,currents);
     if (layout) {
@@ -393,7 +403,7 @@ void DevicePlan::evaluate(const Vec& x, double time, double physics_time, System
                 continue;
             }
 #endif
-            apply<false,true>(circuit,op,*op.device,x,time,physics_time,out,currents);
+            apply<false,true>(circuit,op,*op.device,x,time,physics_time,out,currents,nullptr,balance);
         }
         if (out.df.size()!=s.df.size() || out.dq.size()!=s.dq.size())
             throw Error("E_PATTERN","Device evaluation did not visit every derivative.");
@@ -414,7 +424,7 @@ void DevicePlan::evaluate(const Vec& x, double time, double physics_time, System
 #endif
         for (auto& op : program) {
             const size_t f = s.df.size(), q = s.dq.size();
-            apply<true,true>(circuit,op,*op.device,x,time,physics_time,out,currents);
+            apply<true,true>(circuit,op,*op.device,x,time,physics_time,out,currents,nullptr,balance);
 #ifdef MIRCH_BSIM4
             if (op.device->model.level == 54) bind_bsim(bsim, *op.device, x, s, f, q);
 #endif

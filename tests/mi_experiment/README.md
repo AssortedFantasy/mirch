@@ -49,8 +49,8 @@ A voltage is relative to the second argument or to ground. A current
 enters the positive terminal. `step.i(drive)` abbreviates `step.i(drive.p)`.
 A source delivering current therefore measures negative. A reverse terminal
 such as `drive.n` is rejected. In addition to solved branches, `op` and
-`tran` support [direct measurements](../current/README.md) on R, I, G
-and ordinary diodes.
+`tran` support [direct measurements](../current/README.md) on R, fixed C,
+I, G and ordinary diodes. See [capacitor limits](../../docs/native.md#physical-conventions).
 
 A threshold must have the signal's unit. Crossings, `min`, `max` and
 `integral` accept a closed window bounded by `from` and `to`, defaulting

@@ -14,7 +14,8 @@ inline bool bind_current(Query& q, const Circuit& c, int device, Analysis analys
     if (q.index >= 0) return true;
     if (analysis != Analysis::Op && analysis != Analysis::Tran) return false;
     if (d.kind != Kind::R && d.kind != Kind::I && d.kind != Kind::G &&
-        d.kind != Kind::F && d.kind != Kind::D)
+        d.kind != Kind::F && d.kind != Kind::D &&
+        !(d.kind == Kind::C && d.source.wave == Wave::DC))
         return false;
     q.device_current = device;
     return true;
@@ -28,6 +29,7 @@ inline bool has_device_current(const Circuit& c) {
 // Evaluate at an actual accepted state. The meter interpolates the
 // resulting signal, so a trace can independently reproduce its results.
 double read_probe(const Circuit&, const Query&, const Vec&, double t,
-                  const struct DCNodes* wide = nullptr);
+                  const struct DCNodes* wide = nullptr,
+                  const class CapacitorCurrents* capacitors = nullptr);
 
 } // namespace mirch

@@ -57,3 +57,52 @@ formulation using the same model. A separate closed-form check compares
 a current-driven diode and capacitor at 750 ps and over the first 1.2 ns.
 See [probe conventions and limits](../../docs/native.md#physical-conventions)
 before applying this to a different device or analysis.
+
+## Capacitor current and charge
+
+What does a 1 pF capacitor draw when a 1 V source charges it through
+1 kΩ? The answer starts at 1 mA and falls to 1/e mA after 1 ns. At
+`rtol=1e-6` on base `761b27c` plus these probes, [the test](check.py)
+gave **0.367879387 mA** at 1 ns. An independent run with ngspice 42
+and its own capacitor current gave **0.3678794 mA**.
+
+```sh
+python3 tools/test.py -j2 current
+ngspice -b tests/current/rc-reference.sp | grep -E '^(half|last) '
+```
+
+The point probe uses KCL. At an accepted state, collect the signed
+static currents F at each node, including inductor and voltage-source
+branch currents. The unknown slopes u satisfy
+
+```text
+C u + B δi = −F
+Bᵀ u = source voltage slopes
+```
+
+C is the capacitance matrix, including fixed MOS gate capacitors. B
+connects the independent voltage sources. Their current corrections δi
+allow the source constraints to impose the instantaneous derivatives.
+One arbitrary common slope per floating capacitor and source component
+drops out of every terminal difference. The meter shares the corner
+solver's matrix construction, factors once and reads each capacitor's
+current as its capacitance times its signed slope difference.
+
+A direct 0 V → 1 V → 0 V triangle with 1 ns ramps instead demands
++1 mA then −1 mA from a 1 pF capacitor. The test checks both limits
+in CSV and keeps the original state trace byte for byte. A capacitive
+divider tests the split between parallel branches and reversed pins.
+A sinusoidal drive tests a changing derivative within a smooth segment.
+
+For the integral, fixed C makes the charge transfer depend only on
+the terminal voltages at the two window edges. The 1 ns RC result
+was 0.632120613 pC. This route also works with a delayed line.
+Asking to trace an integral names its instantaneous signal in amperes
+and requires the [point probe laws](../../docs/native.md#physical-conventions).
+The accepted grid still sets the interpolation accuracy for window
+edges and can miss peaks. Refine the steps before using a small margin.
+
+The static current sum matters too. With a 100 aA
+[sensor](../differential/sensor.cir) between two opposing 1 A sources,
+the compensated endpoint balance gave 60.68341 aA at 0.5 s. The test
+uses the exponential response to the 1 ms linear turn-on.

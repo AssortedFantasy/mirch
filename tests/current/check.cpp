@@ -69,4 +69,20 @@ int main() {
     tied.sample(1,{.7});
     r = tied.finish();
     assert(r[0].extremum_at == .5 && r[0].sampling[0].end == .5);
+
+    // An unresolved point current needs no interpolation for an
+    // integral spanning the entire step. A cut through its voltage does.
+    c.queries.clear();
+    c.devices[0].kind = Kind::C;
+    c.devices[0].value = 1e-6;
+    add(Metric::Value).at = .5;
+    add(Metric::Integral);
+    add(Metric::Integral).to = .5;
+    Meter storage(c);
+    storage.sample(0,{0});
+    storage.unresolved(1,{.7});
+    storage.sample(1,{.7});
+    r = storage.finish();
+    assert(r[0].status == "unresolved_jump" && r[2].status == "unresolved_jump");
+    assert(r[1].status == "ok" && r[1].value == 1e-6*.7);
 }

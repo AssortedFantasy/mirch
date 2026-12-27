@@ -255,7 +255,7 @@ struct Binder {
         auto it = design.devices.find(path);
         if (it == design.devices.end() || !bind_current(q,design.circuit,it->second,opt.analysis))
             fail(target.source, "E_PROBE", "No positive terminal current for " + target.text +
-                 ". Use a solved branch or, in op or tran, R, I, G or an ordinary diode, e.g. " +
+                 ". Use a solved branch or, in op or tran, R, fixed C, I, G, F or an ordinary diode, e.g. " +
                  trajectory + ".i(drive.p)");
         q.probe = "i(" + path + ")";
     }
