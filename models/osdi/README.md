@@ -189,6 +189,61 @@ taskset -c "$CPU" python3 models/osdi/replay.py out/mirch-osdi out/bsimcmg.osdi 
     --baseline "$PREVIOUS" --report
 ```
 
+### How much does the local Jacobian cost?
+
+The packed layout should matter most when many geometry and bias
+combinations stay cached. Try 128 different fin counts, spaced by
+1/128 from 2 to just under 3. Each geometry sees a complete gate cycle.
+At 128 biases the 4,096-device bank fits only 32 geometries.
+
+Use the same combined build before and after packing and a trusted
+CMG 111 module. Five alternating pairs on one logical CPU gave these
+median script times and peak child RSS with GCC 13.3 at `-O3` on shared
+Linux x86-64. All four complex measurements matched exactly between
+builds. The grouped controls passed too.
+
+```sh
+taskset -c "$CPU" python3 models/osdi/replay.py "$candidate" "$OSDI" \
+    --baseline "$baseline" --geometries 128 --report
+```
+
+| Gate biases | Fin counts | Median ms, dense → packed | Peak KiB, dense → packed |
+|---:|---:|---:|---:|
+| 1 | 128 | 51.49 → 52.44 | 18,756 → 18,836 |
+| 2 | 128 | 42.81 → 39.37 | 19,984 → 19,132 |
+| 8 | 128 | 54.55 → 49.63 | 22,796 → 19,928 |
+| 32 | 128 | 135.83 → 100.86 | 32,872 → 22,124 |
+| 128 | 32 | 112.64 → 109.79 | 16,968 → 16,412 |
+
+The 32-bias case got faster in all five pairs. With one bias the last
+stamp alone suffices. There is little cache storage to save there.
+
+For a connected transient, double-check the effect of changing the
+load on bit 7 in the [ASAP7 multiplier](../../bench/pdk/MULTIPLIER.md).
+Export `ASAP7` as in that guide. Replay both decks on both builds.
+
+```sh
+run=$(mktemp -d)
+MIRCH="$candidate" python3 bench/pdk/multiplier.py tran --b 15 --controls trial \
+    --emit "$run/decks" --report "$run/trial.jsonl"
+deck="$run/decks/u4-7-15-trial.cir"
+sed '/^Cload7 /s/ 2f$/ 5f/' "$deck" > "$run/edited.cir"
+taskset -c "$CPU" /usr/bin/time -f '%e %U %S %M' "$candidate" \
+    --generic --profile --osdi "$ASAP7/process.osdi" "$run/edited.cir"
+```
+
+Both loads preserved 105 → 120. At 2 fF bit 6 settled last at
+212.23220 ps. At 5 fF bit 7 settled last at 213.68706 ps. All 57
+measurements and non-timing solver statistics matched between builds
+on each deck. One pinned pair per load took 29.47 → 27.99 s and
+26.88 → 26.58 s respectively, from CLI launch through JSON output.
+Two unrestricted pairs per load gave mixed wall times (9.87–11.36 s
+for the first pair on each deck, 11.32–11.94 s for the second).
+Peak CLI RSS across these parallel trials fell from 16,892 to
+14,024 KiB. Almost every bias still needed a model evaluation.
+These runs support a memory saving, with no consistent parallel
+transient speedup.
+
 ## Connected switching chains
 
 The [prepared transient plan](../../src/compact_team.hpp) evaluates CMG

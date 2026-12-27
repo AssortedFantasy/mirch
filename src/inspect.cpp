@@ -202,7 +202,8 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
             continue;
         }
         bool package = d.physics && d.physics->model == &thermal_case_model();
-        for (int i=0; i<(package ? 0 : mos || control || bipolar ? 4 : 2); ++i)
+        bool jfet = d.physics && d.physics->model == &jfet_model();
+        for (int i=0; i<(package ? 0 : jfet ? 3 : mos || control || bipolar ? 4 : 2); ++i)
             out << (i ? "," : "") << json(node(d.pin[i]));
         out << ']';
         if (d.physics) {

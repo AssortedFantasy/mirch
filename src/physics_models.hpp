@@ -16,6 +16,7 @@ bool is_thermal_node(const Circuit&, int index);
 int thermal_sink_pin(const Device&);
 
 // Declarative physical law catalog — every law written ONCE via PhysicsModel.
+const PhysicsModel& jfet_model();
 const PhysicsModel& ekv_mos_model();
 const PhysicsModel& moving_cap_model();
 const PhysicsModel& voltage_cap_model();

@@ -269,6 +269,7 @@ struct Expansion {
                 // Y has a variable list of device references. Resolve
                 // those relative to the instance after expanding parameters.
                 if (tag == 'y') pins = 0;
+                if (tag == 'j') pins = 3;
                 if (tag == 'q') {
                     // Q c b e [substrate] model [area=...]. The model
                     // token can include a bin suffix and remains unscoped.
@@ -288,7 +289,7 @@ struct Expansion {
                 }
                 if (depth) {
                     // Keep the F/H branch reference out of node and parameter substitution.
-                    if (tag == 'd' || tag == 'm' || tag == 'q' || tag == 'f' || tag == 'h')
+                    if (tag == 'd' || tag == 'm' || tag == 'q' || tag == 'j' || tag == 'f' || tag == 'h')
                         text += " " + string(in.name());
                     parent.values(text, in.text);
                     line.text = generated.emplace_back(std::move(text));

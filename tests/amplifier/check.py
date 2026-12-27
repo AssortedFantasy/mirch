@@ -94,6 +94,37 @@ Rload fout 0 1
     close("bias H1", bias["H1"]["v"], -4)
 
 
+def jfet():
+    # Two nominally identical channels, swapped D/S terminals and both
+    # polarities. Compare DC, the AC Jacobian, and depletion charge.
+    for family, sign in (("njf", 1), ("pjf", -1)):
+        for swap in (False, True):
+            drain, source = ("s", "d") if swap else ("d", "s")
+            deck = f"""Vd d 0 {sign}
+Vg g 0 {-.5*sign} ac 1
+Vs s 0 0
+J1 {drain} g {source} card 2
+.model card {family} (beta=1m lambda=.02 vto=-1 is=15p cgs=1p cgd=2p)
+.ac freq=1Meg
+.measure gain i(Vd) real
+.measure gate i(Vg) imag
+"""
+            cg, cd = (2e-12, 1e-12) if swap else (1e-12, 2e-12)
+            capacitance = 2*(cg/math.sqrt(1.5) + cd/math.sqrt(2.5))
+            expect(run(deck), gain=-.00204, gate=-math.tau*1e6*capacitance)
+            j = run(deck, "bias", "--json")["devices"]["J1"]
+            assert j["type"] == family
+            pins = j["terminals"]
+            assert pins["d"]["node"] == drain and pins["s"]["node"] == source
+            close("drain current", pins["s" if swap else "d"]["i"], sign*.00051, 31e-12)
+            close("KCL", sum(pin["i"] for pin in pins.values()), 0, 1e-17)
+            close("charge balance", sum(pin["q"] for pin in pins.values()), 0, 1e-25)
+            qg = 4*sign*(cg*(1-math.sqrt(1.5)) + cd*(1-math.sqrt(2.5)))
+            close("gate charge", pins["g"]["q"], qg, 1e-24)
+    run(deck.replace("vto=-1", "fc=1"), error="E_RANGE")
+    run(deck.replace("vto=-1", "rd=9"), error="E_FIELD")
+
+
 def equivalent():
     # The only other path at sense is the 1 kΩ resistor, so KCL gives
     # i(Vin) = -v(sense)/1000. Use this independent E/G realization to
@@ -285,6 +316,7 @@ if __name__ == "__main__":
     parser.add_argument("--report", action="store_true")
     options = parser.parse_args()
     binding()
+    jfet()
     equivalent()
     dynamics()
     follower()

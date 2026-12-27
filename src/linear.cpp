@@ -1288,6 +1288,56 @@ struct GuardedSolver {
         }
     }
 
+    // A clamped diode can drive 1e-200 A into a rail supplying milliamps.
+    // LU can lose that entire branch current on every refinement. Recover
+    // small currents from the rows that determine them. A column with one
+    // remaining row is a leaf. Ignore much less sensitive rows only when
+    // choosing that order. Keep zero-scale equations and evaluate every
+    // original coefficient during substitution and the final error check.
+    bool recover_leaves(const Vec& rhs) {
+        vector<int> count(a.n), row(a.n), queue;
+        vector<long double> cutoff(a.n, infinity);
+        auto active = [&](int i, int j, int k) {
+            return a.values[k] != 0 && denominator[i] <= cutoff[j] * std::abs(a.values[k]);
+        };
+        for (int j = 0; j < a.n; ++j) {
+            for (int k = a.col[j]; k < a.col[j+1]; ++k) {
+                long double d = denominator[a.row[k]];
+                if (a.values[k] && d)
+                    cutoff[j] = std::min(cutoff[j], d / std::abs(a.values[k]) / error_limit);
+            }
+            for (int k = a.col[j]; k < a.col[j+1]; ++k) if (active(a.row[k],j,k)) {
+                ++count[j];
+                row[j] ^= a.row[k];
+            }
+            if (count[j] == 1) queue.push_back(j);
+        }
+        vector<std::pair<int,int>> leaves;
+        for (size_t t = 0; t < queue.size(); ++t) {
+            int j = queue[t];
+            if (count[j] != 1) continue;
+            int i = row[j];
+            leaves.emplace_back(i,j);
+            for (int u = a.starts[i]; u < a.starts[i+1]; ++u) {
+                auto [col,k] = a.products[u];
+                if (!active(i,col,k)) continue;
+                row[col] ^= i;
+                if (--count[col] == 1) queue.push_back(col);
+            }
+        }
+        for (auto it = leaves.rbegin(); it != leaves.rend(); ++it) {
+            auto [i,j] = *it;
+            long double r = rhs[i], pivot = 0;
+            for (int u = a.starts[i]; u < a.starts[i+1]; ++u) {
+                auto [col,k] = a.products[u];
+                if (col == j) pivot = a.values[k];
+                else r -= static_cast<long double>(a.values[k]) * solution[col];
+            }
+            solution[j] = static_cast<double>(r / pivot);
+        }
+        return !leaves.empty();
+    }
+
     void finish(Vec& rhs, Stats& s, bool ready) {
         for (double v : rhs)
             if (!std::isfinite(v)) throw Error("E_NONFINITE", "nonfinite right hand side");
@@ -1303,6 +1353,8 @@ struct GuardedSolver {
             if (eta > error_limit) {
                 refine(rhs, s, eta, false);
                 if (!ready && eta > error_limit) refine(rhs, s, eta, true);
+                if (!ready && eta > error_limit && std::isfinite(eta) && recover_leaves(rhs))
+                    eta = error(rhs);
             }
             if (eta <= error_limit || (std::isfinite(eta) && rounded_subnormal(s))) {
                 s.worst_backward_error = std::max(s.worst_backward_error, eta);

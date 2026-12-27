@@ -26,6 +26,78 @@ namespace {
 
 constexpr double kBoltzmannOverQ = 1.380649e-23 / 1.602176634e-19;
 
+// Level-one JFET. Normalize both junctions to the n-channel convention.
+// Both polarities use the signed threshold of the normalized channel.
+PhysicsModel make_jfet() {
+    PhysicsModel m;
+    m.id = "jfet";
+    m.ports = {{"d",false,false,0}, {"g",false,false,0}, {"s",false,false,0}};
+    m.params = {
+        {"sign", Stage::Instance, 1, false, false, false},
+        {"vto", Stage::Model, -2},
+        {"beta", Stage::Model, 1e-4, true},
+        {"lambda", Stage::Model, 0, false, true},
+        {"is", Stage::Model, 1e-14, true},
+        {"n", Stage::Model, 1, true},
+        {"tnom", Stage::Model, 27, false, false, false},
+        {"tcv", Stage::Model, 0},
+        {"bex", Stage::Model, 0},
+        {"eg", Stage::Model, 1.11, false, true},
+        {"xti", Stage::Model, 0},
+        {"cgs", Stage::Model, 0, false, true},
+        {"cgd", Stage::Model, 0, false, true},
+        {"pb", Stage::Model, 1, true},
+        {"fc", Stage::Model, .5, false, true},
+        {"area", Stage::Instance, 1, true},
+    };
+    m.finalize();
+    m.build = [](PhysicsBuilder& b) {
+        Expr sign = b.param("sign"), area = b.param("area");
+        Expr vds = sign * (b.var(0) - b.var(2));
+        Expr vgs = sign * (b.var(1) - b.var(2));
+        Expr vgd = sign * (b.var(1) - b.var(0));
+        Expr nominal = b.param("tnom") + 273.15, temp = b.temp_k();
+        Expr ratio = temp / nominal;
+        Expr threshold = b.param("vto") - b.param("tcv") * (temp - nominal);
+        Expr beta = area * b.param("beta") * ir_pow(ratio, b.param("bex"));
+        Expr reverse = vds < 0.;
+        Expr vd = ir_select(reverse, -vds, vds);
+        Expr over = ir_max(ir_select(reverse, vgd, vgs) - threshold, 0.);
+        Expr width = ir_min(vd, over);
+        Expr amps = beta * width * (2.*over-width) * (1. + b.param("lambda")*vd);
+        b.add_branch_F(0,2,sign * ir_select(reverse, -amps, amps));
+
+        Expr thermal = b.param("n") * b.vt();
+        Expr sat = area * b.param("is") * ir_exp((ratio-1.)*b.param("eg")/thermal)
+                   * ir_pow(ratio, b.param("xti"));
+        auto junction = [&](int terminal, Expr voltage, Expr cap) {
+            // The SPICE reverse-bias cubic joins exp(z) at -3 with
+            // matching slope. Guard the unused denominator at zero.
+            Expr z = voltage/thermal;
+            Expr tail = (3./std::exp(1.)) / ir_min(z,-3.);
+            Expr flow = ir_select(z < -3., -sat*(1.+tail*tail*tail), sat*ir_expm1(z));
+            b.add_branch_F(1,terminal,sign*flow);
+
+            // Square-root depletion capacitance continued linearly past
+            // FC*PB. Integrate C(V) so transient and AC share one Q.
+            Expr pb = b.param("pb"), fc = b.param("fc");
+            Expr v = ir_min(voltage,fc*pb);
+            Expr q = 2.*v/(1.+ir_sqrt(1.-v/pb));
+            Expr delta = voltage-v;
+            q = q + delta/ir_sqrt(1.-fc) * (1.+.25*delta/(pb*(1.-fc)));
+            b.add_branch_Q(1,terminal,sign*area*cap*q);
+        };
+        junction(0, vgd, b.param("cgd"));
+        junction(2, vgs, b.param("cgs"));
+    };
+    m.damping = [](const std::vector<double>& p, std::vector<DampingHint>& hints) {
+        for (int j : {0,2})
+            hints.push_back({DampingHint::Kind::Junction, p[0]>0 ? 1 : j,
+                             p[0]>0 ? j : 1, .1*p[5], .45*p[5]});
+    };
+    return m;
+}
+
 PhysicsModel make_ekv_mos() {
     PhysicsModel m;
     m.id = "ekv_mos";
@@ -472,6 +544,11 @@ PhysicsModel make_shockley_diode() {
 
 } // namespace
 
+const PhysicsModel& jfet_model() {
+    static const PhysicsModel model = make_jfet();
+    return model;
+}
+
 const PhysicsModel& ekv_mos_model() {
     static const PhysicsModel model = make_ekv_mos();
     return model;
@@ -539,6 +616,7 @@ const PhysicsModel& shockley_diode_model() {
 }
 
 const PhysicsModel* find_physics_model(const std::string& id) {
+    if (id == "jfet") return &jfet_model();
     if (id == "ekv_mos") return &ekv_mos_model();
     if (id == "voltage_cap") return &voltage_cap_model();
     if (id == "moving_cap") return &moving_cap_model();

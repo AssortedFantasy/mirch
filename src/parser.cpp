@@ -556,6 +556,24 @@ struct CardBinding {
                 pd->exposed_params = {{"is", 0}, {"rth", 4}, {"cth", 5}};
                 m.physics_model = std::move(pd);
             } else m.set_diode(diode);
+        } else if (type == "njf" || type == "pjf") {
+            kind = Kind::Physics;
+            if (field(fields,"level",1) != 1)
+                fail("only level 1 JFET models are supported", "E_MODEL");
+            const auto& law = jfet_model();
+            auto data = std::make_shared<PhysicsDeviceData>();
+            data->model = &law;
+            data->model_name = m.name;
+            for (const auto& desc : law.params) {
+                double x = desc.default_value;
+                if (desc.name == "sign") x = type == "pjf" ? -1 : 1;
+                else if (desc.stage == Stage::Model) x = field(fields, desc.name, x);
+                if ((desc.positive && x <= 0) || (desc.nonnegative && x < 0) ||
+                    (desc.name == "fc" && x >= 1) || (desc.name == "tnom" && x <= -273.15))
+                    fail("invalid JFET parameter " + desc.name, "E_RANGE");
+                data->params.push_back(x);
+            }
+            m.physics_model = std::move(data);
         } else if (type == "psp103va") {
 #ifdef MIRCH_OSDI
             // This is a module name. The separate integer LEVEL on these
@@ -887,9 +905,9 @@ struct Binding : CardBinding {
             return;
         }
         bool four = tag == 'm' || tag == 'e' || tag == 'g' || tag == 't';
-        if (View("rclvidmegtqfh").find(tag) == View::npos)
+        if (View("rclvidmegtqfhj").find(tag) == View::npos)
             fail("unsupported device " + d.name, "E_DEVICE");
-        int pins = four ? 4 : tag == 'q' ? 3 : 2;
+        int pins = four ? 4 : (tag == 'q' || tag == 'j') ? 3 : 2;
         for (int i = 0; i < pins; ++i) d.pin[i] = node(in.name());
 
         switch (tag) {
@@ -1005,6 +1023,22 @@ struct Binding : CardBinding {
             d.kind = tag == 'g' ? Kind::G : Kind::E;
             d.value = value(in.word());
             break;
+        case 'j': {
+            auto name = lower(in.name());
+            auto card = lookup(line.scope, name);
+            if (!card || !card->second.physics_model ||
+                card->second.physics_model->model != &jfet_model())
+                fail(d.name + " needs an NJF or PJF model, got " + name, "E_MODEL");
+            d.kind = Kind::Physics;
+            d.model = card->second;
+            d.physics = std::make_shared<PhysicsDeviceData>(*d.model.physics_model);
+            double area = in.empty() ? 1 : value(in.word());
+            int slot = jfet_model().find_param("area");
+            d.physics->params[slot] = positive(replace(key + ".area", area), "area");
+            d.physics->exposed_params.emplace_back("area",slot);
+            has_physics = true;
+            break;
+        }
         case 'q': {
             // Q c b e [substrate] model [area=...]. A token followed by
             // '=' starts the field list, so the prior token is the model.

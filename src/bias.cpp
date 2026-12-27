@@ -46,6 +46,7 @@ Layout layout(const Device& d) {
         if (!d.physics || !d.physics->model) unsupported(d);
         const auto& law = *d.physics->model;
         if (law.id == "thermal_case") return {law.id.c_str(),{}};
+        if (&law == &jfet_model()) return {d.physics->params[0] > 0 ? "njf" : "pjf",{"d","g","s"}};
         if (thermal_sink_pin(d) < 0 && (law.num_external_ports() != 2 || law.num_internal_nodes()))
             unsupported(d);
         return {law.id.c_str(),{"p","n"}};
@@ -280,6 +281,11 @@ BiasPoint BiasSolution::read(size_t index) const {
         } catch (const Error& e) {
             throw Error(e.code,d.name + " DC terminal derivatives failed. " + e.what());
         }
+    } else if (d.physics && d.physics->model == &jfet_model()) {
+        result.fields.push_back({"vgs",v[1]-v[2],"V"});
+        result.fields.push_back({"vds",v[0]-v[2],"V"});
+        for (auto e : s.df)
+            if (e.row == 0 && e.col == 1) result.fields.push_back({"gm",e.value,"S"});
     } else {
         auto drop = [&](int i, int j) { return precise.v.empty() ? v[i]-v[j] : precise.drop(i,j); };
         result.fields.push_back({"v",drop(0,1),"V"});

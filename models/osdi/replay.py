@@ -11,7 +11,7 @@ import time
 COUNT = 4096
 
 
-def deck(modes, grouped):
+def deck(modes, grouped, geometries=1):
     lines = ["Vd d 0 0.7", ".model nf nmos (level=111 rdsmod=2)"]
     for i in range(modes):
         gate = 0.8 - i*0.7/max(modes-1, 1)
@@ -20,13 +20,16 @@ def deck(modes, grouped):
     if grouped:
         order = sorted(order, key=lambda j: j % modes)
     for k in order:
-        lines.append(f"M{k} d n{k%modes} 0 0 nf l=30n nfin=2")
+        # One complete gate cycle per geometry. Index by device identity
+        # so the grouped control changes order alone.
+        fins = 2 + ((k // modes) % geometries) / geometries
+        lines.append(f"M{k} d n{k%modes} 0 0 nf l=30n nfin={fins:.17g}")
     return "\n".join(lines) + "\n"
 
 
-def run(root, solver, model, modes, grouped=False):
+def run(root, solver, model, modes, grouped=False, geometries=1):
     start = time.perf_counter()
-    body = deck(modes, grouped)
+    body = deck(modes, grouped, geometries)
     tail = ".ac freq=1g\n.measure x i(Vd) real\n.measure y i(Vd) imag\n.end\n"
     (root/"base.cir").write_text(body+tail)
     extra = "Vextra p 0 0.61 ac 1\nMextra d p 0 0 nf l=30n nfin=2\n"
@@ -54,7 +57,11 @@ def main():
     parser.add_argument("model", type=Path)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--report", action="store_true")
+    parser.add_argument("--geometries", type=int, default=1,
+                        help="cycle through up to this many fin counts in [2,3)")
     args = parser.parse_args()
+    if not 1 <= args.geometries <= COUNT:
+        parser.error(f"expected between 1 and {COUNT} geometries")
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         model = args.model.resolve()
@@ -62,13 +69,13 @@ def main():
             versions = [("current", args.solver.resolve())]
             if args.baseline:
                 versions.append(("baseline", args.baseline.resolve()))
-            _, _, grouped = run(root,versions[-1][1],model,modes,True)
+            _, _, grouped = run(root,versions[-1][1],model,modes,True,args.geometries)
             elapsed = {name: [] for name,_ in versions}
             memory = {name: 0 for name,_ in versions}
             canonical = None
             for _ in range(5 if args.report else 1):
                 for name, solver in versions:
-                    dt, rss, result = run(root,solver,model,modes)
+                    dt, rss, result = run(root,solver,model,modes,geometries=args.geometries)
                     elapsed[name].append(dt)
                     memory[name] = max(memory[name], rss)
                     if canonical is not None and canonical != result:
@@ -80,7 +87,8 @@ def main():
                                 raise ValueError(f"{modes} biases got {got:.17g}, grouped {expected:.17g}")
                 versions.reverse()
             if args.report:
-                print(json.dumps(dict(biases=modes, seconds=elapsed, peak_KiB=memory,
+                print(json.dumps(dict(biases=modes, geometries=min(args.geometries, COUNT//modes),
+                      seconds=elapsed, peak_KiB=memory,
                       medians={k: statistics.median(v) for k,v in elapsed.items()}, values=canonical)))
 
 

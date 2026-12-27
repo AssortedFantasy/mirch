@@ -33,6 +33,7 @@ bool bipolar(const Device& d) { return d.kind == Kind::NPN || d.kind == Kind::PN
 
 int pins(const Device& d) {
     if (d.kind == Kind::K || (d.physics && d.physics->model == &thermal_case_model())) return 0;
+    if (d.physics && d.physics->model == &jfet_model()) return 3;
     return mos(d) || bipolar(d) || d.kind == Kind::G || d.kind == Kind::E || d.kind == Kind::T ? 4 : 2;
 }
 
@@ -344,7 +345,10 @@ void describe_node(const Circuit& c, int index, std::ostream& out) {
         if (++count > limit) continue;
         auto [p,n,u,v] = d.pin;
         out << "  " << d.name << "  ";
-        if (mos(d) || bipolar(d)) {
+        if (d.physics && d.physics->model == &jfet_model()) {
+            out << "d=" << node(c,p) << "  g=" << node(c,n) << "  s=" << node(c,u)
+                << "  model=" << d.model.name;
+        } else if (mos(d) || bipolar(d)) {
             static constexpr const char* m[] = {"drain","gate","source","body"};
             static constexpr const char* q[] = {"collector","base","emitter","substrate"};
             const auto* role = mos(d) ? m : q;
