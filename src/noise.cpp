@@ -7,6 +7,8 @@
 #include <cmath>
 #include <numbers>
 #include <unordered_set>
+#include <unordered_map>
+#include <set>
 
 namespace mirch {
 string NoiseRequest::key(const string& name) const {
@@ -112,23 +114,27 @@ struct Sources {
         }
     }
 
-    NoisePoint project(const Vec& z, const Vec& densities, bool detail, long double scale) const {
+    NoisePoint project(const Vec& z, const Vec& densities, bool detail, long double scale,
+                       vector<Complex>* amplitudes) const {
         auto current = [&](int p,int n) { return read_ac(z,n) - read_ac(z,p); };
         Complex h = input->kind == Kind::I ? current(input->pin[0],input->pin[1])
                                            : read_ac(z,input->branch);
         NoisePoint point;
         point.gain = {represent(h.real(),"Real gain"), represent(h.imag(),"Imaginary gain")};
         long double total = 0;
-        auto add = [&](long double s) {
+        if (amplitudes) amplitudes->clear();
+        auto add = [&](long double psd, Complex transfer) {
+            if (amplitudes) amplitudes->push_back(std::sqrt(psd)*transfer);
+            auto s = psd * std::norm(transfer);
             if (detail) point.source_psd.push_back(represent(s,"Source PSD"));
             total += s;
         };
-        for (const auto& r : thermal) add(r.psd * std::norm(current(r.p,r.n)));
+        for (const auto& r : thermal) add(r.psd, current(r.p,r.n));
         for (size_t k=0;k<extra.size();++k) {
             Complex transfer{};
             for (const auto& path : extra[k].branches)
                 transfer += Complex(path.weight)*current(path.positive,path.negative);
-            add(densities[k] * std::norm(transfer));
+            add(densities[k], transfer);
         }
         point.output_psd = represent(total,"Output PSD");
         // A bridge can have vanishing differential gain while carrying large
@@ -139,6 +145,75 @@ struct Sources {
             else point.input_psd = represent(total/std::norm(h),"Input PSD");
         }
         return point;
+    }
+};
+
+// Share each probe's complex transfer to each independent process between
+// requested pairs. Retain one frequency only. Coherent current paths within
+// a process have already been combined, including any complex weights.
+struct CrossSpectra {
+    vector<vector<Complex>> amplitudes;
+    vector<bool> needed;
+    CrossSpectra(const NoiseRequest& request, NoiseReport& report) {
+        if (request.cross.empty()) return;
+        amplitudes.resize(report.traces.size());
+        needed.resize(report.traces.size());
+        std::unordered_map<string,size_t> names;
+        for (size_t i=0;i<report.traces.size();++i)
+            if (!names.emplace(request.key(report.traces[i].name),i).second)
+                throw Error("E_NOISE_PROBE", "Ambiguous cross-spectrum observation");
+        auto index = [&](const string& name) {
+            auto it = names.find(request.key(name));
+            if (it==names.end())
+                throw Error("E_NOISE_PROBE", "Expected a selected observation for --cross: "+name);
+            needed[it->second]=true;
+            return it->second;
+        };
+        std::set<std::pair<size_t,size_t>> seen;
+        for (const auto& [x,y]:request.cross) {
+            size_t i=index(x), j=index(y);
+            if (!seen.emplace(i,j).second)
+                throw Error("E_NOISE_PROBE","Duplicate cross-spectrum pair "+x+", "+y);
+            report.cross.push_back({i,j,{},{}});
+        }
+    }
+
+    vector<Complex>* retain(size_t i) {
+        return !needed.empty() && needed[i] ? &amplitudes[i] : nullptr;
+    }
+
+    // Unlike auto spectra, the contributions may have either sign.
+    struct Sum {
+        long double high=0, low=0;
+        void add(long double value) {
+            long double next=high+value;
+            low+=std::abs(high)>=std::abs(value) ? (high-next)+value : (value-next)+high;
+            high=next;
+        }
+        long double value() const { return high+low; }
+    };
+
+    void append(NoiseReport& report, bool flat) {
+        for (auto& pair:report.cross) {
+            const auto& x = amplitudes[pair.first];
+            const auto& y = amplitudes[pair.second];
+            Sum real, imag;
+            long double difference=0;
+            bool same=report.traces[pair.first].unit==report.traces[pair.second].unit;
+            for (size_t i=0;i<x.size();++i) {
+                auto contribution=x[i]*std::conj(y[i]);
+                real.add(contribution.real());
+                imag.add(contribution.imag());
+                // Two large rounded powers can sum to the rounded cross
+                // term even when the independent noise floor is material.
+                if (same) difference+=std::norm(x[i]-y[i]);
+            }
+            auto n=flat ? report.hz.size() : 1;
+            pair.psd.insert(pair.psd.end(),n,
+                            {represent(real.value(),"Cross real"),represent(imag.value(),"Cross imaginary")});
+            if (same) pair.difference_psd.insert(pair.difference_psd.end(),n,
+                                                represent(difference,"Difference PSD"));
+        }
     }
 };
 
@@ -254,6 +329,7 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
         t.unit = q.current ? "A" : "V";
         t.points.reserve(report.hz.size());
     }
+    CrossSpectra cross(req,report);
     Vec bias = sources.biased ? op(c,stats) : Vec(c.size());
     sources.attach(c,req,bias,report);
     System system;
@@ -291,9 +367,10 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
             solve.solve(matrix,z,stats);
             auto scale = std::max(verify(c,omega,q,z,*sources.input),guard.scale(matrix,q,x,z));
             auto& points=report.traces[k].points;
-            points.push_back(sources.project(z,density,req.contributors,scale));
+            points.push_back(sources.project(z,density,req.contributors,scale,cross.retain(k)));
             if (rc) intervals[k].add(Complex(points.back().gain),omega,norm,charge_norm(c,z));
         }
+        cross.append(report,flat);
         if (flat) {
             for (auto& trace : report.traces) trace.points.resize(report.hz.size(),trace.points.front());
             break;

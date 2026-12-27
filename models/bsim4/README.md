@@ -62,7 +62,7 @@ For a ramp from −0.2 mV to 0.2 V the reference predicts −20.30977 µA.
 The check tests three short intervals against that limit within 5 pA.
 Stopping the reverse ramp leaves the internal contacts slightly displaced
 from DC. Here the current *change* must match the nearby static estimate
-within 0.1%. At `4c26dfb`, measuring at 125 ps failed Newton. Moving the
+within 0.1%. At `5691704`, measuring at 125 ps failed Newton. Moving the
 stop to 125.0000000001 ps gave 19.95588 µA instead of the 18.72241 µA
 found with [differential charge increments](../../tests/transient/README.md#displacement-current-near-a-breakpoint).
 The test keeps both distinct times.

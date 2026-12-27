@@ -1,0 +1,15 @@
+* Two buffered sensor channels with one shared disturbance port.
+.param coupling=.01
+Vsig signal 0 ac 1
+Ereverse reverse 0 0 signal 1
+Rn pickup 0 1k
+Ga 0 a pickup 0 .01
+Gb 0 b pickup 0 {coupling}
+Ra signal a 1k
+Rb reverse b 1k
+Ca a 0 1n
+Cb b 0 1n
+.ac freq=100k
+.measure left v(a) mag
+.measure right v(b) mag
+.end

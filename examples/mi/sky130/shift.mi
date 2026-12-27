@@ -1,0 +1,24 @@
+# Supply the cell's two rails separately. Give both initial voltages
+# as 0V to raise the high rail first and the low rail 500 ps later.
+components hd from "cells-hd/schematic.mi"
+param low = 1V
+param high = 1.8V
+param initial_low = low
+param initial_high = high
+net vl, vh, pin, shifted
+srcL = V(vl, 0, pwl(0s, initial_low, 500ps, initial_low, 600ps, low))
+srcH = V(vh, 0, pwl(0s, initial_high, 100ps, high))
+drive = V(pin, 0, pulse(0V, low, 1ns, 100ps, 100ps, 2ns, 10ns))
+dut = hd.lpflow_lsbuf_lh_isowell_tap_1(A=pin, X=shifted, VPB=vh, LOWLVPWR=vl, VGND=0, VPWR=vh)
+load = C(shifted, 0, 10fF)
+
+t = tran(stop=6ns, maxstep=10ps, start=dc, temperature=298.15K, rtol=1e-4, atol=1uV)
+initial = at(t.v(shifted), 0s)
+before = at(t.v(shifted), 950ps)
+feedback = at(t.v(dut.a_714_58_hash), 950ps)
+tr = crossings(t.v(shifted), rising=high/2, from=950ps).first
+tf = crossings(t.v(shifted), falling=high/2, from=950ps).first
+peak = max(t.v(shifted), from=950ps)
+final = at(t.v(shifted), 6ns)
+qh = integral(t.i(srcH.p))
+ql = integral(t.i(srcL.p))

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "panels.hpp"
+#include "../bias.hpp"
 
 namespace mirch::rf {
 // Accumulate only distinct device terminal pairs. A Fourier coefficient
@@ -70,6 +71,7 @@ struct Balance {
     const Vec& drive;
     Stats& stats;
     Entries admittance;
+    PoleCheck pole;
     vector<int> pins, reduced;
     vector<bool> external;
     const vector<Surface> surfaces;
@@ -366,12 +368,21 @@ struct Balance {
 
 inline Vec bias(const Circuit& c, Stats& stats) {
     Circuit dc = c;
+    bool lines = false;
     for (auto& d : dc.devices) {
+        lines |= d.kind == Kind::T;
         if (d.source.wave == Wave::Tone) d.value = d.source.args[0];
         if (d.source.wave == Wave::Mix) d.value = 0;
         d.source = {};
     }
-    return op(dc,stats);
+    if (!lines) return op(dc,stats);
+    Vec near;
+    Vec state = line_op(dc,stats,near);
+    for (double i : near) {
+        state.push_back(i);
+        state.push_back(-i);
+    }
+    return state;
 }
 
 inline Vec steady(Balance& equations, Vec x, Vec& low) {
@@ -418,6 +429,13 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
             return equations.correction(x,correction) > limit;
         };
         if (!half.hidden_a && !half.hidden_z && !unresolved(trial.value,8*tol)) {
+            // The passive part can have poles suppressed by the load.
+            // Test the converged Jacobian, including nonlinear loading,
+            // instead of rejecting it at an intermediate Newton bias.
+            if (!equations.pole.weak.empty()) {
+                equations.evaluate(grid,x,low,trial,&jac);
+                equations.pole.verify(jac,equations.b.size(),equations.stats);
+            }
             equations.stats.method = "hb-newton";
             return x;
         }

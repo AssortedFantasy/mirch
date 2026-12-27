@@ -20,7 +20,7 @@ public:
     vector<int> roots;
     Vec external, magnitude;
 
-    static std::unique_ptr<DCBalance> make(const Circuit&, double rmin, double rmax, int drives);
+    static std::unique_ptr<DCBalance> make(const Circuit&, double rmin, double rmax, bool current_drive);
     void begin();
     void finish(System&);
     void solve(const Entries&, Vec& dx, Vec& rest, Stats&) const;

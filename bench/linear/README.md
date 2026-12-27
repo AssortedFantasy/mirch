@@ -266,3 +266,142 @@ A thin 4096-section ladder with four shunts was a counterexample to using
 column count alone. The ordering halved refactored columns but left a
 slightly slower solve. Retain the thin-network path there. For broad
 sets of moving columns retain the existing source-neighborhood heuristic.
+
+## Will the remote supply dip through 965 mV?
+
+One plane carries horizontal segments of 80 mΩ. The other carries
+vertical segments of 110 mΩ. A 40 mΩ via joins most crossings. A 1 V
+supply feeds one corner through 100 mΩ. At the opposite corner an
+80 mA load ramps up over 100 ps, holds for 800 ps and ramps down over
+100 ps. Try the same circuit with a 250 mΩ strap and a 3 pF capacitor
+on the strap. The original planes carry 40 pF in total.
+
+These commands need the [base build](../../README.md) only.
+
+```sh
+python3 bench/linear/generate.py planes 32 | out/mirch --generic -
+python3 bench/linear/generate.py planes 32 --strap | out/mirch --generic -
+python3 tools/test.py linear
+```
+
+For this ideal RC model a bound on the **finite pulse** settles the
+decision independently of either circuit solver.
+
+* **With strap.** A 350 mΩ path including the driver bounds the effective
+  DC resistance from above. The voltage at the load must stay at or
+  above 972 mV. The extra capacitance is incidental to this guarantee.
+* **Without strap.** At 1 ns the voltage must be at or below 963.621 mV
+  on the 32 × 32 grid. There is no need to assume DC settling.
+* **Observed.** At 1 ns Mirch returned 979.143 mV with the strap and
+  955.999 mV without it. The reported minima were within 0.4 µV of
+  these samples. The pulse removes 72 pC. The source integrals were
+  −71.9990 and −71.9987 pC with the source-current sign convention.
+
+### Derive the bounds
+
+Subtract the initial 1 V state and use positive droop as the unknown.
+Let G be the conductance matrix grounded through the driver and C the
+diagonal matrix of node capacitances. At the **same node** as the load,
+the impulse response is a sum of decaying exponentials with nonnegative
+weights. Diagonalize C⁻¹ᐟ² G C⁻¹ᐟ² and note that each weight is a squared
+projection. Thus an 80 mA constant load applied forever bounds the droop
+from above. This justifies the strap test. Keeping only the 800 ps plateau
+gives a lower bound at its end.
+
+To bound the DC resistance from below, separate the corners by every
+diagonal cut between consecutive values of row + column. The horizontal
+and vertical edges crossing each cut must together carry one ampere
+for unit injection. If k edges of each kind cross, their dissipated
+power is at least 1 / (k / 0.08 + k / 0.11) watts by Cauchy–Schwarz.
+Each edge is counted once and vias never cross. On an n × n grid
+k visits 1 through n−1 twice. Add the driver resistance to this sum
+of power at unit current to get the resistance bound R.
+
+Every node has a path to ground of resistance at most
+P = Rdriver + 0.19(n−1) + 0.16 Ω. Follow the top row, change planes
+and descend the target column. A missing via at the destination needs
+at most one extra horizontal step via the next column. The generator
+keeps the top row and last column fully connected. The 0.16 Ω covers
+two vias and one extra step.
+
+By Cauchy–Schwarz along each path, every squared node voltage is at
+most P times the total dissipation vᵀGv. Therefore vᵀCv ≤ (40 pF) P vᵀGv.
+Even the slowest exponential has time constant no greater than (40 pF) P.
+At the end of the plateau, the voltage in volts is at most
+
+```text
+1 − 0.08 R (1 − exp(−800 ps / (40 pF × P)))
+```
+
+[The script](script.py) checks these inequalities including driver edits
+and allows 100 nV numerical slack. The [offline check](../../tests/linear/check.py)
+uses a 24 × 24 variant. These bounds establish one rail decision for the
+stated parasitics. They do not bound error on the full waveform. Inductive
+wires, active loads, an initially charged strap or observing a different
+node would need a fresh argument.
+
+## Does a narrower cut save a whole simulation?
+
+The first [separator order](../../tests/linear/README.md) starts from a
+breadth-first graph distance d. A diagonal level can expose both planes
+of the supply grid. Try another direction. Pick a node on the median
+level, walk from it, and use a farthest node **on that same level** as a
+second origin. Call its graph distance e. Both floor((d + e) / 2) and
+floor((d − e) / 2) change by at most one along every edge. At a candidate
+height it is sufficient to delay just those nodes touching a higher
+neighbor. All remaining low nodes are disconnected from the high ones.
+
+The [implementation](../../src/linear.cpp) tries these projections after
+the narrow band and local order tests, when the original layer has at
+least 12 nodes and is wider than the square root of the subproblem size.
+Each side must retain at least a third of the nodes, rounded down. The
+width multiplied by 1 + twice the fractional size imbalance must beat
+80% of the original width. These are heuristics. The two sides still
+enter a full pivoted LU. Extra walks can cost more than they save and
+smaller separators need not reduce later fill. In early experiments,
+using just the median projected level without trimming increased work
+on ordinary square grids. Unrestricted exact minimum degree also lost
+there. A random long bridge can change the preferred direction.
+
+Compare both the new order and [four-column replay](../../tests/linear/README.md#four-columns-one-scatter)
+to the previous solver. Build the KLU comparison above. Set `old` to a
+compatible base executable built from the public opening tree (`5691704`).
+The SHA-256 prefixes of `src/linear.cpp` were `efb0a8599b6c` and
+`488324fbd1fc`. With three shuffled rounds on one logical CPU of a
+shared Linux x86-64 host, GCC 13.3 and KLU 1.3.9, these are whole-script
+medians in ms, cold / sweep / topology edit.
+
+| Family and size | Previous | New | Guarded KLU |
+|---|---:|---:|---:|
+| planes 32 | 362 / 911 / 250 | 168 / 644 / 158 | 185 / 458 / 143 |
+| planes 48 | 1007 / 2969 / 1114 | 504 / 1478 / 635 | 585 / 1709 / 504 |
+| mesh 80 | 368 / 1063 / 372 | 305 / 879 / 307 | 556 / 1620 / 553 |
+| clamps 48 | 153 / 439 / 155 | 131 / 374 / 135 | 167 / 486 / 174 |
+| bus 80 | 34.6 / 99.4 / 35.1 | 34.1 / 97.0 / 34.6 | 37.1 / 106 / 37.1 |
+| miller 32 | 19.1 / 55.0 / 19.3 | 19.0 / 54.7 / 19.3 | 19.4 / 55.8 / 19.7 |
+
+All three backends finished every script with equal accepted step counts.
+The largest difference between new and KLU at common controls was
+8.9 × 10⁻¹⁶ V or less than 2.7 × 10⁻²⁴ C. For the planes the tighter KLU
+check uses 10 ps, 0.00025 relative and 0.0000025 absolute tolerances. It
+moved the voltages by up to 0.40 µV on those grids, versus 0.319 mV
+on the Miller chain with its own tighter settings. The independent rail
+bounds above test a decision that backend agreement alone cannot prove.
+
+KLU still won the smaller plane sweep. Timing spread matters. On the
+48 grid the new cold range was 498–508 ms but the edit ranged from
+500 to 656 ms, overlapping KLU's 504–636 ms. The bus and Miller deltas
+from the previous solver are small. In separate cold runs with file input,
+peak simulator RSS in KiB was 21,660 / 21,144 / 16,516 on planes 48 and
+34,440 / 34,440 / 29,112 on mesh 80 in table order.
+
+```sh
+python3 bench/linear/script.py planes 48 --repeats 3 --old "$old"
+python3 bench/linear/generate.py planes 48 > out/planes.cir
+/usr/bin/time -f '%M KiB' out/mirch --generic out/planes.cir
+```
+
+Substitute any family and size from the table. The planes sweep changes
+the driver to 115 and 85 mΩ. Its topology edit adds the strap. Compare
+the smaller grid, reverse the layer directions or move the missing vias
+before projecting these results to an extracted layout.

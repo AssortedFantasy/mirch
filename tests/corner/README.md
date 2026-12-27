@@ -68,7 +68,7 @@ If such a current has a point probe strictly inside the first step,
 retry to land on the earliest affected probe. The new endpoint must
 pass the usual solver checks. The meter sees only accepted values.
 For example, sampling the [BSIM4 gate](../../models/bsim4/README.md#short-ramps)
-one tick after its ramp starts at 125 ps gives −20.31 µA. At `7d92350`
+one tick after its ramp starts at 125 ps gives −20.31 µA. In the first trial,
 extending the run to 150 ps moved that sample inside an interpolation
 interval and the reported value fell to nearly zero. The regression
 tests both stop times.

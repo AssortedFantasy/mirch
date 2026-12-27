@@ -117,7 +117,7 @@ The [ramp current test](check.py) starts a bipolar base ramp from −0.2 V.
 For a 1 fF depletion junction with a 0.75 V built-in voltage and exponent
 ½, the initial drive current is
 `−1 fF × (0.2 V / 15 ps) / √(1 + 0.2/0.75)`, or −11.84698 µA.
-A step of 2.585×10⁻²⁶ s from zero gave −23.35098 µA at `4c26dfb`,
+A step of 2.585×10⁻²⁶ s from zero gave −23.35098 µA at `5691704`,
 despite a successful solve. The regression moves the ramp to 125 ps,
 varies the interval by a factor of 4,096 and adds a separate full-scale
 ramp. Both prepared and compiled plans must recover the base current

@@ -898,8 +898,8 @@ struct Binding : CardBinding {
             source(in, d, key);
             break;
         case 't': {
-            if (c.opt.analysis == Analysis::HB || c.opt.given || !deck.prebias.empty())
-                fail("transmission lines require .op, .ac or .tran init=op", "E_ANALYSIS");
+            if (c.opt.given || !deck.prebias.empty())
+                fail("transmission lines require .op, .ac, .hb or .tran init=op", "E_ANALYSIS");
             d.kind = Kind::T;
             Fields fields(in);
             d.value = positive(replace(key + ".z0", value(fields.take("z0", true))), "z0");

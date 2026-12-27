@@ -133,7 +133,8 @@ int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tai
 
 template<int parts>
 Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec& x, Stats& stats,
-                    const Vec& drive, const vector<int>& group, bool reuse = false, bool refine = false) {
+                    const Vec& drive, const vector<int>& group, bool reuse = false, bool refine = false,
+                    const AcProjection& project = {}) {
     Vec rhs;
     if (reuse) factor.resolve(x,stats);
     else if (group.empty()) factor.solve(matrix,x,stats);
@@ -159,6 +160,10 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
         if (bad < 0 && (!refine || std::all_of(rhs.begin(),rhs.end(),[](double v){return v == 0;})))
             return tail;
         refine = false;
+        if (pass == 4 && project && project(bad,x,tail)) {
+            bad = defect<parts>(c,matrix,x,tail,drive,rhs,false);
+            if (bad < 0) return tail;
+        }
         if (pass == 4)
             throw Error("E_RESIDUAL", "AC small-signal balance unresolved at " +
                         (bad < c.size() ? c.names[bad] : "port") +
@@ -182,12 +187,12 @@ Vec solve_ac_linear(const Circuit& c, const Entries& a, Linear& factor, Vec& x, 
 AcDrives::AcDrives(const Circuit& c, const Entries& a, Linear& solver)
     : circuit(c), matrix(a), factor(solver), group(select_contacts<2>(c,a)) {}
 
-Vec AcDrives::solve(Vec& x, Stats& stats, bool refine) {
+Vec AcDrives::solve(Vec& x, Stats& stats, bool refine, const AcProjection& project) {
     const Vec drive = x;
     const bool reuse = std::exchange(ready, false);
     Vec tail;
     try {
-        tail = solve_component<2>(circuit,matrix,factor,x,stats,drive,group,reuse,refine);
+        tail = solve_component<2>(circuit,matrix,factor,x,stats,drive,group,reuse,refine,project);
     } catch (const Error& e) {
         // A coupling capacitor can also mask a much smaller shunt.
         // If a new drive reveals that risk, retain the new coordinates
@@ -197,7 +202,7 @@ Vec AcDrives::solve(Vec& x, Stats& stats, bool refine) {
         if (reactive.empty() || reactive == group) throw;
         group = std::move(reactive);
         x = drive;
-        tail = solve_component<2>(circuit,matrix,factor,x,stats,drive,group,false,refine);
+        tail = solve_component<2>(circuit,matrix,factor,x,stats,drive,group,false,refine,project);
     }
     ready = true;
     return tail;

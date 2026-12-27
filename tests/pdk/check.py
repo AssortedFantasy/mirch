@@ -8,6 +8,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.pdk_cells import component
+from bench.pdk import skyhd
 
 exe = Path(sys.argv[1]).resolve()
 
@@ -83,3 +84,19 @@ with tempfile.TemporaryDirectory(prefix="pdk µ ") as tmp:
         assert "collision" in str(exc), exc
     else:
         raise AssertionError("CDL names silently collided")
+
+    # A wrapper length of 150000u receives the global 1 µm geometry scale.
+    assert skyhd.dimension('l=150000u', 'l') == '150nm'
+    assert skyhd.dimension('w=1e+06u', 'w') == '1000nm'
+    try:
+        skyhd.dimension('l=150000', 'l')
+    except ValueError as exc:
+        assert 'suffix' in str(exc)
+    else:
+        raise AssertionError("ambiguous SKY130 geometry accepted")
+    try:
+        skyhd.sources(root)
+    except ValueError as exc:
+        assert 'use pdk cells with --fetch' in str(exc).lower()
+    else:
+        raise AssertionError("accepted an absent SKY130 HD library")

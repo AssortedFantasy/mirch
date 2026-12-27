@@ -183,7 +183,8 @@ BiasPoint BiasSolution::read(size_t index) const {
         double parent = get(x,original.pin[sink]);
         const auto& data = *original.physics;
         double rth = data.params.at(data.model->find_param("rth"));
-        double watts = (rise-parent)/rth;
+        double delta = wide.v.empty() ? rise-parent : wide.drop(original.physics_start,original.pin[sink]);
+        double watts = delta/rth;
         if (!std::isfinite(watts)) throw Error("E_BIAS",original.name+" nonfinite heat flow.");
         result.fields.push_back({"rise",rise,"K"});
         result.fields.push_back({"sink_rise",parent,"K"});

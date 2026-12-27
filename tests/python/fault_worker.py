@@ -6,11 +6,18 @@ import shlex
 import sys
 import time
 
+if "--generic" in sys.argv:
+    # Fill stderr before reading a request larger than the stdin pipe.
+    sys.stderr.write("x" * 1_000_000)
+    sys.stderr.close()
+
 for line in sys.stdin:
     case, path, *args = shlex.split(line)
     if path != "-":
         deck = path
     mode = Path(deck).name
+    if mode == "large" and case == "1":
+        assert args == ["R.r=" + "1" * 160000]
     if mode == "slow":
         time.sleep(10)
     if mode == "gone":

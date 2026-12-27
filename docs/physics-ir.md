@@ -154,6 +154,15 @@ Device names resolve within the enclosing subcircuit, including forward
 references. The example parameters are synthetic. Real heat spreading
 can have multiple paths and temperature-dependent material properties.
 
+Very small thermal drops can disappear when subtracting two large
+reported rises. In a [DC check](../tests/thermal/check.py), a 10 µA
+sense diode on a case about 20 K above ambient sees just 49.24 nK
+across a 0.01 K/W contact. In an earlier trial, rounding the temperatures
+before computing heat flow prevented convergence. The refined bias
+path now subtracts them at extended precision, including in `bias`
+heat flow reports. Ask for the difference in one probe. Transient
+states still use double precision.
+
 ## Self-heating resistors
 
 How long would you wait to decide that a thermistor has settled?
@@ -213,7 +222,7 @@ and adding a shared 0.5 K/W pad under 1,000 heaters puts all 1,000 over.
 The [script](../bench/physics/thermal_array.py) checks each reading
 against the sum of power times resistance along that cell's path.
 
-At `1f118d1` each temperature probe searched the devices for its owner.
+In the first implementation each temperature probe searched the devices for its owner.
 Indexing thermal nodes once per batch cut the median cold run from
 1.071 s to 0.317 s and the three-case script from 3.293 s to 0.742 s.
 Three repeats on a shared Linux host included generation, solving,

@@ -28,6 +28,8 @@ struct NoiseRequest {
     // Called at bias once per semiconductor. Empty means missing noise law.
     std::function<vector<CurrentNoise>(const Device&, const Vec&)> model;
     bool case_sensitive_names = false;
+    // Ordered pairs of selected observations. Sxy = E[X conjugate(Y)].
+    vector<std::pair<string,string>> cross;
     string key(const string&) const;
 };
 struct NoisePoint {
@@ -43,14 +45,25 @@ struct NoiseTrace {
     string output_integration, input_integration;
     std::optional<double> output_rms, input_rms; // band only, input requires gain everywhere
 };
+struct NoiseCross {
+    size_t first, second;   // indices of traces in the same report
+    vector<std::complex<double>> psd;
+    Vec difference_psd;     // same-unit outputs only, computed before squaring
+};
 struct NoiseReport {
     string input, input_unit;
     double resistor_kelvin;
     Vec hz;
     vector<string> sources;
     vector<NoiseTrace> traces;
+    vector<NoiseCross> cross;
 };
 
 NoiseReport noise_sweep(const Circuit&, const NoiseRequest&, Stats&);
+// RMS of V_first(t) - V_second(t + lag) at thermal equilibrium. A null
+// result means unbounded white noise with ideal instantaneous sampling.
+struct NoiseDifference { Query first, second; double lag; };
+vector<std::optional<double>> noise_differences(const Circuit&,double kelvin,
+                                                const vector<NoiseDifference>&,Stats&);
 int noise_cli(int argc, char** argv); // argv[0] is --noise
 } // namespace mirch

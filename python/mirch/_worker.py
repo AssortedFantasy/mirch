@@ -12,7 +12,7 @@ class WorkerError(RuntimeError):
     """The solver stream failed or returned an inconsistent reply."""
 
 
-def decode(data):
+def _decoder():
     def unique(pairs):
         obj = dict(pairs)
         if len(obj) != len(pairs):
@@ -25,9 +25,12 @@ def decode(data):
             raise ValueError("nonfinite number")
         return value
 
+    return json.JSONDecoder(object_pairs_hook=unique, parse_float=number, parse_constant=number)
+
+
+def decode(data, decoder=None):
     try:
-        return json.loads(data.decode(), object_pairs_hook=unique,
-                          parse_float=number, parse_constant=number)
+        return (decoder or _decoder()).decode(data.decode())
     except (ValueError, RecursionError) as error:
         raise WorkerError(f"bad worker JSON ({error})") from error
 
@@ -49,8 +52,8 @@ def verify_request(row, path, args, experiment):
         raise WorkerError("worker recorded a different request")
 
 
-def reply(data, case, path, args, experiment, record):
-    row = decode(data)
+def reply(data, case, path, args, experiment, record, decoder=None):
+    row = decode(data, decoder)
     try:
         if row["case"] != case:
             raise WorkerError(f"expected {case}, received {str(row['case'])[:100]}")
@@ -91,7 +94,7 @@ def reply(data, case, path, args, experiment, record):
 
 def request(case, path, args):
     def quote(field):
-        if any(c in field for c in "\r\n\0"):
+        if "\r" in field or "\n" in field or "\0" in field:
             raise ValueError("Stream arguments must fit on a single line")
         return '"' + field.replace('\\', '\\\\').replace('"', '\\"') + '"'
     return (case + " " + " ".join(map(quote, [path, *args])) + "\n").encode()
@@ -106,57 +109,71 @@ class Worker:
                                      stderr=subprocess.PIPE)
         self.stderr = bytearray()
         self.exit_code = 0
+        self.decoder = _decoder()
+        # The same two descriptors stay open across all requests. poll
+        # handles high descriptor numbers and needs no per-request kernel
+        # registration. Only a partial write adds a third descriptor.
+        self.ready = selectors.PollSelector()
+        self.ready.register(self.proc.stdout, selectors.EVENT_READ)
+        self.ready.register(self.proc.stderr, selectors.EVENT_READ)
+        os.set_blocking(self.proc.stdin.fileno(), False)
+
+    def _send(self, data):
+        try:
+            sent = os.write(self.proc.stdin.fileno(), data)
+        except BlockingIOError:
+            sent = 0
+        except BrokenPipeError:
+            raise WorkerError("worker closed stdin") from None
+        return None if sent == len(data) else memoryview(data)[sent:]
 
     def _pump(self, line, deadline):
         proc = self.proc
-        with selectors.DefaultSelector() as ready:
-            ready.register(proc.stdout, selectors.EVENT_READ)
-            if not proc.stderr.closed:
-                ready.register(proc.stderr, selectors.EVENT_READ)
-            if line is None:
-                proc.stdin.close()
-            else:
+        ready = self.ready
+        if line is None:
+            proc.stdin.close()
+        else:
+            # The usual single-line edit fits in the empty pipe. Try it
+            # once before polling, while preserving full-duplex progress
+            # when a worker writes diagnostics before consuming a big row.
+            unsent = self._send(line)
+            if unsent:
                 ready.register(proc.stdin, selectors.EVENT_WRITE)
-                os.set_blocking(proc.stdin.fileno(), False)
-                unsent = memoryview(line)
-            out = bytearray()
-            while ready.get_map():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise WorkerError("worker timed out")
-                for event, _ in ready.select(min(remaining, 86400)):
-                    stream = event.fileobj
-                    if stream == proc.stdin:
-                        try:
-                            unsent = unsent[os.write(event.fd, unsent):]
-                        except BrokenPipeError:
-                            raise WorkerError("worker closed stdin") from None
-                        if not unsent:
-                            ready.unregister(stream)
-                        continue
-                    chunk = os.read(event.fd, 65536)
-                    if not chunk:
+        out = bytearray()
+        while ready.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise WorkerError("worker timed out")
+            for event, _ in ready.select(min(remaining, 86400)):
+                stream = event.fileobj
+                if stream == proc.stdin:
+                    unsent = self._send(unsent)
+                    if not unsent:
                         ready.unregister(stream)
-                        stream.close()
-                        if line is not None and stream == proc.stdout:
-                            raise WorkerError("worker stopped before a complete reply")
-                    elif stream == proc.stderr:
-                        self.stderr.extend(chunk)
-                        del self.stderr[:-8192]
-                    else:
-                        out.extend(chunk)
-                        if len(out) > 16 * 1024 * 1024:
-                            raise WorkerError("worker output exceeds 16 MiB")
-                        if line is not None and b"\n" in chunk:
-                            if unsent or chunk.index(b"\n") != len(chunk)-1:
-                                raise WorkerError("unsolicited worker output")
-                            return out
-            return out
+                    continue
+                chunk = os.read(event.fd, 65536)
+                if not chunk:
+                    ready.unregister(stream)
+                    stream.close()
+                    if line is not None and stream == proc.stdout:
+                        raise WorkerError("worker stopped before a complete reply")
+                elif stream == proc.stderr:
+                    self.stderr.extend(chunk)
+                    del self.stderr[:-8192]
+                else:
+                    out.extend(chunk)
+                    if len(out) > 16 * 1024 * 1024:
+                        raise WorkerError("worker output exceeds 16 MiB")
+                    if line is not None and b"\n" in chunk:
+                        if unsent or chunk.index(b"\n") != len(chunk)-1:
+                            raise WorkerError("unsolicited worker output")
+                        return out
+        return out
 
     def ask(self, case, path, args, experiment, timeout, *, record=True):
         data = request(case, path, args)
         output = self._pump(data, time.monotonic() + timeout)
-        row = reply(output, case, path, args, experiment, record)
+        row = reply(output, case, path, args, experiment, record, self.decoder)
         self.exit_code |= int(row["status"] != "ok")
         return row
 
@@ -179,6 +196,7 @@ class Worker:
         return str(error) + (f"\nworker stderr tail: {tail}" if tail else "")
 
     def close(self):
+        self.ready.close()
         if self.proc.returncode is None:
             try:
                 os.killpg(self.proc.pid, signal.SIGKILL)

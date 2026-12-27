@@ -1,4 +1,4 @@
-"""Offline conversion, elaboration, edit and provenance checks on ASAP7 cell caches."""
+"""Offline conversion, elaboration, edit and provenance checks on ASAP7 or SKY130 cell caches."""
 import argparse
 from hashlib import sha256
 import json
@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from bench.asap7.cdl import FLAVORS, VIEWS
+from bench.pdk.skyfamily import CORNERS
 from models.osdi.build107 import MODULE
 
 FIXTURE = Path(__file__).resolve().parents[2]/'examples/asap7/path.mi'
@@ -27,24 +28,33 @@ def run(*command, error=None):
 def elaborate(pdk, solver, project, flavor, cache):
     cmd = [*pdk, 'cells', '--cache', cache, '--flavor', flavor, project]
     inventory = run(*cmd, '--json')
-    assert len(inventory) == 273 and inventory['MUX2x1'] == ['A', 'B', 'S', 'VDD', 'VSS', 'Y']
     folder = 'all-' + flavor
     # Every unused constructor is deferred, so instantiate one of each.
     manifest = run(*cmd, *inventory, '--name', folder, '--json')
-    mux = manifest['cells']['MUX2x1']
-    assert mux['extracted']['source_ports'] == ['VSS', 'VDD', 'S', 'Y', 'B', 'A']
-    assert mux['schematic']['counts'] == {'m': 10}
-    assert mux['extracted']['counts'] == {'c': 238, 'm': 11, 'r': 195, 'x': 7}
+    if flavor == 'hd':
+        assert len(inventory) == 425
+        assert inventory['nand2_1'] == ['A', 'B', 'VGND', 'VNB', 'VPB', 'VPWR', 'Y']
+        assert sum(c['schematic']['counts']['m'] for c in manifest['cells'].values()) == 8339
+        for cell in ('fill_1', 'conb_1', 'diode_2', 'macro_sparecell'):
+            run(*cmd, cell, error='unsupported hd cell')
+        run(*pdk, 'cells', project, 'inv_1', '--cache', cache, '--flavor', 'lvt', error='unknown sky130 flavor')
+    else:
+        assert len(inventory) == 273 and inventory['MUX2x1'] == ['A', 'B', 'S', 'VDD', 'VSS', 'Y']
+        mux = manifest['cells']['MUX2x1']
+        assert mux['extracted']['source_ports'] == ['VSS', 'VDD', 'S', 'Y', 'B', 'A']
+        assert mux['schematic']['counts'] == {'m': 10}
+        assert mux['extracted']['counts'] == {'c': 238, 'm': 11, 'r': 195, 'x': 7}
     circuit = []
     for i, (cell, pins) in enumerate(inventory.items()):
         circuit.append('net ' + ', '.join(f'n{i}_{p}' for p in pins))
         connections = ', '.join(f'{p}=n{i}_{p}' for p in reversed(pins))
         circuit.append(f'gate{i} = cells.{cell}({connections})')
     deck = project/'all.mi'
-    for view in VIEWS:
+    for view in (('schematic',) if flavor == 'hd' else VIEWS):
         use = f'components cells from "{folder}/{view}.mi"'
         deck.write_text('\n'.join([use, *circuit, 'bias = op()', '']))
-        run(*solver, 'check', deck)
+        for section in (CORNERS if flavor == 'hd' else ('tt',)):
+            run(*solver, 'check', deck, f'cells.process.section={section}')
 
 
 def edits(pdk, solver, project, cache):
@@ -98,16 +108,25 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cache', type=Path)
     parser.add_argument('solver', type=Path)
-    parser.add_argument('model', type=Path)
-    parser.add_argument('--all-flavors', action='store_true')
+    parser.add_argument('model', nargs='?', type=Path, help='pinned CMG 107 module for ASAP7')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--all-flavors', action='store_true')
+    mode.add_argument('--sky130', action='store_true')
     args = parser.parse_args()
-    if sha256(args.model.read_bytes()).hexdigest() != MODULE:
-        parser.error('expected pinned CMG 107 module')
-    solver = [args.solver, '--osdi', args.model]
+    if args.sky130:
+        if args.model:
+            parser.error('omit the OSDI module for SKY130')
+        kit, solver, flavors = 'sky130', [args.solver], ('hd',)
+    else:
+        if not args.model or sha256(args.model.read_bytes()).hexdigest() != MODULE:
+            parser.error('expected pinned CMG 107 module')
+        kit, solver = 'asap7', [args.solver, '--osdi', args.model]
+        flavors = FLAVORS if args.all_flavors else ('rvt',)
     pdk = [args.solver, 'pdk']
     with TemporaryDirectory(prefix='cells µ ') as tmp:
         project = Path(tmp)/'design'
-        run(*pdk, 'init', 'asap7', project, '--all-corners', '--cache', args.cache, '--json')
-        for flavor in FLAVORS if args.all_flavors else ('rvt',):
+        run(*pdk, 'init', kit, project, '--all-corners', '--cache', args.cache, '--json')
+        for flavor in flavors:
             elaborate(pdk, solver, project, flavor, args.cache)
-        edits(pdk, solver, project, args.cache)
+        if not args.sky130:
+            edits(pdk, solver, project, args.cache)

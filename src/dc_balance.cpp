@@ -3,11 +3,11 @@
 
 namespace mirch {
 
-std::unique_ptr<DCBalance> DCBalance::make(const Circuit& c, double rmin, double rmax, int drives) {
+std::unique_ptr<DCBalance> DCBalance::make(const Circuit& c, double rmin, double rmax, bool current_drive) {
     // A weak return can hide in the diagonal of a much stronger wire.
-    // Even without wires, opposing current drives can lose a weak signal.
+    // Even a single current drive can be lost between opposing loads.
     bool contrast = rmin < std::sqrt(std::numeric_limits<double>::epsilon()) * rmax;
-    if (!contrast && drives < 2) return {};
+    if (!contrast && !current_drive) return {};
     // The cut needs every DC current as an oriented pair of terminals.
     for (const auto& d : c.devices) {
         switch (d.kind) {
@@ -24,7 +24,7 @@ std::unique_ptr<DCBalance> DCBalance::make(const Circuit& c, double rmin, double
     // Stop at ideal rails and direct low impedance returns. The first
     // Jacobian screens groups against the actual conductance of the load.
     if (contrast) dc->group = contact_groups(c,false,ContactMode::DCCut);
-    if (dc->group.empty() && drives < 2) return {};
+    if (dc->group.empty() && !current_drive) return {};
     dc->low.resize(c.nodes);
     dc->screen = !dc->group.empty();
     return dc;

@@ -189,6 +189,48 @@ C1 out 0 2f
     run(binary, load.replace("1024", "1e24"), error="E_CONVERGENCE")
 
 
+def small_sources(binary):
+    # The imposed 100 aV is below the voltage equation floor. At 48 V
+    # the pins round to the same binary64 value. Check the voltage, the
+    # current and a separately reconstructed terminal charge.
+    load = """Vcm n 0 48
+Vtiny p n 1e-16
+Rload p n 1
+Cact p n 1p
+.op
+.measure drop v(p,n)
+.measure load i(Vtiny)
+"""
+    run(binary, load, {"drop": 1e-16, "load": -1e-16}, abs_tol=0)
+    bias = subprocess.run([binary, "bias", "-", "Cact", "--json"], text=True, input=load,
+                          capture_output=True, timeout=10, check=True)
+    terminal = json.loads(bias.stdout)["devices"]["Cact"]["terminals"]["p"]
+    if not math.isclose(terminal["q"], 1e-28, rel_tol=1e-10):
+        raise AssertionError(f"incorrect capacitor charge {terminal}")
+    # The imposed offset is unresolved even in the wider representation.
+    run(binary, load.replace("n 0 48", "n 0 1e22"), error="E_CONVERGENCE")
+
+    run(binary, """Vrail in 0 1024
+R1 in b 2
+I1 b 0 4e-16
+.op
+.measure drop v(in,b)
+.measure current i(Vrail)
+""", {"drop": 8e-16, "current": -4e-16}, abs_tol=0)
+
+    # A lone source between opposing resistor currents must reach the
+    # probe, even if that signal is below the ULP of either load.
+    run(binary, """Vpos high 0 2
+Vbias rail 0 1
+Vmeter tap rail 0
+Rneg tap 0 1
+Isignal 0 tap 1e-16
+Rpos high tap 1
+.op
+.measure signal i(Vmeter)
+""", {"signal": 1e-16}, abs_tol=0)
+
+
 def weak_returns(binary):
     # The external divider balances leakage. Getting only the voltage
     # across the 1 mOhm shunt right does not locate either terminal.
@@ -335,6 +377,7 @@ Q1 c b e q
 
 
 def main(binary):
+    small_sources(binary)
     transistor_contacts(binary)
     weak_returns(binary)
     sub_ulp_drops(binary)

@@ -9,6 +9,7 @@ import sys
 
 from reference import diode, mixer, switch
 import regions
+import lines
 
 HERE = Path(__file__).parent
 
@@ -380,6 +381,7 @@ if __name__ == '__main__':
     coherent_drives()
     cutoff()
     regions.check(run, phasor, close)
+    lines.check(run, phasor, close)
     current_scale()
     junction()
     nonlinear()

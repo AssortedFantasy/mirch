@@ -115,6 +115,46 @@ below a 7 mA limit. Order 32 gives 7.4664 mA, within 31 nA of a direct
 quadratic load-line solution at 32,768 phases. The difference comes from
 omitted voltage harmonics. Raising only the quadrature density misses it.
 
+## Does a local spur cancel at the supply?
+
+Two saturated transistors each draw a 25 µA peak second harmonic.
+Each drain connects to the supply through a 50 Ω resistor and a
+[lossless line](../line/README.md). The 2.5 ns difference in flight
+times is half a period at 200 MHz.
+
+```sh
+out/mirch tests/rf/cancellation.cir
+out/mirch tests/rf/cancellation.cir T2.td=3.35n
+```
+
+The [nominal lines](cancellation.cir) cancel the second harmonic at
+`Vdd` to below 1 fA. A 100 ps delay edit raises it to **3.140 µA**,
+over a 1 µA limit. Both runs give 1.25 mV at the right drain. The
+matched source absorbs every return, so each supply current is the
+delayed square-law drain current. The [independent check](lines.py)
+adds the phasors analytically. It also splits one line into thirty
+sections and checks the reduced solve.
+
+Use a four-terminal T card with differential ports. Mirch adds two
+port current unknowns per line at each retained frequency. At DC the
+voltages agree and currents into the two ports sum to zero. At a signed
+frequency f, each incoming wave `V − Z I` equals the other port's
+outgoing `V + Z I` times `exp(−j 2π f td)`. Splitting the cycle count
+into high and low parts before reducing its phase preserves fractional
+turns on long flights for the parsed binary64 inputs.
+
+An ideal voltage drive on an open quarter-wave line has no finite
+steady solution. At exactly 1 Hz and 0.25 s the AC and HB solvers now
+report `E_SINGULAR`. Previously AC used a nonzero floating-point
+cosine at π/2 and returned 1.63 × 10¹⁶ V for a 1 V drive. With 250 MHz
+and 1 ns, decimal conversion introduces a tiny detuning. For line
+phases within four machine epsilons in radians of a quadrant, Mirch
+also tests for singularity at the quadrant and can report `E_LINE_POLE`.
+The answer otherwise uses the original phase. In a reduced nonlinear
+solve the check applies to the passive interior and directly retained
+line stamps. It can miss a pole that depends on several interacting
+delays. Check loss, detuning and waveform stability separately.
+
 ## Time-invariant device laws
 
 The [mixed example](physics.cir) drives three devices at 1 kHz. A 2 mA
@@ -164,7 +204,7 @@ refinement budget allows 12 grids, subject to the memory limits below.
 subharmonics, autonomous oscillation and noise require separate analysis.
 Coincident or unresolved frequencies within the retained rectangle are
 rejected. High-order aliases from outside that rectangle can remain in
-commensurate-tone problems. The solver rejects line and cascade elements.
+commensurate-tone problems. Cascade elements still require AC analysis.
 At most 16,383 signed modes and two million real coefficients are allowed.
 The nonlinear coupled system is limited to 2,048 real coefficients after
 reduction and 128 distinct nonlinear terminals, with further allocation
@@ -302,3 +342,20 @@ All 112 scalar values agreed within 2 pA plus 20 ppm of the ngspice
 value. The worst discrepancy used 9.88% of that budget. Raising the HB
 order from 5 to 9 used at most 7.05%. Halving the maximum transient
 and output steps from 0.5 ps to 0.25 ps used at most 29.62%.
+
+Add `--line` to the same command to drive the drain through 50 Ω and
+a 173 ps, 50 Ω line. The matched driver presents 50 Ω to the transistor
+at all frequencies. Its supply current arrives one flight late. The
+check compares all 112 components with the transient, then compares
+one line and seventeen cascaded sections against a local 50 Ω resistor
+with the predicted phase shift applied to drain current alone.
+
+On the line variants the initial ngspice refinement from 0.5 to 0.25 ps
+moved the CMG second harmonic by up to **1.81 budgets**. The script
+records that shift and refines once more to 0.125 ps, keeping the
+original 2 pA plus 20 ppm limit. The last refinement used at most
+45.2% of a budget. The worst HB difference from that reference was
+15.1%, and increasing HB order from 5 to 9 changed a result by at
+most 7.0%. The largest error against the local resistor plus phase
+shift was 5.63 × 10⁻¹⁹ A. This last comparison checks line handling
+within one engine and shares the transistor evaluation.

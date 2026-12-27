@@ -2,6 +2,7 @@
 
 #include "fourier.hpp"
 #include "tone.hpp"
+#include "../line_phasor.hpp"
 
 namespace mirch::rf {
 struct Mode {
@@ -12,10 +13,17 @@ struct Mode {
 // Keep one representative of each conjugate pair. The k > 0 representative
 // can have negative physical frequency, so omega must retain its sign.
 struct Basis {
-    const int n;
+    int n;
     vector<Mode> modes;
+    struct Line { const Device* device; long double a, z; };
+    vector<Line> lines;
     explicit Basis(const Circuit& c) : n(c.size()) {
         auto& o = c.opt;
+        // Append two port currents per line after the ordinary MNA rows.
+        for (const auto& d : c.devices) if (d.kind == Kind::T) {
+            lines.push_back({&d,flight_turns(o.freq,d.td),flight_turns(o.freq2,d.td)});
+            n += 2;
+        }
         int h = o.harmonics, g = o.harmonics2;
         if (h < 1 || h > 2047 || g < 0 || g > 2047 ||
             !(o.freq > 0) || (g ? !(o.freq2 > 0) : o.freq2 != 0) ||
@@ -136,7 +144,10 @@ inline Vec drive(const Circuit& c, const Basis& b) {
     return rhs;
 }
 
-inline void linear_matrix(const System& sys, const Mode& m, int offset, bool dc, Entries& a) {
+inline void linear_matrix(const System& sys, const Basis& b, int h, int offset, Entries& a,
+                          PoleCheck* pole = nullptr) {
+    bool dc = h == 0;
+    const auto& m = b.modes[h];
     for (auto [r,k,g] : sys.df) {
         if (dc) a.push_back({r,k,g});
         else {
@@ -152,6 +163,11 @@ inline void linear_matrix(const System& sys, const Mode& m, int offset, bool dc,
             a.push_back({offset+2*r,offset+2*k+1,-y});
             a.push_back({offset+2*r+1,offset+2*k,y});
         }
+    }
+    int next = b.n - 2*int(b.lines.size());
+    for (auto [d,first,second] : b.lines) {
+        line_phasor(*d,next,next+1,m.k*first+m.l*second,{a,offset,dc,pole});
+        next += 2;
     }
 }
 

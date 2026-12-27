@@ -133,3 +133,23 @@ extended contact grid, 3,151 cases passed and 161 reported unresolved
 residuals, including all four inaccurate cases above. All 396 ordinary
 contacts and 600 ordinary meshes still passed. Reciprocal errors can
 survive this check. A deep null may also produce an explicit failure.
+
+### Proving a null without a cut vertex
+
+In the failed bridge trial, node 4 and its neighbors form a set without
+an incident drive. Ignore internal edges for a moment. Node 4 has no
+outside connections. Nodes 2 and 3 have identical outside connections,
+including resistor values. Tie the three voltages together. The merged
+equation sets the sum of two identical currents to zero, so each vanishes.
+All internal currents also vanish. This common voltage solves every
+original equation. An undriven port counts as a resistor to its return.
+
+After unsuccessful refinement, the [balance check](../../src/port_balance.hpp)
+looks for this property in a passive RC network. It restores the equal
+voltages and zero internal waves, then repeats the full residual check.
+A difference of one representable step in an exterior resistance or
+capacitance defeats the equality test. The method can miss other exact
+nulls. Run `python3 bench/ports/mesh.py --bridges --show` to check all
+2,048 trials. All passed with this correction, including the perturbed
+circuits. With the nested reference fix the wide sweep passed 3,437 of
+3,600 trials before and after the correction.

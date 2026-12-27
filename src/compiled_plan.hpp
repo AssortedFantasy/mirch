@@ -108,7 +108,7 @@ public:
 
 // Stamp a single PhysicsDeviceData device into DeviceOutput (used by legacy stamp() / AC / checks).
 void stamp_physics_device(const Device& d, double temp_c, const Vec& x, double time,
-                          DeviceOutput& s, Vec* currents, const double* voltage_drop = nullptr);
+                          DeviceOutput& s, Vec* currents, const struct DCNodes* wide = nullptr);
 
 // Compute exact analytic dQ/dt for one PhysicsDeviceData at (x, time).
 void physics_device_dq_dt(const Device& d, double temp_c, const Vec& x, double time, Vec& dq_dt);

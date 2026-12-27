@@ -63,12 +63,13 @@ device. The low part of each restored node update survives in the wider
 [DC voltages](#small-voltage-drops-on-high-rails).
 
 This path covers the unshunted DC equations for R, C, L, K, V, I, E,
-G, ordinary diodes and Level 1 MOS. Multiple current drives also enable compensated
-node sums without grouping. A resistor range greater than 2²⁶ triggers
-a search for weak returns. Groups stop at fixed voltage references,
-resistors no stronger than a direct return and bridges over 2²⁶ times
-a neighboring wire's resistance. The first Jacobian must also show a
-common response below about √ε of the internal conductance scale.
+G, ordinary diodes and Level 1 MOS. A nonzero current drive also
+enables compensated node sums without grouping. A resistor range
+greater than 2²⁶ triggers a search for weak returns. Groups stop at
+fixed voltage references, resistors no stronger than a direct return
+and bridges over 2²⁶ times a neighboring wire's resistance. The first
+Jacobian must also show a common response below about √ε of the
+internal conductance scale.
 These are conditioning heuristics. A circuit with several nested
 conductance scales can still hide a weak return.
 
@@ -78,6 +79,16 @@ with a leakage bridge. A first attempt merging both shunts into one
 group missed nine cases. Splitting at weak bridges passed all 84, versus
 2 before the change. Every node must agree within 0.1 pV or 1e−10
 relative, whichever is larger. The cases informed the algorithm.
+
+A separate draw used two to five shunts with unequal returns, leakage
+links, positive and negative excitations and shuffled card order.
+Before examining these circuits the revised solver passed 100/100
+versus 1/100 on the original build. Try another seed or change the
+generator to include several nested levels of coupling.
+
+```sh
+python3 bench/verify/dc_returns.py out/mirch --seed 714818
+```
 
 ## Small voltage drops on high rails
 
@@ -101,12 +112,20 @@ through 2 Ω requires 8 fV. With a 64-bit significand the spacing just below
 imbalance. Binary128 recovers 8 fV. Both voltages round to 1,024 V in JSON.
 Subtracting those loses the entire drop and implies 4 fA imbalance.
 
-The spacing calculation bounds rounding of this single known drop.
-It gives no general forward-error guarantee. Residuals within tolerance
-can pass without refinement. The `bias` command preserves the extra
-voltage bits when re-evaluating each device. A temporary shunt stage can
-also refine its initial guess. The next solve starts from the rounded
-voltages. CMG receives source-relative electrical voltages. Explicit 107
+An absolute 1 fA or 1 pV floor can exceed the entire input. At the
+unshunted DC solution Mirch also checks driven KCL rows against the
+sum of their absolute terminal currents and a floating voltage source
+against its nonzero imposed offset, both to √ε relative (about 1.49e−8).
+The tests include a 400 aA drive, a 100 aV offset on a 48 V rail and
+a 100 aA signal between two opposing 1 A loads. Even binary128 cannot
+resolve the same offset on a 10²² V rail. Mirch reports a failed solve.
+
+These local checks give no general forward-error guarantee. A weak
+current in a node with many large currents can still evade detection.
+
+The `bias` command preserves the extra voltage bits when re-evaluating
+each device. A temporary shunt stage can also refine its initial guess.
+The next solve starts from the rounded voltages. CMG receives source-relative electrical voltages. Explicit 107
 contact drops retain their own reference.
 
 A 10 µΩ extracted resistor near 0.7 V has an 11.1 pA current grid in

@@ -4,6 +4,7 @@ from fractions import Fraction
 import argparse
 import json
 import math
+import random
 import subprocess
 
 
@@ -30,6 +31,26 @@ R4 c 0 1e12
 R5 d 0 1e13
 R6 {terminals} 1e{power}
 """
+
+
+def islands(seed):
+    """Randomly oriented drives and leakage links between 2–5 shunts."""
+    rng = random.Random(seed)
+    for index in range(100):
+        cards = []
+        for i in range(rng.randrange(2, 6)):
+            cards += [
+                f"R{i} a{i} b{i} 1e{rng.randint(-4, 1)}",
+                f"Rr{i} a{i} 0 {rng.randint(1, 4)}e{rng.randint(10, 14)}",
+                f"Rd{i} b{i} 0 {rng.randint(1, 4)}e{rng.randint(10, 14)}",
+                f"I{i} a{i} b{i} {rng.randint(-4, 4)}e{rng.randint(-2, 0)}",
+            ]
+            if i:
+                cards.append(f"Rb{i} b{i} a{rng.randrange(i)} {rng.randint(1, 4)}e{rng.randint(10, 14)}")
+        if index % 2:
+            cards.append("Iref 0 a0 1e-13")
+        rng.shuffle(cards)
+        yield "\n".join(cards) + "\n"
 
 
 def oracle(deck):
@@ -66,9 +87,11 @@ def oracle(deck):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mirch")
+    parser.add_argument("--seed", type=int, help="Draw 100 linked networks in place of the 84 fixed cases")
     args = parser.parse_args()
     failed = 0
-    for number, network in enumerate(networks(), 1):
+    cases = networks() if args.seed is None else islands(args.seed)
+    for number, network in enumerate(cases, 1):
         expected = oracle(network)
         deck = network + ".op\n" + "".join(f".measure m{k} v({k})\n" for k in expected)
         proc = subprocess.run([args.mirch, "--generic", "-"], input=deck, text=True,

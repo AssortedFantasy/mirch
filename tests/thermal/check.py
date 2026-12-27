@@ -240,6 +240,48 @@ Ycase R1 rth=200
     close("temperature", rows["b"]["value"], .1, 1e-12)
 
 
+def nearly_isothermal():
+    # Independently heated 20 K case. Rounding two rises before subtraction
+    # loses even a resolvable 1 pW at a good thermal contact.
+    base = """V1 in 0 1
+Rhot in 0 1 rth=1
+"""
+    for r in (1e3, 1e12):
+        deck = base+f"""Rquiet in 0 {r} rth=.01
+Ycase Rhot Rquiet rth=20
+.op
+.measure diff v(@Rquiet[dt],@Ycase[dt])
+"""
+        row = run(deck)
+        close("contact rise", row["results"]["diff"]["value"], .01/r, 1e-17)
+        bias = run(deck, "bias", "--json")["devices"]["Rquiet"]
+        close("quiet power", bias["heat"], 1/r, 1e-15)
+    # The two drops must use the same heat. The diode law and stored
+    # energy must still see the full junction temperature above ambient.
+    deck = base+"""Iq 0 q 10u
+Dquiet q 0 d
+.model d d rth=.01 cth=1m cj0=20p
+Ypad Dquiet rth=.02 cth=10
+Ycase Rhot Ypad rth=20
+.op
+.measure v v(q)
+.measure junction v(@Dquiet[dt],@Ypad[dt])
+.measure pad v(@Ypad[dt],@Ycase[dt])
+"""
+    rows = run(deck)["results"]
+    rise = 20.
+    for _ in range(8):
+        p = SENSE*volts(SENSE,rise)
+        rise = 20+20.03*p
+    close("forward voltage", rows["v"]["value"], volts(SENSE,rise), 1e-10)
+    close("junction rise", rows["junction"]["value"], .01*p, 1e-17)
+    close("pad rise", rows["pad"]["value"], .02*p, 2e-17)
+    bias = run(deck, "bias", "--json")["devices"]
+    for device in ("Dquiet", "Ypad"):
+        close("power", bias[device]["heat"], p, 1e-15)
+    close("charge", bias["Dquiet"]["terminals"]["p"]["q"], 20e-12*volts(SENSE,rise), 1e-20)
+
+
 if __name__ == "__main__":
     hierarchy()
     transfer()
@@ -247,3 +289,4 @@ if __name__ == "__main__":
     invalid()
     inspect()
     units()
+    nearly_isothermal()

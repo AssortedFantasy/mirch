@@ -94,7 +94,8 @@ struct Problem {
     DCNodes* refined = nullptr;
     bool wide_result = false;
     double rmin = infinity, rmax = 0;
-    int drives = 0;
+    bool current_drive = false;
+    vector<std::pair<int,double>> driven;
     vector<const Device*> ic, inductors, diodes, bipolars, physics_devs, mos;
     vector<bool> fixed_current;
     struct Capacitor {
@@ -112,12 +113,22 @@ struct Problem {
                 rmin = std::min(rmin,d.value);
                 rmax = std::max(rmax,d.value);
                 break;
-            case Kind::I:
-                ++drives;
+            case Kind::I: {
+                if (given || d.pin[0] == d.pin[1]) break;
+                double amps = std::abs(d.source.at(0,d.value));
+                if (!amps) break;
+                current_drive = true;
+                if (d.pin[0] >= 0) driven.emplace_back(d.pin[0],amps);
+                if (d.pin[1] >= 0) driven.emplace_back(d.pin[1],amps);
                 break;
-            case Kind::V:
-                network.join(d, d.source.at(0, d.value), given ? slope(d.source) : 0);
+            }
+            case Kind::V: {
+                double volts = d.source.at(0,d.value);
+                network.join(d,volts,given ? slope(d.source) : 0);
+                if (!given && d.pin[0] >= 0 && d.pin[1] >= 0 && volts)
+                    driven.emplace_back(d.branch,std::abs(volts));
                 break;
+            }
             case Kind::L:
                 if (given) {
                     if (fixed_current.empty()) fixed_current.resize(c.size());
@@ -456,7 +467,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
     NodalLinear linear;
     if (!p.diodes.empty() || !p.physics_devs.empty()) linear.prepare(p.c);
     std::unique_ptr<DCBalance> dc;
-    if (!p.given && !shunt) dc = DCBalance::make(p.c,p.rmin,p.rmax,p.drives);
+    if (!p.given && !shunt) dc = DCBalance::make(p.c,p.rmin,p.rmax,p.current_drive);
     Vec scale, dx, previous, rest;
     const bool direct = (use_compiled_plan(p.c) && shunt == 0 && !p.given && p.inductors.empty() && p.dynamic.empty());
     std::unique_ptr<CompiledPlan> plan;
@@ -471,6 +482,16 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
         if (packed) plan->evaluate_direct(x, 0, 0, s, &scale, false);
         else p.evaluate(x, s, shunt, scale, dc.get());
         auto residual = worst(p, x, s, scale);
+        // A fixed absolute tolerance must not accept the loss of an
+        // entire source. Compare a floating voltage constraint to its
+        // imposed offset, and a driven KCL row to its actual flows.
+        // Divide before applying the relative tolerance for tiny inputs.
+        if (!shunt) for (auto [row,signal] : p.driven) {
+            bool amps = row < p.c.nodes;
+            double reference = amps ? std::max(signal,scale[row]) : signal;
+            double ratio = std::abs(s.f[row]/reference)/std::sqrt(std::numeric_limits<double>::epsilon());
+            if (ratio > residual.scaled) residual = {row,ratio,s.f[row],amps};
+        }
         if (dc) for (int k : dc->roots) {
             double limit = 1e-15 + 1e-10*dc->magnitude[k];
             double ratio = std::abs(dc->external[k])/limit;

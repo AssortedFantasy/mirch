@@ -1,4 +1,4 @@
-"""Generate switched level-1 CMOS with Miller feedback, an RC grid or coupled ladders."""
+"""Generate sparse solver trials, including switching loads on a stitched power grid."""
 import argparse
 import random
 
@@ -52,7 +52,40 @@ def clamps(n):
     yield '.measure charge i(Vdd) integral'
 
 
+def planes(n, strap=False):
+    """Horizontal and vertical metal planes with missing vias and a pulsed point load."""
+    if n < 2:
+        raise ValueError('the planes family needs at least two rows and columns')
+    load = n*n-1
+    yield 'Vdd supply 0 1'
+    yield 'Rdriver supply y0 .1'
+    yield f'Iload z{load} 0 pwl(0 0 100p 0 200p .08 1n .08 1.1n 0)'
+    for i in range(n*n):
+        row, col = divmod(i,n)
+        if col:
+            yield f'Rh{i} y{i-1} y{i} .08'
+        if row:
+            yield f'Rv{i} z{i-n} z{i} .11'
+        if row == 0 or col == n-1 or (7*row+3*col)%13:
+            yield f'Rvia{i} y{i} z{i} .04'
+        yield f'Ch{i} y{i} 0 {18/n/n:.17g}p'
+        yield f'Cv{i} z{i} 0 {22/n/n:.17g}p'
+    if strap:
+        yield 'Rfeed y0 tap .09'
+        yield f'Rstrap tap z{load} .16'
+        yield 'Cdecap tap 0 3p'
+    yield '.tran to=2n maxstep=40p rtol=.001 atol=.00001'
+    yield '.measure contact v(y0) at=1n'
+    yield f'.measure sample v(z{load}) at=1n'
+    yield f'.measure minimum v(z{load}) min'
+    yield f'.measure final v(z{load}) at=2n'
+    yield '.measure charge i(Vdd) integral'
+
+
 def deck(family, n):
+    if family == 'planes':
+        yield from planes(n)
+        return
     if family == 'clamps':
         yield from clamps(n)
         return
@@ -89,7 +122,10 @@ def deck(family, n):
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('family', choices=['chain', 'miller', 'mesh', 'bus', 'clamps'])
+    p.add_argument('family', choices=['chain', 'miller', 'mesh', 'bus', 'clamps', 'planes'])
     p.add_argument('size', type=int)
+    p.add_argument('--strap', action='store_true', help='add the extra path on the planes trial')
     args = p.parse_args()
-    print('\n'.join(deck(args.family, args.size)))
+    if args.strap and args.family != 'planes':
+        p.error('--strap requires the planes family')
+    print('\n'.join(planes(args.size, True) if args.strap else deck(args.family, args.size)))

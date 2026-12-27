@@ -37,17 +37,26 @@ pair = ["--port", "tx,0,50", "--port", "rx,0,50"]
 q = run(line, *pair)
 # At a quarter wave the input impedance is 75^2 / 50 ohms.
 check(q["points"][0]["s"], [[5/13, -12j/13], [-12j/13, 5/13]])
-assert q["stats"]["factors"] == 1
+# An extra trial factor can test a possible pole at a rounded multiple
+# of a quarter wave. Away from one, both drives share a single factor.
+assert run(line, *pair, "--freq", "125Meg")["stats"]["factors"] == 1
+# The cable *without* its two port loads is singular at a half wave.
+half = run(line, *pair, "--freq", "500Meg")
+check(half["points"][0]["s"], [[0,-1],[-1,0]])
 
 # An ideal matched cable is nonsingular even at integer half wavelengths.
 for sign in (1, -1):
     near = "tx,0,75" if sign == 1 else "0,tx,75"
     row = run(line, "--port", near, "--port", "RX,0,75", "--linear", "250Meg", "1G", "4")
-    assert row["stats"]["factors"] <= 4
+    # Binary-exact delays give the same responses without detuning tests.
+    exact = run(line.replace("1n","0.25"), "--port", near, "--port", "RX,0,75",
+                "--linear", "1", "4", "4")
+    assert exact["stats"]["factors"] <= 4
     assert [p["hz"] for p in row["points"]] == [250e6, 500e6, 750e6, 1e9]
-    for point in row["points"]:
+    for point, binary in zip(row["points"], exact["points"]):
         delay = sign * cmath.exp(-1j*math.tau*point["hz"]*1e-9)
         check(point["s"], [[0, delay], [delay, 0]])
+        check(binary["s"], [[0,delay],[delay,0]])
 
 # Different references meet through a series impedance. Check normalization
 # on both sides and on an out-of-order repeated frequency request.
@@ -111,3 +120,20 @@ check(cut["points"][0]["s"], [[-49/51,0,0], [0,1/3,0], [0,0,(1-u)/(1+u)]])
 assert cut["stats"]["method"] == "ac-waves-local"
 joined = run("Rlo r 0 1k\n"+isolated, "--port", "p,0,50", "--port", "p,q,50", "--port", "q,r,50")
 assert abs(complex(*joined["points"][0]["s"][1][0])) > 1e-6
+
+# Balanced bridge without a cut vertex. The two midpoints, and therefore
+# the sense tap between them, have the same voltage under input drive.
+bridge = """R1 src a 25
+R2 src b 25
+R3 a 0 25
+R4 b 0 25
+R5 a tap 25
+R6 b tap 100
+.ac freq=1Meg
+"""
+probes = ["--port", "src,0,50", "--port", "tap,a,50"]
+check(run(bridge, *probes)["points"][0]["s"], [[-1/3,0],[0,-7/17]])
+# Rational reference from bench/ports/mesh.py --bridges --case 259.
+edited = run(bridge, *probes, "R3.r=25.000001")["points"][0]["s"]
+for i in (0,1):
+    assert abs(complex(*edited[i][1-i]) + 7.843137136485968e-10) < 2e-16, edited

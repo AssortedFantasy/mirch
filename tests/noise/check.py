@@ -108,7 +108,51 @@ Signal = mag(tone.v(src, out))
     assert list(native["results"]) == ["noise"]
 
 
+def check_cross():
+    args = ("--input", "Vsig", B / "bridge.cir", "--contributors", "--cross", "LEFT", "right")
+    baseline = run(*args)
+    opposite = run(*args, "coupling=-.01")
+    # Both per-source powers and signal gains match. The correct intervention
+    # differs because the disturbance changes sign on only one arm.
+    assert baseline["results"] == opposite["results"]
+    assert baseline["stats"] == run(*args[:-3])["stats"]
+    for sign, data in ((1, baseline), (-1, opposite)):
+        x = data["cross"][0]
+        assert (x["unit"], x["first"], x["second"]) == ("V^2/Hz", "left", "right")
+        scale = 4*K*T*1000/(1+(.1*math.tau)**2)
+        close(x["points"][0]["real"], sign*100*scale)
+        close(x["points"][0]["difference_psd"], (2+100*(1-sign)**2)*scale)
+    changed = run(*args, "--cross", "right", "left", "Cb.c=2n", "--band", 1, "1Meg", 9,
+                  "--ask", "diff v(a,b) mag")
+    for xy, yx, diff in zip(*(pair["points"] for pair in changed["cross"]),
+                            changed["results"]["diff"]["points"], strict=True):
+        w = math.tau*xy["hz"]
+        target = 4*K*T*1000*100 / ((1+1j*w*1e-6)*(1-1j*w*2e-6))
+        close(xy["real"], target.real)
+        close(xy["imag"], target.imag)
+        close(xy["imag"], -yx["imag"])
+        close(xy["difference_psd"], diff["output_psd"])
+    # Independent channel noise is still observable below one ULP of the
+    # common-mode powers. Subtracting the printed powers gives zero.
+    huge = (B / "bridge.cir").read_text().replace(".01", "1Meg")
+    data = run("--input", "Vsig", "--cross", "left", "right", "-", deck=huge)
+    x = data["cross"][0]["points"][0]
+    close(x["difference_psd"], 2*scale)
+    assert x["real"] == data["results"]["left"]["points"][0]["output_psd"]
+    for flags in (("--cross", "left", "right"), ("--observe", "left"), ("--cross", "foo", "right")):
+        assert run(*args, *flags, code=3)["error"]["code"] == "E_NOISE_PROBE"
+    flat = run("--input", "V1", "--cross", "noise", "noise", "--band", 10, 100, 3, B / "divider.cir")
+    assert flat["stats"]["solves"] == 2 and len(flat["cross"][0]["points"]) == 3
+    assert all(p["difference_psd"] == 0 for p in flat["cross"][0]["points"])
+    typed = ("--input", "drive", ROOT / "examples/filter.mi", "--experiment", "bandwidth",
+             "--ask", "branch = mag(tone.i(drive.p))", "--observe", "amplitude", "--observe", "branch")
+    x = run(*typed, "--cross", "branch", "amplitude")["cross"][0]
+    assert x["unit"] == "A*V/Hz" and "difference_psd" not in x["points"][0]
+    assert run(*typed, "--cross", "Branch", "amplitude", code=3)["error"]["code"] == "E_NOISE_PROBE"
+
+
 def test():
+    check_cross()
     check_frontend()
     result = run("--input", "v1", "--band", 1, "100k", 501, "--contributors", B / "divider.cir")
     t = result["results"]["noise"]

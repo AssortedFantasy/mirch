@@ -221,7 +221,7 @@ def install(args, kit):
                      "bench/asap7/cdl.py", "bench/asap7/files.sha256",
                      "bench/academic/convert.py", "bench/academic/files.sha256",
                      "bench/ihp/build.py", "bench/ihp/sg13.py",
-                     "bench/pdk/sky130.py", "bench/pdk/files.sha256",
+                     "bench/pdk/sky130.py", "bench/pdk/skyhd.py", "bench/pdk/files.sha256",
                      "bench/pdk/skyfamily.py", "bench/pdk/skyfamily.sha256"):
             (stage/name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT/name, stage/name)

@@ -1,5 +1,7 @@
 #include "scattering.hpp"
 #include "port_reference.hpp"
+#include "line_phasor.hpp"
+#include "port_balance.hpp"
 #include "physics_models.hpp"
 
 #include <cmath>
@@ -48,11 +50,15 @@ void validate(const Circuit& c, const vector<WavePort>& ports) {
 vector<Phasor> point(const Circuit& c, const vector<WavePort>& ports, AcSweep& sweep, Stats& stats) {
     // Apply terminations only after linearizing the original, unloaded DC
     // operating point. Reuse the same device derivatives for the whole sweep.
-    const int base = sweep.assemble(c,stats);
+    PoleCheck pole;
+    const int base = sweep.assemble(c,stats,nullptr,&pole);
     if (ports.size() > size_t(std::numeric_limits<int>::max()/2 - base))
         throw Error("E_AC_SIZE", "Too many port variables for the AC matrix.");
     const int count = int(ports.size());
     for (int i=0; i<count; ++i) terminate(sweep.matrix,base+i,ports[i]);
+    // An open line may be singular at a cardinal angle, even though the
+    // terminated measurement is perfectly well posed there.
+    pole.verify(sweep.matrix,2*(base+count),stats);
     AcDrives drives(c, sweep.matrix, *sweep.factor);
     vector<Phasor> s(size_t(count)*count);
     Vec x(2*(base+count));
@@ -62,7 +68,9 @@ vector<Phasor> point(const Circuit& c, const vector<WavePort>& ports, AcSweep& s
         if (p >= 0) x[2*p] = 1/z;
         if (n >= 0) x[2*n] = -1/z;
         x[2*(base+j)] = 1;
-        auto tail = drives.solve(x,stats,true);
+        auto tail = drives.solve(x,stats,true,[&](int bad, Vec& high, Vec& low) {
+            return balance_null(c,ports,j,bad,high,low);
+        });
         for (int i=0; i<count; ++i) {
             // One volt incident. Normalize each voltage wave by sqrt(Z)
             // before taking the ratio, even with unequal references.

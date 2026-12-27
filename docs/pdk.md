@@ -159,6 +159,44 @@ original pin lists in two other simulators.
   `cells.json` against those inputs offline. `pdk verify` alone checks
   only the process. Both views retain the source license.
 
+### Keep the body terminals on SKY130 HD
+
+Use the same command with a verified SKY130 project to obtain a
+schematic library. The example connects two supplies to a level shifter
+and checks whether a pulse returns low before 6 ns.
+
+```sh
+m=out/models/mirch
+"$m" pdk init sky130 out/shift --all-corners --fetch
+"$m" pdk cells out/shift lpflow_lsbuf_lh_isowell_tap_1 --fetch
+"$m" pdk cells out/shift lpflow_lsbuf_lh_isowell_tap_1 --verify
+cp examples/mi/sky130/shift.mi out/shift/
+"$m" inspect out/shift/shift.mi dut.X5
+"$m" run out/shift/shift.mi
+```
+
+Read the body of `dut.X5`. It connects to `LOWLVPWR` even though `VPB`
+is available. Moving it to `VPB` shifts the rising edge by only 2 ps
+but loses the falling edge entirely in this window.
+[Try the wiring change and a startup test](../examples/mi/sky130/shift.md).
+
+The [HD reader](../bench/pdk/skyhd.py) supports **425 MOS schematics**
+at the [pinned SkyWater revision](https://github.com/google/skywater-pdk-libs-sky130_fd_sc_hd/tree/ac7fb61f06e6470b94e8afdf7c25268f62fbd7b1).
+It rejects nine empty fill or tap definitions, `diode_2`, `conb_1`
+and `macro_sparecell`. Omit cell names to list the supported pins.
+Use `components hd from "cells-hd/schematic.mi"` and
+`hd.process.section=fs` with an all-corners project. The high-density
+library has no extracted view in this adapter. It keeps the X instance
+names and replaces `#` in internal node names with `_hash`.
+
+The first `pdk cells --fetch` here downloads a roughly 78 MiB archive.
+The reader verifies it and keeps just `LICENSE` and the 437 SPICE files
+under `hd/` in the SKY130 process cache. For offline setup place the
+unmodified upstream tree there. The reader checks the sorted list of
+file names and hashes against the same pin in both cases. The
+generated library includes the license, the source revision and the
+wrapper defaults used when converting geometry.
+
 ## Bring your own electrical library
 
 When an existing library already uses supported SPICE cards, skip the

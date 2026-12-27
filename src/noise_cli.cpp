@@ -13,8 +13,9 @@ namespace mirch {
 namespace {
 constexpr auto usage = "usage: mirch --noise --input SOURCE [--band LO_HZ HI_HZ POINTS] "
     "[--kelvin T] [--mute-noise RNAME] [--inject-current-noise INAME A_PER_SQRT_HZ] "
-    "[--contributors] [--sampled] [--mi|--legacy] [--experiment NAME] "
-    "[--ask MEASUREMENT] [--observe NAME] AC_DECK [NAME=VALUE ...]";
+    "[--contributors] [--cross FIRST SECOND] [--sampled] [--mi|--legacy] [--experiment NAME] "
+    "[--ask MEASUREMENT] [--observe NAME] AC_DECK [NAME=VALUE ...]\n"
+    "       mirch noise AC_DECK --difference FIRST SECOND LAG [--difference ...] [--kelvin T]";
 
 void strings(std::ostream& out, const vector<string>& names) {
     out << '[';
@@ -35,6 +36,26 @@ int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats) 
     if (req.contributors) {
         out << ",\"sources\":";
         strings(out,data.sources);
+    }
+    if (!data.cross.empty()) {
+        out << ",\"cross\":[";
+        for (size_t i=0;i<data.cross.size();++i) {
+            const auto& pair=data.cross[i];
+            const auto& a=data.traces[pair.first];
+            const auto& b=data.traces[pair.second];
+            out << (i?",":"") << "{\"first\":" << json(a.name) << ",\"second\":" << json(b.name)
+                << ",\"unit\":" << json(a.unit==b.unit ? a.unit+"^2/Hz" : a.unit+"*"+b.unit+"/Hz")
+                << ",\"points\":[";
+            for (size_t k=0;k<data.hz.size();++k) {
+                out << (k?",":"") << "{\"hz\":" << data.hz[k]
+                    << ",\"real\":" << pair.psd[k].real() << ",\"imag\":" << pair.psd[k].imag();
+                if (!pair.difference_psd.empty())
+                    out << ",\"difference_psd\":" << pair.difference_psd[k];
+                out << '}';
+            }
+            out << "]}";
+        }
+        out << ']';
     }
     out << ",\"results\":{";
     for (size_t k=0;k<data.traces.size();++k) {
@@ -88,11 +109,46 @@ int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats) 
     return complete ? 0 : 1;
 }
 
+int differences(const BoundCase& bound,const vector<std::array<string,3>>& args,double kelvin) {
+    vector<NoiseDifference> pairs;
+    const auto& c=bound.circuit();
+    auto probe=[&](const string& name) {
+        const auto& q=c.queries[bound.observation(name)];
+        if (q.metric!=Metric::Mag || q.current)
+            throw Error("E_NOISE_PROBE",name+" must be an AC voltage magnitude observation.");
+        return q;
+    };
+    for (const auto& [x,y,lag]:args)
+        pairs.push_back({probe(x),probe(y),bound.quantity(lag,mi::time_dim,"sample lag")});
+    Stats stats;
+    auto result=noise_differences(c,kelvin,pairs,stats);
+    bool complete=true;
+    std::ostringstream out;
+    out << std::setprecision(17) << "{\"resistor_kelvin\":" << kelvin
+        << ",\"unit\":\"V\",\"differences\":[";
+    for (size_t i=0;i<pairs.size();++i) {
+        const auto& pair=pairs[i];
+        out << (i?",":"") << "{\"first\":" << json(pair.first.name)
+            << ",\"second\":" << json(pair.second.name) << ",\"lag_s\":" << pair.lag;
+        if (result[i]) out << ",\"status\":\"ok\",\"rms\":" << *result[i];
+        else {
+            out << ",\"status\":\"unbounded_white_noise\",\"rms\":null";
+            complete=false;
+        }
+        out << '}';
+    }
+    out << "],\"status\":" << json(complete?"ok":"incomplete") << ",\"stats\":{\"method\":"
+        << json(stats.method) << ",\"factors\":" << stats.factors << ",\"solves\":" << stats.solves << "}}\n";
+    if (!(std::cout << out.str() << std::flush)) return 3;
+    return complete ? 0:1;
+}
+
 int run(int argc,char** argv) {
     NoiseRequest request;
     InputSpec input;
     vector<std::pair<string,string>> extra;
     vector<string> observations;
+    vector<std::array<string,3>> pairs;
     std::optional<std::array<string,3>> range;
     std::optional<string> kelvin;
     for (int i=1;i<argc;++i) {
@@ -104,6 +160,8 @@ int run(int argc,char** argv) {
         string arg=argv[i];
         if (arg=="--input" && request.input.empty()) request.input=next();
         else if (arg=="--observe") observations.push_back(next());
+        else if (arg=="--difference") pairs.push_back({next(),next(),next()});
+        else if (arg=="--cross") request.cross.push_back({next(),next()});
         else if (arg=="--band" && !range) range=std::array{next(),next(),next()};
         else if (arg=="--kelvin" && !kelvin) kelvin=next();
         else if (arg=="--mute-noise") request.mute_resistors.push_back(next());
@@ -115,7 +173,11 @@ int run(int argc,char** argv) {
         else if (arg.starts_with("--")) throw Error("E_OPTION",usage);
         else input.argument(arg);
     }
-    if (input.path.empty() || request.input.empty()) throw Error("E_OPTION",usage);
+    if (input.path.empty() || (request.input.empty() && pairs.empty())) throw Error("E_OPTION",usage);
+    if (!pairs.empty() && (!request.input.empty() || range || !observations.empty() ||
+        !request.cross.empty() || !request.mute_resistors.empty() || request.contributors ||
+        request.sampled_only || !extra.empty()))
+        throw Error("E_OPTION","Use --difference separately from spectral noise options.");
     BoundCase bound(input);
     bound.require_primitive("noise");
     const auto& c=bound.circuit();
@@ -130,6 +192,7 @@ int run(int argc,char** argv) {
                         bound.quantity(count,mi::scalar_dim,"--band count"),true,"E_NOISE_FREQ");
     }
     if (kelvin) request.resistor_kelvin=bound.quantity(*kelvin,mi::scalar_dim,"--kelvin");
+    if (!pairs.empty()) return differences(bound,pairs,request.resistor_kelvin.value_or(c.opt.temp_c+273.15));
     std::set<int> selected;
     for (const auto& name : observations) {
         int i=bound.observation(name);

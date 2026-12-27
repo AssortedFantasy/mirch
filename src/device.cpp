@@ -226,10 +226,7 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
         mos(s, currents, d, x, wide, dc);
         break;
     case Kind::Physics:
-        // A thermal case has no electrical voltage drop. Its first two
-        // variables are absolute temperature rises, even on a refined solve.
-        stamp_physics_device(d, c.opt.temp_c, x, physics_time, s, currents,
-                             wide && d.physics && d.physics->model != &thermal_case_model() ? &v : nullptr);
+        stamp_physics_device(d, c.opt.temp_c, x, physics_time, s, currents, wide);
         break;
     }
 }

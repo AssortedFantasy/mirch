@@ -1,0 +1,19 @@
+* Two equal drain currents arrive 180 degrees apart at 200 MHz.
+Vdd supply 0 1
+Vgate gate 0 tone(.65 .1 100Meg 20)
+R1 supply a 50
+T1 a 0 left 0 z0=50 td=750p
+M1 left gate 0 0 n w=1u l=1u
+R2 supply b 50
+T2 b 0 right 0 z0=50 td=3.25n
+M2 right gate 0 0 n w=1u l=1u
+.model n nmos (level=1 vto=.45 kp=.01)
+.hb freq=100Meg harmonics=3 rtol=1e-7
+.measure draw i(Vdd) real
+.measure fundamental_real i(Vdd) real k=1
+.measure fundamental_imag i(Vdd) imag k=1
+.measure second_real i(Vdd) real k=2
+.measure second_imag i(Vdd) imag k=2
+.measure second i(Vdd) mag k=2
+.measure local v(right) mag k=2
+.end

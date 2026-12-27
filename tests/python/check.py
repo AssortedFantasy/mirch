@@ -127,6 +127,9 @@ experiment forced {
                         base.ask()
                 with self.assertRaisesRegex(RuntimeError, "closed"):
                     base.ask()
+        with study("large", mirch=FAKE, generic=True, timeout=5) as base:
+            self.assertTrue(base.edit("R.r", "1" * 160000).ask().complete)
+            self.assertTrue(base.ask().complete)
         with study("module", mirch=FAKE, osdi="custom module.osdi", record=True) as base:
             module = base.ask().row["record"]["osdi"]
             self.assertEqual(module["path"], str(Path("custom module.osdi").absolute()))
