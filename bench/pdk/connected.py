@@ -298,7 +298,11 @@ def worker(args):
     result = execute(net, source, getattr(args, engine).resolve(), ng)
     result['quantities'] = quantities(net, result['values'])
     result['worker_kib'] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    result['simulator_kib'] = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    # Each worker launches exactly one simulator. Child CPU includes
+    # all its threads and excludes Python deck generation and reporting.
+    child = resource.getrusage(resource.RUSAGE_CHILDREN)
+    result['simulator_kib'] = child.ru_maxrss
+    result['simulator_cpu_s'] = child.ru_utime + child.ru_stime
     print(json.dumps(result, allow_nan=False))
 
 
@@ -381,7 +385,13 @@ def main(args):
         }
 
     hashes = identity()
-    output = dict(sha256=hashes, command=sys.argv, cases={})
+    # Enough context to explain contention without publishing a host identity.
+    environment = dict(
+        python=sys.version.split()[0],
+        platform=sys.platform,
+        affinity_cpus=len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else None,
+    )
+    output = dict(sha256=hashes, command=sys.argv, environment=environment, cases={})
     previous = {}
     if args.reuse:
         old = json.loads(args.reuse.read_text())
@@ -395,7 +405,10 @@ def main(args):
     with args.report.open('x') as f:
         for name in args.cases:
             prior = previous[name]['reference'] if args.reuse else None
+            load_start = os.getloadavg()[0] if hasattr(os, 'getloadavg') else None
             rec = trial(candidate_design(name, pdk, args), args, pdk, prior)
+            if load_start is not None:
+                rec['load_1m'] = [load_start, os.getloadavg()[0]]
             output['cases'][name] = rec
             if rec['errors']:
                 failed += 1

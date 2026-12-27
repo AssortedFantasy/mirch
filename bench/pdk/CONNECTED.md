@@ -6,6 +6,9 @@ The interconnect, supply networks, amplifier and memory layouts are synthetic
 test circuits. Their sizes and parasitics are engineering choices for this
 study. They have no extracted-layout or fabrication claims.
 
+See the [recent replay](#recent-connected-replay) for elapsed time, CPU cost
+and what changes with four available CPUs.
+
 A [shared configuration bit](SELECT.md) reverses a routing switch sizing
 decision when all sixteen lanes switch at once.
 
@@ -100,9 +103,75 @@ rerun. It checks reference and ngspice hashes. Use `--skip-ng` or
 `--skip-mirch` to time only one candidate. `--no-audit` omits the
 separate waveform run and therefore gives weaker evidence.
 
+## Recent connected replay
+
+The 1,152-transistor write took **864 ms in Mirch and 855 ms in ngspice**
+in the first set. Their ranges overlapped at 804–879 and 843–856 ms.
+In the second set Mirch took 954 ms against 878 ms and used 4.2 times
+as much simulator CPU time. Mirch solved all 4,483 unknowns. Selected-cell
+delay, supply droop and all cell states passed the checks above.
+
+Each wall column shows medians in ms for **first / second** sets, each
+with three alternating pairs of full scripts. CPU columns show medians
+for the second set, summed across simulator threads and excluding Python.
+Both programs had a one-thread OpenMP limit. Mirch can separately use
+eight [BSIM4 lanes](../../models/bsim4/workers.md) for the largest array.
+
+| Design | Mirch wall ms | ngspice wall ms | Mirch CPU ms | ngspice CPU ms |
+|---|---:|---:|---:|---:|
+| clock | 136.9 / 158.5 | 144.7 / 156.7 | 350.3 | 89.9 |
+| register | 118.4 / 116.3 | 122.4 / 127.4 | 200.5 | 61.9 |
+| routes | 201.7 / 212.3 | 158.7 / 170.0 | 143.8 | 99.6 |
+| feedback | 70.3 / 79.3 | 68.3 / 79.9 | 9.4 | 7.4 |
+| array4x2 | 100.6 / 122.0 | 91.5 / 96.9 | 209.8 | 32.7 |
+| array8x4 | 201.2 / 272.7 | 191.9 / 210.6 | 709.7 | 137.0 |
+| ring | 104.7 / 107.2 | 133.6 / 142.5 | 43.8 | 77.4 |
+| array16x12 | 864.1 / 954.3 | 854.6 / 877.6 | 3360.8 | 804.2 |
+
+The settings were 25 ps, rtol 0.01 and atol 0.0005 in Mirch and 50 ps
+with reltol 1e-5 in ngspice. Mirch was faster on the ring and slower on
+the coupled bus in both sets. Every case passed the checks. For each
+simulator, deck hashes and measurements matched across sets. The closest
+approach to a limit was the final ring voltage at Y4, 169 µV out of
+200 µV in Mirch. The [CSV](connected-vds.csv) gives ranges, memory,
+errors and full SHA-256 hashes of both executables. The first set predates
+CPU reporting. The second reused only the untimed reference traces.
+
+**With four logical CPUs on distinct cores**, the medians were 1,416 ms
+for Mirch and 837 ms for ngspice on the largest array. Measurements were
+identical. Mirch spent 2.64 CPU seconds against 0.76 for ngspice.
+Linux one-minute load sampled during the two unrestricted sets ranged
+from 5.32 to 7.42 across 32 logical CPUs. The four-CPU replay began
+at 9.13 and ended at 8.49 system-wide. Contention and affinity changed
+together.
+
+The combined solver used public revision `e0351bc` plus the
+[intrinsic Vds fix](../../models/bsim4/README.md#at-a-sourcedrain-reversal).
+The shared x86-64 Linux host used GCC 13.3, default Makefile flags,
+Python 3.12.3 and ngspice 47 with KLU. Set `NGBUILD` as in the
+[model build](../../models/bsim4/README.md#build-and-run). Use a fresh
+report directory and the populated cache from [above](#try-a-circuit).
+Adjust the CPU list to four available cores.
+
+```sh
+make -j4 models NGBUILD="$NGBUILD" NGSOURCE="$NGBUILD/src"
+work=$(mktemp -d)
+connected_replay() {
+    python3 bench/pdk/connected.py "$cache" --mirch out/mirch-models --ngspice "$NGSPICE" \
+        --cases clock register routes feedback array4x2 array8x4 ring array16x12 \
+        --repeat 3 --show "$@"
+}
+connected_replay --report "$work/all.json"
+connected_replay --reuse "$work/all.json" --report "$work/replay.json"
+taskset -c 0-3 python3 bench/pdk/connected.py "$cache" --mirch out/mirch-models \
+    --ngspice "$NGSPICE" --cases array16x12 --repeat 3 --show \
+    --reuse "$work/all.json" --report "$work/four.json"
+python3 bench/pdk/front.py "$work/all.json" "$work/replay.json" "$work/four.json"
+```
+
 ## Measurements on the shared Linux host
 
-The baseline was `a1a55b3`, the integrated build was `759dfbb` and the
+The earlier baseline was `a1a55b3`, the integrated build was `759dfbb` and the
 external reference was ngspice 47 with KLU. Both Mirch builds read **identical
 deck bytes** for each row. These were fresh worker processes on an already
 running host with warm filesystem caches. Each group had affinity to four
@@ -161,10 +230,10 @@ Read each triple as **timing in ps, voltage in µV, charge in fC**.
 | ring | 111 | 139 | 0.367, 178.92, 0.0192 | 0.084, 70.82, 0.0024 |
 | array16x12 | 2,435 | 853 | 0.002, 3.46, 0.0110 | 0.039, 22.78, 0.0032 |
 
-The remaining gap on the large array is substantial. The solver still
-evaluates a large circuit on every step even when only one cell changes
-stored state. Half-selected cells do move electrically, so omitting
-them needs a bound on both their motion and the error at the supply.
+The large array had a substantial gap on this build. The
+[recent replay](#recent-connected-replay) found a smaller elapsed-time gap
+and a large difference in CPU cost. Half-selected cells move electrically,
+so omitting them needs a bound on their motion and the supply error.
 
 ### Explore the error versus time tradeoff
 

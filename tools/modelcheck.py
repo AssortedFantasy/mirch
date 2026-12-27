@@ -133,6 +133,22 @@ def run(name, argv, out, timeout):
     return row
 
 
+def check_unchanged(inputs):
+    for name, item in inputs.items():
+        if "sha256" not in item or item["status"] != "ready":
+            continue
+        try:
+            current = digest(Path(item["path"]))
+            if current == item["sha256"]:
+                continue
+            item["sha256_after"] = current
+            error = f"changed during run, SHA-256 {item['sha256']} -> {current}"
+        except OSError as exc:
+            error = str(exc)
+        item.update(status="invalid", error=error)
+        print(name, item["path"], error, file=sys.stderr)
+
+
 def verdict(inputs, results):
     if any(i["status"] == "invalid" for i in inputs.values()) or any(
             r["status"] == "failed" for r in results.values()):
@@ -190,13 +206,7 @@ def main():
         row = rows[name]
         detail = ", ".join(blocked) if blocked else f"{row['seconds']:.2f}s  {row['log']}"
         print(name, row["status"], detail, flush=True)
-    for item in inputs.values():
-        if "sha256" in item and item["status"] == "ready":
-            try:
-                if digest(Path(item["path"])) != item["sha256"]:
-                    item.update(status="invalid", error="changed during run")
-            except OSError as exc:
-                item.update(status="invalid", error=str(exc))
+    check_unchanged(inputs)
     report["status"], code = verdict(inputs, rows)
     save()
     print(report["status"], out / "report.json")

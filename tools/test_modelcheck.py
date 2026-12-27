@@ -1,5 +1,7 @@
 """Offline tests of validation reporting. No simulator or model installation needed."""
 
+from contextlib import redirect_stderr
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -37,6 +39,20 @@ class ModelCheck(unittest.TestCase):
         bad = mc.identify("cmg111", module)
         self.assertEqual(bad["status"], "invalid")
         self.assertEqual(mc.verdict({"cmg111": bad}, {}), ("failed", 1))
+
+    def test_solver_replaced_even_when_every_suite_passes(self):
+        path = self.root / "solver"
+        path.write_bytes(b"revision one")
+        original = mc.digest(path)
+        inputs = {"mirch": dict(status="ready", path=str(path), sha256=original)}
+        path.write_bytes(b"revision two")
+        with redirect_stderr(io.StringIO()) as err:
+            mc.check_unchanged(inputs)
+        self.assertEqual(inputs["mirch"]["sha256_after"], mc.digest(path))
+        self.assertIn(str(path), err.getvalue())
+        self.assertIn(original, err.getvalue())
+        self.assertIn(mc.digest(path), err.getvalue())
+        self.assertEqual(mc.verdict(inputs, {"audit": {"status": "passed"}}), ("failed", 1))
 
     def test_exit_code_is_insufficient(self):
         for name, file, report in [
