@@ -13,6 +13,7 @@ using Real = long double;
 // A small leakage branch can arrive between two equal and opposite loads.
 // Retain its contribution independently of the order of the devices.
 void accumulate(Real& sum, Real& correction, Real x) {
+    if (x == 0) return;
     const Real next = sum+x;
     correction += std::abs(sum) >= std::abs(x) ? (sum-next)+x : (x-next)+sum;
     sum = next;
@@ -23,12 +24,6 @@ struct Node {
     double anchor = 0, smallest_r = infinity;
     Real g = 0, drive = 0, cap = 0;
     Real ic = 0, tau = 0;
-    Real correction = 0, scale = 0;
-
-    void inject(Real i) {
-        accumulate(drive,correction,i);
-        scale += std::abs(i);
-    }
 
     // Keep the small drop to the strongest rail separately. Subtracting
     // two rounded voltages can erase the entire current in a stiff branch.
@@ -51,17 +46,23 @@ struct Signal {
         if (terms.back().amplitude == 0) terms.pop_back();
     }
 
-    void add(Real initial, Real final, Real tau, Real drive_scale = 0) {
-        accumulate(start,start_error,initial);
-        accumulate(dc,dc_error,final);
-        // Record the scale before combining opposing loads or equal poles.
-        scale += std::max(std::abs(initial),std::abs(final)) + drive_scale;
+    void add(Real initial, Real final, Real tau, Real drive_scale, bool one_sign = false) {
+        if (one_sign) {
+            start += initial;
+            dc += final;
+        } else {
+            accumulate(start,start_error,initial);
+            accumulate(dc,dc_error,final);
+            // Record the scale before combining opposing loads or equal poles.
+            scale += std::max(std::abs(initial),std::abs(final)) + drive_scale;
+        }
         if (initial == final) return;
         if (terms.empty() || terms.back().tau != tau) {
             close_term();
             terms.push_back({tau,0});
         }
-        accumulate(terms.back().amplitude,term_error,initial-final);
+        if (one_sign) terms.back().amplitude += initial-final;
+        else accumulate(terms.back().amplitude,term_error,initial-final);
     }
 
     void combine() {
@@ -241,27 +242,49 @@ struct Signal {
 
 bool exact_rc(const Circuit& c, Results& results, Stats& stats) {
     if (c.opt.analysis != Analysis::Tran) return false;
-    vector<Node> nodes(c.nodes + 1); // node -1 is ground
-    nodes[0].sign = 1;
-    auto node = [&](int i) -> Node& { return nodes[i + 1]; };
-
     // Identify the fixed rails before eliminating any resistors. A floating
     // source, a voltage loop or any unrecognized device needs general MNA.
+    // Certify device types before allocating any per-node storage.
+    vector<const Device*> rails;
+    bool passive = true;
     for (const auto& d : c.devices) {
         if (d.kind == Kind::R || d.kind == Kind::C) {
             if (!(d.value > 0)) return false;
+            if (c.opt.given && d.kind == Kind::C && d.ic != 0) passive = false;
         } else if (d.kind == Kind::V || d.kind == Kind::I) {
             if (d.source.wave != Wave::DC) return false;
-            if (d.kind == Kind::I) continue;
+            if (d.kind == Kind::I) { passive = false; continue; }
             int p = d.pin[0], n = d.pin[1];
             if ((p < 0) == (n < 0)) return false;
-            Node& rail = node(std::max(p, n));
-            if (rail.sign) return false;
-            rail.sign = p >= 0 ? 1 : -1;
-            rail.anchor = rail.sign * d.value;
-            rail.branch = d.branch;
+            rails.push_back(&d);
         } else return false;
     }
+    vector<Node> nodes(c.nodes + 1); // node -1 is ground
+    nodes[0].sign = 1;
+    auto node = [&](int i) -> Node& { return nodes[i + 1]; };
+    for (const auto* d : rails) {
+        int p = d->pin[0], n = d->pin[1];
+        Node& rail = node(std::max(p, n));
+        if (rail.sign) return false;
+        rail.sign = p >= 0 ? 1 : -1;
+        rail.anchor = rail.sign * d->value;
+        rail.branch = d->branch;
+    }
+
+    // A fanout with one rail per load has no nonzero KCL injections.
+    // Allocate compensation and scale only when a sum actually exists.
+    struct Drive { Real correction = 0, scale = 0; };
+    vector<Drive> drives;
+    auto inject = [&](Node& x, Real i) {
+        if (i == 0) return;
+        if (drives.empty()) drives.resize(nodes.size());
+        auto& d = drives[&x-nodes.data()];
+        accumulate(x.drive,d.correction,i);
+        d.scale += std::abs(i);
+    };
+    auto scale = [&](const Node& x) {
+        return drives.empty() ? Real(0) : drives[&x-nodes.data()].scale;
+    };
 
     // A free node obeys C dv/dt + G v = drive. Multiple parallel
     // capacitors are allowed only if every imposed voltage agrees.
@@ -269,8 +292,8 @@ bool exact_rc(const Circuit& c, Results& results, Stats& stats) {
         Node& p = node(d.pin[0]);
         Node& n = node(d.pin[1]);
         if (d.kind == Kind::I) {
-            if (!p.sign) p.inject(-d.value);
-            if (!n.sign) n.inject(d.value);
+            if (!p.sign) inject(p,-d.value);
+            if (!n.sign) inject(n,d.value);
         } else if (d.kind == Kind::R) {
             if (!p.sign && !n.sign) return false;
             Node& free = p.sign ? n : p;
@@ -278,12 +301,12 @@ bool exact_rc(const Circuit& c, Results& results, Stats& stats) {
             const Real g = 1.L / d.value;
             const double v = p.sign ? p.anchor : n.anchor;
             if (d.value < free.smallest_r) {
-                free.inject(free.g * (Real(free.anchor) - v));
+                if (free.g) inject(free,free.g * (Real(free.anchor) - v));
                 free.anchor = v;
                 free.smallest_r = d.value;
             }
             free.g += g;
-            free.inject(g * (Real(v) - free.anchor));
+            if (v != free.anchor) inject(free,g * (Real(v) - free.anchor));
         } else if (d.kind == Kind::C) {
             if (d.pin[0] >= 0 && d.pin[1] >= 0) return false;
             Node& free = d.pin[0] >= 0 ? p : n;
@@ -297,16 +320,28 @@ bool exact_rc(const Circuit& c, Results& results, Stats& stats) {
     for (Node& x : nodes) {
         if (x.sign) continue;
         if (!(x.g > 0)) return false;
-        x.drive = (x.drive+x.correction)/x.g;
-        x.scale /= x.g;
+        if (!drives.empty()) {
+            auto& d = drives[&x-nodes.data()];
+            x.drive += d.correction;
+            d.scale /= x.g;
+        }
+        x.drive /= x.g;
         if (c.opt.given) x.tau = x.cap / x.g;
         if (!std::isfinite(double(x.dc())) || !std::isfinite(double(x.start()))) return false;
     }
 
     // i(V) enters the source's positive pin. Assemble its KCL once across
     // the fanout, retaining only the distinct poles on each source.
-    vector<Signal> currents(c.size() - c.nodes);
+    vector<Signal> currents;
     if (std::any_of(c.queries.begin(), c.queries.end(), [](const Query& q) { return q.current; })) {
+        currents.resize(c.size() - c.nodes);
+        // One source and discharged passive loads give like-signed
+        // currents at both endpoints and like-signed exponential terms.
+        // A settling question always needs the pre-cancellation scale.
+        const bool one_sign = passive && rails.size() == 1 &&
+            std::none_of(c.queries.begin(),c.queries.end(),[](const Query& q) {
+                return q.current && q.metric == Metric::Settled;
+            });
         for (const auto& d : c.devices) {
             if (d.kind != Kind::R && d.kind != Kind::I) continue;
             for (int k : {0, 1}) {
@@ -315,12 +350,12 @@ bool exact_rc(const Circuit& c, Results& results, Stats& stats) {
                 Signal& s = currents[rail.branch - c.nodes];
                 if (d.kind == Kind::I) {
                     const Real i = (k ? 1 : -1) * rail.sign * d.value;
-                    s.add(i, i, 0);
+                    s.add(i, i, 0, 0);
                 } else {
                     const Node& other = node(d.pin[1-k]);
                     const Real g = Real(rail.sign) / d.value;
                     s.add(g * other.start(rail.anchor), g * other.dc(rail.anchor),
-                          other.tau, std::abs(g)*other.scale);
+                          other.tau, std::abs(g)*scale(other), one_sign);
                 }
             }
         }
@@ -340,8 +375,8 @@ bool exact_rc(const Circuit& c, Results& results, Stats& stats) {
             difference.start = difference.dc = difference.scale = 0;
             difference.terms.clear();
             const Real ref = p.anchor == n.anchor ? p.anchor : 0;
-            difference.add(p.start(ref), p.dc(ref), p.tau, p.scale);
-            difference.add(-n.start(ref), -n.dc(ref), n.tau, n.scale);
+            difference.add(p.start(ref), p.dc(ref), p.tau, scale(p));
+            difference.add(-n.start(ref), -n.dc(ref), n.tau, scale(n));
             difference.combine();
             if (!difference.measure(q, c.opt.stop, output[i])) return false;
         }
