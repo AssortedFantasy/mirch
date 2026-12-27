@@ -36,7 +36,7 @@ vector<int> select_contacts(const Circuit& c, const Entries& matrix, ContactMode
     // common unknown. This avoids recovering it by cancellation and
     // leaves the local coordinates free to carry tiny branch drops.
     vector<int> pin(c.nodes,-1);
-    for (const auto& d : c.devices) if (d.kind == Kind::R || d.kind == Kind::C) {
+    for (const auto& d : c.devices) if (d.kind == Kind::R || (parts == 2 && d.kind == Kind::C)) {
         auto a = d.pin[0], b = d.pin[1];
         if (a < 0) std::swap(a,b);
         if (b >= 0 || a < 0) continue;
@@ -316,12 +316,19 @@ Vec solve_ac_linear(const Circuit& c, const Entries& a, Linear& factor, Vec& x, 
     return AcDrives(c,a,factor).solve(x,stats);
 }
 
-AcDrives::AcDrives(const Circuit& c, const Entries& a, Linear& solver)
-    : circuit(c), matrix(a), factor(solver), group(select_contacts<2>(c,a)) {}
+AcDrives::AcDrives(const Circuit& c, const Entries& a, Linear& solver, bool dc_mode)
+    : circuit(c), matrix(a), factor(solver),
+      group(dc_mode ? select_contacts<1>(c,a) : select_contacts<2>(c,a)),
+      dc(dc_mode) {}
 
 Vec AcDrives::solve(Vec& x, Stats& stats, bool refine, const AcProjection& project) {
     const Vec drive = x;
     const bool reuse = std::exchange(ready, false);
+    if (dc) {
+        Vec tail = solve_component<1>(circuit,matrix,factor,x,stats,drive,group,reuse,refine,project);
+        ready = true;
+        return tail;
+    }
     Vec tail;
     try {
         tail = solve_component<2>(circuit,matrix,factor,x,stats,drive,group,reuse,refine,project);

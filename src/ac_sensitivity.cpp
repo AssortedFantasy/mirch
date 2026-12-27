@@ -68,6 +68,22 @@ long double comp_diff(const Vec& v, const Vec& tail, int p, int n, int part) {
     return d;
 }
 
+long double comp_dc_val(const Vec& v, const Vec& tail, int k) {
+    if (k < 0) return 0.0L;
+    long double hi = static_cast<long double>(v[k]);
+    if (!tail.empty()) hi += static_cast<long double>(tail[k]);
+    return hi;
+}
+
+long double comp_dc_diff(const Vec& v, const Vec& tail, int p, int n) {
+    long double d = (p < 0 ? 0.0L : static_cast<long double>(v[p]))
+                  - (n < 0 ? 0.0L : static_cast<long double>(v[n]));
+    if (!tail.empty())
+        d += (p < 0 ? 0.0L : static_cast<long double>(tail[p]))
+           - (n < 0 ? 0.0L : static_cast<long double>(tail[n]));
+    return d;
+}
+
 std::complex<long double> comp_phasor(const Vec& v, const Vec& tail, int k) {
     return {comp_val(v, tail, k, 0), comp_val(v, tail, k, 1)};
 }
@@ -106,7 +122,8 @@ struct Level1Ac {
 
 Level1Ac eval_level1_ac(const Device& d, const Vec& x_dc, const DCNodes* wide,
                         const Vec& lam_ac, const Vec& lam_tail,
-                        const Vec& x_ac, const Vec& x_tail, Vec* dc_rhs) {
+                        const Vec& x_ac, const Vec& x_tail, Vec* dc_rhs,
+                        vector<Vec>* kink_rhss = nullptr) {
     Level1Ac res;
     const auto [drain, gate, source, body] = d.pin;
     if (drain == source) return res;
@@ -121,9 +138,9 @@ Level1Ac eval_level1_ac(const Device& d, const Vec& x_dc, const DCNodes* wide,
     const double vd = std::abs(v);
 
     const double vg = sign * drop_dc(x_dc, wide, gate, s);
-    double shift = 0, b1 = 0, b2 = 0;
+    double shift = 0, b1 = 0, b2 = 0, vsb = 0;
     if (m.gamma != 0) {
-        const double vsb = sign * drop_dc(x_dc, wide, s, body);
+        vsb = sign * drop_dc(x_dc, wide, s, body);
         const double root = std::sqrt(m.phi);
         if (vsb >= 0) {
             const double r = std::sqrt(m.phi + vsb);
@@ -136,9 +153,56 @@ Level1Ac eval_level1_ac(const Device& d, const Vec& x_dc, const DCNodes* wide,
         }
     }
     const double over = vg - sign * m.vto - shift;
+    const double beta = m.kp * (d.w / d.l);
+    const double over_tol = 1e-14 * std::max(1.0, std::abs(vg) + std::abs(m.vto) + std::abs(shift));
+
+    const long double dxd_r = comp_diff(x_ac, x_tail, a, s, 0);
+    const long double dxd_i = comp_diff(x_ac, x_tail, a, s, 1);
+    const long double dxg_r = comp_diff(x_ac, x_tail, gate, s, 0);
+    const long double dxg_i = comp_diff(x_ac, x_tail, gate, s, 1);
+    const long double dxsb_r = comp_diff(x_ac, x_tail, s, body, 0);
+    const long double dxsb_i = comp_diff(x_ac, x_tail, s, body, 1);
+    const long double dxo_r = dxg_r - b1 * dxsb_r;
+    const long double dxo_i = dxg_i - b1 * dxsb_i;
+
+    auto push_hess = [&](Vec& target, double io_v, double ioo_v, double iod_v, double idd_v,
+                         double b1_v, double b2_v) {
+        const long double lr = comp_diff(lam_ac, lam_tail, a, s, 0);
+        const long double li = comp_diff(lam_ac, lam_tail, a, s, 1);
+        auto push = [&](long double u, long double dxd, long double dxo, long double dxsb) {
+            if (!u) return;
+            const long double d_vd = idd_v * dxd + iod_v * dxo;
+            const long double d_vg = iod_v * dxd + ioo_v * dxo;
+            const long double d_vsb = -b1_v * d_vg - io_v * b2_v * dxsb;
+            const long double scale = sign * u;
+            if (a >= 0) target[a] -= static_cast<double>(scale * d_vd);
+            if (gate >= 0) target[gate] -= static_cast<double>(scale * d_vg);
+            if (body >= 0) target[body] += static_cast<double>(scale * d_vsb);
+            if (s >= 0) target[s] -= static_cast<double>(scale * (-d_vd - d_vg + d_vsb));
+        };
+        push(lr, dxd_r, dxo_r, dxsb_r);
+        push(li, dxd_i, dxo_i, dxsb_i);
+    };
+    auto record_kink = [&](Vec&& krhs) {
+        if (std::any_of(krhs.begin(), krhs.end(), [](double val) { return val != 0.0; }))
+            kink_rhss->push_back(std::move(krhs));
+    };
+
+    if (std::abs(over) <= over_tol) {
+        // Exact threshold boundary (over = 0): channel current and AC transconductance
+        // vanish, but d(gm)/d(over) (or d(gds)/d(over) at vd = 0) jumps across over = 0.
+        if (dc_rhs && kink_rhss) {
+            Vec krhs(dc_rhs->size(), 0.0);
+            if (vd > over_tol)
+                push_hess(krhs, 0.0, beta * (1.0 + m.lambda * vd), 0.0, 0.0, b1, 0.0);
+            else
+                push_hess(krhs, 0.0, 0.0, beta, -beta, b1, 0.0);
+            record_kink(std::move(krhs));
+        }
+        return res;
+    }
     if (!(over > 0)) return res;
 
-    const double beta = m.kp * (d.w / d.l);
     const double mod = 1.0 + m.lambda * vd;
     double id_mag = 0, io = 0, id = 0, ioo = 0, iod = 0, idd = 0;
     if (vd < over) {
@@ -159,35 +223,41 @@ Level1Ac eval_level1_ac(const Device& d, const Vec& x_dc, const DCNodes* wide,
         idd = 0.0;
     }
     res.i_dc = sign * (rev ? -1.0 : 1.0) * id_mag;
-
-    const long double dxd_r = comp_diff(x_ac, x_tail, a, s, 0);
-    const long double dxd_i = comp_diff(x_ac, x_tail, a, s, 1);
-    const long double dxg_r = comp_diff(x_ac, x_tail, gate, s, 0);
-    const long double dxg_i = comp_diff(x_ac, x_tail, gate, s, 1);
-    const long double dxsb_r = comp_diff(x_ac, x_tail, s, body, 0);
-    const long double dxsb_i = comp_diff(x_ac, x_tail, s, body, 1);
-
-    const long double dxo_r = dxg_r - b1 * dxsb_r;
-    const long double dxo_i = dxg_i - b1 * dxsb_i;
     res.i_ac_r = id * dxd_r + io * dxo_r;
     res.i_ac_i = id * dxd_i + io * dxo_i;
 
     if (dc_rhs) {
-        const long double lr = comp_diff(lam_ac, lam_tail, a, s, 0);
-        const long double li = comp_diff(lam_ac, lam_tail, a, s, 1);
-        auto push = [&](long double u, long double dxd, long double dxo, long double dxsb) {
-            if (!u) return;
-            const long double d_vd = idd * dxd + iod * dxo;
-            const long double d_vg = iod * dxd + ioo * dxo;
-            const long double d_vsb = -b1 * d_vg - io * b2 * dxsb;
-            const long double scale = sign * u;
-            if (a >= 0) (*dc_rhs)[a] -= static_cast<double>(scale * d_vd);
-            if (gate >= 0) (*dc_rhs)[gate] -= static_cast<double>(scale * d_vg);
-            if (body >= 0) (*dc_rhs)[body] += static_cast<double>(scale * d_vsb);
-            if (s >= 0) (*dc_rhs)[s] -= static_cast<double>(scale * (-d_vd - d_vg + d_vsb));
-        };
-        push(lr, dxd_r, dxo_r, dxsb_r);
-        push(li, dxd_i, dxo_i, dxsb_i);
+        push_hess(*dc_rhs, io, ioo, iod, idd, b1, b2);
+        if (kink_rhss) {
+            // Pinch-off boundary (vd == over > 0): second derivatives jump by +/- beta*(1+lambda*vd).
+            const double pinch_tol = 1e-14 * std::max(1.0, vd + over);
+            if (std::abs(vd - over) <= pinch_tol) {
+                Vec krhs(dc_rhs->size(), 0.0);
+                const double jump = beta * mod;
+                push_hess(krhs, 0.0, jump, -jump, jump, b1, 0.0);
+                record_kink(std::move(krhs));
+            }
+            // Source-drain reversal boundary (v == 0, over > 0): d(gds)/dv flips sign.
+            const double v_tol = 1e-14 * std::max(1.0, std::abs(get(x_dc, drain)) + std::abs(get(x_dc, source)));
+            if (vd <= v_tol && std::abs(2.0 * m.lambda * over - 1.0) > 1e-12) {
+                Vec krhs(dc_rhs->size(), 0.0);
+                const double jump_idd = 2.0 * beta * (2.0 * m.lambda * over - 1.0);
+                push_hess(krhs, 0.0, 0.0, 0.0, jump_idd, 0.0, 0.0);
+                record_kink(std::move(krhs));
+            }
+            // Forward body-bias clip kink (vsb == -2*phi, s != body).
+            if (m.gamma != 0 && s != body &&
+                std::abs(vsb + 2.0 * m.phi) <= 1e-14 * std::max(1.0, 2.0 * m.phi)) {
+                Vec krhs(dc_rhs->size(), 0.0);
+                const double db1 = m.gamma / (2.0 * std::sqrt(m.phi));
+                const long double lr = comp_diff(lam_ac, lam_tail, a, s, 0);
+                const long double li = comp_diff(lam_ac, lam_tail, a, s, 1);
+                const long double jump_vsb = -io * db1 * (lr * dxsb_r + li * dxsb_i);
+                if (s >= 0) krhs[s] -= static_cast<double>(sign * jump_vsb);
+                if (body >= 0) krhs[body] += static_cast<double>(sign * jump_vsb);
+                record_kink(std::move(krhs));
+            }
+        }
     }
     return res;
 }
@@ -321,9 +391,15 @@ struct PhysicsAc {
         pass(true);
     }
 
-    void dc_params(const Vec& lam_dc, const DCNodes* wide, vector<long double>& lgrad) {
+    void dc_params(const Vec& lam_dc, const Vec& lam_dc_tail, const DCNodes* wide,
+                   vector<long double>& lgrad) {
         for (size_t i = 0; i < pins.size(); ++i) {
-            uf[i] = -get(lam_dc, pins[i]);
+            if (two_elec_pins && i < 2)
+                uf[i] = i == 0 ? -static_cast<double>(comp_dc_diff(lam_dc, lam_dc_tail, pins[0], pins[1])) : 0.0;
+            else if (four_elec_mos && i < 4)
+                uf[i] = i == 2 ? 0.0 : -static_cast<double>(comp_dc_diff(lam_dc, lam_dc_tail, pins[i], pins[2]));
+            else
+                uf[i] = -static_cast<double>(comp_dc_val(lam_dc, lam_dc_tail, pins[i]));
             uq[i] = 0.0;
         }
         adjoint.evaluate(values, 0.0, params, uf, uq, nullptr, nullptr, &df, nullptr);
@@ -337,8 +413,7 @@ struct PhysicsAc {
             if (parent >= 0) {
                 double rth = params[rth_param];
                 double heat = wide->drop(device->physics_start, parent) / rth;
-                long double dlam = static_cast<long double>(get(lam_dc, device->physics_start))
-                                 - static_cast<long double>(get(lam_dc, parent));
+                long double dlam = comp_dc_diff(lam_dc, lam_dc_tail, device->physics_start, parent);
                 lgrad[first + rth_adj_col] += dlam * (static_cast<long double>(heat) / rth);
             }
         }
@@ -512,8 +587,8 @@ struct AcSensitivityCache {
     size_t dc_unknowns = 0;
     Entries nl_dq;
     Entries dc_mat_t;
-    Linear dc_adj_factor;
-    bool dc_factored = false;
+    std::unique_ptr<Linear> dc_adj_factor = std::make_unique<Linear>();
+    std::unique_ptr<AcDrives> dc_adj_drives;
     std::unique_ptr<Linear> ac_factor = std::make_unique<Linear>();
     std::unique_ptr<Linear> ac_adj_factor = std::make_unique<Linear>();
 
@@ -793,9 +868,115 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
 
         vector<long double> lgrad(out.nominal.size(), 0.0L);
 
+        // Helper to solve G_dc^T v = rhs with full contact-group reduction,
+        // factorization reuse across queries/frequencies, and compensated tail.
+        // An undriven dangling DC stub (e.g. a Miller nulling resistor whose
+        // capacitor is open at DC) has exact identity v[leaf] = v[parent];
+        // even 1 ulp difference produces relative residual 1 in defect<1>.
+        auto solve_dc_adj = [&](Vec& rhs_io) -> Vec {
+            if (!cache.dc_adj_drives)
+                cache.dc_adj_drives = std::make_unique<AcDrives>(c, cache.dc_mat_t, *cache.dc_adj_factor, true);
+            const Vec drive_copy = rhs_io;
+            AcProjection project_stubs = [&](int, Vec& x, Vec& tail) -> bool {
+                const int n = static_cast<int>(x.size());
+                vector<std::map<int, long double>> rows(n);
+                for (auto [r, col, val] : cache.dc_mat_t)
+                    if (r >= 0 && r < n && col >= 0 && col < n) rows[r][col] += val;
+                vector<std::pair<int, int>> ties;
+                vector<bool> tied(n, false);
+                bool progress = true;
+                while (progress) {
+                    progress = false;
+                    for (int r = 0; r < c.nodes && r < n; ++r) {
+                        if (tied[r] || drive_copy[r] != 0.0) continue;
+                        int parent = -1;
+                        long double diag = 0.0L, off = 0.0L;
+                        bool ok_stub = true;
+                        for (const auto& [col, val] : rows[r]) {
+                            if (val == 0.0L) continue;
+                            if (col == r) diag += val;
+                            else if (parent < 0) { parent = col; off = val; }
+                            else { ok_stub = false; break; }
+                        }
+                        if (ok_stub && parent >= 0 && diag != 0.0L &&
+                            std::abs(diag + off) <= 1e-14L * std::abs(diag)) {
+                            ties.emplace_back(r, parent);
+                            tied[r] = true;
+                            // Collapse leaf into parent so chains of stubs peel cleanly.
+                            for (int k = 0; k < n; ++k) {
+                                auto it = rows[k].find(r);
+                                if (it == rows[k].end()) continue;
+                                rows[k][parent] += it->second;
+                                rows[k].erase(it);
+                            }
+                            progress = true;
+                        }
+                    }
+                }
+                if (ties.empty()) return false;
+                for (auto it = ties.rbegin(); it != ties.rend(); ++it) {
+                    auto [leaf, parent] = *it;
+                    x[leaf] = x[parent];
+                    if (!tail.empty()) tail[leaf] = tail[parent];
+                }
+                return true;
+            };
+            try {
+                return cache.dc_adj_drives->solve(rhs_io, out.reverse, false, project_stubs);
+            } catch (...) {
+                cache.dc_adj_drives.reset();
+                cache.dc_adj_factor = std::make_unique<Linear>();
+                throw;
+            }
+        };
+
+        // Helper to contract a DC adjoint vector (lam + tail) into a parameter
+        // gradient vector (in log/linear coordinates matching design.parts).
+        auto accumulate_dc_params = [&](const Vec& lam, const Vec& tail, vector<long double>& target) {
+            for (size_t k = 0; k < design.physics.size(); ++k)
+                if (design.physics_emit[k]) design.physics[k].dc_params(lam, tail, wide_ptr, target);
+            for (const auto& [d, col, is_ac_amp] : design.parts) {
+                const int p = d->pin[0], n = d->pin[1];
+                switch (d->kind) {
+                case Kind::R:
+                    if (p == n) break;
+                    target[col] += comp_dc_diff(lam, tail, p, n)
+                                 * (static_cast<long double>(drop_dc(cache.x_dc, wide_ptr, p, n))
+                                  / static_cast<long double>(d->value));
+                    break;
+                case Kind::V:
+                    if (!is_ac_amp) target[col] += comp_dc_val(lam, tail, d->branch);
+                    break;
+                case Kind::I:
+                    if (!is_ac_amp) target[col] -= comp_dc_diff(lam, tail, p, n);
+                    break;
+                case Kind::E:
+                    target[col] += comp_dc_val(lam, tail, d->branch)
+                                 * drop_dc(cache.x_dc, wide_ptr, d->pin[2], d->pin[3]);
+                    break;
+                case Kind::G:
+                    target[col] -= comp_dc_diff(lam, tail, p, n)
+                                 * drop_dc(cache.x_dc, wide_ptr, d->pin[2], d->pin[3]);
+                    break;
+                case Kind::NMOS: case Kind::PMOS: {
+                    auto lv = eval_level1_ac(*d, cache.x_dc, wide_ptr, lam_ac, lam_tail, x_ac, x_tail, nullptr);
+                    if (lv.i_dc != 0.0) {
+                        long double term = comp_dc_diff(lam, tail, d->pin[0], d->pin[2]) * lv.i_dc;
+                        target[col] -= term;
+                        target[col + 1] += term;
+                    }
+                    break;
+                }
+                default:
+                    break;
+                }
+            }
+        };
+
         // Compute DC-bias-shift coupling RHS from all nonlinear devices, and
         // solve G^T lam_dc = dc_rhs when nonzero (reusing cached DC factor).
-        Vec lam_dc;
+        Vec lam_dc, lam_dc_tail;
+        vector<Vec> kink_rhss;
         bool has_dc_adj = false;
         if (design.has_nonlinear) {
             Vec dc_rhs(cache.dc_unknowns, 0.0);
@@ -823,7 +1004,8 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
                 }
                 case Kind::NMOS: case Kind::PMOS:
                     if (d.model.level == 1)
-                        eval_level1_ac(d, cache.x_dc, wide_ptr, lam_ac, lam_tail, x_ac, x_tail, &dc_rhs);
+                        eval_level1_ac(d, cache.x_dc, wide_ptr, lam_ac, lam_tail, x_ac, x_tail,
+                                       &dc_rhs, &kink_rhss);
                     break;
                 case Kind::NPN: case Kind::PNP:
                     bipolar_ac_hessian(d, cache.x_dc, lam_ac, x_ac, omega, dc_rhs,
@@ -839,11 +1021,7 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
             has_dc_adj = std::any_of(dc_rhs.begin(), dc_rhs.end(), [](double val) { return val != 0.0; });
             if (has_dc_adj) {
                 lam_dc = std::move(dc_rhs);
-                if (cache.dc_factored) cache.dc_adj_factor.resolve(lam_dc, out.reverse);
-                else {
-                    cache.dc_adj_factor.solve(cache.dc_mat_t, lam_dc, out.reverse);
-                    cache.dc_factored = true;
-                }
+                lam_dc_tail = solve_dc_adj(lam_dc);
             }
         } else {
             for (size_t k = 0; k < design.physics.size(); ++k)
@@ -851,12 +1029,9 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
                                               nullptr, lgrad, design.physics_emit[k]);
         }
 
-        if (has_dc_adj) {
-            for (size_t k = 0; k < design.physics.size(); ++k)
-                if (design.physics_emit[k]) design.physics[k].dc_params(lam_dc, wide_ptr, lgrad);
-        }
+        if (has_dc_adj) accumulate_dc_params(lam_dc, lam_dc_tail, lgrad);
 
-        // Direct AC + DC parameter sensitivities and exact compensated d(phi)/df.
+        // Direct AC parameter sensitivities and exact compensated d(phi)/df.
         auto wc_unit = [&](int r, int col) -> long double {
             return comp_val(lam_ac, lam_tail, r, 1) * comp_val(x_ac, x_tail, col, 0)
                  - comp_val(lam_ac, lam_tail, r, 0) * comp_val(x_ac, x_tail, col, 1);
@@ -873,12 +1048,6 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
             case Kind::R:
                 if (p == n) break;
                 lgrad[col] += (dlr * dxr + dli * dxi) / static_cast<long double>(d->value);
-                if (has_dc_adj) {
-                    long double fl = static_cast<long double>(get(lam_dc, p))
-                                   - static_cast<long double>(get(lam_dc, n));
-                    lgrad[col] += fl * (static_cast<long double>(drop_dc(cache.x_dc, wide_ptr, p, n))
-                                      / static_cast<long double>(d->value));
-                }
                 break;
             case Kind::C:
                 if (p == n) break;
@@ -914,31 +1083,21 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
             }
             case Kind::V:
                 if (is_ac_amp) lgrad[col] += comp_val(lam_ac, lam_tail, d->branch, 0);
-                else if (has_dc_adj) lgrad[col] += lam_dc[d->branch];
                 break;
             case Kind::I:
                 if (is_ac_amp) lgrad[col] += comp_diff(lam_ac, lam_tail, n, p, 0);
-                else if (has_dc_adj) lgrad[col] -= (static_cast<long double>(get(lam_dc, p))
-                                                  - static_cast<long double>(get(lam_dc, n)));
                 break;
             case Kind::E: {
                 long double cr = comp_diff(x_ac, x_tail, d->pin[2], d->pin[3], 0);
                 long double ci = comp_diff(x_ac, x_tail, d->pin[2], d->pin[3], 1);
                 lgrad[col] += comp_val(lam_ac, lam_tail, d->branch, 0) * cr
                             + comp_val(lam_ac, lam_tail, d->branch, 1) * ci;
-                if (has_dc_adj)
-                    lgrad[col] += static_cast<long double>(lam_dc[d->branch])
-                                * drop_dc(cache.x_dc, wide_ptr, d->pin[2], d->pin[3]);
                 break;
             }
             case Kind::G: {
                 long double cr = comp_diff(x_ac, x_tail, d->pin[2], d->pin[3], 0);
                 long double ci = comp_diff(x_ac, x_tail, d->pin[2], d->pin[3], 1);
                 lgrad[col] -= (dlr * cr + dli * ci);
-                if (has_dc_adj)
-                    lgrad[col] -= (static_cast<long double>(get(lam_dc, p))
-                                 - static_cast<long double>(get(lam_dc, n)))
-                                * drop_dc(cache.x_dc, wide_ptr, d->pin[2], d->pin[3]);
                 break;
             }
             case Kind::NMOS: case Kind::PMOS: {
@@ -957,9 +1116,6 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
                     long double fl_r = comp_diff(lam_ac, lam_tail, lv.active_drain, lv.active_source, 0);
                     long double fl_i = comp_diff(lam_ac, lam_tail, lv.active_drain, lv.active_source, 1);
                     long double term = fl_r * lv.i_ac_r + fl_i * lv.i_ac_i;
-                    if (has_dc_adj)
-                        term += (static_cast<long double>(get(lam_dc, d->pin[0]))
-                               - static_cast<long double>(get(lam_dc, d->pin[2]))) * lv.i_dc;
                     lgrad[col] -= term;
                     lgrad[col + 1] += term;
                 }
@@ -998,6 +1154,46 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
         for (auto [r, col, qval] : cache.nl_dq)
             dphi_df -= two_pi * static_cast<long double>(qval) * wc_unit(r, col);
 
+        // Convert to SI units before kink verification so directions match physical units.
+        vector<long double> grad_si(lgrad.size(), 0.0L);
+        for (size_t k = 0; k < lgrad.size(); ++k)
+            grad_si[k] = design.is_log[k] ? (lgrad[k] / static_cast<long double>(out.nominal[k])) : lgrad[k];
+
+        // Refuse to certify a slope when any requested parameter direction crosses
+        // an active piecewise kink (distinct left/right AC derivatives).
+        if (!kink_rhss.empty()) {
+            bool crossed = false;
+            for (auto& krhs : kink_rhss) {
+                Vec ktail = solve_dc_adj(krhs);
+                vector<long double> dgrad(out.nominal.size(), 0.0L);
+                accumulate_dc_params(krhs, ktail, dgrad);
+                for (size_t k = 0; k < dgrad.size(); ++k)
+                    if (design.is_log[k]) dgrad[k] /= static_cast<long double>(out.nominal[k]);
+                if (!out.edit.name.empty()) {
+                    if (experiment.has_direction()) {
+                        auto [jump, abs_sum] = experiment.project_direction(dgrad);
+                        if (jump != 0.0L && std::abs(jump) > 1e-11L * abs_sum) {
+                            crossed = true;
+                            break;
+                        }
+                    }
+                } else {
+                    for (size_t k = 0; k < dgrad.size(); ++k) {
+                        if (dgrad[k] != 0.0L && std::abs(dgrad[k]) > 1e-12L * std::abs(grad_si[k])) {
+                            crossed = true;
+                            break;
+                        }
+                    }
+                    if (crossed) break;
+                }
+            }
+            if (crossed) {
+                result.status = "nonsmooth_operating_point";
+                out.gradients[qi].clear();
+                continue;
+            }
+        }
+
         const double df_val = static_cast<double>(dphi_df);
         if (std::isfinite(df_val)) out.freq_gradients[qi] = df_val;
         if (experiment.moving_frequency()) {
@@ -1007,10 +1203,9 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
         }
 
         auto& grad = out.gradients[qi];
-        grad.resize(lgrad.size());
-        for (size_t k = 0; k < lgrad.size(); ++k) {
-            long double g = design.is_log[k] ? (lgrad[k] / static_cast<long double>(out.nominal[k])) : lgrad[k];
-            grad[k] = static_cast<double>(g);
+        grad.resize(grad_si.size());
+        for (size_t k = 0; k < grad_si.size(); ++k) {
+            grad[k] = static_cast<double>(grad_si[k]);
             check(std::isfinite(grad[k]), "Nonfinite derivative for " + out.parameters[k]);
         }
     }

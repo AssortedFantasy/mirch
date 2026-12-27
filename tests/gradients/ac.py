@@ -939,6 +939,126 @@ m = mag(tone.v(b))
     assert r_temp["error"]["code"] == "E_SENSITIVITY"
 
 
+def test_dc_adjoint_weak_return_and_reuse():
+    import tempfile
+    # Gate biased via 1 A across 1 ohm floating on a 1e10..1e30 ohm return resistor:
+    # d(i(Vd))/d(R1.r) = -5e-5 A/ohm independently of Rret, pin order, declaration order,
+    # and repeated frequency reuse!
+    for rret in (1e10, 1e14, 1e15, 1e18, 1e24, 1e30):
+        for r1_pins in ("a b", "b a"):
+            for reverse_decl in (False, True):
+                lines = [
+                    "I1 b a DC 1",
+                    f"R1 {r1_pins} 1",
+                    f"Rret b 0 {rret:.17g}",
+                    "Vd d 0 1 ac 1",
+                    "M1 d a 0 0 nmod w=1u l=1u",
+                ]
+                if reverse_decl:
+                    lines.reverse()
+                deck = "\n".join(lines) + (
+                    "\n.model nmod nmos (level=1 vto=.5 kp=1m lambda=.1)\n"
+                    ".ac freq=1k\n.measure out i(Vd) real\n"
+                )
+                rep = ac_grad(deck)
+                check_close(f"dc_adj/{rret:g}/{r1_pins}/{reverse_decl}/dR1",
+                            rep["results"]["out"]["derivatives"]["R1.r"], -5e-5, atol=1e-17, rtol=1e-12)
+                check_close(f"dc_adj/{rret:g}/{r1_pins}/{reverse_decl}/dRret",
+                            rep["results"]["out"]["derivatives"]["Rret.r"], 0.0, atol=1e-24, rtol=0.0)
+
+    # Repeated frequency with --stream --reuse (adding a drain cap so AC matrix changes each freq
+    # while DC bias and compensated DC adjoint factor are reused!).
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "dc_adj_reuse.cir"
+        path.write_text(
+            "I1 b a DC 1\nR1 a b 1\nRret b 0 1e18\nVd d 0 1 ac 1\n"
+            "M1 d a 0 0 nmod w=1u l=1u\nCd d 0 10n\n"
+            ".model nmod nmos (level=1 vto=.5 kp=1m lambda=.1)\n"
+            ".ac freq=1k\n.measure out i(Vd) real\n"
+        )
+        stream = f'f0 "{path}" ac.freq=1k\nf1 - ac.freq=10k\nf2 - ac.freq=100k\n'
+        rows = run_mirch("sensitivity", "--stream", "--reuse", "--json", text=stream)
+        assert rows[0]["forward_newton"] > 0 and rows[0]["reverse_factors"] == 2
+        for row in rows[1:]:
+            assert row["elaboration"] == "frequency"
+            assert row["forward_newton"] == 0
+            assert row["reverse_factors"] == 1
+        for row in rows:
+            check_close("dc_adj_reuse/dR1", row["results"]["out"]["derivatives"]["R1.r"],
+                        -5e-5, atol=1e-17, rtol=1e-12)
+
+
+def test_level1_mos_kinks():
+    # Exact threshold kink: R2=1000 puts Vgs == Vto == 0.5 V where one-sided slopes
+    # are 0 (below) and -2.5e-7 A/Ohm (above). Must report nonsmooth_operating_point
+    # on 'out' while retaining valid derivatives on unaffected 'vg', and smooth
+    # neighbors R2=999.999 and 1000.001 stay ok with exact slopes!
+    def kink_deck(r2):
+        return f"""Vs in 0 1 ac 2
+R1 in g 1k
+R2 g 0 {r2}
+Vd d 0 1
+M1 d g 0 0 nmod w=1u l=1u
+.model nmod nmos (level=1 vto=.5 kp=1m lambda=0)
+.ac freq=1k
+.measure out i(Vd) real
+.measure vg v(g) real
+"""
+
+    r_lo = ac_grad(kink_deck(999.999), ok=True)
+    assert r_lo["status"] == "ok" and r_lo["results"]["out"]["status"] == "ok"
+    check_close("kink/below/dR2", r_lo["results"]["out"]["derivatives"]["R2.r"], 0.0, atol=1e-18)
+
+    r_at = ac_grad(kink_deck(1000.0), ok=False)
+    assert r_at["status"] == "incomplete"
+    assert r_at["results"]["out"]["status"] == "nonsmooth_operating_point"
+    assert "derivatives" not in r_at["results"]["out"]
+    assert r_at["results"]["vg"]["status"] == "ok"
+    check_close("kink/at/vg_dR2", r_at["results"]["vg"]["derivatives"]["R2.r"], 5e-4, atol=1e-12, rtol=1e-12)
+
+    r_hi = ac_grad(kink_deck(1000.001), ok=True)
+    assert r_hi["status"] == "ok" and r_hi["results"]["out"]["status"] == "ok"
+    check_close("kink/above/dR2", r_hi["results"]["out"]["derivatives"]["R2.r"], -2.5e-7, atol=1e-14, rtol=1e-6)
+
+    # Checked .mi directional kink behavior:
+    #   --wrt r2_val crosses over=0 -> nonsmooth_operating_point
+    #   --wrt r_both keeps Vg = 0.5 identically (d(over)/dr_both = 0) -> smooth ok!
+    #   --wrt m1.w does not move over -> smooth ok!
+    mi_kink = """param r_both = 1kOhm
+param r2_scale = 1
+nch = NMOS(vto=0.5V, kp=1[mA/V^2], lambda=0[1/V])
+net in, g, d
+vs = V(in, 0, 1V, ac=2V)
+r1 = R(in, g, r_both)
+r2 = R(g, 0, r_both * r2_scale)
+vd = V(d, 0, 1V)
+m1 = MOS(d=d, g=g, s=0, b=0, model=nch, w=1um, l=1um)
+tone = ac(freq=1kHz)
+out = real(tone.i(vd))
+"""
+    rk_cross = ac_grad(mi_kink, "--wrt", "r2_scale", mi=True, ok=False)
+    assert rk_cross["results"]["out"]["status"] == "nonsmooth_operating_point"
+    rk_both = ac_grad(mi_kink, "--wrt", "r_both", mi=True, ok=True)
+    assert rk_both["results"]["out"]["status"] == "ok"
+    check_close("kink_mi/r_both", rk_both["results"]["out"]["derivatives"]["r_both"], 0.0, atol=1e-18)
+    rk_w = ac_grad(mi_kink, "--wrt", "m1.w", mi=True, ok=True)
+    assert rk_w["results"]["out"]["status"] == "ok"
+    check_close("kink_mi/m1.w", rk_w["results"]["out"]["derivatives"]["m1.w"], 0.0, atol=1e-18)
+
+    # Pinch-off kink (Vds == Vgs - Vto == 0.5 V > 0): moving Vds across pinch-off jumps d^2Id!
+    pinch = """Vs in 0 2 ac 1
+R1 in g 1k
+R2 g 0 1k
+Vd d 0 0.5
+M1 d g 0 0 nmod w=1u l=1u
+.model nmod nmos (level=1 vto=.5 kp=1m lambda=0)
+.ac freq=1k
+.measure out i(Vd) real
+"""
+    rp = ac_grad(pinch, ok=False)
+    assert rp["status"] == "incomplete" and rp["results"]["out"]["status"] == "nonsmooth_operating_point"
+
+
 def main():
     test_filter_mi_and_frequency()
     test_twin_t_notch_singularity()
@@ -952,6 +1072,8 @@ def main():
     test_balanced_electrothermal_zero_bias()
     test_cli_parameter_identity_and_scope()
     test_bode_sweep_reuse_and_invalidation()
+    test_dc_adjoint_weak_return_and_reuse()
+    test_level1_mos_kinks()
     test_controlled_sources_and_errors()
 
 

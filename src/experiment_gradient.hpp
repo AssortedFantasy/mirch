@@ -94,6 +94,16 @@ public:
 
     bool moving_initial() const { return !initial.empty(); }
     bool moving_frequency() const { return !frequency.empty(); }
+    bool has_direction() const { return !direction.empty(); }
+    std::pair<long double, long double> project_direction(const vector<long double>& g) const {
+        long double sum = 0.0L, abs_sum = 0.0L;
+        for (auto [col, gain] : direction) {
+            long double term = gain * g[col];
+            sum += term;
+            abs_sum += std::abs(term);
+        }
+        return {sum, abs_sum};
+    }
 
     void initial_contribution(size_t result, const Vec& lambda, const InitialTangent& tangent) {
         // In the constrained initial Jacobian, a requested voltage or
