@@ -495,10 +495,15 @@ std::vector<ExprId> PhysicsGraph::diff_reverse(
         if (adj[target] == zero) adj[target] = contrib.id();
         else adj[target] = (E(adj[target]) + contrib).id();
     };
-    // Prevent 0 * NaN when backpropagating through a domain-restricted op on an unselected branch.
+    // Prevent 0 * NaN / 0 * Inf when backpropagating through a domain-restricted
+    // op on an unselected branch, without killing the derivative of a_id when
+    // a_id happens to be zero at a regular (finite local_deriv) operating point.
     auto guarded_mul = [&](ExprId a_id, Expr local_deriv) -> Expr {
-        if (is_const(a_id)) return E(a_id) * local_deriv;
-        return ir_select(ir_abs(E(a_id)) > 0.0, E(a_id) * local_deriv, 0.0);
+        Expr prod = E(a_id) * local_deriv;
+        if (is_const(a_id)) return prod;
+        constexpr double inf = std::numeric_limits<double>::infinity();
+        return ir_select(ir_abs(local_deriv) < inf, prod,
+                         ir_select(ir_abs(E(a_id)) > 0.0, prod, 0.0));
     };
 
     for (auto [out_id, weight_id] : seeds) {

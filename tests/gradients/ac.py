@@ -501,7 +501,8 @@ C1 b 0 2p
 .measure va_re v(a) real
 .measure ia_im i(Vin) imag
 """
-    verify_vs_fd("tline_linear", tline, atol=1e-9, rtol=2e-5)
+    tline_rep = verify_vs_fd("tline_linear", tline, atol=1e-9, rtol=2e-5)
+    assert set(tline_rep["parameters"]) == {"Rs.r", "T1.z0", "T1.td", "Rl.r", "C1.c"}
 
     # DC-biased nonlinear MOS amplifier WITH a lossless transmission line matching stub!
     rf_amp = """Vdd vdd 0 2.0
@@ -517,7 +518,285 @@ Cout out 0 1p
 .measure vo_ph v(out) phase
 .measure vd_re v(d) real
 """
-    verify_vs_fd("rf_mos_tline", rf_amp, atol=1e-8, rtol=3e-5)
+    rf_rep = verify_vs_fd("rf_mos_tline", rf_amp, atol=1e-8, rtol=3e-5)
+    assert set(rf_rep["parameters"]) == {"Rd.r", "M1.w", "M1.l", "T1.z0", "T1.td", "Rl.r", "Cout.c"}
+    # Zero-cost frequency_derivative matches centered FD on ac.freq.
+    f0 = 300e6
+    df = 1e-5 * f0
+    hi_f = ac_eval(rf_amp, f"ac.freq={f0 + df:.17g}")
+    lo_f = ac_eval(rf_amp, f"ac.freq={f0 - df:.17g}")
+    for q in ("vo_mag", "vo_ph", "vd_re"):
+        got = rf_rep["results"][q]["frequency_derivative"] * f0
+        ref = (hi_f[q]["value"] - lo_f[q]["value"]) / (2e-5)
+        check_close(f"rf_mos_tline/df/{q}", got, ref, atol=1e-8, rtol=3e-5)
+
+
+def test_compensated_ac_and_adjoint_drops():
+    # 1. Forward extreme contact ratio (1e-30 ohm wire): check raw SI d(drop)/d(Rw.r) == 1.0 V/Ohm!
+    fwd_stress = """V1 a 0 ac 1
+Rw a b 1e-30
+Rl b 0 1
+.ac freq=1
+.measure drop v(a,b) real
+"""
+    r_fwd = ac_grad(fwd_stress)
+    assert set(r_fwd["parameters"]) == {"Rw.r", "Rl.r"}
+    check_close("fwd_1e-30/drop", r_fwd["results"]["drop"]["value"], 1e-30, atol=0.0, rtol=1e-12)
+    check_close("fwd_1e-30/dRw", r_fwd["results"]["drop"]["derivatives"]["Rw.r"], 1.0, atol=1e-12, rtol=1e-12)
+    check_close("fwd_1e-30/dRl", r_fwd["results"]["drop"]["derivatives"]["Rl.r"], -1e-30, atol=1e-42, rtol=1e-12)
+
+    # 2. Adjoint-only extreme ratio: forward has v(a)=1, v(b)=0 (zero x_tail),
+    #    while adjoint has lam(a)=1e18+1, lam(b)=1e18 (drop lives solely in lam_tail!).
+    adj_stress = """I1 b a ac 1
+R1 a b 1
+R2 b 0 1e18
+.ac freq=1
+.measure v v(a) real
+"""
+    r_adj = ac_grad(adj_stress)
+    assert set(r_adj["parameters"]) == {"R1.r", "R2.r"}
+    check_close("adj_1e18/v", r_adj["results"]["v"]["value"], 1.0, atol=1e-14, rtol=1e-14)
+    check_close("adj_1e18/dR1", r_adj["results"]["v"]["derivatives"]["R1.r"], 1.0, atol=1e-12, rtol=1e-12)
+    check_close("adj_1e18/dR2", r_adj["results"]["v"]["derivatives"]["R2.r"], 0.0, atol=1e-12, rtol=1e-12)
+
+    # 3. Reactive adjoint-only stress: floating capacitor over 1e18 ohm ground leg
+    #    exercises compensated C and frequency_derivative contractions!
+    cap_stress = """I1 b a ac 1
+C1 a b 1u
+R2 b 0 1e18
+.ac freq=1k
+.measure v v(a) imag
+"""
+    r_cap = ac_grad(cap_stress)
+    w = 2.0 * math.pi * 1e3
+    c1 = 1e-6
+    check_close("cap_1e18/v", r_cap["results"]["v"]["value"], -1.0 / (w * c1), atol=1e-12, rtol=1e-12)
+    check_close("cap_1e18/dC1", r_cap["results"]["v"]["derivatives"]["C1.c"], 1.0 / (w * c1 * c1), atol=1e-9, rtol=1e-12)
+    check_close("cap_1e18/df", r_cap["results"]["v"]["frequency_derivative"],
+                1.0 / (2.0 * math.pi * 1e6 * c1), atol=1e-12, rtol=1e-12)
+
+
+def test_line_poles_and_refined_dc_drops():
+    # Exact open quarter-wave line must report E_SINGULAR (matching ac.cpp::line_phasor)
+    open_qw = """V1 a 0 ac 1
+T1 a 0 b 0 z0=50 td=.25
+.ac freq=1
+.measure v v(b) real
+"""
+    r_sing = ac_grad(open_qw, ok=False)
+    assert r_sing["error"]["code"] == "E_SINGULAR", r_sing
+
+    # Near-pole open quarter-wave line within roundoff must report E_LINE_POLE
+    detuned_qw = open_qw.replace("td=.25", f"td={math.nextafter(0.25, 1.0):.17g}")
+    r_pole = ac_grad(detuned_qw, ok=False)
+    assert r_pole["error"]["code"] == "E_LINE_POLE", r_pole
+
+    # Resistively terminated exact quarter-wave line is well-posed:
+    # v(b) = -j * (R1 / Z0) at exact quarter wave -> imag = -2, d/dZ0 = +0.04, d/dR1 = -0.02, d/dtd = 0
+    term_qw = """V1 a 0 ac 1
+T1 a 0 b 0 z0=50 td=.25
+R1 b 0 100
+.ac freq=1
+.measure vim v(b) imag
+.measure vre v(b) real
+"""
+    r_term = ac_grad(term_qw)
+    check_close("qw_term/vim", r_term["results"]["vim"]["value"], -2.0, atol=1e-13, rtol=1e-13)
+    check_close("qw_term/dZ0", r_term["results"]["vim"]["derivatives"]["T1.z0"], 0.04, atol=1e-13, rtol=1e-13)
+    check_close("qw_term/dR1", r_term["results"]["vim"]["derivatives"]["R1.r"], -0.02, atol=1e-13, rtol=1e-13)
+    check_close("qw_term/dtd", r_term["results"]["vim"]["derivatives"]["T1.td"], 0.0, atol=1e-12, rtol=1e-12)
+    # Verify vre/dtd directly against FD
+    hi_td = ac_eval(term_qw, "T1.td=0.250001")
+    lo_td = ac_eval(term_qw, "T1.td=0.249999")
+    check_close("qw_term/vre_dtd_fd", r_term["results"]["vre"]["derivatives"]["T1.td"],
+                (hi_td["vre"]["value"] - lo_td["vre"]["value"]) / 2e-6, atol=1e-8, rtol=1e-5)
+
+    # Refined DC drop in Level-1 MOS (tiny contact resistor on a high common-mode bias)
+    refined_mos = """Vcm cm 0 1e5
+Vdd vdd cm 1.8
+Vg g cm 0.9 ac 1
+Rwire cm s 1e-10
+Rd vdd d 2k
+M1 d g s s nmod w=10u l=1u
+.model nmod nmos (level=1 vto=0.4 kp=200u lambda=0.04 cgs=10f cgd=5f)
+.ac freq=1Meg
+.measure gain v(d,cm) mag
+"""
+    r_rmos = ac_grad(refined_mos)
+    # Compare against identical circuit referenced directly to ground (cm = 0)
+    base_mos = """Vdd vdd 0 1.8
+Vg g 0 0.9 ac 1
+Rwire 0 s 1e-10
+Rd vdd d 2k
+M1 d g s s nmod w=10u l=1u
+.model nmod nmos (level=1 vto=0.4 kp=200u lambda=0.04 cgs=10f cgd=5f)
+.ac freq=1Meg
+.measure gain v(d) mag
+"""
+    r_bmos = ac_grad(base_mos)
+    check_close("refined_mos/gain", r_rmos["results"]["gain"]["value"],
+                r_bmos["results"]["gain"]["value"], atol=1e-12, rtol=1e-11)
+    for k in ("Rd.r", "M1.w", "M1.l"):
+        check_close(f"refined_mos/{k}",
+                    r_rmos["results"]["gain"]["derivatives"][k] * r_rmos["parameters"][k],
+                    r_bmos["results"]["gain"]["derivatives"][k] * r_bmos["parameters"][k],
+                    atol=1e-10, rtol=1e-10)
+
+
+def test_balanced_electrothermal_zero_bias():
+    # Exact zero-DC-bias electrothermal diode: first-order thermal adjoint vanishes
+    # at V = 0, so d(hot)/d(R1.r) relies purely on the second-order Hessian through
+    # zero-valued intermediate adjoints!
+    deck = """V1 p 0 1 ac 1
+V2 n 0 -1
+R1 p x 1
+R2 n x 1
+D1 x 0 d
+.model d d is=.01 rth=1
+.ac freq=1
+.measure hot v(@D1[dt]) real
+"""
+    rep = ac_grad(deck)
+    assert rep["status"] == "ok", rep
+    # Exact closed form: g = Is / Vt with Vt = k_B * 300.15 / q, d(hot)/dR1 = -2*g / (2+g)^2
+    vt = 1.380649e-23 * 300.15 / 1.602176634e-19
+    g = 0.01 / vt
+    exact = -2.0 * g / ((2.0 + g) ** 2)
+    got_r1 = rep["results"]["hot"]["derivatives"]["R1.r"]
+    got_r2 = rep["results"]["hot"]["derivatives"]["R2.r"]
+    check_close("thermal_zero_bias/dR1_exact", got_r1, exact, atol=1e-12, rtol=1e-10)
+    check_close("thermal_zero_bias/dR2_exact", got_r2, -exact, atol=1e-12, rtol=1e-10)
+    # Also verify directly against centered FD
+    hi = ac_eval(deck, "R1.r=1.00001")
+    lo = ac_eval(deck, "R1.r=0.99999")
+    check_close("thermal_zero_bias/dR1_fd", got_r1, (hi["hot"]["value"] - lo["hot"]["value"]) / 2e-5,
+                atol=1e-9, rtol=1e-6)
+
+
+def test_cli_parameter_identity_and_scope():
+    # Resistor literally named "ac" must NEVER rewrite "--wrt ac.freq" into "ac.value"!
+    deck = """net src, out
+ac = R(src, out, 1kOhm)
+c = C(out, 0, 1nF)
+v = V(src, 0, 0V, ac=1V)
+tone = ac(freq=159.15494309189535kHz)
+m = mag(tone.v(out))
+"""
+    r_json = ac_grad(deck, "--wrt", "ac.freq", mi=True)
+    assert list(r_json["parameters"].keys()) == ["ac.freq"], r_json["parameters"]
+    assert r_json["derivative_scope"]["binding"]["name"] == "ac.freq"
+    assert r_json["derivative_scope"]["binding"]["unit"] == "Hz"
+    inv_sqrt2 = 1.0 / math.sqrt(2.0)
+    check_close("ac_named_r/ac.freq", r_json["results"]["m"]["derivatives"]["ac.freq"],
+                -math.pi * 1e-6 * inv_sqrt2, atol=1e-18, rtol=1e-12)
+    check_close("ac_named_r/freq_deriv", r_json["results"]["m"]["frequency_derivative"],
+                r_json["results"]["m"]["derivatives"]["ac.freq"], atol=1e-18, rtol=1e-14)
+
+    # Human --text mode must not falsely claim frequency stays fixed when --wrt ac.freq
+    p_freq = subprocess.run(
+        [MIRCH, "sensitivity", "--mi", "--text", "--wrt", "ac.freq", "-"],
+        input=deck, capture_output=True, text=True, timeout=30
+    )
+    assert p_freq.returncode == 0, p_freq.stderr
+    assert "temperature and frequency stay fixed" not in p_freq.stdout, p_freq.stdout
+    assert "Operating frequency and AC excitations stay fixed" not in p_freq.stdout, p_freq.stdout
+
+    # Human --text mode must not falsely claim AC drive stays fixed when --wrt v.ac
+    p_vac = subprocess.run(
+        [MIRCH, "sensitivity", "--mi", "--text", "--wrt", "v.ac", "-"],
+        input=deck, capture_output=True, text=True, timeout=30
+    )
+    assert p_vac.returncode == 0, p_vac.stderr
+    assert "AC drive, temperature and frequency stay fixed" not in p_vac.stdout, p_vac.stdout
+    assert "Operating frequency and AC excitations stay fixed" not in p_vac.stdout, p_vac.stdout
+
+
+def test_bode_sweep_reuse_and_invalidation():
+    import tempfile
+    opamp = """Vdd rail 0 1.8
+Vref ref 0 0.9
+Vsignal input ref 0 ac 1
+Rfeed out feedback 30k
+Rref feedback ref 30k
+Rbias rail bias 40k
+Mref bias bias 0 0 n w=5u l=500n
+Mtail tail bias 0 0 n w=10u l=500n
+Mminus left feedback tail 0 n w=12u l=500n
+Mplus right input tail 0 n w=12u l=500n
+Mcopy left left rail rail p w=16u l=500n
+Mload right left rail rail p w=16u l=500n
+Mdrive out right rail rail p w=60u l=500n
+Msink out bias 0 0 n w=20u l=500n
+Rzero right zero 2k
+Cmiller zero out 1.2p
+Cload out 0 2.5p
+.model n nmos (level=1 vto=0.42 kp=220u lambda=0.04 gamma=0.35 phi=0.7 cgs=20f cgd=8f)
+.model p pmos (level=1 vto=-0.44 kp=110u lambda=0.05 gamma=0.3 phi=0.7 cgs=25f cgd=10f)
+.ac freq=1Meg
+.measure gain v(out) mag
+.measure ph v(out) phase
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "opamp.cir"
+        path.write_text(opamp)
+        freqs = [1e6, 2e6, 5e6, 10e6]
+        stream_lines = [
+            f'f0 "{path}" ac.freq=1Meg',
+            "f1 - ac.freq=2Meg",
+            "f2 - ac.freq=5Meg",
+            "f3 - ac.freq=10Meg",
+            "bias_edit - ac.freq=5Meg Rbias.r=60k",
+            "bias_f2 - ac.freq=10Meg Rbias.r=60k",
+            "undo - ac.freq=5Meg",
+        ]
+        srows = run_mirch("sensitivity", "--stream", "--reuse", "--json",
+                          text="\n".join(stream_lines) + "\n")
+        assert len(srows) == len(stream_lines)
+        # Cold first frequency solves DC and factors DC adjoint
+        assert srows[0]["elaboration"] == "read"
+        assert srows[0]["forward_newton"] > 0
+        assert srows[0]["reverse_factors"] == 2
+        # Retuned frequencies skip DC solve and reuse DC adjoint factorization!
+        for row in srows[1:4]:
+            assert row["elaboration"] == "frequency", row
+            assert row["forward_newton"] == 0, row
+            assert row["reverse_factors"] == 1, row
+        # Bias edit MUST invalidate cache and re-solve DC
+        assert srows[4]["elaboration"] != "frequency"
+        assert srows[4]["forward_newton"] > 0
+        # Subsequent frequency at the NEW bias reuses the new bias!
+        assert srows[5]["elaboration"] == "frequency"
+        assert srows[5]["forward_newton"] == 0
+        assert srows[5]["reverse_factors"] == 1
+        # Undo restores original bias and matches f2 to machine precision!
+        assert srows[6]["forward_newton"] > 0
+        for q in ("gain", "ph"):
+            check_close(f"undo/{q}/val", srows[6]["results"][q]["value"],
+                        srows[2]["results"][q]["value"], atol=1e-13, rtol=1e-13)
+            check_close(f"undo/{q}/df", srows[6]["results"][q]["frequency_derivative"],
+                        srows[2]["results"][q]["frequency_derivative"], atol=1e-18, rtol=1e-12)
+            for p_name, p_nom in srows[2]["parameters"].items():
+                check_close(f"undo/{q}/{p_name}",
+                            srows[6]["results"][q]["derivatives"][p_name] * p_nom,
+                            srows[2]["results"][q]["derivatives"][p_name] * p_nom,
+                            atol=1e-13, rtol=1e-12)
+        # Compare reused frequency and edited bias against completely fresh cold solves
+        cold_f3 = run_mirch("sensitivity", "--json", str(path), "ac.freq=10Meg")[0]
+        cold_edit = run_mirch("sensitivity", "--json", str(path), "ac.freq=10Meg", "Rbias.r=60k")[0]
+        for q in ("gain", "ph"):
+            check_close(f"reuse_f3/{q}/val", srows[3]["results"][q]["value"],
+                        cold_f3["results"][q]["value"], atol=1e-14, rtol=1e-13)
+            check_close(f"reuse_f3/{q}/df", srows[3]["results"][q]["frequency_derivative"],
+                        cold_f3["results"][q]["frequency_derivative"], atol=1e-18, rtol=1e-13)
+            for p_name, p_nom in cold_f3["parameters"].items():
+                check_close(f"reuse_f3/{q}/{p_name}",
+                            srows[3]["results"][q]["derivatives"][p_name] * p_nom,
+                            cold_f3["results"][q]["derivatives"][p_name] * p_nom,
+                            atol=1e-13, rtol=1e-13)
+                check_close(f"reuse_edit/{q}/{p_name}",
+                            srows[5]["results"][q]["derivatives"][p_name] * cold_edit["parameters"][p_name],
+                            cold_edit["results"][q]["derivatives"][p_name] * cold_edit["parameters"][p_name],
+                            atol=1e-13, rtol=1e-13)
 
 
 def test_controlled_sources_and_errors():
@@ -575,6 +854,11 @@ def main():
     test_bipolar_gummel_poon()
     test_physics_ir_hessian()
     test_coupled_transformer_and_tline()
+    test_compensated_ac_and_adjoint_drops()
+    test_line_poles_and_refined_dc_drops()
+    test_balanced_electrothermal_zero_bias()
+    test_cli_parameter_identity_and_scope()
+    test_bode_sweep_reuse_and_invalidation()
     test_controlled_sources_and_errors()
 
 

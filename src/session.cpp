@@ -1,6 +1,7 @@
 #include "session.hpp"
 #include "magnetics.hpp"
 #include "ac_ports.hpp"
+#include "ac_sensitivity.hpp"
 #ifdef MIRCH_BSIM4
 #include "bsim_workspace.hpp"
 #endif
@@ -64,6 +65,7 @@ struct Sweep {
     Overrides fixed;
     vector<string> questions;
     AcSweep ac;
+    AcSensitivityCachePtr ac_sens;
 
     bool frequency(const string& name) const {
         auto key = checked ? name : lowercase(name);
@@ -380,6 +382,15 @@ bool Session::measure(const Circuit& c, Results& result, Stats& stats, bool gene
     auto& sweep = data ? data->sweep : typed->sweep;
     if (!sweep || sweep->circuit != &c) return false;
     result = sweep->ac.solve(c, stats, generic);
+    return true;
+}
+
+bool Session::measure_sensitivity(const Circuit& c, Sensitivity& result, bool compact_geometry,
+                                  const ExperimentLinks* links, const CheckedEdit* edit) {
+    if (c.opt.analysis != Analysis::AC || (!data && !typed)) return false;
+    auto& sweep = data ? data->sweep : typed->sweep;
+    if (!sweep || sweep->circuit != &c) return false;
+    result = ac_sensitivity_cached(c, sweep->ac_sens, compact_geometry, links, edit);
     return true;
 }
 

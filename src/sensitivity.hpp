@@ -9,6 +9,7 @@ struct Sensitivity {
     Vec nominal;
     Results values;
     vector<Vec> gradients; // [query][parameter], SI derivative, empty for undefined events
+    Vec freq_gradients;    // [query], SI derivative d(value)/d(freq) for AC, NaN if undefined
     // With direct checked field references, gradients follows their
     // experiment expressions. Keep the original physical partials too.
     vector<Vec> fixed_gradients;

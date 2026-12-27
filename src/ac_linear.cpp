@@ -132,22 +132,43 @@ int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tai
 }
 
 template<int parts>
+void fold_rhs(const vector<int>& group, Vec& b) {
+    if (group.empty()) return;
+    vector<Sum> root(b.size());
+    for (int i = 0; i < int(group.size()); ++i)
+        for (int k = 0; k < parts; ++k)
+            root[parts * group[i] + k].add(b[parts * i + k]);
+    for (int i = 0; i < int(group.size()); ++i) if (group[i] == i)
+        for (int k = 0; k < parts; ++k)
+            b[parts * i + k] = static_cast<double>(root[parts * i + k].value());
+}
+
+template<int parts>
 Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec& x, Stats& stats,
                     const Vec& drive, const vector<int>& group, bool reuse = false, bool refine = false,
                     const AcProjection& project = {}) {
     Vec rhs;
+    if (!group.empty()) fold_rhs<parts>(group, x);
     if (reuse) factor.resolve(x,stats);
     else if (group.empty()) factor.solve(matrix,x,stats);
     else {
-        // x_i = y_root + y_i. Sum the root column over raw stamps before
-        // combining duplicate entries in either real or imaginary block.
+        // Apply symmetric similarity P^T A P with x_i = y_root + y_i and
+        // root row = sum of rows in the group. Internal high-admittance
+        // ties cancel cleanly in the root row (via Linear's compensated
+        // duplicate sum), preserving weak shunts regardless of pin order.
         Entries shifted;
-        shifted.reserve(2*matrix.size());
+        shifted.reserve(4*matrix.size());
+        auto emit = [&](int r, int col, double val) {
+            shifted.push_back({r,col,val});
+            int i = r/parts;
+            if (i < c.nodes && group[i] != i)
+                shifted.push_back({parts*group[i]+r%parts,col,val});
+        };
         for (auto e : matrix) {
-            shifted.push_back(e);
+            emit(e.row,e.col,e.value);
             int j = e.col/parts;
             if (j < c.nodes && group[j] != j)
-                shifted.push_back({e.row,parts*group[j]+e.col%parts,e.value});
+                emit(e.row,parts*group[j]+e.col%parts,e.value);
         }
         factor.solve(shifted,x,stats);
     }
@@ -168,6 +189,7 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
             throw Error("E_RESIDUAL", "AC small-signal balance unresolved at " +
                         (bad < c.size() ? c.names[bad] : "port") +
                         ". Check extreme admittance ratios.");
+        if (!group.empty()) fold_rhs<parts>(group, rhs);
         factor.resolve(rhs,stats);
         auto extra = restore<parts>(group,rhs);
         if (tail.empty()) tail.resize(x.size());

@@ -12,13 +12,19 @@ namespace mirch {
 void complete_gradients(Circuit& c, const DerivedPlan& plan, Sensitivity& s) {
     // Device field names are physical identifiers in the checked dialect.
     // MOS length shares the classic .l spelling with inductance.
-    std::unordered_set<string> passives;
-    for (const auto& d : c.devices)
-        if (d.kind == Kind::R || d.kind == Kind::C || d.kind == Kind::L)
-            passives.insert(d.name);
-    for (auto& name : s.parameters) {
-        const auto dot = name.rfind('.');
-        if (dot!=string::npos && passives.contains(name.substr(0,dot))) name.replace(dot,string::npos,".value");
+    if (s.edit.name.empty()) {
+        std::unordered_set<string> passives;
+        for (const auto& d : c.devices)
+            if (d.kind == Kind::R || d.kind == Kind::C || d.kind == Kind::L)
+                passives.insert(d.name);
+        for (auto& name : s.parameters) {
+            const auto dot = name.rfind('.');
+            if (dot == string::npos) continue;
+            std::string_view suffix(name.data() + dot + 1, name.size() - dot - 1);
+            if ((suffix == "r" || suffix == "c" || suffix == "l") &&
+                passives.contains(name.substr(0, dot)))
+                name.replace(dot, string::npos, ".value");
+        }
     }
     // Delivered energy uses the voltage of the branch that supplied
     // the measured charge. A checked supply edit changes both factors.
@@ -66,7 +72,8 @@ void complete_gradients(Circuit& c, const DerivedPlan& plan, Sensitivity& s) {
 }
 
 bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
-                      bool human, bool widths_only, bool geometry) {
+                      bool human, bool widths_only, bool geometry,
+                      const string& elaboration) {
     const bool ok = std::all_of(s.values.begin(),s.values.end(),
                                 [](const Result& r){return r.status=="ok";});
     vector<size_t> fields;
@@ -75,6 +82,11 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
     if (fields.empty()) throw Error("E_SENSITIVITY","No matching physical parameters.");
     const bool selected = !s.edit.name.empty();
     const bool relative = !selected || s.edit.nominal > 0;
+    const bool freq_linked = std::any_of(s.links.begin(), s.links.end(),
+                                         [](const auto& l){ return l.use == ExperimentUse::Frequency; });
+    const bool ac_drive_linked = selected && std::any_of(
+        s.edit.fields.begin(), s.edit.fields.end(),
+        [](const auto& kv){ return kv.first.ends_with(".ac"); });
     vector<string> numerical;
     bool compact = false;
     for (const auto& d : c.devices) {
@@ -103,20 +115,32 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
                 }
                 std::cout << "  d(" << field << ")/d(" << s.edit.name << ") = " << gain << "\n";
             }
-            std::cout << (c.opt.analysis == Analysis::AC
-                              ? "Unlinked fields, temperature and frequency stay fixed.\n"
-                              : "Unlinked fields, temperature, event selection and time grid stay fixed.\n");
+            if (c.opt.analysis == Analysis::AC) {
+                if (freq_linked && ac_drive_linked)
+                    std::cout << "Unlinked fields and temperature stay fixed.\n";
+                else if (freq_linked)
+                    std::cout << "Unlinked fields, AC drive and temperature stay fixed.\n";
+                else if (ac_drive_linked)
+                    std::cout << "Unlinked fields, temperature and frequency stay fixed.\n";
+                else
+                    std::cout << "Unlinked fields, AC drive, temperature and frequency stay fixed.\n";
+            } else {
+                std::cout << "Unlinked fields, temperature, event selection and time grid stay fixed.\n";
+            }
         } else {
             std::cout << "First-order change for +1% in one device field  /  " << s.forward.method
                       << (c.opt.analysis == Analysis::AC
                               ? "\nOther device fields, AC drive, temperature and frequency stay fixed.\n"
                               : "\nOther device fields, stimulus, temperature, event selection and time grid stay fixed.\n");
         }
-        if (s.links.empty())
-            std::cout << (c.opt.analysis == Analysis::AC
-                              ? "Operating frequency and AC excitations stay fixed.\n"
-                              : "Initial specifications, thresholds, sample times and windows stay fixed.\n");
-        else {
+        if (s.links.empty()) {
+            if (c.opt.analysis == Analysis::AC)
+                std::cout << (ac_drive_linked
+                                  ? "Operating frequency and other AC excitations stay fixed.\n"
+                                  : "Operating frequency and AC excitations stay fixed.\n");
+            else
+                std::cout << "Initial specifications, thresholds, sample times and windows stay fixed.\n";
+        } else {
             std::cout << "Includes these linked definitions. Other experiment inputs stay fixed.\n";
             for (const auto& link : s.links)
                 std::cout << "  " << link.field << " affects "
@@ -153,9 +177,11 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
     out << std::setprecision(17) << "{\"case\":" << json(id) << ",\"solve\":\"ok\",\"status\":"
         << json(ok ? "ok" : "incomplete") << ",\"method\":" << json(s.forward.method)
         << ",\"steps\":" << s.forward.steps << ",\"rejected\":" << s.forward.rejected
-        << ",\"records\":" << s.records << ",\"reverse_solves\":" << s.reverse.solves
-        << ",\"reverse_factors\":" << s.reverse.factors
-        << ",\"derivative_scope\":{\"parameter\":"
+        << ",\"records\":" << s.records << ",\"forward_newton\":" << s.forward.newton
+        << ",\"reverse_solves\":" << s.reverse.solves
+        << ",\"reverse_factors\":" << s.reverse.factors;
+    if (!elaboration.empty()) out << ",\"elaboration\":" << json(elaboration);
+    out << ",\"derivative_scope\":{\"parameter\":"
         << json(selected ? "checked_binding" : s.checked ? "checked_device_field" : "resolved_device_field");
     if (selected) {
         out << ",\"binding\":{\"name\":" << json(s.edit.name) << ",\"unit\":" << json(s.edit.unit)
@@ -203,6 +229,9 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
             };
             emit("derivatives",s.gradients.at(i));
             if (!s.fixed_gradients.empty()) emit("fixed_experiment_derivatives",s.fixed_gradients.at(i));
+            if (c.opt.analysis == Analysis::AC && i < s.freq_gradients.size() &&
+                std::isfinite(s.freq_gradients[i]))
+                out << ",\"frequency_derivative\":" << s.freq_gradients[i];
         }
         out << '}';
     }

@@ -784,6 +784,54 @@ R1 d 0 1k
     }
 }
 
+void test_hessian_zero_adjoint() {
+    // 1. Minimal model f(x) = x * (x / k) evaluated at x = 0:
+    //    df/dx = 2*x/k = 0 at x = 0, so first-order adjoint through the product
+    //    vanishes, yet d^2f/dx^2 = 2/k and d^2f/(dx dk) = 0 must stay exact.
+    PhysicsModel quad;
+    quad.id = "test_quad";
+    quad.ports = {{"p", false, false, 0.0}};
+    quad.params = {{"k", Stage::Model, 2.5, true, false, true}};
+    quad.build = [](PhysicsBuilder& b) {
+        Expr x = b.var(0);
+        Expr k = b.param("k");
+        b.add_F(0, x * (x / k));
+    };
+    quad.finalize();
+    HessianKernel hk = compile_hessian_kernel(quad);
+    Vec x{0.0}, params{2.5, 300.15}, uf{1.0}, vf{1.0}, uq{0.0}, vq{0.0};
+    Vec hxf, hxq, hpf, hpq;
+    hk.evaluate(x, 0.0, params, uf, vf, uq, vq, &hxf, &hxq, &hpf, &hpq);
+    close("hessian quad d2f/dx2 at x=0", hxf[0], 2.0 / 2.5, 1e-15, 1e-14);
+    close("hessian quad d2f/dxdk at x=0", hpf[0], 0.0, 1e-15, 1e-14);
+
+    // Nonzero x = 3.0: d2f/dx2 = 2/k, d2f/(dx dk) = -2*x / k^2
+    x[0] = 3.0;
+    hk.evaluate(x, 0.0, params, uf, vf, uq, vq, &hxf, &hxq, &hpf, &hpq);
+    close("hessian quad d2f/dx2 at x=3", hxf[0], 2.0 / 2.5, 1e-15, 1e-14);
+    close("hessian quad d2f/dxdk at x=3", hpf[0], -2.0 * 3.0 / (2.5 * 2.5), 1e-15, 1e-14);
+
+    // 2. Thermal diode row F_dt = dt/rth - V*I(V, dt) at V = 0, dt = 0:
+    //    dF_dt/dV = 0 at V = 0, yet d^2F_dt/dV^2 = -2*g with g = Is / Vt!
+    const auto& td = thermal_diode_model();
+    const auto& thk = cached_hessian_kernel(td);
+    Vec tparams(td.params.size());
+    for (size_t i = 0; i < td.params.size(); ++i) tparams[i] = td.params[i].default_value;
+    tparams[td.find_param("is")] = 0.01;
+    tparams[td.find_param("rth")] = 1.0;
+    tparams[td.temp_k_param] = 300.15;
+    // Ports: [anode=0, cathode=1, internal_dt=2, sink=3]
+    Vec tx{0.0, 0.0, 0.0, 0.0};
+    Vec tuf{0.0, 0.0, 1.0, 0.0}; // adjoint on dt row only
+    Vec tvf{1.0, 0.0, 0.0, 0.0}; // AC excitation on anode V = 1
+    Vec tuq(4, 0.0), tvq(4, 0.0);
+    thk.evaluate(tx, 0.0, tparams, tuf, tvf, tuq, tvq, &hxf, &hxq, &hpf, &hpq);
+    const double vt = 1.380649e-23 * 300.15 / 1.602176634e-19;
+    const double g = 0.01 / vt;
+    close("thermal_diode d2F_dt/dV^2 at V=0", hxf[0], -2.0 * g, 1e-12, 1e-12);
+    close("thermal_diode d2F_dt/dVdVc at V=0", hxf[1], +2.0 * g, 1e-12, 1e-12);
+}
+
 } // namespace
 
 int main() {
@@ -794,5 +842,6 @@ int main() {
     test_constant_motion();
     test_rebind();
     test_ekv_circuits();
+    test_hessian_zero_adjoint();
     return 0;
 }
