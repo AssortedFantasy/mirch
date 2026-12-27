@@ -1,4 +1,4 @@
-"""Check the optional GF180 AC adapter against a local, unmodified cache."""
+"""Check the optional GF180 passive adapter against a local, unmodified cache."""
 import argparse
 from itertools import product
 import json
@@ -53,8 +53,21 @@ def check(cache):
         assert bind(mim=corner)['resistor'] == r
         close(bind(res=corner)['resistor']['sheet_ohm'], sheet)
         close(bind(mim=corner)['capacitor']['total_F'], scale*c['total_F'])
-    for invalid in [dict(analysis='tran'), dict(temp_c=26), dict(bias_v=1e-9),
-                    dict(substrate='bulk'), dict(res='fs'), dict(mim='statistical'),
+    # Drawn geometry is unchanged at 125 C. The poly body and the two
+    # terminal contacts have distinct temperature coefficients.
+    hot = bind(analysis='tran', temp_c=125, bias_v=.8, substrate='bulk')
+    assert hot['resistor']['substrate'] == 'bulk'
+    close(hot['resistor']['body_ohm'], r['body_ohm']*(1-.0939+.0251))
+    close(hot['resistor']['terminal_each_ohm'], r['terminal_each_ohm']*(1-.792+.425))
+    c0 = 618.32e-15*(1+.0040604-.00069)
+    close(hot['capacitor']['c0_F'], c0)
+    close(hot['capacitor']['total_F'], c0*(1-4.5152e-5*.8+9.748e-6*.8**2))
+    close(bind(analysis='op', bias_v=-1)['capacitor']['total_F'], 618.32e-15*(1+4.5152e-5+9.748e-6))
+    for metal in ('rm1', 'rm2', 'rm3'):
+        device = reader.device(metal, 'ss', .002, .5e-6, temp_c=125)
+        close(device['total_ohm'], .102*4000*1.333)
+    for invalid in [dict(analysis='noise'), dict(temp_c=-273.15), dict(bias_v=math.nan),
+                    dict(res='fs'), dict(mim='statistical'),
                     dict(c_width_m=0), dict(r_length_m=1e-12), dict(r_width_m=1e-9),
                     dict(c_width_m=math.inf), dict(c_length_m=math.nan)]:
         reject(**invalid)

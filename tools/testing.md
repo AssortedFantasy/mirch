@@ -195,6 +195,34 @@ To test selection on your own change history, run
 `python3 tools/test.py --since HEAD~5 --partial --plan`. Inspect which
 checks would run and which inputs still require broader verification.
 
+## Which measurements work?
+
+```sh
+python3 tools/scoreboard.py --mirch out/mirch
+python3 tools/scoreboard.py --mirch out/mirch-models --osdi out/models/bsimcmg.osdi --json
+```
+
+Each cell runs one measurement on a small current-driven load. The
+voltage across the series resistor checks continuity even when the
+compact model's drain voltage has no independent prediction. The other
+columns request load voltage, direct first-terminal current and, for
+DC and transient, instantaneous `p(device)`. A capacitor shares its node
+with a 10 kΩ resistor. Its current is displacement alone. `C(V)` tests
+the native polynomial. It does not exercise a foundry wrapper.
+
+AC uses magnitude at 10 MHz. Noise checks one-sided output PSD there.
+The transient samples a 1 to 2 µA ramp at 10 ns. A separate midpoint
+integration predicts capacitor voltage. The adjoint checks a DC value and
+its derivative with respect to the series resistance. A `pass` needs a
+successful reply in the right unit within the tolerance in
+[the checker](scoreboard.py). `missing` means the request was refused,
+`skipped` means an optional model was unavailable, `unverified` lacks an
+independent reference and `error` includes both failed solves and wrong
+answers. Any gap exits 1. JSON includes the build identity, stdin deck,
+arguments, prediction and measured value or diagnostic for each cell.
+Use `python3 tools/test.py scoreboard` to test the checker and its known
+working examples.
+
 ## Cost of an edit
 
 Measured on Linux with default compiler flags, revision `a1a55b3` plus

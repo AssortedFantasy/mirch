@@ -262,7 +262,14 @@ def main():
     mode = cells.add_mutually_exclusive_group()
     mode.add_argument("--fetch", action="store_true", help="download missing pinned cell sources")
     mode.add_argument("--verify", action="store_true", help="regenerate both views offline and compare")
-    for sub in (make, check, cells):
+    gf = commands.add_parser("gf180", help="resolve GF180 passive and MOS X calls to a native deck on stdout",
+                             allow_abbrev=False)
+    gf.add_argument("input", type=Path, help="native deck with a literal .temp and GF180 X calls")
+    from bench.gf180 import passives
+    gf.add_argument("--mos", choices=passives.gf180.CORNERS, default="typical")
+    for key in ("res", "mim"):
+        gf.add_argument("--"+key, choices=passives.CORNERS, default="typical")
+    for sub in (make, check, cells, gf):
         sub.add_argument("--cache", type=Path, help="source directory (default $XDG_CACHE_HOME/mirch/KIT)")
     for sub in (listing, make, check, cells):
         sub.add_argument("--json", action="store_true")
@@ -274,6 +281,10 @@ def main():
         if args.action != "cells" or not all(word.isidentifier() for word in rest):
             parser.error("unrecognized arguments: " + " ".join(rest))
         args.cells.extend(rest)
+    if args.action == "gf180":
+        reader = passives.Passives(source_cache("gf180", args.cache))
+        print(reader.circuit(args.input.read_text(), mos=args.mos, res=args.res, mim=args.mim), end="")
+        return
     if args.action == "cells":
         from tools import pdk_cells
         process = verify(args)

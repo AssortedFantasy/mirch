@@ -58,13 +58,13 @@ resistance, two contacts, two substrate capacitances, MIM area and fringe
 terms. Global variation and mismatch are off. Parallel count and series
 scale are one, and local temperature offsets are zero.
 
-**Only zero-bias AC at 25 °C with grounded substrate is supported.**
+This particular screen uses zero-bias AC at 25 °C with grounded substrate.
 The host checks that the directly driven loaded receiver draws zero DC
-input current at zero volts. The MIM voltage factor is unity here. A
-differential capacitance law and a charge law of the form Q = V C(V) can
-diverge away from zero. The adapter rejects nonzero bias and transient
-use. It checks positive effective dimensions, with no layout-rule,
-whole-band, mismatch or silicon validation.
+input current at zero volts. The MIM voltage factor is unity here.
+Use [pdk gf180](../../docs/pdk.md#bind-gf180-resistors-capacitors-and-transistors)
+for bias, temperature and transient runs. The adapter checks positive
+effective dimensions, with no layout-rule, whole-band, mismatch or silicon
+validation.
 
 The [host](filter.py) also computes the passive values by hand in µm and
 fF, independent of the wrapper evaluator. With effective length

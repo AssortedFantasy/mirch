@@ -57,6 +57,43 @@ The wires and loads of your own design belong in your circuit.
   directory. Keep third-party inputs, generated cards and modules outside
   version control. A finished design runs offline without its source cache.
 
+## Bind GF180 resistors, capacitors and transistors
+
+Use the same pinned cache as `pdk init gf180`. Start with the
+[biased receiver](../bench/gf180/biased.cir) or put GF180 X calls into
+a native deck of your own. The command writes a complete deck to stdout.
+
+```sh
+m=out/mirch-bsim4
+"$m" pdk gf180 bench/gf180/biased.cir --cache "$cache" > "$cache/receiver.cir"
+"$m" run "$cache/receiver.cir"
+"$m" pdk gf180 bench/gf180/biased.cir --cache "$cache" --mos fs --res ss --mim ff > "$cache/edit.cir"
+"$m" inspect "$cache/edit.cir" Xcap.C_cap
+```
+
+Supply one literal `.temp` in Celsius. Write each call on one line
+with both drawn dimensions in metres, optionally using m, u, n or p.
+Each corner defaults independently to `typical`. MOS allows ff, ss, fs
+and sf. Passives allow ff and ss.
+
+```text
+Xwire in mid rm1 r_length=2000u r_width=.5u
+Xpoly mid rc bulk ppolyf_u_1k r_length=20u r_width=1u
+Xcap rc ref mim_1p5fF c_length=30u c_width=40u
+Xn out rc 0 0 nmos_3p3 w=1.2u l=280n
+```
+
+Other supported names are `rm2`, `rm3`, `ppolyf_u_2k`, `mim_1p0fF`
+and the other four GF180 MOS families below. Layout, multiplicity and
+local temperature offsets use the pinned wrapper defaults. Statistics
+are off. The MIM uses [differential capacitance](physics-ir.md#five-checks-by-hand)
+at the instantaneous plate voltage. The host evaluates geometry and passive
+temperature factors once. **Regenerate after changing temperature, geometry
+or corner.** Pure passive decks record the consumed temperature in a comment
+and use the default solver temperature for the resulting numeric elements.
+Use a BSIM4 build for MOS devices. This command resolves calls in the
+specified file. It does not traverse includes or import a general SPICE deck.
+
 ## Run one design at several corners
 
 With the [combined build](models.md#build-the-example-once), prepare
@@ -258,7 +295,7 @@ frozen requests and diagnostics.
 | Kit | Process choices | Device scope and engine |
 |---|---|---|
 | `sky130` | tt, ss, ff, sf, fs | Eight [SkyWater families](../bench/pdk/SKYFAMILY.md), 807 BSIM4 cards per corner. Regular, low and high threshold options, high-voltage devices and a native device with discrete sizes. |
-| `gf180` | typical, ff, ss, fs, sf | Five [GF180MCU families](../bench/gf180/README.md), including 3.3 V and 6 V, with 36 BSIM4 cards per corner. The separate [mixed filter](../bench/gf180/FILTER.md) adds one resistor and one MIM family for zero-bias AC at 25 °C. |
+| `gf180` | typical, ff, ss, fs, sf | Five [GF180MCU families](../bench/gf180/README.md), including 3.3 V and 6 V, with 36 BSIM4 cards per corner. Use [pdk gf180](#bind-gf180-resistors-capacitors-and-transistors) for mixed passive and MOS decks. |
 | `asap7` | tt, ss, ff | [Four threshold options](../bench/asap7/README.md) of each polarity, BSIM-CMG 107. This is a [predictive research kit](https://asap.asu.edu/). Use fin counts. |
 | `sg13g2` | tt, ss, ff, sf, fs | [IHP PSP103VA](../bench/ihp/README.md) low-voltage pair. The card equations depend on geometry. Widths are fixed at 1 µm NMOS and 2 µm PMOS, both 130 nm long. Other sizes require regeneration. |
 | `freepdk45` | nom, ff, ss | Four MOS pairs, including thick oxide. Requires `--ngspice47`. |
