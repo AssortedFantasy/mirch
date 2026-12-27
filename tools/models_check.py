@@ -93,6 +93,62 @@ def check(temp, family, param, ps):
         raise ValueError(f"{family} example changed after failed setup")
 
 
+def check_recovery(temp, exe, active):
+    # Exercise the real installer from another directory, without rewriting
+    # the user's selected build or recompiling every translation unit.
+    root = temp/"isolated checkout"
+    kit = root/"out/models"
+    ng = kit/"ng"
+    shutil.copytree(ROOT/"out/models/ng", ng)
+    shutil.copytree(ROOT/"tools", root/"tools", ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("bench", "models", "python", "src", "tests"):
+        (root/name).symlink_to(ROOT/name, target_is_directory=True)
+    # Only the compile and link steps are stand-ins. Use the actual tested
+    # executable for smoke tests, installation, and every subsequent solve.
+    shutil.copy2(exe, root/f"out/mirch-{active}")
+    (root/"Makefile").write_text(f"{active}: out/mirch-{active}\n"
+                                 f"out/mirch: out/mirch-{active}\n\tcp $< $@\n")
+    cmd = [sys.executable, root/"tools/models.py", "-j1"]
+    if active != "models":
+        cmd.append("cmg" if active == "osdi" else "bsim4")
+        kit /= cmd[-1]
+
+    def setup(*args, stdin=None):
+        result = subprocess.run([*cmd, *args], input=stdin, cwd=temp, text=True,
+                                timeout=30, capture_output=True)
+        if result.returncode:
+            raise ValueError(f"setup {args} failed: {result.stderr[-500:]}")
+        return json.loads(result.stdout)
+
+    first = setup("--rebuild", "--inspect")
+    solver = kit/"bin/solver"
+    solver.rename(kit/"saved")
+    if setup("--inspect") != first or not solver.is_file():
+        raise ValueError("missing portable executable was ignored")
+    if active != "bsim4":
+        (ng/"bsimcmg.osdi").write_bytes(b"incomplete")
+    deck = temp/"test deck.mi"
+    shutil.copy2(ROOT/"examples/filter.mi", deck)
+    selected = setup("--deck", deck.name, "--experiment", "charge")
+    stream = setup("--deck", "-", "--experiment", "charge", stdin=deck.read_text())
+    if selected["results"] != stream["results"]:
+        raise ValueError("stdin disagrees with the named checked deck")
+    if active != "bsim4" and (ng/"bsimcmg.osdi").read_bytes() != (kit/"bsimcmg.osdi").read_bytes():
+        raise ValueError("damaged default module was not repaired")
+    if active != "osdi":
+        header = next((ng/"src/src/include").rglob("*.h"))
+        header.write_bytes(b"incomplete")
+        run(temp, cmd, error="expected unmodified ngspice")
+    (kit/"manifest.json").rename(kit/"interrupted")
+    run(temp, cmd, error="--rebuild")
+    (kit/"interrupted").rename(kit/"manifest.json")
+    example = kit/("buffer.cir" if active == "models" else "inverter.cir")
+    example.write_text("edited")
+    run(temp, cmd, error="Save any edits")
+    if example.read_text() != "edited":
+        raise ValueError("setup overwrote an edited example")
+
+
 def check_public(temp):
     sys.path.insert(0, str(ROOT/"python"))
     from mirch import study
@@ -108,6 +164,7 @@ def check_public(temp):
         raise ValueError("public executable differs from running solver")
     if active == "core":
         return
+    check_recovery(temp, exe, active)
     example = "mixed/buffer.cir" if active == "models" else f"{active}/inverter.cir"
     deck = ROOT/"models"/example
     decoy = temp/"models/ng/bsimcmg.osdi"

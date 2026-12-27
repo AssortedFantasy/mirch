@@ -27,6 +27,25 @@ replaying. The largest accepted componentwise backward error on the assembled
 matrix is available in solver statistics. A small backward error alone cannot
 guarantee accurate current through a near-short.
 
+## What can wait until a check fails?
+
+For each right side the solver measures the largest componentwise
+backward error in extended precision where available. An accepted solve
+usually needs only that number. On the first row over budget, restore
+exact zeros and restart the test at row zero. This second pass checks
+every equation and stores all residuals and denominators for refinement,
+including rows already visited. The tradeoff is repeated work if many
+solves fail near the end of the matrix.
+
+Compact models can also supply many matching conductance and charge
+entries. With more than two such pairs per unknown on average, assembly
+records a change bit per column and collects the affected columns after
+the pairs. A pair owns one matrix slot. Duplicate contributions still
+take the usual accumulation path. The [paired stamp test](test.cpp)
+mixes paired and single entries in one column, alternates stage buffers,
+then injects a nonfinite value partway through assembly and checks that
+the next two solves rebuild and reuse the factors respectively.
+
 ## Which end of a contact becomes the pivot?
 
 The same branch current enters one node and leaves another. Its two KCL

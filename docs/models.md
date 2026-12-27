@@ -143,9 +143,30 @@ that configuration, remove `out/models/active` and run `make`.
 
 Both the [Python client](stream.md) and subprocesses can use the same
 `out/mirch` path. Setup progress goes to stderr and the example's JSON
-measurement record goes to stdout. Pass `--deck FILE` to run a different
-deck, or `--rebuild` to recheck inputs and refresh the portable example
-after a solver change. Save edits to the example separately.
+measurement record goes to stdout. Use `--deck FILE` for another circuit
+or `--deck -` for stdin. Paths are relative to the caller. Selecting
+`--experiment NAME` requests checked input, including on stdin.
+
+```sh
+python3 tools/models.py --deck tests/mi_device/buffer.mi --experiment switching
+python3 tools/models.py --deck - --inspect <models/mixed/buffer.cir
+```
+
+### Recover an interrupted setup
+
+Repeat the setup command to recheck the prepared inputs and portable
+files. Mirch can replace missing files and recover the default CMG
+module from another verified local copy. If the manifest is missing
+from an existing installation, or a file differs from its recorded
+digest, save edits elsewhere and repeat with `--rebuild`. This replaces
+the portable snapshot after testing it.
+
+An offline `python3 tools/models.py --rebuild` can reuse the pinned inputs
+in `out/models/ng` after the original `--sources` directory is gone. If
+required inputs are missing or damaged, supply `--sources DIR` and
+`--osdi FILE` as needed, or allow downloads with `--fetch`.
+
+### Supply a local source tree
 
 The input directory holds ordinary source snapshots. No simulator
 installation or configuration is required. Skip the downloads below for
@@ -200,7 +221,7 @@ Setup also exports a self-contained snapshot under `out/models/` for
 the combined build, or its `bsim4/` and `cmg/` subdirectories for the
 individual families. Keep its files together on a compatible host. Its
 POSIX shell launcher, for example `out/models/mirch`, runs the bundled
-circuit by default. This copy stays frozen until `--rebuild`.
+circuit by default. A normal `make` leaves this copy frozen.
 
 Each example includes a `manifest.json` with input revisions and file digests.
 New builds also record `mirch_source_sha256` for the snapshotted implementation.

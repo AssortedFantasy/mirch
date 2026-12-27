@@ -140,33 +140,215 @@ Stability classify(const Polynomial& p,int degree) {
     return s;
 }
 
+Stability small_block(const Entries& df,const Entries& dq,int n,int rank) {
+    Pencil matrix{};
+    for (auto [i,j,x]:df) {
+        Band g{std::nextafter(x,-infinity),std::nextafter(x,infinity)};
+        if (!sign(g)) return {"unknown","routh","arithmetic"};
+        matrix[i][j].g=matrix[i][j].g+g;
+    }
+    for (auto [i,j,x]:dq) matrix[i][j].c=matrix[i][j].c+x;
+    // A minor with more than rank(dQ) storage columns vanishes exactly.
+    return classify(determinant(matrix,n,rank),rank);
+}
+
+struct Block {
+    int size=0, rank=0;
+    bool dissipative=true;
+    Entries df,dq;
+};
+
+// A common row and column permutation makes both stamps block triangular.
+// Keep every nonzero term, even one that may cancel against another stamp.
+// Iterative Kosaraju traversal as in transient.cpp avoids deep recursion.
+vector<Block> split(int n,const System& system,vector<int>& id) {
+    vector<vector<int>> edge(n),reverse(n);
+    for (auto entries:{&system.df,&system.dq}) for (auto [i,j,x]:*entries) {
+        edge[i].push_back(j);
+        reverse[j].push_back(i);
+    }
+    vector<int> stack,order,local(n);
+    vector<bool> seen(n);
+    for (int i=0;i<n;++i) if (!seen[i]) {
+        seen[i]=true;
+        stack.push_back(i);
+        while (!stack.empty()) {
+            int j=stack.back();
+            if (edge[j].empty()) {
+                order.push_back(j);
+                stack.pop_back();
+            } else {
+                int k=edge[j].back();
+                edge[j].pop_back();
+                if (!seen[k]) { seen[k]=true; stack.push_back(k); }
+            }
+        }
+    }
+    vector<Block> blocks;
+    for (auto it=order.rbegin();it!=order.rend();++it) if (id[*it]<0) {
+        int b=int(blocks.size());
+        auto& block=blocks.emplace_back();
+        stack.push_back(*it);
+        id[*it]=b;
+        while (!stack.empty()) {
+            int j=stack.back();
+            stack.pop_back();
+            local[j]=block.size++;
+            for (int k:reverse[j]) if (id[k]<0) { id[k]=b; stack.push_back(k); }
+        }
+    }
+    auto collect=[&](const Entries& entries,Entries Block::*field) {
+        for (auto [i,j,x]:entries) if (id[i]==id[j])
+            (blocks[id[i]].*field).push_back({local[i],local[j],x});
+    };
+    collect(system.df,&Block::df);
+    collect(system.dq,&Block::dq);
+    return blocks;
+}
+
+// Bound real(x* G x) within each diagonal RC block. Every internal R
+// contributes a nonnegative squared drop. Bound a transconductance
+// cross term below by -|g| (|xi|^2 + |xj|^2)/2. Each resistive component
+// then needs nonnegative weights everywhere and one strictly positive.
+void energy(const Circuit& c,const vector<int>& map,const vector<int>& id,vector<Block>& blocks) {
+    int n=int(id.size());
+    NodeGroups resistors(n+1),capacitors(n+1);
+    vector<Band> weight(n);
+    auto node=[&](int pin) { return pin<0 ? -1 : map[pin]; };
+    auto term=[&](int i,int j,double g) {
+        if (i<0 || j<0 || id[i]!=id[j]) return;
+        if (i==j) weight[i]=weight[i]+g;
+        else {
+            Band penalty=std::abs(g)*0.5L;
+            weight[i]=weight[i]-penalty;
+            weight[j]=weight[j]-penalty;
+        }
+    };
+    for (const auto& d:c.devices) {
+        int p=node(d.pin[0]), q=node(d.pin[1]);
+        if (d.kind==Kind::E || d.kind==Kind::L) {
+            auto& block=blocks[id[map[d.branch]]];
+            block.dissipative=false;
+            block.rank+=d.kind==Kind::L;
+        } else if (p!=q && d.kind==Kind::C) {
+            // Non-ground endpoints always share a block by symmetry.
+            blocks[id[std::max(p,q)]].rank+=capacitors.join(p+1,q+1);
+        } else if (p!=q && d.kind==Kind::R) {
+            if (p>=0 && q>=0) resistors.join(p+1,q+1);
+            else {
+                int i=std::max(p,q);
+                weight[i]=weight[i]+std::nextafter(1/d.value,0.);
+            }
+        } else if (p!=q && d.kind==Kind::G) {
+            int u=node(d.pin[2]), v=node(d.pin[3]);
+            if (u==v) continue;
+            term(p,u,d.value); term(q,v,d.value);
+            term(p,v,-d.value); term(q,u,-d.value);
+        }
+    }
+    for (int i=0;i<n;++i) if (weight[i].lo>0) resistors.join(0,i+1);
+    for (int i=0;i<n;++i) if (!(weight[i].lo>=0) || resistors.find(i+1)!=0)
+        blocks[id[i]].dissipative=false;
+}
+
+// For positive diagonal storage and G=D+N with positive diagonal D,
+// T = D^-1 |N| bounds the feedback for every Re(s)>=0. If T^k 1 < 1,
+// (D+sC)^-1 N is contractive after k steps. For N<=0 the converse
+// witness T^k 1 > 1 implies a positive real pole: the Perron root of
+// -(D+sC)^-1 N starts above one and tends to zero on the positive axis.
+Stability feedback(const Block& b,int& budget) {
+    Stability unknown{"unknown","blocks","matrix_limit"};
+    if (b.rank!=b.size) return unknown;
+    for (auto [i,j,x]:b.dq) if (i!=j || !(x>0)) return unknown;
+    vector<Band> diagonal(b.size),x(b.size,1),next(b.size);
+    struct Gain { int i,j; Band magnitude; };
+    vector<Gain> gates;
+    bool positive=true;
+    for (auto [i,j,a]:b.df) {
+        Band g{std::nextafter(a,-infinity),std::nextafter(a,infinity)};
+        if (!sign(g)) return unknown;
+        if (i==j) diagonal[i]=diagonal[i]+g;
+        else {
+            if (a>0) positive=false; // cancellation can defeat a lower bound
+            gates.push_back({i,j,a>0 ? g : Band(-g.hi,-g.lo)});
+        }
+    }
+    for (auto& d:diagonal) {
+        if (sign(d)!=1) return unknown;
+        d={enclosure::down(1/d.hi),enclosure::up(1/d.lo)};
+    }
+    for (auto& g:gates) g.magnitude=g.magnitude*diagonal[g.i];
+    for (int k=0;k<128;++k) {
+        budget-=int(gates.size())+b.size;
+        if (budget<0) return {"unknown","blocks","work_limit"};
+        std::fill(next.begin(),next.end(),Band{});
+        for (const auto& g:gates) next[g.i]=next[g.i]+g.magnitude*x[g.j];
+        bool contracts=true, expands=positive;
+        for (auto y:next) {
+            if (!std::isfinite(y.lo) || !std::isfinite(y.hi)) return unknown;
+            contracts &= y.hi<1;
+            expands &= y.lo>1;
+        }
+        if (contracts) return {"stable","blocks","","dc_at_t0",b.size,0};
+        if (expands) return {"unstable","blocks","positive_feedback","unchecked",b.size};
+        x.swap(next);
+    }
+    unknown.reason="unresolved_feedback";
+    return unknown;
+}
+
+Stability triangular(const Circuit& c,const vector<int>& map,const System& system,int n) {
+    vector<int> id(n,-1);
+    auto blocks=split(n,system,id);
+    energy(c,map,id,blocks);
+    Stability total{"stable","blocks","","dc_at_t0",0,0};
+    int marginal=0, budget=1<<20;
+    for (const auto& b:blocks) {
+        if (b.dissipative) {
+            total.finite_modes+=b.rank;
+            continue;
+        }
+        Stability s;
+        if (b.size>limit) s=feedback(b,budget);
+        else {
+            budget-=b.size*(1<<b.size);
+            if (budget<0) return {"unknown","blocks","work_limit"};
+            s=small_block(b.df,b.dq,b.size,b.rank);
+        }
+        if (s.status=="singular" || s.status=="unknown") return {s.status,"blocks",s.reason};
+        if (s.equilibrium=="unchecked") total.equilibrium="unchecked";
+        total.finite_modes+=s.finite_modes;
+        if (s.growing_modes<0) total.growing_modes=-1;
+        else if (total.growing_modes>=0) total.growing_modes+=s.growing_modes;
+        marginal+=s.status=="marginal";
+        if (s.status=="unstable" || (s.status=="marginal" && total.status=="stable")) {
+            total.status=s.status;
+            total.reason=s.reason;
+        }
+    }
+    // Two linked integrators can grow linearly even though each alone
+    // is marginal. The determinant cannot identify a Jordan chain.
+    if (marginal>1 && total.status=="marginal") return {"unknown","blocks","multiple_marginal"};
+    return total;
+}
+
 Stability active(const Circuit& c,NodeGroups& wires,int rank) {
     vector<int> map(c.size(),-1);
     int n=index_nodes(wires,map,c.nodes);
     for (const auto& d:c.devices) if (d.kind==Kind::E || d.kind==Kind::L)
         map[d.branch]=n++;
-    if (n>limit) return {"unknown","none","matrix_limit"};
     if (!enclosure::supported() || std::numeric_limits<long double>::max_exponent<16384)
         return {"unknown","none","arithmetic"};
     // All accepted stamps are bias-independent. Keep every algebraic row
-    // including feedback via controlled voltage sources. Enclose df with
-    // one binary64 step to also cover exact 1/R on the parsed resistance.
+    // including feedback via controlled voltage sources.
     System system;
     stamp(c,Vec(c.size()),0,system);
-    Pencil matrix{};
-    for (auto [row,col,x]:system.df) {
-        int i=map[row], j=map[col];
-        if (i<0 || j<0 || !x) continue;
-        Band g{std::nextafter(x,-infinity),std::nextafter(x,infinity)};
-        if (!sign(g)) return {"unknown","routh","arithmetic"};
-        matrix[i][j].g=matrix[i][j].g+g;
+    for (auto entries:{&system.df,&system.dq}) {
+        for (auto& e:*entries) { e.row=map[e.row]; e.col=map[e.col]; }
+        std::erase_if(*entries,[](const Entry& e) { return e.row<0 || e.col<0 || !e.value; });
     }
-    for (auto [row,col,x]:system.dq) {
-        int i=map[row], j=map[col];
-        if (i>=0 && j>=0) matrix[i][j].c=matrix[i][j].c+x;
-    }
-    // A minor with more than rank(dQ) storage columns vanishes exactly.
-    return classify(determinant(matrix,n,rank),rank);
+    if (n<=limit) return small_block(system.df,system.dq,n,rank);
+    return triangular(c,map,system,n);
 }
 
 Stability check(const Circuit& c) {

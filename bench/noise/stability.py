@@ -1,4 +1,4 @@
-"""Generate integer conductance matrices with a prescribed number of growing modes."""
+"""Generate conductance matrices with a prescribed number of growing modes."""
 
 import argparse
 from collections import Counter
@@ -29,6 +29,29 @@ def family():
             yield g, sum(k < 0 for k in rates)
 
 
+def joined():
+    # Join each batch by one-way couplings, then hide the triangular
+    # ordering with the same permutation of rows and columns.
+    rng = random.Random(751)
+    examples = list(family())
+    for j in range(0, len(examples), 20):
+        batch = examples[j:j+20]
+        n = sum(len(a) for a, k in batch)
+        order = list(range(n))
+        rng.shuffle(order)
+        g = [[0]*n for _ in range(n)]
+        first = 0
+        for a, k in batch:
+            for i, source in enumerate(a, first):
+                row = g[order[i]]
+                for col, value in enumerate(source, first):
+                    row[order[col]] = value
+                if first:
+                    row[order[rng.randrange(first)]] = .125
+            first += len(a)
+        yield g, sum(k for a, k in batch)
+
+
 def deck(g, single):
     lines = [f"Iin{i} 0 x{i} 0 ac {i+1}" for i in range(1 if single else len(g))]
     for i, row in enumerate(g):
@@ -45,16 +68,17 @@ def run(exe, path, requests):
     return [json.loads(row) for row in result.stdout.splitlines()]
 
 
-def check(exe, baseline, single, path):
+def check(exe, baseline, drive, path):
     expected = []
-    for index, (g, count) in enumerate(family()):
+    single = drive == "first"
+    for index, (g, count) in enumerate(joined() if drive == "blocks" else family()):
         (path / f"{index}.cir").write_text(deck(g, single))
-        expected.append(count)
+        expected.append((len(g), count))
     requests = "".join(f"{i} {i}.cir\n" for i in range(len(expected)))
     answers = run(exe, path, requests)
     earlier = run(baseline, path, requests) if baseline else answers
     counts, failures = Counter(), []
-    for i, (n, row, old) in enumerate(zip(expected, answers, earlier, strict=True)):
+    for i, ((size, n), row, old) in enumerate(zip(expected, answers, earlier, strict=True)):
         if row["case"] != str(i) or old["case"] != str(i):
             raise ValueError(f"out of order response at case {i}")
         if row["status"] != old["status"] or row.get("results") != old.get("results"):
@@ -65,10 +89,11 @@ def check(exe, baseline, single, path):
                 continue
         wanted = "unstable" if n else "stable"
         s = row.get("stability", {})
-        if row["status"] != "ok" or s.get("status") != wanted or s.get("growing_modes") != n:
+        if (row["status"] != "ok" or s.get("status") != wanted or
+                s.get("finite_modes") != size or s.get("growing_modes") != n):
             raise ValueError(f"case {i} expected {n} growing modes, received {row}")
         counts[wanted] += 1
-    print(json.dumps(dict(drive="first" if single else "all", **counts, E_RESIDUAL=failures)))
+    print(json.dumps(dict(drive=drive, **counts, E_RESIDUAL=failures)))
 
 
 if __name__ == "__main__":
@@ -77,5 +102,5 @@ if __name__ == "__main__":
     parser.add_argument("--baseline", type=Path, help="also check unchanged formal results")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        for one in (False, True):
-            check(args.mirch, args.baseline, one, Path(tmp))
+        for drive in ("all", "first", "blocks"):
+            check(args.mirch, args.baseline, drive, Path(tmp))

@@ -396,7 +396,7 @@ void broad_factors() {
     }
 }
 
-void paired_stamps(int n) {
+void paired_stamps(int n, bool many = false) {
     // Alternate between separately allocated stage states sharing one
     // coordinate layout. Never cache a pointer to the last state's values.
     System states[2];
@@ -410,8 +410,16 @@ void paired_stamps(int n) {
         first.dq.push_back({i,i,2});
         first.df.push_back({i,(i+1)%n,-1});
     }
-    shape->fixed_df.assign(2*n,0);
-    shape->fixed_dq.assign(n,0);
+    // The extra case mixes a single conductance with three paired
+    // slots in each column. Both stage states share the same plan.
+    if (many) for (int i = 0; i < n; ++i) {
+        for (int j : {(i+2)%n,(i+3)%n}) {
+            first.df.push_back({i,j,-1});
+            first.dq.push_back({i,j,.125});
+        }
+    }
+    shape->fixed_df.assign(first.df.size(),0);
+    shape->fixed_dq.assign(first.dq.size(),0);
     for (int i = 0; i < n; ++i) {
         shape->fixed_df[2*i] = (i%3 == 0);
         shape->fixed_dq[i] = (i%3 == 1);
@@ -434,6 +442,22 @@ void paired_stamps(int n) {
         compare(b,want);
     }
     check(stats.worst_backward_error <= 1e-10, "paired stamp residual failed");
+    if (!many) return;
+    // Fail after changing an earlier column. The first valid solve must
+    // rebuild, then an identical matrix must reuse all its factors.
+    Vec b(n,1);
+    first.dq[0].value += 1;
+    first.df.back().value = infinity;
+    try {
+        solver.solve(first,2,b,stats);
+        check(false, "accepted a nonfinite paired stamp");
+    } catch (const Error& e) { check(e.code == "E_NONFINITE", e.what()); }
+    first.df.back().value = -1;
+    solver.solve(first,2,b,stats);
+    auto before = stats.factors;
+    Vec repeat(n,1);
+    solver.solve(first,2,repeat,stats);
+    check(b == repeat && before == stats.factors, "stale flags after failed pair assembly");
 }
 
 void compiled_pivots(int n) {
@@ -659,6 +683,7 @@ int main() try {
         paired_stamps(n);
     }
     for (int n : {4, 80, 300}) derivative_plan(n);
+    paired_stamps(80,true);
     tied_contacts();
     broad_factors();
     quiet_block();

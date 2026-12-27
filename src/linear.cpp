@@ -285,7 +285,9 @@ struct Matrix {
             return x;
         };
         if (layout && reuse) {
-            for (int j : dirty_columns) dirty[j] = 0;
+            bool batch = pairs.size() > 2*size_t(n);
+            if (batch) std::fill(dirty.begin(),dirty.end(),0);
+            else for (int j : dirty_columns) dirty[j] = 0;
             dirty_columns.clear();
             auto write = [&](Target dst, double x) {
                 auto [t,j] = dst;
@@ -298,8 +300,23 @@ struct Matrix {
                     dirty_columns.push_back(j);
                 }
             };
+            // Each pair owns its CSC slot. With many pairs per column,
+            // collect changes without a separate branch at every stamp,
+            // then append each dirty column once before other writes.
+            if (batch) {
+                for (auto [dst,g,q] : pairs) {
+                    auto [t,j] = dst;
+                    double x = a.df[g].value + a.alpha*(*a.dq)[q].value;
+                    if (!std::isfinite(x))
+                        throw Error("E_NONFINITE", "nonfinite matrix coefficient");
+                    dirty[j] |= x != values[t];
+                    values[t] = x;
+                }
+                for (int j : variable_columns) if (dirty[j]) dirty_columns.push_back(j);
+            } else {
+                for (auto [dst,g,q] : pairs) write(dst,a.df[g].value + a.alpha*(*a.dq)[q].value);
+            }
             for (auto [dst,k] : singles) write(dst,a.df[k].value);
-            for (auto [dst,g,q] : pairs) write(dst,a.df[g].value + a.alpha*(*a.dq)[q].value);
             for (auto dst : dynamic) write(dst,coefficient(dst.slot));
             if (a.alpha != last_alpha)
                 for (auto dst : scaled) write(dst,coefficient(dst.slot));
@@ -1087,7 +1104,7 @@ struct GuardedSolver {
     // Follow homogeneous rows with one coefficient left. Inspect just
     // those rows in the product view, then propagate through the CSC.
     // XOR recovers the remaining column without another traversal.
-    bool restore_zeros(const Vec& b) {
+    void restore_zeros(const Vec& b) {
         vector<int> count(a.n), key(a.n), queue;
         vector<bool> fixed(a.n);
         for (int i = 0; i < a.n; ++i) {
@@ -1100,12 +1117,10 @@ struct GuardedSolver {
             }
             if (count[i] == 1) queue.push_back(i);
         }
-        bool changed = false;
         for (size_t t = 0; t < queue.size(); ++t) {
             int row = queue[t];
             if (count[row] == 0) continue;
             int j = key[row];
-            changed |= solution[j] != 0 || std::signbit(solution[j]);
             solution[j] = 0;
             fixed[j] = true;
             for (int p = a.col[j]; p < a.col[j+1]; ++p) {
@@ -1132,14 +1147,14 @@ struct GuardedSolver {
                 queue.push_back(i);
             }
         }
-        for (int j = 0; j < a.n; ++j) if (count[j] && !fixed[j]) {
-            changed |= solution[j] != 0 || std::signbit(solution[j]);
-            solution[j] = 0;
-        }
-        return changed;
+        for (int j = 0; j < a.n; ++j) if (count[j] && !fixed[j]) solution[j] = 0;
     }
 
-    double error(const Vec& b, bool retry = true) {
+    // Most solves need only the measured maximum. On the first violation
+    // restore exact zeros and restart from row zero, checking every equation
+    // and saving both long-double vectors for refinement and diagnostics.
+    template<bool save = false>
+    double error(const Vec& b) {
         // Restore explicit constraints before evaluating ALL equations.
         // A grounded ideal source may force dx=0 exactly. Any roundoff
         // in dx gives unit relative error in that row, even after multiple
@@ -1148,8 +1163,10 @@ struct GuardedSolver {
             solution[j] = b[i] / a.values[t];
         for (double value : solution)
             if (!std::isfinite(value)) return infinity;
-        residual.resize(a.n);
-        denominator.resize(a.n);
+        if constexpr (save) {
+            residual.resize(a.n);
+            denominator.resize(a.n);
+        }
         long double worst = 0;
         for (int i = 0; i < a.n; ++i) {
             long double r = b[i], d = std::abs(r);
@@ -1162,14 +1179,18 @@ struct GuardedSolver {
             if (!std::isfinite(d)) return infinity;
             // Divide only for contenders. Equality includes a product
             // rounded up to the same representable value as |r|.
-            if (d != 0 && std::abs(r) >= d*worst)
+            if (d != 0 && std::abs(r) >= d*worst) {
                 worst = std::max(worst, std::abs(r)/d);
-            residual[i] = r;
-            denominator[i] = d;
+                if (!save && worst > error_limit) {
+                    restore_zeros(b);
+                    return error<true>(b);
+                }
+            }
+            if constexpr (save) {
+                residual[i] = r;
+                denominator[i] = d;
+            }
         }
-        // With every solution bit unchanged, the full measured residual
-        // above is already the correction RHS, even for a failed check.
-        if (retry && worst > error_limit && restore_zeros(b)) return error(b, false);
         return double(worst);
     }
 

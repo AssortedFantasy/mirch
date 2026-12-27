@@ -52,6 +52,14 @@ HOST = """#if !defined(__linux__) || !__STDC_HOSTED__
 """
 
 
+def file_digest(path):
+    digest = sha256()
+    with path.open("rb") as file:
+        while block := file.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def checked(path, digest):
     data = path.read_bytes()
     if sha256(data).hexdigest() != digest:
@@ -59,7 +67,7 @@ def checked(path, digest):
     return data
 
 
-def bsim_sources(ng, work):
+def bsim_sources(ng, work=None):
     dirs = [ng / "src/include"] + [ng / "src/spicelib/devices" / ("bsim4"+suffix)
                                    for suffix in ("", "v5", "v6", "v7")]
     digest = sha256()
@@ -67,12 +75,15 @@ def bsim_sources(ng, work):
     for path in files:
         name, data = path.relative_to(ng), path.read_bytes()
         digest.update(str(name).encode() + b"\0" + sha256(data).digest())
-        target = work / "ng/src" / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        if work is not None:
+            target = work / "ng/src" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
     if digest.hexdigest() != BSIM_SOURCE:
         raise ValueError(f"expected unmodified ngspice 47 headers and BSIM4 sources in {ng} "
-                         f"at {NG_VERSION}. See docs/models.md for the source layout.")
+                         f"at {NG_VERSION}. Supply --sources DIR or pass --fetch. See docs/models.md.")
+    if work is None:
+        return
     config = work / "ng/build/src/include/ngspice/config.h"
     config.parent.mkdir(parents=True)
     config.write_text(HOST)
@@ -207,6 +218,62 @@ def build_source(root):
     return digest
 
 
+def prepared(ng, family):
+    """Check the exact build inputs, including a possibly interrupted copy."""
+    try:
+        if family != "osdi":
+            bsim_sources(ng/"src")
+            if (ng/"build/src/include/ngspice/config.h").read_bytes() != HOST.encode():
+                return False
+        if family != "bsim4":
+            checked(ng/"src/osdi/osdi.h", OSDI_HEADER)
+            checked(ng/"bsimcmg.osdi", GENERIC_CMG)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def portable_ready(kit, family):
+    # The manifest is published last. An interrupted replacement can leave
+    # a mix of generations behind even when both the launcher and deck exist.
+    meta = kit/"manifest.json"
+    example = "buffer.cir" if family == "models" else "inverter.cir"
+    if not meta.is_file() and not (kit/"mirch").exists() and not (kit/example).exists():
+        return False
+    required = {"mirch", "bin/solver", example}
+    if family == "models":
+        required.update({"buffer.mi", "cards/buffer.cir"})
+    if family != "bsim4":
+        required.add("bsimcmg.osdi")
+    try:
+        artifacts = json.loads(meta.read_text())["artifacts"]
+        if not isinstance(artifacts, dict) or not required <= artifacts.keys():
+            raise ValueError("missing artifact list")
+        complete = True
+        for name, digest in artifacts.items():
+            path = kit/name
+            if Path(name).is_absolute() or ".." in Path(name).parts:
+                raise ValueError("invalid artifact name")
+            if not path.is_file():
+                complete = False
+            elif file_digest(path) != digest:
+                raise ValueError(f"changed file {name}")
+        return complete and all(os.access(kit/name, os.X_OK) for name in ("mirch", "bin/solver"))
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise ValueError(f"Incomplete or changed portable example in {kit} ({e}). "
+                         "Save any edits and repeat with --rebuild.") from e
+
+
+def local_module(kit):
+    # The public installation and portable kits have independent copies.
+    # Never let a damaged copy hide a verified one in another location.
+    for directory in (KITS/"ng", kit, KITS, KITS/"cmg"):
+        path = directory/"bsimcmg.osdi"
+        if path.is_file() and file_digest(path) == GENERIC_CMG:
+            return path
+    return None
+
+
 def install(args, kit, family):
     cmg = args.family != "bsim4"
     if platform.system() != "Linux" or (cmg and platform.machine() != "x86_64"):
@@ -215,9 +282,21 @@ def install(args, kit, family):
     missing = [tool for tool in tools if not shutil.which(tool)]
     if missing:
         raise ValueError("Install a C++20 build toolchain and GNU make. Missing " + ", ".join(missing))
+    offline_default = not args.sources and not args.fetch
+    if offline_default and cmg and not args.osdi and not args.openvaf:
+        args.osdi = local_module(kit)
+    args.sources = source_directory(args).resolve()
     if args.fetch:
         fetch_inputs(args.sources, cmg, args.openvaf, args.osdi)
     ng = args.sources / "ngspice"
+    # A previous --sources tree can be gone. The prepared adapter keeps
+    # its BSIM4 source root a level below the OSDI header's source root.
+    cache = KITS/"ng"
+    cached = (offline_default and not ng.is_dir()
+              and (not cmg or (cache/"src/osdi/osdi.h").is_file())
+              and (family == "osdi" or (cache/"src/src/include").is_dir()))
+    if cached:
+        ng = cache
     if not ng.is_dir():
         raise ValueError(f"missing {ng}. Supply --sources DIR containing ngspice/ at "
                          f"{NG_VERSION} or pass --fetch. See docs/models.md.")
@@ -244,10 +323,13 @@ def install(args, kit, family):
                 checked(library, GENERIC_CMG)
             shutil.copy2(library, work / "ng/bsimcmg.osdi")
         if args.family != "cmg":
-            bsim_sources(ng, work)
+            bsim_sources(ng/"src" if cached else ng, work)
         prepare_inputs(work)
+        if not prepared(cache, family):
+            raise ValueError(f"Unexpected inputs remain in {cache}. Move that directory aside "
+                             "and repeat with --sources DIR or --fetch.")
         command(work, f"Building Mirch with {args.family} using {args.jobs} jobs",
-                make(args, family))
+                [*make(args, family), f"ACTIVE={family}"])
         # All variants share the same relative layout. The compare
         # command resolves its host scripts relative to the executable.
         solver = "bin/solver"
@@ -311,7 +393,7 @@ def install(args, kit, family):
                     source.update(str(path.relative_to(stage)).encode() + b"\0" + sha256(path.read_bytes()).digest())
         manifest = dict(mirch_source_sha256=source.hexdigest(), ngspice_commit=NG_VERSION,
                         inputs_sha256={},
-                        artifacts={str(p.relative_to(stage)): sha256(p.read_bytes()).hexdigest()
+                        artifacts={str(p.relative_to(stage)): file_digest(p)
                                    for p in stage.rglob("*") if p.is_file()})
         if args.family != "cmg":
             manifest["inputs_sha256"]["BSIM4"] = BSIM_SOURCE
@@ -344,11 +426,14 @@ def main():
     compiler_input.add_argument("--osdi", type=Path, help="pinned precompiled CMG 111.2.1 library")
     parser.add_argument("-j","--jobs", type=int, default=min(4, os.cpu_count() or 1))
     parser.add_argument("--rebuild", action="store_true", help="replace the local kit after testing")
-    parser.add_argument("--deck", type=Path, help="run this deck instead of the example")
+    parser.add_argument("--deck", type=Path, help="run a deck instead of the example, or - for stdin")
+    parser.add_argument("--experiment", help="select a named experiment in a checked deck")
     parser.add_argument("--inspect", action="store_true", help="show the selected model and geometry")
     args = parser.parse_intermixed_args()
     args.family = args.inputs.pop(0) if args.inputs and args.inputs[0] in ("bsim4", "cmg") else "models"
     args.overrides = args.inputs
+    if args.experiment is not None and (not args.deck or not args.experiment):
+        parser.error("--experiment NAME requires a name and --deck FILE")
     if args.family == "bsim4" and (args.openvaf or args.osdi):
         parser.error("--openvaf and --osdi require a build with CMG")
     if args.jobs < 1 or any("=" not in s or s.startswith("-") for s in args.overrides):
@@ -356,25 +441,18 @@ def main():
     combined = args.family == "models"
     kit = KITS if combined else KITS / args.family
     family = "osdi" if args.family == "cmg" else args.family
-    prepared = KITS / "ng"
     example = "buffer.cir" if combined else "inverter.cir"
-    ready = (kit/example).is_file() and (kit/"mirch").is_file()
-    if family != "osdi":
-        ready &= (prepared/"build/src/include/ngspice/config.h").is_file()
-    if family != "bsim4":
-        ready &= (prepared/"src/osdi/osdi.h").is_file() and (prepared/"bsimcmg.osdi").is_file()
-    if args.rebuild or not ready:
-        # An older portable installation may already have verified CMG.
-        if (not args.sources and not args.fetch and not args.openvaf and not args.osdi
-                and family != "bsim4" and (kit/"bsimcmg.osdi").is_file()):
-            args.osdi = kit/"bsimcmg.osdi"
-        args.sources = source_directory(args).resolve()
+    if args.rebuild or not portable_ready(kit, family) or not prepared(KITS/"ng", family):
         install(args, kit, family)
     elif args.openvaf or args.osdi or args.sources or args.fetch:
         print(f"Using {kit}. Pass --rebuild to use the supplied build inputs.", file=sys.stderr)
     activate(args, family)
     flags = ["--inspect"] if args.inspect else []
-    deck = args.deck.absolute() if args.deck else kit/example
+    if args.experiment is not None:
+        flags += ["--mi", "--experiment", args.experiment]
+    deck = args.deck or kit/example
+    if deck != Path("-"):
+        deck = deck.absolute()
     return subprocess.run([PUBLIC, *flags, deck, *args.overrides]).returncode
 
 

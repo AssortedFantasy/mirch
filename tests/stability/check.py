@@ -101,7 +101,7 @@ Ca a 0 1n
     check("D1 a 0 ideal\n.model ideal d (is=1p n=1)", "unknown")
     large = "\n".join(f"R{i} x{i} 0 1k\nC{i} x{i} 0 1n" for i in range(10))
     check(large, "stable", 11, 0)
-    assert check(large + "\nGfb a 0 a 0 -2m", "unknown")["reason"] == "matrix_limit"
+    check(large + "\nGfb a 0 a 0 -2m", "unstable", 11, 1)
 
     lc = """I1 0 x 0 ac 1
 L1 x 0 1m
@@ -123,6 +123,54 @@ Gab a 0 b 0 {gain}m
 Gbc b 0 c 0 {gain}m
 Gca c 0 a 0 {gain}m"""
         check(ring, status, 3, count)
+
+
+def blocks():
+    def chain(extra="", gain="-2m"):
+        lines = ["Vin in 0 0 ac 1", "R0 x0 in 1k", "C0 x0 0 1n"]
+        for i in range(1, 64):
+            lines += [f"R{i} x{i} 0 1k", f"C{i} x{i} 0 1n", f"G{i} x{i} 0 x{i-1} 0 {gain}"]
+        return "\n".join([*lines, extra, ".ac freq=250k", ".measure probe v(x0) mag", ""])
+
+    def check(extra, status, modes, growing):
+        row = solve("-", deck=chain(extra))
+        s = row["stability"]
+        assert s["method"] == "blocks" and s["status"] == status, s
+        assert s.get("finite_modes") == modes and s.get("growing_modes") == growing, s
+        return row
+
+    base = check("", "stable", 64, 0)
+    # Hidden growth inside an otherwise feed-forward amplifier. An ideal
+    # output buffer adds no poles. The shunt L changes one pole into two.
+    shunt = "Gloss x2 0 x2 0 -2m"
+    check(shunt, "unstable", 64, 1)
+    check(shunt + "\nL2 x2 0 1m\nEout out 0 x63 0 10", "unstable", 65, 2)
+    # Distinct marginal factors can form a Jordan chain with linear drift.
+    linked = "Ca a 0 1n\nCb b 0 1n\nGextra b 0 a 0 1m"
+    check(linked, "unknown", None, None)
+    # A storage edge alone can close the loop. The diagonal-storage
+    # feedback bound must decline this case even for a 1 fF return.
+    check("Cfb x0 x63 1f", "unknown", None, None)
+
+    # The 64 poles satisfy (1+s us)^64 = -R g_return 2^63. One very
+    # weak return produces growth while the same observable still agrees.
+    for g, verdict, count in [(-1e-25, "stable", 0), (-1e-20, "unstable", None)]:
+        extra = f"Gfb x0 0 x63 0 {g}"
+        row = check(extra, verdict, 64, count)
+        assert ((-1000*g*2**63)**(1/64) > 1) == (verdict == "unstable")
+        close(row["results"]["probe"]["value"], base["results"]["probe"]["value"])
+        noise = solve("noise", "--input", "Vin", "-", deck=chain(extra))
+        assert noise["stability"] == row["stability"]
+
+    # Sign matters. With the return reversed, a loop magnitude above one
+    # can still have all poles strictly left of the imaginary axis.
+    magnitude = 1.085e-22 * 1000 * 2**63
+    assert magnitude > 1 and magnitude**(1/64) * math.cos(math.pi/64) < 1
+    check("Gfb x0 0 x63 0 1.085e-22", "unknown", None, None)
+    # Dissipation can still prove decay in a large block with non-diagonal C.
+    stable = chain("Gfb x0 0 x63 0 -.5m\nCfb x0 x63 1f", "-.5m")
+    s = solve("-", deck=stable)["stability"]
+    assert s["status"] == "stable" and s["finite_modes"] == 64, s
 
 
 def reuse():
@@ -160,4 +208,5 @@ restore - feedback=0
 
 hidden_mode()
 check_modes()
+blocks()
 reuse()

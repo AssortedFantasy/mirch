@@ -81,8 +81,7 @@ semiconductor noise laws. In C++, see `NoiseReport::stability` and
 The [implementation](../../src/stability.cpp) removes independent voltage
 sources from the homogeneous equations by contracting each tree and
 summing its current balances. A floating source tree retains one unknown
-potential. The two paths then check the full circuit before considering
-any particular observation.
+potential. The check covers the full circuit independently of the probes.
 
 * **`passive_rc`** handles positive R and C with independent sources.
   If the combined graph is grounded, G + C is positive definite after
@@ -103,9 +102,29 @@ any particular observation.
   proves growth without a count, since real factors and conjugate pairs
   with nonpositive real parts multiply to coefficients of one sign.
 
-The second path stops above ten unknowns after source contraction, or
-without extended IEEE arithmetic. Both paths stop above 65,536 original
-unknowns or devices. Nonlinear devices, coupled inductors, delay lines,
+* **`blocks`** handles larger linear systems. Strong components of the
+  current and storage stamps give a common block triangular ordering.
+  The determinant factors, so one-way coupling preserves every pole.
+  Each nonzero term counts, however small. For an RC block, bound each
+  cross term in the real conductance form below by
+  −|g| (|xᵢ|² + |xⱼ|²)/2. Nonnegative remaining weights with one positive
+  weight per resistively connected component prove strict dissipation.
+  Remaining blocks of up to ten unknowns use the determinant test.
+  Multiple marginal blocks can form a Jordan chain and give `unknown`.
+
+For larger blocks with positive diagonal storage and G = D + N with
+positive diagonal D, bound the return matrix by T = D⁻¹ |N|. Sum absolute
+off-diagonal stamps before cancellation. If Tᵏ applied to all ones is
+strictly below one everywhere, the kth power of (D + sC)⁻¹ N contracts
+for every Re(s) ≥ 0, excluding poles there. If all off-diagonal stamps
+are nonpositive and the lower bound instead exceeds one everywhere,
+the Perron root of −(D + sC)⁻¹ N starts above one at s = 0 and tends to
+zero along the positive real axis. This proves a growing pole without
+giving a count. The interval test stops after 128 powers. A shared
+work limit bounds determinant and power iterations across blocks.
+
+The active paths require extended IEEE arithmetic. All paths stop above
+65,536 original unknowns or devices. Nonlinear devices, coupled inductors, delay lines,
 compact cascades and synchronized replicas return `unknown`. The result
 covers finite homogeneous modes with consistent initial data. It gives
 no bound on transient amplification, impulsive responses to arbitrary
@@ -113,6 +132,26 @@ inputs, settling time or nonlinear startup. At `feedback=-.5m` the
 nominal conductances cancel. The coefficient enclosure includes zero,
 so the verdict is `unknown`. An isolated ideal LC pair and a passive RC
 zero mode have separate regression tests for `marginal`.
+
+## How weak a return can matter?
+
+The [64-stage check](../../tests/stability/check.py) puts 1 kΩ and
+1 nF at each node. Each stage after the first draws −2 mS times the
+previous voltage. A return transconductance g from the last stage back
+to the first gives (1 + s × 1 µs)⁶⁴ = −1000 g × 2⁶³ with g in siemens.
+Run `python3 tools/test.py stability`. At base `761b27c` all three
+verdicts were `unknown`. All three still read 0.537029272146315 V at
+the first node with 1 V drive at 250 kHz.
+
+| Return g | Analytic rightmost real part, per second | Verdict |
+|---|---:|---|
+| −10⁻²⁵ S | −103,446 | stable |
+| −10⁻²⁰ S | +73,251 | unstable |
+| +1.085 × 10⁻²² S | −1,193 | unknown |
+
+The last loop has DC magnitude above one. Its sign defeats the growth
+argument. A 1 fF return capacitor alone also closes a feedback path and
+takes this high-gain example outside the diagonal-storage test.
 
 ## Harder cases and sweep cost
 
@@ -131,7 +170,10 @@ With every node driven, all 200 mode counts matched (96 stable and 104
 unstable). Driving just the first node gave the same verdicts on 195
 successful solves. Both versions refused cases 99, 112, 136, 159 and
 172 with `E_RESIDUAL`. Their formal AC balance remains unresolved.
-The other measurements matched the base executable exactly.
+The other measurements matched the base executable exactly. A third
+pass joins groups of 20 circuits with one-way coupling and permutes the
+nodes. All ten networks from 20 to 200 states recovered the prescribed
+counts, 170 growing modes out of 1,100 in total.
 
 A [frequency-only retune](../../docs/stream.md#sweep-a-frequency) keeps
 the check for one binding. Component edits invalidate it even if the
