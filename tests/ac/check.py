@@ -85,6 +85,19 @@ def opposing_conductances():
         close(f"opposing G with C at {r}", phasor(devices + f"\nC1 out 0 {cap}", 1e3,
                                                   generic=True), reactive, 1e-14)
 
+    # Keep the same total negative conductance but move a contribution
+    # to another column via a follower or another row via an ammeter.
+    for k in (12, 13, 16):
+        r, current = 1 - 10.**-k, 10.**(-1-k)
+        target = float(Fraction(current)/(1/Fraction(r)-1))
+        alternatives = [f"R1 out 0 {r}\nEcopy y 0 out 0 1\nGneg 0 out y 0 1",
+                        f"R1 y 0 {r}\nVsense y out 0\nGneg 0 out out 0 1"]
+        if k < 16:
+            alternatives.append(f"R1 out 0 {r}\nEcopy y 0 out 0 .5\nGneg 0 out y 0 2")
+        for branch in alternatives:
+            devices = f"I0 0 out AC {current}\n{branch}"
+            close(devices, phasor(devices, 1e3), target, 1e-11)
+
 
 def parallel_drives():
     # Strong and weak sets have equal and opposite totals except for
@@ -571,6 +584,42 @@ def dense_taps():
         close("dense tap source current", value(result, "si", "A"), (-i/vin).real, 1e-14)
 
 
+def floating_drives():
+    # The first island has a balanced pair of external current drives.
+    # The second has only a local drive. No voltage relates the two.
+    deck = """R1 a b 50
+I1 0 a ac 1
+I2 b 0 ac 1
+I3 y x ac .01
+R2 x y 10
+.ac freq=1k
+.measure first v(a,b) real
+.measure second v(x,y) real
+.measure cross v(x,b) mag
+.measure ground v(0,a) real"""
+    result = run(deck, incomplete=True, method="ac-floating")
+    close("floating first",value(result,"first","V"),50,1e-12)
+    close("floating second",value(result,"second","V"),.1,1e-12)
+    for name in ("cross","ground"):
+        if result[name] != {"unit":"V","status":"undefined_reference"}:
+            raise AssertionError(result)
+    # The low part of -1 + 0.1 at a needs the main solve to balance.
+    rounded = """R1 a b 50
+R2 b c 25
+R3 c a 100
+I1 a b ac 1
+I2 c a ac .1
+.ac freq=1k
+.measure drop v(a,b) real"""
+    close("combined return",value(run(rounded),"drop","V"),-230/7,1e-12)
+    # Even a drive lost to ordinary summation is inconsistent with KCL.
+    bad = deck.replace("I2 b", "Iextra 0 a ac 1e-30\nI2 b")
+    p = subprocess.run([MIRCH, "-"], input=bad, text=True, capture_output=True, timeout=10)
+    error = json.loads(p.stdout).get("error",{})
+    if not p.returncode or error.get("code") != "E_SINGULAR" or "balance" not in error["message"]:
+        raise AssertionError(p.stdout)
+
+
 def invalid_compact():
     base = "V1 a 0 ac 1\n.cascade bus a b sections=17 r=1k c=1p\n"
     for extra in (".tap bus 17 b", ".edit bus 18 c=1", ".edit bus 3 r=0", ".tap unknown 1 n",
@@ -605,6 +654,7 @@ if __name__ == "__main__":
         compact()
         loaded_taps()
         dense_taps()
+        floating_drives()
         invalid_compact()
     except Exception:
         print(f"Replay with python3 tests/ac/check.py {MIRCH}", file=sys.stderr)

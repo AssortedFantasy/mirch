@@ -151,6 +151,12 @@ def check_newton(binary):
     # A 1 mS shunt changes the target. Keep the last failed physical
     # solve, including its different starting point and limiting current.
     shunt = Path(__file__).with_name("shunt.cir")
+    # The single input path now converges via source stepping. Preserve
+    # that success, then exercise the failure report on a shared rail.
+    recovered = subprocess.run([binary, "--generic", shunt], text=True, capture_output=True,
+                               check=True, timeout=10)
+    assert json.loads(recovered.stdout)["results"]["result"]["value"] == 500
+    shunt = shunt.with_name("shared_rail.cir")
     failed, ok, invalid, again = run("--batch", "--reuse", "--generic", "--record",
                                     data=f'a "{shunt}"\nb - Vrail.dc=1\nc - --experiment\nd -\n')
     assert failed["solve"] == "failed" and failed["status"] == "failed", failed
@@ -166,7 +172,7 @@ def check_newton(binary):
     assert (prev["stage"], prev["code"], prev["shunt"]) == ("contact", "E_CONVERGENCE", 0), prev
     assert "last_unshunted" not in prev and prev["update"]["kind"] == "current", prev
     check_quantity(prev["residual"], "gate", "A", 0.604, 1e-15 + 1e-10)
-    check_quantity(prev["update"], "i(Vrail)", "A", -0.302, 1e-13 + 0.198e-10)
+    check_quantity(prev["update"], "i(Vrail)", "A", -0.906, 1e-13 + 0.594e-10)
     bias, = run("bias", "--json", shunt)
     assert bias["error"] == failed["error"], bias
     # A wrapper adding AC point context must retain the underlying DC failure.

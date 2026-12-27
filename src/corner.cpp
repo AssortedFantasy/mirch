@@ -139,7 +139,7 @@ CapacitorCurrents::CapacitorCurrents(const Circuit& c, Stats* work)
                               "Use an explicit current ramp instead of prebias.");
     if (!slopes.supported())
         throw Error("E_PROBE","Instantaneous capacitor current needs a supported slope projection "
-                    "with fixed capacitors. For net charge alone, use an integral without a current trace.");
+                    "with fixed or voltage-dependent capacitors. For net charge alone, use an integral without a current trace.");
 }
 
 CapacitorCurrents::~CapacitorCurrents() = default;
@@ -169,16 +169,13 @@ void CapacitorCurrents::sample(const Circuit& c, const Vec& x, double begin, dou
     }
     Stats temporary;
     Stats& work = stats ? *stats : temporary;
-    if (net.factored) net.linear.resolve(net.rhs,work);
-    else {
-        net.linear.solve(net.matrix,net.rhs,work);
-        net.factored = true;
-    }
+    net.solve_slopes(t,x,work);
 }
 
-double CapacitorCurrents::current(const Device& d) const {
+double CapacitorCurrents::current(const Device& d, const Vec& x) const {
     auto slope = [&](int pin) { return get(slopes.capacitive.rhs,node[pin+1]); };
-    return d.value*(slope(d.pin[0])-slope(d.pin[1]));
+    double capacitance = voltage_cap(d) ? incremental(d,x,0) : d.value;
+    return capacitance*(slope(d.pin[0])-slope(d.pin[1]));
 }
 
 // Sum differentiated KCL over each R,C,V island. Internal currents
@@ -303,7 +300,7 @@ bool SlopeCorners::Boundary::update(double t, bool given, Vec& x, Stats& stats) 
     return moved && solve(t,x,stats);
 }
 
-bool SlopeCorners::Boundary::solve(double t, Vec& x, Stats& stats) {
+void SlopeCorners::Boundary::solve_slopes(double t, const Vec& x, Stats& stats) {
     if (factored) linear.resolve(rhs,stats);
     else {
         // A failed stamp or factorization may be followed by a shorter
@@ -320,6 +317,10 @@ bool SlopeCorners::Boundary::solve(double t, Vec& x, Stats& stats) {
         linear.solve(matrix,rhs,stats);
         factored = moving.empty();
     }
+}
+
+bool SlopeCorners::Boundary::solve(double t, Vec& x, Stats& stats) {
+    solve_slopes(t,x,stats);
     bool changed = false;
     for (auto [from,to] : outputs) if (rhs[from] != 0) {
         x[to] += rhs[from];

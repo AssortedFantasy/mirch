@@ -192,6 +192,19 @@ E1 y 0 x 0 1"""
 """, dict(whole=1e-12, later=.001), abs_tol=0, quadratures=dict(whole=2),
           uncertain=dict(peak="unresolved_jump", local="unresolved_jump"))
 
+    # An affine voltage drive has a known slope. A dependent source
+    # still sees its rounded absolute potential when the solver resumes.
+    biased = capacitor.replace("0 0 1n 0 2n 1 3n 1", "0 1 1n 1 2n 2 3n 2")
+    tick = 1e-9 + 10*math.ulp(1e-9)
+    check(f"""{biased}
+.tran to=3n rtol=1e-8
+.measure peak i(E1) min from=1n to={tick}
+.measure local i(E1) integral from=1n to={tick}
+.measure whole i(E1) integral
+.measure later i(E1) at=1.5n
+""", dict(whole=-1e-12, later=-.001), abs_tol=0, quadratures=dict(whole=2),
+          uncertain=dict(peak="unresolved_jump", local="unresolved_jump"))
+
 
 def small_jump():
     # E1 prevents exact corner projection. L di/dt is 1.43 nV, giving

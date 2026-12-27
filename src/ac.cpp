@@ -1,4 +1,7 @@
 #include "analysis.hpp"
+#include "probe.hpp"
+#include "node_groups.hpp"
+#include "quotient_refine.hpp"
 #include "stamp.hpp"
 #include "magnetics.hpp"
 #include "line_phasor.hpp"
@@ -9,8 +12,8 @@
 #include <algorithm>
 #include <complex>
 #include <cmath>
-#include <numbers>
 #include <map>
+#include <numbers>
 
 namespace mirch {
 namespace {
@@ -29,8 +32,82 @@ bool needs_bias(const Device& d) {
     }
 }
 
+// At positive frequency each R, L, C and V depends only on its terminal
+// voltage difference. K couples branch currents, never the two voltages
+// to ground. Independent I sources set no voltage reference either.
+vector<int> ac_references(const Circuit& c) {
+    if (!c.cascades.empty()) return {};
+    NodeGroups groups(c.nodes+1); // ground is 0
+    for (const auto& d : c.devices) {
+        switch (d.kind) {
+        case Kind::R: case Kind::L: case Kind::C: case Kind::V:
+            groups.join(d.pin[0]+1,d.pin[1]+1);
+            break;
+        case Kind::K: case Kind::I: break;
+        default: return {}; // no claim for other device equations
+        }
+    }
+    vector<int> reference;
+    for (int i=0; i<c.nodes; ++i) {
+        int root = groups.find(i+1)-1;
+        if (root < 0) continue;
+        if (reference.empty()) reference.resize(c.nodes,-1);
+        reference[i] = root;
+    }
+    if (reference.empty()) return {};
+    // A group may exchange prescribed currents. Require exact cancellation
+    // of their binary64 values before dropping the redundant KCL equation.
+    struct Flow { fold::Weight net; const Device* source; };
+    std::map<int,Flow> flow;
+    auto inject = [&](int root, double ac, const Device& d) {
+        if (root < 0) return;
+        auto& f = flow[root];
+        f.net.add(ac);
+        f.source = &d;
+    };
+    for (const auto& d : c.devices) if (d.kind == Kind::I && d.source.ac) {
+        int a = groups.find(d.pin[0]+1)-1, b = groups.find(d.pin[1]+1)-1;
+        if (a == b) continue;
+        inject(a,-d.source.ac,d);
+        inject(b,d.source.ac,d);
+    }
+    for (const auto& [root,f] : flow) {
+        vector<uint64_t> key;
+        f.net.append(key);
+        if (!key.empty())
+            throw Error("E_SINGULAR","AC currents across the floating group at " +
+                        c.names[root] + " do not balance. Check the return for " + f.source->name + ".");
+    }
+    return reference;
+}
+
+// A dangling RC terminal has exactly its neighbor's voltage. A last-bit
+// error can instead give relative residual one. Branch unknowns exclude
+// the usual nodal projection. This proposal still needs every balance.
+bool idle_terminal(const Circuit& c, int i, Vec& v, Vec& low) {
+    if (i < 0 || i >= c.nodes) return false;
+    int neighbor = -1;
+    for (const auto& d : c.devices) {
+        if (d.kind != Kind::R && d.kind != Kind::C && d.kind != Kind::I &&
+            d.kind != Kind::L && d.kind != Kind::V && d.kind != Kind::K) return false;
+        int p = d.pin[0], n = d.pin[1];
+        if ((p != i && n != i) || p == n) continue;
+        if (d.kind != Kind::R && d.kind != Kind::C) return false;
+        int other = p == i ? n : p;
+        if (other < 0 || (neighbor >= 0 && other != neighbor)) return false;
+        neighbor = other;
+    }
+    if (neighbor < 0) return false;
+    for (int k=0; k<2; ++k) {
+        v[2*i+k] = v[2*neighbor+k];
+        if (!low.empty()) low[2*i+k] = low[2*neighbor+k];
+    }
+    return true;
+}
+
 // At DC each ladder segment becomes its total series resistance.
-void linearize(const Circuit& c, const vector<Segment>& ports, size_t lines, Stats& stats, System& s) {
+void linearize(const Circuit& c, const vector<Segment>& ports, size_t lines, Stats& stats,
+               System& s, Vec& differential) {
     bool biased = std::any_of(c.devices.begin(), c.devices.end(), needs_bias);
     DCNodes wide;
     auto linearize_at = [&](const Circuit& network, const Vec& x) {
@@ -38,6 +115,16 @@ void linearize(const Circuit& c, const vector<Segment>& ports, size_t lines, Sta
         else {
             Vec currents;
             stamp_refined(network,x,wide,s,currents);
+        }
+        // A frequency-only retune keeps this bias. Device indices refer
+        // to the original deck even if line stamps were filtered above.
+        for (const auto& q : c.queries) if (q.device_current >= 0) {
+            const auto& d = c.devices.at(q.device_current);
+            if (!voltage_cap(d)) continue;
+            if (differential.empty()) differential.resize(c.devices.size());
+            int p = d.pin[0], n = d.pin[1];
+            double bias = wide.v.empty() ? get(x,p)-get(x,n) : wide.drop(p,n);
+            differential[q.device_current] = differential_cap(d,bias);
         }
     };
     if (!lines && (!biased || ports.empty())) {
@@ -109,15 +196,16 @@ Result measure_phasor(Phasor value, const Query& q) {
     return result;
 }
 
-static Phasor difference(const Vec& x, const Query& q) {
+static Phasor difference(const Vec& x, int p, int n) {
     auto read = [&](int k) {
         return k < 0 ? Phasor{} : Phasor{x[2*k], x[2*k+1]};
     };
-    return read(q.index) - read(q.negative);
+    return read(p) - read(n);
 }
 
 Result measure_ac(const Vec& x, const Query& q) {
-    return measure_phasor(difference(x, q), q);
+    if (q.device_current >= 0) throw Error("E_PROBE", q.probe + " requires the AC device law.");
+    return measure_phasor(difference(x, q.index, q.negative), q);
 }
 
 void retain_ac_reciprocals(const Circuit& c, System& s) {
@@ -129,10 +217,15 @@ void retain_ac_reciprocals(const Circuit& c, System& s) {
         if (opposed.empty()) opposed.resize(c.nodes);
         opposed[i] = true;
     }
-    if (opposed.empty()) return;
+    // A controlled current can cancel a resistor on a different row
+    // through a voltage follower or a series current monitor.
+    bool feedback = std::any_of(c.devices.begin(), c.devices.end(),
+        [](const Device& d) { return d.kind == Kind::G && d.value; });
+    if (!feedback && opposed.empty()) return;
     for (const auto& d : c.devices) if (d.kind == Kind::R) {
         int a = d.pin[0], b = d.pin[1];
-        if (a == b || ((a < 0 || !opposed[a]) && (b < 0 || !opposed[b]))) continue;
+        if (a == b) continue;
+        if (!feedback && (a < 0 || !opposed[a]) && (b < 0 || !opposed[b])) continue;
         // Compute 1/R - g without first rounding the product g*R.
         // Preserve the complete branch for KCL, including the transpose.
         // The compensated duplicate gather combines high and low only
@@ -193,12 +286,15 @@ int AcSweep::assemble(const Circuit& c, Stats& stats, Results* fast, PoleCheck* 
         if (ports.empty() && solve_mesh(c, omega, *fast, stats)) return 0;
     }
     if (coupled) check_winding_constraints(c);
+    // Scattering adds reference impedances after assembly. Its port
+    // currents need not balance inside a bare component.
+    if (!factor && !deferred) reference = ac_references(c);
 
     // Linearize F + dQ/dt = B. With exp(+j omega t) the complex matrix
     // is dF/dx + j omega dQ/dx. Keep each unknown's real and imaginary
     // entries adjacent so a narrow-band network stays narrow.
     if (!factor) {
-        linearize(c, ports, lines, stats, derivatives);
+        linearize(c, ports, lines, stats, derivatives, differential);
         retain_ac_reciprocals(c, derivatives);
         factor = std::make_unique<Linear>();
     }
@@ -289,23 +385,78 @@ AcExcitation::AcExcitation(const Circuit& c, int unknowns) : x(2*unknowns) {
 
 Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
     Results results;
-    int unknowns = assemble(c, stats, generic ? nullptr : &results);
+    // A reused session can enter here directly. Reduced solvers only
+    // know branch unknowns and cannot interpret a device index.
+    int unknowns = assemble(c, stats, generic || has_device_current(c) ? nullptr : &results);
     if (!unknowns) return results;
     auto [x,residual_drive,weak] = AcExcitation(c,unknowns);
     // Reuse the same factor and check each excitation independently.
-    AcDrives drives(c,matrix,*factor);
-    auto tail = drives.solve(x,stats);
+    Entries local;
+    vector<int> origins;
+    if (!reference.empty()) {
+        // Each group has a constant-voltage null vector and a dependent
+        // sum of KCL rows. Use relative coordinates without editing pins.
+        // Keep the original indexing by padding each removed pair with I.
+        auto origin = [&](int i) { return i < c.nodes && reference[i] == i; };
+        local.reserve(matrix.size());
+        for (auto e : matrix)
+            if (!origin(e.row/2) && !origin(e.col/2)) local.push_back(e);
+        for (int i=0; i<c.nodes; ++i) if (origin(i)) {
+            origins.push_back(i);
+            local.push_back({2*i,2*i,1});
+            local.push_back({2*i+1,2*i+1,1});
+        }
+        stats.method = "ac-floating";
+    }
+    AcDrives drives(c,reference.empty() ? matrix : local,*factor);
+    AcProjection project;
+    if (c.size() > c.nodes && c.cascades.empty())
+        project = [&](int i, Vec& v, Vec& low) { return idle_terminal(c,i,v,low); };
+    auto solve = [&](Vec& drive) {
+        for (int i : origins) drive[2*i] = drive[2*i+1] = 0;
+        return drives.solve(drive,stats,false,project);
+    };
+    auto tail = solve(x);
     Vec residual_tail, weak_tail;
-    if (!residual_drive.empty()) residual_tail = drives.solve(residual_drive,stats);
-    if (!weak.empty()) weak_tail = drives.solve(weak,stats);
+    if (!residual_drive.empty()) residual_tail = solve(residual_drive);
+    if (!weak.empty()) weak_tail = solve(weak);
+    if (!reference.empty())
+        check_ac_returns(c,matrix,reference,{&x,&tail,&residual_drive,&residual_tail,&weak,&weak_tail});
+    stats.ac_references = std::move(origins);
     results.reserve(c.queries.size());
+    auto origin = [&](int i) { return i < 0 ? -1 : reference[i]; };
     for (const auto& q : c.queries) {
-        auto v = difference(x, q);
-        if (!residual_drive.empty()) v += difference(residual_drive, q);
-        if (!weak.empty()) v += difference(weak, q);
-        if (!tail.empty()) v += difference(tail, q);
-        if (!residual_tail.empty()) v += difference(residual_tail, q);
-        if (!weak_tail.empty()) v += difference(weak_tail, q);
+        const Device* d = q.device_current >= 0 ? &c.devices.at(q.device_current) : nullptr;
+        int p = q.index, n = q.negative;
+        if (d) {
+            int control = d->kind == Kind::G ? 2 : 0;
+            p = d->pin[control];
+            n = d->pin[control+1];
+        }
+        if (!reference.empty() && (!q.current || d) && origin(p) != origin(n)) {
+            results.push_back({unit(q),0,"undefined_reference"});
+            continue;
+        }
+        // Subtract each voltage pair before adding weak responses and
+        // low parts. A contact drop can be smaller than one voltage ulp.
+        auto v = difference(x,p,n);
+        if (!residual_drive.empty()) v += difference(residual_drive,p,n);
+        if (!weak.empty()) v += difference(weak,p,n);
+        if (!tail.empty()) v += difference(tail,p,n);
+        if (!residual_tail.empty()) v += difference(residual_tail,p,n);
+        if (!weak_tail.empty()) v += difference(weak_tail,p,n);
+        if (d) {
+            if (d->kind == Kind::R) v /= d->value;
+            else if (d->kind == Kind::G) v *= d->value;
+            else if (d->kind == Kind::C || voltage_cap(*d)) {
+                double cap = d->kind == Kind::C ? d->value : differential.at(q.device_current);
+                double b = (2 * std::numbers::pi) * c.opt.freq * cap;
+                v = {-b*v.imag(), b*v.real()};
+            } else throw Error("E_PROBE", q.probe + " has no AC current law.");
+            v /= q.current_copies;
+            if (!std::isfinite(v.real()) || !std::isfinite(v.imag()))
+                throw Error("E_AC_RANGE", "nonfinite AC current for " + q.name);
+        }
         results.push_back(measure_phasor(v, q));
     }
     return results;

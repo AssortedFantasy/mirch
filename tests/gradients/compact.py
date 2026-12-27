@@ -125,6 +125,9 @@ M1 d g 0 0 core w=600n l=180n
 .measure gate i(Vg) integral
 """
     probe = gradient(gate,geometry=True)
+    forward = run(args,gate,"--generic")
+    assert forward["stats"]["jump_quadratures"] == {"gate":2}
+    assert probe["results"]["gate"]["value"] == forward["results"]["gate"]["value"]
     assert set(probe["parameters"]) == {"M1.w","M1.l"}
     for field, value in probe["parameters"].items():
         actual = probe["results"]["gate"]["derivatives"][field]*value

@@ -8,8 +8,8 @@ c++ -std=c++20 -O2 -Isrc src/meter.cpp src/settling.cpp src/source.cpp tests/met
 out/meter-test
 ```
 
-The generic meter uses only accepted samples. Its memory grows with the number
-of requests, independent of step count. It interprets the samples as joined by
+The generic meter consumes accepted steps. Its memory grows with the number
+of requests, independent of step count. It ordinarily joins endpoints with
 straight lines. An extremum or crossing inside an unsampled pulse can be missed.
 Tighten the time step to check resolution.
 
@@ -37,6 +37,8 @@ contact and cannot bound the global error. Check tighter tolerances or
 seek an independent physical limit for a close decision.
 
 Integrals clip the first and last trapezoids to the requested interval.
+For [unresolved jumps](../corner/README.md#clipped-windows) the meter uses
+complete SDIRK stage means when available and withholds unsafe clipped values.
 Neumaier summation preserves 2 C in a synthetic cancellation case where
 ordinary summation of the trapezoids would return zero.
 

@@ -21,7 +21,10 @@ vector<int> select_contacts(const Circuit& c, const Entries& matrix, ContactMode
     for (auto [row,col,a] : matrix) {
         int i = row/parts, j = col/parts;
         if (i >= c.nodes || j >= c.nodes || col%parts || group[i] != group[j]) continue;
-        common[row] += a;
+        // The response of the common equation is the signed sum of
+        // its terminal rows. A current sensor can put opposing terms
+        // on different rows even when it imposes exactly zero drop.
+        common[parts*group[i]+row%parts] += a;
         total[group[i]] += std::abs(a);
     }
     for (int i=0; i<parts*c.nodes; ++i)
@@ -228,6 +231,21 @@ int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tai
             a.coefficient.add(g);
             row.add(g*((x[j]-x[ref]) + (low(j)-low(ref))));
         } else {
+            // A driven row can cancel through a scaled copy as well.
+            // Equal significands make the change of scale exact. Retain
+            // any difference of the low parts as a separate term.
+            if (drive[r] && ref >= 0 && j/parts < c.nodes && x[ref] && x[j]) {
+                int ej, er;
+                if (std::frexp(std::abs(x[j]),&ej) == std::frexp(std::abs(x[ref]),&er)) {
+                    bool same = std::signbit(x[j]) == std::signbit(x[ref]);
+                    long double factor = std::ldexp(same ? 1.L : -1.L, ej-er);
+                    if (std::isnormal(factor) && std::isnormal(g*factor)) {
+                        a.coefficient.add(g*factor);
+                        row.add(g*(low(j)-factor*low(ref)));
+                        continue;
+                    }
+                }
+            }
             row.add(static_cast<long double>(g)*x[j]);
             if (!tail.empty()) row.add(g*low(j));
         }
@@ -349,4 +367,34 @@ Vec AcDrives::solve(Vec& x, Stats& stats, bool refine, const AcProjection& proje
     return tail;
 }
 
+// The reduced solves check every retained equation. Check the omitted
+// KCL rows against the original stamps and source cards after superposition.
+// The correction to a rounded sum of drives need not balance by itself.
+void check_ac_returns(const Circuit& c, const Entries& original, const vector<int>& reference,
+                      std::initializer_list<const Vec*> parts) {
+    struct Balance {
+        Sum residual[2];
+        long double scale = 0;
+        void add(int k, long double term) {
+            residual[k].add(term);
+            scale += std::abs(term);
+        }
+    };
+    std::map<int,Balance> balances;
+    auto origin = [&](int i) { return i >= 0 && i < c.nodes && reference[i] == i; };
+    for (auto [r,j,g] : original) if (origin(r/2)) {
+        auto& row = balances[r/2];
+        for (auto v : parts) if (!v->empty()) row.add(r%2,static_cast<long double>(g)*(*v)[j]);
+    }
+    for (const auto& d : c.devices) if (d.kind == Kind::I) {
+        if (origin(d.pin[0])) balances[d.pin[0]].add(0,d.source.ac);
+        if (origin(d.pin[1])) balances[d.pin[1]].add(0,-d.source.ac);
+    }
+    for (const auto& [i,row] : balances) {
+        long double error = std::abs(row.residual[0].value()) + std::abs(row.residual[1].value());
+        if (!(error <= 1e-10L*row.scale) || !std::isfinite(row.scale))
+            throw Error("E_RESIDUAL", "Floating AC solve failed original balance at " +
+                        c.names[i] + ". Check source returns and admittance ratios.");
+    }
+}
 } // namespace mirch

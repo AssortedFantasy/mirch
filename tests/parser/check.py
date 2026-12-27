@@ -98,7 +98,7 @@ Dglobal c 0 j
         ("V1 a 0 +1e+3.2", "E_NUMBER"),
         ("V1 a 0 1e-310f", "E_NUMBER"),
         ("V1 a 0 1\nv1 b 0 2", "E_DUPLICATE"),
-        ("M1 a a 0 0 n\n.model n nmos (level=1)\n.measure bad i(M1)", "E_PROBE"),
+        ("R1 a 0 1k rth=100\n.measure bad i(R1)", "E_PROBE"),
         ("C1 a 0 1n ic=1", "E_IC"),
         ("D1 a 0 n\n.model n nmos (level=1)", "E_MODEL"),
         ("D1 a 0 n\n.model n d (typo=1)", "E_FIELD"),

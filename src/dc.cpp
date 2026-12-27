@@ -866,6 +866,74 @@ void continuation(const Problem& p, Vec& x, Stats& stats, History& last_unshunte
     }
 }
 
+// A large input step can send an amplifier to the wrong rail before
+// feedback establishes bias. Ramp grounded voltage sources driving a
+// single device terminal, leaving shared supplies and reference drops
+// intact. Use a private copy. Accept only a solve of the original circuit.
+bool source_seed(const Problem& p, Vec& x, Stats& stats) {
+    if (p.given) return false;
+    vector<int> degree(p.c.nodes);
+    for (const auto& d : p.c.devices) {
+        // A voltmeter across a grounded ideal source cannot change
+        // its imposed voltage. Ordinary capacitors are open at DC.
+        if (d.kind == Kind::C || (d.kind == Kind::R && std::min(d.pin[0],d.pin[1]) < 0))
+            continue;
+        for (int i : d.pin) if (i>=0 && i<p.c.nodes) ++degree[i];
+    }
+    vector<std::pair<size_t,double>> drives;
+    for (size_t i=0; i<p.c.devices.size(); ++i) {
+        const auto& d = p.c.devices[i];
+        if (d.kind != Kind::V || std::min(d.pin[0],d.pin[1]) >= 0) continue;
+        int node = std::max(d.pin[0],d.pin[1]);
+        if (node<0 || degree[node] != 2) continue;
+        double v = d.source.at(0,d.value);
+        if (v) drives.emplace_back(i,v);
+    }
+    if (drives.empty()) return false;
+    Circuit ramp = p.c;
+    for (auto [i, value] : drives) {
+        ramp.devices[i].source = {};
+        ramp.devices[i].value = 0;
+    }
+    Vec previous;
+    try {
+        Problem start(ramp,false);
+        previous = start.seed;
+        try {
+            newton(start,previous,stats,0,false);
+        } catch (const Error& e) {
+            if (!retryable(e)) throw;
+            History last;
+            continuation(start,previous,stats,last);
+        }
+    } catch (const Error& e) {
+        if (!retryable(e)) throw;
+        return false;
+    }
+    double fraction = 0., step = .0625;
+    for (int i=0; i<32; ++i) {
+        double next = std::min(1., fraction+step);
+        Vec trial = previous;
+        try {
+            if (next == 1.) {
+                newton(p,trial,stats,0,true);
+                x.swap(trial);
+                return true;
+            }
+            for (auto [index, value] : drives) ramp.devices[index].value = next*value;
+            newton(Problem(ramp,false),trial,stats,0,false);
+        } catch (const Error& e) {
+            if (!retryable(e)) throw;
+            step *= .5;
+            continue;
+        }
+        fraction = next;
+        step *= 2.;
+        previous.swap(trial);
+    }
+    return false;
+}
+
 Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = nullptr,
           DCNodes* refined = nullptr) {
     Problem p(c, given);
@@ -894,7 +962,11 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
         attempt(p,x,stats,last_unshunted,"direct",0,!p.nonlinear);
     } catch (const Error& err) {
         if (!p.nonlinear || !retryable(err)) throw;
-        continuation(p,x,stats,last_unshunted);
+        try {
+            continuation(p,x,stats,last_unshunted);
+        } catch (const Error& e) {
+            if (!retryable(e) || !source_seed(p,x,stats)) throw;
+        }
     }
     if (tangent) {
         // Retain the actual independent constraint equations. For partials

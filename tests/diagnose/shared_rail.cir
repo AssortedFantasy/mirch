@@ -1,0 +1,10 @@
+* Divider targets 500 V on the original network, 1000/3 V under 1 mS.
+Vrail vdd 0 1000
+R1 vdd gate 1k
+R2 gate 0 1k
+Vref ref 0 0
+Rbleed vdd ref 1k
+M1 0 gate 0 0 nn
+.model nn nmos (vto=0.6)
+.op
+.measure result v(gate)

@@ -5,6 +5,7 @@
 #include "result.hpp"
 #include <complex>
 #include <functional>
+#include <initializer_list>
 
 namespace mirch {
 using Phasor = std::complex<double>;
@@ -21,7 +22,10 @@ struct Segment {
 // object before changing any other input, including the selected model.
 struct PoleCheck;
 struct AcSweep {
+    // Node to local AC voltage origin, -1 for ground. Empty if all grounded.
+    vector<int> reference;
     System derivatives;
+    Vec differential; // requested voltage-dependent capacitances at this bias, by device
     Entries matrix;
     std::unique_ptr<Linear> factor;
     // Return the number of complex unknowns, including line and ladder
@@ -34,8 +38,8 @@ struct AcSweep {
     Results solve(const Circuit&, Stats&, bool generic);
 };
 
-// After stamping, keep the low conductance terms where an active
-// element can oppose the contribution of a resistor in the same slot.
+// After stamping, keep low conductance terms where an active element
+// can oppose a resistor, including through an ideal voltage constraint.
 void retain_ac_reciprocals(const Circuit&, System&);
 
 // One AC drive decomposition for forward solves and sensitivities.
@@ -70,6 +74,9 @@ public:
     AcDrives(const Circuit&, const Entries&, Linear&, bool dc = false);
     Vec solve(Vec&, Stats&, bool refine = false, const AcProjection& = {});
 };
+
+void check_ac_returns(const Circuit&, const Entries&, const vector<int>& reference,
+                      std::initializer_list<const Vec*> parts);
 
 Result measure_phasor(Phasor value, const Query& q);
 Result measure_ac(const Vec&, const Query&);

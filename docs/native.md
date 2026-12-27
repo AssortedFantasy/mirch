@@ -157,11 +157,67 @@ and numerical limits of both inputs. Check [sampling and confirmation
 times](stream.md#line-protocol) before using a small
 difference between late events.
 
+## Local models and junction FETs
+
 A `.model` inside a `.subckt` belongs to each invocation. A device can
 refer to a later local declaration. Lookup walks from that instance
 toward its parent instances, then to the global cards. Local declarations
 can use subcircuit parameters, so two calls can give the same local
 model name different values. Inspect the qualified name on the device.
+
+Here a P-channel pair drives a voltage amplifier with unity feedback.
+The ideal tail source supplies 1 mA. The difference between the two
+1 kΩ drops drives the output through a gain of 1000. The small but
+finite input error leaves the output at about −2.99788018 V.
+
+```text
+Vneg vn 0 -15
+Vin in 0 -3
+Iref 0 s 1m
+Jin l in s pair
+Jfb r out s pair
+Rl l vn 1k
+Rr r vn 1k
+Eamp out 0 r l 1000
+.model pair pjf (vto=-1 beta=1m is=1p)
+.op
+.measure output v(out)
+```
+
+Use `Jname drain gate source model [area]`. The optional positive area
+multiplies channel current, gate junction currents and charge. Use
+`NJF` or `PJF` level 1. Both polarities use a threshold in the normalized
+N-channel frame, so a depletion-mode PJF also takes a negative `VTO`.
+Drain and source may exchange roles. Inspect terminal currents, charges,
+`vgs`, `vds` and the drain derivative `gm` with `bias --json`.
+
+| Model fields | Defaults in order | Effect |
+| --- | --- | --- |
+| `VTO BETA LAMBDA` | −2 V, 100 µA/V², 0 V⁻¹ | Square-law channel with channel-length modulation |
+| `IS N` | 10 fA, 1 | Gate junctions with a cubic reverse tail below −3 emission-scaled thermal voltages |
+| `CGS CGD PB FC` | 0 F, 0 F, 1 V, 0.5 | Depletion charge with linear capacitance continuation above FC × PB |
+| `TNOM TCV BEX` | 27 °C, 0 V/K, 0 | Subtract TCV × temperature change from VTO and multiply BETA by the absolute temperature ratio raised to BEX |
+| `EG XTI` | 1.11 eV, 0 | Gate saturation-current activation energy and temperature exponent |
+
+`.temp` also adjusts the junction potential and capacitances. Use
+0 ≤ FC ≤ 0.95. Unrepresentable saturation current or a nonpositive
+corrected potential for a charged junction fails with `E_RANGE`.
+Series resistance, noise coefficients, instance temperature and
+higher levels are unsupported. Use explicit resistors for series drops.
+Use a DC or prebias start for transient analysis.
+
+If direct DC and shunt continuation both fail, Mirch can retry with
+zero drive on grounded voltage sources whose other node touches just
+one additional terminal, ignoring ordinary capacitors and grounded
+resistors in this count. It ramps those drives while keeping shared
+rails fixed, then checks the original unshunted equations. For a circuit
+with several stable states this procedure cannot specify a power-up
+history. Use explicit stimuli when history determines the outcome.
+
+Run `python3 tests/amplifier/check.py out/mirch --ngspice /path/to/ngspice`
+to compare DC currents and complex gate-driven responses at −40, 27
+and 125 °C, including cutoff, reversed polarity, swapped current
+direction and a forward-biased junction beyond FC × PB.
 
 ## Linear transformers
 
@@ -190,7 +246,13 @@ per distinct pair, with −1 ≤ k ≤ 1. An omitted pair has zero coupling.
 Mirch checks the [complete energy matrix](../tests/magnetics/README.md)
 before solving. Perfect coupling can constrain the initial voltages or
 make the circuit singular. Coupling supplies no electrical return path.
-Each winding circuit still needs a voltage reference.
+For an [isolated AC secondary](../tests/magnetics/README.md#isolated-ac-windings),
+use `Ls s r 1m`, `Rload s r 100` and measure `v(s,r)`. Ordinary AC can use
+local voltage differences on floating groups of R, L, C, K and independent
+sources. See `stats.ac_references` for the local origins. No ground path is
+added. A probe such as `v(s)` without a shared reference has status
+`undefined_reference`. DC bias, transient initialization and sensitivity
+retain their separate solvability requirements.
 
 Use K for operating point, AC, transient or harmonic balance in native
 decks. Noise and DC or transient sensitivity reject K; AC sensitivity
@@ -291,7 +353,7 @@ and exp(+jωt). Specify one frequency in Hz per case. A source with a
 waveform uses its time-zero value for DC.
 
 Use `i(name)` for solved branches such as V, E, H or L. In `.op` and `.tran`
-you can also probe R, fixed C, I, G, F and ordinary Shockley diodes directly.
+you can also probe R, fixed C, voltage-dependent C, I, G, F and ordinary Shockley diodes directly.
 
 ```text
 .measure peak i(Dclamp) max
@@ -303,25 +365,38 @@ you can also probe R, fixed C, I, G, F and ordinary Shockley diodes directly.
 These [device currents](../tests/current/README.md) use the device law
 at each accepted state. They add no circuit unknowns. Transient requests
 select the sampled solver, which interpolates **current** and integrates
-clipped trapezoids except for fixed capacitor charge. Check critical peaks
+clipped trapezoids except for capacitor charge. Check critical peaks
 on a finer grid.
 
 For a fixed capacitor, `i(Crail)` is zero at DC. Its transient integral
 is **C times the change in terminal voltage**. A window edge between
-samples uses linear voltage interpolation. This needs no extra solve.
+samples uses linear voltage interpolation. For a [voltage-dependent
+capacitor](physics-ir.md), the integral is the change in Q(V) across
+the window. Both charge measurements need no extra solve.
 
 For instantaneous capacitor current, including `--trace-probe stored`,
 Mirch solves KCL for the voltage slopes at each accepted state. This
-supports networks of fixed capacitors, R, L, K, V, I, G, ordinary diodes
+supports fixed and voltage-dependent capacitors, R, L, K, V, I, G, ordinary diodes
 and level-1 MOS without prebias. At a slope change, an exact-time point
 keeps the arriving current. A trace can show both limits. See the
 [capacitor checks](../tests/current/README.md#capacitor-current-and-charge).
-For other device laws, AC, harmonic balance or sensitivity, a series
+
+In ordinary `.ac`, probe R, fixed C, voltage-dependent C and G directly.
+For example, `.measure lead i(Crail) phase` gives degrees. With ΔV taken
+from the first pin to the second, the signed phasors are ΔV/R for R and
+jωCΔV for C. A voltage-dependent capacitor uses dQ/dV at its DC bias.
+G uses its gain times the **control** voltage difference. These probes
+select the full AC solve and support `real`, `imag`, `mag` and `phase`.
+For other device laws, noise, harmonic balance or sensitivity, a series
 0 V source may expose the branch current.
 
 In a [synchronized bank](hierarchy.md#one-outlier-in-a-synchronized-bank),
 `i(Xbank[3].R1)` measures one copy. The unindexed `i(Xbank.R1)` sums
 the copies without indexed edits. The external supply sees every copy.
+
+In `.op`, `.measure load i(Mout)` reads the current entering the MOS
+drain as wired on the card. See [the mirror example](bias.md#use-the-drain-current-in-a-sweep)
+for the sign convention and compact model checks.
 
 The [Shockley diode](../tests/diode/README.md) uses IS at the reference
 temperature TNOM. The full ordinary card defaults to
@@ -418,7 +493,7 @@ slightly change other measurements. A saved trace keeps its original grid.
 | Case status | Meaning |
 | --- | --- |
 | `ok` | All requested measurements returned finite values. |
-| `incomplete` | Solve succeeded. A result has `no_crossing_in_window`, `uncertain_crossing`, `uncertain_extremum`, `unresolved_jump` or `undefined_phase`. |
+| `incomplete` | Solve succeeded. A result has `no_crossing_in_window`, `uncertain_crossing`, `uncertain_extremum`, `unresolved_jump`, `undefined_reference` or `undefined_phase`. |
 | `invalid` | Invalid request or deck. Solve was never started. |
 | `failed` | The solver or trace writer reported a failure. |
 

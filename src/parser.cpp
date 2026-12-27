@@ -104,7 +104,7 @@ struct Deck {
     }
 
     void load(const fs::path& path, int depth, string parent, const string& section,
-              const Deck* snapshot) {
+              const Deck* snapshot, int enclosing = 0) {
         if (depth > 64) fail("include nesting exceeds 64 files", "E_INCLUDE");
         bool stream = !depth && path == "-";
         // Never follow a replaced symlink or open a previously inactive
@@ -137,7 +137,10 @@ struct Deck {
         }
 
         int number = 0;
-        bool ended = false, parallel = false, subckt = false;
+        bool ended = false, parallel = false;
+        // An include inherits the surrounding definition but must balance
+        // all of its own delimiters before returning to the including file.
+        int nesting = enclosing;
         View tail = section.empty() ? View(file.contents) : select_section(file, section, number);
         while (!tail.empty()) {
             View head = tail.substr(0, tail.find('\n'));
@@ -165,14 +168,14 @@ struct Deck {
                         keyword != ".bins" && keyword != ".include" && keyword != ".lib" && keyword != ".end" && keyword != ".control")
                         fail("a model library cannot contain " + keyword +
                              ". Use .model, .bins, .param, .lib and .include declarations", "E_LIBRARY");
-                    if (subckt || keyword == ".subckt" || keyword == ".ends") {
+                    bool include = keyword == ".include" || keyword == ".lib";
+                    if ((nesting && !include) || keyword == ".subckt" || keyword == ".ends") {
                         if (parallel) fail("definitions cannot be inside .parallel", "E_PARALLEL");
                         if (keyword == ".subckt") {
-                            if (subckt) fail("nested .subckt definition", "E_SUBCKT");
-                            subckt = true;
+                            if (++nesting > 64) fail(".subckt nesting exceeds 64 levels", "E_SUBCKT");
                         } else if (keyword == ".ends") {
-                            if (!subckt) fail("unmatched .ends", "E_SUBCKT");
-                            subckt = false;
+                            if (nesting == enclosing) fail("unmatched .ends in this file", "E_SUBCKT");
+                            --nesting;
                         } else if (keyword != ".param" && keyword != ".model") {
                             fail(keyword + " is unsupported within .subckt", "E_SUBCKT");
                         }
@@ -202,7 +205,7 @@ struct Deck {
                                 fail("duplicate parameter " + name, "E_DUPLICATE");
                         }
                         return;
-                    } else if (keyword == ".include" || keyword == ".lib") {
+                    } else if (include) {
                         View target = reference_path(in);
                         string child_section;
                         if (keyword == ".lib") {
@@ -214,7 +217,7 @@ struct Deck {
                         if (stream && child.is_relative())
                             fail("stdin requires an absolute include path", "E_INCLUDE");
                         load(path.parent_path() / child, depth + 1, " (included by " + line.origin() + ")" +
-                             file.parent, child_section, snapshot);
+                             file.parent, child_section, snapshot, nesting);
                         return;
                     } else if (keyword == ".end") { ended = true; return; }
                     else if (keyword == ".model") models.push_back(line);
@@ -240,7 +243,7 @@ struct Deck {
                 in.text = {};
             });
         }
-        if (subckt) fail(file.path + " missing .ends", "E_SUBCKT");
+        if (nesting != enclosing) fail(file.path + " missing .ends", "E_SUBCKT");
         if (parallel) fail(groups.back().header.origin() + " missing .endparallel", "E_PARALLEL");
         includes.erase(identity);
     }
@@ -316,8 +319,9 @@ struct Observations {
             auto it = instances.find(key);
             if (it == instances.end()) fail("unknown device " + string(pin), "E_PROBE");
             if (!bind_current(q,c,it->second,c.opt.analysis))
-                fail("current through " + string(pin) + " requires a solved branch "
-                     "or an R, fixed C, I, G, F or ordinary diode in .op or .tran", "E_PROBE");
+                fail("current through " + string(pin) + " requires a solved branch, R, fixed C, C(V) or G "
+                     "in .ac, .op or .tran, I, F or an ordinary diode in .op or .tran, "
+                     "or a MOS drain in .op", "E_PROBE");
         } else if (type == "v") {
             auto lookup = [&](View name) {
                 auto key = lower(name);

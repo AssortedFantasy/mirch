@@ -155,11 +155,17 @@ struct Design {
 
 struct Point {
     double t;
-    Vec x, delta1, charge_step;
+    Vec x, delta1, charge_step, jumps;
 };
 
-// Differentiate the exact same piecewise-linear observation as Meter, with
-// accepted times frozen. Sign and selection were resolved in the forward run.
+// A successful affected integral used both SDIRK stages on this complete
+// interval. Clipped unresolved intervals have no value to differentiate.
+bool stage_integral(const Point& p, const Query& q) {
+    return q.metric == Metric::Integral && !p.jumps.empty() && read(p.jumps,q) != 0;
+}
+
+// Differentiate Meter's observation on the frozen accepted time grid.
+// Sign and selection were resolved in the forward run.
 Vec weights(const vector<Point>& points, const Query& q, Result& r) {
     Vec w(points.size());
     if (r.status != "ok") return {};
@@ -179,6 +185,10 @@ Vec weights(const vector<Point>& points, const Query& q, Result& r) {
         if (q.metric == Metric::Integral) {
             double lo = std::max(a.t, q.from), hi = std::min(b.t, q.to);
             if (hi <= lo) continue;
+            if (stage_integral(b,q)) {
+                w[i] += gamma*h;
+                continue;
+            }
             double s = ((lo-a.t)+(hi-a.t))/(2*h);
             w[i-1] += (hi-lo)*(1-s);
             w[i] += (hi-lo)*s;
@@ -287,6 +297,7 @@ class Reverse {
         Vec weights, first, second;
         bool active = false;
         vector<detail::Estimate> partials;
+        double stage_weight = 0;
     };
 
     void block(const vector<Point>& points, const InitialTangent& tangent,
@@ -322,7 +333,10 @@ class Reverse {
                 if (q.index >= 0) adj[q.index] += r.weights[j];
                 if (q.negative >= 0) adj[q.negative] -= r.weights[j];
                 double gain = r.active ? next_alpha : 0;
-                r.active = std::any_of(adj.begin(),adj.end(),[](double v){ return v != 0; });
+                r.stage_weight = j && stage_integral(end,q) && end.t > q.from && end.t <= q.to
+                               ? (1-gamma)*(end.t-points[j-1].t) : 0;
+                r.active = r.stage_weight != 0 ||
+                           std::any_of(adj.begin(),adj.end(),[](double v){ return v != 0; });
                 if (r.active) solve(adj);
                 // Include the next step's Q0 partial even if its state
                 // projection vanishes at a fixed-voltage terminal.
@@ -338,7 +352,7 @@ class Reverse {
             if (!j || !factored) continue;
 
             // Differentiate Q1-Q0 and (Q2-Q0) - ratio*(Q1-Q0).
-            // In particular A1^T lambda1 = ratio*alpha*C1^T lambda2,
+            // A1^T lambda1 = dJ/dx1 + ratio*alpha*C1^T lambda2,
             // where C1 is evaluated at stage one (t1 = t_prev + gamma*h for Q(x,t)).
             for (int i=0; i<c.size(); ++i) x1[i] = points[j-1].x[i] + end.delta1[i];
             double t1 = design.has_tv_charge ? (points[j-1].t + gamma*(end.t - points[j-1].t)) : end.t;
@@ -347,6 +361,9 @@ class Reverse {
             for (auto& r : rows) if (r.active) {
                 auto& first = r.first;
                 first.assign(c.size(),0.);
+                const auto& q = c.queries[r.index];
+                if (q.index >= 0) first[q.index] += r.stage_weight;
+                if (q.negative >= 0) first[q.negative] -= r.stage_weight;
                 for (auto e : sys.dq)
                     first[e.col] += ratio*alpha*e.value*r.second[e.row];
                 solve(first);
@@ -618,10 +635,11 @@ Sensitivity sensitivity(const Circuit& c, bool directed, bool compact_geometry,
     }
     Meter meter(c);
     vector<Point> points;
-    Vec delta, charge_step;
+    Vec delta, charge_step, jumps;
     auto observe = [&](double t, const Vec& x) {
         meter.sample(t,x);
-        points.push_back({t,x,std::move(delta),std::move(charge_step)});
+        points.push_back({t,x,std::move(delta),std::move(charge_step),std::move(jumps)});
+        jumps.clear();
     };
     if (c.opt.analysis == Analysis::Op) {
         observe(0, op(c,out.forward));
@@ -634,9 +652,9 @@ Sensitivity sensitivity(const Circuit& c, bool directed, bool compact_geometry,
                 delta = first;
                 charge_step.resize(c.size());
                 for (int i=0; i<c.size(); ++i) charge_step[i] = last[i] - ratio*first[i];
-            }, &tangent, [&](double t, const Vec& changes, const Vec&) {
-                // Adjoint weights differentiate endpoint trapezoids only.
-                meter.unresolved(t,changes);
+            }, &tangent, [&](double t, const Vec& changes, const Vec& mean) {
+                if (!mean.empty()) jumps = changes;
+                meter.unresolved(t,changes,mean);
             });
     }
     out.values = meter.finish();

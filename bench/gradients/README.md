@@ -169,11 +169,15 @@ The adjoint computes a whole row of the objective Jacobian at once. After one fo
 
 ```text
 A₂ᵀ λ₂ = z
-A₁ᵀ λ₁ = r α C₁ᵀ λ₂
+A₁ᵀ λ₁ = w₁ + r α C₁ᵀ λ₂
 z_previous = α C₀ᵀ (λ₁ + (1−r) λ₂)
 ```
 
-Each stage contributes minus its multiplier times the partial derivative of its balance with respect to the device parameters. Measurement weights enter z at the relevant endpoints. The adjoint includes initial bias, linear interpolation and clipped trapezoidal windows. For an event with measured level y and slope s, the local time derivative is −dy/s. Missing events, ambiguous knot hits and crossings at a window boundary have explicit statuses and no invented derivative. An incomplete case exits nonzero and retains valid measurements.
+Each stage contributes minus its multiplier times the partial derivative of its balance with respect to the device parameters. Measurement weights enter z at the relevant endpoints. Normally w₁ is zero.
+On a complete [restart interval](../../tests/corner/README.md#clipped-windows)
+integrated by the stage rule, the signed probe contributes (1−γ)h to w₁
+and γh to z. A moving integral boundary touching such a jump has no resolved
+two-sided derivative. The adjoint includes initial bias, linear interpolation and clipped trapezoidal windows. For an event with measured level y and slope s, the local time derivative is −dy/s. Missing events, ambiguous knot hits and crossings at a window boundary have explicit statuses and no invented derivative. An incomplete case exits nonzero and retains valid measurements.
 
 This path handles `.op`, `.ac`, and transient values, integrals and directional crossings on explicit RLC networks, independent V/I sources, E/G controlled sources, diodes, NPN/PNP bipolar devices, Physics IR models and MOS. The ordinary derivatives cover explicit R/L/C values, level 1 MOS geometry, and in `.ac` also coupled inductors (`K.k` plus the mutual-inductance term on each coupled `L`) and lossless transmission lines (`T.z0`, `T.td`). With `--wrt`, a checked edit may also change [diode](../../tests/diode/README.md) IS, ideality, EG, XTI or TNOM at fixed operating temperature, independent AC amplitudes (`V.ac`, `I.ac`), or the AC operating frequency (`ac.freq` / `tone.freq` or any parameter linked to `ac(freq=...)`). BSIM4 and CMG contribute their full charge, current and private-node Jacobians in [model-enabled builds](../../docs/models.md). Generated bipolar series resistors stay inside the model.
 

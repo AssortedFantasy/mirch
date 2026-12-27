@@ -250,12 +250,19 @@ struct Binder {
         string path = target.text;
         if (target.kind != ExprKind::Name)
             fail(target.source, "E_PROBE", "A current probe requires a branch name");
-        // Current is positive into the p pin, also when omitted.
-        if (!design.devices.contains(path) && path.ends_with(".p")) path.resize(path.size() - 2);
+        // The implicit first terminal is the drain on a MOS card.
         auto it = design.devices.find(path);
+        if (it == design.devices.end() && (path.ends_with(".p") || path.ends_with(".d"))) {
+            bool drain = path.ends_with(".d");
+            path.resize(path.size() - 2);
+            it = design.devices.find(path);
+            if (it != design.devices.end() && mos_drain(design.circuit.devices[it->second]) != drain)
+                fail(target.source, "E_PROBE", "Wrong first terminal for " + target.text);
+        }
         if (it == design.devices.end() || !bind_current(q,design.circuit,it->second,opt.analysis))
             fail(target.source, "E_PROBE", "No positive terminal current for " + target.text +
-                 ". Use a solved branch or, in op or tran, R, fixed C, I, G, F or an ordinary diode, e.g. " +
+                 ". Use a solved branch, R, fixed C or G in ac, op or tran, I, F or an ordinary "
+                 "diode in op or tran, or a MOS drain in op. For example, " +
                  trajectory + ".i(drive.p)");
         q.probe = "i(" + path + ")";
     }

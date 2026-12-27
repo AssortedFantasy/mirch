@@ -1,9 +1,14 @@
 #pragma once
 
 #include "circuit.hpp"
+#include "storage.hpp"
 #include <algorithm>
 
 namespace mirch {
+
+inline bool mos_drain(const Device& d) {
+    return d.kind == Kind::NMOS || d.kind == Kind::PMOS;
+}
 
 // A solved branch has an index in x. An algebraic current needs the
 // instance itself, including edits applied after probe binding in a stream.
@@ -12,10 +17,20 @@ inline bool bind_current(Query& q, const Circuit& c, int device, Analysis analys
     q.current = true;
     q.index = d.branch;
     if (q.index >= 0) return true;
+    if (analysis == Analysis::Op && mos_drain(d)) {
+        q.device_current = device;
+        return true;
+    }
+    if (analysis == Analysis::AC) {
+        if (d.kind != Kind::R && d.kind != Kind::G && !voltage_cap(d) &&
+            !(d.kind == Kind::C && d.source.wave == Wave::DC)) return false;
+        q.device_current = device;
+        return true;
+    }
     if (analysis != Analysis::Op && analysis != Analysis::Tran) return false;
     if (d.kind != Kind::R && d.kind != Kind::I && d.kind != Kind::G &&
         d.kind != Kind::F && d.kind != Kind::D &&
-        !(d.kind == Kind::C && d.source.wave == Wave::DC))
+        !voltage_cap(d) && !(d.kind == Kind::C && d.source.wave == Wave::DC))
         return false;
     q.device_current = device;
     return true;

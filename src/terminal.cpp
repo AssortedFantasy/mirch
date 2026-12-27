@@ -120,6 +120,8 @@ string reason(const string& m) {
         return "Sampled at accepted steps. Interpolation can miss pulses between samples.";
     if (m=="op-refined") return "DC equilibrium with extended precision. Probe small voltage differences directly to avoid rounding each endpoint.";
     if (m=="op") return "DC equilibrium. This alone does not establish stability.";
+    if (m=="ac-floating")
+        return "Local voltage differences on floating components. Checked every original current balance.";
     if (m.starts_with("ac") || m=="ports-ac")
         return "Linearized about DC bias. Complex voltages use real input phasors.";
     if (m.starts_with("hb")) return "Periodic response on a finite set of harmonics. Check spectral refinement.";
@@ -133,6 +135,7 @@ string missing(const string& status) {
     if (status=="not_settled") return "outside at end";
     if (status=="uncertain_settling") return "settling unresolved";
     if (status=="uncertain_extremum") return "extremum unresolved";
+    if (status=="undefined_reference") return "no shared AC reference";
     if (status=="undefined_phase") return "undefined phase";
     return status;
 }
@@ -170,6 +173,13 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
     out << describe(c);
     if (c.opt.temp_c != 27) out << " at " << number(c.opt.temp_c) << " °C";
     out << "  /  " << s.method << "  /  " << engineering(elapsed,"s",3) << '\n';
+    if (!s.ac_references.empty()) {
+        out << "Local AC voltage origins";
+        for (size_t i=0; i<s.ac_references.size() && i<4; ++i)
+            out << "  " << c.names[s.ac_references[i]];
+        if (s.ac_references.size() > 4) out << "  ...";
+        out << "  (no ground connections added)\n";
+    }
     if (c.prebias) {
         out << "Clamp currents to ground ramp linearly to zero by "
             << coordinate(c.prebias.current_ramp) << '\n';

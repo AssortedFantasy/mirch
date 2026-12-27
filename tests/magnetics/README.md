@@ -63,9 +63,59 @@ keeps the coupled current slopes as unknowns, including the loaded winding
 inside a resistive island. The same equations recover algebraic voltages
 during projection.
 
-Electrical islands still need a reference even when magnetically linked.
-A perfectly coupled group can leave the circuit singular. Adding a
-reference or series resistance changes the circuit and requires a physical
-justification. Native K assumes constant reciprocal linear inductances.
+A perfectly coupled group can still leave the circuit singular.
+Native K assumes constant reciprocal linear inductances.
 Saturation, remanence, frequency-dependent loss and insulation lie outside
 this model.
+
+## Isolated AC windings
+
+The [isolated secondary](isolated.cir) has a 100 Ω load and no ground bond.
+At 10 kHz the load sees **0.892107 V**. The second command keeps this value
+and exits 1 because the absolute voltage has no shared reference.
+
+```sh
+out/mirch run tests/magnetics/isolated.cir
+out/mirch run tests/magnetics/isolated.cir --ask 'absolute v(s) mag'
+```
+
+In an ordinary linear AC solve, connect each R, L, C and independent V
+across its pins. A magnetic K transfers no net charge. Independent current
+sources can span components if their binary64 AC amplitudes balance exactly
+on each. The [solver](../../src/ac.cpp) checks this with the same exact sum
+as [partition refinement](../../src/quotient_refine.hpp). Within each
+floating component, adding a common voltage leaves every branch equation
+unchanged and summing KCL gives zero. Replace one redundant complex row by
+a local voltage origin, reported in `stats.ac_references`. The solver
+[checks the omitted balances](../../src/ac_linear.cpp) against original
+stamps and sources after combining all drives. Only probes spanning
+different references get `undefined_reference`. Other singularities can
+still fail. This reduction excludes controlled sources, transmission lines,
+cascades and nonlinear devices. It leaves any required DC bias solve intact.
+
+### What changes when the board adds capacitance?
+
+At 1 MHz, [check.py](check.py) compares a 1 V source and 10 Ω series
+resistance against two coupled 1 mH impedances with k = 0.99. The first
+four rows follow by eliminating the secondary with its load impedance Z.
+Writing s = jω, the primary sees sL − (sM)²/(Z + sL).
+
+| Secondary wiring | Differential magnitude |
+|---|---:|
+| Isolated, or one deliberate reference at either lead | 0.594897 V |
+| 1 nF from s to ground | 0.594897 V |
+| 1 nF from s and 3 nF from r to ground | 0.710738 V |
+| 1 nF from s to ground with r bonded to ground | 0.734016 V |
+| 1 nF from s to primary p and 3 nF from r to ground | 0.301594 V |
+
+A lone capacitor carries no net AC current. Two to ground add 0.75 nF
+in series across the load. A bond would expose the full 1 nF. Moving the
+first plate to p instead creates a path driven by the difference between
+primary and secondary voltages. The last check solves that two-port
+admittance directly. These values illustrate wiring choices only.
+
+At revision `bd828ca` the isolated deck failed on a pivot. Adding 46 µF
+from s to t, 53 pF from t to r and 89 pF from s to a dangling node instead
+returned a spurious absolute **0 V** with backward error below 10⁻¹⁴ in
+a development build. The regression checks both the valid differential
+and the withheld absolute reading.

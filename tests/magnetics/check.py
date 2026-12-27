@@ -10,13 +10,15 @@ import tempfile
 binary = Path(sys.argv[1]).resolve()
 
 
-def run(deck, *args, error=""):
+def run(deck, *args, error="", incomplete=False):
     cmd = [binary] + [a for a in args if "=" not in a] + ["-"] + [a for a in args if "=" in a]
     p = subprocess.run(cmd, input=deck, text=True, capture_output=True, timeout=10)
     assert p.stdout, (deck, cmd, p.stderr)
     data = json.loads(p.stdout)
     if error:
         assert p.returncode and data["error"]["code"] == error, (deck, p.stdout, p.stderr)
+    elif incomplete:
+        assert p.returncode == 1 and data["solve"] == "ok" and data["status"] == "incomplete", data
     else:
         assert p.returncode == 0 and not p.stderr, (deck, p.stdout, p.stderr)
     return data
@@ -130,6 +132,91 @@ K2 L1 L3 .9
         assert [row["status"] for row in rows] == ["ok","ok","invalid","ok","ok","invalid","ok"]
 
 
+def floating():
+    path = Path(__file__).with_name("isolated.cir")
+    deck = path.read_text() + """.measure re v(s,r) real
+.measure im v(s,r) imag
+.measure current i(Ls) real
+"""
+    # Eliminate the secondary using its load impedance. A pair of
+    # capacitors to ground appears in series across the floating pair.
+    def expected(hz, capacitance):
+        jw = 1j*math.tau*hz
+        z = 1/(.01 + jw*capacitance)
+        self_z, mutual = jw*.001, jw*.00099
+        ip = 1/(10 + self_z - mutual**2/(self_z+z))
+        secondary = -mutual*ip/(self_z+z)
+        v = -secondary*z
+        return dict(output=abs(v), re=v.real, im=v.imag, current=secondary.real,
+                    primary=math.degrees(math.atan2(ip.imag,ip.real)))
+
+    signal = "Cs s 0 1n\n"
+    bond = "Vbond r 0 0\n"
+    for hz in (1e4, 1e6):
+        for extra, cap in (("", 0), (bond, 0), ("Vbond s 0 0\n", 0), (signal, 0),
+                           (signal+"Cr r 0 1n\n", .5e-9), (signal+bond, 1e-9),
+                           (signal+"Cr r 0 3n\n.measure hot v(s) real\n", .75e-9)):
+            data = run(deck+extra, f"ac.freq={hz}")
+            goal = expected(hz,cap)
+            expect(data, **goal)
+            if "hot" in extra:
+                expect(data,hot=.75*goal["re"])
+            assert data["stats"].get("ac_references") == (None if extra else ["s"]), data
+
+        # Move one plate to the primary. The series capacitance now
+        # carries jw C (Vp - Vsecondary), not simply jw C Vsecondary.
+        extra = "Cps s p 1n\nCr r 0 3n\n.measure hot v(s) real\n"
+        data = run(deck+extra, f"ac.freq={hz}")
+        jw = 1j*math.tau*hz
+        y = 1/(jw*.001*(1-.99**2))
+        cap = jw*.75e-9
+        det = (.1+y+cap)*(.01+y+cap)-(.99*y+cap)**2
+        p = .1*(.01+y+cap)/det
+        v = .1*(.99*y+cap)/det
+        expect(data, re=v.real, im=v.imag, hot=(.75*v+.25*p).real)
+
+    # A redundant source loop survives removal of the common shift.
+    run(deck+"V1 s r ac 1\nV2 s r ac 1\n", error="E_SINGULAR")
+
+    # The extra dangling capacitor once gave a spurious successful
+    # absolute 0 V with a backward error below 1e-14.
+    probes = ".measure absolute v(s) mag\n.measure cross v(r,p) real\n"
+    stray = "C0 s t 46u\nC3 u s 89p\nC4 t r 53p\n"
+    data = run(deck+probes+stray,"--generic","ac.freq=1Meg",incomplete=True)
+    expect(data, **expected(1e6,1/(1/46e-6+1/53e-12)))
+    for name in ("absolute","cross"):
+        assert data["results"][name] == {"unit":"V","status":"undefined_reference"}, data
+
+    # A dangling terminal on a floating winding must track b exactly.
+    leaf = """Vin in 0 ac 1
+Rs in p 10
+Lp p 0 1m
+Ls a b 1m
+Kcore Lp Ls .99
+R0 b a 739
+R1 c b 1152
+C0 a b 296p
+C1 b c 263p
+I0 a b ac 149u
+.ac freq=2Meg
+.measure idle v(b,c) mag
+.measure output v(a,b) mag
+"""
+    expect(run(leaf), idle=0, output=run(leaf+"Vref c 0 0\n")["results"]["output"]["value"])
+
+    # Reorder the secondary nodes to move the local voltage origin.
+    swapped = "Rfirst r s 100\n" + deck.replace("Rload s r 100\n","")
+    data = run(swapped)
+    expect(data, **expected(1e4,0))
+    assert data["stats"]["ac_references"] == ["r"], data
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "floating.cir"
+        path.write_text(deck+probes)
+        rows = compare_reuse(path, ["", "ac.freq=1Meg", "ac.freq=10k"])
+        for row in rows:
+            assert row["stats"]["method"] == "ac-floating" and row["status"] == "incomplete", row
+
+
 def corners():
     deck = """I1 0 p PWL(0 0 1m 0 2m 1 3m 1)
 K1 L1 L2 -.5
@@ -208,5 +295,6 @@ R2 s 0 1
 
 binding()
 ac_and_reuse()
+floating()
 corners()
 degeneracy()

@@ -15,6 +15,7 @@ struct Stats {
     long long feed_reused = 0, feed_computed = 0;
     double feed_step = 0;
     int feed_ramps = 0;
+    vector<int> ac_references; // one local voltage origin per floating AC component
     Vec clamp_currents; // signed A from each prebiased node to ground at t=0
 };
 

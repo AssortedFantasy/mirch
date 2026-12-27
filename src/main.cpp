@@ -200,6 +200,12 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
         << ",\"factors\":" << s.factors << ",\"worst_backward_error\":" << s.worst_backward_error
         << ",\"factor_columns\":" << s.factor_columns
         << ",\"seconds\":" << elapsed;
+    if (!s.ac_references.empty()) {
+        out << ",\"ac_references\":[";
+        for (size_t i=0; i<s.ac_references.size(); ++i)
+            out << (i ? "," : "") << json(c.names[s.ac_references[i]]);
+        out << ']';
+    }
     if (c.opt.analysis == Analysis::Tran) {
         bool any = false;
         for (size_t i=0; i<results.size(); ++i) {

@@ -321,10 +321,18 @@ support [direct measurements](../tests/current/README.md) such as
 For a fixed capacitor, `integral(step.i(store))` measures the change in
 stored charge. Instantaneous capacitor current requires a
 [supported derivative network](native.md#physical-conventions).
+In ordinary `ac`, probe R, fixed C and G directly. For example,
+`lead = phase(tone.i(dut.store.p))` in the
+[filter](../examples/filter.mi) gives +45° at the corner frequency.
 `elapsed(low, high)`
 subtracts two crossing or settling times. `delivered(drive, charge_in)` computes
 −VQ only for the integral of current into that same constant voltage
 source. See [timing and energy](../tests/mi_derived/README.md).
+
+For a MOS [operating point](bias.md#use-the-drain-current-in-a-sweep),
+`dc.i(dut.copy.d)` and `dc.i(dut.copy)` both read the signed current
+entering the external drain. Try the [mirror](../tests/mi_device/mirror.mi)
+with `--experiment match --ask 'copied = dc.i(dut.copy.d)'`.
 
 ## Reuse model cards
 

@@ -49,6 +49,12 @@ def exercise(path, model, engine, card, pins, cmg):
     report = json.loads(run("--osdi", model, "bias", "-", "--json", deck=deck))
     balanced(report, 1e-12)
     device = report["devices"]["M1"]
+    direct = json.loads(run("--osdi", model, "-", "--ask", "drain i(M1)",
+                            "--ask", "supply i(Vd)", deck=deck))["results"]
+    measured = direct["drain"]
+    assert measured["status"] == "ok" and measured["unit"] == "A"
+    close(measured["value"], -direct["supply"]["value"], 1e-7, 5e-13)
+    close(measured["value"], device["terminals"]["d"]["i"])
     assert device == json.loads(run("bias", "-", "m1", "--osdi", model, "--json",
                                    deck=deck))["devices"]["M1"]
     assert len(device["internal"]) == (3 if cmg else 7)
@@ -59,6 +65,7 @@ def exercise(path, model, engine, card, pins, cmg):
         assert device["nf"] == 2 and device["m"] == 2.5
     for drive in pins:
         dc, ac, intrinsic = ngspice(path, engine, card, pins, drive, cmg)
+        close(measured["value"], dc["d"], 1e-7, 5e-13)
         for pin in pins:
             close(device["terminals"][pin]["i"], dc[pin], 1e-7, 5e-13)
         if not cmg:

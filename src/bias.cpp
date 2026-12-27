@@ -179,50 +179,36 @@ BiasSolution::BiasSolution(const Circuit& c) : circuit(c), thermal(c.nodes), con
     }
 }
 
-BiasPoint BiasSolution::read(size_t index) const {
-    const auto& original = circuit.devices.at(index);
-    auto [type,pins] = layout(original);
-    BiasPoint result;
-    result.type = type;
-    int sink = thermal_sink_pin(original);
-    if (sink >= 0) {
-        double rise = x.at(original.physics_start);
-        double parent = get(x,original.pin[sink]);
-        const auto& data = *original.physics;
-        double rth = data.params.at(data.model->find_param("rth"));
-        double delta = wide.v.empty() ? rise-parent : wide.drop(original.physics_start,original.pin[sink]);
-        double watts = delta/rth;
-        if (!std::isfinite(watts)) throw Error("E_BIAS",original.name+" nonfinite heat flow.");
-        result.fields.push_back({"rise",rise,"K"});
-        result.fields.push_back({"sink_rise",parent,"K"});
-        result.fields.push_back({"heat",watts,"W"});
-        if (pins.empty()) return result;
-    }
-    if (pins.empty()) {
-        // Mutual coupling has no electrical terminals of its own.
-        result.fields.push_back({"k",original.value,""});
-        return result;
-    }
+namespace {
+struct TerminalRows {
+    Circuit local;
+    Vec v;
+    DCNodes precise;
+    System s;
+    TerminalRows(const Circuit&, const Device&, const Vec&, const DCNodes*, size_t,
+                 const vector<const Device*>& = {}, double line_current = 0);
+};
 
+TerminalRows::TerminalRows(const Circuit& circuit, const Device& original, const Vec& x,
+                           const DCNodes* wide, size_t pins, const vector<const Device*>& contact,
+                           double line_current) {
     // Re-evaluate the solved device with one row per pin, so even tied
     // or grounded terminals have individual currents and charge. Reuse
     // its prepared model and *all* its private voltages at this bias.
-    Circuit local;
+    const int sink = thermal_sink_pin(original);
     local.opt = circuit.opt;
-    local.devices.reserve(4); // one intrinsic device and up to three contacts
+    const bool bjt = original.kind == Kind::NPN || original.kind == Kind::PNP;
+    local.devices.reserve(bjt ? 4 : 1); // one intrinsic device and up to three contacts
     auto& d = local.devices.emplace_back(original);
-    Vec v;
-    DCNodes precise;
     auto append = [&](int node) {
         int row = int(v.size());
         local.names.push_back(node < 0 ? "0" : circuit.names.at(node));
         v.push_back(get(x,node));
-        if (!wide.v.empty() && node < circuit.nodes)
-            precise.v.push_back(node < 0 ? 0.L : wide.v.at(node));
+        if (wide && !wide->v.empty() && node < circuit.nodes)
+            precise.v.push_back(node < 0 ? 0.L : wide->v.at(node));
         return row;
     };
-    bool bjt = d.kind == Kind::NPN || d.kind == Kind::PNP;
-    for (size_t j=0; j<pins.size(); ++j) {
+    for (size_t j=0; j<pins; ++j) {
         int node = original.pin[j];
         auto r = bjt && node>=0 ? contact[node] : nullptr;
         d.pin[j] = append(r ? r->pin[0] : node);
@@ -257,15 +243,52 @@ BiasPoint BiasSolution::read(size_t index) const {
         resolve_physics_pins(d,d.physics->resolved_pins);
     }
 
-    System s;
     if (d.kind == Kind::T) {
-        double i = line_current.at(index);
+        double i = line_current;
         s.f = {i,-i,-i,i};
         s.q.resize(4);
     } else if (!precise.v.empty()) {
         Vec currents;
         stamp_refined(local,v,precise,s,currents);
     } else stamp(local,v,0,s);
+}
+} // namespace
+
+double dc_drain_current(const Circuit& c, const Device& d, const Vec& x, const DCNodes* wide) {
+    // Keep the external card orientation even when the model reverses
+    // its intrinsic channel. No small-signal elimination is needed.
+    return TerminalRows(c,d,x,wide,4).s.f.at(0);
+}
+
+BiasPoint BiasSolution::read(size_t index) const {
+    const auto& original = circuit.devices.at(index);
+    auto [type,pins] = layout(original);
+    BiasPoint result;
+    result.type = type;
+    int sink = thermal_sink_pin(original);
+    if (sink >= 0) {
+        double rise = x.at(original.physics_start);
+        double parent = get(x,original.pin[sink]);
+        const auto& data = *original.physics;
+        double rth = data.params.at(data.model->find_param("rth"));
+        double delta = wide.v.empty() ? rise-parent : wide.drop(original.physics_start,original.pin[sink]);
+        double watts = delta/rth;
+        if (!std::isfinite(watts)) throw Error("E_BIAS",original.name+" nonfinite heat flow.");
+        result.fields.push_back({"rise",rise,"K"});
+        result.fields.push_back({"sink_rise",parent,"K"});
+        result.fields.push_back({"heat",watts,"W"});
+        if (pins.empty()) return result;
+    }
+    if (pins.empty()) {
+        // Mutual coupling has no electrical terminals of its own.
+        result.fields.push_back({"k",original.value,""});
+        return result;
+    }
+
+    auto [local,v,precise,s] = TerminalRows(circuit,original,x,&wide,pins.size(),contact,
+        original.kind == Kind::T ? line_current.at(index) : 0);
+    const auto& d = local.devices.front();
+    bool bjt = d.kind == Kind::NPN || d.kind == Kind::PNP;
     for (size_t j=0; j<pins.size(); ++j)
         result.terminals.push_back({pins[j],local.names[j],v[j],s.f[j],s.q[j]});
     if (!d.physics_count)

@@ -130,7 +130,17 @@ public:
             auto b = std::lower_bound(points.begin(),points.end(),t,
                                       [](const auto& p, double t){return p.t < t;});
             if (b == points.end()) ambiguous("lies beyond the integration interval");
-            if (!slope && b->t == t) return read(b->x,q);
+            if (!slope && b->t == t) {
+                // Either infinitesimal edit may clip a restart step whose
+                // integral was available only as a complete stage mean.
+                auto jumps = [&](const auto& p) {
+                    return !p.jumps.empty() && read(p.jumps,q) != 0;
+                };
+                if (q.metric == Metric::Integral &&
+                    (jumps(*b) || (b+1 != points.end() && jumps(*(b+1)))))
+                    ambiguous("has a moving window touching an unresolved jump");
+                return read(b->x,q);
+            }
             if (b == points.begin()) ambiguous("lies on the integration boundary");
             const auto& a = *(b-1);
             double y = read(a.x,q), z = read(b->x,q);

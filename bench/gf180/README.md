@@ -65,8 +65,12 @@ vulnerable at the hot corner.
 ```sh
 python3 bench/gf180/biased.py "$cache" --mirch out/mirch-bsim4 \
     --ngspice "$NGSPICE" --report "$cache/biased.json"
-python3 tests/pdk/passives.py "$cache" --biased "$cache/biased.json"
+python3 tests/pdk/passives.py "$cache" --mirch out/mirch-bsim4 --biased "$cache/biased.json"
 ```
+
+The optional `--mirch` check also works with a core build and the pinned
+cache alone. At 85 °C it checks the charge and AC slope on a MIM biased
+at −1.2 V, then integrates current over a ramp to +1 V.
 
 The [comparison](biased.py) uses the same X lines for the pinned
 ngspice 47 libraries and the Mirch host. Global variation and mismatch
@@ -86,7 +90,7 @@ Choose **1 µm** for this screen. The [holdout](holdout.cir) changes to
 a falling input, a two-layer route, reversed 1.0 fF/µm² plates on a
 0.4 V reference, doubled output load, −40 °C and independent FS/FF/SS
 MOS/resistor/MIM corners. Its rising edge takes until 1.916929 ns.
-On base `761b27c` with the capacitor law from `b3c3877`, all five cases
+On base `bd828ca` with the capacitor law from `93a2987`, all five cases
 agreed with the **unmodified** wrappers within 0.735 fs and 0.572 µV.
 Freezing the nominal MIM at its zero-bias value moved the 2 ns gate
 sample by 36.3 µV. The pinned MIM uses the ngspice `c=` differential

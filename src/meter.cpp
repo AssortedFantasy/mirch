@@ -1,7 +1,7 @@
 #include "meter.hpp"
 #include "corner.hpp"
 #include "probe.hpp"
-#include "dc.hpp"
+#include "bias.hpp"
 #include "diode.hpp"
 #include "error.hpp"
 #include <algorithm>
@@ -17,11 +17,16 @@ double device_current(const Circuit& c, const Device& d, const Vec& x, double t,
         return wide ? wide->drop(p,n) : get(x,p)-get(x,n);
     };
     const auto [p,n,cp,cn] = d.pin;
-    switch (d.kind) {
-    case Kind::C:
-        if (capacitors) return capacitors->current(d);
+    if (d.kind == Kind::C || voltage_cap(d)) {
+        if (capacitors) return capacitors->current(d,x);
         if (c.opt.analysis == Analysis::Op) return 0;
         throw Error("E_PROBE", "Transient capacitor current needs the endpoint slope solve.");
+    }
+    switch (d.kind) {
+    case Kind::NMOS: case Kind::PMOS:
+        if (c.opt.analysis != Analysis::Op)
+            throw Error("E_PROBE","A MOS drain current probe requires an operating point.");
+        return dc_drain_current(c,d,x,wide);
     case Kind::R: return p == n ? 0 : (1/d.value)*drop(p,n);
     case Kind::D: {
         const auto [is, scale] = diode_data(d.model,c.opt.temp_c);
@@ -61,7 +66,7 @@ bool affected(const Circuit& c, const Query& q, const Vec& exempted) {
     const auto [p,n,cp,cn] = d.pin;
     if (d.kind == Kind::I) return false;
     // Even a remote branch can contribute to the derivative network.
-    if (d.kind == Kind::C)
+    if (capacitor_device(d))
         return std::any_of(exempted.begin(),exempted.end(),[](double v) { return v != 0; });
     if (d.kind == Kind::F) return d.value && exempted.at(d.control) != 0;
     if (d.kind == Kind::G) return d.value && get(exempted,cp) != get(exempted,cn);
@@ -100,7 +105,7 @@ Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
     // including when the named measurement asks for a charge integral.
     for (int i : trace) {
         const auto& q = c.queries.at(i);
-        if (q.device_current >= 0 && c.devices[q.device_current].kind == Kind::C) {
+        if (q.device_current >= 0 && capacitor_device(c.devices[q.device_current])) {
             capacitors = std::make_unique<CapacitorCurrents>(c,stats);
             break;
         }
@@ -108,7 +113,7 @@ Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
     results.reserve(last.size());
     for (const auto& q : c.queries) {
         if (c.opt.analysis == Analysis::Tran && q.device_current >= 0 &&
-            c.devices[q.device_current].kind == Kind::C) {
+            capacitor_device(c.devices[q.device_current])) {
             // Stored charge alone needs only the two endpoint voltages.
             if (q.metric == Metric::Integral) charge.emplace_back();
             if (!capacitors && q.metric != Metric::Integral)
@@ -149,7 +154,7 @@ void Meter::unresolved(double end, const Vec& exempted, const Vec& mean) {
         // Fixed C charge depends only on the two window voltages. Only
         // a clipped endpoint with an unresolved drop can affect the result.
         if (q.metric == Metric::Integral && q.device_current >= 0 &&
-            circuit.devices[q.device_current].kind == Kind::C) {
+            capacitor_device(circuit.devices[q.device_current])) {
             const auto& pin = circuit.devices[q.device_current].pin;
             auto inside = [&](double t) { return time < t && t < end; };
             if (q.from < q.to && (inside(q.from) || inside(q.to)) &&
@@ -212,7 +217,7 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         auto& r = results[j];
         const double a = std::max(begin, q.from), b = std::min(t, q.to);
         if (q.metric == Metric::Integral && q.device_current >= 0 &&
-            circuit.devices[q.device_current].kind == Kind::C) {
+            capacitor_device(circuit.devices[q.device_current])) {
             // Charge is an endpoint observable. Keep the voltage difference
             // until the final subtraction, even over many complete cycles.
             if (capacitors) last[j] = read_probe(circuit,q,x,t,nullptr,capacitors.get());
@@ -226,7 +231,17 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             if (b > a) {
                 ++r.sampling[0].segments;
                 if (a == q.from) window.start = voltage(a);
-                if (b == q.to) r.value = d.value*(voltage(b)-window.start)/q.current_copies;
+                if (b == q.to) {
+                    const long double u = window.start, v = voltage(b);
+                    long double mean = d.value;
+                    if (voltage_cap(d)) {
+                        // Factor the charge difference by v-u to retain small
+                        // changes at high bias. C is differential capacitance.
+                        const auto& p = d.physics->params;
+                        mean = p[0]*(1 + p[1]*(u+v)/2 + p[2]*(u*u+u*v+v*v)/3);
+                    }
+                    r.value = mean*(v-u)/q.current_copies;
+                }
             }
             window.previous = volts;
             continue;

@@ -4,7 +4,9 @@ from itertools import product
 import json
 import math
 from pathlib import Path
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from bench.gf180.passives import Passives
@@ -109,6 +111,45 @@ def check_grid(report):
         (20, 5, 40), (22, 5, 45), (24, 5, 40)]
 
 
+def check_cli(cache, exe):
+    # No MOS model or external simulator needed. Drive the plates separately
+    # across a negative bias and through zero. Check the actual user command.
+    def run(*args, source=None):
+        return subprocess.check_output([exe, *args], input=source, text=True, timeout=20)
+
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'plates.cir'
+        base = """.temp 85
+Vlo lo 0 2
+Xc hi lo mim_1p5fF c_length=20u c_width=20u
+"""
+        def resolve(stimulus):
+            path.write_text(base + stimulus)
+            return run('pdk', 'gf180', path, '--cache', cache)
+
+        ac = resolve("""Vhi hi 0 .8 ac 1
+.ac freq=1Meg
+.measure current i(Vhi) imag
+.end
+""")
+        v, a, b = -1.2, -4.5152e-5, 9.748e-6
+        c0 = 618.32e-15*(1+4.0604e-5*60-6.90e-8*60**2)
+        def q(x):
+            return c0*(x + a*x**2/2 + b*x**3/3)
+        result = json.loads(run('-', source=ac))['results']
+        close(result['current']['value'], -2*math.pi*1e6*c0*(1 + a*v + b*v**2))
+        plates = json.loads(run('bias', '-', '--json', source=ac))['devices']['Xc.C_cap']['terminals']
+        close(plates['p']['q'], q(v))
+        close(plates['n']['q'], -q(v))
+        tran = resolve("""Vhi hi 0 pwl(0 .8 1u 3 2u 3)
+.tran to=2u maxstep=2n
+.measure delivered i(Vhi) integral
+.end
+""")
+        result = json.loads(run('--stage-charge', '-', source=tran))['results']
+        close(result['delivered']['value'], q(v)-q(1))
+
+
 def check_biased(report):
     expected = {
         'nominal_0.5um': (True, 'typical', 'typical', 'typical'),
@@ -137,9 +178,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('cache', type=Path)
     parser.add_argument('--grid', type=Path, help='report from the default filter sweep')
+    parser.add_argument('--mirch', type=Path, help='check pdk gf180, bias, AC and transient charge')
     parser.add_argument('--biased', type=Path, help='report from the biased receiver comparison')
     args = parser.parse_args()
     check(args.cache)
+    if args.mirch:
+        check_cli(args.cache, args.mirch)
     if args.grid:
         check_grid(json.loads(args.grid.read_text()))
     if args.biased:

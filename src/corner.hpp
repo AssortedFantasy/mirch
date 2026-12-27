@@ -34,6 +34,7 @@ class SlopeCorners {
         }
         bool projects() const { return sinusoidal || !moving.empty(); }
         void current_network(const Circuit&, vector<int>* mapping);
+        void solve_slopes(double t, const Vec& x, Stats&);
         bool solve(double t, Vec& x, Stats&);
         bool update(double t, bool given, Vec& x, Stats&);
         void project(double t, Vec& x, const Vec& f, Stats&);
@@ -62,7 +63,7 @@ public:
     CapacitorCurrents(const Circuit&, Stats*);
     ~CapacitorCurrents();
     void sample(const Circuit&, const Vec&, double begin, double t, bool jump);
-    double current(const Device&) const;
+    double current(const Device&, const Vec&) const;
 };
 
 void check_open_motion(const Circuit&);

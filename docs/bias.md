@@ -20,6 +20,25 @@ At 90 µA the 20 kΩ load alone would need 1.8 V from a 1.2 V supply.
 Reducing the load leaves enough voltage for saturation. This example
 uses a synthetic square-law model with zero channel-length modulation.
 
+## Use the drain current in a sweep
+
+```sh
+out/mirch tests/bias/mirror.cir --ask 'load i(Mout)'
+out/mirch tests/bias/mirror.cir --ask 'load i(Mout)' Rload.r=5k
+```
+
+In an operating point, `i(Mout)` reads the same signed external drain
+current as `terminals.d.i`. This uses the solved device and all its private
+voltages. It adds no unknowns. Reversing the intrinsic channel leaves
+the external pin convention unchanged. A PMOS supplying a load usually
+has **negative** drain current.
+
+The [orientation tests](../tests/drain/check.py) swap the card pins
+at fixed external bias. A level-1 NMOS goes from +72 µA to −72 µA.
+The [optional compact checks](../tests/bias/compact.py) compare BSIM4
+and BSIM-CMG against independent ngspice drain drives, including
+a reversed hot PMOS with contacts.
+
 ## Scope
 
 `mirch bias DECK [DEVICE] [NAME=VALUE ...] [--json]` solves one DC

@@ -36,6 +36,9 @@ struct BiasSolution {
     BiasPoint read(size_t index) const;
 };
 
+// Signed current into the external drain at an already solved bias.
+double dc_drain_current(const Circuit&, const Device&, const Vec&, const DCNodes*);
+
 bool bipolar_contact(const Device&);
 int bias_cli(int argc, char** argv, string library);
 

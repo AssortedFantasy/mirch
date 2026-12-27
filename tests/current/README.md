@@ -62,7 +62,7 @@ before applying this to a different device or analysis.
 
 What does a 1 pF capacitor draw when a 1 V source charges it through
 1 kΩ? The answer starts at 1 mA and falls to 1/e mA after 1 ns. At
-`rtol=1e-6` on base `761b27c` plus these probes, [the test](check.py)
+`rtol=1e-6` on base `bd828ca` plus these probes, [the test](check.py)
 gave **0.367879387 mA** at 1 ns. An independent run with ngspice 42
 and its own capacitor current gave **0.3678794 mA**.
 
@@ -85,8 +85,13 @@ connects the independent voltage sources. Their current corrections δi
 allow the source constraints to impose the instantaneous derivatives.
 One arbitrary common slope per floating capacitor and source component
 drops out of every terminal difference. The meter shares the corner
-solver's matrix construction, factors once and reads each capacitor's
-current as its capacitance times its signed slope difference.
+solver's matrix construction. Constant capacitances share one factorization.
+With a voltage-dependent capacitor it evaluates dQ/dV at each accepted
+bias before solving for slopes. This matters even if only a fixed
+capacitor is measured. Across two parallel 1 pF capacitors at zero
+bias, 1 mA initially divides into 0.5 mA per branch. Omitting a
+voltage-dependent neighbor would assign the whole 1 mA to the fixed
+one. The tests check series and parallel connections in both orientations.
 
 A direct 0 V → 1 V → 0 V triangle with 1 ns ramps instead demands
 +1 mA then −1 mA from a 1 pF capacitor. The test checks both limits

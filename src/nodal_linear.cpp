@@ -43,6 +43,21 @@ vector<int> contact_groups(const Circuit& c, bool floating_only, ContactMode mod
     };
     for (const auto& d : c.devices) {
         switch (d.kind) {
+        case Kind::E: {
+            if (!separated) return {};
+            if (mode == ContactMode::DCCut || std::abs(d.value) != 1) break;
+            // An ideal follower referenced to the same node at both
+            // ports enforces equal voltages, but carries its own current.
+            // Only suggest a common coordinate. Retain every branch row.
+            auto [p,n,cp,cn] = d.pin;
+            if (d.value < 0) std::swap(cp,cn);
+            if (p == cp) {
+                std::swap(p,n);
+                std::swap(cp,cn);
+            }
+            if (n == cn && p >= 0 && cp >= 0) parent[find(p)] = find(cp);
+            break;
+        }
         case Kind::C:
             if (mode != ContactMode::ACWithCapacitors || !d.value) break;
             [[fallthrough]];

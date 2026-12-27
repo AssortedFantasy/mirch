@@ -51,6 +51,27 @@ assert case.returncode == 1 and answer["held"]["derivatives"]["C1.c"] == 0, answ
 assert answer["after"] == {"status": "unresolved_jump", "unit": "A"}, answer
 assert answer["trip"] == {"status": "uncertain_crossing", "unit": "s"}, answer
 
+# The first 10 attoseconds after a ramp corner need the internal stage
+# contribution. C dv and L di give both the answer and its derivative.
+for circuit, signal, field, rate in [
+    ("V1 a 0 pwl(0 0 1n 0 2n 1)\nE1 b 0 a 0 2\nC1 b 0 .5p", "i(E1)", "C1.c", -2e9),
+    ("I1 0 a pwl(0 0 1n 0 2n 1m)\nL1 a 0 1n\nE1 b 0 a 0 1", "v(0,b)", "L1.l", -1e6),
+]:
+    edge = 1.00000001e-9
+    text = f"""{circuit}
+.tran to=3n
+.measure local {signal} integral from=1n to={edge}
+.measure whole {signal} integral
+"""
+    case = subprocess.run([sys.argv[1], "sensitivity", "--json", "-"], timeout=15,
+                          capture_output=True, text=True, input=text, check=True)
+    report = json.loads(case.stdout)
+    for name, duration in [("local", edge-1e-9), ("whole", 1e-9)]:
+        answer = report["results"][name]
+        slope = rate*duration
+        assert math.isclose(answer["derivatives"][field], slope, rel_tol=1e-10), answer
+        assert math.isclose(answer["value"], slope*report["parameters"][field], rel_tol=1e-10)
+
 # Nonlinear depletion capacitance, negligible conduction. At the last
 # point the source has deposited 0.7 pC independently of Cextra. For this
 # constitutive law |Q| = Cextra |v| + 2 Cje (1 - sqrt(1 - |v|)).
@@ -88,6 +109,19 @@ def typed(source, *edits, gradient=True, fail=False, incomplete=False):
         assert row["error"]["code"] == "E_SENSITIVITY" and "results" not in row, row
     return row
 
+
+# A fixed window enclosing the complete ramp has charge -2*C. Moving
+# the lower edge through the launch gives different one-sided slopes.
+window = """net a, b
+drive = V(a, 0, pwl(0s, 0V, 1ns, 0V, 2ns, 1V))
+buffer = E(p=b, n=0, cp=a, cn=0, value=2)
+store = C(b, 0, 1pF)
+step = tran(stop=3ns, start=dc)
+charge = integral(step.i(buffer), from=store.value*1kOhm, to=2ns)
+"""
+assert "moving window" in typed(window, fail=True)["error"]["message"]
+fixed = typed(window.replace("store.value*1kOhm", "1ns"))
+assert math.isclose(fixed["results"]["charge"]["derivatives"]["store.value"], -2)
 
 # A 1 V RC step on a 10 V common mode has the same 40%-to-60%
 # travel time in either direction. Linear interpolation can locate the

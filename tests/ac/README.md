@@ -72,9 +72,20 @@ It survives until the solver combines entries at the same row and column.
 The [AC checks](check.py) use exact fractions of the parsed values and
 add a shunt capacitor. The [adjoint check](../gradients/ac.py) puts the
 pair between two non-ground nodes and checks both voltage and slope.
-This protects a local cancellation during assembly. It gives no guarantee
-for later cancellation between different pivots or a physical component
-whose tolerance exceeds the tiny conductance difference.
+A unity follower in the feedback path moves the opposing term into another
+column. A 0 V ammeter in series with the resistor moves it to another row.
+The solver can express equal voltages with one common voltage and a
+difference, retaining the original branch equations. It checks the signed
+sum of terminal currents in choosing that coordinate. At a resistance of
+0.9999999999999 Ω and 10 fA drive, the follower gave 99.858085 mV with a
+reported backward error of zero. It now gives the expected 99.968915 mV.
+
+A scaled follower can still defeat the factorization. Replace the feedback
+with `Ecopy y 0 out 0 .5` and `Gneg 0 out y 0 2`. The balance check can
+combine terms related by exact powers of two and refine the 10 fA case.
+At the smaller gap in the deck above the pivot check still reports
+`E_SINGULAR`. Other gains can lose precision without a diagnostic.
+These numerical checks assume exact component values.
 
 ## Coupled RC networks
 

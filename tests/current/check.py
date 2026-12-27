@@ -194,7 +194,6 @@ for flags in ((), ("--generic",), ("--fold",), ("--extract",), ("--logic",), ("-
     assert times == {"peak": 1e-6, "reverse": 1e-6, "cap": 1.75e-6}, row
 run(ramp, "--stage-charge", error="E_MEASURE")
 run(ramp, "sensitivity", "--json", error="E_SENSITIVITY")
-run("V1 a 0 1 ac 1\nR1 a 0 1k\n.ac freq=1k\n.measure bad i(R1) mag\n", error="E_PROBE")
 run("V1 a 0 1\nR1 a 0 1k rth=5\n.op\n.measure bad i(R1)\n", error="E_PROBE")
 
 # The F output reads a signed branch unknown, including in refined DC.
@@ -455,3 +454,127 @@ close(row, "back", .0005*math.pi)
 sensor = (here.parent/"differential"/"sensor.cir").read_text()
 row = run(sensor, "--ask", "sense i(C1) at=.5")
 close(row, "sense", 1e-16*math.exp(-.5)*math.expm1(.001)/.001, rel=2e-6)
+
+# A variable capacitance changes the other branch's current too. In
+# parallel KCL partitions the known drive by differential capacitance.
+# In series the tiny leak accounts for the entire current imbalance.
+for quadratic in (0, .5, 4):
+    linear = .1 if quadratic else 0
+    for sign in (1, -1):
+        parallel = run(f"""V1 in 0 1
+R1 in x 1k
+C1 x 0 1p
+C2 {'x 0' if sign > 0 else '0 x'} c0=1p vc1={linear} vc2={quadratic}
+.tran to=5n init=given rtol=1e-6 atol=1e-9
+.measure first i(C1) at=0
+.measure fixed i(C1) at=1n
+.measure variable i(C2) at=1n
+.measure voltage v(x) at=1n
+.measure final v(x) at=5n
+.measure q i(C2) integral
+""")
+        v = value(parallel, "voltage", "V")
+        ratio = 1 + sign * linear * v + quadratic*v*v
+        fixed = (1-v) / (1000 * (1+ratio))
+        close(parallel, "first", .5e-3)
+        close(parallel, "fixed", fixed, rel=2e-5)
+        close(parallel, "variable", sign*fixed*ratio, rel=2e-5)
+        end = sign * value(parallel, "final", "V")
+        close(parallel, "q", 1e-12 * (end + .5*linear*end**2 + quadratic*end**3/3), "C")
+
+        series = run(f"""V1 in 0 pwl(0 0 1n 1 2n 1)
+C1 x 0 1p
+C2 {'in x' if sign > 0 else 'x in'} c0=1p vc2={quadratic}
+R1 x 0 1T
+.tran to=2n rtol=1e-6 atol=1e-9
+.measure fixed i(C1) at=.5n
+.measure voltage v(x) at=.5n
+.measure supply i(V1) at=.5n
+""")
+        close(series, "fixed", -value(series, "supply") - value(series, "voltage", "V") / 1e12,
+              rel=2e-5)
+
+# The RC low-pass has transfer H. The resistor points back towards the
+# source. G drives a different node from the one it senses.
+ac = """V1 a 0 0 ac 1
+R1 out a 1k
+C1 out 0 1u
+G1 0 b out 0 -2m
+R2 b 0 1k
+.ac freq=1k
+.measure r i(R1) real
+.measure c i(C1) imag
+.measure g i(G1) phase
+.measure gain i(G1) mag
+"""
+row = run(ac)
+omega = math.tau*1e3
+h = 1/(1 + 1j*omega*1e-6*1e3)
+current = (1-h)/1e3
+close(row, "r", -current.real)
+close(row, "c", current.imag)
+close(row, "g", math.degrees(math.atan2(-h.imag, -h.real)), "deg")
+close(row, "gain", .002*abs(h))
+run(ac, "sensitivity", "--json", error="E_SENSITIVITY")
+run(ac, "noise", "--input", "V1", "--observe", "gain", error="E_NOISE_PROBE")
+typed = (here.parents[1]/"examples"/"filter.mi").read_text()
+row = run(typed, "--mi", "--experiment", "bandwidth",
+          "--ask", "lead = phase(tone.i(dut.store.p))")
+close(row, "lead", 45, "deg")
+
+# Norton equivalent with neither node grounded. Only the difference
+# has a reference. Both branch currents should still be measurable.
+row = run("""I1 y x 0 ac 1m
+R1 x y 1k
+C1 x y 1u
+.ac freq=1k
+.measure c i(C1) real
+.measure r i(R1) imag
+""")
+assert row["stats"]["method"] == "ac-floating", row
+close(row, "c", current.real)
+close(row, "r", -current.imag)
+
+# Both node phasors round to 1 V. The low parts carry the contact drop.
+row = run("""V1 a 0 0 ac 1
+R1 a b 1e-20
+R2 b 0 1
+.ac freq=1k
+.measure contact i(R1) real
+""")
+close(row, "contact", 1)
+
+# Reuse the differential capacitance for a frequency edit, then
+# recompute it when DC bias changes. Each edit starts at the base.
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)/"bias.cir"
+    path.write_text("""V1 a 0 2 ac 1
+C1 a 0 c0=1p vc1=-.25 vc2=.5
+.ac freq=1k
+.measure c i(C1) imag
+""")
+    commands = f'base "{path}"\nfreq - ac.freq=2k\nbias - V1.dc=1\n'
+    stream = subprocess.check_output([exe, "--stream", "--reuse"], text=True, input=commands)
+    base, freq, bias = map(json.loads, stream.splitlines())
+    assert freq["stats"]["elaboration"] == "frequency", freq
+    close(base, "c", omega*2.5e-12)
+    close(freq, "c", 2*omega*2.5e-12)
+    close(bias, "c", omega*1.25e-12)
+
+# A synchronized class sums currents unless its name selects one copy.
+row = run("""V1 in 0 0 ac 1
+.subckt pair a
+C1 a 0 1p
+R1 a 0 1k
+.ends
+.parallel 5 in
+Xbank in pair
+.endparallel
+.ac freq=1k
+.measure single i(Xbank[3].C1) imag
+.measure group i(Xbank.C1) imag
+.measure load i(Xbank[1].R1) real
+""", edits=["Xbank[3].C1.c=2p", "Xbank[4].C1.c=2p"])
+close(row, "single", omega*2e-12)
+close(row, "group", omega*3e-12)
+close(row, "load", .001)

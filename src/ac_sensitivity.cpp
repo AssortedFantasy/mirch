@@ -442,10 +442,13 @@ struct AcDesign {
     AcDesign(const Circuit& c, bool compact_geometry, const CheckedEdit* edit) {
         check(c.cascades.empty(), "Expected explicit devices for AC sensitivity.");
         check(!c.queries.empty(), "Request at least one measurement.");
-        for (const auto& q : c.queries)
+        for (const auto& q : c.queries) {
+            check(q.device_current < 0, q.name + " needs an AC device current derivative. "
+                  "Use a series 0 V source and probe its branch.");
             check(q.metric == Metric::Real || q.metric == Metric::Imag ||
                   q.metric == Metric::Mag || q.metric == Metric::Phase,
                   q.name + " needs real, imag, mag or phase in AC sensitivity.");
+        }
         for (size_t idx = 0; idx < c.devices.size(); ++idx) {
             const auto& d = c.devices[idx];
             if (moving_storage(d))

@@ -127,6 +127,34 @@ J1 {drain} g {source} card 2
     run(deck.replace("vto=-1", "rd=9"), error="E_FIELD")
 
 
+def pair_start():
+    # An ideal voltage gain of 1000 closes the loop around a P-channel
+    # pair. A direct start or shunting the nodes can stall in cutoff.
+    deck = """Vneg vn 0 -15
+Vin in 0 -3
+Iref 0 s 1m
+Jin l in s pair
+Jfb r out s pair
+Rl l vn 1k
+Rr r vn 1k
+Eamp out 0 r l 1000
+.model pair pjf (vto=-1 beta=1m is=1p)
+.op
+.measure vo v(out)
+.measure vi v(in)
+"""
+    data = run(deck)
+    expect(data, vi=-3)
+    vo = data["results"]["vo"]["value"]
+    # In mA the sum of drain currents is 1 and their difference is
+    # vo/1000. Both devices saturate. Subtract their square-root laws
+    # to eliminate the source potential, allowing pA junction leakage.
+    error = math.sqrt((1-vo/1000)/2) - math.sqrt((1+vo/1000)/2)
+    close("pair feedback", vo+3, error, 1e-10)
+    metered = deck.replace("Iref", "Rmeter in 0 1Meg\nCmeter in 0 10p\nIref")
+    expect(run(metered), vi=-3, vo=vo)
+
+
 def junctions():
     # Probe the channel and both PN junctions, including the continuation
     # of depletion charge beyond FC * PB and a non-default model TNOM.
@@ -348,6 +376,7 @@ if __name__ == "__main__":
     options = parser.parse_args()
     binding()
     jfet()
+    pair_start()
     if options.ngspice:
         junctions()
     equivalent()

@@ -1,0 +1,9 @@
+Vin in 0 ac 1
+Rsource in p 10
+Lp p 0 1m
+Ls s r 1m
+Kcore Lp Ls 0.99
+Rload s r 100
+.ac freq=10k
+.measure output v(s,r) mag
+.measure primary i(Lp) phase

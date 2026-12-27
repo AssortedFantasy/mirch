@@ -324,6 +324,9 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
     const auto& probes = req.observations.empty() ? c.queries : req.observations;
     if (probes.empty()) throw Error("E_NOISE_PROBE", "Specify at least one noise observation");
     for (const auto& q : probes) {
+        if (q.device_current >= 0)
+            throw Error("E_NOISE_PROBE", q.name + " needs a device noise current. "
+                        "Use a series 0 V source and probe its branch.");
         bool valid = q.current ? q.index >= c.nodes && q.index < c.size() && q.negative == -1
                               : q.index >= -1 && q.index < c.nodes &&
                                 q.negative >= -1 && q.negative < c.nodes;

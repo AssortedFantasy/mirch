@@ -861,17 +861,19 @@ public:
                 consider(q.to);
             }
         }
-        // Current drives are differenced at rounded endpoints. On a
-        // biased ramp that subtraction may lose the drive increment,
-        // and therefore L di/dt. Keep the original valid step if the new
-        // endpoint cannot resolve that change to relative tolerance.
+        // Keep the valid step if a retry would lose the drive increment
+        // to roundoff. Current drives difference rounded endpoints. For
+        // affine voltage drives we use the exact slope, but must resume
+        // from a rounded potential that may feed a dependent source.
+        // Check that drive over the span we will try on resumption.
         if (target >= point) return point;
         for (const auto& drive : stimuli) {
             const auto& d = *drive.device;
-            if (d.kind != Kind::I) continue;
             double start = d.source.at(t,d.value);
-            if (start == d.source.at(end,d.value)) continue;
-            double change = d.source.at(target,d.value)-start;
+            double change = d.source.at(end,d.value)-start;
+            if (change == 0) continue;
+            if (d.kind != Kind::V || d.source.wave == Wave::Sin)
+                change = d.source.at(target,d.value)-start;
             if (2*eps*std::abs(start) > c.opt.rtol*std::abs(change)) return point;
         }
         return target;
