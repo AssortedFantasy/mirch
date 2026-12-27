@@ -1,0 +1,34 @@
+# RC with one edge. A second observed crossing would be a failure.
+param r = 1kOhm
+param c = 1nF
+net src, out
+feed = R(src, out, r)
+store = C(out, 0, c)
+
+experiment step {
+    drive = V(src, 0, 1V)
+    run = tran(stop=5us, start=discharged)
+    high = crossings(run.v(out), rising=900mV).first
+    extra = nth(crossings(run.v(out), rising=900mV), 2)
+    rise = elapsed(high, extra)
+    final = at(run.v(out), 5us)
+}
+
+experiment response {
+    drive = V(src, 0, 0V, ac=1V)
+    tone = ac(freq=100kHz)
+    gain = mag(tone.v(out))
+}
+
+experiment bias {
+    drive = V(src, 0, 1V)
+    dc = op()
+    voltage = dc.v(out)
+}
+
+experiment conflict {
+    drive = V(src, 0, 1V)
+    shorted = V(src, 0, 2V)
+    dc = op()
+    voltage = dc.v(out)
+}

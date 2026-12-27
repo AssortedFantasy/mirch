@@ -1,0 +1,39 @@
+# Same two-stage circuit as bench/ac/amplifier.cir. All experiments
+# vary the same two physical capacitors on this one frozen netlist.
+models cards from "cards.cir"
+
+net rail, ref, input, out, feedback, bias, tail, left, right, zero
+Vdd = V(rail, 0, 1.5V)
+Vref = V(ref, 0, 0.8V)
+Rfeed = R(out, feedback, 30kOhm)
+Rref = R(feedback, ref, 30kOhm)
+Rbias = R(rail, bias, 47kOhm)
+Mref = MOS(d=bias, g=bias, s=0, b=0, model=cards.n, w=5um, l=500nm)
+Mtail = MOS(d=tail, g=bias, s=0, b=0, model=cards.n, w=10um, l=500nm)
+Mminus = MOS(d=left, g=feedback, s=tail, b=0, model=cards.n, w=12um, l=500nm)
+Mplus = MOS(d=right, g=input, s=tail, b=0, model=cards.n, w=12um, l=500nm)
+Mcopy = MOS(d=left, g=left, s=rail, b=rail, model=cards.p, w=16um, l=500nm)
+Mload = MOS(d=right, g=left, s=rail, b=rail, model=cards.p, w=16um, l=500nm)
+Mdrive = MOS(d=out, g=right, s=rail, b=rail, model=cards.p, w=64um, l=500nm)
+Msink = MOS(d=out, g=bias, s=0, b=0, model=cards.n, w=20um, l=500nm)
+Rzero = R(right, zero, 2kOhm)
+Cmiller = C(zero, out, 1.2pF)
+Cload = C(out, 0, 2.5pF)
+
+experiment rest {
+    Vsignal = V(input, ref, 0V)
+    dc = op()
+    output = dc.v(out)
+}
+
+experiment response {
+    Vsignal = V(input, ref, 0V, ac=1V)
+    tone = ac(freq=1Hz)
+    gain = mag(tone.v(out))
+}
+
+experiment step {
+    Vsignal = V(input, ref, pwl(0s, 0V, 10ns, 0V, 11ns, 40mV))
+    run = tran(stop=500ns, maxstep=250ps, rtol=2e-6, atol=2nV, start=dc)
+    ready = settled(run.v(out), lower=879.2mV, upper=880.8mV, from=11ns, to=500ns)
+}

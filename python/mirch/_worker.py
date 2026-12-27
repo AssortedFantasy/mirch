@@ -53,7 +53,11 @@ def verify_request(row, path, args, experiment):
 
 
 def reply(data, case, path, args, experiment, record, decoder=None):
-    row = decode(data, decoder)
+    return validate_reply(decode(data, decoder), case, path, args, experiment, record)
+
+
+def validate_reply(row, case, path, args, experiment, record):
+    """Apply the same checks to a decoded live or archived reply."""
     try:
         if row["case"] != case:
             raise WorkerError(f"expected {case}, received {str(row['case'])[:100]}")
