@@ -93,6 +93,18 @@ Rl out 0 1k"""
     close("lost conductance", phasor(bridge, 1e3), 1e3/(1200+1e-9), 1e-10)
 
 
+def reciprocal_returns():
+    # Swap the ports used for the 1 A drive and the voltage probe. Driving
+    # b -> a sends no current through the weak return, so b must be at 0 V.
+    omega = math.tau * 1e6
+    expected = 1 / (1 + 1j*omega*1e-9)
+    for generic in (False, True):
+        for start, probe in (("0", "v(a,b)"), ("b", "v(a)")):
+            devices = f"I1 {start} a ac 1\nRlink a b 1\nRret b 0 1e18\nClink a b 1n"
+            actual = phasor(devices, omega, probe, generic=generic)
+            close(f"reciprocal {probe}", actual, expected, 1e-12)
+
+
 def weak_returns():
     # With at most 1e-12 A of bias the change in junction temperature
     # and electrothermal feedback is negligible here. Each leg sees
@@ -525,6 +537,7 @@ if __name__ == "__main__":
     try:
         corner()
         near_short()
+        reciprocal_returns()
         weak_returns()
         resonance()
         controlled()

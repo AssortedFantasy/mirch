@@ -23,6 +23,25 @@ The [comparison driver](main.cpp) adds `--centered WORKERS` to run the
 independent finite-difference benchmark and `--widths` to filter output.
 Build it separately with `make -j8 out/sensitivity`.
 
+## Does swapping the drive and probe change the answer?
+
+```sh
+python3 bench/gradients/reciprocal.py --show
+```
+
+Connect a parallel RC between A and B and return B to ground through
+a large resistor. Inject 1 A from ground to A and measure V(A,B).
+Now inject 1 A from B to A and measure V(A). Both voltages should be
+`Z = R / (1 + jωRC)`, with slope `dZ/dR = (Z/R)²`. In the second
+experiment the return carries zero current. Losing that constraint
+can give the right differential voltage and the wrong voltage to ground.
+
+The script runs 120 generic AC cases, each at three resistance settings.
+It reverses drive polarity and branch order and varies the return from
+10¹⁰ to 10³⁰ times the link resistance. The slope is a centered difference
+of independent forward solves. This checks a prerequisite for a transpose
+solve without depending on a sensitivity implementation.
+
 ## Can a zero signal have a large slope?
 
 ```sh

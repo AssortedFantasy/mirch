@@ -64,6 +64,21 @@ struct Sum {
     long double value() const { return high + low; }
 };
 
+// The common voltage is fixed by net current *leaving* a contact group.
+// Enforce that balance before factorization. Two opposite internal drives
+// can each be many orders larger than the entire ground return.
+template<int parts>
+void sum_drives(const vector<int>& group, Vec& rhs) {
+    if (group.empty()) return;
+    vector<Sum> net(parts*group.size());
+    for (int i=0; i<int(group.size()); ++i)
+        for (int k=0; k<parts; ++k)
+            net[parts*group[i]+k].add(rhs[parts*i+k]);
+    for (int i=0; i<int(group.size()); ++i) if (group[i] == i)
+        for (int k=0; k<parts; ++k)
+            rhs[parts*i+k] = net[parts*i+k].value();
+}
+
 // Verify the original, unassembled device equations including nonlinear and
 // private terminal rows. For terms at nearly the same voltage, subtract
 // voltages before multiplying. Summing the coefficient of the common
@@ -136,18 +151,26 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
                     const Vec& drive, const vector<int>& group, bool reuse = false, bool refine = false,
                     const AcProjection& project = {}) {
     Vec rhs;
+    sum_drives<parts>(group,x);
     if (reuse) factor.resolve(x,stats);
     else if (group.empty()) factor.solve(matrix,x,stats);
     else {
-        // x_i = y_root + y_i. Sum the root column over raw stamps before
-        // combining duplicate entries in either real or imaginary block.
+        // x_i = y_root + y_i. Transform both sides as T' A T y = T' b
+        // so that the root equation sums the original KCL rows. Work
+        // with raw entries before duplicate reduction in either block.
         Entries shifted;
         shifted.reserve(2*matrix.size());
+        auto common = [&](int j) {
+            return j/parts < c.nodes ? parts*group[j/parts]+j%parts : j;
+        };
         for (auto e : matrix) {
             shifted.push_back(e);
-            int j = e.col/parts;
-            if (j < c.nodes && group[j] != j)
-                shifted.push_back({e.row,parts*group[j]+e.col%parts,e.value});
+            int i = common(e.row), j = common(e.col);
+            if (j != e.col) shifted.push_back({e.row,j,e.value});
+            if (i != e.row) {
+                shifted.push_back({i,e.col,e.value});
+                if (j != e.col) shifted.push_back({i,j,e.value});
+            }
         }
         factor.solve(shifted,x,stats);
     }
@@ -168,6 +191,7 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
             throw Error("E_RESIDUAL", "AC small-signal balance unresolved at " +
                         (bad < c.size() ? c.names[bad] : "port") +
                         ". Check extreme admittance ratios.");
+        sum_drives<parts>(group,rhs);
         factor.resolve(rhs,stats);
         auto extra = restore<parts>(group,rhs);
         if (tail.empty()) tail.resize(x.size());
