@@ -218,6 +218,14 @@ Vloop out fb 0
             self.assertEqual(answer.row["pac"], ac.row["pac"])
             power = 4*1.380649e-23*300.15*1e3*.5/1.01
             self.assertTrue(math.isclose(noise.row["pnoise"]["contribution_v2_per_hz"], power, rel_tol=1e-6))
+            every = base.pss("1u", probe="out", pnoise=("@all", "100k", 2))
+            combined = every.ask().row
+            self.assertTrue(math.isclose(combined["pnoise"]["contribution_v2_per_hz"],
+                                         3*power, rel_tol=1e-6))
+            broken = deepcopy(combined)
+            broken["pnoise"]["contributors"][1]["sidebands"][2]["re"] = 1.
+            with self.assertRaises(WorkerError):
+                validate_reply(broken, broken["case"], str(path), every._analysis, "", True)
             for corrupt in (lambda r: r.update(frequency_hz=10.),
                             lambda r: r["wave_s_v"].pop(),
                             lambda r: r["pac"]["sidebands"][0].update(k=7),
@@ -342,6 +350,13 @@ Ibias 0 out 0
                 result, normal, invalid, full = ask_many(
                     [query, base, base.sensitivity("unknown"), base.sensitivity()], jobs=2)
                 self.assertIsInstance(invalid, CaseError)
+                grid = base.ac("dec", 2, "1kHz", "1MHz").sensitivity("dut.c").ask()
+                self.assertEqual(len(list(grid.sweep("Hz"))), 7)
+                for hz, sample in grid.sweep("Hz"):
+                    x = math.tau*hz*1e-6
+                    expected = -1e9*x*x/(1+x*x)**1.5
+                    slope_at_f = sample.derivative("amplitude", "dut.c", "V")
+                    self.assertTrue(math.isclose(slope_at_f,expected), (hz,slope_at_f,expected))
                 self.assertNotIn("parameters", normal.row)
                 # At wRC=1, d|H|/dC = -1/(2*sqrt(2)*C), d(angle)/dC = -1/(2*C).
                 slope = -1/(2*math.sqrt(2)*1e-9)

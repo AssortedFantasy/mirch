@@ -25,6 +25,7 @@
 #include "native_measure.hpp"
 #include "prepared.hpp"
 #include "probe.hpp"
+#include "power.hpp"
 #include "sine.hpp"
 #include "rf/tone.hpp"
 #include "temperature.hpp"
@@ -388,7 +389,7 @@ struct Observations {
         in.require('(');
         auto pin = in.name();
         q.probe = type + "(" + string(pin);
-        if (type == "i") {
+        if (type == "i" || type == "p") {
             auto key = lower(pin);
             if (auto alias = aliases.find(key); alias != aliases.end()) {
                 key = alias->second.name;
@@ -396,10 +397,15 @@ struct Observations {
             }
             auto it = instances.find(key);
             if (it == instances.end()) fail("unknown device " + string(pin), "E_PROBE");
-            if (!bind_current(q,c,it->second,c.opt.analysis == Analysis::DC ? Analysis::Op : c.opt.analysis))
+            const auto analysis = c.opt.analysis == Analysis::DC ? Analysis::Op : c.opt.analysis;
+            if (type == "p") {
+                if (!bind_power(q,c,it->second,analysis))
+                    fail("no electrical terminal power for " + string(pin) +
+                         " in this analysis. Use a supported .op, .dc or .tran device.", "E_PROBE");
+            } else if (!bind_current(q,c,it->second,analysis))
                 fail("current through " + string(pin) + " requires a solved branch, R, fixed C, C(V) or G "
                      "in .ac, .op or .tran, I, F or an ordinary diode in .op or .tran, "
-                     "or a MOS drain in .op", "E_PROBE");
+                     "or a MOS drain in .op, .ac or .tran", "E_PROBE");
         } else if (type == "v") {
             auto lookup = [&](View name) {
                 auto key = lower(name);
@@ -419,7 +425,7 @@ struct Observations {
             if (a != b && q.index >= 0 && q.negative >= 0)
                 fail("cannot subtract voltage and temperature rise", "E_PROBE");
             q.thermal = a || b;
-        } else fail("expected a v(node) or i(branch) probe", "E_PROBE");
+        } else fail("expected a v(node), i(branch) or p(device) probe", "E_PROBE");
         q.probe += ")";
         in.require(')');
 
@@ -520,6 +526,7 @@ struct Observations {
                 q.name = std::move(name);
                 Cursor probe{body};
                 query(probe, q, mode, when);
+                validate_power(q);
                 probe.finish();
                 if (when >= 0) {
                     q.from = queries.at(when).from;

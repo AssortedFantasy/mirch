@@ -4,6 +4,9 @@
 #include "device_plan.hpp"
 #include "linear.hpp"
 #include "storage.hpp"
+#include "sine.hpp"
+#include "shooting_krylov.hpp"
+#include "shooting_noise.hpp"
 #include "transient_feedback.hpp"
 
 #include <algorithm>
@@ -22,25 +25,25 @@ bool turns(double n) {
     return n >= .5 && n < 1e9 && std::abs(n-std::round(n)) <= 16*std::numeric_limits<double>::epsilon()*n;
 }
 
+constexpr int direct_limit = 128;
+constexpr size_t tape_limit = 8000000;
+
 void validate(const Circuit& c, const Shooting& p) {
     require(c.opt.analysis == Analysis::Tran && !c.prebias && !c.opt.projected() && c.cascades.empty(),
             "Use a transient experiment with SDIRK2, without prebias or cascades.");
-    require(c.size() > 0 && c.size() <= 128, "Dense shooting requires 1 to 128 unknowns.");
+    require(c.size()>0 && size_t(c.size())<=tape_limit/128,
+            "A shooting orbit must fit the storage budget of eight million unknown-step pairs.");
     require(p.warmup >= 0 && p.warmup <= c.opt.stop, "Warmup must fit inside the transient window.");
     if (p.phase >= 0)
         require(p.period == 0 && p.warmup > 0 && p.phase < c.nodes,
                 "An oscillator needs a phase node and positive warmup.");
     else
-        require(p.period > 0 && std::isfinite(1/p.period) && (!p.warmup || turns(p.warmup/p.period)),
-                "Use a positive period and a whole number of warmup cycles.");
-    if (p.source>=0) {
+        require(p.period > 0 && std::isfinite(1/p.period), "Use a positive finite period.");
+    if (p.source>=0 || p.noise) {
         require(p.phase<0 && p.probe>=0 && p.probe<c.nodes && p.source<int(c.devices.size()),
                 "Periodic response needs a driven orbit and voltage probe.");
-        const auto& d = c.devices[p.source];
-        if (p.noise)
-            require(d.kind==Kind::R && d.value>0 && !d.model.noiseless && !c.has_parallel,
-                    "Request one positive thermal resistor with explicit independent instances.");
-        else require(d.kind==Kind::V || d.kind==Kind::I,
+        if (p.noise) require(!c.has_parallel, "Periodic noise requires explicit independent instances.");
+        else require(c.devices[p.source].kind==Kind::V || c.devices[p.source].kind==Kind::I,
                      "Specify an independent voltage or current source for periodic AC.");
         require(p.frequency>0 && p.frequency*p.period<=64 && p.sidebands>=0 && p.sidebands<=32,
                 "Use a positive frequency up to 64 times the drive and 0 to 32 sidebands.");
@@ -61,12 +64,14 @@ void validate(const Circuit& c, const Shooting& p) {
         require(p.phase < 0, "An autonomous oscillation cannot depend on " + d.name + ".");
         driven = true;
         if (d.source.wave == Wave::Pulse) {
+            require(!p.warmup || turns(p.warmup/p.period),
+                    "Use a whole number of warmup cycles for PULSE " + d.name + ".");
             require(turns(p.period/a[6]) && (a[2]+a[3]+a[4]+a[5]) <= a[6]*(1+1e-15),
                     "PULSE " + d.name + " must fit and repeat over the specified period.");
         } else {
-            require(d.source.wave == Wave::Sin && turns(a[2]*p.period) &&
-                    (a.size()<4 || a[3]==0) && (a.size()<5 || a[4]==0),
-                    "Use an undamped periodic SIN without delay for " + d.name + ".");
+            require(d.source.wave == Wave::Sin && turns(a[2]*p.period) && !sine::damping(a),
+                    "Use an undamped periodic SIN for " + d.name + ".");
+            require(sine::delay(a) <= p.warmup, "Warm up through the SIN delay of " + d.name + ".");
         }
     }
     require(driven || p.phase >= 0, "Driven shooting needs a periodic PULSE or SIN. For a free oscillator use --rise.");
@@ -99,9 +104,19 @@ Vec seed(Circuit& c, const Shooting& p, Orbit& o) {
         prev = t;
         start = x;
     },o.stats);
-    for (auto& d : c.devices) if (d.source.wave == Wave::PWL) {
-        d.value = d.source.args.back();
-        d.source = {};
+    // Continue each drive on the local orbit clock. Reducing turns and
+    // degrees separately preserves a small offset beside a large phase.
+    for (auto& d : c.devices) {
+        if (d.source.wave == Wave::PWL) {
+            d.value = d.source.args.back();
+            d.source = {};
+        } else if (d.source.wave == Wave::Sin) {
+            auto& a = d.source.args;
+            const long double age = (long double)p.warmup - sine::delay(a);
+            a.resize(6);
+            a[3] = 0;
+            a[5] = std::remainder(a[5],360.) + 360*std::remainder(age*a[2],1.L);
+        }
     }
     require(o.period>0, "Need two rising crossings after startup. Increase --warmup or check the phase level.");
     return p.phase >= 0 ? crossing : start;
@@ -118,15 +133,22 @@ struct Tangent {
     System sys;
     Linear factor;
     Stats& stats;
-    const int n;
+    const int n, basis;
     Columns state, q, q1;
 
-    Tangent(const Circuit& c, const Vec& start, int columns, Stats& stats)
-        : plan(c), stats(stats), n(c.size()), state(columns,Vec(n)),
-          q(state), q1(state) {
+    // Dense shooting starts with an identity basis. A matrix-free action
+    // needs only its supplied direction(s), even for nonlinear storage.
+    Tangent(const Circuit& c, const Vec& start, int columns, Stats& stats,
+            const Vec* directions = nullptr)
+        : plan(c), stats(stats), n(c.size()), basis(directions ? 0 : n),
+          state(columns,Vec(n)), q(state), q1(state) {
         plan.evaluate(start,0,sys);
-        for (int i=0; i<n; ++i) state[i][i] = 1;
-        for (auto [i,j,v] : sys.dq) q[j][i] += v;
+        if (directions) {
+            for (int k=0; k<columns; ++k)
+                for (auto [i,j,v] : sys.dq) q[k][i] += v*(*directions)[k*n+j];
+        } else {
+            for (auto [i,j,v] : sys.dq) q[j][i] += v;
+        }
     }
 
     template<class Excite>
@@ -135,13 +157,13 @@ struct Tangent {
         bool fresh = true;
         for (int j=0; j<int(state.size()); ++j) {
             auto& y = state[j];
-            bool active = j>=n;
+            bool active = j>=basis;
             for (int i=0; i<n; ++i) {
                 auto u = q[j][i];
                 y[i] = a * (second ? u+sdirk::ratio*(q1[j][i]-u) : u);
                 active |= y[i]!=0;
             }
-            if (j>=n) excite(j,t,sys,y);
+            if (j>=basis) excite(j,t,sys,y);
             auto& dest = second ? q[j] : q1[j];
             std::fill(dest.begin(),dest.end(),0);
             if (!active) continue;
@@ -206,7 +228,7 @@ Vec trajectory(const Circuit& c, Orbit& o) {
         }
     };
     auto observe = [&](double end, const Vec& last, const Vec& first) {
-        require(o.steps.size()*c.size() < 8000000, "Orbit tape too large. Check period and tolerances.");
+        require((o.steps.size()+1)*c.size() <= tape_limit, "Orbit tape too large. Check period and tolerances.");
         const auto& x = !departure.empty() ? departure : o.steps.empty() ? o.start : o.steps.back().end;
         Vec stage(first);
         for (int i=0; i<c.size(); ++i) {
@@ -242,36 +264,93 @@ int contracting_power(Columns matrix) {
     return 0;
 }
 
+// Noise requires a contraction check on *every* initial perturbation.
+// Stream canonical columns in blocks. A column absent from dQ at the
+// start is exactly zero, since only charge survives into the next stage.
+// For a failed power a single counterexample column ends that trial.
+int streamed_contraction(const Circuit& c, Orbit& o) {
+    System sys;
+    DevicePlan(c).evaluate(o.start,0,sys);
+    const int n = c.size();
+    vector<bool> present(n);
+    for (auto [i,j,value] : sys.dq) if (value) present[j] = true;
+    vector<int> active;
+    for (int j=0; j<n; ++j) if (present[j]) active.push_back(j);
+    constexpr int block = 16;
+    for (int power=1; power<=8; power*=2) {
+        bool contracts = true;
+        for (int first=0; first<int(active.size()) && contracts; first+=block) {
+            int columns = std::min(block,int(active.size())-first);
+            Vec directions(columns*n);
+            for (int k=0; k<columns; ++k) directions[k*n+active[first+k]] = 1;
+            for (int j=0; j<power; ++j) {
+                Tangent flow(c,o.start,columns,o.stats,&directions);
+                flow.replay(o,[](int,double,const System&,Vec&){},
+                              [](double,double,const Columns&){});
+                for (int k=0; k<columns; ++k)
+                    std::copy(flow.state[k].begin(),flow.state[k].end(),directions.begin()+k*n);
+            }
+            for (int k=0; k<columns; ++k) {
+                double sum = 0;
+                for (int i=0; i<n; ++i) sum += std::abs(directions[k*n+i]);
+                if (!(sum<.99)) contracts = false;
+            }
+        }
+        if (contracts) return power;
+    }
+    return 0;
+}
+
 Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
     const int n = c.size(), m = n + (p.phase>=0);
-    Tangent flow(c,o.start,m,o.stats);
-    flow.replay(o,[](int,double,const System& s,Vec& y) {
-        for (size_t i=0; i<y.size(); ++i) y[i] -= s.f[i];
-    },[](double,double,const Columns&){});
-
-    // Border I - dPhi with the log-period derivative and phase constraint.
-    Entries matrix;
     dx.resize(m);
-    Vec scale(n);
+    Vec scale(m);
     o.residual = 0;
     for (int i=0; i<n; ++i) {
         double gap = o.steps.back().end[i]-o.start[i];
         scale[i] = sdirk::tolerance(c,i,std::max(std::abs(o.max[i]),std::abs(o.min[i])));
         o.residual = std::max(o.residual,std::max(std::abs(dx[i]),std::abs(gap))/scale[i]);
-        for (int j=0; j<m; ++j) {
-            double a = (i==j) - flow.state[j][i];
-            if (a != 0) matrix.push_back({i,j,a});
-        }
     }
     if (p.phase>=0) {
-        matrix.push_back({n,p.phase,1});
         dx[n] = p.level-o.start[p.phase];
+        scale[n] = c.opt.rtol;
     }
-    Linear().solve(matrix,dx,o.stats);
-    o.correction = p.phase<0 ? 0 : std::abs(dx[n])/c.opt.rtol;
-    for (int i=0; i<n; ++i) o.correction = std::max(o.correction,std::abs(dx[i])/scale[i]);
-    if (p.phase<0 && o.residual<=1 && o.correction<=1)
-        o.contracting_power = contracting_power(std::move(flow.state));
+    // Border I - dPhi with the log-period derivative and phase constraint.
+    auto skip = [](double,double,const Columns&){};
+    if (o.matrix_free) {
+        // Normalize the phase equation as a voltage and the log-period
+        // unknown as a relative time. GMRES applies the latter to both.
+        double phase_scale = p.phase>=0 ? scale[n]/scale[p.phase] : 0;
+        if (p.phase>=0) dx[n] *= phase_scale;
+        auto apply = [&](const Vec& x) {
+            Tangent flow(c,o.start,1,o.stats,&x);
+            flow.replay(o,[&](int,double,const System& s,Vec& y) {
+                if (p.phase>=0)
+                    for (int i=0; i<n; ++i) y[i] -= s.f[i]*x[n];
+            },skip);
+            Vec y(x);
+            for (int i=0; i<n; ++i) y[i] -= flow.state[0][i];
+            if (p.phase>=0) y[n] = phase_scale*x[p.phase];
+            return y;
+        };
+        dx = shooting_detail::gmres(std::move(dx),scale,apply,o.krylov_products,o.krylov_residual);
+    } else {
+        Tangent flow(c,o.start,m,o.stats);
+        flow.replay(o,[](int,double,const System& s,Vec& y) {
+            for (size_t i=0; i<y.size(); ++i) y[i] -= s.f[i];
+        },skip);
+        Entries matrix;
+        for (int i=0; i<n; ++i)
+            for (int j=0; j<m; ++j) {
+                double a = (i==j) - flow.state[j][i];
+                if (a != 0) matrix.push_back({i,j,a});
+            }
+        if (p.phase>=0) matrix.push_back({n,p.phase,1});
+        Linear().solve(matrix,dx,o.stats);
+        if (p.phase<0 && o.residual<=1) o.contracting_power = contracting_power(std::move(flow.state));
+    }
+    o.correction = 0;
+    for (int i=0; i<m; ++i) o.correction = std::max(o.correction,std::abs(dx[i])/scale[i]);
     return dx;
 }
 
@@ -284,23 +363,71 @@ Complex phase(double turns) {
     return std::polar(1.,2*std::numbers::pi*turns);
 }
 
+void inject(const Device& d, double value, Vec& rhs) {
+    if (d.kind==Kind::V) rhs[d.branch] += value;
+    else {
+        if (d.pin[0]>=0) rhs[d.pin[0]] -= value;
+        if (d.pin[1]>=0) rhs[d.pin[1]] += value;
+    }
+}
+
+// Large PAC uses two real directions. Obtain b with zero initial
+// perturbation, solve (zI-M)x=b and project one final forced replay.
+void krylov_response(const Circuit& c, const Shooting& p, Orbit& o) {
+    int n = c.size();
+    const auto& device = c.devices[p.source];
+    const Complex z = phase(p.frequency*o.period);
+    auto replay = [&](const Vec& x,bool forced,bool project) {
+        Tangent flow(c,o.start,2,o.stats,&x);
+        flow.replay(o,[&](int j,double t,const System&,Vec& rhs) {
+            if (!forced) return;
+            auto u = phase(p.frequency*t);
+            inject(device,j ? u.imag() : u.real(),rhs);
+        },[&](double t,double weight,const Columns& state) {
+            if (!project) return;
+            Complex u(state[0][p.probe],state[1][p.probe]);
+            for (int k=-p.sidebands; k<=p.sidebands; ++k)
+                o.gains[k+p.sidebands] += weight*u*phase(-p.frequency*t-k*(t/o.period));
+        });
+        Vec end = std::move(flow.state[0]);
+        end.insert(end.end(),flow.state[1].begin(),flow.state[1].end());
+        return end;
+    };
+    auto apply = [&](const Vec& x) {
+        Vec y = replay(x,false,false);
+        for (int i=0; i<n; ++i) {
+            auto value = z*Complex(x[i],x[n+i]);
+            y[i] = value.real()-y[i];
+            y[n+i] = value.imag()-y[n+i];
+        }
+        return y;
+    };
+    Vec rhs = replay(Vec(2*n),true,false);
+    Vec scale(2*n,1);
+    for (int i=c.nodes; i<n; ++i) scale[i] = scale[i+n] = 1e-3;
+    Vec x = shooting_detail::gmres(std::move(rhs),scale,apply,o.krylov_products,o.krylov_residual);
+    o.gains.resize(2*p.sidebands+1);
+    replay(x,true,true);
+    for (auto h : o.gains) require(std::isfinite(std::abs(h)), "Unresolved periodic transfer.");
+}
+
 void response(const Circuit& c, const Shooting& p, Orbit& o) {
+    if (o.matrix_free) {
+        if (!p.noise) return krylov_response(c,p,o);
+        o.contracting_power = streamed_contraction(c,o);
+        require(o.contracting_power>0,
+                "Could not establish periodic noise contraction through eight orbit traversals.");
+        return fold_white_noise(c,p,o,{});
+    }
     if (p.noise) require(o.contracting_power>0,
                          "Cannot establish local contraction for periodic noise.");
-    const auto& d = c.devices[p.source];
     const int n = c.size(), count = 2*p.sidebands+1;
-    const int inputs = p.noise ? count : 1, outputs = p.noise ? 1 : count;
+    const int inputs = p.noise ? 0 : 1, outputs = p.noise ? 1 : count;
     Tangent flow(c,o.start,n+2*inputs,o.stats);
     vector<vector<Complex>> integral(outputs,vector<Complex>(n+2*inputs));
     flow.replay(o,[&](int j,double t,const System&,Vec& y) {
-        int k = p.noise ? (j-n)/2-p.sidebands : 0;
-        auto u = phase(p.frequency*t+k*(t/o.period));
-        const double v = (j-n)%2 ? u.imag() : u.real();
-        if (d.kind==Kind::V) y[d.branch] += v;
-        else {
-            if (d.pin[0]>=0) y[d.pin[0]] -= v;
-            if (d.pin[1]>=0) y[d.pin[1]] += v;
-        }
+        auto u = phase(p.frequency*t);
+        inject(c.devices[p.source],(j-n)%2 ? u.imag() : u.real(),y);
     },[&](double t,double w,const Columns& state) {
         for (int m=0; m<outputs; ++m) {
             int k = p.noise ? 0 : m-p.sidebands;
@@ -312,7 +439,8 @@ void response(const Circuit& c, const Shooting& p, Orbit& o) {
     Entries matrix;
     for (int i=0; i<n; ++i) {
         for (int j=0; j<n; ++j) {
-            double a = (i==j ? z.real() : 0.)-flow.state[j][i];
+            // PNoise needs the bilinear transpose of zI-M, without conjugation.
+            double a = (i==j ? z.real() : 0.)-(p.noise ? flow.state[i][j] : flow.state[j][i]);
             if (!a) continue;
             matrix.push_back({i,j,a});
             matrix.push_back({n+i,n+j,a});
@@ -322,6 +450,15 @@ void response(const Circuit& c, const Shooting& p, Orbit& o) {
     }
     Linear factor;
     Vec x(2*n);
+    if (p.noise) {
+        for (int i=0; i<n; ++i) {
+            x[i] = integral[0][i].real();
+            x[n+i] = integral[0][i].imag();
+        }
+        factor.solve(matrix,x,o.stats);
+        fold_white_noise(c,p,o,std::move(x));
+        return;
+    }
     for (int b=0; b<inputs; ++b) {
         int j = n+2*b;
         std::copy(flow.state[j].begin(),flow.state[j].end(),x.begin());
@@ -333,7 +470,6 @@ void response(const Circuit& c, const Shooting& p, Orbit& o) {
             for (int i=0; i<n; ++i) gain += a[i]*Complex(x[i],x[n+i]);
             require(std::isfinite(std::abs(gain)), "Unresolved periodic transfer.");
             o.gains.push_back(gain);
-            if (p.noise) o.output_psd += 4*1.380649e-23*(273.15+c.opt.temp_c)/d.value*std::norm(gain);
         }
     }
     require(std::isfinite(o.output_psd), "Periodic noise exceeds representable range.");
@@ -358,18 +494,19 @@ void check_phase(const Circuit& c, const Shooting& p, const Orbit& o) {
 Orbit shoot(Circuit c, const Shooting& p) {
     validate(c,p);
     Orbit o;
+    o.matrix_free = c.size()>direct_limit;
     o.start = seed(c,p,o);
     const double maxstep = c.opt.maxstep;
     for (int iteration=1; iteration<=12; ++iteration) {
         o.iterations = iteration;
         c.opt.stop = o.period;
         c.opt.maxstep = std::min(maxstep,o.period/128);
-        if (p.source>=0)
+        if (p.source>=0 || p.noise)
             c.opt.maxstep = std::min(c.opt.maxstep,o.period/(256*(1+p.sidebands+p.frequency*o.period)));
         auto dx = correction(c,p,o,trajectory(c,o));
         if (o.residual<=1 && o.correction<=1) {
             check_phase(c,p,o);
-            if (p.source>=0) response(c,p,o);
+            if (p.source>=0 || p.noise) response(c,p,o);
             return o;
         }
         for (int i=0; i<c.size(); ++i) o.start[i] += dx[i];

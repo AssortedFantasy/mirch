@@ -2,6 +2,7 @@
 
 #include "circuit.hpp"
 #include "dc.hpp"
+#include "dc_output.hpp"
 #include "error.hpp"
 #include "stamp.hpp"
 #include "system.hpp"
@@ -31,6 +32,7 @@ struct Estimate {
 // stay distinct even when tied. Projection back to KCL sums them later.
 class Geometry {
     static constexpr double step = compact_step;
+    const Device* owner;
     string name;
     bool descriptor = false;
     vector<int> index;
@@ -82,7 +84,7 @@ public:
         : Geometry(c, d, width ? Field::Width : Field::Length, cache) {}
 
     Geometry(const Circuit& c, const Device& d, Field field, Cache& cache)
-        : name(d.name + "." + keys[static_cast<size_t>(field)]),
+        : owner(&d), name(d.name + "." + keys[static_cast<size_t>(field)]),
           index(d.pin.begin(),d.pin.end()) {
         const bool width = field == Field::Width;
         const bool shift = field == Field::Delvto;
@@ -196,7 +198,7 @@ public:
     }
 
     Geometry(const Circuit& c, const Device& d, size_t parameter)
-        : name(d.name + "." + d.osdi_binding->parameters.at(parameter).first),
+        : owner(&d), name(d.name + "." + d.osdi_binding->parameters.at(parameter).first),
           descriptor(true), stencil(std::make_shared<Stencil>()) {
         for (int k=0; k<5; ++k) {
             auto& cell = stencil->trial[k];
@@ -225,11 +227,11 @@ public:
     }
 
     void project(Estimate& sum, const Vec& lambda, double alpha,
-                 const Vec& downstream, double gain) const {
+                 const Vec& downstream, double gain, const DcOutput& out = {}) const {
         for (size_t i=0; i<index.size(); ++i) {
             long double l = get(lambda,index[i]);
             long double next = gain ? get(downstream,index[i]) : 0;
-            sum.add(-l,current[i]);
+            sum.add(out.direct(owner,i)-l,current[i]);
             sum.add(gain*next-alpha*l,charge[i]);
         }
     }

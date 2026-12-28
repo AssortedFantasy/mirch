@@ -1,5 +1,7 @@
 #include "parameter_gradient.hpp"
+#include "ac_gradient_grid.hpp"
 #include "cli.hpp"
+#include "ac_band.hpp"
 #include "deck_source.hpp"
 #include "geometry_domain.hpp"
 #include "gradient_cli.hpp"
@@ -27,7 +29,7 @@ std::optional<CheckedEdit> direct(const BoundCase& data) {
     const auto& p = data.parameter();
     const auto* sites = data.parameter_deck()->sites(input::lower(p.name));
     if (!sites || c.opt.analysis == Analysis::Tran || c.prebias ||
-        !c.nodeset.empty() || has_device_current(c)) return {};
+        !c.nodeset.empty() || (c.opt.analysis != Analysis::Op && has_device_current(c))) return {};
     for (const auto& d : c.devices) {
         switch (d.kind) {
         case Kind::R: case Kind::L: case Kind::C:
@@ -168,12 +170,15 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
     auto& center = data.circuit();
     if (center.queries.empty()) throw Error("E_SENSITIVITY","Request at least one measurement.");
     if ((center.opt.analysis != Analysis::Op && center.opt.analysis != Analysis::Tran &&
-         center.opt.analysis != Analysis::AC) || center.opt.projected() || center.opt.band.count)
-        throw Error("E_SENSITIVITY","Expected .op, single .ac or SDIRK2 .tran.");
+         center.opt.analysis != Analysis::AC) || center.opt.projected())
+        throw Error("E_SENSITIVITY","Expected .op, .ac or SDIRK2 .tran.");
     if (auto edit = direct(data)) {
         ExperimentLinks links;
         std::optional<bool> geometry;
         if (no_geometry) geometry = false;
+        if (center.opt.band.count)
+            return report_ac_gradients(center,geometry,&links,&*edit,false,false,id,human,verbose,
+                                       elaboration,stream_record,true);
         auto grad = sensitivity(center,false,geometry,&links,&*edit);
         if (verbose) std::cerr << "All uses of " << name << " are direct device substitutions. "
                                << grad.reverse.solves << " reverse solves.\n";
@@ -186,7 +191,16 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
     std::erase_if(set,[&](const auto& item){ return input::lower(item.first)==input::lower(name); });
     set.emplace_back(name,"");
     Direction direction;
-    std::array<Results,5> rows;
+    const auto& band = center.opt.band;
+    const size_t probes = center.queries.size();
+    // Keep one nominal report and five numbers per measurement. A trial
+    // needs its own bias, but only one linearization for the entire band.
+    // A scalar experiment goes through the same stencil with one point.
+    vector<AcPoint> points;
+    vector<Samples> samples;
+    std::optional<Error> failure;
+    double failed_hz = 0;
+    int linearizations = 0;
     RunStats work;
     Request request;
     request.strategy = Strategy::Generic;
@@ -197,15 +211,59 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
             set.back().second = literal.str();
             auto& c = k==2 ? center : deck.bind(set,in.asks);
             if (k!=2) {
+                auto& axis = c.opt.band;
+                if (band.count && !axis.count) {
+                    // A host --ac axis replaces a scalar analysis. The
+                    // deck binder itself does not see the host request.
+                    axis = band;
+                    c.opt.freq = band.start;
+                } else if (axis.count != band.count || axis.scale != band.scale ||
+                           axis.n != band.n || axis.start != band.start || axis.stop != band.stop) {
+                    throw Error("E_SENSITIVITY",name+" changes the AC grid. Use fixed frequencies.");
+                }
                 prepare_models(c);
                 direction.compare(center,c,k,no_geometry);
             }
             RunStats stats;
-            rows[k] = simulate(c,request,stats);
+            AcSeries series;
+            if (band.count) {
+                series = ac_sweep(c,stats,true);
+                linearizations += series.linearizations;
+            } else {
+                auto results = simulate(c,request,stats);
+                series.points.push_back({0,stats.method,stats.newton,std::move(results)});
+            }
             work.steps += stats.steps;
             work.rejected += stats.rejected;
             work.newton += stats.newton;
-            if (k==2) work.method = stats.method;
+            // No derivative exists after the earliest failed solve on any
+            // arm. A later arm may shorten the common prefix further.
+            if (series.failure && (!failure || series.points.size() < points.size())) {
+                const auto& e = *series.failure;
+                if (series.points.empty()) throw e;
+                failure.emplace(e.code,"At "+name+"="+literal.str()+" in parameter stencil: "+
+                                e.what(),e.dc);
+                failed_hz = series.failed_value;
+            }
+            if (k == 2) {
+                work.method = stats.method;
+                points = std::move(series.points);
+                samples.resize(points.size()*probes);
+            } else if (series.points.size() < points.size()) {
+                points.resize(series.points.size());
+                samples.resize(points.size()*probes);
+            }
+            for (size_t j=0; j<points.size(); ++j) {
+                auto& point = points[j];
+                const auto& trial = k==2 ? point : series.points[j];
+                if (k!=2) point.newton += trial.newton;
+                for (size_t i=0; i<probes; ++i) {
+                    auto& r = point.results.at(i);
+                    const auto& t = trial.results.at(i);
+                    if (r.status == "ok" && t.status != "ok") r.status = "stencil_"+t.status;
+                    samples[j*probes+i][k] = t.value;
+                }
+            }
         } catch (const Error& e) {
             if (k==2) throw;
             throw Error(e.code,"At "+name+"="+set.back().second+" in parameter stencil: "+e.what(),e.dc);
@@ -218,46 +276,43 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
             throw Error("E_SENSITIVITY",name+" has inconsistent slopes through "+key);
         fields.emplace(key,s.value);
     }
-    bool active = !fields.empty(), ok = true;
-    vector<Slope> gradients(center.queries.size());
-    for (size_t i=0; i<center.queries.size(); ++i) {
-        auto& r = rows[2][i];
-        if (r.status == "ok") {
-            Samples y;
-            for (int k=0; k<5; ++k) {
-                const auto& t = rows[k].at(i);
-                if (t.status != "ok") {
-                    r.status = "stencil_"+t.status;
-                    break;
-                }
-                y[k] = t.value;
-                active |= t.value != r.value;
-            }
+    bool active = !fields.empty(), ok = !failure;
+    vector<Slope> gradients(samples.size());
+    for (size_t j=0; j<points.size(); ++j) {
+        for (size_t i=0; i<probes; ++i) {
+            auto& r = points[j].results[i];
             if (r.status == "ok") {
-                gradients[i] = slope(y,h);
-                if (!gradients[i].resolved) r.status = "inconsistent_parameter_slopes";
+                const auto& y = samples[j*probes+i];
+                for (double x : y) active |= x != r.value;
+                auto& g = gradients[j*probes+i];
+                g = slope(y,h);
+                if (!g.resolved) r.status = "inconsistent_parameter_slopes";
             }
+            ok &= r.status == "ok";
         }
-        ok &= r.status == "ok";
     }
     if (ok && !active)
         throw Error("E_SENSITIVITY",name+" has no resolved change. Check downstream overrides or use a larger finite edit.");
 
+    if (failure)
+        std::cerr << id << ' ' << failure->code << " AC point " << points.size()+1 << " at "
+                  << std::setprecision(17) << failed_hz << " Hz " << failure->what() << '\n';
     std::ostringstream out;
     out << std::setprecision(17);
     if (human || verbose)
         (human ? out : static_cast<std::ostream&>(std::cerr))
             << "Total numerical derivative with respect to " << name << " at " << p.value
-            << ". Five independent solves with steps " << h << " and " << h/2 << ".\n";
+            << (band.count ? ". Five independent sweeps" : ". Five independent solves")
+            << " with steps " << h << " and " << h/2 << ".\n";
     if (!human) {
-        out << "{\"case\":" << json(id) << ",\"solve\":\"ok\",\"status\":" << json(ok?"ok":"incomplete")
+        out << "{\"case\":" << json(id) << ",\"solve\":" << json(failure?"failed":"ok")
+            << ",\"status\":" << json(failure?"failed":ok?"ok":"incomplete")
             << ",\"method\":" << json(work.method) << ",\"steps\":" << work.steps
             << ",\"rejected\":" << work.rejected << ",\"forward_newton\":" << work.newton
             << ",\"reverse_solves\":0,\"reverse_factors\":0,\"records\":0";
-        if (stream_record) {
-            out << R"(,"analysis":"sensitivity")";
-            if (!stream_record->empty()) out << R"(,"record":)" << *stream_record;
-        }
+        if (failure) out << R"(,"error":)" << json_error(*failure);
+        if (stream_record || band.count) out << R"(,"analysis":"sensitivity")";
+        if (stream_record && !stream_record->empty()) out << R"(,"record":)" << *stream_record;
         if (!elaboration.empty()) out << R"(,"elaboration":)" << json(elaboration);
         out << ",\"parameters\":{" << json(name) << ':' << p.value
             << "},\"derivative_scope\":{\"parameter\":\"native_parameter\","
@@ -274,27 +329,50 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
             out << (comma ? "," : "") << json(key) << ':' << json(value);
             comma = true;
         }
-        out << "},\"results\":{";
-    }
-    for (size_t i=0; i<center.queries.size(); ++i) {
-        const auto& q = center.queries[i];
-        const auto& r = rows[2][i];
-        if (human) {
-            out << q.name << "  ";
-            if (r.status != "ok") out << r.status;
-            else out << r.value << ' ' << r.unit << "  slope " << gradients[i].value;
-            out << '\n';
-        } else {
-            out << (i ? "," : "") << json(q.name) << ":{\"status\":" << json(r.status)
-                << ",\"unit\":" << json(r.unit);
-            if (r.status == "ok")
-                out << ",\"value\":" << r.value << ",\"derivatives\":{" << json(name)
-                    << ':' << gradients[i].value << "},\"stencil_disagreement\":" << gradients[i].discrepancy;
-            out << '}';
+        out << '}';
+        if (band.count) {
+            write_ac_axis(band,out);
+            if (failure)
+                out << R"(,"failed_point":)" << points.size()+1 << R"(,"failed_value":)" << failed_hz;
+            out << R"(,"points":[)";
         }
     }
-    if (!human) out << "}}\n";
-    std::cout << out.str();
+    for (size_t j=0; j<points.size(); ++j) {
+        const auto& point = points[j];
+        if (band.count) {
+            if (human) out << point.value << " Hz\n";
+            else out << (j ? "," : "") << R"({"value":)" << point.value << R"(,"method":)" << json(point.method)
+                     << R"(,"newton":)" << point.newton << R"(,"reverse_solves":0,"reverse_factors":0)";
+        }
+        if (!human) out << R"(,"results":{)";
+        for (size_t i=0; i<probes; ++i) {
+            const auto& q = center.queries[i];
+            const auto& r = point.results[i];
+            const auto& g = gradients[j*probes+i];
+            if (human) {
+                out << q.name << "  ";
+                if (r.status != "ok") out << r.status;
+                else out << r.value << ' ' << r.unit << "  slope " << g.value;
+                out << '\n';
+            } else {
+                out << (i ? "," : "") << json(q.name) << R"(:{"status":)" << json(r.status)
+                    << R"(,"unit":)" << json(r.unit);
+                if (r.status == "ok")
+                    out << R"(,"value":)" << r.value << R"(,"derivatives":{)" << json(name)
+                        << ':' << g.value << R"(},"stencil_disagreement":)" << g.discrepancy;
+                out << '}';
+            }
+        }
+        if (!human) out << "}}";
+    }
+    if (!human) {
+        if (band.count)
+            out << R"(]},"stats":{"method":"ac-sweep","points":)" << points.size()
+                << R"(,"linearizations":)" << linearizations << R"(,"newton":)" << work.newton
+                << R"(,"reverse_solves":0,"reverse_factors":0}})";
+        out << '\n';
+    }
+    std::cout << out.view();
     return ok;
 }
 } // namespace mirch

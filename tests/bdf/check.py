@@ -135,28 +135,56 @@ Mp y rail rail rail p
 deficit = -2*math.expm1(-.5)
 final = 1-deficit*math.exp(-2)
 # Split each device into 32 parallel copies, keeping the total gate
-# capacitance constant. Small networks and tight controls stay on SDIRK2.
-run(driven, method="sdirk2")
+# capacitance constant. Device count does not select a different solver.
+small = driven
+single = run(small)
 driven = driven.replace("cgd=.5p", "cgd=15.625f")
 for line in ("Mn y 0 0 0 n", "Mp y rail rail rail p"):
     driven = driven.replace(line, "\n".join(line[:2]+str(i)+line[2:] for i in range(32)))
-run(driven, "tran.rtol=1e-6", method="sdirk2")
-run(driven, "tran.atol=1e-9", method="sdirk2")
+run(driven, "tran.rtol=1e-6")
+run(driven, "tran.atol=1e-9")
 ordinary = run(driven)
 assert "CMOS" in ordinary["stats"]["dispatch"]
 assert ordinary["results"] == run(driven, "tran.method=bdf")["results"]
 assert ordinary["results"] == run(driven, "--profile")["results"]
-for row in (ordinary, run(driven, "tran.method=sdirk2", method="sdirk2")):
+for row in (single, ordinary, run(driven, "tran.method=sdirk2", method="sdirk2")):
     check(row, "edge", 1e-9 + 2e-9*math.log(2*deficit), 2e-14)
     check(row, "end", final, 2e-6)
     check(row, "feed", .5e-12*final, 2e-18)
 
-# Preserve the current-driven startup path even when a voltage source
-# also moves. Weak differential kicks can seed a regenerative mode.
-kick = "Iseed 0 y pwl(0 0 .1p 1n .2p 0)\n" + driven
-injected = run(kick, method="sdirk2")
-assert "current injection" in injected["stats"]["dispatch"]
-assert injected["results"] == run(kick, "tran.method=sdirk2", method="sdirk2")["results"]
+# With R=1 kOhm, an injected 1 mA ramp and a grounded resistor
+# are the Norton equivalent of the voltage ramp and series resistor.
+current = small.replace("Vin in 0 pwl(0 0 1n 1)\nRin in y",
+                        "Iin 0 y pwl(0 0 1n 1m)\nRin 0 y")
+check(run(current), "edge", 1e-9 + 2e-9*math.log(2*deficit), 2e-14)
+kick = "Iseed 0 y pwl(0 0 .1p 1n .2p 0)\n" + small
+assert run(kick)["results"] == run(kick, "tran.method=bdf")["results"]
+
+# Add high-impedance observers, leaving the original pole untouched.
+# The behavior, dependent sources and junction must all be evaluated.
+for parts in ("""Ecopy out 0 y 0 1
+Dclamp 0 out clamp
+.model clamp d(is=1f cjo=5f rs=1)""",
+              """Ecopy out 0 y 0 1
+Jload out 0 0 field
+.model field njf(vto=-1 beta=300u cgd=2f cgs=2f)
+Qload out 0 0 bipolar
+.model bipolar npn(is=1f cjc=5f)""",
+              "Bcopy out 0 v={v(y)}\nRout out 0 1k",
+              "Gcopy 0 out y 0 1m\nRout out 0 1k",
+              """Gcopy 0 tap y 0 1m
+Vsense tap 0 0
+Fcopy 0 out Vsense 1
+Rout out 0 1k
+Hcopy replica 0 Vsense 1k
+Rtest replica 0 1k"""):
+    deck = small + parts + "\n.measure copied v(out) at=5n\n"
+    check(run(deck), "copied", final, 2e-6)
+
+# Sinusoidal steady forcing with zero initial capacitor voltage.
+# tau*omega=1 gives y(t)=(sin(wt)-cos(wt)+exp(-wt))/2.
+sinusoid = small.replace("pwl(0 0 1n 1)", "sin(0 1 79577471.54594767)")
+check(run(sinusoid), "end", .5*(math.sin(2.5)-math.cos(2.5)+math.exp(-2.5)), 2e-6)
 
 # A step cap belongs to the chosen method. Surface the failure.
 failure = subprocess.run([EXE, "-"], text=True, capture_output=True, timeout=5,
@@ -164,10 +192,10 @@ failure = subprocess.run([EXE, "-"], text=True, capture_output=True, timeout=5,
 error = json.loads(failure.stdout)["error"]
 assert failure.returncode and error["code"] == "E_STEPS" and "BDF" in error["message"], error
 
-# A package coil on a Level 1 path, a latched switch and a delayed line
-# each require distinct safeguards. Do not select BDF for these cases.
+# A package coil uses the winding guard. Actual switches and delayed
+# lines require event location and propagation history respectively.
 coil = driven.replace("Rin in y", "Llead in mid 1n\nRin mid y")
-run(coil, method="sdirk2")
+check(run(coil), "end", run(coil, "tran.method=sdirk2", method="sdirk2")["results"]["end"]["value"], 2e-6)
 relay = driven.replace("Rin in y 1k", "S1 in y rail 0 onoff\n.model onoff sw(ron=1k roff=1Meg vt=.5)")
 run(relay, method="sdirk2")
 assert run(relay, "tran.method=bdf", status="failed") == "E_OPTION"

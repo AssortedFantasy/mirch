@@ -7,11 +7,13 @@ namespace mirch {
 
 class Meter {
     const Circuit& circuit;
+    const class MosSamples* mos = nullptr;
     Vec last, compensation;
     // Only the new reductions need these accumulators. In particular a
     // finite RMS may have squares far outside the binary64 range.
     vector<long double> squares;
     Vec peaks;
+    vector<struct PowerCurve> powers;
     std::unique_ptr<class CapacitorCurrents> capacitors;
     struct ChargeWindow { long double previous = 0, start = 0; };
     vector<ChargeWindow> charge;
@@ -72,6 +74,7 @@ class Meter {
 public:
     explicit Meter(const Circuit&, struct Stats* = nullptr, const vector<int>& trace = {});
     ~Meter();
+    void observe(const MosSamples& samples) { mos = &samples; }
     // Optional stage means replace trapezoids for complete branch-current integrals.
     void sample(double t, const Vec& x, const Vec* mean_currents = nullptr);
     void jump(double t, const Vec& right);

@@ -18,7 +18,7 @@ inline bool bind_current(Query& q, const Circuit& c, int device, Analysis analys
     q.current = true;
     q.index = d.branch;
     if (q.index >= 0) return true;
-    if (analysis == Analysis::Op && mos_drain(d)) {
+    if (mos_drain(d) && (analysis == Analysis::Op || analysis == Analysis::AC || analysis == Analysis::Tran)) {
         q.device_current = device;
         return true;
     }

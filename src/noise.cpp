@@ -2,6 +2,8 @@
 #include "noise_devices.hpp"
 #include "compact_noise.hpp"
 #include "dc.hpp"
+#include "mos_probe.hpp"
+#include "probe.hpp"
 #include "analysis.hpp"
 #include "stamp.hpp"
 #include "noise_gain.hpp"
@@ -37,8 +39,49 @@ Complex read_ac(const Vec& u, int k) {
     return k < 0 ? Complex{} : Complex{u[2*k], u[2*k+1]};
 }
 
+// Linear part of the observation y = c^T x + d. The direct generator
+// current d is added during projection, before squaring the amplitude.
+struct Observation {
+    Query ends; // endpoints for the open-lead proof in reciprocal networks
+    Entries df, dq;
+
+    Observation(const Query& q, const Circuit& c, const Vec& bias, const DCNodes* wide)
+        : ends(q) {
+        if (q.device_current < 0) {
+            df = {{0,q.index,1},{0,q.negative,-1}};
+            return;
+        }
+        const auto& d = c.devices[q.device_current];
+        auto [a,b,cp,cn] = d.pin;
+        if (mos_drain(d)) {
+            auto point = mos_point(c,d,bias,wide);
+            df = std::move(point.df);
+            dq = std::move(point.dq);
+            return;
+        }
+        ends.index = a;
+        ends.negative = b;
+        if (d.kind == Kind::R)
+            df = {{0,a,1/d.value},{0,b,-1/d.value}};
+        else if (d.kind == Kind::G)
+            df = {{0,cp,d.value},{0,cn,-d.value}};
+        else if (d.kind == Kind::C || voltage_cap(d)) {
+            double drop = wide ? wide->drop(a,b) : get(bias,a)-get(bias,b);
+            double cap = d.kind == Kind::C ? d.value : differential_cap(d,drop);
+            dq = {{0,a,cap},{0,b,-cap}};
+        } else throw Error("E_NOISE_PROBE", q.name+" has no device noise current law");
+    }
+
+    Vec rhs(int size, double omega) const {
+        Vec v(2*size);
+        for (auto [i,j,g] : df) if (i==0 && j>=0) v[2*j] += g;
+        for (auto [i,j,c] : dq) if (i==0 && j>=0) v[2*j+1] += omega*c;
+        return v;
+    }
+};
+
 struct Thermal {
-    int p, n;
+    const Device* device;
     long double psd;
 };
 
@@ -50,6 +93,10 @@ void check_port(const Circuit& c, const Device& input, const Device& r,
     int p=input.pin[0], n=input.pin[1], a=r.pin[0], b=r.pin[1];
     bool parallel=(p==a && n==b) || (p==b && n==a);
     if (input.kind==Kind::I) {
+        for (const auto& q : probes)
+            if (q.device_current >= 0 && size_t(q.device_current) < c.devices.size() &&
+                &c.devices[q.device_current] == &r)
+                throw Error("E_NOISE_SOURCE", q.name+" directly observes the parallel source noise");
         if (!parallel || p==n)
             throw Error("E_NOISE_SOURCE",r.name+" must be in parallel with "+input.name);
         return;
@@ -77,6 +124,12 @@ struct Sources {
     vector<Thermal> thermal;
     vector<CurrentNoise> extra;
     vector<const Device*> modeled;
+    // Extra coordinates exist only while evaluating generator paths. Each
+    // aliases the DC potential of one observed device's first terminal.
+    // A compact spectrum may retain a reference to the aliased device.
+    int first_alias = 0;
+    vector<Device> aliases;
+    vector<const Device*> terminals;
     bool biased = false;
     size_t source_index = std::numeric_limits<size_t>::max();
     long double source_input_psd = 0;
@@ -126,7 +179,7 @@ struct Sources {
                 }
                 double kelvin = req.resistor_kelvin.value_or(d.model.basic().passive.celsius(c.opt.temp_c)+273.15);
                 if (kelvin != report.resistor_kelvin) report.local_kelvin.emplace_back(d.name, kelvin);
-                thermal.push_back({d.pin[0], d.pin[1], 4*1.380649e-23L*kelvin/d.value});
+                thermal.push_back({&d, 4*1.380649e-23L*kelvin/d.value});
                 report.sources.push_back(d.name);
                 break;
             }
@@ -167,10 +220,42 @@ struct Sources {
         extra = req.injections;
         report.device_kelvin = c.opt.temp_c + 273.15;
         std::set<string> laws;
+        std::unordered_set<const Device*> observed;
+        for (const auto& q : req.observations.empty() ? c.queries : req.observations)
+            if (q.device_current >= 0) observed.insert(&c.devices[q.device_current]);
+        first_alias = c.size();
+        aliases.reserve(observed.size());
+        Vec extended;
+        DCNodes precise;
         for (auto dev : modeled) {
+            // Separate the terminal before projection, even for tied pins
+            // or a grounded drain. Only generator evaluation sees this
+            // alias. The bias and the noise matrix retain their original size.
+            bool split = observed.contains(dev) && (mos_drain(*dev) || dev->kind == Kind::R);
+            if (split) {
+                if (aliases.empty()) {
+                    extended = bias;
+                    if (wide) {
+                        precise = *wide;
+                        // Wide DC stores node voltages only. Skip the MNA
+                        // branch block to use the same terminal indices.
+                        precise.v.resize(extended.size());
+                    }
+                }
+                if (extended.size() >= size_t(std::numeric_limits<int>::max()))
+                    throw Error("E_NOISE_RANGE", "Too many observed terminals");
+                int pin = dev->pin[0];
+                terminals.push_back(dev);
+                auto& local = aliases.emplace_back(*dev);
+                local.pin[0] = int(extended.size());
+                extended.push_back(get(bias,pin));
+                if (wide) precise.v.push_back(wide->wide_drop(pin,-1));
+                dev = &local;
+            }
             string law = "custom";
             auto generators = req.model ? req.model(*dev,bias)
-                : device_noise(*dev,bias,wide,c.opt.temp_c,report.hz.front(),law,req.junction_shot);
+                : device_noise(*dev,split ? extended : bias,split && wide ? &precise : wide,
+                               c.opt.temp_c,report.hz.front(),law,req.junction_shot);
             if (req.model && generators.empty())
                 throw Error("E_NOISE_MODEL", dev->name + " has no noise law");
             laws.insert(law);
@@ -185,7 +270,7 @@ struct Sources {
             // Built-in devices may also excite an internal KVL equation
             // (e.g. 4kTR in series with a junction). Caller-supplied
             // noise paths remain strictly node-to-node currents.
-            const int rows = req.model || index < req.injections.size() ? c.nodes : c.size();
+            const int rows = req.model || index < req.injections.size() ? c.nodes : first_alias+int(aliases.size());
             ++index;
             if (!s.psd || s.name.empty() || !names.insert(req.key(s.name)).second || s.branches.empty())
                 throw Error("E_NOISE_SOURCE", "Incomplete or duplicate noise source " + s.name);
@@ -224,8 +309,23 @@ struct Sources {
     }
 
     NoisePoint project(const Vec& z, const Vec& densities, bool detail, long double scale,
-                       vector<Complex>* amplitudes) const {
-        auto current = [&](int p,int n) { return read_ac(z,n) - read_ac(z,p); };
+                       vector<Complex>* amplitudes, const Device* observed) const {
+        // A current generator p -> n contributes z[n] - z[p]. At its
+        // own measured terminal it also contributes +1 at p or -1 at n.
+        auto current = [&](int p,int n) {
+            long double direct = 0;
+            if (p >= first_alias) {
+                const auto* dev = terminals[p-first_alias];
+                p = dev->pin[0];
+                if (dev == observed) ++direct;
+            }
+            if (n >= first_alias) {
+                const auto* dev = terminals[n-first_alias];
+                n = dev->pin[0];
+                if (dev == observed) --direct;
+            }
+            return (read_ac(z,n) - read_ac(z,p)) + direct;
+        };
         Complex h = signal(z);
         NoisePoint point;
         point.gain = {represent(h.real(),"Real gain"), represent(h.imag(),"Imaginary gain")};
@@ -240,7 +340,8 @@ struct Sources {
         };
         for (size_t i=0;i<thermal.size();++i) {
             const auto& r=thermal[i];
-            add(r.psd,current(r.p,r.n),i==source_index);
+            const auto& pin = r.device->pin;
+            add(r.psd,current(pin[0],pin[1]) + (r.device==observed ? 1.L : 0.L),i==source_index);
         }
         for (size_t k=0;k<extra.size();++k) {
             Complex transfer{};
@@ -336,7 +437,7 @@ struct CrossSpectra {
 
 // Recheck A^T z = probe using differences before multiplication. The solver's
 // matrix residual alone can hide missing currents behind near-short stamps.
-long double verify(const Circuit& c, double omega, const Query& q, const Vec& z,
+long double verify(const Circuit& c, double omega, const Vec& rhs, const Vec& z,
                    const Device& drive) {
     struct Node { Complex sum{}; long double scale=0; bool linear=true; };
     vector<Node> rows(c.nodes);
@@ -346,7 +447,7 @@ long double verify(const Circuit& c, double omega, const Query& q, const Vec& z,
         rows[k].scale += std::abs(v);
     };
     auto pair = [&](int p,int n,Complex v) { add(p,v); add(n,-v); };
-    if (!q.current) pair(q.index,q.negative,-1);
+    for (int i=0;i<c.nodes;++i) add(i,-read_ac(rhs,i));
     for (const auto& d : c.devices) {
         auto [p,n,cp,cn] = d.pin;
         Complex v = read_ac(z,p) - read_ac(z,n);
@@ -473,10 +574,11 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
     const auto& probes = req.observations.empty() ? c.queries : req.observations;
     if (probes.empty()) throw Error("E_NOISE_PROBE", "Specify at least one noise observation");
     for (const auto& q : probes) {
-        if (q.device_current >= 0)
-            throw Error("E_NOISE_PROBE", q.name + " needs a device noise current. "
-                        "Use a series 0 V source and probe its branch.");
-        bool valid = q.current ? q.index >= c.nodes && q.index < c.size() && q.negative == -1
+        if (q.device_current >= 0 && req.model)
+            throw Error("E_NOISE_PROBE", q.name+" needs terminal paths from a built-in noise law");
+        bool valid = q.device_current >= 0 ? q.current && q.index == -1 && q.negative == -1 &&
+                            q.current_copies == 1 && size_t(q.device_current) < c.devices.size()
+                     : q.current ? q.index >= c.nodes && q.index < c.size() && q.negative == -1
                               : q.index >= -1 && q.index < c.nodes &&
                                 q.negative >= -1 && q.negative < c.nodes;
         if (!valid) throw Error("E_NOISE_PROBE", "Invalid noise observation " + q.name);
@@ -488,7 +590,10 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
     CrossSpectra cross(req,report);
     DCNodes wide;
     Vec bias = sources.biased ? op_refined(c,stats,wide) : Vec(c.size());
-    sources.attach(c,req,bias,wide.v.empty() ? nullptr : &wide,report);
+    const auto* precise = wide.v.empty() ? nullptr : &wide;
+    sources.attach(c,req,bias,precise,report);
+    vector<Observation> observations;
+    for (const auto& q : probes) observations.emplace_back(q,c,bias,precise);
     System system;
     if (wide.v.empty()) stamp(c,bias,0,system);
     else {
@@ -518,12 +623,11 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
         long double norm=rc && !reference ? charge_norm(c,x) : 0;
         for (size_t k=0;k<probes.size();++k) {
             const auto& q = probes[k];
-            Vec z(2*c.size());
-            if (q.index >= 0) z[2*q.index] += 1;
-            if (q.negative >= 0) z[2*q.negative] -= 1;
+            auto rhs = observations[k].rhs(c.size(),omega);
+            Vec z=rhs;
             solve.solve(matrix,z,stats);
-            leads.restore(q,z);
-            auto scale = std::max(verify(c,omega,q,z,*sources.input),guard.scale(matrix,q,x,z));
+            leads.restore(observations[k].ends,z);
+            auto scale = std::max(verify(c,omega,rhs,z,*sources.input),guard.scale(rhs,x,z));
             auto& trace=report.traces[k];
             if (reference) {
                 auto gain=sources.signal(z);
@@ -531,8 +635,14 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
                 continue;
             }
             auto& points=trace.points;
-            points.push_back(sources.project(z,density,req.contributors,scale,cross.retain(k)));
-            if (rc) intervals[k].add(Complex(points.back().gain),omega,norm,charge_norm(c,z));
+            const Device* observed = q.device_current >= 0 ? &c.devices[q.device_current] : nullptr;
+            points.push_back(sources.project(z,density,req.contributors,scale,cross.retain(k),observed));
+            if (rc) {
+                // The RC chord bound assumes a constant observation row.
+                // Remove the positive factor omega from a capacitor current.
+                long double factor = observed && observed->kind == Kind::C ? omega : 1.;
+                intervals[k].add(Complex(points.back().gain)/factor,omega,norm,charge_norm(c,z)/factor);
+            }
         }
     };
     for (double f : report.hz) {

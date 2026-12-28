@@ -1,4 +1,5 @@
 #include "transient_feedback.hpp"
+#include "feedback_graph.hpp"
 
 #include <cassert>
 #include <cmath>
@@ -13,6 +14,28 @@ Device element(Kind kind, int p, int n, int u = -1, int v = -1) {
     d.kind = kind;
     d.pin = {p,n,u,v};
     return d;
+}
+
+void reachability() {
+    // Independent transitive closure on every directed four-node graph.
+    for (int mask=0; mask<(1<<12); ++mask) {
+        vector<vector<int>> edges(4);
+        bool path[4][4]{};
+        int bit=0;
+        for (int i=0; i<4; ++i) for (int j=0; j<4; ++j) {
+            if (i==j) path[i][j]=true;
+            else if (mask & (1<<bit++)) {
+                edges[i].push_back(j);
+                path[i][j]=true;
+            }
+        }
+        auto label=feedback_components(edges);
+        for (int k=0; k<4; ++k)
+            for (int i=0; i<4; ++i) for (int j=0; j<4; ++j)
+                path[i][j] |= path[i][k] && path[k][j];
+        for (int i=0; i<4; ++i) for (int j=0; j<4; ++j)
+            assert((label[i]==label[j]) == (path[i][j] && path[j][i]));
+    }
 }
 
 void controllers() {
@@ -40,6 +63,17 @@ void controllers() {
     assert(guard.check({0,1,zero,first,last,zero,false},0) == 0);
     last[1] += .001;
     assert(guard.check({0,1,zero,first,last,zero,false},0) > 1);
+
+    // A floating voltage offset can close a feedback path in either
+    // direction. Numbering the control first must not hide the loop.
+    auto offset = element(Kind::V,0,1);
+    offset.branch = 2;
+    for (int i : {0,1}) {
+        c.devices = {element(Kind::G,1-i,-1,i)};
+        assert(!Feedback(c,true,false).active());
+        c.devices.push_back(offset);
+        assert(Feedback(c,true,false).active());
+    }
 }
 
 void local_drive() {
@@ -111,6 +145,7 @@ void history() {
 } // namespace
 
 int main() {
+    reachability();
     controllers();
     local_drive();
     history();

@@ -44,6 +44,9 @@ struct BiasSolution {
 // Signed current into the external drain at an already solved bias.
 double dc_drain_current(const Circuit&, const Device&, const Vec&, const DCNodes*);
 
+// Sum power into the external electrical terminals at the solved bias.
+double dc_device_power(const Circuit&, const Device&, const Vec&, const DCNodes*);
+
 bool bipolar_contact(const Device&);
 int bias_cli(int argc, char** argv, string& module);
 

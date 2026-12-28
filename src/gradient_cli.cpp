@@ -1,4 +1,6 @@
 #include "gradient_cli.hpp"
+#include "ac_gradient_grid.hpp"
+#include "ac_band.hpp"
 #include "error.hpp"
 #include "cli.hpp"
 
@@ -74,11 +76,45 @@ void complete_gradients(Circuit& c, Sensitivity& s) {
     }
 }
 
-bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
+static void write_gradient_results(std::ostream& out, const Circuit& c, const Sensitivity& s,
+                                   const vector<size_t>& fields) {
+    for (size_t i=0; i<c.queries.size(); ++i) {
+        const auto& r = s.values.at(i);
+        out << (i ? "," : "") << json(c.queries[i].name)
+            << ":{\"status\":" << json(r.status) << ",\"unit\":" << json(r.unit);
+        if (r.extremum_at >= 0) {
+            out << ",\"extremum_at\":" << r.extremum_at;
+            if (r.status == "ok")
+                out << ",\"extremum_bracket\":[" << r.sampling[0].begin << ',' << r.sampling[0].end << ']';
+        }
+        if (r.status == "ok") {
+            out << ",\"value\":" << r.value;
+            auto emit = [&](const string& key, const Vec& row) {
+                out << "," << json(key) << ":{";
+                for (size_t j : fields)
+                    out << (j==fields.front() ? "" : ",") << json(s.parameters[j]) << ':' << row.at(j);
+                out << '}';
+            };
+            emit("derivatives",s.gradients.at(i));
+            if (!s.fixed_gradients.empty()) emit("fixed_experiment_derivatives",s.fixed_gradients.at(i));
+            if (c.opt.analysis == Analysis::AC && i < s.freq_gradients.size() &&
+                std::isfinite(s.freq_gradients[i]))
+                out << ",\"frequency_derivative\":" << s.freq_gradients[i];
+        }
+        out << '}';
+    }
+}
+
+static bool report(const Circuit& c, const Sensitivity& s, const string& id,
                       bool human, bool widths_only, bool geometry,
-                      const string& elaboration, const string* stream_record, bool native_parameter) {
-    const bool ok = std::all_of(s.values.begin(),s.values.end(),
-                                [](const Result& r){return r.status=="ok";});
+                      const string& elaboration, const string* stream_record, bool native_parameter,
+                      const AcGradientGrid* grid) {
+    auto complete = [](const Sensitivity& point) {
+        return std::all_of(point.values.begin(),point.values.end(),
+                           [](const Result& r){return r.status=="ok";});
+    };
+    const bool failed = grid && grid->failure;
+    const bool ok = !failed && (grid ? std::all_of(grid->points.begin(),grid->points.end(),complete) : complete(s));
     vector<size_t> fields;
     vector<const Device*> active_bins;
     for (size_t i=0; i<s.nominal.size(); ++i)
@@ -204,16 +240,18 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
         return ok;
     }
     std::ostringstream out;
-    out << std::setprecision(17) << "{\"case\":" << json(id) << ",\"solve\":\"ok\",\"status\":"
-        << json(ok ? "ok" : "incomplete") << ",\"method\":" << json(s.forward.method)
-        << ",\"steps\":" << s.forward.steps << ",\"rejected\":" << s.forward.rejected
-        << ",\"records\":" << s.records << ",\"forward_newton\":" << s.forward.newton
-        << ",\"reverse_solves\":" << s.reverse.solves
-        << ",\"reverse_factors\":" << s.reverse.factors;
-    if (stream_record) {
-        out << R"(,"analysis":"sensitivity")";
-        if (!stream_record->empty()) out << R"(,"record":)" << *stream_record;
-    }
+    out << std::setprecision(17) << R"({"case":)" << json(id)
+        << R"(,"solve":)" << json(failed ? "failed" : "ok")
+        << R"(,"status":)" << json(failed ? "failed" : ok ? "ok" : "incomplete")
+        << R"(,"method":)" << json(grid ? "ac-sweep" : s.forward.method)
+        << R"(,"steps":)" << s.forward.steps << R"(,"rejected":)" << s.forward.rejected
+        << R"(,"records":)" << (grid ? grid->points.size() : s.records)
+        << R"(,"forward_newton":)" << (grid ? grid->newton : s.forward.newton)
+        << R"(,"reverse_solves":)" << (grid ? grid->reverse_solves : s.reverse.solves)
+        << R"(,"reverse_factors":)" << (grid ? grid->reverse_factors : s.reverse.factors);
+    if (failed) out << R"(,"error":)" << json_error(*grid->failure);
+    if (grid || stream_record) out << R"(,"analysis":"sensitivity")";
+    if (stream_record && !stream_record->empty()) out << R"(,"record":)" << *stream_record;
     if (!elaboration.empty()) out << ",\"elaboration\":" << json(elaboration);
     if (!s.refused_geometry.empty()) {
         out << ",\"refused_geometry\":{";
@@ -271,33 +309,67 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
     out << "],\"parameters\":{";
     for (size_t j : fields)
         out << (j==fields.front() ? "" : ",") << json(s.parameters[j]) << ':' << s.nominal[j];
-    out << "},\"results\":{";
-    for (size_t i=0; i<c.queries.size(); ++i) {
-        const auto& r = s.values.at(i);
-        out << (i ? "," : "") << json(c.queries[i].name)
-            << ":{\"status\":" << json(r.status) << ",\"unit\":" << json(r.unit);
-        if (r.extremum_at >= 0) {
-            out << ",\"extremum_at\":" << r.extremum_at;
-            if (r.status == "ok")
-                out << ",\"extremum_bracket\":[" << r.sampling[0].begin << ',' << r.sampling[0].end << ']';
+    out << '}';
+    if (grid) {
+        out << R"(,"stats":{"method":"ac-sweep","linearizations":1,"points":)" << grid->points.size()
+            << R"(,"newton":)" << grid->newton
+            << R"(,"reverse_solves":)" << grid->reverse_solves
+            << R"(,"reverse_factors":)" << grid->reverse_factors << '}';
+        write_ac_axis(c.opt.band,out);
+        if (failed) out << R"(,"failed_point":)" << grid->points.size()+1
+                        << R"(,"failed_value":)" << grid->hz.at(grid->points.size());
+        out << R"(,"points":[)";
+        for (size_t i=0; i<grid->points.size(); ++i) {
+            const auto& point = grid->points[i];
+            out << (i ? "," : "") << R"({"value":)" << grid->hz[i]
+                << R"(,"method":)" << json(point.forward.method)
+                << R"(,"newton":)" << point.forward.newton
+                << R"(,"reverse_solves":)" << point.reverse.solves
+                << R"(,"reverse_factors":)" << point.reverse.factors
+                << R"(,"results":{)";
+            write_gradient_results(out,c,point,fields);
+            out << "}}";
         }
-        if (r.status == "ok") {
-            out << ",\"value\":" << r.value;
-            auto emit = [&](const string& key, const Vec& row) {
-                out << "," << json(key) << ":{";
-                for (size_t j : fields)
-                    out << (j==fields.front() ? "" : ",") << json(s.parameters[j]) << ':' << row.at(j);
-                out << '}';
-            };
-            emit("derivatives",s.gradients.at(i));
-            if (!s.fixed_gradients.empty()) emit("fixed_experiment_derivatives",s.fixed_gradients.at(i));
-            if (c.opt.analysis == Analysis::AC && i < s.freq_gradients.size() &&
-                std::isfinite(s.freq_gradients[i]))
-                out << ",\"frequency_derivative\":" << s.freq_gradients[i];
-        }
-        out << '}';
+        out << ']';
+    } else {
+        out << R"(,"results":{)";
+        write_gradient_results(out,c,s,fields);
     }
     std::cout << out.str() << "}}\n";
     return ok;
+}
+
+bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
+                      bool human, bool widths_only, bool geometry,
+                      const string& elaboration, const string* stream_record, bool native_parameter) {
+    return report(c,s,id,human,widths_only,geometry,elaboration,stream_record,native_parameter,nullptr);
+}
+
+bool report_ac_gradients(Circuit& c, std::optional<bool> geometry, const ExperimentLinks* links,
+                         const CheckedEdit* edit, bool delvto, bool checked, const string& id,
+                         bool human, bool explain, const string& elaboration, const string* record,
+                         bool native_parameter) {
+    auto grid = ac_gradient_grid(c,geometry,links,edit,delvto);
+    if (grid.failure)
+        std::cerr << id << " " << grid.failure->code << " AC sensitivity point " << grid.points.size()+1
+                  << " at " << std::setprecision(17) << grid.hz.at(grid.points.size())
+                  << " Hz " << grid.failure->what() << '\n';
+    if (explain)
+        std::cerr << "One bias linearization for " << grid.points.size() << " frequencies, "
+                  << grid.newton << " Newton iterations and " << grid.reverse_solves << " reverse solves.\n";
+    bool ok = !grid.failure;
+    for (size_t i=0; i<grid.points.size(); ++i) {
+        auto& point = grid.points[i];
+        point.checked = checked;
+        complete_gradients(c,point);
+        if (human) {
+            std::cout << "AC sensitivity at " << std::setprecision(17) << grid.hz[i] << " Hz\n";
+            ok &= report_gradients(c,point,id,true,false,geometry.value_or(false),
+                                   elaboration,record,native_parameter);
+        }
+    }
+    if (human) return ok;
+    return report(c,grid.points.front(),id,false,false,geometry.value_or(false),
+                  elaboration,record,native_parameter,&grid);
 }
 } // namespace mirch

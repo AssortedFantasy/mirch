@@ -224,6 +224,12 @@ bool independent(const Circuit& c, const Evaluate& evaluate, Results& out, RunSt
         });
         Stats work;
         auto results = solve(work);
+        if (!work.dc_floating.empty()) {
+            variables.each(group,[&](int i) {
+                if (std::binary_search(work.dc_floating.begin(),work.dc_floating.end(),map(i)))
+                    total.dc_floating.push_back(i);
+            });
+        }
         total.neutral_stack.insert(total.neutral_stack.end(),
                                    work.neutral_stack.begin(),work.neutral_stack.end());
         size_t j = 0;

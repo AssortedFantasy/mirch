@@ -1,18 +1,22 @@
 // Variable-step BDF on terminal charge, developed in lab/bdf.
 #include "bdf.hpp"
+#include "stack_charge.hpp"
 #include "profile.hpp"
 #include "level1_bias.hpp"
 #include "prebias.hpp"
 #include "probe.hpp"
+#include "mos_steps.hpp"
 #include "corner.hpp"
 #include "dc.hpp"
 #include "dc_balance.hpp"
 #include "device_plan.hpp"
 #include "meter.hpp"
 #include "nodal_linear.hpp"
+#include "node_groups.hpp"
 #include "regeneration.hpp"
 #include "sine.hpp"
 #include "transient_feedback.hpp"
+#include "feedback_graph.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -32,11 +36,17 @@ string number(double x) {
 }
 
 struct Port { double current, charge; };
+struct MosState {
+    MosPoint point;
+    MosPoint::Pins rate{};
+    double current(int k) const { return point.f[k]+rate[k]; }
+};
 struct Point {
     double t;
     Vec x, q, tail;
     vector<Port> ports;
     Vec flow;
+    vector<MosState> mos;
 };
 
 // Time nodes relative to the proposed endpoint, in units of the new h.
@@ -115,11 +125,31 @@ struct Observations {
         long double integral = 0;
         int segments = 0;
         const Device* capacitor = nullptr;
+        int mos = -1;
+        bool drain_area = false;
     };
     const Circuit& c;
     vector<Signal> signals;
+    vector<const Device*> transistors;
     explicit Observations(const Circuit& c) : c(c) {
         vector<vector<std::pair<int,int>>> graph(c.nodes);
+        // An isolated capacitive load gives the exact integral from
+        // endpoint charge. Prefer that side of a floating sensor over
+        // a nonlinear driver's integrated KCL, in either orientation.
+        vector<bool> other(c.nodes), load(c.nodes);
+        for (const auto& d : c.devices) {
+            if (d.kind == Kind::V || d.kind == Kind::E || d.kind == Kind::H) continue;
+            if (capacitor_device(d)) {
+                for (int pin : {d.pin[0],d.pin[1]}) if (pin >= 0) load[pin]=true;
+                continue;
+            }
+            auto mark = [&](int pin) { if (pin>=0 && pin<c.nodes) other[pin]=true; };
+            for (int pin : d.pin) mark(pin);
+            if (d.physics) for (int pin : d.physics->resolved_pins) mark(pin);
+#ifdef MIRCH_OSDI
+            if (d.osdi_binding) for (int pin : d.osdi_binding->pins) mark(pin);
+#endif
+        }
         vector<const Device*> constraint(c.size());
         for (const auto& d : c.devices)
             if (d.kind==Kind::V || d.kind==Kind::E || d.kind==Kind::H) {
@@ -133,12 +163,20 @@ struct Observations {
             if (!q.current) continue;
             if (q.device_current>=0 && capacitor_device(c.devices[q.device_current])) {
                 const auto& d=c.devices[q.device_current];
-                if (q.area() && d.kind==Kind::C && !driven_storage(d))
+                if (!q.power && q.area() && d.kind==Kind::C && !driven_storage(d))
                     signals.emplace_back(i).capacitor=&d;
                 continue;
             }
             auto& m = signals.emplace_back(i);
-            if (!q.area() || q.index<0 || !constraint[q.index]) continue;
+            if (q.device_current>=0 && mos_drain(c.devices[q.device_current])) {
+                const Device* d = &c.devices[q.device_current];
+                auto it = std::find(transistors.begin(),transistors.end(),d);
+                m.mos = int(it-transistors.begin());
+                if (it == transistors.end()) transistors.push_back(d);
+                m.drain_area = !q.power && q.area();
+                continue;
+            }
+            if (q.power || !q.area() || q.index<0 || !constraint[q.index]) continue;
             const auto& d = *constraint[q.index];
             auto side = [&](int first, int opposite) {
                 m.nodes.clear();
@@ -153,20 +191,39 @@ struct Observations {
                     }
                 return true;
             };
-            if (side(d.pin[0],d.pin[1])) m.sign = 1;
+            int negative=d.pin[1];
+            if (negative>=0 && load[negative] && !other[negative] && graph[negative].size()==1) {
+                m.sign = -1;
+                m.nodes = {negative};
+            } else if (side(d.pin[0],d.pin[1])) m.sign = 1;
             else if (side(d.pin[1],d.pin[0])) m.sign = -1;
             else throw Error("E_PROBE","Cannot isolate the branch charge of "+d.name+" by KCL.");
         }
     }
 
-    vector<Port> values(double t, const Vec& x, const System& sys) const {
+    vector<MosState> terminals(const Vec& x) const {
+        vector<MosState> out;
+        out.reserve(transistors.size());
+        for (auto* d : transistors) out.push_back({mos_point(c,*d,x)});
+        return out;
+    }
+
+    vector<Port> values(double t, const Vec& x, const System& sys, const vector<MosState>& mos) const {
         if (signals.empty()) return {};
         vector<Port> out;
         out.reserve(signals.size());
         for (const auto& m : signals) {
             const auto& q = c.queries[m.query];
-            if (m.capacitor) out.push_back({0,0});
-            else if (!m.sign) out.push_back({read_probe(c,q,x,t),0});
+            if (m.mos>=0) {
+                // Control interpolation of conduction separately from
+                // potentially discontinuous charge rates.
+                out.push_back({mos[m.mos].point.f[0]/q.current_copies,0});
+            } else if (m.capacitor) out.push_back({0,0});
+            else if (!m.sign && q.power) {
+                auto current = q;
+                current.power = false;
+                out.push_back({read_probe(c,current,x,t),0});
+            } else if (!m.sign) out.push_back({read_probe(c,q,x,t),0});
             else {
                 long double current=x[q.index], charge=0;
                 for (int n : m.nodes) {
@@ -199,7 +256,7 @@ struct Observations {
                    const vector<Port>& values, const Charge& clipped, const Fixed& fixed) {
         for (size_t i=0; i<signals.size(); ++i) {
             auto& m = signals[i];
-            if (!m.sign && !m.capacitor) continue;
+            if (!m.sign && !m.capacitor && !m.drain_area) continue;
             auto& q = c.queries[m.query];
             double lo=std::max(past[0].t,q.from), hi=std::min(end,q.to);
             if (hi<=lo) continue;
@@ -220,13 +277,18 @@ struct Observations {
             // A prescribed gate voltage can be perfectly affine while
             // its nonlinear terminal charge bends sharply. Restamp Q on
             // the dense voltage at a clipped boundary instead of fitting Q.
+            if (m.drain_area) {
+                // fixed() has already added the entire terminal charge.
+                m.integral += (hi-lo)*mean;
+                continue;
+            }
             double left = lo==past[0].t ? past[0].ports[i].charge : clipped(m,lo);
             double right = hi==end ? values[i].charge : clipped(m,hi);
             m.integral += static_cast<long double>(right)-left + (hi-lo)*mean;
         }
     }
     void finish(Results& out) const {
-        for (const auto& m : signals) if (m.sign || m.capacitor) {
+        for (const auto& m : signals) if (m.sign || m.capacitor || m.drain_area) {
             const auto& q = c.queries[m.query];
             double value = double(m.integral/(q.metric == Metric::Avg ? q.to-q.from : 1));
             if (!std::isfinite(value)) throw Error("E_TRACE","Nonfinite projected charge integral.");
@@ -300,10 +362,13 @@ struct Ringing {
 class BDF {
     const Circuit& c;
     Stats& stats;
+    AlgebraicStacks stacks{c,stats.dc_floating};
     TransientProfile* profile;
     const Sample& sample;
     const Sample& jump;
     Observations observations{c};
+    MosSamples& mos;
+    bool pending_jump = false;
     double maxstep = c.opt.maxstep;
     sine::Steps sine_steps;
     Vec breaks;
@@ -328,15 +393,54 @@ class BDF {
     struct Gate {
         int p,n;
         const Device* compact;
+        double swing = 0, mean_step = 0;
+
+        void accepted(const Vec& before, const Vec& after, double h) {
+            if (!compact) return;
+            // Terminal charges depend on all electrode differences.
+            // Retain accepted motion on its physical time scale, as
+            // in SDIRK2. A cluster of tiny steps at a turning point
+            // must not erase it. Pure common-mode motion adds nothing.
+            double motion=0;
+            for (int pin : compact->pin) {
+                double a=get(before,p)-get(before,pin), b=get(after,p)-get(after,pin);
+                motion=std::max(motion,std::abs(b-a));
+            }
+            double keep=mean_step ? 1/(1+h/mean_step/7) : 0;
+            swing=keep*swing+motion;
+            if (motion) mean_step+=(h-mean_step)*(motion/swing);
+        }
     };
     vector<Gate> controls;
     bool controlled = false;
     // A structural return path through controlled channels. Capacitive
     // coupling and gate leakage still enter F, Q and both Jacobians.
     void feedback() {
+        if (std::none_of(c.devices.begin(),c.devices.end(),[](const auto& d) {
+            return d.kind==Kind::NMOS || d.kind==Kind::PMOS;
+        })) return;
         vector<vector<int>> graph(c.nodes);
-        vector<bool> fixed(c.nodes);
-        for (auto& d:c.devices) if (d.kind==Kind::V && d.pin[1]<0 && d.pin[0]>=0) fixed[d.pin[0]]=true;
+        // Follow floating ideal voltage constraints in either orientation.
+        // Only the extra regenerative defect test uses this graph. A
+        // package return through a common body-tied rail is not a gate
+        // loop. Recognize supply terminals with a passive path to a
+        // source, excluding any node also used as a signal source or drain.
+        // All supply dynamics remain in the Newton, winding and charge
+        // defect tests. In particular a cross-coupled pair still loops.
+        NodeGroups ideal(c.nodes+1), feed(c.nodes+1);
+        vector<bool> rail(c.nodes), signal(c.nodes), fixed(c.nodes);
+        for (auto& d : c.devices) {
+            auto [p,n,u,v] = d.pin;
+            if (d.kind==Kind::V) ideal.join(p+1,n+1);
+            if (d.kind==Kind::V || d.kind==Kind::R || d.kind==Kind::L)
+                feed.join(p+1,n+1);
+            if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {
+                if (v>=0 && (p==v || u==v)) rail[v]=true;
+                for (int pin : {p,u}) if (pin>=0 && pin!=v) signal[pin]=true;
+            }
+        }
+        for (int i=0; i<c.nodes; ++i)
+            fixed[i]=!ideal.find(i+1) || (rail[i] && !signal[i] && !feed.find(i+1));
         auto edge = [&](int u,int v) {
             if (u>=0 && v>=0 && !fixed[u] && !fixed[v]) graph[u].push_back(v);
         };
@@ -347,19 +451,14 @@ class BDF {
             } else if (d.kind==Kind::R) { edge(p,n); edge(n,p); }
             else if (d.kind==Kind::G) { edge(u,p); edge(v,p); edge(u,n); edge(v,n); }
         }
+        // Every free gate already has edges to its free source and
+        // drain. A path back exists exactly when they share a component.
+        // Traverse once, even on a long chain with overlapping fanout.
+        auto component = feedback_components(graph);
         for (auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {
             auto [p,n,u,v] = d.pin;
             if (n<0 || fixed[n]) continue;
-            vector<bool> seen(c.nodes);
-            vector<int> stack{p,u};
-            while (!stack.empty()) {
-                int node=stack.back();
-                stack.pop_back();
-                if (node<0 || seen[node]) continue;
-                seen[node]=true;
-                for (auto x:graph[node]) stack.push_back(x);
-            }
-            if (seen[n]) {
+            if ((p>=0 && component[n]==component[p]) || (u>=0 && component[n]==component[u])) {
                 auto stored=d.model.level==54 || d.model.uses_osdi() ? &d : nullptr;
                 controls.emplace_back(n,p,stored);
                 controls.emplace_back(n,u,stored);
@@ -483,7 +582,8 @@ class BDF {
         Vec change=excitation(t,false);
         bool changed=corners.supported() ? corners.update(t,x,stats) : mixed_limit(t,span,change,false);
         if (changed) {
-            jump(t,x);
+            if (mos.empty()) jump(t,x);
+            else pending_jump = true;
             evaluate(t);
         }
         start_flow = sys.f;
@@ -516,6 +616,7 @@ class BDF {
             // Both exits below require pass > 0. Only the initial
             // extrapolation may use a CMG tangent. At a restart even
             // the first pass uses the full device laws.
+            if (!stats.dc_floating.empty()) stacks.project(x);
             evaluate(end,pass==0 && past.size()>1);
             for (int i=0; i<c.size(); ++i) {
                 dense[i] = (x[i]-a.x[i])+(tail[i]-a.tail[i]);
@@ -649,7 +750,7 @@ class BDF {
         // tolerance based on the common-mode voltage can lose the
         // entire growing component. On linear controlled networks
         // project differences through the static Jacobian first.
-        for (auto [p,n,compact] : controls) {
+        for (const auto& [p,n,compact,swing,mean_step] : controls) {
             auto drop = [&](const Vec& u){ return get(u,p)-get(u,n); };
             double s = drop(a), b = drop(x);
             // A near-ground compact gate shares a terminal-charge
@@ -662,6 +763,9 @@ class BDF {
             }
             double floor = 64*eps*operands;
             double limit = floor + .02*c.opt.rtol*c.opt.atol + c.opt.rtol*std::abs(b-s);
+            // Cap the extra scale at 5% of the absolute budget.
+            // A quiet latch starts with no additional allowance.
+            if (compact) limit += std::min(.05*c.opt.atol,.2*std::sqrt(c.opt.rtol)*swing);
             worst = std::max(worst,(f.alpha*f.h)*std::abs(b-drop(expected))/limit);
         }
         if (controlled) {
@@ -716,7 +820,55 @@ class BDF {
         }
     }
 
-    void interpolate(const Formula& f, double end) {
+    // Apply the same charge derivative as the converged Newton residual.
+    // A rejected trial never becomes history. For trap keep the previous
+    // displacement separately, even when hidden by large conduction.
+    void rates(const Formula& f, vector<MosState>& values) {
+        if (values.empty()) return;
+        const auto& a=past.front();
+        for (int j=0; j<(f.trapezoid ? 1 : f.k); ++j) {
+            const auto& v=j ? past[j].x : x;
+            const auto& low=j ? past[j].tail : tail;
+            for (int k=0; k<c.size(); ++k)
+                dense[k]=(v[k]-a.x[k])+(low[k]-a.tail[k]);
+            for (size_t m=0; m<values.size(); ++m) {
+                const auto& point=j ? past[j].mos[m].point : values[m].point;
+                auto delta=mos_delta(a.mos[m].point,point,dense);
+                for (int k=0; k<4; ++k) {
+                    double rate=(j ? f.d[j]/f.h : f.alpha)*delta[k];
+                    if (f.trapezoid) rate-=a.mos[m].rate[k];
+                    values[m].rate[k]+=rate;
+                }
+            }
+        }
+        if (past.size()!=1) return;
+        // History restarts with backward Euler. Its first accepted
+        // secant gives a one-sided estimate of the departing current.
+        for (size_t m=0; m<values.size(); ++m) {
+            auto& start=past.front().mos[m];
+            start.rate=values[m].rate;
+            MosPoint::Pins right;
+            for (int k=0; k<4; ++k) right[k]=start.current(k);
+            auto& d=*observations.transistors[m];
+            pending_jump |= right!=mos.current(d);
+            mos.projected(d,right);
+        }
+        if (std::exchange(pending_jump,false)) jump(a.t,a.x);
+    }
+
+    void interpolate(const Formula& f, double end, const vector<MosState>& values) {
+        auto currents_at = [&](double u) {
+            for (size_t m=0; m<values.size(); ++m) {
+                MosPoint::Pins value;
+                for (int k=0; k<4; ++k) {
+                    double y=values[m].current(k);
+                    value[k]=y;
+                    if (u<1) for (int i=0; i<f.k; ++i)
+                        value[k]+=f.weight(i,u)*(past[i].mos[m].current(k)-y);
+                }
+                mos.projected(*observations.transistors[m],value);
+            }
+        };
         constexpr int pieces = 16;
         double last = past[0].t;
         for (int j=1; j<pieces; ++j) {
@@ -724,16 +876,18 @@ class BDF {
             if (t <= last || t >= end) continue;
             last = t;
             interpolate_at(f,(t-past[0].t)/f.h);
+            currents_at((t-past[0].t)/f.h);
             sample(t,dense);
         }
+        currents_at(1);
         sample(end,x);
     }
 
     double trial_residual = 0;
 
 public:
-    BDF(const Circuit& c, Stats& s, const Sample& output, const Sample& right, TransientProfile* timing)
-        : c(c), stats(s), profile(timing), sample(output), jump(right), plan(c), tail(c.size()), x(c.size()),
+    BDF(const Circuit& c, Stats& s, const Sample& output, const Sample& right, TransientProfile* timing, MosSamples& observer)
+        : c(c), stats(s), profile(timing), sample(output), jump(right), mos(observer), plan(c), tail(c.size()), x(c.size()),
           expected(c.size()), history(c.size()), rhs(c.size()), currents(c.size()),
           scale(c.size()), dense(c.size()) {
         stats.method = trap ? "trap" : "bdf";
@@ -784,10 +938,12 @@ public:
     void run(Vec initial) {
         x=std::move(initial);
         verify=regeneration_check(c,stats);
+        if (!mos.empty()) mos.start(c,x);
         sample(0,x);
         double t=0, edge=boundary(t);
         restart(0,edge);
-        past.push_front({0,x,sys.q,tail,observations.values(0,x,sys),flow()});
+        auto initial_mos=observations.terminals(x);
+        past.push_front({0,x,sys.q,tail,observations.values(0,x,sys,initial_mos),flow(),std::move(initial_mos)});
         double h=std::min(sine_steps.limit(0,maxstep),edge*c.opt.rtol);
         // Resume from the previous viable scale after adjacent corners.
         // A growth request of 1.35 times one tick still rounds to one
@@ -826,10 +982,10 @@ public:
                 // second-order controller's scale as a fresh proposal.
                 // Keep all Newton, balance and defect tests unchanged.
                 if (!trap && !retries && past.size()==1 && (e.code=="E_NEWTON" || e.code=="E_BACKWARD") &&
-                    !drives.empty() && std::all_of(drives.begin(),drives.end(),[](const Device* d) {
+                    std::any_of(drives.begin(),drives.end(),[](const Device* d) {
                         return d->kind==Kind::I && (d->source.wave==Wave::PWL || d->source.wave==Wave::Pulse);
                     }) && std::any_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
-                        return d.model.uses_osdi();
+                        return d.model.level==54 || d.model.uses_osdi();
                     })) {
                     double proposal=std::min(step_limit,span*std::min(.01,std::cbrt(c.opt.rtol)));
                     if (proposal>f.h) {
@@ -857,7 +1013,8 @@ public:
             } else if (error<=1 && project_sine &&
                        mixed_limit(end,std::min(step_limit,c.opt.stop),excitation(end,true),true))
                 evaluate(end);
-            auto readings=observations.values(end,x,sys);
+            auto pins=observations.terminals(x);
+            auto readings=observations.values(end,x,sys,pins);
             double probe_error=observations.defect(f,past,readings);
             bool probe_limited=probe_error>error;
             error=std::max(error,probe_error);
@@ -896,6 +1053,7 @@ public:
                 continue;
             }
             if (verify) verify(end,x);
+            rates(f,pins);
             observations.integrate(f,past,end,readings,[&](const Observations::Signal& m, double time) {
                 interpolate_at(f,(time-past[0].t)/f.h);
                 {
@@ -915,6 +1073,20 @@ public:
                     for (int i=0; i<c.size(); ++i)
                         dense[i]+=w*((past[j].x[i]-x[i])+(past[j].tail[i]-tail[i]));
                 }
+                if (m.drain_area) {
+                    const auto& a=past[0].mos[m.mos].point;
+                    const auto& b=pins[m.mos].point;
+                    int copies=c.queries[m.query].current_copies;
+                    if (full) return static_cast<long double>(mos_delta(a,b,dense)[0])/copies;
+                    Vec delta=dense;
+                    auto at = [&](double time) {
+                        interpolate_at(f,(time-t)/f.h);
+                        return mos_point(c,*observations.transistors[m.mos],dense);
+                    };
+                    auto left=lo==t ? a : at(lo);
+                    auto right=hi==end ? b : at(hi);
+                    return static_cast<long double>(mos_delta(left,right,delta)[0])/copies;
+                }
                 if (auto d=m.capacitor)
                     return static_cast<long double>(d->value)*(get(dense,d->pin[0])-get(dense,d->pin[1]))/
                            c.queries[m.query].current_copies;
@@ -924,7 +1096,8 @@ public:
                 for (int n : m.nodes) charge-=m.sign*rhs[n];
                 return charge;
             });
-            interpolate(f,end);
+            for (auto& gate : controls) gate.accepted(past[0].x,x,f.h);
+            interpolate(f,end,pins);
             stats.bdf_peak_order=std::max(stats.bdf_peak_order,f.k);
             stats.bdf_scaled_residual=std::max(stats.bdf_scaled_residual,trial_residual);
             ++stats.steps;
@@ -937,9 +1110,10 @@ public:
                 double start=(edge-t)*c.opt.rtol;
                 resume=start<std::nextafter(t,edge)-t ? h : 0;
                 h=std::min(h,start);
-                readings=observations.values(t,x,sys);
+                pins=observations.terminals(x);
+                readings=observations.values(t,x,sys,pins);
             }
-            past.push_front({end,x,sys.q,tail,std::move(readings),flow()});
+            past.push_front({end,x,sys.q,tail,std::move(readings),flow(),std::move(pins)});
             // Adjust only after acceptance. Discard older points so the
             // predictor, derivative and dense output all use the same order.
             bool ringing=false;
@@ -965,7 +1139,7 @@ public:
 } // namespace
 
 Results bdf(const Circuit& original, Meter& meter, const Sample& sample,
-            const Sample& jump, Stats& stats, TransientProfile* profile) {
+            const Sample& jump, Stats& stats, TransientProfile* profile, MosSamples& mos) {
     std::unique_ptr<Circuit> released;
     Vec x;
     {
@@ -975,7 +1149,7 @@ Results bdf(const Circuit& original, Meter& meter, const Sample& sample,
             x=prebias_start(*released,stats);
         } else x=original.opt.given ? initial(original,stats) : transient_bias(original,stats);
     }
-    BDF step(released ? *released : original,stats,sample,jump,profile);
+    BDF step(released ? *released : original,stats,sample,jump,profile,mos);
     step.run(std::move(x));
     return step.finish(meter);
 }

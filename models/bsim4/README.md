@@ -143,7 +143,23 @@ M1 d g 0 0 nch w=2u l=180n nf=2 m=2 ad=1e-13 as=1e-13 nrd=2 nrs=1
 | `4.5`, `4.5.0` | BSIM4v5, 4.5.0 |
 | `4.6`, `4.6.5` | BSIM4v6, 4.6.5 |
 | `4.7`, `4.7.0` | BSIM4v7, 4.7.0 |
-| `4.8`, `4.8.3`, omitted | BSIM4, 4.8.3 |
+| `4.8`, `4.8.0`, `4.8.1`, `4.8.2`, `4.8.3`, omitted | BSIM4, 4.8.3 |
+
+In the pinned ngspice 47 source, `bsim4/b4set.c` checks the `4.8`
+prefix before the branches for earlier patches. Mirch accepts only the
+spellings above. All listed 4.8 cards run the 4.8.3 equations. Compare
+`version` (as declared, empty if omitted) and `evaluator_version` in
+`--inspect` devices or `--record` model bindings. For 4.8.0 through
+4.8.2, ordinary runs also print the mapping in human output or under
+`bsim4_compatibility` in JSON.
+
+Replay the electrical check with
+`python3 tests/parser/bins.py out/mirch-bsim4 --ngspice "$NGSPICE"`.
+For `version=4.8.0 mobmod=6`, ngspice reports the original declaration
+and the 4.8.3 default UA of 1e−15. At VGS = VDS = 1 V, the synthetic
+1 µm × 180 nm NMOS draws 245.64045 µA in both hosts. Setting UA to
+the earlier branch's 1e−9 reduces this to 2.17311 nA. This checks the
+choice of defaults against a shared model implementation.
 
 - Use SI geometry, signed VTH0 in volts, U0 in m²/(V·s) and temperatures
   in °C. Width and length each default to 1 µm. A nonzero LU0, WU0 or

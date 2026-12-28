@@ -14,8 +14,11 @@ out/mirch pss examples/pss/tank.cir --rise tank 0 --warmup 16n --probe tank
 ```
 
 * For a periodic drive, give a common period of all PULSE and SIN
-  sources. Warm up for an integer number of periods through the final
-  PWL knot. Later cycles use each PWL's constant tail. For example,
+  sources. Warm up through the last PWL knot and every SIN delay.
+  Only PULSE needs an integer number of warmup periods. For an undamped
+  SIN, the orbit starts at the actual post-warmup phase. For example,
+  1 MHz with 250 ns delay and 30° initial phase starts the orbit at
+  −60° after 2 µs of warmup. Later cycles use each PWL's constant tail. For example,
   the feedback buck's last load ramp ends at 50.1 µs. Stopping warmup
   at 50 µs would solve a different circuit. Without startup sources,
   warmup defaults to zero.
@@ -95,15 +98,51 @@ error and time resolution remain separate. A periodic solution may be
 unstable or coexist with other solutions. Try a second starting state
 and twice the specified drive period. For driven circuits a positive
 `contracting_power` means that power of the computed cycle Jacobian
-had 1-norm below 0.99. The check tries powers of two through 65,536.
+had 1-norm below 0.99. The direct solver checks powers of two through 65,536.
 Zero means unresolved, including autonomous cases where the phase is
 neutral. This local numerical check cannot establish global stability.
 
-## Periodic AC and folding of resistor noise
+## Large orbits
+
+Above 128 unknowns, Newton and periodic AC apply the cycle map to
+directions by replaying the actual charge derivatives along the accepted
+orbit. No dense cycle matrix is assembled. Autonomous shooting includes
+the phase equation and log-period column in the same Krylov solve.
+Periodic AC advances real and imaginary perturbations together.
+For Newton the coordinates use the same scales as the closure tests.
+For periodic AC they use 1 V and 1 mA.
+
+Look for `stats.cycle_solver="gmres"` and `stats.krylov_products`. Each
+restarted GMRES solve uses at most four blocks of 32 vectors and checks
+the residual with a fresh matrix application. The largest verified
+relative residual is `stats.krylov_max_relative_residual` and must be
+at most 10⁻⁹. A poorly conditioned circuit can still amplify this error.
+Large orbits check contraction only for PNoise. Probing a few Krylov
+directions cannot rule out an unobserved unstable mode. Instead, stream
+blocks of 16 basis vectors through the Jacobian and measure the complete
+1-norm of its powers 1, 2, 4 and 8. The columns with zero initial
+charge derivative vanish identically. Each remaining column must pass
+at the same power. An unresolved check refuses the noise estimate.
+This trades extra trajectory replays for bounded memory. The transposed
+periodic solve then uses GMRES with a backward sweep per product.
+
+The [regression](../tests/pss/check.py) compares a 150-section RC ladder
+against backward impedance propagation. The matrix-free implementation took 11 products for shooting and PAC
+together with complex gain error below 3 × 10⁻⁹ at 100 kHz. Summing
+all 150 resistor contributions gave 1.2225806797 × 10⁻¹⁷ V²/Hz against
+1.2225806804 × 10⁻¹⁷ V²/Hz from 4kBT Re Z at the output. An additional
+test hides a growing mode from the probe and the Newton right-hand
+side. The contraction test still rejects the noise calculation. A separate
+nonlinear test splits every resistor of the CMOS oscillator's distributed
+startup line, preserving the loading while crossing the solver boundary.
+
+## Periodic AC and folding of white noise
 
 ```sh
 out/mirch pss examples/pss/mixer.cir --period 1u --probe out --pac Vsig 100k 2
 out/mirch pss examples/pss/mixer.cir --period 1u --probe out --pnoise Rn 100k 2
+out/mirch pss examples/pss/channel.cir --period 1u --probe out --pnoise Msw 100k 10
+out/mirch pss examples/pss/channel.cir --period 1u --probe out --pnoise @all 100k 10
 out/mirch pss examples/power/buck.cir --period 2u --warmup 60u --probe out --pac Vline 5 1
 ```
 
@@ -113,15 +152,39 @@ Each signed output frequency F + k/T for k in [−K,K] has a complex
 gain. Keep negative frequencies when comparing mixer phase. The signal
 is infinitesimal. The original large-signal drive is unchanged.
 
-`--pnoise RESISTOR F K` reports **one resistor's contribution** to
-the time-averaged one-sided voltage PSD at positive F. It folds
-independent input bands at F + k/T, including negative frequencies.
-The sum uses 4kBT/R times squared current-to-voltage gain for each
-band. Other devices' noise, oscillator phase noise and omitted sidebands
-are outside this result. PNoise requires a positive contraction check.
-The mixer has a sine LO with coefficients ±j/2, so K=0 misses nearly
-all its output noise. At 100 kHz K=2 gives 8.20598 × 10⁻¹⁸ V²/Hz
-from Rn, as predicted by 4kBT Rn × 0.5 / 1.01.
+`--pnoise DEVICE F K` selects a device. Use `@all` for all modeled white
+sources in the circuit. PNoise requires a positive contraction check.
+It reports time-averaged one-sided voltage PSD at positive F, folding
+input bands at F + k/T including negative frequencies. In Python use
+`design.pss("1u", probe="out", pnoise=("@all", "100k", 10)).ask().row`.
+
+Each entry of `pnoise.contributors` gives a source name, noise law,
+power density and signed sideband amplitudes in V/√Hz. Sum squared
+magnitudes across bands and independent sources to recover
+`pnoise.contribution_v2_per_hz`. Selecting one resistor also reports
+the unweighted transimpedance in `pnoise.sidebands`. The mixer has a
+sine LO with coefficients ±j/2, so K=0 misses nearly all the input
+resistor's effect. At 100 kHz K=2 gives 8.20598 × 10⁻¹⁸ V²/Hz from Rn,
+as predicted by 4kBT Rn × 0.5 / 1.01.
+
+The implementation uses local resistor temperatures and evaluates
+the built-in Level 1 MOS channel, basic diode shot and bipolar shot
+noise laws at each accepted stage. A unit white process is scaled by
+the square root of its instantaneous PSD. This assumes memoryless
+modulation. One backward pass through the transposed stage equations
+weights all sources and bands. Increase K independently of the time
+resolution. The calculation excludes unrequested bands and oscillator
+phase noise. Selected devices with flicker, compact models or unknown
+laws fail explicitly, including when selected through `@all`.
+
+In the [modulated MOS channel](../examples/pss/channel.cir), zero
+drain bias leaves thermal noise even with zero DC current. At each
+phase, the channel and resistor have total conductance
+G = (1.5 + 0.8 sin θ) mS. Averaging 4kBT/G predicts
+1.30637747542 × 10⁻¹⁷ V²/Hz. K=10 gave 1.30637747514 × 10⁻¹⁷ V²/Hz.
+The separate transistor prediction averages 4kBT (G − 0.5 mS)/G².
+This checks both the time-varying gain and the modulation of the
+noise generator itself.
 
 All bands share the period multiplier z = exp(j2πFT). Solve
 `(zI − dΦ/dx) δx = b` for each forced response, with b the trajectory
@@ -180,12 +243,12 @@ final DC values failed the bias solve. Compressing the ramps to a few
 cycles also failed during shooting. Retain the original ramps and
 allow additional warmup when the initial orbit is too far away.
 
-The dense implementation supports up to 128 unknowns, 12 Newton trials
-and 8 million unknown-step pairs per orbit. The deck's `maxsteps`
+Both solvers allow 12 Newton trials and 8 million unknown-step pairs per
+orbit. The direct solver handles up to 128 unknowns. The deck's `maxsteps`
 applies across warmup and all trials. PAC and PNoise allow 0–32 bands
 per side, with F at most 64/T. Use SDIRK2 and continuous device laws.
 Delayed lines, latched switches, moving storage, prebias, explicit
 behavioral time, jumping node voltages, some ideal algebraic constraints
-and delayed or damped SIN drives are unsupported. PULSE edges including
+and damped SIN drives are unsupported. PULSE edges including
 the delay must fit within a cycle. Time derivatives across discontinuous
 device events and arbitrary oscillator phase noise remain open.

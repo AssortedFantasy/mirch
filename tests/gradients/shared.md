@@ -73,6 +73,24 @@ the same card, yet an intermediate edit to 1.0000100005 fails with
 dimensions. The box can be conservative for correlated width and length
 changes, and an unsampled excursion outside it can still escape detection.
 
+## What if the parameter feeds an AC sweep?
+
+Use `sensitivity --wrt scale --json` on a fixed `.ac lin`, `.ac dec` or
+`.ac oct` grid. For an expression such as `R = 1k*scale` and
+`C = 1n*scale`, the numerical path makes five sweeps. Each sweep reuses
+its bias across the grid. A host `--ac` grid replaces the scalar frequency
+for every perturbation. A deck whose grid itself moves with the edit is
+refused. Compare the same physical frequencies on both sides.
+
+Read each slope under `sweep.points[i].results`. An undefined phase
+leaves other measurements available. If a perturbed solve fails,
+`failed_point` and `failed_value` mark the first failed point and frequency
+in Hz. Only the prefix solved by all five circuits has derivatives.
+The [shared parameter test](shared.py) uses a parallel LC tank whose
+nominal response is finite throughout the sweep. The lower perturbation
+hits resonance at point two, leaving one valid slope. Its transistor
+example needs five linearizations for three frequencies instead of fifteen.
+
 ## From Python
 
 ```python

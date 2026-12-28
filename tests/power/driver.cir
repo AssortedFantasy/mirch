@@ -1,0 +1,14 @@
+* Bipolar swing on a floating load. The endpoints have equal power.
+Vbase ref 0 3
+Vin in ref pwl(0 -1 1u 1)
+Rload in ref 1k
+.tran to=1u
+.measure center p(Rload) at=500n
+.measure avg p(Rload) avg
+.measure work p(Vin) integral
+.measure heat p(Rload) integral
+.measure minimum p(Rload) min
+.measure peak p(Rload) max
+.measure rms p(Rload) rms
+.measure ripple p(Rload) pp
+.measure slope deriv p(Rload) at=750n

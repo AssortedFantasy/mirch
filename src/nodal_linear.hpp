@@ -18,6 +18,7 @@ void select_weak_contacts(vector<int>&, const System&, double alpha);
 class NodalLinear {
     Linear factor;
     vector<int> root;
+    bool gauge = false;
     struct Transform;
     std::unique_ptr<Transform> transform;
     bool screen = false;

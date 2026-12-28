@@ -231,12 +231,18 @@ working examples.
 The optional `--ngspice` path checks BSIM4 and CMG drain voltages with
 ngspice 47. A 10 mV drain estimate starts Newton and is released before
 convergence. The reference uses DC, AC, the squared output noise
-amplitude density at 10 MHz and Gear ramps with 10 ps and 5 ps limits. The samples at 10 ns must agree within 1e-7 relative.
+amplitude density at 10 MHz and Gear ramps with 10 ps and 5 ps limits.
+For DC and transient power, the imposed current enters the drain. The
+external gate source supplies the remaining work because source and body
+are grounded. The reference computes V(d) × I1 − 0.8 V × I(Vg), including
+gate displacement at fixed gate voltage. Both drain voltage and power
+samples at 10 ns must agree within 1e-7 relative between Gear grids.
 The ideal current drive fixes the drain voltage derivative with respect
 to the series resistor at zero. Its DC value still needs the reference.
 Warnings or incomplete reference runs leave these cells unverified.
 Both engines share the compact equations and CMG module. Replay the
-ten checks with the combined build.
+fourteen checks with the combined build. The test also verifies that
+using only V(d) × I1 fails the transient power check for both devices.
 
 ```sh
 python3 tests/scoreboard/check.py out/mirch-models --osdi out/models/bsimcmg.osdi \

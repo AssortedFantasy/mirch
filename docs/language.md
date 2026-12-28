@@ -384,7 +384,7 @@ the DC equations. Verify which state actually settled at time zero.
 
 To select [projected charge BDF](../tests/bdf/README.md), write
 `step = tran(stop=5us, start=dc, method=bdf)` or pass `step.method=bdf`.
-The default `method=auto` considers BDF on driven CMOS arrays
+The default `method=auto` considers BDF on driven CMOS networks
 after structural shortcuts. Use `method=trap` for trapezoidal integration.
 Pin `method=sdirk2` to use the same
 integrator as ordinary transient sensitivity. See [selection](native.md).
@@ -445,6 +445,11 @@ valid throughout, the answer is the window start. A last excursion or
 an unresolved contact can change the answer by the full window length.
 See [what counts as settled](../tests/settled/README.md).
 
+Use `step.p(load)` for absorbed electrical power in W. For example,
+`work = integral(step.p(drive))` returns signed energy in J and
+`heating = avg(step.p(load))` returns W. See the [terminal convention
+and supported devices](native.md#electrical-terminal-power).
+
 Current enters the positive terminal. `step.i(drive.p)` and
 `step.i(drive)` refer to the same branch current. A supply delivering
 power usually measures negative. Probe any solved branch such as a voltage
@@ -466,6 +471,8 @@ For a MOS [operating point](bias.md#use-the-drain-current-in-a-sweep),
 `dc.i(dut.copy.d)` and `dc.i(dut.copy)` both read the signed current
 entering the external drain. Try the [mirror](../tests/mi_device/mirror.mi)
 with `--experiment match --ask 'copied = dc.i(dut.copy.d)'`.
+The same drain syntax in `ac` and [supported transients](bias.md#measure-displacement-current)
+includes displacement current.
 
 ## Check an RF amplifier
 

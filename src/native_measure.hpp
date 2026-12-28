@@ -32,7 +32,7 @@ inline Measurement measurement(Cursor& in) {
         // 'tran' remains a legal result name in '.measure tran v(n) ...'.
         Cursor look = in;
         auto next = lower(look.word());
-        if (!((next == "v" || next == "i") && look.eat('(')) && next != "trig") {
+        if (!((next == "v" || next == "i" || next == "p") && look.eat('(')) && next != "trig") {
             m.analysis = analysis;
             m.name = in.name();
         }

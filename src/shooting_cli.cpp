@@ -10,7 +10,7 @@ namespace mirch {
 namespace {
 constexpr auto usage = R"(mirch pss DECK [NAME=VALUE ...] [--warmup TIME] [--probe NODE] [--wave]
                 (--period TIME | --rise NODE LEVEL)
-                [--pac SOURCE HZ K | --pnoise RESISTOR HZ K]
+                [--pac SOURCE HZ K | --pnoise DEVICE HZ K]
                 [--record | --record-inputs]
 
   mirch pss examples/power/buck.cir --warmup 60u --period 2u --probe out
@@ -18,11 +18,12 @@ constexpr auto usage = R"(mirch pss DECK [NAME=VALUE ...] [--warmup TIME] [--pro
 
 Use the transient experiment's devices, ICs, tolerances and step limits.
 Output JSON gives periodic states in SI. It replaces transient measurements.
-For a driven circuit warm up for whole periods through the last PWL knot.
+Warm up through all PWL knots and SIN delays. PULSE needs whole warmup periods.
 For a free oscillator capture two rising edges after the last kick.
 --wave includes accepted time and probe voltage pairs for the final cycle.
 With --period and --probe, --pac outputs complex gains to HZ + k / T.
---pnoise folds just the named resistor from HZ + k / T into HZ.
+--pnoise folds white sources from HZ + k / T into HZ. Give a device
+or @all for all supported sources (thermal and shot, no flicker).
 Both use -K through K. Increase K and refine maxstep independently.
 For --stream, put --pss and the orbit options after the deck and edits.
 Set --record on the command line to include the exact analysis arguments.
@@ -39,6 +40,9 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
         << R"(,"contracting_power":)" << o.contracting_power
         << R"(,"scaled_residual":)" << o.residual << R"(,"scaled_correction":)" << o.correction
         << R"(,"stats":{"steps":)" << o.stats.steps << R"(,"rejected":)" << o.stats.rejected
+        << R"(,"cycle_solver":)" << json(o.matrix_free ? "gmres" : "direct")
+        << R"(,"krylov_products":)" << o.krylov_products
+        << R"(,"krylov_max_relative_residual":)" << o.krylov_residual
         << R"(,"solves":)" << o.stats.solves << R"(,"orbit_steps":)" << o.steps.size()
         << R"(},"states":{)";
     for (int i=0; i<c.size(); ++i) {
@@ -57,21 +61,41 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
             out << ']';
         }
     }
-    if (p.source>=0) {
-        const auto& d = c.devices[p.source];
-        out << (p.noise ? R"(,"pnoise":{"resistor":)" : R"(,"pac":{"source":)") << json(d.name)
-            << R"(,"frequency_hz":)" << p.frequency
-            << R"(,"gain_unit":)" << json(d.kind==Kind::V ? "V/V" : "V/A");
-        if (p.noise) out << R"(,"contribution_v2_per_hz":)" << o.output_psd;
+    auto bands = [&](const auto& gains) {
         out << R"(,"sidebands":[)";
-        for (int j=0; j<int(o.gains.size()); ++j) {
+        for (int j=0; j<int(gains.size()); ++j) {
             int k = j-p.sidebands;
             if (j) out << ',';
             out << R"({"k":)" << k << R"(,"input_hz":)" << p.frequency+(p.noise ? k/o.period : 0)
                 << R"(,"output_hz":)" << p.frequency+(p.noise ? 0 : k/o.period)
-                << R"(,"re":)" << o.gains[j].real() << R"(,"im":)" << o.gains[j].imag() << '}';
+                << R"(,"re":)" << gains[j].real() << R"(,"im":)" << gains[j].imag() << '}';
+        }
+        out << ']';
+    };
+    if (p.noise) {
+        out << R"(,"pnoise":{"source":)" << json(p.source<0 ? "@all" : c.devices[p.source].name)
+            << R"(,"frequency_hz":)" << p.frequency
+            << R"(,"contribution_v2_per_hz":)" << o.output_psd;
+        if (!o.gains.empty()) {
+            out << R"(,"resistor":)" << json(c.devices[p.source].name) << R"(,"gain_unit":"V/A")";
+            bands(o.gains);
+        }
+        out << R"(,"contributors":[)";
+        for (size_t i=0; i<o.contributors.size(); ++i) {
+            const auto& source = o.contributors[i];
+            if (i) out << ',';
+            out << R"({"name":)" << json(source.name) << R"(,"law":)" << json(source.law)
+                << R"(,"contribution_v2_per_hz":)" << source.psd << R"json(,"unit":"V/sqrt(Hz)")json";
+            bands(source.amplitudes);
+            out << '}';
         }
         out << "]}";
+    } else if (p.source>=0) {
+        const auto& d = c.devices[p.source];
+        out << R"(,"pac":{"source":)" << json(d.name) << R"(,"frequency_hz":)" << p.frequency
+            << R"(,"gain_unit":)" << json(d.kind==Kind::V ? "V/V" : "V/A");
+        bands(o.gains);
+        out << '}';
     }
     out << "}\n";
 }
@@ -120,7 +144,7 @@ struct PssOptions {
             throw Error("E_OPTION","--pac and --pnoise require --period and --probe NODE.");
         Shooting p;
         if (!source.empty()) {
-            p.source = data.device(source);
+            if (!noise || source!="@all") p.source = data.device(source);
             p.frequency = data.quantity(frequency,mi::frequency_dim,"frequency");
             p.noise = noise;
             p.sidebands = sidebands;

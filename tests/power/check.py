@@ -1,0 +1,192 @@
+"""Terminal work and instantaneous power with independent energy balances."""
+import csv
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+solver = Path(sys.argv[1]).resolve()
+here = Path(__file__).resolve().parent
+
+
+def run(deck, *args, edits=(), error=None):
+    p = subprocess.run([solver, *args, "-", *edits], input=deck, text=True, capture_output=True, timeout=20)
+    row = json.loads(p.stdout)
+    if error:
+        assert p.returncode and row["error"]["code"] == error, (row, deck)
+    else:
+        assert not p.returncode and row["status"] == "ok", (row, deck)
+    return row
+
+
+def value(row, name, unit="W"):
+    result = row["results"][name]
+    assert result["unit"] == unit and result["status"] == "ok", result
+    return result["value"]
+
+
+def check(row, name, target, unit="W", rel=1e-10, absolute=0.):
+    actual = value(row, name, unit)
+    assert math.isclose(actual, target, rel_tol=rel, abs_tol=absolute), (name, actual, target)
+
+
+# Opposite endpoint voltages and currents give equal endpoint powers.
+# A trapezoid of watts overstates both resistor and driver energy by 3x.
+driver = (here/"driver.cir").read_text()
+for method in ("sdirk2", "bdf", "trap"):
+    row = run(driver, "--ask", "mid FIND p(Rload) WHEN v(in,ref)=.5",
+              "--ask", "clip AVG p(Rload) from=.25u to=.75u", edits=["tran.method="+method])
+    check(row, "center", 0, absolute=1e-25)
+    check(row, "avg", 1e-3/3)
+    check(row, "work", -1e-9/3, "J")
+    check(row, "heat", 1e-9/3, "J")
+    check(row, "minimum", 0, absolute=1e-25)
+    check(row, "peak", .001)
+    check(row, "ripple", .001)
+    check(row, "rms", .001/math.sqrt(5))
+    check(row, "slope", 2000, "W/s")
+    check(row, "mid", .00025)
+    check(row, "clip", .001/12)
+    assert math.isclose(row["stats"]["extremum_at"]["minimum"], .5e-6)
+
+with tempfile.TemporaryDirectory() as directory:
+    trace = Path(directory, "trace.csv")
+    run(driver, "--trace", trace, "--trace-probe", "work", "--trace-probe", "heat")
+    with trace.open() as f:
+        records = list(csv.DictReader(f))
+    for r in records:
+        assert math.isclose(float(r["work[W]"]), -float(r["heat[W]"]), abs_tol=1e-20)
+
+# Differential capacitance C0*(1+v+2*v^2). Energy is integral V dQ.
+for cap, energy in (("1p", lambda v: 1e-12*v*v/2),
+                    ("c0=1p vc1=1 vc2=2", lambda v: 1e-12*(v*v/2+v**3/3+v**4/2))):
+    deck = f"""V1 in 0 pwl(0 0 1n 1 2n 0)
+C1 in 0 {cap}
+.tran to=2n rtol=1e-6
+.meas stored INTEG p(C1) from=.25n to=1n
+.meas back INTEG p(C1) from=1n to=2n
+.meas roundtrip INTEG p(C1)
+.meas source INTEG p(V1) to=1n
+.meas hold AVG p(C1) to=1n
+.meas at_turn p(C1) at=1n
+"""
+    row = run(deck)
+    check(row, "stored", energy(1)-energy(.25), "J")
+    check(row, "back", -energy(1), "J")
+    check(row, "roundtrip", 0., "J", absolute=1e-25)
+    check(row, "source", -energy(1), "J", rel=5e-6)
+    check(row, "hold", energy(1)*1e9)
+    check(row, "at_turn", .001 if cap == "1p" else .004, rel=1e-6)
+
+# An ideal voltage ramp fixes an exponential diode current even with a
+# heavy parallel load. Integrate V*Is*(exp(V/Vt)-1) in voltage coordinates.
+vt = 300.15*1.380649e-23/1.602176634e-19
+diode = """V1 pad 0 pwl(0 -.05 10u .55)
+Iload pad 0 1
+D1 pad 0 j
+.model j d (is=1f)
+.tran to=10u
+.meas pulse p(D1) integral
+.meas midpoint p(D1) at=5u
+.meas least p(D1) min
+"""
+def primitive(v):
+    return 1e-15*(vt*(v-vt)*math.exp(v/vt)-v*v/2)
+for load in ("1", "0"):
+    row = run(diode, edits=["Iload.dc="+load])
+    check(row, "pulse", (primitive(.55)-primitive(-.05))*1e-5/.6, "J")
+    check(row, "midpoint", .25e-15*math.expm1(.25/vt))
+    check(row, "least", 0, absolute=1e-30)
+
+# Voltage sources at all external terminals give an independent power
+# balance. BJT base current and external contact resistances both matter.
+for card in ("""Q1 d g s n
+.model n npn (is=1e-15 bf=50 rb=40 re=2 rc=5)""",
+             """M1 d g s s n w=2u l=1u
+.model n nmos (level=1 vto=.4 kp=200u)"""):
+    for ref in (0, 3):
+        row = run(f"""Vr s 0 {ref}
+Vd d s 1
+Vg g s .65
+{card}
+.op
+.measure device P({card[:2]})
+.measure drive i(Vd)
+.measure gate i(Vg)
+""")
+        expected = -value(row,"drive","A")-.65*value(row,"gate","A")
+        assert expected > 0
+        check(row, "device", expected, rel=1e-7)
+
+# A controlled output consumes or supplies power relative to both pins.
+row = run("""Vx x 0 2
+Vref r 0 1
+G1 r 0 x r 2m
+R1 x r 1k
+.op
+.measure load p(G1)
+.measure resistor p(R1)
+.measure supply p(Vx)
+.measure ref p(Vref)
+""")
+check(row, "load", .002)
+check(row, "resistor", .001)
+check(row, "supply", -.002)
+check(row, "ref", -.001)
+
+typed = """net a
+drive = V(a, 0, pwl(0s, 0V, 1us, 1V))
+load = R(a, 0, 1kOhm)
+step = tran(stop=1us, start=dc)
+readout = at(step.p(load), 500ns)
+work = integral(step.p(drive))
+heating = avg(step.p(load))
+"""
+row = run(typed, "--mi")
+check(row, "readout", .00025)
+check(row, "work", -1e-9/3, "J")
+check(row, "heating", .001/3)
+run("V1 n 0 1 ac 1\n.ac freq=1k\n.meas bad p(V1) mag", error="E_PROBE")
+run(driver, "--ask", "bad p(Rload) rise=1 level=.5m", error="E_PROBE")
+run(driver, "--ask", "bad p(Rload) settled lower=.5m", error="E_PROBE")
+run(driver, "--ask", "bad p(missing) at=0", error="E_PROBE")
+
+# Below channel threshold, the gate draws displacement current. At
+# 150 ps, Cgd transfers 20 uA to the drain and Cgs takes 8 uA. The
+# source and body are grounded so total work also follows from KCL.
+gate = (here/"gate.cir").read_text()
+for method in ("sdirk2", "bdf", "trap"):
+    row = run(gate, edits=[f"tran.method={method}"])
+    check(row, "absorbed", .1*28e-6-.7*20e-6)
+    check(row, "gate", -.1*28e-6)
+    check(row, "drain", .7*20e-6)
+    delta = .5*(4e-15*.2**2 + 10e-15*((.7-.2)**2-.7**2))
+    check(row, "stored", delta, "J")
+    assert abs(math.fsum(value(row, term, "J") for term in ("stored","drive","hold"))) < 1e-24
+    assert row["stats"]["unknowns"] == 4
+
+sweep = run("""V1 a 0 1
+R1 a 0 2k
+.dc V1 -1 1 1
+.measure p p(R1)
+.measure v p(V1)
+""")
+for point in sweep["sweep"]["points"]:
+    check(point, "p", point["value"]**2/2000)
+    check(point, "v", -point["value"]**2/2000)
+
+indexed = run("""V1 rail 0 1
+.subckt leg x
+R1 x 0 1k
+.ends
+.parallel 5 rail
+Xbank rail leg
+.endparallel
+.tran to=1u
+.meas one p(Xbank[1].R1) avg
+.meas total p(Xbank.R1) avg
+""")
+check(indexed, "one", 1e-3)
+check(indexed, "total", 5e-3)

@@ -175,8 +175,17 @@ def _validate_gradients(row, args, design):
         name = args[args.index("--wrt")+1]
         if [_name(row, k) for k in fields] != [_name(row, name)]:
             raise WorkerError("sensitivity parameter differs from the request")
+    if "sweep" in row:
+        return _validate_sweep(row, design, args)
+    if "--ac" in args or design and "sweep" in design:
+        raise WorkerError("missing sensitivity sweep")
     complete = _validate_results(row["results"], _units(design))
-    for result in row["results"].values():
+    _validate_slopes(row["results"], fields)
+    return complete
+
+
+def _validate_slopes(results, fields):
+    for result in results.values():
         if result["status"] != "ok":
             if "derivatives" in result:
                 raise ValueError()
@@ -184,7 +193,6 @@ def _validate_gradients(row, args, design):
         slopes = result["derivatives"]
         if slopes.keys() != fields.keys() or not all(map(_number, slopes.values())):
             raise ValueError()
-    return complete
 
 
 def _check_axis(axis, ac):
@@ -243,7 +251,8 @@ def _check_axis(axis, ac):
 def _validate_sweep(row, design, args):
     axis = row["sweep"]
     points = axis["points"]
-    ac = row.get("analysis") == "ac"
+    gradient = row.get("analysis") == "sensitivity" and "--sensitivity" in args
+    ac = row.get("analysis") == "ac" or gradient
     outer = axis.get("outer")
     if (row["stats"]["method"] != ("ac-sweep" if ac else "dc-sweep") or "results" in row
             or not isinstance(points, list) or row["stats"]["points"] != len(points)
@@ -303,6 +312,8 @@ def _validate_sweep(row, design, args):
                     seed = "after_cutoff"
             if point["seed"] != seed:
                 raise ValueError()
+        if gradient:
+            _validate_slopes(point["results"], row["parameters"])
         if not _validate_results(point["results"], units):
             complete = False
         if units is None:

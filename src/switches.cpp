@@ -56,7 +56,7 @@ Vec project_event(const Circuit& c, const Vec& left, double t, Stats& stats) {
             }
         }
     }
-    return initial_with_rates(held,stats,rates);
+    return initial_with_rates(held,stats,rates,left);
 }
 
 namespace {

@@ -25,11 +25,9 @@ rows = json.loads(out.getvalue())["cases"]
 cases = {(c["model"], c["analysis"], c["probe"]): c for c in rows}
 assert len(cases) == len(rows) == 7 * (5*3 + 2)
 assert code == int(any(c["status"] != "pass" for c in rows))
-for key in [("R", "dc", "current"), ("R", "noise", "voltage"), ("VCCS", "tran", "current"),
-            ("MOS1", "ac", "voltage"), ("MOS1", "noise", "voltage"),
-            ("C", "adjoint", "sense"), ("C", "tran", "voltage"),
-            ("C(V)", "noise", "voltage"), ("C(V)", "noise", "sense")]:
-    assert cases[key]["status"] == "pass", cases[key]
+for cell in rows:
+    if cell["model"] not in ("BSIM4", "CMG"):
+        assert cell["status"] == "pass", cell
 
 # At one time constant, the 5 mV/tau ramp has moved the node by 5 mV/e.
 rc = cases["C", "tran", "voltage"]
@@ -64,12 +62,28 @@ if options.ngspice:
     with redirect_stdout(out):
         scoreboard.main([*args, "--ngspice", options.ngspice])
     checked = json.loads(out.getvalue())["cases"]
+    assert len(checked) == len(rows)
+    for cell in checked:
+        assert cell["status"] == "pass", cell
     for model in ("BSIM4", "CMG"):
         for analysis in ("dc", "ac", "tran", "noise", "adjoint"):
             key = (model, analysis, "voltage")
             assert cases[key]["status"] == "unverified", cases[key]
             cell, = [c for c in checked if (c["model"], c["analysis"], c["probe"]) == key]
             assert cell["status"] == "pass" and cell["reference"] == "ngspice-47", cell
+        for analysis in ("dc", "tran"):
+            key = (model, analysis, "power")
+            assert cases[key]["status"] == "unverified", cases[key]
+            cell, = [c for c in checked if (c["model"], c["analysis"], c["probe"]) == key]
+            assert cell["status"] == "pass" and cell["reference"] == "ngspice-47", cell
+            if analysis == "tran":
+                # The gate has a constant voltage but nonzero displacement.
+                # Even with the *reference* voltage, drain work alone fails.
+                vd, = [c["expected"] for c in checked if c["model"] == model and
+                       c["analysis"] == "tran" and c["probe"] == "voltage"]
+                drain = dict(unit="W", status="ok", value=1.5e-6*vd)
+                fake = dict(solve="ok", status="ok", results={"m": drain})
+                assert scoreboard.grade(cell.copy(), 0, fake)[0] == "error", cell
 
 # One offline decision has deliberately passing and failing designs.
 # A missing optional kit must not terminate later independent questions.

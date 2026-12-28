@@ -71,6 +71,8 @@ void write_dc_stats(const Circuit& c, std::ostream& out, const Stats& stats) {
     }
     if (stats.dc_shunts) out << ",\"dc_shunt_attempts\":" << stats.dc_shunts;
     if (!stats.dc_floating.empty()) {
+        if (c.opt.analysis==Analysis::Tran)
+            out << ",\"stack_gauge\":\"unobserved_algebraic_pair\"";
         out << ",\"dc_floating\":[";
         for (size_t i=0; i<stats.dc_floating.size(); ++i)
             out << (i ? "," : "") << json(c.names[stats.dc_floating[i]]);
@@ -187,7 +189,8 @@ void experiment(const Circuit& c, std::ostream& out, const mi::Design* design, c
         std::any_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
             return (d.kind==Kind::NMOS || d.kind==Kind::PMOS) && d.model.level==1;
         }))
-        out << ",\"floating_stack_policy\":\"zero_net_charge\"";
+        out << ",\"floating_stack_policy\":\"zero_net_charge\""
+               ",\"storage_free_stack_policy\":\"unobserved_algebraic_pair\"";
     if (c.opt.band.count) {
         write_ac_axis(c.opt.band,out);
         out << '}';

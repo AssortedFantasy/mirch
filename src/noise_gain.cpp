@@ -102,15 +102,20 @@ Vec NoiseGain::solve(const Circuit& c, const System& s, const Device& input, dou
     return x;
 }
 
-long double NoiseGain::scale(const Entries&, const Query& q, const Vec& x, const Vec& z) const {
+long double NoiseGain::scale(const Vec& rhs, const Vec& x, const Vec& z) const {
     // h = c^T x = z^T b, dh = dc^T x + z^T db - z^T dA x. Independent
     // componentwise perturbations give a first-order cancellation indicator.
     // Comparing gain to a fixed floor would also discard real attenuations.
-    long double bound = magnitude(x,q.index) + magnitude(x,q.negative);
-    for (size_t i=0;i<row_scale.size();++i)
-        bound += magnitude(z,static_cast<int>(i))*row_scale[i];
+    long double bound = 0;
+    Complex primal{};
+    for (int i=0; i<int(row_scale.size()); ++i) {
+        bound += magnitude(z,i)*row_scale[i];
+        if (rhs[2*i] || rhs[2*i+1]) {
+            primal += at(rhs,i)*at(x,i);
+            bound += magnitude(rhs,i)*magnitude(x,i);
+        }
+    }
 
-    auto primal = at(x,q.index) - at(x,q.negative);
     auto dual = at(z,positive) - at(z,negative);
     if (std::abs(primal-dual) > 1e-8L*std::abs(dual)) return infinity;
     return bound;

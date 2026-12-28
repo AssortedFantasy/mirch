@@ -120,8 +120,13 @@ with tempfile.TemporaryDirectory() as tmp:
             target = -(vg-.5)/(1+1j*math.tau*p["value"]*1e-6)
             close(p["results"]["inphase"]["value"], target.real)
             close(p["results"]["quadrature"]["value"], target.imag)
-    [bad] = run(["sensitivity", "--json", path], ok=False)
-    assert bad["error"]["code"] == "E_OPTION"
+    [grad] = run(["sensitivity", "--json", path, "--wrt", "Rd.r"])
+    assert grad["analysis"] == "sensitivity" and grad["stats"]["linearizations"] == 1
+    assert grad["forward_newton"] == rows[0]["stats"]["newton"]
+    for point in grad["sweep"]["points"]:
+        target = -.5e-3/(1+1j*math.tau*point["value"]*1e-6)**2
+        close(point["results"]["inphase"]["derivatives"]["Rd.r"], target.real)
+        close(point["results"]["quadrature"]["derivatives"]["Rd.r"], target.imag)
 
     mi = Path(tmp)/"filter.mi"
     mi.write_text(checked)
@@ -160,3 +165,25 @@ for p in ports["points"]:
     close(abs(complex(*p["s"][0][0])), 0)
 [noise] = run(["noise", "-", "--input", "V1", "--observe", "gain"], rc+".ac oct 1 1 4")
 assert [p["hz"] for p in noise["results"]["gain"]["points"]] == [1, 2, 4]
+
+# A 1 V drive into 1 kOhm sends +1 mA through Vs. The affine current
+# source injects three times that into a 2 kOhm load. H senses the same
+# current, with the opposite voltage sign.
+controlled = """Vin a 0 ac 1
+Rin a x 1k
+Vs x 0 0
+F1 0 y POLY(1) Vs 0 3
+Rload y 0 2k
+H1 z 0 Vs -500
+.ac oct 1 1 4
+.measure y v(y) real
+.measure z v(z) real
+"""
+for key, name, expected in [("Rload.r","y",.003), ("H1.gain","z",.001),
+                            ("Rin.r","z",.0005)]:
+    [answer] = run(["sensitivity","--json","--wrt",key,"-"], controlled)
+    for point in answer["sweep"]["points"]:
+        close(point["results"][name]["derivatives"][key], expected)
+[answer] = run(["sensitivity","--json","--wrt","F1.gain","-"],
+               controlled.replace("POLY(1) Vs 0 3","Vs 3"))
+close(answer["sweep"]["points"][0]["results"]["y"]["derivatives"]["F1.gain"], 2.)

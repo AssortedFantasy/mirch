@@ -580,7 +580,7 @@ Map<Requests> requests(const Map<double>& overrides, const vector<Line>& queries
                 Cursor probe{body};
                 if (probe.empty()) continue;
                 auto type = lower(probe.word());
-                if (type != "v" && type != "i") continue;
+                if (type != "v" && type != "i" && type != "p") continue;
                 probe.require('(');
                 collect(probe.name(), false);
                 if (type == "v" && probe.eat(',')) collect(probe.name(), false);

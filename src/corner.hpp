@@ -41,7 +41,7 @@ class SlopeCorners {
             sinusoidal |= d.source.wave == Wave::Sin;
         }
         bool projects() const { return sinusoidal || !moving.empty() || !junctions.empty(); }
-        bool current_network(const Circuit&, vector<int>* mapping, bool junction);
+        bool current_network(const Circuit&, vector<int>* mapping, bool junction, bool external = false);
         void solve_slopes(double t, const Vec& x, Stats&);
         bool solve(double t, Vec& x, Stats&, const Vec* f = nullptr);
         bool update(const Circuit&, double t, bool given, Vec& x, Stats&);

@@ -287,3 +287,20 @@ def buck_startup(run):
         assert .65 < v < .69 and -2.4 < peak < -2.2, (v,peak)
     close("buck startup",starts[0][0],starts[1][0],1e-4)
     close("buck reverse peak",starts[0][1],starts[1][1],1e-3)
+
+    # Ideal comparator transitions force a right-limit current solve.
+    # Without RS, Dfree shares a capacitive loop with the high-side FET.
+    # Test both variants under timing and tolerance refinement.
+    pwm = base.replace("2.5+2.5*tanh(100*v(ramp,cmd))", "IF(v(ramp,cmd)>0,5,0)")
+    assert "IF(" in pwm
+    for contact in (False, True):
+        card = "cjo=40p" + (" vj=.65 m=.45 tt=1n rs=30m bv=40 ibv=1m" if contact else "")
+        deck = pwm.replace("cjo=65p vj=.65 m=.45 tt=1n rs=30m bv=40 ibv=1m", card)
+        trials = []
+        for edits in [(), ("tran.rtol=1e-4", "tran.maxstep=25n")]:
+            values = run("-", *edits, text=deck)["results"]
+            v, peak = (values[k]["value"] for k in ("v", "minimum"))
+            assert .65 < v < .69 and peak < 0, (contact,v,peak)
+            trials.append((v,peak))
+        close("comparator startup", trials[0][0], trials[1][0], 1e-4)
+        close("comparator reverse current", trials[0][1], trials[1][1], 1e-3)

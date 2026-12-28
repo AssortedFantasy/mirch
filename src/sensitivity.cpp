@@ -1,4 +1,5 @@
 #include "probe.hpp"
+#include "dc_output.hpp"
 #include "sensitivity.hpp"
 #include "analysis.hpp"
 #include "linear.hpp"
@@ -115,6 +116,9 @@ struct Design {
                     continue;
                 }
                 throw Error("E_SENSITIVITY",d.name+" needs a prepared physics model.");
+            case Kind::F: case Kind::H:
+                check(c.opt.analysis == Analysis::Op, "Unsupported transient device " + d.name);
+                [[fallthrough]];
             case Kind::V: case Kind::I: case Kind::E: case Kind::G:
                 // A checked edit may change an independent DC source or
                 // controlled gain. Use SI coordinates, even at zero bias.
@@ -386,11 +390,12 @@ class Reverse {
     }
 
     void scatter(Vec& gradient, const Vec& x, const Vec& lambda, double alpha,
-                 const Vec& cap_delta, const Vec* initial_currents = nullptr) {
+                 const Vec& cap_delta, const Vec* initial_currents = nullptr,
+                 const detail::DcOutput& output = {}) {
         size_t cap = 0, mos = 0;
         for (auto [d,k] : design.parts) {
             int p = d->pin[0], n = d->pin[1];
-            double flow = get(lambda,p) - get(lambda,n);
+            double flow = get(lambda,p) - get(lambda,n) - output.direct(d,0);
             if (d->kind == Kind::R) {
                 gradient[k] += flow * ((get(x,p)-get(x,n))/d->value);
             } else if (d->kind == Kind::C) {
@@ -404,8 +409,10 @@ class Reverse {
             } else if (d->kind == Kind::E || d->kind == Kind::G) {
                 double control = get(x,d->pin[2]) - get(x,d->pin[3]);
                 gradient[k] += (d->kind == Kind::E ? lambda[d->branch] : -flow)*control;
+            } else if (d->kind == Kind::F || d->kind == Kind::H) {
+                gradient[k] += (d->kind == Kind::H ? lambda[d->branch] : -flow)*x.at(d->control);
             } else if ((d->kind == Kind::NMOS || d->kind == Kind::PMOS) && d->model.level == 1) {
-                double weight = get(lambda,p)-get(lambda,d->pin[2]);
+                double weight = get(lambda,p)-get(lambda,d->pin[2])-output.direct(d,0);
                 if (design.delvto) gradient[k+2] += weight * gm[mos];
                 double term = weight * drain[mos++];
                 gradient[k] -= term;
@@ -471,8 +478,12 @@ class Reverse {
                 if (r.active && history)
                     for (auto e : sys.dq) adj[e.col] += next_alpha * e.value * r.first[e.row];
                 const auto& q = c.queries[r.index];
-                if (q.index >= 0) adj[q.index] += r.weights[j];
-                if (q.negative >= 0) adj[q.negative] -= r.weights[j];
+                detail::DcOutput output;
+                if (q.device_current >= 0) output = detail::dc_output(c,q,end.x,r.weights[j],adj);
+                else {
+                    if (q.index >= 0) adj[q.index] += r.weights[j];
+                    if (q.negative >= 0) adj[q.negative] -= r.weights[j];
+                }
                 double gain = r.active ? next_alpha : 0;
                 r.stage_weight = j && stage_integral(end,q) && end.t > q.from && end.t <= q.to
                                ? (1-gamma)*(end.t-points[j-1].t) : 0;
@@ -482,13 +493,13 @@ class Reverse {
                 // Include the next step's Q0 partial even if its state
                 // projection vanishes at a fixed-voltage terminal.
                 for (size_t k=0; k<design.geometry.size(); ++k)
-                    design.geometry[k].project(r.partials[k],adj,alpha,r.first,gain);
+                    design.geometry[k].project(r.partials[k],adj,alpha,r.first,gain,output);
                 for (auto& p : design.physics)
-                    p.project(out.gradients[r.index],end.x,end.t,adj,alpha,r.first,gain);
-                if (!r.active) continue;
+                    p.project(out.gradients[r.index],end.x,end.t,adj,alpha,r.first,gain,output);
+                if (!r.active && !output.device) continue;
                 if (initial) design.experiment.initial_contribution(r.index,adj,tangent);
                 scatter(out.gradients[r.index],end.x,adj,alpha,end.charge_step,
-                        initial ? &initial->capacitor_currents : nullptr);
+                        initial ? &initial->capacitor_currents : nullptr,output);
             }
             if (!j || !factored) continue;
 
@@ -780,8 +791,9 @@ void Sensitivity::check_projection(size_t result, const string& observation) con
 Sensitivity sensitivity(const Circuit& c, bool directed, std::optional<bool> compact_geometry,
                         const ExperimentLinks* links, const CheckedEdit* edit, bool delvto) {
     check(!c.prebias, "Prebias needs derivatives of the solved clamp currents.");
-    check(!has_device_current(c), "Sensitivity of a device current needs the device law's "
-                                  "derivatives. Use a series 0 V source and probe its branch.");
+    check(!has_device_current(c) || (!directed && c.opt.analysis == Analysis::Op),
+          "Device current and power derivatives require a general .op solve. "
+          "For other current derivatives use a series 0 V source and probe its branch.");
     check(!directed || !delvto,"--delvto requires general sensitivity. Retry without --feed.");
     check(!directed || !compact_geometry.value_or(false),"Compact geometry requires general sensitivity.");
     check(!edit || links, "A binding direction requires a checked experiment.");

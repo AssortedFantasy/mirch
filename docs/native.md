@@ -345,7 +345,8 @@ devices first and cannot silently capture a source in a parent instance.
 Inspection reports the resolved current in `control`. Both cards accept
 signed scalar gains or parameter references. Try `Hread.gain=1k`.
 Operating point, transient, AC and harmonic balance support these linear
-cards. Noise and sensitivity do not accept F or H.
+cards. DC and AC sensitivity accept F and H with `--wrt Fmirror.gain`
+or `--wrt Hread.gain`. Transient sensitivity rejects them.
 
 Use `POLY(n)` for a weighted sum with a constant term. In this example
 the voltage follows the midpoint of two rails. The current is twice
@@ -403,10 +404,14 @@ zero area to a current integral. As with other sampled waveforms, refine
 See the [feedback oscillator checks](../tests/switch/README.md).
 
 Lines, prebias, moving storage, stage-charge quadrature and sensitivity
-are unsupported with discrete switches. The event solve requires storage
-that can be reimposed as initial conditions. It handles fixed MOS1 gate
-capacitances and saturating inductors. A device with inaccessible internal
-charge can fail at the first transition.
+are unsupported with discrete switches. At a switch or behavioral
+predicate edge, the solver keeps inductor currents, fixed MOS1 gate
+capacitances and solved nonlinear storage coordinates. This includes
+junction voltage behind a series resistance, bipolar and JFET charge,
+and compact transistor charge. It evaluates each terminal's charge again
+after solving for the outgoing currents. An ideal jump that would require
+an impulse, a singular set of slope equations or unresolved charge can
+still fail. See the [stored-charge checks](../tests/switch/README.md).
 
 ### Smooth voltage control
 
@@ -862,6 +867,48 @@ you can also probe R, fixed C, voltage-dependent C, I, G, F, S, W and ordinary S
 .measure stored i(Crail) integral from=1u to=15u
 ```
 
+### Electrical terminal power
+
+Use `p(device)` for instantaneous electrical power **absorbed** in watts
+in `.op`, `.dc` or `.tran`. A source delivering energy has negative
+power. Integrating power gives signed energy in joules. Keep the sign
+when checking a circuit balance.
+
+```text
+.measure draw p(Vin) at=750n
+.measure heat p(Rload) integral from=0 to=1u
+.measure average p(Rload) avg from=0 to=1u
+```
+
+For a two-terminal device or controlled output the meter multiplies
+the voltage across its two pins by current into the first pin. It
+supports solved branch currents, R, I, G, F, switches, ordinary diodes,
+fixed C and C(V). Indexed probes report one copy. Voltage-driven and
+current-driven elements use the same passive sign convention.
+
+At DC a MOS or BJT uses all four external currents, including gate or
+base and body or substrate. Each terminal voltage is relative to the
+source or emitter. BJT series contacts contribute to the power at
+the external pins. DC also supports JFETs and electrothermal diodes
+and resistors. Transient MOS power includes displacement at all four
+terminals. It requires a DC bias start without delayed lines.
+Latched switches use SDIRK2. See the [gate-charge balance](../tests/power/README.md).
+Electrical work may change stored energy. A watt reading
+alone cannot determine junction heating.
+
+The sampled meter interpolates each voltage and current before taking
+their product. This retains the interior minimum on a [bipolar
+ramp](../tests/power/README.md). An ordinary diode follows its exponential
+current law along the voltage ramp. Fixed and voltage-dependent capacitor
+work uses the change in stored energy, integrating V dQ between window
+voltages. A trace of any power request still reports instantaneous W.
+Refine `maxstep` and tolerances on curved signals. Power crossings and
+settling are unsupported. Use `FIND p(load) WHEN v(out)=...` to sample
+at a voltage event. Phasor, harmonic and noise power require different
+definitions and are refused.
+
+### Current probes
+
 These [device currents](../tests/current/README.md) use the device law
 at each accepted state. They add no circuit unknowns. Transient requests
 select the sampled solver, which usually interpolates current and
@@ -891,16 +938,31 @@ from the first pin to the second, the signed phasors are ΔV/R for R and
 jωCΔV for C. A voltage-dependent capacitor uses dQ/dV at its DC bias.
 G uses its gain times the **control** voltage difference. These probes
 select the full AC solve and support `real`, `imag`, `mag` and `phase`.
-For other device laws, noise, harmonic balance or sensitivity, a series
-0 V source may expose the branch current.
+[Noise spectra](../bench/noise/README.md#which-current-does-the-meter-see)
+accept `mag` for R, G, fixed and voltage-dependent C and supported MOS
+drains. They include the device's direct noise current.
+For other device laws, harmonic balance or AC and transient adjoints,
+a series 0 V source may expose the branch current.
 
 In a [synchronized bank](hierarchy.md#one-outlier-in-a-synchronized-bank),
 `i(Xbank[3].R1)` measures one copy. The unindexed `i(Xbank.R1)` sums
 the copies without indexed edits. The external supply sees every copy.
 
-In `.op`, `.measure load i(Mout)` reads the current entering the MOS
-drain as wired on the card. See [the mirror example](bias.md#use-the-drain-current-in-a-sweep)
+In `.op`, `.dc`, `.ac` and a [supported transient](bias.md#measure-displacement-current),
+`i(Mout)` reads the current entering the MOS drain as wired on the card.
+AC and transient readings include displacement current. See
+[the mirror example](bias.md#use-the-drain-current-in-a-sweep)
 for the sign convention and compact model checks.
+
+For [DC sensitivities](../tests/current_adjoint/README.md), use
+`sensitivity --json --wrt Mout.w` with `.measure load i(Mout)` or
+`.measure heat p(Mout)`. The derivative includes changes at fixed bias
+and changes in the solved voltages. The general `.op` adjoint covers
+solved branch currents, R, I, F, G, ordinary diodes, VSWITCH, fixed and
+voltage-dependent capacitors, and MOS drains. DC power derivatives on
+these devices include the voltage change at each electrical port.
+Multi-terminal BJT, JFET and thermal device power derivatives remain
+unsupported.
 
 The [Shockley diode](../tests/diode/README.md) uses IS at the reference
 temperature TNOM. The full ordinary card defaults to
@@ -970,13 +1032,22 @@ default trace window. Measurements must lie inside the saved interval.
 Inspect `tstep`, `tstart`, `stop` and `maxstep` with `--inspect`.
 
 Transient `init=op` starts at the operating point. If internal level-1
-MOS stack nodes in strict cutoff have undetermined voltages, Mirch assumes
+MOS stack nodes with storage in strict cutoff have undetermined voltages, Mirch assumes
 [zero initial net charge](../tests/stack_start/README.md) on those
 nodes. It solves the coupled capacitance equations and reports the
 assumption and initial voltages in `stats.stack_start`. This adds no
 leakage. A resistive load on the output is allowed. The free node itself
 must have no DC loads and cannot drive another gate. Use prebias to test
-a different charge history. With `init=given`,
+a different charge history.
+
+For an [ideal pair without midpoint storage](../tests/stack_start/README.md#no-midpoint-storage),
+Mirch can still calculate the output. It solves the midpoint current
+balance at each trial. `stats.dc_floating` names the nodes with an
+undetermined starting voltage and `stats.stack_gauge` records the
+convention. An explicit midpoint voltage measurement or all-node trace
+requires a physical model that determines the voltage.
+
+With `init=given`,
 C and L use their stated initial voltage and current, defaulting to zero.
 The initial solve imposes these constraints, including consistency around
 capacitor loops. Device `ic=` fields require `init=given` or UIC.
@@ -996,9 +1067,11 @@ With `.ic`, Mirch clamps the named nodes for the DC solve. At time zero
 it releases those clamps, holds the solved capacitor voltages and
 inductor currents, then solves for the remaining voltages and currents.
 The sample at zero reads the released circuit. The preceding clamp
-currents are in `stats.ic.clamps[].amps_to_ground`. This works for explicit
-storage and level 1 MOS gate capacitors. For inaccessible internal charge
-use a finite `.prebias` ramp. Instant release does not support delay
+currents are in `stats.ic.clamps[].amps_to_ground`. Instant release uses
+the same charge checks as an event. For example, a diode with series
+resistance can change its pad voltage while retaining its solved junction
+voltage. Use a finite `.prebias` ramp if an ideal release would require
+an impulse. Instant release does not support delay
 lines, discrete switches, `.parallel`, sensitivity or a simultaneous
 `.prebias` card.
 
@@ -1048,8 +1121,10 @@ See [limits and checks](../tests/prebias/README.md).
 
 The default `method=auto` tries structural solvers first. For ordinary
 numerical integration it selects [projected charge BDF](../tests/bdf/README.md)
-on eligible driven CMOS arrays (at least 64 transistors of one model
-level) and otherwise retains SDIRK2.
+on eligible driven CMOS networks with capacitive storage, including
+mixed model families, buffers and package leads. There is no device
+count threshold. Tight compact voltage corners and constrained winding
+step budgets retain SDIRK2.
 Use `--explain` or inspect `stats.method` and `stats.dispatch` on a
 direct integration. Pin `method=sdirk2`, `method=bdf` or `method=trap` in
 `.tran`, or append e.g. `tran.method=trap` to an existing run. Trapezoidal

@@ -1,5 +1,6 @@
 #include "analysis.hpp"
 #include "probe.hpp"
+#include "mos_probe.hpp"
 #include "node_groups.hpp"
 #include "quotient_refine.hpp"
 #include "stamp.hpp"
@@ -120,9 +121,14 @@ void linearize(const Circuit& c, const vector<Segment>& ports, size_t lines, Sta
         // to the original deck even if line stamps were filtered above.
         for (const auto& q : c.queries) if (q.device_current >= 0) {
             const auto& d = c.devices.at(q.device_current);
-            if (!voltage_cap(d) && !continuous_switch(d)) continue;
+            if (!voltage_cap(d) && !continuous_switch(d) && !mos_drain(d)) continue;
             if (differential.empty()) differential.resize(c.devices.size());
             auto& law = differential[q.device_current];
+            if (mos_drain(d)) {
+                if (!law.mos)
+                    law.mos = std::make_shared<MosPoint>(mos_point(c,d,x,wide.v.empty() ? nullptr : &wide));
+                continue;
+            }
             auto drop = [&](int p, int n) { return wide.v.empty() ? get(x,p)-get(x,n) : wide.drop(p,n); };
             double bias = drop(d.pin[0],d.pin[1]);
             if (voltage_cap(d)) law.terminal = differential_cap(d,bias);
@@ -465,7 +471,21 @@ Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
         if (d) {
             if (d->kind == Kind::R) v /= d->value;
             else if (d->kind == Kind::G) v *= d->value;
-            else if (continuous_switch(*d)) {
+            else if (mos_drain(*d)) {
+                // The bias-dependent rows survive a frequency-only retune.
+                // Include private contact voltages and both real/imaginary
+                // parts of the displacement current.
+                const auto& law = *differential.at(q.device_current).mos;
+                auto apply = [&](const Entries& rows) {
+                    std::complex<long double> sum{};
+                    for (auto e : rows) if (e.row == 0 && e.col >= 0)
+                        sum += static_cast<long double>(e.value) *
+                               std::complex<long double>(voltage(e.col,-1));
+                    return sum;
+                };
+                auto y = apply(law.df) + std::complex<long double>(0,2*std::numbers::pi*c.opt.freq)*apply(law.dq);
+                v = Phasor(y);
+            } else if (continuous_switch(*d)) {
                 auto law = differential.at(q.device_current);
                 v = law.terminal*v + law.control*voltage(d->pin[2],d->pin[3]);
             } else if (d->kind == Kind::C || voltage_cap(*d)) {

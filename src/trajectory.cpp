@@ -5,9 +5,12 @@
 #include "analysis.hpp"
 #include "bdf.hpp"
 #include "meter.hpp"
+#include "mos_steps.hpp"
 #include "node_groups.hpp"
 #include "passive.hpp"
 #include "error.hpp"
+#include "storage.hpp"
+#include "transient_feedback.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
@@ -84,58 +87,50 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     if (request.specialized())
         return choose(TranMethod::Sdirk2,"Retained the requested strategy's general fallback.");
 
-    // The projected charge history pays for itself on smooth spans between
-    // drive edges. Keep controlled feedback, moving storage, inductive
-    // modes and other device families on their established solver.
+    // The useful history is set by storage and excitation. Splitting
+    // channels in parallel or adding an output buffer does not change it.
     bool nmos = false, pmos = false, compact = false, storage = false;
-    // Restrict automatic use to the scale and controls checked on driven
-    // arrays. Tight controls can make the first post-corner step so small
-    // that terminal charge differences are swamped by rounding.
-    if (c.opt.rtol < 1e-5 || c.opt.atol < 1e-8)
-        return choose(TranMethod::Sdirk2,"Tight controls near a source corner.");
-    bool driven = false;
-    int transistors = 0, family = 0;
+    bool voltage = false, current = false, winding = false;
     for (const auto& d : c.devices) {
-        if (d.physics)
-            return choose(TranMethod::Sdirk2,"Device law outside the MOS charge path.");
+        if (moving_storage(d))
+            return choose(TranMethod::Sdirk2,"Time-dependent storage.");
+        if (d.physics && (d.physics->guarded || d.physics->reads_time))
+            return choose(TranMethod::Sdirk2,"Time-dependent or event-driven device equation.");
         switch (d.kind) {
-        case Kind::I:
-            // A current kick can seed regeneration without imposing a
-            // voltage ramp. At the first very short step its charge can
-            // round away against compact terminal bias charge.
-            if (d.source.wave != Wave::DC)
-                return choose(TranMethod::Sdirk2,"Independent current injection can seed a weak differential mode.");
-            break;
-        case Kind::V:
-            if (d.source.wave == Wave::Pulse || d.source.wave == Wave::PWL) driven = true;
-            else if (d.source.wave != Wave::DC)
-                return choose(TranMethod::Sdirk2,"Non-affine excitation.");
-            break;
-        case Kind::R: case Kind::D: break;
-        case Kind::C:
-            if (d.source.wave != Wave::DC) return choose(TranMethod::Sdirk2,"Time-dependent storage.");
-            storage |= d.value > 0;
-            break;
+        case Kind::I: current |= d.source.wave != Wave::DC; break;
+        case Kind::V: voltage |= d.source.wave != Wave::DC; break;
+        case Kind::L: winding = true; break;
+        case Kind::C: storage |= d.value > 0; break;
         case Kind::NMOS: case Kind::PMOS:
-            if (transistors && family != d.model.level)
-                return choose(TranMethod::Sdirk2,"Mixed MOS model families.");
-            ++transistors;
-            family = d.model.level;
             nmos |= d.kind == Kind::NMOS;
             pmos |= d.kind == Kind::PMOS;
             compact |= d.model.level == 54 || d.model.uses_osdi();
             storage |= d.model.cgs > 0 || d.model.cgd > 0;
             break;
-        case Kind::L: case Kind::K:
-            return choose(TranMethod::Sdirk2,"Inductive modes may be weakly damped.");
-        default:
-            return choose(TranMethod::Sdirk2,"Device outside the MOS charge path.");
+        default: break;
         }
     }
-    if (driven && nmos && pmos && (compact || storage)) {
-        if (transistors < 64)
-            return choose(TranMethod::Sdirk2,"Small CMOS network below the automatic BDF threshold.");
-        return choose(TranMethod::Bdf,"Driven CMOS array with capacitive storage.");
+    if ((voltage || current) && nmos && pmos && (compact || storage)) {
+        // Tight voltage-driven corners can shrink a step below the
+        // resolution of compact terminal charges. Pure current ramps
+        // have a bounded second startup proposal in the BDF controller.
+        if (compact && voltage && (c.opt.rtol < 1e-5 || c.opt.atol < 1e-8))
+            return choose(TranMethod::Sdirk2,"Tight controls near a compact charge corner.");
+        // An underdamped package can force BDF2 over many cycles.
+        // A tight step budget may have too little margin over the
+        // mandatory grid for even one order-two refinement (h ~ tol^1/3).
+        if (compact && winding && c.opt.maxsteps*std::cbrt(c.opt.rtol) < c.opt.stop/c.opt.maxstep)
+            return choose(TranMethod::Sdirk2,"Limited step budget for compact winding modes.");
+        // A sensed winding voltage is a flux derivative. Across a
+        // compact channel reversal, extrapolating its endpoint KCL can
+        // ask for smaller steps than the charge subtraction resolves.
+        if (compact && winding) {
+            const auto sensors = sdirk::Feedback(c,false,false).controllers();
+            for (const auto& d : c.devices) if (d.kind == Kind::L)
+                for (int pin : {d.pin[0],d.pin[1]}) if (pin >= 0 && sensors[pin])
+                    return choose(TranMethod::Sdirk2,"Controlled winding feedback with compact charge.");
+        }
+        return choose(TranMethod::Bdf,"Driven CMOS network with capacitive storage.");
     }
     return choose(TranMethod::Sdirk2,"No driven MOS charge network identified.");
 }
@@ -189,7 +184,7 @@ public:
         } else {
             for (int i : request.trace_probes) {
                 const auto& q = c.queries.at(i);
-                heading(q.name + (q.current ? "[A]" : q.thermal ? "[K]" : "[V]"));
+                heading(q.name + (q.power ? "[W]" : q.current ? "[A]" : q.thermal ? "[K]" : "[V]"));
             }
         }
         std::fputc('\n',file.get());
@@ -226,8 +221,16 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
         if (passive_radau(c,out,stats)) return out;
     }
     Meter meter(c,&stats,flags.trace_probes);
+    MosSamples mos(c);
+    if (!mos.empty()) {
+        if (delayed || c.opt.given || c.prebias)
+            throw Error("E_PROBE","Transient MOS currents require a DC bias start without delayed lines.");
+        meter.observe(mos);
+    }
     Trace trace(c,flags,meter);
     auto sample = [&](double t, const Vec& x) {
+        if (t==0 && !stats.dc_floating.empty() && !flags.trace.empty() && flags.trace_probes.empty())
+            throw Error("E_SINGULAR","An all-node trace would expose an undetermined stack voltage. Select trace probes or add physical storage.");
         meter.sample(t,x);
         trace.sample(t,x);
     };
@@ -240,15 +243,16 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
     };
     auto method = integrator(c, flags, delayed, switches.has_value(), stats);
     if (method == TranMethod::Bdf || method == TranMethod::Trap) {
-        auto results = bdf(c,meter,sample,jump,stats,flags.profile);
+        auto results = bdf(c,meter,sample,jump,stats,flags.profile,mos);
         if (stats.method != method_name(method))
             throw Error("E_OPTION", "Requested transient method unavailable.");
         trace.finish();
         return results;
     }
     if (delayed) line(c,sample,stats,generic,jump,unresolved);
-    else if (switches) switched_transient(*switches,sample,stats,jump,unresolved,flags.profile);
-    else transient(c,sample,stats,jump,unresolved,flags.profile);
+    else if (switches) switched_transient(*switches,sample,stats,jump,unresolved,flags.profile,
+                                          mos.empty() ? nullptr : &mos);
+    else transient(c,sample,stats,jump,unresolved,flags.profile,mos.empty() ? nullptr : &mos);
     trace.finish();
     return meter.finish();
 }

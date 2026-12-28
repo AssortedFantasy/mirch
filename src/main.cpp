@@ -11,6 +11,7 @@
 #include "cli_input.hpp"
 #include "cli_route.hpp"
 #include "gradient_cli.hpp"
+#include "ac_gradient_grid.hpp"
 #include "native_edit.hpp"
 #include "parameter_gradient.hpp"
 #include "bias.hpp"
@@ -380,6 +381,10 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
             gradient = startup;
             gradient->gradients = true;
             for (size_t i=1; i<analysis.size();) {
+                if (analysis[i] == "--ac") {
+                    gradient->ac_request.assign(analysis.begin()+i,analysis.end());
+                    break;
+                }
                 int n = gradient->gradient_option(analysis[i], i+1 < analysis.size() ?
                                                   std::string_view(analysis[i+1]) : std::string_view());
                 if (!n) throw Error("E_OPTION", "Unknown --sensitivity option " + analysis[i]);
@@ -421,7 +426,7 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
         Circuit& full = data.circuit();
         // A row-local axis also appears in --record. Never leave it on
         // the retained scalar binding, even when validation or a solve fails.
-        const bool ac_override = !analysis.empty() && analysis.front()=="--ac";
+        const bool ac_override = !flags.ac_request.empty() || (!analysis.empty() && analysis.front()=="--ac");
         struct RestoreBand {
             Options& opt;
             double freq;
@@ -429,11 +434,12 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
             ~RestoreBand() { opt.freq = freq; opt.band = band; }
         } restore_band{full.opt,full.opt.freq,full.opt.band};
         if (ac_override) {
-            full.opt.band = requested_band(data,analysis,input.overrides);
+            full.opt.band = requested_band(data,flags.ac_request.empty() ? analysis : flags.ac_request,
+                                           input.overrides);
             full.opt.freq = full.opt.band.start;
         }
-        if (full.opt.band.count && (flags.gradients || flags.specialized()))
-            throw Error("E_OPTION","AC sweeps support auto or --generic. Use scalar AC for sensitivity.");
+        if (full.opt.band.count && flags.specialized())
+            throw Error("E_OPTION","AC sweeps support auto or --generic.");
         if (full.opt.band.count && full.queries.size() > 1000000u / full.opt.band.count)
             throw Error("E_RANGE","AC exceeds one million measurements. Reduce the probes or point count.");
         DCOverride dc_override(data,input.overrides,analysis);
@@ -520,7 +526,7 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
             ~RestoreQueries() { c.queries.resize(count); }
         } restore{full};
         solving = true;
-        if (full.opt.band.count) {
+        if (full.opt.band.count && !flags.gradients) {
             Stats stats;
             auto series = ac_sweep(full,stats,flags.strategy == Strategy::Generic);
             const double elapsed = std::chrono::duration<double>(Clock::now()-start).count();
@@ -567,6 +573,10 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
             if (flags.geometry || flags.no_geometry) geometry = flags.geometry;
             bool shift = flags.delvto || (edit && std::any_of(edit->fields.begin(),edit->fields.end(),
                 [](const auto& path) { return path.first.ends_with(".delvto"); }));
+            if (full.opt.band.count)
+                return report_ac_gradients(full,geometry,links,edit,shift,data.typed(),id,
+                                           flags.human,flags.explain,session ? session->mode() : "",
+                                           gradient ? &record : nullptr);
             if (!session || flags.strategy == Strategy::Feed ||
                 !session->measure_sensitivity(full, grad, geometry, links, edit, shift))
                 grad = sensitivity(full, flags.strategy == Strategy::Feed, geometry, links, edit, shift);

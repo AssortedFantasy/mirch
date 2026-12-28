@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/"python"))
-from mirch import study
+from mirch import CaseError, study
 
 
 def run(exe, *args, source="", ok=True):
@@ -18,7 +18,112 @@ def run(exe, *args, source="", ok=True):
     return json.loads(p.stdout)
 
 
+def ac_grid(exe):
+    # The same edit changes both R and C. At unit scale, d(omega*R*C)
+    # is twice omega*R*C. The random source must stay fixed for all points.
+    rc = """.param scale=1
+.param lot='aunif(1,0.1)'
+V1 a 0 ac {lot}
+R1 a b '1k*scale'
+C1 b 0 '1n*scale'
+.measure gain v(b) mag
+.measure lag v(b) phase
+"""
+    flags = ["sensitivity", "--json", "--wrt", "scale", "--seed", "7"]
+    grid = ".ac dec 2 1k 1Meg"
+    row = run(exe, *flags, "-", source=rc+grid)
+    assert row["analysis"] == "sensitivity" and "results" not in row
+    assert row["derivative_scope"]["method"] == "centered_rebind"
+    assert row["stats"]["points"] == row["sweep"]["count"] == 7
+    drive = run(exe, "--seed", "7", "-", source=rc+".ac freq=1k\n.measure drive v(a) mag")
+    lot = drive["results"]["drive"]["value"]
+    for point in row["sweep"]["points"]:
+        hz = point["value"]
+        single = run(exe, *flags, "-", source=rc+f".ac freq={hz:.17g}")
+        assert point["results"] == single["results"]
+        x = math.tau*hz*1e-6
+        expected = {"gain": -lot*2*x*x/math.hypot(1,x)**3,
+                    "lag": -math.degrees(2*x/(1+x*x))}
+        for key, slope in expected.items():
+            actual = point["results"][key]["derivatives"]["scale"]
+            assert math.isclose(actual, slope, rel_tol=1e-7), (hz,key,actual,slope)
+    via_host = run(exe, *flags, "--ac", "dec", "2", "1k", "1Meg", "-", source=rc+".ac freq=5k")
+    assert via_host["sweep"] == row["sweep"]
+    bad = run(exe, *flags, "-", source=rc+".ac lin 3 '1k*scale' 1Meg", ok=False)
+    assert bad["error"]["code"] == "E_SENSITIVITY" and "changes the AC grid" in bad["error"]["message"]
+    missing = run(exe,*flags,"-",source=rc+grid+"\n.measure undefined v(a,a) phase",ok=False)
+    assert missing["status"] == "incomplete" and missing["solve"] == "ok"
+    for point in missing["sweep"]["points"]:
+        assert point["results"]["gain"]["status"] == "ok"
+        assert point["results"]["undefined"] == {"unit":"deg","status":"undefined_phase"}
+
+    # gm = 1mS * (scale/2). The 1 kOhm load gives -scale/2 at DC.
+    # Each perturbation owns its bias, reused across all three frequencies.
+    mos = """.param scale=1
+Vdd rail 0 3
+Vg in 0 'scale*.5 + .5' ac 1
+Rd rail out 1k
+Mx out in 0 0 nch w=1u l=1u
+.model nch nmos (level=1 vto=.5 kp=1m lambda=0)
+Cload out 0 1n
+.ac lin 3 1k 1Meg
+.measure inphase v(out) real
+.measure quadrature v(out) imag
+"""
+    row = run(exe,*flags,"-",source=mos)
+    assert row["stats"]["linearizations"] == 5
+    assert row["stats"]["newton"] == row["sweep"]["points"][0]["newton"] > 0
+    for point in row["sweep"]["points"]:
+        y = -.5/(1+1j*math.tau*point["value"]*1e-6)
+        for key, ref in (("inphase", y.real), ("quadrature", y.imag)):
+            assert math.isclose(point["results"][key]["derivatives"]["scale"],ref,rel_tol=1e-8)
+
+    # Only the outer negative perturbation lands exactly on resonance at
+    # point two. The nominal circuit completes all three points.
+    tank = """.param scale=1
+I1 0 a ac 1
+L1 a 0 1
+C1 a 0 'scale + 0.00006103515625'
+.ac lin 3 .07957747154594767 .238732414637843
+.measure response v(a) imag
+"""
+    assert len(run(exe,"-",source=tank)["sweep"]["points"]) == 3
+    bad = run(exe,*flags,"-",source=tank,ok=False)
+    assert bad["status"] == bad["solve"] == "failed" and bad["error"]["code"] == "E_SINGULAR"
+    assert "scale=0.99993896484375" in bad["error"]["message"]
+    assert bad["sweep"]["failed_point"] == 2 and bad["stats"]["points"] == 1
+    assert math.isclose(bad["sweep"]["failed_value"],1/math.tau)
+    first, = bad["sweep"]["points"]
+    slope = .5/(2-.5*(1+1/16384))**2
+    assert math.isclose(first["results"]["response"]["derivatives"]["scale"],slope)
+
+    # A study can select a temporary band for a scalar experiment. The
+    # next ordinary solve must use the original scalar and lot.
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)/"test.cir"
+        path.write_text(rc+".ac freq=5k")
+        with study(path, mirch=exe, record=True) as base:
+            design = base.seed(7)
+            grid = design.ac("dec",2,"1k","1Meg").sensitivity("scale")
+            initial = grid.ask()
+            for (hz,answer), point in zip(initial.sweep("Hz"), via_host["sweep"]["points"], strict=True):
+                assert hz == point["value"]
+                assert answer.derivative("gain","scale","V") == point["results"]["gain"]["derivatives"]["scale"]
+            assert design.ask().value("gain","V") > 0
+            assert grid.ask().row["sweep"] == initial.row["sweep"]
+        path.write_text(tank)
+        with study(path, mirch=exe, record=True) as base:
+            try:
+                base.sensitivity("scale").ask()
+            except CaseError as error:
+                assert "E_SINGULAR" in str(error)
+            else:
+                raise AssertionError("expected a singular perturbation")
+            assert len(list(base.ask().sweep("Hz"))) == 3
+
+
 def shared(exe):
+    ac_grid(exe)
     pair = """.param scale=1
 V1 supply 0 1
 R1 supply mid {1k/scale}

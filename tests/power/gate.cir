@@ -1,0 +1,11 @@
+Vdrain d 0 .7
+Vgate g 0 pwl(0 0 100p 0 200p .2 300p .2)
+M1 d g 0 0 n w=1u l=1u
+.model n nmos (level=1 vto=.4 kp=200u cgs=4f cgd=10f)
+.tran to=300p maxstep=1p
+.meas absorbed p(M1) at=150p
+.meas drain p(Vdrain) at=150p
+.meas gate p(Vgate) at=150p
+.meas stored p(M1) integral
+.meas drive p(Vgate) integral
+.meas hold p(Vdrain) integral

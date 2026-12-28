@@ -12,8 +12,10 @@ and derivatives of the named observations they use. For a checked design,
 In a native deck, `--wrt R1.r`, `--wrt Mn1.w` or `--wrt ac.freq`
 selects one resolved coordinate. Device lookup is case insensitive.
 Constant sources use `.dc`, AC excitation amplitudes use `.ac` and
-controlled E and G sources use `.gain`. A selected edit requests only
-the compact geometry stencils on its path.
+controlled E and G sources use `.gain`. F and H accept `.gain` in DC
+and AC. A selected edit requests only the compact geometry stencils
+on its path. For DC, [device current and absorbed power](../../tests/current_adjoint/README.md)
+include the direct response to the edit even under an ideal voltage clamp.
 
 ```sh
 make -j8

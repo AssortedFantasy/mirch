@@ -36,5 +36,5 @@ public:
 };
 
 void switched_transient(Switches&, const Sample&, Stats&, const Sample& jump,
-                        const UnresolvedSample&, struct TransientProfile*);
+                        const UnresolvedSample&, struct TransientProfile*, class MosSamples*);
 } // namespace mirch

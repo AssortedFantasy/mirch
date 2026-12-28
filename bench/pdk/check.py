@@ -53,7 +53,7 @@ def native_wave(path, c):
     return values
 
 
-def simulate(pdk, c, engine, exe, source):
+def simulate(pdk, c, engine, exe, source, *, strict=False):
     native = engine == 'mirch'
     options = ([] if c.mirror else ['--trace', 'wave']) if native else ['-n', '-b']
     with TemporaryDirectory() as work:
@@ -85,7 +85,11 @@ def simulate(pdk, c, engine, exe, source):
             if engine == 'raw':
                 verify_models(pdk, c, log)
             wave = raw_wave(path/'wave', c)
-        result, details = measure(c, wave, readings)
+        projected = native and not c.mirror and report['stats']['method'] in ('bdf', 'trap')
+        result, details = measure(c, wave, readings, projected=projected)
+        if strict and projected:
+            for key, gap in details['meter_trace_C'].items():
+                require(abs(gap) <= 1e-20, f'{key} refined meter/trace gap {gap} C')
         if native:
             details['stats'] = report['stats']
         return dict(result=result, **details)
@@ -124,6 +128,21 @@ def run_case(job):
             try:
                 start = time.monotonic()
                 entry.update(simulate(pdk, c, engine, exe, source))
+                if 'meter' in entry:
+                    # Keep the full trace result and compare both paths to
+                    # the independent reference. The six anchor circuits
+                    # must also pass the original absolute charge check on
+                    # a finer grid using the same integrator.
+                    if args.suite == 'anchor':
+                        method = entry['stats']['method']
+                        refined = deck(pdk, c, engine, step=min(2., args.step),
+                                       rtol=min(1e-6, args.rtol), atol=min(1e-8, args.atol))
+                        refined = refined.replace('.tran ', f'.tran method={method} ')
+                        if args.emit:
+                            (args.emit/f'{key}_trace_refinement.cir').write_text(refined)
+                        audit = row['runs']['trace_refinement'] = dict(sha256=digest(refined.encode()))
+                        audit.update(simulate(pdk, c, engine, exe, refined, strict=True))
+                        require(audit['stats']['method'] == method, 'refinement changed solver')
                 entry['elapsed_s'] = time.monotonic()-start
             except (ValueError, KeyError, OSError, IndexError, subprocess.TimeoutExpired) as e:
                 row['errors'].append(f'{engine}: {e}')
@@ -135,12 +154,19 @@ def run_case(job):
     if gold is not None and c.liberty:
         row['liberty_delta_s'] = {k: gold[k]-v for k, v in c.liberty.items()}
     checks = [('lowering', 'flat', 'raw', .1), ('mirch', 'mirch', reference, 1.)]
+    if 'meter' in row['runs'].get('mirch', {}):
+        checks.append(('meter', 'mirch', reference, 1.))
+    if 'trace_refinement' in row['runs']:
+        checks.append(('trace_refinement', 'trace_refinement', reference, 1.))
     if not c.mirror:
         prior = 'fine' if reference == 'ultra' else 'flat'
         checks.append(('refinement', prior, reference, .1))
     for label, a, b, limit in checks:
         test, ref = [row['runs'].get(engine, {}).get('result') for engine in (a, b)]
         if test and ref:
+            if label == 'meter':
+                test = row['runs']['mirch']['meter']
+                ref = {k: ref[k] for k in test}
             errors = compare(test, ref)
             row[label] = errors
             worst = max(errors, key=errors.get)
@@ -192,7 +218,7 @@ def arguments():
 def tally(summary, row):
     """Retain replay IDs alongside maxima. Failed cases still count toward coverage."""
     summary['extra_refinements'] += row['reference'] == 'ultra'
-    for name in ('lowering', 'refinement', 'mirch'):
+    for name in ('lowering', 'refinement', 'mirch', 'meter', 'trace_refinement'):
         for probe, ratio in row.get(name, {}).items():
             current = summary['worst'].get(name)
             if current is None or ratio > current['fraction']:

@@ -24,14 +24,23 @@ struct OrbitPoint {
     double time;
     Vec first, end;
 };
+struct PeriodicNoise {
+    string name, law;
+    vector<std::complex<double>> amplitudes;
+    double psd;
+};
 struct Orbit {
     double period = 0, residual = 0, correction = 0;
     int iterations = 0;
+    bool matrix_free = false;
+    int krylov_products = 0;
+    double krylov_residual = 0;
     Stats stats;
     Vec start, min, max, mean;
     vector<OrbitPoint> steps;
     vector<std::complex<double>> gains;
     double output_psd = 0;
+    vector<PeriodicNoise> contributors;
     int contracting_power = 0;
 };
 

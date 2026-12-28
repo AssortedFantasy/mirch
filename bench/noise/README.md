@@ -2,8 +2,10 @@
 
 How much noise reaches the output, which devices contribute, and how big
 would the disturbance be at the signal input? Use an ordinary AC deck with
-one or more `.measure ... mag` observations. A current through a V, E or L
-branch works too. Run from the repository root.
+one or more `.measure ... mag` observations. Probe voltage or current
+through a solved branch such as V, E, H or L. Device currents through
+R, G, fixed or voltage-dependent C and supported MOS drains also work.
+Run from the repository root.
 
 ```sh
 make -s -j8
@@ -63,6 +65,23 @@ port gives about 2.041 pA/√Hz total referred to that input.
   before using a stationary noise budget. Two circuits can give
   [identical spectra with opposite startup](stability.md).
   Periodically switched and quantum noise remain outside this model.
+
+### Which current does the meter see?
+
+`.measure drain i(M1) mag` observes current entering the drain as wired,
+including charge and the device's own noise. Mirch adds each source's
+direct terminal current to its response through the network before taking
+the squared magnitude. This also determines the sign in cross spectra.
+
+For example, an ideal current source driving only a resistor fixes its
+total current. The resistor still develops a noisy voltage. A voltage clamp
+instead gives a measured current spectrum of 4kT/R. Likewise, tying both
+MOS channel ends to ground suppresses the channel's external voltage
+noise while leaving a drain current fluctuation. The
+[terminal checks](../../tests/noise/check.py) cover both limits.
+Observing the current in a parallel `--source-resistor` would give the
+noise source a direct path unavailable to the input signal, so that
+noise-figure request returns `E_NOISE_SOURCE`.
 
 An open package lead can be noisy even when it contributes nothing to the
 receiver pad. In the [receiver check](../../tests/noise/check.py) the open
@@ -374,6 +393,8 @@ requests, model errors and failed solves exit 3 with a diagnostic.
 make -s -j8 out/check-noise out/mirch
 out/check-noise
 python3 tests/noise/check.py out/mirch
+# Also compare compact drains to a series meter with both model backends
+python3 tests/noise/check.py out/mirch-models --osdi out/models/bsimcmg.osdi
 python3 bench/noise/compare.py --ngspice "$REFS/ngspice-47" > out/noise.json
 ```
 

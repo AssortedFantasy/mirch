@@ -92,7 +92,131 @@ repeat - --pss {rise}
     assert by_id["osc"]["wave_s_v"][0] == [0, 0]
 
 
+def delayed_sine():
+    # At the RC corner the sine response has gain 1/sqrt(2) and lags
+    # 45 degrees. The orbit clock starts at the END of warmup.
+    deck = """V1 in 0 sin(.1 1 1Meg 250n 0 30)
+R1 in out 1k
+C1 out 0 159.154943091895p
+.tran to=10u maxstep=1n
+"""
+    cmd = ("-", "--period", "1u", "--probe", "out", "--warmup")
+    for warmup in (250, 625, 2000):
+        row = run(*cmd, f"{warmup}n", deck=deck)
+        angle = math.radians(30) + math.tau*(warmup-250)/1000
+        near(row["states"]["in"]["start"], .1+math.sin(angle), 1e-10)
+        near(row["states"]["out"]["start"], .1+math.sin(angle-math.pi/4)/math.sqrt(2), 2e-6)
+        near(row["ripple_pp_v"], math.sqrt(2), 1e-5)
+    run(*cmd, "249n", deck=deck, error="E_PSS")
+    run(*cmd, "2u", deck=deck.replace("250n 0", "250n 1k"), error="E_PSS")
+
+
+def large_orbits():
+    # All 150 state variables interact through a distributed RC filter.
+    # Solve the ladder backwards from an open circuit with unit output.
+    count = 150
+    deck = "V1 x0 0 sin(.1 1 1Meg 250n 0 30)\n" + "".join(
+        f"R{i} x{i-1} x{i} 5\nC{i} x{i} 0 5p\n" for i in range(1, count+1)
+    ) + ".tran to=5u rtol=1e-4 atol=1e-6\n"
+
+    def gain(hz):
+        v, current = 1, 0
+        for _ in range(count):
+            current += 1j*math.tau*hz*5e-12*v
+            v += 5*current
+        return 1/v
+
+    options = ("-", "--period", "1u", "--warmup", "250n", "--probe", f"x{count}")
+    result = run(*options, "--pac", "V1", "100k", "1", deck=deck)
+    assert result["stats"]["cycle_solver"] == "gmres"
+    assert result["stats"]["krylov_max_relative_residual"] <= 1e-9
+    assert 0 < result["stats"]["krylov_products"] < count
+    near(result["ripple_pp_v"], 2*abs(gain(1e6)), 1e-5)
+    for b in result["pac"]["sidebands"]:
+        near(complex(b["re"], b["im"]), gain(1e5) if b["k"] == 0 else 0, 1e-7)
+    # A passive ladder at one temperature has output noise 4 kT Re Z.
+    # The test exercises every channel of the matrix-free adjoint.
+    folded = run(*options, "--pnoise", "@all", "100k", "1", deck=deck)
+    assert folded["contracting_power"] > 0
+    assert len(folded["pnoise"]["contributors"]) == count
+    z = 0
+    for _ in range(count):
+        z = 1/(1/(z+5) + 1j*math.tau*1e5*5e-12)
+    equilibrium = 4*1.380649e-23*300.15*z.real
+    near(folded["pnoise"]["contribution_v2_per_hz"], equilibrium, equilibrium*1e-7)
+
+    # Keep an undriven unstable direction completely invisible to the
+    # observed waveform and to the Newton RHS. The norm must still catch it.
+    hidden = "Rz z 0 1k\nCz z 0 1n\nGz 0 z z 0 2m\n" + "".join(
+        line+"\n" for line in deck.splitlines() if not line.startswith("C"))
+    bad = run(*options, "--pnoise", "R1", "100k", "1", deck=hidden, error="E_PSS")
+    assert "contraction" in bad["error"]["message"]
+
+    # Keep all shunt capacitors while splitting each series resistor.
+    # The active ring's unknown period must survive the exact refinement.
+    ring = (ROOT / "tests/transient/ring.cir").read_text()
+    def oscillator(split):
+        nodes = ["kick", *(f"x{i}" for i in range(1,75*split)), "a"]
+        chain = []
+        for i, (a,b) in enumerate(zip(nodes,nodes[1:]), 1):
+            chain.append(f"R{i} {a} {b} {20000/(75*split):.17g}")
+            if i % split == 0:
+                chain.append(f"C{i} {b} 0 .006f")
+        return run("-", "--rise", "a", ".9", "--warmup", "400p", "--probe", "a",
+                   deck=ring.replace("Rk kick a 20k", "\n".join(chain)))
+
+    direct, iterative = oscillator(1), oscillator(2)
+    assert direct["stats"]["cycle_solver"] == "direct"
+    assert iterative["stats"]["cycle_solver"] == "gmres" and iterative["iterations"] > 1
+    near(iterative["period_s"], direct["period_s"], 2e-15)
+    near(iterative["ripple_pp_v"], direct["ripple_pp_v"], 3e-5)
+
+
+def white_noise():
+    # At Vds = 0 the channel has conductance g(t) = (1 + .8 sin) mS.
+    # The resistor adds 0.5 mS. Cycle averaging 4kT/G and 4kT*g/G^2
+    # gives independent predictions for the total and the MOS alone.
+    deck = "examples/pss/channel.cir"
+    args = ("--period", "1u", "--probe", "out", "--pnoise")
+    a, b = .0015, .0008
+    d = a*a-b*b
+    total = 4*1.380649e-23*300.15/math.sqrt(d)
+    channel = total*(1-.0005*a/d)
+    row = run(deck, *args, "@all", "100k", "10")["pnoise"]
+    near(row["contribution_v2_per_hz"], total, total*1e-7)
+    assert [s["name"] for s in row["contributors"]] == ["Msw.id", "Rload"]
+    selected = run(deck, *args, "Msw", "100k", "10")["pnoise"]
+    near(selected["contribution_v2_per_hz"], channel, total*1e-7)
+    assert selected["contributors"] == row["contributors"][:1]
+    coarse = run(deck, *args, "@all", "100k", "0")["pnoise"]
+    assert coarse["contribution_v2_per_hz"] < total*.98
+    flicker = (ROOT / deck).read_text().replace("kp=1m", "kp=1m kf=1e-25")
+    run("-", *args, "@all", "100k", "1", deck=flicker, error="E_PSS")
+    # Add memory to the modulated channel. A series string at one
+    # temperature must preserve the load's terminal noise, even as it
+    # moves the problem from a direct to an iterative adjoint.
+    stored = (ROOT / deck).read_text().replace(".tran", "Cbank out 0 30p\n.tran")
+    nodes = ["out", *(f"x{i}" for i in range(1,130)), "0"]
+    string = "\n".join(f"R{i} {a} {b} {2000/130:.17g}"
+                       for i, (a, b) in enumerate(zip(nodes, nodes[1:])))
+    split = stored.replace("Rload out 0 2k", string)
+    one = run("-", *args, "@all", "100k", "5", deck=stored)
+    many = run("-", *args, "@all", "100k", "5", deck=split)
+    assert many["stats"]["cycle_solver"] == "gmres" and many["contracting_power"] > 0
+    near(many["pnoise"]["contribution_v2_per_hz"],
+         one["pnoise"]["contribution_v2_per_hz"], total*1e-9)
+
+    # With storage, the mixer adds the output resistor's filtered noise
+    # to the two translated input bands.
+    mixed = run("examples/pss/mixer.cir", *args, "@all", "100k", "2")["pnoise"]
+    expected = 4*1.380649e-23*300.15*1e3*1.5/1.01
+    near(mixed["contribution_v2_per_hz"], expected, expected*1e-6)
+
+
 def main():
+    white_noise()
+    large_orbits()
+    delayed_sine()
     records_and_stream()
     # Warmup projects the directly driven depletion current. Shooting
     # differentiates the raw stages, which must remain available to it.

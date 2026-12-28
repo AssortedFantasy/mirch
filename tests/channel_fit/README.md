@@ -130,7 +130,7 @@ has the fitted delay or high-frequency response.
 ## Can a VNA sweep recover a resonance?
 
 Run `python3 tests/channel_fit/check.py out/mirch --report` from the root.
-At base `302c92fd`, the [replay](check.py) generates 100 synthetic S
+The [replay](check.py) generates 100 synthetic S
 matrices, 10 MHz to 1 GHz in 10 MHz steps. There is no DC sample.
 Only the even multiples of 10 MHz enter the fit. It must predict the
 lowest frequency as well as the other withheld points.

@@ -1,4 +1,5 @@
 #include "ac_sensitivity.hpp"
+#include "ac_gradient_grid.hpp"
 #include "analysis.hpp"
 #include "stamp.hpp"
 #include "ac_ports.hpp"
@@ -31,7 +32,7 @@ void check(bool valid, const string& message) {
 bool needs_bias(const Device& d) {
     switch (d.kind) {
     case Kind::R: case Kind::L: case Kind::K: case Kind::C:
-    case Kind::G: case Kind::E: case Kind::T:
+    case Kind::G: case Kind::E: case Kind::F: case Kind::H: case Kind::T:
         return false;
     case Kind::V: case Kind::I:
         return d.source.at(0, d.value) != 0;
@@ -607,7 +608,10 @@ struct AcDesign {
                     parts.push_back({&d, col, true});
                 }
                 continue;
-            case Kind::E: case Kind::G:
+            // Controlled sources, including the linear terms of an
+            // affine POLY, remain in both Jacobians. Only an explicit
+            // gain edit needs a parameter column.
+            case Kind::F: case Kind::H: case Kind::E: case Kind::G:
                 if (!edit || !edit->fields.contains(d.name + ".value")) continue;
                 add("value", 1.0, false);
                 parts.push_back({&d, first, false});
@@ -980,13 +984,39 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
                         }
                     }
                 }
-                if (ties.empty()) return false;
+
                 for (auto it = ties.rbegin(); it != ties.rend(); ++it) {
                     auto [leaf, parent] = *it;
                     x[leaf] = x[parent];
                     if (!tail.empty()) tail[leaf] = tail[parent];
                 }
-                return true;
+                // A zero-volt current sensor can have an exactly idle
+                // adjoint branch. Its row G*(a-b)+k*i=0 then fails with
+                // relative residual one for arbitrarily tiny rounded i.
+                // Recover each such current from the original row after
+                // restoring ties. The solver rechecks every equation.
+                rows.assign(n,{});
+                for (auto [r,col,val] : cache.dc_mat_t)
+                    if (r >= 0 && r < c.nodes && col >= 0 && col < n) rows[r][col] += val;
+                bool projected = false;
+                for (int r=0; r<c.nodes; ++r) {
+                    if (drive_copy[r]) continue;
+                    auto& row = rows[r];
+                    std::erase_if(row, [](const auto& term){ return !term.second; });
+                    if (row.size() != 3 || !row.contains(r)) continue;
+                    int neighbor = -1, branch = -1;
+                    for (auto [j,coeff] : row) if (j != r) {
+                        if (j >= c.nodes) branch = j;
+                        else neighbor = j;
+                    }
+                    if (branch < 0 || neighbor < 0 || row[r] != -row[neighbor]) continue;
+                    long double target = -row[r]*comp_dc_diff(x,tail,r,neighbor)/row[branch];
+                    if (!std::isfinite(double(target))) continue;
+                    x[branch] = double(target);
+                    if (!tail.empty()) tail[branch] = double(target-x[branch]);
+                    projected = true;
+                }
+                return projected || !ties.empty();
             };
             try {
                 return cache.dc_adj_drives->solve(rhs_io, out.reverse, false, project_stubs);
@@ -1018,6 +1048,12 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
                     break;
                 case Kind::I:
                     if (!is_ac_amp) target[col] -= comp_dc_diff(lam, tail, p, n);
+                    break;
+                case Kind::F:
+                    target[col] -= comp_dc_diff(lam,tail,p,n) * cache.x_dc.at(d->control);
+                    break;
+                case Kind::H:
+                    target[col] += comp_dc_val(lam,tail,d->branch) * cache.x_dc.at(d->control);
                     break;
                 case Kind::E:
                     target[col] += comp_dc_val(lam, tail, d->branch)
@@ -1179,6 +1215,14 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
             case Kind::I:
                 if (is_ac_amp) lgrad[col] += comp_diff(lam_ac, lam_tail, n, p, 0);
                 break;
+            case Kind::F:
+                lgrad[col] -= dlr*comp_val(x_ac,x_tail,d->control,0)
+                            + dli*comp_val(x_ac,x_tail,d->control,1);
+                break;
+            case Kind::H:
+                lgrad[col] += comp_val(lam_ac,lam_tail,d->branch,0)*comp_val(x_ac,x_tail,d->control,0)
+                            + comp_val(lam_ac,lam_tail,d->branch,1)*comp_val(x_ac,x_tail,d->control,1);
+                break;
             case Kind::E: {
                 long double cr = comp_diff(x_ac, x_tail, d->pin[2], d->pin[3], 0);
                 long double ci = comp_diff(x_ac, x_tail, d->pin[2], d->pin[3], 1);
@@ -1335,6 +1379,51 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
 }
 
 } // namespace
+
+// Unlike a cache shared by different stream requests, this cache belongs
+// to one bound direction and one immutable experiment. Only omega moves.
+AcGradientGrid ac_gradient_grid(Circuit& c, std::optional<bool> geometry, const ExperimentLinks* links,
+                                 const CheckedEdit* edit, bool delvto) {
+    check(c.opt.analysis == Analysis::AC && c.opt.band.count, "Expected an AC frequency grid.");
+    check(c.derived.empty(),"AC sensitivity requires phasor observations.");
+    if (links) for (const auto& link : *links)
+        check(link.use != ExperimentUse::Frequency,
+              "An AC grid fixes its axis. Use frequency_derivative at each point or select scalar AC.");
+    AcGradientGrid grid;
+    grid.hz = c.opt.band.frequencies();
+    struct Restore {
+        double& freq;
+        double original;
+        ~Restore() { freq = original; }
+    } restore{c.opt.freq,c.opt.freq};
+    Stats initial;
+    AcSensitivityCache cache(c, geometry, edit, initial, delvto);
+    for (double hz : grid.hz) {
+        c.opt.freq = hz;
+        try {
+            auto point = evaluate_ac_sensitivity(c, cache, links, edit, std::move(initial));
+            initial = {};
+            if (grid.points.empty()) {
+                check(point.parameters.size() <= 1000000u / grid.hz.size() / c.queries.size(),
+                      "AC sensitivity exceeds one million derivatives. Reduce the grid or use --wrt.");
+            } else {
+                const auto& first = grid.points.front();
+                check(point.parameters == first.parameters && point.nominal == first.nominal &&
+                      point.refused_geometry == first.refused_geometry,
+                      "Available parameter directions changed during AC sweep.");
+            }
+            grid.newton += point.forward.newton;
+            grid.reverse_solves += point.reverse.solves;
+            grid.reverse_factors += point.reverse.factors;
+            grid.points.push_back(std::move(point));
+        } catch (const Error& e) {
+            if (grid.points.empty()) throw;
+            grid.failure = e;
+            break;
+        }
+    }
+    return grid;
+}
 
 Sensitivity ac_sensitivity_cached(const Circuit& c, AcSensitivityCachePtr& cache,
                                   std::optional<bool> compact_geometry, const ExperimentLinks* links,

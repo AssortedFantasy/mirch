@@ -323,7 +323,7 @@ struct Reader {
         // Qualified constructors take named arguments. The existing DC
         // probes trajectory.v(...) and trajectory.i(...) take positional
         // arguments, even if a library exports a cell named v or i.
-        const bool probe = (value.text.ends_with(".v") || value.text.ends_with(".i")) &&
+        const bool probe = (value.text.ends_with(".v") || value.text.ends_with(".i") || value.text.ends_with(".p")) &&
                            !value.args.empty() && value.args.front().key.empty();
         // Keep existing same-named components legal. Their first argument
         // cannot be an observation of a trajectory.
@@ -331,7 +331,8 @@ struct Reader {
                                 value.text == "pp" || value.text == "deriv") &&
             !value.args.empty() && value.args.front().key.empty() &&
             value.args.front().expr.kind == Kind::Call &&
-            (value.args.front().expr.text.ends_with(".v") || value.args.front().expr.text.ends_with(".i"));
+            (value.args.front().expr.text.ends_with(".v") || value.args.front().expr.text.ends_with(".i") ||
+             value.args.front().expr.text.ends_with(".p"));
         if (call && !analysis && !observations.contains(value.text) && !probe && !reduction) {
             body.instances.push_back({id.text,count,value.text,std::move(value.args),id.source,array});
         } else {

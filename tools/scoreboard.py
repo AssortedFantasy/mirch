@@ -101,11 +101,12 @@ def ramp_sample(path, step):
     if not points or points[0][0] != 0 or points[-1][0] != 20e-9:
         raise ValueError("truncated reference ramp")
     sample = None
-    for (t, v), (end, y) in zip(points, points[1:]):
-        if not (0 < end-t <= 1.01*step and math.isfinite(v) and math.isfinite(y)):
+    for (t, v, gate), (end, y, last) in zip(points, points[1:]):
+        if not (0 < end-t <= 1.01*step and all(map(math.isfinite, (v, y, gate, last)))):
             raise ValueError("invalid reference ramp")
         if t < 10e-9 <= end:
-            sample = v + (y-v)*(10e-9-t)/(end-t)
+            u = (10e-9-t)/(end-t)
+            sample = v + (y-v)*u, gate + (last-gate)*u
     if sample is None:
         raise ValueError("missing reference sample")
     return sample
@@ -139,12 +140,13 @@ set numdgt=17
 set wr_singlescale
 op
 print v(d)
+print i(Vg)
 ac lin 1 10meg 10meg
 print v(d)
 tran 10p 20n 0 10p
-wrdata coarse.dat v(d)
+wrdata coarse.dat v(d) i(Vg)
 tran 5p 20n 0 5p
-wrdata fine.dat v(d)
+wrdata fine.dat v(d) i(Vg)
 noise v(d) I1 lin 1 10meg 10meg
 print frequency onoise_spectrum
 quit
@@ -157,10 +159,18 @@ quit
             raise ValueError("ngspice failed or warned: " + (run.stderr or run.stdout)[:200])
         dc, phasor = re.findall(r"^v\(d\) = (\S+)$", run.stdout, re.M)
         real, imag = map(float, phasor.split(","))
-        coarse = ramp_sample(path/"coarse.dat", 10e-12)
-        fine = ramp_sample(path/"fine.dat", 5e-12)
+        # Rs carries the entire imposed current into the drain. With both
+        # source and bulk grounded the only other work enters via the gate.
+        # The gate supply reports current INTO the supply, including dQ/dt.
+        gate, = re.findall(r"^i\(vg\) = (\S+)$", run.stdout, re.M)
+        dc_power = float(dc)*1e-6 - .8*float(gate)
+        coarse, cg = ramp_sample(path/"coarse.dat", 10e-12)
+        fine, fg = ramp_sample(path/"fine.dat", 5e-12)
         if not math.isclose(coarse, fine, rel_tol=1e-7):
             raise ValueError("ngspice ramp did not refine")
+        tran_power = fine*1.5e-6 - .8*fg
+        if not math.isclose(coarse*1.5e-6 - .8*cg, tran_power, rel_tol=1e-7):
+            raise ValueError("ngspice terminal power did not refine")
         hz, = re.findall(r"^frequency = (\S+)$", run.stdout, re.M)
         amplitude, = re.findall(r"^onoise_spectrum = (\S+)$", run.stdout, re.M)
         if float(hz) != 1e7 or not float(amplitude) > 0:
@@ -168,6 +178,9 @@ quit
         values = dict(dc=float(dc), ac=math.hypot(real, imag), tran=fine, noise=float(amplitude)**2)
         if not all(math.isfinite(x) and x > 0 for x in values.values()):
             raise ValueError("invalid ngspice voltage")
+        if not all(map(math.isfinite, (dc_power, tran_power))):
+            raise ValueError("invalid ngspice terminal power")
+        values.update(dc_power=dc_power, tran_power=tran_power)
         return values
 
 
@@ -257,6 +270,10 @@ def matrix(exe, osdi, models, ngspice=None):
                         case["dc_expected"] = ref["dc"]
                     else:
                         case["expected"] = ref[analysis]
+                if ref and name == "power":
+                    case["reference"] = "ngspice-47"
+                    case["balance"] = "V(d)*I1 - 0.8*I(Vg)"
+                    case["expected"] = ref[analysis+"_power"]
                 if not skip:
                     try:
                         case["status"], case["detail"] = grade(case, *command(exe, *args, deck=deck))

@@ -1,4 +1,6 @@
 #include "corner.hpp"
+#include "compiled_plan.hpp"
+#include "transient_feedback.hpp"
 #include "behavior_events.hpp"
 #include "csc.hpp"
 #include "dc_balance.hpp"
@@ -53,7 +55,7 @@ void capacitors(const Circuit& c, const Callback& apply) {
 // A VCVS whose control terminals share a C,V component cannot jump
 // in voltage. Include its output in that graph too, allowing cascades
 // in either declaration order. Return false for unresolved controls.
-bool voltage_graph(const Circuit& c, Islands& graph, bool& loop, bool junctions = false) {
+bool voltage_graph(const Circuit& c, Islands& graph, bool& loop, bool junctions = false, bool external = false) {
     capacitors(c,[&](int a, int b, double, const Device*) { graph.join(a,b); });
     // Even without a voltage source, another capacitive path can
     // constrain the junction current, e.g. a parallel fixed capacitor.
@@ -62,7 +64,16 @@ bool voltage_graph(const Circuit& c, Islands& graph, bool& loop, bool junctions 
     vector<const Device*> pending;
     for (const auto& d : c.devices) {
         if (d.kind == Kind::V) loop |= !graph.join(d);
-        if (d.kind == Kind::E) pending.push_back(&d);
+        if (d.kind == Kind::E && !external) pending.push_back(&d);
+    }
+    if (external) {
+        // A dependent voltage on a bridge of the C,V graph fixes only
+        // relative common-mode slope. Its solved branch current already
+        // enters KCL. Omitting its derivative is unsafe on a cycle.
+        auto test = graph;
+        for (const auto& d : c.devices)
+            if ((d.kind == Kind::E || (d.physics && d.physics->behavior && d.branch >= 0)) &&
+                !test.join(d)) return false;
     }
     while (!pending.empty()) {
         auto count = pending.size();
@@ -163,6 +174,24 @@ SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping, bool stage_ad
     // The stage adjoint differentiates its own jump quadrature. It
     // does not yet include derivatives of a coupled boundary solve.
     if (complete || mapping || stage_adjoint) return;
+    // A current-driven inductive island or external voltage control
+    // need not prevent instantaneous junction current reconstruction.
+    // Keep this distinct from the proof that all slope jumps are known.
+    if (std::any_of(c.devices.begin(),c.devices.end(),junction_diode) &&
+        std::all_of(c.devices.begin(),c.devices.end(),[&](const Device& d) {
+            if (junction_diode(d))
+                return junction_depletion(d) && !junction_resistance(d,c.opt.temp_c+273.15);
+            // Additional charge must have a stamp in the slope
+            // network. A current sensor could send a correction
+            // straight back into an algebraic drive.
+            if (d.control >= 0 || d.kind == Kind::OSDI || d.kind == Kind::T ||
+                sdirk::nonlinear_storage(d)) return false;
+            if (!d.physics || capacitor_device(d) || saturating_coil(d)) return true;
+            return d.physics->current_inputs.empty() &&
+                   !physics_model_props(*d.physics->model).has_charge;
+        })) {
+        capacitive.current_network(c,nullptr,true,true);
+    }
     if (std::none_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
             return d.kind == Kind::I && d.source.wave != Wave::DC;
         })) return;
@@ -401,10 +430,10 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
 // resistor voltages are continuous too. Thus delta i_V balances only
 // C * delta v' + delta C' * v. Solve KCL on the C,V graph in *slopes*, removing one
 // arbitrary common-mode slope per connected component.
-bool SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapping, bool junction) {
+bool SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapping, bool junction, bool external) {
     Islands graph(c.nodes);
     bool loop = false;
-    if (!voltage_graph(c,graph,loop,junction)) return false;
+    if (!voltage_graph(c,graph,loop,junction,external)) return false;
     // A tree has no voltage-source current jump to project. Its capacitor
     // currents are still observable, so the meter needs the tree as well.
     if (!loop && !mapping) return true;
@@ -421,7 +450,7 @@ bool SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapp
             net.junctions.push_back({d.physics_start,d.branch,node[d.pin[0]+1],node[d.pin[1]+1]});
             continue;
         }
-        if (d.kind != Kind::V && d.kind != Kind::E) continue;
+        if (d.kind != Kind::V && (external || d.kind != Kind::E)) continue;
         int a = node[d.pin[0]+1], b = node[d.pin[1]+1];
         int j = size++;
         for (auto [k,sign] : {std::pair{a,1.}, std::pair{b,-1.}}) if (k >= 0) {

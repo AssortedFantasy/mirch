@@ -292,6 +292,23 @@ Ccell cell 0 1 ic=5
         check(row, "meter", sign*3.5e-16, 5e-19, "C")
         check(row, "end", sign*700e-12, 1e-13, "A")
 
+    # A floating meter has two possible KCL cuts. The supply side
+    # contains a nonlinear driver, the isolated side stores exactly CΔV.
+    for pins, sign in (("cell drive", -1), ("drive cell", 1)):
+        row = solve(binary, f"""Vsrc src 0 pwl(0 0 1n 1)
+R1 src drive 10k
+D1 drive 0 j
+.model j d(is=1f)
+Vmeter {pins} 0
+Ccell cell 0 20f
+.tran to=2n maxstep=10p rtol=1e-4 atol=1e-6
+.measure meter i(Vmeter) integral
+.measure end v(cell) at=2n
+""")
+        expected = sign * 20e-15 * row["results"]["end"]["value"]
+        assert abs(expected)>1e-14
+        check(row, "meter", expected, 1e-26, "C")
+
     # Numerical stress only. Over one binary64 time interval the terminal
     # voltage still rounds to 24 V. The departing current is -1 mA.
     edge = math.nextafter(1e-9, math.inf)
@@ -304,6 +321,39 @@ C1 out 0 .5p
 """)
     check(row, "first", -1e-3*(edge-1e-9), 1e-33, "C")
     check(row, "full", -1e-12, 1e-24, "C")
+
+
+def compact_feedback(binary):
+    decks = Path(__file__).resolve().parents[2] / "bench/unfamiliar"
+    # The OTA changes direction after the 17.2 ns corner. A nearly
+    # stationary gate drop used to force Newton below charge resolution.
+    # The omitted 0.899 V crossing is intentionally absent on Gear too.
+    ota = (decks / "01_ota_recovery/ota_large_cc.cir").read_text()
+    row = execute(binary, ota.partition(".measure t_899")[0])
+    if row["stats"]["method"] != "bdf":
+        raise AssertionError(row["stats"])
+    # Interpolated 0.901 V edge and final voltage from ngspice 47 Gear.
+    check(row, "t_901", 40.9840098e-9, 2e-12, "s")
+    check(row, "v_end", .89911335, 2e-6, "V")
+
+    # During the first two nanoseconds all gates are quiet. The DC
+    # supply divider sees the 2 kOhm leak through 120 mOhm in series.
+    pdn = (decks / "04_package_pdn_prbs/pdn_low_esr_single_edge.cir").read_text()
+    pdn = pdn.replace("to=30n", "to=2n")
+    row = execute(binary, pdn)
+    if row["stats"]["method"] != "sdirk2" or "winding" not in row["stats"]["dispatch"]:
+        raise AssertionError(row["stats"])
+    check(row, "vrail_min", 1.2/(1+.12/2000), 1e-8, "V")
+
+    # Removing coupling and observing the same coil with a unilateral
+    # buffer leaves both the DC divider and the ordinary BDF path.
+    isolated = "\n".join(line for line in pdn.splitlines() if not line.startswith("Em_"))
+    isolated = isolated.replace("lv1", "vdd_die").replace("lv2", "p2")
+    isolated = isolated.replace(".end", "Eread tap 0 p1 vdd_die 1\nRload tap 0 1k\n.end\n")
+    row = execute(binary, isolated)
+    if row["stats"]["method"] != "bdf":
+        raise AssertionError(row["stats"])
+    check(row, "vrail_min", 1.2/(1+.12/2000), 1e-8, "V")
 
 
 def compact(binary):
@@ -358,3 +408,4 @@ if __name__ == "__main__":
     small_charge(args.binary)
     if args.compact:
         compact(args.binary)
+        compact_feedback(args.binary)

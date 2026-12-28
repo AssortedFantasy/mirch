@@ -27,7 +27,10 @@ struct AcSweep {
     System derivatives;
     int linearizations = 0;
     // Small-signal coefficients of requested device currents at this bias.
-    struct ProbeLaw { double terminal = 0, control = 0; };
+    struct ProbeLaw {
+        double terminal = 0, control = 0;
+        std::shared_ptr<const struct MosPoint> mos;
+    };
     vector<ProbeLaw> differential;
     Entries matrix;
     std::unique_ptr<Linear> factor;

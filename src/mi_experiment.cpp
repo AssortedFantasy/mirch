@@ -3,6 +3,7 @@
 #include "mi_net_hint.hpp"
 #include "mi_derived.hpp"
 #include "probe.hpp"
+#include "power.hpp"
 #include "rf/tone.hpp"
 #include "temperature.hpp"
 
@@ -319,6 +320,16 @@ struct Binder {
     }
 
     void probe(Query& q, const Expr& e) const {
+        if (e.kind == ExprKind::Call && e.text == trajectory + ".p") {
+            check(e, 1);
+            const auto& target = e.args[0].expr;
+            auto device = design.devices.find(target.text);
+            if (target.kind != ExprKind::Name || device == design.devices.end() ||
+                !bind_power(q,design.circuit,device->second,opt.analysis))
+                fail(target.source, "E_PROBE", "No electrical terminal power for " + target.text);
+            q.probe = "p(" + target.text + ")";
+            return;
+        }
         if (e.kind != ExprKind::Call || (e.text != trajectory + ".v" && e.text != trajectory + ".i"))
             fail(e.source, "E_PROBE", "Expected " + trajectory + ".v(node[, reference]) or " +
                  trajectory + ".i(branch.p)");
@@ -351,7 +362,7 @@ struct Binder {
         if (it == design.devices.end() || !bind_current(q,design.circuit,it->second,opt.analysis))
             fail(target.source, "E_PROBE", "No positive terminal current for " + target.text +
                  ". Use a solved branch, R, fixed C or G in ac, op or tran, I, F or an ordinary "
-                 "diode in op or tran, or a MOS drain in op. For example, " +
+                 "diode in op or tran, or a MOS drain in op, ac or tran. For example, " +
                  trajectory + ".i(drive.p)");
         q.probe = "i(" + path + ")";
     }
@@ -372,7 +383,7 @@ struct Binder {
         if (bool(up) + bool(down) + bool(either) != 1)
             fail(e.source, "E_MEASURE", "Choose one rising=, falling= or either= threshold");
         q.metric = up ? Metric::Rise : down ? Metric::Fall : Metric::Cross;
-        q.level = number(up ? *up : down ? *down : *either, q.current ? current_dim : voltage_dim,
+        q.level = number(up ? *up : down ? *down : *either, q.power ? power_dim : q.current ? current_dim : voltage_dim,
                          "crossing threshold", ExperimentUse::Threshold, q.name);
         window(q, e);
     }
@@ -414,7 +425,7 @@ struct Binder {
             check(e, 1, {"lower", "upper", "from", "to"});
             probe(q, e.args[0].expr);
             q.metric = Metric::Settled;
-            auto dim = q.current ? current_dim : voltage_dim;
+            auto dim = q.power ? power_dim : q.current ? current_dim : voltage_dim;
             if (auto lo = field(e, "lower"))
                 q.lower = number(*lo, dim, "lower", ExperimentUse::Threshold, q.name);
             if (auto hi = field(e, "upper"))
@@ -476,6 +487,7 @@ void bind_experiment(const Program& program, Design& design) {
         if (derived_observation(named.expr)) continue;
         queries.push_back(b.observation(named));
         auto& q = queries.back();
+        validate_power(q);
         if (q.crossing()) b.events.emplace(q.name,queries.size()-1);
         if (q.when >= 0) {
             q.from = queries.at(q.when).from;

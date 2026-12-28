@@ -1,6 +1,8 @@
 #include "meter.hpp"
+#include "mos_probe.hpp"
 #include "corner.hpp"
 #include "probe.hpp"
+#include "power.hpp"
 #include "bias.hpp"
 #include "diode.hpp"
 #include "error.hpp"
@@ -18,6 +20,7 @@ double device_current(const Circuit& c, const Device& d, const Vec& x, double t,
         return wide ? wide->drop(p,n) : get(x,p)-get(x,n);
     };
     const auto [p,n,cp,cn] = d.pin;
+    if (d.branch >= 0) return x.at(d.branch);
     if (d.kind == Kind::C || voltage_cap(d)) {
         if (capacitors) return capacitors->current(d,x);
         if (c.opt.analysis == Analysis::Op) return 0;
@@ -30,7 +33,6 @@ double device_current(const Circuit& c, const Device& d, const Vec& x, double t,
             throw Error("E_PROBE","A MOS drain current probe requires an operating point.");
         return dc_drain_current(c,d,x,wide);
     case Kind::R:
-        if (d.branch >= 0) return x.at(d.branch);
         return p == n ? 0 : (1/d.value)*drop(p,n);
     case Kind::D: {
         const auto [is, scale] = diode_data(d.model,c.opt.temp_c);
@@ -43,6 +45,32 @@ double device_current(const Circuit& c, const Device& d, const Vec& x, double t,
     case Kind::F: return d.value*x.at(d.control);
     default: throw Error("E_PROBE", "Unsupported current through " + d.name);
     }
+}
+
+PowerPoint power_point(const Circuit& c, const Query& q, const Vec& x, double t,
+                       const DCNodes* wide, const CapacitorCurrents* capacitors,
+                       const MosSamples* mos = nullptr) {
+    const auto& d = c.devices.at(q.device_current);
+    PowerPoint result;
+    auto voltage = [&](int p, int n) {
+        return wide ? wide->drop(p,n) : get(x,p)-get(x,n);
+    };
+    if (mos_drain(d)) {
+        if (!mos) throw Error("E_PROBE", "Transient MOS power requires all terminal currents.");
+        const auto& currents = mos->current(d);
+        result.ports = 3;
+        for (int k : {0,1,3}) {
+            int j = k == 3 ? 2 : k;
+            result.v[j] = voltage(d.pin[k],d.pin[2]);
+            result.i[j] = currents[k]/q.current_copies;
+        }
+    } else {
+        result.i[0] = device_current(c,d,x,t,wide,capacitors)/q.current_copies;
+        // A lifted contact can have a sub-ULP drop across a large bias.
+        result.v[0] = d.kind == Kind::R && d.branch >= 0 ? d.value*x.at(d.branch)
+                                                        : voltage(d.pin[0],d.pin[1]);
+    }
+    return result;
 }
 
 // A small device current can result from a drop between nearly equal
@@ -73,6 +101,11 @@ bool affected(const Circuit& c, const Query& q, const Vec& exempted) {
     if (q.device_current < 0) return read(exempted,q) != 0;
     const auto& d = c.devices.at(q.device_current);
     const auto [p,n,cp,cn] = d.pin;
+    if (q.power) {
+        if (get(exempted,p) != get(exempted,n) || get(exempted,d.branch) != 0) return true;
+    }
+    if (mos_drain(d))
+        return std::any_of(d.pin.begin(),d.pin.end(),[&](int i) { return get(exempted,i) != 0; });
     if (d.kind == Kind::I) return false;
     // Even a remote branch can contribute to the derivative network.
     if (capacitor_device(d))
@@ -88,7 +121,14 @@ bool affected(const Circuit& c, const Query& q, const Vec& exempted) {
 double read_probe(const Circuit& c, const Query& q, const Vec& x, double t,
                   const DCNodes* wide, const CapacitorCurrents* capacitors) {
     double y;
-    if (q.device_current >= 0)
+    if (q.power) {
+        const auto& d = c.devices.at(q.device_current);
+        if (c.opt.analysis == Analysis::Op &&
+            (mos_drain(d) || d.kind == Kind::NPN || d.kind == Kind::PNP ||
+             (d.physics && d.branch < 0 && !capacitor_device(d) && !continuous_switch(d))))
+            y = dc_device_power(c,d,x,wide)/q.current_copies;
+        else y = power_point(c,q,x,t,wide,capacitors).watts();
+    } else if (q.device_current >= 0)
         y = device_current(c,c.devices.at(q.device_current),x,t,wide,capacitors) / q.current_copies;
     else if (wide && !q.current) y = wide->drop(q.index,q.negative);
     else y = read(x,q);
@@ -97,6 +137,7 @@ double read_probe(const Circuit& c, const Query& q, const Vec& x, double t,
 }
 
 string unit(const Query& q) {
+    if (q.power) return q.metric == Metric::Integral ? "J" : q.metric == Metric::Deriv ? "W/s" : "W";
     switch (q.metric) {
     case Metric::Rise:
     case Metric::Fall:
@@ -176,7 +217,7 @@ Meter::~Meter() = default;
 void Meter::prepare_series() {
     const auto& c = circuit;
     auto requested = [&](const Query& q) {
-        return q.area() && q.device_current >= 0 && c.devices[q.device_current].kind == Kind::R;
+        return !q.power && q.area() && q.device_current >= 0 && c.devices[q.device_current].kind == Kind::R;
     };
     if (c.opt.analysis != Analysis::Tran || c.prebias ||
         std::none_of(c.queries.begin(),c.queries.end(),requested)) return;
@@ -244,7 +285,15 @@ Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
             if (!capacitors && !q.area())
                 capacitors = std::make_unique<CapacitorCurrents>(c,stats);
         }
-        if (q.device_current >= 0 && c.devices[q.device_current].kind == Kind::D) {
+        if (q.power && c.opt.analysis == Analysis::Tran &&
+            !(q.area() && capacitor_device(c.devices[q.device_current]))) {
+            auto& curve = powers.emplace_back();
+            if (c.devices[q.device_current].kind == Kind::D) {
+                const auto data = diode_data(c.devices[q.device_current].model,c.opt.temp_c);
+                curve.saturation = data.is/q.current_copies;
+                curve.scale = data.scale;
+            }
+        } else if (!q.power && q.device_current >= 0 && c.devices[q.device_current].kind == Kind::D) {
             const auto data = diode_data(c.devices[q.device_current].model,c.opt.temp_c);
             junctions.push_back({data.is,data.scale,q.current_copies});
         }
@@ -331,7 +380,8 @@ void Meter::unresolved(double end, const Vec& exempted, const Vec& mean) {
             continue;
         }
         if (q.metric == Metric::Min || q.metric == Metric::Max || q.metric == Metric::PeakToPeak) {
-            if ((time < q.from && q.from < end) || (time < q.to && q.to < end))
+            if ((q.power && q.from < end && q.to > time) ||
+                (time < q.from && q.from < end) || (time < q.to && q.to < end))
                 results[j].status = "unresolved_jump";
             continue;
         }
@@ -372,7 +422,7 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         }
         group.previous = y;
     }
-    size_t settling = 0, stored = 0, diode = 0;
+    size_t settling = 0, stored = 0, diode = 0, watts = 0;
     for (size_t j : continuous) {
         const auto& q = circuit.queries[j];
         auto& r = results[j];
@@ -394,12 +444,15 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
                 if (a == q.from) window.start = voltage(a);
                 if (b == q.to) {
                     const long double u = window.start, v = voltage(b);
-                    long double mean = d.value;
+                    long double mean = d.value*(q.power ? (u+v)/2 : 1);
                     if (voltage_cap(d)) {
                         // Factor the charge difference by v-u to retain small
                         // changes at high bias. C is differential capacitance.
                         const auto& p = d.physics->params;
-                        mean = p[0]*(1 + p[1]*(u+v)/2 + p[2]*(u*u+u*v+v*v)/3);
+                        // Electrical work integrates V dQ, not Q dV.
+                        const long double second = (u*u+u*v+v*v)/3;
+                        mean = q.power ? p[0]*((u+v)/2 + p[1]*second + p[2]*(u+v)*(u*u+v*v)/4)
+                                       : p[0]*(1 + p[1]*(u+v)/2 + p[2]*second);
                     }
                     r.value = mean*(v-u)/q.current_copies/(q.metric == Metric::Avg ? q.to-q.from : 1);
                 }
@@ -408,12 +461,22 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             continue;
         }
         double y;
-        if (arrivals[j].contact >= 0) {
+        PowerCurve* power = nullptr;
+        if (q.power && circuit.opt.analysis == Analysis::Tran) {
+            power = &powers[watts++];
+            power->left = std::exchange(power->right,power_point(circuit,q,x,t,nullptr,capacitors.get(),mos));
+            if (time < 0) power->left = power->right;
+            y = power->right.watts();
+            if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite power sample for " + q.name);
+        } else if (arrivals[j].contact >= 0) {
             y = arrivals[j].ohms * x[arrivals[j].contact];
             if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite sample for " + q.name);
+        } else if (mos && q.device_current >= 0 && mos_drain(circuit.devices[q.device_current])) {
+            y = mos->current(circuit.devices[q.device_current])[0]/q.current_copies;
+            if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite drain sample for " + q.name);
         } else y = read_probe(circuit,q,x,t,nullptr,capacitors.get());
         Junction* junction = nullptr;
-        if (q.device_current >= 0 && circuit.devices[q.device_current].kind == Kind::D) {
+        if (!q.power && q.device_current >= 0 && circuit.devices[q.device_current].kind == Kind::D) {
             junction = &junctions[diode++];
             const auto& pin = circuit.devices[q.device_current].pin;
             junction->left = std::exchange(junction->right,get(x,pin[0])-get(x,pin[1]));
@@ -431,10 +494,12 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             continue;
         }
 
-        auto at = [&](double s) {
-            if (s == t) return y;
-            const double u = (s - begin) / (t - begin);
+        auto interpolate = [&](double u) {
+            if (power) return double(power->at(u));
             return junction ? junction->at(u) : std::lerp(prev,y,u);
+        };
+        auto at = [&](double s) {
+            return s == t ? y : interpolate((s-begin)/(t-begin));
         };
         if (q.metric == Metric::Value) {
             // A point exactly at a corner keeps its accepted left limit.
@@ -461,11 +526,12 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             r.sampling[0] = {begin,t};
             if (q.metric == Metric::Deriv) {
                 if (gap || jump) r.status = "unresolved_jump";
+                else if (power) r.value = power->derivative(u)/(t-begin);
                 else r.value = junction ? junction->derivative(u,t-begin)
                     : (static_cast<long double>(y)-prev)/(t-begin);
             } else if ((gap && u != 0 && u != 1) || (jump && prev != y)) {
                 r.status = "unresolved_jump";
-            } else r.value = junction ? junction->at(u) : std::lerp(prev,y,u);
+            } else r.value = interpolate(u);
             continue;
         }
         if (q.crossing()) {
@@ -529,13 +595,23 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         // A window ending at the corner does not extend to the right.
         if (time >= 0 && b == begin && (!jump || q.to == begin)) continue;
         const double ya = at(a), yb = at(b);
+        double low = std::min(ya,yb), high = std::max(ya,yb), turn = -1;
+        if (power && b > a && (q.metric == Metric::Min || q.metric == Metric::Max || q.metric == Metric::PeakToPeak)) {
+            const double u = power->turn();
+            if (u > (a-begin)/(t-begin) && u < (b-begin)/(t-begin)) {
+                const double interior = interpolate(u);
+                low = std::min(low,interior);
+                high = std::max(high,interior);
+                turn = std::lerp(begin,t,u);
+            }
+        }
         switch (q.metric) {
         case Metric::PeakToPeak: {
-            if (double low = std::min(ya,yb); low < r.value) {
+            if (low < r.value) {
                 r.value = low;
                 r.sampling[0] = {begin,t};
             }
-            if (double high = std::max(ya,yb); high > peaks[j]) {
+            if (high > peaks[j]) {
                 peaks[j] = high;
                 r.sampling[1] = {begin,t};
             }
@@ -547,21 +623,21 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             // the power of a single 0 -> 1 ramp by 50 percent.
             const long double mid = (static_cast<long double>(ya)+yb)/2;
             const long double delta = static_cast<long double>(yb)-ya;
-            const long double mean = junction ?
-                junction->mean_square((a-begin)/(t-begin),(b-begin)/(t-begin)) : mid*mid + delta*delta/12;
+            const long double mean = power ? power->mean((a-begin)/(t-begin),(b-begin)/(t-begin),true) :
+                junction ? junction->mean_square((a-begin)/(t-begin),(b-begin)/(t-begin)) : mid*mid + delta*delta/12;
             squares[j] += (b-a)*mean;
             ++r.sampling[0].segments;
             break;
         }
         case Metric::Min: case Metric::Max: {
-            const double value = q.metric == Metric::Min ? std::min(ya, yb) : std::max(ya, yb);
+            const double value = q.metric == Metric::Min ? low : high;
             // Prefer the segment leaving a winning initial sample only
             // if the departing value also wins. After a jump at the left
             // boundary a later tie must preserve the arriving limit.
             if ((q.metric == Metric::Min ? value < r.value : value > r.value) ||
                 (value == r.value && value == ya && a == q.from && b > a)) {
                 r.value = value;
-                r.extremum_at = value == ya ? a : b;
+                r.extremum_at = value == ya ? a : value == yb ? b : turn;
                 r.sampling[0] = {begin, t};
             }
             break;
@@ -571,10 +647,14 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             if (b > a) ++r.sampling[0].segments;
             // Neumaier compensation preserves small signed contributions
             // between much larger charge and discharge pulses.
-            double mean = junction && b > a ?
-                junction->mean((a-begin)/(t-begin),(b-begin)/(t-begin)) : std::midpoint(ya,yb);
+            double mean = power && b > a ? power->mean((a-begin)/(t-begin),(b-begin)/(t-begin)) :
+                junction && b > a ? junction->mean((a-begin)/(t-begin),(b-begin)/(t-begin)) : std::midpoint(ya,yb);
             bool gap = std::exchange(arrivals[j].unresolved,false);
-            if (mean_currents && q.current && b > a) {
+            if (mos && !q.power && q.device_current >= 0 && mos_drain(circuit.devices[q.device_current]) &&
+                a == begin && b == t && b > a) {
+                mean = mos->mean(circuit.devices[q.device_current])/q.current_copies;
+                if (gap) ++r.jump_quadratures;
+            } else if (mean_currents && q.current && !q.power && b > a) {
                 if (a != begin || b != t)
                     throw Error("E_TRACE", "Cannot clip a stage current average for " + q.name);
                 mean = read(*mean_currents,q);

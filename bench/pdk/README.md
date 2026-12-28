@@ -105,7 +105,19 @@ not measure production speed or test in-process reuse.
   expected direction on every stage, checks initial and final rails within
   1 mV, interpolates delay and slew, and integrates signed supply energy.
   Check integrated load current against C ΔV within 0.01 fC plus 1%.
-  Verify Mirch's reported measurements against its trace. The mirror uses a
+  Verify Mirch's reported measurements against its trace. With BDF,
+  the meter integrates conduction and adds endpoint charge. The trace
+  uses trapezoids on interpolated current. On the six anchor cells these
+  can differ by more than 10⁻²⁰ C at the default step. Compare **both**
+  against the same independent reference and require their difference
+  to consume at most 10% of a physical budget, the fraction used for
+  reference refinement. Require meter load charge to equal C ΔV within
+  10⁻²⁰ C. Repeat the anchors at 2 ps, rtol 10⁻⁶ and atol 10⁻⁸ or
+  tighter, explicitly pinning the same integrator. This second run must
+  meet the original 10⁻²⁰ C trace check on both branches. The report
+  preserves the signed differences on both grids in `meter_trace_C`.
+
+  The mirror uses a
   10 µA source, a controlled copy of the gate voltage and a series DC offset.
   Check 1 µV gate and 10 pA branch-current errors and equal-bias symmetry.
 * [check.py](check.py) compares raw and flattened ngspice at 5 ps maximum

@@ -2,9 +2,11 @@
 #include "diagnose.hpp"
 #include "level1_bias.hpp"
 #include "linear.hpp"
+#include "physics_models.hpp"
 #include "stamp.hpp"
 
 #include <cmath>
+#include <numeric>
 
 namespace mirch {
 
@@ -13,16 +15,27 @@ vector<int> stack_candidates(const Circuit& c, const Vec& x) {
     // propagation. Inspect the last continuation point only as a hint.
     vector<int> count(c.nodes);
     vector<bool> blocked(c.nodes);
-    auto exclude = [&](int i) { if (i>=0) blocked[i]=true; };
+    auto exclude = [&](int i) { if (i>=0 && i<c.nodes) blocked[i]=true; };
+    for (const auto& block : c.cascades) {
+        exclude(block.left);
+        exclude(block.right);
+        for (auto tap : block.taps) exclude(tap.node);
+    }
     for (const auto& d : c.devices) {
         auto [a,b,s,body] = d.pin;
         if (d.kind==Kind::C) continue;
-        if (d.kind==Kind::V || d.kind==Kind::I || d.kind==Kind::R) {
-            exclude(a);
-            exclude(b);
+        if ((d.kind!=Kind::NMOS && d.kind!=Kind::PMOS) || d.model.level!=1) {
+            // A different device law disqualifies only its own terminals.
+            // Include high-impedance controls even at a zero derivative.
+            for (int i : d.pin) exclude(i);
+            if (d.physics)
+                for (int i : d.physics->resolved_pins) exclude(i);
+#ifdef MIRCH_OSDI
+            if (d.osdi_binding)
+                for (int i : d.osdi_binding->pins) exclude(i);
+#endif
             continue;
         }
-        if ((d.kind!=Kind::NMOS && d.kind!=Kind::PMOS) || d.model.level!=1) return {};
         exclude(b);
         if (d.model.gamma) exclude(body);
         int sign=d.kind==Kind::NMOS ? 1 : -1;
@@ -71,8 +84,33 @@ void neutral_stack_start(const Circuit& c, Vec& x, const vector<int>& free,
             " has no resolved capacitive path to a known voltage. Supply physical storage "
             "or a DC path.");
     };
-    for (int i=0; i<int(free.size()); ++i)
-        if (!(diagonal[i] > 0)) throw missing(i);
+    vector<int> storage, algebraic;
+    for (int i=0; i<int(free.size()); ++i) {
+        if (diagonal[i]>0) {
+            storage.push_back(free[i]);
+            continue;
+        }
+        int node=free[i];
+        // An ideal pair with no charge law has no physical midpoint
+        // voltage to report. Its strict-cutoff witness is only a Newton
+        // coordinate. Never use it for a voltage observation.
+        if (terms[i]) throw missing(i);
+        for (const auto& q : c.queries)
+            if (q.index==node || q.negative==node)
+                throw Error("E_SINGULAR","The storage-free stack voltage at " + c.names[node] +
+                            " is undetermined in cutoff. Remove the midpoint probe or model physical storage or leakage.");
+        algebraic.push_back(node);
+    }
+    if (!algebraic.empty()) {
+        if (!storage.empty()) neutral_stack_start(c,x,storage,system,stats);
+        AlgebraicStacks(c,algebraic).project(x);
+        System check;
+        stamp(c,x,0,check);
+        if (check.f!=system.f)
+            throw Error("E_RESIDUAL","Algebraic stack projection changed DC balance.");
+        stats.dc_floating=std::move(algebraic);
+        return;
+    }
 
     // A small linear residual alone can hide a completely undetermined
     // common voltage. Find a positive barrier w with C_FF w > 0, using
@@ -121,5 +159,57 @@ void neutral_stack_start(const Circuit& c, Vec& x, const vector<int>& free,
         throw Error("E_RESIDUAL","Initial charge balance cannot resolve " + c.names[free.front()] +
                     " and its floating stack to the requested voltage tolerance. Supply a prebias.");
     for (int node : free) stats.neutral_stack.emplace_back(c.names[node],x[node]);
+}
+AlgebraicStacks::AlgebraicStacks(const Circuit& c, const vector<int>& nodes) {
+    if (nodes.empty()) return;
+    vector<int> slot(c.nodes+1,-1);
+    for (int n : nodes) {
+        slot[n+1]=int(pairs.size());
+        pairs.push_back({n,nullptr,nullptr});
+    }
+    auto invalid = [&](int node) {
+        return Error("E_SINGULAR","Storage-free node " + c.names[node] +
+            " needs an isolated pair of level-1 channels. Add physical storage or a DC path.");
+    };
+    for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {
+        for (int n : {d.pin[0],d.pin[2]}) if (slot[n+1]>=0) {
+            auto& p=pairs[slot[n+1]];
+            int other=d.pin[0]==n ? d.pin[2] : d.pin[0];
+            if (slot[other+1]>=0 || p.b || d.model.gamma || d.model.lambda<0 ||
+                !(d.model.kp>0) || d.model.level!=1) throw invalid(n);
+            if (!p.a) p.a=&d;
+            else p.b=&d;
+        }
+    }
+    for (auto p : pairs) if (!p.b) throw invalid(p.node);
+}
+
+void AlgebraicStacks::project(Vec& x) const {
+    for (auto [n,a,b] : pairs) {
+        auto end = [&](const Device& d) { return get(x,d.pin[0]==n ? d.pin[2] : d.pin[0]); };
+        auto current = [&](const Device& d) {
+            auto bias=level1_bias(d,x);
+            if (bias.over<=0) return 0.;
+            double v=std::abs(bias.vds), u=std::min(v,bias.over);
+            double amp=d.model.kp*(d.w/d.l)*u*(bias.over-.5*u)*(1+d.model.lambda*v);
+            return std::copysign(amp,x[n]-end(d));
+        };
+        // Each channel's outward current is monotone in this one voltage.
+        // Bracket KCL by the two exterior terminals. On a zero-current
+        // interval choose its low end for nMOS and high end for pMOS.
+        bool low=a->kind==Kind::NMOS;
+        double l=std::min(end(*a),end(*b)), h=std::max(end(*a),end(*b));
+        x[n]=low ? l : h;
+        if (current(*a)+current(*b)==0) continue;
+        for (int k=0; k<64; ++k) {
+            double mid=std::midpoint(l,h);
+            if (mid==l || mid==h) break;
+            x[n]=mid;
+            double f=current(*a)+current(*b);
+            if (f>0 || (low && f==0)) h=mid;
+            else l=mid;
+        }
+        x[n]=low ? h : l;
+    }
 }
 } // namespace mirch

@@ -39,6 +39,58 @@ The [optional compact checks](../tests/bias/compact.py) compare BSIM4
 and BSIM-CMG against independent ngspice drain drives, including
 a reversed hot PMOS with contacts.
 
+## Measure displacement current
+
+```sh
+python3 tests/drain/check.py out/mirch
+# With both optional model families
+python3 tests/drain/compact.py out/mirch
+```
+
+A transistor can draw current while its channel is off. Hold the
+drain voltage fixed and ramp the gate by 0.8 V in 100 ps.
+With 10 fF between gate and drain, `i(M1)` starts at −80 µA on
+the ramp. The first 40 ps transfer −3.2 fC. The
+[analytic check](../tests/drain/check.py) also drives the gate with
+a 1 V phasor at 10 GHz. The drain current's imaginary part is
+−628.32 µA. Short gate to drain and that component disappears,
+even though the shared supply still charges the gate-source capacitor.
+
+In AC the probe uses the drain row of `dF/dx + jω dQ/dx` at bias.
+With SDIRK2 it evaluates terminal conduction and charge at both
+accepted stages. The rate of charge uses the same
+stage coefficients as the solver. A complete step integrates
+conduction with those weights and adds the change in drain charge.
+Clipped intervals interpolate the endpoint currents. A sample exactly
+at a ramp corner uses the arriving value, with DC conduction at zero.
+The departing displacement current is extrapolated from the two stages.
+
+BDF differentiates terminal charge using the accepted order and actual
+step spacing. Trapezoidal integration uses twice the charge change per
+second minus the previous displacement current. After a source corner,
+both restart with backward Euler. The first accepted secant estimates
+the departing displacement. Point readings interpolate the accepted
+terminal currents. Integrals and averages use Gaussian quadrature of
+conduction plus the change in charge, evaluating the model at the dense
+voltage on each clipped boundary. Rejected steps contribute neither
+history nor charge.
+
+All three methods require a DC bias start without delayed lines for
+these probes. Latched switches and guarded sources use SDIRK2. An
+instantaneous change to a gate without storage can change conduction
+immediately. The last sample before the event and the first sample
+after it retain their separate currents. Automatic selection still applies.
+The probe adds no electrical unknowns. BDF and trapezoidal integration
+can refine steps to resolve measured conduction. Refine the maximum
+step and tolerances for narrow peaks or small differences between
+currents. On the BSIM4 ammeter control alone, trapezoidal integration
+can exhaust time resolution at `rtol=1e-5`. The
+[compact checks](../tests/drain/compact.py) compare both polarities
+against a 0 V ammeter in series with the external drain. They cover
+BSIM4 and CMG 111, including internal contacts, and check that adding
+the direct probe preserves the number of steps, unknowns and factors
+on these decks. The BSIM4 trapezoidal check uses `rtol=1e-4` for both runs.
+
 ## Scope
 
 `mirch bias DECK [DEVICE] [NAME=VALUE ...] [--json]` solves one DC

@@ -43,5 +43,5 @@ public:
 };
 
 void transient(const Circuit&, const Sample&, Stats&, const Sample& jump, const UnresolvedSample& unresolved,
-               TransientProfile*);
+               TransientProfile*, class MosSamples* = nullptr);
 } // namespace mirch

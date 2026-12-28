@@ -62,6 +62,7 @@ struct Query {
     int device_current = -1; // for i() without an unknown, index into Circuit::devices
     int current_copies = 1; // divide a synchronized stamp to observe one indexed copy
     int when = -1; // preceding primitive trigger for FIND/DERIV at a crossing
+    bool power = false; // total electrical power entering device_current, watts
     bool area() const { return metric == Metric::Integral || metric == Metric::Avg; }
     bool crossing() const { return metric == Metric::Rise || metric == Metric::Fall || metric == Metric::Cross; }
     bool point() const { return metric == Metric::Value || (metric == Metric::Deriv && when < 0); }

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 NAND = Path(__file__).with_name("nand.cir").read_text()
 
@@ -38,6 +39,63 @@ for row in rows:
     near(row, "final", 0, 1e-6)
     near(row, "delay", rows[0]["results"]["delay"]["value"], 1e-13)
 assert rows[0]["record"]["experiment"]["floating_stack_policy"] == "zero_net_charge"
+
+# Exercise other device laws in the very same connected component. A
+# buffer on a shared node and a reverse-biased input clamp must leave the
+# midpoint's charge balance intact. Check that the buffers actually run.
+for extra, value in [
+    ("Ebuf z 0 a 0 2", .4),
+    ("Dcl 0 a clamp\n.model clamp d(is=1f)\nEbuf z 0 a 0 1", .2),
+    ("Gbuf 0 z hi 0 2m\nRz z 0 1k", 3.6),
+    ("Bsum z 0 v={v(a)+v(b)+v(hi)}", 2.),
+]:
+    row = run(NAND+extra+"\n.measure z v(z) at=20p\n")
+    assert stack(row) == {"mid": 0.0}, row
+    near(row, "share", .2*2/3)
+    near(row, "z", value)
+    near(row, "delay", rows[0]["results"]["delay"]["value"], 1e-13)
+# A control on the midpoint itself invalidates the cutoff proof, even
+# for an extra behavioral input with zero slope at the trial voltage.
+for extra in ("Ebuf z 0 mid 0 1", "Bsum z 0 v={v(a)+v(b)+v(mid)*v(mid)}"):
+    run(NAND+extra+"\n", error="E_SINGULAR")
+
+# No storage. While both devices are off no physical midpoint is defined.
+# Compare the output with the small-capacitance limit and retain the
+# original hidden node name across decomposition.
+ideal = "".join(line for line in NAND.splitlines(True) if "v(mid)" not in line)
+ideal = ideal.replace(" cgs=1f cgd=.5f", "")
+tiny = run(ideal+"Cmid mid 0 .001f\n")
+assert "stack_gauge" not in tiny["stats"]
+for option in ("sdirk2", "bdf", "trap", "auto"):
+    row = run(ideal, "tran.method="+option)
+    assert row["stats"]["dc_floating"] == ["mid"]
+    assert row["stats"]["stack_gauge"] == "unobserved_algebraic_pair"
+    near(row, "delay", tiny["results"]["delay"]["value"], 5e-15)
+    near(row, "final", 0, 1e-6)
+for extra in ("Ebuf z 0 y 0 1\n", "Vextra s 0 1\nRextra s 0 1k\n"):
+    assert run(ideal+extra)["stats"]["dc_floating"] == ["mid"]
+run(ideal+".measure hidden v(hi,mid) at=0\n", error="E_SINGULAR")
+with tempfile.TemporaryDirectory() as path:
+    run(ideal, "--trace", str(Path(path)/"all.csv"), error="E_SINGULAR")
+
+# In two equal series devices at VGS=VDS=1.8 V across the pair, the
+# lower device operates in triode while the upper is saturated. Equal
+# current gives I=beta*(VDD-VT)^2/4. Complement all gates for pMOS.
+for kind, off, on, body, vt in [("nmos",0,1.8,0,.45), ("pmos",1.8,0,"hi",-.45)]:
+    pair = f"""Vdd hi 0 1.8
+Va a 0 pwl(0 {off} 10p {off} 100p {on})
+Vb b 0 pwl(0 {off} 100p {off} 200p {on})
+.model fet {kind} (vto={vt} kp=200u)
+M1 hi a mid {body} fet w=2u l=.18u
+M2 mid b 0 {body} fet w=2u l=.18u
+.tran to=500p
+.measure off i(Vdd) at=105p
+.measure on i(Vdd) at=500p
+"""
+    for option in ("sdirk2", "bdf", "trap"):
+        row = run(pair, "tran.method="+option)
+        near(row, "off", 0, 1e-16)
+        near(row, "on", -200e-6*(2/.18)*1.35**2/4, 1e-14)
 
 # A load invalidates simple rail propagation. Check the branch current
 # after removing any auxiliary constraints, using two parallel pMOS in

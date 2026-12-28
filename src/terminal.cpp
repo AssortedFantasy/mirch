@@ -219,6 +219,8 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
             out << "  " << c.names[s.dc_floating[i]];
         if (s.dc_floating.size() > 4) out << "  ...";
         out << '\n';
+        if (c.opt.analysis==Analysis::Tran)
+            out << "Using an algebraic coordinate only while the midpoint is undetermined. No leakage added.\n";
     }
     if (!s.ac_references.empty()) {
         out << "Local AC voltage origins";

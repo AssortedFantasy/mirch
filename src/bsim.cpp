@@ -31,9 +31,12 @@ int revision(const Model& m) {
     if (v == "4.5" || v == "4.5.0") return 45;
     if (v == "4.6" || v == "4.6.5") return 46;
     if (v == "4.7" || v == "4.7.0") return 47;
-    if (v.empty() || v == "4.8" || v == "4.8.3") return 483;
+    // In ngspice 47 b4set.c tests the 4.8 prefix before its older patch
+    // branches. Match just the released spellings and retain the card text.
+    if (v.empty() || v == "4.8" || v == "4.8.0" || v == "4.8.1" ||
+        v == "4.8.2" || v == "4.8.3") return 483;
     throw Error("E_MODEL", m.name + " uses unsupported BSIM4 version " + v +
-                ". Select 4.5, 4.6.5, 4.7.0 or 4.8.3.");
+                ". Select 4.5, 4.6.5, 4.7.0 or 4.8.0 through 4.8.3 (evaluated as 4.8.3).");
 }
 
 int selector_max(const string& key, int rev) {

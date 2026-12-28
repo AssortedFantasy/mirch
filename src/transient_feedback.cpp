@@ -1,4 +1,5 @@
 #include "transient_feedback.hpp"
+#include "feedback_graph.hpp"
 #include "bipolar.hpp"
 #include "compiled_plan.hpp"
 #include "device_plan.hpp"
@@ -51,8 +52,8 @@ void Feedback::locate_controls() {
             sensed[entry.second] = true;
         }
     int vertices = sensed.empty() ? c.nodes : c.size();
-    vector<vector<int>> adj(vertices), back(vertices);
-    vector<int> stack, order(vertices);
+    vector<vector<int>> adj(vertices);
+    vector<int> stack;
     vector<bool> fixed(vertices);
     auto mark = [&](int p) {
         if (p >= 0 && !fixed[p]) { stack.push_back(p); fixed[p] = true; }
@@ -71,7 +72,7 @@ void Feedback::locate_controls() {
     }
     auto variable = [&](int i) { return i >= 0 && !fixed[i]; };
     auto edge = [&](int i, int j) {
-        if (variable(i) && variable(j)) { adj[i].push_back(j); back[j].push_back(i); }
+        if (variable(i) && variable(j)) adj[i].push_back(j);
     };
     auto conduct = [&](int i, int j) { edge(i,j); edge(j,i); };
     for (const auto& d : c.devices) {
@@ -152,36 +153,7 @@ void Feedback::locate_controls() {
         }
     }
 
-    // Iterative Kosaraju traversal keeps a long inverter chain off the stack.
-    vector<int> finish;
-    vector<bool> seen = fixed;
-    for (int i=0; i<vertices; ++i) if (!seen[i]) {
-        stack.push_back(i);
-        seen[i] = true;
-        while (!stack.empty()) {
-            int j = stack.back();
-            if (adj[j].empty()) {
-                stack.pop_back();
-                finish.push_back(j);
-            } else {
-                int k = adj[j].back();
-                adj[j].pop_back();
-                if (!seen[k]) { stack.push_back(k); seen[k] = true; }
-            }
-        }
-    }
-    for (auto it = finish.rbegin(); it != finish.rend(); ++it) if (!order[*it]) {
-        stack.push_back(*it);
-        order[*it] = *it+1;
-        while (!stack.empty()) {
-            int j = stack.back();
-            stack.pop_back();
-            for (int k : back[j]) if (!order[k]) {
-                order[k] = *it+1;
-                stack.push_back(k);
-            }
-        }
-    }
+    auto order = feedback_components(adj);
     auto same = [&](int a, int b) { return variable(a) && variable(b) && order[a] == order[b]; };
     auto guard = [&](int a, int b, bool transistor, bool stored = false, int gate = -1) {
         if (a != b) probes.emplace_back(std::max(a,b), std::min(a,b), transistor, stored, gate);

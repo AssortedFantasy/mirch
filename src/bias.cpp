@@ -1,6 +1,7 @@
 #include "junction_diode.hpp"
 #include "vswitch.hpp"
 #include "bias.hpp"
+#include "mos_probe.hpp"
 #include "switches.hpp"
 #include "error.hpp"
 #include "linear.hpp"
@@ -296,10 +297,60 @@ TerminalRows::TerminalRows(const Circuit& circuit, const Device& original, const
 }
 } // namespace
 
+MosPoint mos_point(const Circuit& c, const Device& d, const Vec& x, const DCNodes* wide) {
+    auto local = TerminalRows(c,d,x,wide,4);
+    auto column = [&](int k) {
+        if (k < 4) return d.pin.at(k);
+        k -= 4;
+#ifdef MIRCH_BSIM4
+        if (k < d.bsim_count) return d.bsim_start+k;
+        k -= d.bsim_count;
+#endif
+#ifdef MIRCH_OSDI
+        if (k < d.osdi_count) return d.osdi_start+k;
+        k -= d.osdi_count;
+#endif
+        if (k < d.physics_count) return d.physics_start+k;
+        throw Error("E_PROBE", d.name+" has an unsupported MOS current coordinate");
+    };
+    MosPoint point;
+    std::copy_n(local.s.f.begin(),4,point.f.begin());
+    std::copy_n(local.s.q.begin(),4,point.q.begin());
+    auto project = [&](Entries& rows) {
+        std::erase_if(rows,[](const Entry& e) { return e.row >= 4; });
+        for (auto& e : rows) e.col = column(e.col);
+        return std::move(rows);
+    };
+    point.df = project(local.s.df);
+    point.dq = project(local.s.dq);
+    return point;
+}
+
 double dc_drain_current(const Circuit& c, const Device& d, const Vec& x, const DCNodes* wide) {
     // Keep the external card orientation even when the model reverses
     // its intrinsic channel. No small-signal elimination is needed.
     return TerminalRows(c,d,x,wide,4).s.f.at(0);
+}
+
+double dc_device_power(const Circuit& c, const Device& d, const Vec& x, const DCNodes* wide) {
+    const auto pins = layout(d).pins.size();
+    vector<const Device*> contact;
+    if (d.kind == Kind::NPN || d.kind == Kind::PNP) {
+        contact.resize(c.nodes);
+        for (const auto& r : c.devices) if (bipolar_contact(r)) contact.at(r.pin[1]) = &r;
+    }
+    // External rows separate even tied pins. Refer terminal potentials
+    // to the source/emitter (or second terminal) so shifting the whole
+    // device by a common bias cannot magnify a KCL residual into power.
+    TerminalRows rows(c,d,x,wide,pins,contact);
+    const size_t ref = pins >= 3 && !(d.physics && d.physics->behavior) ? 2 : 1;
+    long double sum = 0;
+    for (size_t j=0; j<pins; ++j) {
+        if (j == ref) continue;
+        const double v = rows.precise.v.empty() ? rows.v[j]-rows.v[ref] : rows.precise.drop(j,ref);
+        sum += static_cast<long double>(v)*rows.s.f.at(j);
+    }
+    return sum;
 }
 
 BiasPoint BiasSolution::read(size_t index) const {

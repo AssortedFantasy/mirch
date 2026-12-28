@@ -49,7 +49,11 @@ class Answer:
             drive = point["value"]
             if outer_unit is not None:
                 drive = (drive, point["outer_value"])
-            yield drive, Answer(dict(point, solve="ok", status="ok" if complete else "incomplete"))
+            data = dict(point, solve="ok", status="ok" if complete else "incomplete")
+            if self.row.get("analysis") == "sensitivity":
+                for key in ("analysis", "derivative_scope", "parameters"):
+                    data[key] = self.row[key]
+            yield drive, Answer(data)
 
     def status(self, name: str) -> str:
         if "sweep" in self.row:
@@ -166,6 +170,8 @@ class Design:
             args.append("--compact-geometry" if compact_geometry else "--no-compact-geometry")
         if delvto:
             args.append("--delvto")
+        if self._analysis[:1] == ("--ac",):
+            args.extend(self._analysis)
         return replace(self, _analysis=tuple(args))
 
     def ports(self, *ports: str, freq=None, linear=None, band=None) -> "Design":
@@ -181,8 +187,9 @@ class Design:
             pac=None, pnoise=None) -> "Design":
         """Shoot a driven period or use rise=(node, level) to find an oscillator period.
 
-        For a driven orbit, pac=(source, frequency, K) or pnoise=(resistor, frequency, K)
-        adds sidebands from -K to K. Read the report through ask().row.
+        For a driven orbit, pac=(source, frequency, K) or pnoise=(device, frequency, K)
+        adds sidebands from -K to K. Use "@all" for all white sources.
+        Read the report through ask().row.
         """
         return replace(self, _analysis=_analysis.pss(period, rise, warmup, probe, wave, pac, pnoise))
 

@@ -255,3 +255,31 @@ noise cards and bias and AC corrections integrated, all 14 checks passed.
 These are linearizations about the solved bias. They do not establish
 stability. In particular, check the uncompensated OPA1611 in transient
 before relying on its AC result.
+
+## Feedback derivatives
+
+The [feedback check](feedback.py) uses the same pinned TL072.301,
+±15 V rails, a nominal gain of two, a 10 kΩ load and a 1 nF shunt.
+The input stage includes affine POLY sources. Their linearized equations
+participate in both the physical solve and the adjoint. Higher-order
+POLY terms remain unsupported.
+
+```sh
+python3 bench/macromodel/feedback.py out/mirch /path/to/TL072.301
+```
+
+An internal current-controlled source once stopped both sensitivities.
+After admitting those stamps a finer grid exposed a
+second failure. When identical adjoint voltages cancel at a current
+sensor, a residual branch value near 10⁻⁴⁰ can have relative error one.
+Recovering the current from the compensated difference passes the same
+original residual check. All 451 frequencies from 1 Hz to 1 GHz then
+used a single linearization.
+
+Increasing the feedback resistance raises phase margin locally. The
+coupled adjoint predicts +0.00122112947402 degrees per ohm. Independent
+±0.5 Ω edits with the unity crossing solved again give +0.00122112947422.
+Across the grid, the maximum differences from centered edits were
+3.57e−13 V/Ω for magnitude and 5.35e−12 degrees/Ω for phase. Doubling
+the step increased both discrepancies by about four. These comparisons
+check the derivative of this model. Hardware behavior remains untested.

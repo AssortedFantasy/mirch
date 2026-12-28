@@ -1,5 +1,6 @@
 #include "junction_diode.hpp"
 #include "nodal_linear.hpp"
+#include "csc.hpp"
 #include "stamp.hpp"
 #include "diagnose.hpp"
 #include "physics_models.hpp"
@@ -267,6 +268,36 @@ void NodalLinear::prepare(const Circuit& c) {
 void NodalLinear::solve(const Circuit& c, const System& s, double alpha, Vec& rhs,
                         Stats& stats, const Vec& state, double time) {
     ready = false;
+    gauge=false;
+    if (alpha && !stats.dc_floating.empty()) {
+        vector<bool> empty(rhs.size(),true);
+        Entries df, dq;
+        if (s.csc) {
+            const auto& a=*s.csc;
+            const auto& p=*a.pattern;
+            for (int j=0; j<p.n; ++j) for (int k=p.col[j]; k<p.col[j+1]; ++k) {
+                if (a.df_val[k]) df.push_back({p.row[k],j,a.df_val[k]});
+                if (a.dq_val[k]) dq.push_back({p.row[k],j,a.dq_val[k]});
+            }
+        } else {
+            df=s.df;
+            dq=s.dq;
+        }
+        for (const auto* terms : {&df,&dq})
+            for (auto [i,j,v] : *terms) if (v) empty[i]=empty[j]=false;
+        // When off, both the row and column are exactly zero. Choose
+        // zero Newton correction. Never add a physical current or allow
+        // this convention to replace an active device equation.
+        for (int i : stats.dc_floating) if (empty[i] && !s.f[i]) {
+            gauge=true;
+            df.push_back({i,i,1});
+        }
+        if (gauge) {
+            factor.solve(df,dq,alpha,rhs,stats);
+            ready=true;
+            return;
+        }
+    }
     // A late singularity may select coordinates after direct assembly.
     // Only that first attempt needs to recover omitted individual stamps.
     System raw;
@@ -304,7 +335,7 @@ void NodalLinear::solve(const Circuit& c, const System& s, double alpha, Vec& rh
 void NodalLinear::resolve(Vec& rhs, Stats& stats) {
     if (!ready) throw Error("E_LINEAR","no compatible matrix for repeated nodal solve");
     ready = false;
-    if (transform) {
+    if (transform && !gauge) {
         transform->solution = rhs;
         factor.resolve(transform->solution,stats);
         transform->restore(root,rhs,stats);

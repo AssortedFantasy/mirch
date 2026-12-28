@@ -58,7 +58,7 @@ DerivedPlan bind_derived(const Program& program, const Design& design,
             invalid(a, "delivered requires a constant independent voltage source, got " + a.text);
         size_t i = observation(b);
         const Query& q = primitive[i];
-        if (q.metric != Metric::Integral || !q.current || d.branch < 0 ||
+        if (q.metric != Metric::Integral || q.power || !q.current || d.branch < 0 ||
             q.index != d.branch || q.negative != -1)
             invalid(b, "Expected the integral of current entering " + a.text + ".p, got " + b.text);
         plan.push_back({named.name, probe, Delivered{i, d.value}});

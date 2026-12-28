@@ -46,31 +46,58 @@ order to two.
 
 ## Automatic selection
 
-After the structural shortcuts, `method=auto` considers BDF for arrays
-of at least 64 MOS devices with both polarities and one model level.
-The circuit needs a PWL or PULSE voltage drive, terminal storage
-(BSIM4, OSDI or explicit C, Cgs or Cgd), `rtol` ≥ 1e−5 and `atol` ≥ 1e−8 V.
-The remaining elements can be resistors, fixed capacitors, simple
-diodes and independent DC sources. Current kicks stay on SDIRK2.
+After structural shortcuts, `method=auto` selects BDF for driven CMOS
+with both polarities and capacitive storage (BSIM4, OSDI, explicit C,
+Cgs or Cgd). Independent voltage or current drive includes PULSE, PWL
+and SIN. The rule is independent of device count and model uniformity.
+Buffers, dependent sources, smooth behavioral laws, junction diodes,
+bipolar devices and package inductors can share the same trajectory.
 
-The cutoff is a conservative screening choice below the smallest
-multiplier replayed here. A broader rule failed on compact ramps,
-mixed buffers and prebiased latch starts. Tight controls can make
-the initial step after a corner too small to resolve the charge change.
-Keep checking explicit BDF before widening this scope.
+SDIRK2 still handles explicit state release, delayed lines, switched or
+time-dependent device laws, moving storage and specialized fallback
+requests. A prebias clamp alone does not count as an independent drive.
+With compact charge and a voltage drive, `rtol` below 1e−5 or `atol`
+below 1e−8 V can make a corner step unresolvable. Automatic selection
+retains SDIRK2 there. For compact circuits with windings, it also
+compares `maxsteps × cbrt(rtol)` to `stop / maxstep`. A smaller left side
+favors SDIRK2. This estimates the step margin for a BDF2 winding
+refinement. Neither the estimate nor the method guarantees completion
+within a given budget.
+
+When a feedback controller senses a winding terminal in a compact
+network, automatic dispatch retains SDIRK2. The [PDN
+cases](../../bench/unfamiliar/04_package_pdn_prbs/pdn_damped_prbs.cir) use dependent
+sources for mutual coupling. Extrapolating the nonlinear current on
+a sensed node can demand a step below the resolution of terminal
+charge differences. Direct BDF still fails there. A unilateral
+voltage follower leaves the winding eligible. The [paired check](../bdf_quality/check.py)
+uses the first 2 ns at constant bias. Shortening this isolated
+winding test to just 2 ps can still fail in BDF at startup.
+
+For compact gates with feedback the extra increment test retains
+recent accepted terminal motion over its physical duration. A cluster
+of tiny steps can otherwise erase this history at a turning point.
+Common-mode translation contributes nothing. The additional scale is
+capped at 5% of the absolute voltage tolerance. The projected charge,
+state and Newton tests remain unchanged.
+
+[The public holdout](../../bench/unfamiliar/README.md)
+with `--ng-method gear` preserved all 19 expected outcomes. Automatic
+BDF took 22,120 and 22,719 steps on the coupled and shielded fabrics.
+Across both, maximum differences from Gear were 4.83 fs on delay,
+2.95 µV on victim extrema and 4.03 aC on supply charge.
 
 In the [6T retention test](../stability/retention.py), the 1 nA kick
 at TT drove direct BDF to a backward error failure at time zero on
 `47fcc29`. SDIRK2 reproduced the independent small-signal growth rate
-with both signs of the kick at TT, SS and FF. Direct BDF now retries a
-failed initial solve once with a larger bounded step for a pure current
-ramp on OSDI devices. This keeps the motion resolvable above charge
+with both signs of the kick at TT, SS and FF. Automatic BDF now
+passes all twelve combinations of corner, sign and step limit too.
+After an initial Newton or backward-error failure, a compact circuit
+with a PULSE or PWL current drive gets one larger bounded BDF proposal.
+Other drive types may coexist. This keeps the motion resolvable above charge
 roundoff. The same Newton, backward-error and local defect tests apply.
 Pass `--bdf` to the retention test to exercise this case.
 
-A given-state
-start, switch, delayed line, inductor, controlled source, sine drive,
-compiled device law or specialized solver request keeps its existing path.
 `--generic` bypasses the shortcuts. A transient sensitivity still uses
 SDIRK2. To compare derivatives and values on the same trajectory, pin
 `tran.method=sdirk2` for the value run.
@@ -88,8 +115,26 @@ banks of 32 devices each, with 0.5 pF gate-drain capacitance per bank and 1 pF l
 through 1 kΩ. The 2 ns pole independently predicts 1.90709 ns to
 half rail under a 1 ns ramp. Automatic BDF measured 1.907086 ns
 in 131 steps and direct SDIRK2 measured 1.907083 ns in 904 steps.
-The smaller [ring](../transient/ring.py) exercises the default SDIRK2
-path against ngspice Gear through ten crossings.
+The [ring](../transient/ring.py) checks
+automatic BDF against ngspice Gear through ten crossings.
+
+Run `python3 tests/bdf/driven.py out/mirch`
+to compare a chain with a 5 fF load per stage. A unilateral follower
+should leave delay and supply charge unchanged. The new default gave
+the same 668.724 ps arrival and −614.246 fC charge with and without
+the follower. Adding physical loads changed the answers.
+
+| Chain | Automatic BDF steps | SDIRK2 steps |
+| --- | ---: | ---: |
+| 20 stages | 3,463 | 12,750 |
+| 40 stages | 6,256 | 24,529 |
+| 40 with a voltage follower | 6,256 | 24,529 |
+| 40 with a 100 pH supply lead | 12,179 | 25,706 |
+| 40 with a junction clamp | 6,173 | 25,634 |
+
+The two methods differed by at most 7.30 fs and 13.0 aC. These
+runs share device equations. The focused test separately checks
+the known RC response to voltage, Norton-equivalent and sine drives.
 
 Prepare the [ASAP7 TT kit and RVT cells](../../bench/pdk/MULTIPLIER.md).
 Use one available CPU for each fresh simulator run.
@@ -113,6 +158,14 @@ across trial and fine versus finer Gear were 1.33 fs for a bit time,
 4.70 µV for extrema and 0.091 aC for charge. All share model equations.
 One timing pair under load cannot establish a general speedup.
 
+To exercise the revised feedback guard, append `--bondwire` and
+use `--controls trial fine` in the first command. With a 100 pH
+lead and 0.1 Ω series resistance the same 105 → 120 launch selected
+BDF in 3,597 and 4,904 steps. Across the two grids the largest
+differences were 1.09 fs for bit times, 1.26 µV for extrema and
+0.148 aC for supply charge. These compare two adaptive grids with
+the same charge solver.
+
 Two counterexamples narrow the rule. In the [startup witness](../transient/check.py)
 a driven latch released exactly at its midpoint can stall under BDF.
 On the [BSIM4 chain](../transient/bsim.cir), change the source to
@@ -120,6 +173,12 @@ On the [BSIM4 chain](../transient/bsim.cir), change the source to
 Even with the initial winding guard, direct BDF exhausted 6,000
 steps at 1.014 ns. SDIRK2 completed 10 ns in 4,454 steps. A package
 inductor can also change which gates are in a feedback loop.
+The revised regenerative guard follows floating voltage constraints
+and recognizes body-tied supply returns reached through R or L.
+A rail used as a signal drain or source retains the full guard.
+All voltages, charges and winding modes still face their ordinary
+defect checks. Explicit BDF now takes 13,270 steps at a raised cap.
+The original 6,000-step budget selects SDIRK2 and completes in 4,445.
 
 ## Evidence
 

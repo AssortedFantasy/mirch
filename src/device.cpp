@@ -2,6 +2,7 @@
 #include "diode.hpp"
 #include "magnetics.hpp"
 #include "device_plan.hpp"
+#include "event_charge.hpp"
 #include "storage.hpp"
 #include "level1_bias.hpp"
 #include "bipolar.hpp"
@@ -300,6 +301,12 @@ void assemble(const Circuit& c, const Vec& x, double time, System& s, Vec* curre
 }
 
 } // namespace
+
+// Reuse the exact transient device stamp for individual charge snapshots.
+void event_stamp(const Circuit& c, const Device& d, const Vec& x, System& s) {
+    DeviceOutput out(s);
+    apply<true,false>(c,d,d,x,0,0,out,nullptr,nullptr,nullptr);
+}
 
 void stamp(const Circuit& c, const Vec& x, double time, System& s, Vec* currents) {
     assemble(c,x,time,s,currents,nullptr);

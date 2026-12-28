@@ -1,4 +1,5 @@
 #include "junction_diode.hpp"
+#include "event_charge.hpp"
 #include "vswitch.hpp"
 #include "analysis.hpp"
 #include "level1_bias.hpp"
@@ -123,12 +124,14 @@ struct Problem {
         double g, bias;
     };
     vector<Capacitor> dynamic;
+    vector<Device> charge_constraints;
 
     // A valid event projection can leave the same tiny algebraic
     // displacement at both stages, no matter how far h shrinks. Reuse
     // the guarded bias polish before publishing the departing state.
     bool event = false;
-    Problem(const Circuit& c, bool given, const Vec* rates = nullptr) : c(c), given(given), n(c.size()), seed(n) {
+    Problem(const Circuit& c, bool given, const Vec* rates = nullptr,
+            const EventCharge* arrival = nullptr) : c(c), given(given), n(c.size()), seed(n) {
         event = rates && std::any_of(c.devices.begin(), c.devices.end(), [](const Device& d) {
             return d.physics && d.physics->guarded;
         });
@@ -174,7 +177,7 @@ struct Problem {
             case Kind::NPN:
             case Kind::PNP: {
                 const auto& m = *d.model.bipolar;
-                if (given && (m.tf || m.tr || m.cje || m.cjc || m.cjs))
+                if (given && !arrival && (m.tf || m.tr || m.cje || m.cjc || m.cjs))
                     throw Error("E_IC", d.origin + " " + d.name +
                                 " has internal charge without explicit initial data. Use a DC or prebias start.");
                 bipolars.push_back(&d);
@@ -190,12 +193,12 @@ struct Problem {
                 nonlinear = true;
                 if (d.physics) physics_devs.push_back(&d);
                 mos.push_back(&d);
-                if (given && (d.model.level != 1 || d.model.cgs || d.model.cgd))
+                if (given && !arrival && (d.model.level != 1 || d.model.cgs || d.model.cgd))
                     throw Error("E_IC", d.origin + " " + d.name +
                                 " has internal charge without explicit initial data. Use a DC or prebias start.");
                 break;
             case Kind::OSDI:
-                if (given) throw Error("E_IC",d.name + " requires DC or prebias initialization.");
+                if (given && !arrival) throw Error("E_IC",d.name + " requires DC or prebias initialization.");
                 nonlinear = true;
                 break;
             case Kind::Physics:
@@ -206,7 +209,7 @@ struct Problem {
                 if (d.physics && d.physics->model) {
                     const auto& props = physics_model_props(*d.physics->model);
                     if (!props.is_linear) nonlinear = true;
-                    if (given && props.has_charge && (!junction_diode(d) || junction_storage(d)))
+                    if (given && !arrival && props.has_charge && (!junction_diode(d) || junction_storage(d)))
                         throw Error("E_IC", d.origin + " " + d.name +
                                     " has internal charge without explicit initial data. Use a DC or prebias start.");
                     if (!given && d.physics->model->id == "sat_inductor" && d.physics->params[2] == 0.0)
@@ -217,7 +220,7 @@ struct Problem {
             default: break;
             }
         }
-        if (!caps.empty()) {
+        if (!caps.empty() || (arrival && !arrival->flows.empty())) {
             vector<Offset> sources;
             sources.reserve(c.nodes+1);
             for (int i=0; i<=c.nodes; ++i) sources.push_back(network.find(i));
@@ -232,6 +235,28 @@ struct Problem {
                 aux[k] = n++;
                 ic.push_back(d);
             }
+            // The arriving nonlinear charge coordinates and ordinary
+            // capacitors share one voltage forest. Duplicate constraints
+            // do not introduce duplicate rates or duplicate KCL rows.
+            if (arrival) {
+                charge_constraints.reserve(std::min(size_t(c.nodes),arrival->flows.size()));
+                for (auto [row,p,m,g,device] : arrival->flows) {
+                    if (network.find(p+1).root == network.find(m+1).root) continue;
+                    auto& d = charge_constraints.emplace_back();
+                    d.kind = Kind::C;
+                    d.pin = {p,m,-1,-1};
+                    d.origin = device->origin;
+                    d.name = device->name + " charge";
+                    d.ic = get(arrival->left,p) - get(arrival->left,m);
+                    int k = network.join(d,d.ic);
+                    aux[k] = n++;
+                    ic.push_back(&d);
+                }
+                for (const auto& f : arrival->flows) {
+                    auto& s = scale[network.find(f.p+1).root];
+                    s = std::max(s,std::abs(f.slope));
+                }
+            }
             for (auto d : caps) {
                 auto& s = scale[network.find(d->pin[0]+1).root];
                 s = std::max(s, initial_cap(*d));
@@ -245,7 +270,18 @@ struct Problem {
                 double bias = c0*(a.rate-b.rate) + storage_rate(*d,0)*d->ic;
                 dynamic.push_back({p, m, aux[a.root], aux[b.root], g, bias});
             }
+            if (arrival) for (auto [row,p,m,g,device] : arrival->flows) {
+                auto a = sources[p+1], b = sources[m+1];
+                double coefficient = g/scale[network.find(p+1).root];
+                if (coefficient == 0 || !std::isfinite(coefficient))
+                    throw Error("E_SWITCH",device->name + " unresolved differential charge scale.");
+                dynamic.push_back({row,-1,aux[a.root],aux[b.root],coefficient,g*(a.rate-b.rate)});
+            }
             seed.resize(n);
+        }
+        if (arrival && !arrival->terminals.empty()) {
+            std::copy(arrival->left.begin(),arrival->left.end(),seed.begin());
+            return;
         }
         // A PNP emitter connected directly to a positive supply may
         // otherwise start dozens of thermal voltages above its free base.
@@ -360,7 +396,7 @@ struct Problem {
 
 // A component exchanging only prescribed currents with the rest of the
 // circuit has a dependent sum of KCL rows, even at zero net current.
-void check_ground(const Circuit& c, bool given) {
+void check_ground(const Circuit& c, bool given, const vector<Device>& storage = {}) {
     vector<int> parent(c.nodes+1);
     std::iota(parent.begin(), parent.end(), 0);
     auto root = [&](int k) {
@@ -371,6 +407,7 @@ void check_ground(const Circuit& c, bool given) {
         return k;
     };
     auto connect = [&](int p, int m) { parent[root(p+1)] = root(m+1); };
+    for (const auto& d : storage) connect(d.pin[0],d.pin[1]);
     for (auto& d : c.devices) {
         if (d.kind == Kind::I || (!given && d.kind == Kind::C) || (given && d.kind == Kind::L)) continue;
         if (d.kind == Kind::NPN || d.kind == Kind::PNP) {
@@ -1192,8 +1229,9 @@ bool loaded_stack(const Problem& p, Vec& x, Stats& stats) {
 
 Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = nullptr,
           DCNodes* refined = nullptr, const Vec* rates = nullptr, bool measured = false,
-          DCWorkspace* workspace = nullptr, bool startup = false) {
-    Problem p(c, given, rates);
+          DCWorkspace* workspace = nullptr, bool startup = false,
+          const EventCharge* arrival = nullptr) {
+    Problem p(c, given, rates, arrival);
     p.workspace = workspace;
     const Vec* previous = workspace && !workspace->previous.empty() ? &workspace->previous : nullptr;
     // Refinement requires every device to consume the extra voltage bits.
@@ -1235,7 +1273,7 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
                                        startup ? &stats : nullptr)) return x;
         x = p.seed;
     }
-    check_ground(c, given);
+    check_ground(c, given, p.charge_constraints);
     if (p.n == 0) return x;
     if (!given && p.nonlinear && !c.nodeset.empty()) nodeset_seed(p,x,stats);
     History last_unshunted;
@@ -1437,9 +1475,11 @@ DCSeries dc_sweep(const Circuit& circuit, Stats& stats) {
 }
 
 Vec op(const Circuit& c, Stats& stats) { return solve(c, stats, false); }
-Vec initial_with_rates(const Circuit& c, Stats& stats, const Vec& rates) {
+Vec initial_with_rates(const Circuit& c, Stats& stats, const Vec& rates, const Vec& left) {
     DCNodes wide;
-    auto x = solve(c,stats,true,nullptr,&wide,&rates);
+    EventCharge arrival(c,left);
+    auto x = solve(c,stats,true,nullptr,&wide,&rates,false,nullptr,false,&arrival);
+    arrival.verify(c,x);
     check_winding_constraints(c,&x);
     return x;
 }

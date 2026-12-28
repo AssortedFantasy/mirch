@@ -96,10 +96,10 @@ M4 mid b hi hi pf
     row = solve(nor + "Rpath mid 0 1t\n")
     assert row["status"] == "ok" and row["results"]["drop"]["value"] == 1.8, row
     assert "dc_floating" not in row["stats"], row
-    # A free gate controlling another terminal or an algebraic transient
-    # node cannot use the DC witness. With storage, check the new neutral
+    # A free gate controlling another terminal or a measured algebraic
+    # node cannot use the DC witness. With storage, check the neutral
     # convention against a capacitor to the high rail and a grounded one.
-    for deck in (nor + "M5 out mid 0 0 nf\n", nor.split(".op")[0] + ".tran to=1n\n"):
+    for deck in (nor + "M5 out mid 0 0 nf\n", nor.split(".op")[0] + ".tran to=1n\n.measure v v(mid) at=0\n"):
         row = solve(deck)
         assert row["solve"] == "failed" and row["error"]["code"] == "E_SINGULAR", row
     for pin, expected in [("0", 0), ("hi", 1.8)]:

@@ -27,7 +27,7 @@ public:
     Vec solve(const Circuit&, const System&, const Device& input, double omega,
               const Entries& transpose, Linear& adjoint, Stats&);
     // Multiply by a roundoff allowance before comparing with the signal gain.
-    long double scale(const Entries& transpose, const Query&, const Vec& x, const Vec& z) const;
+    long double scale(const Vec& rhs, const Vec& x, const Vec& z) const;
 };
 
 } // namespace mirch

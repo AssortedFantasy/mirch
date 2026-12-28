@@ -219,3 +219,58 @@ grazing(0, 1e-6, "1u")
 grazing(0, 0, "1u")
 grazing(.25, 1e-10, "1.377n")
 grazing(.25, -1e-10, "1.377n")
+
+# A reverse-biased M=0 depletion junction acts as a known 1 nF capacitor.
+# With a series contact, its private Vj holds while its pad can jump.
+diode = """D1 a 0 m
+.model m d(is=1e-26 cjo=1n m=0 rs={rs})
+.tran to=2u
+.measure start v(a) at=0
+.measure finish v(a) at=2u
+"""
+for series in [0, 100]:
+    load = diode.format(rs=series)
+    rc = 1e-9*(1000+series)
+    ratio = 1000/(1000+series)
+    released = run("R a 0 1k\n.ic v(a)=-.5\n"+load)
+    close(released, "start", -.5*ratio, 1e-11)
+    close(released, "finish", -.5*ratio*math.exp(-2e-6/rc), 2e-6)
+    drive = "Bstep p 0 V={if(time>1u,-.5,0)}\nR p a 1k\n"
+    close(run(drive+load), "finish", -.5*(1-ratio*math.exp(-1e-6/rc)), 2e-6)
+    if not series:
+        # Redundant instantaneous constraints, additive capacitance.
+        close(run(drive+"Cextra a 0 1n\n"+load), "finish", -.5*(1-math.exp(-.5)), 2e-6)
+    relay = """Vdd p 0 -.5
+Vg g 0 pwl(0 0 2u 1)
+S1 p a g 0 contact
+.model contact SW(ron=1k roff=1e12 vt=.5)
+R a 0 1k
+"""
+    # The on-state Thevenin equivalent is -.25 V in series with 500 ohms.
+    target = -.25*(1-500/(500+series)*math.exp(-1000/(500+series)))
+    close(run(relay+load), "finish", target, 2e-6)
+
+# A current step changes the pad voltage by RS*delta I. Transit charge
+# TT*J stays fixed, then decays with TT*dJ/dt + J = -1 mA.
+recovery = run("""B1 0 a I={if(time>1n,-1m,1m)}
+D1 a 0 d
+.model d d (is=1p tt=5n rs=2)
+.tran to=3n maxstep=5p atol=1e-9 rtol=1e-7
+.measure v v(a) at=3n
+.measure j i(D1) at=2n
+""")
+vt = 1.380649e-23*300.15/1.602176634e-19
+close(recovery, "v", vt*math.log1p((.002*math.exp(-.4)-.001)/1e-12)-.002, 1e-7)
+close(recovery, "j", -.001, 1e-13)
+
+# Compare the ideal step against an independent 1 ps ramp, including
+# nonreciprocal transfer charge and depletion in a floating gate circuit.
+for device in ("Q1 c a 0 m\nR2 c 0 100\n.model m npn(cje=1n cjc=.1n tf=1n)",
+               "J1 0 a 0 m\n.model m njf(cgs=.5n cgd=.5n)"):
+    body = device+"\nR1 p a 1k\n.tran to=2u\n.measure finish v(a) at=2u\n"
+    ramp = run("V1 p 0 pwl(0 0 1u 0 1.000001u -.5)\n"+body)
+    close(run("B1 p 0 v={if(time>1u,-.5,0)}\n"+body), "finish", read(ramp,"finish"), 3e-6)
+
+# Unspecified initial charge and impossible ideal impulses remain invalid.
+run("R a 0 1k\n"+diode.format(rs=0).replace(".tran",".tran init=given"),error="E_IC")
+run("Bstep a 0 V={if(time>1u,-.5,0)}\n"+diode.format(rs=0),error="E_SINGULAR")

@@ -8,5 +8,5 @@ struct TransientProfile;
 
 // The meter and trace share accepted, dense-output and right-limit samples.
 // For constrained branch integrals BDF also uses terminal charge differences.
-Results bdf(const Circuit&, Meter&, const Sample&, const Sample& jump, Stats&, TransientProfile*);
+Results bdf(const Circuit&, Meter&, const Sample&, const Sample& jump, Stats&, TransientProfile*, class MosSamples&);
 } // namespace mirch

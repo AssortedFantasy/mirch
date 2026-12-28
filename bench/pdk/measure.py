@@ -36,7 +36,7 @@ def integrate(times, current):
     return fsum((b-a)*(i+j)*.5 for a, b, i, j in zip(times, times[1:], current, current[1:]))
 
 
-def measure(c, w, readings=None):
+def measure(c, w, readings=None, *, projected=False):
     if c.mirror:
         gate, ref, copy = (w[k][0] for k in c.signals)
         require(0 < gate < c.vdd and abs(ref-1e-5) <= 1e-11 and copy < 0, f'bad bias {w}')
@@ -65,16 +65,32 @@ def measure(c, w, readings=None):
         parsed[f't{pct}'] = (edge, 's')
     charge, load = integrate(t, w['supply']), integrate(t, w['load'])
     parsed.update(charge=(charge, 'C'), qload=(load, 'C'))
+    target = c.load_ff*1e-15*(y[-1]-y[0])
+    extra = {}
     if readings is not None:
         for key, (v, unit) in parsed.items():
             value = readings[key]
             require(value['unit'] == unit and value['status'] == 'ok', f'bad {key} {value}')
             err = abs(value['value']-v)
             tol = {'V': 1e-10, 's': 1e-18, 'C': 1e-20}[unit]
+            if projected and unit == 'C':
+                # Projected methods differentiate terminal charge. The
+                # trace instead samples current at interpolation points.
+                # Compare these independent integrals within a tenth of
+                # the physical budget and check isolated storage exactly.
+                if key == 'qload':
+                    require(abs(value['value']-target) <= tol,
+                            f'meter load {value["value"]} C differs from C ΔV {target} C')
+                    tol = .1*budget('qload', target)
+                else:
+                    tol = .1*budget('energy', -c.vdd*v)/c.vdd
             require(err <= tol, f'{key} disagrees with trace by {err} {unit}')
-    target = c.load_ff*1e-15*(y[-1]-y[0])
+        if projected:
+            extra['meter'] = dict(energy=-c.vdd*readings['charge']['value'],
+                                  qload=readings['qload']['value'])
+            extra['meter_trace_C'] = {k: readings[k]['value']-parsed[k][0] for k in ('charge', 'qload')}
     require(abs(load-target) <= budget('qload', target),
             f'integrated load {load} C differs from C ΔV {target} C')
     result = dict(delay=parsed['t50'][0]-mid, slew=abs(parsed['t80'][0]-parsed['t20'][0]),
                   energy=-c.vdd*charge, qload=load)
-    return result, dict(points=len(t), nodes=rails, load_residual=load-target)
+    return result, dict(points=len(t), nodes=rails, load_residual=load-target, **extra)

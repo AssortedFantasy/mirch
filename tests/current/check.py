@@ -577,7 +577,9 @@ close(row, "c", current.imag)
 close(row, "g", math.degrees(math.atan2(-h.imag, -h.real)), "deg")
 close(row, "gain", .002*abs(h))
 run(ac, "sensitivity", "--json", error="E_SENSITIVITY")
-run(ac, "noise", "--input", "V1", "--observe", "gain", error="E_NOISE_PROBE")
+noise = run(ac, "noise", "--input", "V1", "--observe", "gain")
+point, = noise["results"]["gain"]["points"]
+assert math.isclose(point["output_psd"], 4*1.380649e-23*300.15*1000*abs(.002*h)**2)
 typed = (here.parents[1]/"examples"/"filter.mi").read_text()
 row = run(typed, "--mi", "--experiment", "bandwidth",
           "--ask", "lead = phase(tone.i(dut.store.p))")

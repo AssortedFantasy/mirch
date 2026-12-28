@@ -39,7 +39,7 @@ def pss(period, rise, warmup, probe, wave, pac, pnoise):
             raise ValueError("Select a voltage probe for the waveform")
         args.append("--wave")
     if pac is not None and pnoise is not None:
-        raise ValueError("Request PAC or folded resistor noise separately")
+        raise ValueError("Request PAC or periodic white noise separately")
     for flag, spec in (("--pac", pac), ("--pnoise", pnoise)):
         if spec is None:
             continue
@@ -228,7 +228,7 @@ def _pss(row, args):
             if not (_number(time) and time > previous and _number(voltage)):
                 return False
             previous = time
-    for key, device in (("pac", "source"), ("pnoise", "resistor")):
+    for key in ("pac", "pnoise"):
         flag = "--" + key
         if (flag in args) != (key in row):
             return False
@@ -238,20 +238,47 @@ def _pss(row, args):
         start = args.index(flag)
         count = int(args[start+3])
         carrier = spec["frequency_hz"]
-        if (_name(row, spec[device]) != _name(row, args[start+1])
-                or len(spec["sidebands"]) != 2*count+1 or not _number(carrier) or carrier <= 0):
+        source = spec.get("source", spec.get("resistor"))
+        if (_name(row, source) != _name(row, args[start+1])
+                or not _number(carrier) or carrier <= 0):
             return False
+
+        def bands(entry):
+            if len(entry["sidebands"]) != 2*count+1:
+                return False
+            for k, band in enumerate(entry["sidebands"], -count):
+                if band["k"] != k or not all(_number(band[n]) for n in ("re", "im", "input_hz", "output_hz")):
+                    return False
+                shifted = carrier + k / period
+                expected = (carrier, shifted) if key == "pac" else (shifted, carrier)
+                if not all(isclose(band[name], target, rel_tol=1e-13, abs_tol=1e-14*carrier)
+                           for name, target in zip(("input_hz", "output_hz"), expected)):
+                    return False
+            return True
+
+        if key == "pac" or "resistor" in spec:
+            if not bands(spec):
+                return False
         if key == "pnoise":
             psd = spec["contribution_v2_per_hz"]
             if not _number(psd) or psd < 0:
                 return False
-        for k, band in enumerate(spec["sidebands"], -count):
-            if band["k"] != k or not all(_number(band[n]) for n in ("re", "im", "input_hz", "output_hz")):
+            if "resistor" in spec and spec["resistor"] != source:
                 return False
-            shifted = carrier + k / period
-            expected = (carrier, shifted) if key == "pac" else (shifted, carrier)
-            if not all(isclose(band[name], target, rel_tol=1e-13, abs_tol=1e-14*carrier)
-                       for name, target in zip(("input_hz", "output_hz"), expected)):
+            if "contributors" not in spec:
+                return "resistor" in spec  # Older single-resistor replies.
+            total = 0.
+            if not spec["contributors"]:
+                return False
+            for item in spec["contributors"]:
+                power = item["contribution_v2_per_hz"]
+                if not (_number(power) and power >= 0 and item["name"] and item["law"] and bands(item)):
+                    return False
+                energy = sum(b["re"]*b["re"] + b["im"]*b["im"] for b in item["sidebands"])
+                if not isclose(power, energy, rel_tol=1e-12):
+                    return False
+                total += power
+            if not isclose(total, psd, rel_tol=1e-12):
                 return False
     return True
 

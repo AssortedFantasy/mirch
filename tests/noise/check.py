@@ -300,6 +300,118 @@ C1 x 0 1n
     assert bad["error"]["code"] == "E_OPTION"
 
 
+def check_device_currents():
+    # The same noise current drives R and C in opposite directions. A
+    # noiseless VCCS sees the node voltage, independent of its output load.
+    deck = """I1 0 d 10u ac 1
+R1 d 0 1k
+C1 d 0 1n
+G1 load 0 d 0 2m
+Rload load 0 10
+.ac freq=10k
+.measure r i(R1) mag
+.measure c i(C1) mag
+.measure g i(G1) mag
+"""
+    for nonlinear in (False, True):
+        card = deck.replace("1n", "c0=1n vc1=10 vc2=40") if nonlinear else deck
+        cap = 1e-9*(1 + .1 + .004 if nonlinear else 1)
+        data = run("--input", "I1", "--contributors", "--cross", "r", "c",
+                   "--band", "1k", "1Meg", 7, "--reference", "17k", "-", deck=card)
+        for k, x in enumerate(data["cross"][0]["points"]):
+            wc = math.tau*x["hz"]*cap
+            z = 1/(.001 + 1j*wc)
+            floor = 4*K*T/1000
+            loop = floor*abs(1j*wc*z)**2
+            close(x["real"], -loop)
+            close(x["difference_psd"], 4*loop)
+            for name, gain in (("r", z*.001), ("c", z*1j*wc), ("g", z*.002)):
+                p = data["results"][name]["points"][k]
+                close(p["gain_real"], gain.real)
+                close(p["gain_imag"], gain.imag)
+                close(p["output_psd"], floor*abs(gain)**2 if name == "g" else loop)
+                assert p["source_output_psd"][1] == 0
+        close(data["results"]["c"]["reference_gain"],
+              abs(1j*math.tau*17e3*cap/(.001+1j*math.tau*17e3*cap)))
+
+    # Under a perfect current bias, the resistor's thermal and excess
+    # currents cancel their own induced voltage response. A voltage clamp
+    # exposes both spectra independently of that cancellation.
+    card = """I1 0 d 1m ac 1
+R1 d 0 film w=1u l=1u
+.model film R (rsh=1k kf=1e-30 af=2)
+.ac freq=100
+.measure r i(R1) mag
+"""
+    p = run("--input", "I1", "--contributors", "-", deck=card)["results"]["r"]["points"][0]
+    close(p["gain_real"], 1)
+    assert p["output_psd"] < 1e-50
+    err = run("--input", "I1", "--source-resistor", "R1", "-", deck=card, code=3)
+    assert err["error"]["code"] == "E_NOISE_SOURCE"
+    clamp = card.replace("I1 0 d 1m", "V1 d 0 1")
+    p = run("--input", "V1", "--contributors", "-", deck=clamp)["results"]["r"]["points"][0]
+    thermal, excess = p["source_output_psd"]
+    close(thermal, 4*K*T/1000)
+    close(excess, 1e-30*.001**2/(1e-12*100))
+
+    # At Vds=0 each MOS has the Johnson floor of its own conductance.
+    # Two opposite drains share external nodes but have independent paths.
+    deck = """Vdrive d 0 0 ac 1
+Vg g 0 .8
+M1 d g 0 0 n
+M2 0 g d 0 n
+.model n nmos (kp=200u vto=.4 cgd=1p)
+.ac freq=1meg
+.measure a i(M1) mag
+.measure b i(M2) mag
+.measure clamp i(Vdrive) mag
+"""
+    data = run("--input", "Vdrive", "--contributors", "--cross", "a", "clamp",
+               "--cross", "b", "clamp", "-", deck=deck)
+    floor = 4*K*T*80e-6
+    for i, q in enumerate(("a", "b")):
+        p = data["results"][q]["points"][0]
+        close(p["gain_real"], (1-2*i)*80e-6)
+        close(p["output_psd"], floor)
+        assert p["source_output_psd"][1-i] == 0
+        close(data["cross"][i]["points"][0]["real"], (2*i-1)*floor)
+
+    # A channel with both ends grounded transfers no noise to the
+    # network. Its drain is still noisy. Cgd makes the signal measurable.
+    tied = """Vdrive g 0 .8 ac 1
+M1 0 g 0 0 n
+.model n nmos (kp=200u vto=.4 cgd=1p)
+.ac freq=1meg
+.measure a i(M1) mag
+"""
+    p = run("--input", "Vdrive", "-", deck=tied)["results"]["a"]["points"][0]
+    close(p["gain_imag"], -math.tau*1e6*1e-12)
+    close(p["output_psd"], floor)
+
+
+def check_compact_currents(osdi):
+    # A series 0 V source exposes the same terminal through an independent
+    # MNA row. Exercise noise-only contact rebinding and correlated paths.
+    models = [
+        ((), f"w=1u l=180n\n.model n nmos (level=54 version=4.8.3 vth0=.4 u0=.05 tnoimod={i})")
+        for i in range(3)
+    ]
+    models.append((("--osdi", osdi), "l=30n nfin=2\n.model n nmos (level=111 rdsmod=2)"))
+    for flags, card in models:
+        for drain, source in (("d", "0"), ("0", "d"), ("d", "d"), ("0", "0")):
+            v = 0 if drain == source else .12
+            base = f"Vg g 0 .8 ac 1\nVd d 0 {v}\n"
+            mos = f" g {source} 0 n {card}\n.ac freq=10meg\n"
+            args = (*flags, "--input", "Vg", "--band", "1k", "100G", 9, "-")
+            bare = base + f"M1 {drain}" + mos + ".measure tap i(M1) mag\n"
+            meter = base + f"Vsense {drain} x 0\nM1 x" + mos + ".measure tap i(Vsense) mag\n"
+            a, b = (run(*args, deck=text)["results"]["tap"]["points"] for text in (bare, meter))
+            for direct, series in zip(a, b, strict=True):
+                assert series["output_psd"] > 0
+                for key in ("gain_real", "gain_imag", "output_psd"):
+                    close(direct[key], series[key], 1e-8)
+
+
 def check_devices():
     q = 1.602176634e-19
     args = ("--input", "Vbias", "--contributors", "--band", 1, 100, 3, "-")
@@ -512,6 +624,9 @@ R2 mid 0 10k
     ]:
         assert run("--input", "V1", *case, code=3)["error"]["code"] == expected
     check_devices()
+    check_device_currents()
+    if "--osdi" in sys.argv:
+        check_compact_currents(sys.argv[sys.argv.index("--osdi")+1])
     check_equilibrium()
     check_receiver()
     check_biased_storage()

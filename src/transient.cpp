@@ -1,6 +1,9 @@
 #include "analysis.hpp"
+#include "stack_charge.hpp"
 #include "shooting.hpp"
 #include "meter.hpp"
+#include "mos_steps.hpp"
+#include "probe.hpp"
 #include "device_plan.hpp"
 #include "compiled_plan.hpp"
 #include "corner.hpp"
@@ -57,7 +60,7 @@ struct StageCharge {
         for (const auto& d : c.devices)
             if (d.kind == Kind::V && (d.pin[0] < 0) != (d.pin[1] < 0))
                 grounded[d.branch] = true;
-        for (const auto& q : c.queries) if (q.current && q.area()) {
+        for (const auto& q : c.queries) if (q.current && !q.power && q.area()) {
             if (q.device_current >= 0 || q.from != 0 || q.to != c.opt.stop ||
                 q.negative >= 0 || !grounded.at(q.index))
                 throw Error("E_MEASURE", "--stage-charge requires full-window current integrals "
@@ -80,6 +83,7 @@ using Timer = TransientTimer;
 class Integrator {
     const Circuit& c;
     Stats& stats;
+    AlgebraicStacks stacks{c,stats.dc_floating};
     Profile* profile;
     DevicePlan plan{c};
     std::unique_ptr<DCBalance> balance = DCBalance::currents(c);
@@ -189,9 +193,9 @@ class Integrator {
     void prepare_current_tests() {
         vector<bool> sampled(c.size());
         for (const auto& q : c.queries) {
-            if (!q.current || (charge && q.area())) continue;
+            if (!q.current || (charge && !q.power && q.area())) continue;
             // Reading i(F) also reads its sensor current.
-            int i = q.device_current < 0 ? q.index : c.devices.at(q.device_current).control;
+            int i = q.index >= 0 ? q.index : c.devices.at(q.device_current).control;
             if (i >= 0) sampled.at(i) = true;
         }
         for (size_t j = 0; j < voltage_branches.size(); ++j) {
@@ -661,6 +665,10 @@ class Integrator {
             // otherwise drift, especially on a falling ramp near zero.
             // Keep dx for C*dV. Check KVL and KCL after this substitution.
             if (second && gain == 1) for (auto [node,value] : prescribed) state[node] = value;
+            if (!stats.dc_floating.empty()) {
+                stacks.project(state);
+                for (int i : stats.dc_floating) dx[i]=state[i]-x[i];
+            }
             // A large correction cannot pass acceptance. Form the full
             // next RHS, and defer physical scale and KCL reductions until
             // a candidate or the final diagnostic iteration.
@@ -1457,7 +1465,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                       const std::function<void(double,const Vec&,const Vec&)>& observer,
                       const Sample& jump, const UnresolvedSample& unresolved, InitialTangent* tangent,
                       StageCharge* charge = nullptr, Profile* profile = nullptr, Switches* switches = nullptr,
-                      const Vec* restart_state = nullptr) {
+                      const Vec* restart_state = nullptr, MosSamples* mos = nullptr) {
     if (original.opt.projected())
         throw Error("E_OPTION", "Projected methods require a direct transient run. "
                     "Use tran.method=auto for this workflow.");
@@ -1474,6 +1482,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             x = prebias_start(*released,stats);
         } else if (original.opt.given) x = initial(original, stats, tangent);
         else x = transient_bias(original, stats);
+        if ((observer || tangent) && !stats.dc_floating.empty())
+            throw Error("E_SENSITIVITY","An algebraic floating stack has no unique voltage derivative.");
         if (tangent && !stats.neutral_stack.empty())
             throw Error("E_SENSITIVITY","A floating stack start needs derivatives of the initial charge balance.");
     }
@@ -1499,6 +1509,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     if (solver->needs_projection_check() && !limits.supported()) check_open_motion(c);
     if (observer && limits.projects())
         throw Error("E_SENSITIVITY", "This storage constraint needs an instantaneous algebraic output derivative.");
+    if (mos) mos->start(c,x);
     sample(0, x);
     double t = 0, corner = solver->boundary(t);
     double h = std::min(solver->maxstep(t), corner);
@@ -1673,6 +1684,15 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         // One event can flip another predicate at this same instant.
         // Intermediate iterates have no physical duration and would
         // create spurious extrema or extra crossings in the meter.
+        if (mos) {
+            // The event projection can move a storage-free gate or a
+            // private contact. Start the departing segment from its new
+            // conduction current, leaving the arriving sample intact.
+            if (right_pending) mos->start(c,x);
+            step.observe(end,[&](double, const Vec& last, const Vec& first) {
+                right_pending |= mos->step(c,x,first,last,end-t,restart || right_pending);
+            });
+        }
         if (right_pending) {
             jump(t,x);
             right_pending = false;
@@ -1685,6 +1705,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             marker = false;
         }
         step.commit(x, t, end, end == corner);
+        if (mos) mos->commit();
         if (verify) verify(end,x);
         if (observer) step.observe(end, observer);
         ++stats.steps;
@@ -1715,8 +1736,9 @@ void shooting_stages(const Circuit& c, const Vec& start, const Sample& sample,
 }
 
 void switched_transient(Switches& switches, const Sample& sample, Stats& stats,
-                        const Sample& jump, const UnresolvedSample& unresolved, TransientProfile* profile) {
-    integrate(switches.network,sample,stats,{},jump,unresolved,nullptr,nullptr,profile,&switches);
+                        const Sample& jump, const UnresolvedSample& unresolved, TransientProfile* profile,
+                        MosSamples* mos) {
+    integrate(switches.network,sample,stats,{},jump,unresolved,nullptr,nullptr,profile,&switches,nullptr,mos);
 }
 
 Results stage_charge(const Circuit& c, Stats& stats) {
@@ -1740,7 +1762,8 @@ void transient(const Circuit& c, const Sample& sample, Stats& stats,
 }
 
 void transient(const Circuit& c, const Sample& sample, Stats& stats,
-               const Sample& jump, const UnresolvedSample& unresolved, TransientProfile* profile) {
-    integrate(c, sample, stats, {}, jump, unresolved, nullptr, nullptr, profile);
+               const Sample& jump, const UnresolvedSample& unresolved, TransientProfile* profile,
+               MosSamples* mos) {
+    integrate(c, sample, stats, {}, jump, unresolved, nullptr, nullptr, profile, nullptr, nullptr, mos);
 }
 } // namespace mirch

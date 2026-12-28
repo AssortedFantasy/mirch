@@ -149,7 +149,7 @@ solve. The single `stability` verdict concerns the common bias. A finite
 sampled response cannot certify either stability or the absence of a
 narrow resonance between samples.
 
-For sensitivity, adaptive refinement or spot frequencies in any order,
+For adaptive refinement or spot frequencies in any order,
 keep the scalar AC experiment and select each point in the caller.
 
 ```sh
@@ -487,9 +487,10 @@ The corresponding stream selector is
 `wave=True` for one cycle of time and voltage samples. For the
 [free oscillator](../examples/pss/tank.cir), replace the period with
 `rise=("tank", 0), warmup="16n"` and use `probe="tank"`.
-Only driven circuits support PAC and noise folding. The noise calculation
-includes one named resistor. Check its convergence with sideband count
-and timestep independently. See [shooting limits](shooting.md).
+Only driven circuits support PAC and noise folding. Select one device
+or use `pnoise=("@all", "100k", 2)` for all supported white sources.
+Check convergence with sideband count and timestep independently.
+See [shooting limits](shooting.md).
 
 ### Differentiate a design edit
 
@@ -504,6 +505,27 @@ with study(root / "examples/filter.mi", experiment="bandwidth", record=True) as 
     print(point.value("lag", "deg"), point.derivative("lag", "dut.c", "deg"))
     print(base.edit("dut.c", "1.01nF").ask().value("lag", "deg"))
 ```
+
+For a grid, use `sensitivity --json` directly on a deck with an AC band.
+On a scalar deck append `--ac dec 20 1k 1Meg` to the command or after
+the stream row's `--sensitivity` options. Use checked units for a .mi file.
+
+```python
+with study(root / "examples/filter.mi", experiment="bandwidth", record=True) as base:
+    grid = base.ac("dec", 20, "1kHz", "1MHz").sensitivity("dut.c").ask()
+    for hz, sample in grid.sweep("Hz"):
+        print(hz, sample.derivative("lag", "dut.c", "deg"))
+```
+
+The coupled adjoint shares the DC bias, its derivatives and the DC adjoint
+factorization across the grid. Each point gets a new complex solve and
+adjoint. Shared `parameters` and `derivative_scope` describe all points.
+Read `sweep.points[i].results` like the scalar response, including
+`frequency_derivative` for the slope per Hz when available. The grid
+holds its frequencies fixed. Use scalar AC for edits that move frequency.
+Limit adjoint requests to one million point–measurement–direction triples.
+A later failed solve preserves completed points and reports the first
+failed frequency. See the [TL072 feedback check](../bench/macromodel/README.md#feedback-derivatives).
 
 At the original pole the phase is −45°. The slope is −0.5 rad per nF,
 about −2.865 × 10¹⁰ degrees per farad. The linear prediction for a 1%

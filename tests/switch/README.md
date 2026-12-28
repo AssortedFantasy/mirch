@@ -60,3 +60,46 @@ case closes at 249.774921 ns and opens at 250.225079 ns. Moving the
 threshold to exactly 1 V gives no closure. This remains a sampling test.
 An excursion invisible in the stage data, or an overdrive comparable
 to rounding of the control difference, can still change the result.
+
+## Charge through an instantaneous event
+
+`python3 tests/switch/check.py out/mirch` checks IF and SW edges, clamp
+release, zero and finite RS, a redundant parallel capacitor, transit
+recovery and multivariate BJT and JFET charge. A diode with TT alone
+obeys TT dJ/dt + J = I(t). Its junction current J remains positive
+after the terminal current reverses. Both the current sign and the
+analytic voltage enter the check.
+
+For each dynamic row of each arriving device, keep the controlling
+voltage differences fixed, contract the ideal source trees and solve
+KCL for their relative rates. Stamp every signed dQ/dV coefficient,
+including nonreciprocal terms, on its original equation. Compare the
+departing terminal charges against the entering ones individually, with
+a rounding bound based on Q and the local derivatives. A private diode
+voltage at RS=0 shares the external slope coordinates. At finite RS
+the internal voltage has its own coordinate and the pad is free.
+A locally rank-deficient charge law can require fewer constraints than
+this construction and still produce a singular solve. No artificial
+capacitance or leakage is added to resolve that case.
+
+## Feedback buck with a charged catch diode
+
+`python3 tests/diode/check.py out/mirch --buck` runs three periods of the
+repository converter with an ideal comparator. On `32e3ff7e` the event
+reported missing initial data. Preserving Q exposed a second error.
+The accepted SDIRK stage current through an ideal junction in a
+capacitive loop differs from the instantaneous current. At 43.02 ns
+the next trial saw a persistent 6.3 µA correction even when the time
+step approached zero. Reconstructing slopes resolves the discrepancy.
+A dependent voltage connecting two otherwise separate C,V components
+sets their relative common-mode slope. Its derivative is unnecessary
+for the loop currents. This simplification is disallowed on a cycle.
+
+| 40 pF catch diode | Output at 6 µs | Refined | Minimum diode current | Refined |
+|---|---:|---:|---:|---:|
+| Zero RS | 0.67560625 V | 0.67560577 V | −0.522410 A | −0.522424 A |
+| 30 mΩ, TT 1 ns and breakdown | 0.66915884 V | 0.66915828 V | −2.625527 A | −2.625568 A |
+
+Refinement halves rtol and reduces maxstep from 100 ns to 25 ns.
+The two cards represent different diode physics. This is a numerical
+convergence check, independent of the analytic charge tests above.

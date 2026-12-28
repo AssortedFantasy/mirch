@@ -52,15 +52,16 @@ def expect_card(deck, name, *args):
 
 
 def ngspice47(folder, binary):
-    # Deliberately place the small card last for one order. Test either
-    # side of the 1 nm tolerance without relying on decimal tie rounding.
+    # Test inside, outside and at the nominal 1 nm cuts. After scaling
+    # these particular spellings to binary64, 999n is just inside the
+    # strict tolerance about 1u and 1001n just outside. Check both orders.
     path = folder / "order.cir"
     for order in (CARDS, CARDS[::-1]):
         last = order[-1].split()[1]
         cards = "\n".join(order) + "\n"
         deck = RULE + DRIVE + cards + BODY
-        for w, expected in [("998.99n", "fn.1"), ("999.01n", last), ("1u", last),
-                            ("1000.99n", last), ("1001.01n", "fn.2")]:
+        for w, expected in [("998.99n", "fn.1"), ("999n", last), ("999.01n", last), ("1u", last),
+                            ("1000.99n", last), ("1001n", "fn.2"), ("1001.01n", "fn.2")]:
             amps = expect_card(deck, expected, "M1.w=" + w)
             if not binary:
                 continue
@@ -270,6 +271,66 @@ def profile_rules(folder):
     pdk("init", "local", "bad", error="nmos.bin_rule")
 
 
+def patch_versions(folder, binary):
+    # ngspice 47 b4set.c matches "4.8" before checking older patches.
+    # MOBMOD=6 distinguishes the V483 default UA from V480 electrically.
+    path = folder / "revision.cir"
+    for kind, bias in (("nmos", 1), ("pmos", -1)):
+        drive = f"Vd d 0 {bias}\nVg g 0 {bias}\nM1 d g 0 0 fn w=1u l=180n\n"
+        card = drive + f".model fn {kind} level=54 mobmod=6 vth0={.35*bias}"
+        op = "\n.op\n.measure id i(Vd)\n"
+        target = current(read(card + " version=4.8.3 ua=1e-15" + op))
+        assert -bias * target > 100e-6, (kind, target)
+        for version in ("4.8", "4.8.0", "4.8.1", "4.8.2", "4.8.3", ""):
+            circuit = card + (f" version={version}" if version else "")
+            report = read(circuit + op, "--record")
+            compat = {version: "4.8.3"} if version in ("4.8.0", "4.8.1", "4.8.2") else {}
+            assert report.get("bsim4_compatibility", {}) == compat
+            if compat:
+                path.write_text(circuit + op)
+                human = subprocess.check_output([BIN, "run", path], text=True, timeout=10)
+                assert f"BSIM4 {version} cards use the 4.8.3 evaluator" in human, human
+            device = read(circuit + op, "--inspect")["devices"][2]
+            binding, = report["record"]["model_bindings"]
+            for item in (device, binding):
+                assert item["version"] == version and item["evaluator_version"] == "4.8.3", item
+            amps = current(report)
+            assert math.isclose(amps, target, rel_tol=1e-12), (kind, version, amps, target)
+            if not binary:
+                continue
+            path.write_text("check declared revision and effective UA\n" + circuit
+                            + "\n.control\nset numdgt=17\nop\nshowmod : version ua\n"
+                            + "print i(vd)\nquit\n.endc\n.end\n")
+            p = subprocess.run([binary, "-n", "-b", path], cwd=folder,
+                               text=True, capture_output=True, check=True, timeout=10)
+            declared = re.search(r"^\s*version\s+(\S+)", p.stdout, re.M)
+            ua = re.search(r"^\s*ua\s+(\S+)", p.stdout, re.M)
+            reading = re.search(r"i\(vd\)\s*=\s*(\S+)", p.stdout)
+            if (not declared or declared[1] != (version or "4.8.3") or not ua
+                    or float(ua[1]) != 1e-15 or not reading or "error" in p.stderr.lower()
+                    or not math.isclose(amps, float(reading[1]), rel_tol=1e-9)):
+                raise AssertionError(f"{path.read_text()}\nExpected UA=1e-15 and {amps} A\n"
+                                     f"{p.stdout}\n{p.stderr}")
+        old = current(read(card + " version=4.8.0 ua=1e-9" + op))
+        assert abs(old) < .8 * abs(target), (kind, old, target)
+        for invalid in ("4.8.4", "4.80", "4.82", "4.8.03", "4.8.2x"):
+            read(card + " version=" + invalid + op, invalid="E_MODEL")
+
+    # Crossing bins and back must refresh the declaration even when the
+    # effective evaluator stays the same.
+    cards = [card.replace("4.8.3", f"4.8.{i}") for i, card in enumerate(CARDS, 1)]
+    path.write_text(DRIVE + "\n".join(cards) + "\n" + BODY)
+    cases = "a revision.cir width=700n\nb - width=1.5u\nc - width=700n\n"
+    p = subprocess.run([BIN, "--stream", "--reuse", "--record"], cwd=folder, input=cases,
+                       text=True, capture_output=True, check=True, timeout=10)
+    rows = [json.loads(line) for line in p.stdout.splitlines()]
+    for row, i in zip(rows, (1, 2, 1), strict=True):
+        binding, = row["record"]["model_bindings"]
+        assert binding["model"] == f"fn.{i}" and binding["version"] == f"4.8.{i}", binding
+        assert binding["evaluator_version"] == "4.8.3", binding
+    assert current(rows[0]) == current(rows[2]) != current(rows[1]), rows
+
+
 def mobility():
     # With two fingers, W=2 um and L=1 um give unit inverse dimensions
     # in micrometre bin units. Both fits must yield the same SI mobility.
@@ -393,4 +454,5 @@ if __name__ == "__main__":
         checked_sweep(Path(directory))
         recorded_bins(Path(directory))
         profile_rules(Path(directory))
+        patch_versions(Path(directory), args.ngspice and args.ngspice.resolve())
         mobility()

@@ -1,0 +1,8 @@
+* Sinusoidally modulated thermal channel at Vds=0.
+Vgate gate 0 sin(1.5 .8 1Meg)
+Msw out gate 0 0 chan w=1u l=1u
+.model chan nmos (level=1 vto=.5 kp=1m)
+Rload out 0 2k
+.tran to=3u rtol=1e-5 atol=1e-8
+.measure nominal v(out) at=1u
+.end
