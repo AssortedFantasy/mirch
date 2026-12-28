@@ -337,7 +337,9 @@ in amperes numerically equal to the current gain.
   use `{"model": "nf", "width": "1um", "bin_rule": "ngspice47"}`.
   Set this separately on `nmos` and `pmos`. Initialization writes
   `.bins nf ngspice47` into each selected corner of the generated library
-  and checks the binding. Omit the field to keep the library's own rule
+  and checks the binding. For direct checked imports, see the
+  [fixed and switchable examples](language.md#set-bin-rules-without-editing-a-library).
+  Omit the field to keep the library's own rule
   or Mirch's native default. Duplicate rules fail. This option only
   changes geometry selection and leaves the BSIM4 equations unchanged.
   Inspect the generated device with `mirch inspect inverter.mi` or use

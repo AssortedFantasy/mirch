@@ -629,6 +629,45 @@ contents of every imported file, including nested includes. The frozen
 disk. An unreadable named replacement clears the snapshot. The
 [session checks](../tests/mi_library/check.cpp) exercise both paths.
 
+### Set bin rules without editing a library
+
+Suppose `cards.lib` provides numbered BSIM4 families `fn` and `fp` in
+sections `tt` and `ss`. To keep one corner fixed, put these three lines
+in a separate file named `policy.lib` next to it.
+
+```spice
+.lib "cards.lib" tt
+.bins fn ngspice47
+.bins fp ngspice47
+```
+
+Use `models process from "policy.lib"` in the checked design. The inner
+`.lib` line already selects `tt`. Adding `section tt` to this import
+would ask Mirch to find a section defined in `policy.lib` itself.
+
+To switch corners, give `policy.lib` its own named sections instead.
+
+```spice
+.lib typical
+.lib "cards.lib" tt
+.bins fn ngspice47
+.bins fp ngspice47
+.endl typical
+
+.lib slow
+.lib "cards.lib" ss
+.bins fn ngspice47
+.bins fp ngspice47
+.endl slow
+```
+
+Use `models process from "policy.lib" section typical` and pass
+`process.section=slow` to switch. Put each rule **inside** every section
+that needs it. A stray `.bins` after `.endl` raises `E_LIBRARY`.
+Check the selected card and rule for each device in `record.model_bindings`
+with `--record`. A [local process profile](pdk.md#bring-your-own-electrical-library)
+can generate this file from the `bin_rule` settings.
+
 ## Moving a deck
 
 Choose the reader explicitly. Reusing a suffix by habit can change the

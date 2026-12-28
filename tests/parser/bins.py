@@ -98,6 +98,38 @@ def ngspice47(folder, binary):
     read(deck.replace("nf=1", "nf=2 wnflag=1"), invalid="E_MODEL")
 
 
+def checked_policy(folder):
+    # Reverse declaration order between corners. At the shared edge, only
+    # the compatibility rule follows the last matching declaration.
+    cards = folder / "cards.lib"
+    cards.write_text("".join(f".lib {name}\n" + "\n".join(order) + f"\n.endl {name}\n"
+                             for name, order in (("tt", CARDS[::-1]), ("ss", CARDS))))
+    design = folder / "device.mi"
+    policy = folder / "policy.lib"
+    body = """
+net d
+power = V(d, 0, 1V)
+dut = MOS(d=d, g=d, s=0, b=0, model=process.fn, w=1um, l=180nm)
+dc = op()
+drain = dc.i(power.p)
+"""
+    def solve(expected, *args):
+        row = json.loads(subprocess.check_output([BIN, "--record", design, *args], timeout=10))
+        binding, = row["record"]["model_bindings"]
+        assert (binding["model"], binding["bin_rule"]) == (expected, "ngspice47"), binding
+        return row["results"]
+
+    fixed = '.lib "cards.lib" tt\n' + RULE
+    policy.write_text(fixed)
+    design.write_text('models process from "policy.lib"' + body)
+    control = solve("process.fn.1")
+    policy.write_text(".lib typical\n" + fixed + ".endl typical\n"
+                      '.lib slow\n.lib "cards.lib" ss\n' + RULE + ".endl slow\n")
+    design.write_text('models process from "policy.lib" section typical' + body)
+    assert solve("process.fn.1") == control
+    solve("process.fn.2", "process.section=slow")
+
+
 def checked_sweep(folder):
     # Two independent libraries can import the same physical cards under
     # distinct policies. The include stays in reverse order in both.
@@ -451,6 +483,7 @@ if __name__ == "__main__":
         scoped_bins()
         main(Path(directory))
         ngspice47(Path(directory), args.ngspice and args.ngspice.resolve())
+        checked_policy(Path(directory))
         checked_sweep(Path(directory))
         recorded_bins(Path(directory))
         profile_rules(Path(directory))

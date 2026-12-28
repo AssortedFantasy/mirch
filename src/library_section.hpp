@@ -71,7 +71,14 @@ inline View select_section(const File& file, const string& wanted, int& number) 
             active.clear();
             continue;
         }
-        if (active.empty()) error("content outside a .lib section. Include shared declarations explicitly.");
+        if (active.empty()) {
+            if (op == ".bins")
+                error(".bins outside a .lib section. Move the rule inside each section that needs it, before .endl.");
+            if (op == ".lib")
+                error(".lib FILE SECTION outside a .lib section. Wrap the reference in .lib " + wanted +
+                      " ... .endl " + wanted + " or import a flat file without selecting a section.");
+            error("content outside a .lib section. Include shared declarations explicitly.");
+        }
     }
     if (!active.empty()) fail(file.path + " missing .endl for " + active + file.parent, "E_LIBRARY");
     if (!found) fail(file.path + " has no .lib section " + wanted + file.parent, "E_LIBRARY");
