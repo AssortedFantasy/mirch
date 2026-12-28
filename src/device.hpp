@@ -8,7 +8,7 @@ struct MirchBsim4;
 
 namespace mirch {
 
-enum class Kind { R, C, L, V, I, D, NMOS, PMOS, G, E, T, NPN, PNP, Physics, K, F, H };
+enum class Kind { R, C, L, V, I, D, NMOS, PMOS, G, E, T, NPN, PNP, Physics, K, F, H, Switch };
 enum class Wave { DC, PWL, Pulse, Tone, Mix, Sin };
 struct Source {
     Wave wave = Wave::DC;
@@ -17,11 +17,13 @@ struct Source {
     // DC uses Device.value. For time-varying sources DC operating point uses at(0).
     double at(double t, double dc) const;
     double sin_slope(double t = 0) const; // right derivative of SIN(offset amplitude Hz)
+    long double right_slope(double t) const; // whole affine segment, including after an interior event
     double next(double t) const; // next breakpoint strictly after t, or infinity
 };
 #ifdef MIRCH_OSDI
 struct OsdiDevice;
 #endif
+namespace input { struct BinFamily; }
 struct Bipolar;
 struct PhysicsDeviceData;
 struct DiodeCard {
@@ -30,11 +32,28 @@ struct DiodeCard {
     bool operator==(const DiodeCard&) const = default;
 };
 inline bool cmg_level(int level) { return level == 107 || level == 111; }
+struct NoiseCard {
+    double kf = 0, af = 1;
+    // MOS1 noise only. Default oxide capacitance follows SPICE's 100 nm fallback.
+    double cox = 3.9 * 8.854214871e-12 / 1e-7;
+    int nlev = 2;
+    bool operator==(const NoiseCard&) const = default;
+};
+struct BasicCard {
+    DiodeCard diode;
+    NoiseCard noise;
+    bool operator==(const BasicCard&) const = default;
+};
+struct SwitchCard {
+    double ron, roff, lower, upper;
+    bool current;
+};
 struct Model {
     bool cmg() const { return cmg_level(level); }
     bool psp() const { return level == 103; }
     bool uses_osdi() const { return cmg() || psp(); }
 
+    std::shared_ptr<const SwitchCard> relay;
     std::shared_ptr<const Bipolar> bipolar;
     std::shared_ptr<const PhysicsDeviceData> physics_model;
 #ifdef MIRCH_OSDI
@@ -47,23 +66,28 @@ struct Model {
     }
 #endif
     int level = 1;
+    bool noiseless = false; // RES at absolute zero
 #ifdef MIRCH_BSIM4
     std::shared_ptr<const vector<std::pair<string,double>>> bsim_params;
     string bsim_version;
+    // Automatic selection only. Exact model references stay pinned.
+    std::shared_ptr<const input::BinFamily> bsim_family;
 #endif
     double vth0 = std::numeric_limits<double>::quiet_NaN();
     double u0 = std::numeric_limits<double>::quiet_NaN();
     string name;
-    // A shared card occupies the original two-double diode slot. The
-    // common default needs no allocation, even for anonymous junctions.
-    std::shared_ptr<const DiodeCard> diode_card;
-    const DiodeCard& diode() const {
-        static constexpr DiodeCard defaults;
-        return diode_card ? *diode_card : defaults;
+    // Share junction and noise parameters by card without adding per-device
+    // storage. The common default needs no allocation.
+    std::shared_ptr<const BasicCard> basic_card;
+    const BasicCard& basic() const {
+        static constexpr BasicCard defaults;
+        return basic_card ? *basic_card : defaults;
     }
-    void set_diode(const DiodeCard& d) {
-        diode_card = d == DiodeCard{} ? nullptr : std::make_shared<const DiodeCard>(d);
+    const DiodeCard& diode() const { return basic().diode; }
+    void set_basic(const BasicCard& card) {
+        basic_card = card == BasicCard{} ? nullptr : std::make_shared<const BasicCard>(card);
     }
+    void set_diode(const DiodeCard& d) { set_basic({d, basic().noise}); }
     double vto = 0, kp = 2e-5, lambda = 0; // signed VTO. Level 1 insulated gate
     double gamma = 0, phi = 0.6;
     double cgs = 0, cgd = 0; // lumped constant capacitances in F per device
@@ -74,7 +98,7 @@ struct Device {
     std::array<int,4> pin{-1,-1,-1,-1}; // -1 is ground. MOS d g s b. G/E p n cp cn.
     int branch = -1; // extra unknown for V, L, E, H. positive p to n
     double value = 0; // R,C,L,DC value, controlled gain or signed coupling coefficient
-    double ic = 0;    // C voltage or L current under init=given, otherwise unused
+    double ic = 0;    // C voltage or L current under init=given, or initial switch state
     Source source;
     double td = 0; // T flight time in seconds, value is Z0
     Model model;
@@ -95,7 +119,7 @@ struct Device {
     std::shared_ptr<PhysicsDeviceData> physics;
     int physics_start = -1, physics_count = 0;
     std::array<int,2> windings{-1,-1}; // K only, indices in Circuit::devices, no electrical pins
-    int control = -1; // F/H only, branch unknown of the controlling voltage source
+    int control = -1; // F/H/W only, branch unknown of the controlling voltage source
 };
 
 } // namespace mirch

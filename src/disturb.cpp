@@ -311,7 +311,9 @@ int disturb_cli(int argc, char** argv) {
         data.require_primitive("disturb");
         double threshold = data.quantity(argv[1],mi::voltage_dim,"disturb level");
         auto& c = data.circuit();
-        if (c.prebias) generic = true; // Preserve the clamped OP and current ramps on every grid.
+        // Localization renumbers the unknowns and can remove a hinted node.
+        // Preserve the original DC branch and any physical release currents.
+        if (c.prebias || !c.nodeset.empty()) generic = true;
         if (c.opt.analysis != Analysis::Tran || !c.cascades.empty())
             throw Error("E_OPTION","Use --disturb with a transient device deck.");
         auto probes = watches(data,file);

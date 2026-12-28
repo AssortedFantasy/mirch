@@ -11,6 +11,7 @@
 #include "ngspice/sperror.h"
 #include "ngspice/devdefs.h"
 #include "ngspice/cpextern.h"
+#include "ngspice/noisedef.h"
 
 struct Revision {
     const char *version;
@@ -22,6 +23,8 @@ struct Revision {
     int (*load)(MirchBsim4 *, MirchBsim4Eval *, MirchBsim4Point *);
     int (*ac)(GENmodel *, CKTcircuit *);
     int (*destroy)(GENmodel *);
+    int (*noise)(int, int, GENmodel *, CKTcircuit *, Ndata *, double *);
+    int sources;
 };
 extern const struct Revision mirch_bsim45, mirch_bsim46, mirch_bsim47, mirch_bsim483;
 
@@ -38,7 +41,9 @@ struct MirchBsim4 {
     CKTcircuit circuit; // first for CKTmkVolt
     const struct Revision *rev;
     GENmodel *model;
-    int nodes, gate_current;
+    int nodes, gate_current, needs_contacts;
+    MirchBsim4Source *capture;
+    double *first_density;
     const char *suffix[LIMIT];
     CKTnode internal[LIMIT - 5];
     char name[40];

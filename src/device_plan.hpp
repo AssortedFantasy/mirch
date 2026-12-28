@@ -56,7 +56,7 @@ bool osdi_gate_current(const Device&);
 void osdi_contact_charges(const Device&, vector<std::pair<int,int>>&);
 void bind_osdi(std::shared_ptr<OsdiTeam>&, const Device&, const System&, size_t, size_t);
 void start_osdi(OsdiTeam&, const Circuit&);
-void evaluate_osdi(OsdiTeam&, const Vec&, System&);
+void evaluate_osdi(OsdiTeam&, const Vec&, System&, const System*);
 void collect_osdi(const OsdiTeam&, size_t, DeviceOutput&, Vec*);
 #ifdef MIRCH_BSIM4
 void start_mixed(BsimTeam&, const std::shared_ptr<OsdiTeam>&, const Circuit&);
@@ -106,6 +106,7 @@ public:
                        const System& accepted, const System& trial, Vec& left, Vec& right) const;
 #endif
 #ifdef MIRCH_OSDI
+    long long osdi_predictions() const;
     // Add private CMG 107 terminal charge operands before cancellation.
     void add_cmg107_charge_scale(Vec&, const System* trial = nullptr) const;
 #endif
@@ -113,8 +114,12 @@ public:
     void evaluate(const Vec& x, double time, System& s, Vec* currents = nullptr) {
         evaluate(x,time,time,s,currents);
     }
+    // A non-null predictor permits a local linearization of compact
+    // devices from the previous physical stamp. Use only to form a
+    // Newton correction. Re-evaluate without it before checking balance.
+    // The base may be the output System itself.
     void evaluate(const Vec&, double source_time, double physics_time, System&, Vec* currents,
-                  struct DCBalance* = nullptr);
+                  struct DCBalance* = nullptr, const System* predictor = nullptr);
 
     // Direct-to-CSC compiled SoA SIMD evaluation (zero triplet vectors, zero gather copy).
     CompiledPlan& compiled();

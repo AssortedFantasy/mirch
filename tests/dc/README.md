@@ -4,6 +4,38 @@ Run `python3 tests/dc/check.py out/mirch` after building. The tests cover both
 input rails on a 1,024-stage level-1 chain, a conflicting drive, a floating
 drain, stiff resistors, and prescribed capacitor and inductor states.
 
+## Which equilibrium?
+
+```sh
+out/mirch run tests/dc/latch.cir
+out/mirch run tests/dc/latch.cir lo=1.8 step=-.01
+out/mirch run tests/dc/latch.cir lo=.9
+python3 tests/dc/sweep.py out/mirch
+```
+
+The [latch](latch.cir) has two matched inverters and a 1 kΩ input drive.
+At 0.9 V symmetry gives one solution with both nodes at 0.9 V. Another
+has `qb = 1.8 V` and `q < 0.45 V`. Its only channel current obeys
+`(0.9 − q) / 1000 = 0.001 q (1.35 − q/2) (1 + 0.04 q)` in amperes.
+Reflect about half supply to get the third equilibrium. With 10 mV steps
+the ascending path ends at 0.4165196372 V, the descending path at
+1.3834803628 V and a single cold point at 0.9 V. At `e989348` only
+independent `.op` requests were available. The test checks both KCL rows
+against the transistor equations across 181 points in each direction.
+
+Continuing through the fold is harder. Direct warm Newton stalled at
+1.49 V on the ascending path in the first experiment. On a convergence
+failure, try up to 32 implicit relaxation steps at the requested drive.
+Each adds diagonal damping `G (x − anchor)` to the node balances.
+Start from the preceding bias with G = 1 mS. Move the anchor to each
+converged trial and reduce G by a factor of 0.6. A failed trial raises
+G fourfold without changing the anchor. Every fourth accepted trial,
+remove the damping completely and test the original Newton problem.
+The example recovered 1.6645837371 V on q at 1.49 V drive. The added
+damping only guides branch selection. It supplies no switching time,
+stability or uniqueness evidence. Report an unresolved failure and the
+preceding points if the physical solve still fails.
+
 ## Large common modes and linear voltage swings
 
 A 2 V cap on every node update used to make a 1 kV divider tap

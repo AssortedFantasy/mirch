@@ -44,3 +44,20 @@ estimates both expansions near zero and checks this prediction for
 three wide steps. This is a local numerical check of the model. A
 solver estimating bias derivatives should test that its perturbations
 stay on the same branch and report an unresolved derivative if needed.
+
+## Can the AC adjoint recover the local slope?
+
+The [compact AC check](../../tests/gradients/compact.py) replays +1 µV
+and −1 µV drain bias, then inserts 15 Ω drain and source contacts.
+For BSIM4 the adjoint locates the intrinsic drain and source, including
+these hidden contacts. When the magnitude of their voltage difference
+is between 1 nV and the default outer radius of 30.52 µV, the outer
+radius shrinks to a power of two no larger than half that difference.
+At +1 µV with no contacts, the computed slopes are +3.44228 mA/V and
++13.9308 µA/V. With contacts they become +3.21760 mA/V and +11.2074 µA/V.
+Fresh ±100 nV solves check both components on both sides.
+
+Below 1 nV a very small stencil can lose significant digits. The original
+two-sided discrepancy check applies there and at zero. It rejects a
+drain-bias edit at the discontinuity. This test does not locate other
+model branches or certify the derivative of an arbitrary model card.

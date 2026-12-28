@@ -336,8 +336,8 @@ Expr sigmoid_slope(Expr x) {
 }
 
 std::vector<ExprId> diff_forward_impl(PhysicsGraph& g,
-                                      const std::function<bool(const IrNode&)>& is_target) {
-    const size_t n_orig = g.size();
+                                      const std::function<bool(const IrNode&)>& is_target,
+                                      size_t n_orig) {
     const ExprId zero = g.constant(0.0).id();
     const ExprId one = g.constant(1.0).id();
     std::vector<ExprId> d(n_orig, zero);
@@ -465,19 +465,19 @@ std::vector<ExprId> diff_forward_impl(PhysicsGraph& g,
 std::vector<ExprId> PhysicsGraph::diff_forward_var(int32_t var_index) {
     return diff_forward_impl(*this, [var_index](const IrNode& n) {
         return n.op == IrOp::Var && n.index == var_index;
-    });
+    }, size());
 }
 
 std::vector<ExprId> PhysicsGraph::diff_forward_time() {
     return diff_forward_impl(*this, [](const IrNode& n) {
         return n.op == IrOp::Time;
-    });
+    }, size());
 }
 
 std::vector<ExprId> PhysicsGraph::diff_forward_param(int32_t param_index) {
     return diff_forward_impl(*this, [param_index](const IrNode& n) {
         return n.op == IrOp::Param && n.index == param_index;
-    });
+    }, size());
 }
 
 // --- Exact Symbolic Reverse-Mode AD (Adjoint / VJP) ---
@@ -923,10 +923,25 @@ CompiledKernel compile_kernel(const PhysicsModel& model, const KernelCompileSpec
         }
     }
 
+    // A comparator between two constants has zero slope on both
+    // sides, yet crossing its threshold changes F. Re-evaluate it even
+    // when the entire Jacobian is constant.
+    for (const auto& node : diff_graph.nodes())
+        if (node.stage == Stage::Bias && (node.op == IrOp::CmpLt || node.op == IrOp::CmpLe ||
+            node.op == IrOp::CmpGt || node.op == IrOp::CmpGe ||
+            (node.op == IrOp::Select && diff_graph.node(node.a).stage == Stage::Bias)))
+            kernel.is_linear = false;
+
+    const size_t primal_size = diff_graph.size();
     if (spec.need_derivatives) {
+        // All columns differentiate the same primal graph. Including
+        // earlier columns would generate unused mixed derivatives of
+        // ever higher order as a law acquires more control terminals.
         for (int lv = 0; lv < kernel.num_live_vars; ++lv) {
             const int col_port = kernel.live_var_to_port[lv];
-            auto d = diff_graph.diff_forward_var(lv);
+            auto d = diff_forward_impl(diff_graph, [lv](const IrNode& node) {
+                return node.op == IrOp::Var && node.index == lv;
+            }, primal_size);
             for (int r = 0; r < n_ports; ++r) {
                 ExprId df = d[f_roots[r]];
                 if (!diff_graph.is_zero(df)) {
@@ -951,7 +966,9 @@ CompiledKernel compile_kernel(const PhysicsModel& model, const KernelCompileSpec
     }
 
     if (spec.need_q) {
-        auto dt = diff_graph.diff_forward_time();
+        auto dt = diff_forward_impl(diff_graph, [](const IrNode& node) {
+            return node.op == IrOp::Time;
+        }, primal_size);
         for (int r = 0; r < n_ports; ++r) {
             ExprId dqdt = dt[q_roots[r]];
             if (!diff_graph.is_zero(dqdt)) {

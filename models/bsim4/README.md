@@ -158,8 +158,8 @@ M1 d g 0 0 nch w=2u l=180n nf=2 m=2 ad=1e-13 as=1e-13 nrd=2 nrs=1
   `--inspect` lists each bound card once under `compact_models`, including
   the linked evaluator revision and supplied parameters. Each device
   lists its parameter overrides and `internal_nodes`.
-- The interface supports quasi-static DC, AC and transients initialized
-  at the operating point. It excludes NQS charge nodes, noise analysis,
+- The interface supports quasi-static DC, AC, stationary noise and transients
+  initialized at the operating point. It excludes NQS charge nodes,
   device ICs, per-instance DTEMP, MULT_* variability and nonnumeric
   coefficients. Supply resolved process cards in Mirch syntax. Use
   explicit operating temperature for the whole deck.
@@ -168,6 +168,64 @@ No deck can supply executable code to this adapter. External source and
 generated libraries stay outside version control. Review the upstream
 file headers, `B4TERMS_OF_USE` and ngspice notices before redistributing
 a linked build.
+
+## Stationary device noise
+
+Use an [AC circuit with a magnitude probe](../../bench/noise/README.md).
+For example, save this input as `out/channel.cir`.
+
+```spice
+Vsig in 0 1 ac 1
+Rg in g 400
+Vdd rail 0 1.2
+Rd rail out 470
+Mdev out g 0 0 test w=2u l=180n
+.model test nmos (level=54 version=4.8.3 tnoimod=2)
+.ac freq=1k
+.measure vout v(out) mag
+```
+
+```sh
+out/mirch-bsim4 noise out/channel.cir --input Vsig --contributors --band 100 1e8 121
+```
+
+Each revision calls its own ngspice 47 noise evaluator after loading
+the DC bias. Mirch captures the source paths, one-sided powers and
+relative phases and solves the circuit adjoints. Look for `.id` and
+`.1overf` on the intrinsic channel, `.igs`, `.igd` and `.igb` on gate
+paths and resistance terms at the model's actual contacts. Zero
+contributions can occur with disabled selectors or ideal voltage drives.
+Shorted paths drop out. With `tnoimod=1`, BSIM4 may allocate extra drain
+and source contacts for the noise job. Mirch binds these before DC on a
+private copy. The evaluator warns when it uses its 1000 S conductance
+for a zero-resistance contact. With `tnoimod=2` on 4.7 and 4.8.3,
+`.corl` includes both the drain and induced gate paths. Their complex
+amplitudes add before squaring.
+
+The [OSDI bridge](../osdi/README.md) uses the pinned modules' own
+`load_noise` routine. Both hosts in the
+[comparison](../noise.py) share the compact device equations. They
+assemble and solve the circuits independently. Select the families
+available in the build and supply only trusted local module paths.
+
+```sh
+python3 models/noise.py out/mirch-bsim4 "$NGSPICE" --bsim4
+python3 models/noise.py out/mirch-models "$NGSPICE" --bsim4 \
+    --cmg111 "$CMG111" --cmg107 "$CMG107" --psp "$PSP103"
+```
+
+Starting from `e989348`, 36 two-transistor circuits exercised both
+polarities and orientations at four temperatures, with distinct biases
+sharing one setup. Across ten frequencies from 100 Hz to 100 GHz,
+the largest relative difference against ngspice 47 was 7.29 × 10⁻⁹
+for the compared device powers and 3.36 × 10⁻⁷ for total input and
+output powers, rounded up. The hosts use slightly different Boltzmann
+constants for external resistors. Independently, KCL requires the
+output voltage power from each transistor source to equal its supply
+current power times (470 Ω)². The high end of the frequency grid
+stresses phase handling beyond the useful bandwidth of some cards.
+These checks cover the specified model equations. They do not establish
+the accuracy of a process noise fit or an integrated RMS estimate.
 
 ## Evidence and failure cases
 

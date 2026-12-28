@@ -34,12 +34,18 @@ screen = Comparison(
     revision=sha256(deck.read_bytes()).hexdigest(),
 )
 with study(deck, mirch="out/mirch", record=True) as base:
-    report = screen.live(base)
+    report = screen.live(base, jobs=2)
 for name, result in report["candidates"].items():
     print(name, result["verdict"], result["coverage"], result["checks"])
 print(report["candidates"]["large"]["points"]["slow"]["checks"])
 PY
 ```
+
+For longer sweeps, choose [parallel workers](stream.md#use-several-cpu-cores)
+with `jobs` and bound the number of pending designs with `chunk_size`.
+The defaults are one process and 32 designs per chunk. Host checks run in
+plan order on the calling thread. A worker failure raises `WorkerError`
+before `live` can return a report.
 
 Both candidates have four `ok` and two `incomplete` replies. The small
 capacitor passes all eight checks. The large one passes seven. At 1 kΩ

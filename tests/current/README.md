@@ -41,12 +41,48 @@ device-current signals. The ammeter used six unknowns and 10,643 steps.
 A direct question can still change which solver runs. It selects the
 sampled path when a shortcut would otherwise use a reduced circuit.
 
-The meter evaluates current at accepted states and interpolates those
-values linearly. In JSON, `stats.extremum_at.peak` locates the winning
+The meter evaluates current at accepted states. In JSON,
+`stats.extremum_at.peak` locates the winning
 sample or clipped endpoint in seconds. `stats.sampling.peak` identifies
 the contributing segment. On refinement the winning time shifted from
 1.03560 µs to 1.03460 µs. The segment gives evidence for that run,
 without bounding a continuous peak between samples.
+
+## Can a parallel load move a diode trip?
+
+A pad falls linearly from 550 mV to 0 V in 10 µs. Does the clamp
+current fall below 1 µA in the first 500 ns? With an ideal drive,
+even a 1 A load in parallel cannot change the answer. Try both loads
+with `python3 tools/test.py -j2 current`. The [check](check.py) adds
+clipped windows, reversed motion and an indexed bank of four clamps.
+
+For IS = 1 fA, N = 1 and T = 300.15 K, put z = 0.55 V / (kT/q) and
+h = 10 µs. The current is IS × expm1(z × (1 − t/h)). Inverting and
+integrating it gives
+
+- Trip at h × (1 − log1p(1 µA / IS) / z) = **254.441 ns**.
+- Charge IS × h × (expm1(z)/z − 1) = **0.807838 pC**.
+- Current at 5 µs of **41.4455 pA**.
+
+At `e989348` the load hid the curvature in the total source current.
+One accepted step described the voltage exactly. Joining the diode
+**currents** with a straight line put the trip at 4.179 µs, outside
+the deadline. It reported 8.589 pC and 859 nA at 5 µs.
+
+The meter now uses the diode law on the straight **voltage** segment.
+For normalized endpoint voltages u and v the mean is
+IS × ((exp(v) − exp(u))/(v − u) − 1). The [implementation](../../src/meter.cpp)
+scales from the larger endpoint for wide sweeps and uses a midpoint
+expansion on short ones. Both the loaded one-step run and the 380-step
+unloaded run matched the predictions above with unchanged time grids.
+
+This assumes the voltage between accepted samples is linear. A 1 µA
+to 1 mA **current** ramp through a lone diode curves the voltage.
+Here the old interpolation had an advantage. KCL predicts 5.005 nC
+over 10 µs and the revised result differs by 0.153 fC at default
+tolerances. Refine the grid on curved signals. A current-only trace
+cannot reconstruct the new interpolation in deep reverse bias, where
+several distinct voltages round to the same current.
 
 ## What is still missing?
 
@@ -83,6 +119,9 @@ Bᵀ u = source voltage slopes
 C is the capacitance matrix, including fixed MOS gate capacitors. B
 connects the independent voltage sources. Their current corrections δi
 allow the source constraints to impose the instantaneous derivatives.
+For a [buffered capacitor](../corner/README.md#buffered-capacitors), the
+output also contributes a column to B. Its voltage constraint gets
+the extra control derivative, with no current into the control port.
 One arbitrary common slope per floating capacitor and source component
 drops out of every terminal difference. The meter shares the corner
 solver's matrix construction. Constant capacitances share one factorization.

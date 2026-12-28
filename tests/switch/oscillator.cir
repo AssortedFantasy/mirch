@@ -1,0 +1,16 @@
+* Relaxation oscillator. The capacitor voltage is also the switch control.
+Vin in 0 1
+Rfeed in out 1k
+Ctiming out 0 10n ic=0
+Sdump out 0 out 0 dump OFF
+.model dump SW(Ron=500 Roff=1Meg VT=0.6 VH=0.1)
+.tran to=70u init=given rtol=1e-5 atol=1e-8
+.measure first i(Sdump) rise=1 level=0.5m
+.measure release i(Sdump) fall=1 level=0.5m
+.measure fifth i(Sdump) rise=5 level=0.5m
+.measure ceiling v(out) max
+.measure floor v(out) min from=13u
+.measure source i(Vin) integral
+.measure sink i(Sdump) integral
+.measure stored i(Ctiming) integral
+.end

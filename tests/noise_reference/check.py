@@ -72,7 +72,11 @@ def check_reference():
     typed = (ROOT/"examples/filter.mi", "--experiment", "bandwidth", "--observe", "amplitude",
              "--input", "drive", "--band", "1Hz", "1MHz", 9, "--reference")
     assert noise(*typed, "10V", code=3)["error"]["code"] == "E_UNIT"
-    assert noise(*typed, "10kHz")["reference_hz"] == 10000
+    source = (*typed, "10kHz", "--source-resistor")
+    assert noise(*source, "dut.Feed", code=3)["error"]["code"] == "E_NOISE_SOURCE"
+    data = noise(*source, "dut.feed")
+    assert data["reference_hz"] == 10000
+    assert all(p["noise_figure_db"] == 0 for p in data["results"]["amplitude"]["points"])
 
 
 def check_notch():
@@ -97,7 +101,81 @@ Rc sh 0 500
     assert t["points"] == n["points"] and t["output_rms"] == n["output_rms"]
 
 
+def check_figure():
+    # A symmetric 50-ohm T attenuator. The power loss of 4 implies F=4
+    # at 290 K and F=1+3*T/290 at any other pad temperature.
+    deck = """Vin src 0 0 ac 7
+Rs src in 50
+Ra in x 16.666666666666668
+Rb x 0 66.666666666666667
+Rc x out 16.666666666666668
+Rload out 0 50
+.ac freq=2.4G
+.measure gain v(out) mag
+"""
+    norton = deck.replace("Vin src 0", "Iin 0 in").replace("Rs src in", "Rs in 0")
+    reversed_pair = deck.replace("Vin src 0", "Vin 0 src").replace("Rs src in", "Rs in src")
+    args = ("-", "--source-resistor", "rs", "--mute-noise", "Rload", "--contributors")
+    for temperature in (77, 290, 394):
+        for source, circuit, gain in (("Vin", deck, .25), ("Vin", reversed_pair, -.25),
+                                      ("Iin", norton, 12.5)):
+            data = noise(*args, "--kelvin", temperature, "--input", source, deck=circuit)
+            p = data["results"]["gain"]["points"][0]
+            assert data["source_resistor"] == "Rs" and data["source_resistance_ohm"] == 50
+            assert data["noise_reference_kelvin"] == 290
+            close(p["gain_real"], gain)
+            close(p["output_psd"], 4*K*temperature*50/4)
+            close(p["noise_factor"], 1+3*temperature/290)
+            close(p["noise_figure_db"], 10*math.log10(1+3*temperature/290))
+            close(p["source_output_psd"][0], p["output_psd"]/4)
+    # Counting the external load as a second noisy part doubles F.
+    hot = noise("-", "--input", "Vin", "--kelvin", 290, "--source-resistor", "Rs", deck=deck)
+    close(hot["results"]["gain"]["points"][0]["noise_factor"], 8)
+
+    # Wrong source, muted source, sensing the private drive node, and a
+    # high-impedance tap all invalidate the source-noise equivalence.
+    for name, circuit, extra in [
+        ("Vin", deck, ("--mute-noise", "Rs")),
+        ("Vin", deck.replace("Rs src in", "Rs in 0"), ()),
+        ("Iin", norton.replace("Rs in 0", "Rs x 0"), ()),
+        ("Vin", deck.replace("v(out)", "v(src)"), ()),
+        ("Vin", "E1 sense 0 src 0 1\n"+deck, ()),
+        ("Vin", deck.replace("Rs src in", "Rs src 0"), ()),
+    ]:
+        bad = noise(*args, "--input", name, *extra, deck=circuit, code=3)
+        assert bad["error"]["code"] == "E_NOISE_SOURCE"
+
+    bridge = deck.replace("v(out)", "v(a,b)")+"R1 in a 1k\nR2 a 0 2k\nR3 in b 1k\nR4 b 0 2k\n"
+    zero = noise(*args, "--input", "Vin", deck=bridge, code=1)["results"]["gain"]["points"][0]
+    assert zero["noise_factor"] is zero["noise_figure_db"] is zero["input_psd"] is None
+
+    # A weak excess disappears when subtracting rounded output powers.
+    tiny = noise("--input", "V1", "--source-resistor", "R1", "--contributors",
+                 B/"divider.cir", "R2.r=1e24")["results"]["noise"]["points"][0]
+    assert tiny["source_output_psd"][0] == tiny["output_psd"]
+    close(tiny["noise_figure_db"], 10*math.log1p(T/290*1e-20)/math.log(10))
+
+
+def check_receiver():
+    # Different declaration orders put Rs at different contributor
+    # indices. Both decks should agree at either amplifier bias.
+    base = ("--input", "Vin", "--source-resistor", "Rs", "--mute-noise", "Rload", "--contributors")
+    for bias in (720, 770):
+        native = noise(*base, B/"lna.cir", f"bias={bias}m")
+        typed = noise(*base, ROOT/"examples/mi/lna.mi", "--experiment", "linear",
+                      "--observe", "gain", f"bias={bias}mV")
+        assert typed["stability"]["status"] == native["stability"]["status"] == "stable"
+        a, b = (d["results"]["gain"]["points"][0] for d in (native, typed))
+        for key in ("gain_real", "gain_imag", "input_psd", "noise_figure_db"):
+            close(a[key], b[key])
+        if bias == 770:
+            # Independent ngspice 47 comparison in bench/noise/lna.py.
+            close(a["noise_figure_db"], 1.4354494155298716, 1e-6)
+
+
 if __name__ == "__main__":
+    check_receiver()
+    check_figure()
     check_tia()
     check_reference()
     check_notch()

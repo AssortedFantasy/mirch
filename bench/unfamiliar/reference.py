@@ -23,7 +23,7 @@ def read_deck(text):
             continue
         if tokens[0] in (".ac", ".tran"):
             settings = dict(kv.split("=") for kv in tokens[1:])
-            if set(settings) not in ({"freq"}, {"to", "maxstep", "rtol", "atol"}):
+            if set(settings) not in ({"freq"}, {"to", "maxstep"}, {"to", "maxstep", "rtol", "atol"}):
                 raise ValueError(f"unexpected analysis {line}")
         elif tokens[0] == ".measure":
             _, name, expr, *args = tokens

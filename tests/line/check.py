@@ -330,7 +330,7 @@ def eye_witness():
 
 def controls():
     # The line sees a continuous buffered ramp even though the local
-    # capacitor current jumps. Its uncertain segment is local to the probe.
+    # capacitor current jumps. Its control voltage has a known slope.
     buffered = """V1 a 0 pwl(0 0 1n 1 2n 1)
 C1 a 0 1p
 E1 b 0 a 0 1
@@ -341,11 +341,16 @@ Rl c 0 50
 .measure trip i(V1) rise=1 level=-.5m
 .measure far v(c) at=1.5n
 """
-    answer = run(buffered, status="incomplete")
+    answer = run(buffered)
+    check(answer, "far", .3)
+    check(answer, "after", 0, 1e-15)
+    check(answer, "trip", 1e-9, 0)
+    # A resistive control tap leaves the current's jump unresolved.
+    answer = run(buffered.replace("E1 b 0 a", "Rtap a tap 1k\nE1 b 0 tap"), status="incomplete")
     check(answer, "far", .3)
     assert answer["results"]["after"] == {"status": "unresolved_jump", "unit": "A"}, answer
     assert answer["results"]["trip"] == {"status": "uncertain_crossing", "unit": "s"}, answer
-    # Removing the buffer lets the solver project both limits exactly.
+    # Removing the buffer makes the line load visible directly.
     # On the matched line the 20 mA launch continues after C stops drawing.
     direct = buffered.replace("E1 b 0 a 0 1\nT1 b", "T1 a").replace("-.5m", "-20.5m")
     answer = run(direct + ".measure left i(V1) at=1n\n")

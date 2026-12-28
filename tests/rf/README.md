@@ -368,3 +368,31 @@ original 2 pA plus 20 ppm limit. The last refinement used at most
 most 7.0%. The largest error against the local resistor plus phase
 shift was 5.63 × 10⁻¹⁹ A. This last comparison checks line handling
 within one engine and shares the transistor evaluation.
+
+## Test both third-order products in a loaded LNA
+
+[The two-tone check](../../bench/noise/intermod.py) drives the
+[2.4 GHz receiver](../../bench/noise/lna.cir) at 2.4 and 2.5 GHz through
+its 50 Ω source resistance. Each generator contributes 20 or 40 mV
+open-circuit peak. Compare the weaker carrier to the larger of the
+2.3 and 2.6 GHz products. Require 30 dB separation. This directly tests
+a finite-drive spur limit and assumes no extrapolation to an intercept.
+
+```sh
+python3 bench/noise/intermod.py --mirch out/mirch
+python3 bench/noise/intermod.py --mirch out/mirch --ngspice out/references/bin/ngspice-47
+```
+
+At `e989348`, order (5,5) gave **38.587 dB** at 20 mV and **28.819 dB**
+at 40 mV. The ngspice 47 transient predicted the same pass and failure.
+The script checks peak voltage at all four frequencies to 0.1% relative
+for orders (4,4) and (5,5). The reference projects one coherent 10 ns
+window from 320 ns with 0.5 ps interpolation and step cap. The second
+command repeats that calculation and a 1 ps version starting at 230 ns.
+Their largest difference was 0.03% relative. Both engines use the
+same BJT card. This tests the predicted spectrum on that model.
+
+Startup matters. At 40 mV, moving the 1 ps window to 30–40 ns
+(`transient(exe, .04, 30, 1)`) raised the upper product from 4.91 mV to
+8.45 mV. A single input bias time constant of 3.3 kΩ × 8 pF is already
+26.4 ns, although the signal period is less than half a nanosecond.

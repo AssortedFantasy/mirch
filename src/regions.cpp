@@ -41,6 +41,7 @@ void unknowns(const Circuit& c, const Device& d, F visit) {
     if (d.kind == Kind::K)
         for (int i : d.windings) visit(c.devices[i].branch);
     for (int p : d.pin) if (p >= 0) visit(p);
+    if (d.physics) for (int p : d.physics->extra_pins) if (p >= 0) visit(p);
     if (d.branch >= 0) visit(d.branch);
     if (d.control >= 0) visit(d.control);
     for (int j=0; j<d.physics_count; ++j) visit(d.physics_start+j);
@@ -168,6 +169,7 @@ bool independent(const Circuit& c, const Evaluate& evaluate, Results& out, RunSt
             if (d.physics) {
                 auto copy = std::make_shared<PhysicsDeviceData>(*d.physics);
                 for (int& p : copy->resolved_pins) p = map(p);
+                for (int& p : copy->extra_pins) p = map(p);
                 d.physics = std::move(copy);
             }
 #ifdef MIRCH_BSIM4

@@ -1,0 +1,74 @@
+# Common-emitter amplifier with a tuned load. The collector tank loses
+# power in Rt. Rload is the receiver and is replaced by port 2 for waves.
+param bias = 770mV
+param emitter = 2nH
+param match = 8nH
+param center = 2.4GHz
+param drive = 40mV
+
+rf = NPN(is=100aA, bf=100, vaf=50V, rb=12Ohm, re=2Ohm, rc=4Ohm,
+         cje=80fF, cjc=25fF, tf=6ps, tr=1ns)
+net rf_in, base, ref, out, e, supply
+Lb = L(rf_in, base, match)
+Vbias = V(ref, 0, bias)
+Rbias = R(ref, base, 3.3kOhm)
+Q1 = BJT(c=out, b=base, e=e, model=rf, area=1)
+Le = L(e, 0, emitter)
+Cbe = C(base, e, 180fF)
+Vcc = V(supply, 0, 1.8V)
+Lt = L(supply, out, 4nH)
+Ct = C(out, 0, 1pF)
+Rt = R(supply, out, 2kOhm)
+
+experiment idle {
+    Rload = R(supply, out, 500Ohm)
+    dc = op()
+    rail = dc.i(Vcc.p)
+    base_drive = dc.i(Vbias.p)
+}
+
+experiment linear {
+    net src, in
+    Vin = V(src, 0, 0V, ac=1V)
+    Rs = R(src, in, 50Ohm)
+    Cin = C(in, rf_in, 8pF)
+    Rload = R(supply, out, 500Ohm)
+    small = ac(freq=center)
+    gain = mag(small.v(out))
+    lag = phase(small.v(out))
+    input_re = real(small.v(in))
+    input_im = imag(small.v(in))
+}
+
+experiment driven {
+    net src, in
+    Vin = V(src, 0, tone(0V, drive, center, 0))
+    Rs = R(src, in, 50Ohm)
+    Cin = C(in, rf_in, 8pF)
+    Rload = R(supply, out, 500Ohm)
+    steady = hb(freq=center, harmonics=5)
+    rail = real(steady.i(Vcc.p), k=0)
+    base_drive = real(steady.i(Vbias.p), k=0)
+    carrier = mag(steady.v(out), k=1)
+    second = mag(steady.v(out), k=2)
+}
+
+experiment intermod {
+    net src, mid, in
+    param other = center + 1MHz
+    Vin = V(src, mid, tone(0V, drive, center, 0))
+    Vin2 = V(mid, 0, tone(0V, drive, other, 0))
+    Rs = R(src, in, 50Ohm)
+    Cin = C(in, rf_in, 8pF)
+    Rload = R(supply, out, 500Ohm)
+    steady = hb(freq=center, harmonics=3, freq2=other, harmonics2=3)
+    carrier = mag(steady.v(out), k=1, l=0)
+    lower = mag(steady.v(out), k=2, l=-1)
+    upper = mag(steady.v(out), k=-1, l=2)
+}
+
+experiment waves {
+    # The input port is after the DC block. Include the block's series
+    # reactance when comparing with the source in the linear experiment.
+    small = ac(freq=center)
+}

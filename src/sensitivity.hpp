@@ -28,5 +28,6 @@ struct Sensitivity {
 };
 
 Sensitivity sensitivity(const Circuit&, bool directed = false, bool compact_geometry = false,
-                        const ExperimentLinks* links = nullptr, const CheckedEdit* edit = nullptr);
+                        const ExperimentLinks* links = nullptr, const CheckedEdit* edit = nullptr,
+                        bool delvto = false);
 } // namespace mirch

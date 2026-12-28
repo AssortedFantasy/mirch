@@ -4,6 +4,7 @@
 #include "stamp.hpp"
 #include "session.hpp"
 #include "simulate.hpp"
+#include "dc_sweep.hpp"
 #include "cli.hpp"
 #include "cli_help.hpp"
 #include "frontend.hpp"
@@ -41,7 +42,7 @@ constexpr auto usage = help::overview;
 struct Flags : Request {
     InputSpec input;
     bool batch = false, check = false, inspect = false, experiment_only = false;
-    bool human = false, explicit_json = false, explain = false, gradients = false, geometry = false;
+    bool human = false, explicit_json = false, explain = false, gradients = false, geometry = false, delvto = false;
     bool record = false, inputs_only = false, profiling = false;
     bool record_module = false;
     bool recording() const { return record || inputs_only; }
@@ -146,6 +147,10 @@ void report_profile(std::ostream& out, const TransientProfile& p, double elapsed
             << ",\"newton_retries\":" << p.newton_retries << ",\"other_solve_retries\":" << p.other_solve_retries
             << ",\"probe_retries\":" << p.probe_retries;
     }
+    if (p.osdi_predictions) {
+        if (human) out << "OSDI device predictions   " << p.osdi_predictions << '\n';
+        else out << ",\"osdi_predictions\":" << p.osdi_predictions;
+    }
     auto histogram = [&](const char* name, const TransientProfile::Counts& counts) {
         if (human) out << "Largest error (" << name << ")";
         else out << "," << json(name) << ":{";
@@ -183,15 +188,7 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
     std::ostringstream out;
     out << std::setprecision(17) << "{\"case\":" << json(id)
         << ",\"solve\":\"ok\",\"status\":\"" << (ok ? "ok" : "incomplete") << "\",\"results\":{";
-    for (size_t i=0; i<results.size(); ++i) {
-        const auto& r = results[i];
-        if (i) out << ',';
-        out << json(c.queries[i].name) << ":{\"unit\":" << json(r.unit)
-            << ",\"status\":" << json(r.status);
-        if (!s.measured_by.empty()) out << ",\"method\":" << json(s.measured_by[i]);
-        if (r.status == "ok") out << ",\"value\":" << r.value;
-        out << '}';
-    }
+    write_results(out,c,results,s.measured_by);
     out << '}';
     if (c.opt.analysis == Analysis::AC) write_stability(out,stability);
     if (!record.empty()) out << ",\"record\":" << record;
@@ -203,6 +200,11 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
         << ",\"factor_columns\":" << s.factor_columns
         << ",\"seconds\":" << elapsed;
     write_dc_stats(c,out,s);
+
+    if (s.bdf_order_limit)
+        out << ",\"control\":\"projected\",\"order_limit\":" << s.bdf_order_limit
+            << ",\"peak_order\":" << s.bdf_peak_order
+            << ",\"scaled_residual\":" << s.bdf_scaled_residual;
     if (!s.ac_references.empty()) {
         out << ",\"ac_references\":[";
         for (size_t i=0; i<s.ac_references.size(); ++i)
@@ -308,6 +310,7 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
             if (snapshot && i == 1) continue;
             const auto& arg = args[i];
             if (flags.batch && i && (arg=="--ports" || arg=="--noise" || arg=="--bias")) {
+                if (snapshot) throw Error("E_OPTION", "--snapshot cannot select an analysis.");
                 // The remainder of this row belongs to a single command.
                 // Bind and record the same frozen inputs as an ordinary run.
                 analysis.assign(args.begin()+i,args.end());
@@ -360,8 +363,15 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
         if (flags.recording()) captured.observe(input);
         BoundCase data(input,session,flags.wrt);
         Circuit& full = data.circuit();
+        if (full.opt.analysis == Analysis::DC && full.queries.size() > 1000000u / full.sweep.count)
+            throw Error("E_RANGE", ".dc exceeds one million measurements. Reduce the probes or point count.");
+        if (full.opt.analysis == Analysis::DC && (flags.gradients || flags.specialized()))
+            throw Error("E_OPTION", ".dc uses the general solver without sensitivity.");
         if (full.opt.analysis != Analysis::Tran && (!flags.trace.empty() || flags.strategy == Strategy::Fold))
             throw Error("E_OPTION", "--trace and --fold require a transient analysis.");
+        if (full.opt.bdf && (flags.gradients || flags.specialized() || flags.profiling))
+            throw Error("E_OPTION", "method=bdf requires a direct transient run without sensitivity, "
+                        "profiling or a specialized solver. Use tran.method=auto for these workflows.");
         if (flags.profiling && (full.opt.analysis != Analysis::Tran || has_line(full)))
             throw Error("E_OPTION","--profile requires a transient analysis without transmission lines.");
         Request request = bind_request(flags,data);
@@ -427,13 +437,23 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
             ~RestoreQueries() { c.queries.resize(count); }
         } restore{full};
         solving = true;
+        if (full.opt.analysis == Analysis::DC) {
+            Stats stats;
+            auto series = dc_sweep(full,stats);
+            const double elapsed = std::chrono::duration<double>(Clock::now()-start).count();
+            if (flags.explain)
+                std::cerr << "Each .dc point starts from the previous bias when determined. "
+                          << "Refine and reverse the grid to check branch selection.\n";
+            return report_sweep(full,series,stats,elapsed,id,session ? session->mode() : "fresh",
+                                record,flags.human);
+        }
         if (flags.gradients) {
             Sensitivity grad;
             const auto* links = data.typed() ? &data.design()->links : nullptr;
             const auto* edit = flags.wrt.empty() ? nullptr : &data.design()->edit;
             if (!session || flags.strategy == Strategy::Feed ||
-                !session->measure_sensitivity(full, grad, flags.geometry, links, edit))
-                grad = sensitivity(full, flags.strategy == Strategy::Feed, flags.geometry, links, edit);
+                !session->measure_sensitivity(full, grad, flags.geometry, links, edit, flags.delvto))
+                grad = sensitivity(full, flags.strategy == Strategy::Feed, flags.geometry, links, edit, flags.delvto);
             complete_gradients(full, grad);
             if (flags.explain) {
                 RunStats work;
@@ -450,16 +470,17 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
         Circuit& c = flags.strategy == Strategy::Fold && !has_line(full) && quotient(full, compact) ? compact : full;
         RunStats stats;
         Results results;
+        Stability stability;
+        request.stability = &stability;
         if (!session || flags.specialized() ||
             !session->measure(c, results, stats, flags.strategy == Strategy::Generic))
             results = simulate(c, request, stats);
+        else if (c.opt.analysis == Analysis::AC)
+            stability = session->stability(c);
         if (!full.derived.empty()) {
             append_derived(full.derived,c,results);
             if (!stats.measured_by.empty()) stats.measured_by.resize(results.size(),"derived");
         }
-        Stability stability;
-        if (c.opt.analysis == Analysis::AC)
-            stability = session ? session->stability(c) : equilibrium_stability(c);
         const double elapsed = std::chrono::duration<double>(Clock::now()-start).count();
         if (flags.explain) explain(c,stats,request,std::cerr);
         return report(id, results, c, stats, full.size(), elapsed, session ? session->mode() : "fresh",
@@ -573,6 +594,7 @@ int main(int argc, char** argv) {
         else if (arg == "--record-module") flags.record_module = true;
         else if (arg == "--record-inputs") flags.inputs_only = true;
         else if (arg == "--compact-geometry" && flags.gradients) flags.geometry = true;
+        else if (arg == "--delvto" && flags.gradients) flags.delvto = true;
         else if (arg == "--wrt" && flags.gradients && flags.wrt.empty() && k+1 < argc && *argv[k+1])
             flags.wrt = argv[++k];
         else if (arg == "--json" || arg == "--text") {

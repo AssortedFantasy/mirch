@@ -1,10 +1,21 @@
 #pragma once
 
 #include "circuit.hpp"
-#include "deck_source.hpp"
 #include <functional>
+#include <string_view>
 
 namespace mirch::input {
-void parse_bipolar(Model&, Fields&, const std::function<double(View)>& value);
+struct Fields;
+void parse_bipolar(Model&, Fields&, const std::function<double(std::string_view)>& value);
+void validate_bipolar(const Bipolar&);
+
+// Expand the fixed terminal topology once. Different experiments may
+// reuse it, each starting from the unmodified nominal card.
+struct BipolarGroup {
+    std::shared_ptr<const Bipolar> nominal;
+    vector<size_t> devices;
+};
+vector<BipolarGroup> bipolar_terminals(Circuit&);
+void bipolar_temperature(Circuit&, const vector<BipolarGroup>&, double temp_c);
 void expand_bipolar(Circuit&);
 } // namespace mirch::input

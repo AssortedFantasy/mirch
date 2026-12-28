@@ -1,5 +1,6 @@
 #ifdef MIRCH_OSDI
 #include "compact_team.hpp"
+#include "compact_noise.hpp"
 #ifdef MIRCH_BSIM4
 #include "bsim_team.hpp"
 #endif
@@ -440,13 +441,45 @@ static double checked(const Device& d, double y) {
     return y;
 }
 
+struct OsdiPrediction {
+    const System* base = nullptr;
+    double radius = 0;
+};
+
 struct OsdiTask : CompactTask<OsdiDevice, node_count+1> {
     // CMG evaluations amortize a larger team well before 512 devices.
     static constexpr size_t full_team = 256;
     const Device* device;
     bool shared;
     bool charge_ready = false;
-    using Position = unsigned char;
+    struct Position { unsigned char index, row, col; };
+    const OsdiPrediction* prediction;
+    Voltages bias{};
+    long long predicted = 0;
+
+    bool extrapolate(const vector<Position>& pairs, const Voltages& v, System& s) {
+        Voltages delta;
+        for (int j = 1; j < n; ++j) {
+            delta[j] = v[j] - bias[j];
+            if (!(std::abs(delta[j]) <= prediction->radius)) return false;
+        }
+        // Use the local row and column, including every occurrence of
+        // tied pins. Ground never moves. The stage buffer can be updated
+        // in place because a task owns its complete derivative ranges.
+        const System& base = *prediction->base;
+        for (unsigned j = 0; j < count; ++j) {
+            const auto& pair = pairs[first+j];
+            double g = base.df[df+j].value, c = base.dq[dq+j].value;
+            i[pair.row] += g * delta[pair.col];
+            q[pair.row] += c * delta[pair.col];
+            s.df[df+j].value = g;
+            s.dq[dq+j].value = c;
+        }
+        ++predicted;
+        charge_ready = false;
+        return true;
+    }
+
     std::exception_ptr failure;
 
     void evaluate(const vector<Position>& pairs, const Vec& x, System& s) noexcept {
@@ -454,6 +487,9 @@ struct OsdiTask : CompactTask<OsdiDevice, node_count+1> {
             failure = nullptr;
             Voltages v{};
             for (int j = 1; j < n; ++j) v[j] = get(x,node[j]);
+            if (prediction->base && charge_ready && device->model.level == 107 &&
+                extrapolate(pairs,v,s)) return;
+            charge_ready = false;
             // The OSDI instance has permanent pointers into its last stamp.
             // Use the scalar evaluator so its cache always owns matching
             // current, charge and derivative data at one exact bias.
@@ -462,12 +498,13 @@ struct OsdiTask : CompactTask<OsdiDevice, node_count+1> {
                 i[j] = checked(*device,e.currents[j]);
                 q[j] = checked(*device,e.charges[j]);
             }
-            charge_ready = true;
+            bias = v;
             for (unsigned j = 0; j < count; ++j) {
-                const auto& partial = e.jac[pairs[first+j]];
+                const auto& partial = e.jac[pairs[first+j].index];
                 s.df[df+j].value = checked(*device,partial.g);
                 s.dq[dq+j].value = checked(*device,partial.c);
             }
+            charge_ready = true;
         } catch (...) {
             // A cache allocation can also fail. Never unwind a worker or
             // leave one running after the caller releases the stage buffers.
@@ -478,6 +515,8 @@ struct OsdiTask : CompactTask<OsdiDevice, node_count+1> {
 
 struct OsdiTeam : CompactTeam<OsdiTask, MIRCH_OSDI_THREADS> {
     bool paired = false;
+    OsdiPrediction prediction;
+    const Entry* last = nullptr;
 };
 
 void bind_osdi(std::shared_ptr<OsdiTeam>& team, const Device& d,
@@ -485,11 +524,15 @@ void bind_osdi(std::shared_ptr<OsdiTeam>& team, const Device& d,
     if (!team) team = std::make_shared<OsdiTeam>();
     auto& t = team->tasks.emplace_back();
     t.device = &d;
+    t.prediction = &team->prediction;
     t.shared = d.osdi.use_count() > 1;
     t.handle = d.osdi;
     t.pins(d,1,d.osdi_start,d.osdi_count);
     t.bind(d,team->pairs,d.osdi->columns.data(),s,df,dq,
-           [&](int row, int col) { return d.osdi->indices[row][col]; });
+           [&](int row, int col) -> OsdiTask::Position {
+               return {d.osdi->indices[row][col],
+                       static_cast<unsigned char>(row), static_cast<unsigned char>(col)};
+           });
 }
 
 void DevicePlan::add_cmg107_charge_scale(Vec& scale, const System* trial) const {
@@ -516,10 +559,18 @@ void DevicePlan::add_cmg107_charge_scale(Vec& scale, const System* trial) const 
     }
 }
 
-void start_osdi(OsdiTeam& team, const Circuit& c) { team.start(c); }
+void start_osdi(OsdiTeam& team, const Circuit& c) {
+    // Taylor remainder is quadratic in voltage motion on smooth
+    // segments. The 10 microvolt cap limits extra corrections.
+    // This heuristic never changes a convergence test.
+    team.prediction.radius = std::min(1e-5, std::sqrt(1e-4*c.opt.atol));
+    team.start(c);
+}
 
 #ifdef MIRCH_BSIM4
 void start_mixed(BsimTeam& bulk, const std::shared_ptr<OsdiTeam>& fin, const Circuit& c) {
+    // Keep mixed circuits on the same physical path regardless of
+    // whether the available CPUs let the two teams share a dispatch.
     fin->paired = bulk.combine(c,fin);
     if (!fin->paired) {
         bulk.start(c);
@@ -528,8 +579,25 @@ void start_mixed(BsimTeam& bulk, const std::shared_ptr<OsdiTeam>& fin, const Cir
 }
 #endif
 
-void evaluate_osdi(OsdiTeam& team, const Vec& x, System& s) {
-    if (!team.paired) team.run(x,s);
+long long DevicePlan::osdi_predictions() const {
+    long long count = 0;
+    if (osdi) for (const auto& task : osdi->tasks) count += task.predicted;
+    return count;
+}
+
+void evaluate_osdi(OsdiTeam& team, const Vec& x, System& s, const System* predictor) {
+    if (team.paired) return;
+    // SDIRK swaps the accepted and trial buffers. A rejected step
+    // leaves the task-local currents at a different point from the
+    // accepted derivatives, so require the most recent full buffer.
+    if (predictor && team.prediction.radius > 0 && team.last && predictor->df.data() == team.last &&
+        predictor->layout == s.layout && predictor->df.size() == s.df.size() &&
+        predictor->dq.size() == s.dq.size())
+        team.prediction.base = predictor;
+    team.last = nullptr;
+    team.run(x,s);
+    if (!team.prediction.base) team.last = s.df.data();
+    team.prediction.base = nullptr;
 }
 
 void collect_osdi(const OsdiTeam& team, size_t index, DeviceOutput& s, Vec* currents) {
@@ -625,25 +693,125 @@ void prepare_osdi(Circuit& circuit) {
     append_private_nodes(circuit, internal);
 }
 
+static void osdi_bias(const Device& d, const Vec& x, const DCNodes* wide,
+                      std::array<int,node_count+1>& pin, Voltages& v) {
+    auto& m = *d.osdi;
+    pin[0] = -1;
+    for (unsigned j = 0; j < terminals; ++j) pin[j+1] = d.pin[j];
+    for (int j = 0; j < d.osdi_count; ++j) pin[terminals+j+1] = d.osdi_start+j;
+    unsigned n = terminals + d.osdi_count;
+    if (wide) {
+        // CMG is isothermal. Subtract the common source in extended
+        // precision before passing binary64 biases to the evaluator.
+        // CMG 107 contact drops and the CMG 111 and PSP noise
+        // auxiliaries are local quantities independent of common mode.
+        for (unsigned j = 1; j <= n; ++j) {
+            bool local = false;
+            if (j > terminals) {
+                const auto& name = m.private_names[j-terminals-1];
+                local = name == "ddrop" || name == "sdrop" || name == "n" || name == "NOI";
+            }
+            v[j] = local ? get(x,pin[j]) : wide->drop(pin[j],d.pin[2]);
+        }
+    } else for (unsigned j = 1; j <= n; ++j) v[j] = get(x,pin[j]);
+}
+
+string osdi_noise_law(const Device& d) {
+    return string("OSDI ") + d.osdi->api.name;
+}
+
+namespace {
+// setup and DC stamp caches can be shared across many biases. Keep the
+// noise variables of each device in private OSDI instance storage. The
+// pinned stateless modules use no Jacobian pointers in load_noise.
+struct OsdiSpectrum {
+    std::shared_ptr<OsdiDevice> device;
+    Block data;
+    Vec densities;
+    double last = 0;
+
+    OsdiSpectrum(const Device& d, Voltages& volts)
+        : device(d.osdi), data(allocate(device->api.instance_size)),
+          densities(device->api.num_noise_src) {
+        const auto& api = device->api;
+        if (densities.empty() || !api.noise_sources || !api.load_noise)
+            throw Error("E_NOISE_MODEL", d.name + " missing OSDI noise routine");
+        std::memcpy(data.get(), device->instance.get(), api.instance_size);
+        OsdiSimInfo info{parameters(), 0, volts.data(), nullptr, nullptr,
+                         CALC_NOISE | ANALYSIS_NOISE | ANALYSIS_AC};
+        Diagnostic log{d.name.c_str()};
+        if (api.eval(&log, data.get(), device->model.get(), &info) || log.failed)
+            throw Error("E_NOISE_MODEL", d.name + " OSDI noise evaluation failed");
+    }
+
+    double sample(unsigned index, double hz) {
+        if (last != hz) {
+            std::fill(densities.begin(), densities.end(), NAN);
+            device->api.load_noise(data.get(), device->model.get(), hz, densities.data());
+            last = hz;
+        }
+        return densities[index];
+    }
+};
+} // namespace
+
+vector<CurrentNoise> osdi_noise(const Device& d, const Vec& bias, const DCNodes* wide) {
+    auto& m = *d.osdi;
+    const auto& api = m.api;
+    std::array<int,node_count+1> pin{};
+    Voltages volts{};
+    osdi_bias(d,bias,wide,pin,volts);
+    auto spectrum = std::make_shared<OsdiSpectrum>(d,volts);
+    auto* map = m.field<uint32_t>(api.node_mapping_offset, api.num_nodes);
+    vector<CurrentNoise> result;
+    for (unsigned k = 0; k < api.num_noise_src; ++k) {
+        const auto& source = api.noise_sources[k];
+        auto [a,b] = source.nodes;
+        if (a >= api.num_nodes || (b != UINT32_MAX && b >= api.num_nodes) || !source.name)
+            throw Error("E_NOISE_MODEL", d.name + " invalid OSDI noise source descriptor");
+        auto p = map[a], n = b == UINT32_MAX ? 0 : map[b];
+        vector<NoiseBranch> paths;
+        if (api.nodes[a].is_flow) {
+            if (!d.model.psp() || b != UINT32_MAX || p != 0)
+                throw Error("E_NOISE_MODEL", d.name + " unsupported OSDI noise flow");
+            // PSP's NOII row is independent of the electrical unknowns
+            // and has unit diagonal (checked by evaluate). Eliminate it
+            // from the noisy system as well. All its KCL contributions,
+            // including the NOI auxiliary circuit, share a single phase.
+            const auto& stamp = m.evaluate(d,volts,false);
+            double diag = stamp.jac[m.indices[0][0]].g;
+            for (unsigned i = 1; i <= terminals + d.osdi_count; ++i) {
+                const auto& partial = stamp.jac[m.indices[i][0]];
+                if (partial.c != 0)
+                    throw Error("E_NOISE_MODEL", d.name + " unexpected dynamic NOII coupling");
+                if (pin[i] >= 0 && partial.g != 0) paths.push_back({pin[i],-1,-partial.g/diag});
+            }
+            if (paths.empty()) throw Error("E_NOISE_MODEL", d.name + " unconnected NOII flow");
+        } else if (pin[p] != pin[n]) {
+            paths.push_back({pin[p],pin[n]});
+        } else continue;
+        // The pinned CMG 111 and PSP Verilog-A sources explicitly multiply
+        // flicker power by sigVds. Undo exactly that orientation sign.
+        // Other negative densities remain errors.
+        string name = source.name;
+        bool oriented = (d.model.level == 111 && name == "1overf") ||
+                        (d.model.psp() && (name == "flicker" || name == "flickeredge"));
+        bool reverse = d.kind == Kind::PMOS ? volts[p] > volts[n] : volts[p] < volts[n];
+        double sign = oriented && reverse ? -1 : 1;
+        // A descriptor may reuse the same label for distinct branches.
+        result.push_back({d.name+"."+name+"["+std::to_string(k)+"]", std::move(paths),
+                          [spectrum,k,sign](double hz) { return sign*spectrum->sample(k,hz); }});
+    }
+    return result;
+}
+
 void stamp_osdi(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents, const DCNodes* wide) {
     if (!d.osdi) fail(d.name + " missing OSDI setup");
     auto& m = *d.osdi;
     std::array<int,node_count+1> pin{};
-    for (unsigned j = 0; j < terminals; ++j) pin[j+1] = d.pin[j];
-    for (int j = 0; j < d.osdi_count; ++j) pin[terminals+j+1] = d.osdi_start+j;
-    unsigned n = terminals + d.osdi_count;
     Voltages v{};
-    if (wide) {
-        // CMG is isothermal. Subtract the common source in extended
-        // precision before passing binary64 biases to the evaluator.
-        // The two explicit CMG 107 contact drops already use a local
-        // reference and must stay unchanged under a common shift.
-        for (unsigned j = 1; j <= n; ++j) {
-            bool drop = d.model.level == 107 && j > terminals &&
-                (m.private_names[j-terminals-1] == "ddrop" || m.private_names[j-terminals-1] == "sdrop");
-            v[j] = drop ? get(x,pin[j]) : wide->drop(pin[j],d.pin[2]);
-        }
-    } else for (unsigned j = 1; j <= n; ++j) v[j] = get(x,pin[j]);
+    osdi_bias(d,x,wide,pin,v);
+    unsigned n = terminals + d.osdi_count;
     auto& e = m.evaluate(d, v, d.osdi.use_count() > 1);
     for (unsigned i = 1; i <= n; ++i) {
         int row = pin[i];

@@ -1,0 +1,14 @@
+* Independent finite difference and AC control slope
+.control
+set ngbehavior=ltpsa
+set numdgt=16
+source tests/switch/vswitch.cir
+dc Vctrl 0 1 .125
+print i(Vd)
+dc Vctrl .499999 .500001 .000002
+print i(Vd)
+ac lin 1 1k 1k
+print i(Vd)
+quit
+.endc
+.end

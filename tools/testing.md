@@ -212,7 +212,9 @@ with a 10 kΩ resistor. Its current is displacement alone. `C(V)` tests
 the native polynomial. It does not exercise a foundry wrapper.
 
 AC uses magnitude at 10 MHz. Noise checks one-sided output PSD there.
-The transient samples a 1 to 2 µA ramp at 10 ns. A separate midpoint
+For the MOS1 triode load with AC-grounded gate, the specified channel
+law predicts 4kT × (2/3) × gm / gds², with gm and gds from the square-law
+DC solution. The transient samples a 1 to 2 µA ramp at 10 ns. A separate midpoint
 integration predicts capacitor voltage. The adjoint checks a DC value and
 its derivative with respect to the series resistance. A `pass` needs a
 successful reply in the right unit within the tolerance in
@@ -226,18 +228,71 @@ working examples.
 
 The optional `--ngspice` path checks BSIM4 and CMG drain voltages with
 ngspice 47. A 10 mV drain estimate starts Newton and is released before
-convergence. The reference uses DC, AC and Gear ramps with 10 ps and
-5 ps limits. The samples at 10 ns must agree within 1e-7 relative.
+convergence. The reference uses DC, AC, the squared output noise
+amplitude density at 10 MHz and Gear ramps with 10 ps and 5 ps limits. The samples at 10 ns must agree within 1e-7 relative.
 The ideal current drive fixes the drain voltage derivative with respect
 to the series resistor at zero. Its DC value still needs the reference.
 Warnings or incomplete reference runs leave these cells unverified.
 Both engines share the compact equations and CMG module. Replay the
-eight checks with the combined build.
+ten checks with the combined build.
 
 ```sh
 python3 tests/scoreboard/check.py out/mirch-models --osdi out/models/bsimcmg.osdi \
     --ngspice out/references/bin/ngspice-47
 ```
+
+## Can a whole design question be answered?
+
+`--boss` runs the selected campaigns in sequence. Give no case names to
+request all nine. The default command without `--boss` still runs the fast
+probe matrix. Start with the offline RF check, then include optional
+inputs explicitly. **Use a trusted process directory** as the SRAM and
+multiplier checks load native OSDI code.
+
+```sh
+python3 tools/scoreboard.py --boss intermod
+python3 tools/scoreboard.py --boss link buck --jobs 4
+python3 tools/scoreboard.py --boss mul4 mul8 --process out/process --method bdf --json
+python3 tools/scoreboard.py --boss --process out/process --jobs 4 \
+    --ngspice out/references/bin/ngspice-47 --tl072 "$path_to_TL072_301" --json >out/workflows.json
+```
+
+| Case | Decision and independent evidence |
+|---|---|
+| `intermod` | [Two-tone LNA rejection](../tests/rf/README.md#test-both-third-order-products-in-a-loaded-lna) at two drive levels, orders 4 and 5 vs settled ngspice spectra |
+| `lna` | [Receiver gain and noise figure](../bench/noise/lna.py) across bias and emitter inductance, with a noisy-load control |
+| `link` | [4 Gb/s coupled link](../bench/line/backplane.py), reflection, rail extrema and sampled eyes vs ngspice |
+| `buck` | [500 kHz converter](../bench/power/buck.py), two line extremes, filter balance and reference checks on the cheapest qualifying parts |
+| `tia` | [TL072 photodiode amplifier](../bench/macromodel/tia.py), bandwidth and glint recovery at three temperatures vs refined ngspice |
+| `ota` | [SKY130 amplifier](../bench/pdk/ota.py), four sizes and moving unity-gain adjoints across three corners vs ngspice with raw wrappers |
+| `sram` | [Four-cell column](../bench/asap7/sram.py), disturbed reads, released writes and idle cells, with ngspice read checks |
+| `mul4`, `mul8` | [Powered multiplier](../bench/pdk/MULTIPLIER.md), integer products plus timing, charge and voltages vs stored Gear results |
+
+`--ngspice` supplies ngspice 47 for `tia`, `ota` and `lna`, and refreshes
+the independent comparisons for `intermod`, `link` and `sram` in memory.
+Without `--ngspice`, the OTA still runs with an `unverified` verdict
+if all requests complete. Without `--tl072`, the TIA looks in the usual
+ngspice examples directory.
+For `--process DIR`, place the [SKY130 cache](../bench/pdk/SKYFAMILY.md)
+at `DIR/cache/sky130`, the [multi-corner kit](../bench/asap7/README.md)
+at `DIR/asap7-corners` and the [ASAP7 TT cells](../examples/asap7/README.md)
+at `DIR/fins`. The CMG 111 `--osdi` option belongs to the probe matrix.
+Multipliers use `trial` unless you supply `--control`, and the executable's
+default integration unless you supply `--method`. The 8-bit run can take
+minutes. `--jobs` sets buck workers. `--full` expands the buck and SRAM grids.
+
+A row passes only when every request was solved, the runner verified the
+measurements, it exited successfully and the solver identity stayed fixed.
+Correctly predicting a failed part can earn a pass. A refusal or numerical
+discrepancy gives `error`, missing comparison evidence gives `unverified`,
+and unavailable prerequisites give `skipped`. Any such row exits 1 after
+the remaining campaigns run. Each runner defines the counted work. For
+example, the LNA counts individual frequency points while the link counts
+a whole ports sweep as one request. Compare times within a row at the
+same controls. Mirch seconds come from the runner's candidate timer.
+Wall seconds include script launch, solving, any live reference runs,
+reading results and checking the binary. `--json` keeps the command,
+diagnostics, numerical errors and original report for each campaign.
 
 ## Cost of an edit
 

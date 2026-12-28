@@ -29,6 +29,17 @@ static Touchstone read(const string& text, const string& path = "fixture.s2p") {
 }
 
 static void import_checks() {
+    // Rounding the first decimal to long double and then to double can
+    // move it to the next bin. Keep samples distinct in either unit.
+    double f = 3320989198.220927;
+    Vec hz{f,std::nextafter(f,infinity)};
+    assert(read(touchstone({50},hz,{{0},{.5}})).hz == hz);
+    assert(read("# GHz S RI\r! line\r3.320989198220927 0 0\r","x.s1p").hz[0] == f);
+    auto packed = read("[Version] 2.1\n# MHz S RI\n[Number of Ports] 1\n"
+                       "[Number of Frequencies] 2\n[Network Data]\n"
+                       "1e-2 0 0 2e+1 .5\n0\n[End]");
+    assert(packed.hz == Vec({1e4,2e7}) && packed.samples[1][0] == .5);
+
     // Explicit phase order in degrees. 1.1 independently normalizes ports.
     auto v1 = read("! before\n# R 50 75 ! GHz S MA by default\r\n"
                    "0  0 0  .25 -180  .5 90  0 0\n"

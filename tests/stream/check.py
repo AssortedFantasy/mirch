@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import client
+
 
 ROOT = Path(__file__).resolve().parents[2]
 MIRCH = Path(sys.argv[1]).absolute()
@@ -43,6 +45,9 @@ again - --experiment bandwidth
     assert abs(complex(*ports["points"][0]["s"][0][0]) + 1j / (2+1j)) < 1e-14
     assert typo["error"]["code"] == missing["error"]["code"] == "E_OPTION"
 
+    invalid, = stream("mixed examples/filter.mi --snapshot --experiment bandwidth --bias\n")
+    assert invalid["error"]["code"] == "E_OPTION"
+
     # Compare every field, including scattering phases, against a fresh solve.
     rows = stream("""link tests/ports/line.cir --ports --port tx,0,50 --port rx,0,50 --linear 250Meg 1G 4
 reversed - --ports --port 0,tx,75 --port rx,0,75 --freq 250Meg
@@ -60,3 +65,4 @@ repeat - --ports --port tx,0,50 --port rx,0,50 --linear 250Meg 1G 4
 
 if __name__ == "__main__":
     main()
+    client.check()

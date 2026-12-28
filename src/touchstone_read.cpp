@@ -111,7 +111,8 @@ struct Reader {
     bool swap_two = true, reading_reference = false;
     enum class Layout { Full, Lower, Upper } layout = Layout::Full;
     enum class Format { MA, RI, DB } format = Format::MA;
-    double scale = 1e9, z = 50;
+    int unit_power = 9;
+    double z = 50;
     Vec fields;
 
     void options(Text line) {
@@ -121,7 +122,7 @@ struct Reader {
             if (word == "hz" || word == "khz" || word == "mhz" || word == "ghz") {
                 if (unit) invalid("Duplicate frequency unit.");
                 unit = true;
-                scale = word == "hz" ? 1 : word == "khz" ? 1e3 : word == "mhz" ? 1e6 : 1e9;
+                unit_power = word == "hz" ? 0 : word == "khz" ? 3 : word == "mhz" ? 6 : 9;
             } else if (word == "s" && !kind) {
                 kind = true;
             } else if (!fmt && (word == "ma" || word == "ri" || word == "db")) {
@@ -199,23 +200,35 @@ struct Reader {
         return a * quarter_phasor(quarter,delta * (std::numbers::pi/180));
     }
 
+    double frequency(Text token) const {
+        // Apply the SI exponent before rounding. Parsing through long
+        // double first can collapse adjacent binary64 frequencies.
+        if (!unit_power) return number(token);
+        auto e = token.find('e');
+        long power = e == Text::npos ? 0 : number<int>(token.substr(e+1));
+        return number(string(token.substr(0,e)) + "e" + std::to_string(power+unit_power));
+    }
+
     void record(Text line) {
         size_t width = layout == Layout::Full ? 2*n*n : n*(n+1);
-        if (data.hz.size() == data.samples.size()) {
-            long double raw = number<long double>(pop(line));
-            double f = double(raw*scale);
-            if (!f && raw) invalid("Frequency below floating-point range.");
-            if (!std::isfinite(f) || f < 0 || (!data.hz.empty() && f <= data.hz.back()))
-                invalid("Expected nonnegative, strictly increasing frequencies. Noise data is unsupported.");
-            data.hz.push_back(f);
-        }
         while (!line.empty()) {
-            if (fields.size() == width) invalid("Unexpected data after S matrix.");
-            fields.push_back(number(pop(line)));
+            if (data.hz.size() == data.samples.size()) {
+                double f = frequency(pop(line));
+                if (f < 0 || (!data.hz.empty() && f <= data.hz.back()))
+                    invalid("Expected nonnegative, strictly increasing frequencies. Noise data is unsupported.");
+                data.hz.push_back(f);
+            }
+            while (!line.empty() && fields.size() < width)
+                fields.push_back(number(pop(line)));
+            // Version 2 counts fields regardless of line breaks. Version 1
+            // starts each frequency on a new line, with no split pairs.
+            if (!version && (!line.empty() || fields.size()%2 || (n <= 2 && fields.size() != width)))
+                invalid("Malformed Touchstone 1.x record. Noise data is unsupported.");
+            if (fields.size() == width) finish_matrix();
         }
-        if (!version && ((fields.size()%2) || (n <= 2 && fields.size() != width)))
-            invalid("Incomplete Touchstone 1.x record. Noise data is unsupported.");
-        if (fields.size() < width) return;
+    }
+
+    void finish_matrix() {
         auto& s = data.samples.emplace_back(n*n);
         size_t k = 0;
         for (size_t i=0; i<n; ++i) {
@@ -264,10 +277,16 @@ Touchstone read_touchstone(std::istream& in, const string& path) {
     size_t row = 0;
     try {
         for (string line; std::getline(in,line);) {
-            ++row;
-            line.resize(std::min(line.size(),line.find('!')));
             lowercase(line);
-            reader.read(trim(line),path);
+            Text rest(line);
+            for (;;) {
+                ++row;
+                auto cr = rest.find('\r');
+                auto item = rest.substr(0,cr);
+                reader.read(trim(item.substr(0,item.find('!'))),path);
+                if (cr == Text::npos || cr+1 == rest.size()) break;
+                rest.remove_prefix(cr+1);
+            }
         }
         if (!in.eof() || in.bad()) invalid("Could not read Touchstone file.");
         return reader.finish();
@@ -276,8 +295,11 @@ Touchstone read_touchstone(std::istream& in, const string& path) {
     }
 }
 
-vector<Phasor> Touchstone::at(double frequency) const {
+vector<Phasor> Touchstone::at(double frequency, const Vec& delays) const {
     if (hz.empty()) invalid("Missing network data.");
+    if (!delays.empty() && (delays.size() != ohms.size() ||
+        std::any_of(delays.begin(),delays.end(),[](double t){return !(t >= 0 && std::isfinite(t));})))
+        invalid("Expected one finite, nonnegative delay per port.");
     auto next = std::lower_bound(hz.begin(),hz.end(),frequency);
     if (next != hz.end() && frequency == *next) return samples[next-hz.begin()];
     if (next == hz.end() || next == hz.begin() || !std::isfinite(frequency))
@@ -288,7 +310,31 @@ vector<Phasor> Touchstone::at(double frequency) const {
     // interpolate magnitude and wrapped phase independently.
     double t = (frequency-hz[i-1])/(hz[i]-hz[i-1]);
     auto s = samples[i-1];
-    for (size_t j=0; j<s.size(); ++j) s[j] = (1-t)*s[j] + t*samples[i][j];
+    if (delays.empty()) {
+        for (size_t j=0; j<s.size(); ++j) s[j] = (1-t)*s[j] + t*samples[i][j];
+        return s;
+    }
+
+    // D S D is also a contraction for diagonal unitary D. Form D for
+    // each endpoint relative to the target plane. Reducing both phases
+    // before subtraction retains small detuning even at large f * delay.
+    auto phase = [&](double f) {
+        vector<Phasor> d;
+        for (double delay : delays) {
+            auto turns = flight_turns(f,delay)-flight_turns(frequency,delay);
+            int quarter = int(std::round(4*turns));
+            double rem = 2*std::numbers::pi_v<long double>*(turns-.25L*quarter);
+            d.push_back(quarter_phasor(quarter,rem));
+        }
+        return d;
+    };
+    auto left = phase(hz[i-1]), right = phase(hz[i]);
+    size_t n = delays.size();
+    for (size_t r=0; r<n; ++r)
+        for (size_t c=0; c<n; ++c) {
+            size_t j = r*n+c;
+            s[j] = (1-t)*s[j]*(left[r]*left[c]) + t*samples[i][j]*(right[r]*right[c]);
+        }
     return s;
 }
 } // namespace mirch

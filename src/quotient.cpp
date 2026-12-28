@@ -354,6 +354,7 @@ bool quotient(const Circuit& c, Circuit& reduced) {
     if (c.devices.size() > std::numeric_limits<int>::max() / 2) return false;
     for (const auto& d : c.devices) {
         if (d.kind == Kind::K) return false; // grouping uses electrical pins only
+        if (d.physics && !d.physics->extra_pins.empty()) return false; // grouping uses d.pin only
         if (d.kind == Kind::C && d.source.wave != Wave::DC) return false;
         if (d.kind == Kind::R || d.kind == Kind::C) {
             if (!(d.value > 0) || !std::isfinite(d.value)) return false;

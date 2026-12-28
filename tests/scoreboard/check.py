@@ -26,7 +26,8 @@ cases = {(c["model"], c["analysis"], c["probe"]): c for c in rows}
 assert len(cases) == len(rows) == 7 * (5*3 + 2)
 assert code == int(any(c["status"] != "pass" for c in rows))
 for key in [("R", "dc", "current"), ("R", "noise", "voltage"), ("VCCS", "tran", "current"),
-            ("MOS1", "ac", "voltage"), ("C", "adjoint", "sense"), ("C", "tran", "voltage")]:
+            ("MOS1", "ac", "voltage"), ("MOS1", "noise", "voltage"),
+            ("C", "adjoint", "sense"), ("C", "tran", "voltage")]:
     assert cases[key]["status"] == "pass", cases[key]
 
 # At one time constant, the 5 mV/tau ramp has moved the node by 5 mV/e.
@@ -63,8 +64,34 @@ if options.ngspice:
         scoreboard.main([*args, "--ngspice", options.ngspice])
     checked = json.loads(out.getvalue())["cases"]
     for model in ("BSIM4", "CMG"):
-        for analysis in ("dc", "ac", "tran", "adjoint"):
+        for analysis in ("dc", "ac", "tran", "noise", "adjoint"):
             key = (model, analysis, "voltage")
             assert cases[key]["status"] == "unverified", cases[key]
             cell, = [c for c in checked if (c["model"], c["analysis"], c["probe"]) == key]
             assert cell["status"] == "pass" and cell["reference"] == "ngspice-47", cell
+
+# One offline decision has deliberately passing and failing designs.
+# A missing optional kit must not terminate later independent questions.
+out = StringIO()
+with redirect_stdout(out):
+    code = scoreboard.main(["--mirch", options.mirch, "--json", "--boss", "sram", "intermod"])
+skipped, rf = json.loads(out.getvalue())["cases"]
+assert code == 1 and skipped["status"] == "skipped" and "--process" in skipped["detail"]
+assert rf["status"] == "pass", rf
+summary = rf["report"]
+assert summary["solved"] == summary["requested"] == 4
+assert summary["rows"]["0.02"]["hb5"]["meets_limit"]
+assert not summary["rows"]["0.04"]["hb5"]["meets_limit"]
+assert rf["wall_s"] >= summary["seconds"] > 0
+grade = scoreboard.boss.grade
+assert grade(dict(summary, solved=3), 0)[0] == "error"
+assert grade(dict(summary, errors=["E_STEP"]), 0)[0] == "error"
+assert grade(dict(summary, verified=False), 0)[0] == "unverified"
+assert grade(summary, 1)[0] == "error"
+for fields in (dict(requested=0, solved=0), dict(solved=True), dict(seconds=float("nan")),
+               dict(errors=""), dict(verified=1)):
+    try:
+        grade(dict(summary, **fields), 0)
+    except ValueError:
+        continue
+    raise AssertionError(fields)

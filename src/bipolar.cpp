@@ -174,6 +174,12 @@ IntrinsicBipolar<J> eval_intrinsic(const Device& d, const Vec& x, const DCNodes*
 
 } // namespace
 
+std::pair<double,double> bipolar_currents(const Device& d, const Vec& x, const DCNodes* wide) {
+    auto result = eval_intrinsic<Jet>(d,x,wide);
+    double area = d.kind == Kind::NPN ? d.value : -d.value;
+    return {area * result.ic.v, area * result.ib.v};
+}
+
 void stamp_bipolar(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents, const DCNodes* wide) {
     auto [c,b,e,sub] = d.pin;
     const auto& m = *d.model.bipolar;

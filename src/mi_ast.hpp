@@ -66,6 +66,7 @@ struct Component : Block {
     SourceSpan source;
 };
 bool intrinsic(const string& type);
+bool model_declaration(const string& type, const vector<Arg>& args);
 struct ComponentLibrary;
 struct ComponentImport {
     string name, path;

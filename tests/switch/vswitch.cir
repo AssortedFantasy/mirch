@@ -1,0 +1,6 @@
+* Smooth switch supplying 1 V / R(Vc)
+Vd d 0 1
+Vctrl c 0 .5 ac 1
+S1 d 0 c 0 sw
+.model sw VSWITCH(ron=1 roff=1e8 von=1 voff=0)
+.end

@@ -1,7 +1,11 @@
 #include "noise.hpp"
+#include "noise_devices.hpp"
+#include "compact_noise.hpp"
+#include "dc.hpp"
 #include "analysis.hpp"
 #include "stamp.hpp"
 #include "noise_gain.hpp"
+#include "physics_models.hpp"
 #include "noise_contour.hpp"
 #include "ac_ports.hpp"
 #include "deck_source.hpp"
@@ -38,12 +42,40 @@ struct Thermal {
     long double psd;
 };
 
+// Signal and source noise must drive the same port. A tap on the
+// private node of a Thevenin pair breaks this equivalence, even when
+// it is only sensed by a controlled source or measurement.
+void check_port(const Circuit& c, const Device& input, const Device& r,
+                const vector<Query>& probes) {
+    int p=input.pin[0], n=input.pin[1], a=r.pin[0], b=r.pin[1];
+    bool parallel=(p==a && n==b) || (p==b && n==a);
+    if (input.kind==Kind::I) {
+        if (!parallel || p==n)
+            throw Error("E_NOISE_SOURCE",r.name+" must be in parallel with "+input.name);
+        return;
+    }
+    int node=(p==a || p==b) ? p : n;
+    if (node<0 || (node!=a && node!=b) || a==b || p==n || parallel)
+        throw Error("E_NOISE_SOURCE",r.name+" must be in series with "+input.name);
+    auto taps=[&](const auto& pins) { return std::find(pins.begin(),pins.end(),node)!=pins.end(); };
+    for (const auto& d:c.devices) {
+        if (&d==&input || &d==&r) continue;
+        if (taps(d.pin) || (d.physics && taps(d.physics->resolved_pins)))
+            throw Error("E_NOISE_SOURCE",d.name+" taps the series junction of "+r.name+" and "+input.name);
+    }
+    for (const auto& q:probes)
+        if (!q.current && (q.index==node || q.negative==node))
+            throw Error("E_NOISE_SOURCE",q.name+" observes the series junction of "+r.name+" and "+input.name);
+}
+
 struct Sources {
     const Device* input = nullptr;
     vector<Thermal> thermal;
     vector<CurrentNoise> extra;
     vector<const Device*> modeled;
     bool biased = false;
+    size_t source_index = std::numeric_limits<size_t>::max();
+    long double source_input_psd = 0;
 
     Sources(const Circuit& c, const NoiseRequest& req, NoiseReport& report) {
         if (c.opt.analysis != Analysis::AC)
@@ -60,6 +92,8 @@ struct Sources {
         for (const auto& name : req.mute_resistors)
             if (!mute.insert(req.key(name)).second)
                 throw Error("E_NOISE", "Duplicate muted resistor " + name);
+        const Device* source=nullptr;
+        auto source_key=req.key(req.source_resistor);
         auto ref = req.key(req.input);
         for (const Device& d : c.devices) {
             switch (d.kind) {
@@ -71,17 +105,22 @@ struct Sources {
                 biased |= d.source.at(0,d.value) != 0;
                 break;
             case Kind::C: case Kind::L: case Kind::G: case Kind::E:
+            case Kind::F: case Kind::H: case Kind::K:
                 break; // ideal storage and noiseless controlled sources
             case Kind::R:
                 if (!mute.empty() && mute.erase(req.key(d.name))) break;
+                if (d.model.noiseless) break;
                 if (!(d.value > 0 && std::isfinite(d.value)))
                     throw Error("E_NOISE", d.name + " needs positive finite resistance");
+                if (!source_key.empty() && req.key(d.name)==source_key) {
+                    source=&d;
+                    source_index=thermal.size();
+                }
                 thermal.push_back({d.pin[0], d.pin[1], 4*1.380649e-23L*report.resistor_kelvin/d.value});
                 report.sources.push_back(d.name);
                 break;
             case Kind::D: case Kind::NMOS: case Kind::PMOS: case Kind::NPN: case Kind::PNP:
-                if (!req.model)
-                    throw Error("E_NOISE_MODEL", d.origin + " " + d.name + " has no noise law");
+            case Kind::Physics:
                 modeled.push_back(&d);
                 biased = true;
                 break;
@@ -94,15 +133,32 @@ struct Sources {
         if (!input) throw Error("E_NOISE_INPUT", "Expected independent input V or I named " + req.input);
         report.input = input->name;
         report.input_unit = input->kind == Kind::I ? "A" : "V";
+        if (!source_key.empty()) {
+            if (!source)
+                throw Error("E_NOISE_SOURCE","Expected an unmuted source resistor named "+req.source_resistor);
+            check_port(c,*input,*source,req.observations.empty() ? c.queries : req.observations);
+            report.source_resistor=source->name;
+            report.source_resistance_ohm=source->value;
+            source_input_psd=4*1.380649e-23L*NoiseReport::noise_reference_kelvin*
+                (input->kind==Kind::V ? source->value : 1.L/source->value);
+        }
     }
 
-    void attach(const Circuit& c, const NoiseRequest& req, const Vec& bias, NoiseReport& report) {
+    void attach(const Circuit& c, const NoiseRequest& req, const Vec& bias, const DCNodes* wide,
+                NoiseReport& report) {
         extra = req.injections;
+        report.device_kelvin = c.opt.temp_c + 273.15;
+        std::set<string> laws;
         for (auto dev : modeled) {
-            auto generators = req.model(*dev,bias);
-            if (generators.empty()) throw Error("E_NOISE_MODEL", dev->name + " has no noise law");
+            string law = "custom";
+            auto generators = req.model ? req.model(*dev,bias)
+                : device_noise(*dev,bias,wide,c.opt.temp_c,report.hz.front(),law,req.junction_shot);
+            if (req.model && generators.empty())
+                throw Error("E_NOISE_MODEL", dev->name + " has no noise law");
+            laws.insert(law);
             for (auto& source : generators) extra.push_back(std::move(source));
         }
+        report.laws.assign(laws.begin(),laws.end());
         if (extra.empty()) return;
         std::unordered_set<string> names;
         for (const auto& name : report.sources) names.insert(req.key(name));
@@ -112,7 +168,7 @@ struct Sources {
             for (const auto& b : s.branches)
                 if (b.positive < -1 || b.positive >= c.nodes || b.negative < -1 ||
                     b.negative >= c.nodes || b.positive == b.negative ||
-                    !std::isfinite(std::abs(b.weight)))
+                    (!b.weight_hz && !std::isfinite(std::abs(b.weight))))
                     throw Error("E_NOISE_SOURCE", s.name + " has an invalid current path");
             report.sources.push_back(s.name);
         }
@@ -129,31 +185,58 @@ struct Sources {
         return h != Complex{} && std::abs(h) <= 128*std::numeric_limits<double>::epsilon()*scale;
     }
 
+    void evaluate(double hz, Vec& densities) {
+        for (size_t k=0;k<extra.size();++k) {
+            auto& gen = extra[k];
+            densities[k] = gen.psd(hz);
+            if (!(densities[k] >= 0 && std::isfinite(densities[k])))
+                throw Error("E_NOISE_SOURCE", gen.name + " requires finite nonnegative PSD");
+            for (auto& path : gen.branches) if (path.weight_hz) {
+                path.weight = path.weight_hz(hz);
+                if (!std::isfinite(std::abs(path.weight)))
+                    throw Error("E_NOISE_SOURCE", gen.name + " requires finite branch weights");
+            }
+        }
+    }
+
     NoisePoint project(const Vec& z, const Vec& densities, bool detail, long double scale,
                        vector<Complex>* amplitudes) const {
         auto current = [&](int p,int n) { return read_ac(z,n) - read_ac(z,p); };
         Complex h = signal(z);
         NoisePoint point;
         point.gain = {represent(h.real(),"Real gain"), represent(h.imag(),"Imaginary gain")};
-        long double total = 0;
+        long double added = 0, source = 0;
         if (amplitudes) amplitudes->clear();
-        auto add = [&](long double psd, Complex transfer) {
+        auto add = [&](long double psd, Complex transfer, bool is_source=false) {
             if (amplitudes) amplitudes->push_back(std::sqrt(psd)*transfer);
             auto s = psd * std::norm(transfer);
             if (detail) point.source_psd.push_back(represent(s,"Source PSD"));
-            total += s;
+            if (is_source) source=s;
+            else added+=s;
         };
-        for (const auto& r : thermal) add(r.psd, current(r.p,r.n));
+        for (size_t i=0;i<thermal.size();++i) {
+            const auto& r=thermal[i];
+            add(r.psd,current(r.p,r.n),i==source_index);
+        }
         for (size_t k=0;k<extra.size();++k) {
             Complex transfer{};
             for (const auto& path : extra[k].branches)
                 transfer += Complex(path.weight)*current(path.positive,path.negative);
             add(densities[k], transfer);
         }
+        long double total=source+added;
         point.output_psd = represent(total,"Output PSD");
         point.uncertain_gain = uncertain(h,scale);
         if (h != Complex{} && !point.uncertain_gain)
             point.input_psd = represent(total/std::norm(h),"Input PSD");
+        // Normalize the added noise to the source at 290 K, even if the
+        // actual bath is hotter or colder. Subtracting the source from
+        // the rounded total would erase a small but real excess.
+        if (source_input_psd && point.input_psd) {
+            auto excess=added/(source_input_psd*std::norm(h));
+            point.figure=NoiseFigure{represent(1+excess,"Noise factor"),
+                represent(10*std::log1p(excess)/std::numbers::ln10_v<long double>,"Noise figure")};
+        }
         return point;
     }
 };
@@ -250,11 +333,21 @@ long double verify(const Circuit& c, double omega, const Query& q, const Vec& z,
         case Kind::E:
             pair(cp,cn,-read_ac(z,d.branch)*static_cast<long double>(d.value));
             [[fallthrough]];
-        case Kind::L: case Kind::V: pair(p,n,read_ac(z,d.branch)); break;
-        case Kind::I: break;
+        case Kind::L: case Kind::V: case Kind::H: pair(p,n,read_ac(z,d.branch)); break;
+        case Kind::I: case Kind::K: case Kind::F: break;
         default:
             // Model derivatives are checked in the original matrix residual.
-            for (int k : d.pin) if (k >= 0) rows[k].linear = false;
+            auto nonlinear = [&](int k) {
+                if (k >= 0 && k < c.nodes) rows[k].linear = false;
+            };
+            for (int k : d.pin) nonlinear(k);
+            for (int i=0;i<d.physics_count;++i) nonlinear(d.physics_start+i);
+#ifdef MIRCH_BSIM4
+            for (int i=0;i<d.bsim_count;++i) nonlinear(d.bsim_start+i);
+#endif
+#ifdef MIRCH_OSDI
+            for (int i=0;i<d.osdi_count;++i) nonlinear(d.osdi_start+i);
+#endif
         }
     }
     for (int k=0;k<c.nodes;++k)
@@ -329,6 +422,12 @@ void integrate(NoiseTrace& trace, const Vec& hz) {
 } // namespace
 
 NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats) {
+#ifdef MIRCH_BSIM4
+    // Some BSIM4 cards add source/drain contacts only for a noise job.
+    // Rebind before DC so every source and transfer uses the same nodes.
+    if (auto bound = rebind_bsim_noise(c,req))
+        return noise_sweep(bound->first,bound->second,stats);
+#endif
     NoiseReport report;
     Sources sources(c,req,report);
     report.hz = req.hz.empty() ? Vec{c.opt.freq} : req.hz;
@@ -360,10 +459,15 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
         t.points.reserve(report.hz.size());
     }
     CrossSpectra cross(req,report);
-    Vec bias = sources.biased ? op(c,stats) : Vec(c.size());
-    sources.attach(c,req,bias,report);
+    DCNodes wide;
+    Vec bias = sources.biased ? op_refined(c,stats,wide) : Vec(c.size());
+    sources.attach(c,req,bias,wide.v.empty() ? nullptr : &wide,report);
     System system;
-    stamp(c,bias,0,system);
+    if (wide.v.empty()) stamp(c,bias,0,system);
+    else {
+        Vec currents;
+        stamp_refined(c,bias,wide,system,currents);
+    }
     retain_ac_reciprocals(c,system);
     stats.method = "noise-adjoint";
     Linear solve;
@@ -403,12 +507,7 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
         }
     };
     for (double f : report.hz) {
-        for (size_t k=0;k<density.size();++k) {
-            const auto& gen = sources.extra[k];
-            density[k] = gen.psd(f);
-            if (!(density[k] >= 0 && std::isfinite(density[k])))
-                throw Error("E_NOISE_SOURCE", gen.name + " requires finite nonnegative PSD");
-        }
+        sources.evaluate(f,density);
         solve_at(f,false);
         cross.append(report,flat);
         if (flat) {
@@ -450,7 +549,7 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
             }
         }
     }
-    report.stability=equilibrium_stability(c);
+    report.stability=equilibrium_stability(c,&system);
     return report;
 }
 } // namespace mirch

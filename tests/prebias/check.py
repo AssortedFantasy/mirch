@@ -166,6 +166,27 @@ def nodeset():
         for name in ["first", "last"]:
             assert abs(value(result, name)-1) < 1e-9
 
+    # Removing the leading idle resistor renumbers both storage nodes.
+    # The disturbance solver must preserve the branch and the hint labels.
+    with tempfile.TemporaryDirectory() as tmp:
+        watch = Path(tmp) / "watch"
+        watch.write_text("q")
+        row = run("--disturb", ".4", "--watch", watch, "-", text="Ridle idle 0 10k\n"+tran)
+        assert row["stats"]["nodeset"] == targets and abs(value(row, "first")-1) < 1e-9
+    charge = run("--stage-charge", "-", text=tran+".measure draw i(Vdd) integral\n")
+    assert abs(value(charge, "last")-1) < 1e-9 and abs(value(charge, "draw")) < 1e-22
+
+    # At either rail gm vanishes. The selected side sees 1 pF in
+    # parallel with the on channel, twice as wide for the high state.
+    ac = text.partition(".op")[0].replace("p w=1u", "p w=2u") + """Itest 0 q 0 ac 1u
+.ac freq=1Meg
+.measure response v(q) mag
+"""
+    for edits, scale in [((), 1), (("lo=.9", "hi=.1"), 2)]:
+        expected = 1e-6/math.hypot(scale*200e-6*.7, math.tau*1e6*1e-12)
+        row = run("-", *edits, text=ac)
+        assert abs(value(row, "response")-expected) < 1e-10, row
+
     # A wrong guess on a source and diode cannot leave either node
     # clamped or add a shunt current to the final KCL.
     diode = """V1 rail 0 1

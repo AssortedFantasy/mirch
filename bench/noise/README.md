@@ -53,8 +53,8 @@ port gives about 2.041 pA/√Hz total referred to that input.
   across the terminals of an existing current source. Its argument is an
   amplitude in A/√Hz. Both options can repeat on distinct names.
 - Ideal capacitors, inductors and independent and controlled sources
-  add no fluctuations of their own. The CLI rejects semiconductor models
-  with `E_NOISE_MODEL`. Transmission lines, compact cascades and
+  add no fluctuations of their own. Models without a specified noise law
+  return `E_NOISE_MODEL`. Transmission lines, compact cascades and
   synchronized replicas return `E_NOISE_UNSUPPORTED`. The experiment
   assumes stationary small-signal operation. Read `stability.status`
   before using a stationary noise budget. Two circuits can give
@@ -93,6 +93,139 @@ changing the samples or quadrature. Check `reference_status` separately
 from `input_status`. A signal null elsewhere in the band can leave
 `reference_input_rms` available when `input_rms` is undefined. At a
 zero or unresolved reference gain the tone metric is null.
+
+## What noise does the receiver add?
+
+```sh
+out/mirch noise bench/noise/lna.cir --input Vin --source-resistor Rs --mute-noise Rload --contributors
+out/mirch noise examples/mi/lna.mi --experiment linear --observe gain \
+    --input Vin --source-resistor Rs --mute-noise Rload --contributors
+```
+
+`--source-resistor` identifies the physical source resistance. Put it in
+series with a voltage input, leaving their shared node untapped, or in
+parallel with a current input. Keep its noise enabled. A noisy external
+load also contributes to the result unless you mute it. Here `Rload` is
+external and `Rt` models the loss of the amplifier's tuned circuit.
+Muting both would understate the amplifier noise.
+
+Each point gives `noise_factor` F and `noise_figure_db` = 10 log₁₀ F.
+Let S be the sum of the output PSDs of all other unmuted processes,
+including injected noise. At signal gain H,
+
+```text
+F = 1 + S / (|H|² N₀)
+N₀ = 4 k T₀ Rs   for a voltage input, V²/Hz
+N₀ = 4 k T₀ / Rs for a current input, A²/Hz
+```
+
+The source reference T₀ is fixed at **290 K**. The ordinary spectra and RMS
+still use the actual resistor bath. A matched attenuator with power loss
+4 at 290 K gives 6.021 dB, or 9.031 dB if you include a 290 K load.
+Check `input_status` for a null or unresolved gain and `stability.status`
+before interpreting the small-signal result. This calculation assumes a
+linear receiver at its DC bias. A large interferer can shift that bias.
+
+Try the [bias and emitter sweep](lna.py).
+
+```sh
+python3 bench/noise/lna.py --ngspice "$REFS/ngspice-47" > out/lna.json
+```
+
+The [example](lna.cir) at 2.4 GHz gives **1.43545 dB** with gain
+6.6661 V/V at 770 mV bias and 2 nH degeneration. Counting the 500 Ω
+load raises the figure to 1.78260 dB. Decreasing the inductor to 0.5 nH
+raises the gain to 11.2997 V/V but also raises the amplifier noise figure
+to 1.50971 dB. These are two point measurements, with no guarantee
+about intermediate frequencies or large-signal operation.
+
+The comparison checks gain, input and output noise amplitudes and noise
+figure at 2.4 and 2.5 GHz. It uses ngspice's output contribution from
+Rs to normalize the other noise to 290 K and checks for stable operation
+in Mirch. Against ngspice 47 all 20 points agreed within 3.76 × 10⁻⁷ dB
+in noise figure and 1.60 × 10⁻⁷ relative in amplitude density on the
+combined build from `e989348`. `seconds` counts the Mirch calls including
+startup and JSON parsing. The ngspice checks run separately.
+
+## Semiconductor sources
+
+Read `noise_laws` in the JSON and use `--contributors` for individual
+sources. The [intrinsic laws](../../src/noise_devices.cpp) use the DC
+bias and `device_kelvin` from the deck. `--kelvin` affects resistors only,
+including the BJT's extrinsic resistors. These are classical SPICE model
+predictions. Macromodel accuracy depends on which noise paths the author
+represented.
+
+For BSIM4, BSIM-CMG and PSP103VA, see the
+[compact noise models and reference checks](../../models/bsim4/README.md#stationary-device-noise).
+These use the linked device equations and their own internal nodes.
+
+| Device | Independent current spectra in A²/Hz |
+|---|---|
+| D | `.id` gives the sum of forward and reverse shot powers for ideal diodes (`n=1`). See below for the net-current approximation and fitted ideality factors. |
+| NPN, PNP | `.ic` and `.ib` give 2q times the absolute intrinsic collector and base currents, each returning to the emitter. RB, RC and RE already appear as individual resistors such as `r(Q1.b)`. No substrate shot source or high-frequency correlation. |
+| NJF, PJF | `.id` gives channel thermal power 4kT × ⅔ × abs(gm). No gate shot source. |
+| NMOS, PMOS level 1 | `.id` uses the same gm law by default. Use `nlev=3` for the long-channel thermal interpolation below. |
+
+An ideal Shockley junction at equilibrium carries two equal, independent
+Poisson currents. The net current vanishes. Their noise powers add to
+`2q × Is × (exp(V/Vt) + 1)`, where Vt = kT/q. At zero bias this is
+`4q × Is = 4kT × G` for differential conductance G = Is/Vt. Both directions
+drive the same two terminals, so `.id` reports their combined power.
+With 1 µA saturation current and a parallel 1 nF capacitor at 300.15 K,
+the [equilibrium check](../../tests/noise/check.py) predicts √(kT/C) =
+2.035686 µV RMS. The sampled sweep spans fourteen decades centered on
+6.153 kHz and gives 2.035690 µV RMS.
+
+`--junction-shot bidirectional` requires every plain D model to have
+`n=1`. A fitted `n` alone cannot specify the microscopic currents.
+Inserting n into the exponential would violate the equilibrium result by
+a factor n in power. `--junction-shot net` selects the SPICE convention
+`2q × abs(I)` for comparison. It gives **zero at zero bias** and can
+underestimate noise near equilibrium. By default ideal D models use
+bidirectional noise, and other D models use the net approximation with
+an explicit limitation in `assumptions`. Neither option alters BJT,
+JFET or compact model sources.
+
+The gm approximation misses the Johnson floor of an on-channel at zero
+drain bias. For MOS1 `nlev=3`, define U as positive overdrive at the
+active source and a = max(0, 1 − abs(Vds)/U). Substitute
+`KP × (W/L) × U × (1+a+a²)/(1+a)` for abs(gm). At zero drain bias this
+gives the full thermal noise of the channel conductance. At cutoff the
+level-one channel contributes zero.
+
+A positive model `kf` enables a separate `.1overf` source. Defaults are
+`kf=0 af=1`. For D, BJT and JFET use `KF × abs(I)^AF / f`, with junction,
+base and drain current respectively. For MOS1 the ngspice 47 conventions
+are
+
+- `nlev=2` (default) or 3 uses `KF × gm² / (W × L × Cox × f^AF)`.
+- `nlev=0` uses `KF × abs(Id)^AF / (L² × Cox × f)`.
+- `nlev=1` replaces L² with W × L.
+
+`noise_cox` is the MOS1 oxide capacitance per unit area in F/m² for
+noise only. The default 3.4531438 × 10⁻⁴ F/m² follows the reference
+100 nm oxide fallback. Storage still uses the explicit CGS and CGD.
+Integrals with active sources use the sampled grid. Check grid
+refinement around resonances and at low frequencies for flicker noise.
+
+For an independent comparison use [ngspice 47](../../docs/references.md).
+Omit `--model` to run the 13 standalone devices. Adding the
+[pinned amplifier](../macromodel/README.md) exercises a photodiode TIA
+with and without a clamp at −40, 27 and 125 °C.
+
+```sh
+python3 bench/noise/devices.py --ngspice /path/to/ngspice-47 --model /path/to/TL072.301
+```
+
+Starting from `e989348`, the revised solver at `eb49ec1` agreed with
+ngspice within 0.68 ppm on the standalone fixtures and 2.15 ppm on the
+TIA in input and output amplitude density. Each case covers 71 points
+from 1 Hz to 10 MHz. The comparison selects `--junction-shot net` to
+match the reference and sets ngspice GMIN to 10⁻¹⁶ S to avoid attributing
+artificial leakage to device current. Agreement checks implementation of
+the assumed laws. It cannot establish that the amplifier model captures
+every physical noise source.
 
 ## Which resistor deserves attention?
 
@@ -151,7 +284,9 @@ The [C++ interface](../../src/noise.hpp) accepts a strictly increasing
 frequency array, observations and independent current processes.
 Each process may drive multiple branches with coherent complex weights.
 Sum their transfers before squaring. A device provider can supply these
-processes from the actual DC bias. An empty law is an error.
+processes from the actual DC bias, overriding the built-in laws.
+An empty override result is an error. An optional `weight_hz` replaces
+a branch's constant weight at each frequency.
 [The tests](../../tests/noise/check.cpp) compare against independent
 forward solves and exercise a synthetic model provider at bias.
 

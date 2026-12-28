@@ -18,7 +18,12 @@ bool damped(const Circuit& c) {
     vector<vector<int>> link(c.nodes+1);
     for (const auto& d:c.devices) {
         switch (d.kind) {
-        case Kind::R: case Kind::V: {
+        case Kind::R:
+            // Contour integration uses all dissipated power. With a
+            // noiseless resistor, retain the source-by-source spectrum.
+            if (d.model.noiseless) return false;
+            [[fallthrough]];
+        case Kind::V: {
             int p=d.pin[0]+1, n=d.pin[1]+1;
             link[p].push_back(n);
             link[n].push_back(p);

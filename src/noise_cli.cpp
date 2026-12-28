@@ -15,9 +15,9 @@
 namespace mirch {
 namespace {
 constexpr auto usage = "usage: mirch --noise --input SOURCE [--band LO_HZ HI_HZ POINTS [--reference HZ]] "
-    "[--kelvin T] [--mute-noise RNAME] [--inject-current-noise INAME A_PER_SQRT_HZ] "
+    "[--source-resistor RNAME] [--kelvin T] [--mute-noise RNAME] [--inject-current-noise INAME A_PER_SQRT_HZ] "
     "[--contributors] [--cross FIRST SECOND] [--sampled] [--mi|--legacy] [--experiment NAME] "
-    "[--ask MEASUREMENT] [--observe NAME] AC_DECK [NAME=VALUE ...]\n"
+    "[--junction-shot bidirectional|net] [--ask MEASUREMENT] [--observe NAME] AC_DECK [NAME=VALUE ...]\n"
     "       mirch noise AC_DECK --difference FIRST SECOND LAG [--difference ...] [--aperture TIME] [--kelvin T]";
 
 void strings(std::ostream& out, const vector<string>& names) {
@@ -35,10 +35,23 @@ int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats, 
         << ",\"spectrum\":\"one_sided\",\"resistor_kelvin\":" << data.resistor_kelvin
         << ",\"muted_resistors\":";
     strings(out,req.mute_resistors);
+    if (!data.laws.empty()) {
+        out << R"(,"device_kelvin":)" << data.device_kelvin << R"(,"noise_laws":)";
+        strings(out,data.laws);
+    }
     write_stability(out,data.stability);
-    out << R"(,"assumptions":["stationary_small_signal","independent_noise_sources"])";
+    out << R"(,"assumptions":["stationary_small_signal","independent_noise_sources")";
+    if (std::any_of(data.laws.begin(), data.laws.end(), [](const string& law) {
+            return law.starts_with("diode_net_current_shot");
+        }))
+        out << R"(,"net_diode_shot_omits_equilibrium_fluctuations")";
+    out << ']';
     out << ",\"source_count\":" << data.sources.size();
     if (data.reference_hz) out << R"(,"reference_hz":)" << *data.reference_hz;
+    if (!data.source_resistor.empty())
+        out << R"(,"source_resistor":)" << json(data.source_resistor)
+            << R"(,"source_resistance_ohm":)" << data.source_resistance_ohm
+            << R"(,"noise_reference_kelvin":)" << NoiseReport::noise_reference_kelvin;
     if (req.contributors) {
         out << ",\"sources\":";
         strings(out,data.sources);
@@ -83,6 +96,12 @@ int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats, 
                 out << ",\"input_psd\":null,\"input_status\":" << json(reason);
                 if (referred=="ok" || p.uncertain_gain) referred=reason;
                 complete=false;
+            }
+            if (!data.source_resistor.empty()) {
+                if (p.figure)
+                    out << R"(,"noise_factor":)" << p.figure->factor
+                        << R"(,"noise_figure_db":)" << p.figure->db;
+                else out << R"(,"noise_factor":null,"noise_figure_db":null)";
             }
             if (req.contributors) {
                 out << ",\"source_output_psd\":[";
@@ -177,7 +196,10 @@ struct NoiseOptions {
         else if (arg=="--cross") request.cross.push_back({next(),next()});
         else if (arg=="--band" && !range) range=std::array{next(),next(),next()};
         else if (arg=="--reference" && !reference) reference=next();
-        else if (arg=="--kelvin" && !kelvin) kelvin=next();
+        else if (arg=="--source-resistor" && request.source_resistor.empty()) {
+            request.source_resistor=next();
+            if (request.source_resistor.empty()) throw Error("E_OPTION","Expected a source resistor name.");
+        } else if (arg=="--kelvin" && !kelvin) kelvin=next();
         else if (arg=="--aperture" && !aperture) aperture=next();
         else if (arg=="--mute-noise") request.mute_resistors.push_back(next());
         else if (arg=="--inject-current-noise") {
@@ -185,15 +207,23 @@ struct NoiseOptions {
             extra.emplace_back(name,next());
         } else if (arg=="--contributors" && !request.contributors) request.contributors=true;
         else if (arg=="--sampled" && !request.sampled_only) request.sampled_only=true;
-        else return false;
+        else if (arg=="--junction-shot" && request.junction_shot == JunctionShot::Auto) {
+            string mode = next();
+            if (mode == "bidirectional") request.junction_shot = JunctionShot::Bidirectional;
+            else if (mode == "net") request.junction_shot = JunctionShot::Net;
+            else throw Error("E_OPTION","Expected --junction-shot bidirectional or net.");
+        } else return false;
         return true;
     }
 
     void validate() const {
         if (request.input.empty() && pairs.empty()) throw Error("E_OPTION",usage);
+        if (!pairs.empty() && request.junction_shot != JunctionShot::Auto)
+            throw Error("E_OPTION","--junction-shot is for spectral noise only.");
         if (pairs.empty() && aperture) throw Error("E_OPTION","--aperture requires --difference.");
         if (!pairs.empty() && (!request.input.empty() || range || reference || !observations.empty() ||
             !request.cross.empty() || !request.mute_resistors.empty() || request.contributors ||
+            !request.source_resistor.empty() ||
             request.sampled_only || !extra.empty()))
             throw Error("E_OPTION","Use --difference separately from spectral noise options.");
     }

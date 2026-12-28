@@ -5,22 +5,9 @@ import re
 from .gain import Gain, expand
 from .hierarchy import Hierarchy
 from .models import declare
+from .source import Statement, _code, inventory, lines, looks_like_library
 from .standalone import analysis, measurement
 from .values import compact
-
-
-@dataclass
-class Statement:
-    line: int
-    end_line: int
-    text: str
-    scope: str = "deck"
-    kind: str = "unknown"
-    status: str = "blocked"
-    detail: str = ""
-
-    def mark(self, kind, status, detail):
-        self.kind, self.status, self.detail = kind, status, detail
 
 
 @dataclass
@@ -41,46 +28,25 @@ class Plan:
     jobs: list[Job]
     issues: list[str]
     status: str
+    library: bool
+    fragment: str | None = None
 
     def native(self, job_id=None):
-        """Return one reviewed standalone recipe. Refuse any incomplete plan."""
+        """Return a reviewed job or library. Refuse any incomplete plan."""
         if self.status != "ready":
-            problem = next((f"line {s.line} {s.detail}" for s in self.statements
+            problem = next((f"line {s.location()} {s.detail}" for s in self.statements
                             if s.status in ("blocked", "unhandled")), None)
             raise ValueError(problem or self.issues[0])
+        if self.library:
+            if job_id not in (None, "LIB"):
+                raise ValueError("use --emit LIB for a library with no analysis")
+            return self.fragment
         if job_id is None and len(self.jobs) == 1:
             return self.jobs[0].native
         for job in self.jobs:
             if job.id == job_id:
                 return job.native
         raise ValueError("choose a job from " + ", ".join(j.id for j in self.jobs))
-
-
-def _lines(text):
-    rows = text.replace("\r\n", "\n").split("\n")
-    title = rows[0]
-    statements = []
-    i = 1
-    while i < len(rows):
-        start = i
-        code = rows[i].strip(" \t")
-        i += 1
-        if not code or code.startswith("*"):
-            continue
-        if not code.startswith((";", "//", "$")):
-            while i < len(rows) and rows[i].lstrip(" \t").startswith("+"):
-                i += 1
-        statements.append(Statement(start + 1, i, "\n".join(rows[start:i])))
-    return title, statements
-
-
-def _code(row):
-    # Keep the original lines for review. Strip deck comments before joining
-    # continuations. Quoted or dynamic expressions never translate.
-    lines = [re.split(r";|//|(?<!\S)\$", line, 1)[0].strip()
-             for line in row.text.split("\n")]
-    return " ".join([lines[0]] + [s[1:].strip() for s in lines[1:]]).strip()
-
 
 
 _ANALYSES = {".op", ".tran", ".ac", ".dc", ".noise", ".tf", ".pz", ".disto", ".sens", ".sp", ".pss"}
@@ -91,14 +57,17 @@ def _classify(row, hierarchy, jobs, specs, models):
     code = _code(row)
     words = code.split()
     command = words[0].lower()
+    if hierarchy.current.name:
+        row.scope = f"subckt {hierarchy.current.name}"
     if not command.startswith(".") or command in (".param", ".subckt", ".model", ".tran", ".ac"):
         code = compact(code)
         words = code.split()
-    if hierarchy.classify(row, code, command):
-        return
     if command in (".include", ".inc", ".lib", ".hdl", ".pre_osdi"):
         row.mark("dependency", "blocked", "External dependency left unopened. Review its contents separately.")
-    elif command in _ANALYSES:
+        return
+    if hierarchy.classify(row, code, command):
+        return
+    if command in _ANALYSES:
         job = Job(f"J{len(jobs) + 1}", row.line, command[1:])
         jobs.append(job)
         row.kind = "analysis"
@@ -171,14 +140,19 @@ def _defaults(circuit, job):
             job.observations.append(f".measure branch_{name} i({name})")
 
 
-def plan(text: str) -> Plan:
-    """Inventory one complete file. Never follow includes or enter control code."""
-    title, rows = _lines(text)
+def plan(text: str, *, library: bool | None = None, includes: dict[str, str] | None = None) -> Plan:
+    """Inventory a deck or declaration library, using only supplied text."""
+    title, original = lines(text, titled=not library)
+    if library is None:
+        library = looks_like_library(title, original)
+    bindings = dict(includes or {})
+    rows = []
     control = ended = False
     hierarchy = Hierarchy()
     circuit = hierarchy.root.circuit
     jobs, specs, issues, models = [], {}, [], {}
-    for row in rows:
+    for row in inventory(original, hierarchy, bindings, issues):
+        rows.append(row)
         code = _code(row)
         words = code.split()
         command = words[0].lower() if words else ""
@@ -193,14 +167,18 @@ def plan(text: str) -> Plan:
             row.mark("comment", "metadata", "Comment.")
         elif not code or not row.text.isascii() or any(ord(c) < 32 and c not in "\t\n" for c in row.text):
             row.mark("unknown", "blocked", "Review non-ASCII, control characters or an empty continuation.")
+        elif row.source and command in _ANALYSES | _OUTPUTS | {".end"}:
+            row.mark("directive", "blocked", "Keep analyses, outputs and .end in the main input.")
         elif code.lower() == ".end":
             ended = True
-            row.mark("end", "metadata", "End of standalone deck.")
+            row.mark("end", "metadata", "End of input.")
         else:
             try:
                 _classify(row, hierarchy, jobs, specs, models)
             except ValueError as exc:
                 row.status, row.detail = "blocked", str(exc)
+    if bindings:
+        issues.append(f"Unused include bindings: {sorted(bindings)!r}. Match literal .include names.")
     if hierarchy.current.name:
         issues.append(f"Expected .ends {hierarchy.current.name} before .end.")
     hierarchy.validate()
@@ -213,16 +191,22 @@ def plan(text: str) -> Plan:
                 row.status, row.detail = "blocked", str(exc)
     if control:
         issues.append("Unclosed .control block.")
-    if not ended:
-        issues.append("Expected .end at the end of a complete standalone deck.")
-    if not jobs:
-        issues.append("No standalone analysis. A library or fragment needs a separate experiment.")
-    if len(jobs) != len({j.analysis for j in jobs}):
-        issues.append("Repeated analysis types need explicit job and output bindings.")
-    if not circuit.devices:
-        issues.append("No directly translatable devices.")
-    elif "0" not in circuit.nodes:
-        issues.append("No explicit ground 0 in the translated devices.")
+    if library:
+        if not hierarchy.scopes and not hierarchy.root.models:
+            issues.append("A library needs at least one .subckt or .model.")
+        if jobs or circuit.devices or models:
+            issues.append("Use a standalone deck for top-level devices, analyses and XSPICE gain models.")
+    else:
+        if not ended:
+            issues.append("Expected .end at the end of a complete standalone deck.")
+        if not jobs:
+            issues.append("No standalone analysis. Use --library for definitions without a title or analysis.")
+        if len(jobs) != len({j.analysis for j in jobs}):
+            issues.append("Repeated analysis types need explicit job and output bindings.")
+        if not circuit.devices:
+            issues.append("No directly translatable devices.")
+        elif "0" not in circuit.nodes:
+            issues.append("No explicit ground 0 in the translated devices.")
     for row in rows:
         if row.kind == "output":
             try:
@@ -235,13 +219,16 @@ def plan(text: str) -> Plan:
         status = "partial"
     else:
         status = "ready"
+    result = Plan(title, rows, jobs, issues, status, library)
     for job in jobs:
         job.status = status
-        if status == "ready":
+    if status == "ready":
+        cards = [r.detail for r in rows if r.kind in ("device", "parameter", "instance", "subcircuit")
+                 or (r.kind == "model" and r.detail.startswith(".model "))]
+        if library:
+            result.fragment = "\n".join(cards) + "\n"
+        for job in jobs:
             if not job.observations:
                 _defaults(circuit, job)
-            cards = [r.detail for r in rows if r.kind in ("device", "parameter", "instance", "subcircuit")
-                     or (r.kind == "model" and r.detail.startswith(".model "))]
-            cards.extend([specs[job.id][0], *job.observations, ".end"])
-            job.native = "\n".join(cards) + "\n"
-    return Plan(title, rows, jobs, issues, status)
+            job.native = "\n".join([*cards, specs[job.id][0], *job.observations, ".end"]) + "\n"
+    return result

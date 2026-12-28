@@ -10,9 +10,11 @@ python3 -m tools.import_spice examples/import_spice/sensor.cir --emit J1
 
 The first command shows the title, intended standalone analyses, line numbers,
 original statements and proposed interpretations. The second prints a native
-deck. Nothing in the input runs. The reader opens only the named file or
-standard input with `-`. It never looks up a library, includes another file,
-invokes ngspice, runs a shell command, or writes a requested output file.
+deck. Nothing in the input runs. The reader opens only the named file
+(or standard input with `-`) and any files **you** supply with
+[`--include`](#inspect-a-part-or-package). It never searches directories,
+opens a path from the input, invokes ngspice, runs a shell command, or
+writes a requested output file.
 
 If the file has a control block, **stop at the inventory**. Its lines remain
 inert. Work out which parameter changes, analyses and outputs you want.
@@ -27,9 +29,47 @@ incomplete plan or missing job. Usage and input errors exit 2.
 
 | Plan | Meaning |
 | --- | --- |
-| `ready` | Each standalone job can be inspected by its ID. |
+| `ready` | Inspect a standalone job by ID, or a library with `--emit LIB`. |
 | `partial` | There is an untranslated output request. No deck can be emitted. |
 | `blocked` | The circuit, analysis or file contents need review. No deck can be emitted. |
+
+## Inspect a part or package
+
+A library provides definitions without inventing a circuit or analysis.
+With the [pinned part files](../../bench/macromodel/README.md) available,
+set `parts` to their directory and inspect the translated definitions.
+
+```sh
+parts=out/model-sources/ngspice/examples/optran/models
+out/mirch import "$parts/TL072.301"
+out/mirch import "$parts/TL072.301" --emit LIB
+out/mirch import "$parts/TL072-dual.lib" --include "TL072.301=$parts/TL072.301" --emit LIB
+```
+
+Use `--library` for an untitled file starting with a declaration on line 1.
+`--emit LIB` implies it. A file beginning with a blank or `*` comment
+line whose first and last statements are `.subckt` and `.ends` is also
+recognized automatically. JSON reports `library: true`, no jobs, and a
+`fragment` only when ready. Inspect the pin order and local models.
+Use the fragment inside a native circuit with an explicit experiment.
+
+For an exact `.include NAME` or `.inc NAME`, supply
+`--include NAME=FILE` once per distinct input. Names are literal and
+case-sensitive. Each binding expands in place once, including within a
+package. Unused or repeated bindings, unbalanced definitions, controls
+and analyses inside supplied files block emission. A statement's
+`source` names the binding and its line numbers are local to that input.
+In Python pass the same data as text. No file is opened by `plan`.
+
+```python
+from pathlib import Path
+from tools.import_spice import plan
+
+parts = Path("out/model-sources/ngspice/examples/optran/models")
+package = plan((parts / "TL072-dual.lib").read_text(), library=True,
+               includes={"TL072.301": (parts / "TL072.301").read_text()})
+print(package.native("LIB"))
+```
 
 ## Run an experiment from Python
 
@@ -183,10 +223,10 @@ startup-file configuration or dialect detection.
   global in Mirch. The planner blocks this ambiguity. Declare a formal
   and pass the intended value explicitly. Spell ground as `0`.
 - Diodes and [level 1 NJF and PJF](../../docs/native.md#local-models-and-junction-fets)
-  use global or local model cards. Declare a model in the same definition
-  as its devices or at deck level. Separate calls can have distinct local
-  parameters. A caller's model that would hide a free name in the callee
-  blocks translation. D accepts `IS N EG XTI TNOM`. J also accepts
+  use global or local model cards. A nested definition sees its enclosing
+  declarations. Separate calls can have distinct local parameters. A model
+  in an unrelated caller that would override this lookup blocks translation.
+  D accepts `IS N EG XTI TNOM`. J also accepts
   `LEVEL VTO BETA LAMBDA CGS CGD PB FC TCV BEX` and a positive positional
   area on the device. Other fields need review including series resistance.
 - A standard XSPICE `gain` model with voltage ports (bare nodes, `%v node`,

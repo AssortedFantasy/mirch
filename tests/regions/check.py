@@ -220,10 +220,10 @@ Rload out bus 1k
 .measure early v(out,ref) at=1f
 .measure trip v(out,ref) rise=1 level=500u
 .measure late v(out,ref) at=100n
-""", "incomplete")
+""")
 assert jump["stats"]["method"] == "sdirk2"
-assert jump["results"]["early"]["status"] == "unresolved_jump"
-assert jump["results"]["trip"]["status"] == "uncertain_crossing"
+near(jump, "early", .001, 1e-12)
+near(jump, "trip", 0, 0)
 near(jump, "late", .001, 1e-12)
 
 # Deliberately exceed the common-mode range of a long double. The

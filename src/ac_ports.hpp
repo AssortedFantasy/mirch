@@ -25,7 +25,9 @@ struct AcSweep {
     // Node to local AC voltage origin, -1 for ground. Empty if all grounded.
     vector<int> reference;
     System derivatives;
-    Vec differential; // requested voltage-dependent capacitances at this bias, by device
+    // Small-signal coefficients of requested device currents at this bias.
+    struct ProbeLaw { double terminal = 0, control = 0; };
+    vector<ProbeLaw> differential;
     Entries matrix;
     std::unique_ptr<Linear> factor;
     // Return the number of complex unknowns, including line and ladder

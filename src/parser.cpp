@@ -1,9 +1,10 @@
+#include "vswitch.hpp"
 #include "stamp.hpp"
 #include "bipolar_input.hpp"
 #include "cascade_input.hpp"
 #include "compiled_plan.hpp"
 #include "physics_models.hpp"
-#include "threshold.hpp"
+#include "threshold_shift.hpp"
 #ifdef MIRCH_OSDI
 #include "osdi_input.hpp"
 #endif
@@ -37,6 +38,13 @@
 #include <unordered_set>
 
 namespace mirch {
+
+double DCSweep::at(int index) const {
+    if (!index) return start;
+    if (index == count-1) return stop;
+    return std::fma(index,step,start);
+}
+
 namespace {
 namespace fs = std::filesystem;
 using namespace input;
@@ -76,7 +84,7 @@ struct Deck {
             return;
         }
         if (devices.empty() && cascades.empty()) fail(path + " has no devices", "E_DECK");
-        if (analyses.empty()) fail(path + " requires .tran, .ac, .hb or .op", "E_ANALYSIS");
+        if (analyses.empty()) fail(path + " requires .tran, .ac, .hb, .op or .dc", "E_ANALYSIS");
         if (analyses.size() != 1)
             fail(analyses[1].origin() + " expected one analysis per deck", "E_ANALYSIS");
     }
@@ -229,7 +237,7 @@ struct Deck {
                     else if (keyword == ".measure") queries.push_back(line);
                     else if (keyword == ".cascade" || keyword == ".tap" || keyword == ".edit")
                         cascades.push_back(line);
-                    else if (keyword == ".tran" || keyword == ".ac" || keyword == ".hb" || keyword == ".op")
+                    else if (keyword == ".tran" || keyword == ".ac" || keyword == ".hb" || keyword == ".op" || keyword == ".dc")
                         analyses.push_back(line);
                     else if (keyword == ".control")
                         fail("Mirch does not execute .control blocks. Declare the analysis and measurements "
@@ -314,7 +322,7 @@ struct Observations {
             }
             auto it = instances.find(key);
             if (it == instances.end()) fail("unknown device " + string(pin), "E_PROBE");
-            if (!bind_current(q,c,it->second,c.opt.analysis))
+            if (!bind_current(q,c,it->second,c.opt.analysis == Analysis::DC ? Analysis::Op : c.opt.analysis))
                 fail("current through " + string(pin) + " requires a solved branch, R, fixed C, C(V) or G "
                      "in .ac, .op or .tran, I, F or an ordinary diode in .op or .tran, "
                      "or a MOS drain in .op", "E_PROBE");
@@ -341,7 +349,7 @@ struct Observations {
         q.probe += ")";
         in.require(')');
 
-        if (c.opt.analysis == Analysis::Op) return;
+        if (c.opt.analysis == Analysis::Op || c.opt.analysis == Analysis::DC) return;
         if (c.opt.analysis == Analysis::AC || c.opt.analysis == Analysis::HB) {
             auto mode = lower(in.word());
             if (mode == "real") q.metric = Metric::Real;
@@ -451,6 +459,7 @@ struct CardBinding {
     size_t device_index = 0;
     Map<Param> params;
     Map<double> overrides;
+    string method_override;
     CardTable local;
     const CardTable* table = &local;
     bool reading_cards = false;
@@ -459,6 +468,11 @@ struct CardBinding {
         for (const auto& [name, val] : set) {
             if (name.empty() || val.empty()) fail("expected NAME=VALUE", "E_OVERRIDE");
             try {
+                if (lower(name) == "tran.method") {
+                    if (!method_override.empty()) fail("duplicate override", "E_OVERRIDE");
+                    method_override = lower(val);
+                    continue;
+                }
                 if (!overrides.emplace(lower(name), literal(val, legacy)).second)
                     fail("duplicate override", "E_OVERRIDE");
             } catch (const Error& e) {
@@ -556,6 +570,47 @@ struct CardBinding {
                 pd->exposed_params = {{"is", 0}, {"rth", 4}, {"cth", 5}};
                 m.physics_model = std::move(pd);
             } else m.set_diode(diode);
+        } else if (type == "res") {
+            kind = Kind::R;
+            if (field(fields, "tce", 0) != 0)
+                fail("RES requires TCE=0 for a fixed resistance", "E_MODEL");
+            if (auto temp = fields.take("t_abs"); !temp.empty()) {
+                if (value(temp) != -273.15)
+                    fail("RES supports T_ABS=-273.15 for zero noise or omit T_ABS for ambient", "E_MODEL");
+                m.noiseless = true;
+            }
+        } else if (type == "vswitch") {
+            kind = Kind::Physics;
+            const auto& law = vswitch_model();
+            auto data = std::make_shared<PhysicsDeviceData>();
+            data->model = &law;
+            data->model_name = m.name;
+            data->params.resize(law.params.size());
+            for (int i=0; i<law.temp_k_param; ++i) {
+                const auto& p = law.params[i];
+                double v = field(fields,p.name,p.default_value);
+                if (p.positive && (!(v > 0) || !std::isfinite(1/v)))
+                    fail(p.name + " needs a positive finite resistance and conductance", "E_RANGE");
+                data->params[i] = v;
+                data->exposed_params.emplace_back(p.name,i);
+            }
+            double span = data->params[2]-data->params[3];
+            if (!std::isfinite(span) || !std::isfinite(1/span))
+                fail("VSWITCH needs distinct, resolvable VON and VOFF", "E_RANGE");
+            m.physics_model = std::move(data);
+        } else if (type == "sw" || type == "csw") {
+            kind = Kind::Switch;
+            const bool current = type == "csw";
+            const double ron = positive(field(fields, "ron", 1), "ron");
+            const double roff = positive(field(fields, "roff", 1e12), "roff");
+            const double center = field(fields, current ? "it" : "vt", 0);
+            const double half = field(fields, current ? "ih" : "vh", 0);
+            if (half < 0) fail("switch hysteresis must be nonnegative", "E_RANGE");
+            if (!std::isfinite(1/ron) || !std::isfinite(1/roff) ||
+                !std::isfinite(center-half) || !std::isfinite(center+half) ||
+                (half > 0 && center-half == center+half))
+                fail("unresolved switch conductance or threshold", "E_RANGE");
+            m.relay = std::make_shared<SwitchCard>(ron, roff, center-half, center+half, current);
         } else if (type == "njf" || type == "pjf") {
             kind = Kind::Physics;
             if (field(fields,"level",1) != 1)
@@ -679,6 +734,22 @@ struct CardBinding {
 #endif
             } else fail("unsupported MOS level " + std::to_string(m.level), "E_MODEL");
         } else fail("unsupported model type " + type, "E_MODEL");
+        const bool mos1 = (kind == Kind::NMOS || kind == Kind::PMOS) && m.level == 1;
+        const bool jfet = type == "njf" || type == "pjf";
+        if (mos1 || jfet || m.bipolar || (kind == Kind::D && !m.physics_model)) {
+            NoiseCard noise;
+            noise.kf = field(fields, "kf", noise.kf);
+            noise.af = field(fields, "af", noise.af);
+            if (noise.kf < 0 || noise.af < 0) fail("kf and af must be nonnegative", "E_RANGE");
+            if (mos1) {
+                noise.cox = positive(field(fields, "noise_cox", noise.cox), "noise_cox");
+                double nlev = field(fields, "nlev", noise.nlev);
+                if (nlev < 0 || nlev > 3 || nlev != int(nlev))
+                    fail("MOS1 nlev must be 0, 1, 2 or 3", "E_RANGE");
+                noise.nlev = int(nlev);
+            }
+            if (noise != NoiseCard{}) m.set_basic({m.diode(), noise});
+        }
         fields.finish();
         auto& cards = scoped ? scoped->cards : local.cards;
         auto [it, added] = cards.emplace(lower(m.name), std::pair{kind, m});
@@ -760,13 +831,52 @@ struct Binding : CardBinding {
     vector<PendingPair> pairs;
     vector<std::pair<size_t,string>> controls;
     ThermalCases thermal_cases;
+    BehaviorMap behaviors;
+
+    string sweep_source;
+
+    void dc_grid(Cursor& in) {
+        c.opt.analysis = Analysis::DC;
+        sweep_source = lower(in.name());
+        if (overrides.contains(sweep_source + ".dc"))
+            fail("cannot override a source swept by .dc", "E_OVERRIDE");
+        auto& grid = c.sweep;
+        grid.start = value(in.word());
+        grid.stop = value(in.word());
+        grid.step = value(in.word());
+        if (!grid.step || (grid.stop != grid.start && (grid.stop > grid.start) != (grid.step > 0)))
+            fail(".dc requires a nonzero step toward the stop value", "E_RANGE");
+        // A closed grid makes a missing endpoint explicit. Allow for
+        // roundoff in all three literals, including offset cancellation.
+        auto span = (long double)grid.stop - grid.start;
+        auto n = std::round(span/grid.step);
+        if (!(n >= 0 && n < 100000))
+            fail(".dc supports at most 100000 points", "E_RANGE");
+        auto scale = std::max({std::abs(span),std::abs((long double)grid.start),
+                               std::abs((long double)grid.stop)});
+        auto tolerance = std::min(8*std::numeric_limits<double>::epsilon()*scale,
+                                  1e-6L*std::abs(grid.step));
+        if (std::abs(n*grid.step - span) > tolerance || (!n && span))
+            fail(".dc step must divide the interval into a whole number of steps", "E_RANGE");
+        grid.count = int(n)+1;
+        double last = grid.start;
+        for (int i=1; i<grid.count; ++i) {
+            double next = grid.at(i);
+            if (!std::isfinite(next) || (grid.step > 0 ? next <= last : next >= last))
+                fail(".dc points must be distinct and finite. Increase the step.", "E_RANGE");
+            last = next;
+        }
+    }
 
     void analysis(Cursor& in) {
         auto kind = lower(in.word());
         auto& o = c.opt;
-        Fields fields(in);
+        if (!method_override.empty() && kind != ".tran")
+            fail("tran.method requires .tran", "E_OVERRIDE");
         if (!deck.prebias.empty() && kind != ".tran")
             fail(".prebias requires .tran init=prebias", "E_IC");
+        if (kind == ".dc") return dc_grid(in);
+        Fields fields(in);
         if (kind == ".tran") {
             o.analysis = Analysis::Tran;
             o.stop = positive(value(fields.take("to", true)), "to");
@@ -774,6 +884,13 @@ struct Binding : CardBinding {
             o.rtol = positive(replace("tran.rtol", field(fields, "rtol", o.rtol)), "rtol");
             o.atol = positive(replace("tran.atol", field(fields, "atol", o.atol)), "atol");
             o.maxsteps = count(field(fields, "maxsteps", o.maxsteps), "maxsteps");
+            auto method = lower(fields.take("method"));
+            if (!method.empty() && method != "bdf" && method != "auto")
+                fail("expected method=bdf or method=auto", "E_OPTION");
+            if (!method_override.empty()) method = method_override;
+            if (method == "bdf") o.bdf = true;
+            else if (!method.empty() && method != "auto")
+                fail("expected tran.method=bdf or tran.method=auto", "E_OVERRIDE");
             auto init = lower(fields.take("init"));
             if (init == "prebias" && deck.prebias.empty())
                 fail("init=prebias requires .prebias v(node)=volts current_ramp=seconds", "E_IC");
@@ -904,8 +1021,23 @@ struct Binding : CardBinding {
             d.value = replace(key + ".k", value(in.word(),0,"k"));
             return;
         }
-        bool four = tag == 'm' || tag == 'e' || tag == 'g' || tag == 't';
-        if (View("rclvidmegtqfhj").find(tag) == View::npos)
+        if (behavioral(tag, in)) {
+            auto law = deck.hierarchy ? std::move(behaviors.scoped.at(device_index)) :
+                behaviors.read(tag,in, [](View pin) { return string(pin); },
+                               [&](View token) { return value(token); });
+            in.text = {};
+            d.kind = Kind::Physics;
+            d.physics = std::move(law.data);
+            for (size_t i = 0; i < law.pins.size(); ++i) {
+                int p = node(law.pins[i]);
+                if (i < d.pin.size()) d.pin[i] = p;
+                else d.physics->extra_pins.push_back(p);
+            }
+            has_physics = true;
+            return;
+        }
+        bool four = tag == 'm' || tag == 'e' || tag == 'g' || tag == 't' || tag == 's';
+        if (View("rclvidmegtqfhjsw").find(tag) == View::npos)
             fail("unsupported device " + d.name, "E_DEVICE");
         int pins = four ? 4 : (tag == 'q' || tag == 'j') ? 3 : 2;
         for (int i = 0; i < pins; ++i) d.pin[i] = node(in.name());
@@ -984,12 +1116,21 @@ struct Binding : CardBinding {
                 break;
             }
             if (tag == 'r' && !look.empty()) {
-                auto r = positive(replace(key + ".r", value(in.word())), d.name);
-                thermal_resistor(in, d, r, [&](const string& field, View token, double fallback) {
-                    return replace(key + "." + field, token.empty() ? fallback : value(token));
-                });
-                has_physics = true;
-                break;
+                // R p n value rth=... or R p n model value.
+                look.word();
+                if (look.eat('=')) {
+                    auto r = positive(replace(key + ".r", value(in.word())), d.name);
+                    thermal_resistor(in, d, r, [&](const string& field, View token, double fallback) {
+                        return replace(key + "." + field, token.empty() ? fallback : value(token));
+                    });
+                    has_physics = true;
+                    break;
+                }
+                auto name = lower(in.name());
+                auto card = lookup(line.scope, name);
+                if (!card || card->first != Kind::R)
+                    fail(d.name + " needs a RES model, got " + name, "E_MODEL");
+                d.model = card->second;
             }
             d.kind = tag == 'r' ? Kind::R : tag == 'c' ? Kind::C : Kind::L;
             d.value = positive(replace(key + "." + tag, value(in.word(), 0, View(&tag, 1))), d.name);
@@ -1023,6 +1164,34 @@ struct Binding : CardBinding {
             d.kind = tag == 'g' ? Kind::G : Kind::E;
             d.value = value(in.word());
             break;
+        case 's': case 'w': {
+            const bool current = tag == 'w';
+            if (current) controls.emplace_back(device_index, string(line.scope) + string(in.name()));
+            auto name = lower(in.name());
+            auto card = lookup(line.scope, name);
+            if (!current && card && card->second.physics_model &&
+                card->second.physics_model->model == &vswitch_model()) {
+                d.kind = Kind::Physics;
+                d.model = card->second;
+                d.physics = std::make_shared<PhysicsDeviceData>(*d.model.physics_model);
+                has_physics = true;
+                if (!in.empty()) fail(d.name + " VSWITCH has no initial state", "E_IC");
+                break;
+            }
+            if (!card || !card->second.relay || card->second.relay->current != current)
+                fail(d.name + (current ? " needs a CSW model, got " : " needs an SW or VSWITCH model, got ") +
+                     name, "E_MODEL");
+            d.kind = Kind::Switch;
+            d.model = card->second;
+            if (!in.empty()) {
+                auto state = lower(in.word());
+                if (state != "off" && state != "on") fail(d.name + " expected ON or OFF", "E_IC");
+                d.ic = state == "on";
+            }
+            if (c.opt.analysis != Analysis::Op && c.opt.analysis != Analysis::Tran)
+                fail(d.name + " needs .op or .tran for a discrete switch", "E_ANALYSIS");
+            break;
+        }
         case 'j': {
             auto name = lower(in.name());
             auto card = lookup(line.scope, name);
@@ -1084,7 +1253,7 @@ struct Binding : CardBinding {
             d.kind = kind;
             d.model = model;
             if (tag == 'm') {
-                if (!model.physics_model) {
+                if (supports_threshold_shift(d)) {
                     auto shift = fields.take("delvto");
                     // Preserve the existing BSIM4 spelling ending in zero.
                     if (model.level == 54) {
@@ -1154,6 +1323,7 @@ struct Binding : CardBinding {
             }
             auto& d = c.devices[i++];
             for (int p : d.pin) if (p >= 0) owner[p] = outside;
+            if (d.physics) for (int p : d.physics->extra_pins) if (p >= 0) owner[p] = outside;
             if (d.kind == Kind::V && (d.pin[0] < 0) != (d.pin[1] < 0))
                 fixed[std::max(d.pin[0], d.pin[1])] = true;
         }
@@ -1293,12 +1463,21 @@ struct Binding : CardBinding {
             auto flat = expand(deck.devices, generated, overrides,
                                {[&](View token) { return value(token); },
                                 [&](const string& name) { return params.contains(name); }},
-                               groups, queries, aliases, models);
+                               groups, queries, aliases, models, behaviors);
             for (const auto& line : models)
                 line.parse([&](Cursor& in) { model(in, line, nullptr, &scoped); });
             place(flat, groups);
         } else {
             place(deck.devices, deck.groups);
+        }
+        if (c.opt.analysis == Analysis::DC) {
+            auto it = instances.find(sweep_source);
+            if (it == instances.end())
+                fail(deck.analyses.front().origin() + " unknown .dc source " + sweep_source, "E_ANALYSIS");
+            c.sweep.device = it->second;
+            const auto& d = c.devices[c.sweep.device];
+            if ((d.kind != Kind::V && d.kind != Kind::I) || d.source.wave != Wave::DC)
+                fail(d.origin + " .dc requires a constant independent voltage or current source", "E_ANALYSIS");
         }
         for (auto& line : deck.temperatures) line.parse([&](Cursor& in) { temperature(in); });
         if (!deck.cascades.empty()) {

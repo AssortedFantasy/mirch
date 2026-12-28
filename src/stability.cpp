@@ -4,11 +4,17 @@
 #include "stamp.hpp"
 #include "system.hpp"
 #include "node_groups.hpp"
+#include "ac_ports.hpp"
+#include "dc.hpp"
+#include "storage.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstdint>
+#include <tuple>
+#include <unordered_map>
 
 namespace mirch {
 namespace {
@@ -85,8 +91,9 @@ int sign(Band a) {
 
 // Routh's first-column sign changes count right-half-plane roots. Every
 // pivot must have a strict sign. A small pivot is never replaced by epsilon.
-int growing(const Polynomial& p,int lo,int hi) {
-    Polynomial a{}, b{};
+template<class P>
+int growing(const P& p,int lo,int hi) {
+    P a{}, b{};
     for (int k=hi;k>=lo;--k)
         ((hi-k)%2 ? b : a)[(hi-k)/2]=p[k];
     int changes=0;
@@ -96,7 +103,7 @@ int growing(const Polynomial& p,int lo,int hi) {
         Band inv{enclosure::down(1/b[0].hi),enclosure::up(1/b[0].lo)};
         Band ratio=a[0]*inv;
         if (!std::isfinite(ratio.mag())) return -1;
-        Polynomial next{};
+        P next{};
         for (int j=0;j<degree/2;++j)
             next[j]=a[j+1]-ratio*b[j+1];
         a=b;
@@ -105,11 +112,22 @@ int growing(const Polynomial& p,int lo,int hi) {
     return changes;
 }
 
-Stability classify(const Polynomial& p,int degree) {
+template<class P>
+Stability classify(const P& p,int degree) {
     Stability s{"unknown","routh","unresolved_degree"};
     while (degree>=0 && zero(p[degree])) --degree;
     if (degree<0) return {"singular","routh","singular_pencil"};
-    if (!sign(p[degree])) return s;
+    if (!sign(p[degree])) {
+        // Even when storage cancellation hides the leading degree,
+        // strict opposite signs at any two powers still prove growth.
+        int prior=0;
+        for (int k=0;k<degree;++k) if (int next=sign(p[k])) {
+            if (prior && prior!=next)
+                return {"unstable","routh","opposite_coefficient",sign(p[0]) ? "dc_at_t0" : "unchecked"};
+            prior=next;
+        }
+        return s;
+    }
     s.finite_modes=degree;
     int lo=0;
     while (zero(p[lo])) ++lo;
@@ -297,19 +315,167 @@ Stability feedback(const Block& b,int& budget) {
     return unknown;
 }
 
-Stability triangular(const Circuit& c,const vector<int>& map,const System& system,int n) {
+// Each equal and opposite pair in a column of dQ multiplies a row
+// difference. Unpaired terms are differences to ground. The incidence
+// rank bounds rank(dQ) even for nonsymmetric or bias-dependent storage.
+// Never drop a small eigenvalue by comparing it with the largest one.
+int storage_bound(Entries& dq, int n) {
+    std::sort(dq.begin(),dq.end(),[](Entry a,Entry b) {
+        if (a.col!=b.col) return a.col<b.col;
+        if (std::abs(a.value)!=std::abs(b.value)) return std::abs(a.value)<std::abs(b.value);
+        return a.value<b.value;
+    });
+    NodeGroups groups(n+1);
+    int rank=0;
+    for (size_t i=0;i<dq.size();) {
+        size_t j=i+1;
+        while (j<dq.size() && dq[j].col==dq[i].col && std::abs(dq[j].value)==std::abs(dq[i].value)) ++j;
+        size_t end=j;
+        while (i<end) {
+            int other=dq[i].value==-dq[end-1].value ? dq[--end].row+1 : 0;
+            rank+=groups.join(dq[i++].row+1,other);
+        }
+        i=j;
+    }
+    return rank;
+}
+
+// Sum the absolute monomials alongside each determinant coefficient.
+// Only the final enclosures need directed rounding. Range checks and
+// the error budget for both computations are in linearized_block.
+struct Coefficient {
+    long double value=0, bound=0;
+    void add(Coefficient a,Coefficient b) {
+        value+=a.value*b.value;
+        bound+=a.bound*b.bound;
+    }
+};
+struct StampPair { Coefficient g,c; };
+
+// A small number of capacitors can hide behind many algebraic equations.
+// Extend the minor recurrence to sparse blocks. Process rows introducing
+// few new columns. Whenever we pass a column's last possible row, reject
+// every partial permutation that has not used it. This also handles ideal
+// branch constraints without inverting the (usually singular) dQ matrix.
+constexpr int sparse_limit=64;
+using Mask=std::uint64_t;
+template<int Max>
+Stability sparse_determinant(const vector<StampPair>& matrix, vector<Mask>& rows,
+                             int rank, int& budget, long double error) {
+    int n=int(rows.size());
+    vector<int> remaining(n);
+    for (auto row:rows) for (;row;row&=row-1) ++remaining[std::countr_zero(row)];
+    Mask seen=0;
+    using Minor=std::array<Coefficient,Max+1>;
+    std::unordered_map<Mask,Minor> current,next;
+    current[0][0]={1,1};
+    int degree=0;
+    for (int k=0;k<n;++k) {
+        Mask last=0;
+        for (int j=0;j<n;++j) if (remaining[j]==1) last|=Mask(1)<<j;
+        auto score=[&](Mask row) {
+            int added=std::popcount(row&~seen);
+            return std::tuple{added-std::popcount(row&last),added,std::popcount(row)};
+        };
+        int i=-1;
+        for (int r=0;r<n;++r) if (rows[r] && (i<0 || score(rows[r])<score(rows[i]))) i=r;
+        if (i<0) return {"singular","routh","singular_pencil"};
+        Mask row=rows[i], required=row&last;
+        rows[i]=0;
+        seen|=row;
+        bool storage=false;
+        for (Mask m=row;m;m&=m-1) {
+            int j=std::countr_zero(m);
+            --remaining[j];
+            storage|=matrix[i*n+j].c.bound!=0;
+        }
+        next.clear();
+        for (const auto& [mask,poly]:current) {
+            Mask must=required&~mask;
+            if (must && !std::has_single_bit(must)) continue;
+            for (Mask m=must ? must : row&~mask;m;m&=m-1) {
+                if ((budget-=degree+1)<0 || next.size()>4096)
+                    return {"unknown","routh","work_limit"};
+                int j=std::countr_zero(m);
+                Mask bit=Mask(1)<<j;
+                auto [g,c]=matrix[i*n+j];
+                auto& dst=next[mask|bit];
+                bool subtract=std::popcount(mask&~(bit-1))&1;
+                for (int d=0;d<=degree;++d) {
+                    auto t=poly[d];
+                    if (subtract) t.value=-t.value;
+                    if (g.bound) dst[d].add(g,t);
+                    if (c.bound && d<rank) dst[d+1].add(c,t);
+                }
+            }
+        }
+        if (next.empty()) return {"singular","routh","singular_pencil"};
+        current.swap(next);
+        if (storage && degree<rank) ++degree;
+    }
+    std::array<Band,Max+1> p{};
+    for (int d=0;d<=degree;++d) {
+        auto [x,m]=current.begin()->second[d];
+        if (m) p[d]=Band(x).widen(enclosure::up(m*error));
+    }
+    return classify(p,degree);
+}
+
+Stability linearized_block(Block& b,int& budget) {
+    int n=b.size;
+    if (n>sparse_limit) return {"unknown","routh","matrix_limit"};
+    if ((budget-=n*n)<0) return {"unknown","routh","work_limit"};
+    vector<StampPair> matrix(n*n);
+    vector<Mask> rows(n);
+    vector<int> low(n),high(n);
+    size_t terms=b.df.size()+b.dq.size();
+    if (terms>(1u<<20)) return {"unknown","routh","work_limit"};
+    for (auto entries:{&b.df,&b.dq}) for (auto [i,j,x]:*entries) {
+        if (!std::isnormal(x)) return {"unknown","routh","arithmetic"};
+        int exponent=std::ilogb(x);
+        low[i]=std::min(low[i],exponent-52);
+        high[i]=std::max(high[i],exponent+1);
+        rows[i]|=Mask(1)<<j;
+        auto& element=matrix[i*n+j];
+        auto& part=entries==&b.df ? element.g : element.c;
+        part.value+=x;
+        part.bound+=std::abs(x);
+    }
+    // No product or partial sum can have a finer binary grid than
+    // the product of the row grids, nor exceed the product of the row
+    // absolute sums (allow another factor of two for roundoff).
+    int lo=0,hi=1;
+    for (int i=0;i<n;++i) {
+        lo+=low[i];
+        hi+=high[i]+int(std::bit_width(terms));
+    }
+    if (lo < -16382 || hi >= 16384) return {"unknown","routh","arithmetic"};
+
+    // Each monomial meets at most 'terms' additions gathering duplicates,
+    // then one multiply and at most 2n adds per row. For total relative
+    // perturbation a < 1e-8, product errors are below 2a. Allow another
+    // factor of two for rounding the absolute sum and the error bound.
+    long double error=4*(n*std::numeric_limits<double>::epsilon()+
+        (terms+n*(2*n+1))*std::numeric_limits<long double>::epsilon());
+    int rank=storage_bound(b.dq,n);
+    if (rank<=limit) return sparse_determinant<limit>(matrix,rows,rank,budget,error);
+    return sparse_determinant<sparse_limit>(matrix,rows,rank,budget,error);
+}
+
+Stability triangular(const Circuit& c,const vector<int>& map,const System& system,int n,bool general=false) {
     vector<int> id(n,-1);
     auto blocks=split(n,system,id);
-    energy(c,map,id,blocks);
+    if (!general) energy(c,map,id,blocks);
     Stability total{"stable","blocks","","dc_at_t0",0,0};
     int marginal=0, budget=1<<20;
-    for (const auto& b:blocks) {
-        if (b.dissipative) {
-            total.finite_modes+=b.rank;
+    for (auto& b:blocks) {
+        if (!general && b.dissipative) {
+            if (total.finite_modes>=0) total.finite_modes+=b.rank;
             continue;
         }
         Stability s;
-        if (b.size>limit) s=feedback(b,budget);
+        if (general) s=linearized_block(b,budget);
+        else if (b.size>limit) s=feedback(b,budget);
         else {
             budget-=b.size*(1<<b.size);
             if (budget<0) return {"unknown","blocks","work_limit"};
@@ -317,7 +483,8 @@ Stability triangular(const Circuit& c,const vector<int>& map,const System& syste
         }
         if (s.status=="singular" || s.status=="unknown") return {s.status,"blocks",s.reason};
         if (s.equilibrium=="unchecked") total.equilibrium="unchecked";
-        total.finite_modes+=s.finite_modes;
+        if (s.finite_modes<0) total.finite_modes=-1;
+        else if (total.finite_modes>=0) total.finite_modes+=s.finite_modes;
         if (s.growing_modes<0) total.growing_modes=-1;
         else if (total.growing_modes>=0) total.growing_modes+=s.growing_modes;
         marginal+=s.status=="marginal";
@@ -351,10 +518,56 @@ Stability active(const Circuit& c,NodeGroups& wires,int rank) {
     return triangular(c,map,system,n);
 }
 
-Stability check(const Circuit& c) {
+// Use the same solved bias and derivatives as the AC or noise analysis.
+// A source current controlling another equation must remain an unknown.
+Stability linearized(const Circuit& c, const System* derivatives) {
+    if (!enclosure::supported() || std::numeric_limits<long double>::max_exponent<16384)
+        return {"unknown","none","arithmetic"};
+    System local;
+    if (!derivatives) {
+        Stats stats;
+        DCNodes wide;
+        Vec x=op_refined(c,stats,wide);
+        if (wide.v.empty()) stamp(c,x,0,local);
+        else {
+            Vec currents;
+            stamp_refined(c,x,wide,local,currents);
+        }
+        retain_ac_reciprocals(c,local);
+        derivatives=&local;
+    }
+    NodeGroups wires(c.nodes+1);
+    vector<int> map(c.size(),-1), incidences(c.size());
+    for (auto entries:{&derivatives->df,&derivatives->dq}) {
+        for (auto [i,j,x]:*entries) {
+            if (i<0 || j<0 || i>=c.size() || j>=c.size()) return {"unknown","none","stamp_unavailable"};
+            if (x) ++incidences[j];
+        }
+    }
+    for (const auto& d:c.devices) if (d.kind==Kind::V &&
+            incidences[d.branch]==(d.pin[0]>=0)+(d.pin[1]>=0)) {
+        wires.join(d.pin[0]+1,d.pin[1]+1);
+        map[d.branch]=-2;
+    }
+    int n=index_nodes(wires,map,c.nodes);
+    for (int k=c.nodes;k<c.size();++k) map[k]=map[k]==-2 ? -1 : n++;
+    System system;
+    auto collect=[&](const Entries& values,Entries& out) {
+        for (auto [i,j,x]:values) if (map[i]>=0 && map[j]>=0 && x)
+            out.push_back({map[i],map[j],x});
+    };
+    collect(derivatives->df,system.df);
+    collect(derivatives->dq,system.dq);
+    auto s=triangular(c,map,system,n,true);
+    s.method="linearized_routh";
+    s.equilibrium="linearized_dc";
+    return s;
+}
+
+Stability check(const Circuit& c,const System* derivatives) {
     if (c.has_parallel || !c.cascades.empty()) return {"unknown","none","compact_network"};
     if (c.size()>65536 || c.devices.size()>65536) return {"unknown","none","size_limit"};
-    bool rc=true, origin=true;
+    bool rc=true, origin=true, general=false;
     int rank=0;
     NodeGroups wires(c.nodes+1);
     for (const auto& d:c.devices) {
@@ -376,9 +589,11 @@ Stability check(const Circuit& c) {
             rc=false;
             break;
         default:
-            return {"unknown","none","unsupported_element"};
+            if (d.kind==Kind::T || moving_storage(d)) return {"unknown","none","unsupported_element"};
+            general=true;
         }
     }
+    if (general) return linearized(c,derivatives);
     NodeGroups capacitors=wires;
     for (const auto& d:c.devices) if (d.kind==Kind::C)
         rank+=capacitors.join(d.pin[0]+1,d.pin[1]+1);
@@ -388,9 +603,9 @@ Stability check(const Circuit& c) {
 }
 } // namespace
 
-Stability equilibrium_stability(const Circuit& c) {
+Stability equilibrium_stability(const Circuit& c,const System* derivatives) {
     try {
-        return check(c);
+        return check(c,derivatives);
     } catch (const Error&) {
         // A separate stamp can fail on scales an AC specialist accepts.
         return {"unknown","none","stamp_unavailable"};

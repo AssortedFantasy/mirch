@@ -102,3 +102,58 @@ Fmore vp u Vbias 2
 """)
 assert math.isclose(tiny["sense"], -1e-200, rel_tol=1e-12), tiny
 assert math.isclose(tiny["rail"], 3e-200, rel_tol=1e-12), tiny
+
+# Equal transimpedance stages drive a high-impedance differential sensor.
+# The supernode p,q,r gives p+r=0. Ea fixes p-q=a-b and Eb fixes q-r=10*x.
+# The zero case used to fail the componentwise linear check.
+differential = """Rp p 0 1G
+I2 0 b 1p
+Ro0 y0 0 1k
+Rr r 0 1G
+Rx x 0 1k
+Rq p q 1G
+Ra a 0 1Meg
+Eo0 y0 0 p r 1
+Re p r 1G
+I1 0 a 1p
+Eb q r x 0 10
+Rb b 0 1Meg
+Ea p q a b 1
+Itrim 0 x 0
+.op
+.measure positive v(p)
+.measure negative v(r)
+.measure diff v(y0)
+.measure sense i(Eb)
+"""
+# Exact cancellation of a-b must preserve the independent 10 * 1k * Itrim
+# contribution, even below the roundoff scale of either input. Changing
+# device order changes the pivot choices but cannot change that identity.
+devices, measures = differential.split(".op\n")
+reordered = "\n".join(reversed(devices.splitlines())) + "\n.op\n" + measures
+for circuit, edits, delta in [
+    (differential, (), 0.),
+    (differential, ("I1.dc=1.25p",), 2.5e-7),
+    (differential, ("Itrim.dc=1e-40",), 1e-36),
+    (reordered, ("Itrim.dc=-1e-200",), -1e-196),
+]:
+    values = run(circuit, *edits)
+    for name, scale in [("positive", .5), ("negative", -.5), ("diff", 1.), ("sense", -1.5e-9)]:
+        assert math.isclose(values[name], scale*delta, rel_tol=1e-12), (edits, values)
+
+# An ideal control draws no current. With no drive inside the RC loop, b
+# and c follow a exactly. A separate 1e-25 A drive changes that conclusion.
+island = """V1 a 0 ac 1
+Ro out 0 1k
+Eo out 0 b c 1
+Ci c a 1f
+Cg a 0 1p
+Rb b c 1m
+Rg a 0 3.7k
+Ra a b 1
+.ac freq=1k
+.measure diff v(b,c) mag
+"""
+assert run(island)["diff"] == 0
+driven = run("Iweak 0 c ac 1e-25\n" + island)
+assert math.isclose(driven["diff"], 1e-28, rel_tol=1e-12), driven

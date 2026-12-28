@@ -293,6 +293,9 @@ def manifest(args):
 
 def main():
     start = time.perf_counter()
+    # An exec can retain the launching shell's already-reaped child usage.
+    initial_cpu = child_cpu()
+    initial_rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     args = arguments()
     meta = manifest(args)
     if args.emit:
@@ -319,8 +322,9 @@ def main():
                 if args.analysis == 'tran' and row['status'] == 'ok':
                     passed[row['control']] = row
                 record(case=row)
-        summary = dict(counts=counts, child_cpu_s=child_cpu(),
-                       max_child_kib=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+        peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        summary = dict(counts=counts, child_cpu_s=child_cpu() - initial_cpu,
+                       max_child_kib=peak, peak_may_be_inherited=bool(initial_rss and peak == initial_rss))
         # A rebuild during a long census can silently mix executables.
         try:
             after = manifest(args)

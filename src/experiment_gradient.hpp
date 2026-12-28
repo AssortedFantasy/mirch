@@ -1,6 +1,7 @@
 #pragma once
 #include "error.hpp"
 #include "experiment_links.hpp"
+#include "geometry_domain.hpp"
 #include "initial_tangent.hpp"
 #include "sensitivity.hpp"
 
@@ -34,6 +35,13 @@ public:
         for (size_t j=0; j<c.queries.size(); ++j) queries.emplace(c.queries[j].name,j);
         std::map<string,string> passives;
         for (const auto& d : c.devices) {
+#ifdef MIRCH_BSIM4
+            // Both partials can exist while a shared edit enters a new
+            // bin diagonally. Require the joint neighborhood as well.
+            if (d.model.bsim_family && out.edit.fields.contains(d.name+".w") &&
+                out.edit.fields.contains(d.name+".l"))
+                check_bin(d, true, true);
+#endif
             if ((d.kind == Kind::V || d.kind == Kind::I || d.kind == Kind::E || d.kind == Kind::G) &&
                 out.edit.fields.contains(d.name+".value")) {
                 if (directed)
@@ -60,6 +68,8 @@ public:
                     string reason = ". This property has no supported derivative.";
                     if (field.ends_with(".w") || field.ends_with(".l"))
                         reason = ". Compact MOS geometry requires --compact-geometry.";
+                    if (field.ends_with(".delvto"))
+                        reason = ". MOS threshold shifts require --delvto.";
                     throw Error("E_SENSITIVITY",out.edit.name+" changes "+field+reason);
                 }
                 if (!std::isfinite(static_cast<double>(partial)))

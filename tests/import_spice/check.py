@@ -208,6 +208,30 @@ Vx a 0 .1
 """
     refused(plan(capture))
 
+    # Moving the definition inside its caller deliberately changes which
+    # card applies. With Vgs = 0, Vds = 2 and Vto = -1, Id = beta.
+    child = ".subckt child d\nJ1 d 0 0 pair\n.ends child"
+    stage = """Lexical card
+.model pair NJF(vto=-1 beta=100u)
+.subckt parent d
+.model pair NJF(vto=-1 beta=500u)
+X1 d child
+.ends parent
+Xtop a parent
+Vtest a 0 2
+.op
+.end
+"""
+    nested = stage.replace("X1 d child", child + "\nX1 d child")
+    assert math.isclose(run(binary, plan(nested))["branch_Vtest"], -500e-6)
+    external = stage.replace(".op", child + "\n.op")
+    refused(plan(external))
+    renamed = external.replace("pair NJF(vto=-1 beta=500u)", "private NJF(vto=-1 beta=500u)")
+    assert math.isclose(run(binary, plan(renamed))["branch_Vtest"], -100e-6)
+    # A sibling intermediary must not shadow the actual declaration.
+    wrapper = ".subckt wrap d\n.model pair NJF\nX2 d child\n.ends wrap\nX1 d wrap"
+    refused(plan(nested.replace("X1 d child", wrapper)))
+
 
 def scopes(binary):
     base = Path(__file__).parent
@@ -554,6 +578,72 @@ Rlo y n 1k
         assert json.loads(out.stdout)["results"]["node_x_real"]["value"] == 2
 
 
+def libraries(binary):
+    pair = """* An untitled package
+.subckt pkg 1in+ 1in- 1out
+.include core.lib
+X1 1in+ 1in- 1out branch
+.ends
+"""
+    part = """.subckt branch IN+ IN- out
+E1 out 0 POLY(2) (IN+,0)
++ (IN-,0) .1 1 -2
+.ends
+"""
+    experiment = """Small signal
+V1 x 0 2 AC 1
+V2 y 0 .25
+X1 x y z pkg
+.include "pkg.lib"
+.op
+.ac lin 1 1k 1k
+.end
+"""
+    bindings = {"pkg.lib": pair, "core.lib": part.replace("\n", "\r\n")}
+    with patch("builtins.open", side_effect=AssertionError), patch("io.open", side_effect=AssertionError), \
+            patch("subprocess.Popen", side_effect=AssertionError), patch("os.system", side_effect=AssertionError):
+        package = plan(pair, includes={"core.lib": part})
+        assert package.library and not package.jobs and package.status == "ready"
+        assert ".include" not in package.native() and package.native().endswith(".ends pkg\n")
+        assert plan(part, library=True).native("LIB") in package.native()
+        assert plan(".model q PJF", library=True).native() == ".model q PJF\n"
+        project = plan(experiment, includes=bindings)
+        row = next(r for r in project.statements if r.kind == "device" and r.source == "core.lib")
+        assert (row.line, row.end_line) == (2, 3) and "+ (IN-,0)" in row.text
+        assert project.status == "ready" and package.native() in project.native("J1")
+        refused(plan(pair))
+        refused(plan(part, library=False))
+        refused(plan(experiment, library=True, includes=bindings))
+        refused(plan(experiment, includes={**bindings, "typo": part}))
+        refused(plan(experiment, includes={"pkg.lib": pair}))
+        refused(plan(experiment, includes={"pkg.lib": ".include pkg.lib"}))
+        for extra in (".include private", ".end", ".control\nshell secret\n.endc", ".op",
+                      ".print op v(x)", ".ends", ".subckt broken p", ".include core.lib"):
+            refused(plan(experiment, includes={**bindings, "core.lib": part + extra}))
+        # The file boundary itself matters, even if the combined text
+        # looks balanced after a caller closes an included definition.
+        refused(plan(experiment, includes={"pkg.lib": pair.replace("core.lib", "core.lib\n.ends"),
+                                          "core.lib": part.replace(".ends", "")}))
+        inert = plan(experiment.replace('.include "pkg.lib"', '.control\n.inc pkg.lib\n.endc'), includes=bindings)
+        assert not any(s.source for s in inert.statements)
+        refused(inert)
+
+    assert math.isclose(run(binary, project, "J1")["node_z"], 1.6)
+    assert run(binary, project, "J2")["node_z_real"] == 1
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        (root / "pkg.lib").write_text(pair)
+        (root / "selected.lib").write_text(part)
+        (root / "core.lib").write_text(".control\nquit\n.endc")
+        cmd = [str(Path(binary).resolve()), "import", "pkg.lib", "--emit", "LIB"]
+        missing = subprocess.run(cmd, cwd=root, text=True, capture_output=True)
+        assert missing.returncode == 1 and not missing.stdout and "--include" in missing.stderr
+        cmd += ["--include", "core.lib=selected.lib"]
+        got = subprocess.run(cmd, cwd=root, text=True, capture_output=True, check=True)
+        assert got.stdout == package.native()
+        assert subprocess.run(cmd + cmd[-2:], cwd=root, capture_output=True).returncode == 2
+
+
 def inert():
     source = """Inherited
 .include nested/models.lib
@@ -619,6 +709,7 @@ if __name__ == "__main__":
     standalone(sys.argv[1])
     controlled(sys.argv[1])
     macromodel(sys.argv[1])
+    libraries(sys.argv[1])
     scopes(sys.argv[1])
     pullup(sys.argv[1])
     parameterized(sys.argv[1])

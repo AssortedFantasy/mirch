@@ -138,3 +138,120 @@ reference continuation warnings. The runner rejects warning logs.
 All of these controls exercise the same 1989 PARTS model from the
 ngspice examples. Agreement says little about other libraries, modern
 silicon, safe drive current or data-sheet accuracy at low temperature.
+
+## Can the receiver see a weak pulse after a glint?
+
+Run [tia.py](tia.py) with the same pinned TL072 and ngspice 47. The
+optional `--model` and `--ngspice` paths work here too.
+
+```sh
+python3 bench/macromodel/tia.py --mirch out/mirch --report out/tia.json
+```
+
+With ±5 V supplies and 47 kΩ feedback, a 250 µA flash would demand
+11.75 V. Expect saturation. The next pulse is only 10 µA, or 470 mV
+at DC. Can a clamp keep the receiver sensitive to that second pulse?
+The photodiode has 15 pF, a 100 MΩ shunt and a 2 nH bond. Feedback
+capacitance is 4.7 pF. Both pulses have 5 ns edges and 500 ns plateaus.
+
+The measurements separate two questions that can give very different
+improvement factors. At 27 °C, a Schottky-like diode from ground to the
+inverting input changes the most negative output after the flash from
+−2.040 V to −261 mV (7.8×). At 2.7 µs, 10 ns before the next pulse,
+it changes −1.045 V to +5.87 mV (178× in magnitude). At 125 °C the
+same diode also loads the summing node enough to lose the passband.
+
+Try moving the limiter across the feedback network. A resistor matching
+the 47 kΩ feedback resistance returns the positive input to ground to
+balance simulated gate leakage. Compare one and two series junctions
+from the output toward the inverting input. Hold the total added stray
+capacitance at 0.5 pF for either limiter. One diode can start conducting
+during the weak pulse as temperature rises.
+
+| Circuit at 125 °C | 800 kHz / 1 kHz | Dark output | Output at 2.7 µs | Weak pulse peak |
+| --- | ---: | ---: | ---: | ---: |
+| Bare | −1.65 dB | +54.53 mV | −1201 mV | 681 mV |
+| Shunt | −11.87 dB | +54.65 mV | +94.35 mV | 270 mV |
+| Single feedback diode | −2.40 dB | −0.178 mV | −0.455 mV | 271 mV |
+| Feedback pair | −2.43 dB | −0.065 mV | −0.122 mV | 425 mV |
+
+The runner checks these design decisions at −40, 27 and 125 °C.
+
+* Sample 121 frequencies from 1 kHz to 2.041 MHz in 17 kHz steps.
+  Allow at most 1 dB peaking and require at least half power through
+  800 kHz relative to 1 kHz. Only the hot shunt fails.
+* Require ±20 mV at 150 ns and throughout 2.6–2.7 µs. Require a
+  400–500 mV peak in 2.71–3.5 µs. The bare circuit fails at all
+  temperatures. The shunt and single feedback diode fail hot. The pair
+  passes all three. These are regression gates chosen with the traces
+  in hand. A sampled passband cannot rule out an intervening peak.
+
+Mirch uses default transient tolerances and a 5 ns maximum step.
+Ngspice uses Gear 2 with 500 and 250 ps maxima, GMIN of 10⁻¹⁴ and
+10⁻¹⁶ S respectively, RELTOL 10⁻⁶ and CHGTOL 10⁻¹⁸ C. The tighter
+10⁻²² C settings from the follower test stalled at the first edge on
+the hot bare circuit. Require agreement within 100 µV for each
+transient measurement, 0.1 Ω and 0.001° at every AC point and identical
+decisions. Reference movement must fit one fifth of those limits.
+The report gives the worst discrepancies and their locations, combined
+peak child RSS, and Mirch elapsed time including generation, startup,
+the Python AC sweeps and measurement checks, excluding reference runs.
+
+On `e989348`, six of twelve transients stopped at 0 s. With the extra
+DC correction (binary SHA-256 prefix `aba9e789`), all 1,464 solves
+passed. Worst errors were 21.1 µV, 0.0346 Ω and 0.000049°. The table
+describes this model only. The part file specifies ±15 V, the limiter
+diodes are idealized and real input bias mismatch, diode charge and
+stray capacitance can change the choice.
+
+## Does the migration planner preserve the part?
+
+Repeat with the [imported library](../../tools/import_spice/README.md#inspect-a-part-or-package).
+
+```sh
+python3 bench/macromodel/run.py --dual --cold --sweep --import-model --report out/import-tl072.json
+```
+
+This changes only the model path for the Mirch candidate. The planner
+receives the pinned library text including CRLF and an explicit binding
+for the dual package's include. It emits the scoped definitions inline.
+The candidate directory contains no original models. Measurements and
+budgets are unchanged. Both ngspice passes still use the original files.
+The report records the emitted fragment hash for each case.
+
+At base `e989348` the importer rejected the affine sources, JFETs, diodes
+and local cards. With library translation all 193 cases passed. Worst
+differences from refined ngspice 47 were 29.24 nV DC, 0.295 nA in sensor
+current, 7.81 × 10⁻⁸ V/V, 1.30 × 10⁻⁶ degrees and 0.614 µV at a transient
+extremum. The wrapper still uses native analysis and observation syntax.
+These results cover the pinned model and package only.
+
+## Modern TI transimpedance stages
+
+```sh
+python3 bench/macromodel/modern.py --report out/modern.json
+```
+
+Use the same reference setup as above. Override `--models` with the
+directory containing `TLV9002.lib` and `OPA1611.LIB`. The runner verifies
+both file hashes before invoking ngspice 47 with the example's `ltpsa`
+compatibility mode and Mirch with a title and `--legacy` for SPICE scales.
+Both engines read the untouched libraries. Use `--reference-only` to
+repeat just the two ngspice controls at GMIN 10⁻¹⁴ and 10⁻¹⁶ S.
+
+Inject 1 µA into the inverting input with 100 kΩ feedback. Expect about
+−100 mV, with a 3.5 mV correction if the input draws 35 nA. At 27 °C the
+ngspice outputs are −99.600 mV for TLV9002 (±2.5 V) and −96.402 mV for
+OPA1611 (±5 V). Reverse the current and check both supply currents.
+Repeat positive drive at −40 and 85 °C. Compare the complex output
+for a 1 A AC drive at 100 kHz and at 1 MHz with 15 pF detector capacitance
+and either 1 or 4.7 pF feedback. The comparison budgets are 10 µV at DC,
+10 nA supply current and 1 Ω per transimpedance component. Reference
+movement must fit one fifth of each budget.
+
+At base `e989348` the two libraries stopped at continuation and scalar
+syntax respectively. With the parser, behavioral sources, VSWITCH,
+noise cards and bias and AC corrections integrated, all 14 checks passed.
+These are linearizations about the solved bias. They do not establish
+stability. In particular, check the uncompensated OPA1611 in transient
+before relying on its AC result.

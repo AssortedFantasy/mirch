@@ -1,0 +1,263 @@
+"""Independent transient checks for current pulses, clipped charge and coupled modes.
+
+Run python3 tests/bdf_quality/check.py out/mirch. Add --compact for BSIM4.
+On bd46de5 the projected lab solver missed a complete 1.67 µA pulse,
+reporting -1.39e-37 C where the square law gives -1.634 fC. The updated
+solver recovered -1.63398 fC. A small endpoint residual alone cannot
+bound error between samples. The DC gate oracle shares the device model.
+"""
+import argparse
+import json
+import math
+from pathlib import Path
+import subprocess
+
+
+def execute(binary, deck, *args):
+    child = subprocess.run([binary, *args, "-"], input=deck, text=True, capture_output=True, timeout=15)
+    if child.returncode:
+        raise AssertionError(f"{deck}\n{child.stderr}\n{child.stdout}")
+    row = json.loads(child.stdout)
+    if row["solve"] != "ok":
+        raise AssertionError(row)
+    return row
+
+
+def solve(binary, deck):
+    row = execute(binary, deck.replace(".tran ", ".tran method=bdf "))
+    stats = row["stats"]
+    if (stats["method"] != "bdf" or stats["control"] != "projected"
+            or not 0 <= stats["scaled_residual"] <= 1):
+        raise AssertionError(stats)
+    return row
+
+
+def check(row, key, target, budget, unit):
+    result = row["results"][key]
+    if result["status"] != "ok" or result["unit"] != unit:
+        raise AssertionError((key, result))
+    value = result["value"]
+    if not abs(value-target) <= budget:
+        raise AssertionError(f"{key} got {value:.17g}, expected {target:.17g} ± {budget:.3g} {unit}")
+
+
+def crossover(binary):
+    # Vg and Vd are affine and their sum is constant. Both ramp endpoints
+    # have zero drain current. The whole pulse fits in the last 1.96 ns.
+    # For u = |Vd|/delta in [0,1] its size in units of beta*delta^2 is
+    # (1-u)^2/2 above .5, u-1.5*u^2 below .5. Area = 1/12, peak = 1/6.
+    beta, delta = .1, .01
+    scale = beta*delta**2
+    duration = 100e-9*delta/(.5+delta)
+    start = 200e-9-duration*(1-math.sqrt(.2))
+    end = 200e-9-duration*(1-math.sqrt(.4))/3
+    for polarity, kind, extremum, enter, leave, bound in (
+            (1, "nmos", "min", "fall", "rise", "lower"),
+            (-1, "pmos", "max", "rise", "fall", "upper")):
+        rail = polarity*(.5+delta)
+        level = -polarity*scale/10
+        deck = f"""Vd d 0 pwl(0 {rail} 100n {rail} 200n 0)
+Vg g 0 pwl(0 0 100n 0 200n {rail})
+M1 d g 0 0 sw w=100u l=1u
+.model sw {kind} (vto={polarity*.5} kp=1m)
+.tran to=200n
+.measure q i(Vd) integral
+"""
+        # A charge-only request must not depend on asking for edges.
+        target = -polarity*scale*duration/12
+        check(solve(binary, deck), "q", target, 2e-18, "C")
+        row = solve(binary, deck+f""".measure peak i(Vd) {extremum}
+.measure width trig i(Vd) {enter}=1 level={level} targ i(Vd) {leave}=1 level={level}
+.measure ready i(Vd) settled {bound}={level} from=100n
+""")
+        check(row, "q", target, 2e-18, "C")
+        check(row, "peak", -polarity*scale/6, 2e-9, "A")
+        check(row, "width.trig", start, 1e-12, "s")
+        check(row, "width.targ", end, 1e-12, "s")
+        check(row, "width", end-start, 1e-12, "s")
+        check(row, "ready", end, 1e-12, "s")
+
+
+def diode(binary):
+    # Forced linear voltage, exponential current. Independent signed areas
+    # through the diode and the opposite-facing ammeter across a clipped ramp.
+    row = solve(binary, """Vdrive d 0 pwl(0 0 1n 0 2n .61)
+D1 d 0 junction
+.model junction d (is=1p n=1)
+.tran to=2n
+.measure rail i(Vdrive) integral from=1.82n to=1.97n
+.measure clamp i(D1) integral from=1.82n to=1.97n
+""")
+    a = .61/(1.380649e-23*300.15/1.602176634e-19)
+    area = 1e-21*((math.exp(.97*a)-math.exp(.82*a))/a - .15)
+    check(row, "rail", -area, 1e-4*area, "C")
+    check(row, "clamp", area, 1e-4*area, "C")
+
+
+def coupled(binary):
+    # Equal windings. The two eigenmodes see L*(1+k) and L*(1-k).
+    # A 30 mV imbalance rides on a 985 mV common oscillation. Changing
+    # the dot sign and secondary IC together must reverse just winding 2.
+    for sign, controls in ((1, "rtol=1e-6"), (-1, "rtol=1e-7 atol=1e-10")):
+        row = solve(binary, f"""L1 a 0 1u ic=0
+L2 b 0 1u ic=0
+K1 L1 L2 {sign*.96}
+C1 a 0 100p ic=1
+C2 b 0 100p ic={sign*.97}
+.tran to=250n init=given {controls} maxstep=10p
+.measure a v(a) at=250n
+.measure b v(b) at=250n
+.measure ia i(L1) at=250n
+.measure ib i(L2) at=250n
+""" + (".measure late v(a,b) fall=20 level=0\n" if sign > 0 else ""))
+        stats = row["stats"]
+        if not 1 <= stats["peak_order"] <= stats["order_limit"] <= 2:
+            raise AssertionError(stats)
+        slow, fast = 25/1.4, 25/.2
+        v = .985*math.cos(slow)
+        w = .015*math.cos(fast)
+        i = .01*.985*math.sin(slow)/1.4
+        j = .01*.015*math.sin(fast)/.2
+        check(row, "a", v+w, 100e-6, "V")
+        check(row, "b", sign*(v-w), 100e-6, "V")
+        check(row, "ia", i+j, 2e-6, "A")
+        check(row, "ib", sign*(i-j), 2e-6, "A")
+        if sign > 0:
+            check(row, "late", 19.25*math.tau*2e-9, 5e-12, "s")
+
+
+def quadrature(binary):
+    # A buffered voltage output followed by 1 kΩ can synthesize 1 mS.
+    # Both topologies give d(a-1)/dt = -(b-1), d(b-1)/dt = a-1 in ns.
+    # Common-mode voltage is 1000 times the oscillatory component.
+    for amplifier in ("""Ga a 0 b ref 1m
+Gb 0 b a ref 1m
+""", """Ea x ra ref b 1
+Eb y rb a ref 1
+Ebufa ra 0 a 0 1
+Ebufb rb 0 b 0 1
+Ra x a 1k
+Rb y b 1k
+"""):
+        row = solve(binary, amplifier+"""Vref ref 0 1
+Ca a 0 1p ic=1.001
+Cb b 0 1p ic=1
+.tran init=given to=630n
+.measure x v(a,ref) at=630n
+.measure y v(b,ref) at=630n
+.measure late v(a,ref) rise=100 level=0
+""")
+        check(row, "x", 1e-3*math.cos(630), 1e-6, "V")
+        check(row, "y", 1e-3*math.sin(630), 1e-6, "V")
+        check(row, "late", 99.75*math.tau*1e-9, 1e-12, "s")
+
+
+def superposition(binary):
+    # A 1 pF load on twice the ramp plus a sinusoid. One-sided currents
+    # must include the continuous SIN slope and the current PWL segment.
+    # A redundant ramp knot coincides with zero slope on the sine wave.
+    row = solve(binary, """Vdrive drive 0 pwl(0 0 1n 0 1.25n .25 2n 1 3n 1)
+Vbase base 0 sin(0 .1 1G)
+E1 x base drive 0 2
+C1 x 0 1p
+.tran to=3n
+.measure left i(E1) at=1n
+.measure start i(E1) at=1.00000001n
+.measure crest i(E1) at=1.25n
+.measure center i(E1) at=1.5n
+.measure right i(E1) at=2.00000001n
+.measure width trig i(E1) fall=1 level=-1m targ i(E1) rise=1 level=-1m
+.measure ramp i(E1) integral from=1n to=1.25n
+.measure supply i(Vbase) integral from=1n to=1.25n
+.measure tail i(E1) integral from=2n to=2.25n
+""")
+    ac = math.tau*1e-4
+    for key, current in (("left", -ac), ("start", -2e-3-ac), ("crest", -2e-3),
+                         ("center", -2e-3+ac), ("right", -ac)):
+        check(row, key, current, 50e-9, "A")
+    check(row, "width", 1e-9, 1e-18, "s")
+    check(row, "ramp", -6e-13, 1e-18, "C")
+    check(row, "supply", -6e-13, 1e-18, "C")
+    check(row, "tail", -1e-13, 1e-18, "C")
+
+
+def small_charge(binary):
+    # This 0.35 fC transfer moves a 1 F supercapacitor by less than
+    # half one binary64 spacing at its 5 V bias. Reverse the ammeter.
+    for pins, sign in (("cell drive", -1), ("drive cell", 1)):
+        row = solve(binary, f"""I1 0 drive pwl(0 0 1u 0 2u 700p)
+Vmeter {pins} 0
+Ccell cell 0 1 ic=5
+.tran to=2u init=given
+.measure source i(I1) integral
+.measure stored i(Ccell) integral
+.measure meter i(Vmeter) integral
+.measure end i(Vmeter) at=2u
+""")
+        check(row, "source", 3.5e-16, 1e-24, "C")
+        check(row, "stored", 3.5e-16, 5e-19, "C")
+        check(row, "meter", sign*3.5e-16, 5e-19, "C")
+        check(row, "end", sign*700e-12, 1e-13, "A")
+
+    # Numerical stress only. Over one binary64 time interval the terminal
+    # voltage still rounds to 24 V. The departing current is -1 mA.
+    edge = math.nextafter(1e-9, math.inf)
+    row = solve(binary, f"""Vin src 0 pwl(0 12 1n 12 2n 13 3n 13)
+E1 out 0 src 0 2
+C1 out 0 .5p
+.tran to=3n
+.measure first i(E1) integral from=1n to={edge}
+.measure full i(E1) integral
+""")
+    check(row, "first", -1e-3*(edge-1e-9), 1e-33, "C")
+    check(row, "full", -1e-12, 1e-24, "C")
+
+
+def compact(binary):
+    # Closed cycles conceal equal and opposite interpolation errors.
+    # The gate is insulated. Determine its charge independently from DC
+    # at each clipping voltage. Include the explicit C and R in gate KCL.
+    load = """Vd d 0 .6
+Mn d g 0 0 nmod w=1u l=180n
+.model nmod nmos (level=54 vth0=.45 u0=.05)
+Cx g d 2f
+Rsh g 0 5meg
+"""
+
+    def gate(v):
+        row = execute(binary, load+f"Vg g 0 {v}\n.op\n", "bias", "--json")
+        pin = row["devices"]["Mn"]["terminals"]["g"]
+        if pin["i"] != 0:
+            raise AssertionError(pin)
+        return pin["q"]
+
+    q0 = gate(0)
+    targets = {v: gate(v)-q0+2e-15*v+.5e-9*v*v/5e6 for v in (.65, .9, 1)}
+    for sign in (1, -1):
+        deck = load+f"""Vg {'g 0' if sign > 0 else '0 g'} pwl(0 0 1n 0 2n {sign} 3n {sign} 4n 0)
+.tran to=4n
+.measure total i(Vg) integral
+.measure hold i(Vg) integral from=2n to=3n
+"""
+        for i, v in enumerate(targets):
+            deck += f".measure q{i} i(Vg) integral from=1n to={1+v}n\n"
+        row = solve(binary, deck)
+        for i, target in enumerate(targets.values()):
+            check(row, f"q{i}", -sign*target, 5e-19, "C")
+        check(row, "total", -sign*4e-16, 1e-24, "C")
+        check(row, "hold", -sign*2e-16, 1e-24, "C")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--compact", action="store_true", help="also check signed BSIM4 gate charge")
+    args = parser.parse_args()
+    crossover(args.binary)
+    diode(args.binary)
+    coupled(args.binary)
+    quadrature(args.binary)
+    superposition(args.binary)
+    small_charge(args.binary)
+    if args.compact:
+        compact(args.binary)

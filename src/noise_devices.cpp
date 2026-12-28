@@ -1,0 +1,160 @@
+#include "noise_devices.hpp"
+#include "compact_noise.hpp"
+#include "bipolar.hpp"
+#include "diode.hpp"
+#include "level1_bias.hpp"
+#include "physics_models.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace mirch {
+namespace {
+constexpr long double q = 1.602176634e-19L;
+constexpr long double k = 1.380649e-23L;
+
+// Keep shot and flicker processes separate so a contributor table can
+// distinguish a large 1 Hz excess from the white floor of the same device.
+struct Generator {
+    const Device& d;
+    const NoiseCard& card;
+    vector<CurrentNoise> sources;
+
+    void add(int a, int b, const char* suffix, long double power, double exponent = 0) {
+        if (a == b) return;
+        string name = d.name + suffix;
+        sources.push_back({name, {{a,b}}, [power,exponent,name](double f) {
+            auto p = exponent == 0 ? power : power / std::pow((long double)f, exponent);
+            double density = double(p);
+            if (!std::isfinite(density) || (!density && power != 0))
+                throw Error("E_NOISE_RANGE", name + " PSD outside floating-point range");
+            return density;
+        }});
+    }
+
+    void flicker(int a, int b, double current) {
+        if (card.kf)
+            add(a,b,".1overf",card.kf * std::pow(std::abs((long double)current),card.af),1);
+    }
+
+    void mos(const Vec& bias, const DCNodes* wide, double kelvin) {
+        auto [vds, over, body, threshold] = level1_bias(d,bias,wide);
+        auto [drain,gate,source,bulk] = d.pin;
+        // In normalized n-channel coordinates the same positive gm applies
+        // on reversal. The physical source and drain still carry the noise.
+        double vd = std::abs(vds);
+        double beta = d.model.kp * (d.w/d.l);
+        double width = std::clamp(over,0.,vd);
+        double gm = beta * width * (1 + d.model.lambda*vd);
+        double conductance = (2./3)*gm;
+        if (card.nlev == 3 && over > 0) {
+            // Long-channel interpolation. As Vds -> 0 the conductance
+            // becomes beta*over, even though gm itself vanishes.
+            double alpha = 1 - width/over;
+            conductance = (2./3)*beta*over*(1 + alpha + alpha*alpha)/(1 + alpha);
+        }
+        add(drain,source,".id",4*k*kelvin*conductance);
+        if (!card.kf) return;
+        long double scale = (long double)card.kf / (card.cox*(long double)d.l);
+        if (card.nlev < 2) {
+            double current = gm * (over - .5*width);
+            scale /= card.nlev == 0 ? d.l : d.w;
+            add(drain,source,".1overf",scale*std::pow(std::abs((long double)current),card.af),1);
+        } else {
+            add(drain,source,".1overf",scale*gm*gm/d.w,card.af);
+        }
+    }
+
+    void jfet(const Vec& bias, const DCNodes* wide, double kelvin) {
+        auto [drain,gate,source,unused] = d.pin;
+        auto param = [&](const char* name) {
+            return d.physics->params.at(d.physics->model->find_param(name));
+        };
+        auto drop = [&](int p, int n) {
+            return wide ? wide->drop(p,n) : get(bias,p)-get(bias,n);
+        };
+        double sign = param("sign");
+        double vd = sign * drop(drain,source);
+        double vgd = sign * drop(gate,drain);
+        double nominal = param("tnom") + 273.15, ratio = kelvin/nominal;
+        double vto = param("vto") - param("tcv")*(kelvin-nominal);
+        double over = (vd < 0 ? vgd : sign*drop(gate,source)) - vto;
+        double width = std::clamp(over,0.,std::abs(vd));
+        double beta = param("area") * param("beta") * std::pow(ratio,param("bex"));
+        // gm is the derivative of the channel alone. A gate diode's
+        // differential conductance must not be folded into thermal noise.
+        double gm = 2*beta*width*(1+param("lambda")*std::abs(vd));
+        add(drain,source,".id",4*k*kelvin*(2.L/3)*gm);
+        if (!card.kf) return;
+        // As in the SPICE level-one model, flicker uses the actual drain
+        // current, including the gate-drain junction and reverse cubic tail.
+        double thermal = diode_scale(param("n"),kelvin);
+        double sat = param("area")*param("is")*std::exp((ratio-1)*param("eg")/thermal)
+                     *std::pow(ratio,param("xti"));
+        double z = vgd/thermal;
+        double igd = z < -3 ? -sat*(1+std::pow(3/std::exp(1.)/z,3)) : diode_current(sat,z);
+        double channel = gm*(over-.5*width);
+        flicker(drain,source,(vd < 0 ? -channel : channel)-igd);
+    }
+};
+} // namespace
+
+vector<CurrentNoise> device_noise(const Device& d, const Vec& bias, const DCNodes* wide,
+                                  double temp_c, [[maybe_unused]] double first_hz, string& law,
+                                  JunctionShot shot) {
+#if defined(MIRCH_BSIM4) || defined(MIRCH_OSDI)
+    if (d.model.level == 54 || d.model.uses_osdi()) {
+        law = compact_noise_law(d);
+        return compact_noise(d,bias,wide,first_hz);
+    }
+#endif
+    if (d.physics && d.physics->behavior) {
+        // A deterministic controlled source contributes its bias
+        // derivative to the transfer, with no independent noise.
+        law = "ideal_behavioral_source";
+        return {};
+    }
+    Generator gen{d,d.model.basic().noise,{}};
+    auto [a,b,e,sub] = d.pin;
+    if (d.kind == Kind::D) {
+        if (shot == JunctionShot::Auto)
+            shot = d.model.diode().n == 1 ? JunctionShot::Bidirectional : JunctionShot::Net;
+        if (shot == JunctionShot::Bidirectional && d.model.diode().n != 1)
+            throw Error("E_NOISE_MODEL", d.origin + " " + d.name +
+                        " bidirectional shot noise requires n=1. A fitted ideality factor does "
+                        "not determine the microscopic currents. Use --junction-shot net for "
+                        "the SPICE net-current approximation.");
+        auto [is,scale] = diode_data(d.model,temp_c);
+        double v = wide ? wide->drop(a,b) : get(bias,a)-get(bias,b);
+        double current = diode_current(is,v/scale);
+        if (shot == JunctionShot::Bidirectional) {
+            // Independent Poisson streams Is*exp(V/Vt) and Is flow in
+            // opposite directions on the same branch. Their independent
+            // powers sum to 2q*(I+2Is), with I+2Is >= Is even in reverse.
+            law = "diode_bidirectional_shot";
+            gen.add(a,b,".id",2*q*(current + 2.L*is));
+        } else {
+            law = "diode_net_current_shot_no_equilibrium_noise";
+            gen.add(a,b,".id",2*q*std::abs(current));
+        }
+        gen.flicker(a,b,current);
+    } else if (d.kind == Kind::NPN || d.kind == Kind::PNP) {
+        law = "bjt_ic_ib_shot";
+        // RB, RE and RC already have explicit resistor stamps and sources.
+        auto [ic,ib] = bipolar_currents(d,bias,wide);
+        gen.add(a,e,".ic",2*q*std::abs(ic));
+        gen.add(b,e,".ib",2*q*std::abs(ib));
+        gen.flicker(b,e,ib);
+    } else if ((d.kind == Kind::NMOS || d.kind == Kind::PMOS) && d.model.level == 1) {
+        law = "mos1_channel_nlev" + std::to_string(gen.card.nlev);
+        gen.mos(bias,wide,temp_c+273.15);
+    } else if (d.physics && d.physics->model == &jfet_model()) {
+        law = "jfet_channel_gm_no_gate_shot";
+        gen.jfet(bias,wide,temp_c+273.15);
+    } else {
+        throw Error("E_NOISE_MODEL", d.origin + " " + d.name + " has no noise law");
+    }
+    if (gen.card.kf) law += "_with_flicker";
+    return std::move(gen.sources);
+}
+} // namespace mirch

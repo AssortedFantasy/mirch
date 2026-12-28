@@ -1,4 +1,5 @@
 """Independent checks for native K binding, power, polarity and corners."""
+import cmath
 import json
 import math
 from pathlib import Path
@@ -94,8 +95,12 @@ L2 s 0 4m
 """
     for prefix in ["", "T1 x 0 y 0 z0=50 td=1n\nRx x 0 50\nRy y 0 50\n"]:
         expect(run(prefix + deck), secondary=math.tau, i1=1, i2=0)
-    run(deck.split(".measure")[0] + ".measure noise v(s) mag\n",
-        "--noise", "--input", "I1", error="E_NOISE_UNSUPPORTED")
+    # Mutual inductance transfers the signal without a dissipative element.
+    noise = run(deck.split(".measure")[0] + ".measure noise v(s) mag\n",
+                "--noise", "--input", "I1")
+    point, = noise["results"]["noise"]["points"]
+    assert point["output_psd"] == 0 and point["input_psd"] == 0
+    assert math.isclose(point["gain_imag"], math.tau, rel_tol=1e-12)
     # The same voltage phasor in the Fourier solver after removing
     # a nonlinear branch from the linear device list.
     hb = deck.split(".ac")[0].replace("ac 1", "tone(0 1 1k 0)")
@@ -293,6 +298,66 @@ R2 s 0 1
     assert math.isclose(result["results"]["out"]["value"], -math.expm1(-.5), rel_tol=1e-6), result
 
 
+def coupled_ringing():
+    # The two windings in each pair carry equal current. Each load sees
+    # a single inductance L(1+k), including when negative coupling makes
+    # its ringing period much shorter than the requested maximum step.
+    couplings = (.6, -.6, .01, -.98)
+    lines = ["Vsrc in 0 PWL(0 0 31.25p 1)"]
+    expected = {}
+    rise = 31.25e-12
+    for j, k in enumerate(couplings):
+        for side in "ab":
+            name = f"{j}{side}"
+            lines += [f"R{name} in x{name} 1", f"L{name} x{name} y{name} 1n",
+                      f"C{name} y{name} 0 1p"]
+        lines.append(f"K{j} L{j}a L{j}b {k}")
+    lines.append(".tran to=1.125n maxstep=500p")
+    for j, k in enumerate(couplings):
+        inductance = (1 + k) * 1e-9
+        damping = .5 / inductance
+        omega = math.sqrt(1e12 / inductance - damping**2)
+        pole = complex(-damping, omega)
+        # Convolve the unit step 1-Re(A exp(p t)) with a rectangular
+        # derivative of the input. For t > rise the amplitude is constant.
+        amp = (1 - 1j*damping/omega) / (pole * rise)
+
+        def volts(t):
+            return (min(t/rise, 1) - (amp * (cmath.exp(pole*t)
+                    - cmath.exp(pole*max(0, t-rise)))).real)
+
+        for i, ps in enumerate((12.5, 31.25, 51.3, 187.1, 1111)):
+            lines.append(f".measure v{j}_{i} v(y{j}a) at={ps}p")
+            expected[f"v{j}_{i}"] = volts(ps*1e-12)
+        phase = cmath.phase(amp * pole * (1 - cmath.exp(-pole*rise)))
+        times = [40e-12, 225e-12]
+        for n in range(-1, math.ceil(omega*times[1]/math.pi) + 2):
+            t = ((n + .5)*math.pi - phase) / omega
+            if times[0] < t < times[1]:
+                times.append(t)
+        for metric, fn in [("min", min), ("max", max)]:
+            lines.append(f".measure {metric}{j} v(y{j}b) {metric} from=40p to=225p")
+            expected[f"{metric}{j}"] = fn(map(volts, times))
+
+    deck = "\n".join(lines) + "\n"
+    row = run(deck)
+    assert row["stats"]["method"] == "radau6" and row["stats"]["rejected"], row
+    for key, want in expected.items():
+        got = row["results"][key]["value"]
+        assert abs(want-got) <= 1e-7, (key, got, want)
+    # An open secondary develops voltage but draws exactly zero current.
+    # Preserve this algebraic constraint on every polynomial coefficient.
+    opened = run(deck + "Lextra sense 0 2n\nKextra L0a Lextra .1\n")
+    assert opened["stats"]["method"] == "radau6", opened
+    for key, want in expected.items():
+        got = opened["results"][key]["value"]
+        assert abs(want-got) <= 1e-7, (key, got, want)
+    # A current or a crossing requires the ordinary trajectory.
+    row = run(deck + ".measure i i(L0a) at=50p\n")
+    assert row["stats"]["method"] == "sdirk2", row
+
+
+coupled_ringing()
 binding()
 ac_and_reuse()
 floating()

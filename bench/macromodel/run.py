@@ -128,6 +128,16 @@ def launch(cmd, cwd):
     return proc
 
 
+def run_ngspice(ng, cwd, text):
+    (cwd / "reference.cir").write_text(text)
+    proc = launch([ng, "-n", "-b", "reference.cir"], cwd)
+    log = proc.stdout + proc.stderr
+    if ("Using KLU as Direct Linear Solver" not in log or
+            re.search(r"(?im)^\s*(error|warning|fatal)|simulation aborted", log)):
+        raise ValueError(f"ngspice output: {proc.stderr[:250]} {proc.stdout[-450:]}")
+    return proc
+
+
 def reference(ng, cwd, name, deck, fine, sweep, seed):
     # Keep every electrical card. Only translate the host analysis and probes.
     library = DUAL if name == "dual" else MODEL
@@ -154,12 +164,7 @@ quit
         cards, settings, measures = read_deck(cards + analysis)
         cards.extend([f".include {library}", options])
         text, probes = spice_input((cards, settings, measures), "gear", .125 if fine else .25, False)
-    (cwd / "reference.cir").write_text(text)
-    proc = launch([ng, "-n", "-b", "reference.cir"], cwd)
-    log = proc.stdout + proc.stderr
-    if ("Using KLU as Direct Linear Solver" not in log or
-            re.search(r"(?im)^\s*(error|warning|fatal)|simulation aborted", log)):
-        raise ValueError(f"ngspice output: {proc.stderr[:250]} {proc.stdout[-450:]}")
+    proc = run_ngspice(ng, cwd, text)
     if name in DC:
         rows = re.findall(r"^(\S+) = (\S+)$", proc.stdout, re.M)
         if [p for p, _ in rows] != list(probes.values()):
@@ -185,7 +190,20 @@ def candidate(mirch, cwd, deck):
     return values
 
 
-def run_case(row, name, deck, predicted, seed, files, ng, mirch):
+def import_model(row, name, deck, files):
+    """Translate only the candidate library. Leave reference bytes intact."""
+    from tools.import_spice import plan
+    library = DUAL if name == "dual" else MODEL
+    includes = {MODEL: files[MODEL].decode("ascii")} if name == "dual" else {}
+    translated = plan(files[library].decode("ascii"), includes=includes).native("LIB")
+    row["import_sha256"] = hashlib.sha256(translated.encode()).hexdigest()
+    directive = f".include {library}\n"
+    if deck.count(directive) != 1:
+        raise ValueError(f"expected one include of {library}")
+    return deck.replace(directive, translated)
+
+
+def run_case(row, name, deck, predicted, seed, files, ng, mirch, imported=False):
     row["stage"] = "fixture"
     if seed is not None:
         row["reference_nodeset_V"] = seed
@@ -196,10 +214,14 @@ def run_case(row, name, deck, predicted, seed, files, ng, mirch):
         start = time.monotonic()
         with tempfile.TemporaryDirectory() as directory:
             cwd = Path(directory)
-            for filename, data in files.items():
-                (cwd / filename).write_bytes(data)
+            recipe = deck
+            if label == "mirch" and imported:
+                recipe = import_model(row, name, deck, files)
+            else:
+                for filename, data in files.items():
+                    (cwd / filename).write_bytes(data)
             if label == "mirch":
-                values = candidate(mirch, cwd, deck)
+                values = candidate(mirch, cwd, recipe)
             else:
                 values = reference(ng, cwd, name, deck, label == "fine", predicted is None, seed)
         row[label + "_s"] = time.monotonic() - start
@@ -228,11 +250,15 @@ def main():
     parser.add_argument("--dual", action="store_true", help="also test both loads with TL072-dual.lib")
     parser.add_argument("--cold", action="store_true", help="also test negative drive at -40 C")
     parser.add_argument("--sweep", action="store_true", help="also compare 42 DC and 140 AC operating points")
+    parser.add_argument("--import-model", action="store_true",
+                        help="translate the candidate library with the ngspice migration planner")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--mirch", type=Path, default=Path("out/mirch"))
     group.add_argument("--reference-only", action="store_true")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
+    if args.import_model and args.reference_only:
+        parser.error("--import-model requires a Mirch candidate")
     cases = CASES.copy()
     pins = {MODEL: (args.model, SHA)}
     if args.dual:
@@ -251,6 +277,8 @@ def main():
     ng = ngspice_executable(parser, args.ngspice)
     mirch = None if args.reference_only else args.mirch.resolve()
     report = {"model_sha256": SHA, "limits": LIMITS, "cases": {}}
+    if args.import_model:
+        report["import_model"] = True
     if args.dual:
         report["dual_sha256"] = DUAL_SHA
     for name, path in (("ngspice", ng), ("mirch", mirch)):
@@ -266,7 +294,7 @@ def main():
         key = f"{name}-{load}"
         row = report["cases"][key] = {}
         try:
-            run_case(row, name, deck, predicted, seed, files, ng, mirch)
+            run_case(row, name, deck, predicted, seed, files, ng, mirch, args.import_model)
         except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
             failed += 1
             row["error"] = str(error)

@@ -5,7 +5,7 @@
 
 namespace mirch {
 
-enum class Analysis { Op, Tran, AC, HB };
+enum class Analysis { Op, Tran, AC, HB, DC };
 struct Options {
     Analysis analysis = Analysis::Op;
     double stop = 0, maxstep = infinity, rtol = 1e-5, atol = 1e-8;
@@ -15,6 +15,7 @@ struct Options {
     double temp_c = 27;
     double freq2 = 0;
     int harmonics = 1, harmonics2 = 0, samples = 0;
+    bool bdf = false; // explicit projected-charge BDF, never an automatic specialization
 };
 enum class Metric { Value, Rise, Fall, Min, Max, Integral, Real, Imag, Mag, Phase, Settled };
 struct Query {

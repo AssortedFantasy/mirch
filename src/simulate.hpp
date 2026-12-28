@@ -13,6 +13,7 @@ namespace mirch {
 enum class Strategy { Auto, Generic, Fold, Feed, Logic, Memory, Extract, StageCharge };
 
 struct TransientProfile;
+struct Stability;
 struct Request {
     Strategy strategy = Strategy::Auto;
     bool reuse = false;
@@ -21,6 +22,7 @@ struct Request {
     double trace_from = 0, trace_to = infinity;
     vector<std::pair<int,int>> races; // indices in this circuit's primitive queries
     TransientProfile* profile = nullptr;
+    Stability* stability = nullptr; // optional AC verdict at the solved bias
     bool specialized() const { return strategy != Strategy::Auto && strategy != Strategy::Generic; }
 };
 

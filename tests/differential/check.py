@@ -192,8 +192,8 @@ def reference():
 
 
 def jump():
-    # L * di/dt jumps by 1 mV. Ecopy repeats it atop 400 V and prevents
-    # an exact corner solve. Intervals inside the restart must be flagged.
+    # L * di/dt jumps by 1 mV. Ecopy repeats it atop 400 V.
+    # A joint solution keeps the time of the jump at launch.
     deck = """Vbus bus 0 400
 Iforce 0 x pwl(0 0 1u 1u)
 L1 x 0 1m
@@ -204,9 +204,9 @@ Rload out bus 1k
 .measure trip v(out,bus) rise=1 level=500u
 .measure late v(out,bus) at=100n
 """
-    result = solve(["--generic", "-"], deck, code=1)["results"]
-    if (result["early"]["status"] != "unresolved_jump" or
-            result["trip"]["status"] != "uncertain_crossing" or
+    result = solve(["--generic", "-"], deck)["results"]
+    if (not math.isclose(result["early"]["value"], 1e-3, abs_tol=1e-12) or
+            result["trip"]["value"] != 0 or
             not math.isclose(result["late"]["value"], 1e-3, abs_tol=1e-12)):
         raise AssertionError(f"{deck}\n{result}")
 

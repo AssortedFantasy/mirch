@@ -36,7 +36,7 @@ public:
     bool measure_sensitivity(const Circuit& circuit, Sensitivity& result,
                              bool compact_geometry = false,
                              const ExperimentLinks* links = nullptr,
-                             const CheckedEdit* edit = nullptr);
+                             const CheckedEdit* edit = nullptr, bool delvto = false);
     // Both dialects share one most-recent source. Frozen loads never fall
     // back to a previous file after a switch or failed replacement.
     mi::Design& load_mi(const string& path, const Overrides& set, const string& experiment = {},

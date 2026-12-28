@@ -89,6 +89,22 @@ collapse. Mirch owns the accepted state history. A 2 V Newton step could leave a
 alternating across both rails. Mirch limits the differential voltage
 update on each CMG device to 0.25 V during DC iteration.
 
+## Stationary noise
+
+Run `--osdi FILE noise AC_DECK --input SOURCE --contributors` with a
+trusted module. Mirch evaluates the noise variables at the same DC
+bias as the small-signal Jacobian. Each descriptor slot supplies a
+current spectrum via `load_noise`. The trailing zero-based index in
+names such as `M1.id[1]` distinguishes repeated labels in a module.
+Shorted paths disappear after node collapse. CMG 111 and PSP explicitly
+orient their flicker powers with the sign of the intrinsic drain voltage.
+Mirch undoes this sign before checking for negative spectra. CMG 111
+retains the correlated-noise auxiliary node for `tnoimod=1`. For
+[PSP103VA](../../bench/ihp/README.md) the `NOII` flow equation gives
+one coherent injection through its column of the device Jacobian.
+See the [noise comparison](../bsim4/README.md#stationary-device-noise)
+for the tested modules and frequencies.
+
 ## Validation
 
 Set `NGSPICE` to an ngspice 47 executable built with OSDI and `XYCE` to a
@@ -159,7 +175,10 @@ onto a position keep pointers to the same pair, preserving accumulation
 order. Allocation happens before publishing the pointers. Every new
 bias clears every pair, including positions whose last value was zero.
 The prepared plan checks global matrix coordinates once and records a
-one-byte index for each pair to scatter. For CMG 107 with all contacts,
+one-byte index plus two one-byte local coordinates per pair. The
+[Newton predictor](../../tests/transient/README.md#predicting-quiet-cmg-devices)
+uses the coordinates for tied pins. It never inserts approximations in
+the exact cache. For CMG 107 with all contacts,
 the Jacobian payload shrinks from two 14 × 14 arrays (3,136 bytes) to
 40 pairs plus one absent-entry slot (656 bytes).
 
@@ -300,6 +319,8 @@ the same integration policy.
 ```sh
 make -j4 out/osdi-plan-test NGSOURCE="$NGSOURCE"
 out/osdi-plan-test "$OSDI"
+# Also exercise the prediction path with the separate 107 module.
+out/osdi-plan-test "$ASAP7/process.osdi" 107
 python3 models/osdi/plan.py out/mirch-osdi "$OSDI" --report
 ```
 

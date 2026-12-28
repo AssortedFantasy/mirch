@@ -1,17 +1,13 @@
 #include "bipolar_input.hpp"
 #include "bipolar.hpp"
+#include "deck_source.hpp"
 #include <algorithm>
 #include <functional>
 #include <cmath>
 
 namespace mirch::input {
-namespace {
 
-// Match the physical constants in the SPICE reference used by this model.
-constexpr double kq = 1.38064852e-23 / 1.6021766208e-19;
-constexpr double reference = 300.15;
-
-void validate(const Bipolar& m) {
+void validate_bipolar(const Bipolar& m) {
     for (auto [name,field] : bipolar_fields) {
         double x = m.*field;
         if (!std::isfinite(x)) fail(string(name) + " out of range", "E_RANGE");
@@ -28,6 +24,11 @@ void validate(const Bipolar& m) {
         fail("junction grading coefficient must not exceed 0.999", "E_RANGE");
     if (m.tnom <= -273.15) fail("tnom must exceed absolute zero", "E_RANGE");
 }
+
+namespace {
+// Match the physical constants in the SPICE reference used by this model.
+constexpr double kq = 1.38064852e-23 / 1.6021766208e-19;
+constexpr double reference = 300.15;
 
 // Temperature shifts of the depletion potential and zero-bias capacitance.
 // Evaluate at the silicon reference temperature first so TNOM need not be 27 C.
@@ -63,7 +64,7 @@ Bipolar adjust(const Bipolar& card, double temp, Kind kind) {
     junction(m.vje,m.cje,m.mje,tn,t);
     junction(m.vjc,m.cjc,m.mjc,tn,t);
     junction(m.vjs,m.cjs,m.mjs,tn,t);
-    validate(m);
+    validate_bipolar(m);
     return m;
 }
 
@@ -78,24 +79,23 @@ void parse_bipolar(Model& model, Fields& fields, const std::function<double(View
         if (name == "subs" && std::abs(m->subs) != 1)
             fail("subs requires 1 (vertical) or -1 (lateral)", "E_RANGE");
     }
-    validate(*m);
+    validate_bipolar(*m);
     model.bipolar = std::move(m);
 }
 
-void expand_bipolar(Circuit& c) {
-    Map<std::shared_ptr<const Bipolar>> adjusted;
+vector<BipolarGroup> bipolar_terminals(Circuit& c) {
+    vector<BipolarGroup> groups;
+    // The same numerical card can be used with opposite polarities.
+    // In that case the default substrate attachment differs.
+    std::array<std::unordered_map<const Bipolar*, size_t>, 2> index;
     vector<Device> resistors;
-    for (auto& d : c.devices) {
+    for (size_t i = 0; i < c.devices.size(); ++i) {
+        auto& d = c.devices[i];
         if (d.kind != Kind::NPN && d.kind != Kind::PNP) continue;
-        auto& card = adjusted[d.model.name];
-        if (!card) {
-            try {
-                card = std::make_shared<Bipolar>(adjust(*d.model.bipolar, c.opt.temp_c, d.kind));
-            } catch (const Error& e) {
-                fail(d.origin + " " + d.name + " temperature-adjusted " + e.what(), e.code);
-            }
-        }
-        d.model.bipolar = card;
+        const auto& card = d.model.bipolar;
+        const auto [it, fresh] = index[d.kind == Kind::PNP].emplace(card.get(), groups.size());
+        if (fresh) groups.push_back({card, {}});
+        groups[it->second].devices.push_back(i);
         // The solver sees the ordinary resistor and intrinsic terminal.
         // Parentheses reserve internal names outside the deck grammar.
         auto series = [&](int terminal, const char* suffix, double r) {
@@ -115,6 +115,26 @@ void expand_bipolar(Circuit& c) {
         series(2, "e", card->re);
     }
     for (auto& r : resistors) c.devices.push_back(std::move(r));
+    return groups;
+}
+
+void bipolar_temperature(Circuit& c, const vector<BipolarGroup>& groups, double temp_c) {
+    // Validate all cards before mutating a previously bound design.
+    vector<std::shared_ptr<const Bipolar>> adjusted;
+    for (const auto& [nominal, devices] : groups) {
+        const auto& d = c.devices[devices.front()];
+        try {
+            adjusted.push_back(std::make_shared<Bipolar>(adjust(*nominal, temp_c, d.kind)));
+        } catch (const Error& e) {
+            fail(d.origin + " " + d.name + " temperature-adjusted " + e.what(), e.code);
+        }
+    }
+    for (size_t i = 0; i < groups.size(); ++i)
+        for (auto j : groups[i].devices) c.devices[j].model.bipolar = adjusted[i];
+}
+
+void expand_bipolar(Circuit& c) {
+    bipolar_temperature(c, bipolar_terminals(c), c.opt.temp_c);
 }
 
 } // namespace mirch::input

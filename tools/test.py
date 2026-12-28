@@ -159,8 +159,9 @@ def changed(base):
 # ac_sensitivity edit look covered even though it skipped cli/gradients/ac.
 COMPONENTS = {
     "ac ac_grid ac_linear ac_mesh ac_ports ac_stars ac_tree ac_wave_mesh": "ac rf ports magnetics current scoreboard cli/gradients/ac",
-    "ac_sensitivity": "cli/gradients/ac cli/gradients ac rf ports",
+    "ac_sensitivity compact_ac": "cli/gradients/ac cli/gradients ac rf ports",
     "analog regeneration": "transient differential",
+    "analysis_cli": "stream bias ports noise noise_samples",
     "affine_source hierarchy": "parser hierarchy",
     "parameter_arithmetic": "parser hierarchy session",
     "bias bias_cli": "bias drain prebias cli/gradients/ac",
@@ -178,6 +179,10 @@ COMPONENTS = {
     "corner": "corner current transient",
     "stability stability_cli": "stability noise noise_samples ac bench/stability",
     "profile": "profile transient trace record",
+    "dc_sweep dc_sweep_cli": "dc stream prebias",
+    "passive": "magnetics transient line meter",
+    "switches vswitch": "switch transient corner current",
+    "geometry_domain": "mi_device mismatch cli/gradients/ac",
     "dc_balance": "dc bias differential bench/dc-returns cli/gradients/ac",
     "deck_source": "parser hierarchy sections current amplifier trig_targ import_spice",
     "derived": "mi_derived mi_experiment gradients trig_targ",
@@ -201,7 +206,7 @@ COMPONENTS = {
     "modes": "modes smoke/modes",
     "multiplicity": "parser hierarchy mi_device",
     "nodal_linear": "dc ac ports cli/gradients/ac bench/weak-ac",
-    "noise noise_cli noise_contour noise_gain noise_samples": "noise noise_samples stability",
+    "noise noise_cli noise_contour noise_devices compact_noise noise_gain noise_samples": "noise noise_samples stability noise_reference",
     "periodic rf": "rf",
     "polynomial": "transient smoke/modes",
     "port_balance port_reference scattering scattering_cli touchstone_read": "ports touchstone",
@@ -297,7 +302,7 @@ INPUTS = expand({
     "tests/settled/startup.cir": "settled",
     "tests/skew/overlap.cir tests/skew/ringing.cir": "skew",
     "tests/study/fault_worker.py": "study",
-    "tests/touchstone/buffer.cir": "touchstone",
+    "tests/touchstone/buffer.cir tests/touchstone/channel.py": "touchstone",
     "tests/transient/bjt-coupling.cir tests/transient/buck.cir": "transient",
     "tools/references.py tools/models.py": "tool/references",
     "tools/modelcheck.py": "tool/modelcheck",
@@ -326,7 +331,7 @@ INPUTS = expand({
     "bench/noise/bridge.cir bench/noise/tia.cir": "noise",
     "bench/noise/hidden.cir": "stability",
     "bench/sta/timing.py": "bench/sta",
-    "bench/noise/filter.cir bench/noise/skew.cir": "noise noise_samples stability",
+    "bench/noise/filter.cir bench/noise/skew.cir": "noise noise_samples stability noise_reference",
     "bench/pdk/skyhd.py bench/pdk/skyfamily.py": "pdk skyfamily",
     "bench/ports/rc_bus.py": "ports",
     "bench/rc/worker.py bench/rc/waveform.py": "bench/rc",
@@ -368,8 +373,8 @@ def mapping(path, by_name):
     if path == "src/meter.hpp":
         return SOURCE_CHECKS["meter"], "shared measurement interface"
     if path.startswith("python/mirch/"):
-        consumers = ("python", "session", "study", "decision")
-        for extra in ("feedback", "comparison", "eye"):
+        consumers = ("python", "session", "study", "decision", "stream")
+        for extra in ("feedback", "comparison", "eye", "mismatch"):
             if extra in by_name or path == f"python/mirch/{extra}.py":
                 consumers += (extra,)
         return consumers, ""
@@ -413,7 +418,7 @@ def mapping(path, by_name):
         return (folder,), "run the affected experiment separately"
     if path == "bench/sta/handoff.py":
         return ("bench/sta",), "requires the PDK and timing reader"
-    if path == "tools/scoreboard.py":
+    if path in ("tools/scoreboard.py", "tools/boss.py"):
         return ("scoreboard",), ""
     if path == "tools/pdk_module.py":
         return ("pdk",), "requires installed models"

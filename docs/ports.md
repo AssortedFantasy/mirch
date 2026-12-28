@@ -71,6 +71,106 @@ must increase. Keep the port order and polarities with the file. Check
 [an asymmetric two-port in scikit-rf](../tests/touchstone/README.md)
 to see how a reversed order could go unnoticed on a reciprocal cable.
 
+## Connect a measured channel
+
+Keep a two-port measurement of the line at 50 Ω, then try a 75 Ω
+receiver. Measure the input reflection looking into the loaded cable.
+
+```sh
+out/mirch ports tests/ports/line.cir --port tx,0,50 --port rx,0,50 \
+    --linear 250Meg 500Meg 101 --touchstone >out/cable.s2p
+out/mirch ports - --network out/cable.s2p @src,0,load,0 --port @src,0,50 \
+    --freq 250Meg --freq 500Meg <<'DECK'
+Rload load 0 75
+.ac freq=250Meg
+.end
+DECK
+```
+
+Both points give S11 = 0.2. The load matches the **line**, so the source
+sees 75 Ω at both frequencies. Change the load to 50 Ω to recover 5/13 and
+0 from the first example. Leave off the deck and expose both ports to
+see the full matrix on the input file's frequency grid.
+
+```sh
+out/mirch ports --network out/cable.s2p tx,0,rx,0 --port tx,0,50 --port rx,0,50
+```
+
+- Use `--network FILE POS,NEG[,POS,NEG...]` once per network. Supply one
+  pair for each file port, **in file order**. The file sets the power
+  references of its own waves. The `--port` options set the instruments'
+  references and the output order. A file port without an instrument
+  sees only its actual connections. Add an explicit resistor if needed.
+- Use existing deck nodes or introduce an AC junction such as `@src` in
+  a mapping. Without a deck, the mappings define all nodes and native
+  literals apply. A shared name wires two networks together. Keep a return
+  to ground for each group of floating terminals.
+- With a deck, the default frequency comes from its AC experiment. Without
+  a deck, the first file sets the default grid, including DC if present.
+  The deck establishes bias **before** any imported network is attached.
+  Include the correct DC bias path in the deck. An imported network supplies
+  no DC conduction to the bias solve, even if the file includes a DC sample.
+- This option runs in `mirch ports` only. The solver stamps the wave
+  relations with a scaled current unknown `u = Z I` per file port, keeping
+  ideal throughs, opens and shorts usable even when an impedance or
+  admittance conversion would be singular.
+
+For one network without a deck, expose each grounded file port once at
+its own reference resistance to get `stats.method=touchstone-direct`.
+Mirch can reorder and reverse ports without factoring a matrix. This can
+preserve tiny terms that a general solve would lose to cancellation. Use
+`--generic` to check the full wave equations.
+
+### Data and interpolation limits
+
+Use single-ended S data with constant positive real references. Mirch reads
+[Touchstone](https://ibis.org/touchstone_ver2.1/touchstone_ver2_1.pdf)
+1.x `.sNp` and versioned 2.0/2.1 files, including Full, Lower and Upper
+matrices. The option line supports Hz, kHz, MHz, GHz and RI, MA or DB
+pairs with angles in degrees. An empty `#` selects GHz, S, MA and 50 Ω.
+Two-port files use S11 S21 S12 S22 in 1.x. Versioned two-ports must
+declare `[Two-Port Data Order]`. Larger matrices use receiver rows.
+Noise records, mixed-mode order, information blocks and other parameter
+types are unsupported.
+
+Every sample must pass a coherent power check before the sweep starts.
+Mirch tests positive definiteness of `(1 + 1e-12)² I − SᴴS` by Cholesky
+factorization. The allowance accommodates roundoff at unit gain. A failed
+check returns `E_TOUCHSTONE_PASSIVITY` without clipping the data. Testing
+each column separately can miss gain from combining simultaneous drives.
+
+Inside the measured band the solver linearly interpolates **complex S**
+in Hz. A convex combination preserves the wave gain bound. Outside it the
+sweep fails with `E_TOUCHSTONE_RANGE`. JSON `networks` reports each input
+mapping, references, band, sample count and number of interpolated points.
+Check frequency resolution against independent samples. For example, if a
+lossless line rotates from +1 to −1 between two measurements, the midpoint
+of the interpolant gives **zero transmission**. Passivity alone cannot
+establish accuracy, causality or a time-domain model.
+
+### Use a known propagation delay
+
+If the fixture includes known matched line sections, specify the **one-way
+delay per port**, in file order, after the corresponding `--network`. For
+example, a matched 1 ns two-port with a central filter can use
+
+```sh
+out/mirch ports --network channel.s2p tx,0,rx,0 --network-delays 500p,500p \
+    --port tx,0,50 --port rx,0,50 --freq 5Meg
+```
+
+For each element Sᵢⱼ, Mirch removes the phase of the sum of delays i and j
+before interpolation and restores it at the requested frequency. Reflection
+at port i therefore uses twice that port's delay. Each phase shift amounts
+to multiplying S on both sides by a diagonal matrix of unit phasors, so
+the coherent gain bound still holds. Measured points are unchanged. JSON
+records the supplied times as `port_delays_s`.
+
+The [midpoint experiment](../tests/touchstone/README.md#can-a-passive-channel-hide-a-delay-error)
+reduces worst absolute S21 error from 0.000602 to 0.00000987 using a known
+1 ns flight time. A guess that improves transmission can worsen reflection.
+Check both directions and both return losses on withheld data.
+
 ## What gets solved
 
 For passive RC networks, `stats.method=ac-waves-mesh` means Mirch

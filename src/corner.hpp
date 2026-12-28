@@ -16,6 +16,7 @@ class SlopeCorners {
         const Device* d;
         int plus, minus;
         double next = 0, slope = 0;
+        double change(double t);
     };
     struct Boundary {
         Entries matrix;
@@ -33,19 +34,33 @@ class SlopeCorners {
             sinusoidal |= d.source.wave == Wave::Sin;
         }
         bool projects() const { return sinusoidal || !moving.empty(); }
-        void current_network(const Circuit&, vector<int>* mapping);
+        bool current_network(const Circuit&, vector<int>* mapping);
         void solve_slopes(double t, const Vec& x, Stats&);
         bool solve(double t, Vec& x, Stats&);
         bool update(double t, bool given, Vec& x, Stats&);
         void project(double t, Vec& x, const Vec& f, Stats&);
     };
     Boundary capacitive, inductive;
+    struct CurrentBalance {
+        vector<std::pair<int,int>> members;
+        Entries coils;
+        struct Ramp { const Drive* drive; int plus, minus; };
+        vector<Ramp> ramps;
+        void prepare(const Circuit&, const vector<int>& root, const vector<Drive>&);
+    } currents;
+    struct Cutset;
+    std::unique_ptr<Cutset> cutset;
+    void passive(const Circuit&, vector<int>* mapping, bool stage_adjoint);
     bool given, complete = false;
     bool voltage_jumps(const Circuit&);
-    SlopeCorners(const Circuit&, vector<int>* mapping);
+    SlopeCorners(const Circuit&, vector<int>* mapping, bool stage_adjoint = false);
 public:
-    explicit SlopeCorners(const Circuit& c) : SlopeCorners(c,nullptr) {}
+    explicit SlopeCorners(const Circuit& c, bool stage_adjoint = false)
+        : SlopeCorners(c,nullptr,stage_adjoint) {}
+    ~SlopeCorners();
     bool update(double t, Vec&, Stats&);
+    bool fixes_current() const { return !currents.ramps.empty(); }
+    void current_constraints(Vec& rhs, const Vec* dx, double dt) const;
     bool supported() const { return complete; }
     bool projects() const { return capacitive.projects() || inductive.projects(); }
     void project(double t, Vec& x, const Vec& f, Stats&);

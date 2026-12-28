@@ -128,6 +128,21 @@ Dglobal c 0 j
     run(binary, deck, scoped.partition("\n")[2], error="E_MODEL", detail="Dglobal")
     run(binary, deck, scoped.replace(".model j d (is={scale})", ".model J d\n.model j d"),
         error="E_DUPLICATE", detail="X1.j")
+    resistor = """.model quiet RES
+.subckt box p
+R1 p 0 quiet 3k
+.model quiet RES (TCE=0 T_ABS=-273.15)
+.ends
+X1 a box
+R2 a 0 quiet 4k
+.op
+"""
+    a, b = run(binary, deck, resistor, "X1.R1.r=2k")
+    assert (a["model"], a["noiseless"], a["value"]) == ("X1.quiet", True, 2000)
+    assert (b["model"], b["noiseless"], b["value"]) == ("quiet", False, 4000)
+    for before, after in [("quiet RES\n", "quiet D\n"), ("TCE=0", "TCE=1"),
+                          ("T_ABS=-273.15", "T_ABS=0"), ("quiet 3k", "missing 3k")]:
+        run(binary, deck, resistor.replace(before, after), error="E_MODEL")
     # A unit letter mistaken for a scale changes a capacitor by 10^15.
     for suffix, value in [("", 1.0), ("f", 1e-15)]:
         cap, = run(binary, deck, "C1 a 0 1" + suffix + "\n.op\n")

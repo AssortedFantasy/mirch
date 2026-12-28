@@ -8,8 +8,8 @@ out/check-transient
 python3 tests/transient/check.py out/mirch
 ```
 
-The [experimental charge BDF solver](../../lab/bdf/README.md) compares a
-separate multistep method on amplified seeds, the ring and a compact multiplier.
+The [opt-in charge BDF solver](../bdf/README.md) uses multistep history.
+The default general solver below uses SDIRK2.
 
 The solver advances terminal charge and flux from the last accepted state.
 For `F + Q' = 0`, set `g = 1 − 1/√2`. A step of length h solves
@@ -28,6 +28,29 @@ starts with the accepted state and its own step size on the diagonal.
 Rejected trials cannot reach the meter. The regression
 forces the first attempt to fail on RC and diode circuits, then replays
 the successful retry in isolation and compares every unknown exactly.
+
+## Micro-ohm links between capacitive nodes
+
+On a 1 V rail a single binary64 spacing across 1 µΩ is 222 pA. On
+a quiet plateau the charging current can be smaller. For a DC-started
+linear RLC transient with fixed storage, Mirch can solve the current
+directly when both free endpoints have capacitance to ground. A loop
+of strong contacts or ideal DC constraints needs an independent loop
+balance and stays on the original nodal path. A one-volt
+spacing divided by R above one quarter of the absolute KCL limit selects
+this representation. The resistor retains its value. Both stages impose
+`ΔVp − ΔVn = R ΔI` and the solver checks the absolute voltage constraint
+alongside endpoint KCL. The extra branch appears in full traces. Read
+`i(Rwire)` or `v(p,n)` directly for this contact, since subtracting two
+rounded trace columns can still give zero. This path applies to ordinary
+and `--generic` sampled transients. Stage-charge and sensitivity runs
+keep their original branch layout.
+
+The [two-capacitor test](check.py) checks both orientations against the
+two real poles. At revision `e989348` the 1 µΩ case failed KCL near
+2.007 ns. At 10⁻¹⁶ Ω the 500 ps drop is about 9.18 × 10⁻²⁰ V.
+The original [rounding refusal](../dc/README.md) still applies when a
+contact cannot be represented in the chosen coordinates.
 
 ## Profile a transient
 
@@ -102,6 +125,66 @@ stage charge with the difference of independently sampled gate charges.
 See the [paired edit script](../../models/mixed/README.md#predicting-the-next-nonlinear-correction)
 for costs and a case where prediction added work.
 
+## Predicting quiet CMG devices
+
+The [connected multiplier](../../bench/pdk/MULTIPLIER.md) moves even its
+quiet transistors by small amounts. A four-worker diagnostic run saw
+exact hits on only 0.78% of CMG requests during the 4×4 trial. Can the
+solver save model calls while keeping physical acceptance tests?
+
+When the first SDIRK update is already too large for convergence, form
+its next correction with local tangents for slowly moving CMG 107
+devices. For each device predict both F and Q from the **last physical**
+bias and its packed G and C matrices. Keep tied pins distinct until
+assembly. Every pin and private unknown must move by at most
+`min(10 µV, sqrt(100 µV × atol))`. This radius controls work only.
+On a smooth law the local remainder scales quadratically with motion.
+A slope change can defeat the predictor. In a trial on the four-cell
+column, expanding the cap and using 100 µV increased Newton iterations
+from 9,206 to 11,783, losing the benefit.
+
+SDIRK never checks convergence on a predicted stamp. The next iteration
+always stamps physical F, Q, G and C, including when the computed update
+is zero. Short-step differential charge, explicitly time-dependent storage
+and combined BSIM4/CMG circuits retain ordinary evaluations. On rejection,
+a different derivative buffer disables prediction. A prediction never
+seeds another prediction or populates the exact module cache.
+`stats.profile.osdi_predictions` counts individual predicted device
+stamps when nonzero. This is distinct from whole-plan calls and can
+include points that would have hit the cache. The trajectory and grid
+can change within the existing tests. They have no global error bound.
+
+Use the [multiplier replay](../../bench/pdk/MULTIPLIER.md#replay) with
+`--controls trial --emit "$run/decks"`, then add `--generic --profile`
+to each emitted deck invocation. Compare against `e989348`. Change B
+from 15 to 9, then use width 3 with the default operands. The
+[plan test](../../models/osdi/plan_test.cpp) also checks physical stamps
+bit for bit after a prediction, a stale-buffer retry and in-place writes.
+
+Single paired runs on one allowed logical CPU, shared Linux x86-64,
+include deck generation through JSON consumption. For 4×4 B=9 and 3×3
+the runs used stdin and profiling. The B=15 runs used the benchmark
+driver at different host loads. The measured times cannot establish
+a general speedup. Peak child RSS including the launcher was 24 MiB.
+
+| Trial | Wall s before → after | CPU s before → after | Steps | Rejected | Worst bit Δ fs | Max voltage Δ µV | Rail Δ aC |
+|---|---|---|---|---|---:|---:|---:|
+| 4×4 B=15 | 30.26 → 43.62 | 30.14 → 30.89 | 7,369 → 7,368 | 103 → 97 | 0.026 | 0.225 | 0.00029 |
+| 4×4 B=9 | 23.07 → 16.33 | 22.86 → 16.27 | 3,904 → 3,904 | 98 → 93 | 0.007 | 0.264 | 0.00008 |
+| 3×3 B=7 | 12.49 → 8.27 | 12.49 → 8.27 | 4,495 → 4,495 | 60 → 60 | 0.017 | 1.031 | 0.00217 |
+
+A second 4×4 B=15 pair ran back to back with similar host load, in
+reverse build order. Per-case wall time was 27.92 → 22.26 s and CPU
+time was 27.92 → 22.26 s. Counts and measurements matched the first
+pair exactly. Use per-case CPU deltas when the Python process inherits
+prior child usage across an exec.
+
+The electrical differences in the table are rounded up. In the last two rows
+2,004,399 and 951,976 device stamps respectively used tangents. All
+three final products and all three initial products matched integer
+multiplication. The [inverter startup check](../../bench/pdk/inverter_start.py)
+also passed against ngspice Gear at both caps.
+
 ## Source and storage increments
 
 For a PWL or PULSE voltage source, both stages impose the change in
@@ -124,6 +207,26 @@ charge increments and the meter's current interpolation allowance still
 uses total terminal charge. Cancellation between two nonlinear devices
 can still limit the attainable precision. Explicitly time-dependent
 storage and the direct compiled path retain their full charge stamps.
+
+## Series voltage sources and displacement current
+
+A voltage offset or a zero-volt current sensor in series with a driver
+carries the same current up to sign. For nonlinear storage the voltage
+source error test and stage conduction check use the outer terminals
+of each untapped chain of independent voltage sources. The two KCL
+terms at an internal node must both belong to the chain. A third
+connection stops the walk. Every branch retains its own KVL equation,
+current, Newton checks and reported sign.
+
+[The series test](../stage_charge/check.py) drives a 1 pF depletion
+junction through a 100 mV offset and a reversed sensor. On `e989348`
+it exhausted 1,000 steps 145 ps into the 2 ns ramp. With the same
+controls the circuit takes 519 steps. Stage quadrature recovers the
+analytic −188.194302 fC to 1 part in 10¹². The ordinary sampled
+integral differs by 0.0204 fC, and midpoint current differs from the
+analytic value by about 0.012%. The terminal charge allowance controls
+local displacement error. It does not guarantee pointwise current
+accuracy. Check those samples independently under refinement.
 
 ## Quiet algebraic feedback at startup
 
@@ -156,6 +259,12 @@ Keep the existing jump test, time resolution limit, and every acceptance
 test. [The regression](check.py) checks both polarities and two absolute
 tolerances. A resolved endpoint does not imply an exact peak. With
 10 nV tolerance the coarse grid overshoots by about 1.7 nV.
+
+Delay this ramp until 1 s and the next representable instant is
+222 as away. The interpolation test still fails at that spacing.
+Expect `E_TIME_RESOLUTION`. When subdivision runs out of retries or
+timestamps, the diagnostic reports the dominant test, scaled error
+and attempted step width. A state failure also names the unknown.
 
 ## Displacement current near a breakpoint
 

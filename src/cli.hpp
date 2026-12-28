@@ -9,6 +9,8 @@ namespace mirch {
 namespace mi { struct Design; }
 string json(const string&);
 string json_error(const Error&);
+void write_results(std::ostream&, const Circuit&, const Results&, const vector<string>& methods = {});
+void write_dc_axis(const Circuit&, std::ostream&);
 void write_dc_stats(const Circuit&, std::ostream&, const Stats&);
 int outline_cli(int argc, char** argv);
 void inspect_prebias(const Circuit&, std::ostream&, const Stats* = nullptr);

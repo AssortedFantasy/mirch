@@ -27,7 +27,7 @@ struct BiasPoint {
 
 struct BiasSolution {
     const Circuit& circuit;
-    Vec x, line_current;
+    Vec x, line_current, switch_resistance;
     DCNodes wide;
     vector<bool> thermal;
     // Generated BJT contact resistors, indexed by their private node.

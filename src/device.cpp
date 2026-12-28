@@ -139,9 +139,23 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
         }
         break;
     }
+    case Kind::Switch:
+        throw Error("E_SWITCH", d.name + " requires a switched operating point or transient.");
     case Kind::T:
         throw Error("E_LINE", d.origin + " " + d.name + " requires delayed line analysis.");
     case Kind::R: {
+        if (op.branch >= 0) {
+            const int k = op.branch;
+            current(s,currents,p,n,x[k],dc);
+            s.f[k] = v - d.value*x[k];
+            if constexpr (bind) {
+                slope(s.df,p,n,k,1);
+                add(s.df,k,p,1);
+                add(s.df,k,n,-1);
+                add(s.df,k,k,-d.value);
+            }
+            break;
+        }
         if (p == n) break;
         double g;
         if constexpr (packed) g = op.value;
@@ -363,7 +377,7 @@ void DevicePlan::evaluate_direct(const Vec& x, double source_time, double physic
 }
 
 void DevicePlan::evaluate(const Vec& x, double time, double physics_time, System& s,
-                          Vec* currents, DCBalance* balance) {
+                          Vec* currents, DCBalance* balance, [[maybe_unused]] const System* predictor) {
     s.csc.reset();
     begin(circuit,s,currents);
     if (layout) {
@@ -382,7 +396,7 @@ void DevicePlan::evaluate(const Vec& x, double time, double physics_time, System
 #endif
 #ifdef MIRCH_OSDI
         size_t cmg_slot = 0;
-        if (osdi) evaluate_osdi(*osdi, x, s);
+        if (osdi) evaluate_osdi(*osdi, x, s, predictor);
 #endif
         DeviceOutput out(s,true);
         out.split_storage = !storage.empty();

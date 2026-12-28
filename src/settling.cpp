@@ -11,11 +11,11 @@
 namespace mirch {
 
 // Compute the start of the longest in-band suffix in one forward pass.
-// A straight segment lies in a closed band iff both endpoints do. Every
+// A monotone segment lies in a closed band iff both endpoints do. Every
 // definite violation erases ALL earlier evidence, including uncertainty.
 void Meter::Settlement::segment(const Options& opt, const Query& q, Result& r,
                                 double begin, double t, double prev, double y,
-                                double roundoff, bool jump) {
+                                double roundoff, bool jump, const Junction* junction) {
     double a = std::max(begin,q.from), b = std::min(t,q.to);
     double guard = std::max(last_roundoff,roundoff);
     last_roundoff = roundoff;
@@ -31,7 +31,8 @@ void Meter::Settlement::segment(const Options& opt, const Query& q, Result& r,
         if (q.to < t) return;
     }
     auto at = [&](double s) {
-        return std::lerp(prev,y,(s-begin)/(t-begin));
+        const double u = (s-begin)/(t-begin);
+        return junction ? junction->at(u) : std::lerp(prev,y,u);
     };
     double left = jump ? prev : at(a);
     double right = jump ? y : at(b);
@@ -70,6 +71,14 @@ void Meter::Settlement::segment(const Options& opt, const Query& q, Result& r,
             const long double u = (static_cast<long double>(limit)-left) /
                                   (static_cast<long double>(right)-left);
             r.value = jump ? t : std::lerp(a,b,double(u));
+            if (junction && !jump) {
+                const double fraction = junction->contact(limit);
+                if (!std::isfinite(fraction)) {
+                    state = Ambiguous;
+                    return;
+                }
+                r.value = right == limit ? b : std::clamp(std::lerp(begin,t,fraction),a,b);
+            }
             r.sampling[0] = {begin,t};
             if (clear(right)) state = Inside;
             else if (std::abs(right-limit) <= margin(limit)) state = Entering;

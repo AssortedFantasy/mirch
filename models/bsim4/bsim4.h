@@ -27,6 +27,26 @@ const char *mirch_bsim4_param(int revision, int is_model, const char *name,
 MirchBsim4 *mirch_bsim4_build(int revision, int pmos, double w, double l, double temp_c,
                               const MirchBsim4Param *model, int nmodel,
                               const MirchBsim4Param *instance, int ninstance);
+// tnoiMod=1 can add private contacts for noise analysis only. Rebuild
+// with these contacts before solving the noise operating point.
+int mirch_bsim4_needs_noise_contacts(const MirchBsim4 *device);
+MirchBsim4 *mirch_bsim4_build_noise(int revision, int pmos, double w, double l, double temp_c,
+                                    const MirchBsim4Param *model, int nmodel,
+                                    const MirchBsim4Param *instance, int ninstance);
+
+// One unit-transfer source per evaluator slot, excluding the reported
+// total. A missing name indicates an inactive slot. Endpoints are zero
+// based as in load(). For a correlated pair multiply the two transfers
+// by sqrt(g1) and sqrt(g2)*exp(i*phase) before squaring their sum.
+enum { MIRCH_BSIM_NOISE_MAX = 14 };
+typedef struct {
+    const char *name;
+    int p, n, pair, p2, n2;
+    double psd, g1, g2, phase;
+} MirchBsim4Source;
+int mirch_bsim4_noise(MirchBsim4 *device, const double *bias, double hz,
+                      MirchBsim4Source sources[MIRCH_BSIM_NOISE_MAX]);
+
 // Optional performance hint, called once after setup and before evaluation.
 void mirch_bsim4_reserve(MirchBsim4 *device, unsigned instances);
 const char *mirch_bsim4_version(const MirchBsim4 *device);

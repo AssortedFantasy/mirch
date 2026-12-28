@@ -1,0 +1,92 @@
+# Four RVT cells on the same differential column. Only the first sees WL.
+# Copy next to process.lib generated with --all-corners for ASAP7.
+models kit from "process.lib" section ff
+param rail = 770mV
+param pullup = 1
+param access = 1
+param pulldown = 1
+param width = 90ps
+param skew = 45mV
+param edge = 5ps
+param open_at = 15ps
+param close_at = open_at + width
+param finish = close_at + 60ps
+
+# A separate feedback pin permits a gate-offset experiment on one inverter.
+# To use instance mismatch, set skew to zero and edit the individual MOS.
+component Cell(vdd, word, left, right, q, qb, feedback) {
+    p0 = MOS(d=q, g=qb, s=vdd, b=vdd, model=kit.pmos_rvt, l=21nm, nfin=pullup)
+    n0 = MOS(d=q, g=qb, s=0, b=0, model=kit.nmos_rvt, l=21nm, nfin=pulldown)
+    p1 = MOS(d=qb, g=feedback, s=vdd, b=vdd, model=kit.pmos_rvt, l=21nm, nfin=pullup)
+    n1 = MOS(d=qb, g=feedback, s=0, b=0, model=kit.nmos_rvt, l=21nm, nfin=pulldown)
+    a0 = MOS(d=left, g=word, s=q, b=0, model=kit.nmos_rvt, l=21nm, nfin=access)
+    a1 = MOS(d=right, g=word, s=qb, b=0, model=kit.nmos_rvt, l=21nm, nfin=access)
+}
+
+net vdd, wl, q, qb, gate, bl, br, left, right
+net qa, ba, qc, bc, qd, bd
+power = V(vdd, 0, rail)
+select = V(wl, 0, pulse(0V, rail, open_at, edge, edge, width-edge, 10ns))
+offset = V(gate, q, skew)
+r0 = R(bl, left, 80Ohm)
+r1 = R(br, right, 80Ohm)
+dut = Cell(vdd=vdd, word=wl, left=left, right=right, q=q, qb=qb, feedback=gate)
+a = Cell(vdd=vdd, word=0, left=left, right=right, q=qa, qb=ba, feedback=qa)
+c = Cell(vdd=vdd, word=0, left=left, right=right, q=qc, qb=bc, feedback=qc)
+d = Cell(vdd=vdd, word=0, left=left, right=right, q=qd, qb=bd, feedback=qd)
+
+experiment read {
+    # Both bit lines float after the 5 ps precharge release.
+    nl = C(bl, 0, 6fF)
+    nr = C(br, 0, 6fF)
+    fl = C(left, 0, 6fF)
+    fr = C(right, 0, 6fF)
+    t = tran(stop=finish, maxstep=1ps, rtol=1e-3, start=prebias(
+        clamp(q, 0V), clamp(qb, rail), clamp(bl, rail), clamp(br, rail),
+        clamp(left, rail), clamp(right, rail), clamp(qa, rail), clamp(ba, 0V),
+        clamp(qc, rail), clamp(bc, 0V), clamp(qd, rail), clamp(bd, 0V), current_ramp=5ps))
+    before = at(t.v(qb,q), open_at-1ps)
+    peak = max(t.v(q), from=open_at, to=finish)
+    margin = min(t.v(qb,q), from=open_at, to=finish)
+    sense = at(t.v(br,bl), close_at)
+    q_end = at(t.v(q), finish)
+    qb_end = at(t.v(qb), finish)
+    idle_a = min(t.v(qa,ba))
+    idle_c = min(t.v(qc,bc))
+    idle_d = min(t.v(qd,bd))
+}
+
+experiment write {
+    # The drivers hold both near ends. Put the 12 fF load at each far end.
+    low = V(bl, 0, pulse(rail, 0V, 8ps, edge, edge, 2ns, 10ns))
+    high = V(br, 0, rail)
+    fl = C(left, 0, 12fF)
+    fr = C(right, 0, 12fF)
+    t = tran(stop=finish, maxstep=1ps, rtol=1e-3, start=prebias(
+        clamp(q, rail), clamp(qb, 0V), clamp(left, rail), clamp(right, rail),
+        clamp(qa, rail), clamp(ba, 0V), clamp(qc, rail), clamp(bc, 0V),
+        clamp(qd, rail), clamp(bd, 0V), current_ramp=5ps))
+    before = at(t.v(q,qb), open_at-1ps)
+    launch = crossings(t.v(wl), rising=rail/2).first
+    arrival = crossings(t.v(qb), rising=rail/2).first
+    delay = elapsed(launch, arrival)
+    q_close = at(t.v(q), close_at)
+    qb_close = at(t.v(qb), close_at)
+    q_end = at(t.v(q), finish)
+    qb_end = at(t.v(qb), finish)
+    idle_a = min(t.v(qa,ba))
+    idle_c = min(t.v(qc,bc))
+    idle_d = min(t.v(qd,bd))
+}
+
+experiment standby {
+    # Edit initial between 0 V and the supply voltage to swap the stored bit.
+    param initial = 0V
+    l = V(bl, 0, rail)
+    r = V(br, 0, rail)
+    bias = op(start=nodeset(q=initial, qb=rail-initial,
+                            qa=rail, ba=0V, qc=rail, bc=0V, qd=rail, bd=0V))
+    q_hold = bias.v(q)
+    qb_hold = bias.v(qb)
+    draw = bias.i(power)
+}

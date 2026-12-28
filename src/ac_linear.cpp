@@ -1,6 +1,7 @@
 #include "error.hpp"
 #include "ac_ports.hpp"
 #include "nodal_linear.hpp"
+#include "node_groups.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -190,6 +191,50 @@ bool tie_idle(const Circuit& c, const Vec& drive, Vec& x, Vec& tail) {
     return changed;
 }
 
+// A clamp at rest can leave an idle RC island inside an active circuit.
+// Find rows driven only by voltage differences at the same rounded peak component.
+// If a connected set of such rows has just one outside node, all internal
+// phasors can equal that node's. Retain its low part too. A tiny external
+// drive or a second boundary invalidates this argument. Recheck every row.
+bool tie_islands(const Circuit& c, const Entries& matrix, const Vec& drive,
+                 Vec& x, Vec& low) {
+    if (low.empty()) return false;
+    struct Row { Sum sum[2][2]; bool external = false; };
+    auto peak = [&](int i) { return std::max(std::abs(x[2*i]),std::abs(x[2*i+1])); };
+    vector<Row> rows(c.nodes);
+    for (auto [r,j,g] : matrix) if (g && r/2 < c.nodes) {
+        auto& row = rows[r/2];
+        if (j/2 >= c.nodes || peak(r/2) != peak(j/2))
+            row.external = true;
+        else row.sum[r%2][j%2].add(g);
+    }
+    for (int i = 0; i < c.nodes; ++i) {
+        auto& row = rows[i];
+        row.external |= drive[2*i] || drive[2*i+1];
+        for (auto& part : row.sum) for (auto& coefficient : part)
+            row.external |= coefficient.value() != 0;
+    }
+    NodeGroups groups(c.nodes);
+    for (auto [r,j,g] : matrix)
+        if (g && r/2 < c.nodes && !rows[r/2].external) groups.join(r/2,j/2);
+    vector<int> anchor(c.nodes, -1);
+    for (int i = 0; i < c.nodes; ++i) if (rows[i].external) {
+        auto& ref = anchor[groups.find(i)];
+        ref = ref == -1 ? i : -2;
+    }
+    bool changed = false;
+    for (int i = 0; i < c.nodes; ++i) {
+        int ref = anchor[groups.find(i)];
+        if (ref < 0 || ref == i) continue;
+        for (int k : {0,1}) {
+            changed |= x[2*i+k] != x[2*ref+k] || low[2*i+k] != low[2*ref+k];
+            x[2*i+k] = x[2*ref+k];
+            low[2*i+k] = low[2*ref+k];
+        }
+    }
+    return changed;
+}
+
 // Verify the original, unassembled device equations including nonlinear and
 // private terminal rows. For terms at nearly the same voltage, subtract
 // voltages before multiplying. Summing the coefficient of the common
@@ -312,6 +357,10 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
             return tail;
         refine = false;
         if (pass == 4 && (project ? project(bad,x,tail) : parts == 2 && tie_idle(c,drive,x,tail))) {
+            bad = defect<parts>(c,matrix,x,tail,drive,rhs,false);
+            if (bad < 0) return tail;
+        }
+        if (pass == 4 && parts == 2 && tie_islands(c,matrix,drive,x,tail)) {
             bad = defect<parts>(c,matrix,x,tail,drive,rhs,false);
             if (bad < 0) return tail;
         }

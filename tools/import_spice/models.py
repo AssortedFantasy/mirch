@@ -58,11 +58,13 @@ def validate(scope, root):
             row.status, row.detail = "blocked", str(exc)
     for row, model, expected in scope.circuit.model_refs:
         key = model.lower()
-        # A free model in a top-level definition can bind to a caller's
-        # local card in Mirch. Propagate the name so calls can reject that.
-        if scope is not root and key not in scope.models:
-            scope.global_models.add(key)
-        family = scope.models.get(key, root.models.get(key))
-        if family not in expected:
+        # ngspice follows lexical definitions, Mirch looks through the
+        # active instances. Remember precisely where lookup must terminate.
+        owner = scope
+        while owner and key not in owner.models:
+            owner = owner.parent
+        if owner is None or owner.models[key] not in expected:
             row.status = "blocked"
-            row.detail = f"expected {' or '.join(expected)} model {model} in this scope or at deck level"
+            row.detail = f"expected {' or '.join(expected)} model {model} in this or an enclosing scope"
+        elif owner is not scope:
+            scope.free_models.add((key, owner))

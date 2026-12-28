@@ -191,6 +191,50 @@ M1 d g 0 0 ch w=1u l=180n nf=2 m=2 ad=.1p as=.09p pd=1.2u ps=1.1u nrs=1 nrd=1 sa
                         ("cell.fet.ps=-1nm", "E_RANGE"), ("cell.fet.m=0", "E_RANGE"),
                         ("cell.width=900nm cell.fet.w=1um", edits[2][1]), edits[0]])
 
+    # A width cut must block only the requested direction. The checked
+    # length derivative is well-defined on this same device and card.
+    def partial(deck, *args, crosses=False):
+        cmd = [r.cmd[0], "sensitivity", deck, "--json", "--compact-geometry", "--wrt", *args]
+        proc = subprocess.run(cmd, cwd=r.folder, capture_output=True, text=True, timeout=30)
+        assert bool(proc.returncode) == crosses, (cmd, proc.stderr[:500])
+        row = json.loads(proc.stdout)
+        if crosses:
+            assert row["error"]["code"] == "E_SENSITIVITY" and "results" not in row
+            assert "bin boundary" in row["error"]["message"]
+        return row
+
+    p = partial("bins.mi", "cell.fet.l")
+    assert p["numerical_geometry"] == ["cell.fet.l"]
+    assert p["active_bins"] == {"cell.fet": "fab.ch.2"}
+    partial("bins.mi", "cell.width", crosses=True)
+    for width, active in [(800, 1), (1500, 2)]:
+        p = partial("bins.mi", "cell.width", f"cell.width={width}nm")
+        assert p["active_bins"] == {"cell.fet": f"fab.ch.{active}"}
+        slope = p["results"]["id"]["derivatives"]["cell.width"]
+        a,b = [r.results("bins.mi", f"cell.width={width+dw}nm")["id"]["value"] for dw in (-.1,.1)]
+        assert math.isclose(slope, (b-a)/.2e-9, rel_tol=1e-6), (width, slope, a, b)
+
+    # Both individual partials exist at a corner of the later card's
+    # strict 1 nm tolerance. A diagonal edit jumps by over 200 uA.
+    (r.folder/"corner.lib").write_text(""".bins ch ngspice47
+.model ch.1 nmos level=54 wmin=100n wmax=3u lmin=100n lmax=1u vth0=.4
+.model ch.2 nmos level=54 wmin=1.201u wmax=3u lmin=201n lmax=1u vth0=.8
+""")
+    (r.folder/"corner.mi").write_text("""models fab from "corner.lib"
+net d
+param size = 200nm
+source = V(d, 0, 1V)
+fet = MOS(d=d, g=d, s=0, b=0, model=fab.ch, w=6*size, l=size)
+dc = op()
+id = dc.i(source.p)
+""")
+    for field in ("fet.w", "fet.l"):
+        assert partial("corner.mi", field)["active_bins"] == {"fet":"fab.ch.1"}
+    a,b = [r.results("corner.mi", f"size={v}nm")["id"]["value"] for v in (200, 200.00001)]
+    assert b-a > 200e-6
+    partial("corner.mi", "size", crosses=True)
+    assert partial("corner.mi", "size", "size=210nm")["active_bins"] == {"fet":"fab.ch.2"}
+
     # A dimensional expression, a top-level parameter and an analysis
     # override all select the same operating point.
     warm = checked.replace("bias = op()", "param site = 298.15K\nbias = op(temperature=site + 10K)")

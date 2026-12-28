@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from bench.pdk import skyfamily as sky
+from bench.pdk import ota, skyfamily as sky
 
 
 def rejects(message, call, *args, **kwargs):
@@ -44,6 +44,22 @@ def test_lowering():
     rejects('unresolved', sky._resolve, '{0+missing_diff}', constants, zero)
     rejects('unsupported', sky._resolve, '{x()}', constants, zero)
     rejects('nonfinite', sky._resolve, '1e9999', constants, zero)
+
+
+def test_ota():
+    # A 20 ns first entry is invalidated by a 10 mV overshoot at 40 ns.
+    trace = [(0., .7, .7), (20e-9, 1.1, 1.1), (40e-9, 1.1, 1.11),
+             (60e-9, 1.1, 1.1), (140e-9, 1.1, 1.1)]
+    sample = ota.raw_edge('rise', trace, 80000, 0)
+    assert abs(sample['settling_s'] - 47e-9) < 1e-18
+    assert abs(sample['slew_s'] - 12e-9) < 1e-18
+    rejects('incomplete', ota.raw_edge, 'rise', trace[:-1], 80000, 0)
+    trace[-1] = (140e-9, 1.1, 1.108)
+    assert ota.raw_edge('rise', trace, 80000, 0)['settling_s'] is None
+    curve = [(25e6 / f, -90.) for f in ota.FREQUENCIES]
+    assert abs(ota.summarize_ac('open', curve)['unity_hz'] - 25e6) < 1.e-6
+    curve[-1] = (2., -120.)
+    rejects('crossing', ota.summarize_ac, 'open', curve)
 
 
 def test_cache(tmp):
@@ -95,5 +111,6 @@ def test_cache(tmp):
 if __name__ == '__main__':
     test_manifest()
     test_lowering()
+    test_ota()
     with TemporaryDirectory() as work:
         test_cache(Path(work))

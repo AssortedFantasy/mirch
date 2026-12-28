@@ -6,8 +6,9 @@ library. Both are needed. The default pair has one finger each, 130 nm
 length and 1 µm NMOS / 2 µm PMOS width. Choose `tt`, `ss`, `ff`, `sf` or
 `fs`. The [adapter](sg13.py) supports the schematic diffusion formulas
 with `m=1`, `trise=0`, `rfmode=0` and no mismatch. Other model families,
-HBTs, extracted junctions, statistical sections, RF and noise analysis
-are outside this adapter.
+HBTs, extracted junctions, statistical sections and RF mode are outside
+this adapter. The [stationary noise analysis](../../models/osdi/README.md#stationary-noise)
+uses the same isothermal PSP103VA evaluator.
 
 ## Build and run
 
@@ -89,6 +90,14 @@ Across 144 signed currents and AC components at 1 GHz the largest
 absolute discrepancy was 1.28 × 10⁻¹⁷ A, rounded up. The test also
 rejects a modified wrapper, wrong library, malformed cards and stale
 geometry on a second device sharing a card.
+
+The check also compares inverter noise with the original ngspice
+wrappers at all five corners. The TT pair at 27 °C, 0.6 V
+gate bias and 5 fF load gave 1.83311 × 10⁻⁹ V²/Hz at the output at
+100 Hz. Biases of 0.55, 0.60 and 0.65 V, each swept from 100 Hz through
+100 GHz, gave 150 points. The largest relative discrepancy in input or
+output power density was 3.57 × 10⁻¹⁰, rounded up. This checks the two
+hosts' treatment of the same model at the selected bias points.
 
 At revision `b6517cf` the 1.2 V typical inverter at 27 °C and 0.6 V
 input gave 0.90069483367 V out. With a 5 fF load and 10 ps ramps,

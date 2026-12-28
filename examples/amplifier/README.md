@@ -77,10 +77,9 @@ clipping records this effect. Do not use this model to size a supply.
 It has no input common-mode limit, output current limit, startup law,
 device noise or data-sheet calibration. No vendor library was run.
 
-A second family using a hysteretic switch is still blocked. This
-minimal case returns `E_MODEL` on the switch declaration. Replacing the
-switch with static gain would lose the history inside the hysteresis
-band. Behavioral clamp expressions also remain unsupported. For a published
+The [hysteretic switch](../../tests/switch/README.md) below conducts at
+1 V control. The 1 µA load gives 1 µV across the switch. Change the
+control to zero and the same current produces 1 V. For a published
 model using P-channel JFETs, affine POLY sources and diode clamps, see
 the [TL072 checks](../../bench/macromodel/README.md).
 
@@ -88,5 +87,7 @@ the [TL072 checks](../../bench/macromodel/README.md).
 V1 p 0 1
 S1 out 0 p 0 sel
 .model sel sw (ron=1 roff=1Meg vt=.5 vh=.1)
+Itest 0 out 1u
+.measure response v(out)
 .op
 ```

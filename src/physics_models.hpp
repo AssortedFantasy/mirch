@@ -35,6 +35,11 @@ const PhysicsModel* find_physics_model(const std::string& id);
 // Per-device instance binding to a PhysicsModel stored on Device::physics.
 struct PhysicsDeviceData {
     const PhysicsModel* model = nullptr;
+    // User equations own their generated law. Controls after the first
+    // two live here so fixed arity devices keep their small pin array.
+    std::shared_ptr<const PhysicsModel> behavior;
+    std::vector<int> extra_pins;
+    bool reads_temperature = false;
     std::vector<double> params; // Length model->params.size() (last entry filled with temp_k)
     // Optional model-card identity for grouping & Session/Sensitivity inspection.
     std::string model_name;

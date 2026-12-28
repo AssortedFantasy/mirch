@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Probe terminal measurements independently. Exit 1 if any cell lacks a verified answer."""
+"""Check independent probes or design workflows. Exit 1 for any unverified answer."""
 import argparse
 import json
 import math
@@ -11,7 +11,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "python"))
+sys.path[:0] = [str(ROOT), str(ROOT / "python")]
+from tools import boss
 from mirch._worker import WorkerError, decode
 
 # Each card provides a load from d to ground. C(V) exercises the native
@@ -54,6 +55,12 @@ def expected(load, analysis):
         psd = 0 if load == "VCCS" else None
         if load == "R" or cap:
             psd = k4t * impedance**2 / 1e4
+        elif load == "MOS1":
+            # The gate is AC-grounded. Channel noise drives only gds,
+            # with gm = KP Vds in the triode region and zero flicker.
+            over = math.sqrt(.4**2 - 2*amp/200e-6)
+            gm, gds = 200e-6*(.4-over), 200e-6*over
+            psd = k4t * (2/3) * gm / gds**2
         return dict(sense=k4t * 1000, voltage=psd, current=wc**2 * psd if cap else 0)
     if analysis == "adjoint":
         # d/dRs, holding the current stimulus fixed. Check the primal too.
@@ -132,6 +139,8 @@ tran 10p 20n 0 10p
 wrdata coarse.dat v(d)
 tran 5p 20n 0 5p
 wrdata fine.dat v(d)
+noise v(d) I1 lin 1 10meg 10meg
+print frequency onoise_spectrum
 quit
 .endc
 .end
@@ -146,7 +155,11 @@ quit
         fine = ramp_sample(path/"fine.dat", 5e-12)
         if not math.isclose(coarse, fine, rel_tol=1e-7):
             raise ValueError("ngspice ramp did not refine")
-        values = dict(dc=float(dc), ac=math.hypot(real, imag), tran=fine)
+        hz, = re.findall(r"^frequency = (\S+)$", run.stdout, re.M)
+        amplitude, = re.findall(r"^onoise_spectrum = (\S+)$", run.stdout, re.M)
+        if float(hz) != 1e7 or not float(amplitude) > 0:
+            raise ValueError("invalid ngspice drain noise")
+        values = dict(dc=float(dc), ac=math.hypot(real, imag), tran=fine, noise=float(amplitude)**2)
         if not all(math.isfinite(x) and x > 0 for x in values.values()):
             raise ValueError("invalid ngspice voltage")
         return values
@@ -216,7 +229,7 @@ def matrix(exe, osdi, models, ngspice=None):
         if ngspice and not skip and load in ("BSIM4", "CMG"):
             try:
                 ref = reference(ngspice, load, osdi)
-            except (OSError, subprocess.SubprocessError, ValueError, IndexError) as error:
+            except (OSError, subprocess.SubprocessError, ValueError, IndexError, OverflowError) as error:
                 problem = str(error)
         for analysis, (flags, task, suffix) in ANALYSES.items():
             drive = "pwl(0 1u 20n 2u)" if analysis == "tran" else "1u ac 1u"
@@ -232,7 +245,7 @@ def matrix(exe, osdi, models, ngspice=None):
                             deck=deck, expected=targets[name], status="skipped", detail=skip)
                 if analysis == "adjoint":
                     case["dc_expected"] = expected(load, "dc")[name]
-                if ref and name == "voltage" and analysis != "noise":
+                if ref and name == "voltage":
                     case["reference"] = "ngspice-47"
                     if analysis == "adjoint":
                         case["dc_expected"] = ref["dc"]
@@ -251,14 +264,20 @@ def matrix(exe, osdi, models, ngspice=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mirch", default=str(ROOT / "out/mirch"))
-    parser.add_argument("--ngspice", help="path to ngspice 47 for compact drain references")
+    parser.add_argument("--ngspice", help="path to ngspice 47 for external references")
     parser.add_argument("--osdi", help="trusted BSIM-CMG 111 module")
     parser.add_argument("--json", action="store_true", help="include each request, reference and reply value")
+    boss.add_options(parser)
     args = parser.parse_args(argv)
+    if args.boss is None and (args.process or args.tl072 or args.method or args.control or
+                              args.full or args.jobs is not None):
+        parser.error("workflow options require --boss")
     try:
         code, build = command(args.mirch, "--version", "--json")
         if code:
             parser.error("cannot identify solver build")
+        if args.boss is not None:
+            return boss.run(parser, args, build)
         cases = list(matrix(args.mirch, args.osdi, build["models"], args.ngspice))
     except (OSError, subprocess.TimeoutExpired, WorkerError, KeyError, TypeError) as error:
         parser.error(str(error))

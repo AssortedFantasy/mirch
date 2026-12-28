@@ -10,6 +10,10 @@ example](../../examples/asap7/README.md) adds extracted parasitics.
 For long idle periods, see [stationary steps](EVAL.md) for a comparison
 with full evaluations and the conditions that disable reuse.
 
+The [four-cell SRAM column](SRAM.md) checks whether faster writes cost
+the stored bit on read, including per-transistor threshold shifts, DC
+branch selection and an independent ngspice replay.
+
 ## Run an inverter and resize it
 
 Follow the [source and compiler setup](../../models/osdi/README.md#build-the-optional-solver-and-model)
@@ -130,6 +134,16 @@ Omit `--report` for quiet checks. The smaller default run includes the
 two 10 ps regressions. Xyce reads the upstream model text with only the
 two selector changes and uses its own ADMS implementation. ngspice
 shares the OSDI module with Mirch and exercises a separate host and solver.
+
+The same check compares inverter noise with ngspice for all 24 cards.
+With three fins per device, 2 fF load and 25 °C, the TT RVT
+pair biased at 0.35 V gave 3.98303 × 10⁻¹¹ V²/Hz output power density
+at 100 Hz. The check repeats at 0.30, 0.35 and 0.40 V for all four
+threshold pairs and all three corners. Across 360 frequency points
+from 100 Hz to 100 GHz, the largest relative discrepancy in input or
+output power density was 8.24 × 10⁻¹⁰, rounded up. Both programs use
+the same compact equations. The high end exercises their phase response
+without establishing model accuracy at those frequencies.
 
 At revision `eae61f0` the full run compared 216 signed DC drain currents.
 The 24 cards each saw gate voltages of 0, 0.35 and 0.7 V at three

@@ -1,0 +1,5 @@
+* Fast filter scout. This switch has neither gate charge nor a driver.
+.include "buck.inc"
+Shigh in sw cmd ramp high off
+.model high sw (ron={ron} roff=10Meg vt=0 vh=2m)
+.end

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the live client's session boundaries without solving a circuit."""
 import json
+import os
 from pathlib import Path
 import shlex
 import sys
@@ -16,6 +17,23 @@ for line in sys.stdin:
     if path != "-":
         deck = path
     mode = Path(deck).name
+    if args[:1] == ["--snapshot"]:
+        changed = mode == "other-build" and path != "-"
+        inputs = [dict(path=deck, sha256="a"*64)]
+        record = dict(schema="mirch.snapshot.v1", inputs=inputs,
+                      build=dict(sha256=("f" if changed else "0") * 64))
+        print(json.dumps(dict(case=case, solve="not_run", status="ok", record=record)), flush=True)
+        continue
+    if mode == "barrier":
+        Path(f"pid-{os.getpid()}").touch()
+        while len(list(Path().glob("pid-*"))) < 3:
+            time.sleep(.01)
+    if mode == "stuck-first":
+        if case == "1":
+            time.sleep(10)
+        if case == "2":
+            sys.stderr.write("second stream failed\n")
+            case = "1"
     if mode == "large" and case == "1":
         assert args == ["R.r=" + "1" * 160000]
     if mode == "oversized":
@@ -42,7 +60,7 @@ for line in sys.stdin:
         assert sys.argv[1] == "--osdi"
         record["osdi"] = dict(path=sys.argv[2], sha256="a" * 64)
     row = dict(case="wrong" if mode == "foreign" else case,
-               status="ok", solve="ok", results={}, stats=dict(method="fake"), record=record)
+               status="ok", solve="ok", results={}, stats=dict(method="fake", pid=os.getpid()), record=record)
     if mode == "internal-second" and case == "2":
         row.update(status="failed", solve="failed", error=dict(code="E_INTERNAL", message="broken"))
     print(json.dumps(row), flush=True)

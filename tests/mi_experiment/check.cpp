@@ -1,5 +1,6 @@
 #include "meter.hpp"
 #include "analysis.hpp"
+#include "bipolar.hpp"
 #include "error.hpp"
 #include "mi.hpp"
 #include "mi_experiment.hpp"
@@ -113,4 +114,34 @@ int main() {
     const auto missing = charge(bind("partial"));
     assert(missing.at(0).status == "no_crossing_in_window");
     expect(missing.at(1), "V", 1);
+
+    // Changing temperature must neither create a second internal base node
+    // nor apply temperature scaling to an already adjusted saturation current.
+    auto bipolar = [](const string& kelvin) {
+        return parse_program("amplifier.mi", R"(net b
+drive = V(b, 0, 600mV)
+q = NPN(c=0, b=b, e=0, is=1fA, rb=30Ohm)
+dc = op(temperature=)" + kelvin + ")\ncurrent = dc.i(drive.p)");
+    };
+    auto nominal = bipolar("300.15K");
+    auto amp = elaborate(nominal);
+    bind_experiment(nominal, amp);
+    const auto& circuit = amp.circuit;
+    auto device = [&]() { return circuit.devices[amp.devices.at("q")].model.bipolar; };
+    auto original = device();
+    assert(circuit.nodes == 2 && circuit.devices.size() == 3);
+    assert(circuit.queries[0].index == 2);
+    bind_experiment(bipolar("350K"), amp);
+    assert(device()->is > original->is);
+    auto hot = device();
+    try {
+        bind_experiment(bipolar("1K"), amp);
+        assert(false);
+    } catch (const Error& e) {
+        assert(e.code == "E_RANGE");
+    }
+    assert(device() == hot);
+    bind_experiment(nominal, amp);
+    assert(device()->is == original->is && device()->vt == original->vt);
+    assert(circuit.nodes == 2 && circuit.devices.size() == 3);
 }

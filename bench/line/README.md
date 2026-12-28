@@ -104,3 +104,8 @@ Using the same timing protocol, all 33 detuned runs passed the separate
 | 1,000 | 2.7558 | 2.6140–3.6038 |
 | 1,000,000 | 2.6810 | 2.6086–3.0878 |
 | 1,000,000,000 | 2.8569 | 2.6667–3.2178 |
+
+## Coupled lumped interconnects
+
+The [4 Gb/s backplane](backplane.md) pairs reflection sweeps with
+three receiver phases and checks 300 transient readings against ngspice.

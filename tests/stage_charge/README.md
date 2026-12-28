@@ -36,6 +36,17 @@ model identifies the pair. Asking for a source-current point, extremum or
 crossing retains the ordinary interpolation check too. Every branch
 remains in both Newton systems and the independent endpoint KCL checks.
 
+The ordinary sampled meter also needs this conduction test when a query
+reads a grounded voltage source, including a sensor in an untapped chain.
+With a nonlinear junction and a fixed 1 mF load at 0.2 V, integrate a
+1 mA, 1 MHz sine over its first quarter cycle. The answer is
+`−1 mA / (2π × 1 MHz)` or −159.154943 pC. The direct grounded driver
+at `e989348` took four steps and returned −157.222803 pC. Checking the
+conduction current gives −159.154493 pC in 268 steps. The sampled
+integral still uses the meter's usual interpolation. This test does
+not apply to floating drives or enforce extra precision on unrequested
+current traces.
+
 The [tests](check.py) include opposite source orientations, rejected steps,
 projected ramp currents, a nonlinear junction charge, a sinusoidal load
 next to large stationary charge and derived energy after a live edit.

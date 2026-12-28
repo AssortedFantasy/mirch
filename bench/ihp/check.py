@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 from build import EXTRA_FILES, FILES, MODULES, checked, compile_lv, verify_modules
+from models.noise import compare_inverter
 
 
 PINS = "dgsb"
@@ -90,6 +91,22 @@ def transistor(args, path, corner, polarity, temp, ng, pre, volts):
     ours = mirch(args, path, source+m+".op\n"+dc)
     ours.update(mirch(args, path, source+m+".ac freq=1G\n"+ac))
     compare(args, label, ours, ref, {k: 1e-15 + 1e-8*abs(v) for k, v in ref.items()})
+
+
+def noise(args, path, corner):
+    mn, xn = mos(path, "out in 0 0", corner, "n", 1e-6, 130e-9)
+    mp, xp = mos(path, "out in vdd vdd", corner, "p", 2e-6, 130e-9)
+    for gate in (.55, .60, .65):
+        source = f".temp 27\nVdd vdd 0 1.2\nCload out 0 5f\nVin in 0 {gate} ac 1\n"
+        data = path / "noise.dat"
+        data.unlink(missing_ok=True)
+        ngspice(args, path, corner, source+xn+xp+".option reltol=1e-9 abstol=1e-15 vntol=1e-11",
+                "set wr_singlescale\nset wr_vecnames\nset sqrnoise\nnoise v(out) Vin dec 1 100 1e11\n"
+                "setplot noise1\nwrdata noise.dat onoise_spectrum inoise_spectrum")
+        ours = run(path, [args.mirch, "--osdi", "./psp103.osdi", "noise", "--input", "Vin",
+                          "--band", "100", "1e11", "10", "--sampled"],
+                   source+mn+mp+".ac freq=1k\n.measure vout v(out) mag\n")
+        compare_inverter(f"SG13G2 {corner} gate={gate} V", ours, data.read_text().splitlines(), args.report)
 
 
 def measure(path):
@@ -213,6 +230,7 @@ def main():
         verify_modules(path)
         for corner, temp, ng, pre in (("tt", 27, 1, 1), ("ff", -40, 2, 1), ("ss", 125, 3, 1),
                                       ("fs", 27, 4, 0), ("sf", 27, 3, 0)):
+            noise(args, path, corner)
             transistor(args, path, corner, "n", temp, ng, pre, (1, 0.8, 0.1, 0))
             transistor(args, path, corner, "p", temp, ng, pre, (0.2, 0.4, 1.1, 1.2))
         # Even fingers produce unequal diffusion areas. Reverse both devices.

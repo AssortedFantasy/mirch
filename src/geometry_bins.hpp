@@ -6,13 +6,15 @@
 
 namespace mirch::input {
 
-// The parser owns the cards in a stable unordered_map for one binding.
-// Store the ranges separately so choosing a geometry never scans other
-// families or walks hundreds of BSIM coefficients for each instance.
-class GeometryBins {
-    using Card = std::pair<Kind, Model>;
+// Immutable after binding. A selected model can outlive its library, so
+// keep only the geometry rules here, never pointers into the parser.
+struct BinFamily {
+    string name;
+    bool ngspice47 = false;
     struct Bin {
-        const Card* card;
+        string name;
+        size_t index;
+        std::weak_ptr<const vector<std::pair<string,double>>> parameters;
         double wmin = -1, wmax = -1, lmin = -1, lmax = -1;
 
         bool contains(double w, double l) const {
@@ -34,13 +36,54 @@ class GeometryBins {
                    lmin < other.lmax && other.lmin < lmax;
         }
     };
+    vector<Bin> bins;
+
+    const Bin& select(double w, double l) const {
+        if (ngspice47) {
+            // The reference prepends cards as it reads them. At a shared
+            // edge, a later declaration can win on either side of the cut.
+            for (auto it = bins.rbegin(); it != bins.rend(); ++it)
+                if (it->accepts_ngspice47(w, l)) return *it;
+            fail("no geometry bin for " + name + " under ngspice47. Check total w and l", "E_BIN");
+        }
+        const Bin* best = nullptr;
+        int score = 3;
+        bool tied = false;
+        vector<const Bin*> matches;
+        for (const auto& bin : bins) {
+            if (!bin.contains(w, l)) continue;
+            for (const Bin* other : matches)
+                if (bin.overlaps(*other))
+                    fail("overlapping geometry bins " + bin.name + " and " +
+                         other->name + ". Specify the intended card", "E_BIN");
+            matches.push_back(&bin);
+
+            // At touching boundaries prefer the card starting at the cut.
+            // An unshared final upper edge is still part of its last bin.
+            int upper = (w == bin.wmax) + (l == bin.lmax);
+            if (upper < score) {
+                score = upper;
+                best = &bin;
+                tied = false;
+            } else if (upper == score) tied = true;
+        }
+        if (!best) fail("no geometry bin for " + name + ". Check total w and l", "E_BIN");
+        if (tied) fail("ambiguous bin corner for " + name + ". Specify the intended card", "E_BIN");
+        return *best;
+    }
+};
+
+// Each automatic selection carries the family. Referencing an exact
+// numbered card keeps its original semantics and parameter ownership.
+class GeometryBins {
+    using Card = std::pair<Kind, Model>;
     // A numbered exact card can be used independently even if the cards
     // with the same prefix do not form a valid family. Remember the first
     // family error once and report it only on automatic selection.
     struct Family {
-        vector<Bin> entries;
+        std::shared_ptr<BinFamily> rules = std::make_shared<BinFamily>();
+        vector<Card> cards;
         string issue;
-        bool ngspice47 = false;
     };
     Map<Family> families;
 
@@ -52,8 +95,12 @@ public:
         const auto name = key.substr(0, dot);
         auto& family = families[name];
         if (!family.issue.empty()) return;
-        auto& bin = family.entries.emplace_back(&card);
-        if (card.second.level != 54 || card.first != family.entries.front().card->first) {
+        auto& rules = *family.rules;
+        if (family.cards.empty()) rules.name = name;
+        auto& bin = rules.bins.emplace_back(card.second.name, family.cards.size(), card.second.bsim_params);
+        family.cards.push_back(card);
+        family.cards.back().second.bsim_family = family.rules;
+        if (card.second.level != 54 || card.first != family.cards.front().first) {
             family.issue = line.origin() + " geometry family " + name +
                            " requires BSIM4 cards of one polarity" + line.file->parent;
             return;
@@ -82,46 +129,14 @@ public:
         if (!contains(name)) fail("unknown geometry family " + name, "E_BIN");
         validate(name);
         auto& family = families.at(name);
-        if (family.ngspice47) fail("duplicate .bins for " + name, "E_DUPLICATE");
-        family.ngspice47 = true;
+        if (family.rules->ngspice47) fail("duplicate .bins for " + name, "E_DUPLICATE");
+        family.rules->ngspice47 = true;
     }
 
     const Card& select(const string& name, double w, double l) const {
         validate(name);
         const auto& family = families.at(name);
-        const auto& bins = family.entries;
-        if (family.ngspice47) {
-            // The reference prepends cards as it reads them. At a shared
-            // edge, a later declaration can win on either side of the cut.
-            for (auto it = bins.rbegin(); it != bins.rend(); ++it)
-                if (it->accepts_ngspice47(w, l)) return *it->card;
-            fail("no geometry bin for " + name + " under ngspice47. Check total w and l", "E_BIN");
-        }
-        const Bin* best = nullptr;
-        int score = 3;
-        bool tied = false;
-        vector<const Bin*> matches;
-        for (const auto& bin : bins) {
-            const auto& model = bin.card->second;
-            if (!bin.contains(w, l)) continue;
-            for (const Bin* other : matches)
-                if (bin.overlaps(*other))
-                    fail("overlapping geometry bins " + model.name + " and " +
-                         other->card->second.name + ". Specify the intended card", "E_BIN");
-            matches.push_back(&bin);
-
-            // At touching boundaries prefer the card starting at the cut.
-            // An unshared final upper edge is still part of its last bin.
-            int upper = (w == bin.wmax) + (l == bin.lmax);
-            if (upper < score) {
-                score = upper;
-                best = &bin;
-                tied = false;
-            } else if (upper == score) tied = true;
-        }
-        if (!best) fail("no geometry bin for " + name + ". Check total w and l", "E_BIN");
-        if (tied) fail("ambiguous bin corner for " + name + ". Specify the intended card", "E_BIN");
-        return *best->card;
+        return family.cards[family.rules->select(w,l).index];
     }
 };
 

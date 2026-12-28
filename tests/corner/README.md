@@ -49,14 +49,75 @@ two series capacitors. Explicit level 1 MOS gate capacitances
 also enter the capacitor graph. Diodes, voltage-controlled current
 sources and level 1 channels with continuous terminal differences have
 no instantaneous change in their static current. For inductive jumps
-these devices must lie inside a contracted island. Dependent voltage
-constraints and nonlinear terminal charges remain outside this solve. Other circuits may still smooth algebraic transitions over a
-short restart step. Temporal refinement alone need not resolve them.
+these devices must lie inside a contracted island for this shortcut.
+
+## A load step inside a feedback loop
+
+A 0.3 A load ramps to 1.5 A in 100 ns. Between the load and the
+supply lies 4.7 µH. Between it and a charged 31 µF capacitor lies
+0.35 nH of series inductance. Both currents are continuous, so DCR
+and ESR drops are continuous too. The change in current slope sees
+the **parallel** inductance. Expect an immediate output change of
+
+```text
+−(1.2 A / 100 ns) / (1 / 4.7 µH + 1 / 0.35 nH) = −4.19968726 mV
+```
+
+In [feedback()](check.py) the gain of 14 moves the amplifier output
+and the other end of its lead capacitor by +58.79562 mV. The new clamp
+and resistor currents require −14.58979 µA from the amplifier branch.
+The test checks both PWL and PULSE, including the first sample one tick
+after the edge, the crossing and the last entry into the settled band.
+
+For an inductive cutset with controlled sources, Mirch solves a coupled
+system at the knot. Keep every capacitor drop and inductor current fixed.
+Each connected C and independent V component can shift as a whole.
+Use the remaining node variables for changes in relative voltage slope.
+Use each L branch for a change in current slope and each voltage source
+branch for its change in current. Subtract the arriving circuit equations
+from the departing ones and solve with the device Jacobian. One redundant
+KCL equation per floating island becomes the derivative of the island's
+total current. A controlled source forcing a capacitor voltage step can
+require an impulse, so a singular boundary solve fails explicitly.
+
+This path covers fixed RLC including mutual coupling, independent
+PWL/PULSE sources, E/G/F/H, junctions and level 1 MOS with constant gate
+capacitance. Each G/F output, diode and MOS channel must stay within a
+single island connected by R, C and voltage output branches. More general
+dependent voltage loops can make the boundary system singular. The stage
+adjoint retains its separate short-step quadrature. Compact internal
+charge and smoothly varying storage need additional projection equations.
+
+At `e989348`, two closed-loop 500 kHz buck variants with this load and
+ESL stopped at 65 µs with `E_TIME_RESOLUTION` or `E_NEWTON`. Replays
+with the coupled solve reached 84 and 70 µs respectively. Both measured
+−4.19968726 mV at launch. The regression above isolates the mechanism
+without requiring either private deck. Adding a rail capacitor changes
+the circuit. Even 200 pF makes the output voltage continuous and gives
+a local 0.35 nH LC frequency of about 602 MHz before loading and damping.
+
+The [adjacent-knot regression](check.py) forces an accepted step one
+representable timestamp long. Subtracting rounded endpoint currents
+can erase that entire increment. On short steps preserve the sum of
+inductor current increments from the programmed current slope. Check
+the physical KCL again at the rounded endpoint as usual.
+
+## Buffered capacitors
+
+A voltage-controlled voltage source (E) can join the capacitor slope
+network when a path of capacitors or ideal voltage sources connects its
+control pins. Differentiate the voltage constraint while keeping the
+control port open. A chain of such sources can also be resolved from
+its input, in either declaration order. This supplies the current of
+the driver and the [capacitor](../current/README.md#capacitor-current-and-charge).
+At 1 GHz, a 1 V sine driving a 1 pF capacitor through a gain of two
+requires 12.56637 mA peak. Its instantaneous current vanishes a quarter
+cycle after launch even if an unrelated source introduces a corner there.
 
 ## Unresolved observations
 
-The unsupported case changes the ramp driver to a dependent voltage source.
-This topology has no exact boundary solve. The SDIRK integrator permits
+The unsupported case inserts a resistive tap ahead of the buffer.
+This control voltage has no prescribed slope in the capacitor graph. The SDIRK integrator permits
 an algebraic variable to jump in a short step after the breakpoint
 when the two stages agree to 0.1% of its increment. Nonlinear charge
 also grants additional current tolerance. A changing contact current
@@ -110,11 +171,8 @@ for arbitrary smooth or nonlinear waveforms, find hidden pulses, or
 bound extrema or integral errors. Refine those measurements separately.
 
 For topologies without an exact corner projection, the restart test
-requires a short interval before allowing an algebraic jump. A 1.43 nV
-inductor step in [the regression](check.py) produced a scaled defect
-of 1.042 independent of the interval width. A smooth-error controller
-exhausted all 32 retries. After eight rejections at such a restart the
-solver speeds up slow reductions toward the short-interval test. It
-stops accelerating once that test applies. The same error and
-jump tests still apply. The voltage during the ramp is resolved and the
-crossing at the jump stays uncertain.
+requires a short interval before allowing an algebraic jump. After eight
+rejections, the solver accelerates slow reductions toward that interval.
+The original counterexample in [small_jump()](check.py) had a scaled
+defect of 1.042 independent of the interval width. Its 1.43 nV inductor
+step now has an exact projection and crossing time.

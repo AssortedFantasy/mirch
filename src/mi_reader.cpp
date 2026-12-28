@@ -315,7 +315,7 @@ struct Reader {
         expect("=");
         auto value = expression();
         const bool call = value.kind == Kind::Call;
-        if (context == Context::Library && (!call || (value.text != "NMOS" && value.text != "PMOS")))
+        if (context == Context::Library && (!call || !model_declaration(value.text, value.args)))
             misplaced(id.source);
         const bool analysis = call && analyses.contains(value.text);
         // Qualified constructors take named arguments. The existing DC

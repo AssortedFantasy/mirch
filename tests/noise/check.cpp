@@ -44,7 +44,8 @@ void transpose() {
     req.contributors=true;
     req.hz={3e3,1e5,2e6};
     const Z j(0,1);
-    req.injections.push_back({"coherent",{{-1,sum},{out,sum,j}},[](double f){return 3e-19/f;}});
+    auto weight = [j](double hz) { return j*(hz/1e5); };
+    req.injections.push_back({"coherent",{{-1,sum},{out,sum,1.,weight}},[](double f){return 3e-19/f;}});
     req.observations=c.queries;
     Query branch;
     branch.name="drive";
@@ -88,11 +89,11 @@ void transpose() {
             close(point.gain,read(a),"complex gain");
             auto psd=4*k*T/1e5*std::norm(read(b));
             close(point.source_psd[0],psd,"feedback resistor");
-            auto custom=3e-19/req.hz[f]*std::norm(read(a)+j*read(b));
+            auto custom=3e-19/req.hz[f]*std::norm(read(a)+weight(req.hz[f])*read(b));
             close(point.source_psd[1],custom,"coherent injections");
             close(point.output_psd,psd+custom,"sum independent powers");
             feedback.push_back(read(b));
-            coherent.push_back(read(a)+j*read(b));
+            coherent.push_back(read(a)+weight(req.hz[f])*read(b));
         }
         const double thermal=4*k*T/1e5, extra=3e-19/req.hz[f];
         for (size_t i=1;i<3;++i)
@@ -113,7 +114,9 @@ void provider() {
     req.input="Vbias";
     Stats stats;
     auto run=[&](){return noise_sweep(c,req,stats);};
-    error(run,"E_NOISE_MODEL");
+    auto native=run();
+    double q=1.602176634e-19;
+    close(native.traces[0].points[0].output_psd,2*q*1e-14*(std::exp(.2*q/(k*T))+1),"shot");
     int calls=0;
     req.hz={1,10};
     req.model=[&](const Device& d,const Vec& bias) {
@@ -125,7 +128,11 @@ void provider() {
     };
     auto r=run();
     require(calls==1,"bias must be prepared once");
-    require(r.stability.status=="unknown","device bias does not prove stability");
+    require(r.stability.status=="stable" && r.stability.finite_modes==0,
+            "voltage-driven diode has no free storage");
+    auto direct=equilibrium_stability(c);
+    require(direct.status==r.stability.status && direct.finite_modes==r.stability.finite_modes,
+            "standalone check agrees with the noise Jacobian");
     close(*r.traces[0].output_rms,3e-12,"branch current band");
     req.model=[](const Device&,const Vec&){return vector<CurrentNoise>{};};
     error(run,"E_NOISE_MODEL");
@@ -153,6 +160,9 @@ void checks() {
     req.mute_resistors.clear();
     req.resistor_kelvin.reset();
     req.injections={{"bad",{{0,1}},[](double){return -1.;}}};
+    error(run,"E_NOISE_SOURCE");
+    req.injections[0].psd=[](double){return 1.;};
+    req.injections[0].branches[0].weight_hz=[](double){return Z(infinity);};
     error(run,"E_NOISE_SOURCE");
     req.injections.clear();
     req.hz={1,1};

@@ -1,0 +1,19 @@
+* Floating 5 V gate supply, finite-gain PWM comparator and CMOS inverter.
+.include "buck.inc"
+Bcmp p sw V={2.5+2.5*tanh(100*v(ramp,cmd))}
+Vdrv top sw 5
+Mp gate p top top pup w=100u l=1u
+Mn gate p sw sw pdn w=100u l=1u
+.model pup pmos (level=1 vto=-2 kp=3m)
+.model pdn nmos (level=1 vto=2 kp=3m)
+Rgate gate g 5
+Rpull g sw 100k
+
+* Match the small-Vds channel resistance at Vgs=5 V.
+.param cgs=80p cgd=22p
+Mhigh in g sw sw power w={(1u/(ron*2.5m*3.4))} l=1u
+.model power nmos (level=1 vto=1.6 kp=2.5m lambda=0.01 cgs={cgs} cgd={cgd})
+
+.measure driver i(Vdrv) integral from=154u
+.measure gate v(g,sw) integral from=154u
+.end

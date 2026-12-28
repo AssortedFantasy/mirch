@@ -1,6 +1,7 @@
 # Power conversion across timescales
 
 [The ideal buck experiment](../../lab/periodic/README.md) bounds extrema across a billion cycles.
+The [closed-loop buck](../../bench/power/README.md#which-buck-passes-both-line-corners) shows how five late cycles can suggest 105% efficiency.
 
 Can Mirch skip thousands of nearly repeating switching cycles and still catch a load change one nanosecond after a gate command? Compare against full transients in ngspice and Xyce. Include [LTspice](https://wiki.analog.com/university/courses/electronics/buck_converter_basics) where available, using the same circuit and device equations. Keep vendor-only models in a separate compatibility trial.
 

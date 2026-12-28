@@ -167,10 +167,15 @@ struct Binder {
         } else if (call.text == "hb") {
             harmonic_balance(call);
         } else if (call.text == "tran") {
-            check(call, 0, {"stop", "start", "maxstep", "maxsteps", "rtol", "atol", "temperature"});
+            check(call, 0, {"stop", "start", "maxstep", "maxsteps", "rtol", "atol", "temperature", "method"});
             opt.analysis = Analysis::Tran;
             opt.stop = positive(required(call, "stop"), time_dim, "stop");
             prepare(required(call, "start"));
+            if (auto e = field(call, "method")) {
+                if (e->kind != ExprKind::Name || (e->text != "bdf" && e->text != "auto"))
+                    fail(e->source, "E_OPTION", "Choose method=bdf or method=auto");
+                opt.bdf = e->text == "bdf";
+            }
             if (auto e = field(call, "maxstep")) opt.maxstep = positive(*e, time_dim, "maxstep");
             if (auto e = field(call, "maxsteps")) opt.maxsteps = count(*e, "maxsteps");
             if (auto e = field(call, "rtol")) opt.rtol = positive(*e, scalar_dim, "rtol");
@@ -441,6 +446,8 @@ void bind_experiment(const Program& program, Design& design) {
     auto derived = bind_derived(program, design, queries, b.opt.analysis);
     // Commit only once every binding has passed. Rebinding never inherits
     // the last trajectory's stored charge.
+    if (!design.bipolar.empty())
+        input::bipolar_temperature(design.circuit, design.bipolar, b.opt.temp_c);
     for (auto& d : design.circuit.devices)
         if (d.kind == Kind::C || d.kind == Kind::L) d.ic = 0;
     for (const auto& [index, value] : b.state) design.circuit.devices[index].ic = value;

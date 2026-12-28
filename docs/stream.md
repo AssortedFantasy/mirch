@@ -196,6 +196,22 @@ names and units. It rejects a changed build, module or new input hash
 after the first recorded binding. The records live only in your replies.
 For durable plans and restart, use the [study runner](../tools/study.md).
 
+For a [native DC sweep](native.md#dc-source-sweeps), read each drive
+and its scalar answer in order. Pass `"V"` or `"A"` to check the
+swept source unit. Here the final input is the same on both paths.
+
+```python
+with study(root / "tests/dc/latch.cir", mirch=root / "out/mirch") as base:
+    for design in (base, base.edit("lo", 1.8).edit("step", -.01)):
+        points = list(design.ask().sweep("V"))
+        drive, result = points[-1]
+        print(drive, result.value("q", "V"), result.row["seed"])
+```
+
+If a point fails, `ask()` raises `CaseError`. Its `row["sweep"]` gives
+the solved prefix, failed drive and one-based point number. A new
+`ask()` always starts a new sweep.
+
 With the [three-corner ASAP7 project](pdk.md#run-one-design-at-several-corners),
 select the module that goes with the cards and switch corners in memory.
 Use the verified manifest to move every named model import together.
@@ -261,7 +277,7 @@ with study(root / "examples/filter.mi", mirch=root / "out/mirch",
            experiment="charge") as base:
     sizes = ["1nF", "3s", "3nF"]
     designs = (base.edit("dut.c", size) for size in sizes)
-    results = ask_many(designs, probes={"reading": "at(step.v(out), 2us)"})
+    results = ask_many(designs, jobs=2, probes={"reading": "at(step.v(out), 2us)"})
     for size, result in zip(sizes, results, strict=True):
         if isinstance(result, CaseError):
             print(size, result.code)
@@ -280,6 +296,98 @@ For adaptive loops, use `design.ask()` to decide each edit after seeing
 the previous result. Reduce the chunk size for large records. Each chunk
 allows 16 MiB of replies, and multi-case chunks allow 16 MiB of requests.
 The timeout runs until the next complete reply and restarts on each row.
+
+### Use several CPU cores
+
+For expensive independent solves, use `ask_many(designs, jobs=8)` or
+[`screen.live(base, jobs=8)`](comparison.md). Both default to `jobs=1`
+and accept 1 through 128. The study starts at most one process per design
+in a chunk, up to `jobs`. It assigns work round-robin within each chunk,
+checks every reply and returns results in the original order. An ordinary
+`base.ask()` still uses the first process. Keep calling from the thread
+that opened the study.
+
+Each process holds its own circuit and caches until the study closes.
+Choose `jobs` for available memory and cores. A short AC sweep can be
+faster with one warm process. Changing which cases share a cache can
+change work counters and floating-point roundoff. The shared 16 MiB limit
+still applies across the chunk. Timeouts apply independently per process.
+An interrupted exchange or a failed worker closes the entire pool.
+
+When growing the pool, each new worker opens the first request's file,
+experiment and edits without repeating the solve. The client compares the
+original snapshot's ordered paths, byte counts and hashes, the executable
+and any explicit module before releasing the chunk. This check needs an
+up-to-date simulator and the OpenSSL 3 runtime even with `record=False`.
+Growing after a file changed or disappeared can raise `WorkerError`.
+Already open workers keep using their frozen copies. If a launcher supplies
+an implicit external module, use `record=True` before a serial first ask
+so new workers can verify the same module.
+
+### Ask for bias, noise or S-parameters
+
+A [low-pass filter](../examples/filter.mi) at its pole has an output
+admittance of `(1+j)/1000` S with the ideal source shorted. Looking into
+the output against 1 kΩ, expect S11 = −0.2 − 0.4j.
+
+```python
+from mirch import CaseError, ask_many, study
+
+with study(root / "examples/filter.mi", mirch=root / "out/mirch",
+           experiment="bandwidth", record=True) as ac:
+    passive = ac.edit("drive.ac", "0V")
+    requests = [ac.bias("dut.feed"), ac.noise("drive", observe="amplitude"),
+                passive.ports("out,0,1kOhm"), ac]
+    replies = list(ask_many(requests))
+    for reply in replies:
+        if isinstance(reply, CaseError):
+            raise reply
+    bias, noise, waves, gain = replies
+    print(bias.row["devices"]["dut.feed"]["terminals"]["p"]["i"])
+    print(noise.status("amplitude"), noise.row["results"]["amplitude"]["points"])
+    print(waves.s(1, 1), gain.value("amplitude", "V"))
+```
+
+Each selector returns a new design. Keep using `ac` for the deck's
+measurements. Call `ac.bias().ask()` for a single request. As with
+ordinary solves, inspect `answer.complete` and keep the full `answer.row`
+for units, assumptions and diagnostics.
+
+- [Bias](bias.md) returns `nodes` and `devices`. Supplying one device
+  omits the node table and the other devices.
+- [Ports](../bench/ports/README.md) require zero AC drive. Supply port
+  strings in order and optionally `freq=["1MHz", "2MHz"]`,
+  `linear=("1MHz", "2MHz", 11)` or a log-spaced `band=(low, high, count)`.
+  `answer.s(2, 1)` returns S21 as ordered (Hz, complex) pairs. Only
+  ports supports `generic=True` among these three reports.
+- [Noise](../bench/noise/README.md) accepts `band`, `observe` (one
+  name or a list of magnitude observations), `contributors=True`,
+  `sampled=True`, `kelvin`, `mute` (resistor names), `inject` (pairs
+  of current source and amplitude per √Hz) and `cross` (pairs of
+  observations). `answer.status(name)` reads the trace's `input_status`.
+  A zero gain can leave a valid output spectrum and no input spectrum.
+  For thermal sample differences, use
+  `base.noise(differences=[("left", "right", "150n")])` on a native RC
+  deck, optionally with `aperture`. Read `answer.row["differences"]`.
+- Use ordinary `ask()` on a harmonic balance deck. Use `value` for its
+  scalar harmonic measurements and `bias()` for quiescent values.
+
+The stream takes the same options after each row's edits. Put extra
+`--ask` measurements before `--noise`. Bias and ports reject extra probes.
+The selectors use the bound circuit and produce the command's JSON
+fields with a case ID, solve state and status. File export and additional
+network files are outside this interface. With `--record`,
+`record.request.analysis` preserves the exact selector and arguments.
+`record.experiment` describes the original bound experiment.
+
+```sh
+out/mirch --stream --reuse --record --experiment bandwidth <<'CASES'
+dc examples/filter.mi --bias dut.feed
+psd - --noise --input drive --observe amplitude
+load - drive.ac=0V --ports --port out,0,1kOhm
+ac -
+CASES
+```
 
 ## Inspect before solving
 

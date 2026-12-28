@@ -82,6 +82,67 @@ D2 a 0 j
     close(row, "tied", 0)
     close(row, "diode", saturation*math.expm1(voltage/(1.2*kq*t)))
 
+# A heavy parallel load changes the solver grid, but the voltage ramp
+# still fixes the exact diode current. Check both clipped limits as well
+# as the integral, a threshold contact and its subsequent valid suffix.
+discharge = """Vdrive pin 0 pwl(0 .55 10u 0)
+Iload pin 0 1
+Dprotect pin 0 probe
+.model probe d (is=1e-15)
+.tran to=10u
+.measure pulse i(Dprotect) integral
+.measure clip i(Dprotect) integral from=1u to=6u
+.measure tail i(Dprotect) at=5u
+.measure high i(Dprotect) max from=1u to=6u
+.measure low i(Dprotect) min from=1u to=6u
+.measure trip i(Dprotect) fall=1 level=1u to=.5u
+.measure ready i(Dprotect) settled upper=1u from=.1u to=.5u
+.measure steady i(Dprotect) settled upper=1u from=.3u to=.5u
+"""
+z = .55/(kq*300.15)
+trip = 10e-6*(1-math.log1p(1e9)/z)
+pulse = 10e-6*1e-15*(math.expm1(z)/z-1)
+for load in ("1", "0"):
+    row = run(discharge, edits=["Iload.dc="+load])
+    close(row, "pulse", pulse, "C")
+    close(row, "clip", 10e-6*1e-15*((math.exp(.9*z)-math.exp(.4*z))/z-.5), "C")
+    for key, fraction in (("tail", .5), ("high", .9), ("low", .4)):
+        close(row, key, 1e-15*math.expm1(z*fraction))
+    close(row, "trip", trip, "s")
+    close(row, "ready", trip, "s")
+    close(row, "steady", .3e-6, "s")
+
+# The same law in a synchronized bank, now with both ramp directions.
+row = run("""Vdrive pin 0 pwl(0 .55 10u 0 20u .55)
+Iload pin 0 4
+.model probe d (is=1e-15)
+.subckt clamp p
+D1 p 0 probe
+.ends
+.parallel 4 pin
+Xbank pin clamp
+.endparallel
+.tran to=20u
+.measure one i(Xbank[1].D1) integral
+.measure all i(Xbank.D1) integral
+.measure width trig i(Xbank[1].D1) fall=1 level=1u targ i(Xbank[1].D1) rise=1 level=1u
+.measure ready i(Xbank[1].D1) settled lower=1u from=10u
+""")
+close(row, "one", 2*pulse, "C")
+close(row, "all", 8*pulse, "C")
+close(row, "width", 20e-6-2*trip, "s")
+close(row, "ready", 20e-6-trip, "s")
+
+# Changing to a prescribed *current* ramp curves the junction voltage.
+# Interpolation can now have error. KCL predicts the delivered charge.
+row = run("""Iin 0 pin pwl(0 1u 10u 1m)
+D1 pin 0 d
+.model d d (is=1e-15)
+.tran to=10u
+.measure delivered i(D1) integral
+""")
+close(row, "delivered", 5.005e-9, "C", rel=1e-6)
+
 # The input itself can name synchronized groups. The retained element
 # carries all replicas' current, just as in the bias report.
 row = run("""V1 rail 0 .4

@@ -1,5 +1,6 @@
 #include "corner.hpp"
 #include "dc_balance.hpp"
+#include "diagnose.hpp"
 #include "magnetics.hpp"
 #include "storage.hpp"
 
@@ -22,6 +23,11 @@ struct Islands {
         return p != n;
     }
     bool join(const Device& d) { return join(d.pin[0], d.pin[1]); }
+    vector<int> groups() {
+        vector<int> result(parent.size());
+        for (int i=0; i<int(parent.size()); ++i) result[i] = root(i)-1;
+        return result;
+    }
 };
 
 // Constant gate capacitors are physically the same elements as explicit C.
@@ -37,6 +43,28 @@ void capacitors(const Circuit& c, const Callback& apply) {
             if (d.model.cgd) apply(d.pin[1], d.pin[0], d.model.cgd,nullptr);
         }
     }
+}
+
+// A VCVS whose control terminals share a C,V component cannot jump
+// in voltage. Include its output in that graph too, allowing cascades
+// in either declaration order. Return false for unresolved controls.
+bool voltage_graph(const Circuit& c, Islands& graph, bool& loop) {
+    capacitors(c,[&](int a, int b, double, const Device*) { graph.join(a,b); });
+    vector<const Device*> pending;
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::V) loop |= !graph.join(d);
+        if (d.kind == Kind::E) pending.push_back(&d);
+    }
+    while (!pending.empty()) {
+        auto count = pending.size();
+        std::erase_if(pending,[&](const Device* d) {
+            if (d->value && graph.root(d->pin[2]+1) != graph.root(d->pin[3]+1)) return false;
+            loop |= !graph.join(*d);
+            return true;
+        });
+        if (count == pending.size()) return false;
+    }
+    return true;
 }
 
 // A flux law Phi(i,t) contributes dPhi/di to the derivative network.
@@ -64,10 +92,239 @@ void stamp_pair(Entries& matrix, int a, int b, double g) {
 }
 } // namespace
 
-SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping): given(c.opt.given) {
-    bool v = false, i = false, cap = false, ind = false;
+double SlopeCorners::Drive::change(double t) {
+    if (next != t) return 0;
+    const auto& s = d->source;
+    next = s.next(t);
+    // SIN has no interior corners. Only its startup can cause a jump.
+    double before = slope;
+    slope = s.wave == Wave::Sin ? s.sin_slope(t) : std::isfinite(next) ?
+        (s.at(next,0)-s.at(t,0))/(next-t) : 0;
+    return slope-before;
+}
+
+// A feedback amplifier can sense a load behind two inductors. Its output
+// jumps too, so a rigid shift of the load island alone would violate KVL.
+// At a slope change solve for both algebraic jumps and changes of slope.
+struct SlopeCorners::Cutset {
+    const Circuit& c;
+    vector<Drive> drives;
+    Entries differentiated;
+    vector<int> shift;
+    vector<bool> slope_row;
+
+    explicit Cutset(const Circuit& circuit) : c(circuit) {}
+    bool prepare(CurrentBalance&);
+    bool update(double t, Vec& x, Stats& stats);
+    void solve(double t, const Vec& forcing, Vec& x, Stats& stats);
+};
+
+SlopeCorners::~SlopeCorners() = default;
+
+SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping, bool stage_adjoint)
+    : given(c.opt.given) {
+    passive(c,mapping,stage_adjoint);
+    // The stage adjoint differentiates its own jump quadrature. It
+    // does not yet include derivatives of a coupled boundary solve.
+    if (complete || mapping || stage_adjoint) return;
+    if (std::none_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
+            return d.kind == Kind::I && d.source.wave != Wave::DC;
+        })) return;
+    auto candidate = std::make_unique<Cutset>(c);
+    if (candidate->prepare(currents)) {
+        cutset = std::move(candidate);
+        complete = true;
+    }
+}
+
+bool SlopeCorners::Cutset::prepare(CurrentBalance& currents) {
+    Islands fixed(c.nodes);
+    bool loop = false;
+    voltage_graph(c,fixed,loop);
+    for (const auto& d : c.devices) {
+        if (moving_storage(d) || d.source.wave == Wave::Sin) return false;
+        switch (d.kind) {
+        case Kind::V: break;
+        case Kind::NMOS: case Kind::PMOS:
+            if (d.model.level != 1) return false;
+            break;
+        case Kind::C: case Kind::L: case Kind::K: case Kind::R: case Kind::I:
+        case Kind::E: case Kind::G: case Kind::F: case Kind::H: case Kind::D: break;
+        default: return false;
+        }
+    }
+    // C and independent V drops cannot jump. One variable per connected
+    // component shifts all of its potentials. Every other variable in
+    // that component represents a slope relative to its representative.
+    shift.resize(c.size(),-1);
+    slope_row.resize(c.size());
+    for (int i=0; i<c.nodes; ++i) shift[i] = fixed.root(i+1)-1;
+    Islands island = fixed;
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::R || d.kind == Kind::E || d.kind == Kind::H) island.join(d);
+        if (d.kind == Kind::V || d.kind == Kind::E || d.kind == Kind::H) {
+            shift[d.branch] = d.branch;
+            if (d.kind == Kind::V || (d.kind == Kind::E &&
+                    (!d.value || fixed.root(d.pin[2]+1) == fixed.root(d.pin[3]+1)))) {
+                slope_row[d.branch] = true;
+                auto term = [&](int pin, double gain) {
+                    if (pin >= 0 && shift[pin] != pin)
+                        differentiated.push_back({d.branch,pin,gain});
+                };
+                term(d.pin[0],1);
+                term(d.pin[1],-1);
+                if (d.kind == Kind::E) {
+                    term(d.pin[2],-d.value);
+                    term(d.pin[3],d.value);
+                }
+            }
+        }
+    }
+    // Within an island every static flow must cancel, including
+    // controlled outputs. Their control pins need not be on that island.
+    for (const auto& d : c.devices) {
+        auto group = [&](int k) { return island.root(d.pin[k]+1)-1; };
+        int a = group(0), b = group(1);
+        if (d.kind == Kind::NMOS || d.kind == Kind::PMOS) {
+            if (a != group(2)) return false;
+        } else if (d.kind == Kind::G || d.kind == Kind::F || d.kind == Kind::D) {
+            if (a != b) return false;
+        }
+        if (a == b) continue;
+        if (d.kind == Kind::I && d.source.wave != Wave::DC)
+            drives.push_back({&d,b,a});
+    }
+    if (drives.empty()) return false;
+    if (loop) for (const auto& d : c.devices)
+        if (d.kind == Kind::V && d.source.wave != Wave::DC)
+            drives.push_back({&d,d.branch,-1});
+    currents.prepare(c,island.groups(),drives);
+    for (auto e : currents.coils) {
+        differentiated.push_back(e);
+        slope_row[e.row] = true;
+    }
+    return true;
+}
+
+void SlopeCorners::CurrentBalance::prepare(const Circuit& c, const vector<int>& root,
+                                           const vector<Drive>& drives) {
+    for (int i=0; i<c.nodes; ++i)
+        if (root[i+1] >= 0) members.emplace_back(root[i+1],i);
+    for (const auto& d : c.devices) if (d.kind == Kind::L || saturating_coil(d)) {
+        int a = root[d.pin[0]+1], b = root[d.pin[1]+1];
+        if (a == b) continue;
+        if (a >= 0) coils.push_back({a,d.branch,1});
+        if (b >= 0) coils.push_back({b,d.branch,-1});
+    }
+    for (const auto& drive : drives) if (drive.d->kind == Kind::I)
+        ramps.push_back({&drive,root[drive.d->pin[1]+1],root[drive.d->pin[0]+1]});
+}
+
+// At adjacent knots the absolute current may move by less than one
+// ulp. Subtracting two rounded KCL sums then creates a fictitious
+// L*ulp(I)/h voltage. Preserve the island sum in increments instead,
+// without changing the Jacobian or the rounded endpoint KCL checks.
+void SlopeCorners::current_constraints(Vec& rhs, const Vec* dx, double dt) const {
+    for (auto [root,i] : currents.members) {
+        if (i == root) rhs[root] = 0;
+        else rhs[root] -= rhs[i];
+    }
+    if (dx) for (auto [i,j,g] : currents.coils) rhs[i] -= g*(*dx)[j];
+    for (auto [drive,p,n] : currents.ramps) {
+        if (p >= 0) rhs[p] += drive->slope*dt;
+        if (n >= 0) rhs[n] -= drive->slope*dt;
+    }
+}
+
+bool SlopeCorners::Cutset::update(double t, Vec& x, Stats& stats) {
+    Vec forcing;
+    const Device* cause = nullptr;
+    for (auto& drive : drives) {
+        double change = drive.change(t);
+        if (change == 0 || (c.opt.given && t == 0)) continue;
+        cause = drive.d;
+        if (forcing.empty()) forcing.resize(c.size());
+        if (drive.plus >= 0) forcing[drive.plus] += change;
+        if (drive.minus >= 0) forcing[drive.minus] -= change;
+    }
+    if (!cause) return false;
+    try {
+        solve(t,forcing,x,stats);
+    } catch (const Error& e) {
+        throw Error(e.code, "Inductive cutset at " + diagnostic::quantity(t,"s") + " near " +
+            cause->name + ". Check that controlled voltage sources allow continuous capacitor "
+            "voltages at this slope change. " + e.what());
+    }
+    return true;
+}
+
+void SlopeCorners::Cutset::solve(double t, const Vec& forcing, Vec& x, Stats& stats) {
+    // Integrated KCL fixes capacitor drops and inductor currents.
+    // Subtract the arriving equations from their departing counterparts:
+    //   F(x + jump) - F(x) + dQ/dx * slope_change = 0.
+    // Replace one redundant KCL per floating island by the derivative
+    // of its total current. The L rows include any mutual inductance.
+    auto balance = DCBalance::currents(c);
+    System sys;
+    stamp_currents(c,x,t,sys,balance.get());
+    const Vec before = sys.f;
+    Entries rates = differentiated;
+    for (auto [i,j,v] : sys.dq)
+        if (!slope_row[i] && shift[j] != j) rates.push_back({i,j,v});
+    const auto base = rates.size();
+    Linear linear;
+    Vec y(c.size()), trial(x), rhs, scale(c.size());
+    for (int iter=0; iter<32; ++iter) {
+        if (iter) stamp_currents(c,trial,t,sys,balance.get());
+        rhs = forcing;
+        rates.resize(base);
+        for (int i=0; i<c.size(); ++i) {
+            if (!slope_row[i]) rhs[i] += before[i]-sys.f[i];
+            scale[i] = std::abs(forcing[i]);
+        }
+        for (auto [i,j,v] : rates) {
+            rhs[i] -= v*y[j];
+            scale[i] += std::abs(v*y[j]);
+        }
+        for (auto [i,j,v] : sys.df) if (!slope_row[i] && shift[j] >= 0) {
+            rates.push_back({i,shift[j],v});
+            scale[i] += std::abs(v)*(std::abs(x[j])+std::abs(trial[j]));
+        }
+        bool converged = iter > 0;
+        for (int i=0; i<c.size(); ++i) {
+            double residual = 128 * std::numeric_limits<double>::epsilon() * scale[i];
+            if (!slope_row[i]) residual += 1e-5 * c.opt.atol * (i < c.nodes ? .001 : 1);
+            if (!(std::abs(rhs[i]) <= residual)) converged = false;
+        }
+        if (converged) {
+            x.swap(trial);
+            return;
+        }
+        linear.solve(rates,rhs,stats);
+        ++stats.newton;
+        double gain = 1;
+        for (const auto& d : c.devices) if (d.kind == Kind::D) {
+            int p = d.pin[0], n = d.pin[1];
+            auto jump = [&](int k) { return k < 0 ? 0 : get(rhs,shift[k]); };
+            double dv = jump(p)-jump(n);
+            double ideality = d.model.diode().n;
+            double limit = std::max(.1*ideality,.45*ideality-(get(trial,p)-get(trial,n)));
+            if (dv > limit) gain = std::min(gain,limit/dv);
+        }
+        for (int i=0; i<c.size(); ++i) y[i] += gain*rhs[i];
+        for (int i=0; i<c.size(); ++i) trial[i] = x[i]+get(y,shift[i]);
+    }
+    throw Error("E_NEWTON","Failed to resolve the departing state.");
+}
+
+void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_adjoint) {
+    bool v = false, i = false, cap = false, ind = false, dependent = false;
     for (const auto& d : c.devices) {
         switch (d.kind) {
+        case Kind::E:
+            if (stage_adjoint) return;
+            dependent = true;
+            break;
         case Kind::V: v |= d.source.wave != Wave::DC; break;
         case Kind::I: i |= d.source.wave != Wave::DC; break;
         case Kind::Physics:
@@ -88,9 +345,9 @@ SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping): given(c.opt.
         default: return; // dependent voltage constraints or nonlinear charge
         }
     }
-    if (ind && i && !voltage_jumps(c)) return;
-    if (mapping || (cap && v)) capacitive.current_network(c,mapping);
-    complete = true;
+    if (ind && i && (dependent || !voltage_jumps(c))) return;
+    if (mapping || (cap && (v || dependent))) complete = capacitive.current_network(c,mapping);
+    else complete = true;
 }
 
 // Voltage differences across C and V are continuous. Multiplying the
@@ -98,14 +355,13 @@ SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping): given(c.opt.
 // resistor voltages are continuous too. Thus delta i_V balances only
 // C * delta v' + delta C' * v. Solve KCL on the C,V graph in *slopes*, removing one
 // arbitrary common-mode slope per connected component.
-void SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapping) {
+bool SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapping) {
     Islands graph(c.nodes);
-    capacitors(c, [&](int a, int b, double, const Device*) { graph.join(a,b); });
     bool loop = false;
-    for (auto& d : c.devices) if (d.kind == Kind::V) loop |= !graph.join(d);
+    if (!voltage_graph(c,graph,loop)) return false;
     // A tree has no voltage-source current jump to project. Its capacitor
     // currents are still observable, so the meter needs the tree as well.
-    if (!loop && !mapping) return;
+    if (!loop && !mapping) return true;
     auto& net = *this;
     int size = 0;
     vector<int> node(c.nodes+1,-1);
@@ -115,7 +371,7 @@ void SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapp
         else stamp_pair(net.matrix,node[p+1],node[n+1],value);
     });
     for (auto& d : c.devices) {
-        if (d.kind != Kind::V) continue;
+        if (d.kind != Kind::V && d.kind != Kind::E) continue;
         int a = node[d.pin[0]+1], b = node[d.pin[1]+1];
         int j = size++;
         for (auto [k,sign] : {std::pair{a,1.}, std::pair{b,-1.}}) if (k >= 0) {
@@ -123,13 +379,20 @@ void SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapp
             net.matrix.push_back({k,j,sign});
         }
         net.outputs.emplace_back(j,d.branch);
-        net.input(d,j,-1);
+        if (d.kind == Kind::E) {
+            // Differentiate Vout = gain * Vcontrol. The control pins
+            // take no current, hence no matching transposed stamps.
+            int p = node[d.pin[2]+1], n = node[d.pin[3]+1];
+            if (p >= 0) net.matrix.push_back({j,p,-d.value});
+            if (n >= 0) net.matrix.push_back({j,n,d.value});
+        } else net.input(d,j,-1);
     }
     if (net.projects() || mapping)
         for (int i=1; i<=c.nodes; ++i)
             if (node[i] >= 0) net.balance.emplace_back(node[i],i-1);
     net.rhs.resize(size);
     if (mapping) *mapping = std::move(node);
+    return true;
 }
 
 CapacitorCurrents::CapacitorCurrents(const Circuit& c, Stats* work)
@@ -259,6 +522,8 @@ bool SlopeCorners::voltage_jumps(const Circuit& c) {
         }
         if (d.kind == Kind::I) net.input(d,b,a);
     }
+    if (!net.inputs.empty() && !net.sinusoidal)
+        currents.prepare(c,graph.groups(),net.inputs);
     return true;
 }
 
@@ -267,14 +532,7 @@ bool SlopeCorners::Boundary::update(double t, bool given, Vec& x, Stats& stats) 
     std::fill(rhs.begin(),rhs.end(),0);
     bool moved = false;
     for (auto& input : inputs) {
-        if (input.next != t) continue;
-        const auto& s = input.d->source;
-        input.next = s.next(t);
-        // SIN has no interior corners. Only its startup can cause a jump.
-        double slope = s.wave == Wave::Sin ? s.sin_slope(t) : std::isfinite(input.next) ?
-            (s.at(input.next,0)-s.at(t,0))/(input.next-t) : 0;
-        double change = slope-input.slope;
-        input.slope = slope;
+        double change = input.change(t);
         // Given-state initialization already accounts for the rising slope.
         if ((given && t == 0) || change == 0) continue;
         moved = true;
@@ -389,6 +647,7 @@ void check_open_motion(const Circuit& c) {
 }
 
 bool SlopeCorners::update(double t, Vec& x, Stats& stats) {
+    if (cutset) return cutset->update(t,x,stats);
     bool i = capacitive.update(t,given,x,stats);
     bool v = inductive.update(t,given,x,stats);
     return i || v;

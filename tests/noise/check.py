@@ -26,6 +26,32 @@ def close(actual, target, tol=1e-11):
         raise AssertionError((actual, target, tol))
 
 
+def check_noiseless():
+    # Two 1k resistors in parallel damp the tank, only one contributes noise.
+    # Integrating all dissipation on the passive contour would double the power.
+    deck = """I1 0 a ac 1
+.subckt load p
+Rquiet p 0 cold 1k
+.model cold RES (T_ABS=-273.15)
+.ends
+X1 a load
+Rhot a 0 1k
+C1 a 0 1u
+.ac freq=1
+.measure tap v(a) mag
+"""
+    trace = run("--input", "I1", "--band", 1, 10, 3, "--contributors", "-", deck=deck)
+    assert trace["sources"] == ["Rhot"]
+    tap = trace["results"]["tap"]
+    assert tap["output_integration"] == "trapezoidal_psd_hz"
+    close(tap["input_rms"], math.sqrt(4*K*T*9/1000))
+    for point in tap["points"]:
+        close(point["input_psd"], 4*K*T/1000)
+        close(point["output_psd"], 4*K*T*250/(1+(.0005*math.tau*point["hz"])**2))
+    err = run("--difference", "tap", "tap", "1u", "-", deck=deck, code=3)
+    assert err["error"]["code"] == "E_NOISE_UNSUPPORTED"
+
+
 def check_resonance():
     # Differential measurement across two grounded parallel RLC tanks.
     # Their independent spectra add. Neither peak is a requested grid point.
@@ -151,6 +177,157 @@ def check_cross():
     assert run(*typed, "--cross", "Branch", "amplitude", code=3)["error"]["code"] == "E_NOISE_PROBE"
 
 
+def check_coupled_equilibrium():
+    # C = [[3,-2],[-2,5]] nF. Equipartition gives covariance kT inv(C),
+    # hence (1,-1) inv(C) (1,-1)^T = 4/11 per nF. Varying the losses
+    # moves the poles but cannot change this total differential variance.
+    for resistance, saturation in (("47k", "1u"), ("470", "10u")):
+        deck = f"""Itest b a 0 ac 1
+Ra a 0 {resistance}
+Rb b 0 1k
+Dbridge a b j
+.model j d(is={saturation} n=1)
+Ca a 0 1n
+Cb b 0 3n
+Cab a b 2n
+.ac freq=1k
+.measure diff v(a,b) mag
+"""
+        r = run("--input", "Itest", "--band", .001, "100G", 4097, "-", deck=deck)
+        diff = r["results"]["diff"]
+        close(diff["output_rms"]**2, K*T*4/(11e-9), 2e-5)
+        # Fluctuation-dissipation at the same electrical port.
+        for p in diff["points"][::128]:
+            close(p["output_psd"], 4*K*T*p["gain_real"], 1e-8)
+
+
+def check_equilibrium():
+    # A junction at equilibrium has no net current. Its differential
+    # conductance still damps the capacitor and must supply kT/C variance.
+    deck = """Itest 0 x 0 ac 1
+D1 x 0 ideal
+.model ideal d (is=1u n=1)
+C1 x 0 1n
+.ac freq=1
+.measure v v(x) mag
+"""
+    q = 1.602176634e-19
+    c = 1e-9
+    g = 1e-6*q/(K*T)
+    fc = g/(math.tau*c)
+    args = ("--input", "Itest", "-")
+    data = run(*args, "--band", fc*1e-7, fc*1e7, 7001, deck=deck)
+    assert data["noise_laws"] == ["diode_bidirectional_shot"]
+    trace = data["results"]["v"]
+    for point in trace["points"][::100]:
+        close(point["input_psd"], 4*K*T*g)
+        close(point["output_psd"], 4*K*T/g/(1+(point["hz"]/fc)**2))
+    close(trace["output_rms"]**2, K*T/c, 4e-6)
+    # Explicit conventional net shot power is zero here.
+    net = run(*args, "--junction-shot", "net", deck=deck)
+    assert net["results"]["v"]["points"][0]["output_psd"] == 0
+    assert "no_equilibrium_noise" in net["noise_laws"][0]
+    fitted = deck.replace("n=1", "n=1.3")
+    auto = run(*args, deck=fitted)
+    assert auto["noise_laws"] == net["noise_laws"]
+    assert "net_diode_shot_omits_equilibrium_fluctuations" in auto["assumptions"]
+    bad = run(*args, "--junction-shot", "bidirectional", deck=fitted, code=3)
+    assert bad["error"]["code"] == "E_NOISE_MODEL" and "n=1" in bad["error"]["message"]
+    bad = run(*args, "--junction-shot", "other", deck=deck, code=3)
+    assert bad["error"]["code"] == "E_OPTION"
+
+
+def check_devices():
+    q = 1.602176634e-19
+    args = ("--input", "Vbias", "--contributors", "--band", 1, 100, 3, "-")
+    deck = (ROOT / "tests/noise/diode.cir").read_text()
+    for v in (.2, 0, -.2):
+        diode = deck.replace("0.2", str(v)).replace("n=1)", "n=1 kf=1e-17 af=1.2)")
+        physical = run(*args, "--junction-shot", "bidirectional", deck=diode)
+        point = physical["results"]["test"]["points"][0]
+        close(point["source_output_psd"][0], 2*q*1e-14*(1+math.exp(v*q/(K*T))))
+        report = run(*args, "--junction-shot", "net", deck=diode)
+        assert report["sources"] == ["D1.id", "D1.1overf"]
+        current = abs(1e-14*math.expm1(v*q/(K*T)))
+        for point in report["results"]["test"]["points"]:
+            shot, flicker = point["source_output_psd"]
+            close(shot, 2*q*current)
+            close(flicker, 1e-17*current**1.2/point["hz"])
+
+    # Ideal voltage clamps give each intrinsic current source unit transfer
+    # to its own meter and zero transfer to the other. Vbc = 0 by design.
+    for kind, v in (("npn", .65), ("pnp", -.65)):
+        deck = f"""Vbias b 0 {v} ac 1
+Vc c 0 {v}
+Q1 c b 0 x area=3
+.model x {kind} (is=1e-16 bf=80 kf=5e-19 af=1.1)
+.ac freq=1
+.measure ic i(Vc) mag
+.measure ib i(Vbias) mag
+"""
+        report = run(*args, deck=deck)
+        assert report["sources"] == ["Q1.ic", "Q1.ib", "Q1.1overf"]
+        vt = 1.38064852e-23*T/1.6021766208e-19
+        ic = 3e-16*math.expm1(abs(v)/vt)
+        ib = ic/80
+        for terminal, expected in (("ic", 2*q*ic), ("ib", 2*q*ib)):
+            for p in report["results"][terminal]["points"]:
+                c, b, flicker = p["source_output_psd"]
+                close(c if terminal == "ic" else b, expected)
+                close(b if terminal == "ic" else c, 0.)
+                close(flicker, 5e-19*ib**1.1/p["hz"] if terminal == "ib" else 0.)
+
+        # Extrinsic RB, RC and RE must contribute exactly once, each
+        # divided by area. Compare to a hand-expanded network.
+        series = deck.replace("bf=80", "bf=80 rb=30 rc=6 re=3")
+        explicit = deck.replace("Q1 c b 0", "Rb b bi 10\nRc c ci 2\nRe ei 0 1\nQ1 ci bi ei")
+        expanded, manual = [run(*args, deck=d) for d in [series, explicit]]
+        assert expanded["sources"][:3] == ["r(Q1.c)", "r(Q1.b)", "r(Q1.e)"]
+        for name in ["ic", "ib"]:
+            for x, y in zip(expanded["results"][name]["points"],
+                            manual["results"][name]["points"], strict=True):
+                close(x["output_psd"], y["output_psd"])
+
+    # The gate source sets gm. Reversing D/S and changing polarity
+    # preserve power. --kelvin only affects explicit resistors.
+    for kind, sign in (("n", 1), ("p", -1)):
+        for pins in ("d g 0", "0 g d"):
+            for element, model, gm in [
+                ("M1", f"{kind}mos vto={sign*.4} kp=1m kf=1e-25 noise_cox=.01", .0006),
+                ("J1", f"{kind}jf vto=-1 beta=100u", .0002),
+            ]:
+                mos = element == "M1"
+                deck = f"""Vbias g 0 {sign if mos else 0} ac 1
+Vd d 0 {sign*3}
+{element} {pins} {"0" if mos else ""} dev
+.model dev {model}
+.ac freq=1
+.measure i i(Vd) mag
+"""
+                report = run(*args, "--kelvin", 77, deck=deck)
+                close(report["device_kelvin"], T)
+                for point in report["results"]["i"]["points"]:
+                    power = 4*K*T*(2/3)*gm
+                    if mos:
+                        power += 1e-25*gm**2/(.01*1e-12*point["hz"])
+                    close(point["output_psd"], power)
+
+    # At Vds = 0 the default gm-only law is blind to channel conductance.
+    # With nlev=3 the channel instead has the Johnson floor of 1 mS.
+    deck = """Vbias d 0 0 ac 1
+Vg g 0 1
+M1 d g 0 0 dev
+.model dev nmos (kp=1m nlev=3)
+.ac freq=1
+.measure i i(Vbias) mag
+"""
+    report = run(*args, deck=deck)
+    close(report["results"]["i"]["points"][0]["output_psd"], 4*K*T*.001)
+    for bad in ["kf=-1", "af=-.1", "nlev=4", "nlev=2.5", "noise_cox=0"]:
+        failure = run(*args, deck=deck.replace("nlev=3", bad), code=3)
+        assert failure["error"]["code"] == "E_RANGE", failure
+
+
 def test():
     check_cross()
     check_frontend()
@@ -190,6 +367,7 @@ def test():
     low = math.tau*.1
     close(wide["output_rms"], math.sqrt(4*K*T*1000*(math.pi/2-math.atan(low))/low))
     check_resonance()
+    check_noiseless()
 
     tia = run("--input", "Iphoto", "--inject-current-noise", "Iphoto", "2p",
               "--contributors", B / "tia.cir")
@@ -249,8 +427,9 @@ R2 mid 0 10k
         (["--band", "1", "1k", "1.5", B / "divider.cir"], "E_NOISE_FREQ"),
     ]:
         assert run("--input", "V1", *case, code=3)["error"]["code"] == expected
-    diode = run("--input", "Vbias", ROOT / "tests/noise/diode.cir", code=3)
-    assert diode["error"]["code"] == "E_NOISE_MODEL" and "D1" in diode["error"]["message"]
+    check_devices()
+    check_equilibrium()
+    check_coupled_equilibrium()
     folded = """V1 in 0 0 ac 1
 .parallel 2 in
 R1 in a 1k

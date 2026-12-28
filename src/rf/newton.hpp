@@ -2,6 +2,7 @@
 
 #include "analysis.hpp"
 #include "stamp.hpp"
+#include "physics_models.hpp"
 #include "panels.hpp"
 #include "../bias.hpp"
 #include <algorithm>
@@ -37,6 +38,7 @@ inline vector<int> terminals(const Circuit& active, bool branches = true) {
     auto include = [&](int i) { if (i >= 0) pins.push_back(i); };
     for (const auto& d : active.devices) {
         for (int i : d.pin) include(i);
+        if (d.physics) for (int i : d.physics->extra_pins) include(i);
         for (int i = 0; i < d.physics_count; ++i) include(d.physics_start+i);
         if (branches) include(d.branch);
 #ifdef MIRCH_BSIM4

@@ -35,7 +35,11 @@ struct Design {
     vector<bool> is_log;
     bool has_tv_charge = false;
     vector<detail::Geometry> geometry;
-    Design(const Circuit& c, bool compact_geometry, const CheckedEdit* edit) {
+    const bool delvto;
+    Design(const Circuit& c, bool compact_geometry, const CheckedEdit* edit, bool delvto)
+        : delvto(delvto) {
+        bool have_shift = false;
+        if (delvto) check(!c.has_parallel, "--delvto requires explicit independent devices.");
         if (edit) out.edit = *edit;
         check(c.cascades.empty() && (c.opt.analysis == Analysis::Op || c.opt.analysis == Analysis::Tran),
               "Expected .op or .tran on explicit devices.");
@@ -73,6 +77,8 @@ struct Design {
                 break;
             case Kind::NMOS: case Kind::PMOS:
                 if (d.model.level == 2 && d.physics && d.physics->model) {
+                    check(!delvto || (edit && !edit->fields.contains(d.name+".delvto")),
+                          d.name + " has no signed threshold shift. Omit --delvto.");
                     ir_fields(*d.physics);
                     continue;
                 }
@@ -90,6 +96,10 @@ struct Design {
                 }
                 add("w", d.w);
                 add("l", d.l);
+                if (delvto) {
+                    add("delvto", d.delvto, false);
+                    have_shift |= !edit || edit->fields.contains(d.name+".delvto");
+                }
                 break;
             case Kind::Physics:
                 if (d.physics && d.physics->model) {
@@ -127,28 +137,37 @@ struct Design {
             }
             parts.push_back({&d,first});
         }
-        if (compact_geometry) {
+        if (compact_geometry || delvto) {
+            using Field = detail::Geometry::Field;
             detail::Geometry::Cache cache;
+            bool have_geometry = false;
             check(!c.has_parallel, "Compact geometry requires explicit independent devices.");
             for (const auto& d : c.devices) {
                 if (d.kind != Kind::NMOS && d.kind != Kind::PMOS) continue;
                 if (d.model.level == 1 || d.physics) continue;
-                auto append = [&](bool width) {
-                    string field = d.name + (width ? ".w" : ".l");
+                auto append = [&](Field key, const string& name, double nominal) {
+                    string field = d.name + name;
                     if (edit && !edit->fields.contains(field)) return;
-                    geometry.emplace_back(c,d,width,cache);
+                    geometry.emplace_back(c,d,key,cache);
                     out.parameters.push_back(field);
-                    out.nominal.push_back(width ? d.w : d.l);
-                    is_log.push_back(true);
+                    out.nominal.push_back(nominal);
+                    is_log.push_back(key != Field::Delvto);
+                    if (key == Field::Delvto) have_shift = true;
+                    else have_geometry = true;
                 };
-                if (d.model.level == 54) append(true);
-                append(false);
+                if (compact_geometry) {
+                    if (d.model.level == 54) append(Field::Width,".w",d.w);
+                    append(Field::Length,".l",d.l);
+                }
+                if (delvto) append(Field::Delvto,".delvto",d.delvto);
             }
-            check(!geometry.empty(), "No compact MOS geometry to differentiate. Omit --compact-geometry.");
-            if (edit) out.compact_error.resize(c.queries.size());
+            check(!compact_geometry || have_geometry,
+                  "No compact MOS geometry to differentiate. Omit --compact-geometry.");
+            check(!delvto || have_shift, "No MOS threshold shift to differentiate. Omit --delvto.");
+            if (edit && !geometry.empty()) out.compact_error.resize(c.queries.size());
         }
         check(edit || !out.parameters.empty(), "No independent R, L, C or level 1 geometry. "
-              "Use --compact-geometry to request numerical compact MOS partials.");
+              "Use --compact-geometry or --delvto to request compact MOS partials.");
         out.gradients.resize(c.queries.size());
     }
 };
@@ -232,7 +251,7 @@ class Reverse {
     Entries jac;
     Vec terminals = Vec(4);
     Circuit channel;
-    Vec drain;
+    Vec drain, gm;
 
     // The level 1 channel current is proportional to W/L, even through
     // reversal. Reuse the production device equation on isolated terminals.
@@ -244,6 +263,14 @@ class Reverse {
         dev.l = d.l;
         for (int j=0; j<4; ++j) terminals[j] = get(x,d.pin[j]);
         stamp(channel, terminals, 0, single);
+        if (design.delvto) {
+            // Signed VTO enters as Vg - VTO even on reversal. Read the
+            // independent gate column before summing any tied terminals.
+            // The level 1 overlap capacitors are threshold-independent.
+            double slope = 0;
+            for (auto e : single.df) if (e.row == 0 && e.col == 1) slope += e.value;
+            gm.push_back(slope);
+        }
         return single.f[0];
     }
 
@@ -267,7 +294,9 @@ class Reverse {
                 double control = get(x,d->pin[2]) - get(x,d->pin[3]);
                 gradient[k] += (d->kind == Kind::E ? lambda[d->branch] : -flow)*control;
             } else if ((d->kind == Kind::NMOS || d->kind == Kind::PMOS) && d->model.level == 1) {
-                double term = (get(lambda,p)-get(lambda,d->pin[2])) * drain[mos++];
+                double weight = get(lambda,p)-get(lambda,d->pin[2]);
+                if (design.delvto) gradient[k+2] += weight * gm[mos];
+                double term = weight * drain[mos++];
                 gradient[k] -= term;
                 gradient[k+1] += term;
             }
@@ -285,6 +314,7 @@ class Reverse {
             for (auto e : sys.dq) jac.push_back({e.col,e.row,alpha*e.value});
         for (auto& g : design.geometry) g.evaluate(x);
         drain.clear();
+        gm.clear();
         for (auto [d,k] : design.parts)
             if ((d->kind == Kind::NMOS || d->kind == Kind::PMOS) && d->model.level == 1)
                 drain.push_back(drain_current(*d,x));
@@ -381,7 +411,8 @@ class Reverse {
             out.gradients[r.index][col+k] = design.geometry[k].checked(
                 r.partials[k], c.queries[r.index].name, out.values[r.index].value);
             if (!out.compact_error.empty()) {
-                long double gain = std::abs(out.edit.fields.at(out.parameters[col+k])) / out.nominal[col+k];
+                double scale = design.is_log[col+k] ? out.nominal[col+k] : 1;
+                long double gain = std::abs(out.edit.fields.at(out.parameters[col+k])) / scale;
                 out.fractional_gain = std::max(out.fractional_gain,gain);
                 out.compact_error[r.index] += gain * r.partials[k].disagreement;
             }
@@ -610,17 +641,18 @@ void Sensitivity::check_projection(size_t result, const string& observation) con
 }
 
 Sensitivity sensitivity(const Circuit& c, bool directed, bool compact_geometry,
-                        const ExperimentLinks* links, const CheckedEdit* edit) {
+                        const ExperimentLinks* links, const CheckedEdit* edit, bool delvto) {
     check(!c.prebias, "Prebias needs derivatives of the solved clamp currents.");
     check(!has_device_current(c), "Sensitivity of a device current needs the device law's "
                                   "derivatives. Use a series 0 V source and probe its branch.");
+    check(!directed || !delvto,"--delvto requires general sensitivity. Retry without --feed.");
     check(!directed || !compact_geometry,"Compact geometry requires general sensitivity.");
     check(!edit || links, "A binding direction requires a checked experiment.");
     if (c.opt.analysis == Analysis::AC) {
         check(!directed, "Directed gate analysis requires transient .tran.");
-        return ac_sensitivity(c, compact_geometry, links, edit);
+        return ac_sensitivity(c, compact_geometry, links, edit, delvto);
     }
-    Design design(c, compact_geometry, edit);
+    Design design(c, compact_geometry, edit, delvto);
     auto& out = design.out;
     InitialTangent tangent;
     design.experiment.bind(c,links,out,directed,tangent);

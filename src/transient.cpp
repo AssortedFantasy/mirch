@@ -11,6 +11,7 @@
 #include "bipolar.hpp"
 #include "nodal_linear.hpp"
 #include "profile.hpp"
+#include "switches.hpp"
 #include "transient_feedback.hpp"
 
 #include <algorithm>
@@ -46,30 +47,22 @@ string number(double v) {
 // residuals. Point measurements still require ordinary current interpolation.
 struct StageCharge {
     vector<int> measured;
-    enum Control { Ordinary, Conduction, Both };
-    vector<Control> control;
-    Vec mean, flow_defect, conduction;
+    Vec mean;
 
-    explicit StageCharge(const Circuit& c)
-        : control(c.size()), mean(c.size()), conduction(c.size()) {
+    explicit StageCharge(const Circuit& c) : mean(c.size()) {
+        vector<bool> grounded(c.size());
         for (const auto& d : c.devices)
             if (d.kind == Kind::V && (d.pin[0] < 0) != (d.pin[1] < 0))
-                control[d.branch] = Conduction;
+                grounded[d.branch] = true;
         for (const auto& q : c.queries) if (q.current && q.metric == Metric::Integral) {
             if (q.device_current >= 0 || q.from != 0 || q.to != c.opt.stop ||
-                q.negative >= 0 || control.at(q.index) == Ordinary)
+                q.negative >= 0 || !grounded.at(q.index))
                 throw Error("E_MEASURE", "--stage-charge requires full-window current integrals "
                             "of grounded independent voltage sources. Check " + q.name + ".");
             measured.push_back(q.index);
         }
         if (measured.empty())
             throw Error("E_MEASURE","--stage-charge needs a full-window source current integral.");
-        for (const auto& q : c.queries) {
-            if (!q.current || q.metric == Metric::Integral) continue;
-            // Reading i(F) also requires pointwise accuracy of its sensor.
-            int k = q.device_current < 0 ? q.index : c.devices.at(q.device_current).control;
-            if (k >= 0 && control.at(k) == Conduction) control[k] = Both;
-        }
     }
 
     void capture(const Vec& x, const Vec& first, const Vec& last) {
@@ -118,6 +111,7 @@ class Integrator {
 #endif
     Vec first, last, rhs, state, forcing, scale, stage_q, delta_q, charge_floor;
     StageCharge* charge;
+    const SlopeCorners* cutset = nullptr;
     struct Threshold { const Query* query; Metric direction; double level; };
     vector<Threshold> crossings;
     bool solved_integrals = false;
@@ -132,6 +126,11 @@ class Integrator {
     struct Junction { int p, n; double ideality; };
     vector<Junction> diodes;
     vector<const Device*> body_effect, bipolars, voltage_branches;
+    struct Port { int branch; std::array<int,2> pin; };
+    vector<Port> charge_ports;
+    enum CurrentTest { Ordinary, Conduction, Both };
+    vector<CurrentTest> current_test;
+    Vec flow_defect, conduction;
     vector<bool> dynamic;
     vector<int> exempted;
     vector<int> unresolved_ramps;
@@ -146,16 +145,91 @@ class Integrator {
 
     bool direct = use_compiled_plan(c);
 
+    // Across a degree-two junction between independent voltage sources,
+    // KCL makes both currents identical up to sign. A series offset or
+    // zero-volt sensor must see the same terminal charge as its driver.
+    // Walk each chain once from each end, preserving branch orientations.
+    void prepare_charge_ports() {
+        bool floating = false;
+        for (auto d : voltage_branches) {
+            charge_ports.push_back({d->branch,{d->pin[0],d->pin[1]}});
+            floating |= d->kind == Kind::V && d->pin[0] >= 0 && d->pin[1] >= 0;
+        }
+        if (!floating) return;
+        struct Link { int count = 0, branches[2]{}; };
+        vector<Link> nodes(c.nodes);
+        // Count even a sense pin as a tap. A chain must have a pure
+        // two-source KCL row at every internal node.
+        for (const auto& d : c.devices) if (d.kind != Kind::V)
+            for (int k : d.pin) if (k >= 0 && k < c.nodes) nodes[k].count = 3;
+        for (size_t j = 0; j < voltage_branches.size(); ++j) {
+            auto source = voltage_branches[j];
+            if (source->kind != Kind::V) continue;
+            for (int k : charge_ports[j].pin) if (k >= 0) {
+                auto& node = nodes[k];
+                if (node.count < 2) node.branches[node.count] = j;
+                ++node.count;
+            }
+        }
+        auto interior = [&](int i) { return i >= 0 && nodes[i].count == 2; };
+        for (size_t j = 0; j < voltage_branches.size(); ++j) {
+            auto source = voltage_branches[j];
+            if (source->kind != Kind::V) continue;
+            for (int terminal : {0,1}) {
+                int start = source->pin[terminal];
+                if (interior(start)) continue;
+                int side = terminal, branch = j;
+                while (true) {
+                    charge_ports[branch].pin[side] = start;
+                    int i = voltage_branches[branch]->pin[1-side];
+                    if (!interior(i)) break;
+                    auto [a,b] = nodes[i].branches;
+                    branch = a == branch ? b : a;
+                    side = voltage_branches[branch]->pin[0] == i ? 0 : 1;
+                }
+            }
+        }
+    }
+
+    // A large stationary Q can hide a small changing conduction load
+    // under the displacement allowance. Check the conductive component
+    // independently for every observed grounded source current. A
+    // sampled integral still needs the ordinary current test as well.
+    void prepare_current_tests() {
+        vector<bool> sampled(c.size());
+        for (const auto& q : c.queries) {
+            if (!q.current || (charge && q.metric == Metric::Integral)) continue;
+            // Reading i(F) also reads its sensor current.
+            int i = q.device_current < 0 ? q.index : c.devices.at(q.device_current).control;
+            if (i >= 0) sampled.at(i) = true;
+        }
+        for (size_t j = 0; j < voltage_branches.size(); ++j) {
+            auto d = voltage_branches[j];
+            if (d->kind != Kind::V) continue;
+            int i = d->branch;
+            auto [p,n] = charge_ports[j].pin;
+            if ((p < 0) == (n < 0)) continue;
+            bool stages = charge && (d->pin[0] < 0 || d->pin[1] < 0);
+            if (!stages && !sampled[i]) continue;
+            if (current_test.empty()) {
+                current_test.resize(c.size());
+                conduction.resize(c.size());
+            }
+            current_test[i] = sampled[i] ? Both : Conduction;
+        }
+    }
+
     // A rounded G+C/h can lose a nearly cancelled return. Recheck the
     // stage correction against the actual currents without classifying
     // the linear network as nonlinear in the feedback error controller.
     bool iterate_stages() const { return nonlinear || (balance && balance->refine_linear); }
 
-    void evaluate(const Vec& x, double source_time, double physics_time, System& s, Vec* currents = nullptr) {
+    void evaluate(const Vec& x, double source_time, double physics_time, System& s,
+                  Vec* currents = nullptr, const System* predictor = nullptr) {
         Timer timer(profile ? &profile->device : nullptr);
         if (balance) balance->reset_nodes();
         if (direct) plan.compiled().evaluate_direct(x, source_time, physics_time, s, currents, true, balance.get());
-        else plan.evaluate(x, source_time, physics_time, s, currents, balance.get());
+        else plan.evaluate(x, source_time, physics_time, s, currents, balance.get(), predictor);
         if (balance) balance->finish_nodes(s.f);
     }
 
@@ -220,9 +294,7 @@ class Integrator {
             if (d->kind == Kind::V && d->source.wave != Wave::Sin) {
                 if (drive.edge == start) {
                     drive.edge = d->source.next(start);
-                    long double v = d->source.at(start, d->value);
-                    drive.slope = std::isfinite(drive.edge) ?
-                        (d->source.at(drive.edge, d->value)-v)/(drive.edge-start) : 0;
+                    drive.slope = d->source.right_slope(start);
                 }
                 forcing[d->branch] = drive.slope * (end-start);
                 if (d->pin[1] < 0 && d->pin[0] >= 0) prescribed.emplace_back(d->pin[0], d->source.at(end,d->value));
@@ -271,12 +343,16 @@ class Integrator {
             last[i] = -sys.f[i];
             first[i] = last[i] - (1 - gamma) * forcing[i];
         }
-        for (auto d : voltage_branches) if (d->kind == Kind::V) {
+        // For an explicit contact, dVp - dVn = R*dI. Feeding the
+        // rounded absolute KVL residual back through 1/R would inject
+        // a fictitious current. Recheck absolute KVL at commit.
+        for (auto d : voltage_branches) if (d->kind == Kind::V || d->kind == Kind::R) {
             int i = d->branch;
             last[i] = forcing[i];
             first[i] = gamma * forcing[i];
         }
         correct(first);
+        if (cutset) cutset->current_constraints(first,nullptr,1/alpha);
         {
             Timer timer(profile ? &profile->linear : nullptr);
             linear.solve(c,sys,alpha,first,stats,x,end);
@@ -285,6 +361,7 @@ class Integrator {
             last[r] += ratio * alpha * val * first[col];
         });
         Timer timer(profile ? &profile->linear : nullptr);
+        if (cutset) cutset->current_constraints(last,nullptr,1/(gamma*alpha));
         linear.resolve(last, stats);
     }
 
@@ -567,6 +644,7 @@ class Integrator {
                 predict_scale = 0;
                 retain_history = true;
             }
+            if (cutset) cutset->current_constraints(rhs,&dx,(second ? 1 : gamma)*(end-t));
             // Modified Newton within this attempted step only. The two
             // stages have identical alpha. When Q depends explicitly on t,
             // never reuse a tangent across distinct stage times (t0 -> t1 -> t2).
@@ -596,7 +674,12 @@ class Integrator {
             // next RHS, and defer physical scale and KCL reductions until
             // a candidate or the final diagnostic iteration.
             bool check = update <= 0.1 || k == iterations;
-            evaluate(state, end, eval_t, sys, second && check ? &currents : nullptr);
+            // Only the first correction can use a predicted residual.
+            // Its successor reuses the factor and evaluates physical F,Q
+            // and both Jacobians, even if the correction vanishes.
+            bool predict = k == 1 && !check && !try_average && !time_varying_charge;
+            evaluate(state, end, eval_t, sys, second && check ? &currents : nullptr,
+                     predict ? (second ? &sys : &accepted) : nullptr);
             for (int i = 0; i < c.size(); ++i) {
                 rhs[i] = -sys.f[i] - (second ? 0 : (1 - gamma) * forcing[i]);
                 if (check) scale[i] = std::abs(sys.f[i]);
@@ -708,6 +791,9 @@ class Integrator {
     }
 
 public:
+#ifdef MIRCH_OSDI
+    long long osdi_predictions() const { return plan.osdi_predictions(); }
+#endif
     // Both accepted stage increments survive commit() until the next
     // trial. Pass (end, delta2, delta1) so adjoints need not reconstruct
     // a tiny delta2 by subtracting rounded voltage/current samples.
@@ -715,7 +801,8 @@ public:
         f(end, last, first);
     }
 
-    Integrator(const Circuit& circuit, Stats& counters, bool projects, StageCharge* quadrature, Profile* timing)
+    Integrator(const Circuit& circuit, Stats& counters, bool projects, StageCharge* quadrature, Profile* timing,
+               double start = 0)
         : c(circuit), stats(counters), profile(timing), first(c.size()), last(c.size()), rhs(c.size()),
           state(c.size()), forcing(c.size()), scale(c.size()), stage_q(c.size()),
           charge(quadrature), dynamic(c.size()) {
@@ -751,7 +838,7 @@ public:
                         throw Error("E_RANGE", d.name + " requires positive storage and frequency.");
                     motion_step = std::min(motion_step, .03125/a[2]);
                 } else storage_sources.push_back(&d);
-            } else if (d.source.wave != Wave::DC) stimuli.push_back({&d});
+            } else if (d.source.wave != Wave::DC) stimuli.push_back({&d,start});
             if (!direct && d.physics) {
                 const auto& model = *d.physics->model;
                 const auto& props = physics_model_props(model);
@@ -763,7 +850,8 @@ public:
 #ifdef MIRCH_OSDI
             if (d.model.uses_osdi()) osdi_contact_charges(d, contact_charges);
 #endif
-            if (d.kind == Kind::V || d.kind == Kind::E || d.kind == Kind::H)
+            if (d.kind == Kind::V || d.kind == Kind::E || d.kind == Kind::H ||
+                (d.kind == Kind::R && d.branch >= 0))
                 voltage_branches.push_back(&d);
             if (d.kind == Kind::D) diodes.push_back({d.pin[0], d.pin[1], d.model.diode().n});
             if (d.kind == Kind::NPN || d.kind == Kind::PNP) {
@@ -794,6 +882,8 @@ public:
         }
         std::sort(extra_breaks.begin(), extra_breaks.end());
         if (!linear_charge) {
+            prepare_charge_ports();
+            if (!projects) prepare_current_tests();
             delta_q.resize(c.size());
             if (!direct && !time_varying_charge) plan.split_storage();
         }
@@ -936,6 +1026,12 @@ public:
         return true;
     }
 
+    double switch_boundary(Switches& switches, const Vec& x, double t, double end) const {
+        if (!observed_last.empty())
+            return switches.boundary(x,observed_first,observed_last,true,t,end);
+        return switches.boundary(x,first,last,false,t,end);
+    }
+
     bool has_feedback() const { return feedback.has_value(); }
     bool needs_projection_check() const { return time_varying_charge || saturating; }
 
@@ -951,12 +1047,20 @@ public:
     }
 
     Profile::Test dominant = Profile::Zero;
+    int state_row = -1;
+    string failed_test(double h, double error) const {
+        string test = string(Profile::names[dominant]) + " test";
+        if (dominant == Profile::State && state_row >= 0) test += " at " + c.names[state_row];
+        return "The " + test + " has scaled error " + number(error) +
+               " with h=" + number(h) + " s.";
+    }
 
     double attempt(const Vec& x, double t, double end, bool allow_jump,
                    SlopeCorners& limits, [[maybe_unused]] bool allow_repeat, bool can_report) {
         const double alpha = 1 / (gamma * (end - t));
         if (!std::isfinite(alpha)) throw Error("E_TIME_RESOLUTION", "Step is too small for 1/h.");
         excitation(t, end);
+        cutset = limits.fixes_current() && end-t <= std::sqrt(eps)*c.opt.stop ? &limits : nullptr;
         prepare_predictor(end-t);
         bool repeat = false;
 #ifdef MIRCH_OSDI
@@ -980,10 +1084,10 @@ public:
                           (retry_average || short_storage_step(t,end-t));
             retry_average = false;
             stage(x, t, end, alpha, first, false);
-            if (charge && !linear_charge && !limits.projects()) {
+            if (!current_test.empty()) {
                 // Recover the first-stage static residual with excitation
                 // evaluated at t + gamma*h, as in the Newton residual.
-                auto& f = charge->flow_defect;
+                auto& f = flow_defect;
                 f = sys.f;
                 for (int i=0; i<c.nodes; ++i) f[i] += (1-gamma)*forcing[i];
                 for (auto [i,delta] : curvature) f[i] -= delta;
@@ -1004,12 +1108,12 @@ public:
             // control the error in charge delivered over h. Shrinking h
             // cannot remove a genuine one-sided current difference.
             if (!linear_charge && !limits.projects()) {
-                if (charge) {
+                if (!current_test.empty()) {
                     // F = sign*i_source + F_other = -dQ/dt. Remove the
                     // F defect from the source-current defect to retain
                     // the conduction test. Include both sides of each
                     // internal contact so its current cancels as in Q.
-                    auto& f = charge->flow_defect;
+                    auto& f = flow_defect;
                     rhs = accepted.f;
                     scale = sys.f;
 #ifdef MIRCH_OSDI
@@ -1019,12 +1123,12 @@ public:
                         scale[pin] += scale[inner];
                     }
 #endif
-                    for (auto d : voltage_branches) if (charge->control[d->branch] != StageCharge::Ordinary) {
-                        auto port = [&](const Vec& v) { return get(v,d->pin[0]) - get(v,d->pin[1]); };
-                        int i = d->branch;
+                    for (const auto& d : charge_ports) if (current_test[d.branch] != Ordinary) {
+                        auto port = [&](const Vec& v) { return get(v,d.pin[0]) - get(v,d.pin[1]); };
+                        int i = d.branch;
                         f[i] = port(f) - std::lerp(port(rhs),port(scale),gamma);
-                        charge->conduction[i] = std::max(std::abs(x[i] - port(rhs)),
-                                                         std::abs(x[i] + last[i] - port(scale)));
+                        conduction[i] = std::max(std::abs(x[i] - port(rhs)),
+                                                 std::abs(x[i] + last[i] - port(scale)));
                     }
                 }
                 charge_floor.assign(c.size(), 0);
@@ -1044,10 +1148,10 @@ public:
                     scale[pin] += scale[inner];
                 }
 #endif
-                for (auto d : voltage_branches) {
-                    for (int k : {d->pin[0], d->pin[1]}) {
+                for (const auto& d : charge_ports) {
+                    for (int k : d.pin) {
                         double q = std::max(std::abs(get(rhs,k)), std::abs(get(scale,k)));
-                        charge_floor[d->branch] += 0.25 * c.opt.rtol * q / (end - t);
+                        charge_floor[d.branch] += 0.25 * c.opt.rtol * q / (end - t);
                     }
                 }
             }
@@ -1063,14 +1167,21 @@ public:
         double error = 0;
         // Compare once per test family, outside the per-node reductions.
         // Ties belong to the first test that attained the final maximum.
-        double prior_error = 0;
+        // Without profiling only a rejected trial needs a test name.
+        double prior_error = profile ? 0 : 1;
         auto mark = [&](Profile::Test test) {
-            if (profile && error > prior_error) {
+            if (error > prior_error) {
                 dominant = test;
                 prior_error = error;
             }
         };
         if (profile) dominant = Profile::Zero;
+        auto check_state = [&](int i, double candidate) {
+            if (candidate > error) {
+                error = candidate;
+                state_row = i;
+            }
+        };
         auto abrupt = [&](int i) {
             return std::abs(first[i] - last[i]) <= 0.001 * std::abs(last[i]);
         };
@@ -1082,7 +1193,7 @@ public:
                 if (!std::isfinite(a) || !std::isfinite(b))
                     throw Error("E_NONFINITE", "Nonfinite projected state at " + c.names[i]);
                 double tol = tolerance(i, std::max(std::abs(x[i]), std::abs(observed_last[i])));
-                error = std::max(error, std::abs(a-gamma*b) / (factor * tol));
+                check_state(i, std::abs(a-gamma*b) / (factor * tol));
                 continue;
             }
             double y = x[i] + last[i];
@@ -1103,16 +1214,16 @@ public:
                 exempted.push_back(i);
             if (allow_jump && !dynamic[i] && abrupt(i)) continue;
             if (!linear_charge) {
-                if (charge && charge->control[i] != StageCharge::Ordinary) {
+                if (!current_test.empty() && current_test[i] != Ordinary) {
                     // A large stored charge need not correspond to any
                     // change in current. Scale on conduction alone.
-                    double limit = tolerance(i,charge->conduction[i]) + 32*eps*
+                    double limit = tolerance(i,conduction[i]) + 32*eps*
                         (std::abs(x[i]) + std::abs(first[i]) + std::abs(last[i]));
-                    double flow = std::abs(first[i] - gamma * last[i] - charge->flow_defect[i]);
+                    double flow = std::abs(first[i] - gamma * last[i] - flow_defect[i]);
                     if (!std::isfinite(flow) || !std::isfinite(limit))
                         throw Error("E_NONFINITE", "Nonfinite current defect at " + c.names[i]);
-                    error = std::max(error, flow / (factor * limit));
-                    if (charge->control[i] == StageCharge::Conduction) continue;
+                    check_state(i, flow / (factor * limit));
+                    if (current_test[i] == Conduction) continue;
                 }
                 tol += charge_floor[i];
             }
@@ -1122,7 +1233,7 @@ public:
                 error = std::max(error, 0.75); // stay on consecutive timestamps
                 continue;
             }
-            error = std::max(error, defect / (factor * tol));
+            check_state(i, defect / (factor * tol));
         }
         mark(Profile::State);
         // A DC offset can dwarf a terminal voltage. Check physical drops
@@ -1236,7 +1347,7 @@ public:
             for (int i = 0; i < c.size(); ++i) state[i] = x[i] + last[i];
             for (auto [node,value] : prescribed) state[node] = value;
             evaluate(state, end, end, sys, &currents);
-            for (auto d : voltage_branches) if (d->kind == Kind::V) {
+            for (auto d : voltage_branches) if (d->kind == Kind::V || d->kind == Kind::R) {
                 double scale = std::abs(get(state,d->pin[0])) + std::abs(get(state,d->pin[1]));
                 double limit = c.opt.atol + 64 * eps * scale;
                 double residual = sys.f[d->branch];
@@ -1320,12 +1431,16 @@ public:
 static void integrate(const Circuit& original, const Sample& sample, Stats& stats,
                       const std::function<void(double,const Vec&,const Vec&)>& observer,
                       const Sample& jump, const UnresolvedSample& unresolved, InitialTangent* tangent,
-                      StageCharge* charge = nullptr, Profile* profile = nullptr) {
+                      StageCharge* charge = nullptr, Profile* profile = nullptr, Switches* switches = nullptr) {
+    if (original.opt.bdf)
+        throw Error("E_OPTION", "method=bdf requires a direct transient run. "
+                    "Use tran.method=auto for this workflow.");
     std::unique_ptr<Circuit> released;
     Vec x;
     {
         Timer timer(profile ? &profile->initial : nullptr);
-        if (original.prebias) {
+        if (switches) x = switches->start(stats);
+        else if (original.prebias) {
             if (tangent || observer)
                 throw Error("E_SENSITIVITY","Prebias needs derivatives of the solved clamp currents.");
             released = std::make_unique<Circuit>(original);
@@ -1335,30 +1450,53 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     }
     const Circuit& c = released ? *released : original;
     stats.method = charge ? "sdirk2-charge" : "sdirk2";
-    SlopeCorners limits(c);
-    Integrator step(c, stats, limits.projects(), charge, profile);
-    auto verify = step.has_feedback() ? regeneration_check(c,stats) : Sample{};
-    if (step.needs_projection_check() && !limits.supported()) check_open_motion(c);
+    SlopeCorners limits(c,tangent != nullptr);
+    std::optional<Integrator> solver;
+    solver.emplace(c,stats,limits.projects(),charge,profile);
+    auto verify = solver->has_feedback() ? regeneration_check(c,stats) : Sample{};
+    if (solver->needs_projection_check() && !limits.supported()) check_open_motion(c);
     if (observer && limits.projects())
         throw Error("E_SENSITIVITY", "This storage constraint needs an instantaneous algebraic output derivative.");
     sample(0, x);
-    double t = 0, corner = step.boundary(t);
-    double h = std::min(step.maxstep(), corner);
+    double t = 0, corner = solver->boundary(t);
+    double h = std::min(solver->maxstep(), corner);
     double jump_span = h, previous_corner = 0;
     double probe = infinity, probe_span = 0;
     bool restart = true, marker = false;
     int retries = 0;
+    int events = 0;
+    auto record_predictions = [&] {
+#ifdef MIRCH_OSDI
+        if (profile && solver.has_value())
+            profile->osdi_predictions += solver.value().osdi_predictions();
+#endif
+    };
+    auto transition = [&] {
+        if (++events > 64)
+            throw Error("E_SWITCH", "Repeated switching at " + number(t) + " s. Check hysteresis.");
+        record_predictions();
+        solver.emplace(c,stats,limits.projects(),charge,profile,t);
+        if (jump) jump(t,x);
+        else marker = true;
+        restart = false; // the post-switch state already includes the right slopes
+        retries = 0;
+    };
     while (t < c.opt.stop) {
         if (stats.steps >= c.opt.maxsteps)
             throw Error("E_STEPS", "Transient step limit reached at " + number(t) +
                         " s. Check tolerances, source intervals and maxstep.");
-        if (restart && !retries && limits.update(t,x,stats)) {
-            step.invalidate_limit();
+        // At coincident source and switch events process the source slopes
+        // first. A W control can jump here. Publish a single right limit.
+        const bool slope = restart && !retries && limits.update(t,x,stats);
+        if (switches && !retries && switches->update(x,t,stats)) transition();
+        else if (slope) {
+            solver->invalidate_limit();
             if (tangent) throw Error("E_SENSITIVITY",
                 "Source slope change at " + number(t) + " s requires a one-sided derivative.");
             if (jump) jump(t,x);
             else marker = true;
         }
+        auto& step = *solver;
         // Avoid leaving a tiny trailing interval immediately before an edge.
         double span = corner - t;
         double end = t+h >= corner ? corner : t + (span < 1.1*h ? 0.5*span : h);
@@ -1405,10 +1543,11 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             }
             if (std::nextafter(t,end) == end)
                 throw Error("E_TIME_RESOLUTION", "Transient error test needs a time between " +
-                            number(t) + " and " + number(end) + " s. Widen source edges or shorten the run.");
+                            number(t) + " and " + number(end) + " s. " + step.failed_test(h,error) +
+                            " Widen source edges or shorten the run.");
             if (++retries >= 32)
                 throw Error("E_STEP", "Transient error test failed at " + number(t) +
-                            " s, scaled error " + number(error) + ". Check source slopes and tolerances.");
+                            " s. " + step.failed_test(h,error) + " Check source slopes and tolerances.");
             // A post-corner algebraic displacement just above tolerance
             // can keep the same error as h shrinks. A quadratic controller
             // can then exhaust all retries before the short-step jump test.
@@ -1440,6 +1579,22 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                 continue;
             }
         }
+        if (switches) {
+            double event = step.switch_boundary(*switches,x,t,end);
+            if (event < end) {
+                ++stats.rejected;
+                if (profile) ++profile->probe_retries;
+                if (event == t) {
+                    retries = 0; // depart from an exact threshold at this accepted time
+                } else {
+                    if (++retries > 80)
+                        throw Error("E_SWITCH", "Cannot locate switch event at " + number(t) + " s.");
+                    probe = event;
+                    probe_span = std::max(probe_span,h);
+                }
+                continue;
+            }
+        }
         if (unresolved) step.report_unresolved(end,x,unresolved,restart && !limits.supported());
         if (marker) {
             // A flat sample consumer requires strictly increasing times.
@@ -1467,8 +1622,16 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         // from one tick can amplify roundoff in a biased storage variable.
         h = std::min(step.maxstep(), std::max(h * growth,probe_span));
         probe_span = 0;
+        events = 0;
     }
+    record_predictions();
 }
+
+void switched_transient(Switches& switches, const Sample& sample, Stats& stats,
+                        const Sample& jump, const UnresolvedSample& unresolved, TransientProfile* profile) {
+    integrate(switches.network,sample,stats,{},jump,unresolved,nullptr,nullptr,profile,&switches);
+}
+
 Results stage_charge(const Circuit& c, Stats& stats) {
     StageCharge charge(c);
     Meter meter(c,&stats);

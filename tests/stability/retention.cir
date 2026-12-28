@@ -1,0 +1,19 @@
+* Is the symmetric 6T retention bias locally attracting?
+* Copy beside an ASAP7 --all-corners library and use its CMG 107 module.
+.lib "process.lib" tt
+.param rail=.7
+Vpower vdd 0 {rail}
+Vleft bl 0 {rail}
+Vright br 0 {rail}
+Vword wl 0 0
+Mleft bl wl q 0 nmos_rvt l=21n nfin=1
+Mright br wl qb 0 nmos_rvt l=21n nfin=1
+MupL q qb vdd vdd pmos_rvt l=21n nfin=1
+MupR qb q vdd vdd pmos_rvt l=21n nfin=1
+MdownL q qb 0 0 nmos_rvt l=21n nfin=1
+MdownR qb q 0 0 nmos_rvt l=21n nfin=1
+Iseed qb q 0 ac 1
+.ac freq=1G
+.measure zr v(q,qb) real
+.measure zi v(q,qb) imag
+.end

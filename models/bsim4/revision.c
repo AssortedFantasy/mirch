@@ -84,6 +84,9 @@ static int setup(MirchBsim4 *d, int pmos, double w, double l,
     }
     // Capture effective options after revision defaults. An insulated
     // gate still carries dynamic charge and keeps its full Jacobian.
+    d->needs_contacts = m->B(tnoiMod) == 1 &&
+        (u->instance.B(dNodePrime) == u->instance.B(dNode) ||
+         u->instance.B(sNodePrime) == u->instance.B(sNode));
     d->gate_current = m->B(igcMod) || m->B(igbMod);
     return 0;
 }
@@ -172,7 +175,19 @@ static int load(MirchBsim4 *d, MirchBsim4Eval *e, MirchBsim4Point *point) {
     return 0;
 }
 
+// All four ngspice 47 noise evaluators request RD first, then pass
+// pointers into the same density array, indexed by these slot numbers.
+_Static_assert(B(RDNOIZ) == 0 && B(RSNOIZ) == 1 && B(RGNOIZ) == 2 &&
+               B(RBPSNOIZ) == 3 && B(RBPDNOIZ) == 4 && B(RBPBNOIZ) == 5 &&
+               B(RBSBNOIZ) == 6 && B(RBDBNOIZ) == 7 && B(IDNOIZ) == 8 &&
+               B(FLNOIZ) == 9 && B(IGSNOIZ) == 10 && B(IGDNOIZ) == 11 &&
+               B(IGBNOIZ) == 12 && B(TOTNOIZ) == B(NSRCS) - 1 &&
+               B(TOTNOIZ) <= MIRCH_BSIM_NOISE_MAX, "Unexpected BSIM4 noise slots");
+#if MIRCH_BSIM_REV >= 7
+_Static_assert(B(CORLNOIZ) == 13, "Unexpected correlated noise slot");
+#endif
+
 const struct Revision REV = {
     MODEL_VERSION, sizeof(Unit), B(mPTable), B(pTable), &B(mPTSize), &B(pTSize),
-    setup, load, B(acLoad), B(mDelete)
+    setup, load, B(acLoad), B(mDelete), B(noise), B(TOTNOIZ)
 };

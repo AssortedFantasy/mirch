@@ -157,6 +157,7 @@ struct Scope {
 struct Expansion {
     std::deque<string>& generated;
     vector<Line>& models;
+    BehaviorMap& sources;
     Map<Definition*> defs;
     std::deque<Definition> storage;
     vector<Line> result;
@@ -282,8 +283,18 @@ struct Expansion {
                     in.text = {};
                     return;
                 }
+                if (behavioral(tag, in)) {
+                    sources.scoped.emplace(result.size(),sources.read(tag,in,
+                        [&](View pin) {
+                            if (pin.find('.') != View::npos) error("'.' is reserved for hierarchy in " + string(pin));
+                            return parent.node(pin);
+                        },
+                        [&](View token) { return parent.eval(token); }));
+                    result.push_back(line);
+                    return;
+                }
                 string text(name);
-                int pins = View("megt").find(tag) == View::npos ? 2 : 4;
+                int pins = View("megts").find(tag) == View::npos ? 2 : 4;
                 // Y has a variable list of device references. Resolve
                 // those relative to the instance after expanding parameters.
                 if (tag == 'y') pins = 0;
@@ -306,8 +317,10 @@ struct Expansion {
                     if (depth) text += " " + (tag == 'k' ? string(pin) : parent.node(pin));
                 }
                 if (depth) {
-                    // Keep the F/H branch reference out of node and parameter substitution.
-                    if (tag == 'd' || tag == 'm' || tag == 'q' || tag == 'j' || tag == 'f' || tag == 'h')
+                    // Keep voltage-source and model names out of parameter substitution.
+                    if (tag == 'w') text += " " + string(in.name());
+                    if (tag == 'd' || tag == 'm' || tag == 'q' || tag == 'j' || tag == 'f' ||
+                        tag == 'h' || tag == 's' || tag == 'w')
                         text += " " + string(in.name());
                     parent.values(text, in.text);
                     line.text = generated.emplace_back(std::move(text));
@@ -529,8 +542,8 @@ struct Banks {
 vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
                     Map<double>& overrides, const GlobalParameters& parameters,
                     vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases,
-                    vector<Line>& models) {
-    Expansion expansion{generated, models, {}, {}, {}, {}};
+                    vector<Line>& models, BehaviorMap& sources) {
+    Expansion expansion{generated, models, sources, {}, {}, {}, {}};
     expansion.index(raw);
     Scope root{{}, nullptr, {}, {}, overrides, parameters};
     Banks banks{expansion, root, aliases, {}, {}};

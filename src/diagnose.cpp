@@ -1,3 +1,4 @@
+#include "vswitch.hpp"
 #include "diagnose.hpp"
 #include "circuit.hpp"
 #include "storage.hpp"
@@ -34,7 +35,8 @@ bool bipolar(const Device& d) { return d.kind == Kind::NPN || d.kind == Kind::PN
 int pins(const Device& d) {
     if (d.kind == Kind::K || (d.physics && d.physics->model == &thermal_case_model())) return 0;
     if (d.physics && d.physics->model == &jfet_model()) return 3;
-    return mos(d) || bipolar(d) || d.kind == Kind::G || d.kind == Kind::E || d.kind == Kind::T ? 4 : 2;
+    return mos(d) || bipolar(d) || d.kind == Kind::G || d.kind == Kind::E ||
+           d.kind == Kind::T || (d.kind == Kind::Switch && d.control < 0) || continuous_switch(d) ? 4 : 2;
 }
 
 struct Step {
@@ -107,6 +109,11 @@ string route_text(const Circuit& c, const vector<Step>& route, bool sources) {
 namespace diagnostic {
 bool touches(const Device& d, int pin) {
     if (pin >= 0 && d.physics) {
+        if (d.physics->behavior) {
+            const auto& ports = d.physics->resolved_pins;
+            auto end = ports.begin() + d.physics->model->num_external_ports();
+            return std::find(ports.begin(),end,pin) != end;
+        }
         int slot = thermal_sink_pin(d);
         if (slot >= 0 && (d.physics_start == pin || d.pin[slot] == pin)) return true;
     }
@@ -350,7 +357,12 @@ void describe_node(const Circuit& c, int index, std::ostream& out) {
         if (++count > limit) continue;
         auto [p,n,u,v] = d.pin;
         out << "  " << d.name << "  ";
-        if (d.physics && d.physics->model == &jfet_model()) {
+        if (d.physics && d.physics->behavior) {
+            const auto& law = *d.physics->model;
+            out << law.id;
+            for (int j=0; j<law.num_external_ports(); ++j)
+                out << "  " << law.ports[j].name << "=" << node(c,d.physics->resolved_pins.at(j));
+        } else if (d.physics && d.physics->model == &jfet_model()) {
             out << "d=" << node(c,p) << "  g=" << node(c,n) << "  s=" << node(c,u)
                 << "  model=" << d.model.name;
         } else if (mos(d) || bipolar(d)) {

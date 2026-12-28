@@ -259,8 +259,10 @@ and a sample strictly beyond the rounded stop time is rejected.
 | `V`, `I` | `p, n, value` and optional `ac=`, in V or A |
 | `D` | `p, n` and optional `is=` in A, `ideality=`, `eg=` in V, `xti=` and `tnom=` in K, or an imported `model=` |
 | `E`, `G` | Named `p, n, cp, cn, value` for voltage gain or transconductance in S |
+| `NPN`, `PNP` | [Level 1 bipolar](../tests/bipolar/README.md#what-the-device-supports) model cards, or an individual device with named `c, b, e` pins |
+| `BJT` | Named `c, b, e, model`. Optional substrate `s` defaults to ground and dimensionless `area` defaults to 1 |
 | `NMOS`, `PMOS` | Model cards with named `vto` in V, `kp` in A/V², optional `lambda` in 1/V, `cgs` and `cgd` in F |
-| `MOS` | Named `d, g, s, b, model, w, l` with both lengths in metres |
+| `MOS` | Named `d, g, s, b, model, w, l` with both lengths in metres, or `nfin` in place of `w` for CMG. Optional [`delvto`](models.md#shift-one-transistors-threshold) in V |
 
 A source value can be a constant, a sinusoid, a pulse or piecewise linear points.
 For example, `V(src, 0, sin(0V, 40mV, 2.4GHz))` uses offset, peak
@@ -302,6 +304,10 @@ For a circuit with several DC equilibria, guide the search with
 works for `ac` and `tran`. Use net names or terminal paths, once per
 node. Mirch removes the [temporary bias](native.md) before checking
 the DC equations. Verify which state actually settled at time zero.
+
+To select [projected charge BDF](../tests/bdf/README.md), write
+`step = tran(stop=5us, start=dc, method=bdf)` or pass `step.method=bdf`.
+The default is `method=auto`.
 
 For transients choose DC equilibrium, prebias, discharged capacitors and
 inductors, or explicit state. For example, `start=state(dut.store.v=100mV)` requires
@@ -363,7 +369,71 @@ For a MOS [operating point](bias.md#use-the-drain-current-in-a-sweep),
 entering the external drain. Try the [mirror](../tests/mi_device/mirror.mi)
 with `--experiment match --ask 'copied = dc.i(dut.copy.d)'`.
 
+## Check an RF amplifier
+
+The [2.4 GHz amplifier](../examples/mi/lna.mi) shares a biased transistor
+and a tuned collector load across five experiments. Does 40 mV peak drive
+still fit a 500 µA collector supply budget?
+
+```sh
+file=examples/mi/lna.mi
+out/mirch run "$file" --experiment idle
+out/mirch run "$file" --experiment linear
+out/mirch run "$file" --experiment driven
+out/mirch run "$file" --experiment intermod steady.harmonics=5 steady.harmonics2=5
+out/mirch ports "$file" --experiment waves --port rf_in,0,50Ohm --port out,0,500Ohm
+```
+
+Idle draw from `Vcc` is 466 µA. AC predicts a peak output of
+6.666 V/V × 40 mV = 266.6 mV. The driven fundamental is close at
+267.4 mV, but the mean draw from `Vcc` is **639 µA**. The separate bias
+source supplies another 6.28 µA. These are predictions of the synthetic
+model in periodic equilibrium. Starting up or staying stable requires
+separate checks.
+
+The two-tone experiment drives 40 mV **per tone**. The lower product at
+2 × 2.400 − 2.401 = 2.399 GHz changes from 1.188 mV at orders (3,3)
+to 1.169 mV at (5,5). The input port is after the 8 pF block and the
+500 Ω output port replaces the receiver. The [RF checks](../tests/mi_rf/check.py)
+convert the power waves back to voltage, restore the block's reactance
+and compare with ordinary AC at two bias and frequency settings.
+Try `out/mirch sensitivity "$file" --experiment linear --wrt bias`.
+The AC output magnitude changes locally by about 39.31 mV per mV of
+base supply adjustment. The checks compare this derivative with two
+fresh solves at ±1 µV and exercise a failed HB edit in a frozen session.
+
+| Question | Checked `.mi` | Native `.cir` |
+|---|---|---|
+| Bipolar stage | `BJT(c=out, b=base, e=0, model=rf)` | `Q1 out base 0 rf` |
+| Transformer | `K(lp, ls, 0.9)` | `K1 lp ls 0.9` |
+| Transmission line | `T(a, 0, b, 0, z0=50Ohm, td=1ns)` | `T1 a 0 b 0 z0=50 td=1n` |
+| Transient drive | `sin(0V, 40mV, 2.4GHz)` | `sin(0 40m 2.4G)` |
+| Periodic drive | `tone(0V, 40mV, 2.4GHz, 0)` | `tone(0 40m 2.4G 0)` |
+| Harmonic balance | `steady = hb(freq=2.4GHz, harmonics=5)` | `.hb freq=2.4G harmonics=5` |
+| [Scattering](ports.md) | `mirch ports` on an undriven `ac()` | Same command on an undriven `.ac` |
+| [Noise](../bench/noise/README.md) | `mirch noise` on `ac()` with a `mag` observation | Same command on `.ac` with a `mag` measurement |
+
+For example, `out/mirch noise examples/filter.mi --experiment bandwidth --input drive --observe amplitude`
+gives 8.288 × 10⁻¹⁸ V²/Hz at the filter output. Both readers use the
+same device noise laws and report an error for an unsupported source.
+
 ## Reuse model cards
+
+For one bipolar transistor, write `q = NPN(c=out, b=base, e=0, is=1fA, bf=150)`.
+To use the same model at several locations, separate the card and pins.
+
+```text
+gain = NPN(is=1fA, bf=150, rb=25Ohm, cje=8pF, tf=350ps, tnom=300.15K)
+q = BJT(c=out, b=base, e=0, s=0, model=gain, area=2)
+```
+
+Use lowercase [native field names](../tests/bipolar/README.md#what-the-device-supports)
+on checked cards. Leakage and knee currents take A, junction and Early
+voltages take V, series resistances take Ohm, capacitances take F, and
+transit times take s. Use V for `eg` as for a diode, and K for `tnom`.
+Remaining fields are dimensionless. `gain.rb=40Ohm` edits the shared
+card. `q.area=1` edits just one device. Probe external terminals with
+`dc.v(q.b, q.e)`. Sense collector current with a series 0 V source.
 
 Keep the manufacturer's card spelling in a separate native file. Only the
 card data crosses the boundary. A native model import cannot add a device,
@@ -421,6 +491,8 @@ The namespace is case-sensitive. Card lookup follows native spelling
 rules, including case-insensitive names. Use `process["n-oxide.7"]` for a
 literal key with punctuation. Dots and brackets inside quotes belong
 to the foreign name. A diode can use `D(a, 0, model=process.clamp)`.
+For native `.model gain npn (...)` use `BJT(c=out, b=base, e=0, model=process.gain)`.
+The native card retains its own numeric conventions, including °C for TNOM.
 The optional [compact-model build](models.md) supports BSIM4 with
 `w` and `l` lengths and BSIM-CMG with a length `l` and a dimensionless
 `nfin`. For a binned family, naming the family lets an edited width

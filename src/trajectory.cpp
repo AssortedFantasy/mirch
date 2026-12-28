@@ -1,8 +1,14 @@
 #include "simulate.hpp"
 #include "profile.hpp"
+#include "switches.hpp"
+#include <optional>
 #include "analysis.hpp"
+#include "bdf.hpp"
 #include "meter.hpp"
+#include "node_groups.hpp"
+#include "passive.hpp"
 #include "error.hpp"
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -10,6 +16,57 @@
 
 namespace mirch {
 namespace {
+// Between storage nodes, a nearly shorted link can carry a small,
+// well-defined charging current even as the node potentials round to
+// the same number. Keep that current as an independent MNA unknown.
+// A one-volt common-mode ULP compared with the absolute KCL budget
+// selects the representation only. Never merge nodes or change R.
+std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
+    if (c.opt.given || c.prebias) return {};
+    auto candidate = [&](const Device& d) {
+        return d.kind == Kind::R && d.pin[0] >= 0 && d.pin[1] >= 0 &&
+            d.pin[0] != d.pin[1] && d.branch < 0 &&
+            std::numeric_limits<double>::epsilon() / d.value > 0.125e-3 * c.opt.atol;
+    };
+    if (std::none_of(c.devices.begin(), c.devices.end(), candidate)) return {};
+    vector<bool> storage(c.nodes);
+    for (const auto& d : c.devices) {
+        if (d.physics) return {};
+        switch (d.kind) {
+        case Kind::V: case Kind::I: case Kind::R: case Kind::K: break;
+        case Kind::C: case Kind::L:
+            if (d.source.wave != Wave::DC) return {};
+            if (d.kind == Kind::C && d.value && (d.pin[0] < 0) != (d.pin[1] < 0))
+                storage[std::max(d.pin[0],d.pin[1])] = true;
+            break;
+        default: return {};
+        }
+    }
+    // Only free storage potentials, never a difference prescribed by
+    // two ideal waveforms or an instantaneous source constraint.
+    for (const auto& d : c.devices) if (d.kind == Kind::V)
+        for (int p : {d.pin[0],d.pin[1]}) if (p >= 0) storage[p] = false;
+    // A loop needs an independent voltage balance around the loop.
+    // Two links in parallel, for example, can share the correct total
+    // current but divide it incorrectly when both drops are sub-ULP.
+    // Include DC constraints and any unlifted contacts in this test.
+    NodeGroups groups(c.nodes+1);
+    auto join = [&](const Device& d) { return groups.join(d.pin[0]+1,d.pin[1]+1); };
+    for (const auto& d : c.devices)
+        if (d.kind == Kind::V || d.kind == Kind::L ||
+            (candidate(d) && !(storage[d.pin[0]] && storage[d.pin[1]]))) join(d);
+    std::unique_ptr<Circuit> lifted;
+    for (size_t i=0; i<c.devices.size(); ++i) {
+        const auto& d = c.devices[i];
+        if (!candidate(d) || !storage[d.pin[0]] || !storage[d.pin[1]]) continue;
+        if (!join(d)) return {};
+        if (!lifted) lifted = std::make_unique<Circuit>(c);
+        lifted->devices[i].branch = lifted->size();
+        lifted->names.push_back("i(" + d.name + ")");
+    }
+    return lifted;
+}
+
 // Keep waveform recording downstream of accepted steps. A change to the
 // saved window or channel list must never alter the integration grid.
 class Trace {
@@ -85,7 +142,16 @@ public:
 };
 } // namespace
 
-Results integrate(const Circuit& c, const Request& flags, Stats& stats, bool delayed, bool generic) {
+Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool delayed, bool generic) {
+    auto lifted = delayed ? nullptr : contact_currents(input);
+    const Circuit& original = lifted ? *lifted : input;
+    std::optional<Switches> switches;
+    if (has_switches(original)) switches.emplace(original);
+    const Circuit& c = switches ? switches->network : original;
+    if (!c.opt.bdf && !switches && !generic && !delayed && flags.trace.empty() && flags.strategy == Strategy::Auto) {
+        Results out;
+        if (passive_radau(c,out,stats)) return out;
+    }
     Meter meter(c,&stats,flags.trace_probes);
     Trace trace(c,flags,meter);
     auto sample = [&](double t, const Vec& x) {
@@ -99,7 +165,13 @@ Results integrate(const Circuit& c, const Request& flags, Stats& stats, bool del
     auto unresolved = [&](double end, const Vec& exempted, const Vec& mean) {
         meter.unresolved(end,exempted,mean);
     };
+    if (c.opt.bdf) {
+        auto results = bdf(c,meter,sample,jump,stats);
+        trace.finish();
+        return results;
+    }
     if (delayed) line(c,sample,stats,generic,jump,unresolved);
+    else if (switches) switched_transient(*switches,sample,stats,jump,unresolved,flags.profile);
     else transient(c,sample,stats,jump,unresolved,flags.profile);
     trace.finish();
     return meter.finish();

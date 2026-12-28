@@ -100,6 +100,7 @@ same terminal currents, charges and derivatives. Use `init=op` or
 | Depletion charge | CJE, VJE, MJE, CJC, VJC, MJC, FC |
 | Diffusion charge | TF, XTF, VTF, ITF, TR |
 | Substrate | SUBS, ISS, NS, CJS, VJS, MJS |
+| [Base flicker noise](../../bench/noise/README.md#semiconductor-sources) | KF, AF |
 | Temperature | TNOM, EG, XTI, XTB and deck `.temp` in °C |
 
 [The card](../../src/bipolar.hpp) lists defaults. [Binding](../../src/bipolar_input.cpp)
@@ -116,7 +117,7 @@ The cross-simulator fixtures therefore use area one.
 [The evaluator](../../src/bipolar.cpp) uses a continuous cubic reverse tail
 below −3 emission voltages and the thermal constants of ngspice 47.
 Excess phase, current-dependent base resistance, split external-base
-capacitance, quasi-saturation extensions, breakdown and noise parameters
+capacitance, quasi-saturation extensions and breakdown
 are unsupported. Unrecognized model options are errors. See the
 [ngspice model description](https://ngspice.sourceforge.io/docs/ngspice-html-manual/manual.xhtml#magicparlabel-9009)
 for background.

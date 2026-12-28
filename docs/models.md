@@ -102,6 +102,8 @@ gate can change leakage and capacitive feedthrough differently.
 `bias --json` reports a nonzero shift in volts. Level 1 `vth` still
 uses the model's polarity-normalized convention and includes body
 effect. Choose the distribution and any correlations in the host.
+See the [paired-device checks](../tests/threshold_shift/README.md)
+for independent host bindings and cache checks.
 
 ## Try one family
 
@@ -262,9 +264,9 @@ Each launcher uses `bin/solver` with the `tools` directory beside `bin`.
 The combined installation includes `buffer.mi` and its `cards` directory,
 so both the switching and frequency response experiments travel with the
 executable. The launcher binds its trusted CMG module before dispatching
-the requested command. Individual commands still enforce their own
-physical scope. For example, resistance noise is available on the mixed
-build, while a BSIM4 noise law remains unsupported.
+the requested command. The combined build also supports stationary
+[compact device noise](../models/bsim4/README.md#stationary-device-noise)
+from BSIM4 and the selected OSDI module in the same AC circuit.
 
 The BSIM4 adapter compiles only the device units against a hosted GNU C
 profile. It verifies an aggregate digest over 235 ngspice source and

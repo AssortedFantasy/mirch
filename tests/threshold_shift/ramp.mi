@@ -1,0 +1,7 @@
+net d, g
+supply = V(d, 0, 1V)
+ramp = V(g, 0, pwl(0s, 0V, 1ns, 1V))
+n = NMOS(vto=400mV, kp=200[uA/V^2])
+left = MOS(d=d, g=g, s=0, b=0, model=n, w=1um, l=1um)
+step = tran(stop=1ns, start=dc)
+reach = crossings(step.v(g), rising=400mV + left.delvto).first

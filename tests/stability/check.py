@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 MIRCH = Path(sys.argv[1] if len(sys.argv) > 1 else "out/mirch").resolve()
 ROOT = Path(__file__).resolve().parents[2]
@@ -98,7 +99,7 @@ Ca a 0 1n
     # one capacitor direction, with or without a DC path to ground.
     check("Vf p q 0\nCp p q 1n\nCq q a 1n\nRp p 0 1k", "stable", 2, 0)
     check("Vf p q 0\nCp p q 1n\nCq q a 1n", "marginal", 2, 0)
-    check("D1 a 0 ideal\n.model ideal d (is=1p n=1)", "unknown")
+    check("D1 a 0 ideal\n.model ideal d (is=1p n=1)", "stable", 1, 0)
     large = "\n".join(f"R{i} x{i} 0 1k\nC{i} x{i} 0 1n" for i in range(10))
     check(large, "stable", 11, 0)
     check(large + "\nGfb a 0 a 0 -2m", "unstable", 11, 1)
@@ -173,6 +174,110 @@ def blocks():
     assert s["status"] == "stable" and s["finite_modes"] == 64, s
 
 
+def linearized():
+    # A transistor in a disconnected island changes the sign of a pole
+    # with no change to the visible gain. Vds=0, hence gds is 0 in cutoff
+    # and kp*(Vgate-Vto) above threshold. This gives +1e6 or -2e6 /s.
+    island = """.param vg=0
+Vin in 0 0 ac 1
+Ra in a 1k
+Ca a 0 1n
+Vgate gate 0 {vg}
+Rfb x 0 1k
+Gfb x 0 x 0 -2m
+Cfb x 0 1n
+M1 x gate 0 0 nm w=1u l=1u
+.model nm nmos (level=1 vto=.5 kp=2m)
+.ac freq=100k
+.measure gain v(a) mag
+"""
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "island.cir"
+        path.write_text(island)
+        jobs = f'cold "{path}"\non - vg=2\nsweep - vg=2 ac.freq=1Meg\nundo -\n'
+        rows = [json.loads(row) for row in command("--stream", "--reuse", deck=jobs).splitlines()]
+    assert [row["stability"]["status"] for row in rows] == ["unstable", "stable", "stable", "unstable"]
+    assert rows[2]["stats"]["elaboration"] == "frequency"
+    for row, count in zip(rows, [1, 0, 0, 1], strict=True):
+        s = row["stability"]
+        assert s["method"] == "linearized_routh" and s["equilibrium"] == "linearized_dc", s
+        assert s["finite_modes"] == 2 and s["growing_modes"] == count, s
+    assert rows[0]["results"] == rows[1]["results"]
+    assert solve("--generic", "-", "vg=2", deck=island)["stability"] == rows[1]["stability"]
+
+    # The leading coefficient Ctiny*Ca is below roundoff in det(dQ).
+    # p(0) = -0.5e-6 while the linear coefficient is positive. A growing
+    # mode survives regardless of the sign of the unresolved coefficient.
+    # A separate RC block must not reinstate a count after this check.
+    tiny = """Vgate gate 0 1
+M1 a gate 0 0 nm w=1u l=1u
+.model nm nmos (vto=.5 kp=2m)
+Gneg a 0 a 0 -1.5m
+Rz z 0 1k
+Ca a z 1n
+Ctiny a 0 1e-30
+Itest 0 p 0 ac 1
+Rp p 0 1k
+Cp p 0 1n
+.ac freq=100k
+.measure gain v(p) mag
+"""
+    s = solve("-", deck=tiny)["stability"]
+    assert s["status"] == "unstable" and s["reason"] == "opposite_coefficient", s
+    assert "growing_modes" not in s and "finite_modes" not in s, s
+    s = solve("-", "Ctiny.c=1e-20", deck=tiny)["stability"]
+    assert s["finite_modes"] == 3 and s["growing_modes"] == 1, s
+
+    # A current-controlled source reads Vsen. Eliminating this voltage
+    # constraint as a plain wire would erase the positive feedback.
+    # J1 contributes 2 mS plus gate leakage and 2 pF at zero bias.
+    jfet = """.param fb=1
+Vsrc in 0 0 ac 1
+Rsrc in x 1k
+C1 x 0 1n
+Vsen sense 0 0
+Rsen x sense 1k
+Fout x 0 POLY(1) Vsen 0 {fb}
+J1 x 0 0 jmod
+.model jmod pjf (beta=1m vto=-1 is=1p cgd=2p)
+.ac freq=1k
+.measure gain v(x) mag
+"""
+    for fb, verdict, count in [(-5, "unstable", 1), (1, "stable", 0)]:
+        s = solve("-", f"fb={fb}", deck=jfet)["stability"]
+        assert (s["status"], s["finite_modes"], s["growing_modes"]) == (verdict, 1, count), s
+
+    # Three private terminals, two independent junction charges. Rounding
+    # each terminal separately can produce a spurious third finite pole.
+    bjt = """Vdd supply 0 1.5
+Vb base 0 .68 ac 1
+Qamp supply base 0 rf
+.model rf npn (is=1f bf=140 rb=10 re=1 rc=7 vaf=60 cje=40f cjc=30f tf=10p tr=2n)
+.ac freq=1G
+.measure gain i(Vdd) mag
+"""
+    s = solve("-", deck=bjt)["stability"]
+    assert s["status"] == "stable" and s["finite_modes"] == 2, s
+
+    # The 13 roots are -1e6 + (g/1n) exp(j*(2k+1)*pi/13). This puts
+    # two just inside the right half plane at g=1.2 mS. At the boundary
+    # the current derivative uncertainty prevents a decision.
+    ring = """Vgate gate 0 1
+I1 0 x0 0 ac 1
+.model nm nmos (vto=.5 kp=2m)
+"""
+    for i in range(13):
+        ring += (f"M{i} x{i} gate 0 0 nm w=1u l=1u\n"
+                 f"G{i} x{i} 0 x{(i+1)%13} 0 {{g}}\nC{i} x{i} 0 1n\n")
+    ring += ".ac freq=100k\n.measure gain v(x0) mag\n"
+    edge = .001 / math.cos(math.pi/13)
+    for g, verdict, count in [(.001, "stable", 0), (edge, "unknown", None), (.0012, "unstable", 2)]:
+        s = solve("-", deck=f".param g={g}\n" + ring)["stability"]
+        assert s["status"] == verdict and s.get("growing_modes") == count, s
+        if count is not None:
+            assert s["finite_modes"] == 13, s
+
+
 def reuse():
     cases = f'''base "{PAIR}" feedback=0
 edit - feedback=-1m
@@ -209,4 +314,5 @@ restore - feedback=0
 hidden_mode()
 check_modes()
 blocks()
+linearized()
 reuse()

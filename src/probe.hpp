@@ -1,5 +1,6 @@
 #pragma once
 
+#include "vswitch.hpp"
 #include "circuit.hpp"
 #include "storage.hpp"
 #include <algorithm>
@@ -22,15 +23,15 @@ inline bool bind_current(Query& q, const Circuit& c, int device, Analysis analys
         return true;
     }
     if (analysis == Analysis::AC) {
-        if (d.kind != Kind::R && d.kind != Kind::G && !voltage_cap(d) &&
+        if (d.kind != Kind::R && d.kind != Kind::G && !voltage_cap(d) && !continuous_switch(d) &&
             !(d.kind == Kind::C && d.source.wave == Wave::DC)) return false;
         q.device_current = device;
         return true;
     }
     if (analysis != Analysis::Op && analysis != Analysis::Tran) return false;
     if (d.kind != Kind::R && d.kind != Kind::I && d.kind != Kind::G &&
-        d.kind != Kind::F && d.kind != Kind::D &&
-        !voltage_cap(d) && !(d.kind == Kind::C && d.source.wave == Wave::DC))
+        d.kind != Kind::F && d.kind != Kind::D && d.kind != Kind::Switch &&
+        !voltage_cap(d) && !continuous_switch(d) && !(d.kind == Kind::C && d.source.wave == Wave::DC))
         return false;
     q.device_current = device;
     return true;
@@ -41,8 +42,8 @@ inline bool has_device_current(const Circuit& c) {
                        [](const Query& q) { return q.device_current >= 0; });
 }
 
-// Evaluate at an actual accepted state. The meter interpolates the
-// resulting signal, so a trace can independently reproduce its results.
+// Evaluate at an accepted state. Between samples the meter also needs
+// terminal voltages for diode conduction and capacitor charge.
 double read_probe(const Circuit&, const Query&, const Vec&, double t,
                   const struct DCNodes* wide = nullptr,
                   const class CapacitorCurrents* capacitors = nullptr);

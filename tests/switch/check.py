@@ -1,0 +1,221 @@
+"""State, timing, one-sided current and conservation checks for S and W."""
+
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+exe = Path(sys.argv[1]).resolve()
+here = Path(__file__).resolve().parent
+
+
+def run(deck, *args, error=None, incomplete=False):
+    p = subprocess.run([exe, *args, "-"], input=deck, text=True, capture_output=True, timeout=15)
+    row = json.loads(p.stdout)
+    if error:
+        assert p.returncode and row["error"]["code"] == error, (p.stderr, row, deck)
+    elif incomplete:
+        assert p.returncode and row["solve"] == "ok" and row["status"] == "incomplete", row
+    else:
+        assert not p.returncode and row["solve"] == "ok", (p.stderr, row, deck)
+    return row
+
+
+def read(row, label):
+    result = row["results"][label]
+    assert result["status"] == "ok", (label, result)
+    return result["value"]
+
+
+def close(row, label, target, error):
+    actual = read(row, label)
+    assert abs(actual-target) <= error, (label, actual, target, error)
+
+
+dc = """Vrail supply 0 1
+Vgate gate 0 0.5
+S1 supply out gate 0 pass on
+S2 supply copy gate 0 pass off
+R1 out 0 100
+R2 copy 0 100
+.param ron=1
+.model pass SW(ron={ron} roff=1Meg vt=0.5 vh=0.1)
+.op
+.measure on v(out)
+.measure off v(copy)
+.measure draw i(S1)
+"""
+on, off = 100/101, 100/1000100
+row = run(dc)
+close(row, "on", on, 1e-14)
+close(row, "off", off, 1e-14)
+close(row, "draw", on/100, 1e-14)
+parts = run(dc, "bias", "--json")["devices"]
+assert parts["S1"]["terminals"]["cp"]["i"] == 0 and parts["S2"]["r"] == 1e6
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)/"dc.cir"
+    path.write_text(dc)
+    commands = f'base "{path}"\nlow - Vgate.dc=0\nhigh - Vgate.dc=1 ron=10\nundo -\n'
+    result = subprocess.check_output([exe, "--stream", "--reuse"], input=commands, text=True)
+    expected = [(on, off), (off, off), (100/110, 100/110), (on, off)]
+    for row, (a, b) in zip(map(json.loads, result.splitlines()), expected, strict=True):
+        close(row, "on", a, 1e-14)
+        close(row, "off", b, 1e-14)
+
+# The natural first step would cross both events. Retrying at the earlier
+# event must leave the other latch off. The 2 V common mode cancels.
+ramp = """Vrail supply 0 1
+Vbase base 0 2
+Vgate gate 0 pwl(0 2 10u 3 20u 2)
+.subckt pair in cp cn a b
+.model vs SW(ron=1 roff=1Meg vt=.3 vh=.1)
+.model cs CSW(ron=1 roff=1Meg it=.5m ih=.1m)
+Wlate in b Vmonitor cs
+Searly in a cp cn vs
+Ictrl 0 sense pwl(0 0 10u 1m 20u 0)
+Vmonitor sense 0 0
+.ends
+X1 supply gate base a b pair
+Ra a 0 100
+Rb b 0 100
+.tran to=20u
+.measure first v(a) rise=1 level=.5
+.measure second v(b) rise=1 level=.5
+.measure third v(b) fall=1 level=.5
+.measure last v(a) fall=1 level=.5
+.measure between v(b) at=5u
+.measure q i(X1.Wlate) integral
+"""
+for limit in ("", " maxstep=117n"):
+    row = run(ramp.replace("to=20u", "to=20u"+limit))
+    for key, us in zip(("first", "second", "third", "last"), (4, 6, 16, 18)):
+        close(row, key, us*1e-6, 1e-18)
+        lo, hi = row["stats"]["sampling"][key][0]
+        assert lo == hi, (key, lo, hi)
+    close(row, "between", off, 1e-14)
+    close(row, "q", (on+off)*1e-7, 1e-19)
+    assert row["stats"]["rejected"] > 0
+
+# Current through the source jumps because of the imposed C slope.
+# A W control must observe the right limit even with a static switch load.
+slope = """Vrail in 0 1
+Vsense sense 0 pwl(0 0 1u -1 2u 0)
+C1 sense 0 1n
+Wmain in out Vsense pass
+R1 out 0 100
+.model pass csw (ron=1 roff=1Meg it=0 ih=.5m)
+.tran to=2u
+.measure start v(out) rise=1 level=.5
+.measure stop v(out) fall=1 level=.5
+.measure q i(Wmain) integral
+"""
+row = run(slope)
+close(row, "start", 0, 0)
+close(row, "stop", 1e-6, 0)
+close(row, "q", (on+off)*1e-8, 1e-20)
+
+# Neither the time of first closure nor the period is present in the input.
+# Each mode approaches a different divider voltage with its own RC time.
+osc = (here/"oscillator.cir").read_text()
+hi, lo = 1e6/(1e6+1000), 500/(500+1000)
+up = 1e-5*hi*math.log(hi/(hi-.7))
+down = 1e-5*lo*math.log((.7-lo)/(.5-lo))
+period = down + 1e-5*hi*math.log((hi-.5)/(hi-.7))
+row = run(osc)
+close(row, "ceiling", .7, 1e-11)
+close(row, "floor", .5, 1e-11)
+for key, want in (("first", up), ("release", up+down), ("fifth", up+4*period)):
+    close(row, key, want, 5e-6*want)
+close(row, "source", -read(row, "sink")-read(row, "stored"), 5e-13)
+
+# With the storage removed the same feedback loop has no valid DC state.
+bad = osc.split(".tran")[0] + ".op\n"
+run(bad.replace(" ic=0", ""), error="E_SWITCH")
+run(dc.replace("vh=0.1", "vh=-0.1"), error="E_RANGE")
+run(dc.replace("ron=1", "ron=0"), error="E_RANGE")
+run(ramp.replace("Vmonitor cs", "Missing cs"), error="E_CONTROL")
+run(ramp.replace("Vmonitor cs", "Vmonitor vs"), error="E_MODEL")
+
+# Smooth VSWITCH has no history. Check both endpoint orientations and
+# the full AC law, including the sign of the control derivative.
+smooth = """Vd d 0 1
+Vctrl c 0 .5 ac 1
+S1 d 0 c 0 p
+.model p VSWITCH(ron=1 roff=1e8 von=1 voff=0)
+.op
+.measure draw i(Vd)
+.measure amps i(S1)
+"""
+for reverse in (False, True):
+    net = smooth.replace("von=1 voff=0", "von=0 voff=1") if reverse else smooth
+    for v in (-1, 0, .125, .25, .5, .75, .875, 1, 1.5):
+        answer = run(net.replace(".5 ac 1", f"{v} ac 1"))
+        t = max(0, min(1, 1-v if reverse else v))
+        h = 3*t*t-2*t**3
+        expected = 10**(-8*(1-h))
+        close(answer, "amps", expected, 1e-13*expected)
+        close(answer, "draw", -expected, 1e-13*expected)
+    small = net.replace(".op", ".ac freq=1k").replace("i(S1)", "i(S1) real").replace("i(Vd)", "i(Vd) real")
+    for output_drive in (0, .75):
+        ac = run(small.replace("Vd d 0 1", f"Vd d 0 1 ac {output_drive}"))
+        gm = (-1 if reverse else 1)*1.5*math.log(1e8)*1e-4
+        close(ac, "amps", gm + output_drive*1e-4, 1e-14)
+        close(ac, "draw", -gm - output_drive*1e-4, 1e-14)
+    delta = 1e-6
+    plus, minus = (run(net.replace(".5 ac 1", f"{v} ac 1")) for v in (.5+delta, .5-delta))
+    fd = (read(plus, "draw")-read(minus, "draw"))/(2*delta)
+    close(run(small), "draw", fd, 1e-11)
+drive = smooth.replace(".5 ac 1", "pwl(0 0 1u 1)").replace(".op", ".tran to=1u rtol=1e-5 atol=1e-9")
+midpoint = run(drive.replace("i(S1)", "i(S1) at=.5u").replace("i(Vd)", "i(Vd) at=.5u"))
+close(midpoint, "amps", 1e-4, 1e-9)
+close(midpoint, "draw", -1e-4, 1e-9)
+run(smooth.replace("von=1", "von=0"), error="E_RANGE")
+run(smooth.replace("0 c 0 p", "0 c 0 p on"), error="E_IC")
+
+# A 450 ps pulse hiding inside a 1 us sine. A second drive moves the
+# control peak away from both source extrema. Locate its two roots by
+# bisection on either side of the analytically stationary phase.
+def grazing(secondary, margin, maxstep):
+    c = (1-math.sqrt(3))/2 if secondary else 0
+    theta = math.acos(c)
+    def sense(angle):
+        return math.sin(angle)-secondary*math.sin(2*angle)
+    level = sense(theta)-margin
+    case = f"""Vrail in 0 1
+Vgate gate 0 sin(0 1 1Meg)
+Vbase base 0 sin(0 {secondary} 2Meg)
+S1 in out gate base pass
+Rload out 0 100
+.model pass sw(ron=1 roff=1Meg vt={level})
+.tran to=1u rtol=1e-4 atol=1e-6 maxstep={maxstep}
+.measure closed v(out) rise=1 level=.5
+.measure opened v(out) fall=1 level=.5
+.measure q i(S1) integral
+"""
+    row = run(case, incomplete=margin <= 0)
+    if margin <= 0:
+        for key in ("closed", "opened"):
+            assert row["results"][key]["status"] == "no_crossing_in_window", row
+        close(row, "q", 1e-8*off, 1e-21)
+        return
+    def crossing(outside):
+        inside = theta
+        for _ in range(65):
+            trial = (inside+outside)/2
+            if sense(trial) > level:
+                inside = trial
+            else:
+                outside = trial
+        return inside/(2*math.pi*1e6)
+    rise, fall = crossing(0), crossing(math.pi)
+    close(row, "closed", rise, 1e-17)
+    close(row, "opened", fall, 1e-17)
+    close(row, "q", 1e-8*off+(fall-rise)*(on-off)/100, 2e-19)
+
+
+grazing(0, 1e-6, "1u")
+grazing(0, 0, "1u")
+grazing(.25, 1e-10, "1.377n")
+grazing(.25, -1e-10, "1.377n")

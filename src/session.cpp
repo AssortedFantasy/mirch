@@ -172,6 +172,7 @@ struct Session::Data {
     }
 
     bool assign(size_t index, const string& suffix, double x) {
+        if (int(index) == circuit->sweep.device) return false;
         auto& d = circuit->devices[index];
         auto field = target(d, suffix);
         if (!field) return false;
@@ -399,7 +400,8 @@ Stability Session::stability(const Circuit& c) {
     if (data || typed) {
         auto& sweep = data ? data->sweep : typed->sweep;
         if (sweep && sweep->circuit == &c) {
-            if (!sweep->stability) sweep->stability = equilibrium_stability(c);
+            if (!sweep->stability)
+                sweep->stability = equilibrium_stability(c,sweep->ac.factor ? &sweep->ac.derivatives : nullptr);
             return *sweep->stability;
         }
     }
@@ -407,11 +409,11 @@ Stability Session::stability(const Circuit& c) {
 }
 
 bool Session::measure_sensitivity(const Circuit& c, Sensitivity& result, bool compact_geometry,
-                                  const ExperimentLinks* links, const CheckedEdit* edit) {
+                                  const ExperimentLinks* links, const CheckedEdit* edit, bool delvto) {
     if (c.opt.analysis != Analysis::AC || (!data && !typed)) return false;
     auto& sweep = data ? data->sweep : typed->sweep;
     if (!sweep || sweep->circuit != &c) return false;
-    result = ac_sensitivity_cached(c, sweep->ac_sens, compact_geometry, links, edit);
+    result = ac_sensitivity_cached(c, sweep->ac_sens, compact_geometry, links, edit, delvto);
     return true;
 }
 

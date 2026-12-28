@@ -104,7 +104,10 @@ factor columns. Timed-out processes can have no reply. The final
 `summary` gives case counts, differences, total simulator CPU seconds,
 largest child peak RSS (KiB on Linux) and campaign wall seconds including
 setup and row writes. Per-case CPU seconds apply only to sequential runs.
-The child RSS also includes the launcher's footprint at fork.
+The child RSS includes the launcher's footprint at fork. When a shell
+runs the driver with `exec` after reaping other children, their CPU cost
+is subtracted from the total. If their peak memory could mask this run,
+`peak_may_be_inherited` marks the reported maximum as an upper bound.
 
 ## Differentiate initialization from integration
 
@@ -282,3 +285,35 @@ The earlier retry candidate (`e8b1aee8e231`) also completed the full
 Against the same 0.25 ps ngspice grid the last bit differed by 3.06
 and 3.10 fs, charge by 4.37 and 2.01 aC. Replay with
 `--power-up --controls trial fine` and the ngspice options above.
+
+## Reuse the independent power-up measurements
+
+The [workflow scoreboard](../../tools/testing.md#can-a-whole-design-question-be-answered)
+checks both widths against the [saved reference](multiplier-gear.json)
+from the Gear replay above. The reference includes the TT module and
+input hashes, ngspice 47 binary and deck hashes, the finer trace's
+measurements and the absolute change from the coarser trace. To regenerate
+the observations, run the `--power-up --ngspice` commands for each width,
+then inspect `case.ngspice` on `ng_fine` and the `ng` entry of
+`summary.absolute_differences`. Use the same pinned TT process and cells.
+The decks and compact-model implementation remain shared.
+
+On four allowed logical CPUs with other work running, we replayed both
+widths at `trial` using `e989348` (SDIRK2, SHA-256 prefix `fa3c015f`) and
+the BDF candidate (`b41a1f88`). Wall seconds include generating each deck,
+starting the executable and consuming results. BDF gives two observations
+of that same case. Peak child RSS was at most 51 MiB across these runs.
+
+| Width | Method | Wall s | Steps | Worst bit error fs | Charge error aC |
+|---|---|---:|---:|---:|---:|
+| 4 | SDIRK2 | 24.85 | 9,121 | 3.29 | 4.359 |
+| 4 | BDF | 4.38, 2.71 | 2,451 | 3.30 | 0.107 |
+| 8 | SDIRK2 | 339.18 | 22,725 | 3.41 | **16.814** |
+| 8 | BDF | 40.40, 34.05 | 4,674 | 3.41 | 0.212 |
+
+All four calculated the correct words. The 8-bit SDIRK2 case exceeded the
+unchanged 5 aC charge budget. Gear's own 8-bit refinement moved charge by
+1.83 aC and the sample on bit 11 at 750 ps by 0.400 mV against a 0.5 mV
+budget. The BDF discrepancy on charge is smaller than this reference
+movement. These individual runs establish neither a speed ratio nor a
+repeatable three-second deadline.

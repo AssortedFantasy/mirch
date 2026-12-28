@@ -15,6 +15,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from bench.asap7 import cards
 from models.osdi.build107 import MODULE
+from models.noise import compare_inverter
 
 # Use the same SI budgets and one-fifth refinement checks as CMG 111.
 LIMITS = dict(fall=1e-13, rise=1e-13, charge=5e-18, peak=5e-4, trough=5e-4)
@@ -175,6 +176,22 @@ def dc(args, path, corner, temp, fins):
         compare(f"{label} Vg={gate} ngspice", ours, shared, limits)
 
 
+def noise(args, path, corner, vt):
+    for gate in (.30, .35, .40):
+        circuit = f"""Vdd vdd 0 0.7
+Vin in 0 {gate} ac 1
+Mn out in 0 0 nmos_{vt} nfin=3
+Mp out in vdd vdd pmos_{vt} nfin=3
+Cload out 0 2f"""
+        rows = ngspice(args, path, corner, 25, circuit,
+                       "set sqrnoise\nnoise v(out) Vin dec 1 100 1e11\nsetplot noise1",
+                       "onoise_spectrum inoise_spectrum", abstol="1e-15")
+        ours = run(path, [args.mirch, "--osdi", "./model.osdi", "noise", "--input", "Vin",
+                          "--band", "100", "1e11", "10", "--sampled"],
+                   f".temp 25\n{circuit}\n.include process.inc\n.ac freq=1k\n.measure vout v(out) mag\n")
+        compare_inverter(f"ASAP7 {corner} {vt} gate={gate} V", ours, rows, args.report)
+
+
 def measures(lines, stop):
     require(lines and lines[0].split() == ["time", "v(out)", "i(vdd)"], f"bad transient columns {lines[:1]}")
     rows = [tuple(map(float, line.split())) for line in lines[1:]]
@@ -249,6 +266,7 @@ def main():
             for temp, fins in ((25, 3), (-40, 1), (125, 5)):
                 dc(args, path, corner, temp, fins)
             for vt in cards.FLAVORS:
+                noise(args, path, corner, vt)
                 transient(args, path, corner, vt)
                 if args.stress or (corner, vt) in {("tt", "lvt"), ("ss", "sram")}:
                     transient(args, path, corner, vt, fast=True)

@@ -51,3 +51,11 @@ for args, a, b in [((), .008, 0), (("shift=5m", "Mb.delvto=-2m"), .005, -.002),
     for name, shift in [("a", a), ("b", b)]:
         assert isclose(data[name]["value"], 100e-6*(.6-shift)**2), data
 checked("-", "Ma.delvto=1e308", deck=deck.replace("vto=.4", "vto=1e308"), error="E_RANGE")
+
+# Referencing the default shift in an experiment must work without an
+# override too. A 1 V/ns ramp crosses the adjusted level after 400 or 408 ps.
+for args, time in [((), 400e-12), (("left.delvto=8mV",), 408e-12)]:
+    data = checked(here / "ramp.mi", *args)["results"]
+    assert isclose(data["reach"]["value"], time), data
+checked(here / "ramp.mi", "--ask", "bad = crossings(step.v(g), rising=400mV + supply.delvto).first",
+        error="E_PARAM")

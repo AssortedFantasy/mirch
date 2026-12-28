@@ -1,4 +1,6 @@
+#include "vswitch.hpp"
 #include "bias.hpp"
+#include "switches.hpp"
 #include "error.hpp"
 #include "linear.hpp"
 #include "stamp.hpp"
@@ -26,6 +28,7 @@ struct Layout {
 
 Layout layout(const Device& d) {
     switch (d.kind) {
+    case Kind::Switch: return d.control >= 0 ? Layout{"w",{"p","n"}} : Layout{"s",{"p","n","cp","cn"}};
     case Kind::R: return {"r",{"p","n"}};
     case Kind::C: return {"c",{"p","n"}};
     case Kind::K: return {"k",{}};
@@ -45,7 +48,14 @@ Layout layout(const Device& d) {
     case Kind::Physics: {
         if (!d.physics || !d.physics->model) unsupported(d);
         const auto& law = *d.physics->model;
+        if (continuous_switch(d)) return {"s",{"p","n","cp","cn"}};
         if (law.id == "thermal_case") return {law.id.c_str(),{}};
+        if (d.physics->behavior) {
+            Layout result{d.branch >= 0 ? "behavior_v" : "behavior_i", {}};
+            for (const auto& pin : law.ports)
+                if (!pin.is_branch) result.pins.push_back(pin.name);
+            return result;
+        }
         if (&law == &jfet_model()) return {d.physics->params[0] > 0 ? "njf" : "pjf",{"d","g","s"}};
         if (thermal_sink_pin(d) < 0 && (law.num_external_ports() != 2 || law.num_internal_nodes()))
             unsupported(d);
@@ -159,6 +169,8 @@ bool bipolar_contact(const Device& d) {
 }
 
 BiasSolution::BiasSolution(const Circuit& c) : circuit(c), thermal(c.nodes), contact(c.nodes) {
+    if (c.opt.analysis == Analysis::DC)
+        throw Error("E_BIAS","For terminal bias, select one .op with a fixed source value.");
     if (!c.cascades.empty())
         throw Error("E_BIAS","Distributed AC cascades have no DC terminal model.");
     for (const auto& d : c.devices) {
@@ -169,7 +181,11 @@ BiasSolution::BiasSolution(const Circuit& c) : circuit(c), thermal(c.nodes), con
         if (bipolar_contact(d)) contact.at(d.pin[1]) = &d;
     }
     Stats stats;
-    if (!has_line(c)) x = op_refined(c,stats,wide);
+    if (has_switches(c)) {
+        Switches switches(c);
+        x = switches.start(stats,&wide);
+        for (const auto& d : switches.network.devices) switch_resistance.push_back(d.value);
+    } else if (!has_line(c)) x = op_refined(c,stats,wide);
     else {
         Vec near;
         x = line_op(c,stats,near);
@@ -209,7 +225,12 @@ TerminalRows::TerminalRows(const Circuit& circuit, const Device& original, const
             precise.v.push_back(node < 0 ? 0.L : wide->v.at(node));
         return row;
     };
+    if (d.physics) d.physics = std::make_shared<PhysicsDeviceData>(*d.physics);
     for (size_t j=0; j<pins; ++j) {
+        if (j >= d.pin.size()) {
+            d.physics->extra_pins.at(j-4) = append(original.physics->extra_pins.at(j-4));
+            continue;
+        }
         int node = original.pin[j];
         auto r = bjt && node>=0 ? contact[node] : nullptr;
         d.pin[j] = append(r ? r->pin[0] : node);
@@ -239,10 +260,7 @@ TerminalRows::TerminalRows(const Circuit& circuit, const Device& original, const
     local.nodes = int(v.size());
     if (d.branch>=0) d.branch = append(original.branch);
     if (d.control>=0) d.control = append(original.control);
-    if (d.physics) {
-        d.physics = std::make_shared<PhysicsDeviceData>(*d.physics);
-        resolve_physics_pins(d,d.physics->resolved_pins);
-    }
+    if (d.physics) resolve_physics_pins(d,d.physics->resolved_pins);
 
     if (d.kind == Kind::T) {
         double i = line_current;
@@ -286,7 +304,15 @@ BiasPoint BiasSolution::read(size_t index) const {
         return result;
     }
 
-    auto [local,v,precise,s] = TerminalRows(circuit,original,x,&wide,pins.size(),contact,
+    Device resistor;
+    if (original.kind == Kind::Switch) {
+        resistor = original;
+        resistor.kind = Kind::R;
+        resistor.value = switch_resistance.at(index);
+        result.fields.push_back({"r",resistor.value,"Ohm"});
+    }
+    auto [local,v,precise,s] = TerminalRows(circuit,original.kind == Kind::Switch ? resistor : original,
+        x,&wide,pins.size(),contact,
         original.kind == Kind::T ? line_current.at(index) : 0);
     const auto& d = local.devices.front();
     bool bjt = d.kind == Kind::NPN || d.kind == Kind::PNP;
@@ -313,7 +339,8 @@ BiasPoint BiasSolution::read(size_t index) const {
     } else {
         auto drop = [&](int i, int j) { return precise.v.empty() ? v[i]-v[j] : precise.drop(i,j); };
         result.fields.push_back({"v",drop(0,1),"V"});
-        if (pins.size()==4) result.fields.push_back({"v2",drop(2,3),"V"});
+        if (pins.size()==4 && !(d.physics && d.physics->behavior))
+            result.fields.push_back({"v2",drop(2,3),"V"});
         if (d.physics && d.physics->model == &thermal_resistor_model()) {
             // At fixed body temperature this law is ohmic. The diagonal
             // gives G even at zero bias where V/I would be undefined.

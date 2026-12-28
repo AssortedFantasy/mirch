@@ -1,3 +1,4 @@
+#include "vswitch.hpp"
 #include "diode.hpp"
 #include "physics_models.hpp"
 #include "circuit.hpp"
@@ -660,6 +661,7 @@ const PhysicsModel& shockley_diode_model() {
 }
 
 const PhysicsModel* find_physics_model(const std::string& id) {
+    if (id == "vswitch") return &vswitch_model();
     if (id == "jfet") return &jfet_model();
     if (id == "ekv_mos") return &ekv_mos_model();
     if (id == "voltage_cap") return &voltage_cap_model();

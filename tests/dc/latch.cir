@@ -1,0 +1,14 @@
+* Change lo=1.8 hi=.9 step=-.01 to approach .9 V from the high side.
+.param lo=0 hi=.9 step=.01
+Vdd vdd 0 1.8
+Vin in 0 0
+Rdrive in q 1k
+Mn1 q qb 0 0 mn
+Mp1 q qb vdd vdd mp
+Mn2 qb q 0 0 mn
+Mp2 qb q vdd vdd mp
+.model mn nmos (vto=0.45 kp=1m lambda=.04)
+.model mp pmos (vto=-0.45 kp=1m lambda=.04)
+.dc Vin {lo} {hi} {step}
+.measure q v(q)
+.measure qb v(qb)

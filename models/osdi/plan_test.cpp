@@ -47,6 +47,66 @@ Circuit bank(bool contacts, int count = 64) {
     return c;
 }
 
+void predictor() {
+    Circuit c;
+    c.opt.analysis = Analysis::Tran;
+    c.opt.atol = 1e-6;
+    c.nodes = 17;
+    for (int j = 0; j < c.nodes; ++j) {
+        c.names.push_back("v" + std::to_string(j));
+        Device& d = c.devices.emplace_back();
+        d.name = "M" + std::to_string(j);
+        d.kind = Kind::NMOS;
+        d.model.name = "nf";
+        d.model.level = 107;
+        d.l = 21e-9;
+        d.nfin = 3;
+        d.pin = {j,j,-1,-1};
+    }
+    prepare_osdi(c);
+    DevicePlan plan(c);
+    System a, b, ref;
+    Vec x(c.size(),0);
+    for (int j = 0; j < 17; ++j) {
+        x[j] = .64;
+        x[c.devices[j].osdi_start] = .64;
+    }
+    plan.evaluate(x,0,a);
+    plan.evaluate(x,0,b);
+    Vec y = x;
+    y[0] += 5e-6;
+    y[1] += 1e-3;
+    y[c.devices[2].osdi_start+3] += 2e-5; // Only a private contact moves.
+    plan.evaluate(y,0,0,a,nullptr,nullptr,&b);
+    if (plan.osdi_predictions() != 15)
+        throw Error("E_TEST","Expected the large pin and contact moves to bypass the CMG predictor");
+    // Both D and G of M0 move. Include every contribution to the
+    // repeated coordinate and check currents as well as charges.
+    auto tangent = [&](double v, const Entries& jac) {
+        for (auto [r,k,d] : jac) if (r == 0) v += d*(y[k]-x[k]);
+        return v;
+    };
+    auto near = [](double v, double target) {
+        return std::abs(v-target) <= 16*std::numeric_limits<double>::epsilon()*std::abs(target);
+    };
+    if (!near(a.f[0],tangent(b.f[0],b.df)) || !near(a.q[0],tangent(b.q[0],b.dq)))
+        throw Error("E_TEST","Bad CMG prediction at tied pins");
+    // The next physical stamp must equal scalar evaluation bit for bit.
+    plan.evaluate(y,0,a);
+    stamp(c,y,0,ref);
+    compare(a,ref);
+    // A retry with a stale buffer must fall back to the physical law.
+    plan.evaluate(x,0,0,a,nullptr,nullptr,&b);
+    stamp(c,x,0,ref);
+    compare(a,ref);
+    if (plan.osdi_predictions() != 15) throw Error("E_TEST","Used a stale CMG tangent");
+    plan.evaluate(y,0,0,a,nullptr,nullptr,&a);
+    if (plan.osdi_predictions() != 30) throw Error("E_TEST","Skipped in-place prediction");
+    plan.evaluate(y,0,a);
+    stamp(c,y,0,ref);
+    compare(a,ref);
+}
+
 void interleave() {
     auto c = bank(false);
     DevicePlan plan(c);
@@ -99,7 +159,12 @@ void exercise(const Circuit& c, const string& first) {
 }
 
 int main(int argc, char** argv) try {
-    if (argc != 2) throw Error("E_TEST","Expected one explicit OSDI file");
+    if (argc == 3 && string(argv[2]) == "107") {
+        load_osdi(argv[1]);
+        predictor();
+        return 0;
+    }
+    if (argc != 2) throw Error("E_TEST","Expected OSDI file, optionally followed by 107");
     load_osdi(argv[1]);
     interleave();
     auto c = bank(true);

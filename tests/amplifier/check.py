@@ -357,15 +357,16 @@ def follower():
         if options.report:
             print(json.dumps(row))
 
-    # An analog switch family still fails before elaboration. Preserve the
-    # first blocker rather than approximating a hysteretic part as gain.
+    # Check both conductances under load, outside the hysteresis band.
     switch = """V1 p 0 1
 S1 out 0 p 0 sel
 .model sel sw (ron=1 roff=1Meg vt=.5 vh=.1)
+Itest 0 out 1u
+.measure response v(out)
 .op
 """
-    failure = run(switch, error="E_MODEL")
-    assert "model type sw" in failure["error"]["message"]
+    expect(run(switch), response=1e-6)
+    expect(run(switch.replace("V1 p 0 1", "V1 p 0 0")), response=1)
 
 
 if __name__ == "__main__":

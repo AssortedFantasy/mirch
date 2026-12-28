@@ -70,10 +70,102 @@ unsupported. A topology requiring an unavailable instantaneous derivative
 at a corner can fail explicitly. L inductors use ic= for current.
 G and E use p n cp cn gain. Diodes use `D1 p n model` and `.model model d (is=1e-14 n=1)`.
 MOS parameters also include gamma, phi, cgs and cgd (constant F per device).
+Add `delvto=8m` to a MOS line or edit `Mn.delvto=8m` to shift only that
+device's signed threshold by +8 mV. See [model conventions](models.md#shift-one-transistors-threshold).
+
+For a fixed resistor with a model, use `R1 in out quiet 1k` and
+`.model quiet RES (T_ABS=-273.15 TCE=0)`. Absolute zero suppresses this
+resistor's Johnson noise while retaining its conductance. Omit `T_ABS`
+for ordinary thermal noise. Other fixed temperatures and nonzero
+temperature coefficients are unsupported. With noiseless resistors
+`noise` integrates the sampled spectra and declines equilibrium sample
+differences.
 
 For reflection and transmission, use [`mirch ports`](ports.md) on an AC
 deck without independent AC drive. It returns the full scattering matrix
-at each frequency and can write Touchstone 2.0.
+at each frequency. [Connect passive Touchstone networks](ports.md#connect-a-measured-channel)
+with `--network` and write Touchstone 2.0 with `--touchstone`.
+
+## Behavioral sources
+
+Use a B source to impose a voltage between its first and second pins or
+a current flowing from the first to the second. E and G accept the same
+voltage and current equations with `VALUE=`. A floating PWM driver can
+reference its switching node directly.
+
+```text
+.param gain=250
+Bcmp gate sw V={LIMIT(2.5 + gain*V(ramp,cmd), 0, 5)}
+Bload out 0 I={1m*PWR(V(out),2)}
+Ebuffer drive 0 VALUE={2.5 + 2.5*tanh(100*V(ramp,cmd))}
+Gclip 0 sense VALUE={IF(V(err)>0, 1m*V(err), 0)}
+Gcurve 0 load TABLE {abs(V(ctrl))} = (0,0) (1,2m) (3,3m)
+```
+
+Use `V(node)` or `V(p,n)` for up to 32 distinct voltage pairs. Parameters
+are local to the instance, with `TEMP` reserved for ambient °C. Use
+`+ - * /`, parentheses, `abs`, `min`, `max`, `sqrt`, `exp`, `ln`, `tanh` and
+`PWR(x,y)` for |x| raised to y. `LIMIT(x,a,b)` or `clamp(x,a,b)` clips x
+between the two bounds, in either order. `IF(test,yes,no)` and
+`test ? yes : no` accept `< <= > >=`, `&` and `|`. Nonzero is true.
+Only the selected arm contributes to the result.
+
+`table(V(ctrl),0,0,1,2m,3,3m)` uses the same curve as the G card above
+for positive control voltages. Supply 2 to 256 pairs of signed literals
+or parameter names in strictly increasing input order. The output holds
+at each end and interpolates linearly inside.
+
+Newton and AC use the active derivative. Small-signal noise analysis
+uses this derivative to transfer noise and reports
+`ideal_behavioral_source` for these noiseless equations.
+TABLE and LIMIT take the
+right-hand input slope at a corner. A hard comparator can jump and a
+narrow pulse can fall between samples. These expressions do not schedule
+events. For transient switching, use a finite-slope transition as in
+`Bcmp` or `Ebuffer` and refine `maxstep` to check the measurement.
+Read the output branch with `i(Bcmp)` or `i(Ebuffer)`. To measure a
+behavioral current source, put a zero-volt V sensor in series.
+
+## DC source sweeps
+
+```text
+Vin in 0 0
+R1 in out 1k
+R2 out 0 2k
+.dc Vin 0 1 0.05
+.measure output v(out)
+.measure supply i(Vin)
+```
+
+`.dc SOURCE START STOP STEP` sweeps one constant independent V or I
+source in volts or amps. Use a negative step for a descending grid.
+Both endpoints are included. Choose a nonzero step that divides the
+interval into whole steps. Interior values use a fused multiply-add of
+the binary64 step and index with the start. The example gives 21
+operating points with `v(out) = 2 v(in) / 3`. The sweep replaces the
+nominal drive throughout the analysis. A direct `Vin.dc=` override
+conflicts with that request. Parameters can set the three grid values.
+
+Ask for an `.op` measurement, including via `--ask`. JSON returns one
+case with `sweep.source`, `unit`, `start`, `stop`, `step`, `count` and
+an ordered `sweep.points` array. Each point has its own `value` for the
+drive and `results` for all measurements. There is no scalar case value.
+A failed point stops the sweep. Check `solve` first. A partial series
+contains only the preceding solved points, with `sweep.failed_point`
+(one-based), `sweep.failed_value` and the usual `error`. Each case,
+including a stream request, starts independently. Limit one sweep to
+100,000 points and one million measurements plus reported free nodes.
+
+The first point uses the ordinary DC solve, including any `.nodeset`
+hints. Each subsequent warm solve uses the previous
+solution, including internal device voltages. Read each point's `seed`
+(`initial`, `previous` or `after_cutoff`). An undetermined off-state
+stack discards the seed. A stalled Newton iteration can retry with
+temporary conductance toward the last bias. Each point reports any
+`dc_shunt_attempts`. Accepted points satisfy the original equations.
+**Different directions and step sizes can reach different equilibria.**
+A DC sweep cannot certify stability or predict transient switching.
+Try [the latch in both directions](../tests/dc/README.md#which-equilibrium).
 
 ## Current-controlled sources
 
@@ -103,8 +195,7 @@ devices first and cannot silently capture a source in a parent instance.
 Inspection reports the resolved current in `control`. Both cards accept
 signed scalar gains or parameter references. Try `Hread.gain=1k`.
 Operating point, transient, AC and harmonic balance support these linear
-cards. Noise and sensitivity do not accept F or H. Switches and behavioral
-`LIMIT` expressions remain unsupported.
+cards. Noise and sensitivity do not accept F or H.
 
 Use `POLY(n)` for a weighted sum with a constant term. In this example
 the voltage follows the midpoint of two rails. The current is twice
@@ -123,6 +214,64 @@ total current. See the [TL072 checks](../bench/macromodel/README.md).
 
 Try both cards in the [loaded amplifier](../examples/amplifier/README.md).
 Its first band entry and overload recovery give opposite load rankings.
+
+## Switches
+
+```text
+Vrail in 0 1
+Vgate gate 0 pwl(0 0 10u 1 20u 0)
+Sload in out gate 0 pass OFF
+Rload out 0 100
+.model pass SW(Ron=1 Roff=1Meg VT=0.5 VH=0.1)
+.tran to=20u
+.measure closed v(out) rise=1 level=0.5
+.measure opened v(out) fall=1 level=0.5
+.measure charge i(Sload) integral
+```
+
+The independent control ramp closes the switch at 6 µs and opens it
+at 16 µs. `Sload` senses the voltage of its third pin relative to its
+fourth. For current control, write `Wload in out Vsense pass` with
+`.model pass CSW(Ron=1 Roff=1Meg IT=0.5m IH=0.1m)`. A W device senses
+current into the first terminal of a named independent voltage source.
+
+Both models use finite positive resistances. Defaults are 1 Ω on and
+10¹² Ω off, with zero threshold and hysteresis. The switch closes above
+`VT+VH` and opens below `VT-VH`, or `IT+IH` and `IT-IH` in amperes. The
+half-width must be nonnegative. Inside the band, including equality, the
+previous state holds. The last instance word selects the initial state,
+`OFF` by default. The DC solve may change it to meet the control conditions.
+Feedback without a consistent state can fail with `E_SWITCH`.
+
+Discrete switches support `.op` and the general SDIRK2 transient path.
+Both integration stages use the last accepted conductance. Mirch retries
+a step at a detected control crossing, holds capacitor voltages and
+inductor currents through the event, and solves for the outgoing algebraic
+values. A point at the boundary reads the arriving limit. A jump contributes
+zero area to a current integral. As with other sampled waveforms, refine
+`maxstep` and tolerances if a control could cross and return between samples.
+See the [feedback oscillator checks](../tests/switch/README.md).
+
+Lines, prebias, moving storage, stage-charge quadrature and sensitivity
+are unsupported with discrete switches. The event solve requires storage
+that can be reimposed as initial conditions. It handles fixed MOS1 gate
+capacitances and saturating inductors. A device with inaccessible internal
+charge can fail at the first transition.
+
+### Smooth voltage control
+
+Use `Sload in out gate 0 pass` with
+`.model pass VSWITCH(Ron=1 Roff=1Meg VON=1 VOFF=0)` for a continuous
+transition. The four values shown are the defaults. `VON` and `VOFF`
+must differ. Either ordering works. This model has no memory or initial
+state. Between the endpoints, let u be the fraction of the control span
+from `VOFF` to `VON`. The fraction of the change in log resistance is
+3u² − 2u³. Outside the transition the resistance stays at the corresponding
+endpoint value. At 0.5 V the example presents 1 kΩ.
+
+Use `i(Sload)` in DC, transient and AC. The AC response includes both the
+change in voltage across the channel and the change in conductance with
+control voltage. See the [sign check](../tests/switch/README.md#small-signal-sign).
 
 ## Measuring the time between crossings
 
@@ -273,6 +422,15 @@ The optional `.end` ends that file. A source on the first line is a
 device. With `--legacy`, the first line of the top file becomes a title and
 `M` means milli and `F` means femto. All remaining syntax uses the native grammar.
 
+When a native wrapper starts with a device and includes a vendor library
+that needs SPICE scales, supply a title **outside** the wrapper. For example,
+the following reads `tia.cir` and all of its includes with SPICE scales,
+preserving every device.
+
+```sh
+printf '* TIA\n.include "%s"\n' "$PWD/tia.cir" | out/mirch --legacy -
+```
+
 For an inherited ngspice deck, start with `mirch import path.cir`. This
 [read-only inventory](../tools/import_spice/README.md) treats the first line
 as a title, names each analysis and flags unsupported statements. Inspect
@@ -367,7 +525,7 @@ and exp(+jωt). Specify one frequency in Hz per case. A source with a
 waveform uses its time-zero value for DC.
 
 Use `i(name)` for solved branches such as V, E, H or L. In `.op` and `.tran`
-you can also probe R, fixed C, voltage-dependent C, I, G, F and ordinary Shockley diodes directly.
+you can also probe R, fixed C, voltage-dependent C, I, G, F, S, W and ordinary Shockley diodes directly.
 
 ```text
 .measure peak i(Dclamp) max
@@ -378,9 +536,11 @@ you can also probe R, fixed C, voltage-dependent C, I, G, F and ordinary Shockle
 
 These [device currents](../tests/current/README.md) use the device law
 at each accepted state. They add no circuit unknowns. Transient requests
-select the sampled solver, which interpolates **current** and integrates
-clipped trapezoids except for capacitor charge. Check critical peaks
-on a finer grid.
+select the sampled solver, which usually interpolates current and
+integrates clipped trapezoids. For an ordinary diode, Mirch interpolates
+the terminal **voltage** and applies the Shockley law on each segment,
+including for crossings, settling and charge. See the [clamp ramp](../tests/current/README.md#can-a-parallel-load-move-a-diode-trip)
+and the capacitor exception below. Check critical peaks on a finer grid.
 
 For a fixed capacitor, `i(Crail)` is zero at DC. Its transient integral
 is **C times the change in terminal voltage**. A window edge between
@@ -391,11 +551,13 @@ the window. Both charge measurements need no extra solve.
 For instantaneous capacitor current, including `--trace-probe stored`,
 Mirch solves KCL for the voltage slopes at each accepted state. This
 supports fixed and voltage-dependent capacitors, R, L, K, V, I, G, ordinary diodes
-and level-1 MOS without prebias. At a slope change, an exact-time point
+and level-1 MOS without prebias. [Controlled voltage sources](../tests/corner/README.md#buffered-capacitors)
+also work when their input slopes are determined by capacitor and
+voltage source paths. At a slope change, an exact-time point
 keeps the arriving current. A trace can show both limits. See the
 [capacitor checks](../tests/current/README.md#capacitor-current-and-charge).
 
-In ordinary `.ac`, probe R, fixed C, voltage-dependent C and G directly.
+In ordinary `.ac`, probe R, fixed C, voltage-dependent C, G and VSWITCH directly.
 For example, `.measure lead i(Crail) phase` gives degrees. With ΔV taken
 from the first pin to the second, the signed phasors are ΔV/R for R and
 jωCΔV for C. A voltage-dependent capacitor uses dQ/dV at its DC bias.
@@ -498,6 +660,11 @@ source, observation and integral uses the original time axis. Inspect
 `stats.prebias.clamps[].amps_to_ground` for the signed initial currents.
 See [limits and checks](../tests/prebias/README.md).
 
+For [projected charge BDF](../tests/bdf/README.md), add `method=bdf` to
+`.tran` or append `tran.method=bdf` when running an existing deck.
+`method=auto` is the default. BDF uses the general transient circuit
+and rejects incompatible solver options.
+
 For the adaptive solver,
 `maxstep` caps the interval in seconds, `maxsteps` caps accepted steps
 (default 1,000,000), `rtol` defaults to 1e−5 and `atol` to 1e−8 V.
@@ -509,8 +676,9 @@ refining both step size and tolerance. Analytical paths have no time grid.
 
 For an ordinary AC solve, read `stability.status` separately from
 numerical success. A growing mode can hide from every measured gain.
+For nonlinear devices the verdict is local to the DC solution used by AC.
 See [identical spectra with opposite startup](../bench/noise/stability.md)
-for the supported linear circuits and the meaning of `unknown`.
+for the supported circuits and the meaning of `unknown`.
 
 A measurement name is unique ignoring case. Its spelling in the output
 matches the deck. The crossing number counts arrivals of the requested

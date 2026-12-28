@@ -63,7 +63,7 @@ string span(double a, double b) {
 }
 
 string question(const Query& q, Analysis analysis) {
-    if (analysis == Analysis::Op || q.probe.starts_with("elapsed(") || q.probe.starts_with("delivered("))
+    if (analysis == Analysis::Op || analysis == Analysis::DC || q.probe.starts_with("elapsed(") || q.probe.starts_with("delivered("))
         return q.probe;
     if (analysis == Analysis::Tran) {
         if (q.metric == Metric::Value) return q.probe + " at " + coordinate(q.at);
@@ -90,6 +90,7 @@ string question(const Query& q, Analysis analysis) {
 
 string describe(const Circuit& c) {
     if (c.opt.analysis == Analysis::Op) return "Operating point";
+    if (c.opt.analysis == Analysis::DC) return "DC sweep of " + c.devices.at(c.sweep.device).name;
     if (c.opt.analysis == Analysis::Tran)
         return "Transient to " + coordinate(c.opt.stop) +
                (c.prebias ? " from prebias" : c.opt.given ? " from initial conditions" : " from DC bias");
@@ -110,6 +111,8 @@ string reason(const string& m) {
     if (m=="coupled-grid" || m=="coupled-edit") return "Continuous RC modes on a coupled array with structured ports.";
     if (m=="projected-rc") return "Reduced passive RC dynamics checked against the original equations.";
     if (m=="line-pwl") return "The line is propagated between delayed ramp and reflection events.";
+    if (m=="radau6")
+        return "Coupled RLC voltages sampled on six-stage Radau polynomials with endpoint balance checks.";
     if (m=="logic-radau") return "Local switching trajectories integrated on separate time grids.";
     if (m=="feed-rk4" || m=="feed-replay")
         return "Feed-forward transistor stages integrated using their upstream drive.";
@@ -159,6 +162,8 @@ void explain(const Circuit& c, const RunStats& s, const Request& request, std::o
         for (const auto& [method,n] : s.regions)
             out << "  " << n << " x " << method << "  " << reason(method) << '\n';
     }
+    if (!c.nodeset.empty())
+        out << "Nodeset voltages only guide the DC search. Check the solved state and try opposite hints.\n";
     if (c.has_parallel) out << "Replicas follow the same history within each synchronized group.\n";
     if (!request.trace.empty())
         out << "Recording the trace selects an integrated trajectory. Compare results from this run.\n";
@@ -356,6 +361,11 @@ void describe_item(const Circuit& c, const string& name, bool typed) {
         else if (d.kind==Kind::Physics && d.physics && d.physics->model) {
             if (d.model.name.empty()) out << "  law=" << d.physics->model->id;
             const auto& law = *d.physics->model;
+            if (d.physics->behavior)
+                for (int j=2; j<law.num_external_ports(); ++j) {
+                    int pin = d.physics->resolved_pins.at(j);
+                    out << "  " << law.ports[j].name << "=" << (pin < 0 ? "0" : c.names[pin]);
+                }
             for (size_t i=0; i<law.params.size(); ++i)
                 if (int(i) != law.temp_k_param)
                     out << "  " << law.params[i].name << "=" << number(d.physics->params.at(i), 12);

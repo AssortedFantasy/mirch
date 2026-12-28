@@ -119,3 +119,62 @@ from s to t, 53 pF from t to r and 89 pF from s to a dangling node instead
 returned a spurious absolute **0 V** with backward error below 10⁻¹⁴ in
 a development build. The regression checks both the valid differential
 and the withheld absolute reading.
+
+## Sampling a coupled link inside long steps
+
+For the [4 Gb/s backplane](../../bench/line/backplane.md) the interesting
+times are the receiver strobes and the worst overshoot. They can fall
+inside a smooth step. The [six-stage Radau IIA solver](../../src/passive.cpp)
+uses the collocation polynomial there. Force SDIRK2 with `--generic`.
+
+Automatic `radau6` selection covers 24–2048 unknowns in DC-started
+passive RLC networks with mutual inductance and grounded DC, PWL or PULSE
+voltage sources, positive pin first. The sources must have no capacitors
+directly attached. Ask for single-ended voltage samples or extrema on
+nodes with capacitance to ground. Current, crossing and waveform trace
+requests retain the general trajectory. The sparse factor is six times
+the circuit dimension. Powers of two in seconds allow exact factor reuse.
+A second factor handles shortened steps at source corners. A rejected
+trial leaves state and measurements unchanged. If the block solve or its
+endpoint checks cannot resolve the step, Mirch discards the trajectory
+and tries the ordinary transient from the beginning.
+
+### Why the block matrix stays sparse
+
+Write the MNA equations as `Q dx/dt + G x = b`, with constant charge
+and flux derivatives Q. On normalized step time u from zero to one,
+expand `dx/du = Σ yₖ Pₖ(2u−1)` for k = 0…5. Its integral uses adjacent
+Legendre polynomials only. For k > 0 the integral of the kth term is
+`yₖ (Pₖ₊₁ − Pₖ₋₁)/(4k+2)`. For k = 0 it is `u y₀`. At the six right
+Radau nodes, `P₆ = P₅`. Matching the resulting coefficients gives a
+block tridiagonal system for all six vectors. The endpoint increment
+is y₀ and the arriving physical slope is `Σ yₖ / h`. Restamp the
+rounded endpoint and test KCL against absolute terminal flows. Also
+check the branch voltage equations. For extrema, subdivide the derivative
+in Bernstein form, rejecting monotone intervals and bounding the remaining
+chord error by curvature before stopping.
+
+### A local error check from stored energy
+
+Between waveform breakpoints b is affine. In exact arithmetic the
+collocation residual polynomial is exactly `G y₅ a(u)`, where
+`a = (P₆ − P₅)/22`. Subtracting `a y₅` from the interpolant leaves a
+residual `−Q y₅ a′ / h`. Reverse the sign of the inductor and algebraic
+branch equations so Q is positive semidefinite and the symmetric part
+of G is dissipative. Write `‖v‖² = vᵀ Q v` for twice the stored energy.
+Multiplying the error equation by the error vector bounds the growth of
+its energy norm by `‖y₅‖ |a′|` per unit u. Include the changes at the
+initial and evaluation times. Since `|a| ≤ 2/22` and
+`∫ |a′| ≤ √(∫ a′²) = 12/22`, the local energy error at any time is at
+most `‖y₅‖`. A shunt capacitor C at the probe turns that into the voltage
+bound `‖y₅‖/√C`. The implementation upper-bounds mutual energy with
+`2 M i j ≤ |M| (i²+j²)`. It also tests the highest-order term against
+each unknown and each R and C drop separately. This local truncation
+check does not certify accumulated error or floating-point arithmetic.
+
+The [ringing test](check.py) uses four equal-current winding pairs with
+k from −0.98 to 0.6. Each pair reduces to a 1 Ω, (1+k) nH, 1 pF series
+circuit. Integrate its analytical step response over the input ramp
+and solve for extrema from the phase of the remaining sinusoid. The
+500 ps step ceiling spans many cycles on the fastest pair. The test
+requires retries and checks the samples and clipped extrema to 0.1 µV.

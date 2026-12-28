@@ -55,7 +55,8 @@ adds a 1 A DC load. The ideal bus clamps its potential, so this changes
 initial stored energy and supply current while preserving the filtered
 voltage relative to the bus. Checking only capacitor voltage misses this
 variant. A separate inductor test exposes an algebraic jump hidden by the
-offset. Mirch now withholds the ambiguous reading and crossing.
+offset. The [coupled corner solve](../corner/README.md#a-load-step-inside-a-feedback-loop)
+recovers both the initial 1 mV and the crossing at launch.
 
 ## Would identical replays catch this?
 

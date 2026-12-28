@@ -56,6 +56,53 @@ def differential(generic=True):
 
 
 
+def contact_current():
+    # Two 1 pF loads behind 100 ohms. The voltage ramp lasts five
+    # common-mode time constants. With a micro-ohm between them, the
+    # charging current approaches zero on the plateau while each absolute
+    # potential approaches 1 V. The old rounded difference fails KCL at 2 ns.
+    for ohms in (1e-6, 1e-16):
+        for reverse in (False, True):
+            result = run(f"""Vin in 0 PWL(0 0 1n 1)
+Rdriver in a 100
+Ca a 0 1p
+Rwire {"b a" if reverse else "a b"} {ohms}
+Cb b 0 1p
+.tran to=5n
+.measure mid v(b) at=500p
+.measure drop v(a,b) at=500p
+.measure reverse v(b,a) at=500p
+.measure wire i(Rwire) at=500p
+.measure final v(b) at=5n
+""")
+            # The denominator is (1+s*slow)*(1+s*fast) with sum
+            # (2*Rdriver+Rwire)*C and product Rdriver*Rwire*C^2.
+            slow = 0.5e-12 * (200 + ohms + math.hypot(200, ohms))
+            fast = 1e-22 * ohms / slow
+            def step(tau):
+                return -tau * math.expm1(-500e-12 / tau)
+            amps = 1e-3 * (step(slow) - step(fast)) / (slow-fast)
+            voltage = 0.5 - 1e9 * (slow*step(slow) - fast*step(fast)) / (slow-fast)
+            close(result, "mid", voltage, 2e-6)
+            close(result, "final", 1, 2e-8)
+            close(result, "wire", -amps if reverse else amps, 1e-8)
+            close(result, "drop", ohms * amps, ohms * 1e-8)
+            close(result, "reverse", -ohms * amps, ohms * 1e-8)
+
+    # A total current cannot certify a parallel split. Keep the original
+    # refusal until the solver can check the independent loop equation.
+    split = run("""Vin in 0 PWL(0 0 1n 1)
+Rdriver in a 100
+Ca a 0 1p
+Rwire a b 1e-16
+Rparallel a b 2e-16
+Cb b 0 1p
+.tran to=5n
+.measure wire i(Rwire) at=500p
+""", "failed")
+    assert split["error"]["code"] == "E_RESIDUAL", split
+
+
 def driven():
     # The inactive channel contributes its Miller capacitance. Subtract
     # the two KCL rows to obtain 3 ns d' + d = Vin, with d(0) = 0.
@@ -110,6 +157,13 @@ Rload b 0 10k
             trial = run(deck.replace("atol=1e-8", f"atol={atol}"))
             close(trial, "end", sign*9e-9, 1e-18)
             close(trial, "extremum", sign*9e-9, atol)
+        # At 1 s the next binary64 timestamp is more than 24 RC away.
+        # The same interpolation target is now genuinely unreachable.
+        late = deck.replace("1n 0 2n", "1 0 1.000000001")
+        late = late.replace("maxstep=1n", "maxstep=1").replace("=2n", "=1.000000001")
+        failure = run(late, "failed")["error"]
+        assert failure["code"] == "E_TIME_RESOLUTION", failure
+        assert "state test at b" in failure["message"] and "h=" in failure["message"], failure
 
 
 def quadratic_feedback():
@@ -751,7 +805,12 @@ C1 a 0 c0=1p c1=2p t1=1u
     if run(ac,"failed")["error"]["code"] != "E_AC_MODEL":
         raise AssertionError("AC silently froze motion")
     dependent = "Vr r 0 1\n" + clamp.replace("V1 a 0 1","E1 a 0 r 0 1").replace("i(V1)","i(E1)")
-    if run(dependent,"failed")["error"]["code"] != "E_STORAGE":
+    result = run(dependent)
+    close(result,"left",-1e-6,1e-15)
+    close(result,"after",0,1e-15)
+    close(result,"charge",-1e-12,1e-21)
+    tap = dependent.replace("Vr r 0 1","Vr in 0 1\nRtap in r 1k")
+    if run(tap,"failed")["error"]["code"] != "E_STORAGE":
         raise AssertionError("unsupported moving clamp accepted")
     close(run("Vr r 0 1\nEcopy copy 0 r 0 1\n" + rc),"end",5/6+2**-6/6,1e-7)
 
@@ -763,6 +822,7 @@ if __name__ == "__main__":
         moving_storage()
         differential()
         differential(generic=False)
+        contact_current()
         driven()
         quiet_feedback()
         contact_corner()

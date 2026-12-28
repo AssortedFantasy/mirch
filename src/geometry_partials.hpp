@@ -1,16 +1,18 @@
 #pragma once
 
 #include "circuit.hpp"
+#include "dc.hpp"
 #include "error.hpp"
 #include "stamp.hpp"
 #include "system.hpp"
+#include "geometry_domain.hpp"
 #include <algorithm>
 #include <cmath>
 #include <map>
 
 namespace mirch::detail {
 
-// Derivatives with respect to a *fractional* change of one resolved field.
+// Derivatives per fractional W/L change or per volt of signed threshold shift.
 // The two centered steps and the difference between opposing second-order
 // one-sided derivatives diagnose unresolved and nonsmooth parameter edits.
 struct Estimate {
@@ -28,7 +30,7 @@ struct Estimate {
 // keep private mutable scratch, so evaluations are serial. External pins
 // stay distinct even when tied. Projection back to KCL sums them later.
 class Geometry {
-    static constexpr double step = 1./16384;
+    static constexpr double step = compact_step;
     string name;
     vector<int> index;
     struct Stencil {
@@ -40,7 +42,8 @@ class Geometry {
     vector<Estimate> current, charge;
 
     [[noreturn]] void reject(const string& reason) const {
-        throw Error("E_SENSITIVITY",name + " " + reason + ". Retry without --compact-geometry.");
+        throw Error("E_SENSITIVITY", name + " " + reason +
+                    (name.ends_with(".delvto") ? "." : ". Retry without --compact-geometry."));
     }
 
     Estimate slope(size_t row, Vec System::*field) const {
@@ -68,20 +71,15 @@ public:
         : name(d.name + (field == Field::Width ? ".w" : field == Field::Length ? ".l" : ".delvto")),
           index(d.pin.begin(),d.pin.end()) {
         const bool width = field == Field::Width;
-        if (field == Field::Delvto) reject("requires compact threshold-shift support");
+        const bool shift = field == Field::Delvto;
         int start = -1, count = 0;
         const void* handle = nullptr;
         [[maybe_unused]] const auto& m = d.model;
 #ifdef MIRCH_BSIM4
         if (m.level == 54) {
-            // Automatic selection discards family provenance after binding.
-            // Decline even an explicitly selected card resembling a bin.
-            auto dot = m.name.rfind('.');
-            if (dot != string::npos && m.name.find_first_not_of("0123456789",dot+1) == string::npos)
-                reject("uses a numbered model card");
-            if (m.bsim_params) for (const auto& [key,x] : *m.bsim_params)
-                if (key == "wmin" || key == "wmax" || key == "lmin" || key == "lmax")
-                    reject("uses a geometry-bounded card");
+            // The exact and automatic references can share a setup.
+            // Check every binding, even on a stencil cache hit.
+            if (!shift) check_bin(d, width, !width);
             handle = d.bsim.get();
             start = d.bsim_start;
             count = d.bsim_count;
@@ -89,9 +87,9 @@ public:
 #endif
 #ifdef MIRCH_OSDI
         if (m.uses_osdi()) {
-            if (m.psp()) reject("uses a fixed-geometry PSP card. Regenerate the card for each geometry");
+            if (!shift && m.psp()) reject("uses a fixed-geometry PSP card. Regenerate the card for each geometry");
             if (width) reject("cannot vary fin count as a continuous width");
-            if (m.osdi_params) for (const auto& [key,x] : *m.osdi_params)
+            if (!shift && m.osdi_params) for (const auto& [key,x] : *m.osdi_params)
                 if (key == "lmin" || key == "lmax") reject("uses a length-bounded card");
             handle = d.osdi.get();
             start = d.osdi_start;
@@ -117,10 +115,12 @@ public:
             cell.names.resize(4);
             auto& device = cell.devices.emplace_back(d);
             device.pin = {0,1,2,3};
-            double& value = width ? device.w : device.l;
+            double& value = shift ? device.delvto : width ? device.w : device.l;
             const double nominal = value;
-            value *= 1 + (k-2)*(step/2);
-            if (!(value > 0 && std::isfinite(value)) || (k != 2 && value == nominal))
+            const double offset = (k-2)*(step/2);
+            // Use absolute voltage steps, including at the zero-shift default.
+            value = shift ? nominal + offset : nominal * (1 + offset);
+            if ((!shift && value <= 0) || !std::isfinite(value) || (k != 2 && value == nominal))
                 reject("has no representable centered stencil");
             try {
 #ifdef MIRCH_BSIM4
@@ -164,39 +164,15 @@ public:
         }
     }
 
-    void project_ac(Estimate& sum, const Vec& lam_ac, const Vec& x_ac,
-                    double omega, const Vec* lam_dc,
-                    const Vec* lam_tail = nullptr, const Vec* x_tail = nullptr) const {
-        // Reference all pins to the source pin (local index 2) via compensated
-        // differences so huge common-mode voltages cannot cancel small drops.
-        const int ref_pin = index[2];
-        auto diff = [&](const Vec& v, const Vec* t, size_t loc, int part) {
-            int p = index[loc];
-            long double hi = (p < 0 ? 0.0L : v[2*p+part]) - (ref_pin < 0 ? 0.0L : v[2*ref_pin+part]);
-            if (t && !t->empty())
-                hi += (p < 0 ? 0.0L : (*t)[2*p+part]) - (ref_pin < 0 ? 0.0L : (*t)[2*ref_pin+part]);
-            return hi;
-        };
-        if (lam_dc) {
-            for (size_t i=0; i<index.size(); ++i)
-                sum.add(-static_cast<long double>(get(*lam_dc,index[i])), current[i]);
-        }
-        std::array<long double,5> ac_val{};
+    // AC also differentiates the two local Jacobians at a fixed DC bias.
+    static constexpr double ac_step() { return step; }
+    const auto& ac_samples(const Vec& x, const DCNodes* wide) {
+        Vec currents;
         for (int k=0; k<5; ++k) {
-            long double s = 0;
-            for (auto [r, col, g] : samples[k].df)
-                s -= (diff(lam_ac,lam_tail,r,0)*diff(x_ac,x_tail,col,0)
-                    + diff(lam_ac,lam_tail,r,1)*diff(x_ac,x_tail,col,1)) * g;
-            for (auto [r, col, c] : samples[k].dq)
-                s -= omega * (diff(lam_ac,lam_tail,r,1)*diff(x_ac,x_tail,col,0)
-                            - diff(lam_ac,lam_tail,r,0)*diff(x_ac,x_tail,col,1)) * c;
-            ac_val[k] = s;
+            if (wide) stamp_refined(stencil->trial[k],x,*wide,samples[k],currents);
+            else stamp(stencil->trial[k],x,0,samples[k]);
         }
-        long double lo = ac_val[0], left = ac_val[1], zero = ac_val[2], right = ac_val[3], hi = ac_val[4];
-        long double coarse = (hi - lo)/(2*step);
-        long double fine = (right - left)/step;
-        long double split = (4*((right-zero)+(left-zero)) - ((hi-zero)+(lo-zero)))/(2*step);
-        sum.add(1.0L, {fine, std::max(std::abs(coarse-fine), std::abs(split))});
+        return samples;
     }
 
     double checked(const Estimate& p, const string& observation, double value) const {

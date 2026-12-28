@@ -111,7 +111,7 @@ budgets leave the original probe for a joint solve. Even a 1 aF
 coupling capacitor joins the two example regions. The joint solver
 hits the example's deliberate 30-step limit. Use `--generic` with
 a shorter experiment and a suitable step budget to compare trajectories.
-The tests also check an unresolved inductor jump and a failed unprobed
+The tests also check a joint inductor jump and a failed unprobed
 circuit.
 
 ## Script comparison

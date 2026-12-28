@@ -784,6 +784,24 @@ R1 d 0 1k
     }
 }
 
+void test_comparator() {
+    PhysicsModel relay;
+    relay.id = "relay";
+    relay.ports = {{"output"},{"input"}};
+    relay.build = [](PhysicsBuilder& b) {
+        b.add_F(0, b.var(0) - ir_select(b.var(1) > 0.5, 5., 0.));
+    };
+    relay.finalize();
+    // A constant derivative is insufficient for a linear step when
+    // the intercept changes with the input.
+    auto k = compile_kernel(relay, {});
+    assert(!k.is_linear);
+    assert(k.out_df.size() == 1 && k.out_df[0].col == 0);
+    KernelCompileSpec grounded;
+    grounded.port_class = {0,-1};
+    assert(compile_kernel(relay, grounded).is_linear);
+}
+
 void test_hessian_zero_adjoint() {
     // 1. Minimal model f(x) = x * (x / k) evaluated at x = 0:
     //    df/dx = 2*x/k = 0 at x = 0, so first-order adjoint through the product
@@ -842,6 +860,7 @@ int main() {
     test_constant_motion();
     test_rebind();
     test_ekv_circuits();
+    test_comparator();
     test_hessian_zero_adjoint();
     return 0;
 }

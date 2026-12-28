@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 import stacks
+import sweep
 
 
 def run(binary, deck, expected=None, error=None, *, rel_tol=1e-10, abs_tol=1e-13):
@@ -389,6 +390,7 @@ Q1 c b e q
 
 def main(binary):
     stacks.run(binary)
+    sweep.run(binary)
     small_sources(binary)
     transistor_contacts(binary)
     weak_returns(binary)

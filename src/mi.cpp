@@ -43,9 +43,9 @@ Design bind_program(Program& program, const Overrides& set, const vector<string>
         auto dot = target.rfind('.');
         auto field = dot == string::npos ? string() : target.substr(dot+1);
         auto owner = target.substr(0, dot);
-        const bool timing = field == "rtol" || field == "atol" || field == "maxstep";
         const bool harmonic = field == "freq" || field == "freq2" || field == "harmonics" ||
                               field == "harmonics2" || field == "samples" || field == "rtol";
+        const bool timing = field == "rtol" || field == "atol" || field == "maxstep" || field == "method";
         if (!analysis || (owner != analysis->name && owner != analysis->expr.text) ||
             !(field == "temperature" || (timing && analysis->expr.text == "tran") ||
               (harmonic && analysis->expr.text == "hb") ||
@@ -59,7 +59,8 @@ Design bind_program(Program& program, const Overrides& set, const vector<string>
         auto& args = analysis->expr.args;
         if (!restore.controls) restore.controls = args;
         auto slot = std::find_if(args.begin(), args.end(), [&](auto& a){ return a.key == field; });
-        Arg edit{field, {Expr::Kind::Literal, literal, at, {}}, at};
+        auto kind = field == "method" ? Expr::Kind::Name : Expr::Kind::Literal;
+        Arg edit{field, {kind, literal, at, {}}, at};
         if (slot == args.end()) args.push_back(std::move(edit));
         else *slot = std::move(edit);
     }

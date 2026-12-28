@@ -37,6 +37,8 @@ class _Point:
         if not row or row["solve"] != "ok":
             status = "pending" if not row else row["error"]["code"]
             raise _Unavailable(request, probe, status)
+        if "sweep" in row:
+            raise ValueError("A scalar comparison cannot select a .dc point. Use answer.sweep(unit).")
         return row["results"][probe]
 
     def value(self, request, probe, unit):
@@ -210,7 +212,7 @@ class Comparison:
             args = ["--experiment", experiment] if experiment else []
             yield [case, *args, *(f"{k}={v}" for k, v in edits.items())]
 
-    def live(self, base):
+    def live(self, base, *, jobs=1, chunk_size=32):
         """Ask in bounded batches using an unedited study opened with record=True."""
         def designs():
             for _, experiment, edits in self._cases():
@@ -221,7 +223,7 @@ class Comparison:
 
         if base.edits or base._experiment:
             raise ValueError("Use a fresh base and specify all edits and experiments in the plan")
-        responses = ask_many(designs())
+        responses = ask_many(designs(), jobs=jobs, chunk_size=chunk_size)
         rows = (dict(case=case, args=args, status=answer.row["status"],
                      reply=dict(answer.row, case=case))
                 for (case, *args), answer in zip(self.plan(), responses, strict=True))

@@ -23,6 +23,31 @@ The [comparison driver](main.cpp) adds `--centered WORKERS` to run the
 independent finite-difference benchmark and `--widths` to filter output.
 Build it separately with `make -j8 out/sensitivity`.
 
+## How does threshold mismatch move an answer?
+
+```sh
+out/mirch sensitivity --delvto tests/mi_device/mirror.mi --experiment match --json
+out/mirch sensitivity --delvto tests/threshold_shift/pair.mi --wrt shift
+```
+
+`--delvto` adds a [signed threshold shift](../../docs/models.md) in volts
+for each explicit MOS instance, including one with zero nominal shift.
+The terminal ranks +1 mV edits alongside the other +1% edits.
+For `--wrt`, include the flag if a checked override changes a threshold.
+Expand synchronized `.parallel` groups and omit `--feed` for this analysis.
+
+For level 1 DC and transient analysis the direct drain current partial
+is the negative gate slope, even with reversed drain and source. Overlap
+capacitances are fixed. Compact models instead use the local current
+and charge stencil at ±30.518 and ±61.035 µV, reusing the circuit
+trajectory and transpose factors. JSON lists these fields under
+`numerical_delvto`. Their geometry stays fixed, even at a bin boundary.
+Add `--compact-geometry` for a separate set of dimension derivatives
+where the geometry stencil is valid. AC includes both the direct change
+in the small-signal law and the shift of the operating point. For level 1,
+a threshold shift changes the overdrive like an opposite gate shift.
+At exact threshold the one-sided slopes of transconductance disagree.
+
 ## Does swapping the drive and probe change the answer?
 
 ```sh
@@ -73,6 +98,65 @@ small-signal equations by hand, then compares against ordinary AC
 solves with two sizes of centered resistance edits. The synthetic
 diode has temperature-independent saturation current to keep the
 operating points explicit.
+
+## Can two solves disprove a variance estimate?
+
+Run from the checkout with `PYTHONPATH=python`. Each JSON row from
+`sensitivity --stream --reuse` works the same way as a single reply.
+
+```python
+import json, subprocess
+from mirch.mismatch import project
+
+row = json.loads(subprocess.check_output([
+    "out/mirch", "sensitivity", "--json", "--delvto",
+    "tests/mi_device/mirror.mi", "--experiment", "match"]))
+a, b = "dut.diode.delvto", "dut.copy.delvto"
+spread = project(row, "source_current", "A",
+                 sigma={a: .003, b: .003}, shared={"lot": {a: .01, b: .01}})
+print(spread.sigma, spread.variance, spread.effects, spread.direction)
+```
+
+Give absolute standard deviations in SI units. Unlisted parameters stay
+fixed. Each independent source contributes a column of physical changes
+to B. A shared source can move several fields with either sign. The
+signed effects are Bᵀ∇M and their squared norm gives first-order variance.
+In the matched mirror the common shift cancels. Independent shifts give
+0.63978 µA standard deviation. For near-cancellation of numerical compact
+partials, verify the shared edit with a checked `--wrt` binding and fresh
+solves. The projection uses the reported slopes as given.
+
+`direction` gives field increments for the largest linear increase at
+unit distance in standardized source coordinates. Add and subtract those
+increments from the reported parameter values and solve both circuits.
+Compare with the nominal measurement ± one projected standard deviation.
+A flat response gives `None` and requires other finite tests. Agreement
+in one direction cannot rule out curvature in another.
+
+For a [SKY130 OTA](../pdk/SKYFAMILY.md) from a populated process cache,
+try the two solves with `--direction-only`, or omit it to also check
+all 256 equally likely assignments of independent ±3 mV threshold shifts.
+
+```sh
+python3 bench/pdk/ota.py --cache "$cache" --emit out/ota
+python3 bench/gradients/mismatch.py out/ota/tt-dc.cir --metric voff --unit V --sigma .003
+python3 bench/gradients/mismatch.py out/ota/tt-dc.cir --metric voff --unit V --sigma .003 --edit Vin.dc=.03
+```
+
+| Input and corner | Projected σ | Nonlinear σ | Largest individual prediction error |
+| --- | ---: | ---: | ---: |
+| 900 mV TT | 5.07225 mV | 5.07241 mV | 0.04355 mV |
+| 900 mV SS | 5.11283 mV | 5.11302 mV | 0.04393 mV |
+| 900 mV FF | 5.09439 mV | 5.09454 mV | 0.04920 mV |
+| 30 mV TT | 0.41910 mV | 1.03942 mV | 3.30827 mV |
+
+At 30 mV the nominal output sits just 0.201 mV above ground. Two
+opposite edits change the offset by −0.185 and +0.992 mV, already
+contradicting the symmetric prediction. These are illustrative two-point
+distributions on the circuit built from `e989348` plus the threshold and
+bin changes. All 256 assignments solved in each row. The check withholds
+the nonlinear spread on a failed solve or missing event. Foundry
+statistics, other variation sources and manufacturing yield remain open.
 
 ## Which parameter would you edit?
 
@@ -207,8 +291,32 @@ include a 1 Ω link with a 10³⁰ Ω return.
 The DC contribution uses second derivatives of the device laws. The
 implementation covers Shockley diodes, level 1 MOS, Gummel–Poon bipolar
 devices and Physics IR laws including EKV and electrothermal models.
-BSIM4 and OSDI AC sensitivities currently return `E_SENSITIVITY`.
-Their ordinary forward AC analyses remain available.
+For BSIM4 and OSDI, Mirch samples the device's current and charge
+Jacobians at the solved bias and at terminal and private voltage shifts
+of ±15.26 and ±30.52 µV by default. Tied pins move together. Beside a
+[BSIM4 source/drain reversal](bias_stencil.md), the step shrinks to
+stay on one branch. The sampled changes
+form the right-hand side for the DC adjoint. Two extra DC transpose
+drives reuse the same factor to check the change in projected slopes
+with step size and across sides. An inconsistent slope yields
+`E_SENSITIVITY`. The check can miss a discontinuity beyond the stencil.
+Validate consequential edits with fresh operating points.
+
+Use `--compact-geometry` to include the explicit changes in those same
+Jacobians with device dimensions. The number of circuit solves stays
+independent of the number of device fields. The
+[mixed test](../../tests/gradients/compact.py) checks a BSIM4, CMG and
+bipolar stage against fresh AC runs. In its second circuit an isolated
+1 kΩ divider carries no AC signal. Increasing its upper resistance by
+1 Ω still lowers gain by about 0.00296 V/V at 100 MHz through the
+BSIM4 gate bias alone.
+
+With an 800 Ω upper resistor, 12 kΩ drain load and 200 fF output
+capacitor, the same test brackets a unity return ratio at 201.861 MHz
+and 109.342° phase margin. At fixed frequency the calculated width
+derivative is +1.93°/µm. Recompute the crossing after a width edit and
+it becomes −20.83°/µm. The test checks the moving slope for width and
+threshold against new brackets on both sides of each edit.
 
 - `frequency_derivative` in the JSON result gives the local change per Hz
   without another solve. Use `--stream --reuse` to retain the bias,
@@ -283,10 +391,30 @@ slope discrepancy and half the separation of second-order one-sided
 slopes. It sums their absolute contributions weighted by the corresponding
 adjoints. A discrepancy over 0.002 |dY/dlog p| + 10⁻¹⁰ |Y| rejects the
 request. This checks consistency. Physical accuracy requires separate validation.
-Numbered or geometry-bounded BSIM4 cards, length-bounded CMG cards,
-collapsed replicas, changed private nodes and invalid setups also stop
-the calculation. Omit the flag to keep the ordinary partials. The
-opt-in stencil stores five local model setups per compact field and
+
+An automatic BSIM4 family must select the same card over the whole
+stencil of each requested dimension. Mirch checks the interval endpoints
+and enclosed bin cuts, including declaration priority and the strict
+1 nm tolerance under `.bins FAMILY ngspice47`. At a printed 500 nm cut
+both sides of a ±0.03052 nm step may still use the same card. A switch,
+gap or ambiguous overlap reports `E_SENSITIVITY` with the device field.
+If a checked `--wrt` edit changes both W and L on one device, Mirch
+conservatively checks the rectangle enclosing both stencils. At a
+[corner](../../tests/mi_device/models.py) both independent partials
+exist, yet increasing a shared size by 0.01 pm changes the selected card
+and moves the supply current by over 200 µA.
+
+When present, JSON `active_bins` maps automatically selected devices in
+the requested geometry derivatives to their resolved model names.
+An explicitly named card stays pinned and the stencil must respect its
+declared geometry bounds. These are local derivatives. Rebind the
+complete circuit to check a proposed finite edit, including a 1% edit.
+[Replay a SKY130 OTA and a GF180 counterexample](bins.md) to check
+the local slopes against fresh operating points.
+
+Length-bounded CMG cards, collapsed replicas, changed private nodes
+and invalid setups also stop the calculation. Omit the flag to keep
+the ordinary partials. The opt-in stencil stores five local model setups per compact field and
 distinct prepared device handle. Devices sharing a handle retain separate
 biases, node mappings and derivatives. In JSON, `numerical_geometry`
 lists the fields evaluated with this stencil.
@@ -297,8 +425,7 @@ reduced median elapsed time from 88.6 to 4.99 ms and median peak RSS
 from 144,484 to 8,060 KiB across five alternating cold pairs. The
 [script](../../tests/gradients/setup_reuse.py) includes deck generation,
 a fresh process and JSON decoding. The full results matched exactly.
-The comparison used a model-enabled binary built before sharing at
-`795c45e`. The improvement depends on repeated geometries.
+The comparison used a model-enabled binary built before setup sharing. The improvement depends on repeated geometries.
 
 ```sh
 python3 tests/gradients/setup_reuse.py /path/to/before out/models/bin/solver
@@ -386,8 +513,15 @@ out/models/bin/solver sensitivity tests/mi_device/buffer.mi --experiment switchi
 python3 tests/gradients/compact.py out/models/bin/solver "$OSDI" --ngspice "$NGSPICE" --report
 ```
 
-The [replay](../../tests/gradients/compact.py) checks 54 partials against
-independent ±0.1% edits. With the integration grid at `795c45e`, the
+The [replay](../../tests/gradients/compact.py) checks 44 AC slopes at
+170 MHz against freshly biased Mirch and ngspice 47 KLU runs with
+±0.01% edits. This includes four frequency derivatives, two BSIM4
+dimensions, the CMG length and seven passive fields. The AC variant adds
+a 1 kΩ source resistor to move the FinFET source and drives the common
+gate at a 550 mV bias. The simulators share compact model code.
+
+The transient check compares 54 partials against independent ±0.1%
+edits. With the original integration grid, the
 forward solver accepted 2,109 steps. The reverse solve used 3,829
 factorizations for 17,651 right hand sides. The largest relative
 differences were below 0.151% against freshly

@@ -130,6 +130,45 @@ experiment forced {
             # An early break leaves no stray replies in the pipe.
             self.assertEqual(base.ask().row["case"], "4")
 
+    def test_dc_sweep(self):
+        from copy import deepcopy
+        from mirch._worker import validate_reply
+
+        path = Path("source.cir")
+        path.write_text("""Vdrive g 0 0
+M1 out g 0 0 mn
+.model mn nmos (vto=.5)
+.param low=.75 high=1 inc=.05
+.dc Vdrive {low} {high} {inc}
+.measure y v(out)
+""")
+        with study(path, mirch=MIRCH, record=True) as base:
+            bad = base.edit("low", "1").edit("high", ".45").edit("inc", "-.05")
+            run, failed, again = ask_many([base, bad, base], probes={"drive": "v(g)"})
+            self.assertTrue(run.complete)
+            self.assertEqual(run.row["sweep"], again.row["sweep"])
+            self.assertIsInstance(failed, CaseError)
+            self.assertEqual(failed.row["sweep"]["failed_point"], 11)
+            self.assertEqual(len(failed.row["sweep"]["points"]), 10)
+            self.assertEqual(len(list(run.sweep("V"))), 6)
+            for v, p in run.sweep("V"):
+                self.assertEqual(p.value("drive", "V"), v)
+                self.assertEqual(p.value("y", "V"), 0)
+            with self.assertRaises(ValueError):
+                list(run.sweep("A"))
+            with self.assertRaises(ValueError):
+                run.value("drive", "V")
+
+            for corrupt in (lambda axis: axis.update(unit="A"),
+                            lambda axis: axis["points"].pop(),
+                            lambda axis: axis["points"][2].update(value=.81),
+                            lambda axis: axis["points"][1].update(seed="initial"),
+                            lambda axis: axis["points"][-1]["results"].pop("y")):
+                row = deepcopy(run.row)
+                corrupt(row["sweep"])
+                with self.assertRaises(WorkerError):
+                    validate_reply(row, row["case"], str(path.absolute()), ["--ask", "drive v(g)"], "", True)
+
     def test_chunk_transport(self):
         for mode, error in [("drift", "input changed"), ("slow-second", "timed out"),
                             ("foreign-second", "expected 2"), ("oversized", "16 MiB"),
@@ -146,6 +185,70 @@ experiment forced {
         with study("large", mirch=FAKE, generic=True, timeout=5) as base:
             large = base.edit("R.r", "1" * 160000)
             self.assertTrue(all(r.complete for r in ask_many([large, base])))
+
+    def test_parallel(self):
+        with study(self.deck, mirch=MIRCH, record=True, experiment="removed") as base:
+            for jobs in (True, 0, -1, 1.5, 129):
+                with self.assertRaisesRegex(ValueError, "jobs"):
+                    next(ask_many([base], jobs=jobs))
+            with self.assertRaisesRegex(ValueError, "single line"):
+                next(ask_many([base, base.edit("storage.value", "1pF\n3 -")], jobs=2))
+            bad = base.edit("storage.value", "1s")
+            late = base.edit("storage.value", "11pF")
+            designs = [bad, base, late, base.experiment("forced"), bad, base]
+            pending = ask_many(designs, jobs=3, chunk_size=3)
+            invalid = next(pending)
+            self.assertEqual((invalid.solve, invalid.code), ("not_run", "E_UNIT"))
+            self.deck.unlink()
+            normal, delayed, failed, rejected, again = pending
+            self.assertEqual((failed.solve, failed.code), ("failed", "E_CONFLICT"))
+            self.assertEqual(rejected.code, invalid.code)
+            self.assertEqual(delayed.status("half"), "no_crossing_in_window")
+            self.assertEqual(again.row["results"], normal.row["results"])
+            self.assertAlmostEqual(normal.value("half", "s") * 1e9, 100 * math.log(2))
+            self.assertEqual([x.row["case"] for x in (invalid, normal, delayed, failed, rejected, again)],
+                             list("123456"))
+            self.assertEqual(base.ask().row["case"], "7")
+
+    def test_parallel_reuse(self):
+        # A single worker cannot pass this barrier, even with forged order.
+        with study("barrier", mirch=FAKE, timeout=5) as base:
+            pending = ask_many(itertools.repeat(base), jobs=3, chunk_size=5)
+            pids = [next(pending).row["stats"]["pid"] for _ in range(5)]
+            self.assertEqual(len(set(pids)), 3)
+            self.assertEqual(pids[3:], pids[:2])
+            pending.close()
+            rows = list(ask_many([base]*3, jobs=8))
+            self.assertEqual([x.row["stats"]["pid"] for x in rows], pids[:3])
+            self.assertEqual(base.ask().row["case"], "9")
+        for pid in set(pids):
+            self.assertFalse(Path(f"/proc/{pid}").exists())
+
+    def test_parallel_drift(self):
+        Path("leaf").write_text("R1 in out 1k\nR2 out 0 1k\n")
+        Path("test.cir").write_text("Vin in 0 1\n.include leaf\n.op\n.measure v v(out)\n")
+        with study("test.cir", mirch=MIRCH) as base:
+            self.assertEqual(base.ask().value("v", "V"), .5)
+            Path("leaf").write_text("R1 in out 3k\nR2 out 0 1k\n")
+            with self.assertRaisesRegex(WorkerError, "input changed"):
+                next(ask_many([base, base], jobs=2))
+            with self.assertRaisesRegex(RuntimeError, "closed"):
+                base.ask()
+
+    def test_parallel_transport(self):
+        for mode, error in [("other-build", "solver, module or input changed"),
+                            ("foreign-second", "expected 2"), ("oversized", "16 MiB"),
+                            ("internal-second", "E_INTERNAL"), ("slow-second", "timed out"),
+                            ("stuck-first", "second stream failed")]:
+            with self.subTest(mode=mode):
+                with study(mode, mirch=FAKE, timeout=1) as base:
+                    with self.assertRaisesRegex(WorkerError, error):
+                        next(ask_many([base, base], jobs=2))
+                    with self.assertRaisesRegex(RuntimeError, "closed"):
+                        base.ask()
+        with self.assertRaisesRegex(WorkerError, "worker exited"):
+            with study("exit", mirch=FAKE) as base:
+                list(ask_many([base, base], jobs=2))
 
     def test_probe(self):
         with study(self.deck, mirch=MIRCH, experiment="attached") as base:

@@ -45,6 +45,10 @@ struct Ports {
         bool physics = false;
         for (auto& d : circuit.devices) {
             for (int& i : d.pin) if (i >= 0) i = port[i];
+            if (d.physics && !d.physics->extra_pins.empty()) {
+                d.physics = std::make_shared<PhysicsDeviceData>(*d.physics);
+                for (int& i : d.physics->extra_pins) if (i >= 0) i = port[i];
+            }
             if (d.branch >= 0) d.branch = port[d.branch];
             if (d.physics_count) d.physics_start = port[d.physics_start];
             physics |= bool(d.physics);

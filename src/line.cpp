@@ -3,30 +3,14 @@
 #include "linear.hpp"
 #include "stamp.hpp"
 #include "bias.hpp"
+#include "dc_sweep.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <map>
 
 namespace mirch {
-namespace {
-
-// For each end let v be its differential voltage and i the current into
-// the line. Store a = v - Zi (twice the incoming wave). This is a Norton
-// injection a/Z in parallel with Z. After one flight the other end sees
-// v + Zi = 2v - a. No assumption about either port's reference potential.
-struct Port {
-    int p, n;
-    double z, delay, bias;
-    double voltage(const Vec& x) const { return get(x,p) - get(x,n); }
-};
-
-struct Bias {
-    Vec x;
-    vector<Port> ports;
-};
-
-Bias bias(const Circuit& c, Stats& stats, Vec* near = nullptr) {
+Circuit dc_network(const Circuit& c) {
     // At DC both port voltages agree and the two port currents sum to
     // zero. A unity-gain E row imposes the voltage constraint while its
     // branch unknown holds the near current. An internal G stamp reading
@@ -49,6 +33,28 @@ Bias bias(const Circuit& c, Stats& stats, Vec* near = nullptr) {
         g.origin = e.origin;
         dc.devices.push_back(std::move(g));
     }
+    return dc;
+}
+
+namespace {
+
+// For each end let v be its differential voltage and i the current into
+// the line. Store a = v - Zi (twice the incoming wave). This is a Norton
+// injection a/Z in parallel with Z. After one flight the other end sees
+// v + Zi = 2v - a. No assumption about either port's reference potential.
+struct Port {
+    int p, n;
+    double z, delay, bias;
+    double voltage(const Vec& x) const { return get(x,p) - get(x,n); }
+};
+
+struct Bias {
+    Vec x;
+    vector<Port> ports;
+};
+
+Bias bias(const Circuit& c, Stats& stats, Vec* near = nullptr) {
+    Circuit dc = dc_network(c);
     if (dc.size() == c.size()) throw Error("E_LINE", "Expected a transmission line.");
     Bias result;
     result.x = op(dc, stats);

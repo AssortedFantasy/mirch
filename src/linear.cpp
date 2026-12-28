@@ -1104,11 +1104,13 @@ struct GuardedSolver {
     // Follow homogeneous rows with one coefficient left. Inspect just
     // those rows in the product view, then propagate through the CSC.
     // XOR recovers the remaining column without another traversal.
-    void restore_zeros(const Vec& b) {
+    void restore_zeros(const Vec& b, bool substitute = false) {
         vector<int> count(a.n), key(a.n), queue;
+        vector<long double> remaining;
+        if (substitute) remaining.assign(b.begin(),b.end());
         vector<bool> fixed(a.n);
         for (int i = 0; i < a.n; ++i) {
-            if (b[i] != 0) continue;
+            if (!substitute && b[i] != 0) continue;
             for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
                 auto [j,k] = a.products[t];
                 if (a.values[k] == 0) continue;
@@ -1121,16 +1123,28 @@ struct GuardedSolver {
             int row = queue[t];
             if (count[row] == 0) continue;
             int j = key[row];
-            solution[j] = 0;
+            double x = 0;
+            if (substitute && remaining[row] != 0) {
+                for (int u = a.starts[row]; u < a.starts[row+1]; ++u) {
+                    auto [col, k] = a.products[u];
+                    if (col == j) x = double(remaining[row] / a.values[k]);
+                }
+                if (!std::isfinite(x)) continue;
+            }
+            solution[j] = x;
             fixed[j] = true;
             for (int p = a.col[j]; p < a.col[j+1]; ++p) {
                 int i = a.row[p];
-                if (a.values[p] == 0 || b[i] != 0) continue;
+                if (a.values[p] == 0 || (!substitute && b[i] != 0)) continue;
+                if (substitute) remaining[i] -= static_cast<long double>(a.values[p]) * x;
                 key[i] ^= j;
                 if (--count[i] == 1) queue.push_back(i);
             }
         }
-        // Keep homogeneous square blocks driven only by the known zeros.
+        if (substitute)
+            for (int i = 0; i < a.n; ++i)
+                if (remaining[i] != 0) count[i] = 0;
+        // Keep homogeneous square blocks after removing known inputs.
         // After removing singleton pivots, any surviving row i whose
         // column i also survives can be in such a block. Propagate every
         // possible nonzero column through its dependent rows. What remains
@@ -1359,6 +1373,55 @@ struct GuardedSolver {
         return !leaves.empty();
     }
 
+    // A correct tiny differential can still disappear if two large,
+    // matched inputs dominate the row's backward-error denominator.
+    // Remove the directly prescribed unknowns, solve for the remainder
+    // with the same LU, then check both formulations at their own scales.
+    void separate_drives(const Vec& rhs, Stats& s, double& eta) {
+        if (a.constraints.size() < 2) return;
+        int nonzero = 0;
+        for (auto e : a.constraints)
+            if (rhs[e.row] && ++nonzero == 2) break;
+        if (nonzero < 2) return;
+        Vec fixed(a.n);
+        for (auto [i,j,k] : a.constraints)
+            fixed[j] = rhs[i] / a.values[k];
+        Vec drive(a.n);
+        bool cancellation = false;
+        for (int i = 0; i < a.n; ++i) {
+            long double sum = rhs[i], low = 0, scale = 0;
+            int terms = 0;
+            for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
+                auto [j,k] = a.products[t];
+                if (fixed[j] == 0. || a.values[k] == 0.) continue;
+                long double v = -static_cast<long double>(a.values[k])*fixed[j];
+                long double next = sum+v;
+                low += std::abs(sum) >= std::abs(v) ? (sum-next)+v : (v-next)+sum;
+                sum = next;
+                scale += std::abs(v);
+                ++terms;
+            }
+            long double r = sum + low;
+            cancellation |= terms >= 2 && std::abs(r) < scale * error_limit;
+            drive[i] = double(r);
+            if (!std::isfinite(drive[i]) || (r != 0 && drive[i] == 0)) return;
+        }
+        if (!cancellation) return;
+        for (auto e : a.constraints) drive[e.row] = 0;
+        auto saved = std::move(solution);
+        solution = drive;
+        apply(solution,s);
+        double reduced = error(drive);
+        if (reduced > error_limit) refine(drive,s,reduced,false);
+        if (reduced <= error_limit) {
+            for (auto e : a.constraints) solution[e.col] = fixed[e.col];
+            eta = error(rhs);
+            if (eta <= error_limit) return;
+        }
+        solution = std::move(saved);
+        eta = error(rhs);
+    }
+
     void finish(Vec& rhs, Stats& s, bool ready) {
         for (double v : rhs)
             if (!std::isfinite(v)) throw Error("E_NONFINITE", "nonfinite right hand side");
@@ -1371,11 +1434,19 @@ struct GuardedSolver {
             solution = rhs;
             apply(solution, s);
             double eta = error(rhs);
+            separate_drives(rhs,s,eta);
             if (eta > error_limit) {
                 refine(rhs, s, eta, false);
                 if (!ready && eta > error_limit) refine(rhs, s, eta, true);
                 if (!ready && eta > error_limit && std::isfinite(eta) && recover_leaves(rhs))
                     eta = error(rhs);
+                // Matched drives can cancel exactly at a differential
+                // input, exposing a homogeneous block only after nonzero
+                // singleton substitution. Validate every original row.
+                if (!ready && eta > error_limit && std::isfinite(eta)) {
+                    restore_zeros(rhs,true);
+                    eta = error(rhs);
+                }
             }
             if (eta <= error_limit || (std::isfinite(eta) && rounded_subnormal(s))) {
                 s.worst_backward_error = std::max(s.worst_backward_error, eta);

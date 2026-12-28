@@ -1,5 +1,6 @@
 #ifdef MIRCH_BSIM4
 #include "device_plan.hpp"
+#include "compact_noise.hpp"
 #include "dc.hpp"
 #include "stamp.hpp"
 #include "private_nodes.hpp"
@@ -118,7 +119,8 @@ void validate_bsim(const Model& m) { card(m); }
 
 void prepare_bsim(Circuit& c) { prepare_bsim(c, nullptr); }
 
-void prepare_bsim(Circuit& c, BsimWorkspace* workspace) {
+static void prepare_bsim_impl(Circuit& c, BsimWorkspace* workspace, bool noise) {
+    auto build = noise ? mirch_bsim4_build_noise : mirch_bsim4_build;
     const size_t n = std::count_if(c.devices.begin(), c.devices.end(),
                                     [](const Device& d) { return d.model.level == 54; });
     if (n == 0) return;
@@ -167,7 +169,7 @@ void prepare_bsim(Circuit& c, BsimWorkspace* workspace) {
             }
             const auto inst = compile(d.origin + " " + d.name, rev, false,
                                       d.delvto == 0 ? d.bsim_params : shifted);
-            auto* device = mirch_bsim4_build(rev, pmos, d.w, d.l, c.opt.temp_c,
+            auto* device = build(rev, pmos, d.w, d.l, c.opt.temp_c,
                                               model.data(), model.size(), inst.data(), inst.size());
             if (!device)
                 throw Error("E_MODEL", d.origin + " " + d.name +
@@ -200,6 +202,10 @@ void prepare_bsim(Circuit& c, BsimWorkspace* workspace) {
     for (const auto& [key, local] : handles)
         mirch_bsim4_reserve(local.handle.get(), local.count);
     append_private_nodes(c, names);
+}
+
+void prepare_bsim(Circuit& c, BsimWorkspace* workspace) {
+    prepare_bsim_impl(c, workspace, false);
 }
 
 [[noreturn]] static void load_error(const Device& d) {
@@ -294,6 +300,131 @@ void collect_bsim(const BsimTeam& team, size_t index, const Device& d,
     const auto& t = team.tasks[index];
     if (t.failed) load_error(d);
     t.collect(s,currents);
+}
+
+// b4set gives tnoiMod=1 two private contacts for noise analysis even
+// when ordinary AC has neither. Rebuild the BSIM block on a local copy
+// before DC. Keep the original indices for all requests by translating
+// them through existing contact names and the shift of the trailing rows.
+std::optional<std::pair<Circuit,NoiseRequest>>
+rebind_bsim_noise(const Circuit& c, const NoiseRequest& req) {
+    if (req.model || std::ranges::none_of(c.devices, [](const Device& d) {
+            return d.bsim && mirch_bsim4_needs_noise_contacts(d.bsim.get());
+        })) return std::nullopt;
+    int first = c.nodes, count = 0;
+    for (const auto& d : c.devices) if (d.bsim_count) {
+        first = std::min(first, d.bsim_start);
+        count += d.bsim_count;
+    }
+    std::pair<Circuit,NoiseRequest> result{c,req};
+    auto& [bound, request] = result;
+    bound.nodes = first;
+    bound.names.resize(first);
+    for (auto& d : bound.devices) if (d.bsim) {
+        d.bsim_start = -1;
+        d.bsim_count = 0;
+    }
+    prepare_bsim_impl(bound, nullptr, true);
+    int end = first + count, shift = bound.nodes - end;
+    if (shift <= 0 || c.size() > std::numeric_limits<int>::max() - shift)
+        throw Error("E_NOISE_MODEL", "Cannot allocate BSIM4 noise contacts");
+    bound.names.insert(bound.names.end(), c.names.begin()+end, c.names.end());
+    bound.nodes = c.nodes + shift;
+    vector<int> mapped(count,-1);
+    for (size_t i = 0; i < c.devices.size(); ++i) {
+        const auto& old = c.devices[i];
+        const auto& next = bound.devices[i];
+        if (next.bsim && mirch_bsim4_needs_noise_contacts(next.bsim.get()))
+            throw Error("E_NOISE_MODEL", next.name + " missing BSIM4 noise contacts");
+        for (int j = old.bsim_start; j < old.bsim_start + old.bsim_count; ++j) {
+            if (j < first || j >= end) throw Error("E_NOISE_MODEL", old.name + " unexpected contact layout");
+            for (int k = next.bsim_start; k < next.bsim_start + next.bsim_count; ++k)
+                if (bound.names[k] == c.names[j]) mapped[j-first] = k;
+            if (mapped[j-first] < 0) throw Error("E_NOISE_MODEL", c.names[j] + " missing after rebind");
+        }
+    }
+    auto move = [&](int k) {
+        if (k < first) return k;
+        if (k >= c.size()) throw Error("E_NOISE_MODEL", "Invalid node or branch index");
+        return k >= end ? k + shift : mapped[k-first];
+    };
+    for (size_t i = 0; i < c.devices.size(); ++i) {
+        const auto& old = c.devices[i];
+        auto& d = bound.devices[i];
+        d.branch = move(old.branch);
+        d.control = move(old.control);
+#ifdef MIRCH_OSDI
+        if (d.osdi_count) d.osdi_start = move(old.osdi_start);
+#endif
+        if (d.physics_count) d.physics_start = move(old.physics_start);
+    }
+    // Physics models cache resolved private and branch indices.
+    prepare_physics(bound);
+    bound.queries = c.queries;
+    for (auto* queries : {&bound.queries, &request.observations})
+        for (auto& q : *queries) {
+            q.index = move(q.index);
+            q.negative = move(q.negative);
+        }
+    for (auto& s : request.injections) for (auto& path : s.branches) {
+        path.positive = move(path.positive);
+        path.negative = move(path.negative);
+    }
+    return result;
+}
+
+string bsim_noise_law(const Device& d) {
+    return string("BSIM4 ") + mirch_bsim4_version(d.bsim.get());
+}
+
+namespace {
+struct BsimSpectrum {
+    const Device& device;
+    double volts[MIRCH_BSIM_MAX]{};
+    MirchBsim4Source sources[MIRCH_BSIM_NOISE_MAX]{};
+    double last = 0;
+
+    int pin(int k) const {
+        if (k < 0 || k >= 4 + device.bsim_count)
+            throw Error("E_NOISE_MODEL", device.name + " invalid BSIM4 noise terminal");
+        return k < 4 ? device.pin[k] : device.bsim_start + k-4;
+    }
+
+    const MirchBsim4Source& sample(int index, double hz) {
+        if (hz != last) {
+            if (mirch_bsim4_noise(device.bsim.get(), volts, hz, sources))
+                throw Error("E_NOISE_MODEL", device.name + " invalid BSIM4 spectrum at " +
+                            std::to_string(hz) + " Hz");
+            last = hz;
+        }
+        return sources[index];
+    }
+};
+} // namespace
+
+vector<CurrentNoise> bsim_noise(const Device& d, const Vec& bias, const DCNodes* wide, double first_hz) {
+    auto spectrum = std::make_shared<BsimSpectrum>(d);
+    for (int k = 0; k < d.bsim_count + 4; ++k)
+        spectrum->volts[k] = wide ? wide->drop(spectrum->pin(k),d.pin[2]) : get(bias,spectrum->pin(k));
+    vector<CurrentNoise> result;
+    for (int k = 0; k < MIRCH_BSIM_NOISE_MAX; ++k) {
+        const auto& s = spectrum->sample(k, first_hz);
+        if (!s.name) continue;
+        vector<NoiseBranch> paths;
+        int p = spectrum->pin(s.p), n = spectrum->pin(s.n);
+        if (p != n) paths.push_back({p, n, s.pair ? std::sqrt(s.g1) : 1.});
+        if (s.pair) {
+            int p2 = spectrum->pin(s.p2), n2 = spectrum->pin(s.n2);
+            if (p2 != n2) paths.push_back({p2,n2,1.,[spectrum,k](double hz) {
+                const auto& current = spectrum->sample(k,hz);
+                return std::polar(std::sqrt(current.g2), current.phase);
+            }});
+        }
+        if (paths.empty()) continue;
+        result.push_back({d.name+"."+s.name,std::move(paths),
+                          [spectrum,k](double hz) { return spectrum->sample(k,hz).psd; }});
+    }
+    return result;
 }
 
 void stamp_bsim(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents, const DCNodes* wide) {

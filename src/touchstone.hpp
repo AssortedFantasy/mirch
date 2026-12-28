@@ -14,7 +14,9 @@ string touchstone(const Vec& ohms, const Vec& hz, const vector<vector<Phasor>>& 
 struct Touchstone {
     Vec ohms, hz;
     vector<vector<Phasor>> samples;
-    vector<Phasor> at(double frequency) const; // linear in Hz and complex S
+    // Interpolate complex S in Hz, optionally after removing a known
+    // one-way delay per terminal. Restore delay at the requested frequency.
+    vector<Phasor> at(double frequency, const Vec& delays = {}) const;
     static constexpr double gain_tolerance = 1e-12;
 };
 

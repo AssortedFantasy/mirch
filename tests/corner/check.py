@@ -1,4 +1,4 @@
-"""One-sided limits of passive networks at continuous source slope changes."""
+"""One-sided limits of passive and feedback networks at continuous source slope changes."""
 import csv
 import json
 import math
@@ -126,11 +126,47 @@ D1 base 0 rect
 """, dict(launch=.001))
 
 
-def unsupported():
-    # An ideal dependent voltage source driving C is outside the exact
-    # jump graph. Its current has a jump while its voltage is continuous.
+def controlled_voltage():
+    # A reversed declaration order and floating output exercise both
+    # control terminals. The ramp's slope doubles through the cascade.
     check("""Vin src 0 pwl(0 0 1n 0 2n 1 3n 1)
-E1 out 0 src 0 2
+E2 out ref ref tap -4
+E1 tap ref src 0 .5
+Vref ref 0 2
+C1 out ref .5p
+.tran to=3n
+.measure left i(E2) at=1n
+.measure launch i(E2) at=1.00000001n
+.measure reversal i(C1) at=2n
+.measure after i(C1) at=2.00000001n
+.measure drop i(E2) fall=1 level=-.5m
+.measure clipped i(E2) fall=1 level=-.5m from=1.00000001n
+.measure charge i(E2) integral
+""", dict(left=0, launch=-.001, reversal=.001, after=0, drop=1e-9, charge=-1e-12),
+          ["clipped"], abs_tol=1e-18)
+
+    # At a quiet source's unrelated breakpoint, the sinusoidal
+    # derivative must remain continuous and equal to 2*C*omega*cos(wt).
+    check("""V1 drive 0 sin(0 1 1G)
+E1 x 0 drive 0 2
+C1 x 0 1p
+Vquiet q 0 pwl(0 0 .25n 0 .5n 0 1n 0)
+.tran to=1n
+.measure quarter i(E1) at=.25n
+.measure half i(E1) at=.5n
+.measure cap i(C1) at=.5n
+.measure peak i(E1) max
+.measure charge i(E1) integral
+""", dict(quarter=0, half=4e-3*math.pi, cap=-4e-3*math.pi, peak=4e-3*math.pi,
+          charge=0), abs_tol=2e-17)
+
+
+def unsupported():
+    # The input across a resistor has no known derivative in the
+    # capacitor graph. Keep the unresolved interval local to the probe.
+    check("""Vin src 0 pwl(0 0 1n 0 2n 1 3n 1)
+Rtap src tap 1k
+E1 out 0 tap 0 2
 C1 out 0 .5p
 .tran to=3n
 .measure launch i(E1) at=1.00000001n
@@ -146,15 +182,17 @@ C1 out 0 .5p
 
 
 def clipped_windows():
-    # These dependent sources prevent exact corner projection. Inside
-    # the ramp the waveforms still follow i = -C dv/dt and v = L di/dt.
-    capacitor = """Vin src 0 pwl(0 0 1n 0 2n 1 3n 1)
+    # Both storage types have a projection with E1. With a resistive
+    # control tap the capacitor loop still needs fallback quadrature.
+    held = """Vin src 0 pwl(0 0 1n 0 2n 1 3n 1)
 E1 out 0 src 0 2
 C1 out 0 .5p"""
+    capacitor = held.replace("E1 out 0 src", "Rtap src tap 1k\nE1 out 0 tap")
     inductor = """I1 0 x pwl(0 0 1n 0 2n 1m 3n 1m)
 L1 x 0 1n
 E1 y 0 x 0 1"""
-    for circuit, signal, level in [(capacitor, "i(E1)", -.001),
+    for circuit, signal, level in [(held, "i(E1)", -.001),
+                                   (capacitor, "i(E1)", -.001),
                                    (inductor, "v(y)", .001),
                                    (inductor, "v(0,y)", -.001)]:
         extreme = "max" if level > 0 else "min"
@@ -167,7 +205,7 @@ E1 y 0 x 0 1"""
 .measure later {signal} at=1.5n
 """
         exact = dict(peak=level, local=level*(edge-1e-9), whole=level*1e-9, later=level)
-        counts = dict(local=1, whole=2)
+        counts = dict(local=1, whole=2) if circuit == capacitor else None
         check(deck, exact, abs_tol=0, quadratures=counts)
         check(deck+f".measure launch {signal} at={edge}\n", dict(exact, launch=level),
               abs_tol=0, quadratures=counts)
@@ -180,7 +218,7 @@ E1 y 0 x 0 1"""
 """, dict(tail=level*(2e-9-edge), point=level), abs_tol=0)
 
     # The difference between rounded source currents cannot resolve the
-    # slope one tick past this biased corner. Retain independent answers.
+    # slope one tick past this biased corner. Use the known source slope.
     biased = inductor.replace("0 0 1n 0 2n 1m 3n 1m", "0 1m 1n 1m 2n 2m 3n 2m")
     tick = math.nextafter(1e-9, math.inf)
     check(f"""{biased}
@@ -189,8 +227,7 @@ E1 y 0 x 0 1"""
 .measure local v(y) integral from=1n to={tick}
 .measure whole v(y) integral
 .measure later v(y) at=1.5n
-""", dict(whole=1e-12, later=.001), abs_tol=0, quadratures=dict(whole=2),
-          uncertain=dict(peak="unresolved_jump", local="unresolved_jump"))
+""", dict(whole=1e-12, later=.001, peak=.001, local=.001*(tick-1e-9)), abs_tol=0)
 
     # An affine voltage drive has a known slope. A dependent source
     # still sees its rounded absolute potential when the solver resumes.
@@ -207,9 +244,8 @@ E1 y 0 x 0 1"""
 
 
 def small_jump():
-    # E1 prevents exact corner projection. L di/dt is 1.43 nV, giving
-    # the same 1.042 scaled defect on every attempted step until the
-    # short-interval test can identify the algebraic jump.
+    # L di/dt is only 1.43 nV. A jump smaller than the absolute
+    # interpolation tolerance still has a well-defined crossing time.
     for tol in ("1e-6", "1e-10"):
         check(f"""I1 0 x pwl(0 0 1n 0 2n 1u 3n 1u)
 L1 x 0 1.43p
@@ -218,7 +254,73 @@ E1 y 0 x 0 1
 .measure during v(y) at=1.5n
 .measure after v(y) at=2.5n
 .measure rise v(x) rise=1 level=.7n
-""", dict(during=1.43e-9, after=0), uncertain=dict(rise="uncertain_crossing"))
+""", dict(during=1.43e-9, after=0, rise=1e-9))
+
+
+def feedback():
+    # A buck filter biased at 0.3 A. At the corner the switch and
+    # capacitor stay fixed. Both inductors share the change in di/dt.
+    # The error amplifier moves both sides of Clead, changing the
+    # nonlinear clamp current even though its stored voltage is fixed.
+    drop = 1.2 / 100e-9 / (1/.35e-9 + 1/4.7e-6)
+    feed = 14*drop
+    amp = -(feed/1e4 + 1e-6*math.expm1(feed/(1.380649e-23/1.602176634e-19*300.15)))
+    tick = math.nextafter(65e-6, math.inf)
+    for load in ("pwl(0 .3 65u .3 65.1u 1.5)", "pulse(.3 1.5 65u 100n 100n 1u 2u)"):
+        check(f"""Vin supply 0 3.3
+L1 supply mid 4.7u
+Rdcr mid out .038
+Lesl out pad .35n
+Resr pad cap .004
+Cout cap 0 31u
+Iload out 0 {load}
+Vref ref 0 3.2886
+Eamp error 0 ref out 14
+Clead error sum 330p
+Rsum sum 0 10k
+D1 sum 0 clamp
+.model clamp d (is=1e-6)
+.tran to=65.2u rtol=1e-6 atol=1e-9
+.measure before v(out) at=65u
+.measure after v(out) at={tick}
+.measure feed v(sum) at={tick}
+.measure iamp i(Eamp) at={tick}
+.measure held v(error,sum) at={tick}
+.measure trip v(out) fall=1 level=3.286
+.measure settled v(out) settled lower=3 upper=3.286
+.measure false v(out) fall=1 level=3.286 from={tick} to=65.1u
+""", dict(before=3.2886, after=3.2886-drop, feed=feed, iamp=amp, held=0,
+          trip=65e-6, settled=65e-6), ["false"], tolerance=1e-10, abs_tol=1e-14)
+
+    # Directly forcing the voltage on a grounded capacitor to jump
+    # would require an impulse. Never turn it into a finite meter value.
+    run = subprocess.run([EXE, "--generic", "-"], capture_output=True, text=True, input="""I1 0 x pwl(0 0 1u 1u)
+L1 x 0 1m
+E1 out 0 x 0 1
+C1 out 0 1n
+.tran to=1u
+.measure early v(out) at=1f
+""")
+    data = json.loads(run.stdout)
+    message = data["error"]["message"]
+    assert run.returncode == 1 and data["error"]["code"] == "E_SINGULAR", data
+    assert all(word in message for word in ("cutset", "I1", "capacitor")), message
+
+
+def adjacent():
+    # A second source places a real breakpoint one clock tick later.
+    # Iload has moved by far less than an ulp of its 1 A bias, but its
+    # slope already imposes a 10 uV voltage across L1.
+    tick = math.nextafter(1e-6, math.inf)
+    for extra in ("", "E1 out 0 x 0 2\nR1 out marker 100k"):
+        check(f"""Iload 0 x pwl(0 1 1u 1 2u 1.01)
+L1 x 0 1n
+Vtick marker 0 pwl(0 0 {tick} 1)
+{extra}
+.tran to=2u
+.measure amplitude v(x) at={tick}
+.measure first v(x) rise=1 level=5u
+""", dict(amplitude=1e-5, first=1e-6))
 
 
 def continuous():
@@ -237,7 +339,10 @@ if __name__ == "__main__":
     inductor()
     capacitor()
     mixed()
+    controlled_voltage()
     unsupported()
     clipped_windows()
     continuous()
     small_jump()
+    feedback()
+    adjacent()

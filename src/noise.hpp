@@ -14,12 +14,16 @@ namespace mirch {
 struct NoiseBranch {
     int positive, negative;  // current flows from positive to negative
     std::complex<double> weight = 1.;
+    // Optional frequency-dependent replacement, e.g. induced gate noise.
+    std::function<std::complex<double>(double)> weight_hz{};
 };
 struct CurrentNoise {
     string name;
     vector<NoiseBranch> branches;
     std::function<double(double)> psd;  // Hz -> one-sided A^2/Hz
 };
+// Auto selects bidirectional shot noise for ideal n=1 Shockley diodes.
+enum class JunctionShot { Auto, Bidirectional, Net };
 struct NoiseRequest {
     string input;                  // name of independent voltage or current drive
     Vec hz;                        // strictly increasing, default circuit AC frequency
@@ -29,13 +33,18 @@ struct NoiseRequest {
     vector<CurrentNoise> injections;
     bool contributors = false;
     bool sampled_only = false;
-    // Called at bias once per semiconductor. Empty means missing noise law.
+    JunctionShot junction_shot = JunctionShot::Auto;
+    // Optional override for built-in laws. An empty result is an error.
     std::function<vector<CurrentNoise>(const Device&, const Vec&)> model;
     bool case_sensitive_names = false;
     // Ordered pairs of selected observations. Sxy = E[X conjugate(Y)].
     vector<std::pair<string,string>> cross;
     std::optional<double> reference_hz; // band RMS scaled to a tone at this frequency
+    string source_resistor; // for 290 K noise figure, series V or parallel I
     string key(const string&) const;
+};
+struct NoiseFigure {
+    double factor, db;
 };
 struct NoisePoint {
     std::complex<double> gain;       // per unit of reference input
@@ -43,6 +52,7 @@ struct NoisePoint {
     std::optional<double> input_psd; // absent at zero or numerically unresolved gain
     bool uncertain_gain = false;
     Vec source_psd;                  // output power per Hz in source order, on request
+    std::optional<NoiseFigure> figure; // requires a source resistor and resolved gain
 };
 struct NoiseTrace {
     string name, unit;
@@ -63,9 +73,14 @@ struct NoiseReport {
     double resistor_kelvin;
     Vec hz;
     vector<string> sources;
+    vector<string> laws;
+    double device_kelvin = 0;
     vector<NoiseTrace> traces;
     vector<NoiseCross> cross;
     std::optional<double> reference_hz;
+    string source_resistor;
+    double source_resistance_ohm = 0;
+    static constexpr double noise_reference_kelvin = 290;
     Stability stability;
 };
 

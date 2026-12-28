@@ -39,3 +39,34 @@ file to identify the terminals. The export omits node names and paths.
 Each terminal pair is one port. No mixed-mode transform is applied.
 
 Run `python3 tools/test.py touchstone` for the offline checks.
+
+## Can a passive channel hide a delay error?
+
+The [integrity challenge](../../docs/research/integrity.md#challenge-a-channel-fit)
+gives a matched 50 Ω cable with reciprocal transmission
+`H(s) = exp(−s · 1 ns) / (1 + s · 100 ps)`. The [replay](channel.py)
+generates a Touchstone 1.x file at DC through 20 GHz every 10 MHz, then
+asks [ports](../../docs/ports.md#connect-a-measured-channel) for all 2,000
+withheld midpoints. It compares to H evaluated directly at each midpoint.
+
+```sh
+python3 tests/touchstone/channel.py
+```
+
+With spacing `h = 2π · 10 MHz` in radians per second, the maximum chord
+error is bounded by `h² max |H″| / 8`, differentiating with respect to
+angular frequency. For delay d and pole time τ, the second derivative
+magnitude is bounded by `d² + 2 d τ + 2 τ²`. Factoring out the known delay
+leaves just `2 τ²`. In the experiment based on `e989348`, the measured
+worst absolute errors in complex S21 were **6.01979 × 10⁻⁴** for the
+ordinary chord and **9.86936 × 10⁻⁶** with `--network-delays 500p,500p`.
+The initial separate wave unknowns produced `E_RESIDUAL` at 35 MHz on
+this perfectly matched case. Using `V − ZI` and `V + ZI` directly keeps
+the large terms in the residual when a wave cancels.
+
+Passivity does not resolve timing ambiguity. Replace the delay by a 1 ns
+advance. A 99 ns delay gives identical samples because the phase difference
+is a whole number of turns. At 5 MHz the two hypotheses differ by half a
+turn and **1.99999** in complex transmission. The delay argument supplies
+external knowledge. Neither interpolation method fits a rational model or
+validates transient causality.

@@ -67,7 +67,7 @@ class Scope:
     definitions: dict = field(default_factory=dict)
     models: dict = field(default_factory=dict)
     model_limits: list = field(default_factory=list)
-    global_models: set = field(default_factory=set)
+    free_models: set = field(default_factory=set)
     circuit: Circuit = field(default_factory=Circuit)
     calls: dict = field(default_factory=dict)
     uses: dict = field(default_factory=dict)
@@ -160,10 +160,12 @@ class Scope:
         if captured:
             raise ValueError(f"{call.target} can capture {min(captured)}. Pass it as an explicit parameter")
         self.globals_used.update(child.globals_used)
-        shadowed = child.global_models & self.models.keys() if self.name else set()
-        if shadowed:
-            raise ValueError(f"{call.target} can capture local model {min(shadowed)}. Rename the local card")
-        self.global_models.update(child.global_models)
+        for key, owner in child.free_models:
+            if owner is self:
+                continue
+            if key in self.models:
+                raise ValueError(f"{call.target} can capture local model {key}. Rename the local card")
+            self.free_models.add((key, owner))
         for key, value in call.arguments.items():
             if key not in child.formals:
                 raise ValueError(f"{call.target} has no declared argument {key}")
@@ -240,8 +242,6 @@ class Hierarchy:
 
     def classify(self, row, code, command):
         scope = self.current
-        if scope.name:
-            row.scope = f"subckt {scope.name}"
         if command == ".subckt":
             if scope.nesting >= 64:
                 raise ValueError(".subckt nesting exceeds 64 levels")
@@ -265,7 +265,7 @@ class Hierarchy:
                 raise ValueError(f"expected .ends {scope.name}" if scope.name else "unmatched .ends")
             self.current = scope.parent
             if not scope.circuit.devices:
-                raise ValueError(f"empty .subckt {scope.name}")
+                raise ValueError(f"no translatable devices in .subckt {scope.name}")
             row.mark("subcircuit", "mapped", f".ends {scope.name}")
         elif command == ".param":
             scope.declare(row, code)

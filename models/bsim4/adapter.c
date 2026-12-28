@@ -168,7 +168,7 @@ void mirch_bsim4_destroy(MirchBsim4 *d) {
     free(d);
 }
 
-MirchBsim4 *mirch_bsim4_build(int v, int pmos, double w, double l, double temp_c,
+static MirchBsim4 *build(int noise, int v, int pmos, double w, double l, double temp_c,
                               const MirchBsim4Param *model, int nmodel,
                               const MirchBsim4Param *instance, int ninstance) {
     const struct Revision *r = revision(v);
@@ -192,7 +192,11 @@ MirchBsim4 *mirch_bsim4_build(int v, int pmos, double w, double l, double temp_c
     static unsigned long serial;
     while (atomic_flag_test_and_set(&lock)) {}
     snprintf(d->name, sizeof d->name, "m%020lu", ++serial);
+    // b4set checks the front end's job list inside this setup lock.
+    JOB job = {.JOBname = "Noise Analysis"};
+    if (noise) no_jobs.jobs = &job;
     int failed = r->setup(d, pmos, w, l, model, nmodel, instance, ninstance);
+    no_jobs.jobs = NULL;
     atomic_flag_clear(&lock);
     if (failed) {
         mirch_bsim4_destroy(d);
@@ -200,6 +204,20 @@ MirchBsim4 *mirch_bsim4_build(int v, int pmos, double w, double l, double temp_c
     }
     return d;
 }
+
+MirchBsim4 *mirch_bsim4_build(int v, int pmos, double w, double l, double temp_c,
+                              const MirchBsim4Param *model, int nmodel,
+                              const MirchBsim4Param *instance, int ninstance) {
+    return build(0, v, pmos, w, l, temp_c, model, nmodel, instance, ninstance);
+}
+
+MirchBsim4 *mirch_bsim4_build_noise(int v, int pmos, double w, double l, double temp_c,
+                                    const MirchBsim4Param *model, int nmodel,
+                                    const MirchBsim4Param *instance, int ninstance) {
+    return build(1, v, pmos, w, l, temp_c, model, nmodel, instance, ninstance);
+}
+
+int mirch_bsim4_needs_noise_contacts(const MirchBsim4 *d) { return d->needs_contacts; }
 
 MirchBsim4 *mirch_bsim4_create(int pmos, double w, double l, double temp_c,
                                double vth0, double u0) {
@@ -313,6 +331,86 @@ int mirch_bsim4_eval(MirchBsim4 *d, const double v[4], double i[4],
         q[j] = e->q[j];
         memcpy(g[j], e->g[j], sizeof g[j]);
         memcpy(c[j], e->c[j], sizeof c[j]);
+    }
+    return 0;
+}
+
+// N_OPEN and integration are left to Mirch. The model is called only
+// with N_CALC, N_DENS, delFreq=0 and a per-source summary buffer.
+void *trealloc(const void *p, size_t n) { return realloc((void *)p, n); }
+double Nintegrate(double density, double log_density, double previous, Ndata *data) { return NAN; }
+
+static MirchBsim4Source *capture(CKTcircuit *ckt, double *density, int p, int n) {
+    static const char *names[MIRCH_BSIM_NOISE_MAX] = {
+        "rd", "rs", "rg", "rbps", "rbpd", "rbpb", "rbsb", "rbdb",
+        "id", "1overf", "igs", "igd", "igb", "corl"
+    };
+    MirchBsim4 *d = (MirchBsim4 *)ckt;
+    if (!d->first_density) d->first_density = density;
+    int slot = (int)(density - d->first_density);
+    MirchBsim4Source *source = &d->capture[slot];
+    *source = (MirchBsim4Source){.name=names[slot], .p=p-1, .n=n-1};
+    return source;
+}
+
+void NevalSrc(double *density, double *ln_density, CKTcircuit *ckt, int type,
+              int p, int n, double param) {
+    capture(ckt, density, p, n);
+    // Set transfer gain to unity. For N_GAIN the model multiplies this
+    // by its own flicker law before returning the density summary.
+    switch (type) {
+    case THERMNOISE: *density = 4 * CONSTboltz * ckt->CKTtemp * param; break;
+    case SHOTNOISE: *density = 2 * CHARGE * fabs(param); break;
+    case N_GAIN: *density = 1; break;
+    default: *density = NAN;
+    }
+    if (ln_density) *ln_density = log(fmax(*density, N_MINLOG));
+}
+
+void NevalSrc2(double *density, double *ln_density, CKTcircuit *ckt, int type,
+               int p, int n, double g1, int p2, int n2, double g2, double phase) {
+    MirchBsim4Source *s = capture(ckt, density, p, n);
+    s->pair = 1;
+    s->p2 = p2-1;
+    s->n2 = n2-1;
+    s->g1 = g1;
+    s->g2 = g2;
+    s->phase = phase;
+    *density = type == THERMNOISE ? 4 * CONSTboltz * ckt->CKTtemp : NAN;
+    *ln_density = log(fmax(*density, N_MINLOG));
+}
+
+int mirch_bsim4_noise(MirchBsim4 *d, const double *v, double hz,
+                      MirchBsim4Source sources[MIRCH_BSIM_NOISE_MAX]) {
+    if (!d || !v || !sources || d->needs_contacts || !(hz > 0 && isfinite(hz))) return 1;
+    // A cache hit would return the correct charges and slopes but leave
+    // the evaluator's internal noise variables at a different bias.
+    MirchBsim4Eval scratch;
+    MirchBsim4Point point;
+    for (int i = 0; i < d->nodes; ++i) if (!isfinite(v[i])) return 1;
+    memcpy(d->v + 1, v, d->nodes * sizeof(double));
+    memset(d->matrix, 0, sizeof d->matrix);
+    memset(d->rhs, 0, sizeof d->rhs);
+    if (d->rev->load(d, &scratch, &point)) return 1;
+
+    memset(sources, 0, sizeof(*sources) * MIRCH_BSIM_NOISE_MAX);
+    double result[MIRCH_BSIM_NOISE_MAX + 1], total = 0;
+    Ndata data = {.freq=hz, .prtSummary=1, .outpVector=result};
+    NOISEAN job = {.NstartFreq=hz};
+    d->circuit.CKTcurJob = (JOB *)&job;
+    d->capture = sources;
+    d->first_density = NULL;
+    int error = d->rev->noise(N_DENS, N_CALC, d->model, &d->circuit, &data, &total);
+    d->capture = NULL;
+    d->first_density = NULL;
+    d->circuit.CKTcurJob = NULL;
+    if (error || data.outNumber != d->rev->sources + 1) return 1;
+    for (int i = 0; i < d->rev->sources; ++i) {
+        MirchBsim4Source *s = sources + i;
+        s->psd = result[i];
+        if (!s->name && s->psd != 0) return 1;
+        if (!(isfinite(s->psd) && s->psd >= 0 && isfinite(s->g1) && s->g1 >= 0 &&
+              isfinite(s->g2) && s->g2 >= 0 && isfinite(s->phase))) return 1;
     }
     return 0;
 }

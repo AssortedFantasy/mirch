@@ -88,6 +88,26 @@ double Source::at(double t, double dc) const {
     return args[0];
 }
 
+long double Source::right_slope(double t) const {
+    if (wave == Wave::DC) return 0;
+    if (wave == Wave::Sin) return sin_slope(t);
+    auto slope = [](double a, double b, double left, double right) {
+        return (static_cast<long double>(b)-a)/(right-left);
+    };
+    if (wave == Wave::PWL) {
+        const size_t i = upper(args,t);
+        if (!i || i == args.size()) return 0;
+        return slope(args[i-1],args[i+1],args[i-2],args[i]);
+    }
+    if (wave != Wave::Pulse)
+        throw Error("E_HB_DRIVE", "TONE and MIX require harmonic balance.");
+    if (t < args[2]) return 0;
+    const auto [begin,high,down,low,end] = corners(args,t);
+    if (t < high) return slope(args[0],args[1],begin,high);
+    if (t >= down && t < low) return slope(args[1],args[0],down,low);
+    return 0;
+}
+
 double Source::next(double t) const {
     if (wave == Wave::DC || wave == Wave::Sin) return infinity;
     if (wave == Wave::Tone || wave == Wave::Mix)

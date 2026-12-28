@@ -52,9 +52,17 @@ def joined():
         yield g, sum(k for a, k in batch)
 
 
-def deck(g, single):
+def deck(g, single, biased=False):
     lines = [f"Iin{i} 0 x{i} 0 ac {i+1}" for i in range(1 if single else len(g))]
+    if biased:
+        # Zero DC drive fixes all drains at 0. Each MOS channel then
+        # supplies kp*(Vgate-Vto)=2 S on the diagonal at the solved bias.
+        lines += ["Vgate gate 0 1", ".model nm nmos (vto=.5 kp=4)"]
     for i, row in enumerate(g):
+        if biased:
+            lines.append(f"M{i} x{i} gate 0 0 nm w=1u l=1u")
+            row = list(row)
+            row[i] -= 2
         lines.append(f"C{i} x{i} 0 1")
         lines.extend(f"G{i}_{j} x{i} 0 x{j} 0 {v}" for j, v in enumerate(row) if v)
     return "\n".join([*lines, ".ac freq=.001", ".measure r v(x0) mag", ".end", ""])
@@ -71,8 +79,8 @@ def run(exe, path, requests):
 def check(exe, baseline, drive, path):
     expected = []
     single = drive == "first"
-    for index, (g, count) in enumerate(joined() if drive == "blocks" else family()):
-        (path / f"{index}.cir").write_text(deck(g, single))
+    for index, (g, count) in enumerate(joined() if drive.endswith("blocks") else family()):
+        (path / f"{index}.cir").write_text(deck(g, single, drive.startswith("biased")))
         expected.append((len(g), count))
     requests = "".join(f"{i} {i}.cir\n" for i in range(len(expected)))
     answers = run(exe, path, requests)
@@ -102,5 +110,5 @@ if __name__ == "__main__":
     parser.add_argument("--baseline", type=Path, help="also check unchanged formal results")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        for drive in ("all", "first", "blocks"):
+        for drive in ("all", "first", "blocks", "biased", "biased_blocks"):
             check(args.mirch, args.baseline, drive, Path(tmp))

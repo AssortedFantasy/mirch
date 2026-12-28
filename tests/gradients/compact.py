@@ -25,10 +25,10 @@ def run(args, text, *options, fail=False, edit=()):
     return json.loads(p.stdout)
 
 
-def ngspice(args, path, name, value, step):
-    # Bind a fresh device card and integrate on an independent Gear grid.
+def ngspice_wave(args, path, circuit, analysis, name, value):
+    # Modify one field of the source text, then bind a fresh device card.
     key, field = name.split(".")
-    lines = DECK.partition(".tran")[0].splitlines()
+    lines = circuit.splitlines()
     for i, line in enumerate(lines):
         words = line.split()
         if words[0] != key:
@@ -42,8 +42,7 @@ def ngspice(args, path, name, value, step):
     circuit = "\n".join(lines).replace("M2 ", "N2 ").replace("nmos (level=111", "bsimcmg_111 (type=1")
     (path/"ng.cir").write_text(f"""mixed feedback
 {circuit}
-.options method=gear maxord=2 reltol=1e-6 vntol=1e-8 abstol=1e-12 chgtol=1e-21 klu
-.tran {step} 600p 0 {step}
+{analysis}
 .control
 pre_osdi ./model.osdi
 set numdgt=17
@@ -60,7 +59,14 @@ wrdata wave.dat v(out) v(col) i(vs)
                           env=dict(os.environ, OMP_NUM_THREADS="1"))
     if proc.returncode or not data.exists() or "warning" in proc.stderr.lower():
         raise ValueError(proc.stderr[:500] + proc.stdout[:500])
-    wave = [tuple(map(float,row.split())) for row in data.read_text().splitlines()]
+    return [tuple(map(float,row.split())) for row in data.read_text().splitlines()]
+
+
+def ngspice(args, path, name, value, step):
+    # Integrate on an independent Gear grid.
+    analysis = f""".options method=gear maxord=2 reltol=1e-6 vntol=1e-8 abstol=1e-12 chgtol=1e-21 klu
+.tran {step} 600p 0 {step}"""
+    wave = ngspice_wave(args, path, DECK.partition(".tran")[0], analysis, name, value)
     if wave[0][0] != 0 or not math.isclose(wave[-1][0],600e-12):
         raise ValueError("incomplete external transient")
     def sample(t):
@@ -93,13 +99,62 @@ def verify(args, path):
         assert g["value"] == r["value"]
         assert all(g["derivatives"][k] == v for k,v in r["derivatives"].items())
 
+    # One trajectory and the same reverse factors for dimension and
+    # threshold partials. Compare the latter to separately stepped solves.
+    both = run(args,DECK,"sensitivity","--json","--compact-geometry","--delvto")
+    assert both["numerical_delvto"] == ["M1.delvto", "M2.delvto"]
+    assert both["reverse_factors"] == full["reverse_factors"]
+    for field in both["numerical_delvto"]:
+        h = .0002
+        lo,hi = [run(args,DECK,"--generic",edit=(f"{field}={x}",))["results"] for x in (-h,h)]
+        for name, observation in both["results"].items():
+            actual = observation["derivatives"][field]
+            ref = (hi[name]["value"]-lo[name]["value"])/(2*h)
+            assert math.isclose(actual,ref,rel_tol=.0005), (field,name,actual,ref)
+
     # An automatic bin cut may swap the device card on opposite sides.
     # Keep ordinary RLC gradients, refuse a fixed-card geometry derivative.
     cut = DECK.replace(".model planar nmos (", ".model planar.1 nmos (wmin=470n wmax=2u lmin=1n lmax=1u ")
     cut += ".model planar.2 nmos (level=54 wmin=1n wmax=470n lmin=1n lmax=1u vth0=.6)\n"
     assert set(gradient(cut)["parameters"]) == PASSIVES
+    fixed = run(args,cut,"sensitivity","--json","--delvto")
+    assert fixed["numerical_delvto"] == both["numerical_delvto"]
+    assert not fixed["numerical_geometry"]
     bad = gradient(cut,geometry=True,fail=True)
     assert bad["error"]["code"] == "E_SENSITIVITY" and "results" not in bad
+
+    assert "M1.w" in bad["error"]["message"] and "bin boundary" in bad["error"]["message"]
+    # Interior and pinned references agree with the unbinned trajectory.
+    interior = cut.replace("470n lmin", "450n lmin").replace("wmin=470n", "wmin=450n")
+    for source in (interior, interior.replace("0 planar w=", "0 planar.1 w=")):
+        assert gradient(source, geometry=True)["results"] == full["results"]
+
+    # Reverse declaration order under ngspice47 gives the first card
+    # priority to just below 471 nm. It spans the printed 470 nm edge.
+    first = ".model ch.1 nmos level=54 wmin=100n wmax=470n lmin=100n lmax=1u vth0=.4"
+    second = ".model ch.2 nmos level=54 wmin=470n wmax=2u lmin=100n lmax=1u vth0=.6"
+    rule = ".bins ch ngspice47"
+    device = "M1 d d 0 0 ch w=470n l=180n"
+    def probe(*lines, failure=None):
+        text = "\n".join(["Vd d 0 .9", *lines, ".op", ".measure id i(Vd)", ""])
+        r = gradient(text, geometry=True, fail=bool(failure))
+        if failure:
+            assert r["error"]["code"] == "E_SENSITIVITY" and failure in r["error"]["message"], r
+            assert "results" not in r
+        else:
+            return r["results"]
+    selected = probe(rule, second, first, device)
+    assert selected == probe(first.replace("wmax=470n","wmax=1u"), device.replace("ch ", "ch.1 "))
+    assert selected != probe(rule, first, second, device)
+    probe(rule, second, first, device.replace("470n", "470.98n"), failure="bin boundary")
+    probe(first, device.replace("470n", "100n"), failure="no geometry bin")
+    probe(first, device.replace("ch ", "ch.1 "), failure="wmax")
+    # Guard before reusing a setup prepared for an automatic reference.
+    probe(rule, second, first, device, device.replace("M1", "M2").replace("ch ", "ch.1 "),
+          failure="M2.w")
+    # Even the finer plus step jumps over this narrow overlap.
+    sliver = second.replace("470n", "440.001n").replace("2u", "440.002n")
+    probe(first, sliver, device.replace("470n", "440n"), failure="overlapping geometry bins")
 
     # The same compact model and geometry at different biases may share
     # setup. Derivative coordinates and local currents stay independent.
@@ -207,6 +262,170 @@ M1 d g 0 0 core w=600n l=180n
             assert math.isclose(row["adjoint"],row["0.1p"],rel_tol=.002), row
 
 
+def check_reversal(args, path):
+    """Narrow the bias stencil at the intrinsic drain, including hidden contacts."""
+    model = ".model n nmos (level=54 version=4.8.3 vth0=.32 u0=.05 rsh=15)\n"
+    (path/"card.inc").write_text(model)
+    deck = path/"bias.mi"
+    for squares in (0, 1):
+        deck.write_text(f"""models cards from "card.inc"
+net d, g
+drain = V(d, 0, 1uV, ac=1V)
+gate = V(g, 0, 1V)
+dut = MOS(d=d, g=g, s=0, b=0, model=cards.n, w=1.1um, l=180nm, nrd={squares}, nrs={squares})
+tone = ac(freq=1GHz)
+re = real(tone.i(drain.p))
+im = imag(tone.i(drain.p))
+""")
+        for v in (-1e-6, 1e-6):
+            cmd = [args.mirch, "sensitivity", "--json", "--wrt", "drain.value", deck, f"drain.value={v}V"]
+            g = json.loads(subprocess.check_output(cmd, timeout=15))["results"]
+            h = 1e-7
+            raw = [subprocess.check_output(
+                [args.mirch, "--generic", deck, f"drain.value={v+s*h}V"], timeout=15)
+                for s in (-1,1)]
+            a, b = [json.loads(x)["results"] for x in raw]
+            for name in ("re", "im"):
+                dy = g[name]["derivatives"]["drain.value"]
+                ref = (b[name]["value"]-a[name]["value"])/(2*h)
+                assert math.isclose(dy, ref, rel_tol=2e-6), (squares, v, name, dy, ref)
+
+
+def check_compact_crossover(args, divider):
+    text = divider.replace("bias 1k", "bias 800").replace(
+        "Rload vdd d 5k", "Rload vdd d 12k\nCload d 0 200f"
+    ).replace("v(d)", "v(0,d)")
+    def crossover(*edit):
+        # Independent forward solves bracket |return ratio| = 1.
+        lo, hi = 1e8, 4e8
+        def forward(f):
+            return run(args, text, "--generic", edit=(*edit, f"ac.freq={f:.17g}"))["results"]
+        assert forward(lo)["mag"]["value"] > 1 > forward(hi)["mag"]["value"]
+        for _ in range(38):
+            f = (lo+hi)*.5
+            point = forward(f)
+            if point["mag"]["value"] > 1:
+                lo = f
+            else:
+                hi = f
+        return f, 180+point["ph"]["value"]
+
+    f, margin = crossover()
+    g = run(args, text, "sensitivity", "--json", "--compact-geometry", "--delvto",
+            edit=(f"ac.freq={f:.17g}",))
+    mag, ph = g["results"]["mag"], g["results"]["ph"]
+    assert math.isclose(mag["value"], 1, abs_tol=1e-10)
+    assert math.isclose(ph["value"]+180, margin, abs_tol=1e-10)
+    for key, h in [("M1.w", 2e-10), ("M1.delvto", 1e-5)]:
+        nominal = g["parameters"][key]
+        df = -mag["derivatives"][key]/mag["frequency_derivative"]
+        fixed = ph["derivatives"][key]
+        moving = fixed + ph["frequency_derivative"]*df
+        a, b = [crossover(f"{key}={nominal+s*h:.17g}") for s in (-1,1)]
+        assert math.isclose(df, (b[0]-a[0])/(2*h), rel_tol=2e-5)
+        assert math.isclose(moving, (b[1]-a[1])/(2*h), rel_tol=2e-5)
+        if key == "M1.w":
+            assert fixed*moving < 0
+
+
+def ngspice_ac(args, path, deck, name, value, freq):
+    f = value if name == "ac.freq" else freq
+    analysis = f""".options reltol=1e-9 vntol=1e-10 abstol=1e-15 klu
+.ac lin 1 {f:.17g} {f:.17g}"""
+    row, = ngspice_wave(args, path, deck.partition(".ac ")[0], analysis, name, value)
+    actual, ro, io, rc, ic, _, supply = row
+    assert math.isclose(actual, f)
+    return dict(mag=math.hypot(ro-rc, io-ic), phase=math.degrees(math.atan2(io-ic, ro-rc)),
+                supply=supply, out=ro)
+
+
+def check_compact_ac(args, path):
+    """Include hidden nodes, nonzero source potential, and a differential AC output."""
+    text = DECK.partition(".tran")[0].replace(
+        "Vg gate 0 pwl(0 .31 100p .31 280p .95 800p .95)", "Vg gate 0 .55 ac 1"
+    ).replace("M2 col gate 0 0 ", "Rsource fin_source 0 1k\nM2 col gate fin_source 0 ")
+    text += """.ac freq=170Meg
+.measure mag v(out,col) mag
+.measure phase v(out,col) phase
+.measure supply i(Vs) imag
+.measure out v(out) real
+"""
+
+    def gradient(deck, *options, fail=False):
+        return run(args, deck, "sensitivity", "--json", *options, fail=fail)
+
+    def compare(deck, freq, external=False):
+        full = gradient(deck, "--compact-geometry")
+        plain = gradient(deck)
+        assert full["reverse_factors"] == plain["reverse_factors"] == 2
+        assert full["reverse_solves"] == plain["reverse_solves"]
+        for name, r in plain["results"].items():
+            assert r["value"] == full["results"][name]["value"]
+            for field, x in r["derivatives"].items():
+                assert full["results"][name]["derivatives"][field] == x
+        # Cold, independently re-elaborated operating point and forward
+        # phasor on both sides of every perturbation.
+        for field, nominal in {**full["parameters"], "ac.freq": freq}.items():
+            h = 1e-4
+            a, b = [run(args, deck, "--generic", edit=(f"{field}={nominal*(1+s*h):.17g}",))
+                    for s in (-1, 1)]
+            if external:
+                lo, hi = [ngspice_ac(args, path, deck, field, nominal*(1+s*h), freq) for s in (-1,1)]
+            for name, r in full["results"].items():
+                dy = r["frequency_derivative"] if field == "ac.freq" else r["derivatives"][field]
+                ref = (b["results"][name]["value"] - a["results"][name]["value"])/(2*h)
+                assert math.isclose(nominal*dy, ref, rel_tol=.0002, abs_tol=1e-9*abs(r["value"])), (
+                    field, name, nominal*dy, ref)
+                if external:
+                    ref = (hi[name] - lo[name])/(2*h)
+                    assert math.isclose(nominal*dy, ref, rel_tol=.0002), (field, name, nominal*dy, ref)
+        return full
+
+    mixed = compare(text, 170e6, external=args.ngspice)
+    assert set(mixed["parameters"]) == PASSIVES | GEOMETRY | {"Rsource.r"}
+    assert mixed["derivative_scope"]["numerical_compact_bias"]
+    shift = gradient(text, "--delvto")
+    assert set(shift["numerical_delvto"]) == {"M1.delvto", "M2.delvto"}
+    for field in shift["numerical_delvto"]:
+        a, b = [run(args, text, "--generic", edit=(f"{field}={s*1e-5}",)) for s in (-1,1)]
+        for name, r in shift["results"].items():
+            ref = (b["results"][name]["value"] - a["results"][name]["value"])/2e-5
+            assert math.isclose(r["derivatives"][field], ref, rel_tol=.0002), (name, field, ref)
+
+    # No AC current in R1 or R2. Their entire influence comes through
+    # the bias dependence of the MOS current and charge Jacobians.
+    divider = """Vcc vdd 0 1.2
+R1 vdd bias 1k
+R2 bias 0 1k
+E1 gate source bias 0 1
+Vin source 0 0 ac 1
+Rload vdd d 5k
+M1 d gate 0 0 n w=1u l=150n
+.model n nmos(level=54 vth0=.42 version=4.8.3)
+.ac freq=100Meg
+.measure mag v(d) mag
+.measure ph v(d) phase
+"""
+    check_compact_crossover(args,divider)
+    g = compare(divider, 1e8)["results"]["mag"]["derivatives"]
+    assert g["R1.r"] == -g["R2.r"] and g["R1.r"] < -.002
+
+    # Exact zero drain bias, with a perturbation that reverses Vds.
+    kink = """Vp high 0 .3
+Vn low 0 -.3
+Rp high drain 1k
+Rm low drain 1k
+Vin gate 0 .8 ac 1
+M1 drain gate 0 0 n w=1u l=150n
+.model n nmos(level=54 vth0=.42 version=4.8.3)
+.ac freq=100Meg
+.measure r v(drain) real
+"""
+    bad = gradient(kink, fail=True)
+    assert bad["error"]["code"] == "E_SENSITIVITY" and "results" not in bad
+    assert "compact AC" in bad["error"]["message"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mirch", type=Path)
@@ -218,6 +437,8 @@ def main():
         path = Path(tmp)
         (path/"model.osdi").symlink_to(args.model)
         verify(args,path)
+        check_compact_ac(args, path)
+        check_reversal(args, path)
 
 
 if __name__ == "__main__":

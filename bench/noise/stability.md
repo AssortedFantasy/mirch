@@ -51,7 +51,7 @@ def accept(row):
             row.get("stability", {}).get("status") == "stable")
 ```
 
-| `stability.status` | Meaning for the whole linear circuit |
+| `stability.status` | Meaning for the whole small-signal circuit |
 |---|---|
 | `stable` | Every finite mode decays. A uniquely solvable static network has zero finite modes. |
 | `unstable` | At least one mode grows exponentially. |
@@ -64,16 +64,18 @@ from the drive or probes. An unstable network can still have a stable
 individual transfer. Counts include multiplicities. Missing counts are
 unresolved. `equilibrium=zero` identifies the zero state,
 `dc_at_t0` the unique DC solution holding independent sources at their
-time-zero values, and `unchecked` an unverified operating point. The
-linear derivatives are independent of the DC values. Thermal sample
-differences use source-free fluctuations (`source_free`).
+time-zero values in a linear circuit, and `unchecked` an unverified
+operating point. With `linearized_dc` the verdict applies to the
+Jacobians at the bias used by the solve. Another bias can give a different
+answer. Thermal sample differences use source-free fluctuations
+(`source_free`).
 
 Spectral noise lists `stationary_small_signal` and
 `independent_noise_sources` in `assumptions`. Thermal sample differences
 assume thermal equilibrium. Internal stability alone leaves source laws,
 independence, integration accuracy, ideal white-noise bandwidth and
-linear operating range to check. The CLI still refuses missing
-semiconductor noise laws. In C++, see `NoiseReport::stability` and
+linear operating range to check. Stability can be checked by AC even
+when a device has no noise law. In C++, see `NoiseReport::stability` and
 [`equilibrium_stability(circuit)`](../../src/stability.hpp).
 
 ## How the check works
@@ -123,15 +125,90 @@ zero along the positive real axis. This proves a growing pole without
 giving a count. The interval test stops after 128 powers. A shared
 work limit bounds determinant and power iterations across blocks.
 
+## At a nonlinear operating point
+
+`linearized_routh` uses the full current and stored-charge derivatives of
+the AC or noise analysis, including private unknowns, mutual flux and
+current-controlled sources. It retains voltage source currents that
+enter other equations. Each diagonal block uses the same Routh test
+with a sparse determinant. Choose rows introducing few live columns
+and discard a partial permutation as soon as it passes the last possible
+row for a missing column. This keeps algebraic rows in the calculation
+without inverting the storage matrix.
+
+A pair of equal and opposite charge derivatives in the same column
+contributes along a difference of two rows. Give every unmatched term
+an edge to ground. The incidence rank bounds the polynomial degree
+even for nonsymmetric storage. In particular a BJT with collector,
+base and emitter resistances can have three private nodes but only two
+junction charges. Stamp each junction with exact paired returns.
+Rounding the terminal derivatives separately can create a third pole
+with an enormous growth rate.
+
+Alongside each coefficient, sum the absolute products before cancellation.
+A bound on the number of additions and multiplications per product
+encloses roundoff in both sums and one binary64 step per nonzero
+derivative, with exact charge dependencies retained. Unsafe exponent
+ranges, subnormal inputs, uncertain degree or uncertain Routh pivots
+can give `unknown`. This bound covers arithmetic on the supplied derivatives.
+It does not enclose the error in solving for the bias or in device physics.
+A block may have at most 64 unknowns. Dense blocks can exhaust the work
+limit earlier.
+
+[Replay the checks](../../tests/stability/check.py) with
+`python3 tools/test.py stability bench/stability`. At base `e989348`,
+a disconnected MOS drain gave `unknown`. With the change, the hidden
+rate goes from +10⁶ to −2 × 10⁶ per second as the gate rises from 0 to
+2 V. Both visible gains remain 0.846733 V/V at 100 kHz. The 13-stage
+ring has two growing modes at 1.2 mS and gives `unknown` at the predicted
+boundary of 1 mS / cos(π/13). The generated `biased` and `biased_blocks`
+cases supply 2 S of each prescribed diagonal through a MOS transistor
+at zero drain bias. All 210 mode counts matched. Their formal AC results
+were unchanged from the base executable.
+
 The active paths require extended IEEE arithmetic. All paths stop above
-65,536 original unknowns or devices. Nonlinear devices, coupled inductors, delay lines,
-compact cascades and synchronized replicas return `unknown`. The result
+65,536 original unknowns or devices. Delay lines, compact cascades and
+synchronized replicas return `unknown`. The result
 covers finite homogeneous modes with consistent initial data. It gives
 no bound on transient amplification, impulsive responses to arbitrary
 inputs, settling time or nonlinear startup. At `feedback=-.5m` the
 nominal conductances cancel. The coefficient enclosure includes zero,
 so the verdict is `unknown`. An isolated ideal LC pair and a passive RC
 zero mode have separate regression tests for `marginal`.
+
+## Is the symmetric SRAM bias attracting?
+
+[One 6T cell](../../tests/stability/retention.cir) with its word line
+low and both bit lines high can solve at equal storage voltages. With
+a verified [ASAP7 all-corners kit](../../docs/pdk.md), run
+
+```sh
+python3 tests/stability/retention.py out/process/asap7-corners
+```
+
+In the first determinant calculation the leading degree was unresolved. The CMG terminal
+derivatives nearly cancel in a charge sum. Two strict coefficient signs
+still prove exponential growth, since real linear and conjugate quadratic
+factors with roots in the closed left half-plane have coefficients of
+one sign. With this change the verdict is `unstable`. Both counts remain
+unresolved.
+
+Check the verdict by giving the bit a tiny kick in either direction.
+If the differential admittance at 1 GHz is approximately G + jωC, the
+early growth rate should be −G/C = ω Re(Z)/Im(Z). After a 0.2 ps
+triangular ±1 nA pulse, measure the logarithmic change in the node
+difference from 1 to 5 ps. Both signs with 50 fs and 5 fs step caps
+gave the following rounded rates in inverse seconds.
+
+| Corner | Supply | AC estimate | Nonlinear transient |
+|---|---:|---:|---:|
+| TT | 0.70 V | 4.68665 × 10¹¹ | 4.68665 × 10¹¹ |
+| SS | 0.63 V | 2.39814 × 10¹¹ | 2.39814 × 10¹¹ |
+| FF | 0.77 V | 7.21054 × 10¹¹ | 7.21054 × 10¹¹ |
+
+This checks a local growth prediction with the same device model.
+It leaves the retained bit after a [four-cell read](../asap7/SRAM.md)
+to a separate experiment.
 
 ## How weak a return can matter?
 

@@ -139,6 +139,76 @@ test checks the sign of each width-induced delay change and requires
 agreement within 2 fs. These comparisons test the adapter and solvers
 using shared BSIM4v5 equations. They establish no silicon accuracy.
 
+## Does the cheaper two-stage OTA survive mismatch?
+
+Use the filled SKY130 cache above. [The host study](ota.py) generates
+eight-transistor Miller amplifiers with a 2 pF load, then ranks four
+sizes at TT (27 °C, 1.80 V), SS (85 °C, 1.62 V) and FF (0 °C, 1.98 V).
+The optional first command leaves editable decks in a new directory.
+
+```sh
+python3 bench/pdk/ota.py --cache "$cache" --emit out/ota
+python3 bench/pdk/ota.py --cache "$cache" --mirch "$m" --ngspice "$NGSPICE" > out/ota.json
+```
+
+The three rankings change one requirement at a time. Cost is TT power
+in µW plus 2.5 times drawn gate area in µm² plus 15 times Miller capacitance
+in pF. The area omits contacts and routing. The ±8 mV source shifts one
+input gate. It represents a deterministic input offset, with no assumption
+about the probability of process mismatch.
+
+| Ranking | Required at all three corners | Lowest cost among the four |
+| --- | --- | --- |
+| `screened` | DC error ≤12 mV at 0 and ±8 mV offset. At zero offset require ≥25 MHz unity gain, ≤0.5 dB closed-loop peak, ≥5 mV M5 saturation margin and ≤90 ns settling both ways. | `trim`, 164.67 |
+| `margin` | Also check M5 at ±8 mV | `wide`, 168.49 |
+| `absolute` | Also settle a rising step at +8 mV within 4 mV of the original target | None |
+
+Why does the ranking change? Lowering the input moves the common source
+of the differential pair toward ground. At SS the 15.2 µA design's
+M5 drain voltage minus VDSAT falls from +5.884 mV to −0.135 mV at −8 mV
+offset. Widening M5 and its diode-connected reference from 2.634 to
+3.2 µm while keeping the second-stage sink twice as wide restores
++12.458 mV. Yet a follower also passes an input offset to its output.
+At +8 mV, even the wider design ends near 1.10944 V at SS.
+
+The 0.7 ↔ 1.1 V steps start at 5 ns, last 2 ns and must stay in the
+absolute ±4 mV band through 140 ns. At TT, `trim` takes 8.28/20.37 ns
+to traverse 20–80% on rise/fall, but 20.77/89.90 ns to settle.
+The minimum on the falling edge is **0.476 V**. `settling_s: null`
+records a solved waveform ending outside the band. Failed solves and
+uncertain events block ranking and exit nonzero.
+
+The 5,856 cases include 36 bias solves, 36 strict transients and
+5,784 streamed AC points. The open-loop sweep uses DC feedback through
+an inductor. Both AC grids sample 40 intervals per decade from 1 kHz
+to 1 GHz, so narrow peaks between samples can escape detection.
+The ngspice 47 check uses pinned X wrappers and independently measures
+each transient at 50 and 25 ps maximum steps. Its input pulse includes
+the offset directly and the feedback is a wire. This removes an ideal
+source chain that could stop ngspice at 7 ns on the TT falling step.
+Mirch retains both sources at `rtol=1e-5 atol=1e-7 maxstep=.5n`.
+The largest differences from the finer trace were 0.136 ps for settling
+and 0.397 µV for extrema. Run without `--ngspice` for exploration only
+(`verified: false`). The scripts keep all generated cards local.
+
+### Can a higher phase at today's crossover give less phase margin?
+
+Append `--adjoint` to the second command. The study refines the single
+sampled downward unity crossing of `trim`, then differentiates the gain
+condition to move the evaluation frequency. For gain magnitude A,
+frequency f and edit p, `df/dp = −(∂A/∂p)/(∂A/∂f)`. Add the phase slope
+times this shift to the fixed-frequency derivative. Both input MOS
+widths move together, so the host sums the two device partials.
+
+At SS, make the input pair 1% wider and add 0.05% Miller capacitance.
+The fixed-frequency prediction is **+0.00815°** at 25.1063 MHz. Accounting
+for the higher unity frequency predicts **−0.01416°** in phase margin.
+Fresh raw wrappers gave **−0.01391°**. The sign also reverses at TT and FF.
+The check additionally refinds the crossing after centered log edits
+of ±0.001 and ±0.0005 to each parameter separately. These derivatives
+are local to the selected bins. This open-loop AC screen alone cannot
+establish closed-loop stability.
+
 ## Source and scope
 
 [The converter](skyfamily.py) verifies [existing](files.sha256) and

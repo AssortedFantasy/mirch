@@ -1,6 +1,9 @@
 #include "probe.hpp"
+#include "switches.hpp"
 #include "simulate.hpp"
 #include "analysis.hpp"
+#include "ac_ports.hpp"
+#include "stability.hpp"
 #include "meter.hpp"
 #include "storage.hpp"
 #include "dc.hpp"
@@ -42,10 +45,24 @@ static bool trajectories(const Circuit& c, const Request& request, Results& out,
 }
 
 static Results local(const Circuit& c, const Request& flags, Stats& stats) {
+    if (has_switches(c)) {
+        if (!flags.races.empty() || flags.strategy == Strategy::StageCharge)
+            throw Error("E_SWITCH", "Discrete switches require an ordinary sampled trajectory.");
+        if (c.opt.analysis == Analysis::Op) {
+            Switches switches(c);
+            DCNodes dc;
+            Vec x = switches.start(stats,&dc);
+            stats.method = "op";
+            return measure_bias(switches.network,stats,x,dc);
+        }
+        if (c.opt.analysis != Analysis::Tran)
+            throw Error("E_SWITCH", "Discrete switches need .op or .tran.");
+        return integrate(c,flags,stats,false,true);
+    }
     if (flags.strategy == Strategy::StageCharge) {
-        if (c.opt.analysis != Analysis::Tran || c.prebias || !c.nodeset.empty() || has_line(c) ||
+        if (c.opt.analysis != Analysis::Tran || c.prebias || has_line(c) ||
             !flags.trace.empty() || !flags.races.empty())
-            throw Error("E_OPTION","--stage-charge requires a transient without prebias, nodeset, lines, traces or races.");
+            throw Error("E_OPTION","--stage-charge requires a transient without prebias, lines, traces or races.");
         return stage_charge(c,stats);
     }
     // A timestamp of the last valid entry needs evidence through the
@@ -75,8 +92,16 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
             throw Error("E_RACE", "This circuit does not support local timing refinement.");
         return out;
     }
+    if (c.opt.analysis == Analysis::DC)
+        throw Error("E_ANALYSIS", "Use dc_sweep for a series of operating points.");
     if (c.opt.analysis == Analysis::HB) return periodic(c, stats);
-    if (c.opt.analysis == Analysis::AC) return ac(c, stats, generic);
+    if (c.opt.analysis == Analysis::AC) {
+        AcSweep sweep;
+        auto result = sweep.solve(c,stats,generic);
+        if (flags.stability)
+            *flags.stability = equilibrium_stability(c,sweep.factor ? &sweep.derivatives : nullptr);
+        return result;
+    }
     const bool delayed = has_line(c);
     if (c.opt.analysis == Analysis::Op) {
         stats.method = "op";
@@ -118,6 +143,14 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
 
 Results simulate(const Circuit& c, const Request& request, RunStats& stats) {
     Results out;
+    if (c.opt.bdf) {
+        if (has_switches(c)) throw Error("E_OPTION","method=bdf does not support latched switches.");
+        if (c.opt.analysis != Analysis::Tran || has_line(c) || request.specialized() ||
+            request.profile || !request.races.empty())
+            throw Error("E_OPTION", "method=bdf needs a direct transient run without delayed lines, "
+                        "specialized solvers, profiling or local races.");
+        return integrate(c,request,stats,false,true);
+    }
     if (!c.prebias && c.nodeset.empty() && !has_device_current(c) && request.strategy == Strategy::Auto &&
         request.trace.empty() && request.races.empty()
         && c.opt.analysis == Analysis::Tran && independent(c, [&](const Circuit& part, Stats& work) {

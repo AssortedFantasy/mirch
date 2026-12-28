@@ -1,5 +1,6 @@
 #include "compiled_plan.hpp"
 #include "stamp.hpp"
+#include "vswitch.hpp"
 #include "dc.hpp"
 #include "dc_balance.hpp"
 #include "magnetics.hpp"
@@ -52,7 +53,8 @@ void resolve_physics_pins(const Device& d, std::vector<int>& pins_out) {
         } else if (port.is_internal) {
             pins_out.push_back(d.physics_start >= 0 ? d.physics_start + int_idx++ : -1);
         } else {
-            pins_out.push_back(ext_idx < 4 ? d.pin[ext_idx++] : -1);
+            pins_out.push_back(ext_idx < 4 ? d.pin[ext_idx] : d.physics->extra_pins.at(ext_idx - 4));
+            ++ext_idx;
         }
     }
 }
@@ -577,6 +579,8 @@ struct CompiledPlan::Impl {
             if ((d.kind == Kind::C || d.kind == Kind::L) && d.source.wave != Wave::DC)
                 throw Error("E_MODEL", d.name + " requires time-dependent storage stamping");
             switch (d.kind) {
+            case Kind::Switch:
+                throw Error("E_SWITCH", d.name + " requires a switched operating point or transient.");
             case Kind::T:
                 throw Error("E_LINE", d.origin + " " + d.name + " requires delayed line analysis.");
             case Kind::R:
@@ -1438,10 +1442,11 @@ void stamp_physics_device(const Device& d, double temp_c, const Vec& x, double t
         int port = kernel.live_var_to_port[lv];
         double v = get(x,pins[port]);
         if (parent >= 0 && pins[port] == parent) v = x[d.physics_start];
-        // A case has only thermal ports. Other devices on this refined
-        // path have two electrical pins and can use a local reference.
-        else if (wide && &model != &thermal_case_model() && port < 2)
-            v = port ? 0.0 : wide->drop(pins[0],pins[1]);
+        // Each V(a,b) occupies its own consecutive port pair. Take
+        // differences before rounding. Preserve branch current inputs.
+        else if (wide && &model != &thermal_case_model() && !model.ports[port].is_branch &&
+                 (port < 2 || data->behavior || continuous_switch(d)))
+            v = port % 2 ? 0.0 : wide->drop(pins[port],pins[port+1]);
         ws.vars[static_cast<size_t>(lv) * kSimdTileWidth] = v;
     }
     execute_tile(batch, 0, 1, time, ws, SimdBackend::Scalar);

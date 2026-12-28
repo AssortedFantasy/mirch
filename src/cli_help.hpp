@@ -18,7 +18,7 @@ Ask another question
   bias              operating point and terminal currents
   sensitivity       how an edit affects a measurement
   compare           compare designs under refinement
-  ports             scattering matrices and Touchstone export
+  ports             scattering matrices, Touchstone input and export
   noise             spectra and differences between timed samples
   fault, tolerance  resistor faults and ranges
   disturb, skew     voltage excursions and launch timing
@@ -39,6 +39,8 @@ inline constexpr auto methods = R"(Only one solver preference can be requested.
   --memory     integrate charge on MOS storage nodes
   --extract    reduce a passive network
 Unsupported structures can fall back. Use --explain to see the method.
+For projected charge BDF, append tran.method=bdf after a transient deck.
+This selects BDF explicitly. Use tran.method=auto for the usual dispatch.
 With --generic, --profile reports SDIRK wall time and error test counts.
 With --logic, --race first,second refines two named crossing measurements.
 )";
@@ -77,6 +79,8 @@ Expect about 693 ns. Add R1.r=2k after the lone dash to double it.
 Line one is part of the circuit. Use --legacy for a SPICE title.
 For ngspice syntax, start with mirch import DECK to see what translates.
 Add --ask 'current i(V1) at=1u' to see negative current into the source.
+For a DC sweep, omit ic=0 and replace the analysis and measurement with
+.dc V1 0 1 0.1 and .measure sample v(out) on separate lines.
 See docs/native.md for devices, initial conditions and measurements.
 )";
 
@@ -153,9 +157,11 @@ Use --experiment-only for settings, observations, imports and DC voltages.
 )";
 
 inline constexpr auto sensitivity = R"(mirch sensitivity DECK [NAME=VALUE ...] [--experiment NAME] [--wrt NAME]
-                       [--compact-geometry] [--json]
+                       [--compact-geometry] [--delvto] [--json]
 
 Use --wrt on a .mi input to follow a named edit through dependent quantities.
+Use --delvto for signed per-instance MOS threshold shifts in volts.
+This leaves compact W/L fixed unless you also pass --compact-geometry.
 Check changes near a threshold or model boundary with finite edits.
 See bench/gradients/README.md for the supported measurements and checks.
 )";

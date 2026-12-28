@@ -91,8 +91,54 @@ C1 a 0 1m
 .tran to=.25u
 .measure charge i(V1) integral
 """
-for observed in ("", ".measure mid i(V1) at=.125u\n"):
-    assert math.isclose(values(run(load + observed))["charge"], -1e-3/(2*math.pi*1e6), rel_tol=1e-5)
+offset_load = load.replace("V1 a 0 .2", "V1 x 0 0\nVos a x .2")
+for circuit in (load, offset_load):
+    for method in ("--generic", "--stage-charge"):
+        for observed in ("", ".measure mid i(V1) at=.125u\n"):
+            got = values(run(circuit + observed, method=method))
+            assert math.isclose(got["charge"], -1e-3/(2*math.pi*1e6), rel_tol=1e-5), got
+            if observed:
+                assert math.isclose(got["mid"], -1e-3/math.sqrt(2), rel_tol=1e-5), got
+
+# A sample of the offset source alone should retain the same protection.
+sample_only = offset_load.split(".measure")[0] + ".measure at i(Vos) at=.133u\n"
+got = values(run(sample_only, method="--generic"))
+assert math.isclose(got["at"], -1e-3*math.sin(2*math.pi*.133), rel_tol=1e-5), got
+
+# A series offset with a reversed zero-volt sensor. In the absence
+# of taps all three currents agree up to sign. Charge is the integral
+# of 1 pF / sqrt(1 - Vbe / .75) from -.2 V to zero.
+series = """Vdrive v 0 pulse(-.3 -.1 5n 2n 2n 10n 50n)
+Voffset b x .1
+Vsense v x 0
+Q1 0 b 0 stage
+.model stage npn (is=1e-30 cje=1p vje=.75 mje=.5 fc=.6)
+.tran to=7.5n maxstep=.5n rtol=1e-5 atol=1e-7 maxsteps=1000
+.measure mid i(Vdrive) at=6n
+.measure through i(Vsense) at=6n
+.measure at_load i(Voffset) at=6n
+.measure charge i(Vdrive) integral
+"""
+reversed_source = series.replace("v 0 pulse(-.3 -.1", "0 v pulse(.3 .1").replace("Vsense v x", "Vsense x v")
+expected = -1e-4 / math.sqrt(1+.1/.75)
+q = -1.5e-12 * (math.sqrt(1+.2/.75)-1)
+for deck, sign in ((series, 1), (reversed_source, -1)):
+    for method in ("--generic", "--stage-charge"):
+        got = values(run(deck, method=method))
+        assert math.isclose(got["at_load"], expected, rel_tol=2e-4), got
+        assert math.isclose(got["mid"], sign*got["at_load"], rel_tol=1e-12), got
+        assert math.isclose(got["through"], -got["mid"], rel_tol=1e-12), got
+        charge_limit = 1e-12 if method == "--stage-charge" else 2e-4
+        assert math.isclose(got["charge"], sign*q, rel_tol=charge_limit), got
+
+# A current tap breaks the series equivalence. The large charge at a
+# must never let the solver undersample the independent current at x.
+tapped = load.replace("V1 a 0 .2", "V1 x 0 0\nVos a x .2").replace("I1 a 0", "I1 x 0")
+for method in ("--generic", "--stage-charge"):
+    got = values(run(tapped + ".measure mid i(V1) at=.125u\n", method=method))
+    assert math.isclose(got["charge"], -1e-3/(2*math.pi*1e6), rel_tol=1e-5), got
+    assert math.isclose(got["mid"], -1e-3/math.sqrt(2), rel_tol=1e-5), got
+
 
 # Checked experiments use the same charge for derived energy and live edits.
 deck = root/"examples/filter.mi"

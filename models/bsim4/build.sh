@@ -35,7 +35,7 @@ for number in 8 5 6 7; do
     if [ "$number" = 8 ]; then revision=; fi
     dev=$src/spicelib/devices/bsim4$revision
     compile "revision$revision" "$here/revision.c" -DMIRCH_BSIM_REV="$number"
-    for f in "" par mpar set temp check geo mdel ld acld; do
+    for f in "" par mpar set temp check geo mdel ld acld noi; do
         unit=b4$revision$f
         compile "$unit" "$dev/$unit.c"
     done

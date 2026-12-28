@@ -4,6 +4,7 @@
 #include "ac_ports.hpp"
 #include "bipolar.hpp"
 #include "compiled_plan.hpp"
+#include "compact_ac.hpp"
 #include "dc.hpp"
 #include "diode.hpp"
 #include "experiment_gradient.hpp"
@@ -51,7 +52,7 @@ bool is_nonlinear_device(const Device& d) {
 
 bool has_nonlinear_storage_device(const Device& d) {
     return d.kind == Kind::NPN || d.kind == Kind::PNP || d.kind == Kind::Physics ||
-           ((d.kind == Kind::NMOS || d.kind == Kind::PMOS) && d.model.level == 2 && d.physics);
+           ((d.kind == Kind::NMOS || d.kind == Kind::PMOS) && d.model.level != 1);
 }
 
 long double comp_val(const Vec& v, const Vec& tail, int k, int part) {
@@ -117,6 +118,8 @@ struct LineSlot {
 // adjoint, plus direct AC and DC W/L terms. Shares refined DC terminal drops
 // with level1_bias.hpp and uses compensated AC/adjoint terminal differences.
 struct Level1Ac {
+    double d_dc_shift = 0; // signed threshold derivative of DC drain current
+    long double direct_shift = 0; // direct AC gradient at fixed operating point
     double i_dc = 0;        // signed drain current into physical drain pin
     long double i_ac_r = 0; // linear AC channel current into active drain (real)
     long double i_ac_i = 0; // linear AC channel current into active drain (imag)
@@ -124,10 +127,16 @@ struct Level1Ac {
     int active_source = -1;
 };
 
+struct Level1Kink {
+    Vec rhs;
+    const Device* device;
+    long double direct_shift;
+};
+
 Level1Ac eval_level1_ac(const Device& d, const Vec& x_dc, const DCNodes* wide,
                         const Vec& lam_ac, const Vec& lam_tail,
                         const Vec& x_ac, const Vec& x_tail, Vec* dc_rhs,
-                        vector<Vec>* kink_rhss = nullptr) {
+                        vector<Level1Kink>* kink_rhss = nullptr) {
     Level1Ac res;
     const auto [drain, gate, source, body] = d.pin;
     if (drain == source) return res;
@@ -160,6 +169,9 @@ Level1Ac eval_level1_ac(const Device& d, const Vec& x_dc, const DCNodes* wide,
                          double b1_v, double b2_v) {
         const long double lr = comp_diff(lam_ac, lam_tail, a, s, 0);
         const long double li = comp_diff(lam_ac, lam_tail, a, s, 1);
+        // A signed VTO increment acts like the opposite gate increment.
+        // Keep the direct term separate even when the gate is tied.
+        long double direct = 0;
         auto push = [&](long double u, long double dxd, long double dxo, long double dxsb) {
             if (!u) return;
             const long double d_vd = idd_v * dxd + iod_v * dxo;
@@ -167,16 +179,18 @@ Level1Ac eval_level1_ac(const Device& d, const Vec& x_dc, const DCNodes* wide,
             const long double d_vsb = -b1_v * d_vg - io_v * b2_v * dxsb;
             const long double scale = sign * u;
             if (a >= 0) target[a] -= static_cast<double>(scale * d_vd);
+            direct += scale * d_vg;
             if (gate >= 0) target[gate] -= static_cast<double>(scale * d_vg);
             if (body >= 0) target[body] += static_cast<double>(scale * d_vsb);
             if (s >= 0) target[s] -= static_cast<double>(scale * (-d_vd - d_vg + d_vsb));
         };
         push(lr, dxd_r, dxo_r, dxsb_r);
         push(li, dxd_i, dxo_i, dxsb_i);
+        return direct;
     };
-    auto record_kink = [&](Vec&& krhs) {
-        if (std::any_of(krhs.begin(), krhs.end(), [](double val) { return val != 0.0; }))
-            kink_rhss->push_back(std::move(krhs));
+    auto record_kink = [&](Vec&& krhs, long double direct = 0) {
+        if (direct || std::any_of(krhs.begin(), krhs.end(), [](double val) { return val != 0.0; }))
+            kink_rhss->push_back({std::move(krhs),&d,direct});
     };
 
     if (over == 0) {
@@ -184,11 +198,10 @@ Level1Ac eval_level1_ac(const Device& d, const Vec& x_dc, const DCNodes* wide,
         // vanish, but d(gm)/d(over) (or d(gds)/d(over) at vd = 0) jumps across over = 0.
         if (dc_rhs && kink_rhss) {
             Vec krhs(dc_rhs->size(), 0.0);
-            if (vd > 0)
-                push_hess(krhs, 0.0, beta * (1.0 + m.lambda * vd), 0.0, 0.0, b1, 0.0);
-            else
-                push_hess(krhs, 0.0, 0.0, beta, -beta, b1, 0.0);
-            record_kink(std::move(krhs));
+            auto direct = vd > 0
+                ? push_hess(krhs, 0.0, beta * (1.0 + m.lambda * vd), 0.0, 0.0, b1, 0.0)
+                : push_hess(krhs, 0.0, 0.0, beta, -beta, b1, 0.0);
+            record_kink(std::move(krhs),direct);
         }
         return res;
     }
@@ -213,19 +226,20 @@ Level1Ac eval_level1_ac(const Device& d, const Vec& x_dc, const DCNodes* wide,
         iod = m.lambda * beta * over;
         idd = 0.0;
     }
+    res.d_dc_shift = rev ? io : -io;
     res.i_dc = sign * (rev ? -1.0 : 1.0) * id_mag;
     res.i_ac_r = id * dxd_r + io * dxo_r;
     res.i_ac_i = id * dxd_i + io * dxo_i;
 
     if (dc_rhs) {
-        push_hess(*dc_rhs, io, ioo, iod, idd, b1, b2);
+        res.direct_shift = push_hess(*dc_rhs, io, ioo, iod, idd, b1, b2);
         if (kink_rhss) {
             // Pinch-off boundary (vd == over > 0): second derivatives jump by +/- beta*(1+lambda*vd).
             if (vd == over) {
                 Vec krhs(dc_rhs->size(), 0.0);
                 const double jump = beta * mod;
-                push_hess(krhs, 0.0, jump, -jump, jump, b1, 0.0);
-                record_kink(std::move(krhs));
+                auto direct = push_hess(krhs, 0.0, jump, -jump, jump, b1, 0.0);
+                record_kink(std::move(krhs),direct);
             }
             // For signed v = Vds, swapping the active source changes the
             // reverse overdrive by -(1+b1)*v to first order. Thus the v²
@@ -428,6 +442,8 @@ struct AcDesign {
     };
     vector<Part> parts;
     vector<PhysicsAc> physics;
+    vector<detail::CompactAc> compact;
+    std::map<const Device*,size_t> shift_col; // Level 1, signed volts
     vector<bool> physics_emit;
     vector<bool> is_log;
     std::map<size_t, size_t> inductor_col; // device index -> column in parameters
@@ -439,7 +455,7 @@ struct AcDesign {
     bool has_nl_storage = false;
     size_t unknowns = 0;
 
-    AcDesign(const Circuit& c, bool compact_geometry, const CheckedEdit* edit) {
+    AcDesign(const Circuit& c, bool compact_geometry, const CheckedEdit* edit, bool delvto) {
         check(c.cascades.empty(), "Expected explicit devices for AC sensitivity.");
         check(!c.queries.empty(), "Request at least one measurement.");
         for (const auto& q : c.queries) {
@@ -449,6 +465,7 @@ struct AcDesign {
                   q.metric == Metric::Mag || q.metric == Metric::Phase,
                   q.name + " needs real, imag, mag or phase in AC sensitivity.");
         }
+        bool any_geometry = false, any_shift = false;
         for (size_t idx = 0; idx < c.devices.size(); ++idx) {
             const auto& d = c.devices[idx];
             if (moving_storage(d))
@@ -477,6 +494,7 @@ struct AcDesign {
                 physics.emplace_back(d, data, c.opt.temp_c, first, dc_rhs);
                 physics_emit.push_back(emit);
             };
+            const bool shift = delvto && (!edit || edit->fields.contains(d.name+".delvto"));
             switch (d.kind) {
             case Kind::R:
                 if (d.name.starts_with("r(")) continue;
@@ -505,17 +523,41 @@ struct AcDesign {
                 parts.push_back({&d, first, false});
                 break;
             case Kind::NMOS: case Kind::PMOS:
+                if (shift) {
+                    check(!c.has_parallel, "Threshold sensitivity requires explicit independent devices.");
+                    check(d.model.level != 2, d.name + " has no delvto on this model.");
+                    any_shift = true;
+                }
                 if (d.model.level == 2 && d.physics && d.physics->model) {
                     ir_fields(*d.physics, true, true);
                     continue;
                 }
                 if (d.model.level != 1) {
-                    throw Error("E_SENSITIVITY",
-                                d.name + ": AC sensitivity for BSIM4/OSDI compact models is not yet supported "
-                                "(requires validated second-order bias-shift partials).");
+                    auto& device = compact.emplace_back(d);
+                    using Field = detail::Geometry::Field;
+                    auto append = [&](Field field, const string& name, double nominal) {
+                        if (edit && !edit->fields.contains(d.name+"."+name)) return;
+                        check(!c.has_parallel, "Compact geometry requires explicit independent devices.");
+                        device.add(field,parameters.size());
+                        add(name,nominal);
+                        any_geometry = true;
+                    };
+                    if (compact_geometry) {
+                        if (d.model.level == 54) append(Field::Width,"w",d.w);
+                        append(Field::Length,"l",d.l);
+                    }
+                    if (shift) {
+                        device.add(Field::Delvto,parameters.size());
+                        add("delvto",d.delvto,false);
+                    }
+                    continue;
                 }
                 add("w", d.w);
                 add("l", d.l);
+                if (shift) {
+                    shift_col.emplace(&d,parameters.size());
+                    add("delvto",d.delvto,false);
+                }
                 parts.push_back({&d, first, false});
                 break;
             case Kind::Physics:
@@ -560,10 +602,12 @@ struct AcDesign {
                 throw Error("E_SENSITIVITY", "Unsupported device " + d.name);
             }
         }
-        if (compact_geometry)
+        check(!delvto || any_shift,"No MOS threshold shift to differentiate. Omit --delvto.");
+        if (compact_geometry && !any_geometry)
             throw Error("E_SENSITIVITY", "No compact MOS geometry to differentiate. Omit --compact-geometry.");
         check(edit || !parameters.empty(),
-              "No independent R, L, C, K, T or level 1 geometry.");
+              "No independent R, L, C, K, T or level 1 geometry. "
+              "Use --compact-geometry to request numerical compact MOS partials.");
         unknowns = c.names.size() + 2 * lines;
         if (unknowns > std::numeric_limits<int>::max() / 2)
             throw Error("E_AC_SIZE", "AC system exceeds the matrix index range");
@@ -578,7 +622,7 @@ struct AcSensitivityCache {
     const Circuit* circuit = nullptr;
     const Device* devices_data = nullptr;
     size_t devices_size = 0;
-    bool compact_geometry = false;
+    bool compact_geometry = false, threshold = false;
     AcDesign design;
     Vec x_dc;
     DCNodes wide;
@@ -593,9 +637,10 @@ struct AcSensitivityCache {
     std::unique_ptr<Linear> ac_factor = std::make_unique<Linear>();
     std::unique_ptr<Linear> ac_adj_factor = std::make_unique<Linear>();
 
-    AcSensitivityCache(const Circuit& c, bool compact_geo, const CheckedEdit* edit, Stats& forward_stats)
+    AcSensitivityCache(const Circuit& c, bool compact_geo, const CheckedEdit* edit, Stats& forward_stats,
+                       bool delvto)
         : circuit(&c), devices_data(c.devices.data()), devices_size(c.devices.size()),
-          compact_geometry(compact_geo), design(c, compact_geo, edit),
+          compact_geometry(compact_geo), threshold(delvto), design(c, compact_geo, edit, delvto),
           x_dc(c.size(), 0.0), dc_unknowns(c.size()) {
         if (design.coupled) check_winding_constraints(c);
 
@@ -644,6 +689,8 @@ struct AcSensitivityCache {
 
         const DCNodes* wide_ptr = wide.v.empty() ? nullptr : &wide;
         for (auto& p : design.physics) p.bind_state(x_dc, wide_ptr);
+        detail::Geometry::Cache geometry;
+        for (auto& p : design.compact) p.bind(c,x_dc,wide_ptr,geometry);
 
         // Separate nonlinear storage dq entries (BJT, Physics) so frequency
         // derivatives for C/L/K use compensated per-device formulas without
@@ -669,9 +716,9 @@ struct AcSensitivityCache {
         retain_ac_reciprocals(c, ac_sys);
     }
 
-    bool matches(const Circuit& c, bool compact_geo) const {
+    bool matches(const Circuit& c, bool compact_geo, bool delvto) const {
         return circuit == &c && devices_data == c.devices.data() &&
-               devices_size == c.devices.size() && compact_geometry == compact_geo;
+               devices_size == c.devices.size() && compact_geometry == compact_geo && threshold == delvto;
     }
 };
 
@@ -691,7 +738,10 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
     out.forward = init_forward;
     out.parameters = design.parameters;
     out.nominal = design.nominal;
-    if (edit) out.edit = *edit;
+    if (edit) {
+        out.edit = *edit;
+        if (!design.compact.empty()) out.compact_error.resize(c.queries.size());
+    }
     out.gradients.resize(c.queries.size());
     out.freq_gradients.assign(c.queries.size(), std::numeric_limits<double>::quiet_NaN());
 
@@ -830,6 +880,7 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
         }
 
         vector<long double> lgrad(out.nominal.size(), 0.0L);
+        vector<long double> error(design.compact.empty() ? 0 : out.nominal.size());
 
         // Helper to solve G_dc^T v = rhs with full contact-group reduction,
         // factorization reuse across queries/frequencies, and compensated tail.
@@ -895,7 +946,9 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
 
         // Helper to contract a DC adjoint vector (lam + tail) into a parameter
         // gradient vector (in log/linear coordinates matching design.parts).
-        auto accumulate_dc_params = [&](const Vec& lam, const Vec& tail, vector<long double>& target) {
+        auto accumulate_dc_params = [&](const Vec& lam, const Vec& tail, vector<long double>& target,
+                                        vector<long double>* discrepancy = nullptr) {
+            for (const auto& device : design.compact) device.project_dc(lam,tail,target,discrepancy);
             for (size_t k = 0; k < design.physics.size(); ++k)
                 if (design.physics_emit[k]) design.physics[k].dc_params(lam, tail, wide_ptr, target);
             for (const auto& [d, col, is_ac_amp] : design.parts) {
@@ -923,6 +976,8 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
                     break;
                 case Kind::NMOS: case Kind::PMOS: {
                     auto lv = eval_level1_ac(*d, cache.x_dc, wide_ptr, lam_ac, lam_tail, x_ac, x_tail, nullptr);
+                    if (auto it = design.shift_col.find(d); it != design.shift_col.end())
+                        target[it->second] -= comp_dc_diff(lam,tail,d->pin[0],d->pin[2]) * lv.d_dc_shift;
                     if (lv.i_dc != 0.0) {
                         long double term = comp_dc_diff(lam, tail, d->pin[0], d->pin[2]) * lv.i_dc;
                         target[col] -= term;
@@ -939,8 +994,9 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
         // Compute DC-bias-shift coupling RHS from all nonlinear devices, and
         // solve G^T lam_dc = dc_rhs when nonzero (reusing cached DC factor).
         Vec lam_dc, lam_dc_tail;
-        vector<Vec> kink_rhss;
+        vector<Level1Kink> kink_rhss;
         bool has_dc_adj = false;
+        Vec correction, split;
         if (design.has_nonlinear) {
             Vec dc_rhs(cache.dc_unknowns, 0.0);
             for (const auto& d : c.devices) {
@@ -966,9 +1022,12 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
                     break;
                 }
                 case Kind::NMOS: case Kind::PMOS:
-                    if (d.model.level == 1)
-                        eval_level1_ac(d, cache.x_dc, wide_ptr, lam_ac, lam_tail, x_ac, x_tail,
-                                       &dc_rhs, &kink_rhss);
+                    if (d.model.level == 1) {
+                        auto lv = eval_level1_ac(d, cache.x_dc, wide_ptr, lam_ac, lam_tail, x_ac, x_tail,
+                                                 &dc_rhs, &kink_rhss);
+                        if (auto it = design.shift_col.find(&d); it != design.shift_col.end())
+                            lgrad[it->second] += lv.direct_shift;
+                    }
                     break;
                 case Kind::NPN: case Kind::PNP:
                     bipolar_ac_hessian(d, cache.x_dc, lam_ac, x_ac, omega, dc_rhs,
@@ -981,6 +1040,12 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
             for (size_t k = 0; k < design.physics.size(); ++k)
                 design.physics[k].ac_contract(lam_ac, lam_tail, x_ac, x_tail, omega,
                                               &dc_rhs, lgrad, design.physics_emit[k]);
+            if (!design.compact.empty()) {
+                correction.resize(cache.dc_unknowns);
+                split.resize(cache.dc_unknowns);
+                for (const auto& device : design.compact)
+                    device.project_ac(lam_ac,lam_tail,x_ac,x_tail,omega,dc_rhs,correction,split,lgrad,error);
+            }
             has_dc_adj = std::any_of(dc_rhs.begin(), dc_rhs.end(), [](double val) { return val != 0.0; });
             if (has_dc_adj) {
                 lam_dc = std::move(dc_rhs);
@@ -992,7 +1057,18 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
                                               nullptr, lgrad, design.physics_emit[k]);
         }
 
-        if (has_dc_adj) accumulate_dc_params(lam_dc, lam_dc_tail, lgrad);
+        if (has_dc_adj) accumulate_dc_params(lam_dc, lam_dc_tail, lgrad, &error);
+
+        // Validate the bias stencil in the requested observations. A jump
+        // on a clamped gate cannot change the slope of a load resistor.
+        // Both error drives reuse the DC factor, independent of field count.
+        for (auto drive : {&correction,&split}) {
+            if (std::none_of(drive->begin(),drive->end(),[](double x) { return x != 0; })) continue;
+            Vec tail = solve_dc_adj(*drive);
+            vector<long double> projected(lgrad.size());
+            accumulate_dc_params(*drive,tail,projected);
+            for (size_t k=0; k<error.size(); ++k) error[k] += std::abs(projected[k]);
+        }
 
         // Direct AC parameter sensitivities and exact compensated d(phi)/df.
         auto wc_unit = [&](int r, int col) -> long double {
@@ -1117,6 +1193,25 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
         for (auto [r, col, qval] : cache.nl_dq)
             dphi_df -= two_pi * static_cast<long double>(qval) * wc_unit(r, col);
 
+        for (size_t k=0; k<error.size(); ++k) {
+            const auto& name = out.parameters[k];
+            if (edit) {
+                auto it = edit->fields.find(name);
+                if (it == edit->fields.end()) {
+                    auto dot = name.rfind('.');
+                    if (dot == string::npos) continue;
+                    it = edit->fields.find(name.substr(0,dot)+".value");
+                    if (it == edit->fields.end()) continue;
+                }
+                long double gain = std::abs(it->second)/(design.is_log[k] ? out.nominal[k] : 1);
+                out.fractional_gain = std::max(out.fractional_gain,gain);
+                out.compact_error[qi] += gain*error[k];
+            }
+            check(error[k] <= .002L*std::abs(lgrad[k]) + 1e-10L*std::abs(result.value),
+                  "Inconsistent compact AC derivatives for " + q.name + " with respect to " + name +
+                  ". Check for a model discontinuity or cancellation at this bias.");
+        }
+
         // Convert to SI units before kink verification so directions match physical units.
         vector<long double> grad_si(lgrad.size(), 0.0L);
         for (size_t k = 0; k < lgrad.size(); ++k)
@@ -1126,10 +1221,14 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
         // an active piecewise kink (distinct left/right AC derivatives).
         if (!kink_rhss.empty()) {
             bool crossed = false;
-            for (auto& krhs : kink_rhss) {
-                Vec ktail = solve_dc_adj(krhs);
+            for (auto& [krhs,device,direct] : kink_rhss) {
                 vector<long double> dgrad(out.nominal.size(), 0.0L);
-                accumulate_dc_params(krhs, ktail, dgrad);
+                if (std::any_of(krhs.begin(),krhs.end(),[](double x){ return x != 0; })) {
+                    Vec ktail = solve_dc_adj(krhs);
+                    accumulate_dc_params(krhs, ktail, dgrad);
+                }
+                if (auto it = design.shift_col.find(device); it != design.shift_col.end())
+                    dgrad[it->second] += direct;
                 for (size_t k = 0; k < dgrad.size(); ++k)
                     if (design.is_log[k]) dgrad[k] /= static_cast<long double>(out.nominal[k]);
                 if (!out.edit.name.empty()) {
@@ -1174,6 +1273,7 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
     }
 
     experiment.complete(out);
+    for (size_t i=0; i<c.queries.size(); ++i) out.check_projection(i,c.queries[i].name);
     return out;
 }
 
@@ -1182,25 +1282,23 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
 Sensitivity ac_sensitivity_cached(const Circuit& c, AcSensitivityCachePtr& cache,
                                   bool compact_geometry, const ExperimentLinks* links,
                                   const CheckedEdit* edit, bool delvto) {
-    check(!delvto, "AC threshold-shift sensitivity is unavailable.");
     // Only reuse cached DC bias/factor when there are no per-call edit bindings.
     const bool cacheable = (!links || links->empty()) && !edit;
     if (!cacheable) {
         Stats init_forward;
-        AcSensitivityCache fresh(c, compact_geometry, edit, init_forward);
+        AcSensitivityCache fresh(c, compact_geometry, edit, init_forward, delvto);
         return evaluate_ac_sensitivity(c, fresh, links, edit, init_forward);
     }
     Stats init_forward;
-    if (!cache || !cache->matches(c, compact_geometry))
-        cache.reset(new AcSensitivityCache(c, compact_geometry, nullptr, init_forward));
+    if (!cache || !cache->matches(c, compact_geometry, delvto))
+        cache.reset(new AcSensitivityCache(c, compact_geometry, nullptr, init_forward, delvto));
     return evaluate_ac_sensitivity(c, *cache, links, edit, init_forward);
 }
 
 Sensitivity ac_sensitivity(const Circuit& c, bool compact_geometry,
                            const ExperimentLinks* links, const CheckedEdit* edit, bool delvto) {
-    check(!delvto, "AC threshold-shift sensitivity is unavailable.");
     Stats init_forward;
-    AcSensitivityCache fresh(c, compact_geometry, edit, init_forward);
+    AcSensitivityCache fresh(c, compact_geometry, edit, init_forward, delvto);
     return evaluate_ac_sensitivity(c, fresh, links, edit, init_forward);
 }
 

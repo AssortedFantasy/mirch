@@ -42,6 +42,7 @@ def screen(candidates=CAPS, conditions=LOADS, requests=REQUESTS, checks=CHECKS, 
 def live():
     with study(FILTER, mirch=SOLVER, record=True) as base:
         report = screen().live(base)
+        assert screen().live(base, jobs=3, chunk_size=5) == report
         broken = screen(requests=dict(REQUESTS, idle=("conflict", {}))).live(base)
         tight = screen(checks=dict(CHECKS, gain=Limit(("tone", "gain"), "V", at_least=.8)),
                        requests=dict(REQUESTS, idle=("conflict", {}))).live(base)
@@ -131,6 +132,11 @@ drain = bias.i(power.p)
     plan = comparison(patches)
     with study(deck, mirch=SOLVER, record=True) as base:
         live = plan.live(base)
+        assert plan.live(base, jobs=2) == live
+        # Worker 2 starts with a section omitting used.inc. It must be
+        # able to restore that file later, exactly like the first worker.
+        direct = comparison({"n": {}, "d": patches["alternate"], "d2": patches["alternate"], "n2": {}})
+        assert direct.live(base, jobs=2) == direct.live(base)
         invalid = comparison({"new": {"kit.section": "extra"}}).live(base)
         invalid_dc = invalid["candidates"]["new"]["points"]["room"]["issues"]["dc"]
         assert invalid_dc["error"]["code"] == "E_SNAPSHOT"

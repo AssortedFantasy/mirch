@@ -1,6 +1,7 @@
 #include "meter.hpp"
 #include "probe.hpp"
 #include <cassert>
+#include <cmath>
 
 using namespace mirch;
 
@@ -69,6 +70,30 @@ int main() {
     tied.sample(1,{.7});
     r = tied.finish();
     assert(r[0].extremum_at == .5 && r[0].sampling[0].end == .5);
+
+    // Tiny symmetric ramps have a nonzero rectified current even when
+    // opposite endpoint values would cancel in a trapezoid.
+    c.queries.clear();
+    add(Metric::Integral);
+    Meter tiny(c);
+    tiny.sample(0,{-1e-12});
+    tiny.sample(1,{1e-12});
+    const double vt = 1.380649e-23/1.602176634e-19*300.15;
+    const double expected = 1e-14*std::pow(1e-12/vt,2)/6;
+    assert(std::abs(tiny.finish()[0].value/expected-1) < 1e-12);
+
+    // A reverse sweep wider than the exponential range. The sampled
+    // current rounds to -IS but no finite bias can reach that level.
+    add(Metric::Fall).level = -1e-14;
+    add(Metric::Fall).level = -.5e-14;
+    c.opt.atol = 1e-16;
+    Meter reverse(c);
+    reverse.sample(0,{0});
+    reverse.sample(1,{-32});
+    r = reverse.finish();
+    assert(std::abs(r[0].value/1e-14-(vt/32-1)) < 1e-14);
+    assert(r[1].status == "no_crossing_in_window");
+    assert(r[2].status == "ok" && std::abs(r[2].value-vt*std::log(2.)/32) < 1e-15);
 
     // An unresolved point current needs no interpolation for an
     // integral spanning the entire step. A cut through its voltage does.

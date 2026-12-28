@@ -113,6 +113,13 @@ void Feedback::locate_controls() {
                 // A branch current is outside the voltage graph. Project
                 // the two-terminal inductor onto its conductance path.
                 if (d.physics->model->num_branches()) conduct(p,n);
+                // Voltage source equations occupy a branch row. Even a
+                // locally flat clamp can transmit feedback after a crossing.
+                if (d.physics->behavior)
+                    for (int j=2; j<d.physics->model->num_external_ports(); ++j) {
+                        edge(pins[j],p);
+                        edge(pins[j],n);
+                    }
                 for (auto [r, col] : props.df_sparsity)
                     if (pins.at(col) < c.nodes && pins.at(r) < c.nodes)
                         edge(pins[col], pins[r]);
@@ -174,6 +181,11 @@ void Feedback::locate_controls() {
             guard(d.control,-1,false);
         if ((d.kind == Kind::G || d.kind == Kind::E) &&
             (same(u,p) || same(u,n) || same(v,p) || same(v,n))) guard(u,v,false);
+        if (d.physics && d.physics->behavior)
+            for (int j=2; j<d.physics->model->num_external_ports(); ++j) {
+                int control = d.physics->resolved_pins.at(j);
+                if (same(control,p) || same(control,n)) guard(control,-1,false);
+            }
         bool transistor = d.kind == Kind::NMOS || d.kind == Kind::PMOS ||
                           d.kind == Kind::NPN || d.kind == Kind::PNP;
         if (transistor && (same(n,p) || same(n,u))) {

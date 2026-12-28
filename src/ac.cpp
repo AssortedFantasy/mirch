@@ -107,7 +107,7 @@ bool idle_terminal(const Circuit& c, int i, Vec& v, Vec& low) {
 
 // At DC each ladder segment becomes its total series resistance.
 void linearize(const Circuit& c, const vector<Segment>& ports, size_t lines, Stats& stats,
-               System& s, Vec& differential) {
+               System& s, vector<AcSweep::ProbeLaw>& differential) {
     bool biased = std::any_of(c.devices.begin(), c.devices.end(), needs_bias);
     DCNodes wide;
     auto linearize_at = [&](const Circuit& network, const Vec& x) {
@@ -120,11 +120,17 @@ void linearize(const Circuit& c, const vector<Segment>& ports, size_t lines, Sta
         // to the original deck even if line stamps were filtered above.
         for (const auto& q : c.queries) if (q.device_current >= 0) {
             const auto& d = c.devices.at(q.device_current);
-            if (!voltage_cap(d)) continue;
+            if (!voltage_cap(d) && !continuous_switch(d)) continue;
             if (differential.empty()) differential.resize(c.devices.size());
-            int p = d.pin[0], n = d.pin[1];
-            double bias = wide.v.empty() ? get(x,p)-get(x,n) : wide.drop(p,n);
-            differential[q.device_current] = differential_cap(d,bias);
+            auto& law = differential[q.device_current];
+            auto drop = [&](int p, int n) { return wide.v.empty() ? get(x,p)-get(x,n) : wide.drop(p,n); };
+            double bias = drop(d.pin[0],d.pin[1]);
+            if (voltage_cap(d)) law.terminal = differential_cap(d,bias);
+            else {
+                double control = drop(d.pin[2],d.pin[3]);
+                law.terminal = vswitch_conductance(d,control);
+                law.control = vswitch_control_slope(d,control,law.terminal*bias);
+            }
         }
     };
     if (!lines && (!biased || ports.empty())) {
@@ -439,17 +445,24 @@ Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
         }
         // Subtract each voltage pair before adding weak responses and
         // low parts. A contact drop can be smaller than one voltage ulp.
-        auto v = difference(x,p,n);
-        if (!residual_drive.empty()) v += difference(residual_drive,p,n);
-        if (!weak.empty()) v += difference(weak,p,n);
-        if (!tail.empty()) v += difference(tail,p,n);
-        if (!residual_tail.empty()) v += difference(residual_tail,p,n);
-        if (!weak_tail.empty()) v += difference(weak_tail,p,n);
+        auto voltage = [&](int p, int n) {
+            auto v = difference(x,p,n);
+            if (!residual_drive.empty()) v += difference(residual_drive,p,n);
+            if (!weak.empty()) v += difference(weak,p,n);
+            if (!tail.empty()) v += difference(tail,p,n);
+            if (!residual_tail.empty()) v += difference(residual_tail,p,n);
+            if (!weak_tail.empty()) v += difference(weak_tail,p,n);
+            return v;
+        };
+        auto v = voltage(p,n);
         if (d) {
             if (d->kind == Kind::R) v /= d->value;
             else if (d->kind == Kind::G) v *= d->value;
-            else if (d->kind == Kind::C || voltage_cap(*d)) {
-                double cap = d->kind == Kind::C ? d->value : differential.at(q.device_current);
+            else if (continuous_switch(*d)) {
+                auto law = differential.at(q.device_current);
+                v = law.terminal*v + law.control*voltage(d->pin[2],d->pin[3]);
+            } else if (d->kind == Kind::C || voltage_cap(*d)) {
+                double cap = d->kind == Kind::C ? d->value : differential.at(q.device_current).terminal;
                 double b = (2 * std::numbers::pi) * c.opt.freq * cap;
                 v = {-b*v.imag(), b*v.real()};
             } else throw Error("E_PROBE", q.probe + " has no AC current law.");

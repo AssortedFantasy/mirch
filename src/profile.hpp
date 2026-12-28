@@ -17,6 +17,7 @@ struct TransientProfile {
     };
     Phase initial, device, linear;
 
+    long long osdi_predictions = 0;
     enum Test { Zero, State, Difference, Feedback, Body, Chord, Crossing };
     static constexpr std::array names{"zero","state","difference","feedback","body","chord","crossing"};
     using Counts = std::array<long long,names.size()>;

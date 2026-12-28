@@ -1,0 +1,38 @@
+#pragma once
+
+#include "analysis.hpp"
+#include "dc.hpp"
+
+namespace mirch {
+
+bool has_switches(const Circuit&);
+
+// One private circuit per solve. The smooth solver sees an ordinary
+// resistor, fixed through every Newton trial and every rejected step.
+// Only accepted event boundaries can change the latched states.
+class Switches {
+    struct Gate {
+        size_t index;
+        int p, n;
+        bool on;
+        double read(const Vec& x) const { return get(x,p)-get(x,n); }
+    };
+    vector<Gate> gates;
+    vector<size_t> departing;
+    void set(Gate&, bool);
+    bool settle(Vec&, double t, Stats&, DCNodes* dc, bool given);
+public:
+    Circuit network;
+    explicit Switches(const Circuit&);
+    Vec start(Stats&, DCNodes* dc = nullptr);
+
+    // Return a strictly earlier endpoint if this otherwise acceptable
+    // step crossed a switching surface. No state is changed by this test.
+    double boundary(const Vec& x, const Vec& first, const Vec& last, bool absolute,
+                    double t, double end);
+    bool update(Vec&, double t, Stats&);
+};
+
+void switched_transient(Switches&, const Sample&, Stats&, const Sample& jump,
+                        const UnresolvedSample&, struct TransientProfile*);
+} // namespace mirch

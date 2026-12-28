@@ -1,11 +1,12 @@
 #include "mi_elaborate.hpp"
+#include "bipolar.hpp"
 #include "error.hpp"
 #include "stamp.hpp"
 #include "magnetics.hpp"
 #include "mi_net_hint.hpp"
 #include "model_library.hpp"
 #include "physics_models.hpp"
-#include "threshold.hpp"
+#include "threshold_shift.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -16,8 +17,18 @@
 namespace mirch::mi {
 
 bool intrinsic(const string& type) {
-    static const std::set<string> names{"R","C","L","K","T","V","I","E","G","D","MOS","NMOS","PMOS"};
+    static const std::set<string> names{"R","C","L","K","T","V","I","E","G","D",
+                                        "MOS","NMOS","PMOS","BJT","NPN","PNP"};
     return names.contains(type);
+}
+
+bool model_declaration(const string& type, const vector<Arg>& args) {
+    if (type == "NMOS" || type == "PMOS") return true;
+    if (type != "NPN" && type != "PNP") return false;
+    // A wired NPN/PNP is one physical instance with a private card.
+    return std::none_of(args.begin(), args.end(), [](const Arg& arg) {
+        return arg.key == "c" || arg.key == "b" || arg.key == "e" || arg.key == "s";
+    });
 }
 
 namespace {
@@ -128,8 +139,16 @@ struct Card {
     SourceSpan source;
 };
 
-bool is_card(const string& type) {
-    return type == "NMOS" || type == "PMOS";
+Dimension bipolar_unit(std::string_view key) {
+    if (key == "is" || key == "ikf" || key == "ise" || key == "ikr" ||
+        key == "isc" || key == "itf" || key == "iss") return current_dim;
+    if (key == "vaf" || key == "var" || key == "vje" || key == "vtf" ||
+        key == "vjc" || key == "vjs" || key == "eg") return voltage_dim;
+    if (key == "rc" || key == "rb" || key == "re") return resistance_dim;
+    if (key == "cje" || key == "cjc" || key == "cjs") return capacitance_dim;
+    if (key == "tf" || key == "tr") return time_dim;
+    if (key == "tnom") return temperature_dim;
+    return scalar_dim;
 }
 
 // Foreign punctuation belongs to the card key. Render the selected model
@@ -197,7 +216,8 @@ struct Elaboration {
         std::array<string,2> names;
     };
     vector<Coupling> couplings;
-    std::shared_ptr<const DiodeCard> last_diode;
+    bool has_bipolar = false;
+    std::shared_ptr<const BasicCard> last_diode;
     std::map<string, const ModelImport*> libraries;
     std::map<string, std::pair<Quantity, SourceSpan>> overrides;
 
@@ -340,10 +360,37 @@ struct Elaboration {
         return v;
     }
 
+    Card bipolar_card(Scope& scope, const Call& call, Arguments& args) {
+        auto card = std::make_shared<Bipolar>();
+        for (auto [key, field] : bipolar_fields) {
+            const string name(key);
+            auto arg = args.take(name);
+            if (!arg) continue;
+            card.get()->*field = property(scope, args.path + "." + name, *arg, bipolar_unit(key),
+                                          key == "tnom" ? Kelvin : Any);
+            if (key == "subs" && std::abs(card->subs) != 1)
+                fail(arg->source, args.path + ".subs requires 1 (vertical) or -1 (lateral)", "E_RANGE");
+        }
+        args.finish();
+        try {
+            input::validate_bipolar(*card);
+        } catch (const Error& e) {
+            fail(call.source, args.path + "." + e.what(), e.code);
+        }
+        Model model;
+        model.name = args.path;
+        model.bipolar = std::move(card);
+        return {call.constructor == "NPN" ? Kind::NPN : Kind::PNP, std::move(model), call.source};
+    }
+
     void model(Scope& scope, const Call& call) {
         auto path = scope.prefix + call.name;
         if (call.array) fail(call.source, "model definitions cannot be arrays");
         Arguments args(call.source, path, call.args);
+        if (call.constructor == "NPN" || call.constructor == "PNP") {
+            cards.emplace(path, bipolar_card(scope, call, args));
+            return;
+        }
         Model m;
         m.name = path;
         m.vto = property(scope, path + ".vto", args.need("vto"), voltage_dim);
@@ -452,16 +499,25 @@ struct Elaboration {
     }
 
     void bind_model(Scope& scope, Device& d, Arguments& args, Occurrence& instance,
-                    const Expr& ref, bool mos) {
+                    const Expr& ref) {
+        const bool mos = instance.type == "MOS";
+        auto accepts = [&](Kind kind) {
+            if (mos) return kind == Kind::NMOS || kind == Kind::PMOS;
+            if (instance.type == "BJT") return kind == Kind::NPN || kind == Kind::PNP;
+            return kind == Kind::D;
+        };
         auto dot = ref.text.find('.');
         if (ref.kind != Expr::Kind::Name && ref.kind != Expr::Kind::ModelRef)
             fail(ref.source, d.name + " requires a model reference", "E_MODEL");
         if (dot == string::npos) {
             auto& env = scope.lookup(ref.text);
             auto it = cards.find(env.prefix + ref.text);
-            if (!mos || !env.names.contains(ref.text) || it == cards.end())
+            if (!env.names.contains(ref.text) || it == cards.end())
                 fail(ref.source, d.name + " expected a declared model or library.card", "E_MODEL");
-            geometry(scope, d, args, 1);
+            if (!accepts(it->second.kind))
+                fail(ref.source, ref.text + " at " + it->second.source.location() +
+                     " is incompatible with " + instance.type, "E_MODEL");
+            if (mos) geometry(scope, d, args, 1);
             instance.definition = it->second.source;
             d.kind = it->second.kind;
             d.model = it->second.model;
@@ -490,7 +546,7 @@ struct Elaboration {
             };
             if (mos) geometry(scope, d, args, select([&] { return library.level(name); }));
             auto card = select([&] { return library.resolve(name, d.w, d.l); });
-            if (mos ? card.kind != Kind::NMOS && card.kind != Kind::PMOS : card.kind != Kind::D)
+            if (!accepts(card.kind))
                 fail(ref.source, ref.text + " at " + card.origin + " is incompatible with " +
                      instance.type, "E_MODEL");
             instance.definition = SourceSpan{card.path, static_cast<size_t>(card.line), 1};
@@ -503,7 +559,7 @@ struct Elaboration {
             d.model.name = ns + "." + d.model.name;
             d.origin += " using " + instance.model + " from " + card.origin;
         }
-        if ((d.kind == Kind::NMOS || d.kind == Kind::PMOS) && !d.model.physics_model) {
+        if (supports_threshold_shift(d)) {
             auto path = d.name + ".delvto";
             if (auto a = args.take("delvto")) {
                 bind_threshold(d, property(scope, path, *a, voltage_dim));
@@ -519,10 +575,11 @@ struct Elaboration {
     void primitive(Scope& scope, const Call& call, const string& path, Occurrence& instance) {
         const auto& type = call.constructor;
         bool mos = type == "MOS", control = type == "E" || type == "G";
+        const bool bipolar = type == "BJT" || type == "NPN" || type == "PNP";
         vector<string> order;
         if (type == "K") order = {"l1", "l2", "k"};
         else if (type == "T") order = {"p1", "n1", "p2", "n2"};
-        else if (!mos && !control) {
+        else if (!mos && !control && !bipolar) {
             order = {"p", "n"};
             if (type != "D") order.push_back("value");
         }
@@ -553,7 +610,21 @@ struct Elaboration {
             d.td = property(scope, path + ".td", args.need("td"), time_dim, Positive);
         } else if (mos) {
             pin("d"); pin("g"); pin("s"); pin("b");
-            bind_model(scope, d, args, instance, args.need("model").expr, true);
+            bind_model(scope, d, args, instance, args.need("model").expr);
+        } else if (bipolar) {
+            pin("c"); pin("b"); pin("e");
+            if (args.fields.contains("s")) pin("s");
+            d.value = 1;
+            if (auto a = args.take("area"))
+                d.value = property(scope, path + ".area", *a, scalar_dim, Positive);
+            if (type == "BJT") {
+                bind_model(scope, d, args, instance, args.need("model").expr);
+            } else {
+                auto card = bipolar_card(scope, call, args);
+                d.kind = card.kind;
+                d.model = std::move(card.model);
+            }
+            has_bipolar = true;
         } else {
             pin("p"); pin("n");
             if (control) {
@@ -567,7 +638,7 @@ struct Elaboration {
             } else if (type == "D") {
                 d.kind = Kind::D;
                 if (auto a = args.take("model")) {
-                    bind_model(scope, d, args, instance, a->expr, false);
+                    bind_model(scope, d, args, instance, a->expr);
                 } else {
                     DiodeCard diode;
                     if (auto a = args.take("is"))
@@ -582,11 +653,11 @@ struct Elaboration {
                         diode.tnom = property(scope, path + ".tnom", *a, temperature_dim, Kelvin);
                     // Repeated anonymous cells often bind the very same
                     // card. A leaf override must split off its own copy.
-                    if (last_diode && diode == *last_diode)
-                        d.model.diode_card = last_diode;
+                    if (last_diode && diode == last_diode->diode)
+                        d.model.basic_card = last_diode;
                     else {
                         d.model.set_diode(diode);
-                        last_diode = d.model.diode_card;
+                        last_diode = d.model.basic_card;
                     }
                 }
             } else {
@@ -634,6 +705,9 @@ struct Elaboration {
             if (found == types.end() && name == "ports")
                 fail(call.source, "For S parameters, bind ac(freq=...) without an AC drive, then run "
                      "mirch ports FILE.mi --port in,0,50Ohm --port out,0,50Ohm", "E_ANALYSIS");
+            if (found == types.end() && name == "Q")
+                fail(call.source, "Use BJT(c=..., b=..., e=..., model=...) or specify polarity "
+                     "with NPN(c=..., b=..., e=...) or PNP(...)", "E_COMPONENT");
             if (found == types.end()) fail(call.source, "unknown component " + name, "E_COMPONENT");
             // Main-file components never capture the selected experiment's
             // additional declarations, even when instantiated there.
@@ -723,9 +797,10 @@ struct Elaboration {
             for (auto& a : *group) scope.declare(a.name, a.source);
         for (auto& call : body.instances) scope.declare(call.name, call.source);
         for (auto& [key, slot] : scope.slots) resolve(scope, key, slot);
-        for (auto& call : body.instances) if (is_card(call.constructor)) model(scope, call);
+        for (auto& call : body.instances)
+            if (model_declaration(call.constructor, call.args)) model(scope, call);
         for (auto& call : body.instances) {
-            if (is_card(call.constructor)) continue;
+            if (model_declaration(call.constructor, call.args)) continue;
             auto type = resolve_type(scope, call);
             for (int i = 0; i < call.count; ++i) {
                 string path = scope.prefix + call.name;
@@ -859,6 +934,7 @@ struct Elaboration {
             }
         }
         if (!couplings.empty()) validate_couplings(c);
+        if (has_bipolar) design.bipolar = input::bipolar_terminals(c);
         for (auto& d : c.devices) {
             if (d.kind == Kind::V || d.kind == Kind::L || d.kind == Kind::E) {
                 d.branch = c.size();
@@ -875,8 +951,17 @@ struct Elaboration {
 
 Quantity Design::lookup(const Name& name) const {
     auto it = parameters.find(name.text);
-    if (it == parameters.end()) fail(name.source, "unknown quantity " + name.text, "E_PARAM");
-    return it->second.value;
+    if (it != parameters.end()) return it->second.value;
+    // Experiment thresholds may refer to a shift before any host edit.
+    // Resolve an omitted default without materializing every MOS binding.
+    if (name.text.ends_with(".delvto")) {
+        auto device = devices.find(name.text.substr(0, name.text.rfind('.')));
+        if (device != devices.end()) {
+            const auto& d = circuit.devices.at(device->second);
+            if (supports_threshold_shift(d)) return {d.delvto, voltage_dim};
+        }
+    }
+    fail(name.source, "unknown quantity " + name.text, "E_PARAM");
 }
 
 Design elaborate(const Program& program, const Overrides& set, const string& wrt) {

@@ -25,8 +25,11 @@ struct DCNodes {
 };
 
 Vec transient_bias(const Circuit&, Stats&);
+// Frozen switch event with right-hand voltage-source slopes indexed by branch.
+Vec initial_with_rates(const Circuit&, Stats&, const Vec&);
 Vec op_refined(const Circuit&, Stats&, DCNodes&);
 void stamp_refined(const Circuit&, const Vec&, const DCNodes&, System&, Vec& currents);
 Results measure_op(const Circuit&, Stats&);
+Results measure_bias(const Circuit&, Stats&, const Vec&, const DCNodes&);
 
 } // namespace mirch
