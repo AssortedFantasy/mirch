@@ -133,11 +133,35 @@ declare `[Two-Port Data Order]`. Larger matrices use receiver rows.
 Noise records, mixed-mode order, information blocks and other parameter
 types are unsupported.
 
-Every sample must pass a coherent power check before the sweep starts.
+By default every sample must pass a coherent power check before the sweep starts.
 Mirch tests positive definiteness of `(1 + 1e-12)² I − SᴴS` by Cholesky
 factorization. The allowance accommodates roundoff at unit gain. A failed
 check returns `E_TOUCHSTONE_PASSIVITY` without clipping the data. Testing
 each column separately can miss gain from combining simultaneous drives.
+
+For a measured cable and an amplifier, choose the policy for each file
+separately. Place each option after its own `--network`.
+
+```sh
+out/mirch ports --network cable.s2p in,0,mid,0 --passivity-tol 1e-4 \
+    --network amp.s2p mid,0,out,0 --network-active \
+    --port in,0,50 --port out,0,50 --freq 1G
+```
+
+- `--passivity-tol EPS` requires the largest singular value of S to be
+  below `1 + EPS` at **every** sample. EPS is a finite decimal wave
+  amplitude allowance of at least `1e-12`. For example, rounding a 45°
+  through to `0.70711 + 0.70711j` adds about 4.55 parts per million
+  of gain. Use `5e-6` if that fits your measurement uncertainty.
+- `--network-active` removes the gain limit for that file. Use S data
+  measured at the intended bias. A successful frequency sweep does
+  not establish that the connected circuit is stable.
+
+Both options preserve the measured coefficients. Neither makes the data
+passive or relaxes the checks for transient fitting. In JSON, each
+`networks` entry reports `passivity` (`strict`, `tolerant` or `active`),
+`passivity_gain_tolerance` (null for active) and `samples_over_default`,
+the number of input matrices that failed the default check.
 
 Inside the measured band the solver linearly interpolates **complex S**
 in Hz. A convex combination preserves the wave gain bound. Outside it the

@@ -139,6 +139,64 @@ with tempfile.TemporaryDirectory() as tmp:
     # Refuse even when the requested sample itself is passive.
     cable.write_text("# Hz S RI\n0 .6 0 0 .6 .6 0 0 .6\n1 0 0 .5 0 .5 0 0 0\n")
     measure(*pinout, *tx, "--freq", "1", reject="E_TOUCHSTONE_PASSIVITY")
+    measure(*pinout, "--passivity-tol", "1e-3", *tx, "--freq", "1", reject="E_TOUCHSTONE_PASSIVITY")
+
+    # Five-digit rounding of a matched 45 degree through adds 4.55 ppm.
+    # Preserve the measured coefficient, including the small gain.
+    matched = [*tx, "--port", "rx,0,50"]
+    cable.write_text("# Hz S RI\n1 0 0 .70711 .70711 .70711 .70711 0 0\n2 0 0 1 0 1 0 0 0\n")
+    measure(*pinout, *matched, reject="E_TOUCHSTONE_PASSIVITY")
+    measure(*pinout, "--passivity-tol", "4e-6", *matched, reject="E_TOUCHSTONE_PASSIVITY")
+    for extra in [[], ["--generic"]]:
+        row = measure(*pinout, "--passivity-tol", "5e-6", *matched, *extra)
+        info, = row["networks"]
+        assert info["passivity"] == "tolerant" and info["passivity_gain_tolerance"] == 5e-6
+        assert info["samples_over_default"] == 1
+        z = .70711 + .70711j
+        check(row["points"][0], [[0, z], [z, 0]])
+
+    # Two identical complex columns give sigma_max = 2 * .50004.
+    cable.write_text("# Hz S RI\n1 .50004 0 0 .50004 .50004 0 0 .50004\n")
+    measure(*pinout, "--passivity-tol", "7e-5", *matched, reject="E_TOUCHSTONE_PASSIVITY")
+    measure(*pinout, "--passivity-tol", "9e-5", *matched)
+    for value in ["-1", "0", "nan", "inf", "1e-4dB", "1e-14", ""]:
+        measure(*pinout, "--passivity-tol", value, *tx, reject="E_OPTION")
+    for flags in [["--network-active"], ["--passivity-tol", "1e-4"]]:
+        measure(*flags, *pinout, *tx, reject="E_OPTION")
+        for first in [["--network-active"], ["--passivity-tol", "1e-4"]]:
+            measure(*pinout, *first, *flags, *tx, reject="E_OPTION")
+
+    # A unilateral gain stage followed by a matched 6 dB pad. Only
+    # the stage may be active, regardless of where it occurs in argv.
+    amp = Path(tmp)/"amp.s2p"
+    stage = ["--network", amp, "tx,0,mid,0"]
+    pad = ["--network", cable, "mid,0,rx,0"]
+    amp.write_text("# Hz S RI\n1 0 0 0 4 0 0 0 0\n")
+    cable.write_text("# Hz S RI\n1 0 0 .5 0 .5 0 0 0\n")
+    measure(*stage, *pad, "--network-active", *matched, reject="E_TOUCHSTONE_PASSIVITY")
+    row = measure(*stage, "--network-active", *pad, *matched)
+    check(row["points"][0], [[0, 0], [2j, 0]])
+    first, second = row["networks"]
+    assert first["passivity"] == "active" and first["passivity_gain_tolerance"] is None
+    assert second["passivity"] == "strict" and second["passivity_gain_tolerance"] == 1e-12
+    measure(*stage, "--network-active", *pad, *matched, "--freq", "2", reject="E_TOUCHSTONE_RANGE")
+    cable.write_text("# Hz S RI\n1 0 0 1.0001 0 1.0001 0 0 0\n")
+    measure(*stage, "--network-active", *pad, *matched, reject="E_TOUCHSTONE_PASSIVITY")
+    row = measure(*stage, "--network-active", *pad, "--passivity-tol", ".001", *matched)
+    check(row["points"][0], [[0, 0], [4.0004j, 0]])
+
+    # Nonzero reverse gain returns a signal through the AC load. The
+    # 75 ohm termination reflects 1/5 back to the matched output.
+    cable.write_text("# GHz S RI\n1 .1 0 0 4 .05 0 0 0\n")
+    row = measure(*fixture, "--network-active", deck="Rload rx 0 75\n.ac freq=1G\n")
+    check(row["points"][0], [[.1 + .05*4j/5]])
+    cable.write_text("# Hz S RI\n1 0 0 nan 0 0 0 0 0\n")
+    measure(*pinout, "--network-active", *matched, reject="E_TOUCHSTONE")
+    # Even finite active RI inputs can overflow after a 45 degree rotation.
+    huge = Path(tmp)/"huge.s1p"
+    huge.write_text("# Hz S RI\n0 1.7e308 1.7e308\n2 1.7e308 -1.7e308\n")
+    measure("--network", huge, "tx,0", "--network-active", "--network-delays", ".0625",
+            *tx, "--freq", "1", reject="E_TOUCHSTONE_RANGE")
 
     # v1 with four ports uses receiver-major order. Directions differ.
     bus = Path(tmp)/"bus.s4p"

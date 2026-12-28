@@ -8,6 +8,7 @@
 #include "analysis_cli.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -17,7 +18,8 @@
 namespace mirch {
 namespace {
 constexpr auto help = R"(usage: mirch ports [AC_DECK] --port POS,NEG,Z [--port POS,NEG,Z ...]
-       [--network FILE POS,NEG[,POS,NEG...] [--network-delays T1,T2,...] ...]
+       [--network FILE POS,NEG[,POS,NEG...] [--network-delays T1,T2,...]
+        [--passivity-tol EPS | --network-active] ...]
        [--freq F ... | --band LO HI COUNT | --linear LO HI COUNT]
        [--touchstone] [--generic] [NAME=VALUE ...] [--mi | --legacy] [--experiment NAME]
 
@@ -32,11 +34,17 @@ the given frequencies replace the deck's AC frequency in the requested order.
   mirch ports --network cable.s2p tx,0,rx,0 --port tx,0,50 --port rx,0,50
   mirch ports load.cir --network cable.s2p @tx,0,rx,0 --port @tx,0,50
 
---network connects passive Touchstone S data in file port order, after bias.
+--network connects Touchstone S data in file port order, after bias.
 Use deck nodes or @name for a new AC junction. With no deck, --network
 defines the nodes and the first file supplies the default frequency grid.
-Checks coherent passivity at all samples. Interpolates complex S linearly in
-Hz inside the sampled band. With --network-delays, remove known one-way
+By default every sample must have coherent wave gain below 1 + 1e-12.
+--passivity-tol EPS allows gain below 1 + EPS for measurement ripple.
+Use a dimensionless decimal EPS >= 1e-12. --network-active allows gain
+without a bound. Both apply only to the preceding file and preserve its S.
+Neither establishes stability.
+
+Mirch interpolates complex S linearly in Hz inside the sampled band.
+With --network-delays, remove known one-way
 port delays before interpolation and restore them at the target frequency.
 This applies to the preceding --network. Use dense data to resolve delay.
 
@@ -49,6 +57,8 @@ Use --record or --record-inputs with JSON output from an AC deck alone.
 struct NetworkSpec {
     string path, pins;
     std::optional<string> delays;
+    std::optional<double> tolerance = Touchstone::gain_tolerance;
+    bool policy_set = false;
 };
 
 // A normal deck binding, optionally augmented by AC-only terminals, or
@@ -92,10 +102,12 @@ struct PortCase {
     }
 
     void load(const NetworkSpec& file) {
-        const auto& [path,mapping,delays] = file;
+        const auto& path = file.path;
+        const auto& mapping = file.pins;
+        const auto& delays = file.delays;
         std::ifstream in(path);
         if (!in) throw Error("E_TOUCHSTONE","Could not open " + path);
-        WaveNetwork net{read_touchstone(in,path),{},{}};
+        WaveNetwork net{read_touchstone(in,path,file.tolerance),{},{}};
         const size_t count = net.data.ohms.size();
         if (size_t(std::count(mapping.begin(),mapping.end(),','))+1 != 2*count)
             throw Error("E_PORT",path + " needs " + std::to_string(count) +
@@ -141,7 +153,13 @@ struct PortCase {
             out << R"(],"samples":)" << data.hz.size()
                 << R"(,"min_hz":)" << data.hz.front() << R"(,"max_hz":)" << data.hz.back()
                 << R"(,"interpolation":"linear_complex","interpolated":)" << interpolated
-                << R"(,"passivity_gain_tolerance":)" << Touchstone::gain_tolerance << '}';
+                << R"(,"samples_over_default":)" << data.samples_over_default;
+            if (data.allowed_excess)
+                out << R"(,"passivity_gain_tolerance":)" << *data.allowed_excess
+                    << R"(,"passivity":)" << (*data.allowed_excess == Touchstone::gain_tolerance
+                                               ? R"("strict")" : R"("tolerant")");
+            else out << R"(,"passivity_gain_tolerance":null,"passivity":"active")";
+            out << '}';
         }
         out << "],";
         return out.str();
@@ -282,6 +300,19 @@ int ports_cli(int argc, char** argv, string& module) {
                 if (files.empty() || files.back().delays)
                     throw Error("E_OPTION","Use --network-delays once after each applicable --network.");
                 files.back().delays = argv[++i];
+            } else if (arg == "--network-active" || arg == "--passivity-tol") {
+                if (files.empty() || files.back().policy_set)
+                    throw Error("E_OPTION","Use one of --network-active or --passivity-tol EPS once after a --network.");
+                auto& file = files.back();
+                file.policy_set = true;
+                if (arg == "--network-active") file.tolerance.reset();
+                else {
+                    std::string_view value = i+1<argc ? argv[++i] : "";
+                    auto end = value.data()+value.size();
+                    auto [ptr,ec] = std::from_chars(value.data(),end,*file.tolerance);
+                    if (ec != std::errc{} || ptr != end)
+                        throw Error("E_OPTION","Expected --passivity-tol EPS as a decimal wave gain tolerance.");
+                }
             } else if (record.option(arg)) continue;
             else if (options.option(arg,argc-i-1,[&]{ return string(argv[++i]); })) {
                 record.analysis.insert(record.analysis.end(),argv+start,argv+i+1);

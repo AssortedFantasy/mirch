@@ -27,9 +27,9 @@ string show(double x) {
 // incident vector, including unequal references and nonreciprocal data.
 // The small slack admits lossless data rounded to binary64. Neither the
 // test nor a failure changes a single input coefficient.
-void check_passivity(const vector<Phasor>& s, size_t n, double hz) {
+bool below_gain_limit(const vector<Phasor>& s, size_t n, double tolerance) {
     using Z = std::complex<long double>;
-    constexpr long double limit = 1.L + Touchstone::gain_tolerance;
+    const long double limit = 1.L + tolerance;
     vector<Z> l(n*n);
     for (size_t i=0; i<n; ++i) {
         for (size_t j=0; j<=i; ++j) {
@@ -40,13 +40,10 @@ void check_passivity(const vector<Phasor>& s, size_t n, double hz) {
                 l[i*n+j] = a/l[j*n+j].real();
             } else if (a.real() > 0) {
                 l[i*n+i] = std::sqrt(a.real());
-            } else {
-                throw Error("E_TOUCHSTONE_PASSIVITY", "At " + show(hz) +
-                            " Hz, S fails the coherent power check (maximum allowed wave gain "
-                            "1 + 1e-12). Check references and measurement precision.");
-            }
+            } else return false;
         }
     }
+    return true;
 }
 
 void lowercase(string& s) {
@@ -240,7 +237,16 @@ struct Reader {
             }
         }
         if (layout == Layout::Full && n == 2 && swap_two) std::swap(s[1],s[2]);
-        check_passivity(s,n,data.hz.back());
+        if (!below_gain_limit(s,n,Touchstone::gain_tolerance)) {
+            ++data.samples_over_default;
+            auto tol = data.allowed_excess;
+            if (tol && (*tol == Touchstone::gain_tolerance || !below_gain_limit(s,n,*tol)))
+                throw Error("E_TOUCHSTONE_PASSIVITY", "At " + show(data.hz.back()) +
+                            " Hz, S fails the coherent power check (wave gain limit 1 + " +
+                            (*tol == Touchstone::gain_tolerance ? "1e-12" : show(*tol)) +
+                            "). Check references and precision. For measured ripple use "
+                            "--passivity-tol EPS, or --network-active for an active device.");
+        }
         fields.clear();
     }
 
@@ -272,8 +278,11 @@ struct Reader {
 };
 } // namespace
 
-Touchstone read_touchstone(std::istream& in, const string& path) {
+Touchstone read_touchstone(std::istream& in, const string& path, std::optional<double> allowed_excess) {
     Reader reader;
+    if (allowed_excess && !(*allowed_excess >= Touchstone::gain_tolerance && std::isfinite(*allowed_excess)))
+        throw Error("E_OPTION","Expected a finite wave gain tolerance of at least 1e-12.");
+    reader.data.allowed_excess = allowed_excess;
     size_t row = 0;
     try {
         for (string line; std::getline(in,line);) {
@@ -310,8 +319,13 @@ vector<Phasor> Touchstone::at(double frequency, const Vec& delays) const {
     // interpolate magnitude and wrapped phase independently.
     double t = (frequency-hz[i-1])/(hz[i]-hz[i-1]);
     auto s = samples[i-1];
+    auto checked = [](Phasor z) {
+        if (!std::isfinite(z.real()) || !std::isfinite(z.imag()))
+            throw Error("E_TOUCHSTONE_RANGE","Interpolated wave outside floating-point range.");
+        return z;
+    };
     if (delays.empty()) {
-        for (size_t j=0; j<s.size(); ++j) s[j] = (1-t)*s[j] + t*samples[i][j];
+        for (size_t j=0; j<s.size(); ++j) s[j] = checked((1-t)*s[j] + t*samples[i][j]);
         return s;
     }
 
@@ -333,7 +347,7 @@ vector<Phasor> Touchstone::at(double frequency, const Vec& delays) const {
     for (size_t r=0; r<n; ++r)
         for (size_t c=0; c<n; ++c) {
             size_t j = r*n+c;
-            s[j] = (1-t)*s[j]*(left[r]*left[c]) + t*samples[i][j]*(right[r]*right[c]);
+            s[j] = checked((1-t)*s[j]*(left[r]*left[c]) + t*samples[i][j]*(right[r]*right[c]));
         }
     return s;
 }

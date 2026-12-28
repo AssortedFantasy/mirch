@@ -119,7 +119,7 @@ device's signed threshold by +8 mV. See [model conventions](models.md#shift-one-
 
 For reflection and transmission, use [`mirch ports`](ports.md) on an AC
 deck without independent AC drive. It returns the full scattering matrix
-at each frequency. [Connect passive Touchstone networks](ports.md#connect-a-measured-channel)
+at each frequency. [Connect Touchstone networks](ports.md#connect-a-measured-channel)
 with `--network` and write Touchstone 2.0 with `--touchstone`.
 
 ## Passive temperature coefficients
