@@ -208,6 +208,46 @@ def main(folder):
         read(deck.replace(".temp", ".temp 27\n.temp"), invalid="E_DUPLICATE")
 
 
+def scoped_bins():
+    # Numbered cards inside a definition form a scoped bin family: a
+    # device using the bare family name binds per instance, innermost
+    # scope first, instead of silently using the global family.
+    deck = ("V1 d 0 1\nVg g 0 1\n.subckt cell d g s b\n"
+            ".model fn.1 nmos (level=54 version=4.8.3 wmin=500n wmax=1u lmin=100n lmax=300n vth0=.3)\n"
+            ".model fn.2 nmos (level=54 version=4.8.3 wmin=1u wmax=2u lmin=100n lmax=300n vth0=.8)\n"
+            "M1 d g s b fn w=700n l=180n\n.ends cell\nXa d g 0 0 cell\nXb d g 0 0 cell\n.op\n")
+    def selected(*args):
+        return [d["model"] for d in read(deck, "--inspect", *args)["devices"] if d["type"] == "nmos"]
+    if selected() != ["Xa.fn.1", "Xb.fn.1"]:
+        raise AssertionError(f"Scoped bin selection mismatch: {selected()}")
+    if selected("Xa.M1.w=1.5u") != ["Xa.fn.2", "Xb.fn.1"]:
+        raise AssertionError(f"Scoped bin reselection mismatch: {selected('Xa.M1.w=1.5u')}")
+    read(deck, "Xa.M1.w=3u", invalid="E_BIN")
+    # A local bin family is not masked by a global exact card.
+    exact = ("V1 d 0 1\n.model fn nmos (level=54 version=4.8.3 vth0=.8)\n"
+             ".subckt cell p\n"
+             ".model fn.1 nmos (level=54 version=4.8.3 wmin=500n wmax=1u lmin=100n lmax=300n vth0=.3)\n"
+             "M1 p p 0 0 fn w=700n l=180n\n.ends\nX1 d cell\n.op\n")
+    models = [d["model"] for d in read(exact, "--inspect")["devices"] if d["type"] == "nmos"]
+    if models != ["X1.fn.1"]:
+        raise AssertionError(f"Local bin masked by global exact: {models}")
+    # A nested call binds the enclosing definition's bin family.
+    nested = ("V1 d 0 1\n.model fn.1 nmos (level=54 version=4.8.3 wmin=500n wmax=1u lmin=100n lmax=300n vth0=.8)\n"
+              ".subckt leaf p\nM1 p p 0 0 fn w=700n l=180n\n.ends\n"
+              ".subckt cell p\n"
+              ".model fn.1 nmos (level=54 version=4.8.3 wmin=500n wmax=1u lmin=100n lmax=300n vth0=.3)\n"
+              "Xinner p leaf\n.ends\nX1 d cell\n.op\n")
+    models = [d["model"] for d in read(nested, "--inspect")["devices"] if d["type"] == "nmos"]
+    if models != ["X1.fn.1"]:
+        raise AssertionError(f"Nested scoped bin mismatch: {models}")
+
+    # A dotted prefix on a declared family cannot impersonate a child scope.
+    collision = nested.replace(".subckt cell p\n.model fn.1", ".subckt cell p\n.model xinner.fn.1")
+    for call in ["Xinner", "Xother"]:
+        data = read(collision.replace("Xinner p leaf", call + " p leaf"), "--inspect")
+        assert [d["model"] for d in data["devices"] if d["type"] == "nmos"] == ["fn.1"]
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -215,6 +255,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     BIN = args.binary.resolve()
     with tempfile.TemporaryDirectory() as directory:
+        scoped_bins()
         main(Path(directory))
         ngspice47(Path(directory), args.ngspice and args.ngspice.resolve())
         checked_sweep(Path(directory))

@@ -85,23 +85,25 @@ class GeometryBins {
         vector<Card> cards;
         string issue;
     };
-    Map<Family> families;
+    std::unordered_map<CardKey, Family, CardKeyHash> families;
 
 public:
-    void add(const string& key, const Card& card, const Line& line) {
-        auto dot = key.rfind('.');
-        if (dot == string::npos || !dot || dot + 1 == key.size() ||
-            key.find_first_not_of("0123456789", dot+1) != string::npos) return;
-        const auto name = key.substr(0, dot);
-        auto& family = families[name];
+    // key is (scope, declared name) with the declared name lowercased.
+    void add(const CardKey& key, const Card& card, const Line& line) {
+        const string& declared = key.name;
+        auto dot = declared.rfind('.');
+        if (dot == string::npos || !dot || dot + 1 == declared.size() ||
+            declared.find_first_not_of("0123456789", dot+1) != string::npos) return;
+        const auto name = declared.substr(0, dot);
+        auto& family = families[CardKey{key.scope, name}];
         if (!family.issue.empty()) return;
         auto& rules = *family.rules;
-        if (family.cards.empty()) rules.name = name;
+        if (family.cards.empty()) rules.name = key.scope + name;
         auto& bin = rules.bins.emplace_back(card.second.name, family.cards.size(), card.second.bsim_params);
         family.cards.push_back(card);
         family.cards.back().second.bsim_family = family.rules;
         if (card.second.level != 54 || card.first != family.cards.front().first) {
-            family.issue = line.origin() + " geometry family " + name +
+            family.issue = line.origin() + " geometry family " + key.scope + name +
                            " requires BSIM4 cards of one polarity" + line.file->parent;
             return;
         }
@@ -116,26 +118,26 @@ public:
                            " requires increasing wmin/wmax and lmin/lmax" + line.file->parent;
     }
 
-    bool contains(const string& name) const { return families.contains(name); }
+    bool contains(const CardKey& key) const { return families.contains(key); }
 
-    void validate(const string& name) const {
-        const auto& issue = families.at(name).issue;
+    void validate(const CardKey& key) const {
+        const auto& issue = families.at(key).issue;
         if (!issue.empty()) fail(issue, "E_BIN");
     }
 
-    void configure(const string& name, const string& rule) {
+    void configure(const CardKey& key, const string& rule) {
         if (rule != "ngspice47")
             fail("unsupported .bins rule " + rule + ". Expected ngspice47", "E_BIN");
-        if (!contains(name)) fail("unknown geometry family " + name, "E_BIN");
-        validate(name);
-        auto& family = families.at(name);
-        if (family.rules->ngspice47) fail("duplicate .bins for " + name, "E_DUPLICATE");
+        if (!contains(key)) fail("unknown geometry family " + key.scope + key.name, "E_BIN");
+        validate(key);
+        auto& family = families.at(key);
+        if (family.rules->ngspice47) fail("duplicate .bins for " + key.scope + key.name, "E_DUPLICATE");
         family.rules->ngspice47 = true;
     }
 
-    const Card& select(const string& name, double w, double l) const {
-        validate(name);
-        const auto& family = families.at(name);
+    const Card& select(const CardKey& key, double w, double l) const {
+        validate(key);
+        const auto& family = families.at(key);
         return family.cards[family.rules->select(w,l).index];
     }
 };

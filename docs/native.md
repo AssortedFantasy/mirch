@@ -464,6 +464,24 @@ force arithmetic. Each operation uses binary64. Nonfinite intermediate values,
 division by zero and nesting beyond 32 levels are errors. Use
 [the checked language](language.md) for dimensional analysis.
 
+For historical SPICE input, value fields also accept quoted arithmetic
+(`'1e-9 + 2*x'`), bare parameter names (`w=width`), and scalar calls
+such as `sqrt(9)`. Quote compound expressions containing spaces or a
+function followed by another operator, for example `'sqrt(x) + 1'`.
+Separate waveform arguments with whitespace or commas. `log` and `ln`
+use the natural logarithm. `int` truncates toward zero. `pow(-2,3)`
+returns −8 while `pwr(-2,3)` returns 8.
+
+Numbered model cards inside a subcircuit form a geometry family for
+each instance. Mirch resolves their values using the instance parameters
+and checks exact names and families at each scope, starting locally.
+A dot in a declared model name is part of that name.
+
+A library can define an unused parameter with a distribution function
+such as `AGAUSS` or `UNIF`. Mirch checks the syntax and defers evaluation
+until the parameter is read. Reading it in a deterministic experiment
+raises `E_STOCHASTIC`. Mirch never draws a sample or substitutes a mean.
+
 Read standard input with `out/mirch -`. Includes from this stream must
 be absolute. An included file can itself use paths relative to its own
 directory. There is no startup file, executable control language or search

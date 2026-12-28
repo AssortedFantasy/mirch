@@ -28,6 +28,6 @@ struct GlobalParameters {
 vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
                     Map<double>& overrides, const GlobalParameters& parameters,
                     vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases,
-                    vector<Line>& models, BehaviorMap& sources);
+                    vector<Line>& models, BehaviorMap& sources, bool legacy);
 
 } // namespace mirch::input

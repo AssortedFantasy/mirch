@@ -44,7 +44,7 @@ void lower_affine(Cursor in, View scope, Node node, Value value, Emit emit) {
     }
     auto coefficient = [&] {
         if (in.empty()) fail("affine POLY requires a constant and one gain per control", "E_POLY");
-        return value(in.word());
+        return value(in.argument());
     };
     string offset = coefficient();
     vector<string> gains;

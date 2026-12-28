@@ -23,8 +23,25 @@ inline string lower(View s) {
     return value;
 }
 
+// Cards are keyed by (scope, declared name) pairs, never by a
+// concatenated string: (Xtop., xleaf.junction) and
+// (Xtop.Xleaf., junction) are different cards even though they
+// concatenate alike. Model.name keeps the joined display form.
+struct CardKey {
+    string scope; // lowercased instance path, "" at the top level
+    string name;  // lowercased declared name
+    bool operator==(const CardKey&) const = default;
+};
+struct CardKeyHash {
+    size_t operator()(const CardKey& key) const noexcept {
+        auto hash = std::hash<string>{};
+        return hash(key.scope) ^ (hash(key.name) << 1);
+    }
+};
+
 struct Cursor {
     View text;
+    bool in_cell = false;
 
     bool empty() {
         while (!text.empty() && (text.front() == ' ' || text.front() == '\r' || text.front() == '\t'))
@@ -49,7 +66,7 @@ struct Cursor {
             size_t end = text.find('}');
             if (end == View::npos || (end+1 < text.size() &&
                 View(" \r\t,)").find(text[end+1]) == View::npos))
-                fail("expected a complete {name} or {expression} token", "E_PARAM");
+                fail("expected a complete {name} or {expression} token", in_cell ? "E_SUBCKT" : "E_PARAM");
             auto item = text.substr(0, end+1);
             text.remove_prefix(item.size());
             return item;
@@ -76,6 +93,61 @@ struct Cursor {
 
     void finish() {
         if (!empty()) fail("unexpected '" + string(text) + "'");
+    }
+
+    // Delimited expressions must not turn a suffix into an extra value.
+    View argument() {
+        View token = field_value();
+        if (!text.empty() && View(" \t\r,)").find(text.front()) == View::npos)
+            fail("missing separator after argument '" + string(token) + "'");
+        return token;
+    }
+
+    string source_keyword() const {
+        Cursor probe = *this;
+        if (probe.empty() || probe.text.front() == '(') return {};
+        return lower(probe.word());
+    }
+
+    // A field value, as opposed to a bare word. Historical SPICE cards
+    // write values as a quoted expression ('1e-9 + 2*x'), a balanced
+    // function call (F(1,2)), or a parenthesized expression. A single
+    // quoted string or balanced parenthesis group is one value even
+    // when it contains spaces or commas; word() must remain unchanged
+    // because callers such as source(pulse(...)) need the opening
+    // parenthesis as a separate token.
+    View field_value() {
+        if (empty()) fail("expected a field value");
+        View start = text;
+        if (text.front() == '\'') {
+            auto end = text.find('\'', 1);
+            if (end == View::npos)
+                fail("unterminated quoted field value '" + string(start) + "'", "E_PARAM");
+            text.remove_prefix(end + 1);
+            return start.substr(0, end + 1);
+        }
+        if (text.front() == '{') return word();
+        auto is_delim = [](char c) {
+            return c == ' ' || c == '\r' || c == '\t' || c == '=' || c == '(' || c == ')' || c == ',';
+        };
+        size_t n = 0;
+        while (n < text.size() && !is_delim(text[n])) ++n;
+        if (!n && text.front() != '(')
+            fail("expected a name or value near '" + string(text) + "'");
+        if (n < text.size() && text[n] == '(') {
+            int depth = 0;
+            size_t i = n;
+            for (; i < text.size(); ++i) {
+                if (text[i] == '(') ++depth;
+                else if (text[i] == ')' && --depth == 0) { ++i; break; }
+            }
+            if (depth != 0)
+                fail("unterminated parenthesized field value '" + string(start) + "'", "E_PARAM");
+            text.remove_prefix(i);
+            return start.substr(0, i);
+        }
+        text.remove_prefix(n);
+        return start.substr(0, n);
     }
 };
 
@@ -134,7 +206,7 @@ struct Fields {
                 }
                 index(key, items.size());
             }
-            items.emplace_back(std::move(key), in.word());
+            items.emplace_back(std::move(key), in.field_value());
             if (in.eat(',') && (in.empty() || in.text.front() == ')')) fail("trailing comma");
         }
         if (parens) in.require(')');

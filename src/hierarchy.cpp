@@ -83,6 +83,7 @@ struct Scope {
     Map<double>& overrides;
     const GlobalParameters& global;
     Scope* caller = nullptr;
+    bool legacy = false;
 
     string node(View name) const {
         if (!def || name == "0") return string(name);
@@ -97,16 +98,154 @@ struct Scope {
                     if (p->params.contains(name)) return true;
                 return global.declared(name);
             }))
-            return arithmetic(expr, [&](View token) { return eval(token, depth); });
+            return arithmetic(expr, [&](View token) { return eval(token, depth); }, legacy);
         if (expr.starts_with('{') && expr.ends_with('}')) {
             auto it = params.find(lower(expr.substr(1, expr.size() - 2)));
             if (it != params.end()) return resolve(it->first, it->second, depth);
             if (caller) return caller->eval(expr, depth);
         }
+        // Historical SPICE: quoted ('1e-9 + 2*x'), bare (temp1=parn1)
+        // and unquoted arithmetic values, resolved against local formals
+        // before the caller and the global binder.
+        if (expr.starts_with('\'')) {
+            if (expr.size() < 2 || !expr.ends_with('\''))
+                fail("unterminated quoted parameter expression '" + string(expr) + "'", "E_PARAM");
+            return expression(expr.substr(1, expr.size() - 2),
+                              [&](View token) { return eval(token, depth); }, legacy);
+        }
+        if (expr.starts_with('{') && !expr.ends_with('}'))
+            error("expected a complete {name} token '" + string(expr) + "'"); // E_SUBCKT, as before
+        if (expr.starts_with('{')) return global.read(expr); // unresolved {name}
+        if (is_identifier(expr)) {
+            auto it = params.find(lower(expr));
+            if (it != params.end()) return resolve(it->first, it->second, depth);
+            if (caller) return caller->eval(expr, depth);
+        } else if (!is_numeric_shaped(expr)) {
+            return expression(expr, [&](View token) { return eval(token, depth); }, legacy);
+        }
         return global.read(expr);
     }
 
-    double resolve(const string& name, Parameter& p, int depth) {
+    static string format_number(double number) {
+        char buf[64];
+        auto [end, ec] = std::to_chars(buf, buf + sizeof buf, number);
+        if (ec != std::errc()) error("cannot format parameter value");
+        return string(buf, end);
+    }
+
+    // Evaluate one whole value token in this scope chain, exactly
+    // once. Scope::eval already resolves through the lexical chain
+    // (local, then caller, then global) for unbound names; a binding
+    // failure is propagated, never retried at global scope.
+    string resolve_value(View token) { return format_number(eval(token, 0)); }
+
+    void rewrite_fields(Cursor& in, string& out) {
+        while (!in.empty()) {
+            string key = lower(in.name());
+            in.require('=');
+            out += " " + key + "=" + resolve_value(in.field_value());
+            if (in.eat(',') && in.empty()) fail("trailing comma");
+        }
+    }
+
+    void rewrite_source(Cursor& in, string& out) {
+        // Probe the keyword without consuming it, mirroring the flat
+        // reader: plain and dc values are then read with field_value,
+        // so function and quoted values work in both contexts.
+        string type = in.source_keyword();
+        if (type == "pulse" || type == "pwl" || type == "sin" || type == "tone" || type == "mix") {
+            in.word();
+            in.require('(');
+            out += " " + type + "(";
+            do {
+                out += format_number(eval(in.argument()));
+                if (in.eat(')')) break;
+                in.eat(',');
+                out += ",";
+            } while (true);
+            out += ")";
+            if (!in.empty()) {
+                if (lower(in.word()) != "ac") error("only AC may follow a source value");
+                out += " ac " + resolve_value(in.field_value());
+            }
+        } else if (type == "ac") {
+            in.word();
+            out += " ac " + resolve_value(in.field_value());
+        } else {
+            if (type == "dc") in.word();
+            out += " " + resolve_value(in.field_value());
+            if (!in.empty()) {
+                if (lower(in.word()) != "ac") error("only AC may follow a source value");
+                out += " ac " + resolve_value(in.field_value());
+            }
+        }
+    }
+
+    // Rewrite the remainder of a device line after its structural
+    // tokens (name, pins, model / branch reference) were consumed.
+    // Only value positions are evaluated; structural tokens are
+    // preserved verbatim by the caller.
+    void rewrite_remainder(char tag, Cursor& in, string& out) {
+        in.in_cell = true;
+        switch (tag) {
+        case 'r': case 'c': case 'l': {
+            Cursor look = in;
+            look.field_value();
+            if (look.eat('=')) { rewrite_fields(in, out); break; }
+            // A second positional value identifies R p n model resistance.
+            // Preserve the model token even if a parameter shares its name.
+            if (tag == 'r' && !look.empty()) {
+                look.field_value();
+                if (!look.eat('=')) out += " " + string(in.name());
+            }
+            out += " " + resolve_value(in.field_value());
+            if (!in.empty()) rewrite_fields(in, out);
+            break;
+        }
+        case 'v': case 'i': rewrite_source(in, out); break;
+        case 't': case 'd': case 'm': case 'q': rewrite_fields(in, out); break;
+        case 'f': case 'h': case 'e': case 'g': case 'j': case 'k':
+            if (!in.empty()) out += " " + resolve_value(in.field_value());
+            break;
+        case 'y':
+            while (!in.empty()) {
+                Cursor look = in;
+                look.word();
+                if (look.eat('=')) { rewrite_fields(in, out); break; }
+                out += " " + string(in.word());
+            }
+            break;
+        default:
+            if (!in.empty()) { out += " " + string(in.text); in.text = {}; }
+            break;
+        }
+    }
+
+    // Rewrite a .model card structurally: name and type are preserved
+    // verbatim; only field values are evaluated in this scope. The
+    // same field_value reader the binder uses reads each value, so
+    // spaces inside quoted or braced expressions are safe.
+    string rewrite_model_line(Cursor& in) {
+        string out = string(in.word()); // .model
+        out += " " + string(in.name()); // name, verbatim
+        out += " " + string(in.word()); // type, verbatim
+        bool parens = in.eat('(');
+        if (parens) out += "(";
+        while (!in.empty() && !(parens && in.text.front() == ')')) {
+            string key = lower(in.name());
+            in.require('=');
+            // The BSIM version is a string, not a value: preserve it.
+            out += " " + key + "=" +
+                   (key == "version" ? string(in.field_value()) : resolve_value(in.field_value()));
+            if (in.eat(',') && (in.empty() || (parens && in.text.front() == ')')))
+                fail("trailing comma");
+        }
+        if (parens) { in.require(')'); out += ")"; }
+        in.finish();
+        return out;
+    }
+
+    double resolve(const string& name, Parameter& p, int depth, bool defer_stochastic = false) {
         if (p.state == Parameter::Done) return p.value;
         if (p.state == Parameter::Active) fail("cyclic definition of " + name, "E_PARAM");
         if (depth >= 128) fail("parameter nesting exceeds 128", "E_PARAM");
@@ -114,6 +253,8 @@ struct Scope {
         try {
             p.value = eval(p.expr, depth + 1);
         } catch (const Error& e) {
+            p.state = Parameter::Fresh;
+            if (defer_stochastic && e.code == "E_STOCHASTIC") return 0;
             throw Error(e.code, p.line.origin() + " parameter " + name + " " + e.what());
         }
         finish(name, p);
@@ -130,28 +271,10 @@ struct Scope {
 
     // Replace only whole value tokens. Concatenating a suffix or another
     // reference must not turn invalid syntax into a plausible number.
-    void values(string& out, View tail) {
-        constexpr View delimiters = " \r\t(),=";
-        while (true) {
-            auto start = tail.find('{');
-            if (start == View::npos) {
-                out += tail;
-                return;
-            }
-            auto close = tail.find('}', start + 1);
-            if (close == View::npos ||
-                (start && delimiters.find(tail[start-1]) == View::npos) ||
-                (close+1 < tail.size() && delimiters.find(tail[close+1]) == View::npos))
-                error("expected a complete {name} token near " + string(tail));
-            out += tail.substr(0, start);
-            // The shortest round-trippable decimal retains all binary64 bits.
-            char buf[64];
-            auto [end, ec] = std::to_chars(buf, buf + sizeof buf, eval(tail.substr(start, close-start+1)));
-            if (ec != std::errc()) error("cannot format parameter value");
-            out.append(buf, end);
-            tail.remove_prefix(close + 1);
-        }
-    }
+    // Historical SPICE also writes a bare parameter as a field value
+    // (w=w, TOXE=toxn); substitute it when this scope can resolve it
+    // and leave anything else for the binder to accept or reject.
+
 };
 
 struct Expansion {
@@ -194,7 +317,10 @@ struct Expansion {
                 if (current->body.empty()) error("empty .subckt " + current->name);
                 current = current->enclosing;
             } else if (token == ".model" && current) {
-                identifier(in); // keep '.' reserved for generated instance paths
+                // Model names may contain dots (e.g. a numbered bin card);
+                // only the token is consumed here. Binding qualifies it
+                // with the instance path when the definition is emitted.
+                in.name();
                 current->models.push_back(line);
                 in.text = {};
             } else if (token == ".param" && current) {
@@ -270,11 +396,7 @@ struct Expansion {
                 if (affine_source(Cursor{line.text})) {
                     lower_affine(Cursor{line.text}, line.scope,
                         [&](Cursor& pins) { return parent.node(identifier(pins)); },
-                        [&](View token) {
-                            string text;
-                            parent.values(text, token);
-                            return text;
-                        },
+                        [&](View token) { return parent.format_number(parent.eval(token, 0)); },
                         [&](string text) {
                             if (result.size() >= limit) too_large();
                             line.text = generated.emplace_back(std::move(text));
@@ -322,10 +444,12 @@ struct Expansion {
                     if (tag == 'd' || tag == 'm' || tag == 'q' || tag == 'j' || tag == 'f' ||
                         tag == 'h' || tag == 's' || tag == 'w')
                         text += " " + string(in.name());
-                    parent.values(text, in.text);
+                    parent.rewrite_remainder(tag, in, text);
+                    if (!in.empty())
+                        error("unexpected '" + string(in.text) + "'");
                     line.text = generated.emplace_back(std::move(text));
                 }
-                in.text = {};
+                in.text = {}; // remainder belongs to the generated line
                 result.push_back(line);
                 return;
             }
@@ -337,7 +461,7 @@ struct Expansion {
             // Nested definitions may read the active enclosing parameter
             // environment. Global definitions retain their global fallback.
             Scope child{path, &def, {}, def.params, parent.overrides, parent.global,
-                        def.enclosing ? &parent : nullptr};
+                        def.enclosing ? &parent : nullptr, parent.legacy};
             child.nets.reserve(args.size());
             for (auto node : args) child.nets.push_back(parent.node(node));
 
@@ -351,16 +475,14 @@ struct Expansion {
                 p->second.value = parent.eval(expr);
                 child.finish(key, p->second);
             }
-            for (auto& [key, p] : child.params) child.resolve(key, p, 0);
+            for (auto& [key, p] : child.params) child.resolve(key, p, 0, true);
             // Each invocation has its own parameter environment. Keep model
             // declarations out of electrical device and replica indices.
             for (auto card : def.models) {
                 if (models.size() >= limit) too_large();
                 card.scope = child.path;
                 card.parse([&](Cursor& cursor) {
-                    string text;
-                    child.values(text, cursor.text);
-                    card.text = generated.emplace_back(std::move(text));
+                    card.text = generated.emplace_back(child.rewrite_model_line(cursor));
                     cursor.text = {};
                 });
                 models.push_back(card);
@@ -542,10 +664,10 @@ struct Banks {
 vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
                     Map<double>& overrides, const GlobalParameters& parameters,
                     vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases,
-                    vector<Line>& models, BehaviorMap& sources) {
+                    vector<Line>& models, BehaviorMap& sources, bool legacy) {
     Expansion expansion{generated, models, sources, {}, {}, {}, {}};
     expansion.index(raw);
-    Scope root{{}, nullptr, {}, {}, overrides, parameters};
+    Scope root{{}, nullptr, {}, {}, overrides, parameters, nullptr, legacy};
     Banks banks{expansion, root, aliases, {}, {}};
     if (!groups.empty()) banks.selected = requests(overrides, queries);
     int nesting = 0;

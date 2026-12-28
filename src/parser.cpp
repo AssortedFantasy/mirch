@@ -444,7 +444,7 @@ struct Observations {
 // Keep the geometry index with its stable card addresses. Remember every
 // resolved model input so a device-only edit can skip all card parsing.
 struct CardTable {
-    Map<std::pair<Kind, Model>> cards;
+    std::unordered_map<CardKey, std::pair<Kind, Model>, CardKeyHash> cards;
 #ifdef MIRCH_BSIM4
     GeometryBins bins;
 #endif
@@ -483,8 +483,32 @@ struct CardBinding {
 
     double value(View expr, int depth = 0, View suffix = {}) {
         if (arithmetic_token(expr, [&](const string& name) { return params.contains(name); }))
-            return arithmetic(expr, [&](View token) { return value(token, depth); });
-        if (!expr.starts_with('{') || !expr.ends_with('}')) return literal(expr, legacy);
+            return arithmetic(expr, [&](View token) { return value(token, depth); }, legacy);
+        // Historical SPICE writes the same arithmetic quoted ('1e-9 + 2*x')
+        // or bare (temp1=parn1) instead of the native {name} / {(...)} forms.
+        // Evaluate it with the same binder, so scope and scales survive.
+        if (expr.starts_with('\'')) {
+            if (expr.size() < 2 || !expr.ends_with('\''))
+                fail("unterminated quoted parameter expression '" + string(expr) + "'", "E_PARAM");
+            return expression(expr.substr(1, expr.size() - 2),
+                              [&](View token) { return value(token, depth); }, legacy);
+        }
+        // A bare identifier is a parameter reference only when a
+        // parameter of that name is declared. An unknown bare token
+        // keeps the native literal diagnostic (E_NUMBER) instead of
+        // being reported as an undefined parameter.
+        string owned;
+        if (is_identifier(expr) && params.contains(lower(expr))) {
+            owned = "{" + string(expr) + "}";
+            expr = owned; // owned lives for the rest of value()
+        } else if (is_identifier(expr)) {
+            return literal(expr, legacy); // undeclared bare token: E_NUMBER
+        } else if (expr.starts_with('{') && !expr.ends_with('}')) {
+            fail("expected a complete {name} token '" + string(expr) + "'", "E_PARAM");
+        } else if (!expr.starts_with('{')) {
+            if (is_numeric_shaped(expr)) return literal(expr, legacy);
+            return expression(expr, [&](View token) { return value(token, depth); }, legacy);
+        }
         auto name = lower(expr.substr(1, expr.size() - 2));
         double number = resolve(name, depth);
         if (reading_cards) local.inputs.emplace(name, std::bit_cast<std::uint64_t>(number));
@@ -505,8 +529,12 @@ struct CardBinding {
         if (depth >= 128) fail("parameter nesting exceeds 128", "E_PARAM");
         p.state = Param::Active;
         try {
+            // Overrides are applied by replace() only after the
+            // definition itself evaluates; an override never masks a
+            // binding error in the definition.
             p.value = replace(name, value(p.expression, depth + 1));
         } catch (const Error& e) {
+            p.state = Param::Unseen;
             throw Error(e.code, p.line.origin() + " parameter " + name + " " + e.what() + p.line.file->parent);
         }
         p.state = Param::Ready;
@@ -532,8 +560,9 @@ struct CardBinding {
     void model(Cursor& in, const Line& line, Map<Line>* locations, CardTable* scoped = nullptr) {
         in.word();
         Model m;
+        auto in_name = in.name();
         m.name = line.scope;
-        m.name += in.name();
+        m.name += in_name;
         auto type = lower(in.word());
         Kind kind;
         Fields fields(in, in.eat('('));
@@ -751,17 +780,33 @@ struct CardBinding {
             if (noise != NoiseCard{}) m.set_basic({m.diode(), noise});
         }
         fields.finish();
+        auto card_key = CardKey{lower(line.scope), lower(in_name)};
         auto& cards = scoped ? scoped->cards : local.cards;
-        auto [it, added] = cards.emplace(lower(m.name), std::pair{kind, m});
+        auto [it, added] = cards.emplace(card_key, std::pair{kind, m});
         if (!added) fail("duplicate model " + m.name, "E_DUPLICATE");
-        if (locations) locations->emplace(it->first, line);
+        if (locations) locations->emplace(it->first.name, line);
 #ifdef MIRCH_BSIM4
-        if (!scoped) local.bins.add(it->first, it->second, line);
+        // Scoped cards are keyed by instance path, so their bin family
+        // (scope, base name) is distinct from any global family.
+        (scoped ? scoped->bins : local.bins).add(it->first, it->second, line);
 #endif
     }
 
     void resolve_parameters() {
-        for (auto& param : params) resolve(param.first);
+        for (auto& param : params) {
+            try {
+                resolve(param.first);
+            } catch (const Error& e) {
+                // Defer only a well-formed stochastic definition
+                // (directly, quoted, or through an alias): it is not a
+                // numeric value this binder can produce, and unused
+                // distribution parameters in a shared library must not
+                // block unrelated deterministic devices. Any actual read
+                // still fails in resolve(). The typed code, not a
+                // substring of the message, selects this case.
+                if (e.code != "E_STOCHASTIC") throw;
+            }
+        }
     }
 
     void resolve_cards(Map<Line>* locations = nullptr) {
@@ -786,7 +831,7 @@ struct CardBinding {
             auto name = lower(in.name());
             if (exact(name))
                 fail(".bins " + name + " is shadowed by an exact model name", "E_BIN");
-            local.bins.configure(name, lower(in.name()));
+            local.bins.configure(CardKey{"", name}, lower(in.name()));
 #else
             missing_model(".bins", "BSIM4");
 #endif
@@ -795,7 +840,7 @@ struct CardBinding {
     }
 
     const std::pair<Kind, Model>* exact(const string& key) const {
-        auto it = table->cards.find(key);
+        auto it = table->cards.find(CardKey{"", key});
         return it == table->cards.end() ? nullptr : &it->second;
     }
 };
@@ -814,18 +859,26 @@ struct Binding : CardBinding {
     };
     CardTable scoped;
 
+    // Walk instance scopes from innermost outward, checking exact
+    // cards (including dotted names such as j.1) at each level before
+    // moving outward. Only the empty scope falls through to global.
     const std::pair<Kind,Model>* lookup(View scope, const string& name) const {
-        if (!scoped.cards.empty() && name.find('.') == string::npos) {
-            while (!scope.empty()) {
-                auto it = scoped.cards.find(lower(scope) + name);
-                if (it != scoped.cards.end()) return &it->second;
-                scope.remove_suffix(1);
-                auto dot = scope.rfind('.');
-                if (dot == View::npos) break;
-                scope = scope.substr(0,dot+1);
-            }
+        while (!scope.empty()) {
+            auto it = scoped.cards.find(CardKey{lower(scope), name});
+            if (it != scoped.cards.end()) return &it->second;
+            scope.remove_suffix(1);
+            auto dot = scope.rfind('.');
+            if (dot == View::npos) break;
+            scope = scope.substr(0, dot + 1);
         }
         return exact(name);
+    }
+
+    static View parent_scope(View scope) {
+        if (scope.empty()) return scope;
+        scope.remove_suffix(1);
+        auto dot = scope.rfind('.');
+        return dot == View::npos ? View{} : scope.substr(0, dot + 1);
     }
 
     vector<PendingPair> pairs;
@@ -923,8 +976,10 @@ struct Binding : CardBinding {
     }
 
     void source(Cursor& in, Device& d, const string& key) {
-        auto first = in.word();
-        auto type = lower(first);
+        // Probe the keyword without consuming it, so plain and dc
+        // values are read with the same field_value reader the
+        // hierarchy rewriter uses.
+        auto type = in.source_keyword();
         bool periodic = c.opt.analysis == Analysis::HB;
         bool harmonic = type == "tone" || type == "mix";
         if (harmonic && !periodic) fail("TONE and MIX require .hb", "E_ANALYSIS");
@@ -932,9 +987,10 @@ struct Binding : CardBinding {
             fail("HB sources require DC, TONE or MIX", "E_ANALYSIS");
         if (harmonic || type == "pulse" || type == "pwl" || type == "sin") {
             auto& args = d.source.args;
+            in.word();
             in.require('(');
             do {
-                args.push_back(value(in.word()));
+                args.push_back(value(in.argument()));
                 if (in.eat(')')) break;
                 in.eat(',');
             } while (true);
@@ -972,16 +1028,18 @@ struct Binding : CardBinding {
                     if (args[i] <= args[i - 2]) fail("PWL times must increase strictly", "E_RANGE");
             }
         } else if (type == "ac") {
-            d.source.ac = value(in.word());
+            in.word();
+            d.source.ac = value(in.field_value());
             d.value = replace(key + ".dc", 0);
             return;
         } else {
-            d.value = replace(key + ".dc", value(type == "dc" ? in.word() : first, 0, "dc"));
+            if (type == "dc") in.word();
+            d.value = replace(key + ".dc", value(in.field_value(), 0, "dc"));
         }
         if (!in.empty()) {
             if (periodic) fail("HB sources do not take an AC suffix", "E_ANALYSIS");
             if (lower(in.word()) != "ac") fail("only AC may follow a source value");
-            d.source.ac = value(in.word());
+            d.source.ac = value(in.field_value());
         }
     }
 
@@ -1018,7 +1076,7 @@ struct Binding : CardBinding {
             auto& pair = pairs.emplace_back();
             pair.index = device_index;
             for (auto& name : pair.names) name = string(line.scope) + string(in.name());
-            d.value = replace(key + ".k", value(in.word(),0,"k"));
+            d.value = replace(key + ".k", value(in.field_value(),0,"k"));
             return;
         }
         if (behavioral(tag, in)) {
@@ -1052,8 +1110,12 @@ struct Binding : CardBinding {
                 d.ic = replace(name, token.empty() ? 0. : value(token, 0, "ic"));
             };
             Cursor look = in;
-            look.word();
+            // Look ahead with the same reader used for the value itself,
+            // so a quoted, parenthesized or function-call value is one
+            // token and does not look like trailing thermal fields.
+            auto first_word = look.field_value();
             bool named = look.eat('=');
+            bool named_r = tag == 'r' && lower(first_word) == "r" && named;
             if (tag == 'c' && named) {
                 Fields fields(in);
                 double c0 = positive(replace(key + ".c0", value(fields.take("c0", true))), "c0");
@@ -1115,11 +1177,26 @@ struct Binding : CardBinding {
                 has_physics = true;
                 break;
             }
+            if (named_r) {
+                in.name();
+                in.require('=');
+                auto r = positive(replace(key + ".r", value(in.field_value())), d.name);
+                if (!in.empty()) {
+                    thermal_resistor(in, d, r, [&](const string& field, View token, double fallback) {
+                        return replace(key + "." + field, token.empty() ? fallback : value(token));
+                    });
+                    has_physics = true;
+                } else {
+                    d.kind = Kind::R;
+                    d.value = r;
+                }
+                break;
+            }
             if (tag == 'r' && !look.empty()) {
                 // R p n value rth=... or R p n model value.
-                look.word();
+                look.field_value();
                 if (look.eat('=')) {
-                    auto r = positive(replace(key + ".r", value(in.word())), d.name);
+                    auto r = positive(replace(key + ".r", value(in.field_value())), d.name);
                     thermal_resistor(in, d, r, [&](const string& field, View token, double fallback) {
                         return replace(key + "." + field, token.empty() ? fallback : value(token));
                     });
@@ -1133,7 +1210,7 @@ struct Binding : CardBinding {
                 d.model = card->second;
             }
             d.kind = tag == 'r' ? Kind::R : tag == 'c' ? Kind::C : Kind::L;
-            d.value = positive(replace(key + "." + tag, value(in.word(), 0, View(&tag, 1))), d.name);
+            d.value = positive(replace(key + "." + tag, value(in.field_value(), 0, View(&tag, 1))), d.name);
             if (tag != 'r' && (!in.empty() || !overrides.empty())) {
                 Fields fields(in);
                 initial(fields.take("ic"));
@@ -1158,11 +1235,11 @@ struct Binding : CardBinding {
         case 'f': case 'h':
             d.kind = tag == 'f' ? Kind::F : Kind::H;
             controls.emplace_back(device_index, string(line.scope) + string(in.name()));
-            d.value = replace(key + ".gain", value(in.word()));
+            d.value = replace(key + ".gain", value(in.field_value()));
             break;
         case 'g': case 'e':
             d.kind = tag == 'g' ? Kind::G : Kind::E;
-            d.value = value(in.word());
+            d.value = value(in.field_value());
             break;
         case 's': case 'w': {
             const bool current = tag == 'w';
@@ -1201,7 +1278,7 @@ struct Binding : CardBinding {
             d.kind = Kind::Physics;
             d.model = card->second;
             d.physics = std::make_shared<PhysicsDeviceData>(*d.model.physics_model);
-            double area = in.empty() ? 1 : value(in.word());
+            double area = in.empty() ? 1 : value(in.field_value());
             int slot = jfet_model().find_param("area");
             d.physics->params[slot] = positive(replace(key + ".area", area), "area");
             d.physics->exposed_params.emplace_back("area",slot);
@@ -1233,18 +1310,47 @@ struct Binding : CardBinding {
         }
         case 'd': case 'm': {
             auto name = lower(in.name());
-            const auto* named = lookup(line.scope, name);
-            const auto* card = named;
             Fields fields(in);
             auto dimensions = [&](double default_w, double default_l) {
                 d.w = positive(replace(key + ".w", field(fields, "w", default_w, true)), "w");
                 d.l = positive(replace(key + ".l", field(fields, "l", default_l, true)), "l");
             };
+            const std::pair<Kind, Model>* card = nullptr;
+            bool named = false;
 #ifdef MIRCH_BSIM4
-            if (!card && tag == 'm' && table->bins.contains(name)) {
-                dimensions(0, 0); // Automatic binning requires explicit W and L.
-                card = &table->bins.select(name, d.w, d.l);
+            if (tag == 'm') {
+                // Check exact cards and bin families at each instance
+                // scope, innermost first, before falling through to the
+                // global exact card or global family. A local bin must
+                // not be masked by a global exact card.
+                bool dims_done = false;
+                auto ensure_dimensions = [&] {
+                    if (!dims_done) { dims_done = true; dimensions(0, 0); }
+                };
+                for (View s = line.scope; !s.empty(); s = parent_scope(s)) {
+                    CardKey family{lower(s), name};
+                    auto it = scoped.cards.find(family);
+                    if (it != scoped.cards.end()) { card = &it->second; named = true; break; }
+                    if (scoped.bins.contains(family)) {
+                        ensure_dimensions();
+                        card = &scoped.bins.select(family, d.w, d.l);
+                        break;
+                    }
+                }
+                if (!card) {
+                    if (const auto* global = exact(name)) { card = global; named = true; }
+                    else if (table->bins.contains(CardKey{"", name})) {
+                        ensure_dimensions();
+                        card = &table->bins.select(CardKey{"", name}, d.w, d.l);
+                    }
+                }
+            } else {
+                card = lookup(line.scope, name);
+                named = card != nullptr;
             }
+#else
+            card = lookup(line.scope, name);
+            named = card != nullptr;
 #endif
             if (!card) fail(d.name + " uses undefined model " + name, "E_MODEL");
             auto& [kind, model] = *card;
@@ -1463,7 +1569,7 @@ struct Binding : CardBinding {
             auto flat = expand(deck.devices, generated, overrides,
                                {[&](View token) { return value(token); },
                                 [&](const string& name) { return params.contains(name); }},
-                               groups, queries, aliases, models, behaviors);
+                               groups, queries, aliases, models, behaviors, deck.legacy);
             for (const auto& line : models)
                 line.parse([&](Cursor& in) { model(in, line, nullptr, &scoped); });
             place(flat, groups);
@@ -1569,8 +1675,8 @@ int ModelLibrary::level(const string& name) const {
     auto key = input::lower(name);
     if (const auto* card = data->binding.exact(key)) return card->second.level;
 #ifdef MIRCH_BSIM4
-    if (data->binding.table->bins.contains(key)) {
-        data->binding.table->bins.validate(key);
+    if (data->binding.table->bins.contains(input::CardKey{"", key})) {
+        data->binding.table->bins.validate(input::CardKey{"", key});
         return 54;
     }
 #endif
@@ -1581,11 +1687,11 @@ ModelCard ModelLibrary::resolve(const string& name, double w, double l) const {
     auto key = input::lower(name);
     const auto* card = data->binding.exact(key);
 #ifdef MIRCH_BSIM4
-    if (!card && data->binding.table->bins.contains(key)) {
+    if (!card && data->binding.table->bins.contains(input::CardKey{"", key})) {
         try {
             if (!(w > 0 && l > 0 && std::isfinite(w) && std::isfinite(l)))
                 throw Error("E_BIN", name + " requires positive finite width and length for bin selection");
-            card = &data->binding.table->bins.select(key, w, l);
+            card = &data->binding.table->bins.select(input::CardKey{"", key}, w, l);
         } catch (const Error& e) {
             throw Error(e.code, data->source.files.front().path + " " + e.what());
         }
