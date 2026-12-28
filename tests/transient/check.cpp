@@ -209,17 +209,19 @@ void projection_retry() {
     c.devices[2].source = {Wave::PWL,{0,1e-12,1e-6,1e-12,2e-6,-1e-12}};
     SlopeCorners limits(c);
     Stats stats;
-    Vec x(2), f(2);
+    Vec x(2);
+    System sys;
+    sys.f.resize(2);
     limits.update(0,x,stats);
     x = {2,0};
     try {
-        limits.project(2e-6,x,f,stats);
+        limits.project(2e-6,x,sys,stats);
         throw std::runtime_error("invalid moving C accepted");
     } catch (const Error& e) {
         if (e.code != "E_RANGE") throw;
     }
     x = {1,0};
-    limits.project(1e-6,x,f,stats);
+    limits.project(1e-6,x,sys,stats);
     require(std::abs(x[1]+2e-6) < 1e-18, "failed projection changed the retry");
 }
 

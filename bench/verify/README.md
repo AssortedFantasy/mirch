@@ -56,6 +56,7 @@ no downloading. Use the parent of those directories as `--cache`.
 python3 tests/model_scope/public.py out/mirch --cache out/process/cache --show
 python3 tests/model_scope/public.py out/mirch --cache out/process/cache --method bdf
 python3 tests/model_scope/public.py out/mirch --cache out/process/cache --method trap
+python3 tests/model_scope/public.py out/mirch --cache out/process/cache --method sdirk2
 ```
 
 The mixed libraries include original GF180 `fets_mm` or SkyWater wrapper
@@ -67,7 +68,7 @@ with strict card-only imports. Swap the NMOS and PMOS sections under
 `--reuse`, then undo. This tests the effect of **unused** definitions.
 See the [process guide](../../docs/pdk.md) for actual wrapper instances.
 
-The default method, BDF and trapezoidal integration each matched
+The default method, BDF, trapezoidal integration and SDIRK2 each matched
 the corresponding strict controls within 1e-10 relative error. With
 BDF, typical GF180 drew 25.969 fC and TT SKY130 drew 10.914 fC over
 5 ns. Swapping SKY130 TT/SS to SS/TT changed gain from 0.137 to 2.612.

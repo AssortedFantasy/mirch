@@ -5,6 +5,9 @@ order and compact model files. For unit-checked expressions such as
 `1nF` and named experiments, see the [checked language](language.md).
 Both feed the [same circuit and solver](core.md).
 
+Run `out/mirch --help native` for a complete RC circuit you can paste
+into a shell. The example uses the executable path you invoked.
+
 ```sh
 out/mirch check examples/cell/chain.cir
 out/mirch inspect examples/cell/chain.cir x6

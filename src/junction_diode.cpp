@@ -178,4 +178,8 @@ bool junction_storage(const Device& d) {
     return p[Tt] || p[Cjo];
 }
 
+bool junction_depletion(const Device& d) {
+    return d.physics->params[Cjo] > 0;
+}
+
 } // namespace mirch

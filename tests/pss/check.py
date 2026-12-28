@@ -94,6 +94,17 @@ repeat - --pss {rise}
 
 def main():
     records_and_stream()
+    # Warmup projects the directly driven depletion current. Shooting
+    # differentiates the raw stages, which must remain available to it.
+    junction = """V1 p 0 sin(-.1 .05 100Meg)
+D1 p 0 d
+.model d d is=1p cj0=2p vj=.7 m=0
+R1 p 0 1k
+.tran to=40n maxstep=50p rtol=1e-3 atol=1e-4
+"""
+    forced = run("-", "--period", "10n", "--probe", "p", "--warmup", "20n", deck=junction)
+    near(forced["mean_v"], -.1, 1e-7)
+    near(forced["ripple_pp_v"], .1, 1e-6)
     # Independent balance: integral L di = 0 and integral C dv = 0.
     # Ripple comes from the two analytic LC arcs in lab/periodic.
     pwm = ("examples/pss/pwm.cir", "--period", "2u", "--probe", "out")

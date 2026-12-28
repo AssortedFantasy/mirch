@@ -17,5 +17,6 @@ void validate_junction(const Device&, const Vec& params, double kelvin);
 double junction_resistance(const Device&, double kelvin);
 bool junction_breakdown(const Device&);
 bool junction_storage(const Device&);
+bool junction_depletion(const Device&);
 
 } // namespace mirch

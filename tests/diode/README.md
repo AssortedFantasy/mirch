@@ -126,7 +126,14 @@ python3 tests/diode/check.py out/mirch --buck --ngspice out/references/bin/ngspi
   in series with RS. A 1 µA phasor gives −26.3651 + j43.2927 mV at
   10 MHz. The test also checks the AC derivative with respect to CJO.
 - A driven ramp crosses FC, testing the integrated terminal current
-  against the analytic charge change. With M = 0, HB must reproduce
+  against the analytic charge change of 2.868370511 pC. For zero RS
+  and positive CJO, a voltage source can impose the junction slope.
+  In supported capacitive loops the solver uses the model's dQ/dV
+  to recover instantaneous currents at the stages and slope changes.
+  The raw step still satisfies the original charge equations. The
+  [opposed pair](dynamics.py) tests both signs, diffusion charge,
+  a moving common mode and an independent parallel capacitor.
+- With M = 0, HB must reproduce
   a [separate capacitor](../rf/diode.cir) through the second harmonic.
   At equilibrium with N = 1 and BV absent, total short-circuit noise
   must equal 4 kT Re(Y), including both the junction and the contact.

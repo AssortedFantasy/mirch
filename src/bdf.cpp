@@ -845,13 +845,13 @@ public:
             }
             bool projected = past.size()>1 && corners.projects_voltage();
             if (projected) {
-                corners.project(end,x,sys.f,stats);
+                corners.project(end,x,sys,stats);
                 evaluate(end);
             }
             double error=defect(f);
             if (error<=1 && corners.projects()) {
                 if (!projected) {
-                    corners.project(end,x,sys.f,stats);
+                    corners.project(end,x,sys,stats);
                     evaluate(end);
                 }
             } else if (error<=1 && project_sine &&

@@ -10,28 +10,35 @@ import tempfile
 exe = Path(sys.argv[1]).resolve()
 
 
-def invoke(*args, stdin="", cwd=None, code=0):
-    p = subprocess.run([exe, *args], input=stdin, text=True, cwd=cwd,
+def invoke(*args, stdin="", cwd=None, code=0, program=exe):
+    p = subprocess.run([program, *args], input=stdin, text=True, cwd=cwd,
                        capture_output=True, timeout=10)
     assert p.returncode == code, (args, p.stdout, p.stderr)
     assert bool(p.stderr) == bool(code), (args, p.stderr)
     return p.stdout
 
 
-def example(topic):
-    text = invoke("--help", topic)
+def example(topic, program=exe, cwd=None):
+    text = invoke("--help", topic, program=program, cwd=cwd)
     begin = text.rindex("\n", 0, text.index(" <<")) + 1
     command, body = text[begin:].split("\n", 1)
     prefix, delimiter = command.split(" <<")
     end = "\n" + shlex.split(delimiter)[0] + "\n"
     assert end in body
-    return shlex.split(prefix)[1:], body.split(end)[0] + "\n"
+    printed, *args = shlex.split(prefix)
+    assert printed == str(program), (printed, program)
+    return [printed, *args], body.split(end)[0] + "\n"
 
 
 with tempfile.TemporaryDirectory() as tmp:
+    Path(tmp, "out").mkdir()
+    for program in ("out/mirch", "out/engineer's $build λ"):
+        Path(tmp, program).symlink_to(exe)
+        (printed, *args), body = example("native", program, tmp)
+        assert "693" in invoke(*args, stdin=body, cwd=tmp, program=printed)
     for topic in ("mi", "native"):
-        args, body = example(topic)
-        assert "693" in invoke(*args, stdin=body, cwd=tmp)
+        (printed, *args), body = example(topic)
+        assert "693" in invoke(*args, stdin=body, cwd=tmp, program=printed)
         edit = "feed.value=2kOhm" if topic == "mi" else "R1.r=2k"
         assert "1.386" in invoke(*args, edit, stdin=body, cwd=tmp)
     for topic in ("run", "check", "outline", "inspect", "bias", "sensitivity", "ports", "noise",
@@ -51,8 +58,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not invoke("import", "-", "--emit", "J1", stdin="Title\n.control\nrun\n.endc\n.end\n",
                       code=1, cwd=tmp)
 
-args, body = example("stream")
-answers = [json.loads(line) for line in invoke(*args, stdin=body).splitlines()]
+(printed, *args), body = example("stream")
+answers = [json.loads(line) for line in invoke(*args, stdin=body, program=printed).splitlines()]
 assert [r["case"] for r in answers] == ["base", "slow", "again"]
 a, b, c = [r["results"]["rise"]["value"] for r in answers]
 assert math.isclose(a * 2, b, rel_tol=1e-5) and a == c, answers

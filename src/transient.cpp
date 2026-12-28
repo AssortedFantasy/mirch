@@ -1105,12 +1105,12 @@ public:
                 observed_first = state;
                 for (int i=0; i<c.size(); ++i) rhs[i] = sys.f[i] + (1-gamma)*forcing[i];
                 for (auto [i,delta] : curvature) rhs[i] -= delta;
-                limits.project(t+gamma*(end-t),observed_first,rhs,stats);
+                limits.project(t+gamma*(end-t),observed_first,sys,stats,&rhs);
             }
             stage(x, t, end, alpha, last, true);
             if (limits.projects()) {
                 observed_last = state;
-                limits.project(end,observed_last,sys.f,stats);
+                limits.project(end,observed_last,sys,stats);
             }
             // A nonlinear model can have continuous Q but a jump in dQ/dV
             // on terminal reversal. For algebraic voltage-source currents,
@@ -1489,7 +1489,9 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     BehaviorEvents behavior;
     behavior.start(c,x);
     stats.method = charge ? "sdirk2-charge" : "sdirk2";
-    SlopeCorners limits(c,tangent != nullptr);
+    // Shooting also replays the raw stages for derivatives even though
+    // it has no initial tangent. Keep its stage equations unprojected.
+    SlopeCorners limits(c,tangent || observer);
     const bool sensor_projection = !limits.supported() && sensed_capacitor_loop(c);
     std::optional<Integrator> solver;
     solver.emplace(c,stats,limits.projects(),charge,profile);

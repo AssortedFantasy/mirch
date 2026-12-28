@@ -22,6 +22,13 @@ class SlopeCorners {
         Entries matrix;
         Vec rhs;
         vector<Drive> inputs, moving;
+        // A zero-resistance junction exposes a terminal current and an
+        // internal charge equation in addition to its two external pins.
+        struct Junction { int row, branch, plus, minus; };
+        vector<Junction> junctions;
+        Vec capacitance;
+        void load_junctions(const System& sys);
+        void remove_displacement(const Vec& f);
         vector<std::pair<int,int>> balance;
         struct Coil { const Device* d; int a, b; };
         vector<Coil> coils;
@@ -33,11 +40,11 @@ class SlopeCorners {
             inputs.push_back({&d,p,n});
             sinusoidal |= d.source.wave == Wave::Sin;
         }
-        bool projects() const { return sinusoidal || !moving.empty(); }
-        bool current_network(const Circuit&, vector<int>* mapping);
+        bool projects() const { return sinusoidal || !moving.empty() || !junctions.empty(); }
+        bool current_network(const Circuit&, vector<int>* mapping, bool junction);
         void solve_slopes(double t, const Vec& x, Stats&);
-        bool solve(double t, Vec& x, Stats&);
-        bool update(double t, bool given, Vec& x, Stats&);
+        bool solve(double t, Vec& x, Stats&, const Vec* f = nullptr);
+        bool update(const Circuit&, double t, bool given, Vec& x, Stats&);
         void project(double t, Vec& x, const Vec& f, Stats&, bool homogeneous = false);
     };
     Boundary capacitive, inductive;
@@ -50,6 +57,7 @@ class SlopeCorners {
     } currents;
     struct Cutset;
     std::unique_ptr<Cutset> cutset;
+    const Circuit& circuit;
     void passive(const Circuit&, vector<int>* mapping, bool stage_adjoint);
     bool given, complete = false;
     bool voltage_jumps(const Circuit&);
@@ -67,7 +75,7 @@ public:
     void project_voltage_error(double t, Vec& dx, const Vec& df, Stats& stats) {
         inductive.project(t,dx,df,stats,true);
     }
-    void project(double t, Vec& x, const Vec& f, Stats&);
+    void project(double t, Vec& x, const System&, Stats&, const Vec* stage_f = nullptr);
 };
 
 // Recover instantaneous capacitor currents from the same derivative

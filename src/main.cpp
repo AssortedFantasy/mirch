@@ -638,7 +638,7 @@ int main(int argc, char** argv) {
         bool leading = help::option(argv[1]);
         std::string_view name = argv[leading ? 2 : 1];
         if (name.starts_with("--")) name.remove_prefix(2);
-        if (auto topic = help::topic(name)) { std::cout << topic; return 0; }
+        if (auto topic = help::topic(name)) { help::print(std::cout,topic,argv[0]); return 0; }
         if (leading) {
             if (name != "ports" && name != "bias" && name != "compare" && name != "pdk" &&
                 name != "noise" && name != "disturb" && name != "skew" && name != "fault" &&
@@ -716,7 +716,7 @@ int main(int argc, char** argv) {
         if (arg == "--") { positional = true; continue; }
         if (arg == "--help" || arg == "-h") {
             auto topic = start == 2 ? help::topic(argv[1]) : nullptr;
-            std::cout << (topic ? topic : usage);
+            help::print(std::cout,topic ? topic : usage,argv[0]);
             return 0;
         }
         try {

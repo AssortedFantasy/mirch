@@ -52,10 +52,71 @@ D1 p 0 d
     dv = .5-fc*vj
     expected = 2e-12*(vj*((1+1/vj)**(1-grade)-(1-fc)**(1-grade))/(1-grade)
                       + dv*(1-fc)**(-grade)*(1+.5*grade*dv/(vj*(1-fc))))
-    for method in ("", "method=bdf"):
-        rows = run("-", text=deck.replace(".tran", ".tran "+method))["results"]
+    for method in ("", "method=bdf", "method=trap"):
+        result = run("-", text=deck.replace(".tran", ".tran "+method))
+        # 2,000 steps at maxstep. A raw stage current masquerading as
+        # an instantaneous sample forced 885,753 at these tolerances.
+        assert result["stats"]["steps"] < 10000, (method, result["stats"])
+        rows = result["results"]
         close(method+" charge", rows["q"]["value"], expected, 2e-6)
         close(method+" charge balance", rows["q"]["value"], -rows["supply"]["value"])
+
+
+def driven_pair(run):
+    # Opposed junctions ride on a common-mode ramp. Each sees only the
+    # differential slope. D1 crosses the FC join, D2 stays below it at 1.99 ns.
+    deck = """Vdrive p n pwl(0 -.3 1n -.3 2n .3 3n .3)
+Vcm n 0 pwl(0 1 1n 1 2n 2 3n 2)
+D1 p n d
+D2 n p d
+C1 p n 1p
+R1 p n 10k
+.model d d is=1p cj0=2p vj=.7 m=.33 fc=.4 tt=1n
+.tran to=3n maxstep=5p rtol=1e-5 atol=1e-8
+.measure a i(D1) at=1.99n
+.measure b i(D2) at=1.99n
+.measure s i(Vdrive) at=1.99n
+.measure c i(C1) at=1.99n
+.measure steady i(D1) at=2.5n
+.measure cm i(Vcm) at=1.99n
+.measure start i(D1) at=1.001n
+"""
+
+    def current(v, slope):
+        cap = 2e-12*(1-min(v/.7, .4))**(-.33)*(1+.33*max(v-.28, 0.)/.42)
+        diffusion = 1e-9*1e-12*math.exp(v/VT)/VT
+        return 1e-12*math.expm1(v/VT) + (cap+diffusion)*slope
+
+    for method in ("sdirk2", "bdf", "trap"):
+        result = run("-", "tran.method="+method, text=deck)["results"]
+        values = {key: row["value"] for key, row in result.items()}
+        close("just after ramp starts", values["start"], current(-.2994, 6e8), 1e-6)
+        close("forward", values["a"], current(.294, 6e8), 1e-6)
+        close("reverse", values["b"], current(-.294, -6e8), 1e-6)
+        close("after ramp stops", values["steady"], current(.3, 0), 1e-7)
+        close("parallel capacitor", values["c"], 6e-4)
+        close("common mode", values["cm"], 0., atol=1e-15)
+        close("drive KCL", values["s"], values["b"]-values["a"]-values["c"]-.294/1e4)
+
+    # An independent current source and two capacitive paths also
+    # constrain the instantaneous currents, without any voltage source.
+    parallel = """I1 0 p pwl(0 0 1n 1m 3n 1m)
+D1 p 0 d
+.model d d is=1e-24 cj0=2p vj=.7 m=.33 fc=.4
+C1 p 0 1p
+.tran to=3n maxstep=2p rtol=1e-6 atol=1e-9
+.measure q i(D1) integral
+.measure c i(C1) integral
+.measure v v(p) at=3n
+.measure d_end i(D1) at=3n
+.measure c_end i(C1) at=3n
+"""
+    result = run("-", text=parallel)
+    assert result["stats"]["steps"] < 10000, result["stats"]
+    values = {key: row["value"] for key, row in result["results"].items()}
+    close("injected charge", values["q"]+values["c"], 2.5e-12, 1e-6)
+    close("parallel KCL", values["d_end"]+values["c_end"], 1e-3)
+    close("parallel charge", values["c"], values["v"]*1e-12)
 
 
 def optical(run):
@@ -157,6 +218,7 @@ wrdata wave v(out) i(V1)
 
 def check(run, reference):
     storage(run)
+    driven_pair(run)
     optical(run)
     noise(run)
     harmonic_balance(run)

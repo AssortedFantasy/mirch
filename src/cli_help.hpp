@@ -1,5 +1,7 @@
 #pragma once
 
+#include <ostream>
+#include <string>
 #include <string_view>
 
 namespace mirch::help {
@@ -179,6 +181,32 @@ See bench/gradients/README.md for the supported measurements and checks.
 )";
 
 inline bool option(std::string_view arg) { return arg == "--help" || arg == "-h"; }
+
+// Keep the command the reader used, including a checkout's relative path.
+// Quote it as a single shell word. Never echo terminal controls from argv.
+inline std::string shell_command(std::string_view program) {
+    if (program.empty()) return "mirch";
+    for (unsigned char ch : program)
+        if (ch < 32 || ch == 127) return "mirch";
+    if (program.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-")
+        == program.npos) return std::string(program);
+    std::string word = "'";
+    for (char ch : program) {
+        if (ch == '\'') word += "'\\''";
+        else word += ch;
+    }
+    return word + "'";
+}
+
+inline void print(std::ostream& out, std::string_view page, std::string_view program) {
+    const auto command = shell_command(program);
+    constexpr std::string_view name = "mirch ";
+    for (auto at = page.find(name); at != page.npos; at = page.find(name)) {
+        out << page.substr(0,at) << command << ' ';
+        page.remove_prefix(at+name.size());
+    }
+    out << page;
+}
 
 inline const char* topic(std::string_view name) {
     if (name == "mi") return checked;

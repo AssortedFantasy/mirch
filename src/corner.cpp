@@ -1,10 +1,13 @@
 #include "corner.hpp"
 #include "behavior_events.hpp"
+#include "csc.hpp"
 #include "dc_balance.hpp"
 #include "diagnose.hpp"
+#include "junction_diode.hpp"
 #include "magnetics.hpp"
 #include "storage.hpp"
 #include "sine.hpp"
+#include "stamp.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -50,8 +53,12 @@ void capacitors(const Circuit& c, const Callback& apply) {
 // A VCVS whose control terminals share a C,V component cannot jump
 // in voltage. Include its output in that graph too, allowing cascades
 // in either declaration order. Return false for unresolved controls.
-bool voltage_graph(const Circuit& c, Islands& graph, bool& loop) {
+bool voltage_graph(const Circuit& c, Islands& graph, bool& loop, bool junctions = false) {
     capacitors(c,[&](int a, int b, double, const Device*) { graph.join(a,b); });
+    // Even without a voltage source, another capacitive path can
+    // constrain the junction current, e.g. a parallel fixed capacitor.
+    if (junctions) for (const auto& d : c.devices)
+        if (junction_diode(d)) loop |= !graph.join(d);
     vector<const Device*> pending;
     for (const auto& d : c.devices) {
         if (d.kind == Kind::V) loop |= !graph.join(d);
@@ -151,7 +158,7 @@ struct SlopeCorners::Cutset {
 SlopeCorners::~SlopeCorners() = default;
 
 SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping, bool stage_adjoint)
-    : given(c.opt.given) {
+    : circuit(c), given(c.opt.given) {
     passive(c,mapping,stage_adjoint);
     // The stage adjoint differentiates its own jump quadrature. It
     // does not yet include derivatives of a coupled boundary solve.
@@ -348,6 +355,7 @@ void SlopeCorners::Cutset::solve(double t, const Vec& forcing, Vec& x, Stats& st
 
 void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_adjoint) {
     bool v = false, i = false, cap = false, ind = false, dependent = false;
+    bool junction = false;
     for (const auto& d : c.devices) {
         switch (d.kind) {
         case Kind::E:
@@ -358,6 +366,14 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
         case Kind::I: i |= d.source.wave != Wave::DC; break;
         case Kind::Physics:
             if (saturating_coil(d)) { ind = i = true; break; }
+            if (junction_diode(d)) {
+                // With series resistance Vj is a free state. With TT alone
+                // the differential storage can vanish in reverse bias.
+                if (stage_adjoint || !junction_depletion(d) || junction_resistance(d,c.opt.temp_c+273.15))
+                    return;
+                cap = junction = true;
+                break;
+            }
             if (!capacitor_device(d)) return;
             [[fallthrough]];
         case Kind::C:
@@ -374,8 +390,9 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
         default: return; // dependent voltage constraints or nonlinear charge
         }
     }
-    if (ind && i && (dependent || !voltage_jumps(c))) return;
-    if (mapping || (cap && (v || dependent))) complete = capacitive.current_network(c,mapping);
+    if (ind && i && (dependent || junction || !voltage_jumps(c))) return;
+    if (mapping || junction || (cap && (v || dependent)))
+        complete = capacitive.current_network(c,mapping,junction);
     else complete = true;
 }
 
@@ -384,10 +401,10 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
 // resistor voltages are continuous too. Thus delta i_V balances only
 // C * delta v' + delta C' * v. Solve KCL on the C,V graph in *slopes*, removing one
 // arbitrary common-mode slope per connected component.
-bool SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapping) {
+bool SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapping, bool junction) {
     Islands graph(c.nodes);
     bool loop = false;
-    if (!voltage_graph(c,graph,loop)) return false;
+    if (!voltage_graph(c,graph,loop,junction)) return false;
     // A tree has no voltage-source current jump to project. Its capacitor
     // currents are still observable, so the meter needs the tree as well.
     if (!loop && !mapping) return true;
@@ -400,6 +417,10 @@ bool SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapp
         else stamp_pair(net.matrix,node[p+1],node[n+1],value);
     });
     for (auto& d : c.devices) {
+        if (junction_diode(d)) {
+            net.junctions.push_back({d.physics_start,d.branch,node[d.pin[0]+1],node[d.pin[1]+1]});
+            continue;
+        }
         if (d.kind != Kind::V && d.kind != Kind::E) continue;
         int a = node[d.pin[0]+1], b = node[d.pin[1]+1];
         int j = size++;
@@ -446,6 +467,8 @@ void CapacitorCurrents::sample(const Circuit& c, const Vec& x, double begin, dou
     // F already contains the solved voltage-source currents, so the
     // extra unknowns here are *corrections* to those branch currents.
     for (auto [row,pin] : net.balance) net.rhs[row] = -system.f[pin];
+    net.load_junctions(system);
+    net.remove_displacement(system.f);
     for (auto& drive : net.inputs) {
         const auto& s = drive.d->source;
         // Use the entire source segment, keeping its slope at the arriving
@@ -556,7 +579,7 @@ bool SlopeCorners::voltage_jumps(const Circuit& c) {
     return true;
 }
 
-bool SlopeCorners::Boundary::update(double t, bool given, Vec& x, Stats& stats) {
+bool SlopeCorners::Boundary::update(const Circuit& circuit, double t, bool given, Vec& x, Stats& stats) {
     if (inputs.empty() && moving.empty()) return false;
     std::fill(rhs.begin(),rhs.end(),0);
     bool moved = false;
@@ -584,7 +607,40 @@ bool SlopeCorners::Boundary::update(double t, bool given, Vec& x, Stats& stats) 
         if (a >= 0) rhs[a] += change;
         if (b >= 0) rhs[b] -= change;
     }
-    return moved && solve(t,x,stats);
+    if (!moved) return false;
+    if (!junctions.empty()) {
+        System sys;
+        stamp(circuit,x,t,sys);
+        load_junctions(sys);
+    }
+    return solve(t,x,stats);
+}
+
+// Read dQ/dVj from the same temperature-adjusted model as the step.
+// The local row has no other storage. Both Jacobian layouts occur here.
+void SlopeCorners::Boundary::load_junctions(const System& sys) {
+    if (junctions.empty()) return;
+    capacitance.assign(sys.f.size(),0.);
+    if (sys.csc && sys.csc->pattern) {
+        for (auto j : junctions) {
+            int slot = sys.csc->pattern->find_slot(j.row,j.row);
+            if (slot >= 0) capacitance[j.row] = sys.csc->dq_val[slot];
+        }
+    } else {
+        for (auto e : sys.dq) if (e.row == e.col) capacitance[e.row] += e.value;
+    }
+    for (auto j : junctions) if (!(capacitance[j.row] > 0))
+        throw Error("E_STORAGE","Expected positive differential junction capacitance.");
+}
+
+// External KCL already contains Iterminal. Adding the internal equation
+// Fvj = Iconduction - Iterminal leaves just the static part. The slope
+// system supplies the replacement displacement current C(Vj) * Vj'.
+void SlopeCorners::Boundary::remove_displacement(const Vec& f) {
+    for (auto j : junctions) {
+        if (j.plus >= 0) rhs[j.plus] -= f[j.row];
+        if (j.minus >= 0) rhs[j.minus] += f[j.row];
+    }
 }
 
 void SlopeCorners::Boundary::solve_slopes(double t, const Vec& x, Stats& stats) {
@@ -601,17 +657,25 @@ void SlopeCorners::Boundary::solve_slopes(double t, const Vec& x, Stats& stats) 
             double value = incremental(*d,x,t);
             stamp_pair(matrix,a,b,capacitor_device(*d) ? value : 1/value);
         }
+        for (auto j : junctions) stamp_pair(matrix,j.plus,j.minus,capacitance[j.row]);
         linear.solve(matrix,rhs,stats);
-        factored = moving.empty();
+        factored = moving.empty() && junctions.empty();
     }
 }
 
-bool SlopeCorners::Boundary::solve(double t, Vec& x, Stats& stats) {
+bool SlopeCorners::Boundary::solve(double t, Vec& x, Stats& stats, const Vec* f) {
     solve_slopes(t,x,stats);
     bool changed = false;
     for (auto [from,to] : outputs) if (rhs[from] != 0) {
         x[to] += rhs[from];
         changed = true;
+    }
+    for (auto j : junctions) {
+        // At a corner solve only for the jump. Conduction is continuous.
+        double change = capacitance[j.row]*(get(rhs,j.plus)-get(rhs,j.minus));
+        if (f) change += (*f)[j.row];
+        x[j.branch] += change;
+        changed |= change != 0;
     }
     return changed;
 }
@@ -630,6 +694,7 @@ void SlopeCorners::Boundary::project(double t, Vec& x, const Vec& f, Stats& stat
     // For capacitive loops the old branch current is in f. For coupled
     // windings this imposes delta V - L i' = -V in the projection.
     for (auto [row,node] : balance) rhs[row] = -f[node];
+    remove_displacement(f);
     if (!homogeneous) for (const auto& drive : inputs) {
         const auto& s = drive.d->source;
         add(drive.plus,drive.minus,s.wave == Wave::Sin ? sine::arriving_slope(s,t) : drive.slope);
@@ -645,10 +710,12 @@ void SlopeCorners::Boundary::project(double t, Vec& x, const Vec& f, Stats& stat
         else
             add(a,b,-s*(get(x,d->pin[0])-get(x,d->pin[1])));
     }
-    solve(t,x,stats);
+    solve(t,x,stats,&f);
 }
 
-void SlopeCorners::project(double t, Vec& x, const Vec& f, Stats& stats) {
+void SlopeCorners::project(double t, Vec& x, const System& sys, Stats& stats, const Vec* stage_f) {
+    const Vec& f = stage_f ? *stage_f : sys.f;
+    capacitive.load_junctions(sys);
     capacitive.project(t,x,f,stats);
     inductive.project(t,x,f,stats);
 }
@@ -678,8 +745,8 @@ void check_open_motion(const Circuit& c) {
 
 bool SlopeCorners::update(double t, Vec& x, Stats& stats) {
     if (cutset) return cutset->update(t,x,stats);
-    bool i = capacitive.update(t,given,x,stats);
-    bool v = inductive.update(t,given,x,stats);
+    bool i = capacitive.update(circuit,t,given,x,stats);
+    bool v = inductive.update(circuit,t,given,x,stats);
     return i || v;
 }
 } // namespace mirch
