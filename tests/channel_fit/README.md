@@ -127,6 +127,92 @@ Known delays are unitary at real frequencies. Gain bounds cover all
 coherent port drives. They do not establish that the measured network
 has the fitted delay or high-frequency response.
 
+## Can a VNA sweep recover a resonance?
+
+Run `python3 tests/channel_fit/check.py out/mirch --report` from the root.
+At base `302c92fd`, the [replay](check.py) generates 100 synthetic S
+matrices, 10 MHz to 1 GHz in 10 MHz steps. There is no DC sample.
+Only the even multiples of 10 MHz enter the fit. It must predict the
+lowest frequency as well as the other withheld points.
+
+A series 100 nH inductor and 1 pF capacitor between 50 Ω ports have
+Z = sL + 1/(sC) and S21 = 100 Ω / (100 Ω + Z). Expect f0 = 1/(2π√(LC))
+and Q = √(L/C)/100 Ω. The fit recovered **503.292121 MHz and Q = 3.162278**.
+At DC the capacitor blocks the path and reflects both incident waves.
+The fit recovered the identity matrix to within 10⁻¹². This synthetic
+model is known beyond its sampled band, so the check also challenges
+the extension there. The emitted native circuit agreed with all four S
+entries to 7.66 × 10⁻¹⁶ at 200 unseen points from 5 MHz to 1.995 GHz.
+
+A 2 V source driving this series loop through 50 Ω into 50 Ω produces
+a step response at the load of
+
+```text
+β = 100 Ω / (2 L)
+ωd = sqrt(1/(LC) − β²)
+v(t) = (100 V Ω)/(L ωd) exp(−β t) sin(ωd t)
+```
+
+Average this waveform over a 20 ps ramp to predict the receiver voltage
+0.5 and 1.5 ns after ramp start. The native transient agreed within
+0.263 µV at both samples, including the negative excursion.
+
+Increase the source to 6 V and add a receiver diode clamp. The fitted
+network reached 0.669690 V at 0.6 ns and −0.461842 V at 1.6 ns. For
+seven samples, the largest differences from the physical series LC
+circuit were 3.37 µV in Mirch, 0.39 µV in ngspice 47 and 14.50 µV in
+Xyce 7.10.0. The external runs used a 0.25 ps maximum step. Include
+them with `--references` or `--bin DIR`.
+
+The same replay fits a second fixture with four unequal references,
+four different delays and a 730 MHz coupled mode. All sixteen entries
+at forty unseen frequencies agreed with the synthetic scattering
+matrix to within 10⁻¹².
+
+### Certifying the entire imaginary axis
+
+Fit a common denominator by iteratively reweighted least squares. Scale
+the imaginary frequencies by the highest training frequency. In each
+of five passes, eliminate the real numerator coefficients of each
+transfer by orthogonal projection, then solve for the two shared real
+denominator coefficients. Weight the next pass by the reciprocal
+magnitude of this denominator. Reject an unstable denominator and
+require a conjugate pair. Refit the numerators at the final poles.
+
+The fitted model gives S(jx) = N(x)/d(x) in normalized frequency x.
+For g = 1 + 10⁻¹², test the Hermitian matrix polynomial
+
+```text
+P(x) = g² |d(x)|² I − N(x)ᴴ N(x)
+```
+
+The model has real coefficients, so x ≥ 0 suffices. Write P as a
+polynomial with coefficient matrices Ck for k = 0 through 4. Substitute
+x = t/(1−t) and multiply by (1−t)⁴. This gives a Bernstein polynomial
+on [0,1] with controls Ck / choose(4,k). Positive definite controls
+guarantee a positive definite polynomial by convexity. Otherwise,
+bisect the interval by de Casteljau subdivision. Reject a failed
+endpoint, or an unresolved test after 64 levels or 4,096 interval
+visits. The [implementation](../../python/mirch/_channel_passivity.py)
+uses rational values for the stored binary64 coefficients, an equivalent
+real symmetric matrix and integer elimination. The certificate applies
+to the fitted power-wave transfer. It excludes netlist rounding,
+integration error and measurement uncertainty.
+
+Two traps exercise the check. A 505 MHz mode permits a coherent gain
+of 1.25 between two file samples even though each column norm stays
+below 0.9. A second network exceeds unity away from its natural
+frequency while DC, the natural frequency and infinity all pass.
+
+### A bias that cannot be inferred
+
+A constant forward gain 0.8 and a high-pass transfer with a 10 µs time
+constant can fit the same samples within 0.002 across this VNA band.
+Their forward DC gains are 0.8 and zero. Both are passive. The
+[DC policy](../../docs/ports.md#if-the-vna-starts-above-dc) makes the
+assumption explicit. The check also rejects a fitted gain of 1.1 below
+the band even though all the file samples pass.
+
 ## Can a fitting error hide behind the circuit solver?
 
 Change the central network to a 4 pF shunt. It sees two 50 Ω matched

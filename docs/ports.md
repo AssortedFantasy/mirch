@@ -182,7 +182,7 @@ PYTHONPATH=python python3 examples/python/channel.py out/mirch
 ```
 
 For your own two-port with known 500 ps matched fixtures on both ports,
-start with a file that **includes real DC data**.
+start with a file that includes real DC data or choose a DC policy below.
 
 ```python
 from pathlib import Path
@@ -209,34 +209,89 @@ apply when the model has delay. Internal resistors and controlled sources
 realize a transfer function. Do not use them to predict channel noise,
 device dissipation or temperature dependence.
 
+### If the VNA starts above DC
+
+By default, a missing DC sample stops synthesis. Provide a separately
+known real power-wave matrix in **receiver rows**, or explicitly request
+the fitted rational function's limit at zero frequency.
+
+```python
+settings = dict(mirch="out/mirch", ohms=(50, 50), delays_s=(0, 0), max_error=.002)
+known = fit_touchstone("vna.s2p", dc=((0, .8), (.8, 0)), **settings)
+assumed = fit_touchstone("vna.s2p", dc="extrapolate", **settings)
+print(assumed.min_hz, assumed.dc_source, assumed.dc_s)
+```
+
+For a positive starting frequency, fit indices 1, 3, 5, … and withhold
+indices 0, 2, 4, … including the lowest frequency. Extrapolation solves
+for a free real intercept per transfer, subject to the same all-frequency
+passivity check. The generated subcircuit records the measured band and
+DC source. A supplied matrix cannot override a measured DC point.
+
+**DC is not identifiable from a finite band alone.** A through channel
+and an AC-coupled channel can agree within 0.002 from 10 MHz to 1 GHz,
+yet differ by 0.8 at DC. Verify bias independently before relying on a
+transient. The AC `ports --network` interpolation still rejects queries
+outside the measured band.
+
+### A resonant channel
+
+For a single oscillatory mode, fit one stable conjugate pole pair shared
+by all S entries, or supply the undamped natural frequency in Hz and Q.
+Use the same references and known matched delays as above.
+
+```python
+ring = fit_touchstone("series.s2p", dc="extrapolate", resonance="fit", **settings)
+print(ring.resonance.frequency_hz, ring.resonance.quality_factor, ring.gain_bound)
+Path("series.inc").write_text(ring.subckt("series"))
+```
+
+For example, `resonance=(503.292121e6, 3.162278)` fixes the denominator
+and fits only the real numerators. Require Q > 0.5. Model the channel
+between the delays as
+
+```text
+q = s / (2π f0)
+S(s) = D + (L + q B) / (1 + q/Q + q²)
+```
+
+Each driven port uses two coupled capacitor states. A shared denominator
+fit alternates linear solves and weighting by the previous denominator.
+It cannot identify multiple modes, mix real poles with the pair, or
+recover a resonance missed by the measurement. Use a denser sweep if a
+narrow peak matters. For this model `gain_bound` gives the certified
+ceiling 1 + 10⁻¹², which may be loose. See the
+[series LC replay and gain test](../tests/channel_fit/README.md#can-a-vna-sweep-recover-a-resonance).
+
 ### What the fit guarantees
 
 Supply the **file** power references and known delays, including zeros.
 Mirch checks every input matrix and removes the indicated port phases.
-The fitter holds DC fixed. It estimates one common real pole or accepts
+The fitter holds measured or supplied DC fixed. By default it estimates
+one common real pole. Alternatively, supply
 `time_constants_s=(25e-12, 100e-12)` for a chosen set of real poles.
 Use `time_constants_s=()` for frequency-independent scattering after
 delay removal. At least five strictly increasing samples are required.
-Even indices starting at zero fit the model. Odd indices test it without
-refitting. A failed gain bound, unresolved basis or absolute complex S
-error above `max_error` in **any** entry stops synthesis.
+For files including DC, even indices starting at zero fit the model.
+Odd indices test it without refitting. A failed gain bound, unresolved
+basis or absolute complex S error above `max_error` in **any** entry stops synthesis.
 
-The model between matched delays is
+For real poles, the model between matched delays is
 
 ```text
 S(s) = D + sum Rk / (1 + s Tk)      Tk > 0
 ```
 
-The matrices are real and can be asymmetric. Each driven port needs at
-most one RC state per pole. The internal voltage `u = Z I` keeps both
+The matrices are real and can be asymmetric. For the real-pole
+model, each driven port needs at most one RC state per pole. The internal voltage `u = Z I` keeps both
 terms of `V − u = S_voltage (V + u)` in the equations when one wave
 vanishes. Convert a power-wave entry ij to voltage waves by multiplying
 by √(Zi/Zj). The states evolve in the circuit solver, including feedback
 from both terminations.
 
 **This is an assumed rational extension beyond the measured band.**
-No extrapolation to DC, delay discovery, unconstrained pole relocation,
-gain clipping or transient error guarantee is provided. The
+No automatic delay discovery, gain clipping or transient error guarantee
+is provided. The
 [alias example](../tests/touchstone/README.md#can-a-passive-channel-hide-a-delay-error)
 shows why even perfect agreement can hide a wrong flight time.
 Check independent frequencies, the edge spectrum and timing with a

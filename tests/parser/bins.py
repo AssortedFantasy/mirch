@@ -102,7 +102,10 @@ def checked_sweep(folder):
     # distinct policies. The include stays in reverse order in both.
     cards = "\n".join(CARDS[::-1]) + "\n"
     (folder / "strict.inc").write_text(cards)
-    (folder / "process.inc").write_text(RULE + ".include strict.inc\n")
+    # The selected mixed library also has a private, conflicting model.
+    # Neither that model nor the device in the unused cell can escape.
+    (folder / "process.inc").write_text(RULE + ".include strict.inc\n.subckt unused d g\n"
+        + CARDS[0].replace(".3)", ".6)") + "\nMpriv d g 0 0 fn w=600n l=180n\n.ends\n")
     (folder / "two.mi").write_text("""models fab from "process.inc"
 models local from "strict.inc"
 net g, d
@@ -117,16 +120,17 @@ im = imag(tone.i(supply.p))
 """)
     info = json.loads(subprocess.check_output([BIN, "--inspect", "two.mi"], cwd=folder))
     assert [d["model"] for d in info["devices"] if "model" in d] == ["fab.fn.1", "local.fn.2"]
+    assert [d["bin_rule"] for d in info["devices"] if "model" in d] == ["ngspice47", "native"]
     assert info["occurrences"]["one"]["definition"].endswith("strict.inc:2:1")
 
     # Compare both quadratures after each edit to a fresh native solve
     # using explicit card names. Include a failed rebind and a retune.
     edits = [("1um", 1, 1, 2), ("1um", 2, 1, 2), ("1000.99nm", 2, 1, 2),
-             ("1001.01nm", 2, 2, 2), ("3um", 2, None, None),
+             ("1001nm", 2, 2, 2), ("1001.01nm", 2, 2, 2), ("3um", 2, None, None),
              ("999nm", 2, 1, 1), ("1um", 1, 1, 2)]
     requests = "".join(f"{i} {'two.mi' if not i else '-'} width={w} tone.freq={f}GHz\n"
                        for i, (w, f, *_) in enumerate(edits))
-    proc = subprocess.run([BIN, "--stream", "--reuse"], cwd=folder, input=requests,
+    proc = subprocess.run([BIN, "--stream", "--reuse", "--record"], cwd=folder, input=requests,
                           text=True, capture_output=True, timeout=10)
     assert proc.returncode == 1, (proc.stdout, proc.stderr)
     for line, edit in zip(proc.stdout.splitlines(), edits, strict=True):
@@ -135,6 +139,13 @@ im = imag(tone.i(supply.p))
         if one is None:
             assert row["solve"] == "not_run" and row["error"]["code"] == "E_BIN", row
             continue
+        assert row["record"]["experiment"]["model_bins"] == [
+            {"model": f"fab.fn.{one}", "bin_rule": "ngspice47", "devices": 1},
+            {"model": f"local.fn.{two}", "bin_rule": "native", "devices": 1},
+        ], row
+        bindings = row["record"]["model_bindings"]
+        for b, dev, card in zip(bindings, ["one", "two"], (one, two), strict=True):
+            assert b["devices"] == [dev] and b["model_origin"].endswith(f"strict.inc:{3-card}"), b
         direct = read(cards + f"""Vd d 0 1
 Vg g 0 1 ac 1
 M1 d g 0 0 fn.{one} w={w[:-1]} l=180n nf=2 m=2
@@ -144,6 +155,119 @@ M2 d g 0 0 fn.{two} w={w[:-1]} l=180n
 .measure im i(Vd) imag
 """)
         assert row["results"] == direct["results"], (edit, row, direct)
+
+
+def recorded_bins(folder):
+    cards = "\n".join(CARDS[::-1]) + "\n"
+    deck = DRIVE + cards + RULE + BODY
+    pinned = deck.replace("0 fn w=", "0 fn.1 w=")
+    assert "bin_rule" not in read(pinned, "--inspect")["devices"][2]
+    assert "model_bins" not in read(pinned, "--record")["record"]["experiment"]
+    pair = deck + "M2 d g 0 0 fn w=700n l=180n\n"
+    assert read(pair, "--record")["record"]["experiment"]["model_bins"] == [
+        {"model": "fn.1", "bin_rule": "ngspice47", "devices": 2}]
+    short = read(pair, "--inspect", "--experiment-only")
+    assert short == dict(read(pair, "--record")["record"]["experiment"], dc_voltages={"Vd": 1, "Vg": 1})
+    # A histogram alone misses two devices trading bins. The explicitly
+    # named third device must never inherit the family's rule.
+    path = folder / "swap.cir"
+    path.write_text(deck + "M2 d g 0 0 fn w=1.5u l=180n\nM3 d g 0 0 fn.2 w=800n l=180n\n")
+    shown = subprocess.check_output([BIN, "inspect", path, "M1"], text=True)
+    assert "model=fn.1" in shown and "bin_rule=ngspice47" in shown
+    replies = subprocess.run([BIN, "--stream", "--reuse", "--record"], cwd=folder, text=True,
+        input="a swap.cir\nb - M1.w=1.5u M2.w=700n\nbad - M1.w=3u\nc -\n", capture_output=True, timeout=10)
+    a, b, bad, c = map(json.loads, replies.stdout.splitlines())
+    assert replies.returncode == 1 and bad["error"]["code"] == "E_BIN" and "record" not in bad
+    assert a["record"]["experiment"]["model_bins"] == b["record"]["experiment"]["model_bins"]
+    assert a["record"]["model_bindings"] == c["record"]["model_bindings"]
+    for row, small, large in [(a, "M1", "M2"), (b, "M2", "M1")]:
+        assert {(v["model"], v["bin_rule"]): v["devices"] for v in row["record"]["model_bindings"]} == {
+            ("fn.1", "ngspice47"): [small], ("fn.2", "ngspice47"): [large], ("fn.2", None): ["M3"]}
+
+
+def profile_rules(folder):
+    # A mixed library, both declaration orders and a shared edge. Preserve
+    # the original source and configure each family in the generated file.
+    source = folder / "demo.lib"
+    sections = []
+    for name, order in (("first", CARDS[::-1]), ("second", CARDS)):
+        n = "\n".join(order)
+        p = n.replace("fn.", "fp.").replace("nmos", "pmos").replace("vth0=", "vth0=-")
+        sections.append(f".lib {name}\n{n}\n{p}\n.subckt unused a\nR1 a 0 1k\n.ends\n.endl {name}\n")
+    original = "".join(sections).encode()
+    source.write_bytes(original)
+    profile = dict(engine="BSIM4", length="180nm", supply="1V", mirror_width="1.5um",
+                   corners={k: dict(file="demo.lib", section=k) for k in ("first", "second")},
+                   nmos=dict(model="fn", width="1um", bin_rule="ngspice47"),
+                   pmos=dict(model="fp", width="1um"))
+    spec = folder / "profile.json"
+
+    def pdk(*args, error=None):
+        proc = subprocess.run([BIN, "pdk", *args, "--profile", spec], cwd=folder,
+                              capture_output=True, text=True, timeout=15)
+        if error:
+            assert proc.returncode and error in proc.stderr, proc
+        else:
+            assert proc.returncode == 0, proc
+
+    for project in ("single", "both"):
+        if project == "both":
+            profile["pmos"]["bin_rule"] = "ngspice47"
+        spec.write_text(json.dumps(profile))
+        pdk("init", "local", project, "--all-corners")
+        pdk("verify", project)
+        assert (folder/project/"inputs"/source.name).read_bytes() == original == source.read_bytes()
+        for corner, index in (("first", 1), ("second", 2)):
+            info = json.loads(subprocess.check_output(
+                [BIN, "--inspect", folder/project/"inverter.mi", f"process.section={corner}"]))
+            selected = {d["type"]: (d["model"], d["bin_rule"]) for d in info["devices"] if "model" in d}
+            assert selected["nmos"] == (f"process.fn.{index}", "ngspice47")
+            assert selected["pmos"] == ((f"process.fp.{index}", "ngspice47") if project == "both"
+                                        else ("process.fp.2", "native"))
+        generated = folder/project/"process.lib"
+        generated.write_text(generated.read_text().replace(RULE, "", 1))
+        pdk("verify", project, error="process.lib differs")
+    # A fixed corner uses a plain include. Exercise a real solve and a
+    # width edit across the cut, with the selected model recorded each time.
+    pdk("init", "local", "fixed", "--corner", "first")
+    pdk("verify", "fixed")
+    for width, counts in (("1um", [2]), ("1.5um", [1, 1])):
+        row = json.loads(subprocess.check_output(
+            [BIN, "--record", folder/"fixed/mirror.mi", "--experiment", "dc", "output.w=" + width]))
+        assert row["record"]["experiment"]["model_bins"] == [
+            {"model": f"process.fn.{i}", "bin_rule": "ngspice47", "devices": count}
+            for i, count in enumerate(counts, 1)]
+    spec.write_text(json.dumps(dict(profile, engine="MOS1")))
+    pdk("init", "local", "bad", error="nmos.bin_rule")
+    spec.write_text(json.dumps(profile))
+    pdk("init", "local", "bad", "--corner", "", error="unknown local corner")
+
+    # With only a PMOS override, the source's NMOS rule applies in the
+    # first corner only. Selecting all corners must check even non-defaults.
+    mixed = original.replace(b".lib first\n", b".lib first\n" + RULE.encode())
+    source.write_bytes(mixed)
+    spec.write_text(json.dumps(profile))
+    pdk("init", "local", "duplicate", "--all-corners", "--corner", "second", error="duplicate .bins")
+    assert not (folder/"duplicate").exists()
+    del profile["nmos"]["bin_rule"]
+    spec.write_text(json.dumps(profile))
+    pdk("init", "local", "p_only", "--all-corners", "--corner", "second")
+    pdk("verify", "p_only")
+    assert (folder/"p_only/inputs/demo.lib").read_bytes() == source.read_bytes() == mixed
+    proc = subprocess.run([BIN, "--stream", "--reuse", "--record", "--experiment", "dc"],
+        cwd=folder, text=True, capture_output=True, timeout=10,
+        input="a p_only/mirror.mi\nb - process.section=first output.w=1um\n"
+              "bad - process.section=first output.w=3um\nc -\n")
+    a, b, bad, c = map(json.loads, proc.stdout.splitlines())
+    assert proc.returncode == 1 and bad["error"]["code"] == "E_BIN", proc
+    assert a["record"]["model_bindings"] == c["record"]["model_bindings"]
+    assert a["results"] == c["results"] != b["results"]
+    for row, model, rule in ((a, "process.fn.2", "native"), (b, "process.fn.1", "ngspice47")):
+        assert row["record"]["experiment"]["model_bins"] == [
+            dict(model=model, bin_rule=rule, devices=2)], row
+    profile["nmos"]["bin_rule"] = "guess"
+    spec.write_text(json.dumps(profile))
+    pdk("init", "local", "bad", error="nmos.bin_rule")
 
 
 def mobility():
@@ -246,6 +370,14 @@ def scoped_bins():
     for call in ["Xinner", "Xother"]:
         data = read(collision.replace("Xinner p leaf", call + " p leaf"), "--inspect")
         assert [d["model"] for d in data["devices"] if d["type"] == "nmos"] == ["fn.1"]
+    # Distinct definitions can even share one qualified display name.
+    overlap = nested.replace(".model fn.1", ".model X1.fn.1", 1) + "Mouter d d 0 0 X1.fn w=700n l=180n\n"
+    data = read(overlap, "--inspect")
+    variants = data["compact_models"]["X1.fn.1"]["variants"]
+    thresholds = {v["model_origin"]: v["parameters"]["vth0"] for v in variants}
+    assert [thresholds[d["model_origin"]] for d in data["devices"] if d["type"] == "nmos"] == [.3, .8]
+    assert {thresholds[b["model_origin"]]: b["devices"] for b in read(overlap, "--record")["record"]["model_bindings"]} == {
+        .3: ["X1.Xinner.M1"], .8: ["Mouter"]}
 
 
 if __name__ == "__main__":
@@ -259,4 +391,6 @@ if __name__ == "__main__":
         main(Path(directory))
         ngspice47(Path(directory), args.ngspice and args.ngspice.resolve())
         checked_sweep(Path(directory))
+        recorded_bins(Path(directory))
+        profile_rules(Path(directory))
         mobility()

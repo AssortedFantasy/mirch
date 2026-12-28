@@ -328,9 +328,21 @@ in amperes numerically equal to the current gain.
   geometry scaling, add `"scale": "1um"`. Omit `length` and both `l`
   mappings for wrappers with fixed length.
 - For bare cards omit `units` and `scale`. Set each transistor to an
-  object such as `{"model": "nf", "width": "1um"}`. This uses the strict
-  model-only import. Always specify the supply and physical dimensions
-  with units.
+  object such as `{"model": "nf", "width": "1um"}`. The checked
+  [models import](language.md#reuse-model-cards) exposes file-scope cards
+  even when the section also declares subcircuits. Always specify the
+  supply and physical dimensions with units.
+- For a numbered BSIM4 family that needs the
+  [ngspice 47 boundary rule](../tests/parser/README.md#follow-ngspice-47-boundaries-for-one-family),
+  use `{"model": "nf", "width": "1um", "bin_rule": "ngspice47"}`.
+  Set this separately on `nmos` and `pmos`. Initialization writes
+  `.bins nf ngspice47` into each selected corner of the generated library
+  and checks the binding. Omit the field to keep the library's own rule
+  or Mirch's native default. Duplicate rules fail. This option only
+  changes geometry selection and leaves the BSIM4 equations unchanged.
+  Inspect the generated device with `mirch inspect inverter.mi` or use
+  [recorded bindings](stream.md#sweep-geometry-through-a-model-family)
+  to follow named devices across width and corner edits.
 - Initialization inspects each selected corner with four distinct nets
   to catch switched body pins even where the example ties body to source.
   This supports directly connected MOS devices, including parallel

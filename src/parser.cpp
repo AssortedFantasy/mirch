@@ -913,6 +913,7 @@ struct CardBinding {
             } else if (m.level == 54) {
 #ifdef MIRCH_BSIM4
                 m.bsim_version = fields.take("version");
+                m.bsim_origin = std::make_shared<const string>(line.origin());
                 auto params = std::make_shared<vector<std::pair<string,double>>>();
                 params->reserve(fields.items.size());
                 bool mobility_terms = false;

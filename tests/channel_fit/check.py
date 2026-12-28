@@ -14,11 +14,13 @@ sys.path[:0] = [str(ROOT / "python"), str(ROOT / "examples/python"), str(ROOT)]
 
 from mirch.channel import fit_touchstone, rlgc
 import channel as example
+from bench.line.check import Measure, execute
+from bench.refpaths import reference_bins
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("mirch", type=Path)
 parser.add_argument("--report", action="store_true")
-parser.add_argument("--references", action="store_true", help="compare the shunt in ngspice and Xyce")
+parser.add_argument("--references", action="store_true", help="compare the clamps in ngspice and Xyce")
 parser.add_argument("--bin", type=Path, help="compare using this reference binary directory")
 args = parser.parse_args()
 EXE = args.mirch.absolute()
@@ -95,6 +97,152 @@ Rl n2 0 50
     return worst, values["half"] - target
 
 
+def vna(path):
+    # An unknown intercept and one real pole, with matched port fixtures.
+    frequencies = [i*10_000_000 for i in range(1, 101)]
+    options = dict(mirch=EXE, ohms=(50, 50), delays_s=(200e-12, 300e-12), max_error=1e-10)
+
+    def channel(s):
+        h = .82 * cmath.exp(-s * 500e-12) / (1 + s*180e-12)
+        return (0, h, h, 0)
+
+    write(path, frequencies, (50,), channel)
+    refuse("DC sample", fit_touchstone, path, **options)
+    refuse("DC scattering", fit_touchstone, path, dc=((0, 1),), **options)
+    refuse("coherent", fit_touchstone, path, dc=((.6, .6), (.6, .6)), **options)
+    refuse("dc=", fit_touchstone, path, dc="approximate", **options)
+    for policy in ("extrapolate", ((0, .82), (.82, 0))):
+        fit = fit_touchstone(path, dc=policy, **options)
+        assert fit.min_hz == 10e6 and fit.max_hz == 1e9
+        assert fit.dc_source == ("extrapolated" if isinstance(policy, str) else "supplied")
+        assert abs(fit.dc_s[1][0] - .82) < 1e-12 and fit.validation_error < 1e-12
+        assert abs(fit.time_constants_s[0] - 180e-12) < 1e-22
+        deck = fit.subckt("vna")
+        assert f"DC {fit.dc_source}" in deck
+        answer = run(deck + """Vsrc d 0 2
+Rs d tx 50
+Xline tx 0 rx 0 vna
+Rl rx 0 50
+.tran to=.1n
+.measure bias v(rx) at=0
+""")
+        assert abs(answer["bias"] - .82) < 1e-11, answer
+
+    # Changing just the first point must fail validation. An extrapolated
+    # passivity violation can also hide below a completely passive VNA band.
+    write(path, frequencies, (50,), lambda s: (0, .5, .5, 0) if s.imag < 1e8 else channel(s))
+    refuse("withheld", fit_touchstone, path, dc="extrapolate", **options)
+    options["delays_s"] = (0, 0)
+    write(path, frequencies, (50,), lambda s: (0, 1.1/(1+s*10e-9), 0, 0))
+    refuse("certify passivity", fit_touchstone, path, dc="extrapolate", **options)
+
+    # A missing low corner is unidentifiable. Two passive continuations
+    # both meet the measurement budget yet give different bias voltages.
+    write(path, frequencies, (50,), lambda s: (0, .8, 0, 0))
+    options["max_error"] = .002
+    through = fit_touchstone(path, dc="extrapolate", time_constants_s=(), **options)
+    block = fit_touchstone(path, dc=((0, 0), (0, 0)), time_constants_s=(10e-6,), **options)
+    assert abs(through.dc_s[1][0] - .8) < 1e-12 and abs(block.dc_s[1][0]) < 1e-12
+
+
+def compare_physical(fitted, physical, requests, step, stop):
+    model = execute("mirch", EXE, fitted, requests, 0., stop_ns=stop)["values"]
+    engines = {"mirch": EXE}
+    if args.references or args.bin:
+        engines.update(reference_bins(parser, ("ngspice", "xyce"), args.bin, flag="--bin"))
+    errors = {}
+    for engine, exe in engines.items():
+        true = execute(engine, exe.absolute(), physical, requests, step, stop_ns=stop)["values"]
+        errors[engine] = max(abs(x-y) for x, y in zip(model, true))
+        assert errors[engine] < 1e-4, (errors, model, true)
+    return model, errors
+
+
+def resonance(path):
+    # A series LC between two 50 ohm ports. With both ends matched this
+    # becomes a damped series loop. The two-port itself is lossless.
+    inductance, capacitance = 1e-7, 1e-12
+    time = math.sqrt(inductance*capacitance)
+    frequency = 1 / (math.tau*time)
+    quality = time / (100*capacitance)
+
+    def series(s):
+        z = s*inductance + 1 / (s*capacitance)
+        return (z / (z + 100), 100 / (z + 100), 100 / (z + 100), z / (z + 100))
+
+    grid = [i*10_000_000 for i in range(1, 101)]
+    write(path, grid, (50,), series)
+    options = dict(mirch=EXE, ohms=(50, 50), delays_s=(0, 0), max_error=1e-10)
+    fit = fit_touchstone(path, dc="extrapolate", resonance="fit", **options)
+    assert abs(fit.resonance.frequency_hz/frequency - 1) < 1e-12
+    assert abs(fit.resonance.quality_factor/quality - 1) < 1e-12
+    assert abs(fit.dc_s[0][0] - 1) < 1e-12 and abs(fit.dc_s[1][0]) < 1e-12
+    explicit = fit_touchstone(path, dc=((1, 0), (0, 1)),
+                               resonance=(frequency, quality), **options)
+    assert explicit.validation_error < 1e-12
+    deck = fit.subckt("cable") + "Xc n1 0 n2 0 cable\n"
+    worst = 0.
+    for f, matrix in ports(deck, fit.ohms, "--linear", "5Meg", "1995Meg", "200"):
+        reference = series(1j*math.tau*f)
+        worst = max(worst, *(abs(z-reference[2*i+j]) for i, row in enumerate(matrix)
+                             for j, z in enumerate(row)))
+    assert worst < 1e-12, worst
+
+    # Integrate the exact damped sinusoidal step over a 20 ps source ramp.
+    values = run(deck + """V1 d 0 pwl(0 0 .1n 0 .12n 2)
+Rs d n1 50
+Rl n2 0 50
+.tran to=2n maxstep=2p rtol=1e-5
+.measure first v(n2) at=600p
+.measure second v(n2) at=1.6n
+""")
+    decay = 100 / (2*inductance)
+    omega = math.sqrt(1/time**2 - decay**2)
+    pole = complex(-decay, omega)
+
+    def target(t):
+        ramp = 20e-12
+        integral = (cmath.exp(pole*t) - cmath.exp(pole*(t-ramp))) / pole
+        return 100 / (inductance*omega) * integral.imag / ramp
+
+    error = max(abs(values["first"]-target(500e-12)), abs(values["second"]-target(1.5e-9)))
+    assert error < 1e-5, values
+    refuse("either", fit_touchstone, path, dc="extrapolate", resonance="fit",
+           time_constants_s=(), **options)
+    refuse("Q >", fit_touchstone, path, dc="extrapolate", resonance=(frequency, .5), **options)
+
+    # Gain 1.25 at 505 MHz only under coherent excitation. Individual
+    # column norms are below 0.9 there and all sampled matrices pass.
+    def hidden(s):
+        q = s / (math.tau * 505e6)
+        h = .0055 / (1 + .01*q + q*q)
+        return (.7, -h, h, .7)
+    write(path, grid, (50,), hidden)
+    refuse("gain exceeds", fit_touchstone, path, dc="extrapolate",
+           resonance="fit", **options)
+
+    # A gain peak away from the natural frequency. Even checking DC,
+    # infinity and the exact resonance center would miss this one.
+    def low(s):
+        q = s / (math.tau * 1e9)
+        return (0, .91 / (1 + q + q*q), 0, 0)
+    write(path, (0, 1e8, 2e8, 1e9, 1.1e9, 1.2e9, 1.3e9), (50,), low)
+    refuse("gain exceeds", fit_touchstone, path, resonance="fit", **options)
+    # A 6 V source drives the receiver clamp into conduction. The physical
+    # deck has no fitted elements and only the series L and C between ports.
+    fixture = """Vsrc d 0 pwl(0 0 .1n 0 .12n 6)
+Rs d n1 50
+Rl n2 0 50
+Dclamp n2 0 md
+.model md d (is=1e-14)
+"""
+    physical = fixture + "L1 n1 tap 100n\nC1 tap n2 1p\n"
+    probes = [Measure("v(n2)", t, 0., 1e-4) for t in (.26, .42, .6, .9, 1.2, 1.6, 1.9)]
+    values, clamp = compare_physical(deck + fixture, physical, probes, .25, 2.)
+    assert .64 < values[2] < .69 and values[5] < -.4, values
+    return fit.resonance.frequency_hz, fit.resonance.quality_factor, worst, error, clamp
+
+
 def two_poles(path):
     # Two cascaded low-pass sections require residues of opposite signs.
     # A triangle inequality on their magnitudes would reject a passive fit.
@@ -145,6 +293,27 @@ Rc n4 0 50
 """)
     assert abs(values["active"] - .7) < 1e-6 and abs(values["victim"] + .2) < 1e-6, values
 
+    # Unequal references and distinct fixture delays on a resonant four-port.
+    delays = (80e-12, 125e-12, 130e-12, 48e-12)
+    ohms = (45, 50, 55, 60)
+
+    def lanes(s):
+        q = s/(math.tau*730e6)
+        den = 1 + 1.2*q + q*q
+        h, k = .61/den, -.12*q/den
+        base = (0, h, 0, k, h, 0, k, 0, 0, k, 0, h, k, 0, h, 0)
+        return [v * cmath.exp(-s*(delays[i//4]+delays[i%4])) for i, v in enumerate(base)]
+
+    write(path, [i*50e6 for i in range(1, 41)], ohms, lanes)
+    model = fit_touchstone(path, mirch=EXE, ohms=ohms, delays_s=delays, dc="extrapolate",
+                           resonance="fit", max_error=1e-10)
+    deck = model.subckt("coupler") + "Xnet n1 0 n2 0 n3 0 n4 0 coupler\n"
+    for f, row in ports(deck, ohms, "--linear", "25Meg", "1975Meg", "40"):
+        ref = lanes(1j*math.tau*f)
+        for i, data in enumerate(row):
+            for j, value in enumerate(data):
+                assert abs(value-ref[4*i+j]) < 1e-12, (f, i, j, value)
+
 
 def refusals(path):
     options = dict(mirch=EXE, ohms=(50, 50), delays_s=(0, 0), max_error=1e-10)
@@ -167,9 +336,6 @@ def refusals(path):
 def shunt(path):
     # A single 4 pF shunt sees two matched 50 ohm terminations. Transmission
     # includes its RC pole. Reflection is the difference from a direct path.
-    from bench.line.check import Measure, execute
-    from bench.refpaths import reference_bins
-
     def response(s):
         h = 1 / (1 + s*100e-12)
         a, b = cmath.exp(-s*350e-12), cmath.exp(-s*650e-12)
@@ -186,16 +352,8 @@ def shunt(path):
                 for t in (.1, .56, 1.24, 1.51, 1.55, 1.72, 2.14, 2.24)]
     # The original 4 ns replay hits the native delayed-history resolution
     # limit in both models. Compare the first drive and reflection only.
-    model = execute("mirch", EXE, fitted, requests, 0., stop_ns=2.3)["values"]
+    model, errors = compare_physical(fitted, physical, requests, .5, 2.3)
     assert abs(model[0] - .1*100/135) < 1e-8 and .6 < model[13] < .8, model
-    engines = {"mirch": EXE}
-    if args.references or args.bin:
-        engines.update(reference_bins(parser, ("ngspice", "xyce"), args.bin, flag="--bin"))
-    errors = {}
-    for engine, exe in engines.items():
-        true = execute(engine, exe.absolute(), physical, requests, .5, stop_ns=2.3)["values"]
-        errors[engine] = max(abs(x-y) for x, y in zip(model, true))
-        assert errors[engine] < 1e-4, (errors, model, true)
     return errors
 
 
@@ -250,6 +408,8 @@ Rl n2 0 50
 with TemporaryDirectory() as folder:
     path = Path(folder) / "wire.s2p"
     step = delayed(path)
+    vna(path)
+    ringing = resonance(path)
     two_poles(path)
     crossing(path.with_suffix(".s4p"))
     refusals(path)
@@ -259,4 +419,5 @@ with TemporaryDirectory() as folder:
     assert early["opening_v"] < -1 and late["opening_v"] > 1.5
     assert 0 < matched["opening_v"] < .3
     if args.report:
-        print(dict(max_midpoint_error=step[0], half_error_s=step[1], split_and_pi=lines, clamp_error_v=clamp))
+        print(dict(max_midpoint_error=step[0], half_error_s=step[1],
+                   split_and_pi=lines, clamp_error_v=clamp, resonance=ringing))

@@ -14,6 +14,9 @@
 #include <set>
 #ifdef MIRCH_BSIM4
 #include "../models/bsim4/bsim4.h"
+#include "geometry_bins.hpp"
+#include <string_view>
+#include <tuple>
 #endif
 
 #include <cmath>
@@ -280,6 +283,79 @@ void experiment(const Circuit& c, std::ostream& out, const mi::Design* design, c
 
 void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* design) {
     experiment(c,out,design,{});
+#ifdef MIRCH_BSIM4
+    // Report the active cards after edits. Keep repeated instances compact.
+    std::map<std::pair<std::string_view, std::string_view>, size_t> counts;
+    for (const auto& d : c.devices)
+        if (const auto& family = d.model.bsim_family)
+            ++counts[{d.model.name, family->rule()}];
+    if (!counts.empty()) {
+        out << ",\"model_bins\":[";
+        bool comma = false;
+        for (const auto& [key, count] : counts) {
+            if (comma) out << ',';
+            out << "{\"model\":" << json(string(key.first)) << ",\"bin_rule\":" << json(string(key.second))
+                << ",\"devices\":" << count << '}';
+            comma = true;
+        }
+        out << ']';
+    }
+#endif
+}
+
+void record_model_bindings([[maybe_unused]] const Circuit& c, [[maybe_unused]] std::ostream& out) {
+#ifdef MIRCH_BSIM4
+    // Counts alone cannot distinguish two devices trading bins. Group
+    // by declaration as well as name so each device needs just one string.
+    using View = std::string_view;
+    using Key = std::tuple<View,View,View>;
+    std::map<Key,vector<const Device*>> groups;
+    for (const auto& d : c.devices) {
+        const auto& m = d.model;
+        if (m.level != 54) continue;
+        groups[{m.name, m.bsim_family ? m.bsim_family->rule() : "",
+                m.bsim_origin ? View(*m.bsim_origin) : View{}}].push_back(&d);
+    }
+    if (groups.empty()) return;
+    out << ",\"model_bindings\":[";
+    bool comma = false;
+    for (const auto& [key, devices] : groups) {
+        auto [name, rule, origin] = key;
+        if (comma) out << ',';
+        out << "{\"model\":" << json(string(name)) << ",\"bin_rule\":"
+            << (rule.empty() ? "null" : json(string(rule)));
+        if (!origin.empty()) out << ",\"model_origin\":" << json(string(origin));
+        const auto& first = *devices.front();
+        out << ",\"version\":" << json(first.model.bsim_version);
+        if (first.bsim) out << ",\"evaluator_version\":" << json(mirch_bsim4_version(first.bsim.get()));
+        out << ",\"devices\":[";
+        for (size_t i=0; i<devices.size(); ++i) out << (i ? "," : "") << json(devices[i]->name);
+        out << "]}";
+        comma = true;
+    }
+    out << ']';
+#endif
+}
+
+void report_model_compatibility([[maybe_unused]] const Circuit& c, [[maybe_unused]] std::ostream& out,
+                                [[maybe_unused]] bool human) {
+#ifdef MIRCH_BSIM4
+    std::map<string,string> revisions;
+    for (const auto& d : c.devices) {
+        const auto& v = d.model.bsim_version;
+        if (v.size() != 5 || !v.starts_with("4.8.") || v == "4.8.3" || !d.bsim) continue;
+        revisions.try_emplace(v, mirch_bsim4_version(d.bsim.get()));
+    }
+    if (revisions.empty()) return;
+    if (!human) out << ",\"bsim4_compatibility\":{";
+    bool comma = false;
+    for (const auto& [card, evaluator] : revisions) {
+        if (human) out << "BSIM4 " << card << " cards use the " << evaluator << " evaluator\n";
+        else out << (comma ? "," : "") << json(card) << ':' << json(evaluator);
+        comma = true;
+    }
+    if (!human) out << '}';
+#endif
 }
 
 void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
@@ -288,7 +364,9 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
 #if defined(MIRCH_BSIM4) || defined(MIRCH_OSDI)
     using Params = vector<std::pair<string,double>>;
     struct Card { const char* version; int level; const Params* params; };
-    std::map<string, Card> cards;
+    // A literal dotted name can coincide with a subcircuit-qualified
+    // name. Keep both declarations available for inspection.
+    std::map<string, std::map<string, Card>> cards;
     auto parameters = [&](const Params* p) {
         out << ",\"parameters\":{";
         if (p) {
@@ -310,7 +388,8 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
     };
     static constexpr const char* types[] = {"r","c","l","v","i","d","nmos","pmos","g","e","t","npn","pnp","physics","k","f","h","s","osdi"};
     Selection selected(c,design,item);
-    experiment(c,out,design,selected);
+    if (experiment_only) inspect_experiment(c,out,design);
+    else experiment(c,out,design,selected);
     if (!item.empty()) out << ",\"item\":" << json(item);
     if (selected.node) out << ",\"node\":" << json(node(*selected.node));
     if (!id.empty()) out << ",\"case\":" << json(id) << ",\"solve\":\"not_run\",\"status\":\"ok\"";
@@ -376,7 +455,7 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
             out << "]";
             internal_nodes(d.osdi_start,d.osdi_count);
             parameters(&b.parameters);
-            cards.try_emplace(d.model.name,Card{d.model.osdi_module->c_str(),-1,d.model.osdi_params.get()});
+            cards[d.model.name].try_emplace("",Card{d.model.osdi_module->c_str(),-1,d.model.osdi_params.get()});
             out << '}';
             continue;
         }
@@ -429,12 +508,12 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
             } else {
 #ifdef MIRCH_OSDI
                 if (m.psp()) {
-                    cards.try_emplace(m.name, Card{"103.8.2", m.level, m.osdi_params.get()});
+                    cards[m.name].try_emplace("", Card{"103.8.2", m.level, m.osdi_params.get()});
                     internal_nodes(d.osdi_start, d.osdi_count);
                 }
                 if (m.cmg()) {
                     out << ",\"nfin\":" << d.nfin;
-                    cards.try_emplace(m.name, Card{m.level == 107 ? "107.0.0" : "111.2.1",
+                    cards[m.name].try_emplace("", Card{m.level == 107 ? "107.0.0" : "111.2.1",
                                                     m.level, m.osdi_params.get()});
                     internal_nodes(d.osdi_start, d.osdi_count);
                 } else
@@ -443,7 +522,12 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
 #ifdef MIRCH_BSIM4
                 if (m.level == 54) {
                     out << ",\"version\":" << json(m.bsim_version);
-                    cards.try_emplace(m.name, Card{mirch_bsim4_version(d.bsim.get()), m.level, m.bsim_params.get()});
+                    if (m.bsim_family) out << ",\"bin_rule\":" << json(m.bsim_family->rule());
+                    if (m.bsim_origin) out << ",\"model_origin\":" << json(*m.bsim_origin);
+                    const auto* evaluator = mirch_bsim4_version(d.bsim.get());
+                    out << ",\"evaluator_version\":" << json(evaluator);
+                    cards[m.name].try_emplace(m.bsim_origin ? *m.bsim_origin : "",
+                                              Card{evaluator, m.level, m.bsim_params.get()});
                     parameters(&d.bsim_params);
                     internal_nodes(d.bsim_start, d.bsim_count);
                 }
@@ -493,14 +577,24 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
     if (!cards.empty()) {
         out << ",\"compact_models\":{";
         first = true;
-        for (const auto& [name, card] : cards) {
+        for (const auto& [name, variants] : cards) {
             if (!first) out << ',';
             first = false;
-            out << json(name) << ":{";
-            if (card.level == -1) out << "\"module\":" << json(card.version);
-            else out << "\"level\":" << card.level << ",\"version\":" << json(card.version);
-            parameters(card.params);
-            out << '}';
+            out << json(name) << ':';
+            const bool ambiguous = variants.size() > 1;
+            if (ambiguous) out << "{\"variants\":[";
+            bool comma = false;
+            for (const auto& [origin, card] : variants) {
+                if (comma) out << ',';
+                comma = true;
+                out << '{';
+                if (ambiguous) out << "\"model_origin\":" << json(origin) << ',';
+                if (card.level == -1) out << "\"module\":" << json(card.version);
+                else out << "\"level\":" << card.level << ",\"version\":" << json(card.version);
+                parameters(card.params);
+                out << '}';
+            }
+            if (ambiguous) out << "]}";
         }
         out << '}';
     }

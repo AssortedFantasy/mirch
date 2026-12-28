@@ -5,6 +5,9 @@
 #include "mi.hpp"
 #include "storage.hpp"
 #include "stamp.hpp"
+#ifdef MIRCH_BSIM4
+#include "geometry_bins.hpp"
+#endif
 #include <algorithm>
 #include <cctype>
 
@@ -303,7 +306,14 @@ bool describe_binding(const mi::Design& d, const string& name) {
     std::cout << name << "  " << o.type << "  " << o.source.location() << '\n';
     for (const auto& t : o.terminals) std::cout << "  " << t.name << '=' << t.net;
     std::cout << '\n';
-    if (!o.model.empty()) std::cout << "  model=" << o.model << '\n';
+    if (!o.model.empty()) {
+        std::cout << "  model=" << o.model;
+#ifdef MIRCH_BSIM4
+        for (const auto& dev : d.circuit.devices) if (dev.name == name && dev.model.bsim_family)
+            std::cout << "  bin_rule=" << dev.model.bsim_family->rule();
+#endif
+        std::cout << '\n';
+    }
     if (o.definition) std::cout << "  defined at " << o.definition->location() << '\n';
     string prefix=name+".";
     for (auto j=d.parameters.lower_bound(prefix); j!=d.parameters.end() && j->first.starts_with(prefix); ++j)
@@ -370,6 +380,10 @@ void describe_item(const Circuit& c, const string& name, bool typed) {
             out << "  model=" << d.model.name;
             if (d.physics) out << "  law=" << d.physics->model->id;
             else out << "  level=" << d.model.level;
+#ifdef MIRCH_BSIM4
+            if (d.model.bsim_family) out << "  bin_rule=" << d.model.bsim_family->rule();
+            if (d.model.bsim_origin) out << "  defined at " << *d.model.bsim_origin;
+#endif
             out << '\n';
         }
         if (mos) {

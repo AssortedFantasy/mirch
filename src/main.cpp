@@ -207,6 +207,7 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
     for (const auto& r : results)
         if (!std::isfinite(r.value)) throw Error("E_RESULTS", "Nonfinite measurement.");
     if (flags.human) {
+        report_model_compatibility(c,std::cout,true);
         show(c,results,s,elapsed,flags.input.asks);
         if (c.opt.analysis == Analysis::AC) {
             std::cout << "Small-signal equilibrium stability  " << stability.status;
@@ -223,6 +224,7 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
     write_results(out,c,results,s.measured_by);
     out << '}';
     if (c.opt.analysis == Analysis::AC) write_stability(out,stability);
+    report_model_compatibility(c,out,false);
     if (!record.empty()) out << ",\"record\":" << record;
     out << ",\"stats\":{\"method\":" << json(s.method) << ",\"elaboration\":" << json(mode)
         << ",\"original_unknowns\":" << before << ",\"unknowns\":" << c.size()

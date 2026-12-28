@@ -25,7 +25,8 @@ Feed four current sinks from 1 V through a shared 100 pH package inductance. Ram
 ## Challenge a channel fit
 
 [Run the transient replay](../../tests/channel_fit/README.md) for an explicit
-delay plus real poles, a CMOS receiver eye and the lossy-line counterexample.
+delay plus real poles, an above-DC VNA resonance, a CMOS receiver eye and
+the lossy-line counterexample.
 
 Generate a matched reciprocal 50 Ω [Touchstone two-port](https://www.ibis.org/touchstone_ver2.1/) with `S21 = S12 = exp(−s·1 ns)/(1 + s·100 ps)` at `s = j2πf`, DC through 20 GHz every 10 MHz. Check complex values halfway between samples. A unit incident step must produce zero before 1 ns and half amplitude at 1 ns + 100 ps × ln 2.
 

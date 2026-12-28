@@ -87,6 +87,8 @@ struct Model {
     bool noiseless = false; // RES at absolute zero
 #ifdef MIRCH_BSIM4
     std::shared_ptr<const vector<std::pair<string,double>>> bsim_params;
+    // A local and a global card can have the same dotted display name.
+    std::shared_ptr<const string> bsim_origin;
     string bsim_version;
     // Automatic selection only. Exact model references stay pinned.
     std::shared_ptr<const input::BinFamily> bsim_family;

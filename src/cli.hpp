@@ -17,6 +17,8 @@ void inspect_prebias(const Circuit&, std::ostream&, const Stats* = nullptr);
 string engineering(double x, const string& unit, int digits = 7);
 // Start an object with analysis controls and observations. Caller closes it.
 void inspect_experiment(const Circuit&, std::ostream&, const mi::Design*);
+void record_model_bindings(const Circuit&, std::ostream&);
+void report_model_compatibility(const Circuit&, std::ostream&, bool human);
 void inspect(const Circuit&, std::ostream&, const mi::Design*, const string& record = {},
              const string& id = {}, bool experiment_only = false, const string& item = {});
 bool describe_binding(const mi::Design&, const string&);

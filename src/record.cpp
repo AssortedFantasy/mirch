@@ -64,7 +64,9 @@ string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Re
     array("overrides",overrides);
     out << "},\"experiment\":";
     inspect_experiment(bound.circuit(),out,bound.design());
-    out << "}}";
+    out << '}';
+    record_model_bindings(bound.circuit(),out);
+    out << '}';
     return out.str();
 }
 

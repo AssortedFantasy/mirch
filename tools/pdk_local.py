@@ -74,10 +74,13 @@ def read_profile(raw):
     for polarity in ("nmos", "pmos"):
         device = profile[polarity]
         fields(device, ("width wrapper pins w" + (" l" if "length" in profile else ""))
-               if wrappers else "width model")
+               if wrappers else "width model", "" if wrappers else "bin_rule")
         quantity(device["width"], "m")
         if not wrappers:
             identifier(device["model"])
+            if "bin_rule" in device:
+                require(profile["engine"] == "BSIM4" and device["bin_rule"] == "ngspice47",
+                        f"expected ngspice47 for a BSIM4 model family in {polarity}.bin_rule")
             continue
         identifier(device["wrapper"])
         fields(device["pins"], "d g s b")
@@ -175,6 +178,10 @@ def library(profile, digest, selection, corner, root, sections):
             lines.append(f'.lib "{path}" {entry["section"]}')
         else:
             lines.append(f'.include "{path}"')
+        for polarity in ("nmos", "pmos"):
+            device = profile[polarity]
+            if "bin_rule" in device:
+                lines.append(f".bins {device['model']} {device['bin_rule']}")
         if sections:
             lines.append(f".endl {alias}")
     return ("\n".join(lines) + "\n").encode()
@@ -191,6 +198,9 @@ def validate_pair(row, profile, corner):
         require(devices and all(d["type"] == kind and d.get("level") == level for d in devices),
                 f"corner {corner} must bind {name} to {engine} {kind}")
         for d in devices:
+            if "bin_rule" in profile[kind]:
+                require(d.get("bin_rule") == profile[kind]["bin_rule"],
+                        f"corner {corner} {name} did not bind using the requested bin rule")
             require(d["pins"] == ["drain", "gate", "source", "bulk"],
                     f"corner {corner} expected D G S B on {d['name']}, got {d['pins']}")
         # Compare checked physical arguments with the primitive geometry
@@ -260,7 +270,8 @@ def prepare(args, inverter, lock=None):
     root = args.profile.resolve().parent
     require('"' not in str(root) and str(root).isprintable(), "unsupported profile directory name")
     corners = list(profile["corners"])
-    corner = (args.corner or corners[0]).lower() if lock is None else lock.get("corner")
+    corner = lock.get("corner") if lock is not None else (
+        corners[0] if args.corner is None else args.corner.lower())
     require(corner in corners, f"unknown local corner {corner!r}. Choose from {', '.join(corners)}")
     sections = args.all_corners if lock is None else "sections" in lock
     selection = corners if sections else [corner]

@@ -177,6 +177,21 @@ wrapper scaling can round the distance differently in the two engines.
 Check `--inspect` against ngspice `show` and name the numbered card
 explicitly when a particular choice is required. Mirch rejects `wnflag=1`.
 
+Check the binding independently of current agreement. With `--inspect`,
+each automatically selected device reports its `model` and `bin_rule`
+(`native` or `ngspice47`). With `--record`, `record.experiment.model_bins`
+counts devices by model name and rule after edits. Explicit card names
+are excluded. The list is absent when no family was selected automatically.
+The same counts appear under `model_bins` with `--inspect --experiment-only`.
+
+Use `record.model_bindings` for the device names on each BSIM4 card.
+Each group includes the declaration's `model_origin`, declared `version`
+and `evaluator_version`. An explicit card has `bin_rule: null` here.
+For example, if two instances trade bins, the counts can stay identical
+while the device names change. If a scoped and a global card share a
+dotted display name, `--inspect` lists both under
+`compact_models[name].variants`. Match the device's `model_origin`.
+
 Run after [building the BSIM4 executable](../../models/bsim4/README.md).
 The optional second command also reproduces the order sensitivity in the
 pinned reference at and around the cut. The first compares automatic and

@@ -61,6 +61,10 @@ captured bytes. If that section needs an include that the original
 selection never opened, `E_SNAPSHOT` asks for a live path. Mirch will
 not mix new files into the frozen request. With `--record`, read
 `record.experiment.model_imports` to identify the effective selection.
+For BSIM4, `record.model_bindings` lists the devices bound to each card,
+the declaration location and the effective rule. A null rule means an
+explicit card reference. Compare these groups across successful requests
+to catch two devices exchanging bins even if the counts stay the same.
 
 ## Sweep geometry through a model family
 

@@ -11,6 +11,7 @@ namespace mirch::input {
 struct BinFamily {
     string name;
     bool ngspice47 = false;
+    const char* rule() const { return ngspice47 ? "ngspice47" : "native"; }
     struct Bin {
         string name;
         size_t index;

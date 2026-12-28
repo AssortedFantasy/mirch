@@ -38,8 +38,6 @@ def _samples(path, mirch, ohms, delays):
     row = json.loads(proc.stdout)
     if tuple(row["networks"][0]["ohms"]) != ohms or row["stats"]["method"] != "touchstone-direct":
         raise ValueError("Supply the file reference resistance of each port in order")
-    if row["points"][0]["hz"] != 0:
-        raise ValueError("Need a measured DC sample for bias, cannot extrapolate to DC")
     for point in row["points"]:
         f = point["hz"]
         # Remove the port fixtures on both sides. Use the exact fractional
@@ -56,17 +54,46 @@ def _samples(path, mirch, ohms, delays):
         yield f, data
 
 
-def _pole(samples):
-    # Fit a common real time constant after eliminating every real
-    # residue. For delta = b*jwT/(1+jwT), Re(delta) = wT*Im(delta).
-    dc = samples[0][1]
+def _anchor(samples, n, dc):
+    measured = samples[0][0] == 0
+    if isinstance(dc, str):
+        if dc not in ("require", "extrapolate"):
+            raise ValueError("Expected dc='require', dc='extrapolate' or a real S matrix")
+        if measured:
+            return "measured", tuple(z.real for z in samples[0][1])
+        if dc == "require":
+            raise ValueError("Need a measured DC sample for bias. Supply a real dc matrix "
+                             "or use dc='extrapolate' to assume a rational extension.")
+        return "extrapolated", None
+
+    if measured:
+        raise ValueError("Cannot replace a measured DC sample")
+    try:
+        rows = tuple(tuple(row) for row in dc)
+    except TypeError:
+        rows = ()
+    if (len(rows) != n or any(len(row) != n for row in rows) or
+            any(type(x) not in (int, float) or not math.isfinite(x)
+                for row in rows for x in row)):
+        raise ValueError(f"Expected a finite real {n} by {n} DC scattering matrix")
+    values = tuple(float(x) for row in rows for x in row)
+    if max(map(abs, values)) > 1 + 1e-12 or not _norm(values) <= 1 + 1e-12:
+        raise ValueError("Supplied DC scattering matrix fails coherent passivity")
+    return "supplied", values
+
+
+def _pole(samples, dc):
+    # For S = A + b*jwT/(1+jwT), Re(S) = A + wT*Im(S). If DC is
+    # unknown, eliminate one real intercept per transfer by centering.
     top, bottom = [], []
-    for f, row in samples[1:]:
-        for z, origin in zip(row, dc):
-            delta = z - origin
-            x = delta.imag * (f / samples[-1][0])
-            top.append(x * delta.real)
-            bottom.append(x * x)
+    for i in range(len(samples[0][1])):
+        x = [row[i].imag * (f / samples[-1][0]) for f, row in samples]
+        y = [row[i].real for _, row in samples]
+        origin = dc[i] if dc is not None else math.fsum(y)/len(y)
+        offset = 0. if dc is not None else math.fsum(x)/len(x)
+        for a, b in zip(x, y):
+            top.append((a - offset) * (b - origin))
+            bottom.append((a - offset)**2)
     if not math.fsum(bottom):
         return ()
     t = (math.fsum(top) / math.fsum(bottom)) / math.tau / samples[-1][0]
@@ -86,34 +113,61 @@ def _basis(f, t):
     return x / (1 + x)
 
 
-def _fit(samples, times):
-    # Real least squares for all n² transfers. Reuse the same triangular
-    # factor, with a second orthogonalization pass for nearby poles.
-    qr = []
-    for t in times:
-        v = _components(_basis(f, t) for f, _ in samples)
-        r = [0.] * len(qr)
-        for _ in range(2):
-            for i, (q, _) in enumerate(qr):
-                coeff = _dot(q, v)
-                r[i] += coeff
-                v = [x - coeff*y for x, y in zip(v, q)]
-        norm = math.sqrt(_dot(v, v))
-        if not norm > 1e-10 * math.sqrt(len(samples)):
-            raise ValueError("Time constants are unresolved on the fit grid")
-        qr.append(([x/norm for x in v], r + [norm]))
+def _project(v, qr):
+    r = [0.] * len(qr)
+    for _ in range(2):
+        for i, (q, _) in enumerate(qr):
+            coeff = _dot(q, v)
+            r[i] += coeff
+            v = [x - coeff*y for x, y in zip(v, q)]
+    return v, r
 
-    dc = tuple(z.real for z in samples[0][1])
-    coefficients = [[] for _ in qr]
-    for i, origin in enumerate(dc):
+
+def _factor(columns):
+    # Reuse the same triangular factor for all n² transfers. A second
+    # orthogonalization pass reduces loss of precision for nearby poles.
+    qr = []
+    for col in columns:
+        v, r = _project(col, qr)
+        norm = math.sqrt(_dot(v, v))
+        if not math.isfinite(norm) or norm <= 1e-10 * math.sqrt(len(v)/2):
+            raise ValueError("Time constants or DC are unresolved on the fit grid")
+        qr.append(([x/norm for x in v], r + [norm]))
+    return qr
+
+
+def _solve(qr, y):
+    x = [_dot(q, y) for q, _ in qr]
+    for k in reversed(range(len(qr))):
+        r = qr[k][1]
+        x[k] /= r[k]
+        for j in range(k):
+            x[j] -= r[j] * x[k]
+    return x
+
+
+def _linear(samples, dc, columns):
+    # All supplied basis functions vanish at DC. Only a free intercept
+    # contributes to the extrapolation, with one real value per S entry.
+    if dc is None:
+        columns = [_components(1. for _ in samples), *columns]
+    if len(columns) > len(samples):
+        raise ValueError("Need more fitting frequencies for these time constants")
+    qr = _factor(columns)
+    values = [[] for _ in qr]
+    for i in range(len(samples[0][1])):
+        origin = 0. if dc is None else dc[i]
         y = _components(row[i] - origin for _, row in samples)
-        x = [_dot(q, y) for q, _ in qr]
-        for k in reversed(range(len(qr))):
-            r = qr[k][1]
-            x[k] /= r[k]
-            coefficients[k].append(x[k])
-            for j in range(k):
-                x[j] -= r[j] * x[k]
+        for column, value in zip(values, _solve(qr, y)):
+            column.append(value)
+    if dc is None:
+        dc = tuple(values.pop(0))
+    return dc, values
+
+
+def _fit(samples, times, dc):
+    columns = [_components(_basis(f, t) for f, _ in samples) for t in times]
+    dc, coefficients = _linear(samples, dc, columns)
     # Rewrite the high-pass basis as a constant plus low-pass states.
     direct = tuple(math.fsum(column) for column in zip(dc, *coefficients))
     return direct, tuple(tuple(-x for x in row) for row in coefficients)
@@ -126,7 +180,7 @@ def _norm(a):
     columns = [a[i::n] for i in range(n)]
     g = [[_dot(x, y) for y in columns] for x in columns]
     result, power = 1., .5
-    for _ in range(32):
+    for _ in range(48):
         bound = max(math.fsum(map(abs, row)) for row in g)
         if not bound:
             return 0.
@@ -190,6 +244,80 @@ def _gain(direct, residues, times):
 
 
 @dataclass(frozen=True)
+class Resonance:
+    """Shared conjugate pole pair and real low-pass and band-pass numerators."""
+
+    time_s: float
+    damping: float
+    low: tuple[float, ...]
+    band: tuple[float, ...]
+
+    @property
+    def frequency_hz(self) -> float:
+        return 1 / math.tau / self.time_s
+
+    @property
+    def quality_factor(self) -> float:
+        return 1 / self.damping
+
+    def states(self, f):
+        q = 1j * math.tau * f * self.time_s
+        low = 1 / (1 + self.damping*q + q*q)
+        return low, q*low
+
+
+def _identify_pair(samples, dc):
+    # Fit (1+a*q+b*q²)S = A+B*q+C*q², sharing the denominator across
+    # all transfers. Project away each transfer's numerator before solving
+    # the two global unknowns. Reweight by the previous denominator to
+    # minimize error in S instead of emphasizing large |denominator|.
+    scale = samples[-1][0]
+    q = [1j*(f/scale) for f, _ in samples]
+    weights = [1.] * len(samples)
+    for _ in range(5):
+        qr = _factor([_components(w*x**k for x, w in zip(q, weights))
+                      for k in range(0 if dc is None else 1, 3)])
+        target, first, second = [], [], []
+        for i in range(len(samples[0][1])):
+            y = [row[i] for _, row in samples]
+            origin = 0. if dc is None else dc[i]
+            target.extend(_project(_components(w*(z-origin) for w, z in zip(weights, y)), qr)[0])
+            for k, column in ((1, first), (2, second)):
+                v = _components(-w*z*x**k for w, z, x in zip(weights, y, q))
+                column.extend(_project(v, qr)[0])
+        a, b = _solve(_factor([first, second]), target)
+        if not (a > 0 and b > 0 and math.isfinite(a+b)):
+            raise ValueError("Could not identify a stable resonant denominator")
+        weights = [1 / abs(1 + a*x + b*x*x) for x in q]
+    return math.sqrt(b) / math.tau / scale, a / math.sqrt(b)
+
+
+def _fit_resonance(samples, dc, resonance):
+    if resonance == "fit":
+        time, damping = _identify_pair(samples, dc)
+    elif isinstance(resonance, tuple) and len(resonance) == 2:
+        time = 1 / math.tau / _quantity(resonance[0], "resonance frequency in Hz")
+        damping = 1 / _quantity(resonance[1], "quality factor")
+    else:
+        raise ValueError("Expected resonance='fit' or (frequency_hz, quality_factor)")
+    if not 0 < damping < 2 or not 0 < time < math.inf:
+        raise ValueError("Expected a stable complex-conjugate pole pair with Q > 0.5")
+    basis = Resonance(time, damping, (), ())
+    states = [basis.states(f) for f, _ in samples]
+    columns = [_components(lo - 1 for lo, _ in states), _components(bp for _, bp in states)]
+    dc, (low, band) = _linear(samples, dc, columns)
+    direct = tuple(x - r for x, r in zip(dc, low))
+    return direct, Resonance(time, damping, tuple(low), tuple(band))
+
+
+def _wave_gain(value, zi, zj):
+    gain = value * (math.sqrt(zi) / math.sqrt(zj))
+    if not gain or not math.isfinite(gain):
+        raise ValueError("Unrepresentable wave gain")
+    return gain
+
+
+@dataclass(frozen=True)
 class Channel:
     """Power-wave fit in row-major order, with errors in absolute complex S."""
 
@@ -202,13 +330,25 @@ class Channel:
     fit_error: float
     validation_error: float
     gain_bound: float
+    min_hz: float = 0.
+    dc_source: str = "measured"
+    resonance: Resonance | None = None
+
+    @property
+    def dc_s(self) -> tuple[tuple[float, ...], ...]:
+        """Real power-wave S at zero frequency, indexed by receiver then drive."""
+        n = len(self.ohms)
+        terms = (self.resonance.low,) if self.resonance else self.residues
+        flat = tuple(math.fsum(row) for row in zip(self.direct, *terms))
+        return tuple(flat[i:i+n] for i in range(0, len(flat), n))
 
     def subckt(self, name: str) -> str:
         """Native pin order p1 n1 p2 n2 ... in Touchstone file order."""
         n = len(self.ohms)
         pins = " ".join(f"p{i} n{i}" for i in range(1, n + 1))
         lines = [f".subckt {_name(name)} {pins}",
-                 f"* Rational extension of DC to {self.max_hz} Hz, unverified above band",
+                 f"* Measured band {self.min_hz} to {self.max_hz} Hz, DC {self.dc_source}",
+                 "* Rational extension unverified outside measured band",
                  f"* Fit error {self.fit_error}, withheld {self.validation_error}, gain bound {self.gain_bound}"]
         # Keep u=ZI instead of a wave that can vanish at a perfect match.
         # V-u=S_voltage(V+u). Each residual retains the two large terms
@@ -236,25 +376,48 @@ class Channel:
                 for i, zi in enumerate(self.ohms, 1):
                     value = matrix[(i-1)*n+j-1]
                     if value:
-                        gain = value * (math.sqrt(zi) / math.sqrt(zj))
-                        if not gain or not math.isfinite(gain):
-                            raise ValueError("Unrepresentable wave gain")
+                        gain = _wave_gain(value, zi, zj)
                         if k:
                             lines.append(f"Gs{k}_{i}_{j} u{i} 0 {source} 0 {gain}")
                         else:
                             lines.extend([f"Gv{i}_{j} u{i} 0 {pair} {gain}",
                                           f"Gi{i}_{j} u{i} 0 u{j} 0 {gain}"])
+        if self.resonance:
+            pole = self.resonance
+            # T dx/dt = y, T dy/dt = V+u - x - damping*y. Both states
+            # remain inside the circuit solver, including during DC bias.
+            for j, (zj, pair) in enumerate(zip(self.ohms, pairs), 1):
+                if not any(pole.low[j-1::n]) and not any(pole.band[j-1::n]):
+                    continue
+                lines.extend([f"Cx{j} x{j} 0 {pole.time_s}",
+                              f"Cy{j} y{j} 0 {pole.time_s}",
+                              f"Gx{j} 0 x{j} y{j} 0 1",
+                              f"Gy{j} y{j} 0 x{j} 0 1",
+                              f"Gd{j} y{j} 0 y{j} 0 {pole.damping}",
+                              f"Gvy{j} 0 y{j} {pair} 1",
+                              f"Giy{j} 0 y{j} u{j} 0 1"])
+                for i, zi in enumerate(self.ohms, 1):
+                    for state, matrix in (("x", pole.low), ("y", pole.band)):
+                        value = matrix[(i-1)*n+j-1]
+                        if value:
+                            gain = _wave_gain(value, zi, zj)
+                            lines.append(f"Gr{state}{i}_{j} u{i} 0 {state}{j} 0 {gain}")
         return "\n".join([*lines, ".ends", ""])
 
 
 def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float],
                    delays_s: Iterable[float], max_error: float,
-                   time_constants_s: Iterable[float] | None = None) -> Channel:
-    """Fit a passive rational extension using measured DC and known port delays.
+                   time_constants_s: Iterable[float] | None = None,
+                   dc: str | Iterable[Iterable[float]] = "require",
+                   resonance: str | tuple[float, float] | None = None) -> Channel:
+    """Fit a passive rational extension using known port delays.
 
     Infer one common real pole, supply stable time constants, or pass () for
-    a static scattering matrix. Odd-indexed samples validate the extension.
-    No accuracy claim between samples, above the band or for a transient.
+    a static scattering matrix. For files starting above DC, explicitly
+    supply a real dc matrix or opt into dc="extrapolate" for a fitted DC.
+    Instead of real poles, select one conjugate pair by resonance="fit"
+    or provide (frequency_hz, quality_factor). No accuracy claim between
+    samples, outside the measured band or for a transient.
     """
     z = tuple(_quantity(x, "reference in ohms") for x in ohms)
     delays = tuple(_quantity(x, "port delay in seconds", zero=True) for x in delays_s)
@@ -262,28 +425,43 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     if not z or len(z) != len(delays):
         raise ValueError("Supply one reference and one known delay per port")
     samples = list(_samples(path, mirch, z, delays))
+    source, anchor = _anchor(samples, len(z), dc)
     if len(samples) < 5:
-        raise ValueError("Need at least five samples including DC for fitting and validation")
-    training = samples[::2]
-    times = (_pole(training) if time_constants_s is None else
-             tuple(_quantity(t, "time constant in seconds") for t in time_constants_s))
-    if len(times) >= len(training):
-        raise ValueError("Need more nonzero fitting frequencies for these time constants")
-    direct, residues = _fit(training, times)
-    bound = _gain(direct, residues, times)
+        raise ValueError("Need at least five samples for fitting and validation")
+    # With a VNA gap, reserve the *lowest* measured frequency for validation.
+    start = 0 if source == "measured" else 1
+    training = samples[start::2]
+    pole = None
+    if resonance is not None:
+        from ._channel_passivity import certify
+        if time_constants_s is not None:
+            raise ValueError("Choose either real time constants or a resonant pair")
+        times, residues = (), ()
+        direct, pole = _fit_resonance(training, anchor, resonance)
+        bound = certify(direct, pole.low, pole.band, pole.damping)
+    else:
+        times = (_pole(training, anchor) if time_constants_s is None else
+                 tuple(_quantity(t, "time constant in seconds") for t in time_constants_s))
+        if len(times) >= len(training) and not start:
+            raise ValueError("Need more nonzero fitting frequencies for these time constants")
+        direct, residues = _fit(training, times, anchor)
+        bound = _gain(direct, residues, times)
     if not bound <= 1 + 1e-12:
         raise ValueError(f"Cannot certify passivity, coherent wave gain bound {bound} exceeds unity")
     errors = [0., 0.]
     for index, (f, data) in enumerate(samples):
-        state = [1 / (1 + 1j*math.tau*f*t) for t in times]
-        for i, (target, d, *rr) in enumerate(zip(data, direct, *residues)):
+        held = (index + start) % 2
+        state = pole.states(f) if pole else [1 / (1 + 1j*math.tau*f*t) for t in times]
+        terms = (pole.low, pole.band) if pole else residues
+        for i, (target, d, *rr) in enumerate(zip(data, direct, *terms)):
             error = abs(d + sum(x*y for x, y in zip(rr, state)) - target)
             if not error <= limit:
-                kind = "withheld" if index % 2 else "fit"
+                kind = "withheld" if held else "fit"
                 row, col = divmod(i, len(z))
                 raise ValueError(f"{kind} S[{row+1},{col+1}] error {error} at {f} Hz exceeds {limit}")
-            errors[index % 2] = max(errors[index % 2], error)
-    return Channel(z, delays, times, direct, residues, samples[-1][0], *errors, bound)
+            errors[held] = max(errors[held], error)
+    return Channel(z, delays, times, direct, residues, samples[-1][0], *errors, bound,
+                   samples[0][0], source, pole)
 
 
 def _scattering(a, b, c):
