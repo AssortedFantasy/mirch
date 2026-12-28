@@ -43,6 +43,8 @@ public:
                        const vector<string>& asks = {}, const string& wrt = {});
     bool typed_snapshot() const { return bool(typed); }
     void visit_sources(const InputVisitor&) const;
+    // The original capture can include more files than the active selection.
+    bool visit_snapshot(const InputVisitor&) const;
     void discard();
 };
 

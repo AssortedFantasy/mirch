@@ -44,12 +44,12 @@ struct Cursor {
 
     View word() {
         empty();
-        // Parentheses distinguish arithmetic from existing names like {r-1}.
-        if (text.starts_with("{(")) {
+        // A function call can contain whitespace, parentheses and commas.
+        if (text.starts_with('{')) {
             size_t end = text.find('}');
             if (end == View::npos || (end+1 < text.size() &&
                 View(" \r\t,)").find(text[end+1]) == View::npos))
-                fail("expected a complete {(expression)} token", "E_PARAM");
+                fail("expected a complete {name} or {expression} token", "E_PARAM");
             auto item = text.substr(0, end+1);
             text.remove_prefix(item.size());
             return item;
@@ -78,6 +78,28 @@ struct Cursor {
         if (!empty()) fail("unexpected '" + string(text) + "'");
     }
 };
+
+// Logical lines refer to the original bytes unless a continuation is
+// present. Keep the byte offsets in a selected library section intact.
+inline View physical_line(View& tail) {
+    auto head = tail.substr(0, tail.find('\n'));
+    tail.remove_prefix(head.size() + (head.size() < tail.size()));
+    if (head.ends_with('\r')) head.remove_suffix(1);
+    return head;
+}
+
+// Blank and comment lines don't break a continuation. Never look past the
+// current file or selected section, even when the next file starts with '+'.
+inline bool continuation(View& tail, int& number) {
+    while (!tail.empty()) {
+        Cursor next{tail};
+        if (!next.empty() && next.text.front() != '\n' && next.text.front() != '*')
+            return next.text.front() == '+';
+        physical_line(tail);
+        ++number;
+    }
+    return false;
+}
 
 // Consume each key exactly once so an unknown parameter, misspelling
 // or analysis mismatch can never be silently ignored.

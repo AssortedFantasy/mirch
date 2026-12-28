@@ -280,19 +280,31 @@ struct OsdiDevice {
         if (d.model.psp()) {
             // SG13G2 evaluates some model expressions using W, L and NF.
             // Its card and its instance geometry form one immutable binding.
-            bool w = false, l = false;
+            bool w = false, l = false, given = false;
+            // PSP adds DELVTO to the polarity-normalized flat-band
+            // potential. Preserve the process wrapper's original offset.
+            double shift = d.kind == Kind::PMOS ? -d.delvto : d.delvto;
             if (d.model.osdi_params) for (const auto& [name, value] : *d.model.osdi_params) {
                 if (!name.starts_with("fixed_")) continue;
                 if (name == "fixed_w") w = value == d.w && value > 0;
                 if (name == "fixed_l") l = value == d.l && value > 0;
-                module->set(model.get(), instance.get(), name.substr(6), value);
+                if (name == "fixed_delvto") {
+                    shift += value;
+                    given = true;
+                } else module->set(model.get(), instance.get(), name.substr(6), value);
             }
+            if (given || shift != 0) module->set(model.get(), instance.get(), "delvto", shift);
             if (!w || !l)
                 fail("PSP103VA needs positive fixed_w and fixed_l matching W and L. "
                      "Regenerate the card for a geometry change");
         } else {
             module->set(model.get(), instance.get(), "l", d.l);
             module->set(model.get(), instance.get(), "nfin", d.nfin);
+            // Both CMG revisions add DELVTRAND to polarity-normalized
+            // gate overdrive, so the signed threshold shift is opposite.
+            if (d.delvto != 0)
+                module->set(model.get(), instance.get(), "delvtrand",
+                            d.kind == Kind::PMOS ? d.delvto : -d.delvto);
             if (d.model.osdi_params) {
                 for (auto& [name, value] : *d.model.osdi_params)
                     if (geometry(name)) module->set(model.get(), instance.get(), name, value);
@@ -584,14 +596,15 @@ void prepare_osdi(Circuit& circuit) {
     if (!n) return;
     const unsigned lanes = OsdiTeam::width(circuit,n);
     size_t ordinal = 0;
-    using Key = std::tuple<const void*,Kind,uint64_t,uint64_t,size_t>;
+    using Key = std::tuple<const void*,Kind,uint64_t,uint64_t,uint64_t,size_t>;
     std::map<Key,std::shared_ptr<OsdiDevice>> handles;
     vector<string> internal;
     for (auto& d : circuit.devices) {
         if (!d.model.uses_osdi()) continue;
         if (!module) fail("Missing --osdi for level " + std::to_string(d.model.level));
         auto& handle = handles[{d.model.osdi_params.get(),d.kind,std::bit_cast<uint64_t>(d.l),
-                                std::bit_cast<uint64_t>(d.model.psp() ? d.w : d.nfin),ordinal++ * lanes / n}];
+                                std::bit_cast<uint64_t>(d.model.psp() ? d.w : d.nfin),
+                                std::bit_cast<uint64_t>(d.delvto),ordinal++ * lanes / n}];
         if (!handle) {
             try {
                 handle = std::make_shared<OsdiDevice>(d, circuit.opt.temp_c);

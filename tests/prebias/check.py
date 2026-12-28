@@ -10,10 +10,12 @@ HERE = Path(__file__).resolve().parent
 MIRCH = sys.argv[1]
 
 
-def run(*args, text=None, error=None):
+def run(*args, text=None, error=None, stream=False):
     cmd = [MIRCH, *args]
     p = subprocess.run(cmd, text=True, input=text, capture_output=True, timeout=30)
     assert p.returncode == int(bool(error)), (cmd, text, p.stdout, p.stderr)
+    if stream:
+        return list(map(json.loads, p.stdout.splitlines()))
     row = json.loads(p.stdout)
     if error:
         assert row["error"]["code"] == error, (cmd, text, row)
@@ -133,6 +135,72 @@ def invalid():
         run("--mi", "-", text=TYPED.replace("current_ramp=1us", "current_ramp="+arg), error=code)
 
 
+def nodeset():
+    cell = HERE / "nodeset.cir"
+    text = cell.read_text()
+    hints = "v(q)={lo} v(qb)={hi}"
+    row = run(cell, "--record")
+    targets = [dict(node="q", volts=.1), dict(node="qb", volts=.9)]
+    assert row["record"]["experiment"]["nodeset"] == row["stats"]["nodeset"] == targets
+    assert run("--inspect", cell)["nodeset"] == targets
+    # One node, even at 0 V, suffices to select the complementary state.
+    # Each high gate shorts its opposite output to the low rail with
+    # zero differential drain voltage, so unloaded leakage vanishes.
+    for side, sign in [("q", 1), ("qb", -1)]:
+        single = text.replace(hints, f"v({side})=0")
+        result = run("-", text=single)
+        assert abs(value(result, "bit")-sign) < 1e-9 and abs(value(result, "leakage")) < 1e-14
+        bias = run("bias", "--json", "-", text=single)
+        assert abs(bias["nodes"][side]) < 1e-9
+    # Equal seeds can still land at the symmetric saddle.
+    assert abs(value(run(cell, "lo=.5", "hi=.5"), "bit")) < 1e-9
+    rows = run("--stream", "--reuse", text=f'a "{cell}"\nb - lo=.9 hi=.1\nc -\n', stream=True)
+    assert all(abs(value(r, "bit")-sign) < 1e-9 for r, sign in zip(rows, [1,-1,1], strict=True))
+
+    tran = text.partition(".op")[0] + """.tran to=10p
+.measure first v(qb,q) at=0
+.measure last v(qb,q) at=10p
+"""
+    for strategy in ["--generic", "--logic", "--fold", "--feed"]:
+        result = run(strategy, "-", text=tran)
+        for name in ["first", "last"]:
+            assert abs(value(result, name)-1) < 1e-9
+
+    # A wrong guess on a source and diode cannot leave either node
+    # clamped or add a shunt current to the final KCL.
+    diode = """V1 rail 0 1
+R1 rail q 1k
+.model d d (is=1p)
+D1 q 0 d
+.nodeset v(q)=.8
+.nodeset v(rail)=0
+.op
+.measure vq v(q)
+.measure id i(D1)
+.measure rail v(rail)
+"""
+    result = run("-", text=diode)
+    assert value(result,"rail") == 1 and .4 < value(result,"vq") < .6
+    assert abs((1-value(result, "vq"))/1e3-value(result, "id")) < 1e-14
+    run("-", text="C1 q 0 1p\n.nodeset v(q)=1\n.op", error="E_SINGULAR")
+    for field, code in [("", "E_IC"), ("v(x)=1", "E_IC"), ("v(0)=1", "E_IC"),
+                        ("v(q)=0\n.nodeset v(Q)=1", "E_DUPLICATE")]:
+        run("-", text=text.replace(hints, field), error=code)
+    run("-", text=tran.replace(".tran", ".tran init=given"), error="E_IC")
+    run("-", text=NATIVE+".nodeset v(s)=0", error="E_IC")
+
+    # A qualified terminal and the internal node alias the same voltage.
+    typed = TYPED.replace("prebias(clamp(X1.c.p, bias), current_ramp=1us)", "nodeset(X1.c.p=bias)")
+    assert abs(value(run("--mi", "-", text=typed), "start")) < 1e-12
+    op = typed.partition("step =")[0] + "dc = op(start=nodeset(X1.current_ramp=bias))\nv = dc.v(X1.c.p)"
+    assert abs(value(run("--mi", "-", text=op), "v")) < 1e-12
+    for field, code in [("X1.c.p=1A", "E_UNIT"), ("other=1V", "E_PROBE"),
+                        ("X1.c.p=0V, X1.current_ramp=bias", "E_DUPLICATE"),
+                        ("", "E_IC"), ("1V", "E_IC")]:
+        run("--mi", "-", text=typed.replace("X1.c.p=bias", field), error=code)
+
+
+nodeset()
 with tempfile.TemporaryDirectory() as tmp:
     rc(Path(tmp))
 bipolar()

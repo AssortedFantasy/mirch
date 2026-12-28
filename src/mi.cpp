@@ -44,8 +44,11 @@ Design bind_program(Program& program, const Overrides& set, const vector<string>
         auto field = dot == string::npos ? string() : target.substr(dot+1);
         auto owner = target.substr(0, dot);
         const bool timing = field == "rtol" || field == "atol" || field == "maxstep";
+        const bool harmonic = field == "freq" || field == "freq2" || field == "harmonics" ||
+                              field == "harmonics2" || field == "samples" || field == "rtol";
         if (!analysis || (owner != analysis->name && owner != analysis->expr.text) ||
             !(field == "temperature" || (timing && analysis->expr.text == "tran") ||
+              (harmonic && analysis->expr.text == "hb") ||
               (field == "freq" && analysis->expr.text == "ac"))) {
             physical.push_back(set[i]);
             continue;

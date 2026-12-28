@@ -94,7 +94,7 @@ vector<Token> tokenize(const string& path, View text, size_t line) {
     return tokens;
 }
 
-const std::set<string> analyses = {"tran", "op", "ac"};
+const std::set<string> analyses = {"tran", "op", "ac", "hb"};
 const std::set<string> observations = {
     "at","min","max","integral","crossings","nth","real","imag","mag","phase",
     "elapsed","delivered","settled"

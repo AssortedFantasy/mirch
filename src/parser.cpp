@@ -3,6 +3,7 @@
 #include "cascade_input.hpp"
 #include "compiled_plan.hpp"
 #include "physics_models.hpp"
+#include "threshold.hpp"
 #ifdef MIRCH_OSDI
 #include "osdi_input.hpp"
 #endif
@@ -58,7 +59,7 @@ struct Deck {
     // escapes parse(), so a batch case never depends on a previous deck.
     std::deque<File> files;
     std::deque<string> continued;
-    vector<Line> analyses, models, bin_rules, devices, queries, cascades, temperatures, prebias;
+    vector<Line> analyses, models, bin_rules, devices, queries, cascades, temperatures, prebias, nodesets;
     using Group = input::Group;
     vector<Group> groups;
     Map<Param> params;
@@ -80,26 +81,21 @@ struct Deck {
             fail(analyses[1].origin() + " expected one analysis per deck", "E_ANALYSIS");
     }
 
-    // Real process cards can span hundreds of lines. Keep original bytes
-    // for snapshot validation, and point each logical declaration at its
-    // first physical line. Continuations cannot introduce new statements.
+    // Keep original bytes for snapshot validation. Diagnostics point at
+    // the first physical line, even on cards spanning hundreds of lines.
     void join_card(Line& line, View& tail, int& number) {
-        Cursor first{line.text};
-        auto keyword = lower(first.word());
-        if (keyword != ".model" && keyword != ".param") return;
+        if (!continuation(tail, number)) return;
         auto& joined = continued.emplace_back(line.text);
-        while (!tail.empty()) {
-            auto physical = tail.substr(0, tail.find('\n'));
-            Cursor part{physical};
-            if (!part.eat('+')) break;
+        do {
+            Cursor part{physical_line(tail)};
+            ++number;
+            part.require('+');
             if (part.empty())
-                fail(line.file->path + ":" + std::to_string(number+1) +
-                     " empty model continuation" + line.file->parent);
+                fail(line.file->path + ":" + std::to_string(number) +
+                     " empty continuation" + line.file->parent);
             joined += ' ';
             joined += part.text;
-            tail.remove_prefix(physical.size() + (physical.size() < tail.size()));
-            ++number;
-        }
+        } while (continuation(tail, number));
         line.text = joined;
     }
 
@@ -143,16 +139,15 @@ struct Deck {
         int nesting = enclosing;
         View tail = section.empty() ? View(file.contents) : select_section(file, section, number);
         while (!tail.empty()) {
-            View head = tail.substr(0, tail.find('\n'));
-            tail.remove_prefix(head.size() + (head.size() < tail.size()));
-            Line line{&file, ++number, head};
+            Cursor start{physical_line(tail)};
+            ++number;
             if (legacy && !depth && number == 1) continue;
-            Cursor start{head};
-            if (!start.empty() && start.text.front() == '.' &&
-                Cursor{tail.substr(0, tail.find('\n'))}.eat('+'))
-                join_card(line, tail, number);
+            if (start.empty() || start.eat('*')) continue;
+            Line line{&file, number, start.text};
+            if (start.eat('+'))
+                fail(line.origin() + " continuation without a preceding statement" + file.parent);
+            join_card(line, tail, number);
             line.parse([&](Cursor& in) {
-                if (in.empty() || in.eat('*')) { in.text = {}; return; }
                 if (ended) fail("content after .end");
                 if (in.text.find('\0') != View::npos) fail("embedded null byte");
                 if (in.text.front() != '.') {
@@ -222,6 +217,7 @@ struct Deck {
                     } else if (keyword == ".end") { ended = true; return; }
                     else if (keyword == ".model") models.push_back(line);
                     else if (keyword == ".bins") bin_rules.push_back(line);
+                    else if (keyword == ".nodeset") nodesets.push_back(line);
                     else if (keyword == ".prebias") {
                         if (!prebias.empty()) fail("duplicate .prebias", "E_DUPLICATE");
                         prebias.push_back(line);
@@ -472,7 +468,7 @@ struct CardBinding {
     }
 
     double value(View expr, int depth = 0, View suffix = {}) {
-        if (expr.starts_with("{("))
+        if (arithmetic_token(expr, [&](const string& name) { return params.contains(name); }))
             return arithmetic(expr, [&](View token) { return value(token, depth); });
         if (!expr.starts_with('{') || !expr.ends_with('}')) return literal(expr, legacy);
         auto name = lower(expr.substr(1, expr.size() - 2));
@@ -1088,6 +1084,24 @@ struct Binding : CardBinding {
             d.kind = kind;
             d.model = model;
             if (tag == 'm') {
+                if (!model.physics_model) {
+                    auto shift = fields.take("delvto");
+                    // Preserve the existing BSIM4 spelling ending in zero.
+                    if (model.level == 54) {
+                        auto alias = fields.take("delvt0");
+                        if (!alias.empty()) {
+                            if (!shift.empty()) fail("delvt0 duplicates delvto", "E_DUPLICATE");
+                            shift = alias;
+                        }
+                    }
+                    double x = shift.empty() ? 0 : value(shift);
+                    if (model.level == 54 && overrides.contains(key + ".delvt0")) {
+                        if (overrides.contains(key + ".delvto"))
+                            fail("delvt0 duplicates delvto", "E_OVERRIDE");
+                        x = replace(key + ".delvt0", x);
+                    }
+                    bind_threshold(d, replace(key + ".delvto", x));
+                }
 #ifdef MIRCH_OSDI
                 if (model.psp()) {
                     dimensions(0, 0);
@@ -1211,6 +1225,32 @@ struct Binding : CardBinding {
         validate_temperature(c, c.opt.temp_c, ".temp");
     }
 
+    void nodesets() {
+        if (deck.nodesets.empty()) return;
+        std::unordered_set<int> seen;
+        for (const auto& line : deck.nodesets) line.parse([&](Cursor& in) {
+            in.word();
+            if (c.opt.given || !deck.prebias.empty())
+                fail(".nodeset requires a DC start. Omit init=given or init=prebias", "E_IC");
+            if (c.has_parallel)
+                fail(".nodeset requires explicit instances outside .parallel", "E_IC");
+            do {
+                if (in.empty() || lower(in.word()) != "v")
+                    fail("expected .nodeset v(node)=volts", "E_IC");
+                in.require('(');
+                auto name = in.name();
+                auto it = nodes.find(lower(name));
+                if (it == nodes.end()) fail("unknown .nodeset node " + string(name), "E_IC");
+                if (it->second < 0) fail("cannot seed ground with .nodeset", "E_IC");
+                if (!seen.insert(it->second).second)
+                    fail("duplicate .nodeset for " + string(name), "E_DUPLICATE");
+                in.require(')');
+                in.require('=');
+                c.nodeset.push_back({it->second, value(in.word()), line.origin()});
+            } while (!in.empty());
+        });
+    }
+
     void prebias(Cursor& in, const Line& line) {
         in.word();
         if (c.has_parallel) fail("prebias requires explicit instances outside .parallel", "E_IC");
@@ -1251,7 +1291,8 @@ struct Binding : CardBinding {
             auto groups = deck.groups;
             vector<Line> models;
             auto flat = expand(deck.devices, generated, overrides,
-                               [&](View token) { return value(token); },
+                               {[&](View token) { return value(token); },
+                                [&](const string& name) { return params.contains(name); }},
                                groups, queries, aliases, models);
             for (const auto& line : models)
                 line.parse([&](Cursor& in) { model(in, line, nullptr, &scoped); });
@@ -1266,6 +1307,7 @@ struct Binding : CardBinding {
             parse_cascades(deck.cascades, c, overrides, [&](View token) { return value(token); },
                            [&](View name) { return node(name); });
         }
+        nodesets();
         for (const auto& line : deck.prebias) line.parse([&](Cursor& in) { prebias(in, line); });
         if (has_bipolar) expand_bipolar(c);
         if (has_physics) {

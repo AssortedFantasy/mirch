@@ -2,7 +2,7 @@
 #include "stamp.hpp"
 #include "bias.hpp"
 #include "cli.hpp"
-#include "frontend.hpp"
+#include "analysis_cli.hpp"
 
 #include <iomanip>
 #include <iostream>
@@ -71,13 +71,13 @@ void json_device(std::ostream& out, const Device& d, const BiasPoint& p) {
     out << "}}";
 }
 
-void report(const Circuit& c, int selected, bool machine) {
+void report(const Circuit& c, int selected, bool machine, const string& prefix = {}) {
     BiasSolution bias(c);
     // Buffer the report so a model or derivative failure can never leave
     // a partial JSON object or a plausible-looking truncated device list.
     std::ostringstream out;
     if (machine) {
-        out << std::setprecision(17) << "{\"solve\":\"ok\",\"analysis\":\"bias\",\"temp_c\":" << c.opt.temp_c
+        out << std::setprecision(17) << '{' << prefix << "\"solve\":\"ok\",\"analysis\":\"bias\",\"temp_c\":" << c.opt.temp_c
             << ",\"has_parallel\":" << (c.has_parallel ? "true" : "false")
             << ",\"ignored_initial_conditions\":" << (c.opt.given ? "true" : "false");
         if (selected < 0) {
@@ -114,6 +114,15 @@ void report(const Circuit& c, int selected, bool machine) {
 }
 
 } // namespace
+
+void stream_bias(BoundCase& data, const vector<string>& args, bool& solving, const string& prefix) {
+    if (args.size()>2 || (args.size()==2 && (args[1].empty() || args[1].starts_with("--") ||
+                                             args[1].find('=')!=string::npos)))
+        throw Error("E_OPTION","Use --bias [DEVICE] after all overrides.");
+    int selected = args.size()==1 ? -1 : data.device(args[1]);
+    solving = true;
+    report(data.circuit(),selected,true,prefix);
+}
 
 int bias_cli(int argc, char** argv, [[maybe_unused]] string library) {
     bool machine = false, solving = false;

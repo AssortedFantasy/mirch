@@ -16,11 +16,16 @@ struct ReplicaAlias {
     int copies;
 };
 
+struct GlobalParameters {
+    std::function<double(View)> read;
+    std::function<bool(const string&)> declared;
+};
+
 // Expand X calls after include loading. Views into generated stay alive through
 // device parsing. Groups are rewritten to cover the retained devices. Aliases
 // map a probed synchronized copy to its representative's node or device.
 vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
-                    Map<double>& overrides, const std::function<double(View)>& value,
+                    Map<double>& overrides, const GlobalParameters& parameters,
                     vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases,
                     vector<Line>& models);
 

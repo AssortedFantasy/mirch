@@ -23,7 +23,83 @@ static void reject(const Vec& z, const Vec& f, const vector<vector<Phasor>>& s) 
     }
 }
 
+static Touchstone read(const string& text, const string& path = "fixture.s2p") {
+    std::istringstream input(text);
+    return read_touchstone(input,path);
+}
+
+static void import_checks() {
+    // Explicit phase order in degrees. 1.1 independently normalizes ports.
+    auto v1 = read("! before\n# R 50 75 ! GHz S MA by default\r\n"
+                   "0  0 0  .25 -180  .5 90  0 0\n"
+                   "2  0 0  .25 +180  .5 -90 0 0\n","FIXTURE.S2P");
+    assert(v1.ohms == Vec({50,75}));
+    assert(v1.hz == Vec({0,2e9}));
+    assert(v1.samples[0] == vector<Phasor>({0,{0,.5},-.25,0}));
+    assert(v1.at(1e9) == vector<Phasor>({0,0,-.25,0}));
+    assert(v1.at(2e9) == v1.samples[1]);
+
+    auto v2 = read("[Version] 2.1\n# MHz s dB R 25\n[Number of Ports] 2\n"
+                   "[Two-Port Data Order] 12_21\n[Number of Frequencies] 1\n"
+                   "[Reference] 80\n 60\n[Network Data]\n"
+                   "2.0e-3\n-20 0 -20 90\n-40 -90 -20 180\n[End]\n","t.ts");
+    assert(v2.ohms == Vec({80,60}));
+    assert(v2.hz == Vec({2000}));
+    const vector<Phasor> target{.1,{0,.1},{0,-.01},-.1};
+    for (int i=0; i<4; ++i) assert(std::abs(v2.samples[0][i]-target[i])<1e-16);
+
+    // Triangular matrices are symmetric under transpose, not conjugation.
+    auto upper = read("[Version] 2.0\n# kHz S RI\n[Number of Ports] 3\n"
+                      "[Number of Frequencies] 1\n[Matrix Format] Upper\n"
+                      "[Network Data]\n+1 .1 0 0 .2 .3 0\n .4 0 0 -.1\n .1 0\n[End]");
+    assert(upper.hz == Vec({1000}));
+    assert(upper.samples[0] == vector<Phasor>({.1,{0,.2},.3,{0,.2},.4,{0,-.1},.3,{0,-.1},.1}));
+    auto lower = read("[Version] 2.0\n# kHz S RI\n[Number of Ports] 3\n"
+                      "[Number of Frequencies] 1\n[Matrix Format] Lower\n"
+                      "[Network Data]\n+1 .1 0 0 .2 .4 0 .3 0 0 -.1 .1 0\n[End]");
+    assert(upper.samples == lower.samples);
+    assert(read(touchstone(upper.ohms,upper.hz,upper.samples)).samples == upper.samples);
+
+    auto bad = [](const string& text, const string& code = "E_TOUCHSTONE") {
+        try {
+            read(text);
+            assert(false);
+        } catch (const Error& e) {
+            assert(e.code == code && string(e.what()).starts_with("fixture.s2p:"));
+        }
+    };
+    // Each column returns only 72% power. Coherent drives return 144%.
+    bad("# Hz S RI\n1 .6 0 0 .6 .6 0 0 .6\n", "E_TOUCHSTONE_PASSIVITY");
+    bad("# Hz S RI\n0 0 0 1.02 0 1.02 0 0 0\n", "E_TOUCHSTONE_PASSIVITY");
+    // Equal modulus, with a relative sign providing isolation, is passive.
+    read("# Hz S RI\n1 .6 0 0 .6 .6 0 0 -.6\n");
+    for (string row : {"# Hz S RI R 0", "# Hz S Y", "# Hz S RI MA", "# Hz S RI R -1",
+                       "# Hz S RI\n1 0 0 .1 0 0 0 0 0 0", "# Hz S RI\n1 0 0 .1 0 0 0",
+                       "# Hz S RI\n1 0 0 .1 0 0 0 nan 0", "#\n1 0 0 -.1 0 0 0 0 0",
+                       "# Hz S RI\n1 0 0 .1 0 0 0 0 0\n1 0 0 .1 0 0 0 0 0",
+                       "# Hz S RI\n2 0 0 .1 0 0 0 0 0\n1 0 0 .1 0 0 0 0 0"})
+        bad(row);
+    const string head = "[Version] 2.0\n# Hz S RI\n[Number of Ports] 2\n[Number of Frequencies] 1\n";
+    const string order = "[Two-Port Data Order] 21_12\n";
+    const string body = "[Network Data]\n1 0 0 .5 0 0 0 0 0\n";
+    bad(head + body + "[End]");
+    bad(head + order + body);
+    bad(head + order + "[Mixed-Mode Order] S1 S2\n" + body + "[End]");
+    bad(head + order + "[Reference] 50\n" + body + "[End]");
+    bad(head + order + body + "[End]\n99");
+    bad(head + order + body + "2 0 0 0 0 0 0 0 0\n[End]");
+    for (double f : {-1., 2.1e9, infinity}) {
+        try {
+            v1.at(f);
+            assert(false);
+        } catch (const Error& e) {
+            assert(e.code == "E_TOUCHSTONE_RANGE");
+        }
+    }
+}
+
 int main() {
+    import_checks();
     // Gain from 1 to 2, small leakage in reverse. Reciprocal fixtures
     // cannot catch a swap of the off-diagonal pairs.
     const vector<Phasor> amp{{.25,-.5}, {.125,0}, {0,-2}, {-.25,.125}};

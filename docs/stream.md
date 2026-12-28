@@ -220,6 +220,33 @@ To choose the next drive from a measurement in the same transient,
 try [sampled feedback](feedback.md). The Python controller replays the
 physical history and checks predicted commands against actual readings.
 
+### Sample a bit pattern
+
+An [eye measurement](../python/mirch/eye.py) asks for all selected phases
+in one transient. Times are absolute seconds for bit zero. Each later bit
+is one unit interval (`ui`) after the preceding bit. For a 4 Gb/s receiver
+with a known 16-bit pattern, replace 48 separate measurements with
+
+```python
+from mirch import study
+from mirch.eye import Eye
+
+eye = Eye("v(rx)", "0000101011110010", ui=250e-12,
+          first=(1.265e-9, 1.325e-9, 1.385e-9))
+with study("link.cir", mirch="out/mirch") as link:
+    answer = link.ask(**eye.probes)
+    for phase in eye.read(answer):
+        print(phase.first, phase.height, phase.lowest_one, phase.highest_zero)
+```
+
+For a checked experiment use the qualified signal, e.g. `step.v(rx)`.
+The height is the smallest sampled one minus the largest sampled zero
+in volts. A negative height shows overlap. The limiting indices start
+at zero. Read `phase.samples` to see the pattern history. A missing
+sample stops the calculation. Pick the phase that matches the receiver
+clock before comparing designs. This finite pattern can miss a worse
+sequence or a glitch between strobes.
+
 ### Ask independent questions in groups
 
 When you know several edits in advance, `ask_many` can overlap the
@@ -266,7 +293,29 @@ nominal - --experiment bandwidth
 CASES
 ```
 
-Each successful reply contains the full `--inspect` object plus `case`,
+To inspect one item, put its name after the deck path. The same selection
+works on the command line and in a stream. A named inspection uses text
+by default on the command line. Ask for `--json` before or after the item.
+
+```sh
+out/mirch inspect examples/filter.mi dut.store --experiment charge dut.c=3nF --json
+out/mirch --stream --inspect --reuse --experiment charge <<'CASES'
+loaded examples/filter.mi dut.store dut.c=3nF
+wiring - dut.output
+timing - rise
+nominal - dut.store
+CASES
+```
+
+Named JSON replies preserve the full circuit's analysis settings and node
+count. `item` echoes the request. Look for the device in `devices`, the
+measurement in `queries` or `derived`, and checked values and their inputs
+in `bindings`. Derived measurements include their primitive queries.
+A terminal alias resolves to the physical `node` and its connected devices.
+In native input a device or measurement takes precedence over a node of
+the same name. Unknown items return `E_NAME`. Each row starts afresh.
+
+Each successful stream reply contains the selected `--inspect` object plus `case`,
 `status=ok` and `solve=not_run`. Inspecting a circuit checks bindings and
 prepares models. Even two contradictory voltage sources can pass this
 step. Request a simulation to find out whether the circuit solves.
@@ -295,6 +344,16 @@ CASE DECK [--experiment NAME] [NAME=VALUE ...] [--ask "MEASUREMENT" ...]
   A new file replaces the snapshot, including when switching between checked
   and native inputs. If the replacement cannot be opened, the older file
   cannot be selected by accident. To pick up a file edit, name its path.
+* In a simulation stream with `--reuse`, `CASE - --snapshot` identifies the
+  original frozen inputs, build and explicitly loaded module. Supply
+  `--record` or `--record-module` at startup to fingerprint an external
+  module. To initialize another worker, use `CASE DECK --snapshot` with
+  the first case's edits and experiment. This binds without solving.
+  The `mirch.snapshot.v1` record reports ordered input paths, byte counts
+  and SHA-256 digests even if a later section omits a file. An empty list
+  means no loaded snapshot. Check `binding_error` separately. A rejected
+  edit can still leave usable inputs. A successful snapshot query
+  (`solve=not_run`, `status=ok`) makes no claim about the circuit.
 * An `--ask` on the command line applies to every request. Each row can add
   more. Choose distinct result names. Invalid measurements produce a case
   error and the stream stays open.

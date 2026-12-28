@@ -204,11 +204,12 @@ COMPONENTS = {
     "noise noise_cli noise_contour noise_gain noise_samples": "noise noise_samples stability",
     "periodic rf": "rf",
     "polynomial": "transient smoke/modes",
-    "port_balance port_reference scattering scattering_cli": "ports touchstone",
+    "port_balance port_reference scattering scattering_cli touchstone_read": "ports touchstone",
     "pulse_load pulse_wave rc_pulse": "pulse",
     "quotient quotient_refine": "quotient",
     "race": "logic",
     "regions regions_trace": "regions",
+    "analysis_cli": "ports noise bias stream noise_reference",
     "session session_ports": "session cli/gradients/ac cli/logic/session",
     "settling": "settled",
     "skew skew_response": "skew",
@@ -368,7 +369,7 @@ def mapping(path, by_name):
         return SOURCE_CHECKS["meter"], "shared measurement interface"
     if path.startswith("python/mirch/"):
         consumers = ("python", "session", "study", "decision")
-        for extra in ("feedback", "comparison"):
+        for extra in ("feedback", "comparison", "eye"):
             if extra in by_name or path == f"python/mirch/{extra}.py":
                 consumers += (extra,)
         return consumers, ""

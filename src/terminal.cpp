@@ -119,6 +119,7 @@ string reason(const string& m) {
     if (m=="sdirk2" || m=="line-sdirk2")
         return "Sampled at accepted steps. Interpolation can miss pulses between samples.";
     if (m=="op-refined") return "DC equilibrium with extended precision. Probe small voltage differences directly to avoid rounding each endpoint.";
+    if (m=="op-cutoff") return "Unloaded CMOS with undetermined off-state stack voltages. No leakage added.";
     if (m=="op") return "DC equilibrium. This alone does not establish stability.";
     if (m=="ac-floating")
         return "Local voltage differences on floating components. Checked every original current balance.";
@@ -136,6 +137,7 @@ string missing(const string& status) {
     if (status=="uncertain_settling") return "settling unresolved";
     if (status=="uncertain_extremum") return "extremum unresolved";
     if (status=="undefined_reference") return "no shared AC reference";
+    if (status=="undetermined_dc") return "floating off-state voltage";
     if (status=="undefined_phase") return "undefined phase";
     return status;
 }
@@ -173,6 +175,14 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
     out << describe(c);
     if (c.opt.temp_c != 27) out << " at " << number(c.opt.temp_c) << " °C";
     out << "  /  " << s.method << "  /  " << engineering(elapsed,"s",3) << '\n';
+    if (s.dc_shunts) out << s.dc_shunts << " temporary shunt attempts, final bias unshunted\n";
+    if (!s.dc_floating.empty()) {
+        out << "Undetermined stack voltages";
+        for (size_t i=0; i<s.dc_floating.size() && i<4; ++i)
+            out << "  " << c.names[s.dc_floating[i]];
+        if (s.dc_floating.size() > 4) out << "  ...";
+        out << '\n';
+    }
     if (!s.ac_references.empty()) {
         out << "Local AC voltage origins";
         for (size_t i=0; i<s.ac_references.size() && i<4; ++i)
@@ -320,6 +330,7 @@ void describe_item(const Circuit& c, const string& name, bool typed) {
             else
 #endif
                 out << "  w=" << engineering(d.w,"m");
+            if (d.delvto != 0) out << "  delvto=" << engineering(d.delvto,"V");
         } else if (d.kind==Kind::T)
             out << "  Z0=" << engineering(d.value,"Ohm") << "  delay=" << engineering(d.td,"s");
         else if (d.kind==Kind::R || d.kind==Kind::C || d.kind==Kind::L) {

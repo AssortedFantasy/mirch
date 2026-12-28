@@ -3,7 +3,8 @@ from dataclasses import dataclass, field
 from functools import partial
 import re
 
-from .values import NAME, NODE, PATH, literal, positive, native_value
+from .affine import V_SOURCE, polynomial
+from .values import IDENTIFIER, NAME, NODE, PATH, literal, positive, native_value
 
 
 def _render(token, value):
@@ -86,26 +87,26 @@ class Circuit:
     contacts: dict = field(default_factory=dict)
     children: dict = field(default_factory=dict)
     controls: list = field(default_factory=list)
+    model_refs: list = field(default_factory=list)
 
     def add(self, row, line, scope):
         read = partial(scope.read, row)
         words = line.split()
         name = words[0]
         kind = name[0].upper()
-        if kind in ("M", "D", "Q"):
+        if kind in ("M", "Q"):
             raise ValueError("verify the model equations, parameters and temperature before porting this device")
-        if not re.fullmatch(NAME, name) or kind not in "RCLVIGEFH":
-            raise ValueError("only R C L V I G E F H and static voltage gain A devices with simple names translate")
+        if not re.fullmatch(IDENTIFIER, name) or kind not in "RCLVIGEFHDJ":
+            raise ValueError("only R C L V I G E F H D J and static voltage gain A devices with simple names translate")
         if name.lower() in self.devices:
             raise ValueError(f"duplicate device {name}")
-        count = 4 if kind in "GE" else 2
+        poly = kind in "GEFH" and re.match(r"poly\s*\(", " ".join(words[3:5]), re.I)
+        count = 4 if kind in "GE" and not poly else 3 if kind == "J" else 2
         parts = line.split(None, count + 1)
         if len(parts) != count + 2:
             raise ValueError(f"expected {count} pins and an explicit value")
         pins, value = parts[1:-1], parts[-1]
-        for pin in pins:
-            if not re.fullmatch(NODE, pin) or pin.lower() == "gnd":
-                raise ValueError(f"unsupported node {pin!r}, spell ground as 0")
+        inputs = []
         if kind in "CL" and "ic=" in value.lower():
             raise ValueError("review the initial state explicitly before using native init=given")
         if kind in "VI":
@@ -115,9 +116,18 @@ class Circuit:
                 p, n = (pin.lower() for pin in pins)
                 self.contacts.setdefault(p, {})[n] = contacts
                 self.contacts.setdefault(n, {})[p] = {-v for v in contacts}
+        elif poly:
+            converted, inputs, controls = polynomial(value, kind, read)
+            self.controls.extend((row, control) for control in controls)
+        elif kind in "DJ":
+            model, *args = value.split()
+            if not re.fullmatch(IDENTIFIER, model) or len(args) > (1 if kind == "J" else 0):
+                raise ValueError("use Dname p n model or Jname drain gate source model [area]")
+            converted = model + (" " + str(read(args[0], "", True)) if args else "")
+            self.model_refs.append((row, model, ("d",) if kind == "D" else ("njf", "pjf")))
         elif kind in "FH":
             terms = value.split()
-            if len(terms) != 2 or not re.fullmatch(r"[vV][a-zA-Z0-9_]*", terms[0]):
+            if len(terms) != 2 or not re.fullmatch(V_SOURCE, terms[0]):
                 raise ValueError("expected an independent voltage source name and a linear gain")
             control, gain = terms
             factor = read(gain, "" if kind == "F" else "Ohm")
@@ -126,7 +136,9 @@ class Circuit:
         else:
             unit = {"R": "Ohm", "C": "F", "L": "H", "G": "S", "E": ""}[kind]
             converted = str(read(value, unit, kind in "RCL"))
-        for pin in pins:
+        for pin in pins + inputs:
+            if not re.fullmatch(NODE, pin) or pin.lower() == "gnd":
+                raise ValueError(f"unsupported node {pin!r}, spell ground as 0")
             self.nodes.setdefault(pin.lower(), pin)
         if kind in "VELH":
             self.branches[name.lower()] = name

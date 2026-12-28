@@ -1,0 +1,15 @@
+* Both inverters have zero DC load. Swap lo and hi to select the other bit.
+.param lo=.1 hi=.9
+.model n nmos (vto=.3 kp=200u lambda=.05)
+.model p pmos (vto=-.3 kp=200u lambda=.05)
+Vdd rail 0 1
+Mp1 q qb rail rail p w=1u l=1u
+Mn1 q qb 0 0 n w=1u l=1u
+Mp2 qb q rail rail p w=1u l=1u
+Mn2 qb q 0 0 n w=1u l=1u
+C1 q 0 1p
+C2 qb 0 1p
+.nodeset v(q)={lo} v(qb)={hi}
+.op
+.measure bit v(qb,q)
+.measure leakage i(Vdd)

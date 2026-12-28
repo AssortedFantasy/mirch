@@ -162,6 +162,9 @@ startup-file configuration or dialect detection.
 - R, C, L, independent V and I, and linear E, G, F and H sources are supported.
   F and H sense the signed current through a named independent V source
   in the same scope. Use a scalar gain for F and ohms for H.
+  [Affine POLY sources](../../docs/native.md) need one constant and one
+  coefficient for each of 1 to 1024 controls. E and G use voltage pairs,
+  F and H use V sources. Higher powers and omitted terms block emission.
   Sources accept ordinary DC, real AC, three explicit SIN arguments
   (offset, amplitude, Hz), seven explicit PULSE arguments with positive
   ramps and width, or a strictly increasing PWL starting at zero. A leading
@@ -171,14 +174,21 @@ startup-file configuration or dialect detection.
   in top-level waveforms or analyses. A waveform inside a subcircuit still
   needs literal arguments. Functions, powers and implicit source or device
   multipliers require manual review.
-- Top-level `.subckt` definitions support ordered ports, literal parameter
-  defaults, named X arguments and nested calls. The
+- `.subckt` definitions support ordered ports including `IN+` and `IN-`,
+  literal parameter defaults, named X arguments, nested definitions
+  and nested calls. The
   [divider example](../../tests/import_spice/scoped.cir) connects three
   instances with independent settings. See the [native scope rules](../../docs/hierarchy.md).
   A free parameter might resolve to a caller's local in ngspice and a
   global in Mirch. The planner blocks this ambiguity. Declare a formal
-  and pass the intended value explicitly. Keep local model cards, nested
-  definitions and implicit ground aliases out of the recipe.
+  and pass the intended value explicitly. Spell ground as `0`.
+- Diodes and [level 1 NJF and PJF](../../docs/native.md#local-models-and-junction-fets)
+  use global or local model cards. Declare a model in the same definition
+  as its devices or at deck level. Separate calls can have distinct local
+  parameters. A caller's model that would hide a free name in the callee
+  blocks translation. D accepts `IS N EG XTI TNOM`. J also accepts
+  `LEVEL VTO BETA LAMBDA CGS CGD PB FC TCV BEX` and a positive positional
+  area on the device. Other fields need review including series resistance.
 - A standard XSPICE `gain` model with voltage ports (bare nodes, `%v node`,
   `%vd(a,b)`) maps to a linear E source and, when needed, offset supplies.
   Review the assumed equation `Vout = out_offset + gain * (Vin + in_offset)`.

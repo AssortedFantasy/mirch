@@ -195,6 +195,35 @@ See the [32 pV differential and five-drain tests](../differential/README.md#can-
 for a failure that survives a small residual and a trial-step change
 that preserves the original Newton acceptance limits.
 
+### A floating stack can still have a determined output
+
+A NAND with both inputs low has a high output. Its internal series nMOS
+node has no unique DC voltage in the ideal level-1 model. Any value
+keeping both devices strictly off gives the same zero terminal currents.
+For measured DC only, try the highest known potential for such an nMOS
+stack, or the lowest for a pMOS stack. Each free node must touch at least
+two channels of one polarity, drive no gate and have no other DC load.
+Check strict cutoff on every incident channel, structural grounding
+through the potential channel paths, and **zero** imbalance on every
+original equation. The conducting paths still give a nonsingular reduced
+Jacobian on all remaining nodes. This proves a local family of equilibria.
+It cannot establish global uniqueness or choose an initial charge.
+
+Method `op-cutoff` lists these nodes in `stats.dc_floating`. Probes that
+depend on a free voltage have status `undetermined_dc` without a value.
+The witness is private to the proof. It cannot seed a transient, small
+signal analysis, sensitivity or device bias readout. Supply a physical
+leakage path or initial charge where that freedom matters.
+
+Run `python3 tests/dc/stacks.py out/mirch` for all 256 input pairs on
+the [4×4 Wallace multiplier](../../bench/logic/adder.py) with its loads
+and without prescribed capacitor voltages. At `e989348` all 256 gave
+`E_SINGULAR`. All now give the independently predicted eight product
+bits (0 or 1.8 V) and 0 A supply current with zero Newton solves.
+A complementary NOR test adds a 1 TΩ return and checks that the
+formerly unknown midpoint becomes measurable. These are ideal level-1
+devices with zero subthreshold conduction.
+
 ## Recovering bias after a failed shunt step
 
 The six-stage chain with a 100 Ω supply wire and body effect reproduces

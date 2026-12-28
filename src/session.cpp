@@ -480,6 +480,15 @@ void Session::visit_sources(const InputVisitor& visit) const {
     else throw Error("E_SNAPSHOT", "No sources have been bound.");
 }
 
+bool Session::visit_snapshot(const InputVisitor& visit) const {
+    if (typed) {
+        visit(typed->path, typed->contents);
+        typed->captured.visit_sources(visit);
+    } else if (data) data->deck.visit_sources(visit);
+    else return false;
+    return true;
+}
+
 void Session::discard() {
     data.reset();
     typed.reset();

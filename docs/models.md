@@ -70,6 +70,39 @@ gain - --experiment response dut.fins=7
 CASES
 ```
 
+## Shift one transistor's threshold
+
+A MOS instance takes an optional signed `delvto` voltage. A positive
+shift usually weakens an NMOS and strengthens a PMOS. For example,
+a +8 mV shift moves a Level 1 PMOS from −400 mV to −392 mV.
+Use `delvto=8mV` in a checked `MOS(...)` or `delvto=8m` on a native
+`M` line. The default is zero. A host can edit a single physical
+instance even when the field was omitted.
+
+```sh
+out/mirch run tests/threshold_shift/pair.mi left.delvto=-12mV
+out/mirch bias tests/bias/mirror.cir Mref.delvto=8m
+out/mirch run tests/mi_device/buffer.mi --experiment switching dut.fn.delvto=8mV
+```
+
+The first two examples run on the core build. The buffer requires both
+compact model families. For a shift `x` and polarity `p` (+1 NMOS,
+−1 PMOS), Mirch binds the following device inputs.
+
+| Model | Per-instance change |
+|---|---|
+| Level 1 | Add `x` to signed VTO on the device's own copy of the card |
+| BSIM4 | Native DELVTO = `x` on the selected card's instance |
+| BSIM-CMG 107 and 111 | Native DELVTRAND = `-p*x` because the equation adds it to gate overdrive |
+| PSP103VA | Native DELVTO = `fixed_delvto + p*x` on the main channel, retaining any wrapper offset |
+
+The card, bin, terminals and gate drive stay fixed. Compact models
+evaluate their own current and charge equations. A DC source on the
+gate can change leakage and capacitive feedthrough differently.
+`bias --json` reports a nonzero shift in volts. Level 1 `vth` still
+uses the model's polarity-normalized convention and includes body
+effect. Choose the distribution and any correlations in the host.
+
 ## Try one family
 
 The same executable runs either of the synthetic single-stage examples.

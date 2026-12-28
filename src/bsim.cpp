@@ -141,8 +141,9 @@ void prepare_bsim(Circuit& c, BsimWorkspace* workspace) {
         BsimWorkspace::Scalars scalars{static_cast<Bits>(rev), pmos, bits(d.w), bits(d.l),
                                        bits(c.opt.temp_c), bits(m.vth0), bits(m.u0), lane(ordinal++)};
         BsimWorkspace::Instance instance;
-        instance.reserve(d.bsim_params.size());
+        instance.reserve(d.bsim_params.size() + (d.delvto != 0));
         for (const auto& [name,x] : d.bsim_params) instance.emplace_back(name, bits(x));
+        if (d.delvto != 0) instance.emplace_back("delvto", bits(d.delvto));
         auto [local, first] = handles.try_emplace(Key{m.bsim_params.get(), scalars, std::move(instance)});
         ++local->second.count;
         auto& handle = local->second.handle;
@@ -159,7 +160,13 @@ void prepare_bsim(Circuit& c, BsimWorkspace* workspace) {
             auto [it, added] = cards.try_emplace(key);
             if (added) it->second = card(m);
             const auto& model = it->second;
-            const auto inst = compile(d.origin + " " + d.name, rev, false, d.bsim_params);
+            Parameters shifted;
+            if (d.delvto != 0) {
+                shifted = d.bsim_params;
+                shifted.emplace_back("delvto", d.delvto);
+            }
+            const auto inst = compile(d.origin + " " + d.name, rev, false,
+                                      d.delvto == 0 ? d.bsim_params : shifted);
             auto* device = mirch_bsim4_build(rev, pmos, d.w, d.l, c.opt.temp_c,
                                               model.data(), model.size(), inst.data(), inst.size());
             if (!device)

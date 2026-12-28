@@ -3,6 +3,7 @@
 #include "bipolar.hpp"
 #include "bipolar_input.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -73,6 +74,16 @@ void check(const Circuit& c, const Vec& x) {
                 norm += std::abs(e.value);
             }
             close("Jacobian conservation",sum,0,1e-14*norm);
+        }
+        // Each differential charge term must have an exact return.
+        // Also require invariance under a common voltage shift.
+        for (bool column : {false,true}) {
+            Vec plus, minus;
+            for (auto e : s.dq) if ((column ? e.col : e.row)==k && e.value)
+                (e.value>0 ? plus : minus).push_back(std::abs(e.value));
+            std::sort(plus.begin(),plus.end());
+            std::sort(minus.begin(),minus.end());
+            assert(plus==minus);
         }
         constexpr double h = 1e-6;
         Vec y = x;

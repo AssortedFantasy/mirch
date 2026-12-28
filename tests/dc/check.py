@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import stacks
+
 
 def run(binary, deck, expected=None, error=None, *, rel_tol=1e-10, abs_tol=1e-13):
     proc = subprocess.run([binary, "--generic", "-"], text=True, input=deck,
@@ -386,6 +388,7 @@ Q1 c b e q
 
 
 def main(binary):
+    stacks.run(binary)
     small_sources(binary)
     transistor_contacts(binary)
     weak_returns(binary)
@@ -465,6 +468,7 @@ C1 a 0 2n ic=1
         parts.append(f".measure v{k} v(n{k})")
         expected[f"v{k}"] = 1.2 if k % 2 else 0
     stats = run(binary, "\n".join(parts) + "\n", expected)
+    assert stats["dc_shunt_attempts"] >= 4, stats
     if stats["worst_backward_error"] > 1e-10:
         raise AssertionError(f"inaccurate Newton correction accepted {stats}")
 

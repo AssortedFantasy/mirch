@@ -1,7 +1,17 @@
 #pragma once
 #include "deck_source.hpp"
+#include <algorithm>
 
 namespace mirch::input {
+
+// Existing names can contain operator characters. Names like {r-1} are
+// always references. For {2*width} or {a/b}, an exact name wins if visible.
+inline bool arithmetic_token(View expr, auto declared) {
+    if (!expr.starts_with('{') || !expr.ends_with('}')) return false;
+    if (expr.find_first_of("( \r\t") != View::npos) return true;
+    return expr.find_first_of("*/") != View::npos &&
+           !declared(lower(expr.substr(1, expr.size()-2)));
+}
 
 // Scalar arithmetic only. Delegate every literal and reference to the
 // existing binder so lexical scope, scale rules and edit tracking survive.
@@ -26,7 +36,23 @@ struct ParameterArithmetic {
         if (!text.empty() && letter(text[0])) {
             while (n < text.size() && (letter(text[n]) || digit(text[n]) || text[n] == '_')) ++n;
             in.text.remove_prefix(n);
-            return read("{" + string(text.substr(0,n)) + "}");
+            auto name = text.substr(0,n);
+            if (!in.eat('(')) return read("{" + string(name) + "}");
+            auto fn = lower(name);
+            if (fn != "abs" && fn != "sqrt" && fn != "min" && fn != "max" && fn != "pwr")
+                fail("unknown scalar function " + fn, "E_PARAM");
+            double x = sum(depth+1);
+            if (fn == "abs" || fn == "sqrt") {
+                in.require(')');
+                return fn == "abs" ? std::abs(x) : checked(std::sqrt(x));
+            }
+            in.require(',');
+            double y = sum(depth+1);
+            in.require(')');
+            if (fn == "min") return std::min(x, y);
+            if (fn == "max") return std::max(x, y);
+            // SPICE PWR uses the magnitude even for an odd integer exponent.
+            return checked(std::pow(std::abs(x), y));
         }
         while (n < text.size() && (digit(text[n]) || text[n] == '.')) ++n;
         if (!n) fail("expected a literal, name or parenthesized expression", "E_PARAM");
@@ -69,8 +95,7 @@ struct ParameterArithmetic {
 
 template<class Read>
 double arithmetic(View expr, Read read) {
-    if (!expr.ends_with(")}")) fail("expected {(expression)}", "E_PARAM");
-    ParameterArithmetic<Read> parser{{expr.substr(2, expr.size()-4)}, read};
+    ParameterArithmetic<Read> parser{{expr.substr(1, expr.size()-2)}, read};
     double x = parser.sum(0);
     parser.in.finish();
     return x;

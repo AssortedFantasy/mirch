@@ -118,11 +118,21 @@ struct Sources {
         }
     }
 
+    Complex signal(const Vec& z) const {
+        if (input->kind == Kind::V) return read_ac(z,input->branch);
+        return read_ac(z,input->pin[1]) - read_ac(z,input->pin[0]);
+    }
+
+    static bool uncertain(Complex h, long double scale) {
+        // A balanced bridge can have vanishing differential gain while
+        // carrying large currents. Avoid dividing by the roundoff residue.
+        return h != Complex{} && std::abs(h) <= 128*std::numeric_limits<double>::epsilon()*scale;
+    }
+
     NoisePoint project(const Vec& z, const Vec& densities, bool detail, long double scale,
                        vector<Complex>* amplitudes) const {
         auto current = [&](int p,int n) { return read_ac(z,n) - read_ac(z,p); };
-        Complex h = input->kind == Kind::I ? current(input->pin[0],input->pin[1])
-                                           : read_ac(z,input->branch);
+        Complex h = signal(z);
         NoisePoint point;
         point.gain = {represent(h.real(),"Real gain"), represent(h.imag(),"Imaginary gain")};
         long double total = 0;
@@ -141,13 +151,9 @@ struct Sources {
             add(densities[k], transfer);
         }
         point.output_psd = represent(total,"Output PSD");
-        // A bridge can have vanishing differential gain while carrying large
-        // terminal currents. Avoid dividing by their roundoff residue.
-        if (h != Complex{}) {
-            if (std::abs(h) <= 128*std::numeric_limits<double>::epsilon()*scale)
-                point.uncertain_gain = true;
-            else point.input_psd = represent(total/std::norm(h),"Input PSD");
-        }
+        point.uncertain_gain = uncertain(h,scale);
+        if (h != Complex{} && !point.uncertain_gain)
+            point.input_psd = represent(total/std::norm(h),"Input PSD");
         return point;
     }
 };
@@ -291,6 +297,17 @@ struct GainInterval {
     }
 };
 
+void refer(NoiseTrace& trace, Complex gain, bool uncertain) {
+    trace.reference_gain = represent(std::abs(gain),"Reference gain");
+    if (uncertain) trace.reference_status = "uncertain_gain";
+    else if (!trace.reference_gain) trace.reference_status = "zero_gain";
+    else if (!trace.output_rms) trace.reference_status = trace.output_integration;
+    else {
+        trace.reference_status = "ok";
+        trace.reference_input_rms = represent(*trace.output_rms/std::abs(gain),"Reference input RMS");
+    }
+}
+
 void integrate(NoiseTrace& trace, const Vec& hz) {
     if (hz.size() < 2) return;
     long double out = 0, in = 0;
@@ -320,6 +337,12 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
         if (!(f > last) || !std::isfinite(2*std::numbers::pi*f))
             throw Error("E_NOISE_FREQ", "Use positive strictly increasing finite frequencies in Hz");
         last = f;
+    }
+    if (req.reference_hz) {
+        if (!(report.hz.size() > 1 && *req.reference_hz >= report.hz.front() &&
+              *req.reference_hz <= report.hz.back()))
+            throw Error("E_NOISE_FREQ","--reference requires a frequency inside the requested band.");
+        report.reference_hz = req.reference_hz;
     }
     const auto& probes = req.observations.empty() ? c.queries : req.observations;
     if (probes.empty()) throw Error("E_NOISE_PROBE", "Specify at least one noise observation");
@@ -355,18 +378,12 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
         });
     vector<GainInterval> intervals(probes.size());
     const bool flat = system.dq.empty() && sources.extra.empty();
-    for (double f : report.hz) {
-        for (size_t k=0;k<density.size();++k) {
-            const auto& gen = sources.extra[k];
-            density[k] = gen.psd(f);
-            if (!(density[k] >= 0 && std::isfinite(density[k])))
-                throw Error("E_NOISE_SOURCE", gen.name + " requires finite nonnegative PSD");
-        }
+    auto solve_at = [&](double f, bool reference) {
         const double omega = 2*std::numbers::pi*f;
         matrix.clear();
         append_ac_matrix(system,omega,matrix,true);
         Vec x=guard.solve(c,system,*sources.input,omega,matrix,solve,stats);
-        long double norm=rc ? charge_norm(c,x) : 0;
+        long double norm=rc && !reference ? charge_norm(c,x) : 0;
         for (size_t k=0;k<probes.size();++k) {
             const auto& q = probes[k];
             Vec z(2*c.size());
@@ -374,10 +391,25 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
             if (q.negative >= 0) z[2*q.negative] -= 1;
             solve.solve(matrix,z,stats);
             auto scale = std::max(verify(c,omega,q,z,*sources.input),guard.scale(matrix,q,x,z));
-            auto& points=report.traces[k].points;
+            auto& trace=report.traces[k];
+            if (reference) {
+                auto gain=sources.signal(z);
+                refer(trace,gain,Sources::uncertain(gain,scale));
+                continue;
+            }
+            auto& points=trace.points;
             points.push_back(sources.project(z,density,req.contributors,scale,cross.retain(k)));
             if (rc) intervals[k].add(Complex(points.back().gain),omega,norm,charge_norm(c,z));
         }
+    };
+    for (double f : report.hz) {
+        for (size_t k=0;k<density.size();++k) {
+            const auto& gen = sources.extra[k];
+            density[k] = gen.psd(f);
+            if (!(density[k] >= 0 && std::isfinite(density[k])))
+                throw Error("E_NOISE_SOURCE", gen.name + " requires finite nonnegative PSD");
+        }
+        solve_at(f,false);
         cross.append(report,flat);
         if (flat) {
             for (auto& trace : report.traces) trace.points.resize(report.hz.size(),trace.points.front());
@@ -387,6 +419,18 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
     for (auto& trace : report.traces) integrate(trace,report.hz);
     if (!req.sampled_only && report.hz.size()>1 && req.mute_resistors.empty() && sources.extra.empty())
         noise_contour(c,system,*sources.input,probes,report,stats);
+    // Keep off-grid references out of the quadrature, cross spectra and
+    // source laws. Their only role is to evaluate the signal gain.
+    if (report.reference_hz) {
+        double f=*report.reference_hz;
+        auto it=std::lower_bound(report.hz.begin(),report.hz.end(),f);
+        if (*it==f || system.dq.empty()) {
+            for (auto& trace:report.traces) {
+                const auto& point=trace.points[it-report.hz.begin()];
+                refer(trace,Complex(point.gain),point.uncertain_gain);
+            }
+        } else solve_at(f,true);
+    }
     // An input-referred spectrum divides by signal gain. A deep zero can
     // hide between otherwise finite samples. A large phase jump is a warning,
     // never proof that the transfer has a zero or that other intervals are safe.
@@ -394,6 +438,8 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
         for (size_t k=0;k<report.traces.size();++k) {
             auto& trace=report.traces[k];
             if (trace.input_integration!="trapezoidal_psd_hz") continue;
+            if (trace.reference_status=="zero_gain" || trace.reference_status=="uncertain_gain")
+                intervals[k].suspect=true;
             for (size_t j=1;j<trace.points.size();++j) {
                 Complex a=trace.points[j-1].gain, b=trace.points[j].gain;
                 if (intervals[k].suspect || (!rc && (a*std::conj(b)).real()<0)) {

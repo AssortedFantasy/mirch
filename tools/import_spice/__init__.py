@@ -4,6 +4,7 @@ import re
 
 from .gain import Gain, expand
 from .hierarchy import Hierarchy
+from .models import declare
 from .standalone import analysis, measurement
 from .values import compact
 
@@ -107,11 +108,16 @@ def _classify(row, hierarchy, jobs, specs, models):
         row.kind = "output"
     elif command == ".model":
         row.kind = "model"
-        key, model = Gain.parse(code, row, hierarchy.root)
-        if key in models:
-            raise ValueError(f"duplicate model {key}")
-        models[key] = model
-        row.mark("model", "mapped", model.describe())
+        scope = hierarchy.current
+        if scope is hierarchy.root and re.match(r"\.model\s+\S+\s+gain\s*\(", code, re.I):
+            key, model = Gain.parse(code, row, scope)
+            if key in scope.models:
+                raise ValueError(f"duplicate model {key}")
+            scope.models[key] = "gain"
+            models[key] = model
+            row.mark("model", "mapped", model.describe())
+        else:
+            row.mark("model", "mapped", declare(scope, row, code))
     elif command.startswith("a"):
         row.kind = "device"  # Resolve forward model references after reading the deck.
     elif command.startswith("."):
@@ -234,7 +240,8 @@ def plan(text: str) -> Plan:
         if status == "ready":
             if not job.observations:
                 _defaults(circuit, job)
-            cards = [r.detail for r in rows if r.kind in ("device", "parameter", "instance", "subcircuit")]
+            cards = [r.detail for r in rows if r.kind in ("device", "parameter", "instance", "subcircuit")
+                     or (r.kind == "model" and r.detail.startswith(".model "))]
             cards.extend([specs[job.id][0], *job.observations, ".end"])
             job.native = "\n".join(cards) + "\n"
     return Plan(title, rows, jobs, issues, status)

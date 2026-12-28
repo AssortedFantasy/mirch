@@ -29,7 +29,8 @@ string RunRecord::inputs() const {
 }
 
 string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Request& request,
-                         const string& module, const vector<string>& race_names) const {
+                         const string& module, const vector<string>& race_names,
+                         const vector<string>& analysis) const {
     static constexpr const char* strategies[] = {"auto","generic","fold","feed","logic","memory","extract","stage-charge"};
     std::ostringstream out;
     out << std::setprecision(17) << std::boolalpha;
@@ -47,6 +48,7 @@ string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Re
         out << ']';
     };
     array("races",race_names);
+    if (!analysis.empty()) array("analysis",analysis);
     if (request.profile) out << ",\"profile\":true";
     if (!request.trace_probes.empty()) {
         vector<string> probes;

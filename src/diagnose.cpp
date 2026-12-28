@@ -37,15 +37,6 @@ int pins(const Device& d) {
     return mos(d) || bipolar(d) || d.kind == Kind::G || d.kind == Kind::E || d.kind == Kind::T ? 4 : 2;
 }
 
-bool touches(const Device& d, int pin) {
-    if (pin >= 0 && d.physics) {
-        int slot = thermal_sink_pin(d);
-        if (slot >= 0 && (d.physics_start == pin || d.pin[slot] == pin)) return true;
-    }
-    auto end = d.pin.begin()+pins(d);
-    return std::find(d.pin.begin(),end,pin) != end;
-}
-
 struct Step {
     int from, to;
     const Device* via;
@@ -114,6 +105,20 @@ string route_text(const Circuit& c, const vector<Step>& route, bool sources) {
 } // namespace
 
 namespace diagnostic {
+bool touches(const Device& d, int pin) {
+    if (pin >= 0 && d.physics) {
+        int slot = thermal_sink_pin(d);
+        if (slot >= 0 && (d.physics_start == pin || d.pin[slot] == pin)) return true;
+    }
+    auto end = d.pin.begin()+pins(d);
+    return std::find(d.pin.begin(),end,pin) != end;
+}
+
+bool touches(const Cascade& block, int index) {
+    return index == -1 || index == block.left || index == block.right ||
+           std::any_of(block.taps.begin(),block.taps.end(),[&](auto t){return t.node == index;});
+}
+
 string quantity(double x, const char* unit) {
     static constexpr const char* prefixes[] = {"a","f","p","n","u","m","","k","M","G","T"};
     if (!x || !std::isfinite(x) || std::abs(x) < 1e-18 || std::abs(x) >= 1e15)
@@ -341,7 +346,7 @@ void describe_node(const Circuit& c, int index, std::ostream& out) {
     }
     int count = 0;
     constexpr int limit = 8;
-    for (const auto& d : c.devices) if (touches(d,index)) {
+    for (const auto& d : c.devices) if (diagnostic::touches(d,index)) {
         if (++count > limit) continue;
         auto [p,n,u,v] = d.pin;
         out << "  " << d.name << "  ";
@@ -380,10 +385,7 @@ void describe_node(const Circuit& c, int index, std::ostream& out) {
         if (!d.origin.empty()) out << "  " << d.origin;
         out << '\n';
     }
-    for (const auto& block : c.cascades) {
-        bool tap = std::any_of(block.taps.begin(),block.taps.end(),
-                               [&](auto t){return t.node == index;});
-        if (index != block.left && index != block.right && !tap && index != -1) continue;
+    for (const auto& block : c.cascades) if (diagnostic::touches(block,index)) {
         if (++count <= limit)
             out << "  " << block.name << "  " << block.sections << " RC sections  " << block.origin << '\n';
     }

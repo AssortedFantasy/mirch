@@ -94,7 +94,7 @@ def circuit(width, a, b, after, offset=0):
     return lines, outputs
 
 
-def deck(root, width, a, b, after, control, offset=0):
+def deck(root, width, a, b, after, control, offset=0, method=None):
     lines = [f'.include "{path}"' for path in includes(root)]
     design, outputs = circuit(width, a, b, after, offset)
     lines.extend(design)
@@ -112,6 +112,8 @@ def deck(root, width, a, b, after, control, offset=0):
             lines.append(f'.measure stable{i} v({node}) settled {band} {window}')
         lines += [f'.measure charge i(Vdd) integral {window}',
                   f'.tran to={offset+800}p' + CONTROLS[control]]
+        if method:
+            lines[-1] += f' method={method}'
     return '\n'.join([*lines, '.end', ''])
 
 
@@ -119,7 +121,8 @@ def value(row, key, unit):
     if 'ngspice' in row:
         return row['ngspice'][key]
     item = row['reply']['results'][key]
-    if item['status'] != 'ok' or item['unit'] != unit or not math.isfinite(item['value']):
+    if (item['status'] != 'ok' or item['unit'] != unit or
+            type(item['value']) not in (int, float) or not math.isfinite(item['value'])):
         raise ValueError(f'invalid {key} measurement {item}')
     return item['value']
 
@@ -177,7 +180,7 @@ def child_cpu():
 
 def mirch(args, case, row):
     a, b, _, control = case
-    text = deck(args.asap7, args.width, *case, args.offset)
+    text = deck(args.asap7, args.width, *case, args.offset, args.method)
     row['deck_sha256'] = sha256(text.encode()).hexdigest()
     if args.emit:
         with (args.emit / f'u{args.width}-{a}-{b}-{control}.cir').open('x') as f:
@@ -207,6 +210,10 @@ def simulate(args, case):
         else:
             mirch(args, case, row)
         row['status'] = consume(row, args.width, args.offset)
+        if args.method and 'reply' in row and row['status'] == 'ok':
+            reported = row['reply']['stats']['method']
+            if reported != args.method:
+                raise ValueError(f'requested {args.method}, got {reported}')
     except subprocess.TimeoutExpired:
         row['status'] = 'timeout'
     except OSError as exc:
@@ -224,11 +231,13 @@ def arguments():
     p.add_argument('analysis', choices=['dc', 'tran'])
     p.add_argument('--mirch', type=Path, default=os.getenv('MIRCH', 'out/mirch'))
     p.add_argument('--asap7', type=Path, default=os.getenv('ASAP7', 'out/process/fins'))
-    p.add_argument('--width', type=int, choices=(2, 3, 4), default=4)
+    p.add_argument('--width', type=int, choices=(2, 3, 4, 8), default=4)
     p.add_argument('--a', type=int, help='one DC operand or starting A for a transient')
     p.add_argument('--b', type=int, help='one DC operand or constant B for a transient')
     p.add_argument('--after', type=int, help='final A for a transient')
     p.add_argument('--controls', nargs='+', choices=CONTROLS)
+    p.add_argument('--method', choices=('bdf', 'sdirk2'),
+                   help='request and check a transient method on builds that support selection')
     p.add_argument('--power-up', dest='offset', action='store_const', const=500, default=0,
                    help='ramp supplies and initial inputs, delay transient launch by 500 ps')
     p.add_argument('--ngspice', type=Path, help='also check both ngspice grids with --power-up')
@@ -245,7 +254,7 @@ def arguments():
     if any(x is not None and x not in range(2**args.width) for x in (args.a, args.b, args.after)):
         p.error('operands must fit width')
     if args.analysis == 'dc':
-        if args.controls or args.after is not None or args.offset or args.ngspice:
+        if args.controls or args.after is not None or args.offset or args.ngspice or args.method:
             p.error('launch and reference options require tran')
     else:
         if args.ngspice and not args.offset:
@@ -275,7 +284,7 @@ def manifest(args):
     meta = dict(width=args.width, analysis=args.analysis, jobs=args.jobs, timeout_s=args.timeout,
                 mirch_sha256=digest(args.mirch), inputs_sha256=hashes,
                 cpus=sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else None,
-                load_average=os.getloadavg(), argv=sys.argv, offset_ps=args.offset,
+                load_average=os.getloadavg(), argv=sys.argv, offset_ps=args.offset, method=args.method,
                 controls={k: CONTROLS[k] for k in args.controls or []})
     if args.ngspice:
         meta.update(ngspice_sha256=digest(args.ngspice), ngspice_profiles=gear.PROFILES)

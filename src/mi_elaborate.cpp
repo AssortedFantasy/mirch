@@ -1,9 +1,11 @@
 #include "mi_elaborate.hpp"
 #include "error.hpp"
 #include "stamp.hpp"
+#include "magnetics.hpp"
 #include "mi_net_hint.hpp"
 #include "model_library.hpp"
 #include "physics_models.hpp"
+#include "threshold.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -14,7 +16,7 @@
 namespace mirch::mi {
 
 bool intrinsic(const string& type) {
-    static const std::set<string> names{"R","C","L","V","I","E","G","D","MOS","NMOS","PMOS"};
+    static const std::set<string> names{"R","C","L","K","T","V","I","E","G","D","MOS","NMOS","PMOS"};
     return names.contains(type);
 }
 
@@ -190,6 +192,11 @@ struct Elaboration {
     std::map<string, Scope> modules;
     std::map<string, const Component*> types;
     std::map<string, Card> cards;
+    struct Coupling {
+        size_t index;
+        std::array<string,2> names;
+    };
+    vector<Coupling> couplings;
     std::shared_ptr<const DiodeCard> last_diode;
     std::map<string, const ModelImport*> libraries;
     std::map<string, std::pair<Quantity, SourceSpan>> overrides;
@@ -358,6 +365,26 @@ struct Elaboration {
         auto& e = a.expr;
         if (e.kind != Expr::Kind::Call) {
             d.value = property(scope, path + ".value", a, unit);
+        } else if (e.text == "sin" || e.text == "tone" || e.text == "mix") {
+            const bool mix = e.text == "mix", tone = e.text == "tone";
+            d.source.wave = mix ? Wave::Mix : tone ? Wave::Tone : Wave::Sin;
+            auto& v = d.source.args;
+            const auto prefix = path + "." + e.text;
+            vector<string> keys;
+            if (mix) keys = {"amplitude", "freq", "phase", "freq2", "phase2", "gain"};
+            else if (tone) keys = {"offset", "amplitude", "freq", "phase"};
+            else keys = {"offset", "amplitude", "freq"};
+            Arguments wave(e.source, prefix, e.args, keys);
+            for (const auto& key : keys) {
+                const auto dim = key == "offset" || key == "amplitude" ? unit :
+                                 key.starts_with("freq") ? frequency_dim : scalar_dim;
+                const auto range = dim == frequency_dim ? Positive : key == "gain" ? Nonnegative : Any;
+                v.push_back(property(scope, prefix + "." + key, wave.need(key), dim, range));
+            }
+            wave.finish();
+            if (d.source.wave == Wave::Sin &&
+                (!std::isfinite(std::abs(v[0]) + std::abs(v[1])) || !std::isfinite(d.source.sin_slope())))
+                fail(e.source, path + " sin requires finite amplitude and slope", "E_RANGE");
         } else if (e.text == "pulse") {
             d.source.wave = Wave::Pulse;
             auto& v = d.source.args;
@@ -476,13 +503,26 @@ struct Elaboration {
             d.model.name = ns + "." + d.model.name;
             d.origin += " using " + instance.model + " from " + card.origin;
         }
+        if ((d.kind == Kind::NMOS || d.kind == Kind::PMOS) && !d.model.physics_model) {
+            auto path = d.name + ".delvto";
+            if (auto a = args.take("delvto")) {
+                bind_threshold(d, property(scope, path, *a, voltage_dim));
+            } else if (overrides.contains(path) || design.edit.name == path) {
+                // Bind the implicit zero only on demand. Untouched arrays
+                // need no extra entry per leaf in the parameter map.
+                Arg zero{"delvto", {Expr::Kind::Literal, "0V", args.site, {}}, args.site};
+                bind_threshold(d, property(scope, path, zero, voltage_dim));
+            }
+        }
     }
 
     void primitive(Scope& scope, const Call& call, const string& path, Occurrence& instance) {
         const auto& type = call.constructor;
         bool mos = type == "MOS", control = type == "E" || type == "G";
         vector<string> order;
-        if (!mos && !control) {
+        if (type == "K") order = {"l1", "l2", "k"};
+        else if (type == "T") order = {"p1", "n1", "p2", "n2"};
+        else if (!mos && !control) {
             order = {"p", "n"};
             if (type != "D") order.push_back("value");
         }
@@ -495,7 +535,23 @@ struct Elaboration {
             d.pin[instance.terminals.size()] = t.node;
             instance.terminals.push_back(std::move(t));
         };
-        if (mos) {
+        if (type == "K") {
+            d.kind = Kind::K;
+            auto winding = [&](const string& key) {
+                const auto& e = args.need(key).expr;
+                if (e.kind != Expr::Kind::Name || e.text.find('.') != string::npos ||
+                    !scope.names.contains(e.text.substr(0, e.text.find('['))))
+                    fail(e.source, path + " expects a local inductor name for " + key, "E_COUPLING");
+                return scope.prefix + e.text;
+            };
+            couplings.push_back({design.circuit.devices.size(), {winding("l1"), winding("l2")}});
+            d.value = property(scope, path + ".k", args.need("k"), scalar_dim);
+        } else if (type == "T") {
+            d.kind = Kind::T;
+            pin("p1"); pin("n1"); pin("p2"); pin("n2");
+            d.value = property(scope, path + ".z0", args.need("z0"), resistance_dim, Positive);
+            d.td = property(scope, path + ".td", args.need("td"), time_dim, Positive);
+        } else if (mos) {
             pin("d"); pin("g"); pin("s"); pin("b");
             bind_model(scope, d, args, instance, args.need("model").expr, true);
         } else {
@@ -572,6 +628,12 @@ struct Elaboration {
         }
         if (!file->library) {
             auto found = types.find(name);
+            if (found == types.end() && name == "noise")
+                fail(call.source, "For noise, bind ac(freq=...) and a mag observation, then run "
+                     "mirch noise FILE.mi --input SOURCE", "E_ANALYSIS");
+            if (found == types.end() && name == "ports")
+                fail(call.source, "For S parameters, bind ac(freq=...) without an AC drive, then run "
+                     "mirch ports FILE.mi --port in,0,50Ohm --port out,0,50Ohm", "E_ANALYSIS");
             if (found == types.end()) fail(call.source, "unknown component " + name, "E_COMPONENT");
             // Main-file components never capture the selected experiment's
             // additional declarations, even when instantiated there.
@@ -785,6 +847,18 @@ struct Elaboration {
         }
         auto& c = design.circuit;
         if (c.devices.empty()) throw Error("E_DECK", "no physical devices");
+        // Resolve forward references after expansion, with the case-sensitive
+        // name of each particular winding, including any array indices.
+        for (const auto& [index, names] : couplings) {
+            auto& d = c.devices[index];
+            for (size_t j = 0; j < names.size(); ++j) {
+                auto it = design.devices.find(names[j]);
+                if (it == design.devices.end() || c.devices[it->second].kind != Kind::L)
+                    throw Error("E_COUPLING", d.origin + " expected a linear inductor named " + names[j]);
+                d.windings[j] = it->second;
+            }
+        }
+        if (!couplings.empty()) validate_couplings(c);
         for (auto& d : c.devices) {
             if (d.kind == Kind::V || d.kind == Kind::L || d.kind == Kind::E) {
                 d.branch = c.size();

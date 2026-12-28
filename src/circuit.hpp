@@ -23,6 +23,7 @@ struct Circuit {
     vector<Cascade> cascades;
     bool has_parallel = false; // synchronized replicas cannot represent independent noise
     Prebias prebias;
+    vector<Prebias::Clamp> nodeset; // temporary Newton bias, removed before the final DC solve
     int size() const { return static_cast<int>(names.size()); }
 };
 

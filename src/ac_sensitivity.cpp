@@ -1181,7 +1181,8 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
 
 Sensitivity ac_sensitivity_cached(const Circuit& c, AcSensitivityCachePtr& cache,
                                   bool compact_geometry, const ExperimentLinks* links,
-                                  const CheckedEdit* edit) {
+                                  const CheckedEdit* edit, bool delvto) {
+    check(!delvto, "AC threshold-shift sensitivity is unavailable.");
     // Only reuse cached DC bias/factor when there are no per-call edit bindings.
     const bool cacheable = (!links || links->empty()) && !edit;
     if (!cacheable) {
@@ -1196,7 +1197,8 @@ Sensitivity ac_sensitivity_cached(const Circuit& c, AcSensitivityCachePtr& cache
 }
 
 Sensitivity ac_sensitivity(const Circuit& c, bool compact_geometry,
-                           const ExperimentLinks* links, const CheckedEdit* edit) {
+                           const ExperimentLinks* links, const CheckedEdit* edit, bool delvto) {
+    check(!delvto, "AC threshold-shift sensitivity is unavailable.");
     Stats init_forward;
     AcSensitivityCache fresh(c, compact_geometry, edit, init_forward);
     return evaluate_ac_sensitivity(c, fresh, links, edit, init_forward);

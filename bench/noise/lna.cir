@@ -1,0 +1,20 @@
+* 2.4 GHz common-emitter example with two distinct output losses
+.param bias=0.77 emitter=2n match=8n
+Vin src 0 0 ac 1
+Rs src in 50
+Cin in gate 8p
+Lb gate base {match}
+Vbias ref 0 {bias}
+Rbias ref base 3.3k
+Q1 out base e rf
+Le e 0 {emitter}
+Cbe base e 180f
+Vcc supply 0 1.8
+Lt supply out 4n
+Ct out 0 1p
+Rt supply out 2k
+Rload supply out 500
+.model rf npn (is=1e-16 bf=100 vaf=50 rb=12 re=2 rc=4 cje=80f cjc=25f tf=6p tr=1n)
+.ac freq=2.4G
+.measure gain v(out) mag
+.end

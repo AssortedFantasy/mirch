@@ -43,9 +43,9 @@ static bool trajectories(const Circuit& c, const Request& request, Results& out,
 
 static Results local(const Circuit& c, const Request& flags, Stats& stats) {
     if (flags.strategy == Strategy::StageCharge) {
-        if (c.opt.analysis != Analysis::Tran || c.prebias || has_line(c) ||
+        if (c.opt.analysis != Analysis::Tran || c.prebias || !c.nodeset.empty() || has_line(c) ||
             !flags.trace.empty() || !flags.races.empty())
-            throw Error("E_OPTION","--stage-charge requires a transient without prebias, lines, traces or races.");
+            throw Error("E_OPTION","--stage-charge requires a transient without prebias, nodeset, lines, traces or races.");
         return stage_charge(c,stats);
     }
     // A timestamp of the last valid entry needs evidence through the
@@ -57,11 +57,11 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
         throw Error("E_RACE", "Settling needs a measured trajectory. Run --race separately.");
     // Reduced trajectories address solved unknowns and can regroup devices.
     // The sampled meter needs the physical instance and both terminal values.
-    bool generic = flags.strategy == Strategy::Generic || c.prebias || has_device_current(c);
+    bool generic = flags.strategy == Strategy::Generic || c.prebias || !c.nodeset.empty() || has_device_current(c);
     if (!flags.races.empty() && has_device_current(c))
         throw Error("E_RACE", "Device currents require a measured trajectory. Run --race separately.");
-    if (c.prebias && !flags.races.empty())
-        throw Error("E_RACE", "Prebias requires the general transient solver.");
+    if ((c.prebias || !c.nodeset.empty()) && !flags.races.empty())
+        throw Error("E_RACE", "Prebias and .nodeset require the general transient solver.");
     // The compact trajectory and line solvers know the built-in device
     // layouts and static storage coefficients only.
     bool general = std::any_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
@@ -118,7 +118,7 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
 
 Results simulate(const Circuit& c, const Request& request, RunStats& stats) {
     Results out;
-    if (!c.prebias && !has_device_current(c) && request.strategy == Strategy::Auto &&
+    if (!c.prebias && c.nodeset.empty() && !has_device_current(c) && request.strategy == Strategy::Auto &&
         request.trace.empty() && request.races.empty()
         && c.opt.analysis == Analysis::Tran && independent(c, [&](const Circuit& part, Stats& work) {
             return local(part, request, work);

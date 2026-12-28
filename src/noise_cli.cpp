@@ -3,7 +3,7 @@
 #include "stability_cli.hpp"
 #include "ac_grid.hpp"
 #include "cli.hpp"
-#include "frontend.hpp"
+#include "analysis_cli.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -14,7 +14,7 @@
 
 namespace mirch {
 namespace {
-constexpr auto usage = "usage: mirch --noise --input SOURCE [--band LO_HZ HI_HZ POINTS] "
+constexpr auto usage = "usage: mirch --noise --input SOURCE [--band LO_HZ HI_HZ POINTS [--reference HZ]] "
     "[--kelvin T] [--mute-noise RNAME] [--inject-current-noise INAME A_PER_SQRT_HZ] "
     "[--contributors] [--cross FIRST SECOND] [--sampled] [--mi|--legacy] [--experiment NAME] "
     "[--ask MEASUREMENT] [--observe NAME] AC_DECK [NAME=VALUE ...]\n"
@@ -26,10 +26,10 @@ void strings(std::ostream& out, const vector<string>& names) {
     out << ']';
 }
 
-int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats) {
+int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats, const string& prefix) {
     bool complete = true;
     std::ostringstream out;
-    out << std::setprecision(17) << "{\"input\":" << json(data.input)
+    out << std::setprecision(17) << '{' << prefix << "\"input\":" << json(data.input)
         << ",\"input_unit\":" << json(data.input_unit)
         << ",\"input_psd_unit\":" << json(data.input_unit+"^2/Hz")
         << ",\"spectrum\":\"one_sided\",\"resistor_kelvin\":" << data.resistor_kelvin
@@ -38,6 +38,7 @@ int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats) 
     write_stability(out,data.stability);
     out << R"(,"assumptions":["stationary_small_signal","independent_noise_sources"])";
     out << ",\"source_count\":" << data.sources.size();
+    if (data.reference_hz) out << R"(,"reference_hz":)" << *data.reference_hz;
     if (req.contributors) {
         out << ",\"sources\":";
         strings(out,data.sources);
@@ -93,6 +94,13 @@ int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats) 
         if (referred=="ok" && !t.input_rms && data.hz.size()>1)
             referred=t.input_integration;
         out << "],\"input_status\":" << json(referred);
+        if (data.reference_hz) {
+            out << R"(,"reference_status":)" << json(t.reference_status)
+                << R"(,"reference_gain":)" << t.reference_gain
+                << R"(,"reference_input_rms":)";
+            if (t.reference_input_rms) out << *t.reference_input_rms;
+            else { out << "null"; complete=false; }
+        }
         if (data.hz.size()>1) {
             out << ",\"output_integration\":" << json(t.output_integration)
                 << ",\"input_integration\":" << json(t.input_integration)
@@ -115,7 +123,7 @@ int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats) 
 }
 
 int differences(const BoundCase& bound,const vector<std::array<string,3>>& args,double kelvin,
-                double aperture) {
+                double aperture, const string& prefix) {
     vector<NoiseDifference> pairs;
     const auto& c=bound.circuit();
     auto probe=[&](const string& name) {
@@ -130,7 +138,7 @@ int differences(const BoundCase& bound,const vector<std::array<string,3>>& args,
     auto result=noise_differences(c,kelvin,pairs,stats,aperture);
     bool complete=true;
     std::ostringstream out;
-    out << std::setprecision(17) << "{\"resistor_kelvin\":" << kelvin;
+    out << std::setprecision(17) << '{' << prefix << "\"resistor_kelvin\":" << kelvin;
     auto stability=equilibrium_stability(c);
     stability.equilibrium="source_free";
     write_stability(out,stability);
@@ -154,26 +162,21 @@ int differences(const BoundCase& bound,const vector<std::array<string,3>>& args,
     return complete ? 0:1;
 }
 
-int run(int argc,char** argv) {
+struct NoiseOptions {
     NoiseRequest request;
-    InputSpec input;
     vector<std::pair<string,string>> extra;
     vector<string> observations;
     vector<std::array<string,3>> pairs;
     std::optional<std::array<string,3>> range;
-    std::optional<string> kelvin, aperture;
-    for (int i=1;i<argc;++i) {
-        auto next = [&]() -> string {
-            if (++i==argc) throw Error("E_OPTION",usage);
-            return argv[i];
-        };
-        if (input.option(argc,argv,i)) continue;
-        string arg=argv[i];
+    std::optional<string> kelvin, aperture, reference;
+
+    bool option(const string& arg, auto next) {
         if (arg=="--input" && request.input.empty()) request.input=next();
         else if (arg=="--observe") observations.push_back(next());
         else if (arg=="--difference") pairs.push_back({next(),next(),next()});
         else if (arg=="--cross") request.cross.push_back({next(),next()});
         else if (arg=="--band" && !range) range=std::array{next(),next(),next()};
+        else if (arg=="--reference" && !reference) reference=next();
         else if (arg=="--kelvin" && !kelvin) kelvin=next();
         else if (arg=="--aperture" && !aperture) aperture=next();
         else if (arg=="--mute-noise") request.mute_resistors.push_back(next());
@@ -182,65 +185,107 @@ int run(int argc,char** argv) {
             extra.emplace_back(name,next());
         } else if (arg=="--contributors" && !request.contributors) request.contributors=true;
         else if (arg=="--sampled" && !request.sampled_only) request.sampled_only=true;
+        else return false;
+        return true;
+    }
+
+    void validate() const {
+        if (request.input.empty() && pairs.empty()) throw Error("E_OPTION",usage);
+        if (pairs.empty() && aperture) throw Error("E_OPTION","--aperture requires --difference.");
+        if (!pairs.empty() && (!request.input.empty() || range || reference || !observations.empty() ||
+            !request.cross.empty() || !request.mute_resistors.empty() || request.contributors ||
+            request.sampled_only || !extra.empty()))
+            throw Error("E_OPTION","Use --difference separately from spectral noise options.");
+    }
+
+    int measure(BoundCase& bound, bool& solving, const string& prefix) {
+        bound.require_primitive("noise");
+        const auto& c=bound.circuit();
+        if (c.opt.analysis!=Analysis::AC)
+            throw Error("E_NOISE","Noise requires an AC analysis.");
+        request.case_sensitive_names=bound.typed();
+        if (range) {
+            const auto& [lo,hi,count]=*range;
+            request.hz=ac_grid(bound.quantity(lo,mi::frequency_dim,"--band low"),
+                            bound.quantity(hi,mi::frequency_dim,"--band high"),
+                            bound.quantity(count,mi::scalar_dim,"--band count"),true,"E_NOISE_FREQ");
+        }
+        if (reference) request.reference_hz=bound.quantity(*reference,mi::frequency_dim,"--reference");
+        if (kelvin) request.resistor_kelvin=bound.quantity(*kelvin,mi::scalar_dim,"--kelvin");
+        if (!pairs.empty()) {
+            double width=aperture ? bound.quantity(*aperture,mi::time_dim,"sample aperture") : 0;
+            if (aperture && !(width>0)) throw Error("E_NOISE_LAG","--aperture needs a positive duration.");
+            solving=true;
+            return differences(bound,pairs,request.resistor_kelvin.value_or(c.opt.temp_c+273.15),width,prefix);
+        }
+        std::set<int> selected;
+        for (const auto& name : observations) {
+            int i=bound.observation(name);
+            if (!selected.insert(i).second)
+                throw Error("E_NOISE_PROBE","Duplicate observation "+name);
+            request.observations.push_back(c.queries[i]);
+        }
+        for (const auto& q : request.observations.empty() ? c.queries : request.observations)
+            if (q.metric!=Metric::Mag)
+                throw Error("E_NOISE_PROBE",q.name+" is not a magnitude. Use --observe NAME "
+                            "to select a mag observation for noise.");
+        for (const auto& [name,literal] : extra) {
+            const auto wanted=bound.key(name);
+            auto it=std::find_if(c.devices.begin(),c.devices.end(),[&](const Device& d) {
+                return d.kind==Kind::I && bound.key(d.name)==wanted;
+            });
+            if (it==c.devices.end())
+                throw Error("E_NOISE_SOURCE", "Expected an independent current source named "+name);
+            // Specify the RMS current in a 1 Hz bandwidth.
+            double asd=bound.quantity(literal,mi::current_dim,"--inject-current-noise");
+            double psd=asd*asd;
+            if (asd<0 || !std::isfinite(psd) || (asd>0 && !psd))
+                throw Error("E_NOISE_SOURCE",name+" requires representable nonnegative A/sqrt(Hz)");
+            request.injections.push_back({it->name,{{it->pin[0],it->pin[1]}},
+                                          [psd](double){return psd;}});
+        }
+        Stats stats;
+        solving=true;
+        auto data=noise_sweep(c,request,stats);
+        return print(data,request,stats,prefix);
+    }
+};
+
+int run(int argc,char** argv) {
+    NoiseOptions options;
+    InputSpec input;
+    for (int i=1;i<argc;++i) {
+        auto next = [&]() -> string {
+            if (++i==argc) throw Error("E_OPTION",usage);
+            return argv[i];
+        };
+        if (input.option(argc,argv,i)) continue;
+        string arg=argv[i];
+        if (options.option(arg,next)) continue;
         else if (arg.starts_with("--")) throw Error("E_OPTION",usage);
         else input.argument(arg);
     }
-    if (input.path.empty() || (request.input.empty() && pairs.empty())) throw Error("E_OPTION",usage);
-    if (pairs.empty() && aperture) throw Error("E_OPTION","--aperture requires --difference.");
-    if (!pairs.empty() && (!request.input.empty() || range || !observations.empty() ||
-        !request.cross.empty() || !request.mute_resistors.empty() || request.contributors ||
-        request.sampled_only || !extra.empty()))
-        throw Error("E_OPTION","Use --difference separately from spectral noise options.");
+    if (input.path.empty()) throw Error("E_OPTION",usage);
+    options.validate();
     BoundCase bound(input);
-    bound.require_primitive("noise");
-    const auto& c=bound.circuit();
-    if (c.opt.analysis!=Analysis::AC)
-        throw Error("E_NOISE","Noise requires an AC analysis.");
     bound.prepare_models();
-    request.case_sensitive_names=bound.typed();
-    if (range) {
-        const auto& [lo,hi,count]=*range;
-        request.hz=ac_grid(bound.quantity(lo,mi::frequency_dim,"--band low"),
-                        bound.quantity(hi,mi::frequency_dim,"--band high"),
-                        bound.quantity(count,mi::scalar_dim,"--band count"),true,"E_NOISE_FREQ");
-    }
-    if (kelvin) request.resistor_kelvin=bound.quantity(*kelvin,mi::scalar_dim,"--kelvin");
-    if (!pairs.empty()) {
-        double width=aperture ? bound.quantity(*aperture,mi::time_dim,"sample aperture") : 0;
-        if (aperture && !(width>0)) throw Error("E_NOISE_LAG","--aperture needs a positive duration.");
-        return differences(bound,pairs,request.resistor_kelvin.value_or(c.opt.temp_c+273.15),width);
-    }
-    std::set<int> selected;
-    for (const auto& name : observations) {
-        int i=bound.observation(name);
-        if (!selected.insert(i).second)
-            throw Error("E_NOISE_PROBE","Duplicate observation "+name);
-        request.observations.push_back(c.queries[i]);
-    }
-    for (const auto& q : request.observations.empty() ? c.queries : request.observations)
-        if (q.metric!=Metric::Mag)
-            throw Error("E_NOISE_PROBE",q.name+" is not a magnitude. Use --observe NAME "
-                        "to select a mag observation for noise.");
-    for (const auto& [name,literal] : extra) {
-        const auto wanted=bound.key(name);
-        auto it=std::find_if(c.devices.begin(),c.devices.end(),[&](const Device& d) {
-            return d.kind==Kind::I && bound.key(d.name)==wanted;
-        });
-        if (it==c.devices.end())
-            throw Error("E_NOISE_SOURCE", "Expected an independent current source named "+name);
-        // Specify the RMS current in a 1 Hz bandwidth.
-        double asd=bound.quantity(literal,mi::current_dim,"--inject-current-noise");
-        double psd=asd*asd;
-        if (asd<0 || !std::isfinite(psd) || (asd>0 && !psd))
-            throw Error("E_NOISE_SOURCE",name+" requires representable nonnegative A/sqrt(Hz)");
-        request.injections.push_back({it->name,{{it->pin[0],it->pin[1]}},
-                                      [psd](double){return psd;}});
-    }
-    Stats stats;
-    auto data=noise_sweep(c,request,stats);
-    return print(data,request,stats);
+    bool solving=false;
+    return options.measure(bound,solving,{});
 }
 } // namespace
+
+bool stream_noise(BoundCase& bound, const vector<string>& args, bool& solving, const string& prefix) {
+    NoiseOptions options;
+    for (size_t i=1; i<args.size(); ++i) {
+        auto next=[&] {
+            if (++i==args.size()) throw Error("E_OPTION",usage);
+            return args[i];
+        };
+        if (!options.option(args[i],next)) throw Error("E_OPTION","Unknown noise option " + args[i]);
+    }
+    options.validate();
+    return options.measure(bound,solving,prefix)==0;
+}
 
 int noise_cli(int argc,char** argv) {
     if (argc == 2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }

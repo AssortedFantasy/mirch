@@ -7,9 +7,9 @@ namespace mirch::help {
 inline constexpr auto overview = R"(Mirch   circuit simulation from a file or stdin
 
   mirch run DECK [NAME=VALUE ...] [--ask 'MEASUREMENT'] [--json] [--explain]
-  mirch check DECK [NAME=VALUE ...]
+  mirch check DECK [NAME=VALUE ...] [--json]
   mirch outline FILE.mi [--json]
-  mirch inspect DECK [NODE|DEVICE|MEASUREMENT] [NAME=VALUE ...]
+  mirch inspect DECK [ITEM] [NAME=VALUE ...] [--json]
   mirch import DECK [--json | --emit JOB]    inspect an inherited ngspice deck
 
 Try a circuit       mirch --help mi          checked units and components
@@ -80,7 +80,7 @@ Add --ask 'current i(V1) at=1u' to see negative current into the source.
 See docs/native.md for devices, initial conditions and measurements.
 )";
 
-inline constexpr auto stream = R"(mirch --stream [--reuse] [--record | --record-inputs] [--ask 'MEASUREMENT']
+inline constexpr auto stream = R"(mirch --stream [--reuse [--record-module]] [--record | --record-inputs] [--ask 'MEASUREMENT']
 
 Each input line gives CASE DECK [NAME=VALUE ...] [--ask "MEASUREMENT"].
 A named path reads the live file. With --reuse, - keeps the last frozen
@@ -95,6 +95,10 @@ CASES
 Read one JSON reply per line. Check solve first, then each result status.
 An incomplete measurement can coexist with a successful solve. After EOF
 the exit code is nonzero if any request failed or was incomplete.
+After the edits, append --bias [DEVICE], --ports --port POS,NEG,Z ...
+or --noise --input SOURCE ... for that row. Port and noise options use
+their command syntax. See mirch ports --help and mirch noise --help.
+
 Use --stream --inspect to check each edit and read the resulting circuit
 without solving. See docs/stream.md for quoting, records and the Python client.
 )";
@@ -118,10 +122,10 @@ Use mirch --osdi TRUSTED_MODULE run DECK to select a process module.
 See mirch --help methods for experimental solver controls.
 )";
 
-inline constexpr auto check = R"(mirch check DECK [NAME=VALUE ...] [--experiment NAME] [--record | --record-inputs]
+inline constexpr auto check = R"(mirch check DECK [NAME=VALUE ...] [--experiment NAME] [--json] [--record | --record-inputs]
 
 Check the selected binding without solving. A successful check is silent
-unless a record was requested. Check each experiment separately.
+unless you request --json or a record. Check each experiment separately.
 
   mirch check examples/filter.mi --experiment charge dut.c=2nF
 )";
@@ -136,13 +140,15 @@ Use check or inspect with --experiment NAME to bind an actual circuit.
   mirch outline examples/filter.mi --json
 )";
 
-inline constexpr auto inspect = R"(mirch inspect DECK [NODE|DEVICE|MEASUREMENT] [NAME=VALUE ...] [--experiment NAME]
+inline constexpr auto inspect = R"(mirch inspect DECK [ITEM] [NAME=VALUE ...] [--experiment NAME] [--json]
 
-Inspect one item or omit the item for the complete JSON description.
-Use --record-inputs with full inspection for source fingerprints.
+Inspect a node, device, measurement or checked binding. Add --json to
+select the item from the JSON description. Omit ITEM for the full JSON.
+Use --record-inputs with JSON inspection for source fingerprints.
 Use --experiment-only for settings, observations, imports and DC voltages.
 
   mirch inspect examples/cell/chain.cir C6
+  mirch inspect examples/filter.mi dut.store --experiment charge dut.c=3nF --json
   mirch inspect examples/filter.mi --experiment charge --record-inputs
 )";
 

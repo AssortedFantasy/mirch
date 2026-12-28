@@ -1,5 +1,5 @@
 #include "analysis.hpp"
-#include "meter.hpp"
+#include "level1_bias.hpp"
 #include "stamp.hpp"
 #include "magnetics.hpp"
 #include "storage.hpp"
@@ -547,6 +547,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
     // Check the correction on those linear networks too.
     const bool check_updates = p.nonlinear || (dc && dc->refine_linear);
     Vec scale, dx, previous, rest;
+    Vec before_polish;
     int balanced = 0;
     const bool direct = (use_compiled_plan(p.c) && shunt == 0 && !p.given && p.inductors.empty() && p.dynamic.empty());
     std::unique_ptr<CompiledPlan> plan;
@@ -629,7 +630,27 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
                 break;
             }
         }
-        if (small && residual.scaled <= 1 && iteration) return;
+        // An algebraic feedback control can still move by hundreds of
+        // femtovolts at a valid DC solution. Both transient stages then
+        // see the same correction, independent of h. Apply one more
+        // Newton correction before sampling the initial state. Keep it
+        // only after the original residual and update checks pass again.
+        if (!before_polish.empty()) {
+            if (!small || residual.scaled > 1) x.swap(before_polish);
+            return;
+        }
+        if (small && residual.scaled <= 1 && iteration) {
+            if (p.given || shunt || !p.nonlinear || p.c.opt.analysis != Analysis::Tran ||
+                iteration+1 == max_iterations || (wide && !wide->v.empty()) || !rest.empty())
+                return;
+            bool control_moves = std::any_of(p.c.devices.begin(),p.c.devices.end(),[&](const Device& d) {
+                if (d.control >= 0) return dx[d.control] != 0;
+                return (d.kind == Kind::G || d.kind == Kind::E) &&
+                       get(dx,d.pin[2]) != get(dx,d.pin[3]);
+            });
+            if (!control_moves) return;
+            before_polish = x;
+        }
         // The iteration cap still checks the endpoint residual, but it
         // does not solve for another correction. Keep the last pair intact.
         if (iteration+1 == max_iterations) {
@@ -735,9 +756,9 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
 // channel without body effect, equal terminals and positive overdrive give
 // gm=0 and gds>0. Off channels have zero derivatives. If every unknown is
 // reached through such conductances from a prescribed voltage, the reduced
-// Jacobian is a grounded resistive Laplacian and hence nonsingular. Any
-// unresolved node or conflicting drive sends the untouched seed to Newton.
-bool rails(const Circuit& c, Vec& x) {
+// Jacobian is a grounded resistive Laplacian and hence nonsingular.
+// Only a measurement-only solve can discard free voltage coordinates.
+bool rails(const Circuit& c, Vec& x, vector<int>* floating) {
     struct Link { const Device* d; int next; };
     vector<Link> links;
     vector<int> head(c.nodes+1, -1), queue;
@@ -791,10 +812,42 @@ bool rails(const Circuit& c, Vec& x) {
             if (!propagate(p,n) || !propagate(n,p)) return false;
         }
     }
-    if (int(queue.size()) != c.nodes+1) return false;
+    vector<int> free;
+    if (int(queue.size()) != c.nodes+1) {
+        if (!floating) return false;
+        // Two off nMOS channels in series can leave a whole interval of
+        // valid stack voltages. Test a witness at the highest known rail
+        // (lowest for pMOS). Require strict cutoff at every incident
+        // channel, no other DC loads and no gate controlled by this node.
+        // Then each free coordinate can move independently in a neighborhood
+        // without affecting any DC equation, drain current or resolved node.
+        auto [lo,hi] = std::minmax_element(x.begin(),x.begin()+c.nodes);
+        double low = std::min(0.,*lo), high = std::max(0.,*hi);
+        for (int i=0; i<c.nodes; ++i) {
+            if (known[i+1]) continue;
+            int channels = 0;
+            Kind polarity{};
+            for (int j=head[i+1]; j>=0; j=links[j].next) {
+                const auto& d = *links[j].d;
+                if (d.kind == Kind::R || d.pin[1] == i || d.pin[0] == d.pin[2]) return false;
+                if (channels && polarity != d.kind) return false;
+                polarity = d.kind;
+                ++channels;
+            }
+            if (channels < 2) return false;
+            free.push_back(i);
+            x[i] = polarity == Kind::NMOS ? high : low;
+        }
+        for (int i : free)
+            for (int j=head[i+1]; j>=0; j=links[j].next)
+                if (!(level1_bias(*links[j].d,x).over < 0)) return false;
+        check_ground(c,false);
+    }
     System s;
     stamp(c, x, 0, s);
-    return std::all_of(s.f.begin(), s.f.end(), [](double v){ return v == 0; });
+    if (!std::all_of(s.f.begin(), s.f.end(), [](double v){ return v == 0; })) return false;
+    if (floating) *floating = std::move(free);
+    return true;
 }
 
 bool retryable(const Error& e) {
@@ -810,6 +863,7 @@ using History = std::shared_ptr<const DCFailure>;
 void attempt(const Problem& p, Vec& x, Stats& stats, History& last_unshunted,
              const char* stage, double shunt, bool diagnose = true) {
     auto before = stats.newton;
+    if (shunt) ++stats.dc_shunts;
     try {
         newton(p,x,stats,shunt,diagnose);
     } catch (Error& e) {
@@ -934,8 +988,37 @@ bool source_seed(const Problem& p, Vec& x, Stats& stats) {
     return false;
 }
 
+// Guide only the preliminary Newton solve. A 1 S pull toward each
+// requested voltage also works when an ideal source fixes that voltage
+// elsewhere. No extra branch unknown survives, even for compact models
+// whose private voltages must settle along with the named nodes.
+void nodeset_seed(const Problem& p, Vec& x, Stats& stats) {
+    const auto& c = p.c;
+    Circuit guided = c;
+    guided.devices.reserve(c.devices.size()+2*c.nodeset.size());
+    for (const auto& hint : c.nodeset) {
+        for (Kind kind : {Kind::R, Kind::I}) {
+            auto& d = guided.devices.emplace_back();
+            d.kind = kind;
+            d.name = "nodeset(" + c.names[hint.node] + ")";
+            d.origin = hint.origin;
+            d.pin[0] = hint.node;
+            d.value = kind == Kind::R ? 1. : -hint.volts;
+        }
+    }
+    try {
+        newton(Problem(guided,false),x,stats,0,false);
+    } catch (const Error& e) {
+        // A hint cannot make the physical problem invalid. If the
+        // guided solve stalls, try its requested voltages directly.
+        if (!retryable(e)) throw;
+        x = p.seed;
+        for (const auto& hint : c.nodeset) x[hint.node] = hint.volts;
+    }
+}
+
 Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = nullptr,
-          DCNodes* refined = nullptr) {
+          DCNodes* refined = nullptr, bool measured = false) {
     Problem p(c, given);
     // Refinement requires every device to consume the extra voltage bits.
     // Temporary shunt stages only provide a guess for the next solve.
@@ -952,11 +1035,12 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
     }
     Vec x = p.seed;
     if (!given && p.nonlinear) {
-        if (rails(c, x)) return x;
+        if (c.nodeset.empty() && rails(c, x, measured ? &stats.dc_floating : nullptr)) return x;
         x = p.seed;
     }
     check_ground(c, given);
     if (p.n == 0) return x;
+    if (!given && p.nonlinear && !c.nodeset.empty()) nodeset_seed(p,x,stats);
     History last_unshunted;
     try {
         attempt(p,x,stats,last_unshunted,"direct",0,!p.nonlinear);
@@ -1047,17 +1131,18 @@ Vec transient_bias(const Circuit& c, Stats& stats) {
 
 Results measure_op(const Circuit& c, Stats& stats) {
     DCNodes wide;
-    Vec x = op_refined(c,stats,wide);
-    if (wide.v.empty()) {
-        Meter meter(c);
-        meter.sample(0,x);
-        return meter.finish();
-    }
-    stats.method = "op-refined";
+    Vec x = solve(c,stats,false,nullptr,&wide,true);
+    if (!wide.v.empty()) stats.method = "op-refined";
+    if (!stats.dc_floating.empty()) stats.method = "op-cutoff";
+    auto free = [&](int i) {
+        return std::binary_search(stats.dc_floating.begin(),stats.dc_floating.end(),i);
+    };
     Results out;
     out.reserve(c.queries.size());
     for (const auto& q : c.queries) {
-        out.push_back({unit(q),read_probe(c,q,x,0,&wide)});
+        if (!q.current && q.index != q.negative && (free(q.index) || free(q.negative)))
+            out.push_back({unit(q),0,"undetermined_dc"});
+        else out.push_back({unit(q),read_probe(c,q,x,0,wide.v.empty() ? nullptr : &wide)});
     }
     return out;
 }

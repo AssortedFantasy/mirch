@@ -27,6 +27,15 @@ class Meter {
                      double prev, double y, double roundoff, bool jump);
     };
     vector<Settlement> settlements;
+    // An untraced point sample only needs the two values bracketing
+    // its time. Share the endpoints across every strobe on a signal.
+    struct Strobes {
+        vector<size_t> queries;
+        size_t next = 0;
+        double previous = 0;
+    };
+    vector<Strobes> strobes;
+    vector<size_t> continuous;
     Results results;
     double time = -1;
     void segment(double t, const Vec&, bool jump, const Vec* mean_currents = nullptr);

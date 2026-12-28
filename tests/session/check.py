@@ -72,6 +72,19 @@ def test(binary):
     Path("sub").mkdir()
     leaf = Path("sub/leaf")
     leaf.write_text(".param a=1k b={a}\nR1 in x {b}\nR2 x 0 1k\n")
+    with Sequence(binary, "--record-module") as seq:
+        assert not seq.ask("-", "--snapshot")["record"]["inputs"]
+        rejected = seq.ask("top", "--snapshot", "unknown=1")
+        assert rejected["binding_error"]["code"] == "E_OVERRIDE"
+        assert rejected["solve"] == "not_run" and "results" not in rejected
+        capture = rejected["record"]
+        assert capture["schema"] == "mirch.snapshot.v1"
+        assert len(capture["inputs"]) == 3
+        assert seq.ask("-", "--snapshot")["record"] == capture
+        assert seq.ask("-")["results"]["out"]["value"] == .5
+        missing = seq.ask("absent", "--snapshot")
+        assert missing["binding_error"]["code"] == "E_IO"
+        assert seq.ask("-", "--snapshot")["record"]["inputs"] == []
     with Sequence(binary, "--generic") as seq:
         if seq.ask("-", error=True)["error"]["code"] != "E_SNAPSHOT":
             raise AssertionError("missing snapshot must be distinct from solve failure")

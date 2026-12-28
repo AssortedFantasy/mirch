@@ -123,6 +123,92 @@ Rload outi neg 1k
         refused(plan(source.replace(before, after)))
 
 
+def macromodel(binary):
+    source = """Private package and differential inputs
+V1 a+ 0 2
+V2 a- 0 1
+X1 a+ a- out package
+.subckt package 1in+ 1in- 1out
+Xinner 1in+ 1in- 1out stage+_1
+.subckt stage+_1 IN+ IN- y
+.param scale=2
+Eref mid 0 POLY(2) (IN+,0) (IN-,0) .25 {scale} -1
+Gtest 0 tap POLY (1) mid 0 0 1m
+Rtest tap 0 1k
+Hsum y 0 POLY(2) Vsense (Vextra) -.25 1k -2k
+Fsum 0 sink POLY(2) VSENSE Vextra 1m 2 -1
+Rout sink 0 1k
+Vsense tap sense 0
+Rsense sense 0 1k
+Vextra IN- probe 0
+Rextra probe 0 1k
+.ends
+.ends package
+.op
+.end
+"""
+    # Gtest drives 3.25 mA into two equal resistors, so the sensors
+    # carry 1.625 mA and 1 mA. Reverse only IN+ and IN- for the second run.
+    for deck, sensor, extra in ((source, 1.625, 1), (source.replace("X1 a+ a-", "X1 a- a+"), .125, 2)):
+        project = plan(deck.replace(".op", ".op\n.print op v(out) v(X1.Xinner.sink)"))
+        result = list(run(binary, project).values())
+        assert math.isclose(result[0], -.25 + sensor - 2*extra), result
+        assert math.isclose(result[1], 1 + 2*sensor - extra), result
+    for old, new in (("POLY(2)", "POLY(0)"), ("-1\nGtest", "-1 4\nGtest"),
+                     ("Vextra 1m", "Vmissing 1m"), ("(IN-,0)", "(IN-,gnd)"),
+                     ("(IN-,0)", "(IN-,0"), ("{scale}", "{unknown}"),
+                     ("(Vextra)", "(X1.Vextra)"), ("(Vextra)", "(Vextra) 1k"),
+                     ("X1 a+ a- out package", "X1 a+ a- out stage+_1"),
+                     ("IN+ IN- y", "IN+ in+ y")):
+        refused(plan(source.replace(old, new)))
+
+    junctions = """Local models and forward references
+.model pair NJF (vto=-1 beta=300u)
+.subckt cell d g s params: beta0=300u
+J1 d g s pair 2
+D1 d s clamp
+.model pair PJF (is=10f beta={beta0}
++ VTO=-1 level=1)
+.model clamp D(is=10f)
+.ends
+Vp p 0 -3
+Vq q 0 -3
+Vn n 0 3
+Xleft p 0 0 cell
+Xright q 0 0 cell beta0=200u
+Jn n 0 0 pair
+.op
+.end
+"""
+    # |Vds| > 1 V with Vgs = 0, so the saturation current is area*beta.
+    dc = run(binary, plan(junctions))
+    for name, amps in (("Vp", 600e-6), ("Vq", 400e-6), ("Vn", -300e-6)):
+        assert math.isclose(dc["branch_" + name], amps, abs_tol=1e-12), dc
+    for old, new in (("pair 2", "pair 0"), ("pair 2", "clamp 2"),
+                     ("is=10f)", "is=10f rs=0)"), ("is=10f)", "is=10f IS=1f)"),
+                     ("is=10f)", "is=0)"), ("is=10f)", "is=10f) extra"),
+                     ("level=1", "level=2"), ("level=1", "fc=.96"),
+                     ("{beta0}", "{missing}"), ("beta0=200u", "beta0=-1"),
+                     ("D1 d s clamp", "D1 d s missing"), ("D1 d s clamp", "D1 d s pair"),
+                     (".ends", ".model CLAMP D\n.ends")):
+        refused(plan(junctions.replace(old, new)))
+    capture = """Do not bind global refs to a caller's local card
+.model d1 D(is=1f)
+.subckt parent p
+.model d1 D(is=1p)
+X1 p child
+.ends
+.subckt child p
+D1 p 0 d1
+.ends
+X0 a parent
+Vx a 0 .1
+.op
+.end
+"""
+    refused(plan(capture))
+
+
 def scopes(binary):
     base = Path(__file__).parent
     source = (base / "scoped.cir").read_text()
@@ -532,6 +618,7 @@ if __name__ == "__main__":
     inert()
     standalone(sys.argv[1])
     controlled(sys.argv[1])
+    macromodel(sys.argv[1])
     scopes(sys.argv[1])
     pullup(sys.argv[1])
     parameterized(sys.argv[1])

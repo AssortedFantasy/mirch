@@ -2,6 +2,7 @@
 #include "mi_net_hint.hpp"
 #include "mi_derived.hpp"
 #include "probe.hpp"
+#include "rf/tone.hpp"
 #include "temperature.hpp"
 
 #include <algorithm>
@@ -56,6 +57,7 @@ struct Binder {
     std::map<string, SourceSpan> initial;
     std::map<int, double> state;
     Prebias prebias;
+    vector<Prebias::Clamp> nodeset;
     mutable ExperimentLinks links;
 
     explicit Binder(const Design& d) : design(d) {}
@@ -105,19 +107,65 @@ struct Binder {
         return static_cast<int>(x);
     }
 
+    void harmonic_balance(const Expr& call) {
+        check(call, 0, {"freq", "harmonics", "freq2", "harmonics2", "samples", "rtol", "temperature"});
+        opt.analysis = Analysis::HB;
+        opt.freq = positive(required(call, "freq"), frequency_dim, "freq");
+        opt.harmonics = count(required(call, "harmonics"), "harmonics");
+        if (field(call, "freq2") || field(call, "harmonics2")) {
+            opt.freq2 = positive(required(call, "freq2"), frequency_dim, "freq2");
+            if (opt.freq2 == opt.freq)
+                fail(call.source, "E_RANGE", "hb requires distinct frequencies");
+            opt.harmonics2 = count(required(call, "harmonics2"), "harmonics2");
+        }
+        if (auto e = field(call, "samples")) opt.samples = count(*e, "samples");
+        if (auto e = field(call, "rtol")) opt.rtol = positive(*e, scalar_dim, "rtol");
+        const int h = std::max(opt.harmonics, opt.harmonics2);
+        if (h > 2047 || opt.samples > 4096 || (opt.samples && opt.samples < 2*h+1))
+            fail(call.source, "E_RANGE", "hb requires 2*max(harmonics,harmonics2)+1 <= samples <= 4096");
+    }
+
+    void check_drive(const Device& d) const {
+        const auto& source = d.source;
+        const auto& args = source.args;
+        const auto& at = design.occurrences.at(d.name).source;
+        if (opt.analysis != Analysis::HB) {
+            if (source.wave == Wave::Tone || source.wave == Wave::Mix)
+                fail(at, "E_ANALYSIS", d.name + " tone and mix require hb()");
+            return;
+        }
+        if (design.parameters.contains(d.name + ".ac"))
+            fail(at, "E_ANALYSIS", d.name + " ac= is incompatible with hb()");
+        if (source.wave == Wave::Tone) {
+            if (!rf::tone_order(args[2],opt.freq,opt.harmonics) &&
+                !rf::tone_order(args[2],opt.freq2,opt.harmonics2))
+                fail(at, "E_RANGE", d.name + " tone frequency must be a retained harmonic of freq or freq2");
+        } else if (source.wave == Wave::Mix) {
+            if (!opt.freq2 || !((args[1] == opt.freq && args[3] == opt.freq2) ||
+                               (args[3] == opt.freq && args[1] == opt.freq2)))
+                fail(at, "E_RANGE", d.name + " mix frequencies must match hb freq and freq2");
+        } else if (source.wave != Wave::DC) {
+            fail(at, "E_ANALYSIS", d.name + " hb sources require a constant, tone(...) or mix(...)");
+        }
+    }
+
     void analysis(const Param& named) {
         const auto& call = named.expr;
         if (!trajectory.empty())
             fail(named.source, "E_ANALYSIS", "One trajectory per experiment. Already bound " + trajectory);
         trajectory = named.name;
         if (call.text == "op") {
-            check(call, 0, {"temperature"});
+            check(call, 0, {"temperature", "start"});
+            if (auto e = field(call, "start")) prepare_nodeset(*e);
             opt.analysis = Analysis::Op;
         } else if (call.text == "ac") {
-            check(call, 0, {"freq", "temperature"});
+            check(call, 0, {"freq", "temperature", "start"});
+            if (auto e = field(call, "start")) prepare_nodeset(*e);
             opt.analysis = Analysis::AC;
             opt.freq = positive(required(call, "freq"), frequency_dim, "freq",
                                 ExperimentUse::Frequency, trajectory);
+        } else if (call.text == "hb") {
+            harmonic_balance(call);
         } else if (call.text == "tran") {
             check(call, 0, {"stop", "start", "maxstep", "maxsteps", "rtol", "atol", "temperature"});
             opt.analysis = Analysis::Tran;
@@ -128,7 +176,8 @@ struct Binder {
             if (auto e = field(call, "rtol")) opt.rtol = positive(*e, scalar_dim, "rtol");
             if (auto e = field(call, "atol")) opt.atol = positive(*e, voltage_dim, "atol");
         } else {
-            fail(call.source, "E_ANALYSIS", "Choose op(), ac(freq=...) or tran(stop=..., start=...)");
+            fail(call.source, "E_ANALYSIS", "Choose op(), ac(freq=...), hb(freq=..., harmonics=...) "
+                 "or tran(stop=..., start=...)");
         }
         if (auto e = field(call, "temperature")) {
             const string label = e->source.location() + " temperature";
@@ -139,8 +188,27 @@ struct Binder {
             opt.temp_c = static_cast<double>(q.wide - 273.15L);
             validate_temperature(design.circuit, opt.temp_c, label);
         }
-        for (const auto& d : design.circuit.devices)
+        for (const auto& d : design.circuit.devices) {
             if (d.kind == Kind::D) validate_diode(d, opt.temp_c);
+            if (d.kind == Kind::V || d.kind == Kind::I) check_drive(d);
+            if (d.kind == Kind::T && (opt.given || prebias))
+                fail(call.source, "E_ANALYSIS", d.name + " requires start=dc for a transmission line transient");
+        }
+    }
+
+    void prepare_nodeset(const Expr& start) {
+        if (start.kind != ExprKind::Call || start.text != "nodeset" || start.args.empty())
+            fail(start.source, "E_IC", "Use start=nodeset(node=voltage, ...)");
+        std::set<int> seen;
+        for (const auto& arg : start.args) {
+            if (arg.key.empty()) fail(arg.source, "E_IC", "Use nodeset(node=voltage, ...)");
+            int i = node({ExprKind::Name, arg.key, arg.source, {}});
+            if (i < 0) fail(arg.source, "E_IC", "Cannot seed ground with nodeset()");
+            if (!seen.insert(i).second)
+                fail(arg.source, "E_DUPLICATE", "Repeated nodeset for " + arg.key);
+            double volts = number(arg.expr, voltage_dim, "nodeset voltage");
+            nodeset.push_back({i, volts, arg.source.location()});
+        }
     }
 
     void prepare_prebias(const Expr& start) {
@@ -176,11 +244,12 @@ struct Binder {
     // cell. No silently discharged storage in a partially specified start.
     void prepare(const Expr& start) {
         if (start.kind == ExprKind::Name && start.text == "dc") return;
+        if (start.kind == ExprKind::Call && start.text == "nodeset") return prepare_nodeset(start);
         if (start.kind == ExprKind::Call && start.text == "prebias") return prepare_prebias(start);
         opt.given = true;
         if (start.kind == ExprKind::Name && start.text == "discharged") return;
         if (start.kind != ExprKind::Call || start.text != "state")
-            fail(start.source, "E_IC", "Choose start=dc, start=discharged, start=state(...) or start=prebias(...)");
+            fail(start.source, "E_IC", "Choose start=dc, start=nodeset(...), start=discharged, start=state(...) or start=prebias(...)");
 
         bool discharged = false;
         for (const auto& arg : start.args) {
@@ -294,11 +363,23 @@ struct Binder {
         const auto& e = named.expr;
         if (opt.analysis == Analysis::Op) {
             probe(q, e);
-        } else if (opt.analysis == Analysis::AC) {
+        } else if (opt.analysis == Analysis::AC || opt.analysis == Analysis::HB) {
             if (e.kind != ExprKind::Call ||
                 (e.text != "mag" && e.text != "real" && e.text != "imag" && e.text != "phase"))
-                fail(e.source, "E_MEASURE", "Select mag, real, imag or phase of an AC signal");
-            check(e, 1);
+                fail(e.source, "E_MEASURE", "Select mag, real, imag or phase of a phasor");
+            if (opt.analysis == Analysis::HB) {
+                check(e, 1, {"k", "l"});
+                auto index = [&](const string& key, int limit) {
+                    auto arg = field(e, key);
+                    if (!arg) return 0;
+                    double x = number(*arg, scalar_dim, key);
+                    if (std::abs(x) > limit || x != std::trunc(x))
+                        fail(arg->source, "E_RANGE", key + " must be an integer within the requested harmonics");
+                    return static_cast<int>(x);
+                };
+                q.k = index("k", opt.harmonics);
+                q.l = index("l", opt.harmonics2);
+            } else check(e, 1);
             probe(q, e.args[0].expr);
             q.metric = e.text == "mag" ? Metric::Mag : e.text == "real" ? Metric::Real :
                        e.text == "imag" ? Metric::Imag : Metric::Phase;
@@ -368,6 +449,7 @@ void bind_experiment(const Program& program, Design& design) {
     design.circuit.derived = std::move(derived);
     design.circuit.opt = b.opt;
     design.circuit.prebias = std::move(b.prebias);
+    design.circuit.nodeset = std::move(b.nodeset);
     design.circuit.queries = std::move(queries);
 }
 

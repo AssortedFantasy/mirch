@@ -6,6 +6,7 @@
 #include "error.hpp"
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <numeric>
 
 namespace mirch {
@@ -110,8 +111,17 @@ Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
             break;
         }
     }
+    vector<bool> traced(last.size());
+    for (int i : trace) traced.at(i) = true;
+    std::map<std::pair<int,int>,size_t> channels;
     results.reserve(last.size());
     for (const auto& q : c.queries) {
+        const size_t j = results.size();
+        if (q.metric == Metric::Value && q.device_current < 0 && !traced[j]) {
+            auto [pos,added] = channels.try_emplace({q.index,q.negative},strobes.size());
+            if (added) strobes.emplace_back();
+            strobes[pos->second].queries.push_back(j);
+        } else continuous.push_back(j);
         if (c.opt.analysis == Analysis::Tran && q.device_current >= 0 &&
             capacitor_device(c.devices[q.device_current])) {
             // Stored charge alone needs only the two endpoint voltages.
@@ -130,6 +140,10 @@ Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
         if (q.metric == Metric::Max) r.value = -infinity;
         results.push_back(std::move(r));
     }
+    for (auto& group : strobes)
+        std::sort(group.queries.begin(),group.queries.end(),[&](size_t i, size_t j){
+            return c.queries[i].at < c.queries[j].at;
+        });
 }
 
 void Meter::sample(double t, const Vec& x, const Vec* mean_currents) {
@@ -211,8 +225,24 @@ void Meter::unresolved(double end, const Vec& exempted, const Vec& mean) {
 void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents) {
     const double begin = time < 0 ? 0 : time;
     if (capacitors) capacitors->sample(circuit,x,begin,t,jump);
+    for (auto& group : strobes) {
+        if (group.next == group.queries.size()) continue;
+        const auto& probe = circuit.queries[group.queries[group.next]];
+        const double y = read_probe(circuit,probe,x,t);
+        // Consume samples at t on arrival, including the initial point.
+        // A jump at the same t sets the left endpoint for the next step.
+        while (group.next < group.queries.size()) {
+            const size_t j = group.queries[group.next];
+            const double s = circuit.queries[j].at;
+            if (s > t) break;
+            results[j].value = s == t ? y : std::lerp(group.previous,y,(s-begin)/(t-begin));
+            results[j].sampling[0] = {begin,t};
+            ++group.next;
+        }
+        group.previous = y;
+    }
     size_t settling = 0, stored = 0;
-    for (size_t j = 0; j < results.size(); ++j) {
+    for (size_t j : continuous) {
         const auto& q = circuit.queries[j];
         auto& r = results[j];
         const double a = std::max(begin, q.from), b = std::min(t, q.to);

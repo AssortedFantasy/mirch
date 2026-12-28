@@ -125,6 +125,38 @@ uses total terminal charge. Cancellation between two nonlinear devices
 can still limit the attainable precision. Explicitly time-dependent
 storage and the direct compiled path retain their full charge stamps.
 
+## Quiet algebraic feedback at startup
+
+An algebraic control can still move by more than the feedback guard's
+increment limit at a converged DC point. The first SDIRK stages then
+make almost identical corrections regardless of step size. For nonlinear
+transient bias with a moving G, E, F or H control, take one more Newton
+correction before sampling t = 0. Repeat the DC residual and update
+checks. Keep the previous converged bias if either fails. This leaves
+given states, shunted solves and wide-voltage refinement alone.
+
+[The regression](check.py) drives a Shockley diode and a parallel
+1 µS dependent current source with their predicted combined current
+at 550, 610 and 730 mV. There is no energy storage. On `e989348`,
+the 550 mV case failed after 32 retries with scaled error 24 at time
+zero. The corrected initial and final voltages agree with the predicted
+bias to within 1 fV. This does not bound feedback error for an arbitrary
+ill-conditioned circuit.
+
+## A fast contact after a slope change
+
+A 9 × 10⁻²² F capacitor from a 1 V/ns ramp to a grounded 10 kΩ load
+gives a continuous response of 9 nV × (1 − exp(−t / 9 as)), starting
+at the ramp corner. Both stage values approach the same 9 nV for long
+steps. At 10 nV absolute tolerance their scaled interpolation error
+stays near 1.31. On `e989348`, starting at 1 ns exhausted 32 retries
+before reaching the contact timescale. After eight rejected trials
+at a corner, cut the step at least fourfold on further error retries.
+Keep the existing jump test, time resolution limit, and every acceptance
+test. [The regression](check.py) checks both polarities and two absolute
+tolerances. A resolved endpoint does not imply an exact peak. With
+10 nV tolerance the coarse grid overshoots by about 1.7 nV.
+
 ## Displacement current near a breakpoint
 
 Two distinct knots can be just one representable time apart. Dividing a

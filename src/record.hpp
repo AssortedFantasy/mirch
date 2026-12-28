@@ -13,7 +13,8 @@ public:
     void observe(InputSpec&);
     string inputs() const;
     string encode(const InputSpec&, const BoundCase&, const Request&, const string& module,
-                  const vector<string>& race_names) const;
+                  const vector<string>& race_names,
+                  const vector<string>& analysis = {}) const;
 };
 
 #ifdef MIRCH_OSDI

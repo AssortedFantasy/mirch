@@ -1,0 +1,12 @@
+# Same signed threshold edit on both polarities.
+param shift = 8mV
+n = NMOS(vto=400mV, kp=200[uA/V^2])
+p = PMOS(vto=-400mV, kp=200[uA/V^2])
+net hi, lo
+positive = V(hi, 0, 1V)
+negative = V(lo, 0, -1V)
+left = MOS(d=hi, g=hi, s=0, b=0, model=n, w=1um, l=1um, delvto=shift)
+right = MOS(d=lo, g=lo, s=0, b=0, model=p, w=1um, l=1um, delvto=shift)
+op1 = op()
+in_n = op1.i(positive.p)
+in_p = op1.i(negative.p)

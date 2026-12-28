@@ -13,8 +13,6 @@
 namespace mirch::input {
 namespace {
 
-using Eval = std::function<double(View)>;
-
 [[noreturn]] void error(const string& message) {
     fail(message, "E_SUBCKT");
 }
@@ -83,7 +81,7 @@ struct Scope {
     vector<string> nets;
     Map<Parameter> params;
     Map<double>& overrides;
-    const Eval& global;
+    const GlobalParameters& global;
     Scope* caller = nullptr;
 
     string node(View name) const {
@@ -94,14 +92,18 @@ struct Scope {
     }
 
     double eval(View expr, int depth = 0) {
-        if (expr.starts_with("{("))
+        if (arithmetic_token(expr, [&](const string& name) {
+                for (auto p = this; p; p = p->caller)
+                    if (p->params.contains(name)) return true;
+                return global.declared(name);
+            }))
             return arithmetic(expr, [&](View token) { return eval(token, depth); });
         if (expr.starts_with('{') && expr.ends_with('}')) {
             auto it = params.find(lower(expr.substr(1, expr.size() - 2)));
             if (it != params.end()) return resolve(it->first, it->second, depth);
             if (caller) return caller->eval(expr, depth);
         }
-        return global(expr);
+        return global.read(expr);
     }
 
     double resolve(const string& name, Parameter& p, int depth) {
@@ -525,12 +527,12 @@ struct Banks {
 } // namespace
 
 vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
-                    Map<double>& overrides, const std::function<double(View)>& value,
+                    Map<double>& overrides, const GlobalParameters& parameters,
                     vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases,
                     vector<Line>& models) {
     Expansion expansion{generated, models, {}, {}, {}, {}};
     expansion.index(raw);
-    Scope root{{}, nullptr, {}, {}, overrides, value};
+    Scope root{{}, nullptr, {}, {}, overrides, parameters};
     Banks banks{expansion, root, aliases, {}, {}};
     if (!groups.empty()) banks.selected = requests(overrides, queries);
     int nesting = 0;

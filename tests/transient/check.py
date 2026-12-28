@@ -76,6 +76,42 @@ M1 y x 0 0 n w=1u l=1u
     close(run(latch), "edge", math.log(0.1/2e-9)*1e-9, 1e-12)
 
 
+def quiet_feedback():
+    # Pick a physical current so Shockley's law and a 1 uS feedback
+    # path give a known DC voltage. No transient forcing or storage.
+    vt = 1.380649e-23 * 300.15 / 1.602176634e-19
+    for voltage in (.55, .61, .73):
+        amps = 1e-14*math.expm1(voltage/vt) + 1e-6*voltage
+        deck = f"""I0 0 x {amps}
+D1 x 0 d
+.model d d (is=1e-14)
+G1 x 0 x 0 1u
+.tran to=1n
+.measure initial v(x) at=0
+.measure final v(x) at=1n
+"""
+        trial = run(deck)
+        for key in ("initial", "final"):
+            close(trial, key, voltage, 1e-15)
+
+
+def contact_corner():
+    # High pass with 9 as time constant. The 1 V/ns ramp drives a
+    # continuous 9 nV (1 - exp(-t/RC)) response after the breakpoint.
+    for sign in (-1, 1):
+        deck = f"""Vdrive a 0 pwl(0 0 1n 0 2n {sign})
+Cfeed a b 9e-22
+Rload b 0 10k
+.tran to=2n maxstep=1n rtol=1e-3 atol=1e-8
+.measure end v(b) at=2n
+.measure extremum v(b) {'max' if sign > 0 else 'min'}
+"""
+        for atol in (1e-8, 1e-10):
+            trial = run(deck.replace("atol=1e-8", f"atol={atol}"))
+            close(trial, "end", sign*9e-9, 1e-18)
+            close(trial, "extremum", sign*9e-9, atol)
+
+
 def quadratic_feedback():
     # With the diode-connected MOS off, C x' = I gives x = 50 mV (t/ns)^2.
     # The control voltage starts from rest. Its relative slope change
@@ -728,6 +764,8 @@ if __name__ == "__main__":
         differential()
         differential(generic=False)
         driven()
+        quiet_feedback()
+        contact_corner()
         quadratic_feedback()
         balanced_ramps()
         adjacent_knots()

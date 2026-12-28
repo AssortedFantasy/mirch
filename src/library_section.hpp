@@ -28,8 +28,7 @@ inline View select_section(const File& file, const string& wanted, int& number) 
     int line = 0;
     bool found = false;
     while (!tail.empty()) {
-        View head = tail.substr(0, tail.find('\n'));
-        tail.remove_prefix(head.size() + (head.size() < tail.size()));
+        View head = physical_line(tail);
         Line here{&file, ++line, head};
         Cursor in{head};
         if (in.empty() || in.eat('*')) continue;
@@ -41,6 +40,7 @@ inline View select_section(const File& file, const string& wanted, int& number) 
         if (op == ".lib") {
             // .lib FILE SECTION inside a section is a reference, not a
             // nested definition. Interpret its arguments only when active.
+            if (!active.empty() && continuation(tail, line)) continue;
             if (in.empty()) error("expected a section name");
             if (in.text.front() != '\'' && in.text.front() != '"') {
                 auto name = in.word();

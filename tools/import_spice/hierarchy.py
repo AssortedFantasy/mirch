@@ -2,8 +2,9 @@
 from dataclasses import dataclass, field
 import re
 
+from . import models
 from .standalone import Circuit
-from .values import Formula, NAME, NODE, NUMBER, REFERENCE, compact, literal, native_value, positive
+from .values import Formula, IDENTIFIER, NAME, NODE, NUMBER, REFERENCE, compact, literal, native_value, positive
 
 # Dynamic variables and function names can win over a same-named parameter.
 _RESERVED = set("""
@@ -57,11 +58,16 @@ class Call:
     arguments: dict
 
 
-@dataclass
+@dataclass(eq=False)
 class Scope:
     name: str = ""
     ports: list[str] = field(default_factory=list)
     parameters: dict = field(default_factory=dict)
+    parent: "Scope | None" = field(default=None, repr=False)
+    definitions: dict = field(default_factory=dict)
+    models: dict = field(default_factory=dict)
+    model_limits: list = field(default_factory=list)
+    global_models: set = field(default_factory=set)
     circuit: Circuit = field(default_factory=Circuit)
     calls: dict = field(default_factory=dict)
     uses: dict = field(default_factory=dict)
@@ -72,6 +78,7 @@ class Scope:
 
     def __post_init__(self):
         self.formals = set(self.parameters)
+        self.nesting = 0 if self.parent is None else self.parent.nesting + 1
         self.resolved = {}
 
     def read(self, row, token, unit, require_positive=False):
@@ -114,7 +121,7 @@ class Scope:
 
     def instance(self, row, code):
         head, args, card = _parts(code)
-        if len(head) < 3 or any(not re.fullmatch(NAME, s) for s in (head[0], head[-1])):
+        if len(head) < 3 or any(not re.fullmatch(IDENTIFIER, s) for s in (head[0], head[-1])):
             raise ValueError("expected Xname nodes... subcircuit [key=value ...]")
         name, *pins, target = head
         if name.lower() in self.calls:
@@ -153,6 +160,10 @@ class Scope:
         if captured:
             raise ValueError(f"{call.target} can capture {min(captured)}. Pass it as an explicit parameter")
         self.globals_used.update(child.globals_used)
+        shadowed = child.global_models & self.models.keys() if self.name else set()
+        if shadowed:
+            raise ValueError(f"{call.target} can capture local model {min(shadowed)}. Rename the local card")
+        self.global_models.update(child.global_models)
         for key, value in call.arguments.items():
             if key not in child.formals:
                 raise ValueError(f"{call.target} has no declared argument {key}")
@@ -182,7 +193,7 @@ class Scope:
                     merged[ports.get(ref)] = contacts
         return ports
 
-    def validate(self, definitions, root, path=()):
+    def validate(self, root, path=()):
         if self.checked:
             return
         self.formal_units = {name: set() for name in self.formals}
@@ -190,12 +201,15 @@ class Scope:
         for instance, call in self.calls.items():
             try:
                 key = call.target.lower()
-                child = definitions.get(key)
+                owner = self
+                while owner and key not in owner.definitions:
+                    owner = owner.parent
+                child = owner.definitions[key] if owner else None
                 if child is None:
                     raise ValueError(f"undefined .subckt {call.target}. Review its definition and pin order")
-                if key in path or len(path) >= 64:
+                if child in path or len(path) >= 64:
                     raise ValueError(f"recursive or too deeply nested call to {call.target}")
-                child.validate(definitions, root, path + (key,))
+                child.validate(root, path + (child,))
                 self.depth = max(self.depth, child.depth + 1)
                 if self.depth > 64:
                     raise ValueError("X nesting exceeds 64 levels")
@@ -206,6 +220,7 @@ class Scope:
                 self.circuit.children[instance] = (child.circuit, ports)
             except ValueError as exc:
                 call.row.status, call.row.detail = "blocked", str(exc)
+        models.validate(self, root)
         for row, control in self.circuit.controls:
             if control.lower() not in self.circuit.branches:
                 row.status = "blocked"
@@ -221,33 +236,34 @@ class Scope:
 class Hierarchy:
     def __init__(self):
         self.root = self.current = Scope()
-        self.definitions = {}
+        self.scopes = []
 
     def classify(self, row, code, command):
         scope = self.current
         if scope.name:
             row.scope = f"subckt {scope.name}"
         if command == ".subckt":
-            if scope.name:
-                raise ValueError("nested .subckt definitions require manual scope review")
+            if scope.nesting >= 64:
+                raise ValueError(".subckt nesting exceeds 64 levels")
             head, defaults, card = _parts(code)
-            if len(head) < 3 or not re.fullmatch(NAME, head[1]):
+            if len(head) < 3 or not re.fullmatch(IDENTIFIER, head[1]):
                 raise ValueError("expected .subckt name ports... [params: key=literal ...]")
             _, name, *pins = head
             ports = [p.lower() for p in pins]
-            if name.lower() in self.definitions:
+            if name.lower() in scope.definitions:
                 raise ValueError(f"duplicate .subckt {name}")
             if len(ports) != len(set(ports)) or any(
                     p in ("0", "gnd") or not re.fullmatch(NODE, p) for p in ports):
                 raise ValueError("use distinct formal ports. Ground 0 is implicit")
             if any(v.startswith("{") for v in defaults.values()):
                 raise ValueError("use literal header defaults. Pass references on the X line")
-            self.current = self.definitions[name.lower()] = Scope(name, ports, defaults)
+            self.current = scope.definitions[name.lower()] = Scope(name, ports, defaults, scope)
+            self.scopes.append(self.current)
             row.mark("subcircuit", "mapped", card)
         elif command == ".ends":
             if not scope.name or code.lower().split()[1:] not in ([], [scope.name.lower()]):
                 raise ValueError(f"expected .ends {scope.name}" if scope.name else "unmatched .ends")
-            self.current = self.root
+            self.current = scope.parent
             if not scope.circuit.devices:
                 raise ValueError(f"empty .subckt {scope.name}")
             row.mark("subcircuit", "mapped", f".ends {scope.name}")
@@ -255,6 +271,8 @@ class Hierarchy:
             scope.declare(row, code)
         elif command.startswith("x"):
             scope.instance(row, code)
+        elif command == ".model":
+            return False
         elif scope.name and (command.startswith(".") or command.startswith("a")):
             raise ValueError(f"review {command} inside .subckt {scope.name} separately")
         else:
@@ -262,6 +280,6 @@ class Hierarchy:
         return True
 
     def validate(self):
-        self.root.validate(self.definitions, self.root)
-        for key, scope in self.definitions.items():
-            scope.validate(self.definitions, self.root, (key,))
+        self.root.validate(self.root)
+        for scope in self.scopes:
+            scope.validate(self.root, (scope,))

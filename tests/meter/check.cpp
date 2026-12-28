@@ -20,6 +20,32 @@ void rejects(const char* code, auto action) {
     throw std::runtime_error(string("Expected diagnostic ") + code);
 }
 
+void strobes() {
+    Circuit c;
+    c.opt.analysis = Analysis::Tran;
+    c.opt.stop = 2;
+    for (double t : {2., 1., 0., .75, 1.25, 1., 1.75, .5}) {
+        Query q;
+        q.at = t;
+        q.index = 0;
+        q.negative = 1;
+        c.queries.push_back(q);
+    }
+    c.queries.back().negative = -1;
+    Meter meter(c,nullptr,{6});
+    meter.sample(0,{2,1});
+    meter.sample(1,{6,3});
+    require(meter.signals()[6] == 3, "a selected strobe must still trace at every step");
+    meter.jump(1,{10,3});
+    meter.sample(2,{15,4});
+    auto result = meter.finish();
+    Vec want{11,3,1,2.5,8,3,10,4};
+    for (size_t i=0; i<want.size(); ++i)
+        require(result[i].value == want[i], "unordered point samples at a corner");
+    require(result[1].sampling[0].begin == 0 && result[4].sampling[0].begin == 1,
+            "one-sided interpolation interval");
+}
+
 void windows() {
     Circuit c;
     c.names = {"p", "n", "I"};
@@ -225,6 +251,7 @@ void sources() {
 
 int main() {
     try {
+        strobes();
         windows();
         unresolved_windows();
         balance();

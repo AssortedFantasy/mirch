@@ -91,6 +91,7 @@ struct Device {
 #endif
     double w = 1e-6, l = 1e-6;
     double mult = 1.0;
+    double delvto = 0; // signed instance threshold shift in V, included in the Level 1 copy of model.vto
     std::shared_ptr<PhysicsDeviceData> physics;
     int physics_start = -1, physics_count = 0;
     std::array<int,2> windings{-1,-1}; // K only, indices in Circuit::devices, no electrical pins

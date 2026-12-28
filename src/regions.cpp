@@ -58,6 +58,7 @@ void accumulate(RunStats& total, const Stats& s, int width) {
     total.steps += s.steps;
     total.rejected += s.rejected;
     total.newton += s.newton;
+    total.dc_shunts += s.dc_shunts;
     total.solves += s.solves;
     total.factors += s.factors;
     total.factor_columns += s.factor_columns;

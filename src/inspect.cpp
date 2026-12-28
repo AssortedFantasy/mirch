@@ -1,10 +1,13 @@
 #include "diode.hpp"
 #include "cli.hpp"
+#include "deck_source.hpp"
+#include "diagnose.hpp"
 #include "mi.hpp"
 #include "bipolar.hpp"
 #include "magnetics.hpp"
 #include "storage.hpp"
 #include <map>
+#include <set>
 #ifdef MIRCH_BSIM4
 #include "../models/bsim4/bsim4.h"
 #endif
@@ -30,7 +33,25 @@ string json(const string& s) {
     return out;
 }
 
+void write_dc_stats(const Circuit& c, std::ostream& out, const Stats& stats) {
+    if (stats.dc_shunts) out << ",\"dc_shunt_attempts\":" << stats.dc_shunts;
+    if (!stats.dc_floating.empty()) {
+        out << ",\"dc_floating\":[";
+        for (size_t i=0; i<stats.dc_floating.size(); ++i)
+            out << (i ? "," : "") << json(c.names[stats.dc_floating[i]]);
+        out << ']';
+    }
+}
+
 void inspect_prebias(const Circuit& c, std::ostream& out, const Stats* stats) {
+    if (!c.nodeset.empty()) {
+        out << ",\"nodeset\":[";
+        for (const auto& hint : c.nodeset) {
+            if (&hint != &c.nodeset.front()) out << ',';
+            out << "{\"node\":" << json(c.names[hint.node]) << ",\"volts\":" << hint.volts << '}';
+        }
+        out << ']';
+    }
     if (!c.prebias) return;
     out << ",\"prebias\":{\"current_ramp\":" << c.prebias.current_ramp << ",\"clamps\":[";
     for (size_t i=0; i<c.prebias.clamps.size(); ++i) {
@@ -43,7 +64,75 @@ void inspect_prebias(const Circuit& c, std::ostream& out, const Stats* stats) {
     out << "]}";
 }
 
-void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* design) {
+namespace {
+// Select in the bound circuit, so filtering preserves the exact fields,
+// units, card selection and pin names of a full inspection.
+struct Selection {
+    bool all = true;
+    std::optional<int> node;
+    std::set<size_t> queries;
+    std::set<string> derived, devices, cascades, occurrences, bindings;
+
+    Selection() = default;
+    Selection(const Circuit& c, const mi::Design* design, const string& item) {
+        if (item.empty()) return;
+        all = false;
+        auto key = design ? item : input::lower(item);
+        auto matches = [&](const string& name) {
+            return design ? name == key : name.size() == key.size() && input::lower(name) == key;
+        };
+        for (size_t i=0; i<c.queries.size(); ++i)
+            if (matches(c.queries[i].name)) queries.insert(i);
+        for (const auto& q : c.derived) if (matches(q.name)) {
+            derived.insert(q.name);
+            if (auto e = std::get_if<Elapsed>(&q.operation)) {
+                queries.insert(e->launch);
+                queries.insert(e->arrival);
+            } else queries.insert(std::get<Delivered>(q.operation).charge);
+        }
+        for (const auto& d : c.devices) if (matches(d.name)) devices.insert(d.name);
+        for (const auto& a : c.cascades) if (matches(a.name)) cascades.insert(a.name);
+        if (design) {
+            if (design->occurrences.contains(item)) occurrences.insert(item);
+            if (design->parameters.contains(item)) bindings.insert(item);
+            if (auto it=design->nodes.find(item); it!=design->nodes.end()) node = it->second;
+        } else if (queries.empty() && devices.empty() && cascades.empty()) {
+            // Native names overlap. As in text mode Vdd finds the source
+            // before the net vdd. Checked terminal aliases have exact names.
+            if (item == "0") node = -1;
+            for (int i=0; i<c.nodes; ++i) if (matches(c.names[i])) { node = i; break; }
+        }
+        if (node) {
+            for (const auto& d : c.devices)
+                if (diagnostic::touches(d,*node)) devices.insert(d.name);
+            for (const auto& a : c.cascades)
+                if (diagnostic::touches(a,*node)) cascades.insert(a.name);
+        }
+        if (!node && queries.empty() && devices.empty() && cascades.empty() &&
+            occurrences.empty() && bindings.empty())
+            throw Error("E_NAME","No item named " + item + ". Omit the item for the full circuit.");
+        if (!design) return;
+
+        for (const auto& name : devices) if (design->occurrences.contains(name)) occurrences.insert(name);
+        for (const auto& name : occurrences) {
+            auto prefix = name + ".";
+            const auto& params = design->parameters;
+            for (auto it=params.lower_bound(prefix); it!=params.end() && it->first.starts_with(prefix); ++it)
+                if (it->first.find('.',prefix.size()) == string::npos) bindings.insert(it->first);
+        }
+        // Include the inputs needed to trace each effective value, even
+        // when they come from a caller several components away.
+        vector<string> todo(bindings.begin(),bindings.end());
+        while (!todo.empty()) {
+            const auto& b = design->parameters.at(todo.back());
+            todo.pop_back();
+            for (const auto& dep : b.dependencies)
+                if (bindings.insert(dep).second) todo.push_back(dep);
+        }
+    }
+};
+
+void experiment(const Circuit& c, std::ostream& out, const mi::Design* design, const Selection& selected) {
     static constexpr const char* analyses[] = {"op","tran","ac","hb"};
     out << "{\"analysis\":" << json(analyses[int(c.opt.analysis)])
         << ",\"given\":" << (c.opt.given ? "true" : "false") << ",\"stop\":" << c.opt.stop
@@ -60,9 +149,12 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
         << ",\"nodes\":" << c.nodes << ",\"queries\":[";
     static constexpr const char* metrics[] = {"value","rise","fall","min","max","integral",
                                                "real","imag","mag","phase","settled"};
+    bool first_query = true;
     for (size_t i=0; i<c.queries.size(); ++i) {
+        if (!selected.all && !selected.queries.contains(i)) continue;
         const auto& q = c.queries[i];
-        if (i) out << ',';
+        if (!first_query) out << ',';
+        first_query = false;
         out << "{\"name\":" << json(q.name) << ",\"probe\":" << json(q.probe)
             << ",\"metric\":" << json(metrics[int(q.metric)]) << ",\"unit\":" << json(unit(q));
         if (c.opt.analysis == Analysis::Tran) {
@@ -86,6 +178,7 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
         out << ",\"derived\":[";
         bool comma = false;
         for (const auto& q : c.derived) {
+            if (!selected.all && !selected.derived.contains(q.name)) continue;
             if (comma) out << ',';
             out << "{\"name\":" << json(q.name) << ",\"probe\":" << json(q.probe)
                 << ",\"unit\":" << json(q.unit()) << ",\"inputs\":[";
@@ -130,8 +223,14 @@ void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* d
     }
 }
 
+} // namespace
+
+void inspect_experiment(const Circuit& c, std::ostream& out, const mi::Design* design) {
+    experiment(c,out,design,{});
+}
+
 void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
-             const string& record, const string& id, bool experiment_only) {
+             const string& record, const string& id, bool experiment_only, const string& item) {
     auto node = [&](int i) { return i < 0 ? string("0") : c.names[i]; };
 #if defined(MIRCH_BSIM4) || defined(MIRCH_OSDI)
     using Params = vector<std::pair<string,double>>;
@@ -157,7 +256,10 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
         out << ']';
     };
     static constexpr const char* types[] = {"r","c","l","v","i","d","nmos","pmos","g","e","t","npn","pnp","physics","k","f","h"};
-    inspect_experiment(c,out,design);
+    Selection selected(c,design,item);
+    experiment(c,out,design,selected);
+    if (!item.empty()) out << ",\"item\":" << json(item);
+    if (selected.node) out << ",\"node\":" << json(node(*selected.node));
     if (!id.empty()) out << ",\"case\":" << json(id) << ",\"solve\":\"not_run\",\"status\":\"ok\"";
     if (!record.empty()) out << ",\"record\":" << record;
     if (experiment_only) {
@@ -189,6 +291,7 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
     out << ",\"devices\":[";
     bool first = true;
     for (const auto& d : c.devices) {
+        if (!selected.all && !selected.devices.contains(d.name)) continue;
         if (!first) out << ',';
         first = false;
         bool mos = d.kind == Kind::NMOS || d.kind == Kind::PMOS;
@@ -253,6 +356,7 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
                 }
 #endif
                 out << ",\"l\":" << d.l << ",\"level\":" << m.level;
+                if (d.delvto != 0) out << ",\"delvto\":" << d.delvto;
                 if (m.level == 1)
                     out << ",\"vto\":" << m.vto << ",\"kp\":" << m.kp << ",\"lambda\":" << m.lambda
                         << ",\"gamma\":" << m.gamma << ",\"phi\":" << m.phi << ",\"cgs\":" << m.cgs
@@ -297,6 +401,7 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
     out << ",\"cascades\":[";
     first = true;
     for (const auto& a : c.cascades) {
+        if (!selected.all && !selected.cascades.contains(a.name)) continue;
         if (!first) out << ',';
         first = false;
         out << "{\"name\":" << json(a.name) << ",\"origin\":" << json(a.origin)
@@ -323,6 +428,7 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
         out << ",\"bindings\":{";
         bool comma = false;
         for (const auto& [name,b] : design->parameters) {
+            if (!selected.all && !selected.bindings.contains(name)) continue;
             if (comma) out << ',';
             out << json(name) << ":{\"unit\":" << json(mi::unit_name(b.value.dim))
                 << ",\"value\":" << b.value.value << ",\"source\":" << json(b.source.location())
@@ -336,6 +442,7 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
         out << "},\"occurrences\":{";
         comma = false;
         for (const auto& [name,d] : design->occurrences) {
+            if (!selected.all && !selected.occurrences.contains(name)) continue;
             if (comma) out << ',';
             out << json(name) << ":{\"type\":" << json(d.type) << ",\"source\":" << json(d.source.location());
             if (d.definition) out << ",\"definition\":" << json(d.definition->location());

@@ -195,17 +195,34 @@ void stamp_bipolar(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents
     auto terminal = [&](int row, Jet i, Jet q) {
         if (row < 0) return;
         flow(row,sign*area*i.v,sign*area*q.v);
-        auto partials = [&](PartialWriter& a, Jet y) {
-            entry(a,row,c,-area*y.bc);
-            entry(a,row,b,area*(y.be+y.bc));
-            entry(a,row,e,-area*y.be);
-        };
-        partials(s.df,i);
-        if (stored) partials(s.dq,q);
+        entry(s.df,row,c,-area*i.bc);
+        entry(s.df,row,b,area*(i.be+i.bc));
+        entry(s.df,row,e,-area*i.be);
     };
     terminal(c,res.ic,res.qc);
     terminal(b,res.ib,res.qb);
     terminal(e,res.ie,res.qe);
+
+    // Keep the two junction charges in difference coordinates. Rounding
+    // the three terminal rows separately can leave a tiny common-mode
+    // capacitance of either sign and turn an infinite pole into a growing
+    // finite one. The transit-time cross term is dQe/dVbc.
+    if (stored) {
+        auto junction_charge = [&](int row, int other, double slope) {
+            double a = area*slope;
+            if (row >= 0) {
+                entry(s.dq,row,b,a);
+                entry(s.dq,row,other,-a);
+            }
+            if (b >= 0) {
+                entry(s.dq,b,b,-a);
+                entry(s.dq,b,other,a);
+            }
+        };
+        junction_charge(c,c,res.qc.bc);
+        junction_charge(e,e,res.qe.be);
+        junction_charge(e,c,res.qe.bc);
+    }
 
     if (m.iss || m.cjs) {
         int other = m.subs > 0 ? c : b;

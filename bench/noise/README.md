@@ -67,6 +67,33 @@ spectrum of a passive RC network. It needs no frequency grid or signal
 input. Two channels with zero simultaneous covariance can be correlated
 150 ns apart.
 
+## How much photocurrent gives unity signal-to-noise ratio?
+
+Choose a signal frequency in the measured band.
+
+```sh
+out/mirch noise bench/noise/tia.cir --input Iphoto --band 100 5Meg 2001 --reference 100
+```
+
+For the [single-pole stage](tia.cir), a 100 Hz photocurrent of **64.18 pA RMS**
+produces the same output RMS as all the noise from 100 Hz through 5 MHz.
+Read `reference_input_rms` in the top-level `input_unit` (A here).
+It divides `output_rms` by `reference_gain`, the magnitude of the signal
+transfer at `reference_hz` (99,997 V/A here). It uses the same output
+integration method and band as `output_rms`. Narrow `--band` to model
+a narrower measurement. A checked experiment takes e.g. `--reference 100Hz`.
+
+`input_rms` answers a different question. How much noise would reach the
+input after undoing the transfer at **every** frequency? Its squared
+value integrates `output_psd / |gain|²` over the band. Here it gives
+**910.38 pA RMS**. Moving the signal to 5 MHz reverses the ordering.
+
+An off-grid reference triggers a separate gain evaluation without
+changing the samples or quadrature. Check `reference_status` separately
+from `input_status`. A signal null elsewhere in the band can leave
+`reference_input_rms` available when `input_rms` is undefined. At a
+zero or unresolved reference gain the tone metric is null.
+
 ## Which resistor deserves attention?
 
 In this [differential readout](bridge.cir) each amplifier sees the

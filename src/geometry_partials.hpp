@@ -53,14 +53,22 @@ class Geometry {
     }
 
 public:
+    enum class Field { Length, Width, Delvto };
+
     // Compact model setup shares a handle only for identical physical
     // inputs. Its identity is valid while this frozen circuit is alive.
     // Keep device bindings per handle, but terminal mappings, evaluated
     // samples and partial derivatives per instance.
-    using Cache = std::map<const void*, std::array<std::shared_ptr<Stencil>,2>>;
+    using Cache = std::map<const void*, std::array<std::shared_ptr<Stencil>,3>>;
 
     Geometry(const Circuit& c, const Device& d, bool width, Cache& cache)
-        : name(d.name + (width ? ".w" : ".l")), index(d.pin.begin(),d.pin.end()) {
+        : Geometry(c, d, width ? Field::Width : Field::Length, cache) {}
+
+    Geometry(const Circuit& c, const Device& d, Field field, Cache& cache)
+        : name(d.name + (field == Field::Width ? ".w" : field == Field::Length ? ".l" : ".delvto")),
+          index(d.pin.begin(),d.pin.end()) {
+        const bool width = field == Field::Width;
+        if (field == Field::Delvto) reject("requires compact threshold-shift support");
         int start = -1, count = 0;
         const void* handle = nullptr;
         [[maybe_unused]] const auto& m = d.model;
@@ -95,7 +103,7 @@ public:
         current.resize(index.size());
         charge.resize(index.size());
         if (!handle) reject("requires a prepared compact model");
-        auto& saved = cache[handle][width];
+        auto& saved = cache[handle][static_cast<size_t>(field)];
         if (saved) {
             if (saved->trial[0].nodes != int(index.size())) reject("has incompatible internal nodes");
             stencil = saved;

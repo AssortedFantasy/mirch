@@ -102,6 +102,7 @@ void transistor(const Device& d, const Vec& v, const System& s, BiasPoint& resul
         if (d.physics && d.physics->model) result.law = d.physics->model->id;
         else field("level",d.model.level);
         field("l",d.l,"m");
+        if (d.delvto != 0) field("delvto",d.delvto,"V");
 #ifdef MIRCH_OSDI
         if (d.model.cmg()) field("nfin",d.nfin);
         else

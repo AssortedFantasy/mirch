@@ -1,5 +1,6 @@
 #include "error.hpp"
 #include "analysis.hpp"
+#include "analysis_cli.hpp"
 #include "stamp.hpp"
 #include "session.hpp"
 #include "simulate.hpp"
@@ -40,8 +41,9 @@ constexpr auto usage = help::overview;
 struct Flags : Request {
     InputSpec input;
     bool batch = false, check = false, inspect = false, experiment_only = false;
-    bool human = false, explain = false, gradients = false, geometry = false;
+    bool human = false, explicit_json = false, explain = false, gradients = false, geometry = false;
     bool record = false, inputs_only = false, profiling = false;
+    bool record_module = false;
     bool recording() const { return record || inputs_only; }
     string osdi, item, wrt, module;
     vector<string> race_names;
@@ -200,6 +202,7 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
         << ",\"factors\":" << s.factors << ",\"worst_backward_error\":" << s.worst_backward_error
         << ",\"factor_columns\":" << s.factor_columns
         << ",\"seconds\":" << elapsed;
+    write_dc_stats(c,out,s);
     if (!s.ac_references.empty()) {
         out << ",\"ac_references\":[";
         for (size_t i=0; i<s.ac_references.size(); ++i)
@@ -279,12 +282,13 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
 
 bool run(const Flags& flags, const string& id, const vector<string>& args, Session* session = nullptr) {
     bool solving = false;
+    const bool snapshot = session && args.size() > 1 && args[1] == "--snapshot";
     string record;
     bool replacing = session && (args.empty() || args.front() != "-");
     auto failure = [&](const Error& error) {
         if (replacing) session->discard();
         std::cerr << id << " " << error.code << " " << error.what() << '\n';
-        if ((!flags.check || flags.recording()) && !flags.human)
+        if ((!flags.check || flags.explicit_json || flags.recording()) && !flags.human)
             std::cout << "{\"case\":" << json(id)
                       << ",\"solve\":\"" << (solving ? "failed" : "not_run")
                       << "\",\"status\":\"" << (solving ? "failed" : "invalid")
@@ -297,9 +301,18 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
         if (args.empty() || (flags.batch && !session && args.front() == "-"))
             throw Error("E_CASE", "Expected an explicit deck path.");
         InputSpec input = flags.input;
+        vector<string> analysis;
+        string item = flags.item;
         bool selected = false;
         for (size_t i=0; i<args.size(); ++i) {
+            if (snapshot && i == 1) continue;
             const auto& arg = args[i];
+            if (flags.batch && i && (arg=="--ports" || arg=="--noise" || arg=="--bias")) {
+                // The remainder of this row belongs to a single command.
+                // Bind and record the same frozen inputs as an ordinary run.
+                analysis.assign(args.begin()+i,args.end());
+                break;
+            }
             if (flags.batch && i && (arg=="--ask" || arg=="--experiment")) {
                 if (i+1 == args.size() || args[i+1].empty())
                     throw Error("E_OPTION",arg+" requires a value in this case.");
@@ -309,10 +322,41 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
                     input.experiment = args[++i];
                     selected = true;
                 }
+            } else if (flags.batch && i && flags.inspect && !flags.experiment_only &&
+                       !arg.starts_with("--") && arg.find('=') == string::npos && item.empty()) {
+                if (arg.empty()) throw Error("E_NAME","Expected a nonempty item name.");
+                item = arg;
             } else input.argument(arg);
         }
         replacing = false;
         RunRecord captured;
+        if (snapshot) {
+            // Another process can join a study only with the identical frozen
+            // source tree. Load the first binding without duplicating the solve.
+            // A bad edit can still capture a usable tree. Report both outcomes.
+            if (flags.gradients || flags.inspect)
+                throw Error("E_OPTION","--snapshot requires a simulation stream.");
+            if (!flags.osdi.empty() && flags.module.empty())
+                throw Error("E_OPTION","Start the stream with --record or --record-module.");
+            string issue;
+            if (input.path != "-") {
+                try { BoundCase first(input, session); }
+                catch (const Error& e) {
+                    if (e.code == "E_INTERNAL") throw;
+                    issue = ",\"binding_error\":" + json_error(e);
+                }
+            } else if (args.size() != 2)
+                throw Error("E_OPTION","Supply only - --snapshot to read a frozen snapshot.");
+            captured.observe(input);
+            const string sources = session->visit_snapshot(input.visit) ? captured.inputs() : "[]";
+            const string build = version_json();
+            std::cout << "{\"case\":" << json(id) << ",\"status\":\"ok\",\"solve\":\"not_run\","
+                      << "\"record\":{\"schema\":\"mirch.snapshot.v1\",\"build\":" << build
+                      // Built-in models load on demand with a pinned digest.
+                      << (flags.osdi.empty() ? "" : ",\"osdi\":" + flags.module)
+                      << ",\"inputs\":" << sources << "}" << issue << "}\n";
+            return true;
+        }
         if (flags.recording()) captured.observe(input);
         BoundCase data(input,session,flags.wrt);
         Circuit& full = data.circuit();
@@ -324,26 +368,55 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
         TransientProfile profile;
         if (flags.profiling) request.profile = &profile;
         data.prepare_models();
-        if (flags.record) record = captured.encode(input,data,request,flags.module,flags.race_names);
+        if (flags.record) record = captured.encode(input,data,request,flags.module,flags.race_names,analysis);
         if (flags.inputs_only)
             record = "{\"schema\":\"mirch.inputs.v1\",\"inputs\":" + captured.inputs() + "}";
+        if (!analysis.empty()) {
+            const string& command = analysis.front();
+            if (flags.inspect || flags.gradients || flags.profiling || flags.explain ||
+                (flags.strategy!=Strategy::Auto && !(flags.strategy==Strategy::Generic && command=="--ports")))
+                throw Error("E_OPTION",command+" requires a simulation stream. Only ports supports --generic.");
+            if (command!="--noise" && !input.asks.empty())
+                throw Error("E_OPTION",command+" cannot take --ask measurements.");
+            string prefix = "\"case\":" + json(id) + ",";
+            if (!record.empty()) prefix += "\"record\":" + record + ",";
+            if (command=="--noise") {
+                try {
+                    return stream_noise(data,analysis,solving,prefix+R"("solve":"ok","analysis":"noise",)");
+                } catch (const Error& e) {
+                    // Several request checks live in the electrical API.
+                    if (e.code=="E_NOISE" || e.code=="E_NOISE_INPUT" || e.code=="E_NOISE_FREQ" ||
+                        e.code=="E_NOISE_PROBE" || e.code=="E_NOISE_LAG" || e.code=="E_NOISE_MODEL" ||
+                        e.code=="E_NOISE_UNSUPPORTED") solving = false;
+                    throw;
+                }
+            }
+            prefix += R"("status":"ok",)";
+            if (command=="--ports")
+                stream_ports(data,analysis,flags.strategy==Strategy::Generic,solving,prefix);
+            else stream_bias(data,analysis,solving,prefix);
+            return true;
+        }
         if (flags.check) {
-            if (flags.recording())
+            if (flags.recording() || flags.explicit_json)
                 std::cout << "{\"case\":" << json(id)
-                          << ",\"solve\":\"not_run\",\"status\":\"ok\",\"record\":" << record << "}\n";
+                          << ",\"solve\":\"not_run\",\"status\":\"ok\""
+                          << (record.empty() ? "" : ",\"record\":" + record) << "}\n";
             return true;
         }
         if (flags.inspect) {
-            if (flags.batch) {
-                // A late inspection error must not leave a partial row on the stream.
+            if (flags.human) {
+                if (!data.typed() || !describe_binding(*data.design(), item))
+                    describe_item(full, item, data.typed());
+            } else if (flags.batch || !item.empty()) {
+                // A late inspection error must not leave a partial JSON object.
                 std::ostringstream row;
                 row << std::setprecision(17);
-                inspect(full, row, data.design(), record, id, flags.experiment_only);
+                inspect(full, row, data.design(), record, id, flags.experiment_only, item);
                 std::cout << row.view();
-            } else if (flags.item.empty())
+            } else {
                 inspect(full, std::cout, data.design(), record, {}, flags.experiment_only);
-            else if (data.typed() && describe_binding(*data.design(), flags.item)) return true;
-            else describe_item(full, flags.item, data.typed());
+            }
             return true;
         }
         // Reporting appends labels for derived results. A retained session
@@ -497,13 +570,15 @@ int main(int argc, char** argv) {
         if (arg == "--explain") flags.explain = true;
         else if (arg == "--profile") flags.profiling = true;
         else if (arg == "--record") flags.record = true;
+        else if (arg == "--record-module") flags.record_module = true;
         else if (arg == "--record-inputs") flags.inputs_only = true;
         else if (arg == "--compact-geometry" && flags.gradients) flags.geometry = true;
         else if (arg == "--wrt" && flags.gradients && flags.wrt.empty() && k+1 < argc && *argv[k+1])
             flags.wrt = argv[++k];
-        else if (arg == "--json") flags.human = false;
-        else if (arg == "--text") flags.human = true;
-        else if (arg == "--race" && k+1<argc) flags.race_names.emplace_back(argv[++k]);
+        else if (arg == "--json" || arg == "--text") {
+            flags.explicit_json = arg == "--json";
+            flags.human = !flags.explicit_json;
+        } else if (arg == "--race" && k+1<argc) flags.race_names.emplace_back(argv[++k]);
         else if (arg == "--reuse") flags.reuse = true;
 #ifdef MIRCH_OSDI
         else if (arg == "--osdi" && k+1<argc && flags.osdi.empty()) flags.osdi = argv[++k];
@@ -538,9 +613,17 @@ int main(int argc, char** argv) {
             std::cerr << "E_OPTION Unknown or incomplete option " << arg << ". See mirch --help.\n";
             return 2;
         } else if (flags.inspect && args.size() && flags.item.empty() && arg.find('=')==string::npos) {
+            if (arg.empty()) {
+                std::cerr << "E_OPTION Expected a nonempty item name.\n";
+                return 2;
+            }
             flags.item = arg;
-            flags.human = true;
         } else args.push_back(arg);
+    }
+    if (!flags.item.empty()) flags.human = !flags.explicit_json;
+    if (flags.inspect && flags.item.empty() && flags.human) {
+        std::cerr << "E_OPTION Text inspection requires an item name. Omit --text for the full JSON circuit.\n";
+        return 2;
     }
     if (flags.profiling && (flags.strategy != Strategy::Generic || flags.gradients || flags.check || flags.inspect)) {
         std::cerr << "E_OPTION --profile requires a --generic transient solve.\n";
@@ -550,8 +633,12 @@ int main(int argc, char** argv) {
         std::cerr << "E_OPTION --experiment-only requires inspection without an item name.\n";
         return 2;
     }
-    if (flags.inputs_only && (flags.record || flags.gradients || !flags.item.empty())) {
-        std::cerr << "E_OPTION --record-inputs requires run, check, a simulation stream or full inspection without --record.\n";
+    if (flags.record_module && !flags.reuse) {
+        std::cerr << "E_OPTION --record-module requires --stream --reuse.\n";
+        return 2;
+    }
+    if (flags.inputs_only && (flags.record || flags.gradients || (!flags.item.empty() && flags.human))) {
+        std::cerr << "E_OPTION --record-inputs requires run, check, a simulation stream or JSON inspection without --record.\n";
         return 2;
     }
     if (flags.recording()) {
@@ -584,7 +671,7 @@ int main(int argc, char** argv) {
 #ifdef MIRCH_OSDI
     if (!flags.osdi.empty()) {
         try {
-            if (flags.record) flags.module = load_recorded_module(flags.osdi);
+            if (flags.record || flags.record_module) flags.module = load_recorded_module(flags.osdi);
             else load_osdi(flags.osdi);
         }
         catch (const Error& e) { std::cerr << e.code << ' ' << e.what() << '\n'; return 2; }

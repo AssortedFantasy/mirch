@@ -1416,7 +1416,13 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             if (jump_limit > 0 && h > jump_limit && !limits.supported() &&
                 retries >= 8 && shrink > 0.5)
                 h = std::max(0.1*h, 0.9*jump_limit);
-            else h *= shrink;
+            else {
+                // A fast contact mode can be nearly settled at both stages
+                // even without an algebraic jump. Its error then barely
+                // changes until h reaches the contact time constant.
+                if (restart && retries >= 8) shrink = std::min(shrink, 0.25);
+                h *= shrink;
+            }
             // A fractional reduction of a two-ulp step can round back
             // to the same rejected endpoint. Always try a strict interior
             // timestamp before declaring that the grid is exhausted.

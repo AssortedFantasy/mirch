@@ -142,7 +142,7 @@ those same fields through `tran` if unambiguous.
 For `tone = ac(freq=1MHz)`, use `tone.freq=100kHz` or the unambiguous
 alias `ac.freq=100kHz`. Both require a positive frequency with units.
 
-**Temperature.** Set the operating temperature on `op`, `ac` or `tran` in
+**Temperature.** Set the operating temperature on `op`, `ac`, `hb` or `tran` in
 kelvin. For example, `param ambient = 298.15K` and
 `tone = ac(freq=1GHz, temperature=ambient + 10K)` run at 35 °C.
 Use `tone.temperature=233.15K` or `ac.temperature=233.15K` to run at
@@ -254,16 +254,26 @@ and a sample strictly beyond the rounded stop time is rejected.
 | Part | Arguments |
 |---|---|
 | `R`, `C`, `L` | `p, n, value` in Ohm, F or H respectively |
+| `K` | `l1, l2, k` for two local inductor names and a signed [coupling coefficient](native.md#linear-transformers) |
+| `T` | `p1, n1, p2, n2` and required `z0=` in Ohm and `td=` in s for a [lossless line](../tests/line/README.md) |
 | `V`, `I` | `p, n, value` and optional `ac=`, in V or A |
 | `D` | `p, n` and optional `is=` in A, `ideality=`, `eg=` in V, `xti=` and `tnom=` in K, or an imported `model=` |
 | `E`, `G` | Named `p, n, cp, cn, value` for voltage gain or transconductance in S |
 | `NMOS`, `PMOS` | Model cards with named `vto` in V, `kp` in A/V², optional `lambda` in 1/V, `cgs` and `cgd` in F |
 | `MOS` | Named `d, g, s, b, model, w, l` with both lengths in metres |
 
-A source value can be a constant, a pulse or piecewise linear points.
+A source value can be a constant, a sinusoid, a pulse or piecewise linear points.
+For example, `V(src, 0, sin(0V, 40mV, 2.4GHz))` uses offset, peak
+amplitude and frequency. AC excitation uses the separate `ac=` field.
 For example, `V(src, 0, pulse(0V, 1V, 1ns, 10ps, 10ps, 2ns, 5ns))`
 gives low, high, delay, rise, fall, width and period in that order.
 `pwl(0s, 0V, 1ns, 1V)` uses increasing time/value pairs starting at zero.
+
+`core = K(primary, secondary, 0.9)` couples two `L` instances in this
+scope. The first terminal of each winding is dotted. Reverse one winding
+or edit `core.k=-0.9` to invert the polarity. For a transmission line,
+`link = T(src, 0, dst, 0, z0=50Ohm, td=1ns)` sets the one-way flight
+time. Line transients require `start=dc`.
 
 Each experiment has one named trajectory. The name identifies which
 voltage or current an observation refers to.
@@ -272,7 +282,26 @@ voltage or current an observation refers to.
 |---|---|
 | `bias = op()` | `output = bias.v(out)` |
 | `tone = ac(freq=1MHz)` | `lag = phase(tone.v(out))` in degrees, or `mag`, `real`, `imag` |
+| `steady = hb(freq=2.4GHz, harmonics=5)` | `second = mag(steady.v(out), k=2)` in peak volts |
 | `step = tran(stop=5us, start=dc)` | `peak = max(step.v(out), from=1us, to=4us)` |
+
+For [harmonic balance](../tests/rf/README.md) use constants and
+`tone(0V, 40mV, 2.4GHz, 30)` for a cosine with 40 mV peak amplitude and
+30° phase. Use separate sources for two independent tones.
+`mix(2V, 101MHz, 30, 100MHz, -60, 0)` instead drives their **product**.
+The last argument sets the LO clipping gain, with zero for no clipping.
+Use `freq2=` together with `harmonics2=` for a second Fourier axis.
+The same phasor functions as AC take signed indices `k=` and `l=` for
+`k * freq + l * freq2`. Both default to zero, which measures DC.
+Edit `steady.harmonics`, `steady.samples` and `steady.rtol` independently
+to test truncation, quadrature and solve error. Use a shared frequency
+parameter to retune a drive and the corresponding axis together.
+
+For a circuit with several DC equilibria, guide the search with
+`bias = op(start=nodeset(q=100mV, qb=rail-100mV))`. The same `start=`
+works for `ac` and `tran`. Use net names or terminal paths, once per
+node. Mirch removes the [temporary bias](native.md) before checking
+the DC equations. Verify which state actually settled at time zero.
 
 For transients choose DC equilibrium, prebias, discharged capacitors and
 inductors, or explicit state. For example, `start=state(dut.store.v=100mV)` requires
@@ -422,7 +451,7 @@ physical experiment. The following values occupy a **capacitor** field.
 
 The legacy reader also consumes a title line. The checked reader has
 a smaller device and analysis vocabulary. Use [native input](native.md)
-for general circuit includes, transmission lines and compact replica
+for general circuit includes and compact replica
 declarations. There is no automatic dialect fallback.
 
 For a transistor example, try the [NAND read](../examples/mi/charge_sharing.mi).

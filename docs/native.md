@@ -265,7 +265,11 @@ remanence and core loss.
 The input grammar is intentionally small. A file contains exactly one
 analysis and zero or more measurement requests. A missing analysis, unknown
 parameter or trailing token is an error. A leading `*` starts a comment
-line. The optional `.end` ends that file. A source on the first line is a
+line. Use a leading `+` on the next line to continue a statement. It
+separates tokens like a space. Blank lines and comments can intervene.
+Continuations stay within the same file and library section. LF and CRLF
+work alike. Diagnostics use the first line of the statement.
+The optional `.end` ends that file. A source on the first line is a
 device. With `--legacy`, the first line of the top file becomes a title and
 `M` means milli and `F` means femto. All remaining syntax uses the native grammar.
 
@@ -292,7 +296,13 @@ a subtraction, from `{r-1}`, a reference to the name `r-1`. Operands
 are numbers and simple names beginning with a letter. Use unary signs,
 parentheses, multiplication, division, addition and subtraction.
 Multiplication and division have higher precedence than addition and
-subtraction. Each operation uses binary64. Nonfinite intermediate values,
+subtraction. Scalar functions include `abs(x)`, `sqrt(x)`, `min(x,y)`,
+`max(x,y)` and `pwr(x,y)`. SPICE `pwr` raises **the magnitude** of `x`
+to `y`, so `{PWR(-2,3)}` is 8. Braces can enclose expressions directly
+when they contain parentheses or spaces, as in `{1.184*PWR(n,2)}`.
+For `{2*width}` or `{a/b}`, an existing parameter named exactly like the
+contents takes precedence over arithmetic. Use outer parentheses to
+force arithmetic. Each operation uses binary64. Nonfinite intermediate values,
 division by zero and nesting beyond 32 levels are errors. Use
 [the checked language](language.md) for dimensional analysis.
 
@@ -304,10 +314,14 @@ and optional edits per line. Cases bind afresh by default. With `--reuse`,
 a named input is checked against disk and `-` selects the original frozen
 snapshot. [Session semantics](stream.md) cover escaping and invalidation.
 
-- `--check` parses and elaborates one case. Success is silent. Convergence
-  and connectivity are checked at solve time.
+- `--check` parses and elaborates one case. Success is silent by default.
+  `check DECK --json` returns `solve=not_run` with `status=ok` or
+  `status=invalid` and an `error`. Convergence and connectivity are checked
+  at solve time.
 - `--inspect` prints device names, source locations, pins and effective
-  values. A crossing or settling query reports its time in seconds and
+  values. Use [`inspect DECK ITEM --json`](stream.md#inspect-before-solving)
+  to select one device, node or measurement.
+  A crossing or settling query reports its time in seconds and
   gives the threshold unit in `signal_unit` (V, A or K).
   For [replicas](../tests/parser/README.md) it shows the scaled
   circuit. Use `examples/million.cir` to compare the two representations.
@@ -422,6 +436,29 @@ See [bipolars](../tests/bipolar/README.md), [lossless lines](../tests/line/READM
 [harmonic balance](../tests/rf/README.md) and [subcircuits](hierarchy.md)
 for additional cards and model restrictions.
 
+Use `.nodeset` to guide the DC search in a circuit with multiple operating
+points. For example, try the [cross-coupled inverters](../tests/prebias/nodeset.cir).
+
+```text
+.nodeset v(q)=.1 v(qb)=.9
+.op
+.measure bit v(qb,q)
+```
+
+The initial nonlinear solve pulls each named node toward its hint through
+1 Ω. Mirch removes those pulls before solving and checking the original
+equations. If this seed solve stalls, Newton tries the voltage guesses
+directly. There is no current ramp or clamp at time zero. A hint can
+select a different equilibrium, including an unstable one. Check both
+node voltages and try the opposite hints before assuming a stored bit.
+
+Hints apply to DC bias, including `bias`, `.op`, small-signal bias and
+`.tran init=op`. List each non-ground node once, on one or more cards.
+Use explicit instances and choose one startup procedure. Combining
+`.nodeset` with `.parallel`, `init=given` or `.prebias` is an error.
+Inspect the requested voltages with `--inspect`, `--record` or
+`stats.nodeset`. The solved voltages are available through measurements.
+
 Transient `init=op` starts at the operating point. With `init=given`,
 C and L use their stated initial voltage and current, defaulting to zero.
 The initial solve imposes these constraints, including consistency around
@@ -496,6 +533,13 @@ slightly change other measurements. A saved trace keeps its original grid.
 | `incomplete` | Solve succeeded. A result has `no_crossing_in_window`, `uncertain_crossing`, `uncertain_extremum`, `unresolved_jump`, `undefined_reference` or `undefined_phase`. |
 | `invalid` | Invalid request or deck. Solve was never started. |
 | `failed` | The solver or trace writer reported a failure. |
+
+For unloaded level-1 CMOS an internal [off-state stack](../tests/dc/README.md#a-floating-stack-can-still-have-a-determined-output)
+can have a range of DC voltages. Measured operating points list these
+nodes in `stats.dc_floating`. A voltage depending on one of them has
+status `undetermined_dc` and makes the case incomplete. Where Newton
+uses temporary shunts, `stats.dc_shunt_attempts` counts positive
+conductance stages, including retries. The accepted bias is unshunted.
 
 For a failed DC Newton solve, read `error.dc` for the stage and
 [convergence checks](../tests/diagnose/README.md#which-newton-test-failed).

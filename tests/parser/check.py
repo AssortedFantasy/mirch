@@ -24,7 +24,72 @@ def run(binary, path, body, *args, error="", detail=""):
     raise AssertionError(f"Expected {expected}, got {p.stdout} {p.stderr}\n{body}\nOverrides {args}")
 
 
+def continued(binary, directory):
+    deck = directory / "wrapped.cir"
+    package = directory / "part.lib"
+    part = """.lib slow
+.subckt cell in+ in-
++ params: load=4k
+  R1 in+ in-
+* continued below
+
+  +{load}
+.ends
+.endl slow
+"""
+    circuit = """ V1 a 0 PWL(0 0
++1u 1
++ 2u 0)
+X1 a 0
++ cell load=1k
+.lib part.lib
++ slow
+.tran
++ to=2u
+.measure sample v(a)
++ at=1u"""
+    for eol in ("\n", "\r\n"):
+        package.write_bytes(part.replace("\n", eol).encode())
+        v, r = run(binary, deck, circuit.replace("\n", eol))
+        assert v["origin"] == f"{deck}:1" and r["origin"] == f"{package}:4 in X1"
+        assert r["value"] == 1000 and r["pins"] == ["a", "0"]
+    run(binary, deck, circuit.replace("to=2u", "to=2u wrong=1"), error="E_FIELD",
+        detail=f"{deck}:8")
+    run(binary, deck, circuit.replace("1u 1", " "), error="E_SYNTAX", detail=f"{deck}:2")
+    run(binary, deck, "title\n+ 1\n.op", "--legacy", error="E_SYNTAX", detail=f"{deck}:2")
+    package.write_text("* header\n  + 1\n")
+    run(binary, deck, ".include part.lib\n.op", error="E_SYNTAX", detail=f"{package}:2")
+
+
+def powers(binary, deck):
+    # SPICE PWR(-2, 3) is +8. A signed pow would reverse the source.
+    fields = """.param width=2 x*y=11
+.param scale={MAX(2*width, SQRT(16))}
+.subckt cell p base=-2
+.param gain={pWr(base, 3)}
+V1 p 0 {gain}
+R1 p 0 { 1k * PWR(base, .5) / MIN(ABS(base), 2) }
+R2 p 0 {x*y}
+D1 p 0 local
+.model local D (is={1p*PWR(base,2)})
+.ends
+X1 a cell base={-1*scale}
+X2 b cell base=-9
+V2 c 0 {2*width}
+.op
+"""
+    values = run(binary, deck, fields, "X2.base=-16")
+    assert [d.get("value") for d in values] == [64, 1000, 11, None, 4096, 2000, 11, None, 4]
+    assert [d["is"] for d in values if "is" in d] == [16e-12, 256e-12]
+    for expr in ("pwr(0,-1)", "sqrt(-4)", "pwr(1e200,2)", "max(x,1)", "foo(1)",
+                 "pwr(1,2,3)", "pwr(1)", "pwr(1,2)k", "abs("*33 + "1" + ")"*33):
+        code = "E_SYNTAX" if expr in ("pwr(1)", "pwr(1,2,3)", "pwr(1,2)k") else "E_PARAM"
+        run(binary, deck, fields.replace("pWr(base, 3)", expr), error=code)
+
+
 def check(binary, directory):
+    powers(binary, directory / "powers.cir")
+    continued(binary, directory)
     deck = directory / "top.cir"
     load = directory / "my load.inc"
     load.write_text("RA In a {res}\nRB in b {res}\n")

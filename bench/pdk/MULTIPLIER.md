@@ -46,7 +46,23 @@ python3 bench/pdk/multiplier.py tran --width 2 --controls trial \
 
 Reports and emitted decks require new filenames. Keep them outside Git.
 Use `--width 3` for an intermediate topology. Use `--timeout` to change
-the 600 s limit per child process.
+the 600 s limit per child process. On builds with selectable integration,
+`--method bdf` or `--method sdirk2` requests that method in each transient
+deck and checks it in the returned statistics. Omit it to test the build
+default, including on older executables.
+
+Use `--width 8` to drive 64 ANDs and 56 full adders with 112 inverters
+(1,952 transistors). The default transition becomes 127 × 255 → 128 × 255,
+so all 16 product pins must represent 32,385 before launch and 32,640
+at the end. A full DC census at this width runs 65,536 cold starts.
+To check one word and then the powered carry path, run
+
+```sh
+python3 bench/pdk/multiplier.py dc --width 8 --a 127 --b 255 --report "$run/dc8.jsonl"
+python3 bench/pdk/multiplier.py tran --width 8 --power-up --controls trial \
+    --ngspice "$NGSPICE" --cache "$work/models" --report "$run/ramp8.jsonl"
+```
+
 
 ## Read the result
 

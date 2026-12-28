@@ -350,7 +350,7 @@ bool repeated(const Circuit& c, Circuit& reduced) {
 } // namespace
 
 bool quotient(const Circuit& c, Circuit& reduced) {
-    if (c.opt.analysis != Analysis::Tran || c.prebias || has_device_current(c)) return false;
+    if (c.opt.analysis != Analysis::Tran || c.prebias || !c.nodeset.empty() || has_device_current(c)) return false;
     if (c.devices.size() > std::numeric_limits<int>::max() / 2) return false;
     for (const auto& d : c.devices) {
         if (d.kind == Kind::K) return false; // grouping uses electrical pins only

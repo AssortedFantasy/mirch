@@ -34,6 +34,7 @@ struct NoiseRequest {
     bool case_sensitive_names = false;
     // Ordered pairs of selected observations. Sxy = E[X conjugate(Y)].
     vector<std::pair<string,string>> cross;
+    std::optional<double> reference_hz; // band RMS scaled to a tone at this frequency
     string key(const string&) const;
 };
 struct NoisePoint {
@@ -48,6 +49,9 @@ struct NoiseTrace {
     vector<NoisePoint> points;
     string output_integration, input_integration;
     std::optional<double> output_rms, input_rms; // band only, input requires gain everywhere
+    double reference_gain = 0; // magnitude, in output units per input unit
+    std::optional<double> reference_input_rms;
+    string reference_status;
 };
 struct NoiseCross {
     size_t first, second;   // indices of traces in the same report
@@ -61,6 +65,7 @@ struct NoiseReport {
     vector<string> sources;
     vector<NoiseTrace> traces;
     vector<NoiseCross> cross;
+    std::optional<double> reference_hz;
     Stability stability;
 };
 
