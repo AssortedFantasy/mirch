@@ -47,6 +47,11 @@ quit
         commands = []
         for i, circuit in enumerate(variants):
             path = f"amp{i}.cir"
+            if kind == "grid":
+                grid = "lin 1 1 1" if case == "cold" else "dec 50 1 1G"
+                Path(path).write_text(circuit.replace(".ac freq={f}", ".ac " + grid))
+                commands.append(f"{i} {path}\n")
+                continue
             Path(path).write_text(circuit)
             for j, hz in enumerate(points):
                 source = path if not reuse or j == 0 else "-"
@@ -57,12 +62,21 @@ quit
             row = json.loads(line)
             if row["case"] != str(i) or row["status"] != "ok":
                 raise ValueError(f"bad response at {i}: {row}")
-            gain, phase = (row["results"][k] for k in ("gain", "phase"))
-            if gain["unit"] != "V" or phase["unit"] != "deg":
-                raise ValueError(f"wrong unit at {i}: {row}")
-            results.append((points[i % len(points)], gain["value"], phase["value"]))
-            newton.append(row["stats"]["newton"])
-            reused += row["stats"]["elaboration"] == "frequency"
+            if kind == "grid":
+                samples = row["sweep"]["points"]
+                if row["stats"]["linearizations"] != 1 or len(samples) != len(points):
+                    raise ValueError(f"bad grid length or linearization count at {i}")
+                reused += len(samples)-1
+            else:
+                samples = [dict(value=points[i % len(points)], results=row["results"],
+                                newton=row["stats"]["newton"])]
+                reused += row["stats"]["elaboration"] == "frequency"
+            for point in samples:
+                gain, phase = (point["results"][k] for k in ("gain", "phase"))
+                if gain["unit"] != "V" or phase["unit"] != "deg":
+                    raise ValueError(f"wrong unit at {i}: {point}")
+                results.append((point["value"], gain["value"], phase["value"]))
+                newton.append(point["newton"])
     elapsed = time.perf_counter_ns() - start
     if len(results) != len(variants) * len(points):
         raise ValueError(f"{kind} returned {len(results)} points")
@@ -100,7 +114,7 @@ def main():
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
-    engines = dict(ngspice=ngspice_executable(parser, args.ngspice), fresh=args.mirch, reuse=args.mirch)
+    engines = dict(ngspice=ngspice_executable(parser, args.ngspice), fresh=args.mirch, reuse=args.mirch, grid=args.mirch)
     if args.baseline:
         engines["baseline"] = args.baseline
     hashes = {k: hashlib.sha256(p.read_bytes()).hexdigest() for k, p in engines.items()}
@@ -124,7 +138,7 @@ def main():
         for kind, rows in runs.items():
             errors = [score(r, reference) for r in rows]
             for row in rows:
-                if kind == "reuse":
+                if kind in ("reuse", "grid"):
                     expected = 0 if case == "cold" else 450 * (3 if case == "topology" else 1)
                     if row["reused"] != expected or sum(n == 0 for n in row["newton"]) != expected:
                         raise ValueError(f"wrong reuse count for {case}: expected {expected}")

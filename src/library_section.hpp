@@ -58,8 +58,14 @@ inline View select_section(const File& file, const string& wanted, int& number) 
             }
         } else if (op == ".endl") {
             if (active.empty()) error("unmatched .endl");
-            if (!in.empty() && (lower(in.word()) != active || !in.empty()))
-                error("expected .endl " + active);
+            if (!in.empty()) {
+                // The GF180 deck ends an unrelated .lib dio with .endl diode.
+                // Its label cannot change the extent of our selected body.
+                // Still reject a bad close of (or claiming) this selection.
+                auto label = lower(in.name());
+                if (!in.empty() || (label != active && (active == wanted || label == wanted)))
+                    error("expected .endl " + active);
+            }
             if (active == wanted)
                 selected = View(file.contents).substr(start, head.data() - file.contents.data() - start);
             active.clear();

@@ -8,7 +8,7 @@ from math import isfinite
 from typing import Callable
 
 from . import Answer, ask_many
-from ._worker import FrozenInputs, validate_reply
+from ._worker import FrozenInputs, modules, validate_reply
 
 
 def _number(value):
@@ -37,8 +37,6 @@ class _Point:
         if not row or row["solve"] != "ok":
             status = "pending" if not row else row["error"]["code"]
             raise _Unavailable(request, probe, status)
-        if "sweep" in row:
-            raise ValueError("A scalar comparison cannot select a .dc point. Use answer.sweep(unit).")
         return row["results"][probe]
 
     def value(self, request, probe, unit):
@@ -127,7 +125,8 @@ def _read(item, case, args, evidence):
                 or record["request"]["reuse"] is not True
                 or record["request"]["path"] not in ("-", record["inputs"][0]["path"])):
             raise ValueError(f"Unexpected study binding at {case}")
-        identity = dict(build=record["build"]["sha256"], module=record.get("osdi", {}).get("sha256"),
+        hashes = [h for _, h in modules(record)]
+        identity = dict(build=record["build"]["sha256"], module=hashes[0] if len(hashes) == 1 else hashes or None,
                         strategy=record["request"]["strategy"],
                         dialect=record["request"]["dialect"])
         if evidence["identity"] is None:
@@ -142,6 +141,8 @@ def _read(item, case, args, evidence):
         raise ValueError(f"Inconsistent status for {case}")
     if reply["solve"] != "ok":
         return dict(status=item["status"], error=reply["error"])
+    if "sweep" in reply:
+        raise ValueError("A scalar comparison cannot select a sweep point. Use answer.sweep(unit).")
     if item["status"] == "incomplete":
         missing = {k: v["status"] for k, v in reply["results"].items() if v["status"] != "ok"}
         return dict(status="incomplete", missing=missing)
@@ -171,7 +172,10 @@ def _evaluate(rows, checks, issues):
 class Comparison:
     """One set of requirements for candidate edits under every named condition."""
 
-    def __init__(self, candidates, conditions, requests, checks, *, revision=""):
+    def __init__(self, candidates, conditions, requests, checks, *, revision="", jobs=1):
+        if type(jobs) is not int or not 1 <= jobs <= 128:
+            raise ValueError("Expected jobs from 1 to 128")
+        self._jobs = jobs
         for group in (candidates, conditions, requests, checks):
             if not group or any(not name or "/" in name or any(c.isspace() for c in name)
                                 for name in group):
@@ -212,8 +216,8 @@ class Comparison:
             args = ["--experiment", experiment] if experiment else []
             yield [case, *args, *(f"{k}={v}" for k, v in edits.items())]
 
-    def live(self, base, *, jobs=1, chunk_size=32):
-        """Ask in bounded batches using an unedited study opened with record=True."""
+    def live(self, base, *, jobs=None, chunk_size=32):
+        """Use an unedited record=True study. Override the plan's worker count with jobs."""
         def designs():
             for _, experiment, edits in self._cases():
                 design = base.experiment(experiment) if experiment else base
@@ -221,9 +225,9 @@ class Comparison:
                     design = design.edit(key, value)
                 yield design
 
-        if base.edits or base._experiment:
+        if base.edits or base._experiment or base._analysis or base._seed is not None:
             raise ValueError("Use a fresh base and specify all edits and experiments in the plan")
-        responses = ask_many(designs(), jobs=jobs, chunk_size=chunk_size)
+        responses = ask_many(designs(), jobs=self._jobs if jobs is None else jobs, chunk_size=chunk_size)
         rows = (dict(case=case, args=args, status=answer.row["status"],
                      reply=dict(answer.row, case=case))
                 for (case, *args), answer in zip(self.plan(), responses, strict=True))

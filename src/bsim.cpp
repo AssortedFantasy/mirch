@@ -214,9 +214,11 @@ void prepare_bsim(Circuit& c, BsimWorkspace* workspace) {
 }
 
 void bind_bsim(std::shared_ptr<BsimTeam>& team, const Device& d,
-               const Vec& x, const System& s, size_t df, size_t dq) {
+               const Vec& x, const System& s, size_t df, size_t dq,
+               const CompactPrediction& prediction) {
     if (!team) team = std::make_shared<BsimTeam>();
     auto& t = team->tasks.emplace_back();
+    t.prediction = &prediction;
     t.handle = d.bsim;
     t.pins(d, 0, d.bsim_start, d.bsim_count);
     t.pmos = d.kind == Kind::PMOS;
@@ -228,17 +230,25 @@ void bind_bsim(std::shared_ptr<BsimTeam>& team, const Device& d,
     double v[MIRCH_BSIM_MAX];
     for (int j = 0; j < t.n; ++j) v[j] = get(x,t.node[j]);
     // The stamp just filled this cache slot at exactly x. Snapshot
-    // terminal charges for roundoff diagnostics. Matrix support and
-    // destinations are independent of bias.
+    // the tangent origin and terminal charges for roundoff diagnostics.
     const auto* e = mirch_bsim4_load(t.handle.get(), v);
     if (!e) load_error(d);
     std::copy_n(e->q, t.n, t.q);
+    std::copy_n(e->i, t.n, t.i);
+    std::copy_n(v, t.n, t.bias);
+    t.charge_ready = true;
     t.bind(d, team->pairs, e->columns, s, df, dq);
 }
 
 void start_bsim(BsimTeam& team, const Circuit& c) { team.start(c); }
 
 void evaluate_bsim(BsimTeam& team, const Vec& x, System& s) { team.run(x,s); }
+
+long long DevicePlan::bsim_predictions() const {
+    long long count = 0;
+    if (bsim) for (const auto& task : bsim->tasks) count += task.predicted;
+    return count;
+}
 
 // BSIM forms a terminal charge by conservation, for example
 // qs = -(qg + qb + qd). Its magnitude alone cannot bound the

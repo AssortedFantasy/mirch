@@ -1,28 +1,37 @@
-"""Read only inputs named by the caller. Never run a simulator."""
+"""Inspect ngspice input without executing commands or running a simulator."""
 import argparse
 from dataclasses import asdict
 import json
 from pathlib import Path
 import sys
 
-from . import plan
+from . import _plan
+from .files import DirectoryIncludes
+from .source import Includes
 
 
-def describe(project):
+def describe(project, follow_includes):
     if project.library:
         print(f"{project.status.upper()}  Library definitions. No analysis requested.")
     else:
         print(f"{project.status.upper()}  First line consumed as title  {ascii(project.title)}")
-    print("Only caller-supplied inputs read. No commands executed, no dependency lookup.")
+    if follow_includes:
+        print("Relative includes enabled within the deck directory. No commands executed.")
+    else:
+        print("Only caller-supplied inputs read. No commands executed, no dependency lookup.")
     for job in project.jobs:
         print(f"  {job.id}  line {job.line}  .{job.analysis}  {job.status}")
     for row in project.statements:
-        span = row.location() + (f"-{row.end_line}" if row.line != row.end_line else "")
+        span = ascii(row.location())[1:-1] + (f"-{row.end_line}" if row.line != row.end_line else "")
         print(f"{span:>6}  {row.scope:<10} {row.status:<10} {ascii(row.text)}")
         if row.detail:
             print(" " * 30 + ascii(row.detail)[1:-1])
     for issue in project.issues:
-        print("  " + issue)
+        print("  " + ascii(issue)[1:-1])
+    shown = {row.detail for row in project.statements}
+    for warning in project.warnings:
+        if warning not in shown:
+            print("  Warning: " + ascii(warning)[1:-1])
     if project.status == "ready":
         if project.library:
             print("Use --emit LIB to inspect the native definitions. Supply a separate circuit and analysis.")
@@ -39,37 +48,51 @@ def describe(project):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("deck", help="ngspice file with title on line 1, or - for standard input")
     parser.add_argument("--library", action="store_true", default=None,
                         help="read definitions starting on line 1, without an analysis or title")
     parser.add_argument("--include", action="append", default=[], metavar="NAME=FILE",
                         help="supply FILE once for an exact .include NAME, no directory search")
+    parser.add_argument("--follow-includes", action="store_true",
+                        help="read trusted relative .include or .inc files under the deck directory")
+    parser.add_argument("--strip-control", action="store_true",
+                        help="omit complete .control blocks, including their edits, runs and outputs")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--text", action="store_true", help="print the inventory as text (default)")
     mode.add_argument("--json", action="store_true", help="print the complete inventory as JSON")
     mode.add_argument("--emit", metavar="JOB", help="write one ready job or LIB for native definitions to stdout")
     args = parser.parse_args()
+    if args.follow_includes and args.deck == "-":
+        parser.error("--follow-includes needs a deck path. Use --include NAME=FILE with standard input.")
     try:
         text = sys.stdin.read() if args.deck == "-" else Path(args.deck).read_text(encoding="utf-8")
-        includes = {}
+        includes, paths = {}, {}
         for binding in args.include:
             name, sep, path = binding.partition("=")
             if not name or not sep or not path or name in includes:
                 parser.error("expected a distinct --include NAME=FILE")
             includes[name] = Path(path).read_text(encoding="utf-8")
-        project = plan(text, library=True if args.emit == "LIB" else args.library, includes=includes)
+            if args.follow_includes:
+                paths[name] = Path(path).resolve(strict=True)
+        inputs = (DirectoryIncludes(Path(args.deck), includes, paths) if args.follow_includes
+                  else Includes(includes))
+        project = _plan(text, True if args.emit == "LIB" else args.library, inputs, args.strip_control)
     except (OSError, UnicodeError) as exc:
         parser.error(ascii(str(exc))[1:-1])
     if args.json:
         print(json.dumps(asdict(project), ensure_ascii=True))
     elif args.emit is not None:
         try:
-            sys.stdout.write(project.native(args.emit))
+            native = project.native(args.emit)
         except ValueError as exc:
             print("No deck emitted. " + ascii(str(exc))[1:-1], file=sys.stderr)
             return 1
+        for warning in project.warnings:
+            print("Warning: " + ascii(warning)[1:-1], file=sys.stderr)
+        sys.stdout.write(native)
     else:
-        describe(project)
+        describe(project, args.follow_includes)
     return 0 if project.status == "ready" else 1
 
 

@@ -1,3 +1,4 @@
+#include "junction_diode.hpp"
 #include "mi_experiment.hpp"
 #include "mi_net_hint.hpp"
 #include "mi_derived.hpp"
@@ -59,6 +60,7 @@ struct Binder {
     Prebias prebias;
     vector<Prebias::Clamp> nodeset;
     mutable ExperimentLinks links;
+    std::map<string,size_t> events;
 
     explicit Binder(const Design& d) : design(d) {}
 
@@ -159,11 +161,24 @@ struct Binder {
             if (auto e = field(call, "start")) prepare_nodeset(*e);
             opt.analysis = Analysis::Op;
         } else if (call.text == "ac") {
-            check(call, 0, {"freq", "temperature", "start"});
+            check(call, 0, {"freq", "band", "temperature", "start"});
             if (auto e = field(call, "start")) prepare_nodeset(*e);
             opt.analysis = Analysis::AC;
-            opt.freq = positive(required(call, "freq"), frequency_dim, "freq",
-                                ExperimentUse::Frequency, trajectory);
+            if (auto band = field(call, "band")) {
+                if (field(call,"freq") || band->kind != ExprKind::Call ||
+                    (band->text != "dec" && band->text != "oct" && band->text != "lin"))
+                    fail(band->source, "E_ARGUMENT", "Choose ac(freq=...) or ac(band=dec(N, low, high)), oct or lin");
+                check(*band,3);
+                auto n = count(band->args[0].expr,"AC spacing");
+                auto lo = positive(band->args[1].expr,frequency_dim,"AC start");
+                auto hi = positive(band->args[2].expr,frequency_dim,"AC stop");
+                try { opt.band = AcBand::make(band->text,n,lo,hi); }
+                catch (const Error& e) { throw Error(e.code,band->source.location()+" "+e.what()); }
+                opt.freq = lo;
+            } else {
+                opt.freq = positive(required(call, "freq"), frequency_dim, "freq",
+                                    ExperimentUse::Frequency, trajectory);
+            }
         } else if (call.text == "hb") {
             harmonic_balance(call);
         } else if (call.text == "tran") {
@@ -172,9 +187,8 @@ struct Binder {
             opt.stop = positive(required(call, "stop"), time_dim, "stop");
             prepare(required(call, "start"));
             if (auto e = field(call, "method")) {
-                if (e->kind != ExprKind::Name || (e->text != "bdf" && e->text != "auto"))
-                    fail(e->source, "E_OPTION", "Choose method=bdf or method=auto");
-                opt.bdf = e->text == "bdf";
+                if (e->kind != ExprKind::Name || !parse_method(e->text, opt.method))
+                    fail(e->source, "E_OPTION", "Choose method=auto, sdirk2, bdf or trap");
             }
             if (auto e = field(call, "maxstep")) opt.maxstep = positive(*e, time_dim, "maxstep");
             if (auto e = field(call, "maxsteps")) opt.maxsteps = count(*e, "maxsteps");
@@ -195,6 +209,7 @@ struct Binder {
         }
         for (const auto& d : design.circuit.devices) {
             if (d.kind == Kind::D) validate_diode(d, opt.temp_c);
+            if (junction_diode(d)) validate_junction(d,d.physics->params,opt.temp_c+273.15);
             if (d.kind == Kind::V || d.kind == Kind::I) check_drive(d);
             if (d.kind == Kind::T && (opt.given || prebias))
                 fail(call.source, "E_ANALYSIS", d.name + " requires start=dc for a transmission line transient");
@@ -351,12 +366,13 @@ struct Binder {
     void crossings(Query& q, const Expr& e) const {
         if (e.kind != ExprKind::Call || e.text != "crossings")
             fail(e.source, "E_MEASURE", "Select an event from crossings(signal, rising=... or falling=...)");
-        check(e, 1, {"rising", "falling", "from", "to"});
+        check(e, 1, {"rising", "falling", "either", "from", "to"});
         probe(q, e.args[0].expr);
-        auto up = field(e, "rising"), down = field(e, "falling");
-        if ((up != nullptr) == (down != nullptr)) fail(e.source, "E_MEASURE", "Choose exactly one rising= or falling= threshold");
-        q.metric = up ? Metric::Rise : Metric::Fall;
-        q.level = number(up ? *up : *down, q.current ? current_dim : voltage_dim,
+        auto up = field(e, "rising"), down = field(e, "falling"), either = field(e, "either");
+        if (bool(up) + bool(down) + bool(either) != 1)
+            fail(e.source, "E_MEASURE", "Choose one rising=, falling= or either= threshold");
+        q.metric = up ? Metric::Rise : down ? Metric::Fall : Metric::Cross;
+        q.level = number(up ? *up : down ? *down : *either, q.current ? current_dim : voltage_dim,
                          "crossing threshold", ExperimentUse::Threshold, q.name);
         window(q, e);
     }
@@ -410,20 +426,36 @@ struct Binder {
             window(q,e);
             if (q.from == q.to)
                 fail(e.source, "E_WINDOW", "settled requires a window of positive duration");
-        } else if (e.kind == ExprKind::Call && e.text == "at") {
+        } else if (e.kind == ExprKind::Call && (e.text == "at" || e.text == "deriv")) {
+            if (auto when = field(e, "when")) {
+                check(e, 1, {"when"});
+                probe(q, e.args[0].expr);
+                auto event = events.find(when->text);
+                if (when->kind != ExprKind::Name || event == events.end())
+                    fail(when->source, "E_MEASURE", "when= needs a previously named crossing");
+                q.when = event->second;
+                q.metric = e.text == "at" ? Metric::Find : Metric::Deriv;
+                return q;
+            }
             check(e, 2);
             probe(q, e.args[0].expr);
+            if (e.text == "deriv") q.metric = Metric::Deriv;
             q.at = number(e.args[1].expr, time_dim, "sample time", ExperimentUse::Sample, q.name);
             if (q.at < 0 || q.at > opt.stop)
                 fail(e.args[1].source, "E_WINDOW", "Sample outside [0s, " + trajectory + ".stop]");
         } else if (e.kind == ExprKind::Call &&
-                   (e.text == "min" || e.text == "max" || e.text == "integral")) {
+                   (e.text == "min" || e.text == "max" || e.text == "integral" ||
+                    e.text == "avg" || e.text == "rms" || e.text == "pp")) {
             check(e, 1, {"from", "to"});
             probe(q, e.args[0].expr);
-            q.metric = e.text == "min" ? Metric::Min : e.text == "max" ? Metric::Max : Metric::Integral;
+            q.metric = e.text == "min" ? Metric::Min : e.text == "max" ? Metric::Max :
+                       e.text == "avg" ? Metric::Avg : e.text == "rms" ? Metric::Rms :
+                       e.text == "pp" ? Metric::PeakToPeak : Metric::Integral;
             window(q, e);
+            if ((q.metric == Metric::Avg || q.metric == Metric::Rms) && q.from == q.to)
+                fail(e.source, "E_WINDOW", "avg and rms need a positive duration");
         } else {
-            fail(e.source, "E_MEASURE", "Select at, min, max, integral, settled, crossings(...).first or nth(crossings(...), n)");
+            fail(e.source, "E_MEASURE", "Select at, deriv, min, max, avg, rms, pp, integral, settled, crossings(...).first or nth(crossings(...), n)");
         }
         return q;
     }
@@ -441,7 +473,14 @@ void bind_experiment(const Program& program, Design& design) {
     for (const auto& named : program.top.queries) {
         if (!names.insert(named.name).second)
             fail(named.source, "E_DUPLICATE", "Repeated result or trajectory name " + named.name);
-        if (!derived_observation(named.expr)) queries.push_back(b.observation(named));
+        if (derived_observation(named.expr)) continue;
+        queries.push_back(b.observation(named));
+        auto& q = queries.back();
+        if (q.crossing()) b.events.emplace(q.name,queries.size()-1);
+        if (q.when >= 0) {
+            q.from = queries.at(q.when).from;
+            q.to = queries.at(q.when).to;
+        }
     }
     auto derived = bind_derived(program, design, queries, b.opt.analysis);
     // Commit only once every binding has passed. Rebinding never inherits

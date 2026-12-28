@@ -276,7 +276,7 @@ def main(argv=None):
     boss.add_options(parser)
     args = parser.parse_args(argv)
     if args.boss is None and (args.process or args.tl072 or args.method or args.control or
-                              args.full or args.jobs is not None):
+                              args.full or args.jobs is not None or args.max_wall):
         parser.error("workflow options require --boss")
     try:
         code, build = command(args.mirch, "--version", "--json")

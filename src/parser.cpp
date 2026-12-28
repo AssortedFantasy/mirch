@@ -1,3 +1,4 @@
+#include "junction_diode.hpp"
 #include "vswitch.hpp"
 #include "stamp.hpp"
 #include "bipolar_input.hpp"
@@ -9,7 +10,9 @@
 #include "osdi_input.hpp"
 #endif
 #include "deck_source.hpp"
+#include "dc_grid.hpp"
 #include "library_section.hpp"
+#include "conditional.hpp"
 #include "hierarchy.hpp"
 #include "affine_source.hpp"
 #include "parameter_arithmetic.hpp"
@@ -22,9 +25,13 @@
 #include "native_measure.hpp"
 #include "prepared.hpp"
 #include "probe.hpp"
+#include "sine.hpp"
 #include "rf/tone.hpp"
 #include "temperature.hpp"
 #include "thermal_input.hpp"
+#include "passive_input.hpp"
+#include "native_transient.hpp"
+#include "storage.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -39,7 +46,7 @@
 
 namespace mirch {
 
-double DCSweep::at(int index) const {
+double DCAxis::at(int index) const {
     if (!index) return start;
     if (index == count-1) return stop;
     return std::fma(index,step,start);
@@ -58,35 +65,59 @@ struct Param {
     vector<ParamSite> sites{};
 };
 
-struct Deck {
-    enum class Purpose { Simulation, Models };
+struct Elements {
+    bool hierarchy = false;
+    vector<Line> models, bin_rules, devices;
+    vector<Group> groups;
+
+    void classify(Cursor in) {
+        if (in.text.front() == 'x' || in.text.front() == 'X' || affine_source(in)) hierarchy = true;
+    }
+};
+
+struct Deck : Elements {
+    enum class Purpose { Simulation, Models, Mixed, Components };
     bool legacy;
     Purpose purpose;
-    bool hierarchy = false;
+    bool conditional = false, global_choices = false;
     // Keep stable buffers for forward references. Only the resolved circuit
     // escapes parse(), so a batch case never depends on a previous deck.
     std::deque<File> files;
     std::deque<string> continued;
-    vector<Line> analyses, models, bin_rules, devices, queries, cascades, temperatures, prebias, nodesets;
-    using Group = input::Group;
-    vector<Group> groups;
+    vector<Line> analyses, queries, cascades, temperatures, prebias, nodesets;
+    vector<Line> options, initial_conditions;
     Map<Param> params;
+    Functions functions;
     std::unordered_set<string> includes;
 
     Deck(const string& path, bool legacy, Purpose purpose = Purpose::Simulation,
          const string& section = {}, const Deck* snapshot = nullptr)
         : legacy(legacy), purpose(purpose) {
-        if (purpose == Purpose::Models && path == "-")
+        if (purpose != Purpose::Simulation && path == "-")
             fail("model imports require an explicit file", "E_LIBRARY");
         load(path, 0, {}, section, snapshot);
-        if (purpose == Purpose::Models) {
-            if (models.empty()) fail(path + " contains no .model declarations", "E_LIBRARY");
+        if (purpose == Purpose::Components) {
+            if (devices.empty()) fail(path + " contains no .subckt declarations", "E_LIBRARY");
+            return;
+        }
+        if (purpose == Purpose::Models || purpose == Purpose::Mixed) {
+            if (models.empty() && !global_choices) fail(path + " contains no .model declarations", "E_LIBRARY");
             return;
         }
         if (devices.empty() && cascades.empty()) fail(path + " has no devices", "E_DECK");
         if (analyses.empty()) fail(path + " requires .tran, .ac, .hb, .op or .dc", "E_ANALYSIS");
         if (analyses.size() != 1)
             fail(analyses[1].origin() + " expected one analysis per deck", "E_ANALYSIS");
+    }
+
+    static void declare(Map<Param>& params, Line line, Cursor& in) {
+        Fields fields(in);
+        if (fields.items.empty()) fail("expected .param NAME=VALUE");
+        for (auto& [name, value] : fields.items) {
+            if (name.find('.') != string::npos) fail("parameter names cannot contain '.'");
+            if (!params.emplace(name, Param{line, value}).second)
+                fail("duplicate parameter " + name, "E_DUPLICATE");
+        }
     }
 
     // Keep original bytes for snapshot validation. Diagnostics point at
@@ -98,6 +129,8 @@ struct Deck {
             Cursor part{physical_line(tail)};
             ++number;
             part.require('+');
+            // Some foundry headers carry an empty continuation after the pins.
+            if (part.empty() && (purpose == Purpose::Components || purpose == Purpose::Mixed)) continue;
             if (part.empty())
                 fail(line.file->path + ":" + std::to_string(number) +
                      " empty continuation" + line.file->parent);
@@ -118,6 +151,7 @@ struct Deck {
         if (!includes.insert(identity).second)
             fail("recursive include of " + key + (section.empty() ? "" : " section " + section), "E_INCLUDE");
         File& file = files.emplace_back(path.string(), string{}, std::move(parent));
+        file.native_root = !depth && !legacy && purpose == Purpose::Simulation;
         if (snapshot) {
             const auto& saved = snapshot->files;
             auto i = std::find_if(saved.begin(), saved.end(), [&](const File& item) {
@@ -142,9 +176,12 @@ struct Deck {
 
         int number = 0;
         bool ended = false, parallel = false;
+        Branches branches;
         // An include inherits the surrounding definition but must balance
         // all of its own delimiters before returning to the including file.
         int nesting = enclosing;
+        int header = 0;
+        const bool library = purpose == Purpose::Components || purpose == Purpose::Mixed;
         View tail = section.empty() ? View(file.contents) : select_section(file, section, number);
         while (!tail.empty()) {
             Cursor start{physical_line(tail)};
@@ -159,30 +196,63 @@ struct Deck {
                 if (ended) fail("content after .end");
                 if (in.text.find('\0') != View::npos) fail("embedded null byte");
                 if (in.text.front() != '.') {
+                    if (library && !nesting)
+                        fail("a library cannot contain top-level instances", "E_LIBRARY");
                     if (purpose == Purpose::Models)
                         fail("a model library cannot contain circuit instances", "E_LIBRARY");
-                    if (in.text.front() == 'x' || in.text.front() == 'X' || affine_source(in)) hierarchy = true;
+                    if (!branches.open()) classify(in);
                     devices.push_back(line);
                 } else {
                     auto keyword = lower(in.word());
                     // Include recursion uses this same mode. Never read a circuit
                     // as a library by discarding its devices or analyses.
-                    if (purpose == Purpose::Models && keyword != ".param" && keyword != ".model" &&
+                    if (purpose == Purpose::Models && keyword != ".param" && keyword != ".func" && keyword != ".model" &&
                         keyword != ".bins" && keyword != ".include" && keyword != ".lib" && keyword != ".end" && keyword != ".control")
                         fail("a model library cannot contain " + keyword +
-                             ". Use .model, .bins, .param, .lib and .include declarations", "E_LIBRARY");
+                             ". Use .model, .bins, .param, .func, .lib and .include declarations", "E_LIBRARY");
+                    if (Branches::directive(keyword)) {
+                        if (library && nesting)
+                            fail("conditional topology inside a checked component is unsupported", "E_LIBRARY");
+                        if (parallel) fail("only device lines allowed in .parallel", "E_PARALLEL");
+                        branches.advance(line, keyword, in, nesting, [](View) { return 0; });
+                        conditional = true;
+                        if (!nesting) global_choices = true;
+                        devices.push_back(line);
+                        return;
+                    }
+                    if (branches.open()) {
+                        if (keyword == ".ends" && branches.inside(nesting)) branches.finish();
+                        if (keyword == ".subckt" && nesting && branches.inside(nesting))
+                            fail("move private .subckt definitions outside .if", "E_CONDITIONAL");
+                        if (!nesting && (keyword == ".param" || keyword == ".model" || keyword == ".bins")) {
+                            devices.push_back(line);
+                            in.text = {};
+                            return;
+                        }
+                        if (keyword != ".subckt" && keyword != ".ends" &&
+                            keyword != ".param" && keyword != ".model")
+                            fail(keyword + " is unsupported inside .if", "E_CONDITIONAL");
+                    }
                     bool include = keyword == ".include" || keyword == ".lib";
+                    // Checked wrapper expressions currently bind built-ins only.
+                    // A library function could shadow one and silently change a value.
+                    if (library && !include && keyword != ".param" &&
+                        (keyword != ".func" || nesting || purpose == Purpose::Components) &&
+                        keyword != ".model" && keyword != ".bins" && keyword != ".subckt" &&
+                        keyword != ".ends" && keyword != ".end" && keyword != ".control")
+                        fail("a library cannot contain " + keyword, "E_LIBRARY");
                     if ((nesting && !include) || keyword == ".subckt" || keyword == ".ends") {
                         if (parallel) fail("definitions cannot be inside .parallel", "E_PARALLEL");
                         if (keyword == ".subckt") {
+                            if (nesting == enclosing) header = line.line;
                             if (++nesting > 64) fail(".subckt nesting exceeds 64 levels", "E_SUBCKT");
                         } else if (keyword == ".ends") {
                             if (nesting == enclosing) fail("unmatched .ends in this file", "E_SUBCKT");
                             --nesting;
-                        } else if (keyword != ".param" && keyword != ".model") {
+                        } else if (keyword != ".param" && keyword != ".func" && keyword != ".model") {
                             fail(keyword + " is unsupported within .subckt", "E_SUBCKT");
                         }
-                        hierarchy = true;
+                        if (!branches.open()) hierarchy = true;
                         devices.push_back(line);
                         in.text = {};
                         return;
@@ -199,14 +269,11 @@ struct Deck {
                     if (keyword == ".parallel") {
                         groups.push_back({line, devices.size(), 0});
                         parallel = true;
+                    } else if (keyword == ".func") {
+                        declare_function(functions, line, in);
+                        return;
                     } else if (keyword == ".param") {
-                        Fields fields(in);
-                        if (fields.items.empty()) fail("expected .param NAME=VALUE");
-                        for (auto& [name, value] : fields.items) {
-                            if (name.find('.') != string::npos) fail("parameter names cannot contain '.'");
-                            if (!params.emplace(name, Param{line, value}).second)
-                                fail("duplicate parameter " + name, "E_DUPLICATE");
-                        }
+                        declare(params, line, in);
                         return;
                     } else if (include) {
                         View target = reference_path(in);
@@ -225,6 +292,8 @@ struct Deck {
                     } else if (keyword == ".end") { ended = true; return; }
                     else if (keyword == ".model") models.push_back(line);
                     else if (keyword == ".bins") bin_rules.push_back(line);
+                    else if (keyword == ".option" || keyword == ".options") options.push_back(line);
+                    else if (keyword == ".ic") initial_conditions.push_back(line);
                     else if (keyword == ".nodeset") nodesets.push_back(line);
                     else if (keyword == ".prebias") {
                         if (!prebias.empty()) fail("duplicate .prebias", "E_DUPLICATE");
@@ -234,7 +303,7 @@ struct Deck {
                         if (!temperatures.empty()) fail("duplicate .temp", "E_DUPLICATE");
                         temperatures.push_back(line);
                     }
-                    else if (keyword == ".measure") queries.push_back(line);
+                    else if (keyword == ".measure" || keyword == ".meas") queries.push_back(line);
                     else if (keyword == ".cascade" || keyword == ".tap" || keyword == ".edit")
                         cascades.push_back(line);
                     else if (keyword == ".tran" || keyword == ".ac" || keyword == ".hb" || keyword == ".op" || keyword == ".dc")
@@ -247,6 +316,9 @@ struct Deck {
                 in.text = {};
             });
         }
+        branches.finish();
+        if (nesting != enclosing && purpose == Purpose::Mixed)
+            fail(file.path + ":" + std::to_string(header) + " missing .ends" + file.parent,"E_LIBRARY");
         if (nesting != enclosing) fail(file.path + " missing .ends", "E_SUBCKT");
         if (parallel) fail(groups.back().header.origin() + " missing .endparallel", "E_PARALLEL");
         includes.erase(identity);
@@ -309,7 +381,7 @@ struct Observations {
             fail("duplicate measurement " + name, "E_DUPLICATE");
     }
 
-    void query(Cursor& in, Query& q) {
+    void query(Cursor& in, Query& q, View prefix, int when) {
         auto type = lower(in.word());
         in.require('(');
         auto pin = in.name();
@@ -372,27 +444,43 @@ struct Observations {
             return;
         }
 
-        Cursor start = in;
-        auto mode = lower(in.word());
-        if (mode == "min") q.metric = Metric::Min;
-        else if (mode == "max") q.metric = Metric::Max;
-        else if (mode == "integral") q.metric = Metric::Integral;
-        else if (mode == "settled") q.metric = Metric::Settled;
-        else in = start;
+        if (when >= 0) {
+            q.when = when;
+            q.metric = prefix == "find" ? Metric::Find : Metric::Deriv;
+            return;
+        }
+        View threshold;
+        if (prefix == "when") {
+            in.require('=');
+            threshold = in.field_value();
+        } else if (prefix.empty()) {
+            Cursor start = in;
+            auto mode = lower(in.word());
+            q.metric = mode == "settled" ? Metric::Settled : reduction(mode);
+            if (q.metric == Metric::Value) in = start;
+        } else q.metric = reduction(prefix);
         Fields fields(in);
-        if (q.metric == Metric::Value) {
+        if (q.metric == Metric::Value || q.metric == Metric::Deriv) {
             if (auto at = fields.take("at"); !at.empty()) {
+                if (!threshold.empty()) fail("WHEN cannot also specify AT", "E_MEASURE");
                 q.at = value(at);
-                if (q.at < 0 || q.at > c.opt.stop) fail("at outside simulation interval", "E_WINDOW");
+                if (q.at < c.opt.tstart || q.at > c.opt.stop)
+                    fail("at outside saved interval [TSTART, stop]", "E_WINDOW");
                 fields.finish();
                 return;
             }
-            auto rise = fields.take("rise");
-            auto fall = fields.take("fall");
-            if (rise.empty() == fall.empty()) fail("expected at, rise, fall, min, max, settled or integral");
-            q.metric = rise.empty() ? Metric::Fall : Metric::Rise;
-            q.count = count(value(rise.empty() ? fall : rise), "crossing count");
-            q.level = value(fields.take("level", true));
+            if (prefix == "find" || q.metric == Metric::Deriv)
+                fail("FIND and DERIV need AT=time or WHEN probe=level", "E_MEASURE");
+            auto rise = fields.take("rise"), fall = fields.take("fall"), cross = fields.take("cross");
+            const int directions = !rise.empty() + !fall.empty() + !cross.empty();
+            if (directions > 1) fail("choose one of rise, fall or cross", "E_MEASURE");
+            if (!directions && threshold.empty())
+                fail("expected at, rise, fall, cross, min, max, avg, rms, pp, deriv, settled or integral");
+            q.metric = !rise.empty() ? Metric::Rise : !fall.empty() ? Metric::Fall : Metric::Cross;
+            if (directions)
+                q.count = count(value(!rise.empty() ? rise : !fall.empty() ? fall : cross), "crossing count");
+            if (threshold.empty()) threshold = fields.take("val");
+            q.level = value(threshold.empty() ? fields.take("level", true) : threshold);
         }
         if (q.metric == Metric::Settled) {
             q.lower = field(fields, "lower", -infinity);
@@ -401,12 +489,14 @@ struct Observations {
                 fail("settled needs lower=, upper= or both", "E_MEASURE");
             if (q.lower >= q.upper) fail("settled requires lower < upper", "E_MEASURE");
         }
-        q.from = field(fields, "from", 0);
+        q.from = field(fields, "from", c.opt.tstart);
         q.to = field(fields, "to", c.opt.stop);
-        if (q.from < 0 || q.to < q.from || q.to > c.opt.stop)
-            fail("expected 0 <= from <= to <= stop", "E_WINDOW");
+        if (q.from < c.opt.tstart || q.to < q.from || q.to > c.opt.stop)
+            fail("expected TSTART <= from <= to <= stop", "E_WINDOW");
         if (q.metric == Metric::Settled && q.from == q.to)
             fail("settled requires a window of positive duration", "E_WINDOW");
+        if ((q.metric == Metric::Avg || q.metric == Metric::Rms) && q.from == q.to)
+            fail("AVG and RMS require a window of positive duration", "E_WINDOW");
         fields.finish();
     }
 
@@ -416,25 +506,36 @@ struct Observations {
             for (const auto& q : derived) reserve_name(q.name);
         }
         for (const auto& line : lines) line.parse([&](Cursor& in) {
-            auto [label, first, target] = measurement(in);
-            auto add = [&](string name, View body) {
+            auto m = measurement(in);
+            static constexpr View analyses[] = {"op","tran","ac","hb","dc"};
+            if (!m.analysis.empty() && m.analysis != analyses[int(c.opt.analysis)])
+                fail(".measure " + m.analysis + " does not match this analysis", "E_MEASURE");
+            if (!m.mode.empty() && c.opt.analysis != Analysis::Tran)
+                fail(m.mode + " requires .tran", "E_MEASURE");
+            auto add = [&](string name, View body, View mode, int when = -1) {
                 reserve_name(name);
                 auto& q = queries.emplace_back();
                 q.name = std::move(name);
                 Cursor probe{body};
-                query(probe, q);
+                query(probe, q, mode, when);
                 probe.finish();
-                if (!target.empty() && q.metric != Metric::Rise && q.metric != Metric::Fall)
-                    fail(q.name + " requires a rise or fall crossing", "E_MEASURE");
+                if (when >= 0) {
+                    q.from = queries.at(when).from;
+                    q.to = queries.at(when).to;
+                }
+                if (m.mode == "trig" && !q.crossing())
+                    fail(q.name + " requires a rise, fall or cross crossing", "E_MEASURE");
             };
-            string name(label);
-            if (target.empty()) return add(std::move(name), first);
-            if (c.opt.analysis != Analysis::Tran)
-                fail("trig and targ require .tran", "E_MEASURE");
-            reserve_name(name);
+            string name(m.name);
+            if (m.target.empty()) return add(std::move(name), m.first, m.mode);
             size_t i = queries.size();
-            add(name + ".trig", first);
-            add(name + ".targ", target);
+            if (m.mode != "trig") {
+                add(name + ".when", m.target, "when");
+                return add(std::move(name), m.first, m.mode, i);
+            }
+            reserve_name(name);
+            add(name + ".trig", m.first, {});
+            add(name + ".targ", m.target, {});
             string probe = "elapsed(" + queries[i].name + ", " + queries[i+1].name + ")";
             derived.push_back({std::move(name), std::move(probe), Elapsed{i, i+1}});
         });
@@ -444,17 +545,22 @@ struct Observations {
 // Keep the geometry index with its stable card addresses. Remember every
 // resolved model input so a device-only edit can skip all card parsing.
 struct CardTable {
+    statistics::Seed sample = statistics::seed;
     std::unordered_map<CardKey, std::pair<Kind, Model>, CardKeyHash> cards;
+    std::unordered_map<const Model*, PassiveGeometry> geometries;
 #ifdef MIRCH_BSIM4
     GeometryBins bins;
 #endif
     Map<std::uint64_t> inputs;
+    double nominal_temp = 27;
 };
 
 // Native decks and explicit model imports share parameter evaluation,
 // card validation and bin selection. No circuit is needed to bind a library.
 struct CardBinding {
     const Deck& deck;
+    Elements selected;
+    const Elements& elements = deck.global_choices ? selected : static_cast<const Elements&>(deck);
     bool legacy;
     size_t device_index = 0;
     Map<Param> params;
@@ -463,6 +569,8 @@ struct CardBinding {
     CardTable local;
     const CardTable* table = &local;
     bool reading_cards = false;
+    const ModelLibrary* outer = nullptr;
+    double nominal_temp = 27;
     CardBinding(const Deck& source, const Overrides& set)
         : deck(source), legacy(deck.legacy), params(deck.params) {
         for (const auto& [name, val] : set) {
@@ -481,17 +589,20 @@ struct CardBinding {
         }
     }
 
+    FunctionScope function_scope() {
+        return {deck.functions, [this](View token, int depth) { return value(token, depth); }};
+    }
+
     double value(View expr, int depth = 0, View suffix = {}) {
         if (arithmetic_token(expr, [&](const string& name) { return params.contains(name); }))
-            return arithmetic(expr, [&](View token) { return value(token, depth); }, legacy);
+            return expression(expr.substr(1, expr.size() - 2), function_scope(), legacy, depth);
         // Historical SPICE writes the same arithmetic quoted ('1e-9 + 2*x')
         // or bare (temp1=parn1) instead of the native {name} / {(...)} forms.
         // Evaluate it with the same binder, so scope and scales survive.
         if (expr.starts_with('\'')) {
             if (expr.size() < 2 || !expr.ends_with('\''))
                 fail("unterminated quoted parameter expression '" + string(expr) + "'", "E_PARAM");
-            return expression(expr.substr(1, expr.size() - 2),
-                              [&](View token) { return value(token, depth); }, legacy);
+            return expression(expr.substr(1, expr.size() - 2), function_scope(), legacy, depth);
         }
         // A bare identifier is a parameter reference only when a
         // parameter of that name is declared. An unknown bare token
@@ -507,7 +618,7 @@ struct CardBinding {
             fail("expected a complete {name} token '" + string(expr) + "'", "E_PARAM");
         } else if (!expr.starts_with('{')) {
             if (is_numeric_shaped(expr)) return literal(expr, legacy);
-            return expression(expr, [&](View token) { return value(token, depth); }, legacy);
+            return expression(expr, function_scope(), legacy, depth);
         }
         auto name = lower(expr.substr(1, expr.size() - 2));
         double number = resolve(name, depth);
@@ -526,12 +637,14 @@ struct CardBinding {
         auto& p = it->second;
         if (p.state == Param::Active) fail("cyclic definition of " + name, "E_PARAM");
         if (p.state == Param::Ready) return p.value;
+        if (outer) return outer->constant(name);
         if (depth >= 128) fail("parameter nesting exceeds 128", "E_PARAM");
         p.state = Param::Active;
         try {
             // Overrides are applied by replace() only after the
             // definition itself evaluates; an override never masks a
             // binding error in the definition.
+            statistics::Site distribution({}, name);
             p.value = replace(name, value(p.expression, depth + 1));
         } catch (const Error& e) {
             p.state = Param::Unseen;
@@ -561,10 +674,12 @@ struct CardBinding {
         in.word();
         Model m;
         auto in_name = in.name();
+        statistics::Site distribution(line.scope, in_name, 'm');
         m.name = line.scope;
         m.name += in_name;
         auto type = lower(in.word());
         Kind kind;
+        PassiveGeometry geometry;
         Fields fields(in, in.eat('('));
         if (type == "d") {
             kind = Kind::D;
@@ -573,7 +688,7 @@ struct CardBinding {
             diode.n = positive(field(fields, "n", diode.n), "n");
             diode.eg = field(fields, "eg", diode.eg);
             diode.xti = field(fields, "xti", diode.xti);
-            diode.tnom = field(fields, "tnom", diode.tnom);
+            diode.tnom = field(fields, "tnom", nominal_temp);
             if (diode.eg < 0) fail("eg must be nonnegative", "E_RANGE");
             if (diode.tnom <= -273.15) fail("tnom must exceed absolute zero", "E_RANGE");
             auto rth_tok = fields.take("rth");
@@ -598,15 +713,49 @@ struct CardBinding {
                 pd->params[7] = diode.tnom;
                 pd->exposed_params = {{"is", 0}, {"rth", 4}, {"cth", 5}};
                 m.physics_model = std::move(pd);
-            } else m.set_diode(diode);
-        } else if (type == "res") {
-            kind = Kind::R;
-            if (field(fields, "tce", 0) != 0)
-                fail("RES requires TCE=0 for a fixed resistance", "E_MODEL");
-            if (auto temp = fields.take("t_abs"); !temp.empty()) {
-                if (value(temp) != -273.15)
-                    fail("RES supports T_ABS=-273.15 for zero noise or omit T_ABS for ambient", "E_MODEL");
-                m.noiseless = true;
+            } else {
+                m.set_diode(diode);
+                if (field(fields, "level", 1) != 1)
+                    fail("only level 1 diode models are supported", "E_MODEL");
+                vector<std::pair<string,double>> extra;
+                for (auto key : {"cjo","vj","m","fc","tt","rs","bv","ibv","nbv",
+                                 "trs","trs2","ttt1","ttt2","tcv"}) {
+                    auto token = fields.take(key);
+                    auto alias = [&](View name) {
+                        auto other = fields.take(name);
+                        if (other.empty()) return;
+                        if (!token.empty()) fail(string(name) + " duplicates " + key, "E_DUPLICATE");
+                        token = other;
+                    };
+                    if (View(key) == "cjo") alias("cj0");
+                    if (View(key) == "trs") alias("trs1");
+                    if (!token.empty()) extra.emplace_back(key,value(token));
+                }
+                bind_junction(m,extra);
+            }
+        } else if (type == "res" || type == "r" || type == "cap" || type == "c") {
+            kind = type.front() == 'r' ? Kind::R : Kind::C;
+            if (kind == Kind::R) {
+                if (auto temp = fields.take("t_abs"); !temp.empty()) {
+                    if (value(temp) != -273.15)
+                        fail("RES supports T_ABS=-273.15 for zero noise or omit T_ABS for ambient", "E_MODEL");
+                    m.noiseless = true;
+                }
+            }
+            geometry.model(kind, fields, [&](View token) { return value(token); });
+            passive_fields(fields, m, nominal_temp, false, [&](View, View token) { return value(token); });
+            if (kind == Kind::R) {
+                auto card = m.basic();
+                card.noise.kf = field(fields, "kf", 0);
+                card.noise.af = field(fields, "af", 1);
+                if (card.noise.kf < 0 || card.noise.af < 0)
+                    fail("kf and af must be nonnegative", "E_RANGE");
+                auto noise = fields.take("noise");
+                if (!noise.empty() && (value(noise) != 1 || m.noiseless))
+                    fail("use NOISE=1 or a fixed noiseless RES with T_ABS=-273.15", "E_MODEL");
+                if (m.noiseless && card.noise.kf)
+                    fail("T_ABS=-273.15 is incompatible with resistor flicker noise", "E_MODEL");
+                m.set_basic(card);
             }
         } else if (type == "vswitch") {
             kind = Kind::Physics;
@@ -649,7 +798,7 @@ struct CardBinding {
             data->model = &law;
             data->model_name = m.name;
             for (const auto& desc : law.params) {
-                double x = desc.default_value;
+                double x = desc.name == "tnom" ? nominal_temp : desc.default_value;
                 if (desc.name == "sign") x = type == "pjf" ? -1 : 1;
                 else if (desc.stage == Stage::Model) x = field(fields, desc.name, x);
                 if ((desc.positive && x <= 0) || (desc.nonnegative && x < 0) ||
@@ -658,6 +807,27 @@ struct CardBinding {
                 data->params.push_back(x);
             }
             m.physics_model = std::move(data);
+        } else if (type == "osdi" || type == "pspnqs103va" ||
+                   (type == "psp103va" && !line.scope.empty() &&
+                    std::ranges::none_of(fields.items,[](const auto& p) { return p.first.starts_with("fixed_"); }))) {
+#ifdef MIRCH_OSDI
+            kind = Kind::OSDI;
+            m.level = -1;
+            m.osdi_module = std::make_shared<const string>(
+                type == "osdi" ? lower(fields.take("module",true)) : type);
+            if (type != "osdi") {
+                // SG13G2's wrapper repeats DTA on the instance and the
+                // model. OpenVAF exposes it on the instance only.
+                for (auto& [key, token] : fields.items) {
+                    if (key == "dta") key = "default_dta";
+                    // Match ngspice 47's integer conversion of LEVEL.
+                    if (key == "level" && value(token) == 103.60) token = "104";
+                }
+            }
+            parse_osdi(m, fields, [&](View token) { return value(token); }, kind);
+#else
+            missing_model("OSDI descriptor", "OSDI");
+#endif
         } else if (type == "psp103va") {
 #ifdef MIRCH_OSDI
             // This is a module name. The separate integer LEVEL on these
@@ -675,7 +845,7 @@ struct CardBinding {
             kind = type == "npn" ? Kind::NPN : Kind::PNP;
             if (field(fields, "level", 1) != 1)
                 fail("only level 1 bipolar models are supported", "E_MODEL");
-            parse_bipolar(m, fields, [&](View token) { return value(token); });
+            parse_bipolar(m, fields, [&](View token) { return value(token); }, nominal_temp);
         } else if (type == "nmos" || type == "pmos" || type == "ekvn" || type == "ekvp") {
             kind = (type == "nmos" || type == "ekvn") ? Kind::NMOS : Kind::PMOS;
             // The experimental EKV-like law has its own explicit card names.
@@ -714,7 +884,7 @@ struct CardBinding {
                 pd->params[11] = field(fields, "cgbo", 0.0);
                 pd->params[12] = field(fields, "cgs", 0.0);
                 pd->params[13] = field(fields, "cgd", 0.0);
-                pd->params[14] = field(fields, "tnom", 27.0);
+                pd->params[14] = field(fields, "tnom", nominal_temp);
                 pd->params[15] = field(fields, "tcv", 1.5e-3);
                 pd->params[16] = field(fields, "bex", -1.5);
                 if (pd->params[3] < 0 || pd->params[5] < 0 || pd->params[6] < 0 ||
@@ -750,6 +920,9 @@ struct CardBinding {
                 // during BSIM4 setup, before accepting a selected device.
                 if (!mobility_terms && (m.u0 <= 0 || m.u0 > 1))
                     fail("u0 must be in (0, 1] m^2/Vs unless geometry terms correct it", "E_RANGE");
+                if (nominal_temp != 27 && std::none_of(params->begin(), params->end(),
+                    [](const auto& p) { return p.first == "tnom"; }))
+                    params->emplace_back("tnom", nominal_temp);
                 m.bsim_params = std::move(params);
                 validate_bsim(m);
 #else
@@ -764,8 +937,12 @@ struct CardBinding {
             } else fail("unsupported MOS level " + std::to_string(m.level), "E_MODEL");
         } else fail("unsupported model type " + type, "E_MODEL");
         const bool mos1 = (kind == Kind::NMOS || kind == Kind::PMOS) && m.level == 1;
+        if (nominal_temp != 27 && (mos1 || m.uses_osdi()))
+            fail(".options tnom cannot set " + m.name + " nominal temperature. "
+                 "Use model-specific parameters instead", "E_OPTION");
         const bool jfet = type == "njf" || type == "pjf";
-        if (mos1 || jfet || m.bipolar || (kind == Kind::D && !m.physics_model)) {
+        if (mos1 || jfet || m.bipolar || (kind == Kind::D && (!m.physics_model ||
+            m.physics_model->model == &junction_diode_model()))) {
             NoiseCard noise;
             noise.kf = field(fields, "kf", noise.kf);
             noise.af = field(fields, "af", noise.af);
@@ -784,6 +961,8 @@ struct CardBinding {
         auto& cards = scoped ? scoped->cards : local.cards;
         auto [it, added] = cards.emplace(card_key, std::pair{kind, m});
         if (!added) fail("duplicate model " + m.name, "E_DUPLICATE");
+        if (geometry.active())
+            (scoped ? scoped->geometries : local.geometries).emplace(&it->second.second, geometry);
         if (locations) locations->emplace(it->first.name, line);
 #ifdef MIRCH_BSIM4
         // Scoped cards are keyed by instance path, so their bin family
@@ -792,18 +971,77 @@ struct CardBinding {
 #endif
     }
 
+    // Conditions outside definitions select the input to hierarchy indexing.
+    // Keep lines inside active definitions intact for per-call selection.
+    void select_elements() {
+        if (!deck.global_choices) return;
+        selected.models = deck.models;
+        selected.bin_rules = deck.bin_rules;
+        Branches branches;
+        size_t group = 0;
+        int nesting = 0;
+        for (size_t i = 0; i < deck.devices.size(); ++i) {
+            if (group < deck.groups.size() && deck.groups[group].begin == i) {
+                // Groups contain only unconditional devices, but preceding
+                // choices can shift the start of each group independently.
+                auto g = deck.groups[group++];
+                size_t size = g.end - g.begin;
+                g.begin = selected.devices.size();
+                g.end = g.begin + size;
+                selected.groups.push_back(g);
+            }
+            auto line = deck.devices[i];
+            if (line.text.front() == '.') {
+                Cursor in{line.text};
+                auto key = lower(in.word());
+                if (key == ".subckt") ++nesting;
+                else if (key == ".ends") --nesting;
+                else if (!nesting) {
+                    line.parse([&](Cursor& cursor) {
+                        cursor.word();
+                        if (Branches::directive(key)) {
+                            branches.advance(line, key, cursor, 0, [&](View expr) { return value(expr); });
+                            return;
+                        }
+                        if (branches.active()) {
+                            if (key == ".param") return Deck::declare(params, line, cursor);
+                            if (key == ".model") selected.models.push_back(line);
+                            else if (key == ".bins") selected.bin_rules.push_back(line);
+                            else fail("unexpected " + key, "E_CONDITIONAL");
+                        }
+                        cursor.text = {};
+                    });
+                    continue;
+                }
+            }
+            if (branches.active()) {
+                if (nesting) selected.hierarchy = true;
+                else if (!selected.hierarchy) line.parse([&](Cursor& cursor) {
+                    selected.classify(cursor);
+                    cursor.text = {};
+                });
+                selected.devices.push_back(line);
+            }
+        }
+        branches.finish();
+        if (selected.devices.empty() && deck.cascades.empty() && deck.purpose != Deck::Purpose::Mixed) {
+            if (deck.purpose == Deck::Purpose::Components)
+                fail("no .subckt declarations in the selected component library", "E_LIBRARY");
+            fail("no devices in the selected circuit", "E_DECK");
+        }
+    }
+
     void resolve_parameters() {
+        // Keep the validation pass draw-free, including indirect references.
+        statistics::Binding defer(std::nullopt);
+        validate_functions(function_scope(), legacy,
+                           [&](const string& key) { return params.contains(key); });
         for (auto& param : params) {
             try {
                 resolve(param.first);
             } catch (const Error& e) {
-                // Defer only a well-formed stochastic definition
-                // (directly, quoted, or through an alias): it is not a
-                // numeric value this binder can produce, and unused
-                // distribution parameters in a shared library must not
-                // block unrelated deterministic devices. Any actual read
-                // still fails in resolve(). The typed code, not a
-                // substring of the message, selects this case.
+                // Actual reads resolve these under the requested seed. The
+                // arithmetic parser checks syntax before reporting this code.
                 if (e.code != "E_STOCHASTIC") throw;
             }
         }
@@ -811,21 +1049,23 @@ struct CardBinding {
 
     void resolve_cards(Map<Line>* locations = nullptr) {
         if (table != &local) {
-            // All parameters, including aliases, were resolved for this row.
-            // On a hit replay the dependency marks used by Session::apply.
+            // Deferred inputs have no usable numeric value. Rebuild on a
+            // miss and replay the dependency marks on a hit.
             const auto& deps = table->inputs;
-            if (std::all_of(deps.begin(), deps.end(), [&](const auto& item) {
-                return std::bit_cast<std::uint64_t>(params.at(item.first).value) == item.second;
+            if (nominal_temp == table->nominal_temp && std::all_of(deps.begin(), deps.end(), [&](const auto& item) {
+                const auto& p = params.at(item.first);
+                return p.state == Param::Ready && std::bit_cast<std::uint64_t>(p.value) == item.second;
             })) {
                 for (const auto& item : deps) params.at(item.first).direct = false;
                 return;
             }
             table = &local;
         }
+        local.nominal_temp = nominal_temp;
         reading_cards = true;
-        for (const auto& line : deck.models)
+        for (const auto& line : elements.models)
             line.parse([&](Cursor& in) { model(in, line, locations); });
-        for (const auto& line : deck.bin_rules) line.parse([&](Cursor& in) {
+        for (const auto& line : elements.bin_rules) line.parse([&](Cursor& in) {
             in.word();
 #ifdef MIRCH_BSIM4
             auto name = lower(in.name());
@@ -850,6 +1090,7 @@ struct CardBinding {
 struct Binding : CardBinding {
     using CardBinding::CardBinding;
     Circuit c;
+    double pulse_step = 0;
     Map<int> nodes{{"0", -1}}, instances;
     Map<ReplicaAlias> aliases;
     bool has_bipolar = false, has_physics = false;
@@ -882,43 +1123,45 @@ struct Binding : CardBinding {
     }
 
     vector<PendingPair> pairs;
-    vector<std::pair<size_t,string>> controls;
+    struct Control { size_t device; string name; int input = -1; };
+    vector<Control> controls;
     ThermalCases thermal_cases;
     BehaviorMap behaviors;
 
-    string sweep_source;
+    string inner_source, outer_source;
+    std::unordered_set<size_t> explicit_ic;
+    NativeOptions settings;
+
+    void dc_axis(Cursor& in, DCAxis& grid, string& source) {
+        source = lower(in.name());
+        if (overrides.contains(source + ".dc"))
+            fail("cannot override a source swept by .dc", "E_OVERRIDE");
+        grid.start = value(in.argument());
+        grid.stop = value(in.argument());
+        grid.step = value(in.argument());
+        finish_dc_axis(grid);
+    }
 
     void dc_grid(Cursor& in) {
         c.opt.analysis = Analysis::DC;
-        sweep_source = lower(in.name());
-        if (overrides.contains(sweep_source + ".dc"))
-            fail("cannot override a source swept by .dc", "E_OVERRIDE");
         auto& grid = c.sweep;
-        grid.start = value(in.word());
-        grid.stop = value(in.word());
-        grid.step = value(in.word());
-        if (!grid.step || (grid.stop != grid.start && (grid.stop > grid.start) != (grid.step > 0)))
-            fail(".dc requires a nonzero step toward the stop value", "E_RANGE");
-        // A closed grid makes a missing endpoint explicit. Allow for
-        // roundoff in all three literals, including offset cancellation.
-        auto span = (long double)grid.stop - grid.start;
-        auto n = std::round(span/grid.step);
-        if (!(n >= 0 && n < 100000))
-            fail(".dc supports at most 100000 points", "E_RANGE");
-        auto scale = std::max({std::abs(span),std::abs((long double)grid.start),
-                               std::abs((long double)grid.stop)});
-        auto tolerance = std::min(8*std::numeric_limits<double>::epsilon()*scale,
-                                  1e-6L*std::abs(grid.step));
-        if (std::abs(n*grid.step - span) > tolerance || (!n && span))
-            fail(".dc step must divide the interval into a whole number of steps", "E_RANGE");
-        grid.count = int(n)+1;
-        double last = grid.start;
-        for (int i=1; i<grid.count; ++i) {
-            double next = grid.at(i);
-            if (!std::isfinite(next) || (grid.step > 0 ? next <= last : next >= last))
-                fail(".dc points must be distinct and finite. Increase the step.", "E_RANGE");
-            last = next;
+        dc_axis(in,grid.inner,inner_source);
+        if (!in.empty()) {
+            dc_axis(in,grid.outer,outer_source);
+            if (outer_source == inner_source)
+                fail(".dc requires two distinct sources for a nested sweep", "E_ANALYSIS");
+            check_dc_size(grid);
+            if (!in.empty())
+                fail("expected .dc SOURCE START STOP STEP [SOURCE START STOP STEP]");
         }
+    }
+
+    void bind_axis(DCAxis& axis, const string& source) {
+        auto it = instances.find(source);
+        if (it == instances.end())
+            fail(deck.analyses.front().origin() + " unknown .dc source " + source, "E_ANALYSIS");
+        axis.device = it->second;
+        check_dc_source(c.devices[axis.device]);
     }
 
     void analysis(Cursor& in) {
@@ -929,21 +1172,48 @@ struct Binding : CardBinding {
         if (!deck.prebias.empty() && kind != ".tran")
             fail(".prebias requires .tran init=prebias", "E_IC");
         if (kind == ".dc") return dc_grid(in);
-        Fields fields(in);
+        if (kind == ".ac" && in.source_keyword() != "freq") {
+            if (overrides.contains("ac.freq"))
+                fail("cannot override ac.freq on a frequency grid", "E_OVERRIDE");
+            auto scale = in.source_keyword();
+            if (scale != "dec" && scale != "oct" && scale != "lin")
+                fail("expected .ac freq=Hz or .ac dec|oct|lin N START STOP");
+            in.word();
+            auto argument = [&] {
+                if (in.empty()) fail("expected .ac " + scale + " N START STOP");
+                return value(in.field_value());
+            };
+            double n = argument();
+            double lo = argument();
+            double hi = argument();
+            o.analysis = Analysis::AC;
+            o.band = AcBand::make(scale,n,lo,hi);
+            o.freq = lo;
+            return;
+        }
+        auto fields = kind == ".tran" ? transient_fields(in, o, [&](View t) { return value(t); }) : Fields(in);
         if (kind == ".tran") {
+            settings.apply(fields, o);
             o.analysis = Analysis::Tran;
             o.stop = positive(value(fields.take("to", true)), "to");
-            o.maxstep = positive(replace("tran.maxstep", field(fields, "maxstep", o.maxstep)), "maxstep");
+            if (o.tstep) {
+                if (o.tstart < 0 || o.tstart >= o.stop)
+                    fail("expected 0 <= TSTART < TSTOP", "E_RANGE");
+                o.maxstep = std::min(o.tstep, (o.stop - o.tstart)/50);
+            }
+            // The deck defines the stimulus. Refining the integration
+            // step through a run override must leave its edges alone.
+            double specified = field(fields, "maxstep", o.maxstep);
+            pulse_step = o.tstep ? o.tstep : std::isfinite(specified) ? specified : o.stop/50;
+            o.maxstep = positive(replace("tran.maxstep", specified), "maxstep");
             o.rtol = positive(replace("tran.rtol", field(fields, "rtol", o.rtol)), "rtol");
             o.atol = positive(replace("tran.atol", field(fields, "atol", o.atol)), "atol");
             o.maxsteps = count(field(fields, "maxsteps", o.maxsteps), "maxsteps");
             auto method = lower(fields.take("method"));
-            if (!method.empty() && method != "bdf" && method != "auto")
-                fail("expected method=bdf or method=auto", "E_OPTION");
-            if (!method_override.empty()) method = method_override;
-            if (method == "bdf") o.bdf = true;
-            else if (!method.empty() && method != "auto")
-                fail("expected tran.method=bdf or tran.method=auto", "E_OVERRIDE");
+            if (!method.empty() && !parse_method(method, o.method))
+                fail("expected method=auto, sdirk2, bdf or trap", "E_OPTION");
+            if (!method_override.empty() && !parse_method(method_override, o.method))
+                fail("expected tran.method=auto, sdirk2, bdf or trap", "E_OVERRIDE");
             auto init = lower(fields.take("init"));
             if (init == "prebias" && deck.prebias.empty())
                 fail("init=prebias requires .prebias v(node)=volts current_ramp=seconds", "E_IC");
@@ -1009,17 +1279,49 @@ struct Binding : CardBinding {
                     fail("MIX frequencies must match .hb freq and freq2", "E_RANGE");
             } else if (type == "sin") {
                 d.source.wave = Wave::Sin;
-                if (args.size() != 3) fail("expected SIN(offset amplitude Hz)");
-                if (!(args[2] > 0) || !std::isfinite(std::abs(args[0]) + std::abs(args[1])) ||
-                    !std::isfinite(d.source.sin_slope()))
-                    fail("SIN requires positive frequency, finite amplitude and finite slope", "E_RANGE");
+                if (args.size() < 3 || args.size() > 6)
+                    fail("expected SIN(offset amplitude Hz [delay [damping [phase_deg]]])");
+                if (!sine::valid(args))
+                    fail("SIN requires positive frequency, nonnegative delay and damping, "
+                         "finite amplitude and finite slope", "E_RANGE");
             } else if (type == "pulse") {
                 d.source.wave = Wave::Pulse;
-                if (args.size() != 7) fail("expected PULSE(low high delay rise fall width period)");
-                double span = args[3] + args[4] + args[5];
-                if (args[2] < 0 || args[3] <= 0 || args[4] <= 0 || args[5] < 0 || args[6] <= 0
-                    || !std::isfinite(span) || span - args[6] > 4 * std::numeric_limits<double>::epsilon() * span)
-                    fail("PULSE requires nonnegative delay and width, positive rise and fall, and rise + fall + width <= period", "E_RANGE");
+                if (args.size() < 2 || args.size() > 7)
+                    fail("expected PULSE(low high [delay [rise [fall [width [period]]]]])");
+                if (args.size() < 7 && c.opt.analysis == Analysis::Tran) {
+                    if (args.size() == 2) args.push_back(0);
+                    while (args.size() < 5) args.push_back(pulse_step);
+                    if (args.size() == 5) args.push_back(c.opt.stop);
+                }
+                if ((args.size() > 2 && args[2] < 0) || (args.size() > 3 && args[3] <= 0) ||
+                    (args.size() > 4 && args[4] <= 0) || (args.size() > 5 && args[5] < 0))
+                    fail("PULSE requires nonnegative delay and width and positive rise and fall", "E_RANGE");
+                if (args.size() == 6 && c.opt.analysis == Analysis::Tran) {
+                    // One shot. Keep exactly the linear segments that
+                    // intersect the experiment. A synthetic repeat at
+                    // TSTOP could lose an otherwise resolvable edge.
+                    const long double rise = args[3], width = args[5];
+                    const long double high = args[2] + rise, down = high + width;
+                    Vec points{0,args[0]};
+                    auto append = [&](double t, double y) {
+                        if (!(t > points[points.size()-2] && std::isfinite(t)))
+                            fail("PULSE edges cannot be represented. Widen the edges.", "E_TIME_RESOLUTION");
+                        points.insert(points.end(),{t,y});
+                    };
+                    if (args[2]) append(args[2],args[0]);
+                    if (args[2] < c.opt.stop) append(high,args[1]);
+                    if (double(down) < c.opt.stop) {
+                        if (width) append(down,args[1]);
+                        append(down+args[4],args[0]);
+                    }
+                    d.source.wave = Wave::PWL;
+                    args = std::move(points);
+                } else if (args.size() == 7) {
+                    double span = args[3] + args[4] + args[5];
+                    if (!(args[6] > 0 && std::isfinite(span)) ||
+                        span - args[6] > 4 * std::numeric_limits<double>::epsilon() * span)
+                        fail("PULSE requires a positive period covering rise + fall + width", "E_RANGE");
+                }
             } else {
                 d.source.wave = Wave::PWL;
                 if (args.size() < 4 || args.size() % 2 || args.front() != 0)
@@ -1057,6 +1359,7 @@ struct Binding : CardBinding {
         Device& d = c.devices.emplace_back();
         d.origin = line.origin();
         auto bare = in.name();
+        statistics::Site distribution(line.scope, bare, 'd');
         d.name = line.scope;
         d.name += bare;
         char tag = d.name[line.scope.size()];
@@ -1064,6 +1367,29 @@ struct Binding : CardBinding {
         auto key = lower(d.name);
         if (!instances.emplace(key, c.devices.size() - 1).second)
             fail("duplicate device " + d.name, "E_DUPLICATE");
+        if (tag == 'n') {
+#ifdef MIRCH_OSDI
+            int count = descriptor_pins(in);
+            d.kind = Kind::OSDI;
+            d.osdi_binding = std::make_shared<OsdiBinding>();
+            for (int i = 0; i < count; ++i) {
+                int p = node(in.name());
+                d.osdi_binding->pins.push_back(p);
+                if (i < int(d.pin.size())) d.pin[i] = p;
+            }
+            auto name = lower(in.name());
+            auto card = lookup(line.scope,name);
+            if (!card || card->first != Kind::OSDI)
+                fail(d.name + " requires an OSDI model " + name, "E_MODEL");
+            d.model = card->second;
+            Fields fields(in);
+            for (const auto& [field, token] : fields.items)
+                d.osdi_binding->parameters.emplace_back(field,replace(key + "." + field,value(token)));
+#else
+            missing_model("N device", "OSDI");
+#endif
+            return;
+        }
         if (tag == 'y') {
             thermal_cases.parse(in, line, d, device_index, [&](const string& field, View token) {
                 return replace(key + "." + field, token.empty() ? 0.0 : value(token));
@@ -1080,12 +1406,14 @@ struct Binding : CardBinding {
             return;
         }
         if (behavioral(tag, in)) {
-            auto law = deck.hierarchy ? std::move(behaviors.scoped.at(device_index)) :
+            auto law = elements.hierarchy ? std::move(behaviors.scoped.at(device_index)) :
                 behaviors.read(tag,in, [](View pin) { return string(pin); },
                                [&](View token) { return value(token); });
             in.text = {};
             d.kind = Kind::Physics;
             d.physics = std::move(law.data);
+            for (const auto& [port,name] : law.currents)
+                controls.push_back({device_index,string(line.scope) + name,port});
             for (size_t i = 0; i < law.pins.size(); ++i) {
                 int p = node(law.pins[i]);
                 if (i < d.pin.size()) d.pin[i] = p;
@@ -1107,6 +1435,7 @@ struct Binding : CardBinding {
                 const string name = key + ".ic";
                 if (token.empty() && !overrides.contains(name)) return;
                 if (!c.opt.given) fail("ic requires .tran init=given", "E_IC");
+                if (tag == 'c' && !deck.initial_conditions.empty()) explicit_ic.insert(device_index);
                 d.ic = replace(name, token.empty() ? 0. : value(token, 0, "ic"));
             };
             Cursor look = in;
@@ -1115,8 +1444,8 @@ struct Binding : CardBinding {
             // token and does not look like trailing thermal fields.
             auto first_word = look.field_value();
             bool named = look.eat('=');
-            bool named_r = tag == 'r' && lower(first_word) == "r" && named;
-            if (tag == 'c' && named) {
+            bool named_value = named && lower(first_word) == View(&tag, 1) && tag != 'l';
+            if (tag == 'c' && named && !named_value) {
                 Fields fields(in);
                 double c0 = positive(replace(key + ".c0", value(fields.take("c0", true))), "c0");
                 auto vc1 = fields.take("vc1"), vc2 = fields.take("vc2");
@@ -1177,45 +1506,64 @@ struct Binding : CardBinding {
                 has_physics = true;
                 break;
             }
-            if (named_r) {
-                in.name();
-                in.require('=');
-                auto r = positive(replace(key + ".r", value(in.field_value())), d.name);
-                if (!in.empty()) {
-                    thermal_resistor(in, d, r, [&](const string& field, View token, double fallback) {
-                        return replace(key + "." + field, token.empty() ? fallback : value(token));
-                    });
-                    has_physics = true;
-                } else {
-                    d.kind = Kind::R;
-                    d.value = r;
-                }
+            d.kind = tag == 'r' ? Kind::R : tag == 'c' ? Kind::C : Kind::L;
+            // Keep ordinary flat R/C/L values on the direct patch path.
+            if (!named && look.empty() && (tag == 'r' || overrides.empty())) {
+                in = look;
+                d.value = positive(replace(key + "." + tag, value(first_word, 0, View(&tag, 1))), d.name);
                 break;
             }
-            if (tag == 'r' && !look.empty()) {
-                // R p n value rth=... or R p n model value.
-                look.field_value();
-                if (look.eat('=')) {
-                    auto r = positive(replace(key + ".r", value(in.field_value())), d.name);
-                    thermal_resistor(in, d, r, [&](const string& field, View token, double fallback) {
+            auto tokens = passive_tokens(in, tag);
+            const PassiveGeometry* geometry = nullptr;
+            if (!tokens.model.empty()) {
+                auto name = lower(tokens.model);
+                auto card = lookup(line.scope, name);
+                if (!card || card->first != d.kind)
+                    fail(d.name + " needs a " + (tag == 'r' ? "RES" : "CAP") +
+                         " model, got " + name, "E_MODEL");
+                d.model = card->second;
+                for (auto cards : {table, static_cast<const CardTable*>(&scoped)})
+                    if (auto it = cards->geometries.find(&card->second); it != cards->geometries.end())
+                        geometry = &it->second;
+            }
+            Fields fields(in);
+            const View suffix(&tag, 1);
+            auto token = tokens.value.empty() ? fields.take(suffix) : tokens.value;
+            double nominal = token.empty() ? 0 : value(token, 0, suffix);
+            if (geometry || d.model.basic().noise.kf) {
+                auto length = fields.take("l"), width = fields.take("w");
+                if (!length.empty() || !width.empty()) {
+                    if (length.empty() || width.empty())
+                        fail(d.name + " needs both L and W for passive geometry", "E_MODEL");
+                    if (geometry && !token.empty())
+                        fail(d.name + " combines geometry and an explicit passive value", "E_MODEL");
+                    auto size = geometry ? *geometry : PassiveGeometry{};
+                    auto result = size.bind(d, replace(key+".l", value(length)), replace(key+".w", value(width)));
+                    if (geometry) nominal = result;
+                } else if (d.model.basic().noise.kf) {
+                    d.l = d.w = 1; // unit normalization without explicit noise dimensions
+                }
+            }
+            if (token.empty() && nominal == 0) fail(d.name + " needs a value or model geometry", "E_MODEL");
+            d.value = positive(replace(key + "." + tag, nominal), d.name);
+            if (!fields.items.empty() || (tag != 'r' && !overrides.empty())) {
+                if (tag == 'r' && d.model.name.empty() &&
+                    std::any_of(fields.items.begin(), fields.items.end(), [](const auto& item) {
+                        return item.first == "rth" || item.first == "cth" || item.first == "beta";
+                    })) {
+                    thermal_resistor(fields, d, d.value, [&](const string& field, View token, double fallback) {
                         return replace(key + "." + field, token.empty() ? fallback : value(token));
-                    });
+                    }, nominal_temp);
                     has_physics = true;
                     break;
                 }
-                auto name = lower(in.name());
-                auto card = lookup(line.scope, name);
-                if (!card || card->first != Kind::R)
-                    fail(d.name + " needs a RES model, got " + name, "E_MODEL");
-                d.model = card->second;
-            }
-            d.kind = tag == 'r' ? Kind::R : tag == 'c' ? Kind::C : Kind::L;
-            d.value = positive(replace(key + "." + tag, value(in.field_value(), 0, View(&tag, 1))), d.name);
-            if (tag != 'r' && (!in.empty() || !overrides.empty())) {
-                Fields fields(in);
-                initial(fields.take("ic"));
+                if (tag != 'r') initial(fields.take("ic"));
+                if (tag != 'l')
+                    passive_fields(fields, d.model, nominal_temp, true, [&](View, View token) { return value(token); });
                 fields.finish();
             }
+            if (!overrides.empty() && d.model.basic_card)
+                passive_edits(d.model, key, overrides);
             break;
         }
         case 'v': case 'i':
@@ -1223,7 +1571,7 @@ struct Binding : CardBinding {
             source(in, d, key);
             break;
         case 't': {
-            if (c.opt.given || !deck.prebias.empty())
+            if (c.opt.given || !deck.prebias.empty() || !deck.initial_conditions.empty())
                 fail("transmission lines require .op, .ac, .hb or .tran init=op", "E_ANALYSIS");
             d.kind = Kind::T;
             Fields fields(in);
@@ -1416,7 +1764,7 @@ struct Binding : CardBinding {
     // An explicit group describes N synchronized replicas. Check every pin,
     // including high-impedance MOS and controlled-source inputs. Each retained
     // stamp carries the group current. Indexed probes recover a single copy.
-    void parallel_groups(const vector<Deck::Group>& groups) {
+    void parallel_groups(const vector<Group>& groups) {
         if (groups.empty()) return;
         constexpr size_t outside = 0, unseen = size_t(-1);
         vector<size_t> owner(c.nodes, unseen);
@@ -1430,6 +1778,9 @@ struct Binding : CardBinding {
             auto& d = c.devices[i++];
             for (int p : d.pin) if (p >= 0) owner[p] = outside;
             if (d.physics) for (int p : d.physics->extra_pins) if (p >= 0) owner[p] = outside;
+#ifdef MIRCH_OSDI
+            if (d.osdi_binding) for (int p : d.osdi_binding->pins) if (p >= 0) owner[p] = outside;
+#endif
             if (d.kind == Kind::V && (d.pin[0] < 0) != (d.pin[1] < 0))
                 fixed[std::max(d.pin[0], d.pin[1])] = true;
         }
@@ -1438,7 +1789,7 @@ struct Binding : CardBinding {
             auto& group = groups[k];
             group.header.parse([&](Cursor& in) {
                 in.word();
-                int copies = count(value(in.word()), "replica count");
+                int copies = count(value(in.field_value()), "replica count");
                 std::unordered_map<int, bool> ports;
                 while (!in.empty()) {
                     auto name = lower(in.name());
@@ -1476,7 +1827,7 @@ struct Binding : CardBinding {
         }
     }
 
-    void place(const vector<Line>& devices, const vector<Deck::Group>& groups) {
+    void place(const vector<Line>& devices, const vector<Group>& groups) {
         c.has_parallel = !groups.empty();
         c.devices.reserve(devices.size());
         instances.reserve(devices.size());
@@ -1497,8 +1848,61 @@ struct Binding : CardBinding {
 
     void temperature(Cursor& in) {
         in.word();
-        c.opt.temp_c = value(in.word());
+        c.opt.temp_c = value(in.field_value());
         validate_temperature(c, c.opt.temp_c, ".temp");
+    }
+
+    void initial_conditions() {
+        if (deck.initial_conditions.empty()) return;
+        std::unordered_set<int> seen;
+        auto& clamps = c.prebias.clamps;
+        for (const auto& line : deck.initial_conditions) line.parse([&](Cursor& in) {
+            in.word();
+            if (c.opt.analysis != Analysis::Tran || !deck.prebias.empty())
+                fail(".ic requires .tran without .prebias", "E_IC");
+            if (c.has_parallel) fail(".ic requires explicit instances outside .parallel", "E_IC");
+            do {
+                if (in.empty() || lower(in.word()) != "v" || !in.eat('('))
+                    fail("expected .ic V(node)=volts", "E_IC");
+                auto name = in.name();
+                auto it = nodes.find(lower(name));
+                if (it == nodes.end()) fail("unknown .ic node " + string(name), "E_IC");
+                int index = it->second;
+                if (index < 0) fail("cannot set ground with .ic", "E_IC");
+                if (!seen.insert(index).second)
+                    fail("duplicate .ic for " + string(name), "E_DUPLICATE");
+                if (!in.eat(')') || !in.eat('=') || in.empty())
+                    fail("expected .ic V(node)=volts", "E_IC");
+                clamps.push_back({index, value(in.field_value()), line.origin()});
+                if (in.eat(',') && in.empty()) fail("trailing comma");
+            } while (!in.empty());
+        });
+        if (!c.opt.given) {
+            c.prebias.release_at_zero = true;
+            return;
+        }
+        // UIC skips the clamped OP. Unspecified terminal voltages are
+        // zero, so orientation matters even on a grounded capacitor.
+        Vec volts(c.nodes);
+        for (const auto& clamp : clamps) volts[clamp.node] = clamp.volts;
+        std::unordered_set<int> stored;
+        for (size_t i=0; i<c.devices.size(); ++i) {
+            auto& d = c.devices[i];
+            if (!capacitor_device(d)) continue;
+            int p = d.pin[0], n = d.pin[1];
+            if (!seen.contains(p) && !seen.contains(n)) continue;
+            if (explicit_ic.contains(i))
+                fail(d.origin + " " + d.name + " has both ic= and .ic. Supply one initial state", "E_IC");
+            d.ic = get(volts,p) - get(volts,n);
+            if (!std::isfinite(d.ic)) fail(d.origin + " .ic voltage difference overflow", "E_IC");
+            stored.insert(p);
+            stored.insert(n);
+        }
+        for (const auto& clamp : clamps)
+            if (!stored.contains(clamp.node))
+                fail(clamp.origin + " .ic V(" + c.names[clamp.node] +
+                     ") with UIC needs an explicit capacitor. Omit UIC for a clamped DC start", "E_IC");
+        clamps.clear();
     }
 
     void nodesets() {
@@ -1522,7 +1926,7 @@ struct Binding : CardBinding {
                     fail("duplicate .nodeset for " + string(name), "E_DUPLICATE");
                 in.require(')');
                 in.require('=');
-                c.nodeset.push_back({it->second, value(in.word()), line.origin()});
+                c.nodeset.push_back({it->second, value(in.field_value()), line.origin()});
             } while (!in.empty());
         });
     }
@@ -1537,7 +1941,7 @@ struct Binding : CardBinding {
             if (key == "current_ramp") {
                 if (start.current_ramp) fail("duplicate current_ramp", "E_DUPLICATE");
                 in.require('=');
-                start.current_ramp = positive(value(in.word()), key);
+                start.current_ramp = positive(value(in.field_value()), key);
                 if (start.current_ramp >= c.opt.stop)
                     fail("current_ramp must end before the transient stop", "E_RANGE");
             } else if (key == "v") {
@@ -1550,7 +1954,7 @@ struct Binding : CardBinding {
                     fail("duplicate clamp for " + string(name), "E_DUPLICATE");
                 in.require(')');
                 in.require('=');
-                start.clamps.push_back({it->second, value(in.word()), line.origin()});
+                start.clamps.push_back({it->second, value(in.field_value()), line.origin()});
             } else fail("expected v(node)=volts or current_ramp=seconds", "E_IC");
         }
         if (!start || !start.current_ramp)
@@ -1558,40 +1962,48 @@ struct Binding : CardBinding {
     }
 
     Circuit build(const vector<Line>& queries, QueryPrefix& keep, size_t extra = 0) {
+        select_elements();
         resolve_parameters();
+        if (!deck.options.empty()) {
+            Cursor analysis_card{deck.analyses.front().text};
+            settings.read(deck.options, [&](View token) { return value(token); },
+                          !deck.temperatures.empty(), lower(analysis_card.word()) == ".tran");
+            nominal_temp = settings.tnom.value_or(27);
+        }
         deck.analyses.front().parse([&](Cursor& in) { analysis(in); });
         resolve_cards();
 
-        if (deck.hierarchy) {
+        if (elements.hierarchy) {
             std::deque<string> generated;
-            auto groups = deck.groups;
+            auto groups = elements.groups;
             vector<Line> models;
-            auto flat = expand(deck.devices, generated, overrides,
+            auto flat = expand(elements.devices, generated, overrides,
                                {[&](View token) { return value(token); },
-                                [&](const string& name) { return params.contains(name); }},
+                                [&](const string& name) { return params.contains(name); },
+                                function_scope()},
                                groups, queries, aliases, models, behaviors, deck.legacy);
             for (const auto& line : models)
                 line.parse([&](Cursor& in) { model(in, line, nullptr, &scoped); });
             place(flat, groups);
         } else {
-            place(deck.devices, deck.groups);
+            place(elements.devices, elements.groups);
         }
         if (c.opt.analysis == Analysis::DC) {
-            auto it = instances.find(sweep_source);
-            if (it == instances.end())
-                fail(deck.analyses.front().origin() + " unknown .dc source " + sweep_source, "E_ANALYSIS");
-            c.sweep.device = it->second;
-            const auto& d = c.devices[c.sweep.device];
-            if ((d.kind != Kind::V && d.kind != Kind::I) || d.source.wave != Wave::DC)
-                fail(d.origin + " .dc requires a constant independent voltage or current source", "E_ANALYSIS");
+            bind_axis(c.sweep.inner,inner_source);
+            if (c.sweep.outer.count) bind_axis(c.sweep.outer,outer_source);
+        }
+        if (settings.temp) {
+            c.opt.temp_c = *settings.temp;
+            validate_temperature(c, c.opt.temp_c, settings.ambient->origin() + " .options temp");
         }
         for (auto& line : deck.temperatures) line.parse([&](Cursor& in) { temperature(in); });
         if (!deck.cascades.empty()) {
-            if (!deck.groups.empty() || deck.hierarchy)
+            if (!deck.groups.empty() || elements.hierarchy)
                 fail(deck.cascades.front().origin() + " use .cascade in a flat deck without .parallel", "E_CASCADE");
             parse_cascades(deck.cascades, c, overrides, [&](View token) { return value(token); },
                            [&](View name) { return node(name); });
         }
+        initial_conditions();
         nodesets();
         for (const auto& line : deck.prebias) line.parse([&](Cursor& in) { prebias(in, line); });
         if (has_bipolar) expand_bipolar(c);
@@ -1606,7 +2018,10 @@ struct Binding : CardBinding {
         if (!overrides.empty())
             fail("unknown or inapplicable override " + overrides.begin()->first, "E_OVERRIDE");
         for (auto& d : c.devices) {
+            if ((d.kind == Kind::R || d.kind == Kind::C) && d.model.basic_card)
+                bind_passive_temperature(d, c.opt.temp_c);
             if (d.kind == Kind::D) validate_diode(d, c.opt.temp_c);
+            if (junction_diode(d)) validate_junction(d,d.physics->params,c.opt.temp_c+273.15);
             if (d.physics && d.physics->model == &thermal_resistor_model())
                 validate_thermal_resistor(d,c.opt.temp_c);
             bool phys_branch = d.kind == Kind::Physics && d.physics && d.physics->model &&
@@ -1618,13 +2033,15 @@ struct Binding : CardBinding {
         }
         // Resolve after allocating every branch. A forward reference and
         // a control in a child instance must see the same solved unknown.
-        for (const auto& [index, name] : controls) {
+        for (const auto& [index, name, input] : controls) {
             auto& d = c.devices[index];
             auto it = instances.find(lower(name));
             if (it == instances.end() || c.devices[it->second].kind != Kind::V)
                 fail(d.origin + " " + d.name + " expected an independent voltage source named " +
                      name + " for current control", "E_CONTROL");
-            d.control = c.devices[it->second].branch;
+            int branch = c.devices[it->second].branch;
+            if (input >= 0) d.physics->current_inputs.emplace_back(input,branch);
+            else d.control = branch;
         }
         if (has_physics) {
             for (auto& d : c.devices)
@@ -1641,14 +2058,48 @@ struct Binding : CardBinding {
 } // namespace
 
 struct ModelLibrary::Data {
-    Deck source;
+    std::shared_ptr<const Deck> tree;
+    const Deck& source;
     CardBinding binding;
     input::Map<input::Line> locations;
 
-    Data(const string& path, const string& section, const Deck* snapshot = nullptr)
-        : source(path, false, Deck::Purpose::Models, input::lower(section), snapshot), binding(source, {}) {
+    input::Map<vector<input::Line>> scoped;
+
+    Data(const string& path, const string& section, Deck::Purpose mode, const Deck* snapshot = nullptr)
+        : tree(std::make_shared<Deck>(path, false, mode, input::lower(section), snapshot)),
+          source(*tree), binding(source, {}) {
+        input::statistics::Namespace library(path);
+        binding.select_elements();
+        if (mode == Deck::Purpose::Mixed) {
+            input::index_library(binding.elements.devices,binding.function_scope());
+            if (binding.elements.models.empty())
+                throw Error("E_LIBRARY", path + " contains no active .model declarations");
+        }
         binding.resolve_parameters();
         binding.resolve_cards(&locations);
+        if (mode != Deck::Purpose::Components) return;
+        string cell;
+        for (const auto& line : binding.elements.devices) {
+            input::Cursor in{line.text};
+            auto tag = input::lower(in.word());
+            if (tag == ".subckt") cell = input::lower(in.name());
+            else if (tag == ".model") scoped[cell].push_back(line);
+        }
+    }
+
+    // Bind local cards from the captured bytes for this occurrence only.
+    // A local parameter may shadow a global, but cannot alter a global
+    // card or make a global parameter expression capture a local name.
+    Data(const ModelLibrary& owner, const vector<input::Line>& cards, const std::map<string,double>& values)
+        : tree(owner.data->tree), source(*tree), binding(source, {}) {
+        binding.params = owner.data->binding.params;
+        binding.outer = &owner;
+        for (const auto& [key, value] : values)
+            binding.params.insert_or_assign(key, Param{cards.front(), {}, Param::Ready, value});
+        binding.reading_cards = true;
+        for (const auto& line : cards)
+            line.parse([&](input::Cursor& in) { binding.model(in, line, &locations); });
+        binding.outer = nullptr;
     }
 
     [[noreturn]] void missing(const string& name) const {
@@ -1656,19 +2107,57 @@ struct ModelLibrary::Data {
     }
 };
 
-ModelLibrary::ModelLibrary(const string& path, const string& section)
-try : data(std::make_unique<Data>(path, section)) {}
+ModelLibrary::ModelLibrary(const string& path, const string& section, Mode mode)
+try : data(std::make_unique<Data>(path, section, mode == Mode::Models ?
+                                 Deck::Purpose::Models : mode == Mode::Mixed ?
+                                 Deck::Purpose::Mixed : Deck::Purpose::Components)) {}
 catch (const std::system_error& e) {
     throw Error("E_IO", path + " " + e.what());
 }
 ModelLibrary::ModelLibrary(const ModelLibrary& snapshot, const string& section)
     : data(std::make_unique<Data>(snapshot.data->source.files.front().path, section,
-                                  &snapshot.data->source)) {}
+                                  snapshot.data->source.purpose, &snapshot.data->source)) {}
+ModelLibrary::ModelLibrary(std::unique_ptr<const Data> ptr) : data(std::move(ptr)) {}
+const vector<input::Line>& ModelLibrary::definitions() const { return data->binding.elements.devices; }
+
+double ModelLibrary::constant(const string& name) const {
+    auto it = data->binding.params.find(name);
+    if (it == data->binding.params.end()) throw Error("E_PARAM", "undefined parameter " + name);
+    if (it->second.state == Param::Ready) return it->second.value;
+    // Evaluate a deferred global using its own library environment. Preserve the
+    // immutable snapshot and keep caller-local names out of global expressions.
+    input::statistics::Binding request(data->binding.local.sample);
+    input::statistics::Namespace library(data->source.files.front().path);
+    CardBinding sample(data->source, {});
+    sample.params = data->binding.params;
+    return sample.resolve(name);
+}
+
+std::shared_ptr<const ModelLibrary> ModelLibrary::local(const string& cell,
+        const std::map<string,double>& parameters) const {
+    auto it = data->scoped.find(input::lower(cell));
+    if (it == data->scoped.end()) return {};
+    return std::shared_ptr<const ModelLibrary>(new ModelLibrary(
+        std::make_unique<Data>(*this, it->second, parameters)));
+}
+
+bool ModelLibrary::contains(const string& name) const {
+    auto key = input::lower(name);
+#ifdef MIRCH_BSIM4
+    if (data->binding.table->bins.contains(input::CardKey{"", key})) return true;
+#endif
+    return data->binding.exact(key);
+}
+
+bool ModelLibrary::depends_on(const string& name) const {
+    return data->binding.local.inputs.contains(name);
+}
 ModelLibrary::~ModelLibrary() = default;
 
 void ModelLibrary::visit_sources(const InputVisitor& visit) const {
     for (const auto& file : data->source.files) visit(file.path, file.contents);
 }
+bool ModelLibrary::same_sample() const { return data->binding.local.sample == input::statistics::seed; }
 bool ModelLibrary::unchanged() const { return data->source.unchanged(); }
 
 int ModelLibrary::level(const string& name) const {
@@ -1733,6 +2222,7 @@ void PreparedDeck::visit_sources(const InputVisitor& visit) const {
     for (const auto& file : data->source.files) visit(file.path, file.contents);
 }
 bool PreparedDeck::unchanged() const { return data->source.unchanged(); }
+bool PreparedDeck::conditional() const { return data->source.conditional; }
 
 static void check_request(const string& body) {
     if (body.find_first_of("\r\n") != string::npos || body.find('\0') != string::npos)
@@ -1768,7 +2258,7 @@ void PreparedDeck::ask(const vector<string>& bodies) {
     data->questions.insert(data->questions.end(), bodies.begin(), bodies.end());
 }
 
-Circuit& PreparedDeck::bind(const Overrides& set, const vector<string>& extra) {
+Circuit& PreparedDeck::bind(const Overrides& set, const vector<string>& extra, ParameterProbe* probe) {
     data->started = true;
     data->patchable = false;
     data->circuit = {};
@@ -1778,7 +2268,8 @@ Circuit& PreparedDeck::bind(const Overrides& set, const vector<string>& extra) {
     data->aliases.clear();
     data->params.clear();
     Binding binding(data->source, set);
-    if (data->table) binding.table = data->table.get();
+    if (data->table && data->table->sample == input::statistics::seed)
+        binding.table = data->table.get();
     if (data->questions.empty() && extra.empty()) {
         data->circuit = binding.build(data->source.queries, data->keep);
     } else {
@@ -1790,15 +2281,23 @@ Circuit& PreparedDeck::bind(const Overrides& set, const vector<string>& extra) {
         requests.append(extra);
         data->circuit = binding.build(requests.lines, data->keep, extra.size());
     }
+    if (probe) {
+        auto it = binding.params.find(input::lower(probe->name));
+        if (it == binding.params.end() || it->second.state != Param::Ready)
+            throw Error("E_SENSITIVITY", "No resolved top-level .param " + probe->name);
+        probe->value = it->second.value;
+    }
     // Publish only a completely validated table. Moving an unordered_map
     // preserves the card addresses referenced by its geometry bins.
-    if (binding.table == &binding.local && !binding.local.cards.empty())
+    // Two branches may use the same model name and read no parameters.
+    if (!data->source.global_choices && binding.table == &binding.local && !binding.local.cards.empty())
         data->table = std::make_unique<const CardTable>(std::move(binding.local));
     data->instances = std::move(binding.instances);
     // Explicit X leaves have unique qualified names and ordinary primitive
     // values. A scoped parameter such as X1.w cannot alias X1.Mn.w because
     // parameter names exclude dots. Indexed banks still require expansion.
-    data->patchable = !binding.has_bipolar && !binding.has_physics &&
+    data->patchable = !conditional() && !binding.has_bipolar && !binding.has_physics &&
+        !(data->circuit.opt.given && !data->source.initial_conditions.empty()) &&
         binding.scoped.cards.empty() && data->source.groups.empty() &&
         data->source.cascades.empty() &&
         (data->source.models.empty() ||

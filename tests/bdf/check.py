@@ -57,6 +57,9 @@ for deck, edits in [(rc, []), (rc.replace(", method=bdf", ""), ["step.method=bdf
         check(row, name, 1e-9*(1-math.exp(-5)), 2e-14)
     assert row["stats"]["peak_order"] == 5
 run(rc, "--mi", "--generic", "tran.method=auto", method="sdirk2")
+# Explicit SDIRK2 bypasses even a matching analytic shortcut.
+run(rc, "--mi", "step.method=sdirk2", method="sdirk2")
+run(rc.replace("method=bdf", "method=sdirk2"), "--mi", method="sdirk2")
 assert run(rc.replace("method=bdf", "method=bad"), "--mi", status="invalid") == "E_OPTION"
 
 corner = """Vin src 0 pwl(0 0 1n 0 2n 1 3n 1)
@@ -110,3 +113,71 @@ check(row, "left", -2e-12, 1e-24)
 check(row, "after", 0, 1e-24)
 check(row, "local", -2e-12*(1-math.nextafter(1, 0)), 1e-38)
 check(row, "release", 1, 0)
+
+
+# Both channels are off. Their two constant Miller capacitors double
+# the load, making tau = 2 ns. A ramp ending at 1 ns leaves a deficit
+# 2*(1-exp(-.5)) which then decays exponentially. The high gate's
+# supply receives +Cgd*dV in the source-current sign convention.
+driven = """Vrail rail 0 1
+Vin in 0 pwl(0 0 1n 1)
+Rin in y 1k
+C1 y 0 1p
+Mn y 0 0 0 n
+Mp y rail rail rail p
+.model n nmos (vto=.45 cgd=.5p)
+.model p pmos (vto=-.45 cgd=.5p)
+.tran to=5n
+.measure edge v(y) rise=1 level=.5
+.measure end v(y) at=5n
+.measure feed i(Vrail) integral
+"""
+deficit = -2*math.expm1(-.5)
+final = 1-deficit*math.exp(-2)
+# Split each device into 32 parallel copies, keeping the total gate
+# capacitance constant. Small networks and tight controls stay on SDIRK2.
+run(driven, method="sdirk2")
+driven = driven.replace("cgd=.5p", "cgd=15.625f")
+for line in ("Mn y 0 0 0 n", "Mp y rail rail rail p"):
+    driven = driven.replace(line, "\n".join(line[:2]+str(i)+line[2:] for i in range(32)))
+run(driven, "tran.rtol=1e-6", method="sdirk2")
+run(driven, "tran.atol=1e-9", method="sdirk2")
+ordinary = run(driven)
+assert "CMOS" in ordinary["stats"]["dispatch"]
+assert ordinary["results"] == run(driven, "tran.method=bdf")["results"]
+assert ordinary["results"] == run(driven, "--profile")["results"]
+for row in (ordinary, run(driven, "tran.method=sdirk2", method="sdirk2")):
+    check(row, "edge", 1e-9 + 2e-9*math.log(2*deficit), 2e-14)
+    check(row, "end", final, 2e-6)
+    check(row, "feed", .5e-12*final, 2e-18)
+
+# Preserve the current-driven startup path even when a voltage source
+# also moves. Weak differential kicks can seed a regenerative mode.
+kick = "Iseed 0 y pwl(0 0 .1p 1n .2p 0)\n" + driven
+injected = run(kick, method="sdirk2")
+assert "current injection" in injected["stats"]["dispatch"]
+assert injected["results"] == run(kick, "tran.method=sdirk2", method="sdirk2")["results"]
+
+# A step cap belongs to the chosen method. Surface the failure.
+failure = subprocess.run([EXE, "-"], text=True, capture_output=True, timeout=5,
+                         input=driven.replace("to=5n", "to=5n maxsteps=2"))
+error = json.loads(failure.stdout)["error"]
+assert failure.returncode and error["code"] == "E_STEPS" and "BDF" in error["message"], error
+
+# A package coil on a Level 1 path, a latched switch and a delayed line
+# each require distinct safeguards. Do not select BDF for these cases.
+coil = driven.replace("Rin in y", "Llead in mid 1n\nRin mid y")
+run(coil, method="sdirk2")
+relay = driven.replace("Rin in y 1k", "S1 in y rail 0 onoff\n.model onoff sw(ron=1k roff=1Meg vt=.5)")
+run(relay, method="sdirk2")
+assert run(relay, "tran.method=bdf", status="failed") == "E_OPTION"
+line = """Vdrive d 0 pwl(0 0 0.5n 0 0.6n 1)
+Rs d a 50
+T1 a 0 b 0 z0=50 td=1n
+Rl b 0 100
+.tran to=4n
+.measure far v(b) at=2n
+"""
+run(line, method="line-pwl")
+run(line, "tran.method=sdirk2", method="line-sdirk2")
+assert run(line, "tran.method=bdf", status="failed") == "E_OPTION"

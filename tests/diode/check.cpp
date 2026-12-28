@@ -1,5 +1,6 @@
 // Off-nominal Junction I and dI/dV through every stamping path.
 #include "analysis.hpp"
+#include "junction_diode.hpp"
 #include "compiled_plan.hpp"
 #include "device_plan.hpp"
 
@@ -78,6 +79,54 @@ void junctions() {
     }
 }
 
+// A rebuilt and a retuned cached plan must agree on the actual knee,
+// its derivative and charge, as well as the next Newton trial limit.
+void stored() {
+    Circuit c;
+    c.nodes = 2;
+    c.names = {"p","n","i(D)"};
+    auto& d = c.devices.emplace_back();
+    d.name = "D";
+    d.kind = Kind::D;
+    d.pin = {0,1,-1,-1};
+    d.branch = 2;
+    bind_junction(d.model,{{"rs",10.},{"bv",5.1},{"tcv",.002},{"tt",1e-9},
+                           {"cjo",5e-12},{"m",0.},{"ttt1",.001}});
+    bind_physics_card(d);
+    prepare_physics(c);
+    CompiledPlan plan(c);
+    int j = d.physics_start;
+    Vec zero(c.size()), dx(c.size());
+    dx[j] = -10;
+    for (double temp : {-40.,27.,77.,125.}) {
+        c.opt.temp_c = temp;
+        double bv = 5.1-.002*(temp-27);
+        double tt = 1e-9*(1.+.001*(temp-27));
+        plan.update_temperature(temp);
+        try {
+            plan.update_temperature(-272.);
+            assert(false && "invalid edit must leave the last valid plan intact");
+        } catch (const Error& e) {
+            assert(e.code == "E_RANGE");
+        }
+        compare("reverse limit",temp,bv,plan.damping(zero,dx),bv/10);
+        Vec bias{8-bv,8,-bv,0};
+        System scalar, direct;
+        stamp(c,bias,0,scalar);
+        plan.evaluate_direct(bias,0,0,direct);
+        for (auto s : {&scalar,&direct}) {
+            compare("current",temp,-bv,s->f[j],-.001);
+            compare("charge",temp,-bv,s->q[j],-bv*5e-12-.001*tt);
+        }
+        auto slot = direct.csc->pattern->find_slot(j,j);
+        double a = (temp+273.15)*1.380649e-23/1.602176634e-19;
+        double sat = 1e-14*std::pow((temp+273.15)/300.15,3)*std::exp(1.11*(temp-27)/(a*300.15));
+        double g = (.001-sat)/a;
+        compare("breakdown g",temp,-bv,direct.csc->df_val.at(slot),g);
+        compare("diffusion C",temp,-bv,direct.csc->dq_val.at(slot),5e-12+tt*g);
+    }
+}
+
 // Folding identical diodes preserves current. Changing only a thermal
 // parameter must leave distinct hidden nodes, even at nominal temperature.
 void replicas() {
@@ -108,5 +157,6 @@ void replicas() {
 
 int main() {
     junctions();
+    stored();
     replicas();
 }

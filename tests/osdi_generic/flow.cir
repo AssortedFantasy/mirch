@@ -1,0 +1,11 @@
+.model a osdi module=shunt g=1m
+.model b osdi module=follower gain=3
+V1 in 0 1
+V2 trim 0 0.25
+R1 in x 1k
+N1 x 0 a area=1
+N2 out 0 x 0 trim b
+R2 out 0 1k
+.op
+.measure v1 v(x)
+.measure v2 v(out)

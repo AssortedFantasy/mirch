@@ -1,3 +1,4 @@
+#include "junction_diode.hpp"
 #include "compiled_plan.hpp"
 #include "stamp.hpp"
 #include "vswitch.hpp"
@@ -24,6 +25,7 @@ bool use_compiled_plan(const Circuit& c) {
     bool any = false;
     for (const auto& d : c.devices) {
         if ((d.kind == Kind::C || d.kind == Kind::L) && d.source.wave != Wave::DC) return false;
+        if (d.kind == Kind::OSDI) return false;
         if ((d.kind == Kind::NMOS || d.kind == Kind::PMOS) &&
             (d.model.level == 54 || d.model.uses_osdi())) return false;
         any |= bool(d.physics);
@@ -57,6 +59,7 @@ void resolve_physics_pins(const Device& d, std::vector<int>& pins_out) {
             ++ext_idx;
         }
     }
+    for (auto [port,branch] : d.physics->current_inputs) pins_out.at(port) = branch;
 }
 
 void prepare_physics(Circuit& c) {
@@ -427,6 +430,9 @@ struct CompiledPlan::Impl {
     std::vector<std::pair<int, int>> dyn_f_coords, dyn_q_coords;
 
     std::shared_ptr<CscPattern> pattern;
+    // Allocated lazily for circuits with potentially weak returns.
+    std::shared_ptr<const JacobianLayout> contact_layout;
+    vector<int> contact_column;
     SimdWorkspace ws;
     Vec comp_f, comp_q; // Neumaier compensation scratch (only allocated if pattern->has_high_mult)
 
@@ -442,6 +448,22 @@ struct CompiledPlan::Impl {
         int pin_n = -1;
     };
     std::vector<ResolvedHint> damping_hints;
+
+    // Model hints can depend on temperature, e.g. the reverse knee
+    // of a junction with nonzero TCV. Read the same lane used for F/Q.
+    void refresh_damping() {
+        damping_hints.clear();
+        std::vector<DampingHint> local;
+        for (const auto& g : groups) if (g.model->damping) {
+            for (size_t lane = 0; lane < g.inst_params.size(); ++lane) {
+                local.clear();
+                g.model->damping(g.inst_params[lane],local);
+                auto pin = [&](int i) { return i < 0 ? -1 : g.inst_pins[lane].at(i); };
+                for (const auto& h : local)
+                    damping_hints.push_back({h,pin(h.pin_p),pin(h.pin_n)});
+            }
+        }
+    }
 
     Impl(const Circuit& c, CompiledPlanOptions options)
         : circuit(c), opt(options),
@@ -549,17 +571,6 @@ struct CompiledPlan::Impl {
             for (int p = 0; p < np; ++p)
                 key.rail_bits[p] = (spec.port_class[p] == -2) ? std::bit_cast<uint64_t>(spec.rail_val[p]) : 0ULL;
             key.need_row = spec.need_row;
-
-            // Collect damping hints if declared by the model.
-            if (model.damping) {
-                std::vector<DampingHint> local_hints;
-                model.damping(params, local_hints);
-                for (const auto& h : local_hints) {
-                    int pp = (h.pin_p >= 0 && h.pin_p < np) ? pins[h.pin_p] : -1;
-                    int pn = (h.pin_n >= 0 && h.pin_n < np) ? pins[h.pin_n] : -1;
-                    damping_hints.push_back({h, pp, pn});
-                }
-            }
 
             buckets[std::move(key)].push_back(PendingInst{dev_idx, &model, std::move(pins), std::move(params), std::move(spec)});
             ++cstats.ir_devices;
@@ -800,6 +811,7 @@ struct CompiledPlan::Impl {
             groups.push_back(std::move(g));
         }
 
+        refresh_damping();
         ws.ensure(max_regs, max_vars);
 
         // If no opaque devices exist, finalize CscPattern statically right now!
@@ -812,6 +824,7 @@ struct CompiledPlan::Impl {
     }
 
     void finalize_csc() {
+        contact_layout.reset();
         pattern = build_csc_pattern(circuit.size(), fixed_f_entries, fixed_q_entries,
                                     dyn_f_coords, dyn_q_coords);
         for (auto& g : groups) g.bind_csc_slots(*pattern);
@@ -890,10 +903,10 @@ struct CompiledPlan::Impl {
     }
 
     void evaluate_direct(const Vec& x, double source_time, double physics_time,
-                         System& sys, Vec* currents, bool include_dq, DCBalance* balance) {
+                         System& sys, Vec* currents, bool include_dq, DCBalance* balance, bool retain_stamps) {
         // Guard DC rail folding: if any folded rail differs from its DC value, use unfolded plan!
         if (!folded_rails.empty() && !rails_match(x)) {
-            unfolded().evaluate_direct(x, source_time, physics_time, sys, currents, include_dq, balance);
+            unfolded().evaluate_direct(x, source_time, physics_time, sys, currents, include_dq, balance, retain_stamps);
             return;
         }
 
@@ -901,9 +914,6 @@ struct CompiledPlan::Impl {
         if (currents) currents->assign(circuit.nodes, 0.0);
         sys.f.assign(n, 0.0);
         sys.q.assign(n, 0.0);
-        sys.df.clear();
-        sys.dq.clear();
-        sys.layout.reset();
 
         // First-time lazy CSC binding when opaque devices (BSIM4/OSDI/Bipolar) are present.
         System opaque_tmp;
@@ -933,6 +943,37 @@ struct CompiledPlan::Impl {
                     oe.dq_slots.push_back(pattern->find_slot(opaque_tmp.dq[k].row, opaque_tmp.dq[k].col));
             }
         }
+
+        // A tiny shunt can disappear in one rounded CSC slot. Preserve
+        // each contribution in parallel with direct scatter only when
+        // requested, sharing fixed prefixes and checked dynamic order
+        // across alternating stage buffers. Re-hoisting drops the token.
+        if (retain_stamps && (!contact_layout || contact_layout->fixed_dq.size() !=
+                              (include_dq ? fixed_q_entries.size()+dyn_q_coords.size() : 0))) {
+            auto layout = std::make_shared<JacobianLayout>();
+            layout->fixed_df.assign(fixed_f_entries.size(),1);
+            layout->fixed_df.resize(fixed_f_entries.size()+dyn_f_coords.size());
+            if (include_dq) {
+                layout->fixed_dq.assign(fixed_q_entries.size(),1);
+                layout->fixed_dq.resize(fixed_q_entries.size()+dyn_q_coords.size());
+            }
+            contact_column.resize(pattern->row.size());
+            for (auto [slot,col] : pattern->dynamic) contact_column[slot] = col;
+            contact_layout = std::move(layout);
+        }
+        bool updating = retain_stamps && sys.layout == contact_layout;
+        sys.layout.reset();
+        if (!updating) {
+            sys.df.clear();
+            sys.dq.clear();
+            if (retain_stamps) {
+                sys.df = fixed_f_entries;
+                if (include_dq) sys.dq = fixed_q_entries;
+            }
+        }
+        PartialWriter raw_f(sys.df,updating), raw_q(sys.dq,updating);
+        raw_f.advance(fixed_f_entries.size());
+        if (include_dq) raw_q.advance(fixed_q_entries.size());
 
         // Prepare target CompiledCsc storage on System (reused across iterations!).
         if (!sys.csc || sys.csc->pattern != pattern || !sys.csc.unique()) {
@@ -977,6 +1018,8 @@ struct CompiledPlan::Impl {
 
         auto scatter_jac = [&](double* dst, double* dst_abs, double* comp, int slot, double v) {
             if (slot < 0) return;
+            if (retain_stamps)
+                (dst == df_val ? raw_f : raw_q).push_back({pattern->row[slot],contact_column[slot],v});
             dst_abs[slot] += std::abs(v);
             if (use_comp && hi_mult[slot]) {
                 double sum = dst[slot] + v;
@@ -1092,6 +1135,16 @@ struct CompiledPlan::Impl {
                     }
                 }
 
+                // A local diode row is F = Ijunction - Iterminal.
+                // Its relative KCL scale uses the two opposing currents.
+                if (c_out && g.model == &junction_diode_model())
+                    for (int i = 0; i < tc; ++i) {
+                        const auto& d = circuit.devices[g.device_indices[base+i]];
+                        double terminal = x[d.branch];
+                        int r = d.physics_start;
+                        c_out[r] = std::abs(terminal) + std::abs(f_out[r]+terminal);
+                    }
+
                 // Direct scatter Q.
                 if (include_dq) {
                     for (size_t oi = 0; oi < g.kernel.out_q.size(); ++oi) {
@@ -1167,6 +1220,12 @@ struct CompiledPlan::Impl {
             }
         }
 
+        if (retain_stamps) {
+            if (raw_f.size() != contact_layout->fixed_df.size() || raw_q.size() != contact_layout->fixed_dq.size())
+                throw Error("E_PATTERN","Unexpected derivative count in weak contact assembly");
+            sys.layout = contact_layout;
+        }
+
         // Finalize Neumaier compensations for high-multiplicity CSC slots.
         if (use_comp) {
             for (int t : pattern->dyn_f_slots)
@@ -1228,6 +1287,9 @@ struct CompiledPlan::Impl {
             throw Error("E_RANGE", "Temperature must be finite and exceed absolute zero");
         if (!opaques.empty())
             throw Error("E_MODEL", "Temperature edits with opaque models require rebinding");
+        for (const auto& d : circuit.devices)
+            if ((d.kind == Kind::R || d.kind == Kind::C) && d.model.basic().passive.nominal)
+                throw Error("E_MODEL", d.name + " temperature edits require rebinding its linear stamp");
         const double temp_k = temp_c + 273.15;
         // Check every lane before changing any cached values. Instance
         // parameter edits may have changed the card since compilation.
@@ -1238,6 +1300,9 @@ struct CompiledPlan::Impl {
                                diode_data(p[0], p[1], p[2], p[3], p[4], temp_k));
             }
         }
+        for (const auto& g : groups) if (g.model == &junction_diode_model())
+            for (size_t i = 0; i < g.inst_params.size(); ++i)
+                validate_junction(circuit.devices[g.device_indices[i]],g.inst_params[i],temp_k);
         if (!folded_rails.empty()) unfolded().update_temperature(temp_c);
         for (auto& g : groups) {
             int tp = g.model->temp_k_param;
@@ -1250,6 +1315,7 @@ struct CompiledPlan::Impl {
             }
             g.batch.build(g.kernel, per_inst);
         }
+        refresh_damping();
         rebuild_fixed_and_pattern();
     }
 
@@ -1275,6 +1341,8 @@ struct CompiledPlan::Impl {
         if (g.model == &shockley_diode_model() &&
             !valid_diode(diode_data(params[0], params[1], params[2], params[3], params[4], params[5])))
             return false;
+        if (g.model == &junction_diode_model() &&
+            !valid_junction(params,params[g.model->temp_k_param])) return false;
         if (g.model == &voltage_cap_model() && !positive_capacitance(params[1], params[2])) return false;
         if (g.model->id == "moving_cap" && !(params[3] > params[2])) return false;
         if (!folded_rails.empty() && !unfolded().update_instance_params(dev_idx,params)) return false;
@@ -1282,6 +1350,7 @@ struct CompiledPlan::Impl {
         std::vector<double> hoisted;
         g.kernel.eval_setup(params, hoisted);
         g.batch.update_lane(lane, hoisted);
+        if (g.model == &junction_diode_model()) refresh_damping();
         rebuild_fixed_and_pattern();
         return true;
     }
@@ -1393,14 +1462,20 @@ bool CompiledPlan::uses_folded_rails() const { return !impl_->folded_rails.empty
 void CompiledPlan::breakpoints(std::vector<double>& out) const { impl_->collect_breakpoints(out); }
 double CompiledPlan::damping(const Vec& x, const Vec& dx) const { return impl_->compute_damping(x, dx); }
 void CompiledPlan::evaluate_direct(const Vec& x, double source_time, double physics_time,
-                                   System& sys, Vec* currents, bool include_dq, DCBalance* balance) {
-    impl_->evaluate_direct(x, source_time, physics_time, sys, currents, include_dq, balance);
+                                   System& sys, Vec* currents, bool include_dq, DCBalance* balance, bool retain_stamps) {
+    impl_->evaluate_direct(x, source_time, physics_time, sys, currents, include_dq, balance, retain_stamps);
 }
 void CompiledPlan::evaluate_dq_dt(const Vec& x, double time, Vec& dq_dt_out) {
     impl_->evaluate_dq_dt(x, time, dq_dt_out);
 }
 void CompiledPlan::evaluate_vjp_x(const Vec& x, double time, const Vec& u_f, const Vec& u_q, Vec& out) const {
     impl_->evaluate_vjp_x(x, time, u_f, u_q, out);
+}
+void CompiledPlan::refresh_drives() {
+    if (impl_->opt.fold_dc_rails)
+        throw Error("E_OPTION","Cannot change drives on a plan with DC rail folding enabled.");
+    for (auto& v : impl_->vsources) v.value = v.d->value;
+    for (auto& i : impl_->isources) i.value = i.d->value;
 }
 void CompiledPlan::update_temperature(double temp_c) { impl_->update_temperature(temp_c); }
 bool CompiledPlan::update_instance_params(size_t device_index, const std::vector<double>& params) {
@@ -1445,6 +1520,7 @@ void stamp_physics_device(const Device& d, double temp_c, const Vec& x, double t
         // Each V(a,b) occupies its own consecutive port pair. Take
         // differences before rounding. Preserve branch current inputs.
         else if (wide && &model != &thermal_case_model() && !model.ports[port].is_branch &&
+                 pins[port] < int(wide->v.size()) &&
                  (port < 2 || data->behavior || continuous_switch(d)))
             v = port % 2 ? 0.0 : wide->drop(pins[port],pins[port+1]);
         ws.vars[static_cast<size_t>(lv) * kSimdTileWidth] = v;
@@ -1468,7 +1544,12 @@ void stamp_physics_device(const Device& d, double temp_c, const Vec& x, double t
         }
         if (r >= 0) {
             s.f[r] += v;
-            if (currents && r < n_nodes) (*currents)[r] += std::abs(v);
+            if (currents && r < n_nodes) {
+                if (r == d.physics_start && junction_diode(d)) {
+                    double terminal = x[d.branch];
+                    (*currents)[r] += std::abs(terminal) + std::abs(v+terminal);
+                } else (*currents)[r] += std::abs(v);
+            }
         }
     }
     for (const auto& o : kernel.out_q) {

@@ -1,0 +1,9 @@
+V1 in 0 pwl(0 1 2n 1 2.5n -1 10n -1)
+R1 in out 50
+D1 out 0 p
+.model p d (is=1p cjo=5p vj=.7 m=.33 tt=3n rs=2)
+.tran to=10n rtol=1e-5 atol=1e-8 maxstep=10p
+.measure v v(out) at=3n
+.measure i i(D1) at=3n
+.measure ipeak i(D1) min
+.measure q i(D1) integral from=2.5n

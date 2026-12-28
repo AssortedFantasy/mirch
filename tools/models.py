@@ -336,7 +336,7 @@ def install(args, kit, family):
         (stage / "bin").mkdir()
         (stage / "tools").mkdir()
         for name in ("__init__.py", "decision.py", "decision_cli.py", "pdk.py", "pdk_module.py",
-                     "pdk_cells.py", "models.py", "import.py"):
+                     "pdk_cells.py", "pdk_local.py", "models.py", "import.py"):
             shutil.copy2(ROOT / "tools" / name, stage / "tools" / name)
         (stage / "tools/import_spice").mkdir()
         for module in (ROOT / "tools/import_spice").glob("*.py"):
@@ -365,12 +365,11 @@ def install(args, kit, family):
         folder = "mixed" if family == "models" else family
         shutil.copy2(ROOT / "models" / folder / example, stage / example)
         runner = stage / "mirch"
-        # A different module is an explicit caller choice. A deck cannot select it.
-        plugin = ('if [ "$1" != --osdi ]; then set -- --osdi "$here/bsimcmg.osdi" "$@"; fi\n'
-                  if cmg else '')
+        # bin/solver verifies and loads the installed CMG module on demand.
+        # The launcher must not inject a second binding before user options.
         runner.write_text('#!/bin/sh\nset -eu\nhere=${0%/*}\n'
                           f'if [ "$#" = 0 ]; then set -- "$here/{example}"; fi\n'
-                          f'{plugin}exec "$here/{solver}" "$@"\n')
+                          f'exec "$here/{solver}" "$@"\n')
         runner.chmod(0o755)
         record = json.loads(command(work, f"Checking {example}", [runner]))
         expected = {

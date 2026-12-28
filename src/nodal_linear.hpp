@@ -18,14 +18,15 @@ void select_weak_contacts(vector<int>&, const System&, double alpha);
 class NodalLinear {
     Linear factor;
     vector<int> root;
-    Entries original;
+    struct Transform;
+    std::unique_ptr<Transform> transform;
     bool screen = false;
-    void restore(Vec& solution, const Vec& rhs, Stats&) const;
+    bool ready = false;
 public:
-    void prepare(const Circuit& c) {
-        root = contact_groups(c);
-        screen = !root.empty();
-    }
+    NodalLinear();
+    ~NodalLinear();
+    void prepare(const Circuit&);
+    bool needs_stamps() const { return !root.empty(); }
     void solve(const Circuit&, const System&, double alpha, Vec& rhs,
                Stats&, const Vec& state, double time);
     void resolve(Vec& rhs, Stats&);

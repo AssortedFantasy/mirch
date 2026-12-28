@@ -1,0 +1,11 @@
+* Deliberately disjoint threshold voltages expose a geometry bin change.
+.lib typical
+.model nd.1 nmos level=54 version=4.8.3 wmin=500n wmax=1u lmin=100n lmax=300n vth0=.3
+.model nd.2 nmos level=54 version=4.8.3 wmin=1u wmax=2u lmin=100n lmax=300n vth0=.6
+.include switch.inc
+.endl typical
+.lib slow
+.model nd.1 nmos level=54 version=4.8.3 wmin=500n wmax=1u lmin=100n lmax=300n vth0=.4
+.model nd.2 nmos level=54 version=4.8.3 wmin=1u wmax=2u lmin=100n lmax=300n vth0=.7
+.include switch.inc
+.endl slow

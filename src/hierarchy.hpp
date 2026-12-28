@@ -17,10 +17,15 @@ struct ReplicaAlias {
     int copies;
 };
 
+struct FunctionScope;
 struct GlobalParameters {
     std::function<double(View)> read;
     std::function<bool(const string&)> declared;
+    const FunctionScope& functions;
 };
+
+// Check declaration scopes without expanding or executing any instance.
+void index_library(const vector<Line>& definitions, const FunctionScope& globals);
 
 // Expand X calls after include loading. Views into generated stay alive through
 // device parsing. Groups are rewritten to cover the retained devices. Aliases

@@ -1,0 +1,164 @@
+# What does a channel fit guarantee?
+
+Start from the [channel challenge](../../docs/research/integrity.md#challenge-a-channel-fit).
+Replay from the repository root with a built binary. The Python module and
+examples use only the standard library.
+
+```sh
+python3 tests/channel_fit/check.py out/mirch --report
+PYTHONPATH=python python3 examples/python/channel.py out/mirch
+```
+
+## Can the receiver switch before flight?
+
+Use a uniform 10 cm line with R = 50 Ω/m, L = 250 nH/m, G = 1 mS/m
+and C = 100 pF/m. A 2 V ramp from 100 ps to 200 ps drives a 50 Ω
+source and load. With these constant parameters the wave front takes
+length × √(LC) = 500 ps. The receiver must see zero at 599 ps.
+Ask for absolute complex scattering error below 0.001 through 1 GHz.
+
+The [check](check.py) with simulator base `47fcc29` found the following.
+The separate 61-point sweep measures the emitted circuit against a
+front/back reflection series at 3 MHz through 999 MHz.
+
+| Method | Sections | Worst S error on separate sweep | Voltage at 599 ps | First 0.5 V |
+|---|---:|---:|---:|---:|
+| Split delays | 4 | 0.00088433 | 0 V | 652.680 ps |
+| Lumped π | 64 | 0.00029845 | 35.846 mV | 651.062 ps |
+
+The ramp has substantial content above 1 GHz. The π model wins on this
+frequency grid yet violates the flight-time prediction. A finite lumped
+ladder can have a response arbitrarily soon after launch. The split model
+has a delay on every forward path. Its reflections are concentrated at
+discrete points. Check convergence of those reflections and of the actual
+decision against a finer model.
+
+### Derivation
+
+For total series impedance Z and shunt admittance Y, the telegrapher
+equations give the chain matrix exponential with off-diagonal generator
+entries Z and Y. Its diagonal is cosh(√(ZY)). The off-diagonal entries
+are Z and Y times sinh(√(ZY))/√(ZY). The generator is the sum of a
+lossless propagation part and a static loss part. For n sections apply
+a half propagation step, a full static step and a half propagation step,
+then repeat. Adjacent half flights combine. When R/L = G/C the generators
+commute and one such step is exact. Setting G to 20 mS/m gives this
+case on the same trace. The emitted model delivered 0.904837418 V,
+as predicted by the 1 V launch times exp(−0.1).
+
+For each loss step with resistance r and conductance g, put k = √(rg).
+A series resistor r sinh(k)/k with shunt conductance g tanh(k/2)/k at
+each end has the exact static matrix. Take limits at zero. The lumped
+alternative uses series R and L and half the section C and G at each end.
+All elements are passive. Compare powers of each section matrix at DC
+and a uniform grid of at least 128 intervals, at least 32 intervals per
+lossless phase turn. Only sampled errors are checked.
+
+## What if the line drives a clamp?
+
+Keep the 10 cm RLGC line and replace the matched drive and load with
+the [diode clamp fixture](shunt.cir). Even four split sections stressed
+the nonlinear solver. The run stopped with `E_STEPS` at 1.188 ns.
+Multiple delays constrain the adaptive grid with arriving history knots.
+The 64-section π model reached 4 ns and gave 0.718560 V at 1.5 ns.
+That sample is not a validated prediction of the distributed line.
+Replay both with the following optional experiment.
+
+```sh
+PYTHONPATH=python python3 - <<'PYTHON'
+from pathlib import Path
+import subprocess
+from mirch.channel import rlgc
+
+drive = Path("tests/channel_fit/shunt.cir").read_text().split("T1 ")[0]
+for method in ("split", "pi"):
+    line = rlgc(length_m=.1, r_per_m=50, l_per_m=250e-9, g_per_m=.001,
+                c_per_m=100e-12, ohms=50, max_hz=1e9, max_error=.001, method=method)
+    deck = line.subckt("cable") + drive + """X1 a b 0 cable
+.tran to=4n rtol=1e-5
+.measure far v(b) at=1.5n
+"""
+    print(method, line.sections, flush=True)
+    subprocess.run(["out/mirch", "-"], input=deck, text=True, timeout=30)
+PYTHON
+```
+
+## Does a passive sample grid guarantee a passive fit?
+
+The [existing delayed fixture](../touchstone/README.md#can-a-passive-channel-hide-a-delay-error)
+has 1 ns flight and a 100 ps low-pass time constant. The fitter recovers
+100 ps. Running the emitted circuit at all 2,000 previously unseen
+midpoints gave worst absolute S error 1.93 × 10⁻¹⁵ or less. The first
+implementation used separate incident and outgoing voltages and failed
+`E_RESIDUAL` at 5 MHz on a perfectly matched port. Keeping V and ZI
+as in the AC reader resolved the cancellation.
+
+A 2 V Thevenin ramp lasting 80 ps launches a 1 V ramp. Starting 1.5 ns
+after zero, the receiver sees the exponential step averaged over the
+ramp duration. After the ramp, the remaining fraction is
+`exp(−t/τ) expm1(0.8)/0.8` for t measured from the first possible
+arrival. The simulated half crossing was 0.43 fs later than this
+prediction. These errors belong to this synthetic example.
+
+Sampled passivity can miss a peak. The response
+`2/(1 + s·10 ps) − 2/(1 + s·100 ps)` passes at the seven file frequencies
+but exceeds 1.6 at 5 GHz in a gap. The following all-frequency bounds
+reject this fit. They use the reader's 10⁻¹² gain allowance for roundoff.
+
+* For S = D + Σ Rk/(1 + s Tk), the scalar factors lie on circles of
+  center and radius 1/2 on the imaginary axis. Bound the operator norm
+  by the center norm plus half the sum of residue norms, or by the norm
+  of the entrywise magnitude envelope. Repeated squaring of AᵀA and
+  taking roots of the infinity norm gives upper bounds on ‖A‖₂.
+* For a tighter check expand SᴴS into partial fractions. Put
+  Pk = Rkᵀ S(1/Tk), xk = ω Tk. The contribution beyond DᵀD is
+  Σ [(Pk + Pkᵀ) + j xk (Pk − Pkᵀ)] / (1 + xk²).
+  Sort by increasing Tk. The real part is a convex combination of
+  DᵀD and its successive prefix sums with Pk + Pkᵀ, because the
+  weights 1/(1 + xk²) are nonincreasing in k and lie in [0,1].
+  Bound the largest eigenvalue at every vertex by Gershgorin's theorem.
+  Add half the sum of the skew parts' infinity norms to bound the
+  imaginary contribution. This also accepts a product of two low-pass
+  factors whose opposite-signed residues defeat the first bounds.
+
+Both are sufficient tests in exact arithmetic. The implementation uses
+floating point, with 50-digit decimal arithmetic for the second check.
+Known delays are unitary at real frequencies. Gain bounds cover all
+coherent port drives. They do not establish that the measured network
+has the fitted delay or high-frequency response.
+
+## Can a fitting error hide behind the circuit solver?
+
+Change the central network to a 4 pF shunt. It sees two 50 Ω matched
+terminations during characterization, hence a 100 ps time constant.
+Transmission is H = 1/(1 + s·100 ps), reflection H − 1. Add 350 ps
+and 650 ps matched fixtures. Connect a 35 Ω driver and 100 Ω load
+with a diode clamp. Compare the fit in Mirch with the physical capacitor
+and lines in each simulator, starting with 0.1 V source bias.
+
+```sh
+python3 tests/channel_fit/check.py out/mirch --report --references
+```
+
+To select the [reference binaries](../../docs/references.md) explicitly,
+add `--bin DIR`. The [line harness](../../bench/line/check.py) uses a 0.5 ps maximum
+step in ngspice 47 and Xyce 7.10.0. On 16 near and far samples through
+2.24 ns of a 2.3 ns run, the largest absolute differences from the fit
+were 2.00 µV for Mirch, 2.86 µV for ngspice and 19.23 µV for Xyce.
+
+The original **4 ns run remains unresolved**. Replay
+`out/mirch tests/channel_fit/shunt.cir`. Both the fitted and the
+[physical circuit](shunt.cir) stopped with `E_TIME_RESOLUTION` at
+the base revision. A 2 ps maximum step did not fix it. The shorter
+test verifies only the first pulse and initial reflections.
+
+## Is matching enough?
+
+The [eight-bit link](../../examples/python/channel.py) drives this
+two-port at 2 Gb/s with a Level 1 CMOS inverter and samples a second
+inverter. With the first strobe at 1.35 ns, the labeled opening is
+1.666 V at 100 Ω and only 0.182 V at 50 Ω. In the latter case a nominal
+zero still reaches 1.617 V. Even a positive opening can miss a fixed
+0.9 V threshold. Moving the first strobe to 1.08 ns closes both eyes.
+This finite pattern and teaching transistor model establish neither
+a bit error rate nor a hardware margin.

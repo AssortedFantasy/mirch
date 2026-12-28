@@ -6,7 +6,8 @@
 
 namespace mirch::input {
 struct Fields;
-void parse_bipolar(Model&, Fields&, const std::function<double(std::string_view)>& value);
+void parse_bipolar(Model&, Fields&, const std::function<double(std::string_view)>& value,
+                   double nominal_temp = 27);
 void validate_bipolar(const Bipolar&);
 
 // Expand the fixed terminal topology once. Different experiments may

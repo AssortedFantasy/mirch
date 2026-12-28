@@ -8,6 +8,7 @@
 #include <numeric>
 #include <set>
 #include <sstream>
+#include <type_traits>
 
 namespace mirch {
 namespace {
@@ -905,7 +906,11 @@ struct Sparse {
         return true;
     }
 
-    void factor(const Matrix& a, Stats& stats) {
+    static bool partition(const Matrix& a) {
+        return a.n >= 128 && a.row.size()*2 >= size_t(a.n)*7;
+    }
+
+    void factor(const Matrix& a, Stats& stats, bool degree_only = false) {
         int n = a.n;
         columns.resize(n);
         order.resize(n);
@@ -918,7 +923,7 @@ struct Sparse {
         std::stable_sort(order.begin(), order.end(), [&](int i, int j) {
             return degree[i] < degree[j];
         });
-        if (n >= 128 && a.row.size()*2 >= size_t(n)*7) {
+        if (!degree_only && partition(a)) {
             // A small set of moving columns forms an exact interface at
             // a fixed step. Put it last, including internal controls.
             int end = n;
@@ -952,17 +957,20 @@ struct Sparse {
         // A tie can change cancellation in a later column. If that pivot
         // fails, retry once with the first maximum in each column. Reuse
         // the ordering and its scratch space, rebuilding all factor data.
+        // A global degree order can grow dense on a thin ladder. Limit
+        // the recovery attempt to twice the original factor storage.
+        size_t limit = degree_only ? 2*(terms.size()+n) : std::numeric_limits<size_t>::max();
         bool broke_tie = false;
         try {
-            eliminate(a, stats, degree, &broke_tie);
+            eliminate(a, stats, degree, &broke_tie, limit);
         } catch (const LinearFailure& e) {
             if (!broke_tie || e.code != "E_SINGULAR") throw;
             ++stats.factors;
-            eliminate(a, stats, degree, nullptr);
+            eliminate(a, stats, degree, nullptr, limit);
         }
     }
 
-    void eliminate(const Matrix& a, Stats& stats, vector<int>& scan, bool* broke_tie) {
+    void eliminate(const Matrix& a, Stats& stats, vector<int>& scan, bool* broke_tie, size_t limit) {
         int n = a.n;
         x.assign(n, 0);
         scale.assign(n, 0);
@@ -1007,6 +1015,8 @@ struct Sparse {
             c.split = terms.size();
             for (int i : free_rows) terms.push_back({i});
             c.end = terms.size();
+            if (c.end > limit)
+                throw LinearFailure("E_BACKWARD","Alternate sparse ordering exceeded fill budget",j);
             ++stats.factor_columns;
             update<false>(a, k, broke_tie);
             rank[c.row] = k;
@@ -1425,8 +1435,9 @@ struct GuardedSolver {
     void finish(Vec& rhs, Stats& s, bool ready) {
         for (double v : rhs)
             if (!std::isfinite(v)) throw Error("E_NONFINITE", "nonfinite right hand side");
+        bool reordered = false;
         for (;;) {
-            if (!ready) {
+            if (!ready && !reordered) {
                 ++s.factors;
                 if (a.n <= dense_limit) dense.factor(a, s);
                 else sparse.factor(a, s);
@@ -1456,6 +1467,23 @@ struct GuardedSolver {
             }
             if (!ready) {
                 if (!std::isfinite(eta)) throw Error("E_NONFINITE", "nonfinite linear solution");
+                // A weakly coupled tail can be many decades below
+                // the drive. Changing the elimination order can avoid
+                // cancellation that componentwise refinement cannot
+                // repair. Keep every guard, even on the new factors.
+                if constexpr (std::is_base_of_v<Sparse,Engine>) {
+                    if (!reordered && Sparse::partition(a)) {
+                        ++s.factors;
+                        try {
+                            sparse.factor(a,s,true);
+                            reordered = true;
+                            continue;
+                        } catch (const LinearFailure&) {
+                            // Preserve the failed balance below if the
+                            // alternate order loses a pivot or fills in.
+                        }
+                    }
+                }
                 int row = 0;
                 while (row < a.n && std::abs(residual[row]) <= error_limit * denominator[row]) ++row;
                 std::ostringstream detail;

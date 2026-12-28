@@ -1,0 +1,26 @@
+Vdrive d 0 pwl(0 .1 .5n .1 .6n 1.5 1.1n 1.5 1.2n .1)
+Rs d a 35
+Rl b 0 100
+Dclamp b 0 md
+.model md d (is=1e-14)
+T1 a 0 mid 0 z0=50 td=350p
+Cshunt mid 0 4p
+T2 mid 0 b 0 z0=50 td=650p
+.tran to=4n rtol=1e-5
+.measure q0 v(a) at=0.1n
+.measure q1 v(a) at=1.24n
+.measure q2 v(a) at=1.55n
+.measure q3 v(a) at=1.72n
+.measure q4 v(a) at=2.24n
+.measure q5 v(a) at=2.57n
+.measure q6 v(a) at=3.3n
+.measure q7 v(a) at=3.9n
+.measure q8 v(b) at=0.1n
+.measure q9 v(b) at=1.24n
+.measure q10 v(b) at=1.55n
+.measure q11 v(b) at=1.72n
+.measure q12 v(b) at=2.24n
+.measure q13 v(b) at=2.57n
+.measure q14 v(b) at=3.3n
+.measure q15 v(b) at=3.9n
+.end

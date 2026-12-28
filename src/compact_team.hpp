@@ -30,6 +30,36 @@ struct CompactTask {
     size_t df, dq, first;
     unsigned count;
     double i[Capacity], q[Capacity];
+    const CompactPrediction* prediction;
+    double bias[Capacity];
+    long long predicted = 0;
+    bool charge_ready = false;
+
+    // The caller may request this only for an intermediate correction.
+    // Keep the physical model cache untouched. Include every private
+    // unknown in the motion test, even when an external pin is tied.
+    template<class Pair>
+    bool extrapolate(const vector<Pair>& pairs, const double* v, System& s) {
+        double delta[Capacity];
+        for (int j = 0; j < n; ++j) {
+            delta[j] = v[j] - bias[j];
+            if (!(std::abs(delta[j]) <= prediction->radius)) return false;
+        }
+        const System& base = *prediction->base;
+        for (unsigned j = 0; j < count; ++j) {
+            const auto& pair = pairs[first+j];
+            double g = base.df[df+j].value, c = base.dq[dq+j].value;
+            i[pair.row] += g * delta[pair.col];
+            q[pair.row] += c * delta[pair.col];
+            if (&s != &base) {
+                s.df[df+j].value = g;
+                s.dq[dq+j].value = c;
+            }
+        }
+        ++predicted;
+        charge_ready = false;
+        return true;
+    }
 
     // The local index starts at 0 for bulk MOS and 1 for CMG, which
     // reserves index 0 for the collapsed ground node.

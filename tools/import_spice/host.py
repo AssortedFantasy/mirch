@@ -1,12 +1,11 @@
 """Bind a reviewed declarative source sweep. No file or simulator access."""
 from dataclasses import dataclass
-from fractions import Fraction
 from hashlib import sha256
-import math
 import re
 
 from . import Plan, _code, plan
-from .standalone import NAME, literal, positive
+from .grids import dc, frequency
+from .values import NAME
 
 
 @dataclass
@@ -22,58 +21,6 @@ class Sweep:
     def edits(self):
         """One native override per point, in original grid order."""
         return [f"{self.parameter}={p:.17g}" for p in self.points]
-
-
-def checked_points(values):
-    points = tuple(values)
-    if not points or not all(map(math.isfinite, points)):
-        raise ValueError("nonfinite or empty grid")
-    ascending = points[-1] >= points[0]
-    if any((b <= a if ascending else a <= b) for a, b in zip(points, points[1:])):
-        raise ValueError("grid points collide after rounding")
-    return points
-
-
-def frequency(mode, count, start, stop, limit):
-    if not re.fullmatch(r"[1-9][0-9]{0,8}", count):
-        raise ValueError("expected an explicit positive AC point count")
-    n = int(count)
-    a, b = (Fraction(positive(t, "Hz")) for t in (start, stop))
-    if a >= b or n > limit:
-        raise ValueError(f"expected an increasing frequency range and at most {limit} points")
-    if mode == "lin" and n > 1:
-        return checked_points(float(a + (b-a)*i/(n-1)) for i in range(n))
-    if mode not in ("dec", "oct"):
-        raise ValueError("expected .ac lin with at least two points, dec or oct")
-    # Refuse uncertain endpoint conventions. Count complete intervals using
-    # the decimal inputs exactly, round each final frequency independently.
-    base = 10 if mode == "dec" else 2
-    span = b/a
-    intervals = 0
-    while span > 1:
-        span /= base
-        intervals += 1
-    if span != 1:
-        raise ValueError(f"expected a whole number of {'decades' if base == 10 else 'octaves'}")
-    if n*intervals+1 > limit:
-        raise ValueError(f"AC grid exceeds {limit} points")
-    return checked_points(float(a*base**(i//n)) * base**((i % n)/n)
-                          for i in range(n*intervals+1))
-
-
-def dc(rows, name, start, stop, delta, limit):
-    if not re.fullmatch(NAME, name) or name[0].lower() not in "vi":
-        raise ValueError("only one independent voltage or current source can be swept")
-    source = next((r.detail for r in rows if r.scope == "deck" and r.kind == "device" and r.status == "mapped"
-                   and _code(r).split()[0].lower() == name.lower()), "")
-    if not source or "(" in source:
-        raise ValueError(f"expected an existing DC source named {name} without a transient waveform")
-    unit = "V" if name[0].lower() == "v" else "A"
-    a, b, step = (Fraction(literal(t, unit)) for t in (start, stop, delta))
-    n = (b-a)/step if step else None
-    if not n or n.denominator != 1 or not 0 < n < limit:
-        raise ValueError(f"expected a directed DC step landing exactly on stop within {limit} points")
-    return unit, checked_points(float(a+i*step) for i in range(int(n)+1))
 
 
 def review_sweep(source: bytes, *, expected_sha256: str, external: dict[int, str],

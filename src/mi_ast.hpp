@@ -26,7 +26,7 @@ struct Name {
 
 struct Arg;
 struct Expr {
-    enum class Kind { Name, Literal, Call, Unary, Binary, Member, ModelRef };
+    enum class Kind { Name, Literal, Call, Unary, Binary, Member, ModelRef, Spice };
     Kind kind = Kind::Name;
     // Dotted name/path, model namespace + "." + literal foreign key,
     // exact literal, callee (e.g. step.v), operator,
@@ -78,6 +78,10 @@ struct ModelImport {
     SourceSpan source;
     std::shared_ptr<const ModelLibrary> library;
     string section, declared_section; // effective selection and frozen declaration
+    bool wrappers = false, strict = false;
+    std::map<string,string> units{};
+    string scale = "1m";
+    std::shared_ptr<const ComponentLibrary> cells{};
 };
 struct Imports {
     vector<ModelImport> models;

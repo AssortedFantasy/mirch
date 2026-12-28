@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "statistical.hpp"
 #include "stamp.hpp"
 #include "magnetics.hpp"
 #include "ac_ports.hpp"
@@ -39,6 +40,10 @@ string lowercase(string text) {
 
 double Device::* target(const Device& d, const string& suffix) {
     if (suffix == "ic" && (d.kind == Kind::C || d.kind == Kind::L)) return &Device::ic;
+    // A nominal edit must go through the same temperature law and range
+    // checks as the initial binding. Other components can still be patched.
+    if ((d.kind == Kind::R || d.kind == Kind::C) && d.model.basic().passive.nominal)
+        return nullptr;
     switch (d.kind) {
     case Kind::R: if (suffix == "r") return &Device::value; break;
     case Kind::C: if (suffix == "c") return &Device::value; break;
@@ -88,7 +93,7 @@ struct Sweep {
     }
 
     bool retune(const Overrides& set, const vector<string>& asks, bool legacy = false) {
-        if (!circuit || questions != asks) return false;
+        if (!circuit || circuit->opt.band.count || questions != asks) return false;
         const string* literal = nullptr;
         size_t i = 0;
         for (const auto& edit : set) {
@@ -113,6 +118,7 @@ struct Sweep {
 } // namespace
 
 struct Session::Typed {
+    input::statistics::Seed sample = input::statistics::seed;
     string path, contents, experiment;
     mi::Program program;
     mi::Imports captured;
@@ -142,6 +148,7 @@ struct Session::Typed {
 };
 
 struct Session::Data {
+    input::statistics::Seed sample = input::statistics::seed;
     string path;
     bool legacy;
     PreparedDeck deck;
@@ -172,7 +179,8 @@ struct Session::Data {
     }
 
     bool assign(size_t index, const string& suffix, double x) {
-        if (int(index) == circuit->sweep.device) return false;
+        const auto& grid = circuit->sweep;
+        if (int(index) == grid.inner.device || int(index) == grid.outer.device) return false;
         auto& d = circuit->devices[index];
         auto field = target(d, suffix);
         if (!field) return false;
@@ -256,7 +264,9 @@ struct Session::Data {
             }
             questions = asks;
         }
-        if (rebind_only) return deck.bind(set, questions);
+        // Selecting a branch can change valid names and model cards. Never
+        // evaluate a speculative default circuit before applying its edits.
+        if (rebind_only || deck.conditional()) return deck.bind(set, questions);
         try {
             bool previous = circuit;
             if (!circuit) {
@@ -296,8 +306,7 @@ struct Session::Data {
 Session::Session() = default;
 Session::~Session() = default;
 
-Circuit& Session::load(const string& path, const Overrides& set, bool legacy,
-                       const vector<string>& asks) {
+void Session::open_native(const string& path, bool legacy) {
     action = "rebind";
     if (path != "-") typed.reset();
     if (path == "-") {
@@ -309,6 +318,24 @@ Circuit& Session::load(const string& path, const Overrides& set, bool legacy,
         data = std::make_unique<Data>(path, legacy);
         action = "read";
     }
+    if (data->sample != input::statistics::seed) {
+        // Keep the exact source bytes, never the previous sampled circuit.
+        data->sweep.reset();
+        data->clear();
+        data->sample = input::statistics::seed;
+    }
+}
+
+PreparedDeck& Session::parameter_deck(const string& path, bool legacy) {
+    open_native(path,legacy);
+    data->sweep.reset();
+    data->clear();
+    return data->deck;
+}
+
+Circuit& Session::load(const string& path, const Overrides& set, bool legacy,
+                       const vector<string>& asks) {
+    open_native(path,legacy);
     if (auto& sweep = data->sweep) {
         if (sweep->retune(set, asks, legacy)) {
             action = "frequency";
@@ -408,7 +435,7 @@ Stability Session::stability(const Circuit& c) {
     return equilibrium_stability(c);
 }
 
-bool Session::measure_sensitivity(const Circuit& c, Sensitivity& result, bool compact_geometry,
+bool Session::measure_sensitivity(const Circuit& c, Sensitivity& result, std::optional<bool> compact_geometry,
                                   const ExperimentLinks* links, const CheckedEdit* edit, bool delvto) {
     if (c.opt.analysis != Analysis::AC || (!data && !typed)) return false;
     auto& sweep = data ? data->sweep : typed->sweep;
@@ -430,7 +457,8 @@ mi::Design& Session::load_mi(const string& path, const Overrides& set, const str
             while (input.read(block.data(), block.size()) || input.gcount())
                 contents.append(block.data(), input.gcount());
             if (input.bad() || !input.eof()) throw Error("E_IO", "cannot read " + path);
-            if (!typed || typed->path != path || typed->contents != contents ||
+            if (!typed || typed->sample != input::statistics::seed || typed->path != path ||
+                typed->contents != contents ||
                 !typed->same_sections(set) || !typed->program.imports.unchanged()) {
                 mi::Imports previous;
                 if (typed) previous = std::move(typed->program.imports);
@@ -448,10 +476,12 @@ mi::Design& Session::load_mi(const string& path, const Overrides& set, const str
         }
     }
     if (!typed) throw Error("E_SNAPSHOT", "No checked design is loaded. Supply a path first.");
-    if (typed->experiment != experiment || !typed->same_sections(set)) {
+    if (typed->sample != input::statistics::seed || typed->experiment != experiment ||
+        !typed->same_sections(set)) {
         // A section or experiment switch must not reopen any source.
         auto next = mi::parse_program(typed->path, typed->contents, experiment, &typed->captured, set);
         typed->sweep.reset();
+        typed->sample = input::statistics::seed;
         typed->experiment = experiment;
         typed->program = std::move(next);
     }

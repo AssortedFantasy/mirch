@@ -40,6 +40,31 @@ is near 501 nm. The centered stencil reaches card 5 and Mirch reports
 `E_SENSITIVITY`. Even at 500 nm the suggested first-order change for
 +1% extends past that cut. Rebind candidate designs before ranking them.
 
+### Which slopes survive the cut?
+
+```sh
+"$m" sensitivity out/ota/tt-dc.cir M1.l=500.985n --json
+"$m" sensitivity out/ota/tt-dc.cir M1.l=500.985n --wrt M1.w --json
+"$m" sensitivity out/ota/tt-rise.cir --wrt M1.w --json
+"$m" --generic out/ota/tt-rise.cir M1.w=7.992u tran.maxstep=10p
+"$m" --generic out/ota/tt-rise.cir M1.w=8.008u tran.maxstep=10p
+```
+
+With the default policy, 15 of the 16 geometry fields survive the cut.
+JSON reports the M1 length failure in `refused_geometry`. Selecting
+`M1.w` directly requires only its own stencil. The TT operating point
+at nominal length agreed with all 48 fresh slopes within 0.142 ppm
+in a model build based on `47fcc29`.
+
+The original TT rise and fall decks ask for both a peak or trough and
+a final in-band entry. For the rise, the peak at 33.926 ns was 1.111110 V
+and the final entry was at 40.360 ns. Increasing M1 width locally gave
+−8.428 mV/µm and −6.332 ns/µm respectively. Fresh ±0.1% solves capped
+at 10 ps gave −8.428 mV/µm and −6.335 ns/µm. Repeating with
+`Cc.c` at 0.8 pF and with both fields on the falling edge gave a worst
+relative discrepancy below 0.265% over eight slopes. Recheck event
+identity after every finite edit, especially near a settling-band touch.
+
 ## A GF180 current derivative misses by 42 ppm
 
 Use a typical [GF180 library](../../docs/pdk.md) in a new directory.

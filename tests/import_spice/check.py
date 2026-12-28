@@ -391,7 +391,10 @@ R2 tap 0 {(r - 1)}
 """
     out = subprocess.run([binary, "-"], input=native, text=True, capture_output=True, check=True)
     assert math.isclose(json.loads(out.stdout)["results"]["reading"]["value"], .2)
-    for expr in ("r/0", "unknown+1", "1e308*2", "2**3", "1+2 junk", "a()", "1e-2k + 1M"):
+    power = native.replace("r - 1", "2**3")
+    out = subprocess.run([binary, "-"], input=power, text=True, capture_output=True, check=True)
+    assert math.isclose(json.loads(out.stdout)["results"]["reading"]["value"], 8/(12+8))
+    for expr in ("r/0", "unknown+1", "1e308*2", "2**", "1+2 junk", "a()", "1e-2k + 1M"):
         invalid = native.replace("r - 1", expr)
         out = subprocess.run([binary, "-"], input=invalid, text=True, capture_output=True)
         assert out.returncode and json.loads(out.stdout)["solve"] == "not_run", (expr, out)
@@ -690,7 +693,7 @@ end
         ".model x nmos", ".options reltol=1e-5", "X1 a 0 stage", ".dc Vin 0 1 .1",
         ".meas tran t WHEN v(missing)=1 RISE=1", ".measure tran peak MAX v(a) extra",
         ".tran 1n 1u\n.meas tran t WHEN v(a)=1 CROSS=LAST",
-        ".ac dec 10 1 1Meg", ".end\n.include other", "R2 a 0 1k junk", "R2 a 0 1e1000",
+        ".ac dec 10 1 1.5Meg", ".end\n.include other", "R2 a 0 1k junk", "R2 a 0 1e1000",
         "V2 b 0 pulse(0 1 0 1n 1n 1u 2u 5)", "V2 b 0 pulse(0 1 0 0 0 1u 2u)",
         "V2 b 0 DC 0.5 PWL(0 0 1u 1)", "V2 b 0 ac 1 90", "R1 a 0 1k",
         ".tran 1n 1u\n.print tran v(a)", ".save v(a)", "C2 a 0 1F ic=0",
@@ -704,8 +707,263 @@ end
         refused(project)
 
 
+def sweep_points(binary, source, edits=()):
+    project = plan(source, strip_control=True)
+    recipe = project.native()
+    p = subprocess.run([binary, "-", *edits], input=recipe, text=True, capture_output=True,
+                       timeout=10, check=True)
+    row = json.loads(p.stdout)
+    assert row["status"] == "ok", (recipe, row)
+    return row["sweep"]["points"]
+
+
+def dc_sweeps(binary):
+    source = """Supply grid
+.dc Vin 0 1 .1
+Vin rail 0 1
+Itrim 0 out 0
+Rhi rail out 1k
+Rlo out 0 1k
+.control
+alter Rhi=4k
+run
+.endc
+.end
+"""
+    # Only the caller changes the load. Every sweep retains the source grid.
+    for top in (1000, 4000, 10000):
+        points = sweep_points(binary, source, [f"Rhi.r={top}"])
+        for k, point in zip(range(11), points, strict=True):
+            assert math.isclose(point["value"], k/10)
+            assert math.isclose(point["results"]["node_out"]["value"], k/10*1000/(1000+top))
+    double = source.replace(".1\n", ".5 Itrim 1mA -1mA -.5mA\n.print dc v(out)\n")
+    points = sweep_points(binary, double)
+    coords = [(v, i) for i in (.001, .0005, 0, -.0005, -.001) for v in (0, .5, 1)]
+    for point, (volts, amps) in zip(points, coords, strict=True):
+        assert (point["value"], point["outer_value"]) == (volts, amps)
+        assert math.isclose(point["results"]["print_3_1"]["value"], (volts+1000*amps)/2)
+    for axis in ("Vin 0 1 .3", "Vin 0 1 .1 vIN 0 1 1", "Vin 0 1 .001 Itrim 0 1 .01",
+                 "Rhi 0 1 .1", "Vin 0 1 .1 Itrim 1m 0 .1m", "Vin 1e16 10000000000000002 1"):
+        refused(plan(source.replace("Vin 0 1 .1", axis), strip_control=True))
+    refused(plan(source.replace("rail 0 1", "rail 0 sin(0 1 1k)"), strip_control=True))
+
+
+def ac_sweeps(binary):
+    source = """RC filter
+Vin p 0 ac 1
+R1 p out 1k
+C1 out 0 1u
+.ac dec 2 10 1kHz
+.end
+"""
+    for sweep, grid in [("dec 2 10 1kHz", [10**(1+k/2) for k in range(5)]),
+                        ("oct 2 1 4", [2**(k/2) for k in range(5)]),
+                        ("lin 3 100 200", [100,150,200])]:
+        points = sweep_points(binary, source.replace("dec 2 10 1kHz", sweep))
+        for point, hz in zip(points, grid, strict=True):
+            assert math.isclose(hz, point["value"])
+            row = point["results"]
+            got = complex(row["node_out_real"]["value"], row["node_out_imag"]["value"])
+            assert abs(got - 1/(1 + 1j*math.tau*hz*.001)) < 1e-11
+    for sweep in ("lin 2 10 20", "lin 3 1 1.00000000000000001", "dec 2 1 50", "oct 2 1 7",
+                  "dec 10000 1 1e10", "lin 3 1 1"):
+        refused(plan(source.replace("dec 2 10 1kHz", sweep)))
+    observed = source.replace(".end", """.plot ac v(out)
+.probe i(R1) vd(R1) i(C1) vd(C1)
+.end""")
+    assert len(plan(observed).warnings) == 2
+    for point in sweep_points(binary, observed):
+        row = point["results"]
+        y = 1/(1 + 1j*math.tau*point["value"]*.001)
+        for label, target in (("plot_6_1", y), ("probe_7_1", (1-y)/1000), ("probe_7_2", 1-y),
+                              ("probe_7_3", (1-y)/1000), ("probe_7_4", y)):
+            z = complex(row[label+"_real"]["value"], row[label+"_imag"]["value"])
+            assert abs(z-target) < 1e-11, point
+    for old, new in (("vd(R1)", "vd(Rmissing)"), ("i(C1)", "i(out)"), ("v(out)", "v(out) extra"),
+                     (".end", ".op\n.end"), (".probe i(R1)", ".probe alli")):
+        refused(plan(observed.replace(old, new)))
+
+
+SHORT_PULSE = """Missing edge defaults
+Vstep in 0 pulse(0 1 10n)
+R1 in out 1k
+R2 out 0 3k
+.tran 4n 100n 0 .1n
+.meas tran mid find v(out) at=12n
+.meas tran trip when v(out)=.375 rise=1
+.end
+"""
+
+DAMPED = """Damped oscillator
+V1 in 0 sin(.2 1 1k 100u 500 60)
+R1 in out 1k
+R2 out 0 1k
+.tran 1u 1m
+.meas tran start find v(out) at=50u
+.meas tran later find v(out) at=350u
+.end
+"""
+
+
+def stimuli(binary):
+    for source in (SHORT_PULSE, SHORT_PULSE.replace("pulse(0 1 10n)", "pulse 0 1 10n"),
+                   SHORT_PULSE.replace("0 .1n", ""), SHORT_PULSE.replace("10n)", "10n 4n)")):
+        results = run(binary, plan(source))
+        # Rise time follows TSTEP, even if the step cap shrinks to TMAX or STOP/50.
+        assert math.isclose(results["mid"], .375)
+        assert math.isclose(results["trip"], 12e-9)
+    readings = run(binary, plan(DAMPED))
+    assert math.isclose(readings["start"], .1 + math.sqrt(3)/4)
+    assert math.isclose(readings["later"], .1 + .25 * math.exp(-.125), abs_tol=1e-6)
+    for old, new in (("sin(", "dc .2 sin("), ("1k 100u", "1k -1u"), ("500 60", "-5 60"),
+                     ("500 60", "500 60 20"), ("find v(out) at=50u", "when v(in)=.4 rise=1")):
+        refused(plan(DAMPED.replace(old, new)))
+
+
+def reductions(binary):
+    source = """Divider on a linear ramp
+Vdrive in 0 pwl(0 0 1u 2)
+R1 in out 1k
+R2 out 0 1k
+.tran 1n 1u
+.meas tran slope deriv v(out) at=.25u
+.meas tran average avg v(out) from=0.25u to=0.75u
+.meas tran root rms v(out)
+.meas tran peak pp v(in,out)
+.meas tran matched find i(Vdrive) when v(out)=.75 rise=1
+.meas tran switched deriv v(in) when v(out)=.75 cross=1
+.end
+"""
+    project = plan(source)
+    assert len(project.warnings) == 2 and "DERIV" in project.warnings[0]
+    result = run(binary, project)
+    for name, expected in {"slope": 1e6, "average": .5, "root": 1/math.sqrt(3), "peak": 1,
+                           "matched": -.75e-3, "matched.when": .75e-6, "switched": 2e6}.items():
+        assert math.isclose(result[name], expected), (name, result)
+    for old, new in (("cross=1", "cross=LAST"), ("rise=1", "rise=1 fall=1"),
+                     ("to=0.75u", "to=20u"), ("deriv v(out)", "deriv v(other)"),
+                     ("when v(out)=.75", "when v(in)=2")):
+        refused(plan(source.replace(old, new)))
+
+
+def migration(binary):
+    command = [str(Path(binary).resolve()), "import"]
+    flags = ["--strip-control", "--follow-includes"]
+    deck = """Paired receiver
+.include "parts/board rev2.lib"
+Vs rail 0 1
+Xfast rail fast 0 tap
+Xslow rail slow 0 tap upper=3k
+.op
+  .CONTROL ; keep every statement inert
+alter Vs=4
+.include hidden.inc
+shell touch ran
+run
+.ENDC
+.end
+"""
+    part = """.subckt tap p out n params: upper=1k
+.inc '../common/arms.inc'
+.ends
+"""
+    arms = "R1 p out {upper}\nR2 out n 1k\n"
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        src = root / "project"
+        (src / "parts").mkdir(parents=True)
+        (src / "common").mkdir()
+        main = src / "pair.cir"
+        main.write_text(deck)
+        package = src / "parts/board rev2.lib"
+        package.write_text(part)
+        load = src / "common/arms.inc"
+        load.write_text(arms)
+        (root / "hidden.inc").write_text("Vextra rail 0 2")
+        (src / "hidden.inc").write_text("No translation allowed")
+
+        def invoke(*args, code=0):
+            p = subprocess.run([*command, main, *args], cwd=root, text=True,
+                               capture_output=True, timeout=5)
+            assert p.returncode == code, p
+            if code and "--emit" in args:
+                assert not p.stdout, p
+            return p
+
+        for selected, hint in [([], "--include"), (flags[:1], "--follow-includes"),
+                               (flags[1:], "--strip-control")]:
+            assert hint in invoke(*selected, "--emit", "J1", code=1).stderr
+        inventory = json.loads(invoke(*flags, "--json").stdout)
+        assert inventory["status"] == "ready" and "7-12" in inventory["warnings"][0]
+        rows = inventory["statements"]
+        assert [(r["source"], r["line"]) for r in rows if r["text"].startswith("R1")] == [
+            ("common/arms.inc", 1)]
+        assert [r["line"] for r in rows if r["status"] == "stripped"] == list(range(7, 13))
+        assert "hidden.inc" in invoke(*flags, "--text").stdout
+
+        def solve(extra=()):
+            response = invoke(*flags, "--emit", "J1", *extra)
+            assert "Omitted .control lines 7-12" in response.stderr
+            assert all(t not in response.stdout for t in ("include", "alter", "control", "shell"))
+            result = subprocess.run([binary, "-"], input=response.stdout, capture_output=True,
+                                    text=True, timeout=5, check=True)
+            return json.loads(result.stdout)["results"]
+
+        result = solve()
+        assert result["node_fast"]["value"] == .5 and result["node_slow"]["value"] == .25
+        assert not (root / "ran").exists()
+
+        # Explicit names win. Once consumed, they must never fall back to disk.
+        alternate = root / "chosen.inc"
+        alternate.write_text(arms.replace("n 1k", "n 3k"))
+        supplied = ["--include", "../common/arms.inc=chosen.inc"]
+        assert solve(supplied)["node_slow"]["value"] == .5
+        package.write_text(part.replace(".ends", ".inc ../common/arms.inc\n.ends"))
+        assert "Already used" in invoke(*flags, *supplied, "--emit", "J1", code=1).stderr
+        package.write_text(part)
+        (src / "link").symlink_to(alternate)
+        (src / "bad.inc").write_bytes(b"\xff")
+        for wanted in ("../pair.cir", "../link", "../../chosen.inc", str(alternate),
+                       "absent", "../bad.inc", "../common"):
+            package.write_text(f".inc '{wanted}'")
+            p = invoke(*flags, "--json", code=1)
+            problem = next(r for r in json.loads(p.stdout)["statements"] if r["status"] == "blocked")
+            assert problem["source"] == "parts/board rev2.lib" and "--include" in problem["detail"], p
+        package.write_text(part)
+        load.write_text(arms + ".control\n.include private\n.endc\n")
+        assert "common/arms.inc:3-5" in invoke(*flags, "--emit", "J1").stderr
+        load.write_text(arms + ".control")
+        assert "Unclosed" in invoke(*flags, "--emit", "J1", code=1).stderr
+        load.write_text(arms)
+        main.write_text(deck.replace(".op\n", ""))
+        assert "No standalone analysis" in invoke(*flags, "--emit", "J1", code=1).stderr
+        invoke("--strip-c", code=2)
+        invoke("--follow-i", code=2)
+        p = subprocess.run([*command, "-", *flags], cwd=root, text=True, input=deck,
+                           capture_output=True, timeout=5)
+        assert p.returncode == 2 and "--include" in p.stderr and not p.stdout
+
+    # The text API never follows a path. A block cannot span multiple files.
+    with patch("io.open", side_effect=AssertionError), patch("os.open", side_effect=AssertionError):
+        bindings = {"parts/board rev2.lib": part, "../common/arms.inc": arms}
+        converted = plan(deck, includes=bindings, strip_control=True)
+        assert converted.status == "ready" and len(converted.warnings) == 1
+        refused(plan(deck, strip_control=True))
+        for invalid in (".endc extra", ".control\n.endc\n.endc", "", ".endc\n.endc", ".endc\n+ tail"):
+            refused(plan(deck.replace(".ENDC", invalid), includes=bindings, strip_control=True))
+        refused(plan(deck.replace(".CONTROL", ".CONTROL extra"), includes=bindings, strip_control=True))
+        refused(plan(deck.replace(".end", ".end\n.control\n.endc"), includes=bindings, strip_control=True))
+        refused(plan(deck.replace("Vs rail", ".endc\nVs rail"), strip_control=True,
+                     includes={**bindings, "../common/arms.inc": arms + ".control"}))
+
+
 if __name__ == "__main__":
     inert()
+    migration(sys.argv[1])
+    dc_sweeps(sys.argv[1])
+    ac_sweeps(sys.argv[1])
+    stimuli(sys.argv[1])
+    reductions(sys.argv[1])
     standalone(sys.argv[1])
     controlled(sys.argv[1])
     macromodel(sys.argv[1])

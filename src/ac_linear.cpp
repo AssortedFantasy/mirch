@@ -197,14 +197,15 @@ bool tie_idle(const Circuit& c, const Vec& drive, Vec& x, Vec& tail) {
 // phasors can equal that node's. Retain its low part too. A tiny external
 // drive or a second boundary invalidates this argument. Recheck every row.
 bool tie_islands(const Circuit& c, const Entries& matrix, const Vec& drive,
-                 Vec& x, Vec& low) {
+                 Vec& x, Vec& low, double relative=0) {
     if (low.empty()) return false;
     struct Row { Sum sum[2][2]; bool external = false; };
     auto peak = [&](int i) { return std::max(std::abs(x[2*i]),std::abs(x[2*i+1])); };
     vector<Row> rows(c.nodes);
     for (auto [r,j,g] : matrix) if (g && r/2 < c.nodes) {
         auto& row = rows[r/2];
-        if (j/2 >= c.nodes || peak(r/2) != peak(j/2))
+        if (j/2 >= c.nodes ||
+            std::abs(peak(r/2)-peak(j/2)) > relative*peak(r/2))
             row.external = true;
         else row.sum[r%2][j%2].add(g);
     }
@@ -361,6 +362,15 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
             if (bad < 0) return tail;
         }
         if (pass == 4 && parts == 2 && tie_islands(c,matrix,drive,x,tail)) {
+            bad = defect<parts>(c,matrix,x,tail,drive,rhs,false);
+            if (bad < 0) return tail;
+        }
+        // An idle clamp behind a stiff contact can differ from its only
+        // boundary by one rounded bit even after refinement (OPA1611).
+        // Propose the wider group only on failure, and require the same
+        // unmodified branch residual test on every equation.
+        if (pass == 4 && parts == 2 &&
+            tie_islands(c,matrix,drive,x,tail,16*std::numeric_limits<double>::epsilon())) {
             bad = defect<parts>(c,matrix,x,tail,drive,rhs,false);
             if (bad < 0) return tail;
         }

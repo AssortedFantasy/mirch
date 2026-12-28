@@ -1,5 +1,5 @@
 #include "error.hpp"
-#include "device.hpp"
+#include "sine.hpp"
 #include <cmath>
 #include <numbers>
 
@@ -22,6 +22,11 @@ size_t upper(const Vec& a, double t) {
         else hi = mid;
     }
     return 2 * lo;
+}
+
+void require_timing(const Vec& args) {
+    if (args.size() != 7)
+        throw Error("E_ANALYSIS", "PULSE timing defaults require a transient analysis.");
 }
 
 [[noreturn]] void unresolved() {
@@ -53,19 +58,36 @@ std::array<double, 5> corners(const Vec& a, double t) {
           down < low && low <= end && std::isfinite(low))) unresolved();
     return {begin, high, down, low, end};
 }
+
+// Reduce the input phase before converting to radians. In particular,
+// sin(180 degrees) must give exactly zero at bias even at high amplitude.
+template<bool derivative>
+double sinusoid(const Vec& a, double t) {
+    const long double age = std::max(0.L,static_cast<long double>(t)-sine::delay(a));
+    const long double theta = sine::damping(a);
+    const long double amplitude = theta ? a[1]*std::exp(-theta*age) : a[1];
+    int quadrant = 0;
+    long double phase = a.size() > 5 ? std::remquo(a[5],90.,&quadrant) : 0;
+    const long double angle = sine::tau*(a[2]*age + phase/360);
+    const bool odd = quadrant%2 != 0;
+    const long double scale = (quadrant & 2) ? -amplitude : amplitude;
+    if constexpr (derivative) {
+        long double slope = sine::tau*a[2]*(odd ? -std::sin(angle) : std::cos(angle));
+        if (theta) slope -= theta*(odd ? std::cos(angle) : std::sin(angle));
+        return scale*slope;
+    }
+    return a[0] + scale*(odd ? std::cos(angle) : std::sin(angle));
+}
 } // namespace
 
 double Source::sin_slope(double t) const {
-    constexpr long double tau = 2*std::numbers::pi_v<long double>;
-    return tau*args[1]*args[2] * std::cos(tau*args[2]*t);
+    if (t < sine::delay(args)) return 0;
+    return sinusoid<true>(args,t);
 }
 
 double Source::at(double t, double dc) const {
     if (wave == Wave::DC) return dc;
-    if (wave == Wave::Sin) {
-        constexpr long double tau = 2*std::numbers::pi_v<long double>;
-        return args[0] + args[1]*std::sin(tau*args[2]*t);
-    }
+    if (wave == Wave::Sin) return sinusoid<false>(args,t);
     if (wave == Wave::Tone || wave == Wave::Mix) {
         auto cosine = [t](double f, double phase) {
             return std::cos(2*std::numbers::pi*(f*t + std::remainder(phase,360.)/360));
@@ -80,6 +102,10 @@ double Source::at(double t, double dc) const {
         if (i == args.size()) return args.back();
         return ramp(t,args[i-2],args[i],args[i-1],args[i+1]);
     }
+    // Bias-only analyses intentionally keep omitted timing fields
+    // unspecified. No transient scale is needed to read the low level.
+    if (t == 0 && args.size() != 7) return args[0];
+    require_timing(args);
     if (t < args[2]) return args[0];
     auto [begin, high, down, low, end] = corners(args, t);
     if (t < high) return ramp(t,begin,high,args[0],args[1]);
@@ -101,6 +127,7 @@ long double Source::right_slope(double t) const {
     }
     if (wave != Wave::Pulse)
         throw Error("E_HB_DRIVE", "TONE and MIX require harmonic balance.");
+    require_timing(args);
     if (t < args[2]) return 0;
     const auto [begin,high,down,low,end] = corners(args,t);
     if (t < high) return slope(args[0],args[1],begin,high);
@@ -109,13 +136,15 @@ long double Source::right_slope(double t) const {
 }
 
 double Source::next(double t) const {
-    if (wave == Wave::DC || wave == Wave::Sin) return infinity;
+    if (wave == Wave::DC) return infinity;
+    if (wave == Wave::Sin) return t < sine::delay(args) ? sine::delay(args) : infinity;
     if (wave == Wave::Tone || wave == Wave::Mix)
         throw Error("E_HB_DRIVE", "TONE and MIX require harmonic balance.");
     if (wave == Wave::PWL) {
         size_t i = upper(args, t);
         return i < args.size() ? args[i] : infinity;
     }
+    require_timing(args);
     if (t < args[2]) return args[2];
     for (double edge : corners(args, t))
         if (edge > t) return edge;

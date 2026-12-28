@@ -13,6 +13,8 @@ with full evaluations and the conditions that disable reuse.
 The [four-cell SRAM column](SRAM.md) checks whether faster writes cost
 the stored bit on read, including per-transistor threshold shifts, DC
 branch selection and an independent ngspice replay.
+The [16-row SRAM bank](BANK.md) locates a single destructive read at
+100,356 unknowns and tests when a shared supply invalidates column reuse.
 
 ## Run an inverter and resize it
 

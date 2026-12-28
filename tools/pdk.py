@@ -77,19 +77,26 @@ def example(kit, section=None):
     def transistor(name, model, source, size):
         return (f"{name} = MOS(d=out, g=input, s={source}, b={source}, model=process.{model},\n"
                 f"           l={kit.length}, {size}{kit.layout})")
-    return f'''# Edit this design freely. Keep the adjacent {library} for this corner.
+    return inverter(f'models process from "{library}"{selection}', kit.rail,
+                    transistor("pull_down", kit.n, "0", kit.nsize),
+                    transistor("pull_up", kit.p, "rail", kit.psize), "298.15K")
+
+
+def inverter(declaration, rail, pull_down, pull_up, temperature, *, bdf=False):
+    method = ", method=bdf" if bdf else ""
+    return f'''# Edit this design freely. Keep the process library next to this file.
 # Ideal input, lumped load and no extracted layout. Supply energy excludes the driver.
-models process from "{library}"{selection}
-param supply = {kit.rail}
+{declaration}
+param supply = {rail}
 net rail, input, out
 power = V(rail, 0, supply)
 drive = V(input, 0, pulse(0V, supply, 500ps, 50ps, 50ps, 2ns, 5ns))
-{transistor("pull_down", kit.n, "0", kit.nsize)}
-{transistor("pull_up", kit.p, "rail", kit.psize)}
+{pull_down}
+{pull_up}
 load = C(out, 0, 5fF)
 
 experiment switching {{
-    step = tran(stop=5ns, maxstep=5ps, start=dc, temperature=298.15K)
+    step = tran(stop=5ns, maxstep=5ps, start=dc, temperature={temperature}{method})
     input_up = crossings(step.v(input), rising=supply/2).first
     input_down = crossings(step.v(input), falling=supply/2).first
     output_up = crossings(step.v(out), rising=supply/2).first
@@ -177,6 +184,11 @@ def init(args):
     dst = args.directory
     if dst.exists() or dst.is_symlink():
         raise ValueError(f"{dst} already exists. Choose a new directory to preserve your edits.")
+    if args.kit == "local":
+        from tools import pdk_local
+        return pdk_local.prepare(args, inverter)
+    if args.profile:
+        raise ValueError("--profile requires the local kit")
     corner = args.corner if args.corner is not None else describe(args.kit)["corners"][0]
     if args.sources and not args.build_module:
         raise ValueError("--sources requires --build-module")
@@ -209,6 +221,13 @@ def verify(args):
     if not isinstance(lock, dict) or lock.get("schema") != "mirch.pdk.v1":
         raise ValueError(f"{dst}/process.json is not a Mirch process manifest")
     name = lock.get("kit")
+    if name == "local":
+        if args.action == "cells":
+            raise ValueError("pdk cells requires a pinned ASAP7 or SKY130 project")
+        from tools import pdk_local
+        return pdk_local.prepare(args, inverter, lock)
+    if getattr(args, "profile", None):
+        raise ValueError("--profile requires a local project")
     if not isinstance(name, str) or name not in KITS:
         raise ValueError(f"unknown process kit in {dst}/process.json")
     # Regenerate from known sources. A matching pair of edited files is insufficient.
@@ -235,12 +254,15 @@ def verify(args):
 
 def main():
     parser = argparse.ArgumentParser(prog="mirch pdk", description=__doc__, allow_abbrev=False)
+    parser.add_argument("--mirch", type=Path, default=ROOT/"out/mirch", help=argparse.SUPPRESS)
+    parser.add_argument("--json", action="store_true")
     parser.add_argument("--bsim4-solver", help=argparse.SUPPRESS)
     parser.add_argument("--osdi-solver", help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="action", required=True)
     listing = commands.add_parser("list", help="show supported adapters and required engines", allow_abbrev=False)
     make = commands.add_parser("init", help="write process cards, process.json and inverter.mi", allow_abbrev=False)
-    make.add_argument("kit", metavar="KIT", choices=KITS, help="see mirch pdk list for names and model requirements")
+    make.add_argument("kit", metavar="KIT", choices=[*KITS, "local"],
+                      help="see mirch pdk list for adapters, or use local with --profile FILE")
     make.add_argument("directory", type=Path, help="new design directory")
     make.add_argument("--corner", help="initial process corner (default first listed)")
     make.add_argument("--ngspice47", action="store_true",
@@ -271,8 +293,11 @@ def main():
         gf.add_argument("--"+key, choices=passives.CORNERS, default="typical")
     for sub in (make, check, cells, gf):
         sub.add_argument("--cache", type=Path, help="source directory (default $XDG_CACHE_HOME/mirch/KIT)")
+    for sub in (make, check):
+        sub.add_argument("--profile", type=Path, metavar="FILE",
+                         help="local JSON process description, relative files resolved next to it")
     for sub in (listing, make, check, cells):
-        sub.add_argument("--json", action="store_true")
+        sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     args, rest = parser.parse_known_args()
     # argparse stops a variadic positional at the first option, and
     # parse_intermixed_args does not support subcommands. Accept only
@@ -282,6 +307,8 @@ def main():
             parser.error("unrecognized arguments: " + " ".join(rest))
         args.cells.extend(rest)
     if args.action == "gf180":
+        if args.json:
+            parser.error("pdk gf180 emits a circuit and does not support --json")
         reader = passives.Passives(source_cache("gf180", args.cache))
         print(reader.circuit(args.input.read_text(), mos=args.mos, res=args.res, mim=args.mim), end="")
         return
@@ -301,6 +328,7 @@ def main():
                 print(f"{info['kit']}  {info['engine']}  {' '.join(info['corners'])}")
                 print("  " + info["scope"])
                 print("  " + ", ".join(info["devices"]))
+            print("local  MOS1 or BSIM4  supply --profile FILE with model or subcircuit bindings")
             print("Bulk PTM  BSIM4.5  nom")
             print("  " + KITS["freepdk45"].scope)
             print("  " + ", ".join(name for name in KITS if name.startswith("ptm-")))
@@ -318,6 +346,8 @@ def main():
             import shlex
             osdi = args.kit in ("asap7", "sg13g2")
             solver = args.osdi_solver if osdi else args.bsim4_solver
+            if args.kit == "local":
+                solver = str(args.mirch)
             words = [solver or "mirch"]
             if args.build_module:
                 words.extend(["--osdi", str(args.directory/"process.osdi")])

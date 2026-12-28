@@ -1,0 +1,52 @@
+# Behavioral thresholds
+
+From the project root, run `python3 tests/behavior/check.py out/mirch`.
+A 1 µs first trial samples a 3 ps pulse at 0, 0.292893 and 1 µs.
+Every sampled value is zero. Two distinct thresholds (or two roots
+of one quadratic) predict a 15 pV·s integral. Charging a 1 µs RC for
+3 ps and letting it decay for 289.997 ns checks the analog effect.
+A table and an absolute-value limiter supply the same triangular
+pulse independently.
+
+## Loaded comparator
+
+Use the repository's 500 kHz converter with an ideal 5 V comparator
+in place of the finite-gain amplifier. The switching times now depend
+on feedback from the solved converter. Keep the other components,
+driver and reporting windows unchanged.
+
+```sh
+mkdir -p out/behavior
+cp examples/power/buck.inc out/behavior/
+sed 's/2.5+2.5\*tanh(100\*v(ramp,cmd))/IF(v(ramp,cmd)>0,5,0)/' \
+  examples/power/buck.cir > out/behavior/comparator.cir
+for gain in 11 14
+do
+  out/mirch out/behavior/comparator.cir gain=$gain
+  out/mirch out/behavior/comparator.cir gain=$gain tran.rtol=1e-4 tran.maxstep=25n
+done
+```
+
+Before these changes (`47fcc29`) predicates could be missed entirely
+inside a step. With the initial event detector the first gain exhausted time resolution
+at 208.248 ns. A residual gate correction of 72 pV affected both stages
+after switching, independent of step length. Taking one further Newton
+correction in the storage-constrained event solve and rechecking the
+original residual and update tests gave these results.
+
+| Gain | Minimum output (V) | Refined (V) | Peak coil current (A) | Refined (A) |
+|---:|---:|---:|---:|---:|
+| 11 | 3.19915943 | 3.19916043 | 2.56137211 | 2.56137186 |
+| 14 | 3.19651760 | 3.19651802 | 2.75942489 | 2.75942245 |
+
+Refinement checks numerical consistency on this circuit. It cannot
+prove absence of every hidden excursion or establish the physical
+accuracy of an ideal comparator.
+
+Replace `IF(v(ramp,cmd)>0,5,0)` with `LIMIT(2.5+250*v(ramp,cmd),0,5)`
+in the generated deck and repeat to test a finite-slope corner.
+At gain 11, stepping just past a knot exhausted double time resolution
+at 153.978 µs. Probing a continuous knot from its approaching side
+before ordinary timestep reduction gives 3.20237940 V minimum output
+and 2.56032820 A peak current. Refinement gives 3.20237904 V and
+2.56032817 A. Both runs keep the original feedback error checks.

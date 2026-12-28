@@ -88,8 +88,65 @@ snapshot. A native replacement reads the entire new deck. Compare the
 
 ## Sweep a frequency
 
-Keep the point selection in the caller. For example, refine a bracket around
-a measured pole or request a few spot frequencies in any order.
+A regular grid can use one binding, one linearization and one JSON reply.
+For example, measure the gain and phase of a one-pole filter.
+
+```sh
+out/mirch run - <<'CIR'
+V1 in 0 ac 1
+R1 in out 1k
+C1 out 0 1n
+.ac dec 10 1k 1Meg
+.measure gain v(out) mag
+.measure lag v(out) phase
+CIR
+```
+
+Expect 31 points with the −45° corner near 159 kHz. The checked form is
+`tone = ac(band=dec(10, 1kHz, 1MHz))`. To use a scalar AC deck without
+editing its source, append `--ac dec 10 1k 1Meg` to the command or stream
+row. Pass units for checked input. For example, run
+`out/mirch --experiment response tests/mi_experiment/filter.mi --ac dec 10 1kHz 1MHz`.
+For a stream put all edits and `--ask` before `--ac`. Choose a grid or a
+direct `ac.freq` override for each request. Combining them is an error.
+
+| Scale | Meaning of N | Frequencies starting at a Hz |
+|---|---|---|
+| `dec` | intervals per decade | a × 10^(k/N) |
+| `oct` | intervals per octave | a × 2^(k/N) |
+| `lin` | total points | equally spaced including both endpoints |
+
+Start and stop must be positive, ordered and finite in angular frequency.
+For `lin`, equal endpoints require exactly one point. Otherwise choose
+at least two. Logarithmic grids include k = 0 and end at the last grid
+frequency at or below the stop. An aligned final point uses the exact
+stop argument, allowing eight binary64 epsilons of relative roundoff.
+The spacing stays fixed even if the requested stop is off grid. For
+example, `.ac dec 2 1 50` ends near 31.62 Hz. ngspice 47 stretches
+that particular grid to 50 Hz. Compare actual frequencies when importing
+a sweep. Use an integer N from 1 to 1,000,000 and at most 100,000 points
+and one million point–measurement pairs per case.
+
+JSON `sweep` describes `source="frequency"`, `unit="Hz"`, `scale`, `n`,
+`start`, `stop` and requested `count`. Each element of `sweep.points` gives
+the actual frequency in `value`, the `method`, the number of `newton`
+iterations and the usual named `results`. An undefined phase can coexist
+with a valid magnitude. Check each status. A failed solve stops the grid.
+The reply keeps completed points and adds one-based `sweep.failed_point`,
+`sweep.failed_value` in Hz and a top-level `error`. The process exits
+nonzero for failures and incomplete measurements. `--record` and
+`inspect --experiment-only` retain the requested axis, with `freq`
+equal to its start. Port and spectral noise commands default to the
+deck grid when no separate frequencies are requested.
+
+The general path reports one `stats.linearizations` per successful grid.
+A passive reduction can need zero. Every point has its own numerical
+solve. The single `stability` verdict concerns the common bias. A finite
+sampled response cannot certify either stability or the absence of a
+narrow resonance between samples.
+
+For sensitivity, adaptive refinement or spot frequencies in any order,
+keep the scalar AC experiment and select each point in the caller.
 
 ```sh
 out/mirch --stream --reuse --experiment response <<'CASES'
@@ -145,8 +202,17 @@ export PYTHONPATH="$MIRCH_ROOT/python${PYTHONPATH:+:$PYTHONPATH}"
 
 Alternatively, run `python3 -m pip install .` in an active virtual
 environment instead of setting `PYTHONPATH`. The local `mirch-client`
-distribution installs the Python module only. Supply a trusted executable
-path with `mirch=` in either case.
+distribution installs the Python module only. `mirch.find_mirch()` and
+`study()` use the first available executable in this order.
+
+1. An explicit `mirch=path` or the `MIRCH_BIN` environment variable. A bad
+   path raises an error so the wrong build cannot silently take its place.
+2. `out/mirch` in the checkout containing the Python package.
+3. `mirch` on your `PATH`.
+
+Use trusted paths. The client does not search the deck's directory.
+The [study runner](../tools/study.md) uses the same search unless you
+supply `--mirch`.
 
 ```python
 from os import environ
@@ -154,8 +220,7 @@ from pathlib import Path
 from mirch import study
 
 root = Path(environ["MIRCH_ROOT"])
-with study(root / "examples/filter.mi", mirch=root / "out/mirch",
-           experiment="charge") as base:
+with study(root / "examples/filter.mi", experiment="charge") as base:
     slower = base.edit("dut.c", "3nF")
     for design in (base, slower, base):
         answer = design.ask(reading="at(step.v(out), 2us)")
@@ -191,6 +256,8 @@ them every time. Native decks accept bodies such as `"v(out) at=2u"`.
 
 Pass `generic=True` to request the general solver, `osdi=path` for a
 trusted module or `record=True` for [run records](#pass-a-run-to-another-engineer).
+For several trusted modules pass `osdi=[first, second]`. With records,
+the client checks every path and hash in load order.
 With records, the client checks each bound request and the measurement
 names and units. It rejects a changed build, module or new input hash
 after the first recorded binding. The records live only in your replies.
@@ -323,6 +390,102 @@ Growing after a file changed or disappeared can raise `WorkerError`.
 Already open workers keep using their frozen copies. If a launcher supplies
 an implicit external module, use `record=True` before a serial first ask
 so new workers can verify the same module.
+
+### Sweep a circuit in one request
+
+Start with a scalar AC experiment. A logarithmic grid takes intervals
+per decade (`dec`) or octave (`oct`). The stop is an upper bound.
+For a linear grid (`lin`), give the total number of points.
+
+```python
+with study(root / "examples/filter.mi", experiment="bandwidth") as base:
+    response = base.ac("dec", 2, "1kHz", "2MHz").ask()
+    for hz, point in response.sweep("Hz"):
+        print(hz, point.value("amplitude", "V"), point.value("lag", "deg"))
+```
+
+The last of these seven samples is 1 MHz. Use `base.ask().sweep("Hz")`
+if the deck already defines a sweep. A single stream row can append
+`--ac dec 2 1kHz 2MHz` after all edits and probes.
+
+To sweep an operating point, supply one or two independent sources.
+The [mirror](../tests/mi_device/mirror.mi) example tests how much the
+copy current changes when its drain voltage differs from the reference.
+
+```python
+with study(root / "tests/mi_device/mirror.mi", experiment="match") as base:
+    grid = base.dc("offset", "-20mV", "20mV", "20mV",
+                   outer=("bias", "10uA", "20uA", "10uA")).ask()
+    for (offset, bias), point in grid.sweep("V", "A"):
+        print(offset, bias, point.value("source_current", "A"))
+```
+
+The first source varies fastest. Supply units in source order, including
+both for a nested `.dc` deck. Native decks take SI values or native suffixes.
+A stream row can append `--dc offset -20mV 20mV 20mV bias 10uA 20uA 10uA`.
+After either kind of sweep a plain `base.ask()` still uses the deck's
+analysis. Failed sweeps raise `CaseError` with any completed prefix and
+the failing coordinate in `error.row["sweep"]`.
+
+### Repeat a statistical sample
+
+Use `study(path, seed=42)` to supply an unsigned 64-bit seed for
+statistical expressions. Vary it across designs with
+`ask_many((base.seed(i) for i in range(12)), jobs=3)`.
+Each request carries its own `--seed N` and a recorded run includes
+`record.request.seed`. Calling `base.seed(None)` restores unseeded
+evaluation, which rejects active statistical functions.
+
+### Measure loop stability
+
+On an AC experiment with a static series 0 V source named `Vloop`,
+request `loop = base.stb("Vloop", band=(10, "1Meg", 101)).ask()` for
+a native deck. The logarithmic band includes both endpoints. Read
+`loop.loop_gain()` for (Hz, complex return ratio) pairs. Check
+`loop.row["unity_status"]` before using `phase_margin_deg`. A missing
+or ambiguous crossing can leave the margin unset on a successful run.
+Inspect `unity_crossings`, `phase_crossings` and `stability` separately.
+
+For a pair of probes use `diff_probe=("Vp", "Vn")` instead and add
+`common_mode=True` to excite their common mode. Supply `wrt=["Cc.c", "Rz.r"]`
+for phase margin slopes in degrees per SI unit. The corresponding stream
+selector is `--stb --probe Vloop --band 10 1Meg 101 --wrt Cc.c --wrt Rz.r`.
+
+Try the [regulator](../bench/stb/regulator.cir) with a stronger error
+amplifier. Check both the margin and the equilibrium diagnosis.
+
+```python
+with study(root / "bench/stb/regulator.cir", record=True) as base:
+    feedback = base.stb("Vloop", band=(1, "1Meg", 91), wrt=["Cc.c", "Rz.r"])
+    for design in (feedback, feedback.edit("gm", "3m")):
+        loop = design.ask().row
+        print(loop["unity_status"], loop["phase_margin_deg"], loop["stability"]["status"])
+```
+
+### Differentiate a design edit
+
+Each row can append `--sensitivity` after edits and probes. It accepts the
+same `--wrt NAME`, `--compact-geometry`, `--no-compact-geometry` and
+`--delvto` options as the sensitivity command. An ordinary request on the
+same stream still measures the original circuit.
+
+```python
+with study(root / "examples/filter.mi", experiment="bandwidth", record=True) as base:
+    point = base.sensitivity("dut.c").ask()
+    print(point.value("lag", "deg"), point.derivative("lag", "dut.c", "deg"))
+    print(base.edit("dut.c", "1.01nF").ask().value("lag", "deg"))
+```
+
+At the original pole the phase is −45°. The slope is −0.5 rad per nF,
+about −2.865 × 10¹⁰ degrees per farad. The linear prediction for a 1%
+increase is −45.2865°. Recheck finite edits with a fresh solve.
+
+Omit `wrt` to ask about all supported physical fields. Read the parameter
+names and nominal values in `answer.row["parameters"]` and inspect
+`derivative_scope` for what stayed fixed. `derivative(name, field, output_unit)`
+requires an available measurement and reports its slope per SI unit of
+the parameter. Pass `compact_geometry=True` for strict geometry derivatives,
+`False` to hold geometry fixed or `delvto=True` to include threshold shifts.
 
 ### Ask for bias, noise or S-parameters
 
@@ -479,7 +642,7 @@ CASE DECK [--experiment NAME] [NAME=VALUE ...] [--ask "MEASUREMENT" ...]
   difference can have two inputs. An analytical result can have none.
   The [comparison guide](../bench/decision/README.md#how-selective-refinement-works)
   shows why a higher step count elsewhere can be misleading.
-* `--generic --profile` adds [SDIRK timings and trial counts](../tests/transient/README.md#profile-a-transient)
+* `--profile` implies `--generic` and adds [transient timings and trial counts](../tests/transient/README.md#profile-a-transient)
   to `stats.profile` for each solved transient without transmission lines.
   A new row starts all counters at zero, including with `--reuse`.
 * `stats.jump_quadratures` maps an integral or its derived energy to the
@@ -512,6 +675,16 @@ printf '%s\n' 'base examples/cell/chain.cir' 'edit - C6.c=40f' |
     out/mirch --stream --reuse --record
 ```
 
+For [statistical parameters](native.md#statistical-parameters), supply
+`--seed N` once on the command line for a common sample, or once on each
+row for different samples. Place it before any row analysis flag.
+A seed on a row applies only to that row, even with frozen sources.
+
+```sh
+printf '%s\n' 'first pair.cir --seed 17' 'next - --seed 18' 'repeat - --seed 17' |
+    out/mirch --stream --reuse --record
+```
+
 `--record` selects JSON and adds a `mirch.record.v1` object on a successful
 binding. `check` writes the same record with `solve: "not_run"`. A failed
 solve or missing observation keeps the record. Invalid input may have no
@@ -527,7 +700,9 @@ record. The 3 nF example exits 1 and preserves the measurements it did find.
   named `-`. Preserve the original bytes separately.
 - `record.request` gives the path as requested, dialect, experiment selector,
   overrides, extra observations, strategy preference, reuse, race and trace
-  options. `record.experiment` reports bound settings and measurements in SI
+  options. A seeded binding also records `request.seed` as an unsigned
+  integer. Preserve all 64 bits when reading JSON.
+  `record.experiment` reports bound settings and measurements in SI
   units except temperature (`temp`, °C). Compare `stats.method` and any
   individual result's `method` for the actual solver. A rerun with `--trace`
   can take a different path and change a close decision. Request `--generic`

@@ -143,13 +143,27 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
 
 Results simulate(const Circuit& c, const Request& request, RunStats& stats) {
     Results out;
-    if (c.opt.bdf) {
-        if (has_switches(c)) throw Error("E_OPTION","method=bdf does not support latched switches.");
-        if (c.opt.analysis != Analysis::Tran || has_line(c) || request.specialized() ||
-            request.profile || !request.races.empty())
-            throw Error("E_OPTION", "method=bdf needs a direct transient run without delayed lines, "
-                        "specialized solvers, profiling or local races.");
-        return integrate(c,request,stats,false,true);
+    if (c.opt.method != TranMethod::Auto) {
+        string selected = string("method=") + method_name(c.opt.method);
+        if (c.opt.analysis != Analysis::Tran || request.specialized() || !request.races.empty())
+            throw Error("E_OPTION", selected + " needs a direct transient run without specialized solvers or local races.");
+        if (c.opt.projected() && (has_switches(c) || has_line(c)))
+            throw Error("E_OPTION", selected + " does not support latched switches or delayed lines.");
+        auto direct = request;
+        direct.strategy = Strategy::Generic;
+        return local(c, direct, stats);
+    }
+    // A FIND can read another region at its trigger. Keep all probes
+    // on one time grid and only dispatch to paths using the sampled meter.
+    if (std::any_of(c.queries.begin(),c.queries.end(),[](const Query& q) {
+            return q.metric == Metric::Avg || q.metric == Metric::Rms || q.metric == Metric::PeakToPeak ||
+                   q.metric == Metric::Deriv || q.metric == Metric::Cross || q.metric == Metric::Find;
+        })) {
+        if (!request.races.empty())
+            throw Error("E_RACE", "Window and event samples need a measured trajectory. Run --race separately.");
+        Request sampled = request;
+        if (sampled.strategy != Strategy::StageCharge) sampled.strategy = Strategy::Generic;
+        return local(c,sampled,stats);
     }
     if (!c.prebias && c.nodeset.empty() && !has_device_current(c) && request.strategy == Strategy::Auto &&
         request.trace.empty() && request.races.empty()

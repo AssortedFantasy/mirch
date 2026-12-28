@@ -35,9 +35,9 @@ struct Design {
     vector<bool> is_log;
     bool has_tv_charge = false;
     vector<detail::Geometry> geometry;
-    const bool delvto;
-    Design(const Circuit& c, bool compact_geometry, const CheckedEdit* edit, bool delvto)
-        : delvto(delvto) {
+    const bool delvto, available;
+    Design(const Circuit& c, std::optional<bool> compact_geometry, const CheckedEdit* edit, bool delvto)
+        : delvto(delvto), available(!compact_geometry && !edit) {
         bool have_shift = false;
         if (delvto) check(!c.has_parallel, "--delvto requires explicit independent devices.");
         if (edit) out.edit = *edit;
@@ -46,8 +46,9 @@ struct Design {
         check(!c.queries.empty(), "Request at least one measurement.");
         for (const auto& q : c.queries)
             check(q.metric == Metric::Value || q.metric == Metric::Integral ||
-                  q.metric == Metric::Rise || q.metric == Metric::Fall,
-                  q.name + " needs a sample, integral or directional crossing.");
+                  q.metric == Metric::Rise || q.metric == Metric::Fall ||
+                  q.metric == Metric::Min || q.metric == Metric::Max || q.metric == Metric::Settled,
+                  q.name + " needs a sample, integral, extremum, settling time or directional crossing.");
         for (auto& d : c.devices) {
             size_t first = out.parameters.size();
             auto add = [&](const string& field, double value, bool log_coord = true) {
@@ -69,11 +70,13 @@ struct Design {
                 // Bipolar model series resistances are internal unknowns,
                 // not independent component fields in the input.
                 if (d.name.starts_with("r(")) continue;
-                add("r", d.value);
+                // At fixed temperature d log(Xeff) = d log(Xnom). Checked
+                // edits project the physical derivative through their own map.
+                add("r", edit ? d.value : d.nominal_value());
                 break;
             case Kind::C: case Kind::L:
                 check(d.source.wave == Wave::DC, d.name + " has no single storage parameter.");
-                add(d.kind == Kind::C ? "c" : "l", d.value);
+                add(d.kind == Kind::C ? "c" : "l", edit ? d.value : d.nominal_value());
                 break;
             case Kind::NMOS: case Kind::PMOS:
                 if (d.model.level == 2 && d.physics && d.physics->model) {
@@ -132,42 +135,81 @@ struct Design {
                 if (!data.exposed_params.empty()) ir_fields(data);
                 continue;
             }
-            case Kind::NPN: case Kind::PNP: continue;
+            case Kind::OSDI: case Kind::NPN: case Kind::PNP: continue;
             default: throw Error("E_SENSITIVITY", "Unsupported device " + d.name);
             }
             parts.push_back({&d,first});
         }
-        if (compact_geometry || delvto) {
+        if (compact_geometry.value_or(true) || delvto) {
             using Field = detail::Geometry::Field;
             detail::Geometry::Cache cache;
             bool have_geometry = false;
-            check(!c.has_parallel, "Compact geometry requires explicit independent devices.");
             for (const auto& d : c.devices) {
+#ifdef MIRCH_OSDI
+                if (d.osdi_binding && compact_geometry.value_or(true)) {
+                    const auto& params = d.osdi_binding->parameters;
+                    for (size_t j = 0; j < params.size(); ++j) {
+                        const auto& [key,value] = params[j];
+                        string field = d.name+"."+key;
+                        if ((edit && !edit->fields.contains(field)) || !osdi_real_parameter(d,key)) continue;
+                        try { geometry.emplace_back(c,d,j); }
+                        catch (const Error& e) {
+                            if (!available || e.code != "E_SENSITIVITY") throw;
+                            out.refused_geometry.emplace(field,e.what());
+                            continue;
+                        }
+                        out.parameters.push_back(field);
+                        out.nominal.push_back(value);
+                        is_log.push_back(value != 0);
+                        out.numerical_geometry.push_back(field);
+                        have_geometry = true;
+                    }
+                    continue;
+                }
+#endif
                 if (d.kind != Kind::NMOS && d.kind != Kind::PMOS) continue;
                 if (d.model.level == 1 || d.physics) continue;
                 auto append = [&](Field key, const string& name, double nominal) {
                     string field = d.name + name;
                     if (edit && !edit->fields.contains(field)) return;
-                    geometry.emplace_back(c,d,key,cache);
+                    try {
+                        check(!c.has_parallel, field+" requires explicit independent devices.");
+                        geometry.emplace_back(c,d,key,cache);
+                    } catch (const Error& e) {
+                        if (!available || key == Field::Delvto || e.code != "E_SENSITIVITY") throw;
+                        out.refused_geometry.emplace(field,e.what());
+                        return;
+                    }
                     out.parameters.push_back(field);
                     out.nominal.push_back(nominal);
                     is_log.push_back(key != Field::Delvto);
                     if (key == Field::Delvto) have_shift = true;
-                    else have_geometry = true;
+                    else {
+                        have_geometry = true;
+                        out.numerical_geometry.push_back(field);
+                    }
                 };
-                if (compact_geometry) {
-                    if (d.model.level == 54) append(Field::Width,".w",d.w);
+                if (compact_geometry.value_or(true)) {
+                    if (!d.model.cmg()) append(Field::Width,".w",d.w);
                     append(Field::Length,".l",d.l);
+#ifdef MIRCH_OSDI
+                    if (d.model.cmg()) append(Field::Fins,".nfin",d.nfin);
+#endif
+                    if (edit && d.model.level == 54)
+                        detail::Geometry::diffusion_fields(d, [&](Field key, const string& name, double value) {
+                            append(key, "."+name, value);
+                        });
                 }
                 if (delvto) append(Field::Delvto,".delvto",d.delvto);
             }
-            check(!compact_geometry || have_geometry,
+            check(!compact_geometry.value_or(false) || have_geometry,
                   "No compact MOS geometry to differentiate. Omit --compact-geometry.");
             check(!delvto || have_shift, "No MOS threshold shift to differentiate. Omit --delvto.");
             if (edit && !geometry.empty()) out.compact_error.resize(c.queries.size());
         }
-        check(edit || !out.parameters.empty(), "No independent R, L, C or level 1 geometry. "
-              "Use --compact-geometry or --delvto to request compact MOS partials.");
+        if (!edit && out.parameters.empty())
+            throw Error("E_SENSITIVITY", out.refused_geometry.empty() ?
+                        "No independent fields to differentiate." : out.refused_geometry.begin()->second);
         out.gradients.resize(c.queries.size());
     }
 };
@@ -183,18 +225,78 @@ bool stage_integral(const Point& p, const Query& q) {
     return q.metric == Metric::Integral && !p.jumps.empty() && read(p.jumps,q) != 0;
 }
 
+// Meter chooses a knot on a piecewise linear trace. For a unique interior
+// winner its height derivative is exactly that knot's derivative on the
+// accepted grid. At a smooth stationary peak this approaches the envelope
+// derivative, since motion of the peak multiplies a zero time slope.
+Vec extremum_weights(const Circuit& c, const vector<Point>& points, const Query& q, Result& r) {
+    auto refuse = [&](const string& status) {
+        r.status = status;
+        return Vec{};
+    };
+    double t = r.extremum_at;
+    if (!(q.from < t && t < q.to)) return refuse("extremum_on_window_boundary");
+    auto p = std::lower_bound(points.begin(),points.end(),t,
+                              [](const auto& p, double t){return p.t < t;});
+    if (p == points.begin() || p == points.end() || p+1 == points.end() ||
+        p->t != t || read(p->x,q) != r.value) return refuse("unresolved_extremum");
+
+    // Check clipped window endpoints too. A competing lobe inside the
+    // requested error scale can exchange rank on the next refinement.
+    const double tol = c.opt.atol*(q.current ? 1e-3 : 1) + c.opt.rtol*std::abs(r.value);
+    const double sign = q.metric == Metric::Max ? 1 : -1;
+    bool near = false, seen = false, before = false, after = false;
+    auto competing = [&](double time, double value) {
+        double gap = sign*(r.value-value);
+        if (time != t && gap <= 32*std::numeric_limits<double>::epsilon()*
+                                     std::max(std::abs(value),std::abs(r.value))) return true;
+        if (gap <= tol) {
+            if (!near && seen) return true;
+            near = seen = true;
+        } else {
+            before |= time < t;
+            after |= time > t;
+            if (gap > 4*tol) near = false;
+        }
+        return false;
+    };
+    for (size_t i=1; i<points.size(); ++i) {
+        const auto& a = points[i-1];
+        const auto& b = points[i];
+        if (b.t < q.from || a.t >= q.to) continue;
+        auto at = [&](double time) {
+            return std::lerp(read(a.x,q),read(b.x,q),(time-a.t)/(b.t-a.t));
+        };
+        if (a.t <= q.from && competing(q.from,at(q.from))) return refuse("ambiguous_extremum");
+        if (b.t <= q.to ? competing(b.t,read(b.x,q)) : competing(q.to,at(q.to)))
+            return refuse("ambiguous_extremum");
+    }
+    if (!before || !after) return refuse("unresolved_extremum");
+    auto jump = [&](const Point& b) { return !b.jumps.empty() && read(b.jumps,q) != 0; };
+    if (jump(*p) || jump(*(p+1))) return refuse("nonsmooth_extremum");
+    for (const auto& d : c.devices)
+        if (d.source.wave != Wave::DC && d.source.next((p-1)->t) == t)
+            return refuse("nonsmooth_extremum");
+    r.sampling[0] = {(p-1)->t,(p+1)->t};
+    Vec w(points.size());
+    w[p-points.begin()] = 1;
+    return w;
+}
+
 // Differentiate Meter's observation on the frozen accepted time grid.
 // Sign and selection were resolved in the forward run.
-Vec weights(const vector<Point>& points, const Query& q, Result& r) {
-    Vec w(points.size());
+Vec weights(const Circuit& c, const vector<Point>& points, const Query& q, Result& r) {
     if (r.status != "ok") return {};
+    if (q.metric == Metric::Min || q.metric == Metric::Max) return extremum_weights(c,points,q,r);
+    Vec w(points.size());
     if (q.metric == Metric::Value && q.at == 0) {
         w[0] = 1;
         return w;
     }
-    const bool crossing = q.metric == Metric::Rise || q.metric == Metric::Fall;
+    const bool settling = q.metric == Metric::Settled;
+    const bool crossing = settling || q.metric == Metric::Rise || q.metric == Metric::Fall;
     if (crossing && (r.value == q.from || r.value == q.to)) {
-        r.status = "crossing_on_window_boundary";
+        r.status = settling ? "settling_on_window_boundary" : "crossing_on_window_boundary";
         return {};
     }
     for (size_t i = 1; i < points.size(); ++i) {
@@ -213,7 +315,7 @@ Vec weights(const vector<Point>& points, const Query& q, Result& r) {
             w[i] += (hi-lo)*s;
             continue;
         }
-        if (crossing && q.from < b.t) {
+        if (crossing && !settling && q.from < b.t) {
             // At a previous touch, a tiny edit can create or remove an
             // arrival and thus change which event an ordinal selects.
             double y = read(a.x,q);
@@ -229,8 +331,17 @@ Vec weights(const vector<Point>& points, const Query& q, Result& r) {
         double gain = 1;
         if (crossing) {
             double y = read(a.x,q), z = read(b.x,q);
+            // Meter has already established a clear in-band suffix. Its
+            // final entry erases earlier touches. Require this same open
+            // bracket to straddle the active limit with no hidden jump.
+            if (settling && (a.t != r.sampling[0].begin || b.t != r.sampling[0].end ||
+                (!b.jumps.empty() && read(b.jumps,q) != 0) ||
+                !((y < q.lower && z > q.lower) || (y > q.upper && z < q.upper)))) {
+                r.status = "ambiguous_settling";
+                return {};
+            }
             if (s == 0 || s == 1 || z == y) {
-                r.status = "ambiguous_crossing";
+                r.status = settling ? "ambiguous_settling" : "ambiguous_crossing";
                 return {};
             }
             gain = -h/(z-y);
@@ -312,7 +423,7 @@ class Reverse {
             jac.push_back({e.col,e.row,e.value});
         if (alpha)
             for (auto e : sys.dq) jac.push_back({e.col,e.row,alpha*e.value});
-        for (auto& g : design.geometry) g.evaluate(x);
+        for (auto& g : design.geometry) g.evaluate(x,t);
         drain.clear();
         gm.clear();
         for (auto [d,k] : design.parts)
@@ -408,8 +519,14 @@ class Reverse {
         }
         size_t col = out.nominal.size() - design.geometry.size();
         for (const auto& r : rows) for (size_t k=0; k<design.geometry.size(); ++k) {
-            out.gradients[r.index][col+k] = design.geometry[k].checked(
-                r.partials[k], c.queries[r.index].name, out.values[r.index].value);
+            try {
+                out.gradients[r.index][col+k] = design.geometry[k].checked(
+                    r.partials[k], c.queries[r.index].name, out.values[r.index].value);
+            } catch (const Error& e) {
+                const auto& field = out.parameters[col+k];
+                if (!design.available || field.ends_with(".delvto") || e.code != "E_SENSITIVITY") throw;
+                out.refused_geometry.emplace(field,e.what());
+            }
             if (!out.compact_error.empty()) {
                 double scale = design.is_log[col+k] ? out.nominal[col+k] : 1;
                 long double gain = std::abs(out.edit.fields.at(out.parameters[col+k])) / scale;
@@ -432,7 +549,7 @@ public:
         // Limit additional weight and state storage for large query lists.
         constexpr size_t batch = 16;
         for (size_t i=0; i<c.queries.size(); ++i) {
-            Vec w = weights(points,c.queries[i],out.values[i]);
+            Vec w = weights(c,points,c.queries[i],out.values[i]);
             if (w.empty()) continue;
             design.experiment.observation(i,points,c.queries[i],out.values[i]);
             out.gradients[i].assign(out.nominal.size(),0.);
@@ -474,7 +591,7 @@ struct Channel {
 struct Gate {
     Channel n, p;
     double cap = 0;
-    vector<size_t> loads;
+    vector<std::pair<size_t,double>> loads;
     vector<DualStep> dual; // includes the terminal sample
 };
 
@@ -572,7 +689,7 @@ class FeedReverse {
         grad[gate.n.width+1] = -pn;
         grad[gate.p.width] = pp;
         grad[gate.p.width+1] = -pp;
-        for (size_t k : gate.loads) grad[k] = pc*(out.nominal[k]/gate.cap);
+        for (auto [k,cap] : gate.loads) grad[k] = pc*(cap/gate.cap);
     }
 
 public:
@@ -589,7 +706,7 @@ public:
             } else if (d.kind == Kind::C) {
                 Gate& g = gates.at(by_pin.at(std::max(d.pin[0],d.pin[1])));
                 g.cap += d.value;
-                g.loads.push_back(k++);
+                g.loads.emplace_back(k++, d.value);
             } else {
                 Gate& g = gates.at(by_pin.at(d.pin[0]));
                 bool nmos = d.kind == Kind::NMOS;
@@ -630,6 +747,26 @@ public:
 };
 } // namespace
 
+// Refusing a compact stencil must never leave a zero in a returned row.
+// Remove its column from all observations, including linked experiments.
+void Sensitivity::remove_refused() {
+    if (refused_geometry.empty()) return;
+    auto rejected = [&](const string& key) { return refused_geometry.contains(key); };
+    auto prune = [&](Vec& row) {
+        size_t write = 0;
+        for (size_t i=0; i<row.size(); ++i)
+            if (!rejected(parameters[i])) row[write++] = row[i];
+        row.resize(write);
+    };
+    prune(nominal);
+    for (auto& row : gradients) prune(row);
+    for (auto& row : fixed_gradients) prune(row);
+    std::erase_if(parameters,rejected);
+    std::erase_if(numerical_geometry,rejected);
+    std::erase_if(links,[&](const auto& link){ return rejected(link.field); });
+    if (parameters.empty()) throw Error("E_SENSITIVITY",refused_geometry.begin()->second);
+}
+
 void Sensitivity::check_projection(size_t result, const string& observation) const {
     if (compact_error.empty() || values.at(result).status != "ok") return;
     auto accept = [&](const vector<Vec>& rows) {
@@ -640,13 +777,13 @@ void Sensitivity::check_projection(size_t result, const string& observation) con
         throw Error("E_SENSITIVITY",edit.name+" has inconsistent combined compact derivatives for "+observation);
 }
 
-Sensitivity sensitivity(const Circuit& c, bool directed, bool compact_geometry,
+Sensitivity sensitivity(const Circuit& c, bool directed, std::optional<bool> compact_geometry,
                         const ExperimentLinks* links, const CheckedEdit* edit, bool delvto) {
     check(!c.prebias, "Prebias needs derivatives of the solved clamp currents.");
     check(!has_device_current(c), "Sensitivity of a device current needs the device law's "
                                   "derivatives. Use a series 0 V source and probe its branch.");
     check(!directed || !delvto,"--delvto requires general sensitivity. Retry without --feed.");
-    check(!directed || !compact_geometry,"Compact geometry requires general sensitivity.");
+    check(!directed || !compact_geometry.value_or(false),"Compact geometry requires general sensitivity.");
     check(!edit || links, "A binding direction requires a checked experiment.");
     if (c.opt.analysis == Analysis::AC) {
         check(!directed, "Directed gate analysis requires transient .tran.");
@@ -657,6 +794,9 @@ Sensitivity sensitivity(const Circuit& c, bool directed, bool compact_geometry,
     InitialTangent tangent;
     design.experiment.bind(c,links,out,directed,tangent);
     if (directed && c.opt.analysis == Analysis::Tran) {
+        for (const auto& q : c.queries)
+            check(q.metric != Metric::Min && q.metric != Metric::Max && q.metric != Metric::Settled,
+                  q.name + " needs the general solver for this derivative. Retry without --feed.");
         FeedTape tape;
         check(feed_tape(c,out.values,out.forward,tape),
               "Directed gate analysis unavailable for this deck or step limit. Use the general path.");
@@ -685,7 +825,7 @@ Sensitivity sensitivity(const Circuit& c, bool directed, bool compact_geometry,
                 charge_step.resize(c.size());
                 for (int i=0; i<c.size(); ++i) charge_step[i] = last[i] - ratio*first[i];
             }, &tangent, [&](double t, const Vec& changes, const Vec& mean) {
-                if (!mean.empty()) jumps = changes;
+                jumps = changes;
                 meter.unresolved(t,changes,mean);
             });
     }
@@ -694,6 +834,7 @@ Sensitivity sensitivity(const Circuit& c, bool directed, bool compact_geometry,
     Reverse reverse(c, design);
     reverse.solve(points,tangent);
     design.experiment.complete(out);
+    out.remove_refused();
     if (!out.compact_error.empty())
         for (size_t i=0; i<c.queries.size(); ++i) out.check_projection(i,c.queries[i].name);
     return std::move(out);

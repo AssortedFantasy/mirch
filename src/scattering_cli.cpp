@@ -1,3 +1,4 @@
+#include "analysis_record.hpp"
 #include "stamp.hpp"
 #include "scattering.hpp"
 #include "deck_source.hpp"
@@ -40,6 +41,7 @@ port delays before interpolation and restore them at the target frequency.
 This applies to the preceding --network. Use dense data to resolve delay.
 
 JSON points contain s[receiver][drive] as [real, imaginary].
+Use --record or --record-inputs with JSON output from an AC deck alone.
 --generic skips the passive RC mesh reduction and direct file readback.
 --touchstone writes a Touchstone 2.0 file to stdout. Use increasing frequencies.
 )";
@@ -224,7 +226,8 @@ struct PortOptions {
                          data.quantity(count,mi::scalar_dim,"point count"),log,"E_AC_FREQ");
         }
         if (hz.empty()) {
-            if (data.deck) hz.push_back(data.circuit.opt.freq);
+            if (data.deck && data.circuit.opt.band.count) hz = data.circuit.opt.band.frequencies();
+            else if (data.deck) hz.push_back(data.circuit.opt.freq);
             else hz = data.networks.front().data.hz;
         }
         if (export_file && std::adjacent_find(hz.begin(),hz.end(),std::greater_equal<>()) != hz.end())
@@ -257,17 +260,20 @@ void stream_ports(BoundCase& data, const vector<string>& args, bool generic, boo
     }
 }
 
-int ports_cli(int argc, char** argv, [[maybe_unused]] string library) {
+int ports_cli(int argc, char** argv, string& module) {
+    AnalysisRecord record(module,"--ports");
     bool solving = false, generic = false;
-    const bool export_file = std::any_of(argv+1,argv+argc,[](std::string_view s){return s=="--touchstone";});
+    bool export_file = false, json_output = false;
     try {
-        InputSpec input;
+        CliInput input;
         vector<NetworkSpec> files;
         PortOptions options;
         for (int i=1; i<argc; ++i) {
             string arg = argv[i];
+            int start = i;
             if (arg == "--help" || arg == "-h") { std::cout << help; return 0; }
-            if (arg == "--touchstone") continue;
+            if (arg == "--touchstone") export_file = true;
+            else if (arg == "--json") json_output = true;
             else if (arg == "--generic") generic = true;
             else if (arg == "--network" && i+2<argc) {
                 files.push_back({argv[i+1],argv[i+2],{}});
@@ -276,21 +282,21 @@ int ports_cli(int argc, char** argv, [[maybe_unused]] string library) {
                 if (files.empty() || files.back().delays)
                     throw Error("E_OPTION","Use --network-delays once after each applicable --network.");
                 files.back().delays = argv[++i];
-            } else if (options.option(arg,argc-i-1,[&]{ return string(argv[++i]); })) continue;
-#ifdef MIRCH_OSDI
-            else if (arg == "--osdi" && library.empty() && i+1<argc && *argv[i+1]) library = argv[++i];
-#endif
-            else if (arg != "--ask" && input.option(argc,argv,i)) continue;
+            } else if (record.option(arg)) continue;
+            else if (options.option(arg,argc-i-1,[&]{ return string(argv[++i]); })) {
+                record.analysis.insert(record.analysis.end(),argv+start,argv+i+1);
+            } else if (arg != "--ask" && input.option(argc,argv,i)) continue;
             else if (arg.starts_with("--"))
                 throw Error("E_OPTION","Unknown or incomplete option " + arg + ". See mirch ports --help.");
             else input.argument(arg);
         }
+        if (record.requested() && (export_file || !files.empty()))
+            throw Error("E_OPTION","Records require JSON from an AC deck without --network.");
+        if (export_file && json_output) throw Error("E_OPTION","Choose --json or --touchstone.");
         if ((input.path.empty() && files.empty()) || options.specs.empty()) throw Error("E_OPTION",help);
-        if (input.path.empty() && (input.typed || input.legacy || !input.experiment.empty() || !library.empty()))
+        if (input.path.empty() && (input.typed || input.legacy || !input.experiment.empty() || !input.modules.empty()))
             throw Error("E_OPTION","Supply an AC deck when using deck options.");
-#ifdef MIRCH_OSDI
-        if (!library.empty()) load_osdi(library);
-#endif
+        record.prepare(input);
         std::optional<BoundCase> deck;
         Circuit empty;
         empty.opt.analysis = Analysis::AC;
@@ -298,15 +304,16 @@ int ports_cli(int argc, char** argv, [[maybe_unused]] string library) {
             deck.emplace(input);
             // Compact models can add private nodes. Allocate AC junctions last.
             deck->prepare_models();
+            record.bind(input,*deck,generic);
         }
         PortCase data(deck ? &*deck : nullptr,deck ? deck->circuit() : empty);
         for (const auto& file : files) data.load(file);
-        options.measure(data,generic,export_file,solving,{});
+        options.measure(data,generic,export_file,solving,record.prefix);
         return std::cout.flush() ? 0 : 1;
     } catch (const Error& e) {
         if (e.code == "E_PORT" || e.code == "E_PORT_DRIVE") solving = false;
         std::cerr << e.code << ' ' << e.what() << '\n';
-        if (!export_file) std::cout << "{\"solve\":\"" << (solving ? "failed" : "not_run")
+        if (!export_file) std::cout << '{' << record.prefix << "\"solve\":\"" << (solving ? "failed" : "not_run")
                   << "\",\"error\":" << json_error(e) << "}\n";
         return solving ? 1 : 2;
     } catch (const std::exception& e) {

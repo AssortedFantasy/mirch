@@ -1,0 +1,227 @@
+"""Electrical tests of the stored junction law. Called by check.py."""
+import cmath
+import math
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+HERE = Path(__file__).resolve().parent
+K = 1.380649e-23
+Q = 1.602176634e-19
+VT = K*300.15/Q
+
+
+def close(name, value, expected, rtol=1e-9, atol=0):
+    if abs(value-expected) > atol + rtol*abs(expected) or not cmath.isfinite(value):
+        raise AssertionError(f"{name} got {value!r}, expected {expected!r}")
+
+
+def storage(run):
+    # TT dJ/dt + J = drive(t), where J = IS expm1(u/VT).
+    # During reverse recovery J can stay positive with *negative* terminal
+    # current. Stop before all charge is removed from this TT-only diode.
+    deck = """I1 0 pad pwl(0 1m 1n -1m 3.5n -1m)
+D1 pad 0 d
+.model d d is=1p tt=5n rs=2
+.tran to=3.5n maxstep=5p atol=1e-9 rtol=1e-7
+.measure v v(pad) at=3.5n
+"""
+
+    def voltage(tau):
+        j = -.001 + 2e6*tau*(1-cmath.exp(-1e-9/tau))*cmath.exp(-2.5e-9/tau)
+        return VT*cmath.log(1+j/1e-12)-.002
+
+    for method in ("", "method=bdf"):
+        row = run("-", text=deck.replace(".tran", ".tran "+method))["results"]["v"]
+        close(method+" stored voltage", row["value"], voltage(5e-9), atol=2e-8)
+    result = run("sensitivity","--json","-",text=deck)["results"]["v"]
+    close("dV/dTT", result["derivatives"]["D1.tt"], voltage(5e-9+1e-25j).imag/1e-25, 1e-6)
+    run("-", text=deck.replace(".tran", ".tran init=given"), error="E_IC")
+
+    # Integrate the measured total terminal current, including directly
+    # imposed slope jumps, from reverse bias through the FC join.
+    deck = """Vdrive p 0 pwl(0 -1 1n -1 3n .5 4n .5)
+D1 p 0 d
+.model d d is=1e-24 cj0=2p vj=.7 m=.33 fc=.4
+.tran to=4n maxstep=2p rtol=1e-6 atol=1e-9
+.measure q i(D1) integral
+.measure supply i(Vdrive) integral
+"""
+    vj, grade, fc = .7, .33, .4
+    dv = .5-fc*vj
+    expected = 2e-12*(vj*((1+1/vj)**(1-grade)-(1-fc)**(1-grade))/(1-grade)
+                      + dv*(1-fc)**(-grade)*(1+.5*grade*dv/(vj*(1-fc))))
+    for method in ("", "method=bdf"):
+        rows = run("-", text=deck.replace(".tran", ".tran "+method))["results"]
+        close(method+" charge", rows["q"]["value"], expected, 2e-6)
+        close(method+" charge balance", rows["q"]["value"], -rows["supply"]["value"])
+
+
+def optical(run):
+    # The ideal controlled source drives Vout = -100 Vsum. The reverse
+    # junction bias follows from the DC feedback path and dark current.
+    deck = (HERE/"photodiode.cir").read_text()
+    rows = run("sensitivity", "--json", "-", text=deck)["results"]
+    u = 1e5*(1e-5+1e-12)/101 - 2 + 30e-12
+    s = 2j*math.pi*1e7
+
+    def output(cjo):
+        y = s*cjo/(1-u/.7)**.4
+        yd = y/(1+30*y)
+        v = 1e-6/(101*(1e-5+s*150e-15)+yd)
+        return -100*v, yd*v
+
+    expected, diode = output(20e-12)
+    close("TIA gain", complex(rows["re"]["value"],rows["im"]["value"]), expected)
+    close("photodiode", complex(rows["ir"]["value"],rows["ii"]["value"]), diode)
+    step = 1e-16
+    grad = (output(20e-12+step)[0]-output(20e-12-step)[0])/(2*step)
+    close("dVout/dCJO", complex(*(rows[key]["derivatives"]["Dphoto.cjo"]
+                                 for key in ("re","im"))), grad, 1e-7)
+
+
+def noise(run):
+    deck = """Vdrive p 0 0 ac 1
+D1 p 0 d
+.model d d is=1u cjo=2p tt=1n rs=100
+.ac freq=500Meg
+.measure i i(D1) mag
+"""
+    args = ("--noise","--input","Vdrive","--contributors","--sampled","-")
+    report = run(*args,text=deck)
+    assert report["sources"] == ["D1.id","D1.rs"], report
+    point = report["results"]["i"]["points"][0]
+    g = 1e-6/VT
+    y = g+2j*math.pi*500e6*(2e-12+1e-9*g)
+    # The fluctuation-dissipation relation provides a check on both
+    # generators and their transfer through the contact.
+    close("equilibrium PSD", point["output_psd"], 4*K*300.15*(y/(1+100*y)).real)
+    shot, thermal = point["source_output_psd"]
+    close("shot PSD", shot, 4*Q*1e-6/abs(1+100*y)**2)
+    close("RS noise", thermal, 4*K*300.15*100*abs(y/(1+100*y))**2)
+    run("--noise","--input","Vdrive","--junction-shot","bidirectional","-",
+        text=deck.replace("rs=100","rs=100 bv=5"),error="E_NOISE_MODEL")
+
+
+def harmonic_balance(run):
+    # Replace the explicit parallel 10 pF by a constant junction storage.
+    deck = (HERE.parent/"rf"/"diode.cir").read_text()
+    explicit = run("-", text=deck)["results"]
+    inline = deck.replace("C1 out 0 10p","").replace("n=1)","n=1 m=0 cjo=10p)")
+    inline = inline.replace(".end",".measure id i(D1) imag k=2\n.end")
+    observed = run("-", text=inline)["results"]
+    for key, row in explicit.items():
+        close("HB "+key, observed[key]["value"], row["value"])
+    close("HB KCL", observed["id"]["value"], -explicit["second_imag"]["value"]/1000)
+
+
+def commutation(run, reference):
+    deck = (HERE/"recovery.cir").read_text()
+    result = []
+    for method in ("", "method=bdf"):
+        rows = run("-", text=deck.replace(".tran", ".tran "+method))["results"]
+        result.append({key: row["value"] for key,row in rows.items()})
+        close(method+" load line", result[-1]["v"]+50*result[-1]["i"], -1)
+        assert result[-1]["v"] > 0 and result[-1]["i"] < 0, result[-1]
+    for key,value in result[0].items():
+        close("recovery "+key, value, result[1][key], 1e-5)
+    if not reference:
+        return
+    # Record independent voltage-source current, positive in reverse.
+    job = "Reverse recovery\n" + deck.split(".tran")[0] + """
+.option reltol=1e-8 abstol=1e-16 gmin=1e-20 vntol=1e-11
+.control
+set numdgt=17
+tran .5p 10n 0 .5p
+wrdata wave v(out) i(V1)
+.endc
+.end
+"""
+    with tempfile.TemporaryDirectory() as folder:
+        (Path(folder)/"job.cir").write_text(job)
+        p = subprocess.run([reference.resolve(), "-n", "-b", "job.cir"], cwd=folder,
+                           capture_output=True, text=True, timeout=20, check=True)
+        assert "error" not in p.stderr.lower() and "warning" not in p.stderr.lower(), p.stderr
+        wave = [tuple(map(float,line.split())) for line in (Path(folder)/"wave").read_text().splitlines()]
+    t = 3e-9
+    a,b = next((a,b) for a,b in zip(wave,wave[1:]) if a[0] <= t <= b[0])
+    voltage = a[1]+(t-a[0])/(b[0]-a[0])*(b[1]-a[1])
+    start = 2.5e-9
+    integral = sum((a[3]+b[3])*.5*(b[0]-a[0]) for a,b in zip(wave,wave[1:]) if a[0] >= start-1e-21)
+    for row in result:
+        close("ngspice reverse voltage", row["v"], voltage, atol=5e-6)
+        close("ngspice peak", row["ipeak"], -max(r[3] for r in wave), 2e-6)
+        close("ngspice reverse charge", row["q"], -integral, 5e-6)
+
+
+def check(run, reference):
+    storage(run)
+    optical(run)
+    noise(run)
+    harmonic_balance(run)
+    commutation(run,reference)
+    reference_bias(run,reference)
+
+
+def reference_bias(run, reference):
+    """Cross-check the actual clamp and photodiode at cold and hot bias."""
+    for name in ("photodiode", "zener"):
+        deck = (HERE/(name+".cir")).read_text()
+        base = deck.split(".ac")[0].split(".op")[0]
+        for temp in (-40,27,85,125):
+            card = base + f".temp {temp}\n"
+            bias = run("-",text=card+".op\n.measure v v(out)\n")["results"]["v"]["value"]
+            ac = run("-",text=card+".ac freq=10Meg\n.measure r v(out) real\n.measure i v(out) imag\n")
+            voltage = complex(ac["results"]["r"]["value"],ac["results"]["i"]["value"])
+            if name == "zener":
+                # 5 V is many thermal voltages. The subtracted zero-bias
+                # term and the residual forward exponential are negligible.
+                t = temp + 273.15
+                a = K*t/Q
+                sat = 1e-12*(t/300.15)**3*math.exp(1.11/a*(t/300.15-1))
+                current = (9-bias)/390
+                close("clamp load line",bias,5.1+2*current+a*math.log((current-sat)/(.001-sat)))
+            if not reference:
+                continue
+            job = name+"\n"+card+"""
+.option reltol=1e-10 abstol=1e-20 gmin=1e-30 vntol=1e-12
+.control
+set numdgt=17
+op
+print v(out)
+ac lin 1 10meg 10meg
+print v(out)
+.endc
+.end
+"""
+            with tempfile.TemporaryDirectory() as folder:
+                (Path(folder)/"job.cir").write_text(job)
+                p = subprocess.run([reference.resolve(), "-n", "-b", "job.cir"], cwd=folder,
+                                   capture_output=True, text=True, timeout=20, check=True)
+                assert "error" not in p.stderr.lower() and "warning" not in p.stderr.lower(), p.stderr
+            dc, signal = [line.split("=")[1] for line in p.stdout.splitlines() if line.startswith("v(out) =")]
+            # ngspice matches an offset breakdown knee iteratively. At
+            # high temperature this differs measurably from I(-BV)=-IBV.
+            zener = name == "zener"
+            close(f"{name} {temp} C bias",bias,float(dc),0,5e-4 if zener else 5e-8)
+            close(f"{name} {temp} C AC",voltage,complex(*map(float,signal.split(","))),
+                  1e-4 if zener else 2e-9)
+
+
+def buck_startup(run):
+    """Opt in to three switching cycles of the existing feedback converter."""
+    example = HERE.parents[1]/"examples"/"power"
+    base = (example/"buck.cir").read_text().replace('.include "buck.inc"',(example/"buck.inc").read_text())
+    base = "\n".join(line for line in base.splitlines() if not line.startswith((".measure",".end")))
+    base = base.replace("to=164u","to=6u").replace(
+        "n=1.06)", "n=1.06 cjo=65p vj=.65 m=.45 tt=1n rs=30m bv=40 ibv=1m)")
+    base += "\n.measure minimum i(Dfree) min\n.measure v v(out) at=6u\n"
+    starts = []
+    for method in ("", "method=bdf"):
+        result = run("-",text=base.replace(".tran", ".tran "+method))["results"]
+        starts.append([result[k]["value"] for k in ("v","minimum")])
+    for v, peak in starts:
+        assert .65 < v < .69 and -2.4 < peak < -2.2, (v,peak)
+    close("buck startup",starts[0][0],starts[1][0],1e-4)
+    close("buck reverse peak",starts[0][1],starts[1][1],1e-3)

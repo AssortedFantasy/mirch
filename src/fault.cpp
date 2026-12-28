@@ -1,7 +1,7 @@
 #include "cli_help.hpp"
 #include "fault.hpp"
 #include "fault_net.hpp"
-#include "frontend.hpp"
+#include "cli_input.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -255,15 +255,16 @@ int fault_cli(int argc, char** argv) {
         faults::check_arithmetic();
         auto start = Clock::now();
         if (argc < 3) throw Error("E_FAULT_OPTION", usage);
-        string command = argv[1];
+        CliInput input;
+        int first = input.first_operand(argc,argv);
+        string command = argv[first];
         bool inverse = command.starts_with("bridge="), ground = false, fresh = false;
-        InputSpec input;
         std::optional<string> observation;
         Method method = Method::Bound;
         string prefix, to;
         vector<string> wires;
-        for (int k = 2; k < argc; ++k) {
-            if (input.option(argc,argv,k)) continue;
+        for (int k = first+1; k < argc; ++k) {
+            if (std::string_view(argv[k]) == "--json" || input.option(argc,argv,k)) continue;
             string arg = argv[k];
             if (arg == "--observe" && !observation && k+1 < argc) observation = argv[++k];
             else if (arg == "--fault-prefix" && !inverse && prefix.empty() && k+1 < argc) {
@@ -286,6 +287,7 @@ int fault_cli(int argc, char** argv) {
             else input.argument(arg);
         }
         if (input.path.empty() || (wires.empty() ? !ground && !to.empty() : wires.size()+!to.empty() != 2)) throw Error("E_FAULT_OPTION", usage);
+        input.load_modules();
         BoundCase data(input);
         data.select_one("fault",observation);
         data.prepare_models();
@@ -302,7 +304,7 @@ int fault_cli(int argc, char** argv) {
         solving = true;
         search.run(data,edit,data.key(prefix),method);
         double elapsed = std::chrono::duration<double>(Clock::now()-start).count();
-        return report(c, search, argv[1], method, elapsed) && std::cout.flush() ? 0 : 1;
+        return report(c, search, argv[first], method, elapsed) && std::cout.flush() ? 0 : 1;
     } catch (const Error& e) {
         return failure(e.code,e.what());
     } catch (const std::exception& e) {

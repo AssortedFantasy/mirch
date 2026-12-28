@@ -2,13 +2,23 @@
 #include "deck_source.hpp"
 #include "prepared.hpp"
 #include "session.hpp"
+#include "statistical.hpp"
 
 namespace mirch {
+
+void InputSpec::set_seed(std::string_view text) {
+    std::uint64_t value;
+    auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (seed || ec != std::errc{} || end != text.data() + text.size())
+        throw Error("E_OPTION", "Supply --seed once with an unsigned 64-bit decimal integer.");
+    seed = value;
+}
 
 bool InputSpec::option(int argc, char** argv, int& i) {
     std::string_view arg = argv[i];
     if (arg == "--mi") typed = true;
     else if (arg == "--legacy") legacy = true;
+    else if (arg == "--seed" && i+1 < argc) set_seed(argv[++i]);
     else if (arg == "--experiment" && i+1 < argc) experiment = argv[++i];
     else if (arg == "--ask" && i+1 < argc) asks.emplace_back(argv[++i]);
     else return false;
@@ -29,6 +39,7 @@ void InputSpec::argument(const string& arg) {
 
 BoundCase::BoundCase(const InputSpec& in, Session* session, const string& wrt)
     : session_(session), legacy_(in.legacy) {
+    const input::statistics::Binding sample(in.seed);
     const bool checked = in.typed || in.path.ends_with(".mi")
         || (session && in.path == "-" && session->typed_snapshot());
     // Before loading a replacement, a malformed named request must
@@ -38,7 +49,6 @@ BoundCase::BoundCase(const InputSpec& in, Session* session, const string& wrt)
         throw Error(code, message);
     };
     if (in.path.empty()) invalid("E_CASE", "Expected an explicit deck path.");
-    if (!checked && !wrt.empty()) invalid("E_OPTION", "--wrt needs checked .mi input.");
     if (checked && legacy_) invalid("E_OPTION", "Choose either checked .mi input or --legacy.");
     if (!checked && !in.experiment.empty()) invalid("E_OPTION", "--experiment needs checked .mi input.");
 
@@ -49,6 +59,15 @@ BoundCase::BoundCase(const InputSpec& in, Session* session, const string& wrt)
             owned_ = std::make_unique<mi::Design>(mi::bind_program(program,in.overrides,in.asks,wrt));
             design_ = owned_.get();
         }
+    } else if (!wrt.empty() && wrt.find('.') == string::npos) {
+        if (session) rebind_ = &session->parameter_deck(in.path,legacy_);
+        else {
+            retained_ = std::make_unique<PreparedDeck>(in.path,legacy_);
+            rebind_ = retained_.get();
+        }
+        parameter_.name = wrt;
+        native_ = std::move(rebind_->bind(in.overrides,in.asks,&parameter_));
+        if (!session && in.visit) rebind_->visit_sources(in.visit);
     } else if (session) {
         borrowed_ = &session->load(in.path,in.overrides,legacy_,in.asks);
     } else {

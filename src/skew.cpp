@@ -1,6 +1,6 @@
 #include "cli_help.hpp"
 #include "skew.hpp"
-#include "frontend.hpp"
+#include "cli_input.hpp"
 #include "skew/response.hpp"
 
 #include <algorithm>
@@ -171,17 +171,18 @@ int run(int argc,char** argv) {
     auto start=std::chrono::steady_clock::now();
     arithmetic();
     if (argc<2) throw Error("E_OPTION",usage);
-    InputSpec input;
+    CliInput input;
     std::optional<string> observation;
     vector<std::pair<string,string>> options;
     for (int i=1;i<argc;++i) {
-        if (input.option(argc,argv,i)) continue;
+        if (std::string_view(argv[i]) == "--json" || input.option(argc,argv,i)) continue;
         string key=argv[i];
         if (!key.starts_with("--")) input.argument(key);
         else if (++i==argc) throw Error("E_OPTION",usage);
         else if (key=="--observe" && !observation) observation=argv[i];
         else options.emplace_back(key,argv[i]);
     }
+    input.load_modules();
     BoundCase data(input);
     data.select_one("skew",observation);
     data.prepare_models();

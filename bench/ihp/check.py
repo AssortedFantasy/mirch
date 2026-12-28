@@ -189,7 +189,9 @@ def guardrails(args, path):
             raise ValueError(f"expected {expected!r} rejection, got {p.returncode}: {p.stderr[:500]}")
 
     reject(deck, "PSP103VA", module=[])
-    reject(deck, "PSP103VA", module=["--osdi", "./psp103_nqs.osdi"], status=2)
+    # NQS loads as a separate descriptor. The requested QS card still
+    # fails at binding when the matching descriptor is missing.
+    reject(deck, "PSP103VA", module=["--osdi", "./psp103_nqs.osdi"])
     reject(deck, "Regenerate the card", "M2.w=2u")
     reject(deck, "Regenerate the card", "M2.l=180n")
     reject(deck.replace("type=+1", "type=0"), "type=1 or type=-1")

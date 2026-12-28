@@ -9,18 +9,25 @@
 #include <sstream>
 
 namespace mirch {
-namespace {
 
 // Re-impose the arriving storage state, with the new conductances,
 // while solving for free node voltages and all instantaneous currents.
 // In particular an inductor may change voltage but cannot change flux.
-Vec project(const Circuit& c, const Vec& left, double t, Stats& stats) {
+Vec project_event(const Circuit& c, const Vec& left, double t, Stats& stats) {
     Circuit held = c;
     held.opt.given = true;
     Vec rates(c.size());
     for (size_t i=0; i<c.devices.size(); ++i) {
         const Device& old = c.devices[i];
         Device& d = held.devices[i];
+        if (moving_storage(d))
+            throw Error("E_SWITCH",d.name + " has time-dependent storage at an event.");
+        if (d.physics && d.physics->reads_time) {
+            // The instantaneous storage-constrained solve runs at local
+            // t=0. Evaluate the same behavioral clock as the trajectory.
+            d.physics = std::make_shared<PhysicsDeviceData>(*d.physics);
+            d.physics->params.at(d.physics->model->find_param("__time_origin")) = t;
+        }
         if (d.kind == Kind::V || d.kind == Kind::I) {
             d.value = old.source.at(t,old.value);
             if (d.kind == Kind::V) rates[d.branch] = old.source.right_slope(t);
@@ -52,6 +59,7 @@ Vec project(const Circuit& c, const Vec& left, double t, Stats& stats) {
     return initial_with_rates(held,stats,rates);
 }
 
+namespace {
 string where(double t) {
     std::ostringstream out;
     out << " at " << std::setprecision(17) << t << " s";
@@ -116,7 +124,7 @@ bool Switches::settle(Vec& x, double t, Stats& stats, DCNodes* dc, bool given) {
                 dc->v.clear();
                 x = op_refined(network,stats,*dc);
             } else if (given) x = initial(network,stats);
-            else x = project(network,left,t,stats);
+            else x = project_event(network,left,t,stats);
         } catch (const Error& e) {
             throw Error(e.code, changed->name + where(t) + " after switching. " + e.what(), e.dc);
         }
@@ -136,7 +144,7 @@ bool Switches::update(Vec& x, double t, Stats& stats) {
     if (departing.empty()) return settle(x,t,stats,nullptr,false);
     for (size_t i : departing) set(gates[i],!gates[i].on);
     departing.clear();
-    x = project(network,x,t,stats);
+    x = project_event(network,x,t,stats);
     settle(x,t,stats,nullptr,false);
     return true;
 }

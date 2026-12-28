@@ -108,6 +108,13 @@ string route_text(const Circuit& c, const vector<Step>& route, bool sources) {
 
 namespace diagnostic {
 bool touches(const Device& d, int pin) {
+#ifdef MIRCH_OSDI
+    if (d.osdi_binding) {
+        const auto& ports = d.osdi_binding->pins;
+        return std::find(ports.begin(),ports.end(),pin) != ports.end() ||
+               (pin >= d.osdi_start && pin < d.osdi_start + d.osdi_count);
+    }
+#endif
     if (pin >= 0 && d.physics) {
         if (d.physics->behavior) {
             const auto& ports = d.physics->resolved_pins;

@@ -25,6 +25,7 @@ struct AcSweep {
     // Node to local AC voltage origin, -1 for ground. Empty if all grounded.
     vector<int> reference;
     System derivatives;
+    int linearizations = 0;
     // Small-signal coefficients of requested device currents at this bias.
     struct ProbeLaw { double terminal = 0, control = 0; };
     vector<ProbeLaw> differential;

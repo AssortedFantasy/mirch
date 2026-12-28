@@ -100,3 +100,6 @@ with tempfile.TemporaryDirectory(prefix="pdk µ ") as tmp:
         assert 'use pdk cells with --fetch' in str(exc).lower()
     else:
         raise AssertionError("accepted an absent SKY130 HD library")
+
+    from local import check_local
+    check_local(exe, root, pdk)

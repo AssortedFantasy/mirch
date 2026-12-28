@@ -54,14 +54,18 @@ def includes(root):
     return [root / 'process.inc', *(root / 'rvt' / 'schematic' / (c + '.inc') for c in CELLS)]
 
 
-def circuit(width, a, b, after, offset=0):
+def circuit(width, a, b, after, offset=0, bondwire=False):
     """Compress partial products in FIFO order, restoring both inverted FA outputs."""
     gate, adder, inverter = CELLS
 
     def source(v):
         return f'pwl(0 0 50p {v})' if offset else str(v)
 
-    lines = ['Vdd vdd 0 ' + source('.7'), '.temp 25']
+    supply = 'source' if bondwire else 'vdd'
+    lines = [f'Vdd {supply} 0 ' + source('.7')]
+    if bondwire:
+        lines.extend(['Rpkg source tap .1', 'Lpkg tap vdd 100p'])
+    lines.append('.temp 25')
     for i in range(width):
         x = rail(a, i)
         initial = f'0 0 50p {x}' if offset else f'0 {x}'
@@ -94,9 +98,9 @@ def circuit(width, a, b, after, offset=0):
     return lines, outputs
 
 
-def deck(root, width, a, b, after, control, offset=0, method=None):
+def deck(root, width, a, b, after, control, offset=0, method=None, bondwire=False):
     lines = [f'.include "{path}"' for path in includes(root)]
-    design, outputs = circuit(width, a, b, after, offset)
+    design, outputs = circuit(width, a, b, after, offset, bondwire)
     lines.extend(design)
     if after is None:
         lines.append('.op')
@@ -180,7 +184,7 @@ def child_cpu():
 
 def mirch(args, case, row):
     a, b, _, control = case
-    text = deck(args.asap7, args.width, *case, args.offset, args.method)
+    text = deck(args.asap7, args.width, *case, args.offset, args.method, args.bondwire)
     row['deck_sha256'] = sha256(text.encode()).hexdigest()
     if args.emit:
         with (args.emit / f'u{args.width}-{a}-{b}-{control}.cir').open('x') as f:
@@ -205,7 +209,7 @@ def simulate(args, case):
     row = dict(a=a, b=b, after=after, control=control)
     try:
         if control in gear.PROFILES:
-            design, outputs = circuit(args.width, a, b, after, args.offset)
+            design, outputs = circuit(args.width, a, b, after, args.offset, args.bondwire)
             gear.run(args, row, design, outputs, includes(args.asap7)[1:], SAMPLES)
         else:
             mirch(args, case, row)
@@ -236,8 +240,10 @@ def arguments():
     p.add_argument('--b', type=int, help='one DC operand or constant B for a transient')
     p.add_argument('--after', type=int, help='final A for a transient')
     p.add_argument('--controls', nargs='+', choices=CONTROLS)
-    p.add_argument('--method', choices=('bdf', 'sdirk2'),
+    p.add_argument('--method', choices=('bdf', 'sdirk2', 'trap'),
                    help='request and check a transient method on builds that support selection')
+    p.add_argument('--bondwire', action='store_true',
+                   help='feed all cells through a shared 100 milliohm, 100 pH series RL')
     p.add_argument('--power-up', dest='offset', action='store_const', const=500, default=0,
                    help='ramp supplies and initial inputs, delay transient launch by 500 ps')
     p.add_argument('--ngspice', type=Path, help='also check both ngspice grids with --power-up')
@@ -254,7 +260,7 @@ def arguments():
     if any(x is not None and x not in range(2**args.width) for x in (args.a, args.b, args.after)):
         p.error('operands must fit width')
     if args.analysis == 'dc':
-        if args.controls or args.after is not None or args.offset or args.ngspice or args.method:
+        if args.controls or args.after is not None or args.offset or args.ngspice or args.method or args.bondwire:
             p.error('launch and reference options require tran')
     else:
         if args.ngspice and not args.offset:
@@ -285,7 +291,7 @@ def manifest(args):
                 mirch_sha256=digest(args.mirch), inputs_sha256=hashes,
                 cpus=sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else None,
                 load_average=os.getloadavg(), argv=sys.argv, offset_ps=args.offset, method=args.method,
-                controls={k: CONTROLS[k] for k in args.controls or []})
+                bondwire=args.bondwire, controls={k: CONTROLS[k] for k in args.controls or []})
     if args.ngspice:
         meta.update(ngspice_sha256=digest(args.ngspice), ngspice_profiles=gear.PROFILES)
     return meta

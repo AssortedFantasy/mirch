@@ -15,6 +15,12 @@ inline void append_private_nodes(Circuit& c, const vector<string>& names) {
     c.names.insert(c.names.begin() + c.nodes, names.begin(), names.end());
     for (auto& d : c.devices) {
         if (d.branch >= c.nodes) d.branch += count;
+#ifdef MIRCH_OSDI
+        if (d.osdi_binding && !d.osdi_binding->flows.empty()) {
+            d.osdi_binding = std::make_shared<OsdiBinding>(*d.osdi_binding);
+            for (int& i : d.osdi_binding->flows) i += count;
+        }
+#endif
         if (d.control >= c.nodes) d.control += count;
     }
     for (auto& q : c.queries) {

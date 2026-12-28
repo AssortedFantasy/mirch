@@ -19,6 +19,7 @@ class ExperimentGradient {
         long double derivative;
         ExperimentUse use;
         const Device* state = nullptr;
+        bool upper = false;
     };
     vector<std::pair<size_t,long double>> direction;
     vector<Term> initial;
@@ -66,8 +67,8 @@ public:
                 auto k = columns.find(field);
                 if (k == columns.end()) {
                     string reason = ". This property has no supported derivative.";
-                    if (field.ends_with(".w") || field.ends_with(".l"))
-                        reason = ". Compact MOS geometry requires --compact-geometry.";
+                    if (field.ends_with(".w") || field.ends_with(".l") || field.ends_with(".nfin"))
+                        reason = ". Enable compact MOS geometry by omitting --no-compact-geometry.";
                     if (field.ends_with(".delvto"))
                         reason = ". MOS threshold shifts require --delvto.";
                     throw Error("E_SENSITIVITY",out.edit.name+" changes "+field+reason);
@@ -93,6 +94,7 @@ public:
                 throw Error("E_SENSITIVITY",link.field+" enters "+link.role+
                             ". Hold this control or discrete expression fixed to request a partial.");
             Term term{it->second,link.derivative,link.use};
+            term.upper = link.role == "upper";
             if (link.use == ExperimentUse::State) {
                 term.state = storage.at(link.target);
                 if (term.state->kind == Kind::C) tangent.moving.emplace(term.state,-1);
@@ -166,7 +168,10 @@ public:
             else if (term.use == ExperimentUse::Threshold) {
                 // For y(t,p) = level(p), implicit differentiation gives
                 // dt/dlevel = 1/y'. The state term already has -1/y'.
-                factor = 1/interpolate(value.value,true);
+                double slope = interpolate(value.value,true);
+                // A falling final entry activates only the upper bound,
+                // a rising final entry only the lower one.
+                if (q.metric != Metric::Settled || term.upper == (slope < 0)) factor = 1/slope;
             } else {
                 bool lower = term.use == ExperimentUse::From;
                 double t = lower ? q.from : q.to;
@@ -174,7 +179,8 @@ public:
                     ambiguous("has a moving window tied to a boundary");
                 double y = interpolate(t,false);
                 if (q.metric == Metric::Integral) factor = lower ? -y : y;
-                else if (y == q.level) ambiguous("has a crossing tied to a moving window");
+                else if ((q.metric == Metric::Rise || q.metric == Metric::Fall) && y == q.level)
+                    ambiguous("has a crossing tied to a moving window");
                 // With event selection unchanged, window motion contributes zero.
             }
             increments[i].emplace_back(term.column,term.derivative*factor);

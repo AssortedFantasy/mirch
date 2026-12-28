@@ -14,6 +14,7 @@ struct BiasPoint {
     struct Pin {
         string name, node;
         double v, i, q;
+        bool thermal = false;
     };
     vector<Pin> terminals;
     vector<Pin> internal;
@@ -24,6 +25,10 @@ struct BiasPoint {
     };
     vector<Field> fields;
 };
+
+#ifdef MIRCH_OSDI
+vector<int> osdi_thermal_rows(const Device&);
+#endif
 
 struct BiasSolution {
     const Circuit& circuit;
@@ -40,6 +45,6 @@ struct BiasSolution {
 double dc_drain_current(const Circuit&, const Device&, const Vec&, const DCNodes*);
 
 bool bipolar_contact(const Device&);
-int bias_cli(int argc, char** argv, string library);
+int bias_cli(int argc, char** argv, string& module);
 
 } // namespace mirch

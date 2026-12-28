@@ -57,29 +57,97 @@ def looks_like_library(title, rows):
     return first(rows) == ".subckt" and first(reversed(rows)) == ".ends"
 
 
-def inventory(rows, hierarchy, includes, issues, depth=0):
-    """Expand only caller-supplied text, after classifying each directive.
+class Includes:
+    """Exact caller bindings. Each may be consumed only once."""
 
-    In particular, a line inside a control block never selects an include.
-    Consume each binding once to bound expansion by the total source size.
+    def __init__(self, bindings):
+        self.unused = dict(bindings or {})
+
+    def take(self, name, parents):
+        if name not in self.unused:
+            raise ValueError(f"External dependency {name!r} left unopened. Bind the exact name once "
+                             "with --include NAME=FILE or review the directory before --follow-includes.")
+        return name, self.unused.pop(name)
+
+
+def controls(rows, strip_control, issues):
+    """Mark a whole block before any include in it can request file access.
+
+    Each input owns its delimiters. A malformed block is never stripped,
+    even when an apparent matching delimiter occurs in the next input.
     """
+    block = []
+    depth = 0
+    problem = ""
+    for row in rows:
+        if not depth and not row.text.lstrip().startswith("."):
+            continue
+        code = _code(row).lower()
+        token = code.split()[:1]
+        delimiter = token and token[0] in {".control", ".endc"}
+        if not depth and not delimiter:
+            continue
+        row.scope = "control"
+        row.mark("control", "blocked", "Inert control text.")
+        block.append(row)
+        if not delimiter:
+            continue
+        if code != token[0] or row.line != row.end_line:
+            problem = f"Expected a plain {token[0]} delimiter at {row.location()}."
+            if depth and token[0] == ".endc":
+                continue
+        if token[0] == ".control":
+            if depth:
+                problem = f"Nested .control at {row.location()}. Review the block boundaries."
+            depth += 1
+            continue
+        if not depth:
+            problem = "Unexpected .endc without .control in this file."
+        else:
+            depth -= 1
+        if depth:
+            continue
+        if problem:
+            block[0].detail = problem
+        elif strip_control:
+            for item in block:
+                item.status = "stripped"
+            block[0].detail = (f"Omitted .control lines {block[0].location()}-{row.line}. "
+                               "Recreate any edits, runs and outputs in the caller.")
+        else:
+            block[0].detail = ("Inert. Review this block before using --strip-control. "
+                               "Move orchestration and reporting into the calling program.")
+        block = []
+        problem = ""
+    if block:
+        block[0].detail = problem or "Unclosed .control block. Expected .endc in this file."
+        issues.append(f"Unclosed .control block at {block[0].location()}.")
+
+
+def inventory(rows, hierarchy, includes, issues, strip_control, parents=("",)):
+    """Only classified, active .include lines can select an input."""
+    controls(rows, strip_control, issues)
     for row in rows:
         yield row
         if row.kind != "dependency":
             continue
-        match = re.fullmatch(r'\.inc(?:lude)?\s+(?:"([^"]+)"|([^\s"\']+))', _code(row), re.I)
+        match = re.fullmatch(r"""\.inc(?:lude)?\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))""", _code(row), re.I)
         if not match:
+            if _code(row).split()[0].lower() in (".inc", ".include"):
+                row.detail = "Expected one literal .include path. Quote paths containing spaces."
             continue
-        name = match[1] or match[2]
-        if name not in includes:
-            row.detail += " Bind this exact name once with --include NAME=FILE."
-            continue
-        if depth >= 64:
+        name = next(group for group in match.groups() if group is not None)
+        if len(parents) > 64:
             row.detail = "Include nesting exceeds 64 levels."
             continue
-        row.mark("dependency", "mapped", f"Expand the supplied text for {name} in place.")
-        _, nested = lines(includes.pop(name), source=name)
+        try:
+            source, text = includes.take(name, parents)
+        except ValueError as exc:
+            row.detail = str(exc)
+            continue
+        row.mark("dependency", "mapped", f"Expand {source!r} in place.")
+        _, nested = lines(text, source=source)
         enclosing = hierarchy.current
-        yield from inventory(nested, hierarchy, includes, issues, depth + 1)
+        yield from inventory(nested, hierarchy, includes, issues, strip_control, (*parents, source))
         if hierarchy.current is not enclosing:
-            issues.append(f"{name} must balance its own .subckt and .ends delimiters.")
+            issues.append(f"{source} must balance its own .subckt and .ends delimiters.")

@@ -53,6 +53,11 @@ override at 4 kΩ.
   top-level instance. A top-level definition falls back directly to global
   parameters. To make a dependency explicit, write e.g.
   `Xr p q rail pair load={tail}`. See [native scalar arithmetic](native.md).
+- [Scalar functions](native.md#scalar-expressions-and-functions) follow
+  the same lookup chain. A local `.func` can shadow a global helper.
+  Each actual argument evaluates where the call appears. Names in the
+  function body resolve from its defining instance, so two instances can
+  use the same function with different local parameter values.
 - Paths are case insensitive. Dots separate instances, private nodes and
   device fields. In hierarchical decks keep dots out of local device and
   node identifiers. Global model names can contain dots. Probe internal
@@ -61,6 +66,83 @@ override at 4 kΩ.
 - Command-line parameter overrides beat X arguments and defaults. Direct
   device overrides win over parameters. Every override must bind. Batch
   reuse keeps source snapshots and rebinds hierarchy for each case.
+
+## Select a circuit at elaboration
+
+Use `.if` to choose which elements exist for a given set of parameter
+values. A nonzero result selects the first matching arm. Later `.elseif`
+tests and nested tests in rejected arms do not evaluate. The optional
+`.else` supplies a fallback. Selection happens again for each instance
+and on each edited binding in a [reuse session](stream.md). It stays
+fixed during the solve. Keep experiment loops and decisions in the caller.
+
+```text
+V1 n 0 1
+.param fast=1 alternate=0
+.if (fast)
+Rload n 0 1k
+.elseif (alternate)
+Rload n 0 4k
+.else
+Rload n 0 2k
+.endif
+.op
+.measure supply i(V1)
+```
+
+At 1 V the supply delivers −1 mA by default, −0.5 mA with `fast=0`
+and −0.25 mA with `fast=0 alternate=1`. Arms may reuse a device,
+model or parameter name. Only selected cards bind. An edit or probe
+of a skipped device fails. Inspect the chosen devices with `--inspect`
+to see the original file, line and instance path.
+
+- Tests use [scalar parameter arithmetic](native.md). Unconditional
+  parameters can be declared later. Declare a conditional parameter
+  before the first test that needs it. Device and model fields evaluate
+  after selection. Conditions can depend on local arguments, aliases
+  and scalar functions. Keep `.func` declarations outside the arms.
+  To sample a selector, declare a named parameter such as
+  `.param draw='aunif(0,1)'`, use `.if (draw > 0)` and supply
+  `--seed 3`. Every read of `draw` in this scope sees the same value.
+- Select devices, X calls, `.param` and `.model` cards. At top level
+  you can also select whole `.subckt` definitions and `.bins` rules.
+  Keep includes, private definitions, groups, analyses and measurements
+  outside choices. An X call inside `.parallel` can still make a local
+  choice for each distinct set of edits.
+- Each file and definition must balance its own delimiters, even in
+  inactive sections. Conditions nest up to 64 levels. A malformed block
+  reports `E_CONDITIONAL`. An active expression or device error keeps
+  its ordinary diagnostic.
+
+[Two strapped measurement inputs](../examples/range.cir) both see a
+1 V step. The unity-gain input has a 500 Ω source. The divided input
+has a 0.5 V Thévenin source with 1 kΩ resistance. Both drive 1 nF.
+At 1 µs the capacitor law predicts `1 − exp(−2)` V and
+`(1 − exp(−1))/2` V. Swapping straps swaps the readings and leaves
+the total source current unchanged.
+
+```sh
+out/mirch examples/range.cir
+out/mirch examples/range.cir Xlow.divide=1 Xhigh.divide=0
+python3 tests/hierarchy/check.py out/mirch
+```
+
+At base `47fcc29` the first `.if` gave `E_DIRECTIVE`. With selection,
+the readings were 0.864664717 V, 0.316060279 V and −612.640427 µA.
+For an independent transient check, keep the example through the X calls
+and replace the analysis and measurements with these ngspice lines.
+
+```text
+.tran 1n 10u uic
+.meas tran low_at_1u FIND v(low) AT=1u
+.meas tran high_at_1u FIND v(high) AT=1u
+.meas tran source_at_1u FIND i(Vstep) AT=1u
+.end
+```
+
+ngspice 47 (`-n -b`) gave 0.864665 V, 0.316060 V and −612.640 µA.
+This checks ideal RC networks and fixed straps. It excludes switching
+transients, converter sampling currents and component tolerances.
 
 ## Two packages with the same private name
 

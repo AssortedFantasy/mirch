@@ -75,6 +75,14 @@ close(run(sin, "drive.sin.freq=2GHz")["end"], 0.050)
 run(sin, "drive.sin.amplitude=1V", error="E_UNIT")
 run(sin, "drive.sin.freq=-1GHz", error="E_RANGE")
 
+damped = sin.replace("1GHz)", "1GHz, 125ps, 1[1/ns], -90)")
+close(run(damped)["end"], .05 - .005*math.exp(-.125)/math.sqrt(2))
+close(run(damped, "drive.sin.phase=90")["end"], .05 + .005*math.exp(-.125)/math.sqrt(2))
+close(run(sin.replace("1GHz)", "1GHz, phase=90)"))["end"], .05)
+run(damped, "drive.sin.damping=1s", error="E_UNIT")
+run(damped, "drive.sin.delay=-1ps", error="E_RANGE")
+run(damped, "drive.sin.phase=1V", error="E_UNIT")
+
 # The HB phasor is a peak cosine. A matched line adds the flight phase,
 # and the sign of either harmonic index matters for the product drive.
 tone = line.replace("0V, ac=1V", "tone(0.2V, 40mV, 2.4GHz, 30)") + """

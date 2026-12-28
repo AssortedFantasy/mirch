@@ -135,6 +135,60 @@ model parameters. Only the host can select executable code. The
 `compare` command also needs Python and OpenSSL 3 for
 [source fingerprints](stream.md#pass-a-run-to-another-engineer).
 
+## Load Verilog-A devices alongside MOS cards
+
+Use one `--osdi ./FILE` per **trusted native library**. Loading executes
+code before descriptor inspection. Only the host selects paths. Explicit
+libraries replace the implicit CMG 111 selection, so include its path for
+a mixed circuit. Each library may supply several descriptors. A repeated
+descriptor name, including a case-only difference, fails the whole load.
+A single library keeps the original `record.osdi` object. With several,
+`--record` gives an array in command-line order.
+
+With an OSDI-enabled build and OpenVAF Reloaded v24.0.3mob, try
+
+```sh
+openvaf-r tests/osdi_generic/cell.va -o out/cell.osdi
+out/mirch --osdi out/cell.osdi run tests/osdi_generic/flow.cir
+out/mirch inspect tests/osdi_generic/flow.cir --osdi out/cell.osdi --json
+out/mirch sensitivity --osdi out/cell.osdi tests/osdi_generic/flow.cir --wrt N1.area
+python3 tests/osdi_generic/openvaf.py --openvaf /path/to/openvaf-r
+```
+
+A native card selects a descriptor by name. Give every terminal in
+descriptor order, then the card name and explicit instance fields.
+
+```spice
+.model film osdi module=shunt g=1m c=1n
+N1 sense 0 film area=2
+```
+
+Here `g` and `c` are model inputs. `N1.area=3` changes just the instance.
+The loader checks scalar real and integer values, their scope and module
+setup diagnostics. `inspect --json` reports terminal names, private
+potentials and flow unknowns. `bias` resolves individual electrical
+terminal currents even when several pins share a circuit node. Connect a
+zero-volt source in series for a current waveform. Explicit real instance
+fields admit fixed-bias numerical partials in the operating point, AC and
+transient adjoints. A changed private topology or inconsistent projected
+slopes can prevent a derivative. Integer selectors and shared model
+parameters stay fixed.
+
+The generic evaluator stamps residual current, charge and both Jacobians
+for DC, AC, transient and harmonic balance. It merges descriptor shorts
+before allocating private potentials and branch currents. Noise requires
+declared independent noise sources. OpenVAF voltage-limiter state slots
+are allocated with limiting disabled. Physical memory must be expressed
+through charge and circuit unknowns. Use autonomous device laws for HB,
+which evaluates Fourier samples at zero simulator time. The DC solver requests a separate static evaluation for
+Verilog-A `idt` initial conditions. AC and transient startup with `idt`
+can still fail at a singular pivot. Separate hidden history, events, string and vector inputs, and `$bound_step` control are
+outside this interface. Thermal potentials share the scalar node equations
+and tolerance controls. The bias report uses kelvin, watts and joules
+for thermal rows. Ordinary voltage probes retain their voltage labels. Binding a descriptor establishes an equation system.
+It gives no assurance that the card is calibrated or that its operating
+point exists. See the [independent checks](../tests/osdi_generic/README.md).
+
 ## Build the example once
 
 Use GNU/Linux with Python 3.10+, GNU make, GCC and G++ with C++20 support.
@@ -239,9 +293,8 @@ Use `out/mirch --version`. Append `--json` for one `mirch.version.v1` object.
 debug data. A launcher reports its `bin/solver` digest. The report works
 outside a checkout and includes the compiler, selected interface features
 and compiled model support. `models.bsim4` indicates the linked level 54
-evaluators. `models.osdi` indicates support for loading the pinned
-BSIM-CMG 107 and 111 or PSP103VA modules, one at a time. CMG 107 and PSP103VA
-require an explicit trusted module. The executable hash excludes that file, the launcher,
+evaluators. `models.osdi` indicates support for trusted OpenVAF OSDI 0.5
+libraries. CMG 107 and PSP103VA require an explicit trusted module. The executable hash excludes that file, the launcher,
 Python helpers and system libraries.
 
 Hashing reads `/proc/self/exe` directly and uses the OpenSSL 3 runtime
@@ -263,8 +316,9 @@ New builds also record `mirch_source_sha256` for the snapshotted implementation.
 Each launcher uses `bin/solver` with the `tools` directory beside `bin`.
 The combined installation includes `buffer.mi` and its `cards` directory,
 so both the switching and frequency response experiments travel with the
-executable. The launcher binds its trusted CMG module before dispatching
-the requested command. The combined build also supports stationary
+executable. The portable solver verifies and loads the pinned CMG module
+on first use. Explicit `--osdi FILE` options take precedence whether they
+precede or follow the command. The combined build also supports stationary
 [compact device noise](../models/bsim4/README.md#stationary-device-noise)
 from BSIM4 and the selected OSDI module in the same AC circuit.
 

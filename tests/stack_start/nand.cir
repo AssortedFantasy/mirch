@@ -1,0 +1,16 @@
+* Both inputs low leave the series node at an undetermined DC voltage.
+Vdd hi 0 1.8
+Va a 0 pwl(0 0 10p 0 100p 1.8)
+Vb b 0 pwl(0 0 100p 0 200p 1.8)
+.model n nmos (vto=.45 kp=200u cgs=1f cgd=.5f)
+.model p pmos (vto=-.45 kp=100u cgs=1f cgd=.5f)
+M1 y a mid 0 n w=2u l=.18u
+M2 mid b 0 0 n w=2u l=.18u
+M3 y a hi hi p w=2u l=.18u
+M4 y b hi hi p w=2u l=.18u
+Co y 0 5f
+.tran to=500p
+.measure start v(mid) at=0
+.measure share v(mid) at=20p
+.measure delay v(y) fall=1 level=.9
+.measure final v(y) at=500p

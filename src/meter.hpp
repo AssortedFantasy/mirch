@@ -8,9 +8,21 @@ namespace mirch {
 class Meter {
     const Circuit& circuit;
     Vec last, compensation;
+    // Only the new reductions need these accumulators. In particular a
+    // finite RMS may have squares far outside the binary64 range.
+    vector<long double> squares;
+    Vec peaks;
     std::unique_ptr<class CapacitorCurrents> capacitors;
     struct ChargeWindow { long double previous = 0, start = 0; };
     vector<ChargeWindow> charge;
+    struct SeriesCharge {
+        size_t query;
+        int node;
+        long double scale;
+        double start = infinity, end = infinity;
+    };
+    vector<SeriesCharge> series;
+    void prepare_series();
     // A junction can have a linear voltage ramp and an exponential
     // current even when there is no error in either accepted state.
     struct Junction {
@@ -20,11 +32,15 @@ class Meter {
         double at(double u) const;
         double contact(double level) const;
         double mean(double a, double b) const;
+        long double mean_square(double a, double b) const;
+        double derivative(double u, double dt) const;
     };
     vector<Junction> junctions;
     struct Arrival {
         int count = 0;
         bool pending = false;
+        bool rising = false;
+        double fraction = 0; // retain before conversion to an absolute time
         bool unresolved = false;
         double stage_mean = 0;
         // Direct contact drop recovered as signed R times the solved current.

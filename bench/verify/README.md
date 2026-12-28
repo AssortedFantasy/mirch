@@ -3,6 +3,51 @@
 Run these checks from the repository root with Python 3.10 or later and
 assertions enabled. No third-party Python packages are required.
 
+## Calculator and conditional circuits
+
+```sh
+python3 tools/test.py cli/calculator
+python3 tests/calculator/check.py out/mirch --ngspice "$NGSPICE"
+```
+
+The optional second command also compares the shared expressions with
+ngspice 47 at a 5.1e-7 relative tolerance for its printed operating points.
+The [generator](../../tests/calculator/check.py) computes expected values
+directly from the grammar and checks full-precision Mirch results within
+2e-14 relative error. Each expression appears bare, quoted and braced in
+a global parameter, nested default, instance edit, MOS threshold, source
+value and PWL argument. The point count matters even if the first value
+is right. The signed and chained powers expose two traps in a Python
+oracle. SPICE scalar powers group from the left and take the magnitude
+of a parenthesized negative base.
+
+The session check switches two loads, rejects an edit to the retired
+branch, edits its replacement and restores the original circuit. With
+1 V across each load the source current must equal −1/R amperes. This
+exercises actual branch selection after a failed request. The grammar
+matrix alone observes elaboration, before any solve.
+
+## Model scope in a mixed library
+
+```sh
+python3 tools/test.py cli/model_scope
+```
+
+[These checks](../../tests/model_scope/check.py) import two corners of
+one library. Several private definitions reuse the global model name.
+Two diode-connected transistors biased at 1 V must draw −36 µA and
+−32 µA at the sources, then −16 µA and −72 µA after a section swap.
+The test compares these predictions with independently named, explicit
+cards. It also changes one import at a time, returns to the defaults and
+requests strict model-only validation after a mixed import. The strict
+request must reject the subcircuits even if the earlier load was cached.
+
+With BSIM4 enabled, the test checks the public family at 999, 1000 and
+1001 nm against separately pinned cards. A request for 2100 nm would
+match only a private bin and must fail before solving. This establishes
+scope and binding for those widths. Both paths use the same transistor
+equations.
+
 ## Replaying a candidate
 
 ```sh

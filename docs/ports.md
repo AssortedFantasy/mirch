@@ -45,7 +45,7 @@ worst = max(sweep["points"], key=lambda p: abs(complex(*p["s"][0][0])))
 print(worst["hz"], abs(complex(*worst["s"][0][0]))**2)
 ```
 
-Use the AC frequency in the input, repeat `--freq F` in the order to
+Use the AC frequency or [grid](stream.md#sweep-a-frequency) in the input, repeat `--freq F` in the order to
 return, or select one inclusive grid. `--linear LO HI COUNT` uses equal
 frequency steps and `--band LO HI COUNT` uses equal logarithmic steps.
 Each grid takes 2 to 1,000,000 points. Keep the full matrix size in mind.
@@ -170,6 +170,99 @@ The [midpoint experiment](../tests/touchstone/README.md#can-a-passive-channel-hi
 reduces worst absolute S21 error from 0.000602 to 0.00000987 using a known
 1 ns flight time. A guess that improves transmission can worsen reflection.
 Check both directions and both return losses on withheld data.
+
+## Drive a channel in transient
+
+Use the [Python synthesizer](../python/mirch/channel.py) to turn an S file
+or uniform lossy line into ordinary native cards. Install no extra packages.
+Run the [CMOS link](../examples/python/channel.py) with two receiver loads.
+
+```sh
+PYTHONPATH=python python3 examples/python/channel.py out/mirch
+```
+
+For your own two-port with known 500 ps matched fixtures on both ports,
+start with a file that **includes real DC data**.
+
+```python
+from pathlib import Path
+from mirch.channel import fit_touchstone, rlgc
+
+model = fit_touchstone("board.s2p", mirch="out/mirch", ohms=(50, 50),
+                       delays_s=(500e-12, 500e-12), max_error=.005)
+print(model.time_constants_s, model.validation_error, model.gain_bound)
+Path("board.inc").write_text(model.subckt("board"))
+
+trace = rlgc(length_m=.10, r_per_m=50, l_per_m=250e-9, g_per_m=.001,
+             c_per_m=100e-12, ohms=50, max_hz=1e9, max_error=.001)
+print(trace.sections, trace.max_error, trace.worst_hz)
+Path("trace.inc").write_text(trace.subckt("trace"))
+```
+
+Connect `.include "board.inc"` and `Xboard tx 0 rx 0 board` in a native
+deck. Each file port takes a positive and negative pin in file order.
+The RLGC line uses a common return, for example `Xtrace tx rx 0 trace`.
+Include the actual drive and load. These models participate in the bias
+solve and transient. Use `.tran init=op` and check convergence by reducing
+`maxstep` and tolerances. Native [T restrictions](../tests/line/README.md)
+apply when the model has delay. Internal resistors and controlled sources
+realize a transfer function. Do not use them to predict channel noise,
+device dissipation or temperature dependence.
+
+### What the fit guarantees
+
+Supply the **file** power references and known delays, including zeros.
+Mirch checks every input matrix and removes the indicated port phases.
+The fitter holds DC fixed. It estimates one common real pole or accepts
+`time_constants_s=(25e-12, 100e-12)` for a chosen set of real poles.
+Use `time_constants_s=()` for frequency-independent scattering after
+delay removal. At least five strictly increasing samples are required.
+Even indices starting at zero fit the model. Odd indices test it without
+refitting. A failed gain bound, unresolved basis or absolute complex S
+error above `max_error` in **any** entry stops synthesis.
+
+The model between matched delays is
+
+```text
+S(s) = D + sum Rk / (1 + s Tk)      Tk > 0
+```
+
+The matrices are real and can be asymmetric. Each driven port needs at
+most one RC state per pole. The internal voltage `u = Z I` keeps both
+terms of `V − u = S_voltage (V + u)` in the equations when one wave
+vanishes. Convert a power-wave entry ij to voltage waves by multiplying
+by √(Zi/Zj). The states evolve in the circuit solver, including feedback
+from both terminations.
+
+**This is an assumed rational extension beyond the measured band.**
+No extrapolation to DC, delay discovery, unconstrained pole relocation,
+gain clipping or transient error guarantee is provided. The
+[alias example](../tests/touchstone/README.md#can-a-passive-channel-hide-a-delay-error)
+shows why even perfect agreement can hide a wrong flight time.
+Check independent frequencies, the edge spectrum and timing with a
+wider-band measurement. A conservative passivity test can refuse a
+passive network. See [bounds and replays](../tests/channel_fit/README.md).
+
+### Choose a lossy line
+
+Use constant per-metre R ≥ 0, L > 0, G ≥ 0 and C > 0 in Ω, H, S and F.
+The default `method="split"` places exact static R/G sections between
+native delays. It preserves the first possible through arrival. For a
+lumped model use `method="pi"`. Either model is passive by construction.
+The generator doubles the number of sections until both reflection and
+transmission agree with the distributed solution at sampled frequencies.
+The default `max_sections=1024` caps this search. The reference in ohms
+defines the error comparison, without adding a termination.
+
+For nonlinear loads, delayed history can exhaust the step budget even
+with a few sections. If this happens, [try the lumped model](../tests/channel_fit/README.md#what-if-the-line-drives-a-clamp)
+and check its bandwidth against the actual edge.
+
+A small sampled error through 1 GHz can still hide a 36 mV
+[early signal](../tests/channel_fit/README.md#can-the-receiver-switch-before-flight)
+on a 100 ps edge. Increase `max_hz` and tighten `max_error` to check
+the decision. Skin effect, dielectric dispersion and coupled conductors
+need a different physical model.
 
 ## What gets solved
 

@@ -12,15 +12,13 @@ inline constexpr double compact_step = 1./16384;
 #ifdef MIRCH_BSIM4
 // Check the closed segment for one field, or the rectangle enclosing both
 // stencils when one checked binding changes both dimensions.
-inline void check_bin(const Device& d, bool width, bool length) {
+inline void check_bin_box(const Device& d, double wlo, double whi, double llo, double lhi) {
+    const bool width = wlo != whi, length = llo != lhi;
     auto reject = [&](const string& reason) {
         auto field = width && length ? ".w and " + d.name + ".l" : width ? ".w" : ".l";
         throw Error("E_SENSITIVITY", d.name + field + " stencil " + reason +
-                    ". Rebind finite edits or omit --compact-geometry.");
+                    ". Rebind finite edits or use --no-compact-geometry.");
     };
-    const double dw = width ? compact_step : 0, dl = length ? compact_step : 0;
-    const double wlo = d.w*(1-dw), whi = d.w*(1+dw);
-    const double llo = d.l*(1-dl), lhi = d.l*(1+dl);
     const Model& m = d.model;
     if (!m.bsim_family) {
         // Exact references bypass family selection. Respect any stated
@@ -63,6 +61,11 @@ inline void check_bin(const Device& d, bool width, bool length) {
         if (e.code != "E_BIN") throw;
         reject("leaves the valid region of " + m.name + ". " + e.what());
     }
+}
+
+inline void check_bin(const Device& d, bool width, bool length) {
+    const double dw = width ? compact_step : 0, dl = length ? compact_step : 0;
+    check_bin_box(d,d.w*(1-dw),d.w*(1+dw),d.l*(1-dl),d.l*(1+dl));
 }
 #endif
 

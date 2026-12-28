@@ -9,6 +9,11 @@ per metre. Multiply by `parameters["Mn1.w"]` for the change per fractional
 width change. Timing differences and delivered energy inherit the statuses
 and derivatives of the named observations they use. For a checked design,
 `--wrt NAME` follows a single named override through all its uses.
+In a native deck, `--wrt R1.r`, `--wrt Mn1.w` or `--wrt ac.freq`
+selects one resolved coordinate. Device lookup is case insensitive.
+Constant sources use `.dc`, AC excitation amplitudes use `.ac` and
+controlled E and G sources use `.gain`. A selected edit requests only
+the compact geometry stencils on its path.
 
 ```sh
 make -j8
@@ -33,7 +38,7 @@ out/mirch sensitivity --delvto tests/threshold_shift/pair.mi --wrt shift
 `--delvto` adds a [signed threshold shift](../../docs/models.md) in volts
 for each explicit MOS instance, including one with zero nominal shift.
 The terminal ranks +1 mV edits alongside the other +1% edits.
-For `--wrt`, include the flag if a checked override changes a threshold.
+A `--wrt` edit that changes a threshold enables its derivative automatically.
 Expand synchronized `.parallel` groups and omit `--feed` for this analysis.
 
 For level 1 DC and transient analysis the direct drain current partial
@@ -42,8 +47,8 @@ capacitances are fixed. Compact models instead use the local current
 and charge stencil at ±30.518 and ±61.035 µV, reusing the circuit
 trajectory and transpose factors. JSON lists these fields under
 `numerical_delvto`. Their geometry stays fixed, even at a bin boundary.
-Add `--compact-geometry` for a separate set of dimension derivatives
-where the geometry stencil is valid. AC includes both the direct change
+The default also reports separate dimension derivatives where the
+geometry stencil is valid. AC includes both the direct change
 in the small-signal law and the shift of the operating point. For level 1,
 a threshold shift changes the overdrive like an opposite gate shift.
 At exact threshold the one-sided slopes of transconductance disagree.
@@ -193,9 +198,9 @@ negative nominal value the terminal prints the SI derivative directly.
 
 Supported fields include R, L, C, level 1 channel width and length,
 constant independent V and I values, and controlled E and G gains.
-Use `--compact-geometry` for eligible compact model dimensions and
-the general solver for source changes. A path into a waveform property,
-model-card coefficient, fin count, other unsupported device property or
+The general solver supports eligible compact model dimensions and source
+changes. A path into a waveform property, model-card coefficient,
+discrete finger count, other unsupported device property or
 solver control rejects the whole direction, even if another branch
 would be differentiable. The check follows structural dependencies,
 so cancellation at the nominal point does not remove these guards.
@@ -263,7 +268,7 @@ integrated by the stage rule, the signed probe contributes (1−γ)h to w₁
 and γh to z. A moving integral boundary touching such a jump has no resolved
 two-sided derivative. The adjoint includes initial bias, linear interpolation and clipped trapezoidal windows. For an event with measured level y and slope s, the local time derivative is −dy/s. Missing events, ambiguous knot hits and crossings at a window boundary have explicit statuses and no invented derivative. An incomplete case exits nonzero and retains valid measurements.
 
-This path handles `.op`, `.ac`, and transient values, integrals and directional crossings on explicit RLC networks, independent V/I sources, E/G controlled sources, diodes, NPN/PNP bipolar devices, Physics IR models and MOS. The ordinary derivatives cover explicit R/L/C values, level 1 MOS geometry, and in `.ac` also coupled inductors (`K.k` plus the mutual-inductance term on each coupled `L`) and lossless transmission lines (`T.z0`, `T.td`). With `--wrt`, a checked edit may also change [diode](../../tests/diode/README.md) IS, ideality, EG, XTI or TNOM at fixed operating temperature, independent AC amplitudes (`V.ac`, `I.ac`), or the AC operating frequency (`ac.freq` / `tone.freq` or any parameter linked to `ac(freq=...)`). BSIM4 and CMG contribute their full charge, current and private-node Jacobians in [model-enabled builds](../../docs/models.md). Generated bipolar series resistors stay inside the model.
+This path handles `.op`, `.ac`, and transient values, integrals, interior extrema, settling times and directional crossings on explicit RLC networks, independent V/I sources, E/G controlled sources, diodes, NPN/PNP bipolar devices, Physics IR models and MOS. The ordinary derivatives cover explicit R/L/C values, level 1 MOS geometry, and in `.ac` also coupled inductors (`K.k` plus the mutual-inductance term on each coupled `L`) and lossless transmission lines (`T.z0`, `T.td`). With `--wrt`, a checked edit may also change [diode](../../tests/diode/README.md) IS, ideality, EG, XTI or TNOM at fixed operating temperature, independent AC amplitudes (`V.ac`, `I.ac`), or the AC operating frequency (`ac.freq` / `tone.freq` or any parameter linked to `ac(freq=...)`). BSIM4 and CMG contribute their full charge, current and private-node Jacobians in [model-enabled builds](../../docs/models.md). Generated bipolar series resistors stay inside the model.
 
 Explicit initial conditions hold capacitor voltages and inductor currents fixed unless linked to the edited field. A probe involving the initial point uses the same independent slope constraints as the forward solver. Even a dependent capacitor parallel to a voltage source contributes its actual current. If a later source slope change triggers an instantaneous boundary solve, sensitivity stops with `E_SENSITIVITY`. A short accepted step can also contain a jump with unresolved timing. Samples inside such a gap and ambiguous crossings retain their [measurement statuses](../../docs/native.md#interpreting-a-result) without derivatives. Compact devices with internal charge require operating-point startup.
 
@@ -302,8 +307,8 @@ with step size and across sides. An inconsistent slope yields
 `E_SENSITIVITY`. The check can miss a discontinuity beyond the stencil.
 Validate consequential edits with fresh operating points.
 
-Use `--compact-geometry` to include the explicit changes in those same
-Jacobians with device dimensions. The number of circuit solves stays
+The default includes the explicit changes in those same Jacobians
+with supported device dimensions. The number of circuit solves stays
 independent of the number of device fields. The
 [mixed test](../../tests/gradients/compact.py) checks a BSIM4, CMG and
 bipolar stage against fresh AC runs. In its second circuit an isolated
@@ -375,10 +380,21 @@ A geometry edit can move the bias through a terminal reversal.
 [Why a 10 µV bias difference gives the wrong slope](bias_stencil.md)
 uses forward AC measurements to isolate this effect.
 
-`--compact-geometry` adds numerical BSIM4 width and length partials and
-CMG length partials. Fin count is discrete. Mirch holds all other resolved
-fields, including any explicitly supplied diffusion areas, perimeters and
-finger counts, fixed. Use a fresh binding for a layout or bin edit.
+The general solver includes numerical BSIM4 width and length and CMG
+length and `nfin` partials by default. The CMG model accepts a positive
+real `nfin`. JSON marks that continuous approximation with
+`derivative_scope.continuous_nfin`. Rebind to check a whole-fin edit.
+An independent dimension partial holds all other resolved fields fixed.
+A named edit can also request explicitly supplied, positive BSIM4
+`ad/as`, `pd/ps`, `sa/sb/sd/sc`, `nrd/nrs` and `m` fields.
+
+An unavailable geometry derivative is omitted from every row and its
+reason appears in `refused_geometry`, keyed by device field. A reported
+zero is a computed slope. For example a width at a bin boundary can
+leave its length derivative intact. Use `--compact-geometry` to require
+every requested geometry field or `--no-compact-geometry` to skip them.
+Named edits require every contributing field. An unsupported named
+direction, an empty result set or a failed coupled solve remains an error.
 
 At each recorded bias Mirch evaluates isolated copies of a device at
 fractional edits of ±1/16384 and ±1/32768. It uses the finer centered
@@ -390,14 +406,15 @@ For each terminal and stage the check uses the larger of the centered
 slope discrepancy and half the separation of second-order one-sided
 slopes. It sums their absolute contributions weighted by the corresponding
 adjoints. A discrepancy over 0.002 |dY/dlog p| + 10⁻¹⁰ |Y| rejects the
-request. This checks consistency. Physical accuracy requires separate validation.
+field. This checks consistency. Physical accuracy requires separate validation.
 
 An automatic BSIM4 family must select the same card over the whole
 stencil of each requested dimension. Mirch checks the interval endpoints
 and enclosed bin cuts, including declaration priority and the strict
 1 nm tolerance under `.bins FAMILY ngspice47`. At a printed 500 nm cut
 both sides of a ±0.03052 nm step may still use the same card. A switch,
-gap or ambiguous overlap reports `E_SENSITIVITY` with the device field.
+gap or ambiguous overlap refuses that field. Explicit requests receive
+`E_SENSITIVITY`.
 If a checked `--wrt` edit changes both W and L on one device, Mirch
 conservatively checks the rectangle enclosing both stencils. At a
 [corner](../../tests/mi_device/models.py) both independent partials
@@ -412,9 +429,10 @@ complete circuit to check a proposed finite edit, including a 1% edit.
 [Replay a SKY130 OTA and a GF180 counterexample](bins.md) to check
 the local slopes against fresh operating points.
 
-Length-bounded CMG cards, collapsed replicas, changed private nodes
-and invalid setups also stop the calculation. Omit the flag to keep
-the ordinary partials. The opt-in stencil stores five local model setups per compact field and
+Length-bounded CMG cards block length edits. Fixed-geometry PSP
+cards, collapsed replicas, changed private nodes and invalid setups
+also block affected geometry edits.
+The stencil stores five local model setups per compact field and
 distinct prepared device handle. Devices sharing a handle retain separate
 biases, node mappings and derivatives. In JSON, `numerical_geometry`
 lists the fields evaluated with this stencil.
@@ -463,6 +481,72 @@ passed their checks. Their sum implied a 34.99 pV change per fractional
 edit to the common width. Independent ±1% and ±2% edits both gave
 35.45 pV. The combined discrepancy check rejects this direction with
 `E_SENSITIVITY`.
+
+### Height of a smooth peak or trough
+
+```sh
+out/mirch sensitivity tests/gradients/ringing.cir --wrt Rloss.r --json
+python3 tests/gradients/check.py out/mirch
+```
+
+For a unique interior `max` or `min`, the general solver seeds the
+adjoint at the winning sample. JSON gives `extremum_at` and the
+neighboring sample times in `extremum_bracket`, in seconds.
+The result differentiates the sampled height on the accepted time grid.
+At a smooth stationary extremum the time shift contributes zero in
+the continuous limit. Refine the bracket to check this approximation.
+A small height error can still hide a first-order slope error.
+
+A window endpoint gives `extremum_on_window_boundary`. Ties, plateaus
+and competing excursions within the solver tolerance can yield
+`ambiguous_extremum`. A detected source corner or adjacent jump gives
+`nonsmooth_extremum`. Insufficient resolution on either side yields
+`unresolved_extremum`. The case is incomplete and other valid rows
+retain their derivatives. These checks cannot exclude an unsampled peak.
+
+For the [1 V RLC step](../../tests/gradients/ringing.cir) with damping
+ratio ζ = R√(C/L)/2, the first maximum is 1 + exp(−πζ/√(1−ζ²)) volts.
+At 20 Ω, 1 µH and 1 nF this predicts 1.35091981 V and −20.41569 mV/Ω.
+On the model build based on `47fcc29` the sample at 104.71980 ns gave
+1.35091998 V and −20.41568 mV/Ω. The test also checks the next trough,
+reversed probe polarity and a moving window.
+
+The [mixed replay](../../tests/gradients/compact.py) checks four heights
+after width and relaxed fin edits. With the original 0.5 ps step cap,
+the small positive supply bounce's fin derivative differed by 1.38%
+from fresh ±0.1% solves capped at 0.05 ps. Tightening the adjoint run
+to 0.05 ps gave −6.743 µV/fin versus −6.750 µV/fin on those solves.
+
+The finite difference itself needs refinement. A later SDIRK2 grid
+gave −6.751 µV/fin from the 50 fs adjoint but −6.828 µV/fin from
+fresh solves at the same cap. The two sampled peaks differ by only
+27 nV on a 1.2 V rail. At +0.1% the winning sample moved from
+118.411 ps to 118.386 ps as the cap fell from 50 fs to 12.5 fs.
+The height changed by just 0.289 nV, enough to shift the difference
+by over 1%. The replay keeps the 50 fs adjoint and requires both
+25 fs and 12.5 fs references to agree with it and each other to 0.5%.
+They gave −6.745 and −6.755 µV/fin respectively.
+
+### When does a ringing output finally settle?
+
+```sh
+out/mirch sensitivity tests/gradients/ringing.cir --wrt Rloss.r \
+    --ask 'ready v(out) settled upper=1.2'
+```
+
+For `settled`, the general solver uses the final entry confirmed by the
+[settling measurement](../../tests/settled/README.md). A rising entry
+depends on the lower limit and a falling entry on the upper one.
+For a checked edit that moves both thresholds, only the active threshold
+contributes. The slope assumes that the same final crossing survives.
+
+An entry at the start of the window has no interior bracket and gives
+`settling_on_window_boundary`. Entry on a knot or an unresolved jump
+can give `ambiguous_settling`. A missing or uncertain entry keeps the
+forward status. In the RLC example an upper limit of 1.2 V gives a
+final entry near 138.955 ns, after overshoot. At the analytic peak
+the last excursion vanishes. The [test](../../tests/gradients/check.py)
+requires `uncertain_settling` there and no derivative.
 
 ### Crossing slopes
 
@@ -513,15 +597,20 @@ out/models/bin/solver sensitivity tests/mi_device/buffer.mi --experiment switchi
 python3 tests/gradients/compact.py out/models/bin/solver "$OSDI" --ngspice "$NGSPICE" --report
 ```
 
-The [replay](../../tests/gradients/compact.py) checks 44 AC slopes at
+The [replay](../../tests/gradients/compact.py) checks 48 AC slopes at
 170 MHz against freshly biased Mirch and ngspice 47 KLU runs with
 ±0.01% edits. This includes four frequency derivatives, two BSIM4
-dimensions, the CMG length and seven passive fields. The AC variant adds
+dimensions, CMG length and relaxed fin count and seven passive fields. The AC variant adds
 a 1 kΩ source resistor to move the FinFET source and drives the common
 gate at a 550 mV bias. The simulators share compact model code.
 
-The transient check compares 54 partials against independent ±0.1%
-edits. With the original integration grid, the
+The transient check compares 60 partials against independent ±0.1%
+edits. In the model build based on `47fcc29` it took 1,816 accepted steps,
+3,245 reverse factorizations and 14,679 right hand sides. The largest
+relative discrepancy was 0.232% against fresh 0.1 ps Mirch solves and
+0.0059% against 0.1 ps ngspice 47 KLU Gear.
+
+In the earlier 54-partial comparison before adding fin count, the
 forward solver accepted 2,109 steps. The reverse solve used 3,829
 factorizations for 17,651 right hand sides. The largest relative
 differences were below 0.151% against freshly

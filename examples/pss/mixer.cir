@@ -1,0 +1,10 @@
+* Unit sine LO, ideal multiplier and 1 MHz output low-pass.
+Vlo lo 0 sin(0 1 1Meg)
+Vsig in 0 0
+Rn in signal 1k
+Bmix mix 0 V={V(signal)*V(lo)}
+Rout mix out 1k
+Cout out 0 159.154943091895p
+.tran to=10u rtol=1e-5 atol=1e-8
+.measure base v(out) at=10u
+.end

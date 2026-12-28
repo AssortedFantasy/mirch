@@ -70,8 +70,10 @@ Bipolar adjust(const Bipolar& card, double temp, Kind kind) {
 
 } // namespace
 
-void parse_bipolar(Model& model, Fields& fields, const std::function<double(View)>& value) {
+void parse_bipolar(Model& model, Fields& fields, const std::function<double(View)>& value,
+                   double nominal_temp) {
     auto m = std::make_shared<Bipolar>();
+    m->tnom = nominal_temp;
     for (auto [name,field] : bipolar_fields) {
         auto text = fields.take(name);
         if (text.empty()) continue;

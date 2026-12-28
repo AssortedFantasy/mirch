@@ -13,7 +13,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 DECK = (HERE / "mixed.cir").read_text()
 PASSIVES = {"Rb.r", "Rpull.r", "Rback.r", "Cfeed.c", "Cload.c", "Lwire.l"}
-GEOMETRY = {"M1.w", "M1.l", "M2.l"}
+GEOMETRY = {"M1.w", "M1.l", "M2.l", "M2.nfin"}
 STEP = .001
 
 
@@ -87,8 +87,10 @@ def verify(args, path):
         flags = ["--compact-geometry"] if geometry else []
         return run(args,text,"sensitivity","--json",*flags,fail=fail)
 
-    plain = gradient(DECK)
-    full = gradient(DECK,geometry=True)
+    plain = run(args, DECK, "sensitivity", "--json", "--no-compact-geometry")
+    full = gradient(DECK)
+    assert full == gradient(DECK,geometry=True)
+    assert full["derivative_scope"]["continuous_nfin"]
     assert not plain["numerical_geometry"]
     assert set(full["numerical_geometry"]) == GEOMETRY
     assert set(plain["parameters"]) == PASSIVES
@@ -116,10 +118,24 @@ def verify(args, path):
     # Keep ordinary RLC gradients, refuse a fixed-card geometry derivative.
     cut = DECK.replace(".model planar nmos (", ".model planar.1 nmos (wmin=470n wmax=2u lmin=1n lmax=1u ")
     cut += ".model planar.2 nmos (level=54 wmin=1n wmax=470n lmin=1n lmax=1u vth0=.6)\n"
-    assert set(gradient(cut)["parameters"]) == PASSIVES
+    available = gradient(cut)
+    assert set(available["parameters"]) == PASSIVES | GEOMETRY - {"M1.w"}
+    assert "bin boundary" in available["refused_geometry"]["M1.w"]
+    assert "M1.w" not in available["numerical_geometry"]
+    assert all("M1.w" not in r["derivatives"] for r in available["results"].values())
+    for key in ("Rpull.r", "M1.l", "M2.nfin"):
+        narrow = run(args, cut, "sensitivity", "--json", "--wrt", key.lower())
+        assert narrow["numerical_geometry"] == ([key] if key in GEOMETRY else [])
+        assert narrow["parameters"] == {key: available["parameters"][key]}
+        assert "refused_geometry" not in narrow
+        for label, value in narrow["results"].items():
+            assert value["derivatives"] == {key: available["results"][label]["derivatives"][key]}
+    for key in ("M1.w", "M2.w", "M1.nfin"):
+        bad = run(args, cut, "sensitivity", "--json", "--wrt", key, fail=True)
+        assert key in bad["error"]["message"] and "results" not in bad
     fixed = run(args,cut,"sensitivity","--json","--delvto")
     assert fixed["numerical_delvto"] == both["numerical_delvto"]
-    assert not fixed["numerical_geometry"]
+    assert set(fixed["numerical_geometry"]) == GEOMETRY - {"M1.w"}
     bad = gradient(cut,geometry=True,fail=True)
     assert bad["error"]["code"] == "E_SENSITIVITY" and "results" not in bad
 
@@ -180,9 +196,14 @@ M1 d g 0 0 core w=600n l=180n
 .measure gate i(Vg) integral
 """
     probe = gradient(gate,geometry=True)
-    forward = run(args,gate,"--generic")
+    # Stage quadrature and the discrete adjoint need the SDIRK2 mesh.
+    forward = run(args,gate,"--generic",edit=("tran.method=sdirk2",))
     assert forward["stats"]["jump_quadratures"] == {"gate":2}
     assert probe["results"]["gate"]["value"] == forward["results"]["gate"]["value"]
+    assert run(args,gate)["stats"]["method"] == "sdirk2"
+    projected = run(args,gate,edit=("tran.method=bdf",))
+    assert math.isclose(probe["results"]["gate"]["value"],
+                        projected["results"]["gate"]["value"], rel_tol=2e-4)
     assert set(probe["parameters"]) == {"M1.w","M1.l"}
     for field, value in probe["parameters"].items():
         actual = probe["results"]["gate"]["derivatives"][field]*value
@@ -198,7 +219,7 @@ M1 d g 0 0 core w=600n l=180n
            "--ask", "delay = elapsed(driver_fall, output_rise)",
            "--ask", "energy = delivered(fin, fin_charge)"]
     typed = json.loads(subprocess.check_output(cmd, timeout=30))
-    assert len(typed["numerical_geometry"]) == 6
+    assert len(typed["numerical_geometry"]) == 8
     for field in typed["parameters"]:
         def partial(name):
             return typed["results"][name]["derivatives"][field]
@@ -219,8 +240,16 @@ M1 d g 0 0 core w=600n l=180n
         actual = answer["derivatives"]["dut.width"]*1e-6
         ref = (hi[name]["value"]-lo[name]["value"])/(2*STEP)
         assert math.isclose(actual,ref,rel_tol=.005), (name,actual,ref)
-    for unsupported in ("dut.width", "dut.fins"):
-        rejected = subprocess.run([args.mirch,"sensitivity",*fresh[2:],"--wrt",unsupported],
+    for field in ("dut.width", "dut.fins"):
+        narrow = [args.mirch,"sensitivity",*fresh[2:],"--wrt",field]
+        selected = json.loads(subprocess.check_output(narrow, timeout=30))
+        if field == "dut.width":
+            assert selected == tied
+        else:
+            assert selected["numerical_geometry"] == ["dut.fn.nfin"]
+            for name, row in selected["results"].items():
+                assert row["derivatives"][field] == typed["results"][name]["derivatives"]["dut.fn.nfin"]
+        rejected = subprocess.run([*narrow,"--no-compact-geometry"],
                                   capture_output=True, text=True, timeout=30)
         assert rejected.returncode != 0 and json.loads(rejected.stdout)["error"]["code"] == "E_SENSITIVITY"
 
@@ -254,12 +283,42 @@ M1 d g 0 0 core w=600n l=180n
             report["records"].append(dict(parameter=name,result=key,adjoint=actual,**values))
     if args.report:
         print(json.dumps(report))
-    assert len(report["records"]) == 54
+    assert len(report["records"]) == 60
     for row in report["records"]:
         assert math.isclose(row["adjoint"],row["adaptive"],rel_tol=.005), row
         if args.ngspice:
             assert math.isclose(row["0.2p"],row["0.1p"],rel_tol=.002), row
             assert math.isclose(row["adjoint"],row["0.1p"],rel_tol=.002), row
+
+
+def check_extrema(args):
+    # The inductive supply droops, then recovers. The small positive
+    # bounce is especially sensitive to a moving time grid. Rebind and
+    # reselect all four extrema on either side of each device edit.
+    text = DECK.partition(".measure bias")[0] + """.measure high v(out) max
+.measure low v(out) min
+.measure trough v(supply) min
+.measure bounce v(supply) max
+"""
+    for field, nominal in (("M2.nfin", 2), ("M1.w", 470e-9)):
+        gradient = run(args, text, "sensitivity", "--json", "--wrt", field,
+                       edit=("tran.maxstep=.05p",))
+        # The two supply peaks differ by just 27 nV on a 1.2 V rail
+        # for the fin edit. A 50 fs sampled maximum can miss by enough
+        # to spoil the difference. Require two independently refined
+        # reference slopes to agree with each other AND the 50 fs adjoint.
+        previous = {}
+        for step in (".025p", ".0125p"):
+            lo, hi = [run(args, text, "--generic",
+                          edit=(f"tran.maxstep={step}", f"{field}={nominal*(1+s*STEP):.17g}"))
+                      for s in (-1,1)]
+            for key, r in gradient["results"].items():
+                slope = r["derivatives"][field]
+                ref = (hi["results"][key]["value"]-lo["results"][key]["value"])/(2*STEP*nominal)
+                assert math.isclose(slope,ref,rel_tol=.005), (field,key,step,slope,ref)
+                if key in previous:
+                    assert math.isclose(previous[key],ref,rel_tol=.005), (field,key,step,previous[key],ref)
+                previous[key] = ref
 
 
 def check_reversal(args, path):
@@ -384,6 +443,15 @@ def check_compact_ac(args, path):
     mixed = compare(text, 170e6, external=args.ngspice)
     assert set(mixed["parameters"]) == PASSIVES | GEOMETRY | {"Rsource.r"}
     assert mixed["derivative_scope"]["numerical_compact_bias"]
+    bounded = text.replace("level=54", "level=54 wmin=470n")
+    allowed = gradient(bounded)
+    assert set(allowed["parameters"]) == set(mixed["parameters"]) - {"M1.w"}
+    assert "wmin" in allowed["refused_geometry"]["M1.w"]
+    assert "wmin" in gradient(bounded, "--wrt", "M1.w", fail=True)["error"]["message"]
+    for key in ("M1.l", "M2.nfin", "Rsource.r"):
+        narrow = gradient(bounded, "--wrt", key)
+        for label, value in narrow["results"].items():
+            assert value["derivatives"] == {key: mixed["results"][label]["derivatives"][key]}
     shift = gradient(text, "--delvto")
     assert set(shift["numerical_delvto"]) == {"M1.delvto", "M2.delvto"}
     for field in shift["numerical_delvto"]:
@@ -439,6 +507,7 @@ def main():
         verify(args,path)
         check_compact_ac(args, path)
         check_reversal(args, path)
+        check_extrema(args)
 
 
 if __name__ == "__main__":

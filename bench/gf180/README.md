@@ -46,6 +46,33 @@ only the numeric cards. It excludes Monte Carlo, SAB devices, diode, passive
 and bipolar sections. The reader checks the exact input bytes and wrapper
 connections before resolving values.
 
+## Does mismatch shrink as the square root of area?
+
+Run the original `.lib sm141064.ngspice statistical` directly, with the
+same pinned inputs used above. [The pair test](statistical.py) enables
+[seeded samples](../../docs/native.md#statistical-parameters) in Mirch.
+It also compares against ngspice 47 with both variation switches off.
+
+```sh
+python3 bench/gf180/statistical.py "$cache" --mirch out/mirch --ngspice "$NGSPICE"
+```
+
+The independent prediction comes from the wrapper. For two 1.2 × 0.35 µm
+NMOS devices in bin 8 the difference in threshold shifts should have
+standard deviation √2 × 0.7071 × 7.148 mV / √((1.2 + 0.1)(0.35 − 0.15)),
+or 14.018 mV. Increasing width to 5.1 µm quadruples effective area and
+must halve each shift at the same seed.
+
+Measured against the implementation based on `47fcc29`, seeds 1 through
+256 gave 14.318 mV standard deviation and −0.0103 sample correlation
+between siblings. All 512 signed shifts halved within 1 fV.
+At 1.15 V on the gate and 1 V on each drain, seed 1 gave −55.895 µA
+and −52.827 µA into the drain supplies. Disabling mismatch made both
+−54.375 µA. Disabling global variation as well gave −47.2792334 µA on
+both devices in both simulators. The two hosts share BSIM4 equations.
+This checks wrapper arithmetic and instance scope. It does not establish
+silicon yield or reproduce another simulator's random sequence.
+
 ## Does the receiver switch by 1.7 ns?
 
 Use [pdk gf180](../../docs/pdk.md#bind-gf180-resistors-capacitors-and-transistors)

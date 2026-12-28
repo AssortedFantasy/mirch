@@ -6,7 +6,7 @@
 #include "disturb_domain.hpp"
 #include "disturb_flow.hpp"
 #include "disturb_tail.hpp"
-#include "frontend.hpp"
+#include "cli_input.hpp"
 #include "cli.hpp"
 
 #include <algorithm>
@@ -294,11 +294,12 @@ int disturb_cli(int argc, char** argv) {
     try {
         if (argc < 5)
             throw Error("E_OPTION", usage);
+        CliInput input;
+        int first = input.first_operand(argc,argv);
         string file;
         bool generic = false, uncut = false;
-        InputSpec input;
-        for (int i = 2; i < argc; ++i) {
-            if (input.option(argc,argv,i)) continue;
+        for (int i = first+1; i < argc; ++i) {
+            if (std::string_view(argv[i]) == "--json" || input.option(argc,argv,i)) continue;
             string arg = argv[i];
             if (arg == "--watch" && file.empty() && i+1 < argc) file = argv[++i];
             else if (arg == "--generic") generic = true;
@@ -307,9 +308,10 @@ int disturb_cli(int argc, char** argv) {
             else input.argument(arg);
         }
         if (file.empty() || input.path.empty()) throw Error("E_OPTION","Supply both a watch list and a deck.");
+        input.load_modules();
         BoundCase data(input);
         data.require_primitive("disturb");
-        double threshold = data.quantity(argv[1],mi::voltage_dim,"disturb level");
+        double threshold = data.quantity(argv[first],mi::voltage_dim,"disturb level");
         auto& c = data.circuit();
         // Localization renumbers the unknowns and can remove a hinted node.
         // Preserve the original DC branch and any physical release currents.

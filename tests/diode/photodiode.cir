@@ -1,0 +1,12 @@
+Ilight 0 sum 10u ac 1u
+Vreverse bias 0 2
+Dphoto sum bias sensor
+.model sensor d is=1p cjo=20p vj=.7 m=.4 rs=30
+Eamp out 0 0 sum 100
+Rf out sum 100k
+Cf out sum 150f
+.ac freq=10Meg
+.measure re v(out) real
+.measure im v(out) imag
+.measure ir i(Dphoto) real
+.measure ii i(Dphoto) imag

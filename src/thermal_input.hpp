@@ -8,13 +8,12 @@
 namespace mirch::input {
 
 template<class Read>
-void thermal_resistor(Cursor& in, Device& d, double ohms, Read read) {
-    Fields fields(in);
+void thermal_resistor(Fields& fields, Device& d, double ohms, Read read, double nominal_temp = 27) {
     auto field = [&](const string& key, double fallback, bool required = false) {
         return read(key,fields.take(key,required),fallback);
     };
     double r = positive(field("rth",0,true), "rth");
-    double c = field("cth",0), beta = field("beta",0), tnom = field("tnom",27);
+    double c = field("cth",0), beta = field("beta",0), tnom = field("tnom",nominal_temp);
     fields.finish();
     if (!std::isfinite(1/r) || !std::isfinite(1/ohms) || c < 0 || beta < 0 || tnom <= -273.15)
         fail("thermal resistor requires finite conductances, nonnegative cth and beta, "

@@ -1,3 +1,4 @@
+#include "analysis_record.hpp"
 #include "cli_help.hpp"
 #include "noise.hpp"
 #include "stability_cli.hpp"
@@ -17,7 +18,7 @@ namespace {
 constexpr auto usage = "usage: mirch --noise --input SOURCE [--band LO_HZ HI_HZ POINTS [--reference HZ]] "
     "[--source-resistor RNAME] [--kelvin T] [--mute-noise RNAME] [--inject-current-noise INAME A_PER_SQRT_HZ] "
     "[--contributors] [--cross FIRST SECOND] [--sampled] [--mi|--legacy] [--experiment NAME] "
-    "[--junction-shot bidirectional|net] [--ask MEASUREMENT] [--observe NAME] AC_DECK [NAME=VALUE ...]\n"
+    "[--junction-shot bidirectional|net] [--ask MEASUREMENT] [--observe NAME] [--record | --record-inputs] AC_DECK [NAME=VALUE ...]\n"
     "       mirch noise AC_DECK --difference FIRST SECOND LAG [--difference ...] [--aperture TIME] [--kelvin T]";
 
 void strings(std::ostream& out, const vector<string>& names) {
@@ -35,6 +36,14 @@ int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats, 
         << ",\"spectrum\":\"one_sided\",\"resistor_kelvin\":" << data.resistor_kelvin
         << ",\"muted_resistors\":";
     strings(out,req.mute_resistors);
+    if (!data.local_kelvin.empty()) {
+        out << R"(,"local_resistor_kelvin":{)";
+        for (size_t i=0; i<data.local_kelvin.size(); ++i) {
+            const auto& [name,kelvin] = data.local_kelvin[i];
+            out << (i ? "," : "") << json(name) << ':' << kelvin;
+        }
+        out << '}';
+    }
     if (!data.laws.empty()) {
         out << R"(,"device_kelvin":)" << data.device_kelvin << R"(,"noise_laws":)";
         strings(out,data.laws);
@@ -250,7 +259,14 @@ struct NoiseOptions {
             double width=aperture ? bound.quantity(*aperture,mi::time_dim,"sample aperture") : 0;
             if (aperture && !(width>0)) throw Error("E_NOISE_LAG","--aperture needs a positive duration.");
             solving=true;
-            return differences(bound,pairs,request.resistor_kelvin.value_or(c.opt.temp_c+273.15),width,prefix);
+            auto common = request.resistor_kelvin;
+            if (!common) for (const auto& d : c.devices) if (d.kind == Kind::R) {
+                double t = d.model.basic().passive.celsius(c.opt.temp_c)+273.15;
+                if (common && *common != t)
+                    throw Error("E_NOISE_UNSUPPORTED", d.name+" violates thermal equilibrium for --difference.");
+                common = t;
+            }
+            return differences(bound,pairs,common.value_or(c.opt.temp_c+273.15),width,prefix);
         }
         std::set<int> selected;
         for (const auto& name : observations) {
@@ -285,26 +301,32 @@ struct NoiseOptions {
     }
 };
 
-int run(int argc,char** argv) {
+int run(int argc,char** argv, AnalysisRecord& record) {
     NoiseOptions options;
-    InputSpec input;
+    CliInput input;
     for (int i=1;i<argc;++i) {
         auto next = [&]() -> string {
             if (++i==argc) throw Error("E_OPTION",usage);
             return argv[i];
         };
-        if (input.option(argc,argv,i)) continue;
+        if (std::string_view(argv[i]) == "--json" || input.option(argc,argv,i)) continue;
         string arg=argv[i];
-        if (options.option(arg,next)) continue;
-        else if (arg.starts_with("--")) throw Error("E_OPTION",usage);
+        if (help::option(arg)) { std::cout << usage << '\n'; return 0; }
+        if (record.option(arg)) continue;
+        int start = i;
+        if (options.option(arg,next)) {
+            record.analysis.insert(record.analysis.end(),argv+start,argv+i+1);
+        } else if (arg.starts_with("--")) throw Error("E_OPTION",usage);
         else input.argument(arg);
     }
     if (input.path.empty()) throw Error("E_OPTION",usage);
     options.validate();
+    record.prepare(input);
     BoundCase bound(input);
     bound.prepare_models();
     bool solving=false;
-    return options.measure(bound,solving,{});
+    record.bind(input,bound);
+    return options.measure(bound,solving,record.prefix);
 }
 } // namespace
 
@@ -321,13 +343,14 @@ bool stream_noise(BoundCase& bound, const vector<string>& args, bool& solving, c
     return options.measure(bound,solving,prefix)==0;
 }
 
-int noise_cli(int argc,char** argv) {
+int noise_cli(int argc, char** argv, string& module) {
+    AnalysisRecord record(module,"--noise");
     if (argc == 2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }
     try {
-        return run(argc,argv);
+        return run(argc,argv,record);
     } catch (const Error& error) {
         std::cerr << error.code << ' ' << error.what() << '\n';
-        std::cout << "{\"status\":\"failed\",\"error\":" << json_error(error) << "}\n";
+        std::cout << '{' << record.prefix << "\"status\":\"failed\",\"error\":" << json_error(error) << "}\n";
         return 3;
     }
 }

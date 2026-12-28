@@ -1,3 +1,4 @@
+#include "junction_diode.hpp"
 #include "vswitch.hpp"
 #include "diode.hpp"
 #include "physics_models.hpp"
@@ -671,6 +672,7 @@ const PhysicsModel* find_physics_model(const std::string& id) {
     if (id == "thermal_resistor") return &thermal_resistor_model();
     if (id == "thermal_case") return &thermal_case_model();
     if (id == "level1_mos") return &level1_mos_model();
+    if (id == "junction_diode") return &junction_diode_model();
     if (id == "shockley_diode") return &shockley_diode_model();
     return nullptr;
 }

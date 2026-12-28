@@ -11,12 +11,18 @@ struct Prebias {
     struct Clamp { int node; double volts; string origin; };
     vector<Clamp> clamps;
     double current_ramp = 0; // s from clamped DC to zero current
+    bool release_at_zero = false; // .ic solves the clamped OP, then releases all clamps at 0+
     explicit operator bool() const { return !clamps.empty(); }
 };
-struct DCSweep {
+struct DCAxis {
     int device = -1, count = 0;
     double start = 0, stop = 0, step = 0;
     double at(int index) const;
+};
+
+struct DCSweep {
+    DCAxis inner, outer; // A missing outer axis has count zero.
+    int size() const { return inner.count * (outer.count ? outer.count : 1); }
 };
 
 struct Circuit {

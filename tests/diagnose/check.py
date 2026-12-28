@@ -157,8 +157,13 @@ def check_newton(binary):
                                check=True, timeout=10)
     assert json.loads(recovered.stdout)["results"]["result"]["value"] == 500
     shunt = shunt.with_name("shared_rail.cir")
-    failed, ok, invalid, again = run("--batch", "--reuse", "--generic", "--record",
-                                    data=f'a "{shunt}"\nb - Vrail.dc=1\nc - --experiment\nd -\n')
+    # The original shared rail now converges by ramping all supplies.
+    # Preserve the failure test at 1 MV, beyond the bounded retry budget.
+    extreme_rail = "Vrail.dc=1e6"
+    recovered, failed, ok, invalid, again = run("--batch", "--reuse", "--generic", "--record",
+        data=f'a "{shunt}"\nh - {extreme_rail}\nb - Vrail.dc=1\nc - --experiment\nd - {extreme_rail}\n')
+    assert recovered["results"]["result"]["value"] == 500
+    assert recovered["stats"]["dc_supply_steps"] > 1
     assert failed["solve"] == "failed" and failed["status"] == "failed", failed
     assert "record" in failed and "results" not in failed, failed
     assert ok["solve"] == "ok" and ok["results"]["result"]["value"] == 0.5, ok
@@ -166,18 +171,18 @@ def check_newton(binary):
     assert again["error"] == failed["error"], again
     dc = failed["error"]["dc"]
     assert (dc["stage"], dc["shunt"], dc["failed_test"]) == ("shunt", 1e-3, "both"), dc
-    check_quantity(dc["residual"], "gate", "A", (3*198-1000)/1000, 1e-15 + 1.198e-10)
-    check_quantity(dc["update"], "gate", "V", 1000/3-198, 1e-11 + 198e-10)
+    check_quantity(dc["residual"], "gate", "A", (3*198-1e6)/1000, 1e-15 + 1000.198e-10)
+    check_quantity(dc["update"], "gate", "V", 1e6/3-198, 1e-11 + 198e-10)
     prev = dc["last_unshunted"]
     assert (prev["stage"], prev["code"], prev["shunt"]) == ("contact", "E_CONVERGENCE", 0), prev
     assert "last_unshunted" not in prev and prev["update"]["kind"] == "current", prev
-    check_quantity(prev["residual"], "gate", "A", 0.604, 1e-15 + 1e-10)
-    check_quantity(prev["update"], "i(Vrail)", "A", -0.906, 1e-13 + 0.594e-10)
-    bias, = run("bias", "--json", shunt)
+    check_quantity(prev["residual"], "gate", "A", 999.604, 1e-15 + 1000e-10)
+    check_quantity(prev["update"], "i(Vrail)", "A", -1499.406, 1e-13 + 0.594e-10)
+    bias, = run("bias", "--json", shunt, extreme_rail)
     assert bias["error"] == failed["error"], bias
     # A wrapper adding AC point context must retain the underlying DC failure.
     ac = shunt.read_text().split(".op")[0] + ".ac freq=10\n"
-    ports, = run("ports", "--generic", "--port", "gate,0,50", "-", data=ac)
+    ports, = run("ports", "--generic", "--port", "gate,0,50", "-", extreme_rail, data=ac)
     assert "AC point 1" in ports["error"]["message"], ports
     assert ports["error"]["dc"]["update"] == dc["update"], ports
 

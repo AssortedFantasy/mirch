@@ -43,7 +43,7 @@ bool needs_bias(const Device& d) {
 bool is_nonlinear_device(const Device& d) {
     switch (d.kind) {
     case Kind::D: case Kind::NMOS: case Kind::PMOS:
-    case Kind::NPN: case Kind::PNP: case Kind::Physics:
+    case Kind::OSDI: case Kind::NPN: case Kind::PNP: case Kind::Physics:
         return true;
     default:
         return false;
@@ -51,7 +51,7 @@ bool is_nonlinear_device(const Device& d) {
 }
 
 bool has_nonlinear_storage_device(const Device& d) {
-    return d.kind == Kind::NPN || d.kind == Kind::PNP || d.kind == Kind::Physics ||
+    return d.kind == Kind::OSDI || d.kind == Kind::NPN || d.kind == Kind::PNP || d.kind == Kind::Physics ||
            ((d.kind == Kind::NMOS || d.kind == Kind::PMOS) && d.model.level != 1);
 }
 
@@ -433,6 +433,9 @@ struct PhysicsAc {
 };
 
 struct AcDesign {
+    vector<string> numerical_geometry;
+    std::map<string,string> refused_geometry;
+    bool available = false;
     vector<string> parameters;
     Vec nominal;
     struct Part {
@@ -455,7 +458,7 @@ struct AcDesign {
     bool has_nl_storage = false;
     size_t unknowns = 0;
 
-    AcDesign(const Circuit& c, bool compact_geometry, const CheckedEdit* edit, bool delvto) {
+    AcDesign(const Circuit& c, std::optional<bool> compact_geometry, const CheckedEdit* edit, bool delvto) {
         check(c.cascades.empty(), "Expected explicit devices for AC sensitivity.");
         check(!c.queries.empty(), "Request at least one measurement.");
         for (const auto& q : c.queries) {
@@ -465,7 +468,8 @@ struct AcDesign {
                   q.metric == Metric::Mag || q.metric == Metric::Phase,
                   q.name + " needs real, imag, mag or phase in AC sensitivity.");
         }
-        bool any_geometry = false, any_shift = false;
+        available = !compact_geometry && !edit;
+        bool any_shift = false;
         for (size_t idx = 0; idx < c.devices.size(); ++idx) {
             const auto& d = c.devices[idx];
             if (moving_storage(d))
@@ -498,12 +502,12 @@ struct AcDesign {
             switch (d.kind) {
             case Kind::R:
                 if (d.name.starts_with("r(")) continue;
-                add("r", d.value);
+                add("r", edit ? d.value : d.nominal_value());
                 parts.push_back({&d, first, false});
                 break;
             case Kind::C:
                 check(d.source.wave == Wave::DC, d.name + " has no single storage parameter.");
-                add("c", d.value);
+                add("c", edit ? d.value : d.nominal_value());
                 parts.push_back({&d, first, false});
                 break;
             case Kind::L:
@@ -522,6 +526,20 @@ struct AcDesign {
                 add("td", d.td);
                 parts.push_back({&d, first, false});
                 break;
+#ifdef MIRCH_OSDI
+            case Kind::OSDI: {
+                auto& device = compact.emplace_back(d);
+                const auto& params = d.osdi_binding->parameters;
+                if (compact_geometry.value_or(true)) for (size_t j=0; j<params.size(); ++j) {
+                    const auto& [key,value] = params[j];
+                    if ((edit && !edit->fields.contains(d.name+"."+key)) || !osdi_real_parameter(d,key)) continue;
+                    device.add_descriptor(j,parameters.size());
+                    add(key,value,value != 0);
+                    numerical_geometry.push_back(parameters.back());
+                }
+                continue;
+            }
+#endif
             case Kind::NMOS: case Kind::PMOS:
                 if (shift) {
                     check(!c.has_parallel, "Threshold sensitivity requires explicit independent devices.");
@@ -537,14 +555,24 @@ struct AcDesign {
                     using Field = detail::Geometry::Field;
                     auto append = [&](Field field, const string& name, double nominal) {
                         if (edit && !edit->fields.contains(d.name+"."+name)) return;
-                        check(!c.has_parallel, "Compact geometry requires explicit independent devices.");
+                        if (c.has_parallel) {
+                            string key = d.name+"."+name;
+                            string why = key+" requires explicit independent devices.";
+                            if (!available) throw Error("E_SENSITIVITY",why);
+                            refused_geometry.emplace(key,why);
+                            return;
+                        }
                         device.add(field,parameters.size());
                         add(name,nominal);
-                        any_geometry = true;
+                        numerical_geometry.push_back(parameters.back());
                     };
-                    if (compact_geometry) {
-                        if (d.model.level == 54) append(Field::Width,"w",d.w);
+                    if (compact_geometry.value_or(true)) {
+                        if (!d.model.cmg()) append(Field::Width,"w",d.w);
                         append(Field::Length,"l",d.l);
+#ifdef MIRCH_OSDI
+                        if (d.model.cmg()) append(Field::Fins,"nfin",d.nfin);
+#endif
+                        if (edit && d.model.level == 54) detail::Geometry::diffusion_fields(d,append);
                     }
                     if (shift) {
                         device.add(Field::Delvto,parameters.size());
@@ -603,11 +631,11 @@ struct AcDesign {
             }
         }
         check(!delvto || any_shift,"No MOS threshold shift to differentiate. Omit --delvto.");
-        if (compact_geometry && !any_geometry)
+        if (compact_geometry.value_or(false) && numerical_geometry.empty())
             throw Error("E_SENSITIVITY", "No compact MOS geometry to differentiate. Omit --compact-geometry.");
-        check(edit || !parameters.empty(),
-              "No independent R, L, C, K, T or level 1 geometry. "
-              "Use --compact-geometry to request numerical compact MOS partials.");
+        if (!edit && parameters.empty())
+            throw Error("E_SENSITIVITY",refused_geometry.empty() ?
+                        "No independent fields to differentiate." : refused_geometry.begin()->second);
         unknowns = c.names.size() + 2 * lines;
         if (unknowns > std::numeric_limits<int>::max() / 2)
             throw Error("E_AC_SIZE", "AC system exceeds the matrix index range");
@@ -622,7 +650,8 @@ struct AcSensitivityCache {
     const Circuit* circuit = nullptr;
     const Device* devices_data = nullptr;
     size_t devices_size = 0;
-    bool compact_geometry = false, threshold = false;
+    std::optional<bool> compact_geometry;
+    bool threshold = false;
     AcDesign design;
     Vec x_dc;
     DCNodes wide;
@@ -637,7 +666,7 @@ struct AcSensitivityCache {
     std::unique_ptr<Linear> ac_factor = std::make_unique<Linear>();
     std::unique_ptr<Linear> ac_adj_factor = std::make_unique<Linear>();
 
-    AcSensitivityCache(const Circuit& c, bool compact_geo, const CheckedEdit* edit, Stats& forward_stats,
+    AcSensitivityCache(const Circuit& c, std::optional<bool> compact_geo, const CheckedEdit* edit, Stats& forward_stats,
                        bool delvto)
         : circuit(&c), devices_data(c.devices.data()), devices_size(c.devices.size()),
           compact_geometry(compact_geo), threshold(delvto), design(c, compact_geo, edit, delvto),
@@ -690,7 +719,11 @@ struct AcSensitivityCache {
         const DCNodes* wide_ptr = wide.v.empty() ? nullptr : &wide;
         for (auto& p : design.physics) p.bind_state(x_dc, wide_ptr);
         detail::Geometry::Cache geometry;
-        for (auto& p : design.compact) p.bind(c,x_dc,wide_ptr,geometry);
+        for (auto& p : design.compact)
+            p.bind(c,x_dc,wide_ptr,geometry,[&](size_t col, const Error& e) {
+                if (!design.available || e.code != "E_SENSITIVITY") throw;
+                design.refused_geometry.emplace(design.parameters[col],e.what());
+            });
 
         // Separate nonlinear storage dq entries (BJT, Physics) so frequency
         // derivatives for C/L/K use compensated per-device formulas without
@@ -716,7 +749,7 @@ struct AcSensitivityCache {
         retain_ac_reciprocals(c, ac_sys);
     }
 
-    bool matches(const Circuit& c, bool compact_geo, bool delvto) const {
+    bool matches(const Circuit& c, std::optional<bool> compact_geo, bool delvto) const {
         return circuit == &c && devices_data == c.devices.data() &&
                devices_size == c.devices.size() && compact_geometry == compact_geo && threshold == delvto;
     }
@@ -728,7 +761,7 @@ namespace {
 
 Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
                                     const ExperimentLinks* links, const CheckedEdit* edit,
-                                    Stats init_forward) {
+                                    Stats init_forward, const AcFunctional* functional=nullptr) {
     const double omega = (2.0 * std::numbers::pi) * c.opt.freq;
     if (!(omega > 0) || !std::isfinite(omega))
         throw Error("E_AC_FREQ", "AC requires a positive finite angular frequency");
@@ -737,6 +770,8 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
     Sensitivity out;
     out.forward = init_forward;
     out.parameters = design.parameters;
+    out.numerical_geometry = design.numerical_geometry;
+    out.refused_geometry = design.refused_geometry;
     out.nominal = design.nominal;
     if (edit) {
         out.edit = *edit;
@@ -775,6 +810,13 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
 
     // 3. Forward AC solve (matching ac.cpp split weak-drive & refinement).
     auto [x_ac,residual_drive,weak] = AcExcitation(c,unknowns);
+    if (functional) {
+        check(functional->rhs.size()==2*unknowns && functional->rows.size()==c.queries.size(),
+              "Wrong AC functional dimensions.");
+        x_ac = functional->rhs;
+        residual_drive.clear();
+        weak.clear();
+    }
     Vec x_tail;
     try {
         AcDrives fwd_drives(c, ac_mat, *cache.ac_factor);
@@ -805,8 +847,18 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
     out.records = 1;
 
     out.values.reserve(c.queries.size());
-    for (const auto& q : c.queries)
-        out.values.push_back(measure_phasor(probe_phasor(x_ac, x_tail, q), q));
+    for (const auto& q : c.queries) {
+        if (!functional) out.values.push_back(measure_phasor(probe_phasor(x_ac, x_tail, q), q));
+        else {
+            const auto& row=functional->rows.at(out.values.size());
+            check(row.size()==2*unknowns && q.metric==Metric::Real,"Invalid AC functional row.");
+            long double sum=0;
+            for (size_t i=0; i<row.size(); ++i)
+                sum+=row[i]*(static_cast<long double>(x_ac[i]) + (x_tail.empty() ? 0 : x_tail[i]));
+            check(std::isfinite(static_cast<double>(sum)),"Nonfinite AC projection.");
+            out.values.push_back({"1",static_cast<double>(sum)});
+        }
+    }
 
     // 4. Build real transpose of AC matrix (factored once at this frequency,
     //    reused across all queries).
@@ -871,6 +923,7 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
             lam_ac[2*q.negative] -= wr;
             lam_ac[2*q.negative+1] -= wi;
         }
+        if (functional) lam_ac=functional->rows[qi];
         Vec lam_tail;
         try {
             lam_tail = ac_adj_drives.solve(lam_ac, out.reverse);
@@ -1207,9 +1260,12 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
                 out.fractional_gain = std::max(out.fractional_gain,gain);
                 out.compact_error[qi] += gain*error[k];
             }
-            check(error[k] <= .002L*std::abs(lgrad[k]) + 1e-10L*std::abs(result.value),
-                  "Inconsistent compact AC derivatives for " + q.name + " with respect to " + name +
-                  ". Check for a model discontinuity or cancellation at this bias.");
+            if (error[k] <= .002L*std::abs(lgrad[k]) + 1e-10L*std::abs(result.value)) continue;
+            string reason = "Inconsistent compact AC derivatives for " + q.name + " with respect to " + name +
+                            ". Check for a model discontinuity or cancellation at this bias.";
+            if (!design.available || std::find(out.numerical_geometry.begin(),out.numerical_geometry.end(),name)
+                                     == out.numerical_geometry.end()) throw Error("E_SENSITIVITY",reason);
+            out.refused_geometry.emplace(name,reason);
         }
 
         // Convert to SI units before kink verification so directions match physical units.
@@ -1273,6 +1329,7 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
     }
 
     experiment.complete(out);
+    out.remove_refused();
     for (size_t i=0; i<c.queries.size(); ++i) out.check_projection(i,c.queries[i].name);
     return out;
 }
@@ -1280,8 +1337,9 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
 } // namespace
 
 Sensitivity ac_sensitivity_cached(const Circuit& c, AcSensitivityCachePtr& cache,
-                                  bool compact_geometry, const ExperimentLinks* links,
+                                  std::optional<bool> compact_geometry, const ExperimentLinks* links,
                                   const CheckedEdit* edit, bool delvto) {
+    check(!c.opt.band.count,"AC sensitivity requires a single frequency.");
     // Only reuse cached DC bias/factor when there are no per-call edit bindings.
     const bool cacheable = (!links || links->empty()) && !edit;
     if (!cacheable) {
@@ -1295,11 +1353,20 @@ Sensitivity ac_sensitivity_cached(const Circuit& c, AcSensitivityCachePtr& cache
     return evaluate_ac_sensitivity(c, *cache, links, edit, init_forward);
 }
 
-Sensitivity ac_sensitivity(const Circuit& c, bool compact_geometry,
+Sensitivity ac_sensitivity(const Circuit& c, std::optional<bool> compact_geometry,
                            const ExperimentLinks* links, const CheckedEdit* edit, bool delvto) {
+    check(!c.opt.band.count,"AC sensitivity requires a single frequency.");
     Stats init_forward;
     AcSensitivityCache fresh(c, compact_geometry, edit, init_forward, delvto);
     return evaluate_ac_sensitivity(c, fresh, links, edit, init_forward);
+}
+
+Sensitivity ac_functional_sensitivity(const Circuit& c, AcSensitivityCachePtr& cache,
+                                      bool geometry, const AcFunctional& functional) {
+    Stats init_forward;
+    if (!cache || !cache->matches(c,geometry,false))
+        cache.reset(new AcSensitivityCache(c,geometry,nullptr,init_forward,false));
+    return evaluate_ac_sensitivity(c,*cache,nullptr,nullptr,init_forward,&functional);
 }
 
 } // namespace mirch

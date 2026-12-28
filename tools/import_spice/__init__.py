@@ -5,9 +5,9 @@ import re
 from .gain import Gain, expand
 from .hierarchy import Hierarchy
 from .models import declare
-from .source import Statement, _code, inventory, lines, looks_like_library
-from .standalone import analysis, measurement
-from .values import compact
+from .source import Includes, Statement, _code, inventory, lines, looks_like_library
+from .standalone import analysis, fill_pulse, measurement
+from .values import compact, native_value
 
 
 @dataclass
@@ -30,6 +30,7 @@ class Plan:
     status: str
     library: bool
     fragment: str | None = None
+    warnings: list[str] = field(default_factory=list)
 
     def native(self, job_id=None):
         """Return a reviewed job or library. Refuse any incomplete plan."""
@@ -53,7 +54,7 @@ _ANALYSES = {".op", ".tran", ".ac", ".dc", ".noise", ".tf", ".pz", ".disto", ".s
 _OUTPUTS = {".print", ".plot", ".save", ".meas", ".measure", ".four", ".probe", ".printbias"}
 
 
-def _classify(row, hierarchy, jobs, specs, models):
+def _classify(row, hierarchy, jobs, pending, models):
     code = _code(row)
     words = code.split()
     command = words[0].lower()
@@ -71,8 +72,7 @@ def _classify(row, hierarchy, jobs, specs, models):
         job = Job(f"J{len(jobs) + 1}", row.line, command[1:])
         jobs.append(job)
         row.kind = "analysis"
-        specs[job.id] = analysis(words, hierarchy.root.nominal)
-        row.mark("analysis", "mapped", specs[job.id][0])
+        pending.append((job, row, words))
     elif command in _OUTPUTS:
         row.kind = "output"
     elif command == ".model":
@@ -97,8 +97,13 @@ def _classify(row, hierarchy, jobs, specs, models):
         row.mark("device", "mapped", scope.circuit.add(row, code, scope))
 
 
-def _output(row, scope, jobs, specs):
+def _output(row, scope, jobs, specs, warnings):
     words = re.sub(r"\s*=\s*", "=", compact(_code(row))).split()
+    directive = words[0].lower()
+    if directive == ".probe":
+        if len(jobs) != 1 or jobs[0].analysis != "ac":
+            raise ValueError("bind .probe to one standalone AC job before migration")
+        words.insert(1, "ac")
     if len(words) < 3:
         raise ValueError("no explicit scalar request with a matching analysis")
     matches = [j for j in jobs if j.analysis == words[1].lower()]
@@ -108,11 +113,23 @@ def _output(row, scope, jobs, specs):
     job.requests.append(row.line)
     if job.id not in specs:
         raise ValueError("analysis is unsupported")
-    if words[0].lower() in (".meas", ".measure"):
+    if directive in (".meas", ".measure"):
         translated = [measurement(scope, words, specs[job.id][1])]
-    elif words[0].lower() == ".print" and job.analysis == "op":
+        if words[3].lower() == "deriv":
+            warnings.append(f"Line {row.location()} uses Mirch's sampled DERIV. "
+                            "ngspice 47 does not implement this measurement.")
+    elif directive == ".print" and job.analysis in ("op", "dc"):
         translated = [f".measure print_{row.line}_{i} {scope.circuit.probe(p)}"
                       for i, p in enumerate(words[2:], start=1)]
+    elif directive in (".print", ".plot", ".probe") and job.analysis == "ac":
+        translated = []
+        for i, expr in enumerate(words[2:], start=1):
+            probe = scope.circuit.ac_probe(expr) if directive == ".probe" else scope.circuit.probe(expr)
+            for part in ("real", "imag"):
+                key = f"{directive[1:]}_{row.line}_{i}_{part}"
+                translated.append(f".measure {key} {probe} {part}")
+        warnings.append(f"Line {row.location()} maps {directive} to real and imaginary AC values. "
+                        "Handle plots, display and file output in the caller.")
     else:
         raise ValueError("choose scalar probes explicitly or handle waveform recording and display in Python")
     taken = {s.split()[1].lower() for s in job.observations}
@@ -126,32 +143,36 @@ def _output(row, scope, jobs, specs):
 
 
 def _defaults(circuit, job):
-    """Use physical names for bias and single-frequency voltages."""
+    """Use physical names for bias and frequency-domain observations."""
     for key, name in circuit.nodes.items():
         if key == "0":
             continue
-        if job.analysis == "op":
+        if job.analysis in ("op", "dc"):
             job.observations.append(f".measure node_{name} v({name})")
         if job.analysis == "ac":
             for part in ("real", "imag"):
                 job.observations.append(f".measure node_{name}_{part} v({name}) {part}")
-    if job.analysis == "op":
+    if job.analysis in ("op", "dc"):
         for name in circuit.branches.values():
             job.observations.append(f".measure branch_{name} i({name})")
 
 
-def plan(text: str, *, library: bool | None = None, includes: dict[str, str] | None = None) -> Plan:
+def plan(text: str, *, library: bool | None = None, includes: dict[str, str] | None = None,
+         strip_control: bool = False) -> Plan:
     """Inventory a deck or declaration library, using only supplied text."""
+    return _plan(text, library, Includes(includes), strip_control)
+
+
+def _plan(text, library, inputs, strip_control):
     title, original = lines(text, titled=not library)
     if library is None:
         library = looks_like_library(title, original)
-    bindings = dict(includes or {})
-    rows = []
-    control = ended = False
+    rows, warnings = [], []
+    ended = False
     hierarchy = Hierarchy()
     circuit = hierarchy.root.circuit
-    jobs, specs, issues, models = [], {}, [], {}
-    for row in inventory(original, hierarchy, bindings, issues):
+    jobs, pending, issues, models = [], [], [], {}
+    for row in inventory(original, hierarchy, inputs, issues, strip_control):
         rows.append(row)
         code = _code(row)
         words = code.split()
@@ -159,10 +180,9 @@ def plan(text: str, *, library: bool | None = None, includes: dict[str, str] | N
         if ended:
             row.scope = "after_end"
             row.mark("trailing", "blocked", "Review content after .end separately.")
-        elif control or command == ".control":
-            row.scope = "control"
-            row.mark("control", "blocked", "Inert. Move orchestration and reporting into the calling program.")
-            control = command != ".endc"
+        elif row.kind == "control":
+            if command == ".control" and row.status == "stripped":
+                warnings.append(row.detail)
         elif not code and row.text.strip().startswith((";", "//", "$")):
             row.mark("comment", "metadata", "Comment.")
         elif not code or not row.text.isascii() or any(ord(c) < 32 and c not in "\t\n" for c in row.text):
@@ -174,11 +194,11 @@ def plan(text: str, *, library: bool | None = None, includes: dict[str, str] | N
             row.mark("end", "metadata", "End of input.")
         else:
             try:
-                _classify(row, hierarchy, jobs, specs, models)
+                _classify(row, hierarchy, jobs, pending, models)
             except ValueError as exc:
                 row.status, row.detail = "blocked", str(exc)
-    if bindings:
-        issues.append(f"Unused include bindings: {sorted(bindings)!r}. Match literal .include names.")
+    if inputs.unused:
+        issues.append(f"Unused include bindings: {sorted(inputs.unused)!r}. Match literal .include names.")
     if hierarchy.current.name:
         issues.append(f"Expected .ends {hierarchy.current.name} before .end.")
     hierarchy.validate()
@@ -189,8 +209,6 @@ def plan(text: str, *, library: bool | None = None, includes: dict[str, str] | N
                 row.mark("device", "mapped", expand(circuit, _code(row), models, private))
             except ValueError as exc:
                 row.status, row.detail = "blocked", str(exc)
-    if control:
-        issues.append("Unclosed .control block.")
     if library:
         if not hierarchy.scopes and not hierarchy.root.models:
             issues.append("A library needs at least one .subckt or .model.")
@@ -200,26 +218,46 @@ def plan(text: str, *, library: bool | None = None, includes: dict[str, str] | N
         if not ended:
             issues.append("Expected .end at the end of a complete standalone deck.")
         if not jobs:
-            issues.append("No standalone analysis. Use --library for definitions without a title or analysis.")
+            issues.append("No standalone analysis. Add .op, .tran, .dc or .ac outside .control, "
+                          "or use --library for definitions without a title or analysis.")
         if len(jobs) != len({j.analysis for j in jobs}):
             issues.append("Repeated analysis types need explicit job and output bindings.")
         if not circuit.devices:
             issues.append("No directly translatable devices.")
         elif "0" not in circuit.nodes:
             issues.append("No explicit ground 0 in the translated devices.")
+    # A sweep can name a source declared later or in a supplied file.
+    specs = {}
+    for job, row, words in pending:
+        try:
+            specs[job.id] = analysis(words, hierarchy.root.nominal, rows)
+            row.mark("analysis", "mapped", specs[job.id][0])
+            if job.analysis == "tran":
+                step = native_value(words[1])
+                for device in rows:
+                    if device.kind == "device" and device.status == "mapped":
+                        fill_pulse(device, step)
+        except ValueError as exc:
+            row.status, row.detail = "blocked", str(exc)
     for row in rows:
         if row.kind == "output":
             try:
-                _output(row, hierarchy.root, jobs, specs)
+                _output(row, hierarchy.root, jobs, specs, warnings)
             except ValueError as exc:
                 row.status, row.detail = "unhandled", str(exc)
+    for job, row, _ in pending:
+        if job.id in specs and job.analysis in ("ac", "dc"):
+            if not job.requests:
+                _defaults(circuit, job)
+            if len(job.observations) * specs[job.id][1] > 1_000_000:
+                row.status, row.detail = "blocked", "Reduce the grid or observations to at most 1000000 readings."
     if issues or any(r.status == "blocked" for r in rows):
         status = "blocked"
     elif any(r.status == "unhandled" for r in rows):
         status = "partial"
     else:
         status = "ready"
-    result = Plan(title, rows, jobs, issues, status, library)
+    result = Plan(title, rows, jobs, issues, status, library, warnings=warnings)
     for job in jobs:
         job.status = status
     if status == "ready":

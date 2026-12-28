@@ -111,7 +111,7 @@ void describe(const mi::Outline& root, const string& path, bool machine) {
         }
     };
     for (const auto& c : root.imports.components) library("components", c, {});
-    for (const auto& m : root.imports.models) library("models", m, m.section);
+    for (const auto& m : root.imports.models) library(m.wrappers ? "components" : "models", m, m.section);
     if (machine) out << "]}\n";
 }
 
@@ -119,10 +119,12 @@ void describe(const mi::Outline& root, const string& path, bool machine) {
 
 int outline_cli(int argc, char** argv) {
     string path;
-    bool machine = false;
+    bool machine = false, text = false;
     for (int i=1; i<argc; ++i) {
         string arg = argv[i];
-        if (!machine && arg == "--json") machine = true;
+        if (arg == "--mi") continue;
+        if (!machine && !text && arg == "--json") machine = true;
+        else if (!machine && !text && arg == "--text") text = true;
         else if (path.empty() && (arg == "-" || !arg.starts_with('-'))) path = arg;
         else {
             std::cerr << "E_OPTION Unexpected " << arg << ". See mirch outline --help.\n";

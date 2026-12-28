@@ -1,0 +1,8 @@
+V1 in 0 9 ac 1
+R1 in out 390
+D1 0 out z
+.model z d (is=1p cjo=20p vj=.7 m=.33 tt=1n rs=2 bv=5.1 ibv=1m)
+.op
+.measure v v(out)
+.measure j v(@D1[vj])
+.measure i i(D1)

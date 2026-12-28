@@ -222,8 +222,11 @@ def limits():
     compare(125, "I", device["is_at_temp"]*math.expm1(expected(125)["drop"].real/device["nvt"]), .001)
     for token, code in [("tnom=-273.15", "E_RANGE"), ("eg=-.1", "E_RANGE"),
                         ("tnom=-272", "E_RANGE"), ("xti=1e6 tnom=25", "E_RANGE"),
-                        ("cjo=1p", "E_FIELD"), ("cj0=1p", "E_FIELD"), ("tt=1n", "E_FIELD"),
-                        ("bv=2", "E_FIELD"), ("rs=1", "E_FIELD"), ("cth=1", "E_FIELD")]:
+                        ("cjo=-1p", "E_RANGE"), ("cj0=1p cjo=1p", "E_DUPLICATE"),
+                        ("tt=-1n", "E_RANGE"), ("bv=-2", "E_RANGE"), ("rs=-1", "E_RANGE"),
+                        ("bv=5 ibv=1e-20", "E_RANGE"), ("ibv=1m", "E_MODEL"),
+                        ("vj=0", "E_RANGE"), ("fc=1", "E_RANGE"), ("m=1", "E_RANGE"),
+                        ("rth=1 tt=1n", "E_FIELD"), ("cth=1", "E_FIELD")]:
         run("-", text=source.replace(CARD, f".model junction d ({token})"), error=code)
     run("-", text=source+".model fet nmos\nM1 pad pad 0 0 fet\n.temp 75\n", error="E_MODEL")
     for edit, code in [("tnom=27C", "E_UNIT"), ("tnom=0K", "E_RANGE"),
@@ -238,6 +241,45 @@ def limits():
         default = source.replace(CARD, ".model junction d") + f".temp {temp}\n"
         drop = run("-", text=default)["results"]["drop"]["value"]
         compare(temp, "default drop", drop, expected(temp,n=1,eg=1.11,xti=3,tn=300.15)["drop"])
+
+
+def breakdown():
+    # Pin the internal junction precisely to -BV with its specified IBV.
+    # Series drop and contact temperature scaling belong outside this law.
+    deck = """I1 pad 0 1m
+D1 pad 0 z
+.model z d bv=5.1 ibv=1m rs=10 trs=1m tcv=2m cjo=20p tt=2n
+.temp 77
+.op
+.measure drop v(pad)
+.measure junction v(@D1[vj])
+.measure amps i(D1)
+"""
+    response = run("sensitivity", "--json", "-", text=deck)["results"]
+    compare(77, "terminal", response["drop"]["value"], -5.0105)
+    compare(77, "junction", response["junction"]["value"], -5.)
+    compare(77, "current", response["amps"]["value"], -.001)
+    grad = response["drop"]["derivatives"]
+    compare(77, "dV/dBV", grad["D1.bv"], -1.)
+    compare(77, "dV/dRS", grad["D1.rs"], -.00105)
+    # A 500 V clamp operates thousands of thermal voltages from zero.
+    high = deck.replace("5.1","500").replace("pad 0 1m","pad 0 2m").replace(".temp 77",".temp 27")
+    voltage = run("-", text=high)["results"]["drop"]["value"]
+    compare(27, "500 V", voltage, -500.02-KQ*300.15*math.log(2))
+    checked = """net pad
+drive = I(pad, 0, 1mA)
+clamp = D(pad, 0, bv=5.1V, ibv=1mA, rs=10Ohm, tt=2ns, cjo=20pF)
+point = op()
+drop = point.v(pad)
+"""
+    compare(27, "checked breakdown", run("--mi","-",text=checked)["results"]["drop"]["value"],-5.11)
+    run("--mi", "-", text=checked.replace("2ns","2V"), error="E_UNIT")
+    # Leakage exceeds IBV at the library default temperature but falls
+    # below IBV in the actual cold experiment. Validate only after binding.
+    cold = checked.replace("1mA","1nA").replace("bv=5.1V","is=1uA, bv=5.1V")
+    run("--mi","-",text=cold,error="E_RANGE")
+    cold = cold.replace("op()","op(temperature=233.15K)")
+    compare(-40, "checked cold", run("--mi","-",text=cold)["results"]["drop"]["value"],-5.10000001)
 
 
 def ngspice(temp):
@@ -275,9 +317,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mirch", type=Path)
     parser.add_argument("--ngspice", type=Path)
+    parser.add_argument("--buck", action="store_true", help="exercise three converter switching cycles")
     parser.add_argument("--report", action="store_true")
     opt = parser.parse_args()
+    import dynamics
+    dynamics.check(run,opt.ngspice)
+    if opt.buck:
+        dynamics.buck_startup(run)
     limits()
+    breakdown()
     array_edit()
     replay()
     high_side()

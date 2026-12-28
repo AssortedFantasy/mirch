@@ -274,6 +274,8 @@ Md drain drain 0 0 n w=1u l=1u
 ```
 
 Section names ignore ASCII case. A bare `.endl` also closes a section.
+Closing labels must match when opening or closing the requested section.
+A different label on an unrelated inactive section is descriptive only.
 The selected body may include other files or reference another section.
 Inactive bodies are never loaded as circuits and their include paths
 are never opened. The snapshot retains the entire source file, so an
@@ -284,11 +286,154 @@ file and include it from each appropriate section.
 
 The checked `models` declaration admits model cards, parameters, bin
 policies and imports. Native selections use the ordinary deck grammar.
-Neither mode adds support for arbitrary expressions, random functions,
-vendor-specific device equations or simulator commands. If the library
-needs special translation, keep that in an explicit adapter. See the
+Both support [seeded statistical parameters](native.md#statistical-parameters).
+Keep any translation of other vendor expressions, device equations
+and simulator commands in an explicit adapter. See the
 [section checks](../tests/sections/check.py) for live corner changes,
 frozen requests and diagnostics.
+
+### Keep a local process with your project
+
+Start with the [local profile](../examples/mi/local/profile.json) and its
+two synthetic level 1 wrappers. The checked example uses a 1.8 V supply
+and a 5 fF load. The two subcircuits list their terminals in different
+orders and take dimensions in micrometres.
+
+```sh
+m=out/mirch
+profile=examples/mi/local/profile.json
+"$m" pdk init local out/custom --profile "$profile" --all-corners
+"$m" pdk verify out/custom --profile "$profile"
+"$m" run out/custom/inverter.mi process.section=slow pull_down.drawn=1.2um --record
+"$m" run out/custom/mirror.mi --experiment dc output.drawn=3um
+"$m" run out/custom/mirror.mi --experiment small
+"$m" noise out/custom/mirror.mi --experiment small --input current --band 1kHz 1MHz 4
+```
+
+The mirror holds its output at half the rail. The 10 µA reference sets
+a gate voltage of 0.716228 V at nominal and 0.916228 V at slow. Each
+NMOS uses two parallel fingers. In saturation with zero channel length
+modulation the output supply reads −20 µA for twice the reference width
+and −30 µA for three times. The 1 A AC test current makes the magnitude
+in amperes numerically equal to the current gain.
+
+- Set `engine` to `MOS1` or `BSIM4` and use a build with that engine.
+  Map each corner name to a relative `file` and optional `section`.
+  The first is the default. Use `--corner slow` for another initial
+  selection. Omit `--all-corners` to lock just one.
+- Map each transistor's `d`, `g`, `s` and `b` to the wrapper's pin names.
+  Use `w` and `l` for the names of the width and length arguments and
+  `units` for their native scales. `1m` means metres. `1um` passes a
+  checked 650 nm width as 0.65. If the device cards also need SPICE
+  geometry scaling, add `"scale": "1um"`. Omit `length` and both `l`
+  mappings for wrappers with fixed length.
+- For bare cards omit `units` and `scale`. Set each transistor to an
+  object such as `{"model": "nf", "width": "1um"}`. This uses the strict
+  model-only import. Always specify the supply and physical dimensions
+  with units.
+- Initialization inspects each selected corner with four distinct nets
+  to catch switched body pins even where the example ties body to source.
+  This supports directly connected MOS devices, including parallel
+  fingers. The profile width means total drawn width, summed across
+  fingers with multiplicity. Mirch checks that geometry and each declared
+  length against the primitive fields in both starters, including the
+  mirror output. The output defaults to twice the NMOS width. Set the
+  optional top-level `"mirror_width": "1.5um"` for another ratio or to
+  stay inside a model bin. Mirch follows the edit dependencies to catch
+  swapped arguments even when width and length are equal. Use a direct checked
+  import for internal series nodes, multiple polarities or different
+  geometry conventions. Run the circuit to establish convergence.
+- Use trusted, readable libraries with relative includes below the profile
+  directory. Mirch opens active includes during inspection. It copies
+  the original files byte for byte to `inputs/` and inspects the relocated
+  library again. No download or compiler is involved. Treat the entire
+  project as private when using a private process.
+- Keep the profile and originals for verification. The manifest stores
+  hashes and relative paths. Verification regenerates the bindings and
+  checks both the originals and the project copies. The two editable
+  designs stay outside the lock. A relocated project runs offline without
+  the originals. Use the design path instead of a frozen `-` request when
+  switching to a corner that requires files outside the initial snapshot.
+
+A thousandfold width error in both branches can give the expected
+−20 µA. Try changing just `drawn` in the profile's `units` to `1nm`.
+Initialization catches the 1 mm total instead of 1 µm before solving.
+For a verified project use the [Python interface](stream.md) to check
+the actual recorded dependencies of each section, including nested files.
+
+```python
+from mirch import ProcessCorners, study
+
+with study("out/custom/mirror.mi", mirch="out/mirch", experiment="dc", record=True) as design:
+    corners = ProcessCorners.bind("out/custom", design.ask())
+    changed = corners.ask(design.edit("output.drawn", "3um"), "slow")
+    print(changed.value("output_current", "A"))
+```
+
+### Challenge a plausible current match
+
+After preparing the public source caches above, run the optional
+[local comparison](../tests/pdk/local_public.py) with a BSIM4 build.
+Pass either cache or both. No downloads are required.
+
+```sh
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/mirch
+python3 tests/pdk/local_public.py out/mirch --ngspice out/references/bin/ngspice-47 \
+    --sky130 "$cache/sky130" --gf180 "$cache/gf180" --show --keep out/local-replay
+p=out/local-replay/sky130
+out/mirch pdk verify "$p/project" --profile "$p/source/profile.json"
+out/mirch run "$p/project/inverter.mi" process.section=slow load.value=10fF
+out/mirch run "$p/project/mirror.mi" --experiment dc process.section=slow output.w=975nm
+```
+
+Use a new directory for `--keep`. Omit it to discard the temporary projects.
+The profiles and active electrical inputs are sufficient for offline replay.
+Keep these copies of third-party files outside version control.
+
+The SKY130 test uses the original 1.8 V NMOS and high-threshold PMOS
+wrappers and their nested files with micrometre arguments and geometry
+scale. For GF180 the [pinned adapter](../bench/gf180/gf180.py) evaluates
+the deterministic cards. The test wraps those cards with the verified
+layout defaults. ngspice 47 receives the original X calls in both cases.
+The GF180 statistical library itself needs separate handling.
+
+| Process and edit | Fall | Rise | Delivered charge | Output source current | 1 MHz current gain |
+|---|---:|---:|---:|---:|---:|
+| SKY130 TT, 5 fF, 2× width | 30.355 ps | 56.305 ps | 10.914 fC | −18.959 µA | 1.811 |
+| SKY130 SS, 10 fF, 1.5× | 57.249 ps | 124.805 ps | 20.221 fC | −21.021 µA | 1.851 |
+| GF180 typical, 5 fF, 2× | 36.781 ps | 39.280 ps | 25.969 fC | −25.875 µA | 2.228 |
+| GF180 SS, 10 fF, 1.5× | 63.558 ps | 67.647 ps | 43.091 fC | −17.977 µA | 1.606 |
+
+The first three measurements use the inverter. The mirror uses 10 µA
+at the reference and half the supply at the output. **Removing the
+GF180 wrapper defaults** changes the nominal mirror output by less than
+1 pA. It moves falling delay to 41.018 ps and delivered charge to
+30.158 fC. A DC check alone misses the geometry error.
+
+Local BSIM4 starters explicitly select BDF. On the initial implementation
+based on `47fcc29`, forcing `tran.method=auto` on the SKY130 TT example
+stopped at 500 ps with a body current residual of 20.75 pA against a
+5 pA limit. With BDF, all eight edge times agreed within 0.4 fs with
+linear interpolation of ngspice's accepted points at 0.5 ps maximum
+step. Supply charge agreed within 0.001% with trapezoidal integration.
+The measurements cover just these four cases at 27 °C.
+
+The test also compares signed DC currents, AC gain and four sampled
+one-sided output current noise densities from 1 kHz to 1 MHz. The
+SKY130 TT value at 1 kHz was 4.503 × 10⁻¹⁹ A²/Hz. Both implementations
+warned about resetting contact conductances during the SKY130 noise
+calculation. Its stability report was unknown. Agreement checks
+bindings and shared device equations, leaving stationary operation and
+silicon accuracy open.
+
+One offline run from an empty project took 0.21 s for SKY130 and 0.10 s
+for GF180 through source preparation and initialization. The six recorded
+stream requests per kit took another 0.22 s and 0.090 s respectively,
+including startup and result decoding. Two Python studies per kit took
+0.31 s and 0.15 s. Each opened a corner, asked for DC, resized the mirror
+for DC and AC, then restored the initial DC result. These timings exclude
+reference runs, verification, saving the projects and noise. The file
+cache was warm.
 
 ## What the adapters cover
 
@@ -304,8 +449,10 @@ frozen requests and diagnostics.
 `pdk list --json` reports the available adapters, input families and
 required engines. Use `--version --json` to check the engines in the current
 executable. A kit name alone says nothing about models outside this table.
-Coverage excludes random process draws, layout checks, extraction, foundry
-qualification and arbitrary wrapper programs. A generic PDK directory or a
+The generated corner libraries exclude random process draws. Use the
+[original GF180 statistical library](../bench/gf180/README.md#does-mismatch-shrink-as-the-square-root-of-area)
+to sample that process. Coverage excludes layout checks, extraction,
+foundry qualification and arbitrary wrapper programs. A generic PDK directory or a
 private model deck cannot be imported by changing the name of a kit.
 
 ## Academic bulk models

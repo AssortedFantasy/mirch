@@ -42,9 +42,17 @@ struct DeviceOutput {
         : f(s.f), q(s.q), df(s.df,updating), dq(s.dq,updating) {}
 };
 
+#if defined(MIRCH_BSIM4) || defined(MIRCH_OSDI)
+struct CompactPrediction {
+    const System* base = nullptr;
+    double radius = 0;
+};
+#endif
+
 #ifdef MIRCH_BSIM4
 struct BsimTeam;
-void bind_bsim(std::shared_ptr<BsimTeam>&, const Device&, const Vec&, const System&, size_t, size_t);
+void bind_bsim(std::shared_ptr<BsimTeam>&, const Device&, const Vec&, const System&, size_t, size_t,
+               const CompactPrediction&);
 void start_bsim(BsimTeam&, const Circuit&);
 void evaluate_bsim(BsimTeam&, const Vec&, System&);
 void collect_bsim(const BsimTeam&, size_t, const Device&, DeviceOutput&, Vec*);
@@ -54,9 +62,10 @@ void collect_bsim(const BsimTeam&, size_t, const Device&, DeviceOutput&, Vec*);
 struct OsdiTeam;
 bool osdi_gate_current(const Device&);
 void osdi_contact_charges(const Device&, vector<std::pair<int,int>>&);
-void bind_osdi(std::shared_ptr<OsdiTeam>&, const Device&, const System&, size_t, size_t);
+void bind_osdi(std::shared_ptr<OsdiTeam>&, const Device&, const System&, size_t, size_t,
+               const CompactPrediction&);
 void start_osdi(OsdiTeam&, const Circuit&);
-void evaluate_osdi(OsdiTeam&, const Vec&, System&, const System*);
+void evaluate_osdi(OsdiTeam&, const Vec&, System&);
 void collect_osdi(const OsdiTeam&, size_t, DeviceOutput&, Vec*);
 #ifdef MIRCH_BSIM4
 void start_mixed(BsimTeam&, const std::shared_ptr<OsdiTeam>&, const Circuit&);
@@ -82,6 +91,10 @@ class DevicePlan {
     };
     const Circuit& circuit;
     vector<Op> program;
+#if defined(MIRCH_BSIM4) || defined(MIRCH_OSDI)
+    CompactPrediction prediction;
+    const Entry *last_df = nullptr, *last_dq = nullptr;
+#endif
 #ifdef MIRCH_BSIM4
     std::shared_ptr<BsimTeam> bsim;
 #endif
@@ -100,6 +113,7 @@ public:
     void split_storage();
     void add_storage(const Vec&, Vec& q) const;
 #ifdef MIRCH_BSIM4
+    long long bsim_predictions() const;
     // Uses the latest successful evaluation, before another stamp.
     void bsim_charge_scale(Vec&) const;
     void bsim_reversal(const Vec& x, const Vec& state, const Vec& dx,

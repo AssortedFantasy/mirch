@@ -140,3 +140,19 @@ with tempfile.TemporaryDirectory(prefix="mirch record λ ") as tmp:
     v = run("examples/cell/chain.cir", "--record", "--trace", trace)
     assert v["record"]["request"]["trace"] == str(trace)
     assert trace.stat().st_size > 0
+
+# Standalone and stream requests should identify exactly the same experiment.
+for path, command, options in (
+        ("bench/noise/divider.cir", "bias", ("R1",)),
+        ("bench/noise/divider.cir", "noise", ("--input", "V1", "--band", "1", "10", "3")),
+        ("tests/ports/line.cir", "ports", ("--port", "tx,0,50", "--port", "rx,0,50"))):
+    one = run("--record", command, path, *options)
+    fields = " ".join(("trial", path, "--" + command, *options))
+    stream = run("--stream", "--record", data=(fields + "\n").encode())
+    assert stream["record"] == one["record"]
+    assert one["record"]["request"]["analysis"] == ["--" + command, *options]
+    lite = run(command, path, "--record-inputs", *options)
+    assert lite["record"] == dict(schema="mirch.inputs.v1", inputs=one["record"]["inputs"])
+
+unsupported = run("--record", "ports", "--network", "missing.s1p", "a,0", "--port", "a,0,50", code=2)
+assert unsupported["error"]["code"] == "E_OPTION" and "record" not in unsupported

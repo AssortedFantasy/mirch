@@ -8,7 +8,7 @@ struct MirchBsim4;
 
 namespace mirch {
 
-enum class Kind { R, C, L, V, I, D, NMOS, PMOS, G, E, T, NPN, PNP, Physics, K, F, H, Switch };
+enum class Kind { R, C, L, V, I, D, NMOS, PMOS, G, E, T, NPN, PNP, Physics, K, F, H, Switch, OSDI };
 enum class Wave { DC, PWL, Pulse, Tone, Mix, Sin };
 struct Source {
     Wave wave = Wave::DC;
@@ -22,6 +22,12 @@ struct Source {
 };
 #ifdef MIRCH_OSDI
 struct OsdiDevice;
+struct OsdiInstance;
+struct OsdiBinding {
+    vector<int> pins, flows;
+    vector<std::pair<string,double>> parameters;
+    std::shared_ptr<OsdiInstance> instance;
+};
 #endif
 namespace input { struct BinFamily; }
 struct Bipolar;
@@ -40,9 +46,19 @@ struct NoiseCard {
     int nlev = 3;
     bool operator==(const NoiseCard&) const = default;
 };
+// Keep temperature data off the ordinary R/C path. A card holds defaults,
+// a bound instance also retains its input value for edits and gradients.
+struct PassiveCard {
+    double tc1 = 0, tc2 = 0, tce = 0, tnom = 27;
+    double dtemp = 0, temp = 0, nominal = 0;
+    bool polynomial = false, exponential = false, fixed_temp = false;
+    bool operator==(const PassiveCard&) const = default;
+    double celsius(double ambient) const { return fixed_temp ? temp : ambient + dtemp; }
+};
 struct BasicCard {
     DiodeCard diode;
     NoiseCard noise;
+    PassiveCard passive{};
     bool operator==(const BasicCard&) const = default;
 };
 struct SwitchCard {
@@ -52,12 +68,13 @@ struct SwitchCard {
 struct Model {
     bool cmg() const { return cmg_level(level); }
     bool psp() const { return level == 103; }
-    bool uses_osdi() const { return cmg() || psp(); }
+    bool uses_osdi() const { return cmg() || psp() || level == -1; }
 
     std::shared_ptr<const SwitchCard> relay;
     std::shared_ptr<const Bipolar> bipolar;
     std::shared_ptr<const PhysicsDeviceData> physics_model;
 #ifdef MIRCH_OSDI
+    std::shared_ptr<const string> osdi_module;
     std::shared_ptr<const vector<std::pair<string,double>>> osdi_params;
     double cmg_length() const {
         // The 107 deck can specify a model default for the instance L.
@@ -99,6 +116,11 @@ struct Device {
     std::array<int,4> pin{-1,-1,-1,-1}; // -1 is ground. MOS d g s b. G/E p n cp cn.
     int branch = -1; // extra unknown for V, L, E, H. positive p to n
     double value = 0; // R,C,L,DC value, controlled gain or signed coupling coefficient
+    double nominal_value() const {
+        if ((kind == Kind::R || kind == Kind::C) && model.basic_card && model.basic().passive.nominal)
+            return model.basic().passive.nominal;
+        return value;
+    }
     double ic = 0;    // C voltage or L current under init=given, or initial switch state
     Source source;
     double td = 0; // T flight time in seconds, value is Z0
@@ -111,6 +133,7 @@ struct Device {
 #endif
 #ifdef MIRCH_OSDI
     std::shared_ptr<OsdiDevice> osdi;
+    std::shared_ptr<OsdiBinding> osdi_binding;
     double nfin = 1;
     int osdi_start = -1, osdi_count = 0;
 #endif

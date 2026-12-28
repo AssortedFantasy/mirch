@@ -1,0 +1,9 @@
+* Synthetic model pair. Inactive sections do not supply dependencies.
+.lib TT
+.param threshold=.4
+.include models/pair.inc
+.endl TT
+.lib SS
+.param threshold=.6
+.include models/pair.inc
+.endl SS

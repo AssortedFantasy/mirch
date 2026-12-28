@@ -7,7 +7,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from check import plan, run
+from check import DAMPED, SHORT_PULSE, plan, run
 
 
 def simulate(mirch, ngspice, source):
@@ -17,7 +17,7 @@ def simulate(mirch, ngspice, source):
     reference = subprocess.run([ngspice, "-n", "-b"], input=source, capture_output=True,
                                text=True, check=True, timeout=30)
     readings = {key: float(value) for key, value in re.findall(
-        r"^(duration|low|high|first|second|readout)\s*=\s*(\S+)", reference.stdout, re.M)}
+        r"^(duration|low|high|first|second|readout|mid|trip|start|later)\s*=\s*(\S+)", reference.stdout, re.M)}
     return results, readings
 
 
@@ -50,5 +50,10 @@ def parameters(mirch, ngspice):
 
 if __name__ == "__main__":
     parameters(sys.argv[1], sys.argv[2])
+    for source in (DAMPED, SHORT_PULSE):
+        results, readings = simulate(sys.argv[1], sys.argv[2], source)
+        assert results.keys() == readings.keys()
+        for key, value in results.items():
+            assert math.isclose(value, readings[key], rel_tol=3e-6), (key, value, readings[key])
     for case in ("pullup", "pullup-pair", "pullup-param", "pullup-subckt", "second", "second-pair"):
         check(sys.argv[1], sys.argv[2], case)

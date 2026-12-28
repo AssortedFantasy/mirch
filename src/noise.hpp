@@ -71,6 +71,8 @@ struct NoiseCross {
 struct NoiseReport {
     string input, input_unit;
     double resistor_kelvin;
+    // Local TEMP/DTEMP overrides to the ambient noise temperature above.
+    vector<std::pair<string,double>> local_kelvin;
     Vec hz;
     vector<string> sources;
     vector<string> laws;
@@ -92,5 +94,5 @@ struct NoiseDifference { Query first, second; double lag; };
 vector<std::optional<double>> noise_differences(const Circuit&,double kelvin,
                                                 const vector<NoiseDifference>&,Stats&,
                                                 double aperture=0);
-int noise_cli(int argc, char** argv); // argv[0] is --noise
+int noise_cli(int argc, char** argv, string& module); // argv[0] is --noise
 } // namespace mirch

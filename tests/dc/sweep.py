@@ -4,17 +4,229 @@ import math
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 LATCH = Path(__file__).with_name("latch.cir")
+FAMILY = Path(__file__).with_name("family.cir")
 
 
-def run(binary):
+def check_family(binary, ask, reference):
+    text = FAMILY.read_text()
+    row = ask(text, "--record")
+    grid = row["sweep"]
+    assert row["record"]["experiment"]["sweep"] == {k:v for k,v in grid.items() if k != "points"}
+    assert grid["source"] == "Vd" and grid["count"] == 25
+    assert grid["outer"] == dict(source="Vg", unit="V", start=0, stop=1.2, step=.2, count=7)
+    points = grid["points"]
+    assert len(points) == 175 and row["stats"]["warm_starts"] == 174
+
+    # Drive fresh .op cases independently, without inheriting the grid's
+    # order, coordinates, seed, or device state.
+    coords = [(i/20, j/5) for j in range(7) for i in range(25)]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "cold.cir"
+        path.write_text(text.replace(".dc Vd 0 1.2 .05 Vg 0 1.2 .2", ".op"))
+        commands = "".join(f'{i} "{path}" Vd.dc={d} Vg.dc={g}\n'
+                           for i,(d,g) in enumerate(reversed(coords)))
+        proc = subprocess.run([binary, "--stream"], input=commands, capture_output=True,
+                              check=True, text=True, timeout=15)
+    cold = list(map(json.loads, proc.stdout.splitlines()))[::-1]
+    for i, ((d,g), p, op) in enumerate(zip(coords, points, cold, strict=True)):
+        assert abs(d-p["value"]) < 1e-15 and abs(g-p["outer_value"]) < 1e-15
+        assert p["seed"] == ("initial" if not i else "previous" if i % 25 else "previous_row")
+
+        # Integrate the inversion charge between the two terminals. This
+        # form changes sign continuously when the test drain crosses s.
+        def channel(x, s):
+            delta = max(g-.45-s, 0)**2 - max(g-.45-x, 0)**2
+            return .0005*delta*(1+.04*abs(x-s))
+
+        # Both currents decrease with s. Bracket the unique resistor drop.
+        lo, hi = 0., 1.2
+        for _ in range(60):
+            s = (lo+hi)/2
+            if 200*(channel(d,s)+channel(1.2,s)) > s:
+                lo = s
+            else:
+                hi = s
+        for key, target, limit in (("drain",channel(d,s),1e-15),
+                                   ("reference",channel(1.2,s),1e-15), ("source",s,1e-12)):
+            for item in (p, op):
+                actual = item["results"][key]["value"]
+                assert abs(actual-target) < limit, (d,g,key,actual,target)
+    assert points[-25]["results"]["drain"]["value"] < -33e-6
+    if reference:
+        compare_ngspice(reference, text, points)
+
+    # A frozen case must also reject a patch to the outer source. A
+    # non-swept edit, a failed patch and an undo must leave no stale bias.
+    commands = f'a "{FAMILY}"\nb - Vref.dc=1.1\nc - Vg.dc=0\nd -\n'
+    proc = subprocess.run([binary, "--stream", "--reuse"], input=commands, capture_output=True,
+                          text=True, timeout=10)
+    a,b,c,d = map(json.loads,proc.stdout.splitlines())
+    assert a["sweep"] == grid == d["sweep"] and b["sweep"] != grid
+    assert c["error"]["code"] == "E_OVERRIDE"
+
+    # A singleton inner axis, descending currents and a mixed-unit grid.
+    divider = """V1 in 0 0
+I1 0 out 0
+R1 in out 1k
+.dc V1 .5 .5 .1 I1 1m -1m -1m
+.measure tap v(out)
+"""
+    grid = ask(divider)["sweep"]
+    assert grid["outer"]["unit"] == "A" and grid["count"] == 1
+    assert [p["seed"] for p in grid["points"]] == ["initial","previous_row","previous_row"]
+    assert [p["results"]["tap"]["value"] for p in grid["points"]] == [1.5,.5,-.5]
+    axes = "V1 .5 .5 .1 I1 1m -1m -1m"
+    reversed_grid = ask(divider.replace(axes, "I1 1m -1m -1m V1 1 .5 -.5"))["sweep"]
+    assert [p["results"]["tap"]["value"] for p in reversed_grid["points"]] == [2,1,0,1.5,.5,-.5]
+    # The compiled plan must refresh both drives. A fixed Jacobian
+    # needs only one factor. Changing the active slope must invalidate it.
+    for expr, power in (("2*v(out)",1), ("2*v(out)*v(out)",2)):
+        packed = divider.replace(axes, "V1 0 1 .125 I1 -1m 1m .5m")
+        packed += f"B1 copy 0 v={{{expr}}}\n.measure copy v(copy)\n"
+        result = ask(packed)
+        factors = result["stats"]["factors"]
+        assert factors == 1 if power == 1 else factors > 1
+        for p in result["sweep"]["points"]:
+            tap = p["value"] + 1000*p["outer_value"]
+            assert abs(p["results"]["copy"]["value"] - 2*tap**power) < 1e-12
+
+    for bad, code in [("v1 0 1 1", "E_ANALYSIS"), ("R1 0 1 1", "E_ANALYSIS"),
+                      ("Vmissing 0 1 1", "E_ANALYSIS"), ("I1 1 0 1", "E_RANGE"),
+                      ("I1 0 1 .3", "E_RANGE"), ("I1 0 1 1 V2 0 1 1", "E_SYNTAX"),
+                      ("I1 0 1", "E_SYNTAX")]:
+        edited = divider.replace(axes, "V1 0 1 1 " + bad)
+        assert ask(edited, status="invalid")["error"]["code"] == code, bad
+    # Check the product before integer overflow or allocating a result.
+    huge = divider.replace(axes, "V1 0 99999 1 I1 0 99999 1")
+    assert ask(huge, status="invalid")["error"]["code"] == "E_RANGE"
+    many = divider.replace(axes, "V1 0 999 1 I1 0 99 1")
+    many += "".join(f".measure tap{i} v(out)\n" for i in range(10))
+    assert ask(many, status="invalid")["error"]["code"] == "E_RANGE"
+    pulse = divider.replace("I1 0 out 0", "I1 0 out pwl(0 0 1n 1m)")
+    assert ask(pulse, status="invalid")["error"]["code"] == "E_ANALYSIS"
+
+    # An empty solved state has no free nodes. The next point must not
+    # report an off-state stack or lose the outer continuation.
+    empty = ask("""I1 0 0 0
+I2 0 0 0
+.dc I1 0 1 1 I2 1 0 -1
+.measure drive i(I1)
+.measure other i(I2)
+""")
+    assert empty["stats"]["unknowns"] == 0 and empty["stats"]["newton"] == 0
+    points = empty["sweep"]["points"]
+    assert [p["seed"] for p in points] == ["initial","previous","previous_row","previous"]
+    for p in points:
+        assert p["results"]["drive"]["value"] == p["value"]
+        assert p["results"]["other"]["value"] == p["outer_value"]
+
+    # The last point fails in the second row. Only its predecessors exist.
+    row = ask("""Vbias g ctrl 1
+Vtrim ctrl 0 0
+M1 d g 0 0 mn
+.model mn nmos (vto=.5)
+.dc Vbias 1 .75 -.25 Vtrim 0 -.25 -.25
+.measure y v(d)
+""", status="failed")
+    grid = row["sweep"]
+    assert row["error"]["code"] == "E_SINGULAR" and len(grid["points"]) == 3
+    assert (grid["failed_point"],grid["failed_value"],grid["failed_outer_value"]) == (4,.75,-.25)
+    assert "Vbias=0.75 V, Vtrim=-0.25 V" in row["error"]["message"]
+
+
+def compare_ngspice(reference, text, points):
+    # ngspice's Level 1 also models reverse junction leakage.
+    deck = text.split(".measure")[0] + """.options reltol=1e-11 abstol=1e-17 vntol=1e-14 gmin=1e-17
+.control
+run
+set numdgt=16
+set wr_singlescale
+wrdata result.txt v(d) v(g) i(vd) i(vref) v(s)
+.endc
+.end
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, "family.cir").write_text(deck)
+        subprocess.run([Path(reference).resolve(), "-b", "-n", "family.cir"], cwd=tmp,
+                       check=True, capture_output=True, timeout=10)
+        lines = Path(tmp, "result.txt").read_text().splitlines()
+    for line, p in zip(lines, points, strict=True):
+        _, d, g, vd, ref, s = map(float, line.split())
+        assert abs(p["value"]-d) < 1e-12 and abs(p["outer_value"]-g) < 1e-12
+        r = p["results"]
+        assert abs(r["drain"]["value"]+vd) < 2e-14, (d,g,vd,r)
+        assert abs(r["reference"]["value"]+ref) < 2e-14, (d,g,ref,r)
+        assert abs(r["source"]["value"]-s) < 5e-12, (d,g,s,r)
+
+
+def check_stream_grid(binary):
+    # At zero offset a matched copy must draw the programmed current.
+    # At fixed bias the ratio is set by the channel length modulation.
+    mirror = FAMILY.parents[1] / "mi_device" / "mirror.mi"
+    request = "--dc offset -20mV 20mV 20mV bias 10uA 20uA 10uA"
+    commands = f"""a "{mirror}" --experiment match
+b - --experiment match {request}
+c - --experiment match --dc offset 0V 1V 500mV bias 10uA 20uA 10mV
+d - --experiment match bias.value=50uA --dc bias 10uA 20uA 10uA
+e - --experiment match
+f "{FAMILY}" --dc Vg 0 1 1
+"""
+    proc = subprocess.run([binary, "--stream", "--record", "--reuse"], input=commands,
+                          capture_output=True, text=True, timeout=10)
+    a,b,c,d,e,f = map(json.loads,proc.stdout.splitlines())
+    assert a["results"] == e["results"] and e["record"]["experiment"]["analysis"] == "op"
+    assert b["record"]["request"]["analysis"] == request.split()
+    assert b["record"]["experiment"]["analysis"] == "dc"
+    assert b["record"]["experiment"]["sweep"]["outer"]["unit"] == "A"
+    assert [p["error"]["code"] for p in (c,d,f)] == ["E_UNIT","E_OVERRIDE","E_ANALYSIS"]
+    assert len(b["sweep"]["points"]) == 6
+    for p in b["sweep"]["points"]:
+        r = p["results"]
+        gate, offset = r["gate_bias"]["value"], p["value"]
+        expected = -p["outer_value"] * (1+.04*(gate+offset)) / (1+.04*gate)
+        assert abs(r["drain_offset"]["value"] - offset) < 1e-12
+        assert abs(r["source_current"]["value"] - expected) < 1e-15
+
+    # After even a partial solve the frozen operating point remains usable.
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "grid.cir"
+        path.write_text("""Vbias g ctrl 1
+Vtrim ctrl 0 0
+M1 d g 0 0 mn
+.model mn nmos (vto=.5)
+.op
+.measure gate v(g)
+""")
+        commands = f"""a "{path}" --ask "drain v(d)" --dc vbias 1 .75 -.25 Vtrim 0 -.25 -.25
+b - --dc Vbias 1 .75 -.25
+c - VTRIM.dc=1 --dc Vtrim 0 1 1
+d - --dc Vtrim 0 1
+e - --dc Vbias 1 0 -.25 VBIAS 1 0 -.25
+f -
+"""
+        proc = subprocess.run([binary, "--stream", "--record", "--reuse"], input=commands,
+                              capture_output=True, text=True, timeout=10)
+    a,b,c,d,e,f = map(json.loads,proc.stdout.splitlines())
+    assert a["solve"] == "failed" and a["sweep"]["failed_point"] == 4
+    assert "drain" in a["sweep"]["points"][0]["results"]
+    assert "outer" not in b["sweep"] and len(b["sweep"]["points"]) == 2
+    assert [p["error"]["code"] for p in (c,d,e)] == ["E_OVERRIDE","E_OPTION","E_ANALYSIS"]
+    assert f["results"]["gate"]["value"] == 1 and "sweep" not in f
+
+
+def run(binary, reference=None):
     def ask(text, *args, status="ok"):
         p = subprocess.run([binary, "-", *args], input=text, capture_output=True,
                            text=True, timeout=10)
         row = json.loads(p.stdout)
         assert row["status"] == status and (p.returncode == 0) == (status == "ok"), p.stderr
         return row
+
+    check_family(binary, ask, reference)
+    check_stream_grid(binary)
 
     divider = """Vin p 0 5
 R1 p out 1k
@@ -70,17 +282,24 @@ M1 d g 0 0 mn
     assert [p["value"] for p in row["sweep"]["points"]] == [1,.75]
 
     # No midpoint witness ever escapes as a seed on the next solve.
-    row = ask("""Vdd vdd 0 1.8
+    stack = """Vdd vdd 0 1.8
 Vg g 0 1
 M1 vdd 0 m 0 mn
 M2 m g 0 0 mn
 .model mn nmos (vto=.45)
 .dc Vg 1 0 -.25
 .measure y v(m)
-""", status="incomplete")
+"""
+    row = ask(stack, status="incomplete")
     points = row["sweep"]["points"]
     assert [p["results"]["y"]["status"] for p in points] == ["ok"]*3 + ["undetermined_dc"]*2
     assert points[-1]["seed"] == "after_cutoff" and points[-1]["dc_floating"] == ["m"]
+
+    # The previous row's first point can be undetermined when its last
+    # point is determined, or vice versa. Carry only a determined start.
+    for sweep, seed in [("0 1 .25","after_cutoff"), ("1 0 -.25","previous_row")]:
+        grid = stack.replace("1 0 -.25", sweep + " Vdd 1.8 1.7 -.1")
+        assert ask(grid, status="incomplete")["sweep"]["points"][5]["seed"] == seed
 
     # At equal input and half supply one equilibrium is the symmetric
     # saddle. Two more are related by reflection about half supply.
@@ -107,6 +326,15 @@ M2 m g 0 0 mn
         paths.append(path[90]["results"]["q"]["value"])
     assert paths[0] < .45 and paths[1] > 1.35 and math.isclose(sum(paths),1.8)
 
+    # Each row ends high. Continuing down the first column instead
+    # preserves the low equilibrium at 0.9 V, even though cold starts
+    # there find the saddle. Traversing alternate rows backwards fails.
+    shifted = latch.replace("Rdrive in", "Voff driver in 0\nRdrive driver")
+    shifted = shifted.replace("{lo} {hi} {step}", "0 1.6 .01 Voff 0 .9 .3")
+    points = ask(shifted)["sweep"]["points"]
+    assert all(p["results"]["q"]["value"] > 1.35 for p in points[160::161])
+    assert math.isclose(points[-161]["results"]["q"]["value"], paths[0])
+
     # Select either stored bit once. A supply sweep keeps the bit and
     # must not repeat the auxiliary pulls at each drive.
     memory = (LATCH.parents[1] / "prebias" / "nodeset.cir").read_text()
@@ -128,4 +356,4 @@ M2 m g 0 0 mn
 
 
 if __name__ == "__main__":
-    run(sys.argv[1])
+    run(*sys.argv[1:])

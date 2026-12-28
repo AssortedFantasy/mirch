@@ -1,0 +1,23 @@
+* Voltage mode regulator. RC lead stages isolate the LC output.
+.param gm=.8m cc=1n rz=9k
+Gerr ctrl 0 fb 0 {gm}
+Ro ctrl 0 1Meg
+Cdom ctrl 0 100p
+Ebuf1 gate 0 ctrl 0 1
+Rz gate a {rz}
+Cc gate a {cc}
+Rlow1 a 0 1k
+Ebuf2 b 0 a 0 1
+Rff b lead 9k
+Cff b lead 100p
+Rlow2 lead 0 1k
+Epass drive 0 lead 0 1
+Rpass drive sw .25
+Lpass sw out 10u
+Cout out 0 10u
+Rload out 0 4
+Vloop out fb 0
+Iac 0 out 0 ac 1
+.ac freq=1k
+.measure output v(out) mag
+.end

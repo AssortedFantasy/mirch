@@ -64,6 +64,9 @@ Results periodic(const Circuit& c, Stats& stats) {
     for (const auto& d : c.devices)
         if (moving_storage(d))
             throw Error("E_ANALYSIS", d.name + " has time-varying storage. HB requires a time-invariant law.");
+    for (const auto& d : c.devices)
+        if (d.physics && (d.physics->reads_time || !d.physics->current_inputs.empty()))
+            throw Error("E_HB_DEVICE", d.name + " uses a clock or senses a branch. Use .tran.");
     if (!c.cascades.empty())
         throw Error("E_HB_DEVICE", "HB needs explicit elements for a cascade.");
     rf::Basis basis(c);

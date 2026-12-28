@@ -1,0 +1,8 @@
+* Loaded Q = 10000. The resistor sees unity gain at resonance.
+Vdrive in 0 sin(0 1 15915494.309189534)
+L1 in a 1u
+C1 a out 100p
+R1 out 0 10m
+.tran to=1u rtol=1e-6 atol=1e-8
+.measure peak v(out) max
+.end

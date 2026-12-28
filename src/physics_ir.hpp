@@ -65,6 +65,8 @@ enum class IrOp : uint8_t {
     LoadTime
 };
 
+double eval_scalar_op(IrOp op, double a, double b, double c);
+
 using ExprId = int32_t;
 constexpr ExprId kInvalidExpr = -1;
 

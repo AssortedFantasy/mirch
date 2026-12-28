@@ -127,6 +127,8 @@ struct Network {
             throw Error("E_NOISE_UNSUPPORTED","Sample differences need an explicit passive RC AC deck.");
         NodeGroups wires(network.nodes+1);
         for (const auto& d:network.devices) {
+            if (d.kind==Kind::R && d.model.basic().noise.kf)
+                throw Error("E_NOISE_UNSUPPORTED", d.name+" has flicker noise outside thermal equilibrium.");
             if (d.kind==Kind::R && d.model.noiseless)
                 throw Error("E_NOISE_UNSUPPORTED", d.name+" is noiseless, violating thermal equilibrium.");
             if (d.kind==Kind::V) {

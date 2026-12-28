@@ -1,0 +1,104 @@
+# When one edit changes several fields
+
+Connect two series resistors across a 1 V source.
+
+```sh
+out/mirch sensitivity --wrt scale --json - <<'DECK'
+.param scale=1
+V1 supply 0 1
+R1 supply mid {1k/scale}
+R2 mid 0 {2k/scale}
+.op
+.measure id i(V1)
+DECK
+```
+
+The signed source current is −scale/3000 A. At scale 1 the total slope is
+−333.333 µA per unit. Add `R2.r=2k` after the dash to override the second
+path. The current stays the same and the slope falls to −111.111 µA per
+unit. Both predictions are checked by `python3 tests/gradients/shared.py out/mirch`.
+
+For direct substitutions in supported native DC and AC circuits,
+`derivative_scope.method` is `direct_adjoint`. The binder must identify
+every use as a direct device substitution. The solver evaluates the
+circuit once and adds the signed contributions from all these fields.
+The same value at one operating point cannot prove that two fields
+share a parameter. A downstream override or indirect use disables this
+shortcut. With `--no-compact-geometry`, a supply or passive edit can
+still be differentiated. A shared direction that moves compact dimensions
+is refused so that no partial result is mistaken for the total.
+
+For other native top-level parameters the solver rebinds the frozen source
+at the nominal value and at two offsets on each side. The outer distance
+is |nominal|/16384, the inner half that. Native input has no declared
+dimension for choosing an absolute step at zero. Use a nonzero parameter
+such as a unit scale factor. The five solves include dependent model fields,
+waveforms and measurement definitions. They may choose different transient
+grids. The JSON `derivative_scope.method` is `centered_rebind`.
+`binding.field_derivatives` lists observed changes of scalar device fields
+and waveform arguments. It is diagnostic and omits model and experiment
+expressions. The output derivative uses the complete rebindings.
+
+Mirch compares centered slopes at both radii and checks left against right
+with second-order one-sided formulas. The output uses Richardson
+extrapolation. `stencil_disagreement` is the larger observed difference in
+units of output per parameter, an empirical check with no error guarantee.
+Inconsistent slopes, a missing event, a failed solve or an observed model
+or topology change cannot produce a successful derivative for that
+measurement. Finite samples can miss narrow switches, event swaps, model
+changes or cancellation below solver precision. Verify the design change
+at its actual size, then refine time steps and tolerances separately.
+
+Checked `.mi` bindings use the existing chain rule and adjoint. BSIM4
+directions now include explicitly supplied positive `ad`, `as`, `pd`,
+`ps`, `sa`, `sb`, `sd`, `sc`, `nrd`, `nrs` and continuous multiplier `m`.
+Each uses a nested stencil on the device's local current and charge at
+fixed terminal voltage. The adjoint includes the circuit response.
+A physical finger count `nf` is discrete. A scalar divisor used only for
+width and `m` describes a continuous relaxation. Rebind integer alternatives.
+
+With a BSIM4 build, run `python3 tests/gradients/shared.py out/mirch --compact`.
+The two-finger fixture ties diffusion area to width × 150 nm and perimeter
+to twice the sum. At 1.6 µm total width and 1 GHz the imaginary currents
+into the drain and source supplies change by −37.56056 and −52.37725 A/m.
+Both agree with independently expanded cards at ±1 nm. The check repeats
+in a second bin and requires rejection at the 2 µm cut. The cards are
+synthetic. These tests extend the mixed and checked gradient cases at
+`47fcc29` to test the wiring and differentiation of the laws.
+
+The same check puts a 0.0001 nm overlap at 801 nm. With
+`w = 800n + 100u*(scale - 1)` and scale 1, every sampled point selects
+the same card, yet an intermediate edit to 1.0000100005 fails with
+`E_BIN`. Each segment now checks the box between nominal and perturbed
+dimensions. The box can be conservative for correlated width and length
+changes, and an unsampled excursion outside it can still escape detection.
+
+## From Python
+
+```python
+import mirch
+
+with mirch.study("examples/mi/wrappers/bias.mi", record=True) as base:
+    larger = base.edit("dut.total", "2.4um")
+    row = larger.sensitivity("dut.total").ask()
+    print(row.derivative("id", "dut.total", "A"))
+    print(row.row["derivative_scope"]["binding"]["field_derivatives"])
+```
+
+In the imported wrapper, the signed slope moves from −257.19236 A/m
+at 1.6 µm to −79.44872 A/m at 2.4 µm. The sibling stays fixed. Setting
+three fingers at 2.4 µm restores the original per-finger geometry and
+slope. Unlike an unrestricted scalar in a checked formula, the imported
+finger count is discrete. Use `.edit()` for it.
+
+For the [SKY130 OTA](../../bench/pdk/SKYFAMILY.md), generate decks with
+`python3 bench/pdk/ota.py --cache "$cache" --emit out/ota` and run
+`out/mirch sensitivity --wrt w_in --json out/ota/tt-open.cir`.
+Both transistor widths move. At 25 MHz and 8 µm nominal, the TT
+magnitude slope is +37248.78 V/m and phase slope −53983.21 deg/m.
+The direct adjoint used one bias solution (253 Newton iterations) in
+place of five independent solutions (1265 iterations). It agreed
+within 5 × 10⁻⁸ relative with ±1 nm forward edits
+on all eleven measurements across TT DC, TT open and closed loop, and
+SS and FF open loop. This compares numerical procedures on the same
+models. It does not establish silicon accuracy.

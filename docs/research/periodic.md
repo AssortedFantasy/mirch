@@ -2,6 +2,10 @@
 
 Can a periodic solver recover a 10 µV spur beside a millivolt signal faster than a settled transient? Score complex peak phasors with `v(t) = Re{V exp(jωt)}` and a shared time origin. A magnitude check would miss a reversed phase or probe.
 
+Try [time-domain shooting](../shooting.md) for driven and autonomous
+orbits, signed conversion gains and resistor noise folding. Its checks
+include a very slow RC and two switching converters.
+
 ## Expose false settling
 
 Drive a series 1 µH, 100 pF, 10 Ω circuit from an ideal 1 V peak cosine. Ground the resistor's return and measure its top node. For `ω₀ = 10⁸ rad/s`, impedance division predicts unit gain at ω₀ and `1/(1 + 15j)` at 2ω₀. Require complex gain error below 0.0001.

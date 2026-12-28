@@ -1,3 +1,4 @@
+#include "analysis_record.hpp"
 #include "error.hpp"
 #include "stamp.hpp"
 #include "bias.hpp"
@@ -12,7 +13,7 @@ namespace mirch {
 namespace {
 
 constexpr auto help = R"(usage: mirch bias DECK [DEVICE] [NAME=VALUE ...] [--json]
-       [--mi | --legacy] [--experiment NAME] [--osdi FILE]
+       [--mi | --legacy] [--experiment NAME] [--osdi FILE] [--record | --record-inputs]
 
 Solve the DC operating point with time-zero source values. Print node voltages
 and signed currents into each terminal. DEVICE limits the report to one part.
@@ -34,14 +35,14 @@ void text_device(std::ostream& out, const Device& d, const BiasPoint& p) {
     out << '\n';
     for (const auto& pin : p.terminals) {
         out << "  " << std::left << std::setw(4) << pin.name << std::setw(14) << pin.node
-            << std::right << ' ' << std::setw(16) << engineering(pin.v,"V")
-            << "  " << std::setw(16) << engineering(pin.i,"A");
-        if (d.kind != Kind::T) out << "  " << std::setw(16) << engineering(pin.q,"C");
+            << std::right << ' ' << std::setw(16) << engineering(pin.v,pin.thermal ? "K" : "V")
+            << "  " << std::setw(16) << engineering(pin.i,pin.thermal ? "W" : "A");
+        if (d.kind != Kind::T) out << "  " << std::setw(16) << engineering(pin.q,pin.thermal ? "J" : "C");
         out << '\n';
     }
     for (const auto& pin : p.internal)
-        out << "  internal " << pin.node << "  " << engineering(pin.v,"V")
-            << "  " << engineering(pin.q,"C") << '\n';
+        out << "  internal " << pin.node << "  " << engineering(pin.v,pin.thermal ? "K" : "V")
+            << "  " << engineering(pin.q,pin.thermal ? "J" : "C") << '\n';
 }
 
 void json_device(std::ostream& out, const Device& d, const BiasPoint& p) {
@@ -57,8 +58,9 @@ void json_device(std::ostream& out, const Device& d, const BiasPoint& p) {
         if (comma) out << ',';
         comma = true;
         out << json(pin.name) << ":{\"node\":" << json(pin.node)
-            << ",\"v\":" << pin.v << ",\"i\":" << pin.i;
-        if (d.kind != Kind::T) out << ",\"q\":" << pin.q;
+            << (pin.thermal ? ",\"kelvin\":" : ",\"v\":") << pin.v
+            << (pin.thermal ? ",\"watts\":" : ",\"i\":") << pin.i;
+        if (d.kind != Kind::T) out << (pin.thermal ? ",\"joules\":" : ",\"q\":") << pin.q;
         out << '}';
     }
     out << "},\"internal\":{";
@@ -66,7 +68,8 @@ void json_device(std::ostream& out, const Device& d, const BiasPoint& p) {
     for (const auto& pin : p.internal) {
         if (comma) out << ',';
         comma = true;
-        out << json(pin.node) << ":{\"v\":" << pin.v << ",\"q\":" << pin.q << '}';
+        out << json(pin.node) << (pin.thermal ? ":{\"kelvin\":" : ":{\"v\":") << pin.v
+            << (pin.thermal ? ",\"joules\":" : ",\"q\":") << pin.q << '}';
     }
     out << "}}";
 }
@@ -124,19 +127,18 @@ void stream_bias(BoundCase& data, const vector<string>& args, bool& solving, con
     report(data.circuit(),selected,true,prefix);
 }
 
-int bias_cli(int argc, char** argv, [[maybe_unused]] string library) {
-    bool machine = false, solving = false;
+int bias_cli(int argc, char** argv, string& module) {
+    AnalysisRecord record(module,"--bias");
+    bool machine = false, solving = false, text = false;
     try {
-        InputSpec input;
+        CliInput input;
         string item;
         for (int k=1; k<argc; ++k) {
             string arg = argv[k];
             if (arg=="--help" || arg=="-h") { std::cout << help; return 0; }
             if (arg=="--json") machine = true;
-            else if (arg=="--text") machine = false;
-#ifdef MIRCH_OSDI
-            else if (arg=="--osdi" && library.empty() && k+1<argc && *argv[k+1]) library = argv[++k];
-#endif
+            else if (arg=="--text") text = true;
+            else if (record.option(arg)) machine = true;
             else if (arg!="--ask" && input.option(argc,argv,k)) continue;
             else if (arg.starts_with("--"))
                 throw Error("E_OPTION","Unknown or incomplete bias option " + arg + ". See mirch bias --help.");
@@ -146,18 +148,19 @@ int bias_cli(int argc, char** argv, [[maybe_unused]] string library) {
             } else input.argument(arg);
         }
         if (input.path.empty()) throw Error("E_OPTION",help);
-#ifdef MIRCH_OSDI
-        if (!library.empty()) load_osdi(library);
-#endif
+        if (text && machine) throw Error("E_OPTION","Choose --text or JSON output. Records require JSON.");
+        if (!item.empty()) record.analysis.push_back(item);
+        record.prepare(input);
         BoundCase data(input);
         int selected = item.empty() ? -1 : data.device(item);
         data.prepare_models();
+        record.bind(input,data);
         solving = true;
-        report(data.circuit(),selected,machine);
+        report(data.circuit(),selected,machine,record.prefix);
         return std::cout.flush() ? 0 : 1;
     } catch (const Error& e) {
         std::cerr << e.code << ' ' << e.what() << '\n';
-        if (machine) std::cout << "{\"solve\":\"" << (solving ? "failed" : "not_run")
+        if (machine) std::cout << '{' << record.prefix << "\"solve\":\"" << (solving ? "failed" : "not_run")
             << "\",\"error\":" << json_error(e) << "}\n";
         return solving ? 1 : 2;
     } catch (const std::exception& e) {

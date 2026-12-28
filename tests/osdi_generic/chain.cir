@@ -1,0 +1,13 @@
+.model long osdi module=chain bypass=0
+.model short osdi module=chain bypass=1
+.model limit osdi module=limited
+V1 a 0 1
+V2 b 0 1
+V3 c 0 1
+N1 a 0 long
+N2 b 0 short
+N3 c 0 limit
+.op
+.measure ia i(V1)
+.measure ib i(V2)
+.measure ic i(V3)

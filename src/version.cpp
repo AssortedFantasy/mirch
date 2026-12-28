@@ -128,6 +128,7 @@ string version_json() {
 }
 
 int version_cli(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--text") argc = 1;
     if (argc != 1 && !(argc == 2 && std::string_view(argv[1]) == "--json")) {
         std::cerr << "E_OPTION Expected mirch --version [--json].\n";
         return 2;

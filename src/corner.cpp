@@ -1,8 +1,10 @@
 #include "corner.hpp"
+#include "behavior_events.hpp"
 #include "dc_balance.hpp"
 #include "diagnose.hpp"
 #include "magnetics.hpp"
 #include "storage.hpp"
+#include "sine.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -92,11 +94,38 @@ void stamp_pair(Entries& matrix, int a, int b, double g) {
 }
 } // namespace
 
+bool sensed_capacitor_loop(const Circuit& c) {
+    vector<bool> sensors;
+    for (const auto& d : c.devices) if (d.physics)
+        for (auto entry : d.physics->current_inputs) {
+            if (sensors.empty()) sensors.resize(c.size());
+            sensors[entry.second] = true;
+        }
+    if (sensors.empty()) return false;
+    Islands graph(c.nodes);
+    capacitors(c,[&](int a, int b, double, const Device*) { graph.join(a,b); });
+    // Insert sensed edges last. Closing a cycle earlier, elsewhere
+    // on a common ground rail, cannot implicate a tree sensor.
+    for (const auto& d : c.devices)
+        if (d.kind == Kind::V && !sensors[d.branch]) graph.join(d);
+    vector<int> loops;
+    for (const auto& d : c.devices)
+        if (d.kind == Kind::V && sensors[d.branch] && !graph.join(d)) loops.push_back(d.pin[0]+1);
+    if (loops.empty()) return false;
+    vector<bool> cyclic(c.nodes+1);
+    for (int node : loops) cyclic[graph.root(node)] = true;
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::V && d.source.wave != Wave::DC && cyclic[graph.root(d.pin[0]+1)])
+            return true;
+    }
+    return false;
+}
+
 double SlopeCorners::Drive::change(double t) {
     if (next != t) return 0;
     const auto& s = d->source;
     next = s.next(t);
-    // SIN has no interior corners. Only its startup can cause a jump.
+    // SIN can start after a delay. Its arriving slope is then zero.
     double before = slope;
     slope = s.wave == Wave::Sin ? s.sin_slope(t) : std::isfinite(next) ?
         (s.at(next,0)-s.at(t,0))/(next-t) : 0;
@@ -421,7 +450,7 @@ void CapacitorCurrents::sample(const Circuit& c, const Vec& x, double begin, dou
         const auto& s = drive.d->source;
         // Use the entire source segment, keeping its slope at the arriving
         // endpoint. Short accepted steps can lose the voltage difference.
-        if (s.wave == Wave::Sin) drive.slope = s.sin_slope(t);
+        if (s.wave == Wave::Sin) drive.slope = jump || t == 0 ? s.sin_slope(t) : sine::arriving_slope(s,t);
         else if (drive.next <= begin) {
             double start = drive.next;
             drive.next = s.next(start);
@@ -591,7 +620,7 @@ bool SlopeCorners::Boundary::solve(double t, Vec& x, Stats& stats) {
 // instantaneous derivative. Even a quadratic Q(t) gives O(h) error in i_V.
 // Recover only algebraic coordinates, holding every capacitor voltage and
 // inductor current fixed. The linear systems are the same as at corners.
-void SlopeCorners::Boundary::project(double t, Vec& x, const Vec& f, Stats& stats) {
+void SlopeCorners::Boundary::project(double t, Vec& x, const Vec& f, Stats& stats, bool homogeneous) {
     if (!projects()) return;
     std::fill(rhs.begin(),rhs.end(),0);
     auto add = [&](int p, int n, double value) {
@@ -601,15 +630,16 @@ void SlopeCorners::Boundary::project(double t, Vec& x, const Vec& f, Stats& stat
     // For capacitive loops the old branch current is in f. For coupled
     // windings this imposes delta V - L i' = -V in the projection.
     for (auto [row,node] : balance) rhs[row] = -f[node];
-    for (const auto& drive : inputs) {
+    if (!homogeneous) for (const auto& drive : inputs) {
         const auto& s = drive.d->source;
-        add(drive.plus,drive.minus,s.wave == Wave::Sin ? s.sin_slope(t) : drive.slope);
+        add(drive.plus,drive.minus,s.wave == Wave::Sin ? sine::arriving_slope(s,t) : drive.slope);
     }
     // Across an inductive cutset, sum i' = (v-L'i)/L with the source
     // derivatives, and solve for the missing common-mode voltage shifts.
     for (auto [d,a,b] : coils) add(a,b,-f[d->branch]/d->value);
     for (const auto& [d,a,b,next,rate] : moving) {
-        double s = (d->source.wave == Wave::Tone || d->source.wave == Wave::Sin) ? storage_rate(*d,t) : rate;
+        double s = d->source.wave == Wave::Sin ? sine::arriving_slope(d->source,t) :
+                   d->source.wave == Wave::Tone ? storage_rate(*d,t) : rate;
         if (!capacitor_device(*d))
             add(a,b,(s*x[d->branch]-f[d->branch])/incremental(*d,x,t));
         else

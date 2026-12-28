@@ -131,3 +131,111 @@ R2 n 0 1k
     psd = 4 * 1.380649e-23 * 300.15 * (36 * 500 + extra)
     check(point, gain_real=3)
     assert math.isclose(point["output_psd"], psd, rel_tol=1e-11), (point, psd)
+
+# Branch control references the child source, even when it appears later.
+# The positive reference direction goes into the source's first terminal.
+sensed = """.subckt sense inp output
+Bamp output 0 V={-2k*I(Vsen)+time*1e6}
+Vsen inp 0 2 ac 1
+R inp 0 1k
+.ends
+X1 in a sense
+Bcur 0 b I={I(X1.Vsen)}
+R b 0 1k
+"""
+check(solve(sensed + ".op\n.measure a v(a)\n.measure b v(b)"), a=4, b=-2)
+check(solve(sensed + ".ac freq=1k\n.measure a v(a) real\n.measure b v(b) real"), a=2, b=-1)
+check(solve(sensed + ".tran to=1u\n.measure a v(a) at=1u\n.measure b v(b) at=0"), a=5, b=-2)
+for wrong in ("R", "unknown"):
+    solve(sensed.replace("I(Vsen)", f"I({wrong})") + ".op", error="E_CONTROL")
+
+# A 3 ps pulse lies between every stage of the initial 1 us trial.
+# Check the jump area, the two separate roots and the response of real
+# storage. An absolute floor for the tiny integral would hide lost charge.
+for test in ("time>.71u && time<.710003u", "(time-.71u)*(time-.710003u)<0",
+             "v(a)>.71 && v(a)<.710003", "-I(Vdrive)>.71m && -I(Vdrive)<.710003m"):
+    hidden = f"""Vdrive a 0 pwl(0 0 1u 1)
+Rsen a 0 1k
+Bpulse gate 0 V={{if({test},5,0)}}
+Rout gate cap 1k
+Cout cap 0 1n
+.tran to=1u
+.measure edge v(gate) rise=1 level=2.5
+.measure off v(gate) fall=1 level=2.5
+.measure area v(gate) integral
+.measure final v(cap) at=1u
+"""
+    v = solve(hidden)
+    check(v, edge=.71e-6, off=.710003e-6)
+    assert math.isclose(v["area"], 5*3e-12, rel_tol=1e-8), v
+    predicted = -5*math.expm1(-3e-6)*math.exp(-.289997)
+    assert math.isclose(v["final"], predicted, rel_tol=2e-4), v
+solve(hidden.replace(".tran", ".tran method=bdf"), error="E_OPTION")
+
+# Two continuous implementations of the same triangular pulse.
+for x in ("1e6*time", "v(a)"):
+    triangle = f"""Vdrive a 0 pwl(0 0 1u 1)
+Ecurve e 0 table {{{x}}} = (.71,0) (.7100015,5) (.710003,0)
+Gclip 0 g value={{limit(5m-abs({x}-.7100015)*3333.3333333,0,5m)}}
+R g 0 1k
+.tran to=1u
+.measure e v(e) rise=1 level=2.5
+.measure g v(g) rise=1 level=2.5
+"""
+    check(solve(triangle), e=.71000075e-6, g=.71000075e-6)
+
+# The control is a solved capacitor voltage rather than the clock
+# or a prescribed ramp. Vcap=1-exp(-t/RC) crosses 0.5 at RC*ln(2).
+rc_signal = """V1 hi 0 1
+R1 hi m 1k
+C1 m 0 1n ic=0
+Bprobe y 0 V={IF(V(m)>.5 && V(m)<.500001,5,0)}
+.tran to=3u init=given
+.measure edge v(y) rise=1 level=2.5
+.measure area v(y) integral
+"""
+v = solve(rc_signal)
+assert math.isclose(v["edge"], 1e-6*math.log(2), rel_tol=2e-6), v
+assert math.isclose(v["area"], -5e-6*math.log1p(-2e-6), rel_tol=1e-7), v
+
+# An ideal voltage ramp drives a capacitor through a series ammeter.
+# C*dV/dt=1 mA jumps at t=0 and at 1 us, no voltage crosses a threshold.
+for sensor in ("Vdrive", "Vmeter"):
+    branch = f"""Vdrive in 0 pwl(0 0 1u 1 2u 1)
+Vmeter load in 0
+C1 load 0 1n
+Bprobe y 0 V={{IF(-I({sensor})>.5m,5,0)}}
+.tran to=2u
+.measure edge v(y) rise=1 level=2.5
+.measure off v(y) fall=1 level=2.5
+.measure area v(y) integral
+.measure start v(y) at=.25u
+.measure final v(y) at=1.5u
+"""
+    check(solve(branch), edge=0, off=1e-6, area=5e-6, start=5, final=0)
+
+# All sampled outputs can be zero, including the guard operands after
+# exponent underflow. Splitting at a smooth minimum or zero factor
+# exposes the two sides of the hidden pulse.
+for guard, first, area in [
+    ("exp(-pwr((time-.71u)/1p,2))>.5", .71e-6-1e-12*math.sqrt(math.log(2)),
+     10e-12*math.sqrt(math.log(2))),
+    ("(time-.7u)*(time-.701u)*(time-.8u)*(time-.801u)<0", .7e-6, 1e-8),
+]:
+    v = solve(f"""B1 a 0 v={{if({guard},5,0)}}
+.tran to=1u
+.measure area v(a) integral
+.measure on v(a) rise=1 level=2.5
+""")
+    assert math.isclose(v["area"], area, rel_tol=1e-8), v
+    assert math.isclose(v["on"], first, rel_tol=1e-11), v
+
+# Two cascaded comparators both respond at the same accepted time.
+# Publishing a partially settled solution would invent a 5 V glitch.
+check(solve("""Ba a 0 v={if(time>.5u,5,0)}
+Bb b 0 v={if(v(a)>2,5,0)}
+Bglitch z 0 v={v(a)-v(b)}
+.tran to=1u
+.measure glitch v(z) max
+.measure on v(b) rise=1 level=2.5
+"""), glitch=0, on=.5e-6)

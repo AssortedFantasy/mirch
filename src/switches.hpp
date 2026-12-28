@@ -6,6 +6,8 @@
 namespace mirch {
 
 bool has_switches(const Circuit&);
+// Hold charge and flux through an ideal switch transition or clamp release.
+Vec project_event(const Circuit&, const Vec& left, double t, Stats&);
 
 // One private circuit per solve. The smooth solver sees an ordinary
 // resistor, fixed through every Newton trial and every rejected step.

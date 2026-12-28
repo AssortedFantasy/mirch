@@ -141,6 +141,11 @@ threshold expressions. To override solver controls, use e.g.
 those same fields through `tran` if unambiguous.
 For `tone = ac(freq=1MHz)`, use `tone.freq=100kHz` or the unambiguous
 alias `ac.freq=100kHz`. Both require a positive frequency with units.
+For a whole [frequency grid](stream.md#sweep-a-frequency), write
+`tone = ac(band=dec(20, 1kHz, 1MHz))`. Then `gain = mag(tone.v(out))`
+returns a voltage at each of the 61 points. Use `oct` for octaves or
+`lin` for a total point count. The three arguments can use checked
+expressions. Choose either `freq` or `band` per trajectory.
 
 **Temperature.** Set the operating temperature on `op`, `ac`, `hb` or `tran` in
 kelvin. For example, `param ambient = 298.15K` and
@@ -152,6 +157,11 @@ Use `tone.temperature=233.15K` or `ac.temperature=233.15K` to run at
 The operating temperature must exceed absolute zero. Changing it requires a
 temperature-dependent device. A [Shockley diode](../tests/diode/README.md)
 uses both temperature-adjusted saturation current and thermal voltage.
+For charge, resistance or breakdown, use e.g.
+`clamp = D(pad, 0, cjo=5pF, vj=0.7V, m=0.33, fc=0.5, tt=3ns, rs=2Ohm, bv=5.1V, ibv=1mA)`.
+Here `point.i(clamp)` measures total current. See the
+[junction law](../tests/diode/README.md#stored-charge-and-breakdown)
+for the fields, their temperature dependence and limits.
 A Level 1 MOS in the same circuit still requires 27 °C. Compare both
 small-signal gain and switching delay at a new temperature. Convergence
 at one bias point gives no guarantee that a second bias will settle.
@@ -224,6 +234,67 @@ sections. [Stream replay](stream.md) freezes the full import tree.
 See [isolation and replay checks](../tests/mi_components/check.py) and
 [how large libraries affect edit time](../bench/session/components.md).
 
+## Call a SPICE subcircuit
+
+The [switch example](../examples/mi/wrappers/bias.mi) puts two independently
+sized switches on the same gate drive. Its [SPICE definition](../examples/mi/wrappers/switch.inc)
+divides the drawn width between identical fingers before selecting the
+BSIM4 card. One MOS with multiplier `m=fingers` represents the parallel copies.
+
+```text
+components fab from "devices.lib" section typical units(total=1m, fingers=1)
+dut = fab.switch_dut(d=out, g=gate, s=0, b=0, total=1.6um, fingers=2)
+```
+
+```sh
+file=examples/mi/wrappers/bias.mi
+out/mirch run "$file"
+out/mirch inspect "$file" dut.M1 dut.total=2.4um
+out/mirch run "$file" dut.total=2.4um dut.fingers=3 fab.section=slow
+python3 tests/mi_wrappers/check.py out/mirch
+```
+
+With [BSIM4 enabled](models.md), resizing one switch from 1.6 to 2.4 µm
+**reduces** the supply current magnitude from 395.62 to 170.09 µA.
+Width per finger rises from 0.8 to 1.2 µm and the synthetic second card
+has a higher threshold. At exactly 1 µm the upper bin wins. Three fingers
+at 2.4 µm put the device back on the first card at 593.43 µA. The sibling
+stays at 395.62 µA throughout the typical corner. The supply signs are
+negative. See the [public SKY130 replay](../tests/mi_wrappers/README.md)
+for a physical library with local cards and nested calls.
+
+Use `section NAME`, `units(...)` or `scale LENGTH` to request the SPICE
+reader. For a file needing none of those, write `components fab from
+"cells.spice" spice`. A plain `components parts from "parts.mi"` keeps
+the checked reader. A SPICE import follows selected includes, records
+both the component path and model section, and reuses the same
+`fab.section=...` selector and frozen source rules as a model import.
+
+- Match the declared subcircuit and pin spelling. Parameters are lowercase.
+  Header defaults are public. A body `.param` can be supplied as a named
+  argument when explicitly listed in `units`. An edit such as `dut.total`
+  recomputes dependent values. An edit to `dut.M1.w` replaces just the
+  width, leaving the diffusion equations connected to their original inputs.
+- Each unit names the physical quantity corresponding to **one** in SPICE.
+  Lengths `w l width length total pd ps sa sb sd sc` default to metres,
+  `ad as` to square metres and `delvto delvt0` to volts. Other parameters
+  default to dimensionless. Give custom parameters their intended units.
+  `nf` and `fingers` require positive integer counts.
+- `units(w=1um,l=1um)` passes a checked 650 nm width as the scalar 0.65.
+  Keep the default physical device scale if the wrapper multiplies that
+  number by `1u` itself. If the source relies on SPICE `.option scale=1u`,
+  append `scale 1um` to the import. This scales MOS lengths and squares
+  the scale for MOS areas. Arithmetic inside SPICE remains untyped.
+- Supported bodies use checked identifiers, local parameters and model
+  cards, MOS, D, three-terminal Q, simple R/C/L, DC V/I, linear E/G,
+  and X calls to other top-level definitions in the same library. A
+  subcircuit declared inside another subcircuit cannot be called here.
+  Component imports reject `.func` declarations and per-instance `.if`
+  blocks. Use a native SPICE deck for wrappers that need those features.
+  Imported local cards are rebound per occurrence. The checked gradient
+  path rejects edits through a local card, discrete finger counts and
+  unsupported scalar functions.
+
 ## Quantities
 
 Write the unit adjacent to the number, including for zero. Prefixes are
@@ -266,7 +337,11 @@ and a sample strictly beyond the rounded stop time is rejected.
 
 A source value can be a constant, a sinusoid, a pulse or piecewise linear points.
 For example, `V(src, 0, sin(0V, 40mV, 2.4GHz))` uses offset, peak
-amplitude and frequency. AC excitation uses the separate `ac=` field.
+amplitude and frequency. Optional arguments `delay`, `damping` and `phase`
+default to zero. Use seconds, reciprocal seconds and degrees respectively.
+For example, `sin(0V, 1V, 1GHz, 125ps, 1[1/ns], -90)` holds −1 V
+until 125 ps. See the [source equation](native.md) for the envelope and
+initial phase. AC excitation uses the separate `ac=` field.
 For example, `V(src, 0, pulse(0V, 1V, 1ns, 10ps, 10ps, 2ns, 5ns))`
 gives low, high, delay, rise, fall, width and period in that order.
 `pwl(0s, 0V, 1ns, 1V)` uses increasing time/value pairs starting at zero.
@@ -307,7 +382,10 @@ the DC equations. Verify which state actually settled at time zero.
 
 To select [projected charge BDF](../tests/bdf/README.md), write
 `step = tran(stop=5us, start=dc, method=bdf)` or pass `step.method=bdf`.
-The default is `method=auto`.
+The default `method=auto` considers BDF on driven CMOS arrays
+after structural shortcuts. Use `method=trap` for trapezoidal integration.
+Pin `method=sdirk2` to use the same
+integrator as ordinary transient sensitivity. See [selection](native.md).
 
 For transients choose DC equilibrium, prebias, discharged capacitors and
 inductors, or explicit state. For example, `start=state(dut.store.v=100mV)` requires
@@ -328,11 +406,29 @@ Each clamp's solved **current** ramps linearly to zero over the stated
 duration, which must end before `stop`. Measurements include this interval.
 See [startup examples and limits](../tests/prebias/README.md).
 
-Use `at` for samples, `min`, `max` or `integral` for reductions, and
-`crossings(...).first` or `nth(crossings(...), 2)` for events. Windows
+Use `at` for samples, `deriv` for local slopes, and `min`, `max`, `integral`,
+`avg`, `rms` or `pp` for reductions. Select events with
+`crossings(...).first` or `nth(crossings(...), 2)`. Windows
 are closed, ordinals start at one, and a threshold has the signal's unit.
 A crossing establishes an observed transition. It cannot establish that
 the signal stayed in a valid interval afterwards.
+
+Use `rising=`, `falling=` or `either=` to choose the crossing direction.
+Both `at` and `deriv` accept a time or `when=` followed by a previously
+named crossing. The trigger and its dependent probes share the same
+bracket and confirmation requirements.
+
+```text
+half = crossings(step.v(out), either=500mV).first
+supply = at(step.i(feed), when=half)
+slew = deriv(step.v(out), when=half)
+early = deriv(step.i(feed), 500ns)
+heat = rms(step.i(feed), to=1us)
+ripple = pp(step.v(out), to=1us)
+```
+
+`avg` and `rms` are time-weighted and require a positive duration.
+`pp` gives peak-to-peak swing. See [interpolation and jump handling](native.md#measuring-ripple-heating-and-slew).
 
 For a finite capture window, ask when the signal entered its valid range
 and stayed there through the end of the window.
@@ -481,11 +577,22 @@ restores the declaration. See the [corner sweep](pdk.md#run-one-design-at-severa
 Inside that file the [native number conventions](native.md) apply.
 For example, the card reads `kp=200u`. Its checked inline equivalent
 uses `kp=200[uA/V^2]`. The library accepts native `.model`, `.param`,
-`.include`, `.lib`, per-family [`.bins` rules](../tests/parser/README.md#follow-ngspice-47-boundaries-for-one-family),
+[`.func`](native.md#scalar-expressions-and-functions), `.include`, `.lib`, per-family [`.bins` rules](../tests/parser/README.md#follow-ngspice-47-boundaries-for-one-family),
 comments and an optional `.end`. Nested includes use the
-directory of their own file. The restriction to model data applies at
-every depth. A complete SPICE deck or vendor control script must be
-converted to the supported card subset first.
+directory of their own file.
+
+A selected section may also contain `.subckt` definitions. The checked
+`models` view exposes only file-scope cards, including numbered families.
+A local card with the same name cannot change that choice. A local
+parameter or an include inside a subcircuit stays private to that scope.
+The reader checks declaration boundaries, duplicate names, model and
+parameter assignment syntax, and the structure of device lines. It
+never expands unused calls or evaluates their model physics, parameter
+domains or external references. Top-level instances, analyses and control
+scripts remain errors. Use `models process from "views.lib" section typical
+strict` to reject every subcircuit, even in an included file. The
+`strict` suffix also works without a section. To wire a wrapper, explicitly
+[import its components](#call-a-spice-subcircuit).
 
 The namespace is case-sensitive. Card lookup follows native spelling
 rules, including case-insensitive names. Use `process["n-oxide.7"]` for a

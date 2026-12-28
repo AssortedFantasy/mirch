@@ -271,8 +271,12 @@ Results ac(const Circuit& c, Stats& stats, bool generic) {
 }
 
 int AcSweep::assemble(const Circuit& c, Stats& stats, Results* fast, PoleCheck* deferred) {
-    for (const auto& d : c.devices) if (moving_storage(d))
-        throw Error("E_AC_MODEL", d.name + " has time-varying storage. AC requires a time-invariant bias.");
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::Switch)
+            throw Error("E_SWITCH", "Discrete switches need .op or .tran.");
+        if (moving_storage(d))
+            throw Error("E_AC_MODEL", d.name + " has time-varying storage. AC requires a time-invariant bias.");
+    }
     const double omega = (2 * std::numbers::pi) * c.opt.freq;
     if (!(omega > 0) || !std::isfinite(omega))
         throw Error("E_AC_FREQ", "AC requires a positive finite angular frequency");
@@ -301,6 +305,7 @@ int AcSweep::assemble(const Circuit& c, Stats& stats, Results* fast, PoleCheck* 
     // entries adjacent so a narrow-band network stays narrow.
     if (!factor) {
         linearize(c, ports, lines, stats, derivatives, differential);
+        ++linearizations;
         retain_ac_reciprocals(c, derivatives);
         factor = std::make_unique<Linear>();
     }
@@ -391,6 +396,8 @@ AcExcitation::AcExcitation(const Circuit& c, int unknowns) : x(2*unknowns) {
 
 Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
     Results results;
+    if (c.opt.band.count)
+        throw Error("E_ANALYSIS","Use ac_sweep for a frequency grid.");
     // A reused session can enter here directly. Reduced solvers only
     // know branch unknowns and cannot interpret a device index.
     int unknowns = assemble(c, stats, generic || has_device_current(c) ? nullptr : &results);

@@ -1,3 +1,4 @@
+#include "junction_diode.hpp"
 #include "vswitch.hpp"
 #include "bias.hpp"
 #include "switches.hpp"
@@ -45,10 +46,17 @@ Layout layout(const Device& d) {
     case Kind::PMOS: return {"pmos",{"d","g","s","b"}};
     case Kind::NPN: return {"npn",{"c","b","e","s"}};
     case Kind::PNP: return {"pnp",{"c","b","e","s"}};
+    case Kind::OSDI:
+#ifdef MIRCH_OSDI
+        return {"osdi",osdi_terminals(d)};
+#else
+        unsupported(d);
+#endif
     case Kind::Physics: {
         if (!d.physics || !d.physics->model) unsupported(d);
         const auto& law = *d.physics->model;
         if (continuous_switch(d)) return {"s",{"p","n","cp","cn"}};
+        if (junction_diode(d)) return {"d",{"p","n"}};
         if (law.id == "thermal_case") return {law.id.c_str(),{}};
         if (d.physics->behavior) {
             Layout result{d.branch >= 0 ? "behavior_v" : "behavior_i", {}};
@@ -176,8 +184,11 @@ BiasSolution::BiasSolution(const Circuit& c) : circuit(c), thermal(c.nodes), con
     for (const auto& d : c.devices) {
         if (d.kind == Kind::Physics) {
             layout(d); // Check units of private states before solving.
-            if (d.physics_count) thermal.at(d.physics_start) = true;
+            if (thermal_sink_pin(d) >= 0) thermal.at(d.physics_start) = true;
         }
+#ifdef MIRCH_OSDI
+        if (d.osdi_binding) for (int j : osdi_thermal_rows(d)) thermal.at(j) = true;
+#endif
         if (bipolar_contact(d)) contact.at(d.pin[1]) = &d;
     }
     Stats stats;
@@ -226,6 +237,13 @@ TerminalRows::TerminalRows(const Circuit& circuit, const Device& original, const
         return row;
     };
     if (d.physics) d.physics = std::make_shared<PhysicsDeviceData>(*d.physics);
+#ifdef MIRCH_OSDI
+    if (d.osdi_binding) {
+        d.osdi_binding = std::make_shared<OsdiBinding>(*d.osdi_binding);
+        for (int& p : d.osdi_binding->pins) p = append(p);
+        for (size_t j = 0; j < std::min(pins,d.pin.size()); ++j) d.pin[j] = int(j);
+    } else
+#endif
     for (size_t j=0; j<pins; ++j) {
         if (j >= d.pin.size()) {
             d.physics->extra_pins.at(j-4) = append(original.physics->extra_pins.at(j-4));
@@ -258,8 +276,13 @@ TerminalRows::TerminalRows(const Circuit& circuit, const Device& original, const
 #endif
     remap(d.physics_start,d.physics_count);
     local.nodes = int(v.size());
+#ifdef MIRCH_OSDI
+    if (d.osdi_binding) for (int& p : d.osdi_binding->flows) p = append(p);
+#endif
     if (d.branch>=0) d.branch = append(original.branch);
     if (d.control>=0) d.control = append(original.control);
+    if (d.physics)
+        for (auto& entry : d.physics->current_inputs) entry.second = append(entry.second);
     if (d.physics) resolve_physics_pins(d,d.physics->resolved_pins);
 
     if (d.kind == Kind::T) {
@@ -316,11 +339,33 @@ BiasPoint BiasSolution::read(size_t index) const {
         original.kind == Kind::T ? line_current.at(index) : 0);
     const auto& d = local.devices.front();
     bool bjt = d.kind == Kind::NPN || d.kind == Kind::PNP;
-    for (size_t j=0; j<pins.size(); ++j)
+    for (size_t j=0; j<pins.size(); ++j) {
+        if (original.physics && original.physics->behavior &&
+            (pins[j].starts_with("sense") || pins[j].starts_with("ref"))) continue;
         result.terminals.push_back({pins[j],local.names[j],v[j],s.f[j],s.q[j]});
+    }
+    if (original.physics) for (auto [port,branch] : original.physics->current_inputs)
+        result.fields.push_back({original.physics->model->ports.at(port).name.c_str(),x.at(branch),"A"});
+    if (junction_diode(d)) {
+        result.law = d.physics->model->id;
+        result.fields.push_back({"vj",v[d.physics_start],"V"});
+        // Pull charge on the differential state back to both terminals.
+        result.terminals[0].q = s.q[d.physics_start];
+        result.terminals[1].q = -s.q[d.physics_start];
+    }
     if (!d.physics_count)
         for (int j=int(pins.size()); j<local.nodes; ++j)
             result.internal.push_back({{},local.names[j],v[j],s.f[j],s.q[j]});
+#ifdef MIRCH_OSDI
+    if (d.osdi_binding) {
+        for (auto j : osdi_thermal_rows(d)) {
+            auto& pin = size_t(j) < pins.size() ? result.terminals.at(j) : result.internal.at(j-pins.size());
+            pin.thermal = true;
+        }
+        result.law = *d.model.osdi_module;
+        return result; // A descriptor need not contain even one voltage pair.
+    }
+#endif
     if (bjt || d.kind == Kind::NMOS || d.kind == Kind::PMOS) {
         try {
             // Report the same source-centered bias used by the BSIM4

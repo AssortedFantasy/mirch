@@ -26,29 +26,66 @@ RUNNERS = {
     "mul4": "pdk/multiplier.py",
     "mul8": "pdk/multiplier.py",
 }
+DEFAULTS = tuple(RUNNERS)
+# Explicit selection only. In particular, adding a large benchmark must
+# not turn a routine comparison or --full replay into a scaling run.
+RUNNERS.update({
+    "sram384": "asap7/bank.py",
+    "pss": "pss/check.py",
+    "stb": "stb/check.py",
+    "hetero": "hetero/check.py",
+})
+REFERENCED = {"intermod", "lna", "link", "tia", "ota", "sram", "sram384"}
 
 
 def add_options(parser):
     p = parser.add_argument_group("multi-device workflows")
     p.add_argument("--boss", nargs="*", metavar="CASE",
-                   help="run all design checks or select among " + ", ".join(RUNNERS))
+                   help="run standard design checks or select among " + ", ".join(RUNNERS))
     p.add_argument("--process", type=Path, help="trusted process directory including native OSDI modules")
     p.add_argument("--tl072", type=Path, help="path to TL072.301 for the TIA")
     p.add_argument("--full", action="store_true", help="use full SRAM and buck sweeps")
     p.add_argument("--jobs", type=int, help="worker count for the buck sweep")
     p.add_argument("--method", choices=("sdirk2", "bdf"), help="request a multiplier integrator")
     p.add_argument("--control", choices=multiplier.CONTROLS, help="multiplier step controls (default trial)")
+    p.add_argument("--max-wall", action="append", metavar="CASE=SECONDS",
+                   help="require a verified campaign to finish within a wall-time budget (repeatable)")
+
+
+def budgets(specs, names):
+    """Wall time includes reference generation and consumes the full campaign."""
+    limits = {}
+    for spec in specs or ():
+        name, _, value = spec.partition("=")
+        if name not in names or name in limits:
+            raise ValueError(f"--max-wall needs a unique selected case, got {name!r}")
+        try:
+            seconds = float(value)
+        except ValueError:
+            seconds = 0
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError(f"--max-wall needs positive finite seconds, got {spec!r}")
+        limits[name] = seconds
+    return limits
+
+
+def check_wall(case, seconds):
+    case["max_wall_s"] = seconds
+    if case["status"] == "pass" and case["wall_s"] > seconds:
+        case.update(status="slow", detail=f"wall time {case['wall_s']:.6g} s exceeds {seconds:g} s")
 
 
 def prerequisites(name, args, models):
     """Report unavailable inputs before launching a campaign or loading any module."""
     if name in ("lna", "tia") and not args.ngspice:
         yield "supply --ngspice with ngspice 47"
-    if args.ngspice and name not in ("mul4", "mul8", "buck") and not os.access(args.ngspice, os.X_OK):
+    if args.ngspice and name in REFERENCED and not os.access(args.ngspice, os.X_OK):
         yield f"missing executable {args.ngspice}"
     if name == "tia" and not args.tl072.is_file():
         yield f"supply --tl072 (missing {args.tl072})"
-    if name in ("mul4", "mul8", "sram", "ota"):
+    if name == "hetero" and not models.get("osdi"):
+        yield "build lacks osdi"
+    if name in ("mul4", "mul8", "sram", "sram384", "ota"):
         engine = "bsim4" if name == "ota" else "osdi"
         if not models.get(engine):
             yield f"build lacks {engine}"
@@ -57,7 +94,7 @@ def prerequisites(name, args, models):
         else:
             if name == "ota":
                 paths = [args.process / "cache/sky130/pr"]
-            elif name == "sram":
+            elif name in ("sram", "sram384"):
                 paths = [args.process / "asap7-corners" / f"process.{ext}" for ext in ("osdi", "lib")]
             else:
                 root = args.process / "fins"
@@ -76,17 +113,17 @@ def command(name, args, output):
             cmd += ["--method", args.method]
     elif name == "tia":
         cmd += ["--model", args.tl072, "--report", output]
-    elif name == "sram":
+    elif name in ("sram", "sram384"):
         cmd += ["--process", args.process / "asap7-corners", "--json"]
     elif name == "ota":
         cmd += ["--cache", args.process / "cache/sky130", "--adjoint"]
     elif name == "buck":
         cmd += ["--jobs", str(args.jobs), "--json"]
-    elif name == "link":
+    elif name in ("link", "stb", "pss", "hetero"):
         cmd += ["--json"]
     if args.full and name in ("buck", "sram"):
         cmd += ["--full"]
-    if args.ngspice and name not in ("mul4", "mul8", "buck"):
+    if args.ngspice and name in REFERENCED:
         cmd += ["--ngspice", args.ngspice]
     return list(map(str, cmd))
 
@@ -169,9 +206,13 @@ def run_case(name, args, build):
 
 
 def run(parser, args, build):
-    names = args.boss or list(RUNNERS)
+    names = args.boss or DEFAULTS
     if not set(names) <= RUNNERS.keys() or len(set(names)) != len(names):
         parser.error("select unique cases from " + ", ".join(RUNNERS))
+    try:
+        limits = budgets(args.max_wall, names)
+    except ValueError as e:
+        parser.error(str(e))
     if args.osdi:
         parser.error("use --process for the trusted CMG 107 process directory with --boss")
     if args.jobs is None:
@@ -191,6 +232,8 @@ def run(parser, args, build):
         print("Circuit    Verdict      Solved   Mirch s    Wall s    First problem", flush=True)
     for name in names:
         case = run_case(name, args, build)
+        if name in limits:
+            check_wall(case, limits[name])
         cases.append(case)
         if not args.json:
             count = solver = wall = "-"

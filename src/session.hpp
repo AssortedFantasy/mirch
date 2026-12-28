@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include "experiment_links.hpp"
 #include "input_files.hpp"
 #include "circuit.hpp"
@@ -7,6 +8,7 @@
 
 namespace mirch {
 namespace mi { struct Design; }
+class PreparedDeck;
 struct Sensitivity;
 struct Stability;
 
@@ -23,7 +25,11 @@ class Session {
     struct Data;
     std::unique_ptr<Data> data;
     string action = "fresh";
+    void open_native(const string&, bool);
 public:
+    // Re-elaborate a direction without re-reading a stream snapshot or
+    // retaining patches into the perturbed circuit.
+    PreparedDeck& parameter_deck(const string& path, bool legacy);
     Session();
     ~Session();
     // Requests are local to this case. Each is the body of a .measure line.
@@ -34,7 +40,7 @@ public:
     bool measure(const Circuit& circuit, Results& results, Stats& stats, bool generic = false);
     Stability stability(const Circuit&);
     bool measure_sensitivity(const Circuit& circuit, Sensitivity& result,
-                             bool compact_geometry = false,
+                             std::optional<bool> compact_geometry = {},
                              const ExperimentLinks* links = nullptr,
                              const CheckedEdit* edit = nullptr, bool delvto = false);
     // Both dialects share one most-recent source. Frozen loads never fall

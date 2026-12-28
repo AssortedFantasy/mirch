@@ -1,0 +1,158 @@
+# Periodic steady state in the time domain
+
+Use `mirch pss` on a transient experiment to solve for **one repeating
+cycle**. It uses the same devices, ICs, startup sources, tolerances and
+step limits. It replaces the experiment's measurements with periodic
+state summaries. For startup overshoot, load steps or recovery time, keep
+running the ordinary transient.
+
+```sh
+out/mirch pss examples/pss/pwm.cir --period 2u --probe out --wave
+out/mirch pss examples/power/buck.cir --period 2u --warmup 60u --probe out
+out/mirch pss tests/transient/ring.cir --rise a .9 --warmup 400p --probe a
+out/mirch pss examples/pss/tank.cir --rise tank 0 --warmup 16n --probe tank
+```
+
+* For a periodic drive, give a common period of all PULSE and SIN
+  sources. Warm up for an integer number of periods through the final
+  PWL knot. Later cycles use each PWL's constant tail. For example,
+  the feedback buck's last load ramp ends at 50.1 µs. Stopping warmup
+  at 50 µs would solve a different circuit. Without startup sources,
+  warmup defaults to zero.
+* For a free oscillator, specify a node and rising voltage level. The
+  warmup must capture two rising edges after the last PWL knot. These
+  seed the full state and period. Newton then solves for both, holding the
+  starting phase at this crossing. Choose a level crossed once in each
+  direction. The solver checks for a rising departure, substantial swing
+  through the level and one falling edge on the accepted samples.
+* Commands emit JSON. Use `solve` first. On success, `states` gives each
+  unknown's start and end, sampled min/max and a two-stage quadrature
+  mean in SI. `--probe NODE` also gives `mean_v` and `ripple_pp_v`.
+  Add `--wave` for accepted [time in s, voltage in V] pairs in
+  `wave_s_v`. Extrema can miss peaks between samples. Refine
+  `tran.maxstep`, `tran.rtol` and `tran.atol`. Checked experiments use
+  dimensioned quantities such as `--period 2us` and `--rise out 900mV`.
+
+## Which cycle returned?
+
+Write the time-domain flow as Φ. The Newton system is
+`(I − dΦ/dx) Δx = Φ(x) − x`. The autonomous case adds a column for
+`−dΦ/dlog(T)` and a row for the phase condition. Each trial runs the
+ordinary adaptive SDIRK2 solver. Replay the two accepted stages of each
+step on its frozen grid, propagating charge variations through the
+actual device Jacobians. This includes transistor gate charge, branch
+flux and the time-varying operating point of smooth behavioral equations.
+One factorization per stage serves every active tangent column.
+
+Two tests must pass at or below 1.
+
+* `scaled_residual` takes the larger of the endpoint gap and accumulated
+  stage increments, divided by each unknown's absolute and relative
+  tolerance at its cycle peak. The absolute current tolerance is
+  `atol / 1000`. Adding the unrounded increments protects slow modes
+  whose drift disappears in a subtraction of rounded endpoints.
+* `scaled_correction` checks the predicted state correction against those
+  same budgets, plus relative period correction against `rtol` for an
+  oscillator. In [the slow RC test](../tests/pss/check.py), the very
+  first cycle changes voltage by less than 1 nV. Its correct cycle
+  mean is half a volt.
+
+These tests measure closure of the numerical orbit. The integration
+error and time resolution remain separate. A periodic solution may be
+unstable or coexist with other solutions. Try a second starting state
+and twice the specified drive period. For driven circuits a positive
+`contracting_power` means that power of the computed cycle Jacobian
+had 1-norm below 0.99. The check tries powers of two through 65,536.
+Zero means unresolved, including autonomous cases where the phase is
+neutral. This local numerical check cannot establish global stability.
+
+## Periodic AC and folding of resistor noise
+
+```sh
+out/mirch pss examples/pss/mixer.cir --period 1u --probe out --pac Vsig 100k 2
+out/mirch pss examples/pss/mixer.cir --period 1u --probe out --pnoise Rn 100k 2
+out/mirch pss examples/power/buck.cir --period 2u --warmup 60u --probe out --pac Vline 5 1
+```
+
+`--pac SOURCE F K` injects a unit complex perturbation into an independent
+voltage or current source at F. The time convention is exp(+j2πFt).
+Each signed output frequency F + k/T for k in [−K,K] has a complex
+gain. Keep negative frequencies when comparing mixer phase. The signal
+is infinitesimal. The original large-signal drive is unchanged.
+
+`--pnoise RESISTOR F K` reports **one resistor's contribution** to
+the time-averaged one-sided voltage PSD at positive F. It folds
+independent input bands at F + k/T, including negative frequencies.
+The sum uses 4kBT/R times squared current-to-voltage gain for each
+band. Other devices' noise, oscillator phase noise and omitted sidebands
+are outside this result. PNoise requires a positive contraction check.
+The mixer has a sine LO with coefficients ±j/2, so K=0 misses nearly
+all its output noise. At 100 kHz K=2 gives 8.20598 × 10⁻¹⁸ V²/Hz
+from Rn, as predicted by 4kBT Rn × 0.5 / 1.01.
+
+All bands share the period multiplier z = exp(j2πFT). Solve
+`(zI − dΦ/dx) δx = b` for each forced response, with b the trajectory
+perturbation from zero initial perturbation. Combine its two-stage
+Fourier projection with those of the homogeneous columns. The step
+limit accounts for the highest requested frequency. Independently
+increase K and reduce maxstep to check truncation and quadrature.
+
+## Challenge the phase
+
+[A 10 mΩ resonator](../examples/pss/resonance.cir) is a counterexample
+to using closure as an accuracy certificate. Its loaded Q is 10,000.
+At resonance the reactances cancel, so the resistor sees unit complex
+gain. The default grid gave scaled closure below 10⁻⁸ and gain
+0.9999914 − 0.00284885j. A magnitude check can miss this error.
+The refined grid below gave 1.0000000003 − 0.00002920j.
+
+```sh
+out/mirch pss examples/pss/resonance.cir --period 62.83185307179586n \
+  --probe out --pac Vdrive 15915494.309189534 0 tran.maxstep=1.9p
+```
+
+With the [compact models](models.md) enabled, run
+`python3 bench/pss/compact.py --mirch out/mirch --json`.
+The checked [mixed buffer](../tests/mi_device/buffer.mi) exercises
+BSIM4 and BSIM-CMG together. At a 1 GHz clock, its 1 MHz carrier
+response was 0.599520 − 0.000251j V/V. Offsetting both pulse levels
+by ±1 mV gave a mean-output slope of 0.599530 V/V. This low-frequency
+consistency check shares the device equations.
+
+## Reproduce and challenge
+
+```sh
+python3 tools/test.py cli/pss
+python3 bench/pss/check.py --mirch out/mirch --json
+python3 tests/transient/ring.py out/mirch out/references/bin/ngspice-47 --report
+```
+
+Starting from `47fcc29`, one Linux x86-64 run with the first shooting solver
+took 5.32 s for nine cold processes including JSON consumption. Peak
+child RSS was 13,568 KiB. It ran on a shared host. Times are a single
+observation, with no speed guarantee.
+
+| Circuit | Measured result | Independent check |
+|---|---|---|
+| Ideal 500 kHz PWM | Two iterations, 1,130 accepted steps, 4.42 ms. Mean 4.80000005 V, ripple 6.548011 mV | Duty × input = 4.8 V. [Ideal LC arcs](../lab/periodic/README.md) give 6.548431 mV for instantaneous edges. The deck has 1 ps ramps. A 1,000-cycle transient took 117.5 ms and gave 6.548014 mV. |
+| Feedback buck | Three iterations after 60 µs warmup, 3.270503 V, 26.486 mV ripple | Mean inductor current matches load within 20 µA. Mean switch voltage matches output plus winding drop within 50 µV. The 5 Hz line gain is 0.00516130 V/V. Two ±50 mV line edits give 0.00516126 V/V. |
+| Synchronous MOS buck | Three iterations from DC, 4.852731 V, 6.026 mV ripple | Same two conservation checks with its own DCR and load. The floating gate's algebraic current jumps at slope changes. |
+| Three-stage CMOS ring | Three iterations, period 189.59910 ps | ngspice 47 at 20 fs, (rise 10 − rise 5)/5 = 189.59872 ps with explicit gate capacitors. |
+| Nonlinear LC tank | Four iterations, period 6.28712 ns, swing 2.30952 V | With μ = G√(L/C) = 0.1, weak damping gives period ≈ 2π√(LC)(1+μ²/16) and fundamental power balance gives swing ≈ 4/√3 V. |
+
+The startup length in the ideal comparison is fixed. It is not the
+minimum needed for every error target. The feedback circuit still pays
+for 30 real startup periods. Replacing both startup ramps with their
+final DC values failed the bias solve. Compressing the ramps to a few
+cycles also failed during shooting. Retain the original ramps and
+allow additional warmup when the initial orbit is too far away.
+
+The dense implementation supports up to 128 unknowns, 12 Newton trials
+and 8 million unknown-step pairs per orbit. The deck's `maxsteps`
+applies across warmup and all trials. PAC and PNoise allow 0–32 bands
+per side, with F at most 64/T. Use SDIRK2 and continuous device laws.
+Delayed lines, latched switches, moving storage, prebias, explicit
+behavioral time, jumping node voltages, some ideal algebraic constraints
+and delayed or damped SIN drives are unsupported. PULSE edges including
+the delay must fit within a cycle. Time derivatives across discontinuous
+device events and arbitrary oscillator phase noise remain open.

@@ -1,0 +1,13 @@
+* Driver and capacitive gate. Is 80 mW enough for the series resistor?
+Vdriver in 0 pulse(0 10 0 100n 100n 4.9u 10u)
+Rgate in gate 100
+Cgate gate 0 10n
+.tran to=30u rtol=1e-6 atol=1e-9
+.meas tran signed AVG i(Rgate) from=20u to=30u
+.meas tran stored AVG i(Cgate) from=20u to=30u
+.meas tran heat RMS i(Rgate) from=20u to=30u
+.meas tran swing PP v(gate) from=20u
+.meas tran drive FIND i(Rgate) WHEN v(gate)=7 rise=1 from=20u
+.meas tran slew DERIV v(gate) WHEN v(gate)=7 rise=1 from=20u
+.meas tran endgate FIND v(gate) AT=30u
+.end

@@ -60,7 +60,11 @@ void check_port(const Circuit& c, const Device& input, const Device& r,
     auto taps=[&](const auto& pins) { return std::find(pins.begin(),pins.end(),node)!=pins.end(); };
     for (const auto& d:c.devices) {
         if (&d==&input || &d==&r) continue;
-        if (taps(d.pin) || (d.physics && taps(d.physics->resolved_pins)))
+        if (taps(d.pin) ||
+#ifdef MIRCH_OSDI
+            (d.osdi_binding && taps(d.osdi_binding->pins)) ||
+#endif
+            (d.physics && taps(d.physics->resolved_pins)))
             throw Error("E_NOISE_SOURCE",d.name+" taps the series junction of "+r.name+" and "+input.name);
     }
     for (const auto& q:probes)
@@ -107,7 +111,7 @@ struct Sources {
             case Kind::C: case Kind::L: case Kind::G: case Kind::E:
             case Kind::F: case Kind::H: case Kind::K:
                 break; // ideal storage and noiseless controlled sources
-            case Kind::R:
+            case Kind::R: {
                 if (!mute.empty() && mute.erase(req.key(d.name))) break;
                 if (d.model.noiseless) break;
                 if (!(d.value > 0 && std::isfinite(d.value)))
@@ -116,11 +120,18 @@ struct Sources {
                     source=&d;
                     source_index=thermal.size();
                 }
-                thermal.push_back({d.pin[0], d.pin[1], 4*1.380649e-23L*report.resistor_kelvin/d.value});
+                if (d.model.basic().noise.kf) {
+                    biased = true;
+                    modeled.push_back(&d);
+                }
+                double kelvin = req.resistor_kelvin.value_or(d.model.basic().passive.celsius(c.opt.temp_c)+273.15);
+                if (kelvin != report.resistor_kelvin) report.local_kelvin.emplace_back(d.name, kelvin);
+                thermal.push_back({d.pin[0], d.pin[1], 4*1.380649e-23L*kelvin/d.value});
                 report.sources.push_back(d.name);
                 break;
+            }
             case Kind::D: case Kind::NMOS: case Kind::PMOS: case Kind::NPN: case Kind::PNP:
-            case Kind::Physics:
+            case Kind::OSDI: case Kind::Physics:
                 modeled.push_back(&d);
                 biased = true;
                 break;
@@ -128,6 +139,13 @@ struct Sources {
                 throw Error("E_NOISE_UNSUPPORTED", d.origin + " " + d.name +
                             " is unsupported in small-signal noise analysis");
             }
+        }
+        // A common local temperature still permits equilibrium integration.
+        if (!thermal.empty() && report.local_kelvin.size() == thermal.size() &&
+            std::all_of(report.local_kelvin.begin(), report.local_kelvin.end(),
+                        [&](const auto& item) { return item.second == report.local_kelvin.front().second; })) {
+            report.resistor_kelvin = report.local_kelvin.front().second;
+            report.local_kelvin.clear();
         }
         if (!mute.empty()) throw Error("E_NOISE", "Unknown resistor to mute " + *mute.begin());
         if (!input) throw Error("E_NOISE_INPUT", "Expected independent input V or I named " + req.input);
@@ -162,12 +180,18 @@ struct Sources {
         if (extra.empty()) return;
         std::unordered_set<string> names;
         for (const auto& name : report.sources) names.insert(req.key(name));
+        size_t index = 0;
         for (const auto& s : extra) {
+            // Built-in devices may also excite an internal KVL equation
+            // (e.g. 4kTR in series with a junction). Caller-supplied
+            // noise paths remain strictly node-to-node currents.
+            const int rows = req.model || index < req.injections.size() ? c.nodes : c.size();
+            ++index;
             if (!s.psd || s.name.empty() || !names.insert(req.key(s.name)).second || s.branches.empty())
                 throw Error("E_NOISE_SOURCE", "Incomplete or duplicate noise source " + s.name);
             for (const auto& b : s.branches)
-                if (b.positive < -1 || b.positive >= c.nodes || b.negative < -1 ||
-                    b.negative >= c.nodes || b.positive == b.negative ||
+                if (b.positive < -1 || b.positive >= rows || b.negative < -1 ||
+                    b.negative >= rows || b.positive == b.negative ||
                     (!b.weight_hz && !std::isfinite(std::abs(b.weight))))
                     throw Error("E_NOISE_SOURCE", s.name + " has an invalid current path");
             report.sources.push_back(s.name);
@@ -346,6 +370,7 @@ long double verify(const Circuit& c, double omega, const Query& q, const Vec& z,
             for (int i=0;i<d.bsim_count;++i) nonlinear(d.bsim_start+i);
 #endif
 #ifdef MIRCH_OSDI
+            if (d.osdi_binding) for (int k : d.osdi_binding->pins) nonlinear(k);
             for (int i=0;i<d.osdi_count;++i) nonlinear(d.osdi_start+i);
 #endif
         }
@@ -430,7 +455,9 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
 #endif
     NoiseReport report;
     Sources sources(c,req,report);
-    report.hz = req.hz.empty() ? Vec{c.opt.freq} : req.hz;
+    if (!req.hz.empty()) report.hz = req.hz;
+    else if (c.opt.band.count) report.hz = c.opt.band.frequencies();
+    else report.hz = {c.opt.freq};
     double last = 0;
     for (double f : report.hz) {
         if (!(f > last) || !std::isfinite(2*std::numbers::pi*f))
@@ -518,7 +545,8 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
         }
     }
     for (auto& trace : report.traces) integrate(trace,report.hz);
-    if (!req.sampled_only && report.hz.size()>1 && req.mute_resistors.empty() && sources.extra.empty())
+    if (!req.sampled_only && report.hz.size()>1 && req.mute_resistors.empty() &&
+        report.local_kelvin.empty() && sources.extra.empty())
         noise_contour(c,system,*sources.input,probes,report,stats);
     // Keep off-grid references out of the quadrature, cross spectra and
     // source laws. Their only role is to evaluate the signal gain.

@@ -50,9 +50,90 @@ parameter, including the reference temperature.
 
 The law keeps the exact exponential in reverse bias. Ngspice uses a
 continuation at strong reverse bias and adds a numerical shunt. The
-comparison uses forward conduction. Series resistance, avalanche, transit
-time, depletion capacitance and alternate temperature laws remain outside
-this subset. An explicit RTH selects the separate self-heating model.
+comparison uses forward conduction. An explicit RTH selects the separate
+self-heating model, where CJ0 retains its original constant-capacitance meaning.
+
+## Stored charge and breakdown
+
+Adding any of the following fields selects the isothermal `junction_diode`
+law. A checked instance can use
+`D(pad, 0, bv=5.1V, ibv=1mA, rs=10Ohm, tt=2ns, cjo=20pF)`.
+The device solves a local voltage **u** and terminal current **i**.
+
+```text
+V(p,n) = u + RS i
+i = I(u) + dQ(u)/dt
+Q(u) = integral from 0 to u of C(x) dx + TT I(u)
+C(x) = CJO (1 - x/VJ)^(-M)                  for x <= FC VJ
+```
+
+Above the join, capacitance follows its tangent. The two terminal currents
+are exactly opposite. AC uses the derivative of this same Q. The voltage
+drop includes displacement current. Native CJO (also CJ0) is in farads,
+VJ in volts, TT in seconds and RS in ohms. Defaults are zero except
+VJ = 1, M = FC = 0.5. Both M and FC must lie in [0, 0.95].
+
+BV adds an opposing exponential to the Shockley law. With
+b = NBV kT/q the added term is proportional to
+`exp(-(BV+u)/b) - exp(-BV/b)`. Its coefficient sets I(−BV) = −IBV,
+including leakage, while I(0) stays zero. IBV defaults to 1 mA and
+must exceed the reverse leakage there. NBV defaults to N. This smooth
+law differs from the piecewise ngspice reverse continuation. BV cards
+use the net-current shot approximation and omit avalanche excess noise.
+A nonzero RS adds an independent thermal voltage PSD of 4 kT RS.
+
+Temperature adjusts CJO and VJ with the level 1 silicon junction law.
+TRS (alias TRS1) and TRS2 multiply RS by 1 + TRS ΔT + TRS2 ΔT².
+TTT1 and TTT2 do the same for TT. BV changes by −TCV ΔT, with ΔT
+measured from TNOM in kelvin. All five coefficients default to zero.
+The checked syntax uses `trs` and `cjo` for the aliased names.
+Use DC or prebias to initialize storage. The model does not include
+soft recovery, sidewalls, high injection or self-heating.
+
+### What actually changed in the circuit?
+
+The [electrical checks](dynamics.py) extend the original diode suite at
+base revision `47fcc29`. Add `--ngspice` for the external comparisons.
+Add `--buck` for three cycles of the existing [buck](../../examples/power/buck.cir)
+with a synthetic catch diode. Replay the individual fixtures directly.
+
+```sh
+out/mirch bias tests/diode/zener.cir D1 --json
+out/mirch tests/diode/recovery.cir
+out/mirch sensitivity tests/diode/photodiode.cir --json
+python3 tests/diode/check.py out/mirch --buck --ngspice out/references/bin/ngspice-47
+```
+
+- A 9 V supply and a 390 Ω ballast put the [5.1 V clamp](zener.cir)
+  at 5.1786262 V at 27 °C. The test substitutes the solved current
+  into the inverse junction law at −40, 27, 85 and 125 °C. At 125 °C
+  Mirch gives 5.19763373 V and ngspice-47 gives 5.19805619 V.
+  Reverse leakage there is appreciable. Ngspice iteratively matches
+  an offset breakdown knee. Mirch enforces the specified current at
+  precisely −BV. Neither law predicts avalanche multiplication noise.
+- The [recovery fixture](recovery.cir) reverses a 50 Ω drive from +1 V
+  to −1 V in 500 ps. The current is already negative while the diode
+  voltage is still positive. SDIRK2 and BDF both give a 30.3293 mA
+  peak and 21.359 pC returned between 2.5 and 10 ns, within 0.001%
+  of the independent ngspice supply-current integral. For TT alone,
+  solving TT dJ/dt + J = drive for the conduction current J gives
+  0.47430782 V at 3.5 ns. The check differentiates this closed form
+  by complex step. Driving beyond charge exhaustion needs a real
+  reverse path such as depletion charge or breakdown.
+- The [photodiode TIA](photodiode.cir) has 100 V/V gain, 100 kΩ
+  feedback, and 150 fF feedback capacitance. After finding the dark
+  bias, the expected transfer follows by placing the junction admittance
+  in series with RS. A 1 µA phasor gives −26.3651 + j43.2927 mV at
+  10 MHz. The test also checks the AC derivative with respect to CJO.
+- A driven ramp crosses FC, testing the integrated terminal current
+  against the analytic charge change. With M = 0, HB must reproduce
+  a [separate capacitor](../rf/diode.cir) through the second harmonic.
+  At equilibrium with N = 1 and BV absent, total short-circuit noise
+  must equal 4 kT Re(Y), including both the junction and the contact.
+- The converter reaches 0.668243 V (SDIRK2) and 0.668251 V (BDF)
+  at 6 µs, with reverse peaks of 2.28571 A and 2.28532 A respectively.
+  This is a startup consistency test. A fitted device and measured
+  waveforms would be needed to infer hardware switching loss.
 
 ## Independent checks
 

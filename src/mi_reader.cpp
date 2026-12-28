@@ -1,6 +1,8 @@
 #include "error.hpp"
 #include "mi_ast.hpp"
 #include "model_library.hpp"
+#include "mi_spice.hpp"
+#include "deck_source.hpp"
 
 #include <algorithm>
 #include <array>
@@ -323,7 +325,14 @@ struct Reader {
         // arguments, even if a library exports a cell named v or i.
         const bool probe = (value.text.ends_with(".v") || value.text.ends_with(".i")) &&
                            !value.args.empty() && value.args.front().key.empty();
-        if (call && !analysis && !observations.contains(value.text) && !probe) {
+        // Keep existing same-named components legal. Their first argument
+        // cannot be an observation of a trajectory.
+        const bool reduction = (value.text == "avg" || value.text == "rms" ||
+                                value.text == "pp" || value.text == "deriv") &&
+            !value.args.empty() && value.args.front().key.empty() &&
+            value.args.front().expr.kind == Kind::Call &&
+            (value.args.front().expr.text.ends_with(".v") || value.args.front().expr.text.ends_with(".i"));
+        if (call && !analysis && !observations.contains(value.text) && !probe && !reduction) {
             body.instances.push_back({id.text,count,value.text,std::move(value.args),id.source,array});
         } else {
             if (array) syntax(id.source, "only circuit instances can be arrays");
@@ -346,7 +355,8 @@ struct Reader {
         }
         // Preserve lexical paths for symlink replacement and nested includes.
         string resolved = file.string();
-        if (components) {
+        if (components && peek().text != "section" && peek().text != "units" &&
+            peek().text != "scale" && !take("spice")) {
             for (const auto& previous : program.imports.components)
                 if (alias.text == previous.name)
                     throw Error("E_DUPLICATE", alias.source.location() + " repeated component namespace " +
@@ -366,7 +376,31 @@ struct Reader {
                             (alias.text == previous.name ? "namespace " + alias.text : "path " + resolved) +
                             ", first declared at " + previous.source.location());
         }
-        program.imports.models.push_back({alias.text, resolved, alias.source, {}, section, section});
+        auto& item = program.imports.models.emplace_back(
+            ModelImport{alias.text, resolved, alias.source, {}, section, section, components, !components && take("strict")});
+        if (!components) return;
+        auto unit = [&] {
+            auto token = peek();
+            if (token.type != Token::Number) error("expected a unit such as 1um or 1");
+            auto q = parse_quantity(token.text);
+            if (!(q.value > 0)) error("expected a positive scale");
+            ++pos;
+            return string(token.text);
+        };
+        if (take("units")) {
+            expect("(");
+            do {
+                auto key = name();
+                expect("=");
+                if (!item.units.emplace(input::lower(key.text), unit()).second)
+                    throw Error("E_DUPLICATE", key.source.location() + " repeated unit " + key.text);
+            } while (take(","));
+            expect(")");
+        }
+        if (take("scale")) {
+            item.scale = unit();
+            require(parse_quantity(item.scale), length_dim, "SPICE geometry scale");
+        }
     }
 
     void block(Block& body, Context context) {
@@ -558,6 +592,31 @@ void select_sections(Program& program, const Overrides& set) {
 }
 } // namespace
 
+// Ordinary products and sums have exact checked partials. Use them
+// only after the native expression evaluator has accepted the value.
+// Never return a partial derivative of an unsupported function.
+Partials spice_partials(const Expr& e, const ScalarLookup& lookup) {
+    Reader reader(e.source.file, e.text, e.source.line);
+    Expr root = reader.expression();
+    if (reader.peek().type != Token::End)
+        throw Error("E_SENSITIVITY", "unsupported SPICE derivative " + e.text);
+    auto convert = [&](auto& self, Expr& expr) -> void {
+        if (expr.kind == Kind::Literal) {
+            char number[64];
+            auto [end, ec] = std::to_chars(number, number + sizeof number, input::literal(expr.text, false));
+            if (ec != std::errc()) throw Error("E_NUMBER", "cannot format " + expr.text);
+            expr.text.assign(number,end);
+        } else if (expr.kind == Kind::Name) expr.text = input::lower(expr.text);
+        else if (expr.kind == Kind::Unary || (expr.kind == Kind::Binary && expr.text != "^"))
+            for (auto& arg : expr.args) self(self, arg.expr);
+        else throw Error("E_SENSITIVITY", "unsupported SPICE derivative " + e.text);
+    };
+    convert(convert,root);
+    Partials result;
+    evaluate(root,[&](const Name& n){ return Quantity{lookup(n.text),scalar_dim}; },&result);
+    return result;
+}
+
 bool Imports::unchanged() const {
     try {
         std::set<const ComponentLibrary*> seen;
@@ -582,9 +641,9 @@ Program parse_live_program(const string& path, std::string_view contents, const 
                            const Imports& previous, const Overrides& set) {
     auto program = read_sources(path, contents, experiment, previous, false);
     select_sections(program, set);
-    std::map<std::pair<string,string>, std::shared_ptr<const ModelLibrary>> loaded;
+    std::map<std::tuple<string,string,bool,bool>, std::shared_ptr<const ModelLibrary>> loaded;
     for (auto& item : program.imports.models) {
-        auto& shared = loaded[{item.path, item.section}];
+        auto& shared = loaded[{item.path, item.section, item.wrappers, item.strict}];
         if (shared) {
             item.library = shared;
             continue;
@@ -592,19 +651,25 @@ Program parse_live_program(const string& path, std::string_view contents, const 
         // The namespace and declaration location belong to the new program.
         // Only the immutable library and its own source records are shared.
         auto old = std::find_if(previous.models.begin(), previous.models.end(), [&](const ModelImport& m) {
-            return m.path == item.path && m.section == item.section;
+            return m.path == item.path && m.section == item.section && m.wrappers == item.wrappers &&
+                   m.strict == item.strict;
         });
-        if (old != previous.models.end() && old->library && old->library->unchanged()) {
+        if (old != previous.models.end() && old->library && old->library->same_sample() &&
+            old->library->unchanged()) {
             shared = old->library;
         } else {
             try {
-                shared = std::make_shared<const ModelLibrary>(item.path, item.section);
+                shared = std::make_shared<const ModelLibrary>(item.path, item.section,
+                    item.wrappers ? ModelLibrary::Mode::Components :
+                    item.strict ? ModelLibrary::Mode::Models : ModelLibrary::Mode::Mixed);
             } catch (const Error& e) {
-                throw Error(e.code, item.source.location() + " importing models " + item.name + " " + e.what());
+                throw Error(e.code, item.source.location() + (item.wrappers ? " importing components " :
+                            " importing models ") + item.name + " " + e.what());
             }
         }
         item.library = shared;
     }
+    for (auto& item : program.imports.models) if (item.wrappers) index_wrappers(item);
     return program;
 }
 
@@ -620,12 +685,14 @@ Program parse_program(const string& path, std::string_view contents, const strin
         auto& item = program.imports.models[i];
         const auto& old = models[i];
         if (!old.library || old.name != item.name || old.path != item.path ||
-            old.declared_section != item.declared_section)
+            old.declared_section != item.declared_section || old.wrappers != item.wrappers ||
+            old.strict != item.strict)
             throw Error("E_SNAPSHOT", item.source.location() + " changed model import " + item.name);
         // Two namespaces can swap sections of the same path. Reuse the
         // exact section and its own includes if either captured it.
         auto match = std::find_if(models.begin(), models.end(), [&](const ModelImport& m) {
-            return m.path == item.path && m.section == item.section && m.library;
+            return m.path == item.path && m.section == item.section && m.wrappers == item.wrappers &&
+                   m.strict == item.strict && m.library && m.library->same_sample();
         });
         if (match != models.end()) {
             item.library = match->library;
@@ -638,6 +705,7 @@ Program parse_program(const string& path, std::string_view contents, const strin
                         item.section + " " + e.what());
         }
     }
+    for (auto& item : program.imports.models) if (item.wrappers) index_wrappers(item);
     return program;
 }
 

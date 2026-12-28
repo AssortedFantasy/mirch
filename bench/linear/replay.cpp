@@ -181,7 +181,7 @@ using Clock = std::chrono::steady_clock;
 long long elapsed(Clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
 }
-struct Profile {
+struct ReplayProfile {
     long long analysis = 0, factor = 0, refactor = 0, apply = 0;
     int builds = 0, changed = 0, misses = 0;
     size_t fill = 0;
@@ -191,13 +191,13 @@ struct Profile {
 
 template<class Backend>
 struct Timed : Backend {
-    Profile metrics;
+    ReplayProfile metrics;
     bool profile_calls = false;
-    void factor(Matrix& a, Stats& stats) {
+    void factor(Matrix& a, Stats& stats, auto... options) {
         ++metrics.builds;
-        if (!profile_calls) return Backend::factor(a,stats);
+        if (!profile_calls) return Backend::factor(a,stats,options...);
         auto start = Clock::now();
-        try { Backend::factor(a,stats); }
+        try { Backend::factor(a,stats,options...); }
         catch (...) {
             // KLU analysis time also includes attempts ending in a singularity.
             metrics.factor += elapsed(start);

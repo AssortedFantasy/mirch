@@ -1,0 +1,10 @@
+components fab from "devices.lib" section typical units(total=1m, fingers=1)
+net out, ref, gate
+drive = V(gate, 0, 1V)
+measure = V(out, 0, 1V)
+reference = V(ref, 0, 1V)
+dut = fab.switch_dut(d=out, g=gate, s=0, b=0, total=1.6um, fingers=2)
+sibling = fab.switch_dut(d=ref, g=gate, s=0, b=0)
+dc = op()
+id = dc.i(measure.p)
+reference_id = dc.i(reference.p)

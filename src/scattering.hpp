@@ -21,6 +21,6 @@ struct WaveNetwork {
 // receiving port then incident port. Positive real power references only.
 vector<vector<Phasor>> scattering(Circuit&, const vector<WavePort>&, const Vec& hz, Stats&,
                                   bool generic = false, const vector<WaveNetwork>& networks = {});
-int ports_cli(int argc, char** argv, string library);
+int ports_cli(int argc, char** argv, string& module);
 
 } // namespace mirch

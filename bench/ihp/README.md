@@ -21,7 +21,7 @@ The solver only needs the OSDI header from ngspice.
 make -j4 osdi NGSOURCE="$NGSOURCE"
 python3 bench/ihp/build.py out/ihp-pdk out/openvaf.tgz out/ihp-models --fetch
 python3 tools/pdk.py init sg13g2 out/ihp-tt --cache out/ihp-pdk
-out/mirch-osdi --osdi out/ihp-models/psp103.osdi run out/ihp-tt/inverter.mi
+out/mirch --osdi out/ihp-models/psp103.osdi run out/ihp-tt/inverter.mi
 ```
 
 With a checkout of [IHP-Open-PDK at e73adb4](https://github.com/IHP-GmbH/IHP-Open-PDK/tree/e73adb4045731ddec21634146d536380057f6a26/ihp-sg13g2/libs.tech),
@@ -30,8 +30,49 @@ replace `out/ihp-pdk` with its root and omit `--fetch`. The
 Verilog-A inputs, the compiler and both generic x86-64 modules. It
 preserves existing files and rejects conflicting output. Only load a
 trusted local module. The CLI loads native code before it can check the
-descriptor. Mirch takes one OSDI library per process. The additional
-`psp103_nqs.osdi` lets ngspice read unused RF cards during comparison.
+descriptor. Repeat `--osdi` to load both trusted modules for the
+original library, which also declares RF cards.
+
+## Select the original wrapper's diffusion geometry
+
+The [native wrapper check](choices.py) passes the unmodified
+`cornerMOSlv.lib` and two `X` calls to both simulators. It verifies the
+pinned files and modules before loading either. Supply an OSDI-enabled
+ngspice 47 as the last argument.
+
+```sh
+python3 bench/ihp/choices.py out/mirch out/ihp-pdk/ihp-sg13g2/libs.tech \
+    out/ihp-models "$NGSPICE"
+```
+
+At base `47fcc29` the native reader rejected `.if`. With
+[instance selection](../../docs/hierarchy.md#select-a-circuit-at-elaboration)
+and N-device binding, a 1.2 µm by 350 nm NMOS at 27 °C and
+`Vgs = Vds = 1 V` selected three distinct branches. For one finger
+the 0.34 µm source and drain end contacts each occupy 0.408 µm².
+For two fingers the source still occupies 0.408 µm², while the shared
+drain occupies 0.6 × 0.38 = 0.228 µm². Supplying extracted junction
+areas and perimeters bypasses both formulas.
+
+| TT case | Drain supply current (µA) | Imaginary current at 1 GHz (µA) |
+| --- | ---: | ---: |
+| 1 finger | −227.964683 | −7.376669 |
+| 2 fingers | −220.061793 | −5.752385 |
+| 3 fingers | −217.208946 | −6.044480 |
+| 4 fingers | −217.423098 | −5.717895 |
+| 2 fingers, supplied junctions | −220.061793 | −5.860635 |
+
+The drain has a 1 V AC drive. The two-finger cases differ by only
+3 × 10⁻¹⁸ A at DC but separate by 108 nA in quadrature. Testing DC alone
+could miss a stale diffusion area. The largest discrepancy against
+ngspice 47 across the two columns was below 5 × 10⁻¹⁹ A. Both hosts
+use the same compact equations. The independent checks are the contact
+counts, areas, perimeters, selected file lines and unchanged sibling.
+
+The script also checks `mos_tt_stat` seeds 1, 2 and 1. Equal siblings
+shared the process variation and returned to their first current
+exactly. This tests replay and sharing, without establishing a process
+distribution, local mismatch model, RF behavior or agreement with silicon.
 
 ## Change the geometry
 
@@ -58,8 +99,8 @@ with Path("out/ihp-nfet.cir").open("x") as deck:
     print(f"M1 d g 0 0 {name} {fields}", file=deck)
     print(".op\n.measure drain_supply i(Vd)", file=deck)
 PY
-out/mirch-osdi --osdi out/ihp-models/psp103.osdi run out/ihp-nfet.cir
-out/mirch-osdi --osdi out/ihp-models/psp103.osdi --inspect out/ihp-nfet.cir
+out/mirch --osdi out/ihp-models/psp103.osdi run out/ihp-nfet.cir
+out/mirch --osdi out/ihp-models/psp103.osdi --inspect out/ihp-nfet.cir
 ```
 
 This supply reports about −177.601 µA at 27 °C. Reuse the card once
@@ -77,7 +118,7 @@ Run with an ngspice 47 executable built with OSDI. Add `--report` for
 full-precision JSON lines.
 
 ```sh
-python3 bench/ihp/check.py out/mirch-osdi out/ihp-pdk/ihp-sg13g2/libs.tech \
+python3 bench/ihp/check.py out/mirch out/ihp-pdk/ihp-sg13g2/libs.tech \
     out/ihp-models "$NGSPICE"
 ```
 

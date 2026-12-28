@@ -1,6 +1,8 @@
 #pragma once
 #include "mi.hpp"
+#include "prepared.hpp"
 
+#include <cstdint>
 #include <unordered_map>
 
 namespace mirch {
@@ -14,6 +16,9 @@ struct InputSpec {
     InputVisitor visit; // optional source inspection during binding
     Overrides overrides;
     vector<string> asks;
+    std::optional<std::uint64_t> seed;
+
+    void set_seed(std::string_view);
 
     // Consume a common option at i (including its operand), or return false.
     bool option(int argc, char** argv, int& i);
@@ -28,6 +33,11 @@ class BoundCase {
     std::unique_ptr<mi::Design> owned_;
     mi::Design* design_ = nullptr;
     Circuit native_;
+    // Native parameter differentiation needs a frozen source after the
+    // nominal circuit has been prepared and recorded.
+    std::unique_ptr<PreparedDeck> retained_;
+    PreparedDeck* rebind_ = nullptr;
+    ParameterProbe parameter_;
     Circuit* borrowed_ = nullptr;
     // Native decks do not carry name maps after binding. Build them only
     // on demand, so long watch lists and per-device edits stay linear.
@@ -36,6 +46,8 @@ public:
     explicit BoundCase(const InputSpec&, Session* = nullptr, const string& wrt = {});
     Circuit& circuit();
     const Circuit& circuit() const;
+    PreparedDeck* parameter_deck() const { return rebind_; }
+    const ParameterProbe& parameter() const { return parameter_; }
     bool typed() const { return design_ != nullptr; }
     const mi::Design* design() const { return design_; }
 

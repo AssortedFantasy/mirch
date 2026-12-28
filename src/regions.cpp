@@ -42,6 +42,7 @@ void unknowns(const Circuit& c, const Device& d, F visit) {
         for (int i : d.windings) visit(c.devices[i].branch);
     for (int p : d.pin) if (p >= 0) visit(p);
     if (d.physics) for (int p : d.physics->extra_pins) if (p >= 0) visit(p);
+    if (d.physics) for (auto entry : d.physics->current_inputs) visit(entry.second);
     if (d.branch >= 0) visit(d.branch);
     if (d.control >= 0) visit(d.control);
     for (int j=0; j<d.physics_count; ++j) visit(d.physics_start+j);
@@ -49,6 +50,10 @@ void unknowns(const Circuit& c, const Device& d, F visit) {
     for (int j=0; j<d.bsim_count; ++j) visit(d.bsim_start+j);
 #endif
 #ifdef MIRCH_OSDI
+    if (d.osdi_binding) {
+        for (int p : d.osdi_binding->pins) if (p >= 0) visit(p);
+        for (int p : d.osdi_binding->flows) visit(p);
+    }
     for (int j=0; j<d.osdi_count; ++j) visit(d.osdi_start+j);
 #endif
 }
@@ -60,6 +65,8 @@ void accumulate(RunStats& total, const Stats& s, int width) {
     total.rejected += s.rejected;
     total.newton += s.newton;
     total.dc_shunts += s.dc_shunts;
+    total.dc_supply_steps += s.dc_supply_steps;
+    total.dc_relaxations += s.dc_relaxations;
     total.solves += s.solves;
     total.factors += s.factors;
     total.factor_columns += s.factor_columns;
@@ -170,12 +177,18 @@ bool independent(const Circuit& c, const Evaluate& evaluate, Results& out, RunSt
                 auto copy = std::make_shared<PhysicsDeviceData>(*d.physics);
                 for (int& p : copy->resolved_pins) p = map(p);
                 for (int& p : copy->extra_pins) p = map(p);
+                for (auto& entry : copy->current_inputs) entry.second = map(entry.second);
                 d.physics = std::move(copy);
             }
 #ifdef MIRCH_BSIM4
             if (d.bsim_count) d.bsim_start = map(d.bsim_start);
 #endif
 #ifdef MIRCH_OSDI
+            if (d.osdi_binding) {
+                d.osdi_binding = std::make_shared<OsdiBinding>(*d.osdi_binding);
+                for (int& p : d.osdi_binding->pins) p = map(p);
+                for (int& p : d.osdi_binding->flows) p = map(p);
+            }
             if (d.osdi_count) d.osdi_start = map(d.osdi_start);
 #endif
         }, other);
@@ -211,6 +224,8 @@ bool independent(const Circuit& c, const Evaluate& evaluate, Results& out, RunSt
         });
         Stats work;
         auto results = solve(work);
+        total.neutral_stack.insert(total.neutral_stack.end(),
+                                   work.neutral_stack.begin(),work.neutral_stack.end());
         size_t j = 0;
         probes.each(group,[&](int leg) {
             const int i = leg/2;
@@ -233,8 +248,9 @@ bool independent(const Circuit& c, const Evaluate& evaluate, Results& out, RunSt
                 // than the requested difference. Retry at the affected
                 // probes' own scale.
                 double magnitude = std::abs(out[i].value);
-                if ((method == "sdirk2" && std::abs(first) > magnitude) ||
-                    (work.method == "sdirk2" && std::abs(r.value) > magnitude)) {
+                auto sampled = [](const string& m){ return m == "sdirk2" || m == "bdf"; };
+                if ((sampled(method) && std::abs(first) > magnitude) ||
+                    (sampled(work.method) && std::abs(r.value) > magnitude)) {
                     const auto& q = c.queries[i];
                     int a = sets.root(q.index), b = sets.root(q.negative);
                     retry[std::minmax(a,b)].push_back(i);

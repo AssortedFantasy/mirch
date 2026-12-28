@@ -36,6 +36,64 @@ damping only guides branch selection. It supplies no switching time,
 stability or uniqueness evidence. Report an unresolved failure and the
 preceding points if the physical solve still fails.
 
+## Two-source characteristic curves
+
+```sh
+out/mirch run tests/dc/family.cir
+python3 tests/dc/sweep.py out/mirch
+# Optional cross-check with the pinned ngspice build
+python3 tests/dc/sweep.py out/mirch out/references/bin/ngspice-47
+```
+
+At `47fcc29`, [this tied-gate pair](family.cir) stopped at the second
+source with `E_SYNTAX`. Its 200 Ω resistor lets one transistor drive the
+other backwards. For gate voltage g, shared source s and drain d, set
+`Q(x) = max(g − 0.45 − x, 0)²`. Then
+`I(d,s) = 0.0005 (Q(s) − Q(d)) (1 + 0.04 |d − s|)` in amperes.
+Bisect `s = 200 (I(d,s) + I(1.2,s))` between 0 and 1.2 V.
+At g = 1.2 V and d = 0 V the test drain carries −33.03725 µA.
+
+All 175 points used 174 warm starts. The largest source error against
+bisection was 0.24 pV or less, and both channel currents agreed within
+0.14 fA. The test also solves all 175 independent `.op` cases in reverse
+order. Against ngspice 47 the largest current difference was 12.3 fA
+or less. Its Level 1 includes junction leakage absent from these channel
+equations. Silicon behavior remains untested.
+
+The solver checks every physical Jacobian and residual while retaining
+the linear solver and any compiled plan across the grid. The plan reloads
+both source values before each solve. Compared with rebuilding each point, the
+175-point family needed 245 factorizations instead of 415 for the same
+489 Newton iterations. The [behavioral source tests](sweep.py) check
+both extremes. With 45 settings and a fixed gain, one factor suffices.
+Replacing the gain with a quadratic response changes the derivatives, and
+the run used 50 factorizations for 135 iterations. A changing device
+bias can still require new work at every point.
+
+For an end-to-end comparison, pass [the timing script](../../bench/verify/dc_grid.py)
+a baseline that rebuilds at each point and a candidate that reuses the plan, built with the same options.
+
+```sh
+python3 bench/verify/dc_grid.py out/before-cache out/mirch --repeat 9
+```
+
+The script substitutes two compiled EKV transistors. It includes deck
+generation, a fresh process, JSON decoding and a source-node KCL check.
+Median elapsed times from nine alternating pairs on one shared Linux host
+were 13.86 → 4.63 ms for one grid, 150.93 → 34.25 ms for 13 grids changing
+the reference bias, and 26.28 → 7.54 ms for two grids adding a 10 kΩ
+leak. Every measured value matched exactly. No solve failed, the worst
+imbalance was 4.0 fA and the peak child RSS across both builds was
+18,112 KiB. These times include warm file caches. The EKV check tests
+numerical agreement and KCL. A shared device-law error could pass both.
+
+A second case adds a series offset to the latch above. Sweep the drive
+from 0 to 1.6 V at offsets of 0, 0.3, 0.6 and 0.9 V. Every row ends
+high. Continuing down the first column retains q = 0.4165196372 V at
+the final row start, where a cold solve finds the 0.9 V saddle.
+The [grid contract](../../docs/native.md#dc-source-sweeps) matters
+even when every point converges.
+
 ## Large common modes and linear voltage swings
 
 A 2 V cap on every node update used to make a 1 kV divider tap
@@ -232,7 +290,7 @@ that preserves the original Newton acceptance limits.
 A NAND with both inputs low has a high output. Its internal series nMOS
 node has no unique DC voltage in the ideal level-1 model. Any value
 keeping both devices strictly off gives the same zero terminal currents.
-For measured DC only, try the highest known potential for such an nMOS
+To identify these free nodes, try the highest known potential for such an nMOS
 stack, or the lowest for a pMOS stack. Each free node must touch at least
 two channels of one polarity, drive no gate and have no other DC load.
 Check strict cutoff on every incident channel, structural grounding
@@ -246,6 +304,10 @@ depend on a free voltage have status `undetermined_dc` without a value.
 The witness is private to the proof. It cannot seed a transient, small
 signal analysis, sensitivity or device bias readout. Supply a physical
 leakage path or initial charge where that freedom matters.
+
+For ordinary transient startup, once the same cutoff proof succeeds,
+Mirch can solve the [initial charge equations](../stack_start/README.md)
+for these free nodes. It never uses the DC witness as the initial voltage.
 
 Run `python3 tests/dc/stacks.py out/mirch` for all 256 input pairs on
 the [4×4 Wallace multiplier](../../bench/logic/adder.py) with its loads
@@ -275,6 +337,26 @@ The original unshunted Jacobian must still be solvable, including at a
 zero-current solution. Multiple operating points can exist. A continuation
 path gives no guarantee about which one a power-up sequence will reach.
 See [compact-model cases](../../models/mixed/README.md) for larger failures.
+
+When the temporary shunts and isolated-input ramp both stall, the
+solver can ramp independent current and voltage sources together. Each
+intermediate point penalizes motion from the last accepted trial by
+g × (v − v_previous), with g = 1 mS × (1 − fraction)⁴. Failed trials
+halve the increment. The final trial uses the original sources and no
+penalty. The 32-attempt limit keeps a stalled solve bounded. The counts
+in `stats.dc_supply_steps` and `stats.dc_relaxations` describe attempted
+stages. These are artificial convergence aids, with no physical timing.
+
+The [eight-transistor unity-gain amplifier](../stack_start/ota.cir)
+failed at the first 1 mS shunt on `47fcc29`, with 242.995 µA residual
+at the tail. The fallback returns 0.989979687105 V for a 0.99 V input.
+ngspice 47 gives 0.989979687099 V with reltol=1e−8, abstol=1e−16 and
+vntol=1e−11. Explicitly set every W and L when comparing. The simulators'
+default dimensions can differ. The [regression](../stack_start/check.py)
+independently evaluates the level-1 current equations at all six biases
+and checks branch balance below 1 pA for five reference-current and load
+combinations. The tail transistor can leave saturation, invalidating an
+ideal mirror assumption. Run `python3 tests/stack_start/check.py out/mirch`.
 
 ## Exploratory process timing
 

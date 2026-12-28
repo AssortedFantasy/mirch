@@ -47,7 +47,7 @@ python3 bench/pdk/multiplier.py tran --width 2 --controls trial \
 Reports and emitted decks require new filenames. Keep them outside Git.
 Use `--width 3` for an intermediate topology. Use `--timeout` to change
 the 600 s limit per child process. On builds with selectable integration,
-`--method bdf` or `--method sdirk2` requests that method in each transient
+`--method bdf`, `--method trap` or `--method sdirk2` requests that method in each transient
 deck and checks it in the returned statistics. Omit it to test the build
 default, including on older executables.
 
@@ -63,6 +63,42 @@ python3 bench/pdk/multiplier.py tran --width 8 --power-up --controls trial \
     --ngspice "$NGSPICE" --cache "$work/models" --report "$run/ramp8.jsonl"
 ```
 
+
+## Supply lead
+
+`--bondwire` feeds every cell through one series 0.1 Ω resistor and
+100 pH winding from Vdd. The control sources still have ideal drives.
+Both simulators receive the same RL section. This is a sensitivity
+experiment with illustrative values, without an extracted package model.
+
+```sh
+python3 bench/pdk/multiplier.py tran --bondwire --method bdf --controls trial fine \
+    --report "$run/lead.jsonl"
+python3 bench/pdk/multiplier.py tran --bondwire --method bdf --controls trial \
+    --power-up --ngspice "$NGSPICE" --cache "$work/models" --report "$run/ramp-lead.jsonl"
+```
+
+The 4×4 TT launch produced 105 → 120. From base `47fcc29` the
+[adaptive order controller](../../tests/bdf/README.md#inductors-and-trapezoidal-integration)
+reduced equilibrium-start trial steps from 92,732 to 18,307. Fine took
+24,632. Both reached order five with three temporary reductions.
+Trial and fine differed by at most 0.0021 fs on bit times and 0.0022 aC
+on charge. This is a grid-sensitivity check on the same model.
+
+On power-up, trial reached the last band at 711.863 ps and drew
+42.61984 fC over the measurement window. Against the 0.25 ps Gear grid,
+maximum differences were 2.80 fs for bit times, 2.28 µV for extrema,
+0.313 µV for samples and 0.183 aC for signed charge. Halving Gear's own
+grid moved the last bit time by 9.13 fs. On one logical CPU under
+concurrent load, trial took 60.4 s (38,707 steps) versus 23.8 s for fine
+Gear. The three launches together took 95.1 s and the largest child
+used 25 MiB. These observations do not demonstrate a speed advantage.
+
+On the [BSIM4 chain with an RL lead](../../tests/bdf/README.md#automatic-selection),
+raising only `maxsteps` to 200,000 allowed BDF to complete in 56,325
+steps versus 4,454 for SDIRK2. A diagnostic run with the winding guard
+disabled still took 20,861 steps. The feedback checks can see return
+paths through a supply that is no longer held at a prescribed voltage.
 
 ## Read the result
 

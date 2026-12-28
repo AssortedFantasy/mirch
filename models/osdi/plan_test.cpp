@@ -125,6 +125,16 @@ void interleave() {
     stamp(c,on,0,after);
     compare(before,after);
     if (between.f == before.f) throw Error("E_TEST","CMG gate change had no effect");
+    // CMG 111 shares the same predictor with CMG 107. Retain exact
+    // stamps for the large excursion and refresh after every prediction.
+    auto y = off;
+    y[1] += 1e-9;
+    y[0] += .2;
+    plan.evaluate(y,0,0,between,nullptr,nullptr,&between);
+    if (plan.osdi_predictions() != 63) throw Error("E_TEST","CMG 111 prediction count");
+    plan.evaluate(y,0,between);
+    stamp(c,y,0,after);
+    compare(between,after);
 }
 
 void exercise(const Circuit& c, const string& first) {

@@ -241,3 +241,42 @@ unsymmetric matrices with permuted pivot rows, including a sparsity edit.
 For wide separators the solver also considers a second graph direction.
 See the [stitched supply grid](../../bench/linear/README.md#does-a-narrower-cut-save-a-whole-simulation)
 for the ordering rule, end-to-end measurements and limitations.
+
+## Can a tiny remote correction survive elimination?
+
+A three-column SRAM put 60.156 nV on the word line in a BDF projection.
+The first reported bad row had a residual near 1.36e-84 and a scale
+near 1.07e-74. The worst relative balance was 1.37e-7, above the
+1e-10 limit. More selective corrections repaired that matrix but failed
+on a later one, even with a limit of 32 corrections. The same circuit
+with differently connected ideal supply probes exposed a similar failure.
+
+After a fresh partitioned factorization exhausts its recovery attempts,
+the solver now tries the original degree order before partitioning.
+It retains all pivot, refinement and componentwise checks and limits
+the new off-diagonal storage to twice the first factor size including
+its diagonal. Changing the order can increase fill or still fail. A
+failed alternative pivot or excess fill retains the original diagnostic.
+
+For the optional ASAP7 comparison, run
+
+```sh
+python3 bench/asap7/bank_guard.py --case supplies --mirch out/mirch
+```
+
+At `47fcc29` only the common supply passed. With the retry, a common
+supply, three equal supplies and three zero-volt probes delivered
+3.91415008906e-16, 3.91415154909e-16 and 3.91415080825e-16 C.
+Equivalent ideal sources should deliver the same total charge.
+This tests the choice of wiring and the numerical solve. It cannot
+validate transistor models or establish a write margin on silicon.
+
+The offline [remote_scale test](test.cpp) reduces the numerical issue
+to five active rows and stored structural zeros, without an external
+model. Replace the clamp in `quiet_block` by a 10⁻¹⁵⁰ Ω resistor.
+The 300 mA drive sends 18/34 of its current into the clamp to within
+67 × 10⁻¹⁵⁰ relative. The remote divider sees 49 × 68 / 4292 of its
+voltage, about 1.233e-151 V. This extreme resistance isolates an
+arithmetic failure. The baseline reported unit backward error in row 2.
+The test checks the small voltage relatively and reverses the drive
+with the same factors. Run `python3 tools/test.py -j2 unit/linear`.

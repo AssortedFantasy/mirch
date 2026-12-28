@@ -1,0 +1,10 @@
+* A hold capacitor is referenced to VDD.
+Vrail vdd 0 1
+Rleak out 0 1k
+Chold vdd out 1n
+.IC V(out)=.9
+.tran 10n 5u
+.measure start v(out) at=0
+.measure supply i(Vrail) at=0
+.measure sample v(out) at=1u
+.end

@@ -1,0 +1,162 @@
+"""Frequency axes, bias reuse, bad edits and a pole inside an AC sweep."""
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+exe = Path(sys.argv[1] if len(sys.argv) > 1 else "out/mirch").resolve()
+
+
+def run(args, text="", *, ok=True):
+    p = subprocess.run([exe, *args], input=text, capture_output=True, text=True, timeout=15)
+    assert p.returncode == (0 if ok else 1), (args, text, p.returncode, p.stderr, p.stdout[:800])
+    return [json.loads(line) for line in p.stdout.splitlines()]
+
+
+def close(actual, expected):
+    assert math.isclose(actual, expected, rel_tol=8e-13, abs_tol=1e-16), (actual, expected)
+
+
+def points(row):
+    assert row["status"] == row["solve"] == "ok", row
+    axis = row["sweep"]
+    assert axis["count"] == len(axis["points"]) == row["stats"]["points"]
+    assert axis["source"] == "frequency" and axis["unit"] == "Hz"
+    assert not row.get("results") and row["analysis"] == "ac"
+    return axis["points"]
+
+
+rc = """V1 a 0 ac 1
+R1 a b 1k
+C1 b 0 1n
+.measure gain v(b) mag
+.measure lag v(b) phase
+"""
+for spacing, expected in [
+    ("DEC 2 1 50", [1, math.sqrt(10), 10, 10*math.sqrt(10)]),
+    ("oct 2 1 7", [1, math.sqrt(2), 2, 2*math.sqrt(2), 4, 4*math.sqrt(2)]),
+    ("lin 3 1 2", [1, 1.5, 2]),
+    ("lin 2 1k 1Meg", [1e3, 1e6]),
+    ("lin 1 3k 3k", [3000]),
+    ("dec 1 0.1 10", [.1, 1, 10]),
+]:
+    [row] = run(["-"], rc+".ac "+spacing)
+    for sample, hz in zip(points(row), expected, strict=True):
+        close(sample["value"], hz)
+        out = sample["results"]
+        close(out["gain"]["value"], 1 / math.hypot(1, math.tau*hz*1e-6))
+        close(out["lag"]["value"], -math.degrees(math.atan(math.tau*hz*1e-6)))
+
+[response] = run(["--generic", "-"], rc+".ac dec 50 1 1G\n.measure amps i(C1) mag")
+assert len(points(response)) == 451
+for sample in points(response):
+    out = sample["results"]
+    close(out["amps"]["value"], out["gain"]["value"]*math.tau*sample["value"]*1e-9)
+assert points(response)[-1]["value"] == 1e9
+
+for bad in ("dec 0 1 10", "oct 1.5 1 10", "lin 1 1 2", "lin 2 2 2",
+            "lin 3 0 1", "lin 3 1 1.0000000000000002", "lin 3 2 1", "dec -1 1 2",
+            "dec 1 1", "dec 1 1 10 stray", "lin 100001 1 2", "dec 10000 1 1e10",
+            "lin 100000 1 2 freq=1", "log 2 1 2", "dec 1 1 1e308"):
+    [row] = run(["check", "--json", "-"], rc+".ac "+bad, ok=False)
+    assert row["status"] == "invalid" and row["solve"] == "not_run", (bad, row)
+
+# One-henry, one-farad parallel tank. At omega = 0.5 the response is 2j/3.
+# At omega = 1 the two currents cancel for *every* voltage. No finite
+# voltage can draw the imposed ampere. Keep the measured prefix.
+tank = """I1 0 a ac 1
+L1 a 0 1
+C1 a 0 1
+.ac lin 3 .07957747154594767 .238732414637843
+.measure response v(a) imag
+"""
+[failed] = run(["-"], tank, ok=False)
+assert failed["status"] == failed["solve"] == "failed" and failed["error"]["code"] == "E_SINGULAR"
+assert failed["sweep"]["failed_point"] == 2 and failed["stats"]["points"] == 1
+close(failed["sweep"]["failed_value"], 1/math.tau)
+[first] = failed["sweep"]["points"]
+close(first["results"]["response"]["value"], 2/3)
+[missing] = run(["-"], rc+".ac lin 3 1 2\n.measure undefined v(a,a) phase", ok=False)
+assert missing["status"] == "incomplete" and missing["solve"] == "ok"
+assert len(missing["sweep"]["points"]) == 3
+for sample in missing["sweep"]["points"]:
+    assert sample["results"]["undefined"] == {"status": "undefined_phase", "unit": "deg"}
+    assert sample["results"]["gain"]["status"] == "ok"
+
+# Square-law device in saturation. gm = kp*(Vg-Vt) and Rout = 1 kOhm.
+mos = """Vdd rail 0 3
+Vg in 0 1 ac 1
+Rd rail out 1k
+Mx out in 0 0 nch w=1u l=1u
+.model nch nmos (level=1 vto=.5 kp=1m lambda=0)
+Cload out 0 1n
+.param f=1k
+.ac dec 2 {f} 1Meg
+.measure inphase v(out) real
+.measure quadrature v(out) imag
+"""
+checked = """net a, b
+drive = V(a, 0, 0V, ac=1V)
+feed = R(a, b, 1kOhm)
+store = C(b, 0, 1nF)
+tone = ac(band=oct(2, 1kHz, 4kHz))
+gain = mag(tone.v(b))
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)/"amp.cir"
+    path.write_text(mos)
+    rows = run(["--stream", "--reuse", "--record"],
+               f"a {path}\nb - Vg.dc=1.2 f=10k\nc - ac.freq=1k\nd -\n", ok=False)
+    assert rows[2]["status"] == "invalid" and rows[2]["error"]["code"] == "E_OVERRIDE"
+    assert rows[0]["sweep"] == rows[3]["sweep"]
+    for row, vg, start in [(rows[0], 1, 1e3), (rows[1], 1.2, 1e4)]:
+        assert row["stability"]["status"] == "stable" and row["stats"]["linearizations"] == 1
+        assert points(row)[0]["value"] == start
+        assert points(row)[0]["newton"] == row["stats"]["newton"] > 0
+        assert all(p["newton"] == 0 for p in points(row)[1:])
+        for p in points(row):
+            target = -(vg-.5)/(1+1j*math.tau*p["value"]*1e-6)
+            close(p["results"]["inphase"]["value"], target.real)
+            close(p["results"]["quadrature"]["value"], target.imag)
+    [bad] = run(["sensitivity", "--json", path], ok=False)
+    assert bad["error"]["code"] == "E_OPTION"
+
+    mi = Path(tmp)/"filter.mi"
+    mi.write_text(checked)
+    [grid, bad, restored] = run(["--stream", "--reuse"], f"a {mi}\nb - tone.freq=1kHz\nc -\n", ok=False)
+    assert bad["status"] == "invalid"
+    assert restored["sweep"] == grid["sweep"]
+    assert [p["value"] for p in points(grid)][::2] == [1000, 2000, 4000]
+    [inspect] = run(["inspect", "--experiment-only", mi])
+    assert inspect["sweep"]["count"] == 5
+    mi.write_text(checked.replace("1kHz", "1kOhm"))
+    [bad] = run([mi], ok=False)
+    assert bad["status"] == "invalid" and bad["error"]["code"] == "E_UNIT"
+    mi.write_text(checked.replace("band=oct(2, 1kHz, 4kHz)", "freq=20Hz"))
+    [one, many, bad, again] = run(["--stream", "--reuse", "--record"],
+        f"a {mi} tone.freq=50Hz\nb - --ac oct 2 1kHz 4kHz\nc - --ac dec 0 1Hz 10Hz\nd - tone.freq=50Hz\n",
+        ok=False)
+    assert many["sweep"] == grid["sweep"]
+    assert many["record"]["request"]["analysis"] == ["--ac", "oct", "2", "1kHz", "4kHz"]
+    assert many["record"]["experiment"]["sweep"]["count"] == 5
+    assert bad["status"] == "invalid"
+    assert one["results"] == again["results"] and "sweep" not in again["record"]["experiment"]
+    assert again["record"]["experiment"]["freq"] == 50
+    for alias in ("ac.freq", "tone.freq"):
+        [conflict] = run([mi, alias+"=50Hz", "--ac", "lin", "2", "1Hz", "10Hz"], ok=False)
+        assert conflict["error"]["code"] == "E_OVERRIDE"
+    [conflict] = run(["-", "AC.FREQ=5", "--ac", "lin", "2", "1", "10"], rc+".ac freq=3", ok=False)
+    assert conflict["error"]["code"] == "E_OVERRIDE"
+    [override] = run(["--ac", "oct", "2", "1kHz", "4kHz", mi])
+    assert points(override) == points(grid)
+
+# Port and noise commands inherit a requested deck grid when no explicit
+# frequency option is present.
+[ports] = run(["ports", "-", "--port", "x,0,50"], "R1 x 0 50\n.ac dec 1 1 100")
+assert [p["hz"] for p in ports["points"]] == [1, 10, 100]
+for p in ports["points"]:
+    close(abs(complex(*p["s"][0][0])), 0)
+[noise] = run(["noise", "-", "--input", "V1", "--observe", "gain"], rc+".ac oct 1 1 4")
+assert [p["hz"] for p in noise["results"]["gain"]["points"]] == [1, 2, 4]

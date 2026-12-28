@@ -5,14 +5,20 @@
 #include "session.hpp"
 #include "simulate.hpp"
 #include "dc_sweep.hpp"
+#include "ac_band.hpp"
 #include "cli.hpp"
 #include "cli_help.hpp"
-#include "frontend.hpp"
+#include "cli_input.hpp"
+#include "cli_route.hpp"
 #include "gradient_cli.hpp"
+#include "native_edit.hpp"
+#include "parameter_gradient.hpp"
 #include "bias.hpp"
 #include "noise.hpp"
+#include "shooting.hpp"
 #include "scattering.hpp"
 #include "stability_cli.hpp"
+#include "stb.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <unistd.h>
@@ -32,6 +38,7 @@
 #include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <sstream>
 
 namespace mirch {
@@ -40,16 +47,36 @@ using Clock = std::chrono::steady_clock;
 constexpr auto usage = help::overview;
 
 struct Flags : Request {
-    InputSpec input;
+    CliInput input;
     bool batch = false, check = false, inspect = false, experiment_only = false;
     bool human = false, explicit_json = false, explain = false, gradients = false, geometry = false, delvto = false;
+    bool no_geometry = false;
     bool record = false, inputs_only = false, profiling = false;
     bool record_module = false;
     bool recording() const { return record || inputs_only; }
-    string osdi, item, wrt, module;
+    string item, wrt, module;
     vector<string> race_names;
     vector<string> trace_names;
+    vector<string> ac_request;
     string window_start, window_end;
+
+    // Return the number of tokens consumed. The same options apply at
+    // startup and after a per-request --sensitivity selector.
+    int gradient_option(const string& arg, std::string_view next) {
+        if (arg == "--compact-geometry" || arg == "--no-compact-geometry") {
+            if (arg == "--compact-geometry") geometry = true;
+            else no_geometry = true;
+            if (geometry && no_geometry)
+                throw Error("E_OPTION", "Choose only one of --compact-geometry and --no-compact-geometry.");
+        } else if (arg == "--delvto") delvto = true;
+        else if (arg == "--wrt") {
+            if (!wrt.empty() || next.empty() || next.starts_with("--"))
+                throw Error("E_OPTION", "Supply one --wrt NAME per sensitivity request.");
+            wrt = next;
+            return 2;
+        } else return 0;
+        return 1;
+    }
 };
 
 // Resolve against this row's binding, before any solver can accept or
@@ -63,6 +90,7 @@ Request bind_request(const Flags& flags, const BoundCase& data) {
             throw Error("E_PROBE", "Duplicate --trace-probe " + name);
         probes.push_back(index);
     }
+    request.trace_from = data.circuit().opt.tstart;
     if (!flags.window_start.empty()) {
         request.trace_from = data.quantity(flags.window_start,mi::time_dim,"--trace-window start");
         request.trace_to = data.quantity(flags.window_end,mi::time_dim,"--trace-window end");
@@ -95,7 +123,7 @@ Request bind_request(const Flags& flags, const BoundCase& data) {
     return request;
 }
 
-int host_command(int argc, char** argv, const string& library) {
+int host_command(int argc, char** argv) {
     // Bind to this installation. Never search the working directory for
     // code to execute and never pass deck contents through a shell.
     std::error_code ec;
@@ -110,7 +138,8 @@ int host_command(int argc, char** argv, const string& library) {
     vector<string> words{"python3","-E","-s",tool.string()};
     if (command == "pdk") {
         // Render a runnable example even if this build is not on PATH.
-        // The host tool only prints these paths. It never runs the solver.
+        // Local profiles also use this build to inspect the active input tree.
+        words.insert(words.end(), {"--mirch", exe.string()});
 #ifdef MIRCH_BSIM4
         words.insert(words.end(), {"--bsim4-solver", exe.string()});
 #endif
@@ -119,7 +148,6 @@ int host_command(int argc, char** argv, const string& library) {
 #endif
     } else if (command == "compare") {
         words.insert(words.end(), {"--mirch",exe.string()});
-        if (!library.empty()) words.insert(words.end(), {"--osdi",library});
     }
     for (int k=2; k<argc; ++k) words.emplace_back(argv[k]);
     vector<char*> pointers;
@@ -146,6 +174,10 @@ void report_profile(std::ostream& out, const TransientProfile& p, double elapsed
             << ",\"device_evaluations\":" << p.device.calls << ",\"linear_calls\":" << p.linear.calls
             << ",\"newton_retries\":" << p.newton_retries << ",\"other_solve_retries\":" << p.other_solve_retries
             << ",\"probe_retries\":" << p.probe_retries;
+    }
+    if (p.bsim_predictions) {
+        if (human) out << "BSIM4 device predictions  " << p.bsim_predictions << '\n';
+        else out << ",\"bsim_predictions\":" << p.bsim_predictions;
     }
     if (p.osdi_predictions) {
         if (human) out << "OSDI device predictions   " << p.osdi_predictions << '\n';
@@ -201,9 +233,11 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
         << ",\"seconds\":" << elapsed;
     write_dc_stats(c,out,s);
 
+    if (!s.dispatch.empty()) out << ",\"dispatch\":" << json(s.dispatch);
     if (s.bdf_order_limit)
         out << ",\"control\":\"projected\",\"order_limit\":" << s.bdf_order_limit
             << ",\"peak_order\":" << s.bdf_peak_order
+            << ",\"order_drops\":" << s.bdf_order_drops
             << ",\"scaled_residual\":" << s.bdf_scaled_residual;
     if (!s.ac_references.empty()) {
         out << ",\"ac_references\":[";
@@ -282,7 +316,7 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
     return ok;
 }
 
-bool run(const Flags& flags, const string& id, const vector<string>& args, Session* session = nullptr) {
+bool run(const Flags& startup, const string& id, const vector<string>& args, Session* session = nullptr) {
     bool solving = false;
     const bool snapshot = session && args.size() > 1 && args[1] == "--snapshot";
     string record;
@@ -290,7 +324,7 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
     auto failure = [&](const Error& error) {
         if (replacing) session->discard();
         std::cerr << id << " " << error.code << " " << error.what() << '\n';
-        if ((!flags.check || flags.explicit_json || flags.recording()) && !flags.human)
+        if ((!startup.check || startup.explicit_json || startup.recording()) && !startup.human)
             std::cout << "{\"case\":" << json(id)
                       << ",\"solve\":\"" << (solving ? "failed" : "not_run")
                       << "\",\"status\":\"" << (solving ? "failed" : "invalid")
@@ -300,37 +334,56 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
     };
     try {
         const auto start = Clock::now();
-        if (args.empty() || (flags.batch && !session && args.front() == "-"))
+        if (args.empty() || (startup.batch && !session && args.front() == "-"))
             throw Error("E_CASE", "Expected an explicit deck path.");
-        InputSpec input = flags.input;
-        vector<string> analysis;
-        string item = flags.item;
+        InputSpec input = startup.input;
+        vector<string> analysis = startup.ac_request;
+        string item = startup.item;
         bool selected = false;
         for (size_t i=0; i<args.size(); ++i) {
             if (snapshot && i == 1) continue;
             const auto& arg = args[i];
-            if (flags.batch && i && (arg=="--ports" || arg=="--noise" || arg=="--bias")) {
+            if (startup.batch && i && (arg=="--ports" || arg=="--noise" || arg=="--bias" ||
+                                     arg=="--sensitivity" || arg=="--stb" || arg=="--ac" || arg=="--dc")) {
                 if (snapshot) throw Error("E_OPTION", "--snapshot cannot select an analysis.");
                 // The remainder of this row belongs to a single command.
                 // Bind and record the same frozen inputs as an ordinary run.
+                if (!analysis.empty()) throw Error("E_OPTION","Choose one analysis per case.");
                 analysis.assign(args.begin()+i,args.end());
                 break;
             }
-            if (flags.batch && i && (arg=="--ask" || arg=="--experiment")) {
+            if (startup.batch && i && (arg=="--ask" || arg=="--experiment" || arg=="--seed")) {
                 if (i+1 == args.size() || args[i+1].empty())
                     throw Error("E_OPTION",arg+" requires a value in this case.");
                 if (arg=="--ask") input.asks.push_back(args[++i]);
+                else if (arg=="--seed") input.set_seed(args[++i]);
                 else {
                     if (selected) throw Error("E_OPTION","Choose one experiment per case.");
                     input.experiment = args[++i];
                     selected = true;
                 }
-            } else if (flags.batch && i && flags.inspect && !flags.experiment_only &&
+            } else if (startup.batch && i && startup.inspect && !startup.experiment_only &&
                        !arg.starts_with("--") && arg.find('=') == string::npos && item.empty()) {
                 if (arg.empty()) throw Error("E_NAME","Expected a nonempty item name.");
                 item = arg;
             } else input.argument(arg);
         }
+        // A stream selector must not affect the following request. Reuse
+        // the CLI path so --wrt reaches the binder before elaboration.
+        std::optional<Flags> gradient;
+        if (!analysis.empty() && analysis.front() == "--sensitivity") {
+            if (startup.gradients || startup.inspect || startup.profiling || startup.specialized())
+                throw Error("E_OPTION", "--sensitivity requires a general simulation stream.");
+            gradient = startup;
+            gradient->gradients = true;
+            for (size_t i=1; i<analysis.size();) {
+                int n = gradient->gradient_option(analysis[i], i+1 < analysis.size() ?
+                                                  std::string_view(analysis[i+1]) : std::string_view());
+                if (!n) throw Error("E_OPTION", "Unknown --sensitivity option " + analysis[i]);
+                i += n;
+            }
+        }
+        const Flags& flags = gradient ? *gradient : startup;
         replacing = false;
         RunRecord captured;
         if (snapshot) {
@@ -339,7 +392,7 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
             // A bad edit can still capture a usable tree. Report both outcomes.
             if (flags.gradients || flags.inspect)
                 throw Error("E_OPTION","--snapshot requires a simulation stream.");
-            if (!flags.osdi.empty() && flags.module.empty())
+            if (!flags.input.modules.empty() && flags.module.empty())
                 throw Error("E_OPTION","Start the stream with --record or --record-module.");
             string issue;
             if (input.path != "-") {
@@ -356,22 +409,41 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
             std::cout << "{\"case\":" << json(id) << ",\"status\":\"ok\",\"solve\":\"not_run\","
                       << "\"record\":{\"schema\":\"mirch.snapshot.v1\",\"build\":" << build
                       // Built-in models load on demand with a pinned digest.
-                      << (flags.osdi.empty() ? "" : ",\"osdi\":" + flags.module)
+                      << (flags.input.modules.empty() ? "" : ",\"osdi\":" + flags.module)
                       << ",\"inputs\":" << sources << "}" << issue << "}\n";
             return true;
         }
         if (flags.recording()) captured.observe(input);
         BoundCase data(input,session,flags.wrt);
         Circuit& full = data.circuit();
-        if (full.opt.analysis == Analysis::DC && full.queries.size() > 1000000u / full.sweep.count)
+        // A row-local axis also appears in --record. Never leave it on
+        // the retained scalar binding, even when validation or a solve fails.
+        const bool ac_override = !analysis.empty() && analysis.front()=="--ac";
+        struct RestoreBand {
+            Options& opt;
+            double freq;
+            AcBand band;
+            ~RestoreBand() { opt.freq = freq; opt.band = band; }
+        } restore_band{full.opt,full.opt.freq,full.opt.band};
+        if (ac_override) {
+            full.opt.band = requested_band(data,analysis,input.overrides);
+            full.opt.freq = full.opt.band.start;
+        }
+        if (full.opt.band.count && (flags.gradients || flags.specialized()))
+            throw Error("E_OPTION","AC sweeps support auto or --generic. Use scalar AC for sensitivity.");
+        if (full.opt.band.count && full.queries.size() > 1000000u / full.opt.band.count)
+            throw Error("E_RANGE","AC exceeds one million measurements. Reduce the probes or point count.");
+        DCOverride dc_override(data,input.overrides,analysis);
+        if (full.opt.analysis == Analysis::DC && full.queries.size() > 1000000u / full.sweep.size())
             throw Error("E_RANGE", ".dc exceeds one million measurements. Reduce the probes or point count.");
         if (full.opt.analysis == Analysis::DC && (flags.gradients || flags.specialized()))
             throw Error("E_OPTION", ".dc uses the general solver without sensitivity.");
         if (full.opt.analysis != Analysis::Tran && (!flags.trace.empty() || flags.strategy == Strategy::Fold))
             throw Error("E_OPTION", "--trace and --fold require a transient analysis.");
-        if (full.opt.bdf && (flags.gradients || flags.specialized() || flags.profiling))
-            throw Error("E_OPTION", "method=bdf requires a direct transient run without sensitivity, "
-                        "profiling or a specialized solver. Use tran.method=auto for these workflows.");
+        if (full.opt.method != TranMethod::Auto && (flags.specialized() ||
+                !flags.race_names.empty() || (full.opt.projected() && flags.gradients)))
+            throw Error("E_OPTION", string("method=") + method_name(full.opt.method) +
+                        " conflicts with this workflow. Use tran.method=auto.");
         if (flags.profiling && (full.opt.analysis != Analysis::Tran || has_line(full)))
             throw Error("E_OPTION","--profile requires a transient analysis without transmission lines.");
         Request request = bind_request(flags,data);
@@ -381,7 +453,7 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
         if (flags.record) record = captured.encode(input,data,request,flags.module,flags.race_names,analysis);
         if (flags.inputs_only)
             record = "{\"schema\":\"mirch.inputs.v1\",\"inputs\":" + captured.inputs() + "}";
-        if (!analysis.empty()) {
+        if (!analysis.empty() && !gradient && !ac_override && !dc_override) {
             const string& command = analysis.front();
             if (flags.inspect || flags.gradients || flags.profiling || flags.explain ||
                 (flags.strategy!=Strategy::Auto && !(flags.strategy==Strategy::Generic && command=="--ports")))
@@ -390,6 +462,10 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
                 throw Error("E_OPTION",command+" cannot take --ask measurements.");
             string prefix = "\"case\":" + json(id) + ",";
             if (!record.empty()) prefix += "\"record\":" + record + ",";
+            if (command=="--stb") {
+                stream_stb(data,analysis,solving,prefix);
+                return true;
+            }
             if (command=="--noise") {
                 try {
                     return stream_noise(data,analysis,solving,prefix+R"("solve":"ok","analysis":"noise",)");
@@ -437,34 +513,68 @@ bool run(const Flags& flags, const string& id, const vector<string>& args, Sessi
             ~RestoreQueries() { c.queries.resize(count); }
         } restore{full};
         solving = true;
+        if (full.opt.band.count) {
+            Stats stats;
+            auto series = ac_sweep(full,stats,flags.strategy == Strategy::Generic);
+            const double elapsed = std::chrono::duration<double>(Clock::now()-start).count();
+            if (flags.explain)
+                std::cerr << "AC uses one fixed equilibrium, with frequency-dependent stamps and "
+                          << "a separate checked solution at each grid point.\n";
+            return report_ac_sweep(full,series,stats,elapsed,id,session ? session->mode() : "fresh",
+                                   record,flags.human);
+        }
         if (full.opt.analysis == Analysis::DC) {
             Stats stats;
             auto series = dc_sweep(full,stats);
             const double elapsed = std::chrono::duration<double>(Clock::now()-start).count();
-            if (flags.explain)
-                std::cerr << "Each .dc point starts from the previous bias when determined. "
-                          << "Refine and reverse the grid to check branch selection.\n";
+            if (flags.explain) {
+                std::cerr << "Each .dc point starts from the previous bias when determined. ";
+                if (full.sweep.outer.count)
+                    std::cerr << "Row starts continue from the preceding row's first point. ";
+                std::cerr << "Refine and reverse the grid to check branch selection.\n";
+            }
             return report_sweep(full,series,stats,elapsed,id,session ? session->mode() : "fresh",
                                 record,flags.human);
         }
         if (flags.gradients) {
+            if (data.parameter_deck()) {
+                if (flags.specialized())
+                    throw Error("E_OPTION","A native .param derivative requires the general solver. Omit --feed.");
+                return parameter_gradient(input, data, id, flags.human, flags.explain, flags.no_geometry,
+                                          session ? session->mode() : "", gradient ? &record : nullptr);
+            }
             Sensitivity grad;
+            ExperimentLinks moving;
+            CheckedEdit native;
             const auto* links = data.typed() ? &data.design()->links : nullptr;
-            const auto* edit = flags.wrt.empty() ? nullptr : &data.design()->edit;
+            const CheckedEdit* edit = nullptr;
+            if (!flags.wrt.empty()) {
+                if (data.typed()) edit = &data.design()->edit;
+                else {
+                    native = native_edit(data,flags.wrt,moving);
+                    edit = &native;
+                    links = &moving;
+                }
+            }
+            std::optional<bool> geometry;
+            if (flags.geometry || flags.no_geometry) geometry = flags.geometry;
+            bool shift = flags.delvto || (edit && std::any_of(edit->fields.begin(),edit->fields.end(),
+                [](const auto& path) { return path.first.ends_with(".delvto"); }));
             if (!session || flags.strategy == Strategy::Feed ||
-                !session->measure_sensitivity(full, grad, flags.geometry, links, edit, flags.delvto))
-                grad = sensitivity(full, flags.strategy == Strategy::Feed, flags.geometry, links, edit, flags.delvto);
+                !session->measure_sensitivity(full, grad, geometry, links, edit, shift))
+                grad = sensitivity(full, flags.strategy == Strategy::Feed, geometry, links, edit, shift);
+            grad.checked = data.typed();
             complete_gradients(full, grad);
             if (flags.explain) {
                 RunStats work;
                 static_cast<Stats&>(work) = grad.forward;
                 explain(full, work, flags, std::cerr);
                 std::cerr << grad.reverse.solves << " reverse solves. ";
-                if (grad.edit.name.empty()) std::cerr << "Derivatives hold other physical fields fixed.\n";
+                if (!grad.checked || grad.edit.name.empty()) std::cerr << "Derivatives hold other physical fields fixed.\n";
                 else std::cerr << "Following the checked override of " << grad.edit.name << ".\n";
             }
             return report_gradients(full, grad, id, flags.human, false, flags.geometry,
-                                    session ? session->mode() : "");
+                                    session ? session->mode() : "", gradient ? &record : nullptr);
         }
         Circuit compact;
         Circuit& c = flags.strategy == Strategy::Fold && !has_line(full) && quotient(full, compact) ? compact : full;
@@ -498,41 +608,24 @@ int main(int argc, char** argv) {
     using namespace mirch;
     std::ios::sync_with_stdio(false);
     std::cout << std::setprecision(17);
+    route_command(argc,argv);
     Flags flags;
 #ifdef MIRCH_OSDI
-    // Only the public executable uses the module pinned by tools/models.py.
+    // The public and portable executables use the module pinned by tools/models.py.
     // Verify it on first use, before dlopen, even without --record. Resolve
     // against the running image, never argv[0], a deck or the caller's cwd.
     set_default_cmg([&flags] {
         std::error_code ec;
         auto exe = std::filesystem::read_symlink("/proc/self/exe",ec);
-        if (ec || exe.filename() != "mirch") return;
+        if (ec) return;
+        auto dir = exe.parent_path();
+        if (exe.filename() == "mirch") dir /= "models/ng";
+        else if (exe.filename() == "solver" && dir.filename() == "bin") dir = dir.parent_path();
+        else return;
         flags.module = load_recorded_module(
-            exe.parent_path() / "models/ng/bsimcmg.osdi",
+            dir / "bsimcmg.osdi",
             "e4f510cc290b127e0ee7b8ed2b55106bc74d163cceb729f7854d6ac623b7540b");
     });
-    // A packaged launcher can bind its trusted library before *any*
-    // command without injecting extra arguments into that command's
-    // grammar. Compare starts a separate solver, so forward that binding.
-    if (argc >= 3 && string(argv[1]) == "--osdi") {
-        const string library = argv[2];
-        if (library.empty()) {
-            std::cerr << "E_OPTION Expected a trusted file path after --osdi.\n";
-            return 2;
-        }
-        argc -= 2;
-        argv += 2;
-        if (argc > 1 && string(argv[1]) == "compare") return host_command(argc,argv,library);
-        // Other commands have independent argument parsers. For normal
-        // runs wait until we know if a module fingerprint was requested.
-        string cmd = argc > 1 ? argv[1] : "";
-        if (cmd.starts_with("--")) cmd.erase(0,2);
-        if (cmd == "noise" || cmd == "disturb" || cmd == "skew" || cmd == "fault" ||
-            cmd == "tolerance" || cmd == "quantity" || cmd == "version") {
-            try { load_osdi(library); }
-            catch (const Error& e) { std::cerr << e.code << ' ' << e.what() << '\n'; return 2; }
-        } else flags.osdi = library;
-    }
 #endif
     // Both help spellings reach the command's own parser, without
     // treating a topic as a path or opening a file called "mi".
@@ -544,7 +637,7 @@ int main(int argc, char** argv) {
         if (leading) {
             if (name != "ports" && name != "bias" && name != "compare" && name != "pdk" &&
                 name != "noise" && name != "disturb" && name != "skew" && name != "fault" &&
-                name != "tolerance" && name != "import") {
+                name != "tolerance" && name != "import" && name != "stb" && name != "pss") {
                 std::cerr << "E_OPTION Unknown help topic " << name << ". See mirch --help.\n";
                 return 2;
             }
@@ -554,15 +647,31 @@ int main(int argc, char** argv) {
     int start = 1;
     if (argc > 1) {
         string cmd = argv[1];
+        // Preserve explicit module bindings for scripts that prepend them
+        // to every invocation, including the two deck-free utilities.
+        if (cmd == "--version" || cmd == "--quantity") {
+            try {
+                int out = 2;
+                for (int i=2; i<argc; ++i) {
+                    std::string_view arg = argv[i];
+                    if (arg == "--osdi" && flags.input.option(argc,argv,i)) continue;
+                    if (cmd == "--quantity" && arg == "--json") continue;
+                    argv[out++] = argv[i];
+                }
+                argc = out;
+                flags.input.load_modules();
+            } catch (const Error& e) { std::cerr << e.code << ' ' << e.what() << '\n'; return 2; }
+        }
         if (cmd == "--version") return version_cli(argc-1, argv+1);
         if (cmd == "run") { flags.human = true; start = 2; }
         if (cmd == "sensitivity") { flags.gradients = true; flags.human = true; start = 2; }
         if (cmd == "check") { flags.check = true; start = 2; }
         if (cmd == "inspect") { flags.inspect = true; start = 2; }
         if (cmd == "outline") return outline_cli(argc-1,argv+1);
-        if (cmd == "ports") return ports_cli(argc-1,argv+1,flags.osdi);
-        if (cmd == "bias") return bias_cli(argc-1,argv+1,flags.osdi);
-        if (cmd == "compare" || cmd == "pdk" || cmd == "import") return host_command(argc,argv,{});
+        if (cmd == "stb") return stb_cli(argc-1,argv+1);
+        if (cmd == "ports") return ports_cli(argc-1,argv+1,flags.module);
+        if (cmd == "bias") return bias_cli(argc-1,argv+1,flags.module);
+        if (cmd == "compare" || cmd == "pdk" || cmd == "import") return host_command(argc,argv);
         if (cmd == "--quantity") {
             if (argc < 3) { std::cerr << "Expected one or more physical quantities.\n"; return 2; }
             try {
@@ -574,43 +683,64 @@ int main(int argc, char** argv) {
             } catch (const Error& e) { std::cerr << e.code << ' ' << e.what() << '\n'; return 2; }
             return std::cout.flush() ? 0 : 1;
         }
-        if (cmd == "--noise" || cmd == "noise") return noise_cli(argc-1, argv+1);
+        if (cmd == "pss") return shooting_cli(argc-1, argv+1);
+        if (cmd == "--noise" || cmd == "noise") return noise_cli(argc-1,argv+1,flags.module);
         if (cmd == "--disturb" || cmd == "disturb") return disturb_cli(argc-1, argv+1);
         if (cmd == "--skew" || cmd == "skew") return skew_cli(argc-1, argv+1);
         if (cmd == "--fault" || cmd == "fault") return fault_cli(argc-1, argv+1);
         if (cmd == "--tolerance" || cmd == "tolerance") return tolerance_cli(argc-1, argv+1);
     }
     vector<string> args;
+    bool positional = false, explicit_text = false;
+    auto argument = [&](const string& arg) {
+        if (flags.inspect && !args.empty() && flags.item.empty() && arg.find('=')==string::npos) {
+            if (arg.empty()) {
+                std::cerr << "E_OPTION Expected a nonempty item name.\n";
+                return false;
+            }
+            flags.item = arg;
+        } else args.push_back(arg);
+        return true;
+    };
     for (int k=start; k<argc; ++k) {
         string arg = argv[k];
+        if (positional) {
+            if (!argument(arg)) return 2;
+            continue;
+        }
+        if (arg == "--") { positional = true; continue; }
         if (arg == "--help" || arg == "-h") {
-            std::cout << usage;
+            auto topic = start == 2 ? help::topic(argv[1]) : nullptr;
+            std::cout << (topic ? topic : usage);
             return 0;
         }
-        if (flags.input.option(argc,argv,k)) continue;
+        try {
+            if (flags.input.option(argc,argv,k)) continue;
+            if (flags.gradients) {
+                if (int count = flags.gradient_option(arg, k+1 < argc ? argv[k+1] : "")) {
+                    k += count-1;
+                    continue;
+                }
+            }
+        } catch (const Error& e) {
+            std::cerr << e.code << ' ' << e.what() << '\n';
+            return 2;
+        }
         if (arg == "--explain") flags.explain = true;
         else if (arg == "--profile") flags.profiling = true;
         else if (arg == "--record") flags.record = true;
         else if (arg == "--record-module") flags.record_module = true;
         else if (arg == "--record-inputs") flags.inputs_only = true;
-        else if (arg == "--compact-geometry" && flags.gradients) flags.geometry = true;
-        else if (arg == "--delvto" && flags.gradients) flags.delvto = true;
-        else if (arg == "--wrt" && flags.gradients && flags.wrt.empty() && k+1 < argc && *argv[k+1])
-            flags.wrt = argv[++k];
         else if (arg == "--json" || arg == "--text") {
-            flags.explicit_json = arg == "--json";
+            flags.explicit_json |= arg == "--json";
+            explicit_text |= arg == "--text";
             flags.human = !flags.explicit_json;
         } else if (arg == "--race" && k+1<argc) flags.race_names.emplace_back(argv[++k]);
-        else if (arg == "--reuse") flags.reuse = true;
-#ifdef MIRCH_OSDI
-        else if (arg == "--osdi" && k+1<argc && flags.osdi.empty()) flags.osdi = argv[++k];
-#else
-        else if (arg == "--osdi") {
-            std::cerr << "E_OPTION --osdi needs model support. "
-                      << "Run 'python3 tools/models.py' in the checkout. See docs/models.md.\n";
-            return 2;
+        else if (arg == "--ac" && flags.ac_request.empty() && k+4 < argc) {
+            flags.ac_request.assign(argv+k,argv+k+5);
+            k += 4;
         }
-#endif
+        else if (arg == "--reuse") flags.reuse = true;
         else if (arg == "--stage-charge" && flags.strategy == Strategy::Auto) flags.strategy = Strategy::StageCharge;
         else if (arg == "--generic" && flags.strategy == Strategy::Auto) flags.strategy = Strategy::Generic;
         else if (arg == "--feed" && flags.strategy == Strategy::Auto) flags.strategy = Strategy::Feed;
@@ -634,19 +764,18 @@ int main(int argc, char** argv) {
         else if (arg.starts_with("--")) {
             std::cerr << "E_OPTION Unknown or incomplete option " << arg << ". See mirch --help.\n";
             return 2;
-        } else if (flags.inspect && args.size() && flags.item.empty() && arg.find('=')==string::npos) {
-            if (arg.empty()) {
-                std::cerr << "E_OPTION Expected a nonempty item name.\n";
-                return 2;
-            }
-            flags.item = arg;
-        } else args.push_back(arg);
+        } else if (!argument(arg)) return 2;
+    }
+    if (explicit_text && (flags.explicit_json || flags.recording())) {
+        std::cerr << "E_OPTION Choose --text or JSON output. Records require JSON.\n";
+        return 2;
     }
     if (!flags.item.empty()) flags.human = !flags.explicit_json;
     if (flags.inspect && flags.item.empty() && flags.human) {
         std::cerr << "E_OPTION Text inspection requires an item name. Omit --text for the full JSON circuit.\n";
         return 2;
     }
+    if (flags.profiling && flags.strategy == Strategy::Auto) flags.strategy = Strategy::Generic;
     if (flags.profiling && (flags.strategy != Strategy::Generic || flags.gradients || flags.check || flags.inspect)) {
         std::cerr << "E_OPTION --profile requires a --generic transient solve.\n";
         return 2;
@@ -691,10 +820,10 @@ int main(int argc, char** argv) {
         return 2;
     }
 #ifdef MIRCH_OSDI
-    if (!flags.osdi.empty()) {
+    if (!flags.input.modules.empty()) {
         try {
-            if (flags.record || flags.record_module) flags.module = load_recorded_module(flags.osdi);
-            else load_osdi(flags.osdi);
+            if (flags.record || flags.record_module) flags.module = load_recorded_modules(flags.input.modules);
+            else flags.input.load_modules();
         }
         catch (const Error& e) { std::cerr << e.code << ' ' << e.what() << '\n'; return 2; }
     }

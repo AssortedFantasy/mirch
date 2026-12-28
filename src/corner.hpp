@@ -38,7 +38,7 @@ class SlopeCorners {
         void solve_slopes(double t, const Vec& x, Stats&);
         bool solve(double t, Vec& x, Stats&);
         bool update(double t, bool given, Vec& x, Stats&);
-        void project(double t, Vec& x, const Vec& f, Stats&);
+        void project(double t, Vec& x, const Vec& f, Stats&, bool homogeneous = false);
     };
     Boundary capacitive, inductive;
     struct CurrentBalance {
@@ -63,6 +63,10 @@ public:
     void current_constraints(Vec& rhs, const Vec* dx, double dt) const;
     bool supported() const { return complete; }
     bool projects() const { return capacitive.projects() || inductive.projects(); }
+    bool projects_voltage() const { return inductive.sinusoidal && inductive.moving.empty(); }
+    void project_voltage_error(double t, Vec& dx, const Vec& df, Stats& stats) {
+        inductive.project(t,dx,df,stats,true);
+    }
     void project(double t, Vec& x, const Vec& f, Stats&);
 };
 

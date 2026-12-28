@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from shared import shared
+
 root = Path(__file__).resolve().parents[2]
 deck = root/"examples/filter.mi"
 cmd = [sys.argv[1], "sensitivity", "--experiment", "charge", "--json"]
@@ -316,3 +318,129 @@ for invalid in (coupled.replace("1ns,", "1ns*scale,"),
                 coupled.replace("ratio^2", "ratio^scale")):
     typed(invalid, "--wrt","scale",fail=True)
 typed(coupled,"--wrt","no_such_parameter",fail=True)
+
+# Native --wrt uses the physical fields and case spelling of the bound
+# deck. One resistor divider has both a moving DC input and a moving pole.
+def native(source, key):
+    p = subprocess.run([sys.argv[1], "sensitivity", "--json", "--wrt", key, "-"],
+                       input=source, text=True, capture_output=True, check=True, timeout=15)
+    reply = json.loads(p.stdout)
+    assert reply["derivative_scope"]["parameter"] == "resolved_device_field"
+    result = reply["results"]["out"]
+    assert len(reply["parameters"]) == len(result["derivatives"]) == 1
+    return result
+
+
+divider = """Vin in 0 1 ac 1
+Rtop in out 1k
+Rload out 0 1k
+Cout out 0 1n
+"""
+dc = divider + ".op\n.measure out v(out)\n"
+assert native(dc,"rtop.R")["derivatives"] == {"Rtop.r": -.00025}
+assert native(dc,"Vin.dc")["derivatives"] == {"Vin.dc": .5}
+ac = divider + ".ac freq=1Meg\n.measure out v(out) mag\n"
+expected = .5/(1+math.pi**2)**.5
+assert math.isclose(native(ac,"Vin.ac")["derivatives"]["Vin.ac"], expected)
+freq = native(ac,"ac.freq")
+assert math.isclose(freq["derivatives"]["ac.freq"], -expected*math.pi**2/(1+math.pi**2)/1e6)
+assert freq["derivatives"]["ac.freq"] == freq["frequency_derivative"]
+shared(sys.argv[1])
+
+# For a unit step into a series RLC, the kth stationary capacitive
+# voltage is 1 - (-M)^k, M = exp(-pi*zeta/sqrt(1-zeta^2)).
+ringing = Path(__file__).with_name("ringing.cir")
+def ringing_results(*args, gradient=False):
+    flags = ["sensitivity", "--json"] if gradient else ["--generic"]
+    return json.loads(subprocess.check_output([sys.argv[1], *flags, ringing, *args],
+                                              timeout=15))["results"]
+
+
+ring = ringing_results(gradient=True)
+observed = ringing_results()
+zeta = 10*math.sqrt(1e-9/1e-6)
+decay = math.exp(-math.pi*zeta/math.sqrt(1-zeta*zeta))
+for name, k in (("overshoot", 1), ("undershoot", 2)):
+    r = ring[name]
+    t = k*math.pi*math.sqrt(1e-9*1e-6/(1-zeta*zeta))
+    assert r["extremum_bracket"][0] < t < r["extremum_bracket"][1]
+    assert math.isclose(r["extremum_at"], t, rel_tol=2e-5)
+    assert r["value"] == observed[name]["value"]
+    assert math.isclose(r["value"], 1-(-decay)**k, abs_tol=2e-7)
+    log_r = k*(-decay)**k*math.pi*zeta/(1-zeta*zeta)**1.5
+    for key, nominal, factor in (("Rloss.r", 20, 1), ("Ltrace.l", 1e-6, -.5), ("Cload.c", 1e-9, .5)):
+        actual = r["derivatives"][key]*nominal
+        assert math.isclose(actual, factor*log_r, rel_tol=.0003), (name, key, actual, factor*log_r)
+    lo, hi = [ringing_results(f"Rloss.r={20*(1+sign*.001)}")[name] for sign in (-1,1)]
+    assert math.isclose((hi["value"]-lo["value"])/.002, log_r, rel_tol=.0001)
+assert ring["inverted"]["derivatives"] == {k: -x for k,x in ring["overshoot"]["derivatives"].items()}
+
+# Distinguish a repeated maximum, a source corner, a clipped peak and a
+# flat top from a failed solve. Another objective still has a valid slope.
+corners = """V1 a 0 pwl(0 0 1n 1 2n 0 3n 1 4n 0 5n 2 6n 2 7n 0)
+R1 a 0 10
+.tran to=7n maxstep=10p
+.measure repeated v(a) max to=4n
+.measure kink v(a) max to=1.5n
+.measure clipped v(a) max to=0.5n
+.measure plateau v(a) max
+.measure normal i(V1) at=1n
+"""
+case = subprocess.run([sys.argv[1], "sensitivity", "--json", "-"], timeout=15,
+                      capture_output=True, text=True, input=corners)
+report = json.loads(case.stdout)
+assert case.returncode == 1 and report["status"] == "incomplete" and report["solve"] == "ok"
+for key, status in [("repeated", "ambiguous_extremum"), ("kink", "nonsmooth_extremum"),
+                    ("clipped", "extremum_on_window_boundary"), ("plateau", "ambiguous_extremum")]:
+    r = report["results"][key]
+    assert r["status"] == status and "derivatives" not in r, r
+assert report["results"]["normal"]["derivatives"] == {"R1.r": .01}
+
+# A moving window still contains the peak. Its motion adds no term.
+peak = typed("""net rail, a, out
+drive = V(rail, 0, 1V)
+loss = R(rail, a, 20Ohm)
+trace = L(a, out, 1uH)
+load = C(out, 0, 1nF)
+step = tran(stop=280ns, start=discharged, maxstep=100ps, rtol=1e-6)
+high = max(step.v(out), from=loss.value*1nF, to=160ns)
+low = min(step.v(out), from=120ns, to=275ns)
+""", "--wrt", "loss.value")["results"]["high"]
+assert peak["fixed_experiment_derivatives"] == peak["derivatives"]
+assert peak["derivatives"]["loss.value"] == ring["overshoot"]["derivatives"]["Rloss.r"]
+
+# The last crossing of the upper limit occurs on the way back from
+# overshoot. It erases all earlier events, including the first exit.
+entry = ("--ask", "ready v(out) settled upper=1.2")
+settle = ringing_results(*entry, gradient=True)["ready"]
+lo, hi = [ringing_results(*entry, f"Rloss.r={20+s*.002}")["ready"]["value"] for s in (-1,1)]
+assert settle["value"] > ring["overshoot"]["extremum_at"]
+assert math.isclose(settle["derivatives"]["Rloss.r"], (hi-lo)/.004, rel_tol=.001), settle
+
+# Only the active one of two linked band edges can move a confirmed
+# final entry. Polarity reversal switches which edge is active.
+ramp = """net a
+param level = 432.7mV
+drive = V(a, 0, pwl(0s, 0V, 10ns, 1V))
+load = R(a, 0, 1kOhm)
+step = tran(stop=10ns, start=dc, maxstep=.2ns)
+up = settled(step.v(a), lower=level, upper=level+1V)
+down = settled(step.v(0,a), lower=-level-1V, upper=-level)
+never = settled(step.v(a), lower=1.2V)
+all = settled(step.v(a), upper=2V)
+"""
+arrival = typed(ramp, "--wrt", "level", incomplete=True)["results"]
+for name in ("up", "down"):
+    assert math.isclose(arrival[name]["value"], 4.327e-9)
+    assert math.isclose(arrival[name]["derivatives"]["level"], 1e-8)
+    assert arrival[name]["fixed_experiment_derivatives"] == {"level": 0}
+assert arrival["never"] == {"status": "not_settled", "unit": "s"}
+assert arrival["all"] == {"status": "settling_on_window_boundary", "unit": "s"}
+
+# The final excursion vanishes exactly when the band touches the
+# analytic peak. Neither one-sided branch is a valid local slope.
+case = subprocess.run([sys.argv[1], "sensitivity", "--json", ringing, "--ask",
+                       f"touch v(out) settled upper={1+decay:.17g}"],
+                      capture_output=True, text=True, timeout=15)
+assert case.returncode == 1
+assert json.loads(case.stdout)["results"]["touch"] == {"status": "uncertain_settling", "unit": "s"}

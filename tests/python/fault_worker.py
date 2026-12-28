@@ -56,9 +56,14 @@ for line in sys.stdin:
     record = dict(schema="mirch.record.v1", build=dict(sha256="0" * 64),
                   inputs=[dict(path=deck, sha256=identity * 64)], request=request,
                   experiment=dict(queries=[]))
-    if mode == "module":
+    if mode in ("module", "modules", "reordered"):
         assert sys.argv[1] == "--osdi"
         record["osdi"] = dict(path=sys.argv[2], sha256="a" * 64)
+        if mode != "module":
+            assert sys.argv[3] == "--osdi"
+            record["osdi"] = [record["osdi"], dict(path=sys.argv[4], sha256="b"*64)]
+            if mode == "reordered":
+                record["osdi"].reverse()
     row = dict(case="wrong" if mode == "foreign" else case,
                status="ok", solve="ok", results={}, stats=dict(method="fake", pid=os.getpid()), record=record)
     if mode == "internal-second" and case == "2":

@@ -35,7 +35,12 @@ class CompactAc {
         bool operator==(const Pin&) const = default;
     };
     struct Bias { Pin pin; Changes changes; };
-    struct Param { Geometry::Field field; size_t col; Changes changes; };
+    struct Param {
+        Geometry::Field field;
+        size_t col;
+        Changes changes;
+        size_t descriptor_index = 0;
+    };
     const Device* device;
     vector<Pin> pins;
     vector<Bias> bias;
@@ -81,42 +86,53 @@ public:
     explicit CompactAc(const Device& d) : device(&d) {}
     void add(Geometry::Field field, size_t col) { params.push_back({field,col,{}}); }
 
+    void add_descriptor(size_t index, size_t col) { params.push_back({{},col,{},index}); }
+
     // Work once per operating point, using only this device at the converged
     // voltages. No circuit solve for a perturbed voltage or device parameter.
-    void bind(const Circuit& c, const Vec& dc, const DCNodes* wide, Geometry::Cache& cache) {
+    void bind(const Circuit& c, const Vec& dc, const DCNodes* wide, Geometry::Cache& cache, auto refuse) {
         const auto& d = *device;
         Circuit cell;
-        cell.opt = c.opt;
-        auto& m = cell.devices.emplace_back(d);
-        m.pin = {0,1,2,3};
-        int start = -1, count = 0;
-#ifdef MIRCH_BSIM4
-        if (d.model.level == 54 && d.bsim) {
-            start = d.bsim_start;
-            count = d.bsim_count;
-            m.bsim_start = 4;
+        int drain = 0, source = 2;
+#ifdef MIRCH_OSDI
+        if (d.osdi_binding) {
+            // The generic evaluator reads absolute binary64 biases. Flow
+            // unknowns do not belong to the refined voltage vector.
+            wide = nullptr;
+            for (int node : Geometry::descriptor_cell(cell,c,d)) pins.push_back({node,-1});
         } else
+#endif
+        {
+            cell.opt = c.opt;
+            auto& m = cell.devices.emplace_back(d);
+            m.pin = {0,1,2,3};
+            int start = -1, count = 0;
+#ifdef MIRCH_BSIM4
+            if (d.model.level == 54 && d.bsim) {
+                start = d.bsim_start;
+                count = d.bsim_count;
+                m.bsim_start = 4;
+            } else
 #endif
 #ifdef MIRCH_OSDI
-        if (d.model.uses_osdi() && d.osdi) {
-            start = d.osdi_start;
-            count = d.osdi_count;
-            m.osdi_start = 4;
-        } else
+            if (d.model.uses_osdi() && d.osdi) {
+                start = d.osdi_start;
+                count = d.osdi_count;
+                m.osdi_start = 4;
+            } else
 #endif
-        throw Error("E_SENSITIVITY",d.name+" requires a prepared compact model.");
-        cell.nodes = 4+count;
-        cell.names.resize(cell.nodes);
-        for (int node : d.pin) pins.push_back({node,d.pin[2]});
-        int drain = 0, source = 2;
-        for (int j=0; j<count; ++j) {
-            const auto& name = c.names.at(start+j);
-            if (name.ends_with("[drain]")) drain = 4+j;
-            if (name.ends_with("[source]")) source = 4+j;
-            bool drop = d.model.level == 107 && (name.ends_with("[ddrop]") || name.ends_with("[sdrop]"));
-            pins.push_back({start+j,drop ? -1 : d.pin[2]});
+            throw Error("E_SENSITIVITY",d.name+" requires a prepared compact model.");
+            cell.nodes = 4+count;
+            cell.names.resize(cell.nodes);
+            for (int node : d.pin) pins.push_back({node,d.pin[2]});
+            for (int j=0; j<count; ++j) {
+                const auto& name = c.names.at(start+j);
+                if (name.ends_with("[drain]")) drain = 4+j;
+                if (name.ends_with("[source]")) source = 4+j;
+                bool drop = d.model.level == 107 && (name.ends_with("[ddrop]") || name.ends_with("[sdrop]"));
+                pins.push_back({start+j,drop ? -1 : d.pin[2]});
+            }
         }
-
         Vec local;
         DCNodes exact;
         for (auto p : pins) {
@@ -131,7 +147,7 @@ public:
         auto terminal = [&](int i) {
             return wide ? wide->drop(pins[i].node,d.pin[2]) : local[i];
         };
-        const double vds = std::abs(terminal(drain) - terminal(source));
+        const double vds = d.model.level == 54 ? std::abs(terminal(drain) - terminal(source)) : 0;
         std::array<System,5> samples;
         Vec currents;
         auto stamp_at = [&](int k) {
@@ -170,11 +186,22 @@ public:
             auto& b = bias.emplace_back(p,Changes{});
             differences(b.changes,samples,step,false);
         }
-        for (auto& p : params) {
-            Geometry g(c,d,p.field,cache);
-            const auto& trial = g.ac_samples(local,wide ? &exact : nullptr);
-            differences(p.changes,trial,g.ac_step(),true);
-        }
+        std::erase_if(params,[&](Param& p) {
+            try {
+#ifdef MIRCH_OSDI
+                Geometry g = d.osdi_binding ? Geometry(c,d,p.descriptor_index) : Geometry(c,d,p.field,cache);
+#else
+                Geometry g(c,d,p.field,cache);
+#endif
+                const auto& trial = g.ac_samples(local,wide ? &exact : nullptr);
+                differences(p.changes,trial,g.ac_step(),true);
+                return false;
+            } catch (const Error& e) {
+                if (p.field == Geometry::Field::Delvto) throw;
+                refuse(p.col,e);
+                return true;
+            }
+        });
     }
 
     void project_ac(const Vec& lam, const Vec& ltail, const Vec& x, const Vec& xtail, double omega,

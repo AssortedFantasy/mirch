@@ -1,0 +1,24 @@
+* Two stage unity-gain CMOS feedback amplifier
+Vdd vdd 0 1.8
+Vin in 0 .99
+Iref vdd vb 100u
+Mr vb vb 0 0 n w=1u l=1u
+Mt tail vb 0 0 n w=2u l=1u
+M1 l out tail 0 n w=5u l=1u
+M2 r in tail 0 n w=5u l=1u
+M3 l l vdd vdd p w=10u l=1u
+M4 r l vdd vdd p w=10u l=1u
+M5 out r vdd vdd p w=30u l=1u
+M6 out vb 0 0 n w=3u l=1u
+Rload out 0 100k
+Cc out r 1p
+CL out 0 10p
+.model n nmos (vto=.4 kp=.001 lambda=.02)
+.model p pmos (vto=-.4 kp=.0005 lambda=.02)
+.op
+.measure bias v(vb)
+.measure y v(out)
+.measure l v(l)
+.measure r v(r)
+.measure t v(tail)
+.measure i i(Vdd)

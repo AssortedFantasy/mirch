@@ -47,6 +47,7 @@ string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Re
         for (size_t i=0; i<a.size(); ++i) out << (i ? "," : "") << json(a[i]);
         out << ']';
     };
+    if (spec.seed) out << ",\"seed\":" << *spec.seed;
     array("races",race_names);
     if (!analysis.empty()) array("analysis",analysis);
     if (request.profile) out << ",\"profile\":true";
@@ -70,11 +71,15 @@ string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Re
 #ifdef MIRCH_OSDI
 // Pin the inode for both operations. A later atomic replacement of the
 // pathname, even between stream rows, must not relabel the mapped model.
-string load_recorded_module(const string& path, const string& expected) {
-    struct File {
-        int fd;
-        ~File() { if (fd >= 0) close(fd); }
-    } file{open(path.c_str(),O_RDONLY | O_CLOEXEC)};
+namespace {
+struct File {
+    int fd = -1;
+    ~File() { if (fd >= 0) close(fd); }
+};
+string record_module(File& file, const string& path, const string& expected) {
+    if (path.find('/') == string::npos)
+        throw Error("E_OSDI","Use an explicit trusted file path for --osdi, e.g. ./bsimcmg.osdi");
+    file.fd = open(path.c_str(),O_RDONLY | O_CLOEXEC);
     if (file.fd < 0) throw Error("E_OSDI","Cannot open trusted module " + path);
     const string held = "/proc/self/fd/" + std::to_string(file.fd);
     auto hash = sha256_file(held);
@@ -83,6 +88,26 @@ string load_recorded_module(const string& path, const string& expected) {
                     ". Rebuild with python3 tools/models.py --rebuild or supply --osdi FILE.");
     load_osdi(held);
     return "{\"path\":" + json(path) + ",\"sha256\":" + json(hash) + "}";
+}
+} // namespace
+
+string load_recorded_module(const string& path, const string& expected) {
+    File file;
+    return record_module(file,path,expected);
+}
+
+string load_recorded_modules(const vector<string>& paths) {
+    if (paths.empty()) return {};
+    if (paths.size() == 1) return load_recorded_module(paths.front());
+    // dlopen may return the first handle if a /proc/self/fd/N name is
+    // reused. Keep distinct descriptors open until the last load.
+    vector<File> files(paths.size());
+    string result = "[";
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (i) result += ',';
+        result += record_module(files[i],paths[i],{});
+    }
+    return result + "]";
 }
 #endif
 } // namespace mirch

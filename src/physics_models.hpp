@@ -39,6 +39,11 @@ struct PhysicsDeviceData {
     // two live here so fixed arity devices keep their small pin array.
     std::shared_ptr<const PhysicsModel> behavior;
     std::vector<int> extra_pins;
+    // Current controls bind an input port to a solved branch row.
+    // Keep branch indices out of the physical node arrays.
+    std::vector<std::pair<int,int>> current_inputs;
+    bool reads_time = false;
+    bool guarded = false;
     bool reads_temperature = false;
     std::vector<double> params; // Length model->params.size() (last entry filled with temp_k)
     // Optional model-card identity for grouping & Session/Sensitivity inspection.

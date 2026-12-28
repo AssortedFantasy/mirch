@@ -45,6 +45,10 @@ inline vector<int> terminals(const Circuit& active, bool branches = true) {
         for (int i = 0; i < d.bsim_count; ++i) include(d.bsim_start+i);
 #endif
 #ifdef MIRCH_OSDI
+        if (d.osdi_binding) {
+            for (int p : d.osdi_binding->pins) include(p);
+            if (branches) for (int p : d.osdi_binding->flows) include(p);
+        }
         for (int i = 0; i < d.osdi_count; ++i) include(d.osdi_start+i);
 #endif
     }

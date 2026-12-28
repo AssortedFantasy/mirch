@@ -1,4 +1,5 @@
 #include "behavior.hpp"
+#include "behavior_events.hpp"
 
 namespace mirch::input {
 
@@ -20,7 +21,14 @@ struct Expression {
     const std::function<string(View)>& node;
     const std::function<double(View)>& value;
     vector<string> pins;
+    vector<std::pair<int,string>> currents;
+    int clock_origin = -1;
     PhysicsGraph graph;
+    vector<BehaviorLaw::Boundary> boundaries;
+    void knot(Expr x, Expr y) {
+        if (graph.node(x.id()).stage >= Stage::Time || graph.node(y.id()).stage >= Stage::Time)
+            boundaries.push_back({x.id(),y.id()});
+    }
     PhysicsModel law;
     Vec values;
     View remaining;
@@ -76,6 +84,24 @@ struct Expression {
         return graph.var(i) - graph.var(i+1);
     }
 
+    Expr current() {
+        in.empty();
+        auto start = in.text;
+        string name(in.name());
+        auto [it,fresh] = inputs.emplace("i:" + lower(name),pins.size());
+        int i = it->second;
+        if (fresh) {
+            if (inputs.size() > 32) fail("more than 32 behavioral controls", "E_RANGE");
+            currents.emplace_back(i,name);
+            // Preserve the pairing of all other V(a,b) inputs.
+            pins.insert(pins.end(),2,"0");
+            law.ports.push_back({"sense" + std::to_string(i)});
+            law.ports.push_back({"ref" + std::to_string(i)});
+        }
+        replace(start,law.ports[i].name);
+        return graph.var(i);
+    }
+
     static bool letter(char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
     }
@@ -128,6 +154,7 @@ struct Expression {
         do {
             if (pairs) in.require('(');
             xs.push_back(scalar());
+            knot(x,xs.back());
             double next = values.back();
             if (next <= last) fail("TABLE inputs must increase strictly", "E_RANGE");
             in.require(',');
@@ -154,8 +181,12 @@ struct Expression {
 
     Expr call(const string& name, int depth) {
         if (name == "v") return control();
+        if (name == "i") return current();
         Expr a = expression(depth);
-        if (name == "abs") return ir_abs(a);
+        if (name == "abs") {
+            knot(a,graph.constant(0.));
+            return ir_abs(a);
+        }
         if (name == "tanh") return checked(a, ir_tanh(a));
         if (name == "sqrt") return ir_sqrt(a);
         if (name == "exp") return checked(a, ir_exp(a));
@@ -166,6 +197,7 @@ struct Expression {
         in.require(',');
         if (name == "table") return table(a, false);
         Expr b = expression(depth);
+        if (name == "min" || name == "max") knot(a,b);
         if (name == "min") return checked(a, checked(b, ir_min(a,b)));
         if (name == "max") return checked(a, checked(b, ir_max(a,b)));
         if (name == "pwr") {
@@ -179,6 +211,9 @@ struct Expression {
         in.require(',');
         Expr c = expression(depth);
         if (name == "if") return choose(a,b,c);
+        knot(a,b);
+        knot(a,c);
+        knot(b,c);
         // Bounds can themselves be rails that exchange order at startup.
         return checked(a, checked(b, checked(c, ir_clamp(a,ir_min(b,c),ir_max(b,c)))));
     }
@@ -206,6 +241,14 @@ struct Expression {
                 auto x = call(name, depth+1);
                 in.require(')');
                 return x;
+            }
+            if (name == "time") {
+                if (clock_origin < 0) {
+                    clock_origin = int(values.size());
+                    law.params.push_back({"__time_origin",Stage::Instance,0.,false,false,false});
+                    values.push_back(0.);
+                }
+                return graph.time() + graph.param(clock_origin,Stage::Instance);
             }
             if (name == "temp") {
                 reads_temperature = true;
@@ -243,6 +286,16 @@ struct Expression {
         bool equal = in.eat('=');
         Expr y = sum(depth);
         Expr test = less ? (equal ? x <= y : x < y) : (equal ? x >= y : x > y);
+        if (graph.node(test.id()).stage >= Stage::Time) {
+            int slot = int(values.size());
+            boundaries.push_back({less ? y.id() : x.id(),less ? x.id() : y.id(),slot,equal});
+            law.params.push_back({"__region" + std::to_string(slot),Stage::Instance,0.,false,false,false});
+            values.push_back(0.);
+            auto region = graph.param(slot,Stage::Instance);
+            // Zero uses the exact original predicate for bias and AC.
+            // A transient step solves the approaching smooth branch.
+            test = ir_select(region,region > 0.,test);
+        }
         return checked(x, checked(y, test));
     }
 
@@ -265,6 +318,37 @@ struct Expression {
         Expr yes = expression(depth+1);
         in.require(':');
         return choose(x,yes,expression(depth+1));
+    }
+
+    // Equal samples of a saturated guard can hide every root. Partition
+    // at zeros of dynamic factors and at folds such as |t-t0|^n, even
+    // when a following exponential underflows at all three trial points.
+    // Restrict the walk to the guard operands. Ordinary products and
+    // smooth non-switching sources need no extra event machinery.
+    void factors() {
+        if (boundaries.empty()) return;
+        Expr zero = graph.constant(0.);
+        vector<bool> used(graph.size()), split(graph.size());
+        for (const auto& g : boundaries) {
+            used[g.positive] = used[g.negative] = true;
+            if (g.negative == zero.id()) split[g.positive] = true;
+        }
+        for (int i=int(graph.size()); i-- > 0;) if (used[i]) {
+            const auto& n = graph.node(i);
+            for (int j : {n.a,n.b,n.c}) if (j >= 0) used[j] = true;
+            auto add = [&](int j) {
+                if (split[j]) return;
+                split[j] = true;
+                knot(Expr(&graph,j),zero);
+            };
+            if (n.op == IrOp::Pow && graph.node(n.a).op == IrOp::Abs)
+                add(graph.node(n.a).a);
+            if (n.op == IrOp::Mul && graph.node(n.a).stage >= Stage::Time &&
+                graph.node(n.b).stage >= Stage::Time) {
+                add(n.a);
+                add(n.b);
+            }
+        }
     }
 
     Behavior read(char tag, BehaviorMap& bindings) {
@@ -295,18 +379,9 @@ struct Expression {
         law.id += remaining;
         int branch = voltage ? int(pins.size()) : -1;
         if (voltage) law.ports.push_back({"branch",false,true});
-        law.build = [source=std::move(graph), root=result.id(), branch](PhysicsBuilder& b) {
-            auto& dst = *b.var(0).graph();
-            PhysicsGraph::Specialization spec;
-            spec.hoist_recip = false;
-            Expr output(&dst,source.specialize_into(dst,spec,{root})[0]);
-            if (branch < 0) {
-                b.add_branch_F(0,1,output);
-            } else {
-                b.add_branch_F(0,1,b.var(branch));
-                b.add_F(branch,b.var(0)-b.var(1)-output);
-            }
-        };
+        factors();
+        bool guarded = !boundaries.empty();
+        law.build = BehaviorLaw{std::move(graph),std::move(boundaries),result.id(),branch};
         auto data = std::make_shared<PhysicsDeviceData>();
         // Each instantiated subcircuit needs its own pins and values.
         // Only the equation survives in the graph, so keep one copy
@@ -317,7 +392,9 @@ struct Expression {
         data->model = data->behavior.get();
         data->params = std::move(values);
         data->reads_temperature = reads_temperature;
-        return {std::move(pins),std::move(data)};
+        data->guarded = guarded;
+        data->reads_time = clock_origin >= 0;
+        return {std::move(pins),std::move(currents),std::move(data)};
     }
 };
 

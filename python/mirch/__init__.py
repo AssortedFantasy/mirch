@@ -10,11 +10,12 @@ from threading import current_thread
 from typing import Callable, Iterable, Iterator, Mapping
 
 from . import _analysis
+from ._executable import find_mirch
 from ._pool import Pool, prepare
-from ._worker import WorkerError
+from ._worker import WorkerError, modules
 from ._corners import ProcessCorners
 
-__all__ = ["study", "ask_many", "Design", "Answer", "CaseError", "WorkerError", "ProcessCorners"]
+__all__ = ["study", "find_mirch", "ask_many", "Design", "Answer", "CaseError", "WorkerError", "ProcessCorners"]
 
 
 class CaseError(RuntimeError):
@@ -37,18 +38,22 @@ class Answer:
     def complete(self) -> bool:
         return self.row["status"] == "ok"
 
-    def sweep(self, unit: str) -> Iterator[tuple[float, "Answer"]]:
-        """Iterate over the drive and each point's scalar results in sweep order."""
+    def sweep(self, unit: str, outer_unit: str | None = None) -> Iterator[
+            tuple[float | tuple[float, float], "Answer"]]:
+        """Yield (drive, answer), with (inner, outer) drives for a two-source sweep."""
         axis = self.row.get("sweep")
-        if not axis or axis["unit"] != unit:
-            raise ValueError(f"Expected a DC sweep in {unit}")
+        if not axis or axis["unit"] != unit or axis.get("outer", {}).get("unit") != outer_unit:
+            raise ValueError("Expected the sweep's units in deck order (Hz for AC, V or A per DC source)")
         for point in axis["points"]:
             complete = all(r["status"] == "ok" for r in point["results"].values())
-            yield point["value"], Answer(dict(point, solve="ok", status="ok" if complete else "incomplete"))
+            drive = point["value"]
+            if outer_unit is not None:
+                drive = (drive, point["outer_value"])
+            yield drive, Answer(dict(point, solve="ok", status="ok" if complete else "incomplete"))
 
     def status(self, name: str) -> str:
         if "sweep" in self.row:
-            raise ValueError("Read each DC point with answer.sweep(unit)")
+            raise ValueError("Read each point with answer.sweep(unit)")
         if self.row.get("analysis") == "noise":
             return self.row["results"][name]["input_status"]
         return self.row["results"][name]["status"]
@@ -61,11 +66,17 @@ class Answer:
                 raise ValueError(f"Expected a port index from 1 to {size}")
         return tuple((p["hz"], complex(*p["s"][receiver-1][drive-1])) for p in self.row["points"])
 
+    def loop_gain(self) -> tuple[tuple[float, complex], ...]:
+        """Return ordered (Hz, complex Tian return ratio) pairs from a stability request."""
+        if self.row.get("analysis") != "stb":
+            raise ValueError("Request design.stb() before reading loop gain")
+        return tuple((p["hz"], complex(p["real"], p["imag"])) for p in self.row["points"])
+
     def value(self, name: str, unit: str) -> float:
         """Require an available measurement in the given SI unit."""
         if "sweep" in self.row:
-            raise ValueError("Read each DC point with answer.sweep(unit)")
-        if self.row.get("analysis") in ("bias", "noise", "scattering"):
+            raise ValueError("Read each point with answer.sweep(unit)")
+        if self.row.get("analysis") in ("bias", "noise", "scattering", "stb"):
             raise ValueError("This analysis returns a report. Read answer.row for its fields.")
         measurement = self.row["results"][name]
         if measurement["status"] != "ok":
@@ -73,6 +84,19 @@ class Answer:
         if measurement["unit"] != unit:
             raise ValueError(f"{name} expected {unit}, received {measurement['unit']}")
         return measurement["value"]
+
+    def derivative(self, name: str, wrt: str, output_unit: str) -> float:
+        """Read a sensitivity in output_unit per SI unit of the parameter."""
+        if self.row.get("analysis") != "sensitivity":
+            raise ValueError("Request design.sensitivity() before reading derivatives")
+        self.value(name, output_unit)
+        slopes = self.row["results"][name]["derivatives"]
+        if wrt not in slopes:
+            # Native fields retain the deck's original spelling even when
+            # the edit uses another capitalization.
+            key = _analysis._name(self.row, wrt)
+            wrt = next((field for field in slopes if _analysis._name(self.row, field) == key), wrt)
+        return slopes[wrt]
 
 
 @dataclass(frozen=True)
@@ -84,6 +108,13 @@ class Design:
     edits: tuple[tuple[str, str], ...] = ()
     _experiment: str = ""
     _analysis: tuple[str, ...] = ()
+    _seed: int | None = None
+
+    def seed(self, value: int | None) -> "Design":
+        """Sample statistical expressions with this seed. None restores unseeded evaluation."""
+        if value is not None and (type(value) is not int or not 0 <= value < 2**64):
+            raise ValueError("Expected an unsigned 64-bit integer seed")
+        return replace(self, _seed=value)
 
     def edit(self, field: str, value: str | float) -> "Design":
         """Return a new design with this field set. Later edits replace earlier ones."""
@@ -109,9 +140,42 @@ class Design:
             raise ValueError("Expected a device name")
         return replace(self, _analysis=("--bias",) if device is None else ("--bias", device))
 
+    def ac(self, scale: str, n: int, start, stop) -> "Design":
+        """Sweep an AC experiment using lin (points), dec or oct (intervals per decade or octave)."""
+        if isinstance(scale, str):
+            scale = scale.lower()
+        if scale not in ("lin", "dec", "oct") or type(n) is not int or n < 1:
+            raise ValueError("Expected ac('lin'|'dec'|'oct', n, start, stop) with positive integer n")
+        return replace(self, _analysis=("--ac", scale, str(n), str(start), str(stop)))
+
+    def dc(self, source: str, start, stop, step, *, outer=None) -> "Design":
+        """Sweep one DC source in an op experiment, optionally over another (source,start,stop,step)."""
+        return replace(self, _analysis=_analysis.dc(source, start, stop, step, outer))
+
+    def sensitivity(self, wrt: str | None = None, *, compact_geometry: bool | None = None,
+                    delvto: bool = False) -> "Design":
+        """Differentiate measurements by one edit, or all supported fields by default."""
+        args = ["--sensitivity"]
+        if wrt is not None:
+            if not isinstance(wrt, str) or not wrt or wrt.startswith("--"):
+                raise ValueError("Expected one sensitivity parameter name")
+            args.extend(("--wrt", wrt))
+        if compact_geometry is not None:
+            if type(compact_geometry) is not bool:
+                raise ValueError("Expected compact_geometry=True or False")
+            args.append("--compact-geometry" if compact_geometry else "--no-compact-geometry")
+        if delvto:
+            args.append("--delvto")
+        return replace(self, _analysis=tuple(args))
+
     def ports(self, *ports: str, freq=None, linear=None, band=None) -> "Design":
         """Measure POS,NEG,Z ports in order. Supply frequencies or a (low, high, count) grid."""
         return replace(self, _analysis=_analysis.ports(ports, freq, linear, band))
+
+    def stb(self, probe: str | None = None, *, diff_probe=None, common_mode=False,
+            band=None, wrt=()) -> "Design":
+        """Measure loop gain at one 0 V probe or a pair. band is (low, high, count)."""
+        return replace(self, _analysis=_analysis.stb(probe, diff_probe, common_mode, band, wrt))
 
     def noise(self, source: str | None = None, *, band=None, observe=(), contributors=False,
               sampled=False, kelvin=None, mute=(), inject=(), cross=(), differences=(),
@@ -155,43 +219,49 @@ def ask_many(designs: Iterable[Design], *, probes: Mapping[str, str] | None = No
         yield from submit(chunk, extra, jobs)
 
 
-def _snapshot(record, deck, generic, module):
+def _snapshot(record, deck, generic, libraries):
     """Capture immutable identities separately from the caller's mutable reply."""
     try:
         request = record["request"]
         inputs = record["inputs"]
-        loaded = record.get("osdi", {})
-        if module is not None and loaded.get("path") != str(module):
-            raise WorkerError("worker recorded a different OSDI module")
+        loaded = modules(record)
+        if libraries and tuple(path for path, _ in loaded) != tuple(map(str, libraries)):
+            raise WorkerError("worker recorded a different OSDI module or load order")
         if (record["schema"] != "mirch.record.v1" or inputs[0]["path"] != deck
                 or request["strategy"] != ("generic" if generic else "auto")
                 or request["dialect"] != ("mi" if deck.endswith(".mi") else "native")
                 or request["reuse"] is not True):
             raise WorkerError("unexpected solver or deck in the record")
-        return (record["build"]["sha256"], loaded.get("sha256"),
+        return (record["build"]["sha256"], loaded,
                 frozenset((src["path"], src["sha256"]) for src in inputs))
     except (KeyError, IndexError, TypeError, AttributeError) as error:
         raise WorkerError("incomplete solver record") from error
 
 
 @contextmanager
-def study(path: str | Path, *, mirch: str | Path, experiment: str | None = None,
-          probes: Mapping[str, str] | None = None, osdi: str | Path | None = None,
-          generic: bool = False, record: bool = False, timeout: float = 120) -> Iterator[Design]:
+def study(path: str | Path, *, mirch: str | Path | None = None, experiment: str | None = None,
+          probes: Mapping[str, str] | None = None,
+          osdi: str | Path | Iterable[str | Path] | None = None,
+          generic: bool = False, record: bool = False, timeout: float = 120,
+          seed: int | None = None) -> Iterator[Design]:
     """Freeze a circuit on the first ask. Reopen to pick up file changes.
 
-    Pass explicit paths to the simulator and any trusted OSDI module. Each
-    ask and final shutdown have a timeout in seconds. Catch CaseError inside
-    the context to try another edit. A WorkerError ends the study.
+    Pass mirch=path or use find_mirch() discovery. Supply an explicit path
+    or ordered paths for trusted OSDI modules. The timeout applies to each
+    ask and final shutdown in seconds. Catch CaseError inside the context
+    to try another edit. A WorkerError ends the study.
     """
     if not (timeout > 0 and isfinite(timeout)):
         raise ValueError("Expected a finite positive timeout in seconds")
     deck = str(Path(path).absolute())
     checked = deck.endswith(".mi")
     shared = dict(probes) if probes is not None else {}
-    command = [Path(mirch).absolute()]
-    module = None if osdi is None else Path(osdi).absolute()
-    if module is not None:
+    command = [find_mirch(mirch)]
+    paths = (osdi,) if isinstance(osdi, (str, Path)) else osdi
+    libraries = tuple(Path(p).absolute() for p in paths) if paths is not None else ()
+    if paths is not None and not libraries:
+        raise ValueError("Provide one or more trusted OSDI modules")
+    for module in libraries:
         # A kit launcher supplies its default module unless this comes first.
         command.extend(["--osdi", module])
     command.extend(["--stream", "--reuse"])
@@ -212,7 +282,7 @@ def study(path: str | Path, *, mirch: str | Path, experiment: str | None = None,
     def answer(row, extra):
         nonlocal snapshot
         if record and "record" in row:
-            current = _snapshot(row["record"], deck, generic, module)
+            current = _snapshot(row["record"], deck, generic, libraries)
             if snapshot is None:
                 snapshot = current
             # A changed library section may need fewer frozen includes.
@@ -221,7 +291,7 @@ def study(path: str | Path, *, mirch: str | Path, experiment: str | None = None,
         if row["solve"] == "ok":
             # Noise can select only a subset of bound measurements. Its
             # observations are validated against the analysis request.
-            if row.get("analysis") in ("bias", "scattering", "noise"):
+            if row.get("analysis") in ("bias", "scattering", "noise", "stb"):
                 return Answer(row)
             sample = row["sweep"]["points"][0] if "sweep" in row else row
             missing = (shared.keys() | extra.keys()) - sample["results"].keys()
@@ -249,6 +319,8 @@ def study(path: str | Path, *, mirch: str | Path, experiment: str | None = None,
             args = [f"{name}={value}" for name, value in design.edits]
             if design._experiment:
                 args.extend(["--experiment", design._experiment])
+            if design._seed is not None:
+                args.extend(["--seed", str(design._seed)])
             args.extend(questions)
             args.extend(design._analysis)
             return str(index + 1), "-" if index else deck, args, design._experiment
@@ -272,7 +344,7 @@ def study(path: str | Path, *, mirch: str | Path, experiment: str | None = None,
             pool.close()
             raise
 
-    base = Design(submit, checked)
+    base = Design(submit, checked).seed(seed)
     try:
         yield base if experiment is None else base.experiment(experiment)
         if getpid() == pid and count and not closed:

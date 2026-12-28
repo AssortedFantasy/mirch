@@ -67,6 +67,79 @@ std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
     return lifted;
 }
 
+// Choose once, after exact and structural methods have declined. Eligibility
+// is a cost heuristic. A failed integration must reach
+// the caller with its own diagnostics, never restart on a different grid.
+TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bool switched, Stats& stats) {
+    auto choose = [&](TranMethod method, const char* why) {
+        stats.dispatch = why;
+        return method;
+    };
+    if (c.opt.method != TranMethod::Auto)
+        return choose(c.opt.method,"Explicit transient method.");
+    if (delayed) return choose(TranMethod::Sdirk2,"Delayed lines require propagation history.");
+    if (switched) return choose(TranMethod::Sdirk2,"Latched switches require event localization.");
+    if (c.opt.given)
+        return choose(TranMethod::Sdirk2,"Explicit storage release can amplify tiny startup imbalances.");
+    if (request.specialized())
+        return choose(TranMethod::Sdirk2,"Retained the requested strategy's general fallback.");
+
+    // The projected charge history pays for itself on smooth spans between
+    // drive edges. Keep controlled feedback, moving storage, inductive
+    // modes and other device families on their established solver.
+    bool nmos = false, pmos = false, compact = false, storage = false;
+    // Restrict automatic use to the scale and controls checked on driven
+    // arrays. Tight controls can make the first post-corner step so small
+    // that terminal charge differences are swamped by rounding.
+    if (c.opt.rtol < 1e-5 || c.opt.atol < 1e-8)
+        return choose(TranMethod::Sdirk2,"Tight controls near a source corner.");
+    bool driven = false;
+    int transistors = 0, family = 0;
+    for (const auto& d : c.devices) {
+        if (d.physics)
+            return choose(TranMethod::Sdirk2,"Device law outside the MOS charge path.");
+        switch (d.kind) {
+        case Kind::I:
+            // A current kick can seed regeneration without imposing a
+            // voltage ramp. At the first very short step its charge can
+            // round away against compact terminal bias charge.
+            if (d.source.wave != Wave::DC)
+                return choose(TranMethod::Sdirk2,"Independent current injection can seed a weak differential mode.");
+            break;
+        case Kind::V:
+            if (d.source.wave == Wave::Pulse || d.source.wave == Wave::PWL) driven = true;
+            else if (d.source.wave != Wave::DC)
+                return choose(TranMethod::Sdirk2,"Non-affine excitation.");
+            break;
+        case Kind::R: case Kind::D: break;
+        case Kind::C:
+            if (d.source.wave != Wave::DC) return choose(TranMethod::Sdirk2,"Time-dependent storage.");
+            storage |= d.value > 0;
+            break;
+        case Kind::NMOS: case Kind::PMOS:
+            if (transistors && family != d.model.level)
+                return choose(TranMethod::Sdirk2,"Mixed MOS model families.");
+            ++transistors;
+            family = d.model.level;
+            nmos |= d.kind == Kind::NMOS;
+            pmos |= d.kind == Kind::PMOS;
+            compact |= d.model.level == 54 || d.model.uses_osdi();
+            storage |= d.model.cgs > 0 || d.model.cgd > 0;
+            break;
+        case Kind::L: case Kind::K:
+            return choose(TranMethod::Sdirk2,"Inductive modes may be weakly damped.");
+        default:
+            return choose(TranMethod::Sdirk2,"Device outside the MOS charge path.");
+        }
+    }
+    if (driven && nmos && pmos && (compact || storage)) {
+        if (transistors < 64)
+            return choose(TranMethod::Sdirk2,"Small CMOS network below the automatic BDF threshold.");
+        return choose(TranMethod::Bdf,"Driven CMOS array with capacitive storage.");
+    }
+    return choose(TranMethod::Sdirk2,"No driven MOS charge network identified.");
+}
+
 // Keep waveform recording downstream of accepted steps. A change to the
 // saved window or channel list must never alter the integration grid.
 class Trace {
@@ -148,7 +221,7 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
     std::optional<Switches> switches;
     if (has_switches(original)) switches.emplace(original);
     const Circuit& c = switches ? switches->network : original;
-    if (!c.opt.bdf && !switches && !generic && !delayed && flags.trace.empty() && flags.strategy == Strategy::Auto) {
+    if (!switches && !generic && !delayed && flags.trace.empty() && flags.strategy == Strategy::Auto) {
         Results out;
         if (passive_radau(c,out,stats)) return out;
     }
@@ -165,8 +238,11 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
     auto unresolved = [&](double end, const Vec& exempted, const Vec& mean) {
         meter.unresolved(end,exempted,mean);
     };
-    if (c.opt.bdf) {
-        auto results = bdf(c,meter,sample,jump,stats);
+    auto method = integrator(c, flags, delayed, switches.has_value(), stats);
+    if (method == TranMethod::Bdf || method == TranMethod::Trap) {
+        auto results = bdf(c,meter,sample,jump,stats,flags.profile);
+        if (stats.method != method_name(method))
+            throw Error("E_OPTION", "Requested transient method unavailable.");
         trace.finish();
         return results;
     }

@@ -242,6 +242,44 @@ void quiet_block() {
     }
 }
 
+void remote_scale() {
+    // Replace the ideal clamp in quiet_block with a finite resistance.
+    // The entire remote ladder now moves. No absolute tolerance can
+    // distinguish a wrong zero from the correct 1e-151 V response.
+    constexpr int n = 128;
+    constexpr double r = 1e-150;
+    Entries a{{0,0,67},{0,1,-18},{1,0,-18},{1,1,34},{0,2,-49},{2,0,-49},
+              {2,2,69},{2,3,-20},{3,2,-20},{3,3,68},{0,4,1},{4,0,1},{4,4,-r}};
+    pad(a,5,n);
+    // A connected structural pattern exercises partitioning without
+    // injecting any current into the manufactured five-row circuit.
+    for (int i=5; i<n; ++i)
+        for (int j=1; j<=3; ++j) a.push_back({i,(i+j)%n,0});
+    Linear solver;
+    Stats stats;
+    Vec b(n);
+    b[1] = .3;
+    solver.solve(a,b,stats);
+    auto verify = [&](double drive) {
+        // At most 67*r relative error from neglecting the return
+        // conductance in the current through the near-ideal clamp.
+        double current = 18*drive/34;
+        double rail = r*current;
+        check(std::abs(b[4]/current-1) < 1e-12 && std::abs(b[0]/rail-1) < 1e-12 &&
+              std::abs(b[2]/rail-49.*68/4292) < 1e-12 &&
+              std::abs(b[3]/rail-49.*20/4292) < 1e-12 &&
+              stats.worst_backward_error <= 1e-10,
+              "lost a weak remote voltage after partitioning");
+    };
+    verify(.3);
+    auto before = stats.factors;
+    b.assign(n,0);
+    b[1] = -.15;
+    solver.resolve(b,stats);
+    verify(-.15);
+    check(stats.factors == before,"did not reuse recovered factors");
+}
+
 void isolated_scales(int n) {
     // An ideal source clamps node 0. Two capacitive branches have
     // different currents at the end of a very short time step. Leakage
@@ -687,6 +725,7 @@ int main() try {
     tied_contacts();
     broad_factors();
     quiet_block();
+    remote_scale();
     islands();
     rail(50000);
 } catch (const std::exception& e) {

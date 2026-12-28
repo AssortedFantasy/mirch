@@ -29,8 +29,7 @@ DerivedPlan bind_derived(const Program& program, const Design& design,
     };
     auto event = [&](const Expr& ref) {
         size_t i = observation(ref);
-        if (primitive[i].metric != Metric::Rise && primitive[i].metric != Metric::Fall &&
-            primitive[i].metric != Metric::Settled)
+        if (!primitive[i].crossing() && primitive[i].metric != Metric::Settled)
             invalid(ref, "elapsed requires crossing or settling times. Check " + ref.text);
         return i;
     };

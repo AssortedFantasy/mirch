@@ -10,17 +10,14 @@ python3 -m tools.import_spice examples/import_spice/sensor.cir --emit J1
 
 The first command shows the title, intended standalone analyses, line numbers,
 original statements and proposed interpretations. The second prints a native
-deck. Nothing in the input runs. The reader opens only the named file
+deck. Nothing in the input runs. By default the reader opens only the named file
 (or standard input with `-`) and any files **you** supply with
-[`--include`](#inspect-a-part-or-package). It never searches directories,
-opens a path from the input, invokes ngspice, runs a shell command, or
+[`--include`](#inspect-a-part-or-package). It never searches directories
+for missing names, invokes ngspice, runs a shell command, or
 writes a requested output file.
 
-If the file has a control block, **stop at the inventory**. Its lines remain
-inert. Work out which parameter changes, analyses and outputs you want.
-Put those operations in the calling program. Deleting the block can change
-the experiment or remove every analysis. Check the source of models and
-include files independently before choosing how to represent them.
+Control blocks stay inert and block emission by default. Review their edits,
+runs and outputs before [omitting them](#use-a-reviewed-directory).
 For declarative AC and DC grids, see [reviewed host sweeps](#keep-a-reviewed-sweep-in-the-caller).
 
 Use `--json` for the entire plan, including the original text of unresolved
@@ -32,6 +29,45 @@ incomplete plan or missing job. Usage and input errors exit 2.
 | `ready` | Inspect a standalone job by ID, or a library with `--emit LIB`. |
 | `partial` | There is an untranslated output request. No deck can be emitted. |
 | `blocked` | The circuit, analysis or file contents need review. No deck can be emitted. |
+
+## Use a reviewed directory
+
+For a trusted tree with a complete standalone experiment, inspect the plan,
+then select a job by ID.
+
+```sh
+out/mirch import design/input.cir --follow-includes --strip-control --json
+out/mirch import design/input.cir --follow-includes --strip-control --emit J1 > out/job.cir
+out/mirch check out/job.cir
+```
+
+- `--strip-control` **removes the whole experiment inside each block**, including
+  edits such as `alter`, loops, writes and plots. Only standalone analyses
+  remain. Each omission appears with its span in JSON `warnings` and on
+  stderr when emitting. Control statements remain visible as `stripped` in
+  the inventory. In Python, `plan(text, strip_control=True)` still reads no
+  files. Missing, nested, malformed or cross-file delimiters block emission.
+  No analysis is inferred from a control script.
+- `--follow-includes` permits the input to select files under the named
+  deck's directory. **Review the whole directory first.** Each literal
+  `.include` or `.inc` resolves beside the file containing it. Quote paths
+  with spaces. Source paths in the inventory are relative to the deck's
+  directory, with local line numbers. Leading `../` components may climb
+  within the tree. Absolute paths, symlinks, nonregular files, cycles and
+  paths outside the tree need review. Automatic reads are bounded to 4,096
+  includes, 64 MiB total and 64 levels of nesting. Use explicit bindings for
+  standard input, selected dependencies elsewhere or alternate models.
+  Explicit names take precedence and remain single-use. A file supplied
+  outside the tree needs explicit bindings for its own dependencies too.
+  No paths in controls or after `.end` are followed.
+
+The [TL072 dual package](../../bench/macromodel/README.md) includes its
+amplifier model inside a subcircuit. With the pinned part files below,
+`out/mirch import "$parts/TL072-dual.lib" --follow-includes --emit LIB`
+imports both definitions. Substituting this fragment for the include in
+[the pair test](../../bench/macromodel/dual.cir) gave +1.999897 V and
+−1.999862 V into 100 Ω on base `47fcc29` with this reader. Ideal gains
+are +2 and −2 for the 1 V drive. Check both channels and the current signs.
 
 ## Inspect a part or package
 
@@ -56,7 +92,7 @@ Use the fragment inside a native circuit with an explicit experiment.
 For an exact `.include NAME` or `.inc NAME`, supply
 `--include NAME=FILE` once per distinct input. Names are literal and
 case-sensitive. Each binding expands in place once, including within a
-package. Unused or repeated bindings, unbalanced definitions, controls
+package. Unused or repeated bindings, unbalanced definitions, unreviewed controls
 and analyses inside supplied files block emission. A statement's
 `source` names the binding and its line numbers are local to that input.
 In Python pass the same data as text. No file is opened by `plan`.
@@ -205,13 +241,20 @@ startup-file configuration or dialect detection.
   [Affine POLY sources](../../docs/native.md) need one constant and one
   coefficient for each of 1 to 1024 controls. E and G use voltage pairs,
   F and H use V sources. Higher powers and omitted terms block emission.
-  Sources accept ordinary DC, real AC, three explicit SIN arguments
-  (offset, amplitude, Hz), seven explicit PULSE arguments with positive
-  ramps and width, or a strictly increasing PWL starting at zero. A leading
-  DC value must match the waveform at zero. AC amplitudes are real.
+  Sources accept ordinary DC, real AC, SIN, PULSE and a strictly increasing
+  PWL starting at zero. A leading DC value must match the waveform at zero.
+  Review explicit DC with a phase-shifted sine separately.
+- `SIN(offset amplitude Hz [delay [damping [phase_deg]]])` uses seconds
+  and inverse seconds. Direct voltage crossings of a damped sine require
+  review because each extremum changes. For
+  `PULSE(low high [delay [rise [fall [width [period]]]]])`, missing
+  rise and fall times come from the original transient step, even when
+  the imported step cap is smaller. The default delay is zero, width is
+  the stop time and an omitted period gives one shot. Explicit edges and
+  widths must be positive.
 - `.param` accepts literals, aliases and [scalar arithmetic](#keep-formulas-editable),
   including local declarations. Declare parameters before using them
-  in top-level waveforms or analyses. A waveform inside a subcircuit still
+  in top-level waveforms. A waveform inside a subcircuit still
   needs literal arguments. Functions, powers and implicit source or device
   multipliers require manual review.
 - `.subckt` definitions support ordered ports including `IN+` and `IN-`,
@@ -235,9 +278,26 @@ startup-file configuration or dialect detection.
   Defaults are zero offsets and unity gain. Internal nodes and supplies
   appear in the native recipe. Probes still use original pins. Noise terms,
   current ports, name collisions and unknown model fields block emission.
-- `.op` reports top-level node voltages and branch currents, or explicit simple
-  `.print op` probes. `.ac lin 1 f f` reports real and imaginary node voltages.
-  Choose the frequency grid in Python for sweeps.
+- `.op` and `.dc` report top-level node voltages and branch currents, or
+  explicit simple `.print op` and `.print dc` probes. Sweep one or two
+  independent constant V or I sources with literal `SOURCE START STOP STEP`
+  groups. Each interval must take a whole number of directed steps. The
+  first source varies fastest. A native sweep can warm start from earlier
+  solutions. Check direction and order when multiple equilibria are possible.
+- `.ac lin 1 f f` reports real and imaginary node voltages. Native frequency
+  grids accept LIN with three or more points or DEC and OCT spanning whole
+  decades or octaves. Review other endpoints manually. For example,
+  ngspice 47 can return a single point for LIN 2, or stretch a DEC grid
+  to hit an off-grid endpoint. Use literal grid values. Both DC and AC
+  grids have a 100,000 point and one million reading limit. Inspect
+  `sweep.points` and the solve status before using results.
+- Simple `.print ac` and `.plot ac` voltage or V-source current probes
+  become paired real and imaginary readings. With one standalone AC job,
+  `.probe` also accepts `i(R1)` and `vd(R1)` for top-level R, C, L and V
+  devices. Signs follow the order of the device pins. Names encode the
+  directive, line, position and component, such as `probe_12_1_real`.
+  The warning reminds you to handle plots and file output in the caller.
+  Check the measurements when a control script relies on generated aliases.
 - `.tran step stop [0 [maxstep]]` starts at bias. The default step cap is the
   smaller of `step` and `stop/50`. This choice uses the imported values.
   If the cap would need a parameter expression, specify `maxstep` explicitly.
@@ -246,8 +306,9 @@ startup-file configuration or dialect detection.
   interpolation can differ from ngspice. There is no promise of a uniformly
   sampled trace. A transient without scalar observations needs a separate
   recording or observation request.
-- Named `.meas tran` and `.measure tran` requests support FIND AT, MIN, MAX,
-  INTEG and WHEN with an explicit RISE or FALL index. Use `v(a)`, `v(a,b)` or
+- Named `.meas tran` and `.measure tran` requests support MIN, MAX, INTEG,
+  AVG, RMS, PP and WHEN with an explicit RISE or FALL index. FIND and DERIV
+  accept AT or WHEN with RISE, FALL or CROSS. Use `v(a)`, `v(a,b)` or
   `i(Vsource)`. WHEN requires a single-ended voltage or source current.
   Source current is positive into the first terminal.
   Private voltage paths such as `v(Xstage.mid)` work. Use the parent
@@ -255,13 +316,42 @@ startup-file configuration or dialect detection.
 - TRIG and TARG each require `v(node)` or `i(Vsource)`, `VAL=level` and a
   positive explicit `RISE=N` or `FALL=N`. Review TD, CROSS, LAST,
   differential endpoints and omitted or repeated fields manually.
-- Other expressions and models, UIC, unresolved options, multi-frequency
+- Other expressions and models, UIC, unresolved options, ambiguous source
   grids and unsupported outputs stay visible for manual review. A successful
   recipe says nothing about the original deck's external dependencies or
   the fidelity of an unmodeled device.
 
 The [offline checks](../../tests/import_spice/check.py) compare native results
 with circuit equations and try incomplete and side-effecting inputs.
+
+The optional [ngspice 47 replay](../../tests/import_spice/reference.py) also
+checks a delayed damped sine and a short pulse into voltage dividers. With
+TSTEP = 4 ns, TMAX = 0.1 ns and 10 ns delay, both simulators reach half
+of the 0.75 V output at **12 ns**. Using the imported step cap for the
+ramp would predict 10.05 ns. The measurement rules can differ too.
+On a 0 to 1 V linear ramp over 1 µs, the middle half averages 0.5 V.
+Mirch gave 0.5 V while ngspice 47 reported 0.499780 V and an end sample
+at 0.75028 µs. Ngspice 47 rejected DERIV. The importer warns when using
+Mirch's sampled slope, which gave 10⁶ V/s here.
+
+## Keep a standalone sweep while removing a control loop
+
+The [pinned ngspice examples](../../bench/first_use/README.md) include a
+divider with a standalone supply sweep and a scripted resistance sweep.
+These commands keep the 11 supply points and choose one resistance.
+
+```sh
+examples=out/model-sources/ngspice/examples
+out/mirch import "$examples/various/param_sweep.cir" --strip-control --emit J1 > out/divider.cir
+out/mirch run out/divider.cir R1.r=4k
+```
+
+The warning identifies the omitted loop on lines 12–27. At the final
+1 V supply point, expect `node_2` to be 0.2 V for the 4 kΩ / 1 kΩ divider.
+The [replay](../../examples/import_spice/replay.py) checks ten resistance
+values selected in Python. On base `47fcc29` the original file blocked
+emission. With this importer all 110 readings agreed with the divider
+equation within 5.56 × 10⁻¹⁷ V. The original plot and file writes never run.
 
 ## Keep a reviewed sweep in the caller
 
@@ -340,7 +430,7 @@ then applies the gain, offset and any output attenuation. These checks
 compare against the intended equations, without running ngspice or any
 model library.
 
-Three **additional blocked files** are useful after explicit host decisions.
+Three **additional files blocked by default** are useful after explicit host decisions.
 The [caller](../../examples/import_spice/replay.py) imports their physical
 cards and standalone grids, then tests the following choices.
 
@@ -349,6 +439,14 @@ cards and standalone grids, then tests the following choices.
 | `various/param_sweep.cir` | Repeat the source grid at ten R1 values and retain all readings in memory. | 110 divider voltages within 1 pV of the DC ratio. |
 | `wave/rcsim.cir` | Retain the full complex output and calculate dB for the 1 V excitation. | 50 complex voltages within 0.1 nV of series and parallel impedance reduction. The sampled peak is 160 Hz. |
 | `probe/ac-test.cir` | Insert an ideal ammeter in R2 alone. Keep its parallel capacitor between the original nodes. | 16 complex impedance estimates within 0.1 µΩ of 1 kΩ, with voltages and current checked separately. |
+
+The replay also sends the same three sources through
+`mirch import - --strip-control --emit J1` and checks the native grids.
+The AC plot recipe's 50 complex voltages agreed with the bandpass equation
+within 1.15 × 10⁻¹⁶ V. The probe recipe measured R2's current directly
+without changing the circuit. All 16 voltage-to-current ratios agreed
+with 1 kΩ within 2.28 × 10⁻¹³ Ω. A probe of the total parallel current
+would measure frequency-dependent impedance.
 
 This deliberately small set has no automatic conversion rate for control
 scripts. Full CIDER device equations, mixed digital code models, arbitrary

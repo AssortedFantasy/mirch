@@ -71,7 +71,7 @@ void parse_cascades(const vector<Line>& raw, Circuit& c, Map<double>& overrides,
             if (it == names.end()) fail("unknown cascade " + name, "E_CASCADE");
             auto& chain = c.cascades[it->second];
             auto& port = ports[it->second];
-            auto i = index(value(in.word()));
+            auto i = index(value(in.field_value()));
             if (command == ".tap") {
                 if (i >= chain.sections) fail("tap must be internal", "E_CASCADE_INDEX");
                 if (!port.taps.emplace(i, node(in.name())).second)

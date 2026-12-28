@@ -1,4 +1,4 @@
-"""Reconcile SDIRK profiling counters independently of measured wall times."""
+"""Reconcile transient profiling counters independently of measured wall times."""
 import json
 import math
 import subprocess
@@ -56,6 +56,25 @@ assert plain == timed, (plain, timed)
 deck = "examples/cell/chain.cir"
 assert "Largest error (accepted)" in run("run", *flags, deck)
 assert json.loads(run(*flags, "--record", deck))["record"]["request"]["profile"]
-run("--profile", deck, code=2)
+# Profiling a general integration needs no extra solver flag. Every
+# predictor, rejected solve and projected defect has a cost. Profiling
+# may count them but must leave the accepted trajectory unchanged.
+for method in ("sdirk2", "bdf", "trap"):
+    choice = "tran.method=" + method
+    before = json.loads(run(deck, choice))
+    after = json.loads(run("--profile", deck, choice))
+    stats = after["stats"]
+    assert stats["method"] == method
+    p = check(stats)
+    assert p["device_evaluations"] >= stats["newton"] and p["linear_calls"] >= stats["steps"]
+    if method == "bdf":
+        assert p["accepted"]["projected"] and p["accepted"]["current"], p
+        assert stats["rejected"], p
+    del stats["profile"]
+    for row in before, after:
+        for field in "seconds", "simulated_per_second":
+            del row["stats"][field]
+    assert before == after, (before, after)
+run("--profile", "--feed", deck, code=2)
 invalid = json.loads(run(*flags, "tests/line/billion.cir", code=1))
 assert invalid["solve"] == "not_run" and invalid["error"]["code"] == "E_OPTION", invalid

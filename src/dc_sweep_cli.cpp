@@ -1,5 +1,7 @@
 #include "dc_sweep.hpp"
 #include "cli.hpp"
+#include "dc_grid.hpp"
+#include "frontend.hpp"
 
 #include <string_view>
 #include <iomanip>
@@ -7,6 +9,52 @@
 #include <sstream>
 
 namespace mirch {
+
+DCOverride::DCOverride(BoundCase& data, const Overrides& edits, const vector<string>& args) {
+    if (args.empty() || args.front() != "--dc") return;
+    auto& c = data.circuit();
+    if (c.opt.analysis != Analysis::Op)
+        throw Error("E_ANALYSIS","--dc requires an operating point (.op or op()).");
+    if (args.size() != 5 && args.size() != 9)
+        throw Error("E_OPTION","Expected --dc SOURCE START STOP STEP [SOURCE START STOP STEP].");
+    data.require_primitive("--dc");
+    auto axis = [&](size_t i) {
+        DCAxis a;
+        a.device = data.device(args[i]);
+        const auto& d = c.devices.at(a.device);
+        check_dc_source(d);
+        const auto target = data.key(d.name) + (data.typed() ? ".value" : ".dc");
+        for (const auto& edit : edits)
+            if (data.key(edit.first) == target)
+                throw Error("E_OVERRIDE","Cannot override a source swept by --dc.");
+        auto dim = d.kind == Kind::V ? mi::voltage_dim : mi::current_dim;
+        a.start = data.quantity(args[i+1],dim,"--dc start");
+        a.stop = data.quantity(args[i+2],dim,"--dc stop");
+        a.step = data.quantity(args[i+3],dim,"--dc step");
+        finish_dc_axis(a);
+        return a;
+    };
+    DCSweep grid;
+    grid.inner = axis(1);
+    if (args.size() == 9) {
+        grid.outer = axis(5);
+        if (grid.outer.device == grid.inner.device)
+            throw Error("E_ANALYSIS","--dc requires two distinct sources for a nested sweep.");
+        check_dc_size(grid);
+    }
+    // Mutate the session only after validating the entire request. The
+    // actual drive values are replaced on the solver's private copy.
+    active = &c;
+    c.opt.analysis = Analysis::DC;
+    c.sweep = grid;
+}
+
+DCOverride::~DCOverride() {
+    if (active) {
+        active->sweep = {};
+        active->opt.analysis = Analysis::Op;
+    }
+}
 
 void write_results(std::ostream& out, const Circuit& c, const Results& results, const vector<string>& methods) {
     for (size_t i=0; i<results.size(); ++i) {
@@ -23,25 +71,33 @@ void write_results(std::ostream& out, const Circuit& c, const Results& results, 
 bool report_sweep(const Circuit& c, const DCSeries& series, const Stats& stats, double elapsed,
                   const string& id, const string& mode, const string& record, bool human) {
     const auto& points = series.points;
+    const auto& grid = c.sweep;
+    const auto* outer = grid.outer.count ? &c.devices.at(grid.outer.device) : nullptr;
     bool complete = !series.failure;
     size_t warm = 0;
     for (const auto& point : points) {
-        if (std::string_view(point.seed) == "previous") ++warm;
+        std::string_view seed(point.seed);
+        if (seed == "previous" || seed == "previous_row") ++warm;
         for (const auto& r : point.results) if (r.status != "ok") complete = false;
     }
     if (series.failure)
         std::cerr << id << " " << series.failure->code << " " << series.failure->what() << '\n';
     std::ostringstream out;
     if (human) {
-        const auto& d = c.devices.at(c.sweep.device);
-        out << "DC sweep of " << d.name << (d.kind == Kind::V ? " (V)" : " (A)")
-            << "  /  " << points.size() << " of " << c.sweep.count << " points"
+        const auto& d = c.devices.at(grid.inner.device);
+        out << "DC sweep of " << d.name << (d.kind == Kind::V ? " (V)" : " (A)");
+        if (outer) out << " at each " << outer->name << (outer->kind == Kind::V ? " (V)" : " (A)");
+        out << "  /  " << points.size() << " of " << grid.size() << " points"
             << "  /  " << stats.dc_shunts << " temporary shunt attempts"
-            << "  /  " << warm << " warm starts\n" << d.name << "\tseed\tmethod";
+            << "  /  " << warm << " warm starts\n" << d.name;
+        if (outer) out << '\t' << outer->name;
+        out << "\tseed\tmethod";
         for (const auto& q : c.queries) out << '\t' << q.name << " (" << unit(q) << ')';
         out << std::setprecision(10);
         for (const auto& p : points) {
-            out << '\n' << p.value << '\t' << p.seed << '\t' << p.method;
+            out << '\n' << p.value;
+            if (outer) out << '\t' << p.outer_value;
+            out << '\t' << p.seed << '\t' << p.method;
             for (const auto& r : p.results) {
                 out << '\t';
                 if (r.status == "ok") out << r.value;
@@ -56,14 +112,19 @@ bool report_sweep(const Circuit& c, const DCSeries& series, const Stats& stats, 
         if (series.failure) out << ",\"error\":" << json_error(*series.failure);
         if (!record.empty()) out << ",\"record\":" << record;
         write_dc_axis(c,out);
-        if (series.failure)
-            out << ",\"failed_point\":" << points.size()+1 << ",\"failed_value\":" << c.sweep.at(points.size());
+        if (series.failure) {
+            out << ",\"failed_point\":" << points.size()+1
+                << ",\"failed_value\":" << grid.inner.at(points.size() % grid.inner.count);
+            if (outer) out << ",\"failed_outer_value\":" << grid.outer.at(points.size() / grid.inner.count);
+        }
         out << ",\"points\":[";
         bool first = true;
         for (const auto& p : points) {
             if (!first) out << ',';
             first = false;
-            out << "{\"value\":" << p.value << ",\"seed\":" << json(p.seed)
+            out << "{\"value\":" << p.value;
+            if (outer) out << ",\"outer_value\":" << p.outer_value;
+            out << ",\"seed\":" << json(p.seed)
                 << ",\"method\":" << json(p.method) << ",\"newton\":" << p.newton;
             if (p.shunts) out << ",\"dc_shunt_attempts\":" << p.shunts;
             if (!p.floating.empty()) {

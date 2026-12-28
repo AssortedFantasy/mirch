@@ -326,6 +326,38 @@ def contacts(directory, engine):
                     {k: -p["i"] for k,p in pins.items()}, shifted, 1, limits)
 
 
+def quiet_cycle(directory, engine):
+    """Closed, leakage-free gate excursion with 4 µV per step at the cap."""
+    deck = directory / "quiet.cir"
+    deck.write_text("""Vd d 0 .8
+Vg g 0 pulse(.6 .6004 10p 100p 100p 20p 1n)
+.model n nmos (level=54 version=4.8.3 vth0=0.45 u0=0.05 igcmod=0 igbmod=0)
+M1 d g 0 0 n w=1u l=180n
+.tran to=250p maxstep=1p rtol=1e-5 atol=1e-6
+.measure gate i(Vg) integral
+.measure up i(Vg) integral from=0 to=120p
+.measure down i(Vg) integral from=120p to=250p
+.measure start i(Vd) at=0
+.measure top i(Vd) at=120p
+.measure finish i(Vd) at=250p
+.end
+""")
+    for args in (["--profile", deck], [deck, "tran.method=bdf"]):
+        result = json.loads(run(directory, [engine, "--generic", *args]))
+        if result["status"] != "ok":
+            raise ValueError(f"gate excursion failed {result}")
+        if "--profile" in args and not result["stats"]["profile"].get("bsim_predictions"):
+            raise ValueError("gate excursion never exercised the BSIM4 predictor")
+        q = {name: data["value"] for name, data in result["results"].items()}
+        # Terminal charge is a state function. The gate must deliver a
+        # nonzero charge then recover it, and the drain must return to DC.
+        budget = 5e-5 * abs(q["up"])
+        if not (q["up"] < -1e-19 and abs(q["down"] + q["up"]) < budget
+                and abs(q["gate"]) < budget and q["top"] < q["start"] - 1e-9
+                and abs(q["finish"] - q["start"]) < 1e-15):
+            raise ValueError(f"gate excursion {args}: {q}")
+
+
 def gate_cycle(directory, mirch_engine, ng_engine):
     """Check driven and returned gate charge through all seven private nodes."""
     original = DECK.with_name("gate.cir").read_text()
@@ -480,6 +512,7 @@ def main():
         short_ramps(directory, args.mirch.resolve(), args.ngspice.resolve())
         reversals(directory, args.mirch.resolve(), args.ngspice.resolve())
         terminals(directory, args.mirch.resolve(), args.ngspice.resolve())
+        quiet_cycle(directory, args.mirch.resolve())
         gate_cycle(directory, args.mirch.resolve(), args.ngspice.resolve())
         mirror(directory, args.mirch.resolve(), args.ngspice.resolve(), args.report)
         for width in ("2u", "4u"):

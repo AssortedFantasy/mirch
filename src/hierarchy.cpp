@@ -1,6 +1,8 @@
 #include "hierarchy.hpp"
 #include "affine_source.hpp"
+#include "conditional.hpp"
 #include "parameter_arithmetic.hpp"
+#include "passive_input.hpp"
 #include "native_measure.hpp"
 
 #include <algorithm>
@@ -59,12 +61,13 @@ struct Definition {
     string name;
     Map<size_t> ports;
     Map<Parameter> params;
+    Functions functions;
     vector<Line> body, models;
     std::unordered_set<string> names;
     size_t leaves = 0;
-    bool active = false;
+    bool active = false, conditional = false;
 
-    void declare(Line line, Cursor& in, bool formal) {
+    static void declare(Map<Parameter>& params, Line line, Cursor& in, bool formal) {
         Fields fields(in);
         if (!formal && fields.items.empty()) error("expected .param NAME=VALUE");
         for (auto& [key, expr] : fields.items) {
@@ -84,6 +87,10 @@ struct Scope {
     const GlobalParameters& global;
     Scope* caller = nullptr;
     bool legacy = false;
+    FunctionScope functions = def
+        ? FunctionScope{def->functions, [this](View token, int depth) { return eval(token, depth); },
+                        caller ? &caller->functions : &global.functions}
+        : global.functions;
 
     string node(View name) const {
         if (!def || name == "0") return string(name);
@@ -92,13 +99,15 @@ struct Scope {
         return string(path) + string(name);
     }
 
+    bool declared(const string& name) const {
+        for (auto p = this; p; p = p->caller)
+            if (p->params.contains(name)) return true;
+        return global.declared(name);
+    }
+
     double eval(View expr, int depth = 0) {
-        if (arithmetic_token(expr, [&](const string& name) {
-                for (auto p = this; p; p = p->caller)
-                    if (p->params.contains(name)) return true;
-                return global.declared(name);
-            }))
-            return arithmetic(expr, [&](View token) { return eval(token, depth); }, legacy);
+        if (arithmetic_token(expr, [&](const string& name) { return declared(name); }))
+            return expression(expr.substr(1, expr.size() - 2), functions, legacy, depth);
         if (expr.starts_with('{') && expr.ends_with('}')) {
             auto it = params.find(lower(expr.substr(1, expr.size() - 2)));
             if (it != params.end()) return resolve(it->first, it->second, depth);
@@ -110,8 +119,7 @@ struct Scope {
         if (expr.starts_with('\'')) {
             if (expr.size() < 2 || !expr.ends_with('\''))
                 fail("unterminated quoted parameter expression '" + string(expr) + "'", "E_PARAM");
-            return expression(expr.substr(1, expr.size() - 2),
-                              [&](View token) { return eval(token, depth); }, legacy);
+            return expression(expr.substr(1, expr.size() - 2), functions, legacy, depth);
         }
         if (expr.starts_with('{') && !expr.ends_with('}'))
             error("expected a complete {name} token '" + string(expr) + "'"); // E_SUBCKT, as before
@@ -121,9 +129,37 @@ struct Scope {
             if (it != params.end()) return resolve(it->first, it->second, depth);
             if (caller) return caller->eval(expr, depth);
         } else if (!is_numeric_shaped(expr)) {
-            return expression(expr, [&](View token) { return eval(token, depth); }, legacy);
+            return expression(expr, functions, legacy, depth);
         }
         return global.read(expr);
+    }
+
+    void select(vector<Line>& devices, vector<Line>& models) {
+        Branches branches;
+        std::unordered_set<string> names;
+        models = def->models;
+        for (auto line : def->body) {
+            line.scope = path;
+            if (!branches.active() && line.text.front() != '.') continue;
+            line.parse([&](Cursor& in) {
+                auto key = lower(in.name());
+                if (Branches::directive(key)) {
+                    branches.advance(line, key, in, 0, [&](View expr) { return eval(expr); });
+                    return;
+                }
+                if (branches.active()) {
+                    if (key == ".param") return Definition::declare(params, line, in, false);
+                    if (key == ".model") models.push_back(line);
+                    else {
+                        if (!names.insert(key).second)
+                            fail("duplicate instance " + key, "E_DUPLICATE");
+                        devices.push_back(line);
+                    }
+                }
+                in.text = {};
+            });
+        }
+        branches.finish();
     }
 
     static string format_number(double number) {
@@ -189,21 +225,14 @@ struct Scope {
         in.in_cell = true;
         switch (tag) {
         case 'r': case 'c': case 'l': {
-            Cursor look = in;
-            look.field_value();
-            if (look.eat('=')) { rewrite_fields(in, out); break; }
-            // A second positional value identifies R p n model resistance.
-            // Preserve the model token even if a parameter shares its name.
-            if (tag == 'r' && !look.empty()) {
-                look.field_value();
-                if (!look.eat('=')) out += " " + string(in.name());
-            }
-            out += " " + resolve_value(in.field_value());
+            auto tokens = passive_tokens(in, tag);
+            if (!tokens.model.empty()) out += " " + string(tokens.model);
+            if (!tokens.value.empty()) out += " " + resolve_value(tokens.value);
             if (!in.empty()) rewrite_fields(in, out);
             break;
         }
         case 'v': case 'i': rewrite_source(in, out); break;
-        case 't': case 'd': case 'm': case 'q': rewrite_fields(in, out); break;
+        case 'n': case 't': case 'd': case 'm': case 'q': rewrite_fields(in, out); break;
         case 'f': case 'h': case 'e': case 'g': case 'j': case 'k':
             if (!in.empty()) out += " " + resolve_value(in.field_value());
             break;
@@ -227,7 +256,9 @@ struct Scope {
     // spaces inside quoted or braced expressions are safe.
     string rewrite_model_line(Cursor& in) {
         string out = string(in.word()); // .model
-        out += " " + string(in.name()); // name, verbatim
+        auto name = in.name();
+        statistics::Site distribution(path, name, 'm');
+        out += " " + string(name); // name, verbatim
         out += " " + string(in.word()); // type, verbatim
         bool parens = in.eat('(');
         if (parens) out += "(";
@@ -236,7 +267,7 @@ struct Scope {
             in.require('=');
             // The BSIM version is a string, not a value: preserve it.
             out += " " + key + "=" +
-                   (key == "version" ? string(in.field_value()) : resolve_value(in.field_value()));
+                   ((key == "version" || key == "module") ? string(in.field_value()) : resolve_value(in.field_value()));
             if (in.eat(',') && (in.empty() || (parens && in.text.front() == ')')))
                 fail("trailing comma");
         }
@@ -251,6 +282,7 @@ struct Scope {
         if (depth >= 128) fail("parameter nesting exceeds 128", "E_PARAM");
         p.state = Parameter::Active;
         try {
+            statistics::Site distribution(path, name);
             p.value = eval(p.expr, depth + 1);
         } catch (const Error& e) {
             p.state = Parameter::Fresh;
@@ -289,11 +321,22 @@ struct Expansion {
     // Pass one gathers declarations without instantiating library cells.
     // Each definition belongs to its declaring scope. The deque keeps
     // these objects alive at stable addresses for forward references.
-    void index(const vector<Line>& raw) {
+    void index(const vector<Line>& raw, bool library = false) {
         Definition* current = nullptr;
+        int guarded = 0;
         for (auto& line : raw) line.parse([&](Cursor& in) {
-            auto token = lower(in.name());
-            if (token == ".subckt") {
+            // File loading has balanced the guards and excluded definitions
+            // inside local choices. Defer even duplicate checks in these
+            // regions until the call arguments determine which cards exist.
+            auto token = guarded && in.text.front() != '.' ? string{} : lower(in.name());
+            if (guarded || token == ".if") {
+                if (!current) error("unexpected top-level conditional during expansion");
+                if (token == ".if") ++guarded;
+                if (token == ".endif") --guarded;
+                current->conditional = true;
+                current->body.push_back(line);
+                in.text = {};
+            } else if (token == ".subckt") {
                 string key = lower(identifier(in));
                 auto& declarations = current ? current->children : defs;
                 auto& next = storage.emplace_back();
@@ -309,12 +352,14 @@ struct Expansion {
                     if (!ports.emplace(lower(pin), ports.size()).second)
                         error("duplicate port " + string(pin));
                 }
-                current->declare(line, in, true);
+                Definition::declare(current->params, line, in, true);
             } else if (token == ".ends") {
                 if (!current) error("unmatched .ends");
                 if (!in.empty() && lower(in.name()) != current->name)
                     error("expected .ends " + current->name);
-                if (current->body.empty()) error("empty .subckt " + current->name);
+                if (current->body.empty() && (!library ||
+                    (current->models.empty() && current->params.empty() && current->children.empty())))
+                    error("empty .subckt " + current->name);
                 current = current->enclosing;
             } else if (token == ".model" && current) {
                 // Model names may contain dots (e.g. a numbered bin card);
@@ -323,8 +368,10 @@ struct Expansion {
                 in.name();
                 current->models.push_back(line);
                 in.text = {};
+            } else if (token == ".func" && current) {
+                declare_function(current->functions, line, in);
             } else if (token == ".param" && current) {
-                current->declare(line, in, false);
+                Definition::declare(current->params, line, in, false);
             } else {
                 if (token[0] == '.') error("unexpected " + token);
                 if (current) {
@@ -368,6 +415,10 @@ struct Expansion {
     size_t leaves(Definition& def, int depth) {
         if (def.active) error("recursive .subckt " + def.name);
         if (depth > 64) error("X nesting exceeds 64 levels");
+        // A conditional subtree depends on this invocation's arguments.
+        // Bound repetitions here, then preflight each selected X call.
+        // Looking through every arm could reject an inactive recursion.
+        if (def.conditional) return 1;
         if (def.leaves) return def.leaves;
         def.active = true;
         for (auto& line : def.body) line.parse([&](Cursor& in) {
@@ -393,6 +444,8 @@ struct Expansion {
             auto name = identifier(in);
             char tag = lower(name)[0];
             if (tag != 'x') {
+                if (result.size() >= limit) too_large();
+                statistics::Site distribution(parent.path, name, 'd');
                 if (affine_source(Cursor{line.text})) {
                     lower_affine(Cursor{line.text}, line.scope,
                         [&](Cursor& pins) { return parent.node(identifier(pins)); },
@@ -421,6 +474,7 @@ struct Expansion {
                 // those relative to the instance after expanding parameters.
                 if (tag == 'y') pins = 0;
                 if (tag == 'j') pins = 3;
+                if (tag == 'n') pins = descriptor_pins(in);
                 if (tag == 'q') {
                     // Q c b e [substrate] model [area=...]. The model
                     // token can include a bin suffix and remains unscoped.
@@ -441,7 +495,7 @@ struct Expansion {
                 if (depth) {
                     // Keep voltage-source and model names out of parameter substitution.
                     if (tag == 'w') text += " " + string(in.name());
-                    if (tag == 'd' || tag == 'm' || tag == 'q' || tag == 'j' || tag == 'f' ||
+                    if (tag == 'n' || tag == 'd' || tag == 'm' || tag == 'q' || tag == 'j' || tag == 'f' ||
                         tag == 'h' || tag == 's' || tag == 'w')
                         text += " " + string(in.name());
                     parent.rewrite_remainder(tag, in, text);
@@ -456,7 +510,8 @@ struct Expansion {
             if (depth >= 64) error("X nesting exceeds 64 levels");
             auto args = words(in);
             auto& def = target(args, parent.def);
-            if (!depth && result.size() + leaves(def, 1) > limit) too_large();
+            if (result.size() + leaves(def, depth + 1) > limit) too_large();
+            def.active = true;
             View path = generated.emplace_back(string(parent.path) + string(name) + ".");
             // Nested definitions may read the active enclosing parameter
             // environment. Global definitions retain their global fallback.
@@ -472,13 +527,21 @@ struct Expansion {
                 auto p = child.params.find(key);
                 if (p == child.params.end() || !p->second.formal)
                     fail(string(path) + " unknown argument " + key, "E_PARAM");
+                statistics::Site distribution(path, key);
                 p->second.value = parent.eval(expr);
                 child.finish(key, p->second);
             }
-            for (auto& [key, p] : child.params) child.resolve(key, p, 0, true);
+            vector<Line> selected, cards;
+            if (def.conditional) child.select(selected, cards);
+            validate_functions(child.functions, child.legacy,
+                               [&](const string& key) { return child.declared(key); });
+            {
+                statistics::Binding defer(std::nullopt);
+                for (auto& [key, p] : child.params) child.resolve(key, p, 0, true);
+            }
             // Each invocation has its own parameter environment. Keep model
             // declarations out of electrical device and replica indices.
-            for (auto card : def.models) {
+            for (auto card : def.conditional ? cards : def.models) {
                 if (models.size() >= limit) too_large();
                 card.scope = child.path;
                 card.parse([&](Cursor& cursor) {
@@ -487,7 +550,8 @@ struct Expansion {
                 });
                 models.push_back(card);
             }
-            for (auto& body : def.body) emit(body, child, depth + 1);
+            for (auto& body : def.conditional ? selected : def.body) emit(body, child, depth + 1);
+            def.active = false;
         });
     }
 };
@@ -543,7 +607,7 @@ struct Banks {
         std::unordered_set<string> allowed{"0"};
         group.header.parse([&](Cursor& in) {
             in.word();
-            total = count(root.eval(in.word()), "replica count");
+            total = count(root.eval(in.field_value()), "replica count");
             rails = in.text;
             while (!in.empty()) allowed.insert(lower(in.name()));
         });
@@ -660,6 +724,142 @@ struct Banks {
 };
 
 } // namespace
+
+void index_library(const vector<Line>& definitions, const FunctionScope& globals) {
+    if (definitions.empty()) return;
+    std::deque<string> generated;
+    vector<Line> models;
+    BehaviorMap sources;
+    Expansion index{generated,models,sources,{},{},{},{}};
+    index.index(definitions,true);
+    // This is a declaration pass. No dummy instances, parameter values,
+    // model engines or topology are needed to validate an unused cell.
+    auto expression = [&](View value) {
+        if ((value.starts_with('{') && value.ends_with('}')) ||
+            (value.starts_with('\'') && value.ends_with('\'')))
+            value = value.substr(1,value.size()-2);
+        syntax_check(value,false,globals);
+    };
+    auto fields = [&](Cursor& in, bool model = false) {
+        Fields args(in,model && in.eat('('));
+        for (const auto& [key,token] : args.items)
+            if (!model || (key != "version" && key != "module")) expression(token);
+    };
+    for (const auto& def : index.storage) {
+        for (const auto& [name,p] : def.params) {
+            try {
+                expression(p.expr);
+            } catch (const Error& e) {
+                throw Error(e.code,p.line.origin() + " parameter " + name + " " + e.what() + p.line.file->parent);
+            }
+        }
+        std::unordered_set<string> cards;
+        for (const auto& line : def.models) line.parse([&](Cursor& in) {
+            in.word();
+            auto name = lower(in.name());
+            if (!cards.insert(name).second) fail("duplicate model " + name,"E_DUPLICATE");
+            in.name(); // type
+            fields(in,true);
+        });
+        for (const auto& line : def.body) line.parse([&](Cursor& in) {
+            auto name = lower(identifier(in));
+            if (in.empty()) error("missing instance arguments for " + name);
+            switch (name.front()) {
+            case 'x':
+                if (words(in).empty()) error("missing subcircuit name for " + name);
+                fields(in);
+                break;
+            case 'm': case 'd': case 'q': {
+                int pins = name.front() == 'm' ? 4 : name.front() == 'q' ? 3 : 2;
+                for (int i = 0; i < pins; ++i) in.name();
+                in.name(); // model or fourth terminal
+                if (name.front() == 'q' && !in.empty()) {
+                    auto look = in;
+                    look.name();
+                    if (!look.eat('=')) in.name();
+                }
+                fields(in);
+                break;
+            }
+            case 'r': case 'c': case 'l': {
+                in.name();
+                in.name();
+                if (in.empty()) error("missing value for " + name);
+                // Look ahead without consuming the first named field.
+                // Fields must see every key to catch repeated assignments.
+                auto look = in;
+                auto first = look.field_value();
+                if (!look.eat('=')) {
+                    auto after = look;
+                    if (!after.empty()) {
+                        after.field_value();
+                        if (!after.eat('=')) {
+                            if (name.front() != 'r' || is_numeric_shaped(first) || in.name() != first)
+                                error("unexpected second value for " + name);
+                            first = look.field_value();
+                        }
+                    }
+                    expression(first);
+                    in = look;
+                }
+                fields(in);
+                break;
+            }
+            case 'v': case 'i': {
+                in.name();
+                in.name();
+                auto wave = in.source_keyword();
+                if (wave == "pulse" || wave == "pwl" || wave == "sin" || wave == "tone" || wave == "mix") {
+                    in.name();
+                    in.require('(');
+                    size_t count = 0;
+                    do {
+                        ++count;
+                        expression(in.argument());
+                        if (in.eat(')')) break;
+                        in.eat(',');
+                    } while (true);
+                    if ((wave == "sin" && (count < 3 || count > 6)) ||
+                        (wave == "pulse" && (count < 2 || count > 7)) ||
+                        (wave == "pwl" && (count < 4 || count % 2)) ||
+                        (wave == "tone" && count != 4) || (wave == "mix" && count != 6))
+                        error("wrong argument count for " + wave + " in " + name);
+                } else if (wave != "ac") {
+                    if (wave == "dc") in.name();
+                    expression(in.field_value());
+                }
+                if (!in.empty()) {
+                    if (lower(in.name()) != "ac") error("expected AC after " + name);
+                    expression(in.field_value());
+                }
+                break;
+            }
+            default:
+                if (View("befghjknstwy").find(name.front()) == View::npos)
+                    error("unsupported device " + name);
+                if (name.front() == 'y') {
+                    if (words(in).empty() || in.empty()) error("missing thermal case arguments for " + name);
+                    fields(in);
+                    break;
+                }
+                in.name();
+                in.name();
+                if (in.empty()) error("missing instance arguments for " + name);
+                // Other device grammars are bound only on instantiation.
+                // Check delimiters here without interpreting their physics.
+                int depth = 0;
+                while (!in.empty()) {
+                    if (in.eat('(')) ++depth;
+                    else if (in.eat(')')) {
+                        if (!depth) error("unmatched ')' in " + name);
+                        --depth;
+                    } else if (!in.eat(',') && !in.eat('=')) in.field_value();
+                }
+                if (depth) error("missing ')' in " + name);
+            }
+        });
+    }
+}
 
 vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
                     Map<double>& overrides, const GlobalParameters& parameters,

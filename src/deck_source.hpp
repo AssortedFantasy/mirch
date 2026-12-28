@@ -78,6 +78,7 @@ struct Cursor {
             ++n;
         }
         auto item = text.substr(0, n);
+        if (text.empty()) fail("expected a name or value before the end of the line");
         if (item.empty()) fail("expected a name or value near '" + string(text) + "'");
         text.remove_prefix(item.size());
         return item;
@@ -103,19 +104,36 @@ struct Cursor {
         return token;
     }
 
+    // text starts at an opening parenthesis. Return the length of that
+    // one group, even if another call or operator immediately follows.
+    static size_t group_length(View text) {
+        size_t depth = 1;
+        for (size_t i = 1; i < text.size(); ++i) {
+            if (text[i] == '(') ++depth;
+            else if (text[i] == ')' && --depth == 0) return i + 1;
+        }
+        fail("unterminated parenthesized field value '" + string(text) + "'", "E_PARAM");
+    }
+
     string source_keyword() const {
         Cursor probe = *this;
         if (probe.empty() || probe.text.front() == '(') return {};
-        return lower(probe.word());
+        auto key = lower(probe.word());
+        // SIN is also a scalar function. An adjacent operator after
+        // its call makes sin(x)+y unambiguously a scalar expression.
+        if (key == "sin" && probe.text.starts_with('(')) {
+            auto suffix = probe.text.substr(group_length(probe.text));
+            if (!suffix.empty() && View("+-*/%^!<>=&|?").find(suffix.front()) != View::npos)
+                return {};
+        }
+        return key;
     }
 
-    // A field value, as opposed to a bare word. Historical SPICE cards
-    // write values as a quoted expression ('1e-9 + 2*x'), a balanced
-    // function call (F(1,2)), or a parenthesized expression. A single
-    // quoted string or balanced parenthesis group is one value even
-    // when it contains spaces or commas; word() must remain unchanged
-    // because callers such as source(pulse(...)) need the opening
-    // parenthesis as a separate token.
+    // Whitespace and commas separate values only at depth zero. Keep
+    // scanning after a balanced call: max(1,2)+1 is one PWL argument.
+    // Leave an assignment '=' for structural probes of key=value, but
+    // preserve comparisons inside expressions. word() still separates
+    // source keywords such as pulse from their argument lists.
     View field_value() {
         if (empty()) fail("expected a field value");
         View start = text;
@@ -127,25 +145,18 @@ struct Cursor {
             return start.substr(0, end + 1);
         }
         if (text.front() == '{') return word();
-        auto is_delim = [](char c) {
-            return c == ' ' || c == '\r' || c == '\t' || c == '=' || c == '(' || c == ')' || c == ',';
-        };
         size_t n = 0;
-        while (n < text.size() && !is_delim(text[n])) ++n;
-        if (!n && text.front() != '(')
-            fail("expected a name or value near '" + string(text) + "'");
-        if (n < text.size() && text[n] == '(') {
-            int depth = 0;
-            size_t i = n;
-            for (; i < text.size(); ++i) {
-                if (text[i] == '(') ++depth;
-                else if (text[i] == ')' && --depth == 0) { ++i; break; }
+        for (; n < text.size(); ++n) {
+            char c = text[n];
+            if (c == '(') n += group_length(text.substr(n)) - 1;
+            else if (c == ')' || c == ',' || c == ' ' || c == '\r' || c == '\t') break;
+            else if (c == '=') {
+                if (n && View("!<>").find(text[n - 1]) != View::npos) continue;
+                if (!text.substr(n).starts_with("==")) break;
+                ++n;
             }
-            if (depth != 0)
-                fail("unterminated parenthesized field value '" + string(start) + "'", "E_PARAM");
-            text.remove_prefix(i);
-            return start.substr(0, i);
         }
+        if (!n) fail("expected a name or value near '" + string(text) + "'");
         text.remove_prefix(n);
         return start.substr(0, n);
     }
@@ -173,6 +184,19 @@ inline bool continuation(View& tail, int& number) {
     return false;
 }
 
+// N p ... n card [key=value ...]. Count positional terms before
+// substitution so model names cannot be mistaken for parameter values.
+inline int descriptor_pins(Cursor look) {
+    int positional = 0;
+    while (!look.empty()) {
+        look.name();
+        if (look.eat('=')) break;
+        ++positional;
+    }
+    if (positional < 2) fail("N requires terminals followed by a model name");
+    return positional - 1;
+}
+
 // Consume each key exactly once so an unknown parameter, misspelling
 // or analysis mismatch can never be silently ignored.
 struct Fields {
@@ -195,7 +219,7 @@ struct Fields {
         };
         while (!in.empty() && !(parens && in.text.front() == ')')) {
             auto key = lower(in.name());
-            in.require('=');
+            if (!in.eat('=')) fail("expected '=' after field '" + key + "'");
             if (items.size() < small) {
                 for (const auto& old : items)
                     if (old.first == key) fail("duplicate field " + key, "E_DUPLICATE");
@@ -253,6 +277,26 @@ inline int scale_exponent(View value, View suffix, bool legacy) {
             message += ". Omit the suffix for base units or use f for femto";
         else
             message += ". Did you mean " + string(value.substr(0, value.size() - 1)) + "?";
+    }
+    // Offer a spelling only for a real decimal plus a known SI unit.
+    // A checked mega prefix needs Meg in SPICE, never M (legacy milli).
+    for (View unit : {"V","A","s","Hz","Ohm","F","H","W","J","K","C","S"}) {
+        if (!suffix.ends_with(unit)) continue;
+        auto prefix = suffix.substr(0,suffix.size()-unit.size());
+        if (!prefix.empty() && (prefix.size()!=1 || View("fpnumkMGT").find(prefix)==View::npos))
+            continue;
+        auto number = value.substr(0,value.size()-suffix.size());
+        double x;
+        auto end = number.data()+number.size();
+        auto [pos,ec] = std::from_chars(number.data()+number.starts_with('+'),end,x);
+        if (ec == std::errc() && pos == end && std::isfinite(x)) {
+            if (prefix == "M")
+                message += ". Use " + string(number) + "Meg for mega or " + string(number) + "m for milli.";
+            else if (!message.ends_with('?'))
+                message += ". Write " + string(number) + string(prefix) + " in .cir if you mean " + string(value) + ".";
+            message += " Use .mi for checked units.";
+        }
+        break;
     }
     fail(message, "E_SCALE");
 }
@@ -315,6 +359,7 @@ inline int count(double x, View field) {
 
 struct File {
     string path, contents, parent;
+    bool native_root = false;
 };
 struct Line {
     const File* file;
@@ -334,7 +379,17 @@ struct Line {
             f(in);
             in.finish();
         } catch (const Error& e) {
-            throw Error(e.code, origin() + " " + e.what() + file->parent);
+            string message = origin() + " " + e.what() + file->parent;
+            // Line one really is a device in native decks. Never change the
+            // dialect on failure, or recommend skipping a numbered device.
+            if (line == 1 && file->native_root && scope.empty() && !text.starts_with('.') &&
+                text.substr(0,text.find_first_of(" \t")).find_first_of("0123456789") == View::npos &&
+                text.find_first_of("=(){}") == View::npos && text.find(" 0 ") == View::npos &&
+                !text.ends_with(" 0") &&
+                (e.code == "E_SYNTAX" || e.code == "E_NUMBER" || e.code == "E_DEVICE" ||
+                 e.code == "E_SUBCKT" || e.code == "E_MODEL"))
+                message += ". If line 1 is a SPICE title, prefix it with * or use --legacy to skip it.";
+            throw Error(e.code, message);
         }
     }
 };

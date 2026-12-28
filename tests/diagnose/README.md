@@ -61,7 +61,8 @@ machine-readable details. Both commands exit nonzero.
 ```sh
 out/mirch --generic tests/diagnose/last_update.cir
 out/mirch --generic --record --stream --reuse <<'CASES'
-high tests/diagnose/shared_rail.cir
+original tests/diagnose/shared_rail.cir
+high - Vrail.dc=1e6
 low - Vrail.dc=1
 CASES
 ```
@@ -73,9 +74,11 @@ largest normalized residual is at `sense` and uses only 0.302 of its
 allowance. The solver rejects the update. Looking at the residual alone
 would miss the failure.
 
-In the [second circuit](shared_rail.cir), a temporary 1 mS path to ground
-changes the divider target from 500 V to 333⅓ V. The last full check at
-198 V finds a gate imbalance of −0.406 A and a correction of 135⅓ V.
+The [second circuit](shared_rail.cir) now reaches the original 500 V
+target by ramping all supplies. To test the same diagnostic, raise the rail
+to 1 MV, beyond the step budget. A temporary 1 mS path to ground changes
+the divider target from 500 kV to 333⅓ kV. The last full check at
+198 V finds a gate imbalance of −999.406 A and a correction of 333.135 kV.
 Read `last_unshunted` to see the earlier failure on the physical network.
 The next request sets the rail to 1 V and returns the expected 0.5 V.
 The [single-load version](shunt.cir) now reaches 500 V with a fallback

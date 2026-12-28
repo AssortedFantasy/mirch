@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import subprocess
 
 from bench.first_use.survey import EXTENSIONS
 from bench.first_use.workflows import get, run, verify
@@ -102,6 +103,35 @@ def phasor(row, name):
     return complex(get(row, name+"_real", "V"), get(row, name+"_imag", "V"))
 
 
+def translate(binary, source, span):
+    job = subprocess.run([binary, "import", "-", "--strip-control", "--emit", "J1"],
+                         input=source.decode(), text=True, capture_output=True, check=True, timeout=10)
+    if "Omitted .control lines " + span not in job.stderr:
+        raise ValueError(f"expected a warning for omitted control lines {span}")
+    return job
+
+
+def solve_grid(binary, job, *edits):
+    case = subprocess.run([binary, "-", *edits], input=job.stdout, text=True,
+                          capture_output=True, check=True, timeout=10)
+    result = json.loads(case.stdout)
+    if result["status"] != "ok":
+        raise ValueError(result)
+    return result["sweep"]["points"]
+
+
+def native_divider(binary, source):
+    """Replay the pinned divider via the CLI, with its resistor loop in Python."""
+    job = translate(binary, source, "12-27")
+    curve = []
+    for r in range(1000, 10001, 1000):
+        for k, point in zip(range(11), solve_grid(binary, job, f"R1.r={r}"), strict=True):
+            verify("supply grid", point["value"], k/10, 1e-15)
+            curve.append([r, point["value"], get(point["results"], "node_2")])
+    error = max(verify(f"{r} Ohm {v} V", y, v/(1+r/1000), 1e-12) for r,v,y in curve)
+    return dict(recipe=job.stdout, warning=job.stderr, rows_ohm_V_V=curve, max_error_V=error)
+
+
 def reviewed(binary, name, source, digest):
     grid = review_sweep(source, expected_sha256=digest, external=REVIEWS[name])
     native = grid.native.removesuffix(".end\n")
@@ -113,16 +143,20 @@ def reviewed(binary, name, source, digest):
         rows = run(binary, native, edits)
         curve = [[r, v, get(row,"node_2","V")] for (r,v), row in zip(settings, rows, strict=True)]
         error = max(verify(f"{r} Ohm {v} V", y, v/(1+r/1000), 1e-12) for r,v,y in curve)
-        result = dict(rows_ohm_V_V=curve, max_error_V=error)
+        result = dict(rows_ohm_V_V=curve, max_error_V=error, native_grid=native_divider(binary, source))
     elif name == "wave/rcsim.cir":
         expected = range(20,1001,20)
         curve, errors = [], []
-        for f, row in zip(points, run(binary,native,grid.edits()), strict=True):
+        job = translate(binary, source, "9-12")
+        series = solve_grid(binary, job)
+        for f, row, step in zip(points, run(binary,native,grid.edits()), series, strict=True):
             s = 1j*math.tau*f
             z = 1000+1/(s*1e-6)
             target = 1000/z/(1+200*(s*5e-6+1/z))
             y = phasor(row,"node_3")
             errors.append(verify(f"{name} {f} Hz", y, target, 1e-10))
+            verify("native grid Hz", step["value"], f, 1e-10)
+            verify("native plot", phasor(step["results"], "plot_8_1"), target, 1e-10)
             curve.append([f, y.real, y.imag, 20*math.log10(abs(y))])
         peak = max(curve, key=lambda row: row[3])
         result = dict(rows_Hz_re_V_im_V_dB=curve, max_error_V=max(errors), grid_peak_Hz=peak[0])
@@ -136,7 +170,9 @@ def reviewed(binary, name, source, digest):
         native = native.replace(target, "Vmeter 2 sense 0\nR2 sense 3 ")
         native += ".measure i_real i(Vmeter) real\n.measure i_imag i(Vmeter) imag\n"
         curve, errors = [], []
-        for f, row in zip(points, run(binary,native,grid.edits()), strict=True):
+        job = translate(binary, source, "14-19")
+        series = solve_grid(binary, job)
+        for f, row, step in zip(points, run(binary,native,grid.edits()), series, strict=True):
             z = 1/(.001 + 1j*math.tau*f*1e-6)
             target = z/(1000+2*z)
             upper, lower = phasor(row,"node_2"), phasor(row,"node_3")
@@ -144,11 +180,20 @@ def reviewed(binary, name, source, digest):
             verify("upper", upper, 2*target, 1e-10)
             verify("lower", lower, target, 1e-10)
             verify("current", current, target/1000, 1e-13)
+            verify("native grid Hz", step["value"], f, f*1e-12)
+            r = step["results"]
+            sensed = complex(get(r,"probe_12_1_real","A"), get(r,"probe_12_1_imag","A"))
+            verify("native R2 current", sensed, target/1000, 1e-13)
+            verify("native R2 impedance", phasor(r,"probe_12_2") / sensed, 1000, 1e-7)
+            for label, voltage in (("probe_12_2",target), ("probe_12_3",target), ("probe_12_4",2*target)):
+                verify(label, phasor(r,label), voltage, 1e-10)
             estimate = (upper-lower)/current
             errors.append(verify(f"{name} {f} Hz", estimate, 1000, 1e-7))
             curve.append([f, upper.real, upper.imag, lower.real, lower.imag,
                           current.real, current.imag, estimate.real, estimate.imag, abs(lower)])
         result = dict(rows_Hz_upper_lower_current_ohm_pairs_mag_V=curve, max_error_ohm=max(errors))
+    if grid.unit == "Hz":
+        result["native_grid"] = dict(recipe=job.stdout, warning=job.stderr, points=series)
     for actual, ref in zip(points, expected, strict=True):
         verify("original sweep grid", actual, ref, 1e-14*abs(ref))
     return dict(result, source_sha256=digest, decisions=grid.external, host_recipe=native)

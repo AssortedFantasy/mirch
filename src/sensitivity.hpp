@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 
 #include "circuit.hpp"
 #include "result.hpp"
@@ -9,6 +10,10 @@ namespace mirch {
 struct Sensitivity {
     vector<string> parameters;
     Vec nominal;
+    vector<string> numerical_geometry;
+    std::map<string,string> refused_geometry;
+    void remove_refused();
+
     Results values;
     vector<Vec> gradients; // [query][parameter], SI derivative, empty for undefined events
     Vec freq_gradients;    // [query], SI derivative d(value)/d(freq) for AC, NaN if undefined
@@ -27,7 +32,9 @@ struct Sensitivity {
     size_t records = 0;
 };
 
-Sensitivity sensitivity(const Circuit&, bool directed = false, bool compact_geometry = false,
+// Default to available geometry. An explicit true requires every requested
+// compact stencil and false skips them. Named edits always require all paths.
+Sensitivity sensitivity(const Circuit&, bool directed = false, std::optional<bool> compact_geometry = {},
                         const ExperimentLinks* links = nullptr, const CheckedEdit* edit = nullptr,
                         bool delvto = false);
 } // namespace mirch

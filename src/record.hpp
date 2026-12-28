@@ -18,6 +18,7 @@ public:
 };
 
 #ifdef MIRCH_OSDI
+string load_recorded_modules(const vector<string>& paths);
 string load_recorded_module(const string& path, const string& expected = {});
 #endif
 } // namespace mirch

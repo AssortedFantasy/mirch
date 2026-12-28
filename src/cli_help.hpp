@@ -10,7 +10,7 @@ inline constexpr auto overview = R"(Mirch   circuit simulation from a file or st
   mirch check DECK [NAME=VALUE ...] [--json]
   mirch outline FILE.mi [--json]
   mirch inspect DECK [ITEM] [NAME=VALUE ...] [--json]
-  mirch import DECK [--json | --emit JOB]    inspect an inherited ngspice deck
+  mirch import DECK [--json | --emit JOB] [--strip-control] [--follow-includes]
 
 Try a circuit       mirch --help mi          checked units and components
                     mirch --help native      SPICE-style input
@@ -19,6 +19,8 @@ Ask another question
   sensitivity       how an edit affects a measurement
   compare           compare designs under refinement
   ports             scattering matrices, Touchstone input and export
+  stb               loop gain and stability margins
+  pss               periodic steady state
   noise             spectra and differences between timed samples
   fault, tolerance  resistor faults and ranges
   disturb, skew     voltage excursions and launch timing
@@ -26,6 +28,8 @@ Ask another question
 
 For scripts, mirch DECK runs a case as JSON. Use --stream for repeated edits.
 Use --experiment NAME to select a checked fixture. Use - for stdin.
+Shared options can precede or follow the command, e.g. mirch --mi run -.
+Use ./run for a file named run. Use ./ for names beginning with a dash.
 See mirch COMMAND --help, mirch --help stream, or mirch --help methods.
 Use mirch --version --json to check the executable and model support.
 )";
@@ -39,9 +43,10 @@ inline constexpr auto methods = R"(Only one solver preference can be requested.
   --memory     integrate charge on MOS storage nodes
   --extract    reduce a passive network
 Unsupported structures can fall back. Use --explain to see the method.
-For projected charge BDF, append tran.method=bdf after a transient deck.
-This selects BDF explicitly. Use tran.method=auto for the usual dispatch.
-With --generic, --profile reports SDIRK wall time and error test counts.
+Auto tries shortcuts, then considers BDF on driven CMOS arrays (64+ MOS).
+Pin tran.method=bdf, tran.method=trap or tran.method=sdirk2 after a transient
+deck to force that integrator. Restore dispatch with tran.method=auto.
+--profile selects the general path and reports wall time and trial counts.
 With --logic, --race first,second refines two named crossing measurements.
 )";
 
@@ -77,10 +82,13 @@ CIR
 
 Expect about 693 ns. Add R1.r=2k after the lone dash to double it.
 Line one is part of the circuit. Use --legacy for a SPICE title.
+Use --seed N for a repeatable sample of statistical parameters (e.g. agauss).
 For ngspice syntax, start with mirch import DECK to see what translates.
 Add --ask 'current i(V1) at=1u' to see negative current into the source.
 For a DC sweep, omit ic=0 and replace the analysis and measurement with
 .dc V1 0 1 0.1 and .measure sample v(out) on separate lines.
+For an AC sweep, omit ic=0, add ac 1 to V1 and use .ac dec 20 1k 1Meg
+and .measure gain v(out) mag. See docs/stream.md for oct and lin grids.
 See docs/native.md for devices, initial conditions and measurements.
 )";
 
@@ -100,8 +108,9 @@ Read one JSON reply per line. Check solve first, then each result status.
 An incomplete measurement can coexist with a successful solve. After EOF
 the exit code is nonzero if any request failed or was incomplete.
 After the edits, append --bias [DEVICE], --ports --port POS,NEG,Z ...
-or --noise --input SOURCE ... for that row. Port and noise options use
-their command syntax. See mirch ports --help and mirch noise --help.
+or --noise --input SOURCE ... for that row. Use --sensitivity [--wrt NAME]
+[--compact-geometry | --no-compact-geometry] [--delvto] for derivatives.
+For analysis options see mirch ports --help and mirch noise --help.
 
 Use --stream --inspect to check each edit and read the resulting circuit
 without solving. See docs/stream.md for quoting, records and the Python client.
@@ -120,9 +129,11 @@ just the source fingerprints. --trace FILE creates a new CSV and can
 change the solution method. Compare with --generic on both runs.
 Use --trace-window START END and repeat --trace-probe NAME to save only
 the raw signals behind named measurements, on accepted samples in that interval.
+On a single-frequency AC deck, --ac dec|oct|lin N START STOP requests
+a frequency grid. In a stream, append this option at the end of the row.
 Use --generic --profile for transient timing and retries without transmission lines.
 Enable optional models with python3 tools/models.py. See docs/models.md.
-Use mirch --osdi TRUSTED_MODULE run DECK to select a process module.
+Repeat --osdi TRUSTED_MODULE to select process modules for this run.
 See mirch --help methods for experimental solver controls.
 )";
 
@@ -157,11 +168,12 @@ Use --experiment-only for settings, observations, imports and DC voltages.
 )";
 
 inline constexpr auto sensitivity = R"(mirch sensitivity DECK [NAME=VALUE ...] [--experiment NAME] [--wrt NAME]
-                       [--compact-geometry] [--delvto] [--json]
+                       [--compact-geometry | --no-compact-geometry] [--delvto] [--json]
 
-Use --wrt on a .mi input to follow a named edit through dependent quantities.
+Use --wrt NAME for one checked edit or device.field.
 Use --delvto for signed per-instance MOS threshold shifts in volts.
-This leaves compact W/L fixed unless you also pass --compact-geometry.
+Include compact MOS geometry by default where differentiable.
+Use --compact-geometry to require it or --no-compact-geometry to omit it.
 Check changes near a threshold or model boundary with finite edits.
 See bench/gradients/README.md for the supported measurements and checks.
 )";

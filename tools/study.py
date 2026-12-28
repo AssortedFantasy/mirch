@@ -13,7 +13,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
-from mirch._worker import FrozenInputs, Worker, WorkerError
+from mirch import find_mirch
+from mirch._worker import FrozenInputs, Worker, WorkerError, modules
 
 
 SCHEMA = """
@@ -57,16 +58,16 @@ def verify_engine(command, record):
             raise ValueError(f"Mirch executable differs from the recorded build. "
                              f"For an installed kit use --mirch {direct} and supply --osdi FILE if needed.")
         raise ValueError("Mirch executable differs from the recorded build")
-    library = record.get("osdi")
+    hashes = [h for _, h in modules(record)]
     # Never take an executable path from the handoff. The public solver
     # verifies its own pinned CMG artifact before loading it on first use.
     if len(command) > 1:
-        matches = library and digest(command[-1]) == library["sha256"]
+        matches = hashes == [digest(path) for path in command[2::2]]
     else:
         installed = command[0].resolve().parent / "models/ng/bsimcmg.osdi"
-        matches = not library or installed.is_file() and digest(installed) == library["sha256"]
+        matches = not hashes or installed.is_file() and [digest(installed)] == hashes
     if not matches:
-        raise ValueError("supply the study's matching --osdi file")
+        raise ValueError("supply the study's matching --osdi files in their original order")
 
 
 def validate_case(fields):
@@ -135,7 +136,7 @@ def source_keys(record, root):
 
 def verify_record(actual, stored):
     if (actual["build"]["sha256"] != stored["build"]["sha256"]
-            or (actual.get("osdi") or {}).get("sha256") != (stored.get("osdi") or {}).get("sha256")):
+            or [h for _, h in modules(actual)] != [h for _, h in modules(stored)]):
         raise ValueError("worker build or OSDI differs from the study")
     if any(os.path.isabs(s["path"]) for s in actual["inputs"]):
         raise ValueError("worker inputs differ from the study. Use relative includes and model paths")
@@ -321,8 +322,8 @@ def options():
             p.add_argument("plan", type=Path, help='one JSON array per line, e.g. ["slow","dut.c=3nF"]')
             p.add_argument("--experiment", help="default checked experiment")
         if name in ("run", "resume", "replay"):
-            p.add_argument("--mirch", type=Path, default=Path("out/mirch"))
-            p.add_argument("--osdi", type=Path, help="trusted model library")
+            p.add_argument("--mirch", type=Path, help="solver path (default MIRCH_BIN, checkout, then PATH)")
+            p.add_argument("--osdi", type=Path, action="append", default=[], help="trusted model library, repeatable")
             p.add_argument("--timeout", type=float, default=120, help="seconds per case (default 120)")
             p.add_argument("--commit-every", metavar="N", type=int, default=1,
                            help="commit up to N cases together (default 1). A crash can repeat the group")
@@ -343,9 +344,9 @@ def main(args):
                 print(json.dumps(dict(**manifest(db), counts=counts(db))))
         return 0
 
-    command = [args.mirch.absolute()]
-    if args.osdi:
-        command.extend(["--osdi", args.osdi.absolute()])
+    command = [find_mirch(args.mirch)]
+    for library in args.osdi:
+        command.extend(["--osdi", library.absolute()])
     with tempfile.TemporaryDirectory(prefix="mirch-study-") as temp:
         directory = Path(temp)
         study = None

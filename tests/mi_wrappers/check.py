@@ -1,0 +1,186 @@
+"""Checked SPICE component imports, replay and independent geometry controls."""
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+MIRCH = Path(sys.argv[1]).resolve()
+EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "mi" / "wrappers" / "bias.mi"
+
+
+def run(*args, error=None, batch=None):
+    cmd = [MIRCH, *args]
+    p = subprocess.run(cmd, input=batch, text=True, capture_output=True, timeout=20)
+    if batch:
+        return [json.loads(line) for line in p.stdout.splitlines()]
+    record = json.loads(p.stdout)
+    if error:
+        assert p.returncode and record["error"]["code"] == error, (args, record)
+        assert record["solve"] == "not_run", record
+    else:
+        assert p.returncode == 0, (cmd, p.stderr[:500])
+    return record
+
+
+def core(root):
+    # Native pin order deliberately differs from MOS order. A forward X
+    # reference and two instances exercise local-card shadowing and scaling.
+    lib = root / "cells.lib"
+    lib.write_text(""".model nch nmos vto=.99 kp=1u
+.subckt stage S G B D size=2 turn=.5
+Xleaf D G S B leaf w={size} vt={turn}
+.ends stage
+.subckt leaf d g s b vt=.45
++
+.param w=1 l=1
+.model nch nmos vto={vt} kp=200u
+Mch d g s b nch w={w} l={l}
+.ends leaf
+""")
+    top = root / "bias.mi"
+    text = """components kit from "cells.lib" units(w=1um, size=1um, vt=1V, turn=1V) scale 1um
+net gate, left, right
+bias = V(gate,0,1V)
+a = V(left,0,1V)
+b = V(right,0,1V)
+dut = kit.stage(G=gate,D=left,S=0,B=0)
+other = kit.stage(G=gate,D=right,S=0,B=0,turn=600mV)
+dc = op()
+ia = dc.i(a.p)
+ib = dc.i(b.p)
+"""
+    top.write_text(text)
+    for edits, expected in [((), -50e-6), (("dut.size=3um",), -75e-6), (("dut.turn=400mV",), -72e-6)]:
+        result = run(top, *edits)["results"]
+        # Both MOS devices are saturated. I = -kp (W/L) (1 - Vt)^2 / 2.
+        assert math.isclose(result["ia"]["value"], expected, rel_tol=1e-11), result
+        assert math.isclose(result["ib"]["value"], -32e-6, rel_tol=1e-11), result
+    info = run("--inspect", top)
+    device = info["devices"][-2]
+    assert device["name"] == "dut.Xleaf.Mch" and device["pins"] == ["left", "gate", "0", "0"]
+    assert device["w"] == 2e-6 and device["l"] == 1e-6
+    assert info["occurrences"][device["name"]]["definition"] == f"{lib}:8:1"
+    run(top, "dut.size=2V", error="E_UNIT")
+    run(top, "dut.Xleaf.Mch.w=1", error="E_UNIT")
+    for old, new, error in [
+        ("size=1um", "unknown=1um", "E_FIELD"),
+        ("turn=1V", "turn=1V, TURN=1V", "E_DUPLICATE"),
+        ("scale 1um", "scale 1V", "E_UNIT"),
+        ("G=gate,D=left", "G=gate", "E_BIND"),
+        ("S=0,B=0", "S=0,B=0,unknown=1", "E_FIELD"),
+    ]:
+        top.write_text(text.replace(old,new))
+        run(top,error=error)
+    top.write_text(text)
+    lib.write_text(lib.read_text() + "Rleak left 0 1\n")
+    run(top,error="E_LIBRARY")
+
+
+def unused(root):
+    lib = root / "inactive.lib"
+    top = root / "unused.mi"
+    top.write_text("""models p from "inactive.lib"
+net n
+src = V(n,0,1V)
+fet = MOS(d=n,g=n,s=0,b=0,model=p.nch,w=1um,l=1um)
+bias = op()
+current = bias.i(src.p)
+""")
+    for body, code in [("R1 a b r=1 r=2","E_DUPLICATE"), ("C1 a b cap=1 cap=2","E_DUPLICATE"),
+                       ("R1 a b {1*} 2k","E_SYNTAX"), ("V1 a b pwl(0 1 2)","E_SUBCKT"),
+                       ("I1 a b sin(1)","E_SUBCKT")]:
+        lib.write_text(f".model nch nmos vto=.5 kp=200u\n.subckt bad a b\n{body}\n.ends bad\n")
+        run(top,error=code)
+
+
+def shadowed_function(root):
+    # Falling back to the built-in sqrt changes a 1 Mohm load into 1 kohm.
+    (root / "shadow.lib").write_text(""".func sqrt(x) {x}
+.subckt tap p n
+R1 p n 'sqrt(1Meg)'
+.ends
+""")
+    native = root / "shadow.cir"
+    native.write_text(""".include shadow.lib
+V1 n 0 1
+X1 n 0 tap
+.op
+.measure supply i(V1)
+""")
+    assert run(native)["results"]["supply"]["value"] == -1e-6
+    checked = root / "shadow.mi"
+    checked.write_text("""components fab from "shadow.lib" spice
+net n
+drive = V(n, 0, 1V)
+dut = fab.tap(p=n,n=0)
+bias = op()
+supply = bias.i(drive)
+""")
+    run(checked, error="E_LIBRARY")
+
+
+def compact(root):
+    def check(total_nm, fingers, corner="typical", temp=27):
+        # Write an independently chosen single card with literal geometry.
+        # This control has no bins, wrapper arithmetic or section selector.
+        width_nm = total_nm // fingers
+        assert width_nm * fingers == total_nm
+        wide = width_nm >= 1000
+        vth = (600 if wide else 300) + (100 if corner == "slow" else 0)
+        area = width_nm * 150
+        perimeter = 2 * (width_nm + 150)
+        deck = root / "direct.cir"
+        deck.write_text(f""".model direct nmos level=54 version=4.8.3 vth0={vth}m
+Vg g 0 1
+Vd d 0 1
+M1 d g 0 0 direct w={width_nm}n l=180n m={fingers}
++ ad={area}e-18 as={area}e-18 pd={perimeter}n ps={perimeter}n
+.temp {temp}
+.op
+.measure id i(Vd)
+""")
+        expected = run(deck)["results"]["id"]["value"]
+        edits = [f"dut.total={total_nm}nm",f"dut.fingers={fingers}",f"fab.section={corner}",
+                 f"dc.temperature={temp+273.15:g}K"]
+        info = run("--inspect",EXAMPLE,*edits)
+        leaf = info["devices"][-2]
+        assert leaf["model"] == ("fab.nd.2" if wide else "fab.nd.1"), leaf
+        assert leaf["version"] == "4.8.3" and leaf["pins"] == ["out","gate","0","0"]
+        assert leaf["parameters"]["m"] == fingers and leaf["w"] == width_nm / 1e9
+        for field, value in [("ad",area/1e18),("as",area/1e18),
+                             ("pd",perimeter/1e9),("ps",perimeter/1e9)]:
+            assert math.isclose(leaf["parameters"][field],value,rel_tol=1e-14), leaf
+            assert info["bindings"]["dut.M1."+field]["dependencies"] == ["dut.width"]
+        assert info["bindings"]["dut.width"]["dependencies"] == ["dut.total","dut.fingers"]
+        answer = run(EXAMPLE,*edits)["results"]
+        assert math.isclose(answer["id"]["value"],expected,rel_tol=1e-12), (edits, answer, expected)
+        return " ".join(edits), answer
+
+    base = run(EXAMPLE)["results"]
+    edits = [check(*case) for case in [(1600,2),(2400,2),(2400,3),(1998,2),(2000,2),(2002,2)]]
+    assert all(value["reference_id"] == base["reference_id"] for _,value in edits)
+    assert edits[0][1] == base
+    assert math.isclose(edits[2][1]["id"]["value"],1.5*base["id"]["value"],rel_tol=1e-12)
+    rows = [("",base),*edits[1:3],("dut.total=5um","E_BIN"),("",base),
+            *edits[3:],check(2400,2,"slow"),check(1600,2,"typical",80),
+            ("dut.fingers=2.5","E_RANGE"),("dut.total=1V","E_UNIT"),("",base)]
+    batch = "".join(f'c{i} {json.dumps(str(EXAMPLE)) if not i else "-"} {edit}\n'
+                    for i,(edit,_) in enumerate(rows))
+    replay = run("--batch","--reuse","--record",batch=batch)
+    for record,(edit,expected) in zip(replay,rows,strict=True):
+        if isinstance(expected,str):
+            assert record["solve"] == "not_run" and record["error"]["code"] == expected, record
+        else:
+            assert record["results"] == expected, (edit,record["results"],expected)
+            assert len(record["record"]["inputs"]) == 3
+    assert replay[8]["record"]["experiment"]["model_imports"]["fab"]["section"] == "slow"
+
+
+with tempfile.TemporaryDirectory() as folder:
+    core(Path(folder))
+    unused(Path(folder))
+    shadowed_function(Path(folder))
+    if run("--version","--json")["models"]["bsim4"]:
+        compact(Path(folder))

@@ -261,6 +261,13 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
                         std::to_string(d.model.level));
         mos(s, currents, d, x, wide, dc);
         break;
+    case Kind::OSDI:
+#ifdef MIRCH_OSDI
+        stamp_descriptor(d, x, s, currents, physics_time, c.opt.analysis);
+        break;
+#else
+        throw Error("E_MODEL", "N devices require OSDI support.");
+#endif
     case Kind::Physics:
         stamp_physics_device(d, c.opt.temp_c, x, physics_time, s, currents, wide);
         break;
@@ -317,6 +324,11 @@ void stamp_balanced(const Circuit& c, const Vec& x, const DCNodes* wide, System&
 }
 
 DevicePlan::DevicePlan(const Circuit& c) : circuit(c) {
+#if defined(MIRCH_BSIM4) || defined(MIRCH_OSDI)
+    // This radius controls the work spent on initial Newton corrections
+    // only. It cannot certify the error of an arbitrary compact law.
+    prediction.radius = std::min(1e-5,std::sqrt(1e-4*c.opt.atol));
+#endif
     program.reserve(c.devices.size());
     for (const auto& d : c.devices) {
         double value = d.value;
@@ -380,6 +392,16 @@ void DevicePlan::evaluate(const Vec& x, double time, double physics_time, System
                           Vec* currents, DCBalance* balance, [[maybe_unused]] const System* predictor) {
     s.csc.reset();
     begin(circuit,s,currents);
+#if defined(MIRCH_BSIM4) || defined(MIRCH_OSDI)
+    // A rejected step or a clipped observation can leave the task biases
+    // at a different point from the accepted derivatives. Match both
+    // buffers before reuse and invalidate on any failed or predicted stamp.
+    prediction.base = predictor && prediction.radius > 0 && last_df &&
+                      predictor->df.data() == last_df && predictor->dq.data() == last_dq &&
+                      predictor->layout == layout && predictor->df.size() == template_f.size() &&
+                      predictor->dq.size() == template_q.size() ? predictor : nullptr;
+    last_df = last_dq = nullptr;
+#endif
     if (layout) {
         if (s.layout != layout) {
             s.df = template_f;
@@ -396,7 +418,7 @@ void DevicePlan::evaluate(const Vec& x, double time, double physics_time, System
 #endif
 #ifdef MIRCH_OSDI
         size_t cmg_slot = 0;
-        if (osdi) evaluate_osdi(*osdi, x, s, predictor);
+        if (osdi) evaluate_osdi(*osdi, x, s);
 #endif
         DeviceOutput out(s,true);
         out.split_storage = !storage.empty();
@@ -440,10 +462,10 @@ void DevicePlan::evaluate(const Vec& x, double time, double physics_time, System
             const size_t f = s.df.size(), q = s.dq.size();
             apply<true,true>(circuit,op,*op.device,x,time,physics_time,out,currents,nullptr,balance);
 #ifdef MIRCH_BSIM4
-            if (op.device->model.level == 54) bind_bsim(bsim, *op.device, x, s, f, q);
+            if (op.device->model.level == 54) bind_bsim(bsim, *op.device, x, s, f, q, prediction);
 #endif
 #ifdef MIRCH_OSDI
-            if (op.device->model.uses_osdi()) bind_osdi(osdi, *op.device, s, f, q);
+            if (op.device->osdi) bind_osdi(osdi, *op.device, s, f, q, prediction);
 #endif
             bool fixed = op.kind == Kind::R || op.kind == Kind::C || op.kind == Kind::L ||
                          op.kind == Kind::V || op.kind == Kind::E || op.kind == Kind::G ||
@@ -473,5 +495,12 @@ void DevicePlan::evaluate(const Vec& x, double time, double physics_time, System
         s.layout = layout;
     }
     finish(circuit,s);
+#if defined(MIRCH_BSIM4) || defined(MIRCH_OSDI)
+    if (!prediction.base) {
+        last_df = s.df.data();
+        last_dq = s.dq.data();
+    }
+    prediction.base = nullptr;
+#endif
 }
 } // namespace mirch

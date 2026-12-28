@@ -1,5 +1,6 @@
 #include "error.hpp"
 #include "analysis.hpp"
+#include "dc.hpp"
 #include "race.hpp"
 #include "logic/capture.hpp"
 #include "logic/charge.hpp"
@@ -140,8 +141,9 @@ struct Network {
         }
         if (automatic && !static_cmos()) return false;
         if (!c.opt.given) {
-            // Standard DC bias including floating-node and residual checks.
-            init = op(c,stats);
+            // Share the off-stack charge convention with both integrators.
+            stats.neutral_stack.clear(); // report once across timing refinements
+            init = transient_bias(c,stats);
         }
         return true;
     }

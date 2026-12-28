@@ -2,7 +2,7 @@
 #include "cli_help.hpp"
 #include "tolerance.hpp"
 #include "tolerance_net.hpp"
-#include "frontend.hpp"
+#include "cli_input.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -98,13 +98,14 @@ void write_witness(const string& path, const Network& net, const Envelope& answe
 int run(int argc, char** argv) {
     auto start = std::chrono::steady_clock::now();
     if (argc < 3) throw Error("E_OPTION", usage);
-    InputSpec input;
+    CliInput input;
+    int first = input.first_operand(argc,argv);
     std::optional<string> min, max, observation;
     string witness;
     Overrides changes;
     bool refine = false;
-    for (int i = 2; i < argc; ++i) {
-        if (input.option(argc,argv,i)) continue;
+    for (int i = first+1; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--json" || input.option(argc,argv,i)) continue;
         string arg = argv[i];
         if (!arg.starts_with("--")) {
             input.argument(arg);
@@ -125,10 +126,11 @@ int run(int argc, char** argv) {
             changes.emplace_back(value.substr(0,sep),value.substr(sep+1));
         } else throw Error("E_OPTION", usage);
     }
+    input.load_modules();
     BoundCase data(input);
     data.select_one("tolerance",observation);
     data.prepare_models();
-    double fraction = data.quantity(argv[1],mi::scalar_dim,"tolerance");
+    double fraction = data.quantity(argv[first],mi::scalar_dim,"tolerance");
     double lower = min ? data.quantity(*min,mi::voltage_dim,"--min") : -infinity;
     double upper = max ? data.quantity(*max,mi::voltage_dim,"--max") : infinity;
     if (lower > upper) throw Error("E_OPTION", "minimum exceeds maximum");

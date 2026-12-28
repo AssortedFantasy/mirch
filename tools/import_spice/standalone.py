@@ -1,9 +1,11 @@
 """Translate a deliberately small vocabulary, never verbatim foreign input."""
 from dataclasses import dataclass, field
 from functools import partial
+import math
 import re
 
 from .affine import V_SOURCE, polynomial
+from .grids import ac_grid, dc_grid
 from .values import IDENTIFIER, NAME, NODE, PATH, literal, positive, native_value
 
 
@@ -14,24 +16,34 @@ def _render(token, value):
 
 def source(text, unit, contacts, read, nominal):
     wave = re.fullmatch(r"(?:(.*?\S)\s+)?(pulse|pwl|sin)\s*\((.*)\)", text, re.I)
+    if not wave:
+        wave = re.fullmatch(r"(?:(.*?\S)\s+)?(pulse|pwl|sin)\s+([^()]+)", text, re.I)
     if wave:
         prefix, kind, args = wave.groups()
         tokens = args.replace(",", " ").split()
         if re.search(r"^\s*,|,\s*,|,\s*$", args):
             raise ValueError("waveform has an omitted argument")
         if kind.lower() == "sin":
-            if len(tokens) != 3:
-                raise ValueError("use exactly SIN(offset amplitude Hz) without delay, damping or phase")
-            args = [nominal(tokens[0], unit), nominal(tokens[1], unit), nominal(tokens[2], "Hz", True)]
+            if not 3 <= len(tokens) <= 6:
+                raise ValueError("use SIN(offset amplitude Hz [delay [damping [phase_deg]]])")
+            units = (unit, unit, "Hz", "s", "Hz", "")
+            args = [nominal(t, units[i], i == 2) for i, t in enumerate(tokens)]
+            if any(x < 0 for x in args[3:5]):
+                raise ValueError("SIN delay and damping must be nonnegative")
+            offset, amplitude, hz = map(float, args[:3])
+            damping = float(args[4]) if len(args) > 4 else 0
+            if not (math.isfinite(abs(offset) + abs(amplitude)) and
+                    math.isfinite(math.hypot(math.tau * amplitude * hz, amplitude * damping))):
+                raise ValueError("SIN needs a finite peak and slope")
         elif kind.lower() == "pulse":
             if len(tokens) == 8:
                 raise ValueError("an eighth PULSE argument depends on cycle-count or phase compatibility")
-            if len(tokens) != 7:
-                raise ValueError("spell out all seven PULSE values, including finite ramps")
+            if not 2 <= len(tokens) <= 7:
+                raise ValueError("use PULSE(low high [delay [rise [fall [width [period]]]]])")
             args = [nominal(t, unit if i < 2 else "s") for i, t in enumerate(tokens)]
-            _, _, delay, rise, fall, width, period = map(float, args)
-            if delay < 0 or min(rise, fall, width) <= 0 or rise + fall + width > period:
-                raise ValueError("PULSE uses implicit timing or overlapping ramps")
+            if ((len(args) > 2 and args[2] < 0) or any(t <= 0 for t in args[3:])
+                    or (len(args) == 7 and sum(args[3:6]) > args[6])):
+                raise ValueError("PULSE needs nonnegative delay and positive, non-overlapping segments")
         else:
             if len(tokens) < 4 or len(tokens) % 2:
                 raise ValueError("PWL needs at least two time/value pairs")
@@ -41,6 +53,9 @@ def source(text, unit, contacts, read, nominal):
                 raise ValueError("PWL must start at zero and have strictly increasing times")
         dc, suffix = bias((prefix or "").split(), unit)
         initial = 1 if kind.lower() == "pwl" else 0
+        if (dc is not None and kind.lower() == "sin" and len(args) == 6
+                and (args[5] != 0 or tokens[5].startswith("{"))):
+            raise ValueError("review explicit DC against the phase-shifted SIN startup value")
         if dc is not None and tokens[initial].startswith("{"):
             raise ValueError("an edit could change waveform startup independently of explicit DC")
         if dc is not None and args[initial] != dc:
@@ -55,8 +70,14 @@ def source(text, unit, contacts, read, nominal):
         elif kind.lower() == "pulse":
             contacts.update(map(float, args[:2]))
         else:
-            offset, amplitude = map(float, args[:2])
             contacts.update((offset - amplitude, offset + amplitude))
+            if damping:
+                # A different extremum on every cycle precludes a finite
+                # contact list independent of the requested stop time.
+                contacts.add(None)
+            if len(args) == 6:
+                phase = math.radians(math.remainder(float(args[5]), 360))
+                contacts.add(offset + amplitude * math.sin(phase))
         values = [_render(t, v) for t, v in zip(tokens, args, strict=True)]
         return kind.lower() + "(" + " ".join(values) + ")" + suffix
 
@@ -64,6 +85,24 @@ def source(text, unit, contacts, read, nominal):
     if dc is None and not suffix:
         raise ValueError("expected an explicit DC, AC or transient drive")
     return ("0" if dc is None else str(dc)) + suffix
+
+
+def fill_pulse(row, step):
+    """ngspice uses TSTEP for missing ramps, even if TMAX is smaller."""
+    head, pulse, tail = row.detail.partition(" pulse(")
+    if not pulse:
+        return
+    args, _, suffix = tail.rpartition(")")
+    values = args.split()
+    if len(values) >= 5:
+        return
+    if row.scope != "deck" and step.startswith("{"):
+        row.status, row.detail = "blocked", "Spell out PULSE edges to avoid capturing a local step parameter"
+        return
+    if len(values) == 2:
+        values.append("0")
+    values.extend([step] * (5-len(values)))
+    row.detail = head + pulse + " ".join(values) + ")" + suffix
 
 
 def bias(tokens, unit, read=literal):
@@ -115,7 +154,7 @@ class Circuit:
             if kind == "V" and contacts:
                 p, n = (pin.lower() for pin in pins)
                 self.contacts.setdefault(p, {})[n] = contacts
-                self.contacts.setdefault(n, {})[p] = {-v for v in contacts}
+                self.contacts.setdefault(n, {})[p] = {-v if v is not None else None for v in contacts}
         elif poly:
             converted, inputs, controls = polynomial(value, kind, read)
             self.controls.extend((row, control) for control in controls)
@@ -163,6 +202,8 @@ class Circuit:
         for ref, contacts in circuit.contacts.get(node, {}).items():
             if ref not in ground:
                 raise ValueError(f"review v({path}) against a waveform source with a non-ground reference")
+            if None in contacts:
+                raise ValueError(f"review crossings of v({path}) at decaying SIN extrema")
             if float(level) in contacts:
                 raise ValueError(f"v({path}) touches a drive endpoint or extremum at {level} V. Review edge counting")
 
@@ -180,8 +221,20 @@ class Circuit:
                 self.node(b)
         return expr
 
+    def ac_probe(self, expr):
+        """Use the signed current of one element, even in parallel branches."""
+        match = re.fullmatch(r"(vd|i)\((" + IDENTIFIER + r")\)", expr, re.I)
+        if match:
+            name = match[2].lower()
+            if name in self.devices and name[0] in "rclv":
+                device, p, n, *_ = self.devices[name].split()
+                if match[1].lower() == "vd":
+                    return f"v({p},{n})"
+                return f"i({device})"
+        return self.probe(expr)
 
-def analysis(words, nominal):
+
+def analysis(words, nominal, rows):
     command, *args = words
     if command.lower() == ".op" and not args:
         return ".op", None
@@ -210,12 +263,31 @@ def analysis(words, nominal):
         if freq == nominal(args[3], "Hz", True):
             if any(t.startswith("{") for t in args[2:]) and args[2].lower() != args[3].lower():
                 raise ValueError("use the same parameter for both AC endpoints")
-            return f".ac freq={_render(args[2], freq)}", freq
+            return f".ac freq={_render(args[2], freq)}", 1
     if command.lower() == ".ac":
-        raise ValueError("use host.review_sweep for reviewed grids or request one .ac lin 1 f f point at a time")
+        if len(args) != 4:
+            raise ValueError("use .ac lin|dec|oct N START STOP")
+        mode = args[0].lower()
+        (start, stop), count = ac_grid(mode, *args[1:], 100_000)
+        if mode == "lin":
+            if count == 2:
+                raise ValueError("ngspice 47 may return only one LIN 2 point. Review the intended grid")
+            if float(stop - start)/(count-1) < math.ulp(float(stop)):
+                raise ValueError("increase the AC step to keep frequencies distinct after rounding")
+        return f".ac {mode} {args[1]} {start} {stop}", count
     if command.lower() == ".dc":
-        raise ValueError("use host.review_sweep to inspect a single-source DC grid in Python")
-    raise ValueError("standalone .op, .tran and .ac lin 1 f f translate directly")
+        if len(args) not in (4, 8) or (len(args) == 8 and args[0].lower() == args[4].lower()):
+            raise ValueError("use .dc SOURCE START STOP STEP for one or two distinct V or I sources")
+        card, count = [".dc"], 1
+        for i in range(0, len(args), 4):
+            _, values, size = dc_grid(rows, *args[i:i+4], 100_000 // count)
+            a, b, step = map(float, values)
+            if abs(step) < max(math.ulp(a), math.ulp(b)):
+                raise ValueError("increase the DC step to keep points distinct after rounding")
+            count *= size
+            card.extend([args[i], *map(str, values)])
+        return " ".join(card), count
+    raise ValueError("standalone .op, .tran, .dc and .ac translate directly")
 
 
 def _fields(tokens):
@@ -229,11 +301,11 @@ def _fields(tokens):
     return fields
 
 
-def _crossing(scope, probe, threshold, fields):
+def _crossing(scope, probe, threshold, fields, *, sample=False):
     probe = scope.circuit.probe(probe)
     if "," in probe:
         raise ValueError("review differential crossing semantics. Use v(node) or i(Vsource)")
-    if set(fields) not in ({"rise"}, {"fall"}):
+    if set(fields) not in ({"rise"}, {"fall"}) and not (sample and set(fields) == {"cross"}):
         raise ValueError("specify one RISE=N or FALL=N from time zero. Review windows, CROSS and LAST separately")
     edge, index = next(iter(fields.items()))
     if not re.fullmatch("[1-9][0-9]{0,8}", index):
@@ -242,6 +314,8 @@ def _crossing(scope, probe, threshold, fields):
     level = scope.nominal(threshold, "V" if voltage else "A")
     if voltage:
         scope.circuit.check_level(probe[2:-1], level)
+    if sample:
+        return f"when {probe}={_render(threshold, level)} {edge}={index}"
     return f"{probe} {edge}={index} level={_render(threshold, level)}"
 
 
@@ -271,17 +345,21 @@ def measurement(scope, words, stop):
         trigger = _endpoint(scope, "TRIG", tokens[:split])
         target = _endpoint(scope, "TARG", tokens[split + 1:])
         return f".measure {name} trig {trigger} targ {target}"
+    if op in ("find", "deriv") and len(tail) >= 2 and tail[0].lower() == "when":
+        trigger, _, threshold = tail[1].partition("=")
+        condition = _crossing(scope, trigger, threshold, _fields(tail[2:]), sample=True)
+        return f".measure {name} {op} {scope.circuit.probe(expr)} {condition}"
     fields = _fields(tail)
     if op == "when":
         probe, _, threshold = expr.partition("=")
         return f".measure {name} " + _crossing(scope, probe, threshold, fields)
-    elif op == "find" and set(fields) == {"at"}:
+    elif op in ("find", "deriv") and set(fields) == {"at"}:
         probe = expr
         at = scope.nominal(fields["at"], "s")
         if not 0 <= at <= stop:
             raise ValueError("sample lies outside the transient")
-        suffix = "at=" + _render(fields["at"], at)
-    elif op in ("max", "min", "integ") and set(fields) <= {"from", "to"}:
+        suffix = ("deriv " if op == "deriv" else "") + "at=" + _render(fields["at"], at)
+    elif op in ("max", "min", "integ", "avg", "rms", "pp") and set(fields) <= {"from", "to"}:
         probe = expr
         a = scope.nominal(fields.get("from", "0"), "s")
         b = scope.nominal(fields["to"], "s") if "to" in fields else stop
@@ -293,5 +371,5 @@ def measurement(scope, words, stop):
         if "to" in fields:
             suffix += " to=" + _render(fields["to"], b)
     else:
-        raise ValueError("use FIND AT, MIN, MAX, INTEG, WHEN or an explicit TRIG/TARG pair")
+        raise ValueError("use FIND or DERIV AT/WHEN, MIN, MAX, INTEG, AVG, RMS, PP, WHEN or TRIG/TARG")
     return f".measure {name} {scope.circuit.probe(probe)} {suffix}"

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 
+from conditional import conditional
 from indexed import cmos, indexed
 
 
@@ -244,6 +245,7 @@ if __name__ == "__main__":
         ROOT = Path(folder)
         includes()
         nested()
+        conditional(BIN, ROOT, run, expect)
         replicas()
         invalid()
         indexed(run, expect)

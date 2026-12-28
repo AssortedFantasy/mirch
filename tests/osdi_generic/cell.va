@@ -1,0 +1,76 @@
+`include "disciplines.vams"
+`include "constants.vams"
+
+// Independent instance and model inputs, nonlinear DC and stored charge.
+module shunt(p,n);
+    inout p,n;
+    electrical p,n;
+    parameter real g = 1e-3 from (0:inf);
+    parameter real c = 0 from [0:inf);
+    parameter real beta = 0;
+    (* type="instance" *) parameter real area = 1 from (0:inf);
+    analog begin
+        I(p,n) <+ area * (g*V(p,n) + beta*V(p,n)*V(p,n)*V(p,n));
+        I(p,n) <+ ddt(area*c*V(p,n));
+        I(p,n) <+ white_noise(4*`P_K*$temperature*g*area,"thermal");
+    end
+endmodule
+
+// Keep an explicit branch current as a private flow unknown.
+module follower(out,refp,ctrl,refc,trim);
+    inout out,refp,ctrl,refc,trim;
+    electrical out,refp,ctrl,refc,trim;
+    parameter real gain = 1;
+    analog V(out,refp) <+ gain * V(ctrl,refc) + V(trim,refp);
+endmodule
+
+// The compiler allocates a voltage-limiter state slot for this law.
+module limited(p,n);
+    inout p,n;
+    electrical p,n;
+    real v;
+    analog begin
+        v = $limit(V(p,n), "pnjlim", 0.026, 0.6);
+        I(p,n) <+ v*1m;
+    end
+endmodule
+
+// Fifteen internal potential rows and a model-selected ideal short.
+module chain(p,n);
+    inout p,n;
+    electrical p,n,a,b,c,d,e,f,g,h,i,j,k,l,m,o,q;
+    parameter integer bypass = 0 from [0:1];
+    analog begin
+        if (bypass != 0) V(p,a) <+ 0;
+        else I(p,a) <+ V(p,a)*1m;
+        I(a,b) <+ V(a,b)*1m;
+        I(b,c) <+ V(b,c)*1m;
+        I(c,d) <+ V(c,d)*1m;
+        I(d,e) <+ V(d,e)*1m;
+        I(e,f) <+ V(e,f)*1m;
+        I(f,g) <+ V(f,g)*1m;
+        I(g,h) <+ V(g,h)*1m;
+        I(h,i) <+ V(h,i)*1m;
+        I(i,j) <+ V(i,j)*1m;
+        I(j,k) <+ V(j,k)*1m;
+        I(k,l) <+ V(k,l)*1m;
+        I(l,m) <+ V(l,m)*1m;
+        I(m,o) <+ V(m,o)*1m;
+        I(o,q) <+ V(o,q)*1m;
+        I(q,n) <+ V(q,n)*1m;
+    end
+endmodule
+
+// Self-heating shunt to ground, Rth = 100 K/W and Cth = 1 uJ/K.
+// At 2 V the steady rise solves T = 4*(1+T/100).
+module selfheat(p);
+    inout p;
+    electrical p;
+    thermal die;
+    real current;
+    analog begin
+        current = V(p)*(1 + Temp(die)/100)/100;
+        Pwr(die) <+ Temp(die)/100 - V(p)*current + ddt(1u*Temp(die));
+        I(p) <+ current;
+    end
+endmodule

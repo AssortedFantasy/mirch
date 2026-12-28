@@ -1,0 +1,6 @@
+.model p osdi module=PSPNQS103VA type=1
+N1 d g 0 0 p w=1u l=180n
+Vg g 0 1.0
+Vd d 0 1.0
+.op
+.measure id i(Vd)

@@ -24,10 +24,10 @@ def execute(binary, deck, *args, edits=()):
     return row
 
 
-def solve(binary, deck):
-    row = execute(binary, deck.replace(".tran ", ".tran method=bdf "))
+def solve(binary, deck, method="bdf"):
+    row = execute(binary, deck.replace(".tran ", f".tran method={method} "))
     stats = row["stats"]
-    if (stats["method"] != "bdf" or stats["control"] != "projected"
+    if (stats["method"] != method or stats["control"] != "projected"
             or not 0 <= stats["scaled_residual"] <= 1):
         raise AssertionError(stats)
     return row
@@ -95,6 +95,59 @@ D1 d 0 junction
     check(row, "clamp", area, 1e-4*area, "C")
 
 
+def trap_latch(binary):
+    # The initial differential is so small that the predictor defect
+    # rounds to exactly zero on some steps. PI must still make progress.
+    deck = (Path(__file__).resolve().parents[2] / "bench/analog/latch.cir").read_text()
+    row = execute(binary, deck, edits=("tran.method=trap",))
+    if row["stats"]["method"] != "trap":
+        raise AssertionError(row["stats"])
+    check(row, "edge", math.log(.1/2e-9)*1e-9, 1e-12, "s")
+    check(row, "last", 1, 1e-4, "V")
+
+
+def winding(binary):
+    # L=1 uH, C=100 pF. Scale current by Z0=100 ohms, time by 10 ns.
+    # The free LC state should land at exp(63j) with unit squared norm.
+    deck = """C1 a 0 100p ic=1
+L1 a 0 1u ic=0
+.tran to=630n init=given rtol=1e-6
+.measure v v(a) at=630n
+.measure i i(L1) at=630n
+.measure trough v(a) min
+"""
+    for method, order, energy, phase in (("bdf", 5, 8e-6, 8e-4),
+                                          ("trap", 2, 1e-8, 2e-4)):
+        row = execute(binary, deck, edits=(f"tran.method={method}",))
+        stats = row["stats"]
+        if (stats["method"] != method or stats["peak_order"] != order
+                or stats["order_limit"] != order or not 0 <= stats["scaled_residual"] <= 1
+                or bool(stats["order_drops"]) != (method == "bdf")):
+            raise AssertionError(stats)
+        x = row["results"]["v"]["value"]
+        y = 100*row["results"]["i"]["value"]
+        if not (abs(x*x+y*y-1) < energy and
+                abs(math.remainder(math.atan2(y, x)-63, math.tau)) < phase):
+            raise AssertionError((method, x, y))
+
+    # A damped oscillation (zeta=1/2) and a stiff, overdamped case
+    # with poles separated by nearly six decades should retain order 5.
+    for resistance in ("100", "100k"):
+        series = f"L1 a r 1u ic=0\nR1 r 0 {resistance}"
+        row = solve(binary, deck.replace("L1 a 0 1u ic=0", series))
+        stats = row["stats"]
+        if stats["peak_order"] != 5 or stats["order_drops"]:
+            raise AssertionError(stats)
+        if resistance == "100":
+            check(row, "trough", -math.exp(-math.pi/math.sqrt(3)), 3e-6, "V")
+        else:
+            fast = 500 + math.sqrt(500**2-1)
+            slow = 1/fast
+            tail = math.exp(-63*slow)/(fast-slow)
+            check(row, "v", fast*tail, 1e-6, "V")
+            check(row, "i", tail/100, 1e-10, "A")
+
+
 def coupled(binary):
     # Equal windings. The two eigenmodes see L*(1+k) and L*(1-k).
     # A 30 mV imbalance rides on a 985 mV common oscillation. Changing
@@ -112,7 +165,7 @@ C2 b 0 100p ic={sign*.97}
 .measure ib i(L2) at=250n
 """ + (".measure late v(a,b) fall=20 level=0\n" if sign > 0 else ""))
         stats = row["stats"]
-        if not 1 <= stats["peak_order"] <= stats["order_limit"] <= 2:
+        if stats["peak_order"] != 5 or stats["order_limit"] != 5:
             raise AssertionError(stats)
         slow, fast = 25/1.4, 25/.2
         v = .985*math.cos(slow)
@@ -146,6 +199,7 @@ def transformer(binary):
     # Leave the million-step SDIRK2 counterexample for manual replay.
     moderate = ("K1.k=.8", "stop=250n", "step=50p")
     for method, k, edits in (("bdf", .9999, ()), ("bdf", .8, moderate),
+                             ("trap", .9999, ("tran.method=trap",)),
                              ("sdirk2", .8, (*moderate, "tran.method=auto"))):
         row = execute(binary, deck, edits=edits)
         if row["stats"]["method"] != method:
@@ -191,7 +245,7 @@ Cb b 0 1p ic=1
         check(row, "late", 99.75*math.tau*1e-9, 1e-12, "s")
 
 
-def superposition(binary):
+def superposition(binary, method):
     # A 1 pF load on twice the ramp plus a sinusoid. One-sided currents
     # must include the continuous SIN slope and the current PWL segment.
     # A redundant ramp knot coincides with zero slope on the sine wave.
@@ -209,7 +263,7 @@ C1 x 0 1p
 .measure ramp i(E1) integral from=1n to=1.25n
 .measure supply i(Vbase) integral from=1n to=1.25n
 .measure tail i(E1) integral from=2n to=2.25n
-""")
+""", method)
     ac = math.tau*1e-4
     for key, current in (("left", -ac), ("start", -2e-3-ac), ("crest", -2e-3),
                          ("center", -2e-3+ac), ("right", -ac)):
@@ -294,10 +348,13 @@ if __name__ == "__main__":
     args = parser.parse_args()
     crossover(args.binary)
     diode(args.binary)
+    trap_latch(args.binary)
+    winding(args.binary)
     coupled(args.binary)
     transformer(args.binary)
     quadrature(args.binary)
-    superposition(args.binary)
+    for method in ("bdf", "trap"):
+        superposition(args.binary, method)
     small_charge(args.binary)
     if args.compact:
         compact(args.binary)

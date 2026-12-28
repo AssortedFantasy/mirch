@@ -1,9 +1,11 @@
 #include "analysis.hpp"
+#include "shooting.hpp"
 #include "meter.hpp"
 #include "device_plan.hpp"
 #include "compiled_plan.hpp"
 #include "corner.hpp"
 #include "storage.hpp"
+#include "sine.hpp"
 #include "regeneration.hpp"
 #include "prebias.hpp"
 #include "dc.hpp"
@@ -12,6 +14,7 @@
 #include "nodal_linear.hpp"
 #include "profile.hpp"
 #include "switches.hpp"
+#include "behavior_events.hpp"
 #include "transient_feedback.hpp"
 
 #include <algorithm>
@@ -54,7 +57,7 @@ struct StageCharge {
         for (const auto& d : c.devices)
             if (d.kind == Kind::V && (d.pin[0] < 0) != (d.pin[1] < 0))
                 grounded[d.branch] = true;
-        for (const auto& q : c.queries) if (q.current && q.metric == Metric::Integral) {
+        for (const auto& q : c.queries) if (q.current && q.area()) {
             if (q.device_current >= 0 || q.from != 0 || q.to != c.opt.stop ||
                 q.negative >= 0 || !grounded.at(q.index))
                 throw Error("E_MEASURE", "--stage-charge requires full-window current integrals "
@@ -71,23 +74,8 @@ struct StageCharge {
     }
 };
 
-// Clock reads are opt-in. A failed Newton iteration still spent time in
-// the device evaluator or the linear solver before it requested a retry.
 using Profile = TransientProfile;
-class Timer {
-    Profile::Phase* phase;
-    Profile::Clock::time_point start;
-public:
-    explicit Timer(Profile::Phase* p) : phase(p) {
-        if (phase) start = Profile::Clock::now();
-    }
-    ~Timer() {
-        if (phase) {
-            phase->elapsed += Profile::Clock::now() - start;
-            ++phase->calls;
-        }
-    }
-};
+using Timer = TransientTimer;
 
 class Integrator {
     const Circuit& c;
@@ -140,8 +128,11 @@ class Integrator {
     bool time_varying_charge = false, saturating = false;
     vector<double> extra_breaks;
     vector<const Device*> storage_sources;
+    vector<const Device*> clock_currents;
+    Vec clock_values, clock_distances;
     Vec observed_first, observed_last;
     double motion_step = infinity;
+    sine::Steps sine_steps;
 
     bool direct = use_compiled_plan(c);
 
@@ -198,7 +189,7 @@ class Integrator {
     void prepare_current_tests() {
         vector<bool> sampled(c.size());
         for (const auto& q : c.queries) {
-            if (!q.current || (charge && q.metric == Metric::Integral)) continue;
+            if (!q.current || (charge && q.area())) continue;
             // Reading i(F) also reads its sensor current.
             int i = q.device_current < 0 ? q.index : c.devices.at(q.device_current).control;
             if (i >= 0) sampled.at(i) = true;
@@ -228,7 +219,7 @@ class Integrator {
                   Vec* currents = nullptr, const System* predictor = nullptr) {
         Timer timer(profile ? &profile->device : nullptr);
         if (balance) balance->reset_nodes();
-        if (direct) plan.compiled().evaluate_direct(x, source_time, physics_time, s, currents, true, balance.get());
+        if (direct) plan.compiled().evaluate_direct(x, source_time, physics_time, s, currents, true, balance.get(), linear.needs_stamps());
         else plan.evaluate(x, source_time, physics_time, s, currents, balance.get(), predictor);
         if (balance) balance->finish_nodes(s.f);
     }
@@ -791,6 +782,9 @@ class Integrator {
     }
 
 public:
+#ifdef MIRCH_BSIM4
+    long long bsim_predictions() const { return plan.bsim_predictions(); }
+#endif
 #ifdef MIRCH_OSDI
     long long osdi_predictions() const { return plan.osdi_predictions(); }
 #endif
@@ -810,12 +804,14 @@ public:
             if (p >= 0 && n >= 0 && p != n) drops.emplace_back(p,n);
         };
         for (const auto& q : c.queries) {
-            if (q.metric == Metric::Integral && q.device_current < 0) solved_integrals = true;
+            if (q.area() && q.device_current < 0) solved_integrals = true;
             // A terminal current can jump when a charge derivative changes.
             if (q.current || q.thermal) continue;
             track(q.index, q.negative);
-            if (q.metric == Metric::Rise || q.metric == Metric::Fall)
-                crossings.push_back({&q,q.metric,q.level});
+            if (q.metric == Metric::Rise || q.metric == Metric::Cross)
+                crossings.push_back({&q,Metric::Rise,q.level});
+            if (q.metric == Metric::Fall || q.metric == Metric::Cross)
+                crossings.push_back({&q,Metric::Fall,q.level});
             if (q.metric == Metric::Settled) {
                 if (q.lower != -infinity) crossings.push_back({&q,Metric::Rise,q.lower});
                 if (q.upper != infinity) crossings.push_back({&q,Metric::Fall,q.upper});
@@ -827,7 +823,14 @@ public:
             if (d.kind == Kind::G || d.kind == Kind::E || d.control >= 0) controlled = true;
             // Sampling an integer number of cycles can alias to a steady state.
             if (d.source.wave == Wave::Sin)
-                motion_step = std::min(motion_step, .0625/d.source.args[2]);
+                sine_steps.add(d.source,driven_storage(d) ? .03125 : .0625);
+            if (d.physics && d.physics->reads_time) {
+                if (d.branch < 0) clock_currents.push_back(&d);
+                // The time-dependent stamp path evaluates both SDIRK
+                // stages at their own clock, including Newton retries.
+                time_varying_charge = nonlinear = true;
+            }
+            if (d.physics && !d.physics->current_inputs.empty()) controlled = true;
             saturating |= saturating_coil(d);
             if (driven_storage(d)) {
                 time_varying_charge = nonlinear = true;
@@ -836,7 +839,8 @@ public:
                     const auto& a = d.source.args;
                     if (!(a[0] > std::abs(a[1]) && a[2] > 0))
                         throw Error("E_RANGE", d.name + " requires positive storage and frequency.");
-                    motion_step = std::min(motion_step, .03125/a[2]);
+                    if (d.source.wave == Wave::Tone) motion_step = std::min(motion_step, .03125/a[2]);
+                    else storage_sources.push_back(&d);
                 } else storage_sources.push_back(&d);
             } else if (d.source.wave != Wave::DC) stimuli.push_back({&d,start});
             if (!direct && d.physics) {
@@ -848,6 +852,10 @@ public:
                 if (model.breakpoints) model.breakpoints(d.physics->params, extra_breaks);
             }
 #ifdef MIRCH_OSDI
+            if (d.kind == Kind::OSDI) {
+                nonlinear = true;
+                linear_charge = false;
+            }
             if (d.model.uses_osdi()) osdi_contact_charges(d, contact_charges);
 #endif
             if (d.kind == Kind::V || d.kind == Kind::E || d.kind == Kind::H ||
@@ -945,7 +953,7 @@ public:
                 if (affected(q.index) && charge_floor[q.index] > 0 && q.at > t && q.at < end &&
                     std::isfinite(1/(gamma*(q.at-t)))) point = std::min(point,q.at);
             } else if ((q.metric == Metric::Min || q.metric == Metric::Max ||
-                        (q.metric == Metric::Integral && q.from < q.to)) &&
+                        q.metric == Metric::PeakToPeak || (q.area() && q.from < q.to)) &&
                        (affected(q.index) || affected(q.negative))) {
                 consider(q.from);
                 consider(q.to);
@@ -993,7 +1001,7 @@ public:
             first[i] < std::min(0.,last[i]) || first[i] > std::max(0.,last[i])) return false;
         for (const auto& q : c.queries) {
             if ((q.index != i && q.negative != i) || q.metric == Metric::Value) continue;
-            if (q.metric == Metric::Integral && q.from < end && q.to > t) return false;
+            if ((q.area() || q.metric == Metric::Rms) && q.from < end && q.to > t) return false;
             if (q.index >= 0 && q.negative >= 0 && q.from <= end && q.to >= t) return false;
         }
         bool found = false;
@@ -1026,16 +1034,17 @@ public:
         return true;
     }
 
-    double switch_boundary(Switches& switches, const Vec& x, double t, double end) const {
+    template<class Events, class... Options>
+    double switch_boundary(Events& switches, const Vec& x, double t, double end, Options... options) const {
         if (!observed_last.empty())
-            return switches.boundary(x,observed_first,observed_last,true,t,end);
-        return switches.boundary(x,first,last,false,t,end);
+            return switches.boundary(x,observed_first,observed_last,true,t,end,options...);
+        return switches.boundary(x,first,last,false,t,end,options...);
     }
 
     bool has_feedback() const { return feedback.has_value(); }
     bool needs_projection_check() const { return time_varying_charge || saturating; }
 
-    double maxstep() const { return std::min(c.opt.maxstep,motion_step); }
+    double maxstep(double t) const { return sine_steps.limit(t,std::min(c.opt.maxstep,motion_step)); }
 
     double boundary(double t) const {
         double end = c.opt.stop;
@@ -1290,6 +1299,22 @@ public:
                     rhs[i] = start - sys.f[i];
                     scale[i] = c.opt.atol * 1e-3 + c.opt.rtol * (std::abs(start) + std::abs(sys.f[i]));
                 }
+                // Compare at fixed clock as well as fixed independent
+                // excitation. For the initial tangent use F(x1,t0) in
+                // place of F(x1,t1), and conversely for the final one.
+                for (auto d : clock_currents) {
+                    const auto& data = *d->physics;
+                    auto law = data.model->build.target<BehaviorLaw>();
+                    auto value = [&](double now) {
+                        return law->sample(data,sptr == &accepted ? state : x,nullptr,
+                                           now,clock_values,clock_distances);
+                    };
+                    double explicit_change = value(end) - value(t);
+                    if (!std::isfinite(explicit_change))
+                        throw Error("E_DEVICE",d->name + " nonfinite clock chord.");
+                    if (d->pin[0] >= 0) rhs[d->pin[0]] += explicit_change;
+                    if (d->pin[1] >= 0) rhs[d->pin[1]] -= explicit_change;
+                }
                 for_each_df(*sptr, [&](int r, int col, double val) {
                     if (r >= c.nodes) return;
                     rhs[r] += val * last[col];
@@ -1431,15 +1456,17 @@ public:
 static void integrate(const Circuit& original, const Sample& sample, Stats& stats,
                       const std::function<void(double,const Vec&,const Vec&)>& observer,
                       const Sample& jump, const UnresolvedSample& unresolved, InitialTangent* tangent,
-                      StageCharge* charge = nullptr, Profile* profile = nullptr, Switches* switches = nullptr) {
-    if (original.opt.bdf)
-        throw Error("E_OPTION", "method=bdf requires a direct transient run. "
+                      StageCharge* charge = nullptr, Profile* profile = nullptr, Switches* switches = nullptr,
+                      const Vec* restart_state = nullptr) {
+    if (original.opt.projected())
+        throw Error("E_OPTION", "Projected methods require a direct transient run. "
                     "Use tran.method=auto for this workflow.");
     std::unique_ptr<Circuit> released;
     Vec x;
     {
         Timer timer(profile ? &profile->initial : nullptr);
-        if (switches) x = switches->start(stats);
+        if (restart_state) x = *restart_state;
+        else if (switches) x = switches->start(stats);
         else if (original.prebias) {
             if (tangent || observer)
                 throw Error("E_SENSITIVITY","Prebias needs derivatives of the solved clamp currents.");
@@ -1447,10 +1474,23 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             x = prebias_start(*released,stats);
         } else if (original.opt.given) x = initial(original, stats, tangent);
         else x = transient_bias(original, stats);
+        if (tangent && !stats.neutral_stack.empty())
+            throw Error("E_SENSITIVITY","A floating stack start needs derivatives of the initial charge balance.");
+    }
+    if (BehaviorEvents::latched(original)) {
+        if (observer || tangent)
+            throw Error("E_SENSITIVITY","Behavioral predicates require an event-time derivative.");
+        if (!released && !switches) released = std::make_unique<Circuit>(original);
+        auto& private_circuit = switches ? switches->network : *released;
+        for (auto& d : private_circuit.devices) if (d.physics && d.physics->guarded)
+            d.physics = std::make_shared<PhysicsDeviceData>(*d.physics);
     }
     const Circuit& c = released ? *released : original;
+    BehaviorEvents behavior;
+    behavior.start(c,x);
     stats.method = charge ? "sdirk2-charge" : "sdirk2";
     SlopeCorners limits(c,tangent != nullptr);
+    const bool sensor_projection = !limits.supported() && sensed_capacitor_loop(c);
     std::optional<Integrator> solver;
     solver.emplace(c,stats,limits.projects(),charge,profile);
     auto verify = solver->has_feedback() ? regeneration_check(c,stats) : Sample{};
@@ -1459,13 +1499,17 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         throw Error("E_SENSITIVITY", "This storage constraint needs an instantaneous algebraic output derivative.");
     sample(0, x);
     double t = 0, corner = solver->boundary(t);
-    double h = std::min(solver->maxstep(), corner);
+    double h = std::min(solver->maxstep(t), corner);
     double jump_span = h, previous_corner = 0;
     double probe = infinity, probe_span = 0;
-    bool restart = true, marker = false;
+    bool restart = true, marker = false, right_pending = false;
     int retries = 0;
     int events = 0;
     auto record_predictions = [&] {
+#ifdef MIRCH_BSIM4
+        if (profile && solver.has_value())
+            profile->bsim_predictions += solver.value().bsim_predictions();
+#endif
 #ifdef MIRCH_OSDI
         if (profile && solver.has_value())
             profile->osdi_predictions += solver.value().osdi_predictions();
@@ -1476,7 +1520,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             throw Error("E_SWITCH", "Repeated switching at " + number(t) + " s. Check hysteresis.");
         record_predictions();
         solver.emplace(c,stats,limits.projects(),charge,profile,t);
-        if (jump) jump(t,x);
+        if (jump) right_pending = true;
         else marker = true;
         restart = false; // the post-switch state already includes the right slopes
         retries = 0;
@@ -1487,13 +1531,20 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                         " s. Check tolerances, source intervals and maxstep.");
         // At coincident source and switch events process the source slopes
         // first. A W control can jump here. Publish a single right limit.
-        const bool slope = restart && !retries && limits.update(t,x,stats);
+        bool slope = restart && !retries && limits.update(t,x,stats);
+        if (restart && !retries && sensor_projection && (t > 0 || !c.opt.given)) {
+            // A source driving a capacitor loop can change the current
+            // read by I(V) instantaneously. A smooth trial would keep
+            // bisecting toward the arriving limit at this same time.
+            x = project_event(c,x,t,stats);
+            slope = true;
+        }
         if (switches && !retries && switches->update(x,t,stats)) transition();
         else if (slope) {
             solver->invalidate_limit();
             if (tangent) throw Error("E_SENSITIVITY",
                 "Source slope change at " + number(t) + " s requires a one-sided derivative.");
-            if (jump) jump(t,x);
+            if (jump) right_pending = true;
             else marker = true;
         }
         auto& step = *solver;
@@ -1530,6 +1581,28 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             if (e.code == "E_NEWTON" && step.retry_storage(x)) continue;
             h *= 0.25;
             continue;
+        }
+        // A kink inside a rejected trial can itself be the reason
+        // for failure. Probe it before repeatedly shrinking the span.
+        // Only an otherwise acceptable step may select a new branch.
+        if (!behavior.empty()) {
+            double event = step.switch_boundary(behavior,x,t,end,error <= 1);
+            if (event < end && (event > t || error <= 1)) {
+                ++stats.rejected;
+                if (profile) ++profile->probe_retries;
+                if (event == t) {
+                    if (!behavior.depart())
+                        throw Error("E_SWITCH","Unresolved behavioral predicate at " + number(t) + " s.");
+                    x = project_event(c,x,t,stats);
+                    transition();
+                } else {
+                    if (++retries > 80)
+                        throw Error("E_SWITCH","Cannot locate behavioral event at " + number(t) + " s.");
+                    probe = event;
+                    probe_span = std::max(probe_span,h);
+                }
+                continue;
+            }
         }
         if (error > 1) {
             ++stats.rejected;
@@ -1595,6 +1668,13 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                 continue;
             }
         }
+        // One event can flip another predicate at this same instant.
+        // Intermediate iterates have no physical duration and would
+        // create spurious extrema or extra crossings in the meter.
+        if (right_pending) {
+            jump(t,x);
+            right_pending = false;
+        }
         if (unresolved) step.report_unresolved(end,x,unresolved,restart && !limits.supported());
         if (marker) {
             // A flat sample consumer requires strictly increasing times.
@@ -1620,11 +1700,16 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         // A requested sample can be only one tick past a corner. Retry
         // the previously viable span with the usual error checks. Growing
         // from one tick can amplify roundoff in a biased storage variable.
-        h = std::min(step.maxstep(), std::max(h * growth,probe_span));
+        h = std::min(step.maxstep(t), std::max(h * growth,probe_span));
         probe_span = 0;
         events = 0;
     }
     record_predictions();
+}
+
+void shooting_stages(const Circuit& c, const Vec& start, const Sample& sample,
+                     const Sample& jump, const StageObserver& observe, Stats& stats) {
+    integrate(c,sample,stats,observe,jump,{},nullptr,nullptr,nullptr,nullptr,&start);
 }
 
 void switched_transient(Switches& switches, const Sample& sample, Stats& stats,

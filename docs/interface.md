@@ -11,6 +11,32 @@ Use a single noninteractive command-line interface for individual circuits and s
 - Keep successful checks silent. For a run, show requested results and brief timing, including simulated time per wall second for transients. Keep telemetry and diagnostics separate from machine-readable results. Make traces optional and allow queries by signal and interval.
 - Give each case an ID and status. Return each requested measurement with its unit and status. Distinguish a missing crossing, a failed solve and an invalid deck. A required result missing in one case should yield a nonzero exit while preserving the other results.
 
+Shared options may precede the command, follow it or follow the deck.
+For example, `mirch --legacy run - --json` and `mirch run --json - --legacy`
+both skip a title and read a SPICE deck from stdin. Keep a flag's operands
+next to it. `mirch --experiment bias --mi run -` selects the checked
+experiment named `bias`. The first positional argument can select a command.
+Write `./run` for a file called `run`, or `./--json` for a file called
+`--json`. For ordinary runs `--` ends option processing.
+
+The selected command still validates the request. For example,
+`--record-inputs` works with JSON inspection and `--record` with checks
+and solves. Bias, noise and ports accept both record options on a circuit
+deck. Their JSON records use the [stream schema](stream.md) and include
+the selected analysis with its arguments in a full record. Ports cannot
+record external `--network` files. Ports and noise return JSON by default. Use `--touchstone`
+instead of `--json` for Touchstone export. A command that cannot honor an
+option rejects it. Supply each trusted model library as `--osdi FILE` on
+the command line, never in a stream row or deck. `compare` forwards one
+trusted module and the selected dialect to both inspection and simulation.
+Use `--text` or `--json` separately. A record requires JSON output.
+
+If the first line of a native deck looks like a title and fails to parse,
+Mirch suggests marking it with `*`. Only use `--legacy` if the file has
+a title and needs historical scales such as `M` for milli. A native
+`E_SCALE` diagnostic for `1nF` suggests `1n` and points to checked `.mi`
+units. For `1MOhm`, choose `1Meg` for mega or `1m` for milli.
+
 ## First design trial
 
 Compare [two proposed inputs and a partial result](research/dialect.md). Use

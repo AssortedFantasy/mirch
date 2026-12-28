@@ -115,7 +115,8 @@ The runner creates mode 0600 databases. A hard kill may leave a private
 ## What the runner verifies
 
 - Use a trusted direct executable (`--mirch`, default `out/mirch`) and,
-  if needed, a trusted `--osdi FILE` on each invocation. The runner compares
+  if needed, a trusted `--osdi FILE` on each invocation. Repeat this option
+  in the original order for multiple libraries. The runner compares
   SHA-256 digests. It never installs binaries or executes a path supplied
   by a study. Keep compatible system libraries available separately.
   Use trusted archives. The database has no signature against tampering.

@@ -9,11 +9,24 @@ import signal
 import subprocess
 import time
 
-from ._analysis import valid_report
+from ._analysis import _name, _number, valid_report
 
 
 class WorkerError(RuntimeError):
     """The solver stream failed or returned an inconsistent reply."""
+
+
+def modules(record):
+    """Return immutable (path, hash) pairs in the solver's load order."""
+    if "osdi" not in record:
+        return ()
+    value = record["osdi"]
+    items = value if isinstance(value, list) else [value]
+    if not items or any(not isinstance(item, dict)
+                        or not all(isinstance(item.get(k), str) and item[k] for k in ("path", "sha256"))
+                        for item in items):
+        raise WorkerError("invalid OSDI module record")
+    return tuple((item["path"], item["sha256"]) for item in items)
 
 
 class FrozenInputs:
@@ -97,16 +110,21 @@ def verify_request(row, path, args, experiment):
     bound = row["record"]["request"]
     fields = iter(args)
     asks, edits, analysis = [], [], []
+    seed = None
     for field in fields:
         if field == "--ask":
             asks.append(next(fields))
         elif field == "--experiment":
             experiment = next(fields)
-        elif field in ("--noise", "--ports", "--bias"):
+        elif field == "--seed":
+            seed = int(next(fields))
+        elif field in ("--noise", "--ports", "--bias", "--sensitivity", "--ac", "--dc", "--stb"):
             analysis = [field, *fields]
             break
         else:
             edits.append(field)
+    if seed != bound.get("seed") or seed is not None and type(bound["seed"]) is not int:
+        raise WorkerError("worker recorded a different statistical seed")
     if bound.get("analysis", []) != analysis:
         raise WorkerError("worker recorded a different analysis")
     if (bound["path"], bound["experiment"], bound["overrides"], bound["asks"]) != (
@@ -147,50 +165,144 @@ def _validate_results(results, units):
     return complete
 
 
-def _validate_sweep(row, design):
-    axis = row["sweep"]
-    points = axis["points"]
-    count, start, stop, step = (axis[key] for key in ("count", "start", "stop", "step"))
-    if (row["stats"]["method"] != "dc-sweep" or "results" in row
-            or not isinstance(points, list) or row["stats"]["points"] != len(points)
-            or not isinstance(axis["source"], str) or axis["unit"] not in ("V", "A")
-            or type(count) is not int or not 1 <= count <= 100000 or not step
-            or any(type(v) not in (float, int) or not math.isfinite(v) for v in (start, stop, step))):
+def _validate_gradients(row, args, design):
+    fields = row["parameters"]
+    if (row["analysis"] != "sensitivity" or not isinstance(row["method"], str)
+            or not isinstance(fields, dict) or not fields
+            or not all(map(_number, fields.values()))):
         raise ValueError()
-    if (count == 1) != (start == stop) or (count > 1 and (start < stop) != (step > 0)):
-        raise ValueError()
-    if design is not None:
-        meta = {k: axis[k] for k in ("source", "unit", "start", "stop", "step", "count")}
-        if design["analysis"] != "dc" or meta != design["sweep"]:
-            raise WorkerError("DC sweep differs from the record")
-
-    def check_value(i, value):
-        if type(value) not in (float, int) or not math.isfinite(value):
+    if "--wrt" in args:
+        name = args[args.index("--wrt")+1]
+        if [_name(row, k) for k in fields] != [_name(row, name)]:
+            raise WorkerError("sensitivity parameter differs from the request")
+    complete = _validate_results(row["results"], _units(design))
+    for result in row["results"].values():
+        if result["status"] != "ok":
+            if "derivatives" in result:
+                raise ValueError()
+            continue
+        slopes = result["derivatives"]
+        if slopes.keys() != fields.keys() or not all(map(_number, slopes.values())):
             raise ValueError()
-        # Mirch uses a fused multiply-add for interior points. Allow the
-        # extra rounding of the product on Python versions without fma.
-        if i == 0 or i == count - 1:
-            if value != (start if i == 0 else stop):
+    return complete
+
+
+def _check_axis(axis, ac):
+    count, start, stop = (axis[key] for key in ("count", "start", "stop"))
+    if (type(count) is not int or not 1 <= count <= 100000
+            or not _number(start) or not _number(stop)):
+        raise ValueError()
+    if ac:
+        n, scale = axis["n"], axis["scale"]
+        if (axis["source"] != "frequency" or axis["unit"] != "Hz" or not 0 < start <= stop
+                or scale not in ("lin", "dec", "oct") or type(n) is not int or not 1 <= n <= 1000000):
+            raise ValueError()
+        if scale == "lin":
+            if count != n or (count == 1) != (start == stop):
+                raise ValueError()
+        else:
+            # The stop is a ceiling on a log grid. An off-grid endpoint
+            # is never an extra sample. Allow cancellation in log(hi)-log(lo).
+            span = (math.log(stop)-math.log(start))*n/math.log(10 if scale == "dec" else 2)
+            if not -1e-6 <= span-(count-1) <= 1+1e-6:
+                raise ValueError()
+    else:
+        step = axis["step"]
+        if (not isinstance(axis["source"], str) or axis["unit"] not in ("V", "A")
+                or not _number(step) or not step or (count == 1) != (start == stop)
+                or count > 1 and (start < stop) != (step > 0)
+                or not math.isclose(stop-start, (count-1)*step, rel_tol=1e-12, abs_tol=1e-6*abs(step))):
+            raise ValueError()
+
+    def check(i, value):
+        if not _number(value):
+            raise ValueError()
+        if i == 0:
+            if value != start:
+                raise ValueError()
+        elif ac:
+            if scale == "lin":
+                expected = stop if i+1 == n else start+(stop-start)*(i/(n-1))
+            else:
+                # Avoid overflow in (stop/start) across very wide bands.
+                expected = math.exp(math.log(start) + math.log(10 if scale == "dec" else 2)*(i/n))
+            if not start < value <= stop or not math.isclose(
+                    value, expected, rel_tol=1e-12, abs_tol=math.ulp(value)):
+                raise ValueError()
+        elif i == count - 1:
+            if value != stop:
                 raise ValueError()
         elif abs(value - (start + i*step)) > math.ulp(i*step) + math.ulp(value):
+            # Mirch uses fma for interior points. Allow the extra rounding
+            # of the product on Python versions without fma.
             raise ValueError()
-        if i and (value - points[i-1]["value"]) * (1 if step > 0 else -1) <= 0:
+
+    return check
+
+
+def _validate_sweep(row, design, args):
+    axis = row["sweep"]
+    points = axis["points"]
+    ac = row.get("analysis") == "ac"
+    outer = axis.get("outer")
+    if (row["stats"]["method"] != ("ac-sweep" if ac else "dc-sweep") or "results" in row
+            or not isinstance(points, list) or row["stats"]["points"] != len(points)
+            or "--ac" in args and not ac or "--dc" in args and ac
+            or "outer" in axis and (ac or not isinstance(outer, dict))):
+        raise ValueError()
+    check_inner = _check_axis(axis, ac)
+    count = width = axis["count"]
+    if outer is not None:
+        check_outer = _check_axis(outer, False)
+        count *= outer["count"]
+        if count > 100000:
+            raise ValueError()
+    if "--dc" in args:
+        request = args[args.index("--dc")+1:]
+        if len(request) != (8 if outer is not None else 4):
+            raise WorkerError("wrong number of DC sources")
+    if "--ac" in args:
+        scale, n, _, _ = args[args.index("--ac")+1:]
+        if scale.lower() != axis["scale"] or n.isdecimal() and axis["n"] != int(n):
+            raise WorkerError("AC sweep spacing differs from the request")
+    if design is not None:
+        meta = {k: v for k, v in axis.items() if k not in (
+            "points", "failed_point", "failed_value", "failed_outer_value")}
+        if design["analysis"] != ("ac" if ac else "dc") or meta != design["sweep"]:
+            raise WorkerError("sweep differs from the record")
+
+    def check_point(i, point, prefix=""):
+        y, x = divmod(i, width)
+        value = point[prefix+"value"]
+        check_inner(x, value)
+        if x and (value - points[i-1]["value"]) * (1 if ac or axis["step"] > 0 else -1) <= 0:
+            raise ValueError()
+        if outer is not None:
+            check_outer(y, point[prefix+"outer_value"])
+        elif prefix+"outer_value" in point:
             raise ValueError()
 
     if row["solve"] == "failed":
         if len(points) >= count or axis["failed_point"] != len(points)+1:
             raise ValueError()
-        check_value(len(points), axis["failed_value"])
-    elif row["solve"] != "ok" or len(points) != count or "failed_value" in axis or "failed_point" in axis:
+        check_point(len(points), axis, "failed_")
+    elif (row["solve"] != "ok" or len(points) != count
+          or any(k in axis for k in ("failed_value", "failed_outer_value", "failed_point"))):
         raise ValueError()
     complete = True
     units = _units(design)
-    seed = "initial"
     for i, point in enumerate(points):
-        check_value(i, point["value"])
-        if point["seed"] != seed:
-            raise ValueError()
-        seed = "after_cutoff" if point.get("dc_floating") else "previous"
+        check_point(i, point)
+        if not ac:
+            seed = "initial"
+            if i:
+                new_row = i % width == 0
+                source = points[i-width] if new_row else points[i-1]
+                seed = "previous_row" if new_row else "previous"
+                if source.get("dc_floating"):
+                    seed = "after_cutoff"
+            if point["seed"] != seed:
+                raise ValueError()
         if not _validate_results(point["results"], units):
             complete = False
         if units is None:
@@ -206,28 +318,31 @@ def validate_reply(row, case, path, args, experiment, record):
         status = row["status"]
         if record and (row["solve"] != "not_run" or "record" in row):
             verify_request(row, path, args, experiment)
-        if row["solve"] == "ok" and ("--bias" in args or "--ports" in args or "--noise" in args):
-            index = next(i for i, arg in enumerate(args) if arg in ("--bias", "--ports", "--noise"))
+        reports = ("--bias", "--ports", "--noise", "--stb")
+        index = next((i for i, arg in enumerate(args) if arg in reports), None)
+        if row["solve"] == "ok" and index is not None:
             if not valid_report(row, args[index:]):
                 raise WorkerError("inconsistent analysis report")
             return row
         if row["solve"] == "ok":
-            if not isinstance(row["stats"]["method"], str):
+            if "--sensitivity" not in args and not isinstance(row["stats"]["method"], str):
                 raise ValueError()
             design = row["record"]["experiment"] if record else None
             if record and not isinstance(design, dict):
                 raise ValueError()
-            if "sweep" in row:
-                complete = _validate_sweep(row, design)
+            if "--sensitivity" in args:
+                complete = _validate_gradients(row, args, design)
+            elif "sweep" in row:
+                complete = _validate_sweep(row, design, args)
             else:
-                if design and design.get("analysis") == "dc":
-                    raise WorkerError("missing DC sweep")
+                if "--ac" in args or "--dc" in args or design and "sweep" in design:
+                    raise WorkerError("missing sweep")
                 complete = _validate_results(row["results"], _units(design))
             if status == ("ok" if complete else "incomplete"):
                 return row
         elif (row["solve"], status) in (("not_run", "invalid"), ("failed", "failed")):
             if "sweep" in row:
-                _validate_sweep(row, row["record"]["experiment"] if record else None)
+                _validate_sweep(row, row["record"]["experiment"] if record else None, args)
             error = row["error"]
             if isinstance(error["code"], str) and isinstance(error["message"], str):
                 return row
@@ -345,9 +460,9 @@ class Worker:
             if (record["schema"] != "mirch.snapshot.v1"
                     or not isinstance(record["inputs"], list)
                     or not record["build"]["sha256"]
-                    or any(not item["path"] or not item["sha256"] for item in record["inputs"])
-                    or ("osdi" in record and not record["osdi"]["sha256"])):
+                    or any(not item["path"] or not item["sha256"] for item in record["inputs"])):
                 raise WorkerError("invalid snapshot record")
+            modules(record)
             return record
         except (KeyError, TypeError) as error:
             raise WorkerError("incomplete snapshot record") from error

@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from os.path import normpath
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from ._worker import WorkerError, decode
+from ._worker import WorkerError, decode, modules
 
 if TYPE_CHECKING:
     from . import Answer, Design
@@ -13,7 +14,7 @@ if TYPE_CHECKING:
 
 class _Inputs(NamedTuple):
     build: str
-    module: str | None
+    modules: tuple[str, ...]
     files: tuple[tuple[str, str], ...]
     imports: tuple[tuple[str, str], ...]
 
@@ -29,9 +30,33 @@ def _binding(answer):
     # path on disk now could select a different version from the frozen one.
     inputs = tuple((item["path"], item["sha256"]) for item in record["inputs"])
     imports = tuple(sorted((name, model["path"]) for name, model in models.items()))
-    identity = _Inputs(record["build"]["sha256"], record.get("osdi", {}).get("sha256"),
+    identity = _Inputs(record["build"]["sha256"], tuple(h for _, h in modules(record)),
                        inputs, imports)
     return identity, models
+
+
+def _local_inputs(manifest, model, inputs):
+    # A local process.lib points to unmodified files below inputs/. Matching
+    # the outer library alone would also accept edits to those files. Compare
+    # bytes from the recorded solve, without reopening any path on disk.
+    root = Path(model["path"]).parent / "inputs"
+    try:
+        files = manifest["section_inputs"][model["section"]]
+        hashes = manifest["inputs_sha256"]
+        if not isinstance(files, list) or not files or not isinstance(hashes, dict):
+            raise ValueError("Invalid local process input list")
+        missing = set(files)
+        for path, digest in inputs.items():
+            source = Path(path)
+            if source.is_relative_to(root):
+                key = normpath(source.relative_to(root))
+                if hashes.get(key) != digest:
+                    raise ValueError(f"Recorded local input {key} differs from the process manifest")
+                missing.discard(key)
+        if missing:
+            raise ValueError(f"Missing recorded local input {sorted(missing)[0]}")
+    except (KeyError, TypeError) as error:
+        raise ValueError("Invalid local process input list") from error
 
 
 @dataclass(frozen=True)
@@ -58,7 +83,7 @@ class ProcessCorners:
             module = manifest.get("module_sha256")
             if "OSDI" in manifest["engine"] and not module:
                 raise ValueError("Prepare this process with pdk init --build-module")
-            if module and module != identity.module:
+            if module and module not in identity.modules:
                 raise ValueError("Recorded OSDI module differs from the process manifest")
             library = manifest["library_sha256"]
         except (KeyError, TypeError, WorkerError) as error:
@@ -71,6 +96,8 @@ class ProcessCorners:
                 raise ValueError(f"{name} does not use this project's process library")
             if model.get("section") not in sections:
                 raise ValueError(f"{name} needs a section from this project's process library")
+            if manifest.get("kit") == "local":
+                _local_inputs(manifest, model, inputs)
         return cls(tuple(sections), tuple(sorted(models)), identity)
 
     def _require_section(self, section):

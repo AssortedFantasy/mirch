@@ -24,6 +24,9 @@ Feed four current sinks from 1 V through a shared 100 pH package inductance. Ram
 
 ## Challenge a channel fit
 
+[Run the transient replay](../../tests/channel_fit/README.md) for an explicit
+delay plus real poles, a CMOS receiver eye and the lossy-line counterexample.
+
 Generate a matched reciprocal 50 Ω [Touchstone two-port](https://www.ibis.org/touchstone_ver2.1/) with `S21 = S12 = exp(−s·1 ns)/(1 + s·100 ps)` at `s = j2πf`, DC through 20 GHz every 10 MHz. Check complex values halfway between samples. A unit incident step must produce zero before 1 ns and half amplitude at 1 ns + 100 ps × ln 2.
 
 Compare explicit delay plus a fitted pole against fitting the entire response. Check the rational part for stable poles and [passivity between samples](https://www.sintef.no/en/software/vector-fitting/downloads/mft-nnls/). Reject a 1.02× gain variant whose largest singular value exceeds one at DC.

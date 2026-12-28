@@ -5,7 +5,7 @@
 namespace mirch {
 
 struct Stats {
-    string method;
+    string method, dispatch;
     long long steps = 0, rejected = 0, newton = 0, solves = 0, factors = 0;
     long long factor_columns = 0;
     double worst_backward_error = 0;
@@ -18,9 +18,11 @@ struct Stats {
     long long dc_shunts = 0; // attempted temporary, positive conductance stages
     vector<int> dc_floating; // undetermined stack voltages in a measured operating point
     vector<int> ac_references; // one local voltage origin per floating AC component
-    int bdf_order_limit = 0, bdf_peak_order = 0;
+    int bdf_order_limit = 0, bdf_peak_order = 0, bdf_order_drops = 0;
     double bdf_scaled_residual = 0;
     Vec clamp_currents; // signed A from each prebiased node to ground at t=0
+    vector<std::pair<string,double>> neutral_stack; // free node, V for zero initial net charge
+    long long dc_supply_steps = 0, dc_relaxations = 0; // attempted fallback stages
 };
 
 } // namespace mirch

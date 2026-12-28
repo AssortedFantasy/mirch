@@ -341,6 +341,11 @@ four entries. A hash selects one set and a collision always receives
 a full key check. This adds at most 60 entries per handle, about
 133 KiB.
 
+For intermediate Newton corrections, [BDF](../../tests/bdf/README.md#predicting-quiet-devices)
+and [SDIRK2](../../tests/transient/README.md#predicting-quiet-compact-devices)
+may approximate F and Q with the last physical tangent. A prediction
+never enters the exact cache or supplies the residual used for acceptance.
+
 A [prepared transient plan](../../src/bsim_team.hpp) records device
 coordinates on the first stamp. Later passes write the two derivative
 matrices directly into disjoint ranges. Currents, charges and errors

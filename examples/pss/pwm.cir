@@ -1,0 +1,9 @@
+* 500 kHz ideal PWM buck. Two 1 ps ramps retain 40% mean drive.
+Vpwm sw 0 pulse(0 12 0 1p 1p 799.999n 2u)
+Lfilter sw out 10u
+Cbank out 0 22u
+Rload out 0 2.4
+.tran to=2m maxstep=10n rtol=1e-6 atol=1e-8
+.measure low v(out) min from=1.998m
+.measure high v(out) max from=1.998m
+.end

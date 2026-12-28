@@ -136,5 +136,51 @@ def check(root):
     run(source, error="E_DIRECTIVE")
 
 
+def model_functions(root):
+    # Diode-connected NMOS, W/L=2, Vgs=1 V, Vt=0.5 V. The square law
+    # gives Id=50 uA per scale and dId/dV=200 uS per scale. The behavioral
+    # branch spells out the equation with a voltage-dependent power.
+    (root / "proc.lib").write_text(""".param sel=1 fast=2 slow=1
+.func beta(x) {200u*x}
+.func process() {sel?beta(fast):beta(slow)}
+.model n nmos(vto=.5 kp=process())
+""")
+    source = root / "proc.mi"
+    checked = """models fab from "proc.lib"
+net rail
+drive = V(rail, 0, 1V)
+dut = MOS(d=rail, g=rail, s=0, b=0, model=fab.n, w=1um*(1+1), l=1um)
+point = op()
+current = point.i(drive.p)
+"""
+    source.write_text(checked)
+    assert math.isclose(run(source)["results"]["current"]["value"], -100e-6, rel_tol=1e-12)
+    source.write_text(checked.replace("1um*(1+1)", "1um*(1V+1V)"))
+    run(source, error="E_UNIT")
+
+    deck = root / "proc.cir"
+    body = """.include proc.lib
+Vdd d 0 1 ac 1
+M1 d d 0 0 n w=2u l=1u
+Vref q 0 1 ac 1
+B1 q 0 I={200u*(sel?fast:slow)*pwr(v(q)-.5,2)}
+"""
+    for analysis, suffix, per_scale in [(".op", "", -50e-6), (".ac freq=1k", " real", -200e-6)]:
+        deck.write_text(body + f"{analysis}\n.measure mos i(Vdd){suffix}\n.measure law i(Vref){suffix}\n")
+        # Only a selected arm of process() enters the model input cache.
+        # Move the selector, edit each arm and return to the original deck.
+        rows = [("", 2), ("slow=3", 2), ("sel=0 slow=3", 3), ("sel=0", 1), ("fast=4", 4), ("", 2)]
+        commands = "".join(f'c{i} "{deck if i == 0 else "-"}" {edit}\n'
+                           for i, (edit, _) in enumerate(rows))
+        stream = subprocess.run([BINARY, "--stream", "--reuse"], input=commands,
+                                capture_output=True, text=True, timeout=10, check=True)
+        for (edit, scale), line in zip(rows, stream.stdout.splitlines(), strict=True):
+            results = json.loads(line)["results"]
+            assert results == run(deck, *edit.split())["results"], (edit, results)
+            for name in ("mos", "law"):
+                assert math.isclose(results[name]["value"], per_scale * scale, rel_tol=1e-12), results
+
+
 with tempfile.TemporaryDirectory(prefix="mirch-models-") as tmp:
     check(Path(tmp))
+    model_functions(Path(tmp))

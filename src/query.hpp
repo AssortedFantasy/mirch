@@ -5,19 +5,50 @@
 
 namespace mirch {
 
+enum class TranMethod { Auto, Sdirk2, Bdf, Trap };
+inline const char* method_name(TranMethod m) {
+    switch (m) {
+    case TranMethod::Auto: return "auto";
+    case TranMethod::Sdirk2: return "sdirk2";
+    case TranMethod::Bdf: return "bdf";
+    case TranMethod::Trap: return "trap";
+    }
+    return "";
+}
+inline bool parse_method(const string& name, TranMethod& out) {
+    for (auto m : {TranMethod::Auto, TranMethod::Sdirk2, TranMethod::Bdf, TranMethod::Trap})
+        if (name == method_name(m)) { out = m; return true; }
+    return false;
+}
+
 enum class Analysis { Op, Tran, AC, HB, DC };
+// Empty for scalar AC. A band stores its endpoints and spacing, independent
+// of the current scalar frequency used while evaluating the grid.
+struct AcBand {
+    enum Scale { Lin, Dec, Oct } scale = Lin;
+    int n = 0, count = 0;
+    double start = 0, stop = 0;
+    static AcBand make(const string& scale, double n, double start, double stop);
+    const char* name() const;
+    Vec frequencies() const;
+};
+
 struct Options {
     Analysis analysis = Analysis::Op;
     double stop = 0, maxstep = infinity, rtol = 1e-5, atol = 1e-8;
-    double freq = 0; // Hz, AC at a single frequency
+    double freq = 0; // Hz, current point
+    AcBand band;
     bool given = false;
     int maxsteps = 1000000;
+    double tstep = 0, tstart = 0; // positional .tran nominal step and first saved time
     double temp_c = 27;
     double freq2 = 0;
     int harmonics = 1, harmonics2 = 0, samples = 0;
-    bool bdf = false; // explicit projected-charge BDF, never an automatic specialization
+    TranMethod method = TranMethod::Auto;
+    bool projected() const { return method == TranMethod::Bdf || method == TranMethod::Trap; }
 };
-enum class Metric { Value, Rise, Fall, Min, Max, Integral, Real, Imag, Mag, Phase, Settled };
+enum class Metric { Value, Rise, Fall, Min, Max, Integral, Real, Imag, Mag, Phase, Settled,
+                    Avg, Rms, PeakToPeak, Deriv, Cross, Find };
 struct Query {
     string name, probe;
     int index = -1, negative = -1; // x[index] - x[negative] for solved quantities, -1 for ground
@@ -30,6 +61,10 @@ struct Query {
     double lower = -infinity, upper = infinity; // settling band, in probe units
     int device_current = -1; // for i() without an unknown, index into Circuit::devices
     int current_copies = 1; // divide a synchronized stamp to observe one indexed copy
+    int when = -1; // preceding primitive trigger for FIND/DERIV at a crossing
+    bool area() const { return metric == Metric::Integral || metric == Metric::Avg; }
+    bool crossing() const { return metric == Metric::Rise || metric == Metric::Fall || metric == Metric::Cross; }
+    bool point() const { return metric == Metric::Value || (metric == Metric::Deriv && when < 0); }
 };
 
 inline double read(const Vec& x, const Query& q) {

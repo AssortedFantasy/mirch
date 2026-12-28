@@ -84,7 +84,25 @@ assert summary["solved"] == summary["requested"] == 4
 assert summary["rows"]["0.02"]["hb5"]["meets_limit"]
 assert not summary["rows"]["0.04"]["hb5"]["meets_limit"]
 assert rf["wall_s"] >= summary["seconds"] > 0
+# Timing must never hide an incorrect calculation or a missing setup.
+for status in ("skipped", "error", "unverified", "pass"):
+    row = dict(status=status, wall_s=5, detail="original")
+    scoreboard.boss.check_wall(row, 4.)
+    assert row["max_wall_s"] == 4
+    if status == "pass":
+        assert row["status"] == "slow" and "exceeds" in row["detail"]
+    else:
+        assert (row["status"], row["detail"]) == (status, "original")
+assert scoreboard.boss.budgets(["link=1.5"], ["link"]) == {"link": 1.5}
+for specs in (["link=nan"], ["link=inf"], ["link=0"], ["link"], ["link=1", "link=2"], ["ota=1"]):
+    try:
+        scoreboard.boss.budgets(specs, ["link"])
+    except ValueError:
+        continue
+    raise AssertionError(specs)
 grade = scoreboard.boss.grade
+assert "sram384" not in scoreboard.boss.DEFAULTS
+assert set(scoreboard.boss.DEFAULTS) <= set(scoreboard.boss.RUNNERS)
 assert grade(dict(summary, solved=3), 0)[0] == "error"
 assert grade(dict(summary, errors=["E_STEP"]), 0)[0] == "error"
 assert grade(dict(summary, verified=False), 0)[0] == "unverified"

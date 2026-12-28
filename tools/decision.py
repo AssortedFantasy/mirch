@@ -558,6 +558,8 @@ def main():
                         automatic=args.direct, inputs=inputs)
         if args.binding:
             result.update(experiment=args.experiment, asks=args.ask, force_mi=args.mi)
+        if args.legacy:
+            result["legacy"] = True
         if args.osdi:
             result["osdi"] = args.osdi[0]
         if args.direct:

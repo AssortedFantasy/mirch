@@ -2,6 +2,9 @@
 #include "input_files.hpp"
 
 #include "device.hpp"
+#include <map>
+
+namespace mirch::input { struct Line; }
 
 namespace mirch {
 
@@ -16,18 +19,28 @@ struct ModelCard {
     string origin; // definition location and include chain
 };
 
-// Read only native .param, .model, .bins, .include and .lib declarations. The model
-// namespace and parameter environment belong to this snapshot. No circuit,
-// analysis, or implicit lookup in other files is introduced by an import.
+// The default C++ view reads only model declarations. A mixed view also
+// indexes subcircuits, without exposing their private models or executing
+// a circuit. Components explicitly exposes those definitions to the binder.
 class ModelLibrary {
     struct Data;
     std::unique_ptr<const Data> data;
+    explicit ModelLibrary(std::unique_ptr<const Data>);
 public:
-    explicit ModelLibrary(const string& path, const string& section = {});
+    enum class Mode { Models, Mixed, Components };
+    explicit ModelLibrary(const string& path, const string& section = {}, Mode = Mode::Models);
+    // Borrowed definitions retain the actual included file and line.
+    const vector<input::Line>& definitions() const;
+    double constant(const string& name) const;
+    std::shared_ptr<const ModelLibrary> local(const string& cell,
+        const std::map<string,double>& parameters) const;
+    bool contains(const string& name) const;
+    bool depends_on(const string& parameter) const;
     // Select within a captured tree, without consulting live files.
     ModelLibrary(const ModelLibrary& snapshot, const string& section);
     ~ModelLibrary();
     void visit_sources(const InputVisitor&) const;
+    bool same_sample() const;
     bool unchanged() const; // byte check of every file, including nested includes
     int level(const string& name) const;
     ModelCard resolve(const string& name, double w = 0, double l = 0) const;

@@ -1,0 +1,21 @@
+* Powered FinFET driver feeding the clamp of a 150 mV receiver rail
+Vdd vdd 0 0.8
+Vin in 0 pulse(0 0.8 100p 10p 10p 300p 1n)
+Mn out in 0 0 nfinfet l=30n nfin=3
+Mp out in vdd vdd pfinfet l=30n nfin=5
+.model nfinfet nmos (level=111 rdsmod=2)
+.model pfinfet pmos (level=111 rdsmod=2)
+Cload out 0 1f
+Vrail rail 0 0.15
+Npad out rail upper area=1.5
+.model upper osdi module=rail_clamp isat=70f slope=33m cj=0.4f transit=3p
+.tran to=750p maxstep=1p rtol=1e-5 atol=1e-8
+.measure fall v(out) fall=1 level=0.4
+.measure rise v(out) rise=1 level=0.4
+.measure backfeed i(Vrail) integral
+.measure supply i(Vdd) integral
+.measure high v(out) at=90p
+.measure low v(out) at=400p
+.measure rail_min v(rail) min
+.measure rail_max v(rail) max
+.end

@@ -6,6 +6,7 @@
 namespace mirch {
 
 struct Circuit;
+enum class Analysis;
 struct System;
 struct DeviceOutput;
 void prepare_physics(Circuit&);
@@ -22,6 +23,9 @@ void load_osdi(const string& path);
 void set_default_cmg(std::function<void()> load);
 void validate_osdi(const Model&, Kind kind = Kind::NMOS);
 void prepare_osdi(Circuit&);
+void stamp_descriptor(const Device&, const Vec&, DeviceOutput&, Vec*, double time, Analysis);
+vector<string> osdi_terminals(const Device&);
+bool osdi_real_parameter(const Device&, const string&);
 void stamp_osdi(const Device&, const Vec&, DeviceOutput&, Vec* currents, const struct DCNodes* = nullptr);
 #endif
 

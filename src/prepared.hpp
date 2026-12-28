@@ -5,6 +5,13 @@
 
 namespace mirch {
 
+// Observe the actual (possibly overridden) value before the binder discards
+// its environment. This also works for indirect and unpatchable inputs.
+struct ParameterProbe {
+    string name;
+    double value = 0;
+};
+
 struct ParamSite {
     size_t index;
     string suffix;
@@ -20,10 +27,11 @@ public:
     ~PreparedDeck();
     void visit_sources(const InputVisitor&) const;
     bool unchanged() const;
+    bool conditional() const;
     void ask(const vector<string>& bodies); // append measurement bodies before the first bind
     // Each bind invalidates the previous Circuit, including on error.
     // Extra requests belong to just this binding, after the permanent queries.
-    Circuit& bind(const Overrides&, const vector<string>& extra = {});
+    Circuit& bind(const Overrides&, const vector<string>& extra = {}, ParameterProbe* = nullptr);
     // Replace only this binding's extra queries. On false no queries
     // change and the caller must rebind with the requested observations.
     bool replace_requests(const vector<string>& extra);

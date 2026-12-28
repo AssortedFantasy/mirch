@@ -8,8 +8,9 @@ out/check-transient
 python3 tests/transient/check.py out/mirch
 ```
 
-The [opt-in charge BDF solver](../bdf/README.md) uses multistep history.
-The default general solver below uses SDIRK2.
+The [charge BDF solver](../bdf/README.md) uses multistep history and can
+be selected automatically for driven MOS circuits. Append
+`tran.method=sdirk2` to force the general solver described below.
 
 The solver advances terminal charge and flux from the last accepted state.
 For `F + Q' = 0`, set `g = 1 − 1/√2`. A step of length h solves
@@ -61,24 +62,29 @@ python3 tools/test.py profile
 ```
 
 Use the first command for a text summary and the second for JSON. With
-`--profile`, choose `--generic` and a transient without transmission lines.
+`--profile`, choose a transient without transmission lines. The flag
+implies `--generic`. Append `tran.method=bdf` or `tran.method=sdirk2` to
+time a specific integrator.
 A solved case reports four parts of `stats.seconds` in `stats.profile`.
 
 - `initial_seconds` covers DC bias, given initial conditions or prebias.
 - `device_seconds` and `device_evaluations` cover whole device plan calls
   including derivative assembly. A single call can stamp many devices.
-- `linear_seconds` and `linear_calls` cover SDIRK stage solves, including
-  factorization, reuse and checks inside the linear solver.
+- `linear_seconds` and `linear_calls` cover SDIRK stage solves or BDF
+  Newton, defect and mixed slope solves, including factorization, reuse
+  and checks inside the linear solver.
 - `other_seconds` is the remainder, including input, model setup, step
   control, measurements and any trace writes. Output formatting and host
   work fall outside the case timer.
 
 Device and linear counts include discarded trials. Initialization and
-corner projections have separate work outside these counts. Timers
+passive corner projections have separate work outside these counts. Timers
 perturb small solves. Omit `--profile` when benchmarking throughput.
 
 `accepted` and `rejected` count the test with the largest scaled error
-per trial. Ties go to the first test. The order is state interpolation,
+per trial. Ties go to the first test. For BDF, `projected` includes the
+state, projected charge, channel and feedback bounds. `current` denotes
+a dominant current observation. For SDIRK2 the order is state interpolation,
 differential drops, feedback, MOS body-effect kink, nonlinear KCL chord
 and crossing slope. `zero` means no positive error. Crossing refinement
 only enters the maximum on rejection. A dominant test on an accepted
@@ -125,7 +131,7 @@ stage charge with the difference of independently sampled gate charges.
 See the [paired edit script](../../models/mixed/README.md#predicting-the-next-nonlinear-correction)
 for costs and a case where prediction added work.
 
-## Predicting quiet CMG devices
+## Predicting quiet compact devices
 
 The [connected multiplier](../../bench/pdk/MULTIPLIER.md) moves even its
 quiet transistors by small amounts. A four-worker diagnostic run saw
@@ -133,8 +139,9 @@ exact hits on only 0.78% of CMG requests during the 4×4 trial. Can the
 solver save model calls while keeping physical acceptance tests?
 
 When the first SDIRK update is already too large for convergence, form
-its next correction with local tangents for slowly moving CMG 107
-devices. For each device predict both F and Q from the **last physical**
+its next correction with local tangents for slowly moving BSIM4,
+CMG 107, CMG 111 and PSP103VA devices, including mixed worker teams.
+For each device predict both F and Q from the **last physical**
 bias and its packed G and C matrices. Keep tied pins distinct until
 assembly. Every pin and private unknown must move by at most
 `min(10 µV, sqrt(100 µV × atol))`. This radius controls work only.
@@ -145,13 +152,15 @@ from 9,206 to 11,783, losing the benefit.
 
 SDIRK never checks convergence on a predicted stamp. The next iteration
 always stamps physical F, Q, G and C, including when the computed update
-is zero. Short-step differential charge, explicitly time-dependent storage
-and combined BSIM4/CMG circuits retain ordinary evaluations. On rejection,
-a different derivative buffer disables prediction. A prediction never
+is zero. Short-step differential charge and explicitly time-dependent storage
+retain ordinary evaluations. BSIM4 also uses the full device law if the
+intrinsic source and drain reverse, where dQ/dV can jump. A failed stamp
+or a different G or C buffer on retry disables prediction. A prediction never
 seeds another prediction or populates the exact module cache.
-`stats.profile.osdi_predictions` counts individual predicted device
-stamps when nonzero. This is distinct from whole-plan calls and can
-include points that would have hit the cache. The trajectory and grid
+When nonzero, `stats.profile.osdi_predictions` and
+`stats.profile.bsim_predictions` count individual predicted device stamps.
+These counts are distinct from whole-plan calls and can include points
+that would have hit the cache. The trajectory and grid
 can change within the existing tests. They have no global error bound.
 
 Use the [multiplier replay](../../bench/pdk/MULTIPLIER.md#replay) with

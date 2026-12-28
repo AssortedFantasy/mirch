@@ -38,6 +38,9 @@ with tempfile.TemporaryDirectory() as tmp:
                   "disturb", "skew", "fault", "tolerance", "compare", "pdk", "import"):
         result = invoke("--help", topic, cwd=tmp)
         assert topic in result and result == invoke(topic, "--help", cwd=tmp), (topic, result)
+        assert result == invoke("--json", topic, "--help", cwd=tmp)
+        assert result == invoke("--osdi", "missing", "--help", topic, cwd=tmp)
+    assert invoke("--json", "--help", cwd=tmp) == invoke("--help", cwd=tmp)
     assert not invoke("--help", "nonsense", code=2, cwd=tmp)
     # Neither the working directory nor the deck selects executable code.
     Path(tmp, "import_spice.py").write_text("raise AssertionError()")
@@ -53,3 +56,69 @@ answers = [json.loads(line) for line in invoke(*args, stdin=body).splitlines()]
 assert [r["case"] for r in answers] == ["base", "slow", "again"]
 a, b, c = [r["results"]["rise"]["value"] for r in answers]
 assert math.isclose(a * 2, b, rel_tol=1e-5) and a == c, answers
+
+# Check the physics as well as the selected command. A raw title must never
+# erase a real first card. A change of R1 from 1 to 3 kOhm quarters the input.
+divider = """Divider
+V1 a 0 1
+R1 a b 1k
+R2 b 0 1k
+.op
+.measure y v(b)
+"""
+
+
+def read(*args, stdin=divider, **kwargs):
+    return json.loads(invoke(*args, stdin=stdin, **kwargs))
+
+
+for args in (("--legacy", "--json", "run", "-"), ("--json", "run", "--legacy", "-"),
+             ("run", "-", "--legacy", "--json")):
+    assert read(*args, "R1.r=3k")["results"]["y"]["value"] == .25
+assert read("--legacy", "--record", "check", "-")["record"]["request"]["dialect"] == "legacy"
+item = read("--record-inputs", "--legacy", "--json", "inspect", "-", "R1")
+assert item["devices"][0]["origin"] == "-:3" and item["record"]["inputs"][0]["bytes"] == len(divider)
+slope = read("--json", "--legacy", "sensitivity", "-")["results"]["y"]["derivatives"]
+assert math.isclose(slope["R1.r"], -1/4000) and math.isclose(slope["R2.r"], 1/4000)
+assert read("--legacy", "bias", "-", "--json")["nodes"]["b"] == .5
+assert read("--mi", "--experiment", "charge", "run", "--json", "examples/filter.mi")["solve"] == "ok"
+noise = read("--json", "--legacy", "noise", "--input", "V1", "bench/noise/divider.cir")
+assert math.isclose(noise["results"]["noise"]["points"][0]["gain_real"], .5)
+matched = "Termination\nR1 tx 0 50\n.ac freq=1k\n"
+port = read("--legacy", "--json", "ports", "-", "--port", "tx,0,50", stdin=matched)
+assert abs(complex(*port["points"][0]["s"][0][0])) < 1e-14
+assert read("--json", "import", sensor)["status"] == "ready"
+
+with tempfile.TemporaryDirectory() as tmp:
+    for path in ("run", "noise", "deck = λ ; $1", "--legacy"):
+        Path(tmp, path).write_text(divider)
+        row = read("--json", "run", "--legacy", "--", path, cwd=tmp)
+        assert row["results"]["y"]["value"] == .5
+    # A command spelling in an option operand or after the deck stays data.
+    data = Path("examples/filter.mi").read_text().replace("experiment charge", "experiment bias")
+    assert read("--experiment", "bias", "--mi", "run", "-", "--json", stdin=data, cwd=tmp)["solve"] == "ok"
+    dev = read("--legacy", "--json", "inspect", "-", "run", stdin=divider.replace("R1", "run"), cwd=tmp)
+    assert dev["devices"][0]["name"] == "run"
+    assert not invoke("--legacy", "run", "-", "--oops", stdin=divider, code=2, cwd=tmp)
+    assert not invoke("--osdi", "", "check", "-", stdin=divider, code=2, cwd=tmp)
+
+# Forward a title choice through both compare phases. The time for this
+# discharged RC circuit to reach 0.5 V is log(2)*R*C.
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp, "bias")
+    path.write_text("Trial\nV1 in 0 1\nR1 in out 1k\nC1 out 0 1p ic=0\n"
+                    ".tran to=8n init=given\n.measure half v(out) rise=1 level=.5\n")
+    comparison = read("--legacy", "--json", "compare", path, "--vary", "C1.c", "1p", "2p",
+                      "--minimize", "half", "1ps")
+    assert comparison["legacy"] and comparison["winner"] == "C1.c=1p"
+    for key, cap in (("C1.c=1p", 1e-12), ("C1.c=2p", 2e-12)):
+        delay = comparison["history"][key][-1]["values"]["half"]
+        assert math.isclose(delay, math.log(2)*1e3*cap, rel_tol=1e-5)
+    assert read("--legacy", "--json", "inspect", "--", path, "R1")["item"] == "R1"
+
+assert read("--json", "--quantity", "1nF") == {"unit": "F", "value": 1e-9}
+assert read("--json", "--version")["name"] == "Mirch"
+assert read("--mi", "--json", "outline", "examples/filter.mi")["experiments"]
+for flags in (("--json", "run", "-", "--text"), ("--text", "run", "-", "--record"),
+              ("--experiment", "charge", "check", "-", "--experiment", "bias")):
+    assert not invoke(*flags, code=2, stdin=divider)

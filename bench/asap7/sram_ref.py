@@ -35,7 +35,7 @@ wrdata trace.dat {' '.join(signals)}
     return rows
 
 
-def column(process, access, mismatch, word_line="pulse(0 .77 15p 5p 5p 85p 10n)"):
+def fast_cards(process):
     # Keep the original card literals. Only translate the two OSDI selectors.
     library = (process / "process.lib").read_text().lower()
     fast = library.split(".lib ff\n", 1)[1].split(".endl", 1)[0]
@@ -45,8 +45,12 @@ def column(process, access, mismatch, word_line="pulse(0 .77 15p 5p 5p 85p 10n)"
         data, = [line[len(prefix):] for line in fast.splitlines() if line.startswith(prefix)]
         require(re.fullmatch(r"[a-z0-9_.=+ -]+\)", data), "unexpected CMG model fields")
         cards.append(f".model {kind}_rvt bsimcmg_107 (devtype={int(kind=='nmos')} {data}")
-    net = cards + ["Vdd vdd 0 .77", f"Vwl wl 0 {word_line}",
-                   "Voff gate q0 " + (".045" if mismatch == "gate" else "0")]
+    return cards
+
+
+def column(process, access, mismatch, word_line="pulse(0 .77 15p 5p 5p 85p 10n)"):
+    net = fast_cards(process) + ["Vdd vdd 0 .77", f"Vwl wl 0 {word_line}",
+                                "Voff gate q0 " + (".045" if mismatch == "gate" else "0")]
     clamps = {}
     for name in ("bl", "br"):
         net += [f"R{name} {name} tap{name} 80", f"C{name} {name} 0 6f", f"Ctap{name} tap{name} 0 6f"]
@@ -66,11 +70,10 @@ def column(process, access, mismatch, word_line="pulse(0 .77 15p 5p 5p 85p 10n)"
     return "\n".join(net), clamps
 
 
-def read(ngspice, process, access, mismatch):
+def precharged_read(ngspice, process, net, clamps, step, extra=()):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "model.osdi").symlink_to(process / "process.osdi")
-        net, clamps = column(process, access, mismatch)
         fixed = "\n".join(f"Vfix{x} {x} 0 {v}" for x, v in clamps.items())
         currents = [f"i(vfix{x})" for x in clamps]
         [solution] = simulate(folder, ngspice, net+"\n"+fixed, "op", currents)
@@ -78,11 +81,17 @@ def read(ngspice, process, access, mismatch):
                             for x, i in zip(clamps, solution[1:], strict=True))
         initial = ".ic " + " ".join(f"v({x})={v}" for x, v in clamps.items())
         trace = simulate(folder, ngspice, "\n".join((net, release, initial)),
-                         "tran .1p 165p 0 .1p", [f"v({x})" for x in clamps])
+                         f"tran {step}p 165p 0 {step}p", [f"v({x})" for x in clamps] + list(extra))
     require(trace[0][0] == 0 and math.isclose(trace[-1][0], 165e-12) and
             all(a[0] < b[0] for a, b in pairwise(trace)), "incomplete ngspice read")
-    for v, value in zip(trace[0][1:], clamps.values(), strict=True):
+    for v, value in zip(trace[0][1:1+len(clamps)], clamps.values(), strict=True):
         require(abs(v-value) < 1e-6, f"ngspice started at {v}, expected {value}")
+    return trace
+
+
+def read(ngspice, process, access, mismatch):
+    net, clamps = column(process, access, mismatch)
+    trace = precharged_read(ngspice, process, net, clamps, .1)
     # Interpolate the remote sense voltage exactly at the start of WL fall.
     close = 105e-12
     a, b = next((a, b) for a, b in pairwise(trace) if a[0] <= close <= b[0])

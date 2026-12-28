@@ -1,32 +1,32 @@
 #pragma once
 #include "deck_source.hpp"
+#include "statistical.hpp"
 #include <algorithm>
 #include <functional>
+#include <unordered_set>
 
 namespace mirch::input {
 
-// Existing names can contain operator characters. Names like {r-1} are
-// always references. For {2*width} or {a/b}, an exact name wins if visible.
+// Existing names can contain operator characters. An exact declaration
+// wins for {r-1}, {2*width} and {a/b}. Parentheses force arithmetic.
 inline bool arithmetic_token(View expr, auto declared) {
     if (!expr.starts_with('{') || !expr.ends_with('}')) return false;
     if (expr.find_first_of("( \r\t") != View::npos) return true;
-    return expr.find_first_of("*/") != View::npos &&
-           !declared(lower(expr.substr(1, expr.size()-2)));
+    auto body = expr.substr(1, expr.size() - 2);
+    return (body.find_first_of("+-*/%^!<>=&|?:") != View::npos ||
+            body.find_first_of(".0123456789") == 0) && !declared(lower(body));
 }
 
-// Scalar arithmetic only. Delegate every literal and reference to the
-// existing binder so lexical scope, scale rules and edit tracking survive.
+// Scalar arithmetic only. Delegate references to the existing binder
+// so lexical scope and edit tracking survive. Use the deck's literal rules.
 // The same parser serves native {(...)} expressions and historical SPICE
 // quoted / bare expressions: both are arithmetic over the same atoms.
-// Stochastic distribution functions are recognised syntactically but
-// rejected at evaluation; a deterministic binder must not draw a random
-// value or silently substitute its mean. Callers that resolve parameters
-// eagerly may defer a parameter whose definition is such a call, and it
-// will still fail if a device or model actually reads it.
+// Distribution calls are syntax checked even when deferred. Only a seeded
+// binding may sample an active call.
 inline bool is_identifier(View value) {
     if (value.empty()) return false;
     auto letter = [](char c) { return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z'); };
-    if (!letter(value.front())) return false;
+    if (!letter(value.front()) && value.front() != '_') return false;
     for (char c : value)
         if (!letter(c) && !('0' <= c && c <= '9') && c != '_') return false;
     return true;
@@ -34,7 +34,7 @@ inline bool is_identifier(View value) {
 
 inline bool is_stochastic_name(const string& name) {
     return name == "agauss" || name == "gauss" || name == "unif" || name == "aunif" ||
-           name == "bif" || name == "abif" || name == "norm" || name == "anorm";
+           name == "limit" || name == "bif" || name == "abif" || name == "norm" || name == "anorm";
 }
 
 // True when the token is made only of digits, dots, exponent signs
@@ -58,15 +58,90 @@ inline bool is_numeric_shaped(View value) {
     return true;
 }
 
-template<class Read>
+struct ScalarFunction {
+    Line line;
+    vector<string> formals;
+    View body;
+};
+
+using Functions = Map<ScalarFunction>;
+
+inline void declare_function(Functions& functions, const Line& line, Cursor& in) {
+    auto identifier = [&] {
+        string name = lower(in.name());
+        if (!is_identifier(name))
+            fail("invalid .func identifier " + name, "E_PARAM");
+        return name;
+    };
+    auto name = identifier();
+    if (name == "if" || name == "ternary_fcn" || is_stochastic_name(name))
+        fail("reserved function name " + name, "E_PARAM");
+    ScalarFunction fn{line, {}, {}};
+    in.require('(');
+    if (!in.eat(')')) {
+        do {
+            auto arg = identifier();
+            if (std::find(fn.formals.begin(), fn.formals.end(), arg) != fn.formals.end())
+                fail("duplicate argument " + arg + " to " + name, "E_DUPLICATE");
+            fn.formals.push_back(std::move(arg));
+        } while (in.eat(','));
+        in.require(')');
+    }
+    in.eat('=');
+    auto body = in.field_value();
+    if (!body.starts_with('{') && !body.starts_with('\''))
+        fail("expected .func " + name + "(...) {expression}", "E_PARAM");
+    fn.body = body.substr(1, body.size() - 2);
+    if (!functions.emplace(name, std::move(fn)).second)
+        fail("duplicate function " + name, "E_DUPLICATE");
+}
+
+// Bodies see the parameter and function bindings where they were defined.
+// A new instance supplies its own read callback, even for the same body.
+struct FunctionScope {
+    const Functions& definitions;
+    std::function<double(View, int)> read;
+    const FunctionScope* parent = nullptr;
+};
+
 struct ParameterArithmetic {
+    struct Validation {
+        std::function<bool(const string&)> declared;
+        std::unordered_set<const ScalarFunction*> done;
+    };
+    struct Evaluation {
+        bool legacy;
+        int parameter_depth;
+        unsigned calls = 0;
+        Validation* validation = nullptr;
+    };
     Cursor in;
-    Read read;
+    const FunctionScope& scope;
+    Evaluation& evaluation;
     // Syntax-only pass: parse the whole expression, checking structure
     // and function names, without evaluating values or domains. This
     // lets a stochastic call be reported as malformed even when its
     // enclosing expression is also malformed.
     bool syntax_only = false;
+    const ScalarFunction* definition = nullptr;
+    const vector<double>* arguments = nullptr;
+    const ParameterArithmetic* caller = nullptr;
+
+    bool eat(View op) {
+        if (in.empty() || !in.text.starts_with(op)) return false;
+        in.text.remove_prefix(op.size());
+        return true;
+    }
+
+    // Always parse both arms, including literal spelling and arity. Only
+    // the selected arm can read a parameter, draw or trigger a domain error.
+    double branch(bool active, auto parse) {
+        bool saved = syntax_only;
+        syntax_only = saved || !active;
+        double value = parse();
+        syntax_only = saved;
+        return value;
+    }
 
     double checked(double x) const {
         if (syntax_only) return 0;
@@ -90,6 +165,9 @@ struct ParameterArithmetic {
             if (args.size() < 2)
                 fail("stochastic distribution function '" + name +
                      "' requires at least two arguments", "E_PARAM");
+            if ((name == "agauss" || name == "gauss") && args.size() != 3)
+                fail("function '" + name + "' expects 3 arguments", "E_PARAM");
+            if (name == "unif" || name == "aunif" || name == "limit") two();
             return;
         }
         if (name == "abs" || name == "sgn" || name == "sqrt" || name == "sqr" ||
@@ -99,6 +177,10 @@ struct ParameterArithmetic {
             name == "cosh" || name == "asinh" || name == "acosh" || name == "atanh" ||
             name == "int" || name == "floor" || name == "ceil") return one();
         if (name == "atan2" || name == "pow" || name == "pwr" || name == "hypot") return two();
+        if (name == "clamp") {
+            if (args.size() != 3) fail("function '" + name + "' expects 3 arguments", "E_PARAM");
+            return;
+        }
         if (name == "min" || name == "max") {
             if (args.empty()) fail("function '" + name + "' expects at least 1 argument", "E_PARAM");
             return;
@@ -109,9 +191,7 @@ struct ParameterArithmetic {
     double apply(const string& name, const vector<double>& args) {
         check_arity(name, args);
         if (syntax_only) return 0;
-        if (is_stochastic_name(name))
-            fail("stochastic distribution function '" + name +
-                 "' is not supported in deterministic parameter evaluation", "E_STOCHASTIC");
+        if (is_stochastic_name(name)) return checked(statistics::sample(name, args));
         if (name == "abs") { return checked(std::abs(args[0])); }
         if (name == "sgn") { return args[0] > 0 ? 1 : args[0] < 0 ? -1 : 0; }
         if (name == "sqrt") {
@@ -169,6 +249,8 @@ struct ParameterArithmetic {
             // base (pwr(-2,3) = 8, pwr(-2,0.5) = sqrt(2)).
             return checked(std::pow(std::abs(args[0]), args[1]));
         }
+        if (name == "clamp")
+            return std::clamp(args[0], std::min(args[1], args[2]), std::max(args[1], args[2]));
         if (name == "min") {
             return checked(*std::min_element(args.begin(), args.end()));
         }
@@ -182,13 +264,45 @@ struct ParameterArithmetic {
     double function(const string& name, int depth) {
         // in is positioned at '(' after the name has been consumed.
         in.require('(');
+        if (name == "if" || name == "ternary_fcn") {
+            double test = conditional(depth + 1);
+            in.require(',');
+            double x = choice(test, ',', depth);
+            in.require(')');
+            return x;
+        }
         vector<double> args;
         if (!in.eat(')')) {
             for (;;) {
-                args.push_back(sum(depth + 1));
+                args.push_back(conditional(depth + 1));
                 if (in.eat(',')) continue;
                 in.require(')');
                 break;
+            }
+        }
+        for (auto env = &scope; env; env = env->parent) {
+            auto it = env->definitions.find(name);
+            if (it == env->definitions.end()) continue;
+            const auto& fn = it->second;
+            try {
+                if (args.size() != fn.formals.size())
+                    fail("expects " + std::to_string(fn.formals.size()) +
+                         (fn.formals.size() == 1 ? " argument" : " arguments") +
+                         ", received " + std::to_string(args.size()), "E_PARAM");
+                auto check = evaluation.validation;
+                if (syntax_only && (!check || env != &scope || check->done.contains(&fn))) return 0;
+                for (const auto* frame = this; frame; frame = frame->caller)
+                    if (frame->definition == &fn) fail("cyclic function definition", "E_PARAM");
+                // Even a small acyclic set of functions can expand exponentially.
+                if (!syntax_only && ++evaluation.calls > 65536)
+                    fail("more than 65536 function calls in one expression", "E_PARAM");
+                ParameterArithmetic body{{fn.body}, *env, evaluation, syntax_only, &fn, &args, this};
+                double result = body.finish(depth + 1);
+                if (check) check->done.insert(&fn);
+                return result;
+            } catch (const Error& e) {
+                throw Error(e.code, fn.line.origin() + " function " + name + " " +
+                            e.what() + fn.line.file->parent);
             }
         }
         return apply(name, args);
@@ -196,10 +310,9 @@ struct ParameterArithmetic {
 
     double atom(int depth) {
         if (depth > 32) fail("arithmetic nesting exceeds 32", "E_PARAM");
-        if (in.eat('-')) return -atom(depth+1);
-        if (in.eat('+')) return atom(depth+1);
+        if (in.eat('!')) return !atom(depth+1);
         if (in.eat('(')) {
-            double x = sum(depth+1);
+            double x = conditional(depth+1);
             in.require(')');
             return x;
         }
@@ -207,7 +320,7 @@ struct ParameterArithmetic {
         auto letter = [](char c) { return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z'); };
         auto digit = [](char c) { return '0' <= c && c <= '9'; };
         size_t n = 0;
-        if (!text.empty() && letter(text[0])) {
+        if (!text.empty() && (letter(text[0]) || text[0] == '_')) {
             while (n < text.size() && (letter(text[n]) || digit(text[n]) || text[n] == '_')) ++n;
             string name(text.substr(0, n));
             in.text.remove_prefix(n);
@@ -216,7 +329,15 @@ struct ParameterArithmetic {
             Cursor peek = in;
             if (!peek.empty() && peek.text.front() == '(')
                 return function(lower(name), depth);
-            return read("{" + name + "}");
+            if (definition) {
+                auto key = lower(name);
+                for (size_t i = 0; i < definition->formals.size(); ++i)
+                    if (definition->formals[i] == key) return syntax_only ? 0 : (*arguments)[i];
+                if (evaluation.validation && !evaluation.validation->declared(key))
+                    fail("undefined parameter " + key, "E_PARAM");
+            }
+            if (syntax_only) return 0;
+            return scope.read("{" + name + "}", evaluation.parameter_depth);
         }
         // Mantissa: digits with at most one dot. A second dot must
         // terminate the number (expression() then rejects the rest)
@@ -237,17 +358,36 @@ struct ParameterArithmetic {
         }
         while (n < text.size() && letter(text[n])) ++n;
         in.text.remove_prefix(n);
-        return read(text.substr(0,n));
+        return literal(text.substr(0,n), evaluation.legacy);
+    }
+
+    // ngspice parameter powers use the magnitude of the base, group
+    // left to right and bind more tightly than a leading sign. A sign
+    // on an exponent applies to that operand only.
+    double factor(int depth, bool powers = true) {
+        if (depth > 32) fail("arithmetic nesting exceeds 32", "E_PARAM");
+        if (in.eat('-')) return -factor(depth + 1, powers);
+        if (in.eat('+')) return factor(depth + 1, powers);
+        double x = atom(depth);
+        while (powers && (in.eat('^') || eat("**"))) {
+            double y = factor(depth + 1, false);
+            if (!syntax_only) x = checked(std::pow(std::abs(x), y));
+        }
+        return x;
     }
 
     double product(int depth) {
-        double x = atom(depth);
+        double x = factor(depth);
         for (;;) {
-            if (in.eat('*')) x = checked(x * atom(depth));
+            if (in.eat('*')) x = checked(x * factor(depth));
             else if (in.eat('/')) {
-                double y = atom(depth);
+                double y = factor(depth);
                 if (!y && !syntax_only) fail("division by zero in parameter arithmetic", "E_PARAM");
                 x = checked(y ? x / y : 0);
+            } else if (in.eat('%')) {
+                double y = factor(depth);
+                if (!y && !syntax_only) fail("remainder by zero in parameter arithmetic", "E_PARAM");
+                x = checked(y ? std::fmod(x, y) : 0);
             } else return x;
         }
     }
@@ -260,46 +400,91 @@ struct ParameterArithmetic {
             else return x;
         }
     }
+
+    double comparison(int depth) {
+        double x = sum(depth);
+        for (;;) {
+            if (eat("<=")) x = x <= sum(depth);
+            else if (eat(">=")) x = x >= sum(depth);
+            else if (eat("!=") || eat("<>")) x = x != sum(depth);
+            else if (eat("==")) x = x == sum(depth);
+            else if (in.eat('<')) x = x < sum(depth);
+            else if (in.eat('>')) x = x > sum(depth);
+            else return x;
+        }
+    }
+
+    double conjunction(int depth) {
+        double x = comparison(depth);
+        while (eat("&&")) {
+            double y = branch(x, [&] { return comparison(depth); });
+            x = x && y;
+        }
+        return x;
+    }
+
+    double choice(double test, char separator, int depth) {
+        auto operand = [&] { return conditional(depth + 1); };
+        double yes = branch(test, operand);
+        in.require(separator);
+        double no = branch(!test, operand);
+        return test ? yes : no;
+    }
+
+    double conditional(int depth) {
+        double x = conjunction(depth);
+        while (eat("||")) {
+            double y = branch(!x, [&] { return conjunction(depth); });
+            x = x || y;
+        }
+        return in.eat('?') ? choice(x, ':', depth) : x;
+    }
+
+    double finish(int depth = 0) {
+        double x = conditional(depth);
+        in.finish();
+        return x;
+    }
 };
 
 // Finish checking a deferred expression without evaluating its operands.
-// Numeric tokens are still spelling-checked through literal(), so
-// incomplete exponents and unknown scales are not accepted here.
-inline void syntax_check(View expr, bool legacy) {
-    ParameterArithmetic<std::function<double(View)>> parser{
-        {expr},
-        [legacy](View token) {
-            auto digit_or_dot = [](char c) { return ('0' <= c && c <= '9') || c == '.'; };
-            if (!token.empty() && (digit_or_dot(token.front()) ||
-                ((token.front() == '+' || token.front() == '-') && token.size() > 1 &&
-                 digit_or_dot(token[1]))))
-                (void)literal(token, legacy);
-            return 0.0;
-        }};
-    parser.syntax_only = true;
-    parser.sum(0);
-    parser.in.finish();
+inline void syntax_check(View expr, bool legacy, const FunctionScope& scope) {
+    ParameterArithmetic::Evaluation eval{legacy, 0};
+    ParameterArithmetic parser{{expr}, scope, eval, true};
+    parser.finish();
 }
 
-template<class Read>
-double expression(View expr, Read read, bool legacy) {
-    ParameterArithmetic<Read> parser{{expr}, read};
-    try {
-        double x = parser.sum(0);
-        parser.in.finish();
-        return x;
-    } catch (const Error& e) {
-        // Validate the rest of this exact expression before a binder can
-        // defer it. This also covers aliases and nested calls. A {name}
-        // reference never needs to be reinterpreted as arithmetic.
-        if (e.code == "E_STOCHASTIC") syntax_check(expr, legacy);
-        throw;
+// Traverse each scope's call graph once. Outer definitions have already
+// been checked against their own parameters. Forward references are fine,
+// even a dormant cycle is an error, and no parameter values are evaluated.
+inline void validate_functions(const FunctionScope& scope, bool legacy, auto declared) {
+    if (scope.definitions.empty()) return;
+    ParameterArithmetic::Validation check{declared, {}};
+    ParameterArithmetic::Evaluation eval{legacy, 0, 0, &check};
+    for (const auto& [name, fn] : scope.definitions) {
+        if (check.done.contains(&fn)) continue;
+        try {
+            ParameterArithmetic parser{{fn.body}, scope, eval, true, &fn};
+            parser.finish();
+            check.done.insert(&fn);
+        } catch (const Error& e) {
+            throw Error(e.code, fn.line.origin() + " function " + name + " " +
+                        e.what() + fn.line.file->parent);
+        }
     }
 }
 
-template<class Read>
-double arithmetic(View expr, Read read, bool legacy) {
-    return expression(expr.substr(1, expr.size() - 2), read, legacy);
+inline double expression(View expr, const FunctionScope& scope, bool legacy, int depth) {
+    ParameterArithmetic::Evaluation eval{legacy, depth};
+    ParameterArithmetic parser{{expr}, scope, eval};
+    try {
+        return parser.finish();
+    } catch (const Error& e) {
+        // Validate the rest of this exact expression before a binder can
+        // defer it. This also covers aliases and nested calls.
+        if (e.code == "E_STOCHASTIC") syntax_check(expr, legacy, scope);
+        throw;
+    }
 }
 
 } // namespace mirch::input

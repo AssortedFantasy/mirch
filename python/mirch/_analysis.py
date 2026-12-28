@@ -1,6 +1,6 @@
 """Per-case analysis selectors and validation of non-scalar replies."""
 
-from math import isfinite
+from math import hypot, isclose, isfinite
 
 
 def _arguments(label, values, count):
@@ -16,6 +16,35 @@ def _many(values):
     if isinstance(values, (str, int, float)):
         return (values,)
     return values
+
+
+def dc(source, start, stop, step, outer):
+    args = _arguments("--dc", (source, start, stop, step), 4)
+    if outer is not None:
+        args += _arguments("outer", outer, 4)[1:]
+    return args
+
+
+def stb(probe, diff_probe, common_mode, band, wrt):
+    if (probe is None) == (diff_probe is None) or common_mode and diff_probe is None:
+        raise ValueError("Choose probe or diff_probe, with common_mode only for a pair")
+    args = ["--stb"]
+    if diff_probe is None:
+        if not isinstance(probe, str) or not probe:
+            raise ValueError("Expected a probe name")
+        args.extend(("--probe", probe))
+    else:
+        pair = diff_probe.split(",") if isinstance(diff_probe, str) else tuple(diff_probe)
+        if len(pair) != 2 or not all(isinstance(p, str) and p and "," not in p for p in pair):
+            raise ValueError("Expected two probe names")
+        args.extend(("--diff-probe", ",".join(pair)))
+        if common_mode:
+            args.append("--common-mode")
+    if band is not None:
+        args.extend(_arguments("--band", band, 3))
+    for field in _many(wrt):
+        args.extend(_arguments("--wrt", (field,), 1))
+    return tuple(args)
 
 
 def ports(specs, freq, linear, band):
@@ -86,7 +115,8 @@ def _ports(row, args):
 
 
 def _name(row, name):
-    exact = row.get("record", {}).get("request", {}).get("dialect") == "mi"
+    exact = (row.get("record", {}).get("request", {}).get("dialect") == "mi"
+             or row.get("derivative_scope", {}).get("parameter", "").startswith("checked_"))
     return name if exact or not name.isascii() else name.lower()
 
 
@@ -133,6 +163,50 @@ def _noise(row, args):
     return True
 
 
+def _stb(row, args):
+    mode = "single" if "--probe" in args else "common" if "--common-mode" in args else "differential"
+    if (row["analysis"] != "stb" or row["status"] != "ok" or row["method"] != "tian"
+            or row["mode"] != mode or not row["points"]):
+        return False
+    names = [row["probe"]] if mode == "single" else [row["probe"], row["second_probe"]]
+    flag = "--probe" if mode == "single" else "--diff-probe"
+    if names != args[args.index(flag)+1].split(","):
+        return False
+    if "--band" in args:
+        count = args[args.index("--band")+3]
+        if count.isdecimal() and len(row["points"]) != int(count):
+            return False
+    elif len(row["points"]) != 1:
+        return False
+    previous = 0
+    for p in row["points"]:
+        if not all(_number(p[k]) for k in ("hz", "real", "imag", "mag")) or p["hz"] <= previous:
+            return False
+        if not isclose(p["mag"], hypot(p["real"], p["imag"]), rel_tol=1e-12):
+            return False
+        previous = p["hz"]
+    for kind, frequency, margin in (("unity", "unity_hz", "phase_margin_deg"),
+                                    ("phase", "phase_crossover_hz", "gain_margin_db")):
+        hits = row[kind+"_crossings"]
+        if not all(_number(h["hz"]) and _number(h[margin]) and h["direction"] for h in hits):
+            return False
+        status = row[kind+"_status"]
+        if (status == "none_in_band") != (not hits) or (status == "multiple") != (len(hits) > 1):
+            return False
+        if status == "unique":
+            if len(hits) != 1 or row[frequency] != hits[0]["hz"] or row[margin] != hits[0][margin]:
+                return False
+        elif row[frequency] is not None or row[margin] is not None:
+            return False
+    fields = [args[i+1] for i, arg in enumerate(args) if arg == "--wrt"]
+    if fields:
+        slopes = row["phase_margin_gradient"]
+        if row["unity_status"] == "unique" and row["unity_crossings"][0]["direction"] == "falling":
+            return isinstance(slopes, dict) and list(slopes) == fields and all(map(_number, slopes.values()))
+        return slopes is None
+    return True
+
+
 def valid_report(row, args):
     """Validate against the requested command even when recording is off."""
     if row["status"] not in ("ok", "incomplete"):
@@ -144,6 +218,8 @@ def valid_report(row, args):
                 and (len(args) == 1 or [_name(row, k) for k in devices] == [_name(row, args[1])])
                 and all(isinstance(d["terminals"], dict) and isinstance(d["type"], str)
                         for d in devices.values()))
+    if args[0] == "--stb":
+        return _stb(row, args)
     if not isinstance(row["stats"]["method"], str):
         return False
     if args[0] == "--ports":

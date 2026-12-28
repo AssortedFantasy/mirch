@@ -1,0 +1,18 @@
+{
+  "engine": "MOS1",
+  "corners": {
+    "nominal": {"file": "views.lib", "section": "tt"},
+    "slow": {"file": "views.lib", "section": "ss"}
+  },
+  "supply": "1.8V",
+  "length": "1um",
+  "units": {"drawn": "1um", "channel": "1um"},
+  "nmos": {
+    "wrapper": "n_unit", "width": "1um", "w": "drawn", "l": "channel",
+    "pins": {"d": "out", "g": "gate", "s": "src", "b": "well"}
+  },
+  "pmos": {
+    "wrapper": "p_unit", "width": "2um", "w": "drawn", "l": "channel",
+    "pins": {"d": "out", "g": "gate", "s": "src", "b": "well"}
+  }
+}

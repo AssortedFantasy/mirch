@@ -35,13 +35,16 @@ def reject(call, text):
         raise AssertionError(f"Expected {text}")
 
 
-def screen(candidates=CAPS, conditions=LOADS, requests=REQUESTS, checks=CHECKS, revision="rc"):
-    return Comparison(candidates, conditions, requests, checks, revision=revision)
+def screen(candidates=CAPS, conditions=LOADS, requests=REQUESTS, checks=CHECKS, revision="rc", jobs=1):
+    return Comparison(candidates, conditions, requests, checks, revision=revision, jobs=jobs)
 
 
 def live():
     with study(FILTER, mirch=SOLVER, record=True) as base:
         report = screen().live(base)
+        reject(lambda: screen(jobs=True), "jobs")
+        assert screen(jobs=3).live(base) == report
+        assert screen(jobs=3).live(base, jobs=1) == report
         assert screen().live(base, jobs=3, chunk_size=5) == report
         broken = screen(requests=dict(REQUESTS, idle=("conflict", {}))).live(base)
         tight = screen(checks=dict(CHECKS, gain=Limit(("tone", "gain"), "V", at_least=.8)),

@@ -246,7 +246,8 @@ python3 tests/scoreboard/check.py out/mirch-models --osdi out/models/bsimcmg.osd
 ## Can a whole design question be answered?
 
 `--boss` runs the selected campaigns in sequence. Give no case names to
-request all nine. The default command without `--boss` still runs the fast
+request the nine standard workflows. Additional campaigns require an
+explicit name even with `--full`. The default command without `--boss` runs the fast
 probe matrix. Start with the offline RF check, then include optional
 inputs explicitly. **Use a trusted process directory** as the SRAM and
 multiplier checks load native OSDI code.
@@ -283,6 +284,15 @@ Multipliers use `trial` unless you supply `--control`, and the executable's
 default integration unless you supply `--method`. The 8-bit run can take
 minutes. `--jobs` sets buck workers. `--full` expands the buck and SRAM grids.
 
+The following campaigns run only when requested by name.
+
+| Case | Experiment |
+|---|---|
+| `sram384` | [Distributed 384-cell SRAM bank](../bench/asap7/bank.py). Supply `--process` as for `sram`. |
+| `stb` | [Bilateral feedback and compensation](../bench/stb/check.py) |
+| `pss` | [Periodic operating state](../bench/pss/check.py) |
+| `hetero` | [Heterogeneous compact models](../bench/hetero/check.py). Requires a trusted local OpenVAF toolchain and model inputs. |
+
 A row passes only when every request was solved, the runner verified the
 measurements, it exited successfully and the solver identity stayed fixed.
 Correctly predicting a failed part can earn a pass. A refusal or numerical
@@ -295,6 +305,14 @@ same controls. Mirch seconds come from the runner's candidate timer.
 Wall seconds include script launch, solving, any live reference runs,
 reading results and checking the binary. `--json` keeps the command,
 diagnostics, numerical errors and original report for each campaign.
+
+To guard both accuracy and end-to-end cost, set a local budget with
+`--boss link --max-wall link=5`. Repeat `--max-wall CASE=SECONDS` for
+other selected campaigns. Use repeated runs on the same host with the
+same reference options to choose a limit. The timer includes reference
+work. Each run finishes and retains its measurements. A verified answer
+over budget gets `slow` and a nonzero exit. A failed numerical check
+retains its own diagnostic regardless of timing.
 
 ## Cost of an edit
 

@@ -1,12 +1,15 @@
+#include "junction_diode.hpp"
 #include "vswitch.hpp"
 #include "diode.hpp"
 #include "cli.hpp"
+#include "ac_band.hpp"
 #include "deck_source.hpp"
 #include "diagnose.hpp"
 #include "mi.hpp"
 #include "bipolar.hpp"
 #include "magnetics.hpp"
 #include "storage.hpp"
+#include "stamp.hpp"
 #include <map>
 #include <set>
 #ifdef MIRCH_BSIM4
@@ -36,15 +39,33 @@ string json(const string& s) {
 
 // Start a sweep object. Callers can add the points before closing it.
 void write_dc_axis(const Circuit& c, std::ostream& out) {
-    const auto& grid = c.sweep;
-    const auto& drive = c.devices.at(grid.device);
-    out << ",\"sweep\":{\"source\":" << json(drive.name)
-        << ",\"unit\":\"" << (drive.kind == Kind::V ? "V" : "A")
-        << "\",\"start\":" << grid.start << ",\"stop\":" << grid.stop
-        << ",\"step\":" << grid.step << ",\"count\":" << grid.count;
+    auto write_axis = [&](const DCAxis& axis) {
+        const auto& drive = c.devices.at(axis.device);
+        out << "{\"source\":" << json(drive.name)
+            << ",\"unit\":\"" << (drive.kind == Kind::V ? "V" : "A")
+            << "\",\"start\":" << axis.start << ",\"stop\":" << axis.stop
+            << ",\"step\":" << axis.step << ",\"count\":" << axis.count;
+    };
+    out << ",\"sweep\":";
+    write_axis(c.sweep.inner);
+    if (c.sweep.outer.count) {
+        out << ",\"outer\":";
+        write_axis(c.sweep.outer);
+        out << '}';
+    }
 }
 
 void write_dc_stats(const Circuit& c, std::ostream& out, const Stats& stats) {
+    if (stats.dc_supply_steps) out << ",\"dc_supply_steps\":" << stats.dc_supply_steps;
+    if (stats.dc_relaxations) out << ",\"dc_relaxations\":" << stats.dc_relaxations;
+    if (!stats.neutral_stack.empty()) {
+        out << ",\"stack_start\":{\"assumption\":\"zero_net_charge\",\"nodes\":[";
+        for (size_t i=0; i<stats.neutral_stack.size(); ++i) {
+            const auto& [node,v]=stats.neutral_stack[i];
+            out << (i ? "," : "") << "{\"node\":" << json(node) << ",\"volts\":" << v << '}';
+        }
+        out << "]}";
+    }
     if (stats.dc_shunts) out << ",\"dc_shunt_attempts\":" << stats.dc_shunts;
     if (!stats.dc_floating.empty()) {
         out << ",\"dc_floating\":[";
@@ -64,7 +85,8 @@ void inspect_prebias(const Circuit& c, std::ostream& out, const Stats* stats) {
         out << ']';
     }
     if (!c.prebias) return;
-    out << ",\"prebias\":{\"current_ramp\":" << c.prebias.current_ramp << ",\"clamps\":[";
+    if (c.prebias.release_at_zero) out << ",\"ic\":{\"clamps\":[";
+    else out << ",\"prebias\":{\"current_ramp\":" << c.prebias.current_ramp << ",\"clamps\":[";
     for (size_t i=0; i<c.prebias.clamps.size(); ++i) {
         const auto& clamp = c.prebias.clamps[i];
         if (i) out << ',';
@@ -93,7 +115,10 @@ struct Selection {
             return design ? name == key : name.size() == key.size() && input::lower(name) == key;
         };
         for (size_t i=0; i<c.queries.size(); ++i)
-            if (matches(c.queries[i].name)) queries.insert(i);
+            if (matches(c.queries[i].name)) {
+                queries.insert(i);
+                if (c.queries[i].when >= 0) queries.insert(c.queries[i].when);
+            }
         for (const auto& q : c.derived) if (matches(q.name)) {
             derived.insert(q.name);
             if (auto e = std::get_if<Elapsed>(&q.operation)) {
@@ -152,8 +177,18 @@ void experiment(const Circuit& c, std::ostream& out, const mi::Design* design, c
         << ",\"maxsteps\":" << c.opt.maxsteps << ",\"maxstep\":";
     if (std::isfinite(c.opt.maxstep)) out << c.opt.maxstep;
     else out << "null";
-    if (c.opt.bdf) out << ",\"method\":\"bdf\"";
+    if (c.opt.method != TranMethod::Auto) out << ",\"method\":" << json(method_name(c.opt.method));
+    if (c.opt.tstep) out << ",\"tstep\":" << c.opt.tstep << ",\"tstart\":" << c.opt.tstart;
     inspect_prebias(c,out);
+    if (c.opt.analysis==Analysis::Tran && !c.opt.given && !c.prebias && c.nodeset.empty() &&
+        std::any_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
+            return (d.kind==Kind::NMOS || d.kind==Kind::PMOS) && d.model.level==1;
+        }))
+        out << ",\"floating_stack_policy\":\"zero_net_charge\"";
+    if (c.opt.band.count) {
+        write_ac_axis(c.opt.band,out);
+        out << '}';
+    }
     if (c.opt.analysis == Analysis::DC) {
         write_dc_axis(c,out);
         out << '}';
@@ -164,7 +199,8 @@ void experiment(const Circuit& c, std::ostream& out, const mi::Design* design, c
     out << ",\"has_parallel\":" << (c.has_parallel ? "true" : "false")
         << ",\"nodes\":" << c.nodes << ",\"queries\":[";
     static constexpr const char* metrics[] = {"value","rise","fall","min","max","integral",
-                                               "real","imag","mag","phase","settled"};
+                                               "real","imag","mag","phase","settled",
+                                               "avg","rms","pp","deriv","cross","find"};
     bool first_query = true;
     for (size_t i=0; i<c.queries.size(); ++i) {
         if (!selected.all && !selected.queries.contains(i)) continue;
@@ -174,17 +210,18 @@ void experiment(const Circuit& c, std::ostream& out, const mi::Design* design, c
         out << "{\"name\":" << json(q.name) << ",\"probe\":" << json(q.probe)
             << ",\"metric\":" << json(metrics[int(q.metric)]) << ",\"unit\":" << json(unit(q));
         if (c.opt.analysis == Analysis::Tran) {
-            if (q.metric == Metric::Value) out << ",\"at\":" << q.at;
+            if (q.when >= 0) out << ",\"when\":" << json(c.queries.at(q.when).name);
+            else if (q.point()) out << ",\"at\":" << q.at;
             else out << ",\"from\":" << q.from << ",\"to\":" << q.to;
             // Event times are in seconds. Their limits have the unit of
             // the signal, including thermal nodes spelled like voltages.
-            if (q.metric == Metric::Settled || q.metric == Metric::Rise || q.metric == Metric::Fall)
+            if (q.metric == Metric::Settled || q.crossing())
                 out << ",\"signal_unit\":" << json(q.current ? "A" : q.thermal ? "K" : "V");
             if (q.metric == Metric::Settled) {
                 if (q.lower != -infinity) out << ",\"lower\":" << q.lower;
                 if (q.upper != infinity) out << ",\"upper\":" << q.upper;
             }
-            if (q.metric == Metric::Rise || q.metric == Metric::Fall)
+            if (q.crossing())
                 out << ",\"count\":" << q.count << ",\"level\":" << q.level;
         } else if (c.opt.analysis == Analysis::HB) out << ",\"k\":" << q.k << ",\"l\":" << q.l;
         out << '}';
@@ -271,7 +308,7 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
             out << (i ? "," : "") << json(node(start+i));
         out << ']';
     };
-    static constexpr const char* types[] = {"r","c","l","v","i","d","nmos","pmos","g","e","t","npn","pnp","physics","k","f","h","s"};
+    static constexpr const char* types[] = {"r","c","l","v","i","d","nmos","pmos","g","e","t","npn","pnp","physics","k","f","h","s","osdi"};
     Selection selected(c,design,item);
     experiment(c,out,design,selected);
     if (!item.empty()) out << ",\"item\":" << json(item);
@@ -315,7 +352,7 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
         bool control = d.kind == Kind::E || d.kind == Kind::G || d.kind == Kind::T ||
                        (d.kind == Kind::Switch && d.control < 0) || continuous_switch(d);
         auto type = d.kind == Kind::Switch && d.control >= 0 ? "w" :
-                    continuous_switch(d) ? "s" : types[int(d.kind)];
+                    continuous_switch(d) ? "s" : junction_diode(d) ? "d" : types[int(d.kind)];
         out << "{\"name\":" << json(d.name) << ",\"type\":" << json(type) << ",\"origin\":" << json(d.origin) << ",\"pins\":[";
         if (d.kind == Kind::K) {
             auto [a,b] = d.windings;
@@ -323,6 +360,27 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
                 << "],\"value\":" << d.value << ",\"mutual\":" << mutual_inductance(c,d) << '}';
             continue;
         }
+#ifdef MIRCH_OSDI
+        if (d.osdi_binding) {
+            const auto& b = *d.osdi_binding;
+            for (size_t j=0; j<b.pins.size(); ++j) out << (j ? "," : "") << json(node(b.pins[j]));
+            out << "],\"model\":" << json(d.model.name) << ",\"module\":" << json(*d.model.osdi_module);
+            out << ",\"terminals\":[";
+            bool comma = false;
+            for (const auto& name : osdi_terminals(d)) {
+                out << (comma ? "," : "") << json(name);
+                comma = true;
+            }
+            out << "],\"flow_unknowns\":[";
+            for (size_t i=0; i<b.flows.size(); ++i) out << (i ? "," : "") << json(node(b.flows[i]));
+            out << "]";
+            internal_nodes(d.osdi_start,d.osdi_count);
+            parameters(&b.parameters);
+            cards.try_emplace(d.model.name,Card{d.model.osdi_module->c_str(),-1,d.model.osdi_params.get()});
+            out << '}';
+            continue;
+        }
+#endif
         bool package = d.physics && d.physics->model == &thermal_case_model();
         bool jfet = d.physics && d.physics->model == &jfet_model();
         bool behavior = d.physics && d.physics->behavior;
@@ -334,6 +392,8 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
         const auto& noise = d.model.basic().noise;
         if (noise != NoiseCard{}) {
             out << R"(,"kf":)" << noise.kf << R"(,"af":)" << noise.af;
+            if (d.kind == Kind::R && noise.kf)
+                out << R"(,"noise_area":)" << static_cast<long double>(d.w)*d.l;
             if (mos) out << R"(,"nlev":)" << noise.nlev << R"(,"noise_cox":)" << noise.cox;
         }
         if (d.physics) {
@@ -411,9 +471,18 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
             out << ",\"z0\":" << d.value << ",\"td\":" << d.td;
         } else {
             out << ",\"value\":" << d.value;
-            if (d.kind == Kind::R && !d.model.name.empty())
-                out << ",\"model\":" << json(d.model.name)
-                    << ",\"noiseless\":" << (d.model.noiseless ? "true" : "false");
+            if ((d.kind == Kind::R || d.kind == Kind::C) && !d.model.name.empty()) {
+                out << ",\"model\":" << json(d.model.name);
+                if (d.kind == Kind::R) out << ",\"noiseless\":" << (d.model.noiseless ? "true" : "false");
+            }
+            if ((d.kind == Kind::R || d.kind == Kind::C) && d.model.basic_card) {
+                const auto& p = d.model.basic().passive;
+                out << ",\"nominal\":" << d.nominal_value() << ",\"tnom\":" << p.tnom
+                    << ",\"temp\":" << p.celsius(c.opt.temp_c);
+                if (!p.fixed_temp) out << ",\"dtemp\":" << p.dtemp;
+                if (p.exponential) out << ",\"tce\":" << p.tce;
+                if (p.polynomial) out << ",\"tc1\":" << p.tc1 << ",\"tc2\":" << p.tc2;
+            }
             if (d.control >= 0) out << ",\"control\":" << json(c.names[d.control]);
             if (d.kind == Kind::L || d.kind == Kind::C) out << ",\"ic\":" << d.ic;
         }
@@ -427,7 +496,9 @@ void inspect(const Circuit& c, std::ostream& out, const mi::Design* design,
         for (const auto& [name, card] : cards) {
             if (!first) out << ',';
             first = false;
-            out << json(name) << ":{\"level\":" << card.level << ",\"version\":" << json(card.version);
+            out << json(name) << ":{";
+            if (card.level == -1) out << "\"module\":" << json(card.version);
+            else out << "\"level\":" << card.level << ",\"version\":" << json(card.version);
             parameters(card.params);
             out << '}';
         }

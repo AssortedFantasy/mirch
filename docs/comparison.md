@@ -32,9 +32,10 @@ screen = Comparison(
         "no_repeat": Absent("edge", "extra"),
     },
     revision=sha256(deck.read_bytes()).hexdigest(),
+    jobs=2,
 )
-with study(deck, mirch="out/mirch", record=True) as base:
-    report = screen.live(base, jobs=2)
+with study(deck, record=True) as base:
+    report = screen.live(base)
 for name, result in report["candidates"].items():
     print(name, result["verdict"], result["coverage"], result["checks"])
 print(report["candidates"]["large"]["points"]["slow"]["checks"])
@@ -43,7 +44,9 @@ PY
 
 For longer sweeps, choose [parallel workers](stream.md#use-several-cpu-cores)
 with `jobs` and bound the number of pending designs with `chunk_size`.
-The defaults are one process and 32 designs per chunk. Host checks run in
+Set `jobs` on the comparison or override it for one call with
+`screen.live(base, jobs=4)`. The [compensation script](../examples/compensation/screen.py)
+also accepts `--jobs 4`. The defaults are one process and 32 designs per chunk. Host checks run in
 plan order on the calling thread. A worker failure raises `WorkerError`
 before `live` can return a report.
 

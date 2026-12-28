@@ -63,15 +63,21 @@ public:
     // Direct-to-CSC evaluation: executes SoA AVX-512/AVX2/Scalar kernels and scatters
     // directly into sys.csc->df_val and sys.csc->dq_val (zero triplet buffers!).
     // source_time evaluates independent V/I sources; physics_time evaluates time-varying IR devices.
+    // Weak-contact solves also need individual stamps before CSC rounding.
+    // retain_stamps publishes them through sys.df/dq and sys.layout.
     void evaluate_direct(const Vec& x, double source_time, double physics_time,
                          System& sys, Vec* currents = nullptr, bool include_dq = true,
-                         struct DCBalance* balance = nullptr);
+                         struct DCBalance* balance = nullptr, bool retain_stamps = false);
 
     // Exact analytic time derivative dQ/dt(x, time) from compiled Physics IR (right-continuous).
     void evaluate_dq_dt(const Vec& x, double time, Vec& dq_dt_out);
 
     // Exact transpose-vector product (dF/dx)^T * u_f + (dQ/dx)^T * u_q via Physics IR VJP.
     void evaluate_vjp_x(const Vec& x, double time, const Vec& u_f, const Vec& u_q, Vec& out) const;
+
+    // Read independent V/I values again from the same circuit. Only the
+    // RHS may change, so DC rail folding must have been disabled.
+    void refresh_drives();
 
     // Fast Stage-3 temperature re-hoisting (no IR rebuild or differentiation!).
     void update_temperature(double temp_c);

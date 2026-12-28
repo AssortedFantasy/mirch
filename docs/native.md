@@ -41,9 +41,14 @@ C1 out 0 1n ic=0
 
 One analysis per deck. Transient defaults to init=op. Also support `.op` with `.measure bias v(out)`,
 and `.ac freq=1Meg` with `.measure gain v(out) mag` (or real, imag, phase in degrees).
-Use `ac.freq=100k` to override the AC frequency in Hz, including when the deck
+Use `ac.freq=100k` to override a single AC frequency in Hz, including when the deck
 takes it from a parameter. Other uses of that parameter keep their own value.
-Voltage differences use `v(a,b)`. Windowed operations default to [0, stop]. Use fall=1 for first falling edge.
+For a [frequency grid](stream.md#sweep-a-frequency), use `.ac dec 20 1k 1Meg`
+for 61 points, `.ac oct 4 1k 8k` for 13, or `.ac lin 11 1k 2k` for 11.
+The same phasor measurements apply at every point.
+Voltage differences use `v(a,b)`. Windowed transient operations default
+to [TSTART, stop], with [TSTART](#transient-steps-and-initial-state)
+normally zero. Use fall=1 for the first falling edge.
 
 `.measure ready v(out) settled lower=.5 upper=1.1 from=5.1n to=7n`
 asks for the earliest time after which the output stays within the
@@ -63,28 +68,119 @@ Cload out 0 20f
 ```
 
 Sources support DC, AC (e.g. `V1 in 0 0 ac 1`), PWL(t0 v0 t1 v1 ...) starting at 0,
-PULSE with seven arguments and positive rise and fall, and `SIN(offset amplitude Hz)`.
-SIN starts at its offset, uses positive frequency and limits the transient
-step to at most 1/16 of a period. Phase, delay and damping arguments are
-unsupported. A topology requiring an unavailable instantaneous derivative
-at a corner can fail explicitly. L inductors use ic= for current.
+`PULSE(low high [delay [rise [fall [width [period]]]]])` and
+`SIN(offset amplitude Hz [delay [damping [phase_deg]]])`.
+
+PULSE defaults to zero delay, one nominal step for each missing edge
+and a high interval lasting the stop time. Omit the period for a single
+pulse. During transient analysis `inspect` shows the one-shot as PWL
+knots for the segments intersecting the run. This avoids inventing a
+new cycle at the stop time.
+
+The positional `.tran TSTEP TSTOP [TSTART [TMAX]]` uses TSTEP
+for the edges even with a smaller TMAX. For `.tran to=100n maxstep=4n`
+the nominal step is 4 ns. Omit `maxstep` on the named card to use one
+fiftieth of the stop time. A
+`tran.maxstep=` run override refines the solve without changing these
+edges. For example, `PULSE(0 1 5n)` on the 4 ns card reaches 0.5 V
+at 7 ns and stays high from 9 ns onward. Explicit rise and fall times
+must be positive. A supplied period must cover rise, width and fall.
+
+For a positive frequency `f`, let `u = max(0, t − delay)`. The source is
+`offset + amplitude × exp(−damping × u) × sin(2π f u + phase_deg × π/180)`.
+Delay (s) and damping (1/s) must be nonnegative. All three optional
+arguments default to zero. For example, `SIN(.2 1 1k 100u 500 60)` holds
+1.0660254 V through 100 µs, including the DC operating point. At 350 µs
+it gives 0.64124845 V. AC excitation still uses the separate AC magnitude.
+Use TONE for harmonic balance.
+
+At the delay a derivative can jump. An exact-time sample returns the
+arriving value, including for an ideal inductor voltage or capacitor current.
+A topology requiring an unavailable instantaneous derivative at a corner
+can fail explicitly. While a sine is active the solver caps the step at
+1/16 of a period or less. The delay is a breakpoint, so waiting for the
+trigger does not require sampling the inactive carrier.
+
+[Check the one-sided limits](../tests/import_sin/check.py) with
+`python3 tests/import_sin/check.py out/mirch`. Append `auto bdf` for
+36 pairs of parallel RL paths spanning both winding polarities. The test
+eliminates one current by KCL and compares 21 voltages per pair against
+the forced response plus free decay. Its 40 µV budget at `rtol=1e-6`
+tests these circuits only.
+
+L inductors use ic= for current.
 G and E use p n cp cn gain. Diodes use `D1 p n model` and `.model model d (is=1e-14 n=1)`.
 MOS parameters also include gamma, phi, cgs and cgd (constant F per device).
 Add `delvto=8m` to a MOS line or edit `Mn.delvto=8m` to shift only that
 device's signed threshold by +8 mV. See [model conventions](models.md#shift-one-transistors-threshold).
 
-For a fixed resistor with a model, use `R1 in out quiet 1k` and
-`.model quiet RES (T_ABS=-273.15 TCE=0)`. Absolute zero suppresses this
-resistor's Johnson noise while retaining its conductance. Omit `T_ABS`
-for ordinary thermal noise. Other fixed temperatures and nonzero
-temperature coefficients are unsupported. With noiseless resistors
-`noise` integrates the sampled spectra and declines equilibrium sample
-differences.
-
 For reflection and transmission, use [`mirch ports`](ports.md) on an AC
 deck without independent AC drive. It returns the full scattering matrix
 at each frequency. [Connect passive Touchstone networks](ports.md#connect-a-measured-channel)
 with `--network` and write Touchstone 2.0 with `--touchstone`.
+
+## Passive temperature coefficients
+
+```text
+.temp 125
+.model poly R (tnom=25 tc1=1m tc2=1u)
+R1 in out poly 1k
+C1 out 0 1n tnom=25 tc1=-2m
+```
+
+At 125 °C these parts give 1110 Ω and 800 pF. With ΔT in kelvin relative
+to `TNOM` (default 27 °C), the multiplier is
+`1 + TC1 × ΔT + TC2 × ΔT²`. A single `TC` means `TC1`. Alternatively,
+`TCE` gives `1.01^(TCE × ΔT)`, also supported on C as a Mirch extension.
+Use one law per part. Mixing them, including through inheritance, is an
+error. The resulting resistance or capacitance must remain positive and
+finite, and conductance must be representable.
+
+Use `R` or `RES` for resistor models and `C` or `CAP` for capacitor models.
+An instance can override individual coefficients or `TNOM`. Give a value
+positionally or with `r=` or `c=`. Use `DTEMP` for a local temperature
+offset or `TEMP` for an absolute temperature in °C. These linear parts
+stay at that temperature during a run. For dynamic self-heating see
+[thermal devices](physics-ir.md). Inspection shows the adjusted `value`
+alongside `nominal`. Edits and ordinary sensitivities use the nominal
+value at fixed temperature. Edit `R1.tc1=2m` to change just one
+instance, even when it inherits its coefficient from a shared model.
+Use the active law's `tc1`, `tc2` or `tce`, its `tnom`, and either
+`temp` for fixed-temperature parts or `dtemp` otherwise.
+[Checks](../tests/tempco/check.py) exercise
+both the AC pole and the transient step response.
+
+Johnson noise uses each part's kelvin temperature and adjusted resistance.
+`noise --kelvin` overrides all noise temperatures of ordinary resistors
+without changing the circuit. To suppress a fixed resistor's noise, use
+`R1 in out quiet 1k` with `.model quiet RES (T_ABS=-273.15 TCE=0)`.
+With noiseless resistors or unequal temperatures, `noise` integrates
+the sampled spectra and declines equilibrium sample differences.
+
+### Sheet resistors and area capacitors
+
+```text
+.model contact r (rsh=85.45 tnom=25 tc1=-.00792 tc2=4.25e-5)
+.model oxide c (cox=8.85e-5)
+Rt pad body contact l=1u w=970.4n
+Cs pad 0 oxide l=10u w=970.4n
+```
+
+Supply both `L` and `W` in metres. For sheet resistance use
+`RSH × (L − 2 SHORT) / (W − 2 NARROW)`. For C, subtract `SHORT` and
+`NARROW` once from length and width, then multiply area by `CJ` and
+perimeter by `CJSW` and sum them. `COX` and `CAPSW` are aliases.
+All corrections default to zero. Drawn and effective dimensions must
+be positive. The temperature law applies to the resulting nominal value.
+With two positional tokens, use model then value. A numeric, quoted or
+braced value can also precede the model name.
+
+A resistor model may include `KF` and `AF` for excess current noise
+`KF × |I_dc|^AF / (A × f)` in A²/Hz. Here A is the effective area
+in m², or 1 without geometry. With an explicit resistance instead
+of `RSH`, dimensions supply the noise area only. This independent
+source appears as `.1overf` alongside the white floor.
+See the [contact voltage check](../tests/tempco/README.md).
 
 ## Behavioral sources
 
@@ -97,13 +193,17 @@ reference its switching node directly.
 .param gain=250
 Bcmp gate sw V={LIMIT(2.5 + gain*V(ramp,cmd), 0, 5)}
 Bload out 0 I={1m*PWR(V(out),2)}
+Btrip alarm 0 V={IF(-I(Vline)>2 && time>5u,5,0)}
 Ebuffer drive 0 VALUE={2.5 + 2.5*tanh(100*V(ramp,cmd))}
 Gclip 0 sense VALUE={IF(V(err)>0, 1m*V(err), 0)}
 Gcurve 0 load TABLE {abs(V(ctrl))} = (0,0) (1,2m) (3,3m)
 ```
 
-Use `V(node)` or `V(p,n)` for up to 32 distinct voltage pairs. Parameters
-are local to the instance, with `TEMP` reserved for ambient °C. Use
+Use up to 32 distinct controls. `V(node)` and `V(p,n)` read a voltage.
+`I(Vline)` reads current entering the first terminal of an independent
+voltage source in the same instance. A path such as `I(X1.Vline)` can
+name a descendant source. Parameters are local to the instance.
+`TEMP` is ambient °C and `time` is elapsed seconds, zero for bias and AC. Use
 `+ - * /`, parentheses, `abs`, `min`, `max`, `sqrt`, `exp`, `ln`, `tanh` and
 `PWR(x,y)` for |x| raised to y. `LIMIT(x,a,b)` or `clamp(x,a,b)` clips x
 between the two bounds, in either order. `IF(test,yes,no)` and
@@ -118,11 +218,22 @@ at each end and interpolates linearly inside.
 Newton and AC use the active derivative. Small-signal noise analysis
 uses this derivative to transfer noise and reports
 `ideal_behavioral_source` for these noiseless equations.
-TABLE and LIMIT take the
-right-hand input slope at a corner. A hard comparator can jump and a
-narrow pulse can fall between samples. These expressions do not schedule
-events. For transient switching, use a finite-slope transition as in
-`Bcmp` or `Ebuffer` and refine `maxstep` to check the measurement.
+TABLE and LIMIT take the right-hand input slope at a corner.
+
+The default transient solver probes explicit comparison thresholds,
+TABLE knots, LIMIT bounds and min/max/abs corners. Use comparisons for
+switching, e.g. `IF(time>5u && time<5.01u,5,0)`. It retries a crossing
+at a shorter interval, then re-solves the departing comparator state
+with the arriving capacitor voltages and inductor currents. A measurement
+exactly on a jump keeps the arriving limit. Ideal jumps with moving
+storage, inconsistent instantaneous constraints or unresolved feedback
+can fail. For physical gate slew, use a finite slope as in `Bcmp`.
+
+Stage samples and a quadratic estimate can miss multiple reversals of
+a nonlinear control. Refine `maxstep` below the fastest input feature
+to check the result. Explicit BDF rejects these event surfaces.
+Transient sensitivity rejects switching predicates because it lacks
+an event-time derivative. HB excludes `time` and `I(Vline)` controls.
 Read the output branch with `i(Bcmp)` or `i(Ebuffer)`. To measure a
 behavioral current source, put a zero-volt V sensor in series.
 
@@ -156,16 +267,52 @@ contains only the preceding solved points, with `sweep.failed_point`
 including a stream request, starts independently. Limit one sweep to
 100,000 points and one million measurements plus reported free nodes.
 
+For a [family of transistor curves](../tests/dc/family.cir), name a
+second, distinct source and its grid on the same line.
+
+```text
+.dc Vd 0 1.2 .05 Vg 0 1.2 .2
+```
+
+The first source runs fastest. Here each gate voltage gets one row
+of 25 drain points, always in the requested direction. The seven rows
+share a flat `sweep.points` array in gate order. The first axis retains
+its six fields, including `count` = 25. Read the same six fields for
+the second axis in `sweep.outer` and its drive in each point's
+`outer_value`. On failure, read `failed_outer_value` alongside
+`failed_value`. The failure index and size limits cover the entire grid.
+Either axis accepts a constant V or I source and its own signed step.
+
 The first point uses the ordinary DC solve, including any `.nodeset`
-hints. Each subsequent warm solve uses the previous
-solution, including internal device voltages. Read each point's `seed`
-(`initial`, `previous` or `after_cutoff`). An undetermined off-state
-stack discards the seed. A stalled Newton iteration can retry with
+hints (`seed` = `initial`). Within a row, warm starts use the preceding
+solution, including internal device voltages (`previous`). Each new row
+starts from the preceding row's **first** solution (`previous_row`).
+An undetermined off-state stack discards that seed (`after_cutoff`).
+A stalled Newton iteration can retry with
 temporary conductance toward the last bias. Each point reports any
 `dc_shunt_attempts`. Accepted points satisfy the original equations.
 **Different directions and step sizes can reach different equilibria.**
 A DC sweep cannot certify stability or predict transient switching.
 Try [the latch in both directions](../tests/dc/README.md#which-equilibrium).
+
+### Sweep an existing operating point from a stream
+
+Append `--dc SOURCE START STOP STEP [SOURCE START STOP STEP]` after
+the edits and any `--ask` probes of an `.op` or checked `op()` case.
+The same rules apply. Use literal values, with units for checked input.
+This [current mirror](../tests/mi_device/mirror.mi) should draw the
+bias current at zero offset. The last request returns to its nominal bias.
+
+```sh
+out/mirch --stream --reuse --record <<'CASES'
+curves tests/mi_device/mirror.mi --experiment match --dc offset -20mV 20mV 20mV bias 10uA 20uA 10uA
+nominal - --experiment match
+CASES
+```
+
+The run record preserves the request words in `request.analysis` and the
+actual grid in `experiment.sweep`. A conflicting direct override of the
+swept source (`.dc` in native input, `.value` in checked input) is invalid.
 
 ## Current-controlled sources
 
@@ -272,6 +419,61 @@ endpoint value. At 0.5 V the example presents 1 kΩ.
 Use `i(Sload)` in DC, transient and AC. The AC response includes both the
 change in voltage across the channel and the change in conductance with
 control voltage. See the [sign check](../tests/switch/README.md#small-signal-sign).
+
+## Measuring ripple, heating and slew
+
+Use `.meas` or `.measure`. The optional analysis name must match the deck.
+These transient examples also work as `--ask` bodies after removing
+`.meas tran`. See the [gate resistor](../tests/reductions/README.md) for
+a circuit where a small signed average hides substantial heating.
+
+```text
+.meas tran heat RMS i(Rgate) from=20u to=30u
+.meas tran signed AVG i(Rgate) from=20u to=30u
+.meas tran swing PP v(gate) from=20u
+.meas tran endgate FIND v(gate) AT=30u
+.meas tran start DERIV v(gate) AT=21u
+.meas tran trip WHEN v(gate)=7 rise=3
+.meas tran drive FIND i(Rgate) WHEN v(gate)=7 rise=3
+.meas tran slew DERIV v(gate) WHEN v(gate)=7 cross=5
+```
+
+`AVG` and `RMS` weight by time over a positive-duration window. `PP`
+subtracts the sampled minimum from the sampled maximum. You can put
+`avg`, `rms`, `pp`, `min`, `max`, `integ` (integral) or `deriv at=...`
+after the probe as in `.measure swing v(gate) pp`. Current averages use
+the same charge rules as integrals, including capacitor endpoint charge.
+RMS integrates the square of the linear interpolant, or the squared
+diode current law on a linear voltage ramp. The sampled meter retains
+only per-request state. In JSON, `stats.sampling` gives a contributing
+segment count for AVG and RMS and the low and high brackets for PP.
+
+A resistor can charge and discharge a capacitor thousands of times
+while transferring almost no net charge. In ordinary R, fixed C, V and I
+circuits without prebias, the meter checks whether exactly one resistor
+terminal shares a node with just one grounded capacitor. For AVG or INTEG
+of that resistor current, KCL gives the signed change in stored charge.
+The meter uses it if both window edges are accepted samples and the
+voltage change exceeds 64 machine epsilons times the larger endpoint
+magnitude. The latter is a roundoff screen, not an error bound. In this
+case `stats.sampling` reports two point brackets, one at each endpoint.
+A tapped junction, clipped window or smaller change keeps the direct
+resistor quadrature. Traces always retain the instantaneous current.
+
+`WHEN` accepts a probe equal to a scalar level and a positive ordinal
+`rise=N`, `fall=N` or `cross=N`. The default is the first arrival in
+either direction. Optional `from` and `to` bounds select arrivals in
+that closed window. FIND or DERIV with WHEN also reports `name.when`
+in seconds. The sample uses the original bracket, even when confirming
+the event requires a later point. Missing and uncertain events propagate
+to the dependent result.
+
+DERIV gives the local secant in V/s, A/s or K/s, using the arriving
+segment at a knot and the departing segment at zero. For ordinary
+diode current it differentiates the exponential along that segment.
+At an explicit instantaneous trigger jump, DERIV and a FIND whose
+target also jumps return `unresolved_jump`. Tighten `maxstep` and
+tolerances to check slope and waveform resolution.
 
 ## Measuring the time between crossings
 
@@ -435,7 +637,10 @@ For an inherited ngspice deck, start with `mirch import path.cir`. This
 [read-only inventory](../tools/import_spice/README.md) treats the first line
 as a title, names each analysis and flags unsupported statements. Inspect
 `mirch import path.cir --emit J1` before passing the translated text to
-`mirch check -` or `mirch run -`. Control blocks stay inert and block emission.
+`mirch check -` or `mirch run -`. Control blocks stay inert and block emission
+by default. For [reviewed inputs](../tools/import_spice/README.md#use-a-reviewed-directory),
+`--strip-control` omits whole blocks, including their edits and outputs.
+`--follow-includes` permits relative file reads within the deck directory.
 
 Numbers are finite decimal SI quantities with an optional exponent and
 one scale prefix. Write `1Meg` or `1e6` for a megohm and `1m` for a
@@ -447,40 +652,133 @@ Parameters accept literals, references and scalar arithmetic. For example,
 can override `base=2k` or target only `R1.r=2k`. Each override must
 resolve exactly once. Device overrides take precedence over parameters.
 
-Use `{(expression)}` for arithmetic. For example, `.param base=1k gain=2`
-and `R1 in out {(base * gain + 50)}` give 2050 Ω. Editing `base=2k`
-changes it to 4050 Ω. The outer parentheses distinguish `{(r-1)}`,
-a subtraction, from `{r-1}`, a reference to the name `r-1`. Operands
-are numbers and simple names beginning with a letter. Use unary signs,
-parentheses, multiplication, division, addition and subtraction.
-Multiplication and division have higher precedence than addition and
-subtraction. Scalar functions include `abs(x)`, `sqrt(x)`, `min(x,y)`,
-`max(x,y)` and `pwr(x,y)`. SPICE `pwr` raises **the magnitude** of `x`
-to `y`, so `{PWR(-2,3)}` is 8. Braces can enclose expressions directly
-when they contain parentheses or spaces, as in `{1.184*PWR(n,2)}`.
-For `{2*width}` or `{a/b}`, an existing parameter named exactly like the
-contents takes precedence over arithmetic. Use outer parentheses to
-force arithmetic. Each operation uses binary64. Nonfinite intermediate values,
-division by zero and nesting beyond 32 levels are errors. Use
-[the checked language](language.md) for dimensional analysis.
+### Scalar expressions and functions
 
-For historical SPICE input, value fields also accept quoted arithmetic
-(`'1e-9 + 2*x'`), bare parameter names (`w=width`), and scalar calls
-such as `sqrt(9)`. Quote compound expressions containing spaces or a
-function followed by another operator, for example `'sqrt(x) + 1'`.
-Separate waveform arguments with whitespace or commas. `log` and `ln`
-use the natural logarithm. `int` truncates toward zero. `pow(-2,3)`
-returns −8 while `pwr(-2,3)` returns 8.
+```text
+.param x=3 x-2=11 unit=1k
+.func twice(z) {2*z}
+.func parallel(a,b) {a>0 && b>0 ? a*b/(a+b) : 0}
+.param y='twice(x)'
+V1 in 0 {y}
+R1 in 0 parallel(unit,unit)+500
+.op
+.measure supply i(V1)
+```
+
+The two parallel 1 kΩ values contribute 500 Ω. Another 500 Ω in
+series gives 1 kΩ. At 6 V, the source current is −6 mA.
+The same scalar syntax works in parameters, numeric model fields,
+device values, X arguments, subcircuit defaults and waveform arguments.
+
+- Use `{(x-2)}` or `'x-2'` to force subtraction. An exact declared name
+  wins in `{x-2}`, so this deck gives 11 for that spelling. Removing
+  `x-2=11` makes it a subtraction with result 1. The same rule applies
+  to other operator characters, as in `{a/b}`.
+- Whitespace or a comma at the top level separates values. Use braces
+  or single quotes for `'sqrt(x) + 1'`. Bare `sqrt(x)+1` works too.
+  `PWL(0 max(1,2)+1 2 max(3,4)+5)` has two points, (0,3) and (2,9).
+  At the start of a source value use `dc sin(x)` for a scalar sine.
+  A standalone `SIN(...)` there denotes a waveform.
+- Expressions use binary64, decimal literals with scale prefixes and
+  names beginning with a letter or underscore. Arithmetic nesting,
+  including function bodies, is limited to 32 levels. A single expression
+  can invoke up to 65,536 user functions. Division or remainder by zero
+  and nonfinite intermediate results are errors.
+
+From strongest to weakest, the operators are `!`, powers `** ^`,
+unary `+ -`, products `* / %`, sums `+ -`, comparisons
+`< <= > >= == != <>`, `&&`, `||` and `test ? yes : no`. Comparisons and
+logical operations give 0 or 1. Any nonzero condition is true. The
+conditional, `if(test,yes,no)`, `ternary_fcn(test,yes,no)` and logical
+operators check syntax in skipped operands without evaluating them.
+For example `x>0 ? sqrt(x) : 0` is valid for negative x.
+
+SPICE parameter powers use the **magnitude** of the base and group
+left to right, matching ngspice 47. Thus `(-2)^3` gives 8, `-2**2` gives
+−4, `2^-2` gives 0.25 and `2**3**2` gives 64. The remainder follows the
+dividend's sign, so `-5%2` gives −1. Use `pow(-2,3)` for the signed result
+−8. `pwr(-2,3)` gives 8. The [checked language](language.md) has its own
+dimensional rules and groups chained powers from the right.
+
+Scalar functions include `abs`, `sqrt`, `min`, `max`, `hypot`, `exp`, natural
+`log` and `ln`, `log10`, trigonometric functions and `int` (truncate
+toward zero). Use `clamp(x,a,b)` for clipping between unordered bounds.
+Keep behavioral `LIMIT` separate from stochastic SPICE parameter calls.
+
+Declare `.func name(a,b) {expression}` globally, in an included model
+library or inside a [subcircuit](hierarchy.md#names-and-scope). Calls can
+precede declarations. Arguments evaluate once in the caller. The body
+sees its own arguments first, then the parameters and functions of the
+defining instance. A global function always sees global bindings.
+Function names are case insensitive. Local helpers can shadow outer
+functions. Conditional and distribution names are reserved. Duplicate
+arguments, wrong arity, missing free names and recursive calls are errors.
+These functions run during binding. Use [behavioral sources](#behavioral-sources)
+for voltage-dependent laws.
 
 Numbered model cards inside a subcircuit form a geometry family for
 each instance. Mirch resolves their values using the instance parameters
 and checks exact names and families at each scope, starting locally.
 A dot in a declared model name is part of that name.
 
-A library can define an unused parameter with a distribution function
-such as `AGAUSS` or `UNIF`. Mirch checks the syntax and defers evaluation
-until the parameter is read. Reading it in a deterministic experiment
-raises `E_STOCHASTIC`. Mirch never draws a sample or substitutes a mean.
+### Statistical parameters
+
+An active distribution call requires an explicit `--seed N` (an unsigned
+64-bit decimal integer, including zero). Without one the diagnostic is
+`E_STOCHASTIC`. Mirch checks the syntax of unused distribution parameters
+and defers sampling until the first read. An inactive expression arm
+consumes no sample. Calling a function with zero variation still requires
+a seed.
+
+```sh
+out/mirch --seed 17 --record - <<'CIR'
+.param sheet=gauss(1000,.06,3)
+.subckt element p
+.param r=agauss(sheet,5,1)
+R1 p 0 {r}
+.ends
+Vleft a 0 1
+Vright b 0 1
+XA a element
+XB b element
+.op
+.measure left i(Vleft)
+.measure right i(Vright)
+CIR
+```
+
+Each resistor sees the same lot value (mean 1000 Ω, standard deviation
+20 Ω) plus its own 5 Ω standard deviation mismatch. The difference in
+resistances therefore has standard deviation √2 × 5 Ω. One sample is
+held across a solve, including every point of a sweep.
+
+| Call | Sample with nominal value m |
+|---|---|
+| `agauss(m,a,k)` | m + (a/k) Z |
+| `gauss(m,r,k)` | m + (m r/k) Z |
+| `aunif(m,a)` | m + a U |
+| `unif(m,r)` | m + m r U |
+| `limit(m,a)` | m − a or m + a, with equal probability |
+
+Z is standard normal and U uniform between −1 and 1. Use nonnegative
+absolute variations a, fractional variations r, and positive sigma counts
+k. Three-argument `limit` is rejected. Use a deterministic clamp for
+saturation. Other recognized distributions such as `bif` are unsupported.
+
+A named parameter captures its draw once. Local parameters, formal defaults
+and X assignments use the instance path. Direct calls in model or device
+fields belong to that named card. Native names ignore case. A checked
+model import also uses the library path to distinguish independent libraries.
+Changing names or moving an imported library can change its sample.
+Synchronized `.parallel` copies and device multiplicity share a sample.
+Use separate X calls for independent mismatch.
+
+The key combines the seed, scope, definition kind and name, then counts
+active calls within that definition. Unrelated parameters and evaluation
+order across definitions do not affect it. Changing the active calls
+within one expression can change subsequent draws there. The generator
+uses 64-bit mixing and Box–Muller normal variates. Preserve the executable,
+inputs and seed for replay. Other simulators use different sequences.
 
 Read standard input with `out/mirch -`. Includes from this stream must
 be absolute. An included file can itself use paths relative to its own
@@ -530,6 +828,15 @@ snapshot. [Session semantics](stream.md) cover escaping and invalidation.
   lines, traces and sensitivity analysis. It keeps the ordinary voltage and
   point measurements. The selected method is `sdirk2-charge`.
 - `sensitivity` returns [local derivatives](../bench/gradients/README.md).
+  For a shared top-level `.param`, use `sensitivity --wrt NAME`. This
+  follows the override through the whole native deck. Read
+  [the stencil limits](../tests/gradients/shared.md) before sizing near a
+  bin cut or a moving event.
+  Use `--wrt M1.w` or `--wrt R1.r` for one resolved field. Available
+  compact geometry is included by default. Check `refused_geometry` in
+  JSON for omitted fields or use `--compact-geometry` to require them.
+  `--no-compact-geometry` skips compact dimensions. For transient
+  `max` and `min`, refine the time grid around a unique interior winner.
   `compare` evaluates [constraints and tradeoffs](../bench/decision/README.md).
   The [evidence index](evidence.md) links to noise, skew, fault, tolerance
   and disturbance analyses with their own input restrictions.
@@ -598,6 +905,14 @@ temperature TNOM. The full ordinary card defaults to
 temperature with e.g. `.temp 125`. Both temperatures are in °C. EG is the
 activation energy in eV. The default operating temperature is 27 °C.
 
+For a junction with storage, series loss or breakdown, try
+`.model catch d (is=1p rs=2 cjo=5p vj=.7 m=.33 fc=.5 tt=3n bv=30 ibv=1m)`.
+Probe `i(D1)` for total terminal current including displacement and
+`v(@D1[vj])` for the voltage across its intrinsic junction. These cards use
+a [separate junction equation](../tests/diode/README.md#stored-charge-and-breakdown).
+Start charged devices from DC or prebias. An explicit `rth` selects a
+different self-heating law with constant `cj0`, incompatible with these fields.
+
 Add `rth` in K/W to a diode model or resistor instance to enable
 self-heating. For a [thermistor](physics-ir.md#self-heating-resistors)
 try `Rntc in 0 10k rth=1k cth=1m beta=3950`. A
@@ -639,11 +954,61 @@ Use explicit instances and choose one startup procedure. Combining
 Inspect the requested voltages with `--inspect`, `--record` or
 `stats.nodeset`. The solved voltages are available through measurements.
 
-Transient `init=op` starts at the operating point. With `init=given`,
+## Transient steps and initial state
+
+Both native and `--legacy` decks accept
+`.tran TSTEP TSTOP [TSTART [TMAX]] [UIC]`. All times are in seconds.
+For example, `.tran 10n 5u 1u 2n` starts integration at zero, saves from
+1 µs through 5 µs and limits adaptive steps to 2 ns. Without TMAX the
+limit is `min(TSTEP, (TSTOP - TSTART)/50)`. TSTEP and TMAX must be
+positive, and `0 <= TSTART < TSTOP`. The trace records accepted samples
+on their actual time grid. An explicit `--trace-window` replaces the
+default trace window. Measurements must lie inside the saved interval.
+Inspect `tstep`, `tstart`, `stop` and `maxstep` with `--inspect`.
+
+Transient `init=op` starts at the operating point. If internal level-1
+MOS stack nodes in strict cutoff have undetermined voltages, Mirch assumes
+[zero initial net charge](../tests/stack_start/README.md) on those
+nodes. It solves the coupled capacitance equations and reports the
+assumption and initial voltages in `stats.stack_start`. This adds no
+leakage. A resistive load on the output is allowed. The free node itself
+must have no DC loads and cannot drive another gate. Use prebias to test
+a different charge history. With `init=given`,
 C and L use their stated initial voltage and current, defaulting to zero.
 The initial solve imposes these constraints, including consistency around
-capacitor loops. Explicit ICs require this mode. Use a DC or prebias
-start for models with internal charge.
+capacitor loops. Device `ic=` fields require `init=given` or UIC.
+Use a DC or prebias start for models with internal charge.
+
+```text
+Vrail vdd 0 1
+Rleak out 0 1k
+Chold vdd out 1n
+.ic v(out)=.9
+.tran 10n 5u
+.measure start v(out) at=0
+.measure sample v(out) at=1u
+```
+
+With `.ic`, Mirch clamps the named nodes for the DC solve. At time zero
+it releases those clamps, holds the solved capacitor voltages and
+inductor currents, then solves for the remaining voltages and currents.
+The sample at zero reads the released circuit. The preceding clamp
+currents are in `stats.ic.clamps[].amps_to_ground`. This works for explicit
+storage and level 1 MOS gate capacitors. For inaccessible internal charge
+use a finite `.prebias` ramp. Instant release does not support delay
+lines, discrete switches, `.parallel`, sensitivity or a simultaneous
+`.prebias` card.
+
+**UIC changes the stored charge.** In this [hold circuit](../tests/native_tran/README.md)
+the output starts at 0.9 V. Append `UIC` and it starts at **1.9 V**.
+With UIC or `init=given`, Mirch skips DC and uses `.ic` to assign each
+explicit capacitor's first terminal voltage minus its second. Unspecified
+terminal voltages start at zero for this calculation. The capacitor
+therefore holds −0.9 V when the 1 V source sets its first terminal.
+Use `.ic v(vdd)=1 v(out)=.9` to specify both. Give each non-ground
+node once. Under UIC, each named node needs an explicit capacitor,
+and supplying both `.ic` and device `ic=` for the same capacitor is an
+error.
 
 You can edit the starting voltage or current in a native transient with
 `init=given`. Set `Cstore.ic=1.6` for +1.6 V from its first terminal to
@@ -678,10 +1043,23 @@ source, observation and integral uses the original time axis. Inspect
 `stats.prebias.clamps[].amps_to_ground` for the signed initial currents.
 See [limits and checks](../tests/prebias/README.md).
 
-For [projected charge BDF](../tests/bdf/README.md), add `method=bdf` to
-`.tran` or append `tran.method=bdf` when running an existing deck.
-`method=auto` is the default. BDF uses the general transient circuit
-and rejects incompatible solver options.
+The default `method=auto` tries structural solvers first. For ordinary
+numerical integration it selects [projected charge BDF](../tests/bdf/README.md)
+on eligible driven CMOS arrays (at least 64 transistors of one model
+level) and otherwise retains SDIRK2.
+Use `--explain` or inspect `stats.method` and `stats.dispatch` on a
+direct integration. Pin `method=sdirk2`, `method=bdf` or `method=trap` in
+`.tran`, or append e.g. `tran.method=trap` to an existing run. Trapezoidal
+integration can reduce damping in resonators. Check for numerical ringing.
+These choices bypass structural shortcuts and reject incompatible options.
+`--generic` skips shortcuts while still allowing automatic integration
+method selection. Use `--profile` to time the general path.
+
+For [periodic steady state](shooting.md), run a transient experiment
+with `mirch pss`. Give the drive period or select a rising crossing to
+solve a free oscillator's period. For example,
+`out/mirch pss examples/pss/pwm.cir --period 2u --probe out` reports
+the periodic ripple and mean.
 
 For the adaptive solver,
 `maxstep` caps the interval in seconds, `maxsteps` caps accepted steps
@@ -689,6 +1067,32 @@ For the adaptive solver,
 The branch current allowance in A is 0.001 times the voltage allowance.
 These controls guide local error. Check a critical measurement by
 refining both step size and tolerance. Analytical paths have no time grid.
+
+### SPICE options
+
+```text
+.options reltol=1e-5 vntol=1u abstol=1p method=gear
+```
+
+`.option` and `.options` accept one or more assignments. For transients
+`reltol` sets `rtol`, and `method` selects the same method as on `.tran`.
+`gear` selects Mirch's projected charge BDF. This selects a method
+family, with Mirch's own error control and order choices.
+
+Use `vntol` in volts and `abstol` in amps. The solver uses one scale
+with a current allowance of 0.001 A per volt. It sets `atol` in volts
+to the smaller of `vntol` and `1000 * abstol`, using whichever was given
+if only one was supplied. The example gives 1 nV and 1 pA. Read the
+effective values with `--inspect`. Set each control in one place in
+the deck. Command-line `tran.rtol`, `tran.atol` and `tran.method` still
+override deck settings.
+
+`temp` is an alias for `.temp` in °C. `tnom` supplies the default model
+reference temperature in °C for diodes, bipolar transistors, JFETs,
+EKV and BSIM4. A model's own `tnom` wins. A nondefault global `tnom`
+is unsupported on level 1 MOS and OSDI cards. Unknown options and
+`gmin` are errors. Where leakage matters, specify the physical current
+path and its value on the intended terminals.
 
 ## Interpreting a result
 

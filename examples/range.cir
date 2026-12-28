@@ -1,0 +1,19 @@
+* Two copies of a selectable 1 V / 2 V measurement front end.
+* Range straps are fixed on each board. Both converters see a 1 V step.
+.subckt front_end input adc divide=0
+.if (divide)
+Rtop input adc 2k
+Rbottom adc 0 2k
+.else
+Rtop input adc 500
+.endif
+Cfilter adc 0 1n ic=0
+.ends
+
+Vstep in 0 1
+Xlow in low front_end
+Xhigh in high front_end divide=1
+.tran init=given to=10u
+.measure low_at_1u v(low) at=1u
+.measure high_at_1u v(high) at=1u
+.measure source_at_1u i(Vstep) at=1u

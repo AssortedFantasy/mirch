@@ -1,0 +1,20 @@
+// Synthetic input protection diode at fixed temperature. Valid only near
+// the test voltages. No breakdown, series resistance or thermal feedback.
+`include "disciplines.vams"
+
+module rail_clamp(a, k);
+    inout a, k;
+    electrical a, k;
+    (* type = "instance" *) parameter real area = 1.0 from (0.0:inf);
+    parameter real isat = 1e-15 from (0.0:inf);
+    parameter real slope = 0.026 from (0.0:inf);
+    parameter real cj = 0.0 from [0.0:inf);
+    parameter real transit = 0.0 from [0.0:inf);
+
+    real forward;
+    analog begin
+        forward = area * isat * (exp(V(a, k) / slope) - 1.0);
+        I(a, k) <+ forward;
+        I(a, k) <+ ddt(area * cj * V(a, k) + transit * forward);
+    end
+endmodule

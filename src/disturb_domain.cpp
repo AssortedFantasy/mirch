@@ -208,9 +208,10 @@ Projection localize(Circuit& c, bool generic) {
     bool physics = false;
     for (auto& d : c.devices) {
         for (int& p : d.pin) remap(p);
-        if (d.physics && !d.physics->extra_pins.empty()) {
+        if (d.physics && (!d.physics->extra_pins.empty() || !d.physics->current_inputs.empty())) {
             d.physics = std::make_shared<PhysicsDeviceData>(*d.physics);
             for (int& p : d.physics->extra_pins) remap(p);
+            for (auto& entry : d.physics->current_inputs) remap(entry.second);
         }
         remap(d.branch);
         remap(d.control);

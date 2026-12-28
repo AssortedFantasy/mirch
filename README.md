@@ -6,9 +6,11 @@
 
 Mirch is an experimental circuit and DAE simulator written from scratch in C++20. It is built for scripts, parameter sweeps, and automated CAD loops that edit circuits repeatedly and need structured, machine-readable results—separating a solved circuit that missed its spec from an unresolved event or a failed solve.
 
-- **Analyses:** DC operating point, small-signal AC, adaptive charge-conserving transient, multiport S-parameters, stationary noise, harmonic balance, and compensated DC/AC adjoint sensitivities.
+- **Analyses:** Nested DC sweeps, AC grids, charge-conserving transients, multiport S-parameters, noise, harmonic balance, [feedback stability](bench/stb/README.md), [shooting PSS and PAC](docs/shooting.md), and DC, AC and transient sensitivities.
 - **Structural shortcuts:** Exploits periodic LTI jumps, repeated cascades, decoupled regions, and incremental session reuse when preconditions hold; falls back to full charge-based integration when they don't.
 - **Two frontends, one engine:** Familiar [SPICE netlists](docs/native.md) built for [streamed JSON edits](docs/stream.md) without an embedded control-script interpreter, plus [`.mi`](docs/language.md), a typed circuit format with checked physical units and named experiments.
+
+Bring a [local process library](docs/pdk.md) or [reuse named model cards](docs/language.md#reuse-model-cards) from a file that also contains subcircuits. The checked reader keeps each wrapper’s definitions private. Add `strict` to require a model-only file.
 
 ## Build and run
 

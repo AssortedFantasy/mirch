@@ -20,7 +20,11 @@ inline void validate_temperature(const Circuit& c, double celsius, const string&
             throw Error("E_MODEL", label + " " + d.origin + " " + d.name + " supports only 27 C");
         bool ntc = d.physics && d.physics->model == &thermal_resistor_model() &&
                    d.physics->params.at(d.physics->model->find_param("beta")) > 0;
-        thermal |= d.kind == Kind::D || d.kind == Kind::NPN || d.kind == Kind::PNP ||
+        if ((d.kind == Kind::R || d.kind == Kind::C) && d.model.basic_card) {
+            const auto& p = d.model.basic().passive;
+            thermal |= p.polynomial || p.exponential || (d.kind == Kind::R && p.dtemp);
+        }
+        thermal |= d.kind == Kind::OSDI || d.kind == Kind::D || d.kind == Kind::NPN || d.kind == Kind::PNP ||
                    (d.kind == Kind::Physics && ((d.model.physics_model && !continuous_switch(d)) || ntc ||
                     (d.physics && d.physics->reads_temperature))) ||
                    (mos && (d.model.level == 2 || d.model.level == 54 || d.model.uses_osdi()));

@@ -45,6 +45,11 @@ void Feedback::locate_controls() {
         if (sensed.empty()) sensed.resize(c.size());
         sensed[d.control] = true;
     }
+    for (const auto& d : c.devices) if (d.physics)
+        for (auto entry : d.physics->current_inputs) {
+            if (sensed.empty()) sensed.resize(c.size());
+            sensed[entry.second] = true;
+        }
     int vertices = sensed.empty() ? c.nodes : c.size();
     vector<vector<int>> adj(vertices), back(vertices);
     vector<int> stack, order(vertices);
@@ -105,6 +110,12 @@ void Feedback::locate_controls() {
             if (d.model.level != 1 && d.model.level != 2) { edge(p,v); edge(u,v); }
             break;
         }
+#ifdef MIRCH_OSDI
+        case Kind::OSDI:
+            for (int a : d.osdi_binding->pins)
+                for (int b : d.osdi_binding->pins) edge(a,b);
+            break;
+#endif
         case Kind::Physics: {
             if (d.physics && d.physics->model) {
                 const auto& props = physics_model_props(*d.physics->model);

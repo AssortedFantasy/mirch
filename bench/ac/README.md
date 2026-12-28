@@ -5,7 +5,9 @@ compensation, a current mirror and resistive feedback. The DC output is
 about 800 mV. An AC input of 1 V gives a low-frequency output of 1.998 V.
 Do all 451 frequencies from 1 Hz to 1 GHz need their own bias solve?
 
-[Pick the frequencies in the caller](../../docs/stream.md#sweep-a-frequency).
+Request [one grid or adaptive spot frequencies](../../docs/stream.md#sweep-a-frequency).
+For example, `out/mirch run bench/ac/amplifier.cir --ac dec 50 1 1G`
+uses one request for all 451 points.
 In a frozen binding Mirch can keep the operating-point derivatives and
 reuse a matrix pattern, while refreshing the reactive coefficients and
 checking each linear solve. Changing the load, bias, model, experiment or
@@ -34,15 +36,51 @@ error or out-of-budget observation fails the run. The optional new JSONL
 file contains each observation, child resource usage and executable hashes.
 
 Mirch uses one stream per script. The fresh-binding control names the deck
-on every row without `--reuse`. The other Mirch runs use `--reuse` with
-`f=...` and a frozen snapshot per circuit. ngspice runs once per circuit
+on every row without `--reuse`. The scalar reuse and optional baseline
+runs use `--reuse` with `f=...` and a frozen snapshot per circuit.
+The grid run sends one row per circuit. It requires exactly one bias
+linearization each time. ngspice runs once per circuit
 with `.ac dec 50 1 1G` and writes 17-digit magnitude and phase. The topology
 script sweeps the original design, adds a 12 Ω series connection to a 4 pF
 pad, then sweeps the original again. At 10 MHz the magnitude moves from
 1.92547 V to 2.01946 V and back. The driver requires a change over 10 mV
 and checks every restored point.
 
-## Measured results
+## One request for all 451 frequencies
+
+With DC bias reuse in the scalar stream, the remaining question is how
+much time a regular grid saves in the host and solver. Seven alternating
+trials with warm files on Linux, Python 3.12.3, GCC 13.3, `-O3 -g`,
+mixed model build. The baseline was `47fcc29`. The grid and scalar
+controls used the first grid implementation. For the test command above, substitute
+`--mirch out/mirch --runs 7` and supply the baseline executable.
+Values are median full-script milliseconds, with ranges for the 451-point
+case and peak child memory including the inherited Python footprint.
+
+| Engine | Cold | 451 points | 451 range | 451 work | Edit and undo | Peak KiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline scalar reuse | 23.87 | 33.29 | 31.30–37.36 | 10.91 | 54.68 | 13,056 |
+| Fresh binding | 23.15 | 109.58 | 105.11–116.66 | 87.67 | 289.91 | 13,056 |
+| Scalar reuse | 23.52 | 37.21 | 33.02–39.79 | 12.66 | 59.01 | 13,056 |
+| Native grid | 23.63 | 31.91 | 29.58–33.84 | 8.96 | 47.54 | 12,800 |
+| ngspice 47 | 26.96 | 29.04 | 27.18–37.67 | 7.27 | 46.94 | 13,312 |
+
+No failures. The grid performed 11 Newton iterations for all 451 points,
+the same as scalar reuse. Both solved 451 frequency systems. The grid
+saved 5.3 ms against scalar reuse on this build. The baseline scalar
+and ngspice wall ranges overlap the grid results. There is little room
+to infer a general speed ranking from these short, concurrent runs.
+
+The grid differed from ngspice by at most 3.45e−13 V and 2.96e−11°
+on the three circuits. The load edit moved the 10 MHz phase from
+−19.075° to −20.488° and undo restored every sample exactly.
+These engines share related compact model code. The independent
+[analytical tests](../../tests/ac_band/check.py) check a saturated MOS
+stage against `−gm R / (1+jωRC)` and put an undamped LC tank exactly
+on a grid point. At resonance an ideal current drive has no finite voltage
+solution. The expected result is a failed point with its valid prefix.
+
+## Earlier scalar reuse experiment
 
 Nine alternating trials with warm files, Python 3.12.3, GCC 13.3,
 `-O3 -g0 -std=c++20`, mixed model build, BSIM4 4.8.3. Mirch solver

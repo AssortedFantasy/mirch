@@ -1,6 +1,8 @@
+#include "junction_diode.hpp"
 #include "vswitch.hpp"
 #include "analysis.hpp"
 #include "level1_bias.hpp"
+#include "stack_charge.hpp"
 #include "stamp.hpp"
 #include "magnetics.hpp"
 #include "storage.hpp"
@@ -77,7 +79,7 @@ public:
 double slope(const Source& src) {
     auto& a = src.args;
     if (src.wave == Wave::Sin) return src.sin_slope();
-    if (src.wave == Wave::Pulse && a[2] == 0) return (a[1]-a[0])/a[3];
+    if (src.wave == Wave::Pulse && a.size() == 7 && a[2] == 0) return (a[1]-a[0])/a[3];
     if (src.wave == Wave::PWL && a.size() >= 4 && a[0] == 0) return (a[3]-a[1])/(a[2]-a[0]);
     return 0;
 }
@@ -86,6 +88,15 @@ double diode_step(const Device& d, double v) {
     double ideality = d.model.diode().n;
     return std::max(0.1*ideality, 0.6*ideality-v);
 }
+
+// Across a sweep only the independent drives change. Reassemble every
+// physical Jacobian. Linear checks its pattern and coefficients before
+// reusing a factor, and checks the original residual for every RHS.
+struct DCWorkspace {
+    Vec previous;
+    NodalLinear linear;
+    std::unique_ptr<CompiledPlan> plan;
+};
 
 // For init=given, V sources fix relative voltages AND relative slopes.
 // Contract each source tree for the purpose of computing slopes. On that
@@ -98,6 +109,7 @@ struct Problem {
     bool given;
     int n;
     Vec seed;
+    DCWorkspace* workspace = nullptr;
     const Vec* anchor = nullptr; // only during a temporary sweep retry
     DCNodes* refined = nullptr;
     bool wide_result = false;
@@ -112,7 +124,14 @@ struct Problem {
     };
     vector<Capacitor> dynamic;
 
+    // A valid event projection can leave the same tiny algebraic
+    // displacement at both stages, no matter how far h shrinks. Reuse
+    // the guarded bias polish before publishing the departing state.
+    bool event = false;
     Problem(const Circuit& c, bool given, const Vec* rates = nullptr) : c(c), given(given), n(c.size()), seed(n) {
+        event = rates && std::any_of(c.devices.begin(), c.devices.end(), [](const Device& d) {
+            return d.physics && d.physics->guarded;
+        });
         Forest network(c,given);
         vector<const Device*> caps;
         for (auto& d : c.devices) {
@@ -175,6 +194,10 @@ struct Problem {
                     throw Error("E_IC", d.origin + " " + d.name +
                                 " has internal charge without explicit initial data. Use a DC or prebias start.");
                 break;
+            case Kind::OSDI:
+                if (given) throw Error("E_IC",d.name + " requires DC or prebias initialization.");
+                nonlinear = true;
+                break;
             case Kind::Physics:
                 if (capacitor_device(d)) {
                     if (given) caps.push_back(&d);
@@ -183,7 +206,7 @@ struct Problem {
                 if (d.physics && d.physics->model) {
                     const auto& props = physics_model_props(*d.physics->model);
                     if (!props.is_linear) nonlinear = true;
-                    if (given && props.has_charge)
+                    if (given && props.has_charge && (!junction_diode(d) || junction_storage(d)))
                         throw Error("E_IC", d.origin + " " + d.name +
                                     " has internal charge without explicit initial data. Use a DC or prebias start.");
                     if (!given && d.physics->model->id == "sat_inductor" && d.physics->params[2] == 0.0)
@@ -366,12 +389,22 @@ void check_ground(const Circuit& c, bool given) {
                 for (int i = 0; i < d.osdi_count; ++i) connect(d.pin[0], d.osdi_start+i);
 #endif
             }
+#ifdef MIRCH_OSDI
+        } else if (d.kind == Kind::OSDI) {
+            // A descriptor can refer to implicit ground. The Jacobian
+            // solve, not this structural precheck, determines its rank.
+            for (int p : d.osdi_binding->pins) connect(p,-1);
+            for (int j = 0; j < d.osdi_count; ++j) connect(d.osdi_start+j,-1);
+#endif
         } else if (d.kind == Kind::Physics && d.physics && d.physics->model) {
             const auto& m = *d.physics->model;
             if (int sink = thermal_sink_pin(d); sink >= 0) {
                 // Heat can leave through Rth, but charge cannot.
                 if (m.id != "thermal_case") connect(d.pin[0], d.pin[1]);
                 connect(d.physics_start, d.pin[sink]);
+            } else if (junction_diode(d)) {
+                connect(d.pin[0],d.pin[1]);
+                connect(d.physics_start,-1); // local difference, independent of common mode
             } else if (capacitor_device(d)) {
                 if (given) connect(d.pin[0], d.pin[1]);
             } else if (d.physics->behavior && d.branch >= 0) {
@@ -542,7 +575,9 @@ bool affine_channel(const Device& d, const Vec& x, const Vec& dx) {
 
 void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose) {
     System s;
-    NodalLinear linear;
+    std::optional<DCWorkspace> local;
+    auto& work = p.workspace && !shunt ? *p.workspace : local.emplace();
+    auto& linear = work.linear;
     if (!p.diodes.empty() || !p.physics_devs.empty()) linear.prepare(p.c);
     std::unique_ptr<DCBalance> dc;
     if (!p.given && !shunt) {
@@ -558,8 +593,11 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
     Vec before_polish;
     int balanced = 0;
     const bool direct = (use_compiled_plan(p.c) && shunt == 0 && !p.given && p.inductors.empty() && p.dynamic.empty());
-    std::unique_ptr<CompiledPlan> plan;
-    if (direct) plan = std::make_unique<CompiledPlan>(p.c);
+    auto& plan = work.plan;
+    if (direct) {
+        if (plan) plan->refresh_drives();
+        else plan = std::make_unique<CompiledPlan>(p.c);
+    }
     auto* wide = p.refined;
     if (wide) wide->v.clear();
     constexpr int max_iterations = 100;
@@ -570,7 +608,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
         const bool packed = direct && !(wide && !wide->v.empty());
         if (packed) {
             if (dc) dc->begin();
-            plan->evaluate_direct(x, 0, 0, s, &scale, false, dc.get());
+            plan->evaluate_direct(x, 0, 0, s, &scale, false, dc.get(), linear.needs_stamps());
             if (dc) dc->finish(s);
         } else p.evaluate(x, s, shunt, scale, dc.get());
         auto residual = worst(p, x, s, scale);
@@ -648,7 +686,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
             return;
         }
         if (small && residual.scaled <= 1 && iteration) {
-            if (p.given || shunt || !p.nonlinear || p.c.opt.analysis != Analysis::Tran ||
+            if ((p.given && !p.event) || shunt || !p.nonlinear || p.c.opt.analysis != Analysis::Tran ||
                 iteration+1 == max_iterations || (wide && !wide->v.empty()) || !rest.empty())
                 return;
             bool control_moves = std::any_of(p.c.devices.begin(),p.c.devices.end(),[&](const Device& d) {
@@ -656,7 +694,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
                 return (d.kind == Kind::G || d.kind == Kind::E) &&
                        get(dx,d.pin[2]) != get(dx,d.pin[3]);
             });
-            if (!control_moves) return;
+            if (!control_moves && !p.event) return;
             before_polish = x;
         }
         // The iteration cap still checks the endpoint residual, but it
@@ -765,8 +803,9 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
 // gm=0 and gds>0. Off channels have zero derivatives. If every unknown is
 // reached through such conductances from a prescribed voltage, the reduced
 // Jacobian is a grounded resistive Laplacian and hence nonsingular.
-// Only a measurement-only solve can discard free voltage coordinates.
-bool rails(const Circuit& c, Vec& x, vector<int>* floating) {
+// A measured OP leaves free coordinates undetermined. A transient can
+// instead close their initial charge equations after proving strict cutoff.
+bool rails(const Circuit& c, Vec& x, vector<int>* floating, Stats* startup = nullptr) {
     struct Link { const Device* d; int next; };
     vector<Link> links;
     vector<int> head(c.nodes+1, -1), queue;
@@ -822,7 +861,7 @@ bool rails(const Circuit& c, Vec& x, vector<int>* floating) {
     }
     vector<int> free;
     if (int(queue.size()) != c.nodes+1) {
-        if (!floating) return false;
+        if (!floating && !startup) return false;
         // Two off nMOS channels in series can leave a whole interval of
         // valid stack voltages. Test a witness at the highest known rail
         // (lowest for pMOS). Require strict cutoff at every incident
@@ -854,6 +893,7 @@ bool rails(const Circuit& c, Vec& x, vector<int>* floating) {
     System s;
     stamp(c, x, 0, s);
     if (!std::all_of(s.f.begin(), s.f.end(), [](double v){ return v == 0; })) return false;
+    if (startup && !free.empty()) neutral_stack_start(c,x,free,s,*startup);
     if (floating) *floating = std::move(free);
     return true;
 }
@@ -996,6 +1036,56 @@ bool source_seed(const Problem& p, Vec& x, Stats& stats) {
     return false;
 }
 
+// Zero excitation can leave an entire MOS circuit in cutoff. Start it
+// with a temporary conductance, then ramp every independent voltage and
+// current source together. Retain the voltage change penalty g*(x-x_old)
+// only on intermediate steps. This is pseudo-transient continuation, not
+// a time-domain estimate. Accept only the original, undamped problem.
+bool supply_seed(const Problem& p, Vec& x, Stats& stats) {
+    if (p.given) return false;
+    Circuit ramp = p.c;
+    vector<std::pair<size_t,double>> drives;
+    for (size_t i=0; i<ramp.devices.size(); ++i) {
+        auto& d = ramp.devices[i];
+        if (d.kind != Kind::V && d.kind != Kind::I) continue;
+        double level = d.source.at(0,d.value);
+        if (level) drives.emplace_back(i,level);
+        d.source = {};
+        d.value = 0;
+    }
+    if (drives.empty()) return false;
+    Vec previous(p.n);
+    History history;
+    double fraction = 0, step = .125;
+    for (int k=0; k<32; ++k) {
+        double next = std::min(1.,fraction+step);
+        Vec trial = previous;
+        try {
+            ++stats.dc_supply_steps;
+            if (next==1) {
+                attempt(p,trial,stats,history,"supply-release",0,false);
+                x.swap(trial);
+                return true;
+            }
+            for (auto [index,level] : drives) ramp.devices[index].value = next*level;
+            Problem moving(ramp,false);
+            moving.anchor = &previous;
+            ++stats.dc_relaxations;
+            double decay = (1-next)*(1-next);
+            attempt(moving,trial,stats,history,"supply-ramp",1e-3*decay*decay,false);
+        } catch (const Error& e) {
+            if (!retryable(e)) throw;
+            step *= .5;
+            if (step < 1e-6) break;
+            continue;
+        }
+        previous.swap(trial);
+        fraction = next;
+        step *= 1.5;
+    }
+    return false;
+}
+
 // Guide only the preliminary Newton solve. A 1 S pull toward each
 // requested voltage also works when an ideal source fixes that voltage
 // elsewhere. No extra branch unknown survives, even for compact models
@@ -1061,10 +1151,51 @@ bool relax_bias(const Problem& p, const Vec& previous, Vec& x, Stats& stats, His
     return false;
 }
 
+// For a loaded gate the ordinary DC solve may determine every coordinate
+// except the off stack. Remove only those singular directions by fixing
+// their trial voltages. The auxiliary OP is never the transient start.
+bool loaded_stack(const Problem& p, Vec& x, Stats& stats) {
+    const auto& c=p.c;
+    if (!c.nodeset.empty()) return false;
+    auto free=stack_candidates(c,x);
+    if (free.empty()) return false;
+    Circuit proof=c;
+    for (int i : free) {
+        auto& hold=proof.devices.emplace_back();
+        hold.kind=Kind::V;
+        hold.name="cutoff("+c.names[i]+")";
+        hold.pin[0]=i;
+        hold.value=x[i];
+        hold.branch=proof.size();
+        proof.names.push_back("i("+hold.name+")");
+    }
+    Vec trial;
+    try {
+        trial=op(proof,stats);
+    } catch (const Error& e) {
+        if (!retryable(e)) throw;
+        return false;
+    }
+    trial.resize(c.size());
+    if (outside_cutoff(c,trial,free)) return false;
+    // No clamp can be carrying the DC load. Require the actual branch
+    // equations and KCL including all supply currents to pass on removal.
+    System s;
+    Vec currents;
+    stamp(c,trial,0,s,&currents);
+    if (worst(p,trial,s,currents).scaled>1) return false;
+    neutral_stack_start(c,trial,free,s,stats);
+    if (p.refined) p.refined->v.clear();
+    x.swap(trial);
+    return true;
+}
+
 Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = nullptr,
           DCNodes* refined = nullptr, const Vec* rates = nullptr, bool measured = false,
-          const Vec* previous = nullptr) {
+          DCWorkspace* workspace = nullptr, bool startup = false) {
     Problem p(c, given, rates);
+    p.workspace = workspace;
+    const Vec* previous = workspace && !workspace->previous.empty() ? &workspace->previous : nullptr;
     // Refinement requires every device to consume the extra voltage bits.
     // Temporary shunt stages only provide a guess for the next solve.
     // A final wide result needs a consumer that retains the extra bits.
@@ -1100,7 +1231,8 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
     }
     Vec x = p.seed;
     if (!given && p.nonlinear) {
-        if (c.nodeset.empty() && rails(c, x, measured ? &stats.dc_floating : nullptr)) return x;
+        if (c.nodeset.empty() && rails(c, x, measured ? &stats.dc_floating : nullptr,
+                                       startup ? &stats : nullptr)) return x;
         x = p.seed;
     }
     check_ground(c, given);
@@ -1114,7 +1246,9 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
         try {
             continuation(p,x,stats,last_unshunted);
         } catch (const Error& e) {
-            if (!retryable(e) || !source_seed(p,x,stats)) throw;
+            if (!retryable(e)) throw;
+            if (startup && e.code == "E_SINGULAR" && loaded_stack(p,x,stats)) return x;
+            if (!source_seed(p,x,stats) && (e.code == "E_SINGULAR" || !supply_seed(p,x,stats))) throw;
         }
     }
     if (rates && refined && !refined->v.empty()) {
@@ -1183,7 +1317,7 @@ Vec op_refined(const Circuit& c, Stats& stats, DCNodes& wide) {
 
 Vec transient_bias(const Circuit& c, Stats& stats) {
     DCNodes wide;
-    Vec x = op_refined(c,stats,wide);
+    Vec x = solve(c,stats,false,nullptr,&wide,nullptr,false,nullptr,true);
     if (wide.v.empty()) return x;
     // Newton met the original DC limits on the wide voltages. The
     // integrator starts from their binary64 projections. Re-evaluate
@@ -1227,17 +1361,16 @@ Results measure_bias(const Circuit& c, Stats& stats, const Vec& x, const DCNodes
     return out;
 }
 
-static Results measure_point(const Circuit& c, Stats& stats, Vec* previous) {
+static Results measure_point(const Circuit& c, Stats& stats, DCWorkspace* workspace) {
     DCNodes wide;
     stats.method = "op";
     stats.dc_floating.clear();
-    Vec x = solve(c,stats,false,nullptr,&wide,nullptr,true,
-                  previous && !previous->empty() ? previous : nullptr);
+    Vec x = solve(c,stats,false,nullptr,&wide,nullptr,true,workspace);
     auto out = measure_bias(c,stats,x,wide);
-    if (previous) {
+    if (workspace) {
         // The witness used for a free coordinate is never a bias seed.
-        if (stats.dc_floating.empty()) *previous = std::move(x);
-        else previous->clear();
+        if (stats.dc_floating.empty()) workspace->previous = std::move(x);
+        else workspace->previous.clear();
     }
     return out;
 }
@@ -1251,28 +1384,49 @@ DCSeries dc_sweep(const Circuit& circuit, Stats& stats) {
     // solve or a later stream request cannot observe the last drive.
     Circuit c = dc_network(circuit);
     c.opt.analysis = Analysis::Op;
-    auto& drive = c.devices.at(c.sweep.device);
+    const auto& grid = c.sweep;
+    auto& drive = c.devices.at(grid.inner.device);
+    auto* outer = grid.outer.count ? &c.devices.at(grid.outer.device) : nullptr;
     DCSeries series;
+    series.points.reserve(grid.size());
     size_t stored = 0;
-    Vec previous;
-    for (int i=0; i<c.sweep.count; ++i) {
-        drive.value = c.sweep.at(i);
-        const char* seed = !i ? "initial" : previous.empty() ? "after_cutoff" : "previous";
+    DCWorkspace workspace;
+    Vec row_start;
+    auto& previous = workspace.previous;
+    for (int i=0; i<grid.size(); ++i) {
+        const int column = i % grid.inner.count;
+        drive.value = grid.inner.at(column);
+        if (!column && outer) {
+            outer->value = grid.outer.at(i / grid.inner.count);
+            // Restart at the previous row's first bias. Carrying the end
+            // across a large flyback can select a different latch state.
+            if (grid.inner.count > 1) previous.swap(row_start);
+        }
+        // A network of ground-referenced current probes can have zero
+        // unknowns. Its empty bias is determined and was never discarded.
+        const bool discarded = previous.empty() && c.size() > 0;
+        const char* seed = !i ? "initial" : discarded ? "after_cutoff" :
+                           column ? "previous" : "previous_row";
         auto before = stats.newton, shunts = stats.dc_shunts;
         try {
-            auto results = measure_point(c,stats,&previous);
+            auto results = measure_point(c,stats,&workspace);
+            if (!column && outer && grid.inner.count > 1) row_start = previous;
             // The CLI returns a single atomic stream row. Bound storage
             // even when a large stack has many free coordinates per point.
             stored += results.size() + stats.dc_floating.size();
             if (stored > 1000000)
                 throw Error("E_RESULTS",".dc exceeds one million measurements and floating node names.");
-            series.points.push_back({drive.value,seed,stats.newton-before,stats.dc_shunts-shunts,
+            series.points.push_back({drive.value,outer ? outer->value : 0,seed,
+                                     stats.newton-before,stats.dc_shunts-shunts,
                                      stats.method,std::move(stats.dc_floating),std::move(results)});
         } catch (const Error& e) {
             std::ostringstream where;
             where.precision(17);
             where << ".dc point " << i+1 << " (" << drive.name << "=" << drive.value
-                  << (drive.kind == Kind::V ? " V" : " A") << ") " << e.what();
+                  << (drive.kind == Kind::V ? " V" : " A");
+            if (outer) where << ", " << outer->name << "=" << outer->value
+                             << (outer->kind == Kind::V ? " V" : " A");
+            where << ") " << e.what();
             series.failure.emplace(e.code,where.str(),e.dc);
             break;
         }

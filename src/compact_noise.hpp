@@ -22,7 +22,7 @@ inline vector<CurrentNoise> compact_noise(const Device& d, const Vec& bias,
     if (d.bsim) return bsim_noise(d, bias, wide, first_hz);
 #endif
 #ifdef MIRCH_OSDI
-    if (d.osdi) return osdi_noise(d, bias, wide);
+    if (d.osdi || d.osdi_binding) return osdi_noise(d, bias, wide);
 #endif
     throw Error("E_NOISE_MODEL", d.name + " missing compact model");
 }
@@ -32,7 +32,7 @@ inline string compact_noise_law(const Device& d) {
     if (d.bsim) return bsim_noise_law(d);
 #endif
 #ifdef MIRCH_OSDI
-    if (d.osdi) return osdi_noise_law(d);
+    if (d.osdi || d.osdi_binding) return osdi_noise_law(d);
 #endif
     throw Error("E_NOISE_MODEL", d.name + " missing compact model");
 }

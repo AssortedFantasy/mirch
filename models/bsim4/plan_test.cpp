@@ -52,6 +52,61 @@ Circuit devices() {
     return c;
 }
 
+void predictor(Circuit& c) {
+    c.opt.atol = 1e-6;
+    DevicePlan plan(c);
+    System a, b, ref;
+    Vec x(c.size(),.6);
+    x[73] = .8;
+    x[5] = .800001;
+    auto y = x;
+    y[0] += 5e-6; // tied D and G on M0
+    y[1] += 2e-5; // gate motion outside radius
+    y[5] = .799999; // PMOS channel reversal inside radius
+    auto body = std::ranges::find(c.devices,"M3",&Device::name);
+    check(body!=c.devices.end() && body->bsim_count>0,"expected body contacts");
+    y[body->bsim_start] += 2e-5;
+    plan.evaluate(x,0,a);
+    plan.evaluate(y,0,0,b,nullptr,nullptr,&a);
+    check(plan.bsim_predictions()==61,"voltage, private pin and reversal guards");
+    auto tangent = [&](double initial, const Entries& jac, double actual) {
+        for (auto [i,j,d] : jac) if (!i) initial += d*(y[j]-x[j]);
+        check(std::abs(initial-actual) <= 16*std::numeric_limits<double>::epsilon()*std::abs(initial),
+              "tied-pin tangent");
+    };
+    tangent(a.f[0],a.df,b.f[0]);
+    tangent(a.q[0],a.dq,b.q[0]);
+    auto physical = [&](const Vec& point) {
+        stamp(c,point,0,ref);
+        compare(b.df,ref.df,"physical G");
+        compare(b.dq,ref.dq,"physical C");
+        check(std::ranges::equal(b.f,ref.f,same) && std::ranges::equal(b.q,ref.q,same),"physical F,Q");
+    };
+    // No prediction from another prediction or an old derivative buffer.
+    plan.evaluate(y,0,0,b,nullptr,nullptr,&b);
+    physical(y);
+    plan.evaluate(x,0,0,b,nullptr,nullptr,&a);
+    physical(x);
+    check(plan.bsim_predictions()==61,"reused a stale or predicted stamp");
+    plan.evaluate(y,0,0,b,nullptr,nullptr,&b);
+    check(plan.bsim_predictions()==122,"in-place prediction");
+    plan.evaluate(y,0,b);
+    physical(y);
+    auto bad = x;
+    bad[1] = infinity;
+    try {
+        plan.evaluate(bad,0,a);
+        check(false,"accepted failed physical stamp");
+    } catch (const Error& e) {
+        check(e.code == "E_DEVICE","failed stamp diagnostic");
+    }
+    // Some workers may have completed before the error. Their new
+    // device bias must never be paired with the old physical derivatives.
+    plan.evaluate(x,0,0,b,nullptr,nullptr,&b);
+    check(plan.bsim_predictions()==122,"prediction after a failed stamp");
+    physical(x);
+}
+
 void run(const Circuit& c, const string& first) {
     DevicePlan plan(c);
     System a, b, direct;
@@ -85,6 +140,7 @@ void run(const Circuit& c, const string& first) {
 int main() {
     try {
         auto c = devices();
+        predictor(c);
         run(c, "M1");
         // Keep the prepared handles while reordering the devices. A handle
         // could now occur in two lanes, so ownership needs revalidation.

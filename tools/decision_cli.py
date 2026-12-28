@@ -16,7 +16,9 @@ def options(binary):
                "--energy charge Vdd 1fJ. See bench/decision/README.md for JSON plans.",
         allow_abbrev=False)
     parser.add_argument("input", help=".cir or .mi deck, or JSON plan (use - for JSON stdin)")
-    parser.add_argument("--mi", action="store_true", help="use checked units even without a .mi extension")
+    dialect = parser.add_mutually_exclusive_group()
+    dialect.add_argument("--mi", action="store_true", help="use checked units even without a .mi extension")
+    dialect.add_argument("--legacy", action="store_true", help="skip a SPICE title and use historical scales")
     parser.add_argument("--experiment", help="select a named .mi experiment")
     parser.add_argument("--ask", action="append", default=[], metavar="MEASUREMENT",
                         help="add a measurement to every design using the deck's syntax")
@@ -38,7 +40,7 @@ def options(binary):
                        help="absolute uncertainty per design, e.g. --model t50 1fs")
     fmt = parser.add_mutually_exclusive_group()
     fmt.add_argument("--json", action="store_true", help="return all results in JSON (default for plans)")
-    fmt.add_argument("--explain", action="store_true", help="show a readable comparison (default for decks)")
+    fmt.add_argument("--explain", "--text", action="store_true", help="show a readable comparison (default for decks)")
     parser.add_argument("--all", action="store_true", help="run every design through every refinement level")
     advanced = parser.add_argument_group("engine controls")
     advanced.add_argument("--mirch", type=Path, default=binary)
@@ -55,7 +57,7 @@ def options(binary):
     args.direct = any((args.vary, args.a, args.b, args.earlier,
                        args.minimize, args.maximize, args.energy, args.model, args.at_most, args.at_least))
     args.typed = args.mi or args.input.endswith(".mi")
-    args.binding = ["--mi"] if args.mi else []
+    args.binding = ["--mi"] if args.mi else ["--legacy"] if args.legacy else []
     for library in args.osdi:
         args.binding.extend(["--osdi", library])
     if args.experiment is not None:

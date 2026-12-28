@@ -17,12 +17,29 @@ struct TransientProfile {
     };
     Phase initial, device, linear;
 
-    long long osdi_predictions = 0;
-    enum Test { Zero, State, Difference, Feedback, Body, Chord, Crossing };
-    static constexpr std::array names{"zero","state","difference","feedback","body","chord","crossing"};
+    long long osdi_predictions = 0, bsim_predictions = 0;
+    enum Test { Zero, State, Difference, Feedback, Body, Chord, Crossing, Projected, Current };
+    static constexpr std::array names{"zero","state","difference","feedback","body","chord","crossing","projected","current"};
     using Counts = std::array<long long,names.size()>;
     Counts accepted{}, rejected{};
     long long newton_retries = 0, other_solve_retries = 0, probe_retries = 0;
+};
+
+// Clock reads are opt-in. A failed Newton iteration still spent time in
+// the device evaluator or the linear solver before it requested a retry.
+class TransientTimer {
+    TransientProfile::Phase* phase;
+    TransientProfile::Clock::time_point start;
+public:
+    explicit TransientTimer(TransientProfile::Phase* p) : phase(p) {
+        if (phase) start = TransientProfile::Clock::now();
+    }
+    ~TransientTimer() {
+        if (phase) {
+            phase->elapsed += TransientProfile::Clock::now() - start;
+            ++phase->calls;
+        }
+    }
 };
 
 void transient(const Circuit&, const Sample&, Stats&, const Sample& jump, const UnresolvedSample& unresolved,

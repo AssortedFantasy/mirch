@@ -76,7 +76,7 @@ void complete_gradients(Circuit& c, Sensitivity& s) {
 
 bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
                       bool human, bool widths_only, bool geometry,
-                      const string& elaboration) {
+                      const string& elaboration, const string* stream_record, bool native_parameter) {
     const bool ok = std::all_of(s.values.begin(),s.values.end(),
                                 [](const Result& r){return r.status=="ok";});
     vector<size_t> fields;
@@ -96,21 +96,20 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
                       [](const auto& kv){ return kv.first.ends_with(".delvto"); })
         : std::any_of(s.parameters.begin(), s.parameters.end(),
                       [](const string& p){ return p.ends_with(".delvto"); });
-    vector<string> numerical, shifts;
+    const auto& numerical = s.numerical_geometry;
+    const bool fins = std::any_of(numerical.begin(),numerical.end(),
+        [](const auto& field) { return field.ends_with(".nfin"); });
+    std::unordered_set<string> numerical_set(numerical.begin(),numerical.end());
+    vector<string> shifts;
     bool compact = false;
     for (const auto& d : c.devices) {
         if ((d.kind != Kind::NMOS && d.kind != Kind::PMOS) || d.model.level == 1 || d.physics) continue;
         compact = true;
 #ifdef MIRCH_BSIM4
-        if (geometry && d.model.bsim_family &&
-            (!selected || s.edit.fields.contains(d.name+".w") || s.edit.fields.contains(d.name+".l")))
+        if (d.model.bsim_family &&
+            (numerical_set.contains(d.name+".w") || numerical_set.contains(d.name+".l")))
             active_bins.push_back(&d);
 #endif
-        auto numerical_field = [&](const string& name) {
-            if (geometry && (!selected || s.edit.fields.contains(name))) numerical.push_back(name);
-        };
-        if (d.model.level == 54) numerical_field(d.name+".w");
-        numerical_field(d.name+".l");
         if (delvto && (!selected || s.edit.fields.contains(d.name+".delvto")))
             shifts.push_back(d.name+".delvto");
     }
@@ -120,10 +119,13 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
             std::cout << "Compact AC uses numerical bias derivatives of local current and charge Jacobians.\n";
         if (!shifts.empty())
             std::cout << "Compact delvto partials use nested finite differences at fixed terminal bias.\n";
-        if (geometry)
-            std::cout << "Compact W/L partials use nested finite differences at fixed terminal bias. Fin counts stay fixed.\n";
-        else if (compact)
-            std::cout << "Compact geometry held fixed. Use --compact-geometry to estimate W/L partials.\n";
+        if (!numerical.empty())
+            std::cout << "Compact geometry partials use nested finite differences at fixed terminal bias.\n";
+        else if (compact && !selected && !geometry && s.refused_geometry.empty())
+            std::cout << "Compact geometry held fixed.\n";
+        if (fins) std::cout << "nfin is a continuous model slope. Recheck whole-fin changes.\n";
+        for (const auto& [field,why] : s.refused_geometry)
+            std::cout << "No derivative for " << field << "  " << why << '\n';
         if (!active_bins.empty())
             std::cout << "Geometry slopes apply within each active BSIM4 bin. Rebind to verify finite edits.\n";
         if (selected) {
@@ -131,7 +133,7 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
                       << s.edit.name << " (" << s.edit.nominal << ' ' << s.edit.unit << ")  /  "
                       << s.forward.method << "\n";
             size_t shown = 0;
-            for (const auto& [field,gain] : s.edit.fields) {
+            if (s.checked || native_parameter) for (const auto& [field,gain] : s.edit.fields) {
                 if (shown++ == 8) {
                     std::cout << "  ... " << s.edit.fields.size()-8 << " more fields in --json\n";
                     break;
@@ -178,7 +180,9 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
                 std::cout << r.status << '\n';
                 continue;
             }
-            std::cout << std::setprecision(8) << r.value << ' ' << r.unit << '\n';
+            std::cout << std::setprecision(8) << r.value << ' ' << r.unit;
+            if (r.extremum_at >= 0) std::cout << " at sample " << r.extremum_at << " s";
+            std::cout << '\n';
             auto change = [&](size_t j) {
                 if (!selected && s.parameters[j].ends_with(".delvto"))
                     return s.gradients.at(i).at(j) * .001L;
@@ -206,7 +210,20 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
         << ",\"records\":" << s.records << ",\"forward_newton\":" << s.forward.newton
         << ",\"reverse_solves\":" << s.reverse.solves
         << ",\"reverse_factors\":" << s.reverse.factors;
+    if (stream_record) {
+        out << R"(,"analysis":"sensitivity")";
+        if (!stream_record->empty()) out << R"(,"record":)" << *stream_record;
+    }
     if (!elaboration.empty()) out << ",\"elaboration\":" << json(elaboration);
+    if (!s.refused_geometry.empty()) {
+        out << ",\"refused_geometry\":{";
+        bool comma = false;
+        for (const auto& [field,why] : s.refused_geometry) {
+            out << (comma ? "," : "") << json(field) << ':' << json(why);
+            comma = true;
+        }
+        out << '}';
+    }
     if (!active_bins.empty()) {
         out << ",\"active_bins\":{";
         for (const auto* d : active_bins)
@@ -214,8 +231,10 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
         out << '}';
     }
     out << ",\"derivative_scope\":{\"parameter\":"
-        << json(selected ? "checked_binding" : s.checked ? "checked_device_field" : "resolved_device_field");
-    if (selected) {
+        << json(native_parameter ? "native_parameter" : !s.checked ? "resolved_device_field"
+                : selected ? "checked_binding" : "checked_device_field");
+    if (native_parameter) out << R"(,"method":"direct_adjoint","forward_runs":1)";
+    if (selected && (s.checked || native_parameter)) {
         out << ",\"binding\":{\"name\":" << json(s.edit.name) << ",\"unit\":" << json(s.edit.unit)
             << ",\"field_derivatives\":{";
         bool comma = false;
@@ -226,6 +245,7 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
         out << "}}";
     }
     if (compact_bias) out << ",\"numerical_compact_bias\":true";
+    if (fins) out << ",\"continuous_nfin\":true";
     out << ",\"fixed\":["
         << (selected ? "\"unlinked_device_fields\"," :
             c.opt.analysis == Analysis::AC ? "\"other_device_fields\",\"ac_drive\","
@@ -256,6 +276,11 @@ bool report_gradients(const Circuit& c, const Sensitivity& s, const string& id,
         const auto& r = s.values.at(i);
         out << (i ? "," : "") << json(c.queries[i].name)
             << ":{\"status\":" << json(r.status) << ",\"unit\":" << json(r.unit);
+        if (r.extremum_at >= 0) {
+            out << ",\"extremum_at\":" << r.extremum_at;
+            if (r.status == "ok")
+                out << ",\"extremum_bracket\":[" << r.sampling[0].begin << ',' << r.sampling[0].end << ']';
+        }
         if (r.status == "ok") {
             out << ",\"value\":" << r.value;
             auto emit = [&](const string& key, const Vec& row) {

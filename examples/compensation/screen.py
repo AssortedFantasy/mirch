@@ -91,7 +91,8 @@ def summarize(report, ngspice, extra):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--mirch", type=Path, default=Path("out/mirch"))
+    cli.add_argument("--mirch", type=Path)
+    cli.add_argument("--jobs", type=int, default=1, help="parallel workers for a live comparison")
     cli.add_argument("--miller", type=float, nargs="+", default=[.6, .9, 1.2, 1.8, 2.4])
     cli.add_argument("--loads", type=float, nargs="+", default=[2.5, 5, 10])
     cli.add_argument("--extra", action="store_true", help="also sample 11.4 MHz")
@@ -117,7 +118,7 @@ def main():
         report = comparison.report(json.loads(line) for line in sys.stdin)
     else:
         with study(DECK, mirch=args.mirch, record=True) as base:
-            report = comparison.live(base)
+            report = comparison.live(base, jobs=args.jobs)
     summarize(report, args.ngspice, args.extra)
     if args.output:
         args.output.write_text(json.dumps(report, allow_nan=False, indent=2) + "\n")

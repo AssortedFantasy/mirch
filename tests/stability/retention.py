@@ -18,6 +18,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("process", type=Path, help="trusted ASAP7 --all-corners kit with process.osdi")
     parser.add_argument("--mirch", type=Path, default=Path("out/mirch"))
+    parser.add_argument("--bdf", action="store_true",
+                        help="force projected BDF for both signs and step limits")
     args = parser.parse_args()
     kit = args.process.resolve()
     if sha256((kit / "process.osdi").read_bytes()).hexdigest() != MODULE:
@@ -52,7 +54,11 @@ def main():
 .measure d5 v(q,qb) at=5p
 .end
 """
-                _, d = solve(tran)
+                if args.bdf:
+                    tran = tran.replace(".tran ", ".tran method=bdf ")
+                result, d = solve(tran)
+                if args.bdf and result["stats"]["method"] != "bdf":
+                    raise ValueError("the explicit BDF retention run changed methods")
                 if not 0 < sign*d["d1"] < sign*d["d5"]:
                     raise ValueError(f"{corner} {step} {sign} nA did not regenerate: {d}")
                 rate = math.log(d["d5"]/d["d1"]) / 4e-12

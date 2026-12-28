@@ -83,7 +83,13 @@ drain = dc.i(power.p)
     check(json.loads(subprocess.check_output([exe, native, "--record"])), -16e-6)
     lib.write_text(".lib typical\n.lib process.lib TYPICAL\n.endl")
     fail(native, "E_INCLUDE", "recursive")
+    # A mismatched descriptive label in an unrelated inactive section
+    # does not change what is selected. Protect both ends of this selection.
+    lib.write_text(source + ".lib dio\n.control\n.endl diode\n")
+    check(json.loads(subprocess.check_output([exe, native, "--record"])), -36e-6)
     for content, detail in [
+        (".lib other\n.endl typical\n.lib typical\n.model x d\n.endl", "expected .endl"),
+        (".lib other\n.endl x y\n.lib typical\n.model x d\n.endl", "expected .endl"),
         (".lib typ\n.endl", "no .lib section"),
         (".lib typical\n.endl\n.lib Typical\n.endl", "duplicate section"),
         (".lib typical\n.endl fast", "expected .endl"),

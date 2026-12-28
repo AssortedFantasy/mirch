@@ -4,6 +4,7 @@
 #include "magnetics.hpp"
 #include "mi.hpp"
 #include "storage.hpp"
+#include "stamp.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -62,11 +63,15 @@ string span(double a, double b) {
     return coordinate(a) + " to " + coordinate(b);
 }
 
-string question(const Query& q, Analysis analysis) {
+string question(const Query& q, const Circuit& c) {
+    Analysis analysis = c.opt.analysis;
     if (analysis == Analysis::Op || analysis == Analysis::DC || q.probe.starts_with("elapsed(") || q.probe.starts_with("delivered("))
         return q.probe;
     if (analysis == Analysis::Tran) {
-        if (q.metric == Metric::Value) return q.probe + " at " + coordinate(q.at);
+        if (q.when >= 0) return (q.metric == Metric::Deriv ? "derivative of " : "") +
+                                q.probe + " at " + c.queries.at(q.when).name;
+        if (q.point()) return (q.metric == Metric::Deriv ? "derivative of " : "") +
+                              q.probe + " at " + coordinate(q.at);
         string window = "  " + span(q.from,q.to);
         if (q.metric == Metric::Settled) {
             string text = q.probe + " settled";
@@ -75,10 +80,13 @@ string question(const Query& q, Analysis analysis) {
             if (q.upper != infinity) text += " <= " + engineering(q.upper,u);
             return text + window;
         }
-        if (q.metric == Metric::Fall || q.metric == Metric::Rise)
-            return q.probe + (q.metric == Metric::Rise ? " rise " : " fall ") +
+        if (q.crossing())
+            return q.probe + (q.metric == Metric::Rise ? " rise " : q.metric == Metric::Fall ? " fall " : " crossing ") +
                    std::to_string(q.count) + " at " + engineering(q.level,q.current ? "A" : q.thermal ? "K" : "V") + window;
         return q.probe + (q.metric == Metric::Integral ? " integral" :
+                          q.metric == Metric::Avg ? " average" :
+                          q.metric == Metric::Rms ? " RMS" :
+                          q.metric == Metric::PeakToPeak ? " peak-to-peak" :
                           q.metric == Metric::Min ? " minimum" : " maximum") + window;
     }
     string op = q.metric == Metric::Mag ? "magnitude" : q.metric == Metric::Phase ? "phase" :
@@ -90,10 +98,14 @@ string question(const Query& q, Analysis analysis) {
 
 string describe(const Circuit& c) {
     if (c.opt.analysis == Analysis::Op) return "Operating point";
-    if (c.opt.analysis == Analysis::DC) return "DC sweep of " + c.devices.at(c.sweep.device).name;
+    if (c.opt.analysis == Analysis::DC) {
+        string s = "DC sweep of " + c.devices.at(c.sweep.inner.device).name;
+        if (c.sweep.outer.count) s += " at each " + c.devices.at(c.sweep.outer.device).name;
+        return s;
+    }
     if (c.opt.analysis == Analysis::Tran)
         return "Transient to " + coordinate(c.opt.stop) +
-               (c.prebias ? " from prebias" : c.opt.given ? " from initial conditions" : " from DC bias");
+               (c.prebias.release_at_zero ? " from .ic" : c.prebias ? " from prebias" : c.opt.given ? " from initial conditions" : " from DC bias");
     if (c.opt.analysis == Analysis::AC) return "Small signal at " + engineering(c.opt.freq,"Hz");
     return "Harmonic balance at " + engineering(c.opt.freq,"Hz") +
            (c.opt.freq2 ? " and " + engineering(c.opt.freq2,"Hz") : "");
@@ -117,6 +129,10 @@ string reason(const string& m) {
     if (m=="feed-rk4" || m=="feed-replay")
         return "Feed-forward transistor stages integrated using their upstream drive.";
     if (m=="memory") return "MOS storage and coupled capacitances integrated in local coordinates.";
+    if (m=="trap")
+        return "Trapezoidal terminal charge after backward Euler restarts. Check ringing and phase drift.";
+    if (m=="bdf")
+        return "Projected terminal charge with variable order. Dense samples interpolate accepted steps.";
     if (m=="sdirk2-charge")
         return "Full-window source charge uses both SDIRK stages. Other measurements use accepted endpoints.";
     if (m=="sdirk2" || m=="line-sdirk2")
@@ -156,6 +172,7 @@ void explain(const Circuit& c, const RunStats& s, const Request& request, std::o
             || request.strategy==Strategy::Fold;
         if (!used) out << "Requested method unavailable for this circuit and its measurements. Used " << s.method << ".\n";
     }
+    if (!s.dispatch.empty()) out << s.dispatch << '\n';
     if (s.regions.empty()) out << s.method << "  " << reason(s.method) << '\n';
     else {
         out << "Independent circuit regions, largest " << s.largest << " unknowns\n";
@@ -181,6 +198,18 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
     if (c.opt.temp_c != 27) out << " at " << number(c.opt.temp_c) << " °C";
     out << "  /  " << s.method << "  /  " << engineering(elapsed,"s",3) << '\n';
     if (s.dc_shunts) out << s.dc_shunts << " temporary shunt attempts, final bias unshunted\n";
+    if (s.dc_supply_steps)
+        out << s.dc_supply_steps << " supply ramp attempts, "
+            << s.dc_relaxations << " with temporary voltage damping\n";
+    if (!s.neutral_stack.empty()) {
+        out << "Assuming zero initial net charge on floating stack nodes";
+        for (size_t i=0; i<s.neutral_stack.size() && i<4; ++i) {
+            const auto& [name,v]=s.neutral_stack[i];
+            out << "  " << name << "=" << engineering(v,"V");
+        }
+        if (s.neutral_stack.size()>4) out << "  ...";
+        out << "\nUse prebias to test a different history. No leakage added.\n";
+    }
     if (!s.dc_floating.empty()) {
         out << "Undetermined stack voltages";
         for (size_t i=0; i<s.dc_floating.size() && i<4; ++i)
@@ -196,7 +225,8 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
         out << "  (no ground connections added)\n";
     }
     if (c.prebias) {
-        out << "Clamp currents to ground ramp linearly to zero by "
+        if (c.prebias.release_at_zero) out << "DC clamps released at time zero\n";
+        else out << "Clamp currents to ground ramp linearly to zero by "
             << coordinate(c.prebias.current_ramp) << '\n';
         for (size_t i=0; i<c.prebias.clamps.size(); ++i) {
             const auto& clamp = c.prebias.clamps[i];
@@ -207,7 +237,8 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
     if (results.empty()) {
         out << "No measurements requested.";
         if (c.nodes > 0) out << " Try --ask 'sample v(" << c.names[0] << ")"
-            << (c.opt.analysis == Analysis::Tran ? " at=0" : c.opt.analysis == Analysis::Op ? "" : " mag") << "'.";
+            << (c.opt.analysis == Analysis::Tran ? " at=" + number(c.opt.tstart) :
+                c.opt.analysis == Analysis::Op ? "" : " mag") << "'.";
         out << '\n';
         return;
     }
@@ -230,7 +261,7 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
             const auto& q = c.queries[i];
             out << (ok ? "  " : "! ") << std::left << std::setw(int(width)+2) << q.name
                 << std::right << std::setw(17) << (ok ? engineering(r.value,r.unit,r.unit=="s" && q.count>10000 ? 14 : 7) : missing(r.status))
-                << "  " << question(q,c.opt.analysis);
+                << "  " << question(q,c);
             if (i < s.measured_by.size()) out << "  [" << s.measured_by[i] << ']';
             out << '\n';
         }
@@ -295,13 +326,26 @@ void describe_item(const Circuit& c, const string& name, bool typed) {
         found = true;
     }
     for (const auto& q : c.queries) if (matches(q.name)) {
-        out << q.name << "  " << question(q,c.opt.analysis) << "  [" << unit(q) << "]\n";
+        out << q.name << "  " << question(q,c) << "  [" << unit(q) << "]\n";
         found = true;
     }
     for (const auto& d : c.devices) if (matches(d.name)) {
         found = true;
-        static constexpr const char* types[] = {"R","C","L","V","I","D","NMOS","PMOS","G","E","T","NPN","PNP","Physics","K","F","H"};
+        static constexpr const char* types[] = {"R","C","L","V","I","D","NMOS","PMOS","G","E","T","NPN","PNP","Physics","K","F","H","Switch","OSDI"};
         out << d.name << "  " << types[int(d.kind)] << "  " << d.origin << '\n';
+#ifdef MIRCH_OSDI
+        if (d.osdi_binding) {
+            auto names = osdi_terminals(d);
+            out << "  model=" << d.model.name << "  module=" << *d.model.osdi_module;
+            for (size_t j = 0; j < names.size(); ++j) {
+                int p = d.osdi_binding->pins.at(j);
+                out << "  " << names[j] << "=" << (p < 0 ? "0" : c.names[p]);
+            }
+            for (auto& [key,val] : d.osdi_binding->parameters) out << "  " << key << "=" << val;
+            out << '\n';
+            continue;
+        }
+#endif
         if (d.kind == Kind::K) {
             auto [a,b] = d.windings;
             out << "  " << c.devices[a].name << " " << c.devices[b].name
@@ -341,6 +385,13 @@ void describe_item(const Circuit& c, const string& name, bool typed) {
         else if (d.kind==Kind::R || d.kind==Kind::C || d.kind==Kind::L) {
             const auto u = d.kind==Kind::R ? "Ohm" : d.kind==Kind::C ? "F" : "H";
             out << "  " << engineering(d.value,u,12);
+            if (d.model.basic_card) {
+                const auto& p = d.model.basic().passive;
+                out << " at " << number(p.celsius(c.opt.temp_c)) << " °C"
+                    << "  nominal=" << engineering(d.nominal_value(),u,12) << " at " << number(p.tnom) << " °C";
+                if (p.exponential) out << "  tce=" << p.tce;
+                if (p.polynomial) out << "  tc1=" << p.tc1 << "  tc2=" << p.tc2;
+            }
             if (c.opt.given && d.kind!=Kind::R) out << "  initial=" << engineering(d.ic,d.kind==Kind::C?"V":"A");
         } else if (d.kind==Kind::V || d.kind==Kind::I) {
             static constexpr const char* waves[] = {"DC","PWL","pulse","tone","mix","sin"};

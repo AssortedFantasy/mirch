@@ -1,0 +1,13 @@
+* Tied-gate NMOS pair with a shared source resistor. The test drain
+* can sink current from the other branch when its voltage is low.
+Vref ref 0 1.2
+Vd d 0 .33
+Vg g 0 .27
+Mtest d g s 0 mn w=1u l=1u
+Mref ref g s 0 mn w=1u l=1u
+Rtail s 0 200
+.model mn nmos (level=1 vto=.45 kp=1m lambda=.04)
+.dc Vd 0 1.2 .05 Vg 0 1.2 .2
+.measure drain i(Mtest)
+.measure reference i(Mref)
+.measure source v(s)

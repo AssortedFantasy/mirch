@@ -1,0 +1,8 @@
+* Free-running LC tank with cubic negative conductance. Kick ends at 1.1 ns.
+Ikick 0 tank pwl(0 0 100p 8m 1n 8m 1.1n 0)
+L1 tank 0 100n
+C1 tank 0 10p
+Bneg tank 0 I={1m*V(tank)*(V(tank)*V(tank)-1)}
+.tran to=100n maxstep=100p rtol=1e-5 atol=1e-7
+.measure initial v(tank) at=1n
+.end

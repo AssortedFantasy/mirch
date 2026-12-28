@@ -1,0 +1,9 @@
+* Underdamped step. The first overshoot and undershoot both move with R, L and C.
+Vstep rail 0 1
+Rloss rail a 20
+Ltrace a out 1u ic=0
+Cload out 0 1n ic=0
+.tran to=280n init=given maxstep=100p rtol=1e-6
+.measure overshoot v(out) max
+.measure undershoot v(out) min from=120n to=275n
+.measure inverted v(0,out) min

@@ -1,0 +1,40 @@
+#pragma once
+
+#include "analysis.hpp"
+#include <complex>
+
+namespace mirch {
+
+// Restart at the left boundary of a periodic orbit. The Newton iterate
+// supplies x and Q(x), including private device unknowns.
+using StageObserver = std::function<void(double,const Vec&,const Vec&)>;
+void shooting_stages(const Circuit&, const Vec&, const Sample&, const Sample&, const StageObserver&, Stats&);
+
+struct Shooting {
+    double period = 0, warmup = 0;
+    int phase = -1;
+    double level = 0;
+    // Periodic small signal about a driven solution.
+    int source = -1, probe = -1;
+    double frequency = 0;
+    int sidebands = 0;
+    bool noise = false;
+};
+struct OrbitPoint {
+    double time;
+    Vec first, end;
+};
+struct Orbit {
+    double period = 0, residual = 0, correction = 0;
+    int iterations = 0;
+    Stats stats;
+    Vec start, min, max, mean;
+    vector<OrbitPoint> steps;
+    vector<std::complex<double>> gains;
+    double output_psd = 0;
+    int contracting_power = 0;
+};
+
+Orbit shoot(Circuit, const Shooting&);
+int shooting_cli(int argc, char** argv);
+} // namespace mirch

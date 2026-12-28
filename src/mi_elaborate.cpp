@@ -1,10 +1,14 @@
+#include "junction_diode.hpp"
 #include "mi_elaborate.hpp"
 #include "bipolar.hpp"
 #include "error.hpp"
 #include "stamp.hpp"
+#include "sine.hpp"
 #include "magnetics.hpp"
 #include "mi_net_hint.hpp"
 #include "model_library.hpp"
+#include "mi_spice.hpp"
+#include "statistical.hpp"
 #include "physics_models.hpp"
 #include "threshold_shift.hpp"
 
@@ -107,6 +111,9 @@ struct Scope {
     // A component closes over its defining file, never its caller.
     Scope* globals = nullptr;
     const ComponentLibrary* library = nullptr;
+    const ModelImport* wrappers = nullptr;
+    const Component* wrapper = nullptr;
+    std::shared_ptr<const ModelLibrary> local;
     std::map<string, SourceSpan> names;
     std::map<string, Slot> slots;
     std::map<string, int> nets;
@@ -269,9 +276,57 @@ struct Elaboration {
         return it->second;
     }
 
+    static Quantity unit(const Expr& e) { return parse_quantity(e.args.at(0).expr.text); }
+
+    // SPICE expressions see scalar values only. Undo the formal's unit
+    // conversion before evaluating native arithmetic, then attach the
+    // destination unit exactly once. Record each dependency by occurrence.
+    Pending spice(Scope& scope, const Expr& e, const SourceSpan& decl, int depth) try {
+        Pending b{{{}, decl, e.source, {}, false}, {}};
+        std::map<string,long double> active;
+        auto lookup = [&](const string& key) {
+            auto slot = scope.slots.find(key);
+            if (slot == scope.slots.end())
+                return scope.file().wrappers->library->constant(key);
+            const auto& value = resolve(scope,key,slot->second,depth).value;
+            string path = scope.prefix + key;
+            b.dependencies.push_back(path);
+            const auto factor = unit(slot->second.declaration->expr);
+            if (auto it = design.direction.find(path); it != design.direction.end())
+                active.emplace(key,it->second / factor.wide);
+            return static_cast<double>(value.wide / factor.wide);
+        };
+        const auto factor = unit(e);
+        double raw = spice_value(e,lookup);
+        long double wide = raw * factor.wide;
+        if (!std::isfinite(double(wide)) || (!double(wide) && raw))
+            fail(e.source, "SPICE quantity outside floating-point range","E_RANGE");
+        b.value = {double(wide),factor.dim,wide};
+        if (!active.empty()) {
+            auto refs = b.dependencies.size();
+            auto partials = spice_partials(e,lookup);
+            b.dependencies.resize(refs);
+            for (const auto& [key,gain] : partials)
+                if (auto it = active.find(key); it != active.end())
+                    b.derivative = b.derivative.value_or(0) + gain*it->second*factor.wide;
+        }
+        return b;
+    } catch (const Error& ex) {
+        fail(e.source,"SPICE expression " + e.text + " " + ex.what(),ex.code);
+    }
+
     // A component body sees its own locals and its file's outer scope.
     // Only explicit port/argument bindings cross an instance boundary.
-    Pending evaluate_in(Scope& scope, const Expr& e, const SourceSpan& decl, int depth = 0) {
+    Pending evaluate_in(Scope& scope, const Expr& e, const SourceSpan& decl,
+                        std::string_view path, int depth = 0) {
+        if (e.kind == Expr::Kind::Spice) {
+            // Fully qualified paths include every outer component and are case sensitive.
+            // Nested parameter resolution must not inherit the referencing site's key.
+            input::statistics::Binding request(input::statistics::seed);
+            input::statistics::Namespace instance(path);
+            input::statistics::Site distribution({}, "value", 'c');
+            return spice(scope,e,decl,depth);
+        }
         Pending b{{{}, decl, e.source, {}, false}, {}};
         Partials partials;
         b.value = evaluate(e, [&](const Name& name) {
@@ -301,7 +356,7 @@ struct Elaboration {
         if (slot.resolving) fail(p.source, "cyclic definition of " + path, "E_PARAM");
         if (depth >= 128) fail(p.source, "parameter nesting exceeds 128 at " + path, "E_PARAM");
         slot.resolving = true;
-        auto b = evaluate_in(scope, p.expr, p.source, depth+1);
+        auto b = evaluate_in(scope, p.expr, p.source, path, depth+1);
         if (slot.supplied) {
             check(slot.supplied->value, b.value.dim, slot.supplied->source, path);
             b = std::move(*slot.supplied);
@@ -340,7 +395,7 @@ struct Elaboration {
 
     double property(Scope& scope, const string& path, const Arg& a,
                     Dimension dim, Range range = Any) {
-        auto b = evaluate_in(scope, a.expr, a.source);
+        auto b = evaluate_in(scope, a.expr, a.source, path);
         check(b.value, dim, b.source, path);
         auto& resolved = bind(path, std::move(b));
         if (auto d = design.direction.find(path); d != design.direction.end())
@@ -420,17 +475,21 @@ struct Elaboration {
             vector<string> keys;
             if (mix) keys = {"amplitude", "freq", "phase", "freq2", "phase2", "gain"};
             else if (tone) keys = {"offset", "amplitude", "freq", "phase"};
-            else keys = {"offset", "amplitude", "freq"};
+            else keys = {"offset", "amplitude", "freq", "delay", "damping", "phase"};
             Arguments wave(e.source, prefix, e.args, keys);
             for (const auto& key : keys) {
+                bool optional = d.source.wave == Wave::Sin && v.size() >= 3;
+                if (optional && wave.fields.empty()) break;
+                auto input = optional ? wave.take(key) : &wave.need(key);
                 const auto dim = key == "offset" || key == "amplitude" ? unit :
-                                 key.starts_with("freq") ? frequency_dim : scalar_dim;
-                const auto range = dim == frequency_dim ? Positive : key == "gain" ? Nonnegative : Any;
-                v.push_back(property(scope, prefix + "." + key, wave.need(key), dim, range));
+                                 key == "delay" ? time_dim :
+                                 key.starts_with("freq") || key == "damping" ? frequency_dim : scalar_dim;
+                const auto range = key.starts_with("freq") ? Positive :
+                    key == "gain" || key == "delay" || key == "damping" ? Nonnegative : Any;
+                v.push_back(input ? property(scope, prefix + "." + key, *input, dim, range) : 0);
             }
             wave.finish();
-            if (d.source.wave == Wave::Sin &&
-                (!std::isfinite(std::abs(v[0]) + std::abs(v[1])) || !std::isfinite(d.source.sin_slope())))
+            if (d.source.wave == Wave::Sin && !sine::valid(v))
                 fail(e.source, path + " sin requires finite amplitude and slope", "E_RANGE");
         } else if (e.text == "pulse") {
             d.source.wave = Wave::Pulse;
@@ -525,14 +584,17 @@ struct Elaboration {
         } else {
             auto local = ref.text.substr(0, dot);
             auto ns = scope.file().prefix + local;
+            if (local.empty() && scope.wrapper) ns = scope.file().wrappers->name;
             auto it = libraries.find(ns);
             if (it == libraries.end())
                 fail(ref.source, "unknown model namespace " + ns, "E_MODEL");
             if (scope.globals && scope.names.contains(local))
                 fail(ref.source, local + " hides the model library declared at " +
                      it->second->source.location() + ". Rename the local declaration", "E_MODEL");
-            auto& library = *it->second->library;
             auto name = ref.text.substr(dot+1);
+            const bool scoped = scope.local && scope.local->contains(name);
+            auto& library = scoped ? *scope.local : *it->second->library;
+            if (scoped) ns += "." + scope.prefix.substr(0,scope.prefix.size()-1);
             if (ref.kind == Expr::Kind::Name && name.find_first_of(".[") != string::npos)
                 fail(ref.source, "quote the foreign card name as " + model_reference(local, name), "E_MODEL");
             // A family can select a different card after a width or length
@@ -659,6 +721,29 @@ struct Elaboration {
                         d.model.set_diode(diode);
                         last_diode = d.model.basic_card;
                     }
+                    vector<std::pair<string,double>> extra;
+                    auto read = [&](const string& key, Dimension dim) {
+                        if (auto a = args.take(key))
+                            extra.emplace_back(key,property(scope,path+"."+key,*a,dim));
+                    };
+                    read("cjo",capacitance_dim);
+                    read("vj",voltage_dim);
+                    read("m",scalar_dim);
+                    read("fc",scalar_dim);
+                    read("tt",time_dim);
+                    read("rs",resistance_dim);
+                    read("bv",voltage_dim);
+                    read("ibv",current_dim);
+                    read("nbv",scalar_dim);
+                    read("tcv",Dimension{1,0,0,0,-1});
+                    for (auto key : {"trs","ttt1"}) read(key,Dimension{0,0,0,0,-1});
+                    for (auto key : {"trs2","ttt2"}) read(key,Dimension{0,0,0,0,-2});
+                    if (!extra.empty()) {
+                        bind_junction(d.model,extra);
+                        bind_physics_card(d);
+                        for (auto& [key,index] : d.physics->exposed_params)
+                            if (key == "n") key = "ideality";
+                    }
                 }
             } else {
                 d.kind = type == "R" ? Kind::R : type == "C" ? Kind::C : Kind::L;
@@ -752,7 +837,7 @@ struct Elaboration {
             child.declare(p.name, p.source);
             Slot slot{&p, {}};
             if (auto arg = args.take(p.name))
-                slot.supplied = evaluate_in(parent, arg->expr, p.source);
+                slot.supplied = evaluate_in(parent, arg->expr, p.source, child.prefix + p.name);
             child.slots.emplace(p.name, std::move(slot));
         }
         args.finish();
@@ -776,6 +861,7 @@ struct Elaboration {
         Scope child;
         child.prefix = path + ".";
         child.globals = type.globals;
+        if (type.globals->wrappers) child.wrapper = type.definition;
         arguments(parent, child, *type.definition, call, path, instance);
         block(child, *type.definition);
     }
@@ -797,6 +883,27 @@ struct Elaboration {
             for (auto& a : *group) scope.declare(a.name, a.source);
         for (auto& call : body.instances) scope.declare(call.name, call.source);
         for (auto& [key, slot] : scope.slots) resolve(scope, key, slot);
+        if (scope.wrapper) {
+            std::map<string,double> values;
+            for (auto& [key,slot] : scope.slots) {
+                const auto& value = design.parameters.at(scope.prefix + key).value;
+                const auto factor = unit(slot.declaration->expr);
+                double raw = double(value.wide / factor.wide);
+                if ((key == "fingers" || key == "nf") &&
+                    (raw < 1 || raw != std::trunc(raw) || raw > std::numeric_limits<int>::max()))
+                    fail(slot.declaration->source,scope.prefix + key + " requires a positive integer","E_RANGE");
+                if ((key == "fingers" || key == "nf") && design.direction.contains(scope.prefix + key))
+                    fail(slot.declaration->source,scope.prefix + key + " is discrete","E_SENSITIVITY");
+                values.emplace(key,raw);
+            }
+            input::statistics::Namespace instance(scope.prefix);
+            scope.local = scope.file().wrappers->library->local(scope.wrapper->name,values);
+            if (scope.local && !design.edit.name.empty())
+                for (const auto& [key,_] : values)
+                    if (design.direction.contains(scope.prefix + key) && scope.local->depends_on(key))
+                        fail(scope.wrapper->source,scope.prefix + key + " changes a local model card",
+                             "E_SENSITIVITY");
+        }
         for (auto& call : body.instances)
             if (model_declaration(call.constructor, call.args)) model(scope, call);
         for (auto& call : body.instances) {
@@ -877,6 +984,13 @@ struct Elaboration {
             if (!imported.library)
                 fail(imported.source, "missing model library " + imported.name, "E_MODEL");
             libraries.emplace(imported.name, &imported);
+            if (imported.cells) {
+                auto& file = modules[imported.name + "."];
+                file.prefix = imported.name + ".";
+                file.library = imported.cells.get();
+                file.wrappers = &imported;
+                design.component_imports.emplace(imported.name, imported.path);
+            }
             Design::Import item{imported.path, imported.section, {}};
             bool root = true;
             imported.library->visit_sources([&](const string& path, const string&) {
@@ -936,7 +1050,7 @@ struct Elaboration {
         if (!couplings.empty()) validate_couplings(c);
         if (has_bipolar) design.bipolar = input::bipolar_terminals(c);
         for (auto& d : c.devices) {
-            if (d.kind == Kind::V || d.kind == Kind::L || d.kind == Kind::E) {
+            if (d.kind == Kind::V || d.kind == Kind::L || d.kind == Kind::E || junction_diode(d)) {
                 d.branch = c.size();
                 c.names.push_back("i(" + d.name + ")");
             }

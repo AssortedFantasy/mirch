@@ -1,3 +1,4 @@
+#include "junction_diode.hpp"
 #include "nodal_linear.hpp"
 #include "stamp.hpp"
 #include "diagnose.hpp"
@@ -83,7 +84,7 @@ vector<int> contact_groups(const Circuit& c, bool floating_only, ContactMode mod
             break;
         case Kind::Physics:
             if (separated) break;
-            if (thermal_sink_pin(d) < 0) return {};
+            if (thermal_sink_pin(d) < 0 && !junction_diode(d)) return {};
             break;
         default: if (!separated) return {};
         }
@@ -128,84 +129,187 @@ void select_weak_contacts(vector<int>& root, const System& s, double alpha) {
     if (!change) root.clear();
 }
 
-// Check the actual solution in the original coordinates as well as the
-// solver's check of the transformed equations. Preserve the original RHS
-// on every failed solve, including a failed repeated solve.
-void NodalLinear::restore(Vec& solution, const Vec& rhs, Stats& stats) const {
-    for (size_t i=0; i<root.size(); ++i)
-        if (root[i] != int(i)) solution[i] += solution[root[i]];
-    size_t k = 0;
-    for (int i=0; i<int(rhs.size()); ++i) {
-        long double residual = rhs[i], scale = std::abs(residual);
-        while (k<original.size() && original[k].row==i) {
-            int col = original[k].col;
-            long double coefficient = 0;
+// x_i = y_i + y_root for each non-root node. Form the common column
+// from individual stamps *before* rounding g_wire + g_leak. Bind its
+// expanded layout once, so Linear can compile the usual compensated
+// CSC gather and track exactly which factor columns need updating.
+struct NodalLinear::Transform {
+    System matrix;
+    std::shared_ptr<const JacobianLayout> source;
+    struct Copy { size_t from, to; };
+    vector<Copy> refresh_f, refresh_q;
+
+    // Keep the independent original-coordinate check. Sort the indices
+    // once, then sum each coefficient in stamp order in long double.
+    // Save the sums across resolve(), even if the caller has re-stamped.
+    struct Term { int row, col; size_t index; };
+    struct Product { int col; long double value; };
+    vector<Term> order;
+    vector<Product> products;
+    vector<size_t> starts;
+    struct Sum { size_t first, end, product; };
+    vector<Sum> dynamic, scaled;
+    size_t split;
+    double last_alpha;
+    Vec solution;
+
+    Transform(const System& s, double alpha, size_t n, const vector<int>& root)
+        : source(s.layout), starts(n+1), split(s.df.size()), last_alpha(alpha) {
+        auto layout = std::make_shared<JacobianLayout>();
+        auto expand = [&](const Entries& in, Entries& out, vector<Copy>& refresh,
+                          vector<unsigned char>& fixed, const vector<unsigned char>& mask,
+                          size_t offset) {
+            if (!mask.empty() && mask.size() != in.size())
+                throw Error("E_INDEX","contact Jacobian mask size differs from stamp count");
+            for (size_t k=0; k<in.size(); ++k) {
+                auto e = in[k];
+                if (size_t(e.row) >= n || size_t(e.col) >= n)
+                    throw Error("E_INDEX","contact matrix entry outside the linear system");
+                order.push_back({e.row,e.col,offset+k});
+                auto append = [&](int col) {
+                    fixed.push_back(!mask.empty() && mask[k]);
+                    if (!fixed.back()) refresh.push_back({k,out.size()});
+                    out.push_back({e.row,col,e.value});
+                };
+                append(e.col);
+                if (e.col < int(root.size()) && root[e.col] != e.col) append(root[e.col]);
+            }
+        };
+        const vector<unsigned char> none;
+        expand(s.df,matrix.df,refresh_f,layout->fixed_df,source ? source->fixed_df : none,0);
+        if (alpha)
+            expand(s.dq,matrix.dq,refresh_q,layout->fixed_dq,source ? source->fixed_dq : none,s.df.size());
+        matrix.layout = std::move(layout);
+
+        std::stable_sort(order.begin(),order.end(),[](Term a, Term b) {
+            return a.row < b.row || (a.row == b.row && a.col < b.col);
+        });
+        for (size_t k=0; k<order.size();) {
+            auto [row,col,index] = order[k];
+            size_t first = k;
+            bool moving = false, charge = false;
             do {
-                coefficient += original[k++].value;
-            } while (k<original.size() && original[k].row==i && original[k].col==col);
-            long double term = coefficient*solution[col];
-            residual -= term;
-            scale += std::abs(term);
+                auto j = order[k++].index;
+                if (j < s.df.size()) moving |= !source || source->fixed_df.empty() || !source->fixed_df[j];
+                else {
+                    charge = true;
+                    moving |= !source || source->fixed_dq.empty() || !source->fixed_dq[j-s.df.size()];
+                }
+            } while (k<order.size() && order[k].row == row && order[k].col == col);
+            Sum sum{first,k,products.size()};
+            if (moving) dynamic.push_back(sum);
+            else if (charge) scaled.push_back(sum);
+            products.push_back({col,coefficient(sum,s,alpha)});
+            ++starts[row+1];
         }
-        if (!std::isfinite(scale) || std::abs(residual) > 1e-10L*scale)
-            throw LinearFailure("E_BACKWARD", "Unresolved original balance after changing voltage coordinates", i);
-        if (scale) stats.worst_backward_error = std::max(stats.worst_backward_error,
-                                                         double(std::abs(residual)/scale));
+        std::partial_sum(starts.begin(),starts.end(),starts.begin());
     }
+
+    long double coefficient(Sum sum, const System& s, double alpha) const {
+        long double value = 0;
+        for (size_t p=sum.first; p<sum.end; ++p) {
+            size_t k = order[p].index;
+            value += k<s.df.size() ? s.df[k].value : alpha*s.dq[k-s.df.size()].value;
+        }
+        return value;
+    }
+
+    bool update(const System& s, double alpha, size_t n) {
+        if (source != s.layout || starts.size() != n+1 || split != s.df.size() ||
+            bool(last_alpha) != bool(alpha) ||
+            order.size() != s.df.size() + (alpha ? s.dq.size() : 0)) return false;
+        // Uncertified DC and diagnostic stamps can change shape even
+        // when the entry count stays the same. Check before any writes.
+        if (!source) {
+            for (auto [i,j,k] : order) {
+                const auto& e = k<s.df.size() ? s.df[k] : s.dq[k-s.df.size()];
+                if (e.row != i || e.col != j) return false;
+            }
+        }
+        for (auto [i,j] : refresh_f) matrix.df[j].value = s.df[i].value;
+        for (auto [i,j] : refresh_q) matrix.dq[j].value = s.dq[i].value;
+        for (auto sum : dynamic) products[sum.product].value = coefficient(sum,s,alpha);
+        if (alpha != last_alpha)
+            for (auto sum : scaled) products[sum.product].value = coefficient(sum,s,alpha);
+        last_alpha = alpha;
+        return true;
+    }
+
+    void restore(const vector<int>& root, Vec& rhs, Stats& stats) {
+        for (size_t i=0; i<root.size(); ++i)
+            if (root[i] != int(i)) solution[i] += solution[root[i]];
+        for (int i=0; i<int(rhs.size()); ++i) {
+            long double residual = rhs[i], scale = std::abs(residual);
+            for (size_t p=starts[i]; p<starts[i+1]; ++p) {
+                long double term = products[p].value*solution[products[p].col];
+                residual -= term;
+                scale += std::abs(term);
+            }
+            if (!std::isfinite(scale) || std::abs(residual) > 1e-10L*scale)
+                throw LinearFailure("E_BACKWARD", "Unresolved original balance after changing voltage coordinates", i);
+            if (scale) stats.worst_backward_error = std::max(stats.worst_backward_error,
+                                                             double(std::abs(residual)/scale));
+        }
+        rhs.swap(solution);
+    }
+};
+
+NodalLinear::NodalLinear() = default;
+NodalLinear::~NodalLinear() = default;
+
+void NodalLinear::prepare(const Circuit& c) {
+    ready = false;
+    transform.reset();
+    root = contact_groups(c);
+    screen = !root.empty();
 }
 
 void NodalLinear::solve(const Circuit& c, const System& s, double alpha, Vec& rhs,
                         Stats& stats, const Vec& state, double time) {
-    // A direct CSC slot can have already lost a weak current. Recover
-    // the triplets from the same devices at this linearization state.
+    ready = false;
+    // A late singularity may select coordinates after direct assembly.
+    // Only that first attempt needs to recover omitted individual stamps.
     System raw;
-    if (!root.empty() && s.csc) stamp(c,state,time,raw);
+    auto unassembled = [&]() -> const System& {
+        if (!s.csc || s.layout) return s;
+        if (raw.f.empty()) stamp(c,state,time,raw);
+        return raw;
+    };
     if (screen) {
         screen = false;
-        select_weak_contacts(root,s.csc ? raw : s,alpha);
+        select_weak_contacts(root,unassembled(),alpha);
     }
     if (root.empty()) {
         try {
             if (alpha == 0 && !s.csc) factor.solve(s.df,rhs,stats);
             else factor.solve(s,alpha,rhs,stats);
+            ready = true;
             return;
         } catch (const LinearFailure& e) {
             if (e.code != "E_SINGULAR") throw;
             root = contact_groups(c,false);
             if (root.empty()) throw;
-            if (s.csc) stamp(c,state,time,raw);
         }
     }
 
-    // x_i = y_i + y_root for each non-root node. In A*T the root
-    // column is the sum of the original columns. Form it from individual
-    // stamps, before rounding can erase a weak shunt in g_wire + g_leak.
-    const System& unassembled = s.csc ? raw : s;
-    original.clear();
-    Entries transformed;
-    auto add = [&](Entry e) {
-        original.push_back(e);
-        transformed.push_back(e);
-        if (e.col < int(root.size()) && root[e.col] != e.col)
-            transformed.push_back({e.row,root[e.col],e.value});
-    };
-    for (auto e : unassembled.df) add(e);
-    if (alpha) for (auto e : unassembled.dq) add({e.row,e.col,alpha*e.value});
-    std::stable_sort(original.begin(),original.end(),[](Entry a, Entry b) {
-        return a.row < b.row || (a.row == b.row && a.col < b.col);
-    });
-    Vec solution = rhs;
-    factor.solve(transformed,solution,stats);
-    restore(solution,rhs,stats);
-    rhs.swap(solution);
+    const auto& stamps = unassembled();
+    if (!transform || !transform->update(stamps,alpha,rhs.size()))
+        transform = std::make_unique<Transform>(stamps,alpha,rhs.size(),root);
+    transform->solution = rhs;
+    factor.solve(transform->matrix,alpha,transform->solution,stats);
+    transform->restore(root,rhs,stats);
+    ready = true;
 }
 
 void NodalLinear::resolve(Vec& rhs, Stats& stats) {
-    if (root.empty()) return factor.resolve(rhs,stats);
-    Vec solution = rhs;
-    factor.resolve(solution,stats);
-    restore(solution,rhs,stats);
-    rhs.swap(solution);
+    if (!ready) throw Error("E_LINEAR","no compatible matrix for repeated nodal solve");
+    ready = false;
+    if (transform) {
+        transform->solution = rhs;
+        factor.resolve(transform->solution,stats);
+        transform->restore(root,rhs,stats);
+    } else factor.resolve(rhs,stats);
+    ready = true;
 }
 
 } // namespace mirch

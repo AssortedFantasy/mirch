@@ -443,3 +443,56 @@ The previous transient table predates this last change. Rerunning
 with and without pruning. The time differences went both ways. On
 `planes 32` the edit median increased from 159 to 173 ms. Reusing a
 factor leaves little opportunity to save work in its initial search.
+
+## Can one rounded slot hide a return path?
+
+`NodalLinear` uses difference coordinates on weakly grounded contact
+groups. A 1 S wire can hide a 10⁻²⁰ S return in a rounded diagonal.
+Summing columns **after** CSC assembly cannot recover that return. The
+direct compiler now retains individual derivative contributions when
+contact screening or recovery needs them. A late singularity can still
+require a scalar stamp on the first unprepared matrix.
+
+The transformed layout feeds the ordinary compensated CSC gather. It
+preserves the group column even when that column is zero at one bias.
+The original row check stores its own long-double sums and refreshes
+dynamic entries and scaled charge before each new matrix. Reusing a
+factor also rechecks the original equations. The
+[unit test](../../tests/nodal_linear/check.cpp) changes bias, temperature,
+stamp order and integration coefficient, overwrites a stage buffer, and
+forces the restored solution to fail its own row test.
+
+Build an older binary at `47fcc29` and set `old` to its path. Run
+
+```sh
+python3 tools/test.py -j2 unit/nodal_linear
+python3 bench/linear/contacts.py --old "$old" --repeats 5 > out/contacts.jsonl
+```
+
+Five paired script medians in ms on a shared x86-64 host, GCC -O3.
+The timer includes deck generation, launch and JSON consumption. A sweep
+uses one batch of nominal, 80% and 120% contact or return resistances.
+The edit splits a contact into 24 sections or extends the wire from 17
+to 65 sections.
+
+| Circuit | Baseline cold / sweep / edit | Cached cold / sweep / edit |
+|---|---:|---:|
+| Two thermal junctions, SDIRK2 | 50.6 / 182.2 / 125.3 | 26.8 / 72.5 / 81.1 |
+| Weak RC return, BDF | 4.35 / 10.88 / 12.10 | 4.57 / 9.96 / 9.54 |
+
+All solves succeeded. Shared load and startup dominate the shorter
+scripts. One file-input run per edited case peaked at 8192 / 8960 KiB
+for the junctions and 8448 / 8704 KiB for the RC return, baseline / cached.
+
+* Equal contacts split the cold 650 mA ramp exactly. Each branch reached
+  325 mA and crossed 200 mA at 615.384615 ns. The largest change in bus
+  voltage was 1.12e-16 V. Accumulation order and some factor counts changed.
+* The nominal return has 10²⁰ Ω in parallel with 10⁻²⁹ F. For a current
+  ramp reaching 10⁻²⁰ A in 1 ns, the endpoint equals exp(−1) V.
+  Both versions gave 0.3678794412330715 V on the longer wire.
+* The [TL072 receiver](../macromodel/tia.py) has controlled sources
+  and JFETs that exclude the contact transform. The 27 °C feedback pair
+  at 4.2 µs and 5 ns maximum step produced identical measurements and
+  solve counts before and after, 836065 with BDF and 124585 with SDIRK2.
+  The BDF integrator already used individual derivative stamps. Contact
+  caching cannot explain the difference between these methods.

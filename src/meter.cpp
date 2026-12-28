@@ -100,7 +100,9 @@ string unit(const Query& q) {
     switch (q.metric) {
     case Metric::Rise:
     case Metric::Fall:
+    case Metric::Cross:
     case Metric::Settled: return "s";
+    case Metric::Deriv: return q.current ? "A/s" : q.thermal ? "K/s" : "V/s";
     case Metric::Integral: return q.current ? "C" : q.thermal ? "K*s" : "V*s";
     case Metric::Phase: return "deg";
     default: return q.current ? "A" : q.thermal ? "K" : "V";
@@ -140,7 +142,68 @@ double Meter::Junction::mean(double a, double b) const {
     return (weight*upper - (1-weight)*is)/copies;
 }
 
+long double Meter::Junction::mean_square(double a, double b) const {
+    // E[I^2] = E[I]^2 + Var(I). The variance of exp(z) is independent
+    // of the subtracted saturation current. For a small normalized span
+    // w, expand sinh(w)/w - (sinh(w/2)/(w/2))^2 to retain tiny AC signals.
+    const long double m = mean(a,b);
+    const long double u = std::lerp(left,right,a), v = std::lerp(left,right,b);
+    const long double w = std::abs(u-v)/scale;
+    if (w == 0) return m*m;
+    const long double high = is*std::exp(std::max(u,v)/scale)/copies;
+    long double variance;
+    if (w < .1L) {
+        const long double x = w*w;
+        variance = std::exp(-w)*x*(1.L/12+x*(1.L/180+x*(1.L/6720+x*(1.L/453600+x/47900160))));
+    } else {
+        const long double avg = -std::expm1(-w)/w;
+        variance = -std::expm1(-2*w)/(2*w) - avg*avg;
+    }
+    return m*m + high*high*variance;
+}
+
+double Meter::Junction::derivative(double u, double dt) const {
+    const long double z = std::lerp(left,right,u)/static_cast<long double>(scale);
+    return is*std::exp(z)*(static_cast<long double>(right)-left)/scale/dt/copies;
+}
+
 Meter::~Meter() = default;
+
+// A resistor and a grounded capacitor meeting at an otherwise untouched
+// node carry opposite currents into that node. Use the storage change for
+// near-cancelling pulse trains. Keep ordinary quadrature as a fallback for
+// clipped windows and changes too small to resolve on a biased capacitor.
+void Meter::prepare_series() {
+    const auto& c = circuit;
+    auto requested = [&](const Query& q) {
+        return q.area() && q.device_current >= 0 && c.devices[q.device_current].kind == Kind::R;
+    };
+    if (c.opt.analysis != Analysis::Tran || c.prebias ||
+        std::none_of(c.queries.begin(),c.queries.end(),requested)) return;
+    vector<int> degree(c.nodes);
+    Vec grounded(c.nodes);
+    for (const auto& d : c.devices) {
+        // Only ordinary two-terminal cards. A prebias release can add
+        // a current source after constructing this meter.
+        if (d.physics || d.model.relay || driven_storage(d) ||
+            (d.kind != Kind::R && d.kind != Kind::C && d.kind != Kind::V && d.kind != Kind::I)) return;
+        int p = d.pin[0], n = d.pin[1];
+        if (p >= 0) ++degree[p];
+        if (n >= 0) ++degree[n];
+        if (d.kind == Kind::C && (p < 0) != (n < 0)) grounded[std::max(p,n)] = d.value;
+    }
+    for (size_t j=0; j<c.queries.size(); ++j) {
+        const auto& q = c.queries[j];
+        if (!requested(q)) continue;
+        const auto& r = c.devices[q.device_current];
+        auto eligible = [&](int i) { return i >= 0 && degree[i] == 2 && grounded[i] > 0; };
+        bool positive = eligible(r.pin[0]);
+        if (positive == eligible(r.pin[1])) continue;
+        int node = r.pin[positive ? 0 : 1];
+        long double scale = positive ? -grounded[node] : grounded[node];
+        series.push_back({j,node,scale/q.current_copies});
+    }
+}
 
 Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
     : circuit(c), last(c.queries.size()), compensation(last.size()), arrivals(last.size()) {
@@ -177,8 +240,8 @@ Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
         if (c.opt.analysis == Analysis::Tran && q.device_current >= 0 &&
             capacitor_device(c.devices[q.device_current])) {
             // Stored charge alone needs only the two endpoint voltages.
-            if (q.metric == Metric::Integral) charge.emplace_back();
-            if (!capacitors && q.metric != Metric::Integral)
+            if (q.area()) charge.emplace_back();
+            if (!capacitors && !q.area())
                 capacitors = std::make_unique<CapacitorCurrents>(c,stats);
         }
         if (q.device_current >= 0 && c.devices[q.device_current].kind == Kind::D) {
@@ -186,16 +249,22 @@ Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
             junctions.push_back({data.is,data.scale,q.current_copies});
         }
         Result r{unit(q)};
-        if (q.metric == Metric::Rise || q.metric == Metric::Fall)
+        if (q.crossing())
             r.status = "no_crossing_in_window";
         if (q.metric == Metric::Settled) {
             r.status = "uncertain_settling";
             settlements.emplace_back();
         }
+        if (q.metric == Metric::Rms && squares.empty()) squares.resize(last.size());
+        if (q.metric == Metric::PeakToPeak) {
+            if (peaks.empty()) peaks.resize(last.size(),-infinity);
+            r.value = infinity;
+        }
         if (q.metric == Metric::Min) r.value = infinity;
         if (q.metric == Metric::Max) r.value = -infinity;
         results.push_back(std::move(r));
     }
+    prepare_series();
     for (auto& group : strobes)
         std::sort(group.queries.begin(),group.queries.end(),[&](size_t i, size_t j){
             return c.queries[i].at < c.queries[j].at;
@@ -223,7 +292,7 @@ void Meter::unresolved(double end, const Vec& exempted, const Vec& mean) {
         const auto& q = circuit.queries[j];
         // Fixed C charge depends only on the two window voltages. Only
         // a clipped endpoint with an unresolved drop can affect the result.
-        if (q.metric == Metric::Integral && q.device_current >= 0 &&
+        if (q.area() && q.device_current >= 0 &&
             capacitor_device(circuit.devices[q.device_current])) {
             const auto& pin = circuit.devices[q.device_current].pin;
             auto inside = [&](double t) { return time < t && t < end; };
@@ -239,12 +308,18 @@ void Meter::unresolved(double end, const Vec& exempted, const Vec& mean) {
             continue;
         }
         if (!gap) continue;
+        if (q.when >= 0 || q.metric == Metric::Deriv) {
+            arrivals[j].unresolved = true;
+            continue;
+        }
+        if (q.metric == Metric::Rms && q.from < end && q.to > time)
+            results[j].status = "unresolved_jump";
         if (q.metric == Metric::Value && time < q.at && q.at < end)
             results[j].status = "unresolved_jump";
         if (arrivals[j].count >= q.count || q.to < time || end < q.from) continue;
         // An area needs every overlapping segment. A sampled extremum
         // only needs interpolation where its window clips a segment.
-        if (q.metric == Metric::Integral) {
+        if (q.area()) {
             if (q.from < end && q.to > time && q.from < q.to) {
                 // A complete SDIRK interval needs no interpolation. Its
                 // weights are valid for solved quantities, not device laws.
@@ -255,21 +330,21 @@ void Meter::unresolved(double end, const Vec& exempted, const Vec& mean) {
             }
             continue;
         }
-        if (q.metric == Metric::Min || q.metric == Metric::Max) {
+        if (q.metric == Metric::Min || q.metric == Metric::Max || q.metric == Metric::PeakToPeak) {
             if ((time < q.from && q.from < end) || (time < q.to && q.to < end))
                 results[j].status = "unresolved_jump";
             continue;
         }
         // For a nonlinear current the voltage increment is insufficient.
         // Test the actual current at the next accepted endpoint.
+        if (!q.crossing()) continue;
         if (q.device_current >= 0) {
-            if (q.metric == Metric::Rise || q.metric == Metric::Fall)
-                arrivals[j].unresolved = true;
+            arrivals[j].unresolved = true;
             continue;
         }
         double delta = read(exempted,q);
-        bool rise = q.metric == Metric::Rise && last[j] < q.level && last[j]+delta >= q.level;
-        bool fall = q.metric == Metric::Fall && last[j] > q.level && last[j]+delta <= q.level;
+        bool rise = q.metric != Metric::Fall && last[j] < q.level && last[j]+delta >= q.level;
+        bool fall = q.metric != Metric::Rise && last[j] > q.level && last[j]+delta <= q.level;
         if (!rise && !fall) continue;
         // If a window edge cuts through this step, the ordinal inside
         // that window is also uncertain, even for a later arrival.
@@ -302,7 +377,7 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         const auto& q = circuit.queries[j];
         auto& r = results[j];
         const double a = std::max(begin, q.from), b = std::min(t, q.to);
-        if (q.metric == Metric::Integral && q.device_current >= 0 &&
+        if (q.area() && q.device_current >= 0 &&
             capacitor_device(circuit.devices[q.device_current])) {
             // Charge is an endpoint observable. Keep the voltage difference
             // until the final subtraction, even over many complete cycles.
@@ -326,7 +401,7 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
                         const auto& p = d.physics->params;
                         mean = p[0]*(1 + p[1]*(u+v)/2 + p[2]*(u*u+u*v+v*v)/3);
                     }
-                    r.value = mean*(v-u)/q.current_copies;
+                    r.value = mean*(v-u)/q.current_copies/(q.metric == Metric::Avg ? q.to-q.from : 1);
                 }
             }
             window.previous = volts;
@@ -369,7 +444,31 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             }
             continue;
         }
-        if (q.metric == Metric::Rise || q.metric == Metric::Fall) {
+        if (q.when >= 0 || q.metric == Metric::Deriv) {
+            // The trigger precedes the observation. Capture the
+            // original bracket now, even if confirmation needs a later sample.
+            const bool gap = std::exchange(arrivals[j].unresolved,false);
+            if (r.sampling[0].begin >= 0) continue;
+            double u;
+            if (q.when >= 0) {
+                if (results[q.when].sampling[0].begin < 0) continue;
+                u = arrivals[q.when].fraction;
+            } else {
+                // Arriving secant at a knot, departing secant at time zero.
+                if (begin == t || q.at > t || q.at < begin) continue;
+                u = (q.at - begin)/(t - begin);
+            }
+            r.sampling[0] = {begin,t};
+            if (q.metric == Metric::Deriv) {
+                if (gap || jump) r.status = "unresolved_jump";
+                else r.value = junction ? junction->derivative(u,t-begin)
+                    : (static_cast<long double>(y)-prev)/(t-begin);
+            } else if ((gap && u != 0 && u != 1) || (jump && prev != y)) {
+                r.status = "unresolved_jump";
+            } else r.value = junction ? junction->at(u) : std::lerp(prev,y,u);
+            continue;
+        }
+        if (q.crossing()) {
             auto& edge = arrivals[j];
             if (r.status == "uncertain_crossing") continue;
             // L-stable integration damps a stiff real mode but can alternate
@@ -382,7 +481,7 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             };
             const bool gap = std::exchange(edge.unresolved,false);
             if (edge.pending) {
-                double offset = q.metric == Metric::Rise ? y - q.level : q.level - y;
+                double offset = edge.rising ? y - q.level : q.level - y;
                 if (offset < 0) {
                     r.status = "uncertain_crossing";
                     continue;
@@ -398,9 +497,9 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             // Count the arrival once, including a plateau's leading knot.
             // Intersect the event time with the closed window *after* testing
             // direction on the entire segment. Clipping first loses left hits.
-            bool hit = q.metric == Metric::Rise ? prev < q.level && y >= q.level
-                                                : prev > q.level && y <= q.level;
-            if (!hit) continue;
+            bool rise = q.metric != Metric::Fall && prev < q.level && y >= q.level;
+            bool fall = q.metric != Metric::Rise && prev > q.level && y <= q.level;
+            if (!rise && !fall) continue;
             if (gap && (edge.count+1 == q.count || q.from > begin || q.to < t)) {
                 r.status = "uncertain_crossing";
                 continue;
@@ -411,6 +510,8 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             const double event = q.level == y ? t : std::lerp(begin,t,std::clamp(fraction,0.,1.));
             if (event >= a && event <= b) {
                 const double limit = margin();
+                edge.rising = rise;
+                edge.fraction = q.level == y ? 1 : std::clamp(fraction,0.,1.);
                 edge.pending = !jump && std::abs(y - q.level) <= limit &&
                                std::abs(prev - q.level) <= 4 * limit;
                 if (++edge.count == q.count) {
@@ -429,6 +530,29 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         if (time >= 0 && b == begin && (!jump || q.to == begin)) continue;
         const double ya = at(a), yb = at(b);
         switch (q.metric) {
+        case Metric::PeakToPeak: {
+            if (double low = std::min(ya,yb); low < r.value) {
+                r.value = low;
+                r.sampling[0] = {begin,t};
+            }
+            if (double high = std::max(ya,yb); high > peaks[j]) {
+                peaks[j] = high;
+                r.sampling[1] = {begin,t};
+            }
+            break;
+        }
+        case Metric::Rms: {
+            if (b <= a || r.status != "ok") break;
+            // Squaring the endpoints then taking a trapezoid overstates
+            // the power of a single 0 -> 1 ramp by 50 percent.
+            const long double mid = (static_cast<long double>(ya)+yb)/2;
+            const long double delta = static_cast<long double>(yb)-ya;
+            const long double mean = junction ?
+                junction->mean_square((a-begin)/(t-begin),(b-begin)/(t-begin)) : mid*mid + delta*delta/12;
+            squares[j] += (b-a)*mean;
+            ++r.sampling[0].segments;
+            break;
+        }
         case Metric::Min: case Metric::Max: {
             const double value = q.metric == Metric::Min ? std::min(ya, yb) : std::max(ya, yb);
             // Prefer the segment leaving a winning initial sample only
@@ -442,7 +566,7 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             }
             break;
         }
-        case Metric::Integral: {
+        case Metric::Avg: case Metric::Integral: {
             if (r.status != "ok") break;
             if (b > a) ++r.sampling[0].segments;
             // Neumaier compensation preserves small signed contributions
@@ -462,7 +586,8 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
                 }
                 ++r.jump_quadratures;
             }
-            const double area = (b - a) * mean;
+            const double area = q.metric == Metric::Avg ?
+                static_cast<long double>(b-a)*mean/(q.to-q.from) : (b-a)*mean;
             const double sum = r.value + area;
             compensation[j] += std::abs(r.value) >= std::abs(area)
                              ? (r.value - sum) + area : (area - sum) + r.value;
@@ -472,6 +597,11 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         default: throw Error("E_TRACE", "Unexpected time-domain operation for " + q.name);
         }
     }
+    if (!jump) for (auto& s : series) {
+        const auto& q = circuit.queries[s.query];
+        if (t == q.from) s.start = x[s.node];
+        if (t == q.to) s.end = x[s.node];
+    }
     time = t;
 }
 
@@ -480,10 +610,29 @@ Results Meter::finish() const {
         throw Error("E_TRACE", "Missing final sample at the requested stop time.");
     Results out = results;
     for (size_t j = 0; j < out.size(); ++j) {
+        const auto& q = circuit.queries[j];
         if (arrivals[j].pending) out[j].status = "uncertain_crossing";
+        if (q.when >= 0) {
+            const auto& event = out[q.when];
+            if (event.status != "ok") out[j].status = event.status;
+            else if (out[j].status == "ok") out[j].confirmed_at = event.confirmed_at;
+        }
+        if (q.metric == Metric::Rms) out[j].value = std::sqrt(squares[j]/(q.to-q.from));
+        if (q.metric == Metric::PeakToPeak) out[j].value = peaks[j]-out[j].value;
         out[j].value += compensation[j];
         if (!std::isfinite(out[j].value))
             throw Error("E_TRACE", "Nonfinite result for " + circuit.queries[j].name);
+    }
+    for (const auto& s : series) {
+        if (!std::isfinite(s.start) || !std::isfinite(s.end)) continue;
+        const long double delta = static_cast<long double>(s.end)-s.start;
+        const double scale = std::max(std::abs(s.end),std::abs(s.start));
+        if (std::abs(delta) <= 64*std::numeric_limits<double>::epsilon()*scale) continue;
+        const auto& q = circuit.queries[s.query];
+        double value = s.scale*delta/(q.metric == Metric::Avg ? q.to-q.from : 1);
+        if (!std::isfinite(value)) continue;
+        out[s.query].value = value;
+        out[s.query].sampling = {{{q.from,q.from},{q.to,q.to}}};
     }
     return out;
 }

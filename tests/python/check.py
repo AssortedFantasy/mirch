@@ -6,12 +6,13 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 MIRCH = Path(sys.argv[1]).absolute()
 FAKE = ROOT / "tests/python/fault_worker.py"
 sys.path[:0] = [str(ROOT / "python"), str(ROOT / "examples/python")]
-from mirch import CaseError, WorkerError, ask_many, study
+from mirch import CaseError, WorkerError, ask_many, find_mirch, study
 from probe import DECK, delay_bounds
 import corners
 
@@ -31,6 +32,31 @@ experiment forced {
     reading = dc.v(pad)
 }
 """)
+
+    def test_discovery(self):
+        # A deck directory's out/mirch cannot shadow the checkout.
+        from mirch import _executable
+        Path("out").mkdir()
+        Path("out/mirch").symlink_to(FAKE)
+        with patch.dict(os.environ, MIRCH_BIN=str(MIRCH)):
+            self.assertEqual(find_mirch(), MIRCH)
+            self.assertEqual(find_mirch(FAKE), FAKE)
+            with study(self.deck, experiment="attached") as base:
+                self.assertEqual(base.ask(source="mag(tone.v(src))").value("source", "V"), .7)
+            os.environ["MIRCH_BIN"] = "absent"
+            with self.assertRaisesRegex(FileNotFoundError, "MIRCH_BIN"):
+                find_mirch()
+            del os.environ["MIRCH_BIN"]
+            Path("mirch").symlink_to(FAKE)
+            os.environ["PATH"] = str(Path.cwd())
+            with patch.object(_executable, "__file__", "repo/python/mirch/_executable.py"):
+                self.assertEqual(find_mirch(), Path("mirch").absolute())
+                os.environ["PATH"] = ""
+                with self.assertRaisesRegex(FileNotFoundError, "MIRCH_BIN"):
+                    find_mirch()
+                Path("repo/out").mkdir(parents=True)
+                Path("repo/out/mirch").symlink_to(MIRCH)
+                self.assertEqual(find_mirch(), Path("repo/out/mirch").absolute())
 
     def test_outcomes(self):
         with study(self.deck, mirch=MIRCH, experiment="attached", record=True) as base:
@@ -130,6 +156,176 @@ experiment forced {
             # An early break leaves no stray replies in the pipe.
             self.assertEqual(base.ask().row["case"], "4")
 
+    def test_stb(self):
+        from copy import deepcopy
+        from mirch._worker import validate_reply
+
+        path = Path("feedback.cir")
+        # Both transconductances contribute. T = 10 mS / (1 mS + s C).
+        path.write_text("""Gf out 0 fb 0 9m
+Gr fb 0 out 0 1m
+R1 out 0 2k
+R2 fb 0 2k
+C1 out 0 1u
+Vloop out fb 0
+.ac freq=1k
+.measure x v(out) mag
+""")
+        with study(path, mirch=MIRCH, record=True) as base:
+            report = base.stb("Vloop", band=(10, "1Meg", 7)).ask()
+            self.assertTrue(math.isclose(report.row["unity_hz"], math.sqrt(99)/(2*math.pi*.001)))
+            self.assertAlmostEqual(report.row["phase_margin_deg"], 180-math.degrees(math.acos(.1)))
+            self.assertIsNone(report.row["gain_margin_db"])
+            for hz, gain in report.loop_gain():
+                expected = 10/(1+2j*math.pi*hz*.001)
+                self.assertLess(abs(gain - expected), 1e-10)
+            for corrupt in (lambda r: r["points"].pop(),
+                            lambda r: r["points"][1].update(real=.5),
+                            lambda r: r.update(unity_status="none_in_band")):
+                row = deepcopy(report.row)
+                corrupt(row)
+                args = ["--stb", "--probe", "Vloop", "--band", "10", "1Meg", "7"]
+                with self.assertRaises(WorkerError):
+                    validate_reply(row, "1", str(path.absolute()), args, "", True)
+            self.assertIsNone(base.stb("Vloop").ask().row["phase_margin_deg"])
+            with self.assertRaises(ValueError):
+                base.stb("Vloop", common_mode=True)
+            with self.assertRaises(CaseError):
+                base.stb("R1").ask()
+
+    def test_seed(self):
+        from copy import deepcopy
+        from mirch._worker import validate_reply
+
+        path = Path("random.cir")
+        path.write_text(""".param drive=unif(1,.1)
+V1 out 0 {drive}
+R1 out 0 1k
+.op
+.measure voltage v(out)
+""")
+        with study(path, mirch=MIRCH, record=True, seed=0) as base:
+            for seed in (-1, 2**64, True, .1):
+                with self.assertRaises(ValueError):
+                    base.seed(seed)
+            first, other, repeat, missing = ask_many(
+                [base, base.seed(2**64-1), base.seed(0), base.seed(None)], jobs=3)
+            self.assertEqual(first.value("voltage", "V"), repeat.value("voltage", "V"))
+            self.assertNotEqual(first.value("voltage", "V"), other.value("voltage", "V"))
+            self.assertTrue(.9 <= first.value("voltage", "V") <= 1.1)
+            self.assertEqual(missing.code, "E_STOCHASTIC")
+            self.assertEqual(first.row["results"], base.ask().row["results"])
+            row = deepcopy(first.row)
+            row["record"]["request"]["seed"] = 1
+            with self.assertRaisesRegex(WorkerError, "seed"):
+                validate_reply(row, "1", str(path.absolute()), ["--seed", "0"], "", True)
+
+    def test_ac_sweep(self):
+        from copy import deepcopy
+        from mirch._worker import validate_reply
+
+        deck = ROOT / "examples/filter.mi"
+        with study(deck, mirch=MIRCH, experiment="bandwidth", record=True) as base:
+            query = base.ac("dec", 2, "1kHz", "2MHz")
+            run, normal, linear, octave = ask_many([
+                query, base, base.ac("lin", 3, "1Hz", "5Hz"),
+                base.ac("oct", 1, "1Hz", "8Hz")], jobs=2)
+            self.assertAlmostEqual(normal.value("lag", "deg"), -45)
+            self.assertEqual([f for f, _ in linear.sweep("Hz")], [1, 3, 5])
+            self.assertEqual([f for f, _ in octave.sweep("Hz")], [1, 2, 4, 8])
+            points = list(run.sweep("Hz"))
+            self.assertEqual(len(points), 7)
+            for i, (f, point) in enumerate(points):
+                self.assertTrue(math.isclose(f, 1000 * 10**(i/2)))
+                gain = 1 / math.hypot(1, 2*math.pi*f*1e-6)
+                self.assertTrue(math.isclose(point.value("amplitude", "V"), gain))
+            with self.assertRaises(ValueError):
+                list(run.sweep("V"))
+            row = deepcopy(run.row)
+            row["sweep"]["points"][2]["value"] += 1
+            args = ["--experiment", "bandwidth", "--ac", "dec", "2", "1kHz", "2MHz"]
+            with self.assertRaises(WorkerError):
+                validate_reply(row, "1", str(deck), args, "bandwidth", True)
+
+    def test_nested_sweep(self):
+        from copy import deepcopy
+        from mirch._worker import validate_reply
+
+        path = Path("nested.cir")
+        path.write_text("""Vin drive 0 .4
+R1 drive out 1k
+Ibias 0 out 0
+.dc Vin 0 1 .5 Ibias 1m 0 -.5m
+.measure level v(out)
+""")
+        grid = [(v, i) for i in (.001, .0005, 0) for v in (0, .5, 1)]
+        with study(path, mirch=MIRCH, record=True) as base:
+            run = base.ask()
+            with self.assertRaises(ValueError):
+                list(run.sweep("V"))
+            self.assertEqual([pair for pair, _ in run.sweep("V", "A")], grid)
+            for (v, i), p in run.sweep("V", "A"):
+                self.assertAlmostEqual(p.value("level", "V"), v+1000*i)
+            for change in (dict(seed="previous"), dict(outer_value=0)):
+                row = deepcopy(run.row)
+                row["sweep"]["points"][3].update(change)
+                with self.assertRaises(WorkerError):
+                    validate_reply(row, "1", str(path.absolute()), [], "", True)
+
+    def test_dc_override(self):
+        path = Path("op.cir")
+        path.write_text("""Vin drive 0 .4
+R1 drive out 1k
+Ibias 0 out 0
+.op
+.measure level v(out)
+""")
+        with study(path, mirch=MIRCH, record=True) as base:
+            sweep = base.dc("Vin", 0, 1, .5, outer=("Ibias", "1m", 0, "-.5m"))
+            answer = sweep.ask()
+            self.assertEqual(len(list(answer.sweep("V", "A"))), 9)
+            for (v, i), p in answer.sweep("V", "A"):
+                self.assertAlmostEqual(p.value("level", "V"), v+1000*i)
+            self.assertAlmostEqual(base.ask().value("level", "V"), .4)
+
+    def test_sensitivity(self):
+        from copy import deepcopy
+        from mirch._worker import validate_reply
+
+        path = ROOT / "examples/filter.mi"
+        for record in (True, False):
+            with study(path, mirch=MIRCH, experiment="bandwidth", record=record) as base:
+                query = base.sensitivity("dut.c", compact_geometry=False)
+                result, normal, invalid, full = ask_many(
+                    [query, base, base.sensitivity("unknown"), base.sensitivity()], jobs=2)
+                self.assertIsInstance(invalid, CaseError)
+                self.assertNotIn("parameters", normal.row)
+                # At wRC=1, d|H|/dC = -1/(2*sqrt(2)*C), d(angle)/dC = -1/(2*C).
+                slope = -1/(2*math.sqrt(2)*1e-9)
+                self.assertTrue(math.isclose(result.derivative("amplitude", "dut.c", "V"), slope))
+                self.assertTrue(math.isclose(full.derivative("amplitude", "dut.store.value", "V"), slope))
+                self.assertTrue(math.isclose(result.derivative("lag", "dut.c", "deg"), math.degrees(-.5e9)))
+                self.assertAlmostEqual(normal.value("amplitude", "V"), result.value("amplitude", "V"))
+                with self.assertRaises(ValueError):
+                    result.derivative("lag", "dut.c", "s")
+                with self.assertRaises(KeyError):
+                    result.derivative("lag", "DUT.C", "deg")
+                with self.assertRaises(ValueError):
+                    normal.derivative("lag", "dut.c", "deg")
+                row = deepcopy(result.row)
+                row["results"]["lag"]["derivatives"].clear()
+                args = ["--experiment", "bandwidth", "--sensitivity", "--wrt", "dut.c", "--no-compact-geometry"]
+                with self.assertRaises(WorkerError):
+                    validate_reply(row, "1", str(path), args, "bandwidth", record)
+
+    def test_native_sensitivity(self):
+        path = Path("divider.cir")
+        path.write_text("Vin src 0 1\nRtop src q 1k\nRbot q 0 2k\n.op\n.measure vq v(q)\n")
+        with study(path, mirch=MIRCH, record=True) as base:
+            answer = base.sensitivity("RTOP.r").ask()
+            for field in ("Rtop.r", "rtop.r", "RTOP.r"):
+                self.assertAlmostEqual(answer.derivative("vq", field, "V"), -2000/3000**2)
+
     def test_dc_sweep(self):
         from copy import deepcopy
         from mirch._worker import validate_reply
@@ -209,6 +405,18 @@ M1 out g 0 0 mn
             self.assertEqual([x.row["case"] for x in (invalid, normal, delayed, failed, rejected, again)],
                              list("123456"))
             self.assertEqual(base.ask().row["case"], "7")
+
+    def test_comparison_jobs(self):
+        from mirch.comparison import Comparison, Limit
+
+        # Every worker waits for two peers before it can answer. This
+        # distinguishes constructor dispatch from a serial run in plan order.
+        plan = Comparison({"a": {}, "b": {}, "c": {}}, {"nominal": {}}, {"request": ("", {})},
+                          {"constant": Limit(lambda get: 1, "V", at_least=1)}, jobs=3)
+        with study("barrier", mirch=FAKE, timeout=5, record=True) as base:
+            report = plan.live(base)
+            self.assertEqual(len(list(Path().glob("pid-*"))), 3)
+            self.assertEqual(list(report["candidates"]), ["a", "b", "c"])
 
     def test_parallel_reuse(self):
         # A single worker cannot pass this barrier, even with forged order.
@@ -304,6 +512,13 @@ M1 out g 0 0 mn
         with study("module", mirch=FAKE, osdi="custom module.osdi", record=True) as base:
             module = base.ask().row["record"]["osdi"]
             self.assertEqual(module["path"], str(Path("custom module.osdi").absolute()))
+        libraries = [Path("custom module.osdi"), "other.osdi"]
+        with study("modules", mirch=FAKE, osdi=libraries, record=True) as base:
+            recorded = base.ask().row["record"]["osdi"]
+            self.assertEqual([x["path"] for x in recorded], [str(Path(p).absolute()) for p in libraries])
+        with study("reordered", mirch=FAKE, osdi=libraries, record=True) as base:
+            with self.assertRaisesRegex(WorkerError, "load order"):
+                base.ask()
         with self.assertRaisesRegex(WorkerError, "worker exited"):
             with study("exit", mirch=FAKE) as base:
                 self.assertTrue(base.ask().complete)

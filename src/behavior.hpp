@@ -9,6 +9,7 @@ namespace mirch::input {
 // Allocate node numbers later, in the ordinary device placement order.
 struct Behavior {
     vector<string> pins;
+    vector<std::pair<int,string>> currents;
     std::shared_ptr<PhysicsDeviceData> data;
 };
 struct BehaviorMap {

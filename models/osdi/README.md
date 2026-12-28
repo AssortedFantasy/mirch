@@ -3,6 +3,8 @@
 For the predictive ASAP7 FinFET cards, use the
 [BSIM-CMG 107.0.0 build and reference tests](../../bench/asap7/README.md).
 The same solver accepts either version with its matching module.
+For two OSDI libraries in a single circuit, try the
+[FinFET driver and Verilog-A receiver clamp](../../bench/hetero/README.md).
 
 The [bias point](bias.cir), [stacked sheets](sheets.cir) and [inverter](inverter.cir) exercise the
 UC Berkeley BSIM Research Group's BSIM-CMG model. These decks use synthetic
@@ -176,7 +178,7 @@ order. Allocation happens before publishing the pointers. Every new
 bias clears every pair, including positions whose last value was zero.
 The prepared plan checks global matrix coordinates once and records a
 one-byte index plus two one-byte local coordinates per pair. The
-[Newton predictor](../../tests/transient/README.md#predicting-quiet-cmg-devices)
+[Newton predictor](../../tests/transient/README.md#predicting-quiet-compact-devices)
 uses the coordinates for tied pins. It never inserts approximations in
 the exact cache. For CMG 107 with all contacts,
 the Jacobian payload shrinks from two 14 × 14 arrays (3,136 bytes) to

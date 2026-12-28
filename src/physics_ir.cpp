@@ -24,6 +24,8 @@ bool is_commutative(IrOp op) {
     return op == IrOp::Add || op == IrOp::Mul;
 }
 
+} // namespace
+
 double eval_scalar_op(IrOp op, double a, double b, double c) {
     switch (op) {
     case IrOp::Neg: return -a;
@@ -54,6 +56,8 @@ double eval_scalar_op(IrOp op, double a, double b, double c) {
     default: return 0.0;
     }
 }
+
+namespace {
 
 Stage max_stage(Stage a, Stage b) {
     return static_cast<uint8_t>(a) >= static_cast<uint8_t>(b) ? a : b;

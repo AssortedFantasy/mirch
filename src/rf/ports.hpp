@@ -21,6 +21,14 @@ struct Ports {
                 port[d.branch] = int(kept.size());
                 kept.push_back(d.branch);
             }
+#ifdef MIRCH_OSDI
+        for (const auto& d : active.devices) if (d.osdi_binding) {
+            for (int i : d.osdi_binding->flows) {
+                port[i] = int(kept.size());
+                kept.push_back(i);
+            }
+        }
+#endif
         // A line directly between retained terminals imposes an ideal
         // voltage constraint at DC. Its two currents alone cannot be
         // eliminated there, so keep them with those terminals.
@@ -56,6 +64,11 @@ struct Ports {
             if (d.bsim_count) d.bsim_start = port[d.bsim_start];
 #endif
 #ifdef MIRCH_OSDI
+            if (d.osdi_binding) {
+                d.osdi_binding = std::make_shared<OsdiBinding>(*d.osdi_binding);
+                for (int& p : d.osdi_binding->pins) if (p >= 0) p = port[p];
+                for (int& p : d.osdi_binding->flows) p = port[p];
+            }
             if (d.osdi_count) d.osdi_start = port[d.osdi_start];
 #endif
         }

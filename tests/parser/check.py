@@ -87,7 +87,82 @@ V2 c 0 {2*width}
         run(binary, deck, fields.replace("pWr(base, 3)", expr), error=code)
 
 
+def calculator(binary, deck):
+    # Test the boundary between operator-bearing names and arithmetic.
+    for names, expected in [("x=3", 1), ("x=3 x-2=11", 11)]:
+        values = run(binary, deck, f".param {names}\nV1 a 0 {{x-2}}\nV2 b 0 {{(x-2)}}\n.op\n")
+        assert [v["value"] for v in values] == [expected, 1]
+
+    scalars = {"-2**2": -4, "2^-2": .25, "2^3**2": 64, "(-2)^3": 8,
+               "pow(-2,3)": -8, "-5.5%2": -1.5, "5%-2": 1, "{2}": 2,
+               "!(x==2)": 1, "x==3&&x<=3": 1, "1||0&&0": 1, "x!=3": 0,
+               "(x<>2)&&x>=3": 1, "0?1:0?2:3": 3, "0.1?1:0": 1,
+               "x>1?sqrt(4):1/0": 2, "0?sqrt(-1):sqrt(9)": 3,
+               "0&&agauss(0,1,1)": 0, "1||1/0": 1, "if(0,1/0,7)": 7,
+               "ternary_fcn(1,clamp(8,2,5),1/0)": 5, "_width*x": 12}
+    body = ".param x=3 _width=4\n" + "".join(
+        f".param y{i}={expr}\nV{i} n{i} 0 {{y{i}}}\n" for i, expr in enumerate(scalars))
+    assert [v["value"] for v in run(binary, deck, body + ".op\n")] == list(scalars.values())
+    for broken, code in [("1?2:3+", "E_PARAM"), ("0?abs(1,2):3", "E_PARAM"),
+                         ("1?2:1kk", "E_SCALE"), ("1?2:1e+", "E_NUMBER"),
+                         ("0?foo(1):1", "E_PARAM"), ("1?2", "E_SYNTAX"),
+                         ("1?1/0:3", "E_PARAM"), ("4%0", "E_PARAM"),
+                         ("1e300^2", "E_PARAM"), ("0^-1", "E_PARAM")]:
+        run(binary, deck, f"V1 a 0 '{broken}'\n.op\n", error=code)
+
+
+def functions(binary, deck):
+    # The outer and global helpers have different free parameters and
+    # different meanings of twice(). A leaf cannot capture either mul.
+    body = """.param x=3 mul=10
+.param y='twice(x)'
+.func wide(z) {twice(z)+mul}
+.func twice(z) {2*z}
+.func idle() = 'mul + 1'
+.subckt outer a mul=2
+.func twice(z) {mul*z}
+.func gain(z) {wide(z)+twice(z)}
+.subckt leaf p mul=7 n=twice(x)
+.func pack(u,v) {gain(u)+v}
+V1 p 0 pack(n,mul)+idle()
+D1 p 0 dlocal
+.model dlocal D(is=1p*twice(1))
+.ends
+Xleaf a leaf
+.ends
+X1 a outer
+X2 b outer mul=4
+V3 c 0 {y}
+.op
+"""
+    for edits, expected in [((), (52, 100, 2e-12)), (("X1.mul=3", "mul=12"), (77, 104, 3e-12))]:
+        a, da, b, db, c = run(binary, deck, body, *edits)
+        assert (a["value"], b["value"], da["is"]) == expected
+        assert db["is"] == 4e-12 and c["value"] == 6
+
+    # Formal arguments are case insensitive and do not leak into callees.
+    for define, code, why in [
+        (".func f(z,Z) {z}", "E_DUPLICATE", "duplicate argument"),
+        (".func f(z) {z}\n.func F(y) {y}", "E_DUPLICATE", "duplicate function"),
+        (".func f(x,y) {x+y}", "E_PARAM", "function f expects 2 arguments"),
+        (".func f(x) {g(3)}\n.func g(z) {x}", "E_PARAM", ":2 function g undefined parameter x"),
+        (".func f(x) {g(x)}\n.func g(z) {f(z)}", "E_PARAM", "cyclic function"),
+        (".func f(x) {x}\n.func unused(t) {1?t:t+}", "E_PARAM", ":2 function unused"),
+        (".func f(z) {0?f(z):1}", "E_PARAM", "cyclic function"),
+        (".func f(z) {z}\n.func unused(t) {t+param_typo}", "E_PARAM", ":2 function unused"),
+        (".func f(z) {0?z:1/0}", "E_PARAM", ":1 function f division by zero"),
+        (".func f(z) {1?z:f()}", "E_PARAM", "function f expects 1 argument"),
+    ]:
+        run(binary, deck, define + "\nV1 n 0 f(1)\n.op\n", error=code, detail=why)
+    run(binary, deck, ".func f(x) {x?1/x:2}\nV1 a 0 f(0)\n.op\n")
+    run(binary, deck, ".func f(x) {agauss(0,x,1)}\n.param draw=f(2)\nV1 a 0 2\n.op\n")
+    run(binary, deck, ".func f(x) {agauss(0,x,1)}\n.param draw=f(2)\nV1 a 0 draw\n.op\n",
+        error="E_STOCHASTIC")
+
+
 def check(binary, directory):
+    functions(binary, directory / "functions.cir")
+    calculator(binary, directory / "calculator.cir")
     powers(binary, directory / "powers.cir")
     continued(binary, directory)
     deck = directory / "top.cir"
@@ -156,7 +231,11 @@ R2 a 0 quiet 4k
     run(binary, deck, case, "C1.ic=0", error="E_IC")
     run(binary, deck, storage, "C1.ic=1", "c1.IC=2", error="E_OVERRIDE")
     run(binary, deck, "C1 a 0 1F\n.op\n", error="E_SCALE", detail="farads")
-    run(binary, deck, "C1 a 0 1nF\n.op\n", error="E_SCALE")
+    run(binary, deck, "C1 a 0 1nF\n.op\n", error="E_SCALE", detail="Write 1n in .cir")
+    run(binary, deck, "V1 a 0 125mV\n.op\n", error="E_SCALE", detail="Write 125m in .cir")
+    run(binary, deck, "R1 a 0 1MOhm\n.op\n", error="E_SCALE", detail="1Meg for mega or 1m for milli")
+    run(binary, deck, "RC low pass filter\n" + case, error="E_NUMBER", detail="--legacy")
+    run(binary, deck, "RC filter\n" + case, error="E_SYNTAX", detail="SPICE title")
     run(binary, deck, ".param load=1F\nC1 a 0 {load}\n.op\n", error="E_SCALE")
     run(binary, deck, case, "C1.c=1F", error="E_SCALE", detail="1f for femto")
     cap, = run(binary, deck, "Legacy title\nC1 a 0 1F\n.op\n", "--legacy")
@@ -337,12 +416,19 @@ R2 a 0 quiet 4k
                       "X1 n cell\n.op\n", error="E_STOCHASTIC")
     run(binary, deck, ".param a='AGAUSS(0,1,1)+sqrt(1,2)'\nR1 a 0 1k\n.op\n",
         error="E_PARAM", detail="expects 1 argument")
-    # Waveform arguments need a separator: an immediately adjacent
-    # continuation after a group is rejected in both contexts, while
-    # quoted arguments and signed following values remain valid.
-    run(binary, deck, "V1 n 0 pwl(0 max(1,2)+1 2 9)\nR1 n 0 1k\n.op\n",
-        error="E_SYNTAX")
-    run(binary, deck, "V1 n 0 pwl(0 'max(1,2)+1' 2 9)\nR1 n 0 1k\n.op\n")
+    # Adjacent arithmetic belongs to the same field. Splitting off
+    # both suffixes would silently add a third point to this waveform.
+    for points in ["0 max(1,2)+1 2 max(3,4)+5", "0 'max(1,2)+1' 2 9",
+                   "0 (1 + 2) 2 +9", "0,max(1, 2)+1,2,(2+1)*sqrt(9)"]:
+        source = f"V1 n 0 pwl({points})\n"
+        for body in [source, ".subckt box n\n" + source + ".ends\nX1 n box\n"]:
+            assert run(binary, deck, body + "R1 n 0 1k\n.op\n")[0]["pwl"] == [0, 3, 2, 9]
+    for form in ["sin(max(0,0))+cos(0)", "dc sin(0)+1", "{sin(0)+1}"]:
+        for body in [f"V1 a 0 {form}", f".subckt cell p\nV1 p 0 {form}\n.ends\nX1 a cell"]:
+            assert run(binary, deck, body + "\n.op\n")[0]["value"] == 1
+    for malformed in ["'2'+1", "max(1,2)1", "(2)1"]:
+        run(binary, deck, f"V1 n 0 pwl(0 {malformed} 2 9)\nR1 n 0 1k\n.op\n",
+            error="E_SYNTAX")
     run(binary, deck, "V1 n 0 1\nV2 y 0 sqrt(9)\nR1 y 0 1k\n.op\n")
     run(binary, deck, "V1 n 0 1\n.subckt cell n y\nV2 y 0 sqrt(9)\n.ends\n"
                       "X1 n y cell\nR1 y 0 1k\n.op\n")

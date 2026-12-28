@@ -1,12 +1,14 @@
 #include "prebias.hpp"
 #include "error.hpp"
 #include "analysis.hpp"
+#include "switches.hpp"
 #include <cmath>
 
 namespace mirch {
 
 Vec prebias_start(Circuit& c, Stats& stats) {
-    if (c.opt.given || !(c.prebias.current_ramp > 0 && c.prebias.current_ramp < c.opt.stop))
+    if (c.opt.given || !(c.prebias.release_at_zero ||
+                         (c.prebias.current_ramp > 0 && c.prebias.current_ramp < c.opt.stop)))
         throw Error("E_IC", "Prebias requires a current ramp inside the transient and no given state.");
     const int n = c.size();
     const auto first = c.devices.size();
@@ -29,6 +31,14 @@ Vec prebias_start(Circuit& c, Stats& stats) {
     // equilibrium, even at exactly the same current.
     Vec x = op(c, stats);
     stats.clamp_currents.assign(x.begin()+n, x.end());
+    if (c.prebias.release_at_zero) {
+        // A clamped DC branch current need not be the released current.
+        // Preserve storage, then recompute the actual right-limit KCL.
+        c.devices.resize(first);
+        c.names.resize(n);
+        x.resize(n);
+        return project_event(c,x,0,stats);
+    }
     for (auto i = first; i < c.devices.size(); ++i) {
         auto& d = c.devices[i];
         // The branch and current source both count positive to ground.
