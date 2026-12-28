@@ -4,9 +4,6 @@
   <img alt="Mirch — Programmable SPICE simulator" src="docs/assets/mirch-light.svg" width="660">
 </picture>
 
-**Would you make this transistor wider?**
-In [this six-device path](bench/session/which_transition.md), widening `Mpass` from 500 nm to 1.5 µm moves the first output fall from 3.076 ns to 1.044 ns. That crossing is a **62 ps glitch**—the settled transition the receiver actually samples arrives **4.8 ps later** (71.175 ps → 75.959 ps).
-
 Mirch is an experimental circuit and DAE simulator written from scratch in C++20. It is built for scripts, parameter sweeps, and automated CAD loops that edit circuits repeatedly and need structured, machine-readable results—separating a solved circuit that missed its spec from an unresolved event or a failed solve.
 
 - **Analyses:** DC operating point, small-signal AC, adaptive charge-conserving transient, multiport S-parameters, stationary noise, harmonic balance, and compensated DC/AC adjoint sensitivities.
@@ -33,7 +30,7 @@ Already have an ngspice deck? The [migration planner](tools/import_spice/README.
 
 ## Examples
 
-1. **Glitch vs. settled delay:** Run [width.py](bench/session/width.py) to widen the transistor, catch the 62 ps false pulse, and verify that undo restores the original 71.175 ps delay.
+1. **[Glitch vs. settled delay](bench/session/which_transition.md)** — Run [width.py](bench/session/width.py) to widen the transistor, catch the 62 ps false pulse, and verify that undo restores the original 71.175 ps delay.
    ```sh
    python3 bench/session/width.py
    ```
