@@ -48,6 +48,34 @@ match only a private bin and must fail before solving. This establishes
 scope and binding for those widths. Both paths use the same transistor
 equations.
 
+The optional [public replay](../../tests/model_scope/public.py) needs
+BSIM4 and the pinned input caches under `gf180/` and `sky130/`. It does
+no downloading. Use the parent of those directories as `--cache`.
+
+```sh
+python3 tests/model_scope/public.py out/mirch --cache out/process/cache --show
+python3 tests/model_scope/public.py out/mirch --cache out/process/cache --method trap
+```
+
+The mixed libraries include original GF180 `fets_mm` or SkyWater wrapper
+files alongside the adapters' deterministic BSIM4 families. Each
+`--record` must include the wrappers. Only the global cards should drive
+the 5 fF inverter. Compare signed supply current at half-rail input,
+1 GHz gain and supply current, both output crossings and supply charge
+with strict card-only imports. Swap the NMOS and PMOS sections under
+`--reuse`, then undo. This tests the effect of **unused** definitions.
+See the [process guide](../../docs/pdk.md) for actual wrapper instances.
+
+On a development build from `f9f5493a`, BDF and trapezoidal integration
+both matched their strict controls within 1e-10 relative error. With
+BDF, typical GF180 drew 25.969 fC and TT SKY130 drew 10.914 fC over
+5 ns. Swapping SKY130 TT/SS to SS/TT changed gain from 0.137 to 2.612.
+The default replay here uses explicit BDF. With `--method auto` the
+SS/TT run failed at 500 ps with a 21.2 pA body residual against a
+5.0 pA limit. A separate TT/TT experiment reproduced the residual in
+both mixed and card-only imports. The differential check compares the
+same physical models and integrator on each side.
+
 ## Replaying a candidate
 
 ```sh

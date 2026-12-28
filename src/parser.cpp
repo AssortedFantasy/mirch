@@ -234,10 +234,8 @@ struct Deck : Elements {
                             fail(keyword + " is unsupported inside .if", "E_CONDITIONAL");
                     }
                     bool include = keyword == ".include" || keyword == ".lib";
-                    // Checked wrapper expressions currently bind built-ins only.
-                    // A library function could shadow one and silently change a value.
                     if (library && !include && keyword != ".param" &&
-                        (keyword != ".func" || nesting || purpose == Purpose::Components) &&
+                        (keyword != ".func" || nesting) &&
                         keyword != ".model" && keyword != ".bins" && keyword != ".subckt" &&
                         keyword != ".ends" && keyword != ".end" && keyword != ".control")
                         fail("a library cannot contain " + keyword, "E_LIBRARY");
@@ -290,8 +288,12 @@ struct Deck : Elements {
                              file.parent, child_section, snapshot, nesting);
                         return;
                     } else if (keyword == ".end") { ended = true; return; }
-                    else if (keyword == ".model") models.push_back(line);
-                    else if (keyword == ".bins") bin_rules.push_back(line);
+                    // The first global conditional splits off an ordered
+                    // suffix. Keep later unconditional cards in that suffix,
+                    // including across includes. Last-match bins depend on
+                    // textual order at a shared geometry boundary.
+                    else if (keyword == ".model") (global_choices ? devices : models).push_back(line);
+                    else if (keyword == ".bins") (global_choices ? devices : bin_rules).push_back(line);
                     else if (keyword == ".option" || keyword == ".options") options.push_back(line);
                     else if (keyword == ".ic") initial_conditions.push_back(line);
                     else if (keyword == ".nodeset") nodesets.push_back(line);
@@ -593,16 +595,22 @@ struct CardBinding {
         return {deck.functions, [this](View token, int depth) { return value(token, depth); }};
     }
 
+    double calculate(View expr, int depth) {
+        if (outer)
+            return outer->scalar(expr, [&](const string& key) { return value("{" + key + "}", depth); }, depth);
+        return expression(expr, function_scope(), legacy, depth);
+    }
+
     double value(View expr, int depth = 0, View suffix = {}) {
         if (arithmetic_token(expr, [&](const string& name) { return params.contains(name); }))
-            return expression(expr.substr(1, expr.size() - 2), function_scope(), legacy, depth);
+            return calculate(expr.substr(1, expr.size() - 2), depth);
         // Historical SPICE writes the same arithmetic quoted ('1e-9 + 2*x')
         // or bare (temp1=parn1) instead of the native {name} / {(...)} forms.
         // Evaluate it with the same binder, so scope and scales survive.
         if (expr.starts_with('\'')) {
             if (expr.size() < 2 || !expr.ends_with('\''))
                 fail("unterminated quoted parameter expression '" + string(expr) + "'", "E_PARAM");
-            return expression(expr.substr(1, expr.size() - 2), function_scope(), legacy, depth);
+            return calculate(expr.substr(1, expr.size() - 2), depth);
         }
         // A bare identifier is a parameter reference only when a
         // parameter of that name is declared. An unknown bare token
@@ -618,7 +626,7 @@ struct CardBinding {
             fail("expected a complete {name} token '" + string(expr) + "'", "E_PARAM");
         } else if (!expr.starts_with('{')) {
             if (is_numeric_shaped(expr)) return literal(expr, legacy);
-            return expression(expr, function_scope(), legacy, depth);
+            return calculate(expr, depth);
         }
         auto name = lower(expr.substr(1, expr.size() - 2));
         double number = resolve(name, depth);
@@ -980,6 +988,8 @@ struct CardBinding {
         Branches branches;
         size_t group = 0;
         int nesting = 0;
+        size_t first_line = 0;
+        const bool checked = deck.purpose == Deck::Purpose::Mixed || deck.purpose == Deck::Purpose::Components;
         for (size_t i = 0; i < deck.devices.size(); ++i) {
             if (group < deck.groups.size() && deck.groups[group].begin == i) {
                 // Groups contain only unconditional devices, but preceding
@@ -994,12 +1004,23 @@ struct CardBinding {
             if (line.text.front() == '.') {
                 Cursor in{line.text};
                 auto key = lower(in.word());
-                if (key == ".subckt") ++nesting;
-                else if (key == ".ends") --nesting;
-                else if (!nesting) {
+                if (key == ".subckt") {
+                    if (!nesting++) first_line = i;
+                } else if (key == ".ends") {
+                    if (!--nesting && checked && !branches.active()) {
+                        // An inactive arm may reuse the same names as the
+                        // selected one. Parse it in isolation. No expansion,
+                        // evaluation, model binding or sampling.
+                        index_library(std::span(deck.devices).subspan(first_line,i-first_line+1),
+                                      function_scope());
+                    }
+                } else if (!nesting) {
                     line.parse([&](Cursor& cursor) {
                         cursor.word();
                         if (Branches::directive(key)) {
+                            if (checked && (key == ".if" || key == ".elseif") && !cursor.empty())
+                                check_library_scalar(cursor.text.substr(0,cursor.text.find_last_not_of(" \t\r")+1),
+                                                     function_scope());
                             branches.advance(line, key, cursor, 0, [&](View expr) { return value(expr); });
                             return;
                         }
@@ -1008,6 +1029,18 @@ struct CardBinding {
                             if (key == ".model") selected.models.push_back(line);
                             else if (key == ".bins") selected.bin_rules.push_back(line);
                             else fail("unexpected " + key, "E_CONDITIONAL");
+                        } else if (checked) {
+                            if (key == ".model") check_library_card(cursor,function_scope());
+                            else if (key == ".param") {
+                                Fields params(cursor);
+                                if (params.items.empty()) fail("expected .param NAME=VALUE","E_PARAM");
+                                for (auto& [_,token] : params.items)
+                                    check_library_scalar(token,function_scope());
+                            } else if (key == ".bins") {
+                                cursor.name();
+                                if (lower(cursor.name()) != "ngspice47") fail("expected ngspice47","E_BIN");
+                            }
+                            cursor.finish();
                         }
                         cursor.text = {};
                     });
@@ -2119,6 +2152,19 @@ ModelLibrary::ModelLibrary(const ModelLibrary& snapshot, const string& section)
                                   snapshot.data->source.purpose, &snapshot.data->source)) {}
 ModelLibrary::ModelLibrary(std::unique_ptr<const Data> ptr) : data(std::move(ptr)) {}
 const vector<input::Line>& ModelLibrary::definitions() const { return data->binding.elements.devices; }
+
+double ModelLibrary::scalar(std::string_view expr,
+                            const std::function<double(const string&)>& lookup, int depth) const {
+    auto name = [](input::View token) { return input::lower(token.substr(1,token.size()-2)); };
+    input::FunctionScope library{data->source.functions, [&](input::View token, int) {
+        return constant(name(token));
+    }};
+    static const input::Functions empty;
+    input::FunctionScope occurrence{empty, [&](input::View token, int) {
+        return lookup(name(token));
+    }, &library};
+    return input::expression(expr, occurrence, false, depth);
+}
 
 double ModelLibrary::constant(const string& name) const {
     auto it = data->binding.params.find(name);

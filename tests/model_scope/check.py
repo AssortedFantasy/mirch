@@ -167,6 +167,17 @@ def check(root):
         ("Rbad p n", "E_SUBCKT"),
         ("Cbad p n 1u 2u", "E_SUBCKT"),
         ("Vbad p", "E_SYNTAX"),
+        ("Bbad p n v={v(p)+}", "E_SYNTAX"),
+        ("Ebad p n n 0", "E_SYNTAX"),
+        ("Gbad p n poly(1) p n 0", "E_POLY"),
+        ("Fbad p n Vctl {1+}", "E_PARAM"),
+        ("Jbad p n n", "E_SYNTAX"),
+        ("Kbad L1 L2 {1+}", "E_PARAM"),
+        ("Nbad p m area=", "E_SYNTAX"),
+        ("Sbad p n p n relay unknown", "E_SUBCKT"),
+        ("Wbad p n Vctrl", "E_SYNTAX"),
+        ("Tbad p n n p z0=50", "E_SYNTAX"),
+        ("Ybad D1 cth=5n", "E_SYNTAX"),
         ("??? p n invalid", "E_SUBCKT"),
         (".op", "E_LIBRARY"),
         (".control\n.endc", "E_SUBCKT"),
@@ -174,10 +185,77 @@ def check(root):
         inner.write_text(INNER + malformed + "\n")
         problem = run(design, error=code)
         assert str(inner) in problem["error"]["message"], (malformed, problem)
+    # Syntax alone suffices, even for parametric tables, unresolved control
+    # names and unavailable external models. No instantiation is needed.
+    inner.write_text(INNER + """B1 p n V={if(v(p)>0,1,1/0)}
+E1 p n table {v(p,n)} = (lo,0) (hi,1)
+G1 p n poly(1) (p,n) 0 {scale}
+H1 p n Vsense 3
+J1 p n 0 njf
+K1 L1 L2 .9
+N1 p vendor area={pad}
+S1 p n p n relay off
+W1 p n Vcontrol rs on
+T1 p 0 n 0 z0=50 td={flight}
+Y1 D1 rth=1k
+C1 p n {val} capmodel
+""")
+    assert run(design)["results"] == nominal
     inner.write_text(INNER)
     for forbidden in ("Rleak a 0 1k", "Xleak a 0 pack", ".tran to=1u"):
         cards.write_text(PACK + GLOBAL + forbidden + "\n")
         run(design, error="E_LIBRARY")
+
+    # A rejected arm has a separate namespace. Check its syntax, but
+    # never look up its model, evaluate the division or draw a sample.
+    inactive = """.if {vt>0}
+.subckt choice p n
+R1 p n 1k
+.ends choice
+.elseif {1/0}
+.subckt choice p n
+.param random=agauss(1,.1,3)
+X1 p n absent
+.ends choice
+.endif
+"""
+    cards.write_text(GLOBAL + inactive)
+    assert run(design)["results"] == nominal
+    for malformed, code in [
+        (inactive.replace("X1 p n absent", ".model spare nmos vto={1+}"), "E_PARAM"),
+        (inactive.replace("absent\n.ends choice", "absent\n.ends stray"), "E_SUBCKT"),
+        (inactive.replace("{1/0}", "{1+}"), "E_PARAM"),
+        (inactive.replace(".endif", ".param no=\n.endif"), "E_SYNTAX"),
+        (inactive.replace(".endif", ".model bad nmos kp={1+}\n.endif"), "E_PARAM"),
+    ]:
+        cards.write_text(GLOBAL + malformed)
+        run(design, error=code)
+
+
+def resample(root):
+    # Each corner has a different dependency tree. Swap sections and
+    # seeds together, then compare the frozen request with a fresh load.
+    (root / "views.lib").write_text(""".lib tt
+.include fast.inc
+.endl
+.lib ss
+.include slow.inc
+.endl
+""")
+    for file, vt in [("fast.inc", .4), ("slow.inc", .6)]:
+        (root / file).write_text(f".param vt=agauss({vt},.03,3)\n" + GLOBAL +
+                                 ".subckt private p\nR1 p 0 1k\n.ends\n")
+    deck = root / "seeded.mi"
+    deck.write_text('models fast from "views.lib" section tt\nmodels slow from "views.lib" section ss\n' + TWO)
+    edits = "fast.section=ss slow.section=tt"
+    rows = stream(root, ["seeded.mi --seed 1", f"- {edits} --seed 2",
+                         f"seeded.mi {edits} --seed 2", "- --seed 1", "- --seed 2",
+                         "- fast.section=missing"])
+    assert rows[-1]["error"]["code"] == "E_LIBRARY", rows[-1]
+    a, b, c, d, e = (r["results"] for r in rows[:-1])
+    assert b == c and a == d and a != e, rows
+    assert math.isclose(e["ia"]["value"] * 2, b["ib"]["value"], rel_tol=1e-12)
+    assert math.isclose(e["ib"]["value"], b["ia"]["value"] * 2, rel_tol=1e-12)
 
 
 def bins(root):
@@ -222,9 +300,21 @@ M1 a a 0 0 pinned w={width}n l=180n
         actual = row["results"]["current"]["value"]
         assert math.isclose(actual, target, rel_tol=1e-11), (row, target)
 
+    # At the shared endpoint, ngspice47 takes the last declared match.
+    # A true guard and an include must preserve the original order.
+    first, second = public.splitlines(keepends=True)
+    (root / "later.inc").write_text(second)
+    for guarded in (".if 1\n" + first + ".endif\n.include later.inc\n",
+                    first + ".if 1\n" + second + ".endif\n"):
+        (root / "family.inc").write_text(".bins nd ngspice47\n" + guarded + private)
+        assert run("--inspect", top, "device.w=1um")["devices"][-1]["model"] == "kit.nd.2"
+        actual = run(top, "device.w=1um")["results"]["current"]["value"]
+        assert math.isclose(actual, expected[1], rel_tol=1e-11), actual
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(tmp))
+        resample(Path(tmp))
         if run("--version", "--json")["models"]["bsim4"]:
             bins(Path(tmp))

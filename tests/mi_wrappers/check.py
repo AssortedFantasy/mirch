@@ -89,7 +89,7 @@ bias = op()
 current = bias.i(src.p)
 """)
     for body, code in [("R1 a b r=1 r=2","E_DUPLICATE"), ("C1 a b cap=1 cap=2","E_DUPLICATE"),
-                       ("R1 a b {1*} 2k","E_SYNTAX"), ("V1 a b pwl(0 1 2)","E_SUBCKT"),
+                       ("R1 a b {1*} 2k","E_PARAM"), ("V1 a b pwl(0 1 2)","E_SUBCKT"),
                        ("I1 a b sin(1)","E_SUBCKT")]:
         lib.write_text(f".model nch nmos vto=.5 kp=200u\n.subckt bad a b\n{body}\n.ends bad\n")
         run(top,error=code)
@@ -118,7 +118,29 @@ dut = fab.tap(p=n,n=0)
 bias = op()
 supply = bias.i(drive)
 """)
-    run(checked, error="E_LIBRARY")
+    assert run(checked)["results"]["supply"]["value"] == -1e-6
+
+    # A local scale is the argument, while scale inside the function
+    # belongs to the declaring file. Check device and private card fields.
+    lib = root / "shadow.lib"
+    lib.write_text(""".param scale=2
+.func ratio(x) {scale*x}
+.subckt tap p n scale=3
+R1 p n 'ratio(scale)*1k'
+.model mn nmos vto=.5 kp={ratio(scale)*1u}
+M1 p p n n mn w=1u l=1u
+.ends
+""")
+    for scale in (3, 4, 3):
+        result = run(checked, f"dut.scale={scale}")["results"]["supply"]["value"]
+        expected = -1/(2*scale*1000) - 0.5*(2*scale*1e-6)*.5**2
+        assert math.isclose(result,expected,rel_tol=1e-12), result
+    # Tracking the caller's arguments also prevents a partial slope when
+    # the same edit changes the local model via a user-defined function.
+    lib.write_text(lib.read_text().replace("'ratio(scale)*1k'", "1k"))
+    run("sensitivity","--json","--wrt","dut.scale",checked,error="E_SENSITIVITY")
+    lib.write_text(lib.read_text().replace("ratio(scale)*1u","ratio(scale,1)*1u"))
+    run(checked,error="E_PARAM")
 
 
 def compact(root):

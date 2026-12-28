@@ -220,12 +220,4 @@ void index_wrappers(ModelImport& item) {
     item.cells = std::move(cells);
 }
 
-double spice_value(const Expr& expr, const ScalarLookup& lookup) {
-    static const input::Functions builtins_only;
-    input::FunctionScope scope{builtins_only, [&](View token, int) {
-        return lookup(lower(token.substr(1,token.size()-2)));
-    }};
-    return input::expression(expr.text, scope, false, 0);
-}
-
 } // namespace mirch::mi

@@ -21,5 +21,6 @@ struct BehaviorMap {
 };
 
 bool behavioral(char tag, Cursor after_name);
+void check_behavior(char tag, Cursor& after_name);
 
 } // namespace mirch::input

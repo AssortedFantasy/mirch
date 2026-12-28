@@ -289,8 +289,10 @@ both the component path and model section, and reuses the same
   cards, MOS, D, three-terminal Q, simple R/C/L, DC V/I, linear E/G,
   and X calls to other top-level definitions in the same library. A
   subcircuit declared inside another subcircuit cannot be called here.
-  Component imports reject `.func` declarations and per-instance `.if`
-  blocks. Use a native SPICE deck for wrappers that need those features.
+  File-scope `.func` bodies see their library’s parameters, even when
+  a wrapper parameter shadows one of them. Function arguments use the
+  caller’s scope. Use native SPICE for local functions and per-instance
+  `.if` blocks.
   Imported local cards are rebound per occurrence. The checked gradient
   path rejects edits through a local card, discrete finger counts and
   unsupported scalar functions.

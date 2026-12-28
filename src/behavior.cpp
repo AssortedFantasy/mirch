@@ -34,6 +34,7 @@ struct Expression {
     View remaining;
     Map<int> inputs;
     bool reads_temperature = false;
+    bool syntax_only = false;
 
     Expression(Cursor& in, const std::function<string(View)>& node,
                const std::function<double(View)>& value) : in(in), node(node), value(value) {}
@@ -156,10 +157,10 @@ struct Expression {
             xs.push_back(scalar());
             knot(x,xs.back());
             double next = values.back();
-            if (next <= last) fail("TABLE inputs must increase strictly", "E_RANGE");
+            if (!syntax_only && next <= last) fail("TABLE inputs must increase strictly", "E_RANGE");
             in.require(',');
             ys.push_back(scalar());
-            if (xs.size() > 1) {
+            if (!syntax_only && xs.size() > 1) {
                 double dy = values.back() - values[values.size()-3];
                 double dx = next - last;
                 if (!std::isfinite(dx) || !std::isfinite(1 / dx) || !std::isfinite(dy / dx))
@@ -170,6 +171,7 @@ struct Expression {
             if (xs.size() > 256) fail("TABLE supports up to 256 points", "E_RANGE");
         } while (pairs ? !in.empty() : in.eat(','));
         if (xs.size() < 2) fail("TABLE needs at least two input/output pairs", "E_RANGE");
+        if (syntax_only) return x;
         Expr result = ys.back();
         for (size_t i = xs.size()-1; i > 0; --i) {
             Expr slope = (ys[i] - ys[i-1]) / (xs[i] - xs[i-1]);
@@ -351,7 +353,8 @@ struct Expression {
         }
     }
 
-    Behavior read(char tag, BehaviorMap& bindings) {
+    Behavior read(char tag, BehaviorMap* bindings) {
+        syntax_only = !bindings;
         pins.push_back(node(in.name()));
         pins.push_back(node(in.name()));
         auto key = lower(in.word());
@@ -376,6 +379,7 @@ struct Expression {
             result = expression(0);
         }
         in.finish();
+        if (syntax_only) return {};
         law.id += remaining;
         int branch = voltage ? int(pins.size()) : -1;
         if (voltage) law.ports.push_back({"branch",false,true});
@@ -386,7 +390,7 @@ struct Expression {
         // Each instantiated subcircuit needs its own pins and values.
         // Only the equation survives in the graph, so keep one copy
         // per structural ID, exactly as the kernel compiler does.
-        auto [it, fresh] = bindings.laws.try_emplace(law.id);
+        auto [it, fresh] = bindings->laws.try_emplace(law.id);
         if (fresh) it->second = std::make_shared<const PhysicsModel>(std::move(law));
         data->behavior = it->second;
         data->model = data->behavior.get();
@@ -402,7 +406,15 @@ struct Expression {
 
 Behavior BehaviorMap::read(char tag, Cursor& in, const std::function<string(View)>& node,
                            const std::function<double(View)>& value) {
-    return Expression(in,node,value).read(tag,*this);
+    return Expression(in,node,value).read(tag,this);
+}
+
+void check_behavior(char tag, Cursor& in) {
+    // Use the same grammar and token checks as an active device. No
+    // connected pins, parameter evaluation, table slopes or model binding.
+    Expression(in, [](View pin) { return string(pin); }, [](View token) {
+        return token.starts_with('{') ? 0. : literal(token,false);
+    }).read(tag,nullptr);
 }
 
 } // namespace mirch::input

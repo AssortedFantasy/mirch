@@ -297,7 +297,7 @@ struct Elaboration {
             return static_cast<double>(value.wide / factor.wide);
         };
         const auto factor = unit(e);
-        double raw = spice_value(e,lookup);
+        double raw = scope.file().wrappers->library->scalar(e.text,lookup);
         long double wide = raw * factor.wide;
         if (!std::isfinite(double(wide)) || (!double(wide) && raw))
             fail(e.source, "SPICE quantity outside floating-point range","E_RANGE");

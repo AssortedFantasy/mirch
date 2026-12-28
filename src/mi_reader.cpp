@@ -692,14 +692,17 @@ Program parse_program(const string& path, std::string_view contents, const strin
         // exact section and its own includes if either captured it.
         auto match = std::find_if(models.begin(), models.end(), [&](const ModelImport& m) {
             return m.path == item.path && m.section == item.section && m.wrappers == item.wrappers &&
-                   m.strict == item.strict && m.library && m.library->same_sample();
+                   m.strict == item.strict && m.library;
         });
-        if (match != models.end()) {
+        if (match != models.end() && match->library->same_sample()) {
             item.library = match->library;
             continue;
         }
         try {
-            item.library = std::make_shared<const ModelLibrary>(*old.library, item.section);
+            // A new seed needs new values, but the bytes still belong to
+            // the selected section, which may have its own include tree.
+            const auto& source = match != models.end() ? *match : old;
+            item.library = std::make_shared<const ModelLibrary>(*source.library, item.section);
         } catch (const Error& e) {
             throw Error(e.code, item.source.location() + " selecting " + item.name + ".section=" +
                         item.section + " " + e.what());

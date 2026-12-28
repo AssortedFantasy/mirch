@@ -18,7 +18,7 @@ inline bool affine_source(Cursor in) {
 // the same equations. Internal names occupy the original non-X device's
 // subpath, which cannot be created by an instance or an unqualified node.
 template<class Node, class Value, class Emit>
-void lower_affine(Cursor in, View scope, Node node, Value value, Emit emit) {
+void lower_affine(Cursor in, View scope, Node node, Value value, Emit emit, bool syntax_only = false) {
     string name(in.name());
     char tag = lower(name)[0];
     bool voltage = tag == 'e' || tag == 'g';
@@ -50,6 +50,7 @@ void lower_affine(Cursor in, View scope, Node node, Value value, Emit emit) {
     vector<string> gains;
     for (unsigned i = 0; i < count; ++i) gains.push_back(coefficient());
     if (!in.empty()) fail("higher-order POLY terms are unsupported", "E_POLY");
+    if (syntax_only) return;
 
     string stem = name + ".";
     string internal = string(scope) + stem;

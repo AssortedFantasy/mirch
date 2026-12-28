@@ -321,7 +321,7 @@ struct Expansion {
     // Pass one gathers declarations without instantiating library cells.
     // Each definition belongs to its declaring scope. The deque keeps
     // these objects alive at stable addresses for forward references.
-    void index(const vector<Line>& raw, bool library = false) {
+    void index(std::span<const Line> raw, bool library = false) {
         Definition* current = nullptr;
         int guarded = 0;
         for (auto& line : raw) line.parse([&](Cursor& in) {
@@ -725,7 +725,22 @@ struct Banks {
 
 } // namespace
 
-void index_library(const vector<Line>& definitions, const FunctionScope& globals) {
+void check_library_scalar(View value, const FunctionScope& globals) {
+    if ((value.starts_with('{') && value.ends_with('}')) ||
+        (value.starts_with('\'') && value.ends_with('\'')))
+        value = value.substr(1,value.size()-2);
+    syntax_check(value,false,globals);
+}
+
+void check_library_card(Cursor& in, const FunctionScope& globals) {
+    in.name();
+    in.name();
+    Fields args(in,in.eat('('));
+    for (const auto& [key,token] : args.items)
+        if (key != "version" && key != "module") check_library_scalar(token,globals);
+}
+
+void index_library(std::span<const Line> definitions, const FunctionScope& globals) {
     if (definitions.empty()) return;
     std::deque<string> generated;
     vector<Line> models;
@@ -734,16 +749,10 @@ void index_library(const vector<Line>& definitions, const FunctionScope& globals
     index.index(definitions,true);
     // This is a declaration pass. No dummy instances, parameter values,
     // model engines or topology are needed to validate an unused cell.
-    auto expression = [&](View value) {
-        if ((value.starts_with('{') && value.ends_with('}')) ||
-            (value.starts_with('\'') && value.ends_with('\'')))
-            value = value.substr(1,value.size()-2);
-        syntax_check(value,false,globals);
-    };
-    auto fields = [&](Cursor& in, bool model = false) {
-        Fields args(in,model && in.eat('('));
-        for (const auto& [key,token] : args.items)
-            if (!model || (key != "version" && key != "module")) expression(token);
+    auto expression = [&](View value) { check_library_scalar(value, globals); };
+    auto fields = [&](Cursor& in) {
+        Fields args(in);
+        for (const auto& [_,token] : args.items) expression(token);
     };
     for (const auto& def : index.storage) {
         for (const auto& [name,p] : def.params) {
@@ -756,15 +765,25 @@ void index_library(const vector<Line>& definitions, const FunctionScope& globals
         std::unordered_set<string> cards;
         for (const auto& line : def.models) line.parse([&](Cursor& in) {
             in.word();
-            auto name = lower(in.name());
+            auto header = in;
+            auto name = lower(header.name());
             if (!cards.insert(name).second) fail("duplicate model " + name,"E_DUPLICATE");
-            in.name(); // type
-            fields(in,true);
+            check_library_card(in,globals);
         });
         for (const auto& line : def.body) line.parse([&](Cursor& in) {
             auto name = lower(identifier(in));
             if (in.empty()) error("missing instance arguments for " + name);
-            switch (name.front()) {
+            char tag = name.front();
+            if (affine_source(Cursor{line.text})) {
+                lower_affine(Cursor{line.text}, {},
+                    [](Cursor& pins) { return string(identifier(pins)); },
+                    [&](View token) { expression(token); return string{}; },
+                    [](string) {}, true);
+                in.text = {};
+                return;
+            }
+            if (behavioral(tag,in)) return check_behavior(tag,in);
+            switch (tag) {
             case 'x':
                 if (words(in).empty()) error("missing subcircuit name for " + name);
                 fields(in);
@@ -785,23 +804,10 @@ void index_library(const vector<Line>& definitions, const FunctionScope& globals
                 in.name();
                 in.name();
                 if (in.empty()) error("missing value for " + name);
-                // Look ahead without consuming the first named field.
-                // Fields must see every key to catch repeated assignments.
-                auto look = in;
-                auto first = look.field_value();
-                if (!look.eat('=')) {
-                    auto after = look;
-                    if (!after.empty()) {
-                        after.field_value();
-                        if (!after.eat('=')) {
-                            if (name.front() != 'r' || is_numeric_shaped(first) || in.name() != first)
-                                error("unexpected second value for " + name);
-                            first = look.field_value();
-                        }
-                    }
-                    expression(first);
-                    in = look;
-                }
+                auto tokens = passive_tokens(in,tag);
+                if (!tokens.value.empty()) expression(tokens.value);
+                if (!tokens.model.empty() && is_numeric_shaped(tokens.model))
+                    error("unexpected second value for " + name);
                 fields(in);
                 break;
             }
@@ -834,28 +840,40 @@ void index_library(const vector<Line>& definitions, const FunctionScope& globals
                 }
                 break;
             }
-            default:
-                if (View("befghjknstwy").find(name.front()) == View::npos)
-                    error("unsupported device " + name);
-                if (name.front() == 'y') {
-                    if (words(in).empty() || in.empty()) error("missing thermal case arguments for " + name);
-                    fields(in);
-                    break;
+            case 'y': case 't': {
+                if (tag == 'y') {
+                    if (words(in).empty()) error("missing thermal case arguments for " + name);
+                } else {
+                    for (int i = 0; i < 4; ++i) in.name();
                 }
-                in.name();
-                in.name();
-                if (in.empty()) error("missing instance arguments for " + name);
-                // Other device grammars are bound only on instantiation.
-                // Check delimiters here without interpreting their physics.
-                int depth = 0;
-                while (!in.empty()) {
-                    if (in.eat('(')) ++depth;
-                    else if (in.eat(')')) {
-                        if (!depth) error("unmatched ')' in " + name);
-                        --depth;
-                    } else if (!in.eat(',') && !in.eat('=')) in.field_value();
+                Fields args(in);
+                expression(args.take(tag == 'y' ? "rth" : "z0",true));
+                auto other = args.take(tag == 'y' ? "cth" : "td",tag == 't');
+                if (!other.empty()) expression(other);
+                args.finish();
+                break;
+            }
+            case 'n': {
+                int pins = descriptor_pins(in);
+                for (int i = 0; i <= pins; ++i) in.name();
+                fields(in);
+                break;
+            }
+            case 'k': case 'e': case 'g': case 'f': case 'h': case 'j':
+            case 's': case 'w': {
+                int count = tag == 'k' ? 2 : tag == 's' ? 5 :
+                            tag == 'f' || tag == 'h' ? 3 : 4;
+                for (int i = 0; i < count; ++i) in.name();
+                if (tag == 's' || tag == 'w') {
+                    if (in.empty()) break;
+                    auto state = lower(in.name());
+                    if (state != "on" && state != "off") error("invalid initial state for " + name);
+                } else if (tag != 'j' || !in.empty()) {
+                    expression(in.field_value());
                 }
-                if (depth) error("missing ')' in " + name);
+                break;
+            }
+            default: error("unsupported device " + name);
             }
         });
     }

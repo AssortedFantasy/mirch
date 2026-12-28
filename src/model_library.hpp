@@ -3,6 +3,7 @@
 
 #include "device.hpp"
 #include <map>
+#include <string_view>
 
 namespace mirch::input { struct Line; }
 
@@ -32,6 +33,10 @@ public:
     // Borrowed definitions retain the actual included file and line.
     const vector<input::Line>& definitions() const;
     double constant(const string& name) const;
+    // Device expressions use the occurrence's arguments. A library
+    // function body resolves free names in its own defining environment.
+    double scalar(std::string_view expression,
+                  const std::function<double(const string&)>& lookup, int depth = 0) const;
     std::shared_ptr<const ModelLibrary> local(const string& cell,
         const std::map<string,double>& parameters) const;
     bool contains(const string& name) const;

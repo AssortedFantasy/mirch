@@ -2,6 +2,7 @@
 #include "deck_source.hpp"
 #include "behavior.hpp"
 #include <functional>
+#include <span>
 
 namespace mirch::input {
 
@@ -25,7 +26,9 @@ struct GlobalParameters {
 };
 
 // Check declaration scopes without expanding or executing any instance.
-void index_library(const vector<Line>& definitions, const FunctionScope& globals);
+void check_library_scalar(View value, const FunctionScope& globals);
+void check_library_card(Cursor& after_keyword, const FunctionScope& globals);
+void index_library(std::span<const Line> definitions, const FunctionScope& globals);
 
 // Expand X calls after include loading. Views into generated stay alive through
 // device parsing. Groups are rewritten to cover the retained devices. Aliases
