@@ -56,11 +56,17 @@ def expected(load, analysis):
         if load == "R" or cap:
             psd = k4t * impedance**2 / 1e4
         elif load == "MOS1":
-            # The gate is AC-grounded. Channel noise drives only gds,
-            # with gm = KP Vds in the triode region and zero flicker.
-            over = math.sqrt(.4**2 - 2*amp/200e-6)
-            gm, gds = 200e-6*(.4-over), 200e-6*over
-            psd = k4t * (2/3) * gm / gds**2
+            # With the gate AC-grounded, channel noise drives only gds.
+            # Long-channel square-law transport makes the local overdrive
+            # squared linear in distance. Integrate the inversion charge
+            # independently of the simulator's closed-form expression.
+            beta = 200e-6
+            def overdrive(x):
+                return math.sqrt(.4**2 - 2*amp*x/beta)
+            gds = beta * overdrive(1)
+            n = 1024
+            mean = math.fsum(overdrive((i+.5)/n) for i in range(n))/n
+            psd = k4t * beta * mean / gds**2
         return dict(sense=k4t * 1000, voltage=psd, current=wc**2 * psd if cap else 0)
     if analysis == "adjoint":
         # d/dRs, holding the current stimulus fixed. Check the primal too.

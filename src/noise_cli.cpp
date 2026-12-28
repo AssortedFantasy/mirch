@@ -45,6 +45,10 @@ int print(const NoiseReport& data, const NoiseRequest& req, const Stats& stats, 
             return law.starts_with("diode_net_current_shot");
         }))
         out << R"(,"net_diode_shot_omits_equilibrium_fluctuations")";
+    if (std::any_of(data.laws.begin(), data.laws.end(), [](const string& law) {
+            return law.starts_with("mos1_channel_nlev") && !law.starts_with("mos1_channel_nlev3");
+        }))
+        out << R"(,"gm_only_mos1_omits_zero_bias_channel_noise")";
     out << ']';
     out << ",\"source_count\":" << data.sources.size();
     if (data.reference_hz) out << R"(,"reference_hz":)" << *data.reference_hz;

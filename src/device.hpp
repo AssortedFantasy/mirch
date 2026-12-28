@@ -36,7 +36,8 @@ struct NoiseCard {
     double kf = 0, af = 1;
     // MOS1 noise only. Default oxide capacitance follows SPICE's 100 nm fallback.
     double cox = 3.9 * 8.854214871e-12 / 1e-7;
-    int nlev = 2;
+    // A conducting MOS channel has thermal noise even at Vds = 0.
+    int nlev = 3;
     bool operator==(const NoiseCard&) const = default;
 };
 struct BasicCard {

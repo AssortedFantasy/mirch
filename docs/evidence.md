@@ -5,6 +5,27 @@ See [combined checks](integration.md) for their limits,
 [timed comparisons](core-results.md) for speed and
 [experiments](experiments.md) to measure a change.
 
+## When simulators disagree
+
+Start with the direction of the current, the operating point and the
+quantity being measured. Keep the original deck. Find a prediction that
+neither executable supplied, then vary a condition that could break it.
+
+| Question | Independent check | Change that matters |
+|---|---|---|
+| Which sign should the [switch response](../tests/switch/README.md#small-signal-sign) have? | Differentiate the conductance law, then perturb the DC control on each side. | Reverse the control span. The derivative must change sign. |
+| Can an idle device be [noisy](../bench/noise/README.md)? | In classical thermal equilibrium a dissipative one-port has one-sided voltage PSD 4kT Re(Z). An isolated RC mode has voltage variance kT/C. | Change the resistance. The spectrum moves, while total variance stays fixed. Change a biased capacitor's differential capacitance and the variance changes too. |
+| How fast can [a transformer discharge](../tests/bdf_quality/transformer.cir) a nonlinear capacitor? | Conserve flux in the shorted winding. Integrate v C(v) to get stored energy, then [integrate time along that orbit](../tests/bdf_quality/check.py). | Increase coupling toward unity. The first crossing speeds up even though the initial energy stays fixed. |
+| Can [a buck converter](../bench/power/README.md#can-five-cycles-show-105-efficiency) appear more than 100% efficient? | Account for energy leaving the inductor and capacitor over the measurement interval. Include the gate drive. | Move or extend the window. Withhold the steady-state efficiency while stored energy drifts. |
+
+Agreement can also mislead. Two hosts running the same compact model
+can test the wiring, numerical method and measurements while sharing the
+same error in a device equation. Two matching [AC responses](../bench/macromodel/README.md)
+can even describe an unstable operating point. Check startup or perturb
+the state before relying on a stationary result. A hardware claim needs
+independent measurements with the fixture, bias, temperature and uncertainty
+specified. Keep that claim open when only model results exist.
+
 ## Timing and state
 
 | Decision | What could change it? |

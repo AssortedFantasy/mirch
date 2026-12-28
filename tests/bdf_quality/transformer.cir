@@ -1,0 +1,17 @@
+* Nonlinear capacitor discharging through a shorted transformer.
+* Replay the slow case with tran.method=auto. On 2b754c4 SDIRK2 reached
+* one million steps at 0.193 ns. The first zero is at 1.613422318 ns.
+.param stop=6n step=1p
+Vsense p 0 0
+Lp p 0 1u ic=0
+Ls s 0 4u ic=0
+K1 Lp Ls .9999
+Csec s 0 c0=1n vc1=-.25 vc2=.5 ic=2
+.tran to={stop} init=given rtol=1e-6 atol=1e-9 maxstep={step} method=bdf
+.measure secondary i(Ls) max
+.measure primary i(Vsense) max
+.measure low v(s) min
+.measure edge v(s) fall=1 level=0
+.measure charge i(Vsense) integral
+.measure cap i(Csec) integral
+.measure last v(s) at={stop}

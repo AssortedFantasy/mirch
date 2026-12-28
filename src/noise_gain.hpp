@@ -5,6 +5,17 @@
 
 namespace mirch {
 
+// Forest of series R/L branches ending in open terminals. Its shape is
+// shared across the sweep, but a probe can drive a different path in each
+// adjoint. Only undriven edges have zero current.
+class OpenLeads {
+    struct Edge { int node, parent, branch; bool idle; };
+    vector<Edge> order;
+public:
+    explicit OpenLeads(const Circuit&);
+    void restore(const Query&, Vec& z);
+};
+
 // One unit signal solve per frequency. All noise observations reuse it.
 class NoiseGain {
     Linear forward;

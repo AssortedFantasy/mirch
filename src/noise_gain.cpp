@@ -21,6 +21,58 @@ bool reciprocal(const Device& d) {
 }
 } // namespace
 
+OpenLeads::OpenLeads(const Circuit& c) {
+    // A mutual or controlled stamp can drive an otherwise open branch.
+    // Restrict the proof to uncoupled reciprocal networks.
+    if (!std::all_of(c.devices.begin(),c.devices.end(),reciprocal)) return;
+    struct Node { int degree = 0; size_t edges = 0; };
+    vector<Node> row(c.nodes);
+    for (size_t i=0; i<c.devices.size(); ++i) {
+        const auto& d = c.devices[i];
+        if (d.kind == Kind::I) continue; // absent from the adjoint matrix
+        for (int p : {d.pin[0], d.pin[1]}) if (p >= 0) {
+            if (d.kind == Kind::R || d.kind == Kind::L) {
+                ++row[p].degree;
+                row[p].edges ^= i; // sole remaining edge when degree reaches one
+            } else row[p].degree += 2; // never peel a shunt or voltage constraint
+        }
+    }
+    for (int p=0; p<c.nodes; ++p) {
+        int node = p;
+        while (node >= 0 && row[node].degree == 1) {
+            size_t i = row[node].edges;
+            const auto& d = c.devices[i];
+            int parent = d.pin[0] == node ? d.pin[1] : d.pin[0];
+            order.push_back({node,parent,d.kind == Kind::L ? d.branch : -1,false});
+            row[node].degree = 0;
+            if (parent >= 0) {
+                --row[parent].degree;
+                row[parent].edges ^= i;
+            }
+            node = parent;
+        }
+    }
+}
+
+void OpenLeads::restore(const Query& q, Vec& z) {
+    // The RHS is the observation, not the input. Carry both endpoints
+    // inward, then propagate the exact equalities back toward the tips.
+    int a = q.index, b = q.negative;
+    for (auto& e : order) {
+        bool pos = a == e.node || (e.branch >= 0 && a == e.branch);
+        bool neg = b == e.node;
+        e.idle = !pos && !neg;
+        if (pos) a = e.parent;
+        if (neg) b = e.parent;
+    }
+    for (auto it=order.rbegin(); it!=order.rend(); ++it) if (it->idle) {
+        for (int k : {0,1}) {
+            z[2*it->node+k] = it->parent < 0 ? 0 : z[2*it->parent+k];
+            if (it->branch >= 0) z[2*it->branch+k] = 0;
+        }
+    }
+}
+
 Vec NoiseGain::solve(const Circuit& c, const System& s, const Device& input, double omega,
                      const Entries& transpose, Linear& adjoint, Stats& stats) {
     // The selected drive has unit amplitude, independent of the AC sweep's amplitude.

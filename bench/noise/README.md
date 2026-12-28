@@ -53,13 +53,25 @@ port gives about 2.041 pA/√Hz total referred to that input.
   across the terminals of an existing current source. Its argument is an
   amplitude in A/√Hz. Both options can repeat on distinct names.
 - Ideal capacitors, inductors and independent and controlled sources
-  add no fluctuations of their own. Models without a specified noise law
+  add no fluctuations of their own. A [voltage-dependent capacitor](../../docs/physics-ir.md)
+  uses the differential capacitance at DC bias. Its `lossless_voltage_cap`
+  law excludes dielectric loss and leakage. Model these separately if
+  they matter. Models without a specified noise law
   return `E_NOISE_MODEL`. Transmission lines, compact cascades and
   synchronized replicas return `E_NOISE_UNSUPPORTED`. The experiment
   assumes stationary small-signal operation. Read `stability.status`
   before using a stationary noise budget. Two circuits can give
   [identical spectra with opposite startup](stability.md).
   Periodically switched and quantum noise remain outside this model.
+
+An open package lead can be noisy even when it contributes nothing to the
+receiver pad. In the [receiver check](../../tests/noise/check.py) the open
+end of a 0.4 Ω lead sees the resistor's full thermal voltage. Its pad sees
+only the 50 Ω termination filtered by 1 pF, or 43.716 µV RMS from 100 MHz
+to 3 GHz. A 100 kΩ return at the pin makes the lead's contribution nonzero.
+Mirch uses the circuit connections and the selected probe to identify idle
+series branches in uncoupled passive networks. It still checks the current
+balance at every node.
 
 Taking two samples at different times? The
 [thermal sample experiment](samples.md) integrates the entire classical
@@ -165,7 +177,7 @@ These use the linked device equations and their own internal nodes.
 | D | `.id` gives the sum of forward and reverse shot powers for ideal diodes (`n=1`). See below for the net-current approximation and fitted ideality factors. |
 | NPN, PNP | `.ic` and `.ib` give 2q times the absolute intrinsic collector and base currents, each returning to the emitter. RB, RC and RE already appear as individual resistors such as `r(Q1.b)`. No substrate shot source or high-frequency correlation. |
 | NJF, PJF | `.id` gives channel thermal power 4kT × ⅔ × abs(gm). No gate shot source. |
-| NMOS, PMOS level 1 | `.id` uses the same gm law by default. Use `nlev=3` for the long-channel thermal interpolation below. |
+| NMOS, PMOS level 1 | `.id` uses the long-channel interpolation (`nlev=3`). Set `nlev=2` for the earlier gm-only default. |
 
 An ideal Shockley junction at equilibrium carries two equal, independent
 Poisson currents. The net current vanishes. Their noise powers add to
@@ -192,14 +204,18 @@ drain bias. For MOS1 `nlev=3`, define U as positive overdrive at the
 active source and a = max(0, 1 − abs(Vds)/U). Substitute
 `KP × (W/L) × U × (1+a+a²)/(1+a)` for abs(gm). At zero drain bias this
 gives the full thermal noise of the channel conductance. At cutoff the
-level-one channel contributes zero.
+level-one channel contributes zero. The law is a classical long-channel
+approximation and does not model short-channel excess noise. Cards with
+explicit `nlev=0`, `1` or `2` retain the gm approximation. The JSON
+`assumptions` flag its missing zero-bias channel noise. For comparisons
+with older results, specify `nlev` in the model card in both tools.
 
 A positive model `kf` enables a separate `.1overf` source. Defaults are
 `kf=0 af=1`. For D, BJT and JFET use `KF × abs(I)^AF / f`, with junction,
 base and drain current respectively. For MOS1 the ngspice 47 conventions
 are
 
-- `nlev=2` (default) or 3 uses `KF × gm² / (W × L × Cox × f^AF)`.
+- `nlev=3` (default) or 2 uses `KF × gm² / (W × L × Cox × f^AF)`.
 - `nlev=0` uses `KF × abs(Id)^AF / (L² × Cox × f)`.
 - `nlev=1` replaces L² with W × L.
 

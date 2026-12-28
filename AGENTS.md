@@ -114,6 +114,10 @@ running outside contributions.
   input, change a physical model, hide a convergence failure or invent a
   measurement. Make approximations explicit and test their limits. Give users
   a way to tell a missing event from a failed solve.
+- **Ask what both simulators could get wrong.** Check the prediction against
+  [physics independent of the reference](docs/evidence.md#when-simulators-disagree).
+  Separate numerical error, model assumptions and evidence from hardware.
+  Preserve a justified disagreement and make compatibility choices explicit.
 - **Come back to the original circuit.** Keep the failing input and its
   independent prediction. Reduce it to isolate the cause, then replay the
   original unchanged. A clear refusal earns credit for the diagnostic.

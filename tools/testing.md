@@ -212,9 +212,11 @@ with a 10 kΩ resistor. Its current is displacement alone. `C(V)` tests
 the native polynomial. It does not exercise a foundry wrapper.
 
 AC uses magnitude at 10 MHz. Noise checks one-sided output PSD there.
-For the MOS1 triode load with AC-grounded gate, the specified channel
-law predicts 4kT × (2/3) × gm / gds², with gm and gds from the square-law
-DC solution. The transient samples a 1 to 2 µA ramp at 10 ns. A separate midpoint
+For the MOS1 triode load with AC-grounded gate, the checker integrates
+the local inversion charge along the channel. The new default `nlev=3`
+gives 4kT × β × mean overdrive / gds². Earlier reports used the `nlev=2`
+prediction 4kT × (2/3) × gm / gds². The transient samples a 1 to 2 µA
+ramp at 10 ns. A separate midpoint
 integration predicts capacitor voltage. The adjoint checks a DC value and
 its derivative with respect to the series resistance. A `pass` needs a
 successful reply in the right unit within the tolerance in

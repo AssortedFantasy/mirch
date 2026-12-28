@@ -177,6 +177,69 @@ def check_cross():
     assert run(*typed, "--cross", "Branch", "amplitude", code=3)["error"]["code"] == "E_NOISE_PROBE"
 
 
+def check_receiver():
+    # The pin is open for each noise generator. The package resistor's
+    # thermal voltage appears at the pin, but cannot drive the pad.
+    deck = """Vtt mid 0 .6
+Ical 0 pin 0
+Lpkg pin lead 1.4n
+Rpkg lead rx .4
+Cpad rx 0 1p
+Rterm rx mid 50
+Irx rx 0 1m
+.ac freq=1G
+.measure pad v(rx) mag
+.measure tip v(pin) mag
+"""
+    args = ("--input", "Ical", "--contributors")
+    data = run(*args, "--band", "100Meg", "3G", 129, "-", deck=deck)
+    assert data["sources"] == ["Rpkg", "Rterm"]
+    pad, tip = (data["results"][name] for name in ("pad", "tip"))
+    tau = 50*1e-12
+    for p, t in zip(pad["points"], tip["points"], strict=True):
+        w = math.tau*p["hz"]
+        z = 50/(1+1j*w*tau)
+        close(p["gain_real"], z.real)
+        close(p["gain_imag"], z.imag)
+        close(p["input_psd"], 4*K*T/50)
+        assert p["source_output_psd"][0] == 0
+        close(p["output_psd"], 4*K*T*z.real)
+        close(t["source_output_psd"][0], 4*K*T*.4)
+        close(t["output_psd"], 4*K*T*(z.real+.4))
+    angle = math.atan(math.tau*3e9*tau)-math.atan(math.tau*1e8*tau)
+    close(pad["output_rms"]**2, 4*K*T*50*angle/(math.tau*tau), 4e-6)
+
+    # A weak return makes package noise small but real. A numerical
+    # threshold for "open" would silently erase it.
+    loaded = deck.replace("Lpkg pin lead 1.4n\nRpkg lead", "Rleak pin 0 100k\nRpkg pin")
+    data = run(*args, "-", deck=loaded)
+    z = 1/(1/50 + 1j*math.tau*1e9*1e-12 + 1/100000.4)
+    package = data["sources"].index("Rpkg")
+    close(data["results"]["pad"]["points"][0]["source_output_psd"][package],
+          4*K*T*.4*abs(z/100000.4)**2, 1e-7)
+
+
+def check_biased_storage():
+    # A noiseless bias source changes dQ/dV but supplies no dissipation.
+    # Test both polarities so replacing C by c0 or Q/V cannot pass.
+    for bias in (-2, 0, 2):
+        deck = f"""Vdc rail 0 {bias}
+Itest 0 x 0 ac 1
+R1 rail x 1k
+C1 x 0 c0=1n vc1=-.25 vc2=.5
+.ac freq=1k
+.measure pad v(x) mag
+"""
+        result = run("--input", "Itest", "--contributors", "--band", .001, "100G", 4097, "-", deck=deck)
+        assert result["sources"] == ["R1"]
+        assert result["noise_laws"] == ["lossless_voltage_cap"]
+        trace = result["results"]["pad"]
+        cap = 1e-9*(1 - .25*bias + .5*bias**2)
+        close(trace["output_rms"]**2, K*T/cap, 2e-5)
+        for p in trace["points"][::128]:
+            close(p["output_psd"], 4*K*T*1000/(1+(math.tau*p["hz"]*1000*cap)**2))
+
+
 def check_coupled_equilibrium():
     # C = [[3,-2],[-2,5]] nF. Equipartition gives covariance kT inv(C),
     # hence (1,-1) inv(C) (1,-1)^T = 4/11 per nF. Varying the losses
@@ -312,8 +375,8 @@ Vd d 0 {sign*3}
                         power += 1e-25*gm**2/(.01*1e-12*point["hz"])
                     close(point["output_psd"], power)
 
-    # At Vds = 0 the default gm-only law is blind to channel conductance.
-    # With nlev=3 the channel instead has the Johnson floor of 1 mS.
+    # At Vds = 0 the default must reproduce the channel's Johnson floor.
+    # Older gm-only models predicted zero regardless of the conductance.
     deck = """Vbias d 0 0 ac 1
 Vg g 0 1
 M1 d g 0 0 dev
@@ -321,8 +384,29 @@ M1 d g 0 0 dev
 .ac freq=1
 .measure i i(Vbias) mag
 """
-    report = run(*args, deck=deck)
-    close(report["results"]["i"]["points"][0]["output_psd"], 4*K*T*.001)
+    limitation = "gm_only_mos1_omits_zero_bias_channel_noise"
+    for choice in ("", "nlev=3", "nlev=2", "nlev=1", "nlev=0"):
+        report = run(*args, deck=deck.replace("nlev=3", choice))
+        thermal = choice in ("", "nlev=3")
+        assert (limitation in report["assumptions"]) == (not thermal)
+        close(report["results"]["i"]["points"][0]["output_psd"], 4*K*T*.001 if thermal else 0.)
+    # A pass transistor at rest is the only discharge path. Changing
+    # polarity or channel width changes bandwidth but leaves kT/C intact.
+    for kind, gate, width in (("nmos", 1, 1), ("pmos", -1, 4)):
+        cell = f"""Itest 0 x 0 ac 1
+Vg g 0 {gate}
+M1 x g 0 0 dev w={width}u l=1u
+.model dev {kind} (kp=1m vto=0)
+C1 x 0 1n
+.ac freq=1k
+.measure v v(x) mag
+"""
+        report = run("--input", "Itest", "--band", .01, "1T", 4097, "-", deck=cell)
+        assert report["noise_laws"] == ["mos1_channel_nlev3"]
+        trace = report["results"]["v"]
+        close(trace["output_rms"]**2, K*T/1e-9, 2e-5)
+        for p in trace["points"][::128]:
+            close(p["output_psd"], 4*K*T*p["gain_real"], 1e-8)
     for bad in ["kf=-1", "af=-.1", "nlev=4", "nlev=2.5", "noise_cox=0"]:
         failure = run(*args, deck=deck.replace("nlev=3", bad), code=3)
         assert failure["error"]["code"] == "E_RANGE", failure
@@ -429,6 +513,8 @@ R2 mid 0 10k
         assert run("--input", "V1", *case, code=3)["error"]["code"] == expected
     check_devices()
     check_equilibrium()
+    check_receiver()
+    check_biased_storage()
     check_coupled_equilibrium()
     folded = """V1 in 0 0 ac 1
 .parallel 2 in

@@ -27,7 +27,8 @@ assert len(cases) == len(rows) == 7 * (5*3 + 2)
 assert code == int(any(c["status"] != "pass" for c in rows))
 for key in [("R", "dc", "current"), ("R", "noise", "voltage"), ("VCCS", "tran", "current"),
             ("MOS1", "ac", "voltage"), ("MOS1", "noise", "voltage"),
-            ("C", "adjoint", "sense"), ("C", "tran", "voltage")]:
+            ("C", "adjoint", "sense"), ("C", "tran", "voltage"),
+            ("C(V)", "noise", "voltage"), ("C(V)", "noise", "sense")]:
     assert cases[key]["status"] == "pass", cases[key]
 
 # At one time constant, the 5 mV/tau ramp has moved the node by 5 mV/e.

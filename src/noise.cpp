@@ -472,6 +472,7 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
     stats.method = "noise-adjoint";
     Linear solve;
     NoiseGain guard;
+    OpenLeads leads(c);
     Entries matrix;
     Vec density(sources.extra.size());
     // With no charge or flux derivatives the adjoints are identical across
@@ -494,6 +495,7 @@ NoiseReport noise_sweep(const Circuit& c, const NoiseRequest& req, Stats& stats)
             if (q.index >= 0) z[2*q.index] += 1;
             if (q.negative >= 0) z[2*q.negative] -= 1;
             solve.solve(matrix,z,stats);
+            leads.restore(q,z);
             auto scale = std::max(verify(c,omega,q,z,*sources.input),guard.scale(matrix,q,x,z));
             auto& trace=report.traces[k];
             if (reference) {

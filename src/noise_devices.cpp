@@ -4,6 +4,7 @@
 #include "diode.hpp"
 #include "level1_bias.hpp"
 #include "physics_models.hpp"
+#include "storage.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -108,6 +109,12 @@ vector<CurrentNoise> device_noise(const Device& d, const Vec& bias, const DCNode
         return compact_noise(d,bias,wide,first_hz);
     }
 #endif
+    if (voltage_cap(d)) {
+        // Q(V) changes the small-signal admittance through dQ/dV at bias.
+        // This model has no dissipative path and no independent fluctuations.
+        law = "lossless_voltage_cap";
+        return {};
+    }
     if (d.physics && d.physics->behavior) {
         // A deterministic controlled source contributes its bias
         // derivative to the transfer, with no independent noise.

@@ -13,8 +13,9 @@ from pathlib import Path
 import subprocess
 
 
-def execute(binary, deck, *args):
-    child = subprocess.run([binary, *args, "-"], input=deck, text=True, capture_output=True, timeout=15)
+def execute(binary, deck, *args, edits=()):
+    child = subprocess.run([binary, *args, "-", *edits], input=deck, text=True,
+                           capture_output=True, timeout=15)
     if child.returncode:
         raise AssertionError(f"{deck}\n{child.stderr}\n{child.stdout}")
     row = json.loads(child.stdout)
@@ -124,6 +125,44 @@ C2 b 0 100p ic={sign*.97}
         check(row, "ib", sign*(i-j), 2e-6, "A")
         if sign > 0:
             check(row, "late", 19.25*math.tau*2e-9, 5e-12, "s")
+
+
+def transformer(binary):
+    # With a shorted primary, flux conservation gives Isense = 2 k Is
+    # and Leff = Ls (1-k²). The nonlinear capacitor stores ∫v C(v) dv,
+    # so equal energy at the two turning points does not imply equal |V|.
+    def energy(v):
+        return 1e-9*(v*v/2-v**3/12+v**4/8)
+
+    # Integrate C(v) dv / Is from 0 to 2 V for the first zero.
+    # v = 2 - 2u² removes the singularity, midpoints avoid 0/0.
+    def integrand(u):
+        v = 2-2*u*u
+        return 4*u*1e-9*(1-v/4+v*v/2)/math.sqrt(2*(energy(2)-energy(v)))
+
+    n = 2048
+    time_factor = math.fsum(integrand((i+.5)/n) for i in range(n))/n
+    deck = Path(__file__).with_name("transformer.cir").read_text()
+    # Leave the million-step SDIRK2 counterexample for manual replay.
+    moderate = ("K1.k=.8", "stop=250n", "step=50p")
+    for method, k, edits in (("bdf", .9999, ()), ("bdf", .8, moderate),
+                             ("sdirk2", .8, (*moderate, "tran.method=auto"))):
+        row = execute(binary, deck, edits=edits)
+        if row["stats"]["method"] != method:
+            raise AssertionError(row["stats"])
+        inductance = 4e-6*(1-k*k)
+        peak = math.sqrt(2*energy(2)/inductance)
+        edge = math.sqrt(inductance)*time_factor
+        check(row, "secondary", peak, 2e-6*peak, "A")
+        check(row, "primary", 2*k*peak, 4e-6*peak, "A")
+        check(row, "edge", edge, 2e-6*edge, "s")
+        low = row["results"]["low"]["value"]
+        if not (low < 0 and abs(energy(low)-energy(2)) < 2e-6*energy(2)):
+            raise AssertionError((method, k, low, energy(low)))
+        v = row["results"]["last"]["value"]
+        dq = 1e-9*(v-v*v/8+v**3/6 - (2-4/8+8/6))
+        check(row, "cap", dq, 1e-16, "C")
+        check(row, "charge", -2*k*dq, 2e-15, "C")
 
 
 def quadrature(binary):
@@ -256,6 +295,7 @@ if __name__ == "__main__":
     crossover(args.binary)
     diode(args.binary)
     coupled(args.binary)
+    transformer(args.binary)
     quadrature(args.binary)
     superposition(args.binary)
     small_charge(args.binary)
