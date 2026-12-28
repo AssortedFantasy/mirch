@@ -118,7 +118,7 @@ def verify_request(row, path, args, experiment):
             experiment = next(fields)
         elif field == "--seed":
             seed = int(next(fields))
-        elif field in ("--noise", "--ports", "--bias", "--sensitivity", "--ac", "--dc", "--stb"):
+        elif field in ("--noise", "--ports", "--bias", "--sensitivity", "--ac", "--dc", "--stb", "--pss"):
             analysis = [field, *fields]
             break
         else:
@@ -318,7 +318,7 @@ def validate_reply(row, case, path, args, experiment, record):
         status = row["status"]
         if record and (row["solve"] != "not_run" or "record" in row):
             verify_request(row, path, args, experiment)
-        reports = ("--bias", "--ports", "--noise", "--stb")
+        reports = ("--bias", "--ports", "--noise", "--stb", "--pss")
         index = next((i for i, arg in enumerate(args) if arg in reports), None)
         if row["solve"] == "ok" and index is not None:
             if not valid_report(row, args[index:]):

@@ -33,6 +33,39 @@ out/mirch pss examples/pss/tank.cir --rise tank 0 --warmup 16n --probe tank
   `tran.maxstep`, `tran.rtol` and `tran.atol`. Checked experiments use
   dimensioned quantities such as `--period 2us` and `--rise out 900mV`.
 
+## Compare edits in one process
+
+A [stream](stream.md) can alternate shooting with ordinary transient
+measurements. Place edits before `--pss` and give the complete orbit
+request on each row. With `--reuse`, a dash uses the most recently
+bound source. The solver starts each orbit from its own experiment.
+This keeps an edited device, a failed phase search or a new period
+from affecting the next row.
+
+```sh
+out/mirch --stream --reuse --record <<'ROWS'
+signal examples/pss/mixer.cir --pss --period 1u --warmup 2u --probe out --pac Vsig 100k 1
+edited - Rn.r=1.5k --pss --period 1u --probe out --pnoise Rn 100k 1
+nominal - --pss --period 1u --probe out --pnoise Rn 100k 1
+transient -
+oscillator examples/pss/tank.cir --pss --rise tank 0 --warmup 16n --probe tank
+ROWS
+```
+
+For the mixer, increasing the input resistor from 1 kΩ to 1.5 kΩ
+multiplies `pnoise.contribution_v2_per_hz` by 1.5. Signed transfer
+coefficients remain in `pnoise.sidebands` or `pac.sidebands`.
+Successful orbit rows have `analysis="pss"`, `solve="ok"` and
+`status="ok"`. A malformed option gives `solve="not_run"`. Failure
+to find the requested orbit gives `solve="failed"` without states.
+
+For a standalone record, run
+`out/mirch pss examples/pss/tank.cir --rise tank 0 --warmup 16n --record`.
+In either mode `record.request.analysis` starts with `--pss` followed
+by the exact option tokens in order. The record stores edits separately
+in `record.request.overrides`. Use `--record-inputs` for source fingerprints
+alone. Select recording on the command line, outside any stream rows.
+
 ## Which cycle returned?
 
 Write the time-domain flow as Φ. The Newton system is

@@ -462,6 +462,31 @@ with study(root / "bench/stb/regulator.cir", record=True) as base:
         print(loop["unity_status"], loop["phase_margin_deg"], loop["stability"]["status"])
 ```
 
+### Follow a mixer through one period
+
+The [mixer](../examples/pss/mixer.cir) multiplies an input by a 1 MHz
+sine. A 100 kHz probe produces sidebands at positive and negative
+frequencies. The output filter attenuates each differently. Keep the
+signed frequency when interpreting the complex gain.
+
+```python
+with study(root / "examples/pss/mixer.cir", record=True) as base:
+    gain = base.pss("1u", probe="out", pac=("Vsig", "100k", 2)).ask()
+    for band in gain.row["pac"]["sidebands"]:
+        print(band["output_hz"], complex(band["re"], band["im"]))
+    noise = base.pss("1u", probe="out", pnoise=("Rn", "100k", 2)).ask()
+    print(noise.row["pnoise"]["contribution_v2_per_hz"])
+```
+
+The corresponding stream selector is
+`--pss --period 1u --probe out --pac Vsig 100k 2`. Add `--wave` or
+`wave=True` for one cycle of time and voltage samples. For the
+[free oscillator](../examples/pss/tank.cir), replace the period with
+`rise=("tank", 0), warmup="16n"` and use `probe="tank"`.
+Only driven circuits support PAC and noise folding. The noise calculation
+includes one named resistor. Check its convergence with sideband count
+and timestep independently. See [shooting limits](shooting.md).
+
 ### Differentiate a design edit
 
 Each row can append `--sensitivity` after edits and probes. It accepts the

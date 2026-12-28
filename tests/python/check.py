@@ -193,6 +193,49 @@ Vloop out fb 0
             with self.assertRaises(CaseError):
                 base.stb("R1").ask()
 
+        path.write_text(path.read_text().replace(".ac freq=1k", ".ac dec 2 10 1Meg"))
+        with study(path, mirch=MIRCH) as base:
+            self.assertEqual(len(base.stb("Vloop").ask().loop_gain()), 11)
+
+    def test_pss(self):
+        from copy import deepcopy
+        from mirch._worker import validate_reply
+
+        path = ROOT / "examples/pss/mixer.cir"
+        with study(path, mirch=MIRCH, record=True) as base:
+            convert = base.pss("1u", probe="out", wave=True, pac=("Vsig", "100k", 2))
+            folded = base.pss("1u", probe="out", pnoise=("Rn", "100k", 2))
+            answer = convert.ask()
+            # The two signed sidebands are the LO Fourier coefficients
+            # filtered at the sum and difference frequencies.
+            for band in answer.row["pac"]["sidebands"]:
+                k = band["k"]
+                gain = -.5j*k/(1+1j*(.1+k)) if abs(k) == 1 else 0j
+                self.assertLess(abs(complex(band["re"],band["im"]) - gain), 2e-6)
+            with self.assertRaises(ValueError):
+                answer.value("base", "V")
+            ac, noise = ask_many([convert, folded], jobs=2)
+            self.assertEqual(answer.row["pac"], ac.row["pac"])
+            power = 4*1.380649e-23*300.15*1e3*.5/1.01
+            self.assertTrue(math.isclose(noise.row["pnoise"]["contribution_v2_per_hz"], power, rel_tol=1e-6))
+            for corrupt in (lambda r: r.update(frequency_hz=10.),
+                            lambda r: r["wave_s_v"].pop(),
+                            lambda r: r["pac"]["sidebands"][0].update(k=7),
+                            lambda r: r["pac"]["sidebands"][1].update(output_hz=9.)):
+                row = deepcopy(answer.row)
+                corrupt(row)
+                with self.assertRaises(WorkerError):
+                    validate_reply(row, row["case"], str(path), convert._analysis, "", True)
+            for opts in (dict(wave=True), dict(period="1u", rise=("lo",0)),
+                         dict(period="1u", pac=("Vsig","100k",1)),
+                         dict(period="1u", probe="out", pnoise=("Rn","100k",-1))):
+                with self.assertRaises(ValueError):
+                    base.pss(**opts)
+            self.assertEqual(base.ask().value("base", "V"), 0)
+        with study(ROOT / "examples/pss/tank.cir", mirch=MIRCH) as base:
+            cycle = base.pss(rise=("tank", 0), warmup="16n", probe="tank", wave=True).ask()
+            self.assertAlmostEqual(cycle.row["ripple_pp_v"], 4/math.sqrt(3), delta=.001)
+
     def test_seed(self):
         from copy import deepcopy
         from mirch._worker import validate_reply

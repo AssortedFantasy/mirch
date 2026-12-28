@@ -36,5 +36,7 @@ struct Orbit {
 };
 
 Orbit shoot(Circuit, const Shooting&);
-int shooting_cli(int argc, char** argv);
+class BoundCase;
+void stream_pss(BoundCase&, const vector<string>& args, bool& solving, const string& prefix);
+int shooting_cli(int argc, char** argv, string& module);
 } // namespace mirch

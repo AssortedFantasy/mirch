@@ -38,6 +38,6 @@ struct LoopReport {
 };
 
 LoopReport stb(const Circuit&, const StbRequest&);
-int stb_cli(int argc, char** argv);
+int stb_cli(int argc, char** argv, string& module);
 void stream_stb(BoundCase&, const vector<string>& args, bool& solving, const string& prefix);
 } // namespace mirch

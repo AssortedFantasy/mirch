@@ -344,7 +344,8 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
             if (snapshot && i == 1) continue;
             const auto& arg = args[i];
             if (startup.batch && i && (arg=="--ports" || arg=="--noise" || arg=="--bias" ||
-                                     arg=="--sensitivity" || arg=="--stb" || arg=="--ac" || arg=="--dc")) {
+                                     arg=="--sensitivity" || arg=="--stb" || arg=="--pss" ||
+                                     arg=="--ac" || arg=="--dc")) {
                 if (snapshot) throw Error("E_OPTION", "--snapshot cannot select an analysis.");
                 // The remainder of this row belongs to a single command.
                 // Bind and record the same frozen inputs as an ordinary run.
@@ -462,6 +463,10 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
                 throw Error("E_OPTION",command+" cannot take --ask measurements.");
             string prefix = "\"case\":" + json(id) + ",";
             if (!record.empty()) prefix += "\"record\":" + record + ",";
+            if (command=="--pss") {
+                stream_pss(data,analysis,solving,prefix);
+                return true;
+            }
             if (command=="--stb") {
                 stream_stb(data,analysis,solving,prefix);
                 return true;
@@ -668,7 +673,7 @@ int main(int argc, char** argv) {
         if (cmd == "check") { flags.check = true; start = 2; }
         if (cmd == "inspect") { flags.inspect = true; start = 2; }
         if (cmd == "outline") return outline_cli(argc-1,argv+1);
-        if (cmd == "stb") return stb_cli(argc-1,argv+1);
+        if (cmd == "stb") return stb_cli(argc-1,argv+1,flags.module);
         if (cmd == "ports") return ports_cli(argc-1,argv+1,flags.module);
         if (cmd == "bias") return bias_cli(argc-1,argv+1,flags.module);
         if (cmd == "compare" || cmd == "pdk" || cmd == "import") return host_command(argc,argv);
@@ -683,7 +688,7 @@ int main(int argc, char** argv) {
             } catch (const Error& e) { std::cerr << e.code << ' ' << e.what() << '\n'; return 2; }
             return std::cout.flush() ? 0 : 1;
         }
-        if (cmd == "pss") return shooting_cli(argc-1, argv+1);
+        if (cmd == "pss") return shooting_cli(argc-1,argv+1,flags.module);
         if (cmd == "--noise" || cmd == "noise") return noise_cli(argc-1,argv+1,flags.module);
         if (cmd == "--disturb" || cmd == "disturb") return disturb_cli(argc-1, argv+1);
         if (cmd == "--skew" || cmd == "skew") return skew_cli(argc-1, argv+1);

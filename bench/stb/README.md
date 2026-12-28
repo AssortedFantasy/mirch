@@ -8,6 +8,7 @@ with respect to the lead capacitor helps design a different compensation.
 ```sh
 make -sj2
 out/mirch stb bench/stb/regulator.cir --probe Vloop --band 1 1Meg 91 --wrt Cc.c --wrt Rz.r --text
+out/mirch --record stb bench/stb/regulator.cir gm=3m --probe Vloop --band 1 1Meg 91
 out/mirch --stream --reuse --record <<'CASES'
 nominal bench/stb/regulator.cir --stb --probe Vloop --band 1 1Meg 91
 faster - gm=3m --stb --probe Vloop --band 1 1Meg 91
@@ -18,6 +19,18 @@ The default output is JSON. In a [Python study](../../docs/stream.md),
 use `answer = design.stb("Vloop", band=(1, 1e6, 91), wrt=["Cc.c", "Rz.r"]).ask()`.
 Read `answer.loop_gain()` for ordered (Hz, complex T) pairs and
 `answer.row["phase_margin_deg"]` for the scalar margin, when available.
+
+Use `--record` with JSON output to capture the same `mirch.record.v1`
+record as a [stream request](../../docs/stream.md). The ordered
+`record.request.analysis` starts with `--stb` and retains probe, band,
+mode and derivative options. Deck edits, experiment and seed are separate
+request fields. The record identifies the build and bound input files.
+For trusted OSDI modules it also includes paths and SHA-256 fingerprints,
+including the installed CMG module when loaded on demand. A failed solve
+retains its record after binding and model preparation.
+
+Choose `--record-inputs` for just the input file fingerprints in
+`mirch.inputs.v1`. Use one recording option per invocation and omit `--text`.
 
 ## Where to put the probe
 

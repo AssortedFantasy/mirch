@@ -1,6 +1,6 @@
 #include "shooting.hpp"
 #include "cli.hpp"
-#include "cli_input.hpp"
+#include "analysis_record.hpp"
 
 #include <charconv>
 #include <iomanip>
@@ -11,6 +11,7 @@ namespace {
 constexpr auto usage = R"(mirch pss DECK [NAME=VALUE ...] [--warmup TIME] [--probe NODE] [--wave]
                 (--period TIME | --rise NODE LEVEL)
                 [--pac SOURCE HZ K | --pnoise RESISTOR HZ K]
+                [--record | --record-inputs]
 
   mirch pss examples/power/buck.cir --warmup 60u --period 2u --probe out
   mirch pss tests/transient/ring.cir --warmup 1n --rise a .9 --probe a
@@ -23,12 +24,15 @@ For a free oscillator capture two rising edges after the last kick.
 With --period and --probe, --pac outputs complex gains to HZ + k / T.
 --pnoise folds just the named resistor from HZ + k / T into HZ.
 Both use -K through K. Increase K and refine maxstep independently.
+For --stream, put --pss and the orbit options after the deck and edits.
+Set --record on the command line to include the exact analysis arguments.
 See docs/shooting.md for restrictions and convergence checks.
 )";
 
-void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave) {
+void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave, const string& prefix) {
     auto& out = std::cout;
-    out << std::setprecision(17) << R"({"solve":"ok","method":"shooting-sdirk2","mode":)"
+    out << std::setprecision(17) << '{' << prefix
+        << R"("analysis":"pss","status":"ok","solve":"ok","method":"shooting-sdirk2","mode":)"
         << json(p.phase>=0 ? "autonomous" : "driven")
         << R"(,"period_s":)" << o.period << R"(,"frequency_hz":)" << 1/o.period
         << R"(,"warmup_s":)" << p.warmup << R"(,"iterations":)" << o.iterations
@@ -71,47 +75,55 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave)
     }
     out << "}\n";
 }
-} // namespace
 
-int shooting_cli(int argc, char** argv) {
-    bool solving = false;
-    try {
-        CliInput input;
-        string period, warmup, phase, level, probe, source, frequency;
+// Capture raw spellings for the record. Resolve names and quantities
+// against this row's native or checked binding, including all edits.
+struct PssOptions {
+    string period, warmup, phase, level, probe, source, frequency;
+    bool wave = false, noise = false;
+    int sidebands = 0;
+
+    bool option(const string& arg, auto take) {
+        auto next = [&]() {
+            string word = take();
+            if (word.empty() || word.starts_with("--"))
+                throw Error("E_OPTION","Missing operand for " + arg + ". See mirch pss --help.");
+            return word;
+        };
+        if (arg=="--period" && period.empty()) period = next();
+        else if (arg=="--warmup" && warmup.empty()) warmup = next();
+        else if (arg=="--rise" && phase.empty()) {
+            phase = next();
+            level = next();
+        } else if (arg=="--probe" && probe.empty()) probe = next();
+        else if ((arg=="--pac" || arg=="--pnoise") && source.empty()) {
+            noise = arg=="--pnoise";
+            source = next();
+            frequency = next();
+            string count = next();
+            auto end = count.data()+count.size();
+            auto parsed = std::from_chars(count.data(),end,sidebands);
+            if (parsed.ec!=std::errc{} || parsed.ptr!=end)
+                throw Error("E_OPTION","Expected an integer sideband count for " + arg + ".");
+        } else if (arg=="--wave" && !wave) wave = true;
+        else if (arg.starts_with("--"))
+            throw Error("E_OPTION","Unknown or repeated PSS option " + arg + ". See mirch pss --help.");
+        else return false;
+        return true;
+    }
+
+    void run(BoundCase& data, bool& solving, const string& prefix) const {
+        if (period.empty() == phase.empty())
+            throw Error("E_OPTION","Specify either --period or --rise. See mirch pss --help.");
+        if (wave && probe.empty()) throw Error("E_OPTION","--wave requires --probe NODE.");
+        if (!source.empty() && (period.empty() || probe.empty()))
+            throw Error("E_OPTION","--pac and --pnoise require --period and --probe NODE.");
         Shooting p;
-        bool wave = false;
-        for (int i=1; i<argc; ++i) {
-            string arg = argv[i];
-            if (arg == "--help" || arg == "-h") { std::cout << usage; return 0; }
-            if (arg == "--json") continue;
-            if (arg == "--period" && period.empty() && i+1<argc) period = argv[++i];
-            else if (arg == "--warmup" && warmup.empty() && i+1<argc) warmup = argv[++i];
-            else if (arg == "--rise" && phase.empty() && i+2<argc) {
-                phase = argv[++i];
-                level = argv[++i];
-            } else if (arg == "--probe" && probe.empty() && i+1<argc) probe = argv[++i];
-            else if ((arg=="--pac" || arg=="--pnoise") && source.empty() && i+3<argc) {
-                p.noise = arg=="--pnoise";
-                source = argv[++i];
-                frequency = argv[++i];
-                std::string_view count = argv[++i];
-                auto end = count.data()+count.size();
-                auto parsed = std::from_chars(count.data(),end,p.sidebands);
-                if (source.empty() || parsed.ec!=std::errc{} || parsed.ptr!=end)
-                    throw Error("E_OPTION","Expected a device, frequency and integer sideband count.");
-            }
-            else if (arg == "--wave") wave = true;
-            else if (input.option(argc,argv,i)) continue;
-            else if (arg.starts_with("--")) throw Error("E_OPTION","Unknown, repeated or incomplete " + arg);
-            else input.argument(arg);
-        }
-        if (period.empty() == phase.empty() || !input.asks.empty() || (wave && probe.empty()))
-            throw Error("E_OPTION","Specify --period or --rise. Use --probe for orbit output. See mirch pss --help.");
-        input.load_modules();
-        BoundCase data(input);
         if (!source.empty()) {
             p.source = data.device(source);
             p.frequency = data.quantity(frequency,mi::frequency_dim,"frequency");
+            p.noise = noise;
+            p.sidebands = sidebands;
         }
         if (!warmup.empty()) p.warmup = data.quantity(warmup,mi::time_dim,"warmup");
         if (!period.empty()) p.period = data.quantity(period,mi::time_dim,"period");
@@ -125,13 +137,51 @@ int shooting_cli(int argc, char** argv) {
             p.level = data.quantity(level,mi::voltage_dim,"phase level");
         }
         if (!probe.empty()) p.probe = node(probe);
-        data.prepare_models();
         solving = true;
         auto o = shoot(data.circuit(),p);
-        write_orbit(data.circuit(),p,o,wave);
+        write_orbit(data.circuit(),p,o,wave,prefix);
+    }
+};
+} // namespace
+
+void stream_pss(BoundCase& data, const vector<string>& args, bool& solving, const string& prefix) {
+    PssOptions options;
+    for (size_t i=1; i<args.size(); ++i) {
+        auto next = [&]() { return ++i<args.size() ? args[i] : string{}; };
+        if (!options.option(args[i],next))
+            throw Error("E_OPTION","Unexpected PSS argument " + args[i] + ". Place edits before --pss.");
+    }
+    options.run(data,solving,prefix);
+}
+
+int shooting_cli(int argc, char** argv, string& module) {
+    AnalysisRecord record(module,"--pss");
+    bool solving = false;
+    try {
+        CliInput input;
+        PssOptions options;
+        for (int i=1; i<argc; ++i) {
+            string arg = argv[i];
+            if (arg == "--help" || arg == "-h") { std::cout << usage; return 0; }
+            if (arg == "--json" || record.option(arg) || input.option(argc,argv,i)) continue;
+            int start = i;
+            auto next = [&]() { return ++i<argc ? string(argv[i]) : string{}; };
+            if (options.option(arg,next))
+                record.analysis.insert(record.analysis.end(),argv+start,argv+i+1);
+            else input.argument(arg);
+        }
+        if (!input.asks.empty())
+            throw Error("E_OPTION","PSS replaces transient measurements. Use --probe instead of --ask.");
+        record.prepare(input);
+        BoundCase data(input);
+        data.prepare_models();
+        record.bind(input,data);
+        options.run(data,solving,record.prefix);
         return std::cout.flush() ? 0 : 1;
     } catch (const Error& e) {
-        std::cout << R"({"solve":")" << (solving ? "failed" : "not_run")
+        std::cout << '{' << record.prefix << R"("analysis":"pss","status":")"
+                  << (solving ? "failed" : "invalid")
+                  << R"(","solve":")" << (solving ? "failed" : "not_run")
                   << R"(","error":)" << json_error(e) << "}\n";
         return solving ? 1 : 2;
     } catch (const std::exception& e) {

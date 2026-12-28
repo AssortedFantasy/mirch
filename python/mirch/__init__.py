@@ -76,7 +76,7 @@ class Answer:
         """Require an available measurement in the given SI unit."""
         if "sweep" in self.row:
             raise ValueError("Read each point with answer.sweep(unit)")
-        if self.row.get("analysis") in ("bias", "noise", "scattering", "stb"):
+        if self.row.get("analysis") in ("bias", "noise", "scattering", "stb", "pss"):
             raise ValueError("This analysis returns a report. Read answer.row for its fields.")
         measurement = self.row["results"][name]
         if measurement["status"] != "ok":
@@ -176,6 +176,15 @@ class Design:
             band=None, wrt=()) -> "Design":
         """Measure loop gain at one 0 V probe or a pair. band is (low, high, count)."""
         return replace(self, _analysis=_analysis.stb(probe, diff_probe, common_mode, band, wrt))
+
+    def pss(self, period=None, *, rise=None, warmup=None, probe=None, wave=False,
+            pac=None, pnoise=None) -> "Design":
+        """Shoot a driven period or use rise=(node, level) to find an oscillator period.
+
+        For a driven orbit, pac=(source, frequency, K) or pnoise=(resistor, frequency, K)
+        adds sidebands from -K to K. Read the report through ask().row.
+        """
+        return replace(self, _analysis=_analysis.pss(period, rise, warmup, probe, wave, pac, pnoise))
 
     def noise(self, source: str | None = None, *, band=None, observe=(), contributors=False,
               sampled=False, kelvin=None, mute=(), inject=(), cross=(), differences=(),
@@ -291,7 +300,7 @@ def study(path: str | Path, *, mirch: str | Path | None = None, experiment: str 
         if row["solve"] == "ok":
             # Noise can select only a subset of bound measurements. Its
             # observations are validated against the analysis request.
-            if row.get("analysis") in ("bias", "scattering", "noise", "stb"):
+            if row.get("analysis") in ("bias", "scattering", "noise", "stb", "pss"):
                 return Answer(row)
             sample = row["sweep"]["points"][0] if "sweep" in row else row
             missing = (shared.keys() | extra.keys()) - sample["results"].keys()

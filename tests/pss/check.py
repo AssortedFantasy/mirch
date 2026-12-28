@@ -16,8 +16,9 @@ def run(*args, deck=None, error=None):
     if error:
         assert result.returncode and row["error"]["code"] == error, (command, row)
         assert "states" not in row
-        return
-    assert result.returncode == 0 and row["solve"] == "ok", (command, row)
+        return row
+    assert result.returncode == 0 and row["solve"] == row["status"] == "ok", (command, row)
+    assert row["analysis"] == "pss"
     assert max(row["scaled_residual"], row["scaled_correction"]) <= 1
     return row
 
@@ -26,7 +27,73 @@ def near(value, target, tolerance):
     assert abs(value-target) < tolerance, (value, target, tolerance)
 
 
+def records_and_stream():
+    deck = "examples/pss/mixer.cir"
+    pac = "--period 1u --warmup 2u --probe out --pac Vsig 100k 1"
+    noise = "--period 1u --probe out --pnoise Rn 100k 1"
+    tank = "examples/pss/tank.cir"
+    rise = "--rise tank 0 --warmup 16n --probe tank --wave"
+    # Only analysis options belong in request.analysis. Keep literal units.
+    cold = run(deck, "--period", "1u", "--record", "Rn.r=1.5k",
+               "--json", *pac.split()[2:])
+    record = cold["record"]
+    assert record["schema"] == "mirch.record.v1"
+    assert record["request"]["analysis"] == ["--pss", *pac.split()]
+    assert record["request"]["overrides"] == ["Rn.r=1.5k"]
+    inputs = run(deck, *pac.split(), "--record-inputs")["record"]
+    assert inputs == {"schema": "mirch.inputs.v1", "inputs": record["inputs"]}
+    assert inputs["inputs"][0]["path"] == deck
+    run(deck, *pac.split(), "--record-inputs", "--record", error="E_OPTION")
+    run(deck, "--period", "--probe", "out", error="E_OPTION")
+    run(deck, "--period", "1u", "--wave", "--wave", "--probe", "out", error="E_OPTION")
+    run(deck, "--period", "1u", "--pac", "Vsig", "100k", "1", error="E_OPTION")
+    failed = run(tank, "--rise", "tank", "3", "--warmup", "16n", "--record", error="E_PSS")
+    assert failed["status"] == failed["solve"] == "failed"
+    assert failed["record"]["request"]["analysis"][0] == "--pss"
+
+    # A rejected or failed row cannot alter a retained circuit. Check both
+    # ordinary measurements and a new analysis on the following rows.
+    requests = f"""ac {deck} Rn.r=1.5k --pss {pac}
+edit - Rn.r=1.5k --pss {noise}
+module - --pss --period 1u --osdi ignored
+missing - --pss --period 1u --probe out --pac Vsig 100k
+late - --pss --period 1u Rn.r=2k
+duplicate - --pss --period 1u --period 2u
+restore - --pss {noise}
+ordinary -
+osc {tank} --pss {rise}
+lost - --pss --rise tank 3 --warmup 16n
+repeat - --pss {rise}
+"""
+    result = subprocess.run([str(Path(sys.argv[1]).resolve()), "--stream", "--reuse", "--record"],
+                            cwd=ROOT, input=requests, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 1, result
+    rows = [json.loads(line) for line in result.stdout.splitlines()]
+    assert [r["case"] for r in rows] == [line.split()[0] for line in requests.splitlines()]
+    by_id = {r["case"]: r for r in rows}
+    for name in ("module", "missing", "late", "duplicate"):
+        row = by_id[name]
+        assert (row["status"], row["solve"], row["error"]["code"]) == ("invalid", "not_run", "E_OPTION")
+    for name in ("ac", "edit", "restore", "osc", "repeat"):
+        row = by_id[name]
+        assert (row["analysis"], row["solve"], row["status"]) == ("pss", "ok", "ok")
+    assert by_id["ac"]["pac"] == cold["pac"]
+    assert by_id["ac"]["record"]["request"]["analysis"] == record["request"]["analysis"]
+    assert by_id["ac"]["record"]["inputs"] == by_id["restore"]["record"]["inputs"] == record["inputs"]
+    assert [b["k"] for b in by_id["edit"]["pnoise"]["sidebands"]] == [-1, 0, 1]
+    near(by_id["edit"]["pnoise"]["contribution_v2_per_hz"] /
+         by_id["restore"]["pnoise"]["contribution_v2_per_hz"], 1.5, 1e-8)
+    assert by_id["ordinary"]["results"]["base"]["status"] == "ok"
+    assert "analysis" not in by_id["ordinary"]["record"]["request"]
+    assert by_id["lost"]["error"]["code"] == "E_PSS"
+    assert by_id["lost"]["solve"] == "failed" and "states" not in by_id["lost"]
+    assert by_id["osc"]["record"]["request"]["analysis"] == ["--pss", *rise.split()]
+    assert by_id["osc"]["wave_s_v"] == by_id["repeat"]["wave_s_v"]
+    assert by_id["osc"]["wave_s_v"][0] == [0, 0]
+
+
 def main():
+    records_and_stream()
     # Independent balance: integral L di = 0 and integral C dv = 0.
     # Ripple comes from the two analytic LC arcs in lab/periodic.
     pwm = ("examples/pss/pwm.cir", "--period", "2u", "--probe", "out")

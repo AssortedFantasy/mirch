@@ -1,7 +1,7 @@
 #include "stb.hpp"
 #include "ac_grid.hpp"
 #include "cli_help.hpp"
-#include "cli_input.hpp"
+#include "analysis_record.hpp"
 #include "stability_cli.hpp"
 
 #include <algorithm>
@@ -18,7 +18,8 @@ namespace {
 constexpr auto usage =
     "usage: mirch stb AC_DECK (--probe Vloop | --diff-probe Vp,Vn [--common-mode])\n"
     "       [--band LOW_HZ HIGH_HZ COUNT] [--wrt DEVICE.FIELD ...] [--text|--json]\n"
-    "       [--mi|--legacy] [--experiment NAME] [--osdi FILE] [NAME=VALUE ...]\n"
+    "       [--record|--record-inputs] [--mi|--legacy] [--experiment NAME]\n"
+    "       [--osdi FILE ...] [--seed INTEGER] [NAME=VALUE ...]\n"
     "Use a series 0 V source. Differential probes must point the same way.\n"
     "The logarithmic band includes both endpoints. T is positive for negative feedback.\n"
     "Repeat --wrt for phase-margin derivatives, e.g. Cc.c Rz.r M1.w M1.l.";
@@ -70,6 +71,15 @@ struct OptionsStb {
         else if (arg=="--wrt") fields.push_back(next());
         else return false;
         return true;
+    }
+
+    void validate() const {
+        if (names.empty() || (common && names.size()!=2)) throw Error("E_OPTION",usage);
+        for (const auto& field : fields) {
+            auto pos=field.rfind('.');
+            if (pos==string::npos || !pos || pos+1==field.size())
+                throw Error("E_OPTION","Expected --wrt DEVICE.FIELD, e.g. Cc.c or M1.w.");
+        }
     }
 
     void print(const LoopReport& r, const string& prefix) const {
@@ -137,7 +147,6 @@ struct OptionsStb {
 
     void run(BoundCase& bound, bool& solving, const string& prefix) const {
         const auto& c = bound.circuit();
-        if (names.empty() || (common && names.size()!=2)) throw Error("E_OPTION",usage);
         StbRequest request;
         request.common=common;
         for (const auto& name : names) request.probes.push_back(bound.device(name));
@@ -153,7 +162,6 @@ struct OptionsStb {
         std::set<string> unique;
         for (const auto& field : fields) {
             auto pos=field.rfind('.');
-            if (pos==string::npos) throw Error("E_OPTION","Expected --wrt DEVICE.FIELD, e.g. Cc.c or M1.w.");
             const auto& d=c.devices.at(bound.device(field.substr(0,pos)));
             auto key=bound.key(field.substr(pos+1));
             if (!((d.kind==Kind::R && key=="r") || (d.kind==Kind::C && key=="c") ||
@@ -178,42 +186,54 @@ void stream_stb(BoundCase& bound, const vector<string>& args, bool& solving, con
     OptionsStb options;
     for (size_t i=1; i<args.size(); ++i) {
         auto next=[&] {
-            if (++i==args.size()) throw Error("E_OPTION",usage);
+            if (++i==args.size() || args[i].empty() || args[i].starts_with("--"))
+                throw Error("E_OPTION",usage);
             return args[i];
         };
         if (!options.option(args[i],next)) throw Error("E_OPTION","Unexpected stb option "+args[i]);
     }
+    options.validate();
     options.run(bound,solving,prefix);
 }
 
-int stb_cli(int argc, char** argv) {
-    if (argc==2 && help::option(argv[1])) { std::cout << usage << '\n'; return 0; }
+int stb_cli(int argc, char** argv, string& module) {
+    AnalysisRecord record(module,"--stb");
     OptionsStb options;
-    bool solving=false;
+    bool solving=false, explicit_json=false;
     try {
         CliInput input;
         for (int i=1; i<argc; ++i) {
             auto next=[&]() -> string {
-                if (++i==argc) throw Error("E_OPTION",usage);
+                if (++i==argc || !*argv[i] || std::string_view(argv[i]).starts_with("--"))
+                    throw Error("E_OPTION",usage);
                 return argv[i];
             };
             if (input.option(argc,argv,i)) continue;
             string arg=argv[i];
-            if (options.option(arg,next)) continue;
-            if (arg=="--text" || arg=="--json") options.human=arg=="--text";
+            if (help::option(arg)) { std::cout << usage << '\n'; return 0; }
+            if (record.option(arg)) continue;
+            int start=i;
+            if (options.option(arg,next)) {
+                record.analysis.insert(record.analysis.end(),argv+start,argv+i+1);
+            } else if (arg=="--text") options.human=true;
+            else if (arg=="--json") explicit_json=true;
             else if (arg.starts_with("--")) throw Error("E_OPTION",usage);
             else input.argument(arg);
         }
         if (input.path.empty() || !input.asks.empty()) throw Error("E_OPTION",usage);
-        input.load_modules();
+        if (options.human && (explicit_json || record.requested()))
+            throw Error("E_OPTION","Choose --text or JSON output. Records require JSON.");
+        options.validate();
+        record.prepare(input);
         BoundCase bound(input);
         bound.prepare_models();
-        options.run(bound,solving,{});
+        record.bind(input,bound);
+        options.run(bound,solving,record.prefix);
         return std::cout ? 0 : 3;
     } catch (const Error& e) {
         std::cerr << e.code << ' ' << e.what() << '\n';
-        if (!options.human)
-            std::cout << "{\"status\":\"" << (solving ? "failed" : "invalid")
+        if (!options.human || explicit_json || record.requested())
+            std::cout << '{' << record.prefix << "\"status\":\"" << (solving ? "failed" : "invalid")
                       << "\",\"solve\":\"" << (solving ? "failed" : "not_run")
                       << "\",\"error\":" << json_error(e) << "}\n";
         return 3;

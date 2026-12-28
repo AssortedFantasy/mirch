@@ -121,7 +121,9 @@ string version_json() {
         << R"(,"compiler":)" << json(compiler)
         << R"(,"profile":)" << json(MIRCH_BUILD_PROFILE)
         << R"(,"compile_sha256":)" << json(MIRCH_COMPILE_ID)
-        << R"(,"features":["mi","op","dc","ac","tran","hb","stream","reuse","trace","sensitivity","record","bias","nodeset","prebias","coupled_inductors","sin","physics_ir"])"
+        << R"(,"features":["mi","op","dc","ac","tran","hb","stream","reuse","trace","sensitivity","record","bias",)"
+        << R"("nodeset","prebias","coupled_inductors","sin","physics_ir","dc_grid","ac_band","stb","pss","pac",)"
+        << R"("resistor_pnoise","bdf","trap","seed","mixed_model_imports","spice_components"])"
         << R"(,"models":{"diode":true,"bjt":true,"mos1":true,"bsim4":)" << std::boolalpha << bsim4
         << R"(,"osdi":)" << osdi << "}}";
     return out.str();

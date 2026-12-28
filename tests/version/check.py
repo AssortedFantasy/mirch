@@ -36,6 +36,7 @@ def check(args, cwd):
         assert report["profile"] in {"release", "dev", "custom"}, report
         assert len(report["compile_sha256"]) == 64, report
     assert {"stream", "reuse", "mi", "tran", "ac"} <= set(report["features"]), report
+    assert {"pss", "pac", "stb", "ac_band", "dc_grid", "seed", "mixed_model_imports"} <= set(report["features"])
     models = report["models"]
     bsim4, osdi = args.bsim4, args.osdi
     marker = command.parent / "models/active"

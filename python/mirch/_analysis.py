@@ -25,6 +25,33 @@ def dc(source, start, stop, step, outer):
     return args
 
 
+def pss(period, rise, warmup, probe, wave, pac, pnoise):
+    if (period is None) == (rise is None):
+        raise ValueError("Select a drive period or a rising phase crossing")
+    args = ["--pss"]
+    args.extend(_arguments("--rise", rise, 2) if period is None else _arguments("--period", (period,), 1))
+    if warmup is not None:
+        args.extend(_arguments("--warmup", (warmup,), 1))
+    if probe is not None:
+        args.extend(_arguments("--probe", (probe,), 1))
+    if wave:
+        if probe is None:
+            raise ValueError("Select a voltage probe for the waveform")
+        args.append("--wave")
+    if pac is not None and pnoise is not None:
+        raise ValueError("Request PAC or folded resistor noise separately")
+    for flag, spec in (("--pac", pac), ("--pnoise", pnoise)):
+        if spec is None:
+            continue
+        if period is None or probe is None:
+            raise ValueError(f"{flag} needs a driven period and an output probe")
+        triple = _arguments(flag, spec, 3)
+        if not triple[-1].isascii() or not triple[-1].isdigit() or int(triple[-1]) > 32:
+            raise ValueError("Expected a sideband count from 0 to 32")
+        args.extend(triple)
+    return tuple(args)
+
+
 def stb(probe, diff_probe, common_mode, band, wrt):
     if (probe is None) == (diff_probe is None) or common_mode and diff_probe is None:
         raise ValueError("Choose probe or diff_probe, with common_mode only for a pair")
@@ -163,6 +190,72 @@ def _noise(row, args):
     return True
 
 
+def _pss(row, args):
+    mode = "autonomous" if "--rise" in args else "driven"
+    if (row["analysis"] != "pss" or row["status"] != "ok" or row["mode"] != mode
+            or row["method"] != "shooting-sdirk2"):
+        return False
+    period, frequency = row["period_s"], row["frequency_hz"]
+    if not (_number(period) and period > 0 and _number(frequency)
+            and isclose(period*frequency, 1, rel_tol=1e-12)):
+        return False
+    if any(not _number(row[k]) or not 0 <= row[k] <= 1 for k in ("scaled_residual", "scaled_correction")):
+        return False
+    states = row["states"]
+    if not states or not all(_number(s[k]) for s in states.values()
+                             for k in ("start", "end", "min", "max", "mean")):
+        return False
+    if ("--probe" in args) != ("probe" in row):
+        return False
+    if "--probe" in args:
+        probe = row["probe"]
+        if _name(row, probe) != _name(row, args[args.index("--probe")+1]):
+            return False
+        state = states[probe]
+        if (row["mean_v"] != state["mean"] or not _number(row["ripple_pp_v"])
+                or not isclose(row["ripple_pp_v"], state["max"] - state["min"], rel_tol=1e-12)):
+            return False
+    if ("--wave" in args) != ("wave_s_v" in row):
+        return False
+    if "--wave" in args:
+        wave = row["wave_s_v"]
+        if ("--probe" not in args or len(wave) != row["stats"]["orbit_steps"] + 1
+                or wave[0] != [0, state["start"]]
+                or wave[-1] != [period, state["end"]]):
+            return False
+        previous = -1
+        for time, voltage in wave:
+            if not (_number(time) and time > previous and _number(voltage)):
+                return False
+            previous = time
+    for key, device in (("pac", "source"), ("pnoise", "resistor")):
+        flag = "--" + key
+        if (flag in args) != (key in row):
+            return False
+        if flag not in args:
+            continue
+        spec = row[key]
+        start = args.index(flag)
+        count = int(args[start+3])
+        carrier = spec["frequency_hz"]
+        if (_name(row, spec[device]) != _name(row, args[start+1])
+                or len(spec["sidebands"]) != 2*count+1 or not _number(carrier) or carrier <= 0):
+            return False
+        if key == "pnoise":
+            psd = spec["contribution_v2_per_hz"]
+            if not _number(psd) or psd < 0:
+                return False
+        for k, band in enumerate(spec["sidebands"], -count):
+            if band["k"] != k or not all(_number(band[n]) for n in ("re", "im", "input_hz", "output_hz")):
+                return False
+            shifted = carrier + k / period
+            expected = (carrier, shifted) if key == "pac" else (shifted, carrier)
+            if not all(isclose(band[name], target, rel_tol=1e-13, abs_tol=1e-14*carrier)
+                       for name, target in zip(("input_hz", "output_hz"), expected)):
+                return False
+    return True
+
+
 def _stb(row, args):
     mode = "single" if "--probe" in args else "common" if "--common-mode" in args else "differential"
     if (row["analysis"] != "stb" or row["status"] != "ok" or row["method"] != "tian"
@@ -176,8 +269,7 @@ def _stb(row, args):
         count = args[args.index("--band")+3]
         if count.isdecimal() and len(row["points"]) != int(count):
             return False
-    elif len(row["points"]) != 1:
-        return False
+    # Without an explicit band, the bound deck supplies a scalar or a grid.
     previous = 0
     for p in row["points"]:
         if not all(_number(p[k]) for k in ("hz", "real", "imag", "mag")) or p["hz"] <= previous:
@@ -191,6 +283,10 @@ def _stb(row, args):
         if not all(_number(h["hz"]) and _number(h[margin]) and h["direction"] for h in hits):
             return False
         status = row[kind+"_status"]
+        if status == "unresolved" and kind == "phase":
+            if row[frequency] is not None or row[margin] is not None:
+                return False
+            continue
         if (status == "none_in_band") != (not hits) or (status == "multiple") != (len(hits) > 1):
             return False
         if status == "unique":
@@ -220,6 +316,8 @@ def valid_report(row, args):
                         for d in devices.values()))
     if args[0] == "--stb":
         return _stb(row, args)
+    if args[0] == "--pss":
+        return _pss(row, args)
     if not isinstance(row["stats"]["method"], str):
         return False
     if args[0] == "--ports":
