@@ -54,6 +54,7 @@ no downloading. Use the parent of those directories as `--cache`.
 
 ```sh
 python3 tests/model_scope/public.py out/mirch --cache out/process/cache --show
+python3 tests/model_scope/public.py out/mirch --cache out/process/cache --method bdf
 python3 tests/model_scope/public.py out/mirch --cache out/process/cache --method trap
 ```
 
@@ -66,15 +67,18 @@ with strict card-only imports. Swap the NMOS and PMOS sections under
 `--reuse`, then undo. This tests the effect of **unused** definitions.
 See the [process guide](../../docs/pdk.md) for actual wrapper instances.
 
-On a development build from `f9f5493a`, BDF and trapezoidal integration
-both matched their strict controls within 1e-10 relative error. With
+The default method, BDF and trapezoidal integration each matched
+the corresponding strict controls within 1e-10 relative error. With
 BDF, typical GF180 drew 25.969 fC and TT SKY130 drew 10.914 fC over
 5 ns. Swapping SKY130 TT/SS to SS/TT changed gain from 0.137 to 2.612.
-The default replay here uses explicit BDF. With `--method auto` the
-SS/TT run failed at 500 ps with a 21.2 pA body residual against a
-5.0 pA limit. A separate TT/TT experiment reproduced the residual in
-both mixed and card-only imports. The differential check compares the
-same physical models and integrator on each side.
+
+At `5787dac`, `--method auto` failed on SS/TT at 500 ps with a 21.2 pA
+body residual against a 5.0 pA limit. TT/TT failed with either input.
+Splitting the [body-junction charge integral at zero bias](../../models/bsim4/README.md#at-zero-body-junction-bias)
+let both pass under the original limit. Across the six inverters, the
+default and BDF now differ by at most 0.035 fs in either crossing and
+1.18 aC in supply charge. The strict controls check scope and selection.
+Both inputs still share the compact equations and the integrator.
 
 ## Replaying a candidate
 

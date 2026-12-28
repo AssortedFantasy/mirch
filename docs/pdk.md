@@ -413,7 +413,9 @@ GF180 wrapper defaults** changes the nominal mirror output by less than
 Local BSIM4 starters explicitly select BDF. On the initial implementation
 based on `47fcc29`, forcing `tran.method=auto` on the SKY130 TT example
 stopped at 500 ps with a body current residual of 20.75 pA against a
-5 pA limit. With BDF, all eight edge times agreed within 0.4 fs with
+5 pA limit. The [junction charge fix](../models/bsim4/README.md#at-zero-body-junction-bias)
+also lets the [mixed-library replay](../bench/verify/README.md#model-scope-in-a-mixed-library)
+run with the default method. With BDF, all eight edge times agreed within 0.4 fs with
 linear interpolation of ngspice's accepted points at 0.5 ps maximum
 step. Supply charge agreed within 0.001% with trapezoidal integration.
 The measurements cover just these four cases at 27 °C.

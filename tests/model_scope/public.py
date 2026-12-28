@@ -69,7 +69,7 @@ def trial(exe, cache, root, sky, method, show):
     for experiment in ("dc", "linear", "switching"):
         body = inverter(sky, experiment)
         options = ["--experiment", experiment]
-        if experiment == "switching":
+        if experiment == "switching" and method != "auto":
             options.append("tran.method=" + method)
         # Read both corners before the frozen swap. Their selected files
         # have different dependencies, especially the raw SkyWater includes.
@@ -135,7 +135,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT/"out/process/cache")
-    parser.add_argument("--method", default="bdf")
+    parser.add_argument("--method", choices=("auto", "bdf", "trap", "sdirk2"), default="auto")
     parser.add_argument("--show", action="store_true")
     args = parser.parse_args()
     for kit in ("gf180", "sky130"):

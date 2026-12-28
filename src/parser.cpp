@@ -59,7 +59,7 @@ using namespace input;
 struct Param {
     Line line;
     View expression;
-    enum { Unseen, Active, Ready } state = Unseen;
+    enum { Unseen, Active, Ready, Unsampled } state = Unseen;
     double value = 0;
     bool direct = true;
     vector<ParamSite> sites{};
@@ -645,6 +645,8 @@ struct CardBinding {
         auto& p = it->second;
         if (p.state == Param::Active) fail("cyclic definition of " + name, "E_PARAM");
         if (p.state == Param::Ready) return p.value;
+        if (p.state == Param::Unsampled)
+            fail("local parameter " + name + " requires --seed N", "E_STOCHASTIC");
         if (outer) return outer->constant(name);
         if (depth >= 128) fail("parameter nesting exceeds 128", "E_PARAM");
         p.state = Param::Active;
@@ -2123,12 +2125,13 @@ struct ModelLibrary::Data {
     // Bind local cards from the captured bytes for this occurrence only.
     // A local parameter may shadow a global, but cannot alter a global
     // card or make a global parameter expression capture a local name.
-    Data(const ModelLibrary& owner, const vector<input::Line>& cards, const std::map<string,double>& values)
+    Data(const ModelLibrary& owner, const vector<input::Line>& cards, const LocalValues& values)
         : tree(owner.data->tree), source(*tree), binding(source, {}) {
         binding.params = owner.data->binding.params;
         binding.outer = &owner;
         for (const auto& [key, value] : values)
-            binding.params.insert_or_assign(key, Param{cards.front(), {}, Param::Ready, value});
+            binding.params.insert_or_assign(key, Param{cards.front(), {},
+                value ? Param::Ready : Param::Unsampled, value.value_or(0.)});
         binding.reading_cards = true;
         for (const auto& line : cards)
             line.parse([&](input::Cursor& in) { binding.model(in, line, &locations); });
@@ -2180,7 +2183,7 @@ double ModelLibrary::constant(const string& name) const {
 }
 
 std::shared_ptr<const ModelLibrary> ModelLibrary::local(const string& cell,
-        const std::map<string,double>& parameters) const {
+        const LocalValues& parameters) const {
     auto it = data->scoped.find(input::lower(cell));
     if (it == data->scoped.end()) return {};
     return std::shared_ptr<const ModelLibrary>(new ModelLibrary(

@@ -587,6 +587,9 @@ A selected section may also contain `.subckt` definitions. The checked
 `models` view exposes only file-scope cards, including numbered families.
 A local card with the same name cannot change that choice. A local
 parameter or an include inside a subcircuit stays private to that scope.
+Top-level `.if` branches select declarations in source order, including
+across includes. A skipped branch still needs valid syntax and matching
+`.ends`. An unselected `.lib` section is separate and its includes stay closed.
 The reader checks declaration boundaries, duplicate names, model and
 parameter assignment syntax, and the structure of device lines. It
 never expands unused calls or evaluates their model physics, parameter
@@ -594,7 +597,9 @@ domains or external references. Top-level instances, analyses and control
 scripts remain errors. Use `models process from "views.lib" section typical
 strict` to reject every subcircuit, even in an included file. The
 `strict` suffix also works without a section. To wire a wrapper, explicitly
-[import its components](#call-a-spice-subcircuit).
+[import its components](#call-a-spice-subcircuit). See the
+[mixed-library checks](../bench/verify/README.md#model-scope-in-a-mixed-library)
+for independent corner swaps, bin edges and electrical controls.
 
 The namespace is case-sensitive. Card lookup follows native spelling
 rules, including case-insensitive names. Use `process["n-oxide.7"]` for a

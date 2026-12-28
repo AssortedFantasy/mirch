@@ -13,6 +13,7 @@ struct BsimTask : CompactTask<MirchBsim4, MIRCH_BSIM_MAX> {
     bool failed = false;
     bool pmos;
     unsigned char drain = 0, source = 2;
+    unsigned char dbody = 0, sbody = 0; // isolated BSIM4.5 junctions only
 
     void evaluate(const vector<CompactPair>& pairs, const Vec& x, System& s) noexcept {
         double v[MIRCH_BSIM_MAX];

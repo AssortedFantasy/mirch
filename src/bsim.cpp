@@ -226,6 +226,8 @@ void bind_bsim(std::shared_ptr<BsimTeam>& team, const Device& d,
         std::string_view suffix = mirch_bsim4_suffix(t.handle.get(), k);
         if (suffix == "drain") t.drain = k;
         if (suffix == "source") t.source = k;
+        if (suffix == "dbody" && revision(d.model) == 45) t.dbody = k;
+        if (suffix == "sbody" && revision(d.model) == 45) t.sbody = k;
     }
     double v[MIRCH_BSIM_MAX];
     for (int j = 0; j < t.n; ++j) v[j] = get(x,t.node[j]);
@@ -277,30 +279,63 @@ void DevicePlan::bsim_reversal(const Vec& x, const Vec& state, const Vec& dx,
                                Vec& left, Vec& right) const {
     if (!bsim) return;
     for (const auto& t : bsim->tasks) {
+        auto reverse = [&](double z) { return t.pmos ? z > 0 : z < 0; };
+        // Replace the two projections by their piecewise integral:
+        // theta * before + (1-theta) * after, for a pure kink.
+        auto correct = [&](int i, double theta, double jump) {
+            if (i < 0) return;
+            if (left.empty()) {
+                left.resize(circuit.nodes);
+                right.resize(circuit.nodes);
+            }
+            left[i] += (1-theta)*jump;
+            right[i] -= theta*jump;
+        };
+        // With PERMOD=1 an explicitly zero perimeter can give BSIM4.5
+        // a negative non-gate sidewall. Its reverse branch omits that
+        // term while zero and forward bias include it. Q is continuous,
+        // but the isolated body junction has two one-sided tangents.
+        auto junction = [&](int k, int contact) {
+            if (!k) return 0.;
+            int body = t.node[k], pin = t.node[contact];
+            double v = x[body] - get(x,pin), end = state[body] - get(state,pin);
+            if (reverse(v) == reverse(end)) return 0.;
+            double dv = dx[body] - get(dx,pin);
+            if (dv == 0) return 0.;
+            double theta = -v/dv;
+            if (!(theta >= 0 && theta <= 1)) return 0.;
+            // Only this two-terminal capacitance loads the body contact.
+            for (unsigned j = 0; j < t.count; ++j) {
+                auto [row,col] = bsim->pairs[t.first+j];
+                if (row != k || col != k) continue;
+                double dc = trial.dq[t.dq+j].value - accepted.dq[t.dq+j].value;
+                correct(body,theta,dc*dv);
+                correct(pin,theta,-dc*dv);
+                return dc;
+            }
+            return 0.;
+        };
+        double dd = junction(t.dbody,t.drain), ds = junction(t.sbody,t.source);
         int d = t.node[t.drain], s = t.node[t.source];
         double v = get(x,d) - get(x,s), end = get(state,d) - get(state,s);
-        auto reverse = [&](double z) { return t.pmos ? z > 0 : z < 0; };
         if (reverse(v) == reverse(end)) continue;
         double dv = get(dx,d) - get(dx,s);
         if (dv == 0) continue;
         double theta = -v/dv;
         if (!(theta >= 0 && theta <= 1)) continue;
-        if (left.empty()) {
-            left.resize(circuit.nodes);
-            right.resize(circuit.nodes);
-        }
         // Projection onto (1,-1), or onto the sole ungrounded pin.
         double normal = (d < 0 || s < 0) ? dv : .5*dv;
         for (unsigned j = 0; j < t.count; ++j) {
-            auto col = bsim->pairs[t.first+j].col;
+            auto [row,col] = bsim->pairs[t.first+j];
             if (col != t.drain && col != t.source) continue;
             const auto& a = accepted.dq[t.dq+j];
             const auto& b = trial.dq[t.dq+j];
-            double jump = (b.value-a.value)*(col == t.drain ? normal : -normal);
-            // Replace the two projections by their piecewise integral:
-            // theta * before + (1-theta) * after, for a pure kink.
-            left[a.row] += (1-theta)*jump;
-            right[a.row] -= theta*jump;
+            // Remove the junction contribution if both crossings occur.
+            double change = b.value-a.value;
+            double dc = col == t.drain ? dd : ds;
+            if (row == col) change -= dc;
+            if (row == (col == t.drain ? t.dbody : t.sbody)) change += dc;
+            correct(a.row,theta,change*(col == t.drain ? normal : -normal));
         }
     }
 }

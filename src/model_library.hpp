@@ -3,6 +3,7 @@
 
 #include "device.hpp"
 #include <map>
+#include <optional>
 #include <string_view>
 
 namespace mirch::input { struct Line; }
@@ -37,8 +38,9 @@ public:
     // function body resolves free names in its own defining environment.
     double scalar(std::string_view expression,
                   const std::function<double(const string&)>& lookup, int depth = 0) const;
-    std::shared_ptr<const ModelLibrary> local(const string& cell,
-        const std::map<string,double>& parameters) const;
+    // An unsampled parameter still shadows a global with the same name.
+    using LocalValues = std::map<string,std::optional<double>>;
+    std::shared_ptr<const ModelLibrary> local(const string& cell, const LocalValues& parameters) const;
     bool contains(const string& name) const;
     bool depends_on(const string& parameter) const;
     // Select within a captured tree, without consulting live files.

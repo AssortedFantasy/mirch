@@ -183,6 +183,35 @@ ib = dc.i(other.p)
     assert values(call(typed, "--seed", "1")) == values(a)
 
 
+def dormant_wrapper(deck):
+    lib = deck.with_suffix(".lib")
+    typed = deck.with_suffix(".mi")
+    typed.write_text(f'''components fab from "{lib.name}" spice
+net a
+rail = V(a, 0, 1V)
+dut = fab.tap(p=a)
+bias = op()
+id = bias.i(rail)
+''')
+    template = """.param vt=.99
+.subckt tap p
+.param lot=aunif(.5,.1) vt=lot
+.model n nmos vto=.4 kp=200u
+M1 p p 0 0 n w=1u l=1u
+.ends
+"""
+    lib.write_text(template)
+    assert math.isclose(values(call(typed))["id"], -36e-6, rel_tol=1e-12)
+    for active in [template.replace("vto=.4","vto={vt}"),
+                   template.replace("w=1u","w={vt*1u}")]:
+        lib.write_text(active)
+        assert call(typed,invalid=True)["error"]["code"] == "E_STOCHASTIC"
+        current = values(call(typed, "--seed", "47"))["id"]
+        assert -37e-6 < current < -14e-6
+    lib.write_text(template.replace("aunif(.5,.1)", "{aunif(.5,.1)+}"))
+    assert call(typed,invalid=True)["error"]["code"] == "E_PARAM"
+
+
 def diagnostics(deck):
     for expr, code in [
         ("agauss(0,1)", "E_PARAM"), ("unif(0,1,2)", "E_SYNTAX"),
@@ -205,4 +234,5 @@ with tempfile.TemporaryDirectory() as folder:
     inactive(deck)
     frozen(deck)
     wrappers(deck)
+    dormant_wrapper(deck)
     diagnostics(deck)

@@ -102,6 +102,25 @@ The correction requires distinct represented intrinsic terminal
 voltages. It cannot recover a difference already rounded away before
 the model call.
 
+### At zero body junction bias
+
+BSIM4.5 can also change slope at zero bias on a body junction.
+With PERMOD=1 and an explicit zero perimeter, the effective non-gate
+sidewall perimeter is negative. The reverse branch skips its contribution,
+while the forward and zero-bias branches include it. On an isolated
+source or drain body contact Mirch can read the junction capacitance
+directly from the diagonal, split the short-step integral at zero bias
+and apply equal and opposite charge corrections to both terminals.
+Any simultaneous channel reversal uses the remaining derivative change.
+
+On `5787dac` the SKY130 TT inverter failed just after 500 ps with a
+20.75 pA residual at the PMOS source body contact against a 5.00 pA
+limit. The derivative jump had disabled differential charge evaluation,
+forcing a subtraction of rounded terminal charges. With the split,
+the same checks pass and the 5 ns supply charge is −10.9141 fC.
+Replay the strict and mixed model imports with the public process cache
+using `python3 tests/model_scope/public.py out/mirch --method auto --show`.
+
 ## Process cards and geometry
 
 The default executable rejects level 54. The optional build accepts numeric

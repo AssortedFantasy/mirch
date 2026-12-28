@@ -20,6 +20,17 @@ cache, solver or measurement.
 
 ## When the circuits are connected
 
+- A [100,356-unknown SRAM bank](../bench/asap7/BANK.md) has one destructive
+  read. The three-column calculation predicts it under ideal supplies.
+  A [finite shared rail](../bench/asap7/bank_guard.py) can reverse that
+  decision. Check which other cells can change a shared terminal voltage.
+- A [feedback stability sweep](../bench/stb/README.md) can miss a
+  crossover between samples. Check the band and refine it before using
+  a margin derivative. For [shooting PSS and PAC](shooting.md), repeat
+  with a smaller step even if the period closes to tight tolerance.
+- A [mixed-supply clamp](../bench/hetero/README.md) can deliver the same
+  backfeed charge under different pad geometries and rail impedances.
+  Record the rail excursion as well as the charge.
 - The [432-transistor multiplier](../bench/pdk/MULTIPLIER.md) distinguishes a
   wrong product from a failed operating point. Check all inputs before
   comparing timing on the successful ones. The [DC counterexamples](../tests/differential/README.md)
@@ -51,6 +62,7 @@ isolate that risk.
 | Check | Coverage | What is independent? |
 |---|---|---|
 | [Section selection](../tests/pdk/roundtrip.py) | 21 sections across SKY130, GF180MCU, SG13G2, ASAP7 and FreePDK45, including edits and undo | The same solver reads separate exports and the combined library. This checks selection, snapshot and binding behavior. |
+| [Mixed libraries](../bench/verify/README.md#model-scope-in-a-mixed-library) | Use checked model imports with unused subcircuits, nested includes, local names and numbered families. Swap corners with a new seed. | Level 1 currents follow directly from the channel law. Separate BSIM4 cards check binding at a bin boundary. The GF180 and SKY130 controls use the same underlying equations. |
 | [SKY130](../bench/pdk/SKYFAMILY.md) | Two 4,962-point DC runs, 50 AC cases and ten inverter runs | ngspice reads the raw wrappers. Model bin identities matched throughout both DC runs on `d4fcf94`. Maximum current differences were 0.574 and 4.84 fA. |
 | [GF180MCU](../bench/gf180/README.md) and [academic bulk](../bench/academic/README.md) | 855 GF180 currents and 60 edges, plus 21 FreePDK45 and PTM pairs | Raw ngspice inputs and its circuit solver. The underlying BSIM4 evaluators are shared. |
 | [SG13G2](../bench/ihp/README.md) | 144 current components and an inverter | Different host, wrappers and circuit integration. Both hosts load the same PSP module. |

@@ -356,12 +356,18 @@ struct Elaboration {
         if (slot.resolving) fail(p.source, "cyclic definition of " + path, "E_PARAM");
         if (depth >= 128) fail(p.source, "parameter nesting exceeds 128 at " + path, "E_PARAM");
         slot.resolving = true;
-        auto b = evaluate_in(scope, p.expr, p.source, path, depth+1);
+        Pending b;
+        try {
+            b = evaluate_in(scope, p.expr, p.source, path, depth+1);
+        } catch (...) {
+            slot.resolving = false;
+            throw;
+        }
+        slot.resolving = false;
         if (slot.supplied) {
             check(slot.supplied->value, b.value.dim, slot.supplied->source, path);
             b = std::move(*slot.supplied);
         }
-        slot.resolving = false;
         return bind(path, std::move(b));
     }
 
@@ -882,11 +888,24 @@ struct Elaboration {
         for (auto& group : {&body.analyses, &body.queries})
             for (auto& a : *group) scope.declare(a.name, a.source);
         for (auto& call : body.instances) scope.declare(call.name, call.source);
-        for (auto& [key, slot] : scope.slots) resolve(scope, key, slot);
-        if (scope.wrapper) {
-            std::map<string,double> values;
+        if (!scope.wrapper) {
+            for (auto& [key, slot] : scope.slots) resolve(scope, key, slot);
+        } else {
+            ModelLibrary::LocalValues values;
             for (auto& [key,slot] : scope.slots) {
-                const auto& value = design.parameters.at(scope.prefix + key).value;
+                // Like native .param, keep an unused random definition
+                // dormant. The expression reader has checked its syntax.
+                // An actual device or local card read must still fail.
+                const Binding* bound;
+                try {
+                    bound = &resolve(scope,key,slot);
+                } catch (const Error& e) {
+                    if (e.code != "E_STOCHASTIC" || input::statistics::seed || slot.supplied ||
+                        overrides.contains(scope.prefix + key) || design.edit.name == scope.prefix + key) throw;
+                    values.emplace(key,std::nullopt);
+                    continue;
+                }
+                const auto& value = bound->value;
                 const auto factor = unit(slot.declaration->expr);
                 double raw = double(value.wide / factor.wide);
                 if ((key == "fingers" || key == "nf") &&
