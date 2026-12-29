@@ -221,10 +221,13 @@ bool Switches::advance(double t, double& end) {
     throw Error("E_SWITCH","Cannot separate switch transitions" + where(t) + ".");
 }
 
-// A lossy winding and junction storage can exchange energy on a
+// A winding and dissipative junction storage can exchange energy on a
 // much faster scale than the gate period. Exclude free tanks, active
 // feedback and arbitrary device laws from this integration policy.
 bool Switches::rectifier() const {
+    if (std::none_of(prescribed.begin(), prescribed.end(), [](const Drive& d) {
+            return d.device->source.wave != Wave::DC;
+        })) return false;
     bool winding=false, junction=false;
     for (const auto& d : network.devices) {
         switch (d.kind) {

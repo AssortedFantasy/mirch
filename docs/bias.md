@@ -113,7 +113,7 @@ The projection rechecks KCL at unchanged voltages. A private gate,
 source, drain or body node disqualifies this shortcut.
 
 All three methods require a DC bias start without delayed lines for
-these probes. Latched switches and guarded sources use SDIRK2. An
+these probes. Feedback switches and guarded sources use SDIRK2. An
 instantaneous change to a gate without storage can change conduction
 immediately. The last sample before the event and the first sample
 after it retain their separate currents. Automatic selection still applies.

@@ -67,7 +67,7 @@ order to two.
   through R times the branch current increment, and check that current
   independently. The [two-pole case](check.py) checks a 400 V bus with
   a local transconductor, 100 fF to ground and feeds from 1 mΩ to 1 Ω.
-- Delayed lines, latched switches, local races, specialized solver flags and
+- Delayed lines, feedback switches, local races, specialized solver flags and
   transient sensitivities cannot select BDF. The usual device probe and
   initialization restrictions apply. No automatic method substitution.
 
@@ -164,7 +164,16 @@ on its own. The [pad](../current/README.md) needs the same time grid
 when adding a direct current probe. BDF uses observed currents in the
 step test.
 
-SDIRK2 still handles explicit state release, delayed lines, switched or
+BDF and trap can schedule discrete voltage switches when every control
+has an independent DC, PWL or PULSE voltage source across its pins.
+The [RC check](check.py) uses a hysteretic switch, both control polarities
+and a dwell at threshold. For switched RLC networks with a winding,
+a diode with series resistance and charge storage, at least one varying
+control and `rtol` at most 1e−5, automatic selection prefers BDF. Mutual
+inductance is allowed. The solver changes conductance only at accepted
+crossings, restores the storage constraints and restarts at order one.
+
+SDIRK2 still handles explicit state release, delayed lines, feedback or
 time-dependent device laws, moving storage and specialized fallback
 requests. A prebias clamp alone does not count as an independent drive.
 For compact circuits with windings, automatic selection compares
@@ -577,6 +586,13 @@ half a period while this persists, with a lower threshold of 0.001
 radian per step during the hold. The order then grows with new history.
 A source corner clears the estimate. Neither rejected trials nor dense
 samples advance this test.
+
+For the switched converters above, once five history points are
+available the trigger is 0.2 radian per step. Resolved BDF5 steps
+have a leading damping term on an imaginary pole, while BDF3 and
+BDF4 can amplify it. Forcing order two on each cycle of a fast
+junction resonance can dominate a switching period. Startup, the
+hold interval and the free LC tank retain the stricter guard.
 
 This is a local heuristic. Several superposed modes can mask each other,
 a driven voltage can resemble ringing, and an active oscillator may have

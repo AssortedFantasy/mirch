@@ -584,7 +584,14 @@ previous state holds. The last instance word selects the initial state,
 Feedback without a consistent state can fail with `E_SWITCH`.
 
 Discrete switches support `.op` and the general SDIRK2 transient path.
-Both integration stages use the last accepted conductance. Mirch retries
+BDF and trap also support voltage switches when an independent DC, PWL
+or PULSE voltage source spans the control pins of each switch. They
+solve for threshold times on each linear segment and restart at the
+crossings. A dwell at the threshold retains the previous state. [Automatic
+selection](../tests/bdf/README.md) uses BDF for some switched converters.
+
+With SDIRK2, both integration stages use the last accepted conductance.
+Mirch retries
 a step at a detected control crossing, holds capacitor voltages and
 inductor currents through the event, and solves for the outgoing algebraic
 values. A point at the boundary reads the arriving limit. A jump contributes
@@ -1130,7 +1137,7 @@ source or emitter. BJT series contacts contribute to the power at
 the external pins. DC also supports JFETs and electrothermal diodes
 and resistors. Transient MOS power includes displacement at all four
 terminals. It requires a DC bias start without delayed lines.
-Latched switches use SDIRK2. See the [gate-charge balance](../tests/power/README.md).
+Feedback switches use SDIRK2. See the [gate-charge balance](../tests/power/README.md).
 Electrical work may change stored energy. A watt reading
 alone cannot determine junction heating.
 
