@@ -779,6 +779,7 @@ struct StackCheck {
         // all local auxiliary drops. A small net conductance obtained by
         // cancellation in a controlled circuit is not sufficient.
         vector<bool> intrinsic(n);
+        vector<int> paired(n,-1);
         bool stack = false;
         for (const auto& d : p.c.devices) {
             switch (d.kind) {
@@ -800,6 +801,8 @@ struct StackCheck {
                     int i = d.osdi_start+k;
                     if (moving(i+2)) return 0;
                     intrinsic[i] = true;
+                    int peer = d.osdi_start+1-k;
+                    if (moving(i) && moving(peer)) paired[i] = peer;
                     stack |= moving(i);
                 }
                 break;
@@ -807,20 +810,31 @@ struct StackCheck {
             }
         }
         if (!stack) return 0;
-        // Bound the change of each intrinsic current from every moving
-        // voltage, summing absolute contributions before cancellation.
-        Vec effect(n);
-        auto add = [&](int row, int col, double g) {
-            if (row < n && intrinsic[row] && moving(col))
-                effect[row] += std::abs(g*dx[col]);
+        // A conducting channel between two off devices can translate
+        // with almost no change in Vds. Only for its private di/si pair
+        // bound each current in common and differential coordinates:
+        // |(Jii + Jij) ui| + |Jij (uj - ui)|. Keep the two effects
+        // separate and include roundoff in the common derivative.
+        Vec effect(n), common(n);
+        auto add = [&](int row, int col, double g, double magnitude) {
+            if (row >= n || !intrinsic[row] || !moving(col)) return;
+            if (paired[row] >= 0 && (row == col || paired[row] == col)) {
+                common[row] += g;
+                constexpr double rounding = 8*std::numeric_limits<double>::epsilon();
+                effect[row] += magnitude * (std::abs(dx[col]-dx[row]) +
+                                             rounding*std::abs(dx[row]));
+            } else effect[row] += magnitude * std::abs(dx[col]);
         };
         if (s.csc && s.csc->pattern) {
             const auto& pat = *s.csc->pattern;
             for (int j=0; j<pat.n; ++j)
                 for (int t=pat.col[j]; t<pat.col[j+1]; ++t)
-                    add(pat.row[t],j,s.csc->df_abs[t]);
-        } else for (auto e : s.df) add(e.row,e.col,e.value);
-        for (double a : effect) if (!(a <= amps)) return 0;
+                    add(pat.row[t],j,s.csc->df_val[t],s.csc->df_abs[t]);
+        } else for (auto e : s.df) add(e.row,e.col,e.value,std::abs(e.value));
+        for (int i=0; i<n; ++i) {
+            if (paired[i] >= 0 && !(std::abs(s.f[i]) <= amps)) return 0;
+            if (!(effect[i] + std::abs(common[i]*dx[i]) <= amps)) return 0;
+        }
         return peak;
     }
 };

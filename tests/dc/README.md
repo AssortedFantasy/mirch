@@ -607,3 +607,20 @@ quantities such as contact drops retain their own zero. Explicit initial
 conditions, nodesets and components with other ground paths retain the
 ordinary initialization. A published solution must still satisfy the
 original equations without those shunts.
+
+### When two taps move together
+
+An alternating 01010 input on a five-device nMOS pulldown leaves
+two conducting channels between off devices. In the fast SRAM corner
+at 25 °C, the lower channel sat near 48.58 mV with only 1.86 nV
+between its ends. Treating each end as moving alone overestimated the
+current change and stalled Newton at `90c377c`.
+
+For a CMG intrinsic drain or source current row i and its other end j,
+the projected current budget uses
+`|(Jii + Jij) ΔVi| + |Jij (ΔVj − ΔVi)|` when both ends still move.
+This charges the common motion and the differential change separately.
+Only private contacts on a single device can pair. Its actual intrinsic
+KCL residual must also stay within 10 aA. The test clamps one end of
+each pair at ±2 µV from the solution and requires a current sign reversal
+while the other end remains free.

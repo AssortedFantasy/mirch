@@ -63,6 +63,34 @@ Rb mid tap .21
     solve(".options temp=-40\n" + STACK + "Eamp sense 0 a b 1e6\n", strict=True)
 
 
+def check_conducting_pair(solve):
+    # Alternating gates on a five-high pulldown. Each strong channel
+    # bridges two taps that must be free to move together.
+    body = """VDD vdd 0 .7
+MN0 vdd 0 a 0 nmos_sram l=20n nfin=3
+MN1 a vdd b 0 nmos_sram l=20n nfin=3
+MN2 b 0 c 0 nmos_sram l=20n nfin=3
+MN3 c vdd d 0 nmos_sram l=20n nfin=3
+MN4 d 0 0 0 nmos_sram l=20n nfin=3
+.temp 25
+.measure a v(a)
+.measure b v(b)
+.measure c v(c)
+.measure d v(d)
+"""
+    for corner in ("ff", "tt", "ss"):
+        z, _ = solve(body, corner=corner)
+        assert 0 < z["c"] < z["a"] < .7, z
+        for pin, peer in ("ab", "cd"):
+            assert abs(z[pin] - z[peer]) < 1e-6, z
+            for step in (-2e-6, 2e-6):
+                # Force just one tap. A clamp on both would impose a
+                # drain-source voltage and mask the common-mode error.
+                forced, _ = solve(body + f"Vfix {pin} 0 {z[pin]+step}\n.measure clamp i(Vfix)\n",
+                                  corner=corner)
+                assert forced["clamp"] * step < 0, (corner, pin, step, forced)
+
+
 def check_rails(solve):
     # The low-voltage inverter drives one side of the differential
     # pull-down. Check polarity as well as separation of both outputs.
@@ -159,6 +187,7 @@ def main():
         return {k: v["value"] for k, v in row["results"].items()}, row["stats"]
 
     check_stack(solve)
+    check_conducting_pair(solve)
     probe = f'.lib "{kit}/process.lib" ss\n.options temp=-40\n{STACK}.op\n.end\n'
     report = subprocess.run([args.mirch, "bias", "--osdi", module, "--json", "-"],
                             input=probe, text=True, capture_output=True, timeout=15, check=True)
