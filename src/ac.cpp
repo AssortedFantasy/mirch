@@ -195,9 +195,12 @@ Result measure_phasor(Phasor value, const Query& q) {
     case Metric::Imag: result.value = value.imag(); break;
     case Metric::Mag: result.value = std::abs(value); break;
     case Metric::Decibels: {
-        // Scale first so even a subnormal phasor has the correct dB value.
+        // Avoid subtracting large logs near unity. Scale exceptional
+        // magnitudes first so subnormal phasors keep their relative norm.
         double scale = std::max(std::abs(value.real()),std::abs(value.imag()));
         if (scale == 0) result.status = "undefined_db";
+        else if (std::isnormal(scale) && scale <= std::numeric_limits<double>::max()/2)
+            result.value = 20*std::log10(std::abs(value));
         else result.value = 20*(std::log10(scale) + std::log10(std::abs(value/scale)));
         break;
     }

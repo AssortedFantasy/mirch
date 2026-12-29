@@ -296,3 +296,10 @@ for bad in ("max vp(a) from=1 to=0", "find vdb(b) at=200", "when vm(b)=1 cross=0
                     rc+".ac freq=100k\n.meas ac db vdb(b)")
 slope = sensitivity["results"]["db"]["derivatives"]["R1.r"]
 close(slope, -20/math.log(10) * (math.tau*.1)**2 / (1+(math.tau*.1)**2) / 1000)
+
+# The same matched line with twice the drive has unit gain at every
+# frequency. Roundoff around 0 dB used to give a spurious 242.857 MHz hit.
+flat = line.split(".ac lin")[0].replace("ac 1", "ac 2")
+for trace, threshold in (("vdb(b)", 0), ("vm(b)", 1)):
+    [row] = run(["-"], flat+f".ac lin 4 100Meg 400Meg\n.meas ac edge when {trace}={threshold}", ok=False)
+    assert row["results"]["edge"] == {"unit": "Hz", "status": "ambiguous_crossing"}

@@ -137,7 +137,15 @@ struct Curve {
                 if (std::abs(b.value-a.value) > 180.) return {"phase_wrap"};
             }
             if (q.frequency_crossing()) {
-                if (a.value == q.level && b.value == q.level) return {"ambiguous_crossing"};
+                // Two endpoints on threshold within projection roundoff
+                // do not identify an event. Near 0 dB or 0 degrees use
+                // the projection of a relative phasor perturbation.
+                double scale = std::abs(q.level);
+                if (q.metric == Metric::Decibels) scale = std::max(scale,20/std::numbers::ln10);
+                if (q.metric == Metric::Phase || q.metric == Metric::UnwrappedPhase)
+                    scale = std::max(scale,180/std::numbers::pi);
+                if (std::abs(a.value-q.level) <= tolerance*scale &&
+                    std::abs(b.value-q.level) <= tolerance*scale) return {"ambiguous_crossing"};
                 bool rise = a.value < q.level && b.value >= q.level;
                 bool fall = a.value > q.level && b.value <= q.level;
                 if ((rise && q.band != Metric::Fall) || (fall && q.band != Metric::Rise)) {

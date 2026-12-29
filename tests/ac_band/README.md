@@ -33,7 +33,8 @@ use `--ask 'peak max vdb(out)'` on that deck.
 - WHEN returns Hz. Choose `rise=N`, `fall=N` or `cross=N`. Default is
   the first crossing in either direction. N may be `last`. An exact hit
   counts on arrival, excluding the start of the window. A flat segment
-  on the threshold gives `ambiguous_crossing`. A missing event gives
+  on the threshold within projection roundoff gives `ambiguous_crossing`.
+  A missing event gives
   `no_crossing_in_window`. FIND WHEN reports the crossing as `name.when`.
 - For a bandpass use e.g.
   `.meas ac bw trig vdb(out) val=-3 rise=1 targ vdb(out) val=-3 fall=1`.
