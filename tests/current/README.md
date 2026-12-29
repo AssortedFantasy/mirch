@@ -191,6 +191,7 @@ or H output respond to the displacement current, including through
 a resistive feedback path. Differentiating the source voltage also
 recovers the instantaneous current between corners. The original deck
 now takes 70 BDF, 360 trap or 1,831 SDIRK2 steps. The tests check KCL
-on all three methods, including a feedback resistor, a reversed sensor
-and the one-sided limits at a PWL knot. A CCVS driving a capacitor
+on all three methods, including a feedback resistor, a reversed sensor,
+a buffered transimpedance output and the one-sided limits at a PWL
+knot. A CCVS driving a capacitor
 directly may require a higher derivative and stays outside this solve.

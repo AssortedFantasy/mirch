@@ -555,6 +555,9 @@ class Integrator {
     Entries projection;
     Vec net_change;
 
+    const Vec& feedback_first() const { return control_first.empty() ? first : control_first; }
+    const Vec& feedback_last() const { return control_last.empty() ? last : control_last; }
+
     double current_defect(const Vec& x) {
         if (!prepared) {
             prepared = true;
@@ -581,10 +584,12 @@ class Integrator {
             scale[i] = std::abs(forcing[i]);
         }
         for (auto [i,delta] : curvature) rhs[i] -= delta;
+        const auto& a_stage = feedback_first();
+        const auto& b_stage = feedback_last();
         for (auto [i,j,g] : projection) {
-            rhs[i] += g*first[j];
-            net_change[i] += g*last[j];
-            scale[i] += std::abs(g)*(std::abs(x[j])+std::abs(first[j])+std::abs(last[j]));
+            rhs[i] += g*a_stage[j];
+            net_change[i] += g*b_stage[j];
+            scale[i] += std::abs(g)*(std::abs(x[j])+std::abs(a_stage[j])+std::abs(b_stage[j]));
         }
         double worst = 0;
         for (int i : watch) {
@@ -1518,8 +1523,8 @@ public:
                     control_first[i] = observed_first[i]-x[i];
                     control_last[i] = observed_last[i]-x[i];
                 }
-                error = feedback->check({t,end,x,control_first,control_last,forcing,nonlinear},error);
-            } else error = feedback->check({t,end,x,first,last,forcing,nonlinear},error);
+            }
+            error = feedback->check({t,end,x,feedback_first(),feedback_last(),forcing,nonlinear},error);
             if (controlled) error = std::max(error, current_defect(x));
         }
         mark(Profile::Feedback);
@@ -1708,10 +1713,7 @@ public:
             add_linear_tail(sys,linear_tail);
             std::swap(accepted, sys);
         }
-        if (feedback) {
-            if (!control_first.empty()) feedback->commit(control_first,control_last,end-t,at_corner);
-            else feedback->commit(first,last,end-t,at_corner);
-        }
+        if (feedback) feedback->commit(feedback_first(),feedback_last(),end-t,at_corner);
         if (observed_last.empty()) x.swap(state);
         else {
             x.swap(observed_last);

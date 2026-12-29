@@ -425,12 +425,20 @@ bool SlopeCorners::controlled(const Circuit& c, vector<int>* mapping) {
     if (!sensor) return false;
     Islands fixed(c.nodes);
     bool loop = false;
-    if (!voltage_graph(c,fixed,loop) || (!loop && !mapping)) return false;
-    // A CCVS clamped by another voltage path could require the
-    // derivative of the sensed current. Leave that to the full DAE.
+    // voltage_graph joins every E whose control drop cannot jump.
+    // A remaining E may buffer a jumping H or F output. Keep its
+    // undifferentiated law, just like H. A loop through such a law
+    // can require a second derivative. Leave it to the full DAE.
+    voltage_graph(c,fixed,loop);
+    if (!loop && !mapping) return false;
+    vector<bool> differentiated(c.size());
     auto graph = fixed;
-    for (const auto& d : c.devices)
-        if (d.kind == Kind::H && !graph.join(d)) return false;
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::V || (d.kind == Kind::E &&
+                (!d.value || fixed.root(d.pin[2]+1) == fixed.root(d.pin[3]+1))))
+            differentiated[d.branch] = true;
+        else if ((d.kind == Kind::H || d.kind == Kind::E) && !graph.join(d)) return false;
+    }
 
     auto& net = capacitive;
     vector<int> shift(c.size()), slope(c.nodes+1,-1);
@@ -439,11 +447,8 @@ bool SlopeCorners::controlled(const Circuit& c, vector<int>* mapping) {
         if (j<c.nodes && shift[j]!=j) slope[j+1]=j;
         if (shift[j]>=0) net.outputs.emplace_back(shift[j],j);
     }
-    vector<bool> differentiated(c.size());
-    for (const auto& d : c.devices) {
-        if (d.kind == Kind::V || d.kind == Kind::E) differentiated[d.branch]=true;
+    for (const auto& d : c.devices)
         if (d.kind == Kind::V) net.input(d,d.branch,-1);
-    }
     System sys;
     stamp(c,Vec(c.size()),0,sys);
     for (auto [i,j,v] : sys.df) {

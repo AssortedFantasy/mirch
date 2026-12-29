@@ -321,6 +321,24 @@ Rfb h n 50k
     for key in ("copy", "gain"):
         close(row, key, -1e4*sense, "V", rel=3e-6)
 
+    # A transconductance in parallel with C adds G*Vin to the current.
+    # E buffers the jumping H output and must inherit the same limit.
+    row = run(f"""V1 x 0 {sine}
+V2 x n 0
+C1 n 0 10p
+E1 buf 0 h 0 2
+R3 buf 0 5k
+G3 n 0 n 0 20u
+H1 h 0 V2 -10k
+R2 h 0 1k
+{settings}
+.measure buffer v(buf) at=15n
+.measure stored i(C1) at=15n
+""", edits=edits)
+    sense = displacement + 20e-6*50e-6*math.sin(angle)
+    close(row, "buffer", -2e4*sense, "V", rel=5e-6)
+    close(row, "stored", displacement, rel=5e-6)
+
     row = run(f"""V1 x 0 pwl(0 0 10n 50u 20n -50u 30n 0)
 V2 n x 0
 C1 n 0 10p
