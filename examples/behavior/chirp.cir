@@ -1,0 +1,11 @@
+* Sweep a VCO from 1 to 2 MHz. One volt on phase means one cycle.
+Vtune tune 0 pwl(0 0 10u 1)
+Bphase phase 0 V={idt(1Meg*(1+v(tune)),.125)}
+Bosc osc 0 V={sin(2*pi*v(phase))}
+Bmeter mhz 0 V={1u*ddt(v(phase))}
+
+.tran to=10u maxstep=5n rtol=1e-7 atol=1e-9
+.measure edge v(osc) rise=12 level=0
+.measure phase v(phase) at=10u
+.measure freq v(mhz) at=5u
+.end

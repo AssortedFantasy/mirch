@@ -1,0 +1,10 @@
+* Can a PI control loop charge a 10 nF node within 3.5 percent overshoot?
+Vset ref 0 pwl(0 0 2u 1 70u 1 72u .25)
+Bpi drive 0 V={.5*v(ref,out)+idt(100k*v(ref,out))}
+Rdrive drive out 1k
+Cload out 0 10n
+
+.tran to=130u maxstep=100n rtol=1e-7 atol=1e-9
+.measure peak v(out) max from=0 to=70u
+.measure back v(out) at=130u
+.end
