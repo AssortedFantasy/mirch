@@ -42,6 +42,10 @@ order to two.
   by three-point Gaussian quadrature and add the signed change in charge.
   Reevaluate nonlinear charge at interpolated window boundaries. For fixed
   storage, retain small state increments separately from the DC offset.
+  If a larger island around that terminal has only fixed capacitors
+  crossing its boundary, use their signed `C ΔV` directly. This avoids
+  subtracting two large current pulses to recover a small net charge.
+  An external conducting path or an unknown terminal prevents that cut.
   The integral sampling count is the number of overlapping BDF steps.
 - Delayed lines, latched switches, local races, specialized solver flags and
   transient sensitivities cannot select BDF. The usual device probe and

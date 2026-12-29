@@ -5,6 +5,7 @@
 #include "stack_charge.hpp"
 #include "profile.hpp"
 #include "level1_bias.hpp"
+#include "junction_diode.hpp"
 #include "prebias.hpp"
 #include "probe.hpp"
 #include "mos_steps.hpp"
@@ -124,13 +125,14 @@ struct Formula {
 // current sensor in series with a supply. Track measured currents even
 // when every voltage in the nonlinear circuit is prescribed.
 struct Observations {
+    struct ReturnCap { int p, n; double scale; };
     struct Signal {
         size_t query;
         int sign = 0;
         vector<int> nodes;
         long double integral = 0;
         int segments = 0;
-        const Device* capacitor = nullptr;
+        vector<ReturnCap> capacitors;
         int mos = -1;
         bool drain_area = false;
     };
@@ -138,39 +140,59 @@ struct Observations {
     vector<Signal> signals;
     vector<const Device*> transistors;
     explicit Observations(const Circuit& c) : c(c) {
-        vector<vector<std::pair<int,int>>> graph(c.nodes);
-        // An isolated capacitive load gives the exact integral from
-        // endpoint charge. Prefer that side of a floating sensor over
-        // a nonlinear driver's integrated KCL, in either orientation.
-        vector<bool> other(c.nodes), load(c.nodes);
-        for (const auto& d : c.devices) {
-            if (d.kind == Kind::V || d.kind == Kind::E || d.kind == Kind::H) continue;
-            if (capacitor_device(d)) {
-                for (int pin : {d.pin[0],d.pin[1]}) if (pin >= 0) load[pin]=true;
+        // Keep the voltage-constraint tree (branch >= 0) distinct from
+        // other current paths. A fixed capacitor can bound a charge cut.
+        struct Path { int node, branch; double cap = 0; };
+        bool returns=std::any_of(c.queries.begin(),c.queries.end(),[](const auto& q) {
+            return q.current && !q.power && q.area() && q.index>=0;
+        });
+        vector<vector<Path>> graph(returns ? c.nodes : 0);
+        vector<const Device*> constraint(returns ? c.size() : 0);
+        vector<bool> other(graph.size()), load(graph.size());
+        bool fixed=false;
+        if (returns) for (const auto& d : c.devices) {
+            int p=d.pin[0], n=d.pin[1];
+            auto connect = [&](int branch, double cap=0) {
+                if (p>=0) graph[p].push_back({n,branch,cap});
+                if (n>=0) graph[n].push_back({p,branch,cap});
+            };
+            if (d.kind == Kind::V || d.kind == Kind::E || d.kind == Kind::H) {
+                constraint[d.branch]=&d;
+                connect(d.branch);
                 continue;
             }
-            auto mark = [&](int pin) { if (pin>=0 && pin<c.nodes) other[pin]=true; };
+            if (capacitor_device(d)) {
+                double cap=d.kind==Kind::C && !driven_storage(d) ? d.value : 0;
+                fixed |= cap!=0;
+                connect(-1,cap);
+                for (int pin : {p,n}) if (pin >= 0) load[pin]=true;
+                continue;
+            }
+            // Combine only ports with equal and opposite terminal currents.
+            // Control inputs of G and F draw no current.
+            bool pair=d.kind==Kind::R || d.kind==Kind::I || d.kind==Kind::G ||
+                      d.kind==Kind::F || d.kind==Kind::L || d.kind==Kind::D ||
+                      junction_diode(d) || saturating_coil(d);
+            if (pair) connect(-1);
+            auto mark = [&](int pin) {
+                if (pin<0 || pin>=c.nodes) return;
+                other[pin]=true;
+                // Never infer a capacitive cut through unknown terminals.
+                if (!pair) graph[pin].push_back({-1,-1});
+            };
             for (int pin : d.pin) mark(pin);
             if (d.physics) for (int pin : d.physics->resolved_pins) mark(pin);
 #ifdef MIRCH_OSDI
             if (d.osdi_binding) for (int pin : d.osdi_binding->pins) mark(pin);
 #endif
         }
-        vector<const Device*> constraint(c.size());
-        for (const auto& d : c.devices)
-            if (d.kind==Kind::V || d.kind==Kind::E || d.kind==Kind::H) {
-                constraint[d.branch]=&d;
-                int a=d.pin[0], b=d.pin[1];
-                if (a>=0) graph[a].emplace_back(b,d.branch);
-                if (b>=0) graph[b].emplace_back(a,d.branch);
-            }
         for (size_t i=0; i<c.queries.size(); ++i) {
             const auto& q = c.queries[i];
             if (!q.current) continue;
             if (q.device_current>=0 && capacitor_device(c.devices[q.device_current])) {
                 const auto& d=c.devices[q.device_current];
                 if (!q.power && q.area() && d.kind==Kind::C && !driven_storage(d))
-                    signals.emplace_back(i).capacitor=&d;
+                    signals.emplace_back(i).capacitors.push_back({d.pin[0],d.pin[1],d.value});
                 continue;
             }
             auto& m = signals.emplace_back(i);
@@ -184,26 +206,40 @@ struct Observations {
             }
             if (q.power || !q.area() || q.index<0 || !constraint[q.index]) continue;
             const auto& d = *constraint[q.index];
-            auto side = [&](int first, int opposite) {
-                m.nodes.clear();
+            auto side = [&](int first, int opposite, int sign=0) {
                 if (first<0) return false;
                 vector<bool> seen(c.nodes);
-                m.nodes.push_back(first);
+                vector<int> nodes{first};
                 seen[first]=true;
-                for (size_t j=0; j<m.nodes.size(); ++j)
-                    for (auto [n,branch] : graph[m.nodes[j]]) if (branch!=d.branch) {
+                for (size_t j=0; j<nodes.size(); ++j)
+                    for (auto [n,branch,cap] : graph[nodes[j]]) {
+                        if (branch==d.branch || cap || (!sign && branch<0)) continue;
                         if (n<0 || n==opposite) return false;
-                        if (!seen[n]) { seen[n]=true; m.nodes.push_back(n); }
+                        if (!seen[n]) { seen[n]=true; nodes.push_back(n); }
                     }
+                if (!sign) m.nodes=std::move(nodes);
+                else for (int p:nodes)
+                    for (auto [n,branch,cap]:graph[p])
+                        if (cap && (n<0 || !seen[n])) m.capacitors.push_back({p,n,-sign*cap});
                 return true;
             };
+            // Prefer an isolated capacitive load over a nonlinear driver.
             int negative=d.pin[1];
-            if (negative>=0 && load[negative] && !other[negative] && graph[negative].size()==1) {
+            if (negative>=0 && load[negative] && !other[negative] &&
+                std::count_if(graph[negative].begin(),graph[negative].end(),
+                              [](const Path& path) { return path.branch>=0; })==1) {
                 m.sign = -1;
                 m.nodes = {negative};
             } else if (side(d.pin[0],d.pin[1])) m.sign = 1;
             else if (side(d.pin[1],d.pin[0])) m.sign = -1;
             else throw Error("E_PROBE","Cannot isolate the branch charge of "+d.name+" by KCL.");
+            // Keep the same current predictor. For the integral alone,
+            // extend the cut over all conduction paths. When only fixed
+            // capacitors cross it, C*dV avoids subtracting two large
+            // charge pulses to obtain a tiny signed return.
+            int first=m.sign<0;
+            if (fixed && !side(d.pin[first],d.pin[1-first],m.sign))
+                side(d.pin[1-first],d.pin[first],-m.sign);
         }
     }
 
@@ -224,7 +260,7 @@ struct Observations {
                 // Control interpolation of conduction separately from
                 // potentially discontinuous charge rates.
                 out.push_back({mos[m.mos].point.f[0]/q.current_copies,0});
-            } else if (m.capacitor) out.push_back({0,0});
+            } else if (!m.sign && !m.capacitors.empty()) out.push_back({0,0});
             else if (!m.sign && q.power) {
                 auto current = q;
                 current.power = false;
@@ -262,13 +298,13 @@ struct Observations {
                    const vector<Port>& values, const Charge& clipped, const Fixed& fixed) {
         for (size_t i=0; i<signals.size(); ++i) {
             auto& m = signals[i];
-            if (!m.sign && !m.capacitor && !m.drain_area) continue;
+            if (!m.sign && m.capacitors.empty() && !m.drain_area) continue;
             auto& q = c.queries[m.query];
             double lo=std::max(past[0].t,q.from), hi=std::min(end,q.to);
             if (hi<=lo) continue;
             ++m.segments;
             m.integral+=fixed(m,lo,hi);
-            if (m.capacitor) continue;
+            if (!m.capacitors.empty()) continue;
             auto at = [&](double u) {
                 double v=values[i].current;
                 for (int j=0; j<f.k; ++j)
@@ -294,7 +330,7 @@ struct Observations {
         }
     }
     void finish(Results& out) const {
-        for (const auto& m : signals) if (m.sign || m.capacitor || m.drain_area) {
+        for (const auto& m : signals) if (m.sign || !m.capacitors.empty() || m.drain_area) {
             const auto& q = c.queries[m.query];
             double value = double(m.integral/(q.metric == Metric::Avg ? q.to-q.from : 1));
             if (!std::isfinite(value)) throw Error("E_TRACE","Nonfinite projected charge integral.");
@@ -1396,9 +1432,12 @@ public:
                     auto right=hi==end ? b : at(hi);
                     return static_cast<long double>(mos_delta(left,right,delta)[0])/copies;
                 }
-                if (auto d=m.capacitor)
-                    return static_cast<long double>(d->value)*(get(dense,d->pin[0])-get(dense,d->pin[1]))/
-                           c.queries[m.query].current_copies;
+                if (!m.capacitors.empty()) {
+                    long double charge=0;
+                    for (auto [p,n,scale]:m.capacitors)
+                        charge+=static_cast<long double>(scale)*(get(dense,p)-get(dense,n));
+                    return charge/c.queries[m.query].current_copies;
+                }
                 std::fill(rhs.begin(),rhs.end(),0);
                 plan.add_storage(dense,rhs);
                 long double charge=0;

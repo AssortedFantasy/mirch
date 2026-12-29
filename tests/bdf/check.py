@@ -108,6 +108,41 @@ assert run(corner.replace("method=bdf", "method=x"), status="invalid") == "E_OPT
 assert run(corner.replace("method=bdf", "method=bdf maxsteps=2"), status="failed") == "E_STEPS"
 run(corner+"\n.measure miss v(out) rise=1 level=2\n", status="incomplete")
 
+# The 400 V pulse returns to zero. Only the small residual on out
+# contributes to net charge through the two cut capacitors. A series
+# ammeter points into the island while Vhigh points out.
+island = """Vhigh bus 0 pulse(0 400 20n 10n 10n 2u 5u)
+Vsense bus ref 0
+Vsignal in ref 1m
+Rsignal in out 1k
+Cfilter out ref 1n
+Cstray out 0 .04p
+Cshield 0 out .06p
+.tran to=4u
+.measure source i(Vhigh) integral
+.measure meter i(Vsense) integral
+.measure avg i(Vhigh) avg from=1.03u to=3.111u
+.measure before v(out) at=1.03u
+.measure after v(out) at=3.111u
+.measure initial v(out) at=0
+.measure final v(out) at=4u
+"""
+for method in ("bdf", "trap"):
+    edit = "tran.method="+method
+    for extra in ("", "Dclip out ref d\n.model d d(is=1p cjo=1p)\n"):
+        row = run(island+extra, edit, method=method)
+        v = {k: r["value"] for k, r in row["results"].items()}
+        charge = 1e-13*(v["final"]-v["initial"])
+        assert 4e-16 < charge < 6e-16
+        check(row, "source", -charge, 1e-23)
+        check(row, "meter", charge, 1e-23)
+        check(row, "avg", 1e-13*(v["before"]-v["after"])/2.081e-6, 1e-13)
+    # A conductive return invalidates that identity. Both 10 ns ramps
+    # together add one ramp's width to the 2 us plateau.
+    leaky = run(island+"Rleak ref 0 100meg\n", edit, method=method)
+    charge = 1e-13*(leaky["results"]["final"]["value"]-.001)
+    check(leaky, "source", -400*2.01e-6/1e8-charge, 5e-15)
+
 # A 100 nH winding carrying +/-1 mA/ns imposes +/-100 mV, even
 # though the current and flux are continuous. The tangent of v^2 at
 # zero misses the whole 10 mV response, and at reversal predicts the
