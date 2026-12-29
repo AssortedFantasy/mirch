@@ -66,6 +66,18 @@ def divider(folder):
         close(s.evaluate([2000])[1], [-8e-5], 1e-8)
         assert "numerical" in s.derivative_scope
         close(s.evaluate([1000])[0], [1/3])
+    # A literal alias and a device field can share an adjoint. One more
+    # dependency in the source law changes the mathematical derivative.
+    for dependent in (False, True):
+        drive = "{top/1000}" if dependent else "1"
+        path.write_text(f".param top=1k bottom=2k\nV1 x 0 {drive}\n"
+                        "R1 x y {top}\nR2 y 0 {bottom}\n.measure out v(y)\n.op\n")
+        with NativeSession(path, ["bottom", "top"], ["out"]) as s:
+            y, jac = s.evaluate([2000, 1000])
+            close(y, [2/3])
+            close(jac, [1/9000, 4/9000 if dependent else -2/9000], 1e-8)
+            assert ("shared physical adjoint" in s.derivative_scope) != dependent
+            assert ("numerical" in s.derivative_scope) == dependent
     path.write_text("V1 x 0 ac 1\nR1 x 0 1k\n.ac dec 2 1 100\n.measure out vm(x)\n")
     fails(lambda: NativeSession(path, ["R1.r"], ["out"]), "E_ANALYSIS")
 

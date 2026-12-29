@@ -131,3 +131,36 @@ Check the status before reading them. Copy `mirch_error_code()` and
   start independent worker processes before loading the library. Avoid
   forking an active solver. The [stream client](../docs/stream.md)
   provides process isolation and is preferable for untrusted inputs.
+
+## Does a parameter alias cost an extra solve?
+
+[The ladder](ladder.py) places a voltage tap halfway down a string of 32
+resistors. Out of a 1 V drive, the tap receives the bottom resistance
+divided by the sum. The last run adds a 5 kΩ load in parallel with the
+bottom half. Differentiate that parallel combination as well as the
+divider ratio. Check every column at each new point.
+
+```sh
+python3 lib/ladder.py --pairs 9
+# Also compare with an earlier build, saved under a distinct filename.
+python3 lib/ladder.py --pairs 9 --baseline /path/to/older/libmirch.so
+```
+
+On a shared Linux x86-64 system with one pinned core, GCC 13.3 and core-only
+libraries, the `.param` form gave the following medians in milliseconds.
+Each trial includes deck generation, session opening, all edits, result
+checks and closing. Python and filesystem caches are warm. Nine pairs
+alternate order. Both builds use the same solver and adjoint. The change
+allows direct aliases to share an adjoint just like physical device fields.
+
+| Case | Separate columns at `ca91bfd` | Shared columns | Direct device fields after |
+|---|---:|---:|---:|
+| One point | 1.38 | 0.35 | 0.36 |
+| 24 points | 26.43 | 2.01 | 1.67 |
+| 24 points with load | 26.65 | 2.01 | 1.63 |
+
+Maximum relative error across values and derivatives was below 2.5 × 10⁻¹⁴.
+Small circuits with one observation favor this method. The result says
+little about dense outputs or shared parameters in nonlinear models. Tying
+one parameter to the source as well as a resistor changes the derivative
+and disqualifies the shortcut. The [check](check.py) covers both bindings.

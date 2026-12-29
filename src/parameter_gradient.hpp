@@ -4,6 +4,10 @@
 
 namespace mirch {
 struct Sensitivity;
+// Return an empty vector unless every parameter maps directly to known
+// device fields on the current binding. Keep the caller's column order.
+vector<CheckedEdit> direct_parameters(const Circuit&, const PreparedDeck&,
+                                      const vector<ParameterProbe>&);
 // A native parameter can enter arbitrary expressions, models, signals and
 // measurements. Differentiate complete rebindings of the frozen input.
 // With result, return the scalar column in memory without a CLI report.

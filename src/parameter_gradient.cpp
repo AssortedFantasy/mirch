@@ -18,17 +18,14 @@
 #include <sstream>
 
 namespace mirch {
-namespace {
 
 // The patcher proves all uses of a parameter are direct substitutions or
 // exposes none. Only then is the complete binding Jacobian a column of
 // ones. In particular a dotted override, a model dependency or even one
 // additional expression anywhere must prevent this shortcut.
-std::optional<CheckedEdit> direct(const BoundCase& data) {
-    const auto& c = data.circuit();
-    const auto& p = data.parameter();
-    const auto* sites = data.parameter_deck()->sites(input::lower(p.name));
-    if (!sites || c.opt.analysis == Analysis::Tran || c.prebias ||
+vector<CheckedEdit> direct_parameters(const Circuit& c, const PreparedDeck& deck,
+                                      const vector<ParameterProbe>& parameters) {
+    if (c.opt.analysis == Analysis::Tran || c.prebias ||
         !c.nodeset.empty() || (c.opt.analysis != Analysis::Op && has_device_current(c))) return {};
     for (const auto& d : c.devices) {
         switch (d.kind) {
@@ -39,21 +36,28 @@ std::optional<CheckedEdit> direct(const BoundCase& data) {
         }
         if (d.source.wave != Wave::DC) return {};
     }
-    CheckedEdit edit{p.name,"native",p.value,{}};
-    for (const auto& [i,key] : *sites) {
-        const auto& d = c.devices.at(i);
-        const bool dimension = mos_drain(d) && (key == "w" || key == "l");
-        if (dimension) {
-            if ((key == "w" ? d.w : d.l) != p.value) return {};
-        } else {
-            if (key != "r" && key != "c" && key != "l" && key != "dc") return {};
-            if (d.value != p.value) return {};
+    vector<CheckedEdit> result;
+    for (const auto& p : parameters) {
+        const auto* sites = deck.sites(input::lower(p.name));
+        if (!sites) return {};
+        CheckedEdit edit{p.name,"native",p.value,{}};
+        for (const auto& [i,key] : *sites) {
+            const auto& d = c.devices.at(i);
+            const bool dimension = mos_drain(d) && (key == "w" || key == "l");
+            if (dimension) {
+                if ((key == "w" ? d.w : d.l) != p.value) return {};
+            } else {
+                if (key != "r" && key != "c" && key != "l" && key != "dc") return {};
+                if (d.value != p.value) return {};
+            }
+            edit.fields.emplace(d.name+"."+(dimension ? key : "value"),1);
         }
-        edit.fields.emplace(d.name+"."+(dimension ? key : "value"),1);
+        result.push_back(std::move(edit));
     }
-    return edit;
+    return result;
 }
 
+namespace {
 using Samples = std::array<double,5>;
 struct Slope {
     double value, discrepancy;
@@ -183,14 +187,16 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
         throw Error("E_SENSITIVITY","Expected .op, .ac or SDIRK2 .tran.");
     if (result && center.opt.band.count)
         throw Error("E_SENSITIVITY","A single column requires a single AC frequency.");
-    if (auto edit = direct(data)) {
+    auto edits = direct_parameters(center,deck,{p});
+    if (!edits.empty()) {
+        auto edit = &edits.front();
         ExperimentLinks links;
         std::optional<bool> geometry;
         if (no_geometry) geometry = false;
         if (center.opt.band.count)
-            return report_ac_gradients(center,geometry,&links,&*edit,false,false,id,human,verbose,
+            return report_ac_gradients(center,geometry,&links,edit,false,false,id,human,verbose,
                                        elaboration,stream_record,true);
-        auto grad = sensitivity(center,false,geometry,&links,&*edit);
+        auto grad = sensitivity(center,false,geometry,&links,edit);
         if (result) {
             *result = std::move(grad);
             return true;

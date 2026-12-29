@@ -188,18 +188,29 @@ struct mirch_session {
                 if (!bound.design()->links.empty()) return false;
                 edits.push_back(bound.design()->edit);
             }
-        } else {
-            for (const auto& name : parameters) if (name.find('.')==string::npos) return false;
         }
-        BoundCase data(input,&session);
+        const bool aliases = !session.typed_snapshot() && parameters.front().find('.')==string::npos;
+        BoundCase data(input,&session,aliases ? parameters.front() : "");
         auto& c = data.circuit();
         validate(c);
         if (c.opt.projected()) return false;
+        if (aliases) {
+            vector<ParameterProbe> probes;
+            for (const auto& [name,value] : input.overrides) {
+                if (name.find('.')!=string::npos) return false;
+                probes.push_back({name,parse_literal(value,false)});
+            }
+            edits = direct_parameters(c,*data.parameter_deck(),probes);
+            if (edits.empty()) return false;
+        }
         vector<string> fields;
         bool compact = false;
         for (size_t j=0; j<n; ++j) {
             ExperimentLinks links;
-            if (!data.typed()) edits.push_back(native_edit(data,parameters[j],links));
+            if (!data.typed() && !aliases) {
+                if (parameters[j].find('.')==string::npos) return false;
+                edits.push_back(native_edit(data,parameters[j],links));
+            }
             const auto& edit = edits[j];
             if (!links.empty() || edit.fields.size()!=1) return false;
             const auto& [field, scale] = *edit.fields.begin();
