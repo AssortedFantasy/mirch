@@ -578,4 +578,45 @@ Rload out 0 3.3
         assert abs(late - want) < 1e-8, row
 
 
+    # A few fA of alternating error in the series current can produce
+    # several fictitious volts between windings at a one-tick handoff.
+    # Reverse the primary and its mutual sign, and declare it out of order.
+    probes = """.measure split v(p1) at=5.0325u
+.measure sense v(sec) at=5.0325u
+.measure drain v(sw) at=5.0325u
+.measure leak i(Lleak) at=5.0325u
+.measure prim i(Lp) at=5.0325u
+.measure vp v(vin,sw) integral to=4u
+.measure vs v(sec) integral to=4u
+.measure ip i(Lp) at=4u
+.measure isec i(Ls) at=4u
+.measure ip0 i(Lp) at=0
+.measure is0 i(Ls) at=0
+"""
+    for vin, k in ((16, .988), (16, .995), (35, .995)):
+        case = deck.replace("vin 0 18", f"vin 0 {vin}").replace("out 0 3.3", "out 0 5")
+        outputs = []
+        for sign in (1, -1):
+            test = case.replace("Lp Ls 0.98", f"Lp Ls {sign*k}")
+            if sign < 0:
+                test = test.replace("Lleak vin p1 1u\nLp p1 sw 100u\nLs sec 0 25u",
+                                    "Ls sec 0 25u\nLp sw p1 100u\nLleak vin p1 1u")
+            row = run(test + probes, "tran.method=trap", incomplete=True)
+            assert row["results"]["edge"]["status"] == "uncertain_crossing", row
+            z = {name: item.get("value") for name, item in row["results"].items()}
+            # Integrate each winding voltage, including the 1 µH in series.
+            m = k * 50e-6
+            dp = sign * (z["ip"] - z["ip0"])
+            ds = z["isec"] - z["is0"]
+            assert abs(101e-6 * dp + m * ds - z["vp"]) < 3e-10, z
+            assert abs(25e-6 * ds + m * dp - z["vs"]) < 3e-10, z
+            # Eliminate both current slopes at turn-off to predict V(p1).
+            l_eff = 100e-6 - m*m / 25e-6
+            split = (l_eff*vin + 1e-6 * (z["drain"] + m/25e-6 * z["sense"])) / (l_eff + 1e-6)
+            assert abs(z["split"] - split) < 1e-5 and z["split"] > 1000, z
+            assert abs(z["leak"] - sign*z["prim"]) < 1e-12, z
+            outputs.append(z["late"])
+        assert abs(outputs[0] - outputs[1]) < 1e-7, outputs
+
+
 rectifier_commutation()

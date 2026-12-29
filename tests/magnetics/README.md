@@ -259,3 +259,11 @@ interior excursion checks pass, then restart the multistep history.
 This recovery covers fixed RLC networks with piecewise affine drives,
 continuous switches and storage-free diodes. It does not model the
 winding's stray capacitance or a real diode's reverse recovery.
+
+The tighter coupling cases check both flux integrals and the voltage
+between the series windings during turn-off. Trapezoidal integration
+carries the previous flow on storage rows. At a winding terminal with
+no charge, KCL already specifies zero flow. Carrying even a few fA of
+residual into the next step produced false voltage spikes proportional
+to L/h. Reversing the primary and its coupling sign while reordering
+the declarations must preserve the output and both flux balances.

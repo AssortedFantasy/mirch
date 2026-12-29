@@ -417,6 +417,36 @@ struct Ringing {
     }
 };
 
+// A winding stores flux in its branch equation. Its terminal KCL
+// contains no dQ/dt unless another device stores charge there. Keep
+// unknown device laws on the ordinary history path, including extra pins.
+vector<int> algebraic_winding_nodes(const Circuit& c) {
+    if (std::none_of(c.devices.begin(),c.devices.end(),[](const Device& d){
+        return d.kind==Kind::L;
+    })) return {};
+    vector<bool> excluded(c.nodes);
+    auto exclude=[&](int i){ if (i>=0 && i<c.nodes) excluded[i]=true; };
+    for (const auto& d : c.devices) {
+        switch (d.kind) {
+        case Kind::L: case Kind::K: case Kind::I: case Kind::V: case Kind::R:
+        case Kind::D: case Kind::E: case Kind::G: case Kind::F: case Kind::H: continue;
+        default: break;
+        }
+        for (int i : d.pin) exclude(i);
+        if (d.physics) for (int i : d.physics->extra_pins) exclude(i);
+#ifdef MIRCH_OSDI
+        if (d.osdi_binding) for (int i : d.osdi_binding->pins) exclude(i);
+#endif
+    }
+    vector<int> rows;
+    for (const auto& d : c.devices) if (d.kind==Kind::L)
+        for (int i : d.pin) if (i>=0 && i<c.nodes && !excluded[i]) {
+            rows.push_back(i);
+            excluded[i]=true;
+        }
+    return rows;
+}
+
 class BDF {
     const Circuit& c;
     Stats& stats;
@@ -448,6 +478,7 @@ class BDF {
     vector<bool> sensors;
     vector<const Device*> return_controls;
     vector<int> constraints;
+    vector<int> winding_kcl;
     bool nonlinear = false;
     std::optional<DevicePlan> plan;
     std::unique_ptr<CompiledPlan> direct;
@@ -907,6 +938,11 @@ class BDF {
             history[i] = f.trapezoid ? a.flow[i] : q/f.h;
             dense[i] = v/f.h;
         }
+        // In a storage-free row, F_old is exactly zero by KCL. Carrying
+        // its roundoff into the next constraint alternates the residual.
+        // At diode commutation a one-tick correction then looks like a
+        // voltage spike of order L*residual/h between series windings.
+        if (f.trapezoid) for (int i : winding_kcl) history[i]=0;
         plan->add_storage(dense,history);
         differential.clear();
         charge_correction.clear();
@@ -1490,6 +1526,7 @@ public:
                 if (d.source.wave!=Wave::Tone) drives.push_back(&d);
             }
         }
+        if (trap) winding_kcl = algebraic_winding_nodes(c);
         sine_steps.spectrum(c.queries);
         // n independent voltage sources forming a tree on n nodes
         // plus ground. This excludes free and private storage nodes.
