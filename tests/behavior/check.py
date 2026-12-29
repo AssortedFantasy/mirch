@@ -731,6 +731,36 @@ control = solve(pid.replace("ddt(v(err))", "(ddt(v(cmd))-1Meg*v(n1,y))"))
 for key, value in model.items():
     assert abs(value - control[key]) < 1e-5, (key,value,control[key])
 
+# The same ramp through a copied feedback voltage must give the same
+# transient adjoint. Check the closed-loop partial against two cold runs.
+def rate_partial(body, field):
+    p = subprocess.run([sys.argv[1], "sensitivity", "--json", "--wrt", field, "-"],
+                       input=body, capture_output=True, text=True, check=True, timeout=10)
+    return json.loads(p.stdout)["results"]["rate"]["derivatives"][field]
+
+
+short = pid.split(".measure")[0].replace("60u", "40u") + ".measure rate v(y) at=35u\n"
+slope = (solve(short, "R1.r=1010")["rate"] - solve(short, "R1.r=990")["rate"])/20
+for copy in (short, short.replace("Berr err 0 v={v(cmd)-v(y)}", "Eerr err 0 cmd y 1")):
+    derivative = rate_partial(copy, "R1.r")
+    assert math.isclose(derivative, slope, rel_tol=.002), (derivative, slope)
+
+# An editable unity gain must remain visible in reverse. A linear ramp
+# yields d(in-y)/dt = 0.5 V/us * exp(-t/RC), or simply 0.5 V/us
+# when probing the prescribed input directly.
+alias = """Vcmd in 0 pwl(0 0 2u 1)
+R1 in y 1k
+C1 y 0 1n
+Eerr err 0 in y 1
+Bcopy ext 0 v={v(0,err)}
+Bmeter out 0 v={1u*ddt(v(ext))}
+.tran to=1u maxstep=1n rtol=1e-6
+.measure rate v(out) at=.5u
+"""
+for node, target in (("y", -.5*math.exp(-.5)), ("0", -.5)):
+    actual = rate_partial(alias.replace("err 0 in y", "err 0 in "+node), "Eerr.gain")
+    assert math.isclose(actual, target, rel_tol=1e-5), (actual,target)
+
 # A derivative shunt and a nonlinear capacitor share a charge balance.
 # On the first plateau, KCL integrated from the initial equilibrium gives
 # integral(v) = R*(injected charge - change of stored charge).

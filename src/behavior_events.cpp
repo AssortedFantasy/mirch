@@ -138,6 +138,9 @@ static bool voltage_rate(const Circuit& c, int& p, int& q, BehaviorRate& rate,
             else continue;
             if (d.kind==Kind::V && (d.source.wave==Wave::Sin ||
                 d.source.wave==Wave::PWL || d.source.wave==Wave::Pulse)) {
+                // An alias can end on a prescribed drive. Keep the
+                // original ddt stencil for the adjoint in that case.
+                if (mode==BehaviorRate::Mode::Adjoint && !seen.empty()) return false;
                 rate.source = &d.source;
                 return true;
             }
@@ -152,6 +155,7 @@ static bool voltage_rate(const Circuit& c, int& p, int& q, BehaviorRate& rate,
                 auto law = d.physics->model->build.target<BehaviorLaw>();
                 if (!law || law->dynamic_condition || !law->states.empty()) continue;
                 if (law->branch==2) {
+                    if (mode==BehaviorRate::Mode::Adjoint) continue;
                     rate.clock = [&d, slope=BehaviorSlope(d)](double t) mutable {
                         slope.evaluate(d,{},t);
                         double v = slope.value[slope.clock];
@@ -242,6 +246,7 @@ vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
                         tap_rate(*model,i);
                         taps.insert(taps.end(),{p,q});
                     }
+                    if (mode==Mode::Adjoint) continue;
                     for (const auto& cap : original.devices) {
                         if (!voltage_cap(cap)) continue;
                         bool reverse = cap.pin[0] == q && cap.pin[1] == p;
@@ -252,7 +257,7 @@ vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
                     }
                     continue;
                 }
-            } else if (n.op == IrOp::Var && n.index < law->first_state && mode != Mode::Replay) {
+            } else if (n.op == IrOp::Var && n.index < law->first_state && mode == Mode::Direct) {
                 bool reverse = false;
                 if (auto coil = series_coil(original,data.resolved_pins[n.index],reverse)) {
                     if (!model) model = std::make_shared<PhysicsModel>(*data.model);

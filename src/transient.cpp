@@ -1862,7 +1862,12 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (tangent && !stats.neutral_stack.empty())
             throw Error("E_SENSITIVITY","A floating stack start needs derivatives of the initial charge balance.");
     }
-    auto mode = switches || observer || tangent ? BehaviorRate::Mode::Replay : BehaviorRate::Mode::Direct;
+    // For sensitivity, take ddt of the underlying increments when
+    // a unity voltage copy would lose them to rounding. At every stage
+    // this is elimination of an algebraic identity. Reverse keeps the
+    // original equation, including the partial of an editable unity gain.
+    auto mode = tangent ? BehaviorRate::Mode::Adjoint :
+                switches || observer ? BehaviorRate::Mode::Replay : BehaviorRate::Mode::Direct;
     auto rates = BehaviorRate::prepare(original,released,mode);
     if (!rates.empty() && (switches || observer || tangent))
         throw Error("E_OPTION","Prescribed ddt rates require a direct transient without switch projection.");

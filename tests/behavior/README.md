@@ -19,6 +19,14 @@ controller's error instead can stall the solver near a turning point.
 Direct integration follows unity-gain differential copies down to their
 controls and evaluates the time partial of smooth time-only sources.
 
+For transient sensitivity the forward stages also use the underlying
+increments of unity-gain voltage copies. On `3af5f2e` differentiating the
+rounded copy in the clipped PID loop could exhaust time resolution near
+4.154 µs. The reverse solve retains the original algebraic constraint so
+an editable unity gain still contributes its derivative. The test checks
+the 35 µs voltage derivative against two independent resistor edits,
+then checks a reversed rate probe against a ramp's analytic RC response.
+
 Try the [chirped oscillator, PI loop and charge monitor](../../examples/behavior/README.md).
 The regular check exercises bias, AC, transient and sensitivity. The
 optional `python3 tests/behavior/rates.py out/mirch --show` compares
