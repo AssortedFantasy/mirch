@@ -213,6 +213,24 @@ Cq q a 1n
     _, current = response("Itest 0 p ac 1p")
     close("current injection", current, 1e-12, 1e-22)
 
+    # The load draws finite current through Vf. A second sensor V2
+    # bridges an already shorted loop. Only the latter is idle.
+    for hz, load_r, drive in ((1e8, 1000, 1), (1e8, 1e10, 1e6)):
+        network = f"""Vin in 0 ac {drive}
+Ra in a 1k
+Ca a 0 1n
+Vf q p 0
+Cp p q 20n
+Cq q a 10n
+V2 r p 0
+R2 r q 730
+Rp p 0 {load_r}"""
+        omega = math.tau * hz
+        admittance = 1 / (load_r + 1/(1j*omega*1e-8))
+        expected = .001*drive*admittance / (.001 + 1j*omega*1e-9 + admittance)
+        close("loaded sensor", phasor(network,omega,"i(Vf)","A"), expected, 1e-10*abs(expected))
+        close("nested sensor", phasor(network,omega,"i(V2)","A"), 0, 0)
+
 
 def weak_returns():
     # With at most 1e-12 A of bias the change in junction temperature

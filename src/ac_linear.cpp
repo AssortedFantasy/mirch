@@ -142,6 +142,9 @@ bool tie_idle(const Circuit& c, const Vec& drive, Vec& x, Vec& tail) {
         boundary[i+1] = true;
         driven.push_back(i);
     }
+    NodeGroups shorted(c.nodes+1);
+    for (const auto& d : c.devices) if (d.kind == Kind::V && !active(d.branch))
+        shorted.join(d.pin[0]+1,d.pin[1]+1);
     vector<vector<int>> adjacent(c.nodes+1);
     int sources = 0, start = 0;
     bool external = false;
@@ -168,7 +171,12 @@ bool tie_idle(const Circuit& c, const Vec& drive, Vec& x, Vec& tail) {
                 adjacent[pin+1].push_back(0);
             }
             continue;
-        } else if (!(d.value > 0) || d.branch >= 0) return false;
+        } else {
+            if (!(d.value > 0) || d.branch >= 0) return false;
+            // A parallel passive edge across an ideal short carries
+            // no current. Keep its matrix entries in every check.
+            if (shorted.find(a) == shorted.find(b)) continue;
+        }
         adjacent[a].push_back(b);
         adjacent[b].push_back(a);
     }
@@ -208,7 +216,7 @@ bool tie_idle(const Circuit& c, const Vec& drive, Vec& x, Vec& tail) {
     }
     bool changed = false;
     for (int i : order) if (i) {
-        int anchor = ref[i] == ref[0] ? 0 : ref[i];
+        int anchor = ref[i] == ref[0] ? 0 : shorted.find(ref[i]);
         if (anchor == i) continue;
         changed = true;
         for (int k=0; k<parts; ++k) {
