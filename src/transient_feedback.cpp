@@ -44,8 +44,11 @@ void Feedback::locate_controls() {
     // A clamped terminal can still transmit feedback via its source
     // current. Keep sensed sources in the graph, including a branch
     // vertex for the actual F/H input. Unsensed rails stay fixed.
+    auto reads_current = [](const Device& d) {
+        return d.control >= 0 && ((d.kind != Kind::F && d.kind != Kind::H) || d.value != 0);
+    };
     vector<bool> sensed;
-    for (const auto& d : c.devices) if (d.control >= 0) {
+    for (const auto& d : c.devices) if (reads_current(d)) {
         if (sensed.empty()) sensed.resize(c.size());
         sensed[d.control] = true;
     }
@@ -83,11 +86,13 @@ void Feedback::locate_controls() {
         switch (d.kind) {
         case Kind::F: case Kind::H:
             if (d.kind == Kind::H) conduct(p,n);
-            edge(d.control,p); edge(d.control,n);
+            if (reads_current(d)) { edge(d.control,p); edge(d.control,n); }
             break;
         case Kind::G: case Kind::E:
             if (d.kind == Kind::E) conduct(p,n);
-            edge(u,p); edge(u,n); edge(v,p); edge(v,n);
+            // A swept zero gain leaves E as a short and G open.
+            // Neither transmits motion from the nominal sense pins.
+            if (d.value != 0) { edge(u,p); edge(u,n); edge(v,p); edge(v,n); }
             break;
         case Kind::NPN: case Kind::PNP:
             conduct(p,n); conduct(p,u); conduct(n,u);
@@ -163,9 +168,9 @@ void Feedback::locate_controls() {
     };
     for (const auto& d : c.devices) {
         auto [p,n,u,v] = d.pin;
-        if (d.control >= 0 && (same(d.control,p) || same(d.control,n)))
+        if (reads_current(d) && (same(d.control,p) || same(d.control,n)))
             guard(d.control,-1,false);
-        if ((d.kind == Kind::G || d.kind == Kind::E) &&
+        if ((d.kind == Kind::G || d.kind == Kind::E) && d.value != 0 &&
             (same(u,p) || same(u,n) || same(v,p) || same(v,n))) {
             guard(u,v,false);
             if (d.kind == Kind::E) coupled.push_back(&d);

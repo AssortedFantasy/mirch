@@ -12,6 +12,7 @@ namespace {
 Device element(Kind kind, int p, int n, int u = -1, int v = -1) {
     Device d;
     d.kind = kind;
+    if (kind == Kind::G || kind == Kind::E || kind == Kind::F || kind == Kind::H) d.value = 1;
     d.pin = {p,n,u,v};
     return d;
 }
@@ -53,12 +54,25 @@ void controllers() {
     c.devices.push_back(element(Kind::R,0,1));
     assert(Feedback(c,true,false).controllers() == vector<bool>({false,false,true}));
 
+    for (Kind kind : {Kind::F,Kind::H}) {
+        auto disabled = c;
+        disabled.devices[1].kind = kind;
+        disabled.devices[1].value = 0;
+        assert(!Feedback(disabled,true,false).active());
+    }
+
     // Replacing the current control by that same fixed voltage opens the loop.
     c.devices[1] = element(Kind::G,1,-1,0);
     assert(!Feedback(c,true,false).active());
     c.devices[1] = element(Kind::G,1,-1,1,0);
     Feedback guard(c,true,false);
     assert(guard.controllers() == vector<bool>({true,true,false}));
+    for (Kind kind : {Kind::G,Kind::E}) {
+        auto disabled = c;
+        disabled.devices[1].kind = kind;
+        disabled.devices[1].value = 0;
+        assert(!Feedback(disabled,true,false).active());
+    }
     Vec zero(3), first{.125,.125,0}, last{1,1,0};
     assert(guard.check({0,1,zero,first,last,zero,false},0) == 0);
     last[1] += .001;

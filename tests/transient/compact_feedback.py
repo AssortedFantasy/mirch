@@ -132,13 +132,18 @@ Vother other 0 .7
             assert abs(actual/(scale*expected) - 1) < 3e-5, (expr, query, expected, actual)
 
 
-def floating_package():
+def floating_package(coupling):
     # A floating CMOS die tracks a common-mode input edge through four
     # gate resistors. The on-die 200 pF decoupler sees little of this
     # motion. Keep the public network and reverse the first edge.
     root = Path(__file__).resolve().parents[2]
     path = root / "bench/unfamiliar/04_package_pdn_prbs/pdn_damped_prbs.cir"
     lines = path.read_text().split(".tran ")[0].splitlines()
+    # At zero coupling the controlled sources remain in place as
+    # shorts. Their unused sense pins must not constrain the step.
+    for i, line in enumerate(lines):
+        if line.startswith("Em_"):
+            lines[i] = line.rsplit(" ", 1)[0] + f" {-coupling}"
     data = next(i for i, line in enumerate(lines) if line.startswith("Vdata "))
     for sign in (1, -1):
         lines[data] = f"Vdata in_bus 0 pwl(0 0 2n 0 2.06n {sign*1.2})"
@@ -160,7 +165,7 @@ def floating_package():
         # Subtract the two KVLs. The winding voltage difference is
         # -2*delta/(1+k), neglecting series drops at onset. Integrate
         # this ramp over the first 100 fs to predict net current.
-        current = -delta * 100e-15 / (1.4 * 1.5e-9)
+        current = -delta * 100e-15 / ((1+coupling) * 1.5e-9)
         assert abs(a["driven"]/current - 1) < 1e-3, a
         assert abs(a["power"]-a["ground"]-a["driven"]) < 1e-12, a
 
@@ -169,5 +174,6 @@ times = [latch(sign, step) for sign in (-1, 1) for step in (5, 1)]
 assert max(times)-min(times) < 1e-12, times
 access()
 gate()
-floating_package()
+floating_package(.4)
+floating_package(0)
 contact_samples()
