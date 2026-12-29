@@ -1,4 +1,4 @@
-"""Pipe transport for Mirch studies and comparison rounds (Linux)."""
+"""Pipe transport for Mirch studies and comparison rounds (POSIX)."""
 from collections import Counter
 from copy import deepcopy
 from fractions import Fraction
@@ -562,6 +562,12 @@ class Worker:
                 os.killpg(self.proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            except PermissionError:
+                # Darwin can report EPERM for a process group whose
+                # leader has already exited. Keep the original worker
+                # failure in the handoff. Never ignore a live worker.
+                if self.proc.poll() is None:
+                    raise
 
     def close(self):
         self.ready.close()

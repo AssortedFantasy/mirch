@@ -35,6 +35,21 @@ experiment forced {
 }
 """)
 
+    def test_exited_worker_group(self):
+        from mirch._worker import Worker
+        worker = Worker([sys.executable, "-c", "input()"], Path.cwd())
+        self.addCleanup(worker.close)
+        with patch("os.killpg", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                worker.kill()
+            worker.proc.stdin.close()
+            self.assertEqual(worker.proc.stdout.read(), b"")
+            # The child has closed its pipes. Wait for it to be waitable
+            # without reaping it until the simulated group signal fails.
+            os.waitid(os.P_PID, worker.proc.pid, os.WEXITED | os.WNOWAIT)
+            worker.kill()
+            self.assertIsNotNone(worker.proc.returncode)
+
     def test_discovery(self):
         # A deck directory's out/mirch cannot shadow the checkout.
         from mirch import _executable
