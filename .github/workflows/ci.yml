@@ -53,19 +53,40 @@ jobs:
           gmake -sj3 all out/check-linear out/check-compiler
       - name: Verify executable identity and circuit workflows
         run: |
-          out/check-compiler
+          status=0
+          for suite in version record mi behavior compiler tolerance skew ac_band stability four tf step; do
+            echo "::group::$suite"
+            python3 "tests/$suite/check.py" out/mirch || status=1
+            echo "::endgroup::"
+          done
+          out/check-compiler || status=1
+          out/check-linear || status=1
+          out/mirch run examples/filter.mi --experiment charge || status=1
+          out/mirch import examples/import_spice/sensor.cir || status=1
+          exit "$status"
+
+  # Exercise the optional pinned source download only on the main branch.
+  apple-models:
+    name: Apple Silicon BSIM4
+    if: github.event_name == 'push'
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      CXX: g++-15
+      CC: gcc-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build native model and check the relocated executable
+        run: |
+          command -v gmake || brew install make
+          python3 tools/models.py bsim4 --fetch -j3
+          gmake -sj3 all
           python3 tests/version/check.py out/mirch
-          python3 tests/record/check.py out/mirch
-          python3 tests/mi/check.py out/mirch
-          python3 tests/behavior/check.py out/mirch
-          python3 tests/compiler/check.py out/mirch
-          python3 tests/tolerance/check.py out/mirch
-          python3 tests/skew/check.py out/mirch
-          python3 tests/ac_band/check.py out/mirch
-          python3 tests/stability/check.py out/mirch
-          python3 tests/four/check.py out/mirch
-          python3 tests/tf/check.py out/mirch
-          python3 tests/step/check.py out/mirch
-          out/mirch run examples/filter.mi --experiment charge
-          out/mirch import examples/import_spice/sensor.cir
-          out/check-linear
+          python3 models/bsim4/portable.py out/mirch
+          python3 models/bsim4/portable.py out/models/bsim4/mirch
+          out/mirch --record models/bsim4/mirror.cir
+          out/mirch models/bsim4/gate.cir
+      - if: failure()
+        run: tail -n 50 out/models/*.log || true

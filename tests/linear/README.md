@@ -142,7 +142,8 @@ products. The arithmetic assumes round-to-nearest without reassociation.
 ### End-to-end measurements on Arm
 
 Single pinned core, shared Linux AArch64 machine, GCC 13.3 `-O3`,
-`0d0c0a0` versus `b5edb2d`. The [contact runs](../../bench/linear/contacts.py)
+`0d0c0a0` versus that revision with `f790d3a`, `46ab630`, `00e080a`
+and `a17d51a` applied. The [contact runs](../../bench/linear/contacts.py)
 include circuit generation, fresh process startup, input and output.
 Medians of nine pairs in milliseconds, ordered cold / three-point
 sweep / topology edit. Both binaries passed every analytic check.
