@@ -39,6 +39,30 @@ Already have an ngspice deck? The [migration planner](tools/import_spice/README.
 
 For [parallel sweeps](docs/stream.md#use-several-cpu-cores), use `--threads 1` or `MIRCH_THREADS=1` to keep compact-model evaluation serial in each process. Python studies do this by default when using multiple workers.
 
+## Inspect a load step
+
+The [500 kHz converter](examples/power/buck_switch.cir) sees its load jump
+from 300 mA to 1.8 A. Its lowest sampled voltage precedes peak inductor
+current by 1.72 µs. [Move the cursors](docs/plot.md) to check the timing.
+
+```sh
+out/mirch run examples/power/buck_switch.cir --trace buck.npy --trace-window 46u 90u
+out/mirch plot buck.npy --only 'v(out)' --only 'i(Lfilter)' -o buck.html
+```
+
+[![Voltage dip and inductor current after a load step](docs/assets/buck.png)](docs/plot.md#find-a-short-voltage-dip)
+
+Open `buck.html` offline. [Save SPICE raw or NumPy data](tests/trace/README.md)
+for another tool, or [export VCD](tools/vcd.md) for a logic viewer.
+
+## Work from Python
+
+[Build a circuit](examples/python/circuit.md) or load an existing deck.
+Get a [Jacobian in SI units](docs/stream.md#read-a-jacobian-from-python)
+and [fit a filter with SciPy, PyTorch or JAX](examples/python/differentiable.md).
+The optional [native library](lib/README.md) puts the solver and waveform
+buffers in the calling process. The standard Python client runs a separate worker.
+
 ## Examples
 
 1. **[Glitch vs. settled delay](bench/session/which_transition.md)** — Run [width.py](bench/session/width.py) to widen the transistor, catch the 62 ps false pulse, and verify that undo restores the original 71.175 ps delay.
@@ -55,8 +79,13 @@ For [parallel sweeps](docs/stream.md#use-several-cpu-cores), use `--threads 1` o
    python3 bench/ac/neighbor.py
    ```
 
+For more demanding models, try a [PI loop and a voltage-controlled oscillator](examples/behavior/README.md),
+[oscillator noise at a measured threshold](bench/pss/phase.md),
+[a noisy latch](bench/noise/transient.md) or
+[a measured channel driven in transient](docs/ports.md#drive-a-channel-in-transient).
+
 ## Status and limits
 
-Mirch is an active numerical-methods and EDA project, not a foundry-qualified signoff tool. On Linux x86-64, `python3 tools/models.py --fetch` compiles optional [BSIM4 and OSDI/OpenVAF compact models](docs/models.md) (`out/mirch run models/mixed/buffer.cir`) for selected [process kits](docs/pdk.md), and subsequent offline `make` builds retain that selection. [Linux ARM64](docs/models.md#linux-arm64) can build BSIM4 locally and load verified ARM64 OSDI modules. Coverage varies by device family, wrapper, and analysis—see [verification scope and known limits](docs/integration.md).
+Mirch is an active numerical-methods and EDA project, not a foundry-qualified signoff tool. On Linux x86-64, `python3 tools/models.py --fetch` compiles optional [BSIM4 and OSDI/OpenVAF compact models](docs/models.md) (`out/mirch run models/mixed/buffer.cir`) for selected [process kits](docs/pdk.md), and subsequent offline `make` builds retain that selection. [Linux ARM64](docs/models.md#linux-arm64) can build BSIM4 locally and load verified ARM64 OSDI modules. Compare [the same decks on different CPUs](docs/platforms.md) and check [verification scope and known limits](docs/integration.md) for your device family and analysis.
 
 [Showcase](docs/showcase.md) · [Open questions](docs/frontier.md) · [Bring a problem](CONTRIBUTING.md#bring-a-circuit-problem) · [Pick a challenge](CONTRIBUTING.md#pick-a-question) · [Contributing](CONTRIBUTING.md) · [Codex Cloud](docs/cloud.md) · [MIT License](LICENSE) · [Third-party notices](THIRD_PARTY.md)

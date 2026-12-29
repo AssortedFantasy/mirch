@@ -48,7 +48,7 @@ that a device's flicker parameter alone cannot determine oscillator jitter.
 The test compares each complex amplitude, including its phase at the
 chosen rising crossing, the one-sided phase PSD and its half-power SSB
 equivalent. It changes the crossing, sign of a, offsets and number of
-folded bands. At `64fc58c` the nine cases agreed within 1 ppm of the
+folded bands. At `f4af8a3` the nine cases agreed within 1 ppm of the
 analytic predictions, normalizing complex errors by each contributor's
 vector norm. The tolerance is 100 ppm. This tests the small-signal
 projection for a prescribed noise law. It says nothing about the
@@ -75,7 +75,7 @@ A [separate BDF run](crossing.py) replaces thermal noise with a 1 mV
 sine driving the resistor at 1 kHz. It measures θ from x and y, then
 Φ from θ and z. Second differences half a tone period apart remove
 the initial phase and steady rotation. The phase amplitudes were
-0.02501545 and 0.15915494 rad respectively on `24c9a72`. Their
+0.02501545 and 0.15915494 rad respectively on `7764279`. Their
 squared ratio of 40.478414 agrees with 1 + (2π × 1 kHz × τ)².
 
 For the noise calculation each alias at ν = f + kf₀ has its own
