@@ -140,6 +140,14 @@ Add `--exhaustive` for all 190,272. To replay one five-input stack, add
 `--cell AND5x1_ASAP7_75t_SRAM --corner tt --view schematic` and check the
 alternating 01010 input. Logic levels alone cannot establish timing margins.
 
+On Linux x86-64 with the global-net changes and the DC solver from
+`0d0c0a0`, the shorter sweep hit 684 convergence failures. Correcting the
+extracted wire solve left 12. The [paired contact check](../../tests/dc/README.md)
+in `bf5760d` cleared those cases. The exhaustive sweep then passed all
+190,272 vectors. The largest rail error was 0.359 mV on the FF extracted
+SLVT NOR5xp2. A five-worker run on shared Intel hardware took 145 s
+including process startup, deck generation, solving and JSON handling.
+
 The [transient check](../../tests/hierarchy/asap7.py) compares the shipped
 fixtures with nested instances using [global VDD](../../docs/hierarchy.md#global-supply-nets)
 and the full library. It requires identical edge times, peaks and signed

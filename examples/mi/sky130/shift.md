@@ -83,7 +83,10 @@ The test also includes all 437 unmodified HD schematics together in the
 [native deck](shift.cir) with [global supplies](../../../docs/pdk.md#run-an-unmodified-sky130-hd-schematic).
 It compares the four unedited input pulses, ramp and default DC branch
 probe against the refined `.mi` results, including missing crossings and
-both supply integrals.
+both supply integrals. Across these six native comparisons the largest
+edge difference was 0.344 fs and the largest charge difference was
+0.070 aC. This checks how the same circuit is connected and scaled.
+Both paths use Mirch for the solve.
 
 Across those eight comparisons the first Mirch grid differed from the
 refined reference by at most 1.68 fs per crossing, 11 µV per voltage
