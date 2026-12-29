@@ -304,6 +304,15 @@ startup-file configuration or dialect detection.
   directive, line, position and component, such as `probe_12_1_real`.
   The warning reminds you to handle plots and file output in the caller.
   Check the measurements when a control script relies on generated aliases.
+- Explicit AC outputs like `.print ac vm(out) vdb(out) vp(out)` give one
+  named result per expression, e.g. `print_6_1`. Use a grid for
+  [AC measurements](../../tests/ac_band/README.md) with MIN, MAX,
+  AVG, PP, WHEN, FIND AT/WHEN or TRIG/TARG. Choose a projection
+  (`vm`, `vdb`, `vp`, `vr`, `vi` or a current equivalent) on each probe.
+  Interpolation is linear in Hz. Mirch reports phase in degrees.
+  The importer assumes ngspice's default radians for literal phase
+  thresholds and converts them to degrees. Check the warnings if the
+  original session changed angle units.
 - `.tran step stop [0 [maxstep]]` starts at bias. The default step cap is the
   smaller of `step` and `stop/50`. This choice uses the imported values.
   If the cap would need a parameter expression, specify `maxstep` explicitly.

@@ -845,6 +845,36 @@ C1 out 0 1u
                      (".end", ".op\n.end"), (".probe i(R1)", ".probe alli")):
         refused(plan(observed.replace(old, new)))
 
+    # Imported phase observations are degrees. ngspice in default radians
+    # reaches -pi/4 at exactly the same frequency as its half-power point.
+    response = source.replace("dec 2", "dec 200").replace(".end", """.print AC vm(out) vdb(out) vp(out) vr(out,p) vi(out) im(R1)
+.meas ac peak max vdb(out) from=10Hz to=1kHz
+.meas ac cut when vdb(out) = -3.010299956639812 fall=1
+.meas ac lag find vp(out) when vm(out)=.7071067811865476
+.meas ac value find vm(out) at=100Hz
+.meas ac pole when vp(out)=-.7853981633974483 cross=last
+.meas ac span trig vp(out) val=-.7853981633974483 fall=1 targ vp(out) val=-1.1071487177940904 fall=1
+.end""")
+    generated = plan(response)
+    assert any("radians" in s and "degrees" in s for s in generated.warnings)
+    answers = run(binary, generated)
+    assert abs(answers["lag"] + 45) < .001
+    assert math.isclose(answers["value"], 1/math.hypot(1, math.tau*.1))
+    for k in ("cut", "pole", "span"):
+        assert math.isclose(answers[k], 1000/math.tau, rel_tol=5e-5), (k, answers)
+    for point in sweep_points(binary, response):
+        row = point["results"]
+        z = 1/(1 + 1j*math.tau*point["value"]*.001)
+        for i, expected in enumerate((abs(z), 20*math.log10(abs(z)), math.degrees(math.atan2(z.imag, z.real)),
+                                      z.real-1, z.imag, abs(1-z)/1000), 1):
+            assert math.isclose(row[f"print_6_{i}"]["value"], expected, abs_tol=1e-13)
+    for old, new in (("vm(out)", "vm(missing)"), ("at=100Hz", "at=10kHz"),
+                     ("im(R1)", "im(unknown)"), ("fall=1", "fall=1 cross=2"),
+                     ("cross=last", "cross=0"), ("-.7853981633974483", "-45"),
+                     ("to=1kHz", "to=1kHz from=1kHz"), ("-1.1071487177940904", "bad"),
+                     ("when vm(out)", "when v(out)"), ("dec 200 10 1kHz", "lin 1 10 10")):
+        refused(plan(response.replace(old, new)))
+
 
 SHORT_PULSE = """Missing edge defaults
 Vstep in 0 pulse(0 1 10n)

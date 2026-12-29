@@ -6,7 +6,7 @@ from .gain import Gain, expand
 from .hierarchy import Hierarchy
 from .models import declare
 from .source import Includes, Statement, _code, inventory, lines, looks_like_library
-from .standalone import analysis, fill_pulse, measurement
+from .standalone import ac_measurement, analysis, fill_pulse, measurement
 from .values import compact, native_value
 
 
@@ -114,7 +114,11 @@ def _output(row, scope, jobs, specs, warnings):
     job.requests.append(row.line)
     if job.id not in specs:
         raise ValueError("analysis is unsupported")
-    if directive in (".meas", ".measure"):
+    if job.analysis == "ac" and directive in (".meas", ".measure"):
+        translated = [ac_measurement(scope, words, specs[job.id][0])]
+        warnings.append(f"Line {row.location()} reduces projected samples by linear interpolation "
+                        "in Hz. Check the grid resolution and crossing direction.")
+    elif directive in (".meas", ".measure"):
         translated = [measurement(scope, words, specs[job.id][1])]
         if words[3].lower() == "deriv":
             warnings.append(f"Line {row.location()} uses Mirch's sampled DERIV. "
@@ -125,14 +129,21 @@ def _output(row, scope, jobs, specs, warnings):
     elif directive in (".print", ".plot", ".probe") and job.analysis == "ac":
         translated = []
         for i, expr in enumerate(words[2:], start=1):
+            key = f"{directive[1:]}_{row.line}_{i}"
+            projection = scope.circuit.ac_projection(expr)
+            if projection:
+                translated.append(f".measure {key} {projection}")
+                continue
             probe = scope.circuit.ac_probe(expr) if directive == ".probe" else scope.circuit.probe(expr)
             for part in ("real", "imag"):
-                key = f"{directive[1:]}_{row.line}_{i}_{part}"
-                translated.append(f".measure {key} {probe} {part}")
-        warnings.append(f"Line {row.location()} maps {directive} to real and imaginary AC values. "
+                translated.append(f".measure {key}_{part} {probe} {part}")
+        warnings.append(f"Line {row.location()} maps {directive} to AC values. "
                         "Handle plots, display and file output in the caller.")
     else:
         raise ValueError("choose scalar probes explicitly or handle waveform recording and display in Python")
+    if job.analysis == "ac" and any(re.search(r"\b[vi]p\(", t, re.I) for t in translated):
+        warnings.append(f"Line {row.location()} uses degrees for phase results. Literal phase thresholds "
+                        "were read in radians and converted to degrees.")
     taken = {s.split()[1].lower() for s in job.observations}
     for command in translated:
         name = command.split()[1].lower()
@@ -250,7 +261,12 @@ def _plan(text, library, inputs, strip_control):
         if job.id in specs and job.analysis in ("ac", "dc"):
             if not job.requests:
                 _defaults(circuit, job)
-            if len(job.observations) * specs[job.id][1] > 1_000_000:
+            readings = len(job.observations)
+            if job.analysis == "ac":
+                # FIND WHEN and TRIG/TARG each bind a second sampled probe.
+                readings += sum(" trig " in line or " find " in line and " when " in line
+                                for line in job.observations)
+            if readings * specs[job.id][1] > 1_000_000:
                 row.status, row.detail = "blocked", "Reduce the grid or observations to at most 1000000 readings."
     if issues or any(r.status == "blocked" for r in rows):
         status = "blocked"

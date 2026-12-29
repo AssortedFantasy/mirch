@@ -221,6 +221,14 @@ class Circuit:
                 self.node(b)
         return expr
 
+    def ac_projection(self, expr):
+        """Keep explicit scalar projections separate from complex outputs."""
+        match = re.fullmatch(r"([vi])(?:db|[mpri])(\(.*\))", expr, re.I)
+        if not match:
+            return None
+        bare = self.ac_probe(match[1] + match[2])
+        return expr.split("(", 1)[0].lower() + bare[1:]
+
     def ac_probe(self, expr):
         """Use the signed current of one element, even in parallel branches."""
         match = re.fullmatch(r"(vd|i)\((" + IDENTIFIER + r")\)", expr, re.I)
@@ -329,6 +337,79 @@ def _endpoint(scope, which, tokens):
         return _crossing(scope, tokens[0], fields.pop("val"), fields)
     except ValueError as exc:
         raise ValueError(f"{which} {exc}") from exc
+
+
+def ac_measurement(scope, words, axis):
+    """Review names, units, bounds and selectors before emitting a Bode request."""
+    if len(words) < 5 or not re.fullmatch(NAME, words[2]):
+        raise ValueError("expected a named .meas ac observation")
+    if axis.startswith(".ac freq="):
+        raise ValueError("specify an AC grid for a band measurement")
+    start, stop = (literal(t, "Hz") for t in axis.split()[-2:])
+
+    def probe(expr):
+        output = scope.circuit.ac_projection(expr)
+        if not output:
+            raise ValueError("choose an AC projection such as vm(out), vdb(out) or vp(out)")
+        return output
+
+    def bounds(fields):
+        a = scope.nominal(fields["from"], "Hz") if "from" in fields else start
+        b = scope.nominal(fields["to"], "Hz") if "to" in fields else stop
+        if not start <= a < b <= stop or fields.keys() - {"from", "to"}:
+            raise ValueError("expected an increasing FROM/TO interval inside the AC grid")
+        return "".join(" " + k + "=" + _render(fields[k], v)
+                       for k, v in (("from", a), ("to", b)) if k in fields)
+
+    def edge(expr, tail, *, when=False):
+        fields = _fields(tail)
+        if when:
+            expr, _, level = expr.partition("=")
+        else:
+            level = fields.pop("val", "")
+        output = probe(expr)
+        if output.startswith(("vp(", "ip(")):
+            # ngspice defaults to radians. A nonliteral conversion would
+            # change the expression or freeze an editable parameter.
+            phase = float(literal(level, "rad"))
+            if abs(phase) > math.pi:
+                raise ValueError("expected a principal phase threshold in radians")
+            threshold = str(math.degrees(phase))
+        else:
+            unit = "dB" if output.startswith(("vdb(", "idb(")) else "V" if output[0] == "v" else "A"
+            threshold = _render(level, scope.nominal(level, unit))
+        result = output + ("=" if when else " val=") + threshold
+        selectors = fields.keys() & {"rise", "fall", "cross"}
+        if len(selectors) == 1:
+            key = selectors.pop()
+            n = fields.pop(key).lower()
+            if n != "last" and not re.fullmatch("[1-9][0-9]{0,8}", n):
+                raise ValueError("expected a positive crossing index or LAST")
+            result += f" {key}={n}"
+        return result + bounds(fields)
+
+    _, _, name, op, expr, *tail = words
+    op = op.lower()
+    head = f".measure {name} {op} "
+    if op == "trig":
+        split = [i for i, t in enumerate(tail) if t.lower() == "targ"]
+        if len(split) != 1 or split[0] + 1 >= len(tail):
+            raise ValueError("expected one TARG and a second probe after TRIG")
+        i = split[0]
+        return head + edge(expr, tail[:i]) + " targ " + edge(tail[i+1], tail[i+2:])
+    if op == "when":
+        return head + edge(expr, tail, when=True)
+    if op == "find" and len(tail) >= 2 and tail[0].lower() == "when":
+        return head + probe(expr) + " when " + edge(tail[1], tail[2:], when=True)
+    fields = _fields(tail)
+    if op == "find" and set(fields) == {"at"}:
+        at = scope.nominal(fields["at"], "Hz")
+        if not start <= at <= stop:
+            raise ValueError("sample lies outside the AC grid")
+        return head + probe(expr) + " at=" + _render(fields["at"], at)
+    if op in ("max", "min", "avg", "pp"):
+        return head + probe(expr) + bounds(fields)
+    raise ValueError("use an AC extremum, AVG, PP, WHEN, FIND AT/WHEN or TRIG/TARG")
 
 
 def measurement(scope, words, stop):
