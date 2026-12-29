@@ -86,6 +86,25 @@ of wall time and used 217 MiB peak child RSS. Two other DC words,
 three starts leave almost the entire input space untested and make
 no claim about switching delay.
 
+For an [all-corners project](../../examples/asap7/README.md#check-logic-and-global-supplies-across-corners)
+use `--section tt`, `ff` or `ss`. Set `--temp` in °C. If the native CMG
+module lives outside the project, supply its trusted path with `--osdi`.
+The report records its digest instead of requiring a match to the
+original machine's binary. The paired ngspice experiment still uses
+the single-corner project at 25 °C.
+
+```sh
+MIRCH_THREADS=1 python3 bench/pdk/multiplier.py dc --width 32 \
+    --asap7 "$across" --section ff --temp -40 --osdi "$ASAP7_OSDI" \
+    --a 4294967295 --b 4294967295 --report "$run/ff-cold.jsonl"
+```
+
+A separate driver using the same generator on `655c040` tried three
+operand pairs at TT/27 °C, FF/−40 °C and SS/125 °C. In hexadecimal the
+pairs were 55555555 × ffffffff, ffffffff × ffffffff and 87ab4923 × 58bdd6f1.
+All nine cold starts on each of the [five Linux builds](../../docs/platforms.md)
+matched integer multiplication. The largest rail deviation was 10.5 µV.
+
 ## Supply lead
 
 `--bondwire` feeds every cell through one series 0.1 Ω resistor and

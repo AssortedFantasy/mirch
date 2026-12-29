@@ -50,11 +50,12 @@ def rail(word, bit):
     return 0.7 * ((word >> bit) & 1)
 
 
-def includes(root):
-    return [root / 'process.inc', *(root / 'rvt' / 'schematic' / (c + '.inc') for c in CELLS)]
+def includes(root, section=None):
+    library = root / ('process.lib' if section else 'process.inc')
+    return [library, *(root / 'rvt' / 'schematic' / (c + '.inc') for c in CELLS)]
 
 
-def circuit(width, a, b, after, offset=0, bondwire=False):
+def circuit(width, a, b, after, offset=0, bondwire=False, temperature=25):
     """Compress partial products in FIFO order, restoring both inverted FA outputs."""
     gate, adder, inverter = CELLS
 
@@ -65,7 +66,7 @@ def circuit(width, a, b, after, offset=0, bondwire=False):
     lines = [f'Vdd {supply} 0 ' + source('.7')]
     if bondwire:
         lines.extend(['Rpkg source tap .1', 'Lpkg tap vdd 100p'])
-    lines.append('.temp 25')
+    lines.append(f'.temp {temperature}')
     for i in range(width):
         x = rail(a, i)
         initial = f'0 0 50p {x}' if offset else f'0 {x}'
@@ -98,9 +99,12 @@ def circuit(width, a, b, after, offset=0, bondwire=False):
     return lines, outputs
 
 
-def deck(root, width, a, b, after, control, offset=0, method=None, bondwire=False):
-    lines = [f'.include "{path}"' for path in includes(root)]
-    design, outputs = circuit(width, a, b, after, offset, bondwire)
+def deck(root, width, a, b, after, control, offset=0, method=None, bondwire=False,
+         section=None, temperature=25):
+    lines = [f'.include "{path}"' for path in includes(root, section)]
+    if section:
+        lines[0] = f'.lib "{root / "process.lib"}" {section}'
+    design, outputs = circuit(width, a, b, after, offset, bondwire, temperature)
     lines.extend(design)
     if after is None:
         lines.append('.op')
@@ -184,12 +188,13 @@ def child_cpu():
 
 def mirch(args, case, row):
     a, b, _, control = case
-    text = deck(args.asap7, args.width, *case, args.offset, args.method, args.bondwire)
+    text = deck(args.asap7, args.width, *case, args.offset, args.method, args.bondwire,
+                args.section, args.temp)
     row['deck_sha256'] = sha256(text.encode()).hexdigest()
     if args.emit:
         with (args.emit / f'u{args.width}-{a}-{b}-{control}.cir').open('x') as f:
             f.write(text)
-    command = [args.mirch, '--osdi', args.asap7 / 'process.osdi', '-']
+    command = [args.mirch, '--osdi', args.osdi, '-']
     proc = subprocess.run(command, input=text, capture_output=True, text=True,
                           timeout=args.timeout, errors='replace')
     row['returncode'] = proc.returncode
@@ -235,6 +240,9 @@ def arguments():
     p.add_argument('analysis', choices=['dc', 'tran'])
     p.add_argument('--mirch', type=Path, default=os.getenv('MIRCH', 'out/mirch'))
     p.add_argument('--asap7', type=Path, default=os.getenv('ASAP7', 'out/process/fins'))
+    p.add_argument('--section', choices=('tt', 'ff', 'ss'), help='select a section of an all-corners library')
+    p.add_argument('--temp', type=float, default=25, help='ambient temperature in Celsius')
+    p.add_argument('--osdi', type=Path, help='use a trusted alternate native CMG module and record its hash')
     p.add_argument('--width', type=int, default=4, metavar='BITS',
                    help='2–8, or up to 32 for a single DC word with --a and --b')
     p.add_argument('--a', type=int, help='one DC operand or starting A for a transient')
@@ -256,6 +264,12 @@ def arguments():
     args = p.parse_args()
     args.asap7 = args.asap7.resolve()
     args.mirch = args.mirch.absolute()
+    if args.ngspice and (args.section or args.temp != 25 or args.osdi):
+        p.error('the paired ngspice control requires the single-corner TT kit at 25 C')
+    if not math.isfinite(args.temp) or args.temp <= -273.15:
+        p.error('temperature must be finite and above absolute zero')
+    args.external_module = args.osdi is not None
+    args.osdi = args.osdi.absolute() if args.osdi else args.asap7 / 'process.osdi'
     if args.jobs < 1 or args.timeout <= 0 or not math.isfinite(args.timeout):
         p.error('jobs and timeout must be positive')
     if not 2 <= args.width <= 32:
@@ -287,14 +301,18 @@ def arguments():
 def manifest(args):
     root = args.asap7
     process = json.loads((root / 'process.json').read_text())
-    if process['kit'] != 'asap7' or process['corner'] != 'tt':
+    if process['kit'] != 'asap7' or (not args.section and process['corner'] != 'tt'):
         raise ValueError('prepare the single-corner ASAP7 TT kit')
-    files = [*includes(root), root / 'process.osdi']
+    if args.section and args.section not in process.get('sections', []):
+        raise ValueError('prepare an ASAP7 all-corners project to use --section')
+    files = includes(root, args.section)
     hashes = {str(f.relative_to(root)): digest(f) for f in files}
-    if (hashes['process.inc'] != process['library_sha256'] or
-            hashes['process.osdi'] != process['module_sha256']):
+    hashes['process.osdi'] = digest(args.osdi)
+    if (hashes[files[0].name] != process['library_sha256'] or
+            (not args.external_module and hashes['process.osdi'] != process['module_sha256'])):
         raise ValueError('process files differ from process.json')
     meta = dict(width=args.width, analysis=args.analysis, jobs=args.jobs, timeout_s=args.timeout,
+                section=args.section, temperature_C=args.temp, external_module=args.external_module,
                 mirch_sha256=digest(args.mirch), inputs_sha256=hashes,
                 cpus=sorted(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else None,
                 load_average=os.getloadavg(), argv=sys.argv, offset_ps=args.offset, method=args.method,
