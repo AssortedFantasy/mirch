@@ -5,6 +5,10 @@
 
 namespace mirch {
 
+// Voltage probes bound to a lifted resistance read its solved current.
+struct ContactDrop { size_t query; int branch; double ohms; };
+vector<ContactDrop> contact_drops(const Circuit&);
+
 class Meter {
     const Circuit& circuit;
     const class MosSamples* mos = nullptr;

@@ -125,7 +125,12 @@ class Integrator {
     struct Junction { int p, n; double ideality; };
     vector<Junction> diodes;
     vector<const Device*> body_effect, bipolars, voltage_branches;
-    struct Port { int branch; std::array<int,2> pin; };
+    enum class ContactTest { None, Integral, Sample };
+    struct Port {
+        int branch;
+        std::array<int,2> pin;
+        ContactTest contact = ContactTest::None;
+    };
     vector<Port> charge_ports;
     enum CurrentTest { Ordinary, Conduction, Both };
     vector<CurrentTest> current_test;
@@ -156,12 +161,32 @@ class Integrator {
         auto series = [](const Device& d) {
             return d.kind == Kind::V || (d.kind == Kind::R && d.branch >= 0);
         };
-        bool floating = false;
+        bool floating = false, contacts = false;
         for (auto d : voltage_branches) {
+            contacts |= d->kind == Kind::R;
             charge_ports.push_back({d->branch,{d->pin[0],d->pin[1]}});
             floating |= series(*d) && d->pin[0] >= 0 && d->pin[1] >= 0;
         }
         if (!floating) return;
+        // A finite resistance gives the current its own charging
+        // transient. Integrated terminal charge cannot bound the error
+        // in a sample of this current or its corresponding voltage drop.
+        vector<ContactTest> tests;
+        if (contacts) {
+            tests.resize(c.size());
+            for (const auto& q : c.queries) if (q.current) {
+                bool integral = q.area() && !q.power;
+                if (integral && charge) continue;
+                int i = q.index;
+                if (i < 0) {
+                    const auto& d = c.devices.at(q.device_current);
+                    i = d.kind == Kind::R ? d.branch : d.control;
+                }
+                if (i >= 0)
+                    tests[i] = std::max(tests[i], integral ? ContactTest::Integral : ContactTest::Sample);
+            }
+            for (auto probe : contact_drops(c)) tests[probe.branch] = ContactTest::Sample;
+        }
         struct Link { int count = 0, branches[2]{}; };
         vector<Link> nodes(c.nodes);
         // Count even a sense pin as a tap. A chain must have a pure
@@ -185,8 +210,12 @@ class Integrator {
                 int start = source->pin[terminal];
                 if (interior(start)) continue;
                 int side = terminal, branch = j;
+                bool contact = false;
                 while (true) {
-                    charge_ports[branch].pin[side] = start;
+                    contact |= voltage_branches[branch]->kind == Kind::R;
+                    auto& port = charge_ports[branch];
+                    if (contact) port.contact = tests[port.branch];
+                    port.pin[side] = start;
                     int i = voltage_branches[branch]->pin[1-side];
                     if (!interior(i)) break;
                     auto [a,b] = nodes[i].branches;
@@ -1239,10 +1268,20 @@ public:
                 // the source. Keep both original KCLs for Newton and
                 // endpoint checks, even across a 1 mOhm contact.
                 sum_contacts(rhs,scale);
-                for (const auto& d : charge_ports) {
+                for (const auto& d : charge_ports) if (d.contact != ContactTest::Sample) {
                     for (int k : d.pin) {
                         double q = std::max(std::abs(get(rhs,k)), std::abs(get(scale,k)));
                         charge_floor[d.branch] += 0.25 * c.opt.rtol * q / (end - t);
+                    }
+                    // A large stationary Q can dwarf the charge delivered
+                    // during the window. Also cap a sampled integral by a
+                    // quarter of the feedback slope scale on local current.
+                    if (d.contact == ContactTest::Integral) {
+                        int i = d.branch;
+                        double current = std::max({std::abs(x[i]), std::abs(x[i]+first[i]),
+                                                   std::abs(x[i]+last[i])});
+                        double slope = 0.2 * std::sqrt(c.opt.rtol);
+                        charge_floor[i] = std::min(charge_floor[i], 0.25*slope*current);
                     }
                 }
             }

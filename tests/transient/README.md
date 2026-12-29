@@ -369,6 +369,22 @@ full 250 ps run gave a 138.51006 ps carry delay at both 2e-6 / 2e-9
 and 1e-6 / 1e-9 relative / absolute controls. Agreement under refinement
 tests the numerical trajectory. The kit still needs separate validation.
 
+A finite contact also has its own charging transient. For a sampled
+current, power or drop across the contact, keep ordinary current
+interpolation. A sampled current integral may use the terminal-charge
+allowance, capped at one quarter of the feedback slope scale
+(`0.2 sqrt(rtol)`) times local current. This is a step-selection
+heuristic. It gives no global bound for a nearly cancelling integral.
+
+The [independent RC test](compact_feedback.py) uses a 100 µΩ contact
+and a 1 fF load. At one time constant into a falling 0.1 V/ps ramp,
+the source current should be 100 µA × (1−exp(−1)). The ordinary
+sample and the integral through 30 time constants agree with the
+analytic values within 2 and 9 ppm respectively. Before distinguishing
+a finite contact from an ideal source, the wire-current integral missed
+by 18%. The test measures one signal per run so a different probe cannot
+accidentally tighten the step size.
+
 ## Displacement current near a breakpoint
 
 Two distinct knots can be just one representable time apart. Dividing a

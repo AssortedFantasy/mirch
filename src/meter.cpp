@@ -258,20 +258,8 @@ void Meter::prepare_series() {
     }
 }
 
-Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
-    : circuit(c), last(c.queries.size()), compensation(last.size()), arrivals(last.size()) {
-    // A selected trace always shows the instantaneous physical signal,
-    // including when the named measurement asks for a charge integral.
-    for (int i : trace) {
-        const auto& q = c.queries.at(i);
-        if (q.device_current >= 0 && capacitor_device(c.devices[q.device_current])) {
-            capacitors = std::make_unique<CapacitorCurrents>(c,stats);
-            break;
-        }
-    }
-    vector<bool> traced(last.size());
-    for (int i : trace) traced.at(i) = true;
-    std::map<std::pair<int,int>,size_t> channels;
+vector<ContactDrop> contact_drops(const Circuit& c) {
+    vector<ContactDrop> probes;
     // A floating zero-volt ammeter extends the same contact drop
     // to its other terminal. Keep the meter current independent.
     NodeGroups shorts(0);
@@ -289,9 +277,29 @@ Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
             int p = shorts.find(q.index+1), n = shorts.find(q.negative+1);
             bool forward = a == p && b == n;
             if (!forward && !(a == n && b == p)) continue;
-            arrivals[j].contact = d.branch;
-            arrivals[j].ohms = forward ? d.value : -d.value;
+            probes.push_back({j, d.branch, forward ? d.value : -d.value});
         }
+    }
+    return probes;
+}
+
+Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
+    : circuit(c), last(c.queries.size()), compensation(last.size()), arrivals(last.size()) {
+    // A selected trace always shows the instantaneous physical signal,
+    // including when the named measurement asks for a charge integral.
+    for (int i : trace) {
+        const auto& q = c.queries.at(i);
+        if (q.device_current >= 0 && capacitor_device(c.devices[q.device_current])) {
+            capacitors = std::make_unique<CapacitorCurrents>(c,stats);
+            break;
+        }
+    }
+    vector<bool> traced(last.size());
+    for (int i : trace) traced.at(i) = true;
+    std::map<std::pair<int,int>,size_t> channels;
+    for (auto [j,branch,ohms] : contact_drops(c)) {
+        arrivals[j].contact = branch;
+        arrivals[j].ohms = ohms;
     }
     results.reserve(last.size());
     for (const auto& q : c.queries) {

@@ -1,5 +1,6 @@
 """A balanced latch, a sub-nV disturbance and charge behind a gate resistor."""
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -104,6 +105,33 @@ Mn d g 0 0 n w=.5u l=180n nrd=1 nrs=1
     assert abs(currents[0]+5.11278e-7) < 2e-11 and abs(currents[0]-currents[1]) < 2e-11, currents
 
 
+def contact_samples():
+    # The separate biased device enables compact contact handling.
+    # The linear RC path has an independent exact current. A 1 V
+    # standing bias makes C*V much larger than the delivered charge.
+    tau, slope, c = 1e-19, 1e11, 1e-15
+    peak = c*slope
+    sample = peak*(1-math.exp(-1))
+    charge = peak*tau*(29+math.exp(-30))
+    network = f"""Vbat raw 0 pwl(0 1 1p 1 2p .9)
+Rwire raw mid 100u
+Vmeter mid load 0
+Cload load 0 1f
+Mb other 0 0 0 b w=200n l=180n
+Vother other 0 .7
+.model b nmos (level=54 version=4.8.3 vth0=.4 u0=.05)
+.tran to={1e-12+30*tau} maxstep=.1p method=sdirk2 rtol=1e-5 atol=1e-8
+"""
+    # Request one quantity at a time. A second measurement could
+    # resolve the transient for the wrong reason.
+    for expr, scale in (("i(Vbat)", 1), ("i(Rwire)", -1), ("i(Vmeter)", -1),
+                        ("v(raw,load)", -1e-4)):
+        for query, expected in ((f"at={1e-12+tau}", sample), ("integral from=1p", charge)):
+            deck = network + f".measure result {expr} {query}\n"
+            actual = run(deck, "--generic")["results"]["result"]["value"]
+            assert abs(actual/(scale*expected) - 1) < 3e-5, (expr, query, expected, actual)
+
+
 def floating_package():
     # A floating CMOS die tracks a common-mode input edge through four
     # gate resistors. The on-die 200 pF decoupler sees little of this
@@ -142,3 +170,4 @@ assert max(times)-min(times) < 1e-12, times
 access()
 gate()
 floating_package()
+contact_samples()
