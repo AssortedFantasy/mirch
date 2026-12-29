@@ -41,6 +41,8 @@ def check_torch(sim):
         np.testing.assert_allclose(grad, WEIGHT @ jac, rtol=1e-11)
     with np.testing.assert_raises(ValueError):
         sim.torch(points[0].float())
+    with np.testing.assert_raises_regex(RuntimeError, "first-order"):
+        torch.autograd.functional.hessian(lambda x: sim.torch(x * scale)[0], points[0])
 
 
 def check_jax(sim):

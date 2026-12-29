@@ -218,8 +218,11 @@ class Differentiable:
                 return vector.new_tensor(values)
 
             @staticmethod
-            @torch.autograd.function.once_differentiable
             def backward(ctx, cotangent):
+                # A detached pullback can otherwise make functional.hessian
+                # silently return a matrix of zeros for a curved response.
+                if torch.is_grad_enabled():
+                    raise RuntimeError("Mirch supports only first-order PyTorch pullbacks")
                 jacobian, = ctx.saved_tensors
                 return cotangent @ jacobian
 
