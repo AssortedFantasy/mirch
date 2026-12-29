@@ -478,10 +478,9 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
         case Kind::Physics:
             if (behavioral_voltage(d)) {
                 if (stage_adjoint || d.physics_count || !d.physics->current_inputs.empty()) return;
-                // A continuous knot can still jump in slope. Only a
-                // latched comparison has an explicit departing solve.
-                for (auto g : d.physics->model->build.target<BehaviorLaw>()->boundaries)
-                    if (g.slot < 0) return;
+                // Voltage knots use one-sided branches when projecting
+                // current. Phase and factor probes merely split trials.
+                if (d.physics->model->build.target<BehaviorLaw>()->unlatched_condition) return;
                 dependent = true;
                 break;
             }

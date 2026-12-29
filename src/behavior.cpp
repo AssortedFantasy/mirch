@@ -56,7 +56,7 @@ struct Expression {
     vector<ExprId> comparisons;
     bool syntax_only = false;
     char storage = 0;
-    bool pi_declared = false;
+    bool pi_declared = false, voltage_output = false;
 
     Expression(Cursor& in, const std::function<string(View)>& node,
                const std::function<double(View)>& value) : in(in), node(node), value(value) {}
@@ -187,7 +187,6 @@ struct Expression {
         do {
             if (pairs) in.require('(');
             xs.push_back(scalar());
-            knot(x,xs.back());
             double next = values.back();
             if (!syntax_only && next <= last) fail("TABLE inputs must increase strictly", "E_RANGE");
             in.require(',');
@@ -208,17 +207,38 @@ struct Expression {
         for (size_t i = xs.size()-1; i > 0; --i) {
             Expr slope = (ys[i] - ys[i-1]) / (xs[i] - xs[i-1]);
             Expr segment = ys[i-1] + (x - xs[i-1]) * slope;
-            result = ir_select(x < xs[i], segment, result);
+            result = corner(xs[i],x,segment,result,ir_select(x < xs[i], segment, result));
         }
-        return checked(x, ir_select(x < xs.front(), ys.front(), result));
+        return checked(x, corner(xs.front(),x,ys.front(),result,ir_select(x < xs.front(), ys.front(), result)));
     }
 
-    Expr latch() {
-        dynamic_condition = true;
+    Expr latch(bool predicate = true) {
+        dynamic_condition |= predicate;
         int slot = int(values.size());
         law.params.push_back({"__region" + std::to_string(slot),Stage::Instance,0.,false,false,false});
         values.push_back(0.);
         return graph.param(slot,Stage::Instance);
+    }
+
+    // Keep the original primitive for bias, AC and unconstrained
+    // transients. A capacitor path can turn a change of slope into an
+    // instantaneous source current, requiring a one-sided branch.
+    Expr corner(Expr x, Expr y, Expr positive, Expr negative, Expr raw, bool inclusive = false) {
+        if (graph.node(x.id()).stage < Stage::Time && graph.node(y.id()).stage < Stage::Time)
+            return raw;
+        boundaries.push_back({x.id(),y.id()});
+        if (!voltage_output) return raw;
+        auto& g = boundaries.back();
+        g.slot = int(values.size());
+        g.inclusive = inclusive;
+        g.surface = BehaviorLaw::Surface::Knot;
+        auto active = latch(false);
+        return ir_select(active,ir_select(active > 0.,positive,negative),raw);
+    }
+
+    Expr extremum(Expr x, Expr y, bool maximum) {
+        return maximum ? corner(x,y,x,y,ir_max(x,y),true) :
+                         corner(x,y,y,x,ir_min(x,y),true);
     }
 
     // DC and AC see the mathematical floor. Each transient trial sees
@@ -343,15 +363,13 @@ struct Expression {
             return derivative ? rate(a) : state(a,initial,false);
         }
         if (name == "abs") {
-            knot(a,graph.constant(0.));
-            return ir_abs(a);
+            return corner(a,graph.constant(0.),a,-a,ir_abs(a),true);
         }
         if (name == "sqr") return a*a;
         if (name == "floor") return floor(a);
         if (name == "ceil") return -floor(-a);
         if (name == "uramp") {
-            knot(a,graph.constant(0.));
-            return checked(a,ir_max(a,0.));
+            return checked(a,extremum(a,graph.constant(0.),true));
         }
         if (name == "sgn" || name == "u") {
             auto zero = graph.constant(0.);
@@ -378,9 +396,8 @@ struct Expression {
         in.require(',');
         if (name == "table") return table(a, false);
         Expr b = expression(depth);
-        if (name == "min" || name == "max") knot(a,b);
-        if (name == "min") return checked(a, checked(b, ir_min(a,b)));
-        if (name == "max") return checked(a, checked(b, ir_max(a,b)));
+        if (name == "min" || name == "max")
+            return checked(a, checked(b, extremum(a,b,name == "max")));
         if (name == "pow") return power(a,b);
         if (name == "pwr") return power(ir_abs(a),b);
         if (name == "pwrs") {
@@ -410,11 +427,15 @@ struct Expression {
         in.require(',');
         Expr c = expression(depth);
         if (name == "if") return choose(a,b,c);
-        knot(a,b);
-        knot(a,c);
-        knot(b,c);
         // Bounds can themselves be rails that exchange order at startup.
-        return checked(a, checked(b, checked(c, ir_clamp(a,ir_min(b,c),ir_max(b,c)))));
+        if (!voltage_output) {
+            knot(a,b);
+            knot(a,c);
+            knot(b,c);
+            return checked(a, checked(b, checked(c, ir_clamp(a,ir_min(b,c),ir_max(b,c)))));
+        }
+        auto lo = extremum(b,c,false), hi = extremum(b,c,true);
+        return checked(a, checked(b, checked(c, extremum(extremum(a,lo,true),hi,false))));
     }
 
     Expr atom(int depth) {
@@ -668,6 +689,7 @@ struct Expression {
         if (tag == 'b' && key != "v" && key != "i")
             fail("B source requires V=expression or I=expression", "E_BEHAVIOR");
         bool voltage = tag == 'e' || (tag == 'b' && key == "v");
+        voltage_output = voltage;
         law.id = voltage ? "behavior_v " : "behavior_i ";
         law.ports = {{"p"},{"n"}};
         law.finalize();

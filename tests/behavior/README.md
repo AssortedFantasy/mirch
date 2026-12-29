@@ -149,6 +149,14 @@ directions with SDIRK2, BDF and trapezoidal integration. A separate
 floating output, controlled by a solved RC voltage and time, tests the
 initial slope with unequal capacitors and reversed pin order.
 
+A `LIMIT` on a 0.5 V/µs ramp driving 1 nF exhausted SDIRK2 time
+resolution at the 1 V clamp on `f659a73`. The capacitor voltage stays
+continuous, but the source current jumps from −0.5 mA to zero. During
+current projection the voltage law keeps its incoming slope through the
+knot, then switches branches for departure. Tests reverse the ramp, swap
+the bounds, cross two moving rails and check current and integrated charge
+for `TABLE`, `ABS`, `URAMP`, `MIN`, `MAX` and a clipped sinusoidal clock.
+
 A continuous IF can change slope while keeping the capacitor voltage.
 At the event, the departing equation replaces the already imposed voltage
 constraint with its derivative after checking compatibility. For moving

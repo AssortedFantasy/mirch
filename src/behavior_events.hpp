@@ -10,14 +10,18 @@ namespace mirch {
 bool sensed_capacitor_loop(const Circuit&);
 
 // Immutable expression and the scalar surfaces defining its smooth regions.
-// An event with a slot changes a predicate. A knot only divides a step.
+// Ordinary knots split a step. When recovering capacitor current, a
+// knot on a voltage law also selects the approaching branch of its slope.
 struct BehaviorLaw {
-    enum class Surface { Threshold, Bin, Phase };
+    enum class Surface { Threshold, Bin, Phase, Knot };
     struct Boundary {
         ExprId positive, negative;
         int slot = -1;
         bool inclusive = false;
         Surface surface = Surface::Threshold;
+        bool latched(bool knots) const {
+            return slot >= 0 && (knots || surface != Surface::Knot);
+        }
         // Bin latches keep their transient enable in slot and their
         // floor value in slot+1. Thresholds only need one sign bit.
         int state() const { return surface == Surface::Bin ? slot+1 : slot; }
@@ -79,12 +83,13 @@ class BehaviorEvents {
         Vec start, mid, end;
     };
     vector<Monitor> monitors;
+    bool project_knots = false;
     Vec scratch;
 public:
-    // A discontinuous predicate needs per-trajectory state, never shared
+    // A latched surface needs per-trajectory state, never shared
     // across parameter cases, parallel instances or rejected steps.
-    static bool latched(const Circuit&);
-    void start(const Circuit&, const Vec&);
+    static bool latched(const Circuit&, bool knots = false);
+    void start(const Circuit&, const Vec&, bool knots);
     bool empty() const { return monitors.empty(); }
     double boundary(const Vec& x, const Vec& first, const Vec& last,
                     bool absolute, double t, double end, bool accepted);

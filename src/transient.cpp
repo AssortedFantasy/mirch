@@ -1787,7 +1787,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     auto rates = BehaviorRate::prepare(original,released,mode);
     if (!rates.empty() && (switches || observer || tangent))
         throw Error("E_OPTION","Prescribed ddt rates require a direct transient without switch projection.");
-    if (BehaviorEvents::latched(original)) {
+    if (BehaviorEvents::latched(original,!tangent && !observer)) {
         if (observer || tangent)
             throw Error("E_SENSITIVITY","Behavioral predicates require an event-time derivative.");
         if (!released && !switches) released = std::make_unique<Circuit>(original);
@@ -1797,13 +1797,13 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     }
     const Circuit& c = released ? *released : original;
     BehaviorEvents behavior;
-    behavior.start(c,x);
     stats.method = charge ? "sdirk2-charge" : "sdirk2";
     // Only an isolated ideal source current can change without changing
     // any charge, flux, control or voltage in the stage equations.
     SlopeCorners limits(c,tangent || observer);
     const bool replay_currents = observer && (tangent || restart_state) && limits.isolated_currents();
     const bool project_currents = replay_currents && limits.projects();
+    behavior.start(c,x,limits.projects() && !tangent && !observer);
     const bool sensor_projection = !limits.supported() && sensed_capacitor_loop(c);
     std::optional<Integrator> solver;
     solver.emplace(c,stats,limits.projects(),charge,profile,rates);

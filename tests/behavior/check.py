@@ -320,6 +320,43 @@ check(solve(clipped + """.measure before i(C1) at=2n
 .measure corner i(B1) at=10n
 .measure flat i(B1) at=15n
 """), before=0, arrive=0, after=.0002, total=-.0004, corner=-.0012, flat=-.001)
+# A triangular rail crosses 1 V in both directions. Each unit of
+# one-sided slope gives 1 nF * 0.5 V/us = 0.5 mA. At the knot, both
+# meters must see the arriving current. Integrated charge is C * dV.
+for law, left, right in [
+    ("limit(v(in),0,1)", 1, 0),
+    ("clamp(v(in),1,0)", 1, 0),
+    ("min(v(in),1)", 1, 0),
+    ("max(v(in),1)", 0, 1),
+    ("uramp(v(in)-1)", 0, 1),
+    ("abs(v(in)-1)", -1, 1),
+    ("table(v(in),0,0,1,1,2,.5)", 1, -.5),
+    ("limit(5,v(in),2-v(in))", -1, 1),
+]:
+    check(solve(f"""Vin in 0 PWL(0 0 4u 2 8u 0)
+B1 out 0 V={{{law}}}
+C1 out 0 1n
+.tran 123n 8u
+.measure rise i(C1) at=2u
+.measure fall i(B1) at=6u
+.measure after i(C1) at=3u
+.measure back i(B1) at=7u
+.measure charge i(B1) integral to=4u
+"""), rise=.0005*left, fall=.0005*right, after=.0005*right, back=.0005*left,
+          charge=-1e-9*(left+right))
+
+# A phase probe helps locate the crossings but never changes the law.
+v = solve("""B1 out 0 V={limit(sin(2*pi*1e6*time),.1,.9)}
+C1 out 0 1n
+.tran 123n 1u
+.measure ramp i(C1) at=83.333333333333n
+.measure flat i(B1) at=250n
+.measure charge i(B1) integral to=250n
+""")
+check(v, flat=0)
+assert math.isclose(v["ramp"], math.pi*math.sqrt(3)*1e-3, rel_tol=2e-5), v
+assert math.isclose(v["charge"], -.8e-9, rel_tol=2e-5), v
+
 for law in ("if(v(in)>0,1,-1)", "v(in)>0 ? 1 : -1"):
     msg = solve(loaded.replace("tanh(10*V(in))", law), error="E_SWITCH")
     assert "B1" in msg and "impulse" in msg and "series resistance" in msg, msg

@@ -364,21 +364,23 @@ static const BehaviorLaw* guards(const Device& d) {
     return d.physics->model->build.target<BehaviorLaw>();
 }
 
-bool BehaviorEvents::latched(const Circuit& c) {
+bool BehaviorEvents::latched(const Circuit& c, bool knots) {
     for (const auto& d : c.devices)
         if (auto law = guards(d))
-            for (const auto& g : law->boundaries) if (g.slot >= 0) return true;
+            for (const auto& g : law->boundaries)
+                if (g.latched(knots)) return true;
     return false;
 }
 
-void BehaviorEvents::start(const Circuit& c, const Vec& x) {
+void BehaviorEvents::start(const Circuit& c, const Vec& x, bool knots) {
+    project_knots = knots;
     for (const auto& d : c.devices) if (auto law = guards(d)) {
         auto& data = *d.physics;
         auto& m = monitors.emplace_back(Monitor{&data,law,{},{},{}});
         law->sample(data,x,nullptr,0,scratch,m.start);
         for (size_t j=0; j<m.start.size(); ++j) {
             const auto& g = law->boundaries[j];
-            if (g.slot < 0) continue;
+            if (!g.latched(project_knots)) continue;
             if (g.surface == BehaviorLaw::Surface::Bin) {
                 data.params[g.slot] = 1.;
                 data.params[g.state()] = std::isfinite(m.start[j]) ? std::floor(m.start[j]) : 0.;
@@ -494,7 +496,8 @@ double BehaviorEvents::boundary(const Vec& x, const Vec& first, const Vec& last,
         m.law->sample(*m.data,absolute ? first : x,absolute ? nullptr : &first,mid,scratch,m.mid);
         m.law->sample(*m.data,absolute ? last : x,absolute ? nullptr : &last,end,scratch,m.end);
         for (size_t j=0; j<m.start.size(); ++j) {
-            const auto& g = m.law->boundaries[j];
+            auto g = m.law->boundaries[j];
+            if (!g.latched(project_knots)) g.slot = -1;
             if (g.slot >= 0 && !accepted) continue;
             target = std::min(target,crossing(g,m.data->params,m.start[j],m.mid[j],m.end[j],t,end));
         }
@@ -506,7 +509,7 @@ bool BehaviorEvents::depart() {
     bool changed = false;
     for (auto& m : monitors) for (size_t j=0; j<m.start.size(); ++j) {
         const auto& g = m.law->boundaries[j];
-        if (g.slot < 0) continue;
+        if (!g.latched(project_knots)) continue;
         double next = 0.;
         if (crossing(g,m.data->params,m.start[j],m.mid[j],m.end[j],0,1,&next) == 0) {
             m.data->params[g.state()] = next;
