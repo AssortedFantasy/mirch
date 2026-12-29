@@ -73,6 +73,26 @@ the same card, yet an intermediate edit to 1.0000100005 fails with
 dimensions. The box can be conservative for correlated width and length
 changes, and an unsampled excursion outside it can still escape detection.
 
+## How small a change can a transient resolve?
+
+In the [mixed buffer](../mi_device/buffer.mi), changing the bulk driver
+width from 999 nm to 1001 nm moves the FinFET supply charge by only
+24 zC out of 1.91 fC. Checking the slope to 0.5% requires resolving the
+*difference* to 0.12 zC, about 0.06 ppm of either integral. Two accurate
+forward runs can miss that target on different adaptive meshes.
+
+At `655c040` the default BDF charge was within 8.2 ppm of a refined
+run. The slope differed from the SDIRK2 adjoint by 0.83%. Halving the
+1 ps step ceiling once made that disagreement **worse** at 4.19%.
+At 0.125 and 0.0625 ps with `rtol=1e-7` and `atol=0.1nV`, the slopes
+were −12.00777 and −12.00768 aC per µm. Halving the width edit on the
+finer grid gave −12.00767 aC per µm. The adjoint gave −12.00000.
+
+Run `python3 tests/gradients/compact.py out/mirch out/models/bsimcmg.osdi`
+with the [model build](../../docs/models.md). The check compares the
+ordinary forward values with the refined pair, then requires all three
+slopes and the adjoint to agree within 0.5% for every measurement.
+
 ## What if the parameter feeds an AC sweep?
 
 Use `sensitivity --wrt scale --json` on a fixed `.ac lin`, `.ac dec` or

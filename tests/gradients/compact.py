@@ -236,12 +236,30 @@ M1 d g 0 0 core w=600n l=180n
     assert set(tied["numerical_geometry"]) == set(weights)
     assert tied["reverse_solves"] == typed["reverse_solves"]
     fresh = [args.mirch, "--generic", *[x for x in cmd[2:] if x != "--compact-geometry"]]
-    lo,hi = [json.loads(subprocess.check_output(
-        [*fresh,f"dut.width={1+sign*STEP}um"], timeout=30))["results"] for sign in (-1,1)]
-    for name, answer in tied["results"].items():
-        actual = answer["derivatives"]["dut.width"]*1e-6
-        ref = (hi[name]["value"]-lo[name]["value"])/(2*STEP)
-        assert math.isclose(actual,ref,rel_tol=.005), (name,actual,ref)
+    def widths(h, *controls):
+        return [json.loads(subprocess.check_output(
+            [*fresh,f"dut.width={1+sign*h}um",*controls], timeout=30))["results"]
+            for sign in (-1,1)]
+
+    # Width ±1 nm changes the receiver's 1.91 fC charge by just 24 zC
+    # between endpoints. A few ppm of mesh error can bury the difference.
+    # Check ordinary forward accuracy separately. Resolve the derivative
+    # on two BDF grids, then halve the width edit on the finer grid.
+    ordinary = widths(STEP)
+    previous = {}
+    for step, h in ((".125ps", STEP), (".0625ps", STEP), (".0625ps", STEP/2)):
+        lo, hi = widths(h, "tran.method=bdf", f"tran.maxstep={step}",
+                        "tran.rtol=1e-7", "tran.atol=.1nV")
+        for name, answer in tied["results"].items():
+            if h == STEP:
+                for coarse, refined in zip(ordinary, (lo, hi)):
+                    a, b = coarse[name]["value"], refined[name]["value"]
+                    assert math.isclose(a,b,rel_tol=3e-5), (name,step,a,b)
+            ref = (hi[name]["value"]-lo[name]["value"])/(2*h)
+            slopes = previous.setdefault(name, {"adjoint": answer["derivatives"]["dut.width"]*1e-6})
+            for method, actual in slopes.items():
+                assert math.isclose(actual,ref,rel_tol=.005), (name,method,actual,step,h,ref)
+            slopes[step,h] = ref
     for field in ("dut.width", "dut.fins"):
         narrow = [args.mirch,"sensitivity",*fresh[2:],"--wrt",field]
         selected = json.loads(subprocess.check_output(narrow, timeout=30))
