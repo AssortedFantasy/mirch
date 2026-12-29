@@ -323,6 +323,24 @@ at the requested step cap and every source corner. Once any drive changes
 the shortcut is disabled for the rest of the run. Given states, prebias,
 shooting and sensitivity replays retain their original stepping.
 
+Fixed-bias NPN, PNP and diode junctions, including stored charge and
+internal series resistance, are eligible in a compact MOS network.
+Their current depends on bias and their charge stays constant until
+the first drive moves. The extra eligibility is specific to the DC
+hold. The trapezoidal current projection still requires its original
+MOS and fixed RC topology.
+
+On `f659a73` a 10 µA bias and a 1 ns delay before a supply ramp in a
+PNP and BSIM4 reference let BDF take 10,000 steps in just 0.832 ps.
+The [mixed bias check](compact_feedback.py) verifies the unchanged
+gate voltage across a redundant knot and the −10 µA supply current.
+It then checks the response after a 10 kΩ resistor drives each
+junction at 18 mV/ns. For a fixed 0.5 pF junction, negligible leakage
+and total series resistance R, the load current after time t on the
+ramp is `C × slope × (1 − exp(−t / (R C)))`. With R = 10 kΩ,
+the load voltage after 1 ns is 1.685768 mV. The test also covers an
+extra 0.1 Ω inside the diode and a simple diode without depletion charge.
+
 After a 1 ns hold a triangular 100 fA current pulse creates a differential
 of about 66 pV at 1.005 ns. Interchanging the drive terminals reverses the
 final bit. The 100 mV decision takes until about 3.675 ns with either

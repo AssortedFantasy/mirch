@@ -49,6 +49,41 @@ def latch(sign, step):
     return a["write"]
 
 
+def mixed_bias():
+    # A current-fed BSIM mirror is biased before the supply moves.
+    # Hold it across a redundant PWL knot. The other branch starts
+    # charging at 1 ns, with a fixed depletion C and negligible leakage.
+    devices = [
+        ("Q1 0 0 p q\n.model q pnp is=1e-16 cje=.5p mje=0", .5e-12, 0),
+        ("Q1 p 0 0 q\n.model q npn is=1e-16 cjc=.5p mjc=0", .5e-12, 0),
+        ("D1 0 p d\n.model d d is=1e-16", 0, 0),
+        ("D1 0 p d\n.model d d is=1e-16 cjo=.5p m=0 rs=.1", .5e-12, .1),
+    ]
+    for device, cap, series in devices:
+        deck = f"""Vdd rail 0 pwl(0 0 .5n 0 1n 0 2n 18m)
+Ibias rail nb 10u
+Mb nb nb 0 0 n w=2u l=.5u
+.model n nmos (level=54 version=4.8.3 vth0=.384 u0=.0456 rgatemod=3 rbodymod=1 rdsmod=1 rsh=10 rshg=5)
+Rload rail p 10k
+{device}
+.tran to=2n maxstep=10p maxsteps=1000
+.measure start v(nb) at=0
+.measure bias v(nb) at=1n
+.measure supply i(Vdd) at=.5n
+.measure load v(p) at=2n
+"""
+        # Vload = Vrail - Rload * C * slope * (1 - exp(-t/RC)).
+        target = .018
+        if cap:
+            target += 1e4*cap*18e6*math.expm1(-1e-9/((1e4+series)*cap))
+        for method in ("bdf", "trap", "sdirk2"):
+            values = run(deck, edits=("tran.method="+method,))["results"]
+            v = {k: z["value"] for k, z in values.items()}
+            assert .58 < v["bias"] == v["start"] < .60, (method, device, v)
+            assert abs(v["supply"]+10e-6) < 1e-15, (method, device, v)
+            assert abs(v["load"]-target) < 1e-8, (method, device, v)
+
+
 def access():
     # A 10 ps wordline ramp selects the low bitline on q. Both branch
     # currents are unobserved. Repeat with a tighter relative tolerance.
@@ -198,6 +233,7 @@ def reversal():
 
 times = [latch(sign, step) for sign in (-1, 1) for step in (5, 1)]
 assert max(times)-min(times) < 1e-12, times
+mixed_bias()
 access()
 gate()
 floating_package(.4)

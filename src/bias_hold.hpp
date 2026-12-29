@@ -1,6 +1,7 @@
 #pragma once
 
 #include "circuit.hpp"
+#include "junction_diode.hpp"
 #include "stats.hpp"
 #include "system.hpp"
 
@@ -9,18 +10,26 @@
 
 namespace mirch {
 
-// A compact MOS network with fixed R/C coefficients
-// and piecewise-affine independent drives.
-inline bool compact_affine_drives(const Circuit& c) {
+// The trap current projection assumes a compact MOS / fixed RC network.
+// An exact hold also permits autonomous junctions. Their stored charge
+// is constant at fixed bias, including the internal series contact.
+enum class CompactUse { Projection, Hold };
+inline bool compact_affine_drives(const Circuit& c, CompactUse use = CompactUse::Projection) {
     bool compact = false;
     for (const auto& d : c.devices) {
-        if (d.physics) return false;
+        if (d.physics) {
+            if (use == CompactUse::Hold && junction_diode(d) && d.source.wave == Wave::DC) continue;
+            return false;
+        }
         switch (d.kind) {
         case Kind::V: case Kind::I:
             if (d.source.wave == Wave::DC) continue;
             if (d.source.wave != Wave::PWL && d.source.wave != Wave::Pulse) return false;
             continue;
         case Kind::R: case Kind::C: break;
+        case Kind::D: case Kind::NPN: case Kind::PNP:
+            if (use != CompactUse::Hold) return false;
+            break;
         case Kind::NMOS: case Kind::PMOS:
             // Only the built-in MOS and time-independent compact adapters.
             if (d.model.level == -1) return false;
@@ -41,7 +50,7 @@ inline bool bias_hold(const Circuit& c, const Stats& stats, const System& sys,
                       const Vec& currents, double* scaled = nullptr, double t = 0) {
     if (c.opt.given || c.prebias || !stats.dc_floating.empty()) return false;
     // A zero instantaneous derivative of a sine is insufficient.
-    if (!compact_affine_drives(c)) return false;
+    if (!compact_affine_drives(c, CompactUse::Hold)) return false;
     for (const auto& d : c.devices)
         if (d.source.wave!=Wave::DC && d.source.right_slope(t)!=0) return false;
     // Recheck the transient stamp of the rounded DC state without any
