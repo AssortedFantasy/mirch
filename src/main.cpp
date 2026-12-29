@@ -645,6 +645,8 @@ int main(int argc, char** argv) {
         else return;
 #ifdef MIRCH_CMG_SHA256
         constexpr auto pin = MIRCH_CMG_SHA256;
+#elif defined(__linux__) && defined(__aarch64__)
+        constexpr auto pin = "fa35ad51638a2f66dd19517b205e96d3332a746e57c8ea973cadac3b144c6070";
 #else
         constexpr auto pin = "e4f510cc290b127e0ee7b8ed2b55106bc74d163cceb729f7854d6ac623b7540b";
 #endif

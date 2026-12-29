@@ -15,6 +15,8 @@ OPENVAF = ("https://github.com/OpenVAF/OpenVAF-Reloaded/releases/download/"
 def digest(name):
     if name == "sg13g2":
         from bench.ihp.build import MODULES
+        if models.LINUX_ARM64:
+            return models.ARM64_MODULES["psp103.osdi"]
         return MODULES["psp103.osdi"]
     if name == "asap7":
         return build107.MODULE
@@ -56,6 +58,7 @@ def xyce_sources(sources, model, fetch):
 def build(name, cache, sources, fetch, *, local_build=False):
     """Return bytes only after checking source, compiler and final module hashes."""
     expected = digest(name)
+    models.require_compiler("pass --module FILE to pdk init")
     # Never write to an existing source checkout. Missing files are fetched
     # only into our own build cache when no source directory was supplied.
     acquire = sources is None and fetch

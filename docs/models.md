@@ -192,8 +192,9 @@ point exists. See the [independent checks](../tests/osdi_generic/README.md).
 ## Build the example once
 
 Use GNU/Linux with Python 3.10+, GNU make, GCC and G++ with C++20 support.
-The pinned CMG compiler targets Linux x86-64. From a clean checkout,
-add Git and explicitly allow the builder to download missing inputs.
+The pinned CMG compiler runs on Linux x86-64. For a Linux ARM64 solver,
+see [the ARM64 instructions](#linux-arm64). On x86-64, add Git and
+explicitly allow the builder to download missing inputs.
 
 ```sh
 python3 tools/models.py --fetch -j8
@@ -240,6 +241,46 @@ or `--deck -` for stdin. Paths are relative to the caller. Selecting
 python3 tools/models.py --deck tests/mi_device/buffer.mi --experiment switching
 python3 tools/models.py --deck - --inspect <models/mixed/buffer.cir
 ```
+
+### Linux ARM64
+
+For a bulk-only solver, run `python3 tools/models.py bsim4 --fetch`
+on the ARM64 machine. This compiles the BSIM4 sources natively.
+
+For FinFETs, the ARM64 solver can use a precompiled library. To make
+the three generic libraries, run this **on Linux x86-64** with LLVM
+LLD 18 on the path. The [builder](../tools/osdi_arm64.py) verifies
+the source and OpenVAF compiler hashes, targets a generic AArch64 CPU
+and checks each output against its release hash. Choose a new output
+directory. Supply `--sources DIR --ihp-cache DIR` instead of `--fetch`
+for an offline build.
+
+```sh
+python3 tools/osdi_arm64.py out/arm64 --fetch
+```
+
+Copy `out/arm64` to the Linux ARM64 checkout. **On ARM64**, enable
+both families and test relocation.
+
+```sh
+python3 tools/models.py --fetch --osdi out/arm64/bsimcmg.osdi
+python3 tools/models_check.py
+```
+
+Only ngspice sources are needed here. For offline setup replace
+`--fetch` with `--sources DIR` containing `ngspice/`. The other two
+libraries are for [ASAP7 and SG13G2](pdk.md#use-the-corresponding-compiled-model).
+The installed solver and portable kit run on their build architecture.
+
+If a trusted builder uses a different linker or CPU target, the output
+bytes may differ. The cross-builder's `--local-build` option prints the
+resulting hashes while retaining all input checks. To install such a
+CMG 111 build, add `--osdi-sha256 HASH` to the ARM64 setup command.
+Get the expected hash independently from that builder. OSDI libraries
+execute native code. A digest taken from an untrusted download or its
+manifest provides no assurance. The installer checks the digest and
+ELF machine type before the smoke test, and pins the approved bytes in
+the solver. Repeat the explicit file and hash on subsequent installations.
 
 ### Recover an interrupted setup
 

@@ -134,10 +134,18 @@ def check_recovery(temp, exe, active):
         sys.path.insert(0, str(ROOT))
         from tools.models import GENERIC_CMG
         library = ng/"bsimcmg.osdi"
-        if sha256(library.read_bytes()).hexdigest() != GENERIC_CMG:
+        digest = sha256(library.read_bytes()).hexdigest()
+        run(temp, [*cmd, "--osdi-sha256", digest], error="requires --osdi FILE")
+        run(temp, [*cmd, "--osdi", library, "--osdi-sha256", "oops"], error="hexadecimal SHA-256")
+        run(temp, [*cmd, "--osdi", library, "--osdi-sha256", "0"*64], error="checksum mismatch")
+        if digest != GENERIC_CMG:
             # A local output cannot be used as a release input even with its
-            # installed solver present. Reproducing it needs the build sources.
+            # installed solver present. Explicitly pinning trusted bytes works.
             run(temp, [*cmd, "--osdi", library], error="checksum mismatch")
+            setup("--rebuild", "--osdi", library, "--osdi-sha256", digest)
+            supplied = json.loads((kit/"manifest.json").read_text())
+            if supplied.get("cmg_build") != "supplied" or "xyce_commit" in supplied or "openvaf_sha256" in supplied:
+                raise ValueError("installer attributed an external build to a pinned compiler")
             return
     first = setup("--rebuild", "--inspect")
     solver = kit/"bin/solver"

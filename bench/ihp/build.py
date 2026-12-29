@@ -106,7 +106,7 @@ def verify_modules(folder):
         checked(Path(folder) / name, digest)
 
 
-def compile_verified(root, openvaf, work, names):
+def compile_verified(root, openvaf, work, names, *, target=()):
     """Compile in a fresh private directory. The caller checks the output digests."""
     from tools.models import compiler
     exe = compiler(openvaf, work)
@@ -114,7 +114,7 @@ def compile_verified(root, openvaf, work, names):
         (work / name).write_bytes(checked(root / PSP / name, digest))
     for name in names:
         source = Path(name).with_suffix(".va")
-        subprocess.run([exe, "-D__NGSPICE__", "--target_cpu", "generic",
+        subprocess.run([exe, "-D__NGSPICE__", *target, "--target_cpu", "generic",
                         "-o", name, source], cwd=work, check=True, timeout=120)
 
 

@@ -20,7 +20,7 @@ DIGESTS = {
 }
 
 
-def build(xyce, compiler, output):
+def build(xyce, compiler, output, *, target=()):
     source = xyce / SOURCE
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
@@ -37,7 +37,7 @@ def build(xyce, compiler, output):
                     raise ValueError("unexpected Xyce module declaration")
             (root / name).write_bytes(original)
         artifact = root / "bsimcmg.osdi"
-        subprocess.run([compiler.resolve(), "--target_cpu", "generic", "bsimcmg.va",
+        subprocess.run([compiler.resolve(), *target, "--target_cpu", "generic", "bsimcmg.va",
                         "-o", artifact], cwd=root, check=True)
         artifact.replace(output)
 

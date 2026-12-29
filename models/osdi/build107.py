@@ -10,10 +10,11 @@ import tempfile
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.models import compiled_digest, compiler as verified_compiler
+from tools.models import ARM64_MODULES, LINUX_ARM64, compiled_digest, compiler as verified_compiler
 
 
-MODULE = "8dd6b3fa5ea0a044ea2bfc934833311c201c69f652d478cf9e1c343f572c5536"
+MODULE = (ARM64_MODULES["bsimcmg_107.osdi"] if LINUX_ARM64 else
+          "8dd6b3fa5ea0a044ea2bfc934833311c201c69f652d478cf9e1c343f572c5536")
 SOURCE = Path("utils/ADMS/examples/bsimcmg_107.0.0/code")
 DIGESTS = {
     "bsimcmg.va": "85e0e6bc432486fc276cafad8b0b2797fc5b8252582713c3c911bdc118fdf519",
@@ -59,7 +60,7 @@ def adapt(name, source):
     return source
 
 
-def build(xyce, compiler, output, *, local_build=False):
+def build(xyce, compiler, output, *, local_build=False, target=()):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         root = Path(temp).resolve()
@@ -70,7 +71,7 @@ def build(xyce, compiler, output, *, local_build=False):
             (root / name).write_text(adapt(name, original.decode()))
         artifact = root / "bsimcmg_107.osdi"
         executable = verified_compiler(compiler, root)
-        subprocess.run([executable, "--target_cpu", "generic", "bsimcmg.va",
+        subprocess.run([executable, *target, "--target_cpu", "generic", "bsimcmg.va",
                         "-o", artifact], cwd=root, check=True)
         digest = compiled_digest(artifact, MODULE, local_build)
         artifact.replace(output)

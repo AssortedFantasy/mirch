@@ -1,4 +1,4 @@
-"""Build a verified module from local sources, then catch changes to it offline."""
+"""Install a verified or locally compiled module, then catch changes to it offline."""
 import argparse
 from hashlib import sha256
 import json
@@ -14,9 +14,15 @@ def main():
     parser.add_argument("exe", type=Path)
     parser.add_argument("kit", choices=("asap7", "sg13g2"))
     parser.add_argument("cache", type=Path)
-    parser.add_argument("sources", type=Path)
+    parser.add_argument("sources", type=Path, nargs="?")
+    parser.add_argument("--module", type=Path)
+    parser.add_argument("--module-sha256")
     parser.add_argument("--local-build", action="store_true", help="also recompile on verification")
     args = parser.parse_args()
+    if args.module and (args.local_build or args.sources):
+        parser.error("supply either --module or build sources")
+    if not args.module and (args.module_sha256 or not args.sources):
+        parser.error("supply --module FILE or build sources")
     with tempfile.TemporaryDirectory(prefix="process module µ ") as tmp:
         root = Path(tmp)
         dst = root/"design"
@@ -24,10 +30,15 @@ def main():
         pdk = program + ["pdk"]
         options = ["--cache", args.cache.resolve(), "--json"]
         make = pdk+["init", args.kit]
-        sources = ["--sources", args.sources.resolve()]
-        local = ["--local-build"] if args.local_build else []
-        build = ["--build-module"] + sources + local
-        replay = options + (local + sources if args.local_build else [])
+        if args.module:
+            pin = ["--module-sha256", args.module_sha256] if args.module_sha256 else []
+            build = ["--module", args.module.resolve()] + pin
+            replay = options + pin
+        else:
+            sources = ["--sources", args.sources.resolve()]
+            local = ["--local-build"] if args.local_build else []
+            build = ["--build-module"] + sources + local
+            replay = options + (local + sources if args.local_build else [])
         hint = subprocess.check_output(make+[root/"cards", "--cache", args.cache.resolve()],
                                        cwd=root, text=True)
         assert "--osdi PATH_TO_MATCHING_MODULE run" in hint
@@ -61,6 +72,11 @@ def main():
         failed = subprocess.run(verify, cwd=root, capture_output=True)
         expected = b"differs from the local build" if args.local_build else b"differs from the pinned"
         assert failed.returncode and expected in failed.stderr
+        if args.module:
+            # Neither a changed lockfile nor the project's own module supplies trust.
+            trial = subprocess.run(make+[root/"new", "--module", module]+replay, cwd=root, capture_output=True)
+            assert trial.returncode and b"checksum mismatch" in trial.stderr and not (root/"new").exists()
+            return
         broken = root/"broken"
         broken.mkdir()
         (broken/"openvaf.tgz").write_bytes(b"wrong compiler")

@@ -1,5 +1,6 @@
 """Offline entry, diagnostics and isolation from the host's working directory."""
 from collections import Counter
+from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
@@ -53,6 +54,18 @@ with tempfile.TemporaryDirectory(prefix="pdk µ ") as tmp:
     pdk("init", "gf180", "example", "--build-module", "--cache", root, error="BSIM4")
     pdk("init", "asap7", "example", "--sources", root, error="requires --build-module")
     pdk("init", "asap7", "example", "--local-build", error="requires --build-module")
+    pdk("init", "asap7", "example", "--build-module", "--module", "file", error="not allowed")
+    pdk("init", "asap7", "example", "--module-sha256", "0"*64, error="requires --module")
+    pdk("init", "asap7", "example", "--module-sha256", "oops", error="hexadecimal SHA-256")
+    pdk("init", "gf180", "example", "--module", "file", error="BSIM4")
+    pdk("verify", root, "--local-build", "--module-sha256", "0"*64, error="not allowed")
+    wrong = root/"wrong.osdi"
+    # ELF64 little-endian shared object for a different machine (RISC-V).
+    wrong.write_bytes(b"\x7fELF\x02\x01" + bytes(10) + b"\x03\x00\xf3\x00" + bytes(44))
+    pdk("init", "asap7", "example", "--module", wrong, error="checksum mismatch")
+    pdk("init", "asap7", "example", "--module", wrong, "--module-sha256",
+        sha256(wrong.read_bytes()).hexdigest(), error="Linux")
+    assert not (root/"example").exists()
     pdk("verify", root, "--sources", root, error="requires --local-build")
     pdk("cells", root, "--fet", error="unrecognized arguments")
     pdk("cells", root, "--fetch", "--verify", error="not allowed with argument")

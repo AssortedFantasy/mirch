@@ -20,7 +20,15 @@ BSIM_SOURCE = "eb5b5f9917059434906085f2e78ee2b9367d9a52971c1cc26cc9f13efceeb0a0"
 OSDI_HEADER = "7854f1653a951b175381efb6bee9af4998f21ef022c4aafcb1d3840a6035f838"
 ARCHIVE = "4567e391cbfb5b133a88106f412cb8c296074ed3d68e9a2e29469e064a91ac8f"
 OPENVAF = "360a7662833ba171966e84e936d4f0254815b5f9caf4ab3fde94789a0bf01a01"
-GENERIC_CMG = "e4f510cc290b127e0ee7b8ed2b55106bc74d163cceb729f7854d6ac623b7540b"
+# Rebuilt from the same pinned inputs by tools/osdi_arm64.py.
+ARM64_MODULES = {
+    "bsimcmg.osdi": "fa35ad51638a2f66dd19517b205e96d3332a746e57c8ea973cadac3b144c6070",
+    "bsimcmg_107.osdi": "d528db7a2dbe9c26f642be92cd6bec9bee27a4bed1a5cf98cc74bff6977e2c53",
+    "psp103.osdi": "2daf10a9f0cb1ad9bcaec8fe10e36ea273cf7a1018333f7b5a030726c880f0f5",
+}
+LINUX_ARM64 = platform.system() == "Linux" and platform.machine() in ("aarch64", "arm64")
+GENERIC_CMG = (ARM64_MODULES["bsimcmg.osdi"] if LINUX_ARM64 else
+               "e4f510cc290b127e0ee7b8ed2b55106bc74d163cceb729f7854d6ac623b7540b")
 RELEASE = "openvaf-r-v24.0.3mob-linux-x86_64"
 
 # Only the device translation units and their in-process host share this ABI.
@@ -65,6 +73,32 @@ def checked(path, digest):
     if sha256(data).hexdigest() != digest:
         raise ValueError(f"checksum mismatch for {path}. Expected SHA256 {digest}")
     return data
+
+
+def digest_arg(value):
+    # Pins can become compiler definitions. Never pass arbitrary strings to make.
+    if len(value) != 64 or any(c not in "0123456789abcdefABCDEF" for c in value):
+        raise argparse.ArgumentTypeError("expected a 64-digit hexadecimal SHA-256")
+    return value.lower()
+
+
+def native_module(path, digest):
+    data = checked(path, digest)
+    # Catch a trusted library for the wrong machine before rebuilding or loading.
+    machine = {"x86_64": 62, "aarch64": 183, "arm64": 183}.get(platform.machine())
+    if platform.system() != "Linux" or not machine:
+        raise ValueError("Precompiled module setup supports Linux x86-64 and ARM64.")
+    if (len(data) < 64 or data[:6] != b"\x7fELF\x02\x01" or
+            int.from_bytes(data[16:18], "little") != 3 or
+            int.from_bytes(data[18:20], "little") != machine):
+        raise ValueError(f"Expected a Linux {platform.machine()} shared library at {path}")
+    return data
+
+
+def require_compiler(alternative):
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        raise ValueError("The pinned OpenVAF compiler runs on Linux x86-64. "
+                         f"For Linux ARM64 use tools/osdi_arm64.py on x86-64, then {alternative}.")
 
 
 def bsim_sources(ng, work=None):
@@ -303,8 +337,8 @@ def local_module(kit):
 
 def install(args, kit, family):
     cmg = args.family != "bsim4"
-    if platform.system() != "Linux" or (cmg and platform.machine() != "x86_64"):
-        raise ValueError("This build targets GNU/Linux. The pinned CMG compiler requires x86-64.")
+    if platform.system() != "Linux":
+        raise ValueError("This build targets GNU/Linux.")
     tools = ["make", "g++", "cc", "ar"]
     missing = [tool for tool in tools if not shutil.which(tool)]
     if missing:
@@ -313,6 +347,10 @@ def install(args, kit, family):
     if offline_default and cmg and not args.osdi and not args.openvaf and not args.local_build:
         args.osdi = local_module(kit)
     args.sources = source_directory(args).resolve()
+    # Resolve missing explicit inputs before reporting a compiler mismatch,
+    # but never download a compiler we cannot execute.
+    if cmg and not args.osdi and (args.fetch or offline_default or (args.sources/"ngspice").is_dir()):
+        require_compiler("pass --osdi bsimcmg.osdi or select bsim4 alone")
     if args.fetch:
         fetch_inputs(args.sources, cmg, args.openvaf, args.osdi)
     ng = args.sources / "ngspice"
@@ -339,7 +377,7 @@ def install(args, kit, family):
             (work / "ng" / header).write_bytes(checked(ng/header, OSDI_HEADER))
             library = stage / "bsimcmg.osdi"
             if args.osdi:
-                library.write_bytes(checked(args.osdi, GENERIC_CMG))
+                library.write_bytes(native_module(args.osdi, args.cmg_sha256))
             else:
                 xyce = args.sources / "Xyce"
                 if not xyce.is_dir():
@@ -427,8 +465,11 @@ def install(args, kit, family):
             manifest["inputs_sha256"]["BSIM4"] = BSIM_SOURCE
         if cmg:
             manifest["inputs_sha256"]["OSDI header"] = OSDI_HEADER
-            manifest["xyce_commit"] = "a592a42ae7472151d1c8e3bca0ca62d27476f2f3"
-            manifest["openvaf_sha256"] = OPENVAF
+            if args.osdi_sha256:
+                manifest["cmg_build"] = "supplied"
+            else:
+                manifest["xyce_commit"] = "a592a42ae7472151d1c8e3bca0ca62d27476f2f3"
+                manifest["openvaf_sha256"] = OPENVAF
             if args.local_build:
                 manifest["cmg_build"] = "local"
         kit.mkdir(exist_ok=True)
@@ -454,6 +495,8 @@ def main():
     compiler_input = parser.add_mutually_exclusive_group()
     compiler_input.add_argument("--openvaf", type=Path, help="pinned compiler archive or executable")
     compiler_input.add_argument("--osdi", type=Path, help="pinned precompiled CMG 111.2.1 library")
+    parser.add_argument("--osdi-sha256", type=digest_arg, metavar="HASH",
+                        help="expected SHA-256 from a trusted builder for the supplied CMG 111 module")
     parser.add_argument("--local-build", action="store_true",
                         help="compile verified CMG inputs on this trusted host and pin the resulting bytes")
     parser.add_argument("-j","--jobs", type=int, default=min(4, os.cpu_count() or 1))
@@ -470,14 +513,19 @@ def main():
         parser.error("--openvaf, --osdi and --local-build require a build with CMG")
     if args.local_build and args.osdi:
         parser.error("--local-build requires compilation and excludes --osdi")
-    args.cmg_sha256 = GENERIC_CMG
+    if args.osdi_sha256 and not args.osdi:
+        parser.error("--osdi-sha256 requires --osdi FILE")
+    args.cmg_sha256 = args.osdi_sha256 or GENERIC_CMG
     if args.jobs < 1 or any("=" not in s or s.startswith("-") for s in args.overrides):
         parser.error("supply positive jobs and overrides in NAME=VALUE form")
     combined = args.family == "models"
     kit = KITS if combined else KITS / args.family
     family = "osdi" if args.family == "cmg" else args.family
     example = "buffer.cir" if combined else "inverter.cir"
-    if args.rebuild or not portable_ready(kit, family) or args.local_build or not prepared(KITS/"ng", family):
+    if args.osdi:
+        native_module(args.osdi, args.cmg_sha256)
+    if (args.rebuild or not portable_ready(kit, family) or args.local_build
+            or args.osdi_sha256 or not prepared(KITS/"ng", family)):
         install(args, kit, family)
     elif args.openvaf or args.osdi or args.sources or args.fetch:
         print(f"Using {kit}. Pass --rebuild to use the supplied build inputs.", file=sys.stderr)

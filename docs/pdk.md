@@ -519,6 +519,24 @@ For this 5 fF example the last edit reduces rising delay from 33.85 ps to
 a less ideal load, try [ASAP7 standard cells with extracted
 parasitics](../examples/asap7/README.md).
 
+On Linux ARM64 or x86-64, `--module FILE` can install an existing
+generic library instead of running the compiler. For example, after
+[preparing the ARM64 libraries](models.md#linux-arm64), run on ARM64
+
+```sh
+out/mirch pdk init asap7 out/fins --module out/arm64/bsimcmg_107.osdi --all-corners --fetch
+out/mirch pdk init sg13g2 out/ihp --module out/arm64/psp103.osdi --all-corners --fetch
+out/mirch pdk verify out/fins
+out/mirch --osdi out/fins/process.osdi run out/fins/inverter.mi process.section=ss
+```
+
+`init` checks the native format and the expected module digest for the
+selected process and architecture before copying the bytes. If using a
+different build, supply `--module-sha256 HASH` from a trusted builder to
+`init` and again to `verify` or `cells`. Mirch never takes that pin from
+the project's editable `process.json`. These commands check the bytes
+without loading the library. Only run a solver with code you trust.
+
 Use `sg13g2` in the same initialization command for the IHP low-voltage
 pair. Omit `--fetch` to stay offline after the first build. To use existing
 build inputs, pass `--sources DIR` containing `openvaf.tgz` and, for

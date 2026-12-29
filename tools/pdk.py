@@ -16,6 +16,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from bench.academic import convert
+from tools import models
 
 
 @dataclass(frozen=True)
@@ -192,19 +193,25 @@ def init(args):
     corner = args.corner if args.corner is not None else describe(args.kit)["corners"][0]
     if args.sources and not args.build_module:
         raise ValueError("--sources requires --build-module")
-    if args.build_module:
+    module = None
+    if args.build_module or args.module:
         from tools import pdk_module
-        pdk_module.digest(args.kit)  # Reject kits without an OSDI model before fetching.
+        pin = pdk_module.digest(args.kit)  # Reject non-OSDI kits before fetching.
+        if args.module:
+            module = models.native_module(args.module, args.module_sha256 or pin)
+        else:
+            models.require_compiler("pass --module FILE to pdk init")
     cache = source_cache(args.kit, args.cache)
     cards, lock = resolve(args.kit, corner, cache, args.fetch, all_corners=args.all_corners,
                           ngspice47=args.ngspice47)
     if args.build_module:
         module = pdk_module.build(args.kit, cache, args.sources, args.fetch, local_build=args.local_build)
+    if module is not None:
         lock["module_sha256"] = hashlib.sha256(module).hexdigest()
     dst.parent.mkdir(parents=True, exist_ok=True)
     # mkdir reserves the destination exclusively even if two initializers race.
     dst.mkdir()
-    if args.build_module:
+    if module is not None:
         with (dst/"process.osdi").open("xb") as output:
             output.write(module)
     design = example(KITS[args.kit], corner if args.all_corners else None)
@@ -223,6 +230,8 @@ def verify(args):
     name = lock.get("kit")
     if args.local_build and name not in ("asap7", "sg13g2"):
         raise ValueError("--local-build requires an ASAP7 or SG13G2 module")
+    if args.module_sha256 and name not in ("asap7", "sg13g2"):
+        raise ValueError("--module-sha256 requires an ASAP7 or SG13G2 module")
     if name == "local":
         if args.action == "cells":
             raise ValueError("pdk cells requires a pinned ASAP7 or SKY130 project")
@@ -241,7 +250,7 @@ def verify(args):
     cards, expected = resolve(name, lock.get("corner"), args.cache, all_corners=all_corners,
                               ngspice47=lock.get("compatibility") == "ngspice47")
     module = dst/"process.osdi"
-    if args.local_build or "module_sha256" in lock or module.exists() or module.is_symlink():
+    if args.local_build or args.module_sha256 or "module_sha256" in lock or module.exists() or module.is_symlink():
         from tools import pdk_module
         if args.local_build:
             # Never use a digest from process.json as a trust anchor. Recreate
@@ -250,7 +259,7 @@ def verify(args):
                                        fetch=False, local_build=True)
             expected["module_sha256"] = hashlib.sha256(rebuilt).hexdigest()
         else:
-            expected["module_sha256"] = pdk_module.digest(name)
+            expected["module_sha256"] = args.module_sha256 or pdk_module.digest(name)
         if hashlib.sha256(module.read_bytes()).hexdigest() != expected["module_sha256"]:
             kind = "local build of" if args.local_build else "pinned"
             raise ValueError(f"{module} differs from the {kind} {name} module")
@@ -280,8 +289,11 @@ def main():
     make.add_argument("--all-corners", action="store_true",
                       help="write every process corner as a named section in process.lib")
     make.add_argument("--fetch", action="store_true", help="allow downloading missing pinned files")
-    make.add_argument("--build-module", action="store_true",
-                      help="compile pinned ASAP7 or SG13G2 model to process.osdi with verified OpenVAF")
+    module = make.add_mutually_exclusive_group()
+    module.add_argument("--build-module", action="store_true",
+                        help="compile pinned ASAP7 or SG13G2 model to process.osdi with verified OpenVAF")
+    module.add_argument("--module", type=Path, metavar="FILE",
+                        help="copy a verified precompiled ASAP7 or SG13G2 module to process.osdi")
     check = commands.add_parser("verify", help="regenerate the library offline and compare", allow_abbrev=False)
     check.add_argument("directory", type=Path)
     cells = commands.add_parser("cells", help="list pins or build .mi cell libraries", allow_abbrev=False)
@@ -305,13 +317,20 @@ def main():
         sub.add_argument("--profile", type=Path, metavar="FILE",
                          help="local JSON process description, relative files resolved next to it")
     for sub in (make, check, cells):
-        sub.add_argument("--local-build", action="store_true",
-                         help="pin the compiled output on this trusted host. Verification recompiles offline")
+        trust = sub.add_mutually_exclusive_group()
+        trust.add_argument("--local-build", action="store_true",
+                           help="pin the compiled output on this trusted host. Verification recompiles offline")
+        trust.add_argument("--module-sha256", type=models.digest_arg, metavar="HASH",
+                           help="expected module SHA-256 from a trusted builder instead of the release pin")
         sub.add_argument("--sources", type=Path, metavar="DIR",
                          help="offline build inputs (openvaf.tgz and for ASAP7, Xyce/)")
     for sub in (listing, make, check, cells):
         sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     args, rest = parser.parse_known_args()
+    if args.action == "init" and args.module_sha256 and not args.module:
+        parser.error("--module-sha256 requires --module FILE")
+    if args.action == "init" and args.module and args.kit == "local":
+        parser.error("--module requires an ASAP7 or SG13G2 kit")
     if args.action == "init" and args.local_build and not args.build_module:
         parser.error("--local-build requires --build-module")
     if args.action in ("verify", "cells") and args.sources and not args.local_build:
@@ -366,14 +385,14 @@ def main():
             if args.kit == "local":
                 solver = str(args.mirch)
             words = [solver or "mirch"]
-            if args.build_module:
+            if args.build_module or args.module:
                 words.extend(["--osdi", str(args.directory/"process.osdi")])
             elif osdi:
                 words.extend(["--osdi", "PATH_TO_MATCHING_MODULE"])
             if not solver:
                 print(f"Use a build with {lock['engine']}.")
-            elif osdi and not args.build_module:
-                print(f"Supply a trusted {lock['engine']} module or prepare a new design with --build-module.")
+            elif osdi and not (args.build_module or args.module):
+                print(f"Supply a trusted {lock['engine']} module or prepare a new design with --module or --build-module.")
             print(shlex.join([*words, "run", str(args.directory/"inverter.mi")]))
 
 
