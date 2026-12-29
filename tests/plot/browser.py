@@ -120,6 +120,17 @@ def check_eye(page, mirch, folder):
     assert "2 s" in page.locator("#hover").text_content()
 
 
+def check_offsets(page, mirch, folder):
+    # Both absolute endpoints would otherwise get the same label at every tick.
+    source, html = folder/"offset.csv", folder/"offset.html"
+    source.write_text("time,v(high)\n1,1000\n1.0000000000000002,1000.000000000001\n")
+    subprocess.run([mirch, "plot", source, "-o", html], check=True, capture_output=True)
+    page.goto(html.as_uri())
+    heading = page.locator("section .head").text_content()
+    assert "relative to 1000 V" in heading and "relative to 1 s" in heading, heading
+    assert "1000.000000000001" in page.locator("#signals").text_content()
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("mirch", type=Path)
@@ -140,6 +151,7 @@ def main():
                                         color_scheme="dark", offline=True)
                 check(page, html, start)
                 check_eye(page, args.mirch.resolve(), Path(folder))
+                check_offsets(page, args.mirch.resolve(), Path(folder))
             finally:
                 browser.close()
 

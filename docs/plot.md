@@ -93,7 +93,9 @@ out/mirch plot divider.jsonl --axis temp --title 'Tap voltage vs temperature (°
 
 The HTML stores selected data as binary64. For dense curves each
 horizontal pixel keeps its first, last, lowest and highest samples
-in original order. Cursor lookups use the underlying samples.
+in original order. Cursor lookups use the underlying samples. On a narrow scale the
+panel heading identifies the reference subtracted from the axis labels.
+The readouts retain absolute values.
 Gaps mark unresolved measurements. A failed solve stops plot generation.
 Step curves sort by the selected coordinate and split repeated points
 into separate passes. Lines between samples are visual guides. A peak

@@ -48,7 +48,7 @@ nav .fill {margin-left:auto}
 main {display:grid;grid-template-columns:minmax(0,1fr) 318px;gap:16px;padding:16px 20px}
 section,aside {border:1px solid var(--rule)}
 section {margin-bottom:14px;overflow:hidden}
-.head {padding:14px 18px 0}
+.head {padding:14px 18px 0;flex-wrap:wrap}
 .head .unit {font:13px var(--mono)}
 .head small {margin-left:auto;font-family:var(--mono)}
 .chart {position:relative;touch-action:pan-y;cursor:crosshair;user-select:none}
@@ -194,6 +194,10 @@ function eng(v,unit="",precision=6){
  const num=Number((v/scale).toPrecision(precision));
  return (num+" "+"yzafpnµm kMGTPEZY"[power+8].trim()+unit).trim();
 }
+function spanText(a,b,unit){
+ const l=eng(a,unit),h=eng(b,unit);
+ return a!==b&&l===h?a+" – "+b+" "+unit:l+" – "+h;
+}
 function lower(x,v){
  let l=0,r=x.length;
  while(l<r){const m=Math.floor((l+r)/2); if(x[m]<v) l=m+1;else r=m}
@@ -205,7 +209,8 @@ function upper(x,v){
  return l;
 }
 const full=[first,last];
-let logarithmic=defaultLog && first>0;
+const logAvailable=first>0 && Math.log10(last)-Math.log10(first)>1e-7;
+let logarithmic=defaultLog && logAvailable;
 const parts=s=>eye?s.runs:[s];
 function mode(){
  if(eye){
@@ -217,10 +222,9 @@ function mode(){
   xlabel=model.axis[0];
   el("#info").textContent="";
  }
- for(const p of panels.values())p.axis.textContent=xlabel+(xunit?" ("+xunit+")":"")+" →";
  el("#fold").hidden=!model.eye;
  el("#fold").setAttribute("aria-pressed",eye);
- pins.fill(null);active=0;logarithmic=defaultLog&&first>0;reset();
+ pins.fill(null);active=0;logarithmic=defaultLog&&logAvailable;reset();
 }
 const X=x=>logarithmic?Math.log10(x):x;
 const original=x=>logarithmic?10**x:x;
@@ -330,16 +334,21 @@ function layout(p){
  p.empty=min===Infinity;
  if(p.empty){min=0;max=1}
  let pad=(max-min)*.08||Math.abs(min)*.08||1;
+ const reference=min;
  min-=pad;max+=pad;
- const yt=ticks(min,max,Math.max(3,(bottom-top)/49));
+ // Draw tiny excursions as offsets. Absolute ticks can all round to
+ // the same value or even the same coordinate near a stiff DC bias.
+ const base=Math.abs(min)>10000*(max-min)?reference:0;
+ p.name.textContent=p.kind+(base?" relative to "+base+" "+p.unit:"");
+ const yt=ticks(min-base,max-base,Math.max(3,(bottom-top)/49));
  ctx.font="12px "+css("mono");
- const labels=yt.map(v=>eng(v,p.unit,Math.min(15,Math.max(5,2+Math.ceil(Math.log10(Math.abs(v)/(max-min)))))));
+ const labels=yt.map(v=>eng(v,p.unit));
  const gutter=Math.min(w*.4,Math.max(76,...labels.map(v=>ctx.measureText(v).width+22)));
- return {p,ctx,w,dpr,top,bottom,right,visible,min,max,yt,labels,gutter};
+ return {p,ctx,w,dpr,top,bottom,right,visible,min,max,base,yt,labels,gutter};
 }
 // Use the same time-to-pixel mapping on every panel, including when
 // showing a nanovolt differential alongside an ampere-scale current.
-function chart({p,ctx,w,dpr,top,bottom,right,visible,min,max,yt,labels},left){
+function chart({p,ctx,w,dpr,top,bottom,right,visible,min,max,base,yt,labels},left){
  const px=v=>left+(X(v)-lo)/(hi-lo)*(right-left);
  const py=v=>bottom-(v-min)/(max-min)*(bottom-top);
  Object.assign(p,{left,right,top,bottom,px,py});
@@ -347,20 +356,24 @@ function chart({p,ctx,w,dpr,top,bottom,right,visible,min,max,yt,labels},left){
  ctx.fillStyle=ink;ctx.lineWidth=1;ctx.textBaseline="middle";ctx.textAlign="right";
  const line=(x,y,u,v,color)=>{ctx.strokeStyle=color;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(u,v);ctx.stroke()};
  yt.forEach((v,i)=>{
-  const y=py(v);
-  line(left,y,right,y,v===0?zero:grid);ctx.fillText(labels[i],left-10,y,left-12);
+  const y=bottom-(v-(min-base))/(max-min)*(bottom-top);
+  line(left,y,right,y,!base&&v===0?zero:grid);ctx.fillText(labels[i],left-10,y,left-12);
  });
  if(logarithmic && hi-lo>1 && hi-lo<12)
   for(let k=Math.floor(lo);k<=hi;k++)for(let b=2;b<=9;b++){
    const x=px(b*10**k);if(x>left&&x<right)line(x,top,x,bottom,minor);
   }
  ctx.textAlign="center";
- const xt=ticks(lo,hi,Math.max(2,(right-left)/100),logarithmic);
+ const offset=!logarithmic&&Math.abs(lo)>10000*(hi-lo)?lo:0;
+ p.axis.textContent=xlabel+(offset?" relative to "+offset+" "+xunit:xunit?" ("+xunit+")":"")+" →";
+ const xt=ticks(lo-offset,hi-offset,Math.max(2,(right-left)/100),logarithmic);
+ let used=0;
  for(const v of xt){
-  const x=left+(v-lo)/(hi-lo)*(right-left);
+  const x=left+(v-(lo-offset))/(hi-lo)*(right-left);
   line(x,top,x,bottom,grid);
-  const label=eng(original(v),xunit);
-  ctx.fillText(label,Math.min(w-ctx.measureText(label).width/2-5,x),bottom+19);
+  const label=eng(original(v),xunit,logarithmic?Math.max(6,Math.ceil(3-Math.log10(hi-lo))):6);
+  const radius=ctx.measureText(label).width/2,xtext=Math.min(w-radius-5,x);
+  if(xtext-radius>used){ctx.fillText(label,xtext,bottom+19);used=xtext+radius+6}
  }
  if(p.empty){ctx.fillText("No samples in view",(left+right)/2,(top+bottom)/2);return}
  ctx.save();ctx.beginPath();ctx.rect(left-1,top,right-left+2,bottom-top);ctx.clip();
@@ -418,7 +431,7 @@ function cursor(at=null){
  el("#b").setAttribute("aria-pressed",active===1);
  el("#delta").textContent=(a!==null&&b!==null)?"Δ "+eng(b-a,xunit,7):"";
  el("#clear").disabled=a===null&&b===null;
- el("#hover").textContent=at===null?xlabel+"  ·  "+eng(original(lo),xunit)+" – "+eng(original(hi),xunit):
+ el("#hover").textContent=at===null?xlabel+"  ·  "+spanText(original(lo),original(hi),xunit):
                            xlabel+"  "+eng(at,xunit,8);
  el("#legend").textContent=at!==null||a!==null||b!==null?
     (eye?"Range of nearest samples per window":"Nearest recorded samples"):"Sample range in view";
@@ -455,7 +468,7 @@ function cursor(at=null){
     const i=near(x,v);
     add(row,"strong",eng(y[i],p.unit,7));
     if(i>=0 && x[i]!==v) add(row,"span"," at "+eng(x[i],xunit,7));
-    if(i>=0)row.title=x[i]+" "+xunit+" · "+y[i]+" "+p.unit;
+    if(i>=0&&Number.isFinite(y[i]))row.title=x[i]+" "+xunit+" · "+y[i]+" "+p.unit;
     return i;
    }
    if(at!==null)read("·",at,s.color);
@@ -463,7 +476,7 @@ function cursor(at=null){
    const j=b===null?-1:read("B",b,"var(--b)");
    if(i>=0&&j>=0)add(reading,"div","Δ "+eng(y[j]-y[i],p.unit,7));
    if(a===null && b===null && at===null)
-    reading.textContent=Number.isFinite(s.low)?eng(s.low,p.unit)+" – "+eng(s.high,p.unit):"No samples";
+    reading.textContent=Number.isFinite(s.low)?spanText(s.low,s.high,p.unit):"No samples";
   }
  }
 }
@@ -471,7 +484,7 @@ function redraw(){
  const darkMode=document.documentElement.classList.contains("dark");
  el("#theme").textContent=darkMode?"Light":"Dark";
  el("#log").setAttribute("aria-pressed",logarithmic);
- el("#log").hidden=first<=0||last===first;
+ el("#log").hidden=eye||!logAvailable;
  for(const s of traces){
   s.color=(darkMode?dark:light)[s.order%light.length];
   s.box.checked=s.on;
@@ -535,7 +548,8 @@ for(const p of panels.values()){
  p.section=add(el("#plots"),"section");
  const title=add(p.section,"div","","head");
  const kind=units[p.unit]||"Signal";
- add(title,"h2",kind);
+ p.kind=kind;
+ p.name=add(title,"h2",kind);
 
  p.axis=add(title,"small");
  p.node=add(p.section,"div","","chart");
