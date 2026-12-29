@@ -1770,10 +1770,13 @@ public:
                 probe_error=observations.defect(f,past,readings,alternating);
             }
             bool probe_limited=probe_error>error;
-            // Trap can preserve a two-step current oscillation all the
-            // way to a one-tick rejection. With at most two quarter cuts
-            // left, use the usual damped restart for a probe-only failure.
-            bool ringing_probe=alternating && f.h<=16*tick && error<=1;
+            // Trap can also settle into accepting alternating currents
+            // at a tiny, constant h, long before the last tick. Screen
+            // for a step whose normalized cubic term is below epsilon
+            // on the allowed interval, or at most two quarter cuts from
+            // exhaustion. Only propose a retry. Test the new step in full.
+            bool ringing_probe=alternating && error<=1 &&
+                f.h<=std::max(16*tick,std::cbrt(eps)*std::min(span,step_limit));
             error=std::max(error,probe_error);
             if (!std::isfinite(error)) throw Error("E_STEP","Nonfinite projected charge defect.");
             if (profile) {

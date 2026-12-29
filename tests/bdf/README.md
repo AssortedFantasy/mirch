@@ -119,13 +119,28 @@ source slope changes still require their own right limits. JSON
 
 If only the measured current fails and the worst signal repeats on
 alternate samples, trap can use the same damped recovery within 16
-clock ticks of the last accepted time. This leaves room for two
-quarter-step cuts. In the [100 fs wordline case](../bdf_quality/fast_write.cir)
+clock ticks of the last accepted time or when the cube of the step
+relative to the allowed interval falls below machine epsilon. The
+interval is the smaller of the step cap and the time to the next edge.
+In the [100 fs wordline case](../bdf_quality/fast_write.cir)
 the conduction current alternated by 41 pA down to one tick on
 `7cf6229`. With one restart, trap resolves the disturbance to −0.74862 V
 and the return to −1.2 V. The signed supply charge is −42.8004 fC.
 ngspice 47 Gear at relative tolerance 1e−5 and a 31.25 fs step ceiling
 gave −0.748615 V and −42.8005 fC.
+
+The [delayed write](../bdf_quality/delayed_write.cir) showed why a
+clock check alone misses some stalls. On `8cb4246`, trap settled on
+17,259 ticks per step near 20.949 ns. Even 250,000 steps failed to
+reach the end at 22.06 ns. A checked restart completed the solve in
+20,941 steps with −267.718 fC of signed supply charge. Gear gave
+−267.719 fC at both 62.5 and 31.25 fs. A square-root threshold for
+the step ratio left 5 of 96 neighboring cases over budget. With the
+cubic test all 96 finished. Vary the second access time across
+5, 20, 20.137 and 39 ns, the step cap across 1, 5, 10 and 25 ps, and
+both bitline resistances together across 10, 100 and 300 Ω. Repeat
+with the bitline sources exchanged. The largest relative supply
+charge difference between trap and BDF was 1.5 ppm in this sweep.
 
 A current ramp through a winding can move an entire floating BSIM4
 circuit. When all four pins of each transistor share an island connected

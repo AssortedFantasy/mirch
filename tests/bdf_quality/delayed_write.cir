@@ -1,0 +1,27 @@
+* Hold the first bit until 20 ns, then overwrite through a 5 ps wordline edge
+Vdd d 0 1.5
+Vwl w 0 pwl(0 0 500p 0 505p 1.5 1500p 1.5 1505p 0
++ 20000p 0 20005p 1.5 21505p 1.5 21510p 0)
+Vbl bl 0 pwl(0 1.5 440p 1.5 470p 0 1750p 0 1800p 1.5
++ 19940p 1.5 19970p 1.5 21590p 1.5 21640p 1.5)
+Vbr blr 0 pwl(0 1.5 440p 1.5 470p 1.5 1750p 1.5 1800p 1.5
++ 19940p 1.5 19970p 0 21590p 0 21640p 1.5)
+Rbl bl b 100
+Rbr blr br 100
+Cbl b 0 2f
+Cbr br 0 2f
+Mpl q qb d d p w=2u l=180n nrd=1 nrs=1 ad=450f as=450f pd=10u ps=10u
+Mpr qb q d d p w=2u l=180n nrd=1 nrs=1 ad=450f as=450f pd=10u ps=10u
+Mnl q qb 0 0 n w=1u l=180n nrd=1 nrs=1 ad=450f as=450f pd=10u ps=10u
+Mnr qb q 0 0 n w=1u l=180n nrd=1 nrs=1 ad=450f as=450f pd=10u ps=10u
+Mal b w q 0 n w=0.6u l=180n nrd=1 nrs=1 ad=450f as=450f pd=10u ps=10u
+Mar br w qb 0 n w=0.6u l=180n nrd=1 nrs=1 ad=450f as=450f pd=10u ps=10u
+C1 q 0 5f
+C2 qb 0 5f
+.model n nmos (level=54 version=4.8.3 vth0=.35 u0=.05 rgatemod=3 rbodymod=2 rdsmod=0 rsh=1 rshg=7)
+.model p pmos (level=54 version=4.8.3 vth0=-.35 u0=.02 rgatemod=3 rbodymod=2 rdsmod=0 rsh=1 rshg=7)
+.tran to=22060p maxstep=10p maxsteps=80000
+.measure before v(q,qb) at=19850p
+.measure after v(q,qb) at=22050p
+.measure supply i(Vdd) integral
+.measure during v(q,qb) at=20950p
