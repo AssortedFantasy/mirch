@@ -406,16 +406,22 @@ Rd vdd out 1k
     check(data, "off", 5, 1e-9)
     check(data, "on", 2.75, 1e-8)
 
-    # Continuous clipping changes slope without changing the limit.
-    smooth = run("""B1 a 0 V={limit(time/1n,.1,.8)}
+    # The matched load must reproduce the launch one flight later, even
+    # when recovering the capacitor current requires one-sided slopes.
+    clipped = """B1 a 0 V={limit(time/1n,.1,.8)}
 T1 a 0 b 0 z0=50 td=1n
 Rl b 0 50
 .tran to=2n
+.measure launch v(a) at=.5n
 .measure mid v(b) at=1.5n
 .measure high v(b) at=2n
-""")
-    check(smooth, "mid", .5)
-    check(smooth, "high", .8)
+"""
+    loaded = run("C1 a 0 1p\n" + clipped + ".measure drive i(B1) at=.5n\n", options=("--generic",))
+    check(loaded, "drive", -(.5/50 + 1e-12/1e-9))
+    for smooth in (run(clipped), loaded):
+        check(smooth, "launch", .5)
+        check(smooth, "mid", .5)
+        check(smooth, "high", .8)
 
     # An explicit comparison can be located but the two resulting
     # branches in this feedback loop have no consistent state.

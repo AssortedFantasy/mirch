@@ -94,7 +94,7 @@ class BehaviorEvents {
 public:
     // A latched surface needs per-trajectory state, never shared
     // across parameter cases, parallel instances or rejected steps.
-    static bool latched(const Circuit&, bool knots = false);
+    static bool latched(const Circuit&, bool knots);
     void start(const Circuit&, const Vec&, bool knots);
     bool empty() const { return monitors.empty(); }
     // A retry can expand a clipped probe, never past the original span.

@@ -298,7 +298,9 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
     bool centered = !delayed && center_voltages(input,lifted);
     const Circuit& original = lifted ? *lifted : input;
     std::optional<Switches> switches;
-    if (has_switches(original) || (delayed && BehaviorEvents::latched(original)))
+    // Line history and the integrator must update the same circuit, even
+    // when a continuous slope change is the only guard needing a latch.
+    if (has_switches(original) || (delayed && BehaviorEvents::latched(original,true)))
         switches.emplace(original,delayed);
     const Circuit& c = switches ? switches->network : original;
     if (!switches && !generic && !delayed && !flags.tracing() && flags.strategy == Strategy::Auto) {
