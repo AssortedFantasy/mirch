@@ -85,8 +85,10 @@ assumed.
 The certificate treats binary64 deck values and tolerances as exact.
 Only cotree currents from the numerical solver are used. Forest currents
 are determined by exact KCL from the leaves back to fixed rails. The C++
-checker encloses those sums and every penalty by outward rounding in
-extended precision. It rejects unsupported arithmetic and nonfinite ranges.
+checker rounds outward after each operation. It prefers extended precision.
+On binary64-only targets the enclosure can be wider. The checker requires
+IEEE round-to-nearest arithmetic with gradual underflow and rejects
+nonfinite ranges.
 The separate verifier reads `--inspect` and the proposed certificate,
 reconstructs the currents with Python fractions, and checks all six
 inequalities exactly. It shares the parser but no linear solves or
