@@ -1317,6 +1317,8 @@ void attempt(const Problem& p, Vec& x, Stats& stats, History& last_unshunted,
     }
 }
 
+bool relax_bias(const Problem&, const Vec&, Vec&, Stats&, History&, int trials = 128);
+
 void continuation(const Problem& p, Vec& x, Stats& stats, History& last_unshunted) {
     if (p.contact_seed(x)) {
         try {
@@ -1341,6 +1343,11 @@ void continuation(const Problem& p, Vec& x, Stats& stats, History& last_unshunte
             attempt(p,trial,stats,last_unshunted,to ? "shunt" : "unshunted",to);
         } catch (const Error& e) {
             if (!retryable(e) || ++splits > 8) throw;
+            // A static shunt can pin regenerative feedback to a branch
+            // ending at a fold. Try two releases from a moving anchor
+            // before repeatedly subdividing that same interval.
+            if (splits == 1 && !p.given && !p.mos.empty() &&
+                relax_bias(p,p.seed,x,stats,last_unshunted,8)) return;
             if (to == 0) {
                 pending.push_back(from/2);
             } else {
@@ -1568,13 +1575,14 @@ constexpr int trial_iterations = 20;
 // longer exists. Try implicit relaxation toward a new bias with diagonal
 // damping G*(x - anchor). Move the anchor only after a successful solve.
 // This is a numerical homotopy, never a model of the switching dynamics.
-bool relax_bias(const Problem& p, const Vec& previous, Vec& x, Stats& stats, History& history) {
+bool relax_bias(const Problem& p, const Vec& previous, Vec& x, Stats& stats, History& history,
+                int trials) {
     Problem guided = p;
     Vec anchor = previous;
     guided.anchor = &anchor;
     double g = 1e-3, last = infinity;
     int accepted = 0;
-    for (int i=0; i<128; ++i) {
+    for (int i=0; i<trials; ++i) {
         Vec trial = anchor;
         try {
             attempt(guided,trial,stats,history,"anchor",g,false,trial_iterations);

@@ -638,3 +638,31 @@ Only private contacts on a single device can pair. Its actual intrinsic
 KCL residual must also stay within 10 aA. The test clamps one end of
 each pair at ±2 µV from the solution and requires a current sign reversal
 while the other end remains free.
+
+## When a temporary shunt stops helping
+
+A cross-coupled level shifter can lose the equilibrium followed by a
+decreasing shunt. Subdividing the same interval eight times still failed
+on a CMG 111 example with a 560 mV input and 700 mV supply. After the
+first failed interval, try up to eight moving-anchor steps from the
+ordinary initial guess. Every fourth successful step tries the original
+unshunted equations. If neither release works, continue subdivision from
+the previous static solution. The relaxation can add work on difficult
+MOS circuits where it does not help.
+
+```sh
+python3 tests/dc/contacts.py out/mirch --osdi "$OSDI" --feedback-grid
+```
+
+The optional grid spans two synthetic transistor models, four input
+voltages, one to six parallel pull-downs, three temperatures, four
+reference offsets and both polarities. At `0d0c0a0` 82 of 768 cases
+failed, all CMG 111. With local reference initialization and this retry
+all 768 solved. Exchanging the two inputs exchanges the outputs. From
+500 to 700 mV each selected output also came within 10 mV of its rail.
+
+At 380 mV the output polarity is ambiguous. With three parallel BSIM4
+pull-downs at −40 °C, opposite `.nodeset` hints give 700 mV and 174.5 mV
+on the same output. Even changing an initial guess can change the root.
+Use [prebias](../prebias/README.md) or a transient to investigate which
+state a specific startup selects.

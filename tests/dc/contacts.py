@@ -1,6 +1,7 @@
 """Optional BSIM4 and CMG 111 contact checks. See tests/dc/README.md."""
 
 import argparse
+from itertools import product
 import json
 import math
 from pathlib import Path
@@ -92,7 +93,7 @@ def board(command, fixture, source, wire, drop, resistance, extra):
     return data
 
 
-def translated(command, cards, geometry):
+def translated(command, cards, geometry, full):
     # Two switches on isolated rails, coupled by a capacitor. A change
     # in the common reference cannot alter the DC selection or send
     # current into either reference. Reverse one reference orientation.
@@ -115,23 +116,57 @@ def translated(command, cards, geometry):
         assert abs(value - origin["y"+k]) < 1e-9, shifted
         assert abs(shifted["r"+k]) < 1e-15, shifted
 
+    # Static shunts can keep a level shifter near a disappearing
+    # equilibrium. Compare both polarities and repeat on shifted rails.
+    def level(drive, temp, fingers, reverse, offset):
+        lines = [cards, f".temp {temp}", f"Vref lo 0 {offset}", "Vdd hi lo .7",
+                 f"Vd d lo {drive if reverse else 0}", f"Vdb db lo {0 if reverse else drive}",
+                 f"Mp0 q qb hi hi mp {geometry}", f"Mp1 qb q hi hi mp {geometry}"]
+        for i in range(fingers):
+            lines.extend([f"Mn{i} q d lo lo mn {geometry}", f"Mb{i} qb db lo lo mn {geometry}"])
+        return "\n".join([*lines, ".op", ".measure a v(q,lo)", ".measure b v(qb,lo)",
+                          ".measure ref i(Vref)", ""])
+
+    settings = product([.38, .5, .56, .7], [-40, 27, 125], [1, 2, 3, 6]) if full else [(.56, 27, 3)]
+    for drive, temp, count in settings:
+        reference = None
+        for offset, reverse in product([0, 12, 48, -48] if full else [0, 48], (False, True)):
+            data = run(command, level(drive, temp, count, reverse, offset))
+            high, low = (data["b"], data["a"]) if reverse else (data["a"], data["b"])
+            if drive >= .5:
+                assert high > .69 and abs(low) < .01, data
+            if reference is None:
+                reference = high, low
+            assert max(abs(high-reference[0]), abs(low-reference[1])) < 1e-8, (reference, data)
+            assert abs(data["ref"]) < 1e-15, data
+
+    # At 380 mV there need not be a unique operating point. Check that
+    # an explicit choice of branch still survives the unassisted solve.
+    if "level=54" in cards:
+        weak = level(.38, -40, 3, False, 0)
+        up = run(command, weak + ".nodeset v(q)=.7 v(qb)=0\n")
+        down = run(command, weak + ".nodeset v(q)=0 v(qb)=.7\n")
+        assert up["a"] > .69 and up["b"] < .01, up
+        assert down["a"] < .2 and down["b"] > .69, down
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
     parser.add_argument("--osdi", help="also check the trusted BSIM-CMG 111 module")
+    parser.add_argument("--feedback-grid", action="store_true", help="exercise the full level shifter study")
     args = parser.parse_args()
     check([args.binary], """M1 a g 0 0 mn w=1u l=180n
 .model mn nmos (level=54 vth0=0.45 u0=0.05)
 """)
     translated([args.binary], """.model mn nmos level=54 vth0=.3 u0=.05
-.model mp pmos level=54 vth0=-.3 u0=.02""", "w=1u l=180n")
+.model mp pmos level=54 vth0=-.3 u0=.02""", "w=1u l=180n", args.feedback_grid)
     package = board([args.binary], "04_package_pdn_prbs/repro_series_rail.cir",
                     "Vvrm", "Rpkg_vdd", "vdd_src,vdd_die", 0.1, "i(Rpkg_vss)")
     assert math.isclose(package["check"], package["feed"], rel_tol=1e-8), package
     if args.osdi:
         translated([args.binary, "--osdi", args.osdi], """.model mn nmos level=111 rdsmod=2
-.model mp pmos level=111 rdsmod=2""", "nfin=2 l=30n")
+.model mp pmos level=111 rdsmod=2""", "nfin=2 l=30n", args.feedback_grid)
         fabric = board([args.binary, "--osdi", args.osdi],
                        "05_mixed_rc_fabric/fabric_coupled.cir", "Vfin", "Rfg0",
                        "vdd_f0,vdd_f", 0.5, "v(l2_m3)")
