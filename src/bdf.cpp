@@ -425,6 +425,9 @@ class BDF {
     sine::Steps sine_steps;
     Vec breaks;
     vector<int> dynamic;
+#ifdef MIRCH_BSIM4
+    vector<std::pair<int,int>> bsim_contacts;
+#endif
     vector<Ringing> windings;
     vector<const Device*> coils;
     bool trap = c.opt.method==TranMethod::Trap;
@@ -1098,8 +1101,8 @@ class BDF {
         }
         {
             // Extrapolate nonlinear Q independently of x, including
-            // fixed storage. Bound the entire projected response.
-            // Cancel the local-error factor applied at return below.
+            // fixed storage. Keep the full projected response at every
+            // public node by cancelling the local factor at return.
             for (int i=0; i<c.size(); ++i) {
                 rhs[i] = sys.q[i] - past[0].q[i];
                 if (!charge_correction.empty()) rhs[i]+=charge_correction[i];
@@ -1126,6 +1129,21 @@ class BDF {
                 for (auto [i,j,v] : sys.df) dense[i] += v*rhs[j];
                 corners.project_voltage_error(past[0].t+f.h,x,sys,rhs,dense,stats);
             }
+#ifdef MIRCH_BSIM4
+            // For smooth Q the predictor misses by h*r[k] times
+            // the BDF derivative error. Projecting alpha times this
+            // difference through the Newton matrix therefore gives
+            // alpha*h*r[k] times the local endpoint error. Use that
+            // scale only for private BSIM4 contacts at full order.
+            // Omit the extra +1 in 1/local for stiff modes and cap
+            // the extrapolation span at its uniform-grid value when
+            // shrinking. The state test above still covers each node.
+            if (f.k==5 && !bsim_contacts.empty()) {
+                double scale=1/(f.alpha*f.h*std::min(f.r[f.k],f.k+1.));
+                for (auto [start,count] : bsim_contacts)
+                    for (int i=start; i<start+count; ++i) rhs[i]*=scale;
+            }
+#endif
             for (int i : dynamic) {
                 double limit = allowance(i);
                 double response = std::abs(rhs[i])/(limit*f.local);
@@ -1407,6 +1425,9 @@ public:
             if (d.kind==Kind::G || d.kind==Kind::E || d.control>=0) controlled=true;
             if (!corners.supported() && d.source.wave==Wave::Sin) project_sine=true;
             prepare_limits(d);
+#ifdef MIRCH_BSIM4
+            if (d.bsim_count) bsim_contacts.emplace_back(d.bsim_start,d.bsim_count);
+#endif
 #ifdef MIRCH_OSDI
             if (d.model.level==107 && d.osdi_count==4) {
                 if (cmg_contact.empty()) cmg_contact.resize(c.nodes);

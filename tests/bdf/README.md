@@ -482,6 +482,32 @@ largest differences from refined ngspice Gear were 3.71 fs for carry,
 simulators share the same compact model. Watch the rejection cost on
 rough signals where a smooth fifth-order estimate can be optimistic.
 
+### Projecting private BSIM4 contacts
+
+A near-ground contact can set the step even when all external voltages
+are well resolved. At order five estimate the local effect of its charge
+defect. For a degree-six Q(t) with exact history, extrapolation misses by
+the BDF derivative error times the distance to the oldest predictor
+point. The projected defect applies the Newton inverse to α times that
+miss. Divide the private response by α times the distance, capping the
+distance at 6h when the history spans longer. This omits the additional
+one in the nonstiff state divisor, since a stiff mode can attenuate
+the endpoint correction to Q. It is a leading-order estimate. At channel
+reversals and other nonsmooth points the ratio can be wrong.
+
+Keep the full projected response on external nodes, lower orders and
+trap. Every node still participates in the state test, and measured
+currents, regenerative gates and Newton balance retain their own tests.
+
+Run `python3 models/bsim4/portable.py out/mirch-models` after `make models`.
+It adds gate, body and diffusion contacts to the synthetic inverter.
+Capacitive feedthrough should lift the lightly loaded output above 1.2 V
+on the input rise and pull it below zero on the input fall. With a 20 ps
+step ceiling, BDF took 933 accepted steps versus 1,164 on `f2f8c27`.
+Compared with trap at ten times tighter tolerances, both half-rail times
+differed by less than 0.02 fs, both peaks by less than 1 µV and supply
+charge by less than 0.05 aC. Both runs share the transistor equations.
+
 ### Predicting quiet devices
 
 The [compact predictor](../transient/README.md#predicting-quiet-compact-devices)

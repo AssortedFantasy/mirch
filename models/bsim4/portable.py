@@ -49,6 +49,26 @@ def check(solver, cwd):
     assert result["gate"]["value"] < -1e-15 and abs(result["closed"]["value"]) < 1e-18, result
     assert abs(sum(result[k]["value"] for k in ("closed", "d", "s", "b"))) < 1e-18, result
 
+    # Gate feedthrough kicks the lightly loaded output beyond both
+    # rails. Check those peaks as well as the two switching delays.
+    inverter = (HERE/"inverter.cir").read_text()
+    inverter = inverter.replace("l=180n", "l=180n nrd=1 nrs=1").replace(
+        "level=54", "level=54 version=4.8.3 rgatemod=3 rbodymod=1 rdsmod=1 rsh=25 rshg=7")
+    inverter = inverter.replace("maxstep=1p", "maxstep=20p")
+    trial = ask(inverter.replace(".tran ", ".tran method=bdf maxsteps=1100 "))
+    fine = ask(inverter.replace(".tran ", ".tran method=trap ").replace(
+        "rtol=1e-5 atol=1e-8", "rtol=1e-6 atol=1e-9"))
+    assert trial["stats"]["peak_order"] == 5, trial
+    result = trial["results"]
+    assert 500e-12 < result["fall_time"]["value"] < 1e-9, result
+    assert 2.05e-9 < result["rise_time"]["value"] < 2.5e-9, result
+    assert result["peak"]["value"] > 1.2 and result["trough"]["value"] < 0, result
+    assert result["charge"]["value"] < 0, result
+    for name, budget in (("fall_time", .2e-15), ("rise_time", .2e-15), ("charge", .15e-18),
+                         ("peak", 10e-6), ("trough", 10e-6)):
+        a, b = result[name]["value"], fine["results"][name]["value"]
+        assert abs(a-b) < budget, (name, a, b, budget)
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="BSIM4 portability µ ") as tmp:
