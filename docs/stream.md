@@ -209,15 +209,28 @@ export MIRCH_ROOT="$PWD"
 export PYTHONPATH="$MIRCH_ROOT/python${PYTHONPATH:+:$PYTHONPATH}"
 ```
 
-Alternatively, run `python3 -m pip install .` in an active virtual
-environment instead of setting `PYTHONPATH`. The local `mirch-client`
-distribution installs the Python module only. `mirch.find_mirch()` and
-`study()` use the first available executable in this order.
+Alternatively, install the Python client and its `mirch` command in an
+active virtual environment. From the same checkout, replace the
+`PYTHONPATH` step with
+
+```sh
+python3 -m pip install -e .
+mirch --version
+mirch run examples/cell/chain.cir
+```
+
+The command launches the separately built simulator. An editable install
+finds `out/mirch` in the checkout. For `python3 -m pip install .` or to
+pin another build, set `export MIRCH_BIN="$MIRCH_ROOT/out/mirch"`.
+For short repeated runs, use a stream to pay Python startup only once
+or invoke `out/mirch` directly to skip it.
+
+The command, `mirch.find_mirch()` and `study()` try the following in order.
 
 1. An explicit `mirch=path` or the `MIRCH_BIN` environment variable. A bad
    path raises an error so the wrong build cannot silently take its place.
 2. `out/mirch` in the checkout containing the Python package.
-3. `mirch` on your `PATH`.
+3. `mirch` on your `PATH`, skipping Python launchers from this package.
 
 Use trusted paths. The client does not search the deck's directory.
 The [study runner](../tools/study.md) uses the same search unless you

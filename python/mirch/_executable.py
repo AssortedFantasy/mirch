@@ -1,7 +1,18 @@
 """Locate the solver independently of the input deck's directory."""
-from os import X_OK, access, environ
+from os import X_OK, access, environ, get_exec_path
 from pathlib import Path
-from shutil import which
+
+
+def _engine(path: Path) -> bool:
+    if not path.is_file() or not access(path, X_OK):
+        return False
+    # pip and uv put their own console script first on PATH. Skip any
+    # such wrappers, even through symlinks or multiple active environments.
+    try:
+        with path.open("rb") as file:
+            return not (file.read(2) == b"#!" and b"mirch._cli" in file.read(4096))
+    except OSError:
+        return True  # An execute-only native binary is still usable.
 
 
 def find_mirch(mirch: str | Path | None = None) -> Path:
@@ -13,17 +24,17 @@ def find_mirch(mirch: str | Path | None = None) -> Path:
     if mirch is not None or environ.get("MIRCH_BIN"):
         source = "mirch=" if mirch is not None else "MIRCH_BIN"
         path = Path(mirch if mirch is not None else environ["MIRCH_BIN"]).expanduser().absolute()
-        if not path.is_file() or not access(path, X_OK):
-            raise FileNotFoundError(f"{source} must point to an executable file, received {path}")
+        if not _engine(path):
+            raise FileNotFoundError(f"{source} must point to the simulator executable, received {path}")
         return path
 
     # Never look next to a deck or in an arbitrary working directory.
     package = Path(__file__).resolve().parent
     local = package.parents[1] / "out/mirch"
-    if package.parent.name == "python" and local.is_file() and access(local, X_OK):
+    if package.parent.name == "python" and _engine(local):
         return local
-    found = which("mirch")
-    if found:
-        return Path(found).absolute()
-    raise FileNotFoundError("Mirch executable missing. Run make in the Mirch checkout, "
-                            "set MIRCH_BIN, add mirch to PATH or pass mirch=path.")
+    for directory in get_exec_path():
+        if directory and _engine(candidate := Path(directory) / "mirch"):
+            return candidate.absolute()
+    raise FileNotFoundError("Mirch executable missing. Run make in the Mirch checkout, then "
+                            'export MIRCH_BIN="$PWD/out/mirch" or put the native executable on PATH.')

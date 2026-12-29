@@ -1,8 +1,10 @@
 """Run a designer's Python study from outside the simulator checkout."""
 import itertools
+import json
 import math
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -57,6 +59,36 @@ experiment forced {
                 Path("repo/out").mkdir(parents=True)
                 Path("repo/out/mirch").symlink_to(MIRCH)
                 self.assertEqual(find_mirch(), Path("repo/out/mirch").absolute())
+
+    def test_console(self):
+        from mirch import _executable
+        wrapper = Path("virtual env/mirch").absolute()
+        wrapper.parent.mkdir()
+        wrapper.write_text(f"#!{sys.executable}\nfrom mirch._cli import main\nraise SystemExit(main())\n")
+        wrapper.chmod(0o755)
+        with patch.object(_executable, "__file__", "site-packages/mirch/_executable.py"), \
+                patch.dict(os.environ, MIRCH_BIN="", PATH=str(wrapper.parent)):
+            with self.assertRaisesRegex(FileNotFoundError, "MIRCH_BIN"):
+                find_mirch()
+            Path("mirch").symlink_to(MIRCH)
+            os.environ["PATH"] += os.pathsep + str(Path.cwd())
+            self.assertEqual(find_mirch(), Path("mirch").absolute())
+
+        def launch(engine, *args):
+            return subprocess.run([sys.executable, wrapper, *args], capture_output=True, text=True,
+                                  input="V1 n 0 1\nR1 n 0 1k\n.op\n", timeout=5,
+                                  env=dict(os.environ, PYTHONPATH=str(ROOT / "python"), MIRCH_BIN=str(engine)))
+        run = launch(MIRCH, "-", "--ask", "i(R1)")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout)["results"]["i(R1)"]["value"], .001)
+        self.assertEqual(launch(MIRCH, "--oops").returncode, 2)
+        missing = launch(wrapper, "--version")
+        self.assertEqual(missing.returncode, 127)
+        self.assertFalse(missing.stdout)
+        self.assertIn("MIRCH_BIN", missing.stderr)
+        self.assertNotIn("Traceback", missing.stderr)
+        wrapper.write_text("from mirch._cli import main\nraise SystemExit(main())\n")
+        self.assertEqual(launch(wrapper, "--version").returncode, 127)
 
     def test_outcomes(self):
         with study(self.deck, mirch=MIRCH, experiment="attached", record=True) as base:

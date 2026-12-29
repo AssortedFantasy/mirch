@@ -10,6 +10,9 @@ requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 
+[project.scripts]
+mirch = "mirch._cli:main"
+
 [tool.setuptools]
 packages = ["mirch"]
 package-dir = {"" = "python"}
