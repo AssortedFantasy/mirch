@@ -45,7 +45,8 @@ Design bind_program(Program& program, const Overrides& set, const vector<string>
         auto owner = target.substr(0, dot);
         const bool harmonic = field == "freq" || field == "freq2" || field == "harmonics" ||
                               field == "harmonics2" || field == "samples" || field == "rtol";
-        const bool timing = field == "rtol" || field == "atol" || field == "maxstep" || field == "method";
+        const bool timing = field == "rtol" || field == "atol" || field == "maxstep" ||
+                            field == "maxsteps" || field == "method";
         if (!analysis || (owner != analysis->name && owner != analysis->expr.text) ||
             !(field == "temperature" || (timing && analysis->expr.text == "tran") ||
               (harmonic && analysis->expr.text == "hb") ||

@@ -208,12 +208,17 @@ def test_controls(binary):
     with Sequence(binary, "--generic") as seq:
         seq.check("adaptive", "tran.atol=1n", "tran.rtol=2e-6", "tran.maxstep=10n", action="read")
         seq.check("adaptive", "C1.c=1n", "Tran.MAXstep=2n", frozen=True, action="patch")
+        failed = seq.check("adaptive", "TrAn.MaxSteps=2", frozen=True, error=True)
+        assert failed["error"]["code"] == "E_STEPS", failed
         seq.check("adaptive", frozen=True, action="patch")
         seq.check("adaptive", "dt=5n", "tran.maxstep=100n", action="rebind")
         seq.check("adaptive", "dt=5n", "tran.RTOL=1e-5", action="patch")
         seq.check("adaptive", "dt=5n", action="patch")
         seq.check("adaptive", "tran.rtol=1e-4", "TrAn.RToL=1e-5", error=True)
         seq.check("adaptive", "tran.maxstep=0", frozen=True, error=True)
+        for bad in ("0", "-1", "2.5", "2147483648"):
+            row = seq.check("adaptive", f"tran.maxsteps={bad}", frozen=True, error=True)
+            assert row["error"]["code"] == "E_RANGE", row
         seq.check("adaptive", "tran.atol=-1n", frozen=True, error=True)
         seq.check("adaptive", "tran.stop=200n", error=True)
         seq.check("adaptive")
@@ -222,11 +227,13 @@ def test_controls(binary):
 
     # Compare the actual overrides, too. Numerical results may agree
     # exactly even when a stale step limit was silently retained.
-    rows = ("a adaptive tran.rtol=2e-8 tran.atol=1e-9 tran.maxstep=5n\n"
+    rows = ("a adaptive tran.rtol=2e-8 tran.atol=1e-9 tran.maxstep=5n tran.maxsteps=3000\n"
             "b - tran.rtol=1e-5\nc -\n")
     args = [binary, "--inspect", "--stream", "--reuse"]
     output = subprocess.check_output(args, input=rows, text=True, timeout=10)
-    controls = [(r["rtol"], r["atol"], r["maxstep"]) for r in map(json.loads, output.splitlines())]
+    reports = list(map(json.loads, output.splitlines()))
+    assert [r["maxsteps"] for r in reports] == [3000, 1000000, 1000000], reports
+    controls = [(r["rtol"], r["atol"], r["maxstep"]) for r in reports]
     assert controls == [(2e-8, 1e-9, 5e-9), (1e-5, 5e-6, 2e-8), (1e-3, 5e-6, 2e-8)], controls
 
 

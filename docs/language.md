@@ -137,7 +137,7 @@ instance follows the edit. `dut.store.value=3nF` changes just one part.
 Edits take quantity literals, checked against the existing dimension.
 A trajectory can use bound paths such as `dut.store.value` in its time or
 threshold expressions. To override solver controls, use e.g.
-`step.rtol=1e-5 step.atol=1uV step.maxstep=10ns`. Scripts may address
+`step.rtol=1e-5 step.atol=1uV step.maxstep=10ns step.maxsteps=50000`. Scripts may address
 those same fields through `tran` if unambiguous.
 For `tone = ac(freq=1MHz)`, use `tone.freq=100kHz` or the unambiguous
 alias `ac.freq=100kHz`. Both require a positive frequency with units.

@@ -67,10 +67,15 @@ int main() {
     assert(fresh.queries.size() == 5 && fresh.queries.back().name == "charge");
 
     const string filter = "tests/mi_experiment/filter.mi";
-    auto a = session.load_mi(filter, {{"tran.maxstep","10ns"}}, "charge",
+    auto a = session.load_mi(filter, {{"tran.maxstep","10ns"}, {"step.maxsteps","321"}}, "charge",
                              {"extra = at(step.v(out), 1us)"});
     assert(session.typed_snapshot() && session.mode() == "read");
     assert(a.circuit.queries.size() == 6 && a.circuit.opt.maxstep == 10e-9);
+    assert(a.circuit.opt.maxsteps == 321);
+    try {
+        session.load_mi("-", {{"tran.maxsteps","3.5"}}, "charge");
+        assert(false);
+    } catch (const Error& e) { assert(e.code == "E_RANGE"); }
     try {
         session.load_mi("-", {{"tran.maxstep","1ns"}}, "charge",
                         {"bad = at(step.v(out), 1V)"});
@@ -78,6 +83,7 @@ int main() {
     } catch (const Error& e) { assert(e.code == "E_UNIT"); }
     auto b2 = session.load_mi("-", {}, "charge");
     assert(b2.circuit.queries.size() == 5 && b2.circuit.opt.maxstep != 1e-9);
+    assert(b2.circuit.opt.maxsteps != 321);
     auto response = session.load_mi("-", {}, "response");
     assert(response.circuit.opt.analysis == Analysis::AC);
     assert(a.circuit.queries.back().name == "extra"); // earlier answer remains valid

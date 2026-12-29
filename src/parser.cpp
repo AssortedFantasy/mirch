@@ -1446,7 +1446,7 @@ struct Binding : CardBinding {
             o.maxstep = positive(replace("tran.maxstep", specified), "maxstep");
             o.rtol = positive(replace("tran.rtol", field(fields, "rtol", o.rtol)), "rtol");
             o.atol = positive(replace("tran.atol", field(fields, "atol", o.atol)), "atol");
-            o.maxsteps = count(field(fields, "maxsteps", o.maxsteps), "maxsteps");
+            o.maxsteps = count(replace("tran.maxsteps", field(fields, "maxsteps", o.maxsteps)), "maxsteps");
             auto method = lower(fields.take("method"));
             if (!method.empty() && !parse_method(method, o.method))
                 fail("expected method=auto, sdirk2, bdf or trap", "E_OPTION");

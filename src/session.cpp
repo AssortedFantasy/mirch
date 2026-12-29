@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "deck_source.hpp"
 #include "statistical.hpp"
 #include "stamp.hpp"
 #include "magnetics.hpp"
@@ -207,17 +208,19 @@ struct Session::Data {
             string name = lowercase(key);
             if (!seen.insert(name).second) return false;
             if (!direct_name(key)) continue;
-            // The native binder applies these three overrides after
+            // The native binder applies these overrides after
             // evaluating the deck fields. They have no other consumers
             // during elaboration. A parameter feeding a field still goes
             // through the normal dependency checks.
             auto& opt = circuit->opt;
             if (opt.analysis == Analysis::Tran &&
-                (name == "tran.maxstep" || name == "tran.rtol" || name == "tran.atol")) {
+                (name == "tran.maxstep" || name == "tran.maxsteps" ||
+                 name == "tran.rtol" || name == "tran.atol")) {
                 double x = parse_literal(value, legacy);
                 if (!(x > 0)) return false;
                 if (!original_tran) original_tran = opt;
                 if (name == "tran.maxstep") opt.maxstep = x;
+                else if (name == "tran.maxsteps") opt.maxsteps = input::count(x, "maxsteps");
                 else if (name == "tran.rtol") opt.rtol = x;
                 else opt.atol = x;
                 continue;
