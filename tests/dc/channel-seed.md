@@ -56,3 +56,18 @@ The largest settling-time change was 4.69e−18 s or less and supply
 charge changed by 2.55e−20 C or less. These are individual runs on
 a shared host. The speedup depends on how difficult the original DC
 start was. The initializer does no work on later transient steps.
+
+## When can the carry be right while the solve fails?
+
+Run `python3 tests/linear/adders.py --corners` with the all-corners kit.
+This adds three temperatures (−40, 25, 125 °C) and TT, SS and FF for
+the three 8-bit layouts with a 1 µΩ supply feed. The script checks
+current continuity from battery to meter and compares the voltage
+drop with the measured current times resistance. The voltage tolerance
+allows four ulps of the supply because a drop can round away entirely.
+
+The initializer alone left the six cold TT and FF cases unresolved,
+as on `0d0c0a0`. The correction at a weak internal tap was still
+oscillating despite a small residual. With the separate weak-stack
+correction and this initializer all 27 passed, requiring 7–18 Newton
+iterations each. Meter current ranged from 0.315 to 240 nA.
