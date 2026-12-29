@@ -846,6 +846,71 @@ void islands() {
     }
 }
 
+// Manufacture all rows of a contacted system, including nonzero drop
+// equations. Check every recovered internal unknown, even after changing
+// the RHS alone, a contact sign, a private pivot or the layout.
+void contact_blocks() {
+    constexpr int ports = 32, n = ports*5;
+    Linear solver;
+    Stats stats;
+    System sys;
+    sys.layout = std::make_shared<JacobianLayout>();
+    for (int k=0; k<ports; ++k) sys.df.push_back({k,k,100});
+    for (int k=0; k<ports; ++k) {
+        int i = ports+4*k;
+        for (int j=0; j<2; ++j) {
+            int u = i+j, v = u+2;
+            int pin = k == 0 && j == 0 ? -1 : (k+j)%(ports-1);
+            int gate = (k+4)%(ports-1);
+            sys.df.insert(sys.df.end(),{{u,u,2}, {u,i+1-j,-.25}, {u,v,-256},
+                                       {v,u,1}, {v,v,1}, {u,gate,.5}, {gate,u,.25}});
+            if (pin >= 0) sys.df.insert(sys.df.end(),{{v,pin,-1}, {pin,v,256}});
+            sys.dq.push_back({u,u,.25});
+        }
+    }
+    auto trial = [&](double alpha) {
+        auto before = stats.factor_columns;
+        for (int again : {0,1}) {
+            Vec b(n), want(n);
+            for (int i=0; i<n; ++i) want[i] = 1+(i+again)%5;
+            for (auto e : sys.df) b[e.row] += e.value*want[e.col];
+            for (auto e : sys.dq) b[e.row] += alpha*e.value*want[e.col];
+            if (again) solver.resolve(b,stats);
+            else solver.solve(sys,alpha,b,stats);
+            compare(b,want);
+            check(stats.worst_backward_error <= 1e-10, "contact residual");
+        }
+        return stats.factor_columns-before;
+    };
+    trial(1);
+    check(trial(2) == 3*ports, "contact block was not reduced");
+    check(trial(2) == 0, "unchanged contact block refactored");
+    sys.df[ports+3].value = -1;
+    check(trial(2) >= n, "stale contact incidence");
+    trial(3); // persistent mismatch can update full factors
+    sys.df[ports+3].value = 1;
+    trial(4);
+    sys.df[ports].value = -192; // D00 < .5 but the full matrix is invertible
+    check(trial(4) >= n, "unsafe private pivot");
+    sys.df[ports].value = 2;
+    trial(5);
+    sys.df[ports-1].value = 0; // isolated final node, even with zero RHS
+    Vec b(n);
+    try {
+        solver.solve(sys,6,b,stats);
+        throw std::runtime_error("singular external row accepted");
+    } catch (const Error& e) {
+        check(e.code == "E_SINGULAR" && b == Vec(n), "failed contact solve leaked state");
+    }
+    sys.df[ports-1].value = 100;
+    trial(6);
+    trial(7);
+    sys.df.push_back({ports,ports+4,.125}); // two private blocks now coupled
+    sys.layout = std::make_shared<JacobianLayout>();
+    trial(8);
+    trial(9);
+}
+
 void boundaries() {
     // Two 64-node chains share a dense bank of external pins. Separating
     // the bank leaves two leaves, each touching exactly 64 or 65 pins.
@@ -936,6 +1001,7 @@ int main() try {
     contact_current();
     islands();
     boundaries();
+    contact_blocks();
     rail(50000);
 } catch (const std::exception& e) {
     std::cerr << "linear: " << e.what() << '\n';

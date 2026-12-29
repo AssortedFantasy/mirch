@@ -2,6 +2,7 @@
 #include "wide_float.hpp"
 #include "csc.hpp"
 #include "diagnose.hpp"
+#include "contact_schur.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -1170,6 +1171,9 @@ struct GuardedSolver {
     Matrix a;
     Dense dense;
     Engine sparse;
+    using Contacts = detail::ContactSchur<Matrix,Sparse>;
+    std::unique_ptr<Contacts> contacts;
+    bool tried_contacts = false;
     Vec solution, correction;
     vector<long double> residual, denominator;
     // Only needed when long double has the exponent range of double.
@@ -1446,7 +1450,29 @@ struct GuardedSolver {
     void apply(Vec& b, Stats& s) {
         ++s.solves;
         if (a.n <= dense_limit) dense.apply(b);
+        else if (contacts && contacts->active) contacts->apply(b);
         else sparse.apply(b);
+    }
+
+    bool refactor(Stats& s) {
+        if constexpr (std::is_same_v<Sparse,Engine>) {
+            // Try elimination only on a repeated transient layout. A
+            // full solve has already checked the original topology.
+            if (!tried_contacts && a.layout && a.last_alpha && a.n >= 128) {
+                tried_contacts = true;
+                auto trial = std::make_unique<Contacts>();
+                if (trial->bind(a)) contacts = std::move(trial);
+            }
+            // Never update stale full factors with just the changes
+            // since a reduced solve. Consecutive misses can still
+            // update the last successful full factorization.
+            if (contacts) {
+                bool was_reduced = contacts->active;
+                if (a.last_alpha && contacts->refactor(a,s)) return true;
+                if (was_reduced) return false;
+            }
+        }
+        return sparse.refactor(a,s);
     }
 
     void solve(const Entries& entries, Vec& rhs, Stats& s) {
@@ -1460,6 +1486,7 @@ struct GuardedSolver {
             reuse = false;
             a.setup_compiled(csc, int(rhs.size()));
         }
+        if (!reuse) contacts.reset();
         bool ready = a.gather_compiled(csc, alpha, reuse);
         if (!ready && reuse && a.n > dense_limit) {
             ++s.factors;
@@ -1477,11 +1504,15 @@ struct GuardedSolver {
             reuse = false;
             a.setup(entries, int(rhs.size()));
         }
+        if (!reuse) {
+            contacts.reset();
+            tried_contacts = false;
+        }
         bool ready = entries.dq ? a.gather<true>(entries, reuse)
                                 : a.gather<false>(entries, reuse);
         if (!ready && reuse && (a.n > dense_limit || a.layout)) {
             ++s.factors;
-            ready = a.n > dense_limit ? sparse.refactor(a, s) : dense.refactor(a, s);
+            ready = a.n > dense_limit ? refactor(s) : dense.refactor(a, s);
         }
         finish(rhs, s, ready);
     }
@@ -1652,6 +1683,7 @@ struct GuardedSolver {
     }
 
     void factor(Stats& s) {
+        if (contacts) contacts->active = false;
         ++s.factors;
         try {
             if (a.n <= dense_limit) dense.factor(a, s);
