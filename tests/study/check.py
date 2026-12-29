@@ -108,10 +108,11 @@ def faults():
     rows = show(db, *names)
     failures = {"slow", "foreign", "gone", "nan", "duplicate", "omitted", "unexpected"}
     for row in rows:
+        context = (row["case"], row["status"], str(row["problem"])[:200], proc.stderr[-300:])
         if row["case"] in failures:
-            assert row["status"] == "pending" and row["reply"] is None and row["problem"]
+            assert row["status"] == "pending" and row["reply"] is None and row["problem"], context
         else:
-            assert row["status"] == "ok" and row["case"] == row["reply"]["case"]
+            assert row["status"] == "ok" and row["case"] == row["reply"]["case"], context
     invoke("run", "drift", FILTER, plan(["stale"]), "--mirch", FAKE, code=2)
     assert show("drift", "stale")[0]["status"] == "pending"
     Path("fixed").touch()
