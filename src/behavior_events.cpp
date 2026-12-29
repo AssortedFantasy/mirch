@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace mirch {
 
@@ -31,7 +32,8 @@ bool BehaviorLaw::piecewise_constant() const {
         if (n.stage < Stage::Time) continue;
         switch (n.op) {
         case IrOp::Var: case IrOp::Time: varies[i] = true; break;
-        case IrOp::CmpLt: case IrOp::CmpLe: case IrOp::CmpGt: case IrOp::CmpGe: break;
+        case IrOp::CmpLt: case IrOp::CmpLe: case IrOp::CmpGt: case IrOp::CmpGe:
+        case IrOp::Floor: break;
         case IrOp::Select: {
             const auto& test = graph.node(n.a);
             double bound;
@@ -119,6 +121,11 @@ void BehaviorEvents::start(const Circuit& c, const Vec& x) {
         for (size_t j=0; j<m.start.size(); ++j) {
             const auto& g = law->boundaries[j];
             if (g.slot < 0) continue;
+            if (g.surface == BehaviorLaw::Surface::Bin) {
+                data.params[g.slot] = 1.;
+                data.params[g.state()] = std::isfinite(m.start[j]) ? std::floor(m.start[j]) : 0.;
+                continue;
+            }
             data.params[g.slot] = m.start[j] > 0 || (g.inclusive && m.start[j] == 0) ? 1. : -1.;
         }
     }
@@ -155,6 +162,17 @@ static double probe(double a, double b, double z, double t, double end, bool dis
             if (root > 0 && root < 1) u = root;
         }
     }
+    // The quadratic through a long interval can badly overestimate
+    // the slope near a flat endpoint. A root very close to that end
+    // then shrinks the interval by only a few ULPs on every retry.
+    // Re-solve a shorter prefix to condition the next interpolation.
+    // On the other side, a near-zero estimate from a curved guard
+    // keeps accepting tiny intervals and retrying the original span.
+    // Reprobe inside the bracket before trusting such an estimate.
+    if (discrete && b > 0 && u < .1 && std::abs(bend) > .1*std::abs(z-a))
+        u = .1;
+    if (discrete && z > 0 && b <= 0 && u > .9 && bend > .25*(z-a))
+        u = .75;
     double estimate = std::lerp(t,end,std::clamp(u,0.,1.));
     if (discrete) return std::nextafter(estimate,end);
     // For a continuous knot stop on the approaching side. Even a
@@ -163,6 +181,50 @@ static double probe(double a, double b, double z, double t, double end, bool dis
     // full error tests check the departure from the nearer left point.
     double left = std::nextafter(estimate,t);
     return left > t ? left : end;
+}
+
+// Return the earliest exit from this smooth region. In particular,
+// never jump to the endpoint bin of a speculative step. For a genuine
+// discontinuity in the input at the accepted start, several boundaries
+// can coincide. Resolve them in one projection at the same timestamp.
+static double crossing(const BehaviorLaw::Boundary& g, const Vec& params,
+                       double a, double b, double z, double t, double end,
+                       double* next = nullptr) {
+    if (g.surface == BehaviorLaw::Surface::Phase) {
+        // Partition at quarter turns, including extrema for narrow
+        // pulses. A root can round one timestamp to the left, so also
+        // probe the next quarter in case the first is already behind us.
+        constexpr double scale = 2/std::numbers::pi;
+        a *= scale;
+        b *= scale;
+        z *= scale;
+        double target = end;
+        for (double sign : {-1.,1.}) {
+            double k = std::floor(sign*a)+1;
+            for (int i=0; i<2; ++i, ++k)
+                target = std::min(target,probe(sign*a-k,sign*b-k,sign*z-k,t,end,false));
+        }
+        return target;
+    }
+    if (g.surface == BehaviorLaw::Surface::Bin) {
+        double k = params[g.state()];
+        if (a == b && b == z && a == k) return end;
+        if (k+1 == k || k-1 == k)
+            throw Error("E_SWITCH","Behavioral floor/ceil input exceeds unit resolution. Rescale the control.");
+        double low = probe(k-a,k-b,k-z,t,end,true);
+        double high = a == b && b == z && a == k+1 ? t :
+                      probe(a-(k+1),b-(k+1),z-(k+1),t,end,true);
+        if (next) *next = a < k || a > k+1 ? std::floor(a) : k + (low < high ? -1. : 1.);
+        return std::min(low,high);
+    }
+    const double sign = g.slot >= 0 ? -params[g.slot] :
+                        (a > 0 || (a == 0 && b > 0) ? -1. : 1.);
+    if (next) *next = sign;
+    // A control can arrive at a threshold and stay there. Select
+    // the equality value for that interval, preserving the left limit
+    // at the edge itself.
+    if (g.slot >= 0 && a == 0 && b == 0 && z == 0 && g.inclusive != (sign < 0)) return t;
+    return probe(sign*a,sign*b,sign*z,t,end,g.slot >= 0);
 }
 
 double BehaviorEvents::boundary(const Vec& x, const Vec& first, const Vec& last,
@@ -174,12 +236,9 @@ double BehaviorEvents::boundary(const Vec& x, const Vec& first, const Vec& last,
         m.law->sample(*m.data,absolute ? first : x,absolute ? nullptr : &first,mid,scratch,m.mid);
         m.law->sample(*m.data,absolute ? last : x,absolute ? nullptr : &last,end,scratch,m.end);
         for (size_t j=0; j<m.start.size(); ++j) {
-            const int slot = m.law->boundaries[j].slot;
-            if (slot >= 0 && !accepted) continue;
-            const double a = m.start[j], b = m.mid[j], z = m.end[j];
-            const double sign = slot >= 0 ? -m.data->params[slot] :
-                                (a > 0 || (a == 0 && b > 0) ? -1. : 1.);
-            target = std::min(target,probe(sign*a,sign*b,sign*z,t,end,slot >= 0));
+            const auto& g = m.law->boundaries[j];
+            if (g.slot >= 0 && !accepted) continue;
+            target = std::min(target,crossing(g,m.data->params,m.start[j],m.mid[j],m.end[j],t,end));
         }
     }
     return target;
@@ -188,11 +247,11 @@ double BehaviorEvents::boundary(const Vec& x, const Vec& first, const Vec& last,
 bool BehaviorEvents::depart() {
     bool changed = false;
     for (auto& m : monitors) for (size_t j=0; j<m.start.size(); ++j) {
-        int slot = m.law->boundaries[j].slot;
-        if (slot < 0) continue;
-        double& side = m.data->params[slot];
-        if (probe(-side*m.start[j],-side*m.mid[j],-side*m.end[j],0,1,true) == 0) {
-            side = -side;
+        const auto& g = m.law->boundaries[j];
+        if (g.slot < 0) continue;
+        double next = 0.;
+        if (crossing(g,m.data->params,m.start[j],m.mid[j],m.end[j],0,1,&next) == 0) {
+            m.data->params[g.state()] = next;
             changed = true;
         }
     }

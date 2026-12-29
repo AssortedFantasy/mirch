@@ -319,3 +319,150 @@ C1 out 0 1
 .tran to=2u
 .measure charge i(C1) integral
 """, error="E_SWITCH")
+
+
+# The complete deck gives each equation a separate output. No reference
+# simulator is needed for the predicted levels and analytic derivatives.
+def transfer_laws(x):
+    a = abs(x)
+    return [
+        ("sin(X)", math.sin(x), math.cos(x)),
+        ("cos(X)", math.cos(x), -math.sin(x)),
+        ("tan(X)", math.tan(x), 1 / math.cos(x)**2),
+        ("asin(X)", math.asin(x), 1 / math.sqrt(1-x*x)),
+        ("acos(X)", math.acos(x), -1 / math.sqrt(1-x*x)),
+        ("atan(X)", math.atan(x), 1/(1+x*x)),
+        ("atan2(X,-.7)", math.atan2(x,-.7), -.7/(.49+x*x)),
+        ("atan2(-.7,X)", math.atan2(-.7,x), .7/(.49+x*x)),
+        ("hypot(3,X)", math.hypot(3,x), x/math.hypot(3,x)),
+        ("sinh(X)", math.sinh(x), math.cosh(x)),
+        ("cosh(X)", math.cosh(x), math.sinh(x)),
+        ("asinh(X)", math.asinh(x), 1/math.hypot(x,1)),
+        ("acosh(X+2)", math.acosh(x+2), 1/math.sqrt((x+2)**2-1)),
+        ("atanh(X)", math.atanh(x), 1/(1-x*x)),
+        ("log(X+1)", math.log(x+1), 1/(1+x)),
+        ("log10(X+1)", math.log10(x+1), 1/(math.log(10)*(1+x))),
+        ("log1p(X)", math.log1p(x), 1/(1+x)),
+        ("expm1(X)", math.expm1(x), math.exp(x)),
+        ("sqr(X)", x*x, 2*x),
+        ("pwrs(X,1.5)", math.copysign(a**1.5,x), 1.5*math.sqrt(a)),
+        ("pow(X,3)", x**3, 3*x*x),
+        ("X ** 3", x**3, 3*x*x),
+        ("-X^2", -x*x, -2*x),
+        ("X^-2", 1/(x*x), -2/x**3),
+        ("X^2**3", x**6, 6*x**5),
+        ("(1+X)^X", (1+x)**x, (1+x)**x*(math.log1p(x)+x/(1+x))),
+        ("0^(X+2)", 0, 0),
+        ("uramp(X)", max(x,0), int(x>0)),
+        ("SGN(X)", math.copysign(1,x), 0),
+        ("U(X)", int(x>0), 0),
+        ("floor(X)", math.floor(x), 0),
+        ("ceil(X)", math.ceil(x), 0),
+    ]
+
+
+for x in (-.45, .45):
+    laws = transfer_laws(x)
+    lines = [f"Vin in 0 {x} ac 1"]
+    probes = []
+    for i, (expr, level, gain) in enumerate(laws):
+        law = expr.replace("X","v(in)")
+        if i%3 == 0:
+            lines.append(f"B{i} n{i} 0 V={{{law}}}")
+        elif i%3 == 1:
+            lines.append(f"E{i} n{i} 0 VALUE={{{law}}}")
+        else:
+            lines.extend((f"G{i} 0 n{i} VALUE={{1m*({law})}}", f"R{i} n{i} 0 1k"))
+        probes.append(f".measure o{i} v(n{i})")
+    for ac_slope in (False, True):
+        mode = ".ac freq=1k" if ac_slope else ".op"
+        rows = [p+" real" if ac_slope else p for p in probes]
+        check(solve("\n".join(lines+[mode]+rows)),
+              **{f"o{i}": law[2 if ac_slope else 1] for i, law in enumerate(laws)})
+
+check(solve(probe % "sin(pi/2)+sgn(0)+u(0)+2^3^2"), x=65.5)
+check(solve(probe % "log1p(1e-16)*1e16+expm1(1e-16)*1e16"), x=2)
+check(solve(".param PI=2\n"+probe % "pi"), x=2)
+check(solve(".subckt s x pi=3\nB x 0 v=PI\n.ends\nX1 x s\n.op\n.measure x v(x)"), x=3)
+check(solve(probe % "IF(1,pwrs(0,0),atan(1/0))"), x=0)
+for expr in ("atan2(0,0)", "atan(1/0)", "log10(-1)", "sinh(1e6)", "(-2)**1.5", "0^-2"):
+    assert "nonfinite behavioral" in solve(probe % expr, error="E_DEVICE")
+
+# A single trial can span all four output transitions of a staircase
+# current DAC. Integral of floor(4t/T-.25) over [0,T] is 1.25T.
+for control in ("4e6*time-.25", "v(ctrl)"):
+    staircase = f"""V1 ctrl 0 pwl(0 -.25 1u 3.75)
+Bq 0 cap I={{1m*floor({control})}}
+C1 cap 0 1n ic=0
+Ecode code 0 VALUE={{ceil(-({control}))}}
+.tran to=1u init=given
+.measure final v(cap) at=1u
+.measure area v(code) integral
+.measure edge v(code) fall=1 level=-1.5
+"""
+    v = solve(staircase)
+    check(v, final=1.25, area=-1.25e-6, edge=.5625e-6)
+
+# Recover the held level after a 500-code jump in the quantizer input.
+check(solve("""Bq out 0 V={floor(if(time>.4u,500.1,.5))}
+.tran to=1u
+.measure x v(out) integral
+"""), x=300e-6)
+
+# Reaching a threshold and holding there changes the equality result
+# even if there is no departure on the opposite side.
+check(solve("""V1 in 0 pwl(0 2 .5u 1 1u 1)
+Bsign s 0 v={sgn(v(in)-1)}
+Bstep u 0 v={u(v(in)-1)}
+.tran to=1u
+.measure s v(s) integral
+.measure u v(u) integral
+"""), s=.5e-6, u=.75e-6)
+
+# PWRS(x,1) is x even at zero, so a parallel capacitor draws the
+# same current across the crossing. For ATAN2 the negative real axis
+# really is a jump and a capacitor there would require an impulse.
+check(solve("""Bdrive y 0 v={pwrs(2e6*time-1,1)}
+C1 y 0 1n
+.tran to=1u
+.measure i i(Bdrive) at=.5u
+.measure q i(Bdrive) integral
+"""), i=-.002, q=-2e-9)
+cut = """Btheta y 0 v={atan2(2e6*time-1,-1)}
+.tran to=1u
+.measure angle v(y) at=.5u
+"""
+check(solve(cut), angle=-math.pi)
+solve("C y 0 1n\n"+cut, error="E_SWITCH")
+
+# All three samples of an unrestricted step can lie outside every
+# pulse. Over an integer number of turns each period contributes
+# acos(threshold)/pi of its length, independent of phase or direction.
+waves = [("sin", 10, 0, 0), ("sin", -11, .15, .99999999), ("cos", 2, 1.7, .9999)]
+if "--sweep" in sys.argv:
+    from itertools import product
+    waves = product(("sin", "cos"), (-11, -1, 2, 10, 37),
+                    (0, .15, 1.7), (0, .7, .9999, .99999999))
+for func, turns, phase, threshold in waves:
+    pulses = f"""Bcmp gate 0 v={{{func}(2*pi*({turns}e6*time+{phase}))>{threshold}}}
+.tran to=1u maxsteps=10000
+.measure area v(gate) integral
+"""
+    actual = solve(pulses)["area"] * 1e6
+    duty = math.acos(threshold) / math.pi
+    assert math.isclose(actual, duty, abs_tol=1e-11, rel_tol=1e-8), (pulses, actual, duty)
+
+if "--sweep" in sys.argv:
+    # Continuous primitive of floor(x), including negative arguments.
+    def integral(x):
+        k = math.floor(x)
+        return k*(k-1)/2 + k*(x-k)
+
+    for a, b in product((-.7, 0, 1, 2.1, -127.5, 7, 812.6), (8, -20.1, 0, 371.9, 1)):
+        if a == b:
+            continue
+        ramp = f"""Bq y 0 v={{floor({a}+({b}-{a})*1e6*time)}}
+.tran to=1u
+.measure area v(y) integral
+"""
+        check(solve(ramp), area=1e-6*(integral(b)-integral(a))/(b-a))

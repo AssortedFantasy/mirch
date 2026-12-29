@@ -17,7 +17,7 @@ struct BehaviorMap {
     Map<std::shared_ptr<const PhysicsModel>> laws;
 
     Behavior read(char tag, Cursor& after_name, const std::function<string(View)>& node,
-                  const std::function<double(View)>& value);
+                  const std::function<double(View)>& value, bool pi_declared);
 };
 
 bool behavioral(char tag, Cursor after_name);

@@ -1,6 +1,8 @@
 #include "behavior.hpp"
 #include "behavior_events.hpp"
 
+#include <numbers>
+
 namespace mirch::input {
 
 bool behavioral(char tag, Cursor in) {
@@ -36,6 +38,7 @@ struct Expression {
     bool reads_temperature = false;
     bool dynamic_condition = false;
     bool syntax_only = false;
+    bool pi_declared = false;
 
     Expression(Cursor& in, const std::function<string(View)>& node,
                const std::function<double(View)>& value) : in(in), node(node), value(value) {}
@@ -133,7 +136,8 @@ struct Expression {
     }
 
     Expr parameter(View start, View name, double sign = 1) {
-        double number = letter(name.front()) ? value("{" + string(name) + "}") : value(name);
+        double number = !pi_declared && lower(name) == "pi" ? std::numbers::pi :
+                        letter(name.front()) ? value("{" + string(name) + "}") : value(name);
         int index = static_cast<int>(values.size());
         values.push_back(sign * number);
         string key = "p" + std::to_string(index);
@@ -184,6 +188,46 @@ struct Expression {
         return checked(x, ir_select(x < xs.front(), ys.front(), result));
     }
 
+    Expr latch() {
+        dynamic_condition = true;
+        int slot = int(values.size());
+        law.params.push_back({"__region" + std::to_string(slot),Stage::Instance,0.,false,false,false});
+        values.push_back(0.);
+        return graph.param(slot,Stage::Instance);
+    }
+
+    // DC and AC see the mathematical floor. Each transient trial sees
+    // a constant bin until the solver has located its first crossing.
+    Expr floor(Expr x) {
+        Expr raw = graph.unary(IrOp::Floor,x.id());
+        if (graph.node(x.id()).stage < Stage::Time) return raw;
+        boundaries.push_back({x.id(),graph.constant(0.).id(),int(values.size()),false,BehaviorLaw::Surface::Bin});
+        Expr active = latch();
+        Expr bin = latch();
+        return checked(x,ir_select(active,bin,raw));
+    }
+
+    Expr compare(Expr x, Expr y, bool less, bool equal = false) {
+        Expr test = less ? (equal ? x <= y : x < y) : (equal ? x >= y : x > y);
+        if (graph.node(test.id()).stage >= Stage::Time) {
+            boundaries.push_back({less ? y.id() : x.id(),less ? x.id() : y.id(),int(values.size()),equal});
+            auto region = latch();
+            // Zero uses the exact original predicate for bias and AC.
+            // A transient step solves the approaching smooth branch.
+            test = ir_select(region,region > 0.,test);
+        }
+        return checked(x, checked(y, test));
+    }
+
+    Expr power(Expr a, Expr b) {
+        Expr result = ir_pow(a,b);
+        // Keep a static exponent of zero constant, including at zero
+        // input. Do not stamp the spurious 0 × 0^-1 derivative there.
+        if (graph.node(b.id()).stage < Stage::Time)
+            result = ir_select(b,result,1.);
+        return checked(a,checked(b,result));
+    }
+
     Expr call(const string& name, int depth) {
         if (name == "v") return control();
         if (name == "i") return current();
@@ -192,11 +236,33 @@ struct Expression {
             knot(a,graph.constant(0.));
             return ir_abs(a);
         }
-        if (name == "tanh") return checked(a, ir_tanh(a));
-        if (name == "sqrt") return ir_sqrt(a);
-        if (name == "exp") return checked(a, ir_exp(a));
-        if (name == "ln") return ir_log(a);
+        if (name == "sqr") return a*a;
+        if (name == "floor") return floor(a);
+        if (name == "ceil") return -floor(-a);
+        if (name == "uramp") {
+            knot(a,graph.constant(0.));
+            return checked(a,ir_max(a,0.));
+        }
+        if (name == "sgn" || name == "u") {
+            auto zero = graph.constant(0.);
+            Expr positive = compare(a,zero,false);
+            Expr sign = positive - compare(a,zero,true);
+            return name == "u" ? (1. + sign)*.5 : sign;
+        }
+        // A saturating function can make a bad operand look finite
+        // (e.g. atan(1/0)). Keep the original domain error visible.
+        static const Map<IrOp> functions{
+            {"sqrt",IrOp::Sqrt}, {"exp",IrOp::Exp}, {"expm1",IrOp::Expm1},
+            {"log",IrOp::Log}, {"ln",IrOp::Log}, {"log10",IrOp::Log10}, {"log1p",IrOp::Log1p},
+            {"sin",IrOp::Sin}, {"cos",IrOp::Cos}, {"tan",IrOp::Tan},
+            {"asin",IrOp::Asin}, {"acos",IrOp::Acos}, {"atan",IrOp::Atan},
+            {"sinh",IrOp::Sinh}, {"cosh",IrOp::Cosh}, {"tanh",IrOp::Tanh},
+            {"asinh",IrOp::Asinh}, {"acosh",IrOp::Acosh}, {"atanh",IrOp::Atanh},
+        };
+        if (auto op = functions.find(name); op != functions.end())
+            return checked(a,graph.unary(op->second,a.id()));
         if (name != "min" && name != "max" && name != "pwr" && name != "limit" &&
+            name != "pow" && name != "pwrs" && name != "atan2" && name != "hypot" &&
             name != "clamp" && name != "if" && name != "table")
             fail("unsupported behavioral function " + name, "E_BEHAVIOR");
         in.require(',');
@@ -205,13 +271,31 @@ struct Expression {
         if (name == "min" || name == "max") knot(a,b);
         if (name == "min") return checked(a, checked(b, ir_min(a,b)));
         if (name == "max") return checked(a, checked(b, ir_max(a,b)));
-        if (name == "pwr") {
-            Expr power = ir_pow(ir_abs(a), b);
-            // At x=0, a constant exponent of zero still gives a
-            // constant 1. Avoid evaluating the spurious 0 * 0^-1 slope.
-            if (graph.node(b.id()).stage < Stage::Bias)
-                power = ir_select(b, power, 1.);
-            return checked(a, checked(b, power));
+        if (name == "pow") return power(a,b);
+        if (name == "pwr") return power(ir_abs(a),b);
+        if (name == "pwrs") {
+            Expr magnitude = power(ir_abs(a),b);
+            // Use the instantaneous sign for the continuous law. A
+            // latched sign here would reverse the arriving derivative
+            // of PWRS(x,1) at x=0 and invent a capacitor-current jump.
+            Expr signed_power = ir_select(a < 0.,-magnitude,magnitude);
+            Expr negative = compare(a,graph.constant(0.),true);
+            // PWRS(x,0) is SGN(x), including the zero at the origin.
+            return ir_select(b,signed_power,compare(a,graph.constant(0.),false)-negative);
+        }
+        if (name == "atan2" || name == "hypot") {
+            auto op = name == "atan2" ? IrOp::Atan2 : IrOp::Hypot;
+            Expr result = graph.binary(op,a.id(),b.id());
+            if (op == IrOp::Atan2) {
+                // Continue the arriving side across the negative real
+                // axis while probing. Publish the jump only on departure.
+                Expr top = compare(a,graph.constant(0.),false,true);
+                Expr turn = graph.constant(2*std::numbers::pi);
+                result = ir_select(b < 0.,ir_select(top,
+                    ir_select(result < 0.,result + turn,result),
+                    ir_select(result > 0.,result - turn,result)),result);
+            }
+            return checked(a,checked(b,result));
         }
         in.require(',');
         Expr c = expression(depth);
@@ -226,8 +310,6 @@ struct Expression {
     Expr atom(int depth) {
         if (depth > 48 || graph.size() > 4096)
             fail("behavioral expression too large or deeply nested", "E_RANGE");
-        if (in.eat('-')) return -atom(depth+1);
-        if (in.eat('+')) return atom(depth+1);
         if (in.eat('(')) {
             auto x = expression(depth+1);
             in.require(')');
@@ -263,12 +345,27 @@ struct Expression {
         return parameter(start, word);
     }
 
-    Expr product(int depth) {
+    // SPICE power binds tighter than unary sign and chains from
+    // the left. A leading sign on an exponent belongs to it alone.
+    Expr factor(int depth, bool powers = true) {
+        if (depth > 48) fail("behavioral expression too deeply nested", "E_RANGE");
+        if (in.eat('-')) return -factor(depth+1,powers);
+        if (in.eat('+')) return factor(depth+1,powers);
         Expr x = atom(depth);
+        while (powers && !in.empty()) {
+            if (in.text.starts_with("**")) in.text.remove_prefix(2);
+            else if (!in.eat('^')) break;
+            x = power(x,factor(depth+1,false));
+        }
+        return x;
+    }
+
+    Expr product(int depth) {
+        Expr x = factor(depth);
         for (;;) {
-            if (in.eat('*')) x = x * atom(depth);
+            if (in.eat('*')) x = x * factor(depth);
             else if (in.eat('/')) {
-                Expr y = atom(depth);
+                Expr y = factor(depth);
                 x = checked(y, x / y);
             }
             else return x;
@@ -290,19 +387,7 @@ struct Expression {
         if (!less && !in.eat('>')) return x;
         bool equal = in.eat('=');
         Expr y = sum(depth);
-        Expr test = less ? (equal ? x <= y : x < y) : (equal ? x >= y : x > y);
-        if (graph.node(test.id()).stage >= Stage::Time) {
-            dynamic_condition = true;
-            int slot = int(values.size());
-            boundaries.push_back({less ? y.id() : x.id(),less ? x.id() : y.id(),slot,equal});
-            law.params.push_back({"__region" + std::to_string(slot),Stage::Instance,0.,false,false,false});
-            values.push_back(0.);
-            auto region = graph.param(slot,Stage::Instance);
-            // Zero uses the exact original predicate for bias and AC.
-            // A transient step solves the approaching smooth branch.
-            test = ir_select(region,region > 0.,test);
-        }
-        return checked(x, checked(y, test));
+        return compare(x,y,less,equal);
     }
 
     Expr conjunction(int depth) {
@@ -334,7 +419,7 @@ struct Expression {
     void factors() {
         if (boundaries.empty()) return;
         Expr zero = graph.constant(0.);
-        vector<bool> used(graph.size()), split(graph.size());
+        vector<bool> used(graph.size()), split(graph.size()), phase(graph.size());
         for (const auto& g : boundaries) {
             used[g.positive] = used[g.negative] = true;
             if (g.negative == zero.id()) split[g.positive] = true;
@@ -347,8 +432,15 @@ struct Expression {
                 split[j] = true;
                 knot(Expr(&graph,j),zero);
             };
-            if (n.op == IrOp::Pow && graph.node(n.a).op == IrOp::Abs)
-                add(graph.node(n.a).a);
+            // A periodic guard can span whole turns while all three
+            // trial samples have the same sign. Watch its argument.
+            if ((n.op == IrOp::Sin || n.op == IrOp::Cos || n.op == IrOp::Tan) &&
+                n.stage >= Stage::Time && !phase[n.a]) {
+                phase[n.a] = true;
+                boundaries.push_back({n.a,zero.id(),-1,false,BehaviorLaw::Surface::Phase});
+            }
+            if (n.op == IrOp::Pow)
+                add(graph.node(n.a).op == IrOp::Abs ? graph.node(n.a).a : n.a);
             if (n.op == IrOp::Mul && graph.node(n.a).stage >= Stage::Time &&
                 graph.node(n.b).stage >= Stage::Time) {
                 add(n.a);
@@ -409,8 +501,10 @@ struct Expression {
 } // namespace
 
 Behavior BehaviorMap::read(char tag, Cursor& in, const std::function<string(View)>& node,
-                           const std::function<double(View)>& value) {
-    return Expression(in,node,value).read(tag,this);
+                           const std::function<double(View)>& value, bool pi_declared) {
+    Expression parser(in,node,value);
+    parser.pi_declared = pi_declared;
+    return parser.read(tag,this);
 }
 
 void check_behavior(char tag, Cursor& in) {

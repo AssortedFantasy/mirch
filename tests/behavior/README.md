@@ -8,6 +8,34 @@ of one quadratic) predict a 15 pV·s integral. Charging a 1 µs RC for
 A table and an absolute-value limiter supply the same triangular
 pulse independently.
 
+## Behavioral math and event timing
+
+Run `python3 tests/behavior/check.py out/mirch --sweep` to include
+120 sine and cosine pulse trains and 33 staircase integrals. The
+ordinary check uses a small selection plus analytic AC slopes and
+capacitor charge. No model download or reference simulator is needed.
+
+A 10 MHz comparator `sin(2*pi*10Meg*time)>0` can read false at all
+three trial samples over 1 µs. The true area is 0.5 µs at unit amplitude.
+For threshold h over any integer number of periods, the duty cycle is
+`acos(h)/pi`. A probe of the phase at quarter turns catches narrow
+pulses even when the three output values agree. With h = 0.99999999,
+probing phase alone needed 99,028 accepted steps for one 1 MHz cycle
+in development. Rechecking a smaller bracket before committing a tiny
+prefix reduced this to 13 steps on the same machine. The sweep checks
+the integral, including reversed phase and shifted clocks.
+
+A ramp from −0.25 to 3.75 over 1 µs drives a staircase current of
+1 mA times the input rounded down. Integrating the five levels gives
+1.25 nC, or 1.25 V on the 1 nF test capacitor. A separate jump across
+500 codes checks that coincident thresholds advance together.
+
+These checks cover monotonic phase and ramps. A nonlinear control can
+still reverse between samples. A fractional power near a zero crossing
+can also vary too rapidly for the requested current tolerance at adjacent
+representable times. For example, an ideal `PWRS(2e6*time-1,1.5)`
+voltage across 1 nF can reach `E_TIME_RESOLUTION` at 0.5 µs.
+
 ## Loaded comparator
 
 Use the repository's 500 kHz converter with an ideal 5 V comparator

@@ -472,7 +472,7 @@ struct Expansion {
                             if (pin.find('.') != View::npos) error("'.' is reserved for hierarchy in " + string(pin));
                             return parent.node(pin);
                         },
-                        [&](View token) { return parent.eval(token); }));
+                        [&](View token) { return parent.eval(token); },parent.declared("pi")));
                     result.push_back(line);
                     return;
                 }

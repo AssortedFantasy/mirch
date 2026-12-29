@@ -1647,7 +1647,7 @@ struct Binding : CardBinding {
         if (behavioral(tag, in)) {
             auto law = elements.hierarchy ? std::move(behaviors.scoped.at(device_index)) :
                 behaviors.read(tag,in, [](View pin) { return string(pin); },
-                               [&](View token) { return value(token); });
+                               [&](View token) { return value(token); },params.contains("pi"));
             in.text = {};
             d.kind = Kind::Physics;
             d.physics = std::move(law.data);

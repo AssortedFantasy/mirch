@@ -12,10 +12,15 @@ bool sensed_capacitor_loop(const Circuit&);
 // Immutable expression and the scalar surfaces defining its smooth regions.
 // An event with a slot changes a predicate. A knot only divides a step.
 struct BehaviorLaw {
+    enum class Surface { Threshold, Bin, Phase };
     struct Boundary {
         ExprId positive, negative;
         int slot = -1;
         bool inclusive = false;
+        Surface surface = Surface::Threshold;
+        // Bin latches keep their transient enable in slot and their
+        // floor value in slot+1. Thresholds only need one sign bit.
+        int state() const { return surface == Surface::Bin ? slot+1 : slot; }
     };
     PhysicsGraph graph;
     vector<Boundary> boundaries;

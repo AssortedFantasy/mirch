@@ -222,16 +222,37 @@ Btrip alarm 0 V={IF(-I(Vline)>2 && time>5u,5,0)}
 Ebuffer drive 0 VALUE={2.5 + 2.5*tanh(100*V(ramp,cmd))}
 Gclip 0 sense VALUE={IF(V(err)>0, 1m*V(err), 0)}
 Gcurve 0 load TABLE {abs(V(ctrl))} = (0,0) (1,2m) (3,3m)
+Bgate gate2 0 V={5*(sin(2*pi*10Meg*time) > 0.9)}
 ```
 
 Use up to 32 distinct controls. `V(node)` and `V(p,n)` read a voltage.
 `I(Vline)` reads current entering the first terminal of an independent
 voltage source in the same instance. A path such as `I(X1.Vline)` can
 name a descendant source. Parameters are local to the instance.
-`TEMP` is ambient °C and `time` is elapsed seconds, zero for bias and AC. Use
-`+ - * /`, parentheses, `abs`, `min`, `max`, `sqrt`, `exp`, `ln`, `tanh` and
-`PWR(x,y)` for |x| raised to y. `LIMIT(x,a,b)` or `clamp(x,a,b)` clips x
-between the two bounds, in either order. `IF(test,yes,no)` and
+`TEMP` is ambient °C and `time` is elapsed seconds, zero for bias and AC.
+A declared parameter named `pi` overrides the built-in constant.
+
+| Operation | Behavioral expression |
+|---|---|
+| Arithmetic | `+ - * /`, parentheses, `abs`, `min`, `max`, `sqrt`, `sqr` |
+| Real powers | `x^y`, `x**y`, `pow(x,y)` |
+| Magnitude and signed powers | `pwr(x,y)` gives `abs(x)^y`. `pwrs(x,y)` multiplies that by `sgn(x)`. |
+| Logs and exponentials | `exp`, `expm1`, `ln` or `log` (natural), `log10`, `log1p` |
+| Angles in radians | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y,x)` |
+| Hyperbolic | `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` |
+| Magnitude | `hypot(x,y)` uses a zero slope at the origin |
+| Steps and ramps | `floor`, `ceil`, `sgn`, `u` (unit step, ½ at zero), `uramp(x)` = `max(x,0)` |
+
+Power binds before a unary sign and chains to the left. Thus `-2^2`
+gives −4 and `2^3^2` gives 64. Parenthesize `2^(3^2)` for 512.
+Negative bases in a real power require an integer exponent. Mirch
+retains its magnitude interpretation of `PWR`. When porting signed
+`PWR` from ngspice 47 use `PWRS`. Check the logarithm base as well.
+Undefined active values or slopes, including `atan2(0,0)`, can fail
+with `E_DEVICE`.
+
+`LIMIT(x,a,b)` or `clamp(x,a,b)` clips x between the two bounds, in
+either order. `IF(test,yes,no)` and
 `test ? yes : no` accept `< <= > >=`, `&` and `|`. Nonzero is true.
 Only the selected arm contributes to the result.
 
@@ -246,7 +267,9 @@ uses this derivative to transfer noise and reports
 TABLE and LIMIT take the right-hand input slope at a corner.
 
 The default transient solver probes explicit comparison thresholds,
-TABLE knots, LIMIT bounds and min/max/abs corners. Use comparisons for
+TABLE knots, LIMIT bounds and min/max/abs/uramp corners. It also tracks
+integer transitions of floor and ceil, sign changes, the angle cut of
+atan2 and quarter turns of sin/cos/tan inside event controls. Use comparisons for
 switching, e.g. `IF(time>5u && time<5.01u,5,0)`. It retries a crossing
 at a shorter interval, then re-solves the departing comparator state
 with the arriving capacitor voltages and inductor currents. A measurement

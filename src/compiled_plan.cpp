@@ -184,6 +184,10 @@ const CompiledKernel& cached_unspecialized_kernel(const PhysicsModel& model) {
 }
 
 [[noreturn]] void device_invalid(const Device& d) {
+    if (d.physics && d.physics->behavior)
+        throw Error("E_DEVICE", d.origin + " " + d.name +
+                    " produced a nonfinite behavioral value or slope. Check the active branch"
+                    " for division by zero, overflow and invalid power or function arguments.");
     throw Error("E_DEVICE", d.origin + " " + d.name +
                 " produced a nonfinite value. Check parameters, biases and step size.");
 }
