@@ -789,6 +789,8 @@ CASE DECK [--experiment NAME] [NAME=VALUE ...] [--ask "MEASUREMENT" ...]
   shows why a higher step count elsewhere can be misleading.
 * `--profile` implies `--generic` and adds [transient timings and trial counts](../tests/transient/README.md#profile-a-transient)
   to `stats.profile` for each solved transient without transmission lines.
+* `--newton-log` implies `--profile` and sends [rejected trials and recovery](../tests/transient/README.md#follow-a-rejected-step)
+  to stderr, including the last Newton balance when a solve fails.
   A new row starts all counters at zero, including with `--reuse`.
 * `stats.jump_quadratures` maps an integral or its derived energy to the
   number of [post-corner intervals](../tests/corner/README.md#clipped-windows)

@@ -54,6 +54,7 @@ Pin tran.method=bdf, tran.method=trap or tran.method=sdirk2 after a transient
 deck to force that integrator. Restore dispatch with tran.method=auto.
 tran.maxstep=1p caps step duration. tran.maxsteps=10000 caps accepted steps.
 --profile selects the general path and reports wall time and trial counts.
+--newton-log adds rejected trials and their recovery to stderr. Implies --profile.
 With --logic, --race first,second refines two named crossing measurements.
 )";
 

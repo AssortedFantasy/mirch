@@ -13,7 +13,7 @@ inline int after_shared_options(int argc, char** argv, int start) {
         std::string_view arg = argv[i];
         if (arg=="--legacy" || arg=="--mi" || arg=="--json" || arg=="--text" ||
             arg=="--record" || arg=="--record-inputs" || arg=="--explain" ||
-            arg=="--generic" || arg=="--profile" || arg=="--feed" || arg=="--logic" ||
+            arg=="--generic" || arg=="--profile" || arg=="--newton-log" || arg=="--feed" || arg=="--logic" ||
             arg=="--memory" || arg=="--extract" || arg=="--stage-charge" || arg=="--fold" ||
             arg=="--delvto" || arg=="--compact-geometry" || arg=="--no-compact-geometry" ||
             arg=="--experiment-only" || arg=="--reuse") continue;

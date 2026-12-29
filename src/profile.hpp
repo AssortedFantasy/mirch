@@ -6,6 +6,30 @@
 
 namespace mirch {
 
+// Snapshot the controlling row before the linear solve overwrites its
+// residual. No second device evaluation or reads of mutable model caches.
+struct NewtonLog {
+    struct Balance {
+        int row = -1;
+        double residual, newton_limit, kcl_limit, roundoff;
+        double accepted, trial, accepted_q, trial_q, flow, dynamic;
+        bool differential;
+    };
+    struct Trial {
+        int stage = 0, iteration = 0;
+        double update = 0;
+        Balance balance{};
+    } trial;
+    std::function<void(const Circuit&, const Trial&, const char*, int, double, double,
+                       int, std::string_view, double)> write;
+
+    void report(const Circuit& c, const char* method, int order, double t, double end,
+                int retry, std::string_view reason, double error=0) const {
+        if (retry || reason!="accepted")
+            write(c,trial,method,order,t,end,retry,reason,error);
+    }
+};
+
 // One CLI case. Device and linear counts cover the transient stages,
 // including discarded trials. Initial conditions have their own bucket.
 struct TransientProfile {
@@ -23,6 +47,7 @@ struct TransientProfile {
     using Counts = std::array<long long,names.size()>;
     Counts accepted{}, rejected{};
     long long newton_retries = 0, other_solve_retries = 0, probe_retries = 0;
+    NewtonLog* log = nullptr;
 };
 
 // Clock reads are opt-in. A failed Newton iteration still spent time in

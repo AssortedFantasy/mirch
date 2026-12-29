@@ -971,7 +971,9 @@ class BDF {
                 history[d->branch] += f.d[j]*flux_change(*d,j)/f.h;
         int failing = 0;
         double residual = 0;
+        auto* log = profile ? profile->log : nullptr;
         for (int pass=0; pass<16; ++pass) {
+            if (log) log->trial = {0,pass+1,update,{}};
             ++stats.newton;
             // Both exits below require pass > 0. Only the initial
             // extrapolation may use a CMG tangent. At a restart even
@@ -1034,6 +1036,7 @@ class BDF {
                 // Residual units are A for KCL and V for voltage constraints.
                 double floor = c.opt.atol * (i<c.nodes ? 1e-3 : 1);
                 double budget = .01*(floor + c.opt.rtol*std::abs(sys.f[i])) + roundoff;
+                double kcl = infinity;
                 if (i<c.nodes) {
                     if (compact && update<=.1 && !differential(i) && std::abs(rhs[i])>budget) {
                         if (operands.empty()) charge_operands();
@@ -1041,17 +1044,19 @@ class BDF {
                         // terminal terms, including grounded electrodes.
                         budget+=4*eps*f.alpha*operands[i];
                     }
-                    double kcl = .5*(floor + c.opt.rtol*(currents[i]+std::abs(dynamic)))
+                    kcl = .5*(floor + c.opt.rtol*(currents[i]+std::abs(dynamic)))
                          + q_error;
-                    budget = std::min(budget,kcl);
                 }
-                double ratio = std::abs(rhs[i])/budget;
-                if (!std::isfinite(ratio) || !std::isfinite(x[i]) || !std::isfinite(budget))
+                double limit = std::min(budget,kcl);
+                double ratio = std::abs(rhs[i])/limit;
+                if (!std::isfinite(ratio) || !std::isfinite(x[i]) || !std::isfinite(limit))
                     throw Error("E_NEWTON","Nonfinite candidate at "+c.names[i]);
                 if (ratio>worst) {
                     worst=ratio;
                     failing=i;
                     residual=rhs[i];
+                    if (log) log->trial.balance = {i,-rhs[i],budget,kcl,roundoff,
+                        a.x[i],x[i],a.q[i],sys.q[i],sys.f[i],dynamic,differential(i)};
                 }
             }
             // Charge differences on tiny steps already include the
@@ -1125,6 +1130,7 @@ class BDF {
             update = 0;
             for (int i=0; i<c.size(); ++i)
                 update = std::max(update,std::abs(rhs[i])/tol(i,x[i]));
+            if (log) log->trial.update = update;
             if (pass > 0 && worst <= 1 && update <= .1) {
                 trial_residual = worst;
                 return;
@@ -1667,9 +1673,16 @@ public:
                 }
             }
             Formula f(end,past,trap && !restart_trap,converter);
+            auto* log = profile ? profile->log : nullptr;
+            if (log) log->trial = {};
+            auto report = [&](std::string_view reason, double defect=0) {
+                if (log) log->report(c,trap ? "trap" : "bdf",f.trapezoid ? 2 : f.k,
+                                     t,end,retries,reason,defect);
+            };
             try {
                 if (!holding && !subcycled) solve(end,f,!retries);
             } catch (const Error& e) {
+                report(e.code);
                 if (e.code!="E_NEWTON" && e.code!="E_BACKWARD" && e.code!="E_NONFINITE" &&
                     e.code!="E_SINGULAR" && e.code!="E_DEVICE") throw;
                 ++stats.rejected;
@@ -1717,6 +1730,7 @@ public:
                 } catch (const Error& e) {
                     if (!f.trapezoid || holding ||
                         (e.code!="E_STEP" && e.code!="E_SINGULAR" && e.code!="E_BACKWARD")) throw;
+                    report(e.code);
                     ++stats.rejected;
                     if (profile) ++profile->other_solve_retries;
                     if (++retries>=24 || t+f.h/4==t)
@@ -1783,6 +1797,7 @@ public:
             if (factor>1 && t+f.h==t+h && end<edge)
                 h=std::min(maxstep,std::max(h,requested*factor));
             if (error>1) {
+                report(probe_limited ? "current" : "projected",error);
                 ++stats.rejected;
                 if (++retries>=32 || std::nextafter(t,end)==end)
                     throw Error("E_STEP",method_label()+" defect "+number(error)+" at "+number(t)+
@@ -1843,6 +1858,7 @@ public:
             interpolate(f,end,pins);
             stats.bdf_peak_order=std::max(stats.bdf_peak_order,f.k);
             stats.bdf_scaled_residual=std::max(stats.bdf_scaled_residual,trial_residual);
+            report("accepted",error);
             ++stats.steps;
             if (std::exchange(restart_trap,false)) ++stats.trap_restarts;
             retries=0;

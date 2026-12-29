@@ -863,6 +863,8 @@ class Integrator {
         double update = infinity;
         constexpr int iterations = 24;
         for (int k = 1;; ++k) {
+            auto* log = profile ? profile->log : nullptr;
+            if (log) log->trial = {second ? 2 : 1,k,0,{}};
             ++stats.newton;
             // Try prediction after paying for a third correction. The
             // refreshed tangent no longer starts at x0, so abandon any
@@ -915,6 +917,7 @@ class Integrator {
             // next RHS, and defer physical scale and KCL reductions until
             // a candidate or the final diagnostic iteration.
             bool check = update <= 0.1 || k == iterations;
+            if (log) log->trial.update = update;
             // Only the first correction can use a predicted residual.
             // Its successor reuses the factor and evaluates physical F,Q
             // and both Jacobians, even if the correction vanishes.
@@ -979,10 +982,9 @@ class Integrator {
                                 64 * eps * scale[i];
                 // A high-gm replicated bank can pass the update test
                 // while a resolvable physical imbalance still remains.
-                if (second && linear_charge && i < c.nodes) {
-                    double kcl = 0.5 * (abs_floor + c.opt.rtol * (currents[i] + std::abs(sys.f[i])));
-                    budget = std::min(budget, kcl);
-                }
+                double kcl = infinity;
+                if (second && linear_charge && i < c.nodes)
+                    kcl = 0.5 * (abs_floor + c.opt.rtol * (currents[i] + std::abs(sys.f[i])));
 #ifdef MIRCH_BSIM4
                 // Only inspect terminal cancellation when the correction
                 // has converged but a charge residual still blocks Newton.
@@ -1022,12 +1024,18 @@ class Integrator {
                 // Take another correction while still able to retry.
                 if (second && !linear_charge && i < c.nodes && update <= 0.1) {
                     auto [current,subtraction] = endpoint_charge(i,alpha);
-                    budget = std::min(budget,endpoint_limit(currents[i]+std::abs(current),subtraction));
+                    kcl = endpoint_limit(currents[i]+std::abs(current),subtraction);
                 }
-                double r = std::abs(rhs[i]) / budget;
-                if (!std::isfinite(r) || !std::isfinite(scale[i]) || !std::isfinite(budget))
+                double limit = std::min(budget,kcl);
+                double r = std::abs(rhs[i]) / limit;
+                if (!std::isfinite(r) || !std::isfinite(scale[i]) || !std::isfinite(limit))
                     throw Error("E_NONFINITE", "Nonfinite transient balance at " + c.names[i]);
-                if (r > worst) { worst = r; row = i; }
+                if (r > worst) {
+                    worst = r;
+                    row = i;
+                    if (log) log->trial.balance = {i,-rhs[i],budget,kcl,64*eps*scale[i],
+                        x[i],state[i],accepted.q[i],sys.q[i],sys.f[i],-rhs[i]-sys.f[i],differential(i)};
+                }
             }
             // The endpoint starts on the first stage's tangent. When a
             // channel crosses cutoff, even a small predictor can miss the
@@ -2016,6 +2024,11 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             }
         }
         double jump_limit = restart ? std::max(c.opt.rtol * jump_span, 16 * eps * t) : 0;
+        auto* log = profile ? profile->log : nullptr;
+        if (log) log->trial = {};
+        auto report = [&](std::string_view reason, double defect=0) {
+            if (log) log->report(c,"sdirk2",2,t,end,retries,reason,defect);
+        };
         double error;
         try {
             // Adding a line delay can round two adjacent corners to one
@@ -2028,6 +2041,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             error = holding ? 0 : step.attempt(x, t, end, polish, h <= jump_limit, limits,
                 !charge && !observer && !tangent && !restart && !retries, bool(unresolved));
         } catch (const Error& e) {
+            report(e.code);
             if (e.code != "E_NEWTON" && e.code != "E_DEVICE" && e.code != "E_SINGULAR" &&
                 e.code != "E_BACKWARD" && e.code != "E_NONFINITE") throw;
             ++stats.rejected;
@@ -2049,6 +2063,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (!behavior.empty()) {
             double event = step.switch_boundary(behavior,x,t,end,error <= 1);
             if (event != end && (event > t || error <= 1)) {
+                report("behavior");
                 ++stats.rejected;
                 if (profile) ++profile->probe_retries;
                 if (event == t) {
@@ -2067,6 +2082,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             }
         }
         if (error > 1) {
+            if (log) report(Profile::names[step.dominant],error);
             ++stats.rejected;
             if (profile) ++profile->rejected[step.dominant];
             // A quiet bias can have sub-ulp motion. Give the first
@@ -2107,6 +2123,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (restart && !limits.supported()) {
             probe = step.corner_probe(t,end);
             if (probe < end) {
+                report("probe");
                 probe_span = h;
                 ++stats.rejected;
                 if (profile) ++profile->probe_retries;
@@ -2117,6 +2134,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (switches) {
             double event = step.switch_boundary(*switches,x,t,end);
             if (event < end) {
+                report("switch");
                 ++stats.rejected;
                 if (profile) ++profile->probe_retries;
                 if (event == t) {
@@ -2158,6 +2176,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (mos) mos->commit();
         if (verify) verify(end,x);
         if (observer) step.observe(end, observer);
+        report("accepted",error);
         ++stats.steps;
         const bool smooth = !restart && !retries && !holding && probe_span == 0;
         if (profile) ++profile->accepted[step.dominant];

@@ -127,6 +127,42 @@ The accepted counts sum to `stats.steps`. Add `newton_retries`,
 to the rejected counts to recover
 `stats.rejected`. A failed case keeps its ordinary diagnostic.
 
+### Follow a rejected step
+
+```sh
+out/mirch --newton-log run --json tests/bdf_quality/coincident_write.cir \
+    tran.method=bdf 2>out/trials.log
+sed -n 's/^trial //p' out/trials.log | jq 'select(.reason=="E_NEWTON")'
+```
+
+Use a BSIM4 build for this example. It should now reach 3.16 ns without
+a Newton failure. On `7cf6229` the shared-bulk access transistor stalled
+when the wordline and bitline rose together. The first BDF failure had a
+0.84 pA residual against a 0.14 pA Newton limit. By the last tick the
+residual was 72 nA. The [junction correction](../../models/bsim4/README.md)
+also works on the [one-transistor reduction](../../models/bsim4/recharge.cir).
+
+`--newton-log` implies `--profile`. It streams one JSON object prefixed
+with `trial ` to stderr for each rejection and the first accepted retry.
+Other diagnostics can share stderr. Keep logs local if node names or
+operating points are sensitive. Compare records with the same case and
+accepted time `t` to see how the candidate `end` changed. Times are in
+seconds. `ticks` counts representable advances from `t` to `end`.
+`retry` starts at zero. A repeated endpoint can mean a storage retry.
+`reason` gives the solver error, controlling defect test, event, or
+`accepted`. The ordinary result on stdout determines success.
+
+For an exhausted Newton iteration, `row` identifies the worst scaled
+balance on the last check. Compare the absolute `residual` to both
+`newton_limit` and any active `kcl_limit`. The former includes the
+base `roundoff` term. `update` is the largest scaled correction across
+all unknowns (limit 0.1). `stage` is 1 or 2 for SDIRK2 and 0 otherwise.
+`accepted_x` and `trial_x` are the row's unknowns. The corresponding
+`_q` fields are stored device charges before adding linear storage.
+`differential` marks use of the charge Jacobian integral. `flow` is
+the static term and `dynamic` includes storage, history and any stage
+forcing. Electrical balance uses A for nodes and V for constraints.
+
 ## Predicting curvature on compact-model circuits
 
 The initial tangent can miss a small but costly amount of nonlinear

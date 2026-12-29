@@ -78,3 +78,40 @@ for method in ("sdirk2", "bdf", "trap"):
 run("--profile", "--feed", deck, code=2)
 invalid = json.loads(run(*flags, "tests/line/billion.cir", code=1))
 assert invalid["solve"] == "not_run" and invalid["error"]["code"] == "E_OPTION", invalid
+
+
+def logged(deck, method, status=0):
+    command = [sys.argv[1], "--newton-log", "run", "--json", "-", "tran.method="+method]
+    p = subprocess.run(command, input=deck, text=True, capture_output=True, timeout=10)
+    assert p.returncode == status, (p.stdout, p.stderr[:500])
+    trials = [json.loads(s[6:]) for s in p.stderr.splitlines() if s.startswith("trial ")]
+    return json.loads(p.stdout), trials
+
+
+# Even a terminal one-tick failure emits the offending balance before
+# unwinding. The ordinary JSON result remains readable on stdout.
+start = 1024.
+end = math.nextafter(start, math.inf)
+edge = f"""V1 x 0 pwl(0 0 {start} 0 {end} 4)
+D1 x 0 diode
+.model diode d is=1e-100
+.tran to={end} maxstep={start}
+.measure final v(x) at={end}
+"""
+for method in ("bdf", "trap", "sdirk2"):
+    result, (trial,) = logged(edge, method, 1)
+    assert result["error"]["code"] == trial["reason"] == "E_NEWTON"
+    assert trial["t"] == start and trial["end"] == end and trial["ticks"] == 1
+    assert trial["method"] == method and trial["iteration"] > 0 and trial["row"]
+    assert abs(trial["residual"]) > trial["newton_limit"] > 0
+    assert math.isclose(trial["flow"] + trial["dynamic"], trial["residual"])
+
+# Match all rejected attempts to the profile and follow recovery from
+# the same accepted time through the first passing step.
+row, trials = logged(diode, "sdirk2")
+assert row["results"] == plain["results"]
+assert sum(t["reason"] != "accepted" for t in trials) == row["stats"]["rejected"]
+assert trials[0]["reason"] == "E_NEWTON" and trials[0]["retry"] == 0
+recovered = next(t for t in trials if t["reason"] == "accepted")
+assert recovered["t"] == trials[0]["t"] and recovered["end"] < trials[0]["end"]
+assert recovered["retry"] > 0

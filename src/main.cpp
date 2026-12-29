@@ -32,6 +32,8 @@
 #include "version.hpp"
 #include "record.hpp"
 #include "profile.hpp"
+#include <bit>
+#include <cstdint>
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -53,7 +55,7 @@ struct Flags : Request {
     bool batch = false, check = false, inspect = false, experiment_only = false;
     bool human = false, explicit_json = false, explain = false, gradients = false, geometry = false, delvto = false;
     bool no_geometry = false;
-    bool record = false, inputs_only = false, profiling = false;
+    bool record = false, inputs_only = false, profiling = false, newton_log = false;
     bool record_module = false;
     bool recording() const { return record || inputs_only; }
     string item, wrt, module;
@@ -166,6 +168,47 @@ int host_command(int argc, char** argv) {
     execvp("python3", pointers.data());
     std::cerr << "E_TOOL Could not start python3. " << std::strerror(errno) << '\n';
     return 2;
+}
+
+// Stream failed trials immediately. A terminal error need not produce a
+// results row with stats, and a long run must not buffer its retry history.
+void log_trial(const string& id, const Circuit& c, const NewtonLog::Trial& trial,
+               const char* method, int order, double t, double end, int retry,
+               std::string_view reason, double error) {
+    std::ostringstream out;
+    auto ticks = [](double t) { return std::bit_cast<std::uint64_t>(std::abs(t)); };
+    out << std::setprecision(17) << "trial {\"case\":" << json(id)
+        << ",\"method\":" << json(method) << ",\"order\":" << order
+        << ",\"t\":" << t << ",\"end\":" << end << ",\"h\":" << end-t
+        << ",\"ticks\":" << ticks(end)-ticks(t) << ",\"retry\":" << retry
+        << ",\"reason\":" << json(string(reason));
+    auto field = [&](const char* name, double value) {
+        out << ",\"" << name << "\":";
+        if (std::isfinite(value)) out << value;
+        else out << "null";
+    };
+    if (error) field("defect",error);
+    if (trial.iteration) {
+        out << ",\"stage\":" << trial.stage << ",\"iteration\":" << trial.iteration;
+        field("update",trial.update);
+    }
+    const auto& b = trial.balance;
+    if (b.row>=0 && reason=="E_NEWTON") {
+        out << ",\"row\":" << json(c.names[b.row])
+            << ",\"differential\":" << (b.differential ? "true" : "false");
+        field("residual",b.residual);
+        field("newton_limit",b.newton_limit);
+        if (b.kcl_limit!=infinity) field("kcl_limit",b.kcl_limit);
+        field("roundoff",b.roundoff);
+        field("accepted_x",b.accepted);
+        field("trial_x",b.trial);
+        field("accepted_q",b.accepted_q);
+        field("trial_q",b.trial_q);
+        field("flow",b.flow);
+        field("dynamic",b.dynamic);
+    }
+    out << "}\n";
+    std::cerr << out.str();
 }
 
 void report_profile(std::ostream& out, const TransientProfile& p, double elapsed, bool human) {
@@ -477,6 +520,11 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
         Request request = bind_request(flags,data);
         TransientProfile profile;
         if (flags.profiling) request.profile = &profile;
+        NewtonLog log;
+        if (flags.newton_log) {
+            log.write = [&](auto&&... args) { log_trial(id,args...); };
+            profile.log = &log;
+        }
         data.prepare_models();
         if (flags.record) record = captured.encode(input,data,request,flags.module,flags.race_names,analysis);
         if (flags.inputs_only)
@@ -775,6 +823,7 @@ int main(int argc, char** argv) {
         }
         if (arg == "--explain") flags.explain = true;
         else if (arg == "--profile") flags.profiling = true;
+        else if (arg == "--newton-log") flags.profiling = flags.newton_log = true;
         else if (arg == "--record") flags.record = true;
         else if (arg == "--record-module") flags.record_module = true;
         else if (arg == "--record-inputs") flags.inputs_only = true;
