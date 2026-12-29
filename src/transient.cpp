@@ -654,7 +654,8 @@ class Integrator {
         return 0.5 * (1e-3 * c.opt.atol + c.opt.rtol * current) + 64 * eps * subtraction;
     }
 
-    void stage(const Vec& x, double t, double end, double alpha, Vec& dx, bool second) {
+    void stage(const Vec& x, double t, double end, double alpha, Vec& dx, bool second,
+               bool polish = false) {
         if (!second) differential.clear();
         const double eval_t = (!second && time_varying_charge) ? (t + gamma * (end - t)) : end;
         // Evaluate the first residual from an already stamped state.
@@ -883,6 +884,10 @@ class Integrator {
             if (k == 1 && !second) retain_history = false;
             bool predicted = predict_scale || (second && nonlinear && update != 0);
             if (worst <= 1 && update <= 0.1 && (k > 1 || !predicted)) {
+                if (polish && update != 0 && k < iterations) {
+                    polish = false;
+                    continue;
+                }
                 if (!linear_charge && !second) stage_q.swap(delta_q);
                 return;
             }
@@ -1207,7 +1212,7 @@ public:
                " with h=" + number(h) + " s.";
     }
 
-    double attempt(const Vec& x, double t, double end, bool allow_jump,
+    double attempt(const Vec& x, double t, double end, double corner, bool allow_jump,
                    SlopeCorners& limits, [[maybe_unused]] bool allow_repeat, bool can_report) {
         const double alpha = 1 / (gamma * (end - t));
         if (!std::isfinite(alpha)) throw Error("E_TIME_RESOLUTION", "Step is too small for 1/h.");
@@ -1253,7 +1258,14 @@ public:
                 for (auto [i,delta] : curvature) rhs[i] -= delta;
                 limits.project(t+gamma*(end-t),observed_first,sys,stats,&rhs);
             }
-            stage(x, t, end, alpha, last, true);
+            // Adding a line delay can round two adjacent corners to one
+            // arrival. A leftover Newton correction at either endpoint
+            // can masquerade as a real edge. Polish both endpoints of
+            // intervals narrow enough to collapse anywhere in this run.
+            double gap = eps * c.opt.stop;
+            bool polish = nonlinear && (end-t <= gap ||
+                (end == corner && end < c.opt.stop && boundary(end)-end <= gap));
+            stage(x, t, end, alpha, last, true, polish);
             if (limits.projects()) {
                 observed_last = state;
                 limits.project(end,observed_last,sys,stats);
@@ -1745,7 +1757,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         double jump_limit = restart ? std::max(c.opt.rtol * jump_span, 16 * eps * t) : 0;
         double error;
         try {
-            error = holding ? 0 : step.attempt(x, t, end, h <= jump_limit, limits,
+            error = holding ? 0 : step.attempt(x, t, end, corner, h <= jump_limit, limits,
                 !charge && !observer && !tangent && !restart && !retries, bool(unresolved));
         } catch (const Error& e) {
             if (e.code != "E_NEWTON" && e.code != "E_DEVICE" && e.code != "E_SINGULAR" &&
