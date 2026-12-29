@@ -105,7 +105,10 @@ python3 tools/study.py replay out/charge.db out/repeated.db
   error and 130 for cancellation. Use `info` or `show` without a solver.
   Keep a new destination for each new study.
 
-Use one writer per local database. Wait for the writer to stop before
+Use one writer per local database. On macOS keep the empty `.writer`
+file beside the database. The OS releases its lock when a writer exits.
+Symlinks resolve to the same writer lock. Avoid hard links.
+Wait for the writer to stop before
 copying. After a hard kill, run `info` in place first so SQLite can recover
 any rollback journal. Keep the journal beside its database during recovery.
 Treat the database, exports and working directory as private design data.
