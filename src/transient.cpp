@@ -9,6 +9,7 @@
 #include "device_plan.hpp"
 #include "bsim_stall.hpp"
 #include "differential_charge.hpp"
+#include "wide_float.hpp"
 #include "compiled_plan.hpp"
 #include "corner.hpp"
 #include "coil.hpp"
@@ -655,6 +656,8 @@ class Integrator {
     // one ulp of its bias. Differencing rounded Q then loses displacement
     // current. Check both tangents against each other and sampled charge.
     DifferentialCharge differential;
+    Vec increment_tail;
+    bool floating_cap = false;
     bool short_storage_step(double t, double h, const Vec& x) const {
         if (h <= std::sqrt(eps)*t) return true;
         // Near t=0 the clock spacing says little about charge roundoff.
@@ -712,7 +715,11 @@ class Integrator {
 
     void stage(const Vec& x, double t, double end, double alpha, Vec& dx, bool second,
                bool polish = false) {
-        if (!second) differential.clear();
+        if (!second) {
+            differential.clear();
+            if (floating_cap && try_average) increment_tail.assign(c.size(),0);
+            else increment_tail.clear();
+        }
         const double eval_t = (!second && time_varying_charge) ? (t + gamma * (end - t)) : end;
         // Evaluate the first residual from an already stamped state.
         // Explicit motion changes Q and dQ/dx even at a fixed state.
@@ -801,7 +808,16 @@ class Integrator {
             double gain = damping();
             update = 0;
             for (int i = 0; i < c.size(); ++i) {
-                dx[i] += gain * rhs[i];
+                // When both capacitor plates slew together, even the
+                // increment of their voltage difference can be well
+                // below an ulp of either increment. Keep the correction
+                // across Newton trials and into the second stage.
+                if (increment_tail.empty()) dx[i] += gain * rhs[i];
+                else {
+                    auto sum = detail::DoubleDouble(dx[i],increment_tail[i]) + gain*rhs[i];
+                    dx[i] = sum.hi;
+                    increment_tail[i] = sum.lo;
+                }
                 update = std::max(update, std::abs(rhs[i]) / tolerance(i, std::abs(state[i])));
                 state[i] = x[i] + dx[i];
             }
@@ -842,7 +858,8 @@ class Integrator {
                 // entire change under the bias of a uF coupling capacitor.
                 for (int i = 0; i < c.size(); ++i) delta_q[i] = sys.q[i] - accepted.q[i];
                 plan.add_storage(dx,delta_q);
-                if (try_average) differential.apply(c,plan,accepted,sys,x,state,dx,delta_q,second);
+                if (try_average)
+                    differential.apply(c,plan,accepted,sys,x,state,dx,delta_q,second,0,increment_tail);
                 for (auto d : coils) {
                     int i = d->branch;
                     delta_q[i] = coil_delta(*d,x[i],state[i],dx[i]);
@@ -997,6 +1014,7 @@ public:
             }
         }
         for (const auto& d : c.devices) {
+            if (capacitor_device(d) && d.pin[0]>=0 && d.pin[1]>=0) floating_cap = true;
             if (d.kind == Kind::R || capacitor_device(d))
                 track(d.pin[0], d.pin[1]);
             if (d.kind == Kind::G || d.kind == Kind::E || d.control >= 0) controlled = true;

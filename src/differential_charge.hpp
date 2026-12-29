@@ -2,6 +2,7 @@
 
 #include "csc.hpp"
 #include "system.hpp"
+#include <span>
 
 namespace mirch {
 struct Circuit;
@@ -34,6 +35,6 @@ public:
     bool reversal(int i) const { return !empty() && choices[i].current && choices[i].reversal; }
     void apply(const Circuit&, const DevicePlan&, const System& accepted, const System& trial,
                const Vec& x, const Vec& state, const Vec& dx, Vec& delta_q,
-               bool second = false, double alpha = 0);
+               bool second = false, double alpha = 0, std::span<const double> low = {});
 };
 } // namespace mirch

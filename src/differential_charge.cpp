@@ -3,6 +3,7 @@
 #include "compiled_plan.hpp"
 #include "storage.hpp"
 #include "node_groups.hpp"
+#include "wide_float.hpp"
 
 #include <cmath>
 #include <numeric>
@@ -54,7 +55,7 @@ void DifferentialCharge::group_storage(const System& accepted, const Circuit& c)
 void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePlan& plan,
                                const System& accepted, const System& sys, const Vec& x,
                                [[maybe_unused]] const Vec& state, const Vec& dx, Vec& delta_q,
-                               bool second, double alpha) {
+                               bool second, double alpha, std::span<const double> low) {
     constexpr double eps = std::numeric_limits<double>::epsilon();
     struct Row { double start = 0, end = 0, motion = 0, bias = 0; bool small = true, valid = true; };
     if (charge_group.empty()) group_storage(accepted,c);
@@ -82,6 +83,11 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
     plan.add_cmg107_charge_scale(operands, &sys);
 #endif
     choices.resize(c.size());
+    // The correction to a floating capacitor current can be smaller
+    // than either product's rounding error. Retain the product tails
+    // on both Jacobians when the caller provides compensated increments.
+    vector<detail::ProductSum> dot;
+    if (!low.empty()) dot.resize(c.size());
     bool large = false;
     for (auto s : {&accepted,&sys}) {
         for_each_dq(*s, [&](int i, int j, double v) {
@@ -90,10 +96,18 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
                 r.small = false;
                 large = true;
             }
-            (s == &accepted ? r.start : r.end) += v*dx[j];
+            if (low.empty()) (s == &accepted ? r.start : r.end) += v*dx[j];
+            else {
+                dot[i].product(v,dx[j]);
+                dot[i].add(v*low[j]);
+            }
             r.motion += std::abs(v*dx[j]);
             r.bias += std::abs(v*x[j]);
         });
+        for (size_t i=0; i<dot.size(); ++i) {
+            (s == &accepted ? rows[i].start : rows[i].end) = dot[i].value();
+            dot[i] = {};
+        }
     }
     // In a floating package, all MOS pins can move together while
     // the biases that determine Q change by picovolts. A translation
