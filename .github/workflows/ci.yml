@@ -62,6 +62,7 @@ jobs:
           python3 tests/tolerance/check.py out/mirch
           python3 tests/skew/check.py out/mirch
           python3 tests/ac_band/check.py out/mirch
+          python3 tests/stability/check.py out/mirch
           python3 tests/four/check.py out/mirch
           python3 tests/tf/check.py out/mirch
           python3 tests/step/check.py out/mirch

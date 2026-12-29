@@ -277,6 +277,23 @@ I1 0 x0 0 ac 1
         if count is not None:
             assert s["finite_modes"] == 13, s
 
+    # Scale every row of the same 13-stage ring. The determinant
+    # coefficients exceed binary64 range, while the poles stay fixed.
+    # A separate MOS load exercises the linearized stability path.
+    for exponent in (-180, 180):
+        for gain, status in [(1, "stable"), (1.2, "unstable")]:
+            deck = ("Vgate gate 0 1\nI1 0 x0 0 ac 1\n"
+                    ".model nm nmos (vto=.5 kp=2m)\n"
+                    "M0 y gate 0 0 nm w=1u l=1u\nRy y 0 1k\n")
+            for i in range(13):
+                deck += (f"Gx{i} x{i} 0 x{i} 0 1e{exponent-3}\n"
+                         f"Gloop{i} x{i} 0 x{(i+1)%13} 0 {gain}e{exponent-3}\n"
+                         f"C{i} x{i} 0 1e{exponent-9}\n")
+            deck += ".ac freq=100k\n.measure gain v(x0) mag\n"
+            s = solve("-", deck=deck)["stability"]
+            assert s["status"] == status and s["finite_modes"] == 13, (exponent, gain, s)
+            assert s["growing_modes"] == (0 if gain == 1 else 2), s
+
 
 def reuse():
     cases = f'''base "{PAIR}" feedback=0

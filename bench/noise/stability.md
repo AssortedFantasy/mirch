@@ -145,6 +145,14 @@ junction charges. Stamp each junction with exact paired returns.
 Rounding the terminal derivatives separately can create a third pole
 with an enormous growth rate.
 
+Before summing stamps, multiply each equation by a positive power of
+two. Center its smallest possible bit and largest possible sum in the
+host's exponent range. Every determinant term picks one entry per row,
+so this scales the polynomial by one constant and leaves all poles fixed.
+Check the range of partial products as well. The [ring test](../../tests/stability/check.py)
+scales all 13 stages by factors of 10⁻¹⁸⁰ and 10¹⁸⁰ on either side of
+regeneration, including on hosts with binary64 `long double`.
+
 Alongside each coefficient, sum the absolute products before cancellation.
 A bound on the number of additions and multiplications per product
 encloses roundoff in both sums and one binary64 step per nonzero

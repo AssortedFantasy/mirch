@@ -20,6 +20,17 @@ namespace mirch {
 namespace {
 using enclosure::Band;
 
+// The dense proof rounds outwards after every operation. The sparse
+// proof bounds all partial products before interpreting their signs.
+// Never assume that long double can hold an arbitrary binary64 product.
+bool supported() {
+#ifdef __FAST_MATH__
+    return false;
+#else
+    return enclosure::outward_supported() && enclosure::gradual<long double>();
+#endif
+}
+
 // Eliminate independent voltage sources in the *homogeneous* equations.
 // The source currents enforce fixed differences. Summing KCL over each
 // tree removes them and leaves one potential per ungrounded component.
@@ -114,6 +125,9 @@ int growing(const P& p,int lo,int hi) {
 
 template<class P>
 Stability classify(const P& p,int degree) {
+    for (int i=0;i<=degree;++i)
+        if (!std::isfinite(p[i].lo) || !std::isfinite(p[i].hi) || p[i].lo>p[i].hi)
+            return {"unknown","routh","arithmetic"};
     Stability s{"unknown","routh","unresolved_degree"};
     while (degree>=0 && zero(p[degree])) --degree;
     if (degree<0) return {"singular","routh","singular_pencil"};
@@ -237,7 +251,7 @@ void energy(const Circuit& c,const vector<int>& map,const vector<int>& id,vector
         if (i<0 || j<0 || id[i]!=id[j]) return;
         if (i==j) weight[i]=weight[i]+g;
         else {
-            Band penalty=std::abs(g)*0.5L;
+            Band penalty=Band(std::abs(g))*Band(0.5L);
             weight[i]=weight[i]-penalty;
             weight[j]=weight[j]-penalty;
         }
@@ -427,7 +441,8 @@ Stability linearized_block(Block& b,int& budget) {
     if ((budget-=n*n)<0) return {"unknown","routh","work_limit"};
     vector<StampPair> matrix(n*n);
     vector<Mask> rows(n);
-    vector<int> low(n),high(n);
+    using Range=std::numeric_limits<long double>;
+    vector<int> low(n,Range::max_exponent), high(n,Range::min_exponent), shift(n);
     size_t terms=b.df.size()+b.dq.size();
     if (terms>(1u<<20)) return {"unknown","routh","work_limit"};
     for (auto entries:{&b.df,&b.dq}) for (auto [i,j,x]:*entries) {
@@ -436,20 +451,30 @@ Stability linearized_block(Block& b,int& budget) {
         low[i]=std::min(low[i],exponent-52);
         high[i]=std::max(high[i],exponent+1);
         rows[i]|=Mask(1)<<j;
-        auto& element=matrix[i*n+j];
-        auto& part=entries==&b.df ? element.g : element.c;
-        part.value+=x;
-        part.bound+=std::abs(x);
     }
-    // No product or partial sum can have a finer binary grid than
-    // the product of the row grids, nor exceed the product of the row
-    // absolute sums (allow another factor of two for roundoff).
+    // The least bit in each row is at worst 52 places below its
+    // smallest binary exponent. Center this grid and the largest
+    // excursion in the available exponent range before aggregating
+    // duplicate entries. One positive power-of-two scale per equation
+    // multiplies every coefficient by the same factor, preserving roots.
+    // Bounding every subset also protects partial minors and sums.
     int lo=0,hi=1;
     for (int i=0;i<n;++i) {
-        lo+=low[i];
-        hi+=high[i]+int(std::bit_width(terms));
+        if (!rows[i]) return {"singular","routh","singular_pencil"};
+        high[i]+=int(std::bit_width(terms));
+        shift[i]=-(low[i]+high[i])/2;
+        lo+=std::min(0,low[i]+shift[i]);
+        hi+=std::max(0,high[i]+shift[i]);
     }
-    if (lo < -16382 || hi >= 16384) return {"unknown","routh","arithmetic"};
+    if (lo < Range::min_exponent-1 || hi >= Range::max_exponent)
+        return {"unknown","routh","arithmetic"};
+    for (auto entries:{&b.df,&b.dq}) for (auto [i,j,x]:*entries) {
+        auto& element=matrix[i*n+j];
+        auto& part=entries==&b.df ? element.g : element.c;
+        auto scaled=std::ldexp(static_cast<long double>(x),shift[i]);
+        part.value+=scaled;
+        part.bound+=std::abs(scaled);
+    }
 
     // Each monomial meets at most 'terms' additions gathering duplicates,
     // then one multiply and at most 2n adds per row. For total relative
@@ -504,7 +529,7 @@ Stability active(const Circuit& c,NodeGroups& wires,int rank) {
     int n=index_nodes(wires,map,c.nodes);
     for (const auto& d:c.devices) if (d.kind==Kind::E || d.kind==Kind::L)
         map[d.branch]=n++;
-    if (!enclosure::supported() || std::numeric_limits<long double>::max_exponent<16384)
+    if (!supported())
         return {"unknown","none","arithmetic"};
     // All accepted stamps are bias-independent. Keep every algebraic row
     // including feedback via controlled voltage sources.
@@ -521,7 +546,7 @@ Stability active(const Circuit& c,NodeGroups& wires,int rank) {
 // Use the same solved bias and derivatives as the AC or noise analysis.
 // A source current controlling another equation must remain an unknown.
 Stability linearized(const Circuit& c, const System* derivatives) {
-    if (!enclosure::supported() || std::numeric_limits<long double>::max_exponent<16384)
+    if (!supported())
         return {"unknown","none","arithmetic"};
     System local;
     if (!derivatives) {
