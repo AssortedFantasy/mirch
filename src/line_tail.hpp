@@ -51,7 +51,7 @@ struct PulseTail {
         return result;
     }
 
-    bool measure(const Query& q, Real bias, Real drive, Real far, Real near,
+    bool measure(const Query& q, Real bias, Real drive, vector<Echo> waves,
                  Real atol, Result& out) const {
         bool at = q.metric == Metric::Value, area = q.metric == Metric::Integral;
         bool minimum = q.metric == Metric::Min, edge = q.metric == Metric::Rise || q.metric == Metric::Fall;
@@ -61,20 +61,22 @@ struct PulseTail {
         out.unit = unit(q);
         const Real ratio = std::abs(product);
         if (!(ratio < 1 && trip < 1e5L*period)) return false;
-        const Real scale = std::abs(bias) + std::abs(drive)
-                         + (std::abs(far)+std::abs(near))/(1-ratio);
+        Real remaining = 0;
+        for (auto w : waves) remaining += std::abs(w.gain);
+        remaining /= 1-ratio;
+        const Real scale = std::abs(bias) + std::abs(drive) + remaining;
         const Real target = std::min(1e-6L*atol, 1e-17L*scale);
         vector<Echo> echoes;
         if (drive) echoes.push_back({delay,drive});
-        Real remaining = (std::abs(far)+std::abs(near))/(1-ratio);
         for (int j=0; remaining > target; ++j) {
             if (j == 96) return false;
-            if (far) echoes.push_back({delay+(j+0.5L)*trip,far});
-            if (near) echoes.push_back({delay+(j+1)*trip,near});
-            far *= product;
-            near *= product;
+            for (auto& w : waves) {
+                echoes.push_back({delay+std::fma(Real(j),trip,w.start),w.gain});
+                w.gain *= product;
+            }
             remaining *= ratio;
         }
+        std::sort(echoes.begin(),echoes.end(),[](Echo a, Echo b) { return a.start < b.start; });
         Real residual = remaining + 256*std::numeric_limits<double>::epsilon()*scale;
         Real slope_limit = remaining/std::min(rise,fall);
         Real answer = area ? 0 : minimum ? infinity : -infinity;

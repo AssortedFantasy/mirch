@@ -504,6 +504,55 @@ def periodic():
         raise ValueError(unresolved)
 
 
+def long_splices():
+    # Rs=Rl=150, Z=50. Forward pulses launch at 1/4 V, load
+    # reflections at 1/8 V and subsequent round trips scale by 1/4.
+    deck = Path(__file__).with_name("billion.cir").read_text()
+    section = "T1 a 0 b 0 z0=50 td=1n"
+    split = deck.replace(section, """T3 b 0 r 0 z0=50 td=250p
+T2 0 r 0 q z0=50 td=500p
+T1 a 0 q 0 z0=50 td=250p""")
+    long = run(split + """.measure first v(q) at=1n
+.measure back v(q) at=2.5n
+.measure tap v(q) rise=1000000000 level=.2
+.measure local v(q,q) max
+.measure span v(a,b) at=1n
+""")
+    if long["stats"]["method"] != "line-bounded" or long["stats"]["steps"]:
+        raise ValueError(long)
+    check(long, "first", .25)
+    check(long, "back", .125)
+    check(long, "local", 0)
+    check(long, "span", .25)
+    check(long, "leading", 1.99999999955, 1e-15)
+    # At q, the prior pulse's 1/6 V return overlaps the next
+    # 1/3 V forward edge. Only 10 ps more is needed to reach 0.2 V.
+    check(long, "tap", 1.99999999876, 1e-15)
+    check(long, "charge", -(.5e9+1/3)*.6e-9/150, 1e-17)
+    # The line estimator must decline branches and impedance edits.
+    for changed in [split.replace("T2 0 r 0 q z0=50", "T2 0 r 0 q z0=51"),
+                    split + "Rtap q 0 500\n"]:
+        if run(changed, status="failed")["error"]["code"] != "E_STEPS":
+            raise ValueError(changed)
+    # Exercise an arbitrary phase, negative return and windowed
+    # differential measurements against every actual PWL arrival.
+    short = split.split(".tran")[0] + """.tran to=300n
+.measure tap v(q) rise=51 level=.1
+.measure low v(r,q) min from=21n to=145n
+.measure peak v(q,b) max from=18n to=223n
+.measure drop v(a,q) integral from=1.2n to=210.1n
+.measure mixed v(d,r) at=162.37n
+"""
+    edits = ("Rs.r=17", "T2.td=613p")
+    fast = run(short, *edits)
+    if fast["stats"]["method"] != "line-bounded":
+        raise ValueError(fast["stats"])
+    with TemporaryDirectory() as tmp:
+        direct = run(short, *edits, options=("--trace", Path(tmp)/"tap.csv"))
+    for name, tol in [("tap",1e-18), ("low",1e-10), ("peak",1e-10), ("drop",1e-17), ("mixed",1e-10)]:
+        check(fast, name, direct["results"][name]["value"], tol)
+
+
 def detuned():
     deck = Path(__file__).with_name("billion.cir").read_text()
     data = run(deck, "T1.td=873p")
@@ -654,6 +703,7 @@ if __name__ == "__main__":
         matched_source()
         controls()
         periodic()
+        long_splices()
         detuned()
         compare_periodic()
         eye_witness()

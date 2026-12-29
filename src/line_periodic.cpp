@@ -169,43 +169,88 @@ struct Signal {
     }
 };
 
-bool joins(const Device& d, int a, int b) {
-    return (d.pin[0] == a && d.pin[1] == b) || (d.pin[1] == a && d.pin[0] == b);
-}
+// A single lossless chain with equal impedances has no internal
+// reflections. Keep the travel time to every tap. Mixed impedances,
+// branches and inverted connections stay on ordinary propagation.
+struct Cable {
+    const Device* source = nullptr;
+    int drive = -1, near = -1, far = -1;
+    Real rs = 0, rl = 0, z = 0;
+    vector<Real> flight;
+    bool exact = true;
+
+    bool read(const Circuit& c) {
+        if (c.nodes < 3 || c.devices.size() != size_t(c.nodes)+1) return false;
+        struct End { int node; Real delay; };
+        struct Tap { End link[2]; int count = 0; };
+        vector<Tap> taps(c.nodes);
+        for (const auto& d : c.devices) {
+            if (d.kind == Kind::V) {
+                if (source || d.source.wave != Wave::Pulse || d.pin[1] != -1) return false;
+                source = &d;
+                drive = d.pin[0];
+            } else if (d.kind == Kind::T) {
+                if (z && d.value != z) return false;
+                z = d.value;
+                auto [a, x, b, y] = d.pin;
+                if (a < 0 && b < 0) { std::swap(a,x); std::swap(b,y); }
+                if (x >= 0 || y >= 0 || a < 0 || b < 0 || a == b ||
+                    taps[a].count == 2 || taps[b].count == 2) return false;
+                taps[a].link[taps[a].count++] = {b,d.td};
+                taps[b].link[taps[b].count++] = {a,d.td};
+            } else if (d.kind != Kind::R) return false;
+        }
+        if (!source || drive < 0 || taps[drive].count) return false;
+        for (const auto& d : c.devices) if (d.kind == Kind::R) {
+            int a = d.pin[0], b = d.pin[1];
+            if (b == drive || b < 0) std::swap(a,b);
+            if (a == drive && !rs) { near = b; rs = d.value; }
+            else if (a < 0 && !rl) { far = b; rl = d.value; }
+            else return false;
+        }
+        if (near < 0 || far < 0 || near == far || taps[near].count != 1 ||
+            taps[far].count != 1 || !(rs > 0 && rl > 0)) return false;
+
+        flight.assign(c.nodes,-1);
+        flight[near] = 0;
+        int previous = -1, node = near;
+        for (int i=0; i<c.nodes-2; ++i) {
+            const auto& tap = taps[node];
+            if (tap.count != (i ? 2 : 1)) return false;
+            auto [next,h] = tap.link[tap.link[0].node == previous ? 1 : 0];
+            if (flight[next] >= 0) return false;
+            Real a = flight[node], b = h;
+            if (b > a) std::swap(a,b);
+            Real sum = a+b;
+            if (!(sum > flight[node]) || !std::isfinite(sum)) return false;
+            // A rounded path length cannot certify exact clock alignment.
+            exact &= sum-a == b;
+            flight[next] = sum;
+            previous = node;
+            node = next;
+        }
+        return node == far;
+    }
+};
 } // namespace
 
 bool line_periodic(const Circuit& c, Results& results, Stats& stats) {
-    if (c.opt.analysis != Analysis::Tran || c.opt.given || c.nodes != 3 || c.devices.size() != 4 ||
-        c.queries.empty() || !c.cascades.empty()) return false;
-    const Device *t = nullptr, *v = nullptr;
-    for (const auto& d : c.devices) {
-        if (d.kind == Kind::T) t = &d;
-        if (d.kind == Kind::V) v = &d;
-    }
-    if (!t || !v || v->source.wave != Wave::Pulse || v->pin[1] != -1 ||
-        t->pin[1] != -1 || t->pin[3] != -1) return false;
-    const int drive = v->pin[0];
-    int near = t->pin[0], far = t->pin[2];
-    if (drive < 0 || near < 0 || far < 0 || drive == near || drive == far || near == far) return false;
-    Real rs = 0, rl = 0;
-    for (const auto& d : c.devices) {
-        if (d.kind != Kind::R) continue;
-        if (joins(d,drive,far)) std::swap(near,far);
-        if (joins(d,drive,near)) rs = d.value;
-    }
-    for (const auto& d : c.devices)
-        if (d.kind == Kind::R && joins(d,far,-1)) rl = d.value;
-    if (!(rs > 0 && rl > 0)) return false;
-
+    if (c.opt.analysis != Analysis::Tran || c.opt.given || c.queries.empty() ||
+        !c.cascades.empty()) return false;
+    Cable cable;
+    if (!cable.read(c)) return false;
+    const auto* v = cable.source;
+    int drive = cable.drive, near = cable.near, far = cable.far;
+    Real rs = cable.rs, rl = cable.rl, z = cable.z, td = cable.flight[far];
     const auto& args = v->source.args;
     Real lo = args[0], delta = Real(args[1])-lo, delay = args[2];
-    Real rise = args[3], fall = args[4], width = args[5], period = args[6], trip = 2*t->td;
+    Real rise = args[3], fall = args[4], width = args[5], period = args[6], trip = 2*td;
     // A matched receiver has no echoes, so its delay need not align
     // with the clock at all. Otherwise even tiny period mismatches can
     // accumulate into real phase drift over many reflections.
-    if (rl == t->value) trip = period;
+    if (rl == z) trip = period;
     Real ratio = std::round(period/trip);
-    bool aligned = ratio >= 1 && ratio <= 64 && ratio*trip == period && rise+fall+width <= trip;
+    bool aligned = (cable.exact || rl == z) && ratio >= 1 && ratio <= 64 && ratio*trip == period && rise+fall+width <= trip;
     if (!aligned && c.opt.stop < 128*period) return false;
     const Index m = aligned ? Index(ratio) : 1;
     Real resolution = std::numeric_limits<double>::epsilon()*(c.opt.stop+period+delay);
@@ -214,10 +259,14 @@ bool line_periodic(const Circuit& c, Results& results, Stats& stats) {
     for (Real h : {rise,fall,width,(aligned?trip:period)-rise-fall-width})
         if (h && h <= 4*resolution) return false;
 
-    Real z = t->value, source = (rs-z)/(rs+z), load = (rl-z)/(rl+z);
+    Real source = (rs-z)/(rs+z), load = (rl-z)/(rl+z);
     Real launch = z/(rs+z), q = source*load, beta = std::pow(q,m);
     if (std::abs(beta) > 0.99999L || (q && !beta)) return false;
+    // Pulse range indices also encode the echo class within a period.
+    if (!(c.opt.stop/period < Real(std::numeric_limits<Index>::max())/(4*m)))
+        return false;
     Index count = Index(std::ceil(c.opt.stop/period))+2;
+    bool bounded = !aligned;
     Results answer(c.queries.size());
     for (size_t i=0; i<c.queries.size(); ++i) {
         const auto& query = c.queries[i];
@@ -228,25 +277,49 @@ bool line_periodic(const Circuit& c, Results& results, Stats& stats) {
             a = 1/rs;
             d = -a;
         }
-        Real dc = (d*rs + (d+a+b)*rl)/(rs+rl);
+        auto interior = [&](int node) {
+            return node >= 0 && node != drive && node != near && node != far;
+        };
+        if ((query.metric == Metric::Rise || query.metric == Metric::Fall) && query.count <= 0)
+            return false;
+        bool taps = !query.current && (interior(query.index) || interior(query.negative));
+        Real total = d+a+b;
+        Real direct = (d*rs + (d+a)*z)/(rs+z);
+        vector<line_detail::PulseTail::Echo> waves;
+        auto wave = [&](Real offset, Real gain) {
+            if (gain) waves.push_back({offset,delta*gain});
+        };
+        wave(td,b*launch*(1+load));
+        wave(2*td,a*launch*(1+source)*load);
+        if (taps) {
+            // A tap at flight time h sees the forward wave at h and
+            // the load return at 2*TD-h, both repeated each round trip.
+            for (int node : {query.index,query.negative}) if (interior(node)) {
+                if (node >= c.nodes) return false;
+                Real sign = pin(node);
+                Real h = cable.flight[node];
+                total += sign;
+                wave(h,sign*launch);
+                wave(2*td-h,sign*launch*load);
+            }
+        }
+        Real dc = (d*rs + total*rl)/(rs+rl);
         auto ask = [&](auto measure) {
             if (query.metric != Metric::Settled) return measure(query,answer[i]);
-            Real scale = std::abs(lo*dc) + std::abs(delta)*(
-                std::abs((d*rs + (d+a)*z)/(rs+z)) +
-                (std::abs(b*launch*(1+load))+std::abs(a*launch*(1+source)*load))/(1-std::abs(q)));
+            Real scale = std::abs(lo*dc) + std::abs(delta*direct);
+            for (auto w : waves) scale += std::abs(w.gain)/(1-std::abs(q));
             return settle_suffix(query,answer[i],scale,period,measure);
         };
-        if (!aligned) {
-            line_detail::PulseTail tail{period,rise,width,fall,delay,trip,q};
-            Real direct = (d*rs + (d+a)*z)/(rs+z);
+        if (!aligned || taps || (b && (a || d))) {
+            if (c.opt.stop < 128*period) return false;
+            bounded = true;
+            line_detail::PulseTail tail{period,rise,width,fall,delay,2*td,q};
             if (!ask([&](const Query& probe, Result& r) {
-                return tail.measure(probe,lo*dc,delta*direct,delta*b*launch*(1+load),
-                                    delta*a*launch*(1+source)*load,
+                return tail.measure(probe,lo*dc,delta*direct,waves,
                                     c.opt.atol*(query.current ? 1e-3L : 1.L),r);
             })) return false;
             continue;
         }
-        if (b && (a || d)) return false;
         Signal s{lo*dc,period,rise,width,fall,beta,count,{}};
         for (Index j=0; j<m; ++j) {
             // A far arrival occurs TD after the drive. At the near end the
@@ -255,7 +328,6 @@ bool line_periodic(const Circuit& c, Results& results, Stats& stats) {
             Real steady = first/(1-beta);
             Real reflected = a*launch*(1+source)*load;
             if (j == 0) {
-                Real direct = (d*rs + (d+a)*z)/(rs+z);
                 first += direct;
                 steady += direct + reflected*std::pow(q,m-1)/(1-beta);
             } else {
@@ -264,13 +336,13 @@ bool line_periodic(const Circuit& c, Results& results, Stats& stats) {
                 steady += wave/(1-beta);
             }
             if (m == 1) steady = dc;
-            s.trains.push_back({delay + (b ? t->td : 0) + j*trip,delta*first,delta*steady});
+            s.trains.push_back({delay + (b ? td : 0) + j*trip,delta*first,delta*steady});
         }
         if (!ask([&](const Query& probe, Result& r) { return s.measure(probe,r); }))
             return false;
     }
     results = std::move(answer);
-    stats.method = aligned ? "line-periodic" : "line-bounded";
+    stats.method = bounded ? "line-bounded" : "line-periodic";
     return true;
 }
 } // namespace mirch

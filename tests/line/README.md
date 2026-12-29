@@ -123,13 +123,16 @@ enforces these conditions, including the nonlinear bias solve.
   charged-clamp calculation above.
 * **line-periodic** answers measurements on the grounded source, series
   resistor, line and resistive load topology above with one PULSE source.
+  The line may have multiple equal-impedance, ground-referenced sections.
   A matched load admits an arbitrary flight time. For mismatched loads the
   period must equal 1 through 64 full round trips with the active pulse
   fitting in one round trip. The solver requires representable pulse
   phases, a per-period echo multiplier of magnitude at most 0.99999 and
   probes that do not mix near and far phases.
 * **line-bounded** approximates arbitrarily phased pulse returns by a
-  [bounded series](#off-grid-returns). This path requires at least 128
+  [bounded series](#off-grid-returns). This includes mixed-phase
+  differences and [interior taps](../../bench/line/README.md#inside-a-cable-after-a-billion-cycles)
+  on an unbranched equal-impedance line. It requires at least 128
   periods and sufficient damping. If neither pulse method qualifies,
   ordinary propagation takes over. `--trace` requests ordinary propagation.
   Both pulse methods spend zero transient steps. The requested crossing

@@ -133,3 +133,32 @@ All taps remain in the nodal solve. All 2,880 cases finished in at most
 crossing error under 0.001 attoseconds. A 10 µΩ impedance step and a
 100 Ω shunt are separate controls in the [line check](../../tests/line/check.py).
 Distinct impedance steps can generate many physical echoes.
+
+## Inside a cable after a billion cycles
+
+```sh
+python3 bench/line/taps.py --mirch out/mirch --jobs 4
+```
+
+Let τ be the cable flight time and h the travel time to a tap. The
+forward launch arrives there at h and the load reflection at 2τ − h.
+Both return every 2τ with amplitude multiplied by the product of the
+two terminal reflection coefficients. The [long pulse solver](../../tests/line/README.md#off-grid-returns)
+adds these contributions at their own phases. Two taps on the same
+line can see different logic levels.
+
+At `b7b7ac5`, splitting the [billion-cycle example](../../tests/line/billion.cir)
+into 250, 500 and 250 ps sections exhausted its 16-step cap. Now the
+1,000,000,000th 200 mV rising crossing at the first splice occurs at
+1.99999999876 s. A prior reflection contributes 1/6 V while the next
+forward edge rises by 1/3 V in 100 ps, so the crossing occurs 10 ps
+into the ramp. The [test](../../tests/line/check.py) also compares
+a shorter, detuned run against every ordinary PWL arrival.
+
+The optional command above sums 96 round trips directly, reducing the
+binary64 times modulo the period in exact integer ticks. Its remaining
+tail is below 1e−18 V. With 256 combinations of section counts, delays
+and terminating resistances on Linux x86-64, all 4,416 single-ended and
+differential readings agreed within 2.23e−16 V. The fast path used zero
+transient steps. A shunt, an impedance change, a requested trace or an
+ambiguous crossing can still require full propagation.
