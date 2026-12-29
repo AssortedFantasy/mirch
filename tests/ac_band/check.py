@@ -303,3 +303,21 @@ flat = line.split(".ac lin")[0].replace("ac 1", "ac 2")
 for trace, threshold in (("vdb(b)", 0), ("vm(b)", 1)):
     [row] = run(["-"], flat+f".ac lin 4 100Meg 400Meg\n.meas ac edge when {trace}={threshold}", ok=False)
     assert row["results"]["edge"] == {"unit": "Hz", "status": "ambiguous_crossing"}
+
+# Checked phasors share the projection and nearest-turn implementation.
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)/"delay.mi"
+    path.write_text("""net d, a, b
+vin = V(d, 0, 0V, ac=1V)
+send = R(d, a, 50Ohm)
+line = T(a, 0, b, 0, z0=50Ohm, td=1ns)
+load = R(b, 0, 50Ohm)
+tone = ac(band=lin(4, 200MHz, 800MHz))
+loss = db(tone.v(b))
+angle = unwrapped(tone.v(b))
+""")
+    [grid] = run([path])
+    for p in points(grid):
+        assert p["results"]["loss"]["unit"] == "dB"
+        close(p["results"]["loss"]["value"], 20*math.log10(.5))
+        close(p["results"]["angle"]["value"], -360e-9*p["value"])

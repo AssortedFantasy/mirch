@@ -1080,7 +1080,7 @@ For example, `.measure lead i(Crail) phase` gives degrees. With ΔV taken
 from the first pin to the second, the signed phasors are ΔV/R for R and
 jωCΔV for C. A voltage-dependent capacitor uses dQ/dV at its DC bias.
 G uses its gain times the **control** voltage difference. These probes
-select the full AC solve and support `real`, `imag`, `mag` and `phase`.
+select the full AC solve and support `real`, `imag`, `mag`, `db`, `phase` and `unwrapped`.
 [Noise spectra](../bench/noise/README.md#which-current-does-the-meter-see)
 accept `mag` for R, G, fixed and voltage-dependent C and supported MOS
 drains. They include the device's direct noise current.

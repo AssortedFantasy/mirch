@@ -365,6 +365,11 @@ voltage or current an observation refers to.
 | `steady = hb(freq=2.4GHz, harmonics=5)` | `second = mag(steady.v(out), k=2)` in peak volts |
 | `step = tran(stop=5us, start=dc)` | `peak = max(step.v(out), from=1us, to=4us)` |
 
+AC also accepts `db(tone.v(out))` for magnitude in dB relative to 1 V
+and `unwrapped(tone.v(out))` for continuous phase in degrees.
+On a [frequency grid](../tests/ac_band/README.md), sample densely enough
+for less than 180° of phase change per interval.
+
 For [harmonic balance](../tests/rf/README.md) use constants and
 `tone(0V, 40mV, 2.4GHz, 30)` for a cosine with 40 mV peak amplitude and
 30° phase. Use separate sources for two independent tones.

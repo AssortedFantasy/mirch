@@ -396,9 +396,12 @@ struct Binder {
         if (opt.analysis == Analysis::Op) {
             probe(q, e);
         } else if (opt.analysis == Analysis::AC || opt.analysis == Analysis::HB) {
-            if (e.kind != ExprKind::Call ||
-                (e.text != "mag" && e.text != "real" && e.text != "imag" && e.text != "phase"))
-                fail(e.source, "E_MEASURE", "Select mag, real, imag or phase of a phasor");
+            bool bode = opt.analysis == Analysis::AC && (e.text == "db" || e.text == "unwrapped");
+            if (e.kind != ExprKind::Call || (!bode &&
+                e.text != "mag" && e.text != "real" && e.text != "imag" && e.text != "phase"))
+                fail(e.source, "E_MEASURE", opt.analysis == Analysis::AC ?
+                     "Select mag, real, imag, phase, db or unwrapped of an AC phasor" :
+                     "Select mag, real, imag or phase of a phasor");
             if (opt.analysis == Analysis::HB) {
                 check(e, 1, {"k", "l"});
                 auto index = [&](const string& key, int limit) {
@@ -414,7 +417,8 @@ struct Binder {
             } else check(e, 1);
             probe(q, e.args[0].expr);
             q.metric = e.text == "mag" ? Metric::Mag : e.text == "real" ? Metric::Real :
-                       e.text == "imag" ? Metric::Imag : Metric::Phase;
+                       e.text == "imag" ? Metric::Imag : e.text == "db" ? Metric::Decibels :
+                       e.text == "unwrapped" ? Metric::UnwrappedPhase : Metric::Phase;
         } else if (e.kind == ExprKind::Member && e.text == "first" && e.args.size() == 1) {
             crossings(q, e.args[0].expr);
         } else if (e.kind == ExprKind::Call && e.text == "nth") {

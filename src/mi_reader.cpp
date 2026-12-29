@@ -328,7 +328,8 @@ struct Reader {
         // Keep existing same-named components legal. Their first argument
         // cannot be an observation of a trajectory.
         const bool reduction = (value.text == "avg" || value.text == "rms" ||
-                                value.text == "pp" || value.text == "deriv") &&
+                                value.text == "pp" || value.text == "deriv" ||
+                                value.text == "db" || value.text == "unwrapped") &&
             !value.args.empty() && value.args.front().key.empty() &&
             value.args.front().expr.kind == Kind::Call &&
             (value.args.front().expr.text.ends_with(".v") || value.args.front().expr.text.ends_with(".i") ||
