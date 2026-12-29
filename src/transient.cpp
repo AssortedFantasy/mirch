@@ -234,8 +234,10 @@ class Integrator {
         }
     }
 
-    // A finite series resistance makes the current of a charged diode
-    // a stiff variable. Its private KCL is J - i + dQ/dt = 0. Test the
+    // A raw stage displacement current comes from a charge difference
+    // divided by h. Treating it as an instantaneous sample can collapse
+    // h, even at RS = 0 when an adjoint needs the unprojected stages.
+    // Use the private KCL J - i + dQ/dt = 0 to test the
     // interpolation of J independently and the displacement in coulombs.
     // Leave sampled and sensed currents on the ordinary ampere test.
     void prepare_junction_tests(const vector<bool>& sampled) {
@@ -248,8 +250,7 @@ class Integrator {
                 source[k] = (driver && source[k] == -1) ? d->branch : -2;
         }
         for (const auto& d : c.devices) {
-            if (!junction_diode(d) || !junction_storage(d) || d.branch < 0 || sampled[d.branch] ||
-                !junction_resistance(d,c.opt.temp_c + 273.15)) continue;
+            if (!junction_diode(d) || !junction_storage(d) || d.branch < 0 || sampled[d.branch]) continue;
             if (current_test.empty()) {
                 current_test.resize(c.size());
                 conduction.resize(c.size());

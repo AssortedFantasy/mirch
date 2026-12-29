@@ -133,6 +133,12 @@ python3 tests/diode/check.py out/mirch --buck --ngspice out/references/bin/ngspi
   The raw step still satisfies the original charge equations. The
   [opposed pair](dynamics.py) tests both signs, diffusion charge,
   a moving common mode and an independent parallel capacitor.
+- In [parallel_charge](dynamics.py) a zero-RS diode shares a node with
+  a nonlinear capacitor. Transient sensitivities use raw SDIRK2 stages.
+  For an unsensed diode the step controller checks conduction in amperes
+  and displacement in coulombs. Eliminating the diode branch and applying
+  fixed-step RK4 with a complex perturbation of the load predicts 344.167 mV
+  and 890.853 µV/Ω at 100 ns.
 - With M = 0, HB must reproduce
   a [separate capacitor](../rf/diode.cir) through the second harmonic.
   At equilibrium with N = 1 and BV absent, total short-circuit noise

@@ -62,6 +62,45 @@ D1 p 0 d
         close(method+" charge balance", rows["q"]["value"], -rows["supply"]["value"])
 
 
+def parallel_charge(run):
+    # With RS=0 the diode current crosses zero as the ramp starts
+    # discharging both capacitors. Raw SDIRK stages in the sensitivity
+    # solve used to stall at 4.74 ns with h below 3 attoseconds.
+    deck = """Iexc 0 out pwl(0 1m 100n 500u)
+Rload out 0 500
+Cq out 0 Q={50p*(x+x^3)}
+D1 out 0 dm
+.model dm d (is=50f cjo=9p vj=2 m=.5 tt=2n)
+.tran to=100n maxstep=60n rtol=1e-5 atol=1e-9 maxsteps=10000
+.measure vo v(out) at=100n
+"""
+    row = run("sensitivity", "--json", "-", "--wrt", "Rload.r", text=deck)
+    # Eliminate i(D1). Integrate one scalar ODE with fixed-step RK4
+    # and differentiate the initial bias and entire ramp by complex step.
+    r = 500+1e-20j
+    v = .5
+    for _ in range(8):
+        j = 50e-15*cmath.exp(v/VT)
+        v -= (v/r+j-50e-15-.001)/(1/r+j/VT)
+
+    def rate(t, v):
+        j = 50e-15*cmath.exp(v/VT)
+        cap = 50e-12*(1+3*v*v) + 9e-12/(1-v/2)**.5 + 2e-9*j/VT
+        return (.001-5000*t-v/r-j+50e-15)/cap
+
+    h = 1e-7/256
+    for i in range(256):
+        t = i*h
+        a = rate(t, v)
+        b = rate(t+h/2, v+h*a/2)
+        c = rate(t+h/2, v+h*b/2)
+        d = rate(t+h, v+h*c)
+        v += h*(a+2*b+2*c+d)/6
+    vo = row["results"]["vo"]
+    close("parallel charge voltage", vo["value"], v.real, 1e-6)
+    close("parallel charge dV/dR", vo["derivatives"]["Rload.r"], v.imag/r.imag, 1e-6)
+
+
 def driven_pair(run):
     # Opposed junctions ride on a common-mode ramp. Each sees only the
     # differential slope. D1 crosses the FC join, D2 stays below it at 1.99 ns.
@@ -278,6 +317,7 @@ C1 hi 0 10p
 def check(run, reference):
     floating_returns(run)
     storage(run)
+    parallel_charge(run)
     driven_pair(run)
     optical(run)
     noise(run)
