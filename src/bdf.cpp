@@ -987,6 +987,10 @@ class BDF {
         if (past.size()==1) {
             for (int i=0; i<c.size(); ++i)
                 rhs[i] = .5*(sys.f[i]-start_flow[i]);
+            // Both updates impose the same algebraic constraints. A
+            // rounded KVL residual divided by a small contact resistance
+            // is not a current defect.
+            for (int i : constraints) rhs[i]=0;
             {
                 TransientTimer timer(profile ? &profile->linear : nullptr);
                 linear.resolve(rhs,stats);
@@ -994,6 +998,22 @@ class BDF {
             double worst = 0;
             for (int i : dynamic)
                 worst = std::max(worst,std::abs(rhs[i])/tol(i,x[i]));
+            // Even a sub-tolerance voltage across a low-R contact can
+            // carry a resolved current. Check the projected correction
+            // in amperes before a long first step smears its transient.
+            for (const auto& d : c.devices) if (d.kind==Kind::R) {
+                if (int i=d.branch; i>=0) {
+                    double amp=std::max(std::abs(past[0].x[i]),std::abs(x[i]));
+                    worst=std::max(worst,std::abs(rhs[i])/tol(i,amp));
+                } else {
+                    int p=d.pin[0], n=d.pin[1];
+                    auto drop=[&](const Vec& u){return std::abs(get(u,p)-get(u,n));};
+                    double ref=std::max(drop(past[0].x),drop(x));
+                    double noise=64*eps*(std::abs(get(x,p))+std::abs(get(x,n)));
+                    double budget=1e-3*c.opt.atol*d.value+c.opt.rtol*ref+noise;
+                    worst=std::max(worst,drop(rhs)/budget);
+                }
+            }
             return worst;
         }
         const auto& a = past[0].x;

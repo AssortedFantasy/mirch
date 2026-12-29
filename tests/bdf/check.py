@@ -55,6 +55,54 @@ for method in ("bdf", "trap"):
     check(diode, "before", 0, 1e-10)
     check(diode, "drop", drop, 1e-10)
 
+# A 10 nV wire drop at 400 V common mode can still carry 1 mA.
+# A ramp charges C through R with i(t) = C*slope*(1-exp(-t/RC)).
+# After a long dwell the stored energy cancels on the return ramp.
+# Include the heating of both tails after each ramp ends.
+for resistance, bias, pins, sign in [(1e-5, 400, "d v", -1), (.01, 0, "v d", 1)]:
+    tau = resistance * 1e-12
+    heat = 2*resistance*1e-6*(1e-9-tau)
+    current = 1e-3*(1-math.exp(-1))
+    contact_pulse = f"""Voff base 0 {bias}
+Vbat v base pwl(0 0 1n 1 4n 1 5n 0 10n 0)
+Rwire {pins} {resistance}
+Cload d base 1p
+.tran to=10n
+.measure supply p(Vbat) integral
+.measure heat p(Rwire) integral
+.measure returned i(Rwire) integral
+.measure contact i(Rwire) at={tau}
+.measure cap i(Cload) at={tau}
+"""
+    for method in ("bdf", "trap"):
+        row = run(contact_pulse, "--generic", "tran.method="+method, method=method)
+        check(row, "supply", -heat, 5e-4*heat)
+        check(row, "heat", heat, 5e-4*heat)
+        check(row, "returned", 0, 1e-21)
+        check(row, "contact", sign*current, 1e-7)
+        check(row, "cap", current, 1e-7)
+
+        # Without a wire current predictor the grid can be coarser,
+        # but the capacitor probe must still resolve the initial rise.
+        cap_only = contact_pulse.split(".measure")[0] + f".measure cap i(Cload) at={tau}\n"
+        cap_row = run(cap_only, "--generic", "tran.method="+method, method=method)
+        check(cap_row, "cap", current, 3e-6)
+
+# At 1 ms the first time tick is already 2% of this RC constant.
+# Projecting even the rounding error of the absolute 401 V KVL row
+# back through R can falsely reject that last available step.
+slow = """Vin v 0 pwl(0 400 1m 401 2m 401)
+Rfeed v d 10u
+Cload d 0 1p
+.tran to=5m
+.measure supply p(Vin) integral
+.measure settled i(Vin) at=5m
+"""
+for method in ("bdf", "trap"):
+    row = run(slow, "--generic", "tran.method="+method, method=method)
+    check(row, "supply", -.5e-12*(401**2-400**2), 1e-14)
+    check(row, "settled", 0, 1e-12)
+
 rc = """net src, y
 drive = V(src, 0, 1V)
 feed = R(src, y, 1kOhm)

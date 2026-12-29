@@ -37,6 +37,14 @@ order to two.
   the jump in the linearized equations over decreasing time scales.
   A voltage jump or a nonlinear current sensor then needs a
   [nonlinear corner solve](#mixed-device-corners).
+- The first backward Euler step checks the projected current error
+  through resistors as well as the state error. Even a 10 nV drop can
+  carry 1 mA through a 10 µΩ wire. Smearing that edge into a long ramp
+  can dominate the net energy of a charge and discharge cycle. The
+  [regression](check.py) checks the RC current after one time constant
+  and compares source work to the independently integrated Joule heat.
+  Both updates use the same algebraic voltage equations, so their
+  difference has zero forcing on those rows.
 - For V/E/H integrals, remove the measured constraint and sum KCL over
   one side of its voltage-source tree. Integrate the conduction interpolant
   by three-point Gaussian quadrature and add the signed change in charge.
