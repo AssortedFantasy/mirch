@@ -1,5 +1,8 @@
 # Will two equal signals cancel?
 
+To test a transient channel fit, [change the receiver termination](recover.md).
+The fastest falling edge misses the next rising deadline.
+
 For a passive RC network, see [the contact stress test and eight-port
 sweep](rc-mesh.md), including a transmission smaller than 10⁻³⁸.
 

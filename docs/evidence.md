@@ -57,7 +57,7 @@ Neon, Helium and Carbon. Start with the failure that would change a design.
 |---|---|
 | [Hand off a reset circuit](../bench/handoff/README.md) | The receiving team may assume a different supply model. |
 | [Check a package rail](../bench/power/README.md) | A frequency grid can miss a peak. A [wire fault](../bench/fault/wires.md) can lie between nodes. [DC tolerances](../bench/tolerance/README.md) may interact. |
-| [Accept a matched link](ports.md) | A lossless cable can reflect 15% of the power between perfectly matched samples. |
+| [Accept a matched link](ports.md) | A lossless cable can reflect 15% of the power between perfectly matched samples. A [receiver termination](../bench/ports/recover.md) can fix one deadline and break the next. |
 | [Trust a small signal](../bench/noise/README.md) | [Cancellation](../bench/first_use/notch.md) and [feedback](../bench/analog/README.md) can magnify tiny errors. |
 | [Reduce interconnect](../bench/extracted/README.md) | Load edits and [late echoes](../bench/line/README.md) can defeat structural assumptions. Check [AC cascades](../tests/ac/cascade.md) separately. |
 

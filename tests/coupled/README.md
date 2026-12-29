@@ -46,6 +46,11 @@ error budget require separate checks. These are schematic examples
 with a common ideal return. They omit rail coupling, radiation and
 measured conductor asymmetry.
 
+For a nonlinear transmitter, see [the NMOS drive and polarity
+reversal](../../bench/ports/recover.md#when-does-a-quiet-pin-change-polarity).
+The same example checks the dispersive four-port through an independent
+matrix exponential.
+
 ## Dispersion
 
 The [dispersive 40 mm example](../../docs/ports.md#include-conductor-and-dielectric-dispersion)
