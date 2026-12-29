@@ -214,7 +214,9 @@ class Differentiable:
             @staticmethod
             def forward(ctx, vector):
                 values, jacobian = self(vector.detach().tolist())
-                ctx.save_for_backward(vector.new_tensor(jacobian))
+                # Saving the input also checks its PyTorch version counter.
+                # An in-place change would apply a slope at the wrong point.
+                ctx.save_for_backward(vector, vector.new_tensor(jacobian))
                 return vector.new_tensor(values)
 
             @staticmethod
@@ -223,7 +225,7 @@ class Differentiable:
                 # silently return a matrix of zeros for a curved response.
                 if torch.is_grad_enabled():
                     raise RuntimeError("Mirch supports only first-order PyTorch pullbacks")
-                jacobian, = ctx.saved_tensors
+                _, jacobian = ctx.saved_tensors
                 return cotangent @ jacobian
 
         return Solve.apply(x)

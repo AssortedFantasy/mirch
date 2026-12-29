@@ -43,6 +43,12 @@ def check_torch(sim):
         sim.torch(points[0].float())
     with np.testing.assert_raises_regex(RuntimeError, "first-order"):
         torch.autograd.functional.hessian(lambda x: sim.torch(x * scale)[0], points[0])
+    physical = points[0] * scale
+    y = sim.torch(physical)
+    with torch.no_grad():
+        physical.mul_(2)
+    with np.testing.assert_raises_regex(RuntimeError, "inplace"):
+        y[0].backward()
 
 
 def check_jax(sim):
