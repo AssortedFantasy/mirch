@@ -3,6 +3,7 @@ from array import array
 from collections import Counter
 import argparse
 import base64
+import bisect
 import itertools
 import json
 import math
@@ -137,6 +138,46 @@ def encode(values):
     return base64.b64encode(values).decode("ascii")
 
 
+def seconds(text):
+    duration = re.fullmatch(r"([+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)([munpf]?s)?", text)
+    if duration is None:
+        raise argparse.ArgumentTypeError("give seconds or a duration like 250ps")
+    unit = duration[2] or "s"
+    value = float(duration[1]) * {"s": 1, "ms": 1e-3, "us": 1e-6, "ns": 1e-9, "ps": 1e-12, "fs": 1e-15}[unit]
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError("expected a finite duration")
+    return value
+
+
+def windows(x, args, notes, name):
+    # Calculate each boundary from the original clock. Repeated addition
+    # of the UI can drift far enough to omit the final sample.
+    period, origin = args.eye, args.origin or 0
+    if period < 10000 * math.ulp(max(abs(x[0]), abs(x[-1]), origin)):
+        raise ValueError("eye period too small for the precision of these timestamps")
+    first = max(0, math.ceil((x[0]-origin)/period))
+    last = math.floor((x[-1]-origin)/period)
+    if last-first < 2:
+        raise ValueError(f"{name} needs two complete unit intervals for an eye")
+    if last-first > 4097:
+        raise ValueError("more than 4096 eye overlays. Select a shorter --trace-window or later --origin")
+    result = []
+    gap = 0.0
+    for k in range(first, last-1):
+        a, b = origin+k*period, origin+(k+2)*period
+        i, j = bisect.bisect_left(x, a), bisect.bisect_right(x, b)
+        if i == j:
+            raise ValueError(f"{name} has an entire eye window without samples. Refine the step limit")
+        gap = max(gap, x[i]-a, b-x[j-1])
+        for n in range(i+1, j):
+            gap = max(gap, x[n]-x[n-1])
+        result.append((a, i, j))
+    if gap > period*.05:
+        notes.append(f"{name} largest sample interval {gap/period:.4g} UI. "
+                     "Refine the time grid. Segments over 0.1 UI are disconnected.")
+    return dict(windows=result, gap=gap)
+
+
 def payload(args):
     notes, groups = [], []
     axis = None
@@ -169,10 +210,15 @@ def payload(args):
             if missing:
                 raise ValueError(f"{path} {tag} missing signals " + ", ".join(sorted(missing)))
             if traces:
-                groups.append(dict(tag=tag, x=encode(x), traces=traces))
+                extra = {}
+                if args.eye:
+                    if xaxis[:2] != ("time", "s"):
+                        raise ValueError("--eye requires a time trace")
+                    extra = windows(x, args, notes, path.name)
+                groups.append(dict(tag=tag, x=encode(x), traces=traces, **extra))
         if start == len(groups):
             raise ValueError(f"{path} has no plottable data")
-    return dict(title=args.title or args.files[0].name, axis=axis, groups=groups, notes=notes)
+    return dict(title=args.title or args.files[0].name, axis=axis, groups=groups, notes=notes, eye=args.eye)
 
 
 def main():
@@ -185,7 +231,15 @@ def main():
                      help="include one signal by name, repeatable")
     cli.add_argument("--axis", help="plot scalar .step measurements against this step variable")
     cli.add_argument("--title", help="label the plot")
+    cli.add_argument("--eye", type=seconds, metavar="PERIOD",
+                     help="overlay two unit intervals per window, e.g. --eye 250ps")
+    cli.add_argument("--origin", type=seconds, metavar="TIME",
+                     help="first clock edge for --eye (default 0s)")
     args = cli.parse_args()
+    if args.eye is not None and args.eye <= 0:
+        cli.error("--eye period must be positive")
+    if args.origin is not None and args.eye is None:
+        cli.error("--origin requires --eye")
     output = args.output or Path(str(args.files[0]) + ".html")
     try:
         data = payload(args)

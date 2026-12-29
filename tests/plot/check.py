@@ -144,3 +144,19 @@ R1 in ref 10k
     assert math.isnan(unpack(a["traces"][0]["y"])[1]) and unpack(b["traces"][0]["y"]) == [8]
     assert "repeat 2" in b["tag"] and "no_crossing" in data["notes"][0]
     assert "missing signals" in run("plot", repeated, "--only", "power", code=2)
+
+    # One sample on either side of a discontinuity near a window edge.
+    # Full windows start one UI apart. Unfolding must retain the tail.
+    eye = folder/"pulse.csv"
+    times = [0, .25, .5, math.nextafter(.5, 1), .625, .75, 1, 1.25, 1.5, 1.51]
+    eye.write_text("time,v(d)\n" + "".join(f"{t},{int(t > .5)}\n" for t in times))
+    report = plot(eye, "--eye", "250ms", "--origin", "500ms")
+    assert report["eye"] == .25
+    windows = report["groups"][0]["windows"]
+    assert windows == [[.5, 2, 7], [.75, 5, 8], [1., 6, 9]]
+    assert unpack(report["groups"][0]["x"]) == times
+    assert "interval" in report["notes"][0]
+    assert "complete unit intervals" in run("plot", eye, "--eye", "1s", code=2)
+    assert "time trace" in run("plot", ac, "--eye", "1ns", code=2)
+    assert "positive" in run("plot", eye, "--eye", "0ps", code=2)
+    assert "4096" in run("plot", eye, "--eye", "1us", code=2)

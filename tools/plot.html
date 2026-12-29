@@ -53,7 +53,7 @@ section {margin-bottom:14px;overflow:hidden}
 .head small {margin-left:auto;font-family:var(--mono)}
 .chart {position:relative;touch-action:pan-y;cursor:crosshair;user-select:none}
 canvas {display:block;width:100%;height:clamp(230px,35vh,440px)}
-#plots:has(section:only-child) canvas {height:clamp(310px,65vh,760px)}
+#plots.one canvas {height:clamp(310px,65vh,760px)}
 .bar {position:absolute;pointer-events:none;width:1px;background:currentColor;display:none}
 .bar span {position:absolute;left:0;top:-12px;transform:translateX(-50%);
  background:currentColor;padding:2px 4px;font:700 10px var(--mono)}
@@ -92,7 +92,8 @@ aside h2 {margin-right:auto}
  .fill {width:100%;overflow-x:auto;flex-wrap:wrap}
  .fill button {flex-shrink:0;padding-inline:6px}
  h1 {font-size:12px}
- #plots:has(section:only-child) canvas {height:40vh}
+ #plots.one canvas {height:40vh}
+ #info {max-width:100%}
  #delta {font-size:11px}
 }
 </style>
@@ -109,6 +110,8 @@ aside h2 {margin-right:auto}
  <button id="out" title="Zoom out (−)" aria-label="Zoom out">−</button>
  <button id="in" title="Zoom in (+)" aria-label="Zoom in">+</button>
  <button id="log">Log x</button>
+ <button id="fold" aria-pressed="true" hidden>Eye</button>
+ <small id="info"></small>
  <div class="fill">
   <button id="a" title="Place cursor A">A</button>
   <button id="b" title="Place cursor B">B</button>
@@ -146,31 +149,39 @@ function words(s) {
 }
 const model=JSON.parse(el("#data").textContent);
 el("#data").remove();
-const [xlabel,xunit,defaultLog]=model.axis;
+let [xlabel,xunit,defaultLog]=model.axis;
+let eye=!!model.eye;
 const units={V:"Voltage",A:"Current",s:"Time",W:"Power",deg:"Phase",dB:"Level",Hz:"Frequency",C:"Charge",J:"Energy"};
 const dark=["#62dece","#ffad73","#a8b8ff","#ec88b7","#c2de75","#78cbff","#efda83","#cc9af9"];
 const light=["#007970","#be490b","#4157c0","#bd3270","#587600","#126ca8","#886206","#853dac"];
 const traces=[], panels=new Map();
-let total=0,first=Infinity,last=-Infinity;
+let total=0,first=Infinity,last=-Infinity, count=0, gap=0;
 for(const group of model.groups){
  const x=words(group.x); delete group.x;
  total+=x.length; first=Math.min(first,x[0]); last=Math.max(last,x[x.length-1]);
+ const runs=(group.windows||[]).map(([edge,i,j])=>{
+  // Subtract the local two-UI frame origin. Do not take a modulus
+  // across an ordered waveform or connect unrelated bit boundaries.
+  return {x:x.subarray(i,j).map(t=>t-edge), i, j};
+ });
+ count+=runs.length;gap=Math.max(gap,group.gap||0);
  for(const series of group.traces){
   const unit=series.unit;
   if(!panels.has(unit)) panels.set(unit,{unit,lines:[]});
   const panel=panels.get(unit);
   const line={x,y:words(series.y),name:series.name,tag:group.tag,on:true,
               order:model.groups.length===1?traces.length:panel.lines.length,panel};
+  line.runs=runs.map(r=>({x:r.x,y:line.y.subarray(r.i,r.j),owner:line}));
   delete series.y;
   panel.lines.push(line); traces.push(line);
  }
 }
 document.title=model.title+" · Mirch";
 el("h1").textContent=model.title;
-el("#count").textContent=total.toLocaleString()+" samples   ·   "+traces.length+" signals";
+el("#count").textContent=total.toLocaleString()+" samples   ·   "+traces.length+(traces.length===1?" signal":" signals");
 if(model.notes.length){
  el("#notes").style.display="block";
- el("#notes summary").textContent="Incomplete results · "+model.notes.length+" notices";
+ el("#notes summary").textContent="Check data quality · "+model.notes.length+" notices";
  for(const note of model.notes) add(el("#notes ul"),"li",note);
 }
 const css=name=>getComputedStyle(document.documentElement).getPropertyValue("--"+name);
@@ -193,7 +204,24 @@ function upper(x,v){
  while(l<r){const m=Math.floor((l+r)/2); if(x[m]<=v) l=m+1;else r=m}
  return l;
 }
+const full=[first,last];
 let logarithmic=defaultLog && first>0;
+const parts=s=>eye?s.runs:[s];
+function mode(){
+ if(eye){
+  first=0;last=2*model.eye;
+  xlabel="Time in eye";
+  el("#info").textContent=count+(count===1?" window":" windows")+" · UI "+eng(model.eye,"s")+" · max gap "+(gap/model.eye).toPrecision(2)+" UI";
+ }else{
+  [first,last]=full;
+  xlabel=model.axis[0];
+  el("#info").textContent="";
+ }
+ for(const p of panels.values())p.axis.textContent=xlabel+(xunit?" ("+xunit+")":"")+" →";
+ el("#fold").hidden=!model.eye;
+ el("#fold").setAttribute("aria-pressed",eye);
+ pins.fill(null);active=0;logarithmic=defaultLog&&first>0;reset();
+}
 const X=x=>logarithmic?Math.log10(x):x;
 const original=x=>logarithmic?10**x:x;
 let start,end,lo,hi;
@@ -228,7 +256,8 @@ function ticks(a,b,n,log=false){
 // Keep first, minimum, maximum and last in their original time order per
 // pixel. Flushing at missing measurements prevents false bridges across gaps.
 function curve(ctx,line,px,py,dpr){
- const {x,y,l,r,color}=line;
+ const {x,y,l,r}=line;
+ const color=(line.owner||line).color;
  let a=-1,b,m,M,pixel,pen=false;
  ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=1.7;ctx.lineJoin="bevel";
  function emit(i){
@@ -249,12 +278,14 @@ function curve(ctx,line,px,py,dpr){
  const dots=[];
  for(let i=l;i<r;i++){
   if(!Number.isFinite(y[i])){flush();pen=false;continue}
+  if(eye && i>l && x[i]-x[i-1]>.1*model.eye){flush();pen=false}
   const u=Math.floor(px(x[i])*dpr);
   if(a<0 || u!==pixel){flush();pixel=u;a=m=M=i}
   b=i;
   if(y[i]<y[m])m=i;
   if(y[i]>y[M])M=i;
-  if(r-l<=32||(!Number.isFinite(y[i-1])&&!Number.isFinite(y[i+1])))dots.push(i);
+  if(r-l<=32||(!Number.isFinite(y[i-1])&&!Number.isFinite(y[i+1]))||
+     (eye&&((i>0&&x[i]-x[i-1]>.1*model.eye)||(i+1<x.length&&x[i+1]-x[i]>.1*model.eye))))dots.push(i);
  }
  flush();ctx.stroke();ctx.fillStyle=color;
  for(const i of dots)ctx.fillRect(px(x[i])-2,py(y[i])-2,4,4);
@@ -265,7 +296,7 @@ function layout(p){
  const ctx=canvas.getContext("2d");
  ctx.scale(dpr,dpr);
  const top=26,bottom=h-38,right=w-22;
- const visible=p.lines.filter(s=>s.on);
+ const visible=p.lines.filter(s=>s.on).flatMap(parts);
  let min=Infinity,max=-Infinity;
  const show=value=>{if(Number.isFinite(value)){min=Math.min(min,value);max=Math.max(max,value)}};
  for(const s of visible){
@@ -278,13 +309,23 @@ function layout(p){
    if(y[i]>high){high=y[i];s.highAt=x[i]}
   }
   s.low=low;s.high=high;show(low);show(high);
-  s.min.disabled=s.max.disabled=!Number.isFinite(low);
+
   for(const [i,edge] of [[l,lo],[r,hi]]){
-   if(i>0 && i<x.length && x[i-1]<x[i]){
+   if(i>0 && i<x.length && x[i-1]<x[i] && (!eye||x[i]-x[i-1]<=.1*model.eye)){
     const f=(edge-X(x[i-1]))/(X(x[i])-X(x[i-1]));
     show(y[i-1]*(1-f)+y[i]*f);
    }
   }
+ }
+ for(const s of p.lines)if(s.on){
+  if(eye){
+   s.low=Infinity;s.high=-Infinity;
+   for(const run of s.runs){
+    if(run.low<s.low){s.low=run.low;s.lowAt=run.lowAt}
+    if(run.high>s.high){s.high=run.high;s.highAt=run.highAt}
+   }
+  }
+  s.min.disabled=s.max.disabled=!Number.isFinite(s.low);
  }
  p.empty=min===Infinity;
  if(p.empty){min=0;max=1}
@@ -323,6 +364,10 @@ function chart({p,ctx,w,dpr,top,bottom,right,visible,min,max,yt,labels},left){
  }
  if(p.empty){ctx.fillText("No samples in view",(left+right)/2,(top+bottom)/2);return}
  ctx.save();ctx.beginPath();ctx.rect(left-1,top,right-left+2,bottom-top);ctx.clip();
+ if(eye){
+  line(px(model.eye),top,px(model.eye),bottom,ink);
+  ctx.globalAlpha=Math.max(.18,Math.min(.8,2/Math.sqrt(visible.length)));
+ }
  for(const s of visible) curve(ctx,s,px,py,dpr);
  ctx.restore();
 }
@@ -335,7 +380,7 @@ function near(x,v){
 }
 function nearest(v){
  let best=Infinity,at=null;
- for(const s of traces) if(s.on){
+ for(const s of traces.filter(s=>s.on).flatMap(parts)){
   const i=near(s.x,Math.min(s.x[s.x.length-1],Math.max(s.x[0],v)));
   const d=Math.abs(X(v)-X(s.x[i]));
   if(d<best){best=d;at=s.x[i]}
@@ -351,7 +396,7 @@ function movePin(forward){
  const current=pins[active];
  const edge=forward?Infinity:-Infinity;
  let next=edge;
- for(const s of traces) if(s.on){
+ for(const s of traces.filter(s=>s.on).flatMap(parts)){
   const x=s.x;
   const i=forward?(current===null?lower(x,original(lo)):upper(x,current)):
                   (current===null?upper(x,original(hi)):lower(x,current))-1;
@@ -375,7 +420,8 @@ function cursor(at=null){
  el("#clear").disabled=a===null&&b===null;
  el("#hover").textContent=at===null?xlabel+"  ·  "+eng(original(lo),xunit)+" – "+eng(original(hi),xunit):
                            xlabel+"  "+eng(at,xunit,8);
- el("#legend").textContent=at!==null||a!==null||b!==null?"Nearest recorded samples":"Sample range in view";
+ el("#legend").textContent=at!==null||a!==null||b!==null?
+    (eye?"Range of nearest samples per window":"Nearest recorded samples"):"Sample range in view";
  for(const p of panels.values()){
   if(p.section.hidden) continue;
   [a,b,at].forEach((v,i)=>{
@@ -388,14 +434,25 @@ function cursor(at=null){
    const {x,y,reading}=s;
    const sample=near(x,at);
    s.dot.style.display="none";
-   if(sample>=0 && Number.isFinite(y[sample]) && X(x[sample])>=lo && X(x[sample])<=hi)
+   if(!eye && sample>=0 && Number.isFinite(y[sample]) && X(x[sample])>=lo && X(x[sample])<=hi)
     Object.assign(s.dot.style,{display:"block",left:p.px(x[sample])+"px",top:p.py(y[sample])+"px",background:s.color});
    reading.replaceChildren();
    function read(key,v,color){
-    const i=near(x,v);
     const row=add(reading,"div");
     const label=add(row,"i",key+" ");
     label.style.color=color;
+    if(eye){
+     let l=Infinity,h=-Infinity,n=0;
+     for(const run of s.runs){
+      const j=near(run.x,v);
+      if(j<0||Math.abs(run.x[j]-v)>.05*model.eye)continue;
+      l=Math.min(l,run.y[j]); h=Math.max(h,run.y[j]); n++;
+     }
+     add(row,"strong",l===h?eng(l,p.unit):n?eng(l,p.unit,5)+" – "+eng(h,p.unit,5):"—");
+     add(row,"small","  "+n+"/"+s.runs.length);
+     return -1;
+    }
+    const i=near(x,v);
     add(row,"strong",eng(y[i],p.unit,7));
     if(i>=0 && x[i]!==v) add(row,"span"," at "+eng(x[i],xunit,7));
     if(i>=0)row.title=x[i]+" "+xunit+" · "+y[i]+" "+p.unit;
@@ -424,11 +481,10 @@ function redraw(){
   s.dot.style.display="none";
  }
  el("#empty").hidden=traces.some(s=>s.on);
- const display=[];
- for(const p of panels.values()){
-  p.section.hidden=!p.lines.some(s=>s.on);
-  if(!p.section.hidden)display.push(layout(p));
- }
+ const shown=Array.from(panels.values()).filter(p=>p.lines.some(s=>s.on));
+ for(const p of panels.values())p.section.hidden=!shown.includes(p);
+ el("#plots").classList.toggle("one",shown.length===1);
+ const display=shown.map(layout);
  const left=Math.ceil(Math.max(0,...display.map(d=>d.gutter)));
  for(const d of display)chart(d,left);
  cursor();
@@ -481,7 +537,7 @@ for(const p of panels.values()){
  const kind=units[p.unit]||"Signal";
  add(title,"h2",kind);
 
- add(title,"small",xlabel+(xunit?" ("+xunit+")":"") + " →");
+ p.axis=add(title,"small");
  p.node=add(p.section,"div","","chart");
  p.canvas=add(p.node,"canvas");
  p.canvas.setAttribute("aria-label",kind+" vs "+xlabel+". Use the Signals panel for sample ranges and cursor values.");
@@ -517,6 +573,7 @@ for(const p of panels.values()){
 }
 add(el("#plots"),"div","Select a signal to display its curve.").id="empty";
 function toggle(on){for(const s of traces)s.on=on;redraw()}
+el("#fold").onclick=()=>{eye=!eye;mode()};
 el("#all").onclick=()=>toggle(true);
 el("#none").onclick=()=>toggle(false);
 el("#a").onclick=()=>selectPin(0);
@@ -546,7 +603,7 @@ document.onkeydown=e=>{
 };
 if(matchMedia("(prefers-color-scheme: dark)").matches)document.documentElement.classList.add("dark");
 window.onresize=()=>requestAnimationFrame(redraw);
-reset();
+mode();
 </script>
 </body>
 </html>

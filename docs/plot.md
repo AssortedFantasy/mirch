@@ -99,3 +99,37 @@ Step curves sort by the selected coordinate and split repeated points
 into separate passes. Lines between samples are visual guides. A peak
 or crossing between recorded samples can still be missed. Check
 critical decisions with the solver and refine the input grid.
+
+## Fold a link trace into an eye diagram
+
+This [4 Gb/s coupled channel](../bench/line/backplane.py) has a 50 Ω
+termination and a switching neighbor. Choose a unit interval (UI) of
+250 ps and a first window starting at 1.2 ns. The receiver strobe at
+1.325 ns then lies 125 ps into the first window.
+
+```sh
+python3 -c 'from bench.line.backplane import deck; print(deck("vtt50"))' > link.cir
+out/mirch run link.cir --trace link.csv --trace-window 1n 5.5n \
+  --ask 'receiver v(rx) max' --trace-probe receiver
+out/mirch plot link.csv --eye 250ps --origin 1.2ns -o eye.html
+```
+
+Give times in seconds or use `ms`, `us`, `ns`, `ps` or `fs`. The default
+origin is zero. Each overlay spans two complete UIs. The next overlay
+starts one UI later. Toggle **Eye** to see the original trace, including
+the discarded partial windows. The limit is 4,096 windows per trace.
+
+- Use a step ceiling of UI/20 or smaller as a starting point. Resolve
+  the shortest edge separately. Halve the step again and verify the
+  worst strobe voltages. The page reports the largest recorded interval
+  in UI and warns above 0.05 UI.
+- Time folding keeps the accepted samples and both sides of recorded
+  jumps. Each window is a separate path. The display leaves gaps across
+  sample intervals wider than 0.1 UI in eye mode.
+- Each cursor shows the range of nearest samples from the contributing
+  windows and how many windows participated. A sample must be within
+  0.05 UI and the phase must lie inside the sampled portion of the window.
+  The span can include **both logic levels**. To measure an opening,
+  classify the transmitted bits and compare the weakest high with the
+  strongest low as in [the channel study](../bench/line/backplane.py).
+  A short pattern cannot establish a bit error rate.
