@@ -27,6 +27,7 @@ class DifferentialCharge {
     struct Choice { bool first, current, reversal = false; };
     vector<Choice> choices;
     vector<int> charge_group;
+    vector<unsigned char> fixed_column;
     void group_storage(const System&, const Circuit&);
 public:
     void clear() { choices.clear(); }

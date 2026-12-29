@@ -62,8 +62,7 @@ def close(label, observed, expected, limit):
         raise ValueError(f"{label} observed {observed:.17g} expected {expected:.17g} ± {limit:g}")
 
 
-def check_coupling(exe):
-    source = (Path(__file__).parent / "cases/coupled.cir").read_text()
+def check_coupling(exe, source, peak):
     for polarity in (1, -1):
         deck = source
         if polarity < 0:
@@ -76,7 +75,7 @@ def check_coupling(exe):
                 raise ValueError(f"{method} {deck} {row}")
             v = {k: polarity*r["value"] for k, r in row["results"].items()}
             close("mirror rail", v["init"], 1.15019, 5e-6)
-            close("first ramp", v["peak"], 1.15147, 5e-6)
+            close("first ramp", v["peak"], peak, 5e-6)
             close("next ramp", v["last"], v["peak"], 2e-7)
             close("rail recovery", v["rail"], v["init"], 2e-7)
             # Vin feeds only Ckick. The source current returns the
@@ -85,7 +84,16 @@ def check_coupling(exe):
 
 
 def main(exe, report):
-    check_coupling(exe)
+    source = (Path(__file__).parent / "cases/coupled.cir").read_text()
+    check_coupling(exe, source, 1.15147)
+    # The 10 ps edge used to exhaust even 30,000 BDF steps. A shorted
+    # level-1 channel with the same total overlap is a second realization
+    # of the 5 fF capacitor. Both must obey the same source charge law.
+    fast = source.replace("80p", "10p").replace(".08n", ".01n")
+    check_coupling(exe, fast, 1.15150725)
+    check_coupling(exe, fast.replace("Ckick in out 5f",
+                   "Mkick out in out out z w=2u l=1u\n.model z nmos level=1 cgs=3f cgd=2f"),
+                   1.15150725)
     exact = [ALPHA*c + BETA*(TF+tr) for c, tr in PAIR]
     change = exact[1]-exact[0]
     if report:

@@ -518,7 +518,11 @@ void DevicePlan::evaluate(const Vec& x, double time, double physics_time, System
                 if (!driven_storage(*op.device)) op.fixed_q = s.dq.size()-q;
             }
             next->fixed_df.resize(s.df.size(),fixed);
-            next->fixed_dq.resize(s.dq.size(),fixed && !driven_storage(*op.device));
+            // Level 1 has nonlinear channel current but only fixed
+            // gate overlap capacitors, even at source/drain reversal.
+            bool overlap = (op.kind == Kind::NMOS || op.kind == Kind::PMOS) &&
+                           op.device->model.level == 1;
+            next->fixed_dq.resize(s.dq.size(),overlap || (fixed && !driven_storage(*op.device)));
         }
 #if defined(MIRCH_BSIM4) && defined(MIRCH_OSDI)
         if (bsim && osdi) start_mixed(*bsim,osdi,circuit);

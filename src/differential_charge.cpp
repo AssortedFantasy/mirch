@@ -16,16 +16,28 @@ namespace mirch {
 void DifferentialCharge::group_storage(const System& accepted, const Circuit& c) {
     int size = c.size();
     NodeGroups groups(size);
+    // Only a column whose *every* storage stamp is constant is affine
+    // by construction. Equal numerical derivatives at two biases alone
+    // would miss, for example, a nonlinear excursion between them.
+    fixed_column.assign(size,1);
     if (accepted.csc && accepted.csc->pattern) {
         const auto& pat = *accepted.csc->pattern;
         vector<bool> dynamic(pat.row.size());
         for (int t : pat.dyn_q_slots) dynamic[t] = true;
         for (int j = 0; j < pat.n; ++j)
-            for (int t = pat.col[j]; t < pat.col[j+1]; ++t)
+            for (int t = pat.col[j]; t < pat.col[j+1]; ++t) {
                 if (dynamic[t] || pat.fixed_q_abs[t] != 0)
                     groups.join(pat.row[t],j);
+                if (dynamic[t]) fixed_column[j] = 0;
+            }
     } else {
-        for (auto e : accepted.dq) groups.join(e.row,e.col);
+        const auto* layout = accepted.layout.get();
+        for (size_t k = 0; k < accepted.dq.size(); ++k) {
+            const auto& e = accepted.dq[k];
+            groups.join(e.row,e.col);
+            if (!layout || layout->fixed_dq.empty() || !layout->fixed_dq[k])
+                fixed_column[e.col] = 0;
+        }
     }
     // Integrating dQ/dx dx is invalid for explicitly moving storage.
     // Exclude its entire connected charge network, but leave independent
@@ -92,7 +104,11 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
     for (auto s : {&accepted,&sys}) {
         for_each_dq(*s, [&](int i, int j, double v) {
             auto& r = rows[i];
-            if (std::abs(dx[j]) > step_limit*std::max(1.,std::abs(x[j]))) {
+            // A fast drive through fixed capacitance adds no quadrature
+            // error. BDF still checks the entire connected group against
+            // sampled charge, including the full linear displacement.
+            if ((alpha == 0 || !fixed_column[j]) &&
+                std::abs(dx[j]) > step_limit*std::max(1.,std::abs(x[j]))) {
                 r.small = false;
                 large = true;
             }

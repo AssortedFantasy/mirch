@@ -193,7 +193,13 @@ also gave 1.15147 V at 27 °C with a 0.2 ps ceiling and `reltol=1e-5`.
 At `reltol=1e-8` with tighter charge and voltage tolerances the reference
 could stall at a corner.
 
-A faster drive can still be expensive. Replacing both 80 ps ramps by
-10 ps and raising `maxsteps` to 120000 took about 71,000 BDF steps here.
-The displacement check can reject a whole charge group when even one
-voltage on its linear coupling capacitor moves too far in a step.
+For a 10 ps ramp the input can move much faster than the biased junctions.
+BDF and trap now use the prepared Jacobian to identify columns where
+every charge derivative is constant. Their displacement integrates exactly
+even for a large drive step. The nonlinear motion screen still applies
+to the junctions and the whole network must agree with sampled charge.
+On `24e5d0e` the 10 ps PNP case with `maxsteps=120000` took 89,265 BDF
+steps here. With the column check it took 529. Both gave 1.15150725 V
+at the first peak. The test also replaces the 5 fF capacitor with two
+fixed overlaps on a shorted level-1 MOS channel and checks the same
+charge identity.
