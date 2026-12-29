@@ -143,14 +143,20 @@ def main():
             raise AssertionError(("regeneration", reverse, diff, result))
         return result
 
-    def response(diff):
+    def response(diff, check_trap=False):
         forward = regenerate(diff, False)
         swapped = regenerate(diff, True)
-        compare(f"{diff:g} V input swap", swapped,
-                {key: forward[key] for key in ("low", "high", "charge")})
+        expected = {key: forward[key] for key in ("low", "high", "charge")}
+        compare(f"{diff:g} V input swap", swapped, expected)
+        if check_trap:
+            # Trap could stall at the clock corner for only one polarity.
+            for reverse in (False, True):
+                body = comparator(reverse, small_signal=diff)
+                result = solve(body.replace(".tran ", ".tran rtol=2e-6 atol=1e-9 "), "trap")
+                compare("trap regeneration", result, expected)
         return forward["early"], swapped["early"]
 
-    for small, large in zip(response(5e-7), response(1e-6)):
+    for small, large in zip(response(5e-7), response(1e-6, check_trap=True)):
         if abs(large/small - 2) > .002:
             raise AssertionError(("small-signal scaling", small, large))
 

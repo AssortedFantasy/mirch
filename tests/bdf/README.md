@@ -550,7 +550,9 @@ doubling this small differential should double the response. With
 at 90 ps, growing to 33.8187 and 67.3829 mV at 110 ps. The signed
 output difference after exchanging sides agreed within 64 nV.
 Removing the directional predictor changed either output voltage
-at 110 ps by less than 0.11 µV.
+at 110 ps by less than 0.11 µV. With 1 µV input the test also
+checks trap at `rtol=2e-6 atol=1e-9` for both polarities. A clock
+corner could stall integration in just one orientation.
 
 For the 1 µV case, ngspice 47 Gear gave 67.367–67.406 mV at 110 ps
 across both polarities and 10, 5 and 2.5 fs maximum steps. Use
