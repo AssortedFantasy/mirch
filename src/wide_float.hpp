@@ -149,6 +149,25 @@ public:
         return true;
     }
 
+    void clear() { parts.clear(); }
+
+    bool add_product(const Expansion& a, const Expansion& b, int sign) {
+        for (double x : a.parts)
+            for (double y : b.parts) if (!product(x,sign*y)) return false;
+        return true;
+    }
+
+    // Accumulate a scaled, distinct expansion without rounding either
+    // the product or intermediate sums. Fail outside the safe exponent range.
+    bool add_scaled(const Expansion& other, double scale) {
+        if (scale == 0) return true;
+        for (double p : other.parts) {
+            if (scale == 1 || scale == -1) add(p*scale);
+            else if (!product(p,scale)) return false;
+        }
+        return true;
+    }
+
     ProductSum words() const {
         ProductSum sum{0};
         for (double p : parts) sum.add(p);

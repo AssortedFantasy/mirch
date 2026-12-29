@@ -1,3 +1,4 @@
+#include "ac_null.hpp"
 #include "analysis.hpp"
 #include "probe.hpp"
 #include "mos_probe.hpp"
@@ -226,11 +227,6 @@ static Phasor difference(const Vec& x, int p, int n) {
     return read(p) - read(n);
 }
 
-Result measure_ac(const Vec& x, const Query& q) {
-    if (q.device_current >= 0) throw Error("E_PROBE", q.probe + " requires the AC device law.");
-    return measure_phasor(difference(x, q.index, q.negative), q);
-}
-
 void retain_ac_reciprocals(const Circuit& c, System& s) {
     // A positive resistor adds a positive diagonal and negative cross
     // terms. Only rows with an opposing sign can cancel those stamps.
@@ -345,8 +341,19 @@ AcExcitation::AcExcitation(const Circuit& c, int unknowns) : x(2*unknowns) {
     // terms. FastTwoSum passes the exact rounding error to the next
     // expansion, so even a signal below the low part can survive.
     std::map<std::pair<int,int>, Vec> currents;
+    bool shift = c.cascades.empty();
     for (const auto& d : c.devices) {
-        if (d.kind == Kind::V) x[2*d.branch] = d.source.ac;
+        if (d.kind == Kind::V) {
+            x[2*d.branch] = d.source.ac;
+            if (shift) {
+                double level = d.pin[0] >= 0 ? d.source.ac : -d.source.ac;
+                if (!common) common = level;
+                shift = (d.pin[0] < 0) != (d.pin[1] < 0) && level != 0 &&
+                        std::abs(level-common) <= 0.25*std::abs(common);
+            }
+        } else if (shift) {
+            shift = (d.kind == Kind::R || d.kind == Kind::C) && d.pin[0] >= 0 && d.pin[1] >= 0;
+        }
         if (d.kind != Kind::I || !d.source.ac || d.pin[0] == d.pin[1]) continue;
         int a = d.pin[0], b = d.pin[1];
         double value = d.source.ac;
@@ -367,6 +374,14 @@ AcExcitation::AcExcitation(const Circuit& c, int unknowns) : x(2*unknowns) {
         terms.resize(n);
         if (value) terms.push_back(value);
     }
+    // If only grounded voltage sources connect an RC mesh to ground,
+    // changing the common voltage leaves all currents unchanged. Center
+    // close drives before solving. Their differences are exact by Sterbenz,
+    // and an equipotential mesh now has an exactly zero right-hand side.
+    if (!shift) common = 0;
+    if (common) for (const auto& d : c.devices) if (d.kind == Kind::V)
+        x[2*d.branch] -= d.pin[0] >= 0 ? common : -common;
+
     Vec correction, weak_correction;
     double peak = 0;
     for (const auto& [pins,terms] : currents)
@@ -419,7 +434,7 @@ Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
     // know branch unknowns and cannot interpret a device index.
     int unknowns = assemble(c, stats, generic || has_device_current(c) ? nullptr : &results);
     if (!unknowns) return results;
-    auto [x,residual_drive,weak] = AcExcitation(c,unknowns);
+    auto [x,residual_drive,weak,common] = AcExcitation(c,unknowns);
     // Reuse the same factor and check each excitation independently.
     Entries local;
     vector<int> origins;
@@ -453,6 +468,7 @@ Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
     if (!reference.empty())
         check_ac_returns(c,matrix,reference,{&x,&tail,&residual_drive,&residual_tail,&weak,&weak_tail});
     stats.ac_references = std::move(origins);
+    AcNull null(c);
     results.reserve(c.queries.size());
     auto origin = [&](int i) { return i < 0 ? -1 : reference[i]; };
     for (const auto& q : c.queries) {
@@ -476,9 +492,10 @@ Results AcSweep::solve(const Circuit& c, Stats& stats, bool generic) {
             if (!tail.empty()) v += difference(tail,p,n);
             if (!residual_tail.empty()) v += difference(residual_tail,p,n);
             if (!weak_tail.empty()) v += difference(weak_tail,p,n);
+            if (common) v += common*((p >= 0 && p < c.nodes) - (n >= 0 && n < c.nodes));
             return v;
         };
-        auto v = voltage(p,n);
+        auto v = null.voltage(p,n,voltage(p,n));
         if (d) {
             if (d->kind == Kind::R) v /= d->value;
             else if (d->kind == Kind::G) v *= d->value;

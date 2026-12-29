@@ -1,3 +1,4 @@
+#include "ac_null.hpp"
 #include "ac_sensitivity.hpp"
 #include "ac_gradient_grid.hpp"
 #include "analysis.hpp"
@@ -814,7 +815,7 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
     }
 
     // 3. Forward AC solve (matching ac.cpp split weak-drive & refinement).
-    auto [x_ac,residual_drive,weak] = AcExcitation(c,unknowns);
+    auto [x_ac,residual_drive,weak,common] = AcExcitation(c,unknowns);
     if (functional) {
         check(functional->rhs.size()==2*unknowns && functional->rows.size()==c.queries.size(),
               "Wrong AC functional dimensions.");
@@ -851,9 +852,16 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
     out.forward.method = design.lines ? "ac-line" : "ac";
     out.records = 1;
 
+    AcNull null(c);
+    auto response = [&](const Query& q) {
+        Phasor v = probe_phasor(x_ac, x_tail, q);
+        if (functional) return v;
+        if (common && !q.current) v += common*((q.index >= 0) - (q.negative >= 0));
+        return null.voltage(q.index,q.negative,v);
+    };
     out.values.reserve(c.queries.size());
     for (const auto& q : c.queries) {
-        if (!functional) out.values.push_back(measure_phasor(probe_phasor(x_ac, x_tail, q), q));
+        if (!functional) out.values.push_back(measure_phasor(response(q), q));
         else {
             const auto& row=functional->rows.at(out.values.size());
             check(row.size()==2*unknowns && q.metric==Metric::Real,"Invalid AC functional row.");
@@ -881,7 +889,7 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
         auto& result = out.values[qi];
         if (result.status != "ok") continue;
 
-        const Phasor v = probe_phasor(x_ac, x_tail, q);
+        const Phasor v = response(q);
         double wr = 0.0, wi = 0.0;
         switch (q.metric) {
         case Metric::Real:
@@ -1180,7 +1188,17 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
                  - comp_val(lam_ac, lam_tail, r, 0) * comp_val(x_ac, x_tail, col, 1);
         };
         long double dphi_df = 0.0L;
+        auto slopes = null.gradient(q.index,q.negative,v);
+        auto project = [&](Phasor z) {
+            return static_cast<long double>(wr)*z.real() + static_cast<long double>(wi)*z.imag();
+        };
+        if (!slopes.empty()) dphi_df = project(slopes.back())/c.opt.freq;
         for (const auto& [d, col, is_ac_amp] : design.parts) {
+            if (!slopes.empty()) {
+                if (d->kind != Kind::V || is_ac_amp)
+                    lgrad[col] += project(slopes.at(d - c.devices.data()));
+                continue;
+            }
             const int p = d->pin[0], n = d->pin[1];
             const long double dlr = comp_diff(lam_ac, lam_tail, p, n, 0);
             const long double dli = comp_diff(lam_ac, lam_tail, p, n, 1);

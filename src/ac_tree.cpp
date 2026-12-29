@@ -1,3 +1,4 @@
+#include "ac_null.hpp"
 #include "ac_ports.hpp"
 
 #include <algorithm>
@@ -206,17 +207,20 @@ bool tree_ac(const Circuit& c, const vector<Segment>& ports, Results& results, S
     stats.method = ports.empty() ? "ac-tree" : "ac-cascade-tree";
     ++stats.factors;
     ++stats.solves;
+    AcNull null(c);
     results.reserve(c.queries.size());
     for (const auto& q : c.queries) {
         // Recover an adjacent voltage difference before subtracting two
         // rounded voltages. This also works for a sub-ulp drop at a tap.
         int a = q.index, b = q.negative;
+        Phasor v;
         if (a >= 0 && b >= 0 && drops[a].parent == b)
-            results.push_back(measure_phasor(drops[a].ratio * voltage(x, b), q));
+            v = drops[a].ratio * voltage(x, b);
         else if (a >= 0 && b >= 0 && drops[b].parent == a)
-            results.push_back(measure_phasor(-drops[b].ratio * voltage(x, a), q));
+            v = -drops[b].ratio * voltage(x, a);
         else
-            results.push_back(measure_ac(x, q));
+            v = voltage(x, a) - voltage(x, b);
+        results.push_back(measure_phasor(null.voltage(a,b,v), q));
     }
     return true;
 }

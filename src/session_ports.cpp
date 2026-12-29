@@ -1,3 +1,4 @@
+#include "ac_null.hpp"
 #include "probe.hpp"
 #include "session_ports.hpp"
 #include "error.hpp"
@@ -11,8 +12,6 @@
 #include <numeric>
 
 namespace mirch {
-
-Result measure_ac(const Vec&, const Query&);
 
 namespace {
 
@@ -187,6 +186,7 @@ struct SessionPorts::Response {
     vector<int> terminal;
     Matrix base{};
     double omega = 0;
+    bool can_center = true;
     int fixed = 0, width = 1;
     long double uncertainty = 0;
     Forest forest{0};
@@ -225,6 +225,7 @@ struct SessionPorts::Response {
         for (size_t k = 0; k < c.devices.size(); ++k) {
             const auto& d = c.devices[k];
             if (d.kind == Kind::I) {
+                can_center = false;
                 if (d.source.wave != Wave::DC || sources.size() >= max_ports) return false;
                 sources.push_back({k, retain(d.pin[0]), retain(d.pin[1])});
             } else if (d.kind != Kind::R && d.kind != Kind::C && d.kind != Kind::V) {
@@ -261,6 +262,7 @@ struct SessionPorts::Response {
         for (size_t k = 0; k < c.devices.size(); ++k) {
             const auto& d = c.devices[k];
             if (d.kind != Kind::R && !(width == 2 && d.kind == Kind::C)) continue;
+            if (d.pin[0] < 0 || d.pin[1] < 0) can_center = false;
             if (includes(k)) continue;
             Edge e = branch(d, omega, id(d.pin[0]), id(d.pin[1]));
             if (!safe(e)) return false;
@@ -312,6 +314,12 @@ struct SessionPorts::Response {
             auto sum = detail::stamp_sum(0,counts[i],[&](int k) { return amps[i][k]; });
             injection[i] = static_cast<long double>(sum.hi) + sum.lo;
         }
+        // Only voltage sources touch ground. Center the drive just as
+        // in AcExcitation, so a common level cannot swamp a tiny drop.
+        long double origin = can_center && fixed ? voltage[0].real() : 0;
+        for (int i = 1; i < fixed && origin; ++i)
+            if (std::abs(voltage[i].real()-origin) > 0.25L*std::abs(origin)) origin = 0;
+        if (origin) for (int i = 0; i < fixed; ++i) voltage[i] -= origin;
         if (p > fixed) {
             Entries a;
             Vec b(width*(p-fixed));
@@ -347,6 +355,7 @@ struct SessionPorts::Response {
         long double dv = graph.resistance*residual;
         if (!std::isfinite(dv)) return false;
 
+        AcNull null(c);
         Results results;
         for (size_t k = 0; k < probes.size(); ++k) {
             const auto& q = c.queries[k];
@@ -358,20 +367,20 @@ struct SessionPorts::Response {
                 bound = error[a] + gain[a]*dv;
             } else {
                 z = (a < 0 ? Z{} : voltage[a]) - (b < 0 ? Z{} : voltage[b]);
+                z += origin*((a >= 0) - (b >= 0));
                 bound = ((a >= fixed) + (b >= fixed))*dv;
             }
             // Near a zero or phase branch cut, a tiny absolute error can
             // change the answer discontinuously. Ask the full solver.
             if (!(bound <= (q.current ? 1e-15L : 1e-12L) + 1e-9L*std::abs(z))) return false;
-            if (q.metric == Metric::Phase && (std::abs(z)*1e-9L <= bound ||
-                (z.real() < 0 && std::abs(z.imag()) <= bound))) return false;
+            bool phase = q.metric == Metric::Phase || q.metric == Metric::UnwrappedPhase;
+            if ((phase || q.metric == Metric::Decibels) && std::abs(z)*1e-9L <= bound) return false;
+            if (phase && z.real() < 0 && std::abs(z.imag()) <= bound) return false;
             if (!std::isfinite(double(z.real())) || !std::isfinite(double(z.imag()))) return false;
             if (width == 1) results.push_back({unit(q), double(z.real())});
             else {
-                Query probe = q;
-                probe.index = 0;
-                probe.negative = -1;
-                results.push_back(measure_ac({double(z.real()), double(z.imag())}, probe));
+                Phasor v = null.voltage(q.index,q.negative,Phasor(z));
+                results.push_back(measure_phasor(v,q));
             }
         }
         stats.method = width == 1 ? "ports-op" : "ports-ac";

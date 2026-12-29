@@ -51,6 +51,7 @@ void retain_ac_reciprocals(const Circuit&, System&);
 // One AC drive decomposition for forward solves and sensitivities.
 struct AcExcitation {
     Vec x, residual_drive, weak;
+    double common = 0; // exact voltage origin of a floating RC mesh between similar drives
     AcExcitation(const Circuit&, int unknowns);
 };
 
@@ -85,7 +86,6 @@ void check_ac_returns(const Circuit&, const Entries&, const vector<int>& referen
                       std::initializer_list<const Vec*> parts);
 
 Result measure_phasor(Phasor value, const Query& q);
-Result measure_ac(const Vec&, const Query&);
 
 vector<Segment> segments(const Circuit& c, double omega);
 } // namespace mirch

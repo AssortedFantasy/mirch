@@ -1,3 +1,4 @@
+#include "ac_null.hpp"
 #include "ac_stars.hpp"
 
 #include <algorithm>
@@ -226,6 +227,7 @@ struct AcSweep::Mesh : stars::Plan {
         stats.method = "ac-mesh";
         ++stats.factors;
         ++stats.solves;
+        AcNull null(c);
         results.reserve(c.queries.size());
         for (size_t i=0; i<c.queries.size(); ++i) {
             const auto& q = c.queries[i];
@@ -235,7 +237,7 @@ struct AcSweep::Mesh : stars::Plan {
                 const auto& i = current[q.index-c.nodes];
                 v = i.high+i.low;
             } else if (q.index != q.negative) v = directed(drop[slot(e)],e);
-            results.push_back(measure_phasor(v,q));
+            results.push_back(measure_phasor(null.voltage(q.index,q.negative,v),q));
         }
         return true;
     }
