@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from feedback import feedback
+from storage import storage
 
 
 def solve(deck, *edits, error=None):
@@ -641,6 +642,7 @@ check(solve("""Bgate out 0 v={idt(if(time>1u,1Meg,2Meg),1)}
 .measure before v(out) at=.8u
 .measure after v(out) at=2u
 """), before=2.6, after=4)
+storage(solve)
 for expr in ("ddt(if(time>1u,1,0))", "ddt(floor(time))", "ddt(ddt(time))"):
     solve(probe % expr, error="E_BEHAVIOR")
 

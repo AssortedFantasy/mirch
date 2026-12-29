@@ -68,6 +68,7 @@ struct BehaviorRate {
 // holds every input fixed. Voltage controls use the same local pin order
 // as the device stamp, including repeated nodes on different ports.
 struct BehaviorSlope {
+    static bool constrained(const Device&, const std::function<bool(int,int)>& fixed);
     PhysicsGraph graph;
     vector<ExprId> partial;
     ExprId clock;

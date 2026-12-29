@@ -329,6 +329,32 @@ static void evaluate_law(const PhysicsGraph& graph, const PhysicsDeviceData& dat
     }
 }
 
+bool BehaviorSlope::constrained(const Device& d, const std::function<bool(int,int)>& fixed) {
+    const auto& data = *d.physics;
+    if (!data.current_inputs.empty()) return false;
+    const auto& law = *data.model->build.target<BehaviorLaw>();
+    // Each idt state has its own arriving value and rate. A ddt
+    // state can jump and supplies no such constraint.
+    if (std::ranges::any_of(law.states,[](auto& s) { return s.differentiate; })) return false;
+    // Inputs used only by integrands need no voltage slope. Follow
+    // the output expression through both arms and all guards, even
+    // where its local gain vanishes.
+    auto pinned = [&](int i) { return fixed(data.resolved_pins[i],data.resolved_pins[i+1]); };
+    if (law.states.empty()) {
+        for (int i=2; i<law.first_state; i+=2)
+            if (!pinned(i)) return false;
+        return true;
+    }
+    vector<bool> needed(law.root+1);
+    needed[law.root] = true;
+    for (int i=law.root; i>=0; --i) if (needed[i]) {
+        const auto& n = law.graph.node(i);
+        if (n.op == IrOp::Var && n.index < law.first_state && !pinned(n.index & ~1)) return false;
+        for (int k : {n.a,n.b,n.c}) if (k >= 0) needed[k] = true;
+    }
+    return true;
+}
+
 BehaviorSlope::BehaviorSlope(const Device& d) {
     const auto& law = *d.physics->model->build.target<BehaviorLaw>();
     graph = law.graph;
@@ -338,12 +364,17 @@ BehaviorSlope::BehaviorSlope(const Device& d) {
     clock = d.physics->reads_time ? graph.diff_forward_time()[law.root] : graph.constant(0.).id();
     PhysicsGraph::Specialization spec;
     spec.hoist_recip = false;
-    for (int i=2; i<law.branch; i+=2) {
+    for (int i=2; i<law.branch; ++i) {
         auto primal = law.graph;
         auto column = primal.diff_forward_var(i)[law.root];
         auto gain = primal.specialize_into(graph,spec,{column})[0];
         partial.push_back(gain);
-        partial.push_back((-Expr(&graph,gain)).id());
+        // Voltage controls contribute a pair of opposite partials.
+        // Each subsequent integral has one scalar rate coordinate.
+        if (i < law.first_state) {
+            partial.push_back((-Expr(&graph,gain)).id());
+            ++i;
+        }
     }
 }
 

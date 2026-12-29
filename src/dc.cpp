@@ -252,18 +252,18 @@ struct Problem {
                 aux[k] = n++;
                 ic.push_back(d);
             }
-            // If C and V already fix *every* voltage in a behavioral
-            // equation, the branch KVL would duplicate an IC row. Check
-            // it now, then impose its derivative on the slope unknowns.
+            // A behavioral voltage imposed on a C,V path duplicates
+            // an IC row when all direct controls are fixed. Check the
+            // value now, then impose its derivative on the slopes.
+            // EventCharge supplies both for each idt state below.
             // Pure voltage-source loops still need the original rank test.
             for (auto d : physics_devs) {
-                if (!d->physics->behavior || d->physics_count || d->branch < 0 || !d->physics->current_inputs.empty()) continue;
+                if (!d->physics->behavior || d->branch < 0 || (d->physics_count && !arrival)) continue;
                 const auto& pins = d->physics->resolved_pins;
                 if (sources[pins[0]+1].root == sources[pins[1]+1].root) continue;
-                bool fixed = true;
-                for (int i=0; i<d->physics->model->num_external_ports(); i+=2)
-                    if (network.find(pins[i]+1).root != network.find(pins[i+1]+1).root) fixed = false;
-                if (fixed) slope_laws.emplace_back(d,0);
+                auto fixed = [&](int a,int b) { return network.find(a+1).root == network.find(b+1).root; };
+                if (fixed(pins[0],pins[1]) && BehaviorSlope::constrained(*d,fixed))
+                    slope_laws.emplace_back(d,0);
             }
             // The arriving nonlinear charge coordinates and ordinary
             // capacitors share one voltage forest. Duplicate constraints
@@ -363,7 +363,9 @@ struct Problem {
                 throw Error(arrival ? "E_SWITCH" : "E_IC",d->name + " requires " +
                     diagnostic::quantity(demand,"V") + " across a capacitor path held at " +
                     diagnostic::quantity(held,"V") + ". A voltage jump would require an impulse "
-                    "of current. Use a finite slew or series resistance.");
+                    "of current. Use a finite slew or series resistance." +
+                    (law->states.empty() ? "" : " An idt() in an inactive arm still integrates."
+                        " To gate integration, put the condition inside idt()."));
             // Multiply KVL' by the component's capacitance scale.
             // Like the winding IC equations this row now tests amps.
             int row = d->branch;

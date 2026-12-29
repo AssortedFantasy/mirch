@@ -92,11 +92,9 @@ bool voltage_graph(const Circuit& c, Islands& graph, bool& loop, bool junctions 
             if (d->kind == Kind::E) {
                 if (d->value && graph.root(d->pin[2]+1) != graph.root(d->pin[3]+1)) return false;
             } else {
-                const auto& data = *d->physics;
-                if (!data.current_inputs.empty()) return false;
-                const auto& pins = data.resolved_pins;
-                for (int i=2; i<data.model->num_external_ports(); i+=2)
-                    if (graph.root(pins[i]+1) != graph.root(pins[i+1]+1)) return false;
+                if (!BehaviorSlope::constrained(*d,[&](int a,int b) {
+                    return graph.root(a+1) == graph.root(b+1);
+                })) return false;
                 if (!voltage_law(*d,metering)) return true;
             }
             loop |= !graph.join(*d);
@@ -921,8 +919,14 @@ void SlopeCorners::current_tangents(const System& sys, vector<Vec>& columns, Sta
 void check_open_motion(const Circuit& c) {
     vector<int> constraints(c.nodes);
     Islands shunts(c.nodes);
+    // A voltage-law output can also carry the winding current. Close
+    // its path only if its controls are constrained independently of
+    // the resistors. A unity-gain follower sensing the winding itself
+    // can otherwise cancel the apparent resistive return.
+    bool loop = false;
+    voltage_graph(c,shunts,loop);
     for (const auto& d : c.devices) {
-        if (d.kind == Kind::R || d.kind == Kind::V || capacitor_device(d)) shunts.join(d);
+        if (d.kind == Kind::R) shunts.join(d);
         if (d.kind == Kind::R || d.kind == Kind::I || d.kind == Kind::L ||
             d.kind == Kind::G || d.kind == Kind::D) continue;
         for (int i : d.pin) if (i >= 0) ++constraints[i];

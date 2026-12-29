@@ -166,6 +166,22 @@ voltages. A genuinely redundant pair of voltage drives still fails the
 rank check. These tests do not establish a method for impulses, arbitrary
 algebraic control voltages or current-controlled derivatives.
 
+[Storage checks](storage.py) cover two ways an ideal voltage drive can
+meet stored energy. A behavioral sine driving a flux winding through a
+resistor closes the winding's current path, even through a cascade of
+voltage followers. Integrating the scalar flux equation predicts the
+winding voltage independently. Sensing the winding itself with a unity
+follower cancels the resistor drop and leaves the current unconstrained
+by that path.
+
+An `idt` state evolves even in an inactive IF arm. On a 1 V/µs ramp,
+`if(v(in)>1,1Meg*idt(v(in)-1),0)` demands a −0.5 V jump at 1 µs. A parallel
+1 nF capacitor would require a −0.5 nC impulse, so Mirch reports
+`E_SWITCH`. To start accumulating only after the crossing, use
+`1Meg*idt(if(v(in)>1,v(in)-1,0))`. The capacitor should then reach
+125 mV at 1.5 µs and draw 0.5 mA. The test checks both and the
+integrated source current, including a case with two independent states.
+
 ## High-gain negative feedback
 
 [Run the amplifier sweep](feedback.py) with
