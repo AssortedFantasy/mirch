@@ -629,6 +629,27 @@ step selection. Verify critical results by refinement.
   Dense sampling and smaller tolerances help test a specific result.
   Arbitrary intersample pulses remain possible.
 
+## Measuring current through a channel reversal
+
+A [BSIM4 transistor](../../bench/pss/reversal.cir) driven through zero
+drain bias can have continuous charge and two distinct one-sided charge
+slopes. An unloaded grounded H meter multiplies that displacement current
+by its gain. At `d7f7b20` a 1 kΩ meter made the SDIRK2 state test fail at
+0.5 µs even at adjacent representable times.
+
+The meter now inherits the controlling source's charge allowance at a
+verified reversal and on the following step. It can also recover when
+both stages agree on the new voltage after a verified small charge
+increment. The amplified conduction error still has to meet the voltage
+test. A loaded or feedback output keeps its ordinary voltage test.
+
+With BSIM4, `python3 tests/transient/compact_feedback.py out/mirch`
+compares signed voltage area and source charge to the same drive without
+a meter at finer resolution. Try both a sine and a linear ramp. The
+sine case took 2,081 steps and gave 4.405119 pC. Periodic shooting took
+two iterations and gave 4.405120 µA mean current. Exactly at a reversal
+the point current still depends on which side is sampled.
+
 ## A floating die between coupled windings
 
 Run `python3 tests/transient/compact_feedback.py out/mirch` with BSIM4.

@@ -23,7 +23,7 @@ void for_each_dq(const System& s, Fn&& fn) {
 // A charge network shares one decision. The second SDIRK stage also
 // requires a successful check on the first stage of the same step.
 class DifferentialCharge {
-    struct Choice { bool first, current; };
+    struct Choice { bool first, current, reversal = false; };
     vector<Choice> choices;
     vector<int> charge_group;
     void group_storage(const System&, const Circuit&);
@@ -31,6 +31,7 @@ public:
     void clear() { choices.clear(); }
     bool empty() const { return choices.empty(); }
     bool operator()(int i) const { return !empty() && choices[i].current; }
+    bool reversal(int i) const { return !empty() && choices[i].current && choices[i].reversal; }
     void apply(const Circuit&, const DevicePlan&, const System& accepted, const System& trial,
                const Vec& x, const Vec& state, const Vec& dx, Vec& delta_q,
                bool second = false, double alpha = 0);

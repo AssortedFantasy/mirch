@@ -135,6 +135,8 @@ class Integrator {
     enum CurrentTest { Ordinary, Conduction, Both };
     vector<CurrentTest> current_test;
     Vec flow_defect, conduction;
+    struct SenseVoltage { int node, pin, branch; double gain; bool crossed = false; };
+    vector<SenseVoltage> senses;
     vector<bool> dynamic;
     vector<int> exempted;
     vector<int> unresolved_ramps;
@@ -277,6 +279,36 @@ class Integrator {
             // Reading i(F) also reads its sensor current.
             int i = q.index >= 0 ? q.index : c.devices.at(q.device_current).control;
             if (i >= 0) sampled.at(i) = true;
+        }
+        // An unloaded grounded H output is an algebraic measurement of
+        // its controlling branch. A feedback or storage load needs its
+        // own voltage test, even if its local capacitance vanishes.
+        if (std::any_of(voltage_branches.begin(),voltage_branches.end(),
+                        [](auto d) { return d->kind == Kind::H; })) {
+            vector<int> users(c.nodes), terminal(c.size(),-1);
+            auto count = [&](const auto& pins) {
+                for (int k : pins) if (k >= 0 && k < c.nodes) ++users[k];
+            };
+            for (const auto& d : c.devices) {
+                count(d.pin);
+                if (d.physics) count(d.physics->resolved_pins);
+#ifdef MIRCH_OSDI
+                if (d.osdi_binding) count(d.osdi_binding->pins);
+#endif
+            }
+            for (size_t j=0; j<voltage_branches.size(); ++j) {
+                auto [p,n] = charge_ports[j].pin;
+                if (voltage_branches[j]->kind == Kind::V && (p < 0) != (n < 0))
+                    terminal[charge_ports[j].branch] = std::max(p,n);
+            }
+            for (auto d : voltage_branches) if (d->kind == Kind::H && d->control >= 0 &&
+                (d->pin[0] < 0) != (d->pin[1] < 0) && terminal[d->control] >= 0) {
+                int node = std::max(d->pin[0],d->pin[1]);
+                if (users[node] != 1) continue;
+                double gain = d->pin[0] < 0 ? -d->value : d->value;
+                senses.push_back({node,terminal[d->control],d->control,gain});
+                sampled[d->control] = true;
+            }
         }
         for (size_t j = 0; j < voltage_branches.size(); ++j) {
             auto d = voltage_branches[j];
@@ -1329,6 +1361,23 @@ public:
                         charge_floor[i] = std::min(charge_floor[i], 0.25*slope*current);
                     }
                 }
+                // At a channel reversal dQ/dV can jump. The next step
+                // starts at a weighted derivative. Even without a detected
+                // reversal, both new stages may agree on a fresh value
+                // after resolving a tiny charge increment. Transfer the
+                // sensor's displacement allowance through H, retaining
+                // a separate voltage-scale test on amplified conduction.
+                for (const auto& h : senses) {
+                    current_test[h.node] = Ordinary;
+                    if (!charge_floor[h.branch]) continue;
+                    if (!h.crossed && !differential.reversal(h.pin) &&
+                        !(differential(h.pin) && std::abs(first[h.node]-last[h.node]) <=
+                            factor*tolerance(h.node,std::abs(state[h.node])))) continue;
+                    current_test[h.node] = Both;
+                    charge_floor[h.node] = std::abs(h.gain)*charge_floor[h.branch];
+                    flow_defect[h.node] = h.gain*flow_defect[h.branch];
+                    conduction[h.node] = std::abs(h.gain)*conduction[h.branch];
+                }
             }
         } else if (!iterate_stages()) {
             linear_step(x, end, alpha);
@@ -1626,6 +1675,7 @@ public:
                     " A. Check unresolved voltage differences and conditioning.");
             }
         }
+        for (auto& h : senses) h.crossed = differential.reversal(h.pin);
         if (charge) charge->capture(x,first,last);
         // Reuse only on a smooth continuation, after acceptance. A large
         // swing, an excitation corner or differential-charge arithmetic

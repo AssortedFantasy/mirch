@@ -170,6 +170,32 @@ def floating_package(coupling):
         assert abs(a["power"]-a["ground"]-a["driven"]) < 1e-12, a
 
 
+def reversal():
+    # A grounded H sensor must read R*i(Vd) without changing charge
+    # delivered by the drive. Drain reversal is a kink in dQ/dV.
+    path = Path(__file__).resolve().parents[2] / "bench/pss/reversal.cir"
+    source = path.read_text().split(".end")[0]
+    meter = "Hsense out 0 Vd 1k"
+    for drive in ("sin(0 .1 1Meg)", "pwl(0 .1 1u -.1)"):
+        deck = source.replace("sin(0 .1 1Meg)", drive) + ".measure q i(Vd) integral\n"
+        ref = run(deck.replace(meter, ""), "--generic",
+                  edits=("tran.method=sdirk2", "tran.maxstep=100p", "tran.rtol=1e-6",
+                         "tran.atol=1e-9"))["results"]["q"]["value"]
+        for connection, gain in (("out 0 Vd 1k", 1e3), ("0 out Vd 100k", -1e5)):
+            measured = deck.replace(meter, "Hsense "+connection) + ".measure area v(out) integral\n"
+            rows = run(measured, "--generic", edits=("tran.method=sdirk2",))["results"]
+            actual = rows["q"]["value"]
+            assert math.isclose(actual,ref,rel_tol=2e-5), (drive,gain,actual,ref)
+            assert math.isclose(rows["area"]["value"],gain*actual,rel_tol=1e-10), rows
+    result = json.loads(subprocess.check_output(
+        [solver,"pss",path,"--period","1u","--probe","out"], timeout=15))
+    states = result["states"]
+    assert result["scaled_residual"] <= 1
+    for metric in ("mean", "min", "max"):
+        assert math.isclose(states["out"][metric], 1e3*states["i(Vd)"][metric],
+                            rel_tol=1e-9), states
+
+
 times = [latch(sign, step) for sign in (-1, 1) for step in (5, 1)]
 assert max(times)-min(times) < 1e-12, times
 access()
@@ -177,3 +203,4 @@ gate()
 floating_package(.4)
 floating_package(0)
 contact_samples()
+reversal()

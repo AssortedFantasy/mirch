@@ -165,6 +165,9 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
         auto& use = choices[i];
         use.current = charge_group[i] >= 0 && rows[charge_group[i]].valid;
         if (!second) use.first = use.current;
+#ifdef MIRCH_BSIM4
+        use.reversal = size_t(i)<left.size() && (left[i] != 0 || right[i] != 0);
+#endif
         if (use.current) delta_q[i] = std::midpoint(rows[i].start,rows[i].end);
     }
 }
