@@ -585,9 +585,11 @@ class Integrator {
 #ifdef MIRCH_OSDI
         // CMG107 represents each contact drop by a separate unknown.
         // Solve dVdrop = dVpin - dVinternal but retain the model's own
-        // absolute residual for every acceptance test.
+        // absolute residual for every acceptance test. Subtract the
+        // accepted offset once in the linear constraint so a long
+        // sequence of tiny steps cannot accumulate KVL drift.
         if (!check) for (auto [p,n,i] : cmg_contacts)
-            rhs[i] = (get(dx,p)-dx[n])-dx[i];
+            rhs[i] = (get(dx,p)-dx[n])-dx[i]-accepted.f[i];
 #endif
         for (auto d : voltage_branches) {
             if (d->kind != Kind::R && (d->kind != Kind::V || d->source.wave == Wave::Sin)) continue;
@@ -636,6 +638,20 @@ class Integrator {
             predict_scale = r*r;
             retain_history = true;
         }
+    }
+
+    // The final stage and the accepted endpoint use the same
+    // displacement current, subtraction scale and KCL allowance.
+    std::pair<double,double> endpoint_charge(int i, double alpha) const {
+        double current = alpha * (delta_q[i] - ratio * stage_q[i]);
+        double subtraction = differential(i)
+            ? alpha * (std::abs(delta_q[i]) + ratio*std::abs(stage_q[i]))
+            : alpha * (std::abs(sys.q[i]) + std::abs(accepted.q[i]));
+        return {current,subtraction};
+    }
+
+    double endpoint_limit(double current, double subtraction) const {
+        return 0.5 * (1e-3 * c.opt.atol + c.opt.rtol * current) + 64 * eps * subtraction;
     }
 
     void stage(const Vec& x, double t, double end, double alpha, Vec& dx, bool second) {
@@ -847,6 +863,13 @@ class Integrator {
                     budget += 8 * eps * alpha * contact_roundoff[i];
                 }
 #endif
+                // A private contact at high conductance can pass
+                // Newton's cancellation estimate yet fail actual KCL.
+                // Take another correction while still able to retry.
+                if (second && !linear_charge && i < c.nodes && update <= 0.1) {
+                    auto [current,subtraction] = endpoint_charge(i,alpha);
+                    budget = std::min(budget,endpoint_limit(currents[i]+std::abs(current),subtraction));
+                }
                 double r = std::abs(rhs[i]) / budget;
                 if (!std::isfinite(r) || !std::isfinite(scale[i]) || !std::isfinite(budget))
                     throw Error("E_NONFINITE", "Nonfinite transient balance at " + c.names[i]);
@@ -1552,17 +1575,14 @@ public:
             });
         } else {
             for (int i = 0; i < c.nodes; ++i) {
-                double term = alpha * (delta_q[i] - ratio * stage_q[i]);
-                rhs[i] += term;
-                currents[i] += std::abs(term);
-                scale[i] = differential(i)
-                    ? alpha * (std::abs(delta_q[i]) + ratio*std::abs(stage_q[i]))
-                    : alpha * (std::abs(sys.q[i]) + std::abs(accepted.q[i]));
+                auto [current,subtraction] = endpoint_charge(i,alpha);
+                rhs[i] += current;
+                currents[i] += std::abs(current);
+                scale[i] = subtraction;
             }
         }
         for (int i = 0; i < c.nodes; ++i) {
-            double limit = 0.5 * (1e-3 * c.opt.atol + c.opt.rtol * currents[i]) +
-                           64 * eps * scale[i];
+            double limit = endpoint_limit(currents[i],scale[i]);
             if (!std::isfinite(limit) || !(std::abs(rhs[i]) <= limit)) {
                 if (is_thermal_node(c,i))
                     throw Error("E_RESIDUAL", "At " + number(end) + " s, heat imbalance at " +

@@ -399,6 +399,17 @@ full 250 ps run gave a 138.51006 ps carry delay at both 2e-6 / 2e-9
 and 1e-6 / 1e-9 relative / absolute controls. Agreement under refinement
 tests the numerical trajectory. The kit still needs separate validation.
 
+Add `--regeneration` to the contacts check for a 1 µV StrongARM
+input in both orientations at 1e-7 / 1e-10 controls. A long sequence
+of small increments can accumulate contact-drop drift. Include the
+accepted residual in the incremental law. A private contact can also
+pass Newton's subtraction estimate and still violate endpoint KCL.
+Check that limit in the final stage while another correction or retry
+is still possible. Recheck it independently at the rounded endpoint.
+The 110 ps output difference was 67.3823 mV in magnitude and reversed
+with the inputs. Hardware offset and noise remain separate model
+questions.
+
 A finite contact also has its own charging transient. For a sampled
 current, power or drop across the contact, keep ordinary current
 interpolation. A sampled current integral may use the terminal-charge
