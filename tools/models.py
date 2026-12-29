@@ -27,16 +27,21 @@ ARM64_MODULES = {
     "psp103.osdi": "2daf10a9f0cb1ad9bcaec8fe10e36ea273cf7a1018333f7b5a030726c880f0f5",
 }
 LINUX_ARM64 = platform.system() == "Linux" and platform.machine() in ("aarch64", "arm64")
+APPLE_SILICON = platform.system() == "Darwin" and platform.machine() in ("arm64", "aarch64")
+MAKE = "gmake" if APPLE_SILICON else "make"
 GENERIC_CMG = (ARM64_MODULES["bsimcmg.osdi"] if LINUX_ARM64 else
                "e4f510cc290b127e0ee7b8ed2b55106bc74d163cceb729f7854d6ac623b7540b")
 RELEASE = "openvaf-r-v24.0.3mob-linux-x86_64"
 
 # Only the device translation units and their in-process host share this ABI.
 # They use GNU C11 and libc. There are no ngspice simulator feature switches.
-HOST = """#if !defined(__linux__) || !__STDC_HOSTED__
+HOST = ("""#if !defined(__APPLE__) || !defined(__aarch64__) || !__STDC_HOSTED__
+#error "The standalone Apple Silicon BSIM4 build needs a hosted ARM64 macOS C compiler."
+#endif
+""" if APPLE_SILICON else """#if !defined(__linux__) || !__STDC_HOSTED__
 #error "The standalone BSIM4 build needs a hosted Linux C compiler."
 #endif
-#define PACKAGE_VERSION "47"
+""") + """#define PACKAGE_VERSION "47"
 #define STDC_HEADERS 1
 #define HAVE_LIMITS_H 1
 #define HAVE_FLOAT_H 1
@@ -221,7 +226,9 @@ def source_directory(args, root=ROOT):
 
 
 def make(args, target):
-    cmd = ["make", "-s", "-C", ROOT, f"-j{args.jobs}", target]
+    cmd = [MAKE, "-s", "-C", ROOT, f"-j{args.jobs}", target]
+    if APPLE_SILICON:
+        cmd += [f"CXX={os.environ.get('CXX', 'g++-15')}", f"CC={os.environ.get('CC', 'gcc-15')}"]
     if args.family != "cmg":
         cmd.append("NGBUILD=out/models/ng")
     if args.family != "bsim4":
@@ -337,9 +344,9 @@ def local_module(kit):
 
 def install(args, kit, family):
     cmg = args.family != "bsim4"
-    if platform.system() != "Linux":
-        raise ValueError("This build targets GNU/Linux.")
-    tools = ["make", "g++", "cc", "ar"]
+    tools = [MAKE, "g++", "cc", "ar"]
+    if APPLE_SILICON:
+        tools = [MAKE, os.environ.get("CXX", "g++-15"), os.environ.get("CC", "gcc-15"), "ar"]
     missing = [tool for tool in tools if not shutil.which(tool)]
     if missing:
         raise ValueError("Install a C++20 build toolchain and GNU make. Missing " + ", ".join(missing))
@@ -518,6 +525,11 @@ def main():
     args.cmg_sha256 = args.osdi_sha256 or GENERIC_CMG
     if args.jobs < 1 or any("=" not in s or s.startswith("-") for s in args.overrides):
         parser.error("supply positive jobs and overrides in NAME=VALUE form")
+    if APPLE_SILICON and args.family != "bsim4":
+        raise ValueError("OSDI and CMG setup requires Linux. For Apple Silicon use "
+                         "python3 tools/models.py bsim4 --fetch or supply --sources DIR.")
+    if platform.system() != "Linux" and not APPLE_SILICON:
+        raise ValueError("Model setup supports Linux and BSIM4 on Apple Silicon.")
     combined = args.family == "models"
     kit = KITS if combined else KITS / args.family
     family = "osdi" if args.family == "cmg" else args.family

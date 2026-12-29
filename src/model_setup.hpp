@@ -12,6 +12,11 @@ inline std::string model_setup(std::string_view family) {
     std::string tip;
 #if defined(__linux__) && defined(__x86_64__)
     command = "python3 tools/models.py --fetch";
+#elif defined(__APPLE__) && defined(__aarch64__)
+    if (family == "BSIM4") {
+        tip = "Install Homebrew GCC 15 and GNU make. ";
+        command = "python3 tools/models.py bsim4 --fetch";
+    }
 #elif defined(__linux__)
     if (family == "BSIM4") command = "python3 tools/models.py bsim4 --fetch";
 #ifdef __aarch64__
