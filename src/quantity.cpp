@@ -98,33 +98,7 @@ Scaled units(View text) {
 // On Apple Silicon long double has no extra bits. Keep a second word
 // during expression evaluation only. Widening the window by even one
 // ulp would also admit a genuinely late sample.
-struct Guard {
-    double hi, lo = 0;
-    static Guard sum(double a, double b) {
-        double s = a+b;
-        return {s, detail::add_tail(a,b,s)};
-    }
-    Guard operator+(Guard b) const {
-        Guard s = sum(hi,b.hi);
-        return sum(s.hi,s.lo+(lo+b.lo));
-    }
-    Guard operator-() const { return {-hi,-lo}; }
-    Guard operator*(Guard b) const {
-        double p = hi*b.hi;
-        return sum(p,std::fma(hi,b.hi,-p)+(hi*b.lo+lo*b.hi));
-    }
-    Guard operator/(Guard b) const {
-        double q = hi/b.hi;
-        Guard r = *this + -(b*Guard{q});
-        return sum(q,r.hi/b.hi);
-    }
-    Guard power(int n) const {
-        Guard base = *this, result{1};
-        if (n < 0) base = result/base;
-        for (int i=0; i<std::abs(n); ++i) result = result*base;
-        return result;
-    }
-};
+using Guard = detail::DoubleDouble;
 
 // Reconstruct the low word without changing the correctly rounded
 // from_chars result. Limit work on long decimals and avoid large powers

@@ -153,3 +153,11 @@ steps. All 7,680 transfer runs together took 50,519 after the change.
 The command also exits nonzero if any relative error exceeds 10⁻⁷.
 This tests idealized negative feedback. Neither the unique-root argument
 nor the accuracy threshold extends to arbitrary multi-stable circuits.
+
+With only 53 bits in the DC voltage accumulator, even the 12 V, gain
+10⁵ current-source smoke case failed to converge. Hosts without
+binary128 or extra bits in `long double` use two binary64 words for
+refined DC voltages and drop arithmetic. Forcing this path on x86-64
+passed the same sweep and error bound. This preserves small corrections
+on a DC offset within binary64 range. Overflow and very small subnormal
+tails remain limits.

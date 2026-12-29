@@ -2,6 +2,9 @@
 
 #include "circuit.hpp"
 #include "result.hpp"
+#include "wide_float.hpp"
+
+#include <cfloat>
 
 namespace mirch {
 
@@ -10,16 +13,18 @@ struct System;
 
 // A 10 microohm contact near 0.7 V has a 5.42 fA current grid even
 // with 64 significand bits. Use a wider accumulator where available.
-// The solver still checks every physical residual on either path.
+// The solver still checks every physical residual on every path.
 struct DCNodes {
 #if defined(__SIZEOF_FLOAT128__)
     using Wide = __float128;
+#elif LDBL_MANT_DIG == DBL_MANT_DIG
+    using Wide = detail::DoubleDouble;
 #else
     using Wide = long double;
 #endif
     vector<Wide> v;
     Wide wide_drop(int p, int n) const {
-        return (p < 0 ? 0.L : v[p]) - (n < 0 ? 0.L : v[n]);
+        return (p < 0 ? Wide(0) : v[p]) - (n < 0 ? Wide(0) : v[n]);
     }
     double drop(int p, int n) const { return double(wide_drop(p,n)); }
 };

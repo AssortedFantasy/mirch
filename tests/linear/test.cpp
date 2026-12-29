@@ -365,6 +365,16 @@ void scaled_gate() {
     }
 }
 
+void voltage_tails() {
+    // Exercise the portable DC accumulator even on binary128 hosts.
+    using Wide = detail::DoubleDouble;
+    Wide node = 48;
+    node += 1e-24;
+    check(double(node - 48) == 1e-24, "lost a voltage correction at high common mode");
+    check(double((1+0x1p-30)*Wide(1-0x1p-30) - 1) == -0x1p-60, "lost a product correction");
+    check(std::abs(double(Wide(1)/3*3 - 1)) < 1e-30, "lost a division correction");
+}
+
 void prescribed_products(int n) {
     // (1+e)(1-e) = 1-e², even though multiplying in 80 bits gives 1.
     // This tiny remainder drives an otherwise isolated unit shunt.
@@ -899,6 +909,7 @@ void rail(int n) {
 } // namespace
 
 int main() try {
+    voltage_tails();
     for (int n : {4, 80}) {
         pivots(n);
         scaled_pivots(n);

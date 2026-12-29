@@ -28,6 +28,44 @@ inline double add_tail(double a, double b, double sum) {
     return (a - (sum - part)) + (b - part);
 }
 
+// Two normalized binary64 words for platforms with a 53-bit long double.
+// Keep low bits across multiple corrections and common-mode cancellation.
+// The exponent range stays binary64. Subnormal products can lose tails,
+// and inputs and intermediate results must remain finite.
+struct DoubleDouble {
+    double hi, lo;
+
+    DoubleDouble(double high = 0, double low = 0) : hi(high), lo(low) {}
+    explicit operator double() const { return hi+lo; }
+
+    static DoubleDouble sum(double a, double b) {
+        double s = a+b;
+        return {s, add_tail(a,b,s)};
+    }
+    DoubleDouble operator+(DoubleDouble b) const {
+        DoubleDouble s = sum(hi,b.hi);
+        return sum(s.hi,s.lo+(lo+b.lo));
+    }
+    DoubleDouble operator-() const { return {-hi,-lo}; }
+    DoubleDouble operator-(DoubleDouble b) const { return *this + (-b); }
+    DoubleDouble& operator+=(DoubleDouble b) { return *this = *this+b; }
+    friend DoubleDouble operator*(DoubleDouble a, DoubleDouble b) {
+        double p = a.hi*b.hi;
+        return sum(p,std::fma(a.hi,b.hi,-p)+(a.hi*b.lo+a.lo*b.hi));
+    }
+    DoubleDouble operator/(DoubleDouble b) const {
+        double q = hi/b.hi;
+        DoubleDouble r = *this - b*q;
+        return sum(q,r.hi/b.hi);
+    }
+    DoubleDouble power(int n) const {
+        DoubleDouble base = *this, result{1};
+        if (n < 0) base = result/base;
+        for (int i=0; i<std::abs(n); ++i) result = result*base;
+        return result;
+    }
+};
+
 // Retain the tails of both the addition and the multiplication. Their
 // sum is itself rounded. This is a compensated dot, not an exact sum.
 struct ProductSum {
