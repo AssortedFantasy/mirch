@@ -84,6 +84,8 @@ The terminal shows the [band measurements](../tests/ac_band/README.md)
 and their interpolation brackets. Add `--ask 'trace vm(out)'` to see the
 response at each sampled frequency as well. In JSON read reductions from
 `results` and the sampled trace from each entry in `sweep.points`.
+Use [mirch plot](plot.md#bode-plots-and-families-of-curves) on the JSONL
+file to overlay the responses or compare a scalar across one step axis.
 
 ## Schedule your own cases
 
