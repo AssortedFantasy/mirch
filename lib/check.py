@@ -80,6 +80,46 @@ def checked():
         close(s.evaluate([1000, 1e-9])[0], y)
 
 
+def waveform():
+    with NativeSession(ROOT / "examples/filter.mi", ["dut.r", "dut.c"],
+                       ["high", "charge_in"], experiment="charge") as f:
+        p = [1000., 1e-9]
+        fails(lambda: f.trace(p, max_rows=1), "E_TRACE")
+        fails(lambda: f.trace(p, window=(2e-6, 1e-6)), "E_WINDOW")
+        fails(lambda: f.trace(p, probes=["rise"]), "E_PROBE")
+        absent = f.trace([1e5, 1e-9])
+        assert absent.statuses == ("ok", "no_crossing_in_window", "ok")
+        wave = f.trace(p, window=(1e-6, 4e-6))
+        assert wave.samples.readonly and wave.samples.shape[1] == 3
+        assert wave.units == ("s", "V", "A") and wave.method
+        time, v, current = (wave.column(name) for name in wave.columns)
+        assert len(time)>1 and time[0]>=1e-6 and time[-1]<=4e-6
+        for t, output, drive in zip(time, v, current):
+            assert abs(output-(1-math.exp(-t/1e-6))) < 2e-6
+            assert abs(output-1-1000*drive) < 1e-10
+        # The second run neither truncates the previous trace nor allows
+        # a missed event to masquerade as a number.
+        close([absent.samples[-1, 1]], [1-math.exp(-.05)], 1e-5)
+    try:
+        import numpy as np
+    except ImportError:
+        pass
+    else:
+        matrix = np.asarray(wave.samples)
+        assert np.shares_memory(matrix, np.asarray(v))
+        assert not matrix.flags.writeable
+    del wave
+    assert v[-1] == output
+    if "matrix" in locals():
+        del v, current, time
+        assert matrix[-1, 1] == output
+    with NativeSession(ROOT / "tests/power/driver.cir", [], ["heat", "work"]) as f:
+        wave = f.trace([])
+        assert wave.units == ("s", "W", "W")
+        close(wave.column("heat"), [.001]*wave.samples.shape[0])
+        close(wave.column("work"), [-.001]*wave.samples.shape[0])
+
+
 def models(module):
     """Two handles can use the same library. An unconfigured third must fail."""
     deck = ROOT / "models/osdi/bias.cir"
@@ -113,5 +153,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         divider(Path(temp))
     checked()
+    waveform()
     if len(sys.argv) > 1:
         models(sys.argv[1])

@@ -42,6 +42,14 @@ def _library(path):
     bind("parameter_unit", char, ptr, count)
     bind("output_unit", char, ptr, count)
     bind("derivative_scope", char, ptr)
+    if hasattr(lib, "mirch_trace"):
+        bind("trace", ptr, ptr, count, doubles, count, names, doubles, count)
+        bind("wave_rows", count, ptr)
+        bind("wave_data", ptr, ptr)
+        bind("wave_unit", char, ptr, count)
+        bind("wave_status", char, ptr, count)
+        bind("wave_method", char, ptr)
+        bind("wave_free", None, ptr)
     bind("error_code", char)
     bind("error_message", char)
     return lib
@@ -86,6 +94,33 @@ def _buffer(x):
                 return b
     values = array("d", x)
     return (ct.c_double * len(values)).from_buffer(values)
+
+
+class NativeWaveform:
+    """Independent, row-major buffer of accepted times and physical signals."""
+
+    def __init__(self, lib, wave, names):
+        try:
+            self.columns = ("time", *names)
+            n = len(self.columns)
+            rows = lib.mirch_wave_rows(wave)
+            self.units = tuple(lib.mirch_wave_unit(wave, i).decode() for i in range(n))
+            self.statuses = tuple(lib.mirch_wave_status(wave, i).decode() for i in range(n))
+            self.method = lib.mirch_wave_method(wave).decode()
+            address = lib.mirch_wave_data(wave)
+            owner = (ct.c_double * (n * rows)).from_address(address)
+            # Keep the allocation alive through slices and NumPy views even
+            # after both this wrapper and the originating session are gone.
+            weakref.finalize(owner, lib.mirch_wave_free, wave)
+        except BaseException:
+            lib.mirch_wave_free(wave)
+            raise
+        self.samples = memoryview(owner).cast("B").cast("d", (rows, n)).toreadonly()
+
+    def column(self, name):
+        """Return a strided, read-only 1D memoryview of one column."""
+        index = self.columns.index(name)
+        return self.samples.cast("B").cast("d")[index::len(self.columns)]
 
 
 class NativeSession:
@@ -152,6 +187,33 @@ class NativeSession:
                     if actual != expected:
                         raise NativeError("E_UNIT", f"{name} has unit {actual}, expected {expected}.")
         return values, matrix
+
+    def trace(self, x, *, probes=None, window=None, max_rows=1_000_000):
+        """Record accepted samples in an optional inclusive time window in seconds."""
+        self._check_pid()
+        if not hasattr(self._lib, "mirch_trace"):
+            raise NativeError("E_LIBRARY", "Rebuild with 'make shared' for waveform support.")
+        if isinstance(probes, str):
+            raise TypeError("Supply a sequence of probe names.")
+        probes = self.outputs if probes is None else tuple(probes)
+        if "time" in probes:
+            raise ValueError("The time column is reserved. Rename the measurement.")
+        if type(max_rows) is not int or not 0 < max_rows <= ct.c_size_t(-1).value:
+            raise ValueError("max_rows must be a positive size_t.")
+        bounds = None
+        if window is not None:
+            start, stop = window
+            bounds = (ct.c_double * 2)(start, stop)
+        inputs = _buffer(x)
+        with self._lock:
+            if not self._handle:
+                raise NativeError("E_SESSION", "Native session is closed.")
+            lib = self._lib
+            wave = lib.mirch_trace(self._handle, len(inputs), inputs, len(probes),
+                                   _names(probes), bounds, max_rows)
+            if not wave:
+                raise _error(lib)
+            return NativeWaveform(lib, wave, probes)
 
     def close(self):
         self._check_pid()

@@ -28,7 +28,7 @@ on Linux and `out/libmirch.dylib` on macOS.
 With `PYTHONPATH=python` and the library built in this checkout, try
 
 ```python
-from mirch._native import NativeSession
+from mirch import NativeSession
 
 with NativeSession("examples/filter.mi",
                    parameters={"dut.r": "Ohm", "dut.c": "F"},
@@ -47,6 +47,40 @@ remain valid after further evaluations and after closing the handle.
 Use `library=PATH` for a separate build. Pass trusted OSDI paths
 explicitly with `osdi=[PATH, ...]` even if the CLI has an installed
 default. These libraries execute native code in the caller's process.
+
+## In-memory waveforms
+
+A crossing can be missing from a perfectly good transient. Plot the
+underlying voltage and the charging current even when the 90% test
+fails. The source returns a separate read-only buffer for every run.
+
+```python
+from mirch import NativeSession
+import numpy as np
+
+with NativeSession("examples/filter.mi", ["dut.r", "dut.c"],
+                   ["high", "charge_in"], experiment="charge") as f:
+    wave = f.trace([100_000., 1e-9], window=(0., 5e-6))
+
+print(wave.columns, wave.units, wave.statuses)
+time, voltage, current = np.asarray(wave.samples).T
+print(time[-1], voltage[-1])  # 5 µs, about 48.77 mV
+```
+
+The columns contain accepted sample times, then the **signals** of
+selected primitive observations. Here the signal of a crossing is a
+voltage and the signal of a charge integral is a current. `statuses`
+describes the original scalar measurements over the full experiment.
+A time window filters output samples only. No resampling occurs. The
+trace follows the [ordinary transient trace](../tests/trace/README.md)
+dispatch, which can use a different time grid from a sensitivity solve.
+
+Choose `probes=["high"]` to override the session's output selection.
+The default cap of one million rows can be changed with `max_rows=`.
+Overflow or a failed solve raises `NativeError` and discards all samples.
+A C caller owns a `mirch_wave` until `mirch_wave_free`. Python retains
+the C++ allocation until the last view expires. NumPy is optional.
+Use `wave.column("high")` for a zero-copy standard-library memoryview.
 
 ## C
 

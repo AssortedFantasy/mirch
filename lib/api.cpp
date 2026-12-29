@@ -234,13 +234,17 @@ struct mirch_session {
         return true;
     }
 
+    void bind(const double* x) {
+        for (size_t j=0; j<parameters.size(); ++j) input.overrides[j].second = number(x[j],suffixes[j]);
+    }
+
     void evaluate(const double* x, double* y, double* jac) {
         Modules::Use use(modules);
         const size_t n = parameters.size(), m = outputs.size();
         Vec values(m), matrix(jac ? n*m : 0);
         vector<string> units(m), coordinates = input_units;
         bool numerical = false, compact = false;
-        for (size_t j=0; j<n; ++j) input.overrides[j].second = number(x[j],suffixes[j]);
+        bind(x);
         Sensitivity shared;
         vector<size_t> columns, observations;
         const bool batched = jac && batch(shared,columns,coordinates,observations,compact);
@@ -357,3 +361,76 @@ const char* mirch_parameter_unit(const mirch_session* s, size_t j) {
 const char* mirch_derivative_scope(const mirch_session* s) { return s ? s->scope.c_str() : nullptr; }
 const char* mirch_error_code() { return last_code; }
 const char* mirch_error_message() { return last_message; }
+
+struct mirch_wave {
+    Vec samples;
+    vector<string> units{"s"}, statuses{"ok"};
+    string method;
+};
+
+mirch_wave* mirch_trace(mirch_session* s, size_t n, const double* x,
+                        size_t count, const char* const* probes,
+                        const double* window, size_t max_rows) {
+    mirch_wave* wave = nullptr;
+    protect([&] {
+        expect(s && n==s->parameters.size() && (x || !n),"Invalid waveform parameters.");
+        expect(count && max_rows,"Supply at least one probe and a positive row limit.");
+        Modules::Use use(s->modules);
+        s->bind(x);
+        BoundCase data(s->input,&s->session);
+        auto& c = data.circuit();
+        if (c.opt.analysis!=Analysis::Tran)
+            throw Error("E_ANALYSIS","Waveforms require a transient experiment.");
+        data.prepare_models();
+        auto result = std::make_unique<mirch_wave>();
+        Request request;
+        request.trace_from = c.opt.tstart;
+        if (window) {
+            request.trace_from = window[0];
+            request.trace_to = window[1];
+            if (!(0<=window[0] && window[0]<window[1] && window[1]<=c.opt.stop))
+                throw Error("E_WINDOW","Expected 0 <= start < end <= transient stop in seconds.");
+        }
+        for (const auto& name : names(data,count,probes)) {
+            int i=data.observation(name);
+            request.trace_probes.push_back(i);
+            result->units.emplace_back(c.queries.at(i).signal_unit());
+        }
+        size_t rows = 0;
+        request.trace_sink = [&](double t, const Vec& row) {
+            if (rows++==max_rows)
+                throw Error("E_TRACE","Waveform exceeds row limit. Use a shorter window or increase max_rows.");
+            if (row.size()!=count || !std::isfinite(t) ||
+                !std::all_of(row.begin(),row.end(),[](double v){return std::isfinite(v);}))
+                throw Error("E_TRACE","Invalid waveform sample.");
+            result->samples.push_back(t);
+            result->samples.insert(result->samples.end(),row.begin(),row.end());
+        };
+        RunStats stats;
+        auto readings = simulate(c,request,stats);
+        if (!rows) throw Error("E_TRACE","No accepted samples in this window.");
+        for (int i : request.trace_probes) result->statuses.push_back(readings.at(i).status);
+        result->method = stats.method;
+        wave = result.release();
+    });
+    return wave;
+}
+
+size_t mirch_wave_rows(const mirch_wave* wave) {
+    return wave ? wave->samples.size()/wave->units.size() : 0;
+}
+
+const double* mirch_wave_data(const mirch_wave* wave) {
+    return wave ? wave->samples.data() : nullptr;
+}
+
+const char* mirch_wave_unit(const mirch_wave* wave, size_t i) {
+    return wave && i<wave->units.size() ? wave->units[i].c_str() : nullptr;
+}
+
+const char* mirch_wave_status(const mirch_wave* wave, size_t i) {
+    return wave && i<wave->statuses.size() ? wave->statuses[i].c_str() : nullptr;
+}
+
+const char* mirch_wave_method(const mirch_wave* wave) { return wave ? wave->method.c_str() : nullptr; }
+void mirch_wave_free(mirch_wave* wave) { delete wave; }
