@@ -146,7 +146,7 @@ set -e
 python3 - <<'PY'
 from pathlib import Path
 source = Path("src/linear.cpp").read_text()
-guard = "if (n >= 128 && a.row.size()*2 >= size_t(n)*7) {"
+guard = "if (!degree_only && partition(a)) {"
 if source.count(guard) != 1:
     raise SystemExit("ordering changed, inspect Sparse::factor")
 Path("out/degree.cpp").write_text(source.replace(guard, "if (false) {"))
@@ -200,6 +200,70 @@ do
     out/test-mesh 128 128 "$seed"
     out/test-mesh 4 16384 "$seed"
 done
+```
+
+## What happens at a separator?
+
+Suppose a small interior vertex reaches one other vertex and six pins
+of a delayed separator. Removing it can add six new neighbors to that
+other vertex. Counting only the original edges crossing the boundary
+makes the next elimination look deceptively cheap.
+
+Each leaf of up to 64 vertices tracks two sets per vertex. One
+word holds its current neighbors in the leaf. Another holds its
+neighbors outside the leaf and these bits propagate on elimination.
+If the leaf touches more than 64 distinct outside pins, the ordering
+falls back to counting its original external edges. This affects only
+the order. Numeric pivoting and every residual check still apply.
+The [boundary regression](test.cpp) attaches two chains to 64 and 65
+shared pins and checks an independently manufactured solution before
+and after a local edit.
+
+On a 96 × 96 driven RC mesh, the transient factor held 354,477
+off-diagonal entries, down from 397,881 at `698ca44`. Counting each
+structural update to a trailing row once gives 9,677,684 operations
+per full refactor, down from 10,371,546. A stitched two-layer 48 × 48
+power grid went from 156,236 to 144,718 off-diagonal entries.
+
+The following are median script times in milliseconds on a shared
+x86-64 host, three trials each on the generic path. A sweep reuses
+the circuit for three parameter values. An edit adds an RC stub or
+a strap across the planes. The [driver](../../bench/linear/script.py)
+also checks independent passive bounds for the planes.
+
+| Script | Cold before → after | Sweep before → after | Edit before → after |
+|---|---:|---:|---:|
+| Mesh 96 | 798 → 739 | 2,420 → 2,256 | 876 → 783 |
+| Planes 48 | 509 → 482 | 1,500 → 1,421 | 497 → 466 |
+| Clamps 48 | 131 → 124 | 377 → 351 | 136 → 126 |
+| Bus 128 | 101 → 102 | 284 → 290 | 100 → 101 |
+
+The largest observed differences across these and the mesh 48, Miller 64
+and chain 64 trials were below 1e−15 V and 1.2e−24 C. The narrow bus
+and the two chains showed no gain. An ordering change can alter
+roundoff, particularly when a later pivot is marginal. Treat the speed
+figures as workload-specific. To repeat with binaries at both revisions,
+set `BEFORE` and `AFTER` to their paths and run from the repository root.
+
+```sh
+PYTHONPATH=bench/linear MIRCH_THREADS=1 python3 - "$BEFORE" "$AFTER" <<'PY'
+import random, statistics, sys
+from script import run, difference
+rng = random.Random(471)
+for family, n in (("mesh", 48), ("planes", 48), ("bus", 128), ("clamps", 48),
+                  ("miller", 64), ("chain", 64), ("mesh", 96)):
+    for mode in ("cold", "sweep", "edit"):
+        times = [[], []]
+        for _ in range(3):
+            order = [0, 1]
+            rng.shuffle(order)
+            r = {i: run(sys.argv[i+1], family, n, mode) for i in order}
+            for i in order:
+                times[i].append(r[i]["ns"]/1e6)
+            delta = difference(r[0], r[1])
+            assert delta.pop("charge") < 1e-19 and max(delta.values()) < 1e-7
+        print(family, n, mode, *map(statistics.median, times))
+PY
 ```
 
 ## Subnormal rounding

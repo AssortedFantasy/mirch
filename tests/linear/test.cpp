@@ -805,6 +805,39 @@ void islands() {
     }
 }
 
+void boundaries() {
+    // Two 64-node chains share a dense bank of external pins. Separating
+    // the bank leaves two leaves, each touching exactly 64 or 65 pins.
+    for (int pins : {64,65}) {
+        int n = 128+pins;
+        Entries a;
+        Vec want(n);
+        for (int i=0; i<n; ++i) {
+            a.push_back({i,i,128});
+            want[i] = 1+i%5;
+        }
+        auto link = [&](int i, int j) {
+            a.push_back({i,j,-1});
+            a.push_back({j,i,-1});
+        };
+        for (int i=128; i<n; ++i)
+            for (int j=128; j<i; ++j) link(i,j);
+        for (int i=0; i<128; ++i) {
+            if (i%64) link(i,i-1);
+            link(i,128+i%64);
+            if (pins>64 && i%64 == 0) link(i,n-1);
+        }
+        Linear solver;
+        Stats stats;
+        for (double g : {128.,129.}) {
+            a[0].value = g;
+            Vec b(n);
+            for (auto e : a) b[e.row] += e.value*want[e.col];
+            solve(solver,stats,a,b,want);
+        }
+    }
+}
+
 void rail(int n) {
     // One shared supply rail, a ladder of shunted nodes, and one ideal
     // voltage source. Bad ordering turns the rail into a dense clique.
@@ -859,6 +892,7 @@ int main() try {
     remote_scale(17);
     contact_current();
     islands();
+    boundaries();
     rail(50000);
 } catch (const std::exception& e) {
     std::cerr << "linear: " << e.what() << '\n';

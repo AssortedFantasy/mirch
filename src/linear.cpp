@@ -506,23 +506,38 @@ struct Partition {
         }
         return tail;
     }
-    // Within a leaf, one machine word stores the evolving graph of
-    // each vertex. Eliminate minimum local degree plus a static penalty
-    // for edges to separators and delayed terminals.
+    // Track the evolving degree inside a leaf and at its boundary.
+    // Eliminating a vertex connects each internal neighbor to all its
+    // external neighbors too. A static edge count misses this fill and
+    // can keep favoring vertices with expensive routes to a separator.
     void leaf(int first, int n) {
         using Mask = std::uint64_t;
-        Mask neighbors[64]{};
-        int degree[64], outside[64]{};
+        Mask neighbors[64]{}, boundary[64]{};
+        int degree[64], outside[64]{}, pins[64], count = 0;
         for (int i = 0; i < n; ++i) level[order[first+i]] = i;
         for (int i = 0; i < n; ++i) {
             int j = order[first+i];
             for (int t = start[j]; t < start[j+1]; ++t) {
                 int k = level[edges[t]];
-                if (k < 0) ++outside[i];
-                else if (k != i) neighbors[i] |= Mask{1} << k;
+                if (k < 0) {
+                    ++outside[i];
+                    if (count > 64) continue;
+                    auto p = std::find(pins,pins+count,edges[t]);
+                    if (p == pins+count) {
+                        if (++count > 64) continue;
+                        *p = edges[t];
+                    }
+                    boundary[i] |= Mask{1} << (p-pins);
+                } else if (k != i) neighbors[i] |= Mask{1} << k;
             }
-            degree[i] = outside[i] + 2*std::popcount(neighbors[i]);
         }
+        // A second word per vertex fits most separators. On a wider
+        // boundary keep the original fixed penalty for external edges.
+        auto score = [&](int i) {
+            int ext = count <= 64 ? 2*std::popcount(boundary[i]) : outside[i];
+            return ext + 2*std::popcount(neighbors[i]);
+        };
+        for (int i = 0; i < n; ++i) degree[i] = score(i);
         for (int t = 0; t < n; ++t) {
             int best = 0;
             for (int i = 1; i < n; ++i)
@@ -534,7 +549,8 @@ struct Partition {
                 int i = std::countr_zero(bits);
                 neighbors[i] |= neighbors[best];
                 neighbors[i] &= ~((Mask{1} << i) | (Mask{1} << best));
-                degree[i] = outside[i] + 2*std::popcount(neighbors[i]);
+                boundary[i] |= boundary[best];
+                degree[i] = score(i);
             }
         }
         std::copy_n(scratch.begin(), n, order.begin()+first);
