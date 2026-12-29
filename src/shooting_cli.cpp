@@ -23,8 +23,8 @@ With DC clamps, warm up past the .ic release or .prebias current ramp.
 For a free oscillator capture two rising edges after all startup stimuli.
 --wave includes accepted time and probe voltage pairs for the final cycle.
 With --period and --probe, --pac outputs complex gains to HZ + k / T.
---pnoise folds white sources from HZ + k / T into HZ. Give a device
-or @all for all supported sources (thermal and shot, no flicker).
+--pnoise folds noise sources from HZ + k / T into HZ. Give a device
+or @all for all supported thermal, shot and flicker sources.
 Both use -K through K. Increase K and refine maxstep independently.
 For --stream, put --pss and the orbit options after the deck and edits.
 Set --record on the command line to include the exact analysis arguments.
@@ -45,6 +45,7 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
         << R"(,"krylov_products":)" << o.krylov_products
         << R"(,"krylov_max_relative_residual":)" << o.krylov_residual
         << R"(,"solves":)" << o.stats.solves << R"(,"orbit_steps":)" << o.steps.size();
+    if (p.noise) out << R"(,"noise_refinements":)" << o.noise_refinements;
     inspect_prebias(c,out,&o.stats);
     out << R"(},"states":{)";
     for (int i=0; i<c.size(); ++i) {
@@ -88,6 +89,7 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
             if (i) out << ',';
             out << R"({"name":)" << json(source.name) << R"(,"law":)" << json(source.law)
                 << R"(,"contribution_v2_per_hz":)" << source.psd << R"json(,"unit":"V/sqrt(Hz)")json";
+            if (source.exponent) out << R"(,"frequency_exponent":)" << source.exponent;
             bands(source.amplitudes);
             out << '}';
         }

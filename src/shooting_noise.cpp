@@ -7,7 +7,9 @@
 #include "storage.hpp"
 #include "transient_feedback.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 namespace mirch {
@@ -20,10 +22,10 @@ struct Group {
     size_t count;
 };
 
-// Each process multiplies an independent unit white excitation by the
-// instantaneous square root of its one-sided PSD. This construction does
-// not apply to colored or multi-branch correlated sources.
-class WhiteSources {
+// Integrate each independent process with its signed 1 Hz amplitude.
+// Its spectral weight is constant over a cycle at a fixed *input* band.
+// Apply that weight once after summing the complex stage contributions.
+class PeriodicSources {
     const Circuit& c;
     const Shooting& p;
     Orbit& o;
@@ -34,21 +36,21 @@ class WhiteSources {
     void sources(const Device& d, const Vec& x, Emit emit) const {
         if (d.kind==Kind::R) {
             double kelvin = d.model.basic().passive.celsius(c.opt.temp_c)+273.15;
-            emit(d.name,"thermal",d.pin[0],d.pin[1],4*1.380649e-23*kelvin/d.value);
-            return;
+            emit(d.name,"thermal",d.pin[0],d.pin[1],4*1.380649e-23*kelvin/d.value,NoiseModulation{1,0});
+            if (!d.model.basic().noise.kf) return;
         }
         string law;
         auto generators = device_noise(d,x,nullptr,c.opt.temp_c,p.frequency,law,JunctionShot::Auto);
         for (const auto& g : generators) {
-            if (g.branches.size()!=1 || g.branches[0].weight_hz || g.branches[0].weight!=1.)
+            if (!g.modulation || g.branches.size()!=1 || g.branches[0].weight_hz || g.branches[0].weight!=1.)
                 throw Error("E_PSS","Unsupported periodic correlation for " + g.name);
             auto& branch = g.branches[0];
-            emit(g.name,law,branch.positive,branch.negative,g.psd(p.frequency));
+            emit(g.name,law,branch.positive,branch.negative,g.psd(1),*g.modulation);
         }
     }
 
 public:
-    WhiteSources(const Circuit& c, const Shooting& p, Orbit& o)
+    PeriodicSources(const Circuit& c, const Shooting& p, Orbit& o)
         : c(c), p(p), o(o), tones(2*p.sidebands+1) {
         for (int j=0; j<int(c.devices.size()); ++j) {
             if (p.source>=0 && j!=p.source) continue;
@@ -64,17 +66,15 @@ public:
                 [[fallthrough]];
             default:
                 if (voltage_cap(d) || (d.physics && d.physics->behavior)) continue;
-                throw Error("E_PSS", d.name + " has no supported periodic white noise law.");
+                throw Error("E_PSS", d.name + " has no supported periodic noise law.");
             }
-            if (d.model.basic().noise.kf)
-                throw Error("E_PSS",d.name + " has flicker noise. Periodic folding requires white sources.");
             size_t first = o.contributors.size();
-            sources(d,o.start,[&](const string& name,const string& law,int,int,double) {
-                o.contributors.push_back({name,law,vector<Complex>(tones.size()),0});
+            sources(d,o.start,[&](const string& name,const string& law,int,int,double,NoiseModulation mod) {
+                o.contributors.push_back({name,law,vector<Complex>(tones.size()),0,mod.exponent});
             });
             groups.push_back({d,first,o.contributors.size()-first});
         }
-        if (o.contributors.empty()) throw Error("E_PSS","No supported periodic white noise source selected.");
+        if (o.contributors.empty()) throw Error("E_PSS","No supported periodic noise source selected.");
     }
 
     void add(double t, const Vec& x, const Vec& adjoint) {
@@ -85,12 +85,16 @@ public:
         };
         for (const auto& g : groups) {
             size_t count = 0;
-            sources(g.d,x,[&](const string& name,const string&,int a,int b,double psd) {
+            sources(g.d,x,[&](const string& name,const string&,int a,int b,double psd, NoiseModulation mod) {
                 if (count>=g.count || o.contributors[g.first+count].name!=name ||
                     !(psd>=0 && std::isfinite(psd)))
                     throw Error("E_PSS","Invalid periodic noise process for " + name);
-                auto& gains = o.contributors[g.first+count++].amplitudes;
-                Complex gain = (at(b)-at(a))*std::sqrt(psd);
+                auto& source = o.contributors[g.first+count++];
+                if (source.exponent!=mod.exponent)
+                    throw Error("E_PSS","Periodic noise exponent changed for " + name);
+                auto& gains = source.amplitudes;
+                Complex gain = (at(b)-at(a))*(mod.polarity*std::sqrt(psd));
+                if (mod.exponent) source.coherent_bound += std::abs(gain);
                 for (size_t j=0; j<gains.size(); ++j) gains[j] += gain*tones[j];
             });
             if (count!=g.count) throw Error("E_PSS","Periodic noise source count changed.");
@@ -99,7 +103,7 @@ public:
 };
 
 Vec reverse(const Circuit& c, const Shooting& p, Orbit& o, Vec terminal,
-            bool observe, WhiteSources* sources = nullptr) {
+            bool observe, PeriodicSources* sources = nullptr) {
     DevicePlan plan(c);
     System sys;
     Linear factor;
@@ -153,8 +157,8 @@ Vec reverse(const Circuit& c, const Shooting& p, Orbit& o, Vec terminal,
 }
 } // namespace
 
-void fold_white_noise(const Circuit& c, const Shooting& p, Orbit& o, Vec terminal) {
-    WhiteSources sources(c,p,o);
+void fold_periodic_noise(const Circuit& c, const Shooting& p, Orbit& o, Vec terminal) {
+    PeriodicSources sources(c,p,o);
     if (o.matrix_free) {
         // a is the probe's Fourier derivative with respect to x(0).
         // A homogeneous reverse sweep applies the bilinear transpose M^T.
@@ -176,7 +180,25 @@ void fold_white_noise(const Circuit& c, const Shooting& p, Orbit& o, Vec termina
     }
     reverse(c,p,o,std::move(terminal),true,&sources);
     for (auto& source : o.contributors) {
-        for (auto gain : source.amplitudes) source.psd += std::norm(gain);
+        double peak = 0;
+        for (int k=-p.sidebands; k<=p.sidebands; ++k) {
+            auto& gain = source.amplitudes[k+p.sidebands];
+            if (source.exponent) {
+                // Positive and negative bands sample the same real process.
+                // A rounded harmonic must not masquerade as a finite offset.
+                double hz = std::abs(p.frequency+k/o.period);
+                if (hz<=16*std::numeric_limits<double>::epsilon()*p.frequency)
+                    throw Error("E_PSS",source.name + " folds DC into the probe. "
+                                "A 1/f spectrum needs nonzero offset. Move the probe off the drive harmonic.");
+                double weight = std::pow(hz,-.5*source.exponent);
+                if (!(weight>0 && std::isfinite(weight)))
+                    throw Error("E_PSS",source.name + " spectral weight outside floating-point range.");
+                peak = std::max(peak,weight);
+                gain *= weight;
+            }
+            source.psd += std::norm(gain);
+        }
+        source.coherent_bound *= peak;
         o.output_psd += source.psd;
     }
     // Preserve the single resistor's established transimpedance fields.
@@ -187,5 +209,31 @@ void fold_white_noise(const Circuit& c, const Shooting& p, Orbit& o, Vec termina
             o.gains.push_back(amplitude/std::sqrt(4*1.380649e-23*kelvin/d.value));
     }
     if (!std::isfinite(o.output_psd)) throw Error("E_PSS","Unresolved periodic noise.");
+}
+
+bool noise_refinement(const Orbit& o, const vector<PeriodicNoise>& previous) {
+    // A sensitivity screen, not an error bound. At -60 dB amplitude
+    // relative to fully coherent addition even a tiny projection error
+    // near a drive harmonic can dominate the weighted total.
+    for (size_t i=0; i<o.contributors.size(); ++i) {
+        const auto& s = o.contributors[i];
+        if (!s.exponent) continue;
+        if (previous.empty()) {
+            if (std::sqrt(s.psd)<1e-3*s.coherent_bound) return true;
+            continue;
+        }
+        if (i>=previous.size() || previous[i].name!=s.name)
+            throw Error("E_PSS","Periodic noise process changed on refinement.");
+        double delta = 0;
+        for (size_t j=0; j<s.amplitudes.size(); ++j)
+            delta += std::norm(s.amplitudes[j]-previous[i].amplitudes[j]);
+        if (delta>1e-6*s.psd) {
+            if (o.noise_refinements>=4)
+                throw Error("E_PSS",s.name + " flicker sidebands unresolved on four finer grids. "
+                            "Refine tran.maxstep or move the probe away from the drive harmonic.");
+            return true;
+        }
+    }
+    return false;
 }
 } // namespace mirch

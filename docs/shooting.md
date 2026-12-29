@@ -161,13 +161,14 @@ side. The contraction test still rejects the noise calculation. A separate
 nonlinear test splits every resistor of the CMOS oscillator's distributed
 startup line, preserving the loading while crossing the solver boundary.
 
-## Periodic AC and folding of white noise
+## Periodic AC and noise folding
 
 ```sh
 out/mirch pss examples/pss/mixer.cir --period 1u --probe out --pac Vsig 100k 2
 out/mirch pss examples/pss/mixer.cir --period 1u --probe out --pnoise Rn 100k 2
 out/mirch pss examples/pss/channel.cir --period 1u --probe out --pnoise Msw 100k 10
 out/mirch pss examples/pss/channel.cir --period 1u --probe out --pnoise @all 100k 10
+out/mirch pss examples/pss/flicker.cir --period 1u --probe x --pnoise M1 999k 2
 out/mirch pss examples/power/buck.cir --period 2u --warmup 60u --probe out --pac Vline 5 1
 ```
 
@@ -177,7 +178,7 @@ Each signed output frequency F + k/T for k in [−K,K] has a complex
 gain. Keep negative frequencies when comparing mixer phase. The signal
 is infinitesimal. The original large-signal drive is unchanged.
 
-`--pnoise DEVICE F K` selects a device. Use `@all` for all modeled white
+`--pnoise DEVICE F K` selects a device. Use `@all` for all modeled noise
 sources in the circuit. PNoise requires a positive contraction check.
 It reports time-averaged one-sided voltage PSD at positive F, folding
 input bands at F + k/T including negative frequencies. In Python use
@@ -193,14 +194,44 @@ resistor's effect. At 100 kHz K=2 gives 8.20598 × 10⁻¹⁸ V²/Hz from Rn,
 as predicted by 4kBT Rn × 0.5 / 1.01.
 
 The implementation uses local resistor temperatures and evaluates
-the built-in Level 1 MOS channel, basic diode shot and bipolar shot
-noise laws at each accepted stage. A unit white process is scaled by
-the square root of its instantaneous PSD. This assumes memoryless
-modulation. One backward pass through the transposed stage equations
+the built-in Level 1 MOS channel, basic diode shot, bipolar shot and
+[excess noise laws](../bench/noise/README.md) at each accepted stage.
+Selected compact devices and unknown or correlated laws fail explicitly,
+including when selected through `@all`. A single transposed stage sweep
 weights all sources and bands. Increase K independently of the time
-resolution. The calculation excludes unrequested bands and oscillator
-phase noise. Selected devices with flicker, compact models or unknown
-laws fail explicitly, including when selected through `@all`.
+resolution. Unrequested bands contribute nothing to the reported answer.
+
+### Flicker near a drive harmonic
+
+The [MOS example](../examples/pss/flicker.cir) keeps a transistor saturated
+while its transconductance varies as (1 + 0.5 sin θ) mS. A 1 kΩ readout
+gives squared Fourier weights 1 at k=0 and 1/16 at k=±1. At 999 kHz the
+lower input band is −1 kHz. Its **magnitude** enters the spectrum.
+The predicted excess is
+`1e-6 × (999000^−1.2 + (1000^−1.2 + 1999000^−1.2)/16)` V²/Hz,
+or 1.57642 × 10⁻¹¹ V²/Hz. Keeping only k=0 underestimates it by 249×.
+
+A static spectrum alone leaves the correlation between phases unknown.
+Mirch assumes a separate stationary process per generator, with
+one-sided spectrum 1/|f|^α multiplied by a periodic amplitude. It
+takes the square root of the instantaneous 1 Hz power, signed by the
+current for current-dependent excess noise and by normalized drain bias
+for gm-dependent noise. Thus a resistance fluctuation reverses its
+voltage when the bias current reverses. The complex stage contributions
+sum **before** applying |F + k/T|^(−α/2). White spectra have α=0.
+Positive exponents appear as `frequency_exponent` in the reply.
+A requested DC fold of a colored source fails. The model supplies
+no low-frequency cutoff or measurement duration.
+
+Near a drive harmonic, projection error in a canceled band can outweigh
+every real contribution. If a colored source's RMS spectral amplitude
+is below 0.001 of the fully coherent sum at the largest band weight,
+the solver recloses on finer grids. It requires successive colored
+amplitude vectors to agree to 0.1% in Euclidean norm, with up to four
+refinements reported in `stats.noise_refinements`. This is a numerical
+screen. Independently vary the time grid and the number of bands.
+The [cancellation test](../tests/pss/check.py) places a probe 1 Hz
+from a 1 GHz drive, where one grid overestimated excess power by 335×.
 
 In the [modulated MOS channel](../examples/pss/channel.cir), zero
 drain bias leaves thermal noise even with zero DC current. At each

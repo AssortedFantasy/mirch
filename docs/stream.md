@@ -534,7 +534,7 @@ The corresponding stream selector is
 [free oscillator](../examples/pss/tank.cir), replace the period with
 `rise=("tank", 0), warmup="16n"` and use `probe="tank"`.
 Only driven circuits support PAC and noise folding. Select one device
-or use `pnoise=("@all", "100k", 2)` for all supported white sources.
+or use `pnoise=("@all", "100k", 2)` for all supported noise sources.
 Check convergence with sideband count and timestep independently.
 See [shooting limits](shooting.md).
 

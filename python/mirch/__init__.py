@@ -191,7 +191,7 @@ class Design:
         """Shoot a driven period or use rise=(node, level) to find an oscillator period.
 
         For a driven orbit, pac=(source, frequency, K) or pnoise=(device, frequency, K)
-        adds sidebands from -K to K. Use "@all" for all white sources.
+        adds sidebands from -K to K. Use "@all" for all supported noise sources.
         Read the report through ask().row.
         """
         return replace(self, _analysis=_analysis.pss(period, rise, warmup, probe, wave, pac, pnoise))

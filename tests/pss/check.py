@@ -263,7 +263,9 @@ def white_noise():
     coarse = run(deck, *args, "@all", "100k", "0")["pnoise"]
     assert coarse["contribution_v2_per_hz"] < total*.98
     flicker = (ROOT / deck).read_text().replace("kp=1m", "kp=1m kf=1e-25")
-    run("-", *args, "@all", "100k", "1", deck=flicker, error="E_PSS")
+    off = run("-", *args, "@all", "100k", "1", deck=flicker)["pnoise"]
+    assert off["contributors"][1]["name"] == "Msw.1overf"
+    assert off["contributors"][1]["contribution_v2_per_hz"] == 0  # gm vanishes at Vds=0
     # Add memory to the modulated channel. A series string at one
     # temperature must preserve the load's terminal noise, even as it
     # moves the problem from a direct to an iterative adjoint.
@@ -285,10 +287,71 @@ def white_noise():
     near(mixed["contribution_v2_per_hz"], expected, expected*1e-6)
 
 
+def flicker_noise():
+    # Saturation gm times the 1 kohm transimpedance is 1 + 0.5 sin(wt).
+    # Its squared Fourier coefficients are 1, 1/16, 1/16. The power law
+    # belongs to the incident frequency, even for a negative lower band.
+    deck = "examples/pss/flicker.cir"
+    args = ("--period", "1u", "--probe", "x", "--pnoise")
+    for frequency in (125000, 999000, 1000001):
+        report = run(deck, *args, "M1", str(frequency), "2", "tran.maxstep=.25n")["pnoise"]
+        excess = report["contributors"][1]
+        assert excess["frequency_exponent"] == 1.2 and excess["name"] == "M1.1overf"
+        prediction = 0
+        for k, factor in zip(range(-2, 3), [0, 1/16, 1, 1/16, 0]):
+            power = 1e-6 * factor / abs(frequency + k*1e6)**1.2
+            band = excess["sidebands"][k+2]
+            near(band["re"]**2 + band["im"]**2, power, 2e-7*power + 1e-25)
+            prediction += power
+        near(excess["contribution_v2_per_hz"], prediction, prediction*2e-7)
+    bad = run(deck, *args, "@all", "1Meg", "1", error="E_PSS")
+    assert "DC" in bad["error"]["message"] and "M1.1overf" in bad["error"]["message"]
+
+    # A second modulation cancels the nearest folded band exactly.
+    # At a 1 Hz offset, even a 1e-8 spurious Fourier term dominates an
+    # f^-2 spectrum. The only terms are 0.82 DC and 0.09 at +/-2.
+    null = """Vsup supply 0 3
+Vdrv g 0 sin(1.5 .6 1G)
+M1 d g 0 0 N w=1u l=1u
+.model N nmos(level=1 kp=1m vto=.5 lambda=0 nlev=3 kf=1e-25 noise_cox=.01 af=2)
+Rload supply d 500
+Bmixed out 0 V={V(d)*(2.5-V(g))}
+.tran to=5n maxstep=1p rtol=1e-5 atol=1e-8
+"""
+    row = run("-", "--period", "1n", "--probe", "out", "--pnoise", "M1", "999999999", "3", deck=null)
+    assert row["stats"]["noise_refinements"] > 0
+    power = row["pnoise"]["contributors"][1]["contribution_v2_per_hz"]
+    prediction = .25e-11*((.82/999999999)**2 + (.09/1000000001)**2 + (.09/2999999999)**2)
+    near(power, prediction, prediction*1e-5)
+
+    # A fictitious 1 Hz clamp would hide this resonance. Conversely a
+    # stationary colored device must recover the ordinary 1/f prediction
+    # regardless of the unrelated carrier or number of requested bands.
+    film = """Vclock clk 0 sin(0 1 1Meg)
+I1 0 x 1m
+R1 x 0 film w=1u l=1u
+.model film R (rsh=1k kf=1e-22 af=2)
+.tran to=3u
+"""
+    for count in (0, 3):
+        result = run("-", *args, "R1", "10k", str(count), deck=film)["pnoise"]
+        near(result["contributors"][1]["contribution_v2_per_hz"], 1e-14, 1e-24)
+        near(result["sidebands"][count]["re"], -1000, 1e-6)
+    # Reverse the current. Excess fluctuations modulate the voltage
+    # with its sign, so the k=0 term must vanish, unlike |sin|.
+    film = film.replace("I1 0 x 1m", "I1 0 x sin(0 1m 1Meg)")
+    report = run("-", *args, "R1", "999k", "2", deck=film)["pnoise"]
+    excess = report["contributors"][1]
+    prediction = 1e-10/4 * (1/1e3 + 1/1999e3)
+    near(excess["contribution_v2_per_hz"], prediction, prediction*1e-7)
+    assert abs(excess["sidebands"][2]["re"]) < 1e-17
+
+
 def main():
     startup_clamps()
     phase_motion()
     white_noise()
+    flicker_noise()
     large_orbits()
     delayed_sine()
     records_and_stream()

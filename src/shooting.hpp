@@ -27,7 +27,8 @@ struct OrbitPoint {
 struct PeriodicNoise {
     string name, law;
     vector<std::complex<double>> amplitudes;
-    double psd;
+    double psd, exponent;
+    double coherent_bound = 0;
 };
 struct Orbit {
     double period = 0, residual = 0, correction = 0;
@@ -41,6 +42,7 @@ struct Orbit {
     vector<std::complex<double>> gains;
     double output_psd = 0;
     vector<PeriodicNoise> contributors;
+    int noise_refinements = 0;
     int contracting_power = 0;
 };
 

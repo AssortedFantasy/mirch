@@ -17,10 +17,16 @@ struct NoiseBranch {
     // Optional frequency-dependent replacement, e.g. induced gate noise.
     std::function<std::complex<double>(double)> weight_hz{};
 };
+// A time-varying signed modulation of a stationary 1/|f|^exponent
+// process. A DC spectrum alone cannot specify its phase on reversal.
+struct NoiseModulation {
+    double polarity, exponent;
+};
 struct CurrentNoise {
     string name;
     vector<NoiseBranch> branches;
     std::function<double(double)> psd;  // Hz -> one-sided A^2/Hz
+    std::optional<NoiseModulation> modulation{};
 };
 // Auto selects bidirectional shot noise for ideal n=1 Shockley diodes.
 enum class JunctionShot { Auto, Bidirectional, Net };

@@ -438,7 +438,7 @@ void response(const Circuit& c, const Shooting& p, Orbit& o) {
         o.contracting_power = streamed_contraction(c,o);
         require(o.contracting_power>0,
                 "Could not establish periodic noise contraction through eight orbit traversals.");
-        return fold_white_noise(c,p,o,{});
+        return fold_periodic_noise(c,p,o,{});
     }
     if (p.noise) require(o.contracting_power>0,
                          "Cannot establish local contraction for periodic noise.");
@@ -477,7 +477,7 @@ void response(const Circuit& c, const Shooting& p, Orbit& o) {
             x[n+i] = integral[0][i].imag();
         }
         factor.solve(matrix,x,o.stats);
-        fold_white_noise(c,p,o,std::move(x));
+        fold_periodic_noise(c,p,o,std::move(x));
         return;
     }
     for (int b=0; b<inputs; ++b) {
@@ -517,7 +517,8 @@ Orbit shoot(Circuit c, const Shooting& p) {
     Orbit o;
     o.matrix_free = c.size()>direct_limit;
     o.start = seed(c,p,o);
-    const double maxstep = c.opt.maxstep;
+    double maxstep = c.opt.maxstep;
+    vector<PeriodicNoise> previous;
     for (int iteration=1; iteration<=12; ++iteration) {
         o.iterations = iteration;
         c.opt.stop = o.period;
@@ -528,6 +529,17 @@ Orbit shoot(Circuit c, const Shooting& p) {
         if (o.residual<=1 && o.correction<=1) {
             check_phase(c,p,o);
             if (p.source>=0 || p.noise) response(c,p,o);
+            if (p.noise && noise_refinement(o,previous)) {
+                ++o.noise_refinements;
+                // Refine even a mostly adaptive grid. Reclose the orbit
+                // from the previous periodic state, without a new warmup.
+                maxstep = .5*std::min(c.opt.maxstep,o.period/o.steps.size());
+                previous.clear();
+                previous.swap(o.contributors);
+                o.gains.clear();
+                o.output_psd = 0;
+                continue;
+            }
             return o;
         }
         for (int i=0; i<c.size(); ++i) o.start[i] += dx[i];

@@ -1,0 +1,7 @@
+* A 1 MHz gate drive modulates the flicker amplitude of a saturated MOSFET.
+Vgate gate 0 sin(1.5 .5 1Meg)
+Vclamp drain 0 2
+M1 drain gate 0 0 chan w=1u l=1u
+.model chan nmos (level=1 vto=.5 kp=1m kf=1e-20 af=1.2 noise_cox=.01)
+Hsense x 0 Vclamp 1k
+.tran to=3u rtol=1e-5 atol=1e-8

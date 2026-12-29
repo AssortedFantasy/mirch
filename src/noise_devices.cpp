@@ -22,7 +22,8 @@ struct Generator {
     const NoiseCard& card;
     vector<CurrentNoise> sources;
 
-    void add(int a, int b, const char* suffix, long double power, double exponent = 0) {
+    void add(int a, int b, const char* suffix, long double power, double exponent = 0,
+             double direction = 1) {
         if (a == b) return;
         string name = d.name + suffix;
         sources.push_back({name, {{a,b}}, [power,exponent,name](double f) {
@@ -31,12 +32,12 @@ struct Generator {
             if (!std::isfinite(density) || (!density && power != 0))
                 throw Error("E_NOISE_RANGE", name + " PSD outside floating-point range");
             return density;
-        }});
+        },NoiseModulation{direction<0 ? -1. : 1.,exponent}});
     }
 
     void flicker(int a, int b, double current) {
         if (card.kf)
-            add(a,b,".1overf",card.kf * std::pow(std::abs((long double)current),card.af),1);
+            add(a,b,".1overf",card.kf * std::pow(std::abs((long double)current),card.af),1,card.af ? current : 1.);
     }
 
     void mos(const Vec& bias, const DCNodes* wide, double kelvin) {
@@ -61,9 +62,9 @@ struct Generator {
         if (card.nlev < 2) {
             double current = gm * (over - .5*width);
             scale /= card.nlev == 0 ? d.l : d.w;
-            add(drain,source,".1overf",scale*std::pow(std::abs((long double)current),card.af),1);
+            add(drain,source,".1overf",scale*std::pow(std::abs((long double)current),card.af),1,card.af ? vds : 1.);
         } else {
-            add(drain,source,".1overf",scale*gm*gm/d.w,card.af);
+            add(drain,source,".1overf",scale*gm*gm/d.w,card.af,vds);
         }
     }
 
@@ -130,7 +131,8 @@ vector<CurrentNoise> device_noise(const Device& d, const Vec& bias, const DCNode
         long double drop = wide ? wide->drop(a,b) : get(bias,a)-get(bias,b);
         long double current = std::abs(drop)/d.value;
         long double area = static_cast<long double>(d.w)*d.l;
-        gen.add(a,b,".1overf",gen.card.kf*std::pow(current,gen.card.af)/area,1);
+        gen.add(a,b,".1overf",gen.card.kf*std::pow(current,gen.card.af)/area,1,
+                gen.card.af ? double(drop) : 1.);
     } else if (d.kind == Kind::D || junction_diode(d)) {
         bool extended = junction_diode(d);
         bool breakdown = extended && junction_breakdown(d);
