@@ -95,6 +95,44 @@ Rl out lo 50
         run(short, "tran.rtol=1e-3", method="sdirk2")
 
 
+# A quarter of two ticks can round back to the accepted time. Give the
+# last interior timestamp a chance on solve failures as on defect failures.
+start = 1024.
+tick = math.ulp(start)
+stop = start + 4*tick
+# The unique trajectory of C*y' = g*(2*x-1)*y from y=0 is y=0. At
+# x=1 the final two-tick matrix is singular by design: alpha*C is
+# 1/2+1/3 for variable-step BDF2 and 1 for trap. One-tick solves work.
+for method, g in (("bdf", .5+1/3), ("trap", 1)):
+    row = run(f"""V1 x 0 pwl(0 0 {start} 0 {stop} 1)
+C1 y 0 {tick}
+B1 0 y i={{{g}*v(y)*(2*v(x)-1)}}
+.tran method={method} to={stop} maxstep={start}
+.measure ramp v(x) at={start+3*tick}
+.measure zero v(y) at={stop}
+""", method=method)
+    check(row, "ramp", .75, 1e-14)
+    check(row, "zero", 0, 1e-14)
+
+# Suppress conduction to isolate junction damping. A 4 V drive exhausts
+# the SDIRK2 Newton budget in one step, while two 2 V steps converge.
+for ticks in (2, 1):
+    stop = start + ticks*tick
+    deck = f"""V1 x 0 pwl(0 0 {start} 0 {stop} 4)
+D1 x 0 diode
+.model diode d is=1e-100
+.tran method=sdirk2 to={stop} maxstep={start}
+.measure mid v(x) at={start+tick}
+.measure final v(x) at={stop}
+"""
+    if ticks == 1:
+        assert run(deck, status="failed", method="sdirk2") == "E_NEWTON"
+    else:
+        row = run(deck, method="sdirk2")
+        check(row, "mid", 2, 1e-14)
+        check(row, "final", 4, 1e-14)
+
+
 # A current cutset determines V = dΦ/di times the prescribed ramp
 # slope at each endpoint. At reversal a flux divided difference gives
 # a step-average voltage and can force the next defect down to one tick.

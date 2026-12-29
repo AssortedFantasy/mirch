@@ -671,6 +671,16 @@ Suppressing PI reductions when the defect is below 0.1 of budget got
 the first 100 mV separation at 17.72742 ns, within 0.12 ps of exponential
 growth. Every trial still has to pass the original error checks.
 
+## Last representable retry
+
+When a solve fails two clock ticks ahead, adding a quarter of the step
+to the current time can round back to that time. BDF, trap and SDIRK2
+retry at the interior tick with the usual acceptance checks. On
+`7cf6229`, [check.py](check.py) exposed a singular two-tick matrix in
+BDF and trap and a failed SDIRK2 Newton solve on a 4 V ramp. With the
+retry the homogeneous capacitor stays at 0 V and the ramp reaches
+2 V then 4 V. A failed one-tick solve still reports its original error.
+
 ## Compact terminal charge at a corner
 
 The StrongARM comparator and four-stage Dickson pump in

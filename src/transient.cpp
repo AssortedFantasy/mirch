@@ -2049,12 +2049,15 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                 if (e.code == "E_NEWTON") ++profile->newton_retries;
                 else ++profile->other_solve_retries;
             }
-            bool exhausted = ++retries >= 24 || t + h/4 == t;
+            // Quartering two ticks can round to zero advance even though
+            // one interior timestamp remains. Try it under the same tests.
+            const double next = std::nextafter(t,end);
+            bool exhausted = ++retries >= 24 || next == end;
             stall.check(c,x,t,h,exhausted,e);
             if (exhausted)
                 throw Error(e.code, "At " + number(t) + " s with h=" + number(h) + " s. " + e.what());
             if (e.code == "E_NEWTON" && step.retry_storage(x)) continue;
-            h *= 0.25;
+            h = std::max(h * 0.25, next - t);
             continue;
         }
         // A kink inside a rejected trial can itself be the reason

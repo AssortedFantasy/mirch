@@ -1704,7 +1704,9 @@ public:
                     h=proposal;
                     continue;
                 }
-                bool exhausted=++retries>=24 || t+f.h/4==t;
+                // A quarter of a two-tick step can round back to t.
+                // The next iteration clamps h to the first available tick.
+                bool exhausted=++retries>=24 || f.h==tick;
                 stall.check(c,past.front().x,t,f.h,exhausted,e);
                 if (exhausted)
                     throw Error(e.code,"At "+number(t)+" s with h="+number(f.h)+" s. "+e.what());
@@ -1733,7 +1735,7 @@ public:
                     report(e.code);
                     ++stats.rejected;
                     if (profile) ++profile->other_solve_retries;
-                    if (++retries>=24 || t+f.h/4==t)
+                    if (++retries>=24 || f.h==tick)
                         throw Error(e.code,"At "+number(t)+" s with h="+number(f.h)+" s. "+e.what());
                     // An alternating trap residual can outlast every
                     // step cut. Retry once with backward Euler, keeping
