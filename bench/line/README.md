@@ -109,3 +109,27 @@ Using the same timing protocol, all 33 detuned runs passed the separate
 
 The [4 Gb/s backplane](backplane.md) pairs reflection sweeps with
 three receiver phases and checks 300 transient readings against ngspice.
+
+## Spliced lossless lines
+
+```sh
+python3 bench/line/splices.py --jobs 4 --mirch out/mirch --out out/splices.json
+```
+
+A line drawn in several sections of equal impedance should behave like a
+single cable. With a matched source, every tap sees half the drive before
+the load reflection. The output reaches the divider voltage after the sum
+of the flight times, and one return brings the input to that same voltage.
+The experiment varies section count, impedance, load, excitation, reference
+voltage and port direction. It reads every intermediate tap.
+
+At `a5df725` 72 of 2,880 circuits hit a 12,000-step cap. On a uniform
+72.013 Ω line, forming the reflected slope by subtracting two independently
+rounded values launched tiny echoes. They split again at each splice.
+In the PWL path a two-branch KCL identity now passes the incoming wave
+directly through an equal-impedance splice, adjusting for port orientation.
+All taps remain in the nodal solve. All 2,880 cases finished in at most
+67 steps on Linux x86-64. Worst voltage error was under 4 fV and worst
+crossing error under 0.001 attoseconds. A 10 µΩ impedance step and a
+100 Ω shunt are separate controls in the [line check](../../tests/line/check.py).
+Distinct impedance steps can generate many physical echoes.

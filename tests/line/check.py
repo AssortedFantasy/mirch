@@ -71,6 +71,37 @@ def reflections():
                     check(data, "bounce", (2.55+shift)*1e-9, 1e-20)
 
 
+def splices():
+    # An equal-impedance splice transmits either way, even with the
+    # second section reversed at both ends. A numerical reflection
+    # here can branch at every subsequent splice.
+    deck = """Vdrive d 0 pwl(0 0 50p 0 70p 1)
+Rs d a 72.013
+T1 a 0 b 0 z0=72.013 td=60p
+T2 0 b 0 c z0=72.013 td=113.87p
+T3 c 0 e 0 z0=72.013 td=171.4p
+T4 e 0 f 0 z0=72.013 td=95.623p
+Rl f 0 144.026
+.tran to=20n maxsteps=32
+.measure incident v(b) at=150p
+.measure back v(a) at=250p
+.measure far v(f) at=15n
+.measure supply i(Vdrive) at=16n
+"""
+    result = run(deck)
+    check(result, "incident", .5)
+    check(result, "back", .5)
+    check(result, "far", 2/3)
+    check(result, "supply", -1/216.039)
+    # A small impedance step still produces a real first reflection.
+    # Adding a shunt produces a larger one of the opposite sign.
+    short = deck.split(".tran")[0]
+    for z, extra in [(72.01301, ""), (72.013, "Rtap b 0 100\n")]:
+        test = short + extra + ".tran to=250p\n.measure back v(a) at=250p\n"
+        impedance = z if not extra else 100*z/(100+z)
+        check(run(test, f"T2.z0={z}"), "back", impedance/(72.013+impedance))
+
+
 def topology():
     # Open stub at the launch junction sees +1 reflection, then the parallel
     # matched source and line give -1/3 on each subsequent visit.
@@ -613,6 +644,7 @@ Rl c 0 50
 if __name__ == "__main__":
     try:
         reflections()
+        splices()
         topology()
         dc_contact()
         biased_coil()

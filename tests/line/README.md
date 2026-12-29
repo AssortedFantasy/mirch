@@ -88,6 +88,9 @@ enforces these conditions, including the nonlinear bias solve.
   the event queue. The existing meter integrates and interpolates the
   resulting straight segments. Multiple sections, open stubs, PWL and
   PULSE excitation, current sources, R, E and G devices are supported.
+  A [matched splice](../../bench/line/README.md#spliced-lossless-lines)
+  passes the opposite incoming wave exactly. A real impedance step
+  or a third branch still uses the network equations.
   Fine `maxstep` requests subdivide straight segments. A matched one-shot
   line needs only five intervals for a one-second observation with a 1 ns
   flight and no requested maximum step.

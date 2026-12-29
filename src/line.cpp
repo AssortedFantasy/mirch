@@ -268,6 +268,53 @@ struct Driver {
     double next = 0, slope = 0;
 };
 
+// A matched splice cannot reflect. Computing 2*v-a from a nodal
+// solution instead leaves a roundoff slope reflected at each end.
+// Even a tiny false echo branches into many different arrival times.
+struct Match {
+    int sign = 0, port = -1, source = -1, reference = -1;
+};
+
+vector<Match> matches(const Circuit& network, const vector<Port>& ports) {
+    // Each line end contributes a final Norton shunt. Find a terminal
+    // where KCL involves just that shunt, its incident wave and one
+    // other resistor (possibly the shunt of a different line).
+    const auto first = network.devices.size()-ports.size();
+    struct Node { size_t branch[2]{}; int count = 0; };
+    vector<Node> nodes(network.nodes);
+    for (size_t i=0; i<network.devices.size(); ++i) {
+        const auto& d = network.devices[i];
+        for (int k : {d.pin[0],d.pin[1]}) if (k >= 0) {
+            auto& n = nodes[k];
+            if (n.count < 2) n.branch[n.count] = i;
+            ++n.count;
+        }
+    }
+    vector<Match> result(ports.size());
+    for (size_t j=0; j<ports.size(); ++j) {
+        const auto& p = ports[j];
+        if (p.p == p.n) continue;
+        for (int k : {p.p,p.n}) {
+            if (k < 0 || nodes[k].count != 2) continue;
+            int sign = k == p.p ? 1 : -1;
+            int ref = k == p.p ? p.n : p.p;
+            const auto& pair = nodes[k].branch;
+            auto i = pair[0] == first+j ? pair[1] : pair[0];
+            const auto& d = network.devices[i];
+            if (d.kind != Kind::R || d.value != p.z) continue;
+            int other = d.pin[0] == k ? d.pin[1] : d.pin[0];
+            // (v-a)/Z + (v-u)/Z = 0, hence outgoing 2v-a = u.
+            // For a second line sharing both terminals u is its
+            // incident wave, with polarity set by the pin order.
+            if (i < first) result[j] = {sign,-1,other,ref};
+            else if (other == ref)
+                result[j] = {d.pin[0] == k ? sign : -sign,int(i-first)};
+            if (result[j].sign) break;
+        }
+    }
+    return result;
+}
+
 // Between corners a resistive multiport has a constant matrix. Solve for
 // absolute voltages and their right derivatives, then schedule only changes
 // of outgoing slope. Absolute values at the corners prevent a tiny residual
@@ -285,6 +332,7 @@ void events(const Circuit& network, const Bias& dc, const Sample& sample, Stats&
     std::map<double,vector<Arrival>> calendar;
     vector<Segment> incoming;
     for (const auto& p : dc.ports) incoming.push_back({0,p.bias,0});
+    auto match = matches(network,dc.ports);
     Vec outgoing(dc.ports.size()), last_arrival(outgoing.size());
     Vec x(network.size()), rate(network.size()), previous(network.size()), between(network.size());
     stats.method = "line-pwl";
@@ -359,13 +407,22 @@ void events(const Circuit& network, const Bias& dc, const Sample& sample, Stats&
         linear.solve(system.df,rate,stats);
         for (size_t j=0; j<dc.ports.size(); ++j) {
             const auto& p = dc.ports[j];
-            double slope = 2*p.voltage(rate)-incoming[j].slope;
+            auto m = match[j];
+            auto wave = [&](const Vec& state, bool derivative) {
+                auto incident = [&](size_t i) {
+                    return derivative ? incoming[i].slope : incoming[i].at(t);
+                };
+                if (!m.sign) return 2*p.voltage(state)-incident(j);
+                if (m.port >= 0) return m.sign*incident(m.port);
+                return m.sign*(get(state,m.source)-get(state,m.reference));
+            };
+            double slope = wave(rate,true);
             if (slope == outgoing[j]) continue;
             outgoing[j] = slope;
             double when = t+p.delay;
             if (when > opt.stop) continue;
             if (!(when > t)) resolution();
-            double value = 2*p.voltage(x)-incoming[j].at(t);
+            double value = wave(x,false);
             if (!std::isfinite(slope) || !std::isfinite(value))
                 throw Error("E_LINE", "Nonfinite outgoing wave. Check parameters and gains.");
             auto& due = calendar[when];
