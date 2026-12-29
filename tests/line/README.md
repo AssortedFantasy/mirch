@@ -228,6 +228,16 @@ reduced accepted steps from 48,036 to 8,803. Both runs gave
 was `a826527` plus `2a04353`. Delays with many distinct sums can still
 exhaust the step budget.
 
+A later flight can map two distinct samples of a continuous ramp to one
+receiving time. Between source corners, with no pending front, Mirch
+keeps the first value for launches within 4ε of the launch time if
+the difference is within both 1% of `atol` and 4096ε on the voltage
+scale (at least 1 V). Here ε is binary64 machine epsilon. This limits
+the additional allowance for solver noise even with loose tolerances.
+The [coincident sampling test](check.py) checks the midpoint and area
+of a 2 ps matched ramp. Turning the samples into an explicit 0.5 pV step
+still yields `E_TIME_RESOLUTION`.
+
 ### Fewer launches with bounded interpolation error
 
 A short step to follow one device also samples every line. Each
@@ -241,8 +251,13 @@ candidate must reproduce each removed knot within
 linear, so the worst absolute interpolation difference occurs at a knot.
 
 The integrator cannot change a segment once it has reached the start
-of that segment. Launches retain extrema, plateau boundaries, source
-corners and the two sides of a wavefront. The [check](check.py) includes
+of that segment. Launches retain source corners, wavefronts and resolved
+extrema. A numerical reversal can force many new steps on a stub.
+A turn with one side within 128ε on the local voltage scale can be
+removed only if the replacement chord also reproduces it within that
+roundoff window. Every later extension still checks the window. For a
+plateau boundary one interval must additionally be within 4ε of the
+arrival time. The [check](check.py) includes
 a 3 nV reversal riding on 1 V. A 900-flight ramp with an 80 pF
 source capacitor took 7,957 steps versus 133,331 with full history.
 Both runs reproduced the initial RC response within 1 µV and integrated

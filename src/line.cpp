@@ -185,12 +185,22 @@ Launch matched_launch(const Circuit& c, const Bias& dc) {
 struct SlopeWindow {
     double lo = -infinity, hi = infinity;
 
-    bool extend(Vec& wave, double arrival, double value, double tolerance) {
+    bool extend(Vec& wave, double arrival, double value, double tolerance, double z) {
         const auto n = wave.size();
         double a = wave[n-4], b = wave[n-2], p = wave[n-3], q = wave.back();
-        // Keep both ends of any plateau and every resolved extremum,
-        // including pulses much smaller than the absolute tolerance.
-        if (!((p < q && q < value) || (p > q && q > value))) return false;
+        // A reflection sampled at two nearly identical times can
+        // reverse direction by roundoff. Such a turn must fit *both*
+        // the usual slope window and a permanent roundoff window.
+        // A resolved extremum stays even under loose tolerances.
+        if (!((p < q && q < value) || (p > q && q > value))) {
+            if (p == q && q == value) return false;
+            constexpr double eps = std::numeric_limits<double>::epsilon();
+            if ((p == q || q == value) && std::min(b-a,arrival-b) > 4*eps*arrival)
+                return false;
+            double noise = 128*eps*std::max(1/z,std::abs(q));
+            if (std::min(std::abs(q-p),std::abs(value-q)) > noise) return false;
+            tolerance = std::min(tolerance,noise);
+        }
         double radius = tolerance / (b-a);
         double slope = (q-p) / (b-a), next = (value-p) / (arrival-a);
         if (!(radius > 0 && std::isfinite(radius) && std::isfinite(slope) &&
@@ -252,6 +262,7 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
     double next_source = 0;
     double launch = 0;
     auto accepted = [&](double t, const Vec& x) {
+        double previous = launch;
         launch = t;
         if (t == 0) {
             // The Norton network can have several nonlinear operating points.
@@ -280,7 +291,18 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                     // agree with its *departing* limit.
                     const double* right = pending(arrival,j^1);
                     double latest = right ? *right : history.back();
-                    if (!same_voltage(latest*p.z,out*p.z)) resolution();
+                    if (!same_voltage(latest*p.z,out*p.z)) {
+                        // Two continuous solves separated by a handful of ticks
+                        // can disagree by more than arithmetic roundoff. Only
+                        // allow this between source corners, with no pending
+                        // front. Bound the lost voltage absolutely even when
+                        // relative error is loose or the delay is very long.
+                        constexpr double eps = std::numeric_limits<double>::epsilon();
+                        double scale = std::max({1.,std::abs(latest*p.z),std::abs(out*p.z)});
+                        if (right || pin_last || t >= next_source || t-previous > 4*eps*t ||
+                            std::abs(latest-out)*p.z > std::min(.01*network.opt.atol,4096*eps*scale))
+                            resolution();
+                    }
                     continue;
                 }
                 // Never rewrite any interval already seen by the
@@ -291,7 +313,7 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                 if (!generic && !pin_last && history.size() >= 4 &&
                     !fronts.contains(history[history.size()-2]) && !fronts.contains(history[history.size()-4]) &&
                     history[history.size()-4] > t && window.extend(history,arrival,out,
-                        0.1*(network.opt.atol/p.z + network.opt.rtol*std::abs(history.back())))) {
+                        0.1*(network.opt.atol/p.z + network.opt.rtol*std::abs(history.back())),p.z)) {
                     compacted = true;
                     continue;
                 }
@@ -315,7 +337,7 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
             }
         }
         pin_last = t >= next_source;
-        if (pin_last && !generic && matched.receiver < 0 && t < network.opt.stop) {
+        if (pin_last && matched.receiver < 0 && t < network.opt.stop) {
             next_source = infinity;
             for (size_t i=0; i<start; ++i) {
                 const auto& src = network.devices[i].source;
@@ -359,7 +381,7 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
     delayed_transient(network,histories,switches,accepted,stats,departing,uncertain);
     if (switches) switches->receive = {};
     if (compacted)
-        stats.dispatch += " Interpolated monotone waves at 10% of local voltage tolerance. Use --generic for full history.";
+        stats.dispatch += " Interpolated monotone waves within 10% of local voltage tolerance and numerical reversals within roundoff. Use --generic for full history.";
     stats.method = matched.receiver < 0 ? "line-sdirk2" : "line-matched";
 }
 

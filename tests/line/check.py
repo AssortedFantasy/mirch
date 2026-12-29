@@ -59,6 +59,31 @@ Rb rb 0 {zb}
     check(answer, "area", (current/g - final)*(ta-tb), 1e-17)
 
 
+def coincident_samples():
+    # Independent T2 and T3 arrivals sample the middle of V1's ramp
+    # one tick apart. At the matched receiver, adding 4 ns rounds
+    # those samples together. The delayed ramp itself is still resolved.
+    deck = """V1 a 0 pwl(0 0 1.374n 0 1.376n 1)
+T1 a 0 b 0 td=4n z0=50
+R1 b 0 50
+V2 c 0 pwl(0 0 .125n 0 .15n 1)
+T2 c 0 d 0 td=1.25e-09 z0=50
+T3 c 0 e 0 td=1.2500000000000002e-09 z0=50
+R2 d 0 50
+R3 e 0 50
+.tran to=6n
+.measure middle v(b) at=5.375n
+.measure area v(b) integral
+"""
+    data = run(deck, options=("--generic",))
+    check(data, "middle", .5, 1e-12)
+    check(data, "area", 625e-12, 1e-22)
+    # The same two times as actual edges must stay distinguishable.
+    # Even a half-picovolt source step exceeds arithmetic roundoff.
+    narrow = deck.replace("1.374n 0 1.376n 1", "1.375e-9 0 1.3750000000000003e-9 .5p")
+    assert run(narrow, options=("--generic",), status="failed")["error"]["code"] == "E_TIME_RESOLUTION"
+
+
 def reflections():
     for load in (25, 50, 100):
         v = load/(load+50)
@@ -983,6 +1008,7 @@ Rl c 0 50
 if __name__ == "__main__":
     try:
         reflections()
+        coincident_samples()
         simultaneous_arrivals(50, 75, 410e-12, 350e-12)
         simultaneous_arrivals(109.54451150103322, 85.28028654224417,
                               4.1079191812887455e-10, 3.5178118198675717e-10)
