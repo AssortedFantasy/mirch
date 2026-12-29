@@ -740,7 +740,12 @@ Continuations stay within the same file and library section. LF and CRLF
 work alike. Diagnostics use the first line of the statement.
 The optional `.end` ends that file. A source on the first line is a
 device. With `--legacy`, the first line of the top file becomes a title and
-`M` means milli and `F` means femto. All remaining syntax uses the native grammar.
+`M` means milli and `F` means femto. In this mode a `$` at the start of a
+line or after whitespace outside quotes introduces a comment through the
+end of that physical line. This handles layout annotations like
+`R1 a b 1.5 $layer=M1`. A node named `n$1` keeps its full spelling.
+See also the [global port conflict check](hierarchy.md#global-supply-nets).
+Other syntax follows the native grammar.
 
 When a native wrapper starts with a device and includes a vendor library
 that needs SPICE scales, supply a title **outside** the wrapper. For example,

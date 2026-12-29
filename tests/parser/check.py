@@ -60,6 +60,36 @@ X1 a 0
     package.write_text("* header\n  + 1\n")
     run(binary, deck, ".include part.lib\n.op", error="E_SYNTAX", detail=f"{package}:2")
 
+    # Calibre metadata can follow each part of a logical statement,
+    # including continuations containing only metadata. A quoted path
+    # and a dollar within a node name remain electrical input.
+    package = directory / "part $1.lib"
+    package.write_text("""$ extraction
+.lib rc $ nominal
+.subckt cell p
+R1 p $X=0.0
+ $ intervening comment
++ x$node 15 $layer=M1
++ $Y=1
+R2 x$node 0 30\t$Y=2
+.ends
+.endl rc $ end
+""")
+    card = """title
+.lib "part $1.lib" rc $ include
+X1 in cell
+.op
+"""
+    r1, r2 = run(binary, deck, card, "--legacy")
+    assert r1["origin"] == f"{package}:4 in X1"
+    assert [r1["value"], r2["value"]] == [15, 30]
+    assert r1["pins"][1].lower() == r2["pins"][0].lower() == "x1.x$node"
+    # Native mode retains dollar-prefixed identifiers and strict fields.
+    r, = run(binary, deck, "R1 $n 0 1k\n.op")
+    assert r["pins"][0] == "$n"
+    run(binary, deck, "R1 a 0 1k $layer=M1\n.op", error="E_FIELD")
+    run(binary, deck, "Title\nR1 a 0 1k oops=1 $x=2\n.op", "--legacy", error="E_FIELD")
+
 
 def powers(binary, deck):
     # SPICE PWR(-2, 3) is +8. A signed pow would reverse the source.

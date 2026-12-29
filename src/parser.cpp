@@ -147,12 +147,15 @@ struct Deck : Elements {
     // Keep original bytes for snapshot validation. Diagnostics point at
     // the first physical line, even on cards spanning hundreds of lines.
     void join_card(Line& line, View& tail, int& number) {
-        if (!continuation(tail, number)) return;
+        if (!continuation(tail, number, legacy)) return;
         auto& joined = continued.emplace_back(line.text);
         do {
-            Cursor part{physical_line(tail)};
+            View raw = physical_line(tail);
+            View code = legacy ? legacy_code(raw) : raw;
+            Cursor part{code};
             ++number;
             part.require('+');
+            if (part.empty() && code.size() != raw.size()) continue;
             // Some foundry headers carry an empty continuation after the pins.
             if (part.empty() && (purpose == Purpose::Components || purpose == Purpose::Mixed)) continue;
             if (part.empty())
@@ -160,7 +163,7 @@ struct Deck : Elements {
                      " empty continuation" + line.file->parent);
             joined += ' ';
             joined += part.text;
-        } while (continuation(tail, number));
+        } while (continuation(tail, number, legacy));
         line.text = joined;
     }
 
@@ -206,9 +209,10 @@ struct Deck : Elements {
         int nesting = enclosing;
         int header = 0;
         const bool library = purpose == Purpose::Components || purpose == Purpose::Mixed;
-        View tail = section.empty() ? View(file.contents) : select_section(file, section, number);
+        View tail = section.empty() ? View(file.contents) : select_section(file, section, number, legacy);
         while (!tail.empty()) {
-            Cursor start{physical_line(tail)};
+            View raw = physical_line(tail);
+            Cursor start{legacy ? legacy_code(raw) : raw};
             ++number;
             if (legacy && !depth && number == 1) continue;
             if (start.empty() || start.eat('*')) continue;
@@ -1971,6 +1975,9 @@ struct Binding : CardBinding {
                     break;
                 }
                 if (model.cmg()) {
+                    if (!fields.take("w").empty())
+                        fail("unsupported field w for BSIM-CMG. Use l and nfin. For raw CDL, "
+                             "verify the width convention and pin order with the kit adapter", "E_FIELD");
                     d.nfin = positive(replace(key + ".nfin", field(fields, "nfin", d.nfin)), "nfin");
                     d.l = positive(replace(key + ".l", field(fields, "l", model.cmg_length())), "l");
                     fields.finish();

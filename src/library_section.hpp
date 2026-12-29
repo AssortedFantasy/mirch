@@ -21,7 +21,7 @@ inline View reference_path(Cursor& in) {
 // Locate the requested section before opening even one nested file. Keep
 // the complete source for snapshot comparison and the true line offsets
 // for diagnostics. Inactive bodies may belong to other simulator dialects.
-inline View select_section(const File& file, const string& wanted, int& number) {
+inline View select_section(const File& file, const string& wanted, int& number, bool legacy) {
     View tail = file.contents, selected;
     string active;
     size_t start = 0;
@@ -30,7 +30,7 @@ inline View select_section(const File& file, const string& wanted, int& number) 
     while (!tail.empty()) {
         View head = physical_line(tail);
         Line here{&file, ++line, head};
-        Cursor in{head};
+        Cursor in{legacy ? legacy_code(head) : head};
         if (in.empty() || in.eat('*')) continue;
         auto error = [&](const string& why) {
             fail(here.origin() + " " + why + file.parent, "E_LIBRARY");
@@ -40,7 +40,7 @@ inline View select_section(const File& file, const string& wanted, int& number) 
         if (op == ".lib") {
             // .lib FILE SECTION inside a section is a reference, not a
             // nested definition. Interpret its arguments only when active.
-            if (!active.empty() && continuation(tail, line)) continue;
+            if (!active.empty() && continuation(tail, line, legacy)) continue;
             if (in.empty()) error("expected a section name");
             if (in.text.front() != '\'' && in.text.front() != '"') {
                 auto name = in.word();

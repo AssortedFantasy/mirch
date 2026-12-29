@@ -171,12 +171,31 @@ inline View physical_line(View& tail) {
     return head;
 }
 
+// In legacy SPICE a whitespace-delimited dollar starts a comment on
+// this physical line. Preserve quoted filenames and names such as n$1.
+inline View legacy_code(View line) {
+    if (line.find('$') == View::npos || line.find('\0') != View::npos) return line;
+    char quote = 0;
+    for (size_t i = 0; i < line.size(); ++i) {
+        char c = line[i];
+        if (quote) {
+            if (c == quote) quote = 0;
+        } else if (c == '"' || c == '\'') {
+            quote = c;
+        } else if (c == '$' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t')) {
+            return line.substr(0, i);
+        }
+    }
+    return line;
+}
+
 // Blank and comment lines don't break a continuation. Never look past the
 // current file or selected section, even when the next file starts with '+'.
-inline bool continuation(View& tail, int& number) {
+inline bool continuation(View& tail, int& number, bool legacy) {
     while (!tail.empty()) {
         Cursor next{tail};
-        if (!next.empty() && next.text.front() != '\n' && next.text.front() != '*')
+        if (!next.empty() && next.text.front() != '\n' && next.text.front() != '*' &&
+            !(legacy && next.text.front() == '$'))
             return next.text.front() == '+';
         physical_line(tail);
         ++number;
