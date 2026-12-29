@@ -15,9 +15,10 @@ from ._pool import Pool, prepare
 from ._worker import WorkerError, modules
 from ._corners import ProcessCorners
 from ._circuit import Circuit
+from ._differentiate import Differentiable
 
 __all__ = ["study", "find_mirch", "ask_many", "Design", "Answer", "CaseError", "WorkerError", "ProcessCorners",
-           "Circuit"]
+           "Circuit", "Differentiable"]
 
 
 class CaseError(RuntimeError):

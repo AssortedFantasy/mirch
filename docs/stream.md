@@ -538,6 +538,39 @@ or use `pnoise=("@all", "100k", 2)` for all supported white sources.
 Check convergence with sideband count and timestep independently.
 See [shooting limits](shooting.md).
 
+### Read a Jacobian from Python
+
+Each row below is an output and each column is an input. The order is
+the insertion order of the names you supply. Use canonical SI units for
+checked bindings and the reported measurement units for outputs.
+
+```python
+from mirch import Differentiable
+
+with Differentiable("examples/filter.mi", {"dut.r": "Ohm", "dut.c": "F"},
+                    {"lag": "deg", "amplitude": "V"}, experiment="bandwidth") as sim:
+    (phase, gain), (dphase, dgain) = sim([1000, 1e-9])
+    print(phase, dphase[1] * 1e-12)  # −45 degrees and about −0.02865 degrees per pF
+    print(sim.derivative_scope)
+```
+
+Pass a `Circuit` or a path. For native SPICE pass a list of parameter
+names such as `["R1.r", "C1.c"]` and supply numbers in SI. Checked
+parameters take an ordered mapping as above, with `"1"` for a scalar.
+Use `sim.value_and_grad(x)` with exactly one selected output to get its
+value and a flat gradient. This works as a SciPy `jac=True` callback.
+A rejected edit, failed solve, or unavailable selected measurement raises.
+After a missing crossing, try another point in the same session.
+
+The stream sends one sensitivity request per column with the entire
+input vector. It rejects inconsistent output values across columns.
+Use a single DC point, AC tone or transient experiment. Inspect
+`sim.derivative_scope` after each call. Compact geometry can involve
+numerical derivatives, and [shared native parameters](../tests/gradients/shared.md)
+can use centered rebindings. A transient slope describes a particular
+event and accepted time grid. Validate finite changes with a new solve
+and check which event you measured.
+
 ### Differentiate a design edit
 
 Each row can append `--sensitivity` after edits and probes. It accepts the

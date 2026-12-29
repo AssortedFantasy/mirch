@@ -483,6 +483,58 @@ Ibias 0 out 0
                 with self.assertRaises(WorkerError):
                     validate_reply(row, "1", str(path), args, "bandwidth", record)
 
+    def test_jacobian_order_and_recovery(self):
+        from mirch import Circuit, Differentiable
+        circuit = (Circuit().voltage("V1", "in", 0, 1).resistor("R1", "in", "q", 1000)
+                   .resistor("R2", "q", 0, 2000).op().measure("v", "v(q)").measure("i", "i(V1)"))
+        with Differentiable(circuit, ["r2.r", "R1.r"], {"i": "A", "v": "V"}, mirch=MIRCH) as sim:
+            x = [2000, 1000]
+            self.assertEqual(sim.parameters, ("r2.r", "R1.r"))
+            self.assertEqual(sim.outputs, ("i", "v"))
+            y, jac = sim(x)
+            self.assertAlmostEqual(y[0], -1/3000)
+            self.assertAlmostEqual(y[1], 2/3)
+            for row, expected in zip(jac, ((1, 1), (1000, -2000)), strict=True):
+                for actual, numerator in zip(row, expected, strict=True):
+                    self.assertAlmostEqual(actual*3000**2, numerator)
+            with self.assertRaises(CaseError):
+                sim([0, 1000])
+            self.assertFalse(sim.derivative_scope)
+            for bad in ([], [2000], [2000, 1000, 1], [True, 1000], [math.nan, 1], [math.inf, 1]):
+                with self.assertRaises(ValueError):
+                    sim(bad)
+            self.assertEqual(sim(x), (y, jac))
+            with self.assertRaises(ValueError):
+                sim.value_and_grad(x)
+        with self.assertRaises(RuntimeError):
+            sim(x)
+        with self.assertRaises(ValueError):
+            Differentiable(circuit, ["R1.r", "r1.R"], {"i": "A"}, mirch=MIRCH)
+
+    def test_jacobian_units_and_missing_event(self):
+        from mirch import Differentiable
+        path = ROOT / "examples/filter.mi"
+        with Differentiable(path, {"dut.r": "Ohm", "dut.c": "F"}, {"lag": "deg", "amplitude": "V"},
+                            experiment="bandwidth", mirch=MIRCH) as sim:
+            x = [1000, 1e-9]
+            (lag, gain), (phase, mag) = sim(x)
+            self.assertAlmostEqual(lag, -45)
+            self.assertAlmostEqual(gain, math.sqrt(.5))
+            for k, p, m in zip(x, phase, mag, strict=True):
+                self.assertAlmostEqual(k*p, math.degrees(-.5))
+                self.assertAlmostEqual(k*m, -.5*gain)
+        for units, target in (("nF", "V"), ("F", "A")):
+            with Differentiable(path, {"dut.c": units}, {"amplitude": target},
+                                experiment="bandwidth", mirch=MIRCH) as sim:
+                with self.assertRaises(ValueError):
+                    sim([1 if units == "nF" else 1e-9])
+        with Differentiable(path, {"dut.c": "F"}, {"rise": "s"}, experiment="charge", mirch=MIRCH) as sim:
+            with self.assertRaisesRegex(ValueError, "no_crossing"):
+                sim([1e-7])
+            t, (dt,) = sim.value_and_grad([1e-9])
+            self.assertTrue(math.isclose(t, 1e-6*math.log(9), rel_tol=1e-5))
+            self.assertTrue(math.isclose(dt, 1e3*math.log(9), rel_tol=5e-4))
+
     def test_native_sensitivity(self):
         path = Path("divider.cir")
         path.write_text("Vin src 0 1\nRtop src q 1k\nRbot q 0 2k\n.op\n.measure vq v(q)\n")
