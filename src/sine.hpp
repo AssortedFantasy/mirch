@@ -1,6 +1,7 @@
 #pragma once
 
 #include "device.hpp"
+#include "query.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -34,7 +35,17 @@ class Steps {
     struct Window { double start, period_step, theta; };
     vector<Window> varying;
     double fixed = infinity;
+    vector<std::pair<double,double>> spectra;
 public:
+    // Resolve the highest requested harmonic in the final period.
+    // Long startup intervals can still use the ordinary adaptive steps.
+    void spectrum(const vector<Query>& queries) {
+        for (const auto& q : queries) if (q.metric == Metric::Fourier) {
+            double step = (q.to-q.from)/(64*q.k);
+            if (spectra.empty() || spectra.back() != std::pair{q.from, step})
+                spectra.emplace_back(q.from,step);
+        }
+    }
     void add(const Source& s, double fraction) {
         const auto& a = s.args;
         if (!a[1]) return;
@@ -44,6 +55,7 @@ public:
     }
     double limit(double t, double maxstep) const {
         double h = std::min(fixed,maxstep);
+        for (auto [start, step] : spectra) h = std::min(h,std::max(start-t,step));
         for (auto [start, period_step, theta] : varying) {
             if (t < start) continue;
             double age = t-start;

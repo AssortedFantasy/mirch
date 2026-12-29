@@ -93,6 +93,7 @@ Add --ask 'i(V1) at=1u' --ask 'v(out) at=1u' to sample current and voltage.
 The probe text names each answer. To pick a name, use --ask 'load v(out) at=1u'.
 For DC gain and port resistances use .tf v(out) V1 instead of .tran and
 .measure. Replace C1 with R2 out 0 3k to get 0.75, 4 kOhm and 750 Ohm.
+On a 1 kHz transient, .four 1k v(out) measures harmonics and THD in the last cycle.
 For a DC sweep, omit ic=0 and replace the analysis and measurement with
 .dc V1 0 1 0.1 and .measure sample v(out) on separate lines.
 For an AC sweep, omit ic=0, add ac 1 to V1 and use .ac dec 20 1k 1Meg

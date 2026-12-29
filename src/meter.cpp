@@ -1,4 +1,5 @@
 #include "meter.hpp"
+#include "harmonic_meter.hpp"
 #include "node_groups.hpp"
 #include "mos_probe.hpp"
 #include "corner.hpp"
@@ -142,6 +143,7 @@ string unit(const Query& q) {
 }
 
 string projection_unit(const Query& q) {
+    if (q.metric == Metric::Fourier) return "%";
     if (q.power) return q.metric == Metric::Integral ? "J" : q.metric == Metric::Deriv ? "W/s" : "W";
     switch (q.metric) {
     case Metric::Gain: return "1";
@@ -325,6 +327,12 @@ Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
             r.status = "uncertain_settling";
             settlements.emplace_back();
         }
+        if (q.metric == Metric::Fourier) {
+            if (spectra.empty()) for (const auto& d : c.devices)
+                if (d.source.wave != Wave::DC) spectrum_drives.push_back(&d.source);
+            spectra.emplace_back(q.k);
+            spectrum_corner = std::min(spectrum_corner,q.from);
+        }
         if (q.metric == Metric::Rms && squares.empty()) squares.resize(last.size());
         if (q.metric == Metric::PeakToPeak) {
             if (peaks.empty()) peaks.resize(last.size(),-infinity);
@@ -382,7 +390,7 @@ void Meter::unresolved(double end, const Vec& exempted, const Vec& mean) {
             arrivals[j].unresolved = true;
             continue;
         }
-        if (q.metric == Metric::Rms && q.from < end && q.to > time)
+        if ((q.metric == Metric::Rms || q.metric == Metric::Fourier) && q.from < end && q.to > time)
             results[j].status = "unresolved_jump";
         if (q.metric == Metric::Value && time < q.at && q.at < end)
             results[j].status = "unresolved_jump";
@@ -443,7 +451,14 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         }
         group.previous = y;
     }
-    size_t settling = 0, stored = 0, diode = 0, watts = 0;
+    // Never fit one polynomial across an independent drive's corner.
+    // Share the breakpoint lookup across all requested harmonics.
+    if (t > spectrum_corner) {
+        spectrum_corner = infinity;
+        for (auto source : spectrum_drives)
+            spectrum_corner = std::min(spectrum_corner,source->next(begin));
+    }
+    size_t settling = 0, stored = 0, diode = 0, watts = 0, spectrum = 0;
     for (size_t j : continuous) {
         const auto& q = circuit.queries[j];
         auto& r = results[j];
@@ -510,6 +525,10 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         };
         const double prev = time < 0 ? y : last[j];
         last[j] = y;
+        if (q.metric == Metric::Fourier) {
+            spectra[spectrum++].segment(q,r,begin,t,prev,y,spectrum_corner);
+            continue;
+        }
         if (q.metric == Metric::Settled) {
             settlements[settling++].segment(circuit.opt,q,r,begin,t,prev,y,roundoff(),jump,junction);
             continue;
@@ -710,6 +729,7 @@ Results Meter::finish() const {
     if (time != circuit.opt.stop)
         throw Error("E_TRACE", "Missing final sample at the requested stop time.");
     Results out = results;
+    size_t spectrum = 0;
     for (size_t j = 0; j < out.size(); ++j) {
         const auto& q = circuit.queries[j];
         if (arrivals[j].pending) out[j].status = "uncertain_crossing";
@@ -718,6 +738,7 @@ Results Meter::finish() const {
             if (event.status != "ok") out[j].status = event.status;
             else if (out[j].status == "ok") out[j].confirmed_at = event.confirmed_at;
         }
+        if (q.metric == Metric::Fourier) spectra[spectrum++].finish(out[j],circuit.opt.rtol);
         if (q.metric == Metric::Rms) out[j].value = std::sqrt(squares[j]/(q.to-q.from));
         if (q.metric == Metric::PeakToPeak) out[j].value = peaks[j]-out[j].value;
         out[j].value += compensation[j];

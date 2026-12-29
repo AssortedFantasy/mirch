@@ -751,6 +751,7 @@ public:
         auto track = [&](int p, int n) {
             if (p >= 0 && n >= 0 && p != n) drops.emplace_back(p,n);
         };
+        sine_steps.spectrum(c.queries);
         for (const auto& q : c.queries) {
             if (q.area() && q.device_current < 0) solved_integrals = true;
             // A terminal current can jump when a charge derivative changes.
@@ -950,7 +951,7 @@ public:
             first[i] < std::min(0.,last[i]) || first[i] > std::max(0.,last[i])) return false;
         for (const auto& q : c.queries) {
             if ((q.index != i && q.negative != i) || q.metric == Metric::Value) continue;
-            if ((q.area() || q.metric == Metric::Rms) && q.from < end && q.to > t) return false;
+            if ((q.area() || q.metric == Metric::Rms || q.metric == Metric::Fourier) && q.from < end && q.to > t) return false;
             if (q.index >= 0 && q.negative >= 0 && q.from <= end && q.to >= t) return false;
         }
         bool found = false;

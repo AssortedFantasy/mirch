@@ -561,6 +561,38 @@ At an explicit instantaneous trigger jump, DERIV and a FIND whose
 target also jumps return `unresolved_jump`. Tighten `maxstep` and
 tolerances to check slope and waveform resolution.
 
+## Harmonics and distortion
+
+Add `.four FREQ [NHARM] v(node[,ref]) i(device) ...` to a transient.
+For example, run `out/mirch run tests/four/drive.cir` to see the spectrum
+of a voltage and a signed source current. A 50 mV second harmonic on a
+1 V fundamental should give 5% total harmonic distortion (THD).
+
+```text
+.tran 1u 2.25m
+.four 1k v(out) i(V1)
+```
+
+Mirch projects the final period, here 1.25 to 2.25 ms, onto harmonics
+1 through NHARM (default 9, allowed 2 to 128) and reports DC separately.
+The entire period must fit between TSTART and TSTOP. Choose a settled
+window and the correct fundamental. Startup, drift and unrelated tones
+can all appear as distortion. Compare longer runs, tighter tolerances
+and smaller maximum steps before interpreting weak components.
+
+The JSON result `four.v(out)` gives THD in percent as
+`100 × hypot(H2, …, HN) / H1`. Its `dc` and each harmonic's peak
+`magnitude` use `signal_unit`. Frequencies are in Hz. Phases are sine
+phases in degrees at the **start** of the window. Normalized magnitudes
+divide by H1 and normalized phases subtract its phase. Use separate
+cards to project a signal at several frequencies. Successive requests
+for that probe get keys `four.v(out)`, `four2.v(out)`, and so on.
+
+Phases below the estimated `phase_floor` are null. An unresolved
+fundamental returns `unresolved_fundamental` with the spectrum, null
+normalized fields and no THD value. The [numerical checks](../tests/four/README.md)
+explain this screen and the limits of transient interpolation.
+
 ## Measuring the time between crossings
 
 Measure the inverter's propagation delay at 900 mV by adding a crossing

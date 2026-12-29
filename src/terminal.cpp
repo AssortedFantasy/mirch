@@ -34,7 +34,7 @@ string engineering(double x, const string& unit, int digits) {
     if (x == 0) return "0 " + unit;
     // A prefix on a powered base unit is itself raised to that power.
     // Keep the decimal scale explicit for compound dimensions.
-    if (unit.find_first_of("^*/") != string::npos || unit == "deg" || unit == "dB" || std::abs(x)<1e-18 || std::abs(x)>=1e15)
+    if (unit.find_first_of("^*/") != string::npos || unit == "deg" || unit == "dB" || unit == "%" || std::abs(x)<1e-18 || std::abs(x)>=1e15)
         return number(x,digits) + " " + unit;
     int group = std::clamp(int(std::floor(std::log10(std::abs(x))/3)),-6,4);
     double value = x/std::pow(1000.,group);
@@ -76,6 +76,8 @@ string question(const Query& q, const Circuit& c) {
         if (q.point()) return (q.metric == Metric::Deriv ? "derivative of " : "") +
                               q.probe + " at " + coordinate(q.at);
         string window = "  " + span(q.from,q.to);
+        if (q.metric == Metric::Fourier)
+            return q.probe + " THD at " + engineering(q.fundamental,"Hz") + window;
         if (q.metric == Metric::Settled) {
             string text = q.probe + " settled";
             const char* u = q.current ? "A" : q.thermal ? "K" : "V";
@@ -169,6 +171,7 @@ string reason(const string& m) {
 
 string missing(const string& status) {
     if (status=="no_crossing_in_window") return "no crossing found";
+    if (status=="unresolved_fundamental") return "fundamental unresolved";
     if (status=="unresolved_jump") return "value unresolved across a jump";
     if (status=="uncertain_crossing") return "crossing unresolved";
     if (status=="not_settled") return "outside at end";
@@ -291,6 +294,20 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
             if (auto detail = question(q,c); detail != q.name) out << "  " << detail;
             if (i < s.measured_by.size()) out << "  [" << s.measured_by[i] << ']';
             out << '\n';
+            if (r.spectrum) {
+                const char* u = q.current ? "A" : q.thermal ? "K" : "V";
+                out << "    DC = " << engineering(r.spectrum->dc,u)
+                    << "    Phase floor = " << engineering(r.spectrum->phase_floor,u) << '\n'
+                    << "    #      Frequency             Peak             Phase      Peak / H1\n";
+                const auto& h = r.spectrum->harmonics;
+                for (size_t n=0; n<h.size(); ++n) {
+                    double phase = h[n].phase_deg;
+                    out << std::setw(5) << n+1 << std::setw(15) << engineering((n+1)*q.fundamental,"Hz")
+                        << std::setw(17) << engineering(h[n].peak,u)
+                        << "  " << std::setw(16) << (std::isfinite(phase) ? engineering(phase,"deg",5) : "-")
+                        << std::setw(15) << (ok ? number(h[n].peak/h.front().peak) : "-") << '\n';
+                }
+            }
         }
     }
     if (hidden) {

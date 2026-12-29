@@ -54,7 +54,7 @@ struct Options {
 };
 enum class Metric { Value, Rise, Fall, Min, Max, Integral, Real, Imag, Mag, Phase, Settled,
                     Avg, Rms, PeakToPeak, Deriv, Cross, Find, Decibels, UnwrappedPhase,
-                    Gain, Resistance, Conductance };
+                    Gain, Resistance, Conductance, Fourier };
 struct Query {
     string name, probe;
     int index = -1, negative = -1; // x[index] - x[negative] for solved quantities, -1 for ground
@@ -75,6 +75,7 @@ struct Query {
     bool frequency_crossing() const {
         return band == Metric::Rise || band == Metric::Fall || band == Metric::Cross;
     }
+    double fundamental = 0; // .four frequency in Hz, k is highest harmonic
     bool area() const { return metric == Metric::Integral || metric == Metric::Avg; }
     bool crossing() const { return metric == Metric::Rise || metric == Metric::Fall || metric == Metric::Cross; }
     bool point() const { return metric == Metric::Value || (metric == Metric::Deriv && when < 0); }

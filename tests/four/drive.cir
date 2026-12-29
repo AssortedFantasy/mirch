@@ -1,0 +1,7 @@
+* A 50 mV second harmonic on a 1 V fundamental. Stop a quarter cycle late.
+V1 mid 0 SIN(1.5 1 1k 0 0 30)
+V2 out mid SIN(0 .05 2k 0 0 90)
+R1 out 0 100
+.tran 1u 2.25m
+.four 1k v(out) i(V1)
+.end

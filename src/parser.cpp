@@ -342,7 +342,7 @@ struct Deck : Elements {
                         if (!temperatures.empty()) fail("duplicate .temp", "E_DUPLICATE");
                         temperatures.push_back(line);
                     }
-                    else if (keyword == ".measure" || keyword == ".meas") queries.push_back(line);
+                    else if (keyword == ".measure" || keyword == ".meas" || keyword == ".four") queries.push_back(line);
                     else if (keyword == ".cascade" || keyword == ".tap" || keyword == ".edit")
                         cascades.push_back(line);
                     else if (keyword == ".tran" || keyword == ".ac" || keyword == ".hb" || keyword == ".op" || keyword == ".dc" || keyword == ".tf")
@@ -402,6 +402,7 @@ struct Observations {
     std::function<double(View)> value;
     std::unordered_set<string> measures{};
     vector<bool> thermal{};
+    Map<unsigned> spectra{};
 
     bool temperature(int node) {
         if (node < 0 || !c.names[node].starts_with("@")) return false;
@@ -617,12 +618,47 @@ struct Observations {
         fields.finish();
     }
 
+    void spectrum(Cursor& in, vector<Query>& queries) {
+        if (c.opt.analysis != Analysis::Tran) fail(".four requires .tran", "E_MEASURE");
+        auto request = fourier(in);
+        double freq = positive(value(request.frequency), ".four frequency");
+        int order = request.order.empty() ? 9 : count(value(request.order), ".four harmonic count");
+        if (order < 2 || order > 128 || !std::isfinite(order*freq))
+            fail(".four requires 2 through 128 harmonics with finite frequencies", "E_RANGE");
+        double stop = c.opt.stop, from = stop-1/freq;
+        if (!std::isfinite(from) || from < c.opt.tstart-8*std::numeric_limits<double>::epsilon()*stop)
+            fail(".four needs a full period between TSTART and TSTOP", "E_WINDOW");
+        from = std::max(c.opt.tstart,from);
+        if ((stop-from)/(64*order) < (std::nextafter(stop,infinity)-stop))
+            fail(".four harmonic spacing is too small at TSTOP", "E_TIME_RESOLUTION");
+        std::unordered_set<string> seen;
+        for (View text : request.probes) {
+            auto& q = queries.emplace_back();
+            Cursor probe{text};
+            auto type = lower(probe.word());
+            bind_probe(probe,q,type);
+            probe.finish();
+            // Keep stream keys independent of any edited frequencies.
+            auto key = lower(q.probe);
+            if (!seen.insert(key).second) fail("duplicate .four probe " + q.probe, "E_DUPLICATE");
+            unsigned index = ++spectra[key];
+            q.name = (index == 1 ? "four." : "four" + std::to_string(index) + ".") + q.probe;
+            reserve_name(q.name);
+            q.metric = Metric::Fourier;
+            q.k = order;
+            q.fundamental = freq;
+            q.from = from;
+            q.to = stop;
+        }
+    }
+
     void append(std::span<const Line> lines, vector<Query>& queries, DerivedPlan& derived) {
         if (measures.empty()) {
             for (const auto& q : queries) reserve_name(q.name);
             for (const auto& q : derived) reserve_name(q.name);
         }
         for (const auto& line : lines) line.parse([&](Cursor& in) {
+            if (lower(Cursor(in).word()) == ".four") return spectrum(in,queries);
             auto m = measurement(in);
             if (!m.analysis.empty() && m.analysis != analysis_name(c.opt.analysis))
                 fail(".measure " + m.analysis + " does not match this analysis", "E_MEASURE");

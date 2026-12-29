@@ -3,6 +3,7 @@
 #include "dc_grid.hpp"
 #include "frontend.hpp"
 
+#include <cmath>
 #include <string_view>
 #include <iomanip>
 #include <iostream>
@@ -67,6 +68,30 @@ void write_results(std::ostream& out, const Circuit& c, const Results& results, 
             << ",\"status\":" << json(r.status);
         if (!methods.empty()) out << ",\"method\":" << json(methods[i]);
         if (r.status == "ok") out << ",\"value\":" << r.value;
+        if (r.spectrum) {
+            const auto& q = c.queries[i];
+            const auto& harmonics = r.spectrum->harmonics;
+            const auto& first = harmonics.front();
+            out << ",\"signal_unit\":" << json(q.current ? "A" : q.thermal ? "K" : "V")
+                << ",\"dc\":" << r.spectrum->dc << ",\"phase_floor\":" << r.spectrum->phase_floor
+                << ",\"harmonics\":[";
+            for (size_t n=0; n<harmonics.size(); ++n) {
+                if (n) out << ',';
+                const auto& h = harmonics[n];
+                out << "{\"order\":" << n+1 << ",\"frequency\":" << (n+1)*q.fundamental
+                    << ",\"magnitude\":" << h.peak << ",\"phase_deg\":";
+                if (std::isfinite(h.phase_deg)) out << h.phase_deg;
+                else out << "null";
+                out << ",\"normalized_magnitude\":";
+                if (r.status == "ok") out << h.peak/first.peak;
+                else out << "null";
+                out << ",\"normalized_phase_deg\":";
+                if (r.status == "ok" && std::isfinite(h.phase_deg)) out << h.phase_deg-first.phase_deg;
+                else out << "null";
+                out << '}';
+            }
+            out << ']';
+        }
         out << '}';
     }
 }

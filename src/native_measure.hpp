@@ -38,6 +38,37 @@ struct Measurement {
     string mode, analysis;
 };
 
+struct FourierRequest {
+    View frequency, order;
+    vector<View> probes;
+};
+
+// Preserve the actual probe spellings for the indexed-bank prepass.
+inline FourierRequest fourier(Cursor& in) {
+    in.word();
+    FourierRequest request{};
+    request.frequency = in.field_value();
+    while (!in.empty()) {
+        Cursor probe = in;
+        auto type = lower(probe.word());
+        if (request.order.empty() && request.probes.empty() && !probe.eat('(')) {
+            request.order = in.field_value();
+            continue;
+        }
+        auto begin = in.text;
+        in.word();
+        if (type != "v" && type != "i") fail(".four expects v(node[,ref]) or i(device)", "E_MEASURE");
+        in.require('(');
+        in.name();
+        if (type == "v" && in.eat(',')) in.name();
+        in.require(')');
+        request.probes.push_back(begin.substr(0,begin.size()-in.text.size()));
+        if (in.eat(',') && in.empty()) fail("expected another .four probe", "E_MEASURE");
+    }
+    if (request.probes.empty()) fail("expected .four FREQ [NHARM] v(out) ...", "E_MEASURE");
+    return request;
+}
+
 inline Measurement measurement(Cursor& in) {
     const bool request = in.word() == "--ask";
     in.empty(); // Skip whitespace before the result name or probe.

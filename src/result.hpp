@@ -2,8 +2,15 @@
 
 #include "types.hpp"
 #include <array>
+#include <memory>
 
 namespace mirch {
+
+struct FourierSeries {
+    struct Harmonic { double peak, phase_deg; };
+    double dc = 0, phase_floor = 0;
+    vector<Harmonic> harmonics;
+};
 
 struct Result {
     string unit;
@@ -18,6 +25,7 @@ struct Result {
     double confirmed_at = -1;
     int jump_quadratures = 0; // trapezoids replaced by complete SDIRK intervals
     double extremum_at = -1; // winning time in s on a sampled trajectory
+    std::shared_ptr<const FourierSeries> spectrum{};
 };
 using Results = vector<Result>; // in query order
 

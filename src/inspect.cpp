@@ -207,7 +207,7 @@ void experiment(const Circuit& c, std::ostream& out, const mi::Design* design, c
     static constexpr const char* metrics[] = {"value","rise","fall","min","max","integral",
                                                "real","imag","mag","phase","settled",
                                                "avg","rms","pp","deriv","cross","find","db","unwrapped",
-                                               "gain","resistance","conductance"};
+                                               "gain","resistance","conductance","fourier"};
     bool first_query = true;
     for (size_t i=0; i<c.queries.size(); ++i) {
         if (!selected.all && !selected.queries.contains(i)) continue;
@@ -236,7 +236,9 @@ void experiment(const Circuit& c, std::ostream& out, const mi::Design* design, c
             else out << ",\"from\":" << q.from << ",\"to\":" << q.to;
             // Event times are in seconds. Their limits have the unit of
             // the signal, including thermal nodes spelled like voltages.
-            if (q.metric == Metric::Settled || q.crossing())
+            if (q.metric == Metric::Fourier)
+                out << ",\"frequency\":" << q.fundamental << ",\"harmonics\":" << q.k;
+            if (q.metric == Metric::Settled || q.crossing() || q.metric == Metric::Fourier)
                 out << ",\"signal_unit\":" << json(q.current ? "A" : q.thermal ? "K" : "V");
             if (q.metric == Metric::Settled) {
                 if (q.lower != -infinity) out << ",\"lower\":" << q.lower;

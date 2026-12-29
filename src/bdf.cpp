@@ -1266,6 +1266,7 @@ public:
                 if (d.source.wave!=Wave::Tone) drives.push_back(&d);
             }
         }
+        sine_steps.spectrum(c.queries);
         // n independent voltage sources forming a tree on n nodes
         // plus ground. This excludes free and private storage nodes.
         if (trap && !c.opt.given && !c.prebias && int(voltage.size())==c.nodes &&

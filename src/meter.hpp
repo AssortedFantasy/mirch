@@ -13,6 +13,9 @@ class Meter {
     // finite RMS may have squares far outside the binary64 range.
     vector<long double> squares;
     Vec peaks;
+    vector<class HarmonicMeter> spectra;
+    vector<const Source*> spectrum_drives;
+    double spectrum_corner = infinity;
     vector<struct PowerCurve> powers;
     std::unique_ptr<class CapacitorCurrents> capacitors;
     struct ChargeWindow { long double previous = 0, start = 0; };

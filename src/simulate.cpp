@@ -152,7 +152,7 @@ Results simulate(const Circuit& c, const Request& request, RunStats& stats) {
     // A FIND can read another region at its trigger. Keep all probes
     // on one time grid and only dispatch to paths using the sampled meter.
     if (std::any_of(c.queries.begin(),c.queries.end(),[](const Query& q) {
-            return q.metric == Metric::Avg || q.metric == Metric::Rms || q.metric == Metric::PeakToPeak ||
+            return q.metric == Metric::Fourier || q.metric == Metric::Avg || q.metric == Metric::Rms || q.metric == Metric::PeakToPeak ||
                    q.metric == Metric::Deriv || q.metric == Metric::Cross || q.metric == Metric::Find;
         })) {
         if (!request.races.empty())

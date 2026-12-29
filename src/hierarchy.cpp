@@ -593,8 +593,13 @@ Map<Requests> requests(const Map<double>& overrides, const vector<Line>& queries
     for (auto& q : queries) {
         if (q.text.find('[') == View::npos) continue;
         q.parse([&](Cursor& in) {
-            auto request = measurement(in);
-            for (auto body : {request.first, request.target}) {
+            vector<View> bodies;
+            if (lower(Cursor(in).word()) == ".four") bodies = fourier(in).probes;
+            else {
+                auto request = measurement(in);
+                bodies = {request.first,request.target};
+            }
+            for (auto body : bodies) {
                 Cursor probe{body};
                 if (probe.empty()) continue;
                 auto type = lower(probe.word());
