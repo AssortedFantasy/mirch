@@ -62,6 +62,20 @@ def coordinates(axes, edits):
         yield dict(zip(names, reversed(point)))
 
 
+def reading(name, result):
+    if result["status"] != "ok":
+        return f"{name}={result['status']}"
+    value = f"{name}={result['value']:.9g} {result['unit']}".rstrip()
+    if "at_hz" in result and result["unit"] != "Hz":
+        value += f" at {result['at_hz']:.9g} Hz"
+    if "bracket_hz" in result:
+        lo, hi = result["bracket_hz"]
+        value += f" [{lo:.9g}, {hi:.9g}] Hz"
+    if result.get("crossings", 0) > 1:
+        value += f" ({result['crossings']} crossings)"
+    return value
+
+
 def print_case(row, point, json_lines):
     if json_lines:
         print(json.dumps({"step": point, **row}, separators=(",", ":"), allow_nan=False), flush=True)
@@ -78,8 +92,16 @@ def print_case(row, point, json_lines):
                 print(f"    {key}  {stats[key]}")
         sweep = row.get("sweep", {})
         samples = sweep.get("points", [row])
+        # AC band reductions belong to the whole case, while an explicit
+        # phasor belongs to one point. A case may contain either or both.
+        if sweep:
+            for name, result in row.get("results", {}).items():
+                print("    " + reading(name, result))
         if samples and samples[0].get("results") == {}:
-            print("    No measurements requested. Add a .measure card or use --ask.")
+            if row["solve"] == "ok" and not row.get("results"):
+                print("    No measurements requested. Add a .measure card or use --ask.")
+            if row.get("analysis") == "ac":
+                samples = []
         for sample in samples:
             fields = []
             for key, axis in (("outer_value", sweep.get("outer")), ("value", sweep)):
@@ -88,9 +110,7 @@ def print_case(row, point, json_lines):
             if "dc_floating" in sample:
                 fields.append(f"dc_floating={sample['dc_floating']}")
             for name, result in sample.get("results", {}).items():
-                value = (f"{result['value']:.9g} {result['unit']}".rstrip()
-                         if result["status"] == "ok" else result["status"])
-                fields.append(f"{name}={value}")
+                fields.append(reading(name, result))
             if fields:
                 print("    " + "  ".join(fields))
     if "error" in row:

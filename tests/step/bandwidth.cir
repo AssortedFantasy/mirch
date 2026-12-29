@@ -1,0 +1,13 @@
+* Transconductance stage, repeated strong bias after a missed gain crossing.
+.step param gm list 2m 50u 2m
+.step param cc list 1n 2n
+Vin in 0 dc 1m ac 1
+Rin in 0 50
+G1 0 out in 0 {gm}
+Rload out 0 10k
+Cc out 0 {cc}
+.ac dec 100 100 1Meg
+.meas ac peak max vdb(out)
+.meas ac unity when vdb(out)=0 fall=1
+.meas ac phase find vp(out) when vdb(out)=0 fall=1
+.end

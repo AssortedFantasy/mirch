@@ -125,6 +125,44 @@ C1 b 0 1n
         check(case, "sample", -math.expm1(-1000 / case["step"]["r"]), 2e-6)
 
 
+def bandwidth(deck):
+    fixture = Path(__file__).with_name("bandwidth.cir")
+    summary = invoke("step", fixture, code=1).stdout
+    assert "No measurements" not in summary and "frequency=" not in summary, summary
+    assert summary.count("unity=no_crossing_in_window") == 2
+    assert summary.count("phase=-87.") == 4 and "] Hz" in summary
+    # With a point probe, report both reductions and samples.
+    both = invoke("step", fixture, "--ask", "trace vm(out)", code=1).stdout
+    assert both.count("frequency=") == both.count("trace=") == 6*401
+    assert both.count("unity=") == 6 and both.count("phase=") == 6
+
+    ac = rows("step", fixture, "--record", code=1)
+    deck.write_text(fixture.read_text().split(".ac dec")[0]+".tf v(out) Vin\n")
+    transfer = rows("step", deck, "--record")
+    assert len(ac) == len(transfer) == 6
+    for case, dc in zip(ac, transfer, strict=True):
+        assert case["step"] == dc["step"]
+        gain = case["step"]["gm"]*1e4
+        assert math.isclose(dc["results"]["gain"]["value"], gain)
+        # H(s) = gm R / (1 + s R C). The repeated strong point must
+        # recover after the low-gm point without inheriting its status.
+        unity = case["results"]["unity"]
+        phase = case["results"]["phase"]
+        if gain < 1:
+            assert case["status"] == "incomplete" and case["solve"] == "ok"
+            assert unity["status"] == phase["status"] == "no_crossing_in_window"
+            continue
+        assert case["status"] == "ok"
+        expected = math.sqrt(gain**2-1)/(math.tau*1e4*case["step"]["cc"])
+        lo, hi = unity["bracket_hz"]
+        assert lo <= expected <= hi
+        assert math.isclose(unity["value"], expected, rel_tol=1e-4)
+        assert phase["at_hz"] == unity["value"]
+        assert abs(phase["value"] + math.degrees(math.acos(1/gain))) < .001
+    replay, = rows(fixture, *ac[-1]["record"]["request"]["overrides"])
+    assert replay["results"] == ac[-1]["results"]
+
+
 def recovery(deck):
     deck.write_text(".step param r list 1k -1 2k\n" + DC)
     first, bad, last = rows("step", deck, "--record", code=1)
@@ -232,6 +270,7 @@ temperature()
 with tempfile.TemporaryDirectory() as root:
     deck = Path(root) / "a & b.cir"
     grids(deck)
+    bandwidth(deck)
     diode(deck)
     recovery(deck)
     frozen(deck)

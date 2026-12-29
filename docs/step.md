@@ -65,6 +65,21 @@ Check both the exit status and each case's `status`. A bad plan produces
 a diagnostic on stderr before any cases. A transport or internal error can
 stop a run early.
 
+### Check the crossover at each bias
+
+The [amplifier](../tests/step/bandwidth.cir) has low-frequency gain
+`gm × 10 kΩ` and one pole at `1/(2π × 10 kΩ × cc)`.
+Try `out/mirch step tests/step/bandwidth.cir`. With 2 mS and 1 nF the
+gain falls through unity near 318 kHz at −87.13°. Doubling the capacitor
+halves the crossover frequency. At 50 µS even the DC gain is only 0.5.
+Those two cases report `no_crossing_in_window`, so the command exits
+nonzero after reporting all six cases.
+
+The terminal shows the [band measurements](../tests/ac_band/README.md)
+and their interpolation brackets. Add `--ask 'trace vm(out)'` to see the
+response at each sampled frequency as well. In JSON read reductions from
+`results` and the sampled trace from each entry in `sweep.points`.
+
 ## Schedule your own cases
 
 ```sh
