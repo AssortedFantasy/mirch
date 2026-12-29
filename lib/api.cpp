@@ -1,6 +1,6 @@
 #include "mirch.h"
 
-#include "frontend.hpp"
+#include "cli_input.hpp"
 #include "gradient_cli.hpp"
 #include "native_edit.hpp"
 #include "parameter_gradient.hpp"
@@ -24,8 +24,8 @@ std::mutex solver;
 thread_local char last_code[80], last_message[4096];
 
 template<class F>
-int protect(F operation) noexcept {
-    last_code[0] = last_message[0] = '\0';
+int protect(F operation, bool clear=true) noexcept {
+    if (clear) last_code[0] = last_message[0] = '\0';
     try {
         std::lock_guard guard(solver);
         operation();
@@ -362,6 +362,10 @@ mirch_session* mirch_open(const char* deck, const char* experiment,
         size_t count, const char* const* modules) {
     mirch_session* handle = nullptr;
     protect([&] {
+        // Compact workers share one scheduling policy for the lifetime of
+        // this library. Honour the CLI environment before starting any.
+        static std::once_flag options;
+        std::call_once(options, [] { CliInput{}.configure_threads(); });
         auto session = std::make_unique<mirch_session>();
         session->open(deck,experiment,n,parameters,m,outputs,count,modules);
         handle = session.release();
@@ -370,7 +374,9 @@ mirch_session* mirch_open(const char* deck, const char* experiment,
 }
 
 void mirch_close(mirch_session* session) {
-    if (session) protect([&] { delete session; });
+    // Finalizers can close another handle while the host is collecting
+    // diagnostics for a failed call on this thread.
+    if (session) protect([&] { delete session; },false);
 }
 
 int mirch_eval(mirch_session* session, size_t n, const double* x, size_t m, double* y,

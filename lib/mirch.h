@@ -51,7 +51,7 @@ MIRCH_API const char *mirch_wave_method(const mirch_wave *wave);
 MIRCH_API void mirch_wave_free(mirch_wave *wave);
 
 /* NULL from mirch_open or mirch_trace or nonzero from mirch_eval sets an error on this
- * thread until its next open or evaluation. Serialize use and disposal of
+ * thread until its next open, evaluation or trace. Serialize use and disposal of
  * each handle. Different handles can be called from different threads. */
 MIRCH_API const char *mirch_error_code(void);
 MIRCH_API const char *mirch_error_message(void);

@@ -127,8 +127,10 @@ Check the status before reading them. Copy `mirch_error_code()` and
   loss. `jacobian=False` returns `(values, None)` and allows the ordinary
   forward dispatch, which can choose a different transient integrator.
 - Use one handle per design. Independent calls are serialized inside a
-  loaded library to protect compact model resources. For parallel work,
-  start independent worker processes before loading the library. Avoid
+  loaded library to protect compact model resources. Set `MIRCH_THREADS`
+  before opening the first handle to cap compact-model threads, including
+  the caller. For parallel work, start independent worker processes before
+  loading the library. Avoid
   forking an active solver. The [stream client](../docs/stream.md)
   provides process isolation and is preferable for untrusted inputs.
 

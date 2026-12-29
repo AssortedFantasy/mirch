@@ -30,7 +30,9 @@ int main(void) {
     assert(fabs(y[0]/1e-6 - log(10.0)) < 1e-4);
     assert(fabs(jac[0]/1e3 - log(10.0)) < .01);
     assert(fabs(jac[1]/1e-9 - log(10.0)) < .01);
+    assert(mirch_eval(s, 1, x, 2, y, 4, jac));
     mirch_close(s);
+    assert(strcmp(mirch_error_code(), "E_ARGUMENT") == 0);
 
     assert(strcmp(mirch_wave_unit(wave, 1), "V") == 0);
     assert(strcmp(mirch_wave_status(wave, 1), "no_crossing_in_window") == 0);
