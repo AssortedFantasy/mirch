@@ -195,3 +195,57 @@ class Differentiable:
             raise ValueError("value_and_grad needs one measurement")
         (value,), (gradient,) = self(x)
         return value, gradient
+
+    def torch(self, x):
+        """Return a vector with a first-order PyTorch pullback for a CPU float64 vector."""
+        import torch
+
+        if (not isinstance(x, torch.Tensor) or x.ndim != 1 or x.dtype != torch.float64
+                or x.device.type != "cpu" or x.layout != torch.strided):
+            raise ValueError("Expected a dense 1-D CPU tensor of dtype torch.float64")
+
+        class Solve(torch.autograd.Function):
+            @staticmethod
+            def forward(ctx, vector):
+                values, jacobian = self(vector.detach().tolist())
+                ctx.save_for_backward(vector.new_tensor(jacobian))
+                return vector.new_tensor(values)
+
+            @staticmethod
+            @torch.autograd.function.once_differentiable
+            def backward(ctx, cotangent):
+                jacobian, = ctx.saved_tensors
+                return cotangent @ jacobian
+
+        return Solve.apply(x)
+
+    def jax(self, x):
+        """Use a host callback and a first-order custom VJP on a float64 JAX vector."""
+        import jax
+        import numpy as np
+        from jax.experimental import io_callback
+
+        n, m = len(self._parameters), len(self._outputs)
+        if getattr(x, "shape", None) != (n,) or x.dtype != np.float64:
+            raise ValueError(f"Expected a float64 JAX vector of length {n}. Enable jax_enable_x64")
+        shapes = (jax.ShapeDtypeStruct((m,), np.float64), jax.ShapeDtypeStruct((m, n), np.float64))
+        session = self._evaluate
+
+        def host(vector):
+            if self._evaluate is not session:
+                raise RuntimeError("Create the compiled function inside the current session")
+            y, jac = self(np.asarray(vector))
+            return np.asarray(y), np.asarray(jac)
+
+        def forward(vector):
+            # Stateful I/O permits errors and prevents the compiler from
+            # discarding a solve. Keep the input tangent visible so a Hessian
+            # request fails instead of treating the Jacobian as constant.
+            return io_callback(host, shapes, vector)
+
+        @jax.custom_vjp
+        def solve(vector):
+            return forward(vector)[0]
+
+        solve.defvjp(forward, lambda jac, cotangent: (cotangent @ jac,))
+        return solve(x)

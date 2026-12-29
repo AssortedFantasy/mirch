@@ -562,6 +562,8 @@ names such as `["R1.r", "C1.c"]` and supply numbers in SI. Checked
 parameters take an ordered mapping as above, with `"1"` for a scalar.
 Use `sim.value_and_grad(x)` with exactly one selected output to get its
 value and a flat gradient. This works as a SciPy `jac=True` callback.
+For a full example with SciPy, PyTorch and JAX, see
+[fit a loaded RC filter](../examples/python/differentiable.md).
 A rejected edit, failed solve, or unavailable selected measurement raises.
 After a missing crossing, try another point in the same session.
 
