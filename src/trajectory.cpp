@@ -21,17 +21,20 @@
 
 namespace mirch {
 namespace {
-// A gate driver floating at hundreds of volts can lose whole Newton
-// updates to rounding on a compact contact. Translate the electrical
-// unknowns together before bias and stepping. Only the reference sources
-// change in the equations. No branch, sensor or storage is eliminated.
+// A microvolt signal riding on a supply can lose whole Newton updates
+// to rounding. Differentiating a capacitive drop then amplifies even a
+// single ULP of lost motion into a large branch current error. Translate
+// the electrical unknowns together before bias and stepping. Only the
+// reference sources change. Keep every branch, sensor and storage law.
 bool center_voltages(const Circuit& input, std::unique_ptr<Circuit>& work) {
     if (input.prebias || !input.nodeset.empty()) return false;
     bool drive = false, sensitive = false;
     for (const auto& d : input.devices) {
         drive |= d.kind == Kind::V && d.source.wave == Wave::DC &&
                  (d.pin[0] < 0 || d.pin[1] < 0);
-        sensitive |= (!input.opt.given && mos_drain(d) && std::ranges::min(d.pin) >= 0) ||
+        sensitive |= ((d.kind == Kind::V || d.kind == Kind::I) && d.source.wave != Wave::DC &&
+                      d.pin[0] >= 0 && d.pin[1] >= 0) ||
+                     (mos_drain(d) && std::ranges::min(d.pin) >= 0) ||
                      voltage_cap(d) || nonlinear_coil(d);
         if (drive && sensitive) break;
     }

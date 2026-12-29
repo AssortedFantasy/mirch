@@ -295,6 +295,34 @@ Xbank rail leg
 check(indexed, "one", 1e-3)
 check(indexed, "total", 5e-3)
 
+# A 50 µV excitation on a high rail used to stall Newton at t=0.
+# Only the 1 pF path to ground can draw current from the reference.
+# The nonlinear companion checks the local differential capacitance.
+w = math.tau * 20e6
+angle = math.radians(40) + w*15e-9
+signal, slope = 50e-6*math.sin(angle), 50e-6*w*math.cos(angle)
+for bias, stray, k in ((400, False, 0), (-12, True, 0), (400, True, 1e8)):
+    law = "Q={10p*(x+1e8*x*x*x)}" if k else "10p"
+    current = 10e-12*(1 + 3*k*signal**2)*slope
+    leak = 1e-12*slope if stray else 0
+    for method in ("sdirk2", "bdf", "trap"):
+        row = run(f"""Vref ref 0 {bias}
+V1 x ref sin(0 50u 20Meg 0 0 40)
+C1 x ref {law}
+{'Cstray x 0 1p' if stray else ''}
+.tran to=30n maxstep=1n rtol=1e-6 atol=1e-12 method={method}
+.measure sense v(x,ref) at=15n
+.measure displacement i(C1) at=15n
+.measure source i(V1) at=15n
+.measure supply i(Vref) at=15n
+.measure work_rate p(Vref) at=15n
+""")
+        check(row, "sense", signal, "V", rel=1e-5)
+        check(row, "displacement", current, "A", rel=1e-5)
+        check(row, "source", -current-leak, "A", rel=1e-5)
+        check(row, "supply", -leak, "A", rel=1e-5)
+        check(row, "work_rate", -bias*leak, rel=1e-5)
+
 # A 600 mV/ns local ramp drives 1.2 mA through a 2 pF isolation
 # capacitor. Its static bias affects stored work but not charge transfer.
 floating = here / "floating.cir"

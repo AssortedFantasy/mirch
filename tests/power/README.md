@@ -81,10 +81,17 @@ out/mirch run tests/power/floating.cir
 python3 tests/power/check.py out/mirch
 ```
 
-When a MOS circuit connects to ground through one fixed voltage source,
-the general transient solver can use its local reference for bias and
-integration. Resistances, inductances, independent sources and known
-MOS models preserve all terminal differences. A fixed capacitor between
+When a MOS circuit or a floating waveform connects to ground through
+one fixed voltage source, the general transient solver can use its local
+reference for bias and integration. For example, a 50 µV sine on a 400 V
+rail used to stall Newton on the first step. Differentiating even a
+single lost voltage bit through 10 pF can dominate the current error
+as the step shrinks. The [check](check.py) predicts the current from
+dQ/dV times the local slew, then adds a 1 pF stray to physical ground.
+Only the stray draws current from the rail.
+
+Resistances, inductances, independent sources and known MOS models
+preserve all terminal differences. A fixed capacitor between
 two such domains has an extra constant charge. Its **derivative** is
 unchanged. The power meter restores the physical voltage before
 multiplying by the current. The check follows both ammeter polarities,
