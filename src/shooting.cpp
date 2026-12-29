@@ -656,6 +656,18 @@ Orbit shoot(Circuit c, const Shooting& p) {
                 o.output_psd = 0;
                 continue;
             }
+            // validate() guarantees whole undamped cycles after the delay.
+            // A grounded ideal drive fixes the voltage even between samples.
+            // Apply this only to the report, after closure and response.
+            for (const auto& d : c.devices) {
+                if (d.kind != Kind::V || d.source.wave != Wave::Sin ||
+                    (d.pin[0] < 0) == (d.pin[1] < 0)) continue;
+                const auto& a = d.source.args;
+                int i = std::max(d.pin[0],d.pin[1]);
+                o.mean[i] = d.pin[0] < 0 ? -a[0] : a[0];
+                o.min[i] = o.mean[i] - std::abs(a[1]);
+                o.max[i] = o.mean[i] + std::abs(a[1]);
+            }
             return o;
         }
         for (int i=0; i<c.size(); ++i) o.start[i] += dx[i];

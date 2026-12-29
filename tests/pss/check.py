@@ -110,6 +110,24 @@ C1 out 0 159.154943091895p
     run(*cmd, "249n", deck=deck, error="E_PSS")
     run(*cmd, "2u", deck=deck.replace("250n 0", "250n 1k"), error="E_PSS")
 
+    # A reversed ideal drive has known extrema even between samples.
+    # The floating source fixes only a difference across the divider.
+    split = """V1 0 ref sin(.1 .4 2Meg 250n 0 17)
+V2 a b sin(.1 .4 2Meg 250n 0 17)
+R1 ref 0 1k
+R2 a 0 1k
+R3 b 0 1k
+.tran to=3u maxstep=7n
+"""
+    row = run("-", "--period", "1u", "--probe", "ref", "--warmup", "300n", deck=split)
+    ref = row["states"]["ref"]
+    near(ref["min"], -.5, 1e-14)
+    near(ref["max"], .3, 1e-14)
+    near(row["mean_v"], -.1, 1e-14)
+    near(row["ripple_pp_v"], .8, 1e-14)
+    near(row["states"]["a"]["max"], .25, 3e-4)
+    near(row["states"]["b"]["max"], .15, 3e-4)
+
 
 def capacitive_loop():
     # The source current is an instantaneous derivative. At each restart

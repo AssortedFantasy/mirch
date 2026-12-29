@@ -37,9 +37,11 @@ out/mirch pss examples/pss/tank.cir --rise tank 0 --warmup 16n --probe tank
   edge on the accepted samples.
 * Commands emit JSON. Use `solve` first. On success, `states` gives each
   unknown's start and end, sampled min/max and a two-stage quadrature
-  mean in SI. `--probe NODE` also gives `mean_v` and `ripple_pp_v`.
+  mean in SI. For a node driven directly by a grounded ideal SIN voltage
+  source, the extrema and mean come from the full sinusoid, including
+  peaks between samples. `--probe NODE` also gives `mean_v` and `ripple_pp_v`.
   Add `--wave` for accepted [time in s, voltage in V] pairs in
-  `wave_s_v`. Extrema can miss peaks between samples. Refine
+  `wave_s_v`. Sampled extrema can miss peaks between samples. Refine
   `tran.maxstep`, `tran.rtol` and `tran.atol`. Checked experiments use
   dimensioned quantities such as `--period 2us` and `--rise out 900mV`.
 
