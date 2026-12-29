@@ -47,6 +47,11 @@ order to two.
   subtracting two large current pulses to recover a small net charge.
   An external conducting path or an unknown terminal prevents that cut.
   The integral sampling count is the number of overlapping BDF steps.
+- The regenerative current test follows free feedback terminals. A node
+  connected to ground through independent voltage sources already has a
+  prescribed voltage. Its KCL sets the supply current, so a small current
+  residual there cannot perturb the control voltage. Current controls
+  on F and H branches retain their own test.
 - Delayed lines, latched switches, local races, specialized solver flags and
   transient sensitivities cannot select BDF. The usual device probe and
   initialization restrictions apply. No automatic method substitution.

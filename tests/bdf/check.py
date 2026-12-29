@@ -143,6 +143,18 @@ for method in ("bdf", "trap"):
     charge = 1e-13*(leaky["results"]["final"]["value"]-.001)
     check(leaky, "source", -400*2.01e-6/1e8-charge, 5e-15)
 
+# The return is clamped through two independent voltage sources. An
+# extra positive or negative transconductance across the filter changes
+# both its bias and its RC pole. The free input still needs guarding.
+for sign, control in ((1, "out ref"), (-1, "ref out")):
+    resistance = 1/(1e-3+sign*1e-5)
+    tau = resistance*1.0001e-9
+    first = resistance*1e-13*(400/10e-9)*math.expm1(-10e-9/tau)
+    residual = first*math.expm1(-2.01e-6/tau)*math.exp(-1.96e-6/tau)
+    row = run(island+f"Gtap out ref {control} 10u\n", "tran.method=trap", method="trap")
+    check(row, "final", 1e-6*resistance + residual, 1e-7)
+    check(row, "source", -1e-13*residual, 1e-20)
+
 # A 100 nH winding carrying +/-1 mA/ns imposes +/-100 mV, even
 # though the current and flux are continuous. The tangent of v^2 at
 # zero misses the whole 10 mV response, and at reversal predicts the

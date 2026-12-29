@@ -1347,6 +1347,15 @@ public:
         voltage_rate.resize(c.size());
         if (controlled) {
             sensors=sdirk::Feedback(c,false,false).controllers();
+            // A differential controller can have one prescribed pin.
+            // KCL at that pin determines the source current, not a
+            // voltage error that can regenerate through the loop. Keep
+            // the free pin and all F/H branch-current controllers.
+            NodeGroups ideal(c.nodes+1);
+            for (const auto& d : c.devices) if (d.kind==Kind::V)
+                ideal.join(d.pin[0]+1,d.pin[1]+1);
+            for (int i=0; i<c.nodes; ++i)
+                if (sensors[i] && ideal.find(i+1)==0) sensors[i]=false;
             controlled=std::any_of(sensors.begin(),sensors.end(),[](bool b){return b;});
         }
         feedback();
