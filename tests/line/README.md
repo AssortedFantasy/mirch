@@ -228,6 +228,32 @@ reduced accepted steps from 48,036 to 8,803. Both runs gave
 was `a826527` plus `2a04353`. Delays with many distinct sums can still
 exhaust the step budget.
 
+### Fewer launches with bounded interpolation error
+
+A short step to follow one device also samples every line. Each
+additional history knot can force a new step one flight later, even when
+the line voltage barely moves. For a strictly monotone run of outgoing
+wave samples Mirch tries to store just the endpoints. With a fixed
+starting point, each intervening sample constrains the permitted slope.
+Keep the intersection of **all** those intervals as the run grows. The
+candidate must reproduce each removed knot within
+`0.1 × (atol + rtol × |v + Zi|)` in volts. Both waveforms are piecewise
+linear, so the worst absolute interpolation difference occurs at a knot.
+
+The integrator cannot change a segment once it has reached the start
+of that segment. Launches retain extrema, plateau boundaries, source
+corners and the two sides of a wavefront. The [check](check.py) includes
+a 3 nV reversal riding on 1 V. A 900-flight ramp with an 80 pF
+source capacitor took 7,957 steps versus 133,331 with full history.
+Both runs reproduced the initial RC response within 1 µV and integrated
+the output to within 5 V·ps of the DC prediction of 4.02 V·µs.
+
+The local interpolation bound does not bound global feedback error
+or shifts in a nearly tangent crossing. `stats.dispatch` reports when
+interpolation shortened a history. Use `--generic` to retain all varying
+knots and tighten tolerances to check propagation through a particular
+receiver. Some analysis and tracing paths also request full history.
+
 ## Counting distant echoes
 
 Let q be the product of the source and load voltage reflection coefficients,

@@ -176,12 +176,40 @@ Launch matched_launch(const Circuit& c, const Bias& dc) {
     return {};
 }
 
+// A smooth wave can be sampled at thousands of steps imposed by a
+// different terminal. Replaying each point as a mandatory corner at
+// every reflection multiplies that cost. The line input is PWL, so its
+// worst change under linear interpolation is attained at an old knot.
+// For a fixed anchor, each removed knot constrains the slope to an
+// interval. Intersect all such intervals, not just the latest pair.
+struct SlopeWindow {
+    double lo = -infinity, hi = infinity;
+
+    bool extend(Vec& wave, double arrival, double value, double tolerance) {
+        const auto n = wave.size();
+        double a = wave[n-4], b = wave[n-2], p = wave[n-3], q = wave.back();
+        // Keep both ends of any plateau and every resolved extremum,
+        // including pulses much smaller than the absolute tolerance.
+        if (!((p < q && q < value) || (p > q && q > value))) return false;
+        double radius = tolerance / (b-a);
+        double slope = (q-p) / (b-a), next = (value-p) / (arrival-a);
+        if (!(radius > 0 && std::isfinite(radius) && std::isfinite(slope) &&
+              std::isfinite(next))) return false;
+        lo = std::max(lo, slope-radius);
+        hi = std::min(hi, slope+radius);
+        if (!(lo < next && next < hi)) return false;
+        wave[n-2] = arrival;
+        wave.back() = value;
+        return true;
+    }
+};
+
 // For storage or nonlinear terminations use the method of steps. Each
 // accepted point extends both incoming PWL histories. A rejected trial
 // never touches them. The earliest known last knot is t + min(TD), so
 // no step can outrun the certified history even when maxstep is infinite.
 void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stats,
-             const Sample& jump, const UnresolvedSample& unresolved, Launch matched, Switches* switches) {
+             const Sample& jump, const UnresolvedSample& unresolved, Launch matched, Switches* switches, bool generic) {
     const size_t start = network.devices.size();
     for (size_t j=0; j<dc.ports.size(); ++j) {
         const auto& p = dc.ports[j];
@@ -219,6 +247,9 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
         return true;
     };
     Vec voltage(dc.ports.size());
+    vector<SlopeWindow> windows(dc.ports.size());
+    bool compacted = false, pin_last = true;
+    double next_source = 0;
     double launch = 0;
     auto accepted = [&](double t, const Vec& x) {
         launch = t;
@@ -252,6 +283,19 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                     if (!same_voltage(latest*p.z,out*p.z)) resolution();
                     continue;
                 }
+                // Never rewrite any interval already seen by the
+                // integrator, merge through a wavefront or lose a
+                // user-specified source corner. The Norton PWL stores
+                // the traveling wave divided by Z.
+                auto& window = windows[j];
+                if (!generic && !pin_last && history.size() >= 4 &&
+                    !fronts.contains(history[history.size()-2]) && !fronts.contains(history[history.size()-4]) &&
+                    history[history.size()-4] > t && window.extend(history,arrival,out,
+                        0.1*(network.opt.atol/p.z + network.opt.rtol*std::abs(history.back())))) {
+                    compacted = true;
+                    continue;
+                }
+                window = {};
                 // Extend a constant segment, preserving the last known
                 // arrival for the causality constraint.
                 // A pending front pins both sides of the apparent
@@ -268,6 +312,15 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                 }
                 history.push_back(arrival);
                 history.push_back(out);
+            }
+        }
+        pin_last = t >= next_source;
+        if (pin_last && !generic && matched.receiver < 0 && t < network.opt.stop) {
+            next_source = infinity;
+            for (size_t i=0; i<start; ++i) {
+                const auto& src = network.devices[i].source;
+                if (src.wave == Wave::PWL || src.wave == Wave::Pulse || src.wave == Wave::Sin)
+                    next_source = std::min(next_source,src.next(t));
             }
         }
         sample(t,x);
@@ -305,6 +358,8 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
     auto histories = std::span(network.devices).subspan(start);
     delayed_transient(network,histories,switches,accepted,stats,departing,uncertain);
     if (switches) switches->receive = {};
+    if (compacted)
+        stats.dispatch += " Interpolated monotone waves at 10% of local voltage tolerance. Use --generic for full history.";
     stats.method = matched.receiver < 0 ? "line-sdirk2" : "line-matched";
 }
 
@@ -578,6 +633,6 @@ void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic,
     if (!generic && compiled && !clocked && !smooth_drive && !switches) matched = matched_launch(c,dc);
     if (matched.receiver >= 0)
         stats.dispatch = "A matched source absorbs all unobserved returns. Delay its waveform directly.";
-    delayed(network,dc,sample,stats,jump,unresolved,std::move(matched),switches);
+    delayed(network,dc,sample,stats,jump,unresolved,std::move(matched),switches,generic);
 }
 } // namespace mirch

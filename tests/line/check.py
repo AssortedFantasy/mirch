@@ -580,6 +580,50 @@ C1 b 0 2p
     check(data, "charge", 12e-12, 1e-16)
 
 
+def monotone_history():
+    # Before a return can reach a, the source sees 1 kΩ in parallel
+    # with Z. At b the incident ramp response gains (1 + reflection).
+    deck = """Idrive 0 a pulse(0 2m 20n 20n 20n 4u 10u)
+Ra a 0 1k
+C1 a 0 80p
+T1 a 0 b 0 Z0=300 TD=10n
+Rb b 0 1k
+.tran to=9u maxstep=60n rtol=1e-5 atol=1e-9
+.measure first v(b) at=45n
+.measure high v(b) at=4u
+.measure low v(b) at=8u
+.measure area v(b) integral
+"""
+    r = 1000*300/1300
+    tau = r*80e-12
+    first = 2000/1300 * r * 2e-3/20e-9 * (15e-9 + tau*math.expm1(-15e-9/tau))
+    # Full pulse area follows from the DC transimpedance of 500 Ω.
+    # A 9 µs window covers 900 flights. Without coalescing the knots,
+    # each edge of the original ramp costs tens of thousands of steps.
+    compressed = run(deck, "tran.maxsteps=25000")
+    assert "monotone" in compressed["stats"]["dispatch"], compressed["stats"]
+    whole = run(deck, options=("--generic",))
+    assert "monotone" not in whole["stats"]["dispatch"], whole["stats"]
+    for data in (compressed, whole):
+        check(data, "first", first, 1e-6)
+        check(data, "high", 1, 1e-8)
+        check(data, "low", 0, 1e-8)
+        check(data, "area", 4.02e-6, 5e-12)
+
+    # A small reversal and a change of slope riding a large common
+    # voltage must both survive. Neither exceeds the voltage tolerance.
+    tiny = run("""V1 a 0 pwl(0 1 1n 1.000000002 2n 1.000000003 3n 1)
+Ca a 0 1f
+T1 a 0 b 0 z0=50 td=4n
+Rb b 0 50
+.tran to=8n maxstep=125p
+.measure knee v(b) at=5n
+.measure peak v(b) max
+""")
+    check(tiny, "knee", 1.000000002, 1e-14)
+    check(tiny, "peak", 1.000000003, 1e-14)
+
+
 def integral_history():
     # A triangular control sweeps the instantaneous frequency 0→1→0 GHz.
     # The integral of the control ramp gives a quarter cycle at the
@@ -936,6 +980,7 @@ if __name__ == "__main__":
         compiled_loads()
         smooth_history()
         switched_history()
+        monotone_history()
         integral_history()
         matched_source()
         controls()

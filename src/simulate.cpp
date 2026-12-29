@@ -59,7 +59,7 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
         }
         if (c.opt.analysis != Analysis::Tran)
             throw Error("E_SWITCH", "Discrete switches need .op or .tran.");
-        return integrate(c,flags,stats,has_line(c),true);
+        return integrate(c,flags,stats,has_line(c),flags.strategy == Strategy::Generic);
     }
     if (flags.strategy == Strategy::StageCharge) {
         if (c.opt.analysis != Analysis::Tran || c.prebias || has_line(c) ||
