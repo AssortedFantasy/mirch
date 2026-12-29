@@ -70,7 +70,7 @@ PowerPoint power_point(const Circuit& c, const Query& q, const Vec& x, double t,
         result.i[0] = device_current(c,d,x,t,wide,capacitors)/q.current_copies;
         // A lifted contact can have a sub-ULP drop across a large bias.
         result.v[0] = d.kind == Kind::R && d.branch >= 0 ? d.value*x.at(d.branch)
-                                                        : voltage(d.pin[0],d.pin[1]);
+                                                        : voltage(d.pin[0],d.pin[1]) + c.power_offset(q.device_current);
     }
     return result;
 }
@@ -160,7 +160,7 @@ double read_probe(const Circuit& c, const Query& q, const Vec& x, double t,
     } else if (q.device_current >= 0)
         y = device_current(c,c.devices.at(q.device_current),x,t,wide,capacitors) / q.current_copies;
     else if (wide && !q.current) y = wide->drop(q.index,q.negative);
-    else y = read(x,q);
+    else y = read(x,q) + c.offset(q.index,q.negative);
     if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite sample for " + q.name);
     return y;
 }
@@ -441,7 +441,8 @@ void Meter::unresolved(double end, const Vec& exempted, const Vec& mean) {
                 auto& interval = arrivals[j];
                 interval.unresolved = true;
                 interval.stage_mean = !mean.empty() && q.device_current < 0 &&
-                                      q.from <= time && end <= q.to ? read(mean,q) : infinity;
+                                      q.from <= time && end <= q.to
+                                      ? read(mean,q) + circuit.offset(q.index,q.negative) : infinity;
             }
             continue;
         }
@@ -517,7 +518,10 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
                 if (a == q.from) window.start = voltage(a);
                 if (b == q.to) {
                     const long double u = window.start, v = voltage(b);
-                    long double mean = d.value*(q.power ? (u+v)/2 : 1);
+                    // Fixed capacitors can straddle two shifted domains.
+                    // Charge uses the local change, work uses physical voltage.
+                    long double mean = d.value*(q.power ?
+                        (u+v)/2 + circuit.power_offset(q.device_current) : 1);
                     if (voltage_cap(d)) {
                         // Factor the charge difference by v-u to retain small
                         // changes at high bias. C is differential capacitance.
@@ -542,7 +546,7 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             y = power->right.watts();
             if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite power sample for " + q.name);
         } else if (arrivals[j].contact >= 0) {
-            y = arrivals[j].ohms * x[arrivals[j].contact];
+            y = arrivals[j].ohms * x[arrivals[j].contact] + circuit.offset(q.index,q.negative);
             if (!std::isfinite(y)) throw Error("E_TRACE", "Nonfinite sample for " + q.name);
         } else if (mos && q.device_current >= 0 && mos_drain(circuit.devices[q.device_current])) {
             y = mos->current(circuit.devices[q.device_current])[0]/q.current_copies;
@@ -559,7 +563,8 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             if (q.device_current >= 0)
                 return current_roundoff(circuit,circuit.devices[q.device_current],x,y,q.current_copies);
             return 8 * std::numeric_limits<double>::epsilon() *
-                   (std::abs(get(x,q.index)) + std::abs(get(x,q.negative)));
+                   (std::abs(get(x,q.index)) + std::abs(get(x,q.negative)) +
+                    std::abs(circuit.offset(q.index,q.negative)));
         };
         const double prev = time < 0 ? y : last[j];
         last[j] = y;

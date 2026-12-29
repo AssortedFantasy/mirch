@@ -47,6 +47,30 @@ than 80,000. These are solver work counts, excluding startup and
 library parsing. Translation invariance can hold for a wrong model and
 does not imply that a latch has only one equilibrium.
 
+### Floating gate drivers
+
+Exercise the same circuits at 0, −400, +400 and +800 V. The process
+supply and terminal stresses stay unchanged. Use only isolated circuits
+in this experiment. The models give no evidence about breakdown to the
+substrate of a real level-shifting process.
+
+```sh
+python3 bench/pdk/translated.py --tran-only --jobs 4 --offset=-400 --offset=400 --offset=800 out/kits/* >out/bus.jsonl
+```
+
+At `a5df725`, a 400 V reference pushed the PTM-32LP four-input
+NAND at 27 °C to 447,612 Newton iterations. In a 56-case screen at
+400 V and 27 °C, five other processes hit the 15 s subprocess timeout
+on the NAND. With [local voltage coordinates](../../tests/power/README.md#how-much-energy-crosses-a-2-pf-isolation-capacitor)
+the PTM-32LP case took 2,720 iterations. Across 1,440 default transient
+runs the sampled output differences were identical to the grounded
+runs at binary64 precision. Repeating with `--method trap` also passed.
+This includes a fast-corner ASAP7 mux where the reference-current probe
+had previously exhausted the time grid even at zero offset. With no
+external current path the residual on that reference is now zero by
+construction. The coupled capacitor case provides an independent check
+with nonzero reference currents.
+
 ## Reproduce
 
 Use Python 3.10+, ngspice 47 with KLU, and Mirch built with BSIM4v5.

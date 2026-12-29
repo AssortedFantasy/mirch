@@ -901,13 +901,14 @@ public:
             // A terminal current can jump when a charge derivative changes.
             if (q.current || q.thermal) continue;
             track(q.index, q.negative);
+            double offset = c.offset(q.index,q.negative);
             if (q.metric == Metric::Rise || q.metric == Metric::Cross)
-                crossings.push_back({&q,Metric::Rise,q.level});
+                crossings.push_back({&q,Metric::Rise,q.level-offset});
             if (q.metric == Metric::Fall || q.metric == Metric::Cross)
-                crossings.push_back({&q,Metric::Fall,q.level});
+                crossings.push_back({&q,Metric::Fall,q.level-offset});
             if (q.metric == Metric::Settled) {
-                if (q.lower != -infinity) crossings.push_back({&q,Metric::Rise,q.lower});
-                if (q.upper != infinity) crossings.push_back({&q,Metric::Fall,q.upper});
+                if (q.lower != -infinity) crossings.push_back({&q,Metric::Rise,q.lower-offset});
+                if (q.upper != infinity) crossings.push_back({&q,Metric::Fall,q.upper-offset});
             }
         }
         for (const auto& d : c.devices) {

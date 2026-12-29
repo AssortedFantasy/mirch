@@ -18,7 +18,7 @@
 #include "diagnose.hpp"
 #include "dc_failure.hpp"
 #include "dc_sweep.hpp"
-#include "node_groups.hpp"
+#include "voltage_reference.hpp"
 #include "probe.hpp"
 
 #include <algorithm>
@@ -392,52 +392,11 @@ struct Problem {
                 return d->pin[3] >= 0 && seed[d->pin[3]] != 0 &&
                        std::ranges::min(d->pin) >= 0;
             })) return;
-        NodeGroups domains(c.nodes+1);
-        for (const auto& d : c.devices) {
-            int i = d.pin[0], j = d.pin[1];
-            switch (d.kind) {
-            case Kind::V:
-                // Count grounded voltage sources after all joins.
-                if (i < 0 || j < 0) break;
-                [[fallthrough]];
-            case Kind::R: case Kind::L: case Kind::I:
-                domains.join(i+1,j+1);
-                break;
-            case Kind::C: break;
-            case Kind::NMOS: case Kind::PMOS:
-                for (int pin : d.pin) domains.join(i+1,pin+1);
-#ifdef MIRCH_BSIM4
-                for (int n=0; n<d.bsim_count; ++n)
-                    domains.join(i+1,d.bsim_start+n+1);
-#endif
-#ifdef MIRCH_OSDI
-                for (int n=0; n<d.osdi_count; ++n)
-                    if (!osdi_local(d,n)) domains.join(i+1,d.osdi_start+n+1);
-#endif
-                break;
-            default: return;
-            }
-        }
-        // NodeGroups roots are minima. Group zero touches physical
-        // ground, and a second ground drive makes the choice ambiguous.
-        vector<int> drive(c.nodes+1,-1);
-        for (const auto& d : c.devices) if (d.kind == Kind::V) {
-            int i = d.pin[0], j = d.pin[1];
-            if (i >= 0 && j >= 0) continue;
-            int pin = std::max(i,j);
-            auto& root = drive[domains.find(pin+1)];
-            root = root == -1 ? pin : -2;
-        }
+        reference = voltage_references(c);
+        if (reference.empty()) return;
         int fixed = network.find(0).root;
-        for (int i=0; i<c.nodes; ++i) {
-            int group = domains.find(i+1);
-            int pin = drive[group];
-            if (group && pin >= 0 && seed[pin] != 0) {
-                if (reference.empty()) reference.resize(c.nodes);
-                reference[i] = seed[pin];
-                if (network.find(i+1).root != fixed) seed[i] += seed[pin];
-            }
-        }
+        for (int i=0; i<c.nodes; ++i)
+            if (network.find(i+1).root != fixed) seed[i] += reference[i];
     }
 
     void seed_voltages(Forest& network, Vec& state) const {

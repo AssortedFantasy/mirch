@@ -294,3 +294,85 @@ Xbank rail leg
 """)
 check(indexed, "one", 1e-3)
 check(indexed, "total", 5e-3)
+
+# A 600 mV/ns local ramp drives 1.2 mA through a 2 pF isolation
+# capacitor. Its static bias affects stored work but not charge transfer.
+floating = here / "floating.cir"
+
+
+def check_floating(row, left, right):
+    span = left + right + .3
+    check(row, "absolute", left + .3, "V")
+    check(row, "remote", -right, "V", absolute=1e-14)
+    check(row, "span", span, "V")
+    check(row, "drive", .3, "V")
+    check(row, "calibration", 1e-14, "V")
+    check(row, "crossing", 100e-12 + (400.3 - left)/6e8, "s")
+    check(row, "local_crossing", 600e-12, "s")
+    for name in ("left", "right", "forward", "reverse"):
+        check(row, name, 1.2e-3 if name == "forward" else -1.2e-3, "A")
+    for name in ("Qleft", "Qright", "Qsen", "Qrev", "Qcap"):
+        check(row, name, 1.2e-12 if name in ("Qsen", "Qcap") else -1.2e-12, "C", rel=1e-6)
+    check(row, "Wleft", -left * 1.2e-12, "J")
+    check(row, "Wright", -right * 1.2e-12, "J", absolute=1e-25)
+    check(row, "Wstored", span * 1.2e-12, "J")
+    check(row, "power", span * 1.2e-3)
+    check(row, "Id", 4.5e-6, "A")
+    check(row, "Pd", value(row, "local", "V") * 4.5e-6)
+
+
+for method in ("bdf", "trap", "sdirk2"):
+    row = run(floating.read_text(), edits=["tran.method="+method])
+    check_floating(row, 400, 400)
+
+with tempfile.TemporaryDirectory() as directory:
+    trace = Path(directory, "all.csv")
+    run(floating.read_text(), "--trace", trace)
+    with trace.open() as f:
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        assert abs(float(r["v(hi)"]) - 400) < 1e-10, r
+        assert abs(float(r["v(lo)"]) + 400) < 1e-10, r
+        assert abs(float(r["i(Vsen)"]) + float(r["i(Vrev)"])) < 1e-14, r
+    assert math.isclose(float(rows[-1]["v(gate)"]), 400.6)
+    trace = Path(directory, "selected.csv")
+    run(floating.read_text(), "--trace", trace, "--trace-probe", "span", "--trace-probe", "calibration")
+    with trace.open() as f:
+        rows = list(csv.DictReader(f))
+    assert math.isclose(float(rows[-1]["span[V]"]), 800.6)
+    assert math.isclose(float(rows[-1]["calibration[V]"]), 1e-14)
+
+commands = f"""base "{floating}"
+moved - Vleft.dc=400.1 Vright.dc=-200
+invalid - Vleft.dc=wrong
+zero - Vleft.dc=399.9 Vright.dc=0
+reset -
+"""
+p = subprocess.run([solver, "--stream", "--reuse"], input=commands, text=True, capture_output=True, timeout=15)
+base, moved, invalid, zero, reset = map(json.loads, p.stdout.splitlines())
+assert p.returncode == 1 and invalid["status"] != "ok", p
+check_floating(base, 400, 400)
+check_floating(moved, 400.1, -200)
+check_floating(zero, 399.9, 0)
+assert base["results"] == reset["results"], reset
+
+# Disconnect the inter-domain path. The reference now carries zero
+# even though its supply feeds the transistor. Retain terminal polarity
+# and local power across the device connected directly to this reference.
+isolated = floating.read_text().partition("Vsen")[0] + """.tran to=1.4n maxstep=10p
+.measure return_charge i(Vleft) integral
+.measure supply i(Vdd) at=1.4n
+.measure driver p(Vdd) at=1.4n
+.measure stored p(Cload) integral
+.measure relative v(out,hi) at=1.4n
+.measure drain p(M1) at=1.4n
+.measure gate v(gate) at=1.4n
+"""
+for method in ("bdf", "trap", "sdirk2"):
+    row = run(isolated, edits=["tran.method="+method])
+    check(row, "return_charge", 0, "C", absolute=1e-23)
+    check(row, "gate", 400.6, "V")
+    check(row, "driver", value(row, "supply", "A"))
+    volts = value(row, "relative", "V")
+    check(row, "stored", .5e-14*(volts*volts-1), "J")
+    check(row, "drain", 4.5e-6*volts)

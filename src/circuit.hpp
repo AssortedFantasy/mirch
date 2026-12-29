@@ -37,6 +37,17 @@ struct Circuit {
     Prebias prebias;
     vector<Prebias::Clamp> nodeset; // temporary Newton bias, removed before the final DC solve
     DCSweep sweep;
+    // Populated only on a private transient solve. The integrators use
+    // local potentials, while probes and traces report physical voltages.
+    Vec voltage_origin;
+    Vec terminal_origin; // only needed for requested two-terminal power
+    double power_offset(int device) const {
+        return terminal_origin.empty() ? 0 : terminal_origin[device];
+    }
+    double offset(int i) const {
+        return i >= 0 && i < int(voltage_origin.size()) ? voltage_origin[i] : 0;
+    }
+    double offset(int p, int n) const { return offset(p) - offset(n); }
     int size() const { return static_cast<int>(names.size()); }
 };
 

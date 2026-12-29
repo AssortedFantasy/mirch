@@ -8,6 +8,7 @@
 #include "meter.hpp"
 #include "mos_steps.hpp"
 #include "node_groups.hpp"
+#include "voltage_reference.hpp"
 #include "passive.hpp"
 #include "error.hpp"
 #include "storage.hpp"
@@ -20,6 +21,46 @@
 
 namespace mirch {
 namespace {
+// A gate driver floating at hundreds of volts can lose whole Newton
+// updates to rounding on a compact contact. Translate the electrical
+// unknowns together before bias and stepping. Only the reference sources
+// change in the equations. No branch, sensor or storage is eliminated.
+bool center_voltages(const Circuit& input, std::unique_ptr<Circuit>& work) {
+    if (input.opt.given || input.prebias || !input.nodeset.empty()) return false;
+    bool drive = false, mos = false;
+    for (const auto& d : input.devices) {
+        drive |= d.kind == Kind::V && d.source.wave == Wave::DC &&
+                 (d.pin[0] < 0 || d.pin[1] < 0);
+        mos |= mos_drain(d) && std::ranges::min(d.pin) >= 0;
+        if (drive && mos) break;
+    }
+    if (!drive || !mos) return false;
+    vector<bool> isolated;
+    auto offsets = voltage_references(input,&isolated);
+    if (offsets.empty() && isolated.empty()) return false;
+    if (!work) work = std::make_unique<Circuit>(input);
+    work->voltage_origin = std::move(offsets);
+    for (const auto& q : input.queries) if (q.power) {
+        const auto& d = input.devices[q.device_current];
+        if (double v = work->offset(d.pin[0],d.pin[1])) {
+            if (work->terminal_origin.empty()) work->terminal_origin.resize(input.devices.size());
+            work->terminal_origin[q.device_current] = v;
+        }
+    }
+    for (auto& d : work->devices) {
+        if (d.kind == Kind::V) {
+            d.value -= work->offset(d.pin[0],d.pin[1]);
+            if (d.pin[0] < 0 || d.pin[1] < 0) continue;
+        }
+        // An isolated return is local ground. Retain its defining zero
+        // source and unknowns so the sensor reads zero independently of
+        // roundoff in currents that cancel across the whole subcircuit.
+        if (!isolated.empty()) for (int& pin : d.pin)
+            if (pin >= 0 && isolated[pin]) pin = -1;
+    }
+    return true;
+}
+
 // A short link can carry a well-defined charging or leakage current
 // even as its node potentials round to the same number. Keep that
 // current as an independent MNA unknown. Never merge nodes or change R.
@@ -190,6 +231,7 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
 // Keep waveform recording downstream of accepted steps. A change to the
 // saved window or channel list must never alter the integration grid.
 class Trace {
+    const Circuit& circuit;
     const Meter& meter;
     const Request& request;
     struct Close { void operator()(std::FILE* f) const { std::fclose(f); } };
@@ -215,7 +257,7 @@ class Trace {
         if (t < request.trace_from || t > request.trace_to) return;
         std::fprintf(file.get(),"%.17g",t);
         if (request.trace_probes.empty()) {
-            for (double val : x) std::fprintf(file.get(),",%.17g",val);
+            for (int i=0; i<int(x.size()); ++i) std::fprintf(file.get(),",%.17g",x[i]+circuit.offset(i));
         } else {
             for (int i : request.trace_probes)
                 std::fprintf(file.get(),",%.17g",x[i]);
@@ -224,7 +266,7 @@ class Trace {
         if (std::ferror(file.get())) throw Error("E_IO", "Writing " + request.trace + " failed");
     }
 public:
-    Trace(const Circuit& c, const Request& flags, const Meter& m) : meter(m), request(flags) {
+    Trace(const Circuit& c, const Request& flags, const Meter& m) : circuit(c), meter(m), request(flags) {
         if (request.trace.empty()) return;
         // Do not truncate the input, even through a symlink or hard link.
         file.reset(std::fopen(request.trace.c_str(),"wx"));
@@ -264,6 +306,7 @@ public:
 
 Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool delayed, bool generic) {
     auto lifted = delayed ? nullptr : contact_currents(input);
+    bool centered = !delayed && center_voltages(input,lifted);
     const Circuit& original = lifted ? *lifted : input;
     std::optional<Switches> switches;
     if (has_switches(original)) switches.emplace(original);
@@ -294,6 +337,7 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
         meter.unresolved(end,exempted,mean);
     };
     auto method = integrator(c, flags, delayed, switches.has_value(), stats);
+    if (centered) stats.dispatch += " Using local DC voltage references.";
     if (method == TranMethod::Bdf || method == TranMethod::Trap) {
         auto results = bdf(c,meter,sample,jump,stats,flags.profile,mos);
         if (stats.method != method_name(method))

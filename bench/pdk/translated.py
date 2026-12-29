@@ -42,8 +42,10 @@ def cases(path, args):
             raise ValueError(f'{path}: supply --{name}-osdi with a trusted module')
         command.extend(['--osdi', module])
     kit = Kit(name, (path / 'process.lib').resolve(), v, cards, command)
-    modes = ['op'] if args.dc_only else ['op', 'auto']
-    offsets = [0, 1.8, 5, 12, -12, 48, -48] if args.all_offsets else [0, 12]
+    modes = [] if args.tran_only else ['op']
+    if not args.dc_only:
+        modes.append(args.method)
+    offsets = [0, 1.8, 5, 12, -12, 48, -48] if args.all_offsets else [0, *(args.offset or [12])]
     yield from product([kit], info['sections'], [-40, 27, 125], ['stack', 'mux', 'level', 'mirror'],
                        modes, [offsets])
 
@@ -82,7 +84,7 @@ def circuit(kit, section, temp, kind, mode, offset):
         if kind == 'stack':
             lines.extend(f'.measure {tap} v({tap},lo)' for tap in ('s1', 's2', 's3'))
     else:
-        lines.extend(['.tran to=1n maxstep=5p method=auto', '.measure y v(out,lo) at=0',
+        lines.extend([f'.tran to=1n maxstep=5p method={mode}', '.measure y v(out,lo) at=0',
                       '.measure y1 v(out,lo) at=500p', '.measure y2 v(out,lo) at=1n',
                       '.measure s i(Vdd) integral', '.measure r i(Vref) integral'])
     return '\n'.join(lines) + '\n'
@@ -164,9 +166,16 @@ def main():
     parser.add_argument('--mirch', default='out/mirch')
     parser.add_argument('--asap7-osdi', default=os.getenv('ASAP7_OSDI'))
     parser.add_argument('--sg13g2-osdi', default=os.getenv('SG13G2_OSDI'))
-    parser.add_argument('--all-offsets', action='store_true')
-    parser.add_argument('--dc-only', action='store_true')
+    refs = parser.add_mutually_exclusive_group()
+    refs.add_argument('--all-offsets', action='store_true', help='standard seven offsets through ±48 V')
+    refs.add_argument('--offset', type=float, action='append', help='compare to ground at this voltage, repeatable')
+    analyses = parser.add_mutually_exclusive_group()
+    analyses.add_argument('--dc-only', action='store_true')
+    analyses.add_argument('--tran-only', action='store_true')
+    parser.add_argument('--method', choices=['auto', 'bdf', 'trap', 'sdirk2'], default='auto')
     args = parser.parse_args()
+    if any(not (v and math.isfinite(v)) for v in args.offset or []):
+        parser.error('--offset needs a nonzero finite voltage')
     jobs = [job for path in args.projects for job in cases(path, args)]
     errors = 0
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:

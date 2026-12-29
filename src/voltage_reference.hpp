@@ -1,0 +1,88 @@
+#pragma once
+
+#include "circuit.hpp"
+#include "node_groups.hpp"
+#include "stamp.hpp"
+
+namespace mirch {
+
+// Find components tied to ground by exactly one ideal voltage source.
+// The DC seed may use its initial value. A trajectory needs a constant
+// reference so that derivatives of local and global voltages coincide.
+// Ground occupies slot zero in the connectivity forest.
+inline Vec voltage_references(const Circuit& c, vector<bool>* isolated = nullptr) {
+    bool trajectory = isolated != nullptr;
+    NodeGroups domains(c.nodes+1);
+    for (const auto& d : c.devices) {
+        int i = d.pin[0], j = d.pin[1];
+        switch (d.kind) {
+        case Kind::V:
+            // Count grounded voltage sources after all joins.
+            if (i < 0 || j < 0) break;
+            [[fallthrough]];
+        case Kind::R: case Kind::L: case Kind::I:
+            domains.join(i+1,j+1);
+            break;
+        case Kind::C:
+            // A constant C stores a constant extra charge C*(Vp0-Vn0)
+            // across references. For changing C that term drives current.
+            if (trajectory && d.source.wave != Wave::DC) domains.join(i+1,j+1);
+            break;
+        case Kind::NMOS: case Kind::PMOS:
+            if (d.physics || (d.model.level != 1 && d.model.level != 54 &&
+                              !d.model.cmg() && !d.model.psp())) return {};
+            for (int pin : d.pin) domains.join(i+1,pin+1);
+#ifdef MIRCH_BSIM4
+            for (int n=0; n<d.bsim_count; ++n)
+                domains.join(i+1,d.bsim_start+n+1);
+#endif
+#ifdef MIRCH_OSDI
+            for (int n=0; n<d.osdi_count; ++n)
+                if (!osdi_local(d,n)) domains.join(i+1,d.osdi_start+n+1);
+#endif
+            break;
+        default: return {};
+        }
+    }
+    // NodeGroups roots are minima. Group zero touches physical ground.
+    // A second source makes the choice ambiguous. Local model quantities
+    // such as series voltage drops have no reference at all.
+    Vec drive(c.nodes+1);
+    vector<bool> seen(c.nodes+1), sole(c.nodes+1);
+    for (const auto& d : c.devices) if (d.kind == Kind::V) {
+        int i = d.pin[0], j = d.pin[1];
+        if (i >= 0 && j >= 0) continue;
+        int root = domains.find(std::max(i,j)+1);
+        if (!root) continue;
+        sole[root] = !seen[root] && (!trajectory || d.source.wave == Wave::DC);
+        drive[root] = sole[root] ? (i < 0 ? -1 : 1)*d.source.at(0,d.value) : 0;
+        seen[root] = true;
+    }
+    // A single grounding source also carries exactly zero current
+    // if no capacitor links this component to anything else. Sum all
+    // KCL rows: every device current and displacement cancels internally.
+    if (isolated) {
+        for (const auto& d : c.devices) if (d.kind == Kind::C) {
+            int a = domains.find(d.pin[0]+1), b = domains.find(d.pin[1]+1);
+            if (a != b) sole[a] = sole[b] = false;
+        }
+        for (const auto& d : c.devices) if (d.kind == Kind::V && d.source.wave == Wave::DC) {
+            int i = d.pin[0], j = d.pin[1];
+            if (i >= 0 && j >= 0) continue;
+            int pin = std::max(i,j), root = domains.find(pin+1);
+            if (!root || !sole[root]) continue;
+            if (isolated->empty()) isolated->resize(c.nodes);
+            (*isolated)[pin] = true;
+        }
+    }
+    Vec reference;
+    for (int i=0; i<c.nodes; ++i) {
+        double dc = drive[domains.find(i+1)];
+        if (!dc) continue;
+        if (reference.empty()) reference.resize(c.nodes);
+        reference[i] = dc;
+    }
+    return reference;
+}
+
+} // namespace mirch

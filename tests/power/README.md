@@ -66,3 +66,37 @@ all 243 runs agreed with the predictions. The largest timing error was
 squared times duration over resistance was 1.02 × 10⁻¹⁴. These are
 affine terminal trajectories. For a curved waveform, vary the step cap
 and tolerances to check whether the samples resolve every excursion.
+
+## How much energy crosses a 2 pF isolation capacitor?
+
+[Two local supplies](floating.cir) sit at +400 V and −400 V. The gate
+ramps 600 mV in 1 ns. An ideal capacitor transfers 1.2 pC. Its current
+is 1.2 mA during the ramp and its stored energy rises by
+1.2 pC × 800.3 V = **960.36 pJ**. Each 400 V source supplies 480 pJ.
+The same current charges a capacitor between two grounded signals with
+the same slope, but its work would be just 0.36 pJ.
+
+```sh
+out/mirch run tests/power/floating.cir
+python3 tests/power/check.py out/mirch
+```
+
+When a MOS circuit connects to ground through one fixed voltage source,
+the general transient solver can use its local reference for bias and
+integration. Resistances, inductances, independent sources and known
+MOS models preserve all terminal differences. A fixed capacitor between
+two such domains has an extra constant charge. Its **derivative** is
+unchanged. The power meter restores the physical voltage before
+multiplying by the current. The check follows both ammeter polarities,
+all-node and selected traces, and edits to both references in one stream.
+At 400 V the 10 fV calibration cannot be recovered by subtracting two
+rounded absolute trace columns. Measure the difference directly.
+
+Disconnect the coupling capacitor and there is no external path for
+current through either reference. Summing the component's KCL equations
+cancels every internal current. Mirch can ground the local return and
+keep its zero-valued reference source as a separate, unloaded branch.
+Connecting a capacitor to a different domain blocks that reduction.
+Changing capacitance also requires both terminals to stay in the same
+reference frame. Unsupported devices, explicit initial conditions,
+prebias and nodesets keep the original coordinates.

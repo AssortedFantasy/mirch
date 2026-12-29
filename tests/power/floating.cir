@@ -1,0 +1,37 @@
+* Two isolated low-voltage domains exchanging charge through 2 pF
+Vleft hi 0 400
+Vright 0 lo 400
+Vdd rail hi 1
+Vcal check hi 10f
+Vdrive gate hi pwl(0 0 100p 0 1.1n .6 1.4n .6)
+Rload rail out 10k
+M1 out gate hi hi mn w=1u l=1u
+.model mn nmos level=1 vto=.3 kp=100u
+Cload out hi 10f
+Vsen gate plate 0
+Vrev lo bottom 0
+Ciso plate bottom 2p
+.tran to=1.4n maxstep=10p method=bdf
+.measure absolute v(gate) at=600p
+.measure calibration v(check,hi) at=600p
+.measure remote v(lo) at=600p
+.measure span v(gate,lo) at=600p
+.measure drive v(gate,hi) at=600p
+.measure local v(out,hi) at=1.4n
+.measure crossing v(gate) rise=1 level=400.3
+.measure local_crossing v(gate,hi) rise=1 level=.3
+.measure left i(Vleft) at=600p
+.measure right i(Vright) at=600p
+.measure forward i(Vsen) at=600p
+.measure reverse i(Vrev) at=600p
+.measure Qleft i(Vleft) integral
+.measure Qright i(Vright) integral
+.measure Qsen i(Vsen) integral
+.measure Qrev i(Vrev) integral
+.measure Qcap i(Ciso) integral
+.measure Wleft p(Vleft) integral
+.measure Wright p(Vright) integral
+.measure Wstored p(Ciso) integral
+.measure power p(Ciso) at=600p
+.measure Id i(M1) at=1.4n
+.measure Pd p(M1) at=1.4n
