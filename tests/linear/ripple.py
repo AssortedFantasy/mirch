@@ -173,6 +173,7 @@ def simulate(args, net, method, row):
     row.update(chosen=stats["method"], dispatch=stats.get("dispatch"), steps=stats["steps"],
                rejected=stats["rejected"], solves=stats["solves"], newton=stats["newton"],
                factors=stats["factors"], eta=stats["worst_backward_error"],
+               device_evaluations=stats["profile"]["device_evaluations"],
                devices_s=stats["profile"]["device_seconds"], linear_s=stats["profile"]["linear_seconds"])
     if not (0 <= row["eta"] <= 1e-10 and (method == "auto" or method == row["chosen"])):
         raise ValueError("unexpected linear error or integration method")

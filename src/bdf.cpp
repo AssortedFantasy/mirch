@@ -780,6 +780,7 @@ class BDF {
 
     DifferentialCharge differential;
     System origin;
+    bool have_origin = false;
     bool compact = false;
     bool changing_storage = false;
     Vec operands, charge_correction;
@@ -819,7 +820,8 @@ class BDF {
         return true;
     }
 
-    void solve(double end, const Formula& f) {
+    void solve(double end, const Formula& f, bool fresh) {
+        if (fresh) have_origin=false;
         const auto& a = past[0];
         for (int i=0; i<c.size(); ++i) {
             double e = 0, p = 0, q = 0, v = 0, correction = 0;
@@ -862,13 +864,19 @@ class BDF {
             // extrapolation may use a CMG tangent. At a restart even
             // the first pass uses the full device laws.
             if (!stats.dc_floating.empty()) stacks.project(x);
-            // Try the cubic charge estimate on short steps and stalled
-            // Newton iterations. Waiting for sqrt(eps) here can keep
-            // alternating between noisy sampled currents and accurate
-            // increments at a corner. A rejected trial may own sys.
+            // The first trial starts with the accepted physical stamp.
+            // Save its tangent for tiny steps by exchanging the buffers.
+            // Later passes or retries may have overwritten sys already.
+            // Once saved, origin remains valid until a step is accepted.
             if (compact && !changing_storage && !average && (pass==3 || f.h<=std::cbrt(eps)*a.t)) {
-                TransientTimer timer(profile ? &profile->device : nullptr);
-                plan.evaluate(a.x,a.t,origin);
+                if (!have_origin) {
+                    if (fresh && pass==0) std::swap(sys,origin);
+                    else {
+                        TransientTimer timer(profile ? &profile->device : nullptr);
+                        plan.evaluate(a.x,a.t,origin);
+                    }
+                    have_origin=true;
+                }
                 average = true;
             }
             evaluate(end,!average && pass==0 && past.size()>1);
@@ -1453,7 +1461,7 @@ public:
                 throw Error("E_TIME_RESOLUTION",method_label()+" cannot advance at "+number(t)+" s.");
             Formula f(end,past,trap);
             try {
-                if (!holding) solve(end,f);
+                if (!holding) solve(end,f,!retries);
             } catch (const Error& e) {
                 if (e.code!="E_NEWTON" && e.code!="E_BACKWARD" && e.code!="E_NONFINITE" &&
                     e.code!="E_SINGULAR" && e.code!="E_DEVICE") throw;
@@ -1521,7 +1529,14 @@ public:
             if (error>1 && retries>=8) factor=std::min(factor,.5);
             if (error<=1) {
                 if (!retries && f.k==order_limit) {
-                    double pi=.9*std::pow(error,-.7/(f.k+1))*std::pow(prior,.4/(f.k+1));
+                    // The ordinary PI law at order five settles near
+                    // .9^(6/(.7-.4)) = .122 of the allowed defect. On
+                    // compact ramps the projected charge usually sets
+                    // the step size. Aim for half its allowance with
+                    // a stronger response when the error rises.
+                    double pi = compact && f.k==5 ?
+                        std::pow(2*error,-.9/6)*std::pow(2*prior,.4/6) :
+                        .9*std::pow(error,-.7/(f.k+1))*std::pow(prior,.4/(f.k+1));
                     factor=std::clamp(pi,.2,1.35);
                 }
                 // Contact-current and compact gate noise can keep the

@@ -429,6 +429,42 @@ under tighter controls. After these changes the converter completed in
 it flipped. Keep a converged reference and compare the measurements that
 affect the design.
 
+### Spending the fifth-order error budget
+
+On smooth compact ramps, a constant normalized defect of about 0.12
+gave unit growth under the original PI controller at order five.
+The new controller targets 0.5 there. It also responds more strongly
+to rising errors. All acceptance tests and the growth ceiling stay in
+force. On very short steps we retain the accepted charge Jacobian by
+swapping buffers when available. Later retries can reuse that same
+Jacobian until time advances. Every new endpoint still needs a physical
+stamp.
+
+Run with the [ASAP7 kit and ripple fixtures](../linear/README.md).
+
+```sh
+MIRCH_THREADS=1 python3 tests/linear/ripple.py --mirch out/mirch \
+    --method bdf --case timing charge reverse --bits 8 16 --control loose very
+MIRCH_THREADS=1 python3 tests/linear/ripple.py --mirch out/mirch \
+    --method bdf --case power --bits 8 16 --control very --ref-step .125 \
+    --ref-fine --ngspice out/references/bin/ngspice-47 --cache out/process/cache/asap7
+```
+
+For the timing case at `1e-6/1e-9` on one x86-64 thread, compared to
+`634f444`, more trials failed but total work fell. Wall times are single
+CLI observations on a shared host.
+
+| Bits | Accepted | Rejected | Device evaluations | Seconds |
+| --- | --- | --- | --- | --- |
+| 8 | 4108 → 3318 | 35 → 171 | 8553 → 6969 | 3.31 → 2.79 |
+| 16 | 7852 → 6352 | 38 → 325 | 16057 → 13349 | 11.93 → 9.59 |
+
+Carry delays moved by less than 0.005 fs. On the power ramp, the
+largest differences from refined ngspice Gear were 3.71 fs for carry,
+4.72 fs for word settling and 0.0064 aC for supply charge. The two
+simulators share the same compact model. Watch the rejection cost on
+rough signals where a smooth fifth-order estimate can be optimistic.
+
 ### Predicting quiet devices
 
 The [compact predictor](../transient/README.md#predicting-quiet-compact-devices)
