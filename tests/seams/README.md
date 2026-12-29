@@ -1,0 +1,64 @@
+# Fourteen circuit interactions
+
+Neon supplied four Pass 4 decks against `f659a73`. Carbon combined them
+with ten additional tests. Run the unchanged circuits with a
+[BSIM4 build](../../docs/models.md) and check the answers.
+
+```sh
+python3 tests/seams/replay.py out/mirch-models --show
+python3 tests/seams/reference.py
+# Optional independent half-bridge solve with SciPy
+python3 tests/seams/reference.py --bridge LSODA
+python3 tests/seams/reference.py --bridge Radau
+```
+
+[Replay](replay.py) checks voltage samples through the transition, gradients,
+loop response and periodic state. The timeout guards against hangs. These
+checks are separate from the [pairwise sweep](../../bench/interactions/README.md).
+
+| Cases | Independent check |
+|---|---|
+| 01–02 | The derivative of the cosine gives opposite peaks of ±0.2π V. The clipped ramp reaches 1 V at 2 µs. |
+| 03–04 | [RK4](reference.py) on the two RC nodes and integral state predicts 70.370 mV at 55 µs. Integrating the winding's flux law predicts 0.556220 V at 2 µs. |
+| 05 | Require an impulse diagnostic and verify the charge of a continuous control circuit. |
+| 06 | Flyback commutation occurs within one representable time increment. Check both sides and the [discharge law](../magnetics/README.md). |
+| 07 | Eliminate the switched node, invert the coupled winding matrix and restart the seven-state ODE at each gate threshold. |
+| 08–11 | Compare the bandgap startup, Wilson mirror and two delayed signals with refined Gear solutions. |
+| 12–13 | The differential return ratio is 1 mS times the sum of the two load impedances. Equal inputs produce zero common-mode gain even with unequal loads. Its phase is undefined. |
+| 14 | Integrate the rectifier voltage and its derivative with respect to load resistance. Check the periodic solution after another five periods. |
+
+## Why case 05 must stop
+
+In [the original](cases/05_b_if_idt_parallel_cap.cir) the integrator runs
+even while the conditional selects the other output. At 1 µs the integral
+of the ramp minus 1 V is −0.5 V·µs. Switching that result onto a 1 nF
+capacitor forces a −0.5 V jump and would require an impulse of −0.5 nC.
+Mirch returns `E_SWITCH` with no voltage measurement. The control puts
+the condition **inside** `idt()`. It gives 125 mV at 1.5 µs and −0.5 nC
+from the source over the run. These are different circuits.
+
+## Reference limits
+
+The flyback gives about 3.3656 V at 10 µs with all three methods.
+A neighboring 16 V, k = 0.988 case still fails with explicit trap.
+A few femtoamperes of mismatch between series winding currents can
+produce an unresolved internal voltage spike when the local integration
+interval shrinks. The solver keeps the interior excursion check active.
+
+At 78 µs the half-bridge output was 9.73803 V. The reference was about
+9.73805 V. Secondary current is much more sensitive to phase. Agreement
+on output voltage does not establish peak current accuracy. A tighter
+coupling of 0.999 can exceed the default step limit. Inspect the work
+before increasing `tran.maxsteps`. The full half-bridge can also exceed
+the audit's three-second cutoff on one CPU.
+
+For the Gear checks use ngspice 47 at 27 °C with `maxord=2 reltol=1e-5
+abstol=1e-11 vntol=1e-7 chgtol=1e-17 itl4=200`. Halve the maximum
+step from 2 ns for 06, 200 ps for 08, 10 ps for 09 and 2 ps for 10–11.
+Interpolate only complete traces. In 06 implement the continuous switch
+as a conductance with log interpolation between the off and on values
+using 3x²−2x³, where x is the clipped fractional gate voltage. In 09
+and 11 move the Level 1 fixed gate capacitances to explicit capacitors.
+The models in 08 and 10 share BSIM4 device equations across simulators.
+For 03, 04 and 14 the reference integrates the reduced equations
+with RK4 at 1 ns and 250 ps.

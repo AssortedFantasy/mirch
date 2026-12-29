@@ -304,6 +304,12 @@ python3 tests/scoreboard/check.py out/mirch-models --osdi out/models/bsimcmg.osd
     --ngspice out/references/bin/ngspice-47
 ```
 
+## What happens when features interact?
+
+Replay the [fourteen interaction cases](../tests/seams/README.md) with a
+BSIM4 build. The [load-pair experiment](../bench/interactions/README.md)
+tests 91 pairs across eight analyses. Both are opt-in.
+
 ## Can a whole design question be answered?
 
 `--boss` runs the selected campaigns in sequence. Give no case names to
