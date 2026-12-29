@@ -160,3 +160,28 @@ The static current sum matters too. With a 100 aA
 [sensor](../differential/sensor.cir) between two opposing 1 A sources,
 the compensated endpoint balance gave 60.68341 aA at 0.5 s. The test
 uses the exponential response to the 1 ms linear turn-on.
+
+## Open case · driving a current mirror from a capacitive load
+
+A point probe can project a displacement current after a solve. What
+happens when a controlled source needs that current *during* the solve?
+Pipe this grounded example to the CLI and repeat with each method.
+
+```sh
+out/mirch - tran.method=bdf <<'DECK'
+V1 x 0 sin(0 50u 20Meg 0 0 40)
+C1 x 0 10p
+F1 out 0 V1 1
+R1 out 0 10k
+.tran to=30n maxstep=1n maxsteps=20000 rtol=1e-6 atol=1e-12
+.measure output v(out) at=15n
+.end
+DECK
+```
+
+KCL requires Vout = R₁ C₁ dVin/dt = **−0.532844 mV** at 15 ns. The
+operating point has zero current, but the sine starts with nonzero
+slope. At `625dc6e`, BDF and trap report `E_STEP` at 30 fs. SDIRK2
+exhausts 20,000 steps after 0.162 ns. Check the right limit of both
+the controlling branch current and its downstream voltage before
+changing the step controller. Moving the reference cannot fix this case.
