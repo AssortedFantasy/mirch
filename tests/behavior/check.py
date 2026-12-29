@@ -791,22 +791,39 @@ for analysis, slope in [
 # the prehistory was stationary. At 1 us the triangular tune voltage
 # turns around. Its derivative must jump while the phase rate stays
 # continuous, and the integral over two microseconds is 3 cycles.
-for method in ("auto", "bdf", "trap"):
-    reading = solve("""Vin tune 0 pwl(0 0 1u 1 2u 0)
-Bphi phase 0 V={idt(1Meg*(1+v(tune)),.125)}
-Bmeter mhz 0 V={1u*ddt(v(phase))}
+tune = """Vin tune 0 pwl(0 0 1u 1 2u 0)
 .tran to=2u maxstep=5n rtol=1e-6 atol=1e-8
+"""
+phase = """Bphi phase 0 V={idt(1Meg*(1+v(tune)),.125)}
+Bmeter mhz 0 V={1u*ddt(v(phase))}
 .measure phase v(phase) at=2u
 .measure freq v(mhz) at=1.5u
-""", "tran.method=" + method)
-    assert abs(reading["phase"] - 3.125) < 1e-5, reading
-    assert abs(reading["freq"] - 1.5) < 1e-5, reading
-    check(solve("""Vin tune 0 pwl(0 0 1u 1 2u 0)
-Bedges slope 0 V={1u*ddt(v(tune))}
-.tran to=2u maxstep=5n rtol=1e-6 atol=1e-8
+.measure peak v(mhz) at=1u
+"""
+edges = """Bedges slope 0 V={1u*ddt(v(tune))}
 .measure pos v(slope) at=.5u
 .measure neg v(slope) at=1.5u
-""", "tran.method=" + method), pos=1, neg=-1)
+"""
+# The edge meter forces a simultaneous projection at the reversal.
+# Recover the phase rate from the integral even with reversed probes
+# on a level-shifted copy. No physical capacitor holds this voltage.
+shifted = """Vref ref 0 2
+Bphi phase ref V={idt(1Meg*(1+v(tune)),.125)}
+Bmeter mhz 0 V={1u*ddt(v(ref,phase))}
+.measure phase v(phase,ref) at=2u
+.measure freq v(mhz) at=1.5u
+.measure peak v(mhz) at=1u
+"""
+for method in ("auto", "bdf", "trap"):
+    edit = "tran.method=" + method
+    check(solve(tune + edges, edit), pos=1, neg=-1)
+    for body, sign in ((phase, 1), (phase + edges, 1), (edges + shifted, -1)):
+        reading = solve(tune + body, edit)
+        assert abs(reading["phase"] - 3.125) < 1e-5, reading
+        assert abs(reading["peak"] - sign*2) < 1e-5, reading
+        assert abs(reading["freq"] - sign*1.5) < 1e-5, reading
+        if edges in body:
+            check(reading, pos=1, neg=-1)
 
 # Independent charge and flux recovery. KCL gives dQ/dt = 1 mA * cmd
 # and KVL gives dPhi/dt = 1 V * cmd. Either derivative predicts cmd.

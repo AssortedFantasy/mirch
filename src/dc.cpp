@@ -252,19 +252,6 @@ struct Problem {
                 aux[k] = n++;
                 ic.push_back(d);
             }
-            // A behavioral voltage imposed on a C,V path duplicates
-            // an IC row when all direct controls are fixed. Check the
-            // value now, then impose its derivative on the slopes.
-            // EventCharge supplies both for each idt state below.
-            // Pure voltage-source loops still need the original rank test.
-            for (auto d : physics_devs) {
-                if (!d->physics->behavior || d->branch < 0 || (d->physics_count && !arrival)) continue;
-                const auto& pins = d->physics->resolved_pins;
-                if (sources[pins[0]+1].root == sources[pins[1]+1].root) continue;
-                auto fixed = [&](int a,int b) { return network.find(a+1).root == network.find(b+1).root; };
-                if (fixed(pins[0],pins[1]) && BehaviorSlope::constrained(*d,fixed))
-                    slope_laws.emplace_back(d,0);
-            }
             // The arriving nonlinear charge coordinates and ordinary
             // capacitors share one voltage forest. Duplicate constraints
             // do not introduce duplicate rates or duplicate KCL rows.
@@ -290,6 +277,20 @@ struct Problem {
             for (auto d : caps) {
                 auto& s = scale[network.find(d->pin[0]+1).root];
                 s = std::max(s, initial_cap(*d));
+            }
+            // Find redundant voltage rows only after joining ALL stored
+            // differences. For example, ddt(V(out)) holds the arriving
+            // V(out) just as a parallel capacitor would. When the drive
+            // and its controls are fixed, check its value and impose its
+            // derivative on the slopes. EventCharge supplies idt rates.
+            // Pure voltage-source loops still need the original rank test.
+            for (auto d : physics_devs) {
+                if (!d->physics->behavior || d->branch < 0 || (d->physics_count && !arrival)) continue;
+                const auto& pins = d->physics->resolved_pins;
+                if (sources[pins[0]+1].root == sources[pins[1]+1].root) continue;
+                auto fixed = [&](int a,int b) { return network.find(a+1).root == network.find(b+1).root; };
+                if (fixed(pins[0],pins[1]) && BehaviorSlope::constrained(*d,fixed))
+                    slope_laws.emplace_back(d,0);
             }
             if (!slope_laws.empty())
                 prepare_slope_laws(network,sources,aux,scale,arrival);

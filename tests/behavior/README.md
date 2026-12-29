@@ -24,10 +24,14 @@ The regular check exercises bias, AC, transient and sensitivity. The
 optional `python3 tests/behavior/rates.py out/mirch --show` compares
 differentiated sensor outputs with analytic currents and integrated charge.
 Repeat with `--method bdf` and `--method trap` to test multistep restarts.
-One open case combines the two triangular-input tests in `check.py` in
-the same circuit. A direct rate jump then asks the event solver to
-project a second derivative meter sensing a behavioral voltage source.
-It can encounter a duplicate voltage constraint and return `E_SINGULAR`.
+
+The triangular-input tests also put two derivative meters on the same
+circuit. At 1 µs the tuning slope reverses from +1 to −1 V/µs while the
+integrated phase continues at 2 cycles/µs. During the event solve,
+`ddt(v(phase))` already holds the arriving phase voltage. The behavioral
+drive supplies its slope after the solver checks its voltage. This avoids
+a duplicate constraint, including with a shifted reference and reversed
+meter. Independent parallel voltage drives still fail the rank check.
 
 A self-controlled current `I={25p*ddt(v(p,n))}` on branch `p n`
 shares the constitutive charge path with `Q={25p*x}`. This requires a

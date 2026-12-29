@@ -273,7 +273,8 @@ for device in ("Q1 c a 0 m\nR2 c 0 100\n.model m npn(cje=1n cjc=.1n tf=1n)",
 
 # Unspecified initial charge and impossible ideal impulses remain invalid.
 run("R a 0 1k\n"+diode.format(rs=0).replace(".tran",".tran init=given"),error="E_IC")
-run("Bstep a 0 V={if(time>1u,-.5,0)}\n"+diode.format(rs=0),error="E_SINGULAR")
+step = run("Bstep a 0 V={if(time>1u,-.5,0)}\n"+diode.format(rs=0), error="E_SWITCH")
+assert all(term in step["error"]["message"] for term in ("Bstep", "-500 mV", "impulse")), step
 
 
 # At the first closure, 100 S times the rounding error on a 12 V rail
