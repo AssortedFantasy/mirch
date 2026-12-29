@@ -1,6 +1,8 @@
 """Optional ASAP7 check of compact charge cancellation at pulse corners."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from itertools import product
 import json
 from pathlib import Path
 import subprocess
@@ -63,13 +65,14 @@ Rout out 0 1meg
 """
 
 
-def ripple(sense):
+def ripple(sense, shunt="100u", ramp=10):
     # 11 + 00 + Cin. A tiny sensing resistor changes the conditioning
     # substantially while dropping less than a microvolt on this load.
     rail = "sensed" if sense else "vdd"
-    lines = ["Vreturn ref 0 0", *cell("28t_out"), "Vcarry c0 0 pulse(0 .7 20p 10p 10p 200p 500p)"]
+    lines = ["Vreturn ref 0 0", *cell("28t_out"),
+             f"Vcarry c0 0 pulse(0 .7 20p {ramp}p {ramp}p 200p 500p)"]
     if sense:
-        lines.append("Rfeed vdd sensed 100u")
+        lines.append(f"Rfeed vdd sensed {shunt}")
     for i in range(2):
         lines.extend([f"Va{i} a{i} 0 .7", f"Vb{i} b{i} 0 0",
                       f"Xb{i} a{i} b{i} c{i} s{i} c{i+1} {rail} ref bit", f"Cs{i} s{i} 0 1f"])
@@ -84,18 +87,52 @@ def ripple(sense):
 """
 
 
+def check_word(result):
+    # 11 + 00 + 1 = 100. The delay and charge can agree between
+    # methods even if the probes are attached to the wrong nodes.
+    if not (abs(result["initial"]) < .02 and abs(result["carry"]-.7) < .02 and
+            max(abs(result[name]) for name in ("sum0", "sum1")) < .02 and
+            25e-12 < result["edge"] < 145e-12 and result["charge"] < 0):
+        raise AssertionError(result)
+
+
+def ripple_sweep(solve, compare, jobs):
+    def check(case):
+        corner, temp, shunt, ramp = case
+        deck = ripple(True, shunt, ramp)
+        try:
+            bdf, trap = (solve(deck, method, temp, corner) for method in ("bdf", "trap"))
+            for result in (bdf, trap):
+                check_word(result)
+            compare("trap", trap, {key: bdf[key] for key in ("edge", "charge")})
+        except (AssertionError, subprocess.TimeoutExpired) as error:
+            return f"{corner} {temp} °C, Rfeed={shunt}, ramp={ramp} ps: {str(error)[:220]}"
+
+    cases = product(("tt", "ss", "ff"), (-40, 0, 25, 26, 27, 28, 85, 125),
+                    ("100u", "50m"), (10, 7.5))
+    with ThreadPoolExecutor(jobs) as pool:
+        errors = [error for error in pool.map(check, cases) if error]
+    if errors:
+        raise SystemExit(f"{len(errors)} ripple comparisons failed\n" + "\n".join(errors[:5]))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("process", type=Path, help="ASAP7 --all-corners kit with process.osdi")
     parser.add_argument("--mirch", type=Path, default=Path("out/mirch"))
+    parser.add_argument("--ripple-sweep", action="store_true",
+                        help="compare trap and BDF on 96 two-bit adder variants")
+    parser.add_argument("--jobs", type=int, default=1, help="parallel ripple comparisons")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     root = args.process.resolve()
     module = root / "process.osdi"
     if sha256(module.read_bytes()).hexdigest() != MODULE:
         raise ValueError("expected the pinned CMG 107 module")
 
-    def solve(deck, method, temp=25):
-        netlist = f'.lib "{root}/process.lib" tt\n.temp {temp}\nVdd vdd 0 .7\n' + deck + ".end\n"
+    def solve(deck, method, temp=25, corner="tt"):
+        netlist = f'.lib "{root}/process.lib" {corner}\n.temp {temp}\nVdd vdd 0 .7\n' + deck + ".end\n"
         settings = ["tran.method="+method]
         if method == "sdirk2":
             settings.append("tran.rtol=2e-6")
@@ -117,6 +154,9 @@ def main():
         for key, expected in reference.items():
             if not abs(result[key]-expected) <= budget[key]:
                 raise AssertionError((method, key, result[key], expected))
+
+    if args.ripple_sweep:
+        return ripple_sweep(solve, compare, args.jobs)
 
     comp = solve(comparator(False), "sdirk2")
     pump = solve(PUMP, "sdirk2")
@@ -186,10 +226,7 @@ def main():
     direct = solve(ripple(False), "bdf")
     sensed = solve(ripple(True), "bdf")
     for result in (direct, sensed):
-        if not (result["initial"] < .02 and result["carry"] > .68 and
-                max(abs(result[name]) for name in ("sum0", "sum1")) < .02 and
-                25e-12 < result["edge"] < 145e-12 and result["charge"] < 0):
-            raise AssertionError(result)
+        check_word(result)
     compare("bdf", sensed, {key: direct[key] for key in ("edge", "charge")})
 
     # Trap can sustain alternating supply current on a smooth charge

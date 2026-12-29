@@ -731,3 +731,31 @@ including the contribution through finite contacts.
 
 Run `python3 tests/bdf_quality/check.py out/mirch --compact` with
 BSIM4 available to check both BDF and trap.
+
+### Does the contact solve survive a different corner?
+
+On `2a717b1`, a more accurate sum of opposing currents exposed a second
+failure in the [two-bit adder](compact.py). At 27 °C the TT run reached
+30 ps, then trap exhausted the representable timesteps. BDF finished.
+Changing the temperature by a degree could change the outcome. To replay
+the 96 combinations, use the [all-corner ASAP7 kit](../linear/README.md)
+and run
+
+```sh
+MIRCH_THREADS=1 python3 tests/bdf/compact.py out/process/asap7-corners \
+  --mirch out/mirch-models --ripple-sweep --jobs 4
+```
+
+The sweep varies TT, SS and FF, eight temperatures from −40 to 125 °C,
+100 µΩ and 50 mΩ shunts, and 7.5 and 10 ps input ramps. It requires both
+methods to compute 11₂ + 00₂ + 1 = 100₂ and agree within 2 fs on the
+carry crossing and 0.5 aC on supply charge. A shared device model still
+limits this comparison.
+
+Trap failed 13 of 96 runs before `6795378`. Rounding the nearly equal
+pin and internal voltages separately perturbed the contact drop on tiny
+steps. Applying the contact equation to the same compensated increments
+as the charge equation helped, but left one failure at SS and 0 °C.
+Including the residual of the accepted contact voltage prevents that
+error from accumulating. Both methods then completed all 96 cases with
+the original absolute residual checks.
