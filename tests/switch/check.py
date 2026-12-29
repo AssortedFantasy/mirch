@@ -300,3 +300,20 @@ for deck in (doubler, doubler.replace("Cfly a b", "Cfly b a")):
     close(pump, "out", 3.897025626262333, 3e-6)
     close(pump, "fly", .5990987400939554, 3e-6)
     close(pump, "feed", read(pump, "load") + read(pump, "cap"), 2e-11)
+
+# Finite contacts and nonlinear charge. The winding current remains
+# observable even when the two junction currents are internal. Reverse
+# the supply and both diodes to exercise the opposite contact sign.
+synchronous = synchronous.replace("tt=0 cj=0 stop=3u", "tt=10n cj=100p stop=290n")
+watched = run(synchronous.replace(".end", """.measure return i(Vrail) at=288n
+.measure high i(D1) at=288n
+.measure low i(D2) at=288n"""))
+assert read(watched, "high") < 0 < read(watched, "low")
+close(watched, "return", read(watched, "high"), 2e-8)
+limited = synchronous.replace(".tran ", ".tran maxsteps=18000 ")
+reverse = (limited.replace("rail 0 12", "rail 0 -12").replace("D1 sw rail", "D1 rail sw")
+           .replace("D2 0 sw", "D2 sw 0"))
+for sign, deck in ((1, limited), (-1, reverse)):
+    unobserved = run(deck)
+    close(unobserved, "out", sign*read(watched, "out"), 2e-9)
+    close(unobserved, "ifinal", sign*read(watched, "ifinal"), 2e-7)

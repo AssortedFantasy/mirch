@@ -1,4 +1,5 @@
 #include "analysis.hpp"
+#include "junction_diode.hpp"
 #include "bias_hold.hpp"
 #include "stack_charge.hpp"
 #include "shooting.hpp"
@@ -95,6 +96,7 @@ class Integrator {
 #ifdef MIRCH_BSIM4
     Vec charge_scale;
 #endif
+    vector<std::pair<int,int>> negative_contacts;
     vector<std::pair<int,int>> contact_charges; // external pin and intrinsic node
 #ifdef MIRCH_OSDI
     vector<bool> cmg_contact_row;
@@ -194,6 +196,45 @@ class Integrator {
         }
     }
 
+    // A finite series resistance makes the current of a charged diode
+    // a stiff variable. Its private KCL is J - i + dQ/dt = 0. Test the
+    // interpolation of J independently and the displacement in coulombs.
+    // Leave sampled and sensed currents on the ordinary ampere test.
+    void prepare_junction_tests(const vector<bool>& sampled) {
+        vector<int> source(c.nodes,-1);
+        for (size_t j = 0; j < voltage_branches.size(); ++j) {
+            auto d = voltage_branches[j];
+            auto [p,n] = charge_ports[j].pin;
+            bool driver = d->kind == Kind::V && (p < 0 || n < 0) && !sampled[d->branch];
+            for (int k : {p,n}) if (k >= 0)
+                source[k] = (driver && source[k] == -1) ? d->branch : -2;
+        }
+        for (const auto& d : c.devices) {
+            if (!junction_diode(d) || !junction_storage(d) || d.branch < 0 || sampled[d.branch] ||
+                !junction_resistance(d,c.opt.temp_c + 273.15)) continue;
+            if (current_test.empty()) {
+                current_test.resize(c.size());
+                conduction.resize(c.size());
+            }
+            charge_ports.push_back({d.branch,{-1,d.physics_start}});
+            current_test[d.branch] = Both;
+            // Add the same signed KCL to a single grounded driver to
+            // eliminate i there too, regardless of junction polarity.
+            for (int side : {0,1}) {
+                int pin = d.pin[side];
+                if (pin < 0 || source[pin] < 0) continue;
+                current_test[source[pin]] = Both;
+                (side ? negative_contacts : contact_charges).emplace_back(pin,d.physics_start);
+            }
+        }
+    }
+
+    template<class... Fields>
+    void sum_contacts(Fields&... fields) const {
+        for (auto [pin,inner] : contact_charges) ((fields[pin] += fields[inner]),...);
+        for (auto [pin,inner] : negative_contacts) ((fields[pin] -= fields[inner]),...);
+    }
+
     // A large stationary Q can hide a small changing conduction load
     // under the displacement allowance. Check the conductive component
     // independently for every observed grounded source current. A
@@ -220,6 +261,17 @@ class Integrator {
             }
             current_test[i] = sampled[i] ? Both : Conduction;
         }
+        bool stored_contacts = false, current_switch = false;
+        for (const auto& d : c.devices) {
+            if (d.control >= 0) sampled[d.control] = true;
+            if (d.physics)
+                for (auto input : d.physics->current_inputs) sampled[input.second] = true;
+            stored_contacts |= junction_diode(d) && junction_storage(d);
+            // The smooth network holds W devices as fixed resistors.
+            // Only the switch controller retains their sensor indices.
+            current_switch |= d.model.relay && d.model.relay->current;
+        }
+        if (stored_contacts && !charge && !current_switch) prepare_junction_tests(sampled);
 #ifdef MIRCH_BSIM4
         auto start = contact_charges.size();
         for (const auto& d : c.devices) if (d.model.level == 54)
@@ -229,11 +281,6 @@ class Integrator {
         // continuous current transient. Keep its original interpolation
         // test when sampled or sensed. Otherwise use the charge behind
         // the contact, as for the intrinsic KCL sum below.
-        for (const auto& d : c.devices) {
-            if (d.control >= 0) sampled[d.control] = true;
-            if (d.physics)
-                for (auto input : d.physics->current_inputs) sampled[input.second] = true;
-        }
         for (const auto& d : charge_ports) if (sampled[d.branch])
             for (int pin : d.pin) if (pin >= 0) sampled[pin] = true;
         auto remove = std::remove_if(contact_charges.begin()+start, contact_charges.end(),
@@ -1103,11 +1150,7 @@ public:
                     auto& f = flow_defect;
                     rhs = accepted.f;
                     scale = sys.f;
-                    for (auto [pin,inner] : contact_charges) {
-                        rhs[pin] += rhs[inner];
-                        f[pin] += f[inner];
-                        scale[pin] += scale[inner];
-                    }
+                    sum_contacts(rhs,f,scale);
                     for (const auto& d : charge_ports) if (current_test[d.branch] != Ordinary) {
                         auto port = [&](const Vec& v) { return get(v,d.pin[0]) - get(v,d.pin[1]); };
                         int i = d.branch;
@@ -1127,10 +1170,7 @@ public:
                 // current cancels exactly, leaving the charge seen by
                 // the source. Keep both original KCLs for Newton and
                 // endpoint checks, even across a 1 mOhm contact.
-                for (auto [pin, inner] : contact_charges) {
-                    rhs[pin] += rhs[inner];
-                    scale[pin] += scale[inner];
-                }
+                sum_contacts(rhs,scale);
                 for (const auto& d : charge_ports) {
                     for (int k : d.pin) {
                         double q = std::max(std::abs(get(rhs,k)), std::abs(get(scale,k)));
