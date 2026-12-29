@@ -1,6 +1,7 @@
 """Return ratio, phase margin, ambiguous crossings and failure isolation."""
 import hashlib
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -106,8 +107,65 @@ experiment loop {
                 "path": str(module), "sha256": hashlib.sha256(module.read_bytes()).hexdigest()}
 
 
+def cross_coupled():
+    # The feedback inputs draw no current. Equal and opposite controlled
+    # output currents give Tdiff = gm (Zp + Zn), Tcommon = 0 even if Zp
+    # and Zn differ. Turn both probes around to exchange their ends.
+    probe = ("--diff-probe", "Vp,Vn")
+    fields = ("--wrt", "Rp.r", "--wrt", "Cp.c")
+    base = """Vp po pf 0
+Vn no nf 0
+Rp po 0 1k
+Rn no 0 1k
+Cp po 0 1u
+Cn no 0 1u
+Gp po 0 pf nf 1m
+Gn no 0 nf pf 1m
+.ac freq=1k
+.measure x v(po) mag
+.end
+"""
+    for rn, cn in [(1000, 1e-6), (1050, .95e-6)]:
+        deck = base.replace("Rn no 0 1k", f"Rn no 0 {rn}").replace("Cn no 0 1u", f"Cn no 0 {cn}")
+        for circuit in (deck, deck.replace("po pf", "pf po").replace("no nf", "nf no")):
+            common = run(circuit, *probe, "--common-mode")
+            assert common["phase_status"] == "unresolved" and common["gain_margin_db"] is None, common
+            assert all(z["mag"] == 0 and z["phase_deg"] is None for z in common["points"]), common
+            result = run(circuit, *probe, *fields)
+            for z in result["points"]:
+                s = 2j*math.pi*z["hz"]
+                expected = 1e-3*(1/(1e-3 + s*1e-6) + 1/(1/rn + s*cn))
+                assert abs(complex(z["real"], z["imag"]) - expected) < 1e-10*abs(expected), z
+            slopes = result["phase_margin_gradient"]
+            if rn == 1000:
+                # Both arms contribute equally. Scaling both C moves
+                # the crossing frequency but leaves its angle unchanged.
+                assert abs(result["phase_margin_deg"] - 120) < 1e-8, result
+                assert abs(slopes["Rp.r"]*1000 + 90/(math.pi*math.sqrt(3))) < 1e-8, slopes
+                assert abs(slopes["Cp.c"]*1e-6) < 1e-8, slopes
+            for field, value in (("Rp.r", 1000), ("Cp.c", 1e-6)):
+                delta = 1e-5
+                lo, hi = (run(circuit, *probe, f"{field}={value*(1+step)}")["phase_margin_deg"]
+                          for step in (-delta, delta))
+                fd = (hi-lo)/(2*delta)
+                assert abs(slopes[field]*value - fd) < 1e-6, (field, slopes, fd)
+
+    # Tiny but real common-mode transconductance must survive cancellation.
+    weak = base.replace(".ac", "Gcp po 0 pf 0 1e-18\nGcn no 0 nf 0 1e-18\n.ac")
+    for z in run(weak, *probe, "--common-mode")["points"]:
+        expected = 1e-18/(1e-3 + 2j*math.pi*z["hz"]*1e-6)
+        assert abs(complex(z["real"], z["imag"]) - expected) < 1e-8*abs(expected), z
+
+    # The same common-mode drive also admits a particular solution with
+    # an undetermined differential voltage. Reject the singular matrix.
+    singular = base.replace(" 1k", " 1").replace(" 1m", " -.5").replace("Cp po 0 1u\nCn no 0 1u\n", "")
+    failed = run(singular, *probe, "--common-mode", ok=False)
+    assert failed["error"]["code"] == "E_SINGULAR", failed
+
+
 def test():
     recording()
+    cross_coupled()
     subprocess.run([sys.executable, ROOT / "bench/stb/check.py", "--mirch", MIRCH], check=True)
     probe = ("--probe", "Vloop")
     grid = BASE.replace(".ac freq=1k", ".ac dec 10 1 1Meg")

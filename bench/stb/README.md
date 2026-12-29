@@ -118,6 +118,30 @@ and the gain margin is withheld (`phase_status` is `unresolved`).
   or unresolved slope is an error. A missing unique falling crossing leaves
   the gradient null.
 
+## A zero common-mode return
+
+In the [cross-coupled check](../../tests/stb/check.py) two equal and
+opposite transconductances sense the differential feedback voltage.
+Their inputs draw no current. With output impedances Zp and Zn the
+differential return is gm (Zp + Zn). The common-mode return is exactly
+zero even with mismatched loads. A zero has no phase or gain margin.
+
+At `f659a73` the common drive failed balance at isolated frequencies
+and the differential margin adjoint failed its backward-error check.
+In each case only the sensing terminals need to move. A roundoff
+remnant at an undriven output can have relative error one. After
+factorization succeeds but balance fails, Mirch tries putting the
+voltage drops entirely on one side of the sources. The candidate must
+satisfy every original stamp row exactly, including the transpose for
+an adjoint. A pair of 10⁻¹⁸ S common-mode paths tests that a small
+nonzero return survives. Singular loops still fail.
+
+With gm = 1 mS and identical 1 kΩ ∥ 1 µF loads, unity occurs at
+275.66445 Hz and the phase margin is 120°. Varying one resistor gives
+−0.01653987°/Ω. The first derivative with respect to one capacitor
+vanishes by symmetry. The check also compares both derivatives to
+central differences after changing the second load to 1.05 kΩ ∥ 0.95 µF.
+
 ## Reproduce the evidence
 
 From base `47fcc29` with STB changes, the offline check compares all complex

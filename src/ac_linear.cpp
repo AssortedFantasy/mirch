@@ -2,6 +2,7 @@
 #include "ac_ports.hpp"
 #include "nodal_linear.hpp"
 #include "node_groups.hpp"
+#include "wide_float.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -371,6 +372,37 @@ int defect(const Circuit& c, const Entries& matrix, const Vec& x, const Vec& tai
     return bad;
 }
 
+// In a differential circuit the entire response to a series injection
+// can sit on the sensing terminals. The same is true of branch seeds in
+// the transpose. A roundoff remnant elsewhere can have unit relative
+// error even after refinement. Try lifting the drive onto one end of
+// each voltage source. A single noncancelling stamp rejects the lift.
+bool exact_source_response(const Circuit& c, const Entries& matrix, const Vec& drive, Vec& x) {
+    if (drive.size() < 2*static_cast<size_t>(c.size()) ||
+        std::any_of(drive.begin(),drive.begin()+2*c.nodes,[](double b) { return b != 0; })) return false;
+    for (int end : {1,0}) {
+        Vec trial(drive.size());
+        for (const auto& d : c.devices) if (d.kind == Kind::V && d.branch >= 0 && d.pin[end] >= 0) {
+            for (int k : {0,1}) {
+                double b = drive[2*d.branch+k];
+                if (b) trial[2*d.pin[end]+k] = end ? -b : b;
+            }
+        }
+        vector<detail::Expansion> sums(drive.size());
+        for (size_t r=0; r<drive.size(); ++r) if (drive[r]) sums[r].add(-drive[r]);
+        bool valid = true;
+        for (auto [r,j,g] : matrix) if (g && trial[j] && !sums[r].product(g,trial[j])) {
+            valid = false;
+            break;
+        }
+        if (valid && std::all_of(sums.begin(),sums.end(),[](const auto& s) { return s.value() == 0; })) {
+            x.swap(trial);
+            return true;
+        }
+    }
+    return false;
+}
+
 template<int parts>
 Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec& x, Stats& stats,
                     const Vec& drive, const vector<int>& group, bool reuse = false, bool refine = false,
@@ -464,6 +496,10 @@ Vec AcDrives::solve(Vec& x, Stats& stats, bool refine, const AcProjection& proje
     try {
         tail = solve(reuse);
     } catch (const Error& e) {
+        // A verified particular solution cannot establish uniqueness.
+        // Require a successful factorization, even for an exact null.
+        if (!dc && (e.code == "E_BACKWARD" || e.code == "E_RESIDUAL") &&
+            exact_source_response(circuit,matrix,drive,x)) return {};
         // A coupling capacitor can mask a much smaller shunt. At DC,
         // two stiff contacts may instead be separated by a weak bridge.
         // Retain the new coordinates with their matching factor.
