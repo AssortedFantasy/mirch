@@ -142,6 +142,29 @@ Vsense b 0 0
     check(data, "end", 0)
 
 
+def dc_contact():
+    # The lossless line carries the same current as the 10 uOhm contact.
+    # The refined node vector cannot be used to read the line branch.
+    deck = """Vin in 0 1
+R1 in p 10u
+T1 p 0 out 0 z0=50 td=1n
+R2 out 0 10k
+.measure draw i(Vin)
+.measure delta v(in,p)
+.measure level v(out)
+"""
+    def verify(point, supply):
+        current = supply / (1e4 + 1e-5)
+        check(point, "draw", -current, 1e-15)
+        check(point, "delta", current * 1e-5, 1e-19)
+        check(point, "level", current * 1e4)
+
+    verify(run(deck + ".op\n"), 1)
+    points = run(deck + ".dc Vin 0 1 .5\n")["sweep"]["points"]
+    for point, supply in zip(points, (0, .5, 1), strict=True):
+        verify(point, supply)
+
+
 def biased_coil():
     # The DC line is a short. At 50 mV across 50 ohms I = Isat, so
     # the incremental inductance is L0 / cosh(1)^2. Exercise the AC path
@@ -591,6 +614,7 @@ if __name__ == "__main__":
     try:
         reflections()
         topology()
+        dc_contact()
         biased_coil()
         storage()
         charged_clamp()

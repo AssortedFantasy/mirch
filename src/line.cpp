@@ -16,8 +16,9 @@ namespace mirch {
 Circuit dc_network(const Circuit& c) {
     // At DC both port voltages agree and the two port currents sum to
     // zero. A unity-gain E row imposes the voltage constraint while its
-    // branch unknown holds the near current. An internal G stamp reading
-    // that *branch* column injects the same current into the far port.
+    // branch unknown holds the near current. Inject its negative at the
+    // far port with F. A G would address a voltage, and the refined DC
+    // voltage vector has no element for a branch current.
     if (!c.cascades.empty())
         throw Error("E_LINE", "Distributed cascades require AC analysis.");
     Circuit dc = c;
@@ -28,13 +29,14 @@ Circuit dc_network(const Circuit& c) {
         e.value = 1;
         e.branch = dc.size();
         dc.names.push_back("i(" + e.name + ")");
-        Device g;
-        g.kind = Kind::G;
-        g.value = -1;
-        g.pin = {e.pin[2],e.pin[3],e.branch,-1};
-        g.name = e.name;
-        g.origin = e.origin;
-        dc.devices.push_back(std::move(g));
+        Device far;
+        far.kind = Kind::F;
+        far.value = -1;
+        far.pin = {e.pin[2],e.pin[3],-1,-1};
+        far.control = e.branch;
+        far.name = e.name;
+        far.origin = e.origin;
+        dc.devices.push_back(std::move(far));
     }
     return dc;
 }

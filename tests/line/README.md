@@ -17,9 +17,10 @@ Rl b 0 100
 ```
 
 Expect 2/3 V, 1.55 ns and −1/150 A. Use `T1.z0=75` or `T1.td=830p` for a
-scripted edit. Operating point, [AC](../ac/README.md),
+scripted edit. Operating point, [DC sweeps](../../docs/native.md#dc-source-sweeps), [AC](../ac/README.md),
 [harmonic balance](../rf/README.md#does-a-local-spur-cancel-at-the-supply)
 and transient `init=op` are supported. A nonzero bias initializes the entire line at DC.
+At DC the port voltages agree and the currents into the two ports sum to zero.
 The ideal model has neither dispersion nor attenuation in transit. Resolve
 frequency-dependent losses separately. Explicit line initial conditions
 and direct `i(T1)` probes are unsupported.

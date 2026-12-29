@@ -4,9 +4,9 @@
 #include "analysis.hpp"
 #include "ac_ports.hpp"
 #include "stability.hpp"
-#include "meter.hpp"
 #include "storage.hpp"
 #include "dc.hpp"
+#include "dc_sweep.hpp"
 #include <algorithm>
 #include "race.hpp"
 #include "line_periodic.hpp"
@@ -103,13 +103,8 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
         return result;
     }
     const bool delayed = has_line(c);
-    if (c.opt.analysis == Analysis::Op) {
-        stats.method = "op";
-        if (!delayed) return measure_op(c,stats);
-        Meter meter(c);
-        meter.sample(0, line_op(c, stats));
-        return meter.finish();
-    }
+    if (c.opt.analysis == Analysis::Op)
+        return delayed ? measure_op(dc_network(c),stats) : measure_op(c,stats);
 
     // An all-node trace needs the actual returning wave even when
     // none of the requested measurements depend on its source port.
