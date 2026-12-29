@@ -635,6 +635,7 @@ class BDF {
                 converged &= std::abs(v-limit[i]) <= budget;
                 limit[i]=v;
             }
+            conflict=-1;
             if (converged && rate) {
                 // The projection keeps storage voltages fixed. Refine
                 // until omitting their extrapolated motion costs at most
@@ -673,7 +674,6 @@ class BDF {
                     delta[i]+=v*candidate[j];
                     norm[i]+=std::abs(v*candidate[j]);
                 }
-                conflict=-1;
                 for (int i=0; i<c.size(); ++i) {
                     if (!(std::abs(delta[i])<=64*eps*norm[i])) {
                         conflict=i;
@@ -688,7 +688,8 @@ class BDF {
             prior=rhs;
         }
         if (conflict>=0)
-            throw Error("E_STEP",method_label()+" algebraic projection would change storage at "+c.names[conflict]);
+            throw Error("E_STEP",method_label()+" algebraic projection would change storage at "+
+                        c.names[conflict]+" (t="+number(t)+" s).");
         throw Error("E_STEP",method_label()+" could not resolve the algebraic jump at "+number(t)+" s.");
     }
 

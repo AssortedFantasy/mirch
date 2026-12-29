@@ -207,6 +207,7 @@ COMPONENTS = {
     "extraction": "extracted",
     "fault fault_bridge fault_net fault_wire": "fault",
     "feedback_graph": "transient_feedback bdf bdf_quality transient",
+    "bsim_stall contact_scale": "bdf bdf_quality transient model_library mi_device",
     "feed feed_internal feed_replay feed_sweep feed_tape": "feed bench/cell gradients/digital",
     "initial_tangent": "gradients/analog transient",
     "input_files prepared": "session record sections decision",

@@ -736,7 +736,7 @@ the eight-fin one on qb is off. At `f2f8c27` the FF solve stalled at a
 and the source ramps also fail, retry the [moving anchor](#following-a-fold)
 from the **last converged shunted point**. This includes a failed reduction
 to zero. The same 128-trial bound and unshunted acceptance tests apply.
-At 27 °C this takes 5,405 Newton iterations including failed starts.
+At 27 °C this takes about 5,400 Newton iterations including failed starts.
 The result is q = 62.44 nV, qb = 0.94999772 V with 0.468 nA drawn from
 the high rail. Clamping q 100 µV above and below its solution reverses
 the clamp current with qb fixed.
