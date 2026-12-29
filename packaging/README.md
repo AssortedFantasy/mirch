@@ -6,8 +6,16 @@ netlist, compare parameter changes and differentiate measurements from Python.
 ```sh
 python -m pip install mirch
 mirch --version
-mirch run circuit.cir
+mirch run - <<'EOF'
+V1 in 0 1
+R1 in out 1k
+R2 out 0 2k
+.op
+.measure v v(out)
+EOF
 ```
+
+Expect 666.67 mV. Change R1 to 2k and the output falls to 500 mV.
 
 Or run `uvx mirch run circuit.cir` directly. With the GitHub archive, extract
 the entire directory and run `bin/mirch run examples/mirror.cir` inside it.

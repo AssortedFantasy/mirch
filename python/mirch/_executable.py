@@ -2,6 +2,8 @@
 from os import X_OK, access, environ, get_exec_path
 from pathlib import Path
 
+BUNDLED_ENGINE = Path(__file__).resolve().parent / "_runtime/bin/mirch"
+
 
 def _engine(path: Path) -> bool:
     if not path.is_file() or not access(path, X_OK):
@@ -30,9 +32,8 @@ def find_mirch(mirch: str | Path | None = None) -> Path:
 
     # Never look next to a deck or in an arbitrary working directory.
     package = Path(__file__).resolve().parent
-    bundled = package / "_runtime/bin/mirch"
-    if _engine(bundled):
-        return bundled
+    if _engine(BUNDLED_ENGINE):
+        return BUNDLED_ENGINE
     local = package.parents[1] / "out/mirch"
     if package.parent.name == "python" and _engine(local):
         return local

@@ -3,7 +3,7 @@
 import os
 import sys
 
-from ._executable import find_mirch
+from ._executable import BUNDLED_ENGINE, find_mirch
 
 
 def main() -> int:
@@ -14,6 +14,11 @@ def main() -> int:
         if os.path.isfile(sys.argv[0]) and os.path.samefile(engine, sys.argv[0]):
             raise FileNotFoundError("Set MIRCH_BIN to the separately built out/mirch executable.")
         # Keep the simulator's stdin, output, signals and exit status intact.
+        if engine == BUNDLED_ENGINE:
+            # Keep help examples pasteable and prefer this environment's
+            # python3 for helpers even if the venv was never activated.
+            os.environ["PATH"] = os.pathsep.join([os.path.dirname(sys.executable), *os.get_exec_path()])
+            os.execv(engine, ["mirch", *sys.argv[1:]])
         os.execv(engine, [str(engine), *sys.argv[1:]])
     except OSError as exc:
         print(f"mirch: {exc}", file=sys.stderr)

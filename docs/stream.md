@@ -206,8 +206,11 @@ missing events, rejected requests, failed solves and requirement verdicts
 separate. It can also consume a resumed study.
 
 The [Python client](../python/mirch/__init__.py) uses the standard library
-on Linux with Python 3.10+. Build the simulator as usual. From the root
-of the checkout, set two paths. You can now work from another directory.
+with Python 3.10+. Install `python -m pip install mirch` in a virtual
+environment for the [packaged solver](../README.md#install). The examples
+below use files from the repository. Set `MIRCH_ROOT` to its absolute path.
+
+To use a local source build instead, run these commands from the checkout.
 
 ```sh
 make -s -j4
@@ -225,7 +228,7 @@ mirch --version
 mirch run examples/cell/chain.cir
 ```
 
-The command launches the separately built simulator. An editable install
+An editable install
 finds `out/mirch` in the checkout. For `python3 -m pip install .` or to
 pin another build, set `export MIRCH_BIN="$MIRCH_ROOT/out/mirch"`.
 For short repeated runs, use a stream to pay Python startup only once
@@ -235,7 +238,8 @@ The command, `mirch.find_mirch()` and `study()` try the following in order.
 
 1. An explicit `mirch=path` or the `MIRCH_BIN` environment variable. A bad
    path raises an error so the wrong build cannot silently take its place.
-2. `out/mirch` in the checkout containing the Python package.
+2. The bundled wheel executable, `out/mirch` in a source checkout or
+   `bin/mirch` in an extracted release with its `python/` on `PYTHONPATH`.
 3. `mirch` on your `PATH`, skipping Python launchers from this package.
 
 Use trusted paths. The client does not search the deck's directory.

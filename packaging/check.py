@@ -31,8 +31,11 @@ def check(work):
     run(sys.executable, "-m", "venv", "pip-env")
     python = work / "pip-env/bin/python"
     run(python, "-m", "pip", "install", "--no-index", wheel)
+    cli = python.with_name("mirch")
+    assert "_runtime" not in run(cli, "--help")
+    run(cli, "pdk", "list", PATH=str(work))
     digests = set()
-    for command in ((kit / "bin/mirch",), (python.with_name("mirch"),),
+    for command in ((kit / "bin/mirch",), (cli,),
                     ("uvx", "--offline", "--no-index", "--find-links", DIST, "mirch")):
         info = json.loads(run(*command, "--version", "--json"))
         assert info["version"] == VERSION and info["models"]["bsim4"] and info["models"]["osdi"], info

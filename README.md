@@ -12,6 +12,27 @@ Mirch is an experimental circuit and DAE simulator written from scratch in C++20
 
 Bring a [local process library](docs/pdk.md) or [reuse named model cards](docs/language.md#reuse-model-cards) from a file that also contains subcircuits. The checked reader keeps each wrapper’s definitions private. Add `strict` to require a model-only file.
 
+## Install
+
+Run a voltage divider straight from the terminal. Expect 666.67 mV.
+
+```sh
+uvx mirch run - <<'EOF'
+V1 in 0 1
+R1 in out 1k
+R2 out 0 2k
+.op
+.measure v v(out)
+EOF
+```
+
+For the CLI and Python API, run `python -m pip install mirch` in a Python
+3.10+ environment. Use `mirch` wherever the examples say `out/mirch`.
+The [wheels](https://pypi.org/project/mirch/) and [standalone archives](https://github.com/AssortedFantasy/mirch/releases/latest)
+include BSIM4 on Linux (glibc 2.28+, x86-64 and ARM64) and Apple Silicon
+(macOS 15+). Linux uses OpenSSL 3 for hashes. Bring your own [PDKs](docs/pdk.md)
+and [OSDI modules](docs/models.md).
+
 ## Build and run
 
 The main build uses Linux on x86-64 or ARM64, GNU Make, a C++20 compiler, and Python 3.10+ for test and comparison scripts (`build-essential`, `python3`, and `git` on Ubuntu 24.04).
