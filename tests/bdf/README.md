@@ -587,12 +587,34 @@ radian per step during the hold. The order then grows with new history.
 A source corner clears the estimate. Neither rejected trials nor dense
 samples advance this test.
 
-For the switched converters above, once five history points are
-available the trigger is 0.2 radian per step. Resolved BDF5 steps
-have a leading damping term on an imaginary pole, while BDF3 and
-BDF4 can amplify it. Forcing order two on each cycle of a fast
-junction resonance can dominate a switching period. Startup, the
-hold interval and the free LC tank retain the stricter guard.
+For the switched converters above, use a corrected fifth-order formula
+on a full stencil. The winding trigger is 0.25 radian per step (about
+25 steps per period) once five history points are available. Startup,
+the hold interval and the free LC tank retain the stricter guard.
+
+On a uniform grid BDF5 damps a resolved imaginary pole by about
+`(w h)^6 / 6` per step. Blend the derivative with the sixth divided
+difference to remove at most 7/8 of this leading damping term. On the
+actual grid let `s = (t_new − t_oldest) / h` for six past points.
+The derivative difference `D6 − D5 = (Q_new − Q_pred) / (s h)`
+uses the same degree-five extrapolation as the error test. Add
+`(7/8) min(1,s/6) clamp(2(s−5),0,1)` times this difference to D5.
+This keeps the method fifth order. Newton uses the corresponding
+implicit weight for every storage term, including mutual flux.
+
+The taper matters on growing grids. For example, at a repeated growth
+ratio of 1.08, applying the uniform-grid correction coefficient to
+`y' = 0` produces a parasitic root of modulus 1.056. Here `s < 5`,
+so the method reverts to BDF5 (0.884). This check does not establish
+stability on arbitrary grids. Keep the original BDF5 state error factor
+and all projected charge checks. The PI controller targets one sixth
+of the local allowance on these corrected steps. More aggressive targets
+saved further steps but hurt winding-current accuracy.
+
+An [analytic switched pair](../bdf_quality/check.py) with opposing
+winding directions checks both signed currents and voltage after
+10.125 cycles. See the [half-bridge comparison](../seams/README.md)
+for a nonlinear example with a conducting rectifier.
 
 This is a local heuristic. Several superposed modes can mask each other,
 a driven voltage can resemble ringing, and an active oscillator may have

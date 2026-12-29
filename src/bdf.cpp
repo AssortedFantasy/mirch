@@ -67,13 +67,13 @@ struct Point {
 // D is the derivative of the degree-k interpolant. P extrapolates k+1
 // already accepted points. Use differences to suppress DC cancellation.
 struct Formula {
-    int k;
+    int k, terms; // interpolation order and derivative history length
     double h, alpha = 0, local;
     double r[6]{}, d[6]{}, pred[6]{};
 
     bool trapezoid;
 
-    Formula(double end, const std::deque<Point>& past, bool trap)
+    Formula(double end, const std::deque<Point>& past, bool trap, bool converter)
         : trapezoid(trap && past.size()>1) {
         h = end - past[0].t;
         k = std::max(1,int(past.size())-1);
@@ -103,6 +103,22 @@ struct Formula {
             pred[i] = 1;
             for (int j=0; j<int(past.size()); ++j) if (i!=j)
                 pred[i] *= r[j]/(r[j]-r[i]);
+        }
+        terms = k;
+        if (converter && k==5) {
+            // Blend BDF5 with its next divided difference on the same
+            // history. For smooth ringing, BDF5 damps the amplitude by
+            // (w*h)^6/6 per uniform step. Cancel at most 7/8 of that
+            // leading term, retaining damping and the original defect
+            // budget. On variable grids D6-D5 = (Q-Qpred)/(h*r[5]).
+            // Fade it as step growth crowds the old stencil. For
+            // sustained h_n/h_(n-1) >= 1.08 the span falls below
+            // 5 h and even y'=0 can amplify parasitic modes without
+            // this fade. Keep the uncorrected BDF5 error estimate.
+            double extra = .875*std::clamp(2*(r[5]-5.),0.,1.)/std::max(r[5],6.);
+            alpha += extra/h;
+            for (int j=1; j<=k; ++j) d[j] -= extra*pred[j];
+            ++terms;
         }
     }
 
@@ -406,10 +422,10 @@ struct Ringing {
         // release threshold prevents BDF2's shorter steps from immediately
         // undoing the change. Tiny phase advances are well resolved.
         // For a forced, dissipative converter, allow resolved BDF5
-        // oscillations. Its leading local log-amplitude defect is
-        // -(w*h)^6/6 on an imaginary pole. BDF3/4 can instead amplify
+        // oscillations. The leading damping term is retained and
+        // reduced by the extra divided difference. BDF3/4 can amplify
         // the pole, so keep the conservative threshold during startup.
-        double trigger = converter && points.size()>=6 ? .2 : .04;
+        double trigger = converter && points.size()>=6 ? .25 : .04;
         if (w*h > (t<until ? .001 : trigger) && std::abs(w-previous) < .15*w)
             until=t+std::numbers::pi/w;
         previous=w;
@@ -927,7 +943,7 @@ class BDF {
                 double dq = (past[j].q[i]-a.q[i])-correction;
                 e += f.pred[j]*dx;
                 p += f.pred[j]*dq;
-                if (!f.trapezoid && j < f.k) {
+                if (!f.trapezoid && j < f.terms) {
                     q += f.d[j]*dq;
                     v += f.d[j]*dx;
                 }
@@ -950,7 +966,7 @@ class BDF {
         bool average = false;
         double update=infinity, prior_update=infinity, prior_residual=infinity, gain=1;
         if (!f.trapezoid) for (auto d : coils)
-            for (int j=1; j<f.k; ++j)
+            for (int j=1; j<f.terms; ++j)
                 history[d->branch] += f.d[j]*flux_change(*d,j)/f.h;
         int failing = 0;
         double residual = 0;
@@ -1407,7 +1423,7 @@ class BDF {
         const auto& a=past.front();
         if (!prescribed_rate.empty()) {
             for (auto& value : values) prescribed_current(value);
-        } else for (int j=0; j<(f.trapezoid ? 1 : f.k); ++j) {
+        } else for (int j=0; j<(f.trapezoid ? 1 : f.terms); ++j) {
             const auto& v=j ? past[j].x : x;
             const auto& low=j ? past[j].tail : tail;
             for (int k=0; k<c.size(); ++k)
@@ -1630,7 +1646,7 @@ public:
                     trial_residual=0;
                 }
             }
-            Formula f(end,past,trap && !restart_trap);
+            Formula f(end,past,trap && !restart_trap,converter);
             try {
                 if (!holding && !subcycled) solve(end,f,!retries);
             } catch (const Error& e) {
@@ -1725,8 +1741,11 @@ public:
                     // compact ramps the projected charge usually sets
                     // the step size. Aim for half its allowance with
                     // a stronger response when the error rises.
-                    double pi = compact && f.k==5 ?
-                        std::pow(2*error,-.9/6)*std::pow(2*prior,.4/6) :
+                    // For corrected converter steps aim at one sixth
+                    // to limit retries as ringing crosses zero.
+                    double scale = converter ? 6 : 2;
+                    double pi = (compact || converter) && f.k==5 ?
+                        std::pow(scale*error,-.9/6)*std::pow(scale*prior,.4/6) :
                         .9*std::pow(error,-.7/(f.k+1))*std::pow(prior,.4/(f.k+1));
                     factor=std::clamp(pi,.2,1.35);
                 }

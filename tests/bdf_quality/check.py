@@ -206,6 +206,47 @@ C2 b 0 100p ic={sign*.97}
             check(row, "late", 19.25*math.tau*2e-9, 5e-12, "s")
 
 
+def switched_windings(binary):
+    # The two equal but oppositely wound arms see the leakage inductance
+    # L*(1-k). Both draw current through the switch's Thevenin resistance.
+    # After ten cycles the capacitor voltage and winding current together
+    # expose phase error and excess damping. The rail diode stays reverse
+    # biased throughout, so this converter has an analytic RLC response.
+    for k in (0, .98, .999):
+        r = 1/(1/.025+1/1000)
+        initial = 1000/(1000+1e10)
+        u = r/.025
+        inductance = 1e-6*(1-k)
+        a = r/inductance
+        w = math.sqrt(1/(inductance*1e-9)-a*a)
+        theta = math.tau*10.125
+        t = theta/w
+        end = 1.5e-9+t
+        row = solve(binary, f"""Vrail rail 0 1
+Vclk clk 0 pwl(0 0 1n 0 2n 1)
+S1 rail src clk 0 sw1
+.model sw1 sw vt=.5 vh=0 ron=.025 roff=1e10
+R1 src 0 1k
+L1 src cap 1u
+L2 cap2 src 1u
+C2 cap2 0 1n
+K1 L1 L2 {k}
+D1 0 rail d
+.model d d is=1p rs=.1 cjo=20p
+C1 cap 0 1n
+.tran to={end} maxstep=5n
+.measure vc v(cap) at={end}
+.measure primary i(L1) at={end}
+.measure secondary i(L2) at={end}
+""")
+        gain = (u-initial)*math.exp(-a*t)
+        v = u-gain*(math.cos(theta)+a/w*math.sin(theta))
+        i = gain*math.sin(theta)/(inductance*w)
+        check(row, "vc", v, 50e-6, "V")
+        check(row, "primary", i, 12e-6, "A")
+        check(row, "secondary", -i, 12e-6, "A")
+
+
 def transformer(binary):
     # With a shorted primary, flux conservation gives Isense = 2 k Is
     # and Leff = Ls (1-k²). The nonlinear capacitor stores ∫v C(v) dv,
@@ -579,6 +620,7 @@ if __name__ == "__main__":
     trap_latch(args.binary)
     winding(args.binary)
     coupled(args.binary)
+    switched_windings(args.binary)
     transformer(args.binary)
     quadrature(args.binary)
     for method in ("bdf", "trap"):
