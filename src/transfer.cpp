@@ -1,4 +1,5 @@
 #include "ac_null.hpp"
+#include "dc.hpp"
 #include "stamp.hpp"
 #include "switches.hpp"
 #include "wide_float.hpp"
@@ -196,6 +197,7 @@ Results at_bias(const Circuit& c, const Vec& x, const DCNodes& wide, Stats& stat
 } // namespace
 
 Results transfer(const Circuit& c, Stats& stats) {
+    if (auto bias = behavior_bias(c)) return transfer(*bias,stats);
     DCNodes wide;
     if (has_switches(c)) {
         Switches switches(c);

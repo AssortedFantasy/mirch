@@ -1825,6 +1825,8 @@ bool loaded_stack(const Problem& p, Vec& x, Stats& stats) {
     return true;
 }
 
+} // namespace
+
 // DC uses the prescribed initial value of an integrator and zero
 // derivative of a stationary input. Use a separate compiled equation so
 // the transient and AC plans always see the actual storage derivatives.
@@ -1847,6 +1849,7 @@ std::unique_ptr<Circuit> behavior_bias(const Circuit& c) {
     return bias;
 }
 
+namespace {
 Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = nullptr,
           DCNodes* refined = nullptr, const Vec* rates = nullptr, bool measured = false,
           DCWorkspace* workspace = nullptr, bool startup = false,

@@ -683,6 +683,14 @@ struct AcSensitivityCache {
         if (!design.lines) {
             if (design.biased) {
                 x_dc = op_refined(c, forward_stats, wide);
+                if (auto bias = behavior_bias(c)) {
+                    if (wide.v.empty()) stamp(*bias,x_dc,0,dc_sys_owned);
+                    else {
+                        Vec currents;
+                        stamp_refined(*bias,x_dc,wide,dc_sys_owned,currents);
+                    }
+                    use_dc_sys_owned = true;
+                }
                 if (wide.v.empty()) {
                     stamp(c, x_dc, 0.0, ac_sys);
                 } else {
@@ -713,7 +721,8 @@ struct AcSensitivityCache {
                     dc_net.devices.push_back(std::move(g));
                 }
                 Vec x_dc_full = op(dc_net, forward_stats);
-                stamp(dc_net, x_dc_full, 0.0, dc_sys_owned);
+                auto bias = behavior_bias(dc_net);
+                stamp(bias ? *bias : dc_net, x_dc_full, 0.0, dc_sys_owned);
                 use_dc_sys_owned = true;
                 dc_unknowns = dc_net.size();
                 x_dc.assign(x_dc_full.begin(), x_dc_full.begin() + c.size());

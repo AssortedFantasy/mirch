@@ -618,3 +618,32 @@ Rmeter meter 0 1k
 """)
 assert abs(rates["dose"] - 1e-9*(.4+.8*math.tanh(2))) < 1e-15, rates
 assert abs(rates["neg"] + math.pi*.4) < 1e-6, rates
+
+# Account for explicit clock motion in the hidden integrand's chord.
+# The ramp lasts 1 us. Its area is .5, then it holds high for .25 us.
+check(solve("""B out 0 v={idt(limit(1Meg*(time-.5u),0,1)*1Meg)}
+.tran to=1.75u maxstep=5n
+.measure area v(out) at=1.75u
+"""), area=.75)
+
+# Holding the integrator at its IC is a different equation from
+# setting its derivative to zero. Check both DC and the first pullback.
+div = """Vi i 0 1 ac 1
+R1 i n 1k
+R2 n 0 1k
+B1 a 0 v={idt(v(i)-v(n),2)+v(n)}
+R3 a 0 1k
+"""
+check(solve(div + ".tf v(a) Vi"), gain=.5, rin=2000, rout=0)
+device = subprocess.run([sys.argv[1], "bias", "-", "--json"], capture_output=True,
+                        input=div + ".op", text=True, check=True)
+terminals = json.loads(device.stdout)["devices"]["B1"]["terminals"]
+assert terminals["p"]["v"] == 2.5 and "state0" not in terminals
+for analysis, slope in [
+        (".op\n.measure y v(a)", -.00025),
+        (".tran to=2 maxstep=.02\n.measure y v(a) at=2", .00025),
+        (".ac freq=1\n.measure y v(a) imag", -.00025/(2*math.pi))]:
+    jac = subprocess.run([sys.argv[1], "sensitivity", "--json", "--wrt", "R1.r", "-"],
+                         capture_output=True, input=div + analysis, text=True, check=True)
+    actual = json.loads(jac.stdout)["results"]["y"]["derivatives"]["R1.r"]
+    assert math.isclose(actual, slope, rel_tol=1e-10), (analysis, actual, slope)

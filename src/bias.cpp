@@ -63,7 +63,7 @@ Layout layout(const Device& d) {
         if (d.physics->behavior) {
             Layout result{d.branch >= 0 ? "behavior_v" : "behavior_i", {}};
             for (const auto& pin : law.ports)
-                if (!pin.is_branch) result.pins.push_back(pin.name);
+                if (!pin.is_branch && !pin.is_internal) result.pins.push_back(pin.name);
             return result;
         }
         if (&law == &jfet_model()) return {d.physics->params[0] > 0 ? "njf" : "pjf",{"d","g","s"}};

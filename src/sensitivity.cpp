@@ -1,5 +1,6 @@
 #include "probe.hpp"
 #include "dc_output.hpp"
+#include "dc.hpp"
 #include "sensitivity.hpp"
 #include "analysis.hpp"
 #include "linear.hpp"
@@ -427,8 +428,18 @@ class Reverse {
         // Re-evaluate the two physical stage states once per block of
         // observations. Retain duplicate entries and hidden node equations.
         if (!initial || design.experiment.moving_initial()) plan.evaluate(x,t,sys);
+        // Pull the very first state back through the startup constraints.
+        // The first step still uses the true charge Jacobian at that state.
+        System startup;
+        const auto* df = initial ? &initial->jacobian : &sys.df;
+        if (!alpha && !initial) {
+            if (auto bias = behavior_bias(c)) {
+                stamp(*bias,x,0,startup);
+                df = &startup.df;
+            }
+        }
         jac.clear();
-        for (auto e : initial ? initial->jacobian : sys.df)
+        for (auto e : *df)
             jac.push_back({e.col,e.row,e.value});
         if (alpha)
             for (auto e : sys.dq) jac.push_back({e.col,e.row,alpha*e.value});

@@ -146,8 +146,8 @@ class Integrator {
     vector<double> extra_breaks;
     vector<const Device*> storage_sources;
     const vector<BehaviorRate>& rates;
-    vector<const Device*> clock_currents;
-    Vec clock_values, clock_distances;
+    vector<const Device*> clock_laws;
+    Vec clock_values, clock_start, clock_distances;
     Vec observed_first, observed_last;
     double motion_step = infinity;
     sine::Steps sine_steps;
@@ -954,7 +954,7 @@ public:
             if (d.source.wave == Wave::Sin)
                 sine_steps.add(d.source,driven_storage(d) ? .03125 : .0625);
             if (d.physics && d.physics->reads_time) {
-                if (d.branch < 0) clock_currents.push_back(&d);
+                if (d.branch < 0 || d.physics_count) clock_laws.push_back(&d);
                 // The time-dependent stamp path evaluates both SDIRK
                 // stages at their own clock, including Newton retries.
                 time_varying_charge = nonlinear = true;
@@ -1487,18 +1487,28 @@ public:
                 // place of F(x1,t1), and conversely for the final one.
                 for (const auto& r : rates)
                     rhs[r.row] -= r.at(end) - r.at(t,true);
-                for (auto d : clock_currents) {
+                for (auto d : clock_laws) {
                     const auto& data = *d->physics;
                     auto law = data.model->build.target<BehaviorLaw>();
                     auto value = [&](double now) {
                         return law->sample(data,sptr == &accepted ? state : x,nullptr,
                                            now,clock_values,clock_distances);
                     };
-                    double explicit_change = value(end) - value(t);
+                    double start = value(t);
+                    if (!law->states.empty()) clock_start.swap(clock_values);
+                    double explicit_change = value(end) - start;
                     if (!std::isfinite(explicit_change))
                         throw Error("E_DEVICE",d->name + " nonfinite clock chord.");
-                    if (d->pin[0] >= 0) rhs[d->pin[0]] += explicit_change;
-                    if (d->pin[1] >= 0) rhs[d->pin[1]] -= explicit_change;
+                    if (d->branch < 0) {
+                        if (d->pin[0] >= 0) rhs[d->pin[0]] += explicit_change;
+                        if (d->pin[1] >= 0) rhs[d->pin[1]] -= explicit_change;
+                    }
+                    // An integral stamps -input in its own private row.
+                    for (size_t i=0; i<law->states.size(); ++i) {
+                        auto& s = law->states[i];
+                        if (!s.differentiate)
+                            rhs[d->physics_start+i] -= clock_values[s.input] - clock_start[s.input];
+                    }
                 }
                 for_each_df(*sptr, [&](int r, int col, double val) {
                     if (r >= c.nodes) return;
