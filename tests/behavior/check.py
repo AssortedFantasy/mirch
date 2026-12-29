@@ -727,6 +727,37 @@ for current in ("25p*ddt(v(out))", "-ddt(v(0,out))*25p"):
     assert abs(trace["low"]-.2) < 1e-6, trace
     assert abs(trace["edge"]-reference["edge"]) < 5e-11, (trace,reference)
 
+# Initial voltage belongs to the surrounding circuit. For a 1 V/µs ramp
+# through 1 kΩ, the response above the initial volt is t-τ*(1-exp(-t/τ))
+# with t and τ in microseconds. Only the explicit C2 has an initial charge.
+initial_rate = """V1 in 0 pwl(0 1 1u 2)
+R1 in out 1k
+Bd out 0 I={1n*ddt(v(out))}
+.tran to=1u init=given maxstep=10n
+.measure start v(out) at=0
+.measure end v(out) at=1u
+"""
+parallel = initial_rate.replace("Bd out 0 I={1n*ddt(v(out))}", """.subckt rate p
+Bd p 0 I={1n*ddt(v(p))}
+.ends
+X1 out rate
+C2 out 0 1n ic=1""")
+for deck, tau in ((initial_rate, 1), (parallel, 2)):
+    trace = solve(deck)
+    assert abs(trace["start"]-1) < 1e-11, trace
+    assert abs(trace["end"]-(2-tau*(1-math.exp(-1/tau)))) < 2e-6, trace
+
+gain = """.param k=1n
+V1 out 0 pwl(0 1 1u 2)
+Bd out 0 I={k*ddt(v(out))}
+.tran to=1u maxstep=10n
+.measure draw i(Bd) at=500n
+.measure charge i(Bd) integral
+.measure supply i(V1) integral
+"""
+check(solve(gain, "k=2n"), draw=.002, charge=2e-9, supply=-2e-9)
+solve(gain, "Bd.ic=2", error="E_OVERRIDE")
+
 # Account for explicit clock motion in the hidden integrand's chord.
 # The ramp lasts 1 us. Its area is .5, then it holds high for .25 us.
 check(solve("""B out 0 v={idt(limit(1Meg*(time-.5u),0,1)*1Meg)}

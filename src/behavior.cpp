@@ -770,7 +770,7 @@ struct Expression {
         // Which reference ports resolve to ground can vary by instance.
         // Include the derived port map in the kernel identity.
         law.id += derived_ports;
-        ExprId q = voltage ? kInvalidExpr : branch_charge(result.id());
+        ExprId q = !voltage && bindings->branch_charge ? branch_charge(result.id()) : kInvalidExpr;
         if (q>=0) return bind_storage(bindings,q,false);
         ExprId root = bind_states(result.id());
         int branch = voltage ? int(law.ports.size()) : -1;

@@ -1650,7 +1650,8 @@ struct Binding : CardBinding {
             in.text = {};
             d.kind = Kind::Physics;
             d.physics = std::move(law.data);
-            if (d.physics->constitutive && (law.ic || overrides.contains(key + ".ic"))) {
+            if ((tag == 'c' || tag == 'l') && d.physics->constitutive &&
+                (law.ic || overrides.contains(key + ".ic"))) {
                 if (!c.opt.given) fail("ic requires .tran init=given", "E_IC");
                 if (tag == 'c' && !deck.initial_conditions.empty()) explicit_ic.insert(device_index);
                 d.ic = replace(key + ".ic", law.ic.value_or(0.));
@@ -2228,6 +2229,10 @@ struct Binding : CardBinding {
         deck.analyses.front().parse([&](Cursor& in) { analysis(in); });
         resolve_cards();
 
+        // A derivative source has no independent initial voltage. With
+        // init=given, converting it to a capacitor would impose zero volts
+        // even when another device supplies a nonzero initial condition.
+        behaviors.branch_charge = !c.opt.given;
         if (elements.hierarchy) {
             std::deque<string> generated;
             auto groups = elements.groups;

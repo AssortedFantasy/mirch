@@ -17,6 +17,7 @@ struct Behavior {
 struct BehaviorMap {
     std::unordered_map<size_t, Behavior> scoped;
     Map<std::shared_ptr<const PhysicsModel>> laws;
+    bool branch_charge = false;
 
     Behavior read(char tag, Cursor& after_name, const std::function<string(View)>& node,
                   const std::function<double(View)>& value, bool pi_declared);

@@ -31,8 +31,9 @@ It can encounter a duplicate voltage constraint and return `E_SINGULAR`.
 
 A self-controlled current `I={25p*ddt(v(p,n))}` on branch `p n`
 shares the constitutive charge path with `Q={25p*x}`. This requires a
-positive constant differential capacitance. Other controls and active
-gains keep their rate equations. The parallel nonlinear shunt test checks
+positive constant differential capacitance. Other controls, active
+gains and `init=given` keep their rate equations. The derivative source
+has no independent initial voltage. The parallel nonlinear shunt test checks
 the area under the voltage against integrated KCL after settling and
 compares the crossing time with an independent fixed-capacitor deck.
 
