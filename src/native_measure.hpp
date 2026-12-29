@@ -69,8 +69,7 @@ inline FourierRequest fourier(Cursor& in) {
     return request;
 }
 
-inline Measurement measurement(Cursor& in) {
-    const bool request = in.word() == "--ask";
+inline Measurement measurement_header(Cursor& in, bool request) {
     in.empty(); // Skip whitespace before the result name or probe.
     auto body = in.text;
     Measurement m{};
@@ -92,6 +91,13 @@ inline Measurement measurement(Cursor& in) {
             m.name = in.name();
         }
     }
+    return m;
+}
+
+inline Measurement measurement(Cursor& in) {
+    const bool request = in.word() == "--ask";
+    auto m = measurement_header(in, request);
+    if (!m.first.empty()) return m;
     Cursor probe = in;
     auto mode = lower(probe.word());
     if (mode != "trig" && mode != "find" && mode != "when" && reduction(mode) == Metric::Value) {

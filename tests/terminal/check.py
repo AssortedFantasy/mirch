@@ -87,8 +87,14 @@ many = "V1 n 0 1\n.tran to=1u\n" + "".join(
     f".measure miss{i} v(n) rise=1 level=2\n" for i in range(25))
 msg = run("run", "-", "--ask", "actual v(n) at=1u", success=False, text=many).stdout
 assert "5 unresolved" in msg and "actual" in msg, msg
+msg = run("run", "-", "--ask", "tran actual v(n) at=1u", success=False, text=many).stdout
+assert "5 unresolved" in msg and "actual" in msg, msg
 msg = run("run", "-", "--ask", " v (n) at=1u ", "--ask", "v(n) at=0", success=False, text=many).stdout
 assert "5 unresolved" in msg and "v (n) at=1u" in msg and "v(n) at=0" in msg, msg
+checked = "net n\ndrive = V(n,0,1V)\ntone = op()\n" + "".join(
+    f"read{i} = tone.v(n)\n" for i in range(25))
+msg = run("run", "--mi", "-", "--ask", "actual=tone.v(n)", text=checked).stdout
+assert "5 additional" in msg and "actual" in msg, msg
 
 # A requested sample just after a source breakpoint has a distinct
 # physical meaning, even at the next representable time.

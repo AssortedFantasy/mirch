@@ -3,6 +3,7 @@
 #include "diode.hpp"
 #include "magnetics.hpp"
 #include "mi.hpp"
+#include "native_measure.hpp"
 #include "storage.hpp"
 #include "stamp.hpp"
 #ifdef MIRCH_BSIM4
@@ -16,6 +17,7 @@
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <unordered_set>
 
 namespace mirch {
 namespace {
@@ -215,7 +217,8 @@ void explain(const Circuit& c, const RunStats& s, const Request& request, std::o
         out << "Race refinement tests numerical sensitivity. It cannot certify event identity or order.\n";
 }
 
-void show(const Circuit& c, const Results& results, const RunStats& s, double elapsed, const vector<string>& asks) {
+void show(const Circuit& c, const Results& results, const RunStats& s, double elapsed,
+          const vector<string>& asks, bool typed) {
     std::ostream& out = std::cout;
     out << describe(c);
     if (c.opt.temp_c != 27) out << " at " << number(c.opt.temp_c) << " °C";
@@ -272,23 +275,23 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
     size_t width = 8;
     for (const auto& q : c.queries) width = std::max(width, q.name.size());
     // Show explicit requests first within each success/failure group.
-    vector<bool> requested(results.size());
-    for (const auto& line : asks) {
-        auto a = line.find_first_not_of(" \t");
-        if (a==string::npos) continue;
-        auto name = line.substr(a,line.find_first_of(" \t=",a)-a);
-        if (auto next = line.find_first_not_of(" \t",a+name.size());
-            name.find('(') != string::npos || (next != string::npos && line[next] == '('))
-            name = line.substr(a,line.find_last_not_of(" \t")-a+1);
-        for (size_t i=0; i<c.queries.size(); ++i) requested[i] = requested[i] || c.queries[i].name == name;
+    std::unordered_set<std::string_view> requested;
+    for (std::string_view line : asks) {
+        if (typed) {
+            auto a = line.find_first_not_of(" \t\r\n");
+            if (a != line.npos) requested.insert(line.substr(a,line.find_first_of(" \t\r\n=",a)-a));
+        } else {
+            input::Cursor in{line};
+            requested.insert(input::measurement_header(in, true).name);
+        }
     }
     size_t hidden = 0, shown = 0, unresolved = 0;
     for (bool ok : {false,true}) for (bool added : {true,false}) {
         for (size_t i=0; i<results.size(); ++i) {
             const auto& r = results[i];
-            if (ok != (r.status=="ok") || requested[i]!=added) continue;
-            if (!added && ++shown>20) { ++hidden; unresolved += !ok; continue; }
             const auto& q = c.queries[i];
+            if (ok != (r.status=="ok") || requested.contains(q.name)!=added) continue;
+            if (!added && ++shown>20) { ++hidden; unresolved += !ok; continue; }
             out << (ok ? "  " : "! ") << std::left << std::setw(int(width)+2) << q.name
                 << std::right << std::setw(17) << (ok ? engineering(r.value,r.unit,r.unit=="s" && q.count>10000 ? 14 : 7) : missing(r.status));
             if (auto detail = question(q,c); detail != q.name) out << "  " << detail;

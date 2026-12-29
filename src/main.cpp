@@ -204,7 +204,7 @@ void report_profile(std::ostream& out, const TransientProfile& p, double elapsed
 
 bool report(const string& id, const Results& results, const Circuit& c, const RunStats& s,
             int before, double elapsed, const string& mode, const Flags& flags, const string& record,
-            const Stability& stability, const TransientProfile* profile) {
+            const Stability& stability, const TransientProfile* profile, bool typed) {
     if (results.size() != c.queries.size())
         throw Error("E_RESULTS", "Incomplete measurement vector.");
     const bool ok = std::all_of(results.begin(), results.end(),
@@ -213,7 +213,7 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
         if (!std::isfinite(r.value)) throw Error("E_RESULTS", "Nonfinite measurement.");
     if (flags.human) {
         report_model_compatibility(c,std::cout,true);
-        show(c,results,s,elapsed,flags.input.asks);
+        show(c,results,s,elapsed,flags.input.asks,typed);
         if (c.opt.analysis == Analysis::AC) {
             std::cout << "Small-signal equilibrium stability  " << stability.status;
             if (stability.growing_modes>0)
@@ -628,7 +628,7 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
         const double elapsed = std::chrono::duration<double>(Clock::now()-start).count();
         if (flags.explain) explain(c,stats,request,std::cerr);
         return report(id, results, c, stats, full.size(), elapsed, session ? session->mode() : "fresh",
-                      flags, record, stability, request.profile);
+                      flags, record, stability, request.profile, data.typed());
     } catch (const Error& e) {
         return failure(e);
     } catch (const std::exception& e) {

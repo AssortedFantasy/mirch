@@ -22,7 +22,7 @@ void report_model_compatibility(const Circuit&, std::ostream&, bool human);
 void inspect(const Circuit&, std::ostream&, const mi::Design*, const string& record = {},
              const string& id = {}, bool experiment_only = false, const string& item = {});
 bool describe_binding(const mi::Design&, const string&);
-void show(const Circuit&, const Results&, const RunStats&, double elapsed, const vector<string>& asks);
+void show(const Circuit&, const Results&, const RunStats&, double elapsed, const vector<string>& asks, bool typed);
 void explain(const Circuit&, const RunStats&, const Request&, std::ostream&);
 void describe_item(const Circuit&, const string&, bool typed);
 } // namespace mirch
