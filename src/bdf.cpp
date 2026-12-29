@@ -18,6 +18,7 @@
 #include "device_plan.hpp"
 #include "bsim_stall.hpp"
 #include "differential_charge.hpp"
+#include "wide_float.hpp"
 #include "meter.hpp"
 #include "nodal_linear.hpp"
 #include "node_groups.hpp"
@@ -447,7 +448,7 @@ class BDF {
     SlopeCorners corners{c};
     NodalLinear linear;
     System sys, clipped;
-    Vec tail;
+    Vec tail, low;
     std::deque<Point> past;
     Vec x, prediction, predicted_charge, history, rhs, currents, scale, dense, start_flow;
     struct Gate {
@@ -933,9 +934,16 @@ class BDF {
                 scale[i] = 0;
             }
             plan.add_storage(dense,rhs);
+            if (!low.empty()) {
+                for (int i=0; i<c.size(); ++i) {
+                    auto diff=detail::DoubleDouble(x[i],tail[i])-detail::DoubleDouble(a.x[i],a.tail[i]);
+                    low[i]=(diff.hi-dense[i])+diff.lo;
+                }
+                plan.add_storage(low,rhs);
+            }
             if (average) {
                 charge_correction=rhs;
-                differential.apply(c,plan,origin,sys,a.x,x,dense,rhs,false,f.alpha);
+                differential.apply(c,plan,origin,sys,a.x,x,dense,rhs,false,f.alpha,low);
                 for (int i=0; i<c.size(); ++i)
                     charge_correction[i]=rhs[i]-charge_correction[i];
             }
@@ -1416,6 +1424,7 @@ public:
         stats.bdf_order_limit=trap ? 2 : 5;
         for (int i=0; i<c.nodes; ++i) dynamic.push_back(i);
         for (const Device& d : c.devices) {
+            if (d.kind==Kind::C && d.pin[0]>=0 && d.pin[1]>=0) low.resize(c.size());
             if (d.kind==Kind::L || nonlinear_coil(d)) {
                 if (!trap) windings.push_back({&d});
                 if (nonlinear_coil(d)) coils.push_back(&d);
