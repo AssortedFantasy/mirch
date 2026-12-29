@@ -35,6 +35,8 @@ Check DC bias and flight time independently. See docs/ports.md.""",
                      help="file reference resistance at each port in order")
     cli.add_argument("--max-error", type=float, required=True, metavar="EPS",
                      help="maximum absolute complex S error on every training and withheld entry")
+    cli.add_argument("--passivity-tol", type=float, default=1e-12, metavar="EPS",
+                     help="allow measured positive-frequency gain up to 1+EPS, keeping DC and fit strict")
     cli.add_argument("--delays-s", type=float, nargs="+", metavar="SECONDS",
                      help="one known fixture delay per port (default all zero)")
     bias = cli.add_mutually_exclusive_group()
@@ -76,10 +78,12 @@ def main():
             if args.delays_s is not None:
                 raise ValueError("A uniform line includes its own propagation delay. Omit --delays-s")
             fit = fit_uniform_line(args.file, mirch=args.mirch, ohms=args.ohms,
-                                   max_error=args.max_error, dc=dc, max_flight_s=args.uniform_line)
+                                   max_error=args.max_error, dc=dc, max_flight_s=args.uniform_line,
+                                   passivity_tol=args.passivity_tol)
         else:
             fit = fit_touchstone(args.file, mirch=args.mirch, ohms=args.ohms,
                                  max_error=args.max_error, dc=dc, order=args.order,
+                                 passivity_tol=args.passivity_tol,
                                  delays_s=args.delays_s or [0]*len(args.ohms),
                                  time_constants_s=() if args.static else args.time_constants_s)
         deck = fit.subckt(args.name)
@@ -98,6 +102,9 @@ def main():
             print(f"Wrote {args.output}  {deck.splitlines()[0]}")
             print(f"{fit.min_hz:g} to {fit.max_hz:g} Hz, DC {fit.dc_source}, "
                   f"fit error {fit.fit_error:.6g}, withheld {fit.validation_error:.6g}")
+            if fit.passivity_tol > 1e-12:
+                print(f"Input gain tolerance {fit.passivity_tol}, "
+                      f"samples over default {fit.samples_over_default}")
         else:
             sys.stdout.write(deck)
     except (OSError, ValueError, ArithmeticError, subprocess.TimeoutExpired) as err:

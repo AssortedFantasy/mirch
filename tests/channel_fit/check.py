@@ -245,6 +245,36 @@ Dclamp n2 0 md
     return fit.resonance.frequency_hz, fit.resonance.quality_factor, worst, error, clamp
 
 
+def measurement_ripple(path):
+    # +80 ppm in one withheld sample raises coherent gain about 20 ppm
+    # above unity. Report that point unchanged in the error budget.
+    grid = [i*50e6 for i in range(21)]
+    def noisy(s):
+        gain = .99996 + (8e-5 if s.imag == math.tau*grid[1] else 0.)
+        h = gain/(1+s*20e-12)
+        return 0, h, h, 0
+
+    write(path, grid, (50,), noisy)
+    options = dict(mirch=EXE, ohms=(50, 50), delays_s=(0, 0), order=1, max_error=1e-4)
+    refuse("E_TOUCHSTONE_PASSIVITY", fit_touchstone, path, **options)
+    options.update(passivity_tol=3e-5)
+    report = json.loads(subprocess.check_output([EXE, "channel", path, "--ohms", "50", "50",
+                        "--passivity-tol", "3e-5", "--max-error", "1e-4", "--order", "1", "--json"]))
+    assert report["samples_over_default"] == 1 and report["passivity_tol"] == 3e-5
+    assert "samples over default 1" in report["subckt"]
+    assert 7.9e-5 < report["validation_error"] < 8.1e-5
+    refuse("withheld", fit_touchstone, path, **dict(options, max_error=6e-5))
+    # Neither a measured nor an extrapolated active DC value is usable.
+    def active(s):
+        h = 1.000005/(1+s*20e-12)
+        return 0, h, h, 0
+
+    write(path, grid, (50,), active)
+    refuse("DC scattering", fit_touchstone, path, **options)
+    write(path, grid[1:], (50,), active)
+    refuse("gain exceeds", fit_touchstone, path, dc="extrapolate", **options)
+
+
 def mixed_modes(path):
     # Repeated real poles, distinct real poles and conjugate pairs can
     # share the same denominator without any pole matching or ordering.
@@ -555,6 +585,7 @@ with TemporaryDirectory() as folder:
     vna(path)
     ringing = resonance(path)
     modes = mixed_modes(path)
+    measurement_ripple(path)
     two_poles(path)
     crossing(path.with_suffix(".s4p"))
     refusals(path)

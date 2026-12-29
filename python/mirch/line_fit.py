@@ -22,11 +22,15 @@ class UniformLineFit:
     dc_source: str
     fit_error: float
     validation_error: float
+    passivity_tol: float
+    samples_over_default: int
 
     def subckt(self, name: str) -> str:
         """Native pin order near, far, common return."""
         header, cards = self.line.subckt(name).split("\n", 1)
         return "\n".join([header,
+                          f"* Input gain tolerance {self.passivity_tol}, "
+                          f"samples over default {self.samples_over_default}",
                           f"* Uniform line from {self.min_hz} to {self.max_hz} Hz, DC {self.dc_source}",
                           f"* Front delay {self.flight_s} s, assumed upper limit {self.max_flight_s} s",
                           f"* Fit error {self.fit_error}, withheld {self.validation_error}", cards])
@@ -102,7 +106,8 @@ def _peak(samples, totals, line=None):
 def fit_uniform_line(path: str | Path, *, mirch: str | Path, ohms: Iterable[float],
                      max_flight_s: float, max_error: float,
                      dc: str | Iterable[Iterable[float]] = "require",
-                     method: str = "split", max_sections: int = 1024) -> UniformLineFit:
+                     method: str = "split", max_sections: int = 1024,
+                     passivity_tol: float = 1e-12) -> UniformLineFit:
     """Fit integrated nonnegative R,L,G,C using a known upper bound on sqrt(LC).
 
     Requires equal real references and a measured or supplied DC matrix.
@@ -114,7 +119,8 @@ def fit_uniform_line(path: str | Path, *, mirch: str | Path, ohms: Iterable[floa
         raise ValueError("Use two identical reference resistances for a uniform line")
     bound = _quantity(max_flight_s, "upper bound on line flight time in seconds")
     limit = _quantity(max_error, "absolute S error")
-    samples = list(_samples(path, mirch, refs, (0., 0.)))
+    tolerance = _quantity(passivity_tol, "input gain tolerance")
+    samples, excess = _samples(path, mirch, refs, (0., 0.), tolerance)
     source, zero = _anchor(samples, 2, dc)
     if not zero:
         raise ValueError("Provide a measured or supplied DC matrix for a uniform line")
@@ -167,4 +173,5 @@ def fit_uniform_line(path: str | Path, *, mirch: str | Path, ohms: Iterable[floa
         if error > limit:
             raise ValueError(f"{kind} ladder S error {error} at {where} Hz exceeds {limit}")
         errors.append(error)
-    return UniformLineFit(line, samples[0][0], samples[-1][0], bound, flight, source, *errors)
+    return UniformLineFit(line, samples[0][0], samples[-1][0], bound, flight, source,
+                          *errors, tolerance, excess)

@@ -25,11 +25,15 @@ def _name(name):
     return name
 
 
-def _samples(path, mirch, ohms, delays):
+def _samples(path, mirch, ohms, delays, tolerance):
     # Go through Mirch for the file grammar, matrix order and coherent
     # passivity check. Never fit interpolated or re-referenced data.
     pins = [f"p{i},0" for i in range(len(ohms))]
     args = [Path(mirch).absolute(), "ports", "--network", Path(path).absolute(), ",".join(pins)]
+    if tolerance < 1e-12:
+        raise ValueError("Measurement passivity tolerance must be at least 1e-12")
+    if tolerance > 1e-12:
+        args.extend(["--passivity-tol", str(tolerance)])
     for pin, z in zip(pins, ohms):
         args.extend(["--port", f"{pin},{z}"])
     proc = subprocess.run(args, text=True, capture_output=True, timeout=120)
@@ -38,6 +42,7 @@ def _samples(path, mirch, ohms, delays):
     row = json.loads(proc.stdout)
     if tuple(row["networks"][0]["ohms"]) != ohms or row["stats"]["method"] != "touchstone-direct":
         raise ValueError("Supply the file reference resistance of each port in order")
+    samples = []
     for point in row["points"]:
         f = point["hz"]
         # Remove the port fixtures on both sides. Use the exact fractional
@@ -51,7 +56,10 @@ def _samples(path, mirch, ohms, delays):
                      for i, line in enumerate(point["s"]) for j, s in enumerate(line))
         if not f and any(z.imag for z in data):
             raise ValueError("Expected a real DC scattering matrix")
-        yield f, data
+        if not f and tolerance > 1e-12 and not _norm(tuple(x.real for x in data)) <= 1 + 1e-12:
+            raise ValueError("Measured DC scattering matrix fails coherent passivity")
+        samples.append((f, data))
+    return samples, row["networks"][0]["samples_over_default"]
 
 
 def _anchor(samples, n, dc):
@@ -375,6 +383,8 @@ class Channel:
     dc_source: str = "measured"
     resonance: Resonance | None = None
     state_times_s: tuple[float, ...] = ()
+    passivity_tol: float = 1e-12
+    samples_over_default: int = 0
 
     @property
     def dc_s(self) -> tuple[tuple[float, ...], ...]:
@@ -394,6 +404,9 @@ class Channel:
                  f"* Measured band {self.min_hz} to {self.max_hz} Hz, DC {self.dc_source}",
                  "* Rational extension unverified outside measured band",
                  f"* Fit error {self.fit_error}, withheld {self.validation_error}, gain bound {self.gain_bound}"]
+        if self.passivity_tol > 1e-12:
+            lines.append(f"* Input gain tolerance {self.passivity_tol}, "
+                         f"samples over default {self.samples_over_default}")
         # Keep u=ZI instead of a wave that can vanish at a perfect match.
         # V-u=S_voltage(V+u). Each residual retains the two large terms
         # even when their sum or difference is at the roundoff floor.
@@ -470,7 +483,8 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
                    time_constants_s: Iterable[float] | None = None,
                    dc: str | Iterable[Iterable[float]] = "require",
                    resonance: str | tuple[float, float] | None = None,
-                   order: int | None = None) -> Channel:
+                   order: int | None = None,
+                   passivity_tol: float = 1e-12) -> Channel:
     """Fit a passive rational extension using known port delays.
 
     Infer one common real pole, supply stable time constants, or pass () for
@@ -479,14 +493,17 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     Instead of real poles, select one conjugate pair by resonance="fit"
     or provide (frequency_hz, quality_factor). To identify several real
     and complex poles together, select order=1 through 8. No accuracy claim between
-    samples, outside the measured band or for a transient.
+    samples, outside the measured band or for a transient. passivity_tol
+    applies only to measured positive-frequency samples. The fitted
+    model and DC must still pass the default coherent gain check.
     """
     z = tuple(_quantity(x, "reference in ohms") for x in ohms)
     delays = tuple(_quantity(x, "port delay in seconds", zero=True) for x in delays_s)
     limit = _quantity(max_error, "absolute S error")
     if not z or len(z) != len(delays):
         raise ValueError("Supply one reference and one known delay per port")
-    samples = list(_samples(path, mirch, z, delays))
+    tolerance = _quantity(passivity_tol, "input gain tolerance")
+    samples, excess = _samples(path, mirch, z, delays, tolerance)
     source, anchor = _anchor(samples, len(z), dc)
     if len(samples) < 5:
         raise ValueError("Need at least five samples for fitting and validation")
@@ -543,7 +560,7 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
                 raise ValueError(f"{kind} S[{row+1},{col+1}] error {error} at {f} Hz exceeds {limit}")
             errors[held] = max(errors[held], error)
     return Channel(z, delays, times, direct, residues, samples[-1][0], *errors, bound,
-                   samples[0][0], source, pole, state_times)
+                   samples[0][0], source, pole, state_times, tolerance, excess)
 
 
 def _scattering(a, b, c):

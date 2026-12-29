@@ -254,6 +254,17 @@ apply when the model has delay. Internal resistors and controlled sources
 realize a transfer function. Do not use them to predict channel noise,
 device dissipation or temperature dependence.
 
+### Small measured gain excursions
+
+A passive measurement can have a small positive gain error. Keep the
+strict default unless the instrument uncertainty justifies a different
+bound. For example `--passivity-tol 3e-5` (`passivity_tol=3e-5` in
+Python) admits a measured positive-frequency wave gain of up to 1.00003.
+The include file and JSON report the allowance and how many samples went
+over the default. Every measured entry still counts toward `--max-error`.
+Both DC and the synthesized model must pass the original gain check.
+An active device needs a different physical model.
+
 ### If the VNA starts above DC
 
 By default, a missing DC sample stops synthesis. Provide a separately
