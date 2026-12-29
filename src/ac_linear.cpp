@@ -375,7 +375,7 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
             if (bad < 0) return tail;
         }
         if (pass == 4)
-            throw Error("E_RESIDUAL", "AC small-signal balance unresolved at " +
+            throw Error("E_RESIDUAL", string(parts == 1 ? "DC" : "AC") + " small-signal balance unresolved at " +
                         (bad < c.size() ? c.names[bad] : "port") +
                         ". Check extreme admittance ratios.");
         correct_net<parts>(group,matrix,drive,x,tail,rhs);

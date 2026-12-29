@@ -175,8 +175,7 @@ struct Selection {
 };
 
 void experiment(const Circuit& c, std::ostream& out, const mi::Design* design, const Selection& selected) {
-    static constexpr const char* analyses[] = {"op","tran","ac","hb","dc"};
-    out << "{\"analysis\":" << json(analyses[int(c.opt.analysis)])
+    out << "{\"analysis\":" << json(analysis_name(c.opt.analysis))
         << ",\"given\":" << (c.opt.given ? "true" : "false") << ",\"stop\":" << c.opt.stop
         << ",\"temp\":" << c.opt.temp_c << ",\"freq\":" << c.opt.freq
         << ",\"rtol\":" << c.opt.rtol << ",\"atol\":" << c.opt.atol
@@ -207,7 +206,8 @@ void experiment(const Circuit& c, std::ostream& out, const mi::Design* design, c
         << ",\"nodes\":" << c.nodes << ",\"queries\":[";
     static constexpr const char* metrics[] = {"value","rise","fall","min","max","integral",
                                                "real","imag","mag","phase","settled",
-                                               "avg","rms","pp","deriv","cross","find","db","unwrapped"};
+                                               "avg","rms","pp","deriv","cross","find","db","unwrapped",
+                                               "gain","resistance","conductance"};
     bool first_query = true;
     for (size_t i=0; i<c.queries.size(); ++i) {
         if (!selected.all && !selected.queries.contains(i)) continue;

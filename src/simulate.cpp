@@ -45,6 +45,8 @@ static bool trajectories(const Circuit& c, const Request& request, Results& out,
 }
 
 static Results local(const Circuit& c, const Request& flags, Stats& stats) {
+    if (c.opt.analysis == Analysis::TF)
+        return has_line(c) ? transfer(dc_network(c),stats) : transfer(c,stats);
     if (has_switches(c)) {
         if (!flags.races.empty() || flags.strategy == Strategy::StageCharge)
             throw Error("E_SWITCH", "Discrete switches require an ordinary sampled trajectory.");

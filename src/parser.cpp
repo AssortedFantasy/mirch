@@ -118,7 +118,7 @@ struct Deck : Elements {
             return;
         }
         if (devices.empty() && cascades.empty()) fail(path + " has no devices", "E_DECK");
-        if (analyses.empty()) fail(path + " requires .tran, .ac, .hb, .op or .dc", "E_ANALYSIS");
+        if (analyses.empty()) fail(path + " requires .tran, .ac, .hb, .tf, .op or .dc", "E_ANALYSIS");
         if (analyses.size() != 1)
             fail(analyses[1].origin() + " expected one analysis per deck", "E_ANALYSIS");
     }
@@ -326,7 +326,7 @@ struct Deck : Elements {
                     else if (keyword == ".measure" || keyword == ".meas") queries.push_back(line);
                     else if (keyword == ".cascade" || keyword == ".tap" || keyword == ".edit")
                         cascades.push_back(line);
-                    else if (keyword == ".tran" || keyword == ".ac" || keyword == ".hb" || keyword == ".op" || keyword == ".dc")
+                    else if (keyword == ".tran" || keyword == ".ac" || keyword == ".hb" || keyword == ".op" || keyword == ".dc" || keyword == ".tf")
                         analyses.push_back(line);
                     else if (keyword == ".control")
                         fail("Mirch does not execute .control blocks. Declare the analysis and measurements "
@@ -425,6 +425,8 @@ struct Observations {
             }
             auto it = instances.find(key);
             if (it == instances.end()) fail("unknown device " + string(pin), "E_PROBE");
+            if (c.opt.analysis == Analysis::TF && (type != "i" || c.devices[it->second].kind != Kind::V))
+                fail(".tf current output requires i(Vname) through an independent voltage source", "E_PROBE");
             const auto analysis = c.opt.analysis == Analysis::DC ? Analysis::Op : c.opt.analysis;
             if (type == "p") {
                 if (!bind_power(q,c,it->second,analysis))
@@ -510,7 +512,7 @@ struct Observations {
             if (q.metric != Metric::Value) type.resize(1);
         }
         bind_probe(in,q,type);
-        if (c.opt.analysis == Analysis::Op || c.opt.analysis == Analysis::DC) return;
+        if (c.opt.analysis == Analysis::Op || c.opt.analysis == Analysis::DC || c.opt.analysis == Analysis::TF) return;
         if (c.opt.analysis == Analysis::AC || c.opt.analysis == Analysis::HB) {
             if (q.metric == Metric::Value) {
                 auto mode = lower(in.word());
@@ -603,8 +605,7 @@ struct Observations {
         }
         for (const auto& line : lines) line.parse([&](Cursor& in) {
             auto m = measurement(in);
-            static constexpr View analyses[] = {"op","tran","ac","hb","dc"};
-            if (!m.analysis.empty() && m.analysis != analyses[int(c.opt.analysis)])
+            if (!m.analysis.empty() && m.analysis != analysis_name(c.opt.analysis))
                 fail(".measure " + m.analysis + " does not match this analysis", "E_MEASURE");
             if (!m.mode.empty() && c.opt.analysis != Analysis::Tran && c.opt.analysis != Analysis::AC)
                 fail(m.mode + " requires .tran or .ac", "E_MEASURE");
@@ -1301,6 +1302,36 @@ struct Binding : CardBinding {
         check_dc_source(c.devices[axis.device]);
     }
 
+    void transfer(Cursor& in, Observations& obs) {
+        in.word(); // .tf
+        auto& output = c.queries.emplace_back();
+        obs.query(in,output,{},-1);
+        if (output.thermal)
+            fail(".tf requires an electrical voltage or current output", "E_PROBE");
+        auto drive = in.name();
+        auto it = instances.find(lower(drive));
+        if (it == instances.end())
+            fail("unknown .tf input source " + string(drive), "E_ANALYSIS");
+        c.opt.tf_source = it->second;
+        const auto kind = c.devices[it->second].kind;
+        if (kind != Kind::V && kind != Kind::I)
+            fail(".tf requires an independent voltage or current input source", "E_ANALYSIS");
+
+        auto probe = output.probe;
+        output.name = "gain";
+        output.metric = output.current == (kind == Kind::I) ? Metric::Gain :
+                        output.current ? Metric::Conductance : Metric::Resistance;
+        output.probe += " / " + string(drive);
+        auto& rin = c.queries.emplace_back();
+        rin.name = "rin";
+        rin.probe = "looking into " + string(drive);
+        rin.metric = Metric::Resistance;
+        auto& rout = c.queries.emplace_back();
+        rout.name = "rout";
+        rout.probe = "looking into " + probe;
+        rout.metric = Metric::Resistance;
+    }
+
     void analysis(Cursor& in) {
         auto kind = lower(in.word());
         auto& o = c.opt;
@@ -1309,6 +1340,11 @@ struct Binding : CardBinding {
         if (!deck.prebias.empty() && kind != ".tran")
             fail(".prebias requires .tran init=prebias", "E_IC");
         if (kind == ".dc") return dc_grid(in);
+        if (kind == ".tf") {
+            o.analysis = Analysis::TF;
+            in.text = {}; // resolve against the completed branch and node tables
+            return;
+        }
         if (kind == ".ac" && in.source_keyword() != "freq") {
             if (overrides.contains("ac.freq"))
                 fail("cannot override ac.freq on a frequency grid", "E_OVERRIDE");
@@ -1713,7 +1749,7 @@ struct Binding : CardBinding {
             break;
         case 't': {
             if (c.opt.given || !deck.prebias.empty() || !deck.initial_conditions.empty())
-                fail("transmission lines require .op, .ac, .hb or .tran init=op", "E_ANALYSIS");
+                fail("transmission lines require .op, .dc, .tf, .ac, .hb or .tran init=op", "E_ANALYSIS");
             d.kind = Kind::T;
             Fields fields(in);
             d.value = positive(replace(key + ".z0", value(fields.take("z0", true))), "z0");
@@ -1754,8 +1790,8 @@ struct Binding : CardBinding {
                 if (state != "off" && state != "on") fail(d.name + " expected ON or OFF", "E_IC");
                 d.ic = state == "on";
             }
-            if (c.opt.analysis != Analysis::Op && c.opt.analysis != Analysis::Tran)
-                fail(d.name + " needs .op or .tran for a discrete switch", "E_ANALYSIS");
+            if (c.opt.analysis != Analysis::Op && c.opt.analysis != Analysis::TF && c.opt.analysis != Analysis::Tran)
+                fail(d.name + " needs .op, .tf or .tran for a discrete switch", "E_ANALYSIS");
             break;
         }
         case 'j': {
@@ -2194,6 +2230,13 @@ struct Binding : CardBinding {
                 if (d.physics && d.physics->model) resolve_physics_pins(d, d.physics->resolved_pins);
         }
         Observations obs{c, nodes, instances, aliases, [&](View text) { return value(text); }};
+        if (c.opt.analysis == Analysis::TF) {
+            if (!queries.empty())
+                fail(".tf returns gain, rin and rout directly. Remove .measure and --ask.", "E_MEASURE");
+            if (c.has_parallel || !c.cascades.empty())
+                fail(".tf requires explicit devices without .parallel or .cascade", "E_ANALYSIS");
+            deck.analyses.front().parse([&](Cursor& in) { transfer(in,obs); });
+        }
         std::span lines{queries};
         obs.append(lines.first(lines.size() - extra), c.queries, c.derived);
         keep = {c.queries.size(), c.derived.size()};
@@ -2468,7 +2511,7 @@ Circuit& PreparedDeck::bind(const Overrides& set, const vector<string>& extra, P
     // Retain the existing name index for interactive observations. A
     // parameterized request participates in dependency tracking. Indexed
     // banks and private model layouts can require different probe bindings.
-    if (data->patchable && numeric_requests(extra) &&
+    if (data->patchable && data->circuit.opt.analysis != Analysis::TF && numeric_requests(extra) &&
         (data->source.models.empty() ||
          std::all_of(data->circuit.devices.begin(), data->circuit.devices.end(),
                      [](const Device& d) { return d.model.level == 1; }))) {

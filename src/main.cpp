@@ -445,6 +445,8 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
         DCOverride dc_override(data,input.overrides,analysis);
         if (full.opt.analysis == Analysis::DC && full.queries.size() > 1000000u / full.sweep.size())
             throw Error("E_RANGE", ".dc exceeds one million measurements. Reduce the probes or point count.");
+        if (full.opt.analysis == Analysis::TF && (flags.gradients || flags.specialized() || !flags.race_names.empty()))
+            throw Error("E_OPTION", ".tf uses the general solver without sensitivity or races.");
         if (full.opt.analysis == Analysis::DC && (flags.gradients || flags.specialized()))
             throw Error("E_OPTION", ".dc uses the general solver without sensitivity.");
         if (full.opt.analysis != Analysis::Tran && (!flags.trace.empty() || flags.strategy == Strategy::Fold))

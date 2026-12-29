@@ -136,6 +136,13 @@ Vec Switches::start(Stats& stats, DCNodes* dc) {
     if (!dc && !network.opt.given) dc = &scratch;
     Vec x = dc ? op_refined(network,stats,*dc) : initial(network,stats);
     settle(x,0,stats,dc,!dc);
+    if (network.opt.analysis == Analysis::TF) for (const auto& g : gates) {
+        const auto& d = network.devices[g.index];
+        const auto& sw = *d.model.relay;
+        double v = dc && !dc->v.empty() && !sw.current ? dc->drop(g.p,g.n) : g.read(x);
+        if (v == (g.on ? sw.lower : sw.upper))
+            throw Error("E_SWITCH", d.name + " is on its switching boundary. Move the bias before .tf.");
+    }
     if (dc == &scratch && !scratch.v.empty()) return transient_bias(network,stats);
     return x;
 }

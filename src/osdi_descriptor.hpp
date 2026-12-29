@@ -159,7 +159,7 @@ void stamp_descriptor(const Device& d, const Vec& x, DeviceOutput& s, Vec* curre
     auto& m = *d.osdi_binding->instance;
     auto& api = m.api;
     uint32_t flags = analysis == Analysis::AC ? ANALYSIS_AC :
-                     analysis == Analysis::Op || analysis == Analysis::DC ? ANALYSIS_DC | ANALYSIS_STATIC : ANALYSIS_TRAN;
+                     analysis == Analysis::Op || analysis == Analysis::DC || analysis == Analysis::TF ? ANALYSIS_DC | ANALYSIS_STATIC : ANALYSIS_TRAN;
     m.evaluate(d,x,time,flags | CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL |
                         CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN);
     for (auto* v : {&m.current,&m.charge,&m.g,&m.c}) std::fill(v->begin(),v->end(),0.);

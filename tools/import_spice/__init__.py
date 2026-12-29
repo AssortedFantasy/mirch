@@ -114,6 +114,8 @@ def _output(row, scope, jobs, specs, warnings):
     job.requests.append(row.line)
     if job.id not in specs:
         raise ValueError("analysis is unsupported")
+    if job.analysis == "tf":
+        raise ValueError(".tf already returns gain, rin and rout. Review additional output requests separately.")
     if job.analysis == "ac" and directive in (".meas", ".measure"):
         translated = [ac_measurement(scope, words, specs[job.id][0])]
         warnings.append(f"Line {row.location()} reduces projected samples by linear interpolation "
@@ -230,7 +232,7 @@ def _plan(text, library, inputs, strip_control):
         if not ended:
             issues.append("Expected .end at the end of a complete standalone deck.")
         if not jobs:
-            issues.append("No standalone analysis. Add .op, .tran, .dc or .ac outside .control, "
+            issues.append("No standalone analysis. Add .op, .tran, .dc, .tf or .ac outside .control, "
                           "or use --library for definitions without a title or analysis.")
         if len(jobs) != len({j.analysis for j in jobs}):
             issues.append("Repeated analysis types need explicit job and output bindings.")
@@ -242,7 +244,7 @@ def _plan(text, library, inputs, strip_control):
     specs = {}
     for job, row, words in pending:
         try:
-            specs[job.id] = analysis(words, hierarchy.root.nominal, rows)
+            specs[job.id] = analysis(words, hierarchy.root.nominal, rows, circuit)
             row.mark("analysis", "mapped", specs[job.id][0])
             if job.analysis == "tran":
                 step = native_value(words[1])

@@ -1,0 +1,7 @@
+VDD vdd 0 3
+Vin gate 0 .8 ac 19
+Rbias gate 0 100k
+Rload vdd out 2k
+M1 out gate 0 0 mn w=5u l=1u
+.model mn nmos (level=1 vto=.4 kp=1m lambda=0)
+.tf v(out) Vin

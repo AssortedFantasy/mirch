@@ -191,6 +191,7 @@ COMPONENTS = {
     "corner": "corner current transient",
     "stability stability_cli": "stability noise noise_samples ac bench/stability",
     "profile": "profile transient trace record",
+    "transfer": "tf",
     "dc_grid dc_sweep dc_sweep_cli": "dc stream prebias",
     "passive": "magnetics transient line meter",
     "switches vswitch": "switch transient corner current",

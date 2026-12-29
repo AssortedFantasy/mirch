@@ -144,6 +144,9 @@ string unit(const Query& q) {
 string projection_unit(const Query& q) {
     if (q.power) return q.metric == Metric::Integral ? "J" : q.metric == Metric::Deriv ? "W/s" : "W";
     switch (q.metric) {
+    case Metric::Gain: return "1";
+    case Metric::Resistance: return "Ohm";
+    case Metric::Conductance: return "S";
     case Metric::Rise:
     case Metric::Fall:
     case Metric::Cross:

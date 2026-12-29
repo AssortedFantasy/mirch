@@ -68,7 +68,7 @@ string span(double a, double b) {
 
 string question(const Query& q, const Circuit& c) {
     Analysis analysis = c.opt.analysis;
-    if (analysis == Analysis::Op || analysis == Analysis::DC || q.probe.starts_with("elapsed(") || q.probe.starts_with("delivered("))
+    if (analysis == Analysis::Op || analysis == Analysis::DC || analysis == Analysis::TF || q.probe.starts_with("elapsed(") || q.probe.starts_with("delivered("))
         return q.probe;
     if (analysis == Analysis::Tran) {
         if (q.when >= 0) return (q.metric == Metric::Deriv ? "derivative of " : "") +
@@ -110,6 +110,7 @@ string question(const Query& q, const Circuit& c) {
 }
 
 string describe(const Circuit& c) {
+    if (c.opt.analysis == Analysis::TF) return "DC small-signal transfer";
     if (c.opt.analysis == Analysis::Op) return "Operating point";
     if (c.opt.analysis == Analysis::DC) {
         string s = "DC sweep of " + c.devices.at(c.sweep.inner.device).name;
@@ -156,6 +157,7 @@ string reason(const string& m) {
         return "Sampled at accepted steps. Interpolation can miss pulses between samples.";
     if (m=="op-refined") return "DC equilibrium with extended precision. Probe small voltage differences directly to avoid rounding each endpoint.";
     if (m=="op-cutoff") return "Unloaded CMOS with undetermined off-state stack voltages. No leakage added.";
+    if (m=="tf") return "DC Jacobian at the loaded bias. Resistance includes the attached loads.";
     if (m=="op") return "DC equilibrium. This alone does not establish stability.";
     if (m=="ac-floating")
         return "Local voltage differences on floating components. Checked every original current balance.";
@@ -174,6 +176,7 @@ string missing(const string& status) {
     if (status=="uncertain_extremum") return "extremum unresolved";
     if (status=="undefined_reference") return "no shared AC reference";
     if (status=="undetermined_dc") return "floating off-state voltage";
+    if (status=="zero_conductance") return "no incremental current, no finite resistance";
     if (status=="undefined_phase") return "undefined phase";
     return status;
 }

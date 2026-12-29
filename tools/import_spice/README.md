@@ -284,6 +284,10 @@ startup-file configuration or dialect detection.
   Defaults are zero offsets and unity gain. Internal nodes and supplies
   appear in the native recipe. Probes still use original pins. Noise terms,
   current ports, name collisions and unknown model fields block emission.
+- [`.tf OUTPUT SOURCE`](../../docs/native.md#dc-gain-and-port-resistance)
+  returns `gain`, `rin` and `rout`. Use an independent V or I source
+  and a voltage or V-source current output. An open port reports
+  `zero_conductance` without a finite placeholder resistance.
 - `.op` and `.dc` report top-level node voltages and branch currents, or
   explicit simple `.print op` and `.print dc` probes. Sweep one or two
   independent constant V or I sources with literal `SOURCE START STOP STEP`

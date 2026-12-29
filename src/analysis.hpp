@@ -12,6 +12,7 @@ using Sample = std::function<void(double, const Vec&)>;
 // the SDIRK mean of the state over the complete interval.
 using UnresolvedSample = std::function<void(double, const Vec&, const Vec&)>;
 
+Results transfer(const Circuit&, Stats&);
 Vec op(const Circuit&, Stats&); // DC operating point
 // init=given consistent x(0). Impose IC constraints instead of solving for steady state.
 struct InitialTangent;

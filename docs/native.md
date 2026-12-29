@@ -272,6 +272,45 @@ an event-time derivative. HB excludes `time` and `I(Vline)` controls.
 Read the output branch with `i(Bcmp)` or `i(Ebuffer)`. To measure a
 behavioral current source, put a zero-volt V sensor in series.
 
+## DC gain and port resistance
+
+```text
+Vin in 0 1
+R1 in out 1k
+R2 out 0 3k
+.tf v(out) Vin
+```
+
+`.tf OUTPUT SOURCE` returns three named results directly. The divider
+above gives `gain` = 0.75, `rin` = 4 kΩ and `rout` = 750 Ω. The output
+test holds Vin fixed, leaving R1 and R2 in parallel. Keep the load for
+loaded resistance or remove it to measure the amplifier alone.
+
+Use `v(p)`, `v(p,n)` or `i(Vsense)` for the output. The input must be an
+independent voltage or current source. `gain` is the signed derivative
+of that output with respect to the source at the solved operating point.
+Currents run from the first terminal to the second. Reversing a sense
+source reverses current gain. Equal quantities give a dimensionless
+ratio (unit `1`), voltage per ampere gives `Ohm` and current per volt
+gives `S`. The AC amplitudes and phases have no effect.
+
+For `rin`, Mirch divides incremental source voltage by current delivered
+to the circuit. For `rout`, it applies a test current across the voltage
+probe or varies the sensing voltage source itself. Other independent
+sources keep their bias with zero increment. Feedback remains active.
+An active circuit can have negative resistance. Zero incremental
+conductance gives `zero_conductance` without a value. The row is
+`incomplete` and retains the other results. A singular bias or linear
+system fails the solve.
+
+Try `out/mirch run tests/tf/amplifier.cir Vin.dc=.5`. Changing the gate
+bias from 0.8 V to 0.5 V reduces the common-source gain magnitude from
+4 to 1. The [checks](../tests/tf/check.py) also compare this derivative
+against separate operating points. DC-equivalent T lines and settled
+switch states are supported. A discrete switch at its active threshold
+has no two-sided small-signal response. Move the bias away from it.
+Use one `.tf` per deck without `.measure`, `--ask`, `.parallel` or `.cascade`.
+
 ## DC source sweeps
 
 ```text

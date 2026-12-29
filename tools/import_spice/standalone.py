@@ -242,10 +242,15 @@ class Circuit:
         return self.probe(expr)
 
 
-def analysis(words, nominal, rows):
+def analysis(words, nominal, rows, circuit):
     command, *args = words
     if command.lower() == ".op" and not args:
         return ".op", None
+    if command.lower() == ".tf":
+        if len(args) < 2 or args[-1][0].lower() not in "vi" or args[-1].lower() not in circuit.devices:
+            raise ValueError("use .tf OUTPUT SOURCE with an independent V or I source")
+        probe = re.sub(r"\s*([(),])\s*", r"\1", " ".join(args[:-1]))
+        return f".tf {circuit.probe(probe)} {args[-1]}", None
     if command.lower() == ".tran":
         if args and args[-1].lower() == "uic":
             raise ValueError("UIC skips bias. Verify every initial condition and native init=given consistency.")
@@ -295,7 +300,7 @@ def analysis(words, nominal, rows):
             count *= size
             card.extend([args[i], *map(str, values)])
         return " ".join(card), count
-    raise ValueError("standalone .op, .tran, .dc and .ac translate directly")
+    raise ValueError("standalone .op, .tran, .dc, .tf and .ac translate directly")
 
 
 def _fields(tokens):

@@ -21,7 +21,11 @@ inline bool parse_method(const string& name, TranMethod& out) {
     return false;
 }
 
-enum class Analysis { Op, Tran, AC, HB, DC };
+enum class Analysis { Op, Tran, AC, HB, DC, TF };
+inline const char* analysis_name(Analysis analysis) {
+    constexpr const char* names[] = {"op","tran","ac","hb","dc","tf"};
+    return names[int(analysis)];
+}
 // Empty for scalar AC. A band stores its endpoints and spacing, independent
 // of the current scalar frequency used while evaluating the grid.
 struct AcBand {
@@ -45,10 +49,12 @@ struct Options {
     double freq2 = 0;
     int harmonics = 1, harmonics2 = 0, samples = 0;
     TranMethod method = TranMethod::Auto;
+    int tf_source = -1; // index in Circuit::devices, stable through private-node setup
     bool projected() const { return method == TranMethod::Bdf || method == TranMethod::Trap; }
 };
 enum class Metric { Value, Rise, Fall, Min, Max, Integral, Real, Imag, Mag, Phase, Settled,
-                    Avg, Rms, PeakToPeak, Deriv, Cross, Find, Decibels, UnwrappedPhase };
+                    Avg, Rms, PeakToPeak, Deriv, Cross, Find, Decibels, UnwrappedPhase,
+                    Gain, Resistance, Conductance };
 struct Query {
     string name, probe;
     int index = -1, negative = -1; // x[index] - x[negative] for solved quantities, -1 for ground
