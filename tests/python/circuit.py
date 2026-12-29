@@ -57,14 +57,18 @@ def check(test, mirch):
            .behavioral("B1", "out", 0, voltage="2 * v(1)").op().measure("y", "v(out)"))
     with tap.study(mirch=mirch) as design:
         test.assertEqual(design.ask().value("y", "V"), 4)
-    tap.write("tap.cir")
-    opened = Circuit.from_file("tap.cir")
+    Path("nested").mkdir()
+    nested = Path("nested/tap.cir")
+    nested.write_text(tap.netlist().replace(str(library.absolute()), "../tap corners.lib"))
+    opened = Circuit.from_file(nested)
+    with opened.study(mirch=mirch) as design:
+        test.assertEqual(design.ask().value("y", "V"), 4)
     with test.assertRaises(ValueError):
         opened.op()
     with Circuit.from_file(test.deck).study(mirch=mirch, experiment="attached") as design:
         test.assertAlmostEqual(design.ask(source="mag(tone.v(src))").value("source", "V"), .7)
 
-    # Numeric node labels, common drive phase and a shared design variable.
+    # At the pole, |H|=1/√2 and d|H|/dR = −1/(R√8).
     lowpass = (Circuit().param("size", 1000).voltage("Vin", 1, 0, ac=1)
                .resistor("R1", 1, 2, "{size}").capacitor("C1", 2, 0, "1n")
                .ac(1e6 / math.tau).measure("gain", "v(2) mag"))

@@ -31,7 +31,9 @@ def _name(name: str) -> str:
 def _node(node: Node) -> str:
     if isinstance(node, Integral) and not isinstance(node, bool):
         return str(int(node))
-    return _name(node)
+    if isinstance(node, str):
+        return _name(node)
+    raise ValueError("Expected a node name or integer node number")
 
 
 def _value(value: Value) -> str:
@@ -85,6 +87,10 @@ class Circuit:
         """Declare a design variable. Refer to it with a braced expression."""
         return self._add(f".param {_name(name)}={_value(value)}")
 
+    def temperature(self, celsius: Value) -> Circuit:
+        """Set ambient temperature in degrees Celsius."""
+        return self._add(f".temp {_value(celsius)}")
+
     def model(self, name: str, kind: str, **parameters: Value) -> Circuit:
         fields = f" ({_fields(parameters).lstrip()})" if parameters else ""
         return self._add(f".model {_name(name)} {_name(kind)}{fields}")
@@ -136,8 +142,10 @@ class Circuit:
         """Impose one expression, e.g. voltage="2*v(in)"."""
         if (voltage is None) == (current is None):
             raise ValueError("Supply one voltage or current expression")
-        kind, expression = ("V", voltage) if voltage is not None else ("I", current)
-        return self._device("B", name, (p, n), f"{kind}={{{_text(expression)}}}")
+        if voltage is not None:
+            return self._device("B", name, (p, n), f"V={{{_text(voltage)}}}")
+        assert current is not None
+        return self._device("B", name, (p, n), f"I={{{_text(current)}}}")
 
     def op(self) -> Circuit:
         return self._add(".op")
