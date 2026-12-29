@@ -28,6 +28,11 @@ so the expected tap voltage is 1050/2050 V, about 0.512195 V.
 * Write `list` followed by numeric literals in the order you want,
   including repeats. Or give start, stop and signed increment. Like
   `.dc`, Mirch includes the stop, shortening the last interval if needed.
+  Linear grids accept up to 1024 significant digits per literal.
+  Interior coordinates use the written decimal start and increment,
+  including scale prefixes. Mirch rounds each coordinate once to binary64.
+  For example, `.step param skew -.3 .3 .1` selects the zero arm of
+  `.if (skew == 0)` at the fourth case, just like an explicit list.
   The first axis varies fastest. The limit is eight axes and 100,000
   combinations. Expressions in the axis values, logarithmic grids and
   stepping a device directly are unsupported. To step a voltage, put

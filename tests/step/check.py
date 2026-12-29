@@ -125,6 +125,45 @@ C1 b 0 1n
         check(case, "sample", -math.expm1(-1000 / case["step"]["r"]), 2e-6)
 
 
+def selectors(deck):
+    # A programmable rail strap has three states. If the zero-skew
+    # coordinate rounds positive, the cell silently draws twice the current.
+    source = """.step param skew {}
+.global VDD
+V1 vdd 0 1
+.subckt bank
+.if (skew > 0)
+R1 VDD 0 1k
+.elseif (skew == 0)
+R1 VDD 0 2k
+.else
+R1 VDD 0 3k
+.endif
+.ends
+Xtest bank
+.op
+.measure bias i(V1)
+"""
+    def sweep(spec):
+        deck.write_text(source.format(spec))
+        return [(c["step"]["skew"], c["results"]["bias"]["value"])
+                for c in rows("step", deck, "--json")]
+
+    reference = sweep("list -.3 -.2 -.1 0 .1 .2 .3")
+    assert reference[3] == (0, -.0005)
+    assert sweep("-.3 .3 .1") == reference
+    assert sweep("+300m -.3 -1e+2m") == reference[::-1]
+    # Preserve a deliberately small negative skew. Snapping near zero
+    # or parsing the starting coordinate into a double first loses it.
+    assert sweep("-.30000000000000001 .2 .1")[3] == (-1e-17, reference[0][1])
+    assert sweep(".1 .35 .1") == sweep("list .1 .2 .3 .35")
+    assert sweep("9.95 10.15 .05") == sweep("list 9.95 10 10.05 10.1 10.15")
+    # The binary64 span divided by 0.1 nV is 5.000018... . Using that
+    # ratio to count steps used to produce a second copy of the stop.
+    assert [x for x, _ in sweep("48 48.0000000005 .1n")] == [
+        48, 48.0000000001, 48.0000000002, 48.0000000003, 48.0000000004, 48.0000000005]
+
+
 def bandwidth(deck):
     fixture = Path(__file__).with_name("bandwidth.cir")
     summary = invoke("step", fixture, code=1).stdout
@@ -239,6 +278,8 @@ def malformed(deck):
         (".step temp list 25\n.param temp=2", "E_DUPLICATE"),
         (".step param r 1 3 -1", "E_RANGE"),
         (".step param r 1 3 0", "E_RANGE"),
+        (".step param r 1 2 1e-19", "E_RANGE"),
+        (".step param r 1." + "2"*1024 + " 3 1", "E_RANGE"),
         (".step param r list", "E_RANGE"),
         (".step param r 0 999 1\n.step temp 0 100 1", "E_RANGE"),
         (".step param r 0 1000000000 1", "E_RANGE"),
@@ -270,6 +311,7 @@ temperature()
 with tempfile.TemporaryDirectory() as root:
     deck = Path(root) / "a & b.cir"
     grids(deck)
+    selectors(deck)
     bandwidth(deck)
     diode(deck)
     recovery(deck)

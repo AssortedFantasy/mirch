@@ -320,7 +320,7 @@ inline int scale_exponent(View value, View suffix, bool legacy) {
     fail(message, "E_SCALE");
 }
 
-inline double literal(View value, bool legacy) {
+inline double literal(View value, bool legacy, string* decimal = nullptr) {
     View token = value;
     auto invalid = [&] {
         fail("expected a finite numeric literal, got '" + string(value) + "'", "E_NUMBER");
@@ -362,6 +362,7 @@ inline double literal(View value, bool legacy) {
     auto end = token.data() + token.size();
     auto [pos, ec] = std::from_chars(token.data(), end, x);
     if (ec != std::errc() || pos != end || !std::isfinite(x)) invalid();
+    if (decimal) *decimal = token;
     return x;
 }
 
