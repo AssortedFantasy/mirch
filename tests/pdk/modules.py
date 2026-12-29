@@ -2,11 +2,41 @@
 import argparse
 from hashlib import sha256
 import json
+import math
 import shlex
 import shutil
 from pathlib import Path
 import subprocess
 import tempfile
+
+
+def sweep(run, root, lock):
+    """Independent cold processes across corners, temperature and output loading."""
+    supply = {"asap7": 0.7, "sg13g2": 1.2}[lock["kit"]]
+    points = []
+    for section in lock["sections"]:
+        for temp in (248.15, 298.15, 373.15):
+            previous = None
+            for load in (2, 5, 15):
+                cmd = run + [f"process.section={section}", f"load.value={load}fF",
+                             f"step.temperature={temp}K"]
+                reply = json.loads(subprocess.check_output(cmd, cwd=root, timeout=30))
+                record = reply["record"]
+                assert reply["status"] == "ok" and record["osdi"]["sha256"] == lock["module_sha256"]
+                assert record["experiment"]["model_imports"]["process"]["section"] == section
+                result = {k: v["value"] for k, v in reply["results"].items()}
+                # At the final samples the output should have reached the rails.
+                assert abs(result["low"]) < 0.001 and abs(result["high"] - supply) < 0.001, cmd
+                assert math.isclose(result["energy"], -supply * result["charge"], rel_tol=1e-12), cmd
+                # The larger capacitor should take longer to slew and cost more energy here.
+                for key in ("rise_delay", "fall_delay", "energy"):
+                    assert result[key] > (previous[key] if previous else 0), (cmd, key)
+                points.append(dict(section=section, temperature_K=temp, load_fF=load,
+                                   rise_s=result["rise_delay"], fall_s=result["fall_delay"],
+                                   energy_J=result["energy"], low_V=result["low"], high_V=result["high"]))
+                previous = result
+    print(json.dumps(dict(kit=lock["kit"], library_sha256=lock["library_sha256"],
+                          module_sha256=lock["module_sha256"], solver=record["build"], points=points)))
 
 
 def main():
@@ -17,6 +47,8 @@ def main():
     parser.add_argument("sources", type=Path, nargs="?")
     parser.add_argument("--module", type=Path)
     parser.add_argument("--module-sha256")
+    parser.add_argument("--sweep", action="store_true",
+                        help="check corner, temperature and load changes, printing measurements as JSON")
     parser.add_argument("--local-build", action="store_true", help="also recompile on verification")
     args = parser.parse_args()
     if args.module and (args.local_build or args.sources):
@@ -62,6 +94,8 @@ def main():
         assert row["status"] == "ok" and row["results"]["energy"]["value"] > 0
         assert json.loads(result)["module_sha256"] in json.dumps(row["record"])
         lock = json.loads(result)
+        if args.sweep:
+            sweep(run, root, lock)
         del lock["module_sha256"]
         (dst/"process.json").write_text(json.dumps(lock))
         failed = subprocess.run(verify, cwd=root, capture_output=True)

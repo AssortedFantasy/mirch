@@ -608,6 +608,27 @@ also edited. This tests the workflow. For physical comparisons use the
 individual adapters' reference checks. Mirch and ngspice can share device
 equations, so agreement between them cannot establish silicon accuracy.
 
+### Compare builds across machines
+
+The [optional module sweep](../tests/pdk/modules.py) starts a fresh solver
+for every process corner at 248.15, 298.15 and 373.15 K and 2, 5 and 15 fF.
+For these inverters both delays and the energy drawn should increase with
+load. The test also checks rail settling, supply charge and model identity.
+After the two `--module` examples above, run
+
+```sh
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/mirch"
+python3 tests/pdk/modules.py out/mirch asap7 "$cache/asap7" --module out/fins/process.osdi --sweep >out/asap7.json
+python3 tests/pdk/modules.py out/mirch sg13g2 "$cache/sg13g2" --module out/ihp/process.osdi --sweep >out/sg13g2.json
+```
+
+Match `library_sha256` and compare each point by section, temperature and
+load. The module and solver hashes identify the native builds. On revision
+`4020a1b` with GCC 13, the largest x86-64 versus ARM64 delay difference
+across all 72 points was 0.083 fs (2.13 ppm relative to x86-64). The largest
+relative energy difference was 0.344 ppm. These observations check portability
+for two particular builds. They do not bound model error.
+
 ## Add a process family
 
 First try a [named section](#bring-your-own-electrical-library). If a
