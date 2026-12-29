@@ -11,7 +11,7 @@ pulse independently.
 ## Behavioral math and event timing
 
 Run `python3 tests/behavior/check.py out/mirch --sweep` to include
-120 sine and cosine pulse trains and 33 staircase integrals. The
+120 sine and cosine pulse trains, 36 chirps and 33 staircase integrals. The
 ordinary check uses a small selection plus analytic AC slopes and
 capacitor charge. No model download or reference simulator is needed.
 
@@ -23,7 +23,8 @@ pulses even when the three output values agree. With h = 0.99999999,
 probing phase alone needed 99,028 accepted steps for one 1 MHz cycle
 in development. Rechecking a smaller bracket before committing a tiny
 prefix reduced this to 13 steps on the same machine. The sweep checks
-the integral, including reversed phase and shifted clocks.
+the integral, including reversed phase and shifted clocks. For chirps,
+inverting the phase law gives the pulse edges directly.
 
 A ramp from −0.25 to 3.75 over 1 µs drives a staircase current of
 1 mA times the input rounded down. Integrating the five levels gives

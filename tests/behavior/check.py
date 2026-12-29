@@ -452,6 +452,23 @@ for func, turns, phase, threshold in waves:
     duty = math.acos(threshold) / math.pi
     assert math.isclose(actual, duty, abs_tol=1e-11, rel_tol=1e-8), (pulses, actual, duty)
 
+# A frequency sweep can reverse the apparent curvature of the
+# comparator even at a flat pulse peak. Invert the phase law to
+# obtain each pulse's two edge times independently of interpolation.
+chirps = [(7, 2, .9999)]
+if "--sweep" in sys.argv:
+    chirps = product((1, 7, 13), (.5, 1.4, 2, 4), (.1, .9, .9999))
+for turns, power, threshold in chirps:
+    chirp = f"""Bcmp gate 0 v={{sin(2*pi*{turns}*(1e6*time)^{power})>{threshold}}}
+.tran to=1u maxsteps=10000
+.measure area v(gate) integral
+"""
+    w = math.acos(threshold)/(2*math.pi)
+    duty = math.fsum(((i+.25+w)/turns)**(1/power) - ((i+.25-w)/turns)**(1/power)
+                     for i in range(turns))
+    actual = solve(chirp)["area"] * 1e6
+    assert math.isclose(actual, duty, rel_tol=1e-8), (chirp, actual, duty)
+
 if "--sweep" in sys.argv:
     # Continuous primitive of floor(x), including negative arguments.
     def integral(x):

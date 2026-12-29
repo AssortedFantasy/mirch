@@ -171,7 +171,7 @@ static double probe(double a, double b, double z, double t, double end, bool dis
     // Reprobe inside the bracket before trusting such an estimate.
     if (discrete && b > 0 && u < .1 && std::abs(bend) > .1*std::abs(z-a))
         u = .1;
-    if (discrete && z > 0 && b <= 0 && u > .9 && bend > .25*(z-a))
+    if (discrete && z > 0 && b <= 0 && u > .9 && std::abs(bend) > .1*std::abs(z-a))
         u = .75;
     double estimate = std::lerp(t,end,std::clamp(u,0.,1.));
     if (discrete) return std::nextafter(estimate,end);
