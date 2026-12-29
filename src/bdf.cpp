@@ -1,5 +1,7 @@
 // Variable-step BDF on terminal charge, developed in lab/bdf.
 #include "bdf.hpp"
+#include "bipolar.hpp"
+#include "compiled_plan.hpp"
 #include "stack_charge.hpp"
 #include "profile.hpp"
 #include "level1_bias.hpp"
@@ -7,9 +9,11 @@
 #include "probe.hpp"
 #include "mos_steps.hpp"
 #include "corner.hpp"
+#include "coil.hpp"
 #include "dc.hpp"
 #include "dc_balance.hpp"
 #include "device_plan.hpp"
+#include "differential_charge.hpp"
 #include "meter.hpp"
 #include "nodal_linear.hpp"
 #include "node_groups.hpp"
@@ -17,6 +21,7 @@
 #include "sine.hpp"
 #include "transient_feedback.hpp"
 #include "feedback_graph.hpp"
+#include "bias_hold.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -47,6 +52,7 @@ struct Point {
     vector<Port> ports;
     Vec flow;
     vector<MosState> mos;
+    Vec charge_correction{};
 };
 
 // Time nodes relative to the proposed endpoint, in units of the new h.
@@ -310,6 +316,7 @@ struct Ringing {
 
     double frequency(const std::deque<Point>& points, double atol) const {
         auto [p,n,u,v]=coil->pin;
+        double rser = saturating_coil(*coil) ? coil->physics->params[2] : 0;
         double span=points[0].t-points[3].t;
         double z[4], y[4], center=0, peak=0, floor=atol;
         for (int j=0; j<4; ++j) {
@@ -317,9 +324,12 @@ struct Ringing {
             z[j]=(a.t-points[0].t)/span;
             center+=z[j]*.25;
             double plus=get(a.x,p), minus=get(a.x,n);
-            y[j]=plus-minus;
+            // Estimate the mode of dPhi/dt. A resistive DC drop can
+            // otherwise mask the oscillation of a saturated winding.
+            double loss = rser*a.x[coil->branch];
+            y[j]=plus-minus-loss;
             peak=std::max(peak,std::abs(y[j]));
-            floor=std::max(floor,64*eps*(std::abs(plus)+std::abs(minus)));
+            floor=std::max(floor,64*eps*(std::abs(plus)+std::abs(minus)+std::abs(loss)));
         }
         if (peak<=8*floor) return 0;
         for (int j=1; j<4; ++j)
@@ -374,11 +384,13 @@ class BDF {
     Vec breaks;
     vector<int> dynamic;
     vector<Ringing> windings;
+    vector<const Device*> coils;
     bool trap = c.opt.method==TranMethod::Trap;
     vector<const Device*> channels;
     Vec slopes, next_corner, voltage_rate;
     vector<const Device*> voltage;
-    bool project_sine = false;
+    bool project_sine = false, nonlinear_sensor = false;
+    Vec prescribed_rate;
     vector<bool> sensors;
     vector<int> constraints;
     bool nonlinear = false;
@@ -487,6 +499,17 @@ class BDF {
         if (balance) balance->reset_nodes();
         plan.evaluate(x,t,t,sys,&currents,balance.get(),predict ? &sys : nullptr);
         if (balance) balance->finish_nodes(sys.f);
+        // Split out saturating flux as for fixed L. Only differences
+        // enter the time stencil, its roundoff budget and the predictor.
+        for (auto d : coils) sys.q[d->branch] = 0;
+    }
+
+    double flux_change(const Device& d, int j) const {
+        const auto& a = past.front();
+        int i = d.branch;
+        double next = j ? past[j].x[i] : x[i];
+        double low = j ? past[j].tail[i] : tail[i];
+        return coil_delta(d,a.x[i],next,(next-a.x[i])+(low-a.tail[i]));
     }
 
     // A slope belongs to a whole PWL or PULSE segment. An unrelated
@@ -522,15 +545,15 @@ class BDF {
     // nonlinear terminal charge. For a change b in the drive slope,
     // lim_{s->0} (Jf + Jq/s)^(-1) s*b is the algebraic jump. Eliminate
     // the leading smooth O(s) motion and check convergence on refinement.
-    // Never perturb stored variables. A nonlinear *voltage* jump would
-    // require a new state solve and cannot be inferred from a tangent.
-    bool mixed_limit(double t, double span, const Vec& drive, bool absolute) {
-        if (!absolute && std::all_of(drive.begin(),drive.end(),[](double v){return v==0;})) return false;
-        Vec prior(c.size()), limit(c.size());
+    // A static residual uses the same inverse without the factor s.
+    enum class Forcing { Slope, Absolute, Residual };
+    bool linear_limit(double t, double span, const Vec& drive, Forcing mode, Vec& limit) {
+        Vec prior(c.size());
         double h = std::min(sine_steps.limit(t,maxstep),span)*1e-4;
         for (int k=0; k<14 && std::isfinite(1/h); ++k,h/=16) {
-            for (int i=0; i<c.size(); ++i) rhs[i]=h*drive[i];
-            if (absolute) {
+            if (mode==Forcing::Residual) rhs=drive;
+            else for (int i=0; i<c.size(); ++i) rhs[i]=h*drive[i];
+            if (mode==Forcing::Absolute) {
                 // Recover instantaneous currents at smooth SIN points.
                 // Constraint residuals from rounded voltages would look
                 // like impulsive drives when multiplied by 1/h.
@@ -539,7 +562,7 @@ class BDF {
             }
             {
                 TransientTimer timer(profile ? &profile->linear : nullptr);
-                linear.solve(c,sys,1/h,rhs,stats,x,t);
+                linear.solve(c,sys,1/h,rhs,stats,x,t,mode!=Forcing::Residual);
             }
             bool converged = k>=2;
             for (int i=0; i<c.size(); ++i) {
@@ -552,8 +575,6 @@ class BDF {
                 bool changed = false;
                 for (int i=0; i<c.size(); ++i) {
                     if (std::abs(limit[i]) <= .02*tol(i,x[i])) { limit[i]=0; continue; }
-                    if (i<c.nodes && nonlinear)
-                        throw Error("E_STEP",method_label()+" cannot project a nonlinear voltage jump at "+c.names[i]);
                     changed=true;
                 }
                 if (!changed) return false;
@@ -568,13 +589,63 @@ class BDF {
                 for (int i=0; i<c.size(); ++i) {
                     if (!(std::abs(delta[i])<=64*eps*norm[i]))
                         throw Error("E_STEP",method_label()+" algebraic projection would change storage at "+c.names[i]);
-                    x[i]+=limit[i];
                 }
                 return true;
             }
             prior=rhs;
         }
         throw Error("E_STEP",method_label()+" could not resolve the algebraic jump at "+number(t)+" s.");
+    }
+
+    bool mixed_limit(double t, double span, const Vec& drive, bool absolute) {
+        if (!absolute && std::all_of(drive.begin(),drive.end(),[](double v){return v==0;})) return false;
+        Vec limit(c.size());
+        auto mode = absolute ? Forcing::Absolute : Forcing::Slope;
+        if (!linear_limit(t,span,drive,mode,limit)) return false;
+        bool moved = std::any_of(limit.begin(),limit.begin()+c.nodes,[](double v){return v!=0;});
+        if (!moved && !nonlinear_sensor) {
+            for (int i=0; i<c.size(); ++i) x[i]+=limit[i];
+            return true;
+        }
+
+        // A prescribed winding current can jump the terminal voltage
+        // by L*delta(i'). A tangent alone misses the nonlinear response
+        // at other algebraic nodes. Match the predicted static flow
+        // modulo range(Jq), where changes can be absorbed by new slopes.
+        // Each correction is itself a zero-storage limit. Recheck actual
+        // Q and its tangent before reusing this slope space.
+        Vec target=sys.f, residual(c.size()), norm(c.size());
+        const auto stored=sys.q;
+        const auto dq=sys.dq;
+        vector<bool> storage(c.size());
+        for (auto [i,j,v] : dq) if (v) storage[i]=true;
+        for (auto [i,j,v] : sys.df) {
+            // Purely algebraic rows must still balance at the corner,
+            // even if a small extrapolated component rounded to zero.
+            if (storage[i]) target[i]+=v*limit[j];
+            norm[i]+=std::abs(v)*(std::abs(x[j])+std::abs(limit[j]));
+        }
+        for (int pass=0; pass<32; ++pass) {
+            ++stats.newton;
+            double gain=damping(x,limit);
+            for (int i=0; i<c.size(); ++i) x[i]+=gain*limit[i];
+            evaluate(t);
+            for (size_t k=0; k<dq.size(); ++k) {
+                if (!(std::abs(dq[k].value-sys.dq[k].value)<=64*eps*std::abs(dq[k].value)))
+                    throw Error("E_STEP",method_label()+" algebraic jump would change differential storage at "+
+                                c.names[dq[k].row]);
+            }
+            bool balanced=true;
+            for (int i=0; i<c.size(); ++i) {
+                if (!(std::abs(stored[i]-sys.q[i])<=64*eps*std::abs(stored[i])))
+                    throw Error("E_STEP",method_label()+" algebraic jump would change storage at "+c.names[i]);
+                residual[i]=target[i]-sys.f[i];
+                if (std::abs(residual[i])<=64*eps*(norm[i]+std::abs(target[i]))) residual[i]=0;
+                else balanced=false;
+            }
+            if (balanced || !linear_limit(t,span,residual,Forcing::Residual,limit)) return true;
+        }
+        throw Error("E_STEP",method_label()+" nonlinear jump did not converge at "+number(t)+" s.");
     }
 
     void restart(double t, double span) {
@@ -590,15 +661,111 @@ class BDF {
         past.clear();
     }
 
+    vector<DampingHint> limits;
+    vector<const Device*> bipolar, compact_mos;
+
+    // Resolve model-local damping hints once. A junction with a series
+    // resistor limits the internal junction voltage, not the pin voltage.
+    void prepare_limits(const Device& d) {
+        if (d.kind==Kind::D && !d.physics) {
+            double n=d.model.diode().n;
+            limits.push_back({DampingHint::Kind::Junction,d.pin[0],d.pin[1],.1*n,.45*n});
+        }
+        if (d.kind==Kind::NPN || d.kind==Kind::PNP) bipolar.push_back(&d);
+        if (mos_drain(d) && (d.model.level==54 || d.model.uses_osdi())) compact_mos.push_back(&d);
+        if (!d.physics || !d.physics->model->damping) return;
+        auto pins=d.physics->resolved_pins;
+        if (pins.empty()) resolve_physics_pins(d,pins);
+        auto first=limits.size();
+        d.physics->model->damping(d.physics->params,limits);
+        for (size_t j=first; j<limits.size(); ++j) {
+            auto& h=limits[j];
+            if (h.pin_p>=0) h.pin_p=pins.at(h.pin_p);
+            if (h.pin_n>=0) h.pin_n=pins.at(h.pin_n);
+        }
+    }
+
+    // Bound only the trial move. Check the *undamped* correction for
+    // convergence, and evaluate all laws again at the resulting bias.
+    double damping(const Vec& state, const Vec& dx) const {
+        double gain=1;
+        for (auto d : bipolar) gain=std::min(gain,bipolar_damping(*d,state,dx));
+        for (auto h : limits) {
+            double step=get(dx,h.pin_p)-get(dx,h.pin_n);
+            double allowed=h.scale;
+            if (h.kind==DampingHint::Kind::Junction)
+                allowed=std::max(allowed,h.knee-(get(state,h.pin_p)-get(state,h.pin_n)));
+            else step=std::abs(step);
+            if (step>allowed) gain=std::min(gain,allowed/step);
+        }
+        // The DC compact bounds apply to bias differences. A common-mode
+        // translation of all four terminals needs no clipping.
+        for (auto d : compact_mos) {
+            double lo=get(dx,d->pin[0]), hi=lo;
+            for (int pin : d->pin) {
+                lo=std::min(lo,get(dx,pin));
+                hi=std::max(hi,get(dx,pin));
+            }
+            double allowed=d->model.uses_osdi() ? .25 : 2;
+            if (hi-lo>allowed) gain=std::min(gain,allowed/(hi-lo));
+        }
+        return gain;
+    }
+
+    DifferentialCharge differential;
+    System origin;
+    bool compact = false;
+    bool changing_storage = false;
+    Vec operands, charge_correction;
+#ifdef MIRCH_OSDI
+    vector<bool> cmg_contact;
+#endif
+    // Account for the operands of a cancelling compact charge only
+    // once Newton has settled. Keep the independent KCL cap unchanged.
+    void charge_operands() {
+#ifdef MIRCH_BSIM4
+        plan.bsim_charge_scale(operands);
+#else
+        operands.assign(c.nodes,0);
+#endif
+#ifdef MIRCH_OSDI
+        if (!cmg_contact.empty()) {
+            plan.add_cmg107_charge_scale(operands);
+            for (auto [r,j,v] : sys.dq) if (r<c.nodes && cmg_contact[r])
+                operands[r]+=std::abs(v*x[j]);
+        }
+#endif
+    }
+
+    // A current ramp contributes slope*h^2 to the first Euler charge.
+    // Even a successful differential evaluation can then leave several
+    // identical rounded points in the predictor. Try the existing bounded
+    // alternative at once if every drive is below that charge resolution.
+    bool unresolved_ramps(double h) const {
+        if (drives.empty() || c.opt.given) return false;
+        for (size_t i=0; i<drives.size(); ++i) {
+            auto d=drives[i];
+            if (d->kind!=Kind::I || (d->source.wave!=Wave::Pulse && d->source.wave!=Wave::PWL)) return false;
+            const auto& q=past.front().q;
+            double bias=std::abs(get(q,d->pin[0]))+std::abs(get(q,d->pin[1]));
+            if (std::abs(slopes[i])*h*h>eps*bias) return false;
+        }
+        return true;
+    }
+
     void solve(double end, const Formula& f) {
         const auto& a = past[0];
         for (int i=0; i<c.size(); ++i) {
-            double e = 0, q = 0, v = 0;
+            double e = 0, q = 0, v = 0, correction = 0;
             for (int j=1; j<int(past.size()); ++j) {
                 double dx = (past[j].x[i]-a.x[i])+(past[j].tail[i]-a.tail[i]);
                 e += f.pred[j]*dx;
                 if (!f.trapezoid && j < f.k) {
-                    q += f.d[j]*(past[j].q[i]-a.q[i]);
+                    // A history difference goes backwards in time. Undo
+                    // the same increments used by each accepted interval.
+                    const auto& fix=past[j-1].charge_correction;
+                    if (!fix.empty()) correction+=fix[i];
+                    q += f.d[j]*((past[j].q[i]-a.q[i])-correction);
                     v += f.d[j]*dx;
                 }
             }
@@ -608,7 +775,13 @@ class BDF {
             dense[i] = v/f.h;
         }
         plan.add_storage(dense,history);
-        double update = infinity;
+        differential.clear();
+        charge_correction.clear();
+        bool average = false;
+        double update=infinity, prior_update=infinity, prior_residual=infinity, gain=1;
+        if (!f.trapezoid) for (auto d : coils)
+            for (int j=1; j<f.k; ++j)
+                history[d->branch] += f.d[j]*flux_change(*d,j)/f.h;
         int failing = 0;
         double residual = 0;
         for (int pass=0; pass<16; ++pass) {
@@ -617,26 +790,51 @@ class BDF {
             // extrapolation may use a CMG tangent. At a restart even
             // the first pass uses the full device laws.
             if (!stats.dc_floating.empty()) stacks.project(x);
-            evaluate(end,pass==0 && past.size()>1);
+            // Re-evaluate the accepted tangent only on tiny steps or if
+            // endpoint Newton stalls. A rejected trial may own sys.
+            if (compact && !changing_storage && !average && (pass==3 || f.h<=std::sqrt(eps)*a.t)) {
+                TransientTimer timer(profile ? &profile->device : nullptr);
+                plan.evaluate(a.x,a.t,origin);
+                average = true;
+            }
+            evaluate(end,!average && pass==0 && past.size()>1);
             for (int i=0; i<c.size(); ++i) {
                 dense[i] = (x[i]-a.x[i])+(tail[i]-a.tail[i]);
                 rhs[i] = sys.q[i]-a.q[i];
                 scale[i] = 0;
             }
             plan.add_storage(dense,rhs);
+            if (average) {
+                if (!trap) charge_correction=rhs;
+                differential.apply(c,plan,origin,sys,a.x,x,dense,rhs);
+                if (!trap) for (int i=0; i<c.size(); ++i)
+                    charge_correction[i]=rhs[i]-charge_correction[i];
+            }
+            operands.clear();
+            for (auto d : coils) {
+                int i = d->branch;
+                rhs[i] = flux_change(*d,0);
+                scale[i] = f.alpha*std::abs(rhs[i]) + std::abs(history[i]);
+            }
             for (auto [i,j,v] : sys.df) scale[i] += std::abs(v*x[j]);
             double worst = 0;
             for (int i=0; i<c.size(); ++i) {
                 double dynamic = f.alpha*rhs[i] + history[i];
                 rhs[i] = -sys.f[i] - dynamic;
-                double roundoff = 64*eps*(scale[i] + f.alpha*
-                                  (std::abs(a.q[i])+std::abs(sys.q[i])));
+                double q_error = differential(i) ? 0 : 64*eps*f.alpha*(std::abs(a.q[i])+std::abs(sys.q[i]));
+                double roundoff = 64*eps*scale[i] + q_error;
                 // Residual units are A for KCL and V for voltage constraints.
                 double floor = c.opt.atol * (i<c.nodes ? 1e-3 : 1);
                 double budget = .01*(floor + c.opt.rtol*std::abs(sys.f[i])) + roundoff;
                 if (i<c.nodes) {
+                    if (compact && update<=.1 && !differential(i) && std::abs(rhs[i])>budget) {
+                        if (operands.empty()) charge_operands();
+                        // The source-charge subtraction has up to four
+                        // terminal terms, including grounded electrodes.
+                        budget+=4*eps*f.alpha*operands[i];
+                    }
                     double kcl = .5*(floor + c.opt.rtol*(currents[i]+std::abs(dynamic)))
-                         + 64*eps*f.alpha*(std::abs(a.q[i])+std::abs(sys.q[i]));
+                         + q_error;
                     budget = std::min(budget,kcl);
                 }
                 double ratio = std::abs(rhs[i])/budget;
@@ -656,9 +854,14 @@ class BDF {
                 auto [p,n,u,v]=d->pin;
                 int i=d->branch;
                 double drive=d->kind==Kind::E ? d->value*(get(dense,u)-get(dense,v)) :
-                             d->kind==Kind::H ? d->value*dense[d->control] : f.h*voltage_rate[i];
+                             d->kind==Kind::H ? d->value*dense[d->control] :
+                             d->kind==Kind::R ? d->value*dense[i] : f.h*voltage_rate[i];
                 rhs[i]=drive-(get(dense,p)-get(dense,n));
             }
+            // Keep the prescribed winding current in increments too.
+            // Rounding the island sum first creates a spurious L*ulp(I)/h
+            // common-mode drive across the compact body network.
+            if (compact && corners.fixes_current()) corners.current_constraints(rhs,&dense,f.h);
             // Never accept the extrapolation without a correction.
             // A sub-tolerance initial seed can drive a full swing.
             if (pass > 0 && worst <= 1 && update <= .1) {
@@ -667,9 +870,13 @@ class BDF {
             }
             {
                 TransientTimer timer(profile ? &profile->linear : nullptr);
-                if (pass%2) linear.resolve(rhs,stats);
+                // Retain modified Newton only while both tests improve.
+                if (pass%2 && gain==1 && update<prior_update && worst<prior_residual)
+                    linear.resolve(rhs,stats,&x);
                 else linear.solve(c,sys,f.alpha,rhs,stats,x,end);
             }
+            prior_residual=worst;
+            prior_update=update;
             update = 0;
             for (int i=0; i<c.size(); ++i)
                 update = std::max(update,std::abs(rhs[i])/tol(i,x[i]));
@@ -677,12 +884,13 @@ class BDF {
                 trial_residual = worst;
                 return;
             }
+            gain=damping(x,rhs);
             // A fixed C or L can have a large DC offset and a physical
             // displacement smaller than one ulp on a short step. Keep
             // that displacement in the storage term and its history.
             // Static terminal currents still use the rounded endpoint.
             for (int i=0; i<c.size(); ++i) {
-                double a=x[i], b=rhs[i]+tail[i], sum=a+b;
+                double a=x[i], b=gain*rhs[i]+tail[i], sum=a+b;
                 tail[i]=std::abs(a)>=std::abs(b) ? (a-sum)+b : (b-sum)+a;
                 x[i]=sum;
             }
@@ -691,7 +899,7 @@ class BDF {
                     ", residual "+number(residual)+", scaled update "+number(update)+".");
     }
 
-    double defect(const Formula& f) {
+    double defect(const Formula& f, bool& roundoff_limited) {
         // First after each corner, estimate the difference between
         // backward Euler and a trapezoidal charge update. Map the
         // current discrepancy through the last Newton matrix.
@@ -725,6 +933,12 @@ class BDF {
                 dense[i] = x[i]-expected[i];
             }
             plan.add_storage(dense,rhs);
+            for (auto d : coils) {
+                int i = d->branch;
+                rhs[i] = flux_change(*d,0);
+                for (int j=1; j<int(past.size()); ++j)
+                    rhs[i] -= f.pred[j]*flux_change(*d,j);
+            }
             for (double& v : rhs) v*=f.alpha;
             {
                 TransientTimer timer(profile ? &profile->linear : nullptr);
@@ -750,6 +964,20 @@ class BDF {
         // tolerance based on the common-mode voltage can lose the
         // entire growing component. On linear controlled networks
         // project differences through the static Jacobian first.
+        // The gate test uses alpha*h times the extrapolation error.
+        // Propagate the displacement scale through that same operator.
+        // Its one-norm includes the new sample and the implicit weight
+        // of past[0]. At uniform spacing it is 8 for a quadratic and
+        // 64 for degree five, before multiplication by alpha*h.
+        double a0=1, predictor_norm=1;
+        for (int i=1; i<int(past.size()); ++i) {
+            a0 -= f.pred[i];
+            predictor_norm += std::abs(f.pred[i]);
+        }
+        predictor_norm += std::abs(a0);
+        double relative=.2*std::sqrt(c.opt.rtol);
+        double predict=f.alpha*f.h;
+        double roundoff_error=0;
         for (const auto& [p,n,compact,swing,mean_step] : controls) {
             auto drop = [&](const Vec& u){ return get(u,p)-get(u,n); };
             double s = drop(a), b = drop(x);
@@ -763,10 +991,14 @@ class BDF {
             }
             double floor = 64*eps*operands;
             double limit = floor + .02*c.opt.rtol*c.opt.atol + c.opt.rtol*std::abs(b-s);
-            // Cap the extra scale at 5% of the absolute budget.
-            // A quiet latch starts with no additional allowance.
-            if (compact) limit += std::min(.05*c.opt.atol,.2*std::sqrt(c.opt.rtol)*swing);
-            worst = std::max(worst,(f.alpha*f.h)*std::abs(b-drop(expected))/limit);
+            // Below eps*operands/relative a single voltage ulp can
+            // exceed the requested fraction of a compact displacement.
+            // Keep the absolute cap even for an ill-conditioned stencil.
+            double noise=compact ? eps*operands/relative*predictor_norm*predict : 0;
+            if (compact) limit += std::min(.05*c.opt.atol,std::max(relative*swing,noise));
+            double guard=predict*std::abs(b-drop(expected))/limit;
+            if (noise>relative*swing) roundoff_error=std::max(roundoff_error,guard);
+            worst=std::max(worst,guard);
         }
         if (controlled) {
             // A tangent can misinterpret the curvature of a clamping
@@ -807,6 +1039,7 @@ class BDF {
             double scale=std::sqrt(2e-3*c.opt.atol/beta);
             worst=std::max(worst,std::max(u,v)/(scale*f.local));
         }
+        roundoff_limited=roundoff_error>0 && roundoff_error==worst;
         return worst*f.local;
     }
 
@@ -820,13 +1053,48 @@ class BDF {
         }
     }
 
-    // Apply the same charge derivative as the converged Newton residual.
+    // When independent sources fix every voltage there is no free
+    // storage state. Trap's recurrence for the algebraic branch current
+    // can alternate indefinitely, even on a smooth gate ramp. Project
+    // that current by differentiating Q at the accepted voltage. The
+    // V rows of the existing factor give the unique dV/dt. With zero
+    // forcing on those rows a second solve can move only the currents.
+    void project_prescribed(double t) {
+        prescribed_rate=voltage_rate;
+        {
+            TransientTimer timer(profile ? &profile->linear : nullptr);
+            linear.resolve(prescribed_rate,stats);
+            std::fill(rhs.begin(),rhs.end(),0);
+            for (int i=0; i<c.nodes; ++i) rhs[i]=-sys.f[i];
+            for (auto [i,j,v] : sys.dq) rhs[i]-=v*prescribed_rate[j];
+            linear.resolve(rhs,stats);
+        }
+        for (int i : constraints) x[i]+=rhs[i];
+        evaluate(t);
+        rhs=sys.f;
+        for (auto [i,j,v] : sys.dq) rhs[i]+=v*prescribed_rate[j];
+        for (int i=0; i<c.nodes; ++i) {
+            double limit=.5*(1e-3*c.opt.atol+c.opt.rtol*(currents[i]+std::abs(sys.f[i])));
+            if (!std::isfinite(limit) || !(std::abs(rhs[i])<=limit))
+                throw Error("E_RESIDUAL","Projected current residual "+number(rhs[i])+" A at "+
+                            c.names[i]+" at "+number(t)+" s, limit "+number(limit)+" A.");
+        }
+    }
+
+    void prescribed_current(MosState& value) const {
+        value.rate={};
+        for (auto [i,j,v] : value.point.dq) value.rate[i]+=v*get(prescribed_rate,j);
+    }
+
+    // Match the derivative of the projected ammeter or the Newton residual.
     // A rejected trial never becomes history. For trap keep the previous
     // displacement separately, even when hidden by large conduction.
     void rates(const Formula& f, vector<MosState>& values) {
         if (values.empty()) return;
         const auto& a=past.front();
-        for (int j=0; j<(f.trapezoid ? 1 : f.k); ++j) {
+        if (!prescribed_rate.empty()) {
+            for (auto& value : values) prescribed_current(value);
+        } else for (int j=0; j<(f.trapezoid ? 1 : f.k); ++j) {
             const auto& v=j ? past[j].x : x;
             const auto& low=j ? past[j].tail : tail;
             for (int k=0; k<c.size(); ++k)
@@ -842,11 +1110,12 @@ class BDF {
             }
         }
         if (past.size()!=1) return;
-        // History restarts with backward Euler. Its first accepted
-        // secant gives a one-sided estimate of the departing current.
+        // A prescribed slope gives the departing current directly.
+        // Otherwise estimate it from the first backward Euler secant.
         for (size_t m=0; m<values.size(); ++m) {
             auto& start=past.front().mos[m];
-            start.rate=values[m].rate;
+            if (!prescribed_rate.empty()) prescribed_current(start);
+            else start.rate=values[m].rate;
             MosPoint::Pins right;
             for (int k=0; k<4; ++k) right[k]=start.current(k);
             auto& d=*observations.transistors[m];
@@ -896,20 +1165,35 @@ public:
         for (const Device& d : c.devices) {
             if (d.kind==Kind::L || saturating_coil(d)) {
                 if (!trap) windings.push_back({&d});
+                if (saturating_coil(d)) coils.push_back(&d);
                 dynamic.push_back(d.branch);
             }
-            if (d.kind==Kind::V || d.kind==Kind::E || d.kind==Kind::H) {
+            if (d.kind==Kind::V || d.kind==Kind::E || d.kind==Kind::H ||
+                (d.kind==Kind::R && d.branch>=0)) {
                 constraints.push_back(d.branch);
                 if (d.source.wave!=Wave::Sin) voltage.push_back(&d);
             }
             if (d.kind==Kind::G || d.kind==Kind::E || d.control>=0) controlled=true;
             if (!corners.supported() && d.source.wave==Wave::Sin) project_sine=true;
+            prepare_limits(d);
+#ifdef MIRCH_OSDI
+            if (d.model.level==107 && d.osdi_count==4) {
+                if (cmg_contact.empty()) cmg_contact.resize(c.nodes);
+                cmg_contact[d.osdi_start]=cmg_contact[d.osdi_start+1]=true;
+            }
+#endif
+            compact |= d.model.level==54 || d.model.uses_osdi();
+            changing_storage |= driven_storage(d) || (d.physics && (d.physics->reads_time ||
+                                  physics_model_props(*d.physics->model).has_time_varying_charge));
             if (mos_drain(d) && d.model.level==1 && !d.physics) channels.push_back(&d);
             nonlinear |= mos_drain(d) || d.kind==Kind::D || d.kind==Kind::NPN ||
                          d.kind==Kind::PNP || d.physics!=nullptr;
             if (d.physics && d.physics->guarded)
                 throw Error("E_OPTION", d.name + " needs behavioral event location. Use tran.method=auto.");
-            if (d.physics && !d.physics->current_inputs.empty()) controlled=true;
+            if (d.physics && !d.physics->current_inputs.empty()) {
+                controlled=true;
+                nonlinear_sensor=true;
+            }
             if (d.physics && d.physics->model->breakpoints)
                 d.physics->model->breakpoints(d.physics->params,breaks);
             if (d.source.wave!=Wave::DC) {
@@ -918,6 +1202,15 @@ public:
                     maxstep = std::min(maxstep,.03125/d.source.args[2]);
                 if (d.source.wave!=Wave::Tone) drives.push_back(&d);
             }
+        }
+        // n independent voltage sources forming a tree on n nodes
+        // plus ground. This excludes free and private storage nodes.
+        if (trap && !c.opt.given && !c.prebias && int(voltage.size())==c.nodes &&
+            c.size()-c.nodes==c.nodes && compact_affine_drives(c)) {
+            NodeGroups tree(c.nodes+1);
+            if (std::all_of(voltage.begin(),voltage.end(),[&](const Device* d) {
+                return tree.join(d->pin[0]+1,d->pin[1]+1);
+            })) prescribed_rate.resize(c.size());
         }
         if (!corners.supported()) check_open_motion(c);
         std::sort(breaks.begin(),breaks.end());
@@ -930,7 +1223,7 @@ public:
         }
         feedback();
         plan.split_storage();
-        linear.prepare(c);
+        linear.prepare(c,true);
     }
 
     Vec flow() const { return trap || (controlled && nonlinear) ? sys.f : Vec{}; }
@@ -944,7 +1237,11 @@ public:
         restart(0,edge);
         auto initial_mos=observations.terminals(x);
         past.push_front({0,x,sys.q,tail,observations.values(0,x,sys,initial_mos),flow(),std::move(initial_mos)});
-        double h=std::min(sine_steps.limit(0,maxstep),edge*c.opt.rtol);
+        // Carry constant X and Q through the ordinary probe, clipping
+        // and measurement paths. End the hold at the first changing
+        // drive, even if the resulting perturbation is sub-tolerance.
+        bool holding=bias_hold(c,stats,sys,currents,&trial_residual);
+        double h=holding ? maxstep : std::min(sine_steps.limit(0,maxstep),edge*c.opt.rtol);
         // Resume from the previous viable scale after adjacent corners.
         // A growth request of 1.35 times one tick still rounds to one
         // tick, so carrying only that final interval can stall forever.
@@ -960,13 +1257,16 @@ public:
             double step_limit=sine_steps.limit(t,maxstep);
             if (step_limit<tick)
                 throw Error("E_TIME_RESOLUTION",method_label()+" maxstep is below one time increment at "+number(t)+" s.");
+            bool ramp_start=!trap && compact && !retries && past.size()==1;
+            double proposal=ramp_start ? std::min(step_limit,span*std::min(.01,std::cbrt(c.opt.rtol))) : 0;
+            if (proposal>h && unresolved_ramps(h)) h=proposal;
             h=std::clamp(h,tick,step_limit);
             double end = t+h>=edge ? edge : t+(span<1.1*h ? span*.5 : h);
             if (!(end>t))
                 throw Error("E_TIME_RESOLUTION",method_label()+" cannot advance at "+number(t)+" s.");
             Formula f(end,past,trap);
             try {
-                solve(end,f);
+                if (!holding) solve(end,f);
             } catch (const Error& e) {
                 if (e.code!="E_NEWTON" && e.code!="E_BACKWARD" && e.code!="E_NONFINITE" &&
                     e.code!="E_SINGULAR" && e.code!="E_DEVICE") throw;
@@ -981,18 +1281,13 @@ public:
                 // then magnifies roundoff through dQ/h. Once, try the
                 // second-order controller's scale as a fresh proposal.
                 // Keep all Newton, balance and defect tests unchanged.
-                if (!trap && !retries && past.size()==1 && (e.code=="E_NEWTON" || e.code=="E_BACKWARD") &&
+                if (proposal>h && (e.code=="E_NEWTON" || e.code=="E_BACKWARD") &&
                     std::any_of(drives.begin(),drives.end(),[](const Device* d) {
                         return d->kind==Kind::I && (d->source.wave==Wave::PWL || d->source.wave==Wave::Pulse);
-                    }) && std::any_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
-                        return d.model.level==54 || d.model.uses_osdi();
                     })) {
-                    double proposal=std::min(step_limit,span*std::min(.01,std::cbrt(c.opt.rtol)));
-                    if (proposal>f.h) {
-                        ++retries;
-                        h=proposal;
-                        continue;
-                    }
+                    ++retries;
+                    h=proposal;
+                    continue;
                 }
                 if (++retries>=24 || t+f.h/4==t)
                     throw Error(e.code,"At "+number(t)+" s with h="+number(f.h)+" s. "+e.what());
@@ -1004,7 +1299,8 @@ public:
                 corners.project(end,x,sys,stats);
                 evaluate(end);
             }
-            double error=defect(f);
+            bool roundoff_limited=false;
+            double error=holding ? 0 : defect(f,roundoff_limited);
             if (error<=1 && corners.projects()) {
                 if (!projected) {
                     corners.project(end,x,sys,stats);
@@ -1013,6 +1309,7 @@ public:
             } else if (error<=1 && project_sine &&
                        mixed_limit(end,std::min(step_limit,c.opt.stop),excitation(end,true),true))
                 evaluate(end);
+            if (error<=1 && !holding && !prescribed_rate.empty()) project_prescribed(end);
             auto pins=observations.terminals(x);
             auto readings=observations.values(end,x,sys,pins);
             double probe_error=observations.defect(f,past,readings);
@@ -1025,18 +1322,22 @@ public:
                     error ? TransientProfile::Projected : TransientProfile::Zero];
             }
             double factor=std::clamp(.85*std::pow(error,-1./(f.k+1)),.2,1.35);
+            // The smooth error model is unreliable on a stiff contact
+            // plateau. Reach the shorter time scale before exhausting
+            // retries, still requiring the full defect test there.
+            if (error>1 && retries>=8) factor=std::min(factor,.5);
             if (error<=1) {
                 if (!retries && f.k==order_limit) {
                     double pi=.9*std::pow(error,-.7/(f.k+1))*std::pow(prior,.4/(f.k+1));
                     factor=std::clamp(pi,.2,1.35);
                 }
-                // Contact-current noise can keep the predictor above
-                // the PI target even as h shrinks. Do not shrink after
-                // a passing probe test alone. Failed trials still retry.
+                // Contact-current and compact gate noise can keep the
+                // predictor above the PI target as h shrinks. Avoid
+                // shrinking for a passing noise-limited test alone.
                 // With trap, a near-balanced latch can alternate between
                 // zero and one ulp of predictor error. The PI memory of
                 // zero then repeatedly shrinks an already accurate step.
-                if (probe_limited || (trap && error<.1)) factor=std::max(factor,1.);
+                if (probe_limited || roundoff_limited || (trap && error<.1)) factor=std::max(factor,1.);
                 prior=std::max(error,1e-10);
             }
             double requested=h;
@@ -1105,15 +1406,16 @@ public:
             t=end;
             if (t==edge && t<c.opt.stop) {
                 edge=boundary(t);
+                holding=holding && bias_hold(c,stats,sys,currents,nullptr,t);
                 restart(t,edge-t);
                 h=std::max(h,resume);
                 double start=(edge-t)*c.opt.rtol;
                 resume=start<std::nextafter(t,edge)-t ? h : 0;
-                h=std::min(h,start);
+                h=holding ? maxstep : std::min(h,start);
                 pins=observations.terminals(x);
                 readings=observations.values(t,x,sys,pins);
             }
-            past.push_front({end,x,sys.q,tail,std::move(readings),flow(),std::move(pins)});
+            past.push_front({end,x,sys.q,tail,std::move(readings),flow(),std::move(pins),std::move(charge_correction)});
             // Adjust only after acceptance. Discard older points so the
             // predictor, derivative and dense output all use the same order.
             bool ringing=false;

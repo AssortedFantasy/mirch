@@ -34,6 +34,7 @@ struct Expression {
     View remaining;
     Map<int> inputs;
     bool reads_temperature = false;
+    bool dynamic_condition = false;
     bool syntax_only = false;
 
     Expression(Cursor& in, const std::function<string(View)>& node,
@@ -49,10 +50,12 @@ struct Expression {
     }
 
     Expr choose(Expr condition, Expr yes, Expr no) {
+        dynamic_condition |= graph.node(condition.id()).stage >= Stage::Time;
         return checked(condition, ir_select(condition, yes, no));
     }
 
     Expr truth(Expr condition) {
+        dynamic_condition |= graph.node(condition.id()).stage >= Stage::Time;
         return checked(condition, ir_select(condition, 1., 0.));
     }
 
@@ -289,6 +292,7 @@ struct Expression {
         Expr y = sum(depth);
         Expr test = less ? (equal ? x <= y : x < y) : (equal ? x >= y : x > y);
         if (graph.node(test.id()).stage >= Stage::Time) {
+            dynamic_condition = true;
             int slot = int(values.size());
             boundaries.push_back({less ? y.id() : x.id(),less ? x.id() : y.id(),slot,equal});
             law.params.push_back({"__region" + std::to_string(slot),Stage::Instance,0.,false,false,false});
@@ -385,7 +389,7 @@ struct Expression {
         if (voltage) law.ports.push_back({"branch",false,true});
         factors();
         bool guarded = !boundaries.empty();
-        law.build = BehaviorLaw{std::move(graph),std::move(boundaries),result.id(),branch};
+        law.build = BehaviorLaw{std::move(graph),std::move(boundaries),result.id(),branch,dynamic_condition};
         auto data = std::make_shared<PhysicsDeviceData>();
         // Each instantiated subcircuit needs its own pins and values.
         // Only the equation survives in the graph, so keep one copy

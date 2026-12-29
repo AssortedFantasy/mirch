@@ -12,18 +12,18 @@ namespace mirch {
 inline void finish_dc_axis(DCAxis& grid) {
     if (!grid.step || (grid.stop != grid.start && (grid.stop > grid.start) != (grid.step > 0)))
         throw Error("E_RANGE", ".dc requires a nonzero step toward the stop value");
-    // A closed grid makes a missing endpoint explicit. Allow for
-    // roundoff in all three literals, including offset cancellation.
+    // Shorten just the final interval. Snap near-integer ratios first
+    // so literal rounding (including offset cancellation) doesn't add
+    // a second copy of the endpoint. Distinct endpoints need one step.
     auto span = (long double)grid.stop - grid.start;
     auto n = std::round(span/grid.step);
-    if (!(n >= 0 && n < 100000))
-        throw Error("E_RANGE", ".dc supports at most 100000 points");
     auto scale = std::max({std::abs(span),std::abs((long double)grid.start),
                            std::abs((long double)grid.stop)});
     auto tolerance = std::min(8*std::numeric_limits<double>::epsilon()*scale,
                               1e-6L*std::abs(grid.step));
-    if (std::abs(n*grid.step - span) > tolerance || (!n && span))
-        throw Error("E_RANGE", ".dc step must divide the interval into a whole number of steps");
+    if ((!n && span) || std::abs(span) - std::abs(n*grid.step) > tolerance) ++n;
+    if (!(n >= 0 && n < 100000))
+        throw Error("E_RANGE", ".dc supports at most 100000 points");
     grid.count = int(n)+1;
     double last = grid.start;
     for (int i=1; i<grid.count; ++i) {

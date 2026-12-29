@@ -22,12 +22,19 @@ out/mirch pss examples/pss/tank.cir --rise tank 0 --warmup 16n --probe tank
   the feedback buck's last load ramp ends at 50.1 µs. Stopping warmup
   at 50 µs would solve a different circuit. Without startup sources,
   warmup defaults to zero.
+* For a [clamped DC start](native.md#transient-steps-and-initial-state),
+  set positive `--warmup` with `.ic`, or warm up past `current_ramp` with
+  `.prebias`. Only the warmup uses the clamps. The signed DC currents
+  appear in `stats.ic.clamps` or `stats.prebias.clamps`. A DC clamp
+  across an ideal inductor must respect the DC short. Use a finite PWL
+  current kick to excite a tank whose DC voltage is fixed.
 * For a free oscillator, specify a node and rising voltage level. The
-  warmup must capture two rising edges after the last PWL knot. These
-  seed the full state and period. Newton then solves for both, holding the
-  starting phase at this crossing. Choose a level crossed once in each
-  direction. The solver checks for a rising departure, substantial swing
-  through the level and one falling edge on the accepted samples.
+  warmup must capture two rising edges after both the last PWL knot and
+  any prebias current ramp. These seed the full state and period.
+  Newton solves for both, holding the starting phase at this crossing.
+  Choose a level crossed once in each direction. The solver checks for
+  a rising departure, substantial swing through the level and one falling
+  edge on the accepted samples.
 * Commands emit JSON. Use `solve` first. On success, `states` gives each
   unknown's start and end, sampled min/max and a two-stage quadrature
   mean in SI. `--probe NODE` also gives `mean_v` and `ripple_pp_v`.
@@ -79,6 +86,24 @@ step on its frozen grid, propagating charge variations through the
 actual device Jacobians. This includes transistor gate charge, branch
 flux and the time-varying operating point of smooth behavioral equations.
 One factorization per stage serves every active tangent column.
+
+A DC equilibrium closes for any period. Before computing the period
+derivative on each autonomous trial, Mirch checks for motion. It stops
+with `E_PSS` if every sampled state range and accumulated drift fit
+within tolerance and the phase swing is at most
+`64 × ε × (|level| + atol / rtol)`, with ε the binary64 machine epsilon.
+This is a numerical resolution check. A physical oscillator can still
+need a stronger startup kick or longer warmup. A `.nodeset` guides the
+DC solve and supplies no startup energy.
+
+Keep the stricter swing check for the converged orbit. It requires more
+than ten voltage tolerances on each side of the phase level. In the
+[phase tap test](../tests/pss/check.py) the first trial spans only
+1.57 µV and would fail a 2 µV minimum. It grows to 2.31 µV in six
+trials. Conversely, the biased passive tank in that test has plenty of
+crossings during warmup but loses energy at `(Vtank − Vref)² / R`.
+At `23a2f1d` it exhausted all 12 trials. The motion check stopped it
+on trial two. Run `python3 tools/test.py cli/pss` for both cases.
 
 Two tests must pass at or below 1.
 
@@ -247,7 +272,7 @@ Both solvers allow 12 Newton trials and 8 million unknown-step pairs per
 orbit. The direct solver handles up to 128 unknowns. The deck's `maxsteps`
 applies across warmup and all trials. PAC and PNoise allow 0–32 bands
 per side, with F at most 64/T. Use SDIRK2 and continuous device laws.
-Delayed lines, latched switches, moving storage, prebias, explicit
+Delayed lines, latched switches, moving storage, explicit
 behavioral time, jumping node voltages, some ideal algebraic constraints
 and damped SIN drives are unsupported. PULSE edges including
 the delay must fit within a cycle. Time derivatives across discontinuous

@@ -323,6 +323,58 @@ C1 out 0 .5p
     check(row, "full", -1e-12, 1e-24, "C")
 
 
+def compact_hold(binary):
+    # The static 6T bias is unstable. Without a kick, constant X and Q
+    # solve the transient exactly, even across the redundant 10 ps knot.
+    # A triangular 1 pA kick transfers 1e-24 C and selects a side.
+    cell = """Vdd d 0 1
+Vwl w 0 0
+Vbl b 0 1
+Mpl q qb d d p w=2u l=180n
+Mpr qb q d d p w=2u l=180n
+Mnl q qb 0 0 n w=1u l=180n
+Mnr qb q 0 0 n w=1u l=180n
+Mal b w q 0 n w=600n l=180n
+Mar b w qb 0 n w=600n l=180n
+C1 q 0 1f
+C2 qb 0 1f
+.model n nmos (level=54 version=4.8.3 vth0=.35 u0=.05 rgatemod=3 rbodymod=1 rdsmod=1)
+.model p pmos (level=54 version=4.8.3 vth0=-.35 u0=.02 rgatemod=3 rbodymod=1 rdsmod=1)
+"""
+    # As in tests/stability/retention.py, estimate the growth rate
+    # independently of the transient using 1/Z = G + j omega C.
+    ac = execute(binary, cell + """Iseed qb q 0 ac 1
+.ac freq=1G
+.measure zr v(q,qb) real
+.measure zi v(q,qb) imag
+""")["results"]
+    rate = math.tau*1e9*ac["zr"]["value"]/ac["zi"]["value"]
+    if not rate > 0:
+        raise AssertionError(ac)
+    for method in ("bdf", "trap"):
+        for sign in (0, 1, -1):
+            row = solve(binary, cell + f"""Iseed qb q pwl(0 0 10p 0 400p 0 401p {sign}p 402p 0)
+.tran to=600p maxstep=5p
+.measure first v(q) at=0
+.measure hold v(q) at=400p
+.measure first_i i(Vdd) at=0
+.measure supply i(Vdd) integral from=3p to=398p
+.measure early v(q,qb) at=410p
+.measure late v(q,qb) at=600p
+""", method)
+            results = row["results"]
+            check(row, "hold", results["first"]["value"], 0, "V")
+            check(row, "supply", results["first_i"]["value"]*395e-12, 1e-23, "C")
+            if not sign:
+                check(row, "late", 0, 1e-13, "V")
+                if row["stats"]["steps"] > 125 or row["stats"]["rejected"]:
+                    raise AssertionError(row["stats"])
+                continue
+            a, b = (sign*results[key]["value"] for key in ("early", "late"))
+            if not (0 < a < b < 1e-8 and math.isclose(math.log(b/a)/190e-12, rate, rel_tol=.02)):
+                raise AssertionError((method, sign, rate, results))
+
+
 def compact_feedback(binary):
     decks = Path(__file__).resolve().parents[2] / "bench/unfamiliar"
     # The OTA changes direction after the 17.2 ns corner. A nearly
@@ -357,6 +409,54 @@ def compact_feedback(binary):
 
 
 def compact(binary):
+    # The drain can charge and discharge through the channel. Regardless
+    # of the BSIM4 body network, KCL fixes the current at the other end
+    # of L. Its derivative reverses at 10 ps and stops at 20 ps.
+    winding = """Iin in 0 pwl(0 0 10p 100u 20p 0)
+L1 in d 1n
+Vg g 0 1
+Mn d g 0 0 nmod w=500n l=50n ad=5e-14 as=5e-14 pd=1.2u ps=1.2u
+.model nmod nmos level=54 version=4.8.3 rbodymod=1 vth0=.45 u0=.05
+.tran to=100p
+.measure before v(in,d) at=10p
+.measure reverse v(in,d) at=10.000000001p
+.measure hold v(in,d) at=20.000000001p
+.measure coil i(L1) at=10p
+.measure after i(L1) at=10.000000001p
+"""
+    for method in ("bdf", "trap"):
+        row = solve(binary, winding, method)
+        check(row, "before", -.01, 1e-9, "V")
+        check(row, "reverse", .01, 1e-9, "V")
+        check(row, "hold", 0, 1e-9, "V")
+        check(row, "coil", -100e-6, 1e-15, "A")
+        check(row, "after", -100e-6*(1-1e-10), 1e-15, "A")
+
+    # Shift a whole biased transistor, including gate, contact and body
+    # resistances. All internal voltage differences are invariant. The
+    # winding sets the common voltage independently of the drain current.
+    island = """Iin 0 a pwl(0 0 1n 0 2n 1m 3n 0 4n 0)
+L1 a 0 100n
+Vd d a .5
+Vg g a 1
+M1 d g a a nmod w=1u l=180n ad=1e-13 as=1e-13 pd=2u ps=2u
+.model nmod nmos level=54 version=4.8.3 rbodymod=1 rgatemod=3 rdsmod=1
+.tran to=4n
+.measure start v(a) at=1.00000001n
+.measure reverse v(a) at=2.00000001n
+.measure hold v(a) at=3.00000001n
+.measure mid i(L1) at=1.5n
+.measure current i(Vd) at=0
+.measure shifted i(Vd) at=2.00000001n
+"""
+    for method in ("bdf", "trap", "sdirk2"):
+        row = execute(binary, island, edits=("tran.method="+method,))
+        check(row, "start", .1, 1e-9, "V")
+        check(row, "reverse", -.1, 1e-9, "V")
+        check(row, "hold", 0, 1e-9, "V")
+        check(row, "mid", .0005, 1e-14, "A")
+        check(row, "shifted", row["results"]["current"]["value"], 1e-12, "A")
+
     # Closed cycles conceal equal and opposite interpolation errors.
     # The gate is insulated. Determine its charge independently from DC
     # at each clipping voltage. Include the explicit C and R in gate KCL.
@@ -409,3 +509,4 @@ if __name__ == "__main__":
     if args.compact:
         compact(args.binary)
         compact_feedback(args.binary)
+        compact_hold(args.binary)

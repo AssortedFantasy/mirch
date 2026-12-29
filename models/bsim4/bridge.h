@@ -29,7 +29,7 @@ struct Revision {
 extern const struct Revision mirch_bsim45, mirch_bsim46, mirch_bsim47, mirch_bsim483;
 
 // Private to one ngspice 47 model load on this thread.
-extern _Thread_local double mirch_bsim4_erased_vds;
+extern _Thread_local double mirch_bsim4_direct_vds;
 
 enum { HISTORY = 4, LIMIT = MIRCH_BSIM_MAX + 1 };
 struct Cache {

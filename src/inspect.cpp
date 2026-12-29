@@ -59,6 +59,7 @@ void write_dc_axis(const Circuit& c, std::ostream& out) {
 }
 
 void write_dc_stats(const Circuit& c, std::ostream& out, const Stats& stats) {
+    if (stats.dc_stack_update) out << ",\"dc_stack_update_V\":" << stats.dc_stack_update;
     if (stats.dc_supply_steps) out << ",\"dc_supply_steps\":" << stats.dc_supply_steps;
     if (stats.dc_relaxations) out << ",\"dc_relaxations\":" << stats.dc_relaxations;
     if (!stats.neutral_stack.empty()) {

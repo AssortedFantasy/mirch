@@ -53,7 +53,7 @@ def xyce_sources(sources, model, fetch):
         list(pool.map(get, model.DIGESTS.items()))
 
 
-def build(name, cache, sources, fetch):
+def build(name, cache, sources, fetch, *, local_build=False):
     """Return bytes only after checking source, compiler and final module hashes."""
     expected = digest(name)
     # Never write to an existing source checkout. Missing files are fetched
@@ -66,9 +66,14 @@ def build(name, cache, sources, fetch):
         out = Path(tmp)/"process.osdi"
         if name == "asap7":
             xyce_sources(sources, build107, acquire)
-            build107.build(sources/"Xyce", compiler, out)
+            pin = build107.build(sources/"Xyce", compiler, out, local_build=local_build)
         else:
-            from bench.ihp.build import compile_modules
-            compile_modules(cache, compiler, Path(tmp))
+            from bench.ihp.build import compile_modules, compile_verified
             out = Path(tmp)/"psp103.osdi"
-        return models.checked(out, expected)
+            if local_build:
+                compile_verified(cache, compiler, Path(tmp), [out.name])
+                pin = models.compiled_digest(out, expected, local_build)
+            else:
+                compile_modules(cache, compiler, Path(tmp))
+                pin = expected
+        return models.checked(out, pin)

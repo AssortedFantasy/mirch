@@ -10,7 +10,7 @@ import tempfile
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tools.models import compiler as verified_compiler
+from tools.models import compiled_digest, compiler as verified_compiler
 
 
 MODULE = "8dd6b3fa5ea0a044ea2bfc934833311c201c69f652d478cf9e1c343f572c5536"
@@ -59,7 +59,7 @@ def adapt(name, source):
     return source
 
 
-def build(xyce, compiler, output):
+def build(xyce, compiler, output, *, local_build=False):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         root = Path(temp).resolve()
@@ -72,18 +72,22 @@ def build(xyce, compiler, output):
         executable = verified_compiler(compiler, root)
         subprocess.run([executable, "--target_cpu", "generic", "bsimcmg.va",
                         "-o", artifact], cwd=root, check=True)
-        if sha256(artifact.read_bytes()).hexdigest() != MODULE:
-            raise ValueError("unexpected BSIM-CMG 107 OSDI digest")
+        digest = compiled_digest(artifact, MODULE, local_build)
         artifact.replace(output)
+        return digest
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("xyce", type=Path, help="source checkout of Xyce 7.10.0")
     parser.add_argument("compiler", type=Path, help="OpenVAF Reloaded v24.0.3mob archive or executable")
     parser.add_argument("output", type=Path, help="output .osdi library")
+    parser.add_argument("--local-build", action="store_true",
+                        help="trust this build host and report the actual output SHA256")
     args = parser.parse_args()
     try:
-        build(args.xyce, args.compiler, args.output)
+        digest = build(args.xyce, args.compiler, args.output, local_build=args.local_build)
+        if args.local_build:
+            print(f"{digest}  {args.output}")
     except (ValueError, OSError, subprocess.SubprocessError) as e:
         raise SystemExit(f"BSIM-CMG 107 build failed: {e}")

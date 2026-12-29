@@ -1,5 +1,6 @@
 #pragma once
 
+#include "compact_threads.hpp"
 #include "device_plan.hpp"
 
 #include <algorithm>
@@ -24,7 +25,6 @@ struct CompactPair { unsigned char row, col; };
 template<class ModelHandle, size_t Capacity>
 struct CompactTask {
     using Position = CompactPair;
-    static constexpr size_t full_team = 512;
     std::shared_ptr<ModelHandle> handle;
     int n, node[Capacity];
     size_t df, dq, first;
@@ -120,33 +120,34 @@ struct CompactTask {
     }
 };
 
+// Independent plans can coexist (including mixed families that cannot
+// share a dispatch). Keep an explicit process limit across those plans.
+inline std::atomic_flag compact_team_in_use{};
+
 template<class Task, unsigned Limit>
 struct CompactTeam {
     static constexpr unsigned limit = Limit;
     static_assert(limit >= 1);
 
+    // Interleave small plans so repeating cells revisit the same private
+    // caches instead of paying for each distinct bias in every lane.
+    static constexpr size_t full_team = 1024;
+    static bool interleaved(size_t n) { return !compact_threads && n < full_team; }
+    static unsigned lane(size_t i, size_t n, unsigned count) {
+        return interleaved(n) ? i % count : i * count / n;
+    }
+
     static unsigned width(const Circuit& c, size_t n) {
         if (limit == 1 || c.opt.analysis != Analysis::Tran || n < 16) return 1;
-        unsigned cpu = std::thread::hardware_concurrency();
+        unsigned cap = interleaved(n) ? std::min(4u,limit) : limit;
+        if (compact_threads) cap = std::min(cap,compact_threads);
+        if (cap == 1) return 1;
 #ifdef __linux__
         cpu_set_t allowed;
-        if (sched_getaffinity(0, sizeof allowed, &allowed) == 0) cpu = CPU_COUNT(&allowed);
-#endif
-        // Grow a medium OSDI team early only if the affinity mask
-        // leaves room beyond the team. Otherwise keep the smaller cap.
-        const size_t threshold = cpu > limit ? Task::full_team : 512;
-        unsigned cap = n < threshold ? std::min(4u, limit) : limit;
-#if defined(MIRCH_BSIM4) && defined(MIRCH_OSDI)
-        // With both families in a single dispatch the per-lane work
-        // includes their combined cost, even for a smaller population.
-        if (n >= 64 && cap < limit) {
-            unsigned bulk = 0, fin = 0;
-            for (const auto& d : c.devices) {
-                bulk += d.model.level == 54;
-                fin += d.model.uses_osdi();
-            }
-            if (bulk >= 64 && fin >= 64 && bulk + fin >= 256) cap = limit;
-        }
+        if (sched_getaffinity(0, sizeof allowed, &allowed) != 0) return 1;
+        unsigned cpu = CPU_COUNT(&allowed);
+#else
+        unsigned cpu = std::thread::hardware_concurrency();
 #endif
         return std::clamp(cpu, 1u, cap);
     }
@@ -164,7 +165,7 @@ struct CompactTeam {
 
     void start(const Circuit& c) {
         const unsigned count = width(c,tasks.size());
-        if (count > 1 && partition(count)) start_lanes(count);
+        if (count > 1 && partition(count)) schedule(count,tasks.size());
     }
 
     // Keep only one pool awake for both models. The partner's prebound
@@ -178,24 +179,26 @@ struct CompactTeam {
             if (lane == stop) other->serial(x,s);
             else other->part(lane,x,s);
         };
-        start_lanes(count);
+        schedule(count,tasks.size() + other->tasks.size());
         return true;
     }
 
 private:
     template<class, unsigned> friend struct CompactTeam;
 
+    unsigned stride = 1;
     bool partition(unsigned width) {
         const size_t n = tasks.size();
+        stride = interleaved(n) ? width : 1;
         for (auto& worker : workers) worker.begin = worker.end = 0;
         // Regions can reorder devices or change the population. No mutable
         // model handle may occur in more than one lane of this actual plan.
         std::map<const void*, unsigned> owners;
         for (size_t i = 0; i < n; ++i) {
-            unsigned lane = i * width / n;
-            auto [it, first] = owners.emplace(tasks[i].handle.get(), lane);
-            if (!first && it->second != lane) return false;
-            auto& w = workers[lane];
+            unsigned owner = lane(i,n,width);
+            auto [it, first] = owners.emplace(tasks[i].handle.get(), owner);
+            if (!first && it->second != owner) return false;
+            auto& w = workers[owner];
             if (!w.end) w.begin = i;
             w.end = i+1;
         }
@@ -204,7 +207,7 @@ private:
 
     void part(unsigned lane, const Vec& x, System& s) noexcept {
         const auto& w = workers[lane];
-        for (size_t i = w.begin; i < w.end; ++i) tasks[i].evaluate(pairs,x,s);
+        for (size_t i = w.begin; i < w.end; i+=stride) tasks[i].evaluate(pairs,x,s);
     }
     void serial(const Vec& x, System& s) noexcept {
         for (auto& t : tasks) t.evaluate(pairs,x,s);
@@ -212,7 +215,21 @@ private:
 
     std::function<void(unsigned,const Vec&,System&)> partner;
 
+    // Give cheap cache hits and predictions time to reveal themselves
+    // before creating any threads. Require consecutive expensive windows
+    // so one descheduled dispatch cannot trigger the larger CPU budget.
+    unsigned pending = 0, expensive = 0;
+    size_t volume = 0;
+    void schedule(unsigned count, size_t devices) {
+        if (compact_threads || devices >= full_team) start_lanes(count);
+        else {
+            pending = count;
+            volume = devices;
+        }
+    }
+
     void start_lanes(unsigned count) {
+        if (compact_threads && compact_team_in_use.test_and_set(std::memory_order_relaxed)) return;
         lanes = count;
         cursor.store(lanes, std::memory_order_relaxed);
         try {
@@ -258,6 +275,7 @@ private:
         cursor.notify_all();
         for (auto& w : workers)
             if (w.thread.joinable()) w.thread.join();
+        if (lanes > 1 && compact_threads) compact_team_in_use.clear(std::memory_order_relaxed);
         lanes = 1;
     }
 
@@ -265,6 +283,22 @@ public:
     ~CompactTeam() { retire(); }
 
     void run(const Vec& x, System& s) {
+        if (pending) {
+            auto begin = Clock::now();
+            serial(x,s);
+            if (partner) partner(stop,x,s);
+            wall += Clock::now() - begin;
+            if (++dispatches == 32) {
+                expensive = wall > std::chrono::nanoseconds(750*32*volume) ? expensive+1 : 0;
+                wall = {};
+                dispatches = 0;
+                if (expensive >= 3) {
+                    start_lanes(pending);
+                    pending = 0;
+                }
+            }
+            return;
+        }
         if (lanes == 1 || cooldown) {
             if (cooldown) --cooldown;
             serial(x,s);

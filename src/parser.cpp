@@ -1529,10 +1529,12 @@ struct Binding : CardBinding {
                 break;
             }
             if (tag == 'l' && named) {
-                // Nonlinear Saturating Magnetic Inductor: Lname p n l0=... isat=... [rser=...]
+                // Lname p n l0=... isat=... [rser=...] [lsat=...]
                 Fields fields(in);
                 double l0 = positive(replace(key + ".l0", value(fields.take("l0", true))), "l0");
                 double isat = positive(replace(key + ".isat", value(fields.take("isat", true))), "isat");
+                double lsat = replace(key + ".lsat", field(fields, "lsat", 0.0));
+                if (!(lsat >= 0 && lsat <= l0)) fail("require 0 <= lsat <= l0", "E_RANGE");
                 double rser = replace(key + ".rser", field(fields, "rser", 0.0));
                 if (rser < 0) fail("rser must be nonnegative", "E_RANGE");
                 fields.finish();
@@ -1544,8 +1546,10 @@ struct Binding : CardBinding {
                 d.physics->params[0] = l0;
                 d.physics->params[1] = isat;
                 d.physics->params[2] = rser;
+                d.physics->params[3] = lsat;
                 d.physics->exposed_params = {{"l0", 0}, {"isat", 1}};
                 if (rser > 0) d.physics->exposed_params.emplace_back("rser", 2);
+                if (lsat > 0) d.physics->exposed_params.emplace_back("lsat", 3);
                 has_physics = true;
                 break;
             }

@@ -111,6 +111,78 @@ C1 out 0 159.154943091895p
     run(*cmd, "2u", deck=deck.replace("250n 0", "250n 1k"), error="E_PSS")
 
 
+def startup_clamps():
+    # At the RC corner Vout lags by 45 degrees. The clamp supplies 0.9 mA
+    # at DC and must be absent from the repeating circuit and its tangent.
+    rc = """V1 in 0 sin(0 1 1Meg)
+R1 in out 1k
+C1 out 0 159.154943091895p
+.ic v(out)=.9
+.tran to=10u maxstep=1n
+"""
+    drive = ("-", "--period", "1u", "--probe", "out")
+    run(*drive, deck=rc, error="E_PSS")
+    row = run(*drive, "--warmup", "1u", deck=rc)
+    near(row["stats"]["ic"]["clamps"][0]["amps_to_ground"], -.9e-3, 1e-15)
+    near(row["states"]["out"]["start"], -.5, 2e-6)
+    near(row["ripple_pp_v"], math.sqrt(2), 1e-5)
+    # An inductor is a short at DC. Do not reinterpret .ic as UIC.
+    run(*drive, "--warmup", "1u", deck=rc.replace("R1", "L1"), error="E_CONFLICT")
+
+    # Same final load as the PWL-started three-stage ring. The 20 fs
+    # ngspice reference gives 189.59872 ps between successive rises.
+    ring = (ROOT / "tests/transient/ring.cir").read_text()
+    kick = next(line for line in ring.splitlines() if line.startswith("Vk "))
+    ic = ring.replace(kick, "Vk kick 0 0\n.ic v(a)=1.8")
+    phase = ("-", "--rise", "a", ".9", "--probe", "a", "--warmup")
+    row = run(*phase, "1n", deck=ic)
+    assert row["stats"]["ic"]["clamps"][0]["node"] == "a"
+    near(row["period_s"], 189.59872e-12, 2e-15)
+
+    # A second ramp outlasts the kick. Discard all earlier crossings,
+    # even if the ramp is invisible at the selected phase node.
+    ramp = ring.replace(".tran ", "Rbias z 0 1k\n.prebias v(z)=1 current_ramp=950p\n"
+                        ".tran init=prebias ")
+    run(*phase, "950p", deck=ramp, error="E_PSS")
+    late = run(*phase, "1n", deck=ramp, error="E_PSS")
+    assert "two rising" in late["error"]["message"]
+    row = run(*phase, "1.4n", deck=ramp)
+    near(row["stats"]["prebias"]["clamps"][0]["amps_to_ground"], -.001, 1e-15)
+    near(row["period_s"], 189.59872e-12, 2e-15)
+
+
+def phase_motion():
+    # A DC hint cannot give this passive RC network stored energy.
+    quiet = """R1 tank 0 1k
+C1 tank 0 1n
+.nodeset v(tank)=1
+.tran to=1u
+"""
+    args = ("-", "--rise", "tank", "0", "--warmup", "1u")
+    row = run(*args, deck=quiet, error="E_PSS")
+    assert ".nodeset" in row["error"]["message"]
+
+    # Many clean crossings, but dE/dt = -(Vtank - Vref)^2 / R.
+    # Only equilibrium is periodic. Newton drives the swing into roundoff
+    # at a nonzero DC bias, where the period becomes indeterminate.
+    decay = """Vref ref 0 1.2
+L1 tank ref 100n
+C1 tank ref 10p ic=1
+R1 tank ref 500
+.tran to=100n init=given maxstep=100p rtol=1e-5 atol=1e-7
+"""
+    row = run("-", "--rise", "tank", "1.2", "--warmup", "100n", deck=decay, error="E_PSS")
+    assert "collapsed" in row["error"]["message"], row
+
+    # The first trial swings only 1.57 uV peak to peak at the phase tap,
+    # below the 2 uV required for final acceptance. It can still grow.
+    tank = (ROOT / "examples/pss/tank.cir").read_text().replace("8m", "5m")
+    tap = tank.replace(".tran ", "Ephase phase 0 tank 0 1u\n.tran ")
+    row = run("-", "--rise", "phase", "0", "--warmup", "16n", "--probe", "phase", deck=tap)
+    near(row["period_s"], math.tau*1e-9*(1+.1**2/16), 3e-14)
+    near(row["ripple_pp_v"], 4e-6/math.sqrt(3), 1e-9)
+
+
 def large_orbits():
     # All 150 state variables interact through a distributed RC filter.
     # Solve the ladder backwards from an open circuit with unit output.
@@ -214,6 +286,8 @@ def white_noise():
 
 
 def main():
+    startup_clamps()
+    phase_motion()
     white_noise()
     large_orbits()
     delayed_sine()

@@ -1,6 +1,6 @@
 // Compare the compiled BSIM4 scatter with the ordered scalar device loop,
 // including failures that must not invalidate a later successful trial.
-#include "device_plan.hpp"
+#include "bsim_team.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -50,6 +50,34 @@ Circuit devices() {
     }
     prepare_bsim(c);
     return c;
+}
+
+void limits() {
+    // A process can hold two independent plans. Their worker counts
+    // must respect one shared limit even if neither has dispatched yet.
+    for (unsigned cap : {0u, 1u, 3u, 32u}) {
+        compact_threads = cap;
+        auto c = devices();
+        BsimTeam first, second;
+        for (const auto& d : c.devices) if (d.bsim) {
+            first.tasks.emplace_back().handle = d.bsim;
+            second.tasks.emplace_back().handle = d.bsim;
+        }
+        unsigned width = BsimTeam::width(c,first.tasks.size());
+        check(width <= BsimTeam::limit && width <= (cap ? cap : 4), "configured limit");
+#ifdef __linux__
+        cpu_set_t allowed;
+        if (sched_getaffinity(0, sizeof allowed, &allowed) == 0) {
+            unsigned cpus = CPU_COUNT(&allowed);
+            check(width == std::min({BsimTeam::limit,cap ? cap : 4u,cpus}), "CPU affinity");
+        }
+#endif
+        first.start(c);
+        second.start(c);
+        if (!cap) check(first.lanes == 1 && second.lanes == 1, "serial startup");
+        else check(first.lanes + second.lanes - 1 <= width, "simultaneous plans");
+    }
+    compact_threads = 0;
 }
 
 void predictor(Circuit& c) {
@@ -139,8 +167,12 @@ void run(const Circuit& c, const string& first) {
 
 int main() {
     try {
+        limits();
         auto c = devices();
         predictor(c);
+        run(c, "M1");
+        compact_threads = 3;
+        c = devices();
         run(c, "M1");
         // Keep the prepared handles while reordering the devices. A handle
         // could now occur in two lanes, so ownership needs revalidation.

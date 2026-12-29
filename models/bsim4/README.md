@@ -91,9 +91,11 @@ Both GCC and Clang builds now give 28.970853 µA. The regression checks
 the first tick as well as 16 and 4096 ticks.
 
 **Host convention.** Mirch owns Newton limiting. The gate limiter
-leaves Vgs unchanged. If forming Vgd erases a nonzero intrinsic Vds,
-the [host limiter](adapter.c) returns the original drain-to-source
-difference once. In all four ngspice 47 revisions the first call
+leaves Vgs unchanged. The [host limiter](adapter.c) returns the original
+intrinsic drain-to-source difference once. This also preserves drops
+that partly survive the subtraction. With Vgs = 1 V, `23a2f1d` reported
+222.04 aV for an exactly represented 166.53 aV channel voltage.
+In all four ngspice 47 revisions the first call
 handles the intrinsic drop. Later calls can handle external contacts.
 [The adapter](revision.c) checks that BSIM retained the supplied value.
 The external sources are unchanged. [Hidden contact tests](hidden.c)
@@ -113,6 +115,15 @@ directly from the diagonal, split the short-step integral at zero bias
 and apply equal and opposite charge corrections to both terminals.
 Any simultaneous channel reversal uses the remaining derivative change.
 
+The isolated junction must also keep its slope when the opposite electrode
+moves. At a drain junction bias of −6.94 aV, moving the source from 0 to
+0.5 V changed the slope from 0.55 to 0.05 fF on `23a2f1d`. Reconstructing
+Vdbd from Vdbs − Vds had rounded it to zero. At small biases the adapter
+now forms both Q and its derivative from the direct contact drop. Replay
+with `python3 models/bsim4/check.py out/bsim4.a`. The same test checks
+that a 10 fV forward bias gives 1.25 × 10⁻²⁹ C in the positive perimeter
+drain example. The earlier result was 1.2490009 × 10⁻²⁹ C.
+
 On `5787dac` the SKY130 TT inverter failed just after 500 ps with a
 20.75 pA residual at the PMOS source body contact against a 5.00 pA
 limit. The derivative jump had disabled differential charge evaluation,
@@ -120,6 +131,50 @@ forcing a subtraction of rounded terminal charges. With the split,
 the same checks pass and the 5 ns supply charge is −10.9141 fC.
 Replay the strict and mixed model imports with the public process cache
 using `python3 tests/model_scope/public.py out/mirch --method auto --show`.
+
+## Transients with simultaneous gate, body and diffusion contacts
+
+Use [networks.py](networks.py) with a nominal [FreePDK45
+library](../../docs/pdk.md#academic-bulk-models) created by `pdk init`.
+This replays the gate/body interaction on a symmetric
+6T latch, 4×4 array, ring and sampler, and exercises a carry wave on
+an eight-bit mirror adder. The experiment replaces the normal 4.5
+interpretation of both VTG cards with 4.8.3 in memory. Each three-digit
+mode selects RGATEMOD, RBODYMOD and RDSMOD in that order. The full
+Cartesian product has twelve combinations, including 011, 101 and 301.
+The installed library stays unchanged. The comparison tests numerical
+behavior on these coefficients, with no claim of physical calibration.
+
+```sh
+python3 models/bsim4/networks.py out/mirch out/free45/process.lib \
+    --mode 000 311 --circuit latch array ring sampler adder --method auto bdf \
+    --ngspice "$NGSPICE" --report > out/contact-sweep.jsonl
+```
+
+Omit `--mode 000 311` to run all twelve. The optional ngspice 47 check covers
+the ring, sampler and adder. The [SRAM checks](../../tests/bdf/README.md)
+instead require symmetry until access and the expected write polarity.
+The mirror adder receives 0x55 and 0xaa at 1 V. Its carry input rises
+from 50 to 60 ps. The nine outputs must encode 255 at 25 ps and 256
+at 500 ps, within 50 mV of each predicted rail.
+
+On the integrated changes from `23a2f1d`, all 120 automatic and explicit
+BDF checks passed. Automatic dispatch chose BDF throughout, so the
+agreement of the 60 pairs tests dispatch. Across twelve modes, the
+largest differences against ngspice Gear with a 50 fs step ceiling
+were below 1 fs for the third rising ring edge and the carry edge,
+and below 0.89 µV for the sample at 200 ps. Both solvers use Berkeley device
+equations. These differences do not bound the integration error.
+In modes 000 and 311, changing the reference ceiling from 200 to 50 fs
+moved the carry by up to 15 fs. With the tighter ring settings the
+ngspice 000 adder stopped at the 60 ps source corner. The adder check
+uses the separate settings in `reference()` and rejects incomplete traces.
+
+Elapsed time includes deck generation, process startup, solve and JSON
+checks. It excludes the optional reference. In a shared-host run, every
+array finished within 0.34 s. The 224-transistor adder took 1.48 to
+11.68 s, missing the 1 s goal. Mode 311 took 15,083 accepted steps.
+Recheck wall times on an idle machine before drawing speed conclusions.
 
 ## Process cards and geometry
 
@@ -319,8 +374,10 @@ python3 models/bsim4/circuits.py out/mirch-bsim4 "$NGSPICE" --report
   1 mV, the adapter integrates each existing depletion capacitance
   `C0 (1 − V/φ)^−m` using
   `−C0 φ expm1((1 − m) log1p(−V/φ)) / (1 − m)`.
-  It applies the opposite correction to the contact charge to preserve
-  balance. At 10 fV the direct power difference returned −1.24415 × 10⁻²⁹ C
+  At forward biases below 1 mV the integral of the model's linear
+  continuation is `C0 V (1 + m V/(2φ))`. The adapter applies the
+  opposite correction to the contact charge to preserve balance.
+  At 10 fV the direct power difference returned −1.24415 × 10⁻²⁹ C
   for a test drain whose zero-bias capacitance predicts −1.25 × 10⁻²⁹ C.
   [The test](hidden.c) checks 10⁻¹² relative accuracy for both polarities
   and all four revisions. This matters when a nearly unbiased transistor
@@ -381,14 +438,27 @@ and [SDIRK2](../../tests/transient/README.md#predicting-quiet-compact-devices)
 may approximate F and Q with the last physical tangent. A prediction
 never enters the exact cache or supplies the residual used for acceptance.
 
+## Worker dispatch
+
 A [prepared transient plan](../../src/bsim_team.hpp) records device
 coordinates on the first stamp. Later passes write the two derivative
 matrices directly into disjoint ranges. Currents, charges and errors
-still accumulate in input order. With at least 16 BSIM4 instances,
-up to four lanes including the caller evaluate devices. The limit rises
-to eight at 512 instances, or at 256 total compact devices on an
-[eligible mixed deck](../mixed/README.md#worker-dispatch). Linux CPU
-affinity further bounds the team.
+still accumulate in input order.
+
+For transient plans of 16 through 1,023 devices, automatic scheduling
+interleaves devices across up to four lanes. Repeated cells can then hit
+the same private cache in different copies. Start serially and measure
+device evaluation time, excluding setup and the linear solve. Three
+consecutive windows of 32 evaluations above 750 ns per device on average
+start the workers. A single scheduling delay cannot trigger all three
+windows. The threshold is a heuristic and a busy host can still affect
+the choice. Larger plans start up to eight lanes immediately. A
+[combined team](../mixed/README.md#worker-dispatch) measures both
+families together. Plans below 16 devices remain serial.
+
+Use [`--threads N` or `MIRCH_THREADS`](../../docs/stream.md#use-several-cpu-cores)
+to set a cap including the caller and skip the timing probe. Explicit
+widths use contiguous ranges. Linux CPU affinity further bounds the team.
 Each lane has private handles, scratch and caches. The plan verifies
 handle ownership after any remapping and falls back to serial operation
 if startup fails. Every 128 evaluations the plan compares total elapsed
@@ -397,12 +467,12 @@ takes at least 90% of that sum, the team sleeps through 128 serial
 evaluations before trying again. Consecutive slow windows double the
 pause up to 4096 evaluations. This allows recovery after a temporary
 scheduling delay.
-Compile with `-DMIRCH_BSIM_THREADS=1` to force serial execution or save CPU
-for concurrent simulations. One active solve owns the plan and handles.
+Compile with `-DMIRCH_BSIM_THREADS=1` to disable BSIM4 workers at build
+time. One active solve owns the plan and handles.
 
 [Plan checks](plan.py) compare repeated source and width edits against
 fresh solves of a chain spanning all four revisions, with alternating
-body resistance. Tests with 15, 16, 511 and 512 devices flank both
+body resistance. Tests with 15, 16, 1,023 and 1,024 devices flank both
 thresholds. On Linux each fresh check runs on one allowed CPU. Cached
 batch sessions use both a two-CPU mask and the normal allowed set.
 The [direct comparison](plan_test.cpp) checks every current, charge,

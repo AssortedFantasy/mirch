@@ -26,6 +26,20 @@ the state before relying on a stationary result. A hardware claim needs
 independent measurements with the fixture, bias, temperature and uncertainty
 specified. Keep that claim open when only model results exist.
 
+## When a solve starts working
+
+These checks grew out of the SRAM handoff and the circuit campaigns by
+Neon, Helium and Carbon. Start with the failure that would change a design.
+
+| If the solver now… | Try to disprove the answer |
+|---|---|
+| Holds an SRAM bit indefinitely | [Nudge it both ways](../tests/bdf/README.md#compact-latch-hold) and predict growth from the small-signal circuit. Change the [gate and body connections](../models/bsim4/README.md#transients-with-simultaneous-gate-body-and-diffusion-contacts). |
+| Completes a hysteresis loop | [Reverse and refine the grid](../tests/dc/README.md#following-a-fold). Check a cubic with known roots. |
+| Returns a plausible rail voltage | [Sense the current](../tests/dc/README.md#small-voltage-drops-on-high-rails) and compare the contact drop with IR. Test all bits on [18 sensed supplies](../tests/linear/README.md#optional-asap7-adder-replay). |
+| Gets through a converter in fewer steps | Close [load charge and winding volt-seconds](../tests/bdf/README.md#power-and-analog-checks). Vary [saturation](../tests/magnetics/README.md#deep-saturation). |
+| Predicts a clamped reflection | Check [flight time and nonlinear termination current](../tests/line/README.md#bias-dependent-loads). Reflect it back into a mismatched driver. |
+| Saves CPU in a sweep | Compare [one active chain with many replicas](../models/osdi/README.md#two-192-device-plans) at the same device count. Check the answers and time the whole job. |
+
 ## Timing and state
 
 | Decision | What could change it? |

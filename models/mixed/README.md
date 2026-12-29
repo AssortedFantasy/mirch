@@ -61,10 +61,9 @@ bulk devices followed by its FinFETs. Workers write private currents and
 charges and disjoint derivative ranges. One barrier precedes collection
 in circuit order. The caller can run both families serially while the pool
 sleeps if scheduling delays make dispatch too expensive. Each family
-retains its own lane cap and ownership checks. With at least 64 devices
-of each family and at least 256 total, the default cap rises from four
-to eight lanes including the caller. Different caps or mappings can lead
-to independent dispatch.
+retains its own lane cap and ownership checks. A combined team counts
+both families for the [startup decision](../bsim4/README.md#worker-dispatch).
+Different caps or mappings can lead to independent dispatch.
 
 [check.py](check.py) drives 128 interleaved pairs with contact and gate
 resistances, changes both geometries in a reused session and restores the
@@ -87,6 +86,43 @@ isolates scheduling and linear work from changes to accuracy.
 /usr/bin/time -f '%e %U %S %M' out/mirch-models --osdi "$OSDI" \
     bench/unfamiliar/05_mixed_rc_fabric/fabric_coupled.cir
 ```
+
+### One process or sixteen?
+
+An external sweep can already fill a machine. How much time goes into
+managing threads inside each process? [parallel.py](parallel.py) runs
+independent CLI solves of the same deck concurrently. It builds arrays
+of identical inverter chains with ideal shared drives. The two
+[local process projects](../../docs/pdk.md) needed under `out/process`
+are `asap7-corners` (all corners and CMG 107 module) and `sky130`.
+Use two combined release builds with the same model sources.
+
+```sh
+env -u MIRCH_THREADS python3 models/mixed/parallel.py "$baseline" out/mirch \
+    --process out/process --workers 16 --repeat 3 >out/arrays.jsonl
+```
+
+Median seconds over three trials on one 16-core Linux x86-64 host.
+Each pair compares `23a2f1d` with the combined solver and worker changes.
+Order alternates by trial. Wall time includes generating one deck per
+batch, launching the children and parsing their results. CPU seconds
+sum child user and system time.
+
+| Kit and devices | One process, wall | Sixteen processes, wall | Sixteen processes, CPU |
+|---|---:|---:|---:|
+| ASAP7 256 | 0.397 → 0.404 | 1.372 → 0.453 | 39.21 → 6.86 |
+| ASAP7 512 | 0.644 → 0.718 | 1.877 → 0.781 | 52.21 → 12.23 |
+| SKY130 192 | 0.832 → 0.821 | 2.042 → 0.901 | 58.43 → 14.06 |
+| SKY130 600 | 2.739 → 2.811 | 6.304 → 3.132 | 171.59 → 49.43 |
+
+Every replica matched its own build's step count and sampled voltage
+exactly. The largest voltage change between builds was 35.6 nV. This
+single sample cannot establish waveform accuracy. The new solver also
+took 20–32 fewer steps per run. A single 512-device process took 11%
+longer. For latency-sensitive work compare [one active chain with
+replicas](../osdi/README.md#two-192-device-plans) and try explicit
+[thread limits](../../docs/stream.md#use-several-cpu-cores). Host load,
+core count and activity change the result.
 
 ## Predicting the next nonlinear correction
 

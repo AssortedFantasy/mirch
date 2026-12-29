@@ -1,5 +1,6 @@
 // Exercise the same mutable CMG handles through both stamp paths.
 #include "device_plan.hpp"
+#include "compact_threads.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -179,11 +180,17 @@ int main(int argc, char** argv) try {
     interleave();
     auto c = bank(true);
     exercise(c,"M1");
+    // Explicitly use contiguous ranges. Rotating by four devices alone
+    // preserves ownership under the automatic four-way interleave.
+    compact_threads = 3;
+    c = bank(true);
+    exercise(c,"M1");
     // Repartition after setup. One handle can now appear in multiple lanes.
     std::rotate(c.devices.begin(),c.devices.begin()+4,c.devices.end());
     exercise(c,"M62");
-    // Cross the large-team threshold with uneven ranges. Check errors
+    // Check uneven ranges with a larger explicit limit. Inject errors
     // in the first and last range and reuse both buffers after each.
+    compact_threads = 8;
     exercise(bank(true,257),"M1");
 } catch (const std::exception& e) {
     std::cerr << e.what() << "\nReplay out/osdi-plan-test $OSDI\n";

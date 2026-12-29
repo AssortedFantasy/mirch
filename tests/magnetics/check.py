@@ -66,6 +66,95 @@ X2 a b pair k=-.5
     assert link["windings"] == ["X1.Ls","X2.Ls"] and link["mutual"] == .0004, link
 
 
+def diode_peak(y, step):
+    # On the 10 V plateau, y is the positive reverse junction voltage.
+    # Evolve in ds = dt / Linc(i) to remove the small magnetic time
+    # scale. Stop on the first sign change in the winding voltage.
+    vt = 1.380649e-23*300.15/1.602176634e-19
+
+    def rate(i, y):
+        v = (10-i+10*y)/11
+        inductance = 1e-5/math.cosh(i)**2
+        cap = 5e-12/math.sqrt(1+y)
+        reverse = -1e-12*math.expm1(-y/(1.05*vt))
+        return v-.1*i, inductance*((v-y)/.1-reverse)/cap
+
+    i = 4.5
+    for _ in range(24000):
+        a,b = rate(i,y)
+        if a <= 0:
+            return i
+        # Early, dy/ds is stiff in proportion to Linc. Increase ds
+        # inversely as the magnetic slope falls, then bound it.
+        h = step*min(100, math.exp(2*(i-4.5)))
+        c,d = rate(i+h*a/2,y+h*b/2)
+        e,f = rate(i+h*c/2,y+h*d/2)
+        g,k = rate(i+h*e,y+h*f)
+        i += h*(a+2*c+2*e+g)/6
+        y += h*(b+2*d+2*f+k)/6
+    raise AssertionError("independent winding trajectory missed the peak")
+
+
+def deep_saturation():
+    # Both absolute fluxes round to 1 Wb-turn, but the 50 mA rise
+    # takes a finite time. Integrate dt/di independently. Delaying an
+    # ideal step by the full ramp duration gives an upper bound.
+    h = .05/1000
+    instant = math.fsum(h/(math.cosh(x)**2*(20.1-x))
+                        for x in (20+(i+.5)*h for i in range(1000)))
+    for method in ("sdirk2", "bdf", "trap"):
+        for sign in (1, -1):
+            drive = f"""V1 in 0 pwl(0 {sign*20} 1e-21 {sign*20.1})
+R1 in a 1
+L1 a 0 l0=1 isat=1
+.tran method={method} to=3e-17 maxstep=1e-19 rtol=1e-7 atol=1e-10 maxsteps=5000
+.measure edge i(L1) {"rise" if sign>0 else "fall"}=1 level={sign*20.05}
+"""
+            response = run(drive)
+            edge = response["results"]["edge"]["value"]
+            assert instant <= edge <= instant+1e-21, (instant, response)
+            if method == "sdirk2":
+                # Differentiate dt/di under the integral. The finite
+                # ramp and crossing interpolation still affect the time.
+                grad = run(drive, "sensitivity", "--json")["results"]["edge"]["derivatives"]
+                di = math.fsum(h*2*x*math.tanh(x)/(math.cosh(x)**2*(20.1-x))
+                               for x in (20+(i+.5)*h for i in range(1000)))
+                for key, want in [("l0", instant), ("isat", di)]:
+                    assert math.isclose(grad["L1."+key], want, rel_tol=.001), grad
+
+        pulse = f"""Vin in 0 pulse(0 10 0 10n 10n 5u 20u)
+Rser in a 1
+L1 a 0 l0=10u isat=1
+.tran method={method} to=10u maxstep=50n maxsteps=20000
+.measure peak i(L1) max
+.measure flux v(a) integral from=0 to=4u
+"""
+        row = run(pulse)
+        assert abs(row["results"]["peak"]["value"]-10) < 1e-6, row
+        assert abs(row["results"]["flux"]["value"]-10e-6*math.tanh(10)) < 1e-10, row
+
+    # A reverse-biased junction adds a fast oscillatory mode. The
+    # winding drop masks the mode on the plateau, where i = 10/1.1.
+    # Bound the unknown y at 4.5 A by the two rails. Check both
+    # endpoints and halve the RK4 step before checking the DAE.
+    peaks = [diode_peak(y,h) for h in (.0001,.00005) for y in (0,10)]
+    assert max(peaks)-min(peaks) < 1e-7, peaks
+    for method in ("sdirk2", "bdf", "trap"):
+        limit = 190000 if method == "sdirk2" else 10000
+        flywheel = f"""Vin in 0 pulse(0 10 0 10n 10n 5u 20u)
+Rser in a 1
+L1 a 0 l0=10u isat=1 rser=.1
+D1 0 a df
+.model df d (is=1e-12 n=1.05 rs=.1 cjo=5p)
+.tran method={method} to=10u maxstep=50n maxsteps={limit}
+.measure peak i(L1) max
+.measure plateau i(L1) at=4u
+"""
+        row = run(flywheel)
+        assert abs(row["results"]["peak"]["value"]-peaks[-1]) < 1e-3, row
+        assert abs(row["results"]["plateau"]["value"]-10/1.1) < 1e-5, row
+
+
 def compare_reuse(path, edits):
     requests = "".join(f'{i} "{path if i == 0 else "-"}" {edit}\n'
                        for i,edit in enumerate(edits))
@@ -79,6 +168,91 @@ def compare_reuse(path, edits):
         for field in ["solve","status","error","results"]:
             assert data.get(field) == ref.get(field), (edit,data,ref)
     return rows
+
+
+def weak_saturation():
+    # At 1 rad/s and a 1 A phasor, dX/dLsat = tanh²(I/Isat).
+    # Probe both sides of the small-current series boundary.
+    for bias in (1e-9, -1e-9, -.009, .01, .011):
+        ac = f"""I1 0 a dc {bias} ac 1
+L1 a 0 l0=1 isat=1 lsat=.2 rser=.5
+.ac freq=0.15915494309189535
+.measure z v(a) imag
+"""
+        grad = run(ac, "sensitivity", "--json")["results"]["z"]["derivatives"]
+        expected = 1.6*bias*math.tanh(bias)/math.cosh(bias)**2
+        assert math.isclose(grad["L1.lsat"], math.tanh(bias)**2, rel_tol=1e-10), grad
+        assert math.isclose(grad["L1.isat"], expected, rel_tol=1e-10), grad
+
+    # For a step to 2I through 1 ohm, integrate the leading quadratic
+    # correction to the time to reach I. Integral x²/(2-x) on [0,1]
+    # is 4 log(2)-5/2. At 1 nA, subtracting two order-one slopes
+    # erased these partials and even reversed the sign of dT/dIsat.
+    for current in (1e-9, -1e-9, 1e-6):
+        pulse = f"""V1 in 0 pwl(0 0 1p {2*current})
+R1 in a .5
+L1 a 0 l0=1 isat=1 lsat=.2 rser=.5
+.tran method=sdirk2 to=.8 rtol=1e-7 atol=1e-17 maxstep=.002
+.measure edge i(L1) {"rise" if current>0 else "fall"}=1 level={current}
+"""
+        grad = run(pulse, "sensitivity", "--json")["results"]["edge"]["derivatives"]
+        expected = (4*math.log(2)-2.5)*current**2
+        assert math.isclose(grad["L1.lsat"], expected, rel_tol=.001), grad
+        assert math.isclose(grad["L1.isat"], 1.6*expected, rel_tol=.001), grad
+
+
+def residual_inductance():
+    ac = """I1 0 a dc 1 ac 1
+L1 a 0 l0=10u isat=1 rser=.1
+.ac freq=159154.94309189535
+.measure z v(a) imag
+.measure loss v(a) real
+"""
+    # Reuse after an invalid edit must restore the original core.
+    slope = 1/math.cosh(1)**2
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory)/"core.cir"
+        path.write_text(ac)
+        changes = ["", "L1.lsat=2u", "L1.lsat=-1u", "L1.lsat=2u L1.l0=1u",
+                   "L1.lsat=10u", "L1.lsat=0", ""]
+        rows = compare_reuse(path, changes)
+        for row, lsat in zip(rows, [0, 2, None, None, 10, 0, 0]):
+            if lsat is None:
+                assert row["error"]["code"] == "E_RANGE", row
+            else:
+                expect(row, z=lsat+(10-lsat)*slope, loss=.1)
+    grad = run(ac, "sensitivity", "--json", "L1.lsat=2u")["results"]["z"]["derivatives"]
+    for key, want in [("l0", 1e6*slope), ("lsat", 1e6*(1-slope)),
+                      ("isat", 16*slope*math.tanh(1))]:
+        assert math.isclose(grad["L1."+key], want, rel_tol=1e-12), grad
+
+    # Under a 2 V step, dt/di = (lsat + Lc sech²(i))/(2-i).
+    # Differentiate directly with respect to lsat, holding l0 fixed.
+    pulse = """V1 in 0 pwl(0 0 1p 2)
+R1 in a .5
+L1 a 0 l0=10u isat=1 lsat=2u rser=.5
+.tran method=sdirk2 to=8u rtol=1e-7 maxstep=20n
+.measure edge i(L1) rise=1 level=1
+"""
+    grad = run(pulse, "sensitivity", "--json")["results"]["edge"]["derivatives"]
+    derivative = math.fsum(.001*math.tanh(x)**2/(2-x)
+                           for x in ((i+.5)*.001 for i in range(1000)))
+    assert math.isclose(grad["L1.lsat"], derivative, rel_tol=.001), grad
+
+    # Prescribed current makes voltage depend on dPhi/di. Integrate
+    # terminal power to recover the energy integral of i dPhi.
+    for method in ("sdirk2", "bdf", "trap"):
+        row = run(f"""I1 0 a pwl(0 0 1u 10 2u 10)
+L1 a 0 l0=10u isat=1 lsat=2u
+.tran method={method} to=2u maxstep=1n rtol=1e-6
+.measure flux v(a) integral
+.measure energy p(L1) integral
+.measure corner v(a) at=1u
+""")
+        energy = 100e-6 + 8e-6*(10*math.tanh(10)-math.log(math.cosh(10)))
+        expect(row, corner=20+80/math.cosh(10)**2)
+        for key, want in [("energy", energy), ("flux", 20e-6 + 8e-6*math.tanh(10))]:
+            assert math.isclose(row["results"][key]["value"], want, rel_tol=2e-7), row
 
 
 def ac_and_reuse():
@@ -358,6 +532,9 @@ def coupled_ringing():
 
 
 coupled_ringing()
+deep_saturation()
+weak_saturation()
+residual_inductance()
 binding()
 ac_and_reuse()
 floating()

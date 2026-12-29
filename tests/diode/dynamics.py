@@ -216,7 +216,67 @@ wrdata wave v(out) i(V1)
         close("ngspice reverse charge", row["q"], -integral, 5e-6)
 
 
+def floating_returns(run):
+    # If all four diodes match, symmetry gives va + vn = vo even
+    # during the entire blocking phase. See README for the independent
+    # scalar discharge/conduction calculation of the 30-50 ms mean.
+    deck = """Vac acp acn sin(0 10 60)
+Rser acp a 0.2
+D1 a out d
+D2 acn out d
+D3 0 a d
+D4 0 acn d
+Cload out 0 100u
+Rload out 0 100
+.model d d (is=1e-14 n=1.05 {params})
+.tran to=50m maxstep=100u method={method}
+.measure mean v(out) avg from=30m to=50m
+.measure a v(a) at=8m
+.measure n v(acn) at=8m
+.measure out v(out) at=8m
+"""
+    # Different ideality factors force a non-midpoint division even
+    # though both diode currents round to the same -1 pA.
+    stack = """V1 hi 0 pwl(0 0 2m 8 4m 0)
+D1 0 m a
+D2 m hi b
+.model a d n=1 is=1p
+.model b d n=1.5 is=1p
+C1 hi 0 10p
+.tran to=4m maxstep=10u method={method}
+.measure mid v(m) at=2m
+"""
+    for method in ("sdirk2", "bdf", "trap"):
+        for params, expected in (("", 6.7187616461), ("rs=.5 cjo=0 tt=0", 6.6468556391)):
+            row = run("-", text=deck.format(method=method, params=params))["results"]
+            close(method+" bridge mean", row["mean"]["value"], expected, atol=12e-6)
+            close(method+" bridge sum", row["a"]["value"]+row["n"]["value"],
+                  row["out"]["value"], atol=1e-9)
+        row = run("-", text=stack.format(method=method))["results"]
+        close(method+" stack", row["mid"]["value"], 8/2.5)
+        # A different initial DC solution would invent a switching edge.
+        dc = stack.replace("pwl(0 0 2m 8 4m 0)", "8").replace(
+            "C1 hi 0 10p", "Iextra m 0 0").replace("at=2m", "at=0")
+        row = run("-", text=dc.format(method=method)+".measure minimum v(m) min\n")["results"]
+        for probe in ("mid", "minimum"):
+            close(method+" static "+probe, row[probe]["value"], 8/2.5)
+        buffered = stack.replace("C1 hi 0 10p", "E1 copy 0 m 0 1").replace("v(m)", "v(copy)")
+        given = dc.replace("Iextra m 0 0", "C1 hi aux 1p ic=8\nR1 aux 0 1k").replace(
+            ".tran", ".tran init=given")
+        rail = dc.replace("D2 m", "Rwire m n 1\nRload hi 0 1e9\nD2 n")
+        for case in (buffered, given, rail):
+            row = run("-", text=case.format(method=method))["results"]
+            close(method+" sensed or clamped", row["mid"]["value"], 8/2.5)
+        # Equal transit times preserve the *sum* identity, even though
+        # the individual terminal currents differ from the static law.
+        row = run("-", text=deck.format(method=method, params="rs=.5 tt=1n"))["results"]
+        close(method+" diffusion balance", row["a"]["value"]+row["n"]["value"],
+              row["out"]["value"], atol=1e-9)
+
+
+
 def check(run, reference):
+    floating_returns(run)
     storage(run)
     driven_pair(run)
     optical(run)

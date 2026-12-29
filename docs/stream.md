@@ -370,6 +370,23 @@ The timeout runs until the next complete reply and restarts on each row.
 
 ### Use several CPU cores
 
+Use `out/mirch --threads 1 --stream --reuse` for each process in an
+external sweep, or export `MIRCH_THREADS=1` before starting the sweep.
+The command-line option takes precedence. Both accept a positive decimal
+integer and apply to the entire process, including the calling thread.
+These controls cover transient BSIM4 and OSDI evaluation. The default
+build supports up to eight lanes per team, further limited by the number
+of allowed CPUs on Linux. Other computations and external libraries can
+have their own scheduling policies.
+
+With neither setting, plans below 1,024 compact devices begin serially
+and can [start workers](../models/bsim4/README.md#worker-dispatch) for
+expensive evaluations. Try `--threads 4` to request workers immediately
+from 16 devices. Smaller plans, shared mutable handles and thread startup
+failures can keep execution serial. Compare [one and sixteen concurrent
+processes](../models/mixed/README.md#one-process-or-sixteen) before
+choosing a setting for a large sweep.
+
 For expensive independent solves, use `ask_many(designs, jobs=8)` or
 [`screen.live(base, jobs=8)`](comparison.md). Both default to `jobs=1`
 and accept 1 through 128. The study starts at most one process per design
@@ -378,7 +395,15 @@ checks every reply and returns results in the original order. An ordinary
 `base.ask()` still uses the first process. Keep calling from the thread
 that opened the study.
 
-Each process holds its own circuit and caches until the study closes.
+When a chunk uses several processes, the client defaults each child to
+`MIRCH_THREADS=1`. Set the variable before opening the study to choose
+a different per-process limit. A solo study starts with the normal
+simulator defaults. On first expansion under the default policy the
+client takes the solo process's snapshot and reopens it with the new
+limit. It verifies the same frozen inputs for every replacement before
+returning any answers. Further chunks keep the existing workers and
+their limits even when fewer designs remain.
+
 Choose `jobs` for available memory and cores. A short AC sweep can be
 faster with one warm process. Changing which cases share a cache can
 change work counters and floating-point roundoff. The shared 16 MiB limit

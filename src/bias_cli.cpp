@@ -83,6 +83,7 @@ void report(const Circuit& c, int selected, bool machine, const string& prefix =
         out << std::setprecision(17) << '{' << prefix << "\"solve\":\"ok\",\"analysis\":\"bias\",\"temp_c\":" << c.opt.temp_c
             << ",\"has_parallel\":" << (c.has_parallel ? "true" : "false")
             << ",\"ignored_initial_conditions\":" << (c.opt.given ? "true" : "false");
+        if (bias.stack_update) out << ",\"stats\":{\"dc_stack_update_V\":" << bias.stack_update << '}';
         if (selected < 0) {
             out << ",\"nodes\":{\"0\":0";
             for (int j=0; j<c.nodes; ++j)
@@ -93,6 +94,8 @@ void report(const Circuit& c, int selected, bool machine, const string& prefix =
     } else {
         out << std::setprecision(7) << "DC bias at " << c.opt.temp_c << " °C"
             << "  /  currents into pins  /  sources at t=0\n";
+        if (bias.stack_update)
+            out << "Weak CMG stack bias, last Newton correction up to " << engineering(bias.stack_update,"V") << '\n';
         if (c.opt.given) out << "Solving DC independently of transient initial conditions.\n";
         if (c.has_parallel) out << "Currents and charges sum synchronized replicas.\n";
         if (selected < 0) {

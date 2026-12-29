@@ -95,20 +95,33 @@ def compiler(path, work):
                          "v24.0.3mob archive or executable, or --osdi PATH to a pinned model.")
     if path.stat().st_size > 120_000_000:
         raise ValueError(f"unexpected OpenVAF file size for {path}")
-    digest = sha256(path.read_bytes()).hexdigest()
+    data = path.read_bytes()
+    digest = sha256(data).hexdigest()
+    binary = work / "openvaf-r"
     if digest == OPENVAF:
-        return path.resolve()
+        # Execute the snapshot we checked even if the supplied path changes.
+        binary.write_bytes(data)
+        binary.chmod(0o700)
+        return binary.resolve()
     if digest != ARCHIVE:
         raise ValueError(f"wrong OpenVAF release at {path}. Expected {RELEASE}.tar.gz "
                          f"with SHA256 {ARCHIVE}")
     # Extract only the compiler by its known name. Verify the payload before execution.
-    binary = work / "openvaf-r"
     with tarfile.open(path, "r:gz") as tar:
         with tar.extractfile(f"{RELEASE}/bin/openvaf-r") as stream, binary.open("wb") as out:
             shutil.copyfileobj(stream, out)
     checked(binary, OPENVAF)
     binary.chmod(0o700)
     return binary
+
+
+def compiled_digest(path, expected, local_build):
+    """Allow a host-specific digest only for output fresh from the verified compiler."""
+    actual = file_digest(path)
+    if actual != expected and not local_build:
+        raise ValueError(f"checksum mismatch for {path}. Expected SHA256 {expected}, got {actual}. "
+                         "To pin a fresh build on a trusted host, add --local-build.")
+    return actual
 
 
 def command(work, label, cmd):
@@ -178,13 +191,13 @@ def make(args, target):
     if args.family != "cmg":
         cmd.append("NGBUILD=out/models/ng")
     if args.family != "bsim4":
-        cmd.append("NGSOURCE=out/models/ng")
+        cmd += ["NGSOURCE=out/models/ng", f"CMG_SHA256={args.cmg_sha256}"]
     if args.rebuild and target != "out/mirch":
         cmd.append("-B")
     return cmd
 
 
-def activate(args, family):
+def activate(args, family, kit):
     # Use the same dependency graph as the next offline make. An old kit
     # executable never becomes the backend of an edited checkout.
     target = KITS / "active"
@@ -192,8 +205,19 @@ def activate(args, family):
         work = Path(tmp)
         selection = work / "active"
         selection.write_text(family + "\n")
+        # Preserve the active module until the new kit passes its smoke test
+        # and the public link succeeds. The build pin lives with compiler
+        # settings, never in a portable snapshot or its manifest.
+        if family != "bsim4":
+            library = work / "bsimcmg.osdi"
+            library.write_bytes(checked(kit/library.name, args.cmg_sha256))
+            pin = work / ".cmg-sha256"
+            pin.write_text(args.cmg_sha256 + "\n")
         command(work, f"Updating {PUBLIC} ({family})",
                 [*make(args, "out/mirch"), f"ACTIVE={family}"])
+        if family != "bsim4":
+            library.replace(KITS / "ng" / library.name)
+            pin.replace(PUBLIC.parent / pin.name)
         selection.replace(target)
 
 
@@ -218,7 +242,7 @@ def build_source(root):
     return digest
 
 
-def prepared(ng, family):
+def prepared(ng, family, *, check_module=True):
     """Check the exact build inputs, including a possibly interrupted copy."""
     try:
         if family != "osdi":
@@ -227,7 +251,8 @@ def prepared(ng, family):
                 return False
         if family != "bsim4":
             checked(ng/"src/osdi/osdi.h", OSDI_HEADER)
-            checked(ng/"bsimcmg.osdi", GENERIC_CMG)
+            if check_module:
+                checked(ng/"bsimcmg.osdi", GENERIC_CMG)
         return True
     except (OSError, ValueError):
         return False
@@ -258,6 +283,8 @@ def portable_ready(kit, family):
                 complete = False
             elif file_digest(path) != digest:
                 raise ValueError(f"changed file {name}")
+        if family != "bsim4" and artifacts["bsimcmg.osdi"] != GENERIC_CMG:
+            return False  # A local build must be requested explicitly.
         return complete and all(os.access(kit/name, os.X_OK) for name in ("mirch", "bin/solver"))
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise ValueError(f"Incomplete or changed portable example in {kit} ({e}). "
@@ -283,7 +310,7 @@ def install(args, kit, family):
     if missing:
         raise ValueError("Install a C++20 build toolchain and GNU make. Missing " + ", ".join(missing))
     offline_default = not args.sources and not args.fetch
-    if offline_default and cmg and not args.osdi and not args.openvaf:
+    if offline_default and cmg and not args.osdi and not args.openvaf and not args.local_build:
         args.osdi = local_module(kit)
     args.sources = source_directory(args).resolve()
     if args.fetch:
@@ -320,12 +347,13 @@ def install(args, kit, family):
                 exe = compiler(args.openvaf or args.sources/"openvaf.tgz", work)
                 command(work,"Compiling BSIM-CMG 111.2.1",
                         [sys.executable, ROOT/"models/osdi/build.py", xyce, exe, library])
-                checked(library, GENERIC_CMG)
-            shutil.copy2(library, work / "ng/bsimcmg.osdi")
+                args.cmg_sha256 = compiled_digest(library, GENERIC_CMG, args.local_build)
+                if args.local_build:
+                    print(f"Pinning locally compiled CMG 111 SHA256 {args.cmg_sha256}", file=sys.stderr)
         if args.family != "cmg":
             bsim_sources(ng/"src" if cached else ng, work)
         prepare_inputs(work)
-        if not prepared(cache, family):
+        if not prepared(cache, family, check_module=False):
             raise ValueError(f"Unexpected inputs remain in {cache}. Move that directory aside "
                              "and repeat with --sources DIR or --fetch.")
         command(work, f"Building Mirch with {args.family} using {args.jobs} jobs",
@@ -347,7 +375,8 @@ def install(args, kit, family):
         for path in (ROOT / "python/mirch").glob("*.py"):
             shutil.copy2(path, stage / "python/mirch")
         for name in ("models/__init__.py", "models/osdi/build107.py",
-                     "bench/__init__.py", "bench/gf180/gf180.py", "bench/asap7/cards.py",
+                     "bench/__init__.py", "bench/gf180/gf180.py", "bench/gf180/passives.py",
+                     "bench/asap7/cards.py",
                      "bench/asap7/cdl.py", "bench/asap7/files.sha256",
                      "bench/academic/convert.py", "bench/academic/files.sha256",
                      "bench/ihp/build.py", "bench/ihp/sg13.py",
@@ -400,6 +429,8 @@ def install(args, kit, family):
             manifest["inputs_sha256"]["OSDI header"] = OSDI_HEADER
             manifest["xyce_commit"] = "a592a42ae7472151d1c8e3bca0ca62d27476f2f3"
             manifest["openvaf_sha256"] = OPENVAF
+            if args.local_build:
+                manifest["cmg_build"] = "local"
         kit.mkdir(exist_ok=True)
         for name in manifest["artifacts"]:
             target = kit / name
@@ -423,6 +454,8 @@ def main():
     compiler_input = parser.add_mutually_exclusive_group()
     compiler_input.add_argument("--openvaf", type=Path, help="pinned compiler archive or executable")
     compiler_input.add_argument("--osdi", type=Path, help="pinned precompiled CMG 111.2.1 library")
+    parser.add_argument("--local-build", action="store_true",
+                        help="compile verified CMG inputs on this trusted host and pin the resulting bytes")
     parser.add_argument("-j","--jobs", type=int, default=min(4, os.cpu_count() or 1))
     parser.add_argument("--rebuild", action="store_true", help="replace the local kit after testing")
     parser.add_argument("--deck", type=Path, help="run a deck instead of the example, or - for stdin")
@@ -433,19 +466,22 @@ def main():
     args.overrides = args.inputs
     if args.experiment is not None and (not args.deck or not args.experiment):
         parser.error("--experiment NAME requires a name and --deck FILE")
-    if args.family == "bsim4" and (args.openvaf or args.osdi):
-        parser.error("--openvaf and --osdi require a build with CMG")
+    if args.family == "bsim4" and (args.openvaf or args.osdi or args.local_build):
+        parser.error("--openvaf, --osdi and --local-build require a build with CMG")
+    if args.local_build and args.osdi:
+        parser.error("--local-build requires compilation and excludes --osdi")
+    args.cmg_sha256 = GENERIC_CMG
     if args.jobs < 1 or any("=" not in s or s.startswith("-") for s in args.overrides):
         parser.error("supply positive jobs and overrides in NAME=VALUE form")
     combined = args.family == "models"
     kit = KITS if combined else KITS / args.family
     family = "osdi" if args.family == "cmg" else args.family
     example = "buffer.cir" if combined else "inverter.cir"
-    if args.rebuild or not portable_ready(kit, family) or not prepared(KITS/"ng", family):
+    if args.rebuild or not portable_ready(kit, family) or args.local_build or not prepared(KITS/"ng", family):
         install(args, kit, family)
     elif args.openvaf or args.osdi or args.sources or args.fetch:
         print(f"Using {kit}. Pass --rebuild to use the supplied build inputs.", file=sys.stderr)
-    activate(args, family)
+    activate(args, family, kit)
     flags = ["--inspect"] if args.inspect else []
     if args.experiment is not None:
         flags += ["--mi", "--experiment", args.experiment]

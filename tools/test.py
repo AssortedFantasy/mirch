@@ -239,7 +239,7 @@ COMPONENTS = {
     "stack_charge": "stack_start dc prebias",
     "stb stb_cli": "stb ac_band ac ports python",
     "sram": "bench/sram",
-    "storage": "compiler transient magnetics current corner",
+    "coil storage": "compiler transient magnetics current corner",
     "trajectory": "trace smoke/trace record profile current bdf bdf_quality",
     "passive_input": "tempco thermistor parser",
     "temperature thermal_input": "thermal thermistor diode cli/gradients/ac bench/thermal-zero",
@@ -257,8 +257,8 @@ SHARED = {
     "query": "meter settled current trig_targ",
     "simulate": "smoke session trace current profile",
     "source": "meter pulse smoke/events",
-    "transient transient_feedback": "transient settled gradients/analog current amplifier profile",
-    "bsim bsim_team bsim_workspace compact_team osdi osdi_input osdi_descriptor private_nodes geometry_bins geometry_partials":
+    "bias_hold differential_charge transient transient_feedback": "transient settled gradients/analog current amplifier profile",
+    "bsim bsim_team bsim_workspace compact_team compact_threads osdi osdi_input osdi_descriptor private_nodes geometry_bins geometry_partials":
         "model_library mi_device model_scope",
 }
 

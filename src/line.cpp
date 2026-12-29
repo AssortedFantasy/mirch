@@ -4,6 +4,9 @@
 #include "stamp.hpp"
 #include "bias.hpp"
 #include "dc_sweep.hpp"
+#include "behavior_events.hpp"
+#include "compiled_plan.hpp"
+#include "storage.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -86,20 +89,105 @@ bool same_voltage(double a, double b) {
     return std::abs(a-b) <= 128*std::numeric_limits<double>::epsilon()*scale;
 }
 
+struct Launch {
+    int receiver = -1;
+    Vec current;
+};
+
+// At a grounded ideal source behind exactly Z, 2v - a = Vdrive.
+// A return can change only the near voltage and source current. If
+// neither feeds a probe or equation, the receiver's Norton drive is
+// known for the entire run. Keep the DC injection at the unused end
+// so bias checks still cover the physical network.
+Launch matched_launch(const Circuit& c, const Bias& dc) {
+    if (dc.ports.size() != 2 || c.queries.empty()) return {};
+    // Removing the flight-time cap could miss a short response such
+    // as a narrow peak in a nonlinear function of a voltage ramp.
+    // Lift it only when each source segment gives an affine solution.
+    if (c.opt.maxstep > dc.ports.front().delay) {
+        for (const auto& d : c.devices) {
+            if (d.physics) {
+                const auto& law = physics_model_props(*d.physics->model);
+                if (!law.is_linear || law.has_charge || d.physics->guarded) return {};
+            } else if (d.kind != Kind::R && d.kind != Kind::I && d.kind != Kind::V &&
+                       d.kind != Kind::E && d.kind != Kind::G && d.kind != Kind::T) return {};
+        }
+    }
+    for (int j : {0,1}) {
+        const auto& p = dc.ports[j];
+        int near = p.p;
+        const auto& other = dc.ports[1-j];
+        if (near < 0 || p.n >= 0 || other.p == near || other.n == near) continue;
+        const Device *series = nullptr, *drive = nullptr;
+        int source = -1;
+        for (const auto& d : c.devices) {
+            if (d.kind == Kind::R && d.value == p.z && (d.pin[0] == near || d.pin[1] == near)) {
+                source = d.pin[0] == near ? d.pin[1] : d.pin[0];
+                series = &d;
+                break;
+            }
+        }
+        if (source < 0 || source == near) continue;
+        for (const auto& d : c.devices)
+            if (d.kind == Kind::V && d.pin[0] == source && d.pin[1] < 0) drive = &d;
+        if (!drive || drive->branch < 0) continue;
+        auto hidden = [&](int i) { return i == near || i == drive->branch; };
+        auto touched = [&](const Device& d) {
+            if (&d == series || d.kind == Kind::T) return false;
+            if (hidden(d.control) || std::any_of(d.pin.begin(),d.pin.end(),hidden)) return true;
+            if (d.physics) {
+                const auto& pins = d.physics->resolved_pins;
+                if (pins.empty() || std::any_of(pins.begin(),pins.end(),hidden)) return true;
+            }
+#ifdef MIRCH_OSDI
+            if (d.osdi_binding) {
+                const auto& pins = d.osdi_binding->pins;
+                if (std::any_of(pins.begin(),pins.end(),hidden)) return true;
+            }
+#endif
+            return false;
+        };
+        if (std::any_of(c.devices.begin(),c.devices.end(),touched)) continue;
+        if (std::any_of(c.queries.begin(),c.queries.end(),[&](const Query& q) {
+            return q.device_current >= 0 || hidden(q.index) || hidden(q.negative);
+        })) continue;
+        auto input = [&](double t) { return drive->source.at(t,drive->value)/p.z; };
+        Launch launch{1-j,{0,input(0)}};
+        auto& wave = launch.current;
+        for (double t=0; std::isfinite(t); t=drive->source.next(t)) {
+            t = std::min(t,c.opt.stop);
+            double arrival = t+p.delay;
+            // Leave long trains and borderline timestamps to streaming
+            // history. Never merge an unresolved edge in this shortcut.
+            if (wave.size() > 8192 || !std::isfinite(arrival) ||
+                arrival <= t || arrival <= wave[wave.size()-2]) return {};
+            double current = input(t);
+            if (!std::isfinite(current)) return {};
+            wave.push_back(arrival);
+            wave.push_back(current);
+            if (arrival >= c.opt.stop) break;
+        }
+        return launch;
+    }
+    return {};
+}
+
 // For storage or nonlinear terminations use the method of steps. Each
 // accepted point extends both incoming PWL histories. A rejected trial
 // never touches them. The earliest known last knot is t + min(TD), so
 // no step can outrun the certified history even when maxstep is infinite.
 void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stats,
-             const Sample& jump, const UnresolvedSample& unresolved) {
+             const Sample& jump, const UnresolvedSample& unresolved, Launch matched) {
     const size_t start = network.devices.size();
-    for (const auto& p : dc.ports) {
+    for (size_t j=0; j<dc.ports.size(); ++j) {
+        const auto& p = dc.ports[j];
         Device d;
         d.kind = Kind::I;
         d.name = "line input";
         d.pin = {p.n,p.p,-1,-1};
         d.source.wave = Wave::PWL;
-        d.source.args = {0,p.bias/p.z};
+        if (int(j) == matched.receiver) d.source.args = std::move(matched.current);
+        else d.source.args = {0,p.bias/p.z};
         network.devices.push_back(std::move(d));
     }
     Vec voltage(dc.ports.size());
@@ -118,12 +206,13 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
         if (t < network.opt.stop) {
             for (size_t j=0; j<dc.ports.size(); ++j) {
                 const auto& p = dc.ports[j];
+                voltage[j] = p.voltage(x);
+                if (matched.receiver >= 0) continue;
                 auto& history = network.devices[start+(j^1)].source.args;
                 if (history[history.size()-2] >= network.opt.stop) continue;
                 double arrival = t+p.delay;
                 if (!(arrival > t && std::isfinite(arrival))) resolution();
                 double input = network.devices[start+j].source.at(t,0);
-                voltage[j] = p.voltage(x);
                 double out = 2*(voltage[j]/p.z) - input;
                 if (!std::isfinite(out)) throw Error("E_LINE", "Nonfinite delayed line current.");
                 if (arrival == history[history.size()-2]) {
@@ -161,7 +250,7 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                 throw Error("E_LINE", "Cannot propagate an unresolved port voltage change.");
         if (unresolved) unresolved(end,changes,mean);
     });
-    stats.method = "line-sdirk2";
+    stats.method = matched.receiver < 0 ? "line-sdirk2" : "line-matched";
 }
 
 struct Segment {
@@ -316,16 +405,35 @@ Vec line_op(const Circuit& c, Stats& stats) {
 
 void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic,
           const Sample& jump, const UnresolvedSample& unresolved) {
-    if (c.opt.given || c.opt.analysis != Analysis::Tran)
+    if (c.opt.given || c.prebias || c.opt.analysis != Analysis::Tran)
         throw Error("E_LINE", "Use .tran init=op for transmission line transients.");
+    // Incoming PWL sources must stay live in the integrator. Latched
+    // predicates give it a private circuit copy, freezing those histories.
+    // Even a raw truth test such as IF(V(a),...) can jump without a
+    // comparison event. Continuous TABLE and LIMIT knots are safe.
+    bool compiled = false, clocked = false;
+    for (const auto& d : c.devices) {
+        compiled |= bool(d.physics);
+        if (moving_storage(d))
+            throw Error("E_ANALYSIS", d.name + " has time-dependent storage on a delayed network.");
+        if (d.physics && d.physics->behavior) {
+            clocked |= d.physics->reads_time;
+            auto law = d.physics->model->build.target<BehaviorLaw>();
+            if (!law || law->dynamic_condition)
+                throw Error("E_ANALYSIS", d.name + " has a switching predicate on a delayed network.");
+        }
+    }
     auto dc = bias(c,stats);
+    if (clocked)
+        stats.dispatch += " A behavioral source reads time. Set maxstep below its fastest feature.";
+    bool adaptive = generic || compiled;
     Circuit network = c;
     filter_devices(network, [](const Device& d) { return d.kind == Kind::T; });
     for (const auto& d : network.devices) {
         if (d.source.wave != Wave::DC && d.source.wave != Wave::PWL && d.source.wave != Wave::Pulse)
             throw Error("E_LINE", d.name + " requires a DC, PWL or PULSE drive.");
         if (d.kind != Kind::R && d.kind != Kind::V && d.kind != Kind::I &&
-            d.kind != Kind::G && d.kind != Kind::E) generic = true;
+            d.kind != Kind::G && d.kind != Kind::E) adaptive = true;
     }
     for (const auto& p : dc.ports) {
         Device r;
@@ -335,7 +443,11 @@ void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic,
         r.value = p.z;
         network.devices.push_back(std::move(r));
     }
-    if (generic) delayed(network,dc,sample,stats,jump,unresolved);
-    else events(network,dc,sample,stats);
+    if (!adaptive) return events(network,dc,sample,stats);
+    Launch matched;
+    if (!generic && compiled && !clocked) matched = matched_launch(c,dc);
+    if (matched.receiver >= 0)
+        stats.dispatch = "A matched source absorbs all unobserved returns. Delay its waveform directly.";
+    delayed(network,dc,sample,stats,jump,unresolved,std::move(matched));
 }
 } // namespace mirch

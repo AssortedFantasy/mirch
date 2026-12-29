@@ -220,3 +220,27 @@ five fields cost 392 bytes even for a resistor. The packed plan stores
 S(T) and a side by side, so repeated Newton evaluations need no extra
 temperature exponentials or card lookups. Transient step limiting keeps
 the two terminal indices and N in 16 bytes per diode.
+
+### Floating returns in reverse bias
+
+In `floating_returns`, the AC pair loses its numerical reference when
+every diode current rounds to −IS. The two incoming and two outgoing
+saturation currents cancel exactly. Mirch solves the resulting balance of
+exponentials in log space, including the internal junction voltages of
+series-resistance models. The full KCL checks still apply. This substitution
+requires pairwise equal saturation currents. With a common transit time τ,
+the net junction current J through the cut satisfies J + τ dJ/dt = 0.
+The initial DC solution gives J = 0 for all time. Unequal transit times,
+depletion charge, breakdown and external capacitive paths exclude this
+reduction. The two-diode test gives a
+3.2 V division of 8 V from the ratio of ideality factors alone.
+
+A separate scalar calculation gives the bridge means. Let J(v) solve
+`v = 1.05 VT log1p(J/IS) + RS J`. By symmetry the two AC terminals sum
+to the output u. At each time solve the monotone equation
+`w + 0.2 (J((w-u)/2) - J((-w-u)/2)) = |10 sin(120πt)|` for w by
+bisection between zero and the drive magnitude. Then
+`100 µF du/dt = J((w-u)/2) + J((-w-u)/2) - u/100 Ω`.
+Starting at zero, RK4 at 5 and 2.5 µs with cubic Hermite integration of u
+agrees within 1 nV on the final 20 ms mean. The regression allows 12 µV
+on Mirch's adaptive grids and checks the terminal sum during blocking.

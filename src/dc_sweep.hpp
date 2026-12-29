@@ -13,6 +13,7 @@ struct DCPoint {
     double value, outer_value;
     const char* seed;
     long long newton, shunts;
+    int substeps;
     string method;
     vector<int> floating;
     Results results;

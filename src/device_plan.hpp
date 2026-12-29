@@ -1,6 +1,7 @@
 #pragma once
 
 #include "circuit.hpp"
+#include "dc_balance.hpp"
 #include "error.hpp"
 #include "stamp.hpp"
 #include "system.hpp"
@@ -38,6 +39,13 @@ struct DeviceOutput {
     Vec& q;
     PartialWriter df, dq;
     bool split_storage = false;
+    DCBalance* balance = nullptr;
+    // Compact models return individual terminal rows. Add them to
+    // the DC cut before tying pins or summing unrelated branch flows.
+    void terminal_current(int row, double amps) {
+        if (balance) balance->flow(f,row,-1,amps);
+        else f[row] += amps;
+    }
     explicit DeviceOutput(System& s, bool updating = false)
         : f(s.f), q(s.q), df(s.df,updating), dq(s.dq,updating) {}
 };
@@ -51,6 +59,7 @@ struct CompactPrediction {
 
 #ifdef MIRCH_BSIM4
 struct BsimTeam;
+std::array<int,4> bsim_intrinsic_pins(const Device&, vector<std::pair<int,int>>* contacts = nullptr);
 void bind_bsim(std::shared_ptr<BsimTeam>&, const Device&, const Vec&, const System&, size_t, size_t,
                const CompactPrediction&);
 void start_bsim(BsimTeam&, const Circuit&);

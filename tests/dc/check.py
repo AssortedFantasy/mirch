@@ -202,6 +202,65 @@ C1 out 0 2f
 
 
 def small_sources(binary):
+    # No prescribed current. The 70 aA load and series sensor agreed
+    # while the 10 microohm contact reported zero current and zero drop.
+    run(binary, """V1 in 0 0.7
+Rpdn in mid 10u
+Vmeter mid b 0
+Rload b 0 1e16
+.op
+.measure drop v(in,mid)
+.measure feed i(Rpdn)
+.measure load i(Rload)
+.measure sense i(Vmeter)
+.measure supply i(V1)
+""", {"drop": 7e-22, "feed": 7e-17, "load": 7e-17, "sense": 7e-17, "supply": -7e-17},
+        abs_tol=0)
+
+    # No ammeter to anchor the current, and a contact whose grid at
+    # one volt would look harmless against a 1 fA absolute floor.
+    run(binary, """V1 rail 0 10
+R1 rail load 1
+R2 load 0 1e17
+.op
+.measure drop v(rail,load)
+.measure feed i(R1)
+.measure supply i(V1)
+""", {"drop": 1e-16, "feed": 1e-16, "supply": -1e-16}, abs_tol=0)
+
+    # A warm start must release the tiny supply current at zero.
+    for grid in ("-.5 .5 .25", ".5 -.5 -.25", "1.27 -1.27 -1.27"):
+        deck = f"""V1 rail 0 0
+R1 rail load .31
+R2 load 0 1e18
+.dc V1 {grid}
+.measure feed i(R1)
+.measure supply i(V1)
+"""
+        proc = subprocess.run([binary, "--generic", "-"], text=True, input=deck,
+                              capture_output=True, check=True, timeout=10)
+        for point in json.loads(proc.stdout)["sweep"]["points"]:
+            current = point["value"]/1e18
+            for key, want in (("feed", current), ("supply", -current)):
+                if not math.isclose(point["results"][key]["value"], want, rel_tol=1e-10):
+                    raise AssertionError(f"stale {key} current at {point}")
+
+    # A grounded source can also lose a sub-ulp endpoint when
+    # correcting a warm start from the previous full-volt drive.
+    deck = """V1 rail 0 0
+R1 rail load 1k
+R2 load 0 1k
+.dc V1 1 1e-20 -1
+.measure rail v(rail)
+.measure load v(load)
+"""
+    proc = subprocess.run([binary, "--generic", "-"], text=True, input=deck,
+                          capture_output=True, check=True, timeout=10)
+    last = json.loads(proc.stdout)["sweep"]["points"][-1]
+    assert last["value"] == 1e-20
+    assert math.isclose(last["results"]["rail"]["value"], 1e-20), last
+    assert math.isclose(last["results"]["load"]["value"], 5e-21), last
+
     # The imposed 100 aV is below the voltage equation floor. At 48 V
     # the pins round to the same binary64 value. Check the voltage, the
     # current and a separately reconstructed terminal charge.

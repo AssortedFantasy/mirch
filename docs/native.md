@@ -111,7 +111,12 @@ eliminates one current by KCL and compares 21 voltages per pair against
 the forced response plus free decay. Its 40 µV budget at `rtol=1e-6`
 tests these circuits only.
 
-L inductors use ic= for current.
+Linear inductors use `ic=` for current. To model saturation, use
+[`L1 mid 0 l0=10u isat=10m lsat=2u rser=1`](physics-ir.md#five-checks-by-hand).
+The high-current inductance `lsat` and series resistance `rser` each
+default to zero. Saturating coils require a bias solve and cannot be
+coupled with K.
+
 G and E use p n cp cn gain. Diodes use `D1 p n model` and `.model model d (is=1e-14 n=1)`.
 MOS parameters also include gamma, phi, cgs and cgd (constant F per device).
 Add `delvto=8m` to a MOS line or edit `Mn.delvto=8m` to shift only that
@@ -232,6 +237,17 @@ exactly on a jump keeps the arriving limit. Ideal jumps with moving
 storage, inconsistent instantaneous constraints or unresolved feedback
 can fail. For physical gate slew, use a finite slope as in `Bcmp`.
 
+For a voltage law driving a parallel capacitor, Mirch can recover the
+instantaneous branch current from the active voltage and time derivatives.
+This requires voltage controls whose slopes are determined by capacitors
+and ideal voltage constraints. Current controls and unlatched slope
+breaks such as LIMIT remain outside this projection. A comparison like
+`IF(V(in)>0,V(in),0)` can change slope at zero. A direct step like
+`IF(V(in)>0,1,-1)` would require an impulse of capacitor current.
+Mirch reports `E_SWITCH` when this conflicts with the held voltage.
+Use a smooth drive or model the output resistance. See the
+[branch-current checks](../tests/behavior/README.md#capacitive-load).
+
 Stage samples and a quadratic estimate can miss multiple reversals of
 a nonlinear control. Refine `maxstep` below the fastest input feature
 to check the result. Explicit BDF rejects these event surfaces.
@@ -253,8 +269,11 @@ R2 out 0 2k
 
 `.dc SOURCE START STOP STEP` sweeps one constant independent V or I
 source in volts or amps. Use a negative step for a descending grid.
-Both endpoints are included. Choose a nonzero step that divides the
-interval into whole steps. Interior values use a fused multiply-add of
+Both endpoints are included. Choose a nonzero step. If it does not
+divide the interval, only the final step is shortened. For example,
+`.dc Vin 0 .85 .02` returns 44 points ending at .84 and .85 V. Near
+integer ratios allow for literal roundoff so the endpoint occurs once.
+Interior values use a fused multiply-add of
 the binary64 step and index with the start. The example gives 21
 operating points with `v(out) = 2 v(in) / 3`. The sweep replaces the
 nominal drive throughout the analysis. A direct `Vin.dc=` override
@@ -291,9 +310,12 @@ hints (`seed` = `initial`). Within a row, warm starts use the preceding
 solution, including internal device voltages (`previous`). Each new row
 starts from the preceding row's **first** solution (`previous_row`).
 An undetermined off-state stack discards that seed (`after_cutoff`).
-A stalled Newton iteration can retry with
-temporary conductance toward the last bias. Each point reports any
-`dc_shunt_attempts`. Accepted points satisfy the original equations.
+If warm Newton stalls, Mirch can bisect the change in drive and retry
+from an intermediate solution. Near a fold it can also add temporary
+conductance toward a moving bias. Each point reports any
+`dc_substep_attempts` (intermediate drives) and `dc_shunt_attempts`.
+Only solutions of the original equations at requested drives appear
+in the series.
 **Different directions and step sizes can reach different equilibria.**
 A DC sweep cannot certify stability or predict transient switching.
 Try [the latch in both directions](../tests/dc/README.md#which-equilibrium).
@@ -1121,10 +1143,12 @@ See [limits and checks](../tests/prebias/README.md).
 
 The default `method=auto` tries structural solvers first. For ordinary
 numerical integration it selects [projected charge BDF](../tests/bdf/README.md)
-on eligible driven CMOS networks with capacitive storage, including
-mixed model families, buffers and package leads. There is no device
-count threshold. Tight compact voltage corners and constrained winding
-step budgets retain SDIRK2.
+on eligible driven networks with capacitive storage. These include
+mixed-model CMOS, single-polarity level-1 MOS converters, rectifiers
+with junction storage, and some analog amplifiers and samplers.
+There is no device count threshold. The [selection rules](../tests/bdf/README.md#automatic-selection)
+retain SDIRK2 for tight compact voltage corners, certain winding modes
+and bipolar or JFET networks without a SIN drive outside CMOS.
 Use `--explain` or inspect `stats.method` and `stats.dispatch` on a
 direct integration. Pin `method=sdirk2`, `method=bdf` or `method=trap` in
 `.tran`, or append e.g. `tran.method=trap` to an existing run. Trapezoidal

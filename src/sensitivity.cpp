@@ -33,6 +33,7 @@ struct Design {
     struct Part { const Device* device; size_t column; };
     vector<Part> parts;
     vector<detail::PhysicsPartials> physics;
+    vector<int> coils;
     vector<bool> is_log;
     bool has_tv_charge = false;
     vector<detail::Geometry> geometry;
@@ -113,6 +114,7 @@ struct Design {
                         has_tv_charge = true;
                     }
                     ir_fields(*d.physics);
+                    if (saturating_coil(d)) coils.push_back(d.branch);
                     continue;
                 }
                 throw Error("E_SENSITIVITY",d.name+" needs a prepared physics model.");
@@ -495,7 +497,8 @@ class Reverse {
                 for (size_t k=0; k<design.geometry.size(); ++k)
                     design.geometry[k].project(r.partials[k],adj,alpha,r.first,gain,output);
                 for (auto& p : design.physics)
-                    p.project(out.gradients[r.index],end.x,end.t,adj,alpha,r.first,gain,output);
+                    p.project(out.gradients[r.index],end.x,end.t,adj,alpha,r.first,gain,
+                              j ? points[j-1].x : end.x,end.charge_step,false,output);
                 if (!r.active && !output.device) continue;
                 if (initial) design.experiment.initial_contribution(r.index,adj,tangent);
                 scatter(out.gradients[r.index],end.x,adj,alpha,end.charge_step,
@@ -522,7 +525,8 @@ class Reverse {
                 for (size_t k=0; k<design.geometry.size(); ++k)
                     design.geometry[k].project(r.partials[k],first,alpha,r.second,ratio*alpha);
                 for (auto& p : design.physics)
-                    p.project(out.gradients[r.index],x1,t1,first,alpha,r.second,ratio*alpha);
+                    p.project(out.gradients[r.index],x1,t1,first,alpha,r.second,ratio*alpha,
+                              points[j-1].x,end.delta1,true);
                 scatter(out.gradients[r.index],x1,first,alpha,end.delta1);
                 for (int i=0; i<c.size(); ++i) first[i] += (1-ratio)*r.second[i];
             }
@@ -836,6 +840,9 @@ Sensitivity sensitivity(const Circuit& c, bool directed, std::optional<bool> com
                 delta = first;
                 charge_step.resize(c.size());
                 for (int i=0; i<c.size(); ++i) charge_step[i] = last[i] - ratio*first[i];
+                // For nonlinear windings form both flux differences
+                // before combining stages. Their branch rows are private.
+                for (int i : design.coils) charge_step[i] = last[i];
             }, &tangent, [&](double t, const Vec& changes, const Vec& mean) {
                 jumps = changes;
                 meter.unresolved(t,changes,mean);

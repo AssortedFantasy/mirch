@@ -1,5 +1,6 @@
 #pragma once
 
+#include "behavior_events.hpp"
 #include "circuit.hpp"
 #include "linear.hpp"
 
@@ -22,6 +23,13 @@ class SlopeCorners {
         Entries matrix;
         Vec rhs;
         vector<Drive> inputs, moving;
+        struct VoltageLaw {
+            const Device* d;
+            int row;
+            vector<int> columns;
+            BehaviorSlope slope;
+        };
+        vector<VoltageLaw> laws;
         // A zero-resistance junction exposes a terminal current and an
         // internal charge equation in addition to its two external pins.
         struct Junction { int row, branch, plus, minus; };
@@ -40,9 +48,9 @@ class SlopeCorners {
             inputs.push_back({&d,p,n});
             sinusoidal |= d.source.wave == Wave::Sin;
         }
-        bool projects() const { return sinusoidal || !moving.empty() || !junctions.empty(); }
+        bool projects() const { return sinusoidal || !moving.empty() || !junctions.empty() || !laws.empty(); }
         bool current_network(const Circuit&, vector<int>* mapping, bool junction, bool external = false);
-        void solve_slopes(double t, const Vec& x, Stats&);
+        void solve_slopes(double t, const Vec& x, Stats&, bool jump = false);
         bool solve(double t, Vec& x, Stats&, const Vec* f = nullptr);
         bool update(const Circuit&, double t, bool given, Vec& x, Stats&);
         void project(double t, Vec& x, const Vec& f, Stats&, bool homogeneous = false);

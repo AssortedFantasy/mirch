@@ -1,4 +1,5 @@
 #include "meter.hpp"
+#include "node_groups.hpp"
 #include "mos_probe.hpp"
 #include "corner.hpp"
 #include "probe.hpp"
@@ -260,12 +261,23 @@ Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
     vector<bool> traced(last.size());
     for (int i : trace) traced.at(i) = true;
     std::map<std::pair<int,int>,size_t> channels;
+    // A floating zero-volt ammeter extends the same contact drop
+    // to its other terminal. Keep the meter current independent.
+    NodeGroups shorts(0);
     for (const auto& d : c.devices) if (d.kind == Kind::R && d.branch >= 0) {
+        if (shorts.parent.empty()) {
+            shorts = NodeGroups(c.nodes+1);
+            for (const auto& v : c.devices)
+                if (v.kind == Kind::V && v.source.wave == Wave::DC && !v.value)
+                    shorts.join(v.pin[0]+1,v.pin[1]+1);
+        }
+        int a = shorts.find(d.pin[0]+1), b = shorts.find(d.pin[1]+1);
         for (size_t j=0; j<c.queries.size(); ++j) {
             const auto& q = c.queries[j];
             if (q.current || q.negative < 0) continue;
-            bool forward = d.pin[0] == q.index && d.pin[1] == q.negative;
-            if (!forward && !(d.pin[1] == q.index && d.pin[0] == q.negative)) continue;
+            int p = shorts.find(q.index+1), n = shorts.find(q.negative+1);
+            bool forward = a == p && b == n;
+            if (!forward && !(a == n && b == p)) continue;
             arrivals[j].contact = d.branch;
             arrivals[j].ohms = forward ? d.value : -d.value;
         }

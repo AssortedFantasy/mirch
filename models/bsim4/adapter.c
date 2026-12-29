@@ -52,12 +52,12 @@ double DEVfetlim(double v, double old, double threshold) { return v; }
 // In ngspice 47 all four revisions call this first for intrinsic Vds,
 // then possibly for extrinsic contact drops. Consume the correction once.
 // revision.c checks that the model actually retained the promised drop.
-_Thread_local double mirch_bsim4_erased_vds;
+_Thread_local double mirch_bsim4_direct_vds;
 double DEVlimvds(double v, double old) {
-    if (mirch_bsim4_erased_vds == 0) return v;
-    double direct = mirch_bsim4_erased_vds;
-    mirch_bsim4_erased_vds = 0;
-    return v == 0 ? direct : v;
+    if (mirch_bsim4_direct_vds == 0) return v;
+    double direct = mirch_bsim4_direct_vds;
+    mirch_bsim4_direct_vds = 0;
+    return direct;
 }
 double DEVpnjlim(double v, double old, double vt, double crit, int *check) {
     *check = 0;

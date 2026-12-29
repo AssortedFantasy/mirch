@@ -289,14 +289,34 @@ void finish(const Circuit& c, const System& s) {
 }
 
 void assemble(const Circuit& c, const Vec& x, double time, System& s, Vec* currents,
-              const DCNodes* wide, DCBalance* dc = nullptr) {
+              const DCNodes* wide, DCBalance* dc = nullptr, Vec* model_scale = nullptr) {
     s.layout.reset();
     s.csc.reset();
     begin(c,s,currents);
     s.df.clear();
     s.dq.clear();
     DeviceOutput out(s);
-    for (const auto& d : c.devices) apply<true,false>(c,d,d,x,time,time,out,currents,wide,dc);
+    out.balance = dc;
+    if (model_scale) model_scale->assign(c.nodes,0);
+    for (const auto& d : c.devices) {
+        auto first = s.df.size();
+        apply<true,false>(c,d,d,x,time,time,out,currents,wide,dc);
+        if (model_scale && wide && (d.kind == Kind::NMOS || d.kind == Kind::PMOS) &&
+            (d.model.level == 54 || d.model.uses_osdi())) {
+            // Only compact-device terms. Counting the much larger 1/R
+            // of a supply contact here could conceal its whole load.
+            for (size_t k=first; k<s.df.size(); ++k) {
+                auto [i,j,g] = s.df[k];
+                // Branch unknowns have no entry in the voltage accumulator.
+                if (i < 0 || i >= c.nodes || j < 0 || j >= c.nodes) continue;
+                // Wide loads center the binary64 compact evaluation
+                // on the source. This matters when the external drain
+                // is near ground but the PMOS input to the model is not.
+                double bias = std::max(std::abs(x[j]),std::abs(wide->drop(j,d.pin[2])));
+                (*model_scale)[i] += std::abs(g)*bias;
+            }
+        }
+    }
     finish(c,s);
 }
 
@@ -325,9 +345,9 @@ void stamp_currents(const Circuit& c, const Vec& x, double time, System& s, DCBa
     }
 }
 
-void stamp_balanced(const Circuit& c, const Vec& x, const DCNodes* wide, System& s, Vec& currents,
-                    DCBalance& dc) {
-    assemble(c,x,0,s,&currents,wide,&dc);
+void stamp_dc(const Circuit& c, const Vec& x, const DCNodes* wide, System& s, Vec& currents,
+              DCBalance* dc, Vec* model_scale) {
+    assemble(c,x,0,s,&currents,wide,dc,model_scale);
 }
 
 DevicePlan::DevicePlan(const Circuit& c) : circuit(c) {

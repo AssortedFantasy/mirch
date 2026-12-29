@@ -30,6 +30,7 @@ Ask another question
 
 For scripts, mirch DECK runs a case as JSON. Use --stream for repeated edits.
 Use --experiment NAME to select a checked fixture. Use - for stdin.
+--threads N limits compact-model evaluation including the caller (MIRCH_THREADS).
 Shared options can precede or follow the command, e.g. mirch --mi run -.
 Use ./run for a file named run. Use ./ for names beginning with a dash.
 See mirch COMMAND --help, mirch --help stream, or mirch --help methods.
@@ -96,6 +97,7 @@ See docs/native.md for devices, initial conditions and measurements.
 
 inline constexpr auto stream = R"(mirch --stream [--reuse [--record-module]] [--record | --record-inputs] [--ask 'MEASUREMENT']
 
+Use --threads N at startup to override MIRCH_THREADS for the whole stream.
 Each input line gives CASE DECK [NAME=VALUE ...] [--ask "MEASUREMENT"].
 A named path reads the live file. With --reuse, - keeps the last frozen
 sources. Every row starts from the original parameters.
@@ -136,6 +138,7 @@ a frequency grid. In a stream, append this option at the end of the row.
 Use --generic --profile for transient timing and retries without transmission lines.
 Enable optional models with python3 tools/models.py. See docs/models.md.
 Repeat --osdi TRUSTED_MODULE to select process modules for this run.
+--threads N overrides MIRCH_THREADS. Use 1 for serial compact-model evaluation.
 See mirch --help methods for experimental solver controls.
 )";
 

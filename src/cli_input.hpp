@@ -1,8 +1,12 @@
 #pragma once
 
+#include "compact_threads.hpp"
 #include "error.hpp"
 #include "frontend.hpp"
 #include "stamp.hpp"
+
+#include <charconv>
+#include <cstdlib>
 
 namespace mirch {
 
@@ -11,9 +15,29 @@ namespace mirch {
 // the command's own parser has consumed all options and their operands.
 struct CliInput : InputSpec {
     vector<string> modules;
+    unsigned threads = 0;
+
+    static unsigned thread_count(const char* source, std::string_view value) {
+        unsigned n;
+        auto end = value.data()+value.size();
+        auto [p,ec] = std::from_chars(value.data(),end,n);
+        if (ec != std::errc{} || p != end || n == 0)
+            throw Error("E_OPTION",string(source) + " expects a positive integer.");
+        return n;
+    }
+
+    void configure_threads() const {
+        const char* value = threads ? nullptr : std::getenv("MIRCH_THREADS");
+        compact_threads = value ? thread_count("MIRCH_THREADS",value) : threads;
+    }
 
     bool option(int argc, char** argv, int& i) {
         std::string_view arg = argv[i];
+        if (arg == "--threads") {
+            if (threads) throw Error("E_OPTION","Choose one --threads limit per command.");
+            threads = thread_count("--threads",i+1 < argc ? argv[++i] : "");
+            return true;
+        }
         if (arg == "--experiment" && !experiment.empty())
             throw Error("E_OPTION","Choose one --experiment per command.");
         if ((arg == "--ask" || arg == "--experiment") &&
@@ -41,6 +65,7 @@ struct CliInput : InputSpec {
     }
 
     void load_modules() const {
+        configure_threads();
 #ifdef MIRCH_OSDI
         for (const auto& path : modules) load_osdi(path);
 #endif

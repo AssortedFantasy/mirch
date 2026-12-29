@@ -66,6 +66,8 @@ for line in sys.stdin:
                 record["osdi"].reverse()
     row = dict(case="wrong" if mode == "foreign" else case,
                status="ok", solve="ok", results={}, stats=dict(method="fake", pid=os.getpid()), record=record)
+    if mode == "threads":
+        row["stats"]["threads"] = os.environ.get("MIRCH_THREADS")
     if mode == "internal-second" and case == "2":
         row.update(status="failed", solve="failed", error=dict(code="E_INTERNAL", message="broken"))
     print(json.dumps(row), flush=True)

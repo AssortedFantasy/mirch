@@ -194,13 +194,13 @@ def init(args):
         raise ValueError("--sources requires --build-module")
     if args.build_module:
         from tools import pdk_module
-        expected = pdk_module.digest(args.kit)
+        pdk_module.digest(args.kit)  # Reject kits without an OSDI model before fetching.
     cache = source_cache(args.kit, args.cache)
     cards, lock = resolve(args.kit, corner, cache, args.fetch, all_corners=args.all_corners,
                           ngspice47=args.ngspice47)
     if args.build_module:
-        module = pdk_module.build(args.kit, cache, args.sources, args.fetch)
-        lock["module_sha256"] = expected
+        module = pdk_module.build(args.kit, cache, args.sources, args.fetch, local_build=args.local_build)
+        lock["module_sha256"] = hashlib.sha256(module).hexdigest()
     dst.parent.mkdir(parents=True, exist_ok=True)
     # mkdir reserves the destination exclusively even if two initializers race.
     dst.mkdir()
@@ -221,6 +221,8 @@ def verify(args):
     if not isinstance(lock, dict) or lock.get("schema") != "mirch.pdk.v1":
         raise ValueError(f"{dst}/process.json is not a Mirch process manifest")
     name = lock.get("kit")
+    if args.local_build and name not in ("asap7", "sg13g2"):
+        raise ValueError("--local-build requires an ASAP7 or SG13G2 module")
     if name == "local":
         if args.action == "cells":
             raise ValueError("pdk cells requires a pinned ASAP7 or SKY130 project")
@@ -239,11 +241,19 @@ def verify(args):
     cards, expected = resolve(name, lock.get("corner"), args.cache, all_corners=all_corners,
                               ngspice47=lock.get("compatibility") == "ngspice47")
     module = dst/"process.osdi"
-    if "module_sha256" in lock or module.exists() or module.is_symlink():
+    if args.local_build or "module_sha256" in lock or module.exists() or module.is_symlink():
         from tools import pdk_module
-        expected["module_sha256"] = pdk_module.digest(name)
+        if args.local_build:
+            # Never use a digest from process.json as a trust anchor. Recreate
+            # the exact bytes offline without executing the supplied module.
+            rebuilt = pdk_module.build(name, source_cache(name, args.cache), args.sources,
+                                       fetch=False, local_build=True)
+            expected["module_sha256"] = hashlib.sha256(rebuilt).hexdigest()
+        else:
+            expected["module_sha256"] = pdk_module.digest(name)
         if hashlib.sha256(module.read_bytes()).hexdigest() != expected["module_sha256"]:
-            raise ValueError(f"{module} differs from the pinned {name} module")
+            kind = "local build of" if args.local_build else "pinned"
+            raise ValueError(f"{module} differs from the {kind} {name} module")
     if lock != expected:
         raise ValueError(f"{dst}/process.json differs from the pinned {name} process")
     library = dst / library_name(expected)
@@ -272,8 +282,6 @@ def main():
     make.add_argument("--fetch", action="store_true", help="allow downloading missing pinned files")
     make.add_argument("--build-module", action="store_true",
                       help="compile pinned ASAP7 or SG13G2 model to process.osdi with verified OpenVAF")
-    make.add_argument("--sources", type=Path, metavar="DIR",
-                      help="offline build inputs (openvaf.tgz and for ASAP7, Xyce/)")
     check = commands.add_parser("verify", help="regenerate the library offline and compare", allow_abbrev=False)
     check.add_argument("directory", type=Path)
     cells = commands.add_parser("cells", help="list pins or build .mi cell libraries", allow_abbrev=False)
@@ -296,9 +304,18 @@ def main():
     for sub in (make, check):
         sub.add_argument("--profile", type=Path, metavar="FILE",
                          help="local JSON process description, relative files resolved next to it")
+    for sub in (make, check, cells):
+        sub.add_argument("--local-build", action="store_true",
+                         help="pin the compiled output on this trusted host. Verification recompiles offline")
+        sub.add_argument("--sources", type=Path, metavar="DIR",
+                         help="offline build inputs (openvaf.tgz and for ASAP7, Xyce/)")
     for sub in (listing, make, check, cells):
         sub.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     args, rest = parser.parse_known_args()
+    if args.action == "init" and args.local_build and not args.build_module:
+        parser.error("--local-build requires --build-module")
+    if args.action in ("verify", "cells") and args.sources and not args.local_build:
+        parser.error("--sources requires --local-build for offline verification")
     # argparse stops a variadic positional at the first option, and
     # parse_intermixed_args does not support subcommands. Accept only
     # additional cell names, never misspelled switches.

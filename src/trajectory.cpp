@@ -4,6 +4,7 @@
 #include <optional>
 #include "analysis.hpp"
 #include "bdf.hpp"
+#include "junction_diode.hpp"
 #include "meter.hpp"
 #include "mos_steps.hpp"
 #include "node_groups.hpp"
@@ -19,36 +20,55 @@
 
 namespace mirch {
 namespace {
-// Between storage nodes, a nearly shorted link can carry a small,
-// well-defined charging current even as the node potentials round to
-// the same number. Keep that current as an independent MNA unknown.
-// A one-volt common-mode ULP compared with the absolute KCL budget
-// selects the representation only. Never merge nodes or change R.
+// A short link can carry a well-defined charging or leakage current
+// even as its node potentials round to the same number. Keep that
+// current as an independent MNA unknown. Never merge nodes or change R.
+// Screen a one-volt common-mode ULP against the absolute KCL budget.
+// Also keep milliohm compact supply feeds for low standby currents.
 std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
     if (c.opt.given || c.prebias) return {};
+    bool compact = std::any_of(c.devices.begin(), c.devices.end(), [](const Device& d) {
+        return (d.kind == Kind::NMOS || d.kind == Kind::PMOS) &&
+               (d.model.level == 54 || d.model.uses_osdi());
+    });
     auto candidate = [&](const Device& d) {
         return d.kind == Kind::R && d.pin[0] >= 0 && d.pin[1] >= 0 &&
             d.pin[0] != d.pin[1] && d.branch < 0 &&
-            std::numeric_limits<double>::epsilon() / d.value > 0.125e-3 * c.opt.atol;
+            ((compact && d.value <= 1e-3) ||
+             std::numeric_limits<double>::epsilon() / d.value > 0.125e-3 * c.opt.atol);
     };
     if (std::none_of(c.devices.begin(), c.devices.end(), candidate)) return {};
-    vector<bool> storage(c.nodes);
+    vector<bool> storage(compact ? 0 : c.nodes);
+    NodeGroups fixed(compact ? c.nodes+1 : 0);
     for (const auto& d : c.devices) {
         if (d.physics) return {};
         switch (d.kind) {
-        case Kind::V: case Kind::I: case Kind::R: case Kind::K: break;
+        case Kind::V:
+            if (compact) fixed.join(d.pin[0]+1,d.pin[1]+1);
+            break;
+        case Kind::I: case Kind::R: case Kind::K: break;
+        case Kind::NMOS: case Kind::PMOS:
+            if (!compact) return {};
+            break;
         case Kind::C: case Kind::L:
             if (d.source.wave != Wave::DC) return {};
-            if (d.kind == Kind::C && d.value && (d.pin[0] < 0) != (d.pin[1] < 0))
+            if (!compact && d.kind == Kind::C && d.value && (d.pin[0] < 0) != (d.pin[1] < 0))
                 storage[std::max(d.pin[0],d.pin[1])] = true;
             break;
         default: return {};
         }
     }
-    // Only free storage potentials, never a difference prescribed by
-    // two ideal waveforms or an instantaneous source constraint.
-    for (const auto& d : c.devices) if (d.kind == Kind::V)
+    // On passive grids only lift contacts between free storage nodes.
+    if (!compact) for (const auto& d : c.devices) if (d.kind == Kind::V)
         for (int p : {d.pin[0],d.pin[1]}) if (p >= 0) storage[p] = false;
+    // Compact gate leakage can vanish on a rail even if its drop
+    // fits a loose transient budget. Lift links between a prescribed
+    // supply and a free net, including floating current sensors.
+    auto lift = [&](const Device& d) {
+        int a = d.pin[0], b = d.pin[1];
+        if (compact) return (fixed.find(a+1) == 0) != (fixed.find(b+1) == 0);
+        return storage[a] && storage[b];
+    };
     // A loop needs an independent voltage balance around the loop.
     // Two links in parallel, for example, can share the correct total
     // current but divide it incorrectly when both drops are sub-ULP.
@@ -57,11 +77,11 @@ std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
     auto join = [&](const Device& d) { return groups.join(d.pin[0]+1,d.pin[1]+1); };
     for (const auto& d : c.devices)
         if (d.kind == Kind::V || d.kind == Kind::L ||
-            (candidate(d) && !(storage[d.pin[0]] && storage[d.pin[1]]))) join(d);
+            (candidate(d) && !lift(d))) join(d);
     std::unique_ptr<Circuit> lifted;
     for (size_t i=0; i<c.devices.size(); ++i) {
         const auto& d = c.devices[i];
-        if (!candidate(d) || !storage[d.pin[0]] || !storage[d.pin[1]]) continue;
+        if (!candidate(d) || !lift(d)) continue;
         if (!join(d)) return {};
         if (!lifted) lifted = std::make_unique<Circuit>(c);
         lifted->devices[i].branch = lifted->size();
@@ -87,23 +107,41 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     if (request.specialized())
         return choose(TranMethod::Sdirk2,"Retained the requested strategy's general fallback.");
 
-    // The useful history is set by storage and excitation. Splitting
-    // channels in parallel or adding an output buffer does not change it.
+    // Match excitation and storage once per region. Splitting parallel
+    // channels must not change the method.
     bool nmos = false, pmos = false, compact = false, storage = false;
     bool voltage = false, current = false, winding = false;
+    bool sine = false, bipolar_or_jfet = false, analog = false;
+    bool extra_laws = false;
     for (const auto& d : c.devices) {
         if (moving_storage(d))
             return choose(TranMethod::Sdirk2,"Time-dependent storage.");
         if (d.physics && (d.physics->guarded || d.physics->reads_time))
             return choose(TranMethod::Sdirk2,"Time-dependent or event-driven device equation.");
+        sine |= d.source.wave == Wave::Sin;
         switch (d.kind) {
         case Kind::I: current |= d.source.wave != Wave::DC; break;
         case Kind::V: voltage |= d.source.wave != Wave::DC; break;
         case Kind::L: winding = true; break;
         case Kind::C: storage |= d.value > 0; break;
+        case Kind::NPN: case Kind::PNP:
+            bipolar_or_jfet = true;
+            break;
+        case Kind::Physics:
+            // A conduction-only diode leaves the SDIRK2 current
+            // sampling grid independent of direct device probes.
+            if (junction_diode(d)) analog |= junction_storage(d);
+            else if (d.physics && d.physics->model == &jfet_model()) bipolar_or_jfet = true;
+            else if (d.physics && d.physics->behavior && d.branch < 0) analog = true;
+            else extra_laws = true;
+            break;
+        case Kind::K: case Kind::OSDI:
+            extra_laws = true;
+            break;
         case Kind::NMOS: case Kind::PMOS:
             nmos |= d.kind == Kind::NMOS;
             pmos |= d.kind == Kind::PMOS;
+            extra_laws |= d.model.level != 1;
             compact |= d.model.level == 54 || d.model.uses_osdi();
             storage |= d.model.cgs > 0 || d.model.cgd > 0;
             break;
@@ -132,7 +170,22 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         }
         return choose(TranMethod::Bdf,"Driven CMOS network with capacitive storage.");
     }
-    return choose(TranMethod::Sdirk2,"No driven MOS charge network identified.");
+    if ((voltage || current) && storage && (nmos || pmos || bipolar_or_jfet || analog)) {
+        if (c.prebias || extra_laws)
+            return choose(TranMethod::Sdirk2,"Prebias or additional device laws outside the CMOS path.");
+        // A slope change can leave only one tick before the next
+        // observation. Differencing two rounded depletion charges loses
+        // the base or gate current there. SIN drives enable instantaneous
+        // endpoint projection in BDF, including at unrelated corners.
+        if (bipolar_or_jfet && !sine)
+            return choose(TranMethod::Sdirk2,"Bipolar or JFET charge without sinusoidal projection.");
+        // Loose controls can underresolve a conducting transition in a
+        // switching converter. Retain SDIRK2 for non-MOS LC modes.
+        if (winding && (!(nmos || pmos) || c.opt.rtol > 1e-4))
+            return choose(TranMethod::Sdirk2,"Winding without a tightly controlled MOS drive.");
+        return choose(TranMethod::Bdf,"Driven nonlinear network with capacitive storage.");
+    }
+    return choose(TranMethod::Sdirk2,"No driven nonlinear charge network identified.");
 }
 
 // Keep waveform recording downstream of accepted steps. A change to the

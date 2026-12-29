@@ -334,12 +334,35 @@ struct Matrix {
     }
 };
 
+// On a failed pivot, retry partial pivoting relative to each original
+// row's largest magnitude. Round the row weights to powers of two. For a
+// fixed pivot order the Schur complements simply inherit these row factors,
+// so only the comparisons change. Keep the actual arithmetic, cancellation
+// histories, replay checks and solves in the original units.
+Vec pivot_weights(const Matrix& a) {
+    Vec weight(a.n);
+    for (size_t t = 0; t < a.row.size(); ++t)
+        weight[a.row[t]] = std::max(weight[a.row[t]],std::abs(a.values[t]));
+    int lo = std::numeric_limits<int>::max(), hi = std::numeric_limits<int>::min();
+    for (double& w : weight) {
+        if (!w) return {};
+        int exponent = std::ilogb(w);
+        lo = std::min(lo,exponent);
+        hi = std::max(hi,exponent);
+        // Limit growth of an unscaled multiplier to 2^1000.
+        w = std::scalbn(1.,std::clamp(-exponent,-500,500));
+    }
+    // Don't perturb the singularity diagnostic on similarly sized rows.
+    if (hi-lo < 24) return {};
+    return weight;
+}
+
 struct Dense {
     Vec lu, scale;
     vector<int> pivot;
     int rank[dense_limit];
 
-    void factor(const Matrix& a, Stats& stats) {
+    void factor(const Matrix& a, Stats& stats, Vec weights = {}) {
         int n = a.n;
         pivot.resize(n);
         lu.assign(n*n, 0);
@@ -352,8 +375,15 @@ struct Dense {
         for (int k = 0; k < n; ++k) {
             ++stats.factor_columns;
             int p = k;
-            for (int i = k+1; i < n; ++i)
-                if (std::abs(lu[i*n+k]) > std::abs(lu[p*n+k])) p = i;
+            if (weights.empty()) {
+                for (int i = k+1; i < n; ++i)
+                    if (std::abs(lu[i*n+k]) > std::abs(lu[p*n+k])) p = i;
+            } else {
+                auto score = [&](int i) {
+                    return static_cast<long double>(std::abs(lu[i*n+k]))*weights[i];
+                };
+                for (int i = k+1; i < n; ++i) if (score(i) > score(p)) p = i;
+            }
             // Prefer a row that directly fixes this variable, including
             // a source held constant across a Newton correction. This
             // avoids cancellation propagating into entire quiet branches.
@@ -370,6 +400,7 @@ struct Dense {
             pivot[k] = p;
             if (unreliable(lu[p*n+k], scale[p*n+k])) singular(k);
             if (p != k) {
+                if (!weights.empty()) std::swap(weights[k],weights[p]);
                 for (int j = 0; j < n; ++j) {
                     std::swap(lu[p*n+j], lu[k*n+j]);
                     std::swap(scale[p*n+j], scale[k*n+j]);
@@ -819,13 +850,15 @@ struct Sparse {
     // Triangular scatter into one column. The reach set supplies a complete
     // list of rows to visit and clear, even when an update cancels to zero.
     template<bool fixed, bool cache = false>
-    bool update(const Matrix& a, int k, bool* broke_tie = nullptr) {
+    bool update(const Matrix& a, int k, bool* changed_pivot = nullptr,
+                const double* weights = nullptr) {
         int j = order[k];
         Column& c = columns[k];
         for (int t = a.col[j]; t < a.col[j+1]; ++t) {
             x[a.row[t]] = a.values[t];
             if (!cache) scale[a.row[t]] = std::abs(a.values[t]);
         }
+        double diagonal = x[j];
         double history = cache ? std::abs(x[c.row]) : 0;
         for (size_t t = c.begin; t < c.split; ++t) {
             const auto& dep = columns[terms[t].index];
@@ -872,7 +905,7 @@ struct Sparse {
             int i = terms[t].index;
             double z = std::abs(x[i]);
             if (z > peak) { peak = z; first = best = t; }
-            else if (broke_tie && z == peak && z != 0) {
+            else if (changed_pivot && z == peak && z != 0) {
                 // A branch can stamp equal and opposite coefficients at a
                 // shared terminal and a private contact. Break exact ties
                 // by least cancellation first, then shortest original row.
@@ -884,14 +917,31 @@ struct Sparse {
         }
         if (!fixed) {
             if (peak == 0) singular(j);
-            if (broke_tie && first != best) *broke_tie = true;
+            // A node connected through contact currents may acquire its
+            // first strong diagonal only after those currents have been
+            // eliminated. Keep that node's equation local if this diagonal
+            // clears the same relative and cancellation guards as replay.
+            if (changed_pivot && partition(a) && std::abs(diagonal) < 0.1*peak && std::abs(x[j]) >= 0.1*peak &&
+                !unreliable(x[j],scale[j])) {
+                for (size_t t = c.split; t < c.end; ++t)
+                    if (terms[t].index == j) { best = t; break; }
+            }
+            if (weights) {
+                auto score = [&](size_t t) {
+                    int i = terms[t].index;
+                    return static_cast<long double>(std::abs(x[i]))*weights[i];
+                };
+                for (size_t t = c.split; t < c.end; ++t)
+                    if (score(t) > score(best)) best = t;
+            }
+            if (changed_pivot && first != best) *changed_pivot = true;
             c.row = terms[best].index;
             terms[best] = terms.back();
             terms.pop_back();
             --c.end;
         }
         c.pivot = x[c.row];
-        if (unreliable(c.pivot, cache ? history : scale[c.row]) || std::abs(c.pivot) < 0.1 * peak) {
+        if (unreliable(c.pivot, cache ? history : scale[c.row]) || (fixed && std::abs(c.pivot) < 0.1 * peak)) {
             if (fixed) return false;
             singular(j);
         }
@@ -954,23 +1004,31 @@ struct Sparse {
             position.resize(n);
             for (int k = 0; k < n; ++k) position[order[k]] = k;
         }
-        // A tie can change cancellation in a later column. If that pivot
-        // fails, retry once with the first maximum in each column. Reuse
+        // A local choice can change cancellation in a later column. If that
+        // pivot fails, retry with the first maximum in each column. Reuse
         // the ordering and its scratch space, rebuilding all factor data.
         // A global degree order can grow dense on a thin ladder. Limit
         // the recovery attempt to twice the original factor storage.
         size_t limit = degree_only ? 2*(terms.size()+n) : std::numeric_limits<size_t>::max();
-        bool broke_tie = false;
+        bool changed_pivot = false;
         try {
-            eliminate(a, stats, degree, &broke_tie, limit);
+            eliminate(a, stats, degree, &changed_pivot, limit);
         } catch (const LinearFailure& e) {
-            if (!broke_tie || e.code != "E_SINGULAR") throw;
+            if (!changed_pivot || e.code != "E_SINGULAR") throw;
             ++stats.factors;
             eliminate(a, stats, degree, nullptr, limit);
         }
     }
 
-    void eliminate(const Matrix& a, Stats& stats, vector<int>& scan, bool* broke_tie, size_t limit) {
+    void retry(const Matrix& a, Stats& stats, const Vec& weights) {
+        vector<int> scan(a.n);
+        // An early failure has only a partial factor to estimate fill.
+        size_t limit = 2*(terms.size()+a.row.size()+a.n);
+        eliminate(a,stats,scan,nullptr,limit,weights.data());
+    }
+
+    void eliminate(const Matrix& a, Stats& stats, vector<int>& scan, bool* changed_pivot,
+                   size_t limit, const double* weights = nullptr) {
         int n = a.n;
         x.assign(n, 0);
         scale.assign(n, 0);
@@ -1018,7 +1076,7 @@ struct Sparse {
             if (c.end > limit)
                 throw LinearFailure("E_BACKWARD","Alternate sparse ordering exceeded fill budget",j);
             ++stats.factor_columns;
-            update<false>(a, k, broke_tie);
+            update<false>(a, k, changed_pivot, weights);
             rank[c.row] = k;
             // Suppose this DFS reached pivot p and the new pivot row
             // occurs in L(:,p). All still-free rows in L(:,p) occur in
@@ -1174,11 +1232,11 @@ struct GuardedSolver {
         for (int j = 0; j < a.n; ++j) if (count[j] && !fixed[j]) solution[j] = 0;
     }
 
-    // Most solves need only the measured maximum. On the first violation
-    // restore exact zeros and restart from row zero, checking every equation
-    // and saving both long-double vectors for refinement and diagnostics.
+    // Most solves need only the maximum. On crossing the requested limit,
+    // restart from row zero and save every residual and denominator. With a
+    // tighter target, try local corrections before restoring exact zeros.
     template<bool save = false>
-    double error(const Vec& b) {
+    double error(const Vec& b, double limit = error_limit) {
         // Restore explicit constraints before evaluating ALL equations.
         // A grounded ideal source may force dx=0 exactly. Any roundoff
         // in dx gives unit relative error in that row, even after multiple
@@ -1205,8 +1263,8 @@ struct GuardedSolver {
             // rounded up to the same representable value as |r|.
             if (d != 0 && std::abs(r) >= d*worst) {
                 worst = std::max(worst, std::abs(r)/d);
-                if (!save && worst > error_limit) {
-                    restore_zeros(b);
+                if (!save && worst > limit) {
+                    if (limit == error_limit) restore_zeros(b);
                     return error<true>(b);
                 }
             }
@@ -1216,6 +1274,93 @@ struct GuardedSolver {
             }
         }
         return double(worst);
+    }
+
+    // A contact drop may come from subtracting two nearly equal voltages.
+    // Another row measures the same drop directly against the tiny current
+    // at a weak terminal. Try cancelling that residual with one variable,
+    // minimizing the largest relative disturbance in all its other rows.
+    // Skip hubs so the trial costs at most a bounded number of visits per
+    // stored entry. The updated residual only steers the next substitution.
+    static constexpr double target = 8e-13;
+    bool correct_local() {
+        bool changed = false;
+        for (int i = 0; i < a.n; ++i) {
+            long double r = residual[i], d = denominator[i];
+            if (!d || std::abs(r) <= d*target) continue;
+            long double best = std::abs(r)/d, delta = 0;
+            int column = -1;
+            for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
+                auto [j,k] = a.products[t];
+                if (!a.values[k] || a.col[j+1]-a.col[j] > 16) continue;
+                long double dx = r/a.values[k];
+                if (std::abs(dx) > 1e-3L*std::abs(solution[j])) continue;
+                long double growth = 0;
+                for (int p = a.col[j]; p < a.col[j+1]; ++p) {
+                    int h = a.row[p];
+                    if (h == i || !a.values[p]) continue;
+                    if (!denominator[h]) { growth = best; break; }
+                    growth = std::max(growth,std::abs(dx*a.values[p])/denominator[h]);
+                    if (growth >= best) break;
+                }
+                if (growth < best) {
+                    best = growth;
+                    delta = dx;
+                    column = j;
+                }
+            }
+            if (column < 0) continue;
+            double old = solution[column];
+            solution[column] += delta;
+            delta = static_cast<long double>(solution[column])-old;
+            for (int p = a.col[column]; p < a.col[column+1]; ++p)
+                residual[a.row[p]] -= delta*a.values[p];
+            changed = true;
+        }
+        return changed;
+    }
+
+    // The target is opportunistic. Preserve a previously acceptable solve
+    // if polishing fails. Every changed answer must pass the full original
+    // row audit. Save residuals up front only after a troubled solve.
+    // Keep small systems and narrow ladders on the original path.
+    bool save_next = false;
+    double initial_error(const Vec& rhs, Stats& s) {
+        if (!Sparse::partition(a)) return error(rhs);
+        double eta = save_next ? error<true>(rhs) : error(rhs,target);
+        save_next = eta > target;
+        if (!save_next || !std::isfinite(eta)) return eta;
+        if (eta < 1e-3) {
+            correction = solution;
+            if (correct_local()) {
+                double trial = error<true>(rhs);
+                if (trial <= target) return trial;
+                if (trial < eta) eta = trial;
+                else {
+                    solution.swap(correction);
+                    eta = error<true>(rhs);
+                }
+            }
+            if (eta <= error_limit) {
+                // In a static solve try one full correction when local
+                // substitutions stalled. Avoid paying for extra solves at
+                // every time step and every projected defect.
+                if (a.last_alpha) return eta;
+                correction.assign(residual.begin(),residual.end());
+                apply(correction,s);
+                for (int i = 0; i < a.n; ++i) {
+                    double prior = solution[i];
+                    solution[i] += correction[i];
+                    correction[i] = prior;
+                }
+                double trial = error<true>(rhs);
+                if (trial < eta) return trial;
+                solution.swap(correction);
+                return eta;
+            }
+        }
+        restore_zeros(rhs);
+        return error<true>(rhs);
     }
 
     // At the bottom of the subnormal range, rounding a correct x[j] to
@@ -1432,19 +1577,41 @@ struct GuardedSolver {
         eta = error(rhs);
     }
 
+    void factor(Stats& s) {
+        ++s.factors;
+        try {
+            if (a.n <= dense_limit) dense.factor(a, s);
+            else sparse.factor(a, s);
+        } catch (const LinearFailure& failure) {
+            if constexpr (std::is_base_of_v<Sparse,Engine>) {
+                if (failure.code == "E_SINGULAR") {
+                    auto weights = pivot_weights(a);
+                    if (!weights.empty()) {
+                        ++s.factors;
+                        try {
+                            if (a.n <= dense_limit) dense.factor(a,s,std::move(weights));
+                            else sparse.retry(a,s,weights);
+                            return;
+                        } catch (const LinearFailure&) {
+                            // Preserve the first diagnostic, including the
+                            // pivot index, if the alternate order also fails.
+                        }
+                    }
+                }
+            }
+            throw;
+        }
+    }
+
     void finish(Vec& rhs, Stats& s, bool ready) {
         for (double v : rhs)
             if (!std::isfinite(v)) throw Error("E_NONFINITE", "nonfinite right hand side");
-        bool reordered = false;
+        bool reordered = false, weighted = false;
         for (;;) {
-            if (!ready && !reordered) {
-                ++s.factors;
-                if (a.n <= dense_limit) dense.factor(a, s);
-                else sparse.factor(a, s);
-            }
+            if (!ready && !reordered) factor(s);
             solution = rhs;
             apply(solution, s);
-            double eta = error(rhs);
+            double eta = initial_error(rhs,s);
             separate_drives(rhs,s,eta);
             if (eta > error_limit) {
                 refine(rhs, s, eta, false);
@@ -1481,6 +1648,27 @@ struct GuardedSolver {
                         } catch (const LinearFailure&) {
                             // Preserve the failed balance below if the
                             // alternate order loses a pivot or fills in.
+                        }
+                    }
+                    // Along an attenuating chain, even ordinary residual
+                    // corrections can swamp a tiny remote response. Retry
+                    // with pivot candidates measured in units of the row's
+                    // actual backward-error denominator. Give homogeneous
+                    // zero-scale rows the highest weight. This changes only
+                    // the pivot order. Recheck every original equation.
+                    if (!weighted && a.n > dense_limit) {
+                        Vec weights(a.n);
+                        for (int i = 0; i < a.n; ++i) {
+                            int e = denominator[i] ? -std::ilogb(denominator[i]) : 500;
+                            weights[i] = std::scalbn(1.,std::clamp(e,-500,500));
+                        }
+                        ++s.factors;
+                        try {
+                            sparse.retry(a,s,weights);
+                            weighted = reordered = true;
+                            continue;
+                        } catch (const LinearFailure&) {
+                            // Keep the measured residual on a failed retry.
                         }
                     }
                 }

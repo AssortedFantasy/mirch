@@ -1,0 +1,159 @@
+"""Exercise DC stack noise and recovery with a trusted ASAP7 all-corners kit."""
+
+import argparse
+from hashlib import sha256
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from models.osdi.build107 import MODULE
+
+
+STACK = """VDD vdd 0 .7
+VG vg 0 0
+MN0 vdd vg a 0 nmos_sram l=21n nfin=2
+MN1 a vg b 0 nmos_sram l=21n nfin=2
+MN2 b vg c 0 nmos_sram l=21n nfin=2
+MN3 c vg 0 0 nmos_sram l=21n nfin=2
+.measure a v(a)
+.measure b v(b)
+.measure c v(c)
+.measure supply i(VDD)
+"""
+
+
+def check_stack(solve):
+    for temp in (-40, 25, 125):
+        body = f".options temp={temp}\n" + STACK
+        z, stats = solve(body)
+        assert 0 < z["c"] < z["b"] < z["a"] < .7 and z["supply"] < 0, z
+        if temp == -40:
+            assert 0 < stats["dc_stack_update_V"] <= 1e-6, stats
+
+        # Reconnect all three taps to voltage clamps. No stack voltage
+        # can jitter now. Each clamp should supply current if forced
+        # high and draw current if forced low (SPICE sign convention).
+        for node in "abc":
+            for step in (-2e-6, 2e-6):
+                clamps = "".join(f"V{k} {k} 0 {z[k] + (step if k == node else 0)}\n"
+                                 for k in "abc")
+                forced, stats = solve(body + clamps + f".measure clamp i(V{node})\n")
+                assert "dc_stack_update_V" not in stats, stats
+                assert forced["clamp"] * step < 0, (temp, node, step, forced)
+
+    # A differential amplifier makes even sub-microvolt motion matter.
+    # Keep the full update check when a stack tap controls another device.
+    solve(".options temp=-40\n" + STACK + "Eamp sense 0 a b 1e6\n", strict=True)
+
+
+def check_rails(solve):
+    # The low-voltage inverter drives one side of the differential
+    # pull-down. Check polarity as well as separation of both outputs.
+    for high in (False, True):
+        z, _ = solve(f"""Vlo lo 0 .5
+Vhi hi 0 .8
+Vin in 0 {.5 if high else 0}
+MpInv inv in lo lo pmos_rvt l=21n nfin=2
+MnInv inv in 0 0 nmos_lvt l=21n nfin=2
+Mn1 q in 0 0 nmos_lvt l=21n nfin=4
+Mn2 qb inv 0 0 nmos_lvt l=21n nfin=4
+Mp1 q qb hi hi pmos_rvt l=21n nfin=2
+Mp2 qb q hi hi pmos_rvt l=21n nfin=2
+.measure q v(q)
+.measure qb v(qb)
+.measure inv v(inv)
+""", corner="tt")
+        assert abs(z["inv"] - (0 if high else .5)) < 1e-4, z
+        assert abs(z["q"] - (0 if high else .8)) < 1e-4, z
+        assert abs(z["qb"] - (.8 if high else 0)) < 1e-4, z
+
+    z, _ = solve("""Vdd hi 0 .7
+Vclk clk 0 .7
+Vdata data 0 0
+MpPre dyn clk hi hi pmos_rvt l=21n nfin=3
+MpOut out dyn hi hi pmos_rvt l=21n nfin=3
+MnOut out dyn 0 0 nmos_rvt l=21n nfin=3
+MpKeep dyn out hi hi pmos_rvt l=21n nfin=1
+Mn1 dyn data mid 0 nmos_rvt l=21n nfin=3
+Mn2 mid data foot 0 nmos_rvt l=21n nfin=3
+MnFoot foot clk 0 0 nmos_rvt l=21n nfin=4
+.measure dyn v(dyn)
+.measure out v(out)
+.measure foot v(foot)
+""")
+    assert abs(z["dyn"]-.7) < .001 and max(abs(z["out"]), abs(z["foot"])) < .001, z
+
+
+def check_feedback(solve, kit):
+    # An ideal amplifier can drive *outside* the supply range. Check
+    # feedback, two independent diode balances and the troublesome sign.
+    z, _ = solve(""".model d1 d (is=1e-15)
+.model d8 d (is=8e-15)
+Vdd hi 0 1.8
+Mp1 x gate hi hi pmos_vtg w=2u l=180n
+Mp2 a gate hi hi pmos_vtg w=2u l=180n
+Mp3 b gate hi hi pmos_vtg w=2u l=180n
+D1 x 0 d1
+R1 a y 1200
+D2 y 0 d8
+R2 b z 6000
+D3 z 0 d1
+Eamp gate 0 x y -1000
+.measure gate v(gate)
+.measure x v(x)
+.measure y v(y)
+.measure z v(z)
+.measure a v(a)
+.measure b v(b)
+""", library=kit.resolve() / "process.lib", corner="nom")
+    assert z["gate"] < 0 and abs(z["gate"] + 1000*(z["x"]-z["y"])) < 1e-10, z
+    vt = 300.15 * (1.380649e-23 / 1.602176634e-19)
+    for top, bottom, ohms, sat in (("a", "y", 1200, 8e-15), ("b", "z", 6000, 1e-15)):
+        current = (z[top]-z[bottom])/ohms
+        assert abs(current - sat*math.expm1(z[bottom]/vt)) < 1e-15, z
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("process", type=Path)
+    parser.add_argument("--free45", type=Path, help="also check the ideal gain feedback loop")
+    parser.add_argument("--mirch", type=Path, default=Path("out/mirch"))
+    args = parser.parse_args()
+    kit = args.process.resolve()
+    module = kit / "process.osdi"
+    if sha256(module.read_bytes()).hexdigest() != MODULE:
+        raise ValueError("expected the pinned CMG 107 module")
+
+    def solve(body, *, strict=False, library=kit / "process.lib", corner="ss"):
+        deck = f'.lib "{library}" {corner}\n{body}.op\n.end\n'
+        proc = subprocess.run([args.mirch, "--osdi", module, "-"], input=deck, text=True,
+                              capture_output=True, timeout=15)
+        if not proc.stdout:
+            raise ValueError(proc.stderr)
+        row = json.loads(proc.stdout)
+        if strict:
+            if proc.returncode:
+                assert row["error"]["code"] == "E_CONVERGENCE", row
+            else:
+                assert "dc_stack_update_V" not in row["stats"], row
+            return
+        if proc.returncode or row["status"] != "ok":
+            raise ValueError(row.get("error", proc.stderr))
+        return {k: v["value"] for k, v in row["results"].items()}, row["stats"]
+
+    check_stack(solve)
+    probe = f'.lib "{kit}/process.lib" ss\n.options temp=-40\n{STACK}.op\n.end\n'
+    report = subprocess.run([args.mirch, "bias", "--osdi", module, "--json", "-"],
+                            input=probe, text=True, capture_output=True, timeout=15, check=True)
+    bias = json.loads(report.stdout)
+    assert 0 < bias["stats"]["dc_stack_update_V"] <= 1e-6, bias
+    check_rails(solve)
+    if args.free45:
+        check_feedback(solve, args.free45)
+
+
+if __name__ == "__main__":
+    main()

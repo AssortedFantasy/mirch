@@ -1,4 +1,5 @@
 #include "junction_diode.hpp"
+#include "behavior_events.hpp"
 #include "event_charge.hpp"
 #include "vswitch.hpp"
 #include "analysis.hpp"
@@ -95,6 +96,7 @@ double diode_step(const Device& d, double v) {
 // reusing a factor, and checks the original residual for every RHS.
 struct DCWorkspace {
     Vec previous;
+    int point = 0, substeps = 0;
     NodalLinear linear;
     std::unique_ptr<CompiledPlan> plan;
 };
@@ -111,14 +113,17 @@ struct Problem {
     int n;
     Vec seed;
     DCWorkspace* workspace = nullptr;
-    const Vec* anchor = nullptr; // only during a temporary sweep retry
+    const Vec* anchor = nullptr; // only for implicit relaxation
+    bool midpoint = false; // retry for unresolved wide contact currents
     DCNodes* refined = nullptr;
     bool wide_result = false;
     double rmin = infinity, rmax = 0;
     bool current_drive = false, controlled_drive = false;
     vector<std::pair<int,double>> driven;
-    vector<const Device*> ic, inductors, diodes, bipolars, physics_devs, mos;
+    vector<const Device*> ic, inductors, diodes, bipolars, physics_devs, mos, contacts;
     vector<bool> fixed_current;
+    vector<std::pair<const Device*,double>> slope_laws;
+    Entries slope_terms;
     struct Capacitor {
         int p, m, a, b;
         double g, bias;
@@ -142,6 +147,9 @@ struct Problem {
             case Kind::R:
                 rmin = std::min(rmin,d.value);
                 rmax = std::max(rmax,d.value);
+                if (!given && d.branch < 0 && d.pin[0] >= 0 && d.pin[1] >= 0 &&
+                    d.pin[0] != d.pin[1])
+                    contacts.push_back(&d);
                 break;
             case Kind::G:
                 if (d.value && d.pin[0] != d.pin[1] && d.pin[2] != d.pin[3])
@@ -159,7 +167,7 @@ struct Problem {
             case Kind::V: {
                 double volts = d.source.at(0,d.value);
                 network.join(d,volts,rates ? rates->at(d.branch) : given ? slope(d.source) : 0);
-                if (!given && d.pin[0] >= 0 && d.pin[1] >= 0 && volts)
+                if (!given && volts)
                     driven.emplace_back(d.branch,std::abs(volts));
                 break;
             }
@@ -235,6 +243,19 @@ struct Problem {
                 aux[k] = n++;
                 ic.push_back(d);
             }
+            // If C and V already fix *every* voltage in a behavioral
+            // equation, the branch KVL would duplicate an IC row. Check
+            // it now, then impose its derivative on the slope unknowns.
+            // Pure voltage-source loops still need the original rank test.
+            for (auto d : physics_devs) {
+                if (!d->physics->behavior || d->branch < 0 || !d->physics->current_inputs.empty()) continue;
+                const auto& pins = d->physics->resolved_pins;
+                if (sources[pins[0]+1].root == sources[pins[1]+1].root) continue;
+                bool fixed = true;
+                for (int i=0; i<d->physics->model->num_external_ports(); i+=2)
+                    if (network.find(pins[i]+1).root != network.find(pins[i+1]+1).root) fixed = false;
+                if (fixed) slope_laws.emplace_back(d,0);
+            }
             // The arriving nonlinear charge coordinates and ordinary
             // capacitors share one voltage forest. Duplicate constraints
             // do not introduce duplicate rates or duplicate KCL rows.
@@ -261,6 +282,8 @@ struct Problem {
                 auto& s = scale[network.find(d->pin[0]+1).root];
                 s = std::max(s, initial_cap(*d));
             }
+            if (!slope_laws.empty())
+                prepare_slope_laws(network,sources,aux,scale,arrival);
             for (auto d : caps) {
                 int p = d->pin[0], m = d->pin[1];
                 auto a = sources[p+1], b = sources[m+1];
@@ -307,6 +330,49 @@ struct Problem {
         }
     }
 
+    void prepare_slope_laws(Forest& network, const vector<Offset>& sources, const vector<int>& aux,
+                            const Vec& scale, const EventCharge* arrival) {
+        if (!arrival) seed_voltages(network,seed);
+        if (fixed_current.empty()) fixed_current.resize(c.size());
+        for (auto& [d,bias] : slope_laws) {
+            const Vec& imposed = arrival ? arrival->left : seed;
+            BehaviorSlope slope(*d);
+            slope.evaluate(*d,imposed,0);
+            const auto& pins = d->physics->resolved_pins;
+            const auto* law = d->physics->model->build.target<BehaviorLaw>();
+            double demand = slope.value[law->root];
+            if (!std::isfinite(demand))
+                throw Error("E_DEVICE",d->name + " has nonfinite imposed voltage.");
+            double held = get(imposed,pins[0])-get(imposed,pins[1]);
+            double limit = 64*std::numeric_limits<double>::epsilon()*(std::abs(demand)+std::abs(held));
+            // A latched event can sit one timestamp beyond the
+            // predicate root. Use the ordinary voltage residual
+            // floor only when an arm can move with that endpoint.
+            if (arrival && std::abs(demand-held) > limit && !law->piecewise_constant()) limit += 1e-12;
+            if (!(std::abs(demand-held) <= limit))
+                throw Error(arrival ? "E_SWITCH" : "E_IC",d->name + " requires " +
+                    diagnostic::quantity(demand,"V") + " across a capacitor path held at " +
+                    diagnostic::quantity(held,"V") + ". A voltage jump would require an impulse "
+                    "of current. Use a finite slew or series resistance.");
+            // Multiply KVL' by the component's capacitance scale.
+            // Like the winding IC equations this row now tests amps.
+            int row = d->branch;
+            fixed_current[row] = true;
+            double cap = scale[network.find(pins[0]+1).root];
+            bias = -cap*slope.value[slope.clock];
+            auto term = [&](int pin, double gain) {
+                auto source = sources[pin+1];
+                bias += cap*gain*source.rate;
+                if (aux[source.root] >= 0)
+                    slope_terms.push_back({row,aux[source.root],gain*cap/scale[network.find(pin+1).root]});
+            };
+            term(pins[0],1.);
+            term(pins[1],-1.);
+            for (size_t i=0; i<slope.partial.size(); ++i)
+                term(pins[i+2],-slope.value[slope.partial[i]]);
+        }
+    }
+
     void seed_voltages(Forest& network, Vec& state) const {
         auto ground = network.find(0);
         for (int i=0; i<c.nodes; ++i) {
@@ -343,17 +409,20 @@ struct Problem {
         return false;
     }
 
-    void evaluate(const Vec& x, System& s, double shunt, Vec& scale, DCBalance* dc = nullptr) const {
-        if (dc) {
-            dc->begin();
-            stamp_balanced(c,x,refined && !refined->v.empty() ? refined : nullptr,s,scale,*dc);
-            dc->finish(s);
-        } else if (refined && !refined->v.empty()) stamp_refined(c,x,*refined,s,scale);
-        else stamp(c, x, 0, s, &scale);
-        if (!inductors.empty()) {
+    void evaluate(const Vec& x, System& s, double shunt, Vec& scale, DCBalance* dc = nullptr,
+                  Vec* model_scale = nullptr) const {
+        if (dc) dc->begin();
+        stamp_dc(c,x,refined && !refined->v.empty() ? refined : nullptr,s,scale,dc,model_scale);
+        if (dc) dc->finish(s);
+        if (!fixed_current.empty()) {
             std::erase_if(s.df, [&](Entry e) {
                 return fixed_current[e.row];
             });
+            for (auto [d,bias] : slope_laws) s.f[d->branch] = bias;
+            for (auto e : slope_terms) {
+                s.f[e.row] += e.value*x[e.col];
+                s.df.push_back(e);
+            }
             for (auto d : inductors) {
                 int k = d->branch;
                 s.f[k] = x[k] - d->ic;
@@ -610,12 +679,97 @@ bool affine_channel(const Device& d, const Vec& x, const Vec& dx) {
            (off(b) && get(dx,g) == get(dx,a));
 }
 
-void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose) {
+#ifdef MIRCH_OSDI
+// CMG 107 off currents can change by a few zeptoamperes from one
+// evaluation to the next. A sub-pS stack then jitters by nanovolts even
+// with a solvable Jacobian. Never infer this from the worst residual:
+// the larger ddrop/sdrop residuals are local voltage constraints.
+struct StackCheck {
+    vector<unsigned char> signs;
+    int trials = 0;
+
+    double check(const Problem& p, const Vec& x, const Vec& dx, const System& s, int balanced) {
+        constexpr double amps = 1e-17; // 1% of the smallest KCL budget
+        double peak = 0;
+        const int n = p.c.nodes;
+        auto moving = [&](int i) {
+            return i >= 0 && std::abs(dx[i]) > update_limit(p,i,x[i]);
+        };
+        // Start after two balanced iterations. Require five more tiny
+        // corrections and a direction reversal on each unsettled node.
+        // Keep checking original KCL, drive and linear-solve limits.
+        if (balanced == 3) trials = 0;
+        if (!trials) signs.assign(n,0);
+        bool crossed = true;
+        for (int i=0; i<p.n; ++i) if (moving(i)) {
+            if (i >= n || std::abs(dx[i]) > 1e-6) {
+                trials = 0;
+                return 0;
+            }
+            signs[i] |= dx[i] > 0 ? 1 : 2;
+            crossed &= signs[i] == 3;
+            peak = std::max(peak,std::abs(dx[i]));
+        }
+        if (++trials < 5 || !crossed) return 0;
+        // Only allow weak drain/source stacks, possibly wired through
+        // resistors. Exclude gate and body controls, imposed drives, and
+        // all local auxiliary drops. A small net conductance obtained by
+        // cancellation in a controlled circuit is not sufficient.
+        vector<bool> intrinsic(n);
+        bool stack = false;
+        for (const auto& d : p.c.devices) {
+            switch (d.kind) {
+            case Kind::C: break;
+            case Kind::R:
+                if ((moving(d.pin[0]) || moving(d.pin[1])) &&
+                    std::abs(get(dx,d.pin[0])-get(dx,d.pin[1])) > amps*d.value) return 0;
+                break;
+            case Kind::I:
+            case Kind::V:
+                if (moving(d.pin[0]) || moving(d.pin[1])) return 0;
+                break;
+            case Kind::NMOS:
+            case Kind::PMOS:
+                if (d.model.level != 107 || d.osdi_count != 4 ||
+                    moving(d.pin[1]) || moving(d.pin[3])) return 0;
+                // Module::check_mos verifies di, si, ddrop, sdrop.
+                for (int k=0; k<2; ++k) {
+                    int i = d.osdi_start+k;
+                    if (moving(i+2)) return 0;
+                    intrinsic[i] = true;
+                    stack |= moving(i);
+                }
+                break;
+            default: return 0;
+            }
+        }
+        if (!stack) return 0;
+        // Bound the change of each intrinsic current from every moving
+        // voltage, summing absolute contributions before cancellation.
+        Vec effect(n);
+        auto add = [&](int row, int col, double g) {
+            if (row < n && intrinsic[row] && moving(col))
+                effect[row] += std::abs(g*dx[col]);
+        };
+        if (s.csc && s.csc->pattern) {
+            const auto& pat = *s.csc->pattern;
+            for (int j=0; j<pat.n; ++j)
+                for (int t=pat.col[j]; t<pat.col[j+1]; ++t)
+                    add(pat.row[t],j,s.csc->df_abs[t]);
+        } else for (auto e : s.df) add(e.row,e.col,e.value);
+        for (double a : effect) if (!(a <= amps)) return 0;
+        return peak;
+    }
+};
+#endif
+
+void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
+            int max_iterations = 100) {
     System s;
     std::optional<DCWorkspace> local;
     auto& work = p.workspace && !shunt ? *p.workspace : local.emplace();
     auto& linear = work.linear;
-    if (!p.diodes.empty() || !p.physics_devs.empty()) linear.prepare(p.c);
+    if (!p.diodes.empty() || !p.physics_devs.empty()) linear.prepare(p.c,!shunt);
     std::unique_ptr<DCBalance> dc;
     if (!p.given && !shunt) {
         // A controlled current can nearly cancel a passive conductance.
@@ -626,9 +780,12 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
     // A tiny net conductance can amplify even an acceptable KCL error.
     // Check the correction on those linear networks too.
     const bool check_updates = p.nonlinear || (dc && dc->refine_linear);
-    Vec scale, dx, previous, rest;
+    Vec scale, dx, previous, rest, model_scale;
     Vec before_polish;
-    int balanced = 0;
+    int balanced = 0, stalled = 0;
+#ifdef MIRCH_OSDI
+    StackCheck stack;
+#endif
     const bool direct = (use_compiled_plan(p.c) && shunt == 0 && !p.given && p.inductors.empty() && p.dynamic.empty());
     auto& plan = work.plan;
     if (direct) {
@@ -637,7 +794,6 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
     }
     auto* wide = p.refined;
     if (wide) wide->v.clear();
-    constexpr int max_iterations = 100;
     std::shared_ptr<DCFailure> detail;
     for (int iteration=0;; ++iteration) {
         // The compiled path consumes absolute binary64 node voltages.
@@ -647,10 +803,12 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
             if (dc) dc->begin();
             plan->evaluate_direct(x, 0, 0, s, &scale, false, dc.get(), linear.needs_stamps());
             if (dc) dc->finish(s);
-        } else p.evaluate(x, s, shunt, scale, dc.get());
+        } else p.evaluate(x, s, shunt, scale, dc.get(),
+                          wide && !wide->v.empty() && !p.contacts.empty() && !p.mos.empty()
+                              ? &model_scale : nullptr);
         auto residual = worst(p, x, s, scale);
         // A fixed absolute tolerance must not accept the loss of an
-        // entire source. Compare a floating voltage constraint to its
+        // entire source. Compare each nonzero voltage drive to its
         // imposed offset, and a driven KCL row to its actual flows.
         // Divide before applying the relative tolerance for tiny inputs.
         if (!shunt) for (auto [row,signal] : p.driven) {
@@ -659,6 +817,46 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
             double ratio = std::abs(s.f[row]/reference)/std::sqrt(std::numeric_limits<double>::epsilon());
             if (ratio > residual.scaled) residual = {row,ratio,s.f[row],amps,
                 reference*std::sqrt(std::numeric_limits<double>::epsilon()),Residual::Drive};
+        }
+        // At a biased contact the *load* can be smaller than the
+        // absolute floor, even without a prescribed current source.
+        // Check both sides, including a possible series ammeter.
+        const bool original_balanced = residual.scaled <= 1;
+        bool contact_error = false;
+        if (!shunt && iteration && p.wide_result) for (auto d : p.contacts) {
+            int a = d->pin[0], b = d->pin[1];
+            constexpr double eps = std::numeric_limits<double>::epsilon();
+            // Subtraction may lose half the significand. Decide from
+            // the current bias, including contacts far above one volt.
+            double bias = std::max(std::abs(x[a]),std::abs(x[b]));
+            // A sweep through zero can leave one ulp of the preceding
+            // bias on a free node and a stale current at its supply.
+            if (!work.previous.empty())
+                bias = std::max({bias,std::abs(work.previous[a]),std::abs(work.previous[b])});
+            // The contact can dominate the ordinary KCL residual before
+            // losing half the voltage digits. Start a wide correction
+            // even if a different off-state voltage is still moving.
+            if (!original_balanced && eps*bias > 1e-15*d->value)
+                contact_error = true;
+            if (std::abs(x[a]-x[b]) > std::sqrt(eps)*bias) continue;
+            for (int row : {a,b}) if (scale[row]) {
+                // An unloaded node can carry only cancellation noise.
+                // Bound this extra test by binary64 epsilon times
+                // the absolute KCL budget. Keep drive tests intact.
+                double limit = std::max(1e-15*eps,scale[row]*std::sqrt(eps));
+                // A wide contact drop does not widen a compact model's
+                // binary64 bias. Its last voltage bit can move the load
+                // by more than the relative wire check. Bound that check
+                // by the local Jacobian scale only after wide refinement.
+                // Even then require at least five relative digits, plus
+                // the original unmodified physical KCL and drive tests.
+                if (!model_scale.empty())
+                    limit = std::max(limit,std::min(2*eps*model_scale[row],1e-5*scale[row]));
+                double ratio = std::abs(s.f[row])/limit;
+                contact_error |= ratio > 1;
+                if (ratio > residual.scaled)
+                    residual = {row,ratio,s.f[row],true,limit,Residual::Equation};
+            }
         }
         if (dc) for (int k : dc->roots) {
             double limit = 1e-15 + 1e-10*dc->magnitude[k];
@@ -669,7 +867,10 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
                 residual = {k,ratio,dc->external[k],true,limit,Residual::WeakReturn};
         }
         if (iteration && !check_updates && residual.scaled <= 1) return;
-        if (iteration >= (check_updates ? max_iterations : 2))
+        // One wide correction need not exhaust the roundoff of a
+        // large grid. Reuse the factor while a contact needs refinement.
+        bool refine_contact = original_balanced && contact_error && wide && !wide->v.empty();
+        if (iteration >= (check_updates || refine_contact ? max_iterations : 2))
             failure(p, residual, iteration, shunt, std::move(detail));
         dx = s.f;
         for (auto& z : dx) z = -z;
@@ -677,7 +878,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
         // Require a solvable original Jacobian even at an exact zero-residual
         // initial guess. A shunt-only solution must never escape to the caller.
         try {
-            if (dc && !dc->roots.empty()) dc->solve(s.df,dx,rest,stats);
+            if (dc && !dc->roots.empty()) dc->solve(s,dx,rest,stats,linear,x);
             else linear.solve(p.c,s,0,dx,stats,x,0);
         } catch (LinearFailure& e) {
             // An auxiliary slope can represent several capacitors. Its
@@ -702,6 +903,14 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
             if (std::abs(dx[i]) > limit) small = false;
         }
         balanced = !small && residual.scaled <= 1 ? balanced + 1 : 0;
+#ifdef MIRCH_OSDI
+        if (balanced >= 3 && !p.given) {
+            if (double update = stack.check(p,x,dx,s,balanced)) {
+                if (!shunt) stats.dc_stack_update = std::max(stats.dc_stack_update,update);
+                return;
+            }
+        }
+#endif
         // A relative test on absolute node values can discard tens of
         // nanovolts after the first step into deep reverse bias. Require
         // the junction correction to meet the voltage equation limit.
@@ -820,8 +1029,15 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose)
         // an entire branch current. Preserve the correction until after
         // subtraction, using the same device stamps and physical checks.
         if (wide && wide->v.empty() && (shunt || p.wide_result) &&
-            (!rest.empty() || (iteration && (!p.nonlinear || small) && residual.scaled > 1)))
+            (!rest.empty() || contact_error || (iteration && (!p.nonlinear || small) && residual.scaled > 1)))
             wide->v.assign(x.begin(),x.begin()+p.c.nodes);
+        // A wide contact correction can keep straddling a rounded
+        // compact-model current even after every update is small. Try
+        // the midpoint after four such stalls. Recompute the original
+        // residual and the full undamped correction before accepting.
+        if (p.midpoint && wide && !wide->v.empty() && small && residual.scaled > 1) {
+            if (++stalled > 4) damping *= .5;
+        } else stalled = 0;
         int i = 0;
         if (wide && !wide->v.empty()) {
             for (; i<p.c.nodes; ++i) {
@@ -946,11 +1162,11 @@ bool retryable(const Error& e) {
 // successful return still requires a solve on the original equations.
 using History = std::shared_ptr<const DCFailure>;
 void attempt(const Problem& p, Vec& x, Stats& stats, History& last_unshunted,
-             const char* stage, double shunt, bool diagnose = true) {
+             const char* stage, double shunt, bool diagnose = true, int max_iterations = 100) {
     auto before = stats.newton;
     if (shunt) ++stats.dc_shunts;
     try {
-        newton(p,x,stats,shunt,diagnose);
+        newton(p,x,stats,shunt,diagnose,max_iterations);
     } catch (Error& e) {
         if (!e.dc) e.dc = std::make_shared<DCFailure>();
         e.dc->code = e.code;
@@ -1006,10 +1222,11 @@ void continuation(const Problem& p, Vec& x, Stats& stats, History& last_unshunte
 }
 
 // A large input step can send an amplifier to the wrong rail before
-// feedback establishes bias. Ramp grounded voltage sources driving a
-// single device terminal, leaving shared supplies and reference drops
-// intact. Use a private copy. Accept only a solve of the original circuit.
-bool source_seed(const Problem& p, Vec& x, Stats& stats) {
+// feedback establishes bias. First ramp only isolated grounded inputs.
+// After the damped supply ramp stalls, include shared grounded rails
+// here too. Unlike that ramp, each accepted step solves the unshunted
+// equations at that fraction. Keep floating offsets and current drives.
+bool source_seed(const Problem& p, Vec& x, Stats& stats, bool shared = false) {
     if (p.given) return false;
     vector<int> degree(p.c.nodes);
     for (const auto& d : p.c.devices) {
@@ -1020,15 +1237,19 @@ bool source_seed(const Problem& p, Vec& x, Stats& stats) {
         for (int i : d.pin) if (i>=0 && i<p.c.nodes) ++degree[i];
     }
     vector<std::pair<size_t,double>> drives;
+    bool changed = false;
     for (size_t i=0; i<p.c.devices.size(); ++i) {
         const auto& d = p.c.devices[i];
         if (d.kind != Kind::V || std::min(d.pin[0],d.pin[1]) >= 0) continue;
         int node = std::max(d.pin[0],d.pin[1]);
-        if (node<0 || degree[node] != 2) continue;
+        if (node<0 || (!shared && degree[node] != 2)) continue;
         double v = d.source.at(0,d.value);
-        if (v) drives.emplace_back(i,v);
+        if (v) {
+            drives.emplace_back(i,v);
+            changed |= degree[node] != 2;
+        }
     }
-    if (drives.empty()) return false;
+    if (drives.empty() || (shared && !changed)) return false;
     Circuit ramp = p.c;
     for (auto [i, value] : drives) {
         ramp.devices[i].source = {};
@@ -1051,6 +1272,7 @@ bool source_seed(const Problem& p, Vec& x, Stats& stats) {
     }
     double fraction = 0., step = .0625;
     for (int i=0; i<32; ++i) {
+        if (shared) ++stats.dc_supply_steps;
         double next = std::min(1., fraction+step);
         Vec trial = previous;
         try {
@@ -1069,6 +1291,49 @@ bool source_seed(const Problem& p, Vec& x, Stats& stats) {
         fraction = next;
         step *= 2.;
         previous.swap(trial);
+    }
+    return false;
+}
+
+// At full drive a diode feedback loop can have a nearly open
+// small-signal return at the zero guess. Start the external nodes
+// at a common forward junction bias. This seed leaves private
+// compact coordinates and branch currents untouched. Adapt C/dt
+// independently of the rail fraction, trying release after each
+// successful pseudo-time step. Never publish a damped solution.
+bool junction_seed(const Problem& p, Vec& x, Stats& stats) {
+    double knee = infinity;
+    for (auto d : p.diodes) knee = std::min(knee,diode_step(*d,0));
+    Vec previous = p.seed;
+    for (const auto& d : p.c.devices)
+        for (int j : d.pin) if (j >= 0 && j < p.c.nodes) previous[j] = knee;
+    History history;
+    Problem moving = p;
+    moving.anchor = &previous;
+    double g = 1e-4;
+    for (int k=0; k<24; ++k) {
+        Vec trial = previous;
+        ++stats.dc_supply_steps;
+        ++stats.dc_relaxations;
+        try {
+            attempt(moving,trial,stats,history,"supply-damp",g,false);
+        } catch (const Error& e) {
+            if (!retryable(e)) throw;
+            g *= 4;
+            if (g > 1e-1) break;
+            continue;
+        }
+        previous.swap(trial);
+        trial = previous;
+        try {
+            ++stats.dc_supply_steps;
+            attempt(p,trial,stats,history,"supply-release",0,false);
+            x.swap(trial);
+            return true;
+        } catch (const Error& e) {
+            if (!retryable(e)) throw;
+        }
+        g *= .5;
     }
     return false;
 }
@@ -1120,7 +1385,14 @@ bool supply_seed(const Problem& p, Vec& x, Stats& stats) {
         fraction = next;
         step *= 1.5;
     }
-    return false;
+    if (source_seed(p,x,stats,true)) return true;
+
+    if (p.diodes.empty()) return false;
+    if (junction_seed(p,x,stats)) return true;
+    if (p.mos.empty()) return false;
+    Problem retry = p;
+    retry.midpoint = true;
+    return junction_seed(retry,x,stats);
 }
 
 // Guide only the preliminary Newton solve. A 1 S pull toward each
@@ -1154,6 +1426,10 @@ void nodeset_seed(const Problem& p, Vec& x, Stats& stats) {
     }
 }
 
+// Bound cycling on trial steps. The primary unshunted attempt retains
+// its ordinary 100-iteration budget and all acceptance tests still apply.
+constexpr int trial_iterations = 20;
+
 // Near a fold, Newton can cycle between points on a branch that no
 // longer exists. Try implicit relaxation toward a new bias with diagonal
 // damping G*(x - anchor). Move the anchor only after a successful solve.
@@ -1162,23 +1438,31 @@ bool relax_bias(const Problem& p, const Vec& previous, Vec& x, Stats& stats, His
     Problem guided = p;
     Vec anchor = previous;
     guided.anchor = &anchor;
-    double g = 1e-3;
+    double g = 1e-3, last = infinity;
     int accepted = 0;
-    for (int i=0; i<32; ++i) {
+    for (int i=0; i<128; ++i) {
         Vec trial = anchor;
         try {
-            attempt(guided,trial,stats,history,"anchor",g,false);
+            attempt(guided,trial,stats,history,"anchor",g,false,trial_iterations);
         } catch (const Error& e) {
             if (!retryable(e)) throw;
             g *= 4;
             continue;
         }
+        // At a converged trial, the missing physical balance is exactly
+        // the temporary current. For one growing mode of rate a, backward
+        // Euler amplifies it by g/(g-a). Target at most twofold growth
+        // next time. Always reducing g can drive g-a through zero.
+        double residual = 0;
+        for (int j=0; j<p.c.nodes; ++j)
+            residual = std::max(residual,g*std::abs(trial[j]-anchor[j]));
         anchor.swap(trial);
-        g *= 0.6;
+        g *= residual > last ? std::max(0.5,2*(1-last/residual)) : 0.5;
+        last = residual;
         if (++accepted % 4) continue;
         trial = anchor;
         try {
-            attempt(p,trial,stats,history,"released",0,false);
+            attempt(p,trial,stats,history,"released",0,false,trial_iterations);
             x.swap(trial);
             return true;
         } catch (const Error& e) {
@@ -1186,6 +1470,46 @@ bool relax_bias(const Problem& p, const Vec& previous, Vec& x, Stats& stats, His
         }
     }
     return false;
+}
+
+// A coarse input step can lose Newton's basin even before a fold.
+// Bisect from the same history, along the axis that actually moved.
+// The intermediate drives never change the requested grid or its plan.
+bool retry_sweep(const Problem& p, const Vec& previous, Vec& x, Stats& stats, History& history) {
+    const auto& grid = p.c.sweep;
+    auto& work = *p.workspace;
+    int column = work.point % grid.inner.count;
+    const auto& axis = column ? grid.inner : grid.outer;
+    int index = column ? column : work.point / grid.inner.count;
+    double from = axis.at(index-1), to = axis.at(index);
+    Vec bias = previous;
+    Circuit ramp = p.c;
+    for (int i=0; i<2; ++i) {
+        double mid = std::midpoint(from,to);
+        if (mid == from || mid == to) break;
+        ramp.devices[axis.device].value = mid;
+        Vec trial = bias;
+        ++work.substeps;
+        try {
+            attempt(Problem(ramp,false),trial,stats,history,"midpoint",0,false,trial_iterations);
+        } catch (const Error& e) {
+            if (!retryable(e)) throw;
+            to = mid;
+            continue;
+        }
+        bias.swap(trial);
+        from = mid;
+        to = axis.at(index);
+        trial = bias;
+        try {
+            attempt(p,trial,stats,history,"previous",0,false);
+            x.swap(trial);
+            return true;
+        } catch (const Error& e) {
+            if (!retryable(e)) throw;
+        }
+    }
+    return relax_bias(p,bias,x,stats,history);
 }
 
 // For a loaded gate the ordinary DC solve may determine every coordinate
@@ -1257,7 +1581,7 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
             attempt(p,trial,stats,history,"previous",0);
         } catch (const Error& e) {
             if (p.nonlinear && e.code == "E_CONVERGENCE" &&
-                relax_bias(p,*previous,trial,stats,history)) return trial;
+                retry_sweep(p,*previous,trial,stats,history)) return trial;
             if (e.code != "E_SINGULAR") throw;
             // A previously conducting stack may now have a free voltage.
             // Require the full cutoff proof before dropping that coordinate.
@@ -1289,6 +1613,16 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
             if (!source_seed(p,x,stats) && (e.code == "E_SINGULAR" || !supply_seed(p,x,stats))) throw;
         }
     }
+    // Recheck each original KVL at the rounded solution. A large
+    // common mode can obscure a control difference or alter a guard.
+    for (auto [d,bias] : p.slope_laws) {
+        Vec scratch, distances;
+        auto law = d->physics->model->build.target<BehaviorLaw>();
+        double demand = law->sample(*d->physics,x,nullptr,0,scratch,distances);
+        double actual = get(x,d->pin[0])-get(x,d->pin[1]);
+        if (!(std::abs(actual-demand) <= voltage_limit(std::abs(actual)+std::abs(demand))))
+            throw Error("E_RESIDUAL",d->name + " cannot preserve its voltage at the rounded initial state.");
+    }
     if (rates && refined && !refined->v.empty()) {
         // An event projection can need a wider voltage difference across
         // a contact. Recheck the rounded right limit, including all C
@@ -1307,6 +1641,8 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
         }
     }
     if (tangent) {
+        if (!p.slope_laws.empty())
+            throw Error("E_SENSITIVITY","Behavioral voltage slope constraints need initial derivatives.");
         // Retain the actual independent constraint equations. For partials
         // the auxiliary slope normalization is fixed at its nominal value.
         // The contribution from log(C) to KCL is the physical C current,
@@ -1445,6 +1781,8 @@ DCSeries dc_sweep(const Circuit& circuit, Stats& stats) {
         const bool discarded = previous.empty() && c.size() > 0;
         const char* seed = !i ? "initial" : discarded ? "after_cutoff" :
                            column ? "previous" : "previous_row";
+        workspace.point = i;
+        workspace.substeps = 0;
         auto before = stats.newton, shunts = stats.dc_shunts;
         try {
             auto results = measure_point(c,stats,&workspace);
@@ -1456,7 +1794,8 @@ DCSeries dc_sweep(const Circuit& circuit, Stats& stats) {
                 throw Error("E_RESULTS",".dc exceeds one million measurements and floating node names.");
             series.points.push_back({drive.value,outer ? outer->value : 0,seed,
                                      stats.newton-before,stats.dc_shunts-shunts,
-                                     stats.method,std::move(stats.dc_floating),std::move(results)});
+                                     workspace.substeps,stats.method,
+                                     std::move(stats.dc_floating),std::move(results)});
         } catch (const Error& e) {
             std::ostringstream where;
             where.precision(17);

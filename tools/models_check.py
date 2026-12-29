@@ -34,6 +34,8 @@ def check(temp, family, param, ps):
             raise ValueError(f"artifact hash mismatch for {name}")
     cmd = [sys.executable, ROOT/"tools/models.py"]
     if not family:
+        run(temp, [*cmd,"--local-build","--osdi",kit/"bsimcmg.osdi"], error="excludes --osdi")
+        run(temp, [*cmd,"--local-build","bsim4"], error="require a build with CMG")
         run(temp, [*cmd,"--fet"], error="unrecognized arguments")
         run(temp, [*cmd,"--sources",temp,"--fetch"], error="not allowed with argument")
     if family:
@@ -87,6 +89,14 @@ def check(temp, family, param, ps):
                               "charge", "--vary", "dut.c", "1nF", "2nF", "--minimize", "rise", "1ns", "--json"])
         if decision["winner"] != "dut.c=1nF":
             raise ValueError("compare after relocation failed")
+    if family != "bsim4":
+        # A coincidentally matching manifest and module cannot change the
+        # executable pin. This checks both release and host-specific builds.
+        module = copy/"bsimcmg.osdi"
+        module.write_bytes(b"untrusted replacement")
+        manifest["artifacts"][module.name] = sha256(module.read_bytes()).hexdigest()
+        (copy/"manifest.json").write_text(json.dumps(manifest))
+        run(temp, [copy/"mirch"], error="Unexpected installed module SHA-256", offline=True)
     # A failed rebuild must preserve the usable kit.
     run(temp,[*cmd,"--rebuild","--sources",temp/"absent"],"missing")
     if moved["results"] != run(temp,original)["results"]:
@@ -120,6 +130,15 @@ def check_recovery(temp, exe, active):
             raise ValueError(f"setup {args} failed: {result.stderr[-500:]}")
         return json.loads(result.stdout)
 
+    if active != "bsim4":
+        sys.path.insert(0, str(ROOT))
+        from tools.models import GENERIC_CMG
+        library = ng/"bsimcmg.osdi"
+        if sha256(library.read_bytes()).hexdigest() != GENERIC_CMG:
+            # A local output cannot be used as a release input even with its
+            # installed solver present. Reproducing it needs the build sources.
+            run(temp, [*cmd, "--osdi", library], error="checksum mismatch")
+            return
     first = setup("--rebuild", "--inspect")
     solver = kit/"bin/solver"
     solver.rename(kit/"saved")

@@ -125,6 +125,8 @@ string reason(const string& m) {
     if (m=="line-bounded") return "Delayed echoes summed until discarded voltage and slope tails are bounded.";
     if (m=="coupled-grid" || m=="coupled-edit") return "Continuous RC modes on a coupled array with structured ports.";
     if (m=="projected-rc") return "Reduced passive RC dynamics checked against the original equations.";
+    if (m=="line-matched")
+        return "A matched source absorbs unobserved reflections. SDIRK2 samples the delayed load at accepted steps.";
     if (m=="line-pwl") return "The line is propagated between delayed ramp and reflection events.";
     if (m=="radau6")
         return "Coupled RLC voltages sampled on six-stage Radau polynomials with endpoint balance checks.";
@@ -201,6 +203,8 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
     if (c.opt.temp_c != 27) out << " at " << number(c.opt.temp_c) << " °C";
     out << "  /  " << s.method << "  /  " << engineering(elapsed,"s",3) << '\n';
     if (s.dc_shunts) out << s.dc_shunts << " temporary shunt attempts, final bias unshunted\n";
+    if (s.dc_stack_update)
+        out << "Weak CMG stack bias, last Newton correction up to " << engineering(s.dc_stack_update,"V") << '\n';
     if (s.dc_supply_steps)
         out << s.dc_supply_steps << " supply ramp attempts, "
             << s.dc_relaxations << " with temporary voltage damping\n";

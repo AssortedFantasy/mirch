@@ -1,0 +1,110 @@
+"""A balanced latch, a sub-nV disturbance and charge behind a gate resistor."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+solver = Path(sys.argv[1]).resolve()
+card = "level=54 version=4.8.3 rgatemod=3 rbodymod=1 rdsmod=1 rsh=17 rshg=8"
+nmos = f".model n nmos ({card} vth0=.38 u0=.05)"
+cell = f"""Vdd vdd 0 1.2
+Mpu1 q qb vdd vdd p w=1u l=180n nrd=1 nrs=1
+Mpd1 q qb 0 0 n w=.5u l=180n nrd=1 nrs=1
+Mpu2 qb q vdd vdd p w=1u l=180n nrd=1 nrs=1
+Mpd2 qb q 0 0 n w=.5u l=180n nrd=1 nrs=1
+.model p pmos ({card} vth0=-.38 u0=.025)
+{nmos}
+"""
+
+
+def run(deck, *args, edits=()):
+    p = subprocess.run([solver, *args, "-", *edits], input=deck, capture_output=True,
+                       text=True, timeout=15)
+    if p.returncode:
+        raise AssertionError((deck, args, p.stdout, p.stderr))
+    row = json.loads(p.stdout)
+    if row.get("status", row.get("solve")) != "ok":
+        raise AssertionError(row)
+    return row
+
+
+def latch(sign, step):
+    # Until 1 ns both inputs are constant, even across the redundant
+    # knot. A pulse moving positive charge into q should drive q high.
+    # Interchanging the nodes reverses the decision at the same time.
+    deck = cell + f"""Iseed {'qb q' if sign > 0 else 'q qb'} PWL(0 0 10p 0 1n 0 1001p 100f 1010p 0)
+.tran to=6n maxstep={step}p method=sdirk2
+.measure initial v(q) at=0
+.measure hold v(q) at=950p
+.measure before v(q,qb) at=1n
+.measure seed v(q,qb) at=1005p
+.measure bit v(q,qb) at=6n
+.measure write v(q,qb) {'rise' if sign > 0 else 'fall'}=1 level={sign*.1}
+"""
+    a = {k: v["value"] for k, v in run(deck)["results"].items()}
+    assert .5 < a["hold"] == a["initial"] < .7 and abs(a["before"]) < 1e-13, a
+    assert 0 < sign*a["seed"] < 1e-9 and sign*a["bit"] > 1.19, a
+    assert a["write"] > 1.01e-9, a
+    return a["write"]
+
+
+def access():
+    # A 10 ps wordline ramp selects the low bitline on q. Both branch
+    # currents are unobserved. Repeat with a tighter relative tolerance.
+    deck = cell + """Vw w 0 PWL(0 0 100p 0 110p 1.2)
+Vbl bl 0 PWL(0 1.2 100p 1.2 110p 0)
+Mal bl w q 0 n w=.4u l=180n nrd=1 nrs=1
+Mar vdd w qb 0 n w=.4u l=180n nrd=1 nrs=1
+.tran to=600p maxstep=5p method=sdirk2
+.measure vq v(q) at=600p
+.measure vqb v(qb) at=600p
+.measure tc v(qb,q) rise=1 level=.1
+"""
+    times = []
+    for tol in ("1e-5", "1e-6"):
+        row = run(deck, edits=(f"tran.rtol={tol}",))
+        if tol == "1e-5":
+            assert row["stats"]["steps"] < 16000, row["stats"]
+        a = {k: v["value"] for k, v in row["results"].items()}
+        assert a["vq"] < 1e-6 and a["vqb"] > 1.19, a
+        times.append(a["tc"])
+    assert 100e-12 < times[0] < 200e-12 and abs(times[0]-times[1]) < 1e-13, times
+
+
+def gate():
+    # With gate leakage disabled, the source delivers the sum of the
+    # intrinsic and midgate charge differences. Obtain both independently
+    # from static bias. The external terminal alone has zero charge.
+    device = f"""Vd d 0 1.2
+Mn d g 0 0 n w=.5u l=180n nrd=1 nrs=1
+{nmos}
+"""
+
+    def stored(voltage):
+        point = run(device+f"Vg g 0 {voltage}\n.op\n", "bias", "--json")["devices"]["Mn"]
+        assert point["terminals"]["g"]["i"] == point["terminals"]["g"]["q"] == 0
+        return sum(point["internal"][f"@Mn[{name}]"]["q"] for name in ("gate", "midgate"))
+
+    expected = stored(0) - stored(1.2)
+    deck = device + """Vg g 0 PWL(0 0 100p 0 110p 1.2)
+.tran to=500p maxstep=5p
+.measure delivered i(Vg) integral
+"""
+    charge = run(deck, "--stage-charge")["results"]["delivered"]["value"]
+    assert abs(charge - expected) < 1e-20, (charge, expected)
+    # Sampling only 100 as into the ramp exposes the finite contact
+    # charging time even when total delivered charge is correct.
+    deck += ".measure early i(Vg) at=100.0001p\n"
+    currents = []
+    for tol in ("1e-5", "1e-7"):
+        result = run(deck, edits=("tran.method=sdirk2", f"tran.rtol={tol}"))["results"]
+        assert abs(result["delivered"]["value"] - expected) < 1e-20, result
+        currents.append(result["early"]["value"])
+    # The earlier 1e-7 estimate with direct contact-current checking was -511.278 nA.
+    assert abs(currents[0]+5.11278e-7) < 2e-11 and abs(currents[0]-currents[1]) < 2e-11, currents
+
+
+times = [latch(sign, step) for sign in (-1, 1) for step in (5, 1)]
+assert max(times)-min(times) < 1e-12, times
+access()
+gate()

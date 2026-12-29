@@ -2,6 +2,7 @@
 #include "nodal_linear.hpp"
 #include "csc.hpp"
 #include "stamp.hpp"
+#include "storage.hpp"
 #include "diagnose.hpp"
 #include "physics_models.hpp"
 
@@ -255,18 +256,158 @@ struct NodalLinear::Transform {
     }
 };
 
+// When all paths out of a floating island are Shockley junctions,
+// adding its node equations eliminates the internal currents exactly.
+// For matched opposing saturation currents even the constant -Is terms
+// cancel. In reverse bias the remaining exponentials can determine the
+// common voltage long after every individual diode rounds to -Is.
+// Replace one KCL row by log(sum outgoing tails) - log(sum incoming
+// tails). This changes neither the zeros nor the terminal currents.
+// The integrator still checks every original physical row at acceptance.
+struct NodalLinear::DiodeCuts {
+    struct Term { int p, n; double is, scale; };
+    struct Cut { int row; vector<Term> side[2]; double transit; };
+    vector<Cut> cuts;
+    vector<bool> removed;
+    System system;
+
+    void prepare(const Circuit& c) {
+        auto eligible = [](const Device& d) {
+            return d.kind == Kind::D || (junction_diode(d) &&
+                                        !junction_depletion(d) && !junction_breakdown(d));
+        };
+        if (c.prebias || std::count_if(c.devices.begin(),c.devices.end(),eligible) < 2) return;
+        vector<int> root(c.nodes+1);
+        std::iota(root.begin(),root.end(),0);
+        auto find = [&](int node) {
+            int i = node < 0 ? c.nodes : node;
+            while (i != root[i]) i = root[i] = root[root[i]];
+            return i;
+        };
+        // A storage element crossing the cut would also carry dQ/dt.
+        // Keep every non-junction two-terminal flow inside one component.
+        for (const auto& d : c.devices) if (!eligible(d)) {
+            if (d.kind == Kind::I && d.source.wave == Wave::DC && d.value == 0) continue;
+            switch (d.kind) {
+            case Kind::K: break;
+            case Kind::Physics:
+                if (!d.physics->behavior && !junction_diode(d) && !saturating_coil(d)) return;
+                [[fallthrough]];
+            case Kind::E: case Kind::G: case Kind::F: case Kind::H:
+            case Kind::I: case Kind::L: case Kind::R: case Kind::V: case Kind::C:
+                root[find(d.pin[0])] = find(d.pin[1]);
+                break;
+            default: return;
+            }
+        }
+        vector<int> index(c.nodes+1,-1);
+        for (const auto& d : c.devices) if (eligible(d)) {
+            int p = d.pin[0], n = d.pin[1];
+            if (find(p) == find(n)) continue;
+            auto [is,scale] = d.kind == Kind::D ? diode_data(d.model,c.opt.temp_c)
+                : junction_forward(d,c.opt.temp_c+273.15);
+            for (int side : {0,1}) {
+                int i = find(side ? n : p);
+                if (i == find(-1)) continue;
+                bool series = junction_diode(d);
+                double tt = series ? junction_transit(d,c.opt.temp_c+273.15) : 0;
+                if (index[i] < 0) {
+                    index[i] = int(cuts.size());
+                    cuts.push_back({i,{},tt});
+                }
+                auto& cut = cuts[index[i]];
+                if (tt != cut.transit) cut.transit = -1;
+                cut.side[side].push_back(
+                    {series ? d.physics_start : p,series ? -1 : n,is,scale});
+            }
+        }
+        // With a common transit time, the net junction current J obeys
+        // J + TT dJ/dt = 0. The DC initial value J=0 then persists.
+        std::erase_if(cuts,[&](Cut& cut) {
+            if (cut.transit < 0 || (cut.transit && c.opt.given)) return true;
+            auto& [a,b] = cut.side;
+            if (a.size() != b.size()) return true;
+            for (auto& group : cut.side)
+                std::sort(group.begin(),group.end(),[](auto x,auto y){return x.is < y.is;});
+            for (size_t j=0; j<a.size(); ++j) if (a[j].is != b[j].is) return true;
+            return false;
+        });
+        if (cuts.empty()) return;
+        removed.resize(c.size());
+        for (auto& cut : cuts) removed[cut.row] = true;
+    }
+
+    void apply(Vec& rhs, const Vec* state, Entries* matrix = nullptr) const {
+        for (auto& cut : cuts) {
+            rhs[cut.row] = 0;
+            if (!state) continue;
+            for (int side : {0,1}) {
+                const auto& group = cut.side[side];
+                auto exponent = [&](Term t) {
+                    return std::log(t.is) + (get(*state,t.p)-get(*state,t.n))/t.scale;
+                };
+                double peak = -infinity, sum = 0;
+                for (auto t : group) peak = std::max(peak,exponent(t));
+                for (auto t : group) sum += std::exp(exponent(t)-peak);
+                double sign = side ? -1 : 1;
+                rhs[cut.row] -= sign*(peak+std::log(sum));
+                if (matrix) for (auto t : group) {
+                    double g = sign*std::exp(exponent(t)-peak)/(sum*t.scale);
+                    if (t.p>=0) matrix->push_back({cut.row,t.p,g});
+                    if (t.n>=0) matrix->push_back({cut.row,t.n,-g});
+                }
+            }
+        }
+    }
+
+    const System& replace(const System& s, Vec& rhs, const Vec& state, bool tangent) {
+        auto copy = [&](const Entries& in, Entries& out) {
+            out.clear();
+            for (auto e : in) if (e.row >= int(removed.size()) || !removed[e.row]) out.push_back(e);
+        };
+        copy(s.df,system.df);
+        copy(s.dq,system.dq);
+        apply(rhs,&state,&system.df);
+        // Storage predictions and slope drives are internal flows.
+        if (tangent) apply(rhs,nullptr);
+        return system;
+    }
+};
+
+
 NodalLinear::NodalLinear() = default;
 NodalLinear::~NodalLinear() = default;
 
-void NodalLinear::prepare(const Circuit& c) {
+void NodalLinear::prepare(const Circuit& c, bool diode_cuts) {
+    cuts.reset();
+    if (diode_cuts) {
+        cuts = std::make_unique<DiodeCuts>();
+        cuts->prepare(c);
+        if (cuts->cuts.empty()) cuts.reset();
+    }
     ready = false;
     transform.reset();
     root = contact_groups(c);
     screen = !root.empty();
 }
 
-void NodalLinear::solve(const Circuit& c, const System& s, double alpha, Vec& rhs,
-                        Stats& stats, const Vec& state, double time) {
+const System& NodalLinear::cut_equations(const System& s, Vec& rhs, const Vec& state,
+                                          const vector<int>& group, const vector<bool>*& replaced) {
+    if (!cuts) return s;
+    // Rail contacts (R/V/L) are internal to a junction island. Replace
+    // the group's summed row, never one of its independent member rows.
+    for (auto& cut : cuts->cuts) {
+        cuts->removed[cut.row] = false;
+        cut.row = group[cut.row];
+        cuts->removed[cut.row] = true;
+    }
+    replaced = &cuts->removed;
+    return cuts->replace(s,rhs,state,false);
+}
+
+void NodalLinear::solve(const Circuit& c, const System& input, double alpha, Vec& rhs,
+                        Stats& stats, const Vec& state, double time, bool tangent) {
+    const System& s = cuts ? cuts->replace(input,rhs,state,tangent) : input;
     ready = false;
     gauge=false;
     if (alpha && !stats.dc_floating.empty()) {
@@ -332,7 +473,8 @@ void NodalLinear::solve(const Circuit& c, const System& s, double alpha, Vec& rh
     ready = true;
 }
 
-void NodalLinear::resolve(Vec& rhs, Stats& stats) {
+void NodalLinear::resolve(Vec& rhs, Stats& stats, const Vec* iterate) {
+    if (cuts) cuts->apply(rhs,iterate);
     if (!ready) throw Error("E_LINEAR","no compatible matrix for repeated nodal solve");
     ready = false;
     if (transform && !gauge) {

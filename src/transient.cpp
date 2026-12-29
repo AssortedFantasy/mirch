@@ -1,13 +1,15 @@
 #include "analysis.hpp"
+#include "bias_hold.hpp"
 #include "stack_charge.hpp"
 #include "shooting.hpp"
 #include "meter.hpp"
 #include "mos_steps.hpp"
 #include "probe.hpp"
 #include "device_plan.hpp"
+#include "differential_charge.hpp"
 #include "compiled_plan.hpp"
 #include "corner.hpp"
-#include "storage.hpp"
+#include "coil.hpp"
 #include "sine.hpp"
 #include "regeneration.hpp"
 #include "prebias.hpp"
@@ -93,8 +95,8 @@ class Integrator {
 #ifdef MIRCH_BSIM4
     Vec charge_scale;
 #endif
-#ifdef MIRCH_OSDI
     vector<std::pair<int,int>> contact_charges; // external pin and intrinsic node
+#ifdef MIRCH_OSDI
     vector<bool> cmg_contact_row;
     Vec contact_roundoff;
     bool can_repeat = false, quiet = false;
@@ -129,7 +131,8 @@ class Integrator {
     bool nonlinear = false, controlled = false;
     std::optional<sdirk::Feedback> feedback;
     bool linear_charge = true;
-    bool time_varying_charge = false, saturating = false;
+    bool time_varying_charge = false;
+    vector<const Device*> coils;
     vector<double> extra_breaks;
     vector<const Device*> storage_sources;
     vector<const Device*> clock_currents;
@@ -212,6 +215,26 @@ class Integrator {
             }
             current_test[i] = sampled[i] ? Both : Conduction;
         }
+#ifdef MIRCH_BSIM4
+        auto start = contact_charges.size();
+        for (const auto& d : c.devices) if (d.model.level == 54)
+            bsim_intrinsic_pins(d, &contact_charges);
+        if (start == contact_charges.size()) return;
+        // A BSIM4 gate resistance can give the external source a fast
+        // continuous current transient. Keep its original interpolation
+        // test when sampled or sensed. Otherwise use the charge behind
+        // the contact, as for the intrinsic KCL sum below.
+        for (const auto& d : c.devices) {
+            if (d.control >= 0) sampled[d.control] = true;
+            if (d.physics)
+                for (auto input : d.physics->current_inputs) sampled[input.second] = true;
+        }
+        for (const auto& d : charge_ports) if (sampled[d.branch])
+            for (int pin : d.pin) if (pin >= 0) sampled[pin] = true;
+        auto remove = std::remove_if(contact_charges.begin()+start, contact_charges.end(),
+                                     [&](auto pair) { return sampled[pair.first]; });
+        contact_charges.erase(remove, contact_charges.end());
+#endif
     }
 
     // A rounded G+C/h can lose a nearly cancelled return. Recheck the
@@ -238,18 +261,6 @@ class Integrator {
                     if (vals[t] != 0.0) fn(pat.row[t], j, vals[t]);
         } else {
             for (auto e : s.df) fn(e.row, e.col, e.value);
-        }
-    }
-    template<class Fn>
-    static void for_each_dq(const System& s, Fn&& fn) {
-        if (s.csc && s.csc->pattern) {
-            const auto& pat = *s.csc->pattern;
-            const auto& vals = s.csc->dq_val;
-            for (int j = 0; j < pat.n; ++j)
-                for (int t = pat.col[j]; t < pat.col[j + 1]; ++t)
-                    if (vals[t] != 0.0) fn(pat.row[t], j, vals[t]);
-        } else {
-            for (auto e : s.dq) fn(e.row, e.col, e.value);
         }
     }
     static void add_roundoff_scales(const System& s, const Vec& st, const Vec& dx, double alpha, Vec& sc) {
@@ -431,27 +442,28 @@ class Integrator {
         return gain;
     }
 
-    // KVL for an independent source is linear in the *increment*.
+    // Source and lifted contact KVL are linear in the *increment*.
     // Correcting a rounded Vp-Vn instead changes the capacitor currents
     // by O(1/h) times that rounding error. Still check absolute KVL on
     // every candidate so accumulated state drift cannot go undetected.
     void voltage_constraints(const Vec& dx, bool second, bool check) {
-        for (auto d : voltage_branches) if (d->kind == Kind::V && d->source.wave != Wave::Sin) {
+        for (auto d : voltage_branches) {
+            if (d->kind != Kind::R && (d->kind != Kind::V || d->source.wave == Wave::Sin)) continue;
             int i = d->branch;
             if (check) {
                 double budget = 0.01 * (c.opt.atol + c.opt.rtol * std::abs(sys.f[i])) +
                                 64 * eps * scale[i];
                 if (!(std::abs(rhs[i]) <= budget)) continue;
             }
-            rhs[i] = (second ? 1 : gamma) * forcing[i] - (get(dx,d->pin[0]) - get(dx,d->pin[1]));
+            double drop = d->kind == Kind::R ? d->value*dx[i] : (second ? 1 : gamma)*forcing[i];
+            rhs[i] = drop - (get(dx,d->pin[0]) - get(dx,d->pin[1]));
         }
     }
 
     // Knots a few ulps apart can move a charged terminal by less than
     // one ulp of its bias. Differencing rounded Q then loses displacement
     // current. Check both tangents against each other and sampled charge.
-    struct ChargeChoice { bool first, current; };
-    vector<ChargeChoice> choices;
+    DifferentialCharge differential;
     bool short_storage_step(double t, double h) const {
         if (h <= std::sqrt(eps)*t) return true;
         // Near t=0 the clock spacing says little about charge roundoff.
@@ -463,94 +475,6 @@ class Integrator {
         return false;
     }
     bool try_average = false, retry_average = false;
-
-    // Differentiate a connected charge network as a unit. A simultaneous
-    // fast ramp on a separate capacitor may need its full charge change.
-    // This prepared device plan records even zero partials, so the groups
-    // are invariant under bias changes, Newton trials and rejected steps.
-    vector<int> charge_group;
-    void group_storage() {
-        charge_group.resize(c.size());
-        std::iota(charge_group.begin(),charge_group.end(),0);
-        auto root = [&](int i) {
-            while (i != charge_group[i]) {
-                charge_group[i] = charge_group[charge_group[i]];
-                i = charge_group[i];
-            }
-            return i;
-        };
-        if (accepted.csc && accepted.csc->pattern) {
-            const auto& pat = *accepted.csc->pattern;
-            vector<bool> dynamic(pat.row.size());
-            for (int t : pat.dyn_q_slots) dynamic[t] = true;
-            for (int j = 0; j < pat.n; ++j)
-                for (int t = pat.col[j]; t < pat.col[j+1]; ++t)
-                    if (dynamic[t] || pat.fixed_q_abs[t] != 0)
-                        charge_group[root(pat.row[t])] = root(j);
-        } else {
-            for (auto e : accepted.dq) charge_group[root(e.row)] = root(e.col);
-        }
-        for (int i = 0; i < c.size(); ++i) charge_group[i] = root(i);
-    }
-    bool differential(int i) const { return !choices.empty() && choices[i].current; }
-
-    void differential_charge(const Vec& x, const Vec& dx, bool second) {
-        struct Row { double start = 0, end = 0, motion = 0, bias = 0; bool small = true, valid = true; };
-        if (charge_group.empty()) group_storage();
-        vector<Row> rows(c.size());
-        // For a short step with smooth charge, integrate the charge
-        // Jacobian along dx by the trapezoid rule. Both Jacobians
-        // include all terminal stamps. Never mix this quadrature on one
-        // terminal with a sampled difference on another.
-        const double step_limit = std::sqrt(eps);
-        Vec operands;
-#ifdef MIRCH_BSIM4
-        plan.bsim_charge_scale(operands);
-#endif
-#ifdef MIRCH_OSDI
-        operands.resize(c.size());
-        plan.add_cmg107_charge_scale(operands, &sys);
-#endif
-        choices.resize(c.size());
-        for (auto s : {&accepted,&sys}) {
-            for_each_dq(*s, [&](int i, int j, double v) {
-                auto& r = rows[i];
-                if (std::abs(dx[j]) > step_limit*std::max(1.,std::abs(x[j]))) r.small = false;
-                (s == &accepted ? r.start : r.end) += v*dx[j];
-                r.motion += std::abs(v*dx[j]);
-                r.bias += std::abs(v*x[j]);
-            });
-        }
-#ifdef MIRCH_BSIM4
-        Vec left, right;
-        plan.bsim_reversal(x,state,dx,accepted,sys,left,right);
-        for (size_t i = 0; i < left.size(); ++i) {
-            rows[i].start += left[i];
-            rows[i].end += right[i];
-        }
-#endif
-        for (int i = 0; i < c.size(); ++i) {
-            auto& r = rows[i];
-            double change = std::min(1e-6,std::sqrt(.001*c.opt.rtol))*r.motion;
-            double roundoff = 64*eps*(r.bias + std::abs(accepted.q[i]) + std::abs(sys.q[i]));
-            // Source charge is itself a subtraction of terminal
-            // charges. Use its operands only to test consistency,
-            // never to enlarge a Newton or endpoint KCL allowance.
-            if (size_t(i) < operands.size()) roundoff += 64*eps*operands[i];
-            double average = std::midpoint(r.start,r.end);
-            if (!(r.small && std::isfinite(change) && std::isfinite(roundoff) &&
-                  (!second || choices[i].first) &&
-                  std::abs(r.end-r.start) <= change &&
-                  std::abs(delta_q[i]-average) <= roundoff))
-                rows[charge_group[i]].valid = false;
-        }
-        for (int i = 0; i < c.size(); ++i) {
-            auto& use = choices[i];
-            use.current = rows[charge_group[i]].valid;
-            if (!second) use.first = use.current;
-            if (use.current) delta_q[i] = std::midpoint(rows[i].start,rows[i].end);
-        }
-    }
 
     // For d = x1 - x0, save the nonlinear defects G0*d - (F1-F0)
     // and C0*d - (Q1-Q0) in each KCL row. Along a smooth trajectory
@@ -573,7 +497,7 @@ class Integrator {
     }
 
     void stage(const Vec& x, double t, double end, double alpha, Vec& dx, bool second) {
-        if (!second) choices.clear();
+        if (!second) differential.clear();
         const double eval_t = (!second && time_varying_charge) ? (t + gamma * (end - t)) : end;
         // Evaluate the first residual from an already stamped state.
         // Explicit motion changes Q and dQ/dx even at a fixed state.
@@ -590,6 +514,12 @@ class Integrator {
                 rhs[i] = -sys.f[i] - (second ? 0 : (1 - gamma) * forcing[i]);
                 double delta = sys.q[i] - accepted.q[i];
                 rhs[i] -= alpha * (delta - (second ? ratio * stage_q[i] : 0));
+            }
+            // At the first stage the coil current is unchanged. At the
+            // second, the first stage already computed the flux change.
+            for (auto d : coils) {
+                int i = d->branch;
+                rhs[i] = -sys.f[i] - (second ? alpha*(1-ratio)*stage_q[i] : 0);
             }
         } else if (second && !nonlinear) {
             // Match linear_step: start both stages at the accepted state.
@@ -646,10 +576,10 @@ class Integrator {
             {
                 Timer timer(profile ? &profile->linear : nullptr);
                 if (time_varying_charge) {
-                    if (k == 2) linear.resolve(rhs, stats);
+                    if (k == 2) linear.resolve(rhs, stats, &state);
                     else linear.solve(c,sys,alpha,rhs,stats,state,eval_t);
                 } else {
-                    if (k == 2 || (k == 1 && second)) linear.resolve(rhs, stats);
+                    if (k == 2 || (k == 1 && second)) linear.resolve(rhs, stats, &state);
                     else linear.solve(c,k == 1 ? accepted : sys,alpha,rhs,stats,state,eval_t);
                 }
             }
@@ -695,7 +625,11 @@ class Integrator {
                 // entire change under the bias of a uF coupling capacitor.
                 for (int i = 0; i < c.size(); ++i) delta_q[i] = sys.q[i] - accepted.q[i];
                 plan.add_storage(dx,delta_q);
-                if (try_average) differential_charge(x,dx,second);
+                if (try_average) differential.apply(c,plan,accepted,sys,x,state,dx,delta_q,second);
+                for (auto d : coils) {
+                    int i = d->branch;
+                    delta_q[i] = coil_delta(*d,x[i],state[i],dx[i]);
+                }
                 for (int i = 0; i < c.size(); ++i) {
                     rhs[i] -= alpha * (delta_q[i] - (second ? ratio * stage_q[i] : 0));
                     if (check && !differential(i))
@@ -708,6 +642,12 @@ class Integrator {
             }
             // Bound residual evaluation roundoff using the magnitudes of
             // individual terms, before cancellation at shared terminals.
+            // A difference computed from di has no absolute flux roundoff.
+            for (auto d : coils) {
+                int i = d->branch;
+                scale[i] = std::abs(sys.f[i]) + alpha*(std::abs(delta_q[i]) +
+                           (second ? ratio*std::abs(stage_q[i]) : 0));
+            }
             add_roundoff_scales(sys, state, dx, alpha, scale);
             voltage_constraints(dx,second,true);
             double worst = 0;
@@ -839,7 +779,7 @@ public:
                 time_varying_charge = nonlinear = true;
             }
             if (d.physics && !d.physics->current_inputs.empty()) controlled = true;
-            saturating |= saturating_coil(d);
+            if (saturating_coil(d)) coils.push_back(&d);
             if (driven_storage(d)) {
                 time_varying_charge = nonlinear = true;
                 linear_charge = false;
@@ -917,7 +857,7 @@ public:
         }
         // Projection needs both stage states and their static residuals.
         nonlinear |= !diodes.empty() || projects;
-        if (direct || !diodes.empty()) linear.prepare(c);
+        if (direct || !diodes.empty()) linear.prepare(c,true);
 #ifdef MIRCH_OSDI
         // A 107 terminal charge depends on state, regardless of how
         // independent sources drive it. Adding a zero-valued current
@@ -1049,8 +989,22 @@ public:
         return switches.boundary(x,first,last,false,t,end,options...);
     }
 
+    // With constant independent drives an unperturbed DC bias solves
+    // both stages with zero increments. Keep the original rounded state
+    // instead of amplifying its last Newton residual through regeneration.
+    bool hold_start(const Vec& x, double t) {
+        if (!feedback || linear_charge) return false;
+        if (t == 0) evaluate(x, 0, 0, accepted, &currents);
+        if (!bias_hold(c, stats, accepted, currents, nullptr, t)) return false;
+        // Cache the next edge of every independent drive, including
+        // those whose initial plateau outlasts the first corner.
+        excitation(t,t);
+        if (charge) charge->mean = x;
+        return true;
+    }
+
     bool has_feedback() const { return feedback.has_value(); }
-    bool needs_projection_check() const { return time_varying_charge || saturating; }
+    bool needs_projection_check() const { return time_varying_charge || !coils.empty(); }
 
     double maxstep(double t) const { return sine_steps.limit(t,std::min(c.opt.maxstep,motion_step)); }
 
@@ -1133,13 +1087,11 @@ public:
                     auto& f = flow_defect;
                     rhs = accepted.f;
                     scale = sys.f;
-#ifdef MIRCH_OSDI
                     for (auto [pin,inner] : contact_charges) {
                         rhs[pin] += rhs[inner];
                         f[pin] += f[inner];
                         scale[pin] += scale[inner];
                     }
-#endif
                     for (const auto& d : charge_ports) if (current_test[d.branch] != Ordinary) {
                         auto port = [&](const Vec& v) { return get(v,d.pin[0]) - get(v,d.pin[1]); };
                         int i = d.branch;
@@ -1155,7 +1107,6 @@ public:
                 scale = sys.q;
                 plan.add_storage(x,rhs);
                 plan.add_storage(state,scale);
-#ifdef MIRCH_OSDI
                 // Add the intrinsic KCL to the external one. Contact
                 // current cancels exactly, leaving the charge seen by
                 // the source. Keep both original KCLs for Newton and
@@ -1164,7 +1115,6 @@ public:
                     rhs[pin] += rhs[inner];
                     scale[pin] += scale[inner];
                 }
-#endif
                 for (const auto& d : charge_ports) {
                     for (int k : d.pin) {
                         double q = std::max(std::abs(get(rhs,k)), std::abs(get(scale,k)));
@@ -1439,7 +1389,7 @@ public:
         // Reuse only on a smooth continuation, after acceptance. A large
         // swing, an excitation corner or differential-charge arithmetic
         // invalidates this local expansion. Charge includes split storage.
-        if (retain_history && !at_corner && choices.empty()) {
+        if (retain_history && !at_corner && differential.empty()) {
             double swing = 0;
             for (int i = 0; i < c.nodes; ++i) swing = std::max(swing, std::abs(last[i]));
             if (swing > c.opt.atol && swing <= .01) {
@@ -1513,6 +1463,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     sample(0, x);
     double t = 0, corner = solver->boundary(t);
     double h = std::min(solver->maxstep(t), corner);
+    bool holding = !observer && !tangent && !switches && !restart_state && !sensor_projection &&
+                   !limits.projects() && !original.prebias;
     double jump_span = h, previous_corner = 0;
     double probe = infinity, probe_span = 0;
     bool restart = true, marker = false, right_pending = false;
@@ -1561,6 +1513,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             else marker = true;
         }
         auto& step = *solver;
+        if (holding && restart) holding = !slope && step.hold_start(x,t);
         // Avoid leaving a tiny trailing interval immediately before an edge.
         double span = corner - t;
         double end = t+h >= corner ? corner : t + (span < 1.1*h ? 0.5*span : h);
@@ -1579,7 +1532,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         double jump_limit = restart ? std::max(c.opt.rtol * jump_span, 16 * eps * t) : 0;
         double error;
         try {
-            error = step.attempt(x, t, end, h <= jump_limit, limits,
+            error = holding ? 0 : step.attempt(x, t, end, h <= jump_limit, limits,
                 !charge && !observer && !tangent && !restart && !retries, bool(unresolved));
         } catch (const Error& e) {
             if (e.code != "E_NEWTON" && e.code != "E_DEVICE" && e.code != "E_SINGULAR" &&
@@ -1704,7 +1657,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             if (after < end) sample(after,x);
             marker = false;
         }
-        step.commit(x, t, end, end == corner);
+        if (!holding) step.commit(x, t, end, end == corner);
         if (mos) mos->commit();
         if (verify) verify(end,x);
         if (observer) step.observe(end, observer);

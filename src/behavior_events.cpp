@@ -19,11 +19,37 @@ void BehaviorLaw::operator()(PhysicsBuilder& b) const {
     }
 }
 
+// Moving a threshold by one timestamp can perturb the value of an
+// analog arm, but it cannot perturb a constant level. Follow only the
+// value paths of selects. The nonfinite fallback in Expression::checked
+// cannot be selected on a valid trajectory.
+bool BehaviorLaw::piecewise_constant() const {
+    vector<bool> varies(graph.size());
+    auto moving = [&](int i) { return i >= 0 && varies[i]; };
+    for (int i=0; i<=root; ++i) {
+        const auto& n = graph.node(i);
+        if (n.stage < Stage::Time) continue;
+        switch (n.op) {
+        case IrOp::Var: case IrOp::Time: varies[i] = true; break;
+        case IrOp::CmpLt: case IrOp::CmpLe: case IrOp::CmpGt: case IrOp::CmpGe: break;
+        case IrOp::Select: {
+            const auto& test = graph.node(n.a);
+            double bound;
+            bool check = test.op == IrOp::CmpLt && graph.is_const(test.b,&bound) && bound == infinity;
+            varies[i] = moving(n.b) || (!check && moving(n.c));
+            break;
+        }
+        default: varies[i] = moving(n.a) || moving(n.b) || moving(n.c); break;
+        }
+    }
+    return !varies[root];
+}
+
 // The guard and compiled stamp use the same parsed graph and parameter
 // slots. Only the selected side of each comparison is fixed during a
 // trial. Its arguments still follow the solved electrical trajectory.
-double BehaviorLaw::sample(const PhysicsDeviceData& data, const Vec& x, const Vec* dx,
-                         double t, Vec& v, Vec& distances) const {
+static void evaluate_law(const PhysicsGraph& graph, const PhysicsDeviceData& data,
+                         const Vec& x, const Vec* dx, double t, Vec& v) {
     v.resize(graph.size());
     auto read = [&](int j) { return j < 0 ? 0. : v[j]; };
     int i = 0;
@@ -41,6 +67,33 @@ double BehaviorLaw::sample(const PhysicsDeviceData& data, const Vec& x, const Ve
         }
         ++i;
     }
+}
+
+BehaviorSlope::BehaviorSlope(const Device& d) {
+    const auto& law = *d.physics->model->build.target<BehaviorLaw>();
+    graph = law.graph;
+    // Differentiate each V(p,n) once on the primal graph. Forward
+    // Select discards invalid derivatives of the inactive IF arm.
+    // Import only the resulting column to avoid mixed derivatives.
+    clock = d.physics->reads_time ? graph.diff_forward_time()[law.root] : graph.constant(0.).id();
+    PhysicsGraph::Specialization spec;
+    spec.hoist_recip = false;
+    for (int i=2; i<law.branch; i+=2) {
+        auto primal = law.graph;
+        auto column = primal.diff_forward_var(i)[law.root];
+        auto gain = primal.specialize_into(graph,spec,{column})[0];
+        partial.push_back(gain);
+        partial.push_back((-Expr(&graph,gain)).id());
+    }
+}
+
+void BehaviorSlope::evaluate(const Device& d, const Vec& x, double t) {
+    evaluate_law(graph,*d.physics,x,nullptr,t,value);
+}
+
+double BehaviorLaw::sample(const PhysicsDeviceData& data, const Vec& x, const Vec* dx,
+                         double t, Vec& v, Vec& distances) const {
+    evaluate_law(graph,data,x,dx,t,v);
     distances.clear();
     for (const auto& g : boundaries) distances.push_back(v[g.positive] - v[g.negative]);
     return v[root];

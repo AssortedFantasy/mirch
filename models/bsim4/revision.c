@@ -94,39 +94,54 @@ static int setup(MirchBsim4 *d, int pmos, double w, double l,
 // Integrate C(v)=C0*(1-v/phi)^(-m) from zero, preserving relative
 // precision as a junction approaches equilibrium. The direct difference
 // of two powers near one can lose the entire charge at femtovolt biases.
-static double depletion(double v, double c0, double phi, double m) {
-    if (c0 <= 0 || v == 0) return 0;
-    return -phi * c0 * expm1((1-m)*log1p(-v/phi)) / (1-m);
+struct Junction { double q, c; };
+
+static void depletion(struct Junction *j, double v, double c0, double phi, double m) {
+    if (v >= 0) {
+        // The forward continuation uses the tangent to C at zero.
+        double dc = c0 * m * v / phi;
+        j->q += v * (c0 + 0.5 * dc);
+        j->c += c0 + dc;
+    } else if (c0 > 0) {
+        // Only the reverse branch omits negative sidewalls in 4.5.
+        double a = log1p(-v/phi);
+        j->q -= phi * c0 * expm1((1-m)*a) / (1-m);
+        j->c += c0 * exp(-m*a);
+    }
 }
 
 static void junction(Unit *u, MirchBsim4Eval *e, int drain, double scale) {
     const B(model) *m = &u->model;
-    const B(instance) *x = &u->instance;
+    B(instance) *x = &u->instance;
     int body = drain ? x->B(dbNode) : x->B(sbNode);
     int contact = drain ? x->B(dNodePrime) : x->B(sNodePrime);
     double q = u->state[drain ? x->B(qbd) : x->B(qbs)];
-    // Measure the junction drop directly, without a common-mode bias.
+    // Vdbd = Vdbs - Vds and its reverse-channel counterpart can
+    // lose either sign of the drop. Use the direct voltage for both
+    // the isolated charge and the derivative read by acLoad.
     double v = m->B(type) * (u->d.v[body] - u->d.v[contact]);
-    if (v <= 0 && v > -1e-3 && isfinite(q)) {
+    if (fabs(v) < 1e-3 && isfinite(q)) {
         double gate = x->pParam->B(weffCJ) * x->B(nf);
-        double accurate;
+        struct Junction j = {0};
         if (drain) {
-            accurate = depletion(v, m->B(DunitAreaTempJctCap) * x->B(Adeff),
-                                 m->B(PhiBD), m->B(DbulkJctBotGradingCoeff))
-                     + depletion(v, m->B(DunitLengthSidewallTempJctCap) * x->B(Pdeff),
-                                 m->B(PhiBSWD), m->B(DbulkJctSideGradingCoeff))
-                     + depletion(v, m->B(DunitLengthGateSidewallTempJctCap) * gate,
-                                 m->B(PhiBSWGD), m->B(DbulkJctGateSideGradingCoeff));
+            depletion(&j, v, m->B(DunitAreaTempJctCap) * x->B(Adeff),
+                      m->B(PhiBD), m->B(DbulkJctBotGradingCoeff));
+            depletion(&j, v, m->B(DunitLengthSidewallTempJctCap) * x->B(Pdeff),
+                      m->B(PhiBSWD), m->B(DbulkJctSideGradingCoeff));
+            depletion(&j, v, m->B(DunitLengthGateSidewallTempJctCap) * gate,
+                      m->B(PhiBSWGD), m->B(DbulkJctGateSideGradingCoeff));
         } else {
-            accurate = depletion(v, m->B(SunitAreaTempJctCap) * x->B(Aseff),
-                                 m->B(PhiBS), m->B(SbulkJctBotGradingCoeff))
-                     + depletion(v, m->B(SunitLengthSidewallTempJctCap) * x->B(Pseff),
-                                 m->B(PhiBSWS), m->B(SbulkJctSideGradingCoeff))
-                     + depletion(v, m->B(SunitLengthGateSidewallTempJctCap) * gate,
-                                 m->B(PhiBSWGS), m->B(SbulkJctGateSideGradingCoeff));
+            depletion(&j, v, m->B(SunitAreaTempJctCap) * x->B(Aseff),
+                      m->B(PhiBS), m->B(SbulkJctBotGradingCoeff));
+            depletion(&j, v, m->B(SunitLengthSidewallTempJctCap) * x->B(Pseff),
+                      m->B(PhiBSWS), m->B(SbulkJctSideGradingCoeff));
+            depletion(&j, v, m->B(SunitLengthGateSidewallTempJctCap) * gate,
+                      m->B(PhiBSWGS), m->B(SbulkJctGateSideGradingCoeff));
         }
-        e->q[contact-1] += scale * (q - accurate);
-        q = accurate;
+        if (drain) x->B(capbd) = j.c;
+        else x->B(capbs) = j.c;
+        e->q[contact-1] += scale * (q - j.q);
+        q = j.q;
     }
     e->q[body-1] = scale * q;
 }
@@ -136,19 +151,16 @@ static int load(MirchBsim4 *d, MirchBsim4Eval *e, MirchBsim4Point *point) {
     // The sign of the previous Vds selects a different subtraction order.
     memset(u->state, 0, sizeof u->state);
     // ngspice 47 forms Vgd = Vgs - Vds, limits Vgs, then reconstructs
-    // Vds = Vgs - Vgd. Mirch's gate limiter is the identity. If the
-    // subtraction erased Vds, restore the original terminal difference
-    // through our own limiter. Losing its sign selects the wrong dQ/dV
-    // even when both voltages round to the same sampled charge.
+    // Vds = Vgs - Vgd. Mirch's gate limiter is the identity. Preserve
+    // the original drop even when this subtraction only loses some
+    // of its bits. Losing its sign also selects the wrong dQ/dV.
     const B(instance) *dev = &u->instance;
     const double source = d->v[dev->B(sNodePrime)];
     const double vds = u->model.B(type) * (d->v[dev->B(dNodePrime)] - source);
-    const double vgs = u->model.B(type) * (d->v[dev->B(gNodePrime)] - source);
-    const int erased = vds != 0 && vgs - vds == vgs;
-    if (erased) mirch_bsim4_erased_vds = vds;
+    mirch_bsim4_direct_vds = vds;
     int status = B(load)(d->model, &d->circuit);
-    if (erased) mirch_bsim4_erased_vds = 0;
-    if (status || (erased && u->state[dev->B(vds)] != vds)) return 1;
+    mirch_bsim4_direct_vds = 0;
+    if (status || u->state[dev->B(vds)] != vds) return 1;
 #if MIRCH_BSIM_REV == 6
     // 4.6 alone omits charge during a DC sweep. Its small-signal
     // initialization reads the just-computed bias state and stores Q

@@ -29,11 +29,15 @@ constexpr int direct_limit = 128;
 constexpr size_t tape_limit = 8000000;
 
 void validate(const Circuit& c, const Shooting& p) {
-    require(c.opt.analysis == Analysis::Tran && !c.prebias && !c.opt.projected() && c.cascades.empty(),
-            "Use a transient experiment with SDIRK2, without prebias or cascades.");
+    require(c.opt.analysis == Analysis::Tran && !c.opt.projected() && c.cascades.empty(),
+            "Use a transient experiment with SDIRK2, without cascades.");
     require(c.size()>0 && size_t(c.size())<=tape_limit/128,
             "A shooting orbit must fit the storage budget of eight million unknown-step pairs.");
     require(p.warmup >= 0 && p.warmup <= c.opt.stop, "Warmup must fit inside the transient window.");
+    if (c.prebias)
+        require(p.warmup > c.prebias.current_ramp,
+                c.prebias.release_at_zero ? ".ic needs positive --warmup." :
+                "Set --warmup past the prebias current ramp.");
     if (p.phase >= 0)
         require(p.period == 0 && p.warmup > 0 && p.phase < c.nodes,
                 "An oscillator needs a phase node and positive warmup.");
@@ -78,12 +82,12 @@ void validate(const Circuit& c, const Shooting& p) {
 }
 
 // Start with the requested transient, including startup ICs and kicks.
-// Two rising crossings after the final PWL knot seed an unknown period.
+// Use only crossings after both the clamp release and the final PWL knot.
 Vec seed(Circuit& c, const Shooting& p, Orbit& o) {
     o.period = p.period;
     if (!p.warmup) return c.opt.given ? initial(c,o.stats) : transient_bias(c,o.stats);
     c.opt.stop = p.warmup;
-    double after = 0;
+    double after = c.prebias.current_ramp;
     for (const auto& d : c.devices) if (d.source.wave == Wave::PWL) {
         const auto& a = d.source.args;
         after = std::max(after,a[a.size()-2]);
@@ -104,6 +108,7 @@ Vec seed(Circuit& c, const Shooting& p, Orbit& o) {
         prev = t;
         start = x;
     },o.stats);
+    c.prebias = {}; // The orbit and its derivatives start on the released circuit.
     // Continue each drive on the local orbit clock. Reducing turns and
     // degrees separately preserves a small offset beside a large phase.
     for (auto& d : c.devices) {
@@ -118,7 +123,10 @@ Vec seed(Circuit& c, const Shooting& p, Orbit& o) {
             a[5] = std::remainder(a[5],360.) + 360*std::remainder(age*a[2],1.L);
         }
     }
-    require(o.period>0, "Need two rising crossings after startup. Increase --warmup or check the phase level.");
+    require(o.period>0, c.nodeset.empty() ?
+            "Need two rising crossings after startup. Increase --warmup or check the phase level." :
+            "Need two rising crossings after startup. A .nodeset only guides DC. "
+            "Try a PWL startup kick or increase --warmup.");
     return p.phase >= 0 ? crossing : start;
 }
 
@@ -306,12 +314,25 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
     dx.resize(m);
     Vec scale(m);
     o.residual = 0;
+    bool motion = false;
     for (int i=0; i<n; ++i) {
         double gap = o.steps.back().end[i]-o.start[i];
         scale[i] = sdirk::tolerance(c,i,std::max(std::abs(o.max[i]),std::abs(o.min[i])));
         o.residual = std::max(o.residual,std::max(std::abs(dx[i]),std::abs(gap))/scale[i]);
+        motion |= o.max[i]-o.min[i] > scale[i];
     }
     if (p.phase>=0) {
+        // A DC solution closes for any period, leaving the period column
+        // singular. Before tangent replay reject a roundoff-scale phase
+        // only when every state (including unrounded drift) is unresolved.
+        // A growing trial need not satisfy the final two-sided swing test.
+        if (!motion && o.residual<=1) {
+            double roundoff = 64*std::numeric_limits<double>::epsilon() *
+                              (std::abs(p.level)+c.opt.atol/c.opt.rtol);
+            require(o.max[p.phase]-o.min[p.phase] > roundoff,
+                    "Oscillator phase at " + c.names[p.phase] + " collapsed to roundoff on trial " +
+                    std::to_string(o.iterations) + ". Check the phase level or try a PWL startup kick.");
+        }
         dx[n] = p.level-o.start[p.phase];
         scale[n] = c.opt.rtol;
     }

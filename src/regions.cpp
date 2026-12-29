@@ -65,6 +65,7 @@ void accumulate(RunStats& total, const Stats& s, int width) {
     total.rejected += s.rejected;
     total.newton += s.newton;
     total.dc_shunts += s.dc_shunts;
+    total.dc_stack_update = std::max(total.dc_stack_update,s.dc_stack_update);
     total.dc_supply_steps += s.dc_supply_steps;
     total.dc_relaxations += s.dc_relaxations;
     total.solves += s.solves;

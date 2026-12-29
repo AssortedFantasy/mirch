@@ -11,7 +11,7 @@ def solve(deck, *edits, error=None):
     row = json.loads(p.stdout)
     if error:
         assert p.returncode and row["error"]["code"] == error, row
-        return
+        return row["error"]["message"]
     assert not p.returncode and row["status"] == "ok", row
     return {k: v["value"] for k, v in row["results"].items()}
 
@@ -239,3 +239,83 @@ Bglitch z 0 v={v(a)-v(b)}
 .measure glitch v(z) max
 .measure on v(b) rise=1 level=2.5
 """), glitch=0, on=.5e-6)
+
+# C*dV/dt reaches 2 mA at both zero crossings. The resistor draws
+# nothing there and its integral over the complete rising edge is zero.
+# A finite-difference stage current previously exhausted time resolution.
+loaded = """Vin in 0 pulse(-1 1 0 10n 10n 1u 2u)
+B1 out 0 V={tanh(10*V(in))}
+R1 out 0 1k
+C1 out 0 1p
+.tran to=2u maxstep=20n
+"""
+for method in ("auto", "bdf", "trap"):
+    result = solve(loaded + """.measure peak v(out) max
+.measure rising i(B1) at=5n
+.measure falling i(B1) at=1015n
+.measure cap i(C1) at=5n
+.measure charge i(B1) integral to=10n
+""", f"tran.method={method}")
+    for key, value in dict(peak=math.tanh(10), rising=-.002, falling=.002, cap=.002,
+                           charge=-2e-12*math.tanh(10)).items():
+        assert math.isclose(result[key], value, rel_tol=2e-5), (method, key, result)
+
+# A continuous predicate changes slope. An event probe can be one
+# tick past equality, so re-evaluating the condition would smear the
+# post-event current over the incoming segment of the capacitor trace.
+clipped = loaded.replace("tanh(10*V(in))", "if(v(in)>0,v(in),0)")
+check(solve(clipped + """.measure before i(C1) at=2n
+.measure arrive i(B1) at=5n
+.measure after i(C1) at=6n
+.measure total i(B1) at=6n
+.measure corner i(B1) at=10n
+.measure flat i(B1) at=15n
+"""), before=0, arrive=0, after=.0002, total=-.0004, corner=-.0012, flat=-.001)
+for law in ("if(v(in)>0,1,-1)", "v(in)>0 ? 1 : -1"):
+    msg = solve(loaded.replace("tanh(10*V(in))", law), error="E_SWITCH")
+    assert "B1" in msg and "impulse" in msg and "series resistance" in msg, msg
+
+# The input is a solved RC state, with x' = exp(-t/1us) V/us.
+# Deliberately declare the driven cap first, reversed against a rail.
+# The explicit clock term adds 3 V/us even at the given-state start.
+clock = """Vref ref 0 3
+C2 ref out 1n ic=0
+Bout out ref V={2*v(x)+3*time*1e6}
+Vin i 0 1
+R1 i x 2k
+C1 x 0 500p ic=0
+.tran to=2u init=given
+.measure start i(Bout) at=0
+.measure cap i(C2) at=0
+.measure later i(Bout) at=1u
+"""
+v = solve(clock)
+check(v, start=-.005, cap=-.005)
+assert math.isclose(v["later"], -.001*(3+2/math.e), rel_tol=1e-5), v
+solve(clock.replace("1n ic=0", "1n ic=1"), error="E_IC")
+
+# A capacitor cannot resolve the current split between two ideal drives.
+solve("""V1 a 0 1
+B1 a 0 V={1}
+C1 a 0 1n ic=1
+.tran to=1u init=given
+.measure val v(a) at=1u
+""", error="E_SINGULAR")
+
+# An inactive IF arm may have an undefined local derivative.
+check(solve("""Vin in 0 pwl(0 1 1n 2)
+B1 out 0 V={if(v(in)>0,v(in),v(in)*ln(-1))}
+C1 out 0 1p
+.tran to=1n
+.measure active i(B1) at=1n
+"""), active=-.001)
+
+# A constant level cannot depend on rounding the event time. Even a
+# sub-picovolt jump would transfer nonzero charge instantaneously.
+for condition in ("time>1u", "v(in)>.5"):
+    solve(f"""Vin in 0 pwl(0 0 2u 1)
+B1 out 0 V={{if({condition},1e-13,0)}}
+C1 out 0 1
+.tran to=2u
+.measure charge i(C1) integral
+""", error="E_SWITCH")

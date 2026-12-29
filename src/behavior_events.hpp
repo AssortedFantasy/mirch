@@ -21,10 +21,24 @@ struct BehaviorLaw {
     vector<Boundary> boundaries;
     ExprId root;
     int branch;
+    bool dynamic_condition = false; // Includes truth tests without a comparison.
 
     void operator()(PhysicsBuilder&) const;
+    bool piecewise_constant() const;
     double sample(const PhysicsDeviceData&, const Vec&, const Vec* increment,
                 double t, Vec& scratch, Vec& distances) const;
+};
+
+// Partial derivatives of one behavioral voltage law. The time partial
+// holds every input fixed. Voltage controls use the same local pin order
+// as the device stamp, including repeated nodes on different ports.
+struct BehaviorSlope {
+    PhysicsGraph graph;
+    vector<ExprId> partial;
+    ExprId clock;
+    Vec value;
+    explicit BehaviorSlope(const Device&);
+    void evaluate(const Device&, const Vec&, double t);
 };
 
 class BehaviorEvents {

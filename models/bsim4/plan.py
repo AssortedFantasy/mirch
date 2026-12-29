@@ -68,7 +68,7 @@ def check(engine, deck):
     # On Linux one allowed CPU forces serial setup and evaluation on the
     # independent fresh solves. Check both sides of every worker threshold
     # with the caller's allowed CPUs and a narrow two-CPU mask.
-    for count in (None, 15, 16, 511, 512):
+    for count in (None, 15, 16, 1023, 1024):
         deck.write_text(chain() if count is None else tier(count))
         expected = []
         for edit in edits:
@@ -76,8 +76,12 @@ def check(engine, deck):
                                             text=True, timeout=15, preexec_fn=restrict(1))
             expected.append(physical(fresh))
         for pin in (None, restrict(2)) if hasattr(os, "sched_getaffinity") else (None,):
+            # Ask for three lanes on two CPUs. The explicit setting
+            # bypasses the small-plan probe but still respects affinity.
+            env = dict(os.environ, MIRCH_THREADS="3") if pin else None
             output = subprocess.check_output([engine, "--generic", "--batch", "--reuse"],
-                                             text=True, input=commands, timeout=30, preexec_fn=pin)
+                                             text=True, input=commands, timeout=30, preexec_fn=pin,
+                                             env=env)
             for edit, want, line in zip(edits, expected, output.splitlines(), strict=True):
                 actual = physical(line)
                 if actual != want:

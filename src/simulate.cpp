@@ -79,7 +79,7 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
         throw Error("E_RACE", "Device currents require a measured trajectory. Run --race separately.");
     if ((c.prebias || !c.nodeset.empty()) && !flags.races.empty())
         throw Error("E_RACE", "Prebias and .nodeset require the general transient solver.");
-    // The compact trajectory and line solvers know the built-in device
+    // The compact trajectory solvers know the built-in device
     // layouts and static storage coefficients only.
     bool general = std::any_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
         return d.physics || driven_storage(d);
@@ -111,11 +111,10 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
         return meter.finish();
     }
 
-    // Bias and AC use ordinary branch equations for a T card. Only
-    // transient propagation needs a history of delayed device responses.
-    if (general && delayed)
-        throw Error("E_ANALYSIS", "Compiled device laws and moving storage do not support line transients.");
-    if (delayed && !generic && flags.trace.empty() && !c.queries.empty()) {
+    // An all-node trace needs the actual returning wave even when
+    // none of the requested measurements depend on its source port.
+    if (delayed && general && !flags.trace.empty()) generic = true;
+    if (delayed && !general && !generic && flags.trace.empty() && !c.queries.empty()) {
         Results out;
         if (line_periodic(c,out,stats)) return out;
     }

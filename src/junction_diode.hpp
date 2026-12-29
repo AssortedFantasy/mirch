@@ -1,6 +1,6 @@
 #pragma once
 
-#include "device.hpp"
+#include "diode.hpp"
 #include "physics_models.hpp"
 
 namespace mirch {
@@ -14,6 +14,8 @@ inline bool junction_diode(const Device& d) {
 void bind_junction(Model&, const vector<std::pair<string,double>>& fields);
 bool valid_junction(const Vec& params, double kelvin);
 void validate_junction(const Device&, const Vec& params, double kelvin);
+DiodeData<double> junction_forward(const Device&, double kelvin);
+double junction_transit(const Device&, double kelvin);
 double junction_resistance(const Device&, double kelvin);
 bool junction_breakdown(const Device&);
 bool junction_storage(const Device&);

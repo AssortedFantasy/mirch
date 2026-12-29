@@ -384,8 +384,8 @@ the DC equations. Verify which state actually settled at time zero.
 
 To select [projected charge BDF](../tests/bdf/README.md), write
 `step = tran(stop=5us, start=dc, method=bdf)` or pass `step.method=bdf`.
-The default `method=auto` considers BDF on driven CMOS networks
-after structural shortcuts. Use `method=trap` for trapezoidal integration.
+After structural shortcuts, `method=auto` considers BDF on eligible
+driven CMOS, power and analog networks with capacitive storage. Use `method=trap` for trapezoidal integration.
 Pin `method=sdirk2` to use the same
 integrator as ordinary transient sensitivity. See [selection](native.md).
 

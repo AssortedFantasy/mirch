@@ -129,7 +129,7 @@ static void prepare_bsim_impl(Circuit& c, BsimWorkspace* workspace, bool noise) 
     if (n == 0) return;
     const unsigned lanes = BsimTeam::width(c,n);
     size_t ordinal = 0;
-    auto lane = [&](size_t index) { return index * lanes / n; };
+    auto lane = [&](size_t index) { return BsimTeam::lane(index,n,lanes); };
     // One setup per geometry, card, instance data, temperature and lane.
     using ModelKey = std::tuple<int, const Parameters*, Bits, Bits>;
     using Key = std::tuple<const Parameters*, BsimWorkspace::Scalars, BsimWorkspace::Instance>;
@@ -214,6 +214,26 @@ void prepare_bsim(Circuit& c, BsimWorkspace* workspace) {
 [[noreturn]] static void load_error(const Device& d) {
     throw Error("E_DEVICE", d.origin + " " + d.name +
                 " BSIM4 evaluation failed. Check terminal biases.");
+}
+
+// The current through a series resistance cancels when its KCL rows
+// are summed. Include each internal charge once at its external port,
+// including both gate sections and all three body junction nodes.
+std::array<int,4> bsim_intrinsic_pins(const Device& d, vector<std::pair<int,int>>* contacts) {
+    auto inner = d.pin;
+    for (int j = 0; j < d.bsim_count; ++j) {
+        std::string_view suffix = mirch_bsim4_suffix(d.bsim.get(), j+4);
+        int pin;
+        if (suffix == "drain") pin = 0;
+        else if (suffix == "source") pin = 2;
+        else if (suffix == "gate" || suffix == "midgate") pin = 1;
+        else if (suffix == "body" || suffix == "dbody" || suffix == "sbody") pin = 3;
+        else continue;
+        if (suffix != "midgate" && suffix != "dbody" && suffix != "sbody")
+            inner[pin] = d.bsim_start+j;
+        if (contacts && d.pin[pin] >= 0) contacts->emplace_back(d.pin[pin], d.bsim_start+j);
+    }
+    return inner;
 }
 
 void bind_bsim(std::shared_ptr<BsimTeam>& team, const Device& d,
@@ -501,7 +521,7 @@ void stamp_bsim(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents, c
                 current += e->g[j][k] * dv;
             }
         }
-        s.f[r] += current;
+        s.terminal_current(r,current);
         if (currents) (*currents)[r] += std::abs(current);
         s.q[r] += e->q[j];
         for (unsigned bits = e->columns[j]; bits; bits &= bits - 1) {

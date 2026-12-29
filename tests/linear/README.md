@@ -280,3 +280,123 @@ voltage, about 1.233e-151 V. This extreme resistance isolates an
 arithmetic failure. The baseline reported unit backward error in row 2.
 The test checks the small voltage relatively and reverses the drive
 with the same factors. Run `python3 tools/test.py -j2 unit/linear`.
+
+## A large row can erase a small contrast
+
+The transconductance example in `scaled_pivots` has the equations
+
+```
+2x + S(y + z) = 4
+ x + y - z    = 1
+ x + y + z    = 1 + u
+```
+
+Here u = 2⁻⁵². Subtraction gives z = u/2 and y + z = (2 − 2u)/(S − 2).
+With S = 10¹⁶ the second and third rows become nearly identical after
+the first pivot on 2. At `23a2f1d` the dense and padded sparse tests
+fail with `E_SINGULAR`. The expected y and z are about 8.898 × 10⁻¹⁷
+and 1.110 × 10⁻¹⁶ V for coefficients in S and drives in A.
+
+After an unresolved pivot, if the row maxima span at least 24 binary
+exponents, retry with each pivot candidate weighted by the inverse
+power of two of its original row maximum. This implements scaled
+partial pivoting without changing the matrix or right side. Column
+scaling would multiply every candidate in a column by the same factor.
+The weights are bounded to limit multiplier growth. Keep the cancellation
+guard and original componentwise test. Cap extra sparse fill and preserve
+the original diagnostic on a failed retry. The saved row order can be
+reused, subject to the usual unscaled pivot checks. The algorithm cannot
+recover information already lost in the input or assembly.
+
+Run `python3 tools/test.py -j2 unit/linear`. The test checks both tiny
+voltages relatively, repeats the solve, edits S to 10¹⁸ and makes the last
+two equations identical with a consistent zero drive. That case must still
+fail before testing the residual.
+
+## When changing the column order is not enough
+
+The 17-row version of `remote_scale` adds four stored zeros to each of
+columns 3 and 4. There is no partition to undo. With pivot retries alone, normal
+and selective refinement lose the response at the far end of the divider.
+Its expected voltage is 18/34 × 0.3 × 10⁻¹⁵⁰ × 49 × 20 / 4292 V,
+about 3.6264 × 10⁻¹⁵² V. Replay with the same command as above.
+
+On exhausted sparse refinement, try one final pivot order. Use the same
+bounded binary weights as in the scaled-pivot retry, this time normalizing
+by the measured row scales `|A||x| + |b|`. A homogeneous row with zero
+scale gets maximum priority. Retry within a fill budget and check every
+original equation. A poor initial solution can mislead this heuristic.
+
+The motivating slow-corner ten-transistor stack drives a gate with
+a correction near 10⁻¹⁴ V while the remote terminal needs about 10⁻⁸⁵ V.
+The first failed BDF solve had componentwise backward error 2.64 × 10⁻⁶
+despite a residual below 10⁻⁷⁹ A on the top node. The first weighted
+retry reduced the error to 1.47 × 10⁻¹⁶. This is evidence about the
+linear solve only. A small backward error cannot establish the stack's
+initial bias or the integrator's time accuracy.
+
+## Which contact equation measures a tiny current?
+
+In `contact_current` the current through 1 kΩ, two 1 mΩ contacts
+and 1 TΩ in series at 0.7 V is about 0.7 pA. Each contact drops
+about 7 × 10⁻¹⁶ V. The high conductance side determines its current
+by a subtraction that loses precision. The weak side still determines
+the current accurately. Enforcing their shared terminal's KCL by
+adjusting the wrong drop would spoil the weak side's equation.
+
+For matrices large and connected enough for partitioning, a new
+diagonal produced by elimination can now take the pivot if it passes
+the usual replay guards. At a row with residual rᵢ, consider changing
+one unknown by rᵢ/aᵢⱼ. Choose the candidate that disturbs its other
+rows least relative to their own backward-error denominators. Skip
+columns with more than 16 entries and changes over 0.1% of the
+unknown. Trial residual updates only guide the next choice. Recompute
+all original rows in extended precision before accepting any change.
+The 8 × 10⁻¹³ target for this pass leaves room below 10⁻¹² and
+does not replace the 10⁻¹⁰ acceptance limit. On static matrices
+a stalled pass can try one full correction. A less accurate result
+is discarded. Run `python3 tools/test.py -j2 unit/linear` to verify
+both signed drops at three biases with one solve per right side.
+
+### Optional ASAP7 adder replay
+
+[adders.py](adders.py) synthesizes three ripple chains from the majority
+and parity functions. The 28t_out
+and 28t_rail mirror cells place the parallel transistor group next to
+the output or the supply, respectively. The alt_rail chain alternates
+carry polarity and compensates with operand and sum inverters. All
+devices use RVT models, 21 nm gates and three fins.
+
+Prepare the [ASAP7 corner library and OSDI module](../../docs/pdk.md)
+with `pdk init asap7 out/fins --all-corners --build-module --fetch`.
+With an OSDI-enabled Mirch executable, run
+
+```sh
+python3 tests/linear/adders.py --mirch out/mirch --process out/fins >out/adders.jsonl
+jq -s '{cases: length, solves: map(.solves)|add, newton: map(.newton)|add, eta: map(.eta)|max}' out/adders.jsonl
+```
+
+The generator sends each deck to Mirch over stdin. At the typical
+corner the inputs alternate 1 and 0 on A, with B its complement and
+carry-in high. Each 8-bit and 16-bit chain uses a 0.7 V rail, a series
+0 V current probe and 100, 10 or 1 µΩ resistance. The script checks
+every sum bit and the carry against their expected rails within 70 mV,
+and reports the measured backward error and solve counts for each case.
+Use the same command with an earlier executable to compare revisions.
+All 18 sums should be zero with carry high. The largest sum voltage was
+0.516 µV and the smallest carry voltage 0.69999919 V (rounded outwards).
+
+| Linear solver | Solves | Newton iterations | Worst componentwise error |
+|---|---:|---:|---:|
+| 23a2f1d | 7,631 | 4,197 | 9.875 × 10⁻¹¹ |
+| Local corrections and pivot retries | 4,263 | 4,191 | 8.000 × 10⁻¹³ |
+| Including the DC contact and bias changes | 4,245 | 4,180 | 8.000 × 10⁻¹³ |
+
+Individual solve counts reached 1.138 per Newton iteration. In six
+alternating CLI runs the 16-bit 28t_out 100 µΩ median went from
+288 to 276 ms. An 8-bit alt_rail 50 ps BDF transient went from
+380 to 384 ms even though solves fell from 2,131 to 1,994. BDF
+also solves for a projected defect on each attempted step. Its worst
+error still reached 9.97 × 10⁻¹¹. These timings include process launch,
+loading and JSON consumption on a shared machine. No general speedup
+follows from the reduction in solves.

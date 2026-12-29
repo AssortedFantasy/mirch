@@ -89,7 +89,10 @@ bool report_sweep(const Circuit& c, const DCSeries& series, const Stats& stats, 
         if (outer) out << " at each " << outer->name << (outer->kind == Kind::V ? " (V)" : " (A)");
         out << "  /  " << points.size() << " of " << grid.size() << " points"
             << "  /  " << stats.dc_shunts << " temporary shunt attempts"
-            << "  /  " << warm << " warm starts\n" << d.name;
+            << "  /  " << warm << " warm starts\n";
+        if (stats.dc_stack_update)
+            out << "Weak CMG stack bias, last Newton correction up to " << engineering(stats.dc_stack_update,"V") << '\n';
+        out << d.name;
         if (outer) out << '\t' << outer->name;
         out << "\tseed\tmethod";
         for (const auto& q : c.queries) out << '\t' << q.name << " (" << unit(q) << ')';
@@ -126,6 +129,7 @@ bool report_sweep(const Circuit& c, const DCSeries& series, const Stats& stats, 
             if (outer) out << ",\"outer_value\":" << p.outer_value;
             out << ",\"seed\":" << json(p.seed)
                 << ",\"method\":" << json(p.method) << ",\"newton\":" << p.newton;
+            if (p.substeps) out << ",\"dc_substep_attempts\":" << p.substeps;
             if (p.shunts) out << ",\"dc_shunt_attempts\":" << p.shunts;
             if (!p.floating.empty()) {
                 out << ",\"dc_floating\":[";

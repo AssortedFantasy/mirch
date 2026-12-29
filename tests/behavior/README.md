@@ -50,3 +50,30 @@ at 153.978 µs. Probing a continuous knot from its approaching side
 before ordinary timestep reduction gives 3.20237940 V minimum output
 and 2.56032820 A peak current. Refinement gives 3.20237904 V and
 2.56032817 A. Both runs keep the original feedback error checks.
+
+## Capacitive load
+
+Run `python3 tests/behavior/check.py out/mirch`. A 10 ns ramp drives
+`B1 out 0 V={tanh(10*V(in))}` from a −1 V input to +1 V. The load is
+1 kΩ in parallel with 1 pF. At the midpoint the resistor draws zero and
+`dV(out)/dt = 10 × 2 V / 10 ns`, so the source must supply 2 mA.
+By symmetry the resistor draws zero net charge during the rise. The
+source current integral is therefore −2 pC × tanh(10).
+
+At `23a2f1d`, SDIRK2 exhausted time resolution at 4.46748 ns checking
+the stage value of `i(B1)`. With the differentiated voltage constraint,
+the 2 µs transient takes 2,693 accepted steps and 18 rejections at default
+tolerances with `maxstep=20n`. The sampled midpoint is −1.999992 mA and
+the integrated source current is −2.000013 pC. The test checks both
+directions with SDIRK2, BDF and trapezoidal integration. A separate
+floating output, controlled by a solved RC voltage and time, tests the
+initial slope with unequal capacitors and reversed pin order.
+
+A continuous IF can change slope while keeping the capacitor voltage.
+At the event, the departing equation replaces the already imposed voltage
+constraint with its derivative after checking compatibility. For moving
+arms, the normal 1 pV voltage residual floor accommodates events just past
+the threshold. For constant levels even a 0.1 pV step fails. A 2 V jump requires a 2 pC impulse. Mirch refuses it and reports both
+voltages. A genuinely redundant pair of voltage drives still fails the
+rank check. These tests do not establish a method for impulses, arbitrary
+algebraic control voltages or current-controlled derivatives.

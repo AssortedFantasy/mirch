@@ -37,6 +37,24 @@ def check(row, key, expected, budget):
         raise AssertionError(f"{key} got {actual:.17g}, expected {expected:.17g} ± {budget}")
 
 
+# No smaller retry is representable. An undamped first move from zero
+# bias through 1 fA of saturation current overflows the exponential.
+corner_time = 5e-12
+next_tick = math.nextafter(corner_time, math.inf)
+clamp = f"""I1 0 pad pwl(0 0 {corner_time} 0 {next_tick} 1m)
+D1 pad 0 model
+.model model d(is=1f)
+.temp 27
+.tran to=20p
+.measure drop v(pad) at=20p
+.measure before v(pad) at={corner_time}
+"""
+drop = (1.380649e-23/1.602176634e-19)*300.15*math.log1p(1e-3/1e-15)
+for method in ("bdf", "trap"):
+    diode = run(clamp, "tran.method="+method, method=method)
+    check(diode, "before", 0, 1e-10)
+    check(diode, "drop", drop, 1e-10)
+
 rc = """net src, y
 drive = V(src, 0, 1V)
 feed = R(src, y, 1kOhm)
@@ -89,6 +107,41 @@ assert run(corner, "--stage-charge", status="invalid") == "E_OPTION"
 assert run(corner.replace("method=bdf", "method=x"), status="invalid") == "E_OPTION"
 assert run(corner.replace("method=bdf", "method=bdf maxsteps=2"), status="failed") == "E_STEPS"
 run(corner+"\n.measure miss v(out) rise=1 level=2\n", status="incomplete")
+
+# A 100 nH winding carrying +/-1 mA/ns imposes +/-100 mV, even
+# though the current and flux are continuous. The tangent of v^2 at
+# zero misses the whole 10 mV response, and at reversal predicts the
+# wrong sign. No finite right limit exists with an ideal shunt C.
+squared = """Iin 0 a pwl(0 0 1n 0 2n 1m 3n 0 4n 0)
+L1 a 0 100n
+Bcopy b 0 v={v(a)*v(a)}
+Rtest b 0 1k
+.tran to=4n
+.measure before v(a) at=1n
+.measure start v(a) at=1.00000001n
+.measure copy v(b) at=1.00000001n
+.measure reverse v(a) at=2.00000001n
+.measure held v(b) at=2.00000001n
+.measure end v(b) at=3.00000001n
+.measure peak i(L1) at=2n
+"""
+for method in ("bdf", "trap"):
+    edit = "tran.method="+method
+    row = run(squared, edit, method=method)
+    for name, value in (("before", 0), ("start", .1), ("copy", .01),
+                        ("reverse", -.1), ("held", .01), ("end", 0)):
+        check(row, name, value, 1e-10)
+    check(row, "peak", .001, 1e-15)
+    shunt = squared+"Ctest b 0 1p\n"
+    assert run(shunt, edit, status="failed") == "E_STEP"
+    # Change the output to a finite 10 uA step. Voltage is continuous
+    # and the 1 ns pole charges throughout both halves of the ramp.
+    current = shunt.replace("b 0 v={v(a)*v(a)}", "0 b i={1e-3*v(a)*v(a)}")
+    row = run(current, edit, method=method)
+    check(row, "copy", 0, 2e-10)
+    check(row, "held", -.01*math.expm1(-1), 2e-7)
+    check(row, "end", -.01*math.expm1(-2), 2e-7)
+
 
 for name in ("latch", "common"):
     deck = (ROOT / "bench" / "analog" / (name+".cir")).read_text()
@@ -209,3 +262,108 @@ Rl b 0 100
 run(line, method="line-pwl")
 run(line, "tran.method=sdirk2", method="line-sdirk2")
 assert run(line, "tran.method=bdf", status="failed") == "E_OPTION"
+
+
+# A floating high-side gate, short Miller time constants and a slow LC
+# output. Complementing every channel and excitation must negate both
+# delivered charge and volt-seconds, without changing their magnitudes.
+def buck(sign):
+    return f"""Vin in 0 {12*sign}
+Vhi drive sw pulse(0 {10*sign} 0 20n 20n 550n 2u)
+Vlo low 0 pulse(0 {10*sign} 600n 20n 20n 1350n 2u)
+Rhi drive gh 5
+Rlo low gl 5
+Mhi in gh sw sw power w=2m l=1u
+Mlo sw gl 0 0 power w=2m l=1u
+.model power {'nmos' if sign > 0 else 'pmos'} (vto={sign*1.5} kp=.5 cgs=200p cgd=50p)
+L1 sw tap 10u
+Rw tap out .05
+C1 out 0 22u
+Rload out 0 3.3
+.tran to=20u maxstep=50n maxsteps=200000 rtol=1e-4 atol=1e-6
+.measure mean v(out) avg from=18u
+.measure peak i(L1) {'max' if sign > 0 else 'min'}
+.measure v v(out) at=20u
+.measure i i(L1) at=20u
+.measure charge i(L1) integral
+.measure flux v(sw,out) integral
+.measure area v(out) integral
+"""
+
+
+ref = run(buck(1), "tran.method=trap", "tran.rtol=1e-6", "tran.atol=1e-8", method="trap")
+for sign in (1, -1):
+    trial = run(buck(sign))
+    assert trial["stats"]["steps"] < 50000, trial["stats"]
+    observed = {k: q["value"] for k, q in trial["results"].items()}
+    check(trial, "mean", sign*ref["results"]["mean"]["value"], 1e-5)
+    check(trial, "peak", sign*ref["results"]["peak"]["value"], 1e-5)
+    # DC equilibrium has zero winding current and load voltage.
+    check(trial, "charge", 22e-6*observed["v"] + observed["area"]/3.3, 1e-10)
+    check(trial, "flux", 10e-6*observed["i"] + .05*observed["charge"], 1e-10)
+
+# Set omega*RC=1. At 159 MHz each constant junction capacitance
+# gives 1 pF total with negligible leakage (< 1e-21 A). Replacing
+# it by a transconductor halves gain and quarters the time constant.
+for device, tau, gain in (
+    ("D1 x 0 d\n.model d d(is=1e-24 cjo=.5p m=0)", 1e-9, .1),
+    ("Q1 0 x 0 q\n.model q npn(is=1e-24 cje=.5p mje=0)", 1e-9, .1),
+    ("B1 x 0 I={1m*v(x)}", .25e-9, .05),
+):
+    deck = f"""Vin in 0 sin(0 .1 {1/(math.tau*tau)})
+R1 in x 1k
+C1 x 0 .5p
+{device}
+.tran to={200*tau}
+.measure early v(x) at={.2*tau}
+.measure late v(x) at={200*tau}
+.measure peak v(x) max from={100*tau}
+"""
+    trial = run(deck)
+    idle = run(deck.replace(deck.splitlines()[0], "Vin in 0 0"), "--generic", method="sdirk2")
+    check(idle, "late", 0, 1e-18)
+    for name, u in (("early", .2), ("late", 200)):
+        check(trial, name, .5*gain*(math.sin(u)-math.cos(u)+math.exp(-u)), 3e-7)
+    check(trial, "peak", gain/math.sqrt(2), 3e-7)
+
+# The gate stays reverse biased. With the clock low the 10 MOhm
+# load discharges 1 nF plus Cgs=2 pF/sqrt(1 + 5 + Vout). Its value
+# moves by less than 0.02% over the measured 28 us. Reverse leakage
+# adds at most 0.3 nV to the drop.
+hold = """Vin in 0 sin(.5 .25 10k)
+Vclk clk 0 pulse(-5 0 0 100n 100n 20u 50u)
+J1 in clk out field
+Ch out 0 1n
+Rl out 0 10Meg
+.model field njf(beta=2m vto=-2 cgd=2p cgs=2p)
+.tran to=200u maxstep=1u
+.measure acquired v(out) at=21u
+.measure held v(out) at=49u
+.measure input i(Vin) integral
+"""
+trial = run(hold)
+acquired = trial["results"]["acquired"]["value"]
+assert .72 < acquired < .75, trial
+tau = 1e7*(1e-9 + 2e-12/math.sqrt(6+acquired))
+check(trial, "held", acquired*math.exp(-28e-6/tau), 2e-8)
+check(trial, "input", run(hold, "tran.method=sdirk2", method="sdirk2")["results"]["input"]["value"], 5e-14)
+
+# A single depletion junction across the gate and drain reproduces
+# tests/transient's bipolar corner. The last pulse ends one binary64
+# tick before stop. The current divides in proportion to Cgd and C1.
+gate = """Vdd r 0 .7
+Vb b 0 pulse(.2 .5 5p 5p 5p 10p 50p)
+Rd r d 1200
+C1 d 0 12f
+J1 d b d test
+.model test njf (is=1e-30 cgd=.5f pb=.75)
+.tran to=25p maxstep=1p
+.measure vc v(d) at=25p
+.measure ib i(Vb) at=25p
+"""
+for deck, method in ((gate, "sdirk2"), (gate.replace(".7\n", "sin(.7 1m 1Meg)\n"), "bdf")):
+    trial = run(deck, method=method)
+    vc = trial["results"]["vc"]["value"]
+    cgd = .5e-15/math.sqrt(1+(vc-.2)/.75)
+    supply = .7 + (.001*math.sin(math.tau*1e6*25e-12) if "sin(" in deck else 0)
+    check(trial, "ib", cgd/(cgd+12e-15)*(supply-vc)/1200, 1e-14)

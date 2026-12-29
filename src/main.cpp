@@ -639,9 +639,12 @@ int main(int argc, char** argv) {
         if (exe.filename() == "mirch") dir /= "models/ng";
         else if (exe.filename() == "solver" && dir.filename() == "bin") dir = dir.parent_path();
         else return;
-        flags.module = load_recorded_module(
-            dir / "bsimcmg.osdi",
-            "e4f510cc290b127e0ee7b8ed2b55106bc74d163cceb729f7854d6ac623b7540b");
+#ifdef MIRCH_CMG_SHA256
+        constexpr auto pin = MIRCH_CMG_SHA256;
+#else
+        constexpr auto pin = "e4f510cc290b127e0ee7b8ed2b55106bc74d163cceb729f7854d6ac623b7540b";
+#endif
+        flags.module = load_recorded_module(dir / "bsimcmg.osdi", pin);
     });
 #endif
     // Both help spellings reach the command's own parser, without
@@ -783,6 +786,8 @@ int main(int argc, char** argv) {
             return 2;
         } else if (!argument(arg)) return 2;
     }
+    try { flags.input.configure_threads(); }
+    catch (const Error& e) { std::cerr << e.code << ' ' << e.what() << '\n'; return 2; }
     if (explicit_text && (flags.explicit_json || flags.recording())) {
         std::cerr << "E_OPTION Choose --text or JSON output. Records require JSON.\n";
         return 2;

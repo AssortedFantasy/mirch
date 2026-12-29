@@ -542,6 +542,24 @@ python3 bench/ihp/build.py "$cache" "$sources/openvaf.tgz" out/psp
 "$solver" --osdi out/psp/psp103.osdi run out/low-voltage/inverter.mi
 ```
 
+If a trusted host's linker or LLVM library produces different bytes, add
+`--local-build` to `pdk init --build-module` and to later `pdk verify` or
+`pdk cells` commands for that project. This works for ASAP7 and SG13G2.
+
+```sh
+out/mirch pdk init asap7 out/local-rvt --build-module --local-build --fetch
+out/mirch pdk verify out/local-rvt --local-build
+out/mirch --osdi out/local-rvt/process.osdi run out/local-rvt/inverter.mi --record
+```
+
+Initialization records the output digest in `process.json`. Local verification
+rebuilds offline from pinned inputs and compares that digest with both
+`process.osdi` and `process.json`. It executes the verified compiler and
+never loads the project module. Retain the same toolchain and inputs,
+including `--sources DIR` if used. A changed toolchain may require a new
+project. Without the switch, verification still requires the release
+module. Passing `--osdi` explicitly always authorizes native code execution.
+
 The [round-trip checks](../tests/pdk/roundtrip.py) generate each corner in
 a new directory, change the load, compare both edges, check the simulation's
 library hash and reject tampered libraries even if the local manifest was

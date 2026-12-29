@@ -178,7 +178,7 @@ void cold_junction() {
     }
 }
 
-void saturation_slope() {
+void saturation_slope(double lsat) {
     Circuit c;
     c.names = {"coil", "i(L1)"};
     c.nodes = 1;
@@ -189,24 +189,40 @@ void saturation_slope() {
     d.branch = 1;
     d.physics = std::make_shared<PhysicsDeviceData>();
     d.physics->model = &sat_inductor_model();
-    d.physics->params = {1., .001, 0., 300.15};
+    d.physics->params = {1., .001, 0., lsat, 300.15};
     prepare_physics(c);
     CompiledPlan plan(c);
     System direct, scalar;
     Vec transpose;
-    // Q = -L0 Is tanh(i/Is). For |i/Is| >= 20 the flux rounds to its
-    // asymptote yet its derivative still determines the entire AC response.
+    // For |i/Is| >= 20 the core flux rounds to its asymptote. Without
+    // an air-core component its slope still sets the entire AC response.
     for (double ratio : {-40., -20., -14., 0., 1., 14., 20., 40.}) {
         Vec x{0., .001*ratio};
-        double expected = -1. / std::pow(std::cosh(ratio), 2);
+        double expected = -lsat - (1-lsat) / std::pow(std::cosh(ratio), 2);
+        double q = -lsat*x[1] - (1-lsat)*.001*std::tanh(ratio);
         stamp(c,x,0,scalar);
+        close("coil flux", scalar.q[1], q);
         close("coil AC dQ/di", derivative(scalar.dq,1,1), expected);
         plan.evaluate_direct(x,0,0,direct);
         int slot = direct.csc->pattern->find_slot(1,1);
+        close("coil CSC flux", direct.q[1], q);
         close("coil CSC dQ/di", direct.csc->dq_val.at(slot), expected);
         plan.evaluate_vjp_x(x,0,{0.,0.},{0.,1.},transpose);
         close("coil adjoint dQ/di", transpose.at(1), expected);
     }
+
+    // A joint range failure, including a change to L0 only, must leave
+    // the previous lane intact. Crossing lsat=0 requires no new topology.
+    auto edit = d.physics->params;
+    edit[3] = .4;
+    assert(plan.update_instance_params(0,edit));
+    edit[0] = .3;
+    assert(!plan.update_instance_params(0,edit));
+    edit[0] = 1.;
+    edit[3] = 1.1;
+    assert(!plan.update_instance_params(0,edit));
+    plan.evaluate_direct({0.,.02},0,0,direct);
+    close("coil after rejected edit", direct.q[1], -.4*.02-.6*.001*std::tanh(20.));
 }
 
 void transistor(Kind kind) {
@@ -316,7 +332,7 @@ int main() {
     diode();
     channel_reversal();
     cold_junction();
-    saturation_slope();
+    for (double lsat : {0., .2, 1.}) saturation_slope(lsat);
     transistor(Kind::NMOS);
     transistor(Kind::PMOS);
 }

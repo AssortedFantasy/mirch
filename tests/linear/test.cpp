@@ -91,6 +91,42 @@ void pivots(int n) {
     fail(solver, stats, a, b, "E_SINGULAR");
 }
 
+void scaled_pivots(int n) {
+    // Raw partial pivoting subtracts S/2 from both remaining rows,
+    // erasing the sign change that determines x2.
+    constexpr double u = 0x1p-52;
+    double scale = 1e16;
+    Entries a{{0,0,2},{0,1,scale},{0,2,scale},{1,0,1},{1,1,1},{1,2,-1},
+              {2,0,1},{2,1,1},{2,2,1}};
+    pad(a,3,n);
+    Linear solver;
+    Stats stats;
+    auto run = [&](bool repeat) {
+        Vec b(n);
+        b[0] = 4;
+        b[1] = 1;
+        b[2] = 1 + u;
+        if (repeat) solver.resolve(b,stats);
+        else solver.solve(a,b,stats);
+        // Subtract rows 1 and 2 to get 2*x2. Subtract twice row 2
+        // from row 0 to get (S-2)*(x1+x2). Check both small terms.
+        double sum = (2 - 2*u)/(scale-2);
+        check(std::abs(b[0]-1) < 1e-14 && std::abs(b[1]/(sum-u/2)-1) < 1e-14 &&
+              std::abs(b[2]/(u/2)-1) < 1e-14 && stats.worst_backward_error < 1e-14,
+              "lost the small difference between two rows");
+    };
+    run(false);
+    auto before = stats.factors;
+    run(true);
+    check(stats.factors == before, "rebuilt scaled pivots for an unchanged matrix");
+    a[1].value = a[2].value = scale = 1e18;
+    run(false);
+    a[5].value = 1;
+    fail(solver,stats,a,Vec(n),"E_SINGULAR");
+    a[5].value = -1;
+    run(false);
+}
+
 void tied_contacts() {
     // A common bus and 16 pairs of coupled loads. Each branch current
     // stamps +1000 at the bus first, then -1000 at its private contact.
@@ -242,19 +278,24 @@ void quiet_block() {
     }
 }
 
-void remote_scale() {
+void remote_scale(int n) {
     // Replace the ideal clamp in quiet_block with a finite resistance.
     // The entire remote ladder now moves. No absolute tolerance can
     // distinguish a wrong zero from the correct 1e-151 V response.
-    constexpr int n = 128;
     constexpr double r = 1e-150;
     Entries a{{0,0,67},{0,1,-18},{1,0,-18},{1,1,34},{0,2,-49},{2,0,-49},
               {2,2,69},{2,3,-20},{3,2,-20},{3,3,68},{0,4,1},{4,0,1},{4,4,-r}};
     pad(a,5,n);
     // A connected structural pattern exercises partitioning without
     // injecting any current into the manufactured five-row circuit.
-    for (int i=5; i<n; ++i)
-        for (int j=1; j<=3; ++j) a.push_back({i,(i+j)%n,0});
+    if (n == 17) {
+        // No partition to undo. Degree order now loses the remote
+        // correction and recovery needs componentwise pivot weights.
+        for (int i=5; i<9; ++i) a.insert(a.end(),{{i,3,0},{i,4,0}});
+    } else {
+        for (int i=5; i<n; ++i)
+            for (int j=1; j<=3; ++j) a.push_back({i,(i+j)%n,0});
+    }
     Linear solver;
     Stats stats;
     Vec b(n);
@@ -278,6 +319,32 @@ void remote_scale() {
     solver.resolve(b,stats);
     verify(-.15);
     check(stats.factors == before,"did not reuse recovered factors");
+}
+
+void contact_current() {
+    // One kOhm and one Tohm connected by two 1 mOhm contacts. The
+    // strong side can lose the entire tiny current in subtraction.
+    // Structural zeros mimic disabled devices and exercise partitioning.
+    constexpr int n = 128;
+    Entries a{{1,1,1e-3},{1,3,-1000},{2,2,1e-12},{2,4,-1000},
+              {3,1,1},{3,0,-1},{3,3,1},{4,2,1},{4,0,-1},{4,4,1},
+              {0,3,1000},{0,4,1000}};
+    for (int i=5; i<12; ++i) a.push_back({0,i,0});
+    for (int i=5; i<n; ++i)
+        for (int j=0; j<4; ++j)
+            a.push_back({i,5+(i-5+j)%(n-5),j == 0 ? 1. : 0.});
+    Linear solver;
+    Stats stats;
+    for (double bias : {.7,.2,-.7}) {
+        Vec b(n);
+        b[1] = bias*1e-3;
+        auto before = stats.solves;
+        solver.solve(a,b,stats);
+        double drop = bias/(1e3+1e12+.002)/1000;
+        check(std::abs(b[3]/drop+1) < 1e-13 && std::abs(b[4]/drop-1) < 1e-13 &&
+              stats.worst_backward_error < 1e-13, "lost a small contact drop");
+        check(stats.solves == before+1, "local contact error triggered a full solve");
+    }
 }
 
 void isolated_scales(int n) {
@@ -709,6 +776,7 @@ void rail(int n) {
 int main() try {
     for (int n : {4, 80}) {
         pivots(n);
+        scaled_pivots(n);
         shunts(n);
         sources(n);
         cancellation(n);
@@ -725,7 +793,9 @@ int main() try {
     tied_contacts();
     broad_factors();
     quiet_block();
-    remote_scale();
+    remote_scale(128);
+    remote_scale(17);
+    contact_current();
     islands();
     rail(50000);
 } catch (const std::exception& e) {

@@ -19,7 +19,8 @@ constexpr auto usage = R"(mirch pss DECK [NAME=VALUE ...] [--warmup TIME] [--pro
 Use the transient experiment's devices, ICs, tolerances and step limits.
 Output JSON gives periodic states in SI. It replaces transient measurements.
 Warm up through all PWL knots and SIN delays. PULSE needs whole warmup periods.
-For a free oscillator capture two rising edges after the last kick.
+With DC clamps, warm up past the .ic release or .prebias current ramp.
+For a free oscillator capture two rising edges after all startup stimuli.
 --wave includes accepted time and probe voltage pairs for the final cycle.
 With --period and --probe, --pac outputs complex gains to HZ + k / T.
 --pnoise folds white sources from HZ + k / T into HZ. Give a device
@@ -43,8 +44,9 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
         << R"(,"cycle_solver":)" << json(o.matrix_free ? "gmres" : "direct")
         << R"(,"krylov_products":)" << o.krylov_products
         << R"(,"krylov_max_relative_residual":)" << o.krylov_residual
-        << R"(,"solves":)" << o.stats.solves << R"(,"orbit_steps":)" << o.steps.size()
-        << R"(},"states":{)";
+        << R"(,"solves":)" << o.stats.solves << R"(,"orbit_steps":)" << o.steps.size();
+    inspect_prebias(c,out,&o.stats);
+    out << R"(},"states":{)";
     for (int i=0; i<c.size(); ++i) {
         if (i) out << ',';
         out << json(c.names[i]) << R"(:{"start":)" << o.start[i] << R"(,"end":)" << o.steps.back().end[i]

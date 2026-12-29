@@ -19,6 +19,8 @@ class NodalLinear {
     Linear factor;
     vector<int> root;
     bool gauge = false;
+    struct DiodeCuts;
+    std::unique_ptr<DiodeCuts> cuts;
     struct Transform;
     std::unique_ptr<Transform> transform;
     bool screen = false;
@@ -26,11 +28,14 @@ class NodalLinear {
 public:
     NodalLinear();
     ~NodalLinear();
-    void prepare(const Circuit&);
-    bool needs_stamps() const { return !root.empty(); }
+    void prepare(const Circuit&, bool diode_cuts = false);
+    bool needs_stamps() const { return cuts || !root.empty(); }
     void solve(const Circuit&, const System&, double alpha, Vec& rhs,
-               Stats&, const Vec& state, double time);
-    void resolve(Vec& rhs, Stats&);
+               Stats&, const Vec& state, double time, bool tangent = false);
+    // Share the same cut equations with the DC rail coordinate transform.
+    const System& cut_equations(const System&, Vec&, const Vec&, const vector<int>&,
+                                const vector<bool>*& replaced);
+    void resolve(Vec& rhs, Stats&, const Vec* iterate = nullptr);
 };
 
 } // namespace mirch

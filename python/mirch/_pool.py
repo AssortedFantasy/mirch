@@ -1,5 +1,6 @@
 """Study-owned Mirch processes. Only pipe I/O runs in background threads."""
 from itertools import takewhile
+import os
 from threading import Lock
 
 from ._worker import Worker, WorkerError, request
@@ -78,11 +79,27 @@ class Pool:
             if "--seed" in args:
                 edits.extend(["--seed", args[args.index("--seed")+1]])
             self.first = request("snapshot", deck, ["--snapshot", *edits])
+        env = None
+        original = None
+        snapshots = _Budget()
+        if count > 1 and "MIRCH_THREADS" not in os.environ:
+            env = dict(os.environ, MIRCH_THREADS="1")
+            if previous == 1:
+                # The first process was started for a solo request. A team
+                # owns lane-private caches from binding onward. Reopen with
+                # the pool limit and check every copy against its snapshot.
+                solo = self.workers[0]
+                original = solo.snapshot(request("snapshot", "-", ["--snapshot"]),
+                                         self.timeout, snapshots)
+                solo.finish(self.timeout)
+                solo.close()
+                self.workers.clear()
+                previous = 0
         for _ in range(previous, count):
             command = self.command
             if not self.record and (count > 1 or "--osdi" in command):
                 command = [*command, "--record-module"]
-            self.workers.append(Worker(command, None))
+            self.workers.append(Worker(command, None, env=env))
 
         if count == 1:
             try:
@@ -91,17 +108,16 @@ class Pool:
                 raise WorkerError(self.workers[0].diagnostic(error)) from error
 
         output = _Budget()
-        snapshots = _Budget()
 
         def exchange(index, worker):
             # Each replica loads precisely the first case, even if its own
             # first edit selects a model section with fewer dependencies.
             snapshot = None
-            if index and index >= previous:
+            if index >= previous and (index or original is not None):
                 snapshot = worker.snapshot(self.first, self.timeout, snapshots)
             rows = worker.ask_many(requests[index::count], self.timeout, record=self.record,
                                    consume=output)
-            if not index and count > previous:
+            if not index and count > previous and original is None:
                 snapshot = worker.snapshot(request("snapshot", "-", ["--snapshot"]),
                                            self.timeout, snapshots)
             if snapshot and not snapshot["inputs"] and any(r["solve"] != "not_run" for r in rows):
@@ -111,7 +127,7 @@ class Pool:
         parts = self._map(count, exchange)
         ordered = [None] * len(requests)
         for index, (snapshot, rows) in enumerate(parts):
-            if index >= previous and snapshot != parts[0][0]:
+            if index >= previous and snapshot != (original or parts[0][0]):
                 raise WorkerError(f"worker {index+1}: solver, module or input changed "
                                   "during a frozen study")
             ordered[index::count] = rows

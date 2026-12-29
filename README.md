@@ -30,6 +30,8 @@ out/mirch run examples/filter.mi --experiment charge dut.c=3nF --json
 
 Already have an ngspice deck? The [migration planner](tools/import_spice/README.md) inspects what transfers without executing embedded control blocks: `out/mirch import examples/import_spice/sensor.cir` ([report a blocker](https://github.com/AssortedFantasy/mirch/issues/new?template=unexpected_result.md)). Run `out/mirch --help mi` or `out/mirch --help native` for standalone syntax examples.
 
+For [parallel sweeps](docs/stream.md#use-several-cpu-cores), use `--threads 1` or `MIRCH_THREADS=1` to keep compact-model evaluation serial in each process. Python studies do this by default when using multiple workers.
+
 ## Examples
 
 1. **[Glitch vs. settled delay](bench/session/which_transition.md)** — Run [width.py](bench/session/width.py) to widen the transistor, catch the 62 ps false pulse, and verify that undo restores the original 71.175 ps delay.

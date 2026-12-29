@@ -29,7 +29,7 @@ std::unique_ptr<DCBalance> DCBalance::make(const Circuit& c, double rmin, double
     // Even a single current drive can be lost between opposing loads.
     bool contrast = rmin < std::sqrt(std::numeric_limits<double>::epsilon()) * rmax;
     if (!contrast && !current_drive) return {};
-    // Only cuts require the entire circuit to use two-terminal flows.
+    // Cuts require every device to contribute its terminal currents.
     // Preserve a small independent drive even on a mixed-model row.
     if (!contrast) return node_sums(c.nodes);
     for (const auto& d : c.devices) {
@@ -38,7 +38,7 @@ std::unique_ptr<DCBalance> DCBalance::make(const Circuit& c, double rmin, double
         case Kind::V: case Kind::I: case Kind::E: case Kind::G:
         case Kind::D: case Kind::F: case Kind::H: break;
         case Kind::NMOS: case Kind::PMOS:
-            if (d.model.level == 1 && !d.physics) break;
+            if (!d.physics && (d.model.level == 1 || d.model.level == 54 || d.model.uses_osdi())) break;
             [[fallthrough]];
         default: return current_drive ? node_sums(c.nodes) : nullptr;
         }
@@ -82,7 +82,11 @@ void DCBalance::finish(System& s) {
 // KCL row by the sum of the group's KCL rows. Assemble T' J T directly
 // from terminal stamps. In the RHS the same operation was done on flows,
 // before any large internal current was added to a small external one.
-void DCBalance::solve(const Entries& df, Vec& dx, Vec& rest, Stats& stats) const {
+void DCBalance::solve(const System& s, Vec& dx, Vec& rest, Stats& stats,
+                      NodalLinear& linear, const Vec& x) const {
+    const vector<bool>* replaced = nullptr;
+    const auto& df = linear.cut_equations(s,dx,x,group,replaced).df;
+    auto sum = [&](int k) { return !replaced || !(*replaced)[k]; };
     Entries matrix;
     matrix.reserve(2*df.size());
     auto root = [&](int i) { return i < int(group.size()) ? group[i] : i; };
@@ -92,9 +96,9 @@ void DCBalance::solve(const Entries& df, Vec& dx, Vec& rest, Stats& stats) const
             if (root(j) != j) matrix.push_back({r,root(j),v});
         };
         row(i);
-        if (root(i) != i) row(root(i));
+        if (root(i) != i && sum(root(i))) row(root(i));
     }
-    for (int k : roots) dx[k] = -external[k];
+    for (int k : roots) if (sum(k)) dx[k] = -external[k];
     factor->solve(matrix,dx,stats);
     rest.assign(group.size(),0);
     for (size_t i=0; i<group.size(); ++i) if (group[i] != int(i)) {

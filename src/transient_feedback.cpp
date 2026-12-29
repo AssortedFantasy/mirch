@@ -173,8 +173,15 @@ void Feedback::locate_controls() {
                           d.kind == Kind::NPN || d.kind == Kind::PNP;
         if (transistor && (same(n,p) || same(n,u))) {
             int gate = d.model.level == 54 || d.model.uses_osdi() ? n : -1;
-            guard(n,p,true,nonlinear_storage(d),gate);
-            guard(n,u,true,nonlinear_storage(d),gate);
+            auto channel = d.pin;
+#ifdef MIRCH_BSIM4
+            // Connectivity and shared-gate history belong to the external
+            // pins. Measure regeneration at the channel itself. A rounded
+            // correction across a series contact can persist as h -> 0.
+            if (d.model.level == 54) channel = bsim_intrinsic_pins(d);
+#endif
+            guard(channel[1],channel[0],true,nonlinear_storage(d),gate);
+            guard(channel[1],channel[2],true,nonlinear_storage(d),gate);
         }
     }
     std::sort(probes.begin(), probes.end());

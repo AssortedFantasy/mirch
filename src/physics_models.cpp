@@ -3,6 +3,7 @@
 #include "diode.hpp"
 #include "physics_models.hpp"
 #include "circuit.hpp"
+#include "coil.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -315,7 +316,8 @@ PhysicsModel make_sat_inductor() {
     m.params = {
         {"l0",   Stage::Instance, 1e-6, true,  false, true},
         {"isat", Stage::Instance, 1e-2, true,  false, true},
-        {"rser", Stage::Instance, 0.0,  false, true,  true}
+        {"rser", Stage::Instance, 0.0,  false, true,  true},
+        {"lsat", Stage::Instance, 0.0,  false, true,  true}
     };
     m.finalize();
 
@@ -325,7 +327,19 @@ PhysicsModel make_sat_inductor() {
         b.add_branch_F(0, 1, i);
         // v_p - v_n - R_ser*i - dPhi(i)/dt = 0  ==>  F = v_p - v_n - R_ser*i, Q = -Phi(i)
         b.add_F(2, (vp - vn) - rser * i);
-        b.add_Q(2, -(l0 * isat) * ir_tanh(i / isat));
+        // L0 is the zero-current slope. The unsaturating part is a
+        // physical inductance in series with the saturating core.
+        Expr lsat = b.param("lsat");
+        // At low bias isolate the small correction to L0*i. Otherwise
+        // the AC derivative with respect to lsat loses 1-sech²(z).
+        using namespace coil_series;
+        Expr z = i / isat, small = ir_abs(z) < limit;
+        Expr u = ir_select(small, z, 0.);
+        Expr t = u*u;
+        Expr loss = t*(c3 + t*(c5 + t*(c7 + t*c9)));
+        Expr low = -l0*i + (l0-lsat)*(i*loss);
+        Expr high = -lsat*i - ((l0-lsat)*isat)*ir_tanh(z);
+        b.add_Q(2, ir_select(small,low,high));
     };
 
     return m;

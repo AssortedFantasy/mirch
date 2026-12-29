@@ -27,13 +27,16 @@ order to two.
   be ≤1. It checks the discretized equations before instantaneous
   current projection. It cannot bound global error.
 - The shared meter and trace receive the state interpolant at 16 subdivisions
-  per accepted step. Only the endpoints are Newton solves. Interpolation
+  per accepted step. A constant initial bias can reuse the DC state as
+  described [below](#compact-latch-hold). Otherwise only the endpoints
+  are Newton solves. Interpolation
   can miss an excursion or introduce overshoot. Adding current probes can
   change the grid because the predictor also checks those currents.
 - Restart at every source corner. The arriving value wins an exact-time
   observation. When the passive slope network is unavailable, extrapolate
   the jump in the linearized equations over decreasing time scales.
-  An unresolved limit or a nonlinear voltage jump fails the solve.
+  A voltage jump or a nonlinear current sensor then needs a
+  [nonlinear corner solve](#mixed-device-corners).
 - For V/E/H integrals, remove the measured constraint and sum KCL over
   one side of its voltage-source tree. Integrate the conduction interpolant
   by three-point Gaussian quadrature and add the signed change in charge.
@@ -44,6 +47,48 @@ order to two.
   transient sensitivities cannot select BDF. The usual device probe and
   initialization restrictions apply. No automatic method substitution.
 
+## Mixed-device corners
+
+For a source slope change `b`, extrapolate the response of
+`(Jf + Jq/h) Δx = h b` as `h` tends to zero. A current-driven winding
+has a finite voltage jump `L Δi′`. Its current stays continuous. A
+nonlinear observer can jump by more than this linearization predicts.
+For example, squaring a signal that changes from 0 to 100 mV gives
+10 mV at a gain of 1/V, even though the initial derivative is zero.
+
+BDF and trapezoidal integration now re-evaluate the device laws at
+the same time, using damped Newton corrections. Rows without storage
+must retain their algebraic balance. In a storage row, changed slopes
+can absorb a static current mismatch. To isolate the part requiring
+another jump, extrapolate the same inverse applied to the static
+residual. Check `Jq Δx = 0` before every move and recheck nonlinear
+charge and its Jacobian after each move. An unresolved limit, a change
+in storage or a changed storage Jacobian still fails the solve. This
+does not model impulses or a general change of storage coordinates.
+
+A current ramp through a winding can move an entire floating BSIM4
+circuit. When all four pins of each transistor share an island connected
+by resistors, capacitors and fixed voltages, its private contacts can
+move with the same island. Sum the differentiated KCL on each island
+to obtain its common voltage jump directly. This also works for
+SDIRK2. With a 100 nH winding and ±1 mA/ns, all three integrators now
+recover ±100 mV and preserve the biased drain current to within 1 pA.
+With only the nonlinear jump correction, all three failed Newton at the first jump. A terminal
+spanning two islands still needs the general projection.
+
+On `23a2f1d` the [compact winding](../bdf_quality/check.py) failed
+with `E_STEP` at the current source. The external winding voltage must
+reverse from −10 mV to +10 mV at 10 ps. The BSIM4 body resistances
+can change the drain voltage but cannot change that prediction.
+The [squaring test](check.py) also checks that placing a capacitor
+directly across the ideal jumping output still fails. A finite current
+step into the same capacitor gives a continuous exponential response.
+
+```sh
+python3 tests/bdf/check.py out/mirch
+python3 tests/bdf_quality/check.py out/mirch --compact  # BSIM4 build
+```
+
 ## Automatic selection
 
 After structural shortcuts, `method=auto` selects BDF for driven CMOS
@@ -52,6 +97,21 @@ Cgs or Cgd). Independent voltage or current drive includes PULSE, PWL
 and SIN. The rule is independent of device count and model uniformity.
 Buffers, dependent sources, smooth behavioral laws, junction diodes,
 bipolar devices and package inductors can share the same trajectory.
+
+Outside CMOS, BDF also considers driven networks with fixed C, Cgs
+or Cgd and at least one of the following devices.
+
+- Level-1 MOS of either polarity
+- A diode with CJO or TT, or a smooth behavioral current source
+- A BJT or JFET with a SIN drive in the same integration
+
+This second rule excludes prebias, other MOS levels, coupled coils,
+general OSDI instances and additional compiled laws such as behavioral
+voltage sources. A winding also needs a MOS channel and `rtol` at most
+1e−4. A conduction-only diode with a load capacitor retains SDIRK2
+on its own. The [pad](../current/README.md) needs the same time grid
+when adding a direct current probe. BDF uses observed currents in the
+step test.
 
 SDIRK2 still handles explicit state release, delayed lines, switched or
 time-dependent device laws, moving storage and specialized fallback
@@ -94,8 +154,11 @@ with both signs of the kick at TT, SS and FF. Automatic BDF now
 passes all twelve combinations of corner, sign and step limit too.
 After an initial Newton or backward-error failure, a compact circuit
 with a PULSE or PWL current drive gets one larger bounded BDF proposal.
-Other drive types may coexist. This keeps the motion resolvable above charge
-roundoff. The same Newton, backward-error and local defect tests apply.
+Other drive types may coexist. For current ramps alone, when every
+first Euler charge increment from a ramp (slope × step²) is below the
+resolution of the initial charge, try that proposal immediately. This
+avoids filling the history with identical rounded samples. The same
+Newton, backward-error and local defect tests apply.
 Pass `--bdf` to the retention test to exercise this case.
 
 `--generic` bypasses the shortcuts. A transient sensitivity still uses
@@ -107,6 +170,115 @@ direct integration. Independent regions can use different methods.
 An integration failure propagates to the caller. The selector never
 restarts the solve with a different method. Neither selection nor a
 small local defect guarantees a particular delay or energy error.
+
+### Compact latch hold
+
+A circuit at an unstable DC solution stays there until something changes.
+Newton corrections to rounded DC voltages can seed a latch and then
+amplify that roundoff into a full swing. For fixed R/C, MOS with at
+least one time-independent compact adapter and independent DC or
+piecewise-linear drives, carry the DC state through each initial flat
+segment. Check the transient stamp against both residual limits with
+zero charge motion. Honor `maxstep`, clipping, current integrals and
+source corners. A nonzero slope ends the hold permanently. Explicit
+states, prebias, floating starts and general time-dependent devices
+are ineligible. This deterministic equilibrium omits
+the noise and mismatch that can determine retention in hardware.
+
+During integration, the compact gate-drop defect compares against
+recent terminal motion and the displacement at which one voltage ulp
+uses the requested relative allowance. Multiply this latter scale by
+the one-norm of the extrapolation error weights and by `alpha*h`,
+as for the defect itself. The cap remains 5% of the absolute voltage
+tolerance. A passing step limited by this noise scale keeps at least
+its current step size. Rejected steps still retry. After eight retries,
+halve or further reduce the proposal to get past a nearly constant
+defect on a fast internal contact. State, projected charge and Newton
+tests still have to pass.
+
+Run `python3 tests/bdf_quality/check.py out/mirch --compact` with a
+BSIM4 build. The symmetric 6T cell has gate, body and series contacts.
+A redundant 10 ps breakpoint leaves the bias unchanged. At 400 ps
+either keep the bias or inject a triangular 1 pA pulse of either sign.
+The control case took 123 accepted steps at a 5 ps cap through 600 ps,
+with zero rejections. Both signs grew from about 85 pV to 119 pV
+differential after the pulse. The separate AC estimate of the growth
+rate is 1.77e9 /s. It shares the device equations and assumes one
+dominant differential pole. This check covers perturbations much
+smaller than the default 10 nV absolute tolerance. It cannot certify
+arbitrarily small seeds.
+
+### Power and analog checks
+
+Run `python3 tests/bdf/check.py out/mirch`. On the 20 µs floating-gate buck
+in `buck(1)`, the SDIRK2 default in `23a2f1d` exhausted 200,000 steps
+at 13.986 µs. Automatic BDF now finishes in 12,216 steps, with 2.53955269 V
+at 20 µs. Explicit SDIRK2 still needs a higher cap. With a two-million-step cap it
+took 319,777 steps and finished at 2.53955140 V. With both the excitation
+and transistor polarity reversed all signs must reverse.
+
+| Positive buck | Automatic BDF | Refined trap |
+| --- | ---: | ---: |
+| Final cycle mean output | 2.35112061 V | 2.35111767 V |
+| Peak winding current | 5.09450926 A | 5.09450615 A |
+
+Both methods share device equations. Independently, the load must
+satisfy ∫I dt = C ΔV + ∫V dt / R. The switch-to-output voltage integral
+must equal L ΔI plus the winding resistance times ∫I dt. The BDF
+measurements closed both balances to within 0.03 ppm. On the
+[body-diode buck](../transient/buck.cir) at `tran.rtol=1e-3`,
+explicit BDF missed the refined reference by 24 µV at 20 µs, beyond
+the existing 5 µV test. At 1e−4 the difference was 2.6 µV. That
+threshold is a dispatch heuristic, with no global error guarantee.
+
+The same check compares 159 MHz diode and BJT networks with a
+known 1 ns pole. Their errors at 0.2 ns and 200 ns were below 0.1 µV.
+A JFET clocked off at −5 V leaves the load resistor discharging the
+hold capacitor in parallel with gate depletion capacitance. The
+test checks the held voltage after 28 µs against that decay.
+
+One counterexample matters even when voltages agree. A pulse can
+end one representable tick before stop. Direct BDF can then lose the
+JFET gate current or [bipolar base current](../transient/check.py)
+when subtracting two rounded depletion charges. The JFET divider
+predicts 140 nA at 25 ps, while explicit BDF gave less than 1 pA
+in magnitude. A SIN drive enables instantaneous current projection
+at every accepted BDF endpoint, including unrelated corners.
+The test checks both the projected result and SDIRK2 without SIN.
+
+For the [6T and 4×4 SRAM write cases](../../models/bsim4/latch.py),
+use a converted FreePDK45 library. The stress sweep applies BSIM4 4.8.3 and all twelve combinations
+of gate, body and source/drain selectors to the nominal VTG coefficients.
+This changes the model settings for the experiment.
+
+```sh
+python3 models/bsim4/networks.py out/mirch "$FREEPDK45/process.lib" \
+    --circuit latch array --method bdf trap --report
+python3 models/bsim4/regeneration.py out/mirch "$FREEPDK45/process.lib"
+```
+
+With the controller, gate adapter and short-step charge changes on
+base `23a2f1d`, all twelve settings preserved the 200 ps latch hold.
+Both methods put the 0.2 V falling edge between 230.15 and 230.29 ps.
+All four selected cells and their complements held the alternating
+write within 0.1 V of their target rails at 300 ps, 40 ps after
+wordline release. These observations check symmetry, polarity and
+agreement across methods. Both methods share the device adapter.
+The other rows start at unstable equilibria, so this test makes no
+claim about retaining a previously stored bit there.
+
+The [perturbation check](../../models/bsim4/regeneration.py) clamps
+both bitlines high and keeps the wordline low. At 200 ps it injects
+a triangular 1 pA differential pulse of either sign for 2 ps. For
+selectors 311 the 1 GHz `G+sC` estimate gave 1.521e11 /s, about 2%
+below the measured growth rate. Contact dynamics bend the admittance.
+Fitting a real cubic to the complex admittance at 1 and 10 GHz gave
+a positive root of 1.55280e11 /s. Replacing 10 with 5 GHz changed
+the estimate by under 0.001%. The measured growth from 205 to 230 ps
+was 1.55302e11 /s for BDF and 1.55447e11 /s for trap. Both methods
+tracked the sign and stayed within 0.5% of the AC estimate across
+all twelve modes. The cubic is a local approximation. Refining two
+frequencies cannot rule out additional poles.
 
 ### Replaying the decision
 
@@ -267,8 +439,9 @@ excitation can produce alternating numerical currents. Replay with a
 smaller step and a damping method before trusting a ringing waveform.
 
 BDF3–5 lack A-stability. For each winding, including coupled or saturating
-ones, fit a cubic to the last four accepted terminal voltages on their
-actual grid. For a single oscillatory mode, `v'' + b v' + w² v = 0`.
+ones, fit a cubic to the last four accepted winding voltages on their
+actual grid. Use the flux derivative after subtracting the series
+resistance drop, which can mask ringing on a DC plateau. For a single oscillatory mode, `v'' + b v' + w² v = 0`.
 Differentiating gives another equation for the damping coefficient and
 squared natural frequency. Require a peak voltage exceeding eight
 times both the absolute tolerance and the estimated roundoff floor.
@@ -311,3 +484,43 @@ and roundoff-sized defects used to collapse the trapezoidal step size.
 Suppressing PI reductions when the defect is below 0.1 of budget got
 the first 100 mV separation at 17.72742 ns, within 0.12 ps of exponential
 growth. Every trial still has to pass the original error checks.
+
+## Compact terminal charge at a corner
+
+The StrongARM comparator and four-stage Dickson pump in
+[compact.py](compact.py) exercise short pulse edges at CMG contacts.
+On `23a2f1d`, BDF failed near 20 ps on the comparator and 10 ps on
+the pump. At a private CMG contact, source charge can nearly cancel.
+The residual of the difference then grows as the step shrinks. In a
+separate [diode case](check.py) the 1 mA edge takes one clock tick,
+so a retry at a smaller step is impossible.
+
+* On short steps or stalled corrections, BDF and trap can use the same
+  checked charge increment as SDIRK2. Integrate both endpoint Jacobians
+  over the state increment, including its low bits. Both tangents and
+  the sampled charges must agree within their respective bounds for the
+  entire connected storage network. Account for BSIM4 source and drain
+  reversal. Carry accepted corrections into BDF history. Time-dependent
+  storage keeps the sampled charge difference.
+* When a sampled charge is used and the Newton update is small, count
+  cancellation in BSIM4 terminal charges and CMG 107 contact charges.
+  The separate physical KCL cap stays in force. Damping limits trial
+  voltages, and a stalled correction or residual gets a fresh Jacobian.
+  Acceptance still checks the undamped update.
+
+With a model-enabled binary and the prepared ASAP7 all-corners kit, run
+
+```sh
+python3 tests/bdf/check.py out/mirch
+python3 tests/bdf/compact.py out/process/asap7-corners
+python3 tests/stability/retention.py out/process/asap7-corners --bdf
+```
+
+With the charge correction, the diode matched the Shockley prediction of
+0.714674310564 V. Reversing the comparator inputs reversed the decision.
+The falling side crossed 350 mV at 40.748 ps for either polarity. The
+pump reached 0.916038 V at 1 ns from 0.7 V. Against SDIRK2 at
+`rtol=2e-6`, BDF and trap differed by less than 0.01 fs in the crossing,
+0.036 µV in pump voltage and 0.12 aC in the two integrated source
+charges. All three methods share the underlying device laws. Agreement
+checks the time integration and leaves the device models unvalidated.

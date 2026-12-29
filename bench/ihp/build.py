@@ -106,6 +106,18 @@ def verify_modules(folder):
         checked(Path(folder) / name, digest)
 
 
+def compile_verified(root, openvaf, work, names):
+    """Compile in a fresh private directory. The caller checks the output digests."""
+    from tools.models import compiler
+    exe = compiler(openvaf, work)
+    for name, digest in VA.items():
+        (work / name).write_bytes(checked(root / PSP / name, digest))
+    for name in names:
+        source = Path(name).with_suffix(".va")
+        subprocess.run([exe, "-D__NGSPICE__", "--target_cpu", "generic",
+                        "-o", name, source], cwd=work, check=True, timeout=120)
+
+
 def compile_modules(root: Path, openvaf: Path, output_dir: Path):
     """Build both modules from a snapshot of the verified Verilog-A inputs."""
     missing = []
@@ -118,16 +130,9 @@ def compile_modules(root: Path, openvaf: Path, output_dir: Path):
     if not missing:
         return
 
-    from tools.models import compiler
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
-        exe = compiler(openvaf, work)
-        for name, digest in VA.items():
-            (work / name).write_bytes(checked(root / PSP / name, digest))
-        for name in MODULES:
-            source = Path(name).with_suffix(".va")
-            subprocess.run([exe, "-D__NGSPICE__", "--target_cpu", "generic",
-                            "-o", name, source], cwd=work, check=True, timeout=120)
+        compile_verified(root, openvaf, work, MODULES)
         verify_modules(work)
         for name in missing:
             _install(output_dir / name, checked(work / name, MODULES[name]))

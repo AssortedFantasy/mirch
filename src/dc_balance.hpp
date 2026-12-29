@@ -33,7 +33,7 @@ public:
     static std::unique_ptr<DCBalance> make(const Circuit&, double rmin, double rmax, bool current_drive);
     void begin();
     void finish(System&);
-    void solve(const Entries&, Vec& dx, Vec& rest, Stats&) const;
+    void solve(const System&, Vec& dx, Vec& rest, Stats&, class NodalLinear&, const Vec&) const;
 
     // A product remainder belongs to the same physical branch. Keep
     // its sign in both sums without inflating the row or cut scale.
@@ -60,6 +60,6 @@ public:
 };
 
 void stamp_currents(const Circuit&, const Vec&, double time, System&, DCBalance*);
-void stamp_balanced(const Circuit&, const Vec&, const DCNodes*, System&, Vec&, DCBalance&);
+void stamp_dc(const Circuit&, const Vec&, const DCNodes*, System&, Vec&, DCBalance*, Vec* model_scale);
 
 } // namespace mirch

@@ -104,6 +104,14 @@ $(B4OBJ): out/bsim/%.o: src/%.cpp out/.compile
 $(OSDIOBJ): out/osdi/%.o: src/%.cpp out/.compile out/.osdi
 $(MODELOBJ): out/models-build/%.o: src/%.cpp out/.compile out/.osdi
 $(B4OBJ): private MODEL_FLAGS = -pthread -DMIRCH_BSIM4
+# Only a build can choose an alternate default CMG. Pin it in the executable,
+# including on subsequent make runs. Never read an installed module's manifest.
+CMG_SHA256 := $(shell LC_ALL=C grep -Ex '[0-9a-f]{64}' out/.cmg-sha256 2>/dev/null)
+$(eval $(call stamp,out/.cmg,$(call digest,$(CMG_SHA256))))
+out/osdi/main.o out/models-build/main.o: out/.cmg
+ifneq ($(CMG_SHA256),)
+out/osdi/main.o out/models-build/main.o: private CPPFLAGS += -DMIRCH_CMG_SHA256='"$(CMG_SHA256)"'
+endif
 $(OSDIOBJ): private MODEL_FLAGS = -pthread -DMIRCH_OSDI -I"$(NGSOURCE)/src/osdi"
 $(MODELOBJ): private MODEL_FLAGS = -pthread -DMIRCH_OSDI -DMIRCH_BSIM4 -I"$(NGSOURCE)/src/osdi"
 VERSION_FLAGS = -DMIRCH_BUILD_PROFILE='"$(PROFILE)"' -DMIRCH_COMPILE_ID='"$(RELEASE_ID)"'
@@ -188,6 +196,8 @@ check-models: out/mirch-models out/check-model-cards
 	@python3 tests/mi_device/models.py $< --osdi "$(OSDI)"
 	@python3 tests/gradients/compact.py $< "$(OSDI)" --ngspice "$(NGSPICE)"
 	@python3 tests/bias/compact.py $< "$(OSDI)" "$(NGSPICE)"
+	@python3 tests/dc/contacts.py $< --osdi "$(OSDI)"
+	@python3 tests/drain/compact.py $< --osdi "$(OSDI)"
 	@python3 models/mixed/check.py $< "$(OSDI)" "$(NGSPICE)"
 	@python3 tests/prebias/compact.py $< "$(OSDI)" "$(NGSPICE)"
 out/check-osdi: models/osdi/device.cpp out/osdi/osdi.o
@@ -207,6 +217,8 @@ check-bsim4: out/mirch-bsim4 out/bsim-plan-test
 	@python3 models/bsim4/circuits.py $< "$(NGSPICE)"
 	@python3 models/bsim4/reuse.py $<
 	@python3 models/bsim4/plan.py $<
+	@python3 tests/transient/compact_feedback.py $<
+	@python3 tests/bdf_quality/check.py $< --compact
 	@python3 tests/parser/bins.py $< --ngspice "$(NGSPICE)"
 	@$< tests/transient/bsim.cir >/dev/null
 

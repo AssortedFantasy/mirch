@@ -1,7 +1,6 @@
 #include "corner.hpp"
 #include "compiled_plan.hpp"
 #include "transient_feedback.hpp"
-#include "behavior_events.hpp"
 #include "csc.hpp"
 #include "dc_balance.hpp"
 #include "diagnose.hpp"
@@ -52,10 +51,22 @@ void capacitors(const Circuit& c, const Callback& apply) {
     }
 }
 
+bool behavioral_voltage(const Device& d) {
+    return d.physics && d.physics->behavior && d.branch >= 0;
+}
+
+// A meter sees the accepted branch currents, but it does not own
+// the integrator's private predicate latches. At a comparison it must
+// keep the solved one-sided B current in KCL, never retest the guard.
+bool voltage_law(const Device& d, bool metering) {
+    return behavioral_voltage(d) && !(metering && d.physics->guarded);
+}
+
 // A VCVS whose control terminals share a C,V component cannot jump
 // in voltage. Include its output in that graph too, allowing cascades
 // in either declaration order. Return false for unresolved controls.
-bool voltage_graph(const Circuit& c, Islands& graph, bool& loop, bool junctions = false, bool external = false) {
+bool voltage_graph(const Circuit& c, Islands& graph, bool& loop, bool junctions = false,
+                   bool external = false, bool metering = false) {
     capacitors(c,[&](int a, int b, double, const Device*) { graph.join(a,b); });
     // Even without a voltage source, another capacitive path can
     // constrain the junction current, e.g. a parallel fixed capacitor.
@@ -64,7 +75,7 @@ bool voltage_graph(const Circuit& c, Islands& graph, bool& loop, bool junctions 
     vector<const Device*> pending;
     for (const auto& d : c.devices) {
         if (d.kind == Kind::V) loop |= !graph.join(d);
-        if (d.kind == Kind::E && !external) pending.push_back(&d);
+        if (!external && (d.kind == Kind::E || behavioral_voltage(d))) pending.push_back(&d);
     }
     if (external) {
         // A dependent voltage on a bridge of the C,V graph fixes only
@@ -72,13 +83,22 @@ bool voltage_graph(const Circuit& c, Islands& graph, bool& loop, bool junctions 
         // enters KCL. Omitting its derivative is unsafe on a cycle.
         auto test = graph;
         for (const auto& d : c.devices)
-            if ((d.kind == Kind::E || (d.physics && d.physics->behavior && d.branch >= 0)) &&
+            if ((d.kind == Kind::E || behavioral_voltage(d)) &&
                 !test.join(d)) return false;
     }
     while (!pending.empty()) {
         auto count = pending.size();
         std::erase_if(pending,[&](const Device* d) {
-            if (d->value && graph.root(d->pin[2]+1) != graph.root(d->pin[3]+1)) return false;
+            if (d->kind == Kind::E) {
+                if (d->value && graph.root(d->pin[2]+1) != graph.root(d->pin[3]+1)) return false;
+            } else {
+                const auto& data = *d->physics;
+                if (!data.current_inputs.empty()) return false;
+                const auto& pins = data.resolved_pins;
+                for (int i=2; i<data.model->num_external_ports(); i+=2)
+                    if (graph.root(pins[i]+1) != graph.root(pins[i+1]+1)) return false;
+                if (!voltage_law(*d,metering)) return true;
+            }
             loop |= !graph.join(*d);
             return true;
         });
@@ -88,14 +108,13 @@ bool voltage_graph(const Circuit& c, Islands& graph, bool& loop, bool junctions 
 }
 
 // A flux law Phi(i,t) contributes dPhi/di to the derivative network.
-// For Phi = L0 Is tanh(i/Is), sech² avoids subtracting two nearly
-// equal terms as the core approaches saturation.
+// Use sech² for the saturating term to retain the slope at high bias.
 double incremental(const Device& d, const Vec& x, double t) {
     if (voltage_cap(d)) return differential_cap(d, get(x,d.pin[0])-get(x,d.pin[1]));
     if (!saturating_coil(d)) return storage(d,t);
     const auto& a = d.physics->params;
     double sech = 1/std::cosh(x[d.branch]/a[1]);
-    double l = a[0]*sech*sech;
+    double l = a[3] + (a[0]-a[3])*sech*sech;
     if (!(l > 0) || !std::isfinite(1/l))
         throw Error("E_STORAGE", d.name + " has unresolved incremental inductance.");
     return l;
@@ -384,7 +403,7 @@ void SlopeCorners::Cutset::solve(double t, const Vec& forcing, Vec& x, Stats& st
 
 void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_adjoint) {
     bool v = false, i = false, cap = false, ind = false, dependent = false;
-    bool junction = false;
+    bool junction = false, compact = false;
     for (const auto& d : c.devices) {
         switch (d.kind) {
         case Kind::E:
@@ -394,6 +413,15 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
         case Kind::V: v |= d.source.wave != Wave::DC; break;
         case Kind::I: i |= d.source.wave != Wave::DC; break;
         case Kind::Physics:
+            if (behavioral_voltage(d)) {
+                if (stage_adjoint || !d.physics->current_inputs.empty()) return;
+                // A continuous knot can still jump in slope. Only a
+                // latched comparison has an explicit departing solve.
+                for (auto g : d.physics->model->build.target<BehaviorLaw>()->boundaries)
+                    if (g.slot < 0) return;
+                dependent = true;
+                break;
+            }
             if (saturating_coil(d)) { ind = i = true; break; }
             if (junction_diode(d)) {
                 // With series resistance Vj is a free state. With TT alone
@@ -413,12 +441,22 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
         case Kind::L: ind = true; i |= moving_storage(d); break;
         case Kind::R: case Kind::D: case Kind::G: case Kind::K: break;
         case Kind::NMOS: case Kind::PMOS:
+            if (d.model.level == 54) { compact = true; break; }
             if (d.model.level != 1) return;
             cap |= d.model.cgs != 0 || d.model.cgd != 0;
             break;
         default: return; // dependent voltage constraints or nonlinear charge
         }
     }
+    // The capacitive network does not stamp compact terminal charge.
+    // A pure current ramp across windings needs only common-mode shifts
+    // if voltage_jumps can prove every device stays within one island.
+    if (compact && (v || !ind || !i || mapping || stage_adjoint ||
+        std::any_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
+            return moving_storage(d) || saturating_coil(d) ||
+                   (d.kind == Kind::I && d.source.wave != Wave::DC &&
+                    d.source.wave != Wave::PWL && d.source.wave != Wave::Pulse);
+        }))) return;
     if (ind && i && (dependent || junction || !voltage_jumps(c))) return;
     if (mapping || junction || (cap && (v || dependent)))
         complete = capacitive.current_network(c,mapping,junction);
@@ -433,7 +471,7 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
 bool SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapping, bool junction, bool external) {
     Islands graph(c.nodes);
     bool loop = false;
-    if (!voltage_graph(c,graph,loop,junction,external)) return false;
+    if (!voltage_graph(c,graph,loop,junction,external,mapping)) return false;
     // A tree has no voltage-source current jump to project. Its capacitor
     // currents are still observable, so the meter needs the tree as well.
     if (!loop && !mapping) return true;
@@ -450,7 +488,7 @@ bool SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapp
             net.junctions.push_back({d.physics_start,d.branch,node[d.pin[0]+1],node[d.pin[1]+1]});
             continue;
         }
-        if (d.kind != Kind::V && (external || d.kind != Kind::E)) continue;
+        if (d.kind != Kind::V && (external || (d.kind != Kind::E && !voltage_law(d,mapping)))) continue;
         int a = node[d.pin[0]+1], b = node[d.pin[1]+1];
         int j = size++;
         for (auto [k,sign] : {std::pair{a,1.}, std::pair{b,-1.}}) if (k >= 0) {
@@ -464,6 +502,11 @@ bool SlopeCorners::Boundary::current_network(const Circuit& c, vector<int>* mapp
             int p = node[d.pin[2]+1], n = node[d.pin[3]+1];
             if (p >= 0) net.matrix.push_back({j,p,-d.value});
             if (n >= 0) net.matrix.push_back({j,n,d.value});
+        } else if (behavioral_voltage(d)) {
+            auto& law = net.laws.emplace_back(VoltageLaw{&d,j,{},BehaviorSlope(d)});
+            const auto& pins = d.physics->resolved_pins;
+            for (int i=2; i<d.physics->model->num_external_ports(); ++i)
+                law.columns.push_back(node[pins[i]+1]);
         } else net.input(d,j,-1);
     }
     if (net.projects() || mapping)
@@ -539,6 +582,12 @@ bool SlopeCorners::voltage_jumps(const Circuit& c) {
                    d.kind == Kind::NMOS || d.kind == Kind::PMOS || d.kind == Kind::G ? 4 : 0;
         for (int i = 1; i < pins; ++i)
             if (graph.root(d.pin[i]+1) != graph.root(d.pin[0]+1)) return false;
+#ifdef MIRCH_BSIM4
+        // All public pins already share one R,C,V component. The supported
+        // quasi-static BSIM4 private nodes are electrical potentials and
+        // follow the same shift, leaving every internal bias unchanged.
+        for (int i=0; i<d.bsim_count; ++i) graph.join(d.pin[0],d.bsim_start+i);
+#endif
     }
     auto& net = inductive;
     vector<int> node(c.nodes+1,-1);
@@ -609,9 +658,9 @@ bool SlopeCorners::voltage_jumps(const Circuit& c) {
 }
 
 bool SlopeCorners::Boundary::update(const Circuit& circuit, double t, bool given, Vec& x, Stats& stats) {
-    if (inputs.empty() && moving.empty()) return false;
+    if (inputs.empty() && moving.empty() && laws.empty()) return false;
     std::fill(rhs.begin(),rhs.end(),0);
-    bool moved = false;
+    bool moved = !given && t == 0 && !laws.empty();
     for (auto& input : inputs) {
         double change = input.change(t);
         // Given-state initialization already accounts for the rising slope.
@@ -672,7 +721,7 @@ void SlopeCorners::Boundary::remove_displacement(const Vec& f) {
     }
 }
 
-void SlopeCorners::Boundary::solve_slopes(double t, const Vec& x, Stats& stats) {
+void SlopeCorners::Boundary::solve_slopes(double t, const Vec& x, Stats& stats, bool jump) {
     if (factored) linear.resolve(rhs,stats);
     else {
         // A failed stamp or factorization may be followed by a shorter
@@ -687,13 +736,21 @@ void SlopeCorners::Boundary::solve_slopes(double t, const Vec& x, Stats& stats) 
             stamp_pair(matrix,a,b,capacitor_device(*d) ? value : 1/value);
         }
         for (auto j : junctions) stamp_pair(matrix,j.plus,j.minus,capacitance[j.row]);
+        // Vout' - sum(dB/dV * V') = dB/dt. Across a source corner
+        // the explicit time partial cancels except on release from DC.
+        for (auto& [d,row,columns,slope] : laws) {
+            slope.evaluate(*d,x,t);
+            if (!jump || t == 0) rhs[row] += slope.value[slope.clock];
+            for (size_t i=0; i<columns.size(); ++i) if (columns[i] >= 0)
+                matrix.push_back({row,columns[i],-slope.value[slope.partial[i]]});
+        }
         linear.solve(matrix,rhs,stats);
-        factored = moving.empty() && junctions.empty();
+        factored = moving.empty() && junctions.empty() && laws.empty();
     }
 }
 
 bool SlopeCorners::Boundary::solve(double t, Vec& x, Stats& stats, const Vec* f) {
-    solve_slopes(t,x,stats);
+    solve_slopes(t,x,stats,!f);
     bool changed = false;
     for (auto [from,to] : outputs) if (rhs[from] != 0) {
         x[to] += rhs[from];

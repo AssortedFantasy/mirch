@@ -37,8 +37,41 @@ through a 1 ns line. Its 1 µH zero-bias inductance falls to 0.420 µH at
 this bias. With a 1 V ideal AC drive, load impedance Z and flight phase
 θ, the winding current is `1 / (Z cos θ + j Z0 sin θ)`. The check covers
 quarter, half and full turns, both in a fresh process and with reused
-bias derivatives. Compiled laws still require a circuit without delayed
-lines for transient analysis.
+bias derivatives.
+
+Delayed transients use the same compiled current and charge equations
+as the ordinary SDIRK2 solver. Junction diodes with series resistance,
+depletion charge, transit time or breakdown, JFETs, and continuous
+behavioral sources can terminate a line. This includes networks of
+several lines such as a [split RLGC channel](../../docs/ports.md).
+Moving storage and behavioral switching predicates (including a raw
+truth test such as `IF(V(a),1,0)`) give `E_ANALYSIS`. A continuous clip
+such as `LIMIT(V(a),0,1)` can change slope without launching a jump.
+
+The [charged clamp test](check.py) sends a 50 ps, 2 V ramp down a
+200 ps line with a matched 50 Ω source. The far junction sees that
+delayed ramp through 51 Ω including its 1 Ω series resistance. The test
+independently integrates the scalar equation
+`(Cj + TT dI/dV) dV/dt = (Vdrive − V)/51 − I` and checks the terminal
+voltage after adding the series drop. One more flight later the near
+end sees the returning wave, equal to the far voltage less half of the
+delayed ramp, superimposed on the present launch. On the five sample
+pairs, maximum error fell from 294 µV at `rtol=1e-3`, `atol=1e-6` and
+`maxstep=50p` to 0.29 µV at `1e-6`, `1e-9` and `5p` respectively.
+The independent integration changed by less than 0.1 nV when its step
+halved from 125 fs. This tests numerical propagation for the specified
+model. It does not validate a physical clamp against hardware.
+
+**Give a time-dependent behavioral source an explicit time scale.**
+An adaptive step can miss an entire pulse between samples. In the
+[line check](check.py), a matched load should reproduce
+`Bsrc a 0 V={exp(-((time-.6n)/.05n)*((time-.6n)/.05n))}`
+one nanosecond later. With a 2 ns stop, the default grid missed both
+1 V peaks and reported 9.62 × 10⁻²⁹ V. With `maxstep=20p` the samples
+at 0.6 and 1.6 ns both reached 0.9999974 V. A measurement time does
+not force an integration step. Refine `maxstep` below the fastest
+feature and check convergence as for other
+[behavioral sources](../../docs/native.md#behavioral-sources).
 
 ## How the transient works
 
@@ -67,6 +100,23 @@ enforces these conditions, including the nonlinear bias solve.
   A port voltage discontinuity that would propagate within the simulation
   stops with `E_LINE` because the delayed history needs a single launch
   voltage per timestamp. See [the matched line and buffer checks](check.py).
+* **line-matched** uses SDIRK2 with a known delayed drive when the only
+  line has a grounded ideal voltage source through exactly Z and a
+  compiled load without explicit time terms. Source-side KCL gives
+  `2v − a = Vdrive` for every incoming wave. If no probe or downstream
+  control reads the near voltage or source current, the return cannot
+  affect any requested result. The receiver gets the source corners
+  delayed by one flight. Nonlinear loads or storage require
+  `maxstep <= td` for this shortcut. Only an affine network without
+  storage can lift the flight-time cap. Otherwise a single step could
+  miss a narrow response to a voltage ramp, as in the 10 ps line
+  [regression](check.py). A trace, `--generic`, a mismatch, a tap at the
+  near node or more than 4096 delayed launch knots restores ordinary
+  propagation. In the [one-billion-flight check](check.py) a 1 ps line
+  driving a 100 Ω behavioral load reaches 1 ms in 23 steps, with a
+  1/3 V crossing at 551 ps. Streaming both histories exhausted the
+  64-step budget at 64 ps. Both methods are checked against the same
+  charged-clamp calculation above.
 * **line-periodic** answers measurements on the grounded source, series
   resistor, line and resistive load topology above with one PULSE source.
   A matched load admits an arbitrary flight time. For mismatched loads the

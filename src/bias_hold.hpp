@@ -1,0 +1,62 @@
+#pragma once
+
+#include "circuit.hpp"
+#include "stats.hpp"
+#include "system.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace mirch {
+
+// A compact MOS network with fixed R/C coefficients
+// and piecewise-affine independent drives.
+inline bool compact_affine_drives(const Circuit& c) {
+    bool compact = false;
+    for (const auto& d : c.devices) {
+        if (d.physics) return false;
+        switch (d.kind) {
+        case Kind::V: case Kind::I:
+            if (d.source.wave == Wave::DC) continue;
+            if (d.source.wave != Wave::PWL && d.source.wave != Wave::Pulse) return false;
+            continue;
+        case Kind::R: case Kind::C: break;
+        case Kind::NMOS: case Kind::PMOS:
+            // Only the built-in MOS and time-independent compact adapters.
+            if (d.model.level == -1) return false;
+            compact |= d.model.level == 54 || d.model.cmg() || d.model.psp();
+            break;
+        default: return false;
+        }
+        if (d.source.wave != Wave::DC) return false;
+    }
+    return compact;
+}
+
+// An unperturbed DC solution is also a constant solution of F + dQ/dt = 0,
+// even at an unstable operating point. A Newton correction of the rounded
+// DC bias can seed regeneration. Certify from DC one segment at a time up to
+// the first drive change. Never infer equilibrium from small motion.
+inline bool bias_hold(const Circuit& c, const Stats& stats, const System& sys,
+                      const Vec& currents, double* scaled = nullptr, double t = 0) {
+    if (c.opt.given || c.prebias || !stats.dc_floating.empty()) return false;
+    // A zero instantaneous derivative of a sine is insufficient.
+    if (!compact_affine_drives(c)) return false;
+    for (const auto& d : c.devices)
+        if (d.source.wave!=Wave::DC && d.source.right_slope(t)!=0) return false;
+    // Recheck the transient stamp of the rounded DC state without any
+    // dQ/h roundoff allowance. Both the primary and endpoint budgets hold.
+    double worst = 0;
+    for (int i=0; i<c.size(); ++i) {
+        double floor = c.opt.atol * (i<c.nodes ? 1e-3 : 1);
+        double limit = .01*(floor + c.opt.rtol*std::abs(sys.f[i]));
+        if (i<c.nodes) limit = std::min(limit,.5*(floor + c.opt.rtol*currents[i]));
+        double ratio = std::abs(sys.f[i])/limit;
+        if (!(ratio<=1) || !std::isfinite(limit)) return false;
+        worst = std::max(worst,ratio);
+    }
+    if (scaled) *scaled = worst;
+    return true;
+}
+
+} // namespace mirch

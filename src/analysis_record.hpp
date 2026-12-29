@@ -31,6 +31,7 @@ struct AnalysisRecord {
         if (requested()) captured.observe(input);
 #ifdef MIRCH_OSDI
         if (full) {
+            input.configure_threads();
             module = load_recorded_modules(input.modules);
             return;
         }

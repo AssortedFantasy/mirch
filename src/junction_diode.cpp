@@ -165,6 +165,14 @@ void validate_junction(const Device& d, const Vec& p, double temp) {
                     "IBV must exceed leakage at -BV.");
 }
 
+DiodeData<double> junction_forward(const Device& d, double temp) {
+    return adjusted(d.physics->params,temp).forward;
+}
+
+double junction_transit(const Device& d, double temp) {
+    return adjusted(d.physics->params,temp).transit;
+}
+
 double junction_resistance(const Device& d, double temp) {
     return adjusted(d.physics->params,temp).series;
 }

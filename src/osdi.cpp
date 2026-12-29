@@ -503,8 +503,6 @@ static double checked(const Device& d, double y) {
 
 #include "osdi_descriptor.hpp"
 struct OsdiTask : CompactTask<OsdiDevice, node_count+1> {
-    // CMG evaluations amortize a larger team well before 512 devices.
-    static constexpr size_t full_team = 256;
     const Device* device;
     bool shared;
     struct Position { unsigned char index, row, col; };
@@ -688,7 +686,7 @@ void prepare_osdi(Circuit& circuit) {
         }
         auto& handle = handles[{d.model.osdi_params.get(),d.kind,std::bit_cast<uint64_t>(d.l),
                                 std::bit_cast<uint64_t>(d.model.psp() ? d.w : d.nfin),
-                                std::bit_cast<uint64_t>(d.delvto),ordinal++ * lanes / n}];
+                                std::bit_cast<uint64_t>(d.delvto),OsdiTeam::lane(ordinal++,n,lanes)}];
         if (!handle) {
             try {
                 handle = std::make_shared<OsdiDevice>(d, circuit.opt.temp_c);
@@ -836,7 +834,7 @@ void stamp_osdi(const Device& d, const Vec& x, DeviceOutput& s, Vec* currents, c
         auto f = checked(d,e.currents[i]);
         auto q = checked(d,e.charges[i]);
         if (row < 0) continue;
-        s.f[row] += f;
+        s.terminal_current(row,f);
         s.q[row] += q;
         if (currents) (*currents)[row] += std::abs(f);
         for (unsigned bits = m.columns[i]; bits; bits &= bits-1) {

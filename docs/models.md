@@ -286,6 +286,32 @@ device sources and OSDI header. A hash
 mismatch means the file differs from the pinned artifact. Rebuild from
 the pinned inputs or follow the lower-level model guide for other builds.
 
+### Pin a build on a trusted host
+
+A different system linker or LLVM library can change the output bytes of
+the pinned OpenVAF compiler. If you trust this host's toolchain, libraries
+and build directory, you can opt into a fresh local CMG 111 build.
+
+```sh
+python3 tools/models.py --local-build --sources out/model-sources
+out/mirch --record models/mixed/buffer.cir
+python3 tools/models_check.py
+```
+
+You can also use `--fetch` to obtain the inputs. Each `--local-build` checks
+the original source and compiler digests and recompiles. It rejects
+precompiled `--osdi` inputs. Both the installed and the portable solver
+include the resulting SHA-256 in the executable and check the library on
+first use. The example must pass with that binding before activation.
+The portable manifest records the result under `artifacts["bsimcmg.osdi"]`.
+Editing that file cannot change the executable's pin.
+
+Use `make` for ordinary solver edits. It retains the build setting in
+`out/.cmg-sha256`. Protect the build tree just like your compiler and
+sources. Running the installer without `--local-build` requires the
+release digest again. See [PDK setup](pdk.md#use-the-corresponding-compiled-model)
+for the separate CMG 107 and PSP103 workflow.
+
 ## What is installed
 
 Use `out/mirch --version`. Append `--json` for one `mirch.version.v1` object.

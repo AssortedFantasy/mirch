@@ -9,7 +9,7 @@ python3 tests/transient/check.py out/mirch
 ```
 
 The [charge BDF solver](../bdf/README.md) uses multistep history and can
-be selected automatically for driven MOS circuits. Append
+be selected automatically for driven CMOS, power and analog circuits. Append
 `tran.method=sdirk2` to force the general solver described below.
 
 The solver advances terminal charge and flux from the last accepted state.
@@ -236,6 +236,44 @@ integral differs by 0.0204 fC, and midpoint current differs from the
 analytic value by about 0.012%. The terminal charge allowance controls
 local displacement error. It does not guarantee pointwise current
 accuracy. Check those samples independently under refinement.
+
+## DC bias and BSIM4 latch feedback
+
+Run `python3 tests/transient/compact_feedback.py out/mirch-bsim4`.
+The 4.8.3 fixtures enable both gate sections, the body network and the
+drain/source contacts. For a DC-started feedback circuit with fixed
+passives and constant drive, the same state solves both SDIRK stages.
+The [bias check](../../src/bias_hold.hpp) verifies the rounded initial
+residual and the drive on each initial segment. SDIRK still emits samples
+at the requested step cap and every source corner. Once any drive changes
+the shortcut is disabled for the rest of the run. Given states, prebias,
+shooting and sensitivity replays retain their original stepping.
+
+After a 1 ns hold a triangular 100 fA current pulse creates a differential
+of about 66 pV at 1.005 ns. Interchanging the drive terminals reverses the
+final bit. The 100 mV decision takes until about 3.675 ns with either
+polarity, within 1 ps across 5 ps and 1 ps caps. This deterministic test
+uses far less than an electron of integrated charge. It exercises numerical
+regeneration and says nothing about mismatch or noise in a physical latch.
+
+The feedback graph uses external connections. Its curvature test uses
+the intrinsic gate-to-drain and gate-to-source drops because the channel
+responds to those voltages. A correction across a series contact can
+persist even as the step shrinks. For unobserved source currents, sum
+the terminal and internal KCL rows when estimating the charge scale.
+Series currents cancel and the charges behind the contacts remain.
+Keep each row separate in Newton and the endpoint residual checks.
+A 10 ps write to the synthetic 6T cell took 18,818 steps on `23a2f1d`
+and 11,887 here. The differential crosses 100 mV at 123.104 ps with
+both relative tolerances, 10⁻⁵ and 10⁻⁶.
+
+An insulated gate charged through a resistor exposes a limit of grouping.
+Two DC bias solves predict −1.907746 fC at the gate source, including
+the midgate charge. An early trial recovered that integral but missed
+the current 100 as into a ramp by 147 pA against the refined original
+test. Sampled and sensed branch currents therefore retain their external
+interpolation test. The regression checks agreement within 20 pA at
+that point and 10⁻²⁰ C on the integral.
 
 ## Quiet algebraic feedback at startup
 

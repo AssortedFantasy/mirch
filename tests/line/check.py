@@ -176,8 +176,8 @@ L1 load 0 l0=1u isat=1m rser=50
         check(fresh, "load_real", (current*z).real)
         check(fresh, "load_imag", (current*z).imag)
         check(fresh, "current", abs(current))
-    delayed = run(base + ".tran to=1n\n", status="failed")
-    assert delayed["error"]["code"] == "E_ANALYSIS", delayed
+    delayed = run(base + ".tran to=3n\n.measure current i(L1) at=3n\n")
+    check(delayed, "current", 1e-3)
 
 
 def storage():
@@ -213,6 +213,204 @@ def storage():
 """)
     for name in ("clamp", "back"):
         check(result, name, lo, 1e-6)
+
+
+def charged_clamp():
+    # A 50 ohm source absorbs every return. At the load, the drive
+    # reaches the junction through Z0 + RS = 51 ohms after one flight.
+    # Integrate just this scalar KCL in elapsed ps by explicit RK4,
+    # including dQ/dv from both depletion and diffusion charge.
+    vt = 1.380649e-23 * 300.15 / 1.602176634e-19
+
+    def drive(t):
+        return 2*min(1, t/50)
+
+    def slope(t, v):
+        i = 1e-14*math.expm1(v/vt)
+        cj = 2e-12*(1/math.sqrt(1-v) if v <= .5 else math.sqrt(2)*(.5+v))
+        return 1e-12*((drive(t)-v)/51-i)/(cj + 100e-12*(i+1e-14)/vt)
+
+    def response(h):
+        far = {}
+        v = 0.
+        for k in range(round(400/h)):
+            t = k*h
+            a = slope(t, v)
+            b = slope(t+h/2, v+h*a/2)
+            c = slope(t+h/2, v+h*b/2)
+            d = slope(t+h, v+h*c)
+            v += h*(a+2*b+2*c+d)/6
+            if t+h in (25, 50, 75, 150, 400):
+                far[int(t+h)] = v + (drive(t+h)-v)/51
+        return far
+
+    coarse, target = response(1/8), response(1/16)
+    assert max(abs(coarse[t]-target[t]) for t in target) < 1e-10
+    base = """Vdrive d 0 pwl(0 0 50p 2)
+Rs d a 50
+T1 a 0 b 0 z0=50 td=200p
+D1 b 0 md
+.model md d (is=1e-14 n=1 rs=1 cjo=2p tt=100p bv=5)
+.tran to=850p
+.measure before v(b) at=199p
+.measure quiet v(a) at=399p
+"""
+    for t in target:
+        base += f".measure far{t} v(b) at={t+200}p\n.measure back{t} v(a) at={t+400}p\n"
+    for tol, step, bound in [(1e-3, "50p", 5e-4), (1e-6, "5p", 1e-6)]:
+        data = run(base, f"tran.rtol={tol}", f"tran.atol={tol*1e-3}", f"tran.maxstep={step}")
+        assert data["stats"]["method"] == "line-sdirk2" and data["stats"]["rejected"]
+        far_only = "\n".join(line for line in base.splitlines()
+                              if "v(a)" not in line)
+        fast = run(far_only, f"tran.rtol={tol}", f"tran.atol={tol*1e-3}", f"tran.maxstep={step}")
+        assert fast["stats"]["method"] == "line-matched", fast
+        check(fast, "before", 0)
+        check(data, "before", 0)
+        check(data, "quiet", 1)
+        for t, far in target.items():
+            # The near port sees the present 1 V launch plus the
+            # reflection from the opposite port one flight earlier.
+            check(fast, f"far{t}", far, bound)
+            check(data, f"far{t}", far, bound)
+            check(data, f"back{t}", 1 + far - drive(t)/2, bound)
+
+    # At exactly -BV the model draws -IBV. The two resistances
+    # add another 51 mV to the drive needed for 1 mA.
+    reverse = run("""Vdrive d 0 pwl(0 0 50p -1.051)
+Rs d a 50
+T1 a 0 b 0 z0=50 td=200p
+D1 b 0 md
+.model md d (is=1e-14 rs=1 bv=1 ibv=1m)
+.tran to=500p
+.measure far v(b) at=300p
+.measure current i(D1) at=300p
+.measure back v(a) at=500p
+""")
+    check(reverse, "far", -1.001, 1e-7)
+    check(reverse, "current", -.001, 1e-9)
+    check(reverse, "back", -1.001, 1e-7)
+
+
+def compiled_loads():
+    # Two sections sharing an attenuator exercise the split channel
+    # topology. A matched pi pad with shunts 150 ohms and series
+    # 37.5 ohms presents 50 ohms at either end and halves the wave.
+    split = """Vdrive d 0 pwl(0 0 50p 1)
+Rs d a 50
+T1 a 0 p 0 z0=50 td=125p
+Ra p 0 150
+Rx p q 37.5
+Rb q 0 150
+T2 q 0 b 0 z0=50 td=125p
+B1 b 0 I={1m*tanh(5*V(b))}
+.tran to=1n
+.measure before v(b) at=249p
+.measure plateau v(b) at=950p
+"""
+    data = run(split)
+    check(data, "before", 0)
+    v = data["results"]["plateau"]["value"]
+    assert abs(v + .05*math.tanh(5*v) - .5) < 1e-6, data
+
+    # A JFET at VGS = -2 V is off. After the delayed gate ramp,
+    # ID = beta*(0-Vto)^2 = 2.25 mA, with VDS > 1.5 V.
+    jfet = """Vdd vdd 0 5
+V1 d 0 pulse(-2 0 0 50p 50p 1n 4n)
+Rs d a 50
+T1 a 0 b 0 z0=50 td=200p
+J1 out b 0 jf
+Rd vdd out 1k
+.model jf njf (beta=1m vto=-1.5)
+.tran to=500p
+.measure off v(out) at=199p
+.measure on v(out) at=300p
+"""
+    data = run(jfet)
+    check(data, "off", 5, 1e-9)
+    check(data, "on", 2.75, 1e-8)
+
+    # Continuous clipping changes slope without changing the limit.
+    smooth = run("""B1 a 0 V={limit(time/1n,.1,.8)}
+T1 a 0 b 0 z0=50 td=1n
+Rl b 0 50
+.tran to=2n
+.measure mid v(b) at=1.5n
+.measure high v(b) at=2n
+""")
+    check(smooth, "mid", .5)
+    check(smooth, "high", .8)
+
+    for load, cause in [
+        ("C1 b 0 c0=1p c1=2p t0=0 t1=1n", "time-dependent storage"),
+        ("B1 b 0 I={if(v(b)>.5,1m,0)}", "switching predicate"),
+        ("B1 b 0 I={v(a) ? 1m : 0}", "switching predicate"),
+    ]:
+        result = run(RAMP + load + "\n.tran to=3n\n", status="failed")
+        assert result["error"]["code"] == "E_ANALYSIS" and cause in result["error"]["message"], result
+
+
+def matched_source():
+    # A billion flights, but no observable return. The far side sees a
+    # retarded Thevenin source through 50 ohms. The linear B load is
+    # equivalent to a 100 ohm resistor.
+    base = RAMP.replace("Rl b 0 100", "Bload b 0 I={.01*V(b)}")
+    long = base + """.tran to=1m maxsteps=64
+.measure far v(b) at=1m
+.measure edge v(b) rise=1 level=.3333333333333333
+"""
+    fast = run(long, "T1.td=1p")
+    assert fast["stats"]["method"] == "line-matched", fast
+    check(fast, "far", 2/3)
+    check(fast, "edge", 551e-12, 1e-20)
+    limited = run(long, "T1.td=1p", options=("--generic",), status="failed")
+    assert limited["error"]["code"] == "E_STEPS", limited
+
+    # Restore the full return history for every path by which it can
+    # be seen, including a behavioral control beyond the inline pins.
+    short = ".tran to=4n\n.measure far v(b) at=3n\n"
+    for control, probe, expected in [
+        ("", "v(a)", 2/3),
+        ("", "i(Vdrive)", -1/150),
+        ("B1 m 0 V={I(Vdrive)}\n", "v(m)", -1/150),
+        ("B1 m 0 V={V(d)+V(b)+V(a)}\n", "v(m)", 7/3),
+    ]:
+        result = run(base + control + short + f".measure seen {probe} at=3n\n")
+        assert result["stats"]["method"] == "line-sdirk2", result
+        check(result, "seen", expected)
+    assert run(base + short, "Rs.r=50.0001")["stats"]["method"] == "line-sdirk2"
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "return.csv"
+        result = run(base + short, options=("--trace", path))
+        assert result["stats"]["method"] == "line-sdirk2", result
+        with path.open() as f:
+            final = list(csv.DictReader(f))[-1]
+        assert abs(float(final["v(a)"])-2/3) < 1e-12
+
+    # Removing the 10 ps flight cap here let an adaptive step jump
+    # from 310 ps to 1 ns, missing a 1 V pulse at the 300 mV input.
+    narrow = run("""V1 d 0 pwl(0 0 1n 1)
+R1 d a 50
+T1 a 0 b 0 z0=50 td=10p
+Rl b 0 50
+Bshape pulse 0 V={exp(-((V(b)-.3)/.005)*((V(b)-.3)/.005))}
+.tran to=2n
+.measure peak v(pulse) at=.61n
+""")
+    assert narrow["stats"]["method"] == "line-sdirk2", narrow
+    check(narrow, "peak", 1, 1e-5)
+
+    # A time expression has no source corners at its internal peak.
+    # Resolve it explicitly and check both clocks.
+    gaussian = run("""Bsrc a 0 V={exp(-((time-.6n)/.05n)*((time-.6n)/.05n))}
+T1 a 0 b 0 z0=50 td=1n
+R1 b 0 50
+.tran to=2n maxstep=20p
+.measure near v(a) at=.6n
+.measure far v(b) at=1.6n
+""")
+    assert "maxstep" in gaussian["stats"]["dispatch"], gaussian
+    for name in ("near", "far"):
+        check(gaussian, name, 1, 1e-5)
 
 
 def periodic():
@@ -395,6 +593,9 @@ if __name__ == "__main__":
         topology()
         biased_coil()
         storage()
+        charged_clamp()
+        compiled_loads()
+        matched_source()
         controls()
         periodic()
         detuned()

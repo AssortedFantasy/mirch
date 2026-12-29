@@ -206,6 +206,7 @@ BiasSolution::BiasSolution(const Circuit& c) : circuit(c), thermal(c.nodes), con
         for (size_t i=0; i<c.devices.size(); ++i)
             if (c.devices[i].kind == Kind::T) line_current[i] = near.at(k++);
     }
+    stack_update = stats.dc_stack_update;
 }
 
 namespace {

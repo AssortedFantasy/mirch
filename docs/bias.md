@@ -20,6 +20,12 @@ At 90 µA the 20 kΩ load alone would need 1.8 V from a 1.2 V supply.
 Reducing the load leaves enough voltage for saturation. This example
 uses a synthetic square-law model with zero channel-length modulation.
 
+For [weak CMG 107 stacks](../tests/dc/README.md#when-a-weak-cmg-stack-jitters-at-equilibrium),
+a bias report can flag an alternating Newton correction above the usual
+voltage limit. JSON reports its largest accepted magnitude in
+`stats.dc_stack_update_V`. KCL still passed. Treat small differences
+between these voltages with care, especially near a switching threshold.
+
 ## Use the drain current in a sweep
 
 ```sh
@@ -75,6 +81,14 @@ conduction plus the change in charge, evaluating the model at the dense
 voltage on each clipped boundary. Rejected steps contribute neither
 history nor charge.
 
+A compact MOS test fixture can impose every voltage with independent
+sources, leaving no free storage state. For fixed R/C and DC, PWL or
+PULSE drives, trapezoidal integration then projects the instantaneous
+branch currents using the terminal derivative `(dQ/dV) V′`. The solved
+voltage slopes include series ammeters and floating voltage drives.
+The projection rechecks KCL at unchanged voltages. A private gate,
+source, drain or body node disqualifies this shortcut.
+
 All three methods require a DC bias start without delayed lines for
 these probes. Latched switches and guarded sources use SDIRK2. An
 instantaneous change to a gate without storage can change conduction
@@ -83,13 +97,16 @@ after it retain their separate currents. Automatic selection still applies.
 The probe adds no electrical unknowns. BDF and trapezoidal integration
 can refine steps to resolve measured conduction. Refine the maximum
 step and tolerances for narrow peaks or small differences between
-currents. On the BSIM4 ammeter control alone, trapezoidal integration
-can exhaust time resolution at `rtol=1e-5`. The
+currents. The
 [compact checks](../tests/drain/compact.py) compare both polarities
 against a 0 V ammeter in series with the external drain. They cover
 BSIM4 and CMG 111, including internal contacts, and check that adding
 the direct probe preserves the number of steps, unknowns and factors
-on these decks. The BSIM4 trapezoidal check uses `rtol=1e-4` for both runs.
+on these decks at `rtol=1e-5`. Without projection, the BSIM4 ammeter
+control exhausted time resolution during the gate ramp. At 170 ps,
+superposing DC conduction with the displacement current inferred from
+AC predicts −8.924763 µA for NMOS and +8.924763 µA for PMOS. The
+interpolated values agree within 0.1 nA.
 
 ## Scope
 

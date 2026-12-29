@@ -1,10 +1,72 @@
-# Coupled linear windings
+# Magnetic windings
 
 ```sh
 python3 tools/test.py -j3 magnetics
 out/mirch inspect tests/magnetics/three.cir K13
 out/mirch run tests/magnetics/three.cir
 ```
+
+## Near zero current
+
+Even when the AC inductance rounds to L0, its derivative with respect
+to Lsat is `tanh²(i/Isat)`. A 1 nA bias at Isat = 1 A gives 10⁻¹⁸.
+For small currents evaluate `z − tanh(z)` starting at the cubic term,
+then difference the powers before weighting the transient adjoint.
+A 2 nV step through 1 Ω into a 1 H winding with Lsat = 0.2 H takes
+about 0.693 s to reach 1 nA. Integrating the leading quadratic correction
+to the differential inductance predicts a time derivative of
+4.36142 × 10⁻¹⁹ s/A with respect to Isat. The [check](check.py)
+finds 4.36061 × 10⁻¹⁹ s/A. A direct subtraction gave a negative slope.
+
+## Deep saturation
+
+For a 1 H coil with Isat = 1 A driven through 1 Ω, a step from 20 to
+20.1 V takes 11.145066 attoseconds to reach 20.05 A. Integrate
+`dt/di = sech²(i)/(20.1 − i)` from 20 to 20.05 A. A 0.001 attosecond
+linear ramp adds at most its duration. Both absolute fluxes round to
+1 Wb-turn. Differencing them gave `E_STEP` with BDF at `23a2f1d`.
+[The regression](check.py) checks both polarities and all three
+integrators. Differencing the exponential tails using `expm1` gives
+11.14556 attoseconds on the positive ramp. Differentiating the same
+integral gives a crossing sensitivity of 11.1451 as/H with respect
+to L0 and 446.415 as/A with respect to Isat. The SDIRK2 adjoint
+gives 11.1408 as/H and 446.245 as/A. Use partials of the flux
+increment in both stages. Multiplying each absolute flux partial
+by the inverse step before subtraction can lose the full derivative.
+
+A second pulse drives a 10 µH, 1 A coil through 1 Ω to 10 A. Check
+the integrated voltage against 10 µWb-turn × tanh(10). Adding 100 mΩ
+in the winding and a 5 pF junction across it gives a fast damped mode.
+Subtract the resistive drop before [detecting ringing](../bdf/README.md).
+BDF then reaches the expected 9.09091 A plateau.
+
+### Why can the peak exceed 10 A?
+
+The charged reverse junction can also drive the coil. Let y be the
+magnitude of the reverse junction voltage and v the coil terminal voltage.
+The junction has 100 mΩ series resistance. During the 10 V plateau, KCL
+and the two storage laws give an independent two-state problem. In SI
+units, using `ds = dt / Linc(i)`,
+
+```text
+v     = (10 − i + 10 y) / 11
+di/ds = v − 0.1 i
+dy/ds = Linc(i) [(v − y)/0.1 − Ireverse(y)] / C(y)
+C(y)  = 5e−12 / sqrt(1 + y)
+```
+
+The initial 10 ns ramp supplies at most 0.1 µWb-turn, far below the
+flux at 4.5 A. Before the current reaches 4.5 A the junction stays
+between the rails. At either rail the junction current drives y inward.
+On the plateau `di/ds` stays positive up to 4.5 A. Start at that current
+and try both limiting y values. Until the first peak the trajectories
+cannot cross in the (i,y) plane. A fourth-order Runge–Kutta calculation
+gives **14.401787 A** from either limit, with under 0.1 µA spread after
+step refinement. The three DAE methods agree within 1 mA. This checks
+the declared ideal equations. It gives no evidence that a real winding
+or junction obeys them on such short time scales.
+
+## Coupled linear windings
 
 The [three-winding deck](three.cir) fixes the branch currents at 2, −1
 and 0.5 A. Its inductance matrix in mH is

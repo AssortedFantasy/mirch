@@ -10,6 +10,44 @@ LATCH = Path(__file__).with_name("latch.cir")
 FAMILY = Path(__file__).with_name("family.cir")
 
 
+def check_folds(ask):
+    # x^3-x has turning points at ±1/sqrt(3), so either endpoint
+    # beyond ±2/(3 sqrt(3)) has a unique root. At zero the history
+    # selects -1 or +1. A fresh symmetric solve would find zero.
+    for sign, prefix in ((1, ""), (-1, "Vref 0 0 .1 ")):
+        end = sign*.384901
+        row = ask(f"""Vin in 0 0
+Vref ref 0 0
+B1 x 0 i={{1e-5*(v(x)*v(x)*v(x)-v(x)-v(in))}}
+.dc {prefix}Vin {-end} {end} {end}
+.measure q v(x)
+""")
+        points = row["sweep"]["points"]
+        assert len(points) == 3
+        for p, bias in zip(points, (-end, 0, end)):
+            assert p["outer_value" if prefix else "value"] == bias
+            x = p["results"]["q"]["value"]
+            assert abs(x**3-x-bias) < 2e-10, (x, bias)
+            if bias:
+                assert x*bias > 0
+            else:
+                assert abs(x+sign) < 1e-10
+        assert points[-1]["seed"] == ("previous_row" if prefix else "previous")
+
+    # x²+x >= -1/4. No real bias exists at the short final interval.
+    # A solved midpoint or temporarily damped bias must never escape.
+    row = ask("""Vin in 0 0
+B1 x 0 i={.001*(v(x)*v(x)+v(x)-v(in))}
+.dc Vin 0 -.26 -.3
+.measure q v(x)
+""", status="failed")
+    grid = row["sweep"]
+    assert row["error"]["code"] == "E_CONVERGENCE"
+    assert row["error"]["dc"]["stage"] == "previous"
+    assert (grid["failed_point"], grid["failed_value"]) == (2, -.26)
+    assert [p["value"] for p in grid["points"]] == [0]
+
+
 def check_family(binary, ask, reference):
     text = FAMILY.read_text()
     row = ask(text, "--record")
@@ -95,7 +133,7 @@ R1 in out 1k
 
     for bad, code in [("v1 0 1 1", "E_ANALYSIS"), ("R1 0 1 1", "E_ANALYSIS"),
                       ("Vmissing 0 1 1", "E_ANALYSIS"), ("I1 1 0 1", "E_RANGE"),
-                      ("I1 0 1 .3", "E_RANGE"), ("I1 0 1 1 V2 0 1 1", "E_SYNTAX"),
+                      ("I1 0 99999.1 1", "E_RANGE"), ("I1 0 1 1 V2 0 1 1", "E_SYNTAX"),
                       ("I1 0 1", "E_SYNTAX")]:
         edited = divider.replace(axes, "V1 0 1 1 " + bad)
         assert ask(edited, status="invalid")["error"]["code"] == code, bad
@@ -226,6 +264,7 @@ def run(binary, reference=None):
         return row
 
     check_family(binary, ask, reference)
+    check_folds(ask)
     check_stream_grid(binary)
 
     divider = """Vin p 0 5
@@ -246,8 +285,20 @@ C1 out 0 1p
         assert math.isclose(r["out"]["value"], p["value"]*2/3)
         assert math.isclose(r["supply"]["value"], -p["value"]/3000)
         assert r["cap"]["value"] == 0
+    # A nonintegral interval shortens just the last step. The endpoints
+    # still count against the limit and appear even for a sub-step span.
+    for axis, count, end in [("0 .85 .02", 44, [.84, .85]),
+                             (".85 0 -.02", 44, [.01, 0]),
+                             ("0 1e-24 1", 2, [0, 1e-24]),
+                             ("1.3 1 -.1", 4, [1.1, 1])]:
+        grid = ask(divider.replace("0 .3 .1", axis))["sweep"]
+        assert grid["count"] == len(grid["points"]) == count
+        assert grid["points"][-1]["value"] == end[-1]
+        assert math.isclose(grid["points"][-2]["value"], end[-2])
+        for p in grid["points"]:
+            assert math.isclose(p["results"]["out"]["value"], p["value"]*2/3)
     for bad, code in [("Vin 0 1 -1", "E_RANGE"), ("Vin 0 1 0", "E_RANGE"),
-                      ("Vin 0 1 .3", "E_RANGE"), ("Vin 0 1 1e-6", "E_RANGE"),
+                      ("Vin 0 99999.1 1", "E_RANGE"), ("Vin 0 1 1e-6", "E_RANGE"),
                       ("Vin 1e16 10000000000000002 1", "E_RANGE"),
                       ("R1 0 1 .1", "E_ANALYSIS"), ("Vmiss 0 1 .1", "E_ANALYSIS"),
                       ("Vin 0 1 .1 extra", "E_SYNTAX")]:

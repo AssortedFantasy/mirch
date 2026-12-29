@@ -4,6 +4,7 @@
 #include "dc_output.hpp"
 #include "compiled_plan.hpp"
 #include "device.hpp"
+#include "coil.hpp"
 #include <algorithm>
 
 namespace mirch::detail {
@@ -44,14 +45,27 @@ public:
     // At stage one the second stage makes the same contribution with
     // gain = ratio * alpha. Include it even when lambda is exactly zero.
     void project(Vec& gradient, const Vec& x, double t, const Vec& lambda,
-                 double alpha, const Vec& other, double gain, const DcOutput& out = {}) {
+                 double alpha, const Vec& other, double gain, const Vec& start,
+                 const Vec& delta, bool stage, const DcOutput& out = {}) {
+        bool coil = saturating_coil(*owner);
         for (size_t i=0; i<pins.size(); ++i) {
             values[i] = get(x,pins[i]);
             f[i] = -get(lambda,pins[i]);
-            q[i] = alpha*f[i] + (gain ? gain*get(other,pins[i]) : 0.);
+            q[i] = coil ? 0 : alpha*f[i] + (gain ? gain*get(other,pins[i]) : 0.);
             f[i] += out.direct(owner,i);
         }
         kernel.evaluate(values,t,params,f,q,nullptr,nullptr,&df,&dq);
+        // For saturated cores two absolute Q partials can be identical
+        // even when their difference drives the entire response. Attach
+        // each increment to its own stage, including the second stage's
+        // dependence on the first. The initial state has no increment.
+        if (coil && alpha) {
+            int k = owner->branch;
+            double weight = alpha*lambda[k] - (stage ? gain*other[k] : 0);
+            auto partial = coil_flux_partials(*owner,start[k],x[k],delta[k]);
+            for (size_t i=0; i<dq.size(); ++i)
+                dq[i] = weight*partial.at(kernel.diff_params[i]);
+        }
         for (size_t i=0; i<fields.size(); ++i)
             gradient[first+i] += df[fields[i]] + dq[fields[i]];
     }

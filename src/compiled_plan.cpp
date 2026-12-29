@@ -62,6 +62,13 @@ void resolve_physics_pins(const Device& d, std::vector<int>& pins_out) {
     for (auto [port,branch] : d.physics->current_inputs) pins_out.at(port) = branch;
 }
 
+// Instance edits and programmatic bindings bypass the deck parser.
+// Check the joint constraint before mutating a cached lane.
+static bool valid_coil(const Vec& p) {
+    return p[0] > 0 && p[1] > 0 && p[2] >= 0 && p[3] >= 0 && p[3] <= p[0] &&
+           std::all_of(p.begin(),p.begin()+4,[](double x){return std::isfinite(x);});
+}
+
 void prepare_physics(Circuit& c) {
     std::vector<std::string> internal_names;
     const double temp_k = c.opt.temp_c + 273.15;
@@ -71,6 +78,8 @@ void prepare_physics(Circuit& c) {
         const auto& m = *d.physics->model;
         if (d.physics->params.size() != m.params.size())
             throw Error("E_MODEL", d.name + " requires the complete parameter vector for " + m.id);
+        if (&m == &sat_inductor_model() && !valid_coil(d.physics->params))
+            throw Error("E_RANGE", d.name + " requires l0, isat > 0, rser >= 0 and 0 <= lsat <= l0");
         if (m.temp_k_param >= 0)
             d.physics->params[m.temp_k_param] = temp_k;
         if (&m == &jfet_model()) bind_jfet_temperature(d, temp_k);
@@ -514,6 +523,8 @@ struct CompiledPlan::Impl {
             if (pins.size() != model.ports.size() || params.size() != model.params.size() ||
                 std::any_of(pins.begin(), pins.end(), [&](int pin){ return pin < -1 || pin >= c.size(); }))
                 throw Error("E_MODEL", c.devices.at(dev_idx).name + " has an invalid " + model.id + " binding");
+            if (&model == &sat_inductor_model() && !valid_coil(params))
+                throw Error("E_RANGE", c.devices.at(dev_idx).name + " has invalid saturating inductor parameters");
             for (int i=0; i<np; ++i)
                 if (pins[i] == -1 && (model.ports[i].is_internal || model.ports[i].is_branch))
                     throw Error("E_MODEL", c.devices.at(dev_idx).name + " needs private node or branch setup");
@@ -1343,6 +1354,7 @@ struct CompiledPlan::Impl {
             return false;
         if (g.model == &junction_diode_model() &&
             !valid_junction(params,params[g.model->temp_k_param])) return false;
+        if (g.model == &sat_inductor_model() && !valid_coil(params)) return false;
         if (g.model == &voltage_cap_model() && !positive_capacitance(params[1], params[2])) return false;
         if (g.model->id == "moving_cap" && !(params[3] > params[2])) return false;
         if (!folded_rails.empty() && !unfolded().update_instance_params(dev_idx,params)) return false;

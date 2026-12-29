@@ -53,9 +53,31 @@ storage law. Use transient analysis for prescribed motion.
 `L0 / cosh²(i / Isat)`. At 10 mA and one million radians per second
 the expected impedance is 1 + j4.199743416 Ω. The example uses a 1 A
 small-signal excitation. L0 and Isat must be positive, and nonnegative
-Rser defaults to zero. The law is single-valued. It omits hysteresis,
-core loss and remanence. Extreme saturation can make the incremental
-inductance numerically unresolved.
+Rser defaults to zero.
+
+For a winding with measured high-current inductance, specify
+`L1 mid 0 l0=10u isat=10m lsat=2u rser=1`. The optional `lsat` is
+in henries, in the range `0 <= lsat <= l0`. It defaults to zero.
+With `x = i / Isat` and `Lc = L0 − Lsat`, the model gives
+
+```text
+Φ(i)   = Lsat i + Lc Isat tanh(x)
+dΦ/di  = Lsat + Lc / cosh²(x)
+energy = Lsat i²/2 + Lc Isat² [x tanh(x) − log cosh(x)]
+```
+
+L0 remains the zero-current slope. Setting Lsat equal to L0 gives
+a linear winding. A positive Lsat changes both the flux and the energy
+at a fixed current. Edit it with `L1.lsat=2u`. Derivatives for this
+field are exposed when it is positive.
+
+The law is single-valued. It omits hysteresis, core loss and remanence.
+The transient solvers [difference the tails](../tests/magnetics/README.md#deep-saturation)
+of the saturation curve to retain motion even when the absolute fluxes
+round to the same value. With zero Lsat the flux is bounded and the
+incremental inductance can still underflow. A voltage drive demanding
+more than the available volt-seconds has no finite current solution.
+Use this law with a DC start and without mutual K coupling.
 
 **A diode heats its own junction.**
 In [thermal.cir](../examples/physics/thermal.cir) the model parameter
@@ -288,8 +310,10 @@ and uses ordinary assembly.
 AC and harmonic balance apply to the time-invariant laws. The RF checks
 retain the thermal state and winding current in the full and reduced
 systems. [Transmission lines](../tests/line/README.md#bias-dependent-loads)
-support these loads in operating point and AC. Delayed transients and
-the noise command remain unsupported for these laws. Some constraints
+support these loads in operating point and AC. Delayed transients accept
+continuous loads with stationary storage laws, including voltage-dependent
+charge. Moving storage and behavioral switching predicates remain unsupported
+with delayed lines. The noise command has separate model restrictions. Some constraints
 prevent a projected transient or its adjoint. In particular, a moving capacitor clamped by a voltage source
 may require a projection at each stage. Check the reported solve and
 measurement status before using a result.

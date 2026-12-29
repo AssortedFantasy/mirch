@@ -114,6 +114,19 @@ Mn in in 0 0 fin l=30n nfin=3
     close(recorded["results"]["v2"]["value"], 1.75)
     assert [x["sha256"] for x in recorded["record"]["osdi"]] == [
         hashlib.sha256(path.read_bytes()).hexdigest() for path in (module, args.cmg)]
+    # A separate weak load triggers wide DC refinement. N2 has a
+    # branch-current column outside the wide node-voltage vector.
+    small = mixed.replace(".op", """Vrail rail 0 0.7
+Rcontact rail low 10u
+Rleak low 0 1e16
+.op
+.measure feed i(Rcontact)
+.measure drop v(rail,low)""")
+    solved = run(small, "--osdi", args.cmg)
+    assert solved["stats"]["method"] == "op-refined"
+    close(solved["results"]["v2"]["value"], 1.75)
+    close(solved["results"]["feed"]["value"], 7e-17)
+    close(solved["results"]["drop"]["value"], 7e-22)
     run(flow, "--osdi", module, reject="Duplicate OSDI descriptor")
     run(flow.replace("module=shunt", "module=absent"), reject="No descriptor absent")
     run(flow.replace("N2 out 0 x 0 trim", "N2 out 0 x 0"), reject="expects 5 terminals")

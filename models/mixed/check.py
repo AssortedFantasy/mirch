@@ -172,7 +172,10 @@ def workers(args, path):
     for mask in masks:
         def restrict():
             os.sched_setaffinity(0, mask)
-        result = subprocess.run(cmd, cwd=path, input=script, text=True, capture_output=True,
+        # Force the combined parallel path even when the bank has enough
+        # repeated biases for the automatic policy to keep it serial.
+        args_for_mask = cmd if mask and len(mask) == 1 else [*cmd, "--threads", "4"]
+        result = subprocess.run(args_for_mask, cwd=path, input=script, text=True, capture_output=True,
                                 timeout=30, preexec_fn=restrict if mask else None)
         if result.returncode:
             raise ValueError(f"mixed worker batch on {mask} failed {result.stdout[:500]} "

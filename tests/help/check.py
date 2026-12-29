@@ -1,6 +1,7 @@
 """Run the examples exactly as printed, without a shell or installed data."""
 import json
 import math
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -10,8 +11,8 @@ import tempfile
 exe = Path(sys.argv[1]).resolve()
 
 
-def invoke(*args, stdin="", cwd=None, code=0, program=exe):
-    p = subprocess.run([program, *args], input=stdin, text=True, cwd=cwd,
+def invoke(*args, stdin="", cwd=None, code=0, program=exe, env=None):
+    p = subprocess.run([program, *args], input=stdin, text=True, cwd=cwd, env=env,
                        capture_output=True, timeout=10)
     assert p.returncode == code, (args, p.stdout, p.stderr)
     assert bool(p.stderr) == bool(code), (args, p.stderr)
@@ -82,6 +83,16 @@ def read(*args, stdin=divider, **kwargs):
 for args in (("--legacy", "--json", "run", "-"), ("--json", "run", "--legacy", "-"),
              ("run", "-", "--legacy", "--json")):
     assert read(*args, "R1.r=3k")["results"]["y"]["value"] == .25
+# Process option precedence, missing operands and width overflow.
+for value in ("", "-1", "0", "1.5", "2m", " 3", "+1", "4294967296"):
+    assert not invoke("--threads", value, "--stream", code=2)
+    assert not invoke("--stream", env=dict(os.environ, MIRCH_THREADS=value), code=2)
+assert not invoke("--stream", "--threads", code=2)
+assert not invoke("--threads", "1", "--stream", "--threads", "2", code=2)
+for args in (("--threads", "1", "run", "-"), ("run", "-", "--threads", "3")):
+    row = read(*args, "--legacy", "--json", env=dict(os.environ, MIRCH_THREADS="bad"))
+    assert row["results"]["y"]["value"] == .5
+assert "MIRCH_THREADS" in invoke("run", "--help")
 assert read("--legacy", "--record", "check", "-")["record"]["request"]["dialect"] == "legacy"
 item = read("--record-inputs", "--legacy", "--json", "inspect", "-", "R1")
 assert item["devices"][0]["origin"] == "-:3" and item["record"]["inputs"][0]["bytes"] == len(divider)

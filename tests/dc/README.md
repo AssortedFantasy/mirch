@@ -23,18 +23,64 @@ the ascending path ends at 0.4165196372 V, the descending path at
 independent `.op` requests were available. The test checks both KCL rows
 against the transistor equations across 181 points in each direction.
 
-Continuing through the fold is harder. Direct warm Newton stalled at
-1.49 V on the ascending path in the first experiment. On a convergence
-failure, try up to 32 implicit relaxation steps at the requested drive.
-Each adds diagonal damping `G (x − anchor)` to the node balances.
-Start from the preceding bias with G = 1 mS. Move the anchor to each
-converged trial and reduce G by a factor of 0.6. A failed trial raises
-G fourfold without changing the anchor. Every fourth accepted trial,
-remove the damping completely and test the original Newton problem.
-The example recovered 1.6645837371 V on q at 1.49 V drive. The added
-damping only guides branch selection. It supplies no switching time,
-stability or uniqueness evidence. Report an unresolved failure and the
-preceding points if the physical solve still fails.
+### Following a fold
+
+Direct warm Newton stalled at 1.49 V on the ascending latch path in
+the first experiment. The recovered q is 1.6645837371 V. On a convergence
+failure Mirch now tries up to two midpoint drives on the axis that
+changed, retrying the target from each solved midpoint. At a new row
+this follows the outer source from the previous row's first solution.
+
+When a branch disappears, smaller drive steps alone cannot reach the
+new equilibrium. At the requested drive add temporary damping
+`G (x − anchor)` to each node balance. Start at 1 mS and move the
+anchor after each converged trial. A failed trial quadruples G. Every
+fourth success, try the original equations with no damping. Only an
+unshunted solution at the requested drive can enter the series.
+
+The infinity norm of the temporary currents estimates the remaining
+imbalance. For one growing mode with slope −a, implicit relaxation
+amplifies its residual by `r = G / (G − a)`. When the norm grows, use
+`G_next = max(G/2, 2 G (1 − 1/r))` to target at most twofold growth
+in that model. Otherwise halve G. Several modes can defeat this
+estimate. Bound the work at 128 relaxation attempts with 20 Newton
+iterations per trial, including the periodic releases. The initial
+warm solve and retries from solved midpoints retain 100 iterations.
+The added damping supplies no switching time or stability evidence.
+
+[The cubic regression](sweep.py) sets `x³ − x = Vin`. Its turning
+points occur at `x = ±1/√3`, with `|Vin| = 2/(3√3) ≈ 0.38490018 V`.
+Sweep through zero between ±0.384901 V. The endpoints have unique
+roots, while zero has three. Both directions failed at the last drive
+on `23a2f1d`. Both now finish and the middle sample stays at −1 V on
+the way up and +1 V on the way down. A quadratic with no real solution
+still reports a failed point. Moving the cubic endpoint very close
+to the fold can exhaust the retry budget.
+
+For a six-transistor Schmitt trigger, use an [all-corners ASAP7
+project](../../docs/pdk.md#run-one-design-at-several-corners).
+
+```sh
+python3 tests/dc/schmitt.py out/mirch out/fins
+```
+
+The check varies feedback strength and repeats both directions at
+5, 10, 20, 50 and 100 mV steps. At 5 mV the first inverted sample on
+the way up was 435, 460 and 480 mV for two, four and eight feedback
+fins at TT. In reverse it was 260, 240 and 220 mV respectively. The
+check requires opposite outputs throughout the sampled 300–400 mV
+window and agreement within 10 nV at matching drives on each path.
+At `23a2f1d` 15 of these 30 sweeps completed. All 30 now finish.
+On the original 15 the Newton count fell from 14,630 to 8,045. A
+separate 24-case FreePDK45 check with the same topology still passed
+but used 10,023 Newton iterations, up from 8,836. These are solver
+work counts. A shared device model error could pass both comparisons.
+
+A coarse step can skip a branch even when every Newton solve converges.
+In the same topology a 250 mV grid reached a different equilibrium
+than a 5 mV grid. Check both sweep directions and refine the grid near
+the transition. To claim a switching threshold for a given input slew,
+drive that ramp in a transient.
 
 ## Two-source characteristic curves
 
@@ -153,7 +199,10 @@ device. The low part of each restored node update survives in the wider
 [DC voltages](#small-voltage-drops-on-high-rails).
 
 This path covers the unshunted DC equations for R, C, L, K, V, I, E,
-G, ordinary diodes and Level 1 MOS. A nonzero current drive also
+G, F, H, ordinary diodes, Level 1 MOS, BSIM4 and OSDI MOS cards.
+Compact devices contribute each terminal current before summing tied
+pins. Generic OSDI N devices remain outside the cut transformation.
+A nonzero current drive also
 enables compensated node sums without grouping. With a voltage-controlled
 current source this also captures low parts of [linear branch currents](../differential/README.md#what-if-even-one-drain-stalls)
 and checks the full correction even on a linear network. A resistor range
@@ -182,6 +231,19 @@ generator to include several nested levels of coupling.
 python3 bench/verify/dc_returns.py out/mirch --seed 714818
 ```
 
+The optional [compact check](contacts.py) biases a transistor drain
+at 350 mV to measure its current. Replace the clamp by a current
+source supplying the drain plus a 1 TΩ return. Circulating ±1 A
+through a 10 µΩ shunt should shift the other terminal by ∓10 µV
+while preserving 350 mV at the drain. At `23a2f1d` both BSIM4 and
+CMG 111 could lose the pivot. With the compact currents included in
+the cut, both voltages agree within 2 pV. This checks the circuit
+balance using the same device law for calibration and for the test.
+
+```sh
+python3 tests/dc/contacts.py out/mirch --osdi out/models/bsimcmg.osdi
+```
+
 ## Small voltage drops on high rails
 
 For a direct `.op` on R, C, L, independent sources, E, G, Level 1 MOS,
@@ -206,11 +268,35 @@ Subtracting those loses the entire drop and implies 4 fA imbalance.
 
 An absolute 1 fA or 1 pV floor can exceed the entire input. At the
 unshunted DC solution Mirch also checks driven KCL rows against the
-sum of their absolute terminal currents and a floating voltage source
-against its nonzero imposed offset, both to √ε relative (about 1.49e−8).
+sum of their absolute terminal currents and independent voltage sources
+against their nonzero imposed offsets, both to √ε relative (about 1.49e−8).
 The tests include a 400 aA drive, a 100 aV offset on a 48 V rail and
 a 100 aA signal between two opposing 1 A loads. Even binary128 cannot
 resolve the same offset on a 10²² V rail. Mirch reports a failed solve.
+
+A resistive contact between nodes within √ε of their largest absolute
+bias can lose half the significand to subtraction. Such a contact
+gets an additional √ε relative KCL check at both ends when the
+devices and caller support wide refinement. On a sweep, include
+the preceding bias in this screen to catch a stale supply current
+at zero. This extra check stops at ε × 1 fA to avoid chasing
+cancellation noise on an unloaded wire. The original physical and
+prescribed-drive checks still apply. A 0.7 V source feeding 10 PΩ through 10 µΩ and a
+zero-volt ammeter should supply 70 aA. At `23a2f1d` the source and
+ammeter agreed but the resistor reported zero. The revised check
+recovers 70 aA and the 7 × 10⁻²² V drop.
+
+Wider node differences still feed binary64 compact models. In the
+[mixed switching fabric](../../bench/unfamiliar/05_mixed_rc_fabric/fabric_coupled.cir)
+the drain sits about 8 nV above ground, while its bias relative to the source
+is close to −0.8 V. Rounding that bias can move the current more than the
+extra relative check allows. After a wide correction, that extra check
+allows up to two machine epsilons times the local sum of absolute compact
+derivatives times bias magnitude, capped at 10⁻⁵ of the absolute current
+sum. Wire conductance contributes nothing to the allowance. The physical
+and prescribed-drive checks stay unchanged. [contacts.py](contacts.py)
+checks the supply current against the rail drop and repeats this with a
+BSIM4 package where the return current is independently observable.
 
 These local checks give no general forward-error guarantee. A weak
 current in a node with many large currents can still evade detection.
@@ -233,6 +319,34 @@ with no charge allowance. Each voltage equation must meet `atol`. The
 10 pA test accepts startup at 1 µV but rejects it at 1 pV with
 `E_RESIDUAL`. The original unshunted DC solve must pass its own checks
 in both cases.
+
+## Compact supply contacts during a transient
+
+A 10 µΩ contact can still be carrying current when the two node
+voltages round to the same binary64 value. During a DC-started
+transient on RLC, independent sources and MOS cards including BSIM4
+or OSDI MOS, a contact of at most 1 mΩ between a prescribed rail
+and a free net can retain its own branch current. The ordinary
+transient contact screen can also select larger resistors at tight
+tolerances. The method keeps both nodes and the full equation
+`Vp − Vn = R I`. Newton also applies it to increments to avoid
+reinjecting the rounding error each step. Request `v(p,n)` directly
+to read the signed product, including across a series 0 V ammeter.
+
+The [compact check](contacts.py) adds a 20 pA pulse to a 70 aA
+resistive load and checks the return through a 10 µΩ feed, including
+after the pulse. At `23a2f1d` the resistor could read zero while the
+sensor still carried current. SDIRK2, BDF and trap now agree with
+both plateau currents within 20 ppm on the synthetic BSIM4 and CMG
+gates. These bounds apply to the two samples in that experiment.
+Faster edges can draw additional displacement current.
+
+A cycle through selected contacts, voltage sources or inductors
+keeps the original nodal formulation. Correct total current alone
+would not determine how parallel contacts divide it. Internal mesh
+links, arbitrary differences spanning multiple contacts, delayed
+lines, prebias and explicit initial states remain outside this
+compact supply treatment.
 
 ## Does a floating driver need to traverse the whole supply?
 
@@ -343,9 +457,43 @@ solver can ramp independent current and voltage sources together. Each
 intermediate point penalizes motion from the last accepted trial by
 g × (v − v_previous), with g = 1 mS × (1 − fraction)⁴. Failed trials
 halve the increment. The final trial uses the original sources and no
-penalty. The 32-attempt limit keeps a stalled solve bounded. The counts
-in `stats.dc_supply_steps` and `stats.dc_relaxations` describe attempted
-stages. These are artificial convergence aids, with no physical timing.
+penalty. If 32 attempts fail or the increment drops below 1e−6,
+retry the isolated-input algorithm with **all** grounded voltage
+sources, including shared supplies. Keep current drives and floating
+reference drops fixed. This second ramp uses up to 32 steps without a
+shunt, so a weak keeper need not compete against a temporary load.
+
+For an unresolved diode loop, retry at full supply. Start the public
+pins at a common forward bias (smallest junction step from zero). Up to
+24 implicit relaxation trials use an initial 100 µS conductance to the
+last accepted trial, multiplying by four after failure and halving after
+success. Each success triggers an immediate test without any damping.
+With MOS contacts this pass can repeat once. After four tiny Newton
+corrections that still miss KCL on wide voltages, the retry takes half
+a step and checks the original residual and full correction again.
+This recovered a 3.7 fA gate residual against a 1 fA limit in a combined
+BSIM4 build. The first, undamped pass alone sufficed in the earlier
+build. The retry keeps the same acceptance limits.
+The counts in `stats.dc_supply_steps` and `stats.dc_relaxations` describe
+attempted stages. None of these numerical steps has physical timing.
+
+The [compact DC check](compact.py) covers a 0.5 V to 0.8 V level
+shifter in both polarities and a footed domino gate with both data
+switches off. The keeper holds the dynamic node near 0.7 V. Include
+the optional FreePDK45 loop with the following command.
+
+```sh
+python3 tests/dc/compact.py out/process/asap7-corners --free45 out/process/free45
+```
+
+The ideal −1000 V/V amplifier in the bandgap example
+failed to converge on `23a2f1d`. Its solution is a warning for
+designers. With 1.8 V supply, the amplifier forces −4.19433 V onto
+the gate and supply current exceeds 3 A. The 1.2 kΩ resistor carries
+3.4391 µA, matching the current computed directly from the 8 fA
+diode's Shockley law. Passing the equations says nothing about whether
+a physical amplifier could produce this voltage or whether the MOS
+model is accurate so far outside the intended range.
 
 The [eight-transistor unity-gain amplifier](../stack_start/ota.cir)
 failed at the first 1 mS shunt on `47fcc29`, with 242.995 µA residual
@@ -385,3 +533,35 @@ shunts (`is=1e-30`, `gmin=1e-20`). The Mirch model omits both. Only the
 rail decision is compared. This probe uses one setting per engine and
 different native output mechanisms, so it establishes neither a tuned
 speed comparison nor a transient or leakage prediction.
+
+## When a weak CMG stack jitters at equilibrium
+
+Run `python3 tests/dc/compact.py out/process/asap7-corners` with the
+pinned CMG 107 module and the ASAP7 all-corners library. The four-device
+off stack reproduces the update stalls observed on `23a2f1d`.
+The largest residual can be a contact's auxiliary voltage constraint
+(`ddrop` or `sdrop`). The stack's intrinsic drain and source currents
+can change by just tens of zeptoamperes between iterations, enough for
+a sub-picosiemens path to move by hundreds of nanovolts.
+
+After two balanced iterations, the solver watches five or more consecutive
+full corrections within 1 µV. Every voltage still above its ordinary
+update limit must have changed correction sign. The final exceptions are
+limited to drain/source stacks and resistive connections in CMG 107
+networks with independent sources and capacitors. The projected change
+due to these voltages must stay within 10 aA per intrinsic current row
+(sum of absolute Jacobian contributions) and per affected resistor.
+Gate, body, contact drop, source and branch updates retain their ordinary
+checks. All KCL, drive and Jacobian checks remain in force. An actual
+floating node still fails. `stats.dc_stack_update_V` records the largest
+accepted unshunted exception in volts. It is **not** a forward error
+bound. Use a voltage clamp or a tighter device model before relying on
+a microvolt difference at these nodes.
+
+At −40 °C and 0.7 V the top tap settled at 39.71963 mV. Replacing
+every tap by a voltage clamp removes the weak unknowns. Forcing just
+the top tap 2 µV below or above that result changed its clamp current
+from +0.208 aA to −0.198 aA. The test checks the sign at all three taps
+at −40, 25 and 125 °C and excludes an added high-gain sense amplifier
+from the exception. The clamp check uses the same device model and tests
+a local current reversal, without proving uniqueness or silicon accuracy.

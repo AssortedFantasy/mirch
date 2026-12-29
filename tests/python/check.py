@@ -324,6 +324,8 @@ Ibias 0 out 0
                     validate_reply(row, "1", str(path.absolute()), [], "", True)
 
     def test_dc_override(self):
+        from mirch._worker import _check_axis
+
         path = Path("op.cir")
         path.write_text("""Vin drive 0 .4
 R1 drive out 1k
@@ -337,6 +339,24 @@ Ibias 0 out 0
             self.assertEqual(len(list(answer.sweep("V", "A"))), 9)
             for (v, i), p in answer.sweep("V", "A"):
                 self.assertAlmostEqual(p.value("level", "V"), v+1000*i)
+            # Both axes shorten their last step. Exercise stream binding,
+            # metadata validation and the host iterator together.
+            short = base.dc("Vin", 0, .85, .2, outer=("Ibias", "1m", 0, "-.6m")).ask()
+            points = list(short.sweep("V", "A"))
+            self.assertEqual(len(points), 18)
+            self.assertEqual(points[-1][0], (.85, 0))
+            for count in (5, 7):
+                with self.assertRaises(ValueError):
+                    _check_axis(dict(short.row["sweep"], count=count), False)
+            for (v, i), p in points:
+                self.assertAlmostEqual(p.value("level", "V"), v+1000*i)
+            # The tiny offset can disappear when the solver subtracts
+            # the two endpoints right on its snapping threshold.
+            stop = 1.0000000000000018
+            for sign in (1, -1):
+                edge = base.dc("Vin", -sign*1e-20, sign*stop, sign).ask()
+                drives = [v for v, _ in edge.sweep("V")]
+                self.assertEqual((drives[0], drives[-1]), (-sign*1e-20, sign*stop))
             self.assertAlmostEqual(base.ask().value("level", "V"), .4)
 
     def test_sensitivity(self):
@@ -475,6 +495,22 @@ M1 out g 0 0 mn
             report = plan.live(base)
             self.assertEqual(len(list(Path().glob("pid-*"))), 3)
             self.assertEqual(list(report["candidates"]), ["a", "b", "c"])
+
+    def test_worker_threads(self):
+        for solo in (False, True):
+            for limit in (None, "3"):
+                with patch.dict(os.environ):
+                    os.environ.pop("MIRCH_THREADS", None)
+                    if limit:
+                        os.environ["MIRCH_THREADS"] = limit
+                    with study("threads", mirch=FAKE) as base:
+                        if solo:
+                            self.assertEqual(base.ask().row["stats"]["threads"], limit)
+                        for jobs in (2, 3, 1):
+                            rows = ask_many([base] * jobs, jobs=jobs)
+                            self.assertEqual([r.row["stats"]["threads"] for r in rows],
+                                             [limit or "1"] * jobs)
+                    self.assertEqual(os.environ.get("MIRCH_THREADS"), limit)
 
     def test_parallel_reuse(self):
         # A single worker cannot pass this barrier, even with forged order.

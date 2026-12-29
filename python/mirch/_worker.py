@@ -1,6 +1,7 @@
 """Pipe transport for Mirch studies and comparison rounds (Linux)."""
 from collections import Counter
 from copy import deepcopy
+from fractions import Fraction
 import json
 import math
 import os
@@ -218,8 +219,22 @@ def _check_axis(axis, ac):
         step = axis["step"]
         if (not isinstance(axis["source"], str) or axis["unit"] not in ("V", "A")
                 or not _number(step) or not step or (count == 1) != (start == stop)
-                or count > 1 and (start < stop) != (step > 0)
-                or not math.isclose(stop-start, (count-1)*step, rel_tol=1e-12, abs_tol=1e-6*abs(step))):
+                or count > 1 and (start < stop) != (step > 0)):
+            raise ValueError()
+        # Only the final step may be short. Check both neighboring
+        # multiples, retaining the solver's endpoint roundoff allowance.
+        lo, hi, delta = map(Fraction, (float(start), float(stop), abs(float(step))))
+        span = abs(hi-lo)
+        scale = max(span, abs(lo), abs(hi))
+        epsilon = Fraction(math.ulp(1.0))
+        tolerance = min(8*epsilon*scale, delta / 1000000)
+        # The producer rounds the span and the step multiple in long
+        # double, which can be as narrow as binary64. At a snap boundary
+        # either count can be legitimate. The point checks still require
+        # distinct ordered samples and the exact requested endpoint.
+        rounding = 2*epsilon*span
+        if (span > (count-1)*delta + tolerance + rounding
+                or count > 2 and span <= (count-2)*delta + tolerance - rounding):
             raise ValueError()
 
     def check(i, value):
@@ -377,8 +392,8 @@ def request(case, path, args):
 class Worker:
     """Read both pipes even while sending a large request or awaiting exit."""
 
-    def __init__(self, command, cwd):
-        self.proc = subprocess.Popen(command, cwd=cwd, bufsize=0, start_new_session=True,
+    def __init__(self, command, cwd, *, env=None):
+        self.proc = subprocess.Popen(command, cwd=cwd, env=env, bufsize=0, start_new_session=True,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE)
         self.stderr = bytearray()

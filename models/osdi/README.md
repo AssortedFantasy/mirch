@@ -41,8 +41,9 @@ out/mirch-osdi --osdi out/bsimcmg.osdi models/osdi/inverter.cir Mp.nfin=9
 **Only load a trusted local library.** The CLI flag loads native code
 into the simulator process. Descriptor checks happen after loading.
 A deck cannot request a library. Pass a path containing a slash, such
-as `./bsimcmg.osdi`. Neither the default executable nor the optional
-executable without an explicit library runs a level 111 card.
+as `./bsimcmg.osdi`. The raw `out/mirch-osdi` target needs the explicit
+option. The [model installer](../../docs/models.md#pin-a-build-on-a-trusted-host)
+also builds an `out/mirch` that loads its pinned level 111 module on demand.
 
 [build.py](build.py) checks the eight input hashes from
 `utils/ADMS/examples/BSIM-CMG_111.2.1_06062022/code`, removes a single
@@ -273,13 +274,11 @@ charges in circuit order. All lanes use the same scalar evaluator. A hit
 requires exact voltages on every private and external pin. No tangent
 approximation enters a Newton residual. Failures return in device order.
 Remapping a region can put a mutable handle in two lanes. That plan runs
-serially. OSDI plans use up to four lanes from 16 devices and up to
-eight from 512, subject to CPU affinity. When the allowed CPU count
-exceeds the configured team limit, OSDI uses the larger team from
-256 devices. [Bulk MOS](../bsim4/workers.md) alone keeps the 512-device
-threshold. On [mixed decks](../mixed/README.md#worker-dispatch) with
-at least 64 devices of each family, both caps rise to eight from 256
-total.
+serially. OSDI and BSIM4 use the same
+[automatic dispatch](../bsim4/README.md#worker-dispatch), including
+[combined teams](../mixed/README.md#worker-dispatch). A small plan
+starts serially. Set `--threads N` or `MIRCH_THREADS` to override the
+timing probe and limit the team including the caller.
 
 A lane owns a range of devices with private model handles and caches.
 The caller evaluates lane zero. Each remaining lane goes to the first
@@ -296,8 +295,8 @@ At a repeated 0.8 V gate bias it returned 48.378 µA again but 18.7 pS of
 transconductance in place of 309 µS. The check compares all I, Q, G and C
 bits against scalar evaluation, including private nodes, alternating output
 buffers, simultaneous failed devices, recovery and region reordering.
-A 257-transistor bank exercises uneven ranges above the larger team
-threshold, including failures in the first and last range.
+A 257-transistor bank exercises uneven ranges, including failures in
+the first and last range.
 
 [The script](plan.py) times deck generation through JSON consumption for
 eight connected inverters with resistive gate and contact nodes, a fin-count
@@ -324,6 +323,66 @@ out/osdi-plan-test "$OSDI"
 # Also exercise the prediction path with the separate 107 module.
 out/osdi-plan-test "$ASAP7/process.osdi" 107
 python3 models/osdi/plan.py out/mirch-osdi "$OSDI" --report
+```
+
+### Two 192-device plans
+
+A serial threshold based only on device count would also disable workers
+for an active chain. Compare one 96-stage chain with twelve copies of an
+eight-stage chain. All copies share ideal supply and input sources, so the
+second output should cross at the single-copy time and total supply charge
+should scale by twelve. The copies crossed at 147.421982 ps, within 8 as
+of one copy. Supply charge was −95.253092 fC versus −95.253301 fC from
+multiplication, within 2.2 ppm.
+
+Three rotating trials per circuit isolate the scheduler change with
+CMG 111 on shared Linux x86-64.
+Wall time starts before CLI launch and ends after JSON decoding. CPU time
+and peak child RSS are from GNU time. All measurements and non-timing
+statistics matched exactly across schedules for each deck.
+
+| Circuit | Build and setting | Median wall ms | Median CPU ms | Peak KiB |
+|---|---|---:|---:|---:|
+| 12 copies | `23a2f1d` | 230 | 590 | 11008 |
+| 12 copies | Revised, automatic | 159 | 150 | 10752 |
+| 12 copies | Revised, one thread | 163 | 150 | 10752 |
+| 96 stages | `23a2f1d` | 297 | 720 | 12032 |
+| 96 stages | Revised, automatic | 348 | 840 | 11776 |
+| 96 stages | Revised, one thread | 486 | 480 | 11264 |
+
+The new schedule saved CPU on the copies. On the long chain it beat
+forced serial execution and lost to the old schedule. Wall ranges overlapped
+(286–398 ms old and 324–394 ms new). A long run of cache hits can delay
+worker startup through an edge. Host load can change the timing decision.
+Use `--threads 4` to try immediate dispatch on a small active chain.
+
+To replay, set `old`, `new` and `OSDI` to the two combined builds and
+the same CMG 111 module. Generate decks once, then rotate the three runs.
+
+```sh
+python3 - <<'PYTHON'
+from models.osdi.plan import chain
+from pathlib import Path
+import re
+Path("out/active.cir").write_text(chain(96))
+Path("out/single.cir").write_text(chain(8))
+rows = chain(8).splitlines()
+copies = [row for row in rows if row.startswith(("V", ".model"))]
+for i in range(12):
+    for row in rows:
+        if not row.startswith(("M", "Cl")):
+            continue
+        name, pins = row.split(" ",1)
+        copies.append(f"{name}_{i} " + re.sub(r"\bn([1-8])\b",rf"n\1_{i}",pins))
+copies.extend(row.replace("n2)", "n2_0)") for row in rows
+              if row.startswith((".tran", ".measure supply", ".measure first", ".end")))
+Path("out/copies.cir").write_text("\n".join(copies)+"\n")
+PYTHON
+for deck in out/single.cir out/copies.cir out/active.cir; do
+    /usr/bin/time -f '%e %U %S %M' "$old" --osdi "$OSDI" "$deck"
+    /usr/bin/time -f '%e %U %S %M' "$new" --osdi "$OSDI" "$deck"
+    /usr/bin/time -f '%e %U %S %M' "$new" --threads 1 --osdi "$OSDI" "$deck"
+done
 ```
 
 ### When a worker wakes up late
@@ -423,3 +482,30 @@ refined references, the largest observed differences for this synthetic
 chain were 0.666 fs on the crossings, 5.01 µV on extrema and 0.000927 fC
 on integrated supply current. All three solvers pass the same refinement
 and accuracy tests as the original single stage.
+
+## Host linker replay
+
+On base `23a2f1d` with local pinning applied, we kept the eight Verilog-A
+files and OpenVAF executable fixed and changed the linker from GNU ld to
+gold (Binutils 2.42). Linker layout can change a file hash while preserving
+the circuit measurements. To replay on a trusted Linux x86-64 host with
+both linkers, start in a fresh checkout with
+[local input snapshots](../../docs/models.md#supply-a-local-source-tree).
+
+```sh
+sources=../mirch-references
+python3 tools/models.py --sources "$sources" -j2
+alternate=$(mktemp -d)
+ln -s "$(command -v ld.gold)" "$alternate/ld"
+PATH="$alternate:$PATH" python3 tools/models.py --local-build --sources "$sources" -j2
+python3 tools/models_check.py
+```
+
+The CMG 111 digest changed from `e4f510cc290b` to `b1afad86fe5b`
+(prefixes shown). The installed and relocated examples matched the
+original four crossings and both charge integrals exactly, including
+the 220.877487 ps output rise. Reinstalling with gold and without
+`--local-build` rejected the differing module. Editing a module and its
+manifest together failed the executable's check. These observations
+cover two linkers on one host. Changing LLVM itself could change
+floating-point evaluation too.

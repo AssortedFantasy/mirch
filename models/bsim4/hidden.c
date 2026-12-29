@@ -89,27 +89,57 @@ static void check(MirchBsim4 *model, double *v, int n, int body, int source) {
     if (memcmp(&base, &again, sizeof base)) fail("bias history", 0, 0, 0, 1);
 }
 
-// Resolve both isolated junction charges at 10 fV reverse bias. A direct
-// power difference loses digits and can force wrong Newton decisions.
-static void tiny_junctions(void) {
-    MirchBsim4Param model[] = {parameter(1, "rbodymod", 1)};
+static void tiny_drop(MirchBsim4 *d, double *v, int j, int k, double perimeter) {
+    MirchBsim4Eval e = eval(d, v);
+    // A distant electrode cannot alter this isolated junction.
+    // At zero perimeter 4.5 has distinct one-sided capacitances.
+    double saved = v[2-k];
+    v[2-k] = v[k];
+    MirchBsim4Eval local = eval(d, v);
+    v[2-k] = saved;
+    if (e.c[j][j] != local.c[j][j])
+        fail("isolated junction slope", j, k, e.c[j][j], local.c[j][j]);
+    // C(0) = area * 0.5 mF/m² + perimeter * 0.5 nF/m for these
+    // cards. At zero perimeter the 4.5 reverse branch keeps just
+    // the 1 µm gate sidewall. Predict Q independently of acLoad.
+    double drop = v[j] - v[k];
+    if (perimeter == 0 && (pmos ? drop > 0 : drop < 0)) perimeter = 1e-6;
+    double c0 = 5e-4 * (k == 0 ? 1e-13 : 2e-13) + 5e-10 * perimeter;
+    if (fabs(e.c[j][j] - c0) > 1e-12*c0)
+        fail("zero-bias capacitance", j, k, e.c[j][j], c0);
+    double limit = c0 * drop;
+    if (!limit || fabs(e.q[j] - limit) > 1e-12*fabs(limit))
+        fail("zero-bias charge", j, k, e.q[j], limit);
+}
+
+// At each junction keep its contact at zero while the opposite end
+// is far away. Reconstructing Vdbd as Vdbs - Vds (or Vsbs after
+// reversal) can erase a forward drop, even with a precise C(V) law.
+static void tiny_junctions(int zero_perimeter) {
+    MirchBsim4Param model[] = {parameter(1, "rbodymod", 1), parameter(1, "permod", 1)};
     MirchBsim4Param inst[] = {
         parameter(0, "ad", 1e-13), parameter(0, "as", 2e-13),
-        parameter(0, "pd", 2.4e-6), parameter(0, "ps", 2.8e-6),
+        parameter(0, "pd", zero_perimeter ? 0 : 2.4e-6),
+        parameter(0, "ps", zero_perimeter ? 0 : 2.8e-6),
     };
-    MirchBsim4 *d = mirch_bsim4_build(rev, pmos, 1e-6, 180e-9, 25, model, 1, inst, 4);
+    MirchBsim4 *d = mirch_bsim4_build(rev, pmos, 1e-6, 180e-9, 25, model, 2, inst, 4);
     if (!d || mirch_bsim4_nodes(d) != 7) fail("junction setup", 0, 0, 0, 1);
-    double v[MIRCH_BSIM_MAX] = {0, 1, 0.1, 0};
-    if (pmos) v[1] = -1;
+    int sign = pmos ? -1 : 1;
     for (int j = 4; j < 7; ++j) {
         const char *suffix = mirch_bsim4_suffix(d, j);
         int k = !strcmp(suffix, "dbody") ? 0 : !strcmp(suffix, "sbody") ? 2 : -1;
         if (k == -1) continue;
-        v[j] = v[k] + (pmos ? 1e-14 : -1e-14);
-        MirchBsim4Eval e = eval(d, v);
-        double limit = e.c[j][j] * (v[j] - v[k]);
-        if (!limit || fabs(e.q[j] - limit) > 1e-12*fabs(limit))
-            fail("zero-bias charge", j, k, e.q[j], limit);
+        double v[MIRCH_BSIM_MAX] = {0, sign, 0.1, 0};
+        double perimeter = k == 0 ? inst[2].value : inst[3].value;
+        v[j] = v[k] - sign * 1e-14;
+        tiny_drop(d, v, j, k, perimeter);
+        v[k] = 0;
+        v[2-k] = sign * (k == 0 ? 0.5 : -0.5);
+        const double drops[] = {-1e-14, 1e-14, -0x1p-57, 0x1p-57};
+        for (unsigned t = 0; t < sizeof drops/sizeof *drops; ++t) {
+            v[j] = sign * drops[t];
+            tiny_drop(d, v, j, k, perimeter);
+        }
     }
     mirch_bsim4_destroy(d);
 }
@@ -129,6 +159,10 @@ static void tiny_vds(MirchBsim4 *d, int n, int drain) {
     MirchBsim4Point point = {0};
     if (mirch_bsim4_point(d, v, &point) || point.vds != side * 0x1p-57)
         fail("tiny intrinsic Vds", drain, 0, point.vds, side * 0x1p-57);
+    // Also test a Vds only partly lost in the subtraction.
+    v[drain] = side * sign * 0x1.8p-53;
+    if (mirch_bsim4_point(d, v, &point) || point.vds != side * 0x1.8p-53)
+        fail("rounded intrinsic Vds", drain, 0, point.vds, side * 0x1.8p-53);
     v[drain] = side * sign * 0x1p-34;
     const MirchBsim4Eval resolved = eval(d, v);
     for (int j = 0; j < n; ++j) {
@@ -215,7 +249,8 @@ int main(void) {
             mirch_bsim4_destroy(d);
         }
         for (pmos = 0; pmos <= 1; ++pmos) {
-            tiny_junctions();
+            tiny_junctions(0);
+            if (rev == 45) tiny_junctions(1);
             for (reverse = 0; reverse <= 1; ++reverse)
                 for (rg = 0; rg <= 3; ++rg)
                     for (rb = 0; rb <= 2; ++rb)
