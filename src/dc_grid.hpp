@@ -8,10 +8,10 @@
 
 namespace mirch {
 
-// Both .dc cards and stream requests use closed grids in SI units.
-inline void finish_dc_axis(DCAxis& grid) {
+// Source sweeps and parameter steps share the same closed linear grid.
+inline void finish_dc_axis(DCAxis& grid, const char* directive = ".dc") {
     if (!grid.step || (grid.stop != grid.start && (grid.stop > grid.start) != (grid.step > 0)))
-        throw Error("E_RANGE", ".dc requires a nonzero step toward the stop value");
+        throw Error("E_RANGE", string(directive) + " requires a nonzero step toward the stop value");
     // Shorten just the final interval. Snap near-integer ratios first
     // so literal rounding (including offset cancellation) doesn't add
     // a second copy of the endpoint. Distinct endpoints need one step.
@@ -23,13 +23,13 @@ inline void finish_dc_axis(DCAxis& grid) {
                               1e-6L*std::abs(grid.step));
     if ((!n && span) || std::abs(span) - std::abs(n*grid.step) > tolerance) ++n;
     if (!(n >= 0 && n < 100000))
-        throw Error("E_RANGE", ".dc supports at most 100000 points");
+        throw Error("E_RANGE", string(directive) + " supports at most 100000 points");
     grid.count = int(n)+1;
     double last = grid.start;
     for (int i=1; i<grid.count; ++i) {
         double next = grid.at(i);
         if (!std::isfinite(next) || (grid.step > 0 ? next <= last : next >= last))
-            throw Error("E_RANGE", ".dc points must be distinct and finite. Increase the step.");
+            throw Error("E_RANGE", string(directive) + " points must be distinct and finite. Increase the step.");
         last = next;
     }
 }

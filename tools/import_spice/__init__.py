@@ -74,6 +74,9 @@ def _classify(row, hierarchy, jobs, pending, models):
         jobs.append(job)
         row.kind = "analysis"
         pending.append((job, row, words))
+    elif command == ".step":
+        row.mark("directive", "blocked", "For a compatible single-analysis SPICE deck, "
+                 "run parameter and temperature cases with mirch step --legacy. See docs/step.md.")
     elif command in _OUTPUTS:
         row.kind = "output"
     elif command == ".model":

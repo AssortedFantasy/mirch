@@ -253,7 +253,8 @@ struct Session::Data {
         return true;
     }
 
-    Circuit& bind(const Overrides& set, string& action, const vector<string>& asks) {
+    Circuit& bind(const Overrides& set, string& action, const vector<string>& asks,
+                  const Overrides& coordinates) {
         bool new_probes = questions != asks;
         if (new_probes) {
             if (circuit && deck.replace_requests(asks)) {
@@ -270,24 +271,32 @@ struct Session::Data {
         try {
             bool previous = circuit;
             if (!circuit) {
-                // Discover the patchable dependency sites before applying
-                // any overrides. Omitted parameters must recover deck values.
-                auto& baseline = deck.bind({}, questions);
+                // Discover patch sites with only mandatory coordinates.
+                // Omitted optional parameters must recover deck values.
+                auto& baseline = deck.bind(coordinates, questions);
                 if (!deck.patchable()) {
                     rebind_only = true;
-                    return set.empty() ? baseline : deck.bind(set, questions);
+                    return set == coordinates ? baseline : deck.bind(set, questions);
                 }
                 circuit = &baseline;
+                for (const auto& ov : coordinates)
+                    if (!deck.sites(lowercase(ov.first))) fixed.push_back(ov);
             }
             Overrides params;
             for (const auto& ov : set)
                 if (!direct_name(ov.first) && !deck.sites(lowercase(ov.first)))
                     params.push_back(ov);
             if (params != fixed) {
+                // Even direct axes are required when rebuilding the baseline.
+                // Exclude them again from the key for subsequent field patches.
+                size_t size = params.size();
+                for (const auto& ov : coordinates)
+                    if (deck.sites(lowercase(ov.first))) params.push_back(ov);
                 clear();
                 auto& baseline = deck.bind(params, questions);
                 if (!deck.patchable()) return deck.bind(set, questions);
                 circuit = &baseline;
+                params.resize(size);
                 fixed = std::move(params);
             } else if (previous) {
                 action = new_probes ? "probe" : "patch";
@@ -336,6 +345,20 @@ PreparedDeck& Session::parameter_deck(const string& path, bool legacy) {
 Circuit& Session::load(const string& path, const Overrides& set, bool legacy,
                        const vector<string>& asks) {
     open_native(path,legacy);
+    // Check before even an AC frequency retune. A direct ac.freq edit
+    // cannot stand in for a missing .step parameter feeding .ac.
+    Overrides coordinates;
+    for (const auto& axis : data->deck.step_axes()) {
+        auto it = std::find_if(set.begin(), set.end(), [&](const auto& ov) {
+            return lowercase(ov.first) == axis.name;
+        });
+        if (it == set.end()) {
+            data->sweep.reset();
+            data->clear();
+            return data->deck.bind(set, asks); // canonical missing-axis error
+        }
+        coordinates.push_back(*it);
+    }
     if (auto& sweep = data->sweep) {
         if (sweep->retune(set, asks, legacy)) {
             action = "frequency";
@@ -346,7 +369,7 @@ Circuit& Session::load(const string& path, const Overrides& set, bool legacy,
         if (sweep->circuit) sweep->circuit->opt.freq = sweep->original;
         sweep.reset();
     }
-    auto& c = data->bind(set, action, asks);
+    auto& c = data->bind(set, action, asks, coordinates);
     if (c.opt.analysis == Analysis::AC)
         data->sweep.emplace(c, set, asks, data->deck.frequency_parameter(), false);
     return c;

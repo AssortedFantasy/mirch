@@ -1,0 +1,10 @@
+* Ambient drift of a loaded divider
+.step param Rload list 1k 10k
+.step temp -25 75 50
+.param Rload=2k
+V1 in 0 1
+R1 in out 1k
+R2 out 0 {Rload} tc1=1m tnom=25
+.op
+.measure tap v(out)
+.end

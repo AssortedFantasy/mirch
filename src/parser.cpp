@@ -34,6 +34,7 @@
 #include "passive_input.hpp"
 #include "native_transient.hpp"
 #include "storage.hpp"
+#include "step_input.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -100,6 +101,7 @@ struct Deck : Elements {
     vector<Line> analyses, queries, cascades, temperatures, prebias, nodesets;
     vector<Line> options, initial_conditions;
     Map<Param> params;
+    StepPlan steps;
     Functions functions;
     std::unordered_set<string> includes;
 
@@ -109,6 +111,15 @@ struct Deck : Elements {
         if (purpose != Purpose::Simulation && path == "-")
             fail("model imports require an explicit file", "E_LIBRARY");
         load(path, 0, {}, section, snapshot);
+        // A stepped name can stand alone or override a real .param. Wait
+        // until all unconditional declarations (including includes) are known.
+        for (size_t i=0; i<steps.axes.size(); ++i) {
+            const auto& axis = steps.axes[i];
+            const auto& line = steps.origins[i];
+            if (axis.temperature && params.contains(axis.name))
+                fail(line.origin() + " .step temp conflicts with parameter temp", "E_DUPLICATE");
+            params.try_emplace(axis.name, Param{line, "0"});
+        }
         if (purpose == Purpose::Components) {
             if (devices.empty()) fail(path + " contains no .subckt declarations", "E_LIBRARY");
             return;
@@ -318,6 +329,14 @@ struct Deck : Elements {
                     else if (keyword == ".prebias") {
                         if (!prebias.empty()) fail("duplicate .prebias", "E_DUPLICATE");
                         prebias.push_back(line);
+                    }
+                    else if (keyword == ".step") {
+                        if (depth) fail("put .step in the root deck", "E_DIRECTIVE");
+                        steps.add(in, line, legacy);
+                        if (steps.axes.back().temperature) {
+                            if (!temperatures.empty()) fail(".step temp conflicts with .temp", "E_DUPLICATE");
+                            temperatures.push_back({line.file, line.line, ".temp {temp}"});
+                        }
                     }
                     else if (keyword == ".temp") {
                         if (!temperatures.empty()) fail("duplicate .temp", "E_DUPLICATE");
@@ -689,6 +708,13 @@ struct CardBinding {
             } catch (const Error& e) {
                 throw Error(e.code, "override " + name + " " + e.what());
             }
+        }
+        for (size_t i=0; i<deck.steps.axes.size(); ++i) {
+            const auto& name = deck.steps.axes[i].name;
+            if (!overrides.contains(name))
+                fail(deck.steps.origins[i].origin() + " unbound .step axis " + name +
+                     ". Use 'mirch step " + (legacy ? "--legacy " : "") +
+                     "DECK' or supply NAME=VALUE for every axis.", "E_STEP_PLAN");
         }
     }
 
@@ -2426,6 +2452,7 @@ void PreparedDeck::visit_sources(const InputVisitor& visit) const {
 }
 bool PreparedDeck::unchanged() const { return data->source.unchanged(); }
 bool PreparedDeck::conditional() const { return data->source.conditional; }
+const vector<StepAxis>& PreparedDeck::step_axes() const { return data->source.steps.axes; }
 
 static void check_request(const string& body) {
     if (body.find_first_of("\r\n") != string::npos || body.find('\0') != string::npos)

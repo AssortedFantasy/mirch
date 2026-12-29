@@ -20,6 +20,7 @@ Ask another question
   bias              operating point and terminal currents
   sensitivity       how an edit affects a measurement
   compare           compare designs under refinement
+  step              run SPICE .step parameter and temperature cases
   ports             scattering matrices, Touchstone input and export
   stb               loop gain and stability margins
   pss               periodic steady state

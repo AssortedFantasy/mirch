@@ -12,6 +12,12 @@ struct ParameterProbe {
     double value = 0;
 };
 
+struct StepAxis {
+    string name;
+    bool temperature;
+    vector<double> values;
+};
+
 struct ParamSite {
     size_t index;
     string suffix;
@@ -28,6 +34,7 @@ public:
     void visit_sources(const InputVisitor&) const;
     bool unchanged() const;
     bool conditional() const;
+    const vector<StepAxis>& step_axes() const;
     void ask(const vector<string>& bodies); // append measurement bodies before the first bind
     // Each bind invalidates the previous Circuit, including on error.
     // Extra requests belong to just this binding, after the permanent queries.

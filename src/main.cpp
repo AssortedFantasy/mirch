@@ -10,6 +10,7 @@
 #include "cli_help.hpp"
 #include "cli_input.hpp"
 #include "cli_route.hpp"
+#include "step_cli.hpp"
 #include "gradient_cli.hpp"
 #include "ac_gradient_grid.hpp"
 #include "native_edit.hpp"
@@ -131,7 +132,8 @@ int host_command(int argc, char** argv) {
     auto exe = executable_path(ec);
     const std::string_view command = argv[1];
     const auto tool = exe.parent_path().parent_path() / "tools" /
-        (command == "pdk" ? "pdk.py" : command == "import" ? "import.py" : "decision.py");
+        (command == "pdk" ? "pdk.py" : command == "import" ? "import.py" :
+         command == "step" ? "step.py" : "decision.py");
     if (ec || !std::filesystem::is_regular_file(tool,ec)) {
         std::cerr << "E_TOOL Cannot find " << tool << " alongside this build.\n";
         return 2;
@@ -147,6 +149,8 @@ int host_command(int argc, char** argv) {
 #ifdef MIRCH_OSDI
         words.insert(words.end(), {"--osdi-solver", exe.string()});
 #endif
+    } else if (command == "step") {
+        words.push_back(exe.string());
     } else if (command == "compare") {
         words.insert(words.end(), {"--mirch",exe.string()});
     }
@@ -340,6 +344,13 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
         if (args.empty() || (startup.batch && !session && args.front() == "-"))
             throw Error("E_CASE", "Expected an explicit deck path.");
         InputSpec input = startup.input;
+        if (startup.batch && args.size() > 1 && args[1] == "--step-plan") {
+            if (!session || args.size() != 2 || startup.gradients || startup.inspect)
+                throw Error("E_OPTION","Expected ID DECK --step-plan under --stream --reuse.");
+            input.argument(args[0]);
+            std::cout << step_plan(*session, id, input);
+            return true;
+        }
         vector<string> analysis = startup.ac_request;
         string item = startup.item;
         bool selected = false;
@@ -665,7 +676,7 @@ int main(int argc, char** argv) {
         if (leading) {
             if (name != "ports" && name != "bias" && name != "compare" && name != "pdk" &&
                 name != "noise" && name != "disturb" && name != "skew" && name != "fault" &&
-                name != "tolerance" && name != "import" && name != "stb" && name != "pss") {
+                name != "tolerance" && name != "import" && name != "step" && name != "stb" && name != "pss") {
                 std::cerr << "E_OPTION Unknown help topic " << name << ". See mirch --help.\n";
                 return 2;
             }
@@ -699,7 +710,7 @@ int main(int argc, char** argv) {
         if (cmd == "stb") return stb_cli(argc-1,argv+1,flags.module);
         if (cmd == "ports") return ports_cli(argc-1,argv+1,flags.module);
         if (cmd == "bias") return bias_cli(argc-1,argv+1,flags.module);
-        if (cmd == "compare" || cmd == "pdk" || cmd == "import") return host_command(argc,argv);
+        if (cmd == "compare" || cmd == "pdk" || cmd == "import" || cmd == "step") return host_command(argc,argv);
         if (cmd == "--quantity") {
             if (argc < 3) { std::cerr << "Expected one or more physical quantities.\n"; return 2; }
             try {

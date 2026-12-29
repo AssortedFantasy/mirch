@@ -19,7 +19,8 @@ The first command checks the input silently. The last one prints a single
 JSON object. `run` uses engineering units for a terminal. Add `--json` for
 machine output, `--explain` for a method summary on stderr, or `--ask`
 for one more measurement. A [stream](stream.md) can issue different
-questions for each edit.
+questions for each edit. For a deck with [`.step` parameter or temperature
+declarations](step.md), use `out/mirch step DECK` to run the cases.
 
 For a quick reading, repeat `--ask` with just the probes, for example
 `--ask 'i(V1) at=1u' --ask 'v(out) at=1u'` on the circuit below. Each

@@ -5,6 +5,9 @@ accepts one case per line and flushes a JSON answer before reading the next
 one. You can use the answer to decide what to ask next. To preserve
 source bytes and resume interrupted runs, see the [study runner](../tools/study.md).
 
+For SPICE `.step` declarations, [request the axes](step.md#schedule-your-own-cases)
+before selecting points, or run the entire grid with `out/mirch step DECK --json`.
+
 ## Change one width and return to the original
 
 ```sh
