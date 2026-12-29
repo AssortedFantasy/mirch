@@ -9,6 +9,7 @@
 #include "compiled_plan.hpp"
 #include "level1_bias.hpp"
 #include "simulate.hpp"
+#include "dc_sweep.hpp"
 #ifdef MIRCH_BSIM4
 #include "../models/bsim4/bsim4.h"
 #endif
@@ -193,14 +194,16 @@ BiasSolution::BiasSolution(const Circuit& c) : circuit(c), thermal(c.nodes), con
         if (bipolar_contact(d)) contact.at(d.pin[1]) = &d;
     }
     Stats stats;
+    Vec near;
     if (has_switches(c)) {
-        Switches switches(c);
+        Switches switches(has_line(c) ? dc_network(c) : c);
         x = switches.start(stats,&wide);
         for (const auto& d : switches.network.devices) switch_resistance.push_back(d.value);
+        near.assign(x.begin()+c.size(),x.end());
+        x.resize(c.size());
     } else if (!has_line(c)) x = op_refined(c,stats,wide);
-    else {
-        Vec near;
-        x = line_op(c,stats,near);
+    else x = line_op(c,stats,near);
+    if (!near.empty()) {
         size_t k = 0;
         line_current.resize(c.devices.size());
         for (size_t i=0; i<c.devices.size(); ++i)

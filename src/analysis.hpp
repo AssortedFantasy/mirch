@@ -21,7 +21,8 @@ void transient(const Circuit&, const Sample&, Stats&,
                const Sample& jump = {}, const UnresolvedSample& unresolved = {});
 Vec line_op(const Circuit&, Stats&);
 void line(const Circuit&, const Sample&, Stats&, bool generic = false,
-          const Sample& jump = {}, const UnresolvedSample& unresolved = {});
+          const Sample& jump = {}, const UnresolvedSample& unresolved = {},
+          class Switches* switches = nullptr);
 void transient_stages(const Circuit&, const Sample&, Stats&,
                       const std::function<void(double,const Vec&,const Vec&)>&,
                       InitialTangent* = nullptr, const UnresolvedSample& unresolved = {});

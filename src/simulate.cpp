@@ -51,7 +51,7 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
         if (!flags.races.empty() || flags.strategy == Strategy::StageCharge)
             throw Error("E_SWITCH", "Discrete switches require an ordinary sampled trajectory.");
         if (c.opt.analysis == Analysis::Op) {
-            Switches switches(c);
+            Switches switches(has_line(c) ? dc_network(c) : c);
             DCNodes dc;
             Vec x = switches.start(stats,&dc);
             stats.method = "op";
@@ -59,7 +59,7 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
         }
         if (c.opt.analysis != Analysis::Tran)
             throw Error("E_SWITCH", "Discrete switches need .op or .tran.");
-        return integrate(c,flags,stats,false,true);
+        return integrate(c,flags,stats,has_line(c),true);
     }
     if (flags.strategy == Strategy::StageCharge) {
         if (c.opt.analysis != Analysis::Tran || c.prebias || has_line(c) ||

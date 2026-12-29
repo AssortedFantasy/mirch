@@ -1,6 +1,7 @@
 #include "behavior.hpp"
 #include "behavior_events.hpp"
 
+#include <algorithm>
 #include <numbers>
 #include <numeric>
 
@@ -42,7 +43,8 @@ struct Expression {
     Map<int> inputs, differences;
     string derived_ports;
     bool reads_temperature = false;
-    bool dynamic_condition = false;
+    bool dynamic_condition = false, unlatched_condition = false;
+    vector<ExprId> comparisons;
     bool syntax_only = false;
     bool pi_declared = false;
 
@@ -58,13 +60,20 @@ struct Expression {
         return ir_select(ir_abs(x) < infinity, result, x);
     }
 
+    void predicate(Expr condition) {
+        if (graph.node(condition.id()).stage < Stage::Time) return;
+        dynamic_condition = true;
+        if (std::find(comparisons.begin(),comparisons.end(),condition.id()) == comparisons.end())
+            unlatched_condition = true;
+    }
+
     Expr choose(Expr condition, Expr yes, Expr no) {
-        dynamic_condition |= graph.node(condition.id()).stage >= Stage::Time;
+        predicate(condition);
         return checked(condition, ir_select(condition, yes, no));
     }
 
     Expr truth(Expr condition) {
-        dynamic_condition |= graph.node(condition.id()).stage >= Stage::Time;
+        predicate(condition);
         return checked(condition, ir_select(condition, 1., 0.));
     }
 
@@ -222,7 +231,9 @@ struct Expression {
             // A transient step solves the approaching smooth branch.
             test = ir_select(region,region > 0.,test);
         }
-        return checked(x, checked(y, test));
+        auto result = checked(x, checked(y, test));
+        comparisons.push_back(result.id());
+        return result;
     }
 
     Expr power(Expr a, Expr b) {
@@ -569,7 +580,7 @@ struct Expression {
         if (voltage) law.ports.push_back({"branch",false,true});
         factors();
         bool guarded = !boundaries.empty();
-        law.build = BehaviorLaw{std::move(graph),std::move(boundaries),root,branch,dynamic_condition,
+        law.build = BehaviorLaw{std::move(graph),std::move(boundaries),root,branch,dynamic_condition,unlatched_condition,
                                 std::move(states),int(pins.size())};
         auto data = std::make_shared<PhysicsDeviceData>();
         // Each instantiated subcircuit needs its own pins and values.

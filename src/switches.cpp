@@ -73,9 +73,9 @@ bool has_switches(const Circuit& c) {
     });
 }
 
-Switches::Switches(const Circuit& c) : network(c) {
-    if (has_line(c) || c.prebias)
-        throw Error("E_SWITCH", "Discrete switches need a circuit without lines or prebias.");
+Switches::Switches(const Circuit& c, bool delayed) : network(c) {
+    if ((!delayed && has_line(c)) || c.prebias)
+        throw Error("E_SWITCH", "Use an operating point or delayed transient without prebias.");
     for (size_t i=0; i<c.devices.size(); ++i) {
         Device& d = network.devices[i];
         if (d.kind == Kind::Switch) {
@@ -147,8 +147,19 @@ Vec Switches::start(Stats& stats, DCNodes* dc) {
     return x;
 }
 
+Vec Switches::line_start(Circuit dc, Stats& stats) {
+    // DC-only branch unknowns must never become observable in a trace.
+    // Gate indices survive the replacement of each T and appended F row.
+    std::swap(network,dc);
+    Vec x = start(stats);
+    std::swap(network,dc);
+    for (auto& g : gates) set(g,g.on);
+    return x;
+}
+
 bool Switches::update(Vec& x, double t, Stats& stats) {
-    if (departing.empty()) return settle(x,t,stats,nullptr,false);
+    bool received = receive && receive(t);
+    if (!received && departing.empty()) return settle(x,t,stats,nullptr,false);
     for (size_t i : departing) set(gates[i],!gates[i].on);
     departing.clear();
     x = project_event(network,x,t,stats);

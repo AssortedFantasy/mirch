@@ -25,7 +25,12 @@ class Switches {
     bool settle(Vec&, double t, Stats&, DCNodes* dc, bool given);
 public:
     Circuit network;
-    explicit Switches(const Circuit&);
+    explicit Switches(const Circuit&, bool delayed = false);
+
+    // A line's DC short is present only during the latch solve.
+    Vec line_start(Circuit dc, Stats&);
+    // Apply every incoming wavefront at an accepted time as one event.
+    std::function<bool(double)> receive;
     Vec start(Stats&, DCNodes* dc = nullptr);
 
     // Return a strictly earlier endpoint if this otherwise acceptable

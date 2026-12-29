@@ -32,7 +32,8 @@ struct BehaviorLaw {
     vector<Boundary> boundaries;
     ExprId root;
     int branch;
-    bool dynamic_condition = false; // Includes truth tests without a comparison.
+    bool dynamic_condition = false;
+    bool unlatched_condition = false; // A raw truth test has no switching surface.
 
     vector<State> states;
     int first_state = -1;

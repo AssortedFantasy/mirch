@@ -542,7 +542,9 @@ zero area to a current integral. As with other sampled waveforms, refine
 `maxstep` and tolerances if a control could cross and return between samples.
 See the [feedback oscillator checks](../tests/switch/README.md).
 
-Lines, prebias, moving storage, stage-charge quadrature and sensitivity
+A [lossless line](../tests/line/README.md#switching-a-termination) can
+carry the wavefront launched by a switch, including reflected jumps.
+Prebias, moving storage, stage-charge quadrature and sensitivity
 are unsupported with discrete switches. At a switch or behavioral
 predicate edge, the solver keeps inductor currents, fixed MOS1 gate
 capacitances and solved nonlinear storage coordinates. This includes

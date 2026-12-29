@@ -55,9 +55,37 @@ ramp, `d(Cv)/dt = (1 − v)/50`. The load voltage falls despite the constant
 drive and the source sees the change one flight later. Integrating the
 source current recovers the extra 1 pC of stored charge.
 
-Behavioral switching predicates (including a raw
-truth test such as `IF(V(a),1,0)`) give `E_ANALYSIS`. A continuous clip
-such as `LIMIT(V(a),0,1)` can change slope without launching a jump.
+### Switching a termination
+
+A finite-resistance [S or W switch](../../docs/native.md) or an explicit
+behavioral comparison can launch a voltage step. Try this switched load.
+
+```text
+Vdd d 0 1
+Rs d a 50
+T1 a 0 b 0 z0=50 td=1n
+Vg g 0 pwl(0 0 1n 1 2n 0)
+S1 b 0 g 0 contact
+.model contact sw(ron=50 roff=150 vt=.5)
+.tran to=3n
+.measure ret v(a) fall=1 level=.625
+.measure work p(S1) integral
+.measure heat p(Rs) integral
+```
+
+At 0.5 ns the load changes from 150 to 50 Ω. Its voltage drops from
+750 to 500 mV. The change reaches the source at 1.5 ns. The switch
+dissipates 12.5 pJ and the source resistor 7.5 pJ. Their sum equals
+the work supplied over the complete excursion, since the line returns
+to its initial state. The [checks](check.py) repeat this experiment
+with a current-controlled switch and a behavioral load, then drive a
+second line from a comparator that reads the first line's echoes.
+
+Use a comparison such as `IF(V(a)>.5,1,0)`. A raw truth test such as
+`IF(V(a),1,0)` lacks a crossing surface and gives `E_ANALYSIS`.
+A continuous clip such as `LIMIT(V(a),0,1)` can change slope without
+launching a jump. Simultaneous changes to a switch and a moving
+storage law, and unresolved jumps in port voltage, remain unsupported.
 
 The [charged clamp test](check.py) sends a 50 ps, 2 V ramp down a
 200 ps line with a matched 50 Ω source. The far junction sees that
@@ -111,9 +139,13 @@ enforces these conditions, including the nonlinear bias solve.
   tolerances and `maxstep`, especially over repeated reflections.
   A local current can change instantly at a ramp corner. The meter checks
   both limits when known and flags unresolved samples and crossings.
-  A port voltage discontinuity that would propagate within the simulation
-  stops with `E_LINE` because the delayed history needs a single launch
-  voltage per timestamp. See [the matched line and buffer checks](check.py).
+  For a switch or latched comparison, the history stores each resolved
+  outgoing jump as a pair of one-sided limits. The integrator first
+  reaches the arriving limit, then applies all wavefronts at that time
+  together and holds stored charge and flux through the projection.
+  A jump consumes zero time. A clamped terminal can still reflect it.
+  Unresolved changes and an instantaneous voltage jump in an ordinary
+  circuit without latched events give `E_LINE`. See [the checks](check.py).
 * **line-matched** uses SDIRK2 with a known delayed drive when the only
   line has a grounded ideal voltage source through exactly Z and a
   compiled load without explicit time terms. Source-side KCL gives

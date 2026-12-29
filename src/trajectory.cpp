@@ -1,6 +1,7 @@
 #include "simulate.hpp"
 #include "profile.hpp"
 #include "switches.hpp"
+#include "behavior_events.hpp"
 #include <optional>
 #include "analysis.hpp"
 #include "bdf.hpp"
@@ -286,7 +287,8 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
     bool centered = !delayed && center_voltages(input,lifted);
     const Circuit& original = lifted ? *lifted : input;
     std::optional<Switches> switches;
-    if (has_switches(original)) switches.emplace(original);
+    if (has_switches(original) || (delayed && BehaviorEvents::latched(original)))
+        switches.emplace(original,delayed);
     const Circuit& c = switches ? switches->network : original;
     if (!switches && !generic && !delayed && !flags.tracing() && flags.strategy == Strategy::Auto) {
         Results out;
@@ -322,7 +324,7 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
         trace.finish();
         return results;
     }
-    if (delayed) line(c,sample,stats,generic,jump,unresolved);
+    if (delayed) line(c,sample,stats,generic,jump,unresolved,switches ? &*switches : nullptr);
     else if (switches) switched_transient(*switches,sample,stats,jump,unresolved,flags.profile,
                                           mos.empty() ? nullptr : &mos);
     else transient(c,sample,stats,jump,unresolved,flags.profile,mos.empty() ? nullptr : &mos);

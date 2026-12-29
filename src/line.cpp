@@ -7,6 +7,7 @@
 #include "behavior_events.hpp"
 #include "compiled_plan.hpp"
 #include "storage.hpp"
+#include "switches.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -58,11 +59,11 @@ struct Bias {
     vector<Port> ports;
 };
 
-Bias bias(const Circuit& c, Stats& stats, Vec* near = nullptr) {
+Bias bias(const Circuit& c, Stats& stats, Vec* near = nullptr, Switches* switches = nullptr) {
     Circuit dc = dc_network(c);
     if (dc.size() == c.size()) throw Error("E_LINE", "Expected a transmission line.");
     Bias result;
-    result.x = op(dc, stats);
+    result.x = switches ? switches->line_start(std::move(dc),stats) : op(dc, stats);
     if (near) near->assign(result.x.begin() + c.size(),result.x.end());
     int aux = c.size();
     for (const auto& d : c.devices) {
@@ -179,7 +180,7 @@ Launch matched_launch(const Circuit& c, const Bias& dc) {
 // never touches them. The earliest known last knot is t + min(TD), so
 // no step can outrun the certified history even when maxstep is infinite.
 void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stats,
-             const Sample& jump, const UnresolvedSample& unresolved, Launch matched) {
+             const Sample& jump, const UnresolvedSample& unresolved, Launch matched, Switches* switches) {
     const size_t start = network.devices.size();
     for (size_t j=0; j<dc.ports.size(); ++j) {
         const auto& p = dc.ports[j];
@@ -192,9 +193,27 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
         else d.source.args = {0,p.bias/p.z};
         network.devices.push_back(std::move(d));
     }
+    // A discontinuous launch creates two distinct limits at one future
+    // timestamp. Leave the arriving limit in the PWL until the step
+    // reaching that time has committed. Only then install the new Norton
+    // drives and project all free voltages with the stored charge held.
+    std::map<double,vector<std::pair<size_t,double>>> fronts;
+    if (switches) switches->receive = [&](double t) {
+        if (fronts.empty() || fronts.begin()->first > t) return false;
+        if (fronts.begin()->first < t) resolution();
+        for (auto [j,right] : fronts.begin()->second) {
+            auto& wave = network.devices[start+j].source.args;
+            size_t i = 0;
+            while (i < wave.size() && wave[i] < t) i += 2;
+            if (i == wave.size() || wave[i] != t) resolution();
+            wave[i+1] = right;
+        }
+        fronts.erase(fronts.begin());
+        return true;
+    };
     Vec voltage(dc.ports.size());
     double launch = 0;
-    transient(network, [&](double t, const Vec& x) {
+    auto accepted = [&](double t, const Vec& x) {
         launch = t;
         if (t == 0) {
             // The Norton network can have several nonlinear operating points.
@@ -223,7 +242,10 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                 }
                 // Extend a constant segment, preserving the last known
                 // arrival for the causality constraint.
-                if (history.size() >= 4 && out == history.back() && out == history[history.size()-3]) {
+                // A pending front pins both sides of the apparent
+                // plateau until its right value replaces the left.
+                if (history.size() >= 4 && out == history.back() && out == history[history.size()-3]
+                    && !fronts.contains(history[history.size()-2]) && !fronts.contains(history[history.size()-4])) {
                     history[history.size()-2] = arrival;
                     continue;
                 }
@@ -237,21 +259,37 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
             }
         }
         sample(t,x);
-    }, stats, [&](double t, const Vec& x) {
-        // The outgoing PWL history has only one value per launch time.
-        // A local current jump is fine if the port voltage stays continuous.
+    };
+    auto departing = [&](double t, const Vec& x) {
         for (size_t j=0; j<dc.ports.size(); ++j) {
             const auto& p = dc.ports[j];
-            if (t+p.delay < network.opt.stop && !same_voltage(voltage[j],p.voltage(x)))
-                throw Error("E_LINE", "Cannot propagate an instantaneous port voltage jump.");
+            const double when = t+p.delay;
+            if (when >= network.opt.stop) continue;
+            if (!switches) {
+                if (!same_voltage(voltage[j],p.voltage(x)))
+                    throw Error("E_LINE", "Cannot propagate an instantaneous port voltage jump.");
+                continue;
+            }
+            // A clamped port reflects a jump even when V is unchanged.
+            double input = network.devices[start+j].source.at(t,0);
+            double right = 2*(p.voltage(x)/p.z) - input;
+            if (!std::isfinite(right)) throw Error("E_LINE", "Nonfinite reflected wave.");
+            const auto& history = network.devices[start+(j^1)].source.args;
+            if (history[history.size()-2] != when) resolution();
+            if (right != history.back()) fronts[when].emplace_back(j^1,right);
         }
         if (jump) jump(t,x);
-    }, [&](double end, const Vec& changes, const Vec& mean) {
+    };
+    auto uncertain = [&](double end, const Vec& changes, const Vec& mean) {
         for (const auto& p : dc.ports)
             if (launch+p.delay < network.opt.stop && p.voltage(changes) != 0)
                 throw Error("E_LINE", "Cannot propagate an unresolved port voltage change.");
         if (unresolved) unresolved(end,changes,mean);
-    });
+    };
+    if (switches) {
+        switched_transient(*switches,accepted,stats,departing,uncertain,nullptr,nullptr);
+        switches->receive = {};
+    } else transient(network,accepted,stats,departing,uncertain);
     stats.method = matched.receiver < 0 ? "line-sdirk2" : "line-matched";
 }
 
@@ -463,13 +501,12 @@ Vec line_op(const Circuit& c, Stats& stats) {
 }
 
 void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic,
-          const Sample& jump, const UnresolvedSample& unresolved) {
+          const Sample& jump, const UnresolvedSample& unresolved, Switches* switches) {
     if (c.opt.given || c.prebias || c.opt.analysis != Analysis::Tran)
         throw Error("E_LINE", "Use .tran init=op for transmission line transients.");
-    // Incoming PWL sources must stay live in the integrator. Latched
-    // predicates give it a private circuit copy, freezing those histories.
-    // Even a raw truth test such as IF(V(a),...) can jump without a
-    // comparison event. Continuous TABLE and LIMIT knots are safe.
+    // The integrator and history writer must see the same private
+    // circuit when predicates can latch. A raw truth test such as
+    // IF(V(a),...) has no comparison surface to locate.
     bool compiled = false, clocked = false, smooth_drive = false;
     for (const auto& d : c.devices) {
         compiled |= bool(d.physics);
@@ -481,35 +518,48 @@ void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic,
         if (d.physics && d.physics->behavior) {
             clocked |= d.physics->reads_time;
             auto law = d.physics->model->build.target<BehaviorLaw>();
-            if (!law || law->dynamic_condition)
-                throw Error("E_ANALYSIS", d.name + " has a switching predicate on a delayed network.");
+            if (!law || law->unlatched_condition || (law->dynamic_condition && !switches))
+                throw Error("E_ANALYSIS", d.name + " needs an explicit comparison for each switching predicate on a delayed network.");
+            if (d.physics_count > 0)
+                throw Error("E_ANALYSIS",d.name + " has internal behavioral states on a delayed network.");
         }
     }
-    auto dc = bias(c,stats);
+    auto dc = bias(c,stats,nullptr,switches);
     if (clocked)
         stats.dispatch += " A behavioral source reads time. Set maxstep below its fastest feature.";
-    bool adaptive = generic || compiled || smooth_drive;
-    Circuit network = c;
-    filter_devices(network, [](const Device& d) { return d.kind == Kind::T; });
+    bool adaptive = generic || compiled || smooth_drive || switches;
+    Circuit work;
+    Circuit& network = switches ? switches->network : work;
+    if (!switches) {
+        work = c;
+        filter_devices(work, [](const Device& d) { return d.kind == Kind::T; });
+    }
     for (const auto& d : network.devices) {
         if (d.source.wave == Wave::Mix || (d.source.wave == Wave::Tone && !driven_storage(d)))
             throw Error("E_LINE", d.name + " requires a DC, PWL, PULSE or SIN drive.");
         if (d.kind != Kind::R && d.kind != Kind::V && d.kind != Kind::I &&
             d.kind != Kind::G && d.kind != Kind::E) adaptive = true;
     }
-    for (const auto& p : dc.ports) {
+    // Switch latches and live current probes use device indices. Keep
+    // each T's slot for its near shunt rather than shifting those indices.
+    size_t slot = 0;
+    for (size_t j=0; j<dc.ports.size(); ++j) {
+        const auto& p = dc.ports[j];
         Device r;
         r.name = "line shunt";
         r.kind = Kind::R;
         r.pin = {p.p,p.n,-1,-1};
         r.value = p.z;
-        network.devices.push_back(std::move(r));
+        if (switches && j%2 == 0) {
+            while (network.devices.at(slot).kind != Kind::T) ++slot;
+            network.devices[slot++] = std::move(r);
+        } else network.devices.push_back(std::move(r));
     }
     if (!adaptive) return events(network,dc,sample,stats);
     Launch matched;
-    if (!generic && compiled && !clocked && !smooth_drive) matched = matched_launch(c,dc);
+    if (!generic && compiled && !clocked && !smooth_drive && !switches) matched = matched_launch(c,dc);
     if (matched.receiver >= 0)
         stats.dispatch = "A matched source absorbs all unobserved returns. Delay its waveform directly.";
-    delayed(network,dc,sample,stats,jump,unresolved,std::move(matched));
+    delayed(network,dc,sample,stats,jump,unresolved,std::move(matched),switches);
 }
 } // namespace mirch

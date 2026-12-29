@@ -394,12 +394,13 @@ Rl b 0 50
     check(smooth, "mid", .5)
     check(smooth, "high", .8)
 
-    for load, cause in [
-        ("B1 b 0 I={if(v(b)>.5,1m,0)}", "switching predicate"),
-        ("B1 b 0 I={v(a) ? 1m : 0}", "switching predicate"),
-    ]:
-        result = run(RAMP + load + "\n.tran to=3n\n", status="failed")
-        assert result["error"]["code"] == "E_ANALYSIS" and cause in result["error"]["message"], result
+    # An explicit comparison can be located but the two resulting
+    # branches in this feedback loop have no consistent state.
+    chatter = run(RAMP + "B1 b 0 I={if(v(b)>.5,1m,0)}\n.tran to=3n\n", status="failed")
+    assert chatter["error"]["code"] == "E_SWITCH", chatter
+    for truth in ("v(a) ? 1m : 0", "if(v(a)>.5,if(v(b),1m,0),0)"):
+        result = run(RAMP + "B1 b 0 I={" + truth + "}\n.tran to=3n\n", status="failed")
+        assert result["error"]["code"] == "E_ANALYSIS" and "switching predicate" in result["error"]["message"], result
 
 
 def smooth_history():
@@ -450,6 +451,91 @@ C1 b 0 c0=1p c1=2p t0=.15n t1=.65n
         check(data, name, (10+1.68**-11)/11, 5e-6)
     check(data, "before", 1)
     check(data, "area", -1e-12, 2e-17)
+
+
+def switched_history():
+    # At the matched source a change in load voltage returns one
+    # flight later, then disappears. Initial and final line energies
+    # coincide so all supplied work must become heat in Rs and S1.
+    base = """Vdd d 0 1
+Rs d a 50
+T1 a 0 b 0 z0=50 td=1n
+Vg g 0 pwl(0 0 1n 1 2n 0)
+S1 b 0 g 0 contact
+.model contact sw(ron=50 roff=150 vt=.5)
+"""
+    checks = """.tran to=3n
+.measure near v(a) at=1n
+.measure far v(b) at=1n
+.measure near2 v(a) at=2n
+.measure far2 v(b) at=2n
+.measure draw i(Vdd) integral
+.measure heat p(Rs) integral
+.measure ret v(a) fall=1 level=.625
+"""
+    loss = ".measure sink i(S1) integral\n.measure work p(S1) integral\n"
+    data = run(base + checks + loss)
+    check(data, "sink", 20e-12, 1e-24)
+    check(data, "work", 12.5e-12, 1e-24)
+    # The same law expressed as a current sink, and a W control
+    # sensing a voltage source current. Both inputs close at .5 ns.
+    b = base.replace("S1 b 0 g 0 contact", "B1 b 0 I={if(v(g)>.5,v(b)/50,v(b)/150)}")
+    w = base.replace("S1 b 0 g 0 contact", "W1 b 0 Vg contact\nRg 0 g 1k")
+    w = w.replace("Vg g 0 pwl(0 0 1n 1", "Vg g 0 pwl(0 0 1n -1")
+    w = w.replace("sw(ron", "csw(ron").replace("vt=.5", "it=.5m")
+    for result in (data, run(b+checks), run(w+checks+loss.replace("S1", "W1"))):
+        check(result, "near", .75)
+        check(result, "far", .5)
+        check(result, "near2", .5)
+        check(result, "far2", .75)
+        check(result, "ret", 1.5e-9, 1e-22)
+        check(result, "draw", -20e-12, 1e-24)
+        check(result, "heat", 7.5e-12, 1e-24)
+    # DC must settle the switch before initializing both line waves.
+    dc = base.replace("pwl(0 0 1n 1 2n 0)", "1")
+    check(run(dc+".op\n.measure amp i(S1)\n"), "amp", .01)
+    check(run(dc+".tran to=3n\n.measure v v(b) at=2n\n"), "v", .5)
+
+    # A clamped launch reflects with coefficient -1 even though the
+    # near voltage is fixed. Its returning front trips a comparator,
+    # producing a second launch on a line of different flight time.
+    data = run("""B1 a 0 V={if(time>.25n,1,0)}
+T1 a 0 b 0 z0=50 td=.5n
+Rl b 0 100
+B2 d 0 V={if(v(b)>1,2,0)}
+T2 d 0 e 0 z0=50 td=.3n
+R2 e 0 50
+.tran to=3n maxsteps=128
+.measure first v(b) at=1n
+.measure second v(b) at=2n
+.measure third v(b) at=3n
+.measure high v(e) at=1.1n
+.measure low v(e) at=2.1n
+.measure rise v(e) rise=1 level=1
+.measure fall v(e) fall=1 level=1
+""")
+    for key, v in zip(("first","second","third","high","low"), (4/3, 8/9, 28/27, 2, 0)):
+        check(data, key, v)
+    check(data, "rise", 1.05e-9, 1e-22)
+    check(data, "fall", 2.05e-9, 1e-22)
+
+    # The first front charges the remote 2 pF through Z. Hold its
+    # voltage across the instantaneous event and count the extra
+    # line charge C_line = TD/Z = 10 pF when settled.
+    data = run("""B1 d 0 V={if(time>.2n,1,0)}
+Rs d a 50
+T1 a 0 b 0 z0=50 td=.5n
+C1 b 0 2p
+.tran to=3n rtol=1e-5 atol=1e-8
+.measure far v(b) at=.8n
+.measure near v(a) at=1.3n
+.measure edge v(b) rise=1 level=.5
+.measure charge i(Rs) integral
+""")
+    for name in ("near", "far"):
+        check(data, name, 1-math.exp(-1), 1e-5)
+    check(data, "edge", (.7+.1*math.log(2))*1e-9, 1e-15)
+    check(data, "charge", 12e-12, 1e-16)
 
 
 def matched_source():
@@ -750,6 +836,7 @@ if __name__ == "__main__":
         charged_clamp()
         compiled_loads()
         smooth_history()
+        switched_history()
         matched_source()
         controls()
         periodic()
