@@ -86,9 +86,12 @@ Rl out lo 50
         forced = run(split, "tran.method=sdirk2", method="sdirk2")
         check(forced, "vo", 32.596791, 2e-5)
         check(forced, "il", .53643468, 2e-6)
-    if not flags and rs != "0":
+    if not flags:
         short = bridge.split(".tran")[0] + ".tran to=1u\n.measure vo v(out,lo) at=1u\n"
-        run(short, "tran.method=sdirk2", method="sdirk2")
+        # With zero contact resistance the local drop must preserve
+        # sub-ulp plate motion in SDIRK2 as well.
+        early = run(short, "tran.method=sdirk2", method="sdirk2")
+        check(early, "vo", run(short)["results"]["vo"]["value"], 5e-5)
         run(short, "tran.rtol=1e-3", method="sdirk2")
 
 

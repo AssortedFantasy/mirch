@@ -676,6 +676,7 @@ class Integrator {
     // on the latched branch. Keep absolute KVL for every acceptance test.
     struct LawStep { double residual = 0, motion = 0, scale = -1; };
     vector<int> behavior_rows;
+    vector<const Device*> zero_rs;
     vector<LawStep> law_steps;
     bool short_law = false;
 
@@ -704,6 +705,11 @@ class Integrator {
     // every candidate so accumulated state drift cannot go undetected.
     void voltage_constraints(const Vec& dx, bool second, bool check) {
         if (!check && short_law) law_constraints(dx);
+        // At RS=0 the local diode voltage is exactly a difference of
+        // terminal voltages. Keep the correction on the same increments
+        // as the junction charge on short or stalled steps.
+        if (!check && try_average) for (auto d : zero_rs)
+            rhs[d->branch] = dx[d->physics_start]-(get(dx,d->pin[0])-get(dx,d->pin[1]));
 #ifdef MIRCH_OSDI
         // CMG107 represents each contact drop by a separate unknown.
         // Solve dVdrop = dVpin - dVinternal but retain the model's own
@@ -1105,6 +1111,8 @@ public:
             // Sampling an integer number of cycles can alias to a steady state.
             if (d.source.wave == Wave::Sin)
                 sine_steps.add(d.source,driven_storage(d) ? .03125 : .0625);
+            if (junction_diode(d) && junction_storage(d) && !junction_resistance(d,c.opt.temp_c+273.15))
+                zero_rs.push_back(&d);
             if (projects && d.branch >= 0 && d.physics && d.physics->behavior &&
                 d.physics->guarded && !d.physics->reads_time)
                 behavior_rows.push_back(d.branch);

@@ -174,7 +174,7 @@ steps in the first 100 µs on `3af5f2e`. BDF took 1,184 steps for 1 ms.
 Tight tolerances can force very short startup steps. For these, BDF
 and trap can integrate the checked junction charge Jacobian instead
 of subtracting rounded charges. A zero-resistance contact also enforces
-its voltage drop on Newton increments while retaining the absolute KVL
+its voltage drop on Newton increments in BDF, trap and SDIRK2 while retaining the absolute KVL
 acceptance check.
 
 With SDIRK2, a grounded source feeding stored diode charge through
