@@ -68,11 +68,10 @@ def rectifier(h):
     print("After five more periods", evolve(rhs, state, 30., 80., h)[0])
 
 
-def bridge(method, tolerance):
+def bridge(method, tolerance, k, load, times):
     from scipy.integrate import solve_ivp
 
     vt = 300.15*1.380649e-23/1.602176634e-19
-    k = .998
 
     def diode(v, current):
         # Cjo / sqrt(1 - V/Vj) continued linearly beyond FC*Vj.
@@ -87,7 +86,7 @@ def bridge(method, tolerance):
         vs = out + rect - .05*secondary
         return ((vp - 2*k*vs)/((1-k*k)*100e-6),
                 (vs - .5*k*vp)/((1-k*k)*25e-6),
-                ip/10e-6, (-secondary - .2*out)/22e-6,
+                ip/10e-6, (-secondary - out/load)/22e-6,
                 diode(high, (sw-48-high)*20), diode(low, (-sw-low)*20),
                 diode(rect, -secondary))
 
@@ -104,19 +103,64 @@ def bridge(method, tolerance):
                              dense_output=True, max_step=10e-9, rtol=tolerance, atol=tolerance*1e-3)
             if not step.success:
                 raise RuntimeError(step.message)
-            for t in (40e-9, 1e-6, 4e-6, 8e-6, 39e-6, 78e-6):
+            for t in times:
                 if start < t <= stop:
-                    print(method, t, step.sol(t-start)[3], flush=True)
+                    point = step.sol(t-start)
+                    yield t, point[3], point[1]
             start, state = stop, step.y[:, -1]
+
+
+def compare(args):
+    import json
+    from pathlib import Path
+    import subprocess
+
+    times = [.04, 1, 4, 8, 12.7, 15.008, 19.11, 23.51, 26.2, 31.26, 38.5,
+             39, 49, 57, 61.3, 69, 73.11, 76.34, 78]
+    deck, = Path(__file__).with_name("cases").glob("07_*.cir")
+    body = deck.read_text().split(".end")[0]
+    for before, after in (("K1 L1 L2 0.998", f"K1 L1 L2 {args.k}"),
+                          ("Rload out 0 5", f"Rload out 0 {args.load}")):
+        if body.count(before+"\n") != 1:
+            raise ValueError(f"Bridge reference requires {before}")
+        body = body.replace(before+"\n", after+"\n")
+    for i, t in enumerate(times):
+        body += f".measure v{i} v(out) at={t}u\n.measure i{i} i(L2) at={t}u\n"
+    run = subprocess.run([args.compare, "--threads", "1", "run", "--json", "-"],
+                         text=True, input=body+".end\n", capture_output=True, timeout=60)
+    if run.returncode:
+        raise SystemExit(run.stdout + run.stderr)
+    data = json.loads(run.stdout)
+    print(data["stats"]["steps"], "accepted steps", flush=True)
+    ref = list(bridge(args.bridge, args.rtol, args.k, args.load, [t*1e-6 for t in times]))
+    if len(ref) != len(times):
+        raise ValueError("Missing ODE samples")
+    for key, column, units in [("v", 1, "V"), ("i", 2, "A")]:
+        error = [data["results"][f"{key}{i}"]["value"]-sample[column]
+                 for i, sample in enumerate(ref)]
+        print(units, "peak", max(map(abs, error)),
+              "rms", math.sqrt(math.fsum(x*x for x in error)/len(error)))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bridge", choices=["Radau", "LSODA"], help="requires SciPy")
     parser.add_argument("--rtol", type=float, default=1e-7)
+    parser.add_argument("--k", type=float, default=.998)
+    parser.add_argument("--load", type=float, default=5.)
+    parser.add_argument("--compare", metavar="MIRCH", help="compare 19 bridge samples")
     args = parser.parse_args()
+    if args.compare and not args.bridge:
+        parser.error("--compare needs --bridge")
     if args.bridge:
-        bridge(args.bridge, args.rtol)
+        if not 0 < args.k < 1 or not args.load > 0:
+            parser.error("Use 0 < k < 1 and positive load resistance")
+        if args.compare:
+            compare(args)
+        else:
+            for t, v, _ in bridge(args.bridge, args.rtol, args.k, args.load,
+                                  (40e-9, 1e-6, 4e-6, 8e-6, 39e-6, 78e-6)):
+                print(args.bridge, t, v, flush=True)
     else:
         for h in (.001, .00025):
             controller(h)

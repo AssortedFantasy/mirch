@@ -47,10 +47,35 @@ interval shrinks. The solver keeps the interior excursion check active.
 
 At 78 µs the half-bridge output was 9.73803 V. The reference was about
 9.73805 V. Secondary current is much more sensitive to phase. Agreement
-on output voltage does not establish peak current accuracy. A tighter
-coupling of 0.999 can exceed the default step limit. Inspect the work
-before increasing `tran.maxsteps`. The full half-bridge can also exceed
-the audit's three-second cutoff on one CPU.
+on output voltage does not establish peak current accuracy. The full half-bridge can exceed the audit's three-second
+cutoff on one CPU.
+
+### Tight coupling
+
+Replay 19 voltage and secondary-current samples over 80 µs against
+the independently reduced ODE. The solver uses its default step budget.
+
+```sh
+python3 tests/seams/reference.py --bridge LSODA --rtol 1e-10 --k .999 --load 5 --compare out/mirch
+```
+
+The [corrected winding steps](../bdf/README.md#inductors-and-trapezoidal-integration)
+reduced accepted steps versus `24e5d0e` in these local runs. The old
+k = 0.999 comparison needed a higher limit to finish. The errors are
+sample RMS values, with identical observations in both runs.
+
+| Coupling | Load (Ω) | Steps before → after | Voltage (µV) | Secondary current (mA) |
+|---|---|---|---|---|
+| .991 | 8 | 402045 → 382143 | 354 → 162 | 3.14 → 1.68 |
+| .996 | 3.3 | 693964 → 628095 | 305 → 303 | 21.56 → 19.98 |
+| .998 | 5 | 896572 → 823291 | 69.63 → 19.13 | 23.83 → 14.64 |
+| .9985 | 6.8 | 968453 → 893442 | 12.73 → 5.81 | 9.44 → 4.87 |
+| .999 | 5 | 1036672 → 963940 | 5.13 → 2.22 | 2.54 → 1.21 |
+
+At k = 0.996 the largest sampled voltage error rose from 1.267 mV to
+1.272 mV. This case is sensitive to phase and to the reference tolerance.
+These are checks of sampled model responses. Refine the time grid and
+the ODE reference before drawing conclusions about peaks.
 
 For the Gear checks use ngspice 47 at 27 °C with `maxord=2 reltol=1e-5
 abstol=1e-11 vntol=1e-7 chgtol=1e-17 itl4=200`. Halve the maximum
