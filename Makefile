@@ -74,12 +74,15 @@ endef
 quote = '$(subst ','"'"',$(1))'
 digest = $(or $(firstword $(shell printf '%s' $(call quote,$(1)) | $(SHA256))),$(error Cannot hash build settings with $(SHA256)))
 # Record command, resolved tool and version, including local compiler wrappers.
-tool = $(1) $(shell path=$$(command -v $(call quote,$(firstword $(1)))) && $(SHA256) "$$path" && $(1) --version)
+executable = $(1) $(shell path=$$(command -v $(call quote,$(firstword $(1)))) && $(SHA256) "$$path")
+tool = $(call executable,$(1)) $(shell $(1) --version)
 RULES := $(firstword $(shell $(SHA256) Makefile))
 COMPILER := $(RULES) $(call tool,$(CXX)) CPPFLAGS=$(CPPFLAGS) CPATH=$(CPATH) CPLUS_INCLUDE_PATH=$(CPLUS_INCLUDE_PATH)
 RELEASE_ID := $(call digest,$(COMPILER) $(PROFILE) CXXFLAGS=$(CXXFLAGS))
 DEV_ID := $(call digest,$(COMPILER) $(DEV_PROFILE) DEVFLAGS=$(DEVFLAGS))
-ARCHIVER := $(call tool,$(AR))
+# Apple's ar prints its usage when passed --version. Its executable
+# digest still invalidates the archive if the tool changes.
+ARCHIVER := $(if $(filter Darwin,$(HOST_OS)),$(call executable,$(AR)),$(call tool,$(AR)))
 $(eval $(call stamp,out/.compile,$(RELEASE_ID)))
 $(eval $(call stamp,out/dev/.compile,$(DEV_ID)))
 $(eval $(call stamp,out/.archive,$(call digest,$(ARCHIVER) $(SRC))))

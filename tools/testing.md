@@ -1,8 +1,8 @@
 # Focused checks
 
 Choose the smallest check that can falsify the change. Run `make check` for
-integration. Both paths build with GNU Make. Unit tests also use GNU ar for
-thin archives. The focused runner uses Python 3.10+ with no extra packages.
+integration. Both paths build with GNU Make. Unit tests use thin archives on Linux and regular
+archives on macOS. The focused runner uses Python 3.10+ with no extra packages.
 
 ```sh
 python3 tools/test.py --list
@@ -110,13 +110,14 @@ For the core on macOS 15, install GNU Make 4 and GCC 15 with
 `brew install make gcc@15`. Use `gmake -sj4 CXX=g++-15` from a clean
 checkout. Select the same compiler on subsequent builds. The macOS
 job exercises the CLI, records, compiled devices and the two input
-languages. It uses CommonCrypto for SHA-256 and resolves helper scripts
+languages, including study recovery after an interruption. It uses CommonCrypto for SHA-256 and resolves helper scripts
 from the executable path supplied by dyld.
 
 Treat this as experimental. In particular the Apple ABI can give
 `long double` only 53 bits of precision. Repeat ill-conditioned solves
-on Linux and check small differences independently. Use Linux for
-the optional model kits and the full test suite.
+on Linux and check small differences independently. The optional
+[BSIM4 build](../docs/models.md#apple-silicon) gets a separate offline
+relocation check on pushes to main. Use Linux for OSDI and the full suite.
 
 ## Development and optimized builds
 

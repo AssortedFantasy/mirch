@@ -23,6 +23,7 @@ out/mirch run examples/filter.mi --experiment charge
 
 For the experimental [Apple Silicon core](tools/testing.md#apple-silicon),
 use GNU Make 4 and Homebrew GCC 15 (`gmake -sj4 CXX=g++-15`).
+For bulk MOS circuits, [build BSIM4 on the Mac](docs/models.md#apple-silicon).
 
 If installed, [ccache](tools/testing.md#compiler-cache) shares compiled objects across worktrees for the default compilers.
 For source-level debugging, build with [`make -j4 DEBUG=1`](tools/testing.md#development-and-optimized-builds).
