@@ -1,5 +1,7 @@
 # Can a second probe settle the deadline?
 
+To build a circuit entirely in Python, try the [loaded sample input](circuit.md).
+
 You have a [board](probe.mi) with one resistor and one capacitor.
 With a 9 pF probe attached, the measured time constant is exactly 1 µs.
 Will it reach 500 mV in 250 ns on a 1 V step once you remove that probe?

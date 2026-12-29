@@ -197,6 +197,9 @@ errors and a topology edit.
 
 ## Use ordinary Python
 
+[Build a circuit in Python](../examples/python/circuit.md) or open an
+existing deck with `study(path)`. Both accept the same design edits.
+
 To screen edits across bias, frequency and transient experiments,
 [compare candidates](comparison.md) under named loads. A report keeps
 missing events, rejected requests, failed solves and requirement verdicts
