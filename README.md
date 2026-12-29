@@ -6,7 +6,7 @@
 
 Mirch is an experimental circuit and DAE simulator written from scratch in C++20. It is built for scripts, parameter sweeps, and automated CAD loops that edit circuits repeatedly and need structured, machine-readable results—separating a solved circuit that missed its spec from an unresolved event or a failed solve.
 
-- **Analyses:** Nested DC sweeps, AC grids, charge-conserving transients, multiport S-parameters, noise, harmonic balance, [feedback stability](bench/stb/README.md), [shooting PSS and PAC](docs/shooting.md), and DC, AC and transient sensitivities.
+- **Analyses:** [Parameter and temperature sweeps](docs/step.md), DC transfer, [AC measurements](tests/ac_band/README.md), [Fourier spectra](tests/four/README.md), charge-conserving transients, multiport S-parameters, noise, harmonic balance, [feedback stability](bench/stb/README.md), [shooting PSS and PAC](docs/shooting.md), and DC, AC and transient sensitivities.
 - **Structural shortcuts:** Exploits periodic LTI jumps, repeated cascades, decoupled regions, and incremental session reuse when preconditions hold; falls back to full charge-based integration when they don't.
 - **Two frontends, one engine:** Familiar [SPICE netlists](docs/native.md) built for [streamed JSON edits](docs/stream.md) without an embedded control-script interpreter, plus [`.mi`](docs/language.md), a typed circuit format with checked physical units and named experiments.
 
@@ -14,7 +14,7 @@ Bring a [local process library](docs/pdk.md) or [reuse named model cards](docs/l
 
 ## Build and run
 
-The main build uses Linux, GNU Make, a C++20 compiler, and Python 3.10+ for test and comparison scripts (`build-essential`, `python3`, and `git` on Ubuntu 24.04).
+The main build uses Linux on x86-64 or ARM64, GNU Make, a C++20 compiler, and Python 3.10+ for test and comparison scripts (`build-essential`, `python3`, and `git` on Ubuntu 24.04).
 
 ```sh
 make -sj4
@@ -56,6 +56,6 @@ For [parallel sweeps](docs/stream.md#use-several-cpu-cores), use `--threads 1` o
 
 ## Status and limits
 
-Mirch is an active numerical-methods and EDA project, not a foundry-qualified signoff tool. On Linux x86-64, `python3 tools/models.py --fetch` compiles optional [BSIM4 and OSDI/OpenVAF compact models](docs/models.md) (`out/mirch run models/mixed/buffer.cir`) for selected [process kits](docs/pdk.md), and subsequent offline `make` builds retain that selection. Coverage varies by device family, wrapper, and analysis—see [verification scope and known limits](docs/integration.md).
+Mirch is an active numerical-methods and EDA project, not a foundry-qualified signoff tool. On Linux x86-64, `python3 tools/models.py --fetch` compiles optional [BSIM4 and OSDI/OpenVAF compact models](docs/models.md) (`out/mirch run models/mixed/buffer.cir`) for selected [process kits](docs/pdk.md), and subsequent offline `make` builds retain that selection. [Linux ARM64](docs/models.md#linux-arm64) can build BSIM4 locally and load verified ARM64 OSDI modules. Coverage varies by device family, wrapper, and analysis—see [verification scope and known limits](docs/integration.md).
 
 [Showcase](docs/showcase.md) · [Open questions](docs/frontier.md) · [Bring a problem](CONTRIBUTING.md#bring-a-circuit-problem) · [Pick a challenge](CONTRIBUTING.md#pick-a-question) · [Contributing](CONTRIBUTING.md) · [Codex Cloud](docs/cloud.md) · [MIT License](LICENSE) · [Third-party notices](THIRD_PARTY.md)
