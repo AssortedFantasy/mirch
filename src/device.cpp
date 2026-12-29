@@ -132,8 +132,10 @@ void apply(const Circuit& c, const Op& op, const Device& d, const Vec& x, double
         auto [a,b] = d.windings;
         int i = c.devices[a].branch, j = c.devices[b].branch;
         double m = packed ? op.value : mutual_inductance(c,d);
-        s.q[i] -= m * x[j];
-        s.q[j] -= m * x[i];
+        if (!s.split_storage) {
+            s.q[i] -= m * x[j];
+            s.q[j] -= m * x[i];
+        }
         if constexpr (bind) {
             add(s.dq, i, j, -m);
             add(s.dq, j, i, -m);
@@ -378,6 +380,7 @@ DevicePlan::DevicePlan(const Circuit& c) : circuit(c) {
 
 void DevicePlan::split_storage() {
     storage.clear();
+    mutual_storage.clear();
     if (std::any_of(circuit.devices.begin(), circuit.devices.end(), driven_storage)) return;
     for (const auto& d : circuit.devices) {
         auto [p,n,u,v] = d.pin;
@@ -386,6 +389,15 @@ void DevicePlan::split_storage() {
         };
         if (d.kind == Kind::C) cap(p,n,d.value);
         if (d.kind == Kind::L) storage.push_back({d.branch,-1,-d.value});
+        // A very short step can change M*i by less than one ulp of
+        // its DC bias. Apply M and L to the same saved increments.
+        if (d.kind == Kind::K) {
+            auto [a,b] = d.windings;
+            int i = circuit.devices[a].branch, j = circuit.devices[b].branch;
+            double m = mutual_inductance(circuit,d);
+            mutual_storage.push_back({i,j,-m});
+            mutual_storage.push_back({j,i,-m});
+        }
         if ((d.kind == Kind::NMOS || d.kind == Kind::PMOS) && d.model.level == 1) {
             cap(n,u,d.model.cgs);
             cap(n,p,d.model.cgd);
@@ -396,6 +408,7 @@ void DevicePlan::split_storage() {
 void DevicePlan::add_storage(const Vec& x, Vec& q) const {
     for (auto [p,n,value] : storage)
         flow(q,p,n,value * (get(x,p)-get(x,n)));
+    for (auto [i,j,m] : mutual_storage) q[i]+=m*x[j];
 }
 
 void stamp_builtin_nonlinear(const Device& d, double temp_c, const Vec& x, DeviceOutput& out, Vec* currents) {

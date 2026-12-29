@@ -89,6 +89,7 @@ void stamp_builtin_nonlinear(const Device&, double temp_c, const Vec&, DeviceOut
 class DevicePlan {
     struct Storage { int p, n; double coefficient; };
     vector<Storage> storage;
+    Entries mutual_storage;
     struct Op {
         // Keep the operation at six words with the extra diode scale.
         Kind kind : 8;

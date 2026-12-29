@@ -1071,7 +1071,7 @@ struct CompiledPlan::Impl {
             sys.f[l.branch] = get(x, l.p) - get(x, l.n);
             if (include_dq && !opt.split_storage) sys.q[l.branch] = -l.l * x[l.branch];
         }
-        if (include_dq)
+        if (include_dq && !opt.split_storage)
             for (auto [i,j,m] : mutual) sys.q[i] += m * x[j];
         for (const auto& v : vsources) {
             if (v.p != v.n) flow_current(sys.f, currents, balance, v.p, v.n, x[v.branch]);
