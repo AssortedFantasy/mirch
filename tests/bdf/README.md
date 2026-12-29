@@ -1,5 +1,8 @@
 # Projected charge BDF
 
+The [eleven circuit replays](edges/README.md) cover smooth-source projection,
+startup, contact dynamics, missed edges and two unresolved body-charge failures.
+
 Select `method=bdf` in a native `.tran` or checked `tran(...)`, or append
 `tran.method=bdf` to a run. Omit the field or select `auto` for the
 usual dispatch. These commands run the same circuit with different methods.

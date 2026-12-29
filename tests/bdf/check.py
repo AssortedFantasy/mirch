@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+from edges import replay
+
 EXE = Path(sys.argv[1] if len(sys.argv)>1 else "out/mirch").resolve()
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -36,6 +38,9 @@ def check(row, key, expected, budget):
     if not abs(actual-expected) <= budget:
         raise AssertionError(f"{key} got {actual:.17g}, expected {expected:.17g} ± {budget}")
 
+
+# Rectifier with transit time storage and a smooth sine source.
+replay("bridge", EXE)
 
 # A current cutset determines V = dΦ/di times the prescribed ramp
 # slope at each endpoint. At reversal a flux divided difference gives

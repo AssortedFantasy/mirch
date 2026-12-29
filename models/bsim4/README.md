@@ -167,6 +167,16 @@ near this local minimum. This is evidence for a fold on the sampled
 trajectory. It does not establish uniqueness or exclude another
 trajectory through the earlier forward bias.
 
+There is an independent way to see the fast mode. In ngspice 47, set
+27 °C, replace the gate drive with `Rg g 0 10k` for DC bias and run
+`pz g 0 m1#body 0 vol pol`. At the higher bias we found a positive
+pole at 2.23 × 10¹⁴ s⁻¹, an e-folding time of 4.48 fs. At the lower
+bias all three reported poles were negative. With the original pulse
+and [Gear settings](../../tests/bdf/edges/README.md#reference-measurements),
+the higher-bias run finished 1.15 ps at 100 and 10 fs step ceilings.
+It failed before the first stimulus at 5 and 2 fs. The lower-bias
+control finished at all four ceilings.
+
 On Newton exhaustion near time resolution Mirch checks the accepted
 body slope using both the model derivative and a ±1 µV charge difference.
 It can also stop repeated stalls between accepted steps with `E_NEWTON`.

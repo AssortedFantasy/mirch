@@ -252,6 +252,7 @@ check-bsim4: out/mirch-bsim4 out/bsim-plan-test
 	@python3 models/bsim4/plan.py $<
 	@python3 tests/transient/compact_feedback.py $<
 	@python3 tests/bdf_quality/check.py $< --compact
+	@python3 tests/bdf/edges.py $< bulk stack
 	@python3 tests/parser/bins.py $< --ngspice "$(NGSPICE)"
 	@$< tests/transient/bsim.cir >/dev/null
 
