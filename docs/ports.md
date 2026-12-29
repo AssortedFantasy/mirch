@@ -329,6 +329,31 @@ switching circuit. The [stability and passivity tests](../tests/channel_fit/READ
 cover the fitted model at all frequencies. They cannot establish the
 true response between samples or discover unmeasured delays.
 
+### A long uniform line measured as a two-port
+
+A 500 ps line accumulates ten full phase turns by 20 GHz. A low-order
+rational fit may miss the first arrival. If the board is a single
+uniform line with constant R, L, G and C, give a physical upper bound
+on its front delay in seconds. Here the bound is 1 ns.
+
+```sh
+out/mirch channel trace.s2p --ohms 50 50 --uniform-line 1e-9 \
+    --max-error .002 --json -o trace.inc
+```
+
+Use **three pins** in this mode, for example `Xtrace near far 0 channel`.
+The return is shared. Require equal real reference impedances, reciprocal
+end-symmetric DC and a measured or separately supplied DC matrix. A
+[synthetic 20 GHz replay](../tests/channel_fit/README.md#inferring-a-long-line)
+checks first arrival and a separate scattering grid.
+
+Start from a delay bound based on the trace length and dielectric.
+Use a dense sweep. The first positive fitting frequency times this
+bound must be at most 0.25 and every fitting-grid gap times the bound
+less than 0.5. A false bound can conceal aliases. Connectors, vias and
+frequency-dependent losses can defeat the uniform-line assumption.
+Compare the full measured channel after connecting reflections and loads.
+
 ### What the fit guarantees
 
 Supply the **file** power references and known delays, including zeros.

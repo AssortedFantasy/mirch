@@ -298,3 +298,40 @@ does not establish a time-domain error guarantee. A second check uses
 four unequal port references, four distinct fixture delays, a double
 real pole and a conjugate pair. The refusal cases include a hidden
 coherent gain peak and an unstable transfer of small magnitude.
+
+### Inferring a long line
+
+Use `fit_uniform_line` from [mirch.line_fit](../../python/mirch/line_fit.py)
+with the same file and reference arguments as the
+[CLI](../../docs/ports.md#a-long-uniform-line-measured-as-a-two-port).
+The additional `max_flight_s` is an independent upper bound on √(LC),
+where L and C are the total inductance and capacitance. Single-ended
+ports share one return. The JSON `line` object gives the **totals** in
+Ω, H, S and F. Length and per-metre values are not separately identifiable.
+
+Take the 10 cm fixture above from DC to 20 GHz in 62.5 MHz steps. Add
+independent uniform perturbations of ±0.0001 to real and imaginary parts
+at positive frequency. Require a clean DC point. Using `61b0470` plus
+the line estimator, the recovered delay was 499.99996 ps. The 32-section
+network missed a withheld S entry by at most 0.000807. It agreed with
+the unperturbed response to 0.000676 on a third grid. The 2 V, 80 ps
+ramp started at 100 ps. The receiver was at 0 V at 599 ps and 0.94894 V
+at 681 ps. These figures are sampled comparisons on synthetic data.
+
+A uniform line has normalized chain entries A = D = cosh(γ),
+B = Z sinh(γ)/γ, C = Y sinh(γ)/γ, with γ² = ZY. Convert DC and a point
+in the first quarter turn from S to chain form. Invert the diagonal
+on the principal branch. Keep the DC resistance and leakage fixed.
+Fit positive inductance and capacitance directly against reflection
+and transmission in both directions, expanding the band one octave
+at a time. This avoids independent branch choices at each frequency.
+The search can still converge to a poor local fit.
+
+Subtract the worst training discrepancy of the continuous line from
+the allowed error before choosing the split ladder. Check the ladder
+against all the training and withheld data, including any supplied DC
+anchor. A deliberately perturbed withheld point must fail. Physical
+passivity comes from positive elements. Sampled accuracy requires a
+separate check. The approach assumes constant integrated RLGC, preserves
+a nonzero wave front with split sections, and cannot recover a missing
+DC mode from a narrow window.

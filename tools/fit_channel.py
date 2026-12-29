@@ -12,6 +12,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
 from mirch.channel import fit_touchstone
+from mirch.line_fit import fit_uniform_line
 
 
 def arguments():
@@ -21,8 +22,9 @@ def arguments():
   mirch channel board.s2p --ohms 50 50 --order 3 --max-error .002 -o board.inc
 
 Use .include "board.inc" and Xline tx 0 rx 0 channel in the transient deck.
-Pins follow file order, positive then negative. Without -o the subcircuit
-goes to stdout. Check DC bias and flight time independently. See docs/ports.md.""",
+Pins follow file order, positive then negative. For a uniform line they
+are near, far, common return. Without -o the subcircuit goes to stdout.
+Check DC bias and flight time independently. See docs/ports.md.""",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument("--mirch", type=Path, default=ROOT / "out/mirch", help=argparse.SUPPRESS)
     cli.add_argument("file", type=Path, metavar="FILE")
@@ -45,6 +47,8 @@ goes to stdout. Check DC bias and flight time independently. See docs/ports.md."
                        help="fit a common denominator of order 1 to 8 including mixed modes (default estimates one real pole)")
     model.add_argument("--time-constants-s", nargs="+", type=float, metavar="T",
                        help="fix positive real pole time constants in seconds")
+    model.add_argument("--uniform-line", type=float, metavar="MAX_FLIGHT_S",
+                       help="fit a constant-RLGC two-port with a known delay bound in seconds")
     model.add_argument("--static", action="store_true",
                        help="fit constant scattering after removing delays")
     cli.add_argument("--json", action="store_true", help="return fit data including DC and error bounds")
@@ -68,16 +72,23 @@ def main():
             dc = json.loads(args.dc_s.read_text(encoding="utf-8"))
             if not isinstance(dc, list):
                 raise ValueError("--dc-s needs a JSON array of receiver rows")
-        fit = fit_touchstone(args.file, mirch=args.mirch, ohms=args.ohms,
-                             max_error=args.max_error, dc=dc, order=args.order,
-                             delays_s=args.delays_s or [0]*len(args.ohms),
-                             time_constants_s=() if args.static else args.time_constants_s)
+        if args.uniform_line is not None:
+            if args.delays_s is not None:
+                raise ValueError("A uniform line includes its own propagation delay. Omit --delays-s")
+            fit = fit_uniform_line(args.file, mirch=args.mirch, ohms=args.ohms,
+                                   max_error=args.max_error, dc=dc, max_flight_s=args.uniform_line)
+        else:
+            fit = fit_touchstone(args.file, mirch=args.mirch, ohms=args.ohms,
+                                 max_error=args.max_error, dc=dc, order=args.order,
+                                 delays_s=args.delays_s or [0]*len(args.ohms),
+                                 time_constants_s=() if args.static else args.time_constants_s)
         deck = fit.subckt(args.name)
         if args.output:
             write_new(args.output, deck)
         if args.json:
-            result = dict(asdict(fit), dc_s=fit.dc_s, name=args.name,
-                          pins=deck.splitlines()[0].split()[2:])
+            result = dict(asdict(fit), name=args.name, pins=deck.splitlines()[0].split()[2:])
+            if args.uniform_line is None:
+                result["dc_s"] = fit.dc_s
             if args.output:
                 result["output"] = str(args.output)
             else:

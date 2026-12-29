@@ -5,6 +5,7 @@ import cmath
 import json
 import math
 from pathlib import Path
+import random
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -13,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "python"), str(ROOT / "examples/python"), str(ROOT)]
 
 from mirch.channel import fit_touchstone, rlgc
+from mirch.line_fit import fit_uniform_line
 import channel as example
 from bench.line.check import Measure, execute
 from bench.refpaths import reference_bins
@@ -450,6 +452,60 @@ def shunt(path):
     return errors
 
 
+def trace_response(s):
+    # Independent geometric series of front and back reflections.
+    z, y = 5 + s*25e-9, .0001 + s*1e-11
+    zc, h = cmath.sqrt(z/y), cmath.exp(-cmath.sqrt(z*y))
+    rho = (zc - 50) / (zc + 50)
+    r = rho*(1 - h*h)/(1 - (rho*h)**2)
+    t = h*(1 - rho*rho)/(1 - (rho*h)**2)
+    return r, t, t, r
+
+
+def identify_trace(path):
+    # Ten complete phase turns and independent VNA perturbations. Keep
+    # the DC reference exact and check a third, noise-free grid separately.
+    rng = random.Random(6)
+
+    def measured(s):
+        row = trace_response(s)
+        return [v+complex(rng.uniform(-1e-4, 1e-4), rng.uniform(-1e-4, 1e-4))
+                for v in row] if s else row
+
+    grid = [i*62.5e6 for i in range(321)]
+    write(path, grid, (50,), measured)
+    report = json.loads(subprocess.check_output([
+        EXE, "channel", path, "--ohms", "50", "50", "--max-error", ".002",
+        "--uniform-line", "1e-9", "--json"], text=True))
+    assert report["pins"] == ["near", "far", "ref"]
+    assert abs(report["flight_s"]-500e-12) < .1e-12
+    assert report["fit_error"] <= .002 and report["validation_error"] <= .002
+    deck = report["subckt"] + "Xwire n1 n2 0 channel\n"
+    worst = 0.
+    for f, matrix in ports(deck, (50, 50), "--linear", "7Meg", "19997Meg", "61"):
+        ref = trace_response(1j*math.tau*f)
+        worst = max(worst, *(abs(z-ref[2*i+j]) for i, row in enumerate(matrix)
+                             for j, z in enumerate(row)))
+    assert worst < .002, worst
+    values = run(deck + """Vdrv d 0 pwl(0 0 100p 0 180p 2)
+Rs d n1 50
+Rl n2 0 50
+.tran to=1.5n
+.measure before v(n2) at=599p
+.measure after v(n2) at=681p
+""")
+    assert abs(values["before"]) < 1e-10 and .94 < values["after"] < .96, values
+
+    options = dict(mirch=EXE, ohms=(50, 50), max_error=.002)
+    refuse("fitting grid", fit_uniform_line, path, max_flight_s=9e-9, **options)
+    refuse("exceeds", fit_uniform_line, path, max_flight_s=400e-12, **options)
+    # Move an interior *withheld* point. A retry must not learn from it.
+    write(path, grid, (50,), lambda s: (0., .3, .3, 0.) if s.imag == math.tau*grid[19]
+          else trace_response(s))
+    refuse("withheld", fit_uniform_line, path, max_flight_s=1e-9, **options)
+    return report["flight_s"], report["validation_error"], worst, values["after"]
+
+
 def distributed():
     spec = dict(length_m=.1, r_per_m=50, l_per_m=250e-9, g_per_m=.001,
                 c_per_m=100e-12, ohms=50, max_hz=1e9, max_error=.001)
@@ -478,12 +534,7 @@ Xwire n1 n2 0 wire
         # Independent front/back reflection series on a different grid.
         worst = 0.
         for f, s in ports(deck, (50, 50), "--linear", "3Meg", "999Meg", "61"):
-            w = 1j * math.tau * f
-            z, y = 5 + w*25e-9, .0001 + w*1e-11
-            zc, h = cmath.sqrt(z/y), cmath.exp(-cmath.sqrt(z*y))
-            rho = (zc - 50) / (zc + 50)
-            r = rho*(1 - h*h)/(1 - (rho*h)**2)
-            t = h*(1 - rho*rho)/(1 - (rho*h)**2)
+            r, t, _, _ = trace_response(1j*math.tau*f)
             worst = max(worst, abs(s[0][0]-r), abs(s[1][1]-r), abs(s[1][0]-t), abs(s[0][1]-t))
         assert worst < .001, (line, worst)
         values = run(deck + """Vdrv d 0 pwl(0 0 .10n 0 .20n 2)
@@ -508,10 +559,12 @@ with TemporaryDirectory() as folder:
     crossing(path.with_suffix(".s4p"))
     refusals(path)
     clamp = shunt(path)
+    trace = identify_trace(path)
     lines = distributed()
     early, late, _, matched = example.run(EXE)
     assert early["opening_v"] < -1 and late["opening_v"] > 1.5
     assert 0 < matched["opening_v"] < .3
     if args.report:
         print(dict(max_midpoint_error=step[0], half_error_s=step[1],
-                   split_and_pi=lines, clamp_error_v=clamp, resonance=ringing, mixed_modes=modes))
+                   split_and_pi=lines, clamp_error_v=clamp, resonance=ringing, mixed_modes=modes,
+                   trace=trace))
