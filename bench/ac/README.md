@@ -183,3 +183,41 @@ limit and declined. The 113-point sweep took 1915 ms with fallback,
 1841 ms before the change and 324 ms in ngspice. This single observation
 motivates better ordering and a cheaper way to reconstruct differences
 in wide networks.
+
+## Is the grid fine enough?
+
+Run `python3 bench/ac/bode.py out/mirch` for an optional
+[bandwidth measurement](../../tests/ac_band/README.md) check. It
+reuses one binding for 64 series RLC filters with resonances between
+1 kHz and 1 MHz and Q between 0.2 and 40. The voltage across the resistor
+reaches half power twice. The separation is exactly R/(2πL) and the
+phase at the upper edge is −45°. A second oracle evaluates the magnitude of the
+transfer function only at the sampled frequencies and linearly
+interpolates the magnitude to locate each half-power point.
+
+On `fde644a` all 384,192 frequency solves succeeded. With 200 points
+per decade, both the automatic and generic paths agreed with the
+sampled crossing frequencies to within 5×10⁻¹⁶ relative error, yet the
+worst bandwidth error against the continuous circuit was **3.44%**.
+At 800 points per decade that error fell to 0.266% and the worst phase
+error fell from 1.77° to 0.0793°. Agreement on a common grid can hide
+a design error. Refine before using the bandwidth to select parts.
+
+To try the same measurement syntax on the closed-loop amplifier, replace
+its scalar AC request and two probes. The measured phase is the output
+phase at unity amplitude. Use `mirch stb` for a loop-gain experiment.
+
+```sh
+sed '/^\.ac /,$d' bench/ac/amplifier.cir > out/amp-bode.cir
+cat >> out/amp-bode.cir <<'SPICE'
+.ac dec 200 1 1G
+.measure ac peak max vdb(out)
+.measure ac unity when vdb(out)=0 fall=1
+.measure ac lag find vp(out) when vdb(out)=0 fall=1
+.end
+SPICE
+out/mirch run out/amp-bode.cir
+```
+
+With BSIM4 enabled, this gave 6.0125 dB peak, 67.384 MHz unity and
+−89.238° there with one bias linearization.
