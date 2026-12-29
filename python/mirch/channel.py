@@ -569,11 +569,12 @@ class Ladder:
 
 def rlgc(*, length_m: float, r_per_m: float, l_per_m: float, g_per_m: float,
          c_per_m: float, ohms: float, max_hz: float, max_error: float,
-         method: str = "split", max_sections: int = 1024) -> Ladder:
+         method: str = "split", min_sections: int = 1, max_sections: int = 1024) -> Ladder:
     """Choose a passive split-delay or lumped pi ladder by checking complex S against a uniform line.
 
     Inputs are per metre, in ohms, H, S and F. Error applies at sampled
     frequencies up to max_hz, with both ports referenced to ohms.
+    A power-of-two min_sections permits a second, finer check.
     """
     if method not in ("split", "pi"):
         raise ValueError("Expected split or pi sections")
@@ -587,6 +588,9 @@ def rlgc(*, length_m: float, r_per_m: float, l_per_m: float, g_per_m: float,
     limit = _quantity(max_error, "absolute S error")
     if type(max_sections) is not int or max_sections < 1:
         raise ValueError("Expected a positive integer section budget")
+    if (type(min_sections) is not int or not 1 <= min_sections <= max_sections or
+            min_sections & (min_sections - 1)):
+        raise ValueError("Expected min_sections to be a power of two within the section budget")
     if (not all(map(math.isfinite, (r, l, g, c))) or not l or not c or
             (r_per_m and not r) or (g_per_m and not g)):
         raise ValueError("Unrepresentable RLGC totals")
@@ -601,7 +605,7 @@ def rlgc(*, length_m: float, r_per_m: float, l_per_m: float, g_per_m: float,
         z, y = (r + s*l)/ref, (g + s*c)*ref
         grid.append((f, z, y, *_distributed(z, y)))
 
-    n = 1
+    n = min_sections
     while n <= max_sections:
         worst = where = 0.
         for f, z, y, reflection, through in grid:

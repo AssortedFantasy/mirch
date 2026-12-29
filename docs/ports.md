@@ -330,7 +330,8 @@ native delays. It preserves the first possible through arrival. For a
 lumped model use `method="pi"`. Either model is passive by construction.
 The generator doubles the number of sections until both reflection and
 transmission agree with the distributed solution at sampled frequencies.
-The default `max_sections=1024` caps this search. The reference in ohms
+The default `max_sections=1024` caps this search. To repeat on a finer
+mesh pass `min_sections=2*trace.sections` (a power of two). The reference in ohms
 defines the error comparison, without adding a termination.
 
 For nonlinear loads, delayed history can exhaust the step budget even
@@ -340,8 +341,41 @@ and check its bandwidth against the actual edge.
 A small sampled error through 1 GHz can still hide a 36 mV
 [early signal](../tests/channel_fit/README.md#can-the-receiver-switch-before-flight)
 on a 100 ps edge. Increase `max_hz` and tighten `max_error` to check
-the decision. Skin effect, dielectric dispersion and coupled conductors
-need a different physical model.
+the decision. This model assumes frequency-independent RLGC.
+
+### Couple two traces
+
+For two uniform symmetric conductors, request a physical π ladder
+(`method="pi"`, the default) or two modal delays with section losses
+(`method="split"`). Wire both near pins first, then both far pins, then
+the common return. For example, `Xline tx_a tx_b rx_a rx_b 0 pair`.
+
+```python
+from mirch.coupled import coupled_rlgc
+
+pair = coupled_rlgc(length_m=.1, r_per_m=36, l_per_m=280e-9,
+                    g_per_m=.01, c_per_m=100e-12, mutual_l_per_m=80e-9,
+                    mutual_c_per_m=12.5e-12, mutual_g_per_m=.00625,
+                    ohms=50, max_hz=1e9, max_error=.002)
+print(pair.even.max_error, pair.odd.max_error)
+print(pair.subckt("pair"))
+```
+
+Use SI values per metre. R and self L are series terms on each conductor.
+C and G connect each to the return. `mutual_c_per_m` and `mutual_g_per_m`
+are **additional** nonnegative physical branches from A to B. If the
+electrostatic solver supplies a Maxwell capacitance matrix, use the row
+sum for C and negate the off-diagonal entry for the mutual branch.
+`mutual_l_per_m` is signed with both dots at TX. Its magnitude must be
+below self L. All three mutual terms default to zero.
+
+For the π network both wires use the same mesh with coupled inductors.
+The delay version generates two more subcircuits named `pair_even` and
+`pair_odd` and follows the same T restrictions as a single line.
+Use the π network for nonlinear loads if delay history stalls.
+Check both crosstalk polarities and repeat with smaller time steps and
+a wider band. The [two-flight check](../tests/coupled/README.md) shows
+how a victim can see the wrong sign even with small in-band S errors.
 
 ## What gets solved
 
