@@ -187,11 +187,14 @@ C1 x 0 1p
 # arrival when a tolerance-sized change could create a pair.
 flags = ["--ask", "tangent p(Iload) rise=1 level=.25",
          "--ask", "clear p(Iload) rise=1 level=.3"]
-proc = subprocess.run([solver, "-", *flags], input=overload, text=True, capture_output=True, timeout=20)
-data = json.loads(proc.stdout)
-assert data["solve"] == "ok" and data["status"] == "incomplete", data
-assert data["results"]["tangent"] == {"unit":"s", "status":"uncertain_crossing"}
-assert data["results"]["clear"] == {"unit":"s", "status":"no_crossing_in_window"}
+# The stationary point can be interior to a step or on a rounded knot.
+for edits in ([], ["tran.maxstep=62.5n"], ["tran.method=bdf"], ["tran.method=trap"]):
+    proc = subprocess.run([solver, "-", *flags, *edits], input=overload,
+                          text=True, capture_output=True, timeout=20)
+    data = json.loads(proc.stdout)
+    assert data["solve"] == "ok" and data["status"] == "incomplete", data
+    assert data["results"]["tangent"] == {"unit":"s", "status":"uncertain_crossing"}
+    assert data["results"]["clear"] == {"unit":"s", "status":"no_crossing_in_window"}
 info = json.loads(subprocess.check_output([solver, "--inspect", "-"], input=overload, text=True, timeout=20))
 assert {q["signal_unit"] for q in info["queries"] if q["unit"] == "s"} == {"W"}, info
 row = run(driver, "--ask", "down p(Rload) fall=1 level=.5m",
@@ -254,7 +257,12 @@ run(driver, "--ask", "bad p(missing) at=0", error="E_PROBE")
 # source and body are grounded so total work also follows from KCL.
 gate = (here/"gate.cir").read_text()
 for method in ("sdirk2", "bdf", "trap"):
-    row = run(gate, edits=[f"tran.method={method}"])
+    row = run(gate, "--ask", "returning p(M1) fall=1 level=-11u",
+              "--ask", "recovered p(M1) settled lower=-11u", edits=[f"tran.method={method}"])
+    # The 100 ps gate edge reverses power instantly. After that,
+    # P = 28 uA * Vgate - 14 uW re-enters the band at Vgate = 3/28 V.
+    check(row, "returning", 100e-12, "s")
+    check(row, "recovered", (100 + 500*3/28)*1e-12, "s")
     check(row, "absorbed", .1*28e-6-.7*20e-6)
     check(row, "gate", -.1*28e-6)
     check(row, "drain", .7*20e-6)

@@ -682,6 +682,14 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
                 }
             };
             double split = power && !jump ? power->turn() : infinity;
+            // A nominal maximum at the accepted endpoint can land just
+            // beyond it after rounding, losing a grazing arrival entirely.
+            // Only fold a stationary endpoint into the uncertainty check
+            // when its residual slope is below the power roundoff scale.
+            if (split > 1 && split < 2 && !power->ohmic && !power->saturation &&
+                std::abs(power->derivative(1)) <= 16*std::numeric_limits<double>::epsilon() *
+                                                 std::max(std::abs(prev),std::abs(y)))
+                split = 1;
             if (split > 0 && split <= 1) {
                 const double turn = split == 1 ? y : power->extremum(split);
                 const double vertex = std::lerp(begin,t,split);
