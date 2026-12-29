@@ -610,7 +610,16 @@ Rb b 0 1k
     assert "monotone" in compressed["stats"]["dispatch"], compressed["stats"]
     whole = run(deck, options=("--generic",))
     assert "monotone" not in whole["stats"]["dispatch"], whole["stats"]
-    for data in (compressed, whole):
+    # The equivalent compiled load used to disable interpolation only
+    # when tracing. The trace must retain the returning wave at a.
+    compiled = deck.replace("Rb b 0 1k", "Bload b 0 I={.001*V(b)}")
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "reflections.csv"
+        traced = run(compiled, "tran.maxsteps=25000", options=("--trace", path))
+        with path.open() as f:
+            plateau = next(row for row in csv.DictReader(f) if float(row["time"]) >= 3e-6)
+        assert abs(float(plateau["v(a)"]) - 1) < 1e-8, plateau
+    for data in (compressed, whole, traced):
         check(data, "first", first, 1e-6)
         check(data, "high", 1, 1e-8)
         check(data, "low", 0, 1e-8)

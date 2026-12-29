@@ -20,7 +20,8 @@ Vec initial(const Circuit&, Stats&, InitialTangent* = nullptr);
 void transient(const Circuit&, const Sample&, Stats&,
                const Sample& jump = {}, const UnresolvedSample& unresolved = {});
 Vec line_op(const Circuit&, Stats&);
-void line(const Circuit&, const Sample&, Stats&, bool generic = false,
+enum class LineMode { Auto, Trace, Generic };
+void line(const Circuit&, const Sample&, Stats&, LineMode,
           const Sample& jump = {}, const UnresolvedSample& unresolved = {},
           class Switches* switches = nullptr);
 void transient_stages(const Circuit&, const Sample&, Stats&,

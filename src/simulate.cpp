@@ -108,9 +108,6 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
     if (c.opt.analysis == Analysis::Op)
         return delayed ? measure_op(dc_network(c),stats) : measure_op(c,stats);
 
-    // An all-node trace needs the actual returning wave even when
-    // none of the requested measurements depend on its source port.
-    if (delayed && general && flags.tracing()) generic = true;
     if (delayed && !general && !generic && !flags.tracing() && !c.queries.empty()) {
         Results out;
         if (line_periodic(c,out,stats)) return out;

@@ -570,7 +570,7 @@ Vec line_op(const Circuit& c, Stats& stats) {
     return bias(c,stats).x;
 }
 
-void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic,
+void line(const Circuit& c, const Sample& sample, Stats& stats, LineMode mode,
           const Sample& jump, const UnresolvedSample& unresolved, Switches* switches) {
     if (c.opt.given || c.prebias || c.opt.analysis != Analysis::Tran)
         throw Error("E_LINE", "Use .tran init=op for transmission line transients.");
@@ -600,6 +600,7 @@ void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic,
     auto dc = bias(c,stats,nullptr,switches);
     if (clocked)
         stats.dispatch += " A behavioral source reads time. Set maxstep below its fastest feature.";
+    const bool generic = mode == LineMode::Generic;
     bool adaptive = generic || compiled || smooth_drive || switches;
     Circuit work;
     Circuit& network = switches ? switches->network : work;
@@ -630,7 +631,10 @@ void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic,
     }
     if (!adaptive) return events(network,dc,sample,stats);
     Launch matched;
-    if (!generic && compiled && !clocked && !smooth_drive && !switches) matched = matched_launch(c,dc);
+    // A trace can expose an otherwise unobserved return at the source.
+    // It still permits bounded interpolation of the incoming waves.
+    if (mode == LineMode::Auto && compiled && !clocked && !smooth_drive && !switches)
+        matched = matched_launch(c,dc);
     if (matched.receiver >= 0)
         stats.dispatch = "A matched source absorbs all unobserved returns. Delay its waveform directly.";
     delayed(network,dc,sample,stats,jump,unresolved,std::move(matched),switches,generic);

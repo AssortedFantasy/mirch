@@ -252,7 +252,9 @@ The local interpolation bound does not bound global feedback error
 or shifts in a nearly tangent crossing. `stats.dispatch` reports when
 interpolation shortened a history. Use `--generic` to retain all varying
 knots and tighten tolerances to check propagation through a particular
-receiver. Some analysis and tracing paths also request full history.
+receiver. A trace preserves returning waves and records each accepted
+sample. It can use the same bounded interpolation as a measurement run.
+Combine `--trace` with `--generic` for full incoming wave histories.
 
 ## Counting distant echoes
 

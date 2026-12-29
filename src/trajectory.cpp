@@ -344,8 +344,10 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
         trace.finish();
         return results;
     }
-    if (delayed) line(c,sample,stats,generic,jump,unresolved,switches ? &*switches : nullptr);
-    else if (switches) switched_transient(*switches,sample,stats,jump,unresolved,flags.profile,
+    if (delayed) {
+        auto mode = generic ? LineMode::Generic : flags.tracing() ? LineMode::Trace : LineMode::Auto;
+        line(c,sample,stats,mode,jump,unresolved,switches ? &*switches : nullptr);
+    } else if (switches) switched_transient(*switches,sample,stats,jump,unresolved,flags.profile,
                                           mos.empty() ? nullptr : &mos);
     else transient(c,sample,stats,jump,unresolved,flags.profile,mos.empty() ? nullptr : &mos);
     auto results = meter.finish();
