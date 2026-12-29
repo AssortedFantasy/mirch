@@ -187,6 +187,19 @@ Cmotion y 0 c0=1p c1=2p t0=0 t1=.2u ic=1
         assert abs(row['final']['value']-.15) < 3e-7, (method,row)
         close(row['clock']['value'], 2e-7)
         close(row['motion']['value'], -1e-12)
+    # A clock in the algebraic part of an integral sensor leaves
+    # Q autonomous. The voltage rises quadratically from 0 to .05 V,
+    # then linearly from .05 to .15 V, giving 11 2/3 nV s.
+    sensor = """Vcm lo 0 pwl(0 400 .2u 401)
+Icharge lo x pwl(0 0 .1u 1m)
+Cstore x lo Q={1n*x}
+Bclock clk 0 V={1e6*(time+idt(v(x,lo)))}
+.tran to=.2u maxstep=5n maxsteps=2500 init=given rtol=1e-6 atol=1e-8
+.measure clock v(clk) at=.2u
+"""
+    for method in ('bdf', 'trap', 'sdirk2'):
+        row = run('-', 'tran.method='+method, stdin=sensor)['results']
+        assert abs(row['clock']['value']-(.2+.1*(.05/3+.1))) < 3e-7, (method,row)
     for bad in ['-x', 'x+time', 'x+v(a)', '1n', 'if(x>0,x,2*x)', 'x+sqrt(-1)']:
         run('-',stdin=f"V1 p 0 1\nC1 p 0 Q={{{bad}}}\n.op\n.measure out v(p)\n",error='E_STORAGE')
     run('-',stdin=high.replace('init=given','init=op'),error='E_IC')

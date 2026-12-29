@@ -37,8 +37,9 @@ void DifferentialCharge::group_storage(const System& accepted, const Circuit& c)
             if (d.kind == Kind::L) exclude(d.branch);
             else { exclude(d.pin[0]); exclude(d.pin[1]); }
         }
-        if (d.physics && ((d.physics->reads_time && d.physics_count) ||
-                          physics_model_props(*d.physics->model).has_time_varying_charge)) {
+        // A clock in F (including the input of an integrator) does
+        // not by itself move Q. Inspect the charge equation separately.
+        if (d.physics && physics_model_props(*d.physics->model).has_time_varying_charge) {
             resolve_physics_pins(d,pins);
             for (int i : pins) exclude(i);
         }
