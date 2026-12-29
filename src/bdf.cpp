@@ -804,6 +804,8 @@ class BDF {
     Vec operands, charge_correction;
 #ifdef MIRCH_OSDI
     vector<bool> cmg_contact;
+    struct Drop { int pin, inner, row; };
+    vector<Drop> cmg_drops;
 #endif
     // Account for the operands of a cancelling compact charge only
     // once Newton has settled. Keep the independent KCL cap unchanged.
@@ -970,6 +972,20 @@ class BDF {
                              d->kind==Kind::R ? d->value*dense[i] : f.h*voltage_rate[i];
                 rhs[i]=drive-(get(dense,p)-get(dense,n));
             }
+#ifdef MIRCH_OSDI
+            // CMG107 stores each contact voltage as a separate unknown.
+            // A rounded terminal subtraction can make KVL corrections
+            // alternate by an ulp even as h tends to zero. Across a
+            // small supply contact that contaminates the first current
+            // defect at a corner. Solve KVL on the same increments as Q.
+            // Include the accepted offset so errors cannot accumulate.
+            // Keep the original absolute residual test above.
+            for (auto [pin,inner,row] : cmg_drops) {
+                double offset = ((get(a.x,pin)-a.x[inner])-a.x[row]) +
+                    ((get(a.tail,pin)-a.tail[inner])-a.tail[row]);
+                rhs[row] = (get(dense,pin)-dense[inner])-dense[row]+offset;
+            }
+#endif
             // Keep the prescribed winding current in increments too.
             // Rounding the island sum first creates a spurious L*ulp(I)/h
             // common-mode drive across the compact body network.
@@ -1373,6 +1389,8 @@ public:
             if (d.model.level==107 && d.osdi_count==4) {
                 if (cmg_contact.empty()) cmg_contact.resize(c.nodes);
                 cmg_contact[d.osdi_start]=cmg_contact[d.osdi_start+1]=true;
+                for (int j : {0,1})
+                    cmg_drops.push_back({d.pin[2*j],d.osdi_start+j,d.osdi_start+2+j});
             }
 #endif
             compact |= d.model.level==54 || d.model.uses_osdi();
