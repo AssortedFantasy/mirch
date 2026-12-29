@@ -743,7 +743,7 @@ bool affine_channel(const Device& d, const Vec& x, const Vec& dx) {
 }
 
 #ifdef MIRCH_OSDI
-// CMG 107 off currents can change by a few zeptoamperes from one
+// CMG 107 and PSP off currents can change by a few zeptoamperes from one
 // evaluation to the next. A sub-pS stack then jitters by nanovolts even
 // with a solvable Jacobian. Never infer this from the worst residual:
 // the larger ddrop/sdrop residuals are local voltage constraints.
@@ -794,6 +794,21 @@ struct StackCheck {
                 break;
             case Kind::NMOS:
             case Kind::PMOS:
+                // PSP can expose the weak channel directly at D and S.
+                // Require every private voltage to have settled, including
+                // any series contacts. Bound all four terminal currents
+                // and every private row, not just the moving terminals.
+                if (d.model.psp()) {
+                    if (moving(d.pin[1]) || moving(d.pin[3])) return 0;
+                    for (int pin : d.pin) if (pin >= 0) intrinsic[pin] = true;
+                    for (int k=0; k<d.osdi_count; ++k) {
+                        int i = d.osdi_start+k;
+                        if (moving(i)) return 0;
+                        intrinsic[i] = true;
+                    }
+                    stack |= moving(d.pin[0]) || moving(d.pin[2]);
+                    break;
+                }
                 if (d.model.level != 107 || d.osdi_count != 4 ||
                     moving(d.pin[1]) || moving(d.pin[3])) return 0;
                 // Module::check_mos verifies di, si, ddrop, sdrop.

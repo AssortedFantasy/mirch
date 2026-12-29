@@ -11,6 +11,42 @@ For BSIM-CMG, try the [connected ASAP7 multiplier](MULTIPLIER.md).
 It checks every 4×4 input pair and compares timing and supply charge on
 a shared transition.
 
+## Does the ground reference change the answer?
+
+The [translation check](translated.py) takes fresh
+[all-corners projects](../../docs/pdk.md#run-one-design-at-several-corners).
+Use trusted OSDI modules for ASAP7 and SG13G2. The defaults for the
+two module paths are `ASAP7_OSDI` and `SG13G2_OSDI`.
+
+```sh
+out/mirch pdk init sky130 out/sky --all-corners --fetch
+python3 bench/pdk/translated.py out/sky --jobs 4 >out/sky.jsonl
+# Optional. Put all 14 unedited projects in one directory.
+python3 bench/pdk/translated.py --all-offsets --jobs 4 out/kits/* >out/translated.jsonl
+```
+
+Each circuit connects to global ground through exactly one ideal voltage
+source. Its current must vanish by KCL. Translating that reference should
+preserve every terminal difference and the supply charge. Compare a
+NAND with all four channels off initially, two transmission gates, a
+cross-coupled level shifter and a resistor-fed mirror. The checks include
+DC output and supply current, three output samples and integrated currents
+over a 1 ns transient. A 500 ps sample checks the direction of motion.
+A weak gate may still be far from its destination.
+
+At `0d0c0a0` 98 of 2,520 DC solves failed across 30 kit corners,
+−40/27/125 °C and references at 0, 1.8, 5, ±12 and ±48 V. A free node
+initially at system ground could put the entire bus voltage across a
+low-voltage device. Even the grounded SG13G2 stack could stall with
+[very small corrections](../../tests/dc/README.md#psp-with-external-stack-taps).
+After both fixes all 2,520 DC and 2,520 transient trials passed.
+The largest output difference from a grounded run was 11.1 pV at DC
+and 0.822 µV at the sampled transient times. For the 2,422 previously
+successful DC trials, Newton iterations fell from 566,016 to fewer
+than 80,000. These are solver work counts, excluding startup and
+library parsing. Translation invariance can hold for a wrong model and
+does not imply that a latch has only one equilibrium.
+
 ## Reproduce
 
 Use Python 3.10+, ngspice 47 with KLU, and Mirch built with BSIM4v5.

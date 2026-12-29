@@ -548,7 +548,7 @@ After two balanced iterations, the solver watches five or more consecutive
 full corrections within 1 µV. Every voltage still above its ordinary
 update limit must have changed correction sign. The final exceptions are
 limited to drain/source stacks and resistive connections in CMG 107
-networks with independent sources and capacitors. The projected change
+and PSP networks with independent sources and capacitors. The projected change
 due to these voltages must stay within 10 aA per intrinsic current row
 (sum of absolute Jacobian contributions) and per affected resistor.
 Gate, body, contact drop, source and branch updates retain their ordinary
@@ -590,6 +590,17 @@ ngspice 47 run with the same compact model also stayed above 0.57 V.
 At the typical corner Mirch reported a falling edge at 179.447 ps
 and ngspice at 179.448 ps. Agreement on these inputs cannot validate
 the model or establish a timing margin.
+
+### PSP with external stack taps
+
+The [reference shift experiment](../../bench/pdk/translated.py) also
+checks a four-input NAND at all five SG13G2 corners. With all four
+NMOS transistors off, the three taps can jitter by a few nanovolts.
+PSP exposes these drain and source nodes directly. Require its private
+coordinates to settle normally and apply the 10 aA check to every terminal
+and private row. At TT, −40 °C the top tap was 34.924402 mV. Moving its
+clamp by ±2 µV with the other taps fixed required about ∓14.6 aA.
+An extra dependent source reading the taps blocks this exception.
 
 ## A switch riding on a 48 V bus
 

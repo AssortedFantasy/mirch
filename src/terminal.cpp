@@ -219,7 +219,7 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
     out << "  /  " << s.method << "  /  " << engineering(elapsed,"s",3) << '\n';
     if (s.dc_shunts) out << s.dc_shunts << " temporary shunt attempts, final bias unshunted\n";
     if (s.dc_stack_update)
-        out << "Weak CMG stack bias, last Newton correction up to " << engineering(s.dc_stack_update,"V") << '\n';
+        out << "Weak MOS stack bias, last Newton correction up to " << engineering(s.dc_stack_update,"V") << '\n';
     if (s.dc_supply_steps)
         out << s.dc_supply_steps << " supply ramp attempts, "
             << s.dc_relaxations << " with temporary voltage damping\n";

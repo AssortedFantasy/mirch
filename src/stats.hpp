@@ -22,7 +22,7 @@ struct Stats {
     double bdf_scaled_residual = 0;
     Vec clamp_currents; // signed A from each prebiased node to ground at t=0
     vector<std::pair<string,double>> neutral_stack; // free node, V for zero initial net charge
-    double dc_stack_update = 0; // largest accepted CMG stack correction (V) above normal limits
+    double dc_stack_update = 0; // largest accepted MOS stack correction (V) above normal limits
     long long dc_supply_steps = 0, dc_relaxations = 0; // attempted fallback stages
 };
 

@@ -35,7 +35,7 @@ struct BiasSolution {
     const Circuit& circuit;
     Vec x, line_current, switch_resistance;
     DCNodes wide;
-    double stack_update = 0; // largest CMG bias exception, in volts
+    double stack_update = 0; // largest MOS stack bias exception, in volts
     vector<bool> thermal;
     // Generated BJT contact resistors, indexed by their private node.
     vector<const Device*> contact;

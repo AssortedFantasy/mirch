@@ -94,7 +94,7 @@ bool report_sweep(const Circuit& c, const DCSeries& series, const Stats& stats, 
             << "  /  " << stats.dc_shunts << " temporary shunt attempts"
             << "  /  " << warm << " warm starts\n";
         if (stats.dc_stack_update)
-            out << "Weak CMG stack bias, last Newton correction up to " << engineering(stats.dc_stack_update,"V") << '\n';
+            out << "Weak MOS stack bias, last Newton correction up to " << engineering(stats.dc_stack_update,"V") << '\n';
         out << d.name;
         if (outer) out << '\t' << outer->name;
         out << "\tseed\tmethod";
