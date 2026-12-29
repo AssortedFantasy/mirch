@@ -572,3 +572,27 @@ R1 y 0 1k
 .measure level v(y)
 """, error="E_CONVERGENCE")
 feedback(sys.argv[1], "--sweep" in sys.argv)
+
+
+# The same state equations must start at their explicit ICs and acquire
+# ±90 degrees of phase in AC. The input ramp integrates to 1/2 at 10 us.
+states = """Vi in 0 pwl(0 0 10u 1) ac 1
+Bsum z 0 v={idt(100k*v(in),2)+v(in)}
+Bdiff y 0 v={1u*ddt(v(in))}
+Bround q 0 v={ddt(idt(v(in)))}
+"""
+check(solve(states + ".op\n.measure ic v(z)\n.measure rate v(y)"), ic=2, rate=0)
+check(solve(states + """.ac freq=100k
+.measure zre v(z) real
+.measure zim v(z) imag
+.measure yim v(y) imag
+.measure qre v(q) real
+"""), zre=1, zim=-1/(2*math.pi), yim=math.pi*.2, qre=1)
+start = states + """.tran to=10u maxstep=100n rtol=1e-7 atol=1e-10
+.measure z v(z) at=10u
+.measure y v(y) at=5u
+.measure q v(q) at=5u
+"""
+check(solve(start), z=3.5, y=.1, q=.5)
+for expr in ("idt(1,v(p))", "idt(time,time)", "idt(1,0,1)", "ddt(1,0)"):
+    solve(probe % expr, error="E_BEHAVIOR")

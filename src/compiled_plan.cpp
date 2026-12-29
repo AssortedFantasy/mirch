@@ -1542,6 +1542,7 @@ void stamp_physics_device(const Device& d, double temp_c, const Vec& x, double t
         // Each V(a,b) occupies its own consecutive port pair. Take
         // differences before rounding. Preserve branch current inputs.
         else if (wide && &model != &thermal_case_model() && !model.ports[port].is_branch &&
+                 !model.ports[port].is_internal &&
                  pins[port] < int(wide->v.size()) &&
                  (port < 2 || data->behavior || continuous_switch(d)))
             v = port % 2 ? 0.0 : wide->drop(pins[port],pins[port+1]);

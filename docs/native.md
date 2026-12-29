@@ -239,6 +239,7 @@ A declared parameter named `pi` overrides the built-in constant.
 
 | Operation | Behavioral expression |
 |---|---|
+| Dynamic state | `idt(x)`, `idt(x, initial)`, `ddt(x)` |
 | Arithmetic | `+ - * /`, parentheses, `abs`, `min`, `max`, `sqrt`, `sqr` |
 | Real powers | `x^y`, `x**y`, `pow(x,y)` |
 | Magnitude and signed powers | `pwr(x,y)` gives `abs(x)^y`. `pwrs(x,y)` multiplies that by `sgn(x)`. |
@@ -247,6 +248,25 @@ A declared parameter named `pi` overrides the built-in constant.
 | Hyperbolic | `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` |
 | Magnitude | `hypot(x,y)` uses a zero slope at the origin |
 | Steps and ramps | `floor`, `ceil`, `sgn`, `u` (unit step, ½ at zero), `uramp(x)` = `max(x,0)` |
+
+Use `idt(x, initial)` to accumulate x over time in seconds. Bias and
+transient initialization set its output to `initial` (default zero).
+The initial expression may depend on parameters and temperature.
+`ddt(x)` starts at zero for a stationary prehistory. In AC, the dynamic
+gains are `1/(jω)` and `jω` at nonzero frequency. These equations are
+useful for feedback controllers and clocks.
+
+```text
+Bpi drive 0 V={.5*v(ref,out) + idt(100k*v(ref,out))}
+Bvco clk 0 V={sin(2*pi*idt(1Meg*(1 + v(tune)),.125))}
+Bmeter volts 0 V={1u*ddt(v(in))}
+```
+
+Each call has a separate state in the circuit equations, including calls
+inside a conditional arm. To gate integration use `idt(if(enable, x, 0))`.
+There is no implicit reset. Use a continuous input for differentiation.
+An ideal step would require an impulse. Set `maxstep` to resolve the
+fastest oscillation and check the answer with a smaller step.
 
 Power binds before a unary sign and chains to the left. Thus `-2^2`
 gives −4 and `2^3^2` gives 64. Parenthesize `2^(3^2)` for 512.

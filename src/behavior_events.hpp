@@ -22,11 +22,21 @@ struct BehaviorLaw {
         // floor value in slot+1. Thresholds only need one sign bit.
         int state() const { return surface == Surface::Bin ? slot+1 : slot; }
     };
+    // One private MNA coordinate per call. Coordinates follow all
+    // external controls, before the voltage-source branch if present.
+    struct State {
+        ExprId input, initial;
+        bool differentiate;
+    };
     PhysicsGraph graph;
     vector<Boundary> boundaries;
     ExprId root;
     int branch;
     bool dynamic_condition = false; // Includes truth tests without a comparison.
+
+    vector<State> states;
+    int first_state = -1;
+    bool initializing = false;
 
     void operator()(PhysicsBuilder&) const;
     bool piecewise_constant() const;

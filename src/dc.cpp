@@ -256,7 +256,7 @@ struct Problem {
             // it now, then impose its derivative on the slope unknowns.
             // Pure voltage-source loops still need the original rank test.
             for (auto d : physics_devs) {
-                if (!d->physics->behavior || d->branch < 0 || !d->physics->current_inputs.empty()) continue;
+                if (!d->physics->behavior || d->physics_count || d->branch < 0 || !d->physics->current_inputs.empty()) continue;
                 const auto& pins = d->physics->resolved_pins;
                 if (sources[pins[0]+1].root == sources[pins[1]+1].root) continue;
                 bool fixed = true;
@@ -532,6 +532,8 @@ void check_ground(const Circuit& c, bool given, const vector<Device>& storage = 
 #endif
         } else if (d.kind == Kind::Physics && d.physics && d.physics->model) {
             const auto& m = *d.physics->model;
+            if (d.physics->behavior)
+                for (int i = 0; i < d.physics_count; ++i) connect(d.physics_start+i,-1);
             if (int sink = thermal_sink_pin(d); sink >= 0) {
                 // Heat can leave through Rth, but charge cannot.
                 if (m.id != "thermal_case") connect(d.pin[0], d.pin[1]);
@@ -1821,10 +1823,37 @@ bool loaded_stack(const Problem& p, Vec& x, Stats& stats) {
     return true;
 }
 
+// DC uses the prescribed initial value of an integrator and zero
+// derivative of a stationary input. Use a separate compiled equation so
+// the transient and AC plans always see the actual storage derivatives.
+std::unique_ptr<Circuit> behavior_bias(const Circuit& c) {
+    std::unique_ptr<Circuit> bias;
+    for (size_t i = 0; i < c.devices.size(); ++i) {
+        const auto& d = c.devices[i];
+        if (!d.physics_count || !d.physics || !d.physics->behavior) continue;
+        auto law = d.physics->model->build.target<BehaviorLaw>();
+        if (!law || law->states.empty() || law->initializing) continue;
+        if (!bias) bias = std::make_unique<Circuit>(c);
+        auto model = std::make_shared<PhysicsModel>(*d.physics->model);
+        model->id = "initial " + model->id;
+        model->build.target<BehaviorLaw>()->initializing = true;
+        auto& data = bias->devices[i].physics;
+        data = std::make_shared<PhysicsDeviceData>(*data);
+        data->behavior = model;
+        data->model = model.get();
+    }
+    return bias;
+}
+
 Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = nullptr,
           DCNodes* refined = nullptr, const Vec* rates = nullptr, bool measured = false,
           DCWorkspace* workspace = nullptr, bool startup = false,
           const EventCharge* arrival = nullptr) {
+    if (auto bias = behavior_bias(c)) {
+        if (arrival)
+            throw Error("E_IC","An instantaneous state projection cannot reinitialize idt or ddt.");
+        return solve(*bias,stats,given,tangent,refined,rates,measured,workspace,startup,arrival);
+    }
     Problem p(c, given, rates, arrival);
     p.workspace = workspace;
     const Vec* previous = workspace && !workspace->previous.empty() ? &workspace->previous : nullptr;
@@ -1981,6 +2010,7 @@ Vec op_refined(const Circuit& c, Stats& stats, DCNodes& wide) {
 }
 
 Vec transient_bias(const Circuit& c, Stats& stats) {
+    if (auto bias = behavior_bias(c)) return transient_bias(*bias,stats);
     DCNodes wide;
     Vec x = solve(c,stats,false,nullptr,&wide,nullptr,false,nullptr,true);
     if (wide.v.empty()) return x;

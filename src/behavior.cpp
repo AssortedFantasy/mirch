@@ -2,6 +2,7 @@
 #include "behavior_events.hpp"
 
 #include <numbers>
+#include <numeric>
 
 namespace mirch::input {
 
@@ -27,6 +28,10 @@ struct Expression {
     int clock_origin = -1;
     PhysicsGraph graph;
     vector<BehaviorLaw::Boundary> boundaries;
+    vector<BehaviorLaw::State> states;
+    // Later operands can still add controls. Give each state a virtual
+    // port above the graph-size limit until all pin pairs are known.
+    static constexpr int state_base = 16384;
     void knot(Expr x, Expr y) {
         if (graph.node(x.id()).stage >= Stage::Time || graph.node(y.id()).stage >= Stage::Time)
             boundaries.push_back({x.id(),y.id()});
@@ -233,6 +238,21 @@ struct Expression {
         if (name == "v") return control();
         if (name == "i") return current();
         Expr a = expression(depth);
+        if (name == "idt" || name == "ddt") {
+            bool derivative = name == "ddt";
+            Expr initial = graph.constant(0.);
+            if (in.eat(',')) {
+                if (derivative) fail("ddt expects a single argument", "E_BEHAVIOR");
+                initial = expression(depth);
+                if (graph.node(initial.id()).stage >= Stage::Time)
+                    fail("idt initial value must be independent of time and circuit state", "E_BEHAVIOR");
+                if (in.eat(',')) fail("idt reset is unsupported", "E_BEHAVIOR");
+            }
+            if (states.size() >= 32) fail("more than 32 behavioral states", "E_RANGE");
+            int slot = int(states.size());
+            states.push_back({a.id(),initial.id(),derivative});
+            return graph.var(state_base + slot);
+        }
         if (name == "abs") {
             knot(a,graph.constant(0.));
             return ir_abs(a);
@@ -385,7 +405,7 @@ struct Expression {
             const auto& b = graph.node(op.b);
             if (a.op != IrOp::Var || b.op != IrOp::Var || (a.index ^ b.index) != 1) return 0;
             int i = a.index & ~1;
-            if (pins[i+1] != "0") return 0;
+            if (i >= int(pins.size()) || pins[i+1] != "0") return 0;
             return i == a.index ? i : -i;
         };
         int i = potential(x), j = subtract ? -potential(y) : potential(y);
@@ -487,6 +507,32 @@ struct Expression {
         }
     }
 
+    ExprId bind_states(ExprId result) {
+        if (states.empty()) return result;
+        PhysicsGraph::Specialization spec;
+        spec.hoist_recip = false;
+        spec.var_remap.resize(state_base + states.size());
+        std::iota(spec.var_remap.begin(),spec.var_remap.end(),0);
+        for (size_t i = 0; i < states.size(); ++i) {
+            spec.var_remap[state_base+i] = int(law.ports.size());
+            law.ports.push_back({"state" + std::to_string(i),true});
+        }
+        vector<ExprId> indices(graph.size());
+        std::iota(indices.begin(),indices.end(),0);
+        PhysicsGraph dst;
+        auto map = graph.specialize_into(dst,spec,indices);
+        graph = std::move(dst);
+        for (auto& s : states) {
+            s.input = map[s.input];
+            s.initial = map[s.initial];
+        }
+        for (auto& g : boundaries) {
+            g.positive = map[g.positive];
+            g.negative = map[g.negative];
+        }
+        return map[result];
+    }
+
     Behavior read(char tag, BehaviorMap* bindings) {
         syntax_only = !bindings;
         pins.push_back(node(in.name()));
@@ -518,11 +564,13 @@ struct Expression {
         // Which reference ports resolve to ground can vary by instance.
         // Include the derived port map in the kernel identity.
         law.id += derived_ports;
-        int branch = voltage ? int(pins.size()) : -1;
+        ExprId root = bind_states(result.id());
+        int branch = voltage ? int(law.ports.size()) : -1;
         if (voltage) law.ports.push_back({"branch",false,true});
         factors();
         bool guarded = !boundaries.empty();
-        law.build = BehaviorLaw{std::move(graph),std::move(boundaries),result.id(),branch,dynamic_condition};
+        law.build = BehaviorLaw{std::move(graph),std::move(boundaries),root,branch,dynamic_condition,
+                                std::move(states),int(pins.size())};
         auto data = std::make_shared<PhysicsDeviceData>();
         // Each instantiated subcircuit needs its own pins and values.
         // Only the equation survives in the graph, so keep one copy

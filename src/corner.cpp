@@ -414,7 +414,7 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
         case Kind::I: i |= d.source.wave != Wave::DC; break;
         case Kind::Physics:
             if (behavioral_voltage(d)) {
-                if (stage_adjoint || !d.physics->current_inputs.empty()) return;
+                if (stage_adjoint || d.physics_count || !d.physics->current_inputs.empty()) return;
                 // A continuous knot can still jump in slope. Only a
                 // latched comparison has an explicit departing solve.
                 for (auto g : d.physics->model->build.target<BehaviorLaw>()->boundaries)

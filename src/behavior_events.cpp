@@ -11,7 +11,24 @@ void BehaviorLaw::operator()(PhysicsBuilder& b) const {
     auto& dst = *b.var(0).graph();
     PhysicsGraph::Specialization spec;
     spec.hoist_recip = false;
-    Expr output(&dst,graph.specialize_into(dst,spec,{root})[0]);
+    vector<ExprId> roots{root};
+    for (const auto& s : states) roots.push_back(initializing ? s.initial : s.input);
+    auto values = graph.specialize_into(dst,spec,roots);
+    Expr output(&dst,values[0]);
+    for (size_t i = 0; i < states.size(); ++i) {
+        int row = first_state + int(i);
+        Expr z = b.var(row), u(&dst,values[i+1]);
+        // F(z,x) + dQ(z,x)/dt = 0. The integrator owns the history,
+        // step retries and error control, including in feedback loops.
+        if (initializing) b.add_F(row,z-u);
+        else if (states[i].differentiate) {
+            b.add_F(row,z);
+            b.add_Q(row,-u);
+        } else {
+            b.add_F(row,-u);
+            b.add_Q(row,z);
+        }
+    }
     if (branch < 0) {
         b.add_branch_F(0,1,output);
     } else {
