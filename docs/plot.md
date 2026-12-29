@@ -133,3 +133,18 @@ the discarded partial windows. The limit is 4,096 windows per trace.
   classify the transmitted bits and compare the weakest high with the
   strongest low as in [the channel study](../bench/line/backplane.py).
   A short pattern cannot establish a bit error rate.
+
+## Check the viewer
+
+`python3 tools/test.py plot` checks the CLI, recovered sample arrays,
+analytical responses and rejected inputs. For the optional raster and
+interaction checks, use Playwright for Python with headless Chromium.
+
+```sh
+python3 tests/plot/browser.py out/mirch
+```
+
+Pass `--chromium PATH` for a local browser. This test folds a deliberately
+undersampled waveform and verifies that the missing segments stay blank.
+It also checks the rendered pixels of opposite, adjacent pulses in a
+million-sample trace and selects each peak independently.
