@@ -59,7 +59,11 @@ order to two.
   connected to ground through independent voltage sources already has a
   prescribed voltage. Its KCL sets the supply current, so a small current
   residual there cannot perturb the control voltage. Current controls
-  on F and H branches retain their own test.
+  on F and H branches retain their own test. If a finite contact ties
+  the controller to a prescribed rail, test the actual voltage motion
+  through R times the branch current increment, and check that current
+  independently. The [two-pole case](check.py) checks a 400 V bus with
+  a local transconductor, 100 fF to ground and feeds from 1 mΩ to 1 Ω.
 - Delayed lines, latched switches, local races, specialized solver flags and
   transient sensitivities cannot select BDF. The usual device probe and
   initialization restrictions apply. No automatic method substitution.

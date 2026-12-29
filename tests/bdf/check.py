@@ -203,6 +203,64 @@ for sign, control in ((1, "out ref"), (-1, "ref out")):
     check(row, "final", 1e-6*resistance + residual, 1e-7)
     check(row, "source", -1e-13*residual, 1e-20)
 
+# Give the local return a finite feed resistance. With x the AC part
+# of v(out,ref), x/Vbus = -s R Cstray / ((1+s*slow)*(1+s*fast)).
+# Current through the feed is -(1/R + s Cfilter)*x.
+for method, feed in (("trap", .001), ("bdf", 1.), ("sdirk2", .01)):
+    deck = island.replace("Vsense bus ref 0", f"Rfeed bus ref {feed}").replace(
+        "i(Vsense) integral", "i(Rfeed) at=25n")
+    deck += """Gtap out ref out ref 10u
+.measure feed v(bus,ref) at=25n
+.measure tap v(out,ref) at=25n
+"""
+    row = run(deck, "tran.method="+method, method=method)
+    resistance = 1/(1e-3+1e-5)
+    tau, stray = 1e-9*resistance, 1e-13
+    total, product = tau+(feed+resistance)*stray, tau*feed*stray
+    slow = (total+math.sqrt(total*total-4*product))/2
+    fast = product/slow
+
+    def response(t):
+        voltage = current = 0
+        for edge, sign in ((20e-9, 1), (30e-9, -1), (2.03e-6, -1), (2.04e-6, 1)):
+            if edge >= t:
+                continue
+            a, b = math.expm1((edge-t)/slow), math.expm1((edge-t)/fast)
+            step = (fast*b-slow*a)/(slow-fast)
+            slope = (a-b)/(slow-fast)
+            drive = sign*stray*400/10e-9
+            voltage -= resistance*drive*step
+            current += drive*(step+tau*slope)
+        return voltage, current
+
+    tap, current = response(25e-9)
+    final, tail = response(4e-6)
+    check(row, "tap", 1e-6*resistance+tap, 1e-6)
+    check(row, "meter", current, 1e-10)
+    check(row, "feed", feed*current, feed*1e-10)
+    check(row, "source", -stray*(final-feed*tail), 1e-20)
+
+# Neither a reverse-biased diode nor an off level-1 transistor should
+# bury the contact current in a difference of two rounded voltages.
+for companion in ("Doff base d rev\n.model rev d(is=1e-30)",
+                  "Moff d base base base n w=1u l=1u\n.model n nmos (level=1 vto=.3 kp=1m)"):
+    for method in ("bdf", "trap"):
+        row = run(f"""Voff base 0 400
+Vbat v base pwl(0 0 1n 1 4n 1)
+Rwire v d 10u
+Cload d base 1p
+{companion}
+.tran to=2n method={method} maxsteps=5000
+.measure rise i(Rwire) at=.5n
+.measure drop v(v,d) at=.5n
+.measure quiet i(Rwire) at=2n
+""", method=method)
+        # By mid-ramp the 10 as RC transient has died away.
+        ramp_current = 1e-12 * (1/1e-9)
+        check(row, "rise", ramp_current, 1e-12)
+        check(row, "drop", 10e-6*ramp_current, 1e-17)
+        check(row, "quiet", 0, 1e-12)
+
 # A 100 nH winding carrying +/-1 mA/ns imposes +/-100 mV, even
 # though the current and flux are continuous. The tangent of v^2 at
 # zero misses the whole 10 mV response, and at reversal predicts the

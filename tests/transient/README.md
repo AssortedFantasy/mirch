@@ -58,19 +58,25 @@ done
 ## Micro-ohm links between capacitive nodes
 
 On a 1 V rail a single binary64 spacing across 1 µΩ is 222 pA. On
-a quiet plateau the charging current can be smaller. For a DC-started
-linear RLC transient with fixed storage, Mirch can solve the current
-directly when both free endpoints have capacitance to ground. A loop
-of strong contacts or ideal DC constraints needs an independent loop
-balance and stays on the original nodal path. A one-volt
-spacing divided by R above one quarter of the absolute KCL limit selects
-this representation. The resistor retains its value. Both stages impose
-`ΔVp − ΔVn = R ΔI` and the solver checks the absolute voltage constraint
-alongside endpoint KCL. The extra branch appears in full traces. Read
-`i(Rwire)` or `v(p,n)` directly for this contact, since subtracting two
-rounded trace columns can still give zero. This path applies to ordinary
-and `--generic` sampled transients. Stage-charge and sensitivity runs
-keep their original branch layout.
+a quiet plateau the charging current can be smaller. For a DC start
+with fixed storage, Mirch can solve a short resistor's current directly
+between two capacitive nodes or from a supply to a capacitive node.
+A floating voltage source fixes only a difference. Its terminals can
+still carry displacement current. A loop of strong contacts or ideal DC
+constraints needs an independent loop balance and stays on the nodal path.
+
+Estimate the current scale from eight times machine epsilon times
+the largest independent voltage drive (at least 1 V), divided by R.
+For differential transconductors, use the regenerative test's 64-epsilon
+roundoff estimate on each of two high-side terminals. Compare with the
+absolute current tolerance. This is a representation heuristic. It
+cannot predict the peak of an active circuit. The resistor retains
+its value. Both stages impose `ΔVp − ΔVn = R ΔI` and the solver checks
+the absolute voltage constraint alongside endpoint KCL. The extra branch
+appears in full traces. Read `i(Rwire)` or `v(p,n)` directly for this
+contact, since subtracting two rounded trace columns can still give zero.
+This path applies to ordinary and `--generic` sampled transients.
+Stage-charge and sensitivity runs keep their original branch layout.
 
 The [two-capacitor test](check.py) checks both orientations against the
 two real poles. At revision `e989348` the 1 µΩ case failed KCL near

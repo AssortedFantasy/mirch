@@ -61,22 +61,49 @@ bool center_voltages(const Circuit& input, std::unique_ptr<Circuit>& work) {
     return true;
 }
 
+// Screen cancellation in volts. Do not count PWL times, frequencies
+// or phases as voltage magnitudes.
+double supply_scale(const Device& d) {
+    const auto& a=d.source.args;
+    switch (d.source.wave) {
+    case Wave::Pulse: return std::max(std::abs(a[0]),std::abs(a[1]));
+    case Wave::Sin: case Wave::Tone: return std::abs(a[0])+std::abs(a[1]);
+    case Wave::Mix: return std::abs(a[0]);
+    case Wave::PWL: {
+        double peak = 0;
+        for (size_t i=1; i<a.size(); i+=2) peak = std::max(peak,std::abs(a[i]));
+        return peak;
+    }
+    default: return std::abs(d.value);
+    }
+}
+
 // A short link can carry a well-defined charging or leakage current
 // even as its node potentials round to the same number. Keep that
 // current as an independent MNA unknown. Never merge nodes or change R.
-// Screen a one-volt common-mode ULP against the absolute KCL budget.
-// Also keep milliohm compact supply feeds for low standby currents.
+// Screen a common-mode ULP against the absolute KCL budget. Use the
+// largest independent supply with a 1 V floor, a heuristic for floating
+// nodes. Also keep milliohm compact feeds for low standby currents.
 std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
     if (c.opt.given || c.prebias) return {};
-    bool compact = std::any_of(c.devices.begin(), c.devices.end(), [](const Device& d) {
-        return (d.kind == Kind::NMOS || d.kind == Kind::PMOS) &&
-               (d.model.level == 54 || d.model.uses_osdi());
-    });
+    bool compact = false, controlled = false;
+    double scale = 1;
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::V) scale = std::max(scale,supply_scale(d));
+        if (d.kind == Kind::G && d.value && d.pin[0] != d.pin[1] &&
+            d.pin[2] >= 0 && d.pin[3] >= 0 && d.pin[2] != d.pin[3]) controlled = true;
+        compact |= (d.kind == Kind::NMOS || d.kind == Kind::PMOS) &&
+                   (d.model.level == 54 || d.model.uses_osdi());
+    }
+    // For differential transconductors, a weak return can enter the
+    // regenerative guard. Compare its 64-epsilon row scale, with both
+    // terminals at the supply, against the absolute current tolerance.
+    double roundoff = (controlled ? 128 : 8)*std::numeric_limits<double>::epsilon()*scale;
     auto candidate = [&](const Device& d) {
         return d.kind == Kind::R && d.pin[0] >= 0 && d.pin[1] >= 0 &&
             d.pin[0] != d.pin[1] && d.branch < 0 &&
             ((compact && d.value <= 1e-3) ||
-             std::numeric_limits<double>::epsilon() / d.value > 0.125e-3 * c.opt.atol);
+             roundoff / d.value > 1e-3 * c.opt.atol);
     };
     if (std::none_of(c.devices.begin(), c.devices.end(), candidate)) return {};
     vector<bool> storage(compact ? 0 : c.nodes);
@@ -87,9 +114,9 @@ std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
         case Kind::V:
             fixed.join(d.pin[0]+1,d.pin[1]+1);
             break;
-        case Kind::I: case Kind::R: case Kind::K: break;
+        case Kind::I: case Kind::R: case Kind::K: case Kind::G: case Kind::D: break;
         case Kind::NMOS: case Kind::PMOS:
-            if (!compact) return {};
+            if (!compact && d.model.level != 1) return {};
             break;
         case Kind::C: case Kind::L:
             if (d.source.wave != Wave::DC) return {};
@@ -99,18 +126,16 @@ std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
         default: return {};
         }
     }
-    // Passive links can carry displacement current into either end
-    // of a capacitor. Exclude its voltage-constrained terminals.
-    if (!compact) for (const auto& d : c.devices) if (d.kind == Kind::V)
-        for (int p : {d.pin[0],d.pin[1]}) if (p >= 0) storage[p] = false;
-    // Retain supply-to-storage currents as well as those between
-    // free storage nodes. A compact supply feed can carry gate
-    // leakage without any explicit capacitors.
+    // Floating voltage constraints set a difference, not the absolute
+    // potential. A terminal on a local supply can still take displacement
+    // current. Exclude only terminals prescribed relative to ground.
     auto lift = [&](const Device& d) {
         int a = d.pin[0], b = d.pin[1];
-        bool supply = (fixed.find(a+1) == 0) != (fixed.find(b+1) == 0);
-        if (compact) return supply;
-        return supply ? storage[a] || storage[b] : storage[a] && storage[b];
+        bool fixed_a = fixed.find(a+1) == 0, fixed_b = fixed.find(b+1) == 0;
+        if (compact) return fixed_a != fixed_b;
+        if (fixed_a && fixed_b) return false;
+        if (fixed_a || fixed_b) return bool(storage[fixed_a ? b : a]);
+        return storage[a] && storage[b];
     };
     // A loop needs an independent voltage balance around the loop.
     // Two links in parallel, for example, can share the correct total

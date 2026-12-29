@@ -428,6 +428,7 @@ class BDF {
     bool project_sine = false, nonlinear_sensor = false;
     Vec prescribed_rate;
     vector<bool> sensors;
+    vector<const Device*> return_controls;
     vector<int> constraints;
     bool nonlinear = false;
     DevicePlan plan;
@@ -1104,6 +1105,19 @@ class BDF {
             if (noise>relative*swing) roundoff_error=std::max(roundoff_error,guard);
             worst=std::max(worst,guard);
         }
+        for (auto d : return_controls) {
+            // An explicit contact tied to a prescribed rail sets its free
+            // terminal through V−Vrail=±R*I. Test motion across the contact
+            // and its current independently of the nodal charge rate.
+            int i=d->branch;
+            double resistance=d->value;
+            double change=resistance*((x[i]-a[i])+(tail[i]-past[0].tail[i]));
+            double limit=64*eps*std::abs(resistance*x[i])+
+                         .02*c.opt.rtol*c.opt.atol+c.opt.rtol*std::abs(change);
+            worst=std::max(worst,predict*std::abs(resistance*prediction[i])/limit);
+            double current=1e-3*c.opt.atol+c.opt.rtol*std::max(std::abs(a[i]),std::abs(x[i]));
+            worst=std::max(worst,std::abs(prediction[i])/current);
+        }
         if (controlled) {
             // A tangent can misinterpret the curvature of a clamping
             // diode as error even with nearly constant net KCL current.
@@ -1376,6 +1390,14 @@ public:
                 ideal.join(d.pin[0]+1,d.pin[1]+1);
             for (int i=0; i<c.nodes; ++i)
                 if (sensors[i] && ideal.find(i+1)==0) sensors[i]=false;
+            for (auto d : voltage) if (d->kind==Kind::R) {
+                int p=d->pin[0], n=d->pin[1];
+                if (ideal.find(p+1)==0) std::swap(p,n);
+                if (p>=0 && sensors[p] && ideal.find(n+1)==0) {
+                    return_controls.push_back(d);
+                    sensors[p]=false;
+                }
+            }
             controlled=std::any_of(sensors.begin(),sensors.end(),[](bool b){return b;});
         }
         feedback();
