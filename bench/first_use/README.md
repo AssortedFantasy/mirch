@@ -163,3 +163,50 @@ zero between them. The [twin-T experiment and proof](notch.md) derive an
 interval test from the endpoint signal and adjoint capacitor voltages.
 It catches a divergent input-referred band integral hidden behind phase
 steps of just 13.17°.
+
+## The return wire moves
+
+Run `python3 bench/first_use/returns.py --show` after building Mirch.
+These are synthetic designs with closed-form predictions. All 47 cases use
+the batch interface with snapshot reuse. The transient runs use automatic
+selection, explicit BDF and explicit trapezoidal integration.
+
+* A 650 mV ground bounce produces a scope edge at 1.076923 ns. The
+  receiver sees its first edge at 3.123447 ns. The script checks both
+  crossings against the ramp and RC response.
+* A 1 mV sensor rides a 400 V switching node. A 1 kΩ and 1 nF filter
+  returns to that node, while the layout adds stray capacitance to
+  ground. Peak disturbance stays below 200 mV for 0.1 and 0.4 pF, and
+  exceeds it for 0.6 and 1 pF. The script checks both ramps and the
+  recovery at two tolerances. It also compares complex voltage and
+  current with the circuit equations from 1 kHz to 1 GHz.
+* After one complete bus pulse the signed charge through the bus supply
+  must equal `-Cstray × (Vout(final) - Vout(initial))`. At 0.1 pF the
+  two large pulses leave just −0.48554 fC. On `0d0c0a0`, trap returned
+  **+2.04109 fC** and BDF returned −0.65949 fC. On `b793e7a` both
+  agreed with the closed form within 10 ppm at default tolerances.
+  This identity requires no additional conductive path to ground.
+
+Here is the independent ngspice replay for that last case.
+
+```sh
+out/references/bin/ngspice-47 -n -b <<'EOF_SPICE'
+Isolation injection
+Vbus ref 0 pulse(0 400 20n 10n 10n 2u 5u)
+Vsignal in ref 1m
+Rfilter in out 1k
+Cfilter out ref 1n
+Cstray out 0 0.1p
+.option method=gear reltol=1e-7
+.tran 250p 4u
+.meas tran terminal find v(out) at=4u
+.meas tran net integ i(Vbus)
+.end
+EOF_SPICE
+```
+
+ngspice 47 gave 5.85540 mV at 4 µs, consistent with the prediction.
+Its current integral gave −0.746395 fC, compared with −0.741300 fC
+at a 1 ns print step. Integrating a sampled waveform across sharp corners
+can lose the small difference between two large pulses. Charge conservation
+provides a separate check even when the terminal voltages agree.
