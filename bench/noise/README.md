@@ -344,10 +344,15 @@ For a passive isothermal network, the
 [Nyquist relation](https://rftoolbox.dtu.dk/book/Ch4.pdf#page=6) gives
 output voltage PSD `4 k T Re Z`, where Z is the impedance seen across
 the observation with the independent sources zeroed. The
-[contour solver](../../src/noise_contour.cpp) requires every node to reach
-ground through resistors and shorted voltage sources. This sufficient
-condition rules out undamped poles on the integration path. A lossless LC
-pole could otherwise contribute a contour residue with no resistor source.
+[contour solver](../../src/noise_contour.cpp) must rule out undamped modes.
+A lossless LC pole could contribute a residue with no resistor source.
+In such a mode every resistor must have zero voltage and zero current.
+Merge ideal voltage sources into supernodes. At a known potential, if all
+but one attached reactive branch have zero voltage, Kirchhoff's current
+law forces the last one to have zero voltage at any nonzero frequency.
+Propagate these equalities from ground. Reaching all nodes suffices to
+rule out such modes, even across inductors. Failure to prove this leaves
+the sampled estimate in place.
 
 In complex frequency z measured in Hz, use the impedance at `s = 2πz`.
 Cauchy's theorem gives
@@ -369,8 +374,12 @@ reported tank samples used 621 extra contour points.
 For current drive at the probe port, input noise uses `4 k T Re(1/Z)`.
 A single resistor R feeding this port from a grounded ideal voltage source
 adds a factor R². If all storage shunts the port, the real part of 1/Z is
-constant and the report uses `constant_port_loss`. Otherwise the same
-contour handles this reciprocal admittance.
+constant and the report uses `constant_port_loss`. Otherwise the reciprocal
+admittance needs a second damping check with the probe shorted. Failure
+here warns of a possible signal zero. A single source resistance can
+also give constant referred noise far from the port. Check that both
+signal and noise enter through that same resistance, then use the
+current law again to rule out a transfer zero at the probe.
 
 Check `output_integration` and `input_integration` separately.
 `passive_contour` uses numerical convergence tests. `trapezoidal_psd_hz`
@@ -386,6 +395,33 @@ signal nulls between sampled frequencies. For other sampled input integrals
 a gain phase change beyond 90° warns of a possible null. These screens
 can be conservative and the phase test can miss a double zero. Invalid
 requests, model errors and failed solves exit 3 with a diagnostic.
+
+## Series resonance and ambient temperature
+
+A 1 Ω driver, 47 nH bond wire and 2 pF load put a 519 MHz resonance
+between samples on an 11-point grid from 1 MHz to 10 GHz. At 27 °C
+the full-band variance is kT/C. The finite-band result is 45.52 µV RMS,
+compared with 7.71 µV from trapezoids. See
+[the regression](../../tests/noise/check.py) for both the load voltage
+and the transfer zero across the series LC pair.
+
+```sh
+python3 bench/noise/series.py --mirch out/mirch --jobs 4 \
+    --ngspice "$(command -v ngspice)" > out/series.jsonl
+```
+
+The optional [campaign](series.py) integrates the squared transfer
+analytically over each finite band. It varies frequency (1 kHz to 2.4 GHz),
+Q (1 to 1000), temperature (−40 to 125 °C), drive, orientation and sample
+count. Add `--baseline path/to/older/mirch` to preserve earlier results.
+On x86-64 with GCC 14, revision `0d0c0a0` rejected 288 of 432 cases at
+non-default temperatures. Of the 60 complete results, 24 missed the
+output RMS by over 10%. Another 84 returned partial results. With both
+fixes, all 432 input and output RMS values agreed within 10⁻¹² relative.
+The 64,944 ngspice 47 spectral samples agreed within 2 × 10⁻⁷ relative,
+yet 252 of its integrated output values missed by over 10%. The choice
+of deliberately sparse grids matters. These totals do not compare
+well-resolved adaptive or dense integrations.
 
 ## Reproduce the comparison
 

@@ -89,6 +89,35 @@ def check_resonance():
     assert raw["input_integration"] == "possible_gain_null"
 
 
+def check_series():
+    # 519 MHz bond-wire resonance between samples. A lossless L separates
+    # the observed node from the only dissipative element in the filter.
+    deck = """Vin in 0 0 ac 1
+Rloss in n 1
+Lbond n o 47n
+Cload o 0 2p
+.ac freq=1Meg
+.measure load v(o) mag
+"""
+    args = ("--input", "Vin", "--band", "1Meg", "10G", 11, "-")
+    trace = run(*args, deck=deck)["results"]["load"]
+    assert trace["output_integration"] == "passive_contour"
+    assert trace["input_integration"] == "constant_port_loss"
+    # The full band holds kT/C. Here the two omitted tails hold <1.1e-5
+    # of the variance. bench/noise/series.py gives the finite-band integral.
+    close(trace["output_rms"]**2, K*T/2e-12, 1.1e-5)
+    close(trace["input_rms"]**2, 4*K*T*(1e10-1e6))
+    sampled = run(*args, "--sampled", deck=deck)["results"]["load"]
+    assert sampled["output_rms"] < trace["output_rms"]/5
+
+    # Across the *series pair*, the voltage vanishes at resonance. A
+    # reciprocal contour through this hidden pole would invent input noise.
+    null = run(*args, deck=deck.replace("v(o)", "v(n)"), code=1)["results"]["load"]
+    assert null["output_integration"] == "passive_contour"
+    assert null["input_integration"] == "possible_gain_null"
+    assert null["input_rms"] is None
+
+
 def check_frontend():
     args = ("--input", "drive", ROOT / "examples/filter.mi", "--experiment", "bandwidth")
     # The design asks for both magnitude and phase. Do not silently drop phase.
@@ -563,6 +592,7 @@ def test():
     low = math.tau*.1
     close(wide["output_rms"], math.sqrt(4*K*T*1000*(math.pi/2-math.atan(low))/low))
     check_resonance()
+    check_series()
     check_noiseless()
 
     tia = run("--input", "Iphoto", "--inject-current-noise", "Iphoto", "2p",

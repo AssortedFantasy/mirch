@@ -1,5 +1,6 @@
 #include "noise_contour.hpp"
 #include "error.hpp"
+#include "node_groups.hpp"
 #include "ac_ports.hpp"
 
 #include <algorithm>
@@ -11,37 +12,115 @@ namespace mirch {
 namespace {
 using Complex = std::complex<long double>;
 
-// Short ideal voltage sources and require strict resistive grounding.
-// Otherwise a lossless mode can put a pole right on the imaginary axis.
-// Its contour residue would count a fluctuation absent from resistor noise.
-bool damped(const Circuit& c) {
-    vector<vector<int>> link(c.nodes+1);
+// A lossless mode has zero voltage across every resistor. Independent
+// voltage sources are shorts, but unlike the resistors they can carry
+// current. Merge only actual shorts into KCL supernodes. On the nonzero
+// imaginary axis a lone remaining C or L at a supernode must carry zero
+// current and hence have zero voltage. Repeating this implication can
+// prove damping even when an inductor breaks the resistive path to ground.
+//
+// For Z, use an open observation. For 1/Z, short that port as well.
+// In the signal-null test, assume only equal probe voltages (no short)
+// and withhold KCL at the two ends of the unknown driving current.
+bool equal_potentials(const Circuit& c, const Query* probe=nullptr,
+                      const Device* drive=nullptr) {
+    NodeGroups wires(c.nodes+1);
     for (const auto& d:c.devices) {
         switch (d.kind) {
         case Kind::R:
-            // Contour integration uses all dissipated power. With a
-            // noiseless resistor, retain the source-by-source spectrum.
-            if (d.model.noiseless) return false;
-            [[fallthrough]];
-        case Kind::V: {
-            int p=d.pin[0]+1, n=d.pin[1]+1;
-            link[p].push_back(n);
-            link[n].push_back(p);
+            if (d.model.noiseless || !(d.value>0)) return false;
             break;
-        }
-        case Kind::C: case Kind::L: case Kind::I: break;
+        case Kind::V: wires.join(d.pin[0]+1,d.pin[1]+1); break;
+        case Kind::C: case Kind::L:
+            if (!(d.value>0)) return false;
+            break;
+        case Kind::I: break;
         default: return false;
         }
     }
-    vector<bool> visited(link.size());
-    vector<int> stack{0};
-    visited[0]=true;
-    for (size_t k=0;k<stack.size();++k)
-        for (int j:link[stack[k]]) if (!visited[j]) {
-            visited[j]=true;
-            stack.push_back(j);
+    if (probe && !drive) wires.join(probe->index+1,probe->negative+1);
+    struct Node {
+        vector<int> equal, storage;
+        bool seen=false, driven=false;
+        int left=0, neighbor=0;
+    };
+    vector<Node> nodes(c.nodes+1);
+    for (const auto& d:c.devices) {
+        int a=wires.find(d.pin[0]+1), b=wires.find(d.pin[1]+1);
+        if (a==b) continue;
+        if (d.kind==Kind::R && !drive) {
+            nodes[a].equal.push_back(b);
+            nodes[b].equal.push_back(a);
+        } else if (d.kind==Kind::C || d.kind==Kind::L) {
+            for (int i:{a,b}) {
+                int j=i==a ? b : a;
+                nodes[i].storage.push_back(j);
+                ++nodes[i].left;
+                nodes[i].neighbor^=j; // XOR leaves the last endpoint in O(1)
+            }
         }
-    return stack.size()==link.size();
+    }
+    vector<int> queue;
+    auto visit=[&](int i) {
+        if (!nodes[i].seen) {
+            nodes[i].seen=true;
+            queue.push_back(i);
+        }
+    };
+    if (drive) {
+        int a=wires.find(drive->pin[0]+1), b=wires.find(drive->pin[1]+1);
+        if (a==b) return false;
+        nodes[a].driven=nodes[b].driven=true;
+        visit(wires.find(probe->index+1));
+        visit(wires.find(probe->negative+1));
+    } else visit(0);
+    auto force=[&](const Node& n) {
+        if (n.seen && !n.driven && n.left==1) visit(n.neighbor);
+    };
+    for (size_t k=0;k<queue.size();++k) {
+        int i=queue[k];
+        auto& n=nodes[i];
+        for (int j:n.equal) visit(j);
+        for (int j:n.storage) {
+            --nodes[j].left;
+            nodes[j].neighbor^=i;
+            force(nodes[j]);
+        }
+        force(n);
+    }
+    for (int i=0;i<=c.nodes;++i)
+        if (!nodes[wires.find(i)].seen) return false;
+    return true;
+}
+
+// With a single noisy resistance, the signal and thermal source enter
+// through the same port if the input is a parallel current or a series
+// voltage. No output may include the ideal source side of the resistor.
+// Then the input PSD is constant wherever the transfer is nonzero. If a
+// null would force all node voltages equal, that would leave the Norton
+// drive unbalanced, so even a large phase swing cannot hide a zero.
+bool single_loss(const Circuit& c,const Device& input,const Query& q) {
+    const Device* resistor=nullptr;
+    for (const auto& d:c.devices) if (d.kind==Kind::R) {
+        if (resistor) return false;
+        resistor=&d;
+    }
+    if (!resistor) return false;
+    int a=resistor->pin[0],b=resistor->pin[1];
+    int p=input.pin[0],n=input.pin[1];
+    if (input.kind==Kind::I) {
+        if (!((p==a && n==b) || (p==b && n==a))) return false;
+    } else {
+        // Eliminate the node between source and resistor.
+        if ((p<0)==(n<0)) return false;
+        int tap=std::max(p,n);
+        if ((a!=tap && b!=tap) || q.index==tap || q.negative==tap) return false;
+        for (const auto& d:c.devices) {
+            if (&d==&input || &d==resistor || d.kind==Kind::I) continue;
+            if (d.pin[0]==tap || d.pin[1]==tap) return false;
+        }
+    }
+    return equal_potentials(c,&q,resistor);
 }
 
 // Complex frequency in Hz. The circuit is reciprocal here. Solving the
@@ -179,7 +258,7 @@ long double collocated(const Circuit& c,const Device& input,const Query& q) {
 
 void noise_contour(const Circuit& c,const System& system,const Device& input,
                    const vector<Query>& probes,NoiseReport& data,Stats& stats) {
-    if (system.dq.empty() || !damped(c)) return;
+    if (system.dq.empty() || !equal_potentials(c)) return;
     for (size_t k=0;k<probes.size();++k) {
         const auto& q=probes[k];
         auto& trace=data.traces[k];
@@ -189,16 +268,24 @@ void noise_contour(const Circuit& c,const System& system,const Device& input,
         // All storage directly across the port contributes pure susceptance
         // on the imaginary axis. The input-referred power is constant. Avoid
         // cancelling large reactive terms on the contour to recover it.
-        if (input_scale && std::all_of(c.devices.begin(),c.devices.end(),[&](const Device& d) {
+        bool shunt=input_scale && std::all_of(c.devices.begin(),c.devices.end(),[&](const Device& d) {
             if (d.kind!=Kind::C && d.kind!=Kind::L) return true;
             auto [p,n,a,b]=d.pin;
             return (p==q.index && n==q.negative) || (n==q.index && p==q.negative);
-        })) {
+        });
+        if (trace.input_rms && (shunt || single_loss(c,input,q))) {
             double ref=*trace.points.front().input_psd;
             for (const auto& point:trace.points)
                 if (std::abs(*point.input_psd-ref)>1e-7*ref)
-                    throw Error("E_RESIDUAL","Inconsistent shunt noise at "+q.name);
+                    throw Error("E_RESIDUAL","Inconsistent input-referred noise at "+q.name);
             trace.input_integration="constant_port_loss";
+            input_scale=0;
+        } else if (input_scale && !equal_potentials(c,&q)) {
+            // A lossless parallel path can give 1/Z an imaginary pole
+            // even when the open port is damped. Its residue is not noise.
+            // This is also a possible signal zero between samples.
+            trace.input_rms.reset();
+            trace.input_integration="possible_gain_null";
             input_scale=0;
         }
         Impedance z(c,system,q,stats);
