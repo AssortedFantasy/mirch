@@ -130,24 +130,34 @@ void correct_net(const vector<int>& group, const Entries& matrix, const Vec& dri
 // make its relative KCL error one. Walk from a driven terminal and treat
 // each other drive as a back edge to the start. Every proposed
 // equality still has to pass the original branch residuals.
+template<int parts>
 bool tie_idle(const Circuit& c, const Vec& drive, Vec& x, Vec& tail) {
-    if (c.opt.analysis != Analysis::AC || int(x.size()) != 2*c.nodes || !c.cascades.empty())
+    if (c.opt.analysis != (parts == 1 ? Analysis::TF : Analysis::AC) ||
+        int(x.size()) != (parts == 1 ? c.size() : 2*c.nodes) || !c.cascades.empty())
         return false;
+    const Device* voltage = nullptr;
     vector<vector<int>> adjacent(c.nodes+1);
     for (const auto& d : c.devices) {
-        if (d.kind == Kind::I) continue;
-        if ((d.kind != Kind::R && d.kind != Kind::C) || !(d.value > 0)) return false;
+        if (d.kind == Kind::I || (parts == 1 && d.kind == Kind::C)) continue;
+        // A voltage source held fixed for the output test is a short.
+        if (parts == 1 && d.kind == Kind::V) {
+            if (drive[d.branch]) {
+                if (voltage) return false;
+                voltage = &d;
+            }
+        } else if ((d.kind != Kind::R && d.kind != Kind::C) || !(d.value > 0)) return false;
         int a = d.pin[0]+1, b = d.pin[1]+1;
         adjacent[a].push_back(b);
         adjacent[b].push_back(a);
     }
     // For one differential excitation the ground node itself draws zero
     // net current. Its entire limb may be idle. Require exact opposition.
+    auto active = [&](int i) { return drive[parts*i] || (parts == 2 && drive[parts*i+1]); };
     vector<int> driven;
-    for (int i=0; i<c.nodes; ++i) if (drive[2*i] || drive[2*i+1]) driven.push_back(i);
-    int start = 0;
-    if (driven.size() == 2 && drive[2*driven[0]] == -drive[2*driven[1]] &&
-        drive[2*driven[0]+1] == -drive[2*driven[1]+1]) start = driven[0]+1;
+    for (int i=0; i<c.nodes; ++i) if (active(i)) driven.push_back(i);
+    int start = voltage ? voltage->pin[0]+1 : 0;
+    if (driven.size() == 2 && drive[parts*driven[0]] == -drive[parts*driven[1]] &&
+        (parts == 1 || drive[2*driven[0]+1] == -drive[2*driven[1]+1])) start = driven[0]+1;
     vector<int> parent(c.nodes+1), visit(c.nodes+1,-1), low(c.nodes+1), order{start}, stack{start};
     parent[start] = start;
     visit[start] = 0;
@@ -167,7 +177,8 @@ bool tie_idle(const Circuit& c, const Vec& drive, Vec& x, Vec& tail) {
         }
         parent[j] = i;
         visit[j] = int(order.size());
-        low[j] = j && (drive[2*j-2] || drive[2*j-1]) ? -1 : visit[j];
+        bool boundary = voltage ? j == voltage->pin[1]+1 : j && active(j-1);
+        low[j] = boundary ? -1 : visit[j];
         order.push_back(j);
         stack.push_back(j);
     }
@@ -182,10 +193,22 @@ bool tie_idle(const Circuit& c, const Vec& drive, Vec& x, Vec& tail) {
         int anchor = ref[i] == ref[0] ? 0 : ref[i];
         if (anchor == i) continue;
         changed = true;
-        for (int k=0; k<2; ++k) {
-            int j = 2*(i-1)+k, p = 2*(anchor-1)+k;
+        for (int k=0; k<parts; ++k) {
+            int j = parts*(i-1)+k, p = parts*(anchor-1)+k;
             x[j] = anchor ? x[p] : 0;
             if (!tail.empty()) tail[j] = anchor ? tail[p] : 0;
+        }
+    }
+    if constexpr (parts == 1) {
+        // A voltage drive with no resistive path across its terminals
+        // supplies exactly zero current. Check that proposal below too.
+        auto idle = [&](const Device& d) { return ref[d.pin[0]+1] == ref[d.pin[1]+1]; };
+        bool open = voltage && std::none_of(c.devices.begin(),c.devices.end(),
+            [&](const Device& d){ return d.kind == Kind::R && !idle(d); });
+        for (const auto& d : c.devices) if (d.kind == Kind::V && (idle(d) || open)) {
+            changed |= x[d.branch] != 0 || (!tail.empty() && tail[d.branch] != 0);
+            x[d.branch] = 0;
+            if (!tail.empty()) tail[d.branch] = 0;
         }
     }
     return changed;
@@ -352,12 +375,12 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
         // error need not resolve its *reflected* wave, so let the caller
         // ask for one correction even when the ordinary test passes.
         int bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine);
-        if (bad >= 0 && !pass && parts == 2 && !project && tie_idle(c,drive,x,tail))
+        if (bad >= 0 && !pass && !project && tie_idle<parts>(c,drive,x,tail))
             bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine);
         if (bad < 0 && (!refine || std::all_of(rhs.begin(),rhs.end(),[](double v){return v == 0;})))
             return tail;
         refine = false;
-        if (pass == 4 && (project ? project(bad,x,tail) : parts == 2 && tie_idle(c,drive,x,tail))) {
+        if (pass == 4 && (project ? project(bad,x,tail) : tie_idle<parts>(c,drive,x,tail))) {
             bad = defect<parts>(c,matrix,x,tail,drive,rhs,false);
             if (bad < 0) return tail;
         }
@@ -403,24 +426,24 @@ AcDrives::AcDrives(const Circuit& c, const Entries& a, Linear& solver, bool dc_m
 Vec AcDrives::solve(Vec& x, Stats& stats, bool refine, const AcProjection& project) {
     const Vec drive = x;
     const bool reuse = std::exchange(ready, false);
-    if (dc) {
-        Vec tail = solve_component<1>(circuit,matrix,factor,x,stats,drive,group,reuse,refine,project);
-        ready = true;
-        return tail;
-    }
+    auto solve = [&](bool previous) {
+        if (dc) return solve_component<1>(circuit,matrix,factor,x,stats,drive,group,previous,refine,project);
+        return solve_component<2>(circuit,matrix,factor,x,stats,drive,group,previous,refine,project);
+    };
     Vec tail;
     try {
-        tail = solve_component<2>(circuit,matrix,factor,x,stats,drive,group,reuse,refine,project);
+        tail = solve(reuse);
     } catch (const Error& e) {
-        // A coupling capacitor can also mask a much smaller shunt.
-        // If a new drive reveals that risk, retain the new coordinates
-        // with their matching factor for all subsequent right hand sides.
+        // A coupling capacitor can mask a much smaller shunt. At DC,
+        // two stiff contacts may instead be separated by a weak bridge.
+        // Retain the new coordinates with their matching factor.
         if (e.code != "E_SINGULAR" && e.code != "E_BACKWARD" && e.code != "E_RESIDUAL") throw;
-        auto reactive = select_contacts<2>(circuit,matrix,ContactMode::ACWithCapacitors);
-        if (reactive.empty() || reactive == group) throw;
-        group = std::move(reactive);
+        auto retry = dc ? select_contacts<1>(circuit,matrix,ContactMode::DCCut)
+                        : select_contacts<2>(circuit,matrix,ContactMode::ACWithCapacitors);
+        if (retry.empty() || retry == group) throw;
+        group = std::move(retry);
         x = drive;
-        tail = solve_component<2>(circuit,matrix,factor,x,stats,drive,group,false,refine,project);
+        tail = solve(false);
     }
     ready = true;
     return tail;

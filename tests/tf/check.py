@@ -73,6 +73,43 @@ Vs p 0 0
           1e-17, 1000, 1e-14)
 
 
+def idle_ports():
+    # No return from the voltage source. A one-bit error in the idle
+    # limb can masquerade as finite input conductance. The output test
+    # drives only the 256 ohm leaf, leaving the entire ground limb idle.
+    check(run("""Vin 1 0 0
+R1 6 5 256
+R2 5 4 0.00390625
+R3 5 3 64
+R4 2 3 0.00390625
+R5 1 2 8
+.tf v(5,6) Vin
+""", status="incomplete"), 0, None, 256)
+
+    # The bridge to the dangling contact is weaker than both its wires.
+    # The pair is idle under input drive and in series with the bridge
+    # for the output test. Its resistance is below one ulp of the total.
+    check(run("""Vin 1 0 0
+R0 1 0 4096
+R1 1 2 262144
+R2 2 3 2147483648
+R3 3 4 7.4505805969238281e-09
+R4 3 4 0.0001220703125
+.tf v(4,2) Vin
+"""), 0, 4096, 2147483648)
+
+    # With a current drive, the two parallel contacts carry current
+    # only in the output test. The input network draws none then.
+    check(run("""Iin 0 1 0
+R0 1 0 1024
+R1 2 0 2048
+R2 1 2 0.5
+R3 2 3 1.52587890625e-05
+R6 3 2 0.015625
+.tf v(3,2) Iin
+"""), 0, 1/(1/1024 + 1/2048.5), 1/(65536 + 64), "Ohm")
+
+
 def terminations():
     # At DC the two ends of a lossless line have equal differential
     # voltages even when their return potentials differ.
@@ -162,6 +199,7 @@ def validation():
 
 if __name__ == "__main__":
     ports()
+    idle_ports()
     terminations()
     active()
     edits()

@@ -335,6 +335,12 @@ switch states are supported. A discrete switch at its active threshold
 has no two-sided small-signal response. Move the bias away from it.
 Use one `.tf` per deck without `.measure`, `--ask`, `.parallel` or `.cascade`.
 
+For an independent numerical check, run
+`python3 tests/tf/bridges.py out/mirch`. It computes exact rational
+two-port impedances on 3,072 resistor networks. The optional
+[extreme cases](../tests/tf/bridges.py) include weak contacts where
+Mirch can still report `E_RESIDUAL` on the original branch equations.
+
 ## DC source sweeps
 
 ```text
