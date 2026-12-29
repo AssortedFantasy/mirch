@@ -45,7 +45,17 @@ as the ordinary SDIRK2 solver. Junction diodes with series resistance,
 depletion charge, transit time or breakdown, JFETs, and continuous
 behavioral sources can terminate a line. This includes networks of
 several lines such as a [split RLGC channel](../../docs/ports.md).
-Moving storage and behavioral switching predicates (including a raw
+A sinusoidal voltage or current drive, including phase, onset delay and
+damping, uses the same anti-aliasing and error controls as other SDIRK2
+circuits. The initial line voltage and current follow the SIN value at zero.
+The [smooth history check](check.py) compares a 2 GHz damped tone against
+a sum of delayed replicas with a negative round-trip gain. It also checks
+a matched 50 Ω source driving a 1 to 2 pF moving capacitor. During the
+ramp, `d(Cv)/dt = (1 − v)/50`. The load voltage falls despite the constant
+drive and the source sees the change one flight later. Integrating the
+source current recovers the extra 1 pC of stored charge.
+
+Behavioral switching predicates (including a raw
 truth test such as `IF(V(a),1,0)`) give `E_ANALYSIS`. A continuous clip
 such as `LIMIT(V(a),0,1)` can change slope without launching a jump.
 
@@ -94,7 +104,7 @@ enforces these conditions, including the nonlinear bias solve.
   Fine `maxstep` requests subdivide straight segments. A matched one-shot
   line needs only five intervals for a one-second observation with a 1 ns
   flight and no requested maximum step.
-* **line-sdirk2** handles storage and nonlinear devices. Use `--generic`
+* **line-sdirk2** handles SIN, moving storage and nonlinear devices. Use `--generic`
   to request this path explicitly. Only accepted points extend the incoming
   PWL histories. Their known future corners constrain the adaptive solver
   so neither stage extrapolates delayed data. Check convergence by tightening

@@ -470,11 +470,14 @@ void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic,
     // predicates give it a private circuit copy, freezing those histories.
     // Even a raw truth test such as IF(V(a),...) can jump without a
     // comparison event. Continuous TABLE and LIMIT knots are safe.
-    bool compiled = false, clocked = false;
+    bool compiled = false, clocked = false, smooth_drive = false;
     for (const auto& d : c.devices) {
         compiled |= bool(d.physics);
-        if (moving_storage(d))
-            throw Error("E_ANALYSIS", d.name + " has time-dependent storage on a delayed network.");
+        // SIN must reach the SDIRK stages and their anti-aliasing limits.
+        // Sampling it only at source corners (including matched_launch)
+        // can replace entire oscillations by their DC bias. Moving
+        // coefficients require the same live charge and flux updates.
+        smooth_drive |= d.source.wave == Wave::Sin || moving_storage(d);
         if (d.physics && d.physics->behavior) {
             clocked |= d.physics->reads_time;
             auto law = d.physics->model->build.target<BehaviorLaw>();
@@ -485,12 +488,12 @@ void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic,
     auto dc = bias(c,stats);
     if (clocked)
         stats.dispatch += " A behavioral source reads time. Set maxstep below its fastest feature.";
-    bool adaptive = generic || compiled;
+    bool adaptive = generic || compiled || smooth_drive;
     Circuit network = c;
     filter_devices(network, [](const Device& d) { return d.kind == Kind::T; });
     for (const auto& d : network.devices) {
-        if (d.source.wave != Wave::DC && d.source.wave != Wave::PWL && d.source.wave != Wave::Pulse)
-            throw Error("E_LINE", d.name + " requires a DC, PWL or PULSE drive.");
+        if (d.source.wave == Wave::Mix || (d.source.wave == Wave::Tone && !driven_storage(d)))
+            throw Error("E_LINE", d.name + " requires a DC, PWL, PULSE or SIN drive.");
         if (d.kind != Kind::R && d.kind != Kind::V && d.kind != Kind::I &&
             d.kind != Kind::G && d.kind != Kind::E) adaptive = true;
     }
@@ -504,7 +507,7 @@ void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic,
     }
     if (!adaptive) return events(network,dc,sample,stats);
     Launch matched;
-    if (!generic && compiled && !clocked) matched = matched_launch(c,dc);
+    if (!generic && compiled && !clocked && !smooth_drive) matched = matched_launch(c,dc);
     if (matched.receiver >= 0)
         stats.dispatch = "A matched source absorbs all unobserved returns. Delay its waveform directly.";
     delayed(network,dc,sample,stats,jump,unresolved,std::move(matched));

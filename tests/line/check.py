@@ -395,12 +395,61 @@ Rl b 0 50
     check(smooth, "high", .8)
 
     for load, cause in [
-        ("C1 b 0 c0=1p c1=2p t0=0 t1=1n", "time-dependent storage"),
         ("B1 b 0 I={if(v(b)>.5,1m,0)}", "switching predicate"),
         ("B1 b 0 I={v(a) ? 1m : 0}", "switching predicate"),
     ]:
         result = run(RAMP + load + "\n.tran to=3n\n", status="failed")
         assert result["error"]["code"] == "E_ANALYSIS" and cause in result["error"]["message"], result
+
+
+def smooth_history():
+    # A damped source starts at a nonzero phase. The prehistory is its
+    # DC value. Each change reaches the load through successively
+    # reflected images of the source, including negative echoes.
+    def delta(ns):
+        t = max(0., ns-.2)
+        phase = math.radians(42)
+        return .9*(math.exp(-.8*t)*math.sin(4*math.pi*t+phase)-math.sin(phase))
+
+    times = [.21, .43, .49, .713, 1.196, 1.733, 2.]
+    for drive, load, rs, rl in [
+        ("Vd d 0 sin(.15 .9 2G .2n 8e8 42)\nRs d a 25", "Rl b 0 100", 25, 100),
+        ("Id 0 a sin(3m 18m 2G .2n 8e8 42)\nRs a 0 50", "B1 b 0 I={v(b)/25}", 50, 25),
+        ("Vd d 0 sin(.15 .9 2G .2n 8e8 42)\nRs d a 50", "B1 b 0 I={v(b)/50}", 50, 50),
+    ]:
+        deck = f"""{drive}
+T1 a 0 b 0 z0=50 td=230p
+{load}
+.tran to=2n rtol=1e-5 atol=1e-8
+"""
+        for i, t in enumerate(times):
+            deck += f".measure v{i} v(b) at={t}n\n"
+        data = run(deck)
+        dc = (.15+.9*math.sin(math.radians(42)))*rl/(rs+rl)
+        g = (rl-50)/(rl+50)
+        ratio = g*(rs-50)/(rs+50)
+        for i, t in enumerate(times):
+            changes = sum(ratio**k * delta(t-(2*k+1)*.23) for k in range(5))
+            check(data, f"v{i}", dc + changes*50/(rs+50)*(1+g), 1.2e-5)
+
+    # A moving load reflects even with a constant launcher. With C
+    # ramping at 2 mS, d(Cv)/dt=(1-v)/50 gives a power of C, not
+    # the exponential of a fixed RC. The matched launch absorbs the
+    # return. The source must supply 1 pC, one flight behind the load.
+    data = run("""V1 d 0 1
+Rs d a 50
+T1 a 0 b 0 z0=50 td=230p
+C1 b 0 c0=1p c1=2p t0=.15n t1=.65n
+.tran to=2n rtol=1e-5 atol=1e-8
+.measure far v(b) at=.49n
+.measure before v(a) at=.3n
+.measure near v(a) at=.72n
+.measure area i(V1) integral
+""")
+    for name in ("near", "far"):
+        check(data, name, (10+1.68**-11)/11, 5e-6)
+    check(data, "before", 1)
+    check(data, "area", -1e-12, 2e-17)
 
 
 def matched_source():
@@ -700,6 +749,7 @@ if __name__ == "__main__":
         storage()
         charged_clamp()
         compiled_loads()
+        smooth_history()
         matched_source()
         controls()
         periodic()
