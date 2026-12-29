@@ -544,6 +544,35 @@ step selection. Verify critical results by refinement.
   Dense sampling and smaller tolerances help test a specific result.
   Arbitrary intersample pulses remain possible.
 
+## A floating die between coupled windings
+
+Run `python3 tests/transient/compact_feedback.py out/mirch` with BSIM4.
+At the first input ramp in the [package example](../../bench/unfamiliar/04_package_pdn_prbs/pdn_damped_prbs.cir)
+almost the entire die translates with its input. The 200 pF decoupler
+only sees differential motion. For the first 100 fs the resistive changes
+are small. Subtract the two coupled winding equations and integrate the
+linear input ramp to estimate the source current as
+`−V(t) t / [(1+k) L]`. With 2 mV, k = 0.4 and L = 1.5 nH this gives
+−95.238 nA. The solver gives −95.234 nA. The regression reverses the
+ramp and checks that the three external currents sum to zero.
+
+- For large absolute motion, SDIRK can still use the short-step charge
+  estimate when both charge Jacobians reject common translation. Require
+  the row sums to vanish within roundoff, every incident terminal
+  difference to move by at most ∛ε volts and the usual component-wide
+  tangent and sampled-charge agreement.
+- A controlled voltage source can transmit input common-mode roundoff to
+  a nearly grounded feedback pair. Include that local scale up to 5% of
+  the absolute tolerance. For controls directly sensing a winding,
+  apply the guarded curvature comparison below to its voltage.
+
+On `0d0c0a0` explicit SDIRK at `tran.rtol=2e-6 tran.atol=2e-9` failed
+at 0.645 ns, before any data transition. The complete 30 ns case took
+919,536 steps with the corrections. Disabling just the winding curvature
+comparison took 1,283,723 steps after raising the step cap. The minimum
+rail differences agreed within 0.3 nV. Both runs use the same physical
+models and integrator.
+
 ## Quadratic motion in a feedback path
 
 [Feedback](../../src/transient_feedback.hpp) identifies control paths

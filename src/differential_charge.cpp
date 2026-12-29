@@ -57,14 +57,41 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
     plan.add_cmg107_charge_scale(operands, &sys);
 #endif
     choices.resize(c.size());
+    bool large = false;
     for (auto s : {&accepted,&sys}) {
         for_each_dq(*s, [&](int i, int j, double v) {
             auto& r = rows[i];
-            if (std::abs(dx[j]) > step_limit*std::max(1.,std::abs(x[j]))) r.small = false;
+            if (std::abs(dx[j]) > step_limit*std::max(1.,std::abs(x[j]))) {
+                r.small = false;
+                large = true;
+            }
             (s == &accepted ? r.start : r.end) += v*dx[j];
             r.motion += std::abs(v*dx[j]);
             r.bias += std::abs(v*x[j]);
         });
+    }
+    // In a floating package, all MOS pins can move together while
+    // the biases that determine Q change by picovolts. A translation
+    // does not enter a terminal charge whose Jacobian row sums to
+    // zero. Verify both tangents, require small *relative* motion on
+    // every incident voltage and retain the sampled-Q check below.
+    if (alpha == 0 && large) {
+        struct Shift { double sum = 0, magnitude = 0; bool valid = true; };
+        vector<Shift> shift(c.nodes);
+        for (auto s : {&accepted,&sys}) {
+            for_each_dq(*s, [&](int i, int j, double v) {
+                if (i >= c.nodes || rows[i].small) return;
+                auto& t = shift[i];
+                if (j >= c.nodes || std::abs(dx[j]-dx[i]) > step_limit) t.valid = false;
+                t.sum += v;
+                t.magnitude += std::abs(v);
+            });
+            for (auto& t : shift) {
+                t.valid &= std::abs(t.sum) <= 32*eps*t.magnitude;
+                t.sum = t.magnitude = 0;
+            }
+        }
+        for (int i=0; i<c.nodes; ++i) rows[i].small |= shift[i].valid;
     }
 #ifdef MIRCH_BSIM4
     Vec left, right;

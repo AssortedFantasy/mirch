@@ -125,6 +125,18 @@ void history() {
     alias.commit(pole,zero,1,false);
     assert(alias.check({1,2,b,pole,zero,zero,true},0) > 1);
 
+    // Sense the winding voltage with a controlled source. As for
+    // the transistor, smooth curvature is eligible but the growing
+    // mode above the stage pole must never use the alias.
+    Circuit coupled = c;
+    coupled.devices[0] = element(Kind::G,0,-1,0);
+    Feedback winding(coupled,true,false);
+    assert(winding.check(trial,0) > 1);
+    winding.commit(a,b,1,false);
+    assert(winding.check(trial,0) < 1e-9);
+    winding.commit(pole,zero,1,false);
+    assert(winding.check({1,2,b,pole,zero,zero,true},0) > 1);
+
     // The same smooth voltage cannot relax a sampled current integral
     // when stage quadrature disagrees with the endpoint trapezoid.
     Query& q = c.queries.emplace_back();

@@ -166,7 +166,10 @@ void Feedback::locate_controls() {
         if (d.control >= 0 && (same(d.control,p) || same(d.control,n)))
             guard(d.control,-1,false);
         if ((d.kind == Kind::G || d.kind == Kind::E) &&
-            (same(u,p) || same(u,n) || same(v,p) || same(v,n))) guard(u,v,false);
+            (same(u,p) || same(u,n) || same(v,p) || same(v,n))) {
+            guard(u,v,false);
+            if (d.kind == Kind::E) coupled.push_back(&d);
+        }
         if (d.physics && d.physics->behavior)
             for (int j=2; j<d.physics->model->num_external_ports(); ++j) {
                 int control = d.physics->resolved_pins.at(j);
@@ -189,6 +192,19 @@ void Feedback::locate_controls() {
     }
     std::sort(probes.begin(), probes.end());
     probes.erase(std::unique(probes.begin(), probes.end()), probes.end());
+    // A winding voltage is a flux derivative. Even a smooth reversal
+    // can make the first-difference test demand a vanishing step. Use
+    // the same guarded curvature history as on transistor controls.
+    if (!probes.empty()) for (const auto& d : c.devices) if (d.kind == Kind::L) {
+        int p = std::max(d.pin[0],d.pin[1]), n = std::min(d.pin[0],d.pin[1]);
+        auto it = std::lower_bound(probes.begin(), probes.end(), Control{p,n,false,false});
+        if (it != probes.end() && it->p == p && it->n == n && !it->transistor)
+            it->winding = true;
+    }
+    // A control pair may include one or both terminals of a
+    // controlled voltage source. Its attainable precision then
+    // depends on the input common mode, even for a grounded output.
+    if (!coupled.empty()) coupled_bias.resize(c.nodes);
     // Keep a local drive scale for a response starting quadratically
     // at a voltage ramp. A remote source or shared ideal rail must not
     // conceal regeneration in a quiet part of the circuit.
@@ -230,6 +246,16 @@ double Feedback::check(const Trial& trial, double error) {
         port_bias[g] = std::max({port_bias[g], std::abs(gate-get(x,d)),
                                  std::abs(gate-get(x,s)), std::abs(gate-get(x,b))});
     }
+    if (!coupled.empty()) {
+        std::fill(coupled_bias.begin(),coupled_bias.end(),0);
+        for (auto d : coupled) {
+            auto [p,n,u,v] = d->pin;
+            double input = std::abs(get(x,u)) + std::abs(get(x,v)) +
+                           std::abs(get(last,u)) + std::abs(get(last,v));
+            for (int i : {p,n}) if (i >= 0)
+                coupled_bias[i] = std::max(coupled_bias[i], std::abs(d->value)*input);
+        }
+    }
     // An L-stable step can damp even an unstable differential signal.
     // Check increments of the actual control voltage. A common ramp can
     // hide the entire excursion from independent per-node error checks.
@@ -263,7 +289,7 @@ double Feedback::check(const Trial& trial, double error) {
             integral_error = std::max(integral_error, change/tol);
         }
     }
-    for (const auto& [p,n,transistor,stored,gate,swing,mean_h,prior,rate] : probes) {
+    for (const auto& [p,n,transistor,stored,gate,swing,mean_h,prior,rate,winding] : probes) {
         double a = get(first,p) - get(first,n);
         double b = get(last,p) - get(last,n);
         // For a stable real pole gamma <= a/b <= 1. MOS terminals
@@ -282,8 +308,12 @@ double Feedback::check(const Trial& trial, double error) {
             // the drop across a coupled winding. Near an extremum its
             // displacement vanishes as h² but charge roundoff grows as
             // 1/h. Use only recent accepted motion of this difference.
-            // A quiescent controller has no extra allowance.
+            // A source in the feedback loop can also transmit the
+            // rounding of a much larger input common mode. Include
+            // only direct coupling, capped below absolute tolerance.
             limit += std::min(absolute, 0.01*swing);
+            if (!coupled.empty() && p < c.nodes)
+                limit += std::min(0.05*absolute, 8*eps*(get(coupled_bias,p)+get(coupled_bias,n)));
         } else {
             // Relative curvature alone asks for vanishing h at
             // every turning point and for x ~ t² after a ramp.
@@ -321,7 +351,7 @@ double Feedback::check(const Trial& trial, double error) {
         // Subtract the previous endpoint slope to remove any affine
         // drift. For a scalar mode (1-gamma)*(a-r*rate) =
         // -(1-gamma*z)*D, so the sign test excludes that alias.
-        if (transistor && growth_limit > 0 && prior != 0 && guard > error) {
+        if ((transistor || winding) && growth_limit > 0 && prior != 0 && guard > error) {
             double bend = a - r*rate;
             if (std::signbit(bend) != std::signbit(defect) &&
                 std::min(std::abs(bend), std::abs(defect)) > 32*eps*roundoff) {
@@ -349,7 +379,7 @@ void Feedback::commit(const Vec& first, const Vec& last, double h, bool at_corne
         }
     }
     prior_h = at_corner ? 0 : h;
-    for (auto& [p,n,transistor,stored,gate,swing,mean_h,prior,rate] : probes) {
+    for (auto& [p,n,transistor,stored,gate,swing,mean_h,prior,rate,winding] : probes) {
         double a = get(first,p)-get(first,n), b = get(last,p)-get(last,n);
         prior = a - gamma*b;
         rate = b - ratio*a; // Endpoint rate times gamma*h for a linear storage state.

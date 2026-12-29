@@ -27,11 +27,14 @@ class Feedback {
         int compact_gate = -1;
         double swing = 0, mean_h = 0;
         double prior_defect = 0, prior_rate = 0;
+        bool winding = false;
         auto operator<=>(const Control&) const = default;
     };
 
     vector<std::pair<int,int>> drivers; // driven terminal, independent branch
     Vec drive;
+    vector<const Device*> coupled;
+    Vec coupled_bias;
     vector<const Query*> sampled_charge;
     vector<Control> probes;
     vector<std::array<int,4>> compact_pins;

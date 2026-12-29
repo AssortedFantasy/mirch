@@ -104,7 +104,41 @@ Mn d g 0 0 n w=.5u l=180n nrd=1 nrs=1
     assert abs(currents[0]+5.11278e-7) < 2e-11 and abs(currents[0]-currents[1]) < 2e-11, currents
 
 
+def floating_package():
+    # A floating CMOS die tracks a common-mode input edge through four
+    # gate resistors. The on-die 200 pF decoupler sees little of this
+    # motion. Keep the public network and reverse the first edge.
+    root = Path(__file__).resolve().parents[2]
+    path = root / "bench/unfamiliar/04_package_pdn_prbs/pdn_damped_prbs.cir"
+    lines = path.read_text().split(".tran ")[0].splitlines()
+    data = next(i for i, line in enumerate(lines) if line.startswith("Vdata "))
+    for sign in (1, -1):
+        lines[data] = f"Vdata in_bus 0 pwl(0 0 2n 0 2.06n {sign*1.2})"
+        deck = "\n".join(lines) + """
+.tran to=2.0001n maxstep=10p rtol=2e-6 atol=2e-9 method=sdirk2 maxsteps=3500
+.measure pre v(vdd_die,vss_die) at=2n
+.measure before v(vss_die) at=2n
+.measure after v(vss_die) at=2.0001n
+.measure post v(vdd_die,vss_die) at=2.0001n
+.measure driven i(Vdata) at=2.0001n
+.measure power i(Lpkg_vdd) at=2.0001n
+.measure ground i(Lpkg_vss) at=2.0001n
+.end
+"""
+        a = {k: v["value"] for k, v in run(deck)["results"].items()}
+        delta = sign * .002
+        assert abs(a["after"] - a["before"] - delta) < 1e-6, a
+        assert abs(a["post"] - a["pre"]) < 1e-8, a
+        # Subtract the two KVLs. The winding voltage difference is
+        # -2*delta/(1+k), neglecting series drops at onset. Integrate
+        # this ramp over the first 100 fs to predict net current.
+        current = -delta * 100e-15 / (1.4 * 1.5e-9)
+        assert abs(a["driven"]/current - 1) < 1e-3, a
+        assert abs(a["power"]-a["ground"]-a["driven"]) < 1e-12, a
+
+
 times = [latch(sign, step) for sign in (-1, 1) for step in (5, 1)]
 assert max(times)-min(times) < 1e-12, times
 access()
 gate()
+floating_package()
