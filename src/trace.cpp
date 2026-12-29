@@ -146,7 +146,6 @@ TraceFile::TraceFile(const Circuit& c, const Request& req)
         return;
     }
     if (path.empty()) return;
-    const auto h = header(c,req,format,count_position);
     if (format == TraceFormat::Csv) file.reset(std::fopen(path.c_str(),"wx"));
     else {
         static_assert(sizeof(double)==8 && std::numeric_limits<double>::is_iec559);
@@ -164,7 +163,8 @@ TraceFile::TraceFile(const Circuit& c, const Request& req)
         buffer.resize(1 + columns);
     }
     if (!file) throw Error("E_IO",path + " " + std::strerror(errno));
-    if (std::fwrite(h.data(),1,h.size(),file.get()) != h.size())
+    const auto h = header(c,req,format,count_position);
+    if (std::fwrite(h.data(),1,h.size(),file.get()) != h.size() || std::ferror(file.get()))
         throw Error("E_IO","Writing " + path + " failed");
 }
 
@@ -200,7 +200,7 @@ void TraceFile::row(double t, const Vec& x) {
             return;
         }
         ++count;
-        if (std::fwrite(buffer.data(),sizeof(double),buffer.size(),f) == buffer.size()) return;
+        if (std::fwrite(buffer.data(),sizeof(double),buffer.size(),f) == buffer.size() && !std::ferror(f)) return;
     }
     throw Error("E_IO","Writing " + request.trace + " failed");
 }
@@ -210,7 +210,7 @@ void TraceFile::finish() {
     const auto& path = request.trace;
     if (format != TraceFormat::Csv &&
         (std::fseek(file.get(),count_position,SEEK_SET) ||
-         std::fprintf(file.get(),"%*zu",width,count) != width))
+         std::fprintf(file.get(),"%*zu",width,count) != width || std::ferror(file.get())))
         throw Error("E_IO","Finalizing " + path + " failed");
     if (std::fclose(file.release())) throw Error("E_IO","Closing " + path + " failed");
     if (!temporary.path.empty() && link(temporary.path.c_str(),path.c_str()))

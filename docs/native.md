@@ -1036,6 +1036,9 @@ snapshot. [Session semantics](stream.md) cover escaping and invalidation.
   inserts interpolated points. Use the deck’s time syntax, e.g. `1u 2u`
   for native input. Derived results such as elapsed times have no single
   signal. Select their inputs instead.
+  Open the file in the [offline viewer](plot.md) or convert a sampled
+  signal for [GTKWave](../tools/vcd.md) with
+  `python3 tools/vcd.py rise.csv rise.vcd --logic 'high[V]=0.1,0.9'`.
 - `--generic` disables the measurement shortcuts for AC and transients.
   DC initialization still uses its independently checked shortcuts.
   `--fold` tries [equal-voltage classes](../tests/quotient/coupled.md) and

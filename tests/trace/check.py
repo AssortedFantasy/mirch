@@ -22,9 +22,9 @@ def rows(path):
         return list(csv.reader(file))
 
 
+deck = ["examples/filter.mi", "--experiment", "charge"]
 with tempfile.TemporaryDirectory() as tmp:
     raw, part = Path(tmp, "all.csv"), Path(tmp, "selected.csv")
-    deck = ["examples/filter.mi", "--experiment", "charge"]
     full = record(*deck, "--trace", raw)
     selected = record(*deck, "--trace", part, "--trace-window", "1us", "2us",
                       "--trace-probe", "charge_in", "--trace-probe", "high", "--record")
@@ -125,6 +125,14 @@ with tempfile.TemporaryDirectory() as tmp:
         result = compare(sub, deck, [("i(charge_in)", "current"), ("v(high)", "voltage")],
                          "--trace-window", *opts, "--trace-probe", "charge_in", "--trace-probe", "high")
         assert bool(result) == (i == 0)
+    sub = root / "floating"
+    sub.mkdir()
+    # Hundreds of volts of reference shift are absent from the private
+    # integration coordinates. Physical probes still resolve 10 fV.
+    samples = compare(sub, ["tests/power/floating.cir"],
+                      [("v(span)", "voltage"), ("v(calibration)", "voltage")],
+                      "--trace-probe", "span", "--trace-probe", "calibration")
+    assert all(float(s[1]) >= 800 and abs(float(s[2])-1e-14) < 1e-26 for s in samples)
     sub = root / "power"
     sub.mkdir()
     compare(sub, ["tests/power/driver.cir"], [("p(work)", "power")], "--trace-probe", "work")

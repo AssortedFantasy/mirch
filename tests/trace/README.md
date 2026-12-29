@@ -9,8 +9,14 @@ out/mirch examples/filter.mi --experiment charge --trace detail.npy \
   --trace-probe high --trace-probe charge_in --trace-window 1us 2us
 ```
 
-In ngspice, `load rise.raw` then `plot v(out)`. In Python, memory-map just
-the rows you need. Mirch writes both binary formats without NumPy or ngspice.
+Run `out/mirch plot rise.raw -o rise.html` for an
+[offline plot](../../docs/plot.md), or [export VCD](../../tools/vcd.md)
+to compare threshold crossings in GTKWave. In ngspice, `load rise.raw`
+then `plot v(out)`.
+
+In Python, memory-map just the rows you need or use the
+[in-process library](../../lib/README.md#in-memory-waveforms) to avoid a
+file. Mirch writes both binary formats without NumPy or ngspice.
 
 ```python
 import numpy as np
@@ -46,7 +52,9 @@ the older `v(...)` notation for private temperature nodes.
 - For a wide trusted NumPy trace, raise `max_header_size` on load if
   the list of fields exceeds the reader's default limit. For SPICE raw,
   choose short distinct probe names. The ngspice reader expects a variable
-  line under 512 bytes and a signed 32-bit sample count.
+  line under 512 bytes and a signed 32-bit sample count. Use
+  `--ask 'peak v(out) max' --trace-probe peak` to avoid spaces in a raw
+  vector name. `--record` reports `request.trace_format` alongside the path.
 
 ## Verify interoperability
 
@@ -58,5 +66,35 @@ python3 tests/trace/roundtrip.py --ngspice out/references/bin/ngspice-47
 
 The core check reconstructs the payload from the CSV and independently
 checks both headers. The optional check loads the arrays with NumPy,
-asks ngspice to re-export every sample of both a full and a selected
-trace and compares those rows with CSV.
+compares CSV against ngspice re-exports of voltage, current, temperature
+rise and power, then opens a 2,049-field array with a wide header.
+
+## What does saving every node cost?
+
+[throughput.py](throughput.py) drives a bank of 64 RC taps with one
+trapezoidal pulse. A three-point sweep changes the series resistances,
+then a separate run adds a tap. Each point starts a new process. The
+timer includes deck generation, solving, writing and reading all
+columns with NumPy. Outside the timer the script checks every archived
+sample against the CSV and all capacitor voltages and source currents
+against independent ramp and exponential solutions.
+
+```sh
+MIRCH_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 tests/trace/throughput.py --pairs 6
+```
+
+Medians in milliseconds from six runs with alternating format order on
+a shared Linux x86-64 host, GCC 13.3, NumPy 2.5.5, warm filesystem cache.
+Measured at `11705e1` with the writer error checks in this change.
+
+| Fresh processes | CSV | SPICE raw | NumPy |
+|---|---:|---:|---:|
+| 64 taps | 243 | 41 | 40 |
+| Three resistance settings | 778 | 126 | 126 |
+| 65 taps | 320 | 61 | 67 |
+
+The 10,532-row nominal trace occupied 14.68 MB as CSV and 5.65 MB
+in either binary format. Maximum error across all runs was below
+0.12 µV and 2.41 nA. This workload spends substantial time converting
+text. Smaller probe sets, more expensive devices and slower storage
+can change the relative costs.
