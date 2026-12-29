@@ -98,7 +98,7 @@ def check_tail():
     for bins, breaks in ((40, ()), (8, (1, 3, 10, 30))):
         edges = (0, *breaks, 100)
         widths = [(b-a)*pole/bins for a, b in zip(edges, edges[1:]) for _ in range(bins)]
-        tail = 0.
+        tail = realized = 0.
         for seed in range(draws):
             noise = BandNoise(seed=seed, high_hz=100*pole, white_psd=WHITE, bins=bins,
                               breaks_hz=tuple(f*pole for f in breaks))
@@ -106,6 +106,11 @@ def check_tail():
                 width/(1 + (tone.frequency_hz/pole)**2)
                 for width, tone in zip(widths, noise.tones, strict=True))
             tail += .5 * math.erfc(3 * math.sqrt(variance/(2*power))) / draws
+            # Also measure the actual amplitudes delivered to SPICE.
+            # The conditional calculation assumes correct band weights.
+            realized += .5 * R**2 * math.fsum(
+                a*a/(1 + (f/pole)**2) for f, a, _ in noise.tones) / draws
+        assert abs(realized/variance - 1) < .06, (bins, realized/variance)
         estimates.append(tail)
     assert estimates[0] > 1.5*target and abs(estimates[1]/target - 1) < .01, estimates
     print(json.dumps(dict(paths=draws, continuous=target, uniform=estimates[0], split=estimates[1])))

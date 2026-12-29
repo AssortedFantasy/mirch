@@ -59,8 +59,8 @@ S(f) = white_psd + flicker_psd_1hz / f_Hz
 ```
 
 A positive lower cutoff is mandatory for flicker. Each active component
-gets `bins` equal-power intervals in each requested band. Draw one frequency in each
-interval, uniformly in Hz for white and uniformly in log frequency for
+gets `bins` equal-power intervals in each requested band. Draw one
+frequency in each interval, uniformly in Hz for white and uniformly in log frequency for
 flicker. Give its sine and cosine coefficients independent Gaussian draws
 of variance equal to the interval's integrated power. Consequently the
 expected product of samples separated by τ is the integral of
@@ -93,7 +93,7 @@ path = BandNoise(high_hz=100*fc, breaks_hz=(fc, 3*fc, 10*fc, 30*fc),
 The [check](transient.py) uses the analytic RC transfer to compute the
 variance for each frequency draw, integrates the conditional Gaussian
 tail exactly and averages over 4,096 seeds. With 40 evenly spaced bins
-the estimated probability is 0.003083. With the **same 40 lines** split
+the estimated probability is 0.003083. With **40 lines** split
 across five bands as above it is 0.001349. Repeat this check around your
 own resonances and refine the bands independently of the time step.
 
