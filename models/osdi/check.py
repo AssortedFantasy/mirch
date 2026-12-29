@@ -18,7 +18,9 @@ LIMITS = dict(fall_time=1e-13, rise_time=1e-13, charge=5e-18, peak=5e-4, trough=
 
 
 def run(path, cmd, ok=True):
-    result = subprocess.run(cmd, cwd=path, env=dict(os.environ, OMP_NUM_THREADS="1"),
+    # Batch ngspice can override OMP_NUM_THREADS during initialization.
+    env = dict(os.environ, OMP_NUM_THREADS="1", OMP_THREAD_LIMIT="1", OPENBLAS_NUM_THREADS="1")
+    result = subprocess.run(cmd, cwd=path, env=env,
                             capture_output=True, text=True, timeout=30)
     if result.returncode < 0 or ok != (result.returncode == 0):
         raise ValueError(f"{cmd} status {result.returncode} {result.stderr[:600]} {result.stdout[:600]}")
@@ -40,6 +42,7 @@ def ngspice(args, path, text, commands):
 {text}
 .control
 pre_osdi ./model.osdi
+set num_threads=1
 set numdgt=17
 {commands}
 .endc

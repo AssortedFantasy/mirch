@@ -525,9 +525,18 @@ fresh solves at the same cap. The two sampled peaks differ by only
 27 nV on a 1.2 V rail. At +0.1% the winning sample moved from
 118.411 ps to 118.386 ps as the cap fell from 50 fs to 12.5 fs.
 The height changed by just 0.289 nV, enough to shift the difference
-by over 1%. The replay keeps the 50 fs adjoint and requires both
-25 fs and 12.5 fs references to agree with it and each other to 0.5%.
-They gave −6.745 and −6.755 µV/fin respectively.
+by over 1%. The 25 fs and 12.5 fs references gave −6.745 and
+−6.755 µV/fin respectively.
+
+A Linux AArch64 replay at `0d0c0a0` with implicit contraction disabled
+showed the other half of this problem. The 50 fs adjoint gave −6.795
+µV/fin at 118.412 ps. Fresh finite differences at **that time** gave
+−6.790 and −6.791 µV/fin, but reselecting the peak on each trajectory
+gave −6.775 and −6.754 µV/fin. The 12.5 fs adjoint gave −6.764 µV/fin.
+The replay now checks the 50 fs sampled derivative against fixed-time
+references and the 12.5 fs adjoint against independently reselected
+extrema. For each comparison the two reference grids must agree with
+one another and the adjoint to 0.5%.
 
 ### When does a ringing output finally settle?
 

@@ -45,6 +45,7 @@ def ngspice_wave(args, path, circuit, analysis, name, value):
 {analysis}
 .control
 pre_osdi ./model.osdi
+set num_threads=1
 set numdgt=17
 set wr_singlescale
 run
@@ -56,7 +57,8 @@ wrdata wave.dat v(out) v(col) i(vs)
     data.unlink(missing_ok=True)
     proc = subprocess.run([args.ngspice, "-n", "-b", "ng.cir"], cwd=path,
                           capture_output=True, text=True, timeout=30,
-                          env=dict(os.environ, OMP_NUM_THREADS="1"))
+                          env=dict(os.environ, OMP_NUM_THREADS="1", OMP_THREAD_LIMIT="1",
+                                   OPENBLAS_NUM_THREADS="1"))
     if proc.returncode or not data.exists() or "warning" in proc.stderr.lower():
         raise ValueError(proc.stderr[:500] + proc.stdout[:500])
     return [tuple(map(float,row.split())) for row in data.read_text().splitlines()]
@@ -301,24 +303,34 @@ def check_extrema(args):
 .measure bounce v(supply) max
 """
     for field, nominal in (("M2.nfin", 2), ("M1.w", 470e-9)):
-        gradient = run(args, text, "sensitivity", "--json", "--wrt", field,
-                       edit=("tran.maxstep=.05p",))
-        # The two supply peaks differ by just 27 nV on a 1.2 V rail
-        # for the fin edit. A 50 fs sampled maximum can miss by enough
-        # to spoil the difference. Require two independently refined
-        # reference slopes to agree with each other AND the 50 fs adjoint.
+        def gradient(step):
+            return run(args, text, "sensitivity", "--json", "--wrt", field,
+                       edit=(f"tran.maxstep={step}",))["results"]
+
+        # The adjoint differentiates the value at the winning grid knot.
+        # Check that derivative at the original time and independently
+        # check convergence to the moving peak on a refined grid. The
+        # fin edit moves the supply peak by only 27 nV on a 1.2 V rail.
+        sampled, refined = gradient(".05p"), gradient(".0125p")
+        probes = text
+        for key, row in sampled.items():
+            node = "out" if key in ("high", "low") else "supply"
+            probes += f".measure fixed_{key} v({node}) at={row['extremum_at']:.17g}\n"
         previous = {}
         for step in (".025p", ".0125p"):
-            lo, hi = [run(args, text, "--generic",
-                          edit=(f"tran.maxstep={step}", f"{field}={nominal*(1+s*STEP):.17g}"))
+            lo, hi = [run(args, probes, "--generic",
+                          edit=(f"tran.maxstep={step}", f"{field}={nominal*(1+s*STEP):.17g}"))["results"]
                       for s in (-1,1)]
-            for key, r in gradient["results"].items():
-                slope = r["derivatives"][field]
-                ref = (hi["results"][key]["value"]-lo["results"][key]["value"])/(2*STEP*nominal)
-                assert math.isclose(slope,ref,rel_tol=.005), (field,key,step,slope,ref)
-                if key in previous:
-                    assert math.isclose(previous[key],ref,rel_tol=.005), (field,key,step,previous[key],ref)
-                previous[key] = ref
+            for prefix, rows in (("fixed_", sampled), ("", refined)):
+                for key, row in rows.items():
+                    name = prefix + key
+                    slope = row["derivatives"][field]
+                    ref = (hi[name]["value"]-lo[name]["value"])/(2*STEP*nominal)
+                    assert math.isclose(slope,ref,rel_tol=.005), (field,name,step,slope,ref)
+                    if name in previous:
+                        old = previous[name]
+                        assert math.isclose(old,ref,rel_tol=.005), (field,name,step,old,ref)
+                    previous[name] = ref
 
 
 def check_reversal(args, path):
