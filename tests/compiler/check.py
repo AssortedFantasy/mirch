@@ -192,6 +192,32 @@ Cmotion y 0 c0=1p c1=2p t0=0 t1=.2u ic=1
     run('-',stdin=high.replace('init=given','init=op'),error='E_IC')
 
 
+def resonator():
+    # Independent phase and work check with neither state prescribed.
+    # In units of V and sqrt(C0/L0) A the two stored energies are
+    # E(s) = s²/2 + 3s⁴/4 nJ. Along the orbit E(v)+E(i) = 5/4.
+    # Solve that quadratic in i², then integrate dt = -Q'(v) dv / i.
+    # Substitute v=sin(theta) to remove the endpoint singularity.
+    def quarter_time(n):
+        total = 0.
+        for k in range(n):
+            u = math.sin((k+.5)*math.pi/(2*n))**2
+            total += (1+3*u)*math.sqrt((1+math.sqrt(16-6*u-9*u*u))/(5+3*u))
+        return math.sqrt(1e-15)*math.pi/(2*n)*total
+
+    transfer = quarter_time(64)
+    close(transfer, quarter_time(128))
+    half = math.sqrt((math.sqrt(8.5)-1)/3)  # E(v) = E(i) by time reversal
+    amps = math.sqrt(1e-3)
+    expected = dict(transfer=transfer, half_v=half, half_i=amps*half, peak=amps,
+                    electric=-1.25e-9, magnetic=1.25e-9)
+    for method in ('sdirk2', 'bdf', 'trap'):
+        result = run('resonator.cir', 'tran.method='+method)['results']
+        for key, want in expected.items():
+            actual = result[key]['value']
+            assert math.isclose(actual, want, rel_tol=3e-6), (method,key,actual,want)
+
+
 def clipped_charge():
     # A ramp into fixed and voltage-dependent capacitors. The integrated
     # source current is the negative change in charge, also inside a step.
@@ -273,6 +299,7 @@ experiment one {
 storage()
 voltage_cap()
 constitutive()
+resonator()
 clipped_charge()
 thermal()
 channel()

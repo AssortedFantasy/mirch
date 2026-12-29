@@ -1,0 +1,12 @@
+* An isolated nonlinear LC tank transfers the initial 1.25 nJ to its winding.
+.param quarter=89.0199572318292n
+Cstore tank 0 Q={1n*(x + x^3)} ic=1
+Lstore tank 0 Flux={1u*(x + 1000*x^3)} ic=0
+.tran to=100n maxstep=.5n init=given rtol=1e-7 atol=1e-9
+.measure transfer v(tank) fall=1 level=0
+.measure half_v v(tank) at={quarter/2}
+.measure half_i i(Lstore) at={quarter/2}
+.measure peak i(Lstore) max
+.measure electric p(Cstore) integral to={quarter}
+.measure magnetic p(Lstore) integral to={quarter}
+.end

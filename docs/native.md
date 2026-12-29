@@ -178,6 +178,13 @@ the derivatives give 1.75 mA and 350 mV. Through 1 µs the charge reaches
 state over the window endpoints, giving 1.25 nJ and 25 nJ respectively.
 Between 1 and 2 µs the winding reverses polarity, with zero net work.
 
+The [isolated LC tank](../examples/physics/resonator.cir) starts with
+1 V across the capacitor and no winding current. The two nonlinear laws
+set the oscillation period. At the first zero crossing, 89.020 ns after
+release, the winding holds all 1.25 nJ and carries 31.623 mA. The
+[phase check](../tests/compiler/check.py) predicts that time by integrating
+along the constant-energy orbit independently of the transient solver.
+
 ## Passive temperature coefficients
 
 ```text
