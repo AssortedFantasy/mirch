@@ -1,5 +1,7 @@
-"""Read Mirch binary traces with independent consumers. Requires NumPy and ngspice."""
+"""Read Mirch binary traces with independent consumers. Requires NumPy."""
 import argparse
+import json
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -53,11 +55,47 @@ def wide(mirch, directory):
         np.testing.assert_allclose(data[f"i(V{i})"], -.001, rtol=1e-13, atol=0)
 
 
+def native(mirch, library, directory):
+    """Compare the shared plot and VCD reader with native views after rebind and close."""
+    root = Path(__file__).resolve().parents[2]
+    sys.path[:0] = [str(root / "python"), str(root / "tools")]
+    from mirch import NativeSession
+    from trace_input import rows
+
+    deck = "examples/filter.mi"
+    changes = [(1000., 1e-9), (100_000., 1e-9), (150., 3e-8), (3100., 5e-10)]
+    with NativeSession(deck, ["dut.r", "dut.c"], ["high", "charge_in"],
+                       experiment="charge", library=library) as session:
+        waves = [session.trace(params) for params in changes]
+    for i, ((r, c), wave) in enumerate(zip(changes, waves)):
+        crossing = r*c*np.log(10) <= 5e-6
+        assert wave.statuses[1] == ("ok" if crossing else "no_crossing_in_window")
+        for fmt in ("csv", "raw", "npy"):
+            path = directory / f"case-{i}.{fmt}"
+            args = [mirch, deck, "--experiment", "charge", f"dut.r={r}Ohm", f"dut.c={c}F",
+                    "--trace", path, "--trace-probe", "high", "--trace-probe", "charge_in"]
+            proc = subprocess.run(args, text=True, capture_output=True, timeout=30)
+            reply = json.loads(proc.stdout)
+            assert proc.returncode == int(not crossing) and reply["solve"] == "ok", reply
+            assert reply["results"]["high"]["status"] == wave.statuses[1]
+            labels, *samples = rows(path)
+            assert labels == (("time", "v(high)", "i(charge_in)") if fmt == "raw" else
+                              ("time", "high[V]", "charge_in[A]"))
+            np.testing.assert_array_equal(samples, np.asarray(wave.samples))
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--mirch", default="out/mirch")
-    cli.add_argument("--ngspice", required=True, type=Path)
+    cli.add_argument("--ngspice", type=Path, help="load raw plots in ngspice")
+    cli.add_argument("--library", type=Path, help="compare NativeSession after edits with every file format")
     args = cli.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        wide(args.mirch, Path(tmp))
+        if args.library:
+            native(args.mirch, args.library, Path(tmp))
+    if not args.ngspice:
+        return
     rc = ["examples/filter.mi", "--experiment", "charge"]
     for deck, vectors in [
         (rc, ["v(src)", "v(out)", "i(drive)"]),
@@ -69,8 +107,6 @@ def main():
     ]:
         with tempfile.TemporaryDirectory() as tmp:
             readback(args.mirch, args.ngspice.resolve(), Path(tmp), deck, vectors)
-    with tempfile.TemporaryDirectory() as tmp:
-        wide(args.mirch, Path(tmp))
 
 
 if __name__ == "__main__":

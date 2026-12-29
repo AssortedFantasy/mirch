@@ -60,14 +60,19 @@ the older `v(...)` notation for private temperature nodes.
 
 ```sh
 python3 tests/trace/check.py out/mirch
-# Optional, with NumPy and a trusted local ngspice executable
+# Optional, with NumPy. Each reference flag can be omitted independently.
 python3 tests/trace/roundtrip.py --ngspice out/references/bin/ngspice-47
+make shared
+python3 tests/trace/roundtrip.py --library out/libmirch.so
 ```
 
 The core check reconstructs the payload from the CSV and independently
-checks both headers. The optional check loads the arrays with NumPy,
-compares CSV against ngspice re-exports of voltage, current, temperature
-rise and power, then opens a 2,049-field array with a wide header.
+checks both headers. The optional check opens a
+2,049-field array in NumPy. With ngspice it also compares CSV against
+re-exports of voltage, current, temperature rise and power. With the
+[shared library](../../lib/README.md), it verifies the plot and VCD
+reader against in-memory views after four parameter edits, two missed
+crossings and a session close. Use `out/libmirch.dylib` on macOS.
 
 ## What does saving every node cost?
 
