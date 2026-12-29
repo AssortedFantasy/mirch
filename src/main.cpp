@@ -137,6 +137,7 @@ int host_command(int argc, char** argv) {
     else if (command == "pdk") tool /= "pdk.py";
     else if (command == "step") tool /= "step.py";
     else if (command == "plot") tool /= "plot.py";
+    else if (command == "channel") tool /= "fit_channel.py";
     else return 2;
     if (ec || !std::filesystem::is_regular_file(tool,ec)) {
         std::cerr << "E_TOOL Cannot find " << tool << " alongside this build.\n";
@@ -155,7 +156,7 @@ int host_command(int argc, char** argv) {
 #endif
     } else if (command == "step") {
         words.push_back(exe.string());
-    } else if (command == "compare") {
+    } else if (command == "compare" || command == "channel") {
         words.insert(words.end(), {"--mirch",exe.string()});
     }
     for (int k=2; k<argc; ++k) words.emplace_back(argv[k]);
@@ -680,7 +681,8 @@ int main(int argc, char** argv) {
         if (leading) {
             if (name != "ports" && name != "bias" && name != "compare" && name != "pdk" &&
                 name != "noise" && name != "disturb" && name != "skew" && name != "fault" &&
-                name != "tolerance" && name != "import" && name != "plot" && name != "step" && name != "stb" && name != "pss") {
+                name != "tolerance" && name != "import" && name != "plot" && name != "step" &&
+                name != "channel" && name != "stb" && name != "pss") {
                 std::cerr << "E_OPTION Unknown help topic " << name << ". See mirch --help.\n";
                 return 2;
             }
@@ -714,7 +716,8 @@ int main(int argc, char** argv) {
         if (cmd == "stb") return stb_cli(argc-1,argv+1,flags.module);
         if (cmd == "ports") return ports_cli(argc-1,argv+1,flags.module);
         if (cmd == "bias") return bias_cli(argc-1,argv+1,flags.module);
-        if (cmd == "compare" || cmd == "pdk" || cmd == "import" || cmd == "plot" || cmd == "step") return host_command(argc,argv);
+        if (cmd == "compare" || cmd == "pdk" || cmd == "import" || cmd == "plot" ||
+            cmd == "channel" || cmd == "step") return host_command(argc,argv);
         if (cmd == "--quantity") {
             if (argc < 3) { std::cerr << "Expected one or more physical quantities.\n"; return 2; }
             try {

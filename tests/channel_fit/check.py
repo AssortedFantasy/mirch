@@ -258,6 +258,18 @@ def mixed_modes(path):
     fit = fit_touchstone(path, order=3, **options)
     assert len(fit.state_times_s) == 3 and abs(fit.dc_s[1][0]-.66) < 1e-13
     deck = fit.subckt("link")
+    # The CLI must emit the same circuit and preserve existing files,
+    # even when the input itself is accidentally named as the output.
+    args = [EXE, "--json", "channel", path.name, "--ohms", "50", "50", "--order", "3",
+            "--max-error", "1e-10", "--name", "link"]
+    include = path.with_name("board link.inc")
+    output = subprocess.check_output([*args, "-o", include.name], cwd=path.parent, text=True)
+    report = json.loads(output)
+    assert include.read_text() == deck and report["state_times_s"] == list(fit.state_times_s)
+    assert report["pins"] == ["p1", "n1", "p2", "n2"] and report["dc_source"] == "measured"
+    original = path.read_bytes()
+    refused = subprocess.run([*args, "-o", path.name], cwd=path.parent, text=True, capture_output=True)
+    assert refused.returncode == 2 and not refused.stdout and path.read_bytes() == original
     worst = 0.
     for f, matrix in ports(deck + "Xc n1 0 n2 0 link\n", fit.ohms,
                            "--linear", "10Meg", "11.9G", "37"):
@@ -312,6 +324,9 @@ C2 rx 0 1p
 
     write(path, grid, (50,), unstable)
     refuse("unstable", fit_touchstone, path, order=3, **options)
+    output = path.with_name("bad.inc")
+    refused = subprocess.run([*args, "-o", output], cwd=path.parent, text=True, capture_output=True)
+    assert refused.returncode == 2 and "unstable" in refused.stderr and not output.exists()
     return worst, error
 
 

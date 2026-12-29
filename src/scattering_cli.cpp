@@ -35,6 +35,7 @@ the given frequencies replace the deck's AC frequency in the requested order.
   mirch ports load.cir --network cable.s2p @tx,0,rx,0 --port @tx,0,50
 
 --network connects Touchstone S data in file port order, after bias.
+For a transient model with a DC assumption, see mirch channel --help.
 Use deck nodes or @name for a new AC junction. With no deck, --network
 defines the nodes and the first file supplies the default frequency grid.
 By default every sample must have coherent wave gain below 1 + 1e-12.

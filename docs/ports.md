@@ -197,9 +197,30 @@ Check both directions and both return losses on withheld data.
 
 ## Drive a channel in transient
 
-Use the [Python synthesizer](../python/mirch/channel.py) to turn an S file
-or uniform lossy line into ordinary native cards. Install no extra packages.
-Run the [CMOS link](../examples/python/channel.py) with two receiver loads.
+Fit an ordinary SPICE subcircuit from a measured S matrix and drive it
+with nonlinear devices. Here a two-port with 50 Ω references includes
+a DC point and has no known fixture delays.
+
+```sh
+out/mirch channel board.s2p --ohms 50 50 --order 3 --max-error .002 -o board.inc
+```
+
+Use `.include "board.inc"` and `Xlink tx 0 rx 0 channel`. The solver
+requires the same number of references as file ports. Pin pairs follow
+the file order. Use `--delays-s 5e-10 5e-10` to remove known 500 ps
+fixtures before fitting and restore them with physical delay elements.
+Omit `-o` to print the deck, or combine `--json` and `-o` for fit data,
+pin order, error maxima and the DC matrix. The command creates a new
+include file only after all checks pass. Keep the original S file.
+
+Without `--order` the default estimates one common real pole. For VNA
+data starting above DC, supply a JSON matrix with `--dc-s bias.json`
+or explicitly opt into [extrapolation](#if-the-vna-starts-above-dc)
+with `--dc extrapolate`.
+
+The same [Python functions](../python/mirch/channel.py) need only the
+standard library. Run the [CMOS link](../examples/python/channel.py)
+with two receiver loads.
 
 ```sh
 PYTHONPATH=python python3 examples/python/channel.py out/mirch

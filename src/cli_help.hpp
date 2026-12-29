@@ -23,6 +23,7 @@ Ask another question
   step              run SPICE .step parameter and temperature cases
   plot              explore saved traces and sweeps in an offline HTML file
   ports             scattering matrices, Touchstone input and export
+  channel           fit a passive Touchstone subcircuit for transient use
   stb               loop gain and stability margins
   pss               periodic steady state
   noise             spectra and differences between timed samples

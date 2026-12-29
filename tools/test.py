@@ -376,7 +376,7 @@ INPUTS = expand({
     "bench/verify/weak_ac.py": "bench/weak-ac bench/verify",
     "bench/verify/sensor_compare.py bench/verify/sharing.py": "bench/verify",
     "python/mirch/coupled.py": "coupled",
-    "python/mirch/_channel_passivity.py": "channel_fit",
+    "python/mirch/_channel_passivity.py tools/fit_channel.py": "channel_fit",
     "python/mirch/channel.py": "channel_fit coupled",
     "examples/python/channel.py tests/channel_fit/shunt.cir": "channel_fit",
     "examples/filter.mi":
