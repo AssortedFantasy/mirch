@@ -102,3 +102,39 @@ checkout root, with `make shared NATIVE=models` completed, run
 ```sh
 python3 tests/python/mixed_diff.py out/mirch out/models/bsimcmg.osdi --library out/libmirch.so
 ```
+
+## How much time does the native interface save?
+
+The [paired script](../../bench/gradients/python_session.py) builds a
+loaded RC filter, selects Rin and C, requests values and their Jacobian,
+then checks them against the complex divider or the charging exponential.
+Each timed job starts and exits Python. A sweep keeps one session open for
+64 design vectors. The edit job solves once, adds a parallel load and
+opens a second session.
+
+```sh
+make -sj4 all shared NATIVE=core
+python3 bench/gradients/python_session.py out/mirch out/libmirch.so --repeat 9
+```
+
+Median wall time in milliseconds across nine alternating pairs at
+`625dc6e`, core build, GCC 13.3, Python 3.12 on one pinned x86-64
+Linux CPU with warm filesystem caches. Each cell shows stream → native.
+
+| Outputs | Single vector | 64 vectors | New load |
+|---|---:|---:|---:|
+| AC magnitude and phase | 40.0 → 34.8 | 49.8 → 36.8 | 48.2 → 37.0 |
+| 1 µs transient sample | 45.9 → 38.2 | 74.0 → 49.8 | 53.3 → 39.4 |
+
+All jobs completed. Both paths gave maximum relative errors below
+7 × 10⁻¹⁶ for AC and 1.53 × 10⁻⁵ for the transient, including slopes.
+Peak Python RSS reached 18 MiB for the stream client and 22.5 MiB in
+process. The separate solver child also reported up to 18 MiB, which
+can include inherited memory before exec. These peaks cannot be added
+to infer simultaneous use.
+
+On the AC sweep the median **after imports** was 15.7 → 2.9 ms.
+The native backend can share a physical adjoint across these two
+coordinates, while the stream requests them individually. The comparison
+includes both that difference and communication. Large nonlinear circuits
+can spend most of their time solving the equations.
