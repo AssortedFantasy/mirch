@@ -67,7 +67,8 @@ class SlopeCorners {
     std::unique_ptr<Cutset> cutset;
     const Circuit& circuit;
     void passive(const Circuit&, vector<int>* mapping, bool stage_adjoint);
-    bool given, complete = false;
+    bool given, complete = false, coupled = false;
+    bool controlled(const Circuit&, vector<int>* mapping);
     bool voltage_jumps(const Circuit&);
     SlopeCorners(const Circuit&, vector<int>* mapping, bool stage_adjoint = false);
 public:
@@ -79,7 +80,8 @@ public:
     void current_constraints(Vec& rhs, const Vec* dx, double dt) const;
     bool supported() const { return complete; }
     bool projects() const { return capacitive.projects() || inductive.projects(); }
-    bool projects_voltage() const { return inductive.projects(); }
+    bool projects_controls() const { return coupled && capacitive.projects(); }
+    bool projects_voltage() const { return inductive.projects() || projects_controls(); }
     void project_voltage_error(double t, const Vec& x, const System&, Vec& dx, Vec& df, Stats&);
     void project(double t, Vec& x, const System&, Stats&, const Vec* stage_f = nullptr);
 };

@@ -191,6 +191,10 @@ SlopeCorners::~SlopeCorners() = default;
 SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping, bool stage_adjoint)
     : circuit(c), given(c.opt.given) {
     passive(c,mapping,stage_adjoint);
+    if (!complete && !stage_adjoint && controlled(c,mapping)) {
+        complete = coupled = true;
+        return;
+    }
     // The stage adjoint differentiates its own jump quadrature. It
     // does not yet include derivatives of a coupled boundary solve.
     if (complete || mapping || stage_adjoint) return;
@@ -400,6 +404,59 @@ void SlopeCorners::Cutset::solve(double t, const Vec& forcing, Vec& x, Stats& st
         for (int i=0; i<c.size(); ++i) trial[i] = x[i]+get(y,shift[i]);
     }
     throw Error("E_NEWTON","Failed to resolve the departing state.");
+}
+
+// A sensed voltage-source current can jump through a controlled law to
+// an algebraic voltage. Solve for both at once. Each C,V component has
+// one common-mode correction and relative slopes at all its other nodes.
+// Thus G * correction + C * slope = -F fits the original MNA dimension.
+// At a corner the same matrix acts on jumps with a zero static RHS.
+bool SlopeCorners::controlled(const Circuit& c, vector<int>* mapping) {
+    bool sensor = false;
+    for (const auto& d : c.devices) {
+        switch (d.kind) {
+        case Kind::F: case Kind::H: sensor = true; break;
+        case Kind::V: case Kind::I: case Kind::R: case Kind::C:
+        case Kind::G: case Kind::E: break;
+        default: return false;
+        }
+        if (moving_storage(d)) return false;
+    }
+    if (!sensor) return false;
+    Islands fixed(c.nodes);
+    bool loop = false;
+    if (!voltage_graph(c,fixed,loop) || (!loop && !mapping)) return false;
+    // A CCVS clamped by another voltage path could require the
+    // derivative of the sensed current. Leave that to the full DAE.
+    auto graph = fixed;
+    for (const auto& d : c.devices)
+        if (d.kind == Kind::H && !graph.join(d)) return false;
+
+    auto& net = capacitive;
+    vector<int> shift(c.size()), slope(c.nodes+1,-1);
+    for (int j=0; j<c.size(); ++j) {
+        shift[j] = j<c.nodes ? fixed.root(j+1)-1 : j;
+        if (j<c.nodes && shift[j]!=j) slope[j+1]=j;
+        if (shift[j]>=0) net.outputs.emplace_back(shift[j],j);
+    }
+    vector<bool> differentiated(c.size());
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::V || d.kind == Kind::E) differentiated[d.branch]=true;
+        if (d.kind == Kind::V) net.input(d,d.branch,-1);
+    }
+    System sys;
+    stamp(c,Vec(c.size()),0,sys);
+    for (auto [i,j,v] : sys.df) {
+        int k = differentiated[i] ? slope[j+1] : shift[j];
+        if (k>=0) net.matrix.push_back({i,k,v});
+    }
+    for (auto [i,j,v] : sys.dq)
+        if (slope[j+1]>=0) net.matrix.push_back({i,slope[j+1],v});
+    for (int i=0; i<c.size(); ++i)
+        if (!differentiated[i]) net.balance.emplace_back(i,i);
+    net.rhs.resize(c.size());
+    if (mapping) *mapping = std::move(slope);
+    return true;
 }
 
 void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_adjoint) {
@@ -805,6 +862,10 @@ void SlopeCorners::Boundary::project(double t, Vec& x, const Vec& f, Stats& stat
 // homogeneous projection at dx would use the wrong incremental L.
 void SlopeCorners::project_voltage_error(double t, const Vec& x, const System& sys,
                                         Vec& dx, Vec& df, Stats& stats) {
+    if (coupled) {
+        capacitive.project(t,dx,df,stats,true);
+        return;
+    }
     if (inductive.moving.empty()) {
         inductive.project(t,dx,df,stats,true);
         return;

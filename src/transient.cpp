@@ -151,6 +151,7 @@ class Integrator {
     vector<const Device*> clock_laws;
     Vec clock_values, clock_start, clock_distances;
     Vec observed_first, observed_last;
+    Vec control_first, control_last;
     double motion_step = infinity;
     sine::Steps sine_steps;
 
@@ -1506,7 +1507,19 @@ public:
         }
         mark(Profile::Difference);
         if (feedback) {
-            error = feedback->check({t,end,x,first,last,forcing,nonlinear},error);
+            // An F/H control in a capacitor loop senses instantaneous
+            // current. Its raw stage average can have an O(h) bias even
+            // for quadratic charge. Test and retain the same projected
+            // increments, keeping both raw stages for charge integration.
+            if (limits.projects_controls()) {
+                control_first.resize(c.size());
+                control_last.resize(c.size());
+                for (int i=0; i<c.size(); ++i) {
+                    control_first[i] = observed_first[i]-x[i];
+                    control_last[i] = observed_last[i]-x[i];
+                }
+                error = feedback->check({t,end,x,control_first,control_last,forcing,nonlinear},error);
+            } else error = feedback->check({t,end,x,first,last,forcing,nonlinear},error);
             if (controlled) error = std::max(error, current_defect(x));
         }
         mark(Profile::Feedback);
@@ -1695,7 +1708,10 @@ public:
             add_linear_tail(sys,linear_tail);
             std::swap(accepted, sys);
         }
-        if (feedback) feedback->commit(first,last,end-t,at_corner);
+        if (feedback) {
+            if (!control_first.empty()) feedback->commit(control_first,control_last,end-t,at_corner);
+            else feedback->commit(first,last,end-t,at_corner);
+        }
         if (observed_last.empty()) x.swap(state);
         else {
             x.swap(observed_last);

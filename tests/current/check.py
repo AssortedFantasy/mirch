@@ -277,6 +277,66 @@ for sign in (1, -1):
 row = run(refined + "Fcopy 0 c V1 1e15\n.measure copy i(Fcopy)\n")
 close(row, "copy", -4)
 
+# Driving a capacitor fixes current through a voltage constraint. Its
+# mirror must see the instantaneous derivative, including after a knot.
+frequency = 20e6
+omega = 2*math.pi*frequency
+phase = math.radians(40)
+angle = phase + omega*15e-9
+displacement = 10e-12*50e-6*omega*math.cos(angle)
+sine = "sin(0 50u 20Meg 0 0 40)"
+settings = ".tran to=30n maxstep=1n maxsteps=20000 rtol=1e-6 atol=1e-12"
+for method in ("bdf", "trap", "sdirk2"):
+    edits = [f"tran.method={method}"]
+    row = run(f"""V1 x 0 {sine}
+C1 x 0 10p
+F1 out 0 V1 1
+R1 out 0 10k
+{settings}
+.measure output v(out) at=15n
+.end
+""", edits=edits)
+    close(row, "output", 1e4*displacement, "V", rel=3e-6)
+
+    # Feed the H output back to the sensor. KCL gives
+    # Is = C*dV/dt + (V + 10k*Is)/50k. A passive projection misses
+    # the gain, and measuring only the capacitor misses the resistive path.
+    row = run(f"""V1 x 0 {sine}
+V2 x n 0
+C1 n 0 10p
+F1 out 0 V2 1
+R1 out 0 10k
+H1 h 0 V2 -10k
+R2 h 0 1k
+Rfb h n 50k
+{settings}
+.measure copy v(out) at=15n
+.measure gain v(h) at=15n
+.measure sense i(V2) at=15n
+.measure stored i(C1) at=15n
+""", edits=edits)
+    sense = (displacement + 50e-6*math.sin(angle)/50e3)/.8
+    close(row, "sense", sense, rel=3e-6)
+    close(row, "stored", displacement, rel=3e-6)
+    for key in ("copy", "gain"):
+        close(row, key, -1e4*sense, "V", rel=3e-6)
+
+    row = run(f"""V1 x 0 pwl(0 0 10n 50u 20n -50u 30n 0)
+V2 n x 0
+C1 n 0 10p
+H1 h 0 V2 -10k
+R2 h 0 1k
+{settings}
+.measure initial v(h) at=0
+.measure launch v(h) at=1f
+.measure knee v(h) at=10n
+.measure after v(h) at=10.0001n
+""", edits=edits)
+    close(row, "initial", 0, "V")
+    close(row, "launch", .5e-3, "V", rel=1e-8)
+    close(row, "knee", .5e-3, "V", rel=1e-8)
+    close(row, "after", -1e-3, "V", rel=1e-8)
+
 # The line solver rewrites T devices for the delayed network. Probes
 # must still identify the original physical load after that rewrite.
 row = run("""V1 in 0 pwl(0 0 .1n 1)
