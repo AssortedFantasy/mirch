@@ -348,6 +348,68 @@ for family, n in (("mesh", 48), ("planes", 48), ("bus", 128), ("clamps", 48),
 PY
 ```
 
+## Can private contact equations stay out of the global factor?
+
+A MOS model can introduce two internal terminal voltages and two
+explicit series drops. A 16-bit adder has hundreds of these groups.
+The [contact solver](../../src/contact_schur.hpp) recognizes the four
+columns from their incidence and coefficients. It substitutes each
+drop, solves the remaining 2 × 2 system and adds the resulting currents
+and conductances to the external system. Reconstructing a drop from
+current avoids subtracting two almost equal terminal voltages.
+
+Try this after a full solve on a repeated transient stamp layout with
+at least 128 unknowns. Disjoint groups must cover at least half the
+matrix and leave more than 16 external unknowns. Each group has at
+most four pins. Check contact coefficients again on every refactor.
+Reject weak internal diagonals, severe cancellation in an external
+entry or failed reduced pivots. Always test every row of the original
+system, including the eliminated rows. A failed reduced solve after
+refinement gets another attempt with ordinary full factors. The
+`factor_columns` counter includes two private columns per processed
+pair plus the updated external factor columns. Direct drop substitutions
+have no pivot.
+
+[Two artificial loads](test.cpp) expose a blind spot in a residual test.
+Every pin receives 1 A through one contact and returns 1 A through
+another. A shunt of 10⁻²⁰ S can still determine the entire pin voltage.
+An early version lost a shunt and returned 2 V for a 1 V pin with a
+relative row residual below 2 × 10⁻¹⁶. Keep the low bits when combining
+a shared terminal's two conductances with its shunt and when summing
+drives from different blocks. Separate tests change a contact sign,
+weaken an internal pivot and make the external system singular with
+zero right-hand side.
+
+Mean seconds on one Zen 5 thread in two runs per binary, alternating
+order. Compare `634f444` with the same tree plus `c26c7d6` and `2a28809`.
+The script includes generation, launch, simulation and result checks.
+
+| [ASAP7 replay](#when-is-the-whole-sum-ready) | Linear before → after | Script before → after |
+|---|---:|---:|
+| 16-bit tight timing | 2.068 → 1.174 | 10.389 → 9.414 |
+| 16-bit tight charge and settling | 2.611 → 1.427 | 12.264 → 11.076 |
+| 8-bit standard supply ramp | 0.754 → 0.451 | 4.034 → 3.714 |
+| 8-bit standard reverse | 0.485 → 0.273 | 2.460 → 2.242 |
+
+```sh
+export MIRCH_THREADS=1
+python3 tests/linear/ripple.py --process out/fins --method bdf --bits 16 --case timing charge --control tight
+python3 tests/linear/ripple.py --process out/fins --method bdf --bits 8 --case power reverse --control std
+```
+
+For these BDF runs all words and integrated charge checks passed. Changes in settling time
+stayed below 1 as and in supply charge below 5 × 10⁻²⁴ C. These bounds
+compare runs of the same integration method. In particular, initialization
+and step control can move the answer much more. On another x86-64 host
+the 16-bit timing process used 15,652 → 15,760 KiB peak RSS in one pair.
+The solver retains both layouts. For the [8 × 8 multiplier](../../bench/pdk/multiplier.py)
+with trial controls, A changing from 0 to 255 and B held at 255, both runs
+returned 65,025. Linear time fell from 2.94 to 1.95 s. The largest output
+extremum change was 18 nV. Mesh, planes and clamps at size 48 had identical
+step and factor counts. No speed gain is expected without matching blocks.
+With explicit SDIRK2 the 8-bit reverse replay at standard tolerances
+exceeded a 60 s budget on that host both before and after this change.
+
 ## Subnormal rounding
 
 A nominally quiet SRAM node can decay to a subnormal voltage during
