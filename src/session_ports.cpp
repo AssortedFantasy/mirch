@@ -2,6 +2,7 @@
 #include "session_ports.hpp"
 #include "error.hpp"
 #include "linear.hpp"
+#include "wide_float.hpp"
 
 #include <algorithm>
 #include <complex>
@@ -292,15 +293,24 @@ struct SessionPorts::Response {
         for (int i = fixed; i < p; ++i) if (graph.find(i+1) != 0) return false;
 
         Row voltage{}, injection{}, current{};
+        // Contributions may cancel through several distinct scales. A
+        // residual based on a rounded-away injection cannot detect the
+        // missing drive. Sum the independent currents before the port solve.
+        std::array<std::array<double,max_ports>,max_ports> amps;
+        std::array<int,max_ports> counts{};
         for (const auto& s : sources) {
             const auto& d = c.devices[s.index];
             if (width == 2 && d.value != 0) return false; // leave biased AC to normal analysis
             double v = width == 2 ? d.source.ac : d.value;
             if (d.kind == Kind::V) voltage[std::max(s.a,s.b)] = s.a >= 0 ? v : -v;
-            else {
-                if (s.a >= 0) injection[s.a] -= v;
-                if (s.b >= 0) injection[s.b] += v;
+            else if (s.a != s.b) {
+                if (s.a >= 0) amps[s.a][counts[s.a]++] = -v;
+                if (s.b >= 0) amps[s.b][counts[s.b]++] = v;
             }
+        }
+        for (int i = 0; i < p; ++i) if (counts[i]) {
+            auto sum = detail::stamp_sum(0,counts[i],[&](int k) { return amps[i][k]; });
+            injection[i] = static_cast<long double>(sum.hi) + sum.lo;
         }
         if (p > fixed) {
             Entries a;

@@ -122,3 +122,23 @@ def check(binary, sequence):
         two = seq.ask("-", "Rl.r=2100", "Ra.r=72")["results"]
         if one != two or first != seq.ask("-", "Rl.r=1k")["results"]:
             raise AssertionError("identical effective values changed after reordering")
+
+        # Cancellation inside the compensation word must not erase the
+        # only net injection. Equally valid with wide or narrow long double.
+        for ac in (False, True):
+            prefix = "ac " if ac else ""
+            lines = [f"I{i} 0 x {prefix}{drive}"
+                     for i, drive in enumerate(("1", "1e-20", "1e-40", "-1", "-1e-20"))]
+            lines += ["R1 x 0 1e35", ".ac freq=1k" if ac else ".op",
+                      ".measure sense v(x)" + (" real" if ac else "")]
+            if ac:
+                lines.append(".measure gain vdb(x)")
+            Path("opposed").write_text("\n".join(lines) + "\n")
+            for index, load in enumerate([1e35, 3e35, 1e35]):
+                case = seq.ask("-" if index else "opposed", f"R1.r={load}")
+                results = case["results"]
+                assert case["stats"]["method"] == ("ports-ac" if ac else "ports-op"), case
+                assert math.isclose(results["sense"]["value"], load*1e-40, rel_tol=1e-14), case
+                if ac:
+                    assert math.isclose(results["gain"]["value"], 20*math.log10(load*1e-40),
+                                        abs_tol=1e-12), case

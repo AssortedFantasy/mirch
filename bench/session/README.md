@@ -99,6 +99,12 @@ no further work on internal nodes. Use `python3 tests/session/check.py out/mirch
 for independent small-mesh solves, malformed changes, instance priority,
 live-file invalidation and returns to a previous circuit.
 
+The same tests check opposing current sources in both DC and AC. A 1 A
+pair and a 10⁻²⁰ A pair cancel, leaving 10⁻⁴⁰ A through 10³⁵ Ω. The
+cached solve used to give zero instead of 10 µV. A residual check cannot
+detect a drive lost in the sum that defines the equations. The port solve
+now preserves cancellation tails during assembly just like the full solve.
+
 ## An undo that used to change the answer
 
 A 1 V AC source drives 100 Ω, two 2 nΩ resistors in parallel, another
