@@ -1,0 +1,21 @@
+* Two non-overlapping phases charge a flying capacitor and stack it above Vrail.
+.param ron=.1 roff=1e9 delay=0 stop=10u
+Vrail rail 0 3.3
+Vphi1 p 0 pulse(0 1 {delay} 10n 10n 450n 1u)
+Vphi2 q 0 pulse(0 1 500n 10n 10n 450n 1u)
+S1 a rail p 0 pass
+S2 b 0 p 0 pass
+S3 a out q 0 pass
+S4 b rail q 0 pass
+.model pass SW(ron={ron} roff={roff} vt=0.5)
+Cfly a b 100n
+Cout out 0 1u
+Rload out 0 100
+.tran to={stop}
+.measure start v(out) at=0
+.measure out v(out) at={stop}
+.measure load i(Rload) integral
+.measure feed i(S3) integral
+.measure cap i(Cout) integral
+.measure fly v(a,b) at={stop}
+.end

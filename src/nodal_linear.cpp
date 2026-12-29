@@ -16,7 +16,7 @@ namespace mirch {
 // internal currents depend only on differences, as do their branch rows.
 // Keep private temperature nodes and all branch currents independent.
 vector<int> contact_groups(const Circuit& c, bool floating_only, ContactMode mode) {
-    bool separated = mode != ContactMode::Bias;
+    bool separated = mode != ContactMode::Bias && mode != ContactMode::Flying;
     vector<int> parent(c.nodes+1);
     std::iota(parent.begin(),parent.end(),0);
     // In AC a fixed reference may terminate even a very weak return
@@ -45,6 +45,7 @@ vector<int> contact_groups(const Circuit& c, bool floating_only, ContactMode mod
         return i;
     };
     for (const auto& d : c.devices) {
+        if (mode == ContactMode::Flying && d.kind != Kind::C && d.kind != Kind::V) continue;
         switch (d.kind) {
         case Kind::E: {
             if (!separated) return {};
@@ -62,7 +63,7 @@ vector<int> contact_groups(const Circuit& c, bool floating_only, ContactMode mod
             break;
         }
         case Kind::C:
-            if (mode != ContactMode::ACWithCapacitors || !d.value) break;
+            if ((mode != ContactMode::ACWithCapacitors && mode != ContactMode::Flying) || !d.value) break;
             [[fallthrough]];
         case Kind::V: case Kind::R: case Kind::L: {
             int a = d.pin[0], b = d.pin[1];
@@ -378,6 +379,57 @@ struct NodalLinear::DiodeCuts {
 NodalLinear::NodalLinear() = default;
 NodalLinear::~NodalLinear() = default;
 
+// A short step through a flying capacitor can round away *both* return
+// paths in G + alpha C. The resulting common voltage is unconstrained,
+// even when the solver happens to find a pivot with good backward error.
+// The switch network is fixed between events. Predict which islands are
+// at risk once, keeping source-clamped plates in the grounded component.
+void NodalLinear::prepare_floating(const Circuit& c) {
+    if (std::none_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
+        return d.kind == Kind::C && d.pin[0] >= 0 && d.pin[1] >= 0;
+    })) return;
+    auto group = contact_groups(c,true,ContactMode::Flying);
+    if (group.empty()) return;
+    Vec cap(c.nodes), path(c.nodes);
+    for (const auto& d : c.devices) {
+        if (d.kind != Kind::C && d.kind != Kind::R) continue;
+        int p = d.pin[0] < 0 ? -1 : group[d.pin[0]];
+        int n = d.pin[1] < 0 ? -1 : group[d.pin[1]];
+        if (d.kind == Kind::C && p >= 0 && p == n) cap[p] += std::abs(d.value);
+        if (d.kind == Kind::R && d.branch < 0 && p != n) {
+            if (p >= 0) path[p] += 1 / std::abs(d.value);
+            if (n >= 0) path[n] += 1 / std::abs(d.value);
+        }
+    }
+    // Each capacitor contributes four entries. As for weak contacts,
+    // change basis before cancellation costs half the significand.
+    double threshold = 4 * std::sqrt(std::numeric_limits<double>::epsilon());
+    for (int i = 0; i < c.nodes; ++i) {
+        int r = group[i];
+        if (r == i || !cap[r]) continue;
+        double alpha = path[r] / (threshold * cap[r]);
+        flying.push_back({i,r,alpha});
+        upper = std::min(upper,alpha);
+    }
+}
+
+void NodalLinear::select_floating(int nodes, double alpha) {
+    lower = 0;
+    upper = infinity;
+    transform.reset();
+    root.resize(nodes);
+    std::iota(root.begin(),root.end(),0);
+    bool changed = false;
+    for (auto [i,r,limit] : flying) {
+        if (alpha >= limit) {
+            root[i] = r;
+            changed = true;
+            lower = std::max(lower,limit);
+        } else upper = std::min(upper,limit);
+    }
+    if (!changed) root.clear();
+}
+
 void NodalLinear::prepare(const Circuit& c, bool diode_cuts) {
     cuts.reset();
     if (diode_cuts) {
@@ -447,6 +499,7 @@ void NodalLinear::solve(const Circuit& c, const System& input, double alpha, Vec
         if (raw.f.empty()) stamp(c,state,time,raw);
         return raw;
     };
+    if (alpha < lower || alpha >= upper) select_floating(c.nodes,alpha);
     if (screen) {
         screen = false;
         select_weak_contacts(root,unassembled(),alpha);

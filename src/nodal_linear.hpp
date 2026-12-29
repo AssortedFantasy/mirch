@@ -8,7 +8,7 @@ namespace mirch {
 // Representative per electrical node, or empty for ineligible circuits.
 // By default keep groups with an R, V or L path to ground unchanged.
 // AC can group contacts in a mixed network and recheck every raw stamp.
-enum class ContactMode { Bias, AC, ACWithCapacitors, DCCut };
+enum class ContactMode { Bias, AC, ACWithCapacitors, DCCut, Flying };
 vector<int> contact_groups(const Circuit&, bool floating_only = true, ContactMode = ContactMode::Bias);
 
 void select_weak_contacts(vector<int>&, const System&, double alpha);
@@ -23,11 +23,16 @@ class NodalLinear {
     std::unique_ptr<DiodeCuts> cuts;
     struct Transform;
     std::unique_ptr<Transform> transform;
+    struct Plate { int node, group; double alpha; };
+    vector<Plate> flying;
+    double lower = 0, upper = infinity;
+    void select_floating(int nodes, double alpha);
     bool screen = false;
     bool ready = false;
 public:
     NodalLinear();
     ~NodalLinear();
+    void prepare_floating(const Circuit&);
     void prepare(const Circuit&, bool diode_cuts = false);
     bool needs_stamps() const { return cuts || !root.empty(); }
     void solve(const Circuit&, const System&, double alpha, Vec& rhs,

@@ -858,6 +858,7 @@ public:
         // Projection needs both stage states and their static residuals.
         nonlinear |= !diodes.empty() || projects;
         if (direct || !diodes.empty()) linear.prepare(c,true);
+        else if (!nonlinear) linear.prepare_floating(c);
 #ifdef MIRCH_OSDI
         // A 107 terminal charge depends on state, regardless of how
         // independent sources drive it. Adding a zero-valued current

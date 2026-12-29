@@ -290,3 +290,13 @@ coil = 12/1.01 * (1 - math.exp(-damping*dt) *
 close(buck, "rising", coil, 2e-7)
 close(buck, "flux", 10e-6*(read(buck, "ifinal") - read(buck, "istart")), 1e-12)
 close(buck, "feed", read(buck, "load") + 10e-6*(read(buck, "out") - read(buck, "start")), 1e-12)
+
+# The two phases leave both ends of Cfly isolated except for 1 GΩ
+# leakage paths. The 10 µs stop is one binary64 tick after a pulse edge.
+# bench/power/survey.py propagates the independent two-state solution.
+doubler = (here / "doubler.cir").read_text()
+for deck in (doubler, doubler.replace("Cfly a b", "Cfly b a")):
+    pump = run(deck)
+    close(pump, "out", 3.897025626262333, 3e-6)
+    close(pump, "fly", .5990987400939554, 3e-6)
+    close(pump, "feed", read(pump, "load") + read(pump, "cap"), 2e-11)
