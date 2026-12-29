@@ -1,0 +1,25 @@
+* 1 MHz synchronous buck with a body diode across each switch.
+.param ron=.01 roff=1e9 series=.01 tt=0 cj=0 stop=3u
+Vrail rail 0 12
+Vphi1 p 0 pulse(0 1 10n 10n 10n 260n 1u)
+Vphi2 q 0 pulse(0 1 300n 10n 10n 680n 1u)
+S1 sw rail p 0 pass
+S2 sw 0 q 0 pass
+.model pass SW(ron={ron} roff={roff} vt=0.5)
+D1 sw rail body
+D2 0 sw body
+.model body D(is=1p rs={series} tt={tt} cjo={cj})
+Lcoil sw out 10u
+Cout out 0 10u
+Rload out 0 1
+.tran to={stop}
+.measure start v(out) at=0
+.measure out v(out) at={stop}
+.measure load i(Rload) integral
+.measure feed i(Lcoil) integral
+.measure cap i(Cout) integral
+.measure peak i(Lcoil) max
+.measure flux v(sw,out) integral
+.measure istart i(Lcoil) at=0
+.measure ifinal i(Lcoil) at={stop}
+.end

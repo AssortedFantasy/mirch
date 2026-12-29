@@ -274,3 +274,19 @@ for device in ("Q1 c a 0 m\nR2 c 0 100\n.model m npn(cje=1n cjc=.1n tf=1n)",
 # Unspecified initial charge and impossible ideal impulses remain invalid.
 run("R a 0 1k\n"+diode.format(rs=0).replace(".tran",".tran init=given"),error="E_IC")
 run("Bstep a 0 V={if(time>1u,-.5,0)}\n"+diode.format(rs=0),error="E_SINGULAR")
+
+
+# At the first closure, 100 S times the rounding error on a 12 V rail
+# used to defeat the event KCL check in the presence of series diodes.
+# From 15 to 285 ns the switch drives a nearly ideal series-L, shunt-RC
+# step. The tiny precharge and diode leakage are below the 0.2 µA budget.
+synchronous = (here / "synchronous.cir").read_text()
+buck = run(synchronous.replace(".end", ".measure rising i(Lcoil) at=250n"))
+damping = (1 + .01)/(2*10e-6)
+omega = math.sqrt(1.01/1e-10 - damping**2)
+dt = 235e-9
+coil = 12/1.01 * (1 - math.exp(-damping*dt) *
+                  (math.cos(omega*dt) - damping/omega*math.sin(omega*dt)))
+close(buck, "rising", coil, 2e-7)
+close(buck, "flux", 10e-6*(read(buck, "ifinal") - read(buck, "istart")), 1e-12)
+close(buck, "feed", read(buck, "load") + 10e-6*(read(buck, "out") - read(buck, "start")), 1e-12)

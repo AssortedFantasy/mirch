@@ -1679,9 +1679,12 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
     // Refinement requires every device to consume the extra voltage bits.
     // Temporary shunt stages only provide a guess for the next solve.
     // A final wide result needs a consumer that retains the extra bits.
+    // Junction diodes consume the refined terminal drop. Their private
+    // junction voltage is already differential and independent of bias.
     DCNodes preview;
     if (std::all_of(p.physics_devs.begin(), p.physics_devs.end(), [](auto d){
-            return thermal_sink_pin(*d) >= 0 || d->physics->behavior || continuous_switch(*d);
+            return thermal_sink_pin(*d) >= 0 || d->physics->behavior ||
+                   continuous_switch(*d) || junction_diode(*d);
         }) &&
         std::all_of(p.mos.begin(), p.mos.end(), [](auto d){
             return d->model.level == 1 || d->model.level == 54 || d->model.uses_osdi();
