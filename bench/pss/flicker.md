@@ -75,6 +75,13 @@ checks propagation under the explicit frozen-noise assumption and
 cannot establish whether that assumption is physical.
 
 Swapping pins differs from reversing drain bias during an orbit.
+Add `--drain-reversal` to either command to drive the drain with a
+100 mV sine at constant 0.8 V gate bias. This uses a 1 Ω sensing gain
+and 256 midpoint samples to resolve the change of active drain. For
+both pin orders, the largest complex error was 38 ppm of the source
+vector norm. The reversal check allows 100 ppm, compared with 10 ppm
+for smooth gate modulation.
+
 [This short deck](reversal.cir) keeps the gate at 0.8 V and sweeps the
 drain from −100 to +100 mV. Its ideal dependent source reads current
 without loading the circuit.
