@@ -42,6 +42,32 @@ def check(row, key, target, budget, unit):
         raise AssertionError(f"{key} got {value:.17g}, expected {target:.17g} ± {budget:.3g} {unit}")
 
 
+def sensed_rail(binary):
+    # A ramp charges the 2 fF coupling capacitor through two series
+    # resistors. After the ramp ends the remaining current decays as
+    # exp(-t/tau). Check the contact itself as well as signed supply
+    # charge over the full and clipped intervals.
+    for feed, pins, sign in ((100e-6, "src rail", -1), (1e-6, "rail src", 1)):
+        tau = (1000+feed)*2e-15
+        total = .7*2e-15
+        peak = total/10e-12*(-math.expm1(-10e-12/tau))
+        clipped = total - peak*tau*math.exp(-2e-12/tau)
+        for method in ("bdf", "trap", "sdirk2"):
+            row = execute(binary, f"""Vdd src 0 .7
+Rfeed {pins} {feed}
+Rload swing target 1k
+C1 rail target 2f
+Vsig swing 0 pulse(0 .7 20p 10p 10p 200p 500p)
+.tran to=150p maxstep=1p method={method} rtol=1e-6 atol=1e-9
+.measure q i(Vdd) integral
+.measure early i(Vdd) integral to=32p
+.measure feed i(Rfeed) at=30p
+""")
+            check(row, "q", total, 5e-21, "C")
+            check(row, "early", clipped, 5e-21, "C")
+            check(row, "feed", sign*peak, 5e-10, "A")
+
+
 def crossover(binary):
     # Vg and Vd are affine and their sum is constant. Both ramp endpoints
     # have zero drain current. The whole pulse fits in the last 1.96 ns.
@@ -547,6 +573,7 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--compact", action="store_true", help="also check signed BSIM4 gate charge")
     args = parser.parse_args()
+    sensed_rail(args.binary)
     crossover(args.binary)
     diode(args.binary)
     trap_latch(args.binary)

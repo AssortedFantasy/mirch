@@ -319,9 +319,10 @@ An adaptive transient must still start at binary64 voltages. If the DC
 solve needed refinement, the solver re-evaluates the rounded state at
 time zero. Its KCL limit is `0.5 (0.001 atol + rtol Σ|I|)` in amperes
 with no charge allowance. Each voltage equation must meet `atol`. The
-10 pA test accepts startup at 1 µV but rejects it at 1 pV with
-`E_RESIDUAL`. The original unshunted DC solve must pass its own checks
-in both cases.
+10 pA test with two parallel 20 µΩ contacts accepts startup at
+1 µV but rejects it at 1 pV with `E_RESIDUAL`. A single 10 µΩ link
+can retain its branch current and now passes at 1 pV, measuring
+10 pA and 0.1 fV. Both require the original unshunted DC checks.
 
 ## Compact supply contacts during a transient
 
@@ -335,6 +336,15 @@ tolerances. The method keeps both nodes and the full equation
 `Vp − Vn = R I`. Newton also applies it to increments to avoid
 reinjecting the rounding error each step. Request `v(p,n)` directly
 to read the signed product, including across a series 0 V ammeter.
+
+In a passive circuit the transient contact screen applies to links
+between free storage nodes and from a prescribed rail to either end
+of a capacitor. On `39c8f5a` the [coupled ramp](../bdf_quality/check.py)
+failed through a 100 µΩ supply feed. The one-ULP current change
+already exceeded the KCL budget. Now BDF, trap and SDIRK2 recover
+1.4 fC to within 0.005 aC at both 100 µΩ and 1 µΩ. Run
+`python3 tests/bdf_quality/check.py out/mirch` to check contact polarity,
+peak current and the partial charge two picoseconds after the ramp.
 
 The [compact check](contacts.py) adds a 20 pA pulse to a 70 aA
 resistive load and checks the return through a 10 µΩ feed, including

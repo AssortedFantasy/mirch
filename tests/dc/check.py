@@ -181,8 +181,17 @@ C1 out 0 2f
 """
     run(binary, contact+".op\n.measure drop v(in,out)\n.measure current i(V1)\n",
         {"drop": 1e-16, "current": -1e-11}, abs_tol=0)
+    # At 1 pV the single feed now keeps an independent branch current.
+    run(binary, contact+""".tran to=2p maxstep=1p rtol=1e-6 atol=1e-12
+.measure drop v(in,out) at=2p
+.measure current i(V1) at=0
+.measure feed i(R1) at=2p
+""", {"drop": 1e-16, "current": -1e-11, "feed": 1e-11}, abs_tol=0)
+    # Two parallel contacts preserve the exact resistance but require
+    # the original nodal formulation. Preserve its startup diagnostic.
+    parallel = contact.replace("R1 in out 10u", "R1 in out 20u\nR2 in out 20u")
     for tol in ("1e-6", "1e-12"):
-        report = run(binary, contact+f""".tran to=2p maxstep=1p rtol=1e-6 atol={tol}
+        report = run(binary, parallel+f""".tran to=2p maxstep=1p rtol=1e-6 atol={tol}
 .measure out v(out) at=2p
 .measure current i(V1) at=0
 """, {"out": .7, "current": -1e-11}, abs_tol=0,

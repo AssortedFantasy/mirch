@@ -39,12 +39,12 @@ std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
     };
     if (std::none_of(c.devices.begin(), c.devices.end(), candidate)) return {};
     vector<bool> storage(compact ? 0 : c.nodes);
-    NodeGroups fixed(compact ? c.nodes+1 : 0);
+    NodeGroups fixed(c.nodes+1);
     for (const auto& d : c.devices) {
         if (d.physics) return {};
         switch (d.kind) {
         case Kind::V:
-            if (compact) fixed.join(d.pin[0]+1,d.pin[1]+1);
+            fixed.join(d.pin[0]+1,d.pin[1]+1);
             break;
         case Kind::I: case Kind::R: case Kind::K: break;
         case Kind::NMOS: case Kind::PMOS:
@@ -52,22 +52,24 @@ std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
             break;
         case Kind::C: case Kind::L:
             if (d.source.wave != Wave::DC) return {};
-            if (!compact && d.kind == Kind::C && d.value && (d.pin[0] < 0) != (d.pin[1] < 0))
-                storage[std::max(d.pin[0],d.pin[1])] = true;
+            if (!compact && d.kind == Kind::C && d.value)
+                for (int pin : {d.pin[0],d.pin[1]}) if (pin>=0) storage[pin]=true;
             break;
         default: return {};
         }
     }
-    // On passive grids only lift contacts between free storage nodes.
+    // Passive links can carry displacement current into either end
+    // of a capacitor. Exclude its voltage-constrained terminals.
     if (!compact) for (const auto& d : c.devices) if (d.kind == Kind::V)
         for (int p : {d.pin[0],d.pin[1]}) if (p >= 0) storage[p] = false;
-    // Compact gate leakage can vanish on a rail even if its drop
-    // fits a loose transient budget. Lift links between a prescribed
-    // supply and a free net, including floating current sensors.
+    // Retain supply-to-storage currents as well as those between
+    // free storage nodes. A compact supply feed can carry gate
+    // leakage without any explicit capacitors.
     auto lift = [&](const Device& d) {
         int a = d.pin[0], b = d.pin[1];
-        if (compact) return (fixed.find(a+1) == 0) != (fixed.find(b+1) == 0);
-        return storage[a] && storage[b];
+        bool supply = (fixed.find(a+1) == 0) != (fixed.find(b+1) == 0);
+        if (compact) return supply;
+        return supply ? storage[a] || storage[b] : storage[a] && storage[b];
     };
     // A loop needs an independent voltage balance around the loop.
     // Two links in parallel, for example, can share the correct total
