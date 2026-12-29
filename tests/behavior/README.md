@@ -157,6 +157,14 @@ knot, then switches branches for departure. Tests reverse the ramp, swap
 the bounds, cross two moving rails and check current and integrated charge
 for `TABLE`, `ABS`, `URAMP`, `MIN`, `MAX` and a clipped sinusoidal clock.
 
+For the 1 µs RC tail in `check.py`, a predicted crossing can round to
+the same solved input for many clock ticks. Retry within the bracket
+before committing any such step. A harder case remains open. In that
+test replace 100 with 1.5 in the gain, .995 with .9995 in the law,
+add `Vref ref 0 2` and return both B1 and C2 to ref. Newton can still
+fail at 7.601 µs as a one-ULP voltage correction produces a large
+source-current correction. Keep this failure visible.
+
 A continuous IF can change slope while keeping the capacitor voltage.
 At the event, the departing equation replaces the already imposed voltage
 constraint with its derivative after checking compatibility. For moving

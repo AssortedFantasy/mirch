@@ -1939,7 +1939,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         // Only an otherwise acceptable step may select a new branch.
         if (!behavior.empty()) {
             double event = step.switch_boundary(behavior,x,t,end,error <= 1);
-            if (event < end && (event > t || error <= 1)) {
+            if (event != end && (event > t || error <= 1)) {
                 ++stats.rejected;
                 if (profile) ++profile->probe_retries;
                 if (event == t) {
@@ -1952,6 +1952,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                         throw Error("E_SWITCH","Cannot locate behavioral event at " + number(t) + " s.");
                     probe = event;
                     probe_span = std::max(probe_span,h);
+                    h = std::max(h,event-t);
                 }
                 continue;
             }

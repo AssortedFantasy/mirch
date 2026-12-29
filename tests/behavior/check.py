@@ -346,6 +346,21 @@ C1 out 0 1n
 """), rise=.0005*left, fall=.0005*right, after=.0005*right, back=.0005*left,
           charge=-1e-9*(left+right))
 
+# At the first knot in a slow RC tail, several representable time
+# increments can leave the solved voltage unchanged. The source delivers
+# 1 nF * .995 V, and i(C2) at 5 us = 100 * exp(-5) mA.
+v = solve("""Vin in 0 1
+R1 in x 1k
+C1 x 0 1n ic=0
+B1 out 0 V={limit(100*(v(x)-.995)+.995,0,.995)}
+C2 out 0 1n ic=0
+.tran to=8u init=given maxstep=300n maxsteps=10000
+.measure slope i(C2) at=5u
+.measure charge i(B1) integral
+""")
+assert math.isclose(v["slope"], .1*math.exp(-5), rel_tol=1e-4), v
+assert math.isclose(v["charge"], -.995e-9, rel_tol=1e-4), v
+
 # A phase probe helps locate the crossings but never changes the law.
 v = solve("""B1 out 0 V={limit(sin(2*pi*1e6*time),.1,.9)}
 C1 out 0 1n

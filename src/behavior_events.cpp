@@ -521,6 +521,7 @@ static double crossing(const BehaviorLaw::Boundary& g, const Vec& params,
 double BehaviorEvents::boundary(const Vec& x, const Vec& first, const Vec& last,
                                 bool absolute, double t, double end, bool accepted) {
     double target = end;
+    Bracket next;
     for (auto& m : monitors) {
         const double mid = t + sdirk::gamma*(end-t);
         m.law->sample(*m.data,x,nullptr,t,scratch,m.start);
@@ -530,9 +531,36 @@ double BehaviorEvents::boundary(const Vec& x, const Vec& first, const Vec& last,
             auto g = m.law->boundaries[j];
             if (!g.latched(project_knots)) g.slot = -1;
             if (g.slot >= 0 && !accepted) continue;
-            target = std::min(target,crossing(g,m.data->params,m.start[j],m.mid[j],m.end[j],t,end));
+            double event = crossing(g,m.data->params,m.start[j],m.mid[j],m.end[j],t,end);
+            if (event >= target) continue;
+            Bracket candidate;
+            if (g.slot >= 0 && event > t && g.surface == BehaviorLaw::Surface::Knot) {
+                double left = t;
+                if (bracket.monitor == &m && bracket.index == j && bracket.begin == t &&
+                    bracket.left < end) left = bracket.left;
+                if (event <= left) event = std::nextafter(left,end);
+                candidate = {&m,j,t,left,event,end};
+            }
+            if (event < target) {
+                target = event;
+                next = candidate;
+            }
         }
     }
+    // A solved voltage can round to the same value over many clock ticks.
+    // Committing a clipped trial with no representable motion would
+    // restart the same root search forever. Grow inside the proven
+    // bracket, always solving from the original state.
+    if (auto m = bracket.monitor; m && accepted && target == end &&
+        t == bracket.begin && end <= bracket.trial && end < bracket.right) {
+        auto j = bracket.index;
+        if (m->start[j] == m->mid[j] && m->start[j] == m->end[j]) {
+            bracket.left = end;
+            bracket.trial = std::min(bracket.right,end+(end-t));
+            return bracket.trial;
+        }
+    }
+    bracket = next;
     return target;
 }
 

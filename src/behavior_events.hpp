@@ -85,6 +85,11 @@ class BehaviorEvents {
     };
     vector<Monitor> monitors;
     bool project_knots = false;
+    struct Bracket {
+        const Monitor* monitor = nullptr;
+        size_t index = 0;
+        double begin = 0., left = 0., trial = 0., right = 0.;
+    } bracket;
     Vec scratch;
 public:
     // A latched surface needs per-trajectory state, never shared
@@ -92,6 +97,7 @@ public:
     static bool latched(const Circuit&, bool knots = false);
     void start(const Circuit&, const Vec&, bool knots);
     bool empty() const { return monitors.empty(); }
+    // A retry can expand a clipped probe, never past the original span.
     double boundary(const Vec& x, const Vec& first, const Vec& last,
                     bool absolute, double t, double end, bool accepted);
     bool depart();
