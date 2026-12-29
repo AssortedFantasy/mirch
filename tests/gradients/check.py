@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from shared import shared
+from shared import run as solve_deck, shared
 
 root = Path(__file__).resolve().parents[2]
 deck = root/"examples/filter.mi"
@@ -45,6 +45,7 @@ C2 out 0 1n
 R1 out 0 100
 .tran to=500n maxstep=5n rtol=1e-6
 .measure vo v(out) at=400n
+.measure draw i(V1) at=400n
 """
 
 
@@ -56,17 +57,62 @@ def divider_value(c1=1e-9, c2=1e-9, r=100):
     return (response*complex(math.cos(angle)-decay, math.sin(angle))).imag
 
 
-case = subprocess.run([sys.argv[1], "sensitivity", "--json", "-"], timeout=15,
-                      capture_output=True, text=True, input=divider, check=True)
-answer = json.loads(case.stdout)["results"]["vo"]
-assert math.isclose(answer["value"], divider_value(), abs_tol=2e-7), answer
-for field, key, value in [("C1.c", "c1", 1e-9), ("C2.c", "c2", 1e-9), ("R1.r", "r", 100)]:
-    delta = value*1e-4
-    lo, hi = (divider_value(**{key: value+sign*delta}) for sign in (-1,1))
-    assert math.isclose(answer["derivatives"][field], (hi-lo)/(2*delta), rel_tol=1e-5), answer
-case = subprocess.run([sys.argv[1], "sensitivity", "--json", "-"], timeout=15,
-                      capture_output=True, text=True, input=divider.replace("v(out)", "i(V1)"))
-assert case.returncode and json.loads(case.stdout)["error"]["code"] == "E_SENSITIVITY"
+# KCL gives (C1+C2) dVout/dt = C1 dVin/dt - Vout/R.
+def divider_current(c1=1e-9, c2=1e-9, r=100):
+    w = math.tau*1e6
+    return -c1*(c2*w*math.cos(400e-9*w) + divider_value(c1,c2,r)/r)/(c1+c2)
+
+
+def projected_currents():
+    exe = sys.argv[1]
+    flags = ("sensitivity", "--json", "-")
+    readings = solve_deck(exe, *flags, source=divider)["results"]
+    for key, oracle in (("vo", divider_value), ("draw", divider_current)):
+        answer = readings[key]
+        assert math.isclose(answer["value"], oracle(), rel_tol=1e-6), answer
+        for field, arg, value in [("C1.c", "c1", 1e-9), ("C2.c", "c2", 1e-9), ("R1.r", "r", 100)]:
+            delta = value*1e-4
+            lo, hi = (oracle(**{arg: value+sign*delta}) for sign in (-1,1))
+            assert math.isclose(answer["derivatives"][field], (hi-lo)/(2*delta), rel_tol=1e-5), answer
+
+    # The other end of a floating capacitor is on a DC supply. The exact
+    # zero sample sees DC bias, but the first interval starts with C*omega.
+    supplies = """V1 in 0 sin(.25 1 1Meg)
+V2 ref 0 -.4
+C1 in ref 1n
+R1 in ref 1k
+.tran to=300n rtol=1e-6
+.measure dc i(V2) at=0
+.measure right i(V2) at=1e-17
+.measure charge i(V2) integral to=250n
+"""
+    readings = solve_deck(exe, *flags, source=supplies)["results"]
+    w = math.tau*1e6
+    for key, dv, area in (("dc", 0, .65), ("right", w, .65), ("charge", 1, .65*250e-9+1/w)):
+        a = readings[key]
+        assert math.isclose(a["value"], 1e-9*dv + area/1e3, rel_tol=1e-6), a
+        assert math.isclose(a["derivatives"]["C1.c"], dv, rel_tol=1e-6), a
+        assert math.isclose(a["derivatives"]["R1.r"], -area/1e6, rel_tol=1e-6), a
+    delayed = supplies.replace("1Meg)", "1Meg 100n)")
+    error = solve_deck(exe, *flags, source=delayed, ok=False)["error"]
+    assert error["code"] == "E_SENSITIVITY", error
+
+    # Nonlinear channel and fixed gate overlap. Perturb load resistance
+    # while the device is off and channel width while it conducts.
+    rect = (root/"tests/seams/cases/14_mos1_rectifier_cgs_sens_pss.cir").read_text()
+    rect = rect.replace("v(out)", "i(Vin)").replace("rtol=1e-4", "rtol=1e-7")
+    rect = rect.replace(".end", ".measure active i(Vin) at=22u\n.end")
+    readings = solve_deck(exe, *flags, source=rect)["results"]
+    for key, field, value in (("vo", "Rload.r", 1000), ("active", "M1.w", 200e-6)):
+        slope = readings[key]["derivatives"][field]
+        delta = .005*value
+        variants = (solve_deck(exe, "run", "--json", "-", f"{field}={value+sign*delta}", source=rect)
+                    for sign in (-1, 1))
+        lo, hi = (row["results"][key]["value"] for row in variants)
+        assert slope > 0 and math.isclose(slope, (hi-lo)/(2*delta), rel_tol=.01), (slope, lo, hi)
+
+
+projected_currents()
 
 # The ideal source's current drops to zero at 1 ns, but the buffer
 # precludes exact slope projection. No derivative of a fictitious ramp.

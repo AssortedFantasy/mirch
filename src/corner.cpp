@@ -913,6 +913,51 @@ void SlopeCorners::current_tangents(const System& sys, vector<Vec>& columns, Sta
     }
 }
 
+// Reverse replay needs a unique slope at each interior sample. Even
+// equal ramp-cap endpoints can acquire a time-dependent partial.
+bool SlopeCorners::can_pull_back_currents() const {
+    return isolated_currents() && projects() && !given &&
+           std::none_of(circuit.devices.begin(),circuit.devices.end(),[](const Device& d) {
+               return ramp_cap(d) || (d.kind == Kind::V && d.source.wave != Wave::DC &&
+                      (d.source.wave != Wave::Sin || sine::delay(d.source.args) != 0));
+           });
+}
+
+// At fixed C, independent drives have a symmetric slope system
+// [ C  A ] [ v' ] = [ -F(x) ]
+// [ A' 0 ] [ di ]   [  e'   ]
+// where i + di is the observable current. The same factor solves the
+// transpose for a branch weight. The adjoint contribution is
+// -lambda' (F_x dx + F_p dp + dC v'). Source slopes are prescribed.
+bool SlopeCorners::current_pullback(int branch, double weight, const System& sys, double t,
+                                    Vec& adj, Vec& lambda, Vec& slope, Stats& stats) {
+    auto& net = capacitive;
+    std::fill(net.rhs.begin(),net.rhs.end(),0);
+    for (auto [row,i] : net.outputs) if (i == branch) {
+        net.rhs[row] = weight;
+        net.solve_slopes(t,{},stats);
+        lambda.assign(circuit.size(),0);
+        for (auto [r,n] : net.balance) lambda[n] = net.rhs[r];
+        for (auto [r,j,g] : sys.df) adj[j] -= lambda[r]*g;
+        // A' lambda = weight, so the explicit branch term cancels
+        // identically. No device reads a projected current here.
+        for (auto [r,k] : net.outputs) adj[k] = 0;
+
+        // Reconstruct slopes for the direct capacitance partials.
+        // The branch current in F may already be projected, which
+        // changes only di. The first interval departs on the right.
+        std::fill(net.rhs.begin(),net.rhs.end(),0);
+        for (auto [r,n] : net.balance) net.rhs[r] = -sys.f[n];
+        for (const auto& input : net.inputs)
+            net.rhs[input.plus] = input.d->source.sin_slope(t);
+        net.solve_slopes(t,{},stats);
+        slope.assign(circuit.size(),0);
+        for (auto [r,n] : net.balance) slope[n] = net.rhs[r];
+        return true;
+    }
+    return false;
+}
+
 // When the projection is unavailable, a capacitor with one free terminal
 // still has its current fixed by ordinary KCL there. A path through
 // R,C,V also rules out an inductor spanning an ideal current cutset.

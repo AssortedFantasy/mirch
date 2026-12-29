@@ -92,6 +92,9 @@ public:
     const auto& current_outputs() const { return capacitive.outputs; }
     void current_tangents(const System&, vector<Vec>&, Stats&);
     bool restart_currents(Vec&, Stats&);
+    bool can_pull_back_currents() const;
+    bool current_pullback(int branch, double weight, const System&, double t,
+                          Vec& adj, Vec& lambda, Vec& slope, Stats&);
     void project_voltage_error(double t, const Vec& x, const System&, Vec& dx, Vec& df, Stats&);
     void project(double t, Vec& x, const System&, Stats&, const Vec* stage_f = nullptr);
 };

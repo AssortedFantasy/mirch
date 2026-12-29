@@ -1852,8 +1852,9 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     if (tangent && replay_currents)
         for (auto [row,i] : limits.current_outputs()) for (const auto& q : c.queries)
             observed_current |= q.index == i || q.negative == i;
-    if (observed_current && project_currents)
-        throw Error("E_SENSITIVITY","This measurement needs an instantaneous voltage-source current derivative.");
+    if (observed_current && project_currents && !limits.can_pull_back_currents())
+        throw Error("E_SENSITIVITY","Projected source current derivatives need fixed capacitors, "
+                    "DC initialization and DC or undelayed SIN voltage drives.");
     if (mos) mos->start(c,x);
     sample(0, x);
     double t = 0, corner = solver->boundary(t);
@@ -1909,9 +1910,9 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (switches && !retries && switches->update(x,t,stats)) transition();
         else if (slope) {
             solver->invalidate_limit();
-            if (tangent && (!replay_currents || observed_current)) throw Error("E_SENSITIVITY",
-                "Source slope change at " + number(t) + " s requires a one-sided derivative.");
-            if (jump) right_pending = true;
+            if (tangent && (!replay_currents || (observed_current && (!project_currents || t != 0))))
+                throw Error("E_SENSITIVITY","Source slope change at " + number(t) + " s requires a one-sided derivative.");
+            if (jump && (!tangent || observed_current)) right_pending = true;
             else if (!replay_currents) marker = true;
         }
         auto& step = *solver;
@@ -2160,8 +2161,8 @@ Results stage_charge(const Circuit& c, Stats& stats) {
 
 void transient_stages(const Circuit& c, const Sample& sample, Stats& stats,
                       const std::function<void(double,const Vec&,const Vec&)>& observer,
-                      InitialTangent* tangent, const UnresolvedSample& unresolved) {
-    integrate(c, sample, stats, observer, {}, unresolved, tangent);
+                      InitialTangent* tangent, const UnresolvedSample& unresolved, const Sample& jump) {
+    integrate(c, sample, stats, observer, jump, unresolved, tangent);
 }
 
 void transient(const Circuit& c, const Sample& sample, Stats& stats,

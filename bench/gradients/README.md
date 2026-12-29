@@ -257,9 +257,14 @@ linked inputs. `--feed` requires a fixed experiment.
 An ideal voltage source can drive a loop of fixed capacitors, including
 Level 1 MOS `cgs` and `cgd`. If its branch current has no feedback,
 the [voltage derivative](../../tests/gradients/check.py) survives even
-when that current jumps at a source corner. A transient objective on
-the projected source current itself still needs a separate derivative
-and returns `E_SENSITIVITY`.
+when that current jumps at a source corner. For DC initialization with
+constant and undelayed SIN voltage drives, `i(V1)` can also be a transient
+objective. The adjoint solves the transpose of the instantaneous KCL
+and voltage-slope equations and includes the direct contribution of
+each capacitance. A sample at zero reads the bias current. The integral
+starts with the right-hand limit including displacement current.
+Projected current derivatives with delayed or piecewise drives,
+explicit initial states or moving capacitors remain unsupported.
 
 The adjoint computes a whole row of the objective Jacobian at once. After one forward simulation, the general solver traverses the trajectory in reverse for up to 16 measurements at a time. Each active measurement has its own right hand side. They share stage evaluations and matrix factors. The reported partials treat each resolved R, C, L, channel W and channel L as independent, even if a common name supplied the values. For a shared checked parameter, `--wrt` applies the chain rule to these independent partials. A fixed input voltage and fixed lumped capacitors stay fixed when W changes.
 

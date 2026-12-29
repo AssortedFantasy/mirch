@@ -5,6 +5,7 @@
 #include "analysis.hpp"
 #include "linear.hpp"
 #include "meter.hpp"
+#include "corner.hpp"
 #include "stamp.hpp"
 #include "ac_sensitivity.hpp"
 #include "physics_partials.hpp"
@@ -370,6 +371,8 @@ class Reverse {
     Vec terminals = Vec(4);
     Circuit channel;
     Vec drain, gm;
+    std::optional<SlopeCorners> currents;
+    Vec lambda, slope;
 
     // The level 1 channel current is proportional to W/L, even through
     // reversal. Reuse the production device equation on isolated terminals.
@@ -493,7 +496,15 @@ class Reverse {
                 const auto& q = c.queries[r.index];
                 detail::DcOutput output;
                 if (q.device_current >= 0) output = detail::dc_output(c,q,end.x,r.weights[j],adj);
-                else {
+                else if (currents && r.weights[j] && q.current &&
+                         !(q.metric == Metric::Value && q.at == 0) &&
+                         currents->current_pullback(q.index,r.weights[j],sys,end.t,adj,lambda,slope,out.reverse)) {
+                    // Direct -lambda' dF and -lambda' dC v'. In this fixed
+                    // C,V graph only the linear capacitors have dC.
+                    scatter(out.gradients[r.index],end.x,lambda,1,slope);
+                    for (auto& p : design.physics)
+                        p.project(out.gradients[r.index],end.x,end.t,lambda,0,{},0,end.x,{},false);
+                } else {
                     if (q.index >= 0) adj[q.index] += r.weights[j];
                     if (q.negative >= 0) adj[q.negative] -= r.weights[j];
                 }
@@ -571,6 +582,11 @@ public:
 
     void solve(const vector<Point>& points, const InitialTangent& tangent) {
         auto& out = design.out;
+        if (c.opt.analysis == Analysis::Tran && std::any_of(c.queries.begin(),c.queries.end(),
+            [](const Query& q){ return q.current; })) {
+            currents.emplace(c,true);
+            if (!currents->can_pull_back_currents()) currents.reset();
+        }
         vector<Objective> rows;
         // Limit additional weight and state storage for large query lists.
         constexpr size_t batch = 16;
@@ -857,6 +873,11 @@ Sensitivity sensitivity(const Circuit& c, bool directed, std::optional<bool> com
             }, &tangent, [&](double t, const Vec& changes, const Vec& mean) {
                 jumps = changes;
                 meter.unresolved(t,changes,mean);
+            }, [&](double t, const Vec& right) {
+                // Meter keeps the DC sample for at=0. All interpolated
+                // values and integrals start from the departing current.
+                meter.jump(t,right);
+                points.back().x = right;
             });
     }
     out.values = meter.finish();

@@ -26,7 +26,8 @@ void line(const Circuit&, const Sample&, Stats&, LineMode,
           class Switches* switches = nullptr);
 void transient_stages(const Circuit&, const Sample&, Stats&,
                       const std::function<void(double,const Vec&,const Vec&)>&,
-                      InitialTangent* = nullptr, const UnresolvedSample& unresolved = {});
+                      InitialTangent* = nullptr, const UnresolvedSample& unresolved = {},
+                      const Sample& jump = {});
 Results periodic(const Circuit&, Stats&);
 Results ac(const Circuit&, Stats&, bool generic = false);
 
