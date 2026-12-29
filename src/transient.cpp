@@ -614,7 +614,7 @@ class Integrator {
     // one ulp of its bias. Differencing rounded Q then loses displacement
     // current. Check both tangents against each other and sampled charge.
     DifferentialCharge differential;
-    bool short_storage_step(double t, double h) const {
+    bool short_storage_step(double t, double h, const Vec& x) const {
         if (h <= std::sqrt(eps)*t) return true;
         // Near t=0 the clock spacing says little about charge roundoff.
         // Test whether 64 eps |Q|/(gamma h) could reach the absolute
@@ -622,6 +622,15 @@ class Integrator {
         const double threshold = (1e-3*c.opt.atol) * (gamma*h) / (64*eps);
         for (int i = 0; i < c.nodes; ++i)
             if (std::abs(accepted.q[i]) >= threshold) return true;
+        // On a floating capacitor Q itself may vanish while rounding
+        // of the two absolute terminal voltages dominates its increment.
+        if (time_varying_charge) {
+            bool cancellation = false;
+            for_each_dq(accepted,[&](int i,int j,double v) {
+                if (i < c.nodes && std::abs(v*x[j]) >= threshold) cancellation = true;
+            });
+            if (cancellation) return true;
+        }
         return false;
     }
     bool try_average = false, retry_average = false;
@@ -1167,7 +1176,7 @@ public:
     // tangent and charge checks used for short steps. Shrinking h first
     // can amplify cancellation indefinitely.
     bool retry_storage(const Vec& x) {
-        if (try_average || linear_charge || time_varying_charge) return false;
+        if (try_average || linear_charge) return false;
         for (int i=0; i<c.nodes; ++i)
             if (std::abs(state[i]-x[i]) > std::sqrt(eps)*std::max(1.,std::abs(x[i])))
                 return false;
@@ -1247,8 +1256,8 @@ public:
                 evaluate(x, t, t, accepted);
                 add_linear_tail(accepted,linear_tail);
             }
-            try_average = !linear_charge && !time_varying_charge &&
-                          (retry_average || short_storage_step(t,end-t));
+            try_average = !linear_charge &&
+                          (retry_average || short_storage_step(t,end-t,x));
             retry_average = false;
             stage(x, t, end, alpha, first, false);
             if (!current_test.empty()) {

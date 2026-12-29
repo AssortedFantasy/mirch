@@ -1,5 +1,7 @@
 #include "differential_charge.hpp"
 #include "device_plan.hpp"
+#include "compiled_plan.hpp"
+#include "storage.hpp"
 #include "node_groups.hpp"
 
 #include <cmath>
@@ -10,7 +12,8 @@ namespace mirch {
 // fast ramp on a separate capacitor may need its full charge change.
 // This prepared device plan records even zero partials, so the groups
 // are invariant under bias changes, Newton trials and rejected steps.
-void DifferentialCharge::group_storage(const System& accepted, int size) {
+void DifferentialCharge::group_storage(const System& accepted, const Circuit& c) {
+    int size = c.size();
     NodeGroups groups(size);
     if (accepted.csc && accepted.csc->pattern) {
         const auto& pat = *accepted.csc->pattern;
@@ -23,8 +26,28 @@ void DifferentialCharge::group_storage(const System& accepted, int size) {
     } else {
         for (auto e : accepted.dq) groups.join(e.row,e.col);
     }
+    // Integrating dQ/dx dx is invalid for explicitly moving storage.
+    // Exclude its entire connected charge network, but leave independent
+    // capacitors eligible even when a clocked device is present elsewhere.
+    vector<bool> moving(size);
+    auto exclude = [&](int i) { if (i >= 0) moving[groups.find(i)] = true; };
+    vector<int> pins;
+    for (const auto& d : c.devices) {
+        if (driven_storage(d)) {
+            if (d.kind == Kind::L) exclude(d.branch);
+            else { exclude(d.pin[0]); exclude(d.pin[1]); }
+        }
+        if (d.physics && ((d.physics->reads_time && d.physics_count) ||
+                          physics_model_props(*d.physics->model).has_time_varying_charge)) {
+            resolve_physics_pins(d,pins);
+            for (int i : pins) exclude(i);
+        }
+    }
     charge_group.resize(size);
-    for (int i = 0; i < size; ++i) charge_group[i] = groups.find(i);
+    for (int i = 0; i < size; ++i) {
+        int group = groups.find(i);
+        charge_group[i] = moving[group] ? -1 : group;
+    }
 }
 
 void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePlan& plan,
@@ -33,7 +56,7 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
                                bool second, double alpha) {
     constexpr double eps = std::numeric_limits<double>::epsilon();
     struct Row { double start = 0, end = 0, motion = 0, bias = 0; bool small = true, valid = true; };
-    if (charge_group.empty()) group_storage(accepted,c.size());
+    if (charge_group.empty()) group_storage(accepted,c);
     vector<Row> rows(c.size());
     // For a short step with smooth charge, integrate the charge
     // Jacobian along dx by the trapezoid rule. Both Jacobians
@@ -103,6 +126,7 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
     }
 #endif
     for (int i = 0; i < c.size(); ++i) {
+        if (charge_group[i] < 0) continue;
         auto& r = rows[i];
         double change = std::min(1e-6,relative)*r.motion;
         double roundoff = 64*eps*(r.bias + std::abs(accepted.q[i]) + std::abs(sys.q[i]));
@@ -139,7 +163,7 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
     }
     for (int i = 0; i < c.size(); ++i) {
         auto& use = choices[i];
-        use.current = rows[charge_group[i]].valid;
+        use.current = charge_group[i] >= 0 && rows[charge_group[i]].valid;
         if (!second) use.first = use.current;
         if (use.current) delta_q[i] = std::midpoint(rows[i].start,rows[i].end);
     }

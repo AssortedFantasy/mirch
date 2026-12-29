@@ -168,6 +168,25 @@ Cstore p lo Q={{1n*(.2*x+.8*tanh(x))}}
         for method in ('bdf', 'trap'):
             x = run('-', 'tran.method='+method, stdin=pulse)['results']['final']['value']
             assert abs(.2*x+.8*math.tanh(x)-.15) < 3e-7, (method, ref, x)
+    # A separate clock and moving dielectric require evaluation at
+    # stage time. The floating capacitor still needs a sub-ulp voltage
+    # increment. Dropping explicit dC/dt would lose the other plate's 1 pC.
+    coupled = """Vcm lo 0 pwl(0 400 .2u 401)
+Icharge lo x pwl(0 0 .1u 1m)
+Cstore x lo Q={1n*x}
+Bclock clk 0 V={time}
+Vsteady y 0 1
+Cmotion y 0 c0=1p c1=2p t0=0 t1=.2u ic=1
+.tran to=.2u maxstep=5n maxsteps=2500 init=given rtol=1e-6 atol=1e-8
+.measure final v(x,lo) at=.2u
+.measure clock v(clk) at=.2u
+.measure motion i(Vsteady) integral
+"""
+    for method in ('bdf', 'trap', 'sdirk2'):
+        row = run('-', 'tran.method='+method, stdin=coupled)['results']
+        assert abs(row['final']['value']-.15) < 3e-7, (method,row)
+        close(row['clock']['value'], 2e-7)
+        close(row['motion']['value'], -1e-12)
     for bad in ['-x', 'x+time', 'x+v(a)', '1n', 'if(x>0,x,2*x)', 'x+sqrt(-1)']:
         run('-',stdin=f"V1 p 0 1\nC1 p 0 Q={{{bad}}}\n.op\n.measure out v(p)\n",error='E_STORAGE')
     run('-',stdin=high.replace('init=given','init=op'),error='E_IC')
