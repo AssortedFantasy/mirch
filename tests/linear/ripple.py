@@ -89,7 +89,7 @@ def reference(args, bits, step):
                  f"tran {step}p {stop}p 0 {step}p", f"wrdata wave {probes}", ".endc", ".end", ""])
     with TemporaryDirectory() as tmp:
         path = Path(tmp)
-        (path / "process.osdi").symlink_to(args.process / "process.osdi")
+        (path / "process.osdi").symlink_to(args.osdi)
         (path / "ref.cir").write_text("\n".join(rows))
         proc = subprocess.run([args.ngspice, "-n", "-b", "ref.cir"], cwd=path, timeout=args.timeout,
                               text=True, capture_output=True,
@@ -158,10 +158,8 @@ def compare(row, previous, label):
             raise ValueError(f"{key} differs from {label} ({previous[key]}) by more than {limit}")
 
 
-def run(args, bits, case, control, method, row):
-    before = time.monotonic()
-    net = deck(args.process, bits, case, control)
-    cmd = [args.mirch, "--osdi", args.process / "process.osdi", "--generic", "--profile", "-"]
+def simulate(args, net, method, row):
+    cmd = [args.mirch, "--osdi", args.osdi, "--generic", "--profile", "-"]
     if method != "auto":
         cmd.append("tran.method="+method)
     proc = subprocess.run(cmd, input=net, text=True, capture_output=True, timeout=args.timeout)
@@ -184,6 +182,13 @@ def run(args, bits, case, control, method, row):
         if result["status"] != "ok" or result["unit"] != unit or not math.isfinite(result["value"]):
             raise ValueError((key, result))
         values[key] = result["value"]
+    return values
+
+
+def run(args, bits, case, control, method, row):
+    before = time.monotonic()
+    net = deck(args.process, bits, case, control)
+    values = simulate(args, net, method, row)
     start = 400*(bits//8) if case == "power" else 0
     row.update(delay_s=values["tcarry"])
     trigger = values["tcarry.trig"]
@@ -216,6 +221,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--mirch", type=Path, default=ROOT / "out/mirch")
     p.add_argument("--process", type=Path, default=ROOT / "out/process/asap7-corners")
+    p.add_argument("--osdi", type=Path, help="CMG module (default PROCESS/process.osdi)")
     p.add_argument("--bits", type=int, nargs="+", choices=[8, 16], default=[8])
     p.add_argument("--case", nargs="+", choices=["timing", "charge", "power", "reverse"], default=["timing"])
     p.add_argument("--control", nargs="+", choices=CONTROLS, default=["std"])
@@ -227,6 +233,7 @@ def main():
     p.add_argument("--cache", type=Path, default=source_cache("asap7", None))
     args = p.parse_args()
     args.process = args.process.resolve()
+    args.osdi = args.osdi.resolve() if args.osdi else args.process / "process.osdi"
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         p.error("expected a positive --timeout in seconds")
     if args.ngspice:

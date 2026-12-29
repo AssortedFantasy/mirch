@@ -418,8 +418,9 @@ python3 tests/linear/ripple.py --process out/fins --bits 8 16 --case power --con
 ```
 
 Use `--cache DIR` if the process was initialized with a custom source
-cache. Each JSON line includes the selected method and wall time for
-deck generation, a new process and result checks. Mirch runs with
+cache. Pass `--osdi FILE` to either replay to load a separate CMG
+module. Each JSON line includes the selected method and wall time
+for deck generation, a new process and result checks. Mirch runs with
 `--generic --profile`. The reference exports traces, so its wall time
 includes different work. `std` uses reltol 10⁻⁵ and vntol 10⁻⁸ V.
 `very` tightens both tenfold.
@@ -454,3 +455,33 @@ picoseconds. With Gear order ≤2, a 0.125 ps ceiling, reltol 2 × 10⁻⁷ and
 chgtol 10⁻²² C, ngspice gave 136.540 / 161.339 ps and
 279.103 / 303.938 ps. Both engines use the same CMG module.
 This checks the numerics and event interpretation on a predictive model.
+
+### Asynchronous operand changes
+
+[skew.py](skew.py) exchanges 0101 and 1010 while carry-in glitches on
+a four-bit adder. Each operand bit has an independent launch time.
+Coupling from sum to carry and unequal loads let a narrow pulse reach
+some stages and miss others. Check the same arithmetic word at startup
+and after the bus settles. Report each output's extremes and mean as
+well as both endpoints. The 5 fF rail capacitor and internal coupling
+cancel from the integrated KCL check.
+
+```sh
+MIRCH_THREADS=1 python3 tests/linear/skew.py --process out/fins --seeds $(seq 0 35)
+```
+
+These seeds pair TT, FF and SS with 4, 20 and 0.8 ps edges respectively.
+Use `--slew .8` to hold that variable fixed across corners. With seed 2,
+`0d0c0a0` exhausted 8,500 BDF steps at 7.000078 ps, just past launch
+at 7 ps. Reproduce the limit by substituting
+`.tran to=500p maxstep=1p maxsteps=8500` for the positional card.
+On `00e080a` all 36 default-control runs finished. The worst logic error
+was below 0.40 µV and charge imbalance below 0.055 aC. Reversing only
+the [directional predictor](../../models/bsim4/workers.md)
+change (`69f4123` under `src/`) moved any reported voltage by at most
+63 nV and any source charge by under 0.00050 aC. This comparison checks
+sensitivity to the predictor. A common error in both runs can survive it.
+
+To stress a tighter solve, add `--control very --seeds 2 9 10 --slew .8`
+in place of the default-control seed sweep. Seed 2 alone exceeded a
+60 s timeout on `00e080a` despite passing at the looser setting.
