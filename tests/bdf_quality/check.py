@@ -433,6 +433,32 @@ def compact_feedback(binary):
     check(row, "vrail_min", 1.2/(1+.12/2000), 1e-8, "V")
 
 
+def gate_corner(binary):
+    # Gate leakage is off. The finite electrode resistance isolates
+    # internal capacitances at the start of a ramp. Only Cx draws
+    # immediate current from Vg. Even at 65536 ticks the electrode
+    # voltage excursion is below 23 pV. The two gate resistances
+    # (Rshg*W/(3*L) = 20.4 ohm each) contribute at most 2.3 pA.
+    pair = """Vd d 0 .8
+Mn d g 0 0 n w=1.1u l=180n nrs=1 nrd=1
+Mp d g d d p w=1.1u l=180n nrs=1 nrd=1
+.model n nmos level=54 version=4.8.3 vth0=.32 u0=.05 rgatemod=3 rshg=10 rbodymod=1 rdsmod=1
+.model p pmos level=54 version=4.8.3 vth0=-.32 u0=.05 rgatemod=3 rshg=10 rbodymod=1 rdsmod=1
+Cx g 0 1f
+"""
+    for start in (0, .4):
+        target = -1e-15*(.2-start)/15e-12
+        for ticks in (1, 65536):
+            stop = 125e-12 + ticks*math.ulp(125e-12)
+            deck = pair+f"""Vg g 0 pulse({start} .2 125p 15p 15p 600p 2n)
+.tran to={stop} maxstep=2p rtol=1e-6 atol=1e-9
+.measure gate i(Vg) at={stop}
+"""
+            for method in ("bdf", "trap"):
+                row = solve(binary, deck, method)
+                check(row, "gate", target, 3e-12 if ticks>1 else 1e-14, "A")
+
+
 def compact(binary):
     # The drain can charge and discharge through the channel. Regardless
     # of the BSIM4 body network, KCL fixes the current at the other end
@@ -532,6 +558,7 @@ if __name__ == "__main__":
         superposition(args.binary, method)
     small_charge(args.binary)
     if args.compact:
+        gate_corner(args.binary)
         compact(args.binary)
         compact_dispatch(args.binary)
         compact_feedback(args.binary)

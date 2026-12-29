@@ -561,3 +561,26 @@ endpoint. Both supplies gave a 350 mV crossing at 55.4675 ps and
 delivered 2.08244 fC in 150 ps, in under 1,700 accepted steps with
 no Newton retries. The near-ideal shunt checks sensitivity to
 conditioning, without independently validating charge accuracy.
+
+### Stop just after a source corner
+
+The [gate corner check](../bdf_quality/check.py) ends a BSIM4 gate
+ramp one or 65,536 time ticks past 125 ps. With gate leakage off
+and finite electrode resistances the internal gates cannot draw an
+instantaneous displacement current through the contacts. The 1 fF
+external capacitor alone gives ±13.33333 µA on the two ramp polarities.
+
+On `92b92b5` the single-tick run failed with `E_SINGULAR`. The
+algebraic jump calculation began its extrapolation at a tiny fraction
+of the remaining time. Give its initial three linearizations at least
+one tick each before refining further. No transient step crosses the
+requested stop. The longer run failed with `E_STEP` because the defect
+extrapolated rounded charges while Newton used corrected differences.
+Predict both Q and x with the accepted increments and their low bits,
+including the oldest interval and the trap current history's companion
+charge estimates. With both fixes the initial current is within
+0.03 fA of the capacitor prediction and the longer run within 1.5 pA,
+including the contribution through finite contacts.
+
+Run `python3 tests/bdf_quality/check.py out/mirch --compact` with
+BSIM4 available to check both BDF and trap.

@@ -437,7 +437,7 @@ class BDF {
     System sys, clipped;
     Vec tail;
     std::deque<Point> past;
-    Vec x, expected, history, rhs, currents, scale, dense, start_flow;
+    Vec x, prediction, predicted_charge, history, rhs, currents, scale, dense, start_flow;
     struct Gate {
         int p,n;
         const Device* compact;
@@ -586,6 +586,12 @@ class BDF {
     bool linear_limit(double t, double span, const Vec& drive, Forcing mode, Vec& limit) {
         Vec prior(c.size());
         double h = std::min(sine_steps.limit(t,maxstep),span)*1e-4;
+        // This is an algebraic limit at t, not a transient step. A
+        // stop or unrelated knot just past t can push even the first
+        // three solves below one representable time increment, making
+        // Jq/h overwhelm finite contact conductances. Start high enough
+        // to resolve those three samples. Keep the same refinement tests.
+        h = std::max(h,16*16*(std::nextafter(t,infinity)-t));
         for (int k=0; k<14 && std::isfinite(1/h); ++k,h/=16) {
             if (mode==Forcing::Residual) rhs=drive;
             else for (int i=0; i<c.size(); ++i) rhs[i]=h*drive[i];
@@ -792,20 +798,26 @@ class BDF {
     void solve(double end, const Formula& f) {
         const auto& a = past[0];
         for (int i=0; i<c.size(); ++i) {
-            double e = 0, q = 0, v = 0, correction = 0;
+            double e = 0, p = 0, q = 0, v = 0, correction = 0;
             for (int j=1; j<int(past.size()); ++j) {
                 double dx = (past[j].x[i]-a.x[i])+(past[j].tail[i]-a.tail[i]);
+                // Both the history and the predictor go backwards
+                // over the same accepted increments. Undo their
+                // charge corrections even for the oldest point,
+                // which contributes only to the predictor.
+                const auto& fix=past[j-1].charge_correction;
+                if (!fix.empty()) correction+=fix[i];
+                double dq = (past[j].q[i]-a.q[i])-correction;
                 e += f.pred[j]*dx;
+                p += f.pred[j]*dq;
                 if (!f.trapezoid && j < f.k) {
-                    // A history difference goes backwards in time. Undo
-                    // the same increments used by each accepted interval.
-                    const auto& fix=past[j-1].charge_correction;
-                    if (!fix.empty()) correction+=fix[i];
-                    q += f.d[j]*((past[j].q[i]-a.q[i])-correction);
+                    q += f.d[j]*dq;
                     v += f.d[j]*dx;
                 }
             }
-            expected[i] = x[i] = a.x[i]+e;
+            predicted_charge[i]=p;
+            prediction[i]=e;
+            x[i]=a.x[i]+e;
             tail[i] = 0;
             history[i] = f.trapezoid ? a.flow[i] : q/f.h;
             dense[i] = v/f.h;
@@ -841,9 +853,9 @@ class BDF {
             }
             plan.add_storage(dense,rhs);
             if (average) {
-                if (!trap) charge_correction=rhs;
+                charge_correction=rhs;
                 differential.apply(c,plan,origin,sys,a.x,x,dense,rhs,false,f.alpha);
-                if (!trap) for (int i=0; i<c.size(); ++i)
+                for (int i=0; i<c.size(); ++i)
                     charge_correction[i]=rhs[i]-charge_correction[i];
             }
             operands.clear();
@@ -961,8 +973,12 @@ class BDF {
         }
         const auto& a = past[0].x;
         double worst = 0;
+        // Compare increments before adding the common DC bias. Keep
+        // the low bits for fixed storage and each projected guard.
+        for (int i=0; i<c.size(); ++i)
+            prediction[i] = (x[i]-a[i])+(tail[i]-past[0].tail[i])-prediction[i];
         for (int i : dynamic) {
-            double error = std::abs(x[i]-expected[i]);
+            double error = std::abs(prediction[i]);
             double limit = tol(i,std::max(std::abs(a[i]),std::abs(x[i])));
             worst = std::max(worst,error/limit);
         }
@@ -972,11 +988,10 @@ class BDF {
             // Cancel the local-error factor applied at return below.
             for (int i=0; i<c.size(); ++i) {
                 rhs[i] = sys.q[i] - past[0].q[i];
-                for (int j=1; j<int(past.size()); ++j)
-                    rhs[i] -= f.pred[j]*(past[j].q[i]-past[0].q[i]);
-                dense[i] = x[i]-expected[i];
+                if (!charge_correction.empty()) rhs[i]+=charge_correction[i];
+                rhs[i] -= predicted_charge[i];
             }
-            plan.add_storage(dense,rhs);
+            plan.add_storage(prediction,rhs);
             for (auto d : coils) {
                 int i = d->branch;
                 rhs[i] = flux_change(*d,0);
@@ -1040,7 +1055,7 @@ class BDF {
             // Keep the absolute cap even for an ill-conditioned stencil.
             double noise=compact ? eps*operands/relative*predictor_norm*predict : 0;
             if (compact) limit += std::min(.05*c.opt.atol,std::max(relative*swing,noise));
-            double guard=predict*std::abs(b-drop(expected))/limit;
+            double guard=predict*std::abs(drop(prediction))/limit;
             if (noise>relative*swing) roundoff_error=std::max(roundoff_error,guard);
             worst=std::max(worst,guard);
         }
@@ -1058,14 +1073,14 @@ class BDF {
             } else {
                 for (auto [i,j,v] : sys.df) if (i<c.nodes) {
                     change[i] += v*(x[j]-a[j]);
-                    err[i] += v*(x[j]-expected[j]);
+                    err[i] += v*prediction[j];
                 }
             }
             // A current-controlled source senses a branch unknown.
             for (int i=c.nodes; i<c.size(); ++i) if (sensors[i]) {
                 double budget=64*eps*std::abs(x[i])+2e-5*c.opt.rtol*c.opt.atol+
                               c.opt.rtol*std::abs(x[i]-a[i]);
-                worst=std::max(worst,(f.alpha*f.h)*std::abs(x[i]-expected[i])/budget);
+                worst=std::max(worst,(f.alpha*f.h)*std::abs(prediction[i])/budget);
             }
             for (int i=0; i<c.nodes; ++i) if (sensors[i]) {
                 double budget = 64*eps*scale[i] + 2e-5*c.opt.rtol*c.opt.atol +
@@ -1201,7 +1216,7 @@ class BDF {
 public:
     BDF(const Circuit& c, Stats& s, const Sample& output, const Sample& right, TransientProfile* timing, MosSamples& observer)
         : c(c), stats(s), profile(timing), sample(output), jump(right), mos(observer), plan(c), tail(c.size()), x(c.size()),
-          expected(c.size()), history(c.size()), rhs(c.size()), currents(c.size()),
+          prediction(c.size()), predicted_charge(c.size()), history(c.size()), rhs(c.size()), currents(c.size()),
           scale(c.size()), dense(c.size()) {
         stats.method = trap ? "trap" : "bdf";
         stats.bdf_order_limit=trap ? 2 : 5;
