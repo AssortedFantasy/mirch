@@ -23,6 +23,10 @@ struct Request {
     vector<std::pair<int,int>> races; // indices in this circuit's primitive queries
     TransientProfile* profile = nullptr;
     Stability* stability = nullptr; // optional AC verdict at the solved bias
+    // In-process alternative to a file. Each callback borrows one
+    // physical row, excluding time, in the same order as the CSV fields.
+    std::function<void(double,const Vec&)> trace_sink;
+    bool tracing() const { return !trace.empty() || bool(trace_sink); }
     bool specialized() const { return strategy != Strategy::Auto && strategy != Strategy::Generic; }
 };
 

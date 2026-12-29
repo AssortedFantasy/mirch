@@ -28,7 +28,6 @@ class TraceFile {
     Vec buffer;
 public:
     TraceFile(const Circuit&, const Request&);
-    explicit operator bool() const { return bool(file); }
     void row(double t, const Vec& x);
     void finish();
 };

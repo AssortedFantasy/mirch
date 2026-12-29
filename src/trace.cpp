@@ -140,6 +140,11 @@ TraceFormat trace_format(const string& path) {
 TraceFile::TraceFile(const Circuit& c, const Request& req)
     : circuit(c), request(req), format(trace_format(req.trace)) {
     const auto& path = req.trace;
+    const size_t columns = req.trace_probes.empty() ? c.names.size() : req.trace_probes.size();
+    if (req.trace_sink) {
+        if (!req.trace_probes.empty() || !c.voltage_origin.empty()) buffer.resize(columns);
+        return;
+    }
     if (path.empty()) return;
     const auto h = header(c,req,format,count_position);
     if (format == TraceFormat::Csv) file.reset(std::fopen(path.c_str(),"wx"));
@@ -156,7 +161,7 @@ TraceFile::TraceFile(const Circuit& c, const Request& req)
             file.reset(fdopen(fd,"wb"));
             if (!file) close(fd);
         }
-        buffer.resize(1 + (req.trace_probes.empty() ? c.names.size() : req.trace_probes.size()));
+        buffer.resize(1 + columns);
     }
     if (!file) throw Error("E_IO",path + " " + std::strerror(errno));
     if (std::fwrite(h.data(),1,h.size(),file.get()) != h.size())
@@ -166,7 +171,11 @@ TraceFile::TraceFile(const Circuit& c, const Request& req)
 void TraceFile::row(double t, const Vec& x) {
     if (t < request.trace_from || t > request.trace_to) return;
     auto f = file.get();
-    if (format == TraceFormat::Csv) {
+    if (request.trace_sink && buffer.empty()) {
+        request.trace_sink(t,x);
+        return;
+    }
+    if (f && format == TraceFormat::Csv) {
         std::fprintf(f,"%.17g",t);
         if (request.trace_probes.empty()) {
             for (int i=0; i<int(x.size()); ++i) std::fprintf(f,",%.17g",x[i]+circuit.offset(i));
@@ -178,13 +187,17 @@ void TraceFile::row(double t, const Vec& x) {
     } else {
         if (format == TraceFormat::Raw && count == INT_MAX)
             throw Error("E_TRACE","SPICE raw point count exceeded. Use .npy or --trace-window.");
-        buffer[0] = t;
+        size_t j = 0;
+        if (f) buffer[j++] = t;
         if (request.trace_probes.empty()) {
-            if (buffer.size() != x.size()+1) throw Error("E_TRACE","Trace state size changed.");
-            for (int i=0; i<int(x.size()); ++i) buffer[1+i] = x[i]+circuit.offset(i);
+            if (buffer.size() != x.size()+j) throw Error("E_TRACE","Trace state size changed.");
+            for (int i=0; i<int(x.size()); ++i) buffer[j++] = x[i]+circuit.offset(i);
         } else {
-            size_t j = 1;
             for (int i : request.trace_probes) buffer[j++] = x[i];
+        }
+        if (request.trace_sink) {
+            request.trace_sink(t,buffer);
+            return;
         }
         ++count;
         if (std::fwrite(buffer.data(),sizeof(double),buffer.size(),f) == buffer.size()) return;

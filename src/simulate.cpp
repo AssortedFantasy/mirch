@@ -63,7 +63,7 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
     }
     if (flags.strategy == Strategy::StageCharge) {
         if (c.opt.analysis != Analysis::Tran || c.prebias || has_line(c) ||
-            !flags.trace.empty() || !flags.races.empty())
+            flags.tracing() || !flags.races.empty())
             throw Error("E_OPTION","--stage-charge requires a transient without prebias, lines, traces or races.");
         return stage_charge(c,stats);
     }
@@ -110,12 +110,12 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
 
     // An all-node trace needs the actual returning wave even when
     // none of the requested measurements depend on its source port.
-    if (delayed && general && !flags.trace.empty()) generic = true;
-    if (delayed && !general && !generic && flags.trace.empty() && !c.queries.empty()) {
+    if (delayed && general && flags.tracing()) generic = true;
+    if (delayed && !general && !generic && !flags.tracing() && !c.queries.empty()) {
         Results out;
         if (line_periodic(c,out,stats)) return out;
     }
-    if (flags.trace.empty() && !delayed && !generic && !general && flags.strategy != Strategy::Fold) {
+    if (!flags.tracing() && !delayed && !generic && !general && flags.strategy != Strategy::Fold) {
         Results out;
         if (!needs_suffix) {
             if (flags.strategy == Strategy::Feed && !c.queries.empty()) {
@@ -139,6 +139,9 @@ static Results local(const Circuit& c, const Request& flags, Stats& stats) {
 
 Results simulate(const Circuit& c, const Request& request, RunStats& stats) {
     Results out;
+    if (request.trace_sink && (!request.trace.empty() || c.opt.analysis != Analysis::Tran ||
+                               request.specialized() || !request.races.empty()))
+        throw Error("E_OPTION","A trace callback needs a direct transient run without another trace destination.");
     if (c.opt.method != TranMethod::Auto) {
         string selected = string("method=") + method_name(c.opt.method);
         if (c.opt.analysis != Analysis::Tran || request.specialized() || !request.races.empty())
@@ -162,7 +165,7 @@ Results simulate(const Circuit& c, const Request& request, RunStats& stats) {
         return local(c,sampled,stats);
     }
     if (!c.prebias && c.nodeset.empty() && !has_device_current(c) && request.strategy == Strategy::Auto &&
-        request.trace.empty() && request.races.empty()
+        !request.tracing() && request.races.empty()
         && c.opt.analysis == Analysis::Tran && independent(c, [&](const Circuit& part, Stats& work) {
             return local(part, request, work);
         }, out, stats)) return out;

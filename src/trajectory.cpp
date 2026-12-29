@@ -264,7 +264,7 @@ class Trace {
 public:
     Trace(const Circuit& c, const Request& flags, const Meter& m) : meter(m), request(flags), file(c,flags) {}
     void jump(double t, const Vec& x) {
-        if (!file) return;
+        if (!request.tracing()) return;
         // The meter sees the physical corner. Mark the right limit
         // only if there is room before the next accepted sample.
         marker = std::nextafter(t,infinity);
@@ -272,7 +272,7 @@ public:
             right = request.trace_probes.empty() ? x : meter.signals();
     }
     void sample(double t, const Vec& x) {
-        if (!file) return;
+        if (!request.tracing()) return;
         if (marker < t) file.row(marker,right);
         marker = infinity;
         file.row(t,request.trace_probes.empty() ? x : meter.signals());
@@ -288,7 +288,7 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
     std::optional<Switches> switches;
     if (has_switches(original)) switches.emplace(original);
     const Circuit& c = switches ? switches->network : original;
-    if (!switches && !generic && !delayed && flags.trace.empty() && flags.strategy == Strategy::Auto) {
+    if (!switches && !generic && !delayed && !flags.tracing() && flags.strategy == Strategy::Auto) {
         Results out;
         if (passive_radau(c,out,stats)) return out;
     }
@@ -301,7 +301,7 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
     }
     Trace trace(c,flags,meter);
     auto sample = [&](double t, const Vec& x) {
-        if (t==0 && !stats.dc_floating.empty() && !flags.trace.empty() && flags.trace_probes.empty())
+        if (t==0 && !stats.dc_floating.empty() && flags.tracing() && flags.trace_probes.empty())
             throw Error("E_SINGULAR","An all-node trace would expose an undetermined stack voltage. Select trace probes or add physical storage.");
         meter.sample(t,x);
         trace.sample(t,x);
