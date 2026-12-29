@@ -281,11 +281,32 @@ S(s) = D + (L + q B) / (1 + q/Q + q²)
 
 Each driven port uses two coupled capacitor states. A shared denominator
 fit alternates linear solves and weighting by the previous denominator.
-It cannot identify multiple modes, mix real poles with the pair, or
-recover a resonance missed by the measurement. Use a denser sweep if a
+This single-pair option cannot recover a resonance missed by the measurement. Use a denser sweep if a
 narrow peak matters. For this model `gain_bound` gives the certified
 ceiling 1 + 10⁻¹², which may be loose. See the
 [series LC replay and gain test](../tests/channel_fit/README.md#can-a-vna-sweep-recover-a-resonance).
+
+### Several poles in one channel
+
+Use `order=3` to fit a real pole and a resonant pair together, or three
+real poles. The fitter identifies the common denominator directly, so
+repeated poles are allowed. Orders 1 through 8 require more fitting
+frequencies than states per input. Supply measured or known DC whenever
+possible. Here is a four-port with a measured DC point.
+
+```python
+board = fit_touchstone("board.s4p", order=4, mirch="out/mirch",
+                       ohms=(50,)*4, delays_s=(0,)*4, max_error=.002)
+print(board.validation_error, board.dc_s)
+Path("board.inc").write_text(board.subckt("board"))
+```
+
+Each driven port adds up to four capacitor states in this example.
+Start with the lowest plausible order. An extra mode can make the
+denominator unidentifiable. Check an independent sweep and the actual
+switching circuit. The [stability and passivity tests](../tests/channel_fit/README.md#several-modes-identified-together)
+cover the fitted model at all frequencies. They cannot establish the
+true response between samples or discover unmeasured delays.
 
 ### What the fit guarantees
 

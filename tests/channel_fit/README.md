@@ -248,3 +248,53 @@ zero still reaches 1.617 V. Even a positive opening can miss a fixed
 0.9 V threshold. Moving the first strobe to 1.08 ns closes both eyes.
 This finite pattern and teaching transistor model establish neither
 a bit error rate nor a hardware margin.
+
+### Several modes identified together
+
+With `fit_touchstone(..., order=n)` each transfer uses a common
+denominator D and its own numerator N, both degree at most n. On
+the fitting grid, let q = jf/fmax. Fit D(q) S(q) = N(q) with D(0) = 1
+using real coefficients and five iteratively reweighted solves. In each
+solve, eliminate the per-transfer numerator terms by projecting away the
+shared weighted polynomial basis. The remaining n unknowns determine D.
+An unresolved order can indicate an extra pole or an inadequate grid.
+
+Write D(s) = 1 + d₁s + … + dₙsⁿ in physical units and put d₀ = 1.
+Store Tₖ = dₖ/dₖ₋₁ and refit the numerators for the rounded denominator.
+One drive column uses n capacitor states. With u = ZI, incident voltage
+a = V + u and states x₀ … xₙ₋₁,
+
+```text
+Tₖ dxₖ₋₁/dt = xₖ           k = 1 … n
+xₙ = a − ∑(x₀ … xₙ₋₁)
+xₖ(s) = dₖ sᵏ a(s) / D(s)
+```
+
+The outgoing voltage V − u is a weighted sum of these states and the
+incident voltages. These are scaled derivative states. The time ratios
+alone are **not** individual physical RC corners.
+
+Positive coefficients alone do not imply stability. Check the complete
+Routh first column with exact rationals. Then apply the [gain
+test](../../python/mirch/_channel_passivity.py) above to a degree-2n
+matrix polynomial, with deficit g² |D|² W − Nᴴ W N in voltage waves.
+W is diagonal with the emitted port conductances. This tests the actual
+binary64 gains after converting from power waves, before any simulation.
+The test scales poorly with port count and order. A failed subdivision
+budget is an inconclusive result.
+
+On `77846b1` with this fitter, the matched channel
+
+```text
+S₁₁ = S₂₂ = 0
+S₂₁ = S₁₂ = 0.66 / ((1 + 2q) (1 + 1.2q + q²))    q = s · 40 ps
+```
+
+gave worst absolute S error below 2 × 10⁻¹⁵ at 37 extra frequencies.
+With a CMOS transmitter and matched receiver, all 34 receiver samples
+agreed to within 40 nV of a separately wired buffered RC and series RLC
+model. Both decks use Mirch. This checks the electrical realization but
+does not establish a time-domain error guarantee. A second check uses
+four unequal port references, four distinct fixture delays, a double
+real pole and a conjugate pair. The refusal cases include a hidden
+coherent gain peak and an unstable transfer of small magnitude.

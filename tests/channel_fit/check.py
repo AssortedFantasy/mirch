@@ -243,6 +243,78 @@ Dclamp n2 0 md
     return fit.resonance.frequency_hz, fit.resonance.quality_factor, worst, error, clamp
 
 
+def mixed_modes(path):
+    # Repeated real poles, distinct real poles and conjugate pairs can
+    # share the same denominator without any pole matching or ordering.
+    grid = [i*1e8 for i in range(121)]
+    options = dict(mirch=EXE, ohms=(50, 50), delays_s=(0, 0), max_error=1e-10)
+
+    def response(s):
+        q = s * 40e-12
+        h = .66 / ((1 + 2*q) * (1 + 1.2*q + q*q))
+        return 0, h, h, 0
+
+    write(path, grid, (50,), response)
+    fit = fit_touchstone(path, order=3, **options)
+    assert len(fit.state_times_s) == 3 and abs(fit.dc_s[1][0]-.66) < 1e-13
+    deck = fit.subckt("link")
+    worst = 0.
+    for f, matrix in ports(deck + "Xc n1 0 n2 0 link\n", fit.ohms,
+                           "--linear", "10Meg", "11.9G", "37"):
+        ref = response(1j * math.tau*f)
+        worst = max(worst, *(abs(z-ref[2*i+j]) for i, row in enumerate(matrix)
+                             for j, z in enumerate(row)))
+    assert worst < 1e-11, worst
+
+    # A matched far end gives the CMOS driver a 50 ohm resistive load.
+    # Realize H(s) independently by buffering one RC and one RLC section.
+    drive = """Vdd rail 0 1.8
+Vdata data 0 pwl(0 0 1n 0 1.08n 1.8 3n 1.8 3.08n 0)
+.model nf nmos (level=1 vto=.45 kp=200u lambda=.04 cgs=30f cgd=5f)
+.model pf pmos (level=1 vto=-.45 kp=100u lambda=.04 cgs=50f cgd=8f)
+Mn launch data 0 0 nf w=50u l=180n
+Mp launch data rail rail pf w=100u l=180n
+Rs launch tx 35
+.tran to=4n maxstep=2p rtol=1e-6
+"""
+    drive += "".join(f".measure a{i} v(rx) at={i}p\n" for i in range(1000, 3600, 77))
+    model = run(drive + deck + "Xh tx 0 rx 0 link\nRload rx 0 50\n")
+    actual = run(drive + """Rterm tx 0 50
+Edrive s 0 tx 0 1
+R1 s a 80
+C1 a 0 1p
+Escale b 0 a 0 .66
+R2 b c 48
+L2 c rx 1.6n
+C2 rx 0 1p
+""")
+    error = max(abs(model[k]-v) for k, v in actual.items())
+    assert error < 1e-6 and max(actual.values()) - min(actual.values()) > .4, (model, actual)
+    refuse("order", fit_touchstone, path, order=9, **options)
+    refuse("Choose", fit_touchstone, path, order=2, resonance="fit", **options)
+
+    # An entrywise amplitude test is insufficient. All sampled gains pass but
+    # the complex pair boosts a coherent drive near 505 MHz.
+    def hidden(s):
+        q = s / (math.tau * 505e6)
+        h = .0055 / ((1 + .01*q + q*q) * (1 + .1*q))
+        return .7, -h, h, .7
+
+    write(path, [i*10e6 for i in range(101)], (50,), hidden)
+    refuse("gain exceeds", fit_touchstone, path, order=3, **options)
+
+    # All positive coefficients, yet two right-half-plane poles. Even a
+    # global amplitude test on the imaginary axis would accept the data.
+    def unstable(s):
+        q = s * 40e-12
+        h = .1/(1 + q + q*q + 2*q**3)
+        return 0, h, h, 0
+
+    write(path, grid, (50,), unstable)
+    refuse("unstable", fit_touchstone, path, order=3, **options)
+    return worst, error
+
+
 def two_poles(path):
     # Two cascaded low-pass sections require residues of opposite signs.
     # A triangle inequality on their magnitudes would reject a passive fit.
@@ -304,15 +376,21 @@ Rc n4 0 50
         base = (0, h, 0, k, h, 0, k, 0, 0, k, 0, h, k, 0, h, 0)
         return [v * cmath.exp(-s*(delays[i//4]+delays[i%4])) for i, v in enumerate(base)]
 
-    write(path, [i*50e6 for i in range(1, 41)], ohms, lanes)
-    model = fit_touchstone(path, mirch=EXE, ohms=ohms, delays_s=delays, dc="extrapolate",
-                           resonance="fit", max_error=1e-10)
-    deck = model.subckt("coupler") + "Xnet n1 0 n2 0 n3 0 n4 0 coupler\n"
-    for f, row in ports(deck, ohms, "--linear", "25Meg", "1975Meg", "40"):
-        ref = lanes(1j*math.tau*f)
-        for i, data in enumerate(row):
-            for j, value in enumerate(data):
-                assert abs(value-ref[4*i+j]) < 1e-12, (f, i, j, value)
+    def loaded(s):
+        # Include a repeated real pole and an unequal reference at each
+        # terminal. Hold back the first measured point to test extrapolation.
+        return [v/(1+100e-12*s)**2 for v in lanes(s)]
+
+    for response, params in [(lanes, dict(resonance="fit")), (loaded, dict(order=4))]:
+        write(path, [i*50e6 for i in range(1, 41)], ohms, response)
+        model = fit_touchstone(path, mirch=EXE, ohms=ohms, delays_s=delays, dc="extrapolate",
+                               max_error=1e-10, **params)
+        deck = model.subckt("coupler") + "Xnet n1 0 n2 0 n3 0 n4 0 coupler\n"
+        for f, row in ports(deck, ohms, "--linear", "25Meg", "1975Meg", "40"):
+            ref = response(1j*math.tau*f)
+            for i, data in enumerate(row):
+                for j, value in enumerate(data):
+                    assert abs(value-ref[4*i+j]) < 1e-12, (f, i, j, value)
 
 
 def refusals(path):
@@ -410,6 +488,7 @@ with TemporaryDirectory() as folder:
     step = delayed(path)
     vna(path)
     ringing = resonance(path)
+    modes = mixed_modes(path)
     two_poles(path)
     crossing(path.with_suffix(".s4p"))
     refusals(path)
@@ -420,4 +499,4 @@ with TemporaryDirectory() as folder:
     assert 0 < matched["opening_v"] < .3
     if args.report:
         print(dict(max_midpoint_error=step[0], half_error_s=step[1],
-                   split_and_pi=lines, clamp_error_v=clamp, resonance=ringing))
+                   split_and_pi=lines, clamp_error_v=clamp, resonance=ringing, mixed_modes=modes))
