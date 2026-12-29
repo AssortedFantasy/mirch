@@ -400,3 +400,57 @@ also solves for a projected defect on each attempted step. Its worst
 error still reached 9.97 × 10⁻¹¹. These timings include process launch,
 loading and JSON consumption on a shared machine. No general speedup
 follows from the reduction in solves.
+
+### When is the whole sum ready?
+
+[ripple.py](ripple.py) reuses the 28t_out network for a transient test
+with a 100 µΩ feed, a 1 fF load per sum bit and complementary operands.
+The 10 ps carry ramp crosses half the rail at 25 ps. Allow twice the
+pulse width and simulation interval for the 16-bit chain. Use the
+all-corner process prepared above and the [optional reference
+build](../../docs/references.md#build-ngspice-47) for the last command.
+
+```sh
+export MIRCH_THREADS=1
+python3 tests/linear/ripple.py --process out/fins --bits 8 16 --case timing charge reverse power --control std very
+python3 tests/linear/ripple.py --process out/fins --bits 8 16 --case power --control very \
+  --ngspice out/references/bin/ngspice-47 --ref-step .125 --ref-fine --timeout 600
+```
+
+Use `--cache DIR` if the process was initialized with a custom source
+cache. Each JSON line includes the selected method and wall time for
+deck generation, a new process and result checks. Mirch runs with
+`--generic --profile`. The reference exports traces, so its wall time
+includes different work. `std` uses reltol 10⁻⁵ and vntol 10⁻⁸ V.
+`very` tightens both tenfold.
+
+- `timing` asks only for the 50% carry delay. `charge` adds probes to the
+  same deck. `reverse` alternates which operand is high and drops carry-in.
+  `power` ramps all high inputs and the supply over 50 ps, then delays
+  the carry pulse by 400 or 800 ps. Start measurement at that offset.
+  The 8-bit carry already crosses 350 mV during startup at 39.68 ps.
+- With probes, check the initial and captured words. A valid output
+  must enter and stay within 70 mV of its rail through 5 ps before
+  the opposite ramp. Check integrated KCL through the end of the run.
+  The only paths to ground are the sources and the sum loads, so
+  Σ∫I(source)dt + 1 fF × ΣΔV(sum) must vanish within 0.2 aC per bit.
+- Compare times within 50 fs and supply charge within 1 aC per bit
+  across requested controls, methods and the optional reference.
+  A discrepancy or missing measurement fails the replay.
+
+Measured from the input crossing on `0d0c0a0`, TT, automatic BDF, `std`.
+The second number includes the last sum bit and the carry settling.
+
+| Case | 8-bit carry / word (ps) | 16-bit carry / word (ps) |
+|---|---:|---:|
+| charge | 138.510 / 163.581 | 282.509 / 307.580 |
+| reverse | 159.993 / 184.970 | 325.185 / 350.161 |
+| power | 136.538 / 161.336 | 279.099 / 303.933 |
+
+The DC-start deck failed to establish an operating point in our
+ngspice 47 KLU run. Compare only `power` to the same ramped experiment
+in ngspice. The change in initial conditions shifts the answer by
+picoseconds. With Gear order ≤2, a 0.125 ps ceiling, reltol 2 × 10⁻⁷ and
+chgtol 10⁻²² C, ngspice gave 136.540 / 161.339 ps and
+279.103 / 303.938 ps. Both engines use the same CMG module.
+This checks the numerics and event interpretation on a predictive model.
