@@ -156,6 +156,9 @@ Omit `--report` for quiet checks.
 
 ## When repeating a device evaluation is optional
 
+[Count actual model calls on a 16-bit carry chain](quiet.md) for a
+moving supply, failed prediction strategies and a host-specific build.
+
 [replay.py](replay.py) generates a bank of 4,096 identical transistors.
 It varies how many distinct ideal gate drives are interleaved across the
 bank. Each script starts a fresh process, measures 1 GHz drain current,
