@@ -122,6 +122,51 @@ geometry, numeric fields, model level, version and four private voltages.
   KCL and voltage checks remain in force. Without these terms some
   10 ps ramps exhausted the representable timesteps at a pulse corner.
 
+### Contact interpolation in a two-clock pump
+
+At `f2f8c27`, 100,000 SDIRK2 steps of the [FF pump](../../tests/bdf/edges/pump.cir)
+reached only 1.28 attoseconds beyond the first 25 ps clock corner.
+M2's source and gate were at 1.378 V and its drain at −0.356 V.
+The auxiliary voltage representing its source contact changed by about
+150 nV. Testing that difference against its own near-zero scale forced
+the solver to resolve a very fast internal mode.
+
+Check the model separately by driving the three terminals of M2 with
+independent sources at the measured voltages. Perturbing the source
+by ±1 µV gives ΔQs/ΔVs = −58.1374 aF. At the corner the intrinsic
+charge Jacobian in drain, source order was approximately
+`[[314.19, 23.67], [478.13, −58.14]]` aF. Its negative determinant
+implies one negative eigenvalue. With 1 mΩ contacts and fixed pins,
+the corresponding time constant is about −86 zeptoseconds. The full
+linearization also has a growing mode near 1.16 × 10¹⁹ s⁻¹.
+This is a property of the model at this bias. It gives no evidence
+that a physical transistor operates on this time scale.
+
+SDIRK2, BDF and trap now scale the auxiliary difference's interpolation
+test by the largest of its own magnitude and its two operand voltages.
+Both voltages retain their individual tests. The resistance, storage,
+Newton and endpoint balance checks are unchanged. Reproduce the
+[charge and reversal checks](../../tests/bdf/pump.py) with the
+all-corners kit and a model-enabled binary.
+
+```sh
+python3 tests/bdf/pump.py out/mirch-models
+```
+
+At 580 ps the three methods gave 0.55752778 to 0.55752892 V.
+Reversing M2 and comparing to refined BDF agreed within 1 µV
+with both 5 and 6 ps ramps. Since Cfly1 is the only load on clock 1,
+the integral of its source current must equal 100 fF × ΔV(n1,c1).
+The discrepancy was under 1 aC. With SDIRK2 the integrated drain
+current of M3, resistor current and output capacitor charge change
+summed to within 0.001 aC, including a run with a 100 µΩ supply shunt.
+
+These results check the output on the clock time scale. They do not
+resolve the growing contact mode. At `rtol=1e-7 atol=1e-10` with a 1 ps
+step cap all three methods still stalled. With the added supply shunt
+or an M3 drain integral, explicit BDF and trap could also stall
+at default tolerances. Those current tests remain active.
+
 ## Reference experiments
 
 Set `NGSPICE` to ngspice 47 with OSDI and `XYCE` to Xyce 7.10.0 with
