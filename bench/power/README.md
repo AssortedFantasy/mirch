@@ -224,3 +224,53 @@ step counts compare the two host policies on the same solver.
 python3 bench/power/buck.py --jobs 6 --cheapest --json
 python3 bench/power/buck.py --jobs 6 --full --json
 ```
+
+## When both switches open
+
+Run the [converter survey](survey.py) outside the default suite. It
+covers 72 [doubler](../../tests/switch/doubler.cir) and 108
+[synchronous buck](../../tests/switch/synchronous.cir) starts. Vary
+switch resistance from 10 mΩ to 1 Ω on and 1 MΩ to 1 TΩ off. Change
+the phase, stop time, junction series resistance, transit time and
+depletion charge.
+
+```sh
+python3 bench/power/survey.py out/mirch --jobs 8 > out/converters.jsonl
+python3 bench/power/survey.py out/mirch --jobs 8 --refine > out/refined.jsonl
+```
+
+For each doubler phase, eliminate the common plate voltage by summing
+KCL. The remaining two capacitor voltages follow an affine system with
+two real poles. The script propagates those modes analytically, including
+finite leakage during dead time. It allows 3 µV per voltage. On both
+decks it compares integrated feed minus load to C ΔV within 20 pC.
+The buck also needs ∫Vcoil dt = L ΔI within 20 pV·s. These startup
+checks require positive load delivery. They do not measure efficiency
+at steady state.
+
+On AMD Milan, `0d0c0a0` finished 120 of 180. Eighteen runs lost the
+doubler common voltage, 36 failed the buck event solve and six hit
+one million steps. With the [switch fixes](../../tests/switch/README.md#floating-plates-and-junction-contacts)
+all 180 passed twice. Refinement divides both tolerances by four and
+caps steps at 2 ns. Maximum doubler output error fell from 1.79 to
+0.45 µV. Maximum buck output change on refinement was 0.37 µV.
+The follow-up for unequal leakage in `38e98c1` passed both sweeps on
+a second x86-64 machine.
+
+For the 10 µs buck with 10 mΩ switches, 1 GΩ off, 10 mΩ diode contacts,
+100 pF and TT = 10 ns, accepted steps on Milan fell from 912,301 to
+101,448. One concurrent sweep measured 13.68 and 1.35 seconds from
+launch through parsing that case. Contention varied. The revised output
+was 1.15173417 V, or 1.15173409 V refined. As a separate check at 3 µs,
+ngspice 47 Gear gave 0.159572 V and 0.948809 A versus Mirch's
+0.15957236 V and 0.94880770 A. The trapezoidal run stopped at 15 ns.
+For that comparison set `tt=10n cj=100p` in the buck, replace the
+analysis and measurements with the following and run ngspice in batch.
+
+```spice
+.options method=gear reltol=1e-6 abstol=1e-12 vntol=1e-9 chgtol=1e-17
+.tran 100p 3u 0 1n
+.measure tran volt find v(out) at=3u
+.measure tran current find i(Lcoil) at=3u
+.end
+```

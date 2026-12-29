@@ -103,3 +103,37 @@ for the loop currents. This simplification is disallowed on a cycle.
 Refinement halves rtol and reduces maxstep from 100 ns to 25 ns.
 The two cards represent different diode physics. This is a numerical
 convergence check, independent of the analytic charge tests above.
+
+## Floating plates and junction contacts
+
+The [doubler](doubler.cir) isolates both plates of 100 nF between
+phases. At the last step to 10 µs the gate breakpoint and stop differ
+by about 1.7 × 10⁻²¹ s. Adding the capacitor stamp can erase both 1 nS
+switch returns. The wrong common voltage can even satisfy a conventional
+backward error check. For linear RLC networks SDIRK2 groups the floating
+C and V components and uses voltage differences when the companion
+conductance threatens half the significand. The summed KCL for each
+group excludes internal displacement currents. Both solves still get
+an independent check against the original rows.
+
+A separate current drive puts 99.9 nC on 100 nF. With a 1 GΩ return on
+one plate and 1 TΩ on the other, 0.999 V across the capacitor implies
+about +0.998 mV and −0.998 V to ground. The test checks **both** plate
+voltages with either orientation of C.
+
+The [synchronous buck](synchronous.cir) exercises a second precision
+limit. At switch closure the correction to a 10 mΩ contact drop
+can be smaller than one ulp of the 12 V rail. The local junction equation consumes the refined terminal
+drop. Its internal junction voltage is already a difference.
+
+With finite series resistance and junction storage, an internal branch
+current can have a much larger SDIRK stage defect than the current seen
+by the load. For an unsensed, unmeasured branch use the junction KCL
+to separate conduction from displacement. Check conduction in amperes
+and retain the total current test with the existing charge allowance.
+A single grounded supply can use the same signed sum. Explicit current
+queries, sensor currents and ideal contacts keep their regular tests.
+The test reverses the supply and both diodes and compares against a run
+that explicitly samples both terminal currents during commutation.
+Adding those probes can still cost many more steps. Request them when
+the instantaneous current matters.
