@@ -75,6 +75,10 @@ Check the status before reading them. Copy `mirch_error_code()` and
   slope. Verify whole-fin edits separately. General SPICE parameters can
   require five rebindings per column. Inspect `f.derivative_scope` after
   evaluation.
+- Independent resistors, capacitors, inductors and MOS geometries can
+  share an adjoint pass. Mirch checks the actual binding at each point.
+  Tied fields, moving thresholds and coupled edits use separate
+  directions. All columns must agree on the forward measurements.
 - Use the values returned **with** the derivative when evaluating a
   loss. `jacobian=False` returns `(values, None)` and allows the ordinary
   forward dispatch, which can choose a different transient integrator.

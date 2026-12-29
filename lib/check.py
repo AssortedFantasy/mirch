@@ -35,6 +35,7 @@ def divider(folder):
         include.write_text("V1 in 0 7\n")
         path.unlink()
         values, gradients = s.evaluate(array("d", (2000, 1000)))
+        assert "shared physical adjoint" in s.derivative_scope
         close(values, [-.001, 2])
         close(gradients, [3/9e6, 3/9e6, 3/9000, -6/9000])
         assert s.output_units == ("A", "V") and s.parameter_units == ("Ohm", "Ohm")
@@ -71,6 +72,7 @@ def checked():
     fails(lambda: NativeSession(deck, {"dut.c": "pF"}, ["final"], experiment="charge"), "E_UNIT")
     with NativeSession(deck, ("dut.r", "dut.c"), ("rise", "energy"), experiment="charge") as s:
         y, jac = s.evaluate([1000, 1e-9])
+        assert "shared physical adjoint" in s.derivative_scope
         close(y, [1e-6*math.log(9), 1e-9*(1-math.exp(-5))], 1e-5)
         close(jac, [1e-9*math.log(9), 1e3*math.log(9),
                     -5e-12*math.exp(-5), 1-6*math.exp(-5)], .001)
@@ -88,6 +90,7 @@ def models(module):
         y, jac = first.evaluate(x)
         close(y, [-y[1], -y[0]])
         close(jac[:2], [-a for a in jac[2:]])
+        assert "shared physical adjoint" in first.derivative_scope
         assert jac[0] < 0 and jac[1] > 0 and "numerical" in first.derivative_scope
         close(second.evaluate(x)[1], jac)
         def unconfigured():

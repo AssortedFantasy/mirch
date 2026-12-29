@@ -94,6 +94,15 @@ string number(double value, const string& suffix) {
     return string(buffer,end) + suffix;
 }
 
+bool compact_bias(const Circuit& c) {
+    if (c.opt.analysis!=Analysis::AC) return false;
+    for (const auto& d : c.devices)
+        if (d.kind==Kind::OSDI || d.kind==Kind::NPN || d.kind==Kind::PNP ||
+            ((d.kind==Kind::NMOS || d.kind==Kind::PMOS) && d.model.level!=1 && !d.physics))
+            return true;
+    return false;
+}
+
 string checked_unit(const BoundCase& data, const string& name) {
     const auto& fields = data.design()->parameters;
     if (auto it=fields.find(name); it!=fields.end()) return mi::unit_name(it->second.value.dim);
@@ -139,6 +148,92 @@ struct mirch_session {
         input.path = "-"; // all subsequent calls reuse this exact source snapshot
     }
 
+    // Independent physical fields share one forward trajectory and one
+    // reverse pass. Prove each column is an identity projection first.
+    // A tied geometry, linked experiment, temperature conversion or
+    // moving source needs the full direction-specific sensitivity path.
+    bool batch(Sensitivity& s, vector<size_t>& columns, vector<string>& coordinates,
+               vector<size_t>& observations, bool& numerical_parts) {
+        const size_t n = parameters.size();
+        if (n<2) return false;
+        vector<CheckedEdit> edits;
+        if (session.typed_snapshot()) {
+            for (const auto& name : parameters) {
+                BoundCase bound(input,&session,name);
+                if (!bound.design()->links.empty()) return false;
+                edits.push_back(bound.design()->edit);
+            }
+        } else {
+            for (const auto& name : parameters) if (name.find('.')==string::npos) return false;
+        }
+        BoundCase data(input,&session);
+        auto& c = data.circuit();
+        validate(c);
+        if (c.opt.projected()) return false;
+        vector<string> fields;
+        bool compact = false;
+        for (size_t j=0; j<n; ++j) {
+            ExperimentLinks links;
+            if (!data.typed()) edits.push_back(native_edit(data,parameters[j],links));
+            const auto& edit = edits[j];
+            if (!links.empty() || edit.fields.size()!=1) return false;
+            const auto& [field, scale] = *edit.fields.begin();
+            if (scale!=1) return false;
+            auto dot = field.rfind('.');
+            if (dot==string::npos) return false;
+            const auto& d = c.devices.at(data.device(field.substr(0,dot)));
+            auto key = field.substr(dot+1);
+            if (key=="value" && (d.kind==Kind::R || d.kind==Kind::C || d.kind==Kind::L)) {
+                if (d.nominal_value()!=d.value) return false;
+                fields.push_back(d.name+(d.kind==Kind::R ? ".r" : d.kind==Kind::C ? ".c" : ".l"));
+            } else if ((d.kind==Kind::NMOS || d.kind==Kind::PMOS) && !d.physics &&
+                       (key=="w" || key=="l" || key=="nfin")) {
+                fields.push_back(field);
+                compact |= d.model.level!=1;
+            } else return false;
+            coordinates[j] = edit.unit;
+        }
+        if (compact) {
+            // Budget the additional compact stencils and preserve the
+            // combined-error check for derived observations.
+            if (!c.derived.empty()) return false;
+            size_t count = 0;
+            for (const auto& d : c.devices) {
+                if (d.kind==Kind::OSDI) return false;
+                if ((d.kind==Kind::NMOS || d.kind==Kind::PMOS) && d.model.level!=1) ++count;
+            }
+            if (count>n) return false;
+        }
+        data.prepare_models();
+        std::optional<bool> geometry;
+        if (!compact) geometry = false;
+        try {
+            if (!session.measure_sensitivity(c,s,geometry)) s = sensitivity(c,false,geometry);
+        } catch (const Error& e) {
+            // An unrequested field may have an undefined partial. Recheck
+            // each direction separately before deciding what to report.
+            if (e.code=="E_SENSITIVITY") return false;
+            throw;
+        }
+        Restore restore{c};
+        complete_gradients(c,s);
+        std::map<string,size_t> by_name;
+        for (size_t k=0; k<s.parameters.size(); ++k)
+            if (!by_name.emplace(s.parameters[k],k).second) return false;
+        for (const auto& field : fields) {
+            auto it = by_name.find(field);
+            if (it==by_name.end()) return false;
+            columns.push_back(it->second);
+        }
+        for (const auto& name : outputs) {
+            size_t q = data.observation(name);
+            if (s.values.at(q).status!="ok") return false;
+            observations.push_back(q);
+        }
+        numerical_parts = compact_bias(c) || !s.numerical_geometry.empty();
+        return true;
+    }
+
     void evaluate(const double* x, double* y, double* jac) {
         Modules::Use use(modules);
         const size_t n = parameters.size(), m = outputs.size();
@@ -146,7 +241,23 @@ struct mirch_session {
         vector<string> units(m), coordinates = input_units;
         bool numerical = false, compact = false;
         for (size_t j=0; j<n; ++j) input.overrides[j].second = number(x[j],suffixes[j]);
-        for (size_t j=0; j<(jac ? n : 1); ++j) {
+        Sensitivity shared;
+        vector<size_t> columns, observations;
+        const bool batched = jac && batch(shared,columns,coordinates,observations,compact);
+        if (batched) {
+            for (size_t i=0; i<m; ++i) {
+                auto q = observations[i];
+                const auto& r = shared.values.at(q);
+                units[i] = r.unit;
+                values[i] = r.value;
+                if (!std::isfinite(r.value)) throw Error("E_MEASURE",outputs[i]+" is nonfinite.");
+                for (size_t j=0; j<n; ++j) {
+                    auto v = shared.gradients.at(q).at(columns[j]);
+                    if (!std::isfinite(v)) throw Error("E_SENSITIVITY","Nonfinite derivative for "+outputs[i]);
+                    matrix[i*n+j] = v;
+                }
+            }
+        } else for (size_t j=0; j<(jac ? n : 1); ++j) {
             const string wrt = jac ? parameters[j] : "";
             BoundCase data(input,&session,wrt);
             Circuit& c = data.circuit();
@@ -178,12 +289,7 @@ struct mirch_session {
                 complete_gradients(c,s);
                 compact |= shift;
             }
-            if (jac) {
-                compact |= !s.numerical_geometry.empty();
-                if (c.opt.analysis == Analysis::AC)
-                    for (const auto& d : c.devices)
-                        compact |= (d.kind==Kind::NMOS || d.kind==Kind::PMOS) && d.model.level != 1 && !d.physics;
-            }
+            if (jac) compact |= !s.numerical_geometry.empty() || compact_bias(c);
             for (size_t i=0; i<m; ++i) {
                 const size_t q = data.observation(outputs[i]);
                 const auto& result = s.values.at(q);
@@ -202,6 +308,7 @@ struct mirch_session {
             }
         }
         scope = jac ? "local derivative at fixed event selection" : "forward";
+        if (batched) scope += ", shared physical adjoint";
         if (numerical) scope += ", numerical centered parameter rebind";
         if (compact) scope += ", numerical compact-model partials";
         input_units.swap(coordinates);
