@@ -1,5 +1,6 @@
 #pragma once
 #include "types.hpp"
+#include <cfloat>
 #include <string_view>
 
 namespace mirch::mi {
@@ -23,6 +24,9 @@ struct Quantity {
     // should reach the same closed endpoint as 1us. value remains the SI
     // double consumed by the solver and by command-line quantity clients.
     long double wide = value;
+#if LDBL_MANT_DIG == DBL_MANT_DIG
+    double tail = 0;
+#endif
 };
 
 Quantity parse_quantity(std::string_view literal);

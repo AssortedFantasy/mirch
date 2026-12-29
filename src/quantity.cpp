@@ -1,5 +1,6 @@
 #include "error.hpp"
 #include "mi_ast.hpp"
+#include "wide_float.hpp"
 
 #include <charconv>
 #include <cmath>
@@ -93,6 +94,61 @@ Scaled units(View text) {
     }
 }
 
+#if LDBL_MANT_DIG == DBL_MANT_DIG
+// On Apple Silicon long double has no extra bits. Keep a second word
+// during expression evaluation only. Widening the window by even one
+// ulp would also admit a genuinely late sample.
+struct Guard {
+    double hi, lo = 0;
+    static Guard sum(double a, double b) {
+        double s = a+b;
+        return {s, detail::add_tail(a,b,s)};
+    }
+    Guard operator+(Guard b) const {
+        Guard s = sum(hi,b.hi);
+        return sum(s.hi,s.lo+(lo+b.lo));
+    }
+    Guard operator-() const { return {-hi,-lo}; }
+    Guard operator*(Guard b) const {
+        double p = hi*b.hi;
+        return sum(p,std::fma(hi,b.hi,-p)+(hi*b.lo+lo*b.hi));
+    }
+    Guard operator/(Guard b) const {
+        double q = hi/b.hi;
+        Guard r = *this + -(b*Guard{q});
+        return sum(q,r.hi/b.hi);
+    }
+    Guard power(int n) const {
+        Guard base = *this, result{1};
+        if (n < 0) base = result/base;
+        for (int i=0; i<std::abs(n); ++i) result = result*base;
+        return result;
+    }
+};
+
+// Reconstruct the low word without changing the correctly rounded
+// from_chars result. Limit work on long decimals and avoid large powers
+// of ten in intermediates, including for subnormal literals.
+double literal_tail(View digits, long long scale, double rounded) {
+    if (!rounded) return 0;
+    Guard x{0};
+    bool fraction = false;
+    for (char c : digits) {
+        if (c == '-') continue;
+        if (c == '.') { fraction = true; continue; }
+        if (fraction) --scale;
+        if (x.hi >= 1e34) ++scale;
+        else x = x*Guard{10}+Guard{double(c-'0')};
+    }
+    while (scale >= 16) { x = x*Guard{1e16}; scale -= 16; }
+    while (scale <= -16) { x = x/Guard{1e16}; scale += 16; }
+    if (scale) x = x*Guard{10}.power(int(scale));
+    if (digits.front() == '-') x = -x;
+    double tail = (x.hi-rounded)+x.lo;
+    return std::isfinite(tail) ? tail : 0;
+}
+#endif
+
 struct Factors { long double left = 1, right = 1; };
 Quantity arithmetic(const Expr& expr, Quantity a, Quantity b, Factors* factors) {
     auto& op = expr.text;
@@ -125,9 +181,18 @@ Quantity arithmetic(const Expr& expr, Quantity a, Quantity b, Factors* factors) 
             factors->right = std::numeric_limits<long double>::quiet_NaN();
         }
     } else throw Error("E_EXPR", "unknown operator " + op);
+#if LDBL_MANT_DIG == DBL_MANT_DIG
+    Guard lhs{a.value,a.tail}, rhs{b.value,b.tail};
+    Guard result = op == "+" ? lhs+rhs : op == "-" ? lhs+(-rhs) :
+                   op == "*" ? lhs*rhs : op == "/" ? lhs/rhs : lhs.power(int(b.value));
+    x = result.hi;
+#endif
     if (!std::isfinite(x) || std::abs(x) > std::numeric_limits<double>::max())
         throw Error("E_RANGE", "quantity outside floating-point range");
     Quantity q{static_cast<double>(x), dim, x};
+#if LDBL_MANT_DIG == DBL_MANT_DIG
+    q.tail = result.lo;
+#endif
     if (!q.value && (x || (a.wide && b.wide && op != "+" && op != "-")))
         throw Error("E_RANGE", "quantity outside floating-point range");
     return q;
@@ -190,10 +255,14 @@ Quantity parse_quantity(std::string_view literal) {
         throw Error("E_NUMBER", "quantity out of range '" + string(literal) + "'");
     // Parse the binary64 value directly above, avoiding double rounding
     // of exact literals. Subsequent operations use a wider conversion.
+#if LDBL_MANT_DIG == DBL_MANT_DIG
+    return {x, unit.dim, x, literal_tail(significand,static_cast<long long>(power)+unit.exponent,x)};
+#else
     long double wide;
     auto extra = std::from_chars(decimal.data(), end, wide);
     if (extra.ec != std::errc() || extra.ptr != end) wide = x;
     return {x, unit.dim, wide};
+#endif
 }
 
 double require(const Quantity& q, Dimension expected, std::string_view label) {
@@ -266,7 +335,11 @@ Quantity evaluate(const Expr& root, const Lookup& lookup, Partials* partials) {
                         scale(f.middle,partials->size(),factors.right);
                     }
                 } else if (e->text == "-") {
-                    value = {-value.value, value.dim, -value.wide};
+                    value.value = -value.value;
+                    value.wide = -value.wide;
+#if LDBL_MANT_DIG == DBL_MANT_DIG
+                    value.tail = -value.tail;
+#endif
                     if (partials) scale(f.begin,partials->size(),-1);
                 } else if (e->text != "+") throw Error("E_EXPR", "unknown unary operator " + e->text);
             } catch (const Error& ex) {

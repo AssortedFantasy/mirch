@@ -63,7 +63,8 @@ assert "expects F" in invalid("E_UNIT", "store.value=1", text=SCRATCH)
 
 # Binding precedence, lexical spelling, dimension algebra and closed endpoints.
 for expression in ["1kOhm * 1nF", "(1V / 1mA) * 1nF", "1us * (5 - 2^2)",
-                   "1us * (5 + -2^2)", "1us * 2^3^2 / 512", "1MHz ^ -1"]:
+                   "1us * (5 + -2^2)", "1us * 2^3^2 / 512", "1MHz ^ -1", "2us - 1000ns",
+                   "-(-10nF) * 100Ohm", "(0.0001s / 1s)^2 * 100s"]:
     data = run("--ask", f"endpoint = at(step.v(out), {expression})",
                text=SCRATCH.replace("1F", "1nF").replace("feed.value * store.value", "1000ns"))
     measured(data, "endpoint", "V", 1 - math.exp(-1))
