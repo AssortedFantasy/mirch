@@ -11,14 +11,21 @@
 namespace mirch {
 
 // The trap current projection assumes a compact MOS / fixed RC network.
-// An exact hold also permits autonomous junctions. Their stored charge
-// is constant at fixed bias, including the internal series contact.
+// A hold only needs time-independent elements between drive changes.
+// Their stored charge and flux stay constant at fixed DC bias.
 enum class CompactUse { Projection, Hold };
 inline bool compact_affine_drives(const Circuit& c, CompactUse use = CompactUse::Projection) {
     bool compact = false;
     for (const auto& d : c.devices) {
         if (d.physics) {
-            if (use == CompactUse::Hold && junction_diode(d) && d.source.wave == Wave::DC) continue;
+            if (use != CompactUse::Hold || d.source.wave != Wave::DC) return false;
+            const auto& law = *d.physics;
+            if (junction_diode(d) || law.model == &jfet_model() || law.constitutive ||
+                law.model == &voltage_cap_model() || law.model == &sat_inductor_model()) continue;
+            // A stateless voltage readout cannot initiate motion. Keep
+            // clocked, guarded and integrating controls on normal steps.
+            if (law.behavior && !law.reads_time && !law.guarded && law.current_inputs.empty()
+                && !law.model->num_internal_nodes()) continue;
             return false;
         }
         switch (d.kind) {
@@ -27,6 +34,8 @@ inline bool compact_affine_drives(const Circuit& c, CompactUse use = CompactUse:
             if (d.source.wave != Wave::PWL && d.source.wave != Wave::Pulse) return false;
             continue;
         case Kind::R: case Kind::C: break;
+        case Kind::E: case Kind::G: case Kind::F: case Kind::H:
+        case Kind::L: case Kind::K:
         case Kind::D: case Kind::NPN: case Kind::PNP:
             if (use != CompactUse::Hold) return false;
             break;

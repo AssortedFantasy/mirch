@@ -326,7 +326,10 @@ shooting and sensitivity replays retain their original stepping.
 Fixed-bias NPN, PNP and diode junctions, including stored charge and
 internal series resistance, are eligible in a compact MOS network.
 Their current depends on bias and their charge stays constant until
-the first drive moves. The extra eligibility is specific to the DC
+the first drive moves. The same reasoning covers fixed windings,
+JFETs, static charge and flux laws, controlled sources and stateless
+voltage readouts. A behavioral source reading time rules out the
+hold even if it only monitors a node. This eligibility is specific to the DC
 hold. The trapezoidal current projection still requires its original
 MOS and fixed RC topology.
 

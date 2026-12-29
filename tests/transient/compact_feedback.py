@@ -66,6 +66,9 @@ Mb nb nb 0 0 n w=2u l=.5u
 .model n nmos (level=54 version=4.8.3 vth0=.384 u0=.0456 rgatemod=3 rbodymod=1 rdsmod=1 rsh=10 rshg=5)
 Rload rail p 10k
 {device}
+Btap tap 0 v={{2*v(p)}}
+Etap copy 0 tap 0 .5
+.measure copy v(copy) at=2n
 .tran to=2n maxstep=10p maxsteps=1000
 .measure start v(nb) at=0
 .measure bias v(nb) at=1n
@@ -81,7 +84,18 @@ Rload rail p 10k
             v = {k: z["value"] for k, z in values.items()}
             assert .58 < v["bias"] == v["start"] < .60, (method, device, v)
             assert abs(v["supply"]+10e-6) < 1e-15, (method, device, v)
+            assert abs(v["copy"]-target) < 1e-8, (method, device, v)
             assert abs(v["load"]-target) < 1e-8, (method, device, v)
+
+    # Even a single time-dependent observer rules out holding all rows.
+    clock = f"""V1 rail 0 pwl(0 0 1n 0 2n 1)
+M1 rail rail 0 0 n w=2u l=.5u
+{nmos}
+Btap tap 0 v={{v(rail)+1e8*time}}
+.tran to=1n maxstep=10p
+.measure clock v(tap) at=.5n
+"""
+    assert abs(run(clock)["results"]["clock"]["value"]-.05) < 1e-12
 
 
 def access():
