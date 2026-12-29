@@ -3,6 +3,7 @@
 #include "scattering.hpp"
 
 #include <algorithm>
+#include <cfloat>
 #include <complex>
 #include <cmath>
 #include <numbers>
@@ -353,8 +354,15 @@ bool rc_waves(const Circuit& c, const vector<WavePort>& ports, const Vec& hz,
         if (!(omega > 0) || !std::isfinite(omega)) return false;
         auto& row = points.emplace_back();
         if (Waves<double>(network).solve(ports,omega,row,stats)) continue;
-#if defined(__SIZEOF_FLOAT128__)
-        Waves<__float128> wide(network);
+#if defined(__SIZEOF_FLOAT128__) || LDBL_MANT_DIG >= 113
+        // AArch64 Linux uses binary128 long double. GCC there need
+        // not expose a separate __float128 type.
+#if LDBL_MANT_DIG >= 113
+        using Wide = long double;
+#else
+        using Wide = __float128;
+#endif
+        Waves<Wide> wide(network);
         bool solved = wide.solve(ports,omega,row,stats);
         if (solved && !wide.unresolved) continue;
         if (!wide.wide_range) return false;
@@ -380,7 +388,7 @@ bool rc_waves(const Circuit& c, const vector<WavePort>& ports, const Vec& hz,
             }
             Network local;
             if (!local.build(c,shifted,ref)) return false;
-            Waves<__float128> attempt(local);
+            Waves<Wide> attempt(local);
             return attempt.solve(shifted,omega,row,stats) && !attempt.unresolved;
         };
         bool resolved = false;

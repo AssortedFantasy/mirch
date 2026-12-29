@@ -179,3 +179,10 @@ Run `python3 bench/ports/mesh.py --scaled --show` for ten divider scales,
 monitor and polarity changes, and 1 µΩ imbalances. The equal-value check
 failed 68 of 5,120 trials. The proportional check resolved all 5,120
 under the same 2 × 10⁻¹³ absolute limit.
+
+Linux AArch64 can supply binary128 as `long double` without a separate
+`__float128` type. The mesh solver now uses this precision on retries.
+The [scaled bridge regression](../../tests/ports/check.py) then
+resolves the transmission null that previously gave `E_RESIDUAL`
+with GCC on that target. The same build resolves the 10⁻¹⁸ reflection
+from a matched 50 Ω load in series with 10⁻¹⁶ Ω.
