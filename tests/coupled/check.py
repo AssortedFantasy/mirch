@@ -1,4 +1,5 @@
 """Two coupled wires with known, different attenuation and flight times."""
+import argparse
 import cmath
 import json
 import math
@@ -6,14 +7,23 @@ from pathlib import Path
 import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "python"), str(ROOT)]
+from bench.line.check import Measure, execute
+from bench.refpaths import reference_bins
 from mirch.coupled import coupled_rlgc
+from mirch.channel import rlgc
 
 
 SPEC = dict(length_m=.1, r_per_m=36, l_per_m=280e-9, g_per_m=.01, c_per_m=100e-12,
             mutual_l_per_m=80e-9, mutual_c_per_m=12.5e-12, mutual_g_per_m=.00625,
             ohms=50, max_hz=320e6, max_error=.005)
-EXE = Path(sys.argv[1]).absolute()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("mirch", type=Path)
+parser.add_argument("--references", action="store_true", help="check the finite mesh with ngspice and Xyce")
+parser.add_argument("--bin", type=Path, help="directory containing optional reference binaries")
+args = parser.parse_args()
+EXE = args.mirch.absolute()
 
 
 def wire(**changes):
@@ -77,7 +87,73 @@ Rd b c 240
     return {k: item["value"] for k, item in data["results"].items()}
 
 
-for invalid in (dict(min_sections=3), dict(max_sections=1), dict(mutual_g_per_m=-.001),
+def dispersed_ramp(t_ps):
+    # The exact transfer is a delay times exp(-.01 - .2*s/(w+s)).
+    # Integrate the Erlang CDFs in its Poisson expansion over a 400 ps ramp.
+    def integral(t):
+        if t <= 0:
+            return 0.
+        w = math.tau * 5e-4  # radians per ps
+        cdf = 1.
+        result = 0.
+        for k in range(18):
+            previous = cdf
+            cdf -= math.exp(-w*t) * (w*t)**k / math.factorial(k)
+            result += .2**k / math.factorial(k) * (t*previous - k/w*cdf)
+        return math.exp(-.21)*result
+
+    return (integral(t_ps - 300) - integral(t_ps - 700)) / 400
+
+
+def dispersion():
+    spec = dict(length_m=.04, r_per_m=12.5, l_per_m=250e-9, g_per_m=.005,
+                c_per_m=100e-12, ohms=50, max_hz=1.5e9, max_error=.004, method="pi")
+    poles = dict(conductor_poles=[(5e8, 250.)],
+                 dielectric_poles=[(5e8, 250/(math.tau*5e8*2500))])
+    model = rlgc(**spec, **poles)
+    data = solve(model.subckt("wire") + "Xpair a b 0 wire\n.ac freq=1Meg\n",
+                 "ports", "-", "--port", "a,0,50", "--port", "b,0,50",
+                 "--linear", "191Meg", "1499Meg", "19")
+    assert len(data["points"]) == 19
+    for point in data["points"]:
+        s = 1j*math.tau*point["hz"]
+        h = cmath.exp(-.01 - 2e-10*s - .2*s/(s+math.tau*5e8))
+        for i in range(2):
+            for j in range(2):
+                ref = h if i != j else 0.
+                assert abs(complex(*point["s"][i][j]) - ref) < .002, point
+
+    times = [540, 900, 1140, 1700, 2300]
+    fixture = """Vstep src 0 pwl(0 0 100p 0 500p 2)
+Rsrc src a 50
+Xboard a b 0 cable
+Rload b 0 50
+"""
+    probes = "".join(f".measure far{t} v(b) at={t}p\n" for t in times)
+    deck = fixture + ".tran to=2400p maxstep=4p rtol=1e-5 method=bdf\n" + probes
+    results = solve(model.subckt("cable") + deck, "-")["results"]
+    for t in times:
+        assert abs(results[f"far{t}"]["value"] - dispersed_ramp(t)) < .0005, results
+    # In particular these are not the waveforms with the same DC loss only.
+    plain = solve(rlgc(**spec).subckt("cable") + deck, "-")["results"]
+    assert plain["far540"]["value"] - results["far540"]["value"] > .07
+
+    if args.references:
+        net = model.subckt("cable") + fixture
+        tight = net + ".tran to=2.4n maxstep=.1p rtol=1e-7 atol=1e-10 method=bdf\n" + probes
+        values = solve(tight, "-")["results"]
+        requests = [Measure("v(b)", t/1000, values[f"far{t}"]["value"], 1e-5) for t in times]
+        tools = reference_bins(parser, ("ngspice", "xyce"), args.bin, flag="--bin")
+        for engine, exe in tools.items():
+            ref = execute(engine, exe, net, requests, .1, stop_ns=2.4)["values"]
+            error = max(abs(r.expected-x) for r, x in zip(requests, ref, strict=True))
+            assert error < 1e-5, (engine, error, ref)
+            print(f"{engine} worst finite-ladder difference {error*1e6:.3g} µV")
+
+
+for invalid in (dict(conductor_poles=[(1e9, -1)]), dict(dielectric_poles=[(0, 1e-12)]),
+                dict(method="split", conductor_poles=[(2e9, 1.)]), dict(min_sections=3),
+                dict(max_sections=1), dict(mutual_g_per_m=-.001),
                 dict(mutual_l_per_m=-280e-9), dict(mutual_l_per_m=1e-30),
                 dict(l_per_m=-1), dict(mutual_c_per_m=-1e-12), dict(c_per_m=float("nan"))):
     try:
@@ -100,3 +176,5 @@ assert refined_error < .26 * wide_error and wide_error < SPEC["max_error"]
 # Frequency convergence is not a guarantee about a broadband step.
 a, b = step(coarse), step(fine)
 assert a["before"] < b["before"] < -.01, (a, b)
+
+dispersion()

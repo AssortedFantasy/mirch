@@ -2,8 +2,9 @@
 
 from dataclasses import dataclass
 import math
+from typing import Iterable
 
-from .channel import Ladder, _name, _quantity, rlgc
+from .channel import Ladder, _name, _poles, _quantity, rlgc
 
 
 @dataclass(frozen=True)
@@ -70,14 +71,9 @@ class CoupledLine:
             weight = 2*n if i in (0, n) else n
             for pin in ("a", "b"):
                 v = x + pin
-                lines.append(f"C{v} {v} ref {self.even.c/weight}")
-                if self.even.g:
-                    lines.append(f"Rg{v} {v} ref {weight/self.even.g}")
+                self.even._shunt(lines, v, v, weight)
                 if i < n:
-                    if self.even.r:
-                        lines.append(f"Rs{v} {v} r{v} {self.even.r/n}")
-                        v = "r" + v
-                    lines.append(f"L{x}{pin} {v} {y}{pin} {self.l/n}")
+                    self.even._series(lines, v, v, y+pin, self.l)
             if self.mutual_c:
                 lines.append(f"Cm{x} {x}a {x}b {self.mutual_c/weight}")
             if self.mutual_g:
@@ -90,7 +86,9 @@ def coupled_rlgc(*, length_m: float, r_per_m: float, l_per_m: float, g_per_m: fl
                  c_per_m: float, ohms: float, max_hz: float, max_error: float,
                  mutual_l_per_m: float = 0., mutual_c_per_m: float = 0.,
                  mutual_g_per_m: float = 0., method: str = "pi",
-                 min_sections: int = 1, max_sections: int = 1024) -> CoupledLine:
+                 min_sections: int = 1, max_sections: int = 1024,
+                 conductor_poles: Iterable[tuple[float, float]] = (),
+                 dielectric_poles: Iterable[tuple[float, float]] = ()) -> CoupledLine:
     """Choose two passive modal ladders against the distributed line.
 
     Equal conductors share an ideal return. L is self inductance, M is
@@ -98,6 +96,8 @@ def coupled_rlgc(*, length_m: float, r_per_m: float, l_per_m: float, g_per_m: fl
     Mutual C and G are additional branches between conductors. Use SI
     quantities per metre, with ohms defining the single-ended S reference.
     The error applies at sampled frequencies, separately for each mode.
+    Optional conductor and dielectric poles as in rlgc() apply equally
+    to both wires. The mutual terms are independent of frequency.
     """
     length = _quantity(length_m, "length in metres")
     l = _quantity(l_per_m, "self henries per metre")
@@ -112,7 +112,9 @@ def coupled_rlgc(*, length_m: float, r_per_m: float, l_per_m: float, g_per_m: fl
             (cm and c+2*cm == c) or (gm and g+2*gm == g)):
         raise ValueError("Modal parameters cannot resolve the requested coupling")
     shared = dict(length_m=length, r_per_m=r_per_m, ohms=ohms, max_hz=max_hz,
-                  max_error=max_error, method=method, max_sections=max_sections)
+                  max_error=max_error, method=method, max_sections=max_sections,
+                  conductor_poles=_poles(conductor_poles, "ohms", 1.),
+                  dielectric_poles=_poles(dielectric_poles, "farads", 1.))
     while True:
         even = rlgc(l_per_m=l+m, c_per_m=c, g_per_m=g, min_sections=min_sections, **shared)
         odd = rlgc(l_per_m=l-m, c_per_m=c+2*cm, g_per_m=g+2*gm, min_sections=min_sections, **shared)

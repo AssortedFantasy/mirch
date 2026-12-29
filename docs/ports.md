@@ -383,7 +383,44 @@ and check its bandwidth against the actual edge.
 A small sampled error through 1 GHz can still hide a 36 mV
 [early signal](../tests/channel_fit/README.md#can-the-receiver-switch-before-flight)
 on a 100 ps edge. Increase `max_hz` and tighten `max_error` to check
-the decision. This model assumes frequency-independent RLGC.
+the decision.
+
+### Include conductor and dielectric dispersion
+
+A resistance measured at DC can miss the high-frequency attenuation.
+Use measured or separately fitted relaxation poles with `method="pi"`
+in `rlgc` or `coupled_rlgc`. The two conductors of a pair get identical
+terms, leaving the mutual branches frequency independent. This example
+has a known 50 Ω impedance at every frequency.
+
+```python
+import math
+from mirch.channel import rlgc
+
+knee = 500e6
+line = rlgc(length_m=.04, r_per_m=12.5, l_per_m=250e-9,
+            g_per_m=.005, c_per_m=100e-12, ohms=50, max_hz=1.5e9,
+            max_error=.004, method="pi",
+            conductor_poles=[(knee, 250)],
+            dielectric_poles=[(knee, 250/(math.tau*knee*50**2))])
+```
+
+Supply a positive frequency in Hz and a positive strength for each pole.
+For angular frequency `w = 2πf` of that pole, the extra per-metre terms are
+
+| Input | Strength | Contribution | Section realization |
+|---|---|---|---|
+| `conductor_poles` | D in Ω/m | Z gains `D s/(w+s)` | R in parallel with L, inserted in series |
+| `dielectric_poles` | E in F/m | Y gains `E s/(1+s/w)` | R in series with C, shunted to return |
+
+Base R and G are DC values. Use the high-frequency L and C, because
+each pole adds D/w to low-frequency L or E to low-frequency C.
+The synthesis grid adds quarter-octave samples around each knee.
+The [dispersion replay](../tests/coupled/README.md#dispersion) separates
+the spatial approximation from time integration and the material model.
+Positive strengths give a passive finite-band approximation to skin effect
+and dielectric relaxation. The frequency check assumes the supplied
+pole model, so also compare it to independent material data.
 
 ### Couple two traces
 

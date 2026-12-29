@@ -45,3 +45,43 @@ sample is only +7 mV. The choice of spatial mesh and the transient
 error budget require separate checks. These are schematic examples
 with a common ideal return. They omit rail coupling, radiation and
 measured conductor asymmetry.
+
+## Dispersion
+
+The [dispersive 40 mm example](../../docs/ports.md#include-conductor-and-dielectric-dispersion)
+has Z = 2500 Y for the series impedance and shunt admittance per metre.
+Use a matched source and load, with a 2 V ramp from 100 to 500 ps.
+After the source divider the launch is 1 V. The distributed solution has
+a 200 ps delay, DC gain exp(−0.01) and transfer
+
+```text
+H(s) = exp(−0.01 − s·200 ps − 0.2 s/(s+w)),    w = 2π·500 MHz
+     = exp(−0.21 − s·200 ps) Σ (0.2^k/k!) (w/(s+w))^k .
+```
+
+Each term after the delay corresponds to k cascaded first-order filters
+on the launch. Integrate the Erlang step response over the 400 ps ramp.
+Using k = 0…17 omits less than 10⁻²⁷ V since each normalized filter
+response is bounded by 1 V. This calculation uses no circuit solver.
+
+At 540 ps this gives **515.958 mV**. A 16-section mesh with BDF and a
+4 ps step ceiling gives 515.897 mV. Removing the poles and keeping the
+DC losses gives 593.953 mV. At 740 ps the 16-section approximation
+misses by 1.52 mV. Doubling to 32 sections still misses by 1.58 mV
+in the opposite direction, despite lower sampled S error. At 64 sections
+the error there drops to 0.46 mV. Run at 1.5 GHz with `min_sections`
+16, 32 and 64 to compare the spatial approximations.
+
+```sh
+python3 tests/coupled/check.py out/mirch --references
+```
+
+This optional [reference check](../../docs/references.md) runs the
+same 16 sections in three solvers with a 0.1 ps ceiling. Against
+Mirch BDF at reltol 10⁻⁷, the largest differences at 540, 900, 1140,
+1700 and 2300 ps were 0.516 µV for ngspice 47 and 0.492 µV for
+Xyce 7.10.0. The [line driver](../../bench/line/check.py) tightens
+Xyce's AT matching window. A default-window trial moved the 540 ps
+sample by 2.18 mV compared with the trace at the requested time.
+These comparisons test the finite circuit and measurement semantics.
+They cannot establish that any particular cable has these poles.

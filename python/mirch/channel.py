@@ -596,6 +596,8 @@ class Ladder:
     samples: int
     max_error: float
     worst_hz: float
+    conductor_poles: tuple[tuple[float, float], ...] = ()
+    dielectric_poles: tuple[tuple[float, float], ...] = ()
 
     def subckt(self, name: str) -> str:
         """Native pin order near, far, common return."""
@@ -634,29 +636,62 @@ class Ladder:
                 lines.append(f"Rb{i} {prev} ref {1/shunt if r else 1/g}")
         lines.append(f"T{n} {prev} ref far ref z0={z0} td={flight/(2*n)}")
 
+    def _shunt(self, lines, key, node, weight):
+        lines.append(f"C{key} {node} ref {self.c/weight}")
+        if self.g:
+            lines.append(f"Rg{key} {node} ref {weight/self.g}")
+        # Each relaxation capacitor contributes C*s/(1+s/w) in shunt.
+        for i, (hz, extra) in enumerate(self.dielectric_poles):
+            pole = f"d{key}_{i}"
+            lines.append(f"R{pole} {node} {pole} {weight/(math.tau*hz*extra)}")
+            lines.append(f"C{pole} {pole} ref {extra/weight}")
+
+    def _series(self, lines, key, node, dest, inductance):
+        n = self.sections
+        if self.r:
+            lines.append(f"Rs{key} {node} r{key} {self.r/n}")
+            node = f"r{key}"
+        # Each R || L contributes R*s/(w+s) in series.
+        for i, (hz, extra) in enumerate(self.conductor_poles):
+            pole = f"s{key}_{i}"
+            lines.append(f"R{pole} {node} {pole} {extra/n}")
+            lines.append(f"L{pole} {node} {pole} {extra/(math.tau*hz)/n}")
+            node = pole
+        lines.append(f"L{key} {node} {dest} {inductance/n}")
+
     def _pi(self, lines):
         n = self.sections
         nodes = ["near", *(f"v{i}" for i in range(1, n)), "far"]
         for i, node in enumerate(nodes):
-            weight = 2*n if i in (0, n) else n
-            lines.append(f"C{i} {node} ref {self.c/weight}")
-            if self.g:
-                lines.append(f"Rg{i} {node} ref {weight/self.g}")
+            self._shunt(lines, i, node, 2*n if i in (0, n) else n)
             if i < n:
-                if self.r:
-                    lines.append(f"Rs{i} {node} r{i} {self.r/n}")
-                    node = f"r{i}"
-                lines.append(f"L{i} {node} {nodes[i+1]} {self.l/n}")
+                self._series(lines, i, node, nodes[i+1], self.l)
+
+
+def _poles(values, unit, length):
+    try:
+        result = tuple((_quantity(hz, "pole frequency"), _quantity(x, unit)*length)
+                       for hz, x in values)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"Expected positive (Hz, {unit} per metre) pairs") from None
+    if any(not (x and math.isfinite(x) and math.isfinite(math.tau*hz)) for hz, x in result):
+        raise ValueError("Unrepresentable relaxation pole")
+    return result
 
 
 def rlgc(*, length_m: float, r_per_m: float, l_per_m: float, g_per_m: float,
          c_per_m: float, ohms: float, max_hz: float, max_error: float,
-         method: str = "split", min_sections: int = 1, max_sections: int = 1024) -> Ladder:
+         method: str = "split", min_sections: int = 1, max_sections: int = 1024,
+         conductor_poles: Iterable[tuple[float, float]] = (),
+         dielectric_poles: Iterable[tuple[float, float]] = ()) -> Ladder:
     """Choose a passive split-delay or lumped pi ladder by checking complex S against a uniform line.
 
     Inputs are per metre, in ohms, H, S and F. Error applies at sampled
     frequencies up to max_hz, with both ports referenced to ohms.
     A power-of-two min_sections permits a second, finer check.
+    With method="pi", add conductor poles (Hz, extra high-frequency ohms
+    per metre) and dielectric poles (Hz, extra low-frequency F per metre).
+    The returned pole strengths are totals along the line.
     """
     if method not in ("split", "pi"):
         raise ValueError("Expected split or pi sections")
@@ -676,15 +711,34 @@ def rlgc(*, length_m: float, r_per_m: float, l_per_m: float, g_per_m: float,
     if (not all(map(math.isfinite, (r, l, g, c))) or not l or not c or
             (r_per_m and not r) or (g_per_m and not g)):
         raise ValueError("Unrepresentable RLGC totals")
-    turns = high * math.sqrt(l) * math.sqrt(c)
+    conductor = _poles(conductor_poles, "ohms", length)
+    dielectric = _poles(dielectric_poles, "farads", length)
+    if (conductor or dielectric) and method != "pi":
+        raise ValueError("Use method='pi' for dispersive lines")
+    # The low-frequency increments R/w and C upper bound the reactive
+    # contributions. Include samples around each knee, even below the
+    # first positive point of the uniform grid.
+    low_l = l + sum(x/(math.tau*hz) for hz, x in conductor)
+    low_c = c + sum(x for hz, x in dielectric)
+    turns = high * math.sqrt(low_l) * math.sqrt(low_c)
     if not turns <= 1e4:
         raise ValueError("Too many wavelengths for the RLGC check")
     intervals = max(128, math.ceil(32 * turns))
+    frequencies = (high * (i / intervals) for i in range(intervals + 1))
+    if conductor or dielectric:
+        enriched = set(frequencies)
+        for hz, _ in conductor + dielectric:
+            enriched.update(p for i in range(-16, 17) if (p := hz * 2**(i/4)) <= high)
+        frequencies = sorted(enriched)
     grid = []
-    for i in range(intervals + 1):
-        f = high * (i / intervals)
+    for f in frequencies:
         s = 1j * math.tau * f
-        z, y = (r + s*l)/ref, (g + s*c)*ref
+        z, y = r + s*l, g + s*c
+        for hz, resistance in conductor:
+            z += resistance * (s / (math.tau*hz + s))
+        for hz, extra in dielectric:
+            y += (math.tau*hz*extra) * (s / (math.tau*hz + s))
+        z, y = z/ref, y*ref
         grid.append((f, z, y, *_distributed(z, y)))
 
     n = min_sections
@@ -703,6 +757,14 @@ def rlgc(*, length_m: float, r_per_m: float, l_per_m: float, g_per_m: float,
             if (not l/n or not c/(2*n) or (r and not r/n) or
                     (g and not math.isfinite(2*n/g))):
                 raise ValueError("Unrepresentable RLGC section values")
-            return Ladder(r, l, g, c, method, n, ref, high, len(grid), worst, where)
+            for hz, extra in conductor:
+                if not extra/n or not extra/(math.tau*hz)/n:
+                    raise ValueError("Unrepresentable conductor section")
+            for hz, extra in dielectric:
+                scale = math.tau*hz*extra
+                if not extra/(2*n) or not scale or not math.isfinite(scale) or not math.isfinite(2*n/scale):
+                    raise ValueError("Unrepresentable dielectric section")
+            return Ladder(r, l, g, c, method, n, ref, high, len(grid), worst, where,
+                          conductor, dielectric)
         n *= 2
     raise ValueError(f"{n//2} sections give S error {worst} at {where} Hz above {limit}")
