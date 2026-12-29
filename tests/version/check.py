@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 
@@ -53,7 +54,10 @@ def check(args, cwd):
 
     # An unusable runtime must fail explicitly, without breaking ordinary solves.
     (cwd / "libcrypto.so.3").touch()
-    call("--version", "--json", LD_LIBRARY_PATH=str(cwd), code=1, error="E_HASH")
+    if sys.platform == "darwin":
+        assert json.loads(call("--version", "--json", LD_LIBRARY_PATH=str(cwd))) == report
+    else:
+        call("--version", "--json", LD_LIBRARY_PATH=str(cwd), code=1, error="E_HASH")
     (cwd / "test.cir").write_text("V1 a 0 1\nR1 a 0 1k\n.op\n.measure v v(a)\n")
     solved = json.loads(call("test.cir", LD_LIBRARY_PATH=str(cwd)))
     assert solved["results"]["v"]["value"] == 1, solved

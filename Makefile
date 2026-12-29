@@ -1,10 +1,15 @@
 CXX ?= c++
+# Darwin ships shasum and an archiver without thin-archive support.
+SHA256 := $(if $(shell command -v sha256sum),sha256sum,shasum -a 256)
+ARCHIVE_FLAGS := $(if $(filter Darwin,$(shell uname -s)),crs,crsT)
 # Explicit compilers may already be wrappers. Cache only default object builds.
 # Keep the actual compiler in the build stamps and use it directly for linking.
 CCACHE ?= $(shell command -v ccache >/dev/null 2>&1 && echo ccache)
 CXX_CACHE := $(if $(filter default,$(origin CXX)),$(CCACHE))
 CC_CACHE := $(if $(filter default,$(origin CC)),$(CCACHE))
-WARN := -std=c++20 -Wall -Wextra -Wpedantic
+# Keep expression rounding consistent across scalar, prepared and vector
+# paths even with native FMA enabled. Explicit std::fma stays fused.
+WARN := -std=c++20 -ffp-contract=off -Wall -Wextra -Wpedantic
 PROFILE := $(if $(filter undefined,$(origin CXXFLAGS)),release,custom)
 DEV_PROFILE := $(if $(filter undefined,$(origin DEVFLAGS)),dev,custom)
 # Keep ordinary function symbols. Opt in to source and variable information.
@@ -56,10 +61,10 @@ $(1): $(if $(filter $(2),$(file <$(1))),,FORCE)
 	@printf '%s\n' '$(2)' > $$@.tmp && mv $$@.tmp $$@
 endef
 quote = '$(subst ','"'"',$(1))'
-digest = $(or $(firstword $(shell printf '%s' $(call quote,$(1)) | sha256sum)),$(error Cannot hash build settings with sha256sum))
+digest = $(or $(firstword $(shell printf '%s' $(call quote,$(1)) | $(SHA256))),$(error Cannot hash build settings with $(SHA256)))
 # Record command, resolved tool and version, including local compiler wrappers.
-tool = $(1) $(shell path=$$(command -v $(call quote,$(firstword $(1)))) && sha256sum "$$path" && $(1) --version)
-RULES := $(firstword $(shell sha256sum Makefile))
+tool = $(1) $(shell path=$$(command -v $(call quote,$(firstword $(1)))) && $(SHA256) "$$path" && $(1) --version)
+RULES := $(firstword $(shell $(SHA256) Makefile))
 COMPILER := $(RULES) $(call tool,$(CXX)) CPPFLAGS=$(CPPFLAGS) CPATH=$(CPATH) CPLUS_INCLUDE_PATH=$(CPLUS_INCLUDE_PATH)
 RELEASE_ID := $(call digest,$(COMPILER) $(PROFILE) CXXFLAGS=$(CXXFLAGS))
 DEV_ID := $(call digest,$(COMPILER) $(DEV_PROFILE) DEVFLAGS=$(DEVFLAGS))
@@ -74,10 +79,10 @@ $(eval $(call stamp,out/.link,$(call digest,$(SRC) LDFLAGS=$(LDFLAGS) LDLIBS=$(L
 ifneq ($(strip $(NGBUILD)),)
 BSIM_INPUTS := $(shell cd $(call quote,$(NGBUILD)) && find -L build/src/include src/src/include \
     $(addprefix src/src/spicelib/devices/,bsim4 bsim4v5 bsim4v6 bsim4v7) -type f \( -name '*.c' -o -name '*.h' \) \
-    -exec sha256sum {} + | LC_ALL=C sort | sha256sum)
+    -exec $(SHA256) {} + | LC_ALL=C sort | $(SHA256))
 endif
 $(eval $(call stamp,out/.bsim4,$(call digest,$(RULES) $(call tool,$(CC)) $(ARCHIVER) $(NGBUILD) $(BSIM_INPUTS) DEBUG=$(DEBUG) CPATH=$(CPATH) C_INCLUDE_PATH=$(C_INCLUDE_PATH))))
-$(eval $(call stamp,out/.osdi,$(call digest,$(NGSOURCE) $(shell sha256sum $(call quote,$(NGSOURCE)/src/osdi/osdi.h) 2>/dev/null))))
+$(eval $(call stamp,out/.osdi,$(call digest,$(NGSOURCE) $(shell $(SHA256) $(call quote,$(NGSOURCE)/src/osdi/osdi.h) 2>/dev/null))))
 out/bsim4.a: models/bsim4/adapter.c models/bsim4/bsim4.h models/bsim4/build.sh models/bsim4/include/ngspice/config.h models/bsim4/host.h models/bsim4/revision.c models/bsim4/bridge.h out/.bsim4
 	@test -n "$(NGBUILD)" || { echo 'Set NGBUILD to the configured ngspice 47 root containing src/ and build/.' >&2; exit 1; }
 	MIRCH_CCACHE=$(CC_CACHE) MIRCH_DEBUG=$(DEBUG) models/bsim4/build.sh "$(NGBUILD)" $@
@@ -156,13 +161,13 @@ $(DRIVER_OBJ) $(DRIVER_OBJ:out/%=out/dev/%):
 	@mkdir -p $(@D)
 	$(CXX_CACHE) $(CXX) $(CPPFLAGS) $(CXXFLAGS) $(THREAD_FLAGS) -UNDEBUG -MMD -MP -c $< -o $@
 
-# Recreate each thin archive when the source list changes.
+# Recreate each archive when the source list changes.
 LIB := $(filter-out out/main.o,$(OBJ))
 out/testlib.a: $(LIB)
 out/dev/testlib.a: $(LIB:out/%=out/dev/%)
 out/testlib.a out/dev/testlib.a: out/.archive
 	$(RM) $@.tmp
-	$(AR) crsT $@.tmp $(filter %.o,$^)
+	$(AR) $(ARCHIVE_FLAGS) $@.tmp $(filter %.o,$^)
 	mv $@.tmp $@
 $(DRIVERS): out/%: out/drivers/%.o out/testlib.a out/.link
 $(DRIVERS:out/%=out/dev/%): out/dev/%: out/dev/drivers/%.o out/dev/testlib.a out/.link

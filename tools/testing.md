@@ -104,6 +104,20 @@ stops automatic selection with a suggested broader check. Run affected
 optional suites separately, including `make check-bsim4` or `make check-osdi`
 when relevant.
 
+## Apple Silicon
+
+For the core on macOS 15, install GNU Make 4 and GCC 15 with
+`brew install make gcc@15`. Use `gmake -sj4 CXX=g++-15` from a clean
+checkout. Select the same compiler on subsequent builds. The macOS
+job exercises the CLI, records, compiled devices and the two input
+languages. It uses CommonCrypto for SHA-256 and resolves helper scripts
+from the executable path supplied by dyld.
+
+Treat this as experimental. In particular the Apple ABI can give
+`long double` only 53 bits of precision. Repeat ill-conditioned solves
+on Linux and check small differences independently. Use Linux for
+the optional model kits and the full test suite.
+
 ## Development and optimized builds
 
 Use the smaller core build to iterate. It leaves the selected `out/mirch`

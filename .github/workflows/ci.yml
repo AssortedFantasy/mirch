@@ -24,3 +24,28 @@ jobs:
           persist-credentials: false
       - name: Build and verify
         run: tools/ci.sh
+
+  apple:
+    name: Apple Silicon core
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      CXX: g++-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build with GNU Make and GCC
+        run: |
+          test "$(uname -m)" = arm64
+          command -v gmake || brew install make
+          gmake -sj3 all
+      - name: Verify executable identity and circuit workflows
+        run: |
+          python3 tests/version/check.py out/mirch
+          python3 tests/record/check.py out/mirch
+          python3 tests/mi/check.py out/mirch
+          python3 tests/behavior/check.py out/mirch
+          python3 tests/compiler/check.py out/mirch
+          out/mirch run examples/filter.mi --experiment charge
+          out/mirch import examples/import_spice/sensor.cir

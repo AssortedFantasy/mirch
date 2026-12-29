@@ -128,7 +128,7 @@ int host_command(int argc, char** argv) {
     // Bind to this installation. Never search the working directory for
     // code to execute and never pass deck contents through a shell.
     std::error_code ec;
-    auto exe = std::filesystem::read_symlink("/proc/self/exe",ec);
+    auto exe = executable_path(ec);
     const std::string_view command = argv[1];
     const auto tool = exe.parent_path().parent_path() / "tools" /
         (command == "pdk" ? "pdk.py" : command == "import" ? "import.py" : "decision.py");
@@ -633,7 +633,7 @@ int main(int argc, char** argv) {
     // against the running image, never argv[0], a deck or the caller's cwd.
     set_default_cmg([&flags] {
         std::error_code ec;
-        auto exe = std::filesystem::read_symlink("/proc/self/exe",ec);
+        auto exe = executable_path(ec);
         if (ec) return;
         auto dir = exe.parent_path();
         if (exe.filename() == "mirch") dir /= "models/ng";

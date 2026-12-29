@@ -323,8 +323,9 @@ evaluators. `models.osdi` indicates support for trusted OpenVAF OSDI 0.5
 libraries. CMG 107 and PSP103VA require an explicit trusted module. The executable hash excludes that file, the launcher,
 Python helpers and system libraries.
 
-Hashing reads `/proc/self/exe` directly and uses the OpenSSL 3 runtime
-(`libcrypto.so.3`). An unreadable executable or unavailable hash returns
+Linux hashes `/proc/self/exe` using the OpenSSL 3 runtime
+(`libcrypto.so.3`). The experimental macOS core uses CommonCrypto and
+hashes the file at the resolved image path. Keep it in place during a run. An unreadable executable or unavailable hash returns
 `E_HASH` on stderr with exit code 1. Ordinary solves skip this work.
 Check the selected models and executable identity with
 `python3 tests/version/check.py out/mirch`.

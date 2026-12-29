@@ -2,7 +2,12 @@
 #include "error.hpp"
 #include "cli.hpp"
 
+#ifdef __APPLE__
+#include <CommonCrypto/CommonDigest.h>
+#include <mach-o/dyld.h>
+#else
 #include <dlfcn.h>
+#endif
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -12,7 +17,56 @@ struct evp_md_ctx_st;
 struct evp_md_st;
 
 namespace mirch {
+std::filesystem::path executable_path(std::error_code& ec) {
+#ifdef __APPLE__
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    string name(size, '\0');
+    if (!size || _NSGetExecutablePath(name.data(), &size) != 0) {
+        ec = std::make_error_code(std::errc::no_such_file_or_directory);
+        return {};
+    }
+    return std::filesystem::canonical(name.c_str(), ec);
+#else
+    return std::filesystem::read_symlink("/proc/self/exe", ec);
+#endif
+}
+
 namespace {
+string hex_digest(const unsigned char (&bytes)[32]) {
+    constexpr char hex[] = "0123456789abcdef";
+    string result;
+    result.reserve(2 * sizeof bytes);
+    for (unsigned char c : bytes) {
+        result += hex[c >> 4];
+        result += hex[c & 15];
+    }
+    return result;
+}
+
+#ifdef __APPLE__
+struct Digest {
+    CC_SHA256_CTX context;
+    Digest() {
+        if (CC_SHA256_Init(&context) != 1)
+            throw Error("E_HASH", "Cannot initialize SHA-256.");
+    }
+    void update(std::string_view bytes) {
+        while (!bytes.empty()) {
+            auto chunk = bytes.substr(0, 65536);
+            if (CC_SHA256_Update(&context,chunk.data(),chunk.size()) != 1)
+                throw Error("E_HASH", "Cannot update SHA-256.");
+            bytes.remove_prefix(chunk.size());
+        }
+    }
+    string finish() {
+        unsigned char bytes[CC_SHA256_DIGEST_LENGTH];
+        if (CC_SHA256_Final(bytes,&context) != 1)
+            throw Error("E_HASH", "Cannot finish SHA-256.");
+        return hex_digest(bytes);
+    }
+};
+#else
 // Resolve the opaque OpenSSL 3 EVP interface only on a request for a hash.
 // A normal solve needs neither libcrypto nor its development headers.
 struct Crypto {
@@ -57,20 +111,23 @@ struct Digest {
         unsigned size;
         if (api.finish(context.get(), bytes, &size) != 1 || size != sizeof bytes)
             throw Error("E_HASH", "Cannot finish SHA-256.");
-        constexpr char hex[] = "0123456789abcdef";
-        string result;
-        result.reserve(2 * sizeof bytes);
-        for (unsigned char c : bytes) {
-            result += hex[c >> 4];
-            result += hex[c & 15];
-        }
-        return result;
+        return hex_digest(bytes);
     }
 };
+#endif
 
 const string& executable_hash() {
+#ifdef __APPLE__
+    static const string hash = [] {
+        std::error_code ec;
+        const auto path = executable_path(ec);
+        if (ec) throw Error("E_HASH","Cannot locate this executable.");
+        return sha256_file(path.string());
+    }();
+#else
     // Open the running image directly, even if its pathname has been replaced.
     static const string hash = sha256_file("/proc/self/exe");
+#endif
     return hash;
 }
 

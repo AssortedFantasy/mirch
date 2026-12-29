@@ -768,7 +768,7 @@ record. The 3 nF example exits 1 and preserves the measurements it did find.
 
 - `record.build` identifies the running executable by SHA-256 and lists
   compiled features. `record.osdi` identifies an explicitly loaded module.
-  Hashing requires the OpenSSL 3 runtime. No files are sent anywhere.
+  On Linux hashing requires the OpenSSL 3 runtime. No files are sent anywhere.
 - `record.inputs` lists the path, byte count and SHA-256 of every input in
   read order, starting with the root. Includes and imported model cards are
   hashed from the same buffers that were parsed. A frozen row retains its
@@ -792,7 +792,7 @@ For a cheaper check across many processes, `--record-inputs` returns
 `record.schema = mirch.inputs.v1` and the same `record.inputs` array.
 It skips the executable and module fingerprints, request and experiment
 metadata. Use it on runs, checks, simulation streams and full JSON
-inspections. Select one recording mode. Both need the OpenSSL 3 runtime.
+inspections. Select one recording mode. On Linux both need the OpenSSL 3 runtime.
 Ordinary runs omit the record.
 
 ```sh

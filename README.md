@@ -14,12 +14,15 @@ Bring a [local process library](docs/pdk.md) or [reuse named model cards](docs/l
 
 ## Build and run
 
-Requires Linux, GNU Make, a C++20 compiler, and Python 3.10+ for test and comparison scripts (`build-essential`, `python3`, and `git` on Ubuntu 24.04).
+The main build uses Linux, GNU Make, a C++20 compiler, and Python 3.10+ for test and comparison scripts (`build-essential`, `python3`, and `git` on Ubuntu 24.04).
 
 ```sh
 make -sj4
 out/mirch run examples/filter.mi --experiment charge
 ```
+
+For the experimental [Apple Silicon core](tools/testing.md#apple-silicon),
+use GNU Make 4 and Homebrew GCC 15 (`gmake -sj4 CXX=g++-15`).
 
 If installed, [ccache](tools/testing.md#compiler-cache) shares compiled objects across worktrees for the default compilers.
 For source-level debugging, build with [`make -j4 DEBUG=1`](tools/testing.md#development-and-optimized-builds).
