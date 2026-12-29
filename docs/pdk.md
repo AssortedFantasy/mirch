@@ -625,8 +625,8 @@ python3 tests/pdk/modules.py out/mirch sg13g2 "$cache/sg13g2" --module out/ihp/p
 Match `library_sha256` and compare each point by section, temperature and
 load. The module and solver hashes identify the native builds. On revision
 `4020a1b` with GCC 13, the largest x86-64 versus ARM64 delay difference
-across all 72 points was 0.083 fs (2.13 ppm relative to x86-64). The largest
-relative energy difference was 0.344 ppm. These observations check portability
+across all 72 points was 0.083 fs. Relative to x86-64 the largest differences
+were 2.13 ppm in delay and 0.344 ppm in energy. These observations check portability
 for two particular builds. They do not bound model error.
 
 ## Add a process family
