@@ -22,6 +22,7 @@
 #include "switches.hpp"
 #include "behavior_events.hpp"
 #include "transient_feedback.hpp"
+#include "contact_scale.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -87,6 +88,7 @@ class Integrator {
     const Circuit& c;
     Stats& stats;
     AlgebraicStacks stacks{c,stats.dc_floating};
+    ContactScale contact_scale{c};
     Profile* profile;
     DevicePlan plan{c};
     std::unique_ptr<DCBalance> balance = DCBalance::currents(c);
@@ -1422,7 +1424,8 @@ public:
                 double a = observed_first[i] - x[i], b = observed_last[i] - x[i];
                 if (!std::isfinite(a) || !std::isfinite(b))
                     throw Error("E_NONFINITE", "Nonfinite projected state at " + c.names[i]);
-                double tol = tolerance(i, std::max(std::abs(x[i]), std::abs(observed_last[i])));
+                double magnitude = std::max(std::abs(x[i]), std::abs(observed_last[i]));
+                double tol = tolerance(i, contact_scale.magnitude(i,x,observed_last,magnitude));
                 check_state(i, std::abs(a-gamma*b) / (factor * tol));
                 continue;
             }
@@ -1433,7 +1436,8 @@ public:
             // discontinuously at a slope break. Only exempt an algebraic
             // jump on a short post-corner step when both stages agree.
             double defect = std::abs(first[i] - gamma * last[i]);
-            double tol = tolerance(i, std::max(std::abs(x[i]), std::abs(y)));
+            double magnitude = std::max(std::abs(x[i]), std::abs(y));
+            double tol = tolerance(i, contact_scale.magnitude(i,x,state,magnitude));
             // Record only jumps that escaped the ordinary interpolation
             // test, including those admitted by a charge-based allowance.
             // A changing contact current can ride on top of a jump.

@@ -23,6 +23,7 @@
 #include "regeneration.hpp"
 #include "sine.hpp"
 #include "transient_feedback.hpp"
+#include "contact_scale.hpp"
 #include "feedback_graph.hpp"
 #include "bias_hold.hpp"
 
@@ -411,6 +412,7 @@ class BDF {
     const Circuit& c;
     Stats& stats;
     AlgebraicStacks stacks{c,stats.dc_floating};
+    ContactScale contact_scale{c};
     TransientProfile* profile;
     const Sample& sample;
     const Sample& jump;
@@ -1057,8 +1059,10 @@ class BDF {
                 linear.resolve(rhs,stats);
             }
             double worst = 0;
-            for (int i : dynamic)
-                worst = std::max(worst,std::abs(rhs[i])/tol(i,x[i]));
+            for (int i : dynamic) {
+                double ref = contact_scale.magnitude(i,past[0].x,x,std::abs(x[i]));
+                worst = std::max(worst,std::abs(rhs[i])/tol(i,ref));
+            }
             // Even a sub-tolerance voltage across a low-R contact can
             // carry a resolved current. Check the projected correction
             // in amperes before a long first step smears its transient.
@@ -1078,6 +1082,10 @@ class BDF {
             return worst;
         }
         const auto& a = past[0].x;
+        auto allowance = [&](int i) {
+            double ref = std::max(std::abs(a[i]),std::abs(x[i]));
+            return tol(i,contact_scale.magnitude(i,a,x,ref));
+        };
         double worst = 0;
         // Compare increments before adding the common DC bias. Keep
         // the low bits for fixed storage and each projected guard.
@@ -1085,7 +1093,7 @@ class BDF {
             prediction[i] = (x[i]-a[i])+(tail[i]-past[0].tail[i])-prediction[i];
         for (int i : dynamic) {
             double error = std::abs(prediction[i]);
-            double limit = tol(i,std::max(std::abs(a[i]),std::abs(x[i])));
+            double limit = allowance(i);
             worst = std::max(worst,error/limit);
         }
         {
@@ -1119,7 +1127,7 @@ class BDF {
                 corners.project_voltage_error(past[0].t+f.h,x,sys,rhs,dense,stats);
             }
             for (int i : dynamic) {
-                double limit = tol(i,std::max(std::abs(a[i]),std::abs(x[i])));
+                double limit = allowance(i);
                 double response = std::abs(rhs[i])/(limit*f.local);
                 if (!std::isfinite(response)) throw Error("E_STEP","Nonfinite projected defect");
                 worst = std::max(worst,response);
