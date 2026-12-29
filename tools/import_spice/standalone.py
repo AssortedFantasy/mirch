@@ -417,6 +417,23 @@ def ac_measurement(scope, words, axis):
     raise ValueError("use an AC extremum, AVG, PP, WHEN, FIND AT/WHEN or TRIG/TARG")
 
 
+def fourier(scope, words, stop):
+    # ngspice 47 expects a literal frequency followed by probes. An
+    # extra numeric token need not denote a native harmonic count.
+    _, token, *expressions = words
+    frequency = positive(token, "Hz")
+    if not math.isfinite(9*float(frequency)):
+        raise ValueError(".four harmonic frequency is outside the numeric range")
+    if stop*frequency < 1:
+        raise ValueError(".four requires a full period inside the transient")
+    if 1/float(frequency)/(64*9) < math.ulp(float(stop)):
+        raise ValueError(".four harmonic spacing is too small at the transient stop")
+    probes = [scope.circuit.probe(expr) for expr in expressions]
+    if len(set(p.lower() for p in probes)) != len(probes):
+        raise ValueError("duplicate .four probe")
+    return f".four {frequency} " + " ".join(probes)
+
+
 def measurement(scope, words, stop):
     if len(words) < 5 or words[1].lower() != "tran" or not re.fullmatch(NAME, words[2]):
         raise ValueError("expected a named .meas tran observation")

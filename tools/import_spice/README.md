@@ -325,6 +325,11 @@ startup-file configuration or dialect detection.
   interpolation can differ from ngspice. There is no promise of a uniformly
   sampled trace. A transient without scalar observations needs a separate
   recording or observation request.
+- `.four 1k v(out) i(Vdrive)` binds to a single transient job. Use a
+  literal frequency, one or more voltage or V-source current probes,
+  and at least one complete period. The [native projection](../../docs/native.md#harmonics-and-distortion)
+  covers nine positive harmonics. Review interpolation and Fourier settings
+  in the original deck. Write a custom count on the native card after import.
 - Named `.meas tran` and `.measure tran` requests support MIN, MAX, INTEG,
   AVG, RMS, PP and WHEN with an explicit RISE or FALL index. FIND and DERIV
   accept AT or WHEN with RISE, FALL or CROSS. Use `v(a)`, `v(a,b)` or

@@ -6,7 +6,7 @@ from .gain import Gain, expand
 from .hierarchy import Hierarchy
 from .models import declare
 from .source import Includes, Statement, _code, inventory, lines, looks_like_library
-from .standalone import ac_measurement, analysis, fill_pulse, measurement
+from .standalone import ac_measurement, analysis, fill_pulse, fourier, measurement
 from .values import compact, native_value
 
 
@@ -110,13 +110,21 @@ def _output(row, scope, jobs, specs, warnings):
         words.insert(1, "ac")
     if len(words) < 3:
         raise ValueError("no explicit scalar request with a matching analysis")
-    matches = [j for j in jobs if j.analysis == words[1].lower()]
+    target = "tran" if directive == ".four" else words[1].lower()
+    matches = [j for j in jobs if j.analysis == target]
     if len(matches) != 1:
         raise ValueError("expected one matching standalone analysis")
     job = matches[0]
     job.requests.append(row.line)
     if job.id not in specs:
         raise ValueError("analysis is unsupported")
+    if directive == ".four":
+        command = fourier(scope, words, specs[job.id][1])
+        job.observations.append(command)
+        row.mark("output", "mapped", command)
+        warnings.append(f"Line {row.location()} uses Mirch's final-period projection through harmonic 9. "
+                        "Check the original Fourier settings and interpolation.")
+        return
     if job.analysis == "tf":
         raise ValueError(".tf already returns gain, rin and rout. Review additional output requests separately.")
     if job.analysis == "ac" and directive in (".meas", ".measure"):
@@ -149,7 +157,7 @@ def _output(row, scope, jobs, specs, warnings):
     if job.analysis == "ac" and any(re.search(r"\b[vi]p\(", t, re.I) for t in translated):
         warnings.append(f"Line {row.location()} uses degrees for phase results. Literal phase thresholds "
                         "were read in radians and converted to degrees.")
-    taken = {s.split()[1].lower() for s in job.observations}
+    taken = {s.split()[1].lower() for s in job.observations if s.startswith(".measure ")}
     for command in translated:
         name = command.split()[1].lower()
         if name in taken:

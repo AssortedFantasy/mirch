@@ -298,7 +298,7 @@ INPUTS = expand({
     "tests/diode/clamp.mi": "diode current",
     "tests/disturb/bank.py tests/disturb/reversal.cir": "disturb",
     "tests/fault/bridge.py tests/fault/wire.py": "fault",
-    "tests/four/drive.cir": "four",
+    "tests/four/drive.cir": "four import_spice",
     "tests/frontend/launch.mi": "frontend",
     "tests/gradients/buffered.cir": "gradients/analog",
     "tests/gradients/moving.mi": "cli/gradients",

@@ -80,6 +80,18 @@ R1 a 0 1k
     assert math.isclose(result["hi"], 1)
     assert math.isclose(result["lo"], .5)
 
+    drive = (ROOT / "tests/four/drive.cir").read_text()
+    project = plan(drive)
+    assert any("harmonic 9" in warning for warning in project.warnings), project
+    results = run(binary, project)
+    for name in ("four.v(out)", "four.i(V1)"):
+        assert math.isclose(results[name], 5, abs_tol=1e-5), results
+    for replacement in ("1k v(typo)", "1k 5 v(out)", "1k v(out) V(OUT)", "1 v(out)", "1e20 v(out)"):
+        refused(plan(drive.replace("1k v(out) i(V1)", replacement)))
+    refused(plan(drive.replace(".end", ".tran 1u 2m\n.end")))
+    two = plan(drive.replace(".end", ".four 1k v(mid)\n.meas tran hi MAX v(out)\n.end"))
+    assert len(run(binary, two)) == 4
+
     scales = plan("title\nR1 a 0 1M\nC1 a 0 1F\n.tran 1n 1u\n.end")
     assert "0.001" in scales.native() and "1E-15" in scales.native(), scales
     assert "1E-18" in plan("scale\nI1 x 0 1A\nR1 x 0 1\n.op\n.end").native()
