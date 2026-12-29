@@ -36,6 +36,22 @@ can also vary too rapidly for the requested current tolerance at adjacent
 representable times. For example, an ideal `PWRS(2e6*time-1,1.5)`
 voltage across 1 nF can reach `E_TIME_RESOLUTION` at 0.5 µs.
 
+## Startup at a restricted domain
+
+At the initial Newton guess, a valid `log(v(n))` or `sqrt(v(n))`
+can see a zero argument because the divider feeding it has yet to
+solve. On a device-domain failure at DC, Mirch can estimate controls
+by temporarily holding behavioral drives at their last finite values
+or zero, for up to eight passes. A successful result must solve the
+original circuit. A loaded divider in the regression requires
+`3*z+sqrt(z)=1.5`, giving 0.3133945031 V instead of the unloaded
+0.5 V. Zero and reversed supplies still fail the logarithm check.
+
+The small-signal check uses the same ladder with a square root feeding
+a logarithmic transconductance stage. The norm of the two tap voltages
+at 1 pV supply is 745.356 fV. A final Newton update can carry that
+entire signal even when an absolute tolerance already passes.
+
 ## Loaded comparator
 
 Use the repository's 500 kHz converter with an ideal 5 V comparator

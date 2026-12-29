@@ -466,3 +466,34 @@ if "--sweep" in sys.argv:
 .measure area v(y) integral
 """
         check(solve(ramp), area=1e-6*(integral(b)-integral(a))/(b-a))
+
+# At a zero initial guess the divider outputs lie outside the usable
+# domains of several laws. The actual circuit sets n=2Vdd/3, z=Vdd/3.
+conditioner = """Vdd vdd 0 1.5 ac 1
+Rn vdd n 1k
+Rz n z 1k
+R0 z 0 1k
+Broot root 0 V={sqrt(v(z))}
+Glog 0 y VALUE={1m*log(v(root))}
+Ry y 0 1k
+Ephase p 0 VALUE={atan2(v(n),v(z))}
+"""
+check(solve(conditioner + ".op\n.measure y v(y)\n.measure p v(p)"),
+      y=math.log(.5)/2, p=math.atan(2))
+check(solve(conditioner + ".ac freq=1k\n.measure y v(y) real\n.measure p v(p) real"),
+      y=1/3, p=0)
+for rail in ("0", "-1.5"):
+    solve(conditioner.replace("1.5",rail) + ".op\n.measure y v(y)", error="E_DEVICE")
+
+# A held drive is only a seed. Loading the divider leaves n = 2*z
+# and 3*z + sqrt(z) = 1.5, rather than the unloaded z = 0.5.
+divider = conditioner.split("Broot")[0]
+loaded = divider + "Bload n 0 I={1m*sqrt(v(z))}\n.op\n.measure z v(z)"
+z = solve(loaded)["z"]
+assert z > 0 and abs(3*z+math.sqrt(z)-1.5) < 1e-10, z
+
+# The first linearization of hypot at the zero guess predicts zero.
+# Check the final correction relative to the signal, even below 1 pV.
+norm = divider.replace("1.5","1p")
+observed = solve(norm + "B1 y 0 v={hypot(v(n),v(z))}\n.op\n.measure y v(y)")["y"]
+assert math.isclose(observed, math.sqrt(5)*1e-12/3, rel_tol=1e-10), observed

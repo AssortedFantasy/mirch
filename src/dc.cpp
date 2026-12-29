@@ -1062,15 +1062,25 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
             return;
         }
         if (small && residual.scaled <= 1 && iteration) {
-            if ((p.given && !p.event) || shunt || !p.nonlinear || p.c.opt.analysis != Analysis::Tran ||
+            if ((p.given && !p.event) || shunt || !p.nonlinear ||
                 iteration+1 == max_iterations || (wide && !wide->v.empty()) || !rest.empty())
                 return;
-            bool control_moves = std::any_of(p.c.devices.begin(),p.c.devices.end(),[&](const Device& d) {
-                if (d.control >= 0) return dx[d.control] != 0;
-                return (d.kind == Kind::G || d.kind == Kind::E) &&
-                       get(dx,d.pin[2]) != get(dx,d.pin[3]);
+            // An absolute tolerance can hide the whole output of a
+            // nonlinear law after the controls have just settled. Try
+            // this correction too, even at a standalone operating point.
+            bool law_moves = std::any_of(p.physics_devs.begin(),p.physics_devs.end(),[&](const Device* d) {
+                if (!d->physics->behavior) return false;
+                int a = d->pin[0], b = d->pin[1];
+                double scale = std::max(std::abs(get(x,a)),std::abs(get(x,b)));
+                return std::abs(get(dx,a)-get(dx,b)) > std::sqrt(std::numeric_limits<double>::epsilon())*scale;
             });
-            if (!control_moves && !p.event) return;
+            bool control_moves = p.c.opt.analysis == Analysis::Tran &&
+                std::any_of(p.c.devices.begin(),p.c.devices.end(),[&](const Device& d) {
+                    if (d.control >= 0) return dx[d.control] != 0;
+                    return (d.kind == Kind::G || d.kind == Kind::E) &&
+                           get(dx,d.pin[2]) != get(dx,d.pin[3]);
+                });
+            if (!law_moves && !control_moves && !p.event) return;
             before_polish = x;
         }
         // The iteration cap still checks the endpoint residual, but it
@@ -1319,7 +1329,63 @@ void attempt(const Problem& p, Vec& x, Stats& stats, History& last_unshunted,
 
 bool relax_bias(const Problem&, const Vec&, Vec&, Stats&, History&, int trials = 128);
 
+// A resistor divider can have a perfectly valid log or reciprocal
+// output even though neither its value nor slope exists at the zero
+// guess. Solve for the controls with the behavioral drives held. Walk
+// a few feed-forward levels when one law drives the next. These are
+// guesses only. Require an unmodified Newton solve before returning.
+bool behavior_seed(const Problem& p, Vec& x, Stats& stats) {
+    if (p.given) return false;
+    vector<size_t> drivers;
+    for (size_t i=0; i<p.c.devices.size(); ++i) {
+        const auto& d = p.c.devices[i];
+        if (d.physics && d.physics->behavior) drivers.push_back(i);
+    }
+    if (drivers.empty()) return false;
+    Circuit held = p.c;
+    for (auto i : drivers) {
+        auto& d = held.devices[i];
+        d.kind = d.branch < 0 ? Kind::I : Kind::V;
+        d.physics.reset();
+        d.pin[2] = d.pin[3] = -1;
+        d.value = 0.;
+    }
+    Vec guess = p.seed, scratch, distances;
+    for (size_t level=0; level<drivers.size() && level<8; ++level) {
+        bool changed = false;
+        for (auto i : drivers) {
+            const auto& data = *p.c.devices[i].physics;
+            const auto& law = *data.model->build.target<BehaviorLaw>();
+            double value = law.sample(data,guess,nullptr,0,scratch,distances);
+            if (!std::isfinite(value)) continue;
+            auto& d = held.devices[i];
+            changed |= value != d.value;
+            d.value = value;
+        }
+        if (!changed && level) break;
+        try {
+            newton(Problem(held,false),guess,stats,0,false);
+        } catch (const Error& e) {
+            // Replacing a controlled voltage with a constant may
+            // introduce an inconsistent loop in the guess alone.
+            if (e.code != "E_CONFLICT" && !retryable(e)) throw;
+            return false;
+        }
+        Vec trial = guess;
+        try {
+            newton(p,trial,stats,0,false);
+            x.swap(trial);
+            return true;
+        } catch (const Error& e) {
+            if (!retryable(e)) throw;
+            if (e.code != "E_DEVICE") return false;
+        }
+    }
+    return false;
+}
+
 void continuation(const Problem& p, Vec& x, Stats& stats, History& last_unshunted) {
+    if (last_unshunted && last_unshunted->code == "E_DEVICE" && behavior_seed(p,x,stats)) return;
     if (p.contact_seed(x)) {
         try {
             attempt(p,x,stats,last_unshunted,"contact",0);
