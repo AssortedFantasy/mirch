@@ -654,16 +654,18 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
                     return;
                 }
                 double fraction = hi;
-                // For a fully included earlier arrival, only the ordinal
-                // matters. Avoid solving thousands of unused VI roots.
-                bool count_only = power && edge.count+1 < q.count && a == begin && b == t;
-                if (q.level != right && !jump && !count_only) {
-                    if (power) fraction = power->contact(q.level,lo,hi,rise);
-                    else if (junction) fraction = junction->contact(q.level);
-                    else fraction = (static_cast<long double>(q.level)-left) /
-                                    (static_cast<long double>(right)-left);
-                    if (fraction == infinity) return; // unreachable reverse saturation
-                    fraction = std::clamp(fraction,lo,hi);
+                if (power) {
+                    // A fully included earlier arrival needs only the ordinal.
+                    bool count_only = edge.count+1 < q.count && a == begin && b == t;
+                    if (q.level != right && !jump && !count_only)
+                        fraction = power->contact(q.level,lo,hi,rise);
+                } else {
+                    // Check physical reachability first. A finite reverse
+                    // bias can round to -Is without reaching the asymptote.
+                    double u = junction ? junction->contact(q.level) :
+                        (static_cast<long double>(q.level)-left)/(static_cast<long double>(right)-left);
+                    if (u == infinity) return;
+                    if (q.level != right) fraction = std::clamp(u,0.,1.);
                 }
                 const double event = std::lerp(begin,t,fraction);
                 if (event < a || event > b) return;
