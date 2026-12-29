@@ -314,6 +314,7 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
         *result = {};
         result->parameters = {name};
         result->nominal = {p.value};
+        result->edit.fields.insert(fields.begin(),fields.end());
         result->values = std::move(points.at(0).results);
         for (const auto& g : gradients) result->gradients.push_back({g.value});
         return ok;

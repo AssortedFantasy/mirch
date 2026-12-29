@@ -103,6 +103,31 @@ bool compact_bias(const Circuit& c) {
     return false;
 }
 
+struct DerivativeInfo {
+    bool rebind=false, bias=false, geometry=false, shift=false, fins=false;
+
+    void observe(const Circuit& c, const Sensitivity& s) {
+        bias |= compact_bias(c);
+        geometry |= !s.numerical_geometry.empty();
+        for (const auto& [field,_] : s.edit.fields) {
+            fins |= field.ends_with(".nfin");
+            shift |= field.ends_with(".delvto") && std::any_of(c.devices.begin(),c.devices.end(),
+                [&](const auto& d){return d.model.level!=1 && !d.physics && d.name+".delvto"==field;});
+        }
+    }
+
+    string describe(bool batched) const {
+        string scope = "local derivative at fixed event selection";
+        if (batched) scope += ", shared physical adjoint";
+        if (rebind) scope += ", numerical centered parameter rebind";
+        if (geometry) scope += ", numerical geometry";
+        if (bias) scope += ", numerical compact bias";
+        if (shift) scope += ", numerical threshold shift";
+        if (fins) scope += ", continuous fin count";
+        return scope;
+    }
+};
+
 string checked_unit(const BoundCase& data, const string& name) {
     const auto& fields = data.design()->parameters;
     if (auto it=fields.find(name); it!=fields.end()) return mi::unit_name(it->second.value.dim);
@@ -153,7 +178,7 @@ struct mirch_session {
     // A tied geometry, linked experiment, temperature conversion or
     // moving source needs the full direction-specific sensitivity path.
     bool batch(Sensitivity& s, vector<size_t>& columns, vector<string>& coordinates,
-               vector<size_t>& observations, bool& numerical_parts) {
+               vector<size_t>& observations, DerivativeInfo& info) {
         const size_t n = parameters.size();
         if (n<2) return false;
         vector<CheckedEdit> edits;
@@ -230,7 +255,8 @@ struct mirch_session {
             if (s.values.at(q).status!="ok") return false;
             observations.push_back(q);
         }
-        numerical_parts = compact_bias(c) || !s.numerical_geometry.empty();
+        info.observe(c,s);
+        for (const auto& field : fields) info.fins |= field.ends_with(".nfin");
         return true;
     }
 
@@ -243,11 +269,11 @@ struct mirch_session {
         const size_t n = parameters.size(), m = outputs.size();
         Vec values(m), matrix(jac ? n*m : 0);
         vector<string> units(m), coordinates = input_units;
-        bool numerical = false, compact = false;
+        DerivativeInfo info;
         bind(x);
         Sensitivity shared;
         vector<size_t> columns, observations;
-        const bool batched = jac && batch(shared,columns,coordinates,observations,compact);
+        const bool batched = jac && batch(shared,columns,coordinates,observations,info);
         if (batched) {
             for (size_t i=0; i<m; ++i) {
                 auto q = observations[i];
@@ -275,7 +301,7 @@ struct mirch_session {
                 append_derived(c.derived,c,s.values);
             } else if (data.parameter_deck()) {
                 parameter_gradient(input,data,"",false,false,false,"",nullptr,&s);
-                numerical |= s.edit.name.empty();
+                info.rebind |= s.edit.name.empty();
             } else {
                 if (c.opt.projected())
                     throw Error("E_SENSITIVITY","Sensitivity requires an automatic or SDIRK2 transient.");
@@ -291,9 +317,8 @@ struct mirch_session {
                     s = sensitivity(c,false,{},links,edit,shift);
                 s.checked = data.typed();
                 complete_gradients(c,s);
-                compact |= shift;
             }
-            if (jac) compact |= !s.numerical_geometry.empty() || compact_bias(c);
+            if (jac) info.observe(c,s);
             for (size_t i=0; i<m; ++i) {
                 const size_t q = data.observation(outputs[i]);
                 const auto& result = s.values.at(q);
@@ -311,10 +336,7 @@ struct mirch_session {
                 }
             }
         }
-        scope = jac ? "local derivative at fixed event selection" : "forward";
-        if (batched) scope += ", shared physical adjoint";
-        if (numerical) scope += ", numerical centered parameter rebind";
-        if (compact) scope += ", numerical compact-model partials";
+        scope = jac ? info.describe(batched) : "forward";
         input_units.swap(coordinates);
         output_units.swap(units);
         std::copy(values.begin(),values.end(),y);

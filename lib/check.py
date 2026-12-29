@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "python"))
-from mirch._native import NativeError, NativeSession
+from mirch import Circuit, NativeError, NativeSession
 
 
 def close(a, b, rel=1e-11):
@@ -23,6 +23,15 @@ def fails(fn, code=None):
         assert (code is None or e.code == code) and e.message, e
     else:
         raise AssertionError("expected an error")
+
+
+def constructed():
+    c = (Circuit().voltage("V1", "in", 0, 1).resistor("R1", "in", "out", "1k")
+         .resistor("R2", "out", 0, "2k").op().measure("v", "v(out)"))
+    with NativeSession(c, ["R2.r", "R1.r"], {"v": "V"}) as f:
+        y, jac = f.evaluate([2000, 1000])
+        close(y, [2/3])
+        close(jac, [1/9000, -2/9000])
 
 
 def divider(folder):
@@ -131,6 +140,7 @@ def models(module):
         close(y, [-y[1], -y[0]])
         close(jac[:2], [-a for a in jac[2:]])
         assert "shared physical adjoint" in first.derivative_scope
+        assert "continuous fin count" in first.derivative_scope
         assert jac[0] < 0 and jac[1] > 0 and "numerical" in first.derivative_scope
         close(second.evaluate(x)[1], jac)
         def unconfigured():
@@ -152,6 +162,7 @@ def models(module):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         divider(Path(temp))
+    constructed()
     checked()
     waveform()
     if len(sys.argv) > 1:

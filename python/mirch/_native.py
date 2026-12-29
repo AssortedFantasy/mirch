@@ -9,6 +9,8 @@ import sys
 import threading
 import weakref
 
+from ._circuit import Circuit
+
 
 class NativeError(RuntimeError):
     def __init__(self, code, message):
@@ -139,10 +141,18 @@ class NativeSession:
         self._lock = threading.Lock()
         self._pid = os.getpid()
         self._lib = lib = _library(library)
-        self._handle = lib.mirch_open(_text(_path(deck)), _text(experiment or ""),
-                                      len(self.parameters), _names(self.parameters),
-                                      len(self.outputs), _names(self.outputs),
-                                      len(paths), _names(paths))
+
+        def snapshot(path):
+            return lib.mirch_open(_text(_path(path)), _text(experiment or ""),
+                                  len(self.parameters), _names(self.parameters),
+                                  len(self.outputs), _names(self.outputs),
+                                  len(paths), _names(paths))
+
+        if isinstance(deck, Circuit):
+            with deck.materialize() as path:
+                self._handle = snapshot(path)
+        else:
+            self._handle = snapshot(deck)
         if not self._handle:
             raise _error(lib)
         self._cleanup = weakref.finalize(self, _release, lib, self._handle, self._pid)
@@ -155,7 +165,7 @@ class NativeSession:
                                      for j in range(len(self.parameters)))
         if self._params:
             for name, actual, expected in zip(self.parameters, self.parameter_units, self._params):
-                if actual != "native" and actual != expected:
+                if actual != expected:
                     raise NativeError("E_UNIT", f"{name} has unit {actual}, expected {expected}.")
 
     def _check_pid(self):

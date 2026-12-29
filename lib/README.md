@@ -38,6 +38,9 @@ with NativeSession("examples/filter.mi",
     print(y[0], y[1], jac[0])  # 0.7071 V, -45 degrees, -353.55 µV/Ohm
 ```
 
+The first argument also accepts a Python `mirch.Circuit`. Mirch reads it
+once on opening, so later changes to the builder do not affect a solve.
+
 The return buffers are `array('d')`. For NumPy views use
 `numpy.frombuffer(y, dtype=numpy.float64)` and
 `numpy.frombuffer(jac, dtype=numpy.float64).reshape(len(y), -1)`.
@@ -99,8 +102,10 @@ Check the status before reading them. Copy `mirch_error_code()` and
   correcting an edit. A new call starts with the full supplied vector.
 - Preserve argument order. The Jacobian has one row per output, one
   column per parameter. Give checked `.mi` values in SI base units.
-  Pass sequences of names to infer units, or mappings as above to assert
-  them. Native SPICE `.param` values carry no unit declarations.
+  Supply a sequence of names for SPICE parameters. Native `.param`
+  values carry no unit declarations. For checked parameters and either
+  dialect's outputs, pass sequences of names to infer units or mappings
+  as above to assert them.
 - The sensitivity path uses Mirch's [derivative
   semantics](../bench/gradients/README.md). Local derivatives hold event
   selection fixed. They need not describe a finite change across a bin
