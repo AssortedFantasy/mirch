@@ -90,13 +90,13 @@ MIRCH_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 tests/trace/throughput.py --pairs
 
 Medians in milliseconds from six runs with alternating format order on
 a shared Linux x86-64 host, GCC 13.3, NumPy 2.5.5, warm filesystem cache.
-Measured at `11705e1` with the writer error checks in this change.
+Measured with the core and timing driver from `d5cfe38`.
 
 | Fresh processes | CSV | SPICE raw | NumPy |
 |---|---:|---:|---:|
-| 64 taps | 243 | 41 | 40 |
-| Three resistance settings | 778 | 126 | 126 |
-| 65 taps | 320 | 61 | 67 |
+| 64 taps | 240 | 41 | 39 |
+| Three resistance settings | 721 | 120 | 120 |
+| 65 taps | 250 | 41 | 41 |
 
 The 10,532-row nominal trace occupied 14.68 MB as CSV and 5.65 MB
 in either binary format. Maximum error across all runs was below
