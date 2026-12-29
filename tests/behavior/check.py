@@ -97,6 +97,53 @@ solve(probe % "v(y)+1M", error="E_SCALE")
 solve(probe % "limit(1,2)", error="E_SYNTAX")
 solve(probe % ("(1+" * 70 + "1" + ")"*70), error="E_RANGE")
 
+# A 10 uA current on a 400 V rail produces a 1 nV shunt drop.
+# Refer the difference to the high side before applying gain and
+# computing the small-signal slope at that bias.
+sense = """Vrail bus 0 400
+Vin input 0 1 ac 1
+Gload bus tap input 0 10u
+Rtap tap bus 100u
+Bdrive gain 0 V={tanh(1e9*(v(tap)-v(bus)))}
+Bsum same 0 V={1e9*(v(tap)+-v(bus))}
+Brev rev 0 V={1e9*(v(bus)-v(tap))}
+Bamp amp 0 V={1e9*(v(tap)-v(bus))+1e-3*v(bus)}
+Gsen 0 sensed value={1e6*(v(tap)-v(bus))}
+Rsen sensed 0 1k
+"""
+names = ["gain", "same", "rev", "amp", "sensed"]
+measures = [f".measure {n} v({n})" for n in names]
+check(solve(sense + ".op\n" + "\n".join(measures)),
+      gain=math.tanh(1), same=1, rev=-1, amp=1.4, sensed=1)
+check(solve(sense + ".ac freq=1k\n" + "\n".join(m + " real" for m in measures)),
+      gain=1/math.cosh(1)**2, same=1, rev=-1, amp=1, sensed=1)
+
+# The sign matters even when both absolute terminal voltages round to 400.
+check(solve("""Vrail bus 0 400
+Gload bus tap input 0 1n
+Vin input 0 1
+Rtap tap bus 1u
+Bdrive out 0 V={if(v(tap)>v(bus),1,0)}
+.op
+.measure trip v(out)
+"""), trip=1)
+
+# In one instance both references resolve to ground. Kernel sharing
+# must preserve the independent references in the other instances.
+check(solve(""".subckt stage tap bus r s out
+B1 out 0 V={V(tap,r)-V(bus,s)}
+.ends
+V1 a 0 2
+V2 b 0 .5
+X1 a b 0 0 x stage
+X2 a b b a y stage
+X3 a b b 0 z stage
+.op
+.measure x v(x)
+.measure y v(y)
+.measure z v(z)
+"""), x=1.5, y=3, z=1)
+
 # Report each differential control, including pins beyond Device::pin.
 def report(*args):
     result = subprocess.run([sys.argv[1], *args], input=op, capture_output=True, text=True, check=True)

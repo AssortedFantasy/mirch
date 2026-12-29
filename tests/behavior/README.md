@@ -161,3 +161,22 @@ refined DC voltages and drop arithmetic. Forcing this path on x86-64
 passed the same sweep and error bound. This preserves small corrections
 on a DC offset within binary64 range. Overflow and very small subnormal
 tails remain limits.
+
+## High-side sensing
+
+A 10 µA source across 100 µΩ on a 400 V rail produces a 1 nV drop.
+At `4251de4`, Mirch measured the drop correctly, but a behavioral
+`1e9*(V(tap)-V(bus))` amplified it to 0.9999894245993345 V. The law
+had rounded each leg separately. At 1 fV the comparison
+`V(tap)>V(bus)` even gave the wrong logic level.
+
+Run `python3 tests/behavior/check.py out/mirch` to check both decisions
+and the small-signal slope of a saturating amplifier. The optional
+`python3 tests/behavior/high_side.py out/mirch` varies five drive types,
+shunt resistance, current, rail, output reference and sensing law.
+Each output has an analytical target derived from the shunt current
+and resistance. At the same revision on x86-64, 336 cases failed bias
+and 480 more missed the 10⁻⁷ relative tolerance. With direct differences
+bound as differential controls all 9,000 passed. This checks DC bias.
+It cannot recover information already lost in a separately scaled term
+or in a time integration step.

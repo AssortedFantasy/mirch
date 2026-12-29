@@ -34,7 +34,8 @@ struct Expression {
     PhysicsModel law;
     Vec values;
     View remaining;
-    Map<int> inputs;
+    Map<int> inputs, differences;
+    string derived_ports;
     bool reads_temperature = false;
     bool dynamic_condition = false;
     bool syntax_only = false;
@@ -372,12 +373,47 @@ struct Expression {
         }
     }
 
+    // On a high-side sensor, both absolute voltages can round to the
+    // same binary64 number. Bind a direct V(a)-V(b) as V(a,b), so a
+    // refined voltage drop reaches the law before either leg is rounded.
+    // Unary negation of an IR difference swaps its two operands.
+    Expr voltage_drop(Expr x, Expr y, bool subtract) {
+        auto potential = [&](Expr term) {
+            const auto& op = graph.node(term.id());
+            if (op.op != IrOp::Sub) return 0;
+            const auto& a = graph.node(op.a);
+            const auto& b = graph.node(op.b);
+            if (a.op != IrOp::Var || b.op != IrOp::Var || (a.index ^ b.index) != 1) return 0;
+            int i = a.index & ~1;
+            if (pins[i+1] != "0") return 0;
+            return i == a.index ? i : -i;
+        };
+        int i = potential(x), j = subtract ? -potential(y) : potential(y);
+        if (i < 0) std::swap(i,j);
+        if (i <= 0 || j >= 0 || i == -j) return {};
+        string key = std::to_string(i) + "," + std::to_string(-j);
+        auto [it, fresh] = differences.emplace(key,pins.size());
+        if (fresh) {
+            // A control may also occur on its own, or participate in
+            // several differences. Keep its original binding intact.
+            for (int pin : {i,-j}) {
+                law.ports.push_back({"in" + std::to_string(pins.size())});
+                derived_ports += " " + law.ports.back().name + "=" + law.ports[pin].name;
+                pins.push_back(pins[pin]);
+            }
+        }
+        int k = it->second;
+        return graph.var(k) - graph.var(k+1);
+    }
+
     Expr sum(int depth) {
         Expr x = product(depth);
         for (;;) {
-            if (in.eat('+')) x = x + product(depth);
-            else if (in.eat('-')) x = x - product(depth);
-            else return x;
+            bool subtract = in.eat('-');
+            if (!subtract && !in.eat('+')) return x;
+            Expr y = product(depth);
+            Expr drop = voltage_drop(x,y,subtract);
+            x = drop.valid() ? drop : subtract ? x-y : x+y;
         }
     }
 
@@ -387,6 +423,8 @@ struct Expression {
         if (!less && !in.eat('>')) return x;
         bool equal = in.eat('=');
         Expr y = sum(depth);
+        Expr drop = voltage_drop(x,y,true);
+        if (drop.valid()) return compare(drop,graph.constant(0.),less,equal);
         return compare(x,y,less,equal);
     }
 
@@ -477,6 +515,9 @@ struct Expression {
         in.finish();
         if (syntax_only) return {};
         law.id += remaining;
+        // Which reference ports resolve to ground can vary by instance.
+        // Include the derived port map in the kernel identity.
+        law.id += derived_ports;
         int branch = voltage ? int(pins.size()) : -1;
         if (voltage) law.ports.push_back({"branch",false,true});
         factors();

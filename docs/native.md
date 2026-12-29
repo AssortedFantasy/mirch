@@ -226,6 +226,11 @@ Bgate gate2 0 V={5*(sin(2*pi*10Meg*time) > 0.9)}
 ```
 
 Use up to 32 distinct controls. `V(node)` and `V(p,n)` read a voltage.
+For a small drop on a high rail, use `V(p,n)` before applying gain.
+A direct `V(p)-V(n)` or `V(p)>V(n)` also takes the difference before
+rounding the two voltages to evaluate the law. The extra pin pair
+appears in `inspect`. Scaling each leg separately can still lose the drop.
+
 `I(Vline)` reads current entering the first terminal of an independent
 voltage source in the same instance. A path such as `I(X1.Vline)` can
 name a descendant source. Parameters are local to the instance.
