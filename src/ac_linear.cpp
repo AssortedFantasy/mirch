@@ -133,30 +133,49 @@ void correct_net(const vector<int>& group, const Entries& matrix, const Vec& dri
 template<int parts>
 bool tie_idle(const Circuit& c, const Vec& drive, Vec& x, Vec& tail) {
     if (c.opt.analysis != (parts == 1 ? Analysis::TF : Analysis::AC) ||
-        int(x.size()) != (parts == 1 ? c.size() : 2*c.nodes) || !c.cascades.empty())
+        int(x.size()) != parts*c.size() || !c.cascades.empty())
         return false;
-    const Device* voltage = nullptr;
+    auto active = [&](int i) { return drive[parts*i] || (parts == 2 && drive[parts*i+1]); };
+    vector<bool> boundary(c.nodes+1);
+    vector<int> driven;
+    for (int i=0; i<c.nodes; ++i) if (active(i)) {
+        boundary[i+1] = true;
+        driven.push_back(i);
+    }
     vector<vector<int>> adjacent(c.nodes+1);
+    int sources = 0, start = 0;
+    bool external = false;
     for (const auto& d : c.devices) {
         if (d.kind == Kind::I || (parts == 1 && d.kind == Kind::C)) continue;
-        // A voltage source held fixed for the output test is a short.
-        if (parts == 1 && d.kind == Kind::V) {
-            if (drive[d.branch]) {
-                if (voltage) return false;
-                voltage = &d;
-            }
-        } else if ((d.kind != Kind::R && d.kind != Kind::C) || !(d.value > 0)) return false;
         int a = d.pin[0]+1, b = d.pin[1]+1;
+        if (d.kind == Kind::V) {
+            // An unexcited voltage source is an ideal bridge. A driven
+            // source instead fixes a difference across two boundaries.
+            if (active(d.branch)) {
+                ++sources;
+                boundary[a] = boundary[b] = true;
+                start = a;
+            }
+        } else if (d.kind != Kind::R && d.kind != Kind::C) {
+            // Keep every terminal of other devices outside idle limbs,
+            // including voltage controls. Connect their boundaries to
+            // the graph root only, never to the electrical ground.
+            if (d.physics || d.kind == Kind::OSDI) return false;
+            external = true;
+            for (int pin : d.pin) if (pin >= 0 && pin < c.nodes && !boundary[pin+1]) {
+                boundary[pin+1] = true;
+                adjacent[0].push_back(pin+1);
+                adjacent[pin+1].push_back(0);
+            }
+            continue;
+        } else if (!(d.value > 0) || d.branch >= 0) return false;
         adjacent[a].push_back(b);
         adjacent[b].push_back(a);
     }
     // For one differential excitation the ground node itself draws zero
     // net current. Its entire limb may be idle. Require exact opposition.
-    auto active = [&](int i) { return drive[parts*i] || (parts == 2 && drive[parts*i+1]); };
-    vector<int> driven;
-    for (int i=0; i<c.nodes; ++i) if (active(i)) driven.push_back(i);
-    int start = voltage ? voltage->pin[0]+1 : 0;
-    if (driven.size() == 2 && drive[parts*driven[0]] == -drive[parts*driven[1]] &&
+    if (external || sources != 1 || !driven.empty()) start = 0;
+    if (!external && !sources && driven.size() == 2 && drive[parts*driven[0]] == -drive[parts*driven[1]] &&
         (parts == 1 || drive[2*driven[0]+1] == -drive[2*driven[1]+1])) start = driven[0]+1;
     vector<int> parent(c.nodes+1), visit(c.nodes+1,-1), low(c.nodes+1), order{start}, stack{start};
     parent[start] = start;
@@ -177,8 +196,7 @@ bool tie_idle(const Circuit& c, const Vec& drive, Vec& x, Vec& tail) {
         }
         parent[j] = i;
         visit[j] = int(order.size());
-        bool boundary = voltage ? j == voltage->pin[1]+1 : j && active(j-1);
-        low[j] = boundary ? -1 : visit[j];
+        low[j] = boundary[j] ? -1 : visit[j];
         order.push_back(j);
         stack.push_back(j);
     }
@@ -199,16 +217,20 @@ bool tie_idle(const Circuit& c, const Vec& drive, Vec& x, Vec& tail) {
             if (!tail.empty()) tail[j] = anchor ? tail[p] : 0;
         }
     }
-    if constexpr (parts == 1) {
-        // A voltage drive with no resistive path across its terminals
-        // supplies exactly zero current. Check that proposal below too.
-        auto idle = [&](const Device& d) { return ref[d.pin[0]+1] == ref[d.pin[1]+1]; };
-        bool open = voltage && std::none_of(c.devices.begin(),c.devices.end(),
-            [&](const Device& d){ return d.kind == Kind::R && !idle(d); });
-        for (const auto& d : c.devices) if (d.kind == Kind::V && (idle(d) || open)) {
-            changed |= x[d.branch] != 0 || (!tail.empty() && tail[d.branch] != 0);
-            x[d.branch] = 0;
-            if (!tail.empty()) tail[d.branch] = 0;
+    // An ideal bridge in an idle limb has zero current. So does a
+    // lone voltage drive when no passive path connects its terminals.
+    auto idle = [&](const Device& d) {
+        int a = d.pin[0]+1, b = d.pin[1]+1;
+        return visit[a] >= 0 && visit[b] >= 0 && ref[a] == ref[b];
+    };
+    bool open = !external && sources == 1 && driven.empty() && std::none_of(c.devices.begin(),c.devices.end(),
+        [&](const Device& d){ return (d.kind == Kind::R || (parts == 2 && d.kind == Kind::C)) && !idle(d); });
+    for (const auto& d : c.devices) if (d.kind == Kind::V && (idle(d) || open)) {
+        for (int k=0; k<parts; ++k) {
+            int j = parts*d.branch+k;
+            changed |= x[j] != 0 || (!tail.empty() && tail[j] != 0);
+            x[j] = 0;
+            if (!tail.empty()) tail[j] = 0;
         }
     }
     return changed;
@@ -375,12 +397,12 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
         // error need not resolve its *reflected* wave, so let the caller
         // ask for one correction even when the ordinary test passes.
         int bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine);
-        if (bad >= 0 && !pass && !project && tie_idle<parts>(c,drive,x,tail))
+        if (bad >= 0 && !pass && tie_idle<parts>(c,drive,x,tail))
             bad = defect<parts>(c,matrix,x,tail,drive,rhs,refine);
         if (bad < 0 && (!refine || std::all_of(rhs.begin(),rhs.end(),[](double v){return v == 0;})))
             return tail;
         refine = false;
-        if (pass == 4 && (project ? project(bad,x,tail) : tie_idle<parts>(c,drive,x,tail))) {
+        if (pass == 4 && ((project && project(bad,x,tail)) || tie_idle<parts>(c,drive,x,tail))) {
             bad = defect<parts>(c,matrix,x,tail,drive,rhs,false);
             if (bad < 0) return tail;
         }

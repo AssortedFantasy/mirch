@@ -170,6 +170,50 @@ Rret a 0 1e21"""
     close("remote return", phasor(active, omega, "v(a)"), 1, 1e-12)
 
 
+def ideal_bridges():
+    # An unloaded current sensor hangs off the RC node. Its two
+    # terminals follow a exactly, even when it shorts a capacitor.
+    # Rounding one side independently used to give E_RESIDUAL at q
+    # with binary64 long double (and at p with the parallel return).
+    base = """Vin in 0 0 ac 1
+Ra in a 1k
+Ca a 0 1n
+Vf p q 0
+Cp p q 1n
+Cq q a 1n
+"""
+    y = 1j * math.tau * 1e5 * 1e-9
+
+    def response(extra):
+        result = run(base + extra + """
+.ac freq=100k
+.measure ar v(a) real
+.measure ai v(a) imag
+.measure ir i(Vf) real
+.measure ii i(Vf) imag""")
+        a = complex(value(result, "ar", "V"), value(result, "ai", "V"))
+        current = complex(value(result, "ir", "A"), value(result, "ii", "A"))
+        return a, current
+
+    for extra in ("", "Rp p a 330", "Vg r p 0\nRg r q 730",
+                  "G1 out 0 a 0 1m\nRo out 0 1k", "Vb b 0 ac .5\nRb a b 3k"):
+        a, current = response(extra)
+        g = 1/3000 if extra.startswith("Vb") else 0
+        close("buffered RC", a, (.001 + .5*g) / (.001 + g + y), 1e-12)
+        close("idle bridge", current, 0, 0)
+
+    # A second connection invalidates the equality, even for a tiny
+    # current. The return admittance is Cq in series with Rp.
+    for r in (1000, 1e12):
+        a, current = response(f"Rp p 0 {r}")
+        load = y / (1 + r*y)
+        expected = .001 / (.001 + y + load)
+        close("loaded RC", a, expected, 1e-12)
+        close("loaded bridge", current, -expected*load, abs(expected*load)*1e-10)
+    _, current = response("Itest 0 p ac 1p")
+    close("current injection", current, 1e-12, 1e-22)
+
+
 def weak_returns():
     # With at most 1e-12 A of bias the change in junction temperature
     # and electrothermal feedback is negligible here. Each leg sees
@@ -641,6 +685,7 @@ if __name__ == "__main__":
         parallel_drives()
         near_short()
         reciprocal_returns()
+        ideal_bridges()
         weak_returns()
         resonance()
         controlled()

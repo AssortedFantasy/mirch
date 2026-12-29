@@ -131,6 +131,14 @@ added and removed.
 
 ## Weak returns and near shorts
 
+A zero-volt current sensor can bridge an idle RC loop. If the loop
+has just one connection to the rest of the circuit, all its nodes
+follow that terminal and the sensor carries no AC current. A rounded
+voltage difference can still make the relative current error one.
+Mirch tests that equality against every original equation. The
+[bridge checks](check.py) also attach a 1 TΩ load or a 1 pA source
+to verify that a small physical current survives.
+
 At −40 °C a pair of diodes behind 209 mΩ contacts can present a very
 high impedance. Adding each diode's small-signal conductance to the
 contact's diagonal can round away the entire return. At 10⁻¹⁷ A bias
