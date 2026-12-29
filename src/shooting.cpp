@@ -437,6 +437,45 @@ void krylov_response(const Circuit& c, const Shooting& p, Orbit& o) {
     for (auto h : o.gains) require(std::isfinite(std::abs(h)), "Unresolved periodic transfer.");
 }
 
+// Sample the phase of a rising voltage crossing once per cycle. For
+// monodromy M, the full response to a signed-band perturbation b is
+// (zI-M)^-1 b. Its neutral pole at z=1 must not shift by the orbit error.
+// Separate v w^T/(z-1) and solve the transverse transpose with v^T u=0.
+// The crossing reads 2π dx[phase]/v[phase] radians of phase advance.
+Vec crossing_terminal(const Shooting& p, Orbit& o, const Columns& m, const Vec& v, const Vec& w) {
+    const int n = v.size(), stride = n+1;
+    require(v[p.phase]>0, "Oscillator rising edge has unresolved slope.");
+    o.edge_slope = v[p.phase]/o.period;
+    require(std::isfinite(o.edge_slope), "Oscillator crossing slope is out of range.");
+    double angle = 2*std::numbers::pi*p.frequency*o.period;
+    double half = std::sin(angle/2);
+    Complex pole(-2*half*half,std::sin(angle));
+    Entries block;
+    auto real = [&](int i,int j,double a) {
+        if (!a) return;
+        block.push_back({i,j,a});
+        block.push_back({i+stride,j+stride,a});
+    };
+    for (int j=0; j<n; ++j) {
+        for (int i=0; i<n; ++i)
+            real(j,i,(j==i ? std::cos(angle) : 0.)-m[j][i]);
+        block.push_back({j,j+stride,-pole.imag()});
+        block.push_back({j+stride,j,pole.imag()});
+        real(j,n,w[j]);
+        real(n,j,v[j]);
+    }
+    Vec tangent(2*stride);
+    tangent[p.phase] = 1/v[p.phase];
+    Linear().solve(block,tangent,o.stats);
+    Vec terminal(2*n);
+    for (int j=0; j<n; ++j) {
+        auto gain = 2*std::numbers::pi*(Complex(tangent[j],tangent[j+stride])+w[j]/pole);
+        terminal[j] = gain.real();
+        terminal[j+n] = gain.imag();
+    }
+    return terminal;
+}
+
 // A free oscillator has a neutral shift in time. A voltage response
 // obtained by fixing that phase would discard the very noise we seek.
 // M is the one-cycle tangent. The log-period column v advances the orbit
@@ -487,14 +526,19 @@ void phase_response(const Circuit& c, const Shooting& p, Orbit& o) {
     o.neutral_right = right/norm_v;
     require(o.neutral_left<1e-3 && o.neutral_right<1e-3,
             "Oscillator phase mode unresolved. Tighten tran.rtol, tran.atol and tran.maxstep.");
+    Vec terminal;
+    if (p.crossing_noise) terminal = crossing_terminal(p,o,m,v,w);
     for (int j=0; j<n; ++j)
         for (int i=0; i<n; ++i)
             m[j][i] -= v[i]*w[j];
     o.contracting_power = contracting_power(std::move(m));
     require(o.contracting_power>0,
             "Could not establish contraction transverse to oscillator phase.");
-    w.resize(2*n);
-    fold_periodic_noise(c,p,o,std::move(w));
+    if (!p.crossing_noise) {
+        terminal = std::move(w);
+        terminal.resize(2*n);
+    }
+    fold_periodic_noise(c,p,o,std::move(terminal));
 }
 
 void response(const Circuit& c, const Shooting& p, Orbit& o) {

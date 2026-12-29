@@ -81,7 +81,7 @@ public:
         // Oscillator projection uses the Fourier coefficients of the
         // periodic phase sensitivity itself. The offset carrier cancels
         // between the incident noise and the observed phase rate.
-        double turns = p.phase<0 ? p.frequency*t : 0;
+        double turns = (p.phase<0 || p.crossing_noise) ? p.frequency*t : 0;
         for (int k=-p.sidebands; k<=p.sidebands; ++k)
             tones[k+p.sidebands] = std::polar(1.,2*std::numbers::pi*(turns+k*(t/o.period)));
         auto at = [&](int j) {
@@ -185,7 +185,7 @@ void fold_periodic_noise(const Circuit& c, const Shooting& p, Orbit& o, Vec term
     reverse(c,p,o,std::move(terminal),p.phase<0,&sources);
     // The terminal projection gives cycles per cycle. Divide by T for
     // cycles/s, multiply by 2π for rad/s and integrate at the offset.
-    Complex scale = p.phase<0 ? Complex(1) : Complex(0,-1/(o.period*p.frequency));
+    Complex scale = (p.phase<0 || p.crossing_noise) ? Complex(1) : Complex(0,-1/(o.period*p.frequency));
     for (auto& source : o.contributors) {
         double peak = 0;
         for (int k=-p.sidebands; k<=p.sidebands; ++k) {

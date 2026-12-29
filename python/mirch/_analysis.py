@@ -25,7 +25,7 @@ def dc(source, start, stop, step, outer):
     return args
 
 
-def pss(period, rise, warmup, probe, wave, pac, pnoise, phase_noise=None):
+def pss(period, rise, warmup, probe, wave, pac, pnoise, phase_noise=None, crossing_noise=None):
     if (period is None) == (rise is None):
         raise ValueError("Select a drive period or a rising phase crossing")
     args = ["--pss"]
@@ -38,13 +38,14 @@ def pss(period, rise, warmup, probe, wave, pac, pnoise, phase_noise=None):
         if probe is None:
             raise ValueError("Select a voltage probe for the waveform")
         args.append("--wave")
-    choices = (("--pac", pac), ("--pnoise", pnoise), ("--phase-noise", phase_noise))
+    choices = (("--pac", pac), ("--pnoise", pnoise), ("--phase-noise", phase_noise),
+               ("--crossing-noise", crossing_noise))
     if sum(spec is not None for _, spec in choices) > 1:
         raise ValueError("Request only one of PAC, periodic output noise or oscillator phase noise")
     for flag, spec in choices:
         if spec is None:
             continue
-        if flag == "--phase-noise":
+        if flag in ("--phase-noise", "--crossing-noise"):
             if rise is None:
                 raise ValueError("Oscillator phase noise needs a rising phase crossing")
         elif period is None or probe is None:
@@ -234,7 +235,8 @@ def _pss(row, args):
             previous = time
     for key in ("pac", "pnoise", "phase_noise"):
         phase = key == "phase_noise"
-        flag = "--" + key.replace("_", "-")
+        crossing = phase and "--crossing-noise" in args
+        flag = "--crossing-noise" if crossing else "--" + key.replace("_", "-")
         if (flag in args) != (key in row):
             return False
         if flag not in args:
@@ -270,7 +272,12 @@ def _pss(row, args):
             if not _number(psd) or psd < 0:
                 return False
             if phase:
-                if (mode != "autonomous" or spec["method"] != "phase_projection"
+                method = "crossing_projection" if crossing else "phase_projection"
+                if crossing and (_name(row, spec["crossing_node"]) != _name(row, args[args.index("--rise")+1])
+                                 or not _number(spec["level_v"]) or not _number(spec["edge_slope_v_per_s"])
+                                 or spec["edge_slope_v_per_s"] <= 0):
+                    return False
+                if (mode != "autonomous" or spec["method"] != method
                         or carrier*period >= .5 or row["contracting_power"] <= 0
                         or any(not _number(spec[k]) or not 0 <= spec[k] < 1e-3
                                for k in ("neutral_left", "neutral_right"))

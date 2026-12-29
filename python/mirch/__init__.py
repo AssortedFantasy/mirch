@@ -188,15 +188,17 @@ class Design:
         return replace(self, _analysis=_analysis.stb(probe, diff_probe, common_mode, band, wrt))
 
     def pss(self, period=None, *, rise=None, warmup=None, probe=None, wave=False,
-            pac=None, pnoise=None, phase_noise=None) -> "Design":
+            pac=None, pnoise=None, phase_noise=None, crossing_noise=None) -> "Design":
         """Shoot a driven period or use rise=(node, level) to find an oscillator period.
 
         For a driven orbit, pac=(source, frequency, K) or pnoise=(device, frequency, K)
         adds sidebands from -K to K. Use "@all" for all supported noise sources.
-        With rise, phase_noise=(device, offset, K) projects oscillator phase noise.
-        Read the report through ask().row.
+        With rise, phase_noise=(device, offset, K) projects asymptotic phase.
+        Use crossing_noise=(device, offset, K) to sample that rising edge.
+        Read either result through ask().row["phase_noise"].
         """
-        return replace(self, _analysis=_analysis.pss(period, rise, warmup, probe, wave, pac, pnoise, phase_noise))
+        args = _analysis.pss(period, rise, warmup, probe, wave, pac, pnoise, phase_noise, crossing_noise)
+        return replace(self, _analysis=args)
 
     def noise(self, source: str | None = None, *, band=None, observe=(), contributors=False,
               sampled=False, kelvin=None, mute=(), inject=(), cross=(), differences=(),

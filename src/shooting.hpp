@@ -19,7 +19,7 @@ struct Shooting {
     int source = -1, probe = -1;
     double frequency = 0;
     int sidebands = 0;
-    bool noise = false;
+    bool noise = false, crossing_noise = false;
 };
 struct OrbitPoint {
     double time;
@@ -44,7 +44,7 @@ struct Orbit {
     double output_psd = 0;
     vector<PeriodicNoise> contributors;
     int noise_refinements = 0;
-    double neutral_right = 0, neutral_left = 0;
+    double neutral_right = 0, neutral_left = 0, edge_slope = 0;
     int contracting_power = 0;
 };
 

@@ -11,7 +11,8 @@ namespace mirch {
 namespace {
 constexpr auto usage = R"(mirch pss DECK [NAME=VALUE ...] [--warmup TIME] [--probe NODE] [--wave]
                 (--period TIME | --rise NODE LEVEL)
-                [--pac SOURCE HZ K | --pnoise DEVICE HZ K | --phase-noise DEVICE OFFSET K]
+                [--pac SOURCE HZ K | --pnoise DEVICE HZ K]
+                [--phase-noise DEVICE OFFSET K | --crossing-noise DEVICE OFFSET K]
                 [--record | --record-inputs]
 
   mirch pss examples/power/buck.cir --warmup 60u --period 2u --probe out
@@ -27,7 +28,8 @@ With --period and --probe, --pac outputs complex gains to HZ + k / T.
 --pnoise folds noise sources from HZ + k / T into HZ. Give a device
 or @all for all supported thermal, shot and flicker sources.
 With --rise, --phase-noise projects those sources onto oscillator phase
-at a positive offset in Hz. This is a small-perturbation calculation.
+at a positive offset in Hz. Use --crossing-noise instead for the phase
+sampled at the rising threshold. Both assume small perturbations.
 All use -K through K. Increase K and refine maxstep independently.
 For --stream, put --pss and the orbit options after the deck and edits.
 Set --record on the command line to include the exact analysis arguments.
@@ -86,7 +88,11 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
             << (phase ? R"(,"offset_hz":)" : R"(,"frequency_hz":)") << p.frequency
             << power << o.output_psd;
         if (phase) {
-            out << R"(,"method":"phase_projection","neutral_left":)" << o.neutral_left
+            if (p.crossing_noise)
+                out << R"(,"method":"crossing_projection","crossing_node":)" << json(c.names[p.phase])
+                    << R"(,"level_v":)" << p.level << R"(,"edge_slope_v_per_s":)" << o.edge_slope;
+            else out << R"(,"method":"phase_projection")";
+            out << R"(,"neutral_left":)" << o.neutral_left
                 << R"(,"neutral_right":)" << o.neutral_right
                 << R"(,"large_phase_warning":)" << (p.frequency*o.output_psd>=.1 ? "true":"false")
                 << R"(,"ssb_per_hz":)" << .5*o.output_psd << R"(,"ssb_dbc_per_hz":)";
@@ -122,7 +128,7 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
 // against this row's native or checked binding, including all edits.
 struct PssOptions {
     string period, warmup, phase, level, probe, source, frequency;
-    bool wave = false, noise = false, phase_noise = false;
+    bool wave = false, noise = false, phase_noise = false, crossing_noise = false;
     int sidebands = 0;
 
     bool option(const string& arg, auto take) {
@@ -138,8 +144,10 @@ struct PssOptions {
             phase = next();
             level = next();
         } else if (arg=="--probe" && probe.empty()) probe = next();
-        else if ((arg=="--pac" || arg=="--pnoise" || arg=="--phase-noise") && source.empty()) {
-            phase_noise = arg=="--phase-noise";
+        else if ((arg=="--pac" || arg=="--pnoise" || arg=="--phase-noise" ||
+                  arg=="--crossing-noise") && source.empty()) {
+            crossing_noise = arg=="--crossing-noise";
+            phase_noise = crossing_noise || arg=="--phase-noise";
             noise = phase_noise || arg=="--pnoise";
             source = next();
             frequency = next();
@@ -160,7 +168,7 @@ struct PssOptions {
             throw Error("E_OPTION","Specify either --period or --rise. See mirch pss --help.");
         if (wave && probe.empty()) throw Error("E_OPTION","--wave requires --probe NODE.");
         if (phase_noise && phase.empty())
-            throw Error("E_OPTION","--phase-noise requires --rise NODE LEVEL.");
+            throw Error("E_OPTION","Oscillator noise requires --rise NODE LEVEL.");
         if (!source.empty() && !phase_noise && (period.empty() || probe.empty()))
             throw Error("E_OPTION","--pac and --pnoise require --period and --probe NODE.");
         Shooting p;
@@ -168,6 +176,7 @@ struct PssOptions {
             if (!noise || source!="@all") p.source = data.device(source);
             p.frequency = data.quantity(frequency,mi::frequency_dim,"frequency");
             p.noise = noise;
+            p.crossing_noise = crossing_noise;
             p.sidebands = sidebands;
         }
         if (!warmup.empty()) p.warmup = data.quantity(warmup,mi::time_dim,"warmup");

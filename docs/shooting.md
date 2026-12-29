@@ -230,7 +230,7 @@ the solver recloses on finer grids. It requires successive colored
 amplitude vectors to agree to 0.1% in Euclidean norm, with up to four
 refinements reported in `stats.noise_refinements`. This is a numerical
 screen. Independently vary the time grid and the number of bands.
-The [cancellation test](../tests/pss/check.py) places a probe 1 Hz
+The [cancellation test](../bench/pss/flicker.md) places a probe 1 Hz
 from a 1 GHz drive, where one grid overestimated excess power by 335×.
 
 In the [modulated MOS channel](../examples/pss/channel.cir), zero
@@ -296,6 +296,37 @@ from this source is `(1e6 / (2πf))² × 1e-12/f`. At 1 kHz this gives
 rad²/Hz. The combined SSB estimate is −108.867 dBc/Hz. The
 [regression](../tests/pss/check.py) checks the 1/f³ and 1/f² terms
 separately and varies the rising threshold on a CMOS ring.
+
+### What happens at the clock threshold?
+
+A slow tuning node can make the asymptotic phase a poor predictor
+of actual edge timing. Run the same oscillator with `--crossing-noise`
+or the Python selector `crossing_noise=` to measure the phase advance
+of the specified rising edge, once per cycle. Both use the `phase_noise`
+object. Check that `method` is `crossing_projection`. For time error
+density divide rad²/Hz by (2π/T)². This is a spectrum of sampled edges.
+The small-angle SSB conversion describes the corresponding phase
+modulation, without predicting the spectrum of an arbitrary waveform.
+
+```sh
+out/mirch pss tests/transient/ring.cir --rise a .9 --warmup 1n --crossing-noise @all 10Meg 16
+```
+
+The edge projection multiplies the selected voltage perturbation by
+2π/(T × rising slope). Each signed band enters through the same closed
+cycle response (zI − M)⁻¹. Solve a bordered transpose for the component
+transverse to phase. Add the neutral term vwᵀ/(z − 1) separately so a
+small error in the unity multiplier cannot move the low-offset pole.
+The spectrum includes aliases only through ±K. Inspect convergence as
+K increases. An algebraic path from white noise straight to the crossing
+may have no finite answer without a bandwidth limit.
+
+For a tune pole with time constant τ, the squared tuning response at
+each incident frequency ν acquires a factor 1/(1 + (2πτν)²). In a
+[held-out oscillator](../bench/pss/phase.md) with τ = 1 ms, the two
+answers at a 1 kHz offset differed by 40.48×. An independent small
+sinusoidal perturbation confirmed the attenuation. Check the chosen
+node and threshold, especially near a shallow slope or an extra edge.
 
 ## Challenge the phase
 

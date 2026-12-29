@@ -374,6 +374,23 @@ def phase_noise():
     for invalid in ("0", "600k"):
         run(deck, *options, invalid, "2", error="E_PSS")
     run(deck, "--period", "1u", "--phase-noise", "Rx", "1k", "2", error="E_OPTION")
+    # The tune pole passes through the phase sensitivity at DC but
+    # filters the measured crossing at each actual signed input band.
+    # Include aliases from sampling exactly one crossing per cycle.
+    slow = (ROOT/deck).read_text().replace(".end", "Ct tune 0 100n\n.end")
+    offset = 50e3
+    sample = run("-", "--rise", "x", ".2", "--warmup", "7u", "--crossing-noise",
+                 "Rt", str(offset), "3", deck=slow)["phase_noise"]
+    assert sample["method"] == "crossing_projection"
+    near(sample["edge_slope_v_per_s"], math.sqrt(.96)*math.tau*1e6, 100)
+    for source in sample["contributors"]:
+        excess = source["name"] == "Rt.1overf"
+        expected = 0
+        for band in source["sidebands"]:
+            hz = abs(offset+band["k"]*1e6)
+            density = 1e-12/hz if excess else floor
+            expected += density*(1e6/(math.tau*hz))**2/(1+(math.tau*hz*1e-4)**2)
+        near(source["phase_rad2_per_hz"], expected, expected*1e-4)
     # Hiding a growing mode from the selected source must not let the
     # neutral-mode removal turn an unstable oscillator into a clean result.
     extra = "Cbad z 0 1n\nGbad 0 z z 0 .001\n.end"
