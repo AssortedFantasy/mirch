@@ -1,5 +1,10 @@
 # Can I tell which way to trim a bridge?
 
+**Current result.** All 24 null and one-step cases below pass. The
+largest relative complex error on a detuned bridge was 2.23 × 10⁻¹⁶.
+[Limits and replay](#a-bounded-mesh-calculation) include the extra
+work needed near balance. The original failure follows.
+
 At [417ceaa](https://github.com/AssortedFantasy/mirch/commit/417ceaabd24df1ae03fee5b44962cbc7e546faae), both the default solver and `--generic` report **180°** here.
 The two taps are exactly 0.75 V. Their difference has no phase.
 
@@ -84,3 +89,50 @@ Refining only a matrix of rounded conductances cannot undo the rounding
 of 1/R. A useful next test would form branch residuals as R I − ΔV
 and carry compensated corrections through the observation and its
 derivative, including cases with weak, physically real signals.
+
+
+## A bounded mesh calculation
+
+A passive mesh with grounded voltage sources is a Dirichlet problem. In
+the matrix-tree formula each free node takes the voltage of its root,
+averaged over all spanning forests with exactly one fixed node per tree.
+The weight of each forest is the product of its selected admittances.
+Multiply all weights by the product of every R. A term now contains only
+omitted resistances and selected jωC factors. This avoids rounding 1/R.
+[Mirch](../../src/ac_null.cpp) accumulates products and sums as binary64
+expansions, including the final subtraction and the cross-products in
+complex division. The frequency convention matches the rational oracle.
+Differentiating a weight with respect to log R or log C selects the terms
+containing that factor. For log frequency, count the selected capacitors.
+The derivative of N/D retains both products in N′D − ND′.
+
+The ordinary solve and its balance checks still run. A voltage below
+10⁻⁸ of the largest drive in each quadrature triggers extra work. This
+threshold never declares a zero. The expansion applies to RC meshes
+with grounded independent voltage drives, at most 12 non-ground nodes
+and nine passive edges. At most 126 edge sets need testing. Unsupported
+circuits and unsafe product exponents retain the ordinary calculation.
+The correction also applies to the voltage drop used for R and C current
+probes. It gives no general guarantee on every source current or derivative.
+
+A separate change scales to meshes of any size where only the voltage
+drives touch ground. Subtract a common level from close source voltages
+before solving, then restore it on single-ended probes. Branch currents
+and differential voltages are invariant. This also keeps the balance
+check meaningful when the drives differ by one binary64 step.
+
+```sh
+python3 bench/ac/null.py --check > out/ac-null.jsonl
+python3 bench/ac/null_mesh.py --count 512
+python3 bench/ac/null_mesh.py --large --count 256
+```
+
+The second script varies two electrodes from equal drive to one step
+below, one step above, then equal again. It solves independent rational
+KCL with one electrode at zero and the other at 1 V, then applies
+superposition. On 4251de4 the small set missed 1,762 of 2,048 reused
+answers and 808 generic requests failed to solve. With the correction
+all 9,216 answers across both sizes passed in fresh, generic and reused
+streams. The largest nonzero relative errors were 4.4 × 10⁻¹⁶ on small
+meshes and 1.8 × 10⁻¹³ above the forest limit. These networks exercise
+common-mode rejection. They leave large grounded bridge nulls open.

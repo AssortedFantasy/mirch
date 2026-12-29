@@ -71,6 +71,54 @@ C1 out 0 1n
         close(f"input current {name}", value(results, name, "A"), -5e-4, 1e-15)
 
 
+def nulls():
+    # The twin-T transfer is (1-w²)/(1-w² + j4w). The in-phase voltage
+    # is positive on *both* sides and smaller than the quadrature by
+    # another sixteen orders of magnitude.
+    center = 1/math.tau
+    for freq in [center, math.nextafter(center, 0), math.nextafter(center, 1)]:
+        w = math.tau*freq
+        u = (1-w)*(1+w)
+        ref = u/complex(u, 4*w)
+        for generic in (False, True):
+            got = run(f"""V1 in 0 ac 1
+R1 in a 1
+R2 a out 1
+C3 a 0 2
+C1 in b 1
+C2 b out 1
+R3 b 0 .5
+.ac freq={freq!r}
+.measure re v(out) real
+.measure im v(out) imag
+.measure phi v(out) phase
+.measure db vdb(out)""", incomplete=not ref, generic=generic)
+            for name, expect in [("re", ref.real), ("im", ref.imag)]:
+                close(name, value(got, name, "V"), expect, 1e-14*abs(expect))
+            if not ref:
+                assert got["phi"]["status"] == "undefined_phase", got
+                assert got["db"]["status"] == "undefined_db", got
+            else:
+                close("phase", value(got, "phi", "deg"), math.degrees(cmath.phase(ref)), 1e-11)
+                close("dB", value(got, "db", "dB"), 20*math.log10(abs(ref)), 1e-11)
+
+    # AC current probes on a loaded bridge must use the same drop as
+    # voltage probes, even when the tap voltages round to the same double.
+    low = math.nextafter(39., 0)
+    ref = (39-low) / (4*(low+13) + (3*(low+13)+4*13*low)/5)
+    got = run(f"""V1 x 0 ac 1
+R1 x a 1
+R2 a 0 3
+R3 x b 13
+R4 b 0 {low}
+R5 a b 5
+.ac freq=1
+.measure v v(b,a) real
+.measure i i(R5) real""")
+    close("reversed bridge", value(got, "v", "V"), -ref, 1e-14*ref)
+    close("load current", value(got, "i", "A"), ref/5, 1e-14*ref)
+
+
 def opposing_conductances():
     # Use exact arithmetic on the binary64 inputs before dividing by
     # the small difference. R=3 even has 1/R rounded exactly to G.
@@ -699,6 +747,7 @@ def invalid_compact():
 if __name__ == "__main__":
     try:
         corner()
+        nulls()
         opposing_conductances()
         parallel_drives()
         near_short()

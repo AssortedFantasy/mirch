@@ -346,6 +346,7 @@ INPUTS = expand({
     "tools/fuzz/campaign.py tools/fuzz/gen.py tools/fuzz/oracles.py tools/fuzz/runner.py": "tool/fuzz",
     "bench/refpaths.py": "bench/refpaths bench/rc",
     "bench/ac/bus.py": "ac ports",
+    "bench/ac/null.py bench/ac/null_mesh.py": "ac session cli/gradients/ac",
     "bench/analog/cancel.cir bench/analog/common.cir bench/analog/latch.cir bench/analog/regen.cir": "transient",
     "bench/analog/osc.cir bench/analog/settle.cir bench/analog/skew.cir": "transient",
     "bench/analog/observe/alias.cir bench/analog/observe/driven.cir bench/analog/observe/hidden.cir": "transient",

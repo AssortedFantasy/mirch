@@ -142,3 +142,20 @@ def check(binary, sequence):
                 if ac:
                     assert math.isclose(results["gain"]["value"], 20*math.log10(load*1e-40),
                                         abs_tol=1e-12), case
+
+        # Twelve sections exceed the exact small-network work budget. A
+        # common-mode edit cannot change any drop. A one-ulp imbalance
+        # produces twelve equal drops. Include a reversed source and an undo.
+        ladder = [f"R{i} n{i} n{i+1} 1k" for i in range(12)]
+        lines = [".param drive=1", "V1 n0 0 ac 1", "V2 0 n12 ac {-drive}", *ladder,
+                 ".ac freq=1k", ".measure dv v(n2,n3) real", ".measure rail v(n0) real",
+                 ".measure source i(V1) real"]
+        Path("common").write_text("\n".join(lines)+"\n")
+        for k, level in enumerate([1., math.nextafter(1., 2.), math.nextafter(1., 0), 1.]):
+            row = seq.ask("common" if not k else "-", f"drive={level!r}")
+            assert row["stats"]["method"] == "ports-ac", row
+            r = row["results"]
+            drop = (1.-level)/12
+            assert math.isclose(r["dv"]["value"], drop, rel_tol=1e-11), row
+            assert r["rail"]["value"] == 1., row
+            assert math.isclose(r["source"]["value"], -drop/1000, rel_tol=1e-11), row

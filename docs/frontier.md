@@ -318,8 +318,9 @@ muting one contribution physically means.
 The [contact tests](../bench/verify/sharing.md#a-cold-contact-can-hide-the-ac-return)
 stress the difference between two large voltages. On a
 [near-zero AC bridge](../bench/ac/null.md), rounding the conductances alone
-can lose the sign needed for a trim. Can a correction based on branch
-voltages and currents recover both the contact drop and the bridge signal?
+can lose the sign needed for a trim. Small RC bridges now recover the
+signal with a bounded forest expansion. Can branch voltages and currents
+give the same accuracy on large loaded bridges and active circuits?
 Reverse the probes. Check the exact null and the smallest detuning separately.
 
 ## Models and uncertainty

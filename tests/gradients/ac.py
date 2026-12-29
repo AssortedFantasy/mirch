@@ -162,6 +162,26 @@ R4 b 0 1k
     check_close("bridge/re/R1", b["results"]["re"]["derivatives"]["R1.r"], -2.5e-4, atol=1e-14, rtol=1e-12)
     check_close("bridge/re/R3", b["results"]["re"]["derivatives"]["R3.r"], +2.5e-4, atol=1e-14, rtol=1e-12)
 
+    # The response is (39-b)/(D + E/L). An exactly balanced bridge is
+    # insensitive to its load. Moving b a single ulp recovers a real slope.
+    for b in [39., math.nextafter(39., 0)]:
+        loaded = f"""V1 v 0 ac 1
+R1 v a 1
+R2 a 0 3
+R3 v b 13
+R4 b 0 {b!r}
+R5 a b 5
+.ac freq=1
+.measure re v(a,b) real
+"""
+        re = ac_grad(loaded)["results"]["re"]
+        d, e = 4*(b+13), 3*(b+13)+4*13*b
+        ref = (39-b)/(d+e/5)
+        check_close("bridge loaded", re["value"], ref, atol=0, rtol=1e-14)
+        check_close("bridge load derivative", re["derivatives"]["R5.r"],
+                    ref*e/(25*(d+e/5)), atol=0, rtol=1e-14)
+        assert re["frequency_derivative"] == 0, re
+
     # Off-notch twin-T: all four metrics match FD to high precision
     off = notch.replace(f"freq={f0:.17g}", f"freq={1.05*f0:.17g}")
     verify_vs_fd("twin_t_off", off, atol=1e-9, rtol=1e-5)
