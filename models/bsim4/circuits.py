@@ -497,6 +497,23 @@ def reject_unsupported(directory, engine):
             raise ValueError(f"expected E_MODEL for {deck.read_text()} got {p.stdout} {p.stderr}")
 
 
+def body_fold(directory, engine):
+    deck = DECK.with_name("body-fold.cir")
+    for method in ("bdf", "trap", "sdirk2"):
+        cmd = [engine, "run", deck, "--json", f"tran.method={method}"]
+        p = subprocess.run(cmd, cwd=directory, capture_output=True, text=True, timeout=10)
+        row = json.loads(p.stdout)
+        err = row.get("error", {})
+        slope = re.search(r"@M1\[body\].*dQ/dV=(\S+) F", err.get("message", ""))
+        if (not p.returncode or row["solve"] != "failed" or err.get("code") != "E_NEWTON"
+                or not slope or not -8e-16 < float(slope[1]) < -7e-16):
+            raise ValueError(f"unexpected forward body diagnostic for {cmd}: {row}")
+        # Lower both diffusion voltages by 480 mV at the same Vds.
+        control = json.loads(run(directory, cmd + ["Vd.dc=3.46", "Vs.dc=3.70"]))
+        if not -8e-17 < control["results"]["qg"]["value"] < -7e-17:
+            raise ValueError(f"unexpected gate charge for {cmd}: {control}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mirch", type=Path)
@@ -509,6 +526,7 @@ def main():
         reject_unsupported(directory, args.mirch.resolve())
         layout_changes(directory, args.mirch.resolve())
         contacts(directory, args.mirch.resolve())
+        body_fold(directory, args.mirch.resolve())
         short_ramps(directory, args.mirch.resolve(), args.ngspice.resolve())
         reversals(directory, args.mirch.resolve(), args.ngspice.resolve())
         terminals(directory, args.mirch.resolve(), args.ngspice.resolve())

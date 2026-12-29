@@ -7,6 +7,7 @@
 #include "mos_steps.hpp"
 #include "probe.hpp"
 #include "device_plan.hpp"
+#include "bsim_stall.hpp"
 #include "differential_charge.hpp"
 #include "compiled_plan.hpp"
 #include "corner.hpp"
@@ -1790,6 +1791,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     double probe = infinity, probe_span = 0;
     bool restart = true, marker = false, right_pending = false;
     int retries = 0;
+    BsimStall stall;
     int events = 0;
     double predicted_error = 0;
     auto record_predictions = [&] {
@@ -1886,7 +1888,9 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                 if (e.code == "E_NEWTON") ++profile->newton_retries;
                 else ++profile->other_solve_retries;
             }
-            if (++retries >= 24 || t + h/4 == t)
+            bool exhausted = ++retries >= 24 || t + h/4 == t;
+            stall.check(c,x,t,h,exhausted,e);
+            if (exhausted)
                 throw Error(e.code, "At " + number(t) + " s with h=" + number(h) + " s. " + e.what());
             if (e.code == "E_NEWTON" && step.retry_storage(x)) continue;
             h *= 0.25;

@@ -234,7 +234,58 @@ static void exercise(void) {
     mirch_bsim4_destroy(d);
 }
 
+// Frozen points around the final body voltage in body-fold.cir. Perturb
+// Vbody by 1 mV and solve for Vdrain and Vsource at constant charge,
+// translating each junction's second electrode with its first. Verify
+// the resulting minimum directly from Q without the transient solver.
+static void body_fold(void) {
+    rev = 483;
+    pmos = 1;
+    MirchBsim4Param model[] = {
+        parameter(1, "vth0", -.391), parameter(1, "u0", .0258),
+        parameter(1, "rbodymod", 1), parameter(1, "rdsmod", 1),
+        parameter(1, "rsh", 5), parameter(1, "rshg", 2),
+    };
+    MirchBsim4Param inst[] = {parameter(0, "nrd", 1), parameter(0, "nrs", 1)};
+    MirchBsim4 *d = mirch_bsim4_build(rev, pmos, 1e-6, 5e-7, 27, model, 6, inst, 2);
+    if (!d || mirch_bsim4_nodes(d) != 9) fail("fold setup", 0, 0, 0, 1);
+    // Private order in 4.8.3 is drain, source, dbody, body, sbody.
+    double v[9] = {3.94, 3.875047822803587e-5, 4.18, 3.3,
+                   3.9408311238605194, 4.185615049830056, 3.30042367420002,
+                   3.4176919304206157, 3.3135865104416027};
+    MirchBsim4Eval base = eval(d, v);
+    // Eliminate the other four private rates. The local left-null
+    // direction still sees a resolved positive KCL current.
+    const double w[9] = {0, 0, 0, 0, .9680225204131622, -.9704690460722573,
+                         .9680225204131622, 1, -.9704690460722574};
+    double flow = 0;
+    for (int j = 4; j < 9; ++j) flow += w[j]*(base.i[j] + base.c[j][1]*2e9);
+    if (!(flow > .005 && flow < .006)) fail("fold current", 7, 0, flow, .00573);
+    for (int k = 4; k < 9; ++k) {
+        double c = 0;
+        for (int j = 4; j < 9; ++j) c += w[j]*base.c[j][k];
+        if (fabs(c) > 1e-21) fail("fold slope", 7, k, c, 0);
+    }
+    double vd[] = {3.9408745426170793, 3.940788657286998};
+    double vs[] = {4.185449870324873, 4.185781569494132};
+    for (int k = 0; k < 2; ++k) {
+        v[6] += vd[k] - v[4];
+        v[8] += vs[k] - v[5];
+        v[4] = vd[k];
+        v[5] = vs[k];
+        v[7] = base.v[7] + (k ? .001 : -.001);
+        MirchBsim4Eval point = eval(d, v);
+        for (int j = 4; j < 9; ++j) {
+            double dq = point.q[j] - base.q[j];
+            if (j == 7 ? !(dq > 3e-21 && dq < 4e-21) : fabs(dq) > 1e-27)
+                fail("fold charge", j, k, dq, j == 7 ? 3.4e-21 : 0);
+        }
+    }
+    mirch_bsim4_destroy(d);
+}
+
 int main(void) {
+    body_fold();
     const int revisions[] = {45, 46, 47, 483};
     for (size_t r = 0; r < sizeof revisions/sizeof *revisions; ++r) {
         rev = revisions[r];

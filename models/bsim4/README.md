@@ -138,6 +138,45 @@ the same checks pass and the 5 ns supply charge is −10.9141 fC.
 Replay the strict and mixed model imports with the public process cache
 using `python3 tests/model_scope/public.py out/mirch --method auto --show`.
 
+### When the body charge turns around
+
+[One PMOS](body-fold.cir) isolates a failure seen with stacked devices
+on synthetic 3.3 V cards. Run it with any of the three integrators.
+
+```sh
+out/mirch-models run models/bsim4/body-fold.cir --json tran.method=bdf
+out/mirch-models run models/bsim4/body-fold.cir --json Vd.dc=3.46 Vs.dc=3.70
+python3 models/bsim4/check.py out/bsim4.a
+```
+
+The gate starts a 10 mV rise at 1 ps. At 0.88 V of source overshoot,
+BDF on `f2f8c27` stopped at 1.019375 ps and blamed the drain residual.
+The body was 117.69 mV above its external contact. Changing just the
+private body voltage gives a charge slope of −0.753 fF. Reducing
+overshoot to 0.40 V at the same Vds gives −78.12 aC of gate source
+charge and finishes with all three methods.
+
+A negative diagonal alone cannot establish a singularity. The
+[frozen bias check](hidden.c) samples terminal charges independently
+of time integration. Moving the body voltage by −1 and +1 mV with
+the four other private charges fixed **increases** body charge by
+3.37 and 3.40 zC. Combining the five private KCL rows to eliminate
+the other four voltage rates leaves a body coefficient below
+10⁻²¹ F and a positive 5.73 mA drive, calling for decreasing charge
+near this local minimum. This is evidence for a fold on the sampled
+trajectory. It does not establish uniqueness or exclude another
+trajectory through the earlier forward bias.
+
+On Newton exhaustion near time resolution Mirch checks the accepted
+body slope using both the model derivative and a ±1 µV charge difference.
+It can also stop repeated stalls between accepted steps with `E_NEWTON`.
+That requires 64 Newton failures at steps no larger than 4096 machine
+epsilons times elapsed time within 64 such spans, plus a resolved and
+growing body contact drop, a resolved static current and negative slope.
+The report includes the original failed row. No charge or contact law
+is changed. A coarser step that skips the fast motion can mask the
+failure, so check sensitivity to the step grid and the model's bias range.
+
 ## Transients with simultaneous gate, body and diffusion contacts
 
 Use [networks.py](networks.py) with a nominal [FreePDK45

@@ -1,5 +1,6 @@
 #ifdef MIRCH_BSIM4
 #include "device_plan.hpp"
+#include "bsim_stall.hpp"
 #include "compact_noise.hpp"
 #include "dc.hpp"
 #include "stamp.hpp"
@@ -13,8 +14,11 @@
 #include <bit>
 #include <bitset>
 #include <cstdint>
+#include <iomanip>
+#include <limits>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string_view>
 #include <tuple>
 
@@ -234,6 +238,78 @@ std::array<int,4> bsim_intrinsic_pins(const Device& d, vector<std::pair<int,int>
         if (contacts && d.pin[pin] >= 0) contacts->emplace_back(d.pin[pin], d.bsim_start+j);
     }
     return inner;
+}
+
+// Inspect only accepted voltages. At high forward body bias the BSIM4
+// charge law can have a negative partial slope on a resistively tied
+// body. The diagonal alone cannot establish instability of the DAE.
+// Confirm its sign from actual terminal charges and require a resolved
+// drop and current at this contact before reporting a collapsed solve.
+void BsimStall::check(const Circuit& c, const Vec& x, double t, double h,
+                      bool exhausted, const Error& error) {
+    const double limit = 4096 * std::numeric_limits<double>::epsilon() * t;
+    if (error.code != "E_NEWTON" || h > limit || c.opt.maxstep <= limit) return;
+    if (!count || t-start > 64*limit) {
+        if (std::ranges::none_of(c.devices, [](const Device& d) { return d.bsim_count; })) return;
+        start = t;
+        count = 0;
+        previous = x;
+    }
+    if (++count < 64 && !exhausted) return;
+    int retries = count;
+    count = 0;
+    double current = 0, slope = 0, drop = 0;
+    int body = -1;
+    for (const auto& d : c.devices) if (d.bsim_count) {
+        int row = bsim_intrinsic_pins(d)[3];
+        if (row == d.pin[3]) continue;
+        double bias = x[row] - get(x,d.pin[3]);
+        double tolerance = c.opt.atol + c.opt.rtol*std::abs(x[row]);
+        if (std::abs(bias) <= 10*tolerance) continue;
+        // Early termination needs evidence of continuing motion away
+        // from the external body. A stationary negative partial in an
+        // unrelated transistor must not cut off retries elsewhere.
+        double prior = previous[row] - get(previous,d.pin[3]);
+        if (!exhausted && std::abs(bias) <= std::abs(prior)+tolerance) continue;
+        double v[MIRCH_BSIM_MAX]{};
+        for (int j=0; j<4; ++j) v[j]=get(x,d.pin[j]);
+        std::copy_n(x.begin()+d.bsim_start,d.bsim_count,v+4);
+        int k = 4+row-d.bsim_start;
+        auto* base = mirch_bsim4_load(d.bsim.get(),v);
+        if (!base || !(base->c[k][k] < 0)) continue;
+        double amps = base->i[k];
+        double floor = 1e-3*c.opt.atol;
+        if (std::abs(amps) <= std::max(std::abs(current),100*floor)) continue;
+        // Use a centered voltage perturbation with all other nodes held.
+        // Copy each value before the next call can evict its cache slot.
+        double dv = 1e-6;
+        double upper = x[row]+dv, lower = x[row]-dv;
+        if (!(upper > lower)) continue;
+        v[k]=upper;
+        auto* plus=mirch_bsim4_load(d.bsim.get(),v);
+        if (!plus) continue;
+        double q=plus->q[k];
+        v[k]=lower;
+        auto* minus=mirch_bsim4_load(d.bsim.get(),v);
+        if (!minus) continue;
+        double derivative=(q-minus->q[k])/(upper-lower);
+        if (!(derivative<0) || !std::isfinite(derivative)) continue;
+        current=amps;
+        slope=derivative;
+        drop=bias;
+        body=row;
+    }
+    if (body < 0) return;
+    std::ostringstream message;
+    message << std::setprecision(17);
+    if (!exhausted) message << retries << " failed Newton trials in " << t-start << " s. ";
+    message << "Newton retries near time resolution at " << t << " s with h=" << h << " s. At the last accepted state " << c.names[body]
+            << " has negative BSIM4 body charge slope dQ/dV=" << slope
+            << " F with other voltages fixed, body contact drop " << drop
+            << " V and static current " << current
+            << " A. Check forward body bias, the model's charge fit and source/drain junction geometry"
+               " (AD, AS, PD, PS). " << error.what();
+    throw Error(error.code,message.str());
 }
 
 void bind_bsim(std::shared_ptr<BsimTeam>& team, const Device& d,

@@ -16,6 +16,7 @@
 #include "dc.hpp"
 #include "dc_balance.hpp"
 #include "device_plan.hpp"
+#include "bsim_stall.hpp"
 #include "differential_charge.hpp"
 #include "meter.hpp"
 #include "nodal_linear.hpp"
@@ -1532,6 +1533,7 @@ public:
         int order_limit=stats.bdf_order_limit;
         int retries=0;
         bool restart_trap=false;
+        BsimStall stall;
         double prior=1;
         while (t<c.opt.stop) {
             if (stats.steps>=c.opt.maxsteps)
@@ -1573,7 +1575,9 @@ public:
                     h=proposal;
                     continue;
                 }
-                if (++retries>=24 || t+f.h/4==t)
+                bool exhausted=++retries>=24 || t+f.h/4==t;
+                stall.check(c,past.front().x,t,f.h,exhausted,e);
+                if (exhausted)
                     throw Error(e.code,"At "+number(t)+" s with h="+number(f.h)+" s. "+e.what());
                 h=.25*f.h;
                 continue;

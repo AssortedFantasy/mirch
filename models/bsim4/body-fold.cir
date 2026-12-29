@@ -1,0 +1,10 @@
+* PMOS high-side with source overshoot
+.model pch pmos (level=54 version=4.8.3 vth0=-0.391 u0=0.0258 rgatemod=0 rbodymod=1 rdsmod=1 rsh=5 rshg=2)
+Vd d 0 3.940
+Vs s 0 4.180
+Vb b 0 3.3
+Vg g 0 pulse(0 0.01 1p 5p 5p 100p 500p)
+M1 d g s b pch w=1u l=0.5u nrd=1 nrs=1
+.tran maxsteps=2500 to=10p maxstep=0.1p
+.measure qg i(Vg) integral
+.end
