@@ -99,6 +99,19 @@ def check(path, args):
         measure(results, "at_" + time.replace(".", "_"), expected, limit)
     if index == 9:
         measure(results, "vm2_end", 0, 1e-6)
+        # Across the fast input edge, the first CMOS pair presents
+        # 14 fF to the drive. Account for motion at both opposite plates.
+        fast = path.read_text().replace("500p", "10p")
+        for method in ("bdf", "trap"):
+            edge = run("tran.method="+method, "tran.maxsteps=30000",
+                       "--ask", "area i(Vin) integral from=10n to=10.01n",
+                       "--ask", "m0 v(m1) at=10n", "--ask", "m1end v(m1) at=10.01n",
+                       "--ask", "o0 v(out) at=10n", "--ask", "o1 v(out) at=10.01n",
+                       body=fast)["results"]
+            dm = edge["m1end"]["value"] - edge["m0"]["value"]
+            dv = edge["o1"]["value"] - edge["o0"]["value"]
+            measure(edge, "area", 4e-15*dm + 5e-15*dv - 14e-15*1.8, 1e-20, "C")
+            measure(edge, name, voltage, limit)
     if index == 10:
         measure(results, "m", voltage, 2e-7)
     if index == 11:

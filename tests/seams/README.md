@@ -40,15 +40,24 @@ from the source over the run. These are different circuits.
 ## Reference limits
 
 The flyback gives about 3.3656 V at 10 µs with all three methods.
-A neighboring 16 V, k = 0.988 case still fails with explicit trap.
-A few femtoamperes of mismatch between series winding currents can
-produce an unresolved internal voltage spike when the local integration
-interval shrinks. The solver keeps the interior excursion check active.
+The 16 V, k = 0.988 and 35 V, k = 0.995 variants now also solve with
+explicit trap. Their [winding tests](../magnetics/README.md) check both
+fluxes and the internal voltage during commutation. The solver still
+reports crossings it cannot time within one clock tick.
 
-At 78 µs the half-bridge output was 9.73803 V. The reference was about
+The mirror replay also shortens both input ramps from 500 ps to 10 ps.
+The first inverter's gate draws charge through two 5 fF source overlaps
+and two 2 fF drain overlaps. The input source therefore supplies
+14 fF × ΔVin − 5 fF × ΔVout − 4 fF × ΔVm1 on the rising ramp. BDF
+and trap must recover that charge and the final rail within 30,000
+steps. On `24e5d0e` BDF took 111,028 steps here. The
+[linear displacement check](../bipolar/README.md#a-fast-edge-at-a-biased-mirror)
+reduced this to 1,973.
+
+At 78 µs the half-bridge output was 9.73804 V. The reference was about
 9.73805 V. Secondary current is much more sensitive to phase. Agreement
-on output voltage does not establish peak current accuracy. The full half-bridge can exceed the audit's three-second
-cutoff on one CPU.
+on output voltage does not establish peak current accuracy. The full
+half-bridge can exceed the audit's three-second cutoff on one CPU.
 
 ### Tight coupling
 
@@ -76,6 +85,8 @@ At k = 0.996 the largest sampled voltage error rose from 1.267 mV to
 1.272 mV. This case is sensitive to phase and to the reference tolerance.
 These are checks of sampled model responses. Refine the time grid and
 the ODE reference before drawing conclusions about peaks.
+
+### Reproduce the other references
 
 For the Gear checks use ngspice 47 at 27 °C with `maxord=2 reltol=1e-5
 abstol=1e-11 vntol=1e-7 chgtol=1e-17 itl4=200`. Halve the maximum
