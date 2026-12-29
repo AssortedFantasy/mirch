@@ -110,12 +110,82 @@ Cload o 0 2p
     sampled = run(*args, "--sampled", deck=deck)["results"]["load"]
     assert sampled["output_rms"] < trace["output_rms"]/5
 
+    # Every part in the loop carries the same thermal current. Its
+    # integrated variance tends to kT/L, including direct R noise.
+    meter = deck.replace("Lbond n", "Vm n tap 0\nLbond tap")
+    currents = meter.split(".measure")[0] + "".join(
+        f".measure {key} i({part}) mag\n" for key, part in
+        zip("vrlcm", ("Vin", "Rloss", "Lbond", "Cload", "Vm")))
+    series = run(*args, deck=currents)["results"]
+    for item in series.values():
+        assert item["output_integration"] == "passive_contour"
+        assert item["input_integration"] == "constant_port_loss"
+        close(item["output_rms"]**2, K*T/47e-9, 3e-4)
+        close(item["output_rms"], series["m"]["output_rms"])
+        close(item["input_rms"], trace["input_rms"])
+
     # Across the *series pair*, the voltage vanishes at resonance. A
     # reciprocal contour through this hidden pole would invent input noise.
     null = run(*args, deck=deck.replace("v(o)", "v(n)"), code=1)["results"]["load"]
     assert null["output_integration"] == "passive_contour"
     assert null["input_integration"] == "possible_gain_null"
     assert null["input_rms"] is None
+
+
+def check_passive_currents():
+    # A real current divider. Only the source and feed resistor carry
+    # identical current. Both resistors contribute directly to their own
+    # thermal spectrum. The capacitor sees their parallel combination.
+    deck = """Vin in 0 0 ac 1
+R1 in n 1k
+R2 n 0 2.2k
+C1 n tip 10n
+Vm tip 0 0
+.ac freq=1k
+.measure source i(Vin) mag
+.measure feed i(R1) mag
+.measure load i(R2) mag
+.measure cap i(C1) mag
+.measure meter i(Vm) mag
+"""
+    args = ("--input", "Vin", "--band", 1, "1Meg", 19, "-")
+    traces = run(*args, deck=deck)["results"]
+    a, b, c = 1000, 2200, 1e-8
+    r = a*b/(a+b)
+    span = 1e6-1
+
+    def lowpass(res):
+        tau = math.tau*res*c
+        return (math.atan(tau*1e6)-math.atan(tau))/tau
+
+    band = lowpass(r)
+    for name, x, y in [("source", a, b), ("feed", a, b), ("load", b, a)]:
+        t = traces[name]
+        assert t["output_integration"] == "passive_contour"
+        close(t["output_rms"]**2, 4*K*T/x*(span-y/(x+y)*band))
+    for name in ["source", "feed"]:
+        assert traces[name]["input_integration"] == "passive_contour"
+        close(traces[name]["input_rms"]**2, 4*K*T*(a*span+b*lowpass(b)))
+    for name in ["cap", "meter"]:
+        close(traces[name]["output_rms"]**2, 4*K*T/r*(span-band))
+
+    # Far below an RC corner the port current is almost purely reactive.
+    # The first neglected relative term is bounded by (2 pi R C f_hi)^2.
+    low = """Vin in 0 0 ac 1
+R1 in n .1
+C1 n 0 1p
+.ac freq=1k
+.measure source i(Vin) mag
+"""
+    t = run("--input", "Vin", "--band", 100, "10k", 7, "-", deck=low)["results"]["source"]
+    close(t["output_rms"]**2, 4*K*T*.1*(math.tau*1e-12)**2*(1e12-1e6)/3)
+
+    # A parallel tank has a current null even though R damps the
+    # original network. Opening the drive leaves a lossless mode.
+    anti = low.replace("C1 n 0 1p", "C1 n 0 1u\nL1 n 0 1m")
+    t = run(*args, deck=anti, code=1)["results"]["source"]
+    assert t["output_integration"] == "passive_contour"
+    assert t["input_integration"] == "possible_gain_null"
 
 
 def check_frontend():
@@ -593,6 +663,7 @@ def test():
     close(wide["output_rms"], math.sqrt(4*K*T*1000*(math.pi/2-math.atan(low))/low))
     check_resonance()
     check_series()
+    check_passive_currents()
     check_noiseless()
 
     tia = run("--input", "Iphoto", "--inject-current-noise", "Iphoto", "2p",

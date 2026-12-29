@@ -12,6 +12,46 @@ namespace mirch {
 namespace {
 using Complex = std::complex<long double>;
 
+// A voltage measurement tests the node pair with a unit current.
+// A current measurement puts a unit voltage in series with that part.
+struct Port {
+    int p,n;
+    const Device* part=nullptr;
+
+    Port(const Circuit& c,const Query& q) : p(q.index),n(q.negative) {
+        if (!q.current) return;
+        if (q.device_current>=0) part=&c.devices[q.device_current];
+        else for (const auto& d:c.devices) if (d.branch==q.index) {
+            part=&d;
+            break;
+        }
+        if (!part) throw Error("E_NOISE_PROBE",q.name+" has no branch to sense");
+        p=part->pin[0];
+        n=part->pin[1];
+    }
+};
+
+// A degree-two node makes the two branch currents equal up to sign,
+// including their direct thermal terms. Independent I sources are open
+// for these fluctuations. Collapse entire chains, including the return.
+NodeGroups current_paths(const Circuit& c) {
+    struct Pair { int count=0, first=-1, second=-1; };
+    vector<Pair> incident(c.nodes+1);
+    NodeGroups path(c.devices.size());
+    for (size_t i=0;i<c.devices.size();++i) {
+        const auto& d=c.devices[i];
+        if (d.kind==Kind::I) continue;
+        for (int pin:{d.pin[0],d.pin[1]}) {
+            auto& pair=incident[pin+1];
+            if (++pair.count==1) pair.first=i;
+            else pair.second=i;
+        }
+    }
+    for (const auto& pair:incident) if (pair.count==2)
+        path.join(pair.first,pair.second);
+    return path;
+}
+
 // A lossless mode has zero voltage across every resistor. Independent
 // voltage sources are shorts, but unlike the resistors they can carry
 // current. Merge only actual shorts into KCL supernodes. On the nonzero
@@ -19,10 +59,13 @@ using Complex = std::complex<long double>;
 // current and hence have zero voltage. Repeating this implication can
 // prove damping even when an inductor breaks the resistive path to ground.
 //
-// For Z, use an open observation. For 1/Z, short that port as well.
+// For a reciprocal transform, short a voltage probe or open a current
+// meter. Both can expose lossless modes hidden in the original network.
 // In the signal-null test, assume only equal probe voltages (no short)
 // and withhold KCL at the two ends of the unknown driving current.
-bool equal_potentials(const Circuit& c, const Query* probe=nullptr,
+// With a drive resistance but no probe, test the network with the
+// entire series source branch disconnected (zero source current).
+bool equal_potentials(const Circuit& c, const Port* probe=nullptr,
                       const Device* drive=nullptr) {
     NodeGroups wires(c.nodes+1);
     for (const auto& d:c.devices) {
@@ -30,7 +73,9 @@ bool equal_potentials(const Circuit& c, const Query* probe=nullptr,
         case Kind::R:
             if (d.model.noiseless || !(d.value>0)) return false;
             break;
-        case Kind::V: wires.join(d.pin[0]+1,d.pin[1]+1); break;
+        case Kind::V:
+            if (!probe || probe->part!=&d) wires.join(d.pin[0]+1,d.pin[1]+1);
+            break;
         case Kind::C: case Kind::L:
             if (!(d.value>0)) return false;
             break;
@@ -38,7 +83,7 @@ bool equal_potentials(const Circuit& c, const Query* probe=nullptr,
         default: return false;
         }
     }
-    if (probe && !drive) wires.join(probe->index+1,probe->negative+1);
+    if (probe && !probe->part && !drive) wires.join(probe->p+1,probe->n+1);
     struct Node {
         vector<int> equal, storage;
         bool seen=false, driven=false;
@@ -67,12 +112,12 @@ bool equal_potentials(const Circuit& c, const Query* probe=nullptr,
             queue.push_back(i);
         }
     };
-    if (drive) {
+    if (drive && probe) {
         int a=wires.find(drive->pin[0]+1), b=wires.find(drive->pin[1]+1);
         if (a==b) return false;
         nodes[a].driven=nodes[b].driven=true;
-        visit(wires.find(probe->index+1));
-        visit(wires.find(probe->negative+1));
+        visit(wires.find(probe->p+1));
+        visit(wires.find(probe->n+1));
     } else visit(0);
     auto force=[&](const Node& n) {
         if (n.seen && !n.driven && n.left==1) visit(n.neighbor);
@@ -99,7 +144,7 @@ bool equal_potentials(const Circuit& c, const Query* probe=nullptr,
 // Then the input PSD is constant wherever the transfer is nonzero. If a
 // null would force all node voltages equal, that would leave the Norton
 // drive unbalanced, so even a large phase swing cannot hide a zero.
-bool single_loss(const Circuit& c,const Device& input,const Query& q) {
+bool single_loss(const Circuit& c,const Device& input,const Port& port) {
     const Device* resistor=nullptr;
     for (const auto& d:c.devices) if (d.kind==Kind::R) {
         if (resistor) return false;
@@ -109,60 +154,106 @@ bool single_loss(const Circuit& c,const Device& input,const Query& q) {
     int a=resistor->pin[0],b=resistor->pin[1];
     int p=input.pin[0],n=input.pin[1];
     if (input.kind==Kind::I) {
-        if (!((p==a && n==b) || (p==b && n==a))) return false;
+        // The resistor current itself includes the generator directly.
+        if (port.part==resistor || !((p==a && n==b) || (p==b && n==a))) return false;
     } else {
         // Eliminate the node between source and resistor.
         if ((p<0)==(n<0)) return false;
         int tap=std::max(p,n);
-        if ((a!=tap && b!=tap) || q.index==tap || q.negative==tap) return false;
+        if (a!=tap && b!=tap) return false;
         for (const auto& d:c.devices) {
             if (&d==&input || &d==resistor || d.kind==Kind::I) continue;
             if (d.pin[0]==tap || d.pin[1]==tap) return false;
         }
+        // At zero series current the remaining network would have to
+        // support a nonzero voltage with neither resistance nor drive.
+        if (port.part==&input || port.part==resistor)
+            return equal_potentials(c,nullptr,resistor);
+        if (port.p==tap || port.n==tap) return false;
     }
-    return equal_potentials(c,&q,resistor);
+    return equal_potentials(c,&port,resistor);
 }
 
-// Complex frequency in Hz. The circuit is reciprocal here. Solving the
-// adjoint with a unit current at the observation gives its impedance.
-struct Impedance {
+// At complex frequency in Hz, evaluate the driving-point impedance
+// (node voltage) or admittance (short-circuit current) at this port.
+struct Response {
     const Circuit& c;
     const System& system;
     const Query& q;
+    const Port& port;
     Stats& stats;
     Linear solve;
     Entries matrix;
 
-    Impedance(const Circuit& c,const System& s,const Query& q,Stats& stats)
-        : c(c), system(s), q(q), stats(stats) {}
+    Response(const Circuit& c,const System& s,const Query& q,const Port& port,Stats& stats)
+        : c(c), system(s), q(q), port(port), stats(stats) {}
 
     Complex operator()(long double sigma,long double freq) {
         ++stats.steps;
         matrix.clear();
         const double real=double(2*std::numbers::pi_v<long double>*sigma);
-        append_ac_matrix(system,double(2*std::numbers::pi_v<long double>*freq),matrix);
-        for (auto [i,j,value]:system.dq) {
+        const double omega=double(2*std::numbers::pi_v<long double>*freq);
+        append_ac_matrix(system,omega,matrix);
+        if (sigma) for (auto [i,j,value]:system.dq) {
             if (!std::isfinite(real*value) || (real*value==0 && value!=0))
                 throw Error("E_NOISE_RANGE","Real contour stamp outside floating-point range");
             matrix.push_back({2*i,2*j,real*value});
             matrix.push_back({2*i+1,2*j+1,real*value});
         }
         Vec x(2*c.size());
-        if (q.index>=0) x[2*q.index]=1;
-        if (q.negative>=0) x[2*q.negative]-=1;
+        Complex y{};
+        bool norton=port.part && (port.part->kind==Kind::R || port.part->kind==Kind::C);
+        if (norton) {
+            // A unit series source on a passive with no MNA branch
+            // unknown is equivalent to a parallel current source y.
+            const auto& d=*port.part;
+            y=d.kind==Kind::R ? Complex{1.L/d.value} :
+                               Complex(real,omega)*static_cast<long double>(d.value);
+            auto inject=[&](int node,Complex value) {
+                if (node<0) return;
+                x[2*node]+=double(value.real());
+                x[2*node+1]+=double(value.imag());
+            };
+            inject(port.p,y);
+            inject(port.n,-y);
+        } else if (port.part) {
+            x[2*port.part->branch]=1;
+        } else {
+            if (q.index>=0) x[2*q.index]=1;
+            if (q.negative>=0) x[2*q.negative]-=1;
+        }
         solve.solve(matrix,x,stats);
         auto read=[&](int i) {
             return i<0 ? Complex{} : Complex{x[2*i],x[2*i+1]};
         };
-        Complex z=read(q.index)-read(q.negative);
-        // The real input power equals resistive loss plus dissipation due
-        // to the real shift. Check actual drops, including tiny differences.
-        long double power=0;
+        Complex z=read(port.p)-read(port.n);
+        if (q.current) z=norton ? y*(1.L-z) : -read(port.part->branch);
+        // The driving-point admittance at unit voltage equals the sum
+        // of conjugate voltage times current over the network. Use this
+        // form to recover a small dissipative component without subtracting
+        // nearly equal currents. Cross-check against the terminal response.
+        long double loss=0, electric=0, magnetic=0, scale=0;
+        const double frequency=std::hypot(real,omega);
         for (const auto& d:c.devices) {
             if (d.kind==Kind::R || d.kind==Kind::C) {
-                auto u=read(d.pin[0])-read(d.pin[1]);
-                power+=std::norm(u)*(d.kind==Kind::R ? 1.L/d.value : real*d.value);
-            } else if (d.kind==Kind::L) power+=std::norm(read(d.branch))*real*d.value;
+                Complex a=read(d.pin[0]), b=read(d.pin[1]);
+                auto u=a-b;
+                if (port.part==&d) u-=1.L;
+                if (q.current) scale+=(std::abs(a)+std::abs(b)+(port.part==&d)) *
+                    (d.kind==Kind::R ? 1.L/d.value : frequency*d.value);
+                if (d.kind==Kind::R) loss+=std::norm(u)/d.value;
+                else electric+=std::norm(u)*d.value;
+            } else if (d.kind==Kind::L) magnetic+=std::norm(read(d.branch))*d.value;
+        }
+        long double power=loss+real*(electric+magnetic);
+        if (q.current) {
+            Complex work{power,omega*(electric-magnetic)};
+            // Current recovery can subtract large node terms in KCL,
+            // especially far below an RC corner. Bound that roundoff
+            // against the terms before summation.
+            if (!(std::abs(work-z)<=1e-8L*std::abs(work)+1e-14L*scale))
+                throw Error("E_RESIDUAL","Noise contour complex power balance failed for "+q.name);
+            return work;
         }
         if (!(std::abs(power-z.real()) <= 1e-8L*power + 1e-14L*std::abs(z)))
             throw Error("E_RESIDUAL","Noise contour power balance failed for "+q.name);
@@ -187,7 +278,7 @@ struct Integral {
 // coordinate puts every imaginary-axis resonance outside |Im u| < pi/2.
 // Halving the trapezoidal step reuses all even nodes. Use exp(-|u|)
 // to retain the approach to the endpoints without subtracting near equals.
-void band(Impedance& impedance,NoiseTrace& trace,const NoiseReport& data,long double input_scale) {
+void band(Response& response,NoiseTrace& trace,const NoiseReport& data,long double input_scale,bool direct) {
     long double lo=data.hz.front(),hi=data.hz.back(),radius=(hi-lo)/2;
     Integral out,in,prev_out,prev_in;
     // A fixed left cutoff would miss the low endpoint once the ratio
@@ -206,10 +297,16 @@ void band(Impedance& impedance,NoiseTrace& trace,const NoiseReport& data,long do
             long double a=std::exp(-h*std::abs(k)), r=2*a/(1+a*a);
             long double x=radius*r, y=k<0 ? lo+x*a : hi-x*a;
             long double t=(k<0?-1:1)*(1-a*a)/(1+a*a);
-            Complex weight=h*x*Complex(r,t);
-            auto z=impedance(x,y);
-            out.add(z,weight);
-            if (input_scale) in.add(input_scale/z,weight);
+            // A pure RC or RL admittance has only real poles. Stay on
+            // the imaginary axis and integrate its loss directly when
+            // recovering a small current dominated by susceptance.
+            Complex weight=h*x*Complex(r,direct ? 0 : t);
+            auto z=response(direct ? 0 : x,y);
+            out.add(direct ? z.real() : z,weight);
+            if (input_scale) {
+                auto inverse=input_scale/z;
+                in.add(direct ? inverse.real() : inverse,weight);
+            }
         }
         if (level>=2 && out.stable(prev_out) && (!input_scale || in.stable(prev_in))) break;
     }
@@ -259,37 +356,65 @@ long double collocated(const Circuit& c,const Device& input,const Query& q) {
 void noise_contour(const Circuit& c,const System& system,const Device& input,
                    const vector<Query>& probes,NoiseReport& data,Stats& stats) {
     if (system.dq.empty() || !equal_potentials(c)) return;
+    bool inductive=false,capacitive=false;
+    for (const auto& d:c.devices) {
+        inductive|=d.kind==Kind::L;
+        capacitive|=d.kind==Kind::C;
+    }
+    std::optional<NodeGroups> paths;
+    const NoiseTrace* drive_trace=nullptr;
     for (size_t k=0;k<probes.size();++k) {
         const auto& q=probes[k];
         auto& trace=data.traces[k];
-        if (q.current || q.index==q.negative || !trace.output_rms || *trace.output_rms==0)
-            continue;
-        long double input_scale=trace.input_rms ? collocated(c,input,q) : 0;
+        if (!trace.output_rms || *trace.output_rms==0) continue;
+        Port port(c,q);
+        if (q.current && input.kind==Kind::V) {
+            if (!paths) paths=current_paths(c);
+            auto group=[&](const Device* d) { return paths->find(d-c.devices.data()); };
+            if (group(port.part)==group(&input)) {
+                // Use the same driving-point admittance for a source
+                // current and any series probe. Reuse only full results.
+                if (drive_trace && drive_trace->output_rms && trace.input_rms && drive_trace->input_rms) {
+                    trace.output_rms=drive_trace->output_rms;
+                    trace.input_rms=drive_trace->input_rms;
+                    trace.output_integration=drive_trace->output_integration;
+                    trace.input_integration=drive_trace->input_integration;
+                    continue;
+                }
+                port.part=&input;
+                port.p=input.pin[0];
+                port.n=input.pin[1];
+                drive_trace=&trace;
+            }
+        }
+        long double input_scale=0;
+        if (trace.input_rms)
+            input_scale=q.current ? port.part==&input : collocated(c,input,q);
         // All storage directly across the port contributes pure susceptance
         // on the imaginary axis. The input-referred power is constant. Avoid
         // cancelling large reactive terms on the contour to recover it.
-        bool shunt=input_scale && std::all_of(c.devices.begin(),c.devices.end(),[&](const Device& d) {
+        bool shunt=!q.current && input_scale && std::all_of(c.devices.begin(),c.devices.end(),[&](const Device& d) {
             if (d.kind!=Kind::C && d.kind!=Kind::L) return true;
             auto [p,n,a,b]=d.pin;
             return (p==q.index && n==q.negative) || (n==q.index && p==q.negative);
         });
-        if (trace.input_rms && (shunt || single_loss(c,input,q))) {
+        if (trace.input_rms && (shunt || single_loss(c,input,port))) {
             double ref=*trace.points.front().input_psd;
             for (const auto& point:trace.points)
                 if (std::abs(*point.input_psd-ref)>1e-7*ref)
                     throw Error("E_RESIDUAL","Inconsistent input-referred noise at "+q.name);
             trace.input_integration="constant_port_loss";
             input_scale=0;
-        } else if (input_scale && !equal_potentials(c,&q)) {
-            // A lossless parallel path can give 1/Z an imaginary pole
-            // even when the open port is damped. Its residue is not noise.
-            // This is also a possible signal zero between samples.
+        } else if (input_scale && !equal_potentials(c,&port)) {
+            // The reciprocal can have an imaginary pole even when
+            // the original port is damped. Its residue would invent
+            // noise. Such a pole is also a possible signal zero.
             trace.input_rms.reset();
             trace.input_integration="possible_gain_null";
             input_scale=0;
         }
-        Impedance z(c,system,q,stats);
-        band(z,trace,data,input_scale);
+        Response z(c,system,q,port,stats);
+        band(z,trace,data,input_scale,q.current && !(inductive && capacitive));
     }
 }
 } // namespace mirch

@@ -19,14 +19,18 @@ def expected(r, l, c, temp, lo, hi):
     a = r*math.sqrt(c/l)/2
     b = math.sqrt(1 - a*a)
 
-    def primitive(f):
+    def primitive(f, sign):
         x = f/f0
         log = math.log(((x+b)**2+a*a)/((x-b)**2+a*a))/(8*b)
         angle = (math.atan((x-b)/a)+math.atan((x+b)/a))/(4*a)
-        return f0*(log+angle)
+        return f0*(sign*log+angle)
 
     white = 4*1.380649e-23*(temp+273.15)*r
-    return math.sqrt(white*(primitive(hi)-primitive(lo))), math.sqrt(white*(hi-lo))
+    # Loop current adds the factor (2 pi f C)². Multiplying the
+    # integrand by x² flips the sign on the logarithmic term.
+    voltage = math.sqrt(white*(primitive(hi, 1)-primitive(lo, 1)))
+    current = math.sqrt(white*c/l*(primitive(hi, -1)-primitive(lo, -1)))
+    return voltage, math.sqrt(white*(hi-lo)), current
 
 
 def test(args, params):
@@ -34,7 +38,7 @@ def test(args, params):
     r = 50/q
     l, c = 50/(math.tau*f), 1/(50*math.tau*f)
     lo, hi = f*.0123, f*123
-    actual, referred = expected(r, l, c, temp, lo, hi)
+    actual, referred, current = expected(r, l, c, temp, lo, hi)
     body = [f"* Series Q={q} f0={f}", f".temp {temp}"]
     if source == "Vin":
         body += ["Vin in 0 0 ac 1", f"Rsource in a {r}"]
@@ -48,6 +52,14 @@ def test(args, params):
         body += [f"L1 a b {l}", f"C1 b 0 {c}"]
         probe = "v(b)"
     deck = "\n".join(body)+"\n"
+    sense = ["L1", "C1"]
+    if source == "Vin":
+        sense += ["Rsource", "Vin"]
+    if reverse:
+        sense.append("Vmeter")
+    measures = f".ac freq={f}\n.measure y {probe} mag\n"
+    if args.currents:
+        measures += "".join(f".measure i{part} i({part}) mag\n" for part in sense)
     trial = dict(case=case, f0=f, q=q, temp=temp, source=source, reverse=reverse,
                  points=points, wanted=actual, referred=referred)
     for name, exe in (("baseline", args.baseline), ("mirch", args.mirch)):
@@ -56,12 +68,17 @@ def test(args, params):
         start = time.monotonic()
         p = subprocess.run([exe, "noise", "--input", source, "--band", str(lo),
                             str(hi), str(points), "-"], text=True, timeout=20, capture_output=True,
-                           input=deck+f".ac freq={f}\n.measure y {probe} mag\n")
+                           input=deck+measures)
         row = json.loads(p.stdout)
         trace = row.get("results", {}).get("y", {})
         trial[name] = dict(status=row["status"], error=row.get("error"),
                            out=trace.get("output_rms"), inp=trace.get("input_rms"),
                            method=trace.get("output_integration"), wall=time.monotonic()-start)
+        if args.currents and row.get("status") == "ok":
+            currents = [row["results"]["i"+part] for part in sense]
+            trial[name]["max_current_error"] = max(
+                max(abs(t["output_rms"]/current-1), abs(t["input_rms"]/referred-1))
+                for t in currents)
     if args.ngspice:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"sense.cir"
@@ -100,6 +117,7 @@ if __name__ == "__main__":
     parser.add_argument("--mirch", type=Path, default=Path("out/mirch"))
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--ngspice", type=lambda f: Path(f).resolve())
+    parser.add_argument("--currents", action="store_true", help="Also test loop current probes")
     parser.add_argument("--jobs", type=int, default=1)
     args = parser.parse_args()
     cases = itertools.product((1e3, 1e6, 2.4e9), (1, 10, 100, 1000),
@@ -110,6 +128,7 @@ if __name__ == "__main__":
             print(json.dumps(row), flush=True)
             d = row["mirch"]
             if (d["status"] != "ok" or d["method"] != "passive_contour"
+                    or d.get("max_current_error", 0)>1e-8
                     or not math.isclose(d["out"], row["wanted"], rel_tol=1e-8)
                     or not math.isclose(d["inp"], row["referred"], rel_tol=1e-9)):
                 failures.append(row["case"])

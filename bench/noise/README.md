@@ -381,10 +381,23 @@ also give constant referred noise far from the port. Check that both
 signal and noise enter through that same resistance, then use the
 current law again to rule out a transfer zero at the probe.
 
+A current observation uses the dual relation `4 k T Re Y`. Insert a
+unit voltage in series with the observed branch. For a resistor or
+capacitor, its Norton equivalent supplies the test current. Compute
+the admittance by adding up complex power in the network, including
+the drop across the observed part after subtracting the test voltage.
+This includes the resistor's own generator. Check against the current
+at the test port. A series ammeter carries the same noise as the
+voltage drive, so both can reuse one integral. Stop reusing it at a
+current split. For RC or RL currents, all poles are real and the
+contour can follow the imaginary axis directly. Integrating dissipated
+power there avoids cancellation when the current is almost reactive.
+
 Check `output_integration` and `input_integration` separately.
 `passive_contour` uses numerical convergence tests. `trapezoidal_psd_hz`
-is a sampled estimate. Active, muted, injected and current-output cases
-use this latter rule. Refine the grid and vary its alignment. A successful
+is a sampled estimate. Active, muted and injected cases use the latter
+rule. Even a passive circuit can require sampled input integration
+when the gain to the probe is a general transfer function. Refine the grid and vary its alignment. A successful
 sampled run alone cannot exclude an unseen peak. `--sampled` explicitly
 selects trapezoids and bypasses the intersample gain screen.
 
@@ -422,6 +435,28 @@ The 64,944 ngspice 47 spectral samples agreed within 2 × 10⁻⁷ relative,
 yet 252 of its integrated output values missed by over 10%. The choice
 of deliberately sparse grids matters. These totals do not compare
 well-resolved adaptive or dense integrations.
+
+### Current probes at very different scales
+
+```sh
+python3 bench/noise/series.py --currents --jobs 4 > out/series-i.jsonl
+python3 bench/noise/current_range.py --jobs 4 > out/current-range.jsonl
+```
+
+The first command adds loop probes to the 432 trials. The finite-band
+integral now includes the factor (2πfC)². Full-band loop current
+variance tends to kT/L. Worst relative RMS error in the same build
+was below 10⁻¹². The [second campaign](current_range.py) checks 1,536
+series RC and RL networks. It observes the current at the source, an
+ammeter, the resistor and the reactive element. Each has the same RMS.
+For an RC high pass far below cutoff, even the closed form needs care.
+Expand `x − atan(x)` near zero to keep its cubic term.
+
+All four output currents agreed with the closed forms within 10⁻¹²
+relative in every case. Revision `0d0c0a0` missed by as much as 39%.
+The number of partial results fell from 189 to 88. In those 88 some
+sampled gains remain unresolved. Check `input_status` before using the
+input-referred spectrum, even when output noise is available.
 
 ## Reproduce the comparison
 
