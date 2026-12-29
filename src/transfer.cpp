@@ -1,6 +1,7 @@
 #include "ac_null.hpp"
 #include "stamp.hpp"
 #include "switches.hpp"
+#include "wide_float.hpp"
 
 #include <algorithm>
 #include <array>
@@ -90,6 +91,58 @@ double passive_gain(const Circuit& c, const Device& source, const Query& output,
     return ratio == base ? gain : ratio*scale;
 }
 
+// The load of a balanced bridge can contain many resistors. Even after
+// refinement, a one-bit voltage difference inside this idle mesh can
+// fail its local current balance. A common voltage satisfies every row
+// if all nonempty external rows are proportional. Test the *resistances*
+// exactly before proposing that voltage to the ordinary KCL check.
+bool balance(const Circuit& c, int a, int b, int bad, Vec& x, Vec& tail) {
+    if (bad < 0 || bad >= c.nodes || !c.cascades.empty()) return false;
+    // Voltage proximity only selects candidates. It cannot prove balance.
+    vector<bool> inside(c.nodes);
+    for (int i=0; i<c.nodes; ++i)
+        inside[i] = i != a && i != b &&
+                    std::abs(x[i]-x[bad]) <= 16*std::numeric_limits<double>::epsilon()*std::abs(x[bad]);
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::V || d.kind == Kind::L) {
+            if (d.pin[0] >= 0) inside[d.pin[0]] = false;
+            if (d.pin[1] >= 0) inside[d.pin[1]] = false;
+        } else if (d.kind != Kind::R && d.kind != Kind::I && d.kind != Kind::C) return false;
+    }
+    if (!inside[bad]) return false;
+    vector<vector<std::pair<int,double>>> contacts(c.nodes);
+    auto member = [&](int i) { return i >= 0 && inside[i]; };
+    for (const auto& d : c.devices) if (d.kind == Kind::R) {
+        int i = d.pin[0], j = d.pin[1];
+        if (member(i) == member(j)) continue;
+        if (member(j)) std::swap(i,j);
+        contacts[i].emplace_back(j,d.value);
+    }
+    int anchor = -1, boundaries = 0;
+    for (int i=0; i<c.nodes; ++i) if (!contacts[i].empty()) {
+        ++boundaries;
+        auto& row = contacts[i];
+        if (row.size() < 2) return false;
+        std::sort(row.begin(),row.end());
+        if (anchor < 0) { anchor = i; continue; }
+        const auto& ref = contacts[anchor];
+        if (ref.size() != row.size()) return false;
+        for (size_t k=0; k<row.size(); ++k) {
+            if (row[k].first != ref[k].first) return false;
+            detail::Expansion diff;
+            if (!diff.product(row[k].second,ref[0].second) ||
+                !diff.product(-ref[k].second,row[0].second) || diff.value() != 0)
+                return false;
+        }
+    }
+    if (boundaries < 2) return false;
+    for (int i=0; i<c.nodes; ++i) if (inside[i]) {
+        x[i] = x[anchor];
+        if (!tail.empty()) tail[i] = tail[anchor];
+    }
+    return true;
+}
+
 Results at_bias(const Circuit& c, const Vec& x, const DCNodes& wide, Stats& stats) {
     const auto& source = c.devices.at(c.opt.tf_source);
     const auto& output = c.queries.at(0);
@@ -115,7 +168,12 @@ Results at_bias(const Circuit& c, const Vec& x, const DCNodes& wide, Stats& stat
     retain_ac_reciprocals(c,jac);
     Linear factor;
     AcDrives drives(c,jac.df,factor,true);
-    auto tail = drives.solve(rhs,stats);
+    auto solve = [&](int a, int b) {
+        return drives.solve(rhs,stats,false,[&](int bad, Vec& hi, Vec& low) {
+            return balance(c,a,b,bad,hi,low);
+        });
+    };
+    auto tail = solve(p,n);
     auto drop = [&](int a, int b = -1) {
         return (get(rhs,a)-get(rhs,b)) + (tail.empty() ? 0 : get(tail,a)-get(tail,b));
     };
@@ -128,7 +186,7 @@ Results at_bias(const Circuit& c, const Vec& x, const DCNodes& wide, Stats& stat
     rhs.assign(c.size(),0);
     if (output.index >= 0) rhs[output.index] += 1;
     if (output.negative >= 0) rhs[output.negative] -= 1;
-    tail = drives.solve(rhs,stats);
+    tail = solve(output.index,output.negative);
     double response = drop(output.index,output.negative);
     Result rout = output.current ? resistance(response,true) : quantity("Ohm",response);
     if (std::isfinite(gain)) gain = passive_gain(c,source,output,gain,rin,rout);

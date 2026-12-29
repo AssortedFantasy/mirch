@@ -143,6 +143,38 @@ Cdiff a b .1n
                 assert math.isclose(actual, float(expected), rel_tol=2e-13), (text, actual, expected)
 
 
+def loaded_bridge():
+    # Seed 4129673, span 8, draw 354. Both dividers sit at 1024/1025.
+    # The intervening sense network has nonzero driving resistance yet
+    # must draw no current at balance. Keep genuine detuning observable.
+    deck = """Vin 1 0 0
+R0 1 0 64
+R1 2 0 64
+R2 1 2 0.0625
+R3 2 3 4
+R4 3 4 0.00390625
+R5 5 0 32
+R6 4 5 0.00390625
+R7 4 5 128
+R8 5 3 64
+R9 1 5 0.03125
+R10 4 5 32
+.tf v(3,5) Vin
+"""
+    def parallel(*r):
+        return 1 / sum(1/x for x in r)
+
+    wire = 1/256 + parallel(1/256, 128, 32)
+    rin = parallel(64, 64 + 1/16, 32 + 1/32)
+    rout = parallel(64, wire, 4 + parallel(64, 1/16) + parallel(32, 1/32))
+    check(run(deck), 0, rin, rout)
+    for r in (1/16 - 1/65536, 1/16 + 1/65536):
+        gain = run(deck, f"R2.r={r}")["results"]["gain"]["value"]
+        delta = 64/(64 + Fraction(r)) - Fraction(1024, 1025)
+        path = 4 + parallel(wire, 64) + parallel(64, r) + parallel(32, 1/32)
+        assert math.isclose(gain, float(delta)*parallel(wire, 64)/path, rel_tol=1e-9), gain
+
+
 def terminations():
     # At DC the two ends of a lossless line have equal differential
     # voltages even when their return potentials differ.
@@ -234,6 +266,7 @@ if __name__ == "__main__":
     ports()
     idle_ports()
     bridge_nulls()
+    loaded_bridge()
     terminations()
     active()
     edits()
