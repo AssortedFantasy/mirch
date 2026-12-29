@@ -64,6 +64,28 @@ python3 bench/pdk/multiplier.py tran --width 8 --power-up --controls trial \
 ```
 
 
+## A large cold start
+
+Above eight bits, specify both operands for one DC case. A 16-bit
+census would need over four billion processes. Use up to 32 bits to
+exercise the [cold initializer](../../tests/dc/channel-seed.md). There
+are 1,024 ANDs, 992 full adders and 1,984 inverters at that width,
+for 33,920 transistors. The transient driver retains its smaller
+widths and 800 ps measurement window.
+
+```sh
+MIRCH_THREADS=1 python3 bench/pdk/multiplier.py dc --width 32 \
+    --a 1431655765 --b 4294967295 --report "$run/wide.jsonl"
+```
+
+The integer answer is `0x55555554aaaaaaab`. At `92a4a83` the generated
+152,770-unknown system took 16 Newton iterations. All 64 pin voltages
+were within 0.2 µV of their predicted rails. One x86-64 run took 6.89 s
+of wall time and used 217 MiB peak child RSS. Two other DC words,
+305419896 × 2596069104 and 0 × 0, took 20 and 19 iterations. These
+three starts leave almost the entire input space untested and make
+no claim about switching delay.
+
 ## Supply lead
 
 `--bondwire` feeds every cell through one series 0.1 Ω resistor and

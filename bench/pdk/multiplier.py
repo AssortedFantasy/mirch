@@ -235,7 +235,8 @@ def arguments():
     p.add_argument('analysis', choices=['dc', 'tran'])
     p.add_argument('--mirch', type=Path, default=os.getenv('MIRCH', 'out/mirch'))
     p.add_argument('--asap7', type=Path, default=os.getenv('ASAP7', 'out/process/fins'))
-    p.add_argument('--width', type=int, choices=(2, 3, 4, 8), default=4)
+    p.add_argument('--width', type=int, default=4, metavar='BITS',
+                   help='2–8, or up to 32 for a single DC word with --a and --b')
     p.add_argument('--a', type=int, help='one DC operand or starting A for a transient')
     p.add_argument('--b', type=int, help='one DC operand or constant B for a transient')
     p.add_argument('--after', type=int, help='final A for a transient')
@@ -257,6 +258,12 @@ def arguments():
     args.mirch = args.mirch.absolute()
     if args.jobs < 1 or args.timeout <= 0 or not math.isfinite(args.timeout):
         p.error('jobs and timeout must be positive')
+    if not 2 <= args.width <= 32:
+        p.error('width must be between 2 and 32 bits')
+    # A 16-bit census would launch over four billion child processes.
+    # The fixed 800 ps settling window is only exercised on smaller designs.
+    if args.width > 8 and (args.analysis != 'dc' or args.a is None or args.b is None):
+        p.error('widths above 8 require dc with both --a and --b')
     if any(x is not None and x not in range(2**args.width) for x in (args.a, args.b, args.after)):
         p.error('operands must fit width')
     if args.analysis == 'dc':
