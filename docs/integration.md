@@ -5,6 +5,7 @@ and a stream of edits. The tests below ask where the apparent agreement
 between two runs could still mislead a designer. They describe particular
 revisions and inputs. Recheck the relevant rows after changing a model,
 cache, solver or measurement.
+For CPU and toolchain changes, [compare the same design on several platforms](platforms.md).
 
 ## From an existing circuit to a working comparison
 

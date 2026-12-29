@@ -35,7 +35,7 @@ independent k only after the complex sum. The driver checks both the power
 and signed amplitudes, varies K from 0 to 3, and repeats a case with 128
 series resistors to exercise the matrix-free solve.
 
-On the driven-noise implementation at `4e43c13`, all ten powers were
+On the driven-noise implementation at `327b0bf`, all ten powers were
 within 1 ppm of the finite sum. In the 1 GHz case, a band only 1 Hz
 from DC gets a factor of 10⁹ in amplitude relative to the carrier. The
 initial 1,388-step orbit without the refinement check overpredicted
