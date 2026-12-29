@@ -247,10 +247,8 @@ struct NodalLinear::Transform {
         };
         // A small shunt between opposing conductances can disappear
         // even if every individual addition uses 113-bit precision.
-        detail::ProductSum value{stamp(sum.first)};
-        for (size_t p=sum.first+1; p<sum.end; ++p) value.add(stamp(p));
-        double hi = value.value();
-        return {hi,detail::add_tail(value.hi,value.lo,hi)};
+        if (sum.first+1 == sum.end) return {stamp(sum.first)};
+        return detail::stamp_sum(sum.first,sum.end,stamp);
     }
 
     bool update(const System& s, double alpha, size_t n) {

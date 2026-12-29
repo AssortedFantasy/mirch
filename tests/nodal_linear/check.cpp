@@ -129,6 +129,30 @@ void late_singularity(int n) {
     }
 }
 
+void compiled_shunt() {
+    Circuit c;
+    c.nodes = 1;
+    c.names = {"probe"};
+    for (double g : {0x1p90,1.,0x1p-90,-1.,-0x1p90,0x1p-91}) {
+        auto& d = c.devices.emplace_back();
+        d.kind = Kind::G;
+        d.value = g;
+        d.pin = {0,-1,0,-1};
+    }
+    CompiledPlan plan(c);
+    Linear linear;
+    Stats stats;
+    System s;
+    constexpr double conductance = 3*0x1p-91;
+    for (double volts : {1.,-2.}) {
+        plan.evaluate_direct({0},0,0,s);
+        assert(s.csc->df_val.at(0) == conductance);
+        Vec rhs{volts*conductance};
+        linear.solve(s,0,rhs,stats);
+        close(rhs[0],volts);
+    }
+}
+
 void cancelling_stamps(int n) {
     // The contact difference is 0 V. Two opposing controlled
     // conductances leave just the middle shunt at node 1.
@@ -198,6 +222,7 @@ void invalidation(int n) {
 } // namespace
 
 int main() {
+    compiled_shunt();
     for (int n : {2,24}) {
         diode(n,false);
         diode(n,true);

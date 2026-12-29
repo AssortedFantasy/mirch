@@ -86,7 +86,7 @@ ScaledRow scaled_row(int i, double rhs, Terms terms) {
 // After cancellation of directly prescribed drives, a third signal
 // can be smaller than the rounding error of the two-word dot. Keep
 // all nonzero tails as a floating-point expansion on this rare path.
-class DriveSum {
+class Expansion {
     std::vector<double> parts;
 
 public:
@@ -111,11 +111,42 @@ public:
         return true;
     }
 
-    double value() const {
-        double sum = 0;
-        for (double p : parts) sum += p;
+    ProductSum words() const {
+        ProductSum sum{0};
+        for (double p : parts) sum.add(p);
         return sum;
     }
+
+    double value() const { return words().value(); }
 };
+
+// A second, smaller pair of opposing stamps can cancel inside the
+// compensation word itself. Its rounding error scales with the sum of
+// absolute tails. Revisit only entries where that error could exceed
+// 1e-12 of the coefficient. A later residual check cannot recover a
+// shunt that was already missing from the assembled matrix.
+template<class Index, class Value>
+ProductSum stamp_sum(Index first, Index end, Value value) {
+    double high = value(first), low = 0, tails = 0;
+    for (Index t=first+1; t<end; ++t) {
+        double y = value(t);
+        double sum = high+y;
+        double tail = add_tail(high,y,sum);
+        tails += std::abs(tail);
+        low += tail;
+        high = sum;
+    }
+    double x = high+low;
+    constexpr double guard = std::numeric_limits<double>::epsilon()*1e12;
+    if (tails && std::abs(x) <= tails*(guard*(end-first))) {
+        Expansion exact;
+        for (Index t=first; t<end; ++t) exact.add(value(t));
+        auto pair = exact.words();
+        high = pair.hi;
+        low = pair.lo;
+        x = high+low;
+    }
+    return {x,add_tail(high,low,x)};
+}
 
 } // namespace mirch::detail

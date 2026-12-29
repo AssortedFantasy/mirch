@@ -270,21 +270,9 @@ struct Matrix {
         };
         auto coefficient = [&](size_t i) {
             int p = begin[i], stop = begin[i+1];
-            double x = value(stamps[p++]);
-            if (stop-p == 1) x += value(stamps[p]);
-            else if (p < stop) {
-                // Three or more stamps on one entry can lose a small shunt
-                // completely when two much larger contributions cancel.
-                double low = 0;
-                for (; p < stop; ++p) {
-                    double y = value(stamps[p]);
-                    double sum = x + y;
-                    low += std::abs(x) >= std::abs(y) ? (x-sum)+y : (y-sum)+x;
-                    x = sum;
-                }
-                x += low;
-            }
-            return x;
+            if (stop-p == 1) return value(stamps[p]);
+            if (stop-p == 2) return value(stamps[p]) + value(stamps[p+1]);
+            return detail::stamp_sum(p,stop,[&](int t){ return value(stamps[t]); }).hi;
         };
         if (layout && reuse) {
             bool batch = pairs.size() > 2*size_t(n);
@@ -1631,7 +1619,7 @@ struct GuardedSolver {
                 cancellation = true;
                 // Even an 80-bit product can lose the whole differential.
                 // Only retry when binary64 can also hold the product tails.
-                detail::DriveSum exact;
+                detail::Expansion exact;
                 exact.add(rhs[i]);
                 bool in_range = true;
                 for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
@@ -1747,8 +1735,10 @@ struct GuardedSolver {
                         for (int i = 0; i < a.n; ++i) {
                             // Bound the exponent before conversion. This also
                             // keeps 53-bit long double builds off ilogbl.
-                            double d = double(std::clamp(denominator[i],0x1p-500L,0x1p500L));
-                            weights[i] = std::scalbn(1.,-std::ilogb(d));
+                            long double d = std::clamp(denominator[i],0x1p-500L,0x1p500L);
+                            int e = std::ilogb(double(d));
+                            if (d < std::scalbn(1.,e)) --e; // cast rounded up to a power of two
+                            weights[i] = std::scalbn(1.,-e);
                         }
                         ++s.factors;
                         try {

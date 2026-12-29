@@ -348,6 +348,23 @@ void contact_current() {
     }
 }
 
+void scaled_gate() {
+    // R = |(1+t) - 1| / (|1+t| + 1) is independent of the common
+    // scale. Both raw products can round to zero or both can overflow.
+    for (double unit : {0x1p-600,1.,0x1p600}) {
+        for (double t : {1.9999e-10,2.0001e-10}) {
+            auto row = detail::scaled_row(0,0,[&](auto add) {
+                add(-unit,unit);
+                add(unit,unit);
+                add(t*unit,unit);
+            });
+            double eta = std::abs(row.residual)/row.denominator;
+            check(std::abs(eta - t/(2+t)) < 1e-25, "scaled row lost a product");
+            check((eta <= 1e-10) == (t < 2e-10), "scale changed the acceptance decision");
+        }
+    }
+}
+
 void prescribed_products(int n) {
     // (1+e)(1-e) = 1-e², even though multiplying in 80 bits gives 1.
     // This tiny remainder drives an otherwise isolated unit shunt.
@@ -481,6 +498,20 @@ void cancellation(int n) {
         solve(solver, stats, a, b, {1});
     } while (std::next_permutation(stamps.begin(), stamps.end()));
     check(stats.factors == 1, "equivalent coefficient order changed the matrix");
+
+    // The two intermediate 1 S terms cancel inside the first error
+    // word. Losing the 2^-90 shunt leaves 2^-91 S, a nonsingular
+    // system giving exactly 3 V with zero reported backward error.
+    stamps = {-0x1p90,-1,0x1p-91,0x1p-90,1,0x1p90};
+    b[0] = 3*0x1p-91;
+    auto before = stats.factors;
+    do {
+        Entries a;
+        for (double value : stamps) a.push_back({0,0,value});
+        pad(a,1,n);
+        solve(solver,stats,a,b,{1});
+    } while (std::next_permutation(stamps.begin(),stamps.end()));
+    check(stats.factors == before+1, "nested cancellation depended on stamp order");
 }
 
 void manufactured(int n) {
@@ -885,6 +916,7 @@ int main() try {
     }
     for (int n : {4, 80, 300}) derivative_plan(n);
     paired_stamps(80,true);
+    scaled_gate();
     tied_contacts();
     broad_factors();
     quiet_block();

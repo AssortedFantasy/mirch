@@ -1,5 +1,6 @@
 #include "junction_diode.hpp"
 #include "compiled_plan.hpp"
+#include "wide_float.hpp"
 #include "stamp.hpp"
 #include "vswitch.hpp"
 #include "dc.hpp"
@@ -241,37 +242,37 @@ std::shared_ptr<CscPattern> build_csc_pattern(
         }
     }
 
-    // Neumaier-compensated pre-summation of fixed bases.
-    pat->fixed_f.assign(nnz, 0.0);
-    pat->fixed_q.assign(nnz, 0.0);
-    pat->fixed_f_abs.assign(nnz, 0.0);
-    pat->fixed_q_abs.assign(nnz, 0.0);
-    std::vector<double> comp_f(nnz, 0.0), comp_q(nnz, 0.0);
+    // Fixed terms scatter in device order. Opposite contributions
+    // can cancel both the main coefficient and its compensation.
+    // Preserve any bits lost from the second addition until the
+    // complete slot is known, without an expansion per matrix entry.
     std::vector<uint32_t> mult_f(nnz, 0), mult_q(nnz, 0);
-    std::vector<uint8_t> has_fixed_q(nnz, 0);
-    auto neumaier = [](double& sum, double& low, double y) {
-        double next = sum + y;
-        low += std::abs(sum) >= std::abs(y) ? (sum - next) + y : (y - next) + sum;
-        sum = next;
+    auto gather = [&](const auto& entries, Vec& base, Vec& norm, auto& count) {
+        base.assign(nnz,0);
+        norm.assign(nnz,0);
+        Vec low(nnz);
+        std::unordered_map<int,detail::Expansion> lost;
+        for (const auto& e : entries) {
+            int t = pat->find_slot(e.row,e.col);
+            double sum = base[t]+e.value;
+            double tail = detail::add_tail(base[t],e.value,sum);
+            double next = low[t]+tail;
+            if (double extra = detail::add_tail(low[t],tail,next)) lost[t].add(extra);
+            base[t] = sum;
+            low[t] = next;
+            norm[t] += std::abs(e.value);
+            ++count[t];
+        }
+        for (auto& [t,extra] : lost) {
+            extra.add(low[t]);
+            extra.add(base[t]);
+            base[t] = extra.value();
+            low[t] = 0;
+        }
+        for (size_t t=0; t<nnz; ++t) base[t] += low[t];
     };
-
-    for (const auto& e : fixed_f) {
-        int s = pat->find_slot(e.row, e.col);
-        neumaier(pat->fixed_f[s], comp_f[s], e.value);
-        pat->fixed_f_abs[s] += std::abs(e.value);
-        ++mult_f[s];
-    }
-    for (const auto& e : fixed_q) {
-        int s = pat->find_slot(e.row, e.col);
-        neumaier(pat->fixed_q[s], comp_q[s], e.value);
-        pat->fixed_q_abs[s] += std::abs(e.value);
-        ++mult_q[s];
-        has_fixed_q[s] = 1;
-    }
-    for (size_t t = 0; t < nnz; ++t) {
-        pat->fixed_f[t] += comp_f[t];
-        pat->fixed_q[t] += comp_q[t];
-    }
+    gather(fixed_f,pat->fixed_f,pat->fixed_f_abs,mult_f);
+    gather(fixed_q,pat->fixed_q,pat->fixed_q_abs,mult_q);
 
     std::vector<uint8_t> is_dyn_f(nnz, 0), is_dyn_q(nnz, 0);
     for (auto [r, c] : dyn_f_coords) {
@@ -296,7 +297,7 @@ std::shared_ptr<CscPattern> build_csc_pattern(
                     pat->slot_high_mult[t] = 1;
                     pat->has_high_mult = true;
                 }
-            } else if (has_fixed_q[t]) {
+            } else if (mult_q[t]) {
                 pat->scaled.push_back({t, j});
             }
         }
