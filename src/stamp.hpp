@@ -23,6 +23,7 @@ void load_osdi(const string& path);
 void set_default_cmg(std::function<void()> load);
 void validate_osdi(const Model&, Kind kind = Kind::NMOS);
 void prepare_osdi(Circuit&);
+bool osdi_local(const Device&, int);
 void stamp_descriptor(const Device&, const Vec&, DeviceOutput&, Vec*, double time, Analysis);
 vector<string> osdi_terminals(const Device&);
 bool osdi_real_parameter(const Device&, const string&);

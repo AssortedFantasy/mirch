@@ -663,6 +663,11 @@ void osdi_contact_charges(const Device& d, vector<std::pair<int,int>>& contacts)
     }
 }
 
+bool osdi_local(const Device& d, int index) {
+    const auto& name = d.osdi->private_names[index];
+    return name == "ddrop" || name == "sdrop" || name == "n" || name == "NOI";
+}
+
 void prepare_osdi(Circuit& circuit) {
     // Instance and model storage is mutable scratch. Share an exact cache
     // within each lane, never across simultaneous calls into the module.
@@ -709,7 +714,6 @@ void prepare_osdi(Circuit& circuit) {
 
 static void osdi_bias(const Device& d, const Vec& x, const DCNodes* wide,
                       std::array<int,node_count+1>& pin, Voltages& v) {
-    auto& m = *d.osdi;
     pin[0] = -1;
     for (unsigned j = 0; j < terminals; ++j) pin[j+1] = d.pin[j];
     for (int j = 0; j < d.osdi_count; ++j) pin[terminals+j+1] = d.osdi_start+j;
@@ -720,11 +724,7 @@ static void osdi_bias(const Device& d, const Vec& x, const DCNodes* wide,
         // CMG 107 contact drops and the CMG 111 and PSP noise
         // auxiliaries are local quantities independent of common mode.
         for (unsigned j = 1; j <= n; ++j) {
-            bool local = false;
-            if (j > terminals) {
-                const auto& name = m.private_names[j-terminals-1];
-                local = name == "ddrop" || name == "sdrop" || name == "n" || name == "NOI";
-            }
+            bool local = j > terminals && osdi_local(d,j-terminals-1);
             v[j] = local ? get(x,pin[j]) : wide->drop(pin[j],d.pin[2]);
         }
     } else for (unsigned j = 1; j <= n; ++j) v[j] = get(x,pin[j]);

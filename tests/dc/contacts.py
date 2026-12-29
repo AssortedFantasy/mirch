@@ -7,12 +7,14 @@ from pathlib import Path
 import subprocess
 
 
-def run(command, deck):
+def run(command, deck, *, max_newton=None):
     proc = subprocess.run([*command, "--generic", "-"], input=deck, capture_output=True,
                           text=True, timeout=10)
     data = json.loads(proc.stdout)
     if proc.returncode or data["status"] != "ok":
         raise AssertionError(f"{deck}\n{data}")
+    if max_newton is not None and data["stats"]["newton"] > max_newton:
+        raise AssertionError(f"Expensive bias for {deck}\n{data['stats']}")
     return {key: result["value"] for key, result in data["results"].items()}
 
 
@@ -90,6 +92,30 @@ def board(command, fixture, source, wire, drop, resistance, extra):
     return data
 
 
+def translated(command, cards, geometry):
+    # Two switches on isolated rails, coupled by a capacitor. A change
+    # in the common reference cannot alter the DC selection or send
+    # current into either reference. Reverse one reference orientation.
+    def deck(volts):
+        lines = [cards, f"Vp p 0 {volts}", f"Vm 0 m {volts}", "C1 yp ym 2f"]
+        for k in ("p", "m"):
+            lines.extend([f"Vh{k} h{k} {k} .7", f"Va{k} a{k} {k} .07", f"Vb{k} b{k} {k} .63",
+                          f"Mp0{k} y{k} {k} a{k} h{k} mp {geometry}",
+                          f"Mn0{k} y{k} h{k} a{k} {k} mn {geometry}",
+                          f"Mp1{k} y{k} h{k} b{k} h{k} mp {geometry}",
+                          f"Mn1{k} y{k} {k} b{k} {k} mn {geometry}",
+                          f".measure y{k} v(y{k},{k})", f".measure r{k} i(V{k})"])
+        return "\n".join([*lines, ".op", ""])
+
+    origin = run(command, deck(0))
+    shifted = run(command, deck(48), max_newton=32)
+    for k in ("p", "m"):
+        value = shifted["y"+k]
+        assert abs(value - .07) < .001, shifted
+        assert abs(value - origin["y"+k]) < 1e-9, shifted
+        assert abs(shifted["r"+k]) < 1e-15, shifted
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
@@ -98,10 +124,14 @@ def main():
     check([args.binary], """M1 a g 0 0 mn w=1u l=180n
 .model mn nmos (level=54 vth0=0.45 u0=0.05)
 """)
+    translated([args.binary], """.model mn nmos level=54 vth0=.3 u0=.05
+.model mp pmos level=54 vth0=-.3 u0=.02""", "w=1u l=180n")
     package = board([args.binary], "04_package_pdn_prbs/repro_series_rail.cir",
                     "Vvrm", "Rpkg_vdd", "vdd_src,vdd_die", 0.1, "i(Rpkg_vss)")
     assert math.isclose(package["check"], package["feed"], rel_tol=1e-8), package
     if args.osdi:
+        translated([args.binary, "--osdi", args.osdi], """.model mn nmos level=111 rdsmod=2
+.model mp pmos level=111 rdsmod=2""", "nfin=2 l=30n")
         fabric = board([args.binary, "--osdi", args.osdi],
                        "05_mixed_rc_fabric/fabric_coupled.cir", "Vfin", "Rfg0",
                        "vdd_f0,vdd_f", 0.5, "v(l2_m3)")

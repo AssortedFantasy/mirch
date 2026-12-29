@@ -590,3 +590,20 @@ ngspice 47 run with the same compact model also stayed above 0.57 V.
 At the typical corner Mirch reported a falling edge at 179.447 ps
 and ngspice at 179.448 ps. Agreement on these inputs cannot validate
 the model or establish a timing margin.
+
+## A switch riding on a 48 V bus
+
+[The optional compact-model checks](contacts.py) put identical transmission
+gates on +48 V and −48 V references. The two domains share a coupling
+capacitor. At DC that capacitor is open. Both switches should select the
+same local 70 mV input and neither reference should carry DC current.
+Run `python3 tests/dc/contacts.py out/mirch --osdi "$OSDI"` with BSIM4
+and a trusted CMG 111 module.
+
+For RLC networks with MOS devices and independent sources, a single ideal
+voltage source to ground gives a local reference. Seed free voltage trees
+there and use the same reference for temporary shunts. Local model
+quantities such as contact drops retain their own zero. Explicit initial
+conditions, nodesets and components with other ground paths retain the
+ordinary initialization. A published solution must still satisfy the
+original equations without those shunts.
