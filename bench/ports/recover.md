@@ -72,6 +72,10 @@ the drain drop times (e−o)/2.
 At `4d8f6ce` the largest voltage errors on either receiver at 20 ps
 intervals were 0.382 mV for π and 0.113 µV with split delays. Unequal
 delays make propagation histories expensive even with matched receivers.
+After [retaining the proposed step](../../tests/line/README.md)
+across clipped arrivals, a repeat on `d7f7b20` with endpoint corrections
+restricted to line histories took **54,513, 11,560 and 42,915** split
+steps respectively. The largest split voltage error was 0.135 µV.
 A nonlinear [rounding failure](../../tests/line/README.md) first
 appeared on this pair. An area check alone can miss waveform errors.
 

@@ -195,9 +195,9 @@ With 410 and 350 ps delays the integral of the receiver difference is
 the initial-to-final drain drop times 60 ps, or 17.8571364 V·ps.
 At `cd4f29f` the run failed with `E_TIME_RESOLUTION`. The preceding
 nonlinear solve could leave a correction larger than the actual change
-across two nearly simultaneous launches. SDIRK now takes one additional
-Newton correction at either endpoint of a forced interval that could
-round to one timestamp in this run. It still checks for a real collapsed
+across two nearly simultaneous launches. When carrying a propagation
+history, nonlinear SDIRK now takes one additional Newton correction at
+either endpoint of a forced interval that could round to one timestamp. It still checks for a real collapsed
 transition. This does not reduce the number of propagated corners.
 
 With 410.792 and 351.781 ps delays the same driver exposes a second

@@ -1219,7 +1219,7 @@ public:
                " with h=" + number(h) + " s.";
     }
 
-    double attempt(const Vec& x, double t, double end, double corner, bool allow_jump,
+    double attempt(const Vec& x, double t, double end, bool polish, bool allow_jump,
                    SlopeCorners& limits, [[maybe_unused]] bool allow_repeat, bool can_report) {
         const double alpha = 1 / (gamma * (end - t));
         if (!std::isfinite(alpha)) throw Error("E_TIME_RESOLUTION", "Step is too small for 1/h.");
@@ -1265,14 +1265,7 @@ public:
                 for (auto [i,delta] : curvature) rhs[i] -= delta;
                 limits.project(t+gamma*(end-t),observed_first,sys,stats,&rhs);
             }
-            // Adding a line delay can round two adjacent corners to one
-            // arrival. A leftover Newton correction at either endpoint
-            // can masquerade as a real edge. Polish both endpoints of
-            // intervals narrow enough to collapse anywhere in this run.
-            double gap = eps * c.opt.stop;
-            bool polish = nonlinear && (end-t <= gap ||
-                (end == corner && end < c.opt.stop && boundary(end)-end <= gap));
-            stage(x, t, end, alpha, last, true, polish);
+            stage(x, t, end, alpha, last, true, nonlinear && polish);
             if (limits.projects()) {
                 observed_last = state;
                 limits.project(end,observed_last,sys,stats);
@@ -1806,7 +1799,14 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         double jump_limit = restart ? std::max(c.opt.rtol * jump_span, 16 * eps * t) : 0;
         double error;
         try {
-            error = holding ? 0 : step.attempt(x, t, end, corner, h <= jump_limit, limits,
+            // Adding a line delay can round two adjacent corners to one
+            // arrival. A leftover Newton correction at either endpoint
+            // can masquerade as a real edge. Polish both endpoints of
+            // intervals narrow enough to collapse anywhere in this run.
+            double gap = eps * c.opt.stop;
+            bool polish = !histories.empty() && (h <= gap ||
+                (end == corner && end < c.opt.stop && step.boundary(end)-end <= gap));
+            error = holding ? 0 : step.attempt(x, t, end, polish, h <= jump_limit, limits,
                 !charge && !observer && !tangent && !restart && !retries, bool(unresolved));
         } catch (const Error& e) {
             if (e.code != "E_NEWTON" && e.code != "E_DEVICE" && e.code != "E_SINGULAR" &&
