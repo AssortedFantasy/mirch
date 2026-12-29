@@ -1,7 +1,8 @@
-# Fourteen circuit interactions
+# Seventeen circuit interactions
 
 Neon supplied four Pass 4 decks against `f659a73`. Carbon combined them
-with ten additional tests. Run the unchanged circuits with a
+with ten additional tests. Cases 15–17 are Neon's Pass 5 decks against
+`3af5f2e`. Run the unchanged circuits with a
 [BSIM4 build](../../docs/models.md) and check the answers.
 
 ```sh
@@ -26,6 +27,35 @@ checks are separate from the [pairwise sweep](../../bench/interactions/README.md
 | 08–11 | Compare the bandgap startup, Wilson mirror and two delayed signals with refined Gear solutions. |
 | 12–13 | The differential return ratio is 1 mS times the sum of the two load impedances. Equal inputs produce zero common-mode gain even with unequal loads. Its phase is undefined. |
 | 14 | Integrate the rectifier voltage and its derivative with respect to load resistance. Check the periodic solution after another five periods. |
+| 15 | Differentiate the reduced controller equations with respect to R1. Check both the ordinary solve and the adjoint at 35 µs. |
+| 16 | Check the three-phase filter voltage and winding current through startup and commutation. |
+| 17 | Check arrival time, internal reflections and both output transitions in a branched transmission line. |
+
+## Pass 5
+
+* **PID.** A voltage copy rounded away part of the error increment
+  before differentiation. The adjoint now follows the same increments
+  as the ordinary solve and retains the copy equation in reverse.
+  [RK4](reference.py) integrates the control loop and its tangent,
+  splitting at the command ramps and refining the limiter transitions.
+  It predicts 0.95557609 V and 6.053625 µV/Ω at 35 µs.
+* **Six-pulse rectifier.** Automatic selection now uses BDF for this
+  [filter](../bdf/README.md). Gear at 100 ns and 25 ns maximum steps
+  gave 30.747766 and 30.747769 V at 2.9 ms. The replay checks current
+  too, since the output capacitor can hide a commutation error.
+* **Stub.** The first change at the stub cannot precede 2.2 ns.
+  At 10 ns the output is close to zero while the receiver input and
+  stub sit at 1.380585 V and 0.768052 V. The replay probes all three.
+  [Line tests](../line/README.md) separately exercise a genuine
+  transition that would collapse to one arrival time.
+
+For the last two references, retain the devices and sources in the
+decks and use ngspice 47 at 27 °C with Gear order 2 and `itl4=200`.
+For 16 use `reltol=1e-6 abstol=1e-12 vntol=1e-8 chgtol=1e-18`.
+For 17 use `reltol=1e-4 abstol=1e-10 vntol=1e-6 chgtol=1e-15` and
+0.75 ps and 0.5 ps maximum steps. The tighter tolerances used for
+16 stalled on the line. Interpolate only complete traces. The BSIM4
+comparison shares model equations and checks integration and timing.
 
 ## Why case 05 must stop
 

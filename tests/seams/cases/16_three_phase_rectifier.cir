@@ -1,0 +1,21 @@
+* p5_3ph_rect #1 cjo=5p rs=0.2
+.model d1 d is=1e-12 rs=0.2 cjo=5p
+Va a 0 sin(0 20 1k 0 0 0)
+Vb b 0 sin(0 20 1k 0 0 120)
+Vc c 0 sin(0 20 1k 0 0 240)
+Ra a pa 0.2
+Rb b pb 0.2
+Rc c pc 0.2
+D1 pa vp d1
+D2 pb vp d1
+D3 pc vp d1
+D4 vn pa d1
+D5 vn pb d1
+D6 vn pc d1
+Rref vn 0 1Meg
+Lf vp out 2m
+Cf out vn 47u
+Rl out vn 50
+.tran to=3m maxstep=15u
+.measure m v(out,vn) at=2.9m
+.end

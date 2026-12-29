@@ -1,0 +1,11 @@
+* p5_sens_beh #2
+Vcmd cmd 0 pulse(0 1 1u 100n 100n 40u 100u)
+Berr err 0 v={v(cmd)-v(y)}
+Bact u 0 v={limit(5*v(err)+200k*idt(v(err),0)+1u*ddt(v(err)),-2,2)}
+R1 u n1 1k
+C1 n1 0 1n
+R2 n1 y 1k
+C2 y 0 1n
+.tran to=40u maxstep=0.5u
+.measure m v(y) at=35u
+.end

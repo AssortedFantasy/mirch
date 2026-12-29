@@ -1,0 +1,17 @@
+* p5_tline_stub_b4 #0
+.model nch nmos (level=54 version=4.8.3 vth0=0.375 u0=0.0474 rgatemod=1 rbodymod=1 rdsmod=1 rsh=10 rshg=5)
+.model pch pmos (level=54 version=4.8.3 vth0=-0.452 u0=0.0167 rgatemod=1 rbodymod=1 rdsmod=1 rsh=10 rshg=5)
+Vdd vdd 0 1.8
+Vin in 0 pulse(0 1.8 1n 0.1n 0.1n 6n 16n)
+Mn1 a in 0 0 nch w=12u l=0.18u
+Mp1 a in vdd vdd pch w=24u l=0.18u
+T1 a 0 b 0 z0=50 td=0.8n
+Tstub b 0 s 0 z0=75 td=0.4n
+Cs s 0 50f
+T2 b 0 c 0 z0=50 td=0.9n
+Mn2 out c 0 0 nch w=2u l=0.18u
+Mp2 out c vdd vdd pch w=4u l=0.18u
+Cl out 0 20f
+.tran to=12n maxstep=0.1n
+.measure m v(out) at=10n
+.end

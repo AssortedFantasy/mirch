@@ -1,4 +1,4 @@
-"""Run Pass 4 and the interaction audit with a BSIM4 build. See README.md."""
+"""Run Pass 4, the interaction audit and Pass 5 with a BSIM4 build."""
 import argparse
 import json
 import math
@@ -87,6 +87,37 @@ def check(path, args):
         for endpoint in ("start", "end"):
             near(endpoint, cycle["states"]["out"][endpoint], 1.23072036, 2e-5)
         return "rectifier, dV/dR and periodic state verified"
+    if index == 15:
+        forward = run()["results"]
+        measure(forward, "m", .95557608548, 2e-6)
+        adjoint = run("--wrt", "R1.r", command="sensitivity")["results"]
+        measure(adjoint, "m", forward["m"]["value"], 2e-6)
+        derivative = adjoint["m"]["derivatives"]["R1.r"]
+        near("dV/dR1", derivative, 6.0536246764e-6, 2e-10)
+        return f"{derivative:.9g} V/ohm"
+    if index == 16:
+        row = run("--ask", "early v(out,vn) at=125u", "--ask", "low v(out,vn) at=1m",
+                  "--ask", "middle i(Lf) at=1.4m", "--ask", "late i(Lf) at=2.9m",
+                  "tran.maxsteps=20000")
+        results = row["results"]
+        measure(results, "early", 32.596791, .001)
+        measure(results, "low", 30.155318, .001)
+        measure(results, "m", 30.747769, .001)
+        measure(results, "middle", .767199, .0003, "A")
+        measure(results, "late", .635592, .0003, "A")
+        return f'{results["m"]["value"]:.9g} V, {row["stats"]["steps"]} steps'
+    if index == 17:
+        row = run("--ask", "before v(s) at=2n", "--ask", "mid v(out) at=4n",
+                  "--ask", "high v(out) at=7n", "--ask", "late v(out) at=11n",
+                  "--ask", "drive v(c) at=10n", "--ask", "stub v(s) at=10n",
+                  "tran.maxsteps=300000")
+        results = row["results"]
+        measure(results, "before", 1.8, 1e-6)
+        for name, volts in (("mid", .638064), ("high", 1.768440), ("late", 1.767859),
+                            ("drive", 1.380585), ("stub", .768052)):
+            measure(results, name, volts, .0003)
+        measure(results, "m", -.00056013, 1e-5)
+        return f'{results["m"]["value"]:.9g} V, {row["stats"]["steps"]} steps'
 
     name, voltage, limit, node, probes = SAMPLES[index]
     flags = []
@@ -126,7 +157,7 @@ def main():
     parser.add_argument("--show", action="store_true")
     args = parser.parse_args()
     errors = []
-    for index in range(1, 15):
+    for index in range(1, 18):
         path, = CASES.glob(f"{index:02}_*.cir")
         try:
             result = check(path, args)

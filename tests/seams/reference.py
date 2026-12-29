@@ -6,7 +6,7 @@ import argparse
 import math
 
 
-def evolve(fn, state, t, stop, spacing):
+def evolve(fn, state, t, stop, spacing, region=None):
     n = math.ceil((stop-t)/spacing)
     h = (stop-t)/n
 
@@ -18,7 +18,12 @@ def evolve(fn, state, t, stop, spacing):
         b = fn(t+(i+.5)*h, add(a, h/2))
         c = fn(t+(i+.5)*h, add(b, h/2))
         d = fn(t+(i+1)*h, add(c, h))
-        state = add([p+2*q+2*r+s for p,q,r,s in zip(a,b,c,d)], h/6)
+        candidate = add([p+2*q+2*r+s for p,q,r,s in zip(a,b,c,d)], h/6)
+        # A continuous limiter still switches its tangent abruptly.
+        # Refine just the intervals that straddle a change of branch.
+        if region and h > 1e-10 and region(t+i*h,state) != region(t+(i+1)*h,candidate):
+            candidate = evolve(fn,state,t+i*h,t+(i+1)*h,h/4,region)
+        state = candidate
     return state
 
 
@@ -26,20 +31,34 @@ def controller(h):
     # KCL on the two 1 nF nodes gives y' = x-y. Derive the error
     # directly, splitting the integration at each command slope change.
     t = r = 0.
-    state = (0., 0., 0.)
-    for end, target in [(1,0), (1.1,1), (2,1), (5,1), (41.1,1), (41.2,0), (45,0), (55,0)]:
+    # The last three coordinates differentiate with respect to R1 / 1 kΩ.
+    # The drive is continuous across saturation, so the state derivatives
+    # carry through the crossing while the drive derivative switches.
+    state = (0.,)*6
+    for end, target in [(1,0), (1.1,1), (2,1), (5,1), (35,1), (41.1,1), (41.2,0), (45,0), (55,0)]:
         dr = (target-r)/(end-t)
 
+        def demand(s, state):
+            x, y, z = state[:3]
+            return 5*(r+dr*(s-t)-y)+z+dr-(x-y)
+
+        def region(s, state):
+            v = demand(s, state)
+            return 1 if v>=2 else -1 if v<=-2 else 0
+
         def rhs(s, state):
-            x, y, z = state
+            x, y, z, sx, sy, sz = state
             error = r+dr*(s-t)-y
             dy = x-y
-            drive = min(2., max(-2., 5*error+z+dr-dy))
-            return drive-2*x+y, dy, .2*error
+            raw = demand(s, state)
+            drive = min(2., max(-2., raw))
+            ds = sx-sy
+            du = sz-5*sy-ds if abs(raw)<2 else 0.
+            return drive-2*x+y, dy, .2*error, du-sx-(drive-x)-ds, ds, -.2*sy
 
-        state = evolve(rhs, state, t, end, h)
+        state = evolve(rhs, state, t, end, h, region)
         t, r = end, target
-        print("PID", end, state[1])
+        print("PID", end, state[1], "V", state[4]/1000, "V/ohm")
 
 
 def coil(h):

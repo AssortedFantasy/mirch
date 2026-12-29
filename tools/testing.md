@@ -306,7 +306,7 @@ python3 tests/scoreboard/check.py out/mirch-models --osdi out/models/bsimcmg.osd
 
 ## What happens when features interact?
 
-Replay the [fourteen interaction cases](../tests/seams/README.md) with a
+Replay the [seventeen interaction cases](../tests/seams/README.md) with a
 BSIM4 build. The [load-pair experiment](../bench/interactions/README.md)
 tests 91 pairs across eight analyses. Both are opt-in.
 
