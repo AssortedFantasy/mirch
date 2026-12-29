@@ -78,8 +78,12 @@ public:
     }
 
     void add(double t, const Vec& x, const Vec& adjoint) {
+        // Oscillator projection uses the Fourier coefficients of the
+        // periodic phase sensitivity itself. The offset carrier cancels
+        // between the incident noise and the observed phase rate.
+        double turns = p.phase<0 ? p.frequency*t : 0;
         for (int k=-p.sidebands; k<=p.sidebands; ++k)
-            tones[k+p.sidebands] = std::polar(1.,2*std::numbers::pi*(p.frequency*t+k*(t/o.period)));
+            tones[k+p.sidebands] = std::polar(1.,2*std::numbers::pi*(turns+k*(t/o.period)));
         auto at = [&](int j) {
             return j<0 ? Complex{} : Complex(adjoint[j],adjoint[c.size()+j]);
         };
@@ -178,7 +182,10 @@ void fold_periodic_noise(const Circuit& c, const Shooting& p, Orbit& o, Vec term
         for (int i=c.nodes; i<n; ++i) scale[i] = scale[i+n] = 1000;
         terminal = shooting_detail::gmres(std::move(a),scale,apply,o.krylov_products,o.krylov_residual);
     }
-    reverse(c,p,o,std::move(terminal),true,&sources);
+    reverse(c,p,o,std::move(terminal),p.phase<0,&sources);
+    // The terminal projection gives cycles per cycle. Divide by T for
+    // cycles/s, multiply by 2π for rad/s and integrate at the offset.
+    Complex scale = p.phase<0 ? Complex(1) : Complex(0,-1/(o.period*p.frequency));
     for (auto& source : o.contributors) {
         double peak = 0;
         for (int k=-p.sidebands; k<=p.sidebands; ++k) {
@@ -196,13 +203,14 @@ void fold_periodic_noise(const Circuit& c, const Shooting& p, Orbit& o, Vec term
                 peak = std::max(peak,weight);
                 gain *= weight;
             }
+            gain *= scale;
             source.psd += std::norm(gain);
         }
-        source.coherent_bound *= peak;
+        source.coherent_bound *= peak*std::abs(scale);
         o.output_psd += source.psd;
     }
     // Preserve the single resistor's established transimpedance fields.
-    if (p.source>=0 && c.devices[p.source].kind==Kind::R) {
+    if (p.phase<0 && p.source>=0 && c.devices[p.source].kind==Kind::R) {
         const auto& d = c.devices[p.source];
         double kelvin = d.model.basic().passive.celsius(c.opt.temp_c)+273.15;
         for (auto amplitude : o.contributors.front().amplitudes)

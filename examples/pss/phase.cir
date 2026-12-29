@@ -1,0 +1,14 @@
+* Unit-circle oscillator. A 1 V tune voltage gives 1 MHz.
+Cx x 0 1n
+Cy y 0 1n
+Ikick 0 x pwl(0 0 50n 10m 100n 0)
+Rx x 0 1k
+Ibias 0 tune 1m
+Rt tune 0 film w=1u l=1u
+.model film R (rsh=1k kf=1e-24 af=2)
+Bx 0 x I={.001*V(x)+.002*(1-V(x)*V(x)-V(y)*V(y))*V(x)
++ -(.006283185307179586+.001*(V(tune)-1))*V(y)}
+By 0 y I={.002*(1-V(x)*V(x)-V(y)*V(y))*V(y)
++ +(.006283185307179586+.001*(V(tune)-1))*V(x)}
+.tran to=20u rtol=1e-5 atol=1e-8
+.end

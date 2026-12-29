@@ -536,8 +536,11 @@ The corresponding stream selector is
 `wave=True` for one cycle of time and voltage samples. For the
 [free oscillator](../examples/pss/tank.cir), replace the period with
 `rise=("tank", 0), warmup="16n"` and use `probe="tank"`.
-Only driven circuits support PAC and noise folding. Select one device
-or use `pnoise=("@all", "100k", 2)` for all supported noise sources.
+For driven noise, select one device or use `pnoise=("@all", "100k", 2)`
+for all supported noise sources. For [oscillator phase](shooting.md#oscillator-phase-noise)
+use `base.pss(rise=("x", 0), warmup="7u", phase_noise=("@all", "1k", 2))`
+on [the tunable oscillator](../examples/pss/phase.cir). Read
+`answer.row["phase_noise"]["ssb_dbc_per_hz"]` after `.ask()`.
 Check convergence with sideband count and timestep independently.
 See [shooting limits](shooting.md).
 

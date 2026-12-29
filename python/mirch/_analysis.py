@@ -1,6 +1,6 @@
 """Per-case analysis selectors and validation of non-scalar replies."""
 
-from math import hypot, isclose, isfinite
+from math import hypot, isclose, isfinite, log10
 
 
 def _arguments(label, values, count):
@@ -25,7 +25,7 @@ def dc(source, start, stop, step, outer):
     return args
 
 
-def pss(period, rise, warmup, probe, wave, pac, pnoise):
+def pss(period, rise, warmup, probe, wave, pac, pnoise, phase_noise=None):
     if (period is None) == (rise is None):
         raise ValueError("Select a drive period or a rising phase crossing")
     args = ["--pss"]
@@ -38,12 +38,16 @@ def pss(period, rise, warmup, probe, wave, pac, pnoise):
         if probe is None:
             raise ValueError("Select a voltage probe for the waveform")
         args.append("--wave")
-    if pac is not None and pnoise is not None:
-        raise ValueError("Request PAC or periodic white noise separately")
-    for flag, spec in (("--pac", pac), ("--pnoise", pnoise)):
+    choices = (("--pac", pac), ("--pnoise", pnoise), ("--phase-noise", phase_noise))
+    if sum(spec is not None for _, spec in choices) > 1:
+        raise ValueError("Request only one of PAC, periodic output noise or oscillator phase noise")
+    for flag, spec in choices:
         if spec is None:
             continue
-        if period is None or probe is None:
+        if flag == "--phase-noise":
+            if rise is None:
+                raise ValueError("Oscillator phase noise needs a rising phase crossing")
+        elif period is None or probe is None:
             raise ValueError(f"{flag} needs a driven period and an output probe")
         triple = _arguments(flag, spec, 3)
         if not triple[-1].isascii() or not triple[-1].isdigit() or int(triple[-1]) > 32:
@@ -228,8 +232,9 @@ def _pss(row, args):
             if not (_number(time) and time > previous and _number(voltage)):
                 return False
             previous = time
-    for key in ("pac", "pnoise"):
-        flag = "--" + key
+    for key in ("pac", "pnoise", "phase_noise"):
+        phase = key == "phase_noise"
+        flag = "--" + key.replace("_", "-")
         if (flag in args) != (key in row):
             return False
         if flag not in args:
@@ -237,7 +242,7 @@ def _pss(row, args):
         spec = row[key]
         start = args.index(flag)
         count = int(args[start+3])
-        carrier = spec["frequency_hz"]
+        carrier = spec["offset_hz" if phase else "frequency_hz"]
         source = spec.get("source", spec.get("resistor"))
         if (_name(row, source) != _name(row, args[start+1])
                 or not _number(carrier) or carrier <= 0):
@@ -259,10 +264,23 @@ def _pss(row, args):
         if key == "pac" or "resistor" in spec:
             if not bands(spec):
                 return False
-        if key == "pnoise":
-            psd = spec["contribution_v2_per_hz"]
+        if key != "pac":
+            power_key = "phase_rad2_per_hz" if phase else "contribution_v2_per_hz"
+            psd = spec[power_key]
             if not _number(psd) or psd < 0:
                 return False
+            if phase:
+                if (mode != "autonomous" or spec["method"] != "phase_projection"
+                        or carrier*period >= .5 or row["contracting_power"] <= 0
+                        or any(not _number(spec[k]) or not 0 <= spec[k] < 1e-3
+                               for k in ("neutral_left", "neutral_right"))
+                        or spec["large_phase_warning"] is not (carrier*psd >= .1)
+                        or not _number(spec["ssb_per_hz"]) or spec["ssb_per_hz"] != .5*psd):
+                    return False
+                db = spec["ssb_dbc_per_hz"]
+                if (psd == 0 and db is not None) or (psd > 0 and (
+                        not _number(db) or not isclose(db, 10*(log10(psd)-log10(2)), abs_tol=1e-10))):
+                    return False
             if "resistor" in spec and spec["resistor"] != source:
                 return False
             if "contributors" not in spec:
@@ -271,7 +289,9 @@ def _pss(row, args):
             if not spec["contributors"]:
                 return False
             for item in spec["contributors"]:
-                power = item["contribution_v2_per_hz"]
+                power = item[power_key]
+                if phase and item["unit"] != "rad/sqrt(Hz)":
+                    return False
                 if not (_number(power) and power >= 0 and item["name"] and item["law"] and bands(item)):
                     return False
                 energy = sum(b["re"]*b["re"] + b["im"]*b["im"] for b in item["sidebands"])

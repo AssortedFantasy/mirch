@@ -347,11 +347,55 @@ R1 x 0 film w=1u l=1u
     assert abs(excess["sidebands"][2]["re"]) < 1e-17
 
 
+def phase_noise():
+    deck = "examples/pss/phase.cir"
+    r = 1e3
+    floor = 4*1.380649e-23*300.15*r
+    # For a unit circle and frequency tuning gain of 1e6 rad/s/V,
+    # phase integrates the tune voltage. Thermal noise from the other
+    # resistor projects through a sinusoid with mean square 1/2.
+    for level, offset in [(0, 1e3), (.4, 1e3), (0, 1e4)]:
+        row = run(deck, "--rise", "x", str(level), "--warmup", "7u",
+                  "--phase-noise", "@all", str(offset), "2")
+        assert row["contracting_power"] > 0
+        report = row["phase_noise"]
+        assert report["method"] == "phase_projection" and not report["large_phase_warning"]
+        near(row["frequency_hz"], 1e6, 5)
+        transfer = (1e6/(math.tau*offset))**2
+        expected = {"Rx": .5*floor, "Rt": floor, "Rt.1overf": 1e-12/offset}
+        for source in report["contributors"]:
+            power = transfer*expected.pop(source["name"])
+            near(source["phase_rad2_per_hz"], power, power*1e-5)
+        assert not expected
+        total = transfer*(1.5*floor+1e-12/offset)
+        near(report["phase_rad2_per_hz"], total, total*1e-5)
+        near(report["ssb_dbc_per_hz"], 10*math.log10(total/2), .0001)
+    options = ("--rise", "x", "0", "--warmup", "7u", "--phase-noise", "Rt")
+    for invalid in ("0", "600k"):
+        run(deck, *options, invalid, "2", error="E_PSS")
+    run(deck, "--period", "1u", "--phase-noise", "Rx", "1k", "2", error="E_OPTION")
+    # Hiding a growing mode from the selected source must not let the
+    # neutral-mode removal turn an unstable oscillator into a clean result.
+    extra = "Cbad z 0 1n\nGbad 0 z z 0 .001\n.end"
+    unstable = (ROOT/deck).read_text().replace(".end", extra)
+    bad = run("-", *options, "1k", "2", deck=unstable, error="E_PSS")
+    assert "transverse" in bad["error"]["message"]
+    ring = (ROOT/"tests/transient/ring.cir").read_text().replace("kp=180u", "kp=180u kf=1e-26")
+    results = []
+    for level in (".6", ".9"):
+        data = run("-", "--rise", "a", level, "--warmup", "1n",
+                   "--phase-noise", "Ma", "1Meg", "8", deck=ring)["phase_noise"]
+        assert all(item["phase_rad2_per_hz"]>0 for item in data["contributors"])
+        results.append(data["phase_rad2_per_hz"])
+    near(results[0], results[1], .002*results[0])
+
+
 def main():
     startup_clamps()
     phase_motion()
     white_noise()
     flicker_noise()
+    phase_noise()
     large_orbits()
     delayed_sine()
     records_and_stream()

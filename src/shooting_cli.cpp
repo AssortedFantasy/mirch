@@ -3,6 +3,7 @@
 #include "analysis_record.hpp"
 
 #include <charconv>
+#include <cmath>
 #include <iomanip>
 #include <iostream>
 
@@ -10,7 +11,7 @@ namespace mirch {
 namespace {
 constexpr auto usage = R"(mirch pss DECK [NAME=VALUE ...] [--warmup TIME] [--probe NODE] [--wave]
                 (--period TIME | --rise NODE LEVEL)
-                [--pac SOURCE HZ K | --pnoise DEVICE HZ K]
+                [--pac SOURCE HZ K | --pnoise DEVICE HZ K | --phase-noise DEVICE OFFSET K]
                 [--record | --record-inputs]
 
   mirch pss examples/power/buck.cir --warmup 60u --period 2u --probe out
@@ -25,7 +26,9 @@ For a free oscillator capture two rising edges after all startup stimuli.
 With --period and --probe, --pac outputs complex gains to HZ + k / T.
 --pnoise folds noise sources from HZ + k / T into HZ. Give a device
 or @all for all supported thermal, shot and flicker sources.
-Both use -K through K. Increase K and refine maxstep independently.
+With --rise, --phase-noise projects those sources onto oscillator phase
+at a positive offset in Hz. This is a small-perturbation calculation.
+All use -K through K. Increase K and refine maxstep independently.
 For --stream, put --pss and the orbit options after the deck and edits.
 Set --record on the command line to include the exact analysis arguments.
 See docs/shooting.md for restrictions and convergence checks.
@@ -76,9 +79,20 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
         out << ']';
     };
     if (p.noise) {
-        out << R"(,"pnoise":{"source":)" << json(p.source<0 ? "@all" : c.devices[p.source].name)
-            << R"(,"frequency_hz":)" << p.frequency
-            << R"(,"contribution_v2_per_hz":)" << o.output_psd;
+        const bool phase = p.phase>=0;
+        auto power = phase ? R"(,"phase_rad2_per_hz":)" : R"(,"contribution_v2_per_hz":)";
+        out << (phase ? R"(,"phase_noise":{"source":)" : R"(,"pnoise":{"source":)")
+            << json(p.source<0 ? "@all" : c.devices[p.source].name)
+            << (phase ? R"(,"offset_hz":)" : R"(,"frequency_hz":)") << p.frequency
+            << power << o.output_psd;
+        if (phase) {
+            out << R"(,"method":"phase_projection","neutral_left":)" << o.neutral_left
+                << R"(,"neutral_right":)" << o.neutral_right
+                << R"(,"large_phase_warning":)" << (p.frequency*o.output_psd>=.1 ? "true":"false")
+                << R"(,"ssb_per_hz":)" << .5*o.output_psd << R"(,"ssb_dbc_per_hz":)";
+            if (o.output_psd>0) out << 10*(std::log10(o.output_psd)-std::log10(2.));
+            else out << "null";
+        }
         if (!o.gains.empty()) {
             out << R"(,"resistor":)" << json(c.devices[p.source].name) << R"(,"gain_unit":"V/A")";
             bands(o.gains);
@@ -88,7 +102,7 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
             const auto& source = o.contributors[i];
             if (i) out << ',';
             out << R"({"name":)" << json(source.name) << R"(,"law":)" << json(source.law)
-                << R"(,"contribution_v2_per_hz":)" << source.psd << R"json(,"unit":"V/sqrt(Hz)")json";
+                << power << source.psd << R"(,"unit":)" << json(phase ? "rad/sqrt(Hz)" : "V/sqrt(Hz)");
             if (source.exponent) out << R"(,"frequency_exponent":)" << source.exponent;
             bands(source.amplitudes);
             out << '}';
@@ -108,7 +122,7 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
 // against this row's native or checked binding, including all edits.
 struct PssOptions {
     string period, warmup, phase, level, probe, source, frequency;
-    bool wave = false, noise = false;
+    bool wave = false, noise = false, phase_noise = false;
     int sidebands = 0;
 
     bool option(const string& arg, auto take) {
@@ -124,8 +138,9 @@ struct PssOptions {
             phase = next();
             level = next();
         } else if (arg=="--probe" && probe.empty()) probe = next();
-        else if ((arg=="--pac" || arg=="--pnoise") && source.empty()) {
-            noise = arg=="--pnoise";
+        else if ((arg=="--pac" || arg=="--pnoise" || arg=="--phase-noise") && source.empty()) {
+            phase_noise = arg=="--phase-noise";
+            noise = phase_noise || arg=="--pnoise";
             source = next();
             frequency = next();
             string count = next();
@@ -144,7 +159,9 @@ struct PssOptions {
         if (period.empty() == phase.empty())
             throw Error("E_OPTION","Specify either --period or --rise. See mirch pss --help.");
         if (wave && probe.empty()) throw Error("E_OPTION","--wave requires --probe NODE.");
-        if (!source.empty() && (period.empty() || probe.empty()))
+        if (phase_noise && phase.empty())
+            throw Error("E_OPTION","--phase-noise requires --rise NODE LEVEL.");
+        if (!source.empty() && !phase_noise && (period.empty() || probe.empty()))
             throw Error("E_OPTION","--pac and --pnoise require --period and --probe NODE.");
         Shooting p;
         if (!source.empty()) {

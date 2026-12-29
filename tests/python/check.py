@@ -295,6 +295,19 @@ Vloop out fb 0
             cycle = base.pss(rise=("tank", 0), warmup="16n", probe="tank", wave=True).ask()
             self.assertAlmostEqual(cycle.row["ripple_pp_v"], 4/math.sqrt(3), delta=.001)
 
+        path = ROOT / "examples/pss/phase.cir"
+        with study(path, mirch=MIRCH, record=True) as base:
+            with self.assertRaises(ValueError):
+                base.pss("1u", phase_noise=("@all", "1k", 2))
+            case = base.pss(rise=("x", 0), warmup="7u", phase_noise=("@all", "1k", 2))
+            row = case.ask().row
+            self.assertAlmostEqual(row["phase_noise"]["ssb_dbc_per_hz"], -108.86724, delta=.001)
+            for field in ("phase_rad2_per_hz", "ssb_per_hz", "ssb_dbc_per_hz", "neutral_left"):
+                broken = deepcopy(row)
+                broken["phase_noise"][field] = 12.
+                with self.assertRaises(WorkerError):
+                    validate_reply(broken, broken["case"], str(path), case._analysis, "", True)
+
     def test_seed(self):
         from copy import deepcopy
         from mirch._worker import validate_reply

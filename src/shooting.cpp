@@ -44,8 +44,13 @@ void validate(const Circuit& c, const Shooting& p) {
     else
         require(p.period > 0 && std::isfinite(1/p.period), "Use a positive finite period.");
     if (p.source>=0 || p.noise) {
-        require(p.phase<0 && p.probe>=0 && p.probe<c.nodes && p.source<int(c.devices.size()),
-                "Periodic response needs a driven orbit and voltage probe.");
+        if (p.phase>=0) {
+            require(p.noise, "Periodic AC requires a driven orbit.");
+            require(c.size()<=direct_limit, "Oscillator phase noise requires at most 128 unknowns.");
+        } else {
+            require(p.probe>=0 && p.probe<c.nodes, "Periodic response needs a voltage probe.");
+        }
+        require(p.source<int(c.devices.size()), "Invalid periodic source.");
         if (p.noise) require(!c.has_parallel, "Periodic noise requires explicit independent instances.");
         else require(c.devices[p.source].kind==Kind::V || c.devices[p.source].kind==Kind::I,
                      "Specify an independent voltage or current source for periodic AC.");
@@ -432,6 +437,66 @@ void krylov_response(const Circuit& c, const Shooting& p, Orbit& o) {
     for (auto h : o.gains) require(std::isfinite(std::abs(h)), "Unresolved periodic transfer.");
 }
 
+// A free oscillator has a neutral shift in time. A voltage response
+// obtained by fixing that phase would discard the very noise we seek.
+// M is the one-cycle tangent. The log-period column v advances the orbit
+// by a cycle per unit of log period. Solve the bordered transpose for
+// the cycle shift w satisfying M^T w = w and w^T v = 1.
+void phase_response(const Circuit& c, const Shooting& p, Orbit& o) {
+    const int n = c.size();
+    require(p.frequency*o.period>0 && p.frequency*o.period<.5,
+            "Use a positive oscillator offset below half its fundamental frequency.");
+    Tangent flow(c,o.start,n+1,o.stats);
+    flow.replay(o,[](int,double,const System& s,Vec& y) {
+        for (size_t i=0; i<y.size(); ++i) y[i] -= s.f[i];
+    },[](double,double,const Columns&){});
+    auto& m = flow.state;
+    Vec v = std::move(m.back());
+    m.pop_back();
+    Entries border;
+    for (int j=0; j<n; ++j) {
+        for (int i=0; i<n; ++i) {
+            double value = (j==i)-m[j][i];
+            if (value) border.push_back({j,i,value});
+        }
+        if (v[j]) border.push_back({n,j,v[j]});
+    }
+    border.push_back({p.phase,n,1});
+    Vec w(n+1);
+    w[n] = 1;
+    Linear().solve(border,w,o.stats);
+    w.resize(n);
+    // The continuous neutral mode need not be exactly neutral on the
+    // accepted time grid. Check right and left residuals separately
+    // before removing only that mode and checking all transverse modes.
+    double left=0, right=0, norm_w=0, norm_v=0;
+    for (int j=0; j<n; ++j) {
+        double l=-w[j], r=-v[j];
+        for (int i=0; i<n; ++i) {
+            l += m[j][i]*w[i];
+            r += m[i][j]*v[i];
+        }
+        // Relative to the orbit excursion, with a floor for quiet rows.
+        double scale=std::max(o.max[j]-o.min[j],(j<c.nodes ? 1. : .001)*c.opt.atol/c.opt.rtol);
+        left = std::hypot(left,l*scale);
+        right = std::hypot(right,r/scale);
+        norm_w = std::hypot(norm_w,w[j]*scale);
+        norm_v = std::hypot(norm_v,v[j]/scale);
+    }
+    o.neutral_left = left/norm_w;
+    o.neutral_right = right/norm_v;
+    require(o.neutral_left<1e-3 && o.neutral_right<1e-3,
+            "Oscillator phase mode unresolved. Tighten tran.rtol, tran.atol and tran.maxstep.");
+    for (int j=0; j<n; ++j)
+        for (int i=0; i<n; ++i)
+            m[j][i] -= v[i]*w[j];
+    o.contracting_power = contracting_power(std::move(m));
+    require(o.contracting_power>0,
+            "Could not establish contraction transverse to oscillator phase.");
+    w.resize(2*n);
+    fold_periodic_noise(c,p,o,std::move(w));
+}
+
 void response(const Circuit& c, const Shooting& p, Orbit& o) {
     if (o.matrix_free) {
         if (!p.noise) return krylov_response(c,p,o);
@@ -528,7 +593,8 @@ Orbit shoot(Circuit c, const Shooting& p) {
         auto dx = correction(c,p,o,trajectory(c,o));
         if (o.residual<=1 && o.correction<=1) {
             check_phase(c,p,o);
-            if (p.source>=0 || p.noise) response(c,p,o);
+            if (p.noise && p.phase>=0) phase_response(c,p,o);
+            else if (p.source>=0 || p.noise) response(c,p,o);
             if (p.noise && noise_refinement(o,previous)) {
                 ++o.noise_refinements;
                 // Refine even a mostly adaptive grid. Reclose the orbit

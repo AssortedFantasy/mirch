@@ -14,7 +14,8 @@ struct Shooting {
     double period = 0, warmup = 0;
     int phase = -1;
     double level = 0;
-    // Periodic small signal about a driven solution.
+    // Driven voltage response, or (phase >= 0 and noise) autonomous
+    // phase fluctuations at frequency Hz offset from the carrier.
     int source = -1, probe = -1;
     double frequency = 0;
     int sidebands = 0;
@@ -43,6 +44,7 @@ struct Orbit {
     double output_psd = 0;
     vector<PeriodicNoise> contributors;
     int noise_refinements = 0;
+    double neutral_right = 0, neutral_left = 0;
     int contracting_power = 0;
 };
 

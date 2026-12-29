@@ -124,8 +124,8 @@ unstable or coexist with other solutions. Try a second starting state
 and twice the specified drive period. For driven circuits a positive
 `contracting_power` means that power of the computed cycle Jacobian
 had 1-norm below 0.99. The direct solver checks powers of two through 65,536.
-Zero means unresolved, including autonomous cases where the phase is
-neutral. This local numerical check cannot establish global stability.
+Zero means unresolved, including plain autonomous shooting where phase
+is neutral. [Oscillator noise](#oscillator-phase-noise) checks transverse decay. This local numerical check cannot establish global stability.
 
 ## Large orbits
 
@@ -248,6 +248,54 @@ perturbation from zero initial perturbation. Combine its two-stage
 Fourier projection with those of the homogeneous columns. The step
 limit accounts for the highest requested frequency. Independently
 increase K and reduce maxstep to check truncation and quadrature.
+
+## Oscillator phase noise
+
+```sh
+out/mirch pss examples/pss/phase.cir --rise x 0 --warmup 7u --phase-noise @all 1k 2
+out/mirch pss tests/transient/ring.cir --rise a .9 --warmup 1n --phase-noise Ma 1Meg 8
+```
+
+Choose an offset between zero and half the solved fundamental. The
+`phase_noise` object reports one-sided phase density `phase_rad2_per_hz`,
+its small-phase single-sideband estimate `ssb_per_hz` (half the density)
+and `ssb_dbc_per_hz` (10 log₁₀ of that estimate, null at zero).
+The contributors' complex sidebands are in rad/√Hz. Square their
+magnitudes and sum to recover the one-sided value. For a single selected
+device these figures describe its contribution alone.
+
+The calculation tracks **asymptotic phase**. Interpret its SSB estimate
+only for small fluctuations and offsets well below the relevant bias and
+amplitude relaxation rates. Even 1% of the carrier can be too high for a
+slow control path. `large_phase_warning` flags offset × one-sided density
+≥ 0.1 rad², a local warning that cannot replace an integrated phase budget.
+Avoid extrapolation into the carrier linewidth. No cycle slips, finite
+line shape, threshold-dependent AM or correlated trap dynamics are modeled.
+
+The solver uses a [perturbation projection vector](https://jaijeet.github.io/research/PDFs/2003-TCAD-Demir-Roychowdhury.pdf).
+Let M be the cycle Jacobian, v its log-period derivative column and w
+a left neutral mode. A bordered transpose solve enforces wᵀv = 1,
+so w measures asymptotic phase advance in cycles. Both neutral mode
+residuals, weighted by orbit excursion, must be below 10⁻³. The solver
+checks contraction on M − vwᵀ before reporting noise. That is the
+meaning of `contracting_power` for this analysis. A growing transverse
+mode blocks the result. This calculation requires ≤128 unknowns.
+
+Reverse the accepted trajectory with terminal weight w. For each
+independent input process, project its periodic modulation at k/T and
+apply its spectrum at |offset + k/T|. Divide the projected cycles by T
+and integrate angular frequency at the offset. The resulting complex
+scale is 1/(j × offset × T). Vary K, timestep and crossing choice
+independently. A numerically unresolved null may need more sidebands.
+
+The [unit-circle oscillator](../examples/pss/phase.cir) runs at 1 MHz.
+Its angular tuning gain is 10⁶ rad/s/V. At offset f in Hz, the excess
+tune spectrum is 10⁻¹²/f V²/Hz. Therefore the predicted phase density
+from this source is `(1e6 / (2πf))² × 1e-12/f`. At 1 kHz this gives
+2.53303 × 10⁻¹¹ rad²/Hz. The independent white sources add 6.29815 × 10⁻¹³
+rad²/Hz. The combined SSB estimate is −108.867 dBc/Hz. The
+[regression](../tests/pss/check.py) checks the 1/f³ and 1/f² terms
+separately and varies the rising threshold on a CMOS ring.
 
 ## Challenge the phase
 
