@@ -1,5 +1,6 @@
 """Explore Mirch traces, Bode plots and step families in a self-contained HTML file."""
 from array import array
+from collections import Counter
 import argparse
 import base64
 import itertools
@@ -46,28 +47,40 @@ def measurements(points):
 
 
 def replies(rows, axis, notes):
-    scalar = {}
+    scalar, repeated = {}, Counter()
     for line in rows:
         if not line.strip():
             continue
         row = json.loads(line)
+        if not isinstance(row, dict):
+            raise ValueError("expected a Mirch JSON object per line")
         case = row.get("case", "default")
         if row["solve"] != "ok":
             raise ValueError(f"case {case} failed. {row.get('error', row['solve'])}")
         if row["status"] != "ok":
-            notes.append(f"Case {case} is {row['status']}")
+            problems = [f"{key} {item['status']}" for key, item in row.get("results", {}).items()
+                        if item["status"] != "ok"]
+            notes.append(f"Case {case} is {row['status']}  " + ", ".join(problems))
         tag = "" if case == "default" else f"#{case}"
         settings = row.get("step", {})
         if axis or ("sweep" not in row and settings):
             if not settings:
                 raise ValueError("--axis requires .step cases with scalar measurements")
             name = axis or next(iter(settings))
+            if name not in settings:
+                raise ValueError(f"missing .step axis {name}")
             value = number(settings.pop(name))
-            group = scalar.setdefault((name, legend(settings)), [])
+            label = legend(settings)
+            # Preserve repeated designs as separate curves. A repeated
+            # coordinate must never hide a different answer in a cursor.
+            repeated[name, label, value] += 1
+            group = scalar.setdefault((name, label, repeated[name, label, value]), [])
             group.append((value, row))
             continue
         label = f"{tag}  {legend(settings)}".strip()
         if "wave_s_v" in row:
+            if not row["wave_s_v"]:
+                raise ValueError("empty PSS wave")
             x, y = zip(*row["wave_s_v"], strict=True)
             yield ("time", "s", False), label, array("d", map(number, x)), [
                 (row["probe"], "V", array("d", map(number, y)))]
@@ -88,15 +101,16 @@ def replies(rows, axis, notes):
             extra = f"  {outer['source']}={number(value)} {outer['unit']}" if outer else ""
             x = array("d", (number(p["value"]) for p in points))
             yield xaxis, (label + extra).strip(), x, list(measurements(points))
-    for (name, label), pairs in scalar.items():
-        # These are independent design points. Label repeat values as
-        # distinct samples in input order, never connect across a miss.
+    for (name, label, repeat), pairs in scalar.items():
         pairs.sort(key=lambda pair: pair[0])
         x, points = zip(*pairs)
-        yield (name, "°C" if name == "temp" else "", False), label, array("d", x), list(measurements(points))
+        if repeat > 1:
+            label = f"{label}  repeat {repeat}".strip()
+        # Step parameter values have no dimension in the JSON reply.
+        yield (name, "", False), label, array("d", x), list(measurements(points))
 
 
-def read(path, axis, notes):
+def read(path, axis, notes, only):
     with path.open("rb") as stream:
         is_json = stream.read(512).removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"{")
     if is_json:
@@ -107,12 +121,14 @@ def read(path, axis, notes):
         raise ValueError("--axis requires .step JSON")
     data = rows(path)
     columns = next(data)
-    values = [array("d") for _ in columns]
+    x = array("d")
+    keep = [(i, signal(col), array("d")) for i, col in enumerate(columns[1:], 1)
+            if not only or signal(col)[0] in only]
     for row in data:
-        for column, item in zip(values, row):
-            column.append(item)
-    yield ("time", "s", False), "", values[0], [
-        (*signal(name), y) for name, y in zip(columns[1:], values[1:])]
+        x.append(row[0])
+        for i, _, samples in keep:
+            samples.append(row[i])
+    yield ("time", "s", False), "", x, [(*name, y) for _, name, y in keep]
 
 
 def encode(values):
@@ -124,9 +140,9 @@ def encode(values):
 def payload(args):
     notes, groups = [], []
     axis = None
-    found = set()
     for path in args.files:
-        for xaxis, tag, x, signals in read(path, args.axis, notes):
+        start = len(groups)
+        for xaxis, tag, x, signals in read(path, args.axis, notes, args.only):
             if not x:
                 raise ValueError(f"no samples in {path}")
             if axis and xaxis[:2] != axis[:2]:
@@ -136,26 +152,26 @@ def payload(args):
                 x.reverse()
                 for _, _, y in signals:
                     y.reverse()
-            if any(a > b for a, b in itertools.pairwise(x)):
+            if any(a >= b for a, b in itertools.pairwise(x)):
                 raise ValueError(f"nonmonotone {xaxis[0]} in {path}")
             if len(args.files) > 1:
                 tag = f"{path.name}  {tag}".strip()
+            missing = set(args.only)
             traces = []
             for name, unit, y in signals:
                 if args.only and name not in args.only:
                     continue
-                found.add(name)
+                missing.discard(name)
                 gaps = sum(math.isnan(v) for v in y)
                 if gaps:
                     notes.append(f"{tag} {name} has {gaps} missing samples")
                 traces.append(dict(name=name, unit=unit, y=encode(y)))
+            if missing:
+                raise ValueError(f"{path} {tag} missing signals " + ", ".join(sorted(missing)))
             if traces:
                 groups.append(dict(tag=tag, x=encode(x), traces=traces))
-    missing = set(args.only) - found
-    if missing:
-        raise ValueError("missing signals " + ", ".join(sorted(missing)))
-    if not groups:
-        raise ValueError("no plottable data")
+        if start == len(groups):
+            raise ValueError(f"{path} has no plottable data")
     return dict(title=args.title or args.files[0].name, axis=axis, groups=groups, notes=notes)
 
 
@@ -176,9 +192,12 @@ def main():
         template = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
         # Encode '<' even in inert JSON to prevent a data string from
         # terminating the script element. All labels render as text.
-        content = json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", r"\u003c")
+        before, after = template.split("/*TRACE_DATA*/")
         with output.open("x", encoding="utf-8") as stream:
-            stream.write(template.replace("/*TRACE_DATA*/", content))
+            stream.write(before)
+            for part in json.JSONEncoder(separators=(",", ":"), allow_nan=False).iterencode(data):
+                stream.write(part.replace("<", r"\u003c"))
+            stream.write(after)
         print(output)
     except (OSError, ValueError, TypeError, OverflowError, KeyError, AttributeError) as exc:
         cli.error(str(exc))

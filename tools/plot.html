@@ -19,7 +19,7 @@
  --grid:#283544; --minor:#1e2936; --rule:#334457; --accent:#56dac4;
  --tint:#1a3a39; --a:#ffad73; --b:#b8a2ff; --warn:#fec57b;
 }
-* {box-sizing:border-box}
+* {box-sizing:border-box;border-radius:0}
 body {margin:0; background:var(--bg); color:var(--ink); font:14px system-ui,sans-serif}
 header,nav,section,aside {background:var(--sheet)}
 header,nav,.head,.line,.fill {display:flex;align-items:center;gap:10px}
@@ -33,7 +33,7 @@ h3 {margin:18px 0 6px;font-size:13px}
 small,.muted,.unit {color:var(--dim)}
 small {font-size:12px}
 .grow {flex:1}
-button {font:inherit;font-size:13px;font-weight:550;background:var(--sheet);border:1px solid var(--rule);border-radius:6px;padding:6px 10px;color:var(--ink);cursor:pointer}
+button {font:inherit;font-size:13px;font-weight:550;background:var(--sheet);border:1px solid var(--rule);padding:6px 10px;color:var(--ink);cursor:pointer}
 button:hover,button[aria-pressed=true] {background:var(--tint);border-color:var(--accent);color:var(--accent)}
 button:disabled {visibility:hidden}
 :focus-visible {outline:2px solid var(--accent);outline-offset:2px}
@@ -46,20 +46,20 @@ nav .fill {margin-left:auto}
 #delta {padding:0 8px}
 #notes {display:none;margin:10px 20px 0;color:var(--warn)}
 main {display:grid;grid-template-columns:minmax(0,1fr) 318px;gap:16px;padding:16px 20px}
-section,aside {border-radius:10px;border:1px solid var(--rule)}
+section,aside {border:1px solid var(--rule)}
 section {margin-bottom:14px;overflow:hidden}
 .head {padding:14px 18px 0}
 .head .unit {font:13px var(--mono)}
-.head span:last-child {margin-left:auto}
+.head small {margin-left:auto;font-family:var(--mono)}
 .chart {position:relative;touch-action:pan-y;cursor:crosshair;user-select:none}
 canvas {display:block;width:100%;height:clamp(230px,35vh,440px)}
 #plots:has(section:only-child) canvas {height:clamp(310px,65vh,760px)}
 .bar {position:absolute;pointer-events:none;width:1px;background:currentColor;display:none}
-.bar span {position:absolute;left:0;top:-12px;border-radius:3px;transform:translateX(-50%);
+.bar span {position:absolute;left:0;top:-12px;transform:translateX(-50%);
  background:currentColor;padding:2px 4px;font:700 10px var(--mono)}
 .bar span::before {content:attr(data-label);color:var(--sheet)}
 .mark,.selection {position:absolute;pointer-events:none;display:none}
-.mark {border:1px solid var(--sheet);height:8px;width:8px;border-radius:50%;transform:translate(-50%,-50%)}
+.mark {border:1px solid var(--sheet);height:8px;width:8px;transform:translate(-50%,-50%)}
 .selection {background:var(--accent);opacity:.15}
 aside {padding:14px 16px;align-self:start;min-width:0;position:sticky;top:70px;max-height:calc(100vh - 92px);overflow:auto}
 aside button {font-size:12px;padding:4px 7px}
@@ -68,7 +68,8 @@ aside h2 {margin-right:auto}
 #hover {margin:14px 0 4px;min-height:18px;font:600 13px var(--mono);color:var(--accent)}
 .trace {border-top:1px solid var(--grid);padding:9px 0}
 .trace label {min-width:0;overflow-wrap:anywhere;font:600 13px var(--mono);cursor:pointer;display:flex;align-items:center;gap:7px}
-.trace label input {margin:0;width:14px;height:14px;flex-shrink:0}
+.trace label input {appearance:none;cursor:pointer;color:inherit;margin:0;width:13px;height:13px;flex-shrink:0;border:1px solid currentColor}
+.trace label input:checked {background:currentColor;box-shadow:inset 0 0 0 2px var(--sheet)}
 .trace .line button {margin-left:auto;border:none;color:var(--dim)}
 .reading {font:12px/1.6 var(--mono);margin:2px 0 0 21px;overflow-wrap:anywhere;color:var(--dim)}
 .reading strong {font-weight:500;color:var(--ink)}
@@ -85,7 +86,8 @@ aside h2 {margin-right:auto}
  main {display:flex;flex-direction:column;gap:0}
  aside {position:static;width:100%;max-height:none}
  .brand {font-size:17px}
- .fill {width:100%;overflow-x:auto}
+ .fill {width:100%;overflow-x:auto;flex-wrap:wrap}
+ .fill button {flex-shrink:0;padding-inline:6px}
  h1 {font-size:12px}
  #plots:has(section:only-child) canvas {height:40vh}
  #delta {font-size:11px}
@@ -94,7 +96,7 @@ aside h2 {margin-right:auto}
 </head>
 <body>
 <header>
- <div class="brand"><svg viewBox="0 0 152 104" fill="none" stroke-linecap="round" stroke-width="6" aria-hidden="true">
+ <div class="brand"><svg viewBox="0 0 152 104" fill="none" stroke-linecap="square" stroke-width="6" aria-hidden="true">
  <path d="M38 52h20l24-24M22 62h40l28-28M8 72h58l34-34M26 82h44l40-40" stroke="#e24437"/>
  <path d="M79 26l34 17M97 35l17-17h25" stroke="#13ad82"/></svg>Mirch</div>
  <h1 class="grow"></h1><small id="count"></small><button id="theme">Theme</button>
@@ -147,7 +149,7 @@ const dark=["#62dece","#ffad73","#a8b8ff","#ec88b7","#c2de75","#78cbff","#efda83
 const light=["#007970","#be490b","#4157c0","#bd3270","#587600","#126ca8","#886206","#853dac"];
 const traces=[], panels=new Map();
 let total=0,first=Infinity,last=-Infinity;
-for(const [j,group] of model.groups.entries()){
+for(const group of model.groups){
  const x=words(group.x); delete group.x;
  total+=x.length; first=Math.min(first,x[0]); last=Math.max(last,x[x.length-1]);
  for(const series of group.traces){
@@ -225,7 +227,7 @@ function ticks(a,b,n,log=false){
 function curve(ctx,line,px,py,dpr){
  const {x,y,l,r,color}=line;
  let a=-1,b,m,M,pixel,pen=false;
- ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=1.7;ctx.lineJoin="round";
+ ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=1.7;ctx.lineJoin="bevel";
  function emit(i){
   const u=px(x[i]),v=py(y[i]);
   if(!pen) ctx.moveTo(u,v);
@@ -252,9 +254,9 @@ function curve(ctx,line,px,py,dpr){
   if(r-l<=32||(!Number.isFinite(y[i-1])&&!Number.isFinite(y[i+1])))dots.push(i);
  }
  flush();ctx.stroke();ctx.fillStyle=color;
- for(const i of dots){ctx.beginPath();ctx.arc(px(x[i]),py(y[i]),2.6,0,2*Math.PI);ctx.fill()}
+ for(const i of dots)ctx.fillRect(px(x[i])-2,py(y[i])-2,4,4);
 }
-function chart(p){
+function layout(p){
  const canvas=p.canvas,w=canvas.clientWidth,h=canvas.clientHeight, dpr=window.devicePixelRatio||1;
  canvas.width=w*dpr;canvas.height=h*dpr;
  const ctx=canvas.getContext("2d");
@@ -284,7 +286,12 @@ function chart(p){
  const yt=ticks(min,max,Math.max(3,(bottom-top)/49));
  ctx.font="12px "+css("mono");
  const labels=yt.map(v=>eng(v,p.unit,Math.min(15,Math.max(5,2+Math.ceil(Math.log10(Math.abs(v)/(max-min)))))));
- const left=Math.min(w*.37,Math.max(60,...labels.map(v=>ctx.measureText(v).width+22)));
+ const gutter=Math.min(w*.4,Math.max(76,...labels.map(v=>ctx.measureText(v).width+22)));
+ return {p,ctx,w,dpr,top,bottom,right,visible,min,max,yt,labels,gutter};
+}
+// Use the same time-to-pixel mapping on every panel, including when
+// showing a nanovolt differential alongside an ampere-scale current.
+function chart({p,ctx,w,dpr,top,bottom,right,visible,min,max,yt,labels},left){
  const px=v=>left+(X(v)-lo)/(hi-lo)*(right-left);
  const py=v=>bottom-(v-min)/(max-min)*(bottom-top);
  Object.assign(p,{left,right,top,bottom,px,py});
@@ -293,7 +300,7 @@ function chart(p){
  const line=(x,y,u,v,color)=>{ctx.strokeStyle=color;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(u,v);ctx.stroke()};
  yt.forEach((v,i)=>{
   const y=py(v);
-  line(left,y,right,y,v===0?zero:grid);ctx.fillText(labels[i],left-10,y);
+  line(left,y,right,y,v===0?zero:grid);ctx.fillText(labels[i],left-10,y,left-12);
  });
  if(logarithmic && hi-lo>1 && hi-lo<12)
   for(let k=Math.floor(lo);k<=hi;k++)for(let b=2;b<=9;b++){
@@ -352,7 +359,7 @@ function cursor(at=null){
   });
   for(const s of p.lines){
    if(!s.on) continue;
-   const {x,y,reading,unit}=s;
+   const {x,y,reading}=s;
    const sample=near(x,at);
    s.dot.style.display="none";
    if(sample>=0 && Number.isFinite(y[sample]) && X(x[sample])>=lo && X(x[sample])<=hi)
@@ -385,16 +392,18 @@ function redraw(){
  for(const s of traces){
   s.color=(darkMode?dark:light)[s.order%light.length];
   s.box.checked=s.on;
-  s.box.style.accentColor=s.color;
   s.label.style.color=s.on?s.color:"var(--dim)";
   s.reading.hidden=!s.on;
   s.dot.style.display="none";
  }
  el("#empty").hidden=traces.some(s=>s.on);
+ const display=[];
  for(const p of panels.values()){
   p.section.hidden=!p.lines.some(s=>s.on);
-  if(!p.section.hidden)chart(p);
+  if(!p.section.hidden)display.push(layout(p));
  }
+ const left=Math.ceil(Math.max(0,...display.map(d=>d.gutter)));
+ for(const d of display)chart(d,left);
  cursor();
 }
 function controls(p){
@@ -442,10 +451,10 @@ function controls(p){
 for(const p of panels.values()){
  p.section=add(el("#plots"),"section");
  const title=add(p.section,"div","","head");
- const kind=units[p.unit]||p.unit||"Signal";
+ const kind=units[p.unit]||"Signal";
  add(title,"h2",kind);
- add(title,"span",p.unit,"unit");
- add(title,"small",xlabel+(xunit?" ("+xunit+")":""));
+
+ add(title,"small",xlabel+(xunit?" ("+xunit+")":"") + " →");
  p.node=add(p.section,"div","","chart");
  p.canvas=add(p.node,"canvas");
  p.canvas.setAttribute("aria-label",kind+" vs "+xlabel+". Use the Signals panel for sample ranges and cursor values.");

@@ -339,6 +339,7 @@ INPUTS = expand({
     "tools/guide.py": "tool/links tool/guide",
     "tools/test.py tools/mutations.py tools/diagnostics.py": "tool/runner",
     "tests/trig_targ/edges.cir": "trig_targ",
+    "tools/plot.py tools/plot.html tools/trace_input.py": "plot",
     "tools/study.py": "study comparison",
     "tools/step.py tests/step/divider.cir": "step",
     "tools/decision.py tools/decision_cli.py": "decision",
