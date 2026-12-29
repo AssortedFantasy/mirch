@@ -207,10 +207,12 @@ for sign, control in ((1, "out ref"), (-1, "ref out")):
 # of v(out,ref), x/Vbus = -s R Cstray / ((1+s*slow)*(1+s*fast)).
 # Current through the feed is -(1/R + s Cfilter)*x.
 for method, feed in (("trap", .001), ("bdf", 1.), ("sdirk2", .01)):
-    deck = island.replace("Vsense bus ref 0", f"Rfeed bus ref {feed}").replace(
-        "i(Vsense) integral", "i(Rfeed) at=25n")
+    # A zero-volt series ammeter must preserve the solve and the current.
+    deck = island.replace("Vsense bus", f"Rfeed bus link {feed}\nVsense link").replace(
+        "i(Vsense) integral", "i(Vsense) at=25n")
     deck += """Gtap out ref out ref 10u
-.measure feed v(bus,ref) at=25n
+.measure contact i(Rfeed) at=25n
+.measure feed v(bus,link) at=25n
 .measure tap v(out,ref) at=25n
 """
     row = run(deck, "tran.method="+method, method=method)
@@ -237,6 +239,7 @@ for method, feed in (("trap", .001), ("bdf", 1.), ("sdirk2", .01)):
     final, tail = response(4e-6)
     check(row, "tap", 1e-6*resistance+tap, 1e-6)
     check(row, "meter", current, 1e-10)
+    check(row, "contact", current, 1e-10)
     check(row, "feed", feed*current, feed*1e-10)
     check(row, "source", -stray*(final-feed*tail), 1e-20)
 

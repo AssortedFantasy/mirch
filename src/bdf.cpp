@@ -1388,16 +1388,22 @@ public:
             NodeGroups ideal(c.nodes+1);
             for (const auto& d : c.devices) if (d.kind==Kind::V)
                 ideal.join(d.pin[0]+1,d.pin[1]+1);
+            // A series ammeter leaves the variable part of every
+            // voltage on its supernode tied to the same feed current.
+            vector<bool> monitored(c.nodes+1), guarded(c.nodes+1);
+            guarded[0]=true;
             for (int i=0; i<c.nodes; ++i)
-                if (sensors[i] && ideal.find(i+1)==0) sensors[i]=false;
+                if (sensors[i]) monitored[ideal.find(i+1)]=true;
             for (auto d : voltage) if (d->kind==Kind::R) {
-                int p=d->pin[0], n=d->pin[1];
-                if (ideal.find(p+1)==0) std::swap(p,n);
-                if (p>=0 && sensors[p] && ideal.find(n+1)==0) {
+                int p=ideal.find(d->pin[0]+1), n=ideal.find(d->pin[1]+1);
+                if (!p) std::swap(p,n);
+                if (p && !n && monitored[p]) {
                     return_controls.push_back(d);
-                    sensors[p]=false;
+                    guarded[p]=true;
                 }
             }
+            for (int i=0; i<c.nodes; ++i)
+                if (sensors[i] && guarded[ideal.find(i+1)]) sensors[i]=false;
             controlled=std::any_of(sensors.begin(),sensors.end(),[](bool b){return b;});
         }
         feedback();

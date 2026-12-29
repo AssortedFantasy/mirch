@@ -106,7 +106,6 @@ std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
              roundoff / d.value > 1e-3 * c.opt.atol);
     };
     if (std::none_of(c.devices.begin(), c.devices.end(), candidate)) return {};
-    vector<bool> storage(compact ? 0 : c.nodes);
     NodeGroups fixed(c.nodes+1);
     for (const auto& d : c.devices) {
         if (d.physics) return {};
@@ -120,8 +119,6 @@ std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
             break;
         case Kind::C: case Kind::L:
             if (d.source.wave != Wave::DC) return {};
-            if (!compact && d.kind == Kind::C && d.value)
-                for (int pin : {d.pin[0],d.pin[1]}) if (pin>=0) storage[pin]=true;
             break;
         default: return {};
         }
@@ -129,13 +126,18 @@ std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
     // Floating voltage constraints set a difference, not the absolute
     // potential. A terminal on a local supply can still take displacement
     // current. Exclude only terminals prescribed relative to ground.
+    // A zero-volt ammeter or an offset in series with a contact
+    // leaves the variable terminal's storage on the same supernode.
+    vector<bool> storage(compact ? 0 : c.nodes+1);
+    if (!compact) for (const auto& d : c.devices) if (d.kind==Kind::C && d.value) {
+        int a=fixed.find(d.pin[0]+1), b=fixed.find(d.pin[1]+1);
+        if (a!=b) storage[a]=storage[b]=true;
+    }
     auto lift = [&](const Device& d) {
-        int a = d.pin[0], b = d.pin[1];
-        bool fixed_a = fixed.find(a+1) == 0, fixed_b = fixed.find(b+1) == 0;
-        if (compact) return fixed_a != fixed_b;
-        if (fixed_a && fixed_b) return false;
-        if (fixed_a || fixed_b) return bool(storage[fixed_a ? b : a]);
-        return storage[a] && storage[b];
+        int a=fixed.find(d.pin[0]+1), b=fixed.find(d.pin[1]+1);
+        if (a==b) return false;
+        if (!a || !b) return compact || storage[a ? a : b];
+        return !compact && storage[a] && storage[b];
     };
     // A loop needs an independent voltage balance around the loop.
     // Two links in parallel, for example, can share the correct total
