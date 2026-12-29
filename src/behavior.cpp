@@ -623,6 +623,57 @@ struct Expression {
         }
     }
 
+    // i = k*ddt(v(p,n)) on that same branch is dQ/dt with Q = k*v.
+    // A separate rate coordinate asks the controller to resolve a
+    // derivative approaching zero even after all charge has settled.
+    // Keep the gain in the graph for instance edits and sensitivities.
+    ExprId branch_charge(ExprId result) {
+        if (states.size()!=1 || !states[0].differentiate || !boundaries.empty() ||
+            !currents.empty() || clock_origin>=0 || dynamic_condition) return kInvalidExpr;
+        Expr v(&graph,states[0].input);
+        const auto& diff = graph.node(v.id());
+        if (diff.op!=IrOp::Sub) return kInvalidExpr;
+        const auto& a = graph.node(diff.a);
+        const auto& b = graph.node(diff.b);
+        if (a.op!=IrOp::Var || b.op!=IrOp::Var || a.index>=int(pins.size()) ||
+            b.index>=int(pins.size())) return kInvalidExpr;
+        auto p = lower(pins[a.index]), n = lower(pins[b.index]);
+        bool reverse = p==lower(pins[1]) && n==lower(pins[0]);
+        if (!reverse && !(p==lower(pins[0]) && n==lower(pins[1]))) return kInvalidExpr;
+        auto rate = checked(v,graph.var(state_base));
+        auto scale = graph.constant(reverse ? -1. : 1.);
+        double coefficient = reverse ? -1 : 1;
+        while (result!=rate.id()) {
+            auto op = graph.node(result);
+            if (op.op==IrOp::Neg) {
+                scale = -scale;
+                coefficient = -coefficient;
+                result = op.a;
+                continue;
+            }
+            if (op.op!=IrOp::Mul) return kInvalidExpr;
+            if (graph.node(op.a).stage>=Stage::Time) std::swap(op.a,op.b);
+            auto factor = graph.node(op.a);
+            if (factor.op==IrOp::Const) coefficient *= factor.value;
+            else if (factor.op==IrOp::Param && factor.stage==Stage::Instance)
+                coefficient *= values[factor.index];
+            else return kInvalidExpr;
+            scale = scale*Expr(&graph,op.a);
+            result = op.b;
+        }
+        // Active and zero gains retain the general behavioral equation.
+        if (!(coefficient>0) || !std::isfinite(coefficient)) return kInvalidExpr;
+        PhysicsGraph dst;
+        PhysicsGraph::Specialization spec;
+        spec.hoist_recip = false;
+        auto q = graph.specialize_into(dst,spec,{(scale*(graph.var(0)-graph.var(1))).id()})[0];
+        graph = std::move(dst);
+        law.id += reverse ? " charge-" : " charge+";
+        law.ports.resize(2);
+        pins.resize(2);
+        return q;
+    }
+
     ExprId bind_states(ExprId result) {
         if (states.empty()) return result;
         PhysicsGraph::Specialization spec;
@@ -668,9 +719,14 @@ struct Expression {
         }
         in.finish();
         if (syntax_only) return {};
+        return bind_storage(bindings,result.id(),tag == 'l',ic);
+    }
+
+    Behavior bind_storage(BehaviorMap* bindings, ExprId root, bool flux,
+                          std::optional<double> ic = {}) {
         auto [it, fresh] = bindings->laws.try_emplace(law.id);
         if (fresh) {
-            bind_constitutive_law(law,std::move(graph),result.id(),tag == 'l');
+            bind_constitutive_law(law,std::move(graph),root,flux);
             it->second = std::make_shared<const PhysicsModel>(std::move(law));
         }
         auto data = std::make_shared<PhysicsDeviceData>();
@@ -714,6 +770,8 @@ struct Expression {
         // Which reference ports resolve to ground can vary by instance.
         // Include the derived port map in the kernel identity.
         law.id += derived_ports;
+        ExprId q = voltage ? kInvalidExpr : branch_charge(result.id());
+        if (q>=0) return bind_storage(bindings,q,false);
         ExprId root = bind_states(result.id());
         int branch = voltage ? int(law.ports.size()) : -1;
         if (voltage) law.ports.push_back({"branch",false,true});

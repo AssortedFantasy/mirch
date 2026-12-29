@@ -707,6 +707,26 @@ control = solve(pid.replace("ddt(v(err))", "(ddt(v(cmd))-1Meg*v(n1,y))"))
 for key, value in model.items():
     assert abs(value - control[key]) < 1e-5, (key,value,control[key])
 
+# A derivative shunt and a nonlinear capacitor share a charge balance.
+# On the first plateau, KCL integrated from the initial equilibrium gives
+# integral(v) = R*(injected charge - change of stored charge).
+shunt = """Iexc 0 out pulse(.2m .6m .3u .1u .1u 4u 10u)
+Rload out 0 1k
+Cq out 0 Q={50p*(x+x^3)}
+Bd out 0 I={25p*ddt(v(out))}
+.tran to=9u maxstep=60n rtol=1e-5 atol=1e-9 maxsteps=10000
+.measure area v(out) integral from=0 to=4u
+.measure edge v(out) rise=1 level=.42
+.measure low v(out) at=9u
+"""
+expected = .2*.35e-6 + .6*3.65e-6 - 1000*(75e-12*.4 + 50e-12*(.6**3-.2**3))
+reference = solve(shunt.replace("Bd out 0 I={25p*ddt(v(out))}", "Cbranch out 0 25p"))
+for current in ("25p*ddt(v(out))", "-ddt(v(0,out))*25p"):
+    trace = solve(shunt.replace("25p*ddt(v(out))", current))
+    assert abs(trace["area"]-expected) < 2e-11, trace
+    assert abs(trace["low"]-.2) < 1e-6, trace
+    assert abs(trace["edge"]-reference["edge"]) < 5e-11, (trace,reference)
+
 # Account for explicit clock motion in the hidden integrand's chord.
 # The ramp lasts 1 us. Its area is .5, then it holds high for .25 us.
 check(solve("""B out 0 v={idt(limit(1Meg*(time-.5u),0,1)*1Meg)}

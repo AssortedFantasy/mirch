@@ -29,6 +29,13 @@ the same circuit. A direct rate jump then asks the event solver to
 project a second derivative meter sensing a behavioral voltage source.
 It can encounter a duplicate voltage constraint and return `E_SINGULAR`.
 
+A self-controlled current `I={25p*ddt(v(p,n))}` on branch `p n`
+shares the constitutive charge path with `Q={25p*x}`. This requires a
+positive constant differential capacitance. Other controls and active
+gains keep their rate equations. The parallel nonlinear shunt test checks
+the area under the voltage against integrated KCL after settling and
+compares the crossing time with an independent fixed-capacitor deck.
+
 A nonlinear capacitor has two predictions of its current, the time
 difference of charge and capacitance times the time difference of
 voltage. Those disagree by first order in step size. Feeding the residual
