@@ -122,3 +122,30 @@ the threshold. For constant levels even a 0.1 pV step fails. A 2 V jump requires
 voltages. A genuinely redundant pair of voltage drives still fails the
 rank check. These tests do not establish a method for impulses, arbitrary
 algebraic control voltages or current-controlled derivatives.
+
+## High-gain negative feedback
+
+[Run the amplifier sweep](feedback.py) with
+`python3 tests/behavior/feedback.py out/mirch`. A buffered inverting
+amplifier has a 10 Hz pole, a finite output resistance and a 10 pF load.
+Change gain, common mode, resistance and saturation law. At DC the
+summing-node KCL reduces to a monotone scalar equation. Bisect it and
+differentiate the gain law at the root. A two-node complex solve then
+predicts the transfer, input and output resistance and 29 AC samples.
+
+On x86-64 at `68805b8`, 1,146 of the 6,144 amplifiers failed both
+`.tf` and `.ac`. A saturated drive can alternate between both limits
+even when its midpoint misses the narrow region of finite gain.
+Mirch detects opposing Newton steps and can bisect the worst behavioral
+voltage residual along that step. The result only proposes a new trial.
+The full Jacobian, physical residuals and update limits must still pass.
+At high common mode the solver can also carry two extra voltage
+corrections before reporting the small-signal slope.
+
+All 6,144 circuits then solved both analyses. The largest relative
+difference from the independent predictions was 6.93 × 10⁻⁸ or less.
+The 4,998 successful baseline transfer runs required 2,327,012 Newton
+steps. All 6,144 transfer runs together took 40,342 after the change.
+The command also exits nonzero if any relative error exceeds 10⁻⁷.
+This tests idealized negative feedback. Neither the unique-root argument
+nor the accuracy threshold extends to arbitrary multi-stable circuits.

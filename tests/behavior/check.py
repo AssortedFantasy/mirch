@@ -5,6 +5,8 @@ import math
 import subprocess
 import sys
 
+from feedback import feedback
+
 
 def solve(deck, *edits, error=None):
     p = subprocess.run([sys.argv[1], "-", *edits], input=deck, capture_output=True, text=True)
@@ -514,3 +516,12 @@ assert z > 0 and abs(3*z+math.sqrt(z)-1.5) < 1e-10, z
 norm = divider.replace("1.5","1p")
 observed = solve(norm + "B1 y 0 v={hypot(v(n),v(z))}\n.op\n.measure y v(y)")["y"]
 assert math.isclose(observed, math.sqrt(5)*1e-12/3, rel_tol=1e-10), observed
+
+# This sign reversal has no consistent root, even though the KVL
+# residual changes sign inside a Newton step.
+solve("""Bbad y 0 v={if(v(y)>0,-1,1)}
+R1 y 0 1k
+.op
+.measure level v(y)
+""", error="E_CONVERGENCE")
+feedback(sys.argv[1], "--sweep" in sys.argv)

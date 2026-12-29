@@ -893,6 +893,52 @@ void refine_wires(const Problem& p, const System& s, const Vec& x, Vec& dx, Stat
 }
 #endif
 
+// A high-gain feedback source may put both Newton endpoints deep
+// in saturation. Their midpoint need not be near the narrow interval
+// where the source responds. If the worst KVL row changes sign, use
+// its root along this step as the next trial. Linear equations remain
+// balanced along a segment between two balanced states. Always check
+// the full system and its undamped Newton correction before acceptance.
+double feedback_trial(const Problem& p, const Vec& x, const Vec& dx,
+                      const Residual& worst, double step) {
+    const double half = step*0.5;
+    if (p.given || worst.row < p.c.nodes || !worst.physical) return half;
+    for (auto d : p.physics_devs) {
+        if (d->branch != worst.row || !d->physics->behavior) continue;
+        const auto& data = *d->physics;
+        const auto* law = data.model->build.target<BehaviorLaw>();
+        if (!law || law->dynamic_condition || data.resolved_pins.empty()) continue;
+        Vec trial(x.size()), scratch, distances;
+        auto residual = [&](double u) {
+            for (int i : data.resolved_pins)
+                if (i >= 0) trial[i] = x[i]+u*dx[i];
+            return get(trial,d->pin[0])-get(trial,d->pin[1]) -
+                   law->sample(data,trial,nullptr,0,scratch,distances);
+        };
+        double lo = 0, hi = step;
+        double start = residual(lo), end = residual(hi);
+        if (!std::isfinite(start) || !std::isfinite(end) || !start ||
+            std::signbit(start) == std::signbit(end)) return half;
+        double best = 0, error = std::abs(start);
+        // At most 32 scalar law samples refine a bracket to a
+        // fraction 2^-32 of the original step. This only seeds Newton.
+        for (int k=0; k<32; ++k) {
+            double mid = std::midpoint(lo,hi);
+            double value = residual(mid);
+            if (!std::isfinite(value)) return half;
+            if (std::abs(value) < error) {
+                best = mid;
+                error = std::abs(value);
+                if (error <= worst.limit) break;
+            }
+            if (std::signbit(value) == std::signbit(start)) lo = mid;
+            else hi = mid;
+        }
+        return best ? best : half;
+    }
+    return half;
+}
+
 void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
             int max_iterations = 100) {
     System s;
@@ -912,7 +958,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
     const bool check_updates = p.nonlinear || (dc && dc->refine_linear);
     Vec scale, dx, previous, rest, model_scale;
     Vec before_polish;
-    int balanced = 0, stalled = 0;
+    int balanced = 0, stalled = 0, corrections = 0;
 #ifdef MIRCH_OSDI
     StackCheck stack;
 #endif
@@ -1065,7 +1111,21 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
             if (!small || residual.scaled > 1) x.swap(before_polish);
             return;
         }
-        if (small && residual.scaled <= 1 && iteration) {
+        // The Jacobian scale of a feedback equation may contain two
+        // large controls whose difference is tiny. If their common
+        // mode hides a voltage residual on the actual output, preserve
+        // this correction in the wide state and check the law again.
+        // One correction can recover the differential input and a
+        // second can correct the slope at that updated input.
+        bool polish = small && residual.scaled <= 1 && iteration && !shunt && !p.given &&
+            p.wide_result && wide && corrections < 2 && iteration+2 < max_iterations &&
+            std::any_of(p.physics_devs.begin(),p.physics_devs.end(),[&](auto d) {
+                if (d->branch < 0 || !d->physics->behavior) return false;
+                double scale = std::abs(get(x,d->pin[0])) + std::abs(get(x,d->pin[1]));
+                return std::abs(s.f[d->branch]) > voltage_limit(scale);
+            });
+        if (polish) ++corrections;
+        if (small && residual.scaled <= 1 && iteration && !polish) {
             if ((p.given && !p.event) || shunt || !p.nonlinear ||
                 iteration+1 == max_iterations || (wide && !wide->v.empty()) || !rest.empty())
                 return;
@@ -1159,7 +1219,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
         }
         // A clipped Newton step can bounce indefinitely between two
         // saturation regions. If successive voltage moves cancel almost
-        // completely, try their midpoint and re-evaluate the full model.
+        // completely, try their midpoint or a bracketed feedback step.
         // Do not mix branch currents and volts in the distance test.
         if (p.nonlinear && !small && iteration >= 3) {
             if (!previous.empty()) {
@@ -1168,7 +1228,8 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
                     step = std::max(step, std::abs(previous[i]));
                     progress = std::max(progress, std::abs(previous[i] + damping*dx[i]));
                 }
-                if (step > 0 && progress < 0.125*step) damping *= 0.5;
+                if (step > 0 && progress < 0.125*step)
+                    damping = feedback_trial(p,x,dx,residual,damping);
             }
             previous.resize(p.c.nodes);
             for (int i=0; i<p.c.nodes; ++i) previous[i] = damping*dx[i];
@@ -1177,7 +1238,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
         // an entire branch current. Preserve the correction until after
         // subtraction, using the same device stamps and physical checks.
         if (wide && wide->v.empty() && (shunt || p.wide_result) &&
-            (!rest.empty() || contact_error || (iteration && (!p.nonlinear || small) && residual.scaled > 1)))
+            (polish || !rest.empty() || contact_error || (iteration && (!p.nonlinear || small) && residual.scaled > 1)))
             wide->v.assign(x.begin(),x.begin()+p.c.nodes);
         // A wide contact correction can keep straddling a rounded
         // compact-model current even after every update is small. Try
