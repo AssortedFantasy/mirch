@@ -43,3 +43,37 @@ This is a warning threshold. The solver can still miss a fast feature
 between accepted times, particularly one without a source breakpoint.
 A reported magnitude below the floor still enters THD. Check convergence
 by tightening the time step and tolerances for a weak-distortion claim.
+
+## Optional RC accuracy sweep
+
+The [sweep](sweep.py) draws three-tone series drives, RC poles and stop
+phases with seed 321771. It predicts both output voltage and signed source
+current. Each sine phasor sees `1 / (1 + jωRC)` at the capacitor. The
+difference between initial drive and steady response adds an exponential,
+projected analytically onto every bin. This matters even in a linear circuit
+when the last period contains startup.
+
+```sh
+for startup in 0 20; do
+  python3 tests/four/sweep.py out/mirch --count 240 --startup "$startup"
+  python3 tests/four/sweep.py out/mirch --count 240 --startup "$startup" --steps-per-cycle 1024
+done
+python3 tests/four/sweep.py out/mirch --startup 0 --case 19 | out/mirch run - tran.method=trap
+```
+
+On revision `82a51ab` all 2,880 measurements per grid returned THD.
+These are the largest absolute errors in **percentage points** across
+both startup settings. The refined grid limits the entire transient to
+steps no longer than 1/1024 of a fundamental cycle.
+
+| Method | Default step limits | Refined |
+| --- | ---: | ---: |
+| BDF | 0.00009854 | 0.00000101 |
+| SDIRK2 | 0.00037606 | 0.00027934 |
+| Trapezoidal | 0.0244414 | 0.00086881 |
+
+In case 19 with zero extra time constants, the exact finite-window result
+for `v(x)` is 153.341939%. Trapezoidal integration gave 153.366381% and
+then 153.342808%. A numerically converged projection here still includes
+the natural response. It would be misleading to attribute it to nonlinear
+distortion. These checks cover linear single-pole circuits.
