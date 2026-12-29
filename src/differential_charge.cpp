@@ -115,6 +115,12 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
             // A single tangent can veto a whole charge network. Keep
             // the allowance for changes negligible on the Newton scale.
             change = std::max(change,std::min({roundoff/64,absolute,relative*r.motion}));
+            // An individual charge subtraction can lose several ulps.
+            // When both the subtraction disagreement and the tangent
+            // spread fit that same roundoff bound, also allow the
+            // stricter relative test on the net increment. Opposing
+            // terminal motions cannot enlarge this allowance.
+            change = std::max(change,std::min(roundoff,relative*std::abs(average)));
             // On a resolved ramp the net displacement may dwarf the
             // absolute budget. On smooth storage the trapezoid error
             // is third order in dx. Screen the squared relative half

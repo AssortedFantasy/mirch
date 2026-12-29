@@ -564,11 +564,15 @@ conditioning, without independently validating charge accuracy.
 BDF and trap try the differential calculation on stalled Newton solves
 and when `h ≤ ∛ε t`. This changes when we evaluate the two tangents.
 Each connected component still has to pass the displacement, tangent
-and charge tests. A tangent change above 1 ppm has two possible routes.
+and charge tests. A tangent change above 1 ppm has three possible routes.
 
 * In the absolute test, keep the change within ε times the charge operand
   scale, the relative bound `√(0.001 rtol)` on total motion and 1% of the
   absolute Newton residual budget after conversion to current.
+* A terminal charge formed by subtraction can lose multiple ULPs.
+  If the sampled discrepancy and the tangent spread both fit the
+  existing 64 ε operand bound, also allow `√(0.001 rtol)` times
+  the **net** increment. Opposing currents tighten this bound.
 * During a fast ramp, the displacement current itself can be much larger
   than that absolute budget. Require the integrated tangent to match the
   sampled difference within **one** ε on the operand scale. Also require
@@ -576,6 +580,15 @@ and charge tests. A tangent change above 1 ppm has two possible routes.
   to the displacement. This estimates smooth trapezoidal error from
   squared relative variation. Cancellation tightens the test. Smooth
   endpoints can still miss a kink inside the step.
+
+The middle test matters on fast, skewed inputs. On the 4-bit SS adder
+(0.8 ps ramps, seed 2, `rtol=1e-6 atol=1e-9`), a private source changed
+by 3.88 × 10⁻³⁵ C between endpoint tangent estimates. This was just over
+1 ppm of total motion. The discrepancy with sampled charge was already
+15 times greater than that spread. One terminal then disabled the
+quadrature across the whole group. On `00e080a`, 12,000 steps reached
+only 8.001 ps. With the net test, seeds 2, 9 and 10 complete 500 ps in
+under 7,400 steps. See the [adder checks](../linear/README.md).
 
 At `rtol=1e-7 atol=1e-10`, on `39c8f5a` the comparator and pump each
 spent 10,000 steps around the first pulse. The tight runs in
