@@ -29,7 +29,8 @@ void DifferentialCharge::group_storage(const System& accepted, int size) {
 
 void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePlan& plan,
                                const System& accepted, const System& sys, const Vec& x,
-                               [[maybe_unused]] const Vec& state, const Vec& dx, Vec& delta_q, bool second) {
+                               [[maybe_unused]] const Vec& state, const Vec& dx, Vec& delta_q,
+                               bool second, double alpha) {
     constexpr double eps = std::numeric_limits<double>::epsilon();
     struct Row { double start = 0, end = 0, motion = 0, bias = 0; bool small = true, valid = true; };
     if (charge_group.empty()) group_storage(accepted,c.size());
@@ -38,7 +39,15 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
     // Jacobian along dx by the trapezoid rule. Both Jacobians
     // include all terminal stamps. Never mix this quadrature on one
     // terminal with a sampled difference on another.
-    const double step_limit = std::sqrt(eps);
+    // The trapezoidal Jacobian integral has a cubic error on smooth
+    // storage. Screen at its roundoff scale, then require the actual
+    // terminal tests below. A square-root screen can turn off quadrature
+    // while division by h still magnifies a single ulp into a large
+    // displacement current.
+    const double step_limit = std::cbrt(eps);
+    const double relative = std::sqrt(.001*c.opt.rtol);
+    // One percent of the absolute KCL residual allowance, in coulombs.
+    const double absolute = alpha>0 ? .01*(.01*1e-3*c.opt.atol)/alpha : 0;
     Vec operands;
 #ifdef MIRCH_BSIM4
     plan.bsim_charge_scale(operands);
@@ -67,12 +76,17 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
 #endif
     for (int i = 0; i < c.size(); ++i) {
         auto& r = rows[i];
-        double change = std::min(1e-6,std::sqrt(.001*c.opt.rtol))*r.motion;
+        double change = std::min(1e-6,relative)*r.motion;
         double roundoff = 64*eps*(r.bias + std::abs(accepted.q[i]) + std::abs(sys.q[i]));
         // Source charge is itself a subtraction of terminal
         // charges. Use its operands only to test consistency,
         // never to enlarge a Newton or endpoint KCL allowance.
         if (size_t(i) < operands.size()) roundoff += 64*eps*operands[i];
+        // A single slight tangent change can veto a whole component.
+        // In BDF and trap, permit a larger change only below both
+        // the charge resolution and a fraction of the Newton budget.
+        if (absolute>0)
+            change = std::max(change,std::min({roundoff/64,absolute,relative*r.motion}));
         double average = std::midpoint(r.start,r.end);
         if (!(r.small && std::isfinite(change) && std::isfinite(roundoff) &&
               (!second || choices[i].first) &&

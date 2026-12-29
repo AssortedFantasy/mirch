@@ -357,7 +357,9 @@ give 3.88612 mV at 50 ps and agree within 0.12 nV.
   capacitor can still traverse its entire voltage range on a short step.
 - Apply the charge Jacobian at both ends to the stage displacement and
   take the average. Require every contributing change to be within
-  `√ε max(1, |x|)` in SI units. The two directional derivatives must
+  `∛ε max(1, |x|)` in SI units. This screen reflects the cubic error
+  of trapezoidal integration on smooth charge. For SDIRK2 the two
+  directional derivatives must
   agree within the smaller of 1 ppm and `√(0.001 rtol)` times the
   sum of absolute terms.
 - Compare the average with the sampled charge difference within 64 ε

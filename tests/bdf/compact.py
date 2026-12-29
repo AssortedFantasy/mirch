@@ -8,6 +8,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from models.osdi.build107 import MODULE
+from tests.linear.adders import cell
 
 
 def comparator(reverse):
@@ -58,6 +59,27 @@ Rout out 0 1meg
 """
 
 
+def ripple(sense):
+    # 11 + 00 + Cin. A tiny sensing resistor changes the conditioning
+    # substantially while dropping less than a microvolt on this load.
+    rail = "sensed" if sense else "vdd"
+    lines = ["Vreturn ref 0 0", *cell("28t_out"), "Vcarry c0 0 pulse(0 .7 20p 10p 10p 200p 500p)"]
+    if sense:
+        lines.append("Rfeed vdd sensed 100u")
+    for i in range(2):
+        lines.extend([f"Va{i} a{i} 0 .7", f"Vb{i} b{i} 0 0",
+                      f"Xb{i} a{i} b{i} c{i} s{i} c{i+1} {rail} ref bit", f"Cs{i} s{i} 0 1f"])
+    return "\n".join(lines) + """
+.tran to=150p maxstep=1p rtol=1e-6 atol=1e-9
+.measure initial v(c2) at=10p
+.measure carry v(c2) at=145p
+.measure sum0 v(s0) at=145p
+.measure sum1 v(s1) at=145p
+.measure edge v(c2) rise=1 level=.35
+.measure charge i(Vdd) integral
+"""
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("process", type=Path, help="ASAP7 --all-corners kit with process.osdi")
@@ -105,6 +127,15 @@ def main():
         if not result["end"] > .7:
             raise AssertionError((method, result))
         compare(method, result, pump)
+
+    direct = solve(ripple(False), "bdf")
+    sensed = solve(ripple(True), "bdf")
+    for result in (direct, sensed):
+        if not (result["initial"] < .02 and result["carry"] > .68 and
+                max(abs(result[name]) for name in ("sum0", "sum1")) < .02 and
+                25e-12 < result["edge"] < 145e-12 and result["charge"] < 0):
+            raise AssertionError(result)
+    compare("bdf", sensed, {key: direct[key] for key in ("edge", "charge")})
 
 
 if __name__ == "__main__":

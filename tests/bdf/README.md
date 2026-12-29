@@ -524,3 +524,23 @@ pump reached 0.916038 V at 1 ns from 0.7 V. Against SDIRK2 at
 0.036 µV in pump voltage and 0.12 aC in the two integrated source
 charges. All three methods share the underlying device laws. Agreement
 checks the time integration and leaves the device models unvalidated.
+
+The same compact test drives 11 + 00 through a two-bit ripple adder
+at 25 °C. Compare a direct supply with one behind a 100 µΩ shunt at
+`rtol=1e-6`, `atol=1e-9`. Both should change from carry low to
+carry high with both sum bits low. On `0d0c0a0`, the first ramp could
+stall when *one* terminal exceeded the √ε displacement screen. Switching
+the entire component to sampled differences at that point multiplied
+charge roundoff by the BDF coefficient.
+
+Use the [short-step charge tests](../transient/README.md#displacement-current-near-a-breakpoint)
+with the cubic displacement screen. BDF and trap allow a derivative
+change above 1 ppm only within all three bounds — ε times the charge
+operand scale, the existing relative bound `√(0.001 rtol)`, and 1% of
+the absolute Newton residual budget after conversion to current. On
+these retries the static Newton correction also uses the low bits of
+the state increment. The physical checks still use the rounded
+endpoint. Both supplies gave a 350 mV crossing at 55.4675 ps and
+delivered 2.08244 fC in 150 ps, in under 1,700 accepted steps with
+no Newton retries. The near-ideal shunt checks sensitivity to
+conditioning, without independently validating charge accuracy.

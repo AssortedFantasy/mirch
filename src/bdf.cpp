@@ -806,7 +806,7 @@ class BDF {
             plan.add_storage(dense,rhs);
             if (average) {
                 if (!trap) charge_correction=rhs;
-                differential.apply(c,plan,origin,sys,a.x,x,dense,rhs);
+                differential.apply(c,plan,origin,sys,a.x,x,dense,rhs,false,f.alpha);
                 if (!trap) for (int i=0; i<c.size(); ++i)
                     charge_correction[i]=rhs[i]-charge_correction[i];
             }
@@ -846,6 +846,14 @@ class BDF {
                     residual=rhs[i];
                 }
             }
+            // Charge differences on tiny steps already include the
+            // low bits of the Newton displacement. The static part of
+            // the same linearization needs them too. An ulp across a
+            // 1 mOhm contact is enough to stall an otherwise converged
+            // supply-current update. Change only the correction RHS,
+            // preserving both physical tests above on the rounded state.
+            if (average && pass>0)
+                for (auto [i,j,v] : sys.df) rhs[i]-=v*tail[j];
             // A one-tick step at high bias can have identical rounded
             // endpoint voltages while charging a capacitor. Apply KVL to
             // the increments as well as checking the absolute residual
