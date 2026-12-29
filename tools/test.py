@@ -255,7 +255,7 @@ SHARED = {
     "analysis circuit error mirch result stats system types": "smoke",
     "dc channel_seed": "dc bias prebias differential behavior bench/dc-returns",
     "device stamp": "device compiler diode bipolar magnetics gradients",
-    "linear csc": "linear ac dc ports session",
+    "linear csc contact_schur": "linear ac dc ports session",
     "wide_float": "linear ac dc ports session behavior mi",
     "main model_setup": "help terminal record frontend trace stability profile",
     "parser": "parser hierarchy sections current drain amplifier trig_targ import_spice model_scope calculator mi_wrappers",
