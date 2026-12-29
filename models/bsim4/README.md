@@ -130,6 +130,19 @@ with `python3 models/bsim4/check.py out/bsim4.a`. The same test checks
 that a 10 fV forward bias gives 1.25 × 10⁻²⁹ C in the positive perimeter
 drain example. The earlier result was 1.2490009 × 10⁻²⁹ C.
 
+With `rbodymod=0` both junction charges enter the same bulk row as the
+intrinsic channel. The adapter corrects each charge with opposite signs
+on its contact and on that row. The area test in [hidden.c](hidden.c)
+adds 1 µm² at a time. For a 10 fV bias and 0.5 mF/m², the increment
+must be 5 × 10⁻³⁰ C. BSIM4.5 gave 5.107 × 10⁻³⁰ C before the fix.
+
+[One access transistor](recharge.cir) reproduces the effect in a
+disconnected SRAM bitline. At `7cf6229`, BDF, trap and SDIRK2 all stalled
+just after recharge began at 1.75 ns. Subtracting rounded charges then
+dividing by a shrinking timestep amplified the error. All three methods
+now deliver about 7.5224 fC, within 0.001 fC of ngspice Gear with a
+5 fs step ceiling. Run `make check-bsim4` for both tests.
+
 On `5787dac` the SKY130 TT inverter failed just after 500 ps with a
 20.75 pA residual at the PMOS source body contact against a 5.00 pA
 limit. The derivative jump had disabled differential charge evaluation,

@@ -156,6 +156,16 @@ print i(vg)
             raise ValueError(f"ramp jump at {stop} s {jump} A, expected near {expected} A")
 
 
+def recharge(directory, engine):
+    # Off-state SRAM access device. ngspice Gear, 5 fs maximum step,
+    # reltol=1e-7, abstol=1e-15, vntol=1e-9, chgtol=1e-22.
+    for method in ("bdf", "trap", "sdirk2"):
+        cmd = [engine, DECK.with_name("recharge.cir"), f"tran.method={method}"]
+        result = json.loads(run(directory, cmd))["results"]
+        compare(f"bitline recharge {method}", {k: r["value"] for k, r in result.items()},
+                dict(supply=-7.52237e-15, final=1.1), 1, dict(supply=1e-18, final=1e-6))
+
+
 def reversals(directory, engine, ng_engine):
     """Right derivative at Vds=0 on the reversed branch, with no series contacts."""
     path = directory / "reversal.cir"
@@ -527,6 +537,7 @@ def main():
         layout_changes(directory, args.mirch.resolve())
         contacts(directory, args.mirch.resolve())
         body_fold(directory, args.mirch.resolve())
+        recharge(directory, args.mirch.resolve())
         short_ramps(directory, args.mirch.resolve(), args.ngspice.resolve())
         reversals(directory, args.mirch.resolve(), args.ngspice.resolve())
         terminals(directory, args.mirch.resolve(), args.ngspice.resolve())

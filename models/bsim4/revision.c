@@ -113,12 +113,12 @@ static void depletion(struct Junction *j, double v, double c0, double phi, doubl
 static void junction(Unit *u, MirchBsim4Eval *e, int drain, double scale) {
     const B(model) *m = &u->model;
     B(instance) *x = &u->instance;
-    int body = drain ? x->B(dbNode) : x->B(sbNode);
+    int body = x->B(rbodyMod) ? (drain ? x->B(dbNode) : x->B(sbNode)) : x->B(bNodePrime);
     int contact = drain ? x->B(dNodePrime) : x->B(sNodePrime);
     double q = u->state[drain ? x->B(qbd) : x->B(qbs)];
     // Vdbd = Vdbs - Vds and its reverse-channel counterpart can
     // lose either sign of the drop. Use the direct voltage for both
-    // the isolated charge and the derivative read by acLoad.
+    // the junction charge and the derivative read by acLoad.
     double v = m->B(type) * (u->d.v[body] - u->d.v[contact]);
     if (fabs(v) < 1e-3 && isfinite(q)) {
         double gate = x->pParam->B(weffCJ) * x->B(nf);
@@ -140,10 +140,15 @@ static void junction(Unit *u, MirchBsim4Eval *e, int drain, double scale) {
         }
         if (drain) x->B(capbd) = j.c;
         else x->B(capbs) = j.c;
-        e->q[contact-1] += scale * (q - j.q);
+        // qd and qs each contain -Qjunction. With a common bulk,
+        // qb includes both junctions and the intrinsic channel term.
+        // Correct only the corresponding contribution to that sum.
+        double correction = scale * (q - j.q);
+        e->q[contact-1] += correction;
+        if (!x->B(rbodyMod)) e->q[body-1] -= correction;
         q = j.q;
     }
-    e->q[body-1] = scale * q;
+    if (x->B(rbodyMod)) e->q[body-1] = scale * q;
 }
 
 static int load(MirchBsim4 *d, MirchBsim4Eval *e, MirchBsim4Point *point) {
@@ -180,10 +185,8 @@ static int load(MirchBsim4 *d, MirchBsim4Eval *e, MirchBsim4Point *point) {
     e->q[x->B(sNodePrime)-1] = s * u->state[x->B(qs)];
     e->q[x->B(bNodePrime)-1] = s * u->state[x->B(qb)];
     if (x->B(rgateMod) == 3) e->q[x->B(gNodeMid)-1] = s * u->state[x->B(qgmid)];
-    if (x->B(rbodyMod)) {
-        junction(u, e, 1, s);
-        junction(u, e, 0, s);
-    }
+    junction(u, e, 1, s);
+    junction(u, e, 0, s);
     return 0;
 }
 

@@ -144,6 +144,35 @@ static void tiny_junctions(int zero_perimeter) {
     mirch_bsim4_destroy(d);
 }
 
+// With no body network, both junctions share the bulk charge with the
+// channel. Vary only one area to isolate the corresponding increment.
+// At 10 fV, Q = Cj(0) * V to 14 digits, but Qbulk can be much larger.
+static void shared_junctions(void) {
+    MirchBsim4Param inst[] = {parameter(0, "ad", 0), parameter(0, "as", 0)};
+    MirchBsim4 *base = mirch_bsim4_build(rev, pmos, 1e-6, 180e-9, 25, NULL, 0, inst, 2);
+    if (!base || mirch_bsim4_nodes(base) != 4) fail("shared setup", 0, 0, 0, 1);
+    for (int k = 0; k <= 2; k += 2) {
+        inst[k/2].value = 1e-12;
+        MirchBsim4 *extra = mirch_bsim4_build(rev, pmos, 1e-6, 180e-9, 25, NULL, 0, inst, 2);
+        inst[k/2].value = 0;
+        if (!extra || mirch_bsim4_nodes(extra) != 4) fail("extra setup", 0, k, 0, 1);
+        for (int s = -1; s <= 1; s += 2) {
+            double v[4] = {0};
+            v[k] = s * 1e-14;
+            MirchBsim4Eval a = eval(base, v), b = eval(extra, v);
+            double expected = 5e-4 * 1e-12 * v[k];
+            for (int j = 0; j < 4; ++j) {
+                double dq = b.q[j] - a.q[j];
+                double goal = j == k ? expected : j == 3 ? -expected : 0;
+                double tol = 1e-12*fabs(expected) + 8*DBL_EPSILON*fabs(a.q[j]);
+                if (fabs(dq-goal) > tol) fail("shared junction", j, k, dq, goal);
+            }
+        }
+        mirch_bsim4_destroy(extra);
+    }
+    mirch_bsim4_destroy(base);
+}
+
 // Keep the external drain at zero. Only the internal contact moves.
 // A gate at 1 V erases this difference in Vgs - (Vgs - Vds).
 // Compare both orientations at 7 aV with the same side at 58 pV.
@@ -300,6 +329,7 @@ int main(void) {
             mirch_bsim4_destroy(d);
         }
         for (pmos = 0; pmos <= 1; ++pmos) {
+            shared_junctions();
             tiny_junctions(0);
             if (rev == 45) tiny_junctions(1);
             for (reverse = 0; reverse <= 1; ++reverse)

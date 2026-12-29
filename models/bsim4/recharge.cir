@@ -1,0 +1,10 @@
+* Recharge a bitline while the disconnected cell holds a small voltage.
+Vbl bl 0 pwl(0 0 1.75n 0 1.8n 1.1)
+Rbl bl b 0.5
+Cbl b 0 2f
+Vq q 0 53u
+Mal b 0 q 0 n w=0.25u l=45n nrd=1 nrs=1 ad=450f as=450f pd=10u ps=10u
+.model n nmos (level=54 version=4.8.3 vth0=.35 u0=.05 rgatemod=3 rsh=25 rshg=7)
+.tran to=1.81n maxstep=5p
+.measure supply i(Vbl) integral
+.measure final v(b) at=1.81n
