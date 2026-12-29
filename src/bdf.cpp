@@ -418,8 +418,9 @@ struct Ringing {
 };
 
 // A winding stores flux in its branch equation. Its terminal KCL
-// contains no dQ/dt unless another device stores charge there. Keep
-// unknown device laws on the ordinary history path, including extra pins.
+// contains no dQ/dt unless another device stores charge there. A missing
+// dQ/dx row alone cannot certify this, e.g. Q(t) from a behavioral source.
+// Keep unknown device laws on the ordinary history path, including extra pins.
 vector<int> algebraic_winding_nodes(const Circuit& c) {
     if (std::none_of(c.devices.begin(),c.devices.end(),[](const Device& d){
         return d.kind==Kind::L;

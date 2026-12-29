@@ -619,4 +619,23 @@ Rload out 0 3.3
         assert abs(outputs[0] - outputs[1]) < 1e-7, outputs
 
 
+def winding_charge_history():
+    # No partial dQ/dx, even structurally, yet dQ/dt injects 1000*t A.
+    # The 1 mH / 1 kΩ parallel pair has a 1 µs time constant.
+    row = run("""Bdrive 0 n i={ddt(500*time*time)}
+Rshunt n 0 1k
+L1 n 0 1m
+.tran to=8u maxstep=10n rtol=1e-7 atol=1e-10
+.measure v1 v(n) at=1u
+.measure i1 i(L1) at=1u
+.measure v8 v(n) at=8u
+.measure i8 i(L1) at=8u
+""", "tran.method=trap")
+    for t in (1, 8):
+        volts = 1 - math.exp(-t)
+        assert abs(row["results"][f"v{t}"]["value"] - volts) < 1e-6, row
+        assert abs(row["results"][f"i{t}"]["value"] - (t - volts)*1e-3) < 1e-9, row
+
+
 rectifier_commutation()
+winding_charge_history()
