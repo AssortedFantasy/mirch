@@ -1,6 +1,5 @@
 """Ordered, unit-checked views of live Mirch sensitivities."""
 
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from math import isfinite
 from os import getpid
@@ -70,6 +69,7 @@ def _linearize(base, parameters, outputs, x):
 
 @contextmanager
 def _stream(path, parameters, outputs, **options):
+    from concurrent.futures import ThreadPoolExecutor
     from . import study
 
     # JIT callbacks can run on a different thread. Keep creation, edits and
@@ -81,6 +81,19 @@ def _stream(path, parameters, outputs, **options):
             yield lambda x: owner.submit(_linearize, base, parameters, outputs, x).result()
         finally:
             owner.submit(context.__exit__, None, None, None).result()
+
+
+@contextmanager
+def _native(path, parameters, outputs, **options):
+    from ._native import NativeSession
+
+    with NativeSession(path, parameters, outputs, **options) as session:
+        def evaluate(x):
+            values, matrix = session.evaluate(x, jacobian=True)
+            n = len(parameters)
+            rows = tuple(tuple(matrix[i:i+n]) for i in range(0, len(matrix), n))
+            return tuple(values), rows, (session.derivative_scope,)
+        yield evaluate
 
 
 class Differentiable:
@@ -95,7 +108,13 @@ class Differentiable:
     def __init__(self, deck: str | Path | Circuit,
                  parameters: Sequence[str] | Mapping[str, str],
                  outputs: Mapping[str, str], *, experiment: str | None = None,
-                 mirch: str | Path | None = None, osdi=None):
+                 mirch: str | Path | None = None, osdi=None,
+                 backend: str = "stream", library: str | Path | None = None):
+        if backend not in ("stream", "native"):
+            raise ValueError("Choose backend='stream' or backend='native'")
+        if backend == "native" and mirch is not None or backend == "stream" and library is not None:
+            raise ValueError("Use mirch= with the stream backend or library= with the native backend")
+        self._native = backend == "native"
         if isinstance(parameters, (str, bytes)) or not isinstance(parameters, (Sequence, Mapping)):
             raise TypeError("Specify an ordered sequence or mapping of parameters")
         if not isinstance(outputs, Mapping):
@@ -113,7 +132,10 @@ class Differentiable:
         self._parameters = tuple(parameters.items()) if self._checked else tuple((k, "") for k in names)
         self._outputs = tuple(outputs.items())
         self._deck = deck
-        self._options = dict(experiment=experiment, mirch=mirch, osdi=osdi)
+        if self._native:
+            self._options = dict(experiment=experiment, library=library, osdi=() if osdi is None else osdi)
+        else:
+            self._options = dict(experiment=experiment, mirch=mirch, osdi=osdi)
         self._evaluate = None
         self.derivative_scope: tuple[str, ...] = ()
 
@@ -134,8 +156,12 @@ class Differentiable:
                 path = stack.enter_context(path.materialize())
             if str(path).endswith(".mi") != self._checked:
                 raise ValueError("Pass parameter units for .mi bindings and a list of names for SPICE")
-            self._evaluate = stack.enter_context(
-                _stream(path, self._parameters, self._outputs, **self._options))
+            if self._native:
+                params = dict(self._parameters) if self._checked else self.parameters
+                session = _native(path, params, dict(self._outputs), **self._options)
+            else:
+                session = _stream(path, self._parameters, self._outputs, **self._options)
+            self._evaluate = stack.enter_context(session)
             self._stack = stack.pop_all()
             self._pid = getpid()
             self.derivative_scope = ()
@@ -150,7 +176,17 @@ class Differentiable:
         if self._evaluate is None or self._pid != getpid():
             raise RuntimeError("Use an open Differentiable session in the original process")
         self.derivative_scope = ()
-        values, jacobian, self.derivative_scope = self._evaluate(_vector(x, len(self._parameters)))
+        # libmirch checks the size and finiteness of borrowed double buffers.
+        if self._native:
+            try:
+                view = memoryview(x)
+            except TypeError:
+                view = None
+            if view is None or view.format != "d" or view.ndim != 1:
+                x = _vector(x, len(self._parameters))
+        else:
+            x = _vector(x, len(self._parameters))
+        values, jacobian, self.derivative_scope = self._evaluate(x)
         return values, jacobian
 
     def value_and_grad(self, x) -> tuple[float, tuple[float, ...]]:

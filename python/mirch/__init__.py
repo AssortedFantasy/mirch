@@ -16,9 +16,10 @@ from ._worker import WorkerError, modules
 from ._corners import ProcessCorners
 from ._circuit import Circuit
 from ._differentiate import Differentiable
+from ._native import NativeError, NativeSession
 
 __all__ = ["study", "find_mirch", "ask_many", "Design", "Answer", "CaseError", "WorkerError", "ProcessCorners",
-           "Circuit", "Differentiable"]
+           "Circuit", "Differentiable", "NativeSession", "NativeError"]
 
 
 class CaseError(RuntimeError):

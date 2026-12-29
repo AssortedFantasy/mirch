@@ -562,6 +562,13 @@ value and a flat gradient. This works as a SciPy `jac=True` callback.
 A rejected edit, failed solve, or unavailable selected measurement raises.
 After a missing crossing, try another point in the same session.
 
+The default stream keeps the executable in a separate process. For a trusted
+deck, [build the shared library](../lib/README.md) and pass
+`backend="native"` in place of `mirch=...` to run inside Python.
+Use `library=path` if it lives elsewhere. Pass a writable contiguous
+binary64 vector to borrow its input buffer during the call. For raw
+row-major output buffers, use `mirch.NativeSession` directly.
+
 The stream sends one sensitivity request per column with the entire
 input vector. It rejects inconsistent output values across columns.
 Use a single DC point, AC tone or transient experiment. Inspect
