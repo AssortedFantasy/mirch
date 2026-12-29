@@ -59,7 +59,7 @@ S(f) = white_psd + flicker_psd_1hz / f_Hz
 ```
 
 A positive lower cutoff is mandatory for flicker. Each active component
-gets `bins` equal-power frequency intervals. Draw one frequency in each
+gets `bins` equal-power intervals in each requested band. Draw one frequency in each
 interval, uniformly in Hz for white and uniformly in log frequency for
 flicker. Give its sine and cosine coefficients independent Gaussian draws
 of variance equal to the interval's integrated power. Consequently the
@@ -72,6 +72,30 @@ differ from the ensemble. Increase the number of bins and compare many
 seeds for a narrowband receiver or a long record. Changing the number of
 bins changes the waveform. Treat this as explicit external noise. It omits
 internal transistor noise, bias-dependent intensities and device correlations.
+
+## A correct PSD can still predict too many samples above threshold
+
+Consider a single stationary sample after a low-pass RC with pole
+`fc = 1/(2πRC)`. Drive it with white Gaussian noise up to 100 fc.
+A continuous Gaussian model gives a probability of 0.001350 above
+three output standard deviations. For finite lines the sample is Gaussian
+**given the frequencies**, but those frequencies change between seeds.
+A draw with an unusually strong response near the pole can dominate
+the tail. Split the band near the pole to reduce that variation.
+
+```python
+from math import tau
+fc = 1 / (tau * 10_000 * 10e-12)
+path = BandNoise(high_hz=100*fc, breaks_hz=(fc, 3*fc, 10*fc, 30*fc),
+                 white_psd=4 * 1.380649e-23 * 300 / 10_000, bins=8, seed=7)
+```
+
+The [check](transient.py) uses the analytic RC transfer to compute the
+variance for each frequency draw, integrates the conditional Gaussian
+tail exactly and averages over 4,096 seeds. With 40 evenly spaced bins
+the estimated probability is 0.003083. With the **same 40 lines** split
+across five bands as above it is 0.001349. Repeat this check around your
+own resonances and refine the bands independently of the time step.
 
 ## Replay and check
 

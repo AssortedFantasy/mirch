@@ -26,6 +26,7 @@ def drive(seed, scale=1):
 def check_generator():
     for kwargs in ({"low_hz": 0, "flicker_psd_1hz": 1}, {"low_hz": HIGH},
                    {"white_psd": -1}, {"white_psd": math.nan}, {"seed": True},
+                   {"breaks_hz": (2., 1.)}, {"breaks_hz": (HIGH,)}, {"breaks_hz": (1., 1.)},
                    {"bins": 0}, {"bins": 1.5}, {"seed": -1}):
         try:
             BandNoise(**(dict(seed=0, high_hz=HIGH, white_psd=WHITE) | kwargs))
@@ -83,6 +84,31 @@ def check_lags():
             moment[k] += samples[0]*value / draws
     assert max(abs(m-y) for m, y in zip(moment, (1, 2/math.pi, 0))) < .05, moment
     print(json.dumps(dict(paths=draws, lag_s=lags, covariance=moment)))
+
+
+def check_tail():
+    # Gaussian coefficients make the stationary RC sample Gaussian at
+    # fixed frequencies. Integrate out the coefficients exactly, then
+    # average the conditional tail over independent frequency grids.
+    pole = 1/(math.tau * R * C)
+    variance = WHITE * R**2 * pole * math.atan(100)
+    target = .5 * math.erfc(3/math.sqrt(2))
+    draws = 4096
+    estimates = []
+    for bins, breaks in ((40, ()), (8, (1, 3, 10, 30))):
+        edges = (0, *breaks, 100)
+        widths = [(b-a)*pole/bins for a, b in zip(edges, edges[1:]) for _ in range(bins)]
+        tail = 0.
+        for seed in range(draws):
+            noise = BandNoise(seed=seed, high_hz=100*pole, white_psd=WHITE, bins=bins,
+                              breaks_hz=tuple(f*pole for f in breaks))
+            power = WHITE * R**2 * math.fsum(
+                width/(1 + (tone.frequency_hz/pole)**2)
+                for width, tone in zip(widths, noise.tones, strict=True))
+            tail += .5 * math.erfc(3 * math.sqrt(variance/(2*power))) / draws
+        estimates.append(tail)
+    assert estimates[0] > 1.5*target and abs(estimates[1]/target - 1) < .01, estimates
+    print(json.dumps(dict(paths=draws, continuous=target, uniform=estimates[0], split=estimates[1])))
 
 
 def solve(command, deck, overrides=()):
@@ -166,6 +192,7 @@ if __name__ == "__main__":
     check_generator()
     check_ensemble()
     check_lags()
+    check_tail()
     check_filter(args.mirch)
     if args.osdi:
         check_comparator(args.mirch, args.osdi)
