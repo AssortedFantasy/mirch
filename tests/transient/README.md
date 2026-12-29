@@ -241,18 +241,19 @@ supply by a gain of 10⁷ produces about 71 nV of apparent output motion.
 On `0d0c0a0` the `high_side` ramp in [check.py](check.py) exhausted
 time resolution at 1.00024 µs. The signal should cross 0.5 V at 2.234472 µs.
 
-In the direct linear SDIRK2 stages, a differential E source activates
+In linear SDIRK2 stages, a floating differential E or G control activates
 a compensated sum for the accepted state. Include its low part in the
-next static residual using the linear Jacobian. If cancellation affects
-the control increment itself, correct the voltage constraint with one
-backsolve through the same factor. Recheck the compensated KVL and the
-usual rounded endpoint current balance. The test also moves the supply
-between 0 and 400 V without moving the differential signal.
+next static residual using the linear Jacobian. Iterated linear solves
+carry a separate remainder for each trial. Direct solves can correct
+cancellation in the voltage constraint itself with one backsolve through
+the same factor. Recheck the compensated KVL and the usual rounded
+endpoint current balance. The test moves the supply between 0 and 400 V
+and exchanges the voltage amplifier for a transconductor and load.
 
-This correction excludes projected stages, nonlinear stages and iterated
-linear solves such as controlled current sources. Individual voltage
+This correction excludes projected and nonlinear stages. Individual
 samples still have double precision. Subtracting two plotted traces can
-lose a small differential signal.
+lose a small differential signal. Extreme transconductance can amplify
+the input rounding enough to fail the endpoint current check.
 
 ## Series voltage sources and displacement current
 

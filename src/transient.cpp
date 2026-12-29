@@ -108,7 +108,7 @@ class Integrator {
     Vec repeat_currents;
 #endif
     Vec first, last, rhs, state, forcing, scale, stage_q, delta_q, charge_floor;
-    Vec linear_tail;
+    Vec linear_tail, trial_tail;
     StageCharge* charge;
     const SlopeCorners* cutset = nullptr;
     struct Threshold { const Query* query; Metric direction; double level; };
@@ -406,7 +406,7 @@ class Integrator {
         if (linear_tail.empty()) return;
         bool any = false;
         for (auto d : voltage_branches) if (d->kind == Kind::E) {
-            double miss = -sys.f[d->branch] - vcvs_error(*d,linear_tail) - vcvs_error(*d,dx);
+            double miss = -sys.f[d->branch] - vcvs_error(*d,dx);
             if (std::abs(miss) <= .01*c.opt.atol) continue;
             if (!any) std::fill(rhs.begin(),rhs.end(),0);
             any = true;
@@ -425,23 +425,34 @@ class Integrator {
         return sum;
     }
 
+    void update_linear(const Vec& x, const Vec& dx, Vec& remainder, bool endpoint) {
+        for (int i=0; i<c.size(); ++i) {
+            double low;
+            double sum = two_sum(x[i],dx[i],low);
+            state[i] = two_sum(sum,low+linear_tail[i],remainder[i]);
+        }
+        if (endpoint) for (auto [node,value] : prescribed) {
+            // Keep the exact increment when anchoring the reported sample.
+            remainder[node] += state[node]-value;
+            state[node] = value;
+        }
+    }
+
+    // For affine laws F(x + tail) = F(x) + G*tail. Q is already
+    // differenced on the increments.
+    static void add_linear_tail(System& s, const Vec& tail) {
+        if (!tail.empty()) for_each_df(s,[&](int i,int j,double g) { s.f[i] += g*tail[j]; });
+    }
+
     // For linear devices both stages can be solved in increments from a
     // single stamp. Avoid subtracting large, nearly identical charges.
     void linear_step(const Vec& x, double end, double alpha) {
         evaluate(x, end, end, sys);
+        add_linear_tail(sys,linear_tail);
         for (int i = 0; i < c.size(); ++i) {
             last[i] = -sys.f[i];
             first[i] = last[i] - (1 - gamma) * forcing[i];
         }
-        // A floating differential port can amplify a single ulp of
-        // common-mode voltage into an apparent step that persists for
-        // every smaller h. For affine laws F(x + tail) = F(x) + G*tail.
-        // Q is already differenced on the increments below.
-        if (!linear_tail.empty()) for_each_df(sys,[&](int i,int j,double g) {
-            double shift=g*linear_tail[j];
-            last[i] -= shift;
-            first[i] -= shift;
-        });
         // For an explicit contact, dVp - dVn = R*dI. Feeding the
         // rounded absolute KVL residual back through 1/R would inject
         // a fictitious current. Recheck absolute KVL at commit.
@@ -696,7 +707,8 @@ class Integrator {
             // source. Thousands of rounded additions of exact increments
             // otherwise drift, especially on a falling ramp near zero.
             // Keep dx for C*dV. Check KVL and KCL after this substitution.
-            if (second && gain == 1) for (auto [node,value] : prescribed) state[node] = value;
+            if (!trial_tail.empty()) update_linear(x,dx,trial_tail,second && gain==1);
+            else if (second && gain == 1) for (auto [node,value] : prescribed) state[node] = value;
             if (!stats.dc_floating.empty()) {
                 stacks.project(state);
                 for (int i : stats.dc_floating) dx[i]=state[i]-x[i];
@@ -711,6 +723,7 @@ class Integrator {
             bool predict = k == 1 && !check && !try_average && !time_varying_charge;
             evaluate(state, end, eval_t, sys, second && check ? &currents : nullptr,
                      predict ? (second ? &sys : &accepted) : nullptr);
+            add_linear_tail(sys,trial_tail);
             for (int i = 0; i < c.size(); ++i) {
                 rhs[i] = -sys.f[i] - (second ? 0 : (1 - gamma) * forcing[i]);
                 if (check) scale[i] = std::abs(sys.f[i]);
@@ -941,10 +954,15 @@ public:
             linear_charge &= !cp.has_nonlinear_charge() && !time_varying_charge;
             cp.breakpoints(extra_breaks);
         }
-        if (!projects && !iterate_stages() &&
-            std::any_of(voltage_branches.begin(),voltage_branches.end(),[](const auto* d) {
-                return d->kind == Kind::E && d->pin[2]>=0 && d->pin[3]>=0;
-            })) linear_tail.resize(c.size());
+        // A floating differential port can amplify a single ulp of
+        // common-mode voltage into an apparent step that persists for
+        // every smaller h. Keep the tail for affine laws only.
+        if (controlled && !projects && !nonlinear && std::any_of(c.devices.begin(),c.devices.end(),[](const auto& d) {
+            return (d.kind == Kind::E || d.kind == Kind::G) && d.pin[2]>=0 && d.pin[3]>=0;
+        })) {
+            linear_tail.resize(c.size());
+            if (iterate_stages()) trial_tail.resize(c.size());
+        }
         std::sort(extra_breaks.begin(), extra_breaks.end());
         if (!linear_charge) {
             prepare_charge_ports();
@@ -1160,7 +1178,10 @@ public:
         if (repeat) currents = repeat_currents;
 #endif
         if (iterate_stages() && !repeat) {
-            if (accepted.f.empty()) evaluate(x, t, t, accepted);
+            if (accepted.f.empty()) {
+                evaluate(x, t, t, accepted);
+                add_linear_tail(accepted,linear_tail);
+            }
             try_average = !linear_charge && !time_varying_charge &&
                           (retry_average || short_storage_step(t,end-t));
             retry_average = false;
@@ -1432,16 +1453,8 @@ public:
         if (!nonlinear) {
             if (linear_tail.empty()) {
                 for (int i = 0; i < c.size(); ++i) state[i] = x[i] + last[i];
-            } else for (int i=0; i<c.size(); ++i) {
-                double low;
-                double sum = two_sum(x[i],last[i],low);
-                state[i] = two_sum(sum,low+linear_tail[i],linear_tail[i]);
-            }
-            for (auto [node,value] : prescribed) {
-                // Keep the exact increment when anchoring the reported sample.
-                if (!linear_tail.empty()) linear_tail[node] += state[node]-value;
-                state[node] = value;
-            }
+                for (auto [node,value] : prescribed) state[node] = value;
+            } else update_linear(x,last,linear_tail,true);
             evaluate(state, end, end, sys, &currents);
             for (auto d : voltage_branches) {
                 bool amplifier = !linear_tail.empty() && d->kind == Kind::E;
@@ -1516,7 +1529,10 @@ public:
                 history_h = end - t;
             }
         }
-        if (iterate_stages()) std::swap(accepted, sys);
+        if (iterate_stages()) {
+            add_linear_tail(sys,linear_tail);
+            std::swap(accepted, sys);
+        }
         if (feedback) feedback->commit(first,last,end-t,at_corner);
         if (observed_last.empty()) x.swap(state);
         else {
