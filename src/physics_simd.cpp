@@ -119,6 +119,14 @@ void SoaBatchData::update_lane(int lane, const std::vector<double>& hoisted) {
 
 namespace {
 
+// Less common libm operations have no vector approximation. Keep the
+// rest of the expression vectorized, including all analytic derivatives.
+void scalar_math(const VmInstr& ins, const double* regs, double* dest, int count) {
+    auto lane = [&](int r) { return regs + static_cast<size_t>(r) * kSimdTileWidth; };
+    for (int i = 0; i < count; ++i)
+        dest[i] = eval_scalar_op(ins.op,lane(ins.a)[i],lane(ins.b)[i],lane(ins.c)[i]);
+}
+
 // --- Portable Scalar Backend ---
 
 void execute_tile_scalar(const SoaBatchData& batch, int offset, int tile_count,
@@ -299,6 +307,7 @@ void execute_tile_scalar(const SoaBatchData& batch, int offset, int tile_count,
             break;
         }
         default:
+            scalar_math(ins,regs,d,tile_count);
             break;
         }
     }
@@ -914,6 +923,7 @@ void execute_tile_avx512(const SoaBatchData& batch, int offset, int tile_count,
             break;
         }
         default:
+            scalar_math(ins,regs,d,tile_count);
             break;
         }
     }
@@ -1331,6 +1341,7 @@ void execute_tile_avx2(const SoaBatchData& batch, int offset, int tile_count,
             break;
         }
         default:
+            scalar_math(ins,regs,d,tile_count);
             break;
         }
     }

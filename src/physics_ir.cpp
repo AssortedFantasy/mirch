@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -35,6 +36,19 @@ double eval_scalar_op(IrOp op, double a, double b, double c) {
     case IrOp::Log: return std::log(a);
     case IrOp::Log1p: return std::log1p(a);
     case IrOp::Tanh: return std::tanh(a);
+    case IrOp::Sin: return std::sin(a);
+    case IrOp::Cos: return std::cos(a);
+    case IrOp::Tan: return std::tan(a);
+    case IrOp::Asin: return std::asin(a);
+    case IrOp::Acos: return std::acos(a);
+    case IrOp::Atan: return std::atan(a);
+    case IrOp::Sinh: return std::sinh(a);
+    case IrOp::Cosh: return std::cosh(a);
+    case IrOp::Asinh: return std::asinh(a);
+    case IrOp::Acosh: return std::acosh(a);
+    case IrOp::Atanh: return std::atanh(a);
+    case IrOp::Log10: return std::log10(a);
+    case IrOp::Floor: return std::floor(a);
     case IrOp::Softplus: return eval_softplus(a);
     case IrOp::Sigmoid: return eval_sigmoid(a);
     case IrOp::Abs: return std::abs(a);
@@ -43,6 +57,9 @@ double eval_scalar_op(IrOp op, double a, double b, double c) {
     case IrOp::Mul: return a * b;
     case IrOp::Div: return a / b;
     case IrOp::Pow: return std::pow(a, b);
+    case IrOp::Atan2: return a == 0.0 && b == 0.0 ? std::numeric_limits<double>::quiet_NaN()
+                                                    : std::atan2(a, b);
+    case IrOp::Hypot: return std::hypot(a, b);
     case IrOp::Min: return a < b ? a : b;
     case IrOp::Max: return a > b ? a : b;
     case IrOp::CmpLt: return a < b ? 1.0 : 0.0;
@@ -339,6 +356,42 @@ Expr sigmoid_slope(Expr x) {
     return p * (1.0 - p);
 }
 
+// The same local slopes feed Newton, frequency-domain sensitivities
+// and adjoints. Use hypot before dividing to retain scale when a
+// squared argument would underflow or overflow.
+Expr hypot_expr(Expr x, Expr y) {
+    return x.graph()->binary(IrOp::Hypot,x.id(),y.id());
+}
+
+Expr math_slope(IrOp op, Expr x, Expr value) {
+    auto unary = [&](IrOp f) { return x.graph()->unary(f,x.id()); };
+    switch (op) {
+    case IrOp::Sin: return unary(IrOp::Cos);
+    case IrOp::Cos: return -unary(IrOp::Sin);
+    case IrOp::Tan: return 1.0 + value*value;
+    case IrOp::Asin: return 1.0 / ir_sqrt((1.0-x)*(1.0+x));
+    case IrOp::Acos: return -1.0 / ir_sqrt((1.0-x)*(1.0+x));
+    case IrOp::Atan: {
+        Expr h = hypot_expr(x,x.graph()->constant(1.0));
+        return (1.0/h)/h;
+    }
+    case IrOp::Sinh: return unary(IrOp::Cosh);
+    case IrOp::Cosh: return unary(IrOp::Sinh);
+    case IrOp::Asinh: return 1.0 / hypot_expr(x,x.graph()->constant(1.0));
+    case IrOp::Acosh: return (1.0/ir_sqrt(x-1.0))/ir_sqrt(x+1.0);
+    case IrOp::Atanh: return 1.0 / ((1.0-x)*(1.0+x));
+    case IrOp::Log10: return std::numbers::log10e / x;
+    default: throw std::logic_error("no unary math slope");
+    }
+}
+
+// d(0^y)/dy = 0 for y > 0. In particular a second live control
+// changing the exponent must not introduce a spurious log(0).
+Expr exponent_slope(Expr x, Expr y, Expr value) {
+    Expr ordinary = value * ir_log(x);
+    return ir_select(x, ordinary, ir_select(y > 0.0, 0.0, ordinary));
+}
+
 std::vector<ExprId> diff_forward_impl(PhysicsGraph& g,
                                       const std::function<bool(const IrNode&)>& is_target,
                                       size_t n_orig) {
@@ -363,6 +416,7 @@ std::vector<ExprId> diff_forward_impl(PhysicsGraph& g,
         case IrOp::CmpLe:
         case IrOp::CmpGt:
         case IrOp::CmpGe:
+        case IrOp::Floor:
             d[i] = zero;
             continue;
         default:
@@ -399,6 +453,12 @@ std::vector<ExprId> diff_forward_impl(PhysicsGraph& g,
         case IrOp::Log1p:
             d[i] = (E(da) / (1.0 + E(node.a))).id();
             break;
+        case IrOp::Sin: case IrOp::Cos: case IrOp::Tan:
+        case IrOp::Asin: case IrOp::Acos: case IrOp::Atan:
+        case IrOp::Sinh: case IrOp::Cosh: case IrOp::Asinh:
+        case IrOp::Acosh: case IrOp::Atanh: case IrOp::Log10:
+            d[i] = (math_slope(node.op,E(node.a),E(id)) * E(da)).id();
+            break;
         case IrOp::Tanh:
             d[i] = (4.0 * sigmoid_slope(2.0 * E(node.a)) * E(da)).id();
             break;
@@ -425,13 +485,23 @@ std::vector<ExprId> diff_forward_impl(PhysicsGraph& g,
             else if (da == zero) d[i] = (-(E(id) * E(db)) / E(node.b)).id();
             else d[i] = ((E(da) - E(id) * E(db)) / E(node.b)).id();
             break;
+        case IrOp::Hypot:
+            // The symmetric subgradient at the norm's origin.
+            d[i] = ir_select(E(id),E(node.a)/E(id)*E(da) + E(node.b)/E(id)*E(db),0.).id();
+            break;
+        case IrOp::Atan2: {
+            Expr h = hypot_expr(E(node.a),E(node.b));
+            d[i] = ((E(node.b)/h*E(da) - E(node.a)/h*E(db))/h).id();
+            break;
+        }
         case IrOp::Pow: {
             if (db == zero) {
                 d[i] = (E(node.b) * ir_pow(E(node.a), E(node.b) - 1.0) * E(da)).id();
-            } else if (da == zero) {
-                d[i] = (E(id) * ir_log(E(node.a)) * E(db)).id();
             } else {
-                d[i] = (E(id) * (E(db) * ir_log(E(node.a)) + E(node.b) * E(da) / E(node.a))).id();
+                Expr slope = exponent_slope(E(node.a),E(node.b),E(id))*E(db);
+                if (da != zero)
+                    slope = slope + E(node.b)*ir_pow(E(node.a),E(node.b)-1.0)*E(da);
+                d[i] = slope.id();
             }
             break;
         }
@@ -529,6 +599,7 @@ std::vector<ExprId> PhysicsGraph::diff_reverse(
         case IrOp::CmpLe:
         case IrOp::CmpGt:
         case IrOp::CmpGe:
+        case IrOp::Floor:
             break;
         case IrOp::Neg:
             accum(node.a, -E(a_out));
@@ -547,6 +618,12 @@ std::vector<ExprId> PhysicsGraph::diff_reverse(
             break;
         case IrOp::Log1p:
             accum(node.a, guarded_mul(a_out, 1.0 / (1.0 + E(node.a))));
+            break;
+        case IrOp::Sin: case IrOp::Cos: case IrOp::Tan:
+        case IrOp::Asin: case IrOp::Acos: case IrOp::Atan:
+        case IrOp::Sinh: case IrOp::Cosh: case IrOp::Asinh:
+        case IrOp::Acosh: case IrOp::Atanh: case IrOp::Log10:
+            accum(node.a,guarded_mul(a_out,math_slope(node.op,E(node.a),E(id))));
             break;
         case IrOp::Tanh:
             accum(node.a, E(a_out) * (4.0 * sigmoid_slope(2.0 * E(node.a))));
@@ -576,10 +653,20 @@ std::vector<ExprId> PhysicsGraph::diff_reverse(
             accum(node.a, guarded_mul(a_out, 1.0 / E(node.b)));
             accum(node.b, guarded_mul(a_out, -E(id) / E(node.b)));
             break;
+        case IrOp::Hypot:
+            accum(node.a,guarded_mul(a_out,ir_select(E(id),E(node.a)/E(id),0.)));
+            accum(node.b,guarded_mul(a_out,ir_select(E(id),E(node.b)/E(id),0.)));
+            break;
+        case IrOp::Atan2: {
+            Expr h = hypot_expr(E(node.a),E(node.b));
+            accum(node.a,guarded_mul(a_out,(E(node.b)/h)/h));
+            accum(node.b,guarded_mul(a_out,-(E(node.a)/h)/h));
+            break;
+        }
         case IrOp::Pow:
             accum(node.a, guarded_mul(a_out, E(node.b) * ir_pow(E(node.a), E(node.b) - 1.0)));
             if (!is_const(node.b))
-                accum(node.b, guarded_mul(a_out, E(id) * ir_log(E(node.a))));
+                accum(node.b, guarded_mul(a_out, exponent_slope(E(node.a),E(node.b),E(id))));
             break;
         case IrOp::Min: {
             Expr cond = E(node.a) < E(node.b);
@@ -683,6 +770,11 @@ std::vector<ExprId> PhysicsGraph::specialize_into(PhysicsGraph& dst,
         case IrOp::Expm1:
         case IrOp::Log:
         case IrOp::Log1p:
+        case IrOp::Sin: case IrOp::Cos: case IrOp::Tan:
+        case IrOp::Asin: case IrOp::Acos: case IrOp::Atan:
+        case IrOp::Sinh: case IrOp::Cosh: case IrOp::Asinh:
+        case IrOp::Acosh: case IrOp::Atanh: case IrOp::Log10:
+        case IrOp::Floor:
         case IrOp::Tanh:
         case IrOp::Softplus:
         case IrOp::Sigmoid:
@@ -705,6 +797,8 @@ std::vector<ExprId> PhysicsGraph::specialize_into(PhysicsGraph& dst,
         case IrOp::Sub:
         case IrOp::Mul:
         case IrOp::Pow:
+        case IrOp::Atan2:
+        case IrOp::Hypot:
         case IrOp::Min:
         case IrOp::Max:
         case IrOp::CmpLt:
@@ -932,7 +1026,7 @@ CompiledKernel compile_kernel(const PhysicsModel& model, const KernelCompileSpec
     // when the entire Jacobian is constant.
     for (const auto& node : diff_graph.nodes())
         if (node.stage == Stage::Bias && (node.op == IrOp::CmpLt || node.op == IrOp::CmpLe ||
-            node.op == IrOp::CmpGt || node.op == IrOp::CmpGe ||
+            node.op == IrOp::CmpGt || node.op == IrOp::CmpGe || node.op == IrOp::Floor ||
             (node.op == IrOp::Select && diff_graph.node(node.a).stage == Stage::Bias)))
             kernel.is_linear = false;
 
@@ -1176,10 +1270,7 @@ CompiledKernel compile_kernel(const PhysicsModel& model, const KernelCompileSpec
         };
         touch(ins.a);
         // Binary/ternary ops use b and c
-        bool is_unary = (ins.op == IrOp::Neg || ins.op == IrOp::Sqrt || ins.op == IrOp::Exp ||
-                         ins.op == IrOp::Expm1 || ins.op == IrOp::Log || ins.op == IrOp::Log1p ||
-                         ins.op == IrOp::Tanh || ins.op == IrOp::Softplus ||
-                         ins.op == IrOp::Sigmoid || ins.op == IrOp::Abs);
+        bool is_unary = unary_op(ins.op);
         if (!is_unary) touch(ins.b);
         if (ins.op == IrOp::Select || ins.op == IrOp::Fma ||
             ins.op == IrOp::Fnma || ins.op == IrOp::Fms) touch(ins.c);
@@ -1218,10 +1309,7 @@ CompiledKernel compile_kernel(const PhysicsModel& model, const KernelCompileSpec
             out.a = static_cast<uint16_t>(ins.a);
             if (last_use[ins.vreg_dst] <= static_cast<int>(k)) free_regs.push_back(dst);
         } else {
-            bool is_unary = (ins.op == IrOp::Neg || ins.op == IrOp::Sqrt || ins.op == IrOp::Exp ||
-                             ins.op == IrOp::Expm1 || ins.op == IrOp::Log || ins.op == IrOp::Log1p ||
-                             ins.op == IrOp::Tanh || ins.op == IrOp::Softplus ||
-                             ins.op == IrOp::Sigmoid || ins.op == IrOp::Abs);
+            bool is_unary = unary_op(ins.op);
             bool is_ternary = (ins.op == IrOp::Select || ins.op == IrOp::Fma ||
                                ins.op == IrOp::Fnma || ins.op == IrOp::Fms);
             int pa = vreg_to_preg[ins.a];

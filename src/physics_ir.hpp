@@ -37,6 +37,19 @@ enum class IrOp : uint8_t {
     Log,
     Log1p,
     Tanh,
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan,
+    Sinh,
+    Cosh,
+    Asinh,
+    Acosh,
+    Atanh,
+    Log10,
+    Floor,
     Softplus,
     Sigmoid,
     Abs,
@@ -46,6 +59,8 @@ enum class IrOp : uint8_t {
     Mul,
     Div,
     Pow,
+    Atan2,
+    Hypot,
     Min,
     Max,
     CmpLt,
@@ -64,6 +79,10 @@ enum class IrOp : uint8_t {
     LoadVar,
     LoadTime
 };
+
+// Match the contiguous unary section above. Both register liveness
+// and instruction emission must use the same operand count.
+constexpr bool unary_op(IrOp op) { return IrOp::Neg <= op && op <= IrOp::Abs; }
 
 double eval_scalar_op(IrOp op, double a, double b, double c);
 

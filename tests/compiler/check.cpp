@@ -843,6 +843,58 @@ void test_comparator() {
     assert(compile_kernel(relay, grounded).is_linear);
 }
 
+// A mixed law exercises libm fallback instructions interleaved with
+// vector arithmetic. Compare both AD directions to explicit partials,
+// including a tile tail and a different Jacobian in every lane.
+void test_behavior_math() {
+    PhysicsModel law;
+    law.id = "mixed_math";
+    law.ports = {{"x"},{"y"}};
+    law.build = [](PhysicsBuilder& b) {
+        Expr x = b.var(0), y = b.var(1);
+        auto unary = [](IrOp op, Expr a) { return a.graph()->unary(op,a.id()); };
+        auto pair = [&](IrOp op) { return x.graph()->binary(op,x.id(),y.id()); };
+        b.add_F(0,unary(IrOp::Cos,unary(IrOp::Sin,x)) + unary(IrOp::Sinh,x)
+                  + unary(IrOp::Log10,y) + pair(IrOp::Atan2) + pair(IrOp::Hypot)
+                  + unary(IrOp::Floor,y) + ir_pow(x,y));
+    };
+    law.finalize();
+    auto kernel = compile_kernel(law,{});
+    auto adjoint = compile_adjoint_kernel(law);
+    constexpr int count = 11;
+    Vec params{300.15}, hoisted;
+    kernel.eval_setup(params,hoisted);
+    SoaBatchData batch;
+    batch.build(kernel,std::vector<Vec>(count,hoisted));
+    assert(kernel.out_f.size() == 1 && kernel.out_df.size() == 2);
+    for (auto backend : {SimdBackend::Scalar, SimdBackend::AVX2, SimdBackend::Auto}) {
+        SimdWorkspace ws;
+        ws.ensure(kernel.num_regs,kernel.num_live_vars);
+        for (int i=0; i<count; ++i) {
+            ws.vars[i] = .05 + .04*i;
+            ws.vars[kSimdTileWidth+i] = 1.25 + .2*i;
+        }
+        execute_tile(batch,0,count,0,ws,backend);
+        for (int i=0; i<count; ++i) {
+            double x = ws.vars[i], y = ws.vars[kSimdTileWidth+i];
+            double r = std::hypot(x,y);
+            double f = std::cos(std::sin(x)) + std::sinh(x) + std::log10(y)
+                     + std::atan2(x,y) + r + std::floor(y) + std::pow(x,y);
+            double dx = -std::sin(std::sin(x))*std::cos(x) + std::cosh(x)
+                      + y/(r*r) + x/r + y*std::pow(x,y-1);
+            double dy = 1/(std::log(10.)*y) - x/(r*r) + y/r + std::log(x)*std::pow(x,y);
+            auto read = [&](const OutputSlot& out) { return ws.regs[kSimdTileWidth*out.slot+i]; };
+            close("law",read(kernel.out_f[0]),f,1e-13,1e-13);
+            for (const auto& out : kernel.out_df)
+                close("forward",read(out),out.col ? dy : dx,1e-13,1e-13);
+            Vec df;
+            adjoint.evaluate({x,y},0,params,{1,0},{0,0},&df,nullptr,nullptr,nullptr);
+            close("reverse x",df[0],dx,1e-13,1e-13);
+            close("reverse y",df[1],dy,1e-13,1e-13);
+        }
+    }
+}
+
 void test_hessian_zero_adjoint() {
     // 1. Minimal model f(x) = x * (x / k) evaluated at x = 0:
     //    df/dx = 2*x/k = 0 at x = 0, so first-order adjoint through the product
@@ -902,6 +954,7 @@ int main() {
     test_rebind();
     test_ekv_circuits();
     test_comparator();
+    test_behavior_math();
     test_hessian_zero_adjoint();
     return 0;
 }
