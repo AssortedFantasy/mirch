@@ -1,0 +1,19 @@
+* Compare small-signal storage and rate equations at one frequency.
+.param bias=.4 initial=.2 gain=2 tilt=.2
+Vin plate 0 {bias} ac 1
+Cstore plate 0 Q={1n*(tilt*x+(1-tilt)*tanh(x))}
+Iin 0 winding {bias} ac 1
+Lstore winding 0 Flux={1u*(tilt*x+(1-tilt)*tanh(x))}
+Bmeter rate 0 V={gain*1u*ddt(tilt*v(plate)+(1-tilt)*tanh(v(plate)))}
+Bint state 0 V={idt(gain*1Meg*(v(plate)-bias),initial)}
+Bsquare product 0 V={sqr(v(state))}
+Bidentity copy 0 V={ddt(idt(v(plate)-bias))}
+
+.ac freq=150k
+.measure current i(Vin) imag
+.measure voltage v(winding) imag
+.measure rate v(rate) imag
+.measure integrated v(state) imag
+.measure linearized v(product) imag
+.measure identity v(copy) real
+.end

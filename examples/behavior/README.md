@@ -1,6 +1,6 @@
-# Four circuits with memory
+# Four transients and a small-signal check
 
-Run each example with the core solver. The checker repeats the original
+Run each example with the core solver. The transient checker repeats the original
 measurements with a fourfold smaller maximum step and extra probes. It
 compares both runs to the equations below, so two identical wrong answers
 can still fail.
@@ -77,3 +77,28 @@ Work absorbed to the pulse peak is the integral of `x dF`, giving
 measure **−1.778794 nJ** and **−1.778794 µJ** over the first 2 µs.
 These are reversible storage laws. A hysteretic core could dissipate
 energy over a full cycle even when its terminal current returns to zero.
+
+## Do edits change the small-signal slopes?
+
+[This AC deck](phasors.cir) biases the two storage devices at the same
+numerical voltage and current. Both see unit AC excitation. At bias
+`b` and residual slope `a`, the normalized differential storage is
+`s = a + (1 − a)/cosh²(b)`. At 150 kHz the imaginary current entering
+the voltage source is `−ω × 1 nF × s`. The imaginary winding voltage
+is `ω × 1 µH × s`. A behavioral rate meter should independently recover
+the second value scaled by `gain`.
+
+The integrator removes the input bias before accumulating. Its AC
+response is independent of its initial value, but the square of its
+output linearizes with slope `2 × initial`. These ideal integrators have
+marginal modes. The test concerns a finite-frequency response at the
+selected state, without a claim of asymptotic stability.
+
+```sh
+out/mirch examples/behavior/phasors.cir
+python3 examples/behavior/reuse.py out/mirch
+```
+
+[The replay](reuse.py) sends 144 edits through a single process and
+interleaves nine deliberately invalid requests. Check every answer after
+rejection, then recover all six original phasors with an unedited request.
