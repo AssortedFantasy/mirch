@@ -1080,6 +1080,14 @@ class BDF {
             // preserving the absolute KVL test above.
             if (average) for (auto d : zero_rs) {
                 rhs[d->branch]=dense[d->physics_start]-(get(dense,d->pin[0])-get(dense,d->pin[1]));
+                // A DC bias has no compensated tail. Once stepping,
+                // remove any accumulated KVL drift using both parts of
+                // the accepted state, never a rounded terminal drop.
+                if (a.t>0) {
+                    auto v=[&](int i){return detail::DoubleDouble(get(a.x,i),get(a.tail,i));};
+                    auto drift=v(d->pin[0])-v(d->pin[1])-v(d->physics_start);
+                    rhs[d->branch]-=drift.hi;
+                }
             }
 #ifdef MIRCH_OSDI
             // CMG107 stores each contact voltage as a separate unknown.
