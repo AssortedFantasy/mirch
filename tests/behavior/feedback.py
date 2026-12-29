@@ -17,21 +17,30 @@ SMOKE = [(1e5, 12, .01, 1e4, 1e6, 1e4), (1e5, 1.65, 10, 1e3, 1e6, 1e3),
 
 
 def amplifier(style):
-    ref = "ref" if style == "floating" else "0"
+    ref = "ref" if style in ("floating", "current") else "0"
     drive = ".001" if ref == "ref" else "{bias+.001}"
     sense = "(v(ref)-v(sum))" if style == "separate" else "v(ref,sum)"
     law = f"limit(a*{sense},-1,1)" if style == "limit" else f"tanh(a*{sense})"
     offset = "" if ref == "ref" else "bias+"
     axes = "".join(f".step param {name} list {v}\n" for name, v in zip(NAMES, SMOKE[0]))
+    # A transconductance source into a 1 ohm RC load gives the
+    # same transfer as the voltage source and buffered RC pole.
+    if style == "current":
+        stage = f"""Braw ref raw i={{{law}}}
+Rdom raw ref 1
+Cdom raw ref 15.915494309189533m
+Eout drive ref raw ref 1"""
+    else:
+        stage = f"""Braw raw {ref} v={{{offset}{law}}}
+Rdom raw pole 1k
+Cdom pole {ref} 15.915494309189533u
+Eout drive {ref} pole {ref} 1"""
     return axes + f"""Vref ref 0 {{bias}}
 Vin in {ref} dc {drive} ac 1
 R1 in sum {{rin}}
 Rf out sum {{rf}}
 Rb sum ref {{rb}}
-Braw raw {ref} v={{{offset}{law}}}
-Rdom raw pole 1k
-Cdom pole {ref} 15.915494309189533u
-Eout drive {ref} pole {ref} 1
+{stage}
 Ro drive out {{ro}}
 Rl out ref 10k
 Cl out {ref} 10p
@@ -43,7 +52,7 @@ def oracle(style, a, bias, ro, rf, rb, rin):
     # junction KCL is a monotone scalar function with one root.
     yi, yo, yb, yf = 1/rin, 1/ro, 1/rb, 1/rf
     g, f = yi+yb+yf, yo+yf+1e-4
-    drive = .001 if style == "floating" else (bias+.001)-bias
+    drive = .001 if style in ("floating", "current") else (bias+.001)-bias
     low, high = 0, drive
     for _ in range(80):
         x = (low+high)/2
@@ -124,7 +133,7 @@ def feedback(binary, sweep=False, survey=False):
     cases = list(itertools.product(*AXES)) if sweep else SMOKE
     with tempfile.TemporaryDirectory() as root:
         deck = Path(root)/"amp.cir"
-        for style in ("floating", "grounded", "separate", "limit"):
+        for style in ("current", "floating", "grounded", "separate", "limit"):
             for ac in (False, True):
                 passed &= check_cases(binary, deck, style, ac, cases, survey)
     return passed

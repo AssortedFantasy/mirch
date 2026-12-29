@@ -133,19 +133,23 @@ summing-node KCL reduces to a monotone scalar equation. Bisect it and
 differentiate the gain law at the root. A two-node complex solve then
 predicts the transfer, input and output resistance and 29 AC samples.
 
-On x86-64 at `68805b8`, 1,146 of the 6,144 amplifiers failed both
+On x86-64 at `68805b8`, 1,449 of the 7,680 amplifiers failed both
 `.tf` and `.ac`. A saturated drive can alternate between both limits
 even when its midpoint misses the narrow region of finite gain.
-Mirch detects opposing Newton steps and can bisect the worst behavioral
-voltage residual along that step. The result only proposes a new trial.
+Mirch detects opposing Newton steps and can bisect a behavioral voltage
+residual along that step. Changing the voltage drive to a transconductance
+stage into an equivalent RC load exposed 303 further failures of that
+approach. For a KCL row, Mirch can replace the drive's tangent by its
+sampled current while retaining the other terms' linearization.
+The result only proposes a new trial.
 The full Jacobian, physical residuals and update limits must still pass.
 At high common mode the solver can also carry two extra voltage
 corrections before reporting the small-signal slope.
 
-All 6,144 circuits then solved both analyses. The largest relative
-difference from the independent predictions was 6.93 × 10⁻⁸ or less.
-The 4,998 successful baseline transfer runs required 2,327,012 Newton
-steps. All 6,144 transfer runs together took 40,342 after the change.
+All 7,680 circuits then solved both analyses. The largest relative
+difference from the independent predictions was 8.52 × 10⁻⁸ or less.
+The 6,231 successful baseline transfer runs required 2,742,058 Newton
+steps. All 7,680 transfer runs together took 50,519 after the change.
 The command also exits nonzero if any relative error exceeds 10⁻⁷.
 This tests idealized negative feedback. Neither the unique-root argument
 nor the accuracy threshold extends to arbitrary multi-stable circuits.

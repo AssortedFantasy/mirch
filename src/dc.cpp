@@ -11,6 +11,7 @@
 #include "storage.hpp"
 #include "compiled_plan.hpp"
 #include "dc_balance.hpp"
+#include "device_plan.hpp"
 #include "initial_tangent.hpp"
 #include "bipolar.hpp"
 #include "nodal_linear.hpp"
@@ -895,25 +896,47 @@ void refine_wires(const Problem& p, const System& s, const Vec& x, Vec& dx, Stat
 
 // A high-gain feedback source may put both Newton endpoints deep
 // in saturation. Their midpoint need not be near the narrow interval
-// where the source responds. If the worst KVL row changes sign, use
-// its root along this step as the next trial. Linear equations remain
+// where the source responds. If the worst row brackets a crossing, use
+// its estimated root along this step as a trial. Linear equations remain
 // balanced along a segment between two balanced states. Always check
 // the full system and its undamped Newton correction before acceptance.
 double feedback_trial(const Problem& p, const Vec& x, const Vec& dx,
                       const Residual& worst, double step) {
     const double half = step*0.5;
-    if (p.given || worst.row < p.c.nodes || !worst.physical) return half;
+    if (p.given || !worst.physical || worst.scope != Residual::Equation) return half;
     for (auto d : p.physics_devs) {
-        if (d->branch != worst.row || !d->physics->behavior) continue;
+        if (!d->physics->behavior) continue;
+        int sign = (d->pin[0] == worst.row) - (d->pin[1] == worst.row);
+        if (d->branch >= 0 ? d->branch != worst.row : !sign) continue;
         const auto& data = *d->physics;
         const auto* law = data.model->build.target<BehaviorLaw>();
         if (!law || law->dynamic_condition || data.resolved_pins.empty()) continue;
         Vec trial(x.size()), scratch, distances;
-        auto residual = [&](double u) {
+        auto value = [&](double u) {
             for (int i : data.resolved_pins)
                 if (i >= 0) trial[i] = x[i]+u*dx[i];
-            return get(trial,d->pin[0])-get(trial,d->pin[1]) -
-                   law->sample(data,trial,nullptr,0,scratch,distances);
+            return law->sample(data,trial,nullptr,0,scratch,distances);
+        };
+        // For a current source, approximate the KCL row along the step.
+        // Keep the Newton prediction for the other terms. Replace this
+        // source's tangent by its sampled value. This predicts only
+        // a trial even when other nonlinear currents use the same node.
+        double initial = 0, slope = 0;
+        if (d->branch < 0) {
+            System source;
+            source.f.resize(x.size());
+            DeviceOutput out(source);
+            const auto* wide = p.refined && !p.refined->v.empty() ? p.refined : nullptr;
+            stamp_physics_device(*d,p.c.opt.temp_c,x,0,out,nullptr,wide);
+            initial = source.f[worst.row];
+            for (auto e : source.df)
+                if (e.row == worst.row) slope += e.value*dx[e.col];
+        }
+        auto residual = [&](double u) {
+            double output = value(u);
+            if (d->branch < 0)
+                return (1-u)*worst.physical + (sign*output-initial-u*slope);
+            return get(trial,d->pin[0])-get(trial,d->pin[1]) - output;
         };
         double lo = 0, hi = step;
         double start = residual(lo), end = residual(hi);
