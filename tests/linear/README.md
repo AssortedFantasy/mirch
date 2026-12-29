@@ -30,8 +30,8 @@ guarantee accurate current through a near-short.
 ## What can wait until a check fails?
 
 For each right side the solver measures the largest componentwise
-backward error in extended precision where available. An accepted solve
-usually needs only that number. On the first row over budget, restore
+backward error with a [wide accumulator](#checking-the-assembled-rows).
+An accepted solve usually needs only that number. On the first row over budget, restore
 exact zeros and restart the test at row zero. This second pass checks
 every equation and stores all residuals and denominators for refinement,
 including rows already visited. The tradeoff is repeated work if many
@@ -100,6 +100,87 @@ joined by a 20 S link behind a pinned supply. Padding forces sparse
 ordering. The previous solver reported a backward error of 0.843 in
 row 2. Adding a 0.1 fA drive must restore both small, nonzero responses
 with the same factors.
+
+## Can 3 V be exactly wrong?
+
+Connect six transconductances to the same node and control each from
+that node. The values in siemens, in order, are 2⁹⁰, 1, 2⁻⁹⁰, −1, −2⁹⁰
+and 2⁻⁹¹. Drive it with 3 × 2⁻⁹¹ A. The two opposing pairs cancel and
+the voltage must be **1 V**. At `0d0c0a0` the direct compiled matrix
+and the raw stamp solver both gave **3 V with zero backward error**.
+The 2⁻⁹⁰ shunt disappeared inside the compensation for the larger pair.
+
+Raw assembly now replays a sum as a floating-point expansion if the
+estimated error in its compensation could exceed 10⁻¹² of the result.
+The fixed part of a compiled matrix preserves tails lost from its
+second addition while scattering stamps. These changes protect the
+matrix supplied to the solver. They cannot recover errors already
+present in a device output. Dynamic compiled contributions still
+use one compensation word. Run all 720 raw orders, the compiled example
+and a weak return in the original voltage coordinates with
+`python3 tools/test.py -j2 unit/linear unit/nodal_linear`.
+
+### Checking the assembled rows
+
+The check needs both the residual and its scale. On x87 the native
+extended accumulator is efficient. On Linux AArch64 a 113-bit
+`long double` can require software calls for every operation.
+With a 53-bit `long double`, a product gains no extra bits.
+On these two targets [a compensated dot](../../src/wide_float.hpp) retains
+multiplication tails with FMA and addition tails with TwoSum. Near the
+acceptance threshold or at an extreme scale, recheck with native wide
+arithmetic or normalize by a common power of two if the exponent range
+is narrow. The 10⁻¹⁰ acceptance limit stays fixed.
+
+The low word is itself rounded. Subtracting prescribed sources can
+reveal a signal even smaller than that rounding error. On severe
+cancellation, accumulate an expansion of the products if binary64
+can hold their tails. The tests include the 2⁻¹⁰⁴ V remainder of
+1 − (1 + 2⁻⁵²)(1 − 2⁻⁵²) and a 2⁻⁵⁰⁰ V drive between opposite
+products. The arithmetic assumes round-to-nearest without reassociation.
+
+### End-to-end measurements on Arm
+
+Single pinned core, shared Linux AArch64 machine, GCC 13.3 `-O3`,
+`0d0c0a0` versus `b5edb2d`. The [contact runs](../../bench/linear/contacts.py)
+include circuit generation, fresh process startup, input and output.
+Medians of nine pairs in milliseconds, ordered cold / three-point
+sweep / topology edit. Both binaries passed every analytic check.
+
+| Circuit | Before | After |
+|---|---:|---:|
+| Two heated diode branches | 72.2 / 213.2 / 597.8 | 23.5 / 66.9 / 108.4 |
+| Weak RC return | 8.04 / 22.0 / 24.4 | 4.43 / 11.2 / 11.3 |
+
+With the [FreePDK45 stress setup](../../models/bsim4/README.md#transients-with-simultaneous-gate-body-and-diffusion-contacts),
+three alternating pairs gave these mode 311 medians. The 4×4 latch
+array took 1.461 → 0.464 s, the ring 0.814 → 0.347 s and the eight-bit
+adder 44.92 → 15.87 s. Modes 000 and 311 passed the circuit checks.
+Adaptive step counts changed in five of six cases. The largest change
+in any measured voltage was below 6.48 nV. Against ngspice 47 the four ring
+and adder crossing discrepancies were under 0.983 fs. These checks
+share the device equations. They cannot establish silicon accuracy.
+
+Repeat in separate builds with the previous executables at `$OLD`.
+
+```sh
+export MIRCH_THREADS=1
+python3 bench/linear/contacts.py --old "$OLD/mirch" --repeats 9
+for exe in "$OLD/mirch-models" out/mirch-models
+do
+    python3 models/bsim4/networks.py "$exe" out/free45/process.lib \
+        --circuit array ring adder --mode 000 311 --report
+done
+```
+
+Add `--ngspice /path/to/ngspice` for the independent crossing check.
+The speedup depends on the cost of wide arithmetic. On a shared Linux
+x86-64 machine, 19 pinned pairs gave **2.2–2.7% longer** thermal
+medians. Weak-return times changed by under 0.6%. With `weak(1024)`
+from the same generator, five x86-64 CLI runs per build gave median
+peak RSS of 9,192 and 9,448 KiB. The x87 dot remains in use there.
+The matrix assembly and weak contact checks do extra work on both
+architectures.
 
 ## Two nonzero currents behind the same clamp
 
@@ -273,9 +354,14 @@ Newton correction. For the smallest binary64 quantum u, even the scalar
 system 3x = 4u has a best representable solution x = u with relative
 backward error 1/7. Shrinking the time step cannot fix this.
 
-After refinement, on platforms with extended exponent range, a failing
-row of scale at most 10⁻³⁰⁰ may exceed its relative budget by at most
-(u/2) times the sum of |aᵢⱼ| over subnormal or zero xⱼ. Larger residuals
+On hosts with a narrow exponent range, normalize tiny rows before
+multiplication and carry their scaled residuals into refinement. The
+regression includes a current of u/4 that drives a representable
+correction of 2u, and a u² current that must still be counted.
+
+After refinement, a failing row of scale at most 10⁻³⁰⁰ may exceed
+its relative budget by at most (u/2) times the sum of |aᵢⱼ| over
+subnormal or zero xⱼ. Larger residuals
 and all larger-scale rows still fail. This allowance measures a necessary
 rounding floor and does not certify the forward solution. The
 `underflow_rows` counter counts affected rows across accepted linear solves.
@@ -415,7 +501,7 @@ one unknown by rᵢ/aᵢⱼ. Choose the candidate that disturbs its other
 rows least relative to their own backward-error denominators. Skip
 columns with more than 16 entries and changes over 0.1% of the
 unknown. Trial residual updates only guide the next choice. Recompute
-all original rows in extended precision before accepting any change.
+all original rows with a wide accumulator before accepting any change.
 The 8 × 10⁻¹³ target for this pass leaves room below 10⁻¹² and
 does not replace the 10⁻¹⁰ acceptance limit. On static matrices
 a stalled pass can try one full correction. A less accurate result
