@@ -105,8 +105,11 @@ double power_guard(const Circuit& c, const Query& q, const Vec& x, const PowerPo
     double margin = 0;
     for (int k=0; k<p.ports; ++k) {
         int a = d.pin[k == 2 ? 3 : k], b = d.pin[p.ports == 1 ? 1 : 2];
+        // A two-terminal probe can span separately translated domains.
+        // Restoring the physical drop introduces one more rounding.
+        double dc = p.ports == 1 ? c.power_offset(q.device_current) : 0;
         double dv = c.opt.atol + 8*std::numeric_limits<double>::epsilon() *
-                      (std::abs(get(x,a)) + std::abs(get(x,b)));
+                      (std::abs(get(x,a)) + std::abs(get(x,b)) + std::abs(dc));
         double di = c.opt.atol*1e-3 + current_roundoff(c,d,x,p.i[k],q.current_copies);
         if (d.kind == Kind::R) {
             // A shunt under a large common mode can have a tiny but
