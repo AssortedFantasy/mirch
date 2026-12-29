@@ -37,6 +37,22 @@ def check(row, key, expected, budget):
         raise AssertionError(f"{key} got {actual:.17g}, expected {expected:.17g} ± {budget}")
 
 
+# A current cutset determines V = dΦ/di times the prescribed ramp
+# slope at each endpoint. At reversal a flux divided difference gives
+# a step-average voltage and can force the next defect down to one tick.
+for method in ("bdf", "trap"):
+    winding = run("""Iforce 0 a pwl(0 0 1u .1 2u -.1)
+L1 a 0 l0=2u isat=.1
+.tran to=2u maxstep=1n maxsteps=5000
+.measure rising v(a) at=.5u
+.measure falling v(a) at=1.25u
+.measure flux v(a) integral to=1u
+""", "tran.method="+method, method=method)
+    check(winding, "rising", .2/math.cosh(.5)**2, 2e-7)
+    check(winding, "falling", -.4/math.cosh(.5)**2, 2e-7)
+    check(winding, "flux", 2e-7*math.tanh(1), 2e-13)
+
+
 # No smaller retry is representable. An undamped first move from zero
 # bias through 1 fA of saturation current overflows the exponential.
 corner_time = 5e-12

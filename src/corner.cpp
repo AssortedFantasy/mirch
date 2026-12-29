@@ -799,6 +799,24 @@ void SlopeCorners::Boundary::project(double t, Vec& x, const Vec& f, Stats& stat
     solve(t,x,stats,&f);
 }
 
+// Compare the algebraic voltage on the same flux-rate manifold for both
+// candidates. The derivative of Φ changes with winding current, so a
+// homogeneous projection at dx would use the wrong incremental L.
+void SlopeCorners::project_voltage_error(double t, const Vec& x, const System& sys,
+                                        Vec& dx, Vec& df, Stats& stats) {
+    if (inductive.moving.empty()) {
+        inductive.project(t,dx,df,stats,true);
+        return;
+    }
+    Vec trial = x;
+    for (int i=0; i<circuit.size(); ++i) {
+        trial[i] += dx[i];
+        df[i] += sys.f[i];
+    }
+    inductive.project(t,trial,df,stats);
+    for (auto [from,to] : inductive.outputs) dx[to] += inductive.rhs[from];
+}
+
 void SlopeCorners::project(double t, Vec& x, const System& sys, Stats& stats, const Vec* stage_f) {
     const Vec& f = stage_f ? *stage_f : sys.f;
     capacitive.load_junctions(sys);

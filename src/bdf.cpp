@@ -1064,7 +1064,7 @@ class BDF {
             if (corners.projects_voltage()) {
                 std::fill(dense.begin(),dense.end(),0);
                 for (auto [i,j,v] : sys.df) dense[i] += v*rhs[j];
-                corners.project_voltage_error(past[0].t+f.h,rhs,dense,stats);
+                corners.project_voltage_error(past[0].t+f.h,x,sys,rhs,dense,stats);
             }
             for (int i : dynamic) {
                 double limit = tol(i,std::max(std::abs(a[i]),std::abs(x[i])));
