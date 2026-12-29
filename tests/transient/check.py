@@ -56,6 +56,31 @@ def differential(generic=True):
 
 
 
+def high_side():
+    # The 100 nV input and filter sit entirely on the local bus. With
+    # one time constant of input ramp the 1 V normalized output is 1/e
+    # at 2 us. Moving the entire receiver leaves the response unchanged.
+    missing = 1-math.exp(-1)
+    for bus, sign in (("48", 1), ("pwl(0 -48 15u -47)", -1),
+                      ("pulse(0 400 20n 10n 10n 2u 5u)", 1)):
+        result = run(f"""Vbus ref 0 {bus}
+Vin in ref pwl(0 0 1u 0 2u {sign*100}n)
+Rfilter in tap 10k
+Cfilter tap ref 100p
+Eread amp 0 tap ref {sign*1e7}
+Rload amp 0 10k
+.tran to=15u method=sdirk2
+.measure ramp v(amp) at=2u
+.measure recovery v(amp) at=3u
+.measure crossing v(amp) rise=1 level=.5
+.measure delivered i(Vin) integral
+""")
+        close(result, "ramp", math.exp(-1), 5e-6)
+        close(result, "recovery", 1-missing*math.exp(-1), 5e-6)
+        close(result, "crossing", 1e-6*(2+math.log(2*missing)), 5e-12)
+        close(result, "delivered", -sign*1e-17*(1-missing*math.exp(-13)), 1e-21)
+
+
 def contact_current():
     # Two 1 pF loads behind 100 ohms. The voltage ramp lasts five
     # common-mode time constants. With a micro-ohm between them, the
@@ -822,6 +847,7 @@ if __name__ == "__main__":
         moving_storage()
         differential()
         differential(generic=False)
+        high_side()
         contact_current()
         driven()
         quiet_feedback()

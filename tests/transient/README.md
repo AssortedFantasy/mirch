@@ -234,6 +234,26 @@ uses total terminal charge. Cancellation between two nonlinear devices
 can still limit the attainable precision. Explicitly time-dependent
 storage and the direct compiled path retain their full charge stamps.
 
+## Floating differential amplifiers
+
+A 100 nV signal can sit on a 48 V supply. Multiplying one ulp of that
+supply by a gain of 10⁷ produces about 71 nV of apparent output motion.
+On `0d0c0a0` the `high_side` ramp in [check.py](check.py) exhausted
+time resolution at 1.00024 µs. The signal should cross 0.5 V at 2.234472 µs.
+
+In the direct linear SDIRK2 stages, a differential E source activates
+a compensated sum for the accepted state. Include its low part in the
+next static residual using the linear Jacobian. If cancellation affects
+the control increment itself, correct the voltage constraint with one
+backsolve through the same factor. Recheck the compensated KVL and the
+usual rounded endpoint current balance. The test also moves the supply
+between 0 and 400 V without moving the differential signal.
+
+This correction excludes projected stages, nonlinear stages and iterated
+linear solves such as controlled current sources. Individual voltage
+samples still have double precision. Subtracting two plotted traces can
+lose a small differential signal.
+
 ## Series voltage sources and displacement current
 
 A voltage offset or a zero-volt current sensor in series with a driver

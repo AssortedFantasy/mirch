@@ -108,6 +108,7 @@ class Integrator {
     Vec repeat_currents;
 #endif
     Vec first, last, rhs, state, forcing, scale, stage_q, delta_q, charge_floor;
+    Vec linear_tail;
     StageCharge* charge;
     const SlopeCorners* cutset = nullptr;
     struct Threshold { const Query* query; Metric direction; double level; };
@@ -393,6 +394,37 @@ class Integrator {
         }
     }
 
+    static double vcvs_error(const Device& d, const Vec& x) {
+        auto [p,n,u,v] = d.pin;
+        return (get(x,p)-get(x,n)) - d.value*(get(x,u)-get(x,v));
+    }
+
+    // One correction with the saved factor when a moving common mode
+    // cancels in the increment itself. Correct the load and any feedback
+    // through the same solve as the amplifier.
+    void refine_vcvs(Vec& dx) {
+        if (linear_tail.empty()) return;
+        bool any = false;
+        for (auto d : voltage_branches) if (d->kind == Kind::E) {
+            double miss = -sys.f[d->branch] - vcvs_error(*d,linear_tail) - vcvs_error(*d,dx);
+            if (std::abs(miss) <= .01*c.opt.atol) continue;
+            if (!any) std::fill(rhs.begin(),rhs.end(),0);
+            any = true;
+            rhs[d->branch] = miss;
+        }
+        if (!any) return;
+        linear.resolve(rhs,stats);
+        for (int i=0; i<c.size(); ++i) dx[i] += rhs[i];
+    }
+
+    // Error-free addition. Accumulate the low part *after* the main
+    // addition so it survives two large, cancelling steps.
+    static double two_sum(double a, double b, double& low) {
+        double sum = a+b, d = sum-a;
+        low = (a-(sum-d))+(b-d);
+        return sum;
+    }
+
     // For linear devices both stages can be solved in increments from a
     // single stamp. Avoid subtracting large, nearly identical charges.
     void linear_step(const Vec& x, double end, double alpha) {
@@ -401,6 +433,15 @@ class Integrator {
             last[i] = -sys.f[i];
             first[i] = last[i] - (1 - gamma) * forcing[i];
         }
+        // A floating differential port can amplify a single ulp of
+        // common-mode voltage into an apparent step that persists for
+        // every smaller h. For affine laws F(x + tail) = F(x) + G*tail.
+        // Q is already differenced on the increments below.
+        if (!linear_tail.empty()) for_each_df(sys,[&](int i,int j,double g) {
+            double shift=g*linear_tail[j];
+            last[i] -= shift;
+            first[i] -= shift;
+        });
         // For an explicit contact, dVp - dVn = R*dI. Feeding the
         // rounded absolute KVL residual back through 1/R would inject
         // a fictitious current. Recheck absolute KVL at commit.
@@ -414,6 +455,7 @@ class Integrator {
         {
             Timer timer(profile ? &profile->linear : nullptr);
             linear.solve(c,sys,alpha,first,stats,x,end);
+            refine_vcvs(first);
         }
         for_each_dq(sys, [&](int r, int col, double val) {
             last[r] += ratio * alpha * val * first[col];
@@ -421,6 +463,7 @@ class Integrator {
         Timer timer(profile ? &profile->linear : nullptr);
         if (cutset) cutset->current_constraints(last,nullptr,1/(gamma*alpha));
         linear.resolve(last, stats);
+        refine_vcvs(last);
     }
 
     // A neutral ramp with unequal slopes can hide growth in every
@@ -898,6 +941,10 @@ public:
             linear_charge &= !cp.has_nonlinear_charge() && !time_varying_charge;
             cp.breakpoints(extra_breaks);
         }
+        if (!projects && !iterate_stages() &&
+            std::any_of(voltage_branches.begin(),voltage_branches.end(),[](const auto* d) {
+                return d->kind == Kind::E && d->pin[2]>=0 && d->pin[3]>=0;
+            })) linear_tail.resize(c.size());
         std::sort(extra_breaks.begin(), extra_breaks.end());
         if (!linear_charge) {
             prepare_charge_ports();
@@ -1383,13 +1430,26 @@ public:
         // to zero even when the linear solve has small backward error.
         // Verify the actual terminal balance at the rounded endpoint.
         if (!nonlinear) {
-            for (int i = 0; i < c.size(); ++i) state[i] = x[i] + last[i];
-            for (auto [node,value] : prescribed) state[node] = value;
+            if (linear_tail.empty()) {
+                for (int i = 0; i < c.size(); ++i) state[i] = x[i] + last[i];
+            } else for (int i=0; i<c.size(); ++i) {
+                double low;
+                double sum = two_sum(x[i],last[i],low);
+                state[i] = two_sum(sum,low+linear_tail[i],linear_tail[i]);
+            }
+            for (auto [node,value] : prescribed) {
+                // Keep the exact increment when anchoring the reported sample.
+                if (!linear_tail.empty()) linear_tail[node] += state[node]-value;
+                state[node] = value;
+            }
             evaluate(state, end, end, sys, &currents);
-            for (auto d : voltage_branches) if (d->kind == Kind::V || d->kind == Kind::R) {
+            for (auto d : voltage_branches) {
+                bool amplifier = !linear_tail.empty() && d->kind == Kind::E;
+                if (d->kind != Kind::V && d->kind != Kind::R && !amplifier) continue;
                 double scale = std::abs(get(state,d->pin[0])) + std::abs(get(state,d->pin[1]));
                 double limit = c.opt.atol + 64 * eps * scale;
                 double residual = sys.f[d->branch];
+                if (amplifier) residual += vcvs_error(*d,linear_tail);
                 if (!(std::abs(residual) <= limit))
                     throw Error("E_RESIDUAL", "At " + number(end) + " s, KVL residual at " +
                         d->name + " is " + number(residual) + " V, limit " + number(limit) + " V.");
