@@ -1,5 +1,7 @@
 # Small-signal noise
 
+For time-dependent external disturbances, [replay a seeded noise path through a comparator](transient.md).
+
 How much noise reaches the output, which devices contribute, and how big
 would the disturbance be at the signal input? Use an ordinary AC deck with
 one or more `.measure ... mag` observations. Probe voltage or current
