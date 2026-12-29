@@ -1158,8 +1158,9 @@ on eligible driven networks with capacitive storage. These include
 mixed-model CMOS, single-polarity level-1 MOS converters, rectifiers
 with junction storage, and some analog amplifiers and samplers.
 There is no device count threshold. The [selection rules](../tests/bdf/README.md#automatic-selection)
-retain SDIRK2 for tight compact voltage corners, certain winding modes
-and bipolar or JFET networks without a SIN drive outside CMOS.
+retain SDIRK2 for certain winding modes and bipolar or JFET networks
+without a SIN drive outside CMOS. Tightening either error tolerance on
+a driven compact CMOS chain leaves it on BDF.
 Use `--explain` or inspect `stats.method` and `stats.dispatch` on a
 direct integration. Pin `method=sdirk2`, `method=bdf` or `method=trap` in
 `.tran`, or append e.g. `tran.method=trap` to an existing run. Trapezoidal

@@ -116,13 +116,26 @@ step test.
 SDIRK2 still handles explicit state release, delayed lines, switched or
 time-dependent device laws, moving storage and specialized fallback
 requests. A prebias clamp alone does not count as an independent drive.
-With compact charge and a voltage drive, `rtol` below 1e−5 or `atol`
-below 1e−8 V can make a corner step unresolvable. Automatic selection
-retains SDIRK2 there. For compact circuits with windings, it also
-compares `maxsteps × cbrt(rtol)` to `stop / maxstep`. A smaller left side
+For compact circuits with windings, automatic selection compares
+`maxsteps × cbrt(rtol)` to `stop / maxstep`. A smaller left side
 favors SDIRK2. This estimates the step margin for a BDF2 winding
 refinement. Neither the estimate nor the method guarantees completion
 within a given budget.
+
+For compact CMOS chains, BDF resolves short steps near voltage corners
+with differential charge increments. Tightening either tolerance used
+to change the method. On `0d0c0a0`, the [six-stage chain](../transient/bsim.cir)
+ran out of its 6,000 steps at 1.058 ns on this command.
+
+```sh
+out/mirch tests/transient/bsim.cir tran.rtol=2e-6 tran.atol=2e-9
+```
+
+With automatic BDF the chain reaches 10 ns and crosses 0.9 V at
+1.315500 ns. The [compact check](../bdf_quality/check.py) varies the
+two controls separately, compares this edge to ngspice 47 Gear at
+0.1 ps maximum step and checks the integral of the output ammeter
+against the load's `C × ΔV`.
 
 When a feedback controller senses a winding terminal in a compact
 network, automatic dispatch retains SDIRK2. The [PDN

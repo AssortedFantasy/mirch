@@ -149,11 +149,8 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         }
     }
     if ((voltage || current) && nmos && pmos && (compact || storage)) {
-        // Tight voltage-driven corners can shrink a step below the
-        // resolution of compact terminal charges. Pure current ramps
-        // have a bounded second startup proposal in the BDF controller.
-        if (compact && voltage && (c.opt.rtol < 1e-5 || c.opt.atol < 1e-8))
-            return choose(TranMethod::Sdirk2,"Tight controls near a compact charge corner.");
+        // Short-step compact charge increments are available in BDF.
+        // Tightening either tolerance alone need not change methods.
         // An underdamped package can force BDF2 over many cycles.
         // A tight step budget may have too little margin over the
         // mandatory grid for even one order-two refinement (h ~ tol^1/3).

@@ -375,6 +375,31 @@ C2 qb 0 1f
                 raise AssertionError((method, sign, rate, results))
 
 
+def compact_dispatch(binary):
+    # The six-stage chain has a 6000-step budget. Tightening either
+    # control used to select SDIRK2. Tight atol then exhausted the budget.
+    # Check propagation against ngspice 47 Gear at 0.1 ps maxstep,
+    # and charge by KCL across the ideal output ammeter and 10 fF load.
+    chain = Path(__file__).resolve().parents[1] / "transient/bsim.cir"
+    deck = chain.read_text() + """
+.measure initial v(yy) at=0
+.measure final v(yy) at=10n
+.measure load i(Vload) integral
+"""
+    for edits in (("tran.rtol=2e-6",), ("tran.atol=2e-9",),
+                  ("tran.rtol=2e-6", "tran.atol=2e-9")):
+        row = execute(binary, deck, edits=edits)
+        stats = row["stats"]
+        if stats["method"] != "bdf" or not 0 <= stats["scaled_residual"] <= 1:
+            raise AssertionError(stats)
+        check(row, "edge", 1.31550e-9, 2e-13, "s")
+        check(row, "initial", 0, 1e-7, "V")
+        check(row, "final", 1.8, 1e-7, "V")
+        result = row["results"]
+        check(row, "load", 10e-15*(result["final"]["value"]-result["initial"]["value"]),
+              1e-22, "C")
+
+
 def compact_feedback(binary):
     decks = Path(__file__).resolve().parents[2] / "bench/unfamiliar"
     # The OTA changes direction after the 17.2 ns corner. A nearly
@@ -508,5 +533,6 @@ if __name__ == "__main__":
     small_charge(args.binary)
     if args.compact:
         compact(args.binary)
+        compact_dispatch(args.binary)
         compact_feedback(args.binary)
         compact_hold(args.binary)
