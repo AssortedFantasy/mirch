@@ -210,3 +210,23 @@ Its current integral gave −0.746395 fC, compared with −0.741300 fC
 at a 1 ns print step. Integrating a sampled waveform across sharp corners
 can lose the small difference between two large pulses. Charge conservation
 provides a separate check even when the terminal voltages agree.
+
+### A 1 nV input on an 800 V bus
+
+`python3 bench/first_use/returns.py --precision --show` adds 432 SDIRK2
+solves. The input ramp spans one RC time constant. The amplifier gain
+changes inversely with input amplitude, so its output magnitude at the
+end of the ramp must always be 1/e V. Change polarity, bias, reference
+trajectory and gain independently, then exchange the voltage amplifier
+for a 1 mS transconductor and a load. These ideal readouts deliberately
+ignore noise, input offset and bandwidth.
+
+The old voltage-amplifier failure was visible at 100 nV on a steady
+48 V supply. After compensating the state, six 1 nV transconductor runs
+still failed on pulsed ±400 V and 800 V buses. A residual near 12.5 aA
+on a 1 TΩ load shifts the next output by 12.5 µV. The iterated solver now
+[checks that voltage error](../../tests/transient/README.md#floating-differential-amplifiers)
+before accepting the step. Across this sweep the largest error at 2 and
+3 µs was 37 µV on the normalized 1 V scale. Signed input charge agreed
+with the RC solution within 184 ppm. These bounds apply to the specified
+samples and circuits.

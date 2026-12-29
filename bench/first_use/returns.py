@@ -92,20 +92,63 @@ Cstray out 0 {pf}p""", frequencies, {"tap": "v(out,ref)", "feed": "i(Vsignal)"})
     return worst
 
 
+def precision(binary):
+    # Every circuit has the same differential transfer. Vary the absolute
+    # scale, return trajectory, polarity and transducer law independently.
+    buses = {"dc": "{bus}", "ramp": "pwl(0 {bus} 15u {bus+10})",
+             "pulse": "pulse(0 {bus} 20n 10n 10n 2u 5u)"}
+    stages = {"E": "Eread amp 0 tap ref {gain}\nRload amp 0 10k",
+              "G": "Gread 0 amp tap ref 1m\nRload amp 0 {1000*gain}"}
+    variants = list(product((0, 48, -48, 400, -400, 800), (3, 5, 6, 7, 8, 9), (-1, 1)))
+    cases = [f"bus={bus} amplitude={sign}e-{n} gain=1e{n}" for bus, n, sign in variants]
+    missing = 1-math.exp(-1)
+    worst = charge_error = 0
+    for kind, source in buses.items():
+        for model, stage in stages.items():
+            rows = run(binary, f""".param bus=48 amplitude=100n gain=1e7
+Vbus ref 0 {source}
+Vin in ref pwl(0 0 1u 0 2u {{amplitude}})
+Rfilter in tap 10k
+Cfilter tap ref 100p
+{stage}
+.tran to=15u method=sdirk2 maxsteps=5000
+.measure ramp v(amp) at=2u
+.measure recovery v(amp) at=3u
+.measure delivered i(Vin) integral""", cases)
+            for (bus, n, sign), row in zip(variants, rows, strict=True):
+                name = f"{kind} {bus} V {model} {sign}e-{n} V"
+                # One RC of input ramp then thirteen RCs of recovery.
+                y = get(row, "ramp")*sign
+                z = get(row, "recovery")*sign
+                worst = max(worst, verify(name+" ramp V", y, math.exp(-1), 1e-4),
+                            verify(name+" recovery V", z, 1-missing*math.exp(-1), 1e-4))
+                q = -sign*10.**(-n-10)*(1-missing*math.exp(-13))
+                ratio = get(row, "delivered", "C")/q
+                charge_error = max(charge_error, verify(name+" charge ratio", ratio, 1, 5e-4))
+    return len(cases)*len(buses)*len(stages), worst, charge_error
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, nargs="?", default=Path("out/mirch"))
     parser.add_argument("--show", action="store_true")
+    parser.add_argument("--precision", action="store_true",
+                        help="also sweep high-gain readouts down to 1 nV input")
     args = parser.parse_args()
     binary = args.binary.resolve()
     fake, data = receiver(binary)
     trips, peaks = sensor(binary)
     worst = injection(binary)
+    if args.precision:
+        count, volts, charge = precision(binary)
     if args.show:
         print(f"First scope edge {1e9*fake:.6f} ns, receiver edge {1e9*data:.6f} ns")
         print(f"Strays exceeding 200 mV {trips} pF")
         print(f"Largest transient peak error {1e6*peaks:.3g} µV")
         print(f"Largest AC voltage error {worst:.3g} V")
+        if args.precision:
+            print(f"{count} high-gain runs, worst sample error {volts*1e6:.3g} µV, "
+                  f"worst charge error {charge*1e6:.3g} ppm")
 
 
 if __name__ == "__main__":

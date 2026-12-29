@@ -1365,6 +1365,25 @@ public:
             }
             check_state(i, defect / (factor * tol));
         }
+        // A weakly loaded G output can hide a large voltage error
+        // inside a small KCL remainder. Project only algebraic rows.
+        // Including the storage rows would let a correction smaller
+        // than one ulp of common-mode motion cancel this output error.
+        if (!trial_tail.empty() && error <= 1) {
+            std::copy_n(sys.f.begin(),c.nodes,rhs.begin());
+            std::fill(rhs.begin()+c.nodes,rhs.end(),0);
+            for_each_dq(sys,[&](int i,int,double) { rhs[i] = 0; });
+            bool above_roundoff = false;
+            for (int i=0; i<c.nodes; ++i)
+                above_roundoff |= std::abs(rhs[i]) > 64*eps*currents[i];
+            if (above_roundoff) {
+                // Match the Newton update budget, reusing the stage factor.
+                Timer timer(profile ? &profile->linear : nullptr);
+                linear.resolve(rhs,stats,&state);
+                for (int i=0; i<c.size(); ++i)
+                    check_state(i,std::abs(rhs[i])/(.1*tolerance(i,std::abs(state[i]))));
+            }
+        }
         mark(Profile::State);
         // A DC offset can dwarf a terminal voltage. Check physical drops
         // and requested differences directly. Prefer stage increments

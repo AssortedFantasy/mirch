@@ -246,9 +246,14 @@ a compensated sum for the accepted state. Include its low part in the
 next static residual using the linear Jacobian. Iterated linear solves
 carry a separate remainder for each trial. Direct solves can correct
 cancellation in the voltage constraint itself with one backsolve through
-the same factor. Recheck the compensated KVL and the usual rounded
-endpoint current balance. The test moves the supply between 0 and 400 V
-and exchanges the voltage amplifier for a transconductor and load.
+the same factor. When an iterated endpoint has an algebraic KCL remainder
+above roundoff, project those rows through the saved factor separately.
+A correction to a storage row smaller than one ulp of a moving reference
+could otherwise cancel a large voltage error on a weak return. Apply
+the ordinary Newton update budget to that projection. Recheck compensated
+KVL and the usual rounded endpoint current balance. The test moves the
+supply between 0 and 400 V and exchanges the voltage amplifier for a
+transconductor and load.
 
 This correction excludes projected and nonlinear stages. Individual
 samples still have double precision. Subtracting two plotted traces can
