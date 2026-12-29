@@ -81,6 +81,11 @@ to its initial state. The [checks](check.py) repeat this experiment
 with a current-controlled switch and a behavioral load, then drive a
 second line from a comparator that reads the first line's echoes.
 
+Adding the delay can make two adjacent launch times round to the same
+arrival time. A repeated sample of a step's final value is harmless.
+If two distinct jumps would merge, the solver reports
+`E_TIME_RESOLUTION` to avoid silently deleting a pulse.
+
 Use a comparison such as `IF(V(a)>.5,1,0)`. A raw truth test such as
 `IF(V(a),1,0)` lacks a crossing surface and gives `E_ANALYSIS`.
 A continuous clip such as `LIMIT(V(a),0,1)` can change slope without

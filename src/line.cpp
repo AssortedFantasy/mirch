@@ -198,7 +198,13 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
     // timestamp. Leave the arriving limit in the PWL until the step
     // reaching that time has committed. Only then install the new Norton
     // drives and project all free voltages with the stored charge held.
-    std::map<double,vector<std::pair<size_t,double>>> fronts;
+    std::map<double,std::map<size_t,double>> fronts;
+    auto pending = [&](double when, size_t k) -> const double* {
+        auto f = fronts.find(when);
+        if (f == fronts.end()) return nullptr;
+        auto r = f->second.find(k);
+        return r == f->second.end() ? nullptr : &r->second;
+    };
     if (switches) switches->receive = [&](double t) {
         if (fronts.empty() || fronts.begin()->first > t) return false;
         if (fronts.begin()->first < t) resolution();
@@ -238,7 +244,12 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                 double out = 2*(voltage[j]/p.z) - input;
                 if (!std::isfinite(out)) throw Error("E_LINE", "Nonfinite delayed line current.");
                 if (arrival == history[history.size()-2]) {
-                    if (!same_voltage(history.back()*p.z,out*p.z)) resolution();
+                    // The history holds the incoming limit until a
+                    // front arrives. The next continuous launch must
+                    // agree with its *departing* limit.
+                    const double* right = pending(arrival,j^1);
+                    double latest = right ? *right : history.back();
+                    if (!same_voltage(latest*p.z,out*p.z)) resolution();
                     continue;
                 }
                 // Extend a constant segment, preserving the last known
@@ -277,7 +288,11 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
             if (!std::isfinite(right)) throw Error("E_LINE", "Nonfinite reflected wave.");
             const auto& history = network.devices[start+(j^1)].source.args;
             if (history[history.size()-2] != when) resolution();
-            if (right != history.back()) fronts[when].emplace_back(j^1,right);
+            // Two distinct jumps separated by less than one tick
+            // at the receiver would hide a real pulse.
+            if (const double* earlier = pending(when,j^1)) {
+                if (!same_voltage(*earlier*p.z,right*p.z)) resolution();
+            } else if (right != history.back()) fronts[when].emplace(j^1,right);
         }
         if (jump) jump(t,x);
     };

@@ -542,6 +542,25 @@ R2 e 0 50
     check(data, "rise", 1.05e-9, 1e-22)
     check(data, "fall", 2.05e-9, 1e-22)
 
+    # A neighboring PWL corner forces a solve on the post-jump
+    # plateau. At the receiver both times round to the same timestamp.
+    # Compare against the pending right limit, then verify a real
+    # second jump still fails rather than silently losing a pulse.
+    edge = """B1 a 0 V={if(time>0.5n,1,0)}
+Vp g 0 pwl(0 0 5.000000000000002e-10 1 6n 1)
+R2 g a 50
+T1 a 0 b 0 z0=50 td=5n
+R1 b 0 50
+.tran to=6n
+.measure rise v(b) rise=1 level=.5
+.measure high v(b) at=5.75n
+"""
+    data = run(edge)
+    check(data, "rise", 5.5e-9, 1e-22)
+    check(data, "high", 1)
+    pulse = edge.replace("0.5n,1", "0.5n,if(time>5.000000000000003e-10,0,1)")
+    assert run(pulse, status="failed")["error"]["code"] == "E_TIME_RESOLUTION"
+
     # The first front charges the remote 2 pF through Z. Hold its
     # voltage across the instantaneous event and count the extra
     # line charge C_line = TD/Z = 10 pF when settled.
