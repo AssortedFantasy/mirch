@@ -55,7 +55,6 @@ Phasor quotient(const Pair& top, const Pair& bottom) {
 // At most C(9,4) = 126 subsets pass the edge count test, regardless of
 // topology. A larger or unsupported circuit keeps its ordinary answer.
 struct AcNull::Forests {
-    static constexpr int edges = 9;
     static constexpr int nodes = max_nodes+1; // ground at zero
     struct Tree {
         Expansion weight;
@@ -70,7 +69,7 @@ struct AcNull::Forests {
 
     bool build(const Circuit& c) {
         struct Edge { int p,n; double value; bool cap; unsigned id; };
-        std::array<Edge,edges> branches;
+        std::array<Edge,max_edges> branches;
         std::array<bool,nodes> fixed{true};
         int free = c.nodes, count = 0;
         double omega = 2 * std::numbers::pi * c.opt.freq;
@@ -84,7 +83,7 @@ struct AcNull::Forests {
                 --free;
             } else if (d.kind == Kind::R || d.kind == Kind::C) {
                 if (a == b) continue;
-                if (count == edges) return false;
+                if (count == max_edges) return false;
                 branches[count++] = {a,b,d.value,d.kind == Kind::C,k};
             } else return false;
         }
@@ -193,7 +192,7 @@ struct AcNull::Forests {
 Phasor AcNull::small(int p, int n, Phasor v) {
     if (limit < 0) {
         limit = 0;
-        if (c.devices.size() > Forests::edges + Forests::nodes-1 || !c.cascades.empty())
+        if (c.devices.size() > max_edges + max_nodes || !c.cascades.empty())
             return v;
         double scale = 0;
         for (const auto& d : c.devices) {
@@ -202,7 +201,7 @@ Phasor AcNull::small(int p, int n, Phasor v) {
         }
         // A gate for extra work only. Even arbitrarily small signals
         // survive if the numerator is nonzero.
-        limit = 1e-8*scale;
+        limit = relative_limit*scale;
     }
     if (!(limit > 0 && std::abs(v.real()) <= limit && std::abs(v.imag()) <= limit))
         return v;

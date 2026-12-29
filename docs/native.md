@@ -340,6 +340,13 @@ switch states are supported. A discrete switch at its active threshold
 has no two-sided small-signal response. Move the bias away from it.
 Use one `.tf` per deck without `.measure`, `--ask`, `.parallel` or `.cascade`.
 
+At a bridge null, a tiny gain can change sign when one arm changes by a
+single representable resistance step. For passive DC networks with up to
+12 nodes and nine resistive edges, Mirch can recheck that difference with
+[weighted forest sums](../src/ac_null.cpp) before rounding. Capacitors
+open and inductors short at DC. This checks numerical balance only.
+Include the actual resistor tolerances before assigning a trip polarity.
+
 For an independent numerical check, run
 `python3 tests/tf/bridges.py out/mirch`. It computes exact rational
 two-port impedances on 3,072 resistor networks. The optional

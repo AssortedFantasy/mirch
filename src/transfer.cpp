@@ -1,8 +1,11 @@
-#include "ac_ports.hpp"
+#include "ac_null.hpp"
 #include "stamp.hpp"
 #include "switches.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <numeric>
 
 namespace mirch {
 namespace {
@@ -16,6 +19,75 @@ Result resistance(double slope, bool conductance) {
     // Source current points *out* of the network and into the source.
     if (conductance && slope == 0) return {"Ohm",0,"zero_conductance"};
     return quantity("Ohm",conductance ? -1/slope : -slope);
+}
+
+// At a bridge null, rounding the four conductances before solving can
+// turn a tiny imbalance into zero or even reverse its sign. Recompute a
+// small passive transfer as a ratio of sums of products of resistances.
+// Reduce all four port conventions to a unit voltage test.
+double passive_gain(const Circuit& c, const Device& source, const Query& output,
+                    double gain, const Result& rin, const Result& rout) {
+    if (c.nodes > AcNull::max_nodes || !c.cascades.empty()) return gain;
+    const bool voltage = source.kind == Kind::V;
+    // V/I uses the voltage developed across the input. For I/V, lift
+    // the ammeter and divide its open-circuit voltage by its resistance.
+    // I/I follows by interchanging drive and sense (reciprocity).
+    double scale = voltage ? 1 : -1;
+    if (voltage && output.current) {
+        if (!(rout.value > 0)) return gain;
+        scale = 1/rout.value;
+    } else if (!voltage && !output.current) scale = -rin.value;
+    if (!std::isfinite(scale) || !scale ||
+        std::abs(gain) > AcNull::relative_limit*std::abs(scale)) return gain;
+    int p = source.pin[0], n = source.pin[1], a = output.index, b = output.negative;
+    std::array<int,AcNull::max_nodes+1> label;
+    std::iota(label.begin(),label.end(),-1);
+    auto net = [&](int i) { return label[i+1]; };
+    // The passive network is invariant to a shift of the ground. Short
+    // other independent voltage sources, open other current sources.
+    for (const auto& d : c.devices) {
+        if (&d == &source) {
+            if (output.current && d.branch == output.index) return gain;
+        } else if (d.kind == Kind::V || d.kind == Kind::L) {
+            if (output.current && d.branch == output.index) {
+                a = d.pin[0];
+                b = d.pin[1];
+                if (!voltage) { std::swap(a,p); std::swap(b,n); }
+            } else {
+                int from = net(d.pin[0]), to = net(d.pin[1]);
+                for (int& id : label) if (id == from) id = to;
+            }
+        } else if (d.kind != Kind::R && d.kind != Kind::C && d.kind != Kind::I) return gain;
+    }
+    if (a >= c.nodes || net(p) == net(n)) return gain;
+    Circuit test;
+    std::array<int,AcNull::max_nodes+1> remap;
+    remap.fill(-2);
+    remap[net(n)+1] = -1;
+    auto pin = [&](int i) {
+        int& k = remap[net(i)+1];
+        if (k == -2) k = test.nodes++;
+        return k;
+    };
+    test.devices.reserve(std::min(c.devices.size(),size_t(AcNull::max_edges+1)));
+    auto& drive = test.devices.emplace_back();
+    drive.kind = Kind::V;
+    drive.pin[0] = pin(p);
+    drive.source.ac = 1;
+    for (const auto& d : c.devices) if (d.kind == Kind::R) {
+        if (net(d.pin[0]) == net(d.pin[1])) continue;
+        if (test.devices.size() > AcNull::max_edges) return gain; // unit drive plus R
+        auto& r = test.devices.emplace_back();
+        r.kind = Kind::R;
+        r.pin[0] = pin(d.pin[0]);
+        r.pin[1] = pin(d.pin[1]);
+        r.value = d.value;
+    }
+    int hi = pin(a), lo = pin(b);
+    if (hi == lo) return 0;
+    double base = gain/scale;
+    double ratio = AcNull(test).voltage(hi,lo,base).real();
+    return ratio == base ? gain : ratio*scale;
 }
 
 Results at_bias(const Circuit& c, const Vec& x, const DCNodes& wide, Stats& stats) {
@@ -47,7 +119,7 @@ Results at_bias(const Circuit& c, const Vec& x, const DCNodes& wide, Stats& stat
     auto drop = [&](int a, int b = -1) {
         return (get(rhs,a)-get(rhs,b)) + (tail.empty() ? 0 : get(tail,a)-get(tail,b));
     };
-    Result gain = quantity(unit(output),drop(output.index,output.negative));
+    double gain = drop(output.index,output.negative);
     Result rin = resistance(voltage ? drop(source.branch) : drop(p,n),voltage);
 
     // For a voltage output inject a test ampere from negative to
@@ -59,8 +131,9 @@ Results at_bias(const Circuit& c, const Vec& x, const DCNodes& wide, Stats& stat
     tail = drives.solve(rhs,stats);
     double response = drop(output.index,output.negative);
     Result rout = output.current ? resistance(response,true) : quantity("Ohm",response);
+    if (std::isfinite(gain)) gain = passive_gain(c,source,output,gain,rin,rout);
     stats.method = "tf";
-    return {gain,rin,rout};
+    return {quantity(unit(output),gain),rin,rout};
 }
 } // namespace
 

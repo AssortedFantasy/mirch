@@ -7,13 +7,14 @@ namespace mirch {
 // One circuit, one frequency. Keep the ordinary solution unless the probe
 // can lose its signal in a bridge or notch cancellation.
 class AcNull {
-    static constexpr int max_nodes = 12;
     struct Forests;
     std::shared_ptr<Forests> sums;
     const Circuit& c;
     double limit = -1;
     Phasor small(int, int, Phasor);
 public:
+    static constexpr int max_nodes = 12, max_edges = 9;
+    static constexpr double relative_limit = 1e-8;
     explicit AcNull(const Circuit& c) : c(c) {}
     // Empty unless the correction applies. One slot per device (log R,
     // log C or AC drive amplitude), followed by the log frequency slope.

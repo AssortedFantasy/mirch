@@ -1,4 +1,5 @@
 """DC small-signal derivatives, port terminations and open-circuit reporting."""
+from fractions import Fraction
 import json
 import math
 from pathlib import Path
@@ -110,6 +111,38 @@ R6 3 2 0.015625
 """), 0, 1/(1/1024 + 1/2048.5), 1/(65536 + 64), "Ohm")
 
 
+def bridge_nulls():
+    # Equal divider ratios, different arm resistances. The usual
+    # subtraction of rounded gains loses BOTH adjacent imbalances.
+    # Keep auxiliary drive amplitudes and a local return in the test.
+    deck = """Vref ret 0 .25 ac 17
+{drive} 0 ac 6
+Ra in a 10000
+Rb a ret 20000
+Rc in b {trim}
+Rd b ret 30000
+Cdiff a b .1n
+{meter}
+.tf {probe} {source}
+"""
+    for trim in [15000., math.nextafter(15000., 0), math.nextafter(15000., math.inf)]:
+        a, b, c, d = map(Fraction, (10000, 20000, trim, 30000))
+        # Open-circuit two-port. Shorting the output gives I = Voc/Rout.
+        k = b/(a+b) - d/(c+d)
+        rin = (a+b)*(c+d)/(a+b+c+d)
+        rout = a*b/(a+b) + c*d/(c+d)
+        for drive in ("Vin in ret", "Iin ret in"):
+            voltage = drive.startswith("V")
+            gain = k if voltage else k*rin
+            resistance = rout if voltage else rout + k*k*rin
+            for meter, probe, expected in [("", "v(a,b)", gain),
+                                            ("Vs b a 0", "i(Vs)", -gain/resistance)]:
+                text = deck.format(trim=trim, drive=drive, source=drive.split()[0],
+                                   meter=meter, probe=probe)
+                actual = run(text)["results"]["gain"]["value"]
+                assert math.isclose(actual, float(expected), rel_tol=2e-13), (text, actual, expected)
+
+
 def terminations():
     # At DC the two ends of a lossless line have equal differential
     # voltages even when their return potentials differ.
@@ -200,6 +233,7 @@ def validation():
 if __name__ == "__main__":
     ports()
     idle_ports()
+    bridge_nulls()
     terminations()
     active()
     edits()
