@@ -842,9 +842,11 @@ class BDF {
             // extrapolation may use a CMG tangent. At a restart even
             // the first pass uses the full device laws.
             if (!stats.dc_floating.empty()) stacks.project(x);
-            // Re-evaluate the accepted tangent only on tiny steps or if
-            // endpoint Newton stalls. A rejected trial may own sys.
-            if (compact && !changing_storage && !average && (pass==3 || f.h<=std::sqrt(eps)*a.t)) {
+            // Try the cubic charge estimate on short steps and stalled
+            // Newton iterations. Waiting for sqrt(eps) here can keep
+            // alternating between noisy sampled currents and accurate
+            // increments at a corner. A rejected trial may own sys.
+            if (compact && !changing_storage && !average && (pass==3 || f.h<=std::cbrt(eps)*a.t)) {
                 TransientTimer timer(profile ? &profile->device : nullptr);
                 plan.evaluate(a.x,a.t,origin);
                 average = true;

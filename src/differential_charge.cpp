@@ -46,6 +46,7 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
     // displacement current.
     const double step_limit = std::cbrt(eps);
     const double relative = std::sqrt(.001*c.opt.rtol);
+    const double variation = std::sqrt(2*c.opt.rtol);
     // One percent of the absolute KCL residual allowance, in coulombs.
     const double absolute = alpha>0 ? .01*(.01*1e-3*c.opt.atol)/alpha : 0;
     Vec operands;
@@ -109,12 +110,21 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
         // charges. Use its operands only to test consistency,
         // never to enlarge a Newton or endpoint KCL allowance.
         if (size_t(i) < operands.size()) roundoff += 64*eps*operands[i];
-        // A single slight tangent change can veto a whole component.
-        // In BDF and trap, permit a larger change only below both
-        // the charge resolution and a fraction of the Newton budget.
-        if (absolute>0)
-            change = std::max(change,std::min({roundoff/64,absolute,relative*r.motion}));
         double average = std::midpoint(r.start,r.end);
+        if (alpha>0) {
+            // A single tangent can veto a whole charge network. Keep
+            // the allowance for changes negligible on the Newton scale.
+            change = std::max(change,std::min({roundoff/64,absolute,relative*r.motion}));
+            // On a resolved ramp the net displacement may dwarf the
+            // absolute budget. On smooth storage the trapezoid error
+            // is third order in dx. Screen the squared relative half
+            // change of the tangents against half of rtol. This estimate
+            // requires agreement with sampled charge to epsilon on its
+            // operand scale. Cancellation in the net increment tightens
+            // this screen even with large opposing terminal currents.
+            if (std::abs(delta_q[i]-average) <= roundoff/64)
+                change = std::max(change,variation*std::abs(average));
+        }
         if (!(r.small && std::isfinite(change) && std::isfinite(roundoff) &&
               (!second || choices[i].first) &&
               std::abs(r.end-r.start) <= change &&

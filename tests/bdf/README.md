@@ -551,16 +551,47 @@ the entire component to sampled differences at that point multiplied
 charge roundoff by the BDF coefficient.
 
 Use the [short-step charge tests](../transient/README.md#displacement-current-near-a-breakpoint)
-with the cubic displacement screen. BDF and trap allow a derivative
-change above 1 ppm only within all three bounds — ε times the charge
-operand scale, the existing relative bound `√(0.001 rtol)`, and 1% of
-the absolute Newton residual budget after conversion to current. On
-these retries the static Newton correction also uses the low bits of
-the state increment. The physical checks still use the rounded
-endpoint. Both supplies gave a 350 mV crossing at 55.4675 ps and
+with the cubic displacement screen. In BDF and trap the static Newton
+correction also uses the low bits of the state increment. The physical
+checks still use the rounded endpoint. Both supplies gave a 350 mV
+crossing at 55.4675 ps and
 delivered 2.08244 fC in 150 ps, in under 1,700 accepted steps with
 no Newton retries. The near-ideal shunt checks sensitivity to
 conditioning, without independently validating charge accuracy.
+
+### Tight compact ramps
+
+BDF and trap try the differential calculation on stalled Newton solves
+and when `h ≤ ∛ε t`. This changes when we evaluate the two tangents.
+Each connected component still has to pass the displacement, tangent
+and charge tests. A tangent change above 1 ppm has two possible routes.
+
+* In the absolute test, keep the change within ε times the charge operand
+  scale, the relative bound `√(0.001 rtol)` on total motion and 1% of the
+  absolute Newton residual budget after conversion to current.
+* During a fast ramp, the displacement current itself can be much larger
+  than that absolute budget. Require the integrated tangent to match the
+  sampled difference within **one** ε on the operand scale. Also require
+  `|b − a| ≤ √(2 rtol) |(a + b)/2|` for the endpoint Jacobians applied
+  to the displacement. This estimates smooth trapezoidal error from
+  squared relative variation. Cancellation tightens the test. Smooth
+  endpoints can still miss a kink inside the step.
+
+At `rtol=1e-7 atol=1e-10`, on `39c8f5a` the comparator and pump each
+spent 10,000 steps around the first pulse. The tight runs in
+[compact.py](compact.py) now take about 3,400 and 7,100 steps. The second
+pump clock connects only to two capacitors. Its integrated current
+matches `20 fF × (ΔV(n2,b) + ΔV(n4,b))`, about −12.8043 fC.
+
+For an independent check, use the [ASAP7 Xyce runner](../../bench/asap7/check.py)
+with `comparator(True)` and `PUMP` up to their `.tran` lines, TT at
+25 °C, 0.7 V supply, Xyce 7.10 ADMS Gear, `reltol=1e-7 abstol=1e-14`.
+Interpolate the falling 350 mV crossing on `om`, integrate `i(Vdd)` for
+the comparator and `i(Vphi1)` for the pump by trapezoids. At 25 and
+12.5 fs maximum steps the crossing was 40.747925 and 40.747947 ps.
+The pump ended at 0.91603799 and 0.91603809 V. Mirch gave 40.747955 ps
+and 0.91603792 V. Refinement need not be monotonic. These comparisons
+test the numerical calculation with shared model assumptions.
 
 ### Stop just after a source corner
 

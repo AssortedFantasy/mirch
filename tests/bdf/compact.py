@@ -128,6 +128,29 @@ def main():
             raise AssertionError((method, result))
         compare(method, result, pump)
 
+    # A tight transient can get stuck taking attosecond steps when
+    # just one terminal vetoes the charge increments. Check against the
+    # other integrator and the exact KCL identity on the second clock.
+    def tight(body):
+        return solve(body.replace(".tran ", ".tran maxsteps=20000 rtol=1e-7 atol=1e-10 "), "bdf")
+
+    decision = tight(comparator(True))
+    compare("tight comparator", decision, comp)
+    # Xyce 7.10 ADMS Gear, 12.5 fs maximum step. See README.
+    compare("Xyce comparator", decision, dict(edge=40.747947e-12, charge=-1.6684124e-15))
+    result = tight(PUMP + """
+.measure second i(Vphi2) integral
+.measure start2 v(n2,b) at=0
+.measure start4 v(n4,b) at=0
+.measure end2 v(n2,b) at=1n
+.measure end4 v(n4,b) at=1n
+""")
+    compare("tight pump", result, pump)
+    compare("Xyce pump", result, dict(end=.91603809, charge=-5.182985e-15))
+    charge = 20e-15*(result["end2"]-result["start2"] + result["end4"]-result["start4"])
+    if not (abs(charge) > 1e-15 and abs(result["second"]-charge) < 1e-20):
+        raise AssertionError((result, charge))
+
     direct = solve(ripple(False), "bdf")
     sensed = solve(ripple(True), "bdf")
     for result in (direct, sensed):
