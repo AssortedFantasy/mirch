@@ -618,6 +618,15 @@ class BDF {
                 converged &= std::abs(v-limit[i]) <= budget;
                 limit[i]=v;
             }
+            if (converged && rate) {
+                // The projection keeps storage voltages fixed. Refine
+                // until omitting their extrapolated motion costs at most
+                // one tenth of the absolute current floor at each node.
+                Vec omitted(c.size()), loss(c.nodes);
+                for_each_dq(sys,[&](int, int j, double v) { if (v!=0) omitted[j]=limit[j]; });
+                for (auto [i,j,v] : sys.df) if (i<c.nodes) loss[i]+=v*omitted[j];
+                for (double v : loss) converged &= std::abs(v)<=.1e-3*c.opt.atol;
+            }
             if (converged) {
                 if (rate) {
                     // The same extrapolation of (G + C/h) u = h b - F

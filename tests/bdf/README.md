@@ -643,6 +643,13 @@ devices. Require identical stored charge, instantaneous KCL and the
 voltage equations. Retry the original current test. This does not
 damp a physical storage mode or authorize an unchecked current sample.
 
+Even a small voltage correction omitted at a storage node may spoil
+that KCL check. In the comparator with a 1 µV input differential, the
+first extrapolation after the clock rose left about
+1.05 pA of residual at three contacts, over twice their limits.
+Refine until the static Jacobian times the omitted voltage motion
+costs at most one tenth of the absolute current floor at every node.
+
 At `rtol=1e-6` and `atol=1e-9`, BDF and trap now resolve the carry
 crossing at 55.511 ps and the delivered charge at 2.08381 fC in 150 ps.
 This tests consistency of two integrators with a shared device model.
