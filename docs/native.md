@@ -159,6 +159,8 @@ Use the active law's `tc1`, `tc2` or `tce`, its `tnom`, and either
 both the AC pole and the transient step response.
 
 Johnson noise uses each part's kelvin temperature and adjusted resistance.
+On an AC deck, `.temp` can set the noise temperature of an ordinary
+resistor even when its resistance has no temperature coefficient.
 `noise --kelvin` overrides all noise temperatures of ordinary resistors
 without changing the circuit. To suppress a fixed resistor's noise, use
 `R1 in out quiet 1k` with `.model quiet RES (T_ABS=-273.15 TCE=0)`.

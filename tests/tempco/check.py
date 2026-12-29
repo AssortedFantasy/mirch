@@ -157,6 +157,29 @@ V1 src 0 ac 1
 
 
 def noise():
+    native = """V1 src 0 ac 1
+R1 src tap 200
+R2 tap 0 200
+.temp -40
+.ac freq=1k
+.measure out v(tap) mag
+"""
+    typed = """net src, tap
+V1 = V(src, 0, 0V, ac=1V)
+R1 = R(src, tap, 200Ohm)
+R2 = R(tap, 0, 200Ohm)
+tone = ac(freq=1kHz, temperature=233.15K)
+out = mag(tone.v(tap))
+"""
+    for deck, flags in ((native, ()), (typed, ("--mi",))):
+        data = run(deck, "noise", "--input", "V1", *flags)
+        close(data["resistor_kelvin"], 233.15)
+        point, = data["results"]["out"]["points"]
+        close(point["output_psd"], 4*1.380649e-23*233.15*100)
+        close(point["gain_real"], .5)
+    run(native.replace("200", "200 temp=25"), "--inspect", code="E_MODEL")
+    run(native.replace("-40", "-274"), "--inspect", code="E_RANGE")
+
     deck = """I1 0 tap ac 1
 R1 tap 0 1k tnom=25 tc1=1m
 R2 tap 0 1k tnom=25 tc1=1m temp=25

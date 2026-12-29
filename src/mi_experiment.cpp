@@ -206,7 +206,7 @@ struct Binder {
             // Convert before rounding so 300.15 K and native .temp 27
             // select the very same device setup, including cache keys.
             opt.temp_c = static_cast<double>(q.wide - 273.15L);
-            validate_temperature(design.circuit, opt.temp_c, label);
+            validate_temperature(design.circuit, opt, label);
         }
         for (const auto& d : design.circuit.devices) {
             if (d.kind == Kind::D) validate_diode(d, opt.temp_c);

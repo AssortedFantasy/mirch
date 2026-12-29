@@ -9,7 +9,8 @@ namespace mirch {
 
 // Both frontends reach this point after selecting model cards, before
 // building temperature-dependent devices and expanding internal nodes.
-inline void validate_temperature(const Circuit& c, double celsius, const string& label) {
+inline void validate_temperature(const Circuit& c, const Options& opt, const string& label) {
+    const double celsius = opt.temp_c;
     if (!std::isfinite(celsius) || celsius <= -273.15)
         throw Error("E_RANGE", label + " must be finite and exceed absolute zero");
     if (celsius == 27) return;
@@ -20,6 +21,10 @@ inline void validate_temperature(const Circuit& c, double celsius, const string&
             throw Error("E_MODEL", label + " " + d.origin + " " + d.name + " supports only 27 C");
         bool ntc = d.physics && d.physics->model == &thermal_resistor_model() &&
                    d.physics->params.at(d.physics->model->find_param("beta")) > 0;
+        // The noise analysis uses the AC deck. Johnson noise follows
+        // ambient temperature even when the resistance itself is fixed.
+        if (opt.analysis == Analysis::AC && d.kind == Kind::R && !d.model.noiseless &&
+            !d.model.basic().passive.fixed_temp) thermal = true;
         if ((d.kind == Kind::R || d.kind == Kind::C) && d.model.basic_card) {
             const auto& p = d.model.basic().passive;
             thermal |= p.polynomial || p.exponential || (d.kind == Kind::R && p.dtemp);

@@ -1921,7 +1921,7 @@ struct Binding : CardBinding {
     void temperature(Cursor& in) {
         in.word();
         c.opt.temp_c = value(in.field_value());
-        validate_temperature(c, c.opt.temp_c, ".temp");
+        validate_temperature(c, c.opt, ".temp");
     }
 
     void initial_conditions() {
@@ -2066,7 +2066,7 @@ struct Binding : CardBinding {
         }
         if (settings.temp) {
             c.opt.temp_c = *settings.temp;
-            validate_temperature(c, c.opt.temp_c, settings.ambient->origin() + " .options temp");
+            validate_temperature(c, c.opt, settings.ambient->origin() + " .options temp");
         }
         for (auto& line : deck.temperatures) line.parse([&](Cursor& in) { temperature(in); });
         if (!deck.cascades.empty()) {

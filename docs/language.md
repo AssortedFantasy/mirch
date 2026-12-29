@@ -155,7 +155,8 @@ Use `tone.temperature=233.15K` or `ac.temperature=233.15K` to run at
 `.temp` and the JSON inspection field `temp` use degrees Celsius.
 
 The operating temperature must exceed absolute zero. Changing it requires a
-temperature-dependent device. A [Shockley diode](../tests/diode/README.md)
+temperature-dependent device. For AC, an ordinary resistor qualifies because
+its Johnson noise depends on temperature. A [Shockley diode](../tests/diode/README.md)
 uses both temperature-adjusted saturation current and thermal voltage.
 For charge, resistance or breakdown, use e.g.
 `clamp = D(pad, 0, cjo=5pF, vj=0.7V, m=0.33, fc=0.5, tt=3ns, rs=2Ohm, bv=5.1V, ibv=1mA)`.
