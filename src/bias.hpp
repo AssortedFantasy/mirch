@@ -23,10 +23,11 @@ struct BiasPoint {
         double value;
         const char* unit;
     };
-    vector<Field> fields;
+    vector<Field> fields, opvars;
 };
 
 #ifdef MIRCH_OSDI
+void osdi_mos_point(const Device&, const Vec&, const DCNodes*, BiasPoint&);
 vector<int> osdi_thermal_rows(const Device&);
 #endif
 

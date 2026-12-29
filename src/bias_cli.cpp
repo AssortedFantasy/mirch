@@ -27,11 +27,15 @@ void text_device(std::ostream& out, const Device& d, const BiasPoint& p) {
     if (!p.version.empty()) out << "  " << p.version;
     if (!p.law.empty()) out << "  " << p.law;
     if (!p.region.empty()) out << "  " << p.region;
-    for (size_t j=0; j<p.fields.size(); ++j) {
-        const auto& [name,value,unit] = p.fields[j];
-        if (j%4==0) out << '\n';
-        out << "  " << name << '=' << engineering(value,unit);
-    }
+    auto fields = [&](const auto& group, const char* label) {
+        for (size_t j=0; j<group.size(); ++j) {
+            const auto& [name,value,unit] = group[j];
+            if (j%4==0) out << '\n' << label;
+            out << "  " << name << '=' << engineering(value,unit);
+        }
+    };
+    fields(p.fields,"");
+    fields(p.opvars,"  opvars");
     out << '\n';
     for (const auto& pin : p.terminals) {
         out << "  " << std::left << std::setw(4) << pin.name << std::setw(14) << pin.node
@@ -52,6 +56,16 @@ void json_device(std::ostream& out, const Device& d, const BiasPoint& p) {
     if (!p.region.empty()) out << ",\"region\":" << json(p.region);
     if (!p.law.empty()) out << ",\"law\":" << json(p.law);
     for (const auto& f : p.fields) out << ',' << json(f.name) << ':' << f.value;
+    if (!p.opvars.empty()) {
+        out << ",\"opvars\":{";
+        bool first = true;
+        for (const auto& f : p.opvars) {
+            if (!first) out << ',';
+            first = false;
+            out << json(f.name) << ':' << f.value;
+        }
+        out << '}';
+    }
     out << ",\"terminals\":{";
     bool comma = false;
     for (const auto& pin : p.terminals) {

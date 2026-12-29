@@ -26,6 +26,29 @@ voltage limit. JSON reports its largest accepted magnitude in
 `stats.dc_stack_update_V`. KCL still passed. Treat small differences
 between these voltages with care, especially near a switching threshold.
 
+## Check drain headroom behind the contacts
+
+In this [BSIM-CMG 111 example](../tests/bias/headroom.cir), the drain
+supply is 135 mV. The model reports a saturation voltage of 110.68 mV.
+Does the transistor have 24 mV to spare?
+
+```sh
+# After the optional compact model build
+out/mirch bias tests/bias/headroom.cir M1
+out/mirch bias tests/bias/headroom.cir M1 Vd.dc=.16
+```
+
+| Supply | Intrinsic Vds | Vdsat | Saturation margin |
+|---|---|---|---|
+| 135 mV | 97.92 mV | 110.68 mV | −12.76 mV |
+| 160 mV | 120.39 mV | 110.45 mV | +9.94 mV |
+
+The source and drain contacts together drop 37 mV at the first bias.
+They also reduce the transconductance seen by the circuit from the
+model's 362 µS (`opvars.gm`) to 286 µS (`gm`). M2 swaps drain and
+source. Its external drain current changes sign while `opvars.ids`
+stays positive. Use `terminals.d.i` for current drawn at the drain.
+
 ## Use the drain current in a sweep
 
 ```sh
@@ -161,14 +184,25 @@ Subtracting separately reported node voltages can lose the drop.
   Level 1 reports the active-end threshold `vth`, overdrive and saturation
   voltage in n-channel coordinates, accounting for body bias and reversal.
   Its `region` follows the exact branch of the level 1 law.
-- BSIM4 reports its own `vth`, `vdsat` and `intrinsic_vds` in n-channel
-  coordinates. For a normally oriented PMOS, `vds` is negative and
-  `intrinsic_vds` is positive. The latter includes contact drops and
+- BSIM4, BSIM-CMG 107 and 111, and PSP103VA report `vth`, `vdsat` and
+  `intrinsic_vds` in n-channel coordinates. For a normally oriented
+  PMOS, `vds` is negative and `intrinsic_vds` is positive. The latter includes contact drops and
   changes sign on reversal. `saturation_margin` is
   `abs(intrinsic_vds) - vdsat`. A negative value means insufficient
   intrinsic drain voltage to meet this criterion. Smooth compact laws
-  get no discrete region label. CMG and the EKV-like law omit threshold
-  and saturation voltages.
+  get no discrete region label. The EKV-like law omits threshold and
+  saturation voltages.
+- On CMG and PSP MOS cards, `opvars` preserves the module's own signs for
+  `vth`, `vdssat` (PSP `vdss`) in V, `ids` in A, and `gm`, `gds`,
+  `gmbs` (PSP `gmb`) in S. These model variables can exclude leakage
+  and use an internally reversed channel. A PMOS threshold can be
+  negative in CMG and positive in PSP. Missing or nonfinite outputs are
+  omitted. Arbitrary OSDI N devices have no assumed MOS conventions.
+- CMG and PSP `qd,qg,qs,qb` in C sum the actual charge rows for each
+  electrode, including its private contacts. Use these **or** the
+  individual pin and internal charges to check conservation. CMG's raw
+  QB can be nonzero even with the bulk path disabled. Mirch omits the
+  four sums if a charged auxiliary row has no electrode assignment.
 - Conductances use S. MOS `gm,gds,gmb` are the signed derivatives of
   **external drain current** with respect to gate, drain and body
   voltage. `gm_over_id` in 1/V is omitted at zero drain current. BJT
@@ -191,7 +225,17 @@ constant term and the capacitances from the linear term.
 conservation, reversal, body and gate ties, external BJT derivatives by
 fresh solves, typed names and failures. [Compact
 checks](../tests/bias/compact.py) run under `make check-models`. They
-compare DC currents, intrinsic BSIM4 voltages and 1 kHz small-signal
-slopes against ngspice 47 with independently driven pins. Cases include
-a reversed hot PMOS and a CMG device with internal gate, drain and
-source nodes. Both simulators use the same underlying compact models.
+compare DC currents, intrinsic voltages, model outputs and 1 kHz
+small-signal slopes against ngspice 47 with independently driven pins.
+Both simulators use the same compact models. A separate check recovers
+Cgd from two fresh DC charge measurements on the headroom circuit.
+
+To include both orientations and polarities of the public ASAP7 and
+SG13G2 cards, pass the two [prepared process directories](pdk.md#use-the-corresponding-compiled-model)
+with `process.osdi`. Prepare ASAP7 with `--all-corners` and SG13G2
+at its default corner.
+
+```sh
+python3 tests/bias/compact.py out/mirch out/models/ng/bsimcmg.osdi \
+  out/references/bin/ngspice-47 out/fins out/low-voltage
+```

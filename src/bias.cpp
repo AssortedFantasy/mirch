@@ -409,6 +409,7 @@ BiasPoint BiasSolution::read(size_t index) const {
         for (int j=int(pins.size()); j<local.nodes; ++j)
             result.internal.push_back({{},local.names[j],v[j],s.f[j],s.q[j]});
 #ifdef MIRCH_OSDI
+    if (d.osdi) osdi_mos_point(d,v,precise.v.empty() ? nullptr : &precise,result);
     if (d.osdi_binding) {
         for (auto j : osdi_thermal_rows(d)) {
             auto& pin = size_t(j) < pins.size() ? result.terminals.at(j) : result.internal.at(j-pins.size());

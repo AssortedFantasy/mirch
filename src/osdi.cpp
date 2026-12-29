@@ -20,6 +20,7 @@
 #include <exception>
 #include <map>
 #include <numeric>
+#include <optional>
 
 #ifndef MIRCH_OSDI_THREADS
 #define MIRCH_OSDI_THREADS 8
@@ -108,7 +109,7 @@ struct Library {
 struct Module {
     std::shared_ptr<Library> library;
     const OsdiDescriptor* desc;
-    input::Map<uint32_t> ids;
+    input::Map<uint32_t> ids, opvars;
     Module(std::shared_ptr<Library> file, size_t index)
         : library(std::move(file)), desc(reinterpret_cast<const OsdiDescriptor*>(
             library->data + index*library->stride)) {
@@ -118,7 +119,8 @@ struct Module {
             !desc->setup_model || !desc->setup_instance || !desc->eval ||
             !desc->load_residual_resist || !desc->load_residual_react ||
             !desc->load_jacobian_resist || !desc->load_jacobian_react ||
-            (desc->num_params && (!desc->access || !desc->param_opvar)) ||
+            (desc->num_opvars > UINT32_MAX - desc->num_params) ||
+            ((desc->num_params || desc->num_opvars) && (!desc->access || !desc->param_opvar)) ||
             (desc->num_jacobian_entries && !desc->jacobian_entries) ||
             (desc->num_collapsible && !desc->collapsible))
             fail("Invalid OSDI descriptor");
@@ -133,6 +135,13 @@ struct Module {
                 if (!added && it->second != n)
                     fail(string("Ambiguous OSDI parameter ") + p.name[j]);
             }
+        }
+        for (uint32_t i = desc->num_params; i < desc->num_params + desc->num_opvars; ++i) {
+            const auto& p = desc->param_opvar[i];
+            if (!p.name || !p.name[0]) fail("Missing OSDI operating point name");
+            if (p.len || (p.flags & PARA_TY_MASK) != PARA_TY_REAL) continue;
+            auto [pos,unique] = opvars.emplace(input::lower(p.name[0]),i);
+            if (!unique) pos->second = UINT32_MAX; // Case-folded name is ambiguous.
         }
     }
 
@@ -335,6 +344,16 @@ struct OsdiDevice {
         return reinterpret_cast<T*>(static_cast<char*>(instance.get()) + offset);
     }
 
+    std::optional<int32_t> selector(const char* key) const {
+        auto pos = module->ids.find(key);
+        if (pos == module->ids.end() || pos->second < api.num_instance_params) return {};
+        const auto& field = api.param_opvar[pos->second];
+        if (field.len || (field.flags & PARA_TY_MASK) != PARA_TY_INT) return {};
+        auto* value = api.access(nullptr, model.get(), pos->second, ACCESS_FLAG_READ);
+        if (!value) return {};
+        return *static_cast<const int32_t*>(value);
+    }
+
     OsdiDevice(const Device& d, double temperature)
         : module(&resolve(d.model)), api(*module->desc), model(module->setup(d.model, d.kind == Kind::PMOS ? -1 : 1)),
           instance(allocate(api.instance_size)) {
@@ -383,15 +402,7 @@ struct OsdiDevice {
         // every DC path from the gate electrode to the other terminals.
         // Read effective model values, including defaults. A missing or
         // unfamiliar selector must keep the conservative feedback edges.
-        auto enabled = [&](const char* key) {
-            auto pos = module->ids.find(key);
-            if (pos == module->ids.end() || pos->second < api.num_instance_params) return true;
-            const auto& field = api.param_opvar[pos->second];
-            if (field.len || (field.flags & PARA_TY_MASK) != PARA_TY_INT) return true;
-            auto* value = api.access(nullptr, model.get(), pos->second, ACCESS_FLAG_READ);
-            return !value || *static_cast<const int32_t*>(value) != 0;
-        };
-        gate_current = enabled("igcmod") || enabled("igbmod");
+        gate_current = selector("igcmod").value_or(1) || selector("igbmod").value_or(1);
     }
 
     void connect(bool psp) {
@@ -730,15 +741,104 @@ static void osdi_bias(const Device& d, const Vec& x, const DCNodes* wide,
     } else for (unsigned j = 1; j <= n; ++j) v[j] = get(x,pin[j]);
 }
 
+// Group each solved electrical charge row once, after ideal shorts.
+// A module's QG/QD/QS/QB opvars need not be the stamped charges. For
+// example CMG 111 can report a nonzero QB even with BULKMOD disabled.
+static void contact_charges(const OsdiDevice& m, BiasPoint& result) {
+    constexpr const char* keys[] = {"qd", "qg", "qs", "qb"};
+    std::array<long double,terminals> charge{};
+    for (unsigned j=0; j<terminals; ++j) charge[j] = result.terminals[j].q;
+    for (size_t j=0; j<m.private_names.size(); ++j) {
+        double q = result.internal[j].q;
+        if (q == 0) continue;
+        auto name = input::lower(m.private_names[j]);
+        if (name == "di" || name == "di1") charge[0] += q;
+        else if (name == "gi" || name == "ge" || name == "gp") charge[1] += q;
+        else if (name == "si" || name == "si1") charge[2] += q;
+        else if (name == "bp" || name == "bi" || name == "bs" || name == "bd") charge[3] += q;
+        else return; // No physical electrode assignment for an auxiliary state.
+    }
+    for (unsigned j=0; j<terminals; ++j)
+        result.fields.push_back({keys[j],static_cast<double>(charge[j]),"C"});
+}
+
+// An exact stamp cache hit can leave instance storage at another bias.
+// Evaluate auxiliary outputs with the solved contact voltages on a copy.
+// The pinned stateless modules need no Jacobian loads for these queries.
+static Block private_eval(const Device& d, Voltages& volts, uint32_t flags,
+                          const char* code, const char* query) {
+    auto& m = *d.osdi;
+    auto data = allocate(m.api.instance_size);
+    std::memcpy(data.get(), m.instance.get(), m.api.instance_size);
+    OsdiSimInfo info{parameters(), 0, volts.data(), nullptr, nullptr, flags};
+    Diagnostic log{d.name.c_str()};
+    if (m.api.eval(&log, data.get(), m.model.get(), &info) || log.failed)
+        throw Error(code, d.name + " OSDI " + query + " evaluation failed");
+    return data;
+}
+
+void osdi_mos_point(const Device& d, const Vec& x, const DCNodes* wide, BiasPoint& result) {
+    auto& m = *d.osdi;
+    const auto& api = m.api;
+    contact_charges(m,result);
+    if (m.module->opvars.empty()) return;
+    std::array<int,node_count+1> pin{};
+    Voltages volts{};
+    osdi_bias(d,x,wide,pin,volts);
+    auto data = private_eval(d,volts,CALC_OP | ANALYSIS_DC | ANALYSIS_STATIC,
+                             "E_BIAS","operating point");
+
+    // These scalar outputs belong to the named MOS adapters only. Their
+    // signs, intrinsic terminals and even derivative definitions differ.
+    // Keep them separate from external terminal currents and derivatives.
+    auto read = [&](const char* name, const char* unit) -> std::optional<double> {
+        auto it = m.module->opvars.find(name);
+        if (it == m.module->opvars.end() || it->second == UINT32_MAX) return {};
+        auto* value = static_cast<const double*>(api.access(data.get(),m.model.get(),it->second,
+                                                           ACCESS_FLAG_READ));
+        if (!value || !std::isfinite(*value)) return {};
+        result.opvars.push_back({name,*value,unit});
+        return *value;
+    };
+    int polarity = d.kind == Kind::PMOS ? -1 : 1;
+    if (auto threshold = read("vth","V")) {
+        // CMG 107's cylindrical wire branch, like PSP103, already
+        // evaluates the threshold in n-channel coordinates.
+        auto geomod = d.model.level == 107 ? m.selector("geomod") : std::optional<int32_t>(0);
+        if (geomod || polarity == 1) {
+            double vth = d.model.psp() || geomod == 3 ? *threshold : polarity * *threshold;
+            result.fields.push_back({"vth",vth,"V"});
+        }
+    }
+    if (auto sat = read(d.model.psp() ? "vdss" : "vdssat","V")) {
+        result.fields.push_back({"vdsat",*sat,"V"});
+        // The descriptor can collapse DI and SI onto external pins.
+        auto* map = m.field<uint32_t>(api.node_mapping_offset, api.num_nodes);
+        int drain = -1, source = -1;
+        for (uint32_t i=0; i<api.num_nodes; ++i) {
+            auto name = input::lower(api.nodes[i].name);
+            if (name == "di") drain = map[i];
+            if (name == "si") source = map[i];
+        }
+        if (drain > 0 && source > 0) {
+            double vds = polarity * (wide ? wide->drop(pin[drain],pin[source]) :
+                                            volts[drain]-volts[source]);
+            result.fields.push_back({"intrinsic_vds",vds,"V"});
+            result.fields.push_back({"saturation_margin",std::abs(vds)-*sat,"V"});
+        }
+    }
+    read("ids","A");
+    read("gm","S");
+    read("gds","S");
+    read(d.model.psp() ? "gmb" : "gmbs","S");
+}
+
 string osdi_noise_law(const Device& d) {
     if (d.osdi_binding) return string("OSDI ") + d.osdi_binding->instance->api.name;
     return string("OSDI ") + d.osdi->api.name;
 }
 
 namespace {
-// setup and DC stamp caches can be shared across many biases. Keep the
-// noise variables of each device in private OSDI instance storage. The
-// pinned stateless modules use no Jacobian pointers in load_noise.
 struct OsdiSpectrum {
     std::shared_ptr<OsdiDevice> device;
     Block data;
@@ -746,17 +846,13 @@ struct OsdiSpectrum {
     double last = 0;
 
     OsdiSpectrum(const Device& d, Voltages& volts)
-        : device(d.osdi), data(allocate(device->api.instance_size)),
+        : device(d.osdi), data(nullptr, &std::free),
           densities(device->api.num_noise_src) {
         const auto& api = device->api;
         if (densities.empty() || !api.noise_sources || !api.load_noise)
             throw Error("E_NOISE_MODEL", d.name + " missing OSDI noise routine");
-        std::memcpy(data.get(), device->instance.get(), api.instance_size);
-        OsdiSimInfo info{parameters(), 0, volts.data(), nullptr, nullptr,
-                         CALC_NOISE | ANALYSIS_NOISE | ANALYSIS_AC};
-        Diagnostic log{d.name.c_str()};
-        if (api.eval(&log, data.get(), device->model.get(), &info) || log.failed)
-            throw Error("E_NOISE_MODEL", d.name + " OSDI noise evaluation failed");
+        data = private_eval(d,volts,CALC_NOISE | ANALYSIS_NOISE | ANALYSIS_AC,
+                            "E_NOISE_MODEL","noise");
     }
 
     double sample(unsigned index, double hz) {

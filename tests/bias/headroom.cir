@@ -1,0 +1,8 @@
+* A conducting FinFET, its source-drain reversal and a weaker diode connection
+Vd d 0 .135
+Vg g 0 .76
+M1 d g 0 0 test l=30n nfin=3
+M2 0 g d 0 test l=30n nfin=3
+M3 d d 0 0 test l=30n nfin=3
+.model test nmos (level=111 rdsmod=1 rgatemod=1 rgext=5)
+.op
