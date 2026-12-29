@@ -535,8 +535,17 @@ showed the other half of this problem. The 50 fs adjoint gave −6.795
 gave −6.775 and −6.754 µV/fin. The 12.5 fs adjoint gave −6.764 µV/fin.
 The replay now checks the 50 fs sampled derivative against fixed-time
 references and the 12.5 fs adjoint against independently reselected
-extrema. For each comparison the two reference grids must agree with
-one another and the adjoint to 0.5%.
+extrema.
+
+Refine time and perturbation separately. For a smooth peak, moving to
+the nearest sample can change the height by order Δt². Dividing by
+the perturbation h amplifies this error. In an x86-64 replay at
+`a5df725`, ±0.1% edits with a 25 fs cap gave −6.725 µV/fin against
+a −6.763 µV/fin adjoint. Widening the edit to ±0.4% on that grid
+gave −6.760 µV/fin. Halving the cap to 12.5 fs gave −6.752 µV/fin,
+then reducing the edit to ±0.1% gave −6.755 µV/fin. For every height,
+the replay requires these three reference slopes and the corresponding
+adjoint to agree pairwise to 0.5%.
 
 ### When does a ringing output finally settle?
 

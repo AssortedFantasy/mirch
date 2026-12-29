@@ -316,21 +316,23 @@ def check_extrema(args):
         for key, row in sampled.items():
             node = "out" if key in ("high", "low") else "supply"
             probes += f".measure fixed_{key} v({node}) at={row['extremum_at']:.17g}\n"
+        # A smooth sampled maximum can miss by O(dt²), amplified by
+        # 1/h in the finite difference. Refine time first, then shrink
+        # the perturbation. Keep dt²/h bounded on the coarser grid.
         previous = {}
-        for step in (".025p", ".0125p"):
+        for step, h in ((".025p", 4*STEP), (".0125p", 4*STEP), (".0125p", STEP)):
             lo, hi = [run(args, probes, "--generic",
-                          edit=(f"tran.maxstep={step}", f"{field}={nominal*(1+s*STEP):.17g}"))["results"]
+                          edit=(f"tran.maxstep={step}", f"{field}={nominal*(1+s*h):.17g}"))["results"]
                       for s in (-1,1)]
             for prefix, rows in (("fixed_", sampled), ("", refined)):
                 for key, row in rows.items():
                     name = prefix + key
-                    slope = row["derivatives"][field]
-                    ref = (hi[name]["value"]-lo[name]["value"])/(2*STEP*nominal)
-                    assert math.isclose(slope,ref,rel_tol=.005), (field,name,step,slope,ref)
-                    if name in previous:
-                        old = previous[name]
-                        assert math.isclose(old,ref,rel_tol=.005), (field,name,step,old,ref)
-                    previous[name] = ref
+                    ref = (hi[name]["value"]-lo[name]["value"])/(2*h*nominal)
+                    slopes = previous.setdefault(name, {"adjoint": row["derivatives"][field]})
+                    for method, slope in slopes.items():
+                        assert math.isclose(slope,ref,rel_tol=.005), (
+                            field,name,method,slope,step,h,ref)
+                    slopes[step,h] = ref
 
 
 def check_reversal(args, path):
