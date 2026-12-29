@@ -7,7 +7,13 @@ use synthetic cards for integration tests. They make no process predictions.
 
 ## Build and run
 
-Use a configured ngspice 47 tree. Set `NGBUILD` to the directory containing
+For a new installation use `python3 tools/models.py bsim4 --fetch`
+on Linux or [Apple Silicon](../../docs/models.md#apple-silicon). Run
+`python3 models/bsim4/portable.py out/mirch` for an offline check.
+It sets matched mirror voltages, compares a DC slope to AC gain,
+checks noise for all four revisions and tests terminal charge balance.
+
+To build manually from a configured ngspice 47 tree, set `NGBUILD` to the directory containing
 the unpacked source in `src/` and its out-of-tree configuration in `build/`.
 The adapter reads `src/src/spicelib/devices/bsim4{,v5,v6,v7}` and the generated
 `build/src/include/ngspice/config.h`. For a fresh build, put the

@@ -191,10 +191,11 @@ point exists. See the [independent checks](../tests/osdi_generic/README.md).
 
 ## Build the example once
 
-Use GNU/Linux with Python 3.10+, GNU make, GCC and G++ with C++20 support.
-The pinned CMG compiler runs on Linux x86-64. For a Linux ARM64 solver,
-see [the ARM64 instructions](#linux-arm64). On x86-64, add Git and
-explicitly allow the builder to download missing inputs.
+Use Python 3.10+, GNU make, GCC and G++ with C++20 support.
+The pinned CMG compiler runs on Linux x86-64. See the separate instructions
+for [Linux ARM64](#linux-arm64) and [BSIM4 on Apple Silicon](#apple-silicon).
+On Linux x86-64, add Git and explicitly allow the builder to download
+missing inputs.
 
 ```sh
 python3 tools/models.py --fetch -j8
@@ -241,6 +242,28 @@ or `--deck -` for stdin. Paths are relative to the caller. Selecting
 python3 tools/models.py --deck tests/mi_device/buffer.mi --experiment switching
 python3 tools/models.py --deck - --inspect <models/mixed/buffer.cir
 ```
+
+### Apple Silicon
+
+The experimental macOS setup links BSIM4 into `out/mirch`. Use native
+arm64 Python and Git with Homebrew GCC 15 and GNU Make 4 (`gmake`).
+Run from the checkout root.
+
+```sh
+python3 tools/models.py bsim4 --fetch -j3
+out/mirch models/bsim4/mirror.cir
+python3 tools/models_check.py
+```
+
+For an offline build replace `--fetch` with `--sources DIR` containing
+the pinned `ngspice/` source tree. No ngspice installation is required.
+Use `gmake -sj3` after editing the solver. Both setup and subsequent
+builds use `g++-15` and `gcc-15` by default. Set `CXX` and `CC` in the
+environment to choose different compilers.
+
+The checks relocate `out/models/bsim4` and test the four BSIM4 revisions
+offline. Keep the kit together on a compatible macOS host with the same
+compiler runtime libraries. The OSDI and CMG setup paths require Linux.
 
 ### Linux ARM64
 
@@ -356,7 +379,7 @@ for the separate CMG 107 and PSP103 workflow.
 ## What is installed
 
 Use `out/mirch --version`. Append `--json` for one `mirch.version.v1` object.
-`sha256` identifies the bytes of the running Linux executable, including
+`sha256` identifies the bytes of the running executable, including
 debug data. A launcher reports its `bin/solver` digest. The report works
 outside a checkout and includes the compiler, selected interface features
 and compiled model support. `models.bsim4` indicates the linked level 54
@@ -365,7 +388,7 @@ libraries. CMG 107 and PSP103VA require an explicit trusted module. The executab
 Python helpers and system libraries.
 
 Linux hashes `/proc/self/exe` using the OpenSSL 3 runtime
-(`libcrypto.so.3`). The experimental macOS core uses CommonCrypto and
+(`libcrypto.so.3`). The macOS build uses CommonCrypto and
 hashes the file at the resolved image path. Keep it in place during a run. An unreadable executable or unavailable hash returns
 `E_HASH` on stderr with exit code 1. Ordinary solves skip this work.
 Check the selected models and executable identity with

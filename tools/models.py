@@ -35,13 +35,17 @@ RELEASE = "openvaf-r-v24.0.3mob-linux-x86_64"
 
 # Only the device translation units and their in-process host share this ABI.
 # They use GNU C11 and libc. There are no ngspice simulator feature switches.
-HOST = ("""#if !defined(__APPLE__) || !defined(__aarch64__) || !__STDC_HOSTED__
+if APPLE_SILICON:
+    HOST_GUARD = """#if !defined(__APPLE__) || !defined(__aarch64__) || !__STDC_HOSTED__
 #error "The standalone Apple Silicon BSIM4 build needs a hosted ARM64 macOS C compiler."
 #endif
-""" if APPLE_SILICON else """#if !defined(__linux__) || !__STDC_HOSTED__
+"""
+else:
+    HOST_GUARD = """#if !defined(__linux__) || !__STDC_HOSTED__
 #error "The standalone BSIM4 build needs a hosted Linux C compiler."
 #endif
-""") + """#define PACKAGE_VERSION "47"
+"""
+HOST = HOST_GUARD + """#define PACKAGE_VERSION "47"
 #define STDC_HEADERS 1
 #define HAVE_LIMITS_H 1
 #define HAVE_FLOAT_H 1
@@ -227,8 +231,6 @@ def source_directory(args, root=ROOT):
 
 def make(args, target):
     cmd = [MAKE, "-s", "-C", ROOT, f"-j{args.jobs}", target]
-    if APPLE_SILICON:
-        cmd += [f"CXX={os.environ.get('CXX', 'g++-15')}", f"CC={os.environ.get('CC', 'gcc-15')}"]
     if args.family != "cmg":
         cmd.append("NGBUILD=out/models/ng")
     if args.family != "bsim4":

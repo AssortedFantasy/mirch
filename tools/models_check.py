@@ -89,6 +89,12 @@ def check(temp, family, param, ps):
                               "charge", "--vary", "dut.c", "1nF", "2nF", "--minimize", "rise", "1ns", "--json"])
         if decision["winner"] != "dut.c=1nF":
             raise ValueError("compare after relocation failed")
+    if family == "bsim4":
+        if sys.platform == "darwin":
+            run(temp, [sys.executable, ROOT/"tools/models.py", "--rebuild"],
+                error="python3 tools/models.py bsim4 --fetch")
+        subprocess.run([sys.executable, ROOT/"models/bsim4/portable.py", copy/"mirch"],
+                       cwd=temp, check=True, timeout=60)
     if family != "bsim4":
         # A coincidentally matching manifest and module cannot change the
         # executable pin. This checks both release and host-specific builds.

@@ -1,12 +1,23 @@
 CXX ?= c++
 # Darwin ships shasum and an archiver without thin-archive support.
 SHA256 := $(if $(shell command -v sha256sum),sha256sum,shasum -a 256)
-ARCHIVE_FLAGS := $(if $(filter Darwin,$(shell uname -s)),crs,crsT)
+HOST_OS := $(shell uname -s)
+ARCHIVE_FLAGS := $(if $(filter Darwin,$(HOST_OS)),crs,crsT)
 # Explicit compilers may already be wrappers. Cache only default object builds.
 # Keep the actual compiler in the build stamps and use it directly for linking.
 CCACHE ?= $(shell command -v ccache >/dev/null 2>&1 && echo ccache)
 CXX_CACHE := $(if $(filter default,$(origin CXX)),$(CCACHE))
 CC_CACHE := $(if $(filter default,$(origin CC)),$(CCACHE))
+# Match the Apple Silicon setup recipe on subsequent plain gmake runs.
+# Let an explicit environment or command-line compiler win.
+ifeq ($(HOST_OS),Darwin)
+ifeq ($(origin CXX),default)
+CXX := g++-15
+endif
+ifeq ($(origin CC),default)
+export CC := gcc-15
+endif
+endif
 # Keep expression rounding consistent across scalar, prepared and vector
 # paths even with native FMA enabled. Explicit std::fma stays fused.
 WARN := -std=c++20 -ffp-contract=off -Wall -Wextra -Wpedantic
