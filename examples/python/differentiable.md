@@ -69,3 +69,36 @@ python3 tests/python/autograd.py torch
 python3 tests/python/autograd.py jax --library out/libmirch.so
 python3 tests/python/native_diff.py out/mirch out/libmirch.so
 ```
+
+## Does a FinFET receiver get faster with one more fin?
+
+Try the [BSIM4 driver and FinFET receiver](../../models/mixed/buffer.cir)
+with the [mixed build](../../docs/models.md) and its trusted BSIM-CMG
+module. The same interface handles a first rising crossing.
+
+```python
+import torch
+from mirch import Differentiable
+
+with Differentiable("models/mixed/buffer.cir", ["Mfn.nfin", "Mbp.w"],
+                    {"output_rise": "s"}, osdi="out/models/bsimcmg.osdi") as sim:
+    x = torch.tensor([3., 2e-6], dtype=torch.float64, requires_grad=True)
+    sim.torch(x)[0].backward()
+    print(x.grad, sim.derivative_scope)
+```
+
+The first rise at 220.8775 ps is **later** for a larger receiver NMOS.
+Both JAX and PyTorch gave a local slope of +0.4255 ps per fin and
++0.02345 ps per nm of driver PMOS width. Compact geometry partials
+are numerical, and the fin-count model is continuous. The first slope
+predicts a 0.4255 ps change. A fresh four-fin simulation gives 221.3127 ps,
+a change of 0.4352 ps. These are model predictions at one bias and load.
+
+The [check](../../tests/python/mixed_diff.py) perturbs each input ±0.1%,
+re-solves with fresh time grids, compares all four slopes for both the
+driver fall and the output rise, and checks a whole-fin edit. From the
+checkout root, with `make shared NATIVE=models` completed, run
+
+```sh
+python3 tests/python/mixed_diff.py out/mirch out/models/bsimcmg.osdi --library out/libmirch.so
+```

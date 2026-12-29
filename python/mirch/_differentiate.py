@@ -62,7 +62,13 @@ def _linearize(base, parameters, outputs, x):
         columns.append(tuple(float(answer.derivative(probe, name, u)) for probe, u in outputs))
         method = scope.get("method", scope["parameter"])
         if row.get("numerical_geometry"):
-            method += " (numerical geometry)"
+            method += ", numerical geometry"
+        if row.get("numerical_delvto"):
+            method += ", numerical threshold shift"
+        if scope.get("numerical_compact_bias"):
+            method += ", numerical compact bias"
+        if scope.get("continuous_nfin"):
+            method += ", continuous fin count"
         scopes.append(f"{name}: {method}")
     return values, tuple(zip(*columns)), tuple(scopes)
 
