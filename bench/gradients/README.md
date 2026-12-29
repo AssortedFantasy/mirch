@@ -254,6 +254,13 @@ linked inputs. `--feed` requires a fixed experiment.
 
 ## One circuit solution, many parameters
 
+An ideal voltage source can drive a loop of fixed capacitors, including
+Level 1 MOS `cgs` and `cgd`. If its branch current has no feedback,
+the [voltage derivative](../../tests/gradients/check.py) survives even
+when that current jumps at a source corner. A transient objective on
+the projected source current itself still needs a separate derivative
+and returns `E_SENSITIVITY`.
+
 The adjoint computes a whole row of the objective Jacobian at once. After one forward simulation, the general solver traverses the trajectory in reverse for up to 16 measurements at a time. Each active measurement has its own right hand side. They share stage evaluations and matrix factors. The reported partials treat each resolved R, C, L, channel W and channel L as independent, even if a common name supplied the values. For a shared checked parameter, `--wrt` applies the chain rule to these independent partials. A fixed input voltage and fixed lumped capacitors stay fixed when W changes.
 
 **General path.** DC uses the transpose of the converged operating point Jacobian. The SDIRK2 path records accepted endpoints and both stage increments. Subtracting rounded endpoints can erase the derivative. For example, 10⁻¹⁹ A charging 1 F from 1 V for one second leaves the displayed voltage unchanged, but its derivative with respect to capacitance is −10⁻¹⁹ V/F. For step length h write α = 1/(γ h), r = (1−γ)/γ, and Aᵢ = ∂Fᵢ/∂x + αCᵢ where Cᵢ = ∂Q/∂x evaluated at stage i. Index 0 denotes the previous accepted state. Given the downstream adjoint z, solve

@@ -82,6 +82,16 @@ public:
     bool projects() const { return capacitive.projects() || inductive.projects(); }
     bool projects_controls() const { return coupled && capacitive.projects(); }
     bool projects_voltage() const { return inductive.projects() || projects_controls(); }
+    // In stage-adjoint mode a fixed C,V loop can project only independent
+    // source currents. None enter a device law or carry stored charge.
+    bool isolated_currents() const {
+        return complete && !coupled && inductive.outputs.empty() &&
+               !capacitive.outputs.empty() && capacitive.moving.empty() &&
+               capacitive.junctions.empty() && capacitive.laws.empty();
+    }
+    const auto& current_outputs() const { return capacitive.outputs; }
+    void current_tangents(const System&, vector<Vec>&, Stats&);
+    bool restart_currents(Vec&, Stats&);
     void project_voltage_error(double t, const Vec& x, const System&, Vec& dx, Vec& df, Stats&);
     void project(double t, Vec& x, const System&, Stats&, const Vec* stage_f = nullptr);
 };

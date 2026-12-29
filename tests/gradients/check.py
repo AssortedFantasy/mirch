@@ -36,6 +36,38 @@ for field, nominal in base["parameters"].items():
     assert math.isclose(denergy, expected*1e-9, rel_tol=.0002), denergy
 assert "mid" in run(deck, "--ask", "mid = at(step.v(out), 2us)")[0]["results"]
 
+# An ideal sine source in a fixed C,V loop needs a current projection.
+# Vout is unaffected by it. Check the adjoint against the exact phasor
+# solution plus the decaying transient from zero initial charge.
+divider = """V1 in 0 sin(0 1 1Meg)
+C1 in out 1n
+C2 out 0 1n
+R1 out 0 100
+.tran to=500n maxstep=5n rtol=1e-6
+.measure vo v(out) at=400n
+"""
+
+
+def divider_value(c1=1e-9, c2=1e-9, r=100):
+    s = 1j*math.tau*1e6
+    response = s*c1/(1/r+s*(c1+c2))
+    angle = 400e-9*s.imag
+    decay = math.exp(-400e-9/(r*(c1+c2)))
+    return (response*complex(math.cos(angle)-decay, math.sin(angle))).imag
+
+
+case = subprocess.run([sys.argv[1], "sensitivity", "--json", "-"], timeout=15,
+                      capture_output=True, text=True, input=divider, check=True)
+answer = json.loads(case.stdout)["results"]["vo"]
+assert math.isclose(answer["value"], divider_value(), abs_tol=2e-7), answer
+for field, key, value in [("C1.c", "c1", 1e-9), ("C2.c", "c2", 1e-9), ("R1.r", "r", 100)]:
+    delta = value*1e-4
+    lo, hi = (divider_value(**{key: value+sign*delta}) for sign in (-1,1))
+    assert math.isclose(answer["derivatives"][field], (hi-lo)/(2*delta), rel_tol=1e-5), answer
+case = subprocess.run([sys.argv[1], "sensitivity", "--json", "-"], timeout=15,
+                      capture_output=True, text=True, input=divider.replace("v(out)", "i(V1)"))
+assert case.returncode and json.loads(case.stdout)["error"]["code"] == "E_SENSITIVITY"
+
 # The ideal source's current drops to zero at 1 ns, but the buffer
 # precludes exact slope projection. No derivative of a fictitious ramp.
 corner = """V1 a 0 pwl(0 0 1n 1 2n 1)

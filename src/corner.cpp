@@ -891,6 +891,31 @@ void SlopeCorners::project(double t, Vec& x, const System& sys, Stats& stats, co
     inductive.project(t,x,f,stats);
 }
 
+// Driven shooting starts with the previous period's arriving currents,
+// not a DC bias. Reconstruct the departing current absolutely, avoiding
+// a second copy of C*dV/dt at the start of every sinusoidal period.
+bool SlopeCorners::restart_currents(Vec& x, Stats& stats) {
+    auto& net = capacitive;
+    System sys;
+    stamp(circuit,x,0,sys);
+    std::fill(net.rhs.begin(),net.rhs.end(),0);
+    for (auto [row,node] : net.balance) net.rhs[row] = -sys.f[node];
+    for (auto& drive : net.inputs) net.rhs[drive.plus] = drive.change(0);
+    return net.solve(0,x,stats,&sys.f);
+}
+
+// At fixed drive, perturbing the shooting state changes F and leaves
+// the prescribed source slopes and fixed capacitors unchanged.
+void SlopeCorners::current_tangents(const System& sys, vector<Vec>& columns, Stats& stats) {
+    if (!projects() || !isolated_currents()) return;
+    Vec df(circuit.size());
+    for (auto& dx : columns) {
+        std::fill(df.begin(),df.end(),0);
+        for (auto [i,j,g] : sys.df) df[i] += g*dx[j];
+        capacitive.project(0,dx,df,stats,true);
+    }
+}
+
 // When the projection is unavailable, a capacitor with one free terminal
 // still has its current fixed by ordinary KCL there. A path through
 // R,C,V also rules out an inductor spanning an ideal current cutset.

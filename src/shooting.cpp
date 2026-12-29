@@ -1,5 +1,6 @@
 #include "shooting.hpp"
 
+#include "corner.hpp"
 #include "dc.hpp"
 #include "device_plan.hpp"
 #include "linear.hpp"
@@ -282,6 +283,7 @@ int contracting_power(Columns matrix) {
 // start is exactly zero, since only charge survives into the next stage.
 // For a failed power a single counterexample column ends that trial.
 int streamed_contraction(const Circuit& c, Orbit& o) {
+    SlopeCorners limits(c,true);
     System sys;
     DevicePlan(c).evaluate(o.start,0,sys);
     const int n = c.size();
@@ -300,6 +302,7 @@ int streamed_contraction(const Circuit& c, Orbit& o) {
                 Tangent flow(c,o.start,columns,o.stats,&directions);
                 flow.replay(o,[](int,double,const System&,Vec&){},
                               [](double,double,const Columns&){});
+                limits.current_tangents(flow.sys,flow.state,o.stats);
                 for (int k=0; k<columns; ++k)
                     std::copy(flow.state[k].begin(),flow.state[k].end(),directions.begin()+k*n);
             }
@@ -315,6 +318,7 @@ int streamed_contraction(const Circuit& c, Orbit& o) {
 }
 
 Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
+    SlopeCorners limits(c,true);
     const int n = c.size(), m = n + (p.phase>=0);
     dx.resize(m);
     Vec scale(m);
@@ -354,6 +358,7 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
                 if (p.phase>=0)
                     for (int i=0; i<n; ++i) y[i] -= s.f[i]*x[n];
             },skip);
+            limits.current_tangents(flow.sys,flow.state,o.stats);
             Vec y(x);
             for (int i=0; i<n; ++i) y[i] -= flow.state[0][i];
             if (p.phase>=0) y[n] = phase_scale*x[p.phase];
@@ -365,6 +370,7 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
         flow.replay(o,[](int,double,const System& s,Vec& y) {
             for (size_t i=0; i<y.size(); ++i) y[i] -= s.f[i];
         },skip);
+        limits.current_tangents(flow.sys,flow.state,o.stats);
         Entries matrix;
         for (int i=0; i<n; ++i)
             for (int j=0; j<m; ++j) {

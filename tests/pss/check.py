@@ -111,6 +111,31 @@ C1 out 0 159.154943091895p
     run(*cmd, "2u", deck=deck.replace("250n 0", "250n 1k"), error="E_PSS")
 
 
+def capacitive_loop():
+    # The source current is an instantaneous derivative. At each restart
+    # it must include the sine slope exactly once, even after warmup.
+    deck = """V1 in 0 sin(0 1 1Meg)
+C1 in out 1n
+C2 out 0 1n
+R1 out 0 100
+.tran to=2u maxstep=5n rtol=1e-5
+"""
+    s = 1j*math.tau*1e6
+    out = s*1e-9/(.01+s*2e-9)
+    current = -s*1e-9*(1-out)
+    for delay in (0, 125, 750):
+        row = run("-", "--period", "1u", "--probe", "out", "--warmup", f"{delay}n", deck=deck)
+        theta = delay*math.tau/1000
+        phase = complex(math.cos(theta), math.sin(theta))
+        for signal, response in (("out", out), ("i(V1)", current)):
+            state = row["states"][signal]
+            for key in ("start", "end"):
+                near(state[key], (phase*response).imag, 1e-5*abs(response))
+            near(state["mean"], 0, 1e-5*abs(response))
+        near(row["ripple_pp_v"], 2*abs(out), 1e-5)
+        assert row["contracting_power"] > 0
+
+
 def startup_clamps():
     # At the RC corner Vout lags by 45 degrees. The clamp supplies 0.9 mA
     # at DC and must be absent from the repeating circuit and its tangent.
@@ -415,6 +440,7 @@ def main():
     phase_noise()
     large_orbits()
     delayed_sine()
+    capacitive_loop()
     records_and_stream()
     # Warmup projects the directly driven depletion current. Shooting
     # differentiates the raw stages, which must remain available to it.

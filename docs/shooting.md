@@ -87,6 +87,13 @@ actual device Jacobians. This includes transistor gate charge, branch
 flux and the time-varying operating point of smooth behavioral equations.
 One factorization per stage serves every active tangent column.
 
+For a sine drive in a loop of fixed capacitors, including Level 1 MOS
+`cgs` and `cgd`, an ideal source current can depend on the instantaneous
+drive slope. If this current feeds no device law, shooting recomputes it
+from KCL on restart and differentiates the same constraint for orbit
+closure. The [divider check](../tests/pss/check.py) compares current and
+voltage with their phasors at three different starting phases.
+
 A DC equilibrium closes for any period. Before computing the period
 derivative on each autonomous trial, Mirch checks for motion. It stops
 with `E_PSS` if every sampled state range and accumulated drift fit
