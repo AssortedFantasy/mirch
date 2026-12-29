@@ -79,6 +79,13 @@ drive vector and divide by two. Eliminating the terminal currents gives
 T = [a(1−j) − b j + 2 i u] / [a j − b(1−j) − 2 i u].
 ```
 
+The [singular-loop check](../../tests/stb/check.py) opposes a 1 kΩ
+resistor with a −1 mS feedback path. A wider solve can distinguish
+the reciprocal of 1,000 from the stored binary approximation of 0.001.
+If the reported ratio rounds to exactly −1, Mirch refuses to classify
+the loop because the return difference `1 + T` has vanished. The
+check also exercises finite ratios on both sides of that point.
+
 The DC polarity check uses the bias Jacobian with storage omitted.
 `dc_status` records an unavailable auxiliary test, including a singular DC
 matrix or a distributed line or cascade. A failed operating point or failed

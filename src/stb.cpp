@@ -91,6 +91,13 @@ struct Transmission {
     Phasor value() const {
         auto t = static_cast<Phasor>(x/y);
         if (!std::isfinite(std::abs(t))) throw Error("E_STB_RATIO", "Nonfinite return ratio.");
+        // A reciprocal resistor stamp can differ from an opposing
+        // transconductance by less than one ulp. A wide solve may
+        // return a finite number, yet 1 + T is zero in the reported
+        // coordinates. Do not classify it as a flat unity response.
+        if (t == -1.)
+            throw Error("E_STB_RATIO", "Cannot resolve the closed-loop return difference 1 + T. "
+                        "Check for a singular loop at the critical point.");
         return t;
     }
     Z log_slope(Response dv, Response dh) const {

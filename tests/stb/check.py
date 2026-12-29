@@ -136,6 +136,12 @@ def test():
     failed = run(flat.replace("1m", "-1m"), *probe, "--record", ok=False)
     assert failed["record"]["request"]["analysis"] == ["--stb", "--band", "1", "1Meg", "71", *probe]
     assert failed["solve"] == "failed" and "points" not in failed
+    # Stay sensitive to resolved departures from -1 on either side.
+    # The controlled source and resistance give T = gm * R.
+    for gm in (-.00099999, -.00100001):
+        near = run(flat.replace("1m", str(gm)), *probe)
+        for point in near["points"]:
+            assert abs(point["real"] - gm*1000) < 1e-14 and point["imag"] == 0
     for deck, opts in [(BASE.replace("fb 0\n", "fb 1\n"), probe),
                        (BASE.replace("fb 0\n", "fb 0 ac 1\n"), probe),
                        (BASE, ("--probe", "Gfb")), (BASE, ()), (BASE, (*probe, "--common-mode")),
