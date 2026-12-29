@@ -272,6 +272,14 @@ const Module& resolve(const Model& card) {
 
 } // namespace
 
+struct OsdiRegistry {
+    std::map<string,Module> saved;
+};
+
+std::shared_ptr<OsdiRegistry> osdi_registry() { return std::make_shared<OsdiRegistry>(); }
+
+void swap_osdi(OsdiRegistry& other) noexcept { modules.swap(other.saved); }
+
 void set_default_cmg(std::function<void()> load) {
     default_cmg = std::move(load);
 }

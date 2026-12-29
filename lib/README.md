@@ -1,0 +1,85 @@
+# Calling Mirch from a design loop
+
+Use a [session](mirch.h) to send an array of component values to the
+solver and receive measurements and a dense Jacobian in caller memory.
+The source file, includes and selected experiment are frozen when the
+session opens. Reopen it to read edits from disk. No subprocess or JSON
+exchange occurs during evaluation.
+
+## Build and check
+
+From the repository root run
+
+```sh
+make -sj4 shared
+python3 lib/check.py
+```
+
+The shared library follows the model selection of the ordinary build.
+Use `make -sj4 shared NATIVE=core` for the offline core or
+`make -sj4 shared NATIVE=models` after [setting up the compact
+models](../docs/models.md). For the latter run
+`python3 lib/check.py out/models/bsimcmg.osdi` too. Use GNU Make and
+the same toolchain as for the CLI. The targets are `out/libmirch.so`
+on Linux and `out/libmirch.dylib` on macOS.
+
+## Python
+
+With `PYTHONPATH=python` and the library built in this checkout, try
+
+```python
+from mirch._native import NativeSession
+
+with NativeSession("examples/filter.mi",
+                   parameters={"dut.r": "Ohm", "dut.c": "F"},
+                   outputs={"amplitude": "V", "lag": "deg"},
+                   experiment="bandwidth") as f:
+    y, jac = f.evaluate([1000., 1e-9])
+    print(y[0], y[1], jac[0])  # 0.7071 V, -45 degrees, -353.55 µV/Ohm
+```
+
+The return buffers are `array('d')`. For NumPy views use
+`numpy.frombuffer(y, dtype=numpy.float64)` and
+`numpy.frombuffer(jac, dtype=numpy.float64).reshape(len(y), -1)`.
+Supply a contiguous writable float64 vector to avoid copying inputs.
+Keep it unchanged during each call. Buffers returned from earlier calls
+remain valid after further evaluations and after closing the handle.
+Use `library=PATH` for a separate build. Pass trusted OSDI paths
+explicitly with `osdi=[PATH, ...]` even if the CLI has an installed
+default. These libraries execute native code in the caller's process.
+
+## C
+
+Include [mirch.h](mirch.h), link with `-Lout -lmirch` and ensure the
+dynamic loader finds that same library at runtime. Check
+`mirch_abi_version()` against `MIRCH_ABI_VERSION`. An open failure returns
+a null handle. A failed `mirch_eval` leaves both user buffers untouched.
+Check the status before reading them. Copy `mirch_error_code()` and
+`mirch_error_message()` on the calling thread before the next operation.
+
+## Interpretation and scope
+
+- Select existing observations in an operating point, single-frequency
+  AC analysis or transient. A missing event or unresolved derivative of
+  a requested observation fails the evaluation. Reuse the session after
+  correcting an edit. A new call starts with the full supplied vector.
+- Preserve argument order. The Jacobian has one row per output, one
+  column per parameter. Give checked `.mi` values in SI base units.
+  Pass sequences of names to infer units, or mappings as above to assert
+  them. Native SPICE `.param` values carry no unit declarations.
+- The sensitivity path uses Mirch's [derivative
+  semantics](../bench/gradients/README.md). Local derivatives hold event
+  selection fixed. They need not describe a finite change across a bin
+  or a different crossing. Compact geometry and some bias derivatives
+  use numerical partials. A FinFET fin count slope is a continuous model
+  slope. Verify whole-fin edits separately. General SPICE parameters can
+  require five rebindings per column. Inspect `f.derivative_scope` after
+  evaluation.
+- Use the values returned **with** the derivative when evaluating a
+  loss. `jacobian=False` returns `(values, None)` and allows the ordinary
+  forward dispatch, which can choose a different transient integrator.
+- Use one handle per design. Independent calls are serialized inside a
+  loaded library to protect compact model resources. For parallel work,
+  start independent worker processes before loading the library. Avoid
+  forking an active solver. The [stream client](../docs/stream.md)
+  provides process isolation and is preferable for untrusted inputs.

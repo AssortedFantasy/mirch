@@ -1,0 +1,114 @@
+"""End-to-end checks of the in-process interface, independent of the CLI."""
+from array import array
+from concurrent.futures import ThreadPoolExecutor
+import math
+from pathlib import Path
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "python"))
+from mirch._native import NativeError, NativeSession
+
+
+def close(a, b, rel=1e-11):
+    assert len(a) == len(b) and all(math.isclose(x, y, rel_tol=rel)
+                                    for x, y in zip(a, b)), (a, b)
+
+
+def fails(fn, code=None):
+    try:
+        fn()
+    except NativeError as e:
+        assert (code is None or e.code == code) and e.message, e
+    else:
+        raise AssertionError("expected an error")
+
+
+def divider(folder):
+    path = folder / "test.cir"
+    include = folder / "source.inc"
+    include.write_text("V1 in 0 3\n")
+    path.write_text('.include "source.inc"\nRtop in out 1k\nRbot out 0 2k\n'
+                    '.measure out v(out)\n.measure current i(V1)\n.op\n')
+    with NativeSession(path, ("Rbot.r", "Rtop.r"), ("current", "out")) as s:
+        include.write_text("V1 in 0 7\n")
+        path.unlink()
+        values, gradients = s.evaluate(array("d", (2000, 1000)))
+        close(values, [-.001, 2])
+        close(gradients, [3/9e6, 3/9e6, 3/9000, -6/9000])
+        assert s.output_units == ("A", "V") and s.parameter_units == ("Ohm", "Ohm")
+        fails(lambda: s.evaluate([2000, -1]))
+        fails(lambda: s.evaluate([math.nan, 1]), "E_ARGUMENT")
+        close(s.evaluate([1e3, 2e3], jacobian=False)[0], [-.001, 1])
+        close(s.evaluate([2e3, 1e3])[1], gradients)
+
+        def trial(k):
+            return s.evaluate([k, 1000])[0][1]
+
+        with ThreadPoolExecutor(4) as pool:
+            close(list(pool.map(trial, range(200, 300))), [3*k/(1000+k) for k in range(200, 300)])
+    s.close()
+    fails(lambda: s.evaluate([1, 1]), "E_SESSION")
+
+    path.write_text('.param a=1k\nV1 x 0 1\nR1 x y {2*a}\nR2 y 0 1k\n.measure out v(y)\n.op\n')
+    with NativeSession(path, ["a"], ["out"]) as s:
+        close(s.evaluate([2000])[1], [-8e-5], 1e-8)
+        assert "numerical" in s.derivative_scope
+        close(s.evaluate([1000])[0], [1/3])
+    path.write_text("V1 x 0 ac 1\nR1 x 0 1k\n.ac dec 2 1 100\n.measure out vm(x)\n")
+    fails(lambda: NativeSession(path, ["R1.r"], ["out"]), "E_ANALYSIS")
+
+
+def checked():
+    deck = ROOT / "examples/filter.mi"
+    with NativeSession(deck, {"dut.r": "Ohm", "dut.c": "F"},
+                       {"lag": "deg", "amplitude": "V"}, experiment="bandwidth") as s:
+        values, jac = s.evaluate([1000, 1e-9])
+        close(values, [-45, 2**-.5])
+        close(jac, [-90/math.pi/1e3, -90/math.pi/1e-9,
+                    -2**-1.5/1e3, -2**-1.5/1e-9])
+    fails(lambda: NativeSession(deck, {"dut.c": "pF"}, ["final"], experiment="charge"), "E_UNIT")
+    with NativeSession(deck, ("dut.r", "dut.c"), ("rise", "energy"), experiment="charge") as s:
+        y, jac = s.evaluate([1000, 1e-9])
+        close(y, [1e-6*math.log(9), 1e-9*(1-math.exp(-5))], 1e-5)
+        close(jac, [1e-9*math.log(9), 1e3*math.log(9),
+                    -5e-12*math.exp(-5), 1-6*math.exp(-5)], .001)
+        fails(lambda: s.evaluate([1e5, 1e-9]), "E_MEASURE")
+        close(s.evaluate([1000, 1e-9])[0], y)
+
+
+def models(module):
+    """Two handles can use the same library. An unconfigured third must fail."""
+    deck = ROOT / "models/osdi/bias.cir"
+    def cmg(osdi=()):
+        return NativeSession(deck, ("M1.nfin", "M1.l"), ("drain", "source"), osdi=osdi)
+    x = [2., 30e-9]
+    with cmg(module) as first, cmg(module) as second:
+        y, jac = first.evaluate(x)
+        close(y, [-y[1], -y[0]])
+        close(jac[:2], [-a for a in jac[2:]])
+        assert jac[0] < 0 and jac[1] > 0 and "numerical" in first.derivative_scope
+        close(second.evaluate(x)[1], jac)
+        def unconfigured():
+            with cmg() as other:
+                other.evaluate(x)
+        fails(unconfigured)
+        close(first.evaluate(x)[0], y)
+    with NativeSession(ROOT / "models/bsim4/mirror.cir", ("Mref.w", "Mout.w"), ("drain",)) as s:
+        x = [1e-6, 1e-6]
+        _, jac = s.evaluate(x)
+        for j in range(2):
+            def shifted(delta):
+                p = x.copy()
+                p[j] += delta
+                return s.evaluate(p, jacobian=False)[0][0]
+            close([jac[j]], [(shifted(1e-10)-shifted(-1e-10))/2e-10], 1e-5)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as temp:
+        divider(Path(temp))
+    checked()
+    if len(sys.argv) > 1:
+        models(sys.argv[1])

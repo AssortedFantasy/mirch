@@ -1,0 +1,166 @@
+"""Optional in-process Mirch client. Load only libraries and modules you trust."""
+
+from array import array
+from collections.abc import Mapping
+import ctypes as ct
+import os
+from pathlib import Path
+import sys
+import threading
+import weakref
+
+
+class NativeError(RuntimeError):
+    def __init__(self, code, message):
+        super().__init__(f"{code} {message}")
+        self.code = code
+        self.message = message
+
+
+def _library(path):
+    if path is None:
+        suffix = "dylib" if sys.platform == "darwin" else "so"
+        path = Path(__file__).resolve().parents[2] / "out" / f"libmirch.{suffix}"
+    try:
+        lib = ct.CDLL(str(Path(path).resolve()))
+    except OSError as e:
+        raise NativeError("E_LIBRARY", f"{e}. Build with 'make shared' or pass library=PATH.") from e
+
+    ptr, count, char = ct.c_void_p, ct.c_size_t, ct.c_char_p
+    names, doubles = ct.POINTER(char), ct.POINTER(ct.c_double)
+
+    def bind(name, result, *args):
+        function = getattr(lib, "mirch_" + name)
+        function.argtypes, function.restype = args, result
+        return function
+
+    if bind("abi_version", ct.c_int)() != 1:
+        raise NativeError("E_LIBRARY", "Expected Mirch native ABI version 1.")
+    bind("open", ptr, char, char, count, names, count, names, count, names)
+    bind("close", None, ptr)
+    bind("eval", ct.c_int, ptr, count, doubles, count, doubles, count, doubles)
+    bind("parameter_unit", char, ptr, count)
+    bind("output_unit", char, ptr, count)
+    bind("derivative_scope", char, ptr)
+    bind("error_code", char)
+    bind("error_message", char)
+    return lib
+
+
+def _error(lib):
+    return NativeError(lib.mirch_error_code().decode(), lib.mirch_error_message().decode(errors="replace"))
+
+
+def _text(s):
+    if not isinstance(s, str) or "\0" in s:
+        raise ValueError("Expected a string without NUL.")
+    return s.encode()
+
+
+def _names(values):
+    return (ct.c_char_p * len(values))(*map(_text, values))
+
+
+def _path(path):
+    return str(Path(path).absolute())
+
+
+def _release(lib, handle, pid):
+    # After fork, inherited locks may be held by vanished worker threads.
+    if os.getpid() == pid:
+        lib.mirch_close(handle)
+
+
+def _buffer(x):
+    """Borrow contiguous writable doubles. Copy arbitrary numeric sequences."""
+    try:
+        v = memoryview(x)
+    except TypeError:
+        v = None
+    if v is not None:
+        if v.ndim != 1:
+            raise ValueError("Expected a one-dimensional parameter vector.")
+        if v.format == "d" and v.c_contiguous and not v.readonly:
+            b = (ct.c_double * len(v)).from_buffer(v)
+            if ct.addressof(b) % ct.alignment(ct.c_double) == 0:
+                return b
+    values = array("d", x)
+    return (ct.c_double * len(values)).from_buffer(values)
+
+
+class NativeSession:
+    """A frozen circuit evaluated through libmirch. See lib/README.md."""
+
+    def __init__(self, deck, parameters, outputs, *, library=None, experiment="", osdi=()):
+        if isinstance(parameters, str) or isinstance(outputs, str):
+            raise TypeError("Supply sequences of parameter and observation names.")
+        if isinstance(osdi, (str, os.PathLike)):
+            osdi = (osdi,)
+        paths = tuple(_path(p) for p in osdi)
+        self.parameters = tuple(parameters)
+        self.outputs = tuple(outputs)
+        self._expected = tuple(outputs.values()) if isinstance(outputs, Mapping) else None
+        self._params = tuple(parameters.values()) if isinstance(parameters, Mapping) else None
+        self._lock = threading.Lock()
+        self._pid = os.getpid()
+        self._lib = lib = _library(library)
+        self._handle = lib.mirch_open(_text(_path(deck)), _text(experiment or ""),
+                                      len(self.parameters), _names(self.parameters),
+                                      len(self.outputs), _names(self.outputs),
+                                      len(paths), _names(paths))
+        if not self._handle:
+            raise _error(lib)
+        self._cleanup = weakref.finalize(self, _release, lib, self._handle, self._pid)
+        self.output_units = ()
+        self.derivative_scope = ""
+        self._parameter_units()
+
+    def _parameter_units(self):
+        self.parameter_units = tuple(self._lib.mirch_parameter_unit(self._handle, j).decode()
+                                     for j in range(len(self.parameters)))
+        if self._params:
+            for name, actual, expected in zip(self.parameters, self.parameter_units, self._params):
+                if actual != "native" and actual != expected:
+                    raise NativeError("E_UNIT", f"{name} has unit {actual}, expected {expected}.")
+
+    def _check_pid(self):
+        if self._pid != os.getpid():
+            raise NativeError("E_SESSION", "Open a new native session after process startup.")
+
+    def evaluate(self, x, *, jacobian=True):
+        """Return an array of values and a row-major Jacobian array or None."""
+        self._check_pid()
+        inputs = _buffer(x)
+        n, m = len(self.parameters), len(self.outputs)
+        if len(inputs) != n:
+            raise ValueError(f"Expected {n} parameters, got {len(inputs)}.")
+        values = array("d", [0.0]) * m
+        matrix = array("d", [0.0]) * (m*n) if jacobian else None
+        with self._lock:
+            if not self._handle:
+                raise NativeError("E_SESSION", "Native session is closed.")
+            lib = self._lib
+            if lib.mirch_eval(self._handle, n, inputs, m, _buffer(values),
+                              m*n if jacobian else 0, _buffer(matrix) if jacobian else None):
+                raise _error(lib)
+            self._parameter_units()
+            self.output_units = tuple(lib.mirch_output_unit(self._handle, i).decode()
+                                      for i in range(m))
+            self.derivative_scope = lib.mirch_derivative_scope(self._handle).decode()
+            if self._expected:
+                for name, actual, expected in zip(self.outputs, self.output_units, self._expected):
+                    if actual != expected:
+                        raise NativeError("E_UNIT", f"{name} has unit {actual}, expected {expected}.")
+        return values, matrix
+
+    def close(self):
+        self._check_pid()
+        with self._lock:
+            self._cleanup()
+            self._handle = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()

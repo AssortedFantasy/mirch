@@ -160,7 +160,7 @@ struct Direction {
 } // namespace
 
 bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, bool human, bool verbose,
-                        bool no_geometry, const string& elaboration, const string* stream_record) {
+                        bool no_geometry, const string& elaboration, const string* stream_record, Sensitivity* result) {
     // Each perturbed elaboration must see the nominal sample, even after
     // the binding that constructed the center circuit has gone out of scope.
     const input::statistics::Binding sample(in.seed);
@@ -172,6 +172,8 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
     if ((center.opt.analysis != Analysis::Op && center.opt.analysis != Analysis::Tran &&
          center.opt.analysis != Analysis::AC) || center.opt.projected())
         throw Error("E_SENSITIVITY","Expected .op, .ac or SDIRK2 .tran.");
+    if (result && center.opt.band.count)
+        throw Error("E_SENSITIVITY","A single column requires a single AC frequency.");
     if (auto edit = direct(data)) {
         ExperimentLinks links;
         std::optional<bool> geometry;
@@ -180,6 +182,10 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
             return report_ac_gradients(center,geometry,&links,&*edit,false,false,id,human,verbose,
                                        elaboration,stream_record,true);
         auto grad = sensitivity(center,false,geometry,&links,&*edit);
+        if (result) {
+            *result = std::move(grad);
+            return true;
+        }
         if (verbose) std::cerr << "All uses of " << name << " are direct device substitutions. "
                                << grad.reverse.solves << " reverse solves.\n";
         return report_gradients(center,grad,id,human,false,false,elaboration,stream_record,true);
@@ -294,6 +300,15 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
     if (ok && !active)
         throw Error("E_SENSITIVITY",name+" has no resolved change. Check downstream overrides or use a larger finite edit.");
 
+    if (result) {
+        if (failure) throw *failure;
+        *result = {};
+        result->parameters = {name};
+        result->nominal = {p.value};
+        result->values = std::move(points.at(0).results);
+        for (const auto& g : gradients) result->gradients.push_back({g.value});
+        return ok;
+    }
     if (failure)
         std::cerr << id << ' ' << failure->code << " AC point " << points.size()+1 << " at "
                   << std::setprecision(17) << failed_hz << " Hz " << failure->what() << '\n';

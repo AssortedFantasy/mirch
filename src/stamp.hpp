@@ -19,6 +19,11 @@ void prepare_bsim(Circuit&);
 void stamp_bsim(const Device&, const Vec&, DeviceOutput&, Vec* currents, const struct DCNodes* = nullptr);
 #endif
 #ifdef MIRCH_OSDI
+// A host can run separate sessions with different descriptors. Exchange the
+// active registry only while all solver workers are idle.
+struct OsdiRegistry;
+std::shared_ptr<OsdiRegistry> osdi_registry();
+void swap_osdi(OsdiRegistry&) noexcept;
 void load_osdi(const string& path);
 void set_default_cmg(std::function<void()> load);
 void validate_osdi(const Model&, Kind kind = Kind::NMOS);
