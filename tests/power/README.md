@@ -34,3 +34,35 @@ The device returns **11.2 µW**. Drain power alone overstates this by
 25%. The net stored energy change is −1.12 fJ from ½CΔ(V²) for each
 of Cgs and Cgd. The test checks both sources, the device and the
 unchanged count of four MNA unknowns.
+
+## How long is a programmable load over its rating?
+
+In the [load ramp](overload.cir), a 1 V supply has 1 Ω output resistance.
+Over 1 µs the load current rises linearly from 0 to 1 A. At a fraction
+u of the ramp, the voltage at the load is 1−u V. The absorbed power
+u(1−u) W starts and ends at zero. A 187.5 mW limit is exceeded **from
+250 ns to 750 ns**, including a peak of 250 mW. The supply delivers
+500 nJ, of which the wire dissipates 333⅓ nJ and the load 166⅔ nJ.
+
+```sh
+out/mirch run tests/power/overload.cir
+python3 tests/power/ratings.py out/mirch --show
+```
+
+The default solve can take a single step. The meter splits the terminal
+product at its stationary point, counts arrivals on each monotone piece
+and checks both pieces before declaring a suffix safe. FIND and DERIV
+use the contact fraction in the original step. To see why this matters,
+run `out/mirch run tests/power/overload.cir --ask 'touch p(Iload) rise=1 level=.25'`.
+An exact tangent in one solve can land a fraction of a femtowatt below
+the limit in another. Both report `uncertain_crossing`. A resistor or
+ordinary diode reversing polarity has a known zero at the turn, so the
+meter can still identify that touch.
+
+The optional [rating sweep](ratings.py) varies supply, reference offset,
+resistance, limit and integration method. On x86-64 and ARM64 Linux,
+all 243 runs agreed with the predictions. The largest timing error was
+1.82 × 10⁻¹⁸ s. The largest energy error divided by supply voltage
+squared times duration over resistance was 1.02 × 10⁻¹⁴. These are
+affine terminal trajectories. For a curved waveform, vary the step cap
+and tolerances to check whether the samples resolve every excursion.

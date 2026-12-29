@@ -674,7 +674,6 @@ struct Observations {
                 q.name = std::move(name);
                 Cursor probe{body};
                 query(probe, q, mode, when);
-                validate_power(q);
                 probe.finish();
                 if (c.opt.analysis == Analysis::AC) return;
                 if (when >= 0) {

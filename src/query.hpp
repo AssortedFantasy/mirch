@@ -76,6 +76,8 @@ struct Query {
         return band == Metric::Rise || band == Metric::Fall || band == Metric::Cross;
     }
     double fundamental = 0; // .four frequency in Hz, k is highest harmonic
+    // The measured waveform keeps its own units even for time and energy results.
+    const char* signal_unit() const { return power ? "W" : current ? "A" : thermal ? "K" : "V"; }
     bool area() const { return metric == Metric::Integral || metric == Metric::Avg; }
     bool crossing() const { return metric == Metric::Rise || metric == Metric::Fall || metric == Metric::Cross; }
     bool point() const { return metric == Metric::Value || (metric == Metric::Deriv && when < 0); }

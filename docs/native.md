@@ -1051,10 +1051,15 @@ ramp](../tests/power/README.md). An ordinary diode follows its exponential
 current law along the voltage ramp. Fixed and voltage-dependent capacitor
 work uses the change in stored energy, integrating V dQ between window
 voltages. A trace of any power request still reports instantaneous W.
-Refine `maxstep` and tolerances on curved signals. Power crossings and
-settling are unsupported. Use `FIND p(load) WHEN v(out)=...` to sample
-at a voltage event. Phasor, harmonic and noise power require different
-definitions and are refused.
+
+Use `p(Iload) rise=1 level=.1875` for the first arrival at 187.5 mW
+or `p(Iload) settled upper=.1875` for the start of the final safe
+interval. A [loaded supply](../tests/power/overload.cir) can exceed its
+rating between two zero-power samples. Mirch checks both sides of
+an interior power extremum. A grazing threshold can give
+`uncertain_crossing`. Refine `maxstep` and tolerances on curved signals.
+Phasor, harmonic and noise power require different definitions and are
+refused.
 
 ### Current probes
 

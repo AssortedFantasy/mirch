@@ -63,7 +63,7 @@ class Meter {
         double last_roundoff = 0;
         int side = 0;
         void segment(const Options&, const Query&, Result&, double begin, double t,
-                     double prev, double y, double roundoff, bool jump, const Junction*);
+                     double prev, double y, double roundoff, bool jump, const Junction*, const PowerCurve*);
     };
     vector<Settlement> settlements;
     // An untraced point sample only needs the two values bracketing

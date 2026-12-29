@@ -1,0 +1,10 @@
+* A programmable load on a source with finite output resistance.
+Vbat feed 0 1
+Rpath feed node 1
+Iload node 0 pwl(0 0 1u 1)
+.tran to=1u
+.measure high p(Iload) max
+.measure length TRIG p(Iload) rise=1 level=.1875 TARG p(Iload) fall=1 level=.1875
+.measure safe p(Iload) settled upper=.1875
+.measure sample FIND v(node) WHEN p(Iload)=.1875 rise=1
+.measure rate DERIV p(Iload) WHEN p(Iload)=.1875 fall=1

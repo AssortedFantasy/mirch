@@ -72,7 +72,7 @@ void write_results(std::ostream& out, const Circuit& c, const Results& results, 
             const auto& q = c.queries[i];
             const auto& harmonics = r.spectrum->harmonics;
             const auto& first = harmonics.front();
-            out << ",\"signal_unit\":" << json(q.current ? "A" : q.thermal ? "K" : "V")
+            out << ",\"signal_unit\":" << json(q.signal_unit())
                 << ",\"dc\":" << r.spectrum->dc << ",\"phase_floor\":" << r.spectrum->phase_floor
                 << ",\"harmonics\":[";
             for (size_t n=0; n<harmonics.size(); ++n) {

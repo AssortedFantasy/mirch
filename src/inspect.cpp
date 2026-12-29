@@ -239,7 +239,7 @@ void experiment(const Circuit& c, std::ostream& out, const mi::Design* design, c
             if (q.metric == Metric::Fourier)
                 out << ",\"frequency\":" << q.fundamental << ",\"harmonics\":" << q.k;
             if (q.metric == Metric::Settled || q.crossing() || q.metric == Metric::Fourier)
-                out << ",\"signal_unit\":" << json(q.current ? "A" : q.thermal ? "K" : "V");
+                out << ",\"signal_unit\":" << json(q.signal_unit());
             if (q.metric == Metric::Settled) {
                 if (q.lower != -infinity) out << ",\"lower\":" << q.lower;
                 if (q.upper != infinity) out << ",\"upper\":" << q.upper;

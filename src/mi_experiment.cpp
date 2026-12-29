@@ -491,7 +491,6 @@ void bind_experiment(const Program& program, Design& design) {
         if (derived_observation(named.expr)) continue;
         queries.push_back(b.observation(named));
         auto& q = queries.back();
-        validate_power(q);
         if (q.crossing()) b.events.emplace(q.name,queries.size()-1);
         if (q.when >= 0) {
             q.from = queries.at(q.when).from;

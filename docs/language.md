@@ -453,8 +453,10 @@ See [what counts as settled](../tests/settled/README.md).
 
 Use `step.p(load)` for absorbed electrical power in W. For example,
 `work = integral(step.p(drive))` returns signed energy in J and
-`heating = avg(step.p(load))` returns W. See the [terminal convention
-and supported devices](native.md#electrical-terminal-power).
+`heating = avg(step.p(load))` returns W. Use
+`crossings(step.p(load), rising=250uW).first` for a threshold arrival
+or `settled(step.p(load), upper=250uW)` for a final in-band interval.
+See the [terminal convention and supported devices](native.md#electrical-terminal-power).
 
 Current enters the positive terminal. `step.i(drive.p)` and
 `step.i(drive)` refer to the same branch current. A supply delivering

@@ -236,7 +236,7 @@ public:
         } else {
             for (int i : request.trace_probes) {
                 const auto& q = c.queries.at(i);
-                heading(q.name + (q.power ? "[W]" : q.current ? "[A]" : q.thermal ? "[K]" : "[V]"));
+                heading(q.name + "[" + q.signal_unit() + "]");
             }
         }
         std::fputc('\n',file.get());

@@ -22,11 +22,6 @@ inline bool bind_power(Query& q, const Circuit& c, int device, Analysis analysis
     return true;
 }
 
-inline void validate_power(const Query& q) {
-    if (q.power && (q.crossing() || q.metric == Metric::Settled))
-        throw Error("E_PROBE","Power can turn within one segment. Use a voltage or current as the trigger.");
-}
-
 // Reference each port to the same local terminal. The three independent
 // drops of a four-terminal device suffice by terminal current conservation.
 struct PowerPoint {
@@ -40,7 +35,10 @@ struct PowerCurve {
     double saturation = 0, scale = 0; // Shockley diode on an affine voltage span
     long double at(double u) const;
     long double derivative(double u) const;
+    bool ohmic = false;
     double turn() const;
+    double extremum(double u) const;
+    double contact(double level, double a, double b, bool rising) const;
     long double mean(double a, double b, bool square = false) const;
 };
 

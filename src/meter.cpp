@@ -97,6 +97,33 @@ double current_roundoff(const Circuit& c, const Device& d, const Vec& x, double 
     return 8 * std::numeric_limits<double>::epsilon() * scale;
 }
 
+// Convert terminal allowances to watts before testing a close arrival.
+// A resistor or a Shockley junction derives its current from the same
+// voltage drop. An imposed current is independent of the voltage solve.
+double power_guard(const Circuit& c, const Query& q, const Vec& x, const PowerPoint& p) {
+    const auto& d = c.devices[q.device_current];
+    double margin = 0;
+    for (int k=0; k<p.ports; ++k) {
+        int a = d.pin[k == 2 ? 3 : k], b = d.pin[p.ports == 1 ? 1 : 2];
+        double dv = c.opt.atol + 8*std::numeric_limits<double>::epsilon() *
+                      (std::abs(get(x,a)) + std::abs(get(x,b)));
+        double di = c.opt.atol*1e-3 + current_roundoff(c,d,x,p.i[k],q.current_copies);
+        if (d.kind == Kind::R) {
+            // A shunt under a large common mode can have a tiny but
+            // resolved current. Use the same subtraction guard as i(R).
+            if (d.branch < 0) di = std::min(di,dv/d.value/q.current_copies);
+            dv = d.value*(di*q.current_copies);
+        }
+        if (d.kind == Kind::I) di = 0;
+        if (d.kind == Kind::D) {
+            const auto data = diode_data(d.model,c.opt.temp_c);
+            di = dv*std::abs(p.i[k] + data.is/q.current_copies)/data.scale;
+        }
+        margin += dv*std::abs(p.i[k]) + (std::abs(p.v[k])+dv)*di;
+    }
+    return margin;
+}
+
 // A current defined by a voltage drop inherits any unresolved change
 // in that drop. A prescribed current is independent of all solved nodes.
 bool affected(const Circuit& c, const Query& q, const Vec& exempted) {
@@ -144,6 +171,7 @@ string unit(const Query& q) {
 
 string projection_unit(const Query& q) {
     if (q.metric == Metric::Fourier) return "%";
+    if (q.power && (q.crossing() || q.metric == Metric::Settled)) return "s";
     if (q.power) return q.metric == Metric::Integral ? "J" : q.metric == Metric::Deriv ? "W/s" : "W";
     switch (q.metric) {
     case Metric::Gain: return "1";
@@ -158,7 +186,7 @@ string projection_unit(const Query& q) {
     case Metric::Decibels: return "dB";
     case Metric::UnwrappedPhase:
     case Metric::Phase: return "deg";
-    default: return q.current ? "A" : q.thermal ? "K" : "V";
+    default: return q.signal_unit();
     }
 }
 
@@ -319,6 +347,7 @@ Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
         if (q.power && c.opt.analysis == Analysis::Tran &&
             !(q.area() && capacitor_device(c.devices[q.device_current]))) {
             auto& curve = powers.emplace_back();
+            curve.ohmic = c.devices[q.device_current].kind == Kind::R;
             if (c.devices[q.device_current].kind == Kind::D) {
                 const auto data = diode_data(c.devices[q.device_current].model,c.opt.temp_c);
                 curve.saturation = data.is/q.current_copies;
@@ -526,6 +555,7 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             junction->left = std::exchange(junction->right,get(x,pin[0])-get(x,pin[1]));
         }
         auto roundoff = [&] {
+            if (power) return power_guard(circuit,q,x,power->right);
             if (q.device_current >= 0)
                 return current_roundoff(circuit,circuit.devices[q.device_current],x,y,q.current_copies);
             return 8 * std::numeric_limits<double>::epsilon() *
@@ -538,7 +568,7 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
             continue;
         }
         if (q.metric == Metric::Settled) {
-            settlements[settling++].segment(circuit.opt,q,r,begin,t,prev,y,roundoff(),jump,junction);
+            settlements[settling++].segment(circuit.opt,q,r,begin,t,prev,y,roundoff(),jump,junction,power);
             continue;
         }
 
@@ -584,50 +614,64 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         }
         if (q.crossing()) {
             auto& edge = arrivals[j];
-            if (r.status == "uncertain_crossing") continue;
-            // L-stable integration damps a stiff real mode but can alternate
-            // across its limiting value. A contact inside the error scale
-            // may be a tiny numerical overshoot. Keep the interpolated time
-            // and seek evidence on the far side, even past the window.
-            auto margin = [&] {
-                return circuit.opt.atol * (q.current ? 1e-3 : 1) +
-                       circuit.opt.rtol * std::abs(q.level) + roundoff();
-            };
+            if (r.status == "uncertain_crossing" || (!edge.pending && edge.count >= q.count)) continue;
             const bool gap = std::exchange(edge.unresolved,false);
-            if (edge.pending) {
-                double offset = edge.rising ? y - q.level : q.level - y;
-                if (offset < 0) {
-                    r.status = "uncertain_crossing";
-                    continue;
-                }
-                if (offset <= margin()) continue;
-                edge.pending = false;
-                if (edge.count == q.count) {
-                    r.status = "ok";
-                    r.confirmed_at = t;
-                }
-            }
-            if (a > b || edge.count >= q.count) continue;
-            // Count the arrival once, including a plateau's leading knot.
-            // Intersect the event time with the closed window *after* testing
-            // direction on the entire segment. Clipping first loses left hits.
-            bool rise = q.metric != Metric::Fall && prev < q.level && y >= q.level;
-            bool fall = q.metric != Metric::Rise && prev > q.level && y <= q.level;
-            if (!rise && !fall) continue;
-            if (gap && (edge.count+1 == q.count || q.from > begin || q.to < t)) {
+            if (gap && power && a <= b && edge.count < q.count) {
+                // Even equal endpoint powers can conceal two arrivals.
                 r.status = "uncertain_crossing";
                 continue;
             }
-            const double fraction = junction ? junction->contact(q.level) :
-                (static_cast<long double>(q.level) - prev)/(static_cast<long double>(y) - prev);
-            if (fraction == infinity) continue; // unreachable reverse saturation
-            const double event = q.level == y ? t : std::lerp(begin,t,std::clamp(fraction,0.,1.));
-            if (event >= a && event <= b) {
+            auto margin = [&] {
+                return (power ? 0 : circuit.opt.atol * (q.current ? 1e-3 : 1)) +
+                       circuit.opt.rtol * std::abs(q.level) + roundoff();
+            };
+            // Power can leave and re-enter a safe range in one step.
+            // Keep fractions relative to the original sample bracket so
+            // FIND/DERIV WHEN and the confirmation time remain meaningful.
+            auto portion = [&](double lo, double hi, double left, double right) {
+                // L-stable integration can alternate across a limiting
+                // value. Wait for evidence beyond a small overshoot.
+                if (edge.pending) {
+                    double offset = edge.rising ? right - q.level : q.level - right;
+                    if (offset < 0) {
+                        r.status = "uncertain_crossing";
+                        return;
+                    }
+                    if (offset <= margin()) return;
+                    edge.pending = false;
+                    if (edge.count == q.count) {
+                        r.status = "ok";
+                        r.confirmed_at = t;
+                    }
+                }
+                if (a > b || edge.count >= q.count) return;
+                // Test direction before clipping to the closed window.
+                bool rise = q.metric != Metric::Fall && left < q.level && right >= q.level;
+                bool fall = q.metric != Metric::Rise && left > q.level && right <= q.level;
+                if (!rise && !fall) return;
+                if (gap && (edge.count+1 == q.count || q.from > begin || q.to < t)) {
+                    r.status = "uncertain_crossing";
+                    return;
+                }
+                double fraction = hi;
+                // For a fully included earlier arrival, only the ordinal
+                // matters. Avoid solving thousands of unused VI roots.
+                bool count_only = power && edge.count+1 < q.count && a == begin && b == t;
+                if (q.level != right && !jump && !count_only) {
+                    if (power) fraction = power->contact(q.level,lo,hi,rise);
+                    else if (junction) fraction = junction->contact(q.level);
+                    else fraction = (static_cast<long double>(q.level)-left) /
+                                    (static_cast<long double>(right)-left);
+                    if (fraction == infinity) return; // unreachable reverse saturation
+                    fraction = std::clamp(fraction,lo,hi);
+                }
+                const double event = std::lerp(begin,t,fraction);
+                if (event < a || event > b) return;
                 const double limit = margin();
                 edge.rising = rise;
-                edge.fraction = q.level == y ? 1 : std::clamp(fraction,0.,1.);
-                edge.pending = !jump && std::abs(y - q.level) <= limit &&
-                               std::abs(prev - q.level) <= 4 * limit;
+                edge.fraction = fraction;
+                edge.pending = !jump && std::abs(right - q.level) <= limit &&
+                               std::abs(left - q.level) <= 4 * limit;
                 if (++edge.count == q.count) {
                     r.value = event;
                     r.sampling[0] = {begin, t};
@@ -636,7 +680,22 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
                         r.confirmed_at = t;
                     }
                 }
-            }
+            };
+            double split = power && !jump ? power->turn() : infinity;
+            if (split > 0 && split <= 1) {
+                const double turn = split == 1 ? y : power->extremum(split);
+                const double vertex = std::lerp(begin,t,split);
+                // A grazing turn can move either side of the limit, losing
+                // both arrivals. Keep a close call distinct from a miss.
+                // Ohm and Shockley reach zero at either polarity reversal.
+                if (vertex >= a && vertex <= b && !(power->ohmic || power->saturation) &&
+                    std::abs(turn-q.level) <= margin()) {
+                    r.status = "uncertain_crossing";
+                    continue;
+                }
+                portion(0,split,prev,turn);
+                if (split < 1 && r.status != "uncertain_crossing") portion(split,1,turn,y);
+            } else portion(0,1,prev,y);
             continue;
         }
         if (a > b) continue;
@@ -647,7 +706,7 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         if (power && b > a && (q.metric == Metric::Min || q.metric == Metric::Max || q.metric == Metric::PeakToPeak)) {
             const double u = power->turn();
             if (u > (a-begin)/(t-begin) && u < (b-begin)/(t-begin)) {
-                const double interior = interpolate(u);
+                const double interior = power->extremum(u);
                 low = std::min(low,interior);
                 high = std::max(high,interior);
                 turn = std::lerp(begin,t,u);

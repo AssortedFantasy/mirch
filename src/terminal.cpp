@@ -82,14 +82,14 @@ string question(const Query& q, const Circuit& c) {
             return q.probe + " THD at " + engineering(q.fundamental,"Hz") + window;
         if (q.metric == Metric::Settled) {
             string text = q.probe + " settled";
-            const char* u = q.current ? "A" : q.thermal ? "K" : "V";
+            const char* u = q.signal_unit();
             if (q.lower != -infinity) text += " >= " + engineering(q.lower,u);
             if (q.upper != infinity) text += " <= " + engineering(q.upper,u);
             return text + window;
         }
         if (q.crossing())
             return q.probe + (q.metric == Metric::Rise ? " rise " : q.metric == Metric::Fall ? " fall " : " crossing ") +
-                   std::to_string(q.count) + " at " + engineering(q.level,q.current ? "A" : q.thermal ? "K" : "V") + window;
+                   std::to_string(q.count) + " at " + engineering(q.level,q.signal_unit()) + window;
         return q.probe + (q.metric == Metric::Integral ? " integral" :
                           q.metric == Metric::Avg ? " average" :
                           q.metric == Metric::Rms ? " RMS" :
@@ -298,7 +298,7 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
             if (i < s.measured_by.size()) out << "  [" << s.measured_by[i] << ']';
             out << '\n';
             if (r.spectrum) {
-                const char* u = q.current ? "A" : q.thermal ? "K" : "V";
+                const char* u = q.signal_unit();
                 out << "    DC = " << engineering(r.spectrum->dc,u)
                     << "    Phase floor = " << engineering(r.spectrum->phase_floor,u) << '\n'
                     << "    #      Frequency             Peak             Phase      Peak / H1\n";

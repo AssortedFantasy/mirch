@@ -1,5 +1,7 @@
 #include "power.hpp"
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <numeric>
 
 namespace mirch {
@@ -11,14 +13,14 @@ long double PowerPoint::watts() const {
 }
 
 long double PowerCurve::at(double u) const {
+    auto blend = [u](long double a, long double b) { return std::lerp(a,b,static_cast<long double>(u)); };
     if (saturation) {
-        const long double v = std::lerp(left.v[0],right.v[0],u);
+        const long double v = blend(left.v[0],right.v[0]);
         return v*saturation*std::expm1(v/scale);
     }
     long double total = 0;
     for (int j=0; j<right.ports; ++j) {
-        const long double v = std::lerp(left.v[j],right.v[j],u);
-        total += v*std::lerp(left.i[j],right.i[j],u);
+        total += blend(left.v[j],right.v[j])*blend(left.i[j],right.i[j]);
     }
     return total;
 }
@@ -35,6 +37,31 @@ long double PowerCurve::derivative(double u) const {
         total += dv*std::lerp(left.i[j],right.i[j],u) + di*std::lerp(left.v[j],right.v[j],u);
     }
     return total;
+}
+
+double PowerCurve::extremum(double u) const {
+    // Both Ohm and Shockley dissipate zero power exactly at zero bias,
+    // even if the normalized time of that zero does not round exactly.
+    return saturation || ohmic ? 0 : double(at(u));
+}
+
+// The caller supplies a monotone portion of a single accepted interval.
+// Search representable fractions to bound work even next to zero. This
+// handles both VI quadratics and reverse/forward diode power without
+// quadratic cancellation or a Newton step across the turning point.
+double PowerCurve::contact(double level, double a, double b, bool rising) const {
+    auto lo = std::bit_cast<std::uint64_t>(std::max(0.,a));
+    auto hi = std::bit_cast<std::uint64_t>(b);
+    while (hi-lo > 1) {
+        auto mid = std::midpoint(lo,hi);
+        auto y = at(std::bit_cast<double>(mid));
+        if (rising ? y >= level : y <= level) hi = mid;
+        else lo = mid;
+    }
+    // Use the closer endpoint rather than biasing arrivals late. An
+    // exact closed-window contact can be separated by a single tick.
+    const auto x = std::bit_cast<double>(lo), y = std::bit_cast<double>(hi);
+    return std::abs(at(x)-level) < std::abs(at(y)-level) ? x : y;
 }
 
 double PowerCurve::turn() const {

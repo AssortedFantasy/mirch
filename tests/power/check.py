@@ -149,8 +149,104 @@ check(row, "readout", .00025)
 check(row, "work", -1e-9/3, "J")
 check(row, "heating", .001/3)
 run("V1 n 0 1 ac 1\n.ac freq=1k\n.meas bad p(V1) mag", error="E_PROBE")
-run(driver, "--ask", "bad p(Rload) rise=1 level=.5m", error="E_PROBE")
-run(driver, "--ask", "bad p(Rload) settled lower=.5m", error="E_PROBE")
+
+# Iload = u, Vload = 1-u. Even with two zero-watt endpoints, a load
+# rated at 3/16 W is overloaded for half the ramp. The end of the last
+# violation is the start of the safe suffix, including clipped windows.
+overload = (here/"overload.cir").read_text()
+for method in ("sdirk2", "bdf", "trap"):
+    row = run(overload, "--ask", "later p(Iload) cross=2 level=.1875",
+              "--ask", "inside p(Iload) settled lower=.1875 to=.6u",
+              "--ask", "clip p(Iload) settled upper=.1875 from=.4u to=.9u",
+              edits=["tran.method="+method])
+    check(row, "high", .25)
+    check(row, "length.trig", .25e-6, "s")
+    check(row, "length.targ", .75e-6, "s")
+    check(row, "length", .5e-6, "s")
+    for name in ("safe", "later", "clip"):
+        check(row, name, .75e-6, "s")
+    check(row, "inside", .25e-6, "s")
+    check(row, "sample", .75, "V")
+    check(row, "rate", -5e5, "W/s")
+
+    # At a capacitor slope jump the arrival occurs at the knot. Do not
+    # fit a fictitious VI curve between the arriving and departing states.
+    row = run("""V1 x 0 pwl(0 1 1n 1 2n 2 3n 2)
+C1 x 0 1p
+.tran to=3n
+.measure high p(C1) rise=1 level=.25m
+.measure low p(C1) fall=1 level=.25m
+.measure safe p(C1) settled upper=.25m
+.measure back p(V1) settled lower=-.5m
+""", edits=["tran.method="+method])
+    check(row, "high", 1e-9, "s")
+    for name in ("low", "safe", "back"):
+        check(row, name, 2e-9, "s")
+
+# Two distinct contacts, one contact at a passive zero, or no resolved
+# arrival when a tolerance-sized change could create a pair.
+flags = ["--ask", "tangent p(Iload) rise=1 level=.25",
+         "--ask", "clear p(Iload) rise=1 level=.3"]
+proc = subprocess.run([solver, "-", *flags], input=overload, text=True, capture_output=True, timeout=20)
+data = json.loads(proc.stdout)
+assert data["solve"] == "ok" and data["status"] == "incomplete", data
+assert data["results"]["tangent"] == {"unit":"s", "status":"uncertain_crossing"}
+assert data["results"]["clear"] == {"unit":"s", "status":"no_crossing_in_window"}
+info = json.loads(subprocess.check_output([solver, "--inspect", "-"], input=overload, text=True, timeout=20))
+assert {q["signal_unit"] for q in info["queries"] if q["unit"] == "s"} == {"W"}, info
+row = run(driver, "--ask", "down p(Rload) fall=1 level=.5m",
+          "--ask", "up p(Vin) fall=1 level=-.5m",
+          "--ask", "zero p(Rload) cross=1 level=0")
+check(row, "down", .5e-6*(1-math.sqrt(.5)), "s")
+check(row, "up", .5e-6*(1+math.sqrt(.5)), "s")
+check(row, "zero", .5e-6, "s")
+
+# A 10 micro-ohm high-side shunt dissipates 2.5 pW at 500 microamps.
+# The voltage drop here is smaller than the default voltage tolerance.
+row = run("""Vbus rail 0 48
+Rsh rail load 10u
+Iload load 0 pwl(0 0 1u 1m)
+.tran to=1u
+.measure stop p(Rsh) rise=1 level=2.5p
+.measure keep p(Rsh) settled lower=2.5p
+.measure half i(Rsh) rise=1 level=.5m
+""")
+check(row, "stop", 5e-7, "s", rel=1e-6)
+check(row, "keep", value(row, "half", "s"), "s")
+
+# Two lobes on each full triangle. Counting only endpoint sign changes
+# misses all 400 crossings in the first 100 cycles.
+row = run("""Vbat feed 0 1
+Rpath feed node 1
+Iload node 0 pulse(0 1 0 1u 1u 0 2u)
+.tran to=200u
+.measure target p(Iload) cross=400 level=.1875
+.measure narrow p(Iload) cross=2 level=.1875 from=198.5u to=199.5u
+""")
+check(row, "target", 199.75e-6, "s")
+check(row, "narrow", 199.25e-6, "s")
+
+# Choose a threshold from the independent Shockley law at 0.25 V.
+level = .25e-15*math.expm1(.25/vt)
+row = run(diode, "--ask", f"forward p(D1) rise=1 level={level}",
+          "--ask", f"stable p(D1) settled lower={level}")
+for name in ("forward", "stable"):
+    check(row, name, 5e-6, "s")
+
+window = typed.replace("0s, 0V", "0s, -1V") + """
+off = crossings(step.p(load), falling=250uW).first
+on = nth(crossings(step.p(load), either=250uW), 2)
+hot = settled(step.p(load), lower=250uW)
+sample = at(step.v(a), when=off)
+valid = elapsed(off, on)
+"""
+row = run(window, "--mi")
+check(row, "on", .75e-6, "s")
+check(row, "hot", .75e-6, "s")
+check(row, "valid", .5e-6, "s")
+check(row, "sample", -.5, "V")
+run(window.replace("250uW", "250uA"), "--mi", error="E_UNIT")
+
 run(driver, "--ask", "bad p(missing) at=0", error="E_PROBE")
 
 # Below channel threshold, the gate draws displacement current. At
