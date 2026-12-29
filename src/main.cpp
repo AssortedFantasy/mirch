@@ -594,7 +594,10 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
                                     session ? session->mode() : "", gradient ? &record : nullptr);
         }
         Circuit compact;
-        Circuit& c = flags.strategy == Strategy::Fold && !has_line(full) && quotient(full, compact) ? compact : full;
+        const bool replicas = request.strategy == Strategy::Auto && request.trace.empty() &&
+                              request.races.empty() && repeated_voltages(full,compact);
+        const bool folded = flags.strategy == Strategy::Fold && !has_line(full) && quotient(full,compact);
+        Circuit& c = replicas || folded ? compact : full;
         RunStats stats;
         Results results;
         Stability stability;
@@ -604,6 +607,7 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
             results = simulate(c, request, stats);
         else if (c.opt.analysis == Analysis::AC)
             stability = session->stability(c);
+        if (replicas) stats.dispatch += " Solved identical voltage-driven components once.";
         if (!full.derived.empty()) {
             append_derived(full.derived,c,results);
             if (!stats.measured_by.empty()) stats.measured_by.resize(results.size(),"derived");

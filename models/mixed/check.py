@@ -12,7 +12,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from models.mixed import continuation
+from models.mixed import continuation, replicas
 from models.osdi.check import compare, ngspice, run, solve
 
 WAVE = (HERE/"buffer.cir").read_text()
@@ -203,6 +203,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
         (path/"model.osdi").symlink_to(args.model)
+        replicas.check(args.mirch, args.model, path)
         charge_kink(args, path)
         workers(args, path)
         continuation_bias(args, path)

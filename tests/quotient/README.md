@@ -8,6 +8,32 @@ decks and preserve each local voltage and the aggregate current at every
 port. `.parallel` describes synchronized replicas compactly at input.
 Run `python3 tests/quotient/check.py out/mirch` for regression checks.
 
+## Voltage-only compact arrays
+
+Suppose two inverter chains see precisely the same ideal supply and
+stimulus waveforms. Removing one changes the drive currents. It leaves
+the same equations and operating conditions for every local voltage of
+the other, including the internal transistor voltages. We therefore
+solve one chain and remap the second chain's voltage queries to it.
+There is no scaling of the compact model or its charges. Gate loading
+within a chain remains in the nonlinear solve.
+
+This automatic transient reduction requires voltage measurements only,
+at least 16 compact transistors, grounded independent voltage sources and
+a feed-forward network. Every drain node must have a single gate signal,
+every source and body a prescribed voltage. Each resistor and capacitor
+must have at least one prescribed endpoint. The component match below
+also compares immutable model card identity, instance parameters, private
+row counts and terminal maps. Edits rerun the match. An explicit method,
+operating-point hints, traces, current or power queries and `--generic`
+bypass the reduction. See [measurements and replay](../../models/mixed/README.md#when-identical-copies-can-share-a-solve).
+
+Equal equations do not imply identical adaptive grids. The full rail
+current participates in the full system's error checks. A model with
+multiple operating points can still need startup guidance. Use
+`--generic` as a control. `stats.dispatch`, `stats.original_unknowns`
+and `stats.unknowns` identify the reduction.
+
 ## How the repeated-component pass works
 
 Remove grounded independent voltage source nodes from the graph. Every device

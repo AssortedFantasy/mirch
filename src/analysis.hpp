@@ -41,6 +41,7 @@ bool memory(const Circuit&, Results&, Stats&);
 bool feed_reuse(const Circuit&, Results&, Stats&);
 bool feed(const Circuit&, Results&, Stats&);
 bool quotient(const Circuit&, Circuit& reduced);
+bool repeated_voltages(const Circuit&, Circuit& reduced);
 bool modal(const Circuit&, Results&, Stats&);
 bool modes(const Query&, double constant, const Vec& coeff, const Vec& rate, Result&);
 

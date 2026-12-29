@@ -124,6 +124,38 @@ replicas](../osdi/README.md#two-192-device-plans) and try explicit
 [thread limits](../../docs/stream.md#use-several-cpu-cores). Host load,
 core count and activity change the result.
 
+### When identical copies can share a solve
+
+The automatic transient path can now solve one representative per
+[equal component](../../tests/quotient/README.md#voltage-only-compact-arrays)
+in ideal voltage-driven compact arrays. Add `--generic` to the
+`parallel.py` command to time the complete array without this reduction.
+To reproduce the comparison below, use `0d0c0a0` as the baseline.
+
+```sh
+env -u MIRCH_THREADS taskset -c 2-5 python3 models/mixed/parallel.py "$baseline" out/mirch \
+    --workers 2 --repeat 3 >out/arrays.jsonl
+python3 models/mixed/replicas.py out/mirch out/models/bsimcmg.osdi
+```
+
+Median wall seconds on four logical CPUs of a shared x86-64 Linux host.
+The two-process column times both concurrent solves together. Load varied
+enough that two of the largest solves finished faster together than one.
+
+| Kit and devices | Unknowns | One process | Two processes |
+|---|---:|---:|---:|
+| ASAP7 256 | 1156 → 76 | 0.718 → 0.066 | 0.723 → 0.097 |
+| ASAP7 512 | 2308 → 76 | 1.132 → 0.071 | 1.285 → 0.102 |
+| SKY130 192 | 676 → 60 | 0.930 → 0.253 | 1.528 → 0.324 |
+| SKY130 600 | 2104 → 88 | 3.834 → 0.358 | 3.036 → 0.477 |
+
+The sampled ASAP7 voltages changed by 8.4 pV. The largest SKY130
+difference was 29.6 nV. The SKY130 step counts changed by seven in
+opposite directions. [replicas.py](replicas.py) checks crossings, both
+copies, a distinct third chain and total supply charge separately. A
+shared supply impedance, coupling element or current measurement requires
+the full array. Layout and mismatch can erase the entire benefit.
+
 ## Predicting the next nonlinear correction
 
 A simulation can spend three iterations and two factorizations resolving

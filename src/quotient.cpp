@@ -262,7 +262,85 @@ bool equitable(const Circuit& c, Circuit& reduced) {
     return project(c,rep,copies,reduced);
 }
 
-bool repeated(const Circuit& c, Circuit& reduced) {
+// Device preparation shares the immutable model cards but partitions
+// mutable evaluator handles across worker lanes. Compare the model and
+// every instance parameter, independently of that scheduling decision.
+bool compact_key(const Device& d, Key& key) {
+    auto add = [&](double x) { key.push_back(std::bit_cast<uint64_t>(x)); };
+    auto& m = d.model;
+    key.push_back(static_cast<uint64_t>(d.kind));
+    key.push_back(m.level);
+    for (double x : {d.w, d.l, d.delvto, d.mult}) add(x);
+#ifdef MIRCH_BSIM4
+    if (m.level == 54 && d.bsim) {
+        key.push_back(reinterpret_cast<uintptr_t>(m.bsim_params.get()));
+        add(m.vth0);
+        add(m.u0);
+        key.push_back(d.bsim_count);
+        auto text = [&](const string& s) {
+            key.push_back(s.size());
+            key.insert(key.end(),s.begin(),s.end());
+        };
+        text(m.bsim_version);
+        key.push_back(d.bsim_params.size());
+        for (const auto& [name,x] : d.bsim_params) {
+            text(name);
+            add(x);
+        }
+        return true;
+    }
+#endif
+#ifdef MIRCH_OSDI
+    if ((m.cmg() || m.psp()) && d.osdi && !d.osdi_binding) {
+        key.push_back(reinterpret_cast<uintptr_t>(m.osdi_params.get()));
+        key.push_back(reinterpret_cast<uintptr_t>(m.osdi_module.get()));
+        add(d.nfin);
+        key.push_back(d.osdi_count);
+        return true;
+    }
+#endif
+    return false;
+}
+
+std::pair<int,int> private_rows([[maybe_unused]] const Device& d) {
+#ifdef MIRCH_BSIM4
+    if (d.bsim_count) return {d.bsim_start,d.bsim_count};
+#endif
+#ifdef MIRCH_OSDI
+    if (d.osdi_count) return {d.osdi_start,d.osdi_count};
+#endif
+    return {0,0};
+}
+
+// Only cut at prescribed voltages. Reject feedback and any shared
+// impedance. Each non-port node has one gate input and, following those
+// inputs backwards, must reach a fixed voltage. Collapse all fixed roots
+// to n for this cycle test, keeping them distinct in the matching key.
+bool voltage_forest(const Circuit& c, const vector<bool>& fixed) {
+    int n = c.nodes;
+    auto local = [&](int p){return p >= 0 && !fixed[p];};
+    vector<int> input(n,-2);
+    Sets roots(n+1);
+    for (const Device& d : c.devices) {
+        auto [p,q,a,b] = d.pin;
+        if (d.kind == Kind::V) continue;
+        if (d.kind == Kind::R || d.kind == Kind::C) {
+            if (local(p) && local(q)) return false;
+            continue;
+        }
+        if (local(a) || local(b) || !local(p)) return false;
+        if (input[p] == q) continue;
+        const int upstream = local(q) ? q : n;
+        if (input[p] != -2 || roots.find(p) == roots.find(upstream)) return false;
+        input[p] = q;
+        roots.join(p,upstream);
+    }
+    for (auto& d : c.devices) for (int pin : d.pin)
+        if (local(pin) && input[pin] == -2) return false;
+    return true;
+}
+
+bool repeated(const Circuit& c, Circuit& reduced, bool voltage_only = false) {
     const int n = c.nodes;
     vector<bool> fixed(n), port(n);
     vector<int> degree(n);
@@ -276,10 +354,11 @@ bool repeated(const Circuit& c, Circuit& reduced) {
         if (d.kind == Kind::R)
             resistive.join(a < 0 ? n : a, b < 0 ? n : b);
     }
+    if (voltage_only && !voltage_forest(c,fixed)) return false;
     // The fanout threshold is only a search heuristic. A nonideal port
     // requires the passive uniqueness check below, independent of fanout.
     for (int p = 0; p < n; ++p) {
-        port[p] = fixed[p] || (!c.opt.given && degree[p] >= 8);
+        port[p] = fixed[p] || (!voltage_only && !c.opt.given && degree[p] >= 8);
         if (port[p]) resistive.join(n, p);
     }
     auto local = [&](int p) { return p >= 0 && !port[p]; };
@@ -308,7 +387,9 @@ bool repeated(const Circuit& c, Circuit& reduced) {
         bool passive = true, fixed_ports = true;
         for (int i : part.devices) {
             const Device& d = c.devices[i];
-            if (!describe(d, key)) return false;
+            if (voltage_only && (d.kind == Kind::NMOS || d.kind == Kind::PMOS)) {
+                if (!compact_key(d,key)) return false;
+            } else if (!describe(d,key)) return false;
             passive &= d.kind == Kind::R || d.kind == Kind::C;
             for (int p : d.pin) {
                 if (p >= 0 && port[p] && !fixed[p]) fixed_ports = false;
@@ -340,7 +421,17 @@ bool repeated(const Circuit& c, Circuit& reduced) {
         for (size_t i = 0; i < part.nodes.size(); ++i)
             representative[part.nodes[i]] = rep.nodes[i];
         for (int i : part.devices) copies[i] = 0;
-        for (int i : rep.devices) ++copies[i];
+        if (voltage_only) {
+            // Only internal voltages matter. The ideal drive currents
+            // change, but neither feed back into the loads nor appear
+            // in any measurement. Discard the duplicate private rows too.
+            for (size_t i = 0; i < part.devices.size(); ++i) {
+                const auto [from,count] = private_rows(c.devices[part.devices[i]]);
+                const auto [to,expected] = private_rows(c.devices[rep.devices[i]]);
+                if (count != expected) return false;
+                for (int j = 0; j < count; ++j) representative[from+j] = to+j;
+            }
+        } else for (int i : rep.devices) ++copies[i];
         changed = true;
     }
     if (!changed) return false;
@@ -349,6 +440,37 @@ bool repeated(const Circuit& c, Circuit& reduced) {
 }
 
 } // namespace
+
+bool repeated_voltages(const Circuit& c, Circuit& reduced) {
+    if (c.opt.analysis != Analysis::Tran || c.opt.method != TranMethod::Auto ||
+        c.opt.given || c.prebias || !c.nodeset.empty() || c.has_parallel ||
+        !c.cascades.empty() || c.queries.empty()) return false;
+    if (c.devices.size() > std::numeric_limits<int>::max() / 2) return false;
+    for (const auto& q : c.queries)
+        if (q.current || q.power || q.device_current >= 0 || q.thermal ||
+            q.index >= c.nodes || q.negative >= c.nodes) return false;
+    size_t compact = 0;
+    for (auto& d : c.devices) {
+        if (d.physics) return false;
+        switch (d.kind) {
+        case Kind::V:
+            if ((d.pin[0] < 0) == (d.pin[1] < 0)) return false;
+            break;
+        case Kind::R: case Kind::C:
+            if (d.branch >= 0 || d.source.wave != Wave::DC || d.ic ||
+                !(d.value > 0) || !std::isfinite(d.value) ||
+                (d.kind == Kind::R && !std::isfinite(1 / d.value))) return false;
+            break;
+        case Kind::NMOS: case Kind::PMOS:
+            if (d.model.level == 1) return false;
+            ++compact;
+            break;
+        default: return false;
+        }
+    }
+    // As with the compact worker pool, avoid planning for a handful of devices.
+    return compact >= 16 && repeated(c,reduced,true);
+}
 
 bool quotient(const Circuit& c, Circuit& reduced) {
     if (c.opt.analysis != Analysis::Tran || c.prebias || !c.nodeset.empty() || has_device_current(c)) return false;

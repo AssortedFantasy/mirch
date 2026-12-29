@@ -37,8 +37,10 @@ def deck(process, kit, copies, stages):
     return "\n".join(rows).encode()
 
 
-def trial(binary, process, kit, copies, stages, workers):
+def trial(binary, process, kit, copies, stages, workers, generic=False):
     cmd = [binary, "--legacy"]
+    if generic:
+        cmd.append("--generic")
     if kit == "asap7":
         cmd += ["--osdi", process / "asap7-corners/process.osdi"]
 
@@ -47,7 +49,8 @@ def trial(binary, process, kit, copies, stages, workers):
         result = row["results"]["vout"]
         if (row["solve"], row["status"], result["status"], result["unit"]) != ("ok", "ok", "ok", "V"):
             raise ValueError(f"{binary} invalid result {row}")
-        return row["stats"]["steps"], result["value"]
+        stats = row["stats"]
+        return stats["steps"], result["value"], stats["unknowns"], stats["original_unknowns"]
 
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     start = time.perf_counter()
@@ -58,9 +61,10 @@ def trial(binary, process, kit, copies, stages, workers):
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     if len(answers) != 1:
         raise ValueError(f"{binary} inconsistent concurrent results {answers}")
-    (steps, vout), = answers
+    (steps, vout, unknowns, original), = answers
     return dict(wall_s=wall, user_s=after.ru_utime-before.ru_utime,
-                sys_s=after.ru_stime-before.ru_stime, steps=steps, vout_V=vout)
+                sys_s=after.ru_stime-before.ru_stime, steps=steps, vout_V=vout,
+                unknowns=unknowns, original_unknowns=original, generic=generic)
 
 
 def main():
@@ -70,6 +74,7 @@ def main():
     parser.add_argument("--process", type=Path, default=Path("out/process"))
     parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--generic", action="store_true", help="Time full arrays without structural reductions")
     args = parser.parse_args()
     if args.workers < 1 or args.repeat < 1:
         parser.error("Expected positive worker and repeat counts")
@@ -81,7 +86,7 @@ def main():
         for rep in range(args.repeat):
             for count in sorted({1, args.workers}):
                 for binary in builds if rep % 2 == 0 else reversed(builds):
-                    row = trial(binary, args.process.resolve(), kit, copies, stages, count)
+                    row = trial(binary, args.process.resolve(), kit, copies, stages, count, args.generic)
                     result = row["steps"], row["vout_V"]
                     if expected.setdefault(binary, result) != result:
                         raise ValueError(f"{binary} {kit} {devices} changed {expected[binary]} to {result}")
