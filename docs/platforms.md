@@ -14,7 +14,7 @@ Repeat with a finer grid before acting on a margin that small.
 |---|---|---|
 | Linux x86-64 | [Core and optional models](models.md) | Offline CI on pushes and PRs. The larger checks below run separately. |
 | Linux AArch64 | [BSIM4 and native OSDI modules](models.md#linux-arm64) | Same core CI. Tests exercise NEON kernels and [compensated residuals](../tests/linear/README.md#end-to-end-measurements-on-arm). |
-| Apple Silicon | [GNU Make and GCC 15](../tools/testing.md#apple-silicon) | Experimental. Selected core suites and a separate [BSIM4 relocation check](models.md#apple-silicon) on main. OSDI requires Linux. |
+| Apple Silicon | [GNU Make and GCC 15](../tools/testing.md#apple-silicon) | Experimental. Selected core suites, [native C and Python clients](../lib/README.md) and a separate [BSIM4 relocation check](models.md#apple-silicon) on main. OSDI requires Linux. |
 
 The five Linux builds used Neoverse N1 and V2, Xeon Platinum 8581C,
 EPYC 7B13 and EPYC 9B45. All used GCC 13.3 except the 9B45 with GCC 14.2.
@@ -37,6 +37,12 @@ The checker compares input digests, units, result sets, missing events
 and predicted decisions. It reports absolute spreads by unit. Choose a
 margin for the measurement you care about. Use one job for timings.
 
+Repeating the comparison at `d5cfe38` preserved all 19 decisions and the
+absent crossing. The largest spreads across the five builds were 2.80 µV,
+0.036 fs, 3.22 zC and zero degrees, rounded up. The damped supply still
+had the largest voltage spread. The largest timing and charge differences
+both came from the coupled RC fabric.
+
 | Additional check | What to look for |
 |---|---|
 | [ASAP7 logic and supply connections](../examples/asap7/README.md#check-logic-and-global-supplies-across-corners) with `--exhaustive` on the logic driver | At `66c6aa3`, all 190,272 vectors passed on each CPU. Worst rail error was 0.359 mV. Of 96 transient comparisons the extracted SRAM-flavor flop at SS missed **both** requested crossings with either rail connection. |
@@ -51,3 +57,24 @@ drawing conclusions about a circuit. Keep the revision with the results.
 In particular, the mixed charge gradient check at `655c040` exposed
 cancellation in the finite difference. [Refining the two forward
 trajectories](../tests/gradients/shared.md) resolved it.
+
+## Check the interfaces together
+
+At `7dac62e`, all five Linux builds passed 18 groups of checks, including
+the core and mixed-model suites, native clients, 119 capability probes,
+[behavioral rates](../tests/behavior/README.md), coupled transmission
+lines and periodic noise. To repeat a subset with a mixed build, run
+
+```sh
+make -sj4 check-shared NATIVE=models
+python3 tests/python/mixed_diff.py out/mirch-models "$OSDI" --library out/libmirch.so
+python3 tests/behavior/rates.py out/mirch --show
+python3 bench/line/coupled.py --split --mirch out/mirch
+python3 bench/pss/compact_noise.py --mirch out/mirch-models --osdi "$OSDI" --ring --show
+```
+
+The last command checks stationary spectra before running a BSIM4 ring
+oscillator. With 16 sideband pairs all five builds gave 2.4826544 GHz
+and −77.57783 dBc/Hz at 1 MHz offset. This tests reproducibility of the
+explicit frozen-bias noise approximation. Refining the sideband count
+cannot establish how well that approximation represents a switching device.
