@@ -1,4 +1,5 @@
 #include "linear.hpp"
+#include "wide_float.hpp"
 #include "csc.hpp"
 #include "diagnose.hpp"
 
@@ -1249,28 +1250,53 @@ struct GuardedSolver {
             residual.resize(a.n);
             denominator.resize(a.n);
         }
-        long double worst = 0;
-        for (int i = 0; i < a.n; ++i) {
-            long double r = b[i], d = std::abs(r);
-            for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
-                auto [j,k] = a.products[t];
-                long double v = static_cast<long double>(a.values[k]) * solution[j];
-                r -= v;
-                d += std::abs(v);
-            }
-            if (!std::isfinite(d)) return infinity;
+        using Ratio = std::conditional_t<detail::compensated_rows,double,long double>;
+        Ratio worst = 0;
+        auto record = [&](int i, auto r, auto d) {
             // Divide only for contenders. Equality includes a product
             // rounded up to the same representable value as |r|.
-            if (d != 0 && std::abs(r) >= d*worst) {
-                worst = std::max(worst, std::abs(r)/d);
-                if (!save && worst > limit) {
+            if (d != 0 && std::abs(r) >= d*worst)
+                worst = std::max(worst,Ratio(std::abs(r)/d));
+            if constexpr (save) {
+                residual[i] = r;
+                denominator[i] = d;
+            }
+        };
+        for (int i = 0; i < a.n; ++i) {
+            if constexpr (detail::compensated_rows) {
+                detail::ProductSum sum{b[i]};
+                double scale = std::abs(b[i]);
+                for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
+                    auto [j,k] = a.products[t];
+                    scale += std::abs(sum.product(-a.values[k],solution[j]));
+                }
+                // Protect the exponent range and the acceptance boundary.
+                // Recheck marginal rows in native wide arithmetic. 1 ppm
+                // covers scale summation even at the 32-bit index limit.
+                double r = sum.value();
+                if (scale >= 0x1p-900 && std::isfinite(scale) &&
+                    (std::numeric_limits<long double>::digits == 53 ||
+                     std::abs(std::abs(r)-scale*limit) > 1e-6*scale*limit)) {
+                    record(i,r,scale);
+                    if (save || worst <= limit) continue;
                     if (limit == error_limit) restore_zeros(b);
                     return error<true>(b);
                 }
             }
-            if constexpr (save) {
-                residual[i] = r;
-                denominator[i] = d;
+            long double r = b[i], d = std::abs(r);
+            for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
+                auto [j,k] = a.products[t];
+                long double v = static_cast<long double>(a.values[k]) * solution[j];
+                if constexpr (std::numeric_limits<long double>::digits == 53)
+                    if (!v && a.values[k] && solution[j]) return infinity;
+                r -= v;
+                d += std::abs(v);
+            }
+            if (!std::isfinite(d)) return infinity;
+            record(i,r,d);
+            if (!save && worst > limit) {
+                if (limit == error_limit) restore_zeros(b);
+                return error<true>(b);
             }
         }
         return double(worst);
@@ -1557,7 +1583,23 @@ struct GuardedSolver {
                 ++terms;
             }
             long double r = sum + low;
-            cancellation |= terms >= 2 && std::abs(r) < scale * error_limit;
+            if (terms >= 2 && std::abs(r) < scale * error_limit) {
+                cancellation = true;
+                // Even an 80-bit product can lose the whole differential.
+                // Only retry when binary64 can also hold the product tails.
+                detail::DriveSum exact;
+                exact.add(rhs[i]);
+                bool in_range = true;
+                for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
+                    auto [j,k] = a.products[t];
+                    if (fixed[j] == 0. || a.values[k] == 0.) continue;
+                    if (!exact.product(-a.values[k],fixed[j])) {
+                        in_range = false;
+                        break;
+                    }
+                }
+                if (in_range && std::isfinite(exact.value())) r = exact.value();
+            }
             drive[i] = double(r);
             if (!std::isfinite(drive[i]) || (r != 0 && drive[i] == 0)) return;
         }
@@ -1659,8 +1701,10 @@ struct GuardedSolver {
                     if (!weighted && a.n > dense_limit) {
                         Vec weights(a.n);
                         for (int i = 0; i < a.n; ++i) {
-                            int e = denominator[i] ? -std::ilogb(denominator[i]) : 500;
-                            weights[i] = std::scalbn(1.,std::clamp(e,-500,500));
+                            // Bound the exponent before conversion. This also
+                            // keeps 53-bit long double builds off ilogbl.
+                            double d = double(std::clamp(denominator[i],0x1p-500L,0x1p500L));
+                            weights[i] = std::scalbn(1.,-std::ilogb(d));
                         }
                         ++s.factors;
                         try {

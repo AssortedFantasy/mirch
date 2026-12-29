@@ -1,5 +1,6 @@
 #include "error.hpp"
 #include "linear.hpp"
+#include "wide_float.hpp"
 #include <algorithm>
 
 #include <cmath>
@@ -344,6 +345,49 @@ void contact_current() {
         check(std::abs(b[3]/drop+1) < 1e-13 && std::abs(b[4]/drop-1) < 1e-13 &&
               stats.worst_backward_error < 1e-13, "lost a small contact drop");
         check(stats.solves == before+1, "local contact error triggered a full solve");
+    }
+}
+
+void prescribed_products(int n) {
+    // (1+e)(1-e) = 1-e², even though multiplying in 80 bits gives 1.
+    // This tiny remainder drives an otherwise isolated unit shunt.
+    constexpr double e = 0x1p-52;
+    for (double sign : {1.,-1.}) {
+        detail::ProductSum dot{sign};
+        dot.product(-(1+e),sign*(1-e));
+        check(dot.value() == sign*e*e, "lost the product tail");
+        Linear solver;
+        Stats stats;
+        Entries a{{0,0,1},{1,1,1},{2,0,1+e},{2,1,-1},{2,2,1}};
+        pad(a,3,n);
+        Vec b(n);
+        b[0] = sign*(1-e);
+        b[1] = sign;
+        solver.solve(a,b,stats);
+        check(b[2] == sign*e*e, "prescribed products cancelled to a false zero");
+        b.assign(n,0);
+        b[0] = -sign*(1-e);
+        b[1] = -sign;
+        solver.resolve(b,stats);
+        check(b[2] == -sign*e*e, "lost a differential on reuse");
+    }
+
+    // A two-word accumulator alone loses this third term between
+    // opposite products when their low words already occupy 2^-104.
+    for (int tiny : {0,1,2}) {
+        Linear solver;
+        Stats stats;
+        Entries a{{0,0,1},{1,1,1},{2,2,1},{3,3,1}};
+        Vec b(n);
+        int sign = 1;
+        for (int j=0; j<3; ++j) {
+            a.push_back({3,j,j == tiny ? 1. : 1+e});
+            b[j] = j == tiny ? 0x1p-500 : sign*(1-e);
+            if (j != tiny) sign = -sign;
+        }
+        pad(a,4,n);
+        solver.solve(a,b,stats);
+        check(b[3] == -0x1p-500, "lost a weak drive between opposite products");
     }
 }
 
@@ -782,6 +826,7 @@ int main() try {
         cancellation(n);
         subnormal(n);
         isolated_scales(n);
+        prescribed_products(n);
     }
     for (int n : {3, 16, 17, 50, 135}) manufactured(n);
     for (int n : {4, 10, 16, 17, 80}) {
