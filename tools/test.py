@@ -181,7 +181,7 @@ COMPONENTS = {
     "native_transient": "native_tran parser prebias trace",
     "native_measure derived_plan": "trig_targ mi_derived import_spice session gradients reductions",
     "native_edit parameter_gradient": "gradients tempco mi_wrappers statistical",
-    "enclosure": "stability fault tolerance",
+    "enclosure": "stability fault tolerance skew",
     "node_groups": "stability noise_samples noise",
     "probe": "current drain power meter settled trace amplifier scoreboard",
     "mos_probe": "ac drain current noise power scoreboard gradients",

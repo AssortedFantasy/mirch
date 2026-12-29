@@ -1,17 +1,13 @@
 #include "error.hpp"
+#include "enclosure.hpp"
 #include "tolerance_net.hpp"
 #include <algorithm>
 #include <cfenv>
 #include <cmath>
-#include <type_traits>
 
 namespace mirch::tolerance {
 namespace {
-// Prefer extended range. The proof only requires an exact embedding of
-// binary64. A narrower accumulator can produce a wider enclosure or an
-// explicit range error, never a silent change to the decision threshold.
-using Real = std::conditional_t<(std::numeric_limits<long double>::digits > 53),
-                                long double, double>;
+using Real = enclosure::CheckedReal;
 
 // The certificate uses binary64 inputs exactly as read by the parser.
 // Widen each primitive operation. No libm functions enter the proof other
@@ -43,20 +39,11 @@ Real penalty(Real r, Real delta, Interval flow, Interval drop) {
     return up(up(m*m)/lo);
 }
 
-template<class T> bool gradual() {
-    // Probe actual instructions. nextafter alone can manufacture the
-    // correct bits while arithmetic flushes subnormal inputs or outputs.
-    volatile T normal = std::numeric_limits<T>::min();
-    volatile T half = normal / 2;
-    return std::numeric_limits<T>::is_iec559 && std::numeric_limits<T>::radix == 2 &&
-           half + half == normal && std::nextafter(T(0),T(1)) > 0;
-}
-
 void check_arithmetic() {
 #ifdef __FAST_MATH__
     throw Error("E_FP", "rebuild tolerance certification without fast math");
 #endif
-    if (std::fegetround() != FE_TONEAREST || !gradual<double>() || !gradual<Real>())
+    if (!enclosure::outward_supported())
         throw Error("E_FP", "certification requires IEEE round-to-nearest and gradual underflow");
 }
 } // namespace

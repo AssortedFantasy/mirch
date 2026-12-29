@@ -205,6 +205,15 @@ def rational(binary):
 
 
 def adverse(binary):
+    # The exact 0.5 V peak is representable. Reporting the enclosing
+    # endpoints still costs at least one binary64 spacing here. A narrow
+    # time bracket alone cannot certify the requested voltage gap.
+    run(binary, """V1 a 0 pwl(0 0 1 1)
+R1 a x 1
+R2 x 0 1
+.tran to=1
+.measure peak v(x) max
+""", "--gap", "1e-19", code=3)
     for options in [("--delay","missing=0:1n"), ("--delay","Va=2n:1n"),
                     ("--delay","Va=-1n:1n"), ("--delay","Va,va=0:2n"),
                     ("--delay","Va,=0:1n"), ("--gap","0")]:

@@ -5,8 +5,29 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <type_traits>
 
 namespace mirch::enclosure {
+// Prefer extended range. The proof only requires an exact embedding of
+// binary64. A narrower accumulator can produce a wider enclosure or an
+// explicit range error, never a silent change to the decision threshold.
+using CheckedReal = std::conditional_t<(std::numeric_limits<long double>::digits > 53),
+                                long double, double>;
+
+template<class T> bool gradual() {
+    // Probe actual instructions. nextafter alone can manufacture the
+    // correct bits while arithmetic flushes subnormal inputs or outputs.
+    volatile T normal = std::numeric_limits<T>::min();
+    volatile T half = normal / 2;
+    return std::numeric_limits<T>::is_iec559 && std::numeric_limits<T>::radix == 2 &&
+           half + half == normal && std::nextafter(T(0),T(1)) > 0;
+}
+
+inline bool outward_supported() {
+    return std::fegetround() == FE_TONEAREST && gradual<double>() && gradual<CheckedReal>();
+}
+
+// Other proofs rely on extended exponent range in intermediate bounds.
 inline bool supported() {
 #ifdef __FAST_MATH__
     return false;

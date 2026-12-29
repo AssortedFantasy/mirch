@@ -1,5 +1,6 @@
 #pragma once
 #include "error.hpp"
+#include "enclosure.hpp"
 #include "types.hpp"
 
 #include <algorithm>
@@ -8,7 +9,7 @@
 #include <numeric>
 
 namespace mirch::skew {
-using R = long double;
+using R = enclosure::CheckedReal;
 
 // For every primitive operation, widen both ends by one representable
 // number. The data are the binary64 parameters supplied by parse().
@@ -16,13 +17,12 @@ inline void arithmetic() {
 #ifdef __FAST_MATH__
     throw Error("E_FP", "Skew bounds require a build without fast math.");
 #endif
-    if (!std::numeric_limits<R>::is_iec559 || std::fegetround() != FE_TONEAREST ||
-        std::numeric_limits<R>::digits < 64 || std::nextafter(R(0), R(1)) == 0)
-        throw Error("E_FP", "Skew bounds require extended IEEE arithmetic rounded to nearest.");
+    if (!enclosure::outward_supported())
+        throw Error("E_FP", "Skew bounds require IEEE round-to-nearest and gradual underflow.");
 }
 inline R up(R x) {
     R y = std::nextafter(x, R(infinity));
-    if (!std::isfinite(y)) throw Error("E_RANGE", "Unresolved interval in skew query.");
+    if (!std::isfinite(x) || !std::isfinite(y)) throw Error("E_RANGE", "Unresolved interval in skew query.");
     return y;
 }
 inline R down(R x) { return -up(-x); }

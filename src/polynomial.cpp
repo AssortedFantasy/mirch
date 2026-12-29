@@ -9,7 +9,7 @@ namespace mirch {
 namespace {
 using skew::Box;
 using Poly = vector<Box>;
-using Real = long double;
+using Real = skew::R;
 
 void add(Poly& dst, const Poly& src, Box scale) {
     if (dst.size() < src.size()) dst.resize(src.size());
@@ -224,6 +224,8 @@ bool polynomial_kcl(const Circuit& c, Results& out, Stats& stats) {
     std::sort(knots.begin(),knots.end());
     knots.erase(std::unique(knots.begin(),knots.end()),knots.end());
     if (knots.size()>256) return false;
+    // The polynomial observer has its own precision requirements.
+    if constexpr (std::numeric_limits<Real>::digits < 64) return false;
     try { skew::arithmetic(); } catch (const Error&) { return false; }
 
     vector<Observer> probes(c.queries.size());

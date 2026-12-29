@@ -73,11 +73,13 @@ input failed. A successful solve can therefore have decision `fail`.
 2. One adjoint row `probe × exp(Ht)` serves every port. Project its
    integral onto each column of D and sum shifted ramp responses using
    changes of PWL slope. Work with the exact parsed binary64 coefficients
-   under extended, round-to-nearest IEEE arithmetic. Interval operations
-   widen outwards. On a slab with `‖H Δt‖∞ ≤ 1/4`, Taylor degree 18 has
+   under IEEE round-to-nearest arithmetic with gradual underflow.
+   Use extended precision when available. Every interval operation
+   widens outwards and the global voltage gap applies at either precision.
+   On a slab with `‖H Δt‖∞ ≤ 1/4`, Taylor degree 18 has
    omitted row norm at most `2 (1/4)^19 / 19!` times the initial row norm.
    Matrix propagation and integration include this tail.
-3. For observation time t and independent delay windows [Lᵢ,Uᵢ], the
+3. For observation time t and independent delay windows [Lᵢ,Uᵢ],
    group the responses sharing a launch first. Then the maximum
    deviation is the **sum** of group maxima over ages
    [t−Uᵢ,t−Lᵢ]. Each maximum is at an endpoint, a knot or an interior

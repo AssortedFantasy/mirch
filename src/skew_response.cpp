@@ -146,7 +146,9 @@ Network::Network(const Circuit& c, input::Map<Delay> shifts) {
         }
         if (d.kind==Kind::L) {
             int k=current++;
-            R z=std::ldexp(1.L,(std::ilogb(d.value)-typical)/2);
+            R z=std::ldexp(R(1),(std::ilogb(d.value)-typical)/2);
+            if (!(z>0 && std::isfinite(z)))
+                throw Error("E_RANGE","Inductor scaling exceeds skew arithmetic range.");
             cap[k][k]=-Box(d.value)/z;
             for (int side : {0,1}) {
                 int node=d.pin[side];
@@ -293,11 +295,16 @@ Network::Network(const Circuit& c, input::Map<Delay> shifts) {
 
 Impulse::Impulse(const Network& net,double stop) {
     const int n=int(net.h.size());
-    dt=std::ldexp(1.L,std::ilogb(stop));
+    if (!(stop>0 && std::isfinite(stop))) bad("Require a finite positive skew horizon.");
+    dt=std::ldexp(R(1),std::ilogb(stop));
     Matrix a=net.h;
     R size=0;
     for (auto& row : a) size=std::max(size,norm(row));
-    while (up(size*dt)>0.25L) dt*=0.5L;
+    while (up(size*dt)>0.25) dt*=0.5;
+    // Slab offsets and indices use exact powers of two. Refuse a
+    // scale whose reciprocal cannot be used to normalize local times.
+    if (!(dt>0 && std::isfinite(1/dt)))
+        throw Error("E_RANGE","Impulse slab width exceeds skew arithmetic range.");
     if (stop/dt > 8192 || (stop/dt+1)*n*order > 2000000)
         bad("Too many impulse slabs. Shorten the measurement window or reduce stiffness.");
     for (auto& row : a) for (auto& x : row) x=x*dt;
@@ -362,7 +369,7 @@ Box Curve::ramp(Box age, int derivative) const {
     bool past=age.lo<0;
     int count=int(sections.size());
     auto index=[&](R t) { return std::clamp(int(t/dt),0,count-1); };
-    int first=index(std::max(0.L,age.lo)), last=index(age.hi);
+    int first=index(std::max(R(0),age.lo)), last=index(age.hi);
     Box result;
     for (int j=first; j<=last; ++j) {
         auto& s=sections[j];
@@ -397,7 +404,7 @@ Box Curve::sample(Box age, bool derivative) const {
         auto [start,slope]=driver.edges[0];
         R finish=driver.edges[1].time;
         Box ages=age-Box(start,finish);
-        ages.lo=std::max(0.L,ages.lo);
+        ages.lo=std::max(R(0),ages.lo);
         Box mean=slope*(Box(finish)-start)*ramp(ages,2);
         if (mean.lo>0 || mean.hi<0) return mean;
     }
@@ -405,7 +412,7 @@ Box Curve::sample(Box age, bool derivative) const {
     for (auto [start,slope] : driver.edges) {
         if (age.hi<=start) break;
         Box offset=age-start;
-        if (age.lo>=start) offset.lo=std::max(0.L,offset.lo);
+        if (age.lo>=start) offset.lo=std::max(R(0),offset.lo);
         value += slope*ramp(offset,derivative);
     }
     return value;
@@ -426,7 +433,11 @@ void Response::isolate(R a, R b, R gap, int& budget, int depth) {
     R mid=std::midpoint(a,b);
     Box center=sample(mid);
     Box spread=Box(slope.mag())*(Box(b)-a);
-    if (up(up(center.hi-center.lo)+spread.hi)<=gap) {
+    // Bisection controls the excursion, not the arithmetic uncertainty
+    // at a single time. Keep the whole upper enclosure of that sample.
+    // Search::bound still has to close the global gap against a legal
+    // rounded witness, even if the stationary point is exactly known.
+    if (spread.hi<=gap) {
         peaks.push_back({a,b,mid,up(center.hi+spread.hi)});
         return;
     }
