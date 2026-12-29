@@ -1,0 +1,29 @@
+* Opposite writes with simultaneous second wordline and bitline turn-on
+Vdd d 0 1.1
+Vwl wa 0 pwl(0 0 500p 0 505p 1.1 1500p 1.1 1505p 0
++ 2500p 0 2505p 1.1 2605p 1.1 2610p 0)
+Vbl bl 0 pwl(0 1.1 440p 1.1 470p 0 1750p 0 1800p 0
++ 2500p 0 2505p 1.1 2690p 1.1 2740p 1.1)
+Vbr blr 0 pwl(0 1.1 440p 1.1 470p 1.1 1750p 1.1 1800p 1.1
++ 2440p 1.1 2470p 0 2690p 0 2740p 1.1)
+Rbl bl b 100
+Rbr blr br 100
+Cbl b 0 2f
+Cbr br 0 2f
+Mpl q qb d d p w=2u l=45n nrd=1 nrs=1 ad=450f as=450f pd=10u ps=10u
+Mpr qb q d d p w=2u l=45n nrd=1 nrs=1 ad=450f as=450f pd=10u ps=10u
+Mnl q qb 0 0 n w=1u l=45n nrd=1 nrs=1 ad=450f as=450f pd=10u ps=10u
+Mnr qb q 0 0 n w=1u l=45n nrd=1 nrs=1 ad=450f as=450f pd=10u ps=10u
+Mal b w q 0 n w=0.25u l=45n nrd=1 nrs=1 ad=450f as=450f pd=10u ps=10u
+Mar br w qb 0 n w=0.25u l=45n nrd=1 nrs=1 ad=450f as=450f pd=10u ps=10u
+C1 q 0 5f
+C2 qb 0 5f
+.model n nmos (level=54 version=4.8.3 vth0=.35 u0=.05 rgatemod=3 rbodymod=0 rdsmod=0 rsh=25 rshg=7)
+.model p pmos (level=54 version=4.8.3 vth0=-.35 u0=.02 rgatemod=3 rbodymod=0 rdsmod=0 rsh=25 rshg=7)
+.tran to=3160p maxstep=5p maxsteps=80000
+.measure before v(q,qb) at=2350p
+.measure after v(q,qb) at=3150p
+.measure supply i(Vdd) integral
+Rwl wa w 1
+Cwl w 0 20f
+.measure during v(q,qb) at=2605p

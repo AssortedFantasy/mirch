@@ -466,6 +466,24 @@ def second_write(binary):
                 except AssertionError as error:
                     raise AssertionError(f"second_write.cir {' '.join(edits)}: {error}") from error
 
+    # The first wordline turns on after bitline setup. At 2.5 ns the
+    # second wordline and the low bitline rise together. On 7cf6229 all
+    # three methods stalled at the shared-bulk access device's drain.
+    # ngspice 47 Gear2, reltol=1e-4, maxstep 500 -> 125 -> 31.25 fs.
+    # Only the wider access devices manage to overwrite the stored bit.
+    deck = Path(__file__).with_name("coincident_write.cir").read_text()
+    for edits, during, after, charge in (
+            ((), -.847833, -1.09994, -445.167e-15),
+            (("Mal.w=1u", "Mar.w=1u"), 1.08752, 1.09992, -442.109e-15)):
+        for method in ("auto", "bdf", "trap", "sdirk2"):
+            row = execute(binary, deck, edits=(*edits, f"tran.method={method}"))
+            if method != "auto" and row["stats"]["method"] != method:
+                raise AssertionError(row["stats"])
+            check(row, "before", -1.09995, 1e-4, "V")
+            check(row, "during", during, 1e-4, "V")
+            check(row, "after", after, 1e-4, "V")
+            check(row, "supply", charge, abs(charge)*1e-3, "C")
+
 
 def compact_dispatch(binary):
     # The six-stage chain has a 6000-step budget. Tightening either
