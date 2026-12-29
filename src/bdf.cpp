@@ -97,15 +97,13 @@ struct Formula {
             if (k==2) local=1/(1+2*r[1]*r[2]);
         }
         alpha /= h;
-        if (!std::isfinite(alpha))
-            throw Error("E_TIME_RESOLUTION","Step too small for the charge derivative.");
         for (int i=1; i<int(past.size()); ++i) {
             pred[i] = 1;
             for (int j=0; j<int(past.size()); ++j) if (i!=j)
                 pred[i] *= r[j]/(r[j]-r[i]);
         }
         terms = k;
-        if (converter && k==5) {
+        if (converter && !trapezoid && k==5) {
             // Blend BDF5 with its next divided difference on the same
             // history. For smooth ringing, BDF5 damps the amplitude by
             // (w*h)^6/6 per uniform step. Cancel at most 7/8 of that
@@ -120,6 +118,8 @@ struct Formula {
             for (int j=1; j<=k; ++j) d[j] -= extra*pred[j];
             ++terms;
         }
+        if (!std::isfinite(alpha))
+            throw Error("E_TIME_RESOLUTION","Step too small for the charge derivative.");
     }
 
     // Lagrange weight of history point i for normalized time u in [0,1].
