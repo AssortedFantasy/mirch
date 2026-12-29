@@ -192,8 +192,7 @@ struct Problem {
                 break;
             case Kind::NPN:
             case Kind::PNP: {
-                const auto& m = *d.model.bipolar;
-                if (given && !arrival && (m.tf || m.tr || m.cje || m.cjc || m.cjs))
+                if (given && !arrival && d.model.bipolar->stores_charge())
                     throw Error("E_IC", d.origin + " " + d.name +
                                 " has internal charge without explicit initial data. Use a DC or prebias start.");
                 bipolars.push_back(&d);

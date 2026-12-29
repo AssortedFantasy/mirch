@@ -16,6 +16,8 @@ struct Bipolar {
     double cje = 0, vje = 0.75, mje = 0.33, tf = 0, xtf = 0, vtf = 0, itf = 0, tr = 0, cjc = 0, vjc = 0.75, mjc = 0.33, cjs = 0, vjs = 0.75, mjs = 0, fc = 0.5;
     double iss = 0, ns = 1, subs = 0, tnom = 27, xti = 3, xtb = 0, eg = 1.11;
     double vt = 0;
+
+    bool stores_charge() const { return tf || tr || cje || cjc || cjs; }
 };
 inline constexpr std::pair<std::string_view, double Bipolar::*> bipolar_fields[] = {
     {"is", &Bipolar::is}, {"bf", &Bipolar::bf}, {"nf", &Bipolar::nf},

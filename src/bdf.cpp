@@ -911,7 +911,9 @@ class BDF {
             // Once saved, origin remains valid until a step is accepted.
             // A floating nonlinear capacitor can move by volts while
             // its terminal difference changes below one common-mode
-            // ulp. Apply the same checked tangent integral as for MOS.
+            // ulp. At a biased bipolar junction even a modest ramp
+            // can put the change in transit charge below one ulp of Q.
+            // Apply the same checked tangent integral as for MOS.
             if ((compact || nonlinear_cap) && !average &&
                 (pass==3 || f.h<=std::cbrt(eps)*a.t)) {
                 if (!have_origin) {
@@ -1439,7 +1441,7 @@ public:
             }
 #endif
             compact |= d.model.level==54 || d.model.uses_osdi();
-            nonlinear_cap |= voltage_cap(d);
+            nonlinear_cap |= voltage_cap(d) || (d.model.bipolar && d.model.bipolar->stores_charge());
             if (mos_drain(d) && d.model.level==1 && !d.physics) channels.push_back(&d);
             nonlinear |= mos_drain(d) || d.kind==Kind::D || d.kind==Kind::NPN ||
                          d.kind==Kind::PNP || d.physics!=nullptr;

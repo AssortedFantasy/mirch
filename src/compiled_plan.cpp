@@ -737,10 +737,7 @@ struct CompiledPlan::Impl {
             case Kind::NPN:
             case Kind::PNP:
                 has_nl = true;
-                if (d.model.bipolar) {
-                    const auto& bm = *d.model.bipolar;
-                    if (bm.tf || bm.tr || bm.cje || bm.cjc || bm.cjs) has_nl_q = true;
-                }
+                if (d.model.bipolar && d.model.bipolar->stores_charge()) has_nl_q = true;
                 opaques.push_back({idx, &d, {}, {}});
                 break;
             default:

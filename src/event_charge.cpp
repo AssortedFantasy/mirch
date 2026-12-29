@@ -16,10 +16,7 @@ bool charged(const Device& d) {
     switch (d.kind) {
     case Kind::NMOS: case Kind::PMOS: return d.model.level != 1;
     case Kind::OSDI: return true;
-    case Kind::NPN: case Kind::PNP: {
-        const auto& m = *d.model.bipolar;
-        return m.tf || m.tr || m.cje || m.cjc || m.cjs;
-    }
+    case Kind::NPN: case Kind::PNP: return d.model.bipolar->stores_charge();
     case Kind::Physics:
         if (capacitor_device(d) || nonlinear_coil(d)) return false;
         if (junction_diode(d)) return junction_storage(d);

@@ -13,8 +13,7 @@ namespace mirch::sdirk {
 bool nonlinear_storage(const Device& d) {
     if (d.kind == Kind::NMOS || d.kind == Kind::PMOS) return d.model.level != 1;
     if (d.kind != Kind::NPN && d.kind != Kind::PNP) return false;
-    const auto& m = *d.model.bipolar;
-    return m.tf || m.tr || m.cje || m.cjc || m.cjs;
+    return d.model.bipolar->stores_charge();
 }
 
 Feedback::Feedback(const Circuit& circuit, bool linear_charge, bool sample_integrals)
