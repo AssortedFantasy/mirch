@@ -1,0 +1,29 @@
+* Write both polarities in one 6T transient, with bitline recharge between.
+* left=0 mirrors both accesses. width=100p disturbs the cell without flipping it.
+.param left=1 width=1000p
+Vdd d 0 1
+Vwl w 0 pwl(0 0 500p 0 505p 1 1500p 1 1505p 0
++ 2500p 0 2505p 1 {2505p+width} 1 {2510p+width} 0)
+Vbl bl 0 pwl(0 1 440p 1 470p {left} 1750p {left} 1800p 1
++ 2440p 1 2470p {1-left} {2590p+width} {1-left} {2640p+width} 1)
+Vbr blr 0 pwl(0 1 440p 1 470p {1-left} 1750p {1-left} 1800p 1
++ 2440p 1 2470p {left} {2590p+width} {left} {2640p+width} 1)
+Rbl bl b 300
+Rbr blr br 300
+Cbl b 0 35f
+Cbr br 0 35f
+Mpl q qb d d p w=2u l=180n nrd=1 nrs=1 ad=90f as=90f pd=2u ps=2u
+Mpr qb q d d p w=2u l=180n nrd=1 nrs=1 ad=90f as=90f pd=2u ps=2u
+Mnl q qb 0 0 n w=1u l=180n nrd=1 nrs=1 ad=90f as=90f pd=2u ps=2u
+Mnr qb q 0 0 n w=1u l=180n nrd=1 nrs=1 ad=90f as=90f pd=2u ps=2u
+Mal b w q 0 n w=600n l=180n nrd=1 nrs=1 ad=90f as=90f pd=2u ps=2u
+Mar br w qb 0 n w=600n l=180n nrd=1 nrs=1 ad=90f as=90f pd=2u ps=2u
+C1 q 0 1f
+C2 qb 0 1f
+.model n nmos (level=54 version=4.8.3 vth0=.35 u0=.05 rgatemod=3 rbodymod=1 rdsmod=1 rsh=25 rshg=7)
+.model p pmos (level=54 version=4.8.3 vth0=-.35 u0=.02 rgatemod=3 rbodymod=1 rdsmod=1 rsh=25 rshg=7)
+.tran to=5n maxstep=10p maxsteps=100000
+.measure before v(q,qb) at=2350p
+.measure during v(q,qb) at=2605p
+.measure after v(q,qb) at=4990p
+.measure supply i(Vdd) integral

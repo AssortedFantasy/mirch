@@ -442,6 +442,31 @@ C2 qb 0 1f
                 raise AssertionError((method, sign, rate, results))
 
 
+def second_write(binary):
+    # Both widths disturb the stored bit by the end of the first 100 ps.
+    # Only the long pulse reverses it. Skipping a short access would pass
+    # the final voltage check but miss the disturbance and supply charge.
+    # ngspice 47 Gear, reltol=1e-7 abstol=1e-14 vntol=1e-9, maxstep
+    # 0.5 -> 0.25 -> 0.125 ps. Last two agree within 2 uV and 0.3 aC.
+    deck = Path(__file__).with_name("second_write.cir").read_text()
+    for left in (0, 1):
+        sign = 2*left-1
+        for width, final, charge in (("100p", sign, -23.4799e-15),
+                                     ("1000p", -sign, -55.2775e-15)):
+            for method in ("auto", "bdf", "trap", "sdirk2"):
+                edits = (f"left={left}", f"width={width}", f"tran.method={method}")
+                try:
+                    row = execute(binary, deck, edits=edits)
+                    if method != "auto" and row["stats"]["method"] != method:
+                        raise AssertionError(row["stats"])
+                    check(row, "before", sign, 1e-3, "V")
+                    check(row, "during", sign*.706400, 1e-4, "V")
+                    check(row, "after", final, 1e-3, "V")
+                    check(row, "supply", charge, abs(charge)*1e-3, "C")
+                except AssertionError as error:
+                    raise AssertionError(f"second_write.cir {' '.join(edits)}: {error}") from error
+
+
 def compact_dispatch(binary):
     # The six-stage chain has a 6000-step budget. Tightening either
     # control used to select SDIRK2. Tight atol then exhausted the budget.
@@ -612,7 +637,7 @@ Rsh g 0 5meg
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--compact", action="store_true", help="also check signed BSIM4 gate charge")
+    parser.add_argument("--compact", action="store_true", help="also check BSIM4 circuits and charge")
     args = parser.parse_args()
     sensed_rail(args.binary)
     crossover(args.binary)
@@ -632,3 +657,4 @@ if __name__ == "__main__":
         compact_dispatch(args.binary)
         compact_feedback(args.binary)
         compact_hold(args.binary)
+        second_write(args.binary)
