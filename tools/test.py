@@ -342,6 +342,7 @@ INPUTS = expand({
     "tools/study.py": "study comparison",
     "tools/step.py tests/step/divider.cir": "step",
     "tools/decision.py tools/decision_cli.py": "decision",
+    "tools/vcd.py tools/trace_input.py": "vcd",
     "tools/pdk.py tools/pdk_cells.py tools/pdk_local.py bench/asap7/cdl.py": "pdk skyfamily",
     "tools/fuzz/campaign.py tools/fuzz/gen.py tools/fuzz/oracles.py tools/fuzz/runner.py": "tool/fuzz",
     "bench/refpaths.py": "bench/refpaths bench/rc",
