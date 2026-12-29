@@ -1650,6 +1650,11 @@ struct Binding : CardBinding {
             in.text = {};
             d.kind = Kind::Physics;
             d.physics = std::move(law.data);
+            if (d.physics->constitutive && (law.ic || overrides.contains(key + ".ic"))) {
+                if (!c.opt.given) fail("ic requires .tran init=given", "E_IC");
+                if (tag == 'c' && !deck.initial_conditions.empty()) explicit_ic.insert(device_index);
+                d.ic = replace(key + ".ic", law.ic.value_or(0.));
+            }
             for (const auto& [port,name] : law.currents)
                 controls.push_back({device_index,string(line.scope) + name,port});
             for (size_t i = 0; i < law.pins.size(); ++i) {

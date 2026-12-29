@@ -10,6 +10,7 @@
 #include "mos_steps.hpp"
 #include "node_groups.hpp"
 #include "voltage_reference.hpp"
+#include "compiled_plan.hpp"
 #include "passive.hpp"
 #include "error.hpp"
 #include "storage.hpp"
@@ -25,15 +26,16 @@ namespace {
 // unknowns together before bias and stepping. Only the reference sources
 // change in the equations. No branch, sensor or storage is eliminated.
 bool center_voltages(const Circuit& input, std::unique_ptr<Circuit>& work) {
-    if (input.opt.given || input.prebias || !input.nodeset.empty()) return false;
-    bool drive = false, mos = false;
+    if (input.prebias || !input.nodeset.empty()) return false;
+    bool drive = false, sensitive = false;
     for (const auto& d : input.devices) {
         drive |= d.kind == Kind::V && d.source.wave == Wave::DC &&
                  (d.pin[0] < 0 || d.pin[1] < 0);
-        mos |= mos_drain(d) && std::ranges::min(d.pin) >= 0;
-        if (drive && mos) break;
+        sensitive |= (!input.opt.given && mos_drain(d) && std::ranges::min(d.pin) >= 0) ||
+                     voltage_cap(d) || nonlinear_coil(d);
+        if (drive && sensitive) break;
     }
-    if (!drive || !mos) return false;
+    if (!drive || !sensitive) return false;
     vector<bool> isolated;
     auto offsets = voltage_references(input,&isolated);
     if (offsets.empty() && isolated.empty()) return false;
@@ -54,8 +56,14 @@ bool center_voltages(const Circuit& input, std::unique_ptr<Circuit>& work) {
         // An isolated return is local ground. Retain its defining zero
         // source and unknowns so the sensor reads zero independently of
         // roundoff in currents that cancel across the whole subcircuit.
-        if (!isolated.empty()) for (int& pin : d.pin)
-            if (pin >= 0 && isolated[pin]) pin = -1;
+        if (!isolated.empty()) {
+            for (int& pin : d.pin)
+                if (pin >= 0 && isolated[pin]) pin = -1;
+            if (d.physics) {
+                d.physics = std::make_shared<PhysicsDeviceData>(*d.physics);
+                resolve_physics_pins(d,d.physics->resolved_pins);
+            }
+        }
     }
     return true;
 }

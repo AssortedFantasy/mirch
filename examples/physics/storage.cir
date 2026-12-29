@@ -1,0 +1,16 @@
+* Equal shape charge-voltage and flux-current laws, driven in reverse after 1 us.
+.param c0=1n l0=2u
+Vdrive p 0 pwl(0 0 1u 1 2u -1)
+Cstore p 0 Q={c0*(x + x^3)}
+Idrive 0 a pwl(0 0 1u .1 2u -.1)
+Lstore a 0 Flux={l0*(x + 100*x^3)}
+.tran to=2u maxstep=1n
+.measure amps i(Cstore) at=.5u
+.measure volts v(a) at=.5u
+.measure charge i(Cstore) integral to=1u
+.measure electric p(Cstore) integral to=1u
+.measure flux v(a) integral to=1u
+.measure magnetic p(Lstore) integral to=1u
+.measure discharge i(Cstore) integral from=1u to=2u
+.measure net p(Lstore) integral from=1u
+.end

@@ -953,7 +953,7 @@ public:
                 time_varying_charge = nonlinear = true;
             }
             if (d.physics && !d.physics->current_inputs.empty()) controlled = true;
-            if (saturating_coil(d)) coils.push_back(&d);
+            if (nonlinear_coil(d)) coils.push_back(&d);
             if (driven_storage(d)) {
                 time_varying_charge = nonlinear = true;
                 linear_charge = false;

@@ -1,5 +1,6 @@
 #include "behavior.hpp"
 #include "behavior_events.hpp"
+#include "constitutive.hpp"
 
 #include <algorithm>
 #include <numbers>
@@ -9,6 +10,14 @@ namespace mirch::input {
 
 bool behavioral(char tag, Cursor in) {
     if (tag == 'b') return true;
+    if (tag == 'c' || tag == 'l') {
+        in.name();
+        in.name();
+        if (in.empty()) return false;
+        auto first = in.text.front();
+        if (tag == 'c' ? first != 'q' && first != 'Q' : first != 'f' && first != 'F') return false;
+        return lower(in.word()) == (tag == 'c' ? "q" : "flux") && in.eat('=');
+    }
     if (tag != 'e' && tag != 'g') return false;
     in.name();
     in.name();
@@ -46,6 +55,7 @@ struct Expression {
     bool dynamic_condition = false, unlatched_condition = false;
     vector<ExprId> comparisons;
     bool syntax_only = false;
+    char storage = 0;
     bool pi_declared = false;
 
     Expression(Cursor& in, const std::function<string(View)>& node,
@@ -246,6 +256,9 @@ struct Expression {
     }
 
     Expr call(const string& name, int depth) {
+        if (storage && (name == "v" || name == "i" || name == "idt" || name == "ddt" ||
+                        name == "absdelay" || name == "laplace"))
+            fail("Q and Flux use x for the branch voltage or current", "E_STORAGE");
         if (name == "v") return control();
         if (name == "i") return current();
         Expr a = expression(depth);
@@ -361,6 +374,10 @@ struct Expression {
                 in.require(')');
                 return x;
             }
+            if (storage && name == "x")
+                return storage == 'c' ? graph.var(0) - graph.var(1) : graph.var(2);
+            if (storage && name == "time")
+                fail("Q and Flux require a time-invariant law of x", "E_STORAGE");
             if (name == "time") {
                 if (clock_origin < 0) {
                     clock_origin = int(values.size());
@@ -544,6 +561,38 @@ struct Expression {
         return map[result];
     }
 
+    Behavior constitutive(char tag, BehaviorMap* bindings) {
+        storage = tag;
+        law.id = tag == 'c' ? "Q=" : "Flux=";
+        in.require('=');
+        remaining = in.text;
+        auto result = expression(0);
+        law.id += remaining.substr(0,remaining.size()-in.text.size());
+        if (dynamic_condition || !boundaries.empty())
+            fail("Q and Flux require a smooth function of x without switching conditions", "E_STORAGE");
+        if (graph.node(result.id()).stage < Stage::Bias)
+            fail("Q and Flux require dependence on x", "E_STORAGE");
+        std::optional<double> ic;
+        if (!in.empty()) {
+            if (lower(in.word()) != "ic") fail("expected ic= after Q or Flux", "E_STORAGE");
+            in.require('=');
+            ic = value(in.field_value());
+        }
+        in.finish();
+        if (syntax_only) return {};
+        auto [it, fresh] = bindings->laws.try_emplace(law.id);
+        if (fresh) {
+            bind_constitutive_law(law,std::move(graph),result.id(),tag == 'l');
+            it->second = std::make_shared<const PhysicsModel>(std::move(law));
+        }
+        auto data = std::make_shared<PhysicsDeviceData>();
+        data->constitutive = it->second;
+        data->model = data->constitutive.get();
+        data->params = std::move(values);
+        data->reads_temperature = reads_temperature;
+        return {std::move(pins),{},std::move(data),ic};
+    }
+
     Behavior read(char tag, BehaviorMap* bindings) {
         syntax_only = !bindings;
         pins.push_back(node(in.name()));
@@ -556,6 +605,7 @@ struct Expression {
         law.ports = {{"p"},{"n"}};
         law.finalize();
         values.push_back(0.); // __temp_k
+        if (tag == 'c' || tag == 'l') return constitutive(tag,bindings);
         remaining = in.text;
         Expr result;
         if (key == "table") {

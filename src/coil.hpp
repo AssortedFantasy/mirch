@@ -31,6 +31,7 @@ inline double tanh_delta(double a, double b, double step) {
 }
 
 inline double coil_delta(const Device& d, double i, double next, double di) {
+    if (flux_coil(d)) return -constitutive_change(d,i,next,di);
     const auto& p = d.physics->params;
     double change = tanh_delta(i/p[1],next/p[1],di/p[1]);
     return -p[3]*di - ((p[0]-p[3])*p[1])*change;

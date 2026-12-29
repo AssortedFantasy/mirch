@@ -21,7 +21,7 @@ bool charged(const Device& d) {
         return m.tf || m.tr || m.cje || m.cjc || m.cjs;
     }
     case Kind::Physics:
-        if (capacitor_device(d) || saturating_coil(d)) return false;
+        if (capacitor_device(d) || nonlinear_coil(d)) return false;
         if (junction_diode(d)) return junction_storage(d);
         return d.physics && physics_model_props(*d.physics->model).has_charge;
     default: return false;

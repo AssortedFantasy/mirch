@@ -172,7 +172,7 @@ struct Observations {
             // Control inputs of G and F draw no current.
             bool pair=d.kind==Kind::R || d.kind==Kind::I || d.kind==Kind::G ||
                       d.kind==Kind::F || d.kind==Kind::L || d.kind==Kind::D ||
-                      junction_diode(d) || saturating_coil(d);
+                      junction_diode(d) || nonlinear_coil(d);
             if (pair) connect(-1);
             auto mark = [&](int pin) {
                 if (pin<0 || pin>=c.nodes) return;
@@ -1332,9 +1332,9 @@ public:
         stats.bdf_order_limit=trap ? 2 : 5;
         for (int i=0; i<c.nodes; ++i) dynamic.push_back(i);
         for (const Device& d : c.devices) {
-            if (d.kind==Kind::L || saturating_coil(d)) {
+            if (d.kind==Kind::L || nonlinear_coil(d)) {
                 if (!trap) windings.push_back({&d});
-                if (saturating_coil(d)) coils.push_back(&d);
+                if (nonlinear_coil(d)) coils.push_back(&d);
                 dynamic.push_back(d.branch);
             }
             if (d.kind==Kind::V || d.kind==Kind::E || d.kind==Kind::H ||

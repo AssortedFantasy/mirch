@@ -2,6 +2,7 @@
 
 #include "deck_source.hpp"
 #include "physics_models.hpp"
+#include <optional>
 
 namespace mirch::input {
 
@@ -11,6 +12,7 @@ struct Behavior {
     vector<string> pins;
     vector<std::pair<int,string>> currents;
     std::shared_ptr<PhysicsDeviceData> data;
+    std::optional<double> ic{};
 };
 struct BehaviorMap {
     std::unordered_map<size_t, Behavior> scoped;

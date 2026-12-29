@@ -126,6 +126,15 @@ struct Direction {
                 if (inserted) it->second.fill(x);
                 it->second[k] = y;
             };
+            // Q and Flux parameters are bound in lexical scope. Follow
+            // the changed law coefficients even if all linear fields are
+            // unchanged. The full stencil includes the device response.
+            if (a.physics && a.physics->constitutive) {
+                if (!b.physics || !b.physics->constitutive || a.physics->model->id != b.physics->model->id)
+                    changed("constitutive law at "+a.name);
+                for (size_t j=0; j<a.physics->params.size(); ++j)
+                    record(a.physics->model->params[j].name,a.physics->params[j],b.physics->params.at(j));
+            }
             record("value",a.value,b.value);
             record("ac",a.source.ac,b.source.ac);
             record("ic",a.ic,b.ic);

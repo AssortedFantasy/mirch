@@ -34,13 +34,13 @@ Vec project_event(const Circuit& c, const Vec& left, double t, Stats& stats) {
             d.source = {};
         } else if (capacitor_device(d)) {
             d.ic = get(left,d.pin[0]) - get(left,d.pin[1]);
-        } else if (d.kind == Kind::L || saturating_coil(d)) {
+        } else if (d.kind == Kind::L || nonlinear_coil(d)) {
             d.ic = left[d.branch];
-            if (saturating_coil(d)) {
+            if (nonlinear_coil(d)) {
                 // The strictly increasing flux law makes i an equivalent
                 // constraint. The initial solve replaces the whole KVL row.
                 d.kind = Kind::L;
-                d.value = old.physics->params[0];
+                d.value = flux_coil(old) ? constitutive_slope(old,d.ic) : old.physics->params[0];
                 d.physics.reset();
             }
         } else if ((d.kind == Kind::NMOS || d.kind == Kind::PMOS) && d.model.level == 1) {

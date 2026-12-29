@@ -86,6 +86,61 @@ def voltage_cap():
     run('-', stdin=ac.replace('vc2=.5', 'vc2=-.5'), error='E_RANGE')
 
 
+def constitutive():
+    # Distinguish Q/V, dQ/dV and integral V dQ. Drive the dual winding
+    # by a current ramp so its voltage is the incremental slope times dI/dt.
+    for method in ('sdirk2', 'bdf', 'trap'):
+        result = run('storage.cir', 'tran.method='+method)['results']
+        expected = dict(amps=.00175, volts=.35, charge=2e-9, electric=1.25e-9,
+                        flux=4e-7, magnetic=25e-9, discharge=-4e-9, net=0)
+        for key, want in expected.items():
+            actual = result[key]['value']
+            assert math.isclose(actual, want, rel_tol=1e-6, abs_tol=1e-20), (method,key,actual)
+    # The local parameter must bind per instance, including after reuse.
+    ac = """.param scale=1n
+.subckt dielectric p coefficient=2n
+C1 p 0 q={coefficient * (x + x*x*x)}
+.ends
+X1 p dielectric coefficient={scale}
+X2 p dielectric
+Vdrive p 0 1 ac 1
+Idrive 0 a .1 ac 1
+L1 a 0 FLUX={2u*(x+100*x**3)}
+.ac freq=1Meg
+.measure iq i(Vdrive) imag
+.measure vphi v(a) imag
+"""
+    with TemporaryDirectory() as tmp:
+        p = Path(tmp)/'test.cir'
+        p.write_text(ac)
+        rows = run('--batch', '--reuse', stdin=f"a {p}\nb - scale=3n\nc -\n")
+        for row, cp in zip(rows,[1e-9,3e-9,1e-9],strict=True):
+            close(row['results']['iq']['value'], -2*math.pi*1e6*4*(cp+2e-9))
+            close(row['results']['vphi']['value'], 2*math.pi*1e6*8e-6)
+        result = run('sensitivity',p,'--wrt','scale','--json')['results']
+        close(result['iq']['derivatives']['scale'], -2*math.pi*1e6*4)
+    # Supply offset cancels from the .ic voltages and the displacement.
+    high = """Vref lo 0 400
+Icharge lo p pwl(0 0 .1u 1m)
+Cstore p lo Q={1n*(x+0.1*tanh(x))} ic=.2
+Rload a lo 1
+Lstore a lo Flux={1u*x} ic=1
+.tran to=1u maxstep=5n init=given rtol=1e-6 atol=1e-8
+.measure final v(p,lo) at=1u
+.measure flux i(Lstore) at=1u
+.measure received i(Cstore) integral
+"""
+    for method in ('sdirk2', 'bdf', 'trap'):
+        row = run('-', 'tran.method='+method, stdin=high)['results']
+        x = row['final']['value']
+        assert abs(x-.2 + .1*(math.tanh(x)-math.tanh(.2)) - .95) < 3e-6, row
+        assert abs(row['flux']['value']-math.exp(-1)) < 3e-6, row
+        assert abs(row['received']['value']-9.5e-10) < 3e-15, row
+    for bad in ['-x', 'x+time', 'x+v(a)', '1n', 'if(x>0,x,2*x)']:
+        run('-',stdin=f"V1 p 0 1\nC1 p 0 Q={{{bad}}}\n.op\n.measure out v(p)\n",error='E_STORAGE')
+    run('-',stdin=high.replace('init=given','init=op'),error='E_IC')
+
+
 def clipped_charge():
     # A ramp into fixed and voltage-dependent capacitors. The integrated
     # source current is the negative change in charge, also inside a step.
@@ -166,6 +221,7 @@ experiment one {
 
 storage()
 voltage_cap()
+constitutive()
 clipped_charge()
 thermal()
 channel()

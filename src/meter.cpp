@@ -16,6 +16,14 @@
 namespace mirch {
 namespace {
 
+// With a memoryless monotone Q(v) or Φ(i), net charge and work are
+// endpoint observables. The pure flux winding has no winding loss.
+bool storage_area(const Circuit& c, const Query& q) {
+    if (!q.area() || q.device_current < 0) return false;
+    const auto& d = c.devices[q.device_current];
+    return capacitor_device(d) || (q.power && flux_coil(d));
+}
+
 double device_current(const Circuit& c, const Device& d, const Vec& x, double t,
                       const DCNodes* wide, const CapacitorCurrents* capacitors) {
     auto drop = [&](int p, int n) {
@@ -340,15 +348,11 @@ Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
             if (added) strobes.emplace_back();
             strobes[pos->second].queries.push_back(j);
         } else continuous.push_back(j);
+        if (c.opt.analysis == Analysis::Tran && storage_area(c,q)) charge.emplace_back();
         if (c.opt.analysis == Analysis::Tran && q.device_current >= 0 &&
-            capacitor_device(c.devices[q.device_current])) {
-            // Stored charge alone needs only the two endpoint voltages.
-            if (q.area()) charge.emplace_back();
-            if (!capacitors && !q.area())
-                capacitors = std::make_unique<CapacitorCurrents>(c,stats);
-        }
-        if (q.power && c.opt.analysis == Analysis::Tran &&
-            !(q.area() && capacitor_device(c.devices[q.device_current]))) {
+            capacitor_device(c.devices[q.device_current]) && !q.area() && !capacitors)
+            capacitors = std::make_unique<CapacitorCurrents>(c,stats);
+        if (q.power && c.opt.analysis == Analysis::Tran && !storage_area(c,q)) {
             auto& curve = powers.emplace_back();
             curve.ohmic = c.devices[q.device_current].kind == Kind::R;
             if (c.devices[q.device_current].kind == Kind::D) {
@@ -408,14 +412,12 @@ void Meter::unresolved(double end, const Vec& exempted, const Vec& mean) {
     size_t settling = 0;
     for (size_t j = 0; j < results.size(); ++j) {
         const auto& q = circuit.queries[j];
-        // Fixed C charge depends only on the two window voltages. Only
-        // a clipped endpoint with an unresolved drop can affect the result.
-        if (q.area() && q.device_current >= 0 &&
-            capacitor_device(circuit.devices[q.device_current])) {
-            const auto& pin = circuit.devices[q.device_current].pin;
+        // Only a clipped endpoint with unresolved state affects storage.
+        if (storage_area(circuit,q)) {
+            const auto& d = circuit.devices[q.device_current];
             auto inside = [&](double t) { return time < t && t < end; };
             if (q.from < q.to && (inside(q.from) || inside(q.to)) &&
-                get(exempted,pin[0]) != get(exempted,pin[1]))
+                (flux_coil(d) ? exempted[d.branch] != 0 : get(exempted,d.pin[0]) != get(exempted,d.pin[1])))
                 results[j].status = "unresolved_jump";
             continue;
         }
@@ -504,27 +506,32 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         const auto& q = circuit.queries[j];
         auto& r = results[j];
         const double a = std::max(begin, q.from), b = std::min(t, q.to);
-        if (q.area() && q.device_current >= 0 &&
-            capacitor_device(circuit.devices[q.device_current])) {
-            // Charge is an endpoint observable. Keep the voltage difference
-            // until the final subtraction, even over many complete cycles.
-            if (capacitors) last[j] = read_probe(circuit,q,x,t,nullptr,capacitors.get());
-            auto& window = charge[stored++];
+        if (storage_area(circuit,q)) {
             const auto& d = circuit.devices[q.device_current];
-            long double volts = static_cast<long double>(get(x,d.pin[0])) - get(x,d.pin[1]);
-            auto voltage = [&](double s) {
-                if (s == t) return volts;
-                return std::lerp(window.previous,volts,(s-begin)/(t-begin));
+            if (capacitors || flux_coil(d)) last[j] = read_probe(circuit,q,x,t,nullptr,capacitors.get());
+            auto& window = charge[stored++];
+            long double state = flux_coil(d) ? x[d.branch] :
+                                static_cast<long double>(get(x,d.pin[0])) - get(x,d.pin[1]);
+            auto at = [&](double s) {
+                if (s == t) return state;
+                return std::lerp(window.previous,state,(s-begin)/(t-begin));
             };
             if (b > a) {
                 ++r.sampling[0].segments;
-                if (a == q.from) window.start = voltage(a);
+                if (a == q.from) window.start = at(a);
                 if (b == q.to) {
-                    const long double u = window.start, v = voltage(b);
+                    const long double u = window.start, v = at(b);
                     // Fixed capacitors can straddle two shifted domains.
                     // Charge uses the local change, work uses physical voltage.
                     long double mean = d.value*(q.power ?
                         (u+v)/2 + circuit.power_offset(q.device_current) : 1);
+                    if (d.physics && d.physics->constitutive) {
+                        long double area = q.power ? constitutive_work(d,u,v)
+                                                   : constitutive_change(d,u,v,v-u);
+                        r.value = area/q.current_copies/(q.metric == Metric::Avg ? q.to-q.from : 1);
+                        window.previous = state;
+                        continue;
+                    }
                     if (voltage_cap(d)) {
                         // Factor the charge difference by v-u to retain small
                         // changes at high bias. C is differential capacitance.
@@ -537,7 +544,7 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
                     r.value = mean*(v-u)/q.current_copies/(q.metric == Metric::Avg ? q.to-q.from : 1);
                 }
             }
-            window.previous = volts;
+            window.previous = state;
             continue;
         }
         double y;

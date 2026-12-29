@@ -3,6 +3,7 @@
 #include "circuit.hpp"
 #include "node_groups.hpp"
 #include "stamp.hpp"
+#include "storage.hpp"
 
 namespace mirch {
 
@@ -26,7 +27,14 @@ inline Vec voltage_references(const Circuit& c, vector<bool>* isolated = nullptr
         case Kind::C:
             // A constant C stores a constant extra charge C*(Vp0-Vn0)
             // across references. For changing C that term drives current.
-            if (trajectory && d.source.wave != Wave::DC) domains.join(i+1,j+1);
+            // Given initial voltages are physical terminal differences.
+            if (trajectory && (c.opt.given || d.source.wave != Wave::DC)) domains.join(i+1,j+1);
+            break;
+        case Kind::Physics:
+            // Even a constant offset changes a nonlinear differential
+            // capacitance. Keep both terminals in the same coordinates.
+            if (!trajectory || !(voltage_cap(d) || nonlinear_coil(d))) return {};
+            domains.join(i+1,j+1);
             break;
         case Kind::NMOS: case Kind::PMOS:
             if (d.physics || (d.model.level != 1 && d.model.level != 54 &&

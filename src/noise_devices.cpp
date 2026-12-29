@@ -111,6 +111,10 @@ vector<CurrentNoise> device_noise(const Device& d, const Vec& bias, const DCNode
         return compact_noise(d,bias,wide,first_hz);
     }
 #endif
+    if (flux_coil(d)) {
+        law = "lossless_flux_coil";
+        return {};
+    }
     if (voltage_cap(d)) {
         // Q(V) changes the small-signal admittance through dQ/dV at bias.
         // This model has no dissipative path and no independent fluctuations.

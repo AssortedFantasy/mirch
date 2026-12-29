@@ -114,7 +114,7 @@ struct Design {
                         has_tv_charge = true;
                     }
                     ir_fields(*d.physics);
-                    if (saturating_coil(d)) coils.push_back(d.branch);
+                    if (nonlinear_coil(d)) coils.push_back(d.branch);
                     continue;
                 }
                 throw Error("E_SENSITIVITY",d.name+" needs a prepared physics model.");

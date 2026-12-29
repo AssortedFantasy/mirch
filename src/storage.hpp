@@ -16,11 +16,24 @@ namespace mirch {
 inline bool ramp_cap(const Device& d) {
     return d.kind == Kind::Physics && d.physics && d.physics->model == &moving_cap_model();
 }
+// Evaluate the same user law as the DAE stamp for projection and
+// terminal metering. Its argument is the branch voltage (Q) or current
+// (Flux). All slopes use the symbolic derivative of the parsed law.
+double constitutive_slope(const Device&, double x);
+double constitutive_change(const Device&, double a, double b, double dx);
+long double constitutive_work(const Device&, double a, double b);
+
+inline bool flux_coil(const Device& d) {
+    return d.kind == Kind::Physics && d.physics && d.physics->constitutive &&
+           d.physics->model->num_branches() != 0;
+}
 inline bool voltage_cap(const Device& d) {
-    return d.kind == Kind::Physics && d.physics && d.physics->model == &voltage_cap_model();
+    return d.kind == Kind::Physics && d.physics && (d.physics->model == &voltage_cap_model() ||
+           (d.physics->constitutive && !flux_coil(d)));
 }
 // For slope constraints, evaluate dQ/dV at the actual terminal bias.
 inline double differential_cap(const Device& d, double v) {
+    if (d.physics->constitutive) return constitutive_slope(d,v);
     const auto& p = d.physics->params;
     double c = p[0] * (1 + v*(p[1] + v*p[2]));
     if (!(c > 0) || !std::isfinite(c))
@@ -29,6 +42,9 @@ inline double differential_cap(const Device& d, double v) {
 }
 inline bool saturating_coil(const Device& d) {
     return d.kind == Kind::Physics && d.physics && d.physics->model == &sat_inductor_model();
+}
+inline bool nonlinear_coil(const Device& d) {
+    return saturating_coil(d) || flux_coil(d);
 }
 inline bool capacitor_device(const Device& d) {
     return d.kind == Kind::C || ramp_cap(d) || voltage_cap(d);

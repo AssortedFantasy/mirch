@@ -142,6 +142,36 @@ deck without independent AC drive. It returns the full scattering matrix
 at each frequency. [Connect Touchstone networks](ports.md#connect-a-measured-channel)
 with `--network` and write Touchstone 2.0 with `--touchstone`.
 
+## Nonlinear charge and flux
+
+Use a stored quantity when a datasheet gives differential capacitance
+or inductance as a function of bias. For example, integrating
+`C(v) = 1 nF × (1 + 3v²)` in SI units gives the first law below.
+
+```spice
+Cstore p n Q={1n*(x + x^3)}
+Lstore a b Flux={2u*(x + 100*x^3)}
+```
+
+For Q in coulombs, `x` is V(p,n) and positive current from p to n is
+dQ/dt. For flux linkage in weber-turns, `x` is I(Lstore) from a to b
+and V(a,b) is dΦ/dt. In DC the capacitor is open and the winding is a
+short. AC uses dQ/dV and dΦ/dI at bias. In `.tran init=given`, append
+`ic=` for initial volts or amperes, respectively. The default is zero.
+
+Write a smooth function of `x`, parameters and fixed temperature. The
+solver checks finite storage and positive differential slope at sampled
+biases. This cannot prove monotonicity between samples. Keep the law
+defined over the Newton search range. Direct time and circuit controls,
+switching predicates, coupled K windings and hysteresis are unsupported.
+Use an explicit series resistor for winding loss.
+
+Run [the ramp and reversal](../examples/physics/storage.cir). At 0.5 µs
+the derivatives give 1.75 mA and 350 mV. Through 1 µs the charge reaches
+2 nC. Work is ∫V dQ or ∫I dΦ. The meter integrates those functions of
+state over the window endpoints, giving 1.25 nJ and 25 nJ respectively.
+Between 1 and 2 µs the winding reverses polarity, with zero net work.
+
 ## Passive temperature coefficients
 
 ```text

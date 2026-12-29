@@ -185,6 +185,9 @@ const CompiledKernel& cached_unspecialized_kernel(const PhysicsModel& model) {
 }
 
 [[noreturn]] void device_invalid(const Device& d) {
+    if (d.physics && d.physics->constitutive)
+        throw Error("E_STORAGE", d.origin + " " + d.name +
+                    " requires finite Q or Flux with positive finite differential storage.");
     if (d.physics && d.physics->behavior)
         throw Error("E_DEVICE", d.origin + " " + d.name +
                     " produced a nonfinite behavioral value or slope. Check the active branch"

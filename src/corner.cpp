@@ -111,6 +111,7 @@ bool voltage_graph(const Circuit& c, Islands& graph, bool& loop, bool junctions 
 // Use sech² for the saturating term to retain the slope at high bias.
 double incremental(const Device& d, const Vec& x, double t) {
     if (voltage_cap(d)) return differential_cap(d, get(x,d.pin[0])-get(x,d.pin[1]));
+    if (flux_coil(d)) return constitutive_slope(d,x[d.branch]);
     if (!saturating_coil(d)) return storage(d,t);
     const auto& a = d.physics->params;
     double sech = 1/std::cosh(x[d.branch]/a[1]);
@@ -205,7 +206,7 @@ SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping, bool stage_ad
             // straight back into an algebraic drive.
             if (d.control >= 0 || d.kind == Kind::OSDI || d.kind == Kind::T ||
                 sdirk::nonlinear_storage(d)) return false;
-            if (!d.physics || capacitor_device(d) || saturating_coil(d)) return true;
+            if (!d.physics || capacitor_device(d) || nonlinear_coil(d)) return true;
             return d.physics->current_inputs.empty() &&
                    !physics_model_props(*d.physics->model).has_charge;
         })) {
@@ -294,7 +295,7 @@ void SlopeCorners::CurrentBalance::prepare(const Circuit& c, const vector<int>& 
                                            const vector<Drive>& drives) {
     for (int i=0; i<c.nodes; ++i)
         if (root[i+1] >= 0) members.emplace_back(root[i+1],i);
-    for (const auto& d : c.devices) if (d.kind == Kind::L || saturating_coil(d)) {
+    for (const auto& d : c.devices) if (d.kind == Kind::L || nonlinear_coil(d)) {
         int a = root[d.pin[0]+1], b = root[d.pin[1]+1];
         if (a == b) continue;
         if (a >= 0) coils.push_back({a,d.branch,1});
@@ -422,7 +423,7 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
                 dependent = true;
                 break;
             }
-            if (saturating_coil(d)) { ind = i = true; break; }
+            if (nonlinear_coil(d)) { ind = i = true; break; }
             if (junction_diode(d)) {
                 // With series resistance Vj is a free state. With TT alone
                 // the differential storage can vanish in reverse bias.
@@ -453,7 +454,7 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
     // if voltage_jumps can prove every device stays within one island.
     if (compact && (v || !ind || !i || mapping || stage_adjoint ||
         std::any_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
-            return moving_storage(d) || saturating_coil(d) ||
+            return moving_storage(d) || nonlinear_coil(d) ||
                    (d.kind == Kind::I && d.source.wave != Wave::DC &&
                     d.source.wave != Wave::PWL && d.source.wave != Wave::Pulse);
         }))) return;
@@ -642,9 +643,9 @@ bool SlopeCorners::voltage_jumps(const Circuit& c) {
     for (auto& d : c.devices) {
         int a = node[d.pin[0]+1], b = node[d.pin[1]+1];
         if (a == b) continue;
-        if (d.kind == Kind::L || saturating_coil(d)) {
+        if (d.kind == Kind::L || nonlinear_coil(d)) {
             if (!slope.empty() && slope[d.branch] >= 0) continue;
-            if (driven_storage(d) || saturating_coil(d)) net.moving.push_back({&d,a,b});
+            if (driven_storage(d) || nonlinear_coil(d)) net.moving.push_back({&d,a,b});
             else {
                 stamp_pair(net.matrix,a,b,1/d.value);
                 net.coils.push_back({&d,a,b});
@@ -670,7 +671,7 @@ bool SlopeCorners::Boundary::update(const Circuit& circuit, double t, bool given
         if (input.minus >= 0) rhs[input.minus] -= change;
     }
     for (auto& [d,a,b,next,rate] : moving) {
-        if (saturating_coil(*d) || voltage_cap(*d)) continue;
+        if (nonlinear_coil(*d) || voltage_cap(*d)) continue;
         // Smooth motion contributes a jump only from the DC state to t=0+.
         if (driven_storage(*d)) {
             if (next != t) continue;
@@ -836,10 +837,10 @@ void check_open_motion(const Circuit& c) {
             d.kind == Kind::G || d.kind == Kind::D) continue;
         for (int i : d.pin) if (i >= 0) ++constraints[i];
     }
-    for (const auto& d : c.devices) if (moving_storage(d) || saturating_coil(d)) {
+    for (const auto& d : c.devices) if (moving_storage(d) || nonlinear_coil(d)) {
         int a = d.pin[0], b = d.pin[1];
         if (a == b) continue;
-        if (d.kind == Kind::L || saturating_coil(d)) {
+        if (d.kind == Kind::L || nonlinear_coil(d)) {
             if (shunts.root(a+1) == shunts.root(b+1)) continue;
         } else if ((a >= 0 && constraints[a] == 1) || (b >= 0 && constraints[b] == 1)) continue;
         throw Error("E_STORAGE", d.name +

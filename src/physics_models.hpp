@@ -38,6 +38,9 @@ struct PhysicsDeviceData {
     // User equations own their generated law. Controls after the first
     // two live here so fixed arity devices keep their small pin array.
     std::shared_ptr<const PhysicsModel> behavior;
+    // Own a user-supplied two-terminal constitutive relation. Its ports
+    // carry stored charge or flux, never behavioral control inputs.
+    std::shared_ptr<const PhysicsModel> constitutive;
     std::vector<int> extra_pins;
     // Current controls bind an input port to a solved branch row.
     // Keep branch indices out of the physical node arrays.

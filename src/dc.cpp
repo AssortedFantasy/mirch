@@ -148,6 +148,14 @@ struct Problem {
         });
         double rmax = 0;
         Forest network(c,given);
+        auto winding = [&](const Device& d) {
+            if (given) {
+                if (fixed_current.empty()) fixed_current.resize(c.size());
+                fixed_current[d.branch] = true;
+                inductors.push_back(&d);
+                seed[d.branch] = d.ic;
+            } else network.join(d, 0);
+        };
         vector<const Device*> caps;
         for (auto& d : c.devices) {
             switch (d.kind) {
@@ -178,14 +186,7 @@ struct Problem {
                     driven.emplace_back(d.branch,std::abs(volts));
                 break;
             }
-            case Kind::L:
-                if (given) {
-                    if (fixed_current.empty()) fixed_current.resize(c.size());
-                    fixed_current[d.branch] = true;
-                    inductors.push_back(&d);
-                    seed[d.branch] = d.ic;
-                } else network.join(d, 0);
-                break;
+            case Kind::L: winding(d); break;
             case Kind::C:
                 if (given) caps.push_back(&d);
                 break;
@@ -217,6 +218,7 @@ struct Problem {
                 nonlinear = true;
                 break;
             case Kind::Physics:
+                if (flux_coil(d)) { winding(d); break; }
                 if (capacitor_device(d)) {
                     if (given) caps.push_back(&d);
                     break;
@@ -547,7 +549,7 @@ void check_ground(const Circuit& c, bool given, const vector<Device>& storage = 
                 // An imposed voltage ties the two outputs even when
                 // the controlling expression has zero derivative.
                 connect(d.pin[0], d.pin[1]);
-            } else if (m.id == "sat_inductor") {
+            } else if (nonlinear_coil(d)) {
                 if (!given) connect(d.pin[0], d.pin[1]);
             } else {
                 const auto& props = physics_model_props(m);
@@ -2041,6 +2043,15 @@ Vec transient_bias(const Circuit& c, Stats& stats) {
 }
 
 Results measure_bias(const Circuit& c, Stats& stats, const Vec& x, const DCNodes& wide) {
+    // An open capacitor or shorted winding needs no DC charge stamp.
+    // Still validate the constitutive law at each reported operating
+    // point, including when the DC sweep uses its previous solution.
+    for (const auto& d : c.devices) if (d.physics && d.physics->constitutive) {
+        auto [p,n,cp,cn] = d.pin;
+        double u = flux_coil(d) ? x[d.branch] : wide.v.empty() ?
+                   get(x,p) - get(x,n) : wide.drop(p,n);
+        constitutive_slope(d,u);
+    }
     if (!wide.v.empty()) stats.method = "op-refined";
     if (!stats.dc_floating.empty()) stats.method = "op-cutoff";
     auto free = [&](int i) {
