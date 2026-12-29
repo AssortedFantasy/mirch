@@ -60,7 +60,7 @@ public:
     // Evaluate Newton step-limiting damping factor across all Physics IR devices.
     double damping(const Vec& x, const Vec& dx) const;
 
-    // Direct-to-CSC evaluation: executes SoA AVX-512/AVX2/Scalar kernels and scatters
+    // Direct-to-CSC evaluation: executes SoA AVX-512/AVX2/NEON/Scalar kernels and scatters
     // directly into sys.csc->df_val and sys.csc->dq_val (zero triplet buffers!).
     // source_time evaluates independent V/I sources; physics_time evaluates time-varying IR devices.
     // Weak-contact solves also need individual stamps before CSC rounding.

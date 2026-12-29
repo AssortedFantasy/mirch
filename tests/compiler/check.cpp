@@ -103,6 +103,30 @@ void test_simd_math() {
     std::vector<SimdBackend> backends = {SimdBackend::Scalar};
     if (best == SimdBackend::AVX2 || best == SimdBackend::AVX512) backends.push_back(SimdBackend::AVX2);
     if (best == SimdBackend::AVX512) backends.push_back(SimdBackend::AVX512);
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    assert(best == SimdBackend::NEON);
+    assert(select_backend(SimdBackend::AVX512) == SimdBackend::Scalar);
+    backends.push_back(best);
+
+    // Odd tail, extreme neighbors and nonuniform points near reduction
+    // boundaries. Compare the actual tile dispatcher with scalar libm.
+    uint64_t seed = 1848;
+    for (int i = 0; i < 65537; ++i) {
+        seed = seed * 6364136223846793005ULL + 1;
+        double x = (seed >> 11) * 0x1p-53;
+        inputs.push_back((x - .5) * (i % 2 ? 2. : 1400.));
+        pos_inputs.push_back(std::ldexp(.5 + x, (i % 2044) - 1022));
+    }
+    for (double x : {std::numeric_limits<double>::denorm_min(),
+                     std::numeric_limits<double>::max(), 1.0, 0x1p-1022}) {
+        inputs.push_back(x);
+        inputs.push_back(-x);
+        pos_inputs.push_back(x);
+        pos_inputs.push_back(1.011);
+    }
+#else
+    assert(select_backend(SimdBackend::NEON) == SimdBackend::Scalar);
+#endif
 
     auto check_op = [&](IrOp op, const std::vector<double>& xs, uint64_t max_ulp, double abs_floor) {
         std::vector<double> ref(xs.size()), got(xs.size());
@@ -136,6 +160,23 @@ void test_simd_math() {
     for (double v : inputs) if (v > -0.99) l1p.push_back(v);
     while (l1p.size() % 8 != 0) l1p.push_back(0.1);
     check_op(IrOp::Log1p, l1p, 4, 1e-16);
+
+    if (best == SimdBackend::NEON) {
+        double inf = std::numeric_limits<double>::infinity();
+        for (auto op : {IrOp::Exp, IrOp::Expm1, IrOp::Log, IrOp::Log1p,
+                        IrOp::Tanh, IrOp::Softplus, IrOp::Sigmoid}) {
+            double xs[]{1.011, inf, NAN, 1.011, 1.011, -inf, 1.011};
+            double ys[7];
+            simd_test_math_vec(op, xs, ys, 7, best);
+            // The odd tail and any extreme neighbor must not change
+            // which approximation evaluates the ordinary lane.
+            assert(ys[0] == ys[3] && ys[0] == ys[4] && ys[0] == ys[6]);
+            for (int i : {1, 2, 5}) {
+                double ref = eval_scalar_op(op, xs[i], 0, 0);
+                assert(ys[i] == ref || (std::isnan(ys[i]) && std::isnan(ref)));
+            }
+        }
+    }
 }
 
 // Charge-conserving channel — FD Jacobians, charge conservation, symmetry,
@@ -601,7 +642,7 @@ M2 outn inn tail 0 n2 w=10u l=0.5u
         assert(res_ac[0].value > 2.0 && res_ac[0].value < 20.0);
     }
 
-    // 6D: Multi-stage coupled EKV chain with parasitics: verify AVX-512 vs AVX2 vs Scalar vs
+    // 6D: Multi-stage coupled EKV chain with parasitics: verify native SIMD vs Scalar vs
     //     unfolded DC-rail exact agreement on distinct biases, reversals, and topology edit.
     {
         std::string deck = "Vdd vdd 0 1.8\nVin n0 0 PWL(0 0 50p 1.8 1n 1.8)\n"
@@ -621,27 +662,27 @@ M2 outn inn tail 0 n2 w=10u l=0.5u
         deck += ".tran to=2n maxstep=20p rtol=1e-6 atol=1e-9\n.measure v_end v(n67) at=2n\n.end\n";
         Circuit c = parse_inline(deck, "ekv_chain32");
 
-        // Evaluate distinct arbitrary biases across AVX-512, AVX2, Scalar, and legacy stamp().
+        // Evaluate distinct arbitrary biases across native SIMD, Scalar, and legacy stamp().
         Vec x(c.size(), 0.0);
         for (int i = 0; i < c.nodes; ++i) {
             if (c.names[i] == "vdd") x[i] = 1.8;
             else x[i] = 0.9 + 0.85 * std::sin(0.73 * i + 0.2); // Distinct non-repeating biases.
         }
-        CompiledPlan p_avx512(c, {SimdBackend::AVX512, true, true});
+        CompiledPlan p_native(c, {SimdBackend::Auto, true, true});
         CompiledPlan p_scalar(c, {SimdBackend::Scalar, false, true});
         System s_fast, s_scal, s_ref;
         Vec c_fast, c_scal, c_ref;
-        p_avx512.evaluate_direct(x, 0.5e-9, 0.5e-9, s_fast, &c_fast);
+        p_native.evaluate_direct(x, 0.5e-9, 0.5e-9, s_fast, &c_fast);
         p_scalar.evaluate_direct(x, 0.5e-9, 0.5e-9, s_scal, &c_scal);
         stamp(c, x, 0.5e-9, s_ref, &c_ref);
 
         for (int i = 0; i < c.size(); ++i) {
-            close("chain AVX512 vs stamp F", s_fast.f[i], s_ref.f[i], 1e-14, 1e-12);
-            close("chain AVX512 vs stamp Q", s_fast.q[i], s_ref.q[i], 1e-24, 1e-12);
+            close("chain native vs stamp F", s_fast.f[i], s_ref.f[i], 1e-14, 1e-12);
+            close("chain native vs stamp Q", s_fast.q[i], s_ref.q[i], 1e-24, 1e-12);
             close("chain Scalar vs stamp F", s_scal.f[i], s_ref.f[i], 1e-14, 1e-12);
         }
         for (int i = 0; i < c.nodes; ++i)
-            close("chain AVX512 vs stamp |I|", c_fast[i], c_ref[i], 1e-14, 1e-12);
+            close("chain native vs stamp |I|", c_fast[i], c_ref[i], 1e-14, 1e-12);
 
         // A full, unfolded Jacobian must match at every coordinate, even
         // where no triplet is present or the current derivative is zero.

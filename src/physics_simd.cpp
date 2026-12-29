@@ -11,6 +11,13 @@
 #define MIRCH_X86_64 0
 #endif
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#define MIRCH_NEON 1
+#else
+#define MIRCH_NEON 0
+#endif
+
 namespace mirch {
 
 SimdBackend detect_simd_backend() {
@@ -28,6 +35,8 @@ SimdBackend detect_simd_backend() {
         return SimdBackend::Scalar;
     }();
     return detected;
+#elif MIRCH_NEON
+    return SimdBackend::NEON;
 #else
     return SimdBackend::Scalar;
 #endif
@@ -35,7 +44,12 @@ SimdBackend detect_simd_backend() {
 
 SimdBackend select_backend(SimdBackend requested) {
     const auto supported = detect_simd_backend();
-    return requested == SimdBackend::Auto ? supported : std::min(requested, supported);
+    if (requested == SimdBackend::Auto || requested == supported) return supported;
+    if (requested == SimdBackend::AVX512 && supported == SimdBackend::AVX2)
+        return SimdBackend::AVX2;
+    if (requested == SimdBackend::AVX2 && supported == SimdBackend::AVX512)
+        return SimdBackend::AVX2;
+    return SimdBackend::Scalar;
 }
 
 const char* simd_backend_name(SimdBackend b) {
@@ -43,6 +57,7 @@ const char* simd_backend_name(SimdBackend b) {
     switch (b) {
     case SimdBackend::AVX512: return "avx512";
     case SimdBackend::AVX2: return "avx2";
+    case SimdBackend::NEON: return "neon";
     default: return "scalar";
     }
 }
@@ -289,9 +304,7 @@ void execute_tile_scalar(const SoaBatchData& batch, int offset, int tile_count,
     }
 }
 
-#if MIRCH_X86_64 && (defined(__GNUC__) || defined(__clang__))
-
-// --- AVX-512 Vector Math ---
+#if MIRCH_NEON || (MIRCH_X86_64 && (defined(__GNUC__) || defined(__clang__)))
 
 constexpr double kInvLn2 = 1.44269504088896340736;
 constexpr double kLn2Hi = 0x1.62e42fee00000p-1; // Exact 32-bit mantissa -> k*kLn2Hi exact for |k|<=1024
@@ -322,6 +335,180 @@ constexpr double kLogC6 = 1.0 / 13.0;
 constexpr double kLogC7 = 1.0 / 15.0;
 constexpr double kLogC8 = 1.0 / 17.0;
 constexpr double kLogC9 = 1.0 / 19.0;
+
+#endif
+
+#if MIRCH_NEON
+namespace neon {
+
+using V = float64x2_t;
+using Mask = uint64x2_t;
+inline V splat(double x) { return vdupq_n_f64(x); }
+inline V load(const double* p) { return vld1q_f64(p); }
+inline bool both(Mask m) { return vminvq_u32(vreinterpretq_u32_u64(m)) != 0; }
+
+// Reduce to |r| <= ln(2)/2. Scale only normal powers of two. Handle
+// subnormal results, overflow and non-finite arguments with libm.
+template<bool MinusOne>
+inline V exponential_normal(V x) {
+    V k = vrndnq_f64(vmulq_n_f64(x, kInvLn2));
+    V r = vfmsq_n_f64(vfmsq_n_f64(x, k, kLn2Hi), k, kLn2Lo);
+    V r2 = r * r, r4 = r2 * r2, r8 = r4 * r4;
+    V a = vfmaq_n_f64(splat(kExpC2), r, kExpC3);
+    V b = vfmaq_n_f64(splat(kExpC4), r, kExpC5);
+    V c = vfmaq_n_f64(splat(kExpC6), r, kExpC7);
+    V d = vfmaq_n_f64(splat(kExpC8), r, kExpC9);
+    V e = vfmaq_n_f64(splat(kExpC10), r, kExpC11);
+    V f = vfmaq_n_f64(splat(kExpC12), r, kExpC13);
+    V lo = vfmaq_f64(vfmaq_f64(a, b, r2), vfmaq_f64(c, d, r2), r4);
+    V tail = vfmaq_f64(lo, vfmaq_f64(e, f, r2), r8);
+    V m = vfmaq_f64(r, r2, tail);
+    int64x2_t biased = vaddq_s64(vcvtq_s64_f64(k), vdupq_n_s64(1023));
+    V scale = vreinterpretq_f64_s64(vshlq_n_s64(biased, 52));
+    if constexpr (MinusOne) {
+        // Reconstruct 2^k * expm1(r) + (2^k - 1) without cancelling
+        // low bits at small k. Retain the sign of an exact zero.
+        V result = vfmaq_f64(scale - splat(1), scale, m);
+        return vbslq_f64(vceqzq_f64(x), x, result);
+    }
+    return scale * (splat(1) + m);
+}
+
+template<bool MinusOne>
+inline V exponential(V x) {
+    Mask normal = vcleq_f64(vabsq_f64(x), splat(700));
+    if (both(normal)) [[likely]] return exponential_normal<MinusOne>(x);
+    // An extreme input must not change the answer in an adjacent lane.
+    V y = exponential_normal<MinusOne>(vbslq_f64(normal, x, splat(0)));
+    for (int i = 0; i < 2; ++i)
+        if (!normal[i]) y[i] = MinusOne ? std::expm1(x[i]) : std::exp(x[i]);
+    return y;
+}
+
+// log(m) = 2 atanh((m-1)/(m+1)), 1/sqrt(2) <= m <= sqrt(2).
+inline V log_series(V s) {
+    V t = s * s, u = t * t, v = u * u;
+    V a = vfmaq_n_f64(splat(kLogC1), t, kLogC2);
+    V b = vfmaq_n_f64(splat(kLogC3), t, kLogC4);
+    V c = vfmaq_n_f64(splat(kLogC5), t, kLogC6);
+    V d = vfmaq_n_f64(splat(kLogC7), t, kLogC8);
+    V p = vfmaq_f64(vfmaq_f64(a, b, u), v, vfmaq_n_f64(vfmaq_f64(c, d, u), v, kLogC9));
+    return vfmaq_f64(s + s, (s + s) * t, p);
+}
+
+inline V logarithm_normal(uint64x2_t bits) {
+    V m = vreinterpretq_f64_u64(vbslq_u64(vdupq_n_u64((1ULL << 52)-1),
+                                           bits, vreinterpretq_u64_f64(splat(1))));
+    Mask high = vcgtq_f64(m, splat(kSqrt2));
+    m = vbslq_f64(high, m * splat(.5), m);
+    int64x2_t exponent = vreinterpretq_s64_u64(vshrq_n_u64(bits,52));
+    V e = vcvtq_f64_s64(exponent - vdupq_n_s64(1023) - vreinterpretq_s64_u64(high));
+    V y = log_series(vdivq_f64(m - splat(1), m + splat(1)));
+    return vfmaq_n_f64(vfmaq_n_f64(y, e, kLn2Lo), e, kLn2Hi);
+}
+
+inline V logarithm(V x) {
+    // As unsigned bits, positive normals occupy a contiguous interval.
+    uint64x2_t bits = vreinterpretq_u64_f64(x);
+    Mask normal = vcltq_u64(vsubq_u64(bits, vdupq_n_u64(1ULL << 52)),
+                            vdupq_n_u64(2046ULL << 52));
+    if (both(normal)) [[likely]] return logarithm_normal(bits);
+    V y = logarithm_normal(vbslq_u64(normal, bits, vreinterpretq_u64_f64(splat(1))));
+    for (int i = 0; i < 2; ++i)
+        if (!normal[i]) y[i] = std::log(x[i]);
+    return y;
+}
+
+inline V log_one_plus(V x) {
+    Mask small = vcleq_f64(vabsq_f64(x), splat(.25));
+    if (both(vceqzq_u64(small))) return logarithm(splat(1) + x);
+    V u = vbslq_f64(small, x, splat(0));
+    V y = log_series(vdivq_f64(u, splat(2) + u));
+    y = vbslq_f64(vcltq_f64(vabsq_f64(u), splat(0x1p-54)), u, y);
+    if (both(small)) return y;
+    return vbslq_f64(small, y, logarithm(splat(1) + x));
+}
+
+inline V hyperbolic_tangent(V x) {
+    V e = exponential<true>(vminq_f64(vabsq_f64(x), splat(20)) * splat(-2));
+    V mag = vdivq_f64(-e, splat(2) + e);
+    return vreinterpretq_f64_u64(vbslq_u64(vdupq_n_u64(1ULL<<63), vreinterpretq_u64_f64(x),
+                                           vreinterpretq_u64_f64(mag)));
+}
+
+inline V softplus(V x) {
+    V e = exponential<false>(-vabsq_f64(x));
+    V y = vmaxq_f64(x, splat(0)) + log_one_plus(e);
+    return vbslq_f64(vcltq_f64(x, splat(-35)), e, y);
+}
+
+inline V sigmoid(V x) {
+    V e = exponential<false>(-vabsq_f64(x));
+    return vdivq_f64(vbslq_f64(vcltzq_f64(x), e, splat(1)), splat(1) + e);
+}
+
+// One dispatch per instruction, over all live lanes of the tile. The
+// caller pads inputs and hoists, so the last pair can contain a spare lane.
+void execute(const SoaBatchData& batch, int offset, int count, double time, SimdWorkspace& ws) {
+    auto reg = [&](int r) { return ws.regs.data() + r * kSimdTileWidth; };
+    const int n = (count + 1) & ~1;
+    for (const auto& ins : batch.ops) {
+        double* dst = reg(ins.dst);
+        switch (ins.op) {
+        case IrOp::LoadConst: std::fill_n(dst, n, ins.imm); continue;
+        case IrOp::LoadTime: std::fill_n(dst, n, time); continue;
+        case IrOp::LoadHoistedUniform: std::fill_n(dst, n, batch.hoisted_uniform[ins.a]); continue;
+        case IrOp::LoadVar:
+            std::copy_n(ws.vars.data() + ins.a * kSimdTileWidth, n, dst);
+            continue;
+        case IrOp::LoadHoistedLane:
+            std::copy_n(batch.hoisted_lanes.data() + size_t(ins.a) * batch.padded + offset, n, dst);
+            continue;
+        default: break;
+        }
+        const double *a = reg(ins.a), *b = reg(ins.b), *c = reg(ins.c);
+        auto map = [&](auto f, auto... args) {
+            for (int i = 0; i < n; i += 2)
+                vst1q_f64(dst + i, f(load(args + i)...));
+        };
+        switch (ins.op) {
+        case IrOp::Neg: map([](V x) { return -x; }, a); break;
+        case IrOp::Abs: map([](V x) { return vabsq_f64(x); }, a); break;
+        case IrOp::Sqrt: map([](V x) { return vsqrtq_f64(x); }, a); break;
+        case IrOp::Exp: map(exponential<false>, a); break;
+        case IrOp::Expm1: map(exponential<true>, a); break;
+        case IrOp::Log: map(logarithm, a); break;
+        case IrOp::Log1p: map(log_one_plus, a); break;
+        case IrOp::Tanh: map(hyperbolic_tangent, a); break;
+        case IrOp::Softplus: map(softplus, a); break;
+        case IrOp::Sigmoid: map(sigmoid, a); break;
+        case IrOp::Add: map([](V x, V y) { return x + y; }, a, b); break;
+        case IrOp::Sub: map([](V x, V y) { return x - y; }, a, b); break;
+        case IrOp::Mul: map([](V x, V y) { return x * y; }, a, b); break;
+        case IrOp::Div: map([](V x, V y) { return vdivq_f64(x, y); }, a, b); break;
+        case IrOp::Min: map([](V x, V y) { return vbslq_f64(vcltq_f64(x, y), x, y); }, a, b); break;
+        case IrOp::Max: map([](V x, V y) { return vbslq_f64(vcgtq_f64(x, y), x, y); }, a, b); break;
+        case IrOp::CmpLt: map([](V x, V y) { return vbslq_f64(vcltq_f64(x, y), splat(1), splat(0)); }, a, b); break;
+        case IrOp::CmpLe: map([](V x, V y) { return vbslq_f64(vcleq_f64(x, y), splat(1), splat(0)); }, a, b); break;
+        case IrOp::CmpGt: map([](V x, V y) { return vbslq_f64(vcgtq_f64(x, y), splat(1), splat(0)); }, a, b); break;
+        case IrOp::CmpGe: map([](V x, V y) { return vbslq_f64(vcgeq_f64(x, y), splat(1), splat(0)); }, a, b); break;
+        case IrOp::Select: map([](V x, V y, V z) { return vbslq_f64(vceqzq_f64(x), z, y); }, a, b, c); break;
+        case IrOp::Fma: map([](V x, V y, V z) { return vfmaq_f64(z, x, y); }, a, b, c); break;
+        case IrOp::Fnma: map([](V x, V y, V z) { return vfmsq_f64(z, x, y); }, a, b, c); break;
+        case IrOp::Fms: map([](V x, V y, V z) { return vfmaq_f64(-z, x, y); }, a, b, c); break;
+        default:
+            for (int i = 0; i < n; ++i) dst[i] = eval_scalar_op(ins.op, a[i], b[i], c[i]);
+            break;
+        }
+    }
+}
+
+} // namespace neon
+#endif
+
+#if MIRCH_X86_64 && (defined(__GNUC__) || defined(__clang__))
+
+// --- AVX-512 Vector Math ---
 
 __attribute__((target("avx512f,avx512dq,avx512vl,fma")))
 inline __m512d avx512_abs_pd(__m512d x) {
@@ -1237,6 +1424,11 @@ void execute_tile(const SoaBatchData& batch, int offset, int tile_count,
         execute_tile_avx2(batch, offset, tile_count, time, ws);
         return;
     }
+#elif MIRCH_NEON
+    if (backend == SimdBackend::NEON) {
+        neon::execute(batch, offset, tile_count, time, ws);
+        return;
+    }
 #endif
     execute_tile_scalar(batch, offset, tile_count, time, ws);
 }
@@ -1250,6 +1442,22 @@ void simd_test_math_vec(IrOp op, const double* in, double* out, size_t n, SimdBa
     }
     if (backend == SimdBackend::AVX2) {
         math_test_avx2(op, in, out, n);
+        return;
+    }
+#elif MIRCH_NEON
+    if (backend == SimdBackend::NEON) {
+        // Use the same instruction dispatcher as the compiled plan.
+        SimdWorkspace ws;
+        ws.ensure(2, 1);
+        SoaBatchData program;
+        program.ops.push_back({op, 1, 0});
+        for (size_t i = 0; i < n; i += kSimdTileWidth) {
+            int count = int(std::min<size_t>(kSimdTileWidth, n-i));
+            std::copy_n(in+i, count, ws.regs.data());
+            if (count % 2) ws.regs[count] = ws.regs[0];
+            neon::execute(program, 0, count, 0, ws);
+            std::copy_n(ws.regs.data()+kSimdTileWidth, count, out+i);
+        }
         return;
     }
 #endif

@@ -13,7 +13,8 @@ enum class SimdBackend : uint8_t {
     Auto = 0,
     Scalar = 1,
     AVX2 = 2,
-    AVX512 = 3
+    AVX512 = 3,
+    NEON = 4
 };
 
 // Detect best runtime SIMD backend supported by this CPU.
@@ -21,7 +22,7 @@ SimdBackend detect_simd_backend();
 SimdBackend select_backend(SimdBackend requested);
 const char* simd_backend_name(SimdBackend b);
 
-// 64-byte aligned contiguous double array for AVX-512 / AVX2 SoA lanes.
+// 64-byte aligned contiguous double array for tiled SoA lanes.
 class AlignedDoubles {
     double* data_ = nullptr;
     size_t size_ = 0;

@@ -300,7 +300,10 @@ The [transient plan](../src/compiled_plan.cpp) specializes grounded
 or tied pins and disabled model features. It computes terms depending
 only on model, geometry or temperature outside Newton iteration.
 [Vector kernels](../src/physics_simd.cpp) evaluate groups in tiles of up
-to 64 devices using scalar, AVX2 or AVX-512 code selected at runtime.
+to 64 devices. Mirch uses two double-precision lanes on AArch64 with NEON
+and detects AVX2 or AVX-512 at runtime on x86-64. Other CPUs use scalar
+code. Exponential and logarithmic kernels fall back to the scalar math
+library outside their normal range.
 Derivatives scatter into preassigned compressed sparse column slots.
 The default keeps rail unknowns. Model changes that enable previously
 removed terms require a new plan. Batch edits to these laws rebind
