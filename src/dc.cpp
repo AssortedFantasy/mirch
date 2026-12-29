@@ -945,6 +945,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
     Vec scale, dx, previous, rest, model_scale;
     Vec before_polish;
     int balanced = 0, stalled = 0, corrections = 0;
+    bool allow_hold = true, held = false;
 #ifdef MIRCH_OSDI
     StackCheck stack;
 #endif
@@ -1065,6 +1066,11 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
             double limit = update_limit(p,i,x[i]);
             if (std::abs(dx[i]) > limit) small = false;
         }
+        // A tiny output or contact correction can balance a much larger
+        // change in current from a moving gate. If holding settled nodes
+        // lost that balance, keep the coupled step for the rest of this
+        // Newton solve. Otherwise the same trial can keep breaking KCL.
+        if (held && residual.scaled > 1) allow_hold = false;
         balanced = !small && residual.scaled <= 1 ? balanced + 1 : 0;
 #ifdef MIRCH_OSDI
         // Keep direction history while physical equations balance.
@@ -1146,7 +1152,8 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
         // After two balanced steps, hold settled voltages for this trial
         // only. Recompute every residual and the full Newton correction
         // before accepting. Leave compensated return solves intact.
-        if (balanced > 2 && rest.empty()) {
+        held = allow_hold && balanced > 2 && rest.empty();
+        if (held) {
             for (int i=0; i<p.c.nodes; ++i)
                 if (std::abs(dx[i]) <= update_limit(p,i,x[i])) dx[i] = 0;
         }

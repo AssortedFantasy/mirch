@@ -579,6 +579,26 @@ at −40, 25 and 125 °C and excludes an added high-gain sense amplifier
 from the exception. The clamp check uses the same device model and tests
 a local current reversal, without proving uniqueness or silicon accuracy.
 
+### An off transmission gate driving an inverter
+
+The [compact-model check](compact.py) also connects three or five off
+transmission gates in series to an inverter. At `f2f8c27` both FF cases
+failed DC bias. The five-stage case could pass the residual test three
+times in a row. [Holding settled voltages](../differential/README.md#can-a-small-dc-residual-hide-the-whole-signal)
+then froze the output and contact drops while the input gate moved.
+The next current imbalance exceeded 10 fA on the first such trial,
+breaking the sequence of balanced checks. After a trial loses balance,
+Mirch keeps the coupled corrections together for the rest of that Newton
+solve. The gate and branch updates must still pass their usual checks.
+
+At 0.8 V and 27 °C the five-stage gate settled at 309.819721 mV and
+the output at 799.086553 mV. Clamping the gate 2 µV below and above
+that bias while leaving all earlier taps free gave +64.80 and −64.72 aA
+at the clamp. As expected for an inverter, the output moved up and down
+by about 69 nV. Reversing the input settled without a stack exception.
+A four-stage variant at 0.75 V still failed at 27 °C. Passing a local
+clamp check does not establish a unique bias or a correct power-up state.
+
 ### Resolving a tiny current on a moving wire
 
 Split the bottom tap into two 0.21 Ω wires in series. The midpoint

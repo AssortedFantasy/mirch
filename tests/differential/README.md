@@ -134,9 +134,10 @@ exactly 1 Ω removes the return and still gives `E_SINGULAR`.
 
 After three consecutive residual checks pass while Newton updates remain
 too large, Mirch holds each voltage already within its update limit for
-one trial step. It repeats the decision at each iteration. Branch currents
-and compensated weak-return steps keep their full corrections before
-damping. Acceptance still requires a fresh
+one trial step. If that step fails the residual test, the rest of that
+Newton solve keeps [coupled corrections together](../dc/README.md#an-off-transmission-gate-driving-an-inverter).
+Branch currents and compensated weak-return steps keep their full
+corrections before damping. Acceptance still requires a fresh
 full Newton correction and all [DC checks](../dc/README.md) together,
 including a final solve without temporary shunts. This can help when
 several weakly coupled nodes take turns stalling. It cannot guarantee
