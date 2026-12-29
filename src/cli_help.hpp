@@ -21,6 +21,7 @@ Ask another question
   sensitivity       how an edit affects a measurement
   compare           compare designs under refinement
   step              run SPICE .step parameter and temperature cases
+  plot              explore saved traces and sweeps in an offline HTML file
   ports             scattering matrices, Touchstone input and export
   stb               loop gain and stability margins
   pss               periodic steady state

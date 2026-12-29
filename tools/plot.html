@@ -1,0 +1,508 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Mirch · Waveforms</title>
+<style>
+:root {
+ color-scheme:light;
+ --bg:#f3f5f7; --sheet:#fff; --ink:#1c2731; --dim:#536476;
+ --grid:#e4e9ef; --minor:#f2f4f7; --rule:#d6dfe8; --accent:#006961;
+ --tint:#d9f5ed; --a:#b44216; --b:#5e44c9; --warn:#914709;
+ --mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;
+}
+:root.dark {
+ color-scheme:dark;
+ --bg:#0c1118; --sheet:#131a23; --ink:#ecf1f8; --dim:#a4b4c6;
+ --grid:#283544; --minor:#1e2936; --rule:#334457; --accent:#56dac4;
+ --tint:#1a3a39; --a:#ffad73; --b:#b8a2ff; --warn:#fec57b;
+}
+* {box-sizing:border-box}
+body {margin:0; background:var(--bg); color:var(--ink); font:14px system-ui,sans-serif}
+header,nav,section,aside {background:var(--sheet)}
+header,nav,.head,.line,.fill {display:flex;align-items:center;gap:10px}
+header,nav {padding:12px 22px;border-bottom:1px solid var(--rule)}
+header {gap:16px}
+.brand {font-weight:750;letter-spacing:-.5px;font-size:20px;display:flex;align-items:center;gap:4px}
+svg {width:38px}
+h1 {font:600 15px var(--mono);margin:0;border-left:1px solid var(--rule);padding:3px 0 3px 16px;overflow-wrap:anywhere}
+h2,h3 {margin:0;font-size:14px;font-weight:620}
+h3 {margin:18px 0 6px;font-size:13px}
+small,.muted,.unit {color:var(--dim)}
+small {font-size:12px}
+.grow {flex:1}
+button {font:inherit;font-size:13px;font-weight:550;background:var(--sheet);border:1px solid var(--rule);border-radius:6px;padding:6px 10px;color:var(--ink);cursor:pointer}
+button:hover,button[aria-pressed=true] {background:var(--tint);border-color:var(--accent);color:var(--accent)}
+button:disabled {visibility:hidden}
+:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+nav {gap:6px;position:sticky;top:0;z-index:3;flex-wrap:wrap;padding-block:9px}
+nav button {min-width:32px}
+nav .fill {margin-left:auto}
+#a {color:var(--a)}
+#b {color:var(--b)}
+#a,#b,#delta {font:600 12px var(--mono);white-space:nowrap}
+#delta {padding:0 8px}
+#notes {display:none;margin:10px 20px 0;color:var(--warn)}
+main {display:grid;grid-template-columns:minmax(0,1fr) 318px;gap:16px;padding:16px 20px}
+section,aside {border-radius:10px;border:1px solid var(--rule)}
+section {margin-bottom:14px;overflow:hidden}
+.head {padding:14px 18px 0}
+.head .unit {font:13px var(--mono)}
+.head span:last-child {margin-left:auto}
+.chart {position:relative;touch-action:pan-y;cursor:crosshair;user-select:none}
+canvas {display:block;width:100%;height:clamp(230px,35vh,440px)}
+#plots:has(section:only-child) canvas {height:clamp(310px,65vh,760px)}
+.bar {position:absolute;pointer-events:none;width:1px;background:currentColor;display:none}
+.bar span {position:absolute;left:0;top:-12px;border-radius:3px;transform:translateX(-50%);
+ background:currentColor;padding:2px 4px;font:700 10px var(--mono)}
+.bar span::before {content:attr(data-label);color:var(--sheet)}
+.mark,.selection {position:absolute;pointer-events:none;display:none}
+.mark {border:1px solid var(--sheet);height:8px;width:8px;border-radius:50%;transform:translate(-50%,-50%)}
+.selection {background:var(--accent);opacity:.15}
+aside {padding:14px 16px;align-self:start;min-width:0;position:sticky;top:70px;max-height:calc(100vh - 92px);overflow:auto}
+aside button {font-size:12px;padding:4px 7px}
+aside .head {padding:0}
+aside h2 {margin-right:auto}
+#hover {margin:14px 0 4px;min-height:18px;font:600 13px var(--mono);color:var(--accent)}
+.trace {border-top:1px solid var(--grid);padding:9px 0}
+.trace label {min-width:0;overflow-wrap:anywhere;font:600 13px var(--mono);cursor:pointer;display:flex;align-items:center;gap:7px}
+.trace label input {margin:0;width:14px;height:14px;flex-shrink:0}
+.trace .line button {margin-left:auto;border:none;color:var(--dim)}
+.reading {font:12px/1.6 var(--mono);margin:2px 0 0 21px;overflow-wrap:anywhere;color:var(--dim)}
+.reading strong {font-weight:500;color:var(--ink)}
+.reading i {font-style:normal}
+#hint {line-height:1.6;margin:4px 2px 12px;display:block}
+#empty {text-align:center;padding:54px}
+@media(max-width:920px) {
+ main {grid-template-columns:minmax(0,1fr) 264px;gap:10px;padding:12px}
+ header,nav {padding-inline:12px}
+ #count {display:none}
+ .fill {gap:5px}
+}
+@media(max-width:740px) {
+ main {display:flex;flex-direction:column;gap:0}
+ aside {position:static;width:100%;max-height:none}
+ .brand {font-size:17px}
+ .fill {width:100%;overflow-x:auto}
+ h1 {font-size:12px}
+ #plots:has(section:only-child) canvas {height:40vh}
+ #delta {font-size:11px}
+}
+</style>
+</head>
+<body>
+<header>
+ <div class="brand"><svg viewBox="0 0 152 104" fill="none" stroke-linecap="round" stroke-width="6" aria-hidden="true">
+ <path d="M38 52h20l24-24M22 62h40l28-28M8 72h58l34-34M26 82h44l40-40" stroke="#e24437"/>
+ <path d="M79 26l34 17M97 35l17-17h25" stroke="#13ad82"/></svg>Mirch</div>
+ <h1 class="grow"></h1><small id="count"></small><button id="theme">Theme</button>
+</header>
+<nav aria-label="View and cursors">
+ <button id="reset" title="Reset view (Home)">Fit</button>
+ <button id="out" title="Zoom out (−)" aria-label="Zoom out">−</button>
+ <button id="in" title="Zoom in (+)" aria-label="Zoom in">+</button>
+ <button id="log">Log x</button>
+ <div class="fill">
+  <button id="a" title="Place cursor A">A</button>
+  <button id="b" title="Place cursor B">B</button>
+  <span id="delta"></span>
+  <button id="clear" title="Clear cursors (Esc)">Clear</button>
+ </div>
+</nav>
+<details id="notes"><summary></summary><ul></ul></details>
+<main>
+ <div>
+  <div id="plots"></div>
+  <small id="hint">Drag to zoom · Click to pin A and B to samples · Double-click to fit · Arrow keys pan · Esc clears cursors</small>
+ </div>
+ <aside>
+  <div class="head"><h2>Signals</h2><button id="all">Show all</button><button id="none">Hide all</button></div>
+  <div id="hover"></div>
+  <small id="legend"></small>
+  <div id="signals"></div>
+ </aside>
+</main>
+<script type="application/json" id="data">/*TRACE_DATA*/</script>
+<script>
+"use strict";
+const el=s=>document.querySelector(s);
+function add(parent,tag,text="",cls=""){
+ const node=document.createElement(tag);
+ node.className=cls; node.textContent=text; parent.append(node); return node;
+}
+function words(s) {
+ const b=atob(s), bytes=new Uint8Array(b.length);
+ for(let i=0;i<b.length;i++) bytes[i]=b.charCodeAt(i);
+ if(!new Uint8Array(new Uint16Array([1]).buffer)[0])
+  for(let i=0;i<bytes.length;i+=8) bytes.subarray(i,i+8).reverse();
+ return new Float64Array(bytes.buffer);
+}
+const model=JSON.parse(el("#data").textContent);
+el("#data").remove();
+const [xlabel,xunit,defaultLog]=model.axis;
+const units={V:"Voltage",A:"Current",s:"Time",W:"Power",deg:"Phase",dB:"Level",Hz:"Frequency",C:"Charge",J:"Energy"};
+const dark=["#62dece","#ffad73","#a8b8ff","#ec88b7","#c2de75","#78cbff","#efda83","#cc9af9"];
+const light=["#007970","#be490b","#4157c0","#bd3270","#587600","#126ca8","#886206","#853dac"];
+const traces=[], panels=new Map();
+let total=0,first=Infinity,last=-Infinity;
+for(const [j,group] of model.groups.entries()){
+ const x=words(group.x); delete group.x;
+ total+=x.length; first=Math.min(first,x[0]); last=Math.max(last,x[x.length-1]);
+ for(const series of group.traces){
+  const unit=series.unit;
+  if(!panels.has(unit)) panels.set(unit,{unit,lines:[]});
+  const panel=panels.get(unit);
+  const line={x,y:words(series.y),name:series.name,tag:group.tag,on:true,
+              order:panel.lines.length,panel};
+  delete series.y;
+  panel.lines.push(line); traces.push(line);
+ }
+}
+document.title=model.title+" · Mirch";
+el("h1").textContent=model.title;
+el("#count").textContent=total.toLocaleString()+" samples   ·   "+traces.length+" signals";
+if(model.notes.length){
+ el("#notes").style.display="block";
+ el("#notes summary").textContent="Incomplete results · "+model.notes.length+" notices";
+ for(const note of model.notes) add(el("#notes ul"),"li",note);
+}
+const css=name=>getComputedStyle(document.documentElement).getPropertyValue("--"+name);
+function eng(v,unit="",precision=6){
+ if(!Number.isFinite(v)) return "—";
+ const raw=["deg","dB","°C"].includes(unit);
+ const power=(!v||raw)?0:Math.floor(Math.log10(Math.abs(v))/3);
+ if(power < -8 || power > 8) return v.toExponential(precision-1)+" "+unit;
+ const scale=10**(power*3);
+ const num=Number((v/scale).toPrecision(precision));
+ return (num+" "+"yzafpnµm kMGTPEZY"[power+8].trim()+unit).trim();
+}
+function lower(x,v){
+ let l=0,r=x.length;
+ while(l<r){const m=Math.floor((l+r)/2); if(x[m]<v) l=m+1;else r=m}
+ return l;
+}
+function upper(x,v){
+ let l=0,r=x.length;
+ while(l<r){const m=Math.floor((l+r)/2); if(x[m]<=v) l=m+1;else r=m}
+ return l;
+}
+let logarithmic=defaultLog && first>0;
+const X=x=>logarithmic?Math.log10(x):x;
+const original=x=>logarithmic?10**x:x;
+let start,end,lo,hi;
+function reset(){
+ start=X(first); end=X(last);
+ if(start===end){const pad=Math.abs(start)*.05||1;start-=pad;end+=pad}
+ lo=start;hi=end;redraw();
+}
+function view(left,right){
+ const span=Math.min(right-left,end-start);
+ if(!(span>Number.EPSILON*4*Math.max(Math.abs(left),Math.abs(right)))) return;
+ lo=Math.max(start,Math.min(end-span,left)); hi=Math.min(end,lo+span);redraw();
+}
+function zoom(factor,at=.5){
+ const center=lo+(hi-lo)*at;
+ view(center+(lo-center)*factor,center+(hi-center)*factor);
+}
+function ticks(a,b,n,log=false){
+ const spacing=(b-a)/n, d=10**Math.floor(Math.log10(spacing));
+ let step=[1,2,2.5,5,10].find(v=>d*v>=spacing)*d;
+ if(log && b-a>=1) step=Math.ceil(spacing);
+ const result=[];
+ if(!(step>0))return result;
+ const k=Math.ceil(a/step);
+ for(let j=0;j<100;j++){
+  const value=(k+j)*step;
+  if(value>b)break;
+  result.push(value);
+ }
+ return result;
+}
+// Keep first, minimum, maximum and last in their original time order per
+// pixel. Flushing at missing measurements prevents false bridges across gaps.
+function curve(ctx,line,px,py,dpr){
+ const {x,y,l,r,color}=line;
+ let a=-1,b,m,M,pixel,pen=false;
+ ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=1.7;ctx.lineJoin="round";
+ function emit(i){
+  const u=px(x[i]),v=py(y[i]);
+  if(!pen) ctx.moveTo(u,v);
+  else ctx.lineTo(u,v);
+  pen=true;
+ }
+ function flush(){
+  if(a<0)return;
+  emit(a);
+  const f=Math.min(m,M),s=Math.max(m,M);
+  if(f>a&&f<b)emit(f);
+  if(s>f&&s<b)emit(s);
+  if(b>a)emit(b);
+  a=-1;
+ }
+ const dots=[];
+ for(let i=l;i<r;i++){
+  if(!Number.isFinite(y[i])){flush();pen=false;continue}
+  const u=Math.floor(px(x[i])*dpr);
+  if(a<0 || u!==pixel){flush();pixel=u;a=m=M=i}
+  b=i;
+  if(y[i]<y[m])m=i;
+  if(y[i]>y[M])M=i;
+  if(r-l<=32||(!Number.isFinite(y[i-1])&&!Number.isFinite(y[i+1])))dots.push(i);
+ }
+ flush();ctx.stroke();ctx.fillStyle=color;
+ for(const i of dots){ctx.beginPath();ctx.arc(px(x[i]),py(y[i]),2.6,0,2*Math.PI);ctx.fill()}
+}
+function chart(p){
+ const canvas=p.canvas,w=canvas.clientWidth,h=canvas.clientHeight, dpr=window.devicePixelRatio||1;
+ canvas.width=w*dpr;canvas.height=h*dpr;
+ const ctx=canvas.getContext("2d");
+ ctx.scale(dpr,dpr);
+ const top=26,bottom=h-38,right=w-22;
+ const visible=p.lines.filter(s=>s.on);
+ let min=Infinity,max=-Infinity;
+ const show=value=>{if(Number.isFinite(value)){min=Math.min(min,value);max=Math.max(max,value)}};
+ for(const s of visible){
+  const {x,y}=s;
+  const l=lower(x,lo===start?first:original(lo)),r=upper(x,hi===end?last:original(hi));
+  s.l=Math.max(0,l-1);s.r=Math.min(x.length,r+1);
+  let low=Infinity,high=-Infinity;
+  for(let i=l;i<r;i++) if(Number.isFinite(y[i])){low=Math.min(low,y[i]);high=Math.max(high,y[i])}
+  s.low=low;s.high=high;show(low);show(high);
+  for(const [i,edge] of [[l,lo],[r,hi]]){
+   if(i>0 && i<x.length && x[i-1]<x[i]){
+    const f=(edge-X(x[i-1]))/(X(x[i])-X(x[i-1]));
+    show(y[i-1]*(1-f)+y[i]*f);
+   }
+  }
+ }
+ p.empty=min===Infinity;
+ if(p.empty){min=0;max=1}
+ let pad=(max-min)*.08||Math.abs(min)*.08||1;
+ min-=pad;max+=pad;
+ const yt=ticks(min,max,Math.max(3,(bottom-top)/49));
+ ctx.font="12px "+css("mono");
+ const labels=yt.map(v=>eng(v,p.unit,Math.min(15,Math.max(5,2+Math.ceil(Math.log10(Math.abs(v)/(max-min)))))));
+ const left=Math.min(w*.37,Math.max(60,...labels.map(v=>ctx.measureText(v).width+22)));
+ const px=v=>left+(X(v)-lo)/(hi-lo)*(right-left);
+ const py=v=>bottom-(v-min)/(max-min)*(bottom-top);
+ Object.assign(p,{left,right,top,bottom,px,py});
+ const grid=css("grid"),minor=css("minor"),ink=css("dim"),zero=css("dim");
+ ctx.fillStyle=ink;ctx.lineWidth=1;ctx.textBaseline="middle";ctx.textAlign="right";
+ const line=(x,y,u,v,color)=>{ctx.strokeStyle=color;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(u,v);ctx.stroke()};
+ yt.forEach((v,i)=>{
+  const y=py(v);
+  line(left,y,right,y,v===0?zero:grid);ctx.fillText(labels[i],left-10,y);
+ });
+ if(logarithmic && hi-lo>1 && hi-lo<12)
+  for(let k=Math.floor(lo);k<=hi;k++)for(let b=2;b<=9;b++){
+   const x=px(b*10**k);if(x>left&&x<right)line(x,top,x,bottom,minor);
+  }
+ ctx.textAlign="center";
+ const xt=ticks(lo,hi,Math.max(2,(right-left)/100),logarithmic);
+ for(const v of xt){
+  const x=left+(v-lo)/(hi-lo)*(right-left);
+  line(x,top,x,bottom,grid);
+  const label=eng(original(v),xunit);
+  ctx.fillText(label,Math.min(w-ctx.measureText(label).width/2-5,x),bottom+19);
+ }
+ if(p.empty){ctx.fillText("No samples in view",(left+right)/2,(top+bottom)/2);return}
+ ctx.save();ctx.beginPath();ctx.rect(left-1,top,right-left+2,bottom-top);ctx.clip();
+ for(const s of visible) curve(ctx,s,px,py,dpr);
+ ctx.restore();
+}
+const pins=[null,null];
+let active=0,drag=null;
+function near(x,v){
+ if(v===null || v<x[0] || v>x[x.length-1])return -1;
+ const i=lower(x,v);
+ return i>0 && X(v)-X(x[i-1])<X(x[i])-X(v)?i-1:i;
+}
+function nearest(v){
+ let best=Infinity,at=null;
+ for(const s of traces) if(s.on){
+  const i=near(s.x,Math.min(s.x[s.x.length-1],Math.max(s.x[0],v)));
+  const d=Math.abs(X(v)-X(s.x[i]));
+  if(d<best){best=d;at=s.x[i]}
+ }
+ return at;
+}
+function selectPin(i){active=i;cursor()}
+function pin(x){
+ if(x!==null){pins[active]=x;selectPin(1-active)}
+}
+function cursor(at=null){
+ const [a,b]=pins;
+ el("#a").textContent="A  "+eng(a,xunit,7);
+ el("#b").textContent="B  "+eng(b,xunit,7);
+ el("#a").setAttribute("aria-pressed",active===0);
+ el("#b").setAttribute("aria-pressed",active===1);
+ el("#delta").textContent=(a!==null&&b!==null)?"Δ "+eng(b-a,xunit,7):"";
+ el("#clear").disabled=a===null&&b===null;
+ el("#hover").textContent=at===null?xlabel+"  ·  "+eng(original(lo),xunit)+" – "+eng(original(hi),xunit):
+                           xlabel+"  "+eng(at,xunit,8);
+ el("#legend").textContent=at!==null||a!==null||b!==null?"Nearest recorded samples":"Sample range in view";
+ for(const p of panels.values()){
+  if(p.section.hidden) continue;
+  [a,b,at].forEach((v,i)=>{
+   const bar=p.bars[i];
+   if(v===null || X(v)<lo || X(v)>hi){bar.style.display="none";return}
+   Object.assign(bar.style,{display:"block",left:p.px(v)+"px",top:p.top+"px",height:(p.bottom-p.top)+"px"});
+  });
+  for(const s of p.lines){
+   if(!s.on) continue;
+   const {x,y,reading,unit}=s;
+   const sample=near(x,at);
+   s.dot.style.display="none";
+   if(sample>=0 && Number.isFinite(y[sample]) && X(x[sample])>=lo && X(x[sample])<=hi)
+    Object.assign(s.dot.style,{display:"block",left:p.px(x[sample])+"px",top:p.py(y[sample])+"px",background:s.color});
+   reading.replaceChildren();
+   function read(key,v,color){
+    const i=near(x,v);
+    const row=add(reading,"div");
+    const label=add(row,"i",key+" ");
+    label.style.color=color;
+    add(row,"strong",eng(y[i],p.unit,7));
+    if(i>=0 && x[i]!==v) add(row,"span"," at "+eng(x[i],xunit,7));
+    if(i>=0)row.title=x[i]+" "+xunit+" · "+y[i]+" "+p.unit;
+    return i;
+   }
+   if(at!==null)read("·",at,s.color);
+   const i=a===null?-1:read("A",a,"var(--a)");
+   const j=b===null?-1:read("B",b,"var(--b)");
+   if(i>=0&&j>=0)add(reading,"div","Δ "+eng(y[j]-y[i],p.unit,7));
+   if(a===null && b===null && at===null)
+    reading.textContent=Number.isFinite(s.low)?eng(s.low,p.unit)+" – "+eng(s.high,p.unit):"No samples";
+  }
+ }
+}
+function redraw(){
+ const darkMode=document.documentElement.classList.contains("dark");
+ el("#theme").textContent=darkMode?"Light":"Dark";
+ el("#log").setAttribute("aria-pressed",logarithmic);
+ el("#log").hidden=first<=0||last===first;
+ for(const s of traces){
+  s.color=(darkMode?dark:light)[s.order%light.length];
+  s.box.checked=s.on;
+  s.box.style.accentColor=s.color;
+  s.label.style.color=s.on?s.color:"var(--dim)";
+  s.reading.hidden=!s.on;
+  s.dot.style.display="none";
+ }
+ el("#empty").hidden=traces.some(s=>s.on);
+ for(const p of panels.values()){
+  p.section.hidden=!p.lines.some(s=>s.on);
+  if(!p.section.hidden)chart(p);
+ }
+ cursor();
+}
+function controls(p){
+ const node=p.node;
+ function coordinate(event){
+  const t=event.clientX-node.getBoundingClientRect().left;
+  return Math.max(0,Math.min(1,(t-p.left)/(p.right-p.left)));
+ }
+ function target(f){return nearest(original(lo+f*(hi-lo)))}
+ node.onpointerdown=e=>{
+  if(e.button!==0 || drag!==null)return;
+  node.setPointerCapture(e.pointerId);
+  drag={from:coordinate(e),id:e.pointerId};
+ };
+ node.onpointermove=e=>{
+  const f=coordinate(e);
+  if(drag!==null && drag.id===e.pointerId){
+   for(const panel of panels.values())if(!panel.section.hidden){
+    const width=panel.right-panel.left;
+    Object.assign(panel.box.style,{display:"block",top:panel.top+"px",height:panel.bottom-panel.top+"px",
+     left:panel.left+Math.min(drag.from,f)*width+"px",width:Math.abs(drag.from-f)*width+"px"});
+   }
+  }
+  cursor(target(f));
+ };
+ node.onpointerleave=()=>{if(drag===null)cursor()};
+ function clearDrag(){
+  drag=null;
+  for(const panel of panels.values())panel.box.style.display="none";
+ }
+ node.onpointercancel=clearDrag;
+ node.onpointerup=e=>{
+  if(drag===null || drag.id!==e.pointerId)return;
+  const f=coordinate(e),g=drag.from;
+  clearDrag();
+  if(Math.abs(f-g)*(p.right-p.left)>5)view(lo+Math.min(f,g)*(hi-lo),lo+Math.max(f,g)*(hi-lo));
+  else pin(target(f));
+ };
+ node.ondblclick=reset;
+ node.onwheel=e=>{
+  if(!e.ctrlKey&&!e.shiftKey)return;
+  e.preventDefault();zoom(e.deltaY>0?1.35:1/1.35,coordinate(e));
+ };
+}
+for(const p of panels.values()){
+ p.section=add(el("#plots"),"section");
+ const title=add(p.section,"div","","head");
+ const kind=units[p.unit]||p.unit||"Signal";
+ add(title,"h2",kind);
+ add(title,"span",p.unit,"unit");
+ add(title,"small",xlabel+(xunit?" ("+xunit+")":""));
+ p.node=add(p.section,"div","","chart");
+ p.canvas=add(p.node,"canvas");
+ p.canvas.setAttribute("aria-label",kind+" vs "+xlabel+". Use the Signals panel for sample ranges and cursor values.");
+ p.box=add(p.node,"div","","selection");
+ p.bars=["A","B",""].map((key,i)=>{
+  const b=add(p.node,"div","","bar");
+  b.style.color=["var(--a)","var(--b)","var(--dim)"][i];
+  if(key)add(b,"span").dataset.label=key;
+  return b;
+ });
+ controls(p);
+ add(el("#signals"),"h3",kind+(p.unit?" · "+p.unit:""));
+ for(const s of p.lines){
+  s.dot=add(p.node,"div","","mark");
+  const row=add(el("#signals"),"div","","trace");
+  const head=add(row,"div","","line");
+  s.label=add(head,"label");
+  s.box=add(s.label,"input");s.box.type="checkbox";
+  s.box.onchange=()=>{s.on=s.box.checked;redraw()};
+  add(s.label,"span",s.name);
+  const solo=add(head,"button","Solo");
+  solo.title="Show only this signal";
+  solo.onclick=()=>{for(const line of traces)line.on=line===s;redraw()};
+  if(s.tag)add(row,"small",s.tag,"reading");
+  s.reading=add(row,"div","","reading");
+ }
+}
+add(el("#plots"),"div","Select a signal to display its curve.").id="empty";
+function toggle(on){for(const s of traces)s.on=on;redraw()}
+el("#all").onclick=()=>toggle(true);
+el("#none").onclick=()=>toggle(false);
+el("#a").onclick=()=>selectPin(0);
+el("#b").onclick=()=>selectPin(1);
+el("#clear").onclick=()=>{pins.fill(null);selectPin(0)};
+el("#log").onclick=()=>{logarithmic=!logarithmic;reset()};
+el("#theme").onclick=()=>{document.documentElement.classList.toggle("dark");redraw()};
+el("#in").onclick=()=>zoom(.5);
+el("#out").onclick=()=>zoom(2);
+el("#reset").onclick=reset;
+document.onkeydown=e=>{
+ if(e.ctrlKey||e.metaKey||e.altKey)return;
+ switch(e.key){
+  case "Escape":el("#clear").onclick();break;
+  case "Home":reset();break;
+  case "+":case "=":zoom(.5);break;
+  case "-":zoom(2);break;
+  case "ArrowLeft":case "ArrowRight":{
+   const inc=(hi-lo)*(e.key==="ArrowLeft"?-.2:.2);
+   view(lo+inc,hi+inc);break;
+  }
+  default:return;
+ }
+ e.preventDefault();
+};
+if(matchMedia("(prefers-color-scheme: dark)").matches)document.documentElement.classList.add("dark");
+window.onresize=()=>requestAnimationFrame(redraw);
+reset();
+</script>
+</body>
+</html>

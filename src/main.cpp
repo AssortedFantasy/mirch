@@ -131,9 +131,13 @@ int host_command(int argc, char** argv) {
     std::error_code ec;
     auto exe = executable_path(ec);
     const std::string_view command = argv[1];
-    const auto tool = exe.parent_path().parent_path() / "tools" /
-        (command == "pdk" ? "pdk.py" : command == "import" ? "import.py" :
-         command == "step" ? "step.py" : "decision.py");
+    auto tool = exe.parent_path().parent_path() / "tools";
+    if (command == "compare") tool /= "decision.py";
+    else if (command == "import") tool /= "import.py";
+    else if (command == "pdk") tool /= "pdk.py";
+    else if (command == "step") tool /= "step.py";
+    else if (command == "plot") tool /= "plot.py";
+    else return 2;
     if (ec || !std::filesystem::is_regular_file(tool,ec)) {
         std::cerr << "E_TOOL Cannot find " << tool << " alongside this build.\n";
         return 2;
@@ -676,7 +680,7 @@ int main(int argc, char** argv) {
         if (leading) {
             if (name != "ports" && name != "bias" && name != "compare" && name != "pdk" &&
                 name != "noise" && name != "disturb" && name != "skew" && name != "fault" &&
-                name != "tolerance" && name != "import" && name != "step" && name != "stb" && name != "pss") {
+                name != "tolerance" && name != "import" && name != "plot" && name != "step" && name != "stb" && name != "pss") {
                 std::cerr << "E_OPTION Unknown help topic " << name << ". See mirch --help.\n";
                 return 2;
             }
@@ -710,7 +714,7 @@ int main(int argc, char** argv) {
         if (cmd == "stb") return stb_cli(argc-1,argv+1,flags.module);
         if (cmd == "ports") return ports_cli(argc-1,argv+1,flags.module);
         if (cmd == "bias") return bias_cli(argc-1,argv+1,flags.module);
-        if (cmd == "compare" || cmd == "pdk" || cmd == "import" || cmd == "step") return host_command(argc,argv);
+        if (cmd == "compare" || cmd == "pdk" || cmd == "import" || cmd == "plot" || cmd == "step") return host_command(argc,argv);
         if (cmd == "--quantity") {
             if (argc < 3) { std::cerr << "Expected one or more physical quantities.\n"; return 2; }
             try {
