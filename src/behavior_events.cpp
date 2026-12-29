@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <numeric>
 
 namespace mirch {
 
@@ -46,6 +47,7 @@ void BehaviorLaw::operator()(PhysicsBuilder& b) const {
 
 double BehaviorRate::at(double t, bool right) const {
     if (!right && !t) return 0; // stationary prehistory
+    if (clock) return sign * clock(t);
     if (!source) return 1; // ddt(time)
     if (source->wave == Wave::Sin)
         return sign * (right ? source->sin_slope(t) : sine::arriving_slope(*source,t));
@@ -119,6 +121,98 @@ static const Device* series_coil(const Circuit& c, int branch, bool& reverse) {
     return nullptr;
 }
 
+// Follow only exact differential copies. A hidden controller state can
+// read a copy of a measured voltage while the rest of the law still
+// uses the solved voltage. Stop at storage, feedback or a switching law.
+// A source depending solely on time has an analytic partial at every
+// stage, even when its voltage does not move by a representable bit.
+static bool voltage_rate(const Circuit& c, int& p, int& q, BehaviorRate& rate,
+                         BehaviorRate::Mode mode) {
+    vector<const Device*> seen;
+    for (;;) {
+        bool alias = false;
+        for (const auto& d : c.devices) {
+            if (d.branch < 0) continue;
+            if (d.pin[0]==p && d.pin[1]==q) rate.sign = 1;
+            else if (d.pin[0]==q && d.pin[1]==p) rate.sign = -1;
+            else continue;
+            if (d.kind==Kind::V && (d.source.wave==Wave::Sin ||
+                d.source.wave==Wave::PWL || d.source.wave==Wave::Pulse)) {
+                rate.source = &d.source;
+                return true;
+            }
+            if (mode==BehaviorRate::Mode::Replay) continue;
+            if (d.kind==Kind::E && std::abs(d.value)==1) {
+                p = d.pin[2];
+                q = d.pin[3];
+                if (d.value<0) std::swap(p,q);
+            } else {
+                if (!d.physics || !d.physics->behavior || d.physics->guarded ||
+                    !d.physics->current_inputs.empty()) continue;
+                auto law = d.physics->model->build.target<BehaviorLaw>();
+                if (!law || law->dynamic_condition || !law->states.empty()) continue;
+                if (law->branch==2) {
+                    rate.clock = [&d, slope=BehaviorSlope(d)](double t) mutable {
+                        slope.evaluate(d,{},t);
+                        double v = slope.value[slope.clock];
+                        if (!std::isfinite(v))
+                            throw Error("E_DEVICE",d.name + " has nonfinite voltage slope.");
+                        return v;
+                    };
+                    return true;
+                }
+                auto& g = law->graph;
+                const auto& root = g.node(law->root);
+                if (root.op!=IrOp::Sub || g.node(root.a).op!=IrOp::Var ||
+                    g.node(root.b).op!=IrOp::Var) continue;
+                p = d.physics->resolved_pins[g.node(root.a).index];
+                q = d.physics->resolved_pins[g.node(root.b).index];
+            }
+            if (std::find(seen.begin(),seen.end(),&d)!=seen.end()) return false;
+            seen.push_back(&d);
+            if (rate.sign<0) std::swap(p,q);
+            alias = true;
+            break;
+        }
+        if (!alias) break;
+    }
+    return false;
+}
+
+// V(x) = V(p,q) is an algebraic identity. Differentiate the two
+// underlying voltage increments, before they are rounded to an absolute
+// sample of V(x). Preserve the original control for the rest of the law.
+// Insert the taps before private states without changing the MNA layout.
+static void tap_rate(PhysicsModel& model, size_t index) {
+    auto& law = *model.build.target<BehaviorLaw>();
+    const int first = law.first_state;
+    PhysicsGraph::Specialization spec;
+    spec.hoist_recip = false;
+    for (int i=0; i<model.num_ports(); ++i)
+        spec.var_remap.push_back(i<first ? i : i+2);
+    vector<ExprId> ids(law.graph.size());
+    std::iota(ids.begin(),ids.end(),0);
+    PhysicsGraph dst;
+    auto map = law.graph.specialize_into(dst,spec,ids);
+    law.root = map[law.root];
+    for (auto& s : law.states) {
+        s.input = map[s.input];
+        s.initial = map[s.initial];
+        if (s.scale >= 0) s.scale = map[s.scale];
+    }
+    for (auto& b : law.boundaries) {
+        b.positive = map[b.positive];
+        b.negative = map[b.negative];
+    }
+    law.states[index].input = (dst.var(first)-dst.var(first+1)).id();
+    law.graph = std::move(dst);
+    law.first_state += 2;
+    if (law.branch>=0) law.branch += 2;
+    model.id += " tap" + std::to_string(index);
+    model.ports.insert(model.ports.begin()+first,
+                       {{"tap"+std::to_string(first)},{"tap"+std::to_string(first+1)}});
+}
+
 vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
                                            std::unique_ptr<Circuit>& copy, Mode mode) {
     vector<BehaviorRate> rates;
@@ -130,26 +224,24 @@ vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
         if (!law) continue;
         std::shared_ptr<PhysicsModel> model;
         Vec added;
+        vector<int> taps;
         for (size_t i=0; i<law->states.size(); ++i) {
             const auto& s = law->states[i];
             if (!s.differentiate) continue;
             auto& n = law->graph.node(s.input);
-            BehaviorRate rate{d.physics_start+int(i),nullptr,1};
+            BehaviorRate rate{d.physics_start+int(i),nullptr,1,{}};
             if (n.op == IrOp::Sub && law->graph.node(n.a).op == IrOp::Var &&
                 law->graph.node(n.b).op == IrOp::Var) {
                 int p = data.resolved_pins[law->graph.node(n.a).index];
                 int q = data.resolved_pins[law->graph.node(n.b).index];
-                for (const auto& drive : original.devices) {
-                    if (drive.kind != Kind::V || (drive.source.wave != Wave::Sin &&
-                        drive.source.wave != Wave::PWL && drive.source.wave != Wave::Pulse)) continue;
-                    if (drive.pin[0] == p && drive.pin[1] == q) rate.sign = 1;
-                    else if (drive.pin[0] == q && drive.pin[1] == p) rate.sign = -1;
-                    else continue;
-                    rate.source = &drive.source;
-                    break;
-                }
-                if (!rate.source) {
+                const int a=p,b=q;
+                if (!voltage_rate(original,p,q,rate,mode)) {
                     if (mode == Mode::Replay) continue;
+                    if (a!=p || b!=q) {
+                        if (!model) model = std::make_shared<PhysicsModel>(*data.model);
+                        tap_rate(*model,i);
+                        taps.insert(taps.end(),{p,q});
+                    }
                     for (const auto& cap : original.devices) {
                         if (!voltage_cap(cap)) continue;
                         bool reverse = cap.pin[0] == q && cap.pin[1] == p;
@@ -171,12 +263,14 @@ vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
             if (!model) model = std::make_shared<PhysicsModel>(*data.model);
             model->build.target<BehaviorLaw>()->states[i].prescribed = true;
             model->id += " rate" + std::to_string(i);
-            rates.push_back(rate);
+            rates.push_back(std::move(rate));
         }
         if (!model) continue;
         if (!copy) copy = std::make_unique<Circuit>(original);
         auto& binding = copy->devices[k].physics;
         binding = std::make_shared<PhysicsDeviceData>(*binding);
+        binding->extra_pins.insert(binding->extra_pins.end(),taps.begin(),taps.end());
+        binding->resolved_pins.insert(binding->resolved_pins.begin()+law->first_state,taps.begin(),taps.end());
         binding->params.insert(binding->params.end(),added.begin(),added.end());
         binding->behavior = model;
         binding->model = model.get();

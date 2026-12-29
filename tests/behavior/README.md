@@ -10,6 +10,15 @@ pulse independently.
 
 ## Behavioral state
 
+Two tests exercise differentiation through voltage sources. A 100 kHz
+cosine rides on 12 V and drives a pair of reversed voltage copies. Its
+closed-form slope checks polarity and the trajectory between extrema.
+In a feedback controller, KCL at the second RC stage independently gives
+the rate of the output. Taking the rate of a rounded sample of the
+controller's error instead can stall the solver near a turning point.
+Direct integration follows unity-gain differential copies down to their
+controls and evaluates the time partial of smooth time-only sources.
+
 Try the [chirped oscillator, PI loop and charge monitor](../../examples/behavior/README.md).
 The regular check exercises bias, AC, transient and sensitivity. The
 optional `python3 tests/behavior/rates.py out/mirch --show` compares

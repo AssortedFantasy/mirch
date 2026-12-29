@@ -619,6 +619,40 @@ Rmeter meter 0 1k
 assert abs(rates["dose"] - 1e-9*(.4+.8*math.tanh(2))) < 1e-15, rates
 assert abs(rates["neg"] + math.pi*.4) < 1e-6, rates
 
+# A clock with a large DC offset has no representable motion on the
+# first small steps. Check both signs and both extrema through a chain
+# of reversed aliases against the continuous derivative.
+times = [.125*i for i in range(1,81)]
+clock_rate = """Bsrc 0 x v={12+cos(2*pi*100k*time)}
+Eneg n 0 x 0 -1
+Bbuf 0 tap v={v(n)}
+Bdiff out 0 v={1u*ddt(v(0,tap))}
+Rload out 0 1k
+.tran to=10u maxstep=50n maxsteps=10000
+""" + "".join(f".measure x{i} v(out) at={t}u\n" for i,t in enumerate(times))
+for method in ("auto", "bdf", "trap", "sdirk2"):
+    trace = solve(clock_rate, "tran.method="+method)
+    for i,t in enumerate(times):
+        target = -.2*math.pi*math.sin(.2*math.pi*t)
+        assert abs(trace[f"x{i}"] - target) < 1e-5, (method,t,target,trace[f"x{i}"])
+
+# Differentiating a voltage copy in closed loop must retain the tiny
+# motion near the plant's turning points. Independently eliminate the
+# derivative of y using C2's current from KCL.
+pid = """Vcmd cmd 0 pulse(0 1 1u 100n 100n 40u 100u)
+Berr err 0 v={v(cmd)-v(y)}
+Bact u 0 v={limit(5*v(err)+200k*idt(v(err))+1u*ddt(v(err)),-2,2)}
+R1 u n1 1k
+C1 n1 0 1n
+R2 n1 y 1k
+C2 y 0 1n
+.tran to=60u maxstep=.5u maxsteps=20000
+""" + "".join(f".measure y{i} v(y) at={i}u\n" for i in range(1,61))
+model = solve(pid)
+control = solve(pid.replace("ddt(v(err))", "(ddt(v(cmd))-1Meg*v(n1,y))"))
+for key, value in model.items():
+    assert abs(value - control[key]) < 1e-5, (key,value,control[key])
+
 # Account for explicit clock motion in the hidden integrand's chord.
 # The ramp lasts 1 us. Its area is .5, then it holds high for .25 us.
 check(solve("""B out 0 v={idt(limit(1Meg*(time-.5u),0,1)*1Meg)}
