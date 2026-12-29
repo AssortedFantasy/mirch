@@ -2,8 +2,17 @@ CXX ?= c++
 WARN := -std=c++20 -Wall -Wextra -Wpedantic
 PROFILE := $(if $(filter undefined,$(origin CXXFLAGS)),release,custom)
 DEV_PROFILE := $(if $(filter undefined,$(origin DEVFLAGS)),dev,custom)
-CXXFLAGS ?= -O3 -g $(WARN)
-DEVFLAGS ?= -O1 -g0 $(WARN)
+# Keep ordinary function symbols. Opt in to source and variable information.
+DEBUG ?= 0
+ifeq ($(DEBUG),1)
+DEBUG_FLAG := -g
+else ifeq ($(DEBUG),0)
+DEBUG_FLAG := -g0
+else
+$(error DEBUG must be 0 or 1)
+endif
+CXXFLAGS ?= -O3 $(DEBUG_FLAG) $(WARN)
+DEVFLAGS ?= -O1 $(DEBUG_FLAG) $(WARN)
 override CPPFLAGS += -Isrc
 LDLIBS += -ldl
 ifneq ($(V),1)
@@ -62,11 +71,11 @@ BSIM_INPUTS := $(shell cd $(call quote,$(NGBUILD)) && find -L build/src/include 
     $(addprefix src/src/spicelib/devices/,bsim4 bsim4v5 bsim4v6 bsim4v7) -type f \( -name '*.c' -o -name '*.h' \) \
     -exec sha256sum {} + | LC_ALL=C sort | sha256sum)
 endif
-$(eval $(call stamp,out/.bsim4,$(call digest,$(RULES) $(call tool,$(CC)) $(ARCHIVER) $(NGBUILD) $(BSIM_INPUTS) CPATH=$(CPATH) C_INCLUDE_PATH=$(C_INCLUDE_PATH))))
+$(eval $(call stamp,out/.bsim4,$(call digest,$(RULES) $(call tool,$(CC)) $(ARCHIVER) $(NGBUILD) $(BSIM_INPUTS) DEBUG=$(DEBUG) CPATH=$(CPATH) C_INCLUDE_PATH=$(C_INCLUDE_PATH))))
 $(eval $(call stamp,out/.osdi,$(call digest,$(NGSOURCE) $(shell sha256sum $(call quote,$(NGSOURCE)/src/osdi/osdi.h) 2>/dev/null))))
 out/bsim4.a: models/bsim4/adapter.c models/bsim4/bsim4.h models/bsim4/build.sh models/bsim4/host.h models/bsim4/revision.c models/bsim4/bridge.h out/.bsim4
 	@test -n "$(NGBUILD)" || { echo 'Set NGBUILD to the configured ngspice 47 root containing src/ and build/.' >&2; exit 1; }
-	models/bsim4/build.sh "$(NGBUILD)" $@
+	MIRCH_DEBUG=$(DEBUG) models/bsim4/build.sh "$(NGBUILD)" $@
 
 # Reuse each family of objects across explicit builds and the selected CLI.
 ACTIVE := $(or $(strip $(file <out/models/active)),core)

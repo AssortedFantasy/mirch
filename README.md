@@ -21,6 +21,8 @@ make -sj4
 out/mirch run examples/filter.mi --experiment charge
 ```
 
+For source-level debugging, build with [`make -j4 DEBUG=1`](tools/testing.md#development-and-optimized-builds).
+
 Override parameters from the command line without editing the [filter](examples/filter.mi), and inspect structured JSON when a signal misses its deadline instead of treating every nonzero exit as a crashed simulation:
 
 ```sh

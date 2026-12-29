@@ -25,6 +25,7 @@ printf '%s\n' '#include_next "ngspice/config.h"' '#undef USE_OMP' > "$tmp/ngspic
 compile() {
     target=$1
     shift
+    if [ "${MIRCH_DEBUG:-0}" = 1 ]; then set -- -g "$@"; fi
     "${CC:-cc}" -std=gnu11 -O3 -fPIC -fvisibility=hidden -DHAVE_CONFIG_H \
         -I"$tmp" -I"$inc" -I"$src/include" -I"$dev" -include "$here/host.h" \
         -c "$@" -o "$tmp/$target.o"

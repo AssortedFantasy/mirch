@@ -373,13 +373,32 @@ class BuildTest(unittest.TestCase):
         command = ["make", "-j2", *args]
         result = subprocess.run(command, cwd=self.root, text=True, capture_output=True,
                                 env={k: v for k, v in os.environ.items()
-                                     if k not in {"CXX", "CXXFLAGS", "CPPFLAGS", "DEVFLAGS", "NGBUILD",
+                                     if k not in {"CXX", "CXXFLAGS", "CPPFLAGS", "DEVFLAGS", "DEBUG", "NGBUILD",
                                                   "NGSOURCE", "MAKEFLAGS", "MAKELEVEL", "MFLAGS"}})
         self.assertEqual(result.returncode != 0, fail, (args, result.stdout, result.stderr))
         return result.stdout + result.stderr
 
     def value(self, binary="mirch"):
         return subprocess.run([self.root / "out" / binary], cwd=self.root).returncode
+
+    def test_debug_info_is_opt_in(self):
+        targets = ("all", "dev", "out/check-demo", "out/dev/check-demo")
+        for flags, symbol in (((), "-g0"), (("DEBUG=1",), "-g"), ((), "-g0")):
+            commands = self.make("V=1", *targets, *flags)
+            builds = [line.split() for line in commands.splitlines() if " -c " in line]
+            self.assertEqual(len(builds), 6)
+            for build in builds:
+                self.assertIn(symbol, build)
+                self.assertIn("-O1" if build[build.index("-o")+1].startswith("out/dev/") else "-O3", build)
+            self.make("-q", *targets, *flags)
+            for name in ("mirch", "mirch-dev", "check-demo", "dev/check-demo"):
+                binary = self.root / "out" / name
+                self.assertEqual(self.value(name), 2)
+                if shutil.which("readelf"):
+                    sections = subprocess.check_output(["readelf", "-SW", binary], text=True)
+                    self.assertIn(".symtab", sections)
+                    self.assertEqual(".debug_info" in sections, symbol == "-g")
+        self.assertIn("DEBUG must be 0 or 1", self.make("DEBUG=2", fail=True))
 
     def test_config_and_reversion(self):
         targets = ("out/mirch", "out/check-demo")
@@ -477,6 +496,9 @@ class BuildTest(unittest.TestCase):
             self.active.write_text(family + "\n")
             self.make()
             self.assertEqual(self.value(), expected)
+        # The C adapter has a separate build stamp.
+        self.assertIn("MIRCH_DEBUG=1", self.make("DEBUG=1", "V=1"))
+        self.assertIn("MIRCH_DEBUG=0", self.make("V=1"))
         # A newly provisioned snapshot can have older timestamps.
         osdi.write_text("#define OSDI_VALUE 32\n")
         config.write_text("int adapter(void) { return 64; }\n")

@@ -118,8 +118,19 @@ make -j4 dev-unit
 
 `make dev` uses `DEVFLAGS` (default `-O1 -g0`) and writes `out/mirch-dev`.
 The ordinary build, focused runner and `make check` use `CXXFLAGS` (default
-`-O3 -g`). Both defaults enable C++20 and the same warnings. Rerun
-`make -j4 check` with default flags before integrating, and use the optimized
+`-O3 -g0`). Both defaults keep function names for profiling and omit the
+larger source and variable information. Both enable C++20 and the same warnings.
+
+Use `make -j4 DEBUG=1` for source lines and variable information at the
+usual optimization level, or `make -j4 dev DEBUG=1` for easier stepping
+at `-O1`. Optimization can still move instructions or eliminate variables.
+The flag also applies to test drivers and the optional BSIM4 C build.
+Explicit `CXXFLAGS` or `DEVFLAGS` replace the corresponding C++ defaults,
+so include `-g` in custom flags when needed. Keep the same setting for
+subsequent builds, e.g. `DEBUG=1 python3 tools/test.py smoke/alias`.
+Returning to `make -j4` rebuilds the affected objects without debug info.
+
+Rerun `make -j4 check` with default flags before integrating, and use the optimized
 binary for timing claims. Run one Make invocation per checkout at a time.
 Use `V=1` to see commands or `make -nB out/mirch` to inspect the full recipe.
 
