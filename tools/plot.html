@@ -70,7 +70,10 @@ aside h2 {margin-right:auto}
 .trace label {min-width:0;overflow-wrap:anywhere;font:600 13px var(--mono);cursor:pointer;display:flex;align-items:center;gap:7px}
 .trace label input {appearance:none;cursor:pointer;color:inherit;margin:0;width:13px;height:13px;flex-shrink:0;border:1px solid currentColor}
 .trace label input:checked {background:currentColor;box-shadow:inset 0 0 0 2px var(--sheet)}
-.trace .line button {margin-left:auto;border:none;color:var(--dim)}
+.trace .line {gap:2px}
+.trace .line button {border:none;color:var(--dim);padding:4px 5px}
+.trace .line label {margin-right:auto}
+.trace .line button:hover {color:var(--accent)}
 .reading {font:12px/1.6 var(--mono);margin:2px 0 0 21px;overflow-wrap:anywhere;color:var(--dim)}
 .reading strong {font-weight:500;color:var(--ink)}
 .reading i {font-style:normal}
@@ -117,9 +120,9 @@ aside h2 {margin-right:auto}
 <main>
  <div>
   <div id="plots"></div>
-  <small id="hint">Drag to zoom · Click to pin A and B to samples · Double-click to fit · Arrow keys pan · Esc clears cursors</small>
+  <small id="hint">Drag to zoom · Click to pin A and B to samples · Min and Max pin visible extrema · [ ] step one sample · Arrow keys pan · Esc clears cursors</small>
  </div>
- <aside>
+ <aside aria-label="Signal readouts">
   <div class="head"><h2>Signals</h2><button id="all">Show all</button><button id="none">Hide all</button></div>
   <div id="hover"></div>
   <small id="legend"></small>
@@ -157,7 +160,7 @@ for(const group of model.groups){
   if(!panels.has(unit)) panels.set(unit,{unit,lines:[]});
   const panel=panels.get(unit);
   const line={x,y:words(series.y),name:series.name,tag:group.tag,on:true,
-              order:panel.lines.length,panel};
+              order:model.groups.length===1?traces.length:panel.lines.length,panel};
   delete series.y;
   panel.lines.push(line); traces.push(line);
  }
@@ -270,8 +273,12 @@ function layout(p){
   const l=lower(x,lo===start?first:original(lo)),r=upper(x,hi===end?last:original(hi));
   s.l=Math.max(0,l-1);s.r=Math.min(x.length,r+1);
   let low=Infinity,high=-Infinity;
-  for(let i=l;i<r;i++) if(Number.isFinite(y[i])){low=Math.min(low,y[i]);high=Math.max(high,y[i])}
+  for(let i=l;i<r;i++) if(Number.isFinite(y[i])){
+   if(y[i]<low){low=y[i];s.lowAt=x[i]}
+   if(y[i]>high){high=y[i];s.highAt=x[i]}
+  }
   s.low=low;s.high=high;show(low);show(high);
+  s.min.disabled=s.max.disabled=!Number.isFinite(low);
   for(const [i,edge] of [[l,lo],[r,hi]]){
    if(i>0 && i<x.length && x[i-1]<x[i]){
     const f=(edge-X(x[i-1]))/(X(x[i])-X(x[i-1]));
@@ -339,10 +346,29 @@ function selectPin(i){active=i;cursor()}
 function pin(x){
  if(x!==null){pins[active]=x;selectPin(1-active)}
 }
+// Move one actual sample, even for two sides of a jump one ulp apart.
+function movePin(forward){
+ const current=pins[active];
+ const edge=forward?Infinity:-Infinity;
+ let next=edge;
+ for(const s of traces) if(s.on){
+  const x=s.x;
+  const i=forward?(current===null?lower(x,original(lo)):upper(x,current)):
+                  (current===null?upper(x,original(hi)):lower(x,current))-1;
+  if(i>=0&&i<x.length)next=forward?Math.min(next,x[i]):Math.max(next,x[i]);
+ }
+ if(next===edge)return;
+ pins[active]=next;
+ if(X(next)<lo || X(next)>hi){
+  const half=(hi-lo)/2;view(X(next)-half,X(next)+half);
+ }else cursor();
+}
 function cursor(at=null){
  const [a,b]=pins;
  el("#a").textContent="A  "+eng(a,xunit,7);
  el("#b").textContent="B  "+eng(b,xunit,7);
+ el("#a").title=a===null?"Place cursor A":"A = "+a+" "+xunit;
+ el("#b").title=b===null?"Place cursor B":"B = "+b+" "+xunit;
  el("#a").setAttribute("aria-pressed",active===0);
  el("#b").setAttribute("aria-pressed",active===1);
  el("#delta").textContent=(a!==null&&b!==null)?"Δ "+eng(b-a,xunit,7):"";
@@ -394,6 +420,7 @@ function redraw(){
   s.box.checked=s.on;
   s.label.style.color=s.on?s.color:"var(--dim)";
   s.reading.hidden=!s.on;
+  s.min.hidden=s.max.hidden=!s.on;
   s.dot.style.display="none";
  }
  el("#empty").hidden=traces.some(s=>s.on);
@@ -442,7 +469,7 @@ function controls(p){
   if(Math.abs(f-g)*(p.right-p.left)>5)view(lo+Math.min(f,g)*(hi-lo),lo+Math.max(f,g)*(hi-lo));
   else pin(target(f));
  };
- node.ondblclick=reset;
+
  node.onwheel=e=>{
   if(!e.ctrlKey&&!e.shiftKey)return;
   e.preventDefault();zoom(e.deltaY>0?1.35:1/1.35,coordinate(e));
@@ -475,6 +502,12 @@ for(const p of panels.values()){
   s.box=add(s.label,"input");s.box.type="checkbox";
   s.box.onchange=()=>{s.on=s.box.checked;redraw()};
   add(s.label,"span",s.name);
+  s.min=add(head,"button","Min");
+  s.max=add(head,"button","Max");
+  s.min.title="Pin the lowest visible sample of "+s.name;
+  s.max.title="Pin the highest visible sample of "+s.name;
+  s.min.onclick=()=>pin(s.lowAt);
+  s.max.onclick=()=>pin(s.highAt);
   const solo=add(head,"button","Solo");
   solo.title="Show only this signal";
   solo.onclick=()=>{for(const line of traces)line.on=line===s;redraw()};
@@ -499,6 +532,8 @@ document.onkeydown=e=>{
  switch(e.key){
   case "Escape":el("#clear").onclick();break;
   case "Home":reset();break;
+  case "[":movePin(false);break;
+  case "]":movePin(true);break;
   case "+":case "=":zoom(.5);break;
   case "-":zoom(2);break;
   case "ArrowLeft":case "ArrowRight":{

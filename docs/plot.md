@@ -18,6 +18,10 @@ is sensitive. Both commands expect a new output path.
   horizontal axis. Each signal reports its nearest recorded samples and
   their difference. On different time grids, check each sample time
   before interpreting the difference. Select **A** or **B** to move one.
+- **Min** and **Max** pin the first visible sample at the indicated
+  extreme. Select either cursor and press `[` or `]` to move through the
+  recorded coordinates of the visible signals. Hover over a cursor
+  button to inspect its unrounded coordinate.
 - Use **Solo** to inspect a small signal hidden by another on the same
   scale. Toggle individual signals to change the vertical range.
 - For large runs, restrict the data at the source with
@@ -25,6 +29,19 @@ is sensitive. Both commands expect a new output path.
   Use `--only 'v(out)'` to select a named signal from a saved file.
   Repeat `--only` to select more signals. Omit a trailing unit like
   `[V]` when naming a measurement.
+
+## Find a short voltage dip
+
+The [switched buck](../examples/power/buck_switch.cir) steps its load
+from 300 mA to 1.8 A. A narrow dip in the output may occur between
+clock ticks. Set cursor A with **Min** on the voltage panel and B with
+**Max** on the inductor current. The difference gives the separation
+between sampled extrema in the visible window.
+
+```sh
+out/mirch run examples/power/buck_switch.cir --trace buck.csv --trace-window 46u 90u
+out/mirch plot buck.csv --only 'v(out)' --only 'i(Lfilter)' -o buck.html
+```
 
 ## Compare waveforms
 
