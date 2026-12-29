@@ -636,3 +636,9 @@ sensitivity to the predictor. A common error in both runs can survive it.
 To stress a tighter solve, add `--control very --seeds 2 9 10 --slew .8`
 in place of the default-control seed sweep. Seed 2 alone exceeded a
 60 s timeout on `00e080a` despite passing at the looser setting.
+With the [compact charge quadrature](../bdf/README.md) change in
+`95ec7e9`, a combined build completed all three 500 ps runs in
+7,291, 6,407 and 7,397 BDF steps respectively. The largest endpoint
+error was 0.285 µV and the largest integrated imbalance 1.07 × 10⁻²² C,
+rounded up. Seed 2 drew 14.62645 fC from the supply. An explicit
+SDIRK2 check on that case gave 14.62655 fC in 180,328 steps.
