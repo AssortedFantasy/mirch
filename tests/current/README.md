@@ -84,6 +84,16 @@ tolerances. Refine the grid on curved signals. A current-only trace
 cannot reconstruct the new interpolation in deep reverse bias, where
 several distinct voltages round to the same current.
 
+## Can a grounded amplifier read a floating sensor?
+
+The [check](check.py) drives a diode on a 400 V rail at 100 mV plus
+a 50 µV sine. The junction draws its Shockley current plus the slope
+times 2 pF / √(1 − Vj / 1 V). The grounded voltage amplifier and a
+transconductor driving 10 kΩ must both report **26.496 mV** at 15 ns.
+Both sense ports draw zero current. Their input pairs can use a
+[local reference](../power/README.md) independently of their outputs.
+The diode's private Vj already measures a voltage difference.
+
 ## What is still missing?
 
 The [ordinary diode](../diode/README.md) represents conduction only.

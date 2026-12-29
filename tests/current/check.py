@@ -510,6 +510,39 @@ C1 in 0 1n
 close(row, "phase", -.0005*math.pi, rel=1e-5)
 close(row, "back", .0005*math.pi)
 
+# A biased junction senses a small signal at high common mode. Its
+# private Vj is a local difference. Neither remote amplifier can draw
+# current from the sense pair. Their outputs are ground referenced.
+omega = math.tau*20e6
+angle = math.radians(40) + omega*15e-9
+signal, slope = 50e-6*math.sin(angle), 50e-6*omega*math.cos(angle)
+bias = .1 + signal
+clamp = 1e-15*math.expm1(bias/(kq*300.15)) + 2e-12*slope/math.sqrt(1-bias)
+for method in ("sdirk2", "bdf", "trap"):
+    row = run(f"""Vref ref 0 400
+Voffset mid ref .1
+V1 x mid sin(0 50u 20Meg 0 0 40)
+C1 x ref 10p
+D1 x ref j
+.model j d (is=1f cjo=2p vj=1 m=.5)
+E1 analog 0 x mid 1000
+G1 0 out x mid .1
+R1 out 0 10k
+.tran to=30n maxstep=1n rtol=1e-6 atol=1e-12 method={method}
+.measure junction v(@D1[vj]) at=15n
+.measure clamp i(D1) at=15n
+.measure source i(V1) at=15n
+.measure quiet i(Vref) at=15n
+.measure analog v(analog) at=15n
+.measure transimp v(out) at=15n
+""")
+    close(row, "junction", bias, "V", rel=1e-8)
+    close(row, "clamp", clamp, rel=1e-5)
+    close(row, "source", -clamp-10e-12*slope, rel=1e-5)
+    close(row, "quiet", 0)
+    for output in ("analog", "transimp"):
+        close(row, output, 1000*signal, "V", rel=1e-5)
+
 # A 1 ms linear turn-on drives a 1 s time constant. Integrate its
 # slope against exp(-t/tau) to predict the remaining displacement current.
 # The 100 aA excitation sits between two opposing 1 A stamps.

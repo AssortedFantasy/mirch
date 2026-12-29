@@ -1,6 +1,7 @@
 #pragma once
 
 #include "circuit.hpp"
+#include "junction_diode.hpp"
 #include "node_groups.hpp"
 #include "stamp.hpp"
 #include "storage.hpp"
@@ -30,10 +31,18 @@ inline Vec voltage_references(const Circuit& c, vector<bool>* isolated = nullptr
             // Given initial voltages are physical terminal differences.
             if (trajectory && (c.opt.given || d.source.wave != Wave::DC)) domains.join(i+1,j+1);
             break;
-        case Kind::Physics:
-            // Even a constant offset changes a nonlinear differential
-            // capacitance. Keep both terminals in the same coordinates.
-            if (!trajectory || !(voltage_cap(d) || nonlinear_coil(d))) return {};
+        case Kind::E: case Kind::G:
+            // A differential sense port transfers a voltage, never
+            // charge. Its output can have an independent DC reference.
+            domains.join(d.pin[2]+1,d.pin[3]+1);
+            [[fallthrough]];
+        case Kind::D: case Kind::Physics:
+            if (!trajectory) return {};
+            // The junction diode's private Vj is already a difference.
+            // Keep external terminal pairs together, including nonlinear
+            // storage whose slope depends on the physical terminal bias.
+            if (d.kind == Kind::Physics &&
+                !(voltage_cap(d) || nonlinear_coil(d) || junction_diode(d))) return {};
             domains.join(i+1,j+1);
             break;
         case Kind::NMOS: case Kind::PMOS:
