@@ -17,7 +17,7 @@ unnecessary. For transistor models *inside* Mirch, use the separate
 
 ## Build ngspice 47
 
-Tested on Linux x86-64 with GCC 13 and Python 3.12. On Ubuntu, the additional
+The builder supports Linux x86-64 and ARM64. On Ubuntu, the additional
 build dependencies can be installed during environment setup with
 
 ```sh
@@ -49,7 +49,8 @@ The final waveform checks use two grids. This is an RC accuracy check. Use
   It compiles a fresh Git archive of that commit, ignoring working tree edits.
   For a preloaded Git checkout at `DIR/ngspice`, replace `--fetch` with
   `--sources DIR`. Omit both to use the cache offline.
-* **Recipe.** GCC `-m64 -O2`, KLU, XSPICE and OSDI, without X11 or FFTW3.
+* **Recipe.** GCC `-O2` (also `-m64` on x86-64), KLU, XSPICE and OSDI,
+  without X11 or FFTW3.
   One four-job build from cached sources took 84 seconds. The largest child
   used about 200 MiB of resident memory. Allow several hundred MiB of scratch
   disk space. The source cache and installation occupied about 90 and 9 MiB

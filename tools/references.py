@@ -21,8 +21,10 @@ else:
 
 ROOT = models.ROOT
 NAME = "ngspice-47"
+# GCC on AArch64 uses a 64-bit ABI by default and has no x86 -m64 option.
+ABI = "" if models.LINUX_ARM64 else "-m64 "
 FLAGS = ["--without-x", "--without-fftw3", "--enable-klu", "--enable-xspice",
-         "--enable-osdi", "CC=gcc", "CFLAGS=-m64 -O2", "LDFLAGS=-m64 -s"]
+         "--enable-osdi", "CC=gcc", f"CFLAGS={ABI}-O2", f"LDFLAGS={ABI}-s"]
 
 
 def digest(path):
@@ -56,14 +58,14 @@ def verify(prefix):
 
 
 def install(prefix, args):
-    if platform.system() != "Linux" or platform.machine() != "x86_64":
-        raise ValueError("this reference build targets Linux x86-64")
     if not re.fullmatch(r"[-a-zA-Z0-9_./]+", str(prefix)):
         raise ValueError("choose a simple --prefix without spaces or shell metacharacters")
     dest = prefix / NAME
     exe = prefix / "bin" / NAME
     if any(os.path.lexists(p) for p in (dest, exe)):
         raise ValueError(f"installation already exists in {prefix}. Use verify or a fresh --prefix.")
+    if platform.system() != "Linux" or not (models.LINUX_ARM64 or platform.machine() == "x86_64"):
+        raise ValueError("this reference build targets Linux x86-64 and ARM64")
     tools = ["git", "tar", "gcc", "make", "autoconf", "automake", "libtoolize", "bison", "flex"]
     missing = [tool for tool in tools if not shutil.which(tool)]
     if missing:
