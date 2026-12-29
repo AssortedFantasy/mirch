@@ -887,6 +887,7 @@ class BDF {
     DifferentialCharge differential;
     System origin;
     bool have_origin = false;
+    vector<const Device*> zero_rs;
     bool compact = false, nonlinear_cap = false;
     Vec operands, charge_correction;
 #ifdef MIRCH_OSDI
@@ -1072,6 +1073,13 @@ class BDF {
                              d->kind==Kind::H ? d->value*dense[d->control] :
                              d->kind==Kind::R ? d->value*dense[i] : f.h*voltage_rate[i];
                 rhs[i]=drive-(get(dense,p)-get(dense,n));
+            }
+            // An ideal junction contact also fixes an affine voltage
+            // difference. Repeatedly rounding its absolute drop injects
+            // C*ulp/h as the step shrinks. Use increments for Newton,
+            // preserving the absolute KVL test above.
+            if (average) for (auto d : zero_rs) {
+                rhs[d->branch]=dense[d->physics_start]-(get(dense,d->pin[0])-get(dense,d->pin[1]));
             }
 #ifdef MIRCH_OSDI
             // CMG107 stores each contact voltage as a separate unknown.
@@ -1520,6 +1528,10 @@ public:
             }
 #endif
             compact |= d.model.level==54 || d.model.uses_osdi();
+            if (junction_diode(d) && junction_storage(d)) {
+                nonlinear_cap = true;
+                if (!junction_resistance(d,c.opt.temp_c+273.15)) zero_rs.push_back(&d);
+            }
             nonlinear_cap |= voltage_cap(d) || (d.model.bipolar && d.model.bipolar->stores_charge());
             if (mos_drain(d) && d.model.level==1 && !d.physics) channels.push_back(&d);
             nonlinear |= mos_drain(d) || d.kind==Kind::D || d.kind==Kind::NPN ||

@@ -6,6 +6,7 @@
 #include "analysis.hpp"
 #include "bdf.hpp"
 #include "junction_diode.hpp"
+#include "sine.hpp"
 #include "meter.hpp"
 #include "mos_steps.hpp"
 #include "node_groups.hpp"
@@ -192,13 +193,20 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     bool nmos = false, pmos = false, compact = false, storage = false;
     bool voltage = false, current = false, winding = false;
     bool sine = false, bipolar_or_jfet = false, analog = false;
-    bool extra_laws = false;
+    bool extra_laws = false, diode_filter = true;
     for (const auto& d : c.devices) {
         if (moving_storage(d))
             return choose(TranMethod::Sdirk2,"Time-dependent storage.");
         if (d.physics && (d.physics->guarded || d.physics->reads_time))
             return choose(TranMethod::Sdirk2,"Time-dependent or event-driven device equation.");
         sine |= d.source.wave == Wave::Sin;
+        // A sinusoidally voltage-driven diode filter has smooth forcing
+        // and stiff junction storage. Exclude active devices, switching
+        // edges and current drives that can constrain a winding slope.
+        diode_filter &= d.kind == Kind::C || d.kind == Kind::L || d.kind == Kind::R ||
+                        d.kind == Kind::D || junction_diode(d) ||
+                        ((d.kind == Kind::V || d.kind == Kind::I) && d.source.wave == Wave::DC) ||
+                        (d.kind == Kind::V && d.source.wave == Wave::Sin && !sine::delay(d.source.args));
         switch (d.kind) {
         case Kind::I: current |= d.source.wave != Wave::DC; break;
         case Kind::V: voltage |= d.source.wave != Wave::DC; break;
@@ -256,8 +264,10 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         // endpoint projection in BDF, including at unrelated corners.
         if (bipolar_or_jfet && !sine)
             return choose(TranMethod::Sdirk2,"Bipolar or JFET charge without sinusoidal projection.");
+        if (winding && diode_filter && sine && c.opt.rtol <= 1e-4)
+            return choose(TranMethod::Bdf,"Sinusoidal diode network with junction charge and LC filtering.");
         // Loose controls can underresolve a conducting transition in a
-        // switching converter. Retain SDIRK2 for non-MOS LC modes.
+        // switching converter. Retain SDIRK2 for other non-MOS LC modes.
         if (winding && (!(nmos || pmos) || c.opt.rtol > 1e-4))
             return choose(TranMethod::Sdirk2,"Winding without a tightly controlled MOS drive.");
         return choose(TranMethod::Bdf,"Driven nonlinear network with capacitive storage.");

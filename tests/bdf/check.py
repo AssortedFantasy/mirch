@@ -42,6 +42,42 @@ def check(row, key, expected, budget):
 # Rectifier with transit time storage and a smooth sine source.
 replay("bridge", EXE)
 
+# A filtered bridge can take more than 90,000 SDIRK2 steps by 100 us.
+# Check both sides of the output LC independently of rectifier ripple.
+for count, rs, cjo, flags in [(3, ".2", "5p", ()), (4, "0", "1n", ()),
+                              (3, ".2", "5p", ("tran.rtol=1e-7", "tran.atol=1e-10")),
+                              (3, "0", "5p", ("tran.rtol=1e-6", "tran.atol=1e-10"))]:
+    bridge = f".model j d is=1p rs={rs} cjo={cjo}\n"
+    for i in range(count):
+        bridge += f"""V{i} a{i} 0 sin(0 20 1k 0 0 {360*i/count})
+R{i} a{i} p{i} .2
+Dp{i} p{i} bus j
+Dn{i} lo p{i} j
+"""
+    bridge += """Rref lo 0 1Meg
+Lf bus out 2m
+Cf out lo 47u
+Rl out lo 50
+.tran to=1m maxstep=15u maxsteps=20000
+.measure stop v(out,lo) at=1m
+.measure start v(out,lo) at=0
+.measure feed i(Lf) integral
+.measure load i(Rl) integral
+.measure first i(Lf) at=0
+.measure last i(Lf) at=1m
+.measure flux v(bus,out) integral
+"""
+    row = run(bridge, *flags)
+    data = {key: value["value"] for key, value in row["results"].items()}
+    check(row, "stop", data["start"] + (data["feed"]-data["load"])/47e-6, 1e-3)
+    check(row, "last", data["first"] + data["flux"]/2e-3, 1e-3)
+    assert 25 < data["stop"] < 35
+    if not flags and rs != "0":
+        short = bridge.split(".tran")[0] + ".tran to=1u\n.measure vo v(out,lo) at=1u\n"
+        run(short, "tran.method=sdirk2", method="sdirk2")
+        run(short, "tran.rtol=1e-3", method="sdirk2")
+
+
 # A current cutset determines V = dΦ/di times the prescribed ramp
 # slope at each endpoint. At reversal a flux divided difference gives
 # a step-average voltage and can force the next defect down to one tick.

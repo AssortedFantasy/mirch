@@ -158,11 +158,24 @@ or Cgd and at least one of the following devices.
 
 This second rule excludes prebias, other MOS levels, coupled coils,
 general OSDI instances and additional compiled laws such as behavioral
-voltage sources. A winding also needs a MOS channel and `rtol` at most
-1e−4. A conduction-only diode with a load capacitor retains SDIRK2
+voltage sources. A winding also needs `rtol` at most 1e−4 and either
+a MOS channel or a diode network with junction charge, fixed RLC,
+DC supplies and one or more undelayed SIN voltage drives.
+A conduction-only diode with a load capacitor retains SDIRK2
 on its own. The [pad](../current/README.md) needs the same time grid
 when adding a direct current probe. BDF uses observed currents in the
 step test.
+
+The [bridge checks](check.py) cover three and four phases with and
+without diode series resistance. They compare integrated capacitor
+current with CΔV and integrated inductor voltage with LΔI. With 5 pF
+junctions and 200 mΩ contacts, the three-phase case used 97,235 SDIRK2
+steps in the first 100 µs on `3af5f2e`. BDF took 1,184 steps for 1 ms.
+Tight tolerances can force very short startup steps. For these, BDF
+and trap can integrate the checked junction charge Jacobian instead
+of subtracting rounded charges. A zero-resistance contact also enforces
+its voltage drop on Newton increments while retaining the absolute KVL
+acceptance check.
 
 BDF and trap can schedule discrete voltage switches when every control
 has an independent DC, PWL or PULSE voltage source across its pins.
