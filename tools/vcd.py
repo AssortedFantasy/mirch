@@ -36,27 +36,32 @@ def thresholds(specs, header):
     return levels
 
 
-def write(trace, output, specs, scale, allow_same_tick):
+def write(trace, output, specs, scale, allow_same_tick, logic_only):
     header = next(trace)
     levels = thresholds(specs, header)
     per_second, step = SCALES[scale]
     put = output.write
     put(f"$timescale {scale} $end\n$scope module mirch $end\n")
-    put("$var real 64 a0 time_s $end\n")
+    if not logic_only:
+        put("$var real 64 a0 time_s $end\n")
     for i, label in enumerate(header[1:], 1):
+        if logic_only and i not in levels:
+            continue
         # Keep the reference a plain identifier even for hierarchical or
         # quoted CSV fields. The index distinguishes colliding spellings.
         name = re.sub("[^a-zA-Z0-9_]+", "_", label).strip("_") or "signal"
         ref = f"ch{i}_{name}"
         original = json.dumps(label).replace("$", r"\u0024")
-        put(f"$comment {ref} = {original} $end\n$var real 64 a{i} {ref} $end\n")
+        put(f"$comment {ref} = {original} $end\n")
+        if not logic_only:
+            put(f"$var real 64 a{i} {ref} $end\n")
         if i in levels:
             low, high = levels[i]
             put(f"$comment {ref}_logic low <= {low} high >= {high} $end\n")
             put(f"$var wire 1 d{i} {ref}_logic $end\n")
     put("$upscope $end\n$enddefinitions $end\n")
 
-    previous = previous_tick = None
+    previous = previous_tick = written_tick = None
     shared = 0
     states = {}
     for sample in trace:
@@ -76,19 +81,27 @@ def write(trace, output, specs, scale, allow_same_tick):
                 raise ValueError(f"{previous} s and {t} s share tick {tick} at {scale}. "
                                  "Choose a finer --timescale or --allow-same-tick")
             shared += 1
-        else:
-            put(f"#{tick}\n")
-        if previous is None:
-            put("$dumpvars\n")
-        put("".join(f"r{x} a{i}\n" for i, x in enumerate(sample)))
+        changes = []
         for i, (low, high) in levels.items():
             value = "0" if sample[i] <= low else "1" if sample[i] >= high else "x"
             if value != states.get(i):
-                put(f"{value}d{i}\n")
+                changes.append(f"{value}d{i}\n")
                 states[i] = value
-        if previous is None:
-            put("$end\n")
+        if changes or not logic_only:
+            if tick != written_tick:
+                put(f"#{tick}\n")
+                written_tick = tick
+            if previous is None:
+                put("$dumpvars\n")
+            if not logic_only:
+                put("".join(f"r{x} a{i}\n" for i, x in enumerate(sample)))
+            put("".join(changes))
+            if previous is None:
+                put("$end\n")
         previous, previous_tick = t, tick
+    if previous_tick != written_tick:
+        # Preserve the final quiet interval on a logic-only trace.
+        put(f"#{previous_tick}\n")
     return shared
 
 
@@ -98,22 +111,26 @@ def main():
     parser.add_argument("output", type=Path, help="new .vcd file")
     parser.add_argument("--logic", action="append", default=[], metavar="COLUMN=LOW,HIGH",
                         help="add a wire, unknown between the two inclusive logic bands (repeatable)")
+    parser.add_argument("--logic-only", action="store_true",
+                        help="keep only sampled logic changes and trace bounds")
     parser.add_argument("--timescale", choices=SCALES, default="1fs", metavar="TICK",
                         help="1, 10 or 100 with s, ms, us, ns, ps or fs (default 1fs)")
     parser.add_argument("--allow-same-tick", action="store_true",
                         help="keep ordered changes sharing a tick even beyond adjacent float times")
     args = parser.parse_args()
+    if args.logic_only and not args.logic:
+        parser.error("--logic-only needs at least one --logic COLUMN=LOW,HIGH")
     try:
         with TemporaryDirectory(dir=args.output.parent) as folder:
             staged = Path(folder) / "trace.vcd"
             with closing(rows(args.trace)) as trace, staged.open("x", encoding="ascii") as out:
-                shared = write(trace, out, args.logic, args.timescale, args.allow_same_tick)
+                shared = write(trace, out, args.logic, args.timescale, args.allow_same_tick, args.logic_only)
             os.link(staged, args.output)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if shared:
         print(f"{shared} samples share a tick with the preceding sample. "
-              "Both are stored, but viewers may hide earlier changes.", file=sys.stderr)
+              "Viewers may hide earlier changes at these ticks.", file=sys.stderr)
 
 
 if __name__ == "__main__":

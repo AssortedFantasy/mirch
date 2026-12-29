@@ -68,6 +68,18 @@ with TemporaryDirectory() as folder:
     assert "ch1_v_a_b" in before and "ch2_v_a_b" in before and r"\u0024end" in before
     export(source, dest, error="exists")
     assert before == dest.read_text()
+    # A narrow transition past 2^53 ticks. Multiplying these timestamps
+    # by 1e15 in binary64 before rounding would move the first edge.
+    source.write_text("time,v,other\n1000,.5,3\n1000.000000000001,.2,4\n"
+                      "1000.000000000002,.8,5\n1000.1,1,6\n1001,1,7\n")
+    logic = root / "events.vcd"
+    export(source, logic, "--logic-only", error="needs at least one")
+    export(source, logic, "--logic-only", "--logic", "v=.2,.8")
+    lines = logic.read_text().splitlines()
+    assert all("real" not in line and "other" not in line for line in lines)
+    assert [s for s in lines if s.endswith("d1")] == ["xd1", "0d1", "1d1"]
+    assert [int(s[1:]) for s in lines if s.startswith("#")] == [
+        10**18, 10**18 + 1023, 10**18 + 2046, 1001 * 10**15]
     source.write_text("time,v\n0,0\n10000,1\n")
     export(source, root / "overflow", error="coarser")
     source.write_text("time,v\n0,0\n1,nan\n")
