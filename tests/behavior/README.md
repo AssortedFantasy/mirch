@@ -188,7 +188,10 @@ resistor closes the winding's current path, even through a cascade of
 voltage followers. Integrating the scalar flux equation predicts the
 winding voltage independently. Sensing the winding itself with a unity
 follower cancels the resistor drop and leaves the current unconstrained
-by that path.
+by that path. Linear flux laws (with or without a fixed offset) are also
+compared directly against ordinary inductors across coupled windings,
+nonlinear static loads and time-dependent behavioral sources on all three
+integrators.
 
 An `idt` state evolves even in an inactive IF arm. On a 1 V/µs ramp,
 `if(v(in)>1,1Meg*idt(v(in)-1),0)` demands a −0.5 V jump at 1 µs. A parallel

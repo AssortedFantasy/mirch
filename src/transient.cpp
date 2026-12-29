@@ -879,7 +879,7 @@ class Integrator {
             // Bound residual evaluation roundoff using the magnitudes of
             // individual terms, before cancellation at shared terminals.
             // A difference computed from di has no absolute flux roundoff.
-            for (auto d : coils) {
+            if (!linear_charge) for (auto d : coils) {
                 int i = d->branch;
                 scale[i] = std::abs(sys.f[i]) + alpha*(std::abs(delta_q[i]) +
                            (second ? ratio*std::abs(stage_q[i]) : 0));
@@ -1096,9 +1096,10 @@ public:
             auto& cp = plan.compiled();
             time_varying_charge |= cp.has_time_varying_charge();
             nonlinear |= cp.has_nonlinear() || time_varying_charge;
-            linear_charge &= !cp.has_nonlinear_charge() && !time_varying_charge;
+            linear_charge &= !cp.has_nonlinear_charge();
             cp.breakpoints(extra_breaks);
         }
+        if (time_varying_charge) linear_charge = false;
         // A floating differential port can amplify a single ulp of
         // common-mode voltage into an apparent step that persists for
         // every smaller h. Keep the tail for affine laws only.
