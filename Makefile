@@ -1,4 +1,9 @@
 CXX ?= c++
+# Explicit compilers may already be wrappers. Cache only default object builds.
+# Keep the actual compiler in the build stamps and use it directly for linking.
+CCACHE ?= $(shell command -v ccache >/dev/null 2>&1 && echo ccache)
+CXX_CACHE := $(if $(filter default,$(origin CXX)),$(CCACHE))
+CC_CACHE := $(if $(filter default,$(origin CC)),$(CCACHE))
 WARN := -std=c++20 -Wall -Wextra -Wpedantic
 PROFILE := $(if $(filter undefined,$(origin CXXFLAGS)),release,custom)
 DEV_PROFILE := $(if $(filter undefined,$(origin DEVFLAGS)),dev,custom)
@@ -73,9 +78,9 @@ BSIM_INPUTS := $(shell cd $(call quote,$(NGBUILD)) && find -L build/src/include 
 endif
 $(eval $(call stamp,out/.bsim4,$(call digest,$(RULES) $(call tool,$(CC)) $(ARCHIVER) $(NGBUILD) $(BSIM_INPUTS) DEBUG=$(DEBUG) CPATH=$(CPATH) C_INCLUDE_PATH=$(C_INCLUDE_PATH))))
 $(eval $(call stamp,out/.osdi,$(call digest,$(NGSOURCE) $(shell sha256sum $(call quote,$(NGSOURCE)/src/osdi/osdi.h) 2>/dev/null))))
-out/bsim4.a: models/bsim4/adapter.c models/bsim4/bsim4.h models/bsim4/build.sh models/bsim4/host.h models/bsim4/revision.c models/bsim4/bridge.h out/.bsim4
+out/bsim4.a: models/bsim4/adapter.c models/bsim4/bsim4.h models/bsim4/build.sh models/bsim4/include/ngspice/config.h models/bsim4/host.h models/bsim4/revision.c models/bsim4/bridge.h out/.bsim4
 	@test -n "$(NGBUILD)" || { echo 'Set NGBUILD to the configured ngspice 47 root containing src/ and build/.' >&2; exit 1; }
-	MIRCH_DEBUG=$(DEBUG) models/bsim4/build.sh "$(NGBUILD)" $@
+	MIRCH_CCACHE=$(CC_CACHE) MIRCH_DEBUG=$(DEBUG) models/bsim4/build.sh "$(NGBUILD)" $@
 
 # Reuse each family of objects across explicit builds and the selected CLI.
 ACTIVE := $(or $(strip $(file <out/models/active)),core)
@@ -127,7 +132,7 @@ VERSION_FLAGS = -DMIRCH_BUILD_PROFILE='"$(PROFILE)"' -DMIRCH_COMPILE_ID='"$(RELE
 $(DEVOBJ): private VERSION_FLAGS = -DMIRCH_BUILD_PROFILE='"$(DEV_PROFILE)"' -DMIRCH_COMPILE_ID='"$(DEV_ID)"'
 $(OBJ) $(DEVOBJ) $(B4OBJ) $(OSDIOBJ) $(MODELOBJ):
 	@mkdir -p $(@D)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(MODEL_FLAGS) $(if $(filter src/version.cpp,$<),$(VERSION_FLAGS)) -MMD -MP -c $< -o $@
+	$(CXX_CACHE) $(CXX) $(CPPFLAGS) $(CXXFLAGS) $(MODEL_FLAGS) $(if $(filter src/version.cpp,$<),$(VERSION_FLAGS)) -MMD -MP -c $< -o $@
 
 # Keep test drivers incremental and track their own header dependencies.
 AUTO_CHECKS := $(patsubst tests/%/check.cpp,check-%,$(wildcard tests/*/check.cpp))
@@ -149,7 +154,7 @@ $(DRIVER_OBJ): out/.compile
 $(DRIVER_OBJ:out/%=out/dev/%): out/dev/.compile
 $(DRIVER_OBJ) $(DRIVER_OBJ:out/%=out/dev/%):
 	@mkdir -p $(@D)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(THREAD_FLAGS) -UNDEBUG -MMD -MP -c $< -o $@
+	$(CXX_CACHE) $(CXX) $(CPPFLAGS) $(CXXFLAGS) $(THREAD_FLAGS) -UNDEBUG -MMD -MP -c $< -o $@
 
 # Recreate each thin archive when the source list changes.
 LIB := $(filter-out out/main.o,$(OBJ))

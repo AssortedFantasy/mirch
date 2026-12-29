@@ -144,9 +144,38 @@ doesn't identify sources, model-specific switches or link settings.
 
 Source files and project headers still use timestamps. For older files
 restored over newer ones, changes inside system libraries or hidden compiler
-wrapper settings, use `--rebuild` on focused checks or `make -B check`.
+wrapper settings, use `CCACHE= python3 tools/test.py --rebuild smoke/alias`
+for a focused check or `make -B check CCACHE=` for the suite.
 Run `python3 tools/test_runner.py BuildTest` for small offline regressions
 covering altered compilers, flags, missing objects and model inputs.
+
+### Compiler cache
+
+Make uses `ccache` when available on `PATH` for default C++ object builds,
+test driver objects and the optional BSIM4 C objects. Builds in different
+worktrees under one account share the usual per-user cache. Each worktree
+keeps its own `out/`. Explicit `CXX` or `CC` settings bypass automatic
+wrapping for that compiler. Linking runs directly.
+
+Use `ccache -s` to inspect hits and storage. Different flags, debug paths
+and changed headers can limit reuse. Run `make -j4 CCACHE=` to bypass the
+cache or `make -j4 -B CCACHE=` to recompile from scratch for a cold build.
+A forced rebuild alone still permits cache hits.
+
+On Linux x86-64 with GCC 13.3 and ccache 4.9.1, a fresh core build took
+15.22 s with an empty cache and 0.168 s with all 122 objects reused.
+A third build with caching disabled took 15.81 s. All three executables
+were byte-identical. The combined BSIM4 and OSDI build reused 171 objects
+in 0.351 s and matched its 31.81 s initial build. These single samples
+measure compilation and linking only, with varying host load.
+
+To repeat, use two clean copies of the same sources (base `78cbbdb` with
+the cache change, Makefile SHA-256 prefix `708b4e8ae0d0`). Set `CCACHE_DIR`
+to an empty absolute directory, time `make -sj16 all` in the first copy,
+then copy the cache to a new directory and point `CCACHE_DIR` there.
+Repeat in the second copy, inspect `ccache -s` and compare `sha256sum out/mirch`.
+For the model run both copies had the same prepared `out/models/ng` inputs
+and `models` selected in `out/models/active`.
 
 ### Profile measurements
 

@@ -5,8 +5,8 @@ if [ "$#" != 2 ]; then
     echo "usage: $0 <ngbuild-root> <output.a>" >&2
     exit 2
 fi
-here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$1" && pwd)
+here=$(dirname "$0")
+root=$1
 src=$root/src/src
 inc=$root/build/src/include
 dev=$src/spicelib/devices/bsim4
@@ -18,17 +18,15 @@ fi
 mkdir -p "$(dirname "$2")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-# Several ngspice headers re-include config.h without a guard. Disable
-# the per-model OpenMP staging buffers on every inclusion.
-mkdir "$tmp/ngspice"
-printf '%s\n' '#include_next "ngspice/config.h"' '#undef USE_OMP' > "$tmp/ngspice/config.h"
 compile() {
     target=$1
     shift
     if [ "${MIRCH_DEBUG:-0}" = 1 ]; then set -- -g "$@"; fi
-    "${CC:-cc}" -std=gnu11 -O3 -fPIC -fvisibility=hidden -DHAVE_CONFIG_H \
-        -I"$tmp" -I"$inc" -I"$src/include" -I"$dev" -include "$here/host.h" \
+    set -- "${CC:-cc}" -std=gnu11 -O3 -fPIC -fvisibility=hidden -DHAVE_CONFIG_H \
+        -I"$here/include" -I"$inc" -I"$src/include" -I"$dev" -include "$here/host.h" \
         -c "$@" -o "$tmp/$target.o"
+    if [ -n "${MIRCH_CCACHE:-}" ]; then set -- "$MIRCH_CCACHE" "$@"; fi
+    "$@"
 }
 compile adapter "$here/adapter.c"
 for number in 8 5 6 7; do

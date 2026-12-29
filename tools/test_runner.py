@@ -381,6 +381,18 @@ class BuildTest(unittest.TestCase):
     def value(self, binary="mirch"):
         return subprocess.run([self.root / "out" / binary], cwd=self.root).returncode
 
+    def test_cache_only_wraps_default_compilation(self):
+        cache = self.root / "cache"
+        cache.write_text('#!/bin/sh\ncase " $* " in *" -c "*) exec "$@";; *) exit 1;; esac\n')
+        cache.chmod(0o755)
+        targets = ("all", "dev", "out/check-demo", "out/dev/check-demo")
+        commands = self.make("CCACHE=./cache", "V=1", *targets)
+        self.assertEqual(commands.count("./cache "), 6)
+        self.assertEqual(self.value(), 2)
+        # Bypassing the cache does not change the compiler identity or force a rebuild.
+        self.make("CCACHE=", "-q", *targets)
+        self.assertNotIn("./cache", self.make("CCACHE=./cache", "CXX=c++", "-nB", *targets))
+
     def test_debug_info_is_opt_in(self):
         targets = ("all", "dev", "out/check-demo", "out/dev/check-demo")
         for flags, symbol in (((), "-g0"), (("DEBUG=1",), "-g"), ((), "-g0")):
@@ -482,7 +494,8 @@ class BuildTest(unittest.TestCase):
                        "spicelib/devices/bsim4v6", "spicelib/devices/bsim4v7"):
             (ng / "src/src" / subdir).mkdir(parents=True)
         model = self.root / "models/bsim4"
-        model.mkdir(parents=True)
+        (model / "include/ngspice").mkdir(parents=True)
+        (model / "include/ngspice/config.h").touch()
         for name in ("adapter.c", "bsim4.h", "host.h", "revision.c", "bridge.h"):
             (model / name).touch()
         script = model / "build.sh"
