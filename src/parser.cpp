@@ -384,8 +384,7 @@ struct Observations {
             fail("duplicate measurement " + name, "E_DUPLICATE");
     }
 
-    void query(Cursor& in, Query& q, View prefix, int when) {
-        auto type = lower(in.word());
+    void bind_probe(Cursor& in, Query& q, const string& type) {
         in.require('(');
         auto pin = in.name();
         q.probe = type + "(" + string(pin);
@@ -428,7 +427,11 @@ struct Observations {
         } else fail("expected a v(node), i(branch) or p(device) probe", "E_PROBE");
         q.probe += ")";
         in.require(')');
+    }
 
+    void query(Cursor& in, Query& q, View prefix, int when) {
+        auto type = lower(in.word());
+        bind_probe(in,q,type);
         if (c.opt.analysis == Analysis::Op || c.opt.analysis == Analysis::DC) return;
         if (c.opt.analysis == Analysis::AC || c.opt.analysis == Analysis::HB) {
             auto mode = lower(in.word());
