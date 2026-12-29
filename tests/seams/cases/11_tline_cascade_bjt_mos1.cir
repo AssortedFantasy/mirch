@@ -1,0 +1,22 @@
+* C6 without midpoint SW (isolate timeout)
+Vdd vdd 0 1.8
+Vin in 0 pulse(0 1.2 1n 100p 100p 6n 15n)
+Rb in b 200
+Q1 tx b 0 qnpn
+Rc vdd tx 50
+T1 tx 0 mid 0 z0=50 td=2n
+T2 mid 0 rx 0 z0=50 td=2n
+Mp out rx vdd vdd pmod w=4u l=0.15u
+Mn out rx 0 0 nmod w=2u l=0.15u
+Dup rx vdd desd
+Ddn 0 rx desd
+.model qnpn npn (is=1e-14 bf=100 vaf=60 cje=100f cjc=80f tf=100p)
+.model desd d (is=1p rs=1 cjo=100f vj=0.7 m=0.33 tt=300p bv=6 ibv=1m)
+.tran to=25n maxstep=50p
+.measure vrx_max v(rx) max
+.measure vout_end v(out) at=25n
+
+.model nmod nmos (level=1 vto=0.5 kp=200u lambda=0.02 cgs=5f cgd=2f)
+.model pmod pmos (level=1 vto=-0.5 kp=100u lambda=0.02 cgs=5f cgd=2f)
+
+.end

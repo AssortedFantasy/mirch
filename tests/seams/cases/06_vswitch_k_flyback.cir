@@ -1,0 +1,16 @@
+* Seam 2A: Textbook VSWITCH + K=0.995 flyback collapses bdf, trap, and sdirk2 (K=0 passes in 20ms)
+Vin vin 0 24
+Vpwm gate 0 pulse(0 5 1u 20n 20n 4u 10u)
+Lleak vin p1 1u
+Lp p1 sw 100u
+Ls sec 0 25u
+Kxf Lp Ls 0.995
+S1 sw 0 gate 0 vswmod
+Dsec sec out dsecmod
+Cout out 0 47u
+Rload out 0 5
+.model vswmod vswitch (ron=0.1 roff=1Meg von=4.5 voff=0.5)
+.model dsecmod d (is=10n n=1.05)
+.tran to=10u maxstep=100n
+.measure vout_end v(out) at=10u
+.end

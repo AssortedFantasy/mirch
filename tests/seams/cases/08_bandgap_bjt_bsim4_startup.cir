@@ -1,0 +1,28 @@
+* p4_bandgap #1
+.model qp pnp is=1e-16 bf=50 cje=0.5p cjc=0.5p
+.model nch nmos (level=54 version=4.8.3 vth0=0.384 u0=0.0456 rgatemod=3 rbodymod=1 rdsmod=1 rsh=10 rshg=5)
+.model pch pmos (level=54 version=4.8.3 vth0=-0.418 u0=0.0161 rgatemod=3 rbodymod=1 rdsmod=1 rsh=10 rshg=5)
+Vdd vdd 0 pulse(0 1.8 1n 100n 1n 10u 20u)
+Mp1 va vg vdd vdd pch w=10u l=0.5u
+Mp2 vb vg vdd vdd pch w=10u l=0.5u
+Mp3 vbg vg vdd vdd pch w=10u l=0.5u
+Q1 0 0 va qp
+Rptat vb e2 5k
+Q2a 0 0 e2 qp
+Q2b 0 0 e2 qp
+Q2c 0 0 e2 qp
+Q2d 0 0 e2 qp
+Rbg vbg e3 30k
+Q3 0 0 e3 qp
+Ibias vdd nb 10u
+Mnb nb nb 0 0 nch w=2u l=0.5u
+Mtail tail nb 0 0 nch w=4u l=0.5u
+Mn1 n1 va tail 0 nch w=4u l=0.5u
+Mn2 vg vb tail 0 nch w=4u l=0.5u
+Mpa1 n1 n1 vdd vdd pch w=4u l=0.5u
+Mpa2 vg n1 vdd vdd pch w=4u l=0.5u
+Cc vg vb 200f
+Cbg vbg 0 1p
+.tran to=2u maxstep=20n
+.measure m v(vbg) at=1.9u
+.end

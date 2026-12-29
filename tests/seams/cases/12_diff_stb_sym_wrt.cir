@@ -1,0 +1,13 @@
+* Seam 5A: Symmetric cross-coupled diff loop stb --diff-probe --wrt fails with E_BACKWARD
+Vp po pf 0
+Vn no nf 0
+Rp po 0 1k
+Rn no 0 1k
+Cp po 0 1u
+Cn no 0 1u
+Gp po 0 pf nf 1m
+Gn no 0 nf pf 1m
+Iac 0 po 0 ac 1
+.ac freq=1k
+.measure vpo v(po) mag
+.end

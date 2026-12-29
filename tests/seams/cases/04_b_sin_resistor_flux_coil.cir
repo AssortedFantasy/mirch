@@ -1,0 +1,7 @@
+* Seam 1D: B voltage source + series R + Flux= coil falsely rejected (E_STORAGE in corner.cpp)
+B1 drv 0 V={sin(2*pi*100k*time)}
+R1 drv n1 10
+L1 n1 0 Flux={20u*(x + 5*x^3)}
+.tran 20n 3u
+.measure vn1 v(n1) at=2u
+.end

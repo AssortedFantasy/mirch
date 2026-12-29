@@ -1,0 +1,14 @@
+* p4_tline_bsim4 #63
+.model nch nmos (level=54 version=4.8.3 vth0=0.403 u0=0.0352 rgatemod=3 rbodymod=1 rdsmod=1 rsh=10 rshg=5)
+.model pch pmos (level=54 version=4.8.3 vth0=-0.398 u0=0.0185 rgatemod=3 rbodymod=1 rdsmod=1 rsh=10 rshg=5)
+Vdd vdd 0 1.8
+Vin in 0 pulse(0 1.8 1n 0.1n 0.1n 8n 20n)
+Mn1 tx in 0 0 nch w=16u l=0.18u
+Mp1 tx in vdd vdd pch w=32u l=0.18u
+T1 tx 0 rx 0 z0=100 td=0.5n
+Mn2 out rx 0 0 nch w=2u l=0.18u
+Mp2 out rx vdd vdd pch w=4u l=0.18u
+Cl out 0 20f
+.tran to=15n maxstep=0.15n
+.measure m v(out) at=14n
+.end

@@ -1,0 +1,8 @@
+* Seam 1A: Smooth C^inf cosine into implicit ddt() crashes auto/bdf/trap/sdirk2
+B1 mid 0 V={cos(2*pi*100k*time)}
+B2 r 0 V={1u*ddt(v(mid))}
+R1 mid 0 1k
+R2 r 0 1k
+.tran 50n 10u
+.measure vr v(r) at=5u
+.end

@@ -1,0 +1,9 @@
+* Seam 5C: Diode-connected Level-1 MOS with cgs>0 fails pss and sensitivity (E_SENSITIVITY)
+Vin in 0 sin(0 3.3 100k)
+M1 in in out 0 nmos1 w=200u l=1u
+Rload out 0 1k
+Cload out 0 10n
+.model nmos1 nmos (level=1 vto=0.6 kp=1m lambda=0.01 cgs=1p)
+.tran to=60u maxstep=100n rtol=1e-4 atol=1e-7
+.measure vo v(out) at=30u
+.end

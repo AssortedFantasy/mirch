@@ -1,0 +1,7 @@
+* Seam 1B: Unlatched limit() knot driving a parallel capacitor (E_TIME_RESOLUTION)
+Vin in 0 PWL(0 0 4u 2)
+B1 out 0 V={limit(v(in), 0, 1)}
+C1 out 0 1n
+.tran 50n 4u
+.measure vo v(out) at=3u
+.end

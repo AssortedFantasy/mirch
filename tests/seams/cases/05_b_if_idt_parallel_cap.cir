@@ -1,0 +1,7 @@
+* Seam 1E: if() + idt() inside B voltage source driving parallel C (E_SINGULAR at t=0 slope init)
+V1 in 0 PWL(0 0 2u 2)
+B1 out 0 V={if(v(in)>1, 1e6*idt(v(in)-1), 0)}
+C1 out 0 1n
+.tran 50n 2u
+.measure vo v(out) at=1.5u
+.end

@@ -1,0 +1,24 @@
+* Proper PNP Wilson current mirror feeding pulsed SKY130 inverters
+Vdd vdd 0 1.8
+Vin in 0 pulse(0 1.8 10n 500p 500p 50n 100n)
+* Standard PNP Wilson mirror: Q1/Q2 emitters at VDD, Q3 sinks ref from Q1 col
+Iref rnode 0 200u
+Q1 b1 b1 vdd qpnp
+Q2 rnode b1 vdd qpnp
+Q3 out rnode b1 qpnp
+Cdec out 0 5p
+Rleak out 0 100k
+Mp1 m1 in out out pmod w=4u l=0.15u
+Mn1 m1 in 0 0 nmod w=2u l=0.15u
+Mp2 m2 m1 out out pmod w=4u l=0.15u
+Mn2 m2 m1 0 0 nmod w=2u l=0.15u
+Cload m2 0 100f
+.model qpnp pnp (is=2e-15 bf=80 br=2 vaf=40 cje=150f cjc=150f tf=400p tr=2n)
+.tran to=200n maxstep=1n
+.measure vout_rail v(out) at=200n
+.measure vm2_end v(m2) at=200n
+
+.model nmod nmos (level=1 vto=0.5 kp=200u lambda=0.02 cgs=5f cgd=2f)
+.model pmod pmos (level=1 vto=-0.5 kp=100u lambda=0.02 cgs=5f cgd=2f)
+
+.end

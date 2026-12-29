@@ -1,0 +1,20 @@
+* p4_halfbridge #0 k=0.998
+.model sw1 sw vt=2.5 vh=0.1 ron=0.05 roff=10Meg
+.model d1 d is=1e-11 rs=0.05 cjo=20p
+Vbus bus 0 48
+Vhi hi 0 pulse(0 5 0 20n 20n 4.5u 10u)
+Vlo lo 0 pulse(0 5 5u 20n 20n 4.5u 10u)
+Sh bus sw hi 0 sw1
+Sl sw 0 lo 0 sw1
+Dh sw bus d1
+Dl 0 sw d1
+Cblk sw pri 10u
+L1 pri 0 100u
+L2 sec 0 25u
+K1 L1 L2 0.998
+Dsec sec out d1
+Cout out 0 22u
+Rload out 0 5
+.tran to=80u maxstep=0.2u
+.measure m v(out) at=78u
+.end

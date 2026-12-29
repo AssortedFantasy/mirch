@@ -1,0 +1,12 @@
+* Seam 5B: 5%-mismatched diff loop with T_CM == 0 fails stb --common-mode with E_RESIDUAL
+Vp po pf 0
+Vn no nf 0
+Rp po 0 1k
+Rn no 0 1.05k
+Cp po 0 1u
+Cn no 0 0.95u
+Gp po 0 pf nf 1m
+Gn no 0 nf pf 1m
+.ac freq=14.454397707459282
+.measure vpo v(po) mag
+.end
