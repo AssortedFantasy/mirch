@@ -686,7 +686,7 @@ bool affine_channel(const Device& d, const Vec& x, const Vec& dx) {
 // the larger ddrop/sdrop residuals are local voltage constraints.
 struct StackCheck {
     vector<unsigned char> signs;
-    int trials = 0;
+    int trials = 0, consecutive = 0;
 
     double check(const Problem& p, const Vec& x, const Vec& dx, const System& s, int balanced) {
         constexpr double amps = 1e-17; // 1% of the smallest KCL budget
@@ -761,6 +761,39 @@ struct StackCheck {
         return peak;
     }
 };
+
+// A weak stack correction can translate a whole wire by nanovolts,
+// disturbing drops many orders smaller. For one trial, hold each
+// intrinsic bias fixed and solve just for the routing and local series
+// drops. Retain the drop Jacobian but omit its rounded V(di,d) offset.
+// Never accept this step without a fresh unmodified Newton check.
+void refine_wires(const Problem& p, const System& s, const Vec& x, Vec& dx, Stats& stats) {
+    if (s.csc || p.mos.empty()) return;
+    for (auto d : p.mos)
+        if (d->model.level != 107 || d->osdi_count != 4) return;
+    Vec step = s.f;
+    for (auto& a : step) a = -a;
+    // Verified CMG 107 layout is di, si, ddrop, sdrop.
+    vector<bool> fixed(p.n);
+    for (auto d : p.mos) for (int k=0; k<2; ++k) {
+        int i = d->osdi_start+k;
+        fixed[i] = true;
+        step[i] = step[i+2] = 0;
+    }
+    Entries jac;
+    jac.reserve(s.df.size());
+    for (auto e : s.df) if (!fixed[e.row]) jac.push_back(e);
+    for (int i=0; i<p.n; ++i) if (fixed[i]) jac.push_back({i,i,1.});
+    Linear local;
+    try {
+        local.solve(jac,step,stats);
+        for (int i=0; i<p.n; ++i)
+            if (!(std::abs(step[i]) <= update_limit(p,i,x[i]))) return;
+        dx.swap(step);
+    } catch (LinearFailure&) {
+        // Keep the physical correction if this trial cannot be solved.
+    }
+}
 #endif
 
 void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
@@ -821,7 +854,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
         // At a biased contact the *load* can be smaller than the
         // absolute floor, even without a prescribed current source.
         // Check both sides, including a possible series ammeter.
-        const bool original_balanced = residual.scaled <= 1;
+        bool original_balanced = residual.scaled <= 1;
         bool contact_error = false;
         if (!shunt && iteration && p.wide_result) for (auto d : p.contacts) {
             int a = d->pin[0], b = d->pin[1];
@@ -858,18 +891,19 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
                     residual = {row,ratio,s.f[row],true,limit,Residual::Equation};
             }
         }
+        // One wide correction need not exhaust the roundoff of a
+        // large grid. Reuse the factor while a contact needs refinement.
+        bool refine_contact = original_balanced && contact_error && wide && !wide->v.empty();
         if (dc) for (int k : dc->roots) {
             double limit = 1e-15 + 1e-10*dc->magnitude[k];
             double ratio = std::abs(dc->external[k])/limit;
             if (!std::isfinite(limit) || !std::isfinite(ratio))
                 throw Error("E_NONFINITE", "Nonfinite DC return current.");
+            original_balanced &= ratio <= 1;
             if (ratio > residual.scaled)
                 residual = {k,ratio,dc->external[k],true,limit,Residual::WeakReturn};
         }
         if (iteration && !check_updates && residual.scaled <= 1) return;
-        // One wide correction need not exhaust the roundoff of a
-        // large grid. Reuse the factor while a contact needs refinement.
-        bool refine_contact = original_balanced && contact_error && wide && !wide->v.empty();
         if (iteration >= (check_updates || refine_contact ? max_iterations : 2))
             failure(p, residual, iteration, shunt, std::move(detail));
         dx = s.f;
@@ -904,11 +938,14 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
         }
         balanced = !small && residual.scaled <= 1 ? balanced + 1 : 0;
 #ifdef MIRCH_OSDI
-        if (balanced >= 3 && !p.given) {
-            if (double update = stack.check(p,x,dx,s,balanced)) {
-                if (!shunt) stats.dc_stack_update = std::max(stats.dc_stack_update,update);
-                return;
-            }
+        // Keep direction history while physical equations balance.
+        // An intermittent relative wire check still blocks acceptance.
+        stack.consecutive = !small && original_balanced ? stack.consecutive + 1 : 0;
+        double update = !p.given && stack.consecutive >= 3
+                      ? stack.check(p,x,dx,s,stack.consecutive) : 0;
+        if (update && residual.scaled <= 1) {
+            if (!shunt) stats.dc_stack_update = std::max(stats.dc_stack_update,update);
+            return;
         }
 #endif
         // A relative test on absolute node values can discard tens of
@@ -960,6 +997,10 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
             for (int i=0; i<p.c.nodes; ++i)
                 if (std::abs(dx[i]) <= update_limit(p,i,x[i])) dx[i] = 0;
         }
+#ifdef MIRCH_OSDI
+        if (refine_contact && (small || update) && rest.empty())
+            refine_wires(p,s,x,dx,stats);
+#endif
         // Avoid evaluating exp() at a full Newton jump from reverse bias.
         for (auto d : p.bipolars) damping = std::min(damping,bipolar_damping(*d,x,dx));
         for (auto d : p.diodes) {

@@ -565,3 +565,28 @@ from +0.208 aA to −0.198 aA. The test checks the sign at all three taps
 at −40, 25 and 125 °C and excludes an added high-gain sense amplifier
 from the exception. The clamp check uses the same device model and tests
 a local current reversal, without proving uniqueness or silicon accuracy.
+
+### Resolving a tiny current on a moving wire
+
+Split the bottom tap into two 0.21 Ω wires in series. The midpoint
+has no load, so the two measured currents must agree, even if both
+are below the absolute KCL tolerance. At `0d0c0a0` this circuit failed
+at −40 °C in all three SRAM corners. At the slow corner, the Newton
+update above the wire can exceed 100 nV while its drop is only 0.17 fV.
+
+The [compact-model test](compact.py) checks that the wire currents
+agree within √ε times their absolute sum. When only this relative check
+fails on an otherwise settled CMG 107 circuit, Mirch can try a correction
+with the intrinsic drain and source voltages held fixed. This preserves
+the local contact Jacobian and lets the wires settle at that bias.
+The next iteration must still solve the full Jacobian and pass the
+original residual, update and wire checks. A failed wire check blocks
+acceptance even when the stack has changed direction repeatedly.
+
+The slow-corner result was 0.8201 fA. In the original extracted SRAM
+flip-flop, the same fix allowed the transient to run. At 25 °C and
+0.7 V this slow corner had **no** 0.35 V crossing in 300 ps. A separate
+ngspice 47 run with the same compact model also stayed above 0.57 V.
+At the typical corner Mirch reported a falling edge at 179.447 ps
+and ngspice at 179.448 ps. Agreement on these inputs cannot validate
+the model or establish a timing margin.

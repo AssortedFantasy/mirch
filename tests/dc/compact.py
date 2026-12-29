@@ -44,6 +44,20 @@ def check_stack(solve):
                 assert "dc_stack_update_V" not in stats, stats
                 assert forced["clamp"] * step < 0, (temp, node, step, forced)
 
+    # The wire carries less than a femtoamp at the slow corner. Its
+    # tiny drop must survive common voltage jitter on the stack.
+    wired = STACK.replace("MN3 c ", "MN3 tap ") + """Ra c mid .21
+Rb mid tap .21
+.measure ia i(Ra)
+.measure ib i(Rb)
+"""
+    for corner in ("ss", "tt", "ff"):
+        z, _ = solve(".options temp=-40\n" + wired, corner=corner)
+        assert 0 < z["c"] < z["b"] < z["a"] < .7, z
+        assert 0 < z["ia"] < 1e-14, z
+        assert abs(z["ia"] - z["ib"]) <= math.sqrt(sys.float_info.epsilon) * (
+            abs(z["ia"]) + abs(z["ib"])), z
+
     # A differential amplifier makes even sub-microvolt motion matter.
     # Keep the full update check when a stack tap controls another device.
     solve(".options temp=-40\n" + STACK + "Eamp sense 0 a b 1e6\n", strict=True)
