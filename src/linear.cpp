@@ -1168,6 +1168,12 @@ struct GuardedSolver {
     Engine sparse;
     Vec solution, correction;
     vector<long double> residual, denominator;
+    // Only needed when long double has the exponent range of double.
+    // Keep the usual unscaled arrays for pivot and correction heuristics.
+    static constexpr bool narrow = std::numeric_limits<long double>::min_exponent >=
+                                   std::numeric_limits<double>::min_exponent;
+    struct ScaledRow { int row, shift; double residual, denominator; };
+    vector<ScaledRow> scaled_rows;
     bool valid = false;
 
     // Follow homogeneous rows with one coefficient left. Inspect just
@@ -1233,6 +1239,33 @@ struct GuardedSolver {
         for (int j = 0; j < a.n; ++j) if (count[j] && !fixed[j]) solution[j] = 0;
     }
 
+    // A quarter quantum vanishes in a double product but can still
+    // drive a representable correction through a small conductance.
+    // Normalize the entire row before multiplying, even when every
+    // product in the first pass rounded to zero, or the norm overflowed.
+    ScaledRow scaled_row(int i, double rhs) const {
+        constexpr int empty = std::numeric_limits<int>::max();
+        int shift = rhs ? -std::ilogb(rhs) : empty;
+        for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
+            auto [j,k] = a.products[t];
+            if (a.values[k] && solution[j])
+                shift = std::min(shift,-std::ilogb(a.values[k])-std::ilogb(solution[j]));
+        }
+        if (shift == empty) return {i,0,0,0};
+        detail::ProductSum sum{std::scalbn(rhs,shift)};
+        detail::ProductSum norm{std::abs(sum.hi)};
+        for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
+            auto [j,k] = a.products[t];
+            if (!a.values[k] || !solution[j]) continue;
+            int e;
+            double f = std::frexp(a.values[k],&e);
+            double x = std::scalbn(solution[j],shift+e);
+            sum.product(-f,x);
+            norm.product(std::abs(f),std::abs(x));
+        }
+        return {i,shift,sum.value(),norm.value()};
+    }
+
     // Most solves need only the maximum. On crossing the requested limit,
     // restart from row zero and save every residual and denominator. With a
     // tighter target, try local corrections before restoring exact zeros.
@@ -1249,6 +1282,7 @@ struct GuardedSolver {
         if constexpr (save) {
             residual.resize(a.n);
             denominator.resize(a.n);
+            if constexpr (narrow) scaled_rows.clear();
         }
         using Ratio = std::conditional_t<detail::compensated_rows,double,long double>;
         Ratio worst = 0;
@@ -1262,6 +1296,18 @@ struct GuardedSolver {
                 denominator[i] = d;
             }
         };
+        auto native_row = [&](int i) {
+            long double r = b[i], d = std::abs(r);
+            for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
+                auto [j,k] = a.products[t];
+                long double v = static_cast<long double>(a.values[k]) * solution[j];
+                r -= v;
+                d += std::abs(v);
+            }
+            if (!std::isfinite(d)) return false;
+            record(i,r,d);
+            return true;
+        };
         for (int i = 0; i < a.n; ++i) {
             if constexpr (detail::compensated_rows) {
                 detail::ProductSum sum{b[i]};
@@ -1271,29 +1317,22 @@ struct GuardedSolver {
                     scale += std::abs(sum.product(-a.values[k],solution[j]));
                 }
                 // Protect the exponent range and the acceptance boundary.
-                // Recheck marginal rows in native wide arithmetic. 1 ppm
-                // covers scale summation even at the 32-bit index limit.
+                // Recheck a marginal row with a wide norm. 1 ppm covers
+                // scale summation even at the 32-bit index limit.
                 double r = sum.value();
                 if (scale >= 0x1p-900 && std::isfinite(scale) &&
-                    (std::numeric_limits<long double>::digits == 53 ||
-                     std::abs(std::abs(r)-scale*limit) > 1e-6*scale*limit)) {
+                    std::abs(std::abs(r)-scale*limit) > 1e-6*scale*limit) {
                     record(i,r,scale);
-                    if (save || worst <= limit) continue;
-                    if (limit == error_limit) restore_zeros(b);
-                    return error<true>(b);
-                }
-            }
-            long double r = b[i], d = std::abs(r);
-            for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
-                auto [j,k] = a.products[t];
-                long double v = static_cast<long double>(a.values[k]) * solution[j];
-                if constexpr (std::numeric_limits<long double>::digits == 53)
-                    if (!v && a.values[k] && solution[j]) return infinity;
-                r -= v;
-                d += std::abs(v);
-            }
-            if (!std::isfinite(d)) return infinity;
-            record(i,r,d);
+                } else if constexpr (narrow) {
+                    auto row = scaled_row(i,b[i]);
+                    record(i,row.residual,row.denominator);
+                    if constexpr (save) {
+                        if (row.denominator) scaled_rows.push_back(row);
+                        residual[i] = std::scalbn(row.residual,-row.shift);
+                        denominator[i] = std::scalbn(row.denominator,-row.shift);
+                    }
+                } else if (!native_row(i)) return infinity;
+            } else if (!native_row(i)) return infinity;
             if (!save && worst > limit) {
                 if (limit == error_limit) restore_zeros(b);
                 return error<true>(b);
@@ -1394,21 +1433,33 @@ struct GuardedSolver {
     // subnormal quantum in each affected unknown. Only accept rows whose
     // ENTIRE scale is below 1e-300 and preserve the measured raw error.
     bool rounded_subnormal(Stats& stats) {
-        if (std::numeric_limits<long double>::min_exponent >=
-            std::numeric_limits<double>::min_exponent) return false;
         constexpr double tiny = std::numeric_limits<double>::min();
-        constexpr long double half = 0.5L * std::numeric_limits<double>::denorm_min();
-        vector<long double> allowance(a.n, 0);
-        for (int j = 0; j < a.n; ++j) {
-            if (std::abs(solution[j]) >= tiny) continue;
-            for (int t = a.col[j]; t < a.col[j+1]; ++t)
-                allowance[a.row[t]] += half * std::abs(a.values[t]);
-        }
         int affected = 0;
+        size_t next = 0;
         for (int i = 0; i < a.n; ++i) {
-            long double excess = std::abs(residual[i]) - error_limit * denominator[i];
+            long double r = residual[i], d = denominator[i];
+            int shift = 0;
+            if constexpr (narrow) {
+                if (next < scaled_rows.size() && scaled_rows[next].row == i) {
+                    auto row = scaled_rows[next++];
+                    r = row.residual;
+                    d = row.denominator;
+                    shift = row.shift;
+                }
+            }
+            long double excess = std::abs(r) - error_limit * d;
             if (excess <= 0) continue;
-            if (denominator[i] > 1e-300L || !(excess <= allowance[i])) return false;
+            if (denominator[i] > 1e-300L) return false;
+            long double allowance = 0;
+            for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
+                auto [j,k] = a.products[t];
+                if (std::abs(solution[j]) >= tiny) continue;
+                if constexpr (narrow)
+                    allowance += std::scalbn(std::abs(a.values[k]),shift-1075);
+                else
+                    allowance += 0.5L * std::numeric_limits<double>::denorm_min() * std::abs(a.values[k]);
+            }
+            if (!(excess <= allowance)) return false;
             ++affected;
         }
         if (affected) stats.underflow_rows += affected;
@@ -1482,9 +1533,13 @@ struct GuardedSolver {
             bool tiny = std::any_of(residual.begin(), residual.end(), [](long double r) {
                 return r != 0 && std::abs(r) < std::numeric_limits<double>::min();
             });
+            if constexpr (narrow) for (auto row : scaled_rows) tiny |= row.shift > 900;
             if (tiny) {
                 correction.resize(a.n);
                 for (int i = 0; i < a.n; ++i) correction[i] = residual[i] * 0x1p512L;
+                if constexpr (narrow) for (auto row : scaled_rows)
+                    correction[row.row] = selective && std::abs(row.residual) <= error_limit * row.denominator
+                        ? 0 : std::scalbn(row.residual,512-row.shift);
                 apply(correction, s);
                 tiny = std::all_of(correction.begin(), correction.end(),
                                    [](double v) { return std::isfinite(v); });
@@ -1718,6 +1773,8 @@ struct GuardedSolver {
                 }
                 int row = 0;
                 while (row < a.n && std::abs(residual[row]) <= error_limit * denominator[row]) ++row;
+                if constexpr (narrow) for (auto r : scaled_rows)
+                    if (std::abs(r.residual) > error_limit * r.denominator) row = std::min(row,r.row);
                 std::ostringstream detail;
                 detail.precision(17);
                 detail << "componentwise backward error " << eta << " exceeds " << error_limit

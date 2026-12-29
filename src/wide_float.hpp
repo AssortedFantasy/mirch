@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstddef>
 #include <limits>
 #include <vector>
 
@@ -44,7 +45,7 @@ class DriveSum {
 
 public:
     void add(double x) {
-        size_t n = 0;
+        std::size_t n = 0;
         for (double p : parts) {
             double sum = x + p;
             double tail = add_tail(x,p,sum);

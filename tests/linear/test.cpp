@@ -417,8 +417,6 @@ void isolated_scales(int n) {
 }
 
 void subnormal(int n) {
-    if (std::numeric_limits<long double>::min_exponent >=
-        std::numeric_limits<double>::min_exponent) return;
     const double quantum = std::numeric_limits<double>::denorm_min();
     Linear solver;
     Stats stats;
@@ -441,12 +439,31 @@ void subnormal(int n) {
     solver.solve(scaled, b, stats);
     check(b[1] == -2 * quantum && stats.underflow_rows == 1,
           "lost a representable subnormal correction");
+    // The true current is now u². The closest solution is zero,
+    // but the pre-allowance relative error is still one.
+    scaled[2].value = 1;
+    b.assign(n,0);
+    b[0] = quantum;
+    solver.solve(scaled,b,stats);
+    check(b[1] == 0 && stats.underflow_rows == 2 && stats.worst_backward_error == 1,
+          "rounded an entire row to zero before checking its relative error");
+    b.assign(n,0);
+    b[0] = -1;
+    solver.resolve(b,stats);
+    check(b[1] == quantum && stats.underflow_rows == 2,
+          "reused a scaled residual from a previous right side");
+    // This row is exactly satisfied. Its backward-error denominator
+    // is twice the largest finite binary64 number.
+    b.assign(n,0);
+    b[0] = a[0].value = std::numeric_limits<double>::max();
+    solver.solve(a,b,stats);
+    check(b[0] == 1, "rejected a finite solution on overflow of the row norm");
     // A large coefficient can turn even a subnormal voltage into a
     // significant current. Its unresolved row must never get this waiver.
     a[0].value = 1e300;
     b[0] = 1e-100;
     fail(solver, stats, a, b, "E_BACKWARD");
-    check(stats.underflow_rows == 1, "waived a non-negligible KCL residual");
+    check(stats.underflow_rows == 2, "waived a non-negligible KCL residual");
 }
 
 void cancellation(int n) {
