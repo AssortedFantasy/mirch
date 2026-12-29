@@ -162,3 +162,50 @@ assert read("--mi", "--json", "outline", "examples/filter.mi")["experiments"]
 for flags in (("--json", "run", "-", "--text"), ("--text", "run", "-", "--record"),
               ("--experiment", "charge", "check", "-", "--experiment", "bias")):
     assert not invoke(*flags, code=2, stdin=divider)
+
+# An unsupported output request is a failure, even if the circuit has
+# other measurements. Check the suggested migration on a titled deck.
+for legacy in (True, False):
+    for kind in (".print", ".plot", ".probe", ".save"):
+        source = divider if legacy else divider.split("\n", 1)[1]
+        args = ["--legacy"] if legacy else []
+        row = read(*args, "-", stdin=source + kind + " op v(b)\n", code=1)
+        error = row["error"]
+        assert row["solve"] == "not_run" and error["code"] == "E_DIRECTIVE"
+        assert all(token in error["message"] for token in (kind, ".measure", "--trace FILE"))
+        assert ("mirch import" in error["message"]) == (kind != ".save")
+printed = divider.replace(".measure y v(b)", ".print op v(b) i(V1)") + ".end\n"
+native = invoke("import", "-", "--emit", "J1", stdin=printed)
+results = read("-", stdin=native)["results"]
+assert {r["unit"]: r["value"] for r in results.values()} == {"V": .5, "A": -.0005}
+
+# No implicit source directory for piped input, even if a file matches in cwd.
+with tempfile.TemporaryDirectory() as tmp:
+    child = Path(tmp, "child.inc")
+    child.write_text("R2 b 0 1k\n")
+    for card in ('.include "child.inc"', '.lib "child.inc" nominal', 'models p from "child.inc"'):
+        args = ["--mi"] if card.startswith("models") else []
+        err = read(*args, "-", stdin=card + "\n", cwd=tmp, code=1)["error"]
+        assert err["code"] == "E_INCLUDE"
+        assert all(token in err["message"] for token in ("child.inc", "stdin", "absolute", "filename"))
+    Path(tmp, "parent.inc").write_text('.include "child.inc"\n')
+    source = divider.replace("R2 b 0 1k", '.include "parent.inc"')
+    Path(tmp, "deck.cir").write_text(source)
+    assert read("--legacy", "deck.cir", cwd=tmp)["results"]["y"]["value"] == .5
+    source = source.replace("parent.inc", str(Path(tmp, "parent.inc")))
+    assert read("--legacy", "-", stdin=source)["results"]["y"]["value"] == .5
+
+features = read("--json", "--version")["models"]
+for family in ("bsim4", "osdi"):
+    if not features[family]:
+        row = read(f"models/{family}/inverter.cir", code=1)
+        err = row["error"]
+        assert err["code"] == "E_MODEL" and family.upper() in err["message"]
+        assert "docs/models.md" in err["message"]
+        if sys.platform == "linux" and os.uname().machine in ("x86_64", "aarch64"):
+            assert "python3 tools/models.py" in err["message"] and "--fetch" in err["message"]
+            assert "out/mirch" in err["message"]
+        if family == "osdi":
+            options = subprocess.run([exe, "--osdi", "missing", "-"], text=True, capture_output=True)
+            assert options.returncode == 2 and not options.stdout
+            assert err["message"].split("enabled. ", 1)[1] in options.stderr

@@ -33,7 +33,9 @@ require names.
 Use `.lib "views.lib" typical` to select a named [process
 section](pdk.md#bring-your-own-electrical-library) or `.include "cards.inc"`
 to read the full file. Relative paths use the directory of the source
-that contains the directive.
+that contains the directive. Standard input has no source directory, so
+write an absolute path for each direct include or library on stdin. Files
+read through those paths can still use relative includes.
 
 ## A first netlist
 
@@ -682,6 +684,11 @@ as a title, names each analysis and flags unsupported statements. Inspect
 by default. For [reviewed inputs](../tools/import_spice/README.md#use-a-reviewed-directory),
 `--strip-control` omits whole blocks, including their edits and outputs.
 `--follow-includes` permits relative file reads within the deck directory.
+
+The native reader rejects `.print`, `.plot`, `.probe` and `.save`. The importer
+can translate simple `.print op` and `.print dc` requests and some AC probes.
+For a transient, choose the readings with `.measure` or `--ask` and request
+`--trace FILE` for a CSV of the simulated samples. Plot in the caller.
 
 Numbers are finite decimal SI quantities with an optional exponent and
 one scale prefix. Write `1Meg` or `1e6` for a megohm and `1m` for a

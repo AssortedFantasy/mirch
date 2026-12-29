@@ -85,6 +85,7 @@ CIR
 
 Expect about 693 ns. Add R1.r=2k after the lone dash to double it.
 Line one is part of the circuit. Use --legacy for a SPICE title.
+On stdin, use absolute paths in .include and .lib.
 Use --seed N for a repeatable sample of statistical parameters (e.g. agauss).
 For ngspice syntax, start with mirch import DECK to see what translates.
 Add --ask 'i(V1) at=1u' --ask 'v(out) at=1u' to sample current and voltage.
@@ -137,7 +138,8 @@ the raw signals behind named measurements, on accepted samples in that interval.
 On a single-frequency AC deck, --ac dec|oct|lin N START STOP requests
 a frequency grid. In a stream, append this option at the end of the row.
 Use --generic --profile for transient timing and retries without transmission lines.
-Enable optional models with python3 tools/models.py. See docs/models.md.
+Use --version --json to check model support. See docs/models.md for
+python3 tools/models.py setup, --fetch for downloads and offline alternatives.
 Repeat --osdi TRUSTED_MODULE to select process modules for this run.
 --threads N overrides MIRCH_THREADS. Use 1 for serial compact-model evaluation.
 See mirch --help methods for experimental solver controls.

@@ -351,7 +351,8 @@ struct Reader {
         std::filesystem::path file = quoted();
         if (file.is_relative()) {
             if (path == "-")
-                throw Error("E_INCLUDE", at.location() + " use an absolute library path on stdin");
+                throw Error("E_INCLUDE", at.location() + " use an absolute library path on stdin for '" +
+                            file.string() + "'. For relative paths, save the deck and pass its filename.");
             file = std::filesystem::path(path).parent_path() / file;
         }
         // Preserve lexical paths for symlink replacement and nested includes.

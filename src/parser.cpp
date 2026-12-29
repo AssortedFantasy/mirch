@@ -22,6 +22,7 @@
 #endif
 #include "multiplicity.hpp"
 #include "model_library.hpp"
+#include "model_setup.hpp"
 #include "native_measure.hpp"
 #include "prepared.hpp"
 #include "probe.hpp"
@@ -299,7 +300,8 @@ struct Deck : Elements {
                         in.finish();
                         fs::path child(target);
                         if (stream && child.is_relative())
-                            fail("stdin requires an absolute include path", "E_INCLUDE");
+                            fail("stdin requires an absolute include path for '" + string(target) +
+                                 "'. For relative paths, save the deck and pass its filename.", "E_INCLUDE");
                         load(path.parent_path() / child, depth + 1, " (included by " + line.origin() + ")" +
                              file.parent, child_section, snapshot, nesting);
                         return;
@@ -329,7 +331,13 @@ struct Deck : Elements {
                     else if (keyword == ".control")
                         fail("Mirch does not execute .control blocks. Declare the analysis and measurements "
                              "in the deck and run loops or edits in the caller. See docs/interface.md.", "E_DIRECTIVE");
-                    else fail("unsupported directive " + keyword, "E_DIRECTIVE");
+                    else if (keyword == ".print" || keyword == ".plot" || keyword == ".probe" || keyword == ".save") {
+                        string hint = "unsupported directive " + keyword +
+                                      ". Use .measure or --ask for readings, or --trace FILE for transient samples.";
+                        if (keyword != ".save")
+                            hint += " For titled decks, try 'mirch import DECK' to check what translates.";
+                        fail(hint, "E_DIRECTIVE");
+                    } else fail("unsupported directive " + keyword, "E_DIRECTIVE");
                 }
                 in.text = {};
             });
@@ -707,8 +715,7 @@ struct CardBinding {
     }
 
     void missing_model(const string& item, const string& family) {
-        fail(item + " requires a build with " + family + " enabled. "
-             "Run 'python3 tools/models.py' in the checkout. See docs/models.md.", "E_MODEL");
+        fail(item + " requires a build with " + family + " enabled. " + model_setup(family), "E_MODEL");
     }
 
     void model(Cursor& in, const Line& line, Map<Line>* locations, CardTable* scoped = nullptr) {

@@ -3,6 +3,7 @@
 #include "compact_threads.hpp"
 #include "error.hpp"
 #include "frontend.hpp"
+#include "model_setup.hpp"
 #include "stamp.hpp"
 
 #include <charconv>
@@ -50,7 +51,7 @@ struct CliInput : InputSpec {
         modules.emplace_back(argv[++i]);
         return true;
 #else
-        throw Error("E_OPTION","--osdi needs model support. Run 'python3 tools/models.py' in the checkout. See docs/models.md.");
+        throw Error("E_OPTION", "--osdi requires a build with OSDI enabled. " + model_setup("OSDI"));
 #endif
     }
 
