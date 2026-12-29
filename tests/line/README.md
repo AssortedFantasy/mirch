@@ -101,6 +101,16 @@ The independent integration changed by less than 0.1 nV when its step
 halved from 125 fs. This tests numerical propagation for the specified
 model. It does not validate a physical clamp against hardware.
 
+An [integral](../../docs/native.md) can drive a line or depend on its
+delayed voltage. For example, `B1 b 0 I={idt(v(b)/50n)}` is a 50 nH
+inductor with zero initial current. The [line tests](check.py) compare
+its response to the analytical exponential, delay a chirped oscillator
+and check a receiver gated by a second clock. A gated integrand can
+change when the wave arrives without resetting the accumulated state.
+`ddt` on a delayed network remains unsupported. A voltage jump can
+require an impulse and a directly sensed known rate needs a distinct
+one-sided slope projection.
+
 **Give a time-dependent behavioral source an explicit time scale.**
 An adaptive step can miss an entire pulse between samples. In the
 [line check](check.py), a matched load should reproduce

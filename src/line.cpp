@@ -520,8 +520,11 @@ void line(const Circuit& c, const Sample& sample, Stats& stats, bool generic,
             auto law = d.physics->model->build.target<BehaviorLaw>();
             if (!law || law->unlatched_condition || (law->dynamic_condition && !switches))
                 throw Error("E_ANALYSIS", d.name + " needs an explicit comparison for each switching predicate on a delayed network.");
-            if (d.physics_count > 0)
-                throw Error("E_ANALYSIS",d.name + " has internal behavioral states on a delayed network.");
+            // Prescribed ddt rates use a private trajectory and cannot
+            // yet consume live history or differentiate a wavefront.
+            if (std::any_of(law->states.begin(),law->states.end(),
+                            [](const auto& state){ return state.differentiate; }))
+                throw Error("E_ANALYSIS",d.name + " uses ddt on a delayed network.");
         }
     }
     auto dc = bias(c,stats,nullptr,switches);

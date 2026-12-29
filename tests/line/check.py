@@ -561,6 +561,60 @@ C1 b 0 2p
     check(data, "charge", 12e-12, 1e-16)
 
 
+def integral_history():
+    # A triangular control sweeps the instantaneous frequency 0→1→0 GHz.
+    # The integral of the control ramp gives a quarter cycle at the
+    # first delayed sample, including the 1/8-cycle initial phase.
+    oscillator = """Vstart in 0 pwl(0 0 1n 1 2n 0)
+B1 a 0 V={sin(2*pi*idt(1G*v(in),.125))}
+T1 a 0 b 0 z0=50 td=.5n
+Rl b 0 50
+.tran to=3n rtol=1e-5 atol=1e-8 maxstep=20p
+.measure before v(b) at=.2n
+.measure mid v(b) at=1n
+.measure rev v(b) at=1.5n
+.measure end v(b) at=2.5n
+"""
+    data = run(oscillator)
+    for key, v in zip(("before","mid","rev","end"), (math.sqrt(.5), 1, -math.sqrt(.5), math.sqrt(.5))):
+        check(data, key, v, 1e-5)
+    refused = run(oscillator.replace("idt(1G*v(in),.125)", "ddt(v(in))"), status="failed")
+    assert refused["error"]["code"] == "E_ANALYSIS" and "ddt" in refused["error"]["message"]
+
+    # A behavioral integrator closes the loop on the load itself.
+    # Its current is that of a 50 nH inductor, so L/Z = 1 ns.
+    deck = """V1 d 0 pwl(0 0 1n 1)
+Rs d a 50
+T1 a 0 b 0 z0=50 td=.5n
+B1 b 0 I={idt(v(b)/50n)}
+.tran to=3n rtol=1e-6 atol=1e-9 maxstep=20p
+.measure early v(b) at=1n
+.measure high v(b) at=1.5n
+.measure late v(b) at=2.5n
+"""
+    for data in (run(deck), run(deck,options=("--generic",))):
+        check(data, "early", 1-math.exp(-.5), 1e-6)
+        check(data, "high", 1-math.exp(-1), 1e-6)
+        check(data, "late", (1-math.exp(-1))*math.exp(-1), 1e-6)
+
+    # A gate reads both the delayed step and an independent clock.
+    # Only one nanosecond contributes. Preserve the accumulated state
+    # at each change, including the arrival itself.
+    data = run("""B1 d 0 V={if(time>.25n,1,0)}
+Rs d a 50
+T1 a 0 b 0 z0=50 td=.5n
+Rl b 0 50
+Bsum z 0 V={idt(if((v(b)>.25)&(time<1.75n),v(b)/1n,0),.25)}
+.tran to=2.25n
+.measure before v(z) at=.5n
+.measure during v(z) at=1.2n
+.measure after v(z) at=2.25n
+""")
+    check(data, "before", .25)
+    check(data, "during", .475)
+    check(data, "after", .75)
+
+
 def matched_source():
     # A billion flights, but no observable return. The far side sees a
     # retarded Thevenin source through 50 ohms. The linear B load is
@@ -863,6 +917,7 @@ if __name__ == "__main__":
         compiled_loads()
         smooth_history()
         switched_history()
+        integral_history()
         matched_source()
         controls()
         periodic()

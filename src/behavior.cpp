@@ -546,6 +546,7 @@ struct Expression {
         while (in.eat('&')) {
             in.eat('&');
             x = choose(x, truth(comparison(depth)), graph.constant(0.));
+            comparisons.push_back(x.id());
         }
         return x;
     }
@@ -555,6 +556,7 @@ struct Expression {
         while (in.eat('|')) {
             in.eat('|');
             x = choose(x, graph.constant(1.), truth(conjunction(depth)));
+            comparisons.push_back(x.id());
         }
         if (!in.eat('?')) return x;
         Expr yes = expression(depth+1);
