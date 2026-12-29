@@ -49,7 +49,13 @@ def check(project, args):
     options = dict(mirch=args.mirch, record=True)
     if kit == "asap7":
         module = args.asap7_osdi
-        if not module or hashlib.sha256(module.read_bytes()).hexdigest() != info.get("module_sha256"):
+        # A library prepared without a host binary has no module pin.
+        # Verify the native build against its separate manifest in that
+        # case. Never override a pin supplied by the project itself.
+        expected = info.get("module_sha256", args.asap7_sha256)
+        if not expected:
+            raise ValueError("a library-only project requires --asap7-sha256 from the native module manifest")
+        if not module or hashlib.sha256(module.read_bytes()).hexdigest() != expected:
             raise ValueError("supply the matching trusted --asap7-osdi module")
         options["osdi"] = module
     checked = Circuit.from_file(project / "inverter.mi")
@@ -76,6 +82,7 @@ if __name__ == "__main__":
     parser.add_argument("projects", type=Path, nargs="+", help="fresh pdk init directories")
     parser.add_argument("--mirch", type=Path)
     parser.add_argument("--asap7-osdi", type=Path)
+    parser.add_argument("--asap7-sha256", help="trusted native module digest for a library-only project")
     args = parser.parse_args()
     for directory in args.projects:
         check(directory, args)

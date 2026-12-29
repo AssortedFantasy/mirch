@@ -104,3 +104,8 @@ python3 tests/python/compact.py out/sky
 
 You can also pass GF180, FreePDK45 and ASAP7 project directories.
 For ASAP7 supply the matching trusted `--asap7-osdi path/to/process.osdi`.
+
+For a library-only ASAP7 project without a module digest, pass
+`--asap7-sha256` from the trusted native build manifest alongside
+`--asap7-osdi` to [the compact check](../../tests/python/compact.py).
+A pin in the project takes precedence.
