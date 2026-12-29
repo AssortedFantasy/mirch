@@ -85,7 +85,7 @@ jobs:
           gmake -sj3 all
           python3 tests/version/check.py out/mirch
           python3 models/bsim4/portable.py out/mirch
-          python3 models/bsim4/portable.py out/models/bsim4/mirch
+          python3 tools/models_check.py
           out/mirch --record models/bsim4/mirror.cir
           out/mirch models/bsim4/gate.cir
       - if: failure()
