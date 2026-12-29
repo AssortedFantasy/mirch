@@ -39,7 +39,12 @@ current at 1.000000001 ns gave about **1.997 mA** on the refined grid.
 Both grids had connected the limits with a short ramp. Replay with
 `python3 tests/disturb/check.py out/mirch`.
 
-When the solver cannot resolve that jump, the current sample now gets
+With a 1 kΩ resistor at the output, the [linear projection](../current/README.md)
+now resolves the output rising to 2 V at time zero and returning at 1 ns.
+Both the drive and the mirror read zero immediately after the return.
+
+Adding a diode clamp puts the circuit outside that linear solve.
+When the solver cannot resolve the jump, the current sample gets
 `unresolved_jump` and a crossing through the gap gets `uncertain_crossing`.
 An unrelated watch still reports its result. A watch on the jumping mirror
 output itself stops with `E_UNRESOLVED`. For a known instantaneous jump,

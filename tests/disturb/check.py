@@ -69,15 +69,29 @@ R1 b 0 1k
 .measure trip i(F1) fall=1 level=1m
 .measure draw i(V1) at=1.000000001n
 """
+    clamped = mirror.replace("R1 b 0 1k", "R1 b 0 1k\nD1 0 b clamp\n.model clamp d is=1f")
     for options in [(), ("--generic",)]:
-        row = run(binary, mirror, "a", *options, ok=False)
-        assert row["solve"] == "ok" and row["status"] == "incomplete", row
+        row = run(binary, mirror, "a", *options)
         close("known input crossing", row["disturb"]["time"], .6e-9, 1e-20)
+        close("approaching mirror current", row["results"]["left"]["value"], .002, 1e-14)
+        for key in ("after", "draw"):
+            close(key, row["results"][key]["value"], 0, 1e-14)
+        close("current cutoff", row["results"]["trip"]["value"], 1e-9, 1e-20)
+        d = run(binary, mirror, "b", *options)["disturb"]
+        close("initial output jump", d["time"], 0, 1e-20)
+        close("loaded output", d["peak"], 2, 1e-12)
+        close("output return", d["return_time"], 1e-9, 1e-20)
+
+        # A nonlinear load lies outside the linear projection. Refuse
+        # interpolation across the gap while preserving unrelated watches.
+        row = run(binary, clamped, "a", *options, ok=False)
+        assert row["solve"] == "ok" and row["status"] == "incomplete", row
+        close("unaffected watch", row["disturb"]["time"], .6e-9, 1e-20)
         close("approaching mirror current", row["results"]["left"]["value"], .002, 1e-14)
         for key in ("after", "draw"):
             assert row["results"][key] == {"status": "unresolved_jump", "unit": "A"}, row
         assert row["results"]["trip"] == {"status": "uncertain_crossing", "unit": "s"}, row
-        bad = run(binary, mirror, "b", *options, ok=False)
+        bad = run(binary, clamped, "b", *options, ok=False)
         assert bad["error"]["code"] == "E_UNRESOLVED" and "watch b" in bad["error"]["message"]
 
     # With known one-sided limits, preserve the initial DC reference.
