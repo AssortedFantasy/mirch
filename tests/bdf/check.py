@@ -42,7 +42,7 @@ def check(row, key, expected, budget):
 # Rectifier with transit time storage and a smooth sine source.
 replay("bridge", EXE)
 
-# A filtered bridge can take more than 90,000 SDIRK2 steps by 100 us.
+# A filtered bridge used to take over 90,000 SDIRK2 steps by 100 us.
 # Check both sides of the output LC independently of rectifier ripple.
 for count, rs, cjo, flags in [(3, ".2", "5p", ()), (4, "0", "1n", ()),
                               (3, ".2", "5p", ("tran.rtol=1e-7", "tran.atol=1e-10")),
@@ -72,6 +72,20 @@ Rl out lo 50
     check(row, "stop", data["start"] + (data["feed"]-data["load"])/47e-6, 1e-3)
     check(row, "last", data["first"] + data["flux"]/2e-3, 1e-3)
     assert 25 < data["stop"] < 35
+    if not flags and count == 3:
+        # Splitting the resistive leads and reversing each source leaves
+        # both the filter voltage and winding current unchanged.
+        split = bridge.split(".tran")[0]
+        for j in range(count):
+            split = split.replace(f"a{j} p{j} .2", f"p{j} t{j} .125\nRx{j} t{j} a{j} .075")
+            split = split.replace(f"a{j} 0 sin(0 20", f"0 a{j} sin(0 -20")
+        split += """.tran to=125u maxstep=15u maxsteps=20000
+.measure vo v(out,lo) at=125u
+.measure il i(Lf) at=125u
+"""
+        forced = run(split, "tran.method=sdirk2", method="sdirk2")
+        check(forced, "vo", 32.596791, 2e-5)
+        check(forced, "il", .53643468, 2e-6)
     if not flags and rs != "0":
         short = bridge.split(".tran")[0] + ".tran to=1u\n.measure vo v(out,lo) at=1u\n"
         run(short, "tran.method=sdirk2", method="sdirk2")

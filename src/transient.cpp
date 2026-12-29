@@ -26,6 +26,7 @@
 #include "behavior_events.hpp"
 #include "transient_feedback.hpp"
 #include "contact_scale.hpp"
+#include "node_groups.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -250,8 +251,40 @@ class Integrator {
             for (int k : {p,n}) if (k >= 0)
                 source[k] = (driver && source[k] == -1) ? d->branch : -2;
         }
+        // A passive resistive lead can put the junction one or more
+        // nodes away from the drive. Sum KCL over a lead with a single
+        // unobserved grounded driver. Internal resistor currents cancel.
+        // Retain every voltage and current in the actual stage solves.
+        NodeGroups lead(c.nodes);
+        vector<int> driver(c.nodes,-1);
+        auto wire = [](const Device& d) { return d.kind == Kind::R && d.branch < 0; };
+        auto junction = [&](const Device& d) {
+            return junction_diode(d) && junction_storage(d) && d.branch>=0 && !sampled[d.branch];
+        };
+        for (const auto& d : c.devices)
+            if (wire(d) && d.pin[0]>=0 && d.pin[1]>=0) lead.join(d.pin[0],d.pin[1]);
+        auto exclude = [&](int i) { if (i>=0 && i<c.nodes) driver[lead.find(i)] = -2; };
         for (const auto& d : c.devices) {
-            if (!junction_diode(d) || !junction_storage(d) || d.branch < 0 || sampled[d.branch]) continue;
+            if (wire(d) || junction(d)) continue;
+            if (d.kind == Kind::V && ((d.pin[0]<0) != (d.pin[1]<0))) {
+                int p = std::max(d.pin[0],d.pin[1]);
+                auto& root = driver[lead.find(p)];
+                root = root == -1 && source[p] == d.branch ? p : -2;
+                continue;
+            }
+            for (int i : d.pin) exclude(i);
+            if (d.physics) for (int i : d.physics->extra_pins) exclude(i);
+#ifdef MIRCH_OSDI
+            if (d.osdi_binding) for (int i : d.osdi_binding->pins) exclude(i);
+#endif
+        }
+        for (const auto& q : c.queries) if (q.device_current >= 0) {
+            const auto& d = c.devices[q.device_current];
+            if (wire(d)) exclude(d.pin[0]>=0 ? d.pin[0] : d.pin[1]);
+        }
+        vector<bool> used(c.nodes);
+        for (const auto& d : c.devices) {
+            if (!junction(d)) continue;
             if (current_test.empty()) {
                 current_test.resize(c.size());
                 conduction.resize(c.size());
@@ -262,10 +295,19 @@ class Integrator {
             // eliminate i there too, regardless of junction polarity.
             for (int side : {0,1}) {
                 int pin = d.pin[side];
-                if (pin < 0 || source[pin] < 0) continue;
+                if (pin < 0) continue;
+                if (source[pin] < 0) {
+                    pin = driver[lead.find(pin)];
+                    if (pin < 0) continue;
+                    used[pin] = true;
+                }
                 current_test[source[pin]] = Both;
                 (side ? negative_contacts : contact_charges).emplace_back(pin,d.physics_start);
             }
+        }
+        for (int i = 0; i<c.nodes; ++i) {
+            int p = driver[lead.find(i)];
+            if (p>=0 && p!=i && used[p]) contact_charges.emplace_back(p,i);
         }
     }
 

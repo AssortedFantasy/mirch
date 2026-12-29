@@ -177,6 +177,15 @@ of subtracting rounded charges. A zero-resistance contact also enforces
 its voltage drop on Newton increments while retaining the absolute KVL
 acceptance check.
 
+With SDIRK2, a grounded source feeding stored diode charge through
+resistors uses the sum of the lead's KCL equations. The resistor
+currents cancel. The error test checks diode conduction in amperes
+and displacement in coulombs while preserving the individual stage
+equations. An observed or controlled source current, a second drive
+or an additional device load keeps the ordinary test. The split-lead
+check at 125 µs uses ngspice 47 Gear with a 25 ns maximum step as a
+reference for both output voltage and winding current.
+
 BDF and trap can schedule discrete voltage switches when every control
 has an independent DC, PWL or PULSE voltage source across its pins.
 The [RC check](check.py) uses a hysteretic switch, both control polarities
