@@ -72,6 +72,7 @@ class Scope:
     calls: dict = field(default_factory=dict)
     uses: dict = field(default_factory=dict)
     globals_used: set = field(default_factory=set)
+    global_nodes: set = field(default_factory=set)
     checked: bool = False
     depth: int = 0
     leaves: int = 0
@@ -121,8 +122,8 @@ class Scope:
 
     def instance(self, row, code):
         head, args, card = _parts(code)
-        if len(head) < 3 or any(not re.fullmatch(IDENTIFIER, s) for s in (head[0], head[-1])):
-            raise ValueError("expected Xname nodes... subcircuit [key=value ...]")
+        if len(head) < 2 or any(not re.fullmatch(IDENTIFIER, s) for s in (head[0], head[-1])):
+            raise ValueError("expected Xname [nodes...] subcircuit [key=value ...]")
         name, *pins, target = head
         if name.lower() in self.calls:
             raise ValueError(f"duplicate instance {name}")
@@ -181,12 +182,22 @@ class Scope:
         # Carry source extrema through exposed port pairs. Either pin can
         # become ground several calls later, possibly reversing the sign.
         ports = {"0": "0"}
+        for node, spelling in child.shared.items():
+            ports[node] = node
+            self.circuit.nodes.setdefault(node, spelling)
         for port, pin in zip(child.ports, call.pins, strict=True):
-            ports[port] = pin.lower()
+            actual = pin.lower()
+            # ngspice redirects a global formal to the shared rail. Native
+            # explicit pins win. An intermediate formal may still resolve
+            # to that rail, so pass this constraint up to every caller.
+            rail = child.required_rails.get(port)
+            if rail and actual != rail:
+                if actual not in self.ports or self.required_rails.setdefault(actual, rail) != rail:
+                    raise ValueError(f"{call.target} needs {port} on global {rail}, got {pin}. "
+                                     "Pass the shared rail or rename the global formal and its uses")
+            ports[port] = actual
             if port in child.circuit.nodes:
-                self.circuit.nodes.setdefault(pin.lower(), pin)
-        if "0" in child.circuit.nodes:
-            self.circuit.nodes["0"] = "0"
+                self.circuit.nodes.setdefault(actual, pin)
         for node, drives in child.circuit.contacts.items():
             if node in ports and ports[node] != "0":
                 merged = self.circuit.contacts.setdefault(ports[node], {})
@@ -199,6 +210,7 @@ class Scope:
         if self.checked:
             return
         self.formal_units = {name: set() for name in self.formals}
+        self.required_rails = {p: p for p in self.ports if p in root.global_nodes}
         self.leaves = len(self.circuit.devices) - len(self.calls)
         for instance, call in self.calls.items():
             try:
@@ -232,6 +244,9 @@ class Scope:
                 self.number(token, unit, required, root, ())
             except ValueError as exc:
                 row.status, row.detail = "blocked", str(exc)
+        # Only expose rails that actually occur in instantiated devices.
+        self.shared = {node: name for node, name in self.circuit.nodes.items()
+                       if node == "0" or node in root.global_nodes}
         self.checked = True
 
 
@@ -242,12 +257,18 @@ class Hierarchy:
 
     def classify(self, row, code, command):
         scope = self.current
-        if command == ".subckt":
+        if command == ".global" and scope is self.root:
+            names = code.lower().split()[1:]
+            if not names or any(n == "gnd" or not re.fullmatch(NODE, n) for n in names):
+                raise ValueError("expected .global with simple node names. Spell ground as 0")
+            scope.global_nodes.update(names)
+            row.mark("global", "mapped", code)
+        elif command == ".subckt":
             if scope.nesting >= 64:
                 raise ValueError(".subckt nesting exceeds 64 levels")
             head, defaults, card = _parts(code)
-            if len(head) < 3 or not re.fullmatch(IDENTIFIER, head[1]):
-                raise ValueError("expected .subckt name ports... [params: key=literal ...]")
+            if len(head) < 2 or not re.fullmatch(IDENTIFIER, head[1]):
+                raise ValueError("expected .subckt name [ports...] [params: key=literal ...]")
             _, name, *pins = head
             ports = [p.lower() for p in pins]
             if name.lower() in scope.definitions:

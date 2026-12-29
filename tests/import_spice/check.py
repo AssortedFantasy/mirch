@@ -280,6 +280,63 @@ def scopes(binary):
     refused(blocked)
 
 
+def global_nodes(binary):
+    # Only the portless supply block drives the rails. The wrapper uses
+    # an explicit positive rail and the leaf takes VSS implicitly.
+    source = """Shared rails
+Xsup supply
+Xouter y vdd wrap
+.subckt supply
+V1 VDD 0 1.2
+V2 vss 0 0.2
+.ends
+.subckt wrap out p
+X1 p out inner
+.ends
+.subckt inner vDD y
+Ra VDD y 3k
+Rb y VSS 1k
+.ends
+.include rails.inc
+.op
+.end
+"""
+    rails = ".global vdd VSS\n+ 0 unused"
+    nested = plan(source, includes={"rails.inc": rails})
+    assert ".global vdd VSS 0 unused" in nested.native()
+    flat = plan("""Divider
+Vp VDD 0 1.2
+Vn vss 0 .2
+Ra VDD y 3k
+Rb y vss 1k
+.op
+.end
+""")
+    result = run(binary, nested)
+    expected = run(binary, flat)
+    assert set(result) == {"node_VDD", "node_vss", "node_y"}
+    assert math.isclose(result["node_y"], .45)
+    for key, value in result.items():
+        assert math.isclose(value, expected[key])
+    source = source.replace(".include rails.inc", rails)
+    observed = source.replace(".op", ".op\n.print op v(Vdd)")
+    supply, = run(binary, plan(observed)).values()
+    assert math.isclose(supply, 1.2)
+    marked = source.lower().replace("vdd", "vdd!").replace("vss", "gnd!")
+    result = run(binary, plan(marked))
+    assert math.isclose(result["node_y"], .45) and math.isclose(result["node_gnd!"], .2)
+    for name in ("Xsup.VDD", "Xouter.X1.VSS", "unused"):
+        refused(plan(observed.replace("v(Vdd)", f"v({name})")))
+    # ngspice takes VDD even when the explicit formal is wired to VSS.
+    # Retain the constraint separately for every call to the same wrapper.
+    crossed = plan(source.replace(".op", "Xbad z VSS wrap\n.op"))
+    assert any("global vdd" in row.detail and row.status == "blocked" for row in crossed.statements)
+    refused(crossed)
+    for bad in (".global", ".global gnd", ".global Xsup.VDD"):
+        refused(plan(source.replace(rails, bad)))
+    refused(plan(source.replace("Ra VDD", ".global vdd\nRa VDD")))
+
+
 def pullup(binary):
     base = Path(__file__).parent
     # Both readings are on the exponential tail after the rail finishes
@@ -432,6 +489,10 @@ def edges(binary):
     nested = source.replace("Vsrc x 0", ".subckt ramp p n\nVsrc p n").replace(
         "R1 x 0 1k", "R1 p n 1k\n.ends ramp\nXdrive x 0 ramp")
     assert math.isclose(run(binary, plan(nested))["duration"], 2.4e-9)
+    implicit = nested.replace("ramp p n", "ramp n").replace(" p n ", " X n ").replace(
+        "Xdrive x 0 ramp", ".global x\nXdrive 0 ramp")
+    assert math.isclose(run(binary, plan(implicit))["duration"], 2.4e-9)
+    refused(plan(implicit.replace("2n 1 3n 1", "2n 0.2 3n 0")))
     tangent = nested.replace("2n 1 3n 1", "2n 0.2 3n 0")
     refused(plan(tangent))
     refused(plan(tangent.replace("Xdrive x 0", "Xdrive 0 x").replace("val=0.2", "val=-0.2")))
@@ -553,9 +614,10 @@ write none.raw all
     scoped = b"""Caller frequency
 .param import_hz=1k
 V1 in 0 AC 1
-Xload in out 0 divider
-.subckt divider p y n
-Rhi p y {import_hz}
+.global in
+Xload out 0 divider
+.subckt divider y n
+Rhi in y {import_hz}
 Rlo y n 1k
 .ends
 .ac lin 3 1 3
@@ -969,6 +1031,7 @@ if __name__ == "__main__":
     macromodel(sys.argv[1])
     libraries(sys.argv[1])
     scopes(sys.argv[1])
+    global_nodes(sys.argv[1])
     pullup(sys.argv[1])
     parameterized(sys.argv[1])
     arithmetic(sys.argv[1])

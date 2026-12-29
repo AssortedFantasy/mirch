@@ -265,6 +265,12 @@ startup-file configuration or dialect detection.
   A free parameter might resolve to a caller's local in ngspice and a
   global in Mirch. The planner blocks this ambiguity. Declare a formal
   and pass the intended value explicitly. Spell ground as `0`.
+- Top-level `.global VDD VSS` connects shared rails across nested calls,
+  including supply blocks without pins. Probe a shared node as `v(VDD)`.
+  A trailing `!` in `VDD!` is part of the name and implies no connection.
+  A formal named `VDD` must resolve to that rail in every instance. For a
+  local supply, rename the formal and its uses to avoid a dialect-dependent
+  connection.
 - Diodes and [level 1 NJF and PJF](../../docs/native.md#local-models-and-junction-fets)
   use global or local model cards. A nested definition sees its enclosing
   declarations. Separate calls can have distinct local parameters. A model

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import re
 
-from . import Plan, _code, plan
+from . import Plan, _CIRCUIT, _code, plan
 from .grids import dc, frequency
 from .values import NAME
 
@@ -58,7 +58,7 @@ def review_sweep(source: bytes, *, expected_sha256: str, external: dict[int, str
             required.add(row.line)
         elif row.kind == "analysis":
             grid = code.lower().split()
-        elif row.kind in ("model", "device", "subcircuit", "instance", "parameter") and row.status == "mapped":
+        elif (row.kind in _CIRCUIT or row.kind == "model") and row.status == "mapped":
             cards.append(code)
         elif row.kind not in ("comment", "end"):
             raise ValueError(f"line {row.line} {row.detail}")

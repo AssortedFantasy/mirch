@@ -7,7 +7,7 @@ NAME = r"[a-zA-Z][a-zA-Z0-9_]*"
 # Op amps and package pins often contain + and -. Keep parameter names
 # narrower so a subtraction can never be confused with a reference.
 IDENTIFIER = r"[a-zA-Z][a-zA-Z0-9_+-]*"
-NODE = r"[a-zA-Z0-9_][a-zA-Z0-9_+-]*"
+NODE = r"[a-zA-Z0-9_][a-zA-Z0-9_+-]*!?"
 PATH = rf"(?:[xX][a-zA-Z0-9_+-]*\.)*{NODE}"
 NUMBER = re.compile(r"([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)([a-zA-Z]*)")
 SCALES = {"": 0, "t": 12, "g": 9, "meg": 6, "k": 3, "m": -3, "u": -6,

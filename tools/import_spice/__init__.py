@@ -50,6 +50,7 @@ class Plan:
         raise ValueError("choose a job from " + ", ".join(j.id for j in self.jobs))
 
 
+_CIRCUIT = {"device", "parameter", "instance", "subcircuit", "global"}
 _ANALYSES = {".op", ".tran", ".ac", ".dc", ".noise", ".tf", ".pz", ".disto", ".sens", ".sp", ".pss"}
 _OUTPUTS = {".print", ".plot", ".save", ".meas", ".measure", ".four", ".probe", ".printbias"}
 
@@ -261,7 +262,7 @@ def _plan(text, library, inputs, strip_control):
     for job in jobs:
         job.status = status
     if status == "ready":
-        cards = [r.detail for r in rows if r.kind in ("device", "parameter", "instance", "subcircuit")
+        cards = [r.detail for r in rows if r.kind in _CIRCUIT
                  or (r.kind == "model" and r.detail.startswith(".model "))]
         if library:
             result.fragment = "\n".join(cards) + "\n"
