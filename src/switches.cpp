@@ -1,4 +1,5 @@
 #include "switches.hpp"
+#include "behavior_events.hpp"
 #include "simulate.hpp"
 #include "storage.hpp"
 #include "transient_feedback.hpp"
@@ -13,7 +14,8 @@ namespace mirch {
 // Re-impose the arriving storage state, with the new conductances,
 // while solving for free node voltages and all instantaneous currents.
 // In particular an inductor may change voltage but cannot change flux.
-Vec project_event(const Circuit& c, const Vec& left, double t, Stats& stats) {
+Vec project_event(const Circuit& c, const Vec& left, double t, Stats& stats,
+                  std::span<const BehaviorRate> prescribed) {
     Circuit held = c;
     held.opt.given = true;
     Vec rates(c.size());
@@ -55,6 +57,14 @@ Vec project_event(const Circuit& c, const Vec& left, double t, Stats& stats) {
                 extra.ic = get(left,extra.pin[0]) - get(left,extra.pin[1]);
             }
         }
+    }
+    // The instantaneous solve has no time axis. Impose the right
+    // derivative with a current in each prescribed z = rate row.
+    for (const auto& r : prescribed) {
+        auto& d = held.devices.emplace_back();
+        d.kind = Kind::I;
+        d.pin = {-1,r.row,-1,-1};
+        d.value = r.at(t,true);
     }
     return initial_with_rates(held,stats,rates,left);
 }

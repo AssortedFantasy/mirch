@@ -1796,19 +1796,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             profile->osdi_predictions += solver.value().osdi_predictions();
 #endif
     };
-    auto project = [&] {
-        if (rates.empty()) return project_event(c,x,t,stats);
-        // The instantaneous solve has no time axis. Impose the right
-        // derivative with a current in each prescribed z = rate row.
-        Circuit held = c;
-        for (const auto& r : rates) {
-            auto& d = held.devices.emplace_back();
-            d.kind = Kind::I;
-            d.pin = {-1,r.row,-1,-1};
-            d.value = r.at(t,true);
-        }
-        return project_event(held,x,t,stats);
-    };
+    auto project = [&] { return project_event(c,x,t,stats,rates); };
     auto transition = [&] {
         if (++events > 64)
             throw Error("E_SWITCH", "Repeated switching at " + number(t) + " s. Check hysteresis.");

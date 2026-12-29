@@ -168,7 +168,6 @@ vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
                 }
                 continue;
             } else if (n.op != IrOp::Time) continue;
-            if (mode == Mode::Multistep) continue;
             if (!model) model = std::make_shared<PhysicsModel>(*data.model);
             model->build.target<BehaviorLaw>()->states[i].prescribed = true;
             model->id += " rate" + std::to_string(i);

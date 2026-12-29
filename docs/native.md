@@ -310,8 +310,9 @@ integration use `idt(if(v(enable)>0, v(in), 0))`. There is no implicit
 reset. A source can have up to 32 integral states and distinct rates
 combined. Use smooth inputs for differentiation. An ideal step would
 require an impulse. Comparisons and staircase operations inside `ddt`
-are rejected. For a directly sensed PWL, PULSE or SIN voltage use
-`tran.method=auto` for one-sided slopes, including at startup.
+are rejected. SDIRK2, BDF and trapezoidal integration use one-sided
+slopes for a directly sensed PWL, PULSE or SIN voltage. At a break
+measure just before or just after it to select the desired side.
 Set `maxstep` to resolve the fastest oscillation and check the answer
 with a smaller step.
 

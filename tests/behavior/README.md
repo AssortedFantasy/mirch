@@ -14,6 +14,11 @@ Try the [chirped oscillator, PI loop and charge monitor](../../examples/behavior
 The regular check exercises bias, AC, transient and sensitivity. The
 optional `python3 tests/behavior/rates.py out/mirch --show` compares
 differentiated sensor outputs with analytic currents and integrated charge.
+Repeat with `--method bdf` and `--method trap` to test multistep restarts.
+One open case combines the two triangular-input tests in `check.py` in
+the same circuit. A direct rate jump then asks the event solver to
+project a second derivative meter sensing a behavioral voltage source.
+It can encounter a duplicate voltage constraint and return `E_SINGULAR`.
 
 A nonlinear capacitor has two predictions of its current, the time
 difference of charge and capacitance times the time difference of

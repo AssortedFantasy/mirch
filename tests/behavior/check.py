@@ -648,6 +648,27 @@ for analysis, slope in [
     actual = json.loads(jac.stdout)["results"]["y"]["derivatives"]["R1.r"]
     assert math.isclose(actual, slope, rel_tol=1e-10), (analysis, actual, slope)
 
+# The phase integrator has a nonzero derivative at startup even though
+# the prehistory was stationary. At 1 us the triangular tune voltage
+# turns around. Its derivative must jump while the phase rate stays
+# continuous, and the integral over two microseconds is 3 cycles.
+for method in ("auto", "bdf", "trap"):
+    reading = solve("""Vin tune 0 pwl(0 0 1u 1 2u 0)
+Bphi phase 0 V={idt(1Meg*(1+v(tune)),.125)}
+Bmeter mhz 0 V={1u*ddt(v(phase))}
+.tran to=2u maxstep=5n rtol=1e-6 atol=1e-8
+.measure phase v(phase) at=2u
+.measure freq v(mhz) at=1.5u
+""", "tran.method=" + method)
+    assert abs(reading["phase"] - 3.125) < 1e-5, reading
+    assert abs(reading["freq"] - 1.5) < 1e-5, reading
+    check(solve("""Vin tune 0 pwl(0 0 1u 1 2u 0)
+Bedges slope 0 V={1u*ddt(v(tune))}
+.tran to=2u maxstep=5n rtol=1e-6 atol=1e-8
+.measure pos v(slope) at=.5u
+.measure neg v(slope) at=1.5u
+""", "tran.method=" + method), pos=1, neg=-1)
+
 # Independent charge and flux recovery. KCL gives dQ/dt = 1 mA * cmd
 # and KVL gives dPhi/dt = 1 V * cmd. Either derivative predicts cmd.
 # The constitutive functions are asymmetric to expose reversed inputs.

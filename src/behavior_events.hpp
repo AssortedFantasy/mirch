@@ -55,7 +55,7 @@ struct BehaviorRate {
     const Source* source;
     int sign;
     double at(double t, bool right = false) const;
-    enum class Mode { Direct, Replay, Multistep };
+    enum class Mode { Direct, Replay };
     static vector<BehaviorRate> prepare(const Circuit&, std::unique_ptr<Circuit>&, Mode);
 };
 

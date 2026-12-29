@@ -1,6 +1,7 @@
 // Variable-step BDF on terminal charge, developed in lab/bdf.
 #include "bdf.hpp"
 #include "behavior_events.hpp"
+#include "switches.hpp"
 #include "bipolar.hpp"
 #include "compiled_plan.hpp"
 #include "stack_charge.hpp"
@@ -415,7 +416,9 @@ class BDF {
     const Sample& jump;
     Observations observations{c};
     MosSamples& mos;
+    const vector<BehaviorRate>& behavior_rates;
     bool pending_jump = false;
+    bool implicit_rate = false;
     double maxstep = c.opt.maxstep;
     sine::Steps sine_steps;
     Vec breaks;
@@ -533,7 +536,7 @@ class BDF {
 
     // Retain weak currents between large, cancelling terms during
     // assembly. A zero residual after rounding them away proves nothing.
-    void evaluate(double t, bool predict=false) {
+    void evaluate(double t, bool predict=false, bool departing=false) {
         TransientTimer timer(profile ? &profile->device : nullptr);
         if (balance) balance->reset_nodes();
         // Keep individual stamps for predictors, current scales and
@@ -541,6 +544,11 @@ class BDF {
         if (direct) direct->evaluate_direct(x,t,t,sys,&currents,true,balance.get(),true);
         else plan.evaluate(x,t,t,sys,&currents,balance.get(),predict ? &sys : nullptr);
         if (balance) balance->finish_nodes(sys.f);
+        for (const auto& r : behavior_rates) {
+            double rate = r.at(t,departing);
+            sys.f[r.row] -= rate;
+            currents[r.row] += std::abs(rate);
+        }
         // Split out saturating flux as for fixed L. Only differences
         // enter the time stencil, its roundoff budget and the predictor.
         for (auto d : coils) sys.q[d->branch] = 0;
@@ -718,11 +726,21 @@ class BDF {
     void restart(double t, double span) {
         if (t==0) evaluate(t);
         Vec change=excitation(t,false);
-        bool changed=corners.supported() ? corners.update(t,x,stats) : mixed_limit(t,span,change,false);
+        // An implicit derivative can jump at release even under a DC
+        // drive, e.g. the frequency recovered from an integrator. The
+        // startup limit must include the integrator's actual residual.
+        bool changed=corners.supported() ? corners.update(t,x,stats) :
+            mixed_limit(t,span,change,implicit_rate && !t);
+        if (std::any_of(behavior_rates.begin(),behavior_rates.end(),
+                        [t](const auto& r){ return r.at(t) != r.at(t,true); })) {
+            x = project_event(c,x,t,stats,behavior_rates);
+            std::fill(tail.begin(),tail.end(),0.);
+            changed = true;
+        }
         if (changed) {
             if (mos.empty()) jump(t,x);
             else pending_jump = true;
-            evaluate(t);
+            evaluate(t,false,true);
         }
         start_flow = sys.f;
         past.clear();
@@ -1328,8 +1346,10 @@ class BDF {
     double trial_residual = 0;
 
 public:
-    BDF(const Circuit& c, Stats& s, const Sample& output, const Sample& right, TransientProfile* timing, MosSamples& observer)
-        : c(c), stats(s), profile(timing), sample(output), jump(right), mos(observer), plan(c), tail(c.size()), x(c.size()),
+    BDF(const Circuit& c, Stats& s, const Sample& output, const Sample& right, TransientProfile* timing,
+        MosSamples& observer, const vector<BehaviorRate>& known)
+        : c(c), stats(s), profile(timing), sample(output), jump(right), mos(observer), behavior_rates(known),
+          plan(c), tail(c.size()), x(c.size()),
           prediction(c.size()), predicted_charge(c.size()), history(c.size()), rhs(c.size()), currents(c.size()),
           scale(c.size()), dense(c.size()) {
         stats.method = trap ? "trap" : "bdf";
@@ -1360,6 +1380,10 @@ public:
             if (mos_drain(d) && d.model.level==1 && !d.physics) channels.push_back(&d);
             nonlinear |= mos_drain(d) || d.kind==Kind::D || d.kind==Kind::NPN ||
                          d.kind==Kind::PNP || d.physics!=nullptr;
+            if (d.physics && d.physics->behavior)
+                if (auto law=d.physics->model->build.target<BehaviorLaw>())
+                    for (auto& state : law->states)
+                        implicit_rate |= state.differentiate && !state.prescribed;
             if (d.physics && d.physics->guarded)
                 throw Error("E_OPTION", d.name + " needs behavioral event location. Use tran.method=auto.");
             if (d.physics && !d.physics->current_inputs.empty()) {
@@ -1666,8 +1690,8 @@ Results bdf(const Circuit& original, Meter& meter, const Sample& sample,
             x=prebias_start(*released,stats);
         } else x=original.opt.given ? initial(original,stats) : transient_bias(original,stats);
     }
-    BehaviorRate::prepare(original,released,BehaviorRate::Mode::Multistep);
-    BDF step(released ? *released : original,stats,sample,jump,profile,mos);
+    auto rates = BehaviorRate::prepare(original,released,BehaviorRate::Mode::Direct);
+    BDF step(released ? *released : original,stats,sample,jump,profile,mos,rates);
     step.run(std::move(x));
     return step.finish(meter);
 }

@@ -60,9 +60,9 @@ def deck(wave, nonlinear, current, inside, tol):
 """
 
 
-def check(binary, wave, nonlinear, current, inside, tol):
+def check(binary, wave, nonlinear, current, inside, tol, method):
     text = deck(wave, nonlinear, current, inside, tol)
-    run = subprocess.run([binary, '-'], input=text, capture_output=True, text=True, timeout=30)
+    run = subprocess.run([binary, '-', f'tran.method={method}'], input=text, capture_output=True, text=True, timeout=30)
     row = json.loads(run.stdout)
     if run.returncode or row.get('status') != 'ok':
         raise ValueError(row.get('error', row.get('status')))
@@ -87,12 +87,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mirch')
     parser.add_argument('--show', action='store_true')
+    parser.add_argument('--method', choices=['auto', 'sdirk2', 'bdf', 'trap'], default='auto')
     args = parser.parse_args()
     for tol in [1e-5, 1e-7]:
         results = []
         for case in product(WAVES, [False, True], [False, True], [False, True]):
             try:
-                results.append(check(args.mirch, *case, tol))
+                results.append(check(args.mirch, *case, tol, args.method))
             except (ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
                 raise SystemExit(f'{error}\n{deck(*case, tol)}') from error
         if args.show:
