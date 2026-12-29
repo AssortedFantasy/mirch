@@ -24,11 +24,20 @@ class Switches {
     };
     vector<Gate> gates;
     vector<size_t> departing;
+    struct Drive { const Device* device; double sign; };
+    vector<Drive> prescribed;
+    double schedule(double t, double end);
     void set(Gate&, bool);
     bool settle(Vec&, double t, Stats&, DCNodes* dc, bool given);
 public:
     Circuit network;
     explicit Switches(const Circuit&, bool delayed = false);
+
+    // With direct PWL/PULSE/DC drives an exact schedule replaces
+    // state-dependent event location. Advance only at accepted edges.
+    bool affine_controls();
+    bool advance(double t, double& end);
+    bool rectifier() const;
 
     // A line's DC short is present only during the latch solve.
     Vec line_start(Circuit dc, Stats&);

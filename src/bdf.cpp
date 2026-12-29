@@ -34,6 +34,7 @@
 #include <deque>
 #include <iomanip>
 #include <numbers>
+#include <optional>
 #include <sstream>
 
 namespace mirch {
@@ -392,7 +393,7 @@ struct Ringing {
         return std::sqrt(w2)/span;
     }
 
-    bool guard(const std::deque<Point>& points, double atol) {
+    bool guard(const std::deque<Point>& points, double atol, bool converter) {
         if (points.size()<4) {
             previous=0;
             until=0;
@@ -403,7 +404,12 @@ struct Ringing {
         // Require repeat evidence, then hold for half a period. A lower
         // release threshold prevents BDF2's shorter steps from immediately
         // undoing the change. Tiny phase advances are well resolved.
-        if (w*h > (t<until ? .001 : .04) && std::abs(w-previous) < .15*w)
+        // For a forced, dissipative converter, allow resolved BDF5
+        // oscillations. Its leading local log-amplitude defect is
+        // -(w*h)^6/6 on an imaginary pole. BDF3/4 can instead amplify
+        // the pole, so keep the conservative threshold during startup.
+        double trigger = converter && points.size()>=6 ? .2 : .04;
+        if (w*h > (t<until ? .001 : trigger) && std::abs(w-previous) < .15*w)
             until=t+std::numbers::pi/w;
         previous=w;
         return t<until;
@@ -442,7 +448,7 @@ class BDF {
     vector<const Device*> return_controls;
     vector<int> constraints;
     bool nonlinear = false;
-    DevicePlan plan;
+    std::optional<DevicePlan> plan;
     std::unique_ptr<CompiledPlan> direct;
     std::unique_ptr<DCBalance> balance = DCBalance::currents(c);
     SlopeCorners corners{c};
@@ -549,7 +555,7 @@ class BDF {
         // Keep individual stamps for predictors, current scales and
         // weak-contact transforms even when linear solves use direct CSC.
         if (direct) direct->evaluate_direct(x,t,t,sys,&currents,true,balance.get(),true);
-        else plan.evaluate(x,t,t,sys,&currents,balance.get(),predict ? &sys : nullptr);
+        else plan->evaluate(x,t,t,sys,&currents,balance.get(),predict ? &sys : nullptr);
         if (balance) balance->finish_nodes(sys.f);
         for (const auto& r : behavior_rates) {
             double rate = r.at(t,departing);
@@ -745,15 +751,25 @@ class BDF {
         throw Error("E_STEP",method_label()+" nonlinear jump did not converge at "+number(t)+" s.");
     }
 
-    void restart(double t, double span) {
+    void restart(double t, double& edge, Switches* switches) {
+        bool switched = switches && switches->advance(t,edge);
+        if (switched) {
+            // The private R stamp is frozen within a step. Rebind both
+            // evaluators only after latching the new conductance.
+            plan.emplace(c);
+            plan->split_storage();
+            if (direct) direct=std::make_unique<CompiledPlan>(c,CompiledPlanOptions{.split_storage=true});
+            charge_correction.clear();
+        }
+        double span=edge-t;
         if (t==0) evaluate(t);
         Vec change=excitation(t,false);
         // An implicit derivative can jump at release even under a DC
         // drive, e.g. the frequency recovered from an integrator. The
         // startup limit must include the integrator's actual residual.
         bool changed=corners.supported() ? corners.update(t,x,stats) :
-            mixed_limit(t,span,change,implicit_rate && !t);
-        if (std::any_of(behavior_rates.begin(),behavior_rates.end(),
+            !switched && mixed_limit(t,span,change,implicit_rate && !t);
+        if (switched || std::any_of(behavior_rates.begin(),behavior_rates.end(),
                         [t](const auto& r){ return r.at(t) != r.at(t,true); })) {
             x = project_event(c,x,t,stats,behavior_rates);
             std::fill(tail.begin(),tail.end(),0.);
@@ -833,13 +849,13 @@ class BDF {
     // once Newton has settled. Keep the independent KCL cap unchanged.
     void charge_operands() {
 #ifdef MIRCH_BSIM4
-        plan.bsim_charge_scale(operands);
+        plan->bsim_charge_scale(operands);
 #else
         operands.assign(c.nodes,0);
 #endif
 #ifdef MIRCH_OSDI
         if (!cmg_contact.empty()) {
-            plan.add_cmg107_charge_scale(operands);
+            plan->add_cmg107_charge_scale(operands);
             for (auto [r,j,v] : sys.dq) if (r<c.nodes && cmg_contact[r])
                 operands[r]+=std::abs(v*x[j]);
         }
@@ -890,7 +906,7 @@ class BDF {
             history[i] = f.trapezoid ? a.flow[i] : q/f.h;
             dense[i] = v/f.h;
         }
-        plan.add_storage(dense,history);
+        plan->add_storage(dense,history);
         differential.clear();
         charge_correction.clear();
         bool average = false;
@@ -921,7 +937,7 @@ class BDF {
                     if (fresh && pass==0) std::swap(sys,origin);
                     else {
                         TransientTimer timer(profile ? &profile->device : nullptr);
-                        plan.evaluate(a.x,a.t,origin);
+                        plan->evaluate(a.x,a.t,origin);
                     }
                     have_origin=true;
                 }
@@ -933,17 +949,17 @@ class BDF {
                 rhs[i] = sys.q[i]-a.q[i];
                 scale[i] = 0;
             }
-            plan.add_storage(dense,rhs);
+            plan->add_storage(dense,rhs);
             if (!low.empty()) {
                 for (int i=0; i<c.size(); ++i) {
                     auto diff=detail::DoubleDouble(x[i],tail[i])-detail::DoubleDouble(a.x[i],a.tail[i]);
                     low[i]=(diff.hi-dense[i])+diff.lo;
                 }
-                plan.add_storage(low,rhs);
+                plan->add_storage(low,rhs);
             }
             if (average) {
                 charge_correction=rhs;
-                differential.apply(c,plan,origin,sys,a.x,x,dense,rhs,false,f.alpha,low);
+                differential.apply(c,*plan,origin,sys,a.x,x,dense,rhs,false,f.alpha,low);
                 for (int i=0; i<c.size(); ++i)
                     charge_correction[i]=rhs[i]-charge_correction[i];
             }
@@ -1120,7 +1136,7 @@ class BDF {
                 if (!charge_correction.empty()) rhs[i]+=charge_correction[i];
                 rhs[i] -= predicted_charge[i];
             }
-            plan.add_storage(prediction,rhs);
+            plan->add_storage(prediction,rhs);
             for (auto d : coils) {
                 int i = d->branch;
                 rhs[i] = flux_change(*d,0);
@@ -1417,7 +1433,7 @@ public:
     BDF(const Circuit& c, Stats& s, const Sample& output, const Sample& right, TransientProfile* timing,
         MosSamples& observer, const vector<BehaviorRate>& known)
         : c(c), stats(s), profile(timing), sample(output), jump(right), mos(observer), behavior_rates(known),
-          plan(c), tail(c.size()), x(c.size()),
+          plan(std::in_place,c), tail(c.size()), x(c.size()),
           prediction(c.size()), predicted_charge(c.size()), history(c.size()), rhs(c.size()), currents(c.size()),
           scale(c.size()), dense(c.size()) {
         stats.method = trap ? "trap" : "bdf";
@@ -1516,7 +1532,7 @@ public:
             controlled=std::any_of(sensors.begin(),sensors.end(),[](bool b){return b;});
         }
         feedback();
-        plan.split_storage();
+        plan->split_storage();
         if (use_compiled_plan(c))
             direct = std::make_unique<CompiledPlan>(c,CompiledPlanOptions{.split_storage=true});
         linear.prepare(c,true);
@@ -1524,19 +1540,20 @@ public:
 
     Vec flow() const { return trap || (controlled && nonlinear) ? sys.f : Vec{}; }
 
-    void run(Vec initial) {
+    void run(Vec initial, Switches* switches) {
         x=std::move(initial);
         verify=regeneration_check(c,stats);
         if (!mos.empty()) mos.start(c,x);
         sample(0,x);
         double t=0, edge=boundary(t);
-        restart(0,edge);
+        const bool converter = switches && switches->rectifier();
+        restart(t,edge,switches);
         auto initial_mos=observations.terminals(x);
         past.push_front({0,x,sys.q,tail,observations.values(0,x,sys,initial_mos),flow(),std::move(initial_mos)});
         // Carry constant X and Q through the ordinary probe, clipping
         // and measurement paths. End the hold at the first changing
         // drive, even if the resulting perturbation is sub-tolerance.
-        bool holding=bias_hold(c,stats,sys,currents,&trial_residual);
+        bool holding=!switches && bias_hold(c,stats,sys,currents,&trial_residual);
         double h=holding ? maxstep : std::min(sine_steps.limit(0,maxstep),edge*c.opt.rtol);
         // Resume from the previous viable scale after adjacent corners.
         // A growth request of 1.35 times one tick still rounds to one
@@ -1691,7 +1708,7 @@ public:
                 {
                     TransientTimer timer(profile ? &profile->device : nullptr);
                     if (direct) direct->evaluate_direct(dense,time,time,clipped);
-                    else plan.evaluate(dense,time,clipped);
+                    else plan->evaluate(dense,time,clipped);
                 }
                 long double charge=0;
                 for (int n : m.nodes) charge-=m.sign*clipped.q[n];
@@ -1727,7 +1744,7 @@ public:
                     return charge/c.queries[m.query].current_copies;
                 }
                 std::fill(rhs.begin(),rhs.end(),0);
-                plan.add_storage(dense,rhs);
+                plan->add_storage(dense,rhs);
                 long double charge=0;
                 for (int n : m.nodes) charge-=m.sign*rhs[n];
                 return charge;
@@ -1743,7 +1760,7 @@ public:
             if (t==edge && t<c.opt.stop) {
                 edge=boundary(t);
                 holding=holding && bias_hold(c,stats,sys,currents,nullptr,t);
-                restart(t,edge-t);
+                restart(t,edge,switches);
                 h=std::max(h,resume);
                 double start=(edge-t)*c.opt.rtol;
                 resume=start<std::nextafter(t,edge)-t ? h : 0;
@@ -1755,7 +1772,7 @@ public:
             // Adjust only after acceptance. Discard older points so the
             // predictor, derivative and dense output all use the same order.
             bool ringing=false;
-            for (auto& winding : windings) ringing |= winding.guard(past,c.opt.atol);
+            for (auto& winding : windings) ringing |= winding.guard(past,c.opt.atol,converter);
             if (ringing && order_limit>2) ++stats.bdf_order_drops;
             order_limit=ringing ? 2 : stats.bdf_order_limit;
             while (int(past.size())>order_limit+1) past.pop_back();
@@ -1764,10 +1781,10 @@ public:
 
     Results finish(const Meter& meter) {
 #ifdef MIRCH_OSDI
-        if (profile) profile->osdi_predictions += plan.osdi_predictions();
+        if (profile) profile->osdi_predictions += plan->osdi_predictions();
 #endif
 #ifdef MIRCH_BSIM4
-        if (profile) profile->bsim_predictions += plan.bsim_predictions();
+        if (profile) profile->bsim_predictions += plan->bsim_predictions();
 #endif
         Results results=meter.finish();
         observations.finish(results);
@@ -1777,19 +1794,21 @@ public:
 } // namespace
 
 Results bdf(const Circuit& original, Meter& meter, const Sample& sample,
-            const Sample& jump, Stats& stats, TransientProfile* profile, MosSamples& mos) {
+            const Sample& jump, Stats& stats, TransientProfile* profile, MosSamples& mos, Switches* switches) {
     std::unique_ptr<Circuit> released;
     Vec x;
     {
         TransientTimer timer(profile ? &profile->initial : nullptr);
-        if (original.prebias) {
+        if (switches) x=switches->start(stats);
+        else if (original.prebias) {
             released=std::make_unique<Circuit>(original);
             x=prebias_start(*released,stats);
         } else x=original.opt.given ? initial(original,stats) : transient_bias(original,stats);
     }
     auto rates = BehaviorRate::prepare(original,released,BehaviorRate::Mode::Direct);
     BDF step(released ? *released : original,stats,sample,jump,profile,mos,rates);
-    step.run(std::move(x));
+    if (switches && released) throw Error("E_OPTION","Prescribed ddt needs a direct transient without switches.");
+    step.run(std::move(x),switches);
     return step.finish(meter);
 }
 } // namespace mirch

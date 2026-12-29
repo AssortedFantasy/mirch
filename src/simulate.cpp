@@ -146,8 +146,8 @@ Results simulate(const Circuit& c, const Request& request, RunStats& stats) {
         string selected = string("method=") + method_name(c.opt.method);
         if (c.opt.analysis != Analysis::Tran || request.specialized() || !request.races.empty())
             throw Error("E_OPTION", selected + " needs a direct transient run without specialized solvers or local races.");
-        if (c.opt.projected() && (has_switches(c) || has_line(c)))
-            throw Error("E_OPTION", selected + " does not support latched switches or delayed lines.");
+        if (c.opt.projected() && has_line(c))
+            throw Error("E_OPTION", selected + " does not support delayed lines.");
         auto direct = request;
         direct.strategy = Strategy::Generic;
         return local(c, direct, stats);

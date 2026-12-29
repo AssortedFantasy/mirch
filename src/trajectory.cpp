@@ -326,10 +326,17 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
     auto unresolved = [&](double end, const Vec& exempted, const Vec& mean) {
         meter.unresolved(end,exempted,mean);
     };
+    bool scheduled = switches && !delayed && switches->affine_controls();
     auto method = integrator(c, flags, delayed, switches.has_value(), stats);
+    if (scheduled && c.opt.method == TranMethod::Auto && !flags.specialized() && switches->rectifier()) {
+        method = TranMethod::Bdf;
+        stats.dispatch = "Scheduled switches with winding and dissipative junction storage.";
+    }
     if (centered) stats.dispatch += " Using local DC voltage references.";
     if (method == TranMethod::Bdf || method == TranMethod::Trap) {
-        auto results = bdf(c,meter,sample,jump,stats,flags.profile,mos);
+        if (switches && !scheduled)
+            throw Error("E_OPTION", "BDF and trap need PWL, PULSE or DC voltage drives directly across switch controls.");
+        auto results = bdf(c,meter,sample,jump,stats,flags.profile,mos,switches ? &*switches : nullptr);
         if (stats.method != method_name(method))
             throw Error("E_OPTION", "Requested transient method unavailable.");
         trace.finish();

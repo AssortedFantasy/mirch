@@ -2,6 +2,8 @@
 #include "behavior_events.hpp"
 #include "simulate.hpp"
 #include "storage.hpp"
+#include "junction_diode.hpp"
+#include <map>
 #include "transient_feedback.hpp"
 
 #include <algorithm>
@@ -155,6 +157,88 @@ Vec Switches::start(Stats& stats, DCNodes* dc) {
     }
     if (dc == &scratch && !scratch.v.empty()) return transient_bias(network,stats);
     return x;
+}
+
+// A prescribed control is affine between successive source corners.
+// Locate its strict threshold crossing independently of the solver grid.
+// This includes floating voltage drives and either terminal orientation.
+bool Switches::affine_controls() {
+    prescribed.clear();
+    std::map<std::pair<int,int>,Drive> sources;
+    for (const auto& d : network.devices) {
+        if (d.kind != Kind::V || (d.source.wave != Wave::DC &&
+            d.source.wave != Wave::Pulse && d.source.wave != Wave::PWL)) continue;
+        sources[{d.pin[0],d.pin[1]}] = {&d,1};
+        sources[{d.pin[1],d.pin[0]}] = {&d,-1};
+    }
+    for (const auto& g : gates) {
+        if (network.devices[g.index].model.relay->current) return false;
+        auto it = sources.find({g.p,g.n});
+        if (it == sources.end()) return false;
+        prescribed.push_back(it->second);
+    }
+    return true;
+}
+
+double Switches::schedule(double t, double end) {
+    departing.clear();
+    double target = end;
+    for (size_t i=0; i<gates.size(); ++i) {
+        const auto& g = gates[i];
+        auto [d,sign] = prescribed[i];
+        const auto& sw = *network.devices[g.index].model.relay;
+        auto distance = [&](double time) {
+            double v = sign*d->source.at(time,d->value);
+            return g.on ? sw.lower-v : v-sw.upper;
+        };
+        double a = distance(t), z = distance(end);
+        if (z <= 0) continue;
+        double edge = a >= 0 ? t : std::lerp(t,end,-a/(z-a));
+        if (edge > target) continue;
+        if (edge < target) departing.clear();
+        departing.push_back(i);
+        target = edge;
+    }
+    return target;
+}
+
+bool Switches::advance(double t, double& end) {
+    // A ramp leaving a threshold at a source corner may trigger an
+    // immediate transition. Combine it with any arriving transitions
+    // before projecting once. A touch without crossing leaves the latch.
+    bool changed = false;
+    for (int pass=0; pass<2; ++pass) {
+        for (size_t i : departing) {
+            set(gates[i],!gates[i].on);
+            changed = true;
+        }
+        double next = schedule(t,end);
+        if (next > t) {
+            end = next;
+            return changed;
+        }
+    }
+    throw Error("E_SWITCH","Cannot separate switch transitions" + where(t) + ".");
+}
+
+// A lossy winding and junction storage can exchange energy on a
+// much faster scale than the gate period. Exclude free tanks, active
+// feedback and arbitrary device laws from this integration policy.
+bool Switches::rectifier() const {
+    bool winding=false, junction=false;
+    for (const auto& d : network.devices) {
+        switch (d.kind) {
+        case Kind::V: case Kind::I: case Kind::R: case Kind::C:
+        case Kind::D: case Kind::K: break;
+        case Kind::L: winding=true; break;
+        case Kind::Physics:
+            if (!junction_diode(d)) return false;
+            junction |= junction_storage(d) && junction_resistance(d,network.opt.temp_c+273.15)>0;
+            break;
+        default: return false;
+        }
+    }
+    return winding && junction && !network.opt.given && network.opt.rtol<=1e-5;
 }
 
 Vec Switches::line_start(Circuit dc, Stats& stats) {

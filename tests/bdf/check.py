@@ -441,13 +441,47 @@ failure = subprocess.run([EXE, "-"], text=True, capture_output=True, timeout=5,
 error = json.loads(failure.stdout)["error"]
 assert failure.returncode and error["code"] == "E_STEPS" and "BDF" in error["message"], error
 
-# A package coil uses the winding guard. Actual switches and delayed
-# lines require event location and propagation history respectively.
+# Direct voltage controls permit exact threshold location. A sensed
+# control or a delayed line still needs event or propagation history.
 coil = driven.replace("Rin in y", "Llead in mid 1n\nRin mid y")
 check(run(coil), "end", run(coil, "tran.method=sdirk2", method="sdirk2")["results"]["end"]["value"], 2e-6)
 relay = driven.replace("Rin in y 1k", "S1 in y rail 0 onoff\n.model onoff sw(ron=1k roff=1Meg vt=.5)")
 run(relay, method="sdirk2")
-assert run(relay, "tran.method=bdf", status="failed") == "E_OPTION"
+check(run(relay, "tran.method=bdf"), "end", run(driven)["results"]["end"]["value"], 2e-6)
+feedback = relay.replace("S1 in y rail", "S1 in y y")
+assert run(feedback, "tran.method=bdf", status="failed") == "E_OPTION"
+
+# An RC load driven through a hysteretic switch has time constants
+# 0.5 us on and 1/1.001 us off. Exercise opposite control orientation,
+# a dwell exactly at threshold, a corner departure and a current jump.
+gated = """V1 vi 0 1
+V2 ctl 0 pulse(0 1 0 1u 1u 1u 5u)
+S1 vi out ctl 0 m
+.model m sw(ron=1k roff=1Meg vt=.5 vh=.1)
+R1 out 0 1k
+C1 out 0 1n
+.tran to=5u maxstep=4u
+.measure hold v(out) at=.6u
+.measure rise v(out) at=1.1u
+.measure fall v(out) at=4.6u
+.measure incoming i(V1) at=.6u
+.measure outgoing i(V1) at=.600001u
+.measure q i(V1) integral from=.6u to=2.6u
+"""
+reverse = gated.replace("ctl 0 pulse(0 1 0 1u 1u 1u 5u)",
+                        "0 ctl pwl(0 0 .2u -.6 .6u -.6 1u -1 2u -1 3u 0)")
+off = 1/1001
+peak = .5-(.5-off)*math.exp(-4)
+for method in ("bdf", "trap"):
+    for circuit in (gated, reverse):
+        row = run(circuit, "tran.method="+method, method=method)
+        check(row, "hold", off, 1e-10)
+        check(row, "rise", .5-(.5-off)*math.exp(-1), 1e-5)
+        check(row, "fall", off+(peak-off)*math.exp(-2.002), 1e-5)
+        check(row, "incoming", -(1-off)/1e6, 1e-13)
+        check(row, "outgoing", -(1-off)/1e3, 2e-9)
+        check(row, "q", -1e-9*(1+.5*(peak-off)), 2e-14)
+
 line = """Vdrive d 0 pwl(0 0 0.5n 0 0.6n 1)
 Rs d a 50
 T1 a 0 b 0 z0=50 td=1n
