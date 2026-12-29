@@ -38,6 +38,9 @@ def check(args, cwd):
         assert len(report["compile_sha256"]) == 64, report
     assert {"stream", "reuse", "mi", "tran", "ac"} <= set(report["features"]), report
     assert {"pss", "pac", "stb", "ac_band", "dc_grid", "seed", "mixed_model_imports"} <= set(report["features"])
+    assert {"trace_raw", "trace_npy", "pnoise", "phase_noise", "crossing_noise",
+            "idt", "ddt", "nonlinear_charge", "nonlinear_flux"} <= set(report["features"])
+    assert len(report["features"]) == len(set(report["features"]))
     models = report["models"]
     bsim4, osdi = args.bsim4, args.osdi
     marker = command.parent / "models/active"
