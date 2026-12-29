@@ -186,3 +186,19 @@ The [scaled bridge regression](../../tests/ports/check.py) then
 resolves the transmission null that previously gave `E_RESIDUAL`
 with GCC on that target. The same build resolves the 10⁻¹⁸ reflection
 from a matched 50 Ω load in series with 10⁻¹⁶ Ω.
+
+For a controlled comparison, build with GCC 13.3 on Linux AArch64 and
+run `python3 bench/ports/mesh.py --show` with each option below. The
+control restores only `src/ac_wave_mesh.cpp` from `0d0c0a0`. Both builds
+disable implicit contraction and include compensated row residuals.
+Each trial compares against the rational reference above.
+
+| Option | Trials | Control `E_RESIDUAL` | Passed with binary128 retry |
+|---|---:|---:|---:|
+| `--scaled` | 5,120 | 798 | 5,120 |
+| `--wide` | 3,600 | 182 | 3,600 |
+| `--bridges` | 2,048 | 635 | 2,048 |
+
+Every control trial that returned an answer passed. These are small
+passive meshes with a fixed seed. Larger graphs can still exceed the
+elimination budgets, and this retry does not apply to active devices.
