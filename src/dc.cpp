@@ -1851,10 +1851,11 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
           DCNodes* refined = nullptr, const Vec* rates = nullptr, bool measured = false,
           DCWorkspace* workspace = nullptr, bool startup = false,
           const EventCharge* arrival = nullptr) {
-    if (auto bias = behavior_bias(c)) {
-        if (arrival)
-            throw Error("E_IC","An instantaneous state projection cannot reinitialize idt or ddt.");
-        return solve(*bias,stats,given,tangent,refined,rates,measured,workspace,startup,arrival);
+    // At events, reimpose the arriving charges and solve the new
+    // algebraic state. The initial conditions only apply at startup.
+    if (!arrival) {
+        if (auto bias = behavior_bias(c))
+            return solve(*bias,stats,given,tangent,refined,rates,measured,workspace,startup);
     }
     Problem p(c, given, rates, arrival);
     p.workspace = workspace;

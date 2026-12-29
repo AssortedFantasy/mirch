@@ -1,5 +1,6 @@
 #include "behavior_events.hpp"
 #include "transient_feedback.hpp"
+#include "sine.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -23,7 +24,7 @@ void BehaviorLaw::operator()(PhysicsBuilder& b) const {
         if (initializing) b.add_F(row,z-u);
         else if (states[i].differentiate) {
             b.add_F(row,z);
-            b.add_Q(row,-u);
+            if (!states[i].prescribed) b.add_Q(row,-u);
         } else {
             b.add_F(row,-u);
             b.add_Q(row,z);
@@ -35,6 +36,59 @@ void BehaviorLaw::operator()(PhysicsBuilder& b) const {
         b.add_branch_F(0,1,b.var(branch));
         b.add_F(branch,b.var(0)-b.var(1)-output);
     }
+}
+
+double BehaviorRate::at(double t, bool right) const {
+    if (!right && !t) return 0; // stationary prehistory
+    if (!source) return 1; // ddt(time)
+    if (source->wave == Wave::Sin)
+        return sign * (right ? source->sin_slope(t) : sine::arriving_slope(*source,t));
+    return sign * source->right_slope(right ? t : std::nextafter(t,0.));
+}
+
+vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
+                                           std::unique_ptr<Circuit>& copy) {
+    vector<BehaviorRate> rates;
+    for (size_t k = 0; k < original.devices.size(); ++k) {
+        const auto& d = original.devices[k];
+        if (!d.physics_count || !d.physics || !d.physics->behavior) continue;
+        const auto& data = *d.physics;
+        auto law = data.model->build.target<BehaviorLaw>();
+        if (!law) continue;
+        std::shared_ptr<PhysicsModel> model;
+        for (size_t i=0; i<law->states.size(); ++i) {
+            const auto& s = law->states[i];
+            if (!s.differentiate) continue;
+            auto& n = law->graph.node(s.input);
+            BehaviorRate rate{d.physics_start+int(i),nullptr,1};
+            if (n.op == IrOp::Sub && law->graph.node(n.a).op == IrOp::Var &&
+                law->graph.node(n.b).op == IrOp::Var) {
+                int p = data.resolved_pins[law->graph.node(n.a).index];
+                int q = data.resolved_pins[law->graph.node(n.b).index];
+                for (const auto& drive : original.devices) {
+                    if (drive.kind != Kind::V || (drive.source.wave != Wave::Sin &&
+                        drive.source.wave != Wave::PWL && drive.source.wave != Wave::Pulse)) continue;
+                    if (drive.pin[0] == p && drive.pin[1] == q) rate.sign = 1;
+                    else if (drive.pin[0] == q && drive.pin[1] == p) rate.sign = -1;
+                    else continue;
+                    rate.source = &drive.source;
+                    break;
+                }
+                if (!rate.source) continue;
+            } else if (n.op != IrOp::Time) continue;
+            if (!model) model = std::make_shared<PhysicsModel>(*data.model);
+            model->build.target<BehaviorLaw>()->states[i].prescribed = true;
+            model->id += " rate" + std::to_string(i);
+            rates.push_back(rate);
+        }
+        if (!model) continue;
+        if (!copy) copy = std::make_unique<Circuit>(original);
+        auto& binding = copy->devices[k].physics;
+        binding = std::make_shared<PhysicsDeviceData>(*binding);
+        binding->behavior = model;
+        binding->model = model.get();
+    }
+    return rates;
 }
 
 // Moving a threshold by one timestamp can perturb the value of an

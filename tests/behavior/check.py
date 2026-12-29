@@ -596,3 +596,25 @@ start = states + """.tran to=10u maxstep=100n rtol=1e-7 atol=1e-10
 check(solve(start), z=3.5, y=.1, q=.5)
 for expr in ("idt(1,v(p))", "idt(time,time)", "idt(1,0,1)", "ddt(1,0)"):
     solve(probe % expr, error="E_BEHAVIOR")
+
+# A switching comparator changes the integrand, never the already
+# accumulated state. Preserve it through the departing algebraic solve.
+check(solve("""Bgate out 0 v={idt(if(time>1u,1Meg,2Meg),1)}
+.tran to=2u maxstep=20n
+.measure before v(out) at=.8u
+.measure after v(out) at=2u
+"""), before=2.6, after=4)
+for expr in ("ddt(if(time>1u,1,0))", "ddt(floor(time))", "ddt(ddt(time))"):
+    solve(probe % expr, error="E_BEHAVIOR")
+
+# Compare differentiated charge with both its analytic current and
+# total displaced charge at the zero slope of a sinusoidal input.
+rates = solve("""Vin in 0 sin(0 2 100k)
+Bder 0 meter i={ddt(1n*(.2*v(in)+.8*tanh(v(in))))}
+Rmeter meter 0 1k
+.tran to=5u maxstep=10n rtol=1e-6 atol=1e-8
+.measure dose i(Rmeter) integral from=0 to=2.5u
+.measure neg v(meter) at=5u
+""")
+assert abs(rates["dose"] - 1e-9*(.4+.8*math.tanh(2))) < 1e-15, rates
+assert abs(rates["neg"] + math.pi*.4) < 1e-6, rates

@@ -255,6 +255,74 @@ struct Expression {
         return checked(a,checked(b,result));
     }
 
+    Expr state(Expr input, Expr initial, bool derivative) {
+        if (states.size() >= 32) fail("more than 32 behavioral states", "E_RANGE");
+        int slot = int(states.size());
+        states.push_back({input.id(),initial.id(),derivative});
+        return graph.var(state_base + slot);
+    }
+
+    // Apply the chain rule before time discretization. Differencing a
+    // nonlinear expression at SDIRK stages would turn curvature into a
+    // first-order derivative error and a large DC offset into noise.
+    // One actual rate equation suffices per distinct control or clock.
+    Expr rate(Expr x) {
+        vector<int> variables;
+        bool clock = false;
+        vector<bool> need(x.id()+1);
+        need[x.id()] = true;
+        for (int i=x.id(); i>=0; --i) if (need[i]) {
+            const auto& n = graph.node(i);
+            for (int j : {n.a,n.b,n.c}) if (j >= 0) need[j] = true;
+            if (n.op == IrOp::Time) clock = true;
+            if (n.op == IrOp::Var && (n.index >= state_base || !(n.index % 2)))
+                variables.push_back(n.index);
+            // The finite-domain select in checked() has a constant
+            // infinity bound. A switching predicate can instead make
+            // the derivative a train of impulses at the crossings.
+            if (n.stage < Stage::Time) continue;
+            bool predicate = n.op == IrOp::CmpLt || n.op == IrOp::CmpLe ||
+                             n.op == IrOp::CmpGt || n.op == IrOp::CmpGe;
+            double bound;
+            bool finite = n.op == IrOp::CmpLt && graph.is_const(n.b,&bound) && bound == infinity;
+            if (n.op == IrOp::Floor || (predicate && !finite) ||
+                (n.op == IrOp::Select && graph.node(n.a).stage >= Stage::Time &&
+                 graph.node(n.a).op != IrOp::CmpLt))
+                fail("ddt requires a continuous input", "E_BEHAVIOR");
+        }
+        auto result = graph.constant(0.);
+        auto add = [&](Expr drive, ExprId slope) {
+            if (graph.is_zero(slope)) return;
+            Expr z;
+            for (size_t i=0; i<states.size(); ++i)
+                if (states[i].differentiate && states[i].input == drive.id())
+                    z = graph.var(state_base + int(i));
+            if (!z.valid()) z = state(drive,graph.constant(0.),true);
+            result = result + Expr(&graph,slope)*z;
+        };
+        const auto expression = graph;
+        auto slope = [&](int key) {
+            // Differentiate just the primal graph. Running forward AD
+            // on earlier partials would build mixed derivatives here.
+            auto primal = expression;
+            auto part = key < 0 ? primal.diff_forward_time() : primal.diff_forward_var(key);
+            PhysicsGraph::Specialization spec;
+            spec.hoist_recip = false;
+            return primal.specialize_into(graph,spec,{part[x.id()]})[0];
+        };
+        if (clock) add(graph.time(),slope(-1));
+        for (int i : variables) {
+            auto input = graph.var(i);
+            if (i >= state_base) {
+                if (states[i-state_base].differentiate)
+                    fail("nested derivatives need a continuous differentiable rate", "E_BEHAVIOR");
+            } else if (!law.ports[i].name.starts_with("sense"))
+                input = input - graph.var(i+1);
+            add(input,slope(i));
+        }
+        return checked(x,result);
+    }
+
     Expr call(const string& name, int depth) {
         if (storage && (name == "v" || name == "i" || name == "idt" || name == "ddt" ||
                         name == "absdelay" || name == "laplace"))
@@ -272,10 +340,7 @@ struct Expression {
                     fail("idt initial value must be independent of time and circuit state", "E_BEHAVIOR");
                 if (in.eat(',')) fail("idt reset is unsupported", "E_BEHAVIOR");
             }
-            if (states.size() >= 32) fail("more than 32 behavioral states", "E_RANGE");
-            int slot = int(states.size());
-            states.push_back({a.id(),initial.id(),derivative});
-            return graph.var(state_base + slot);
+            return derivative ? rate(a) : state(a,initial,false);
         }
         if (name == "abs") {
             knot(a,graph.constant(0.));

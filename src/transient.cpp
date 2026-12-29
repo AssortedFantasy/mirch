@@ -145,6 +145,7 @@ class Integrator {
     vector<const Device*> coils;
     vector<double> extra_breaks;
     vector<const Device*> storage_sources;
+    const vector<BehaviorRate>& rates;
     vector<const Device*> clock_currents;
     Vec clock_values, clock_distances;
     Vec observed_first, observed_last;
@@ -331,6 +332,11 @@ class Integrator {
         if (direct) plan.compiled().evaluate_direct(x, source_time, physics_time, s, currents, true, balance.get(), linear.needs_stamps());
         else plan.evaluate(x, source_time, physics_time, s, currents, balance.get(), predictor);
         if (balance) balance->finish_nodes(s.f);
+        for (const auto& r : rates) {
+            double rate = r.at(physics_time,&s == &accepted);
+            s.f[r.row] -= rate;
+            if (currents) (*currents)[r.row] += std::abs(rate);
+        }
     }
 
     template<class Fn>
@@ -916,10 +922,11 @@ public:
     }
 
     Integrator(const Circuit& circuit, Stats& counters, bool projects, StageCharge* quadrature, Profile* timing,
-               double start = 0)
+               const vector<BehaviorRate>& known_rates, double start = 0)
         : c(circuit), stats(counters), profile(timing), first(c.size()), last(c.size()), rhs(c.size()),
           state(c.size()), forcing(c.size()), scale(c.size()), stage_q(c.size()),
-          charge(quadrature), dynamic(c.size()) {
+          charge(quadrature), dynamic(c.size()), rates(known_rates) {
+        if (!rates.empty()) time_varying_charge = nonlinear = true;
         auto track = [&](int p, int n) {
             if (p >= 0 && n >= 0 && p != n) drops.emplace_back(p,n);
         };
@@ -1478,6 +1485,8 @@ public:
                 // Compare at fixed clock as well as fixed independent
                 // excitation. For the initial tangent use F(x1,t0) in
                 // place of F(x1,t1), and conversely for the final one.
+                for (const auto& r : rates)
+                    rhs[r.row] -= r.at(end) - r.at(t,true);
                 for (auto d : clock_currents) {
                     const auto& data = *d->physics;
                     auto law = data.model->build.target<BehaviorLaw>();
@@ -1660,6 +1669,9 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (tangent && !stats.neutral_stack.empty())
             throw Error("E_SENSITIVITY","A floating stack start needs derivatives of the initial charge balance.");
     }
+    auto rates = BehaviorRate::prepare(original,released);
+    if (!rates.empty() && (switches || observer || tangent))
+        throw Error("E_OPTION","Prescribed ddt rates require a direct transient without switch projection.");
     if (BehaviorEvents::latched(original)) {
         if (observer || tangent)
             throw Error("E_SENSITIVITY","Behavioral predicates require an event-time derivative.");
@@ -1677,7 +1689,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     SlopeCorners limits(c,tangent || observer);
     const bool sensor_projection = !limits.supported() && sensed_capacitor_loop(c);
     std::optional<Integrator> solver;
-    solver.emplace(c,stats,limits.projects(),charge,profile);
+    solver.emplace(c,stats,limits.projects(),charge,profile,rates);
     auto verify = solver->has_feedback() ? regeneration_check(c,stats) : Sample{};
     if (solver->needs_projection_check() && !limits.supported()) check_open_motion(c);
     if (observer && limits.projects())
@@ -1704,11 +1716,24 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             profile->osdi_predictions += solver.value().osdi_predictions();
 #endif
     };
+    auto project = [&] {
+        if (rates.empty()) return project_event(c,x,t,stats);
+        // The instantaneous solve has no time axis. Impose the right
+        // derivative with a current in each prescribed z = rate row.
+        Circuit held = c;
+        for (const auto& r : rates) {
+            auto& d = held.devices.emplace_back();
+            d.kind = Kind::I;
+            d.pin = {-1,r.row,-1,-1};
+            d.value = r.at(t,true);
+        }
+        return project_event(held,x,t,stats);
+    };
     auto transition = [&] {
         if (++events > 64)
             throw Error("E_SWITCH", "Repeated switching at " + number(t) + " s. Check hysteresis.");
         record_predictions();
-        solver.emplace(c,stats,limits.projects(),charge,profile,t);
+        solver.emplace(c,stats,limits.projects(),charge,profile,rates,t);
         if (jump) right_pending = true;
         else marker = true;
         predicted_error = 0;
@@ -1722,11 +1747,13 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         // At coincident source and switch events process the source slopes
         // first. A W control can jump here. Publish a single right limit.
         bool slope = restart && !retries && limits.update(t,x,stats);
-        if (restart && !retries && sensor_projection && (t > 0 || !c.opt.given)) {
+        bool rate_jump = restart && !retries && std::any_of(rates.begin(),rates.end(),
+            [t](const auto& r) { return r.at(t) != r.at(t,true); });
+        if (rate_jump || (restart && !retries && sensor_projection && (t > 0 || !c.opt.given))) {
             // A source driving a capacitor loop can change the current
             // read by I(V) instantaneously. A smooth trial would keep
             // bisecting toward the arriving limit at this same time.
-            x = project_event(c,x,t,stats);
+            x = project();
             slope = true;
         }
         if (switches && !retries && switches->update(x,t,stats)) transition();
@@ -1784,7 +1811,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                 if (event == t) {
                     if (!behavior.depart())
                         throw Error("E_SWITCH","Unresolved behavioral predicate at " + number(t) + " s.");
-                    x = project_event(c,x,t,stats);
+                    x = project();
                     transition();
                 } else {
                     if (++retries > 80)

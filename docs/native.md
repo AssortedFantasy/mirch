@@ -292,11 +292,15 @@ Bvco clk 0 V={sin(2*pi*idt(1Meg*(1 + v(tune)),.125))}
 Bmeter volts 0 V={1u*ddt(v(in))}
 ```
 
-Each call has a separate state in the circuit equations, including calls
-inside a conditional arm. To gate integration use `idt(if(enable, x, 0))`.
-There is no implicit reset. Use a continuous input for differentiation.
-An ideal step would require an impulse. Set `maxstep` to resolve the
-fastest oscillation and check the answer with a smaller step.
+Each integral advances even inside an inactive conditional arm. To gate
+integration use `idt(if(v(enable)>0, v(in), 0))`. There is no implicit
+reset. A source can have up to 32 integral states and distinct rates
+combined. Use smooth inputs for differentiation. An ideal step would
+require an impulse. Comparisons and staircase operations inside `ddt`
+are rejected. For a directly sensed PWL, PULSE or SIN voltage use
+`tran.method=auto` for one-sided slopes, including at startup.
+Set `maxstep` to resolve the fastest oscillation and check the answer
+with a smaller step.
 
 Power binds before a unary sign and chains to the left. Thus `-2^2`
 gives −4 and `2^3^2` gives 64. Parenthesize `2^(3^2)` for 512.

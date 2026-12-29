@@ -22,11 +22,13 @@ struct BehaviorLaw {
         // floor value in slot+1. Thresholds only need one sign bit.
         int state() const { return surface == Surface::Bin ? slot+1 : slot; }
     };
-    // One private MNA coordinate per call. Coordinates follow all
+    // One private MNA coordinate per integral or primitive rate.
+    // Coordinates follow all
     // external controls, before the voltage-source branch if present.
     struct State {
         ExprId input, initial;
         bool differentiate;
+        bool prescribed = false;
     };
     PhysicsGraph graph;
     vector<Boundary> boundaries;
@@ -43,6 +45,16 @@ struct BehaviorLaw {
     bool piecewise_constant() const;
     double sample(const PhysicsDeviceData&, const Vec&, const Vec* increment,
                 double t, Vec& scratch, Vec& distances) const;
+};
+
+// Known terminal rates are evaluated at each stage, avoiding a
+// subtraction of two nearly equal absolute source samples.
+struct BehaviorRate {
+    int row;
+    const Source* source;
+    int sign;
+    double at(double t, bool right = false) const;
+    static vector<BehaviorRate> prepare(const Circuit&, std::unique_ptr<Circuit>&);
 };
 
 // Partial derivatives of one behavioral voltage law. The time partial
