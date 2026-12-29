@@ -136,6 +136,18 @@ Lstore a lo Flux={1u*x} ic=1
         assert abs(x-.2 + .1*(math.tanh(x)-math.tanh(.2)) - .95) < 3e-6, row
         assert abs(row['flux']['value']-math.exp(-1)) < 3e-6, row
         assert abs(row['received']['value']-9.5e-10) < 3e-15, row
+    # A changing reference cannot be removed by DC recentering. The
+    # 1 mA pulse places 150 pC on the plate whatever drives the return.
+    for ref in ('pwl(0 0 .2u 400)', 'sin(400 1 1Meg)'):
+        pulse = f"""Vref lo 0 {ref}
+Icharge lo p pwl(0 0 .1u 1m)
+Cstore p lo Q={{1n*(.2*x+.8*tanh(x))}}
+.tran to=.2u maxstep=5n maxsteps=2000 init=given rtol=1e-6 atol=1e-8
+.measure final v(p,lo) at=.2u
+"""
+        for method in ('bdf', 'trap'):
+            x = run('-', 'tran.method='+method, stdin=pulse)['results']['final']['value']
+            assert abs(.2*x+.8*math.tanh(x)-.15) < 3e-7, (method, ref, x)
     for bad in ['-x', 'x+time', 'x+v(a)', '1n', 'if(x>0,x,2*x)']:
         run('-',stdin=f"V1 p 0 1\nC1 p 0 Q={{{bad}}}\n.op\n.measure out v(p)\n",error='E_STORAGE')
     run('-',stdin=high.replace('init=given','init=op'),error='E_IC')

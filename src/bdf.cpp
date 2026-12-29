@@ -781,7 +781,7 @@ class BDF {
     DifferentialCharge differential;
     System origin;
     bool have_origin = false;
-    bool compact = false;
+    bool compact = false, nonlinear_cap = false;
     bool changing_storage = false;
     Vec operands, charge_correction;
 #ifdef MIRCH_OSDI
@@ -868,7 +868,11 @@ class BDF {
             // Save its tangent for tiny steps by exchanging the buffers.
             // Later passes or retries may have overwritten sys already.
             // Once saved, origin remains valid until a step is accepted.
-            if (compact && !changing_storage && !average && (pass==3 || f.h<=std::cbrt(eps)*a.t)) {
+            // A floating nonlinear capacitor can move by volts while
+            // its terminal difference changes below one common-mode
+            // ulp. Apply the same checked tangent integral as for MOS.
+            if ((compact || nonlinear_cap) && !changing_storage && !average &&
+                (pass==3 || f.h<=std::cbrt(eps)*a.t)) {
                 if (!have_origin) {
                     if (fresh && pass==0) std::swap(sys,origin);
                     else {
@@ -1352,6 +1356,7 @@ public:
             }
 #endif
             compact |= d.model.level==54 || d.model.uses_osdi();
+            nonlinear_cap |= voltage_cap(d);
             changing_storage |= driven_storage(d) || (d.physics && (d.physics->reads_time ||
                                   physics_model_props(*d.physics->model).has_time_varying_charge));
             if (mos_drain(d) && d.model.level==1 && !d.physics) channels.push_back(&d);
