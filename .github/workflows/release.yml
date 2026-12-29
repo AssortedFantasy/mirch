@@ -1,0 +1,132 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      publish_version:
+        description: Leave blank to test only. Enter the exact version on main to publish.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirch-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            image: quay.io/pypa/manylinux_2_28_x86_64@sha256:277f0f39fe27975b3e40beaab66f459089f574bd0429b84baa319052a9fada8a
+          - runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64@sha256:26d6f1dc5123defd732bff3c3684b6b641176f73f1fedd14bf232193169de671
+          - runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Prepare checked BSIM4 and OSDI sources
+        run: |
+          python -m pip install build wheel twine uv
+          for try in 1 2 3; do
+            python packaging/prepare.py --fetch && exit 0
+            sleep 5
+          done
+          exit 1
+      - name: Build on the Linux ABI baseline
+        if: runner.os == 'Linux'
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --network=none -u "$(id -u):$(id -g)" -v "$PWD:/build" -w /build "$IMAGE" \
+            make -sj4 models shared NATIVE=models LDFLAGS="-static-libstdc++ -static-libgcc"
+      - name: Build for Apple Silicon
+        if: runner.os == 'macOS'
+        env:
+          CXX: g++-15
+          CC: gcc-15
+          MACOSX_DEPLOYMENT_TARGET: '15.0'
+        run: |
+          command -v gmake || brew install make
+          gmake -sj3 models shared NATIVE=models LDFLAGS="-static-libstdc++ -static-libgcc"
+          for bin in out/mirch-models out/libmirch.dylib; do
+            otool -L "$bin"
+            if otool -L "$bin" | grep -E '/opt/homebrew|/usr/local'; then exit 1; fi
+            codesign --force --sign - "$bin"
+          done
+      - name: Check relocated binaries, pip, uvx and Python
+        run: |
+          python packaging/bundle.py
+          python -m twine check --strict dist/*.whl
+          python packaging/check.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mirch-${{ matrix.runner }}
+          path: dist/*
+          if-no-files-found: error
+
+  stage:
+    needs: build
+    if: github.ref == 'refs/heads/main' && inputs.publish_version != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: mirch-*
+          path: dist
+          merge-multiple: true
+      - name: Stage the six tested assets with checksums
+        env:
+          VERSION: ${{ inputs.publish_version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$VERSION" = "$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
+          (cd dist && test "$(ls -1 | wc -l)" = 6 && sha256sum *.whl *.tar.gz > SHA256SUMS)
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --draft --title "Mirch $VERSION" \
+            --notes-file packaging/RELEASE.md dist/*
+
+  pypi:
+    needs: stage
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: mirch-*
+          path: dist
+          merge-multiple: true
+      - run: mkdir wheels && mv dist/*.whl wheels/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          packages-dir: wheels/
+
+  publish:
+    needs: pypi
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the staged GitHub release and tag
+        env:
+          VERSION: ${{ inputs.publish_version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "v$VERSION" --draft=false --latest

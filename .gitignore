@@ -12,3 +12,4 @@ __pycache__/
 /build/
 /dist/
 /python/mirch_client.egg-info/
+/python/mirch.egg-info/

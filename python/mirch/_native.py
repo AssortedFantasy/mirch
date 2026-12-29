@@ -23,7 +23,14 @@ class NativeError(RuntimeError):
 def _library(path):
     if path is None:
         suffix = "dylib" if sys.platform == "darwin" else "so"
-        path = Path(__file__).resolve().parents[2] / "out" / f"libmirch.{suffix}"
+        package = Path(__file__).resolve().parent
+        name = f"libmirch.{suffix}"
+        path = package / "_runtime/lib" / name
+        if not path.is_file() and package.parent.name == "python":
+            root = package.parents[1]
+            path = root / "out" / name
+            if not path.is_file():
+                path = root / "lib" / name
     try:
         lib = ct.CDLL(str(Path(path).resolve()))
     except OSError as e:

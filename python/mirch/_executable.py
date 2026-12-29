@@ -19,7 +19,7 @@ def find_mirch(mirch: str | Path | None = None) -> Path:
     """Return the absolute simulator path used by study().
 
     An explicit path or MIRCH_BIN must be executable. Otherwise try the
-    checkout containing this package, then the caller's PATH.
+    packaged engine or the checkout containing this package, then PATH.
     """
     if mirch is not None or environ.get("MIRCH_BIN"):
         source = "mirch=" if mirch is not None else "MIRCH_BIN"
@@ -30,9 +30,15 @@ def find_mirch(mirch: str | Path | None = None) -> Path:
 
     # Never look next to a deck or in an arbitrary working directory.
     package = Path(__file__).resolve().parent
+    bundled = package / "_runtime/bin/mirch"
+    if _engine(bundled):
+        return bundled
     local = package.parents[1] / "out/mirch"
     if package.parent.name == "python" and _engine(local):
         return local
+    portable = package.parents[1] / "bin/mirch"
+    if package.parent.name == "python" and _engine(portable):
+        return portable
     for directory in get_exec_path():
         if directory and _engine(candidate := Path(directory) / "mirch"):
             return candidate.absolute()

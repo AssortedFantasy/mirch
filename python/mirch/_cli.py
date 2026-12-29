@@ -1,4 +1,4 @@
-"""Console launcher for the separately built Mirch simulator."""
+"""Console launcher for the Mirch simulator."""
 
 import os
 import sys

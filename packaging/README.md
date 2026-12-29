@@ -1,0 +1,42 @@
+# Mirch
+
+An experimental SPICE simulator for circuit design and automated CAD. Run a
+netlist, compare parameter changes and differentiate measurements from Python.
+
+```sh
+python -m pip install mirch
+mirch --version
+mirch run circuit.cir
+```
+
+Or run `uvx mirch run circuit.cir` directly. With the GitHub archive, extract
+the entire directory and run `bin/mirch run examples/mirror.cir` inside it.
+Keep the folders together. Use Python 3.10+ for the API and helper commands.
+The archive includes the Python package under `python/`.
+
+```python
+from mirch import Circuit, NativeSession
+
+divider = (Circuit().voltage("V1", "in", 0, 1)
+           .resistor("R1", "in", "out", "1k")
+           .resistor("R2", "out", 0, "2k")
+           .op().measure("v", "v(out)"))
+with NativeSession(divider, ["R1.r"], {"v": "V"}) as sim:
+    voltage, jacobian = sim.evaluate([1000.0])
+    print(voltage[0], jacobian[0])  # 0.6667 V and -0.0002222 V/ohm
+```
+
+Packages target Linux (glibc 2.28+, x86-64 and ARM64) and Apple Silicon
+(macOS 15+). Linux uses the OpenSSL 3 runtime for hashes including
+`--version` and `--record`. The command and shared library include BSIM4
+and support explicitly supplied native OSDI modules. Only load modules
+you trust. PDKs and compiled Verilog-A modules are separate.
+
+[Examples and documentation](https://github.com/AssortedFantasy/mirch)
+· [Report a problem](https://github.com/AssortedFantasy/mirch/issues)
+
+Mirch's own code is MIT licensed. We acknowledge the UC Berkeley BSIM
+Research Group for developing BSIM4. The binary includes ngspice 47 device
+code and GCC runtime components. See THIRD_PARTY.md and licenses/ inside
+the archive or the Python package's `_runtime` directory for notices,
+terms and the OSDI header source.

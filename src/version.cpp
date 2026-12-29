@@ -175,6 +175,7 @@ string sha256_file(const string& path) {
 string version_json() {
     std::ostringstream out;
     out << R"({"schema":"mirch.version.v1","name":"Mirch","sha256":)" << json(executable_hash())
+        << R"(,"version":)" << json(release_version)
         << R"(,"compiler":)" << json(compiler)
         << R"(,"profile":)" << json(MIRCH_BUILD_PROFILE)
         << R"(,"compile_sha256":)" << json(MIRCH_COMPILE_ID)
@@ -197,7 +198,7 @@ int version_cli(int argc, char** argv) {
         if (argc == 2) std::cout << version_json() << '\n';
         else {
             const auto& hash = executable_hash();
-            std::cout << "Mirch  " << compiler << "  " << MIRCH_BUILD_PROFILE << "\nSHA-256  " << hash
+            std::cout << "Mirch " << release_version << "  " << compiler << "  " << MIRCH_BUILD_PROFILE << "\nSHA-256  " << hash
                       << "\nModels  diode, BJT, MOS level 1"
                       << "\nBSIM4  " << (bsim4 ? "yes" : "no")
                       << "\nBSIM-CMG and PSP103 via OSDI  " << (osdi ? "yes" : "no") << '\n';
