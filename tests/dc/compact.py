@@ -2,6 +2,7 @@
 
 import argparse
 from hashlib import sha256
+from itertools import product
 import json
 import math
 from pathlib import Path
@@ -107,29 +108,51 @@ MN4 d 0 0 0 nmos_sram l=20n nfin=3
                 assert forced["clamp"] * step < 0, (corner, pin, step, forced)
 
 
-def check_pass_chain(solve):
-    # Both channels are off. The last tap also drives a live inverter.
-    # Holding its output still during a gate correction can break KCL.
-    for stages in (3, 5):
-        body = """.temp 27
-Vdd vdd 0 .8
+def pass_chain(stages, rail, temp=27, driver=4, load=4):
+    body = f""".temp {temp}
+Vdd vdd 0 {rail}
 Vin n0 0 0
 Vsel sel 0 0
-Mni selb sel 0 0 nmos_sram nfin=4
-Mpi selb sel vdd vdd pmos_slvt nfin=4
+Mni selb sel 0 0 nmos_sram nfin={driver}
+Mpi selb sel vdd vdd pmos_slvt nfin={driver}
 """
-        fins = [(2, 4), (4, 4), (8, 4), (4, 8), (8, 4)]
-        for i, (nf, pf) in enumerate(fins[:stages]):
-            body += f"""Mtn{i} n{i+1} sel n{i} 0 nmos_sram nfin={nf}
+    fins = [(2, 4), (4, 4), (8, 4), (4, 8), (8, 4)]
+    for i in range(stages):
+        nf, pf = fins[i % len(fins)]
+        body += f"""Mtn{i} n{i+1} sel n{i} 0 nmos_sram nfin={nf}
 Mtp{i} n{i+1} selb n{i} vdd pmos_slvt nfin={pf}
 """
-        body += f"""Mn_o out n{stages} 0 0 nmos_sram nfin=4
-Mp_o out n{stages} vdd vdd pmos_slvt nfin=4
+    return body + f"""Mn_o out n{stages} 0 0 nmos_sram nfin={load}
+Mp_o out n{stages} vdd vdd pmos_slvt nfin={load}
 .measure out v(out)
 .measure gate v(n{stages})
 """
+
+
+def check_pass_grid(solve):
+    corners = ("ff", "tt", "ss")
+    voltage = product(range(2, 8), corners, (-40, 25, 27, 85, 125), (.65, .7, .75, .8), [4], [4])
+    width = product([5], corners, [27], [.8], (2, 3, 4, 8), (1, 2, 3, 5, 6, 7, 8))
+    for case in [*voltage, *width]:
+        stages, corner, temp, rail, driver, load = case
+        body = pass_chain(stages, rail, temp, driver, load)
+        try:
+            z, _ = solve(body + ".measure supply i(Vdd)\n", corner=corner)
+        except ValueError as e:
+            raise ValueError(f"pass chain {case} {e}") from e
+        assert 0 < z["gate"] < rail and .7*rail < z["out"] <= rail and z["supply"] < 0, (case, z)
+
+
+def check_pass_chain(solve):
+    # Both channels are off. The last tap also drives a live inverter.
+    # Holding its output still during a gate correction can break KCL.
+    for stages, rail in ((3, .8), (4, .75), (5, .8)):
+        body = pass_chain(stages, rail)
         z, stats = solve(body, corner="ff")
-        assert 0 < z["gate"] < .4 and .79 < z["out"] < .8, z
+        if stages == 4:
+            assert abs(z["gate"] - .386839) < 2e-6 and abs(z["out"] - .734755) < 2e-6, z
+        else:
+            assert 0 < z["gate"] < .4 and .79 < z["out"] < .8, z
         assert 0 < stats["dc_stack_update_V"] <= 1e-6, stats
         # Clamping only the last tap leaves the rest of the chain free.
         # Above equilibrium the clamp must feed the tap and the inverter
@@ -140,7 +163,7 @@ Mp_o out n{stages} vdd vdd pmos_slvt nfin=4
             assert forced["clamp"] * dv < 0 and (forced["out"] - z["out"]) * dv < 0, (z, forced)
 
         # Reverse the input. The high tap and low output settle normally.
-        high, stats = solve(body.replace("Vin n0 0 0", "Vin n0 0 .8"), corner="ff")
+        high, stats = solve(body.replace("Vin n0 0 0", f"Vin n0 0 {rail}"), corner="ff")
         assert high["gate"] > .7 and abs(high["out"]) < 1e-4, high
         assert "dc_stack_update_V" not in stats, stats
 
@@ -257,6 +280,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("process", type=Path)
     parser.add_argument("--free45", type=Path, help="also check the ideal gain feedback loop")
+    parser.add_argument("--pass-grid", action="store_true", help="also sweep 444 off-state pass chains")
     parser.add_argument("--mirch", type=Path, default=Path("out/mirch"))
     args = parser.parse_args()
     kit = args.process.resolve()
@@ -286,6 +310,8 @@ def main():
     check_stack(solve)
     check_conducting_pair(solve)
     check_pass_chain(solve)
+    if args.pass_grid:
+        check_pass_grid(solve)
     probe = f'.lib "{kit}/process.lib" ss\n.options temp=-40\n{STACK}.op\n.end\n'
     report = subprocess.run([args.mirch, "bias", "--osdi", module, "--json", "-"],
                             input=probe, text=True, capture_output=True, timeout=15, check=True)

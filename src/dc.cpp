@@ -925,8 +925,10 @@ double feedback_trial(const Problem& p, const Vec& x, const Vec& dx,
     return half;
 }
 
+constexpr int normal_iterations = 100;
+
 void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
-            int max_iterations = 100) {
+            int max_iterations = normal_iterations) {
     System s;
     std::optional<DCWorkspace> local;
     auto& work = p.workspace && !shunt ? *p.workspace : local.emplace();
@@ -1138,6 +1140,17 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
                 });
             if (!law_moves && !control_moves && !p.event) return;
             before_polish = x;
+        }
+        // Rounded off currents in weak MOS stacks can keep the gate and
+        // its load moving together by nanovolts. If KCL has held for
+        // several iterations, finishing this solve can be cheaper than
+        // restarting the bias search. Extend only an ordinary unshunted
+        // solve, once. Still require the full undamped update checks.
+        if (iteration+1 == normal_iterations && max_iterations == normal_iterations &&
+            balanced >= 8 && !shunt && !p.given && !p.event && !p.mos.empty()) {
+            double peak = 0;
+            for (int i=0; i<p.c.nodes; ++i) peak = std::max(peak,std::abs(dx[i]));
+            if (peak < 1e-6) max_iterations = 4*normal_iterations;
         }
         // The iteration cap still checks the endpoint residual, but it
         // does not solve for another correction. Keep the last pair intact.
@@ -1364,7 +1377,7 @@ bool retryable(const Error& e) {
 // successful return still requires a solve on the original equations.
 using History = std::shared_ptr<const DCFailure>;
 void attempt(const Problem& p, Vec& x, Stats& stats, History& last_unshunted,
-             const char* stage, double shunt, bool diagnose = true, int max_iterations = 100) {
+             const char* stage, double shunt, bool diagnose = true, int max_iterations = normal_iterations) {
     auto before = stats.newton;
     if (shunt) ++stats.dc_shunts;
     try {

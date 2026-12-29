@@ -48,7 +48,9 @@ amplifies its residual by `r = G / (G − a)`. When the norm grows, use
 in that model. Otherwise halve G. Several modes can defeat this
 estimate. Bound the work at 128 relaxation attempts with 20 Newton
 iterations per trial, including the periodic releases. The initial
-warm solve and retries from solved midpoints retain 100 iterations.
+warm solve and retries from solved midpoints normally allow 100 iterations.
+[Balanced MOS stacks](#an-off-transmission-gate-driving-an-inverter)
+can take longer. The short trial limits stay fixed.
 The added damping supplies no switching time or stability evidence.
 
 [The cubic regression](sweep.py) sets `x³ − x = Vin`. Its turning
@@ -596,8 +598,33 @@ the output at 799.086553 mV. Clamping the gate 2 µV below and above
 that bias while leaving all earlier taps free gave +64.80 and −64.72 aA
 at the clamp. As expected for an inverter, the output moved up and down
 by about 69 nV. Reversing the input settled without a stack exception.
-A four-stage variant at 0.75 V still failed at 27 °C. Passing a local
-clamp check does not establish a unique bias or a correct power-up state.
+A four-stage variant at 0.75 V still failed at 27 °C on `ef28727`. It
+needed 168 iterations for the gate, load and contacts to settle together.
+Near the 100-iteration limit, an ordinary unshunted MOS solve can now
+continue to 400 if eight successive residual checks passed and every
+voltage correction is below 1 µV. The extra work gives the coupled
+corrections more chances to settle under the same acceptance tests.
+Initial-condition constraints and event projections remain excluded.
+
+The four-stage gate settled at 386.839 mV and the output at 734.755 mV.
+Clamping the gate 2 µV either side produced +78.51 and −78.55 aA and
+opposite output changes of about 948 nV. Passing a local clamp check
+does not establish a unique bias or a correct power-up state.
+
+```sh
+python3 tests/dc/compact.py out/process/asap7-corners --mirch out/mirch-models --pass-grid
+```
+
+The optional grid covers two to seven stages, three corners, five
+temperatures, four supplies and changes to the driver and inverter
+widths. Solves increased from 439 to 444 of 444. Among the previously
+solved cases no measured voltage moved by more than 18 nV. The longest
+successful startup grew from 2,183 to 3,563 iterations across all
+attempts. On a separate 1,439-case sweep through nine stages, failures
+fell from 20 to three. One remaining example uses nine stages, FF,
+−40 °C, 0.85 V, three driver fins and eight load fins. A secant trial
+applied earlier recovered all five original failures but broke 13
+previously solved cases on that second sweep.
 
 ### Resolving a tiny current on a moving wire
 
