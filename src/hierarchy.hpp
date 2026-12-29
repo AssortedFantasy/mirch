@@ -3,6 +3,7 @@
 #include "behavior.hpp"
 #include <functional>
 #include <span>
+#include <unordered_set>
 
 namespace mirch::input {
 
@@ -19,10 +20,11 @@ struct ReplicaAlias {
 };
 
 struct FunctionScope;
-struct GlobalParameters {
+struct GlobalScope {
     std::function<double(View)> read;
     std::function<bool(const string&)> declared;
     const FunctionScope& functions;
+    const std::unordered_set<string>& nodes;
 };
 
 // Check declaration scopes without expanding or executing any instance.
@@ -34,7 +36,7 @@ void index_library(std::span<const Line> definitions, const FunctionScope& globa
 // device parsing. Groups are rewritten to cover the retained devices. Aliases
 // map a probed synchronized copy to its representative's node or device.
 vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
-                    Map<double>& overrides, const GlobalParameters& parameters,
+                    Map<double>& overrides, const GlobalScope& parameters,
                     vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases,
                     vector<Line>& models, BehaviorMap& sources, bool legacy);
 

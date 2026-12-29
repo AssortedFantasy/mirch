@@ -25,6 +25,21 @@ def conditional(binary, root, run, expect):
                 assert row["results"] == run(deck, *args.split())["results"], (args, row)
         return rows
 
+    # The same name refers to a private node when the declaration is inactive.
+    rails = """V1 n 0 1
+.subckt load
+R1 n 0 1k
+.ends
+X1 load
+.param mode=1
+.if (mode)
+.global N
+.endif
+.op
+.measure supply i(V1)
+"""
+    replay(rails, [("", -1e-3), ("mode=0", 0), ("", -1e-3)])
+
     pair = """V1 n 0 1
 .IF (mode)
 Rfast n 0 1k

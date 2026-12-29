@@ -67,6 +67,24 @@ override at 4 kΩ.
   device overrides win over parameters. Every override must bind. Batch
   reuse keeps source snapshots and rebinds hierarchy for each case.
 
+### Global supply nets
+
+Declare shared nodes with `.global VDD VSS` at deck level, including in an
+included file or selected library section. Free references to those names
+connect directly to the top-level nets through any number of instances.
+Declarations can follow their uses. Repeated names and `0` are harmless.
+A declaration in a top-level `.if` applies only when its arm is selected.
+Supply the voltages separately. For example, `Vg VSS 0 0` ties VSS to
+ground. A `.parallel` group must still list each shared nonzero rail.
+
+An explicit port connection takes priority in native decks. With
+`.global VDD`, a `.subckt div VDD out` containing a pair of equal resistors
+from `VDD` through `out` to ground, and `X1 VLO y div`, a 0.3 V VLO gives
+0.15 V at y. With the top-level VDD at 1 V, ngspice 47 instead gave 0.5 V.
+Mirch `--legacy` rejects this ambiguity. Pass VDD explicitly to share it,
+or rename the formal port and its uses to accept a different supply.
+Keep `.global` outside definitions and checked model or component imports.
+
 ## Select a circuit at elaboration
 
 Use `.if` to choose which elements exist for a given set of parameter

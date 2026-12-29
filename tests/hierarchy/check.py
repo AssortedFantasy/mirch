@@ -206,6 +206,76 @@ Xslow rail cell r=2Meg
         "Xslow rail", "Rcross rail bad 1k\nXslow rail"), error="E_PARALLEL")
 
 
+def global_nodes():
+    (ROOT / "rails.inc").write_text(".global VDD\n.global Vss\n+ 0 vdd\n")
+    deck = """* global rails inside nested cells
+Vp vdd 0 1
+Vn vss 0 .2
+Xleft a wrap
+Xright b wrap r=3k
+.subckt wrap out r=1k
+Xdiv VDD out divider r={r}
+Bspan span 0 V={V(vDd)-V(vSs)}
+.ends
+.subckt divider pos out r=1k
+Rhi pos mid {r}
+Rlo mid VSS 1k
+Ecopy out 0 mid 0 1
+.ends
+.include rails.inc
+.op
+.measure left v(a)
+.measure right v(b)
+.measure span v(Xleft.span)
+.measure hi i(Vp)
+.measure lo i(Vn)
+"""
+    for args in ([], ["--legacy"]):
+        row = run(deck, *args)
+        for key, value in (("left", .6), ("right", .4), ("span", .8),
+                           ("hi", -6e-4), ("lo", 6e-4)):
+            expect(row, key, value)
+
+    shadow = """* explicit ports take precedence
+.global vDD
+V1 VDD 0 1
+V2 VLO 0 .3
+X1 VLO y cell
+X2 VDD z cell
+.subckt cell vdd out
+R1 vdd out 1k
+R2 out 0 1k
+.ends
+.op
+.measure low v(y)
+.measure high v(z)
+"""
+    row = run(shadow)
+    expect(row, "low", .15)
+    expect(row, "high", .5)
+    run(shadow, "--legacy", error="E_SUBCKT", detail="global port vdd")
+    expect(run(shadow.replace("VLO y", "VDD y"), "--legacy"), "low", .5)
+    run(shadow.replace(".global vDD", ".global"), error="E_SYNTAX")
+    run(shadow.replace(".global vDD", ".global X1.mid"), error="E_SUBCKT")
+    run(shadow.replace("R2 out", ".global VLO\nR2 out"), error="E_SUBCKT")
+
+    bank = """.global VDD
+V1 vdd 0 1
+.subckt load
+R1 vdd 0 1k
+.ends
+.parallel 3 vdd
+Xbank load
+.endparallel
+.op
+.measure supply i(V1)
+"""
+    expect(run(bank), "supply", -.003)
+    # Even a global used only inside the bank must remain shared.
+    run(bank.replace("R1 vdd 0", "R1 vdd bias").replace(".global VDD", ".global VDD bias"),
+        error="E_PARALLEL", detail="shared outside group")
+
+
 def invalid():
     deck = """V1 rail 0 1
 .subckt cell a b r=1k
@@ -244,6 +314,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         ROOT = Path(folder)
         includes()
+        global_nodes()
         nested()
         conditional(BIN, ROOT, run, expect)
         replicas()

@@ -70,6 +70,17 @@ struct Elements {
     bool hierarchy = false;
     vector<Line> models, bin_rules, devices;
     vector<Group> groups;
+    std::unordered_set<string> global_nodes;
+
+    void declare_global(Cursor& in) {
+        if (in.empty()) fail("expected .global NODE ...");
+        while (!in.empty()) {
+            auto name = in.name();
+            if (name.find('.') != View::npos)
+                fail("'.' is reserved for hierarchy in " + string(name), "E_SUBCKT");
+            if (name != "0") global_nodes.insert(lower(name));
+        }
+    }
 
     void classify(Cursor in) {
         if (in.text.front() == 'x' || in.text.front() == 'X' || affine_source(in)) hierarchy = true;
@@ -225,7 +236,8 @@ struct Deck : Elements {
                         if (keyword == ".ends" && branches.inside(nesting)) branches.finish();
                         if (keyword == ".subckt" && nesting && branches.inside(nesting))
                             fail("move private .subckt definitions outside .if", "E_CONDITIONAL");
-                        if (!nesting && (keyword == ".param" || keyword == ".model" || keyword == ".bins")) {
+                        if (!nesting && (keyword == ".param" || keyword == ".model" || keyword == ".bins" ||
+                                         (keyword == ".global" && purpose == Purpose::Simulation))) {
                             devices.push_back(line);
                             in.text = {};
                             return;
@@ -268,6 +280,9 @@ struct Deck : Elements {
                     if (keyword == ".parallel") {
                         groups.push_back({line, devices.size(), 0});
                         parallel = true;
+                    } else if (keyword == ".global") {
+                        declare_global(in);
+                        return;
                     } else if (keyword == ".func") {
                         declare_function(functions, line, in);
                         return;
@@ -998,6 +1013,7 @@ struct CardBinding {
         if (!deck.global_choices) return;
         selected.models = deck.models;
         selected.bin_rules = deck.bin_rules;
+        selected.global_nodes = deck.global_nodes;
         Branches branches;
         size_t group = 0;
         int nesting = 0;
@@ -1039,6 +1055,7 @@ struct CardBinding {
                         }
                         if (branches.active()) {
                             if (key == ".param") return Deck::declare(params, line, cursor);
+                            if (key == ".global") return selected.declare_global(cursor);
                             if (key == ".model") selected.models.push_back(line);
                             else if (key == ".bins") selected.bin_rules.push_back(line);
                             else fail("unexpected " + key, "E_CONDITIONAL");
@@ -1818,6 +1835,11 @@ struct Binding : CardBinding {
         if (groups.empty()) return;
         constexpr size_t outside = 0, unseen = size_t(-1);
         vector<size_t> owner(c.nodes, unseen);
+        // A global is shared even if no component outside this group
+        // mentions it. It cannot be treated as a private replica node.
+        for (const auto& key : elements.global_nodes)
+            if (auto n = nodes.find(key); n != nodes.end() && n->second >= 0)
+                owner[n->second] = outside;
         vector<bool> fixed(c.nodes);
         size_t next = 0;
         for (size_t i = 0; i < c.devices.size();) {
@@ -2030,7 +2052,7 @@ struct Binding : CardBinding {
             auto flat = expand(elements.devices, generated, overrides,
                                {[&](View token) { return value(token); },
                                 [&](const string& name) { return params.contains(name); },
-                                function_scope()},
+                                function_scope(), elements.global_nodes},
                                groups, queries, aliases, models, behaviors, deck.legacy);
             for (const auto& line : models)
                 line.parse([&](Cursor& in) { model(in, line, nullptr, &scoped); });

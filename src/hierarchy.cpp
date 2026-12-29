@@ -84,7 +84,7 @@ struct Scope {
     vector<string> nets;
     Map<Parameter> params;
     Map<double>& overrides;
-    const GlobalParameters& global;
+    const GlobalScope& global;
     Scope* caller = nullptr;
     bool legacy = false;
     FunctionScope functions = def
@@ -94,8 +94,10 @@ struct Scope {
 
     string node(View name) const {
         if (!def || name == "0") return string(name);
-        auto port = def->ports.find(lower(name));
+        auto key = lower(name);
+        auto port = def->ports.find(key);
         if (port != def->ports.end()) return nets[port->second];
+        if (global.nodes.contains(key)) return string(name);
         return string(path) + string(name);
     }
 
@@ -520,6 +522,16 @@ struct Expansion {
             child.nets.reserve(args.size());
             for (auto node : args) child.nets.push_back(parent.node(node));
 
+            // ngspice 47 redirects even an explicitly connected port to the
+            // global of the same name. A different actual can silently put
+            // the cell on the wrong supply. Compare resolved parent nets.
+            if (parent.legacy && !parent.global.nodes.empty())
+                for (const auto& [port, index] : def.ports)
+                    if (parent.global.nodes.contains(port) && lower(child.nets[index]) != port)
+                        error(string(name) + " connects global port " + port + " to " +
+                              child.nets[index] + ". Rename the formal port and its uses for "
+                              "a local connection, or pass the global net explicitly");
+
             // Call arguments use the caller's environment. Defaults and
             // .param aliases start in the callee's environment.
             Fields assignments(in);
@@ -880,7 +892,7 @@ void index_library(std::span<const Line> definitions, const FunctionScope& globa
 }
 
 vector<Line> expand(const vector<Line>& raw, std::deque<string>& generated,
-                    Map<double>& overrides, const GlobalParameters& parameters,
+                    Map<double>& overrides, const GlobalScope& parameters,
                     vector<Group>& groups, const vector<Line>& queries, Map<ReplicaAlias>& aliases,
                     vector<Line>& models, BehaviorMap& sources, bool legacy) {
     Expansion expansion{generated, models, sources, {}, {}, {}, {}};
