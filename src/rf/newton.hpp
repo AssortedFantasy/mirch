@@ -320,6 +320,13 @@ struct Balance {
         Residual trial;
         bool fresh = jac.empty();
         if (fresh) evaluate(grid,x,low,current,&jac);
+        auto stalled = [&](const std::string& message) {
+            // A near-pole voltage can be so large that Newton cannot
+            // resolve the state correction. Allow the damped retry
+            // before diagnosing the pole on the last loaded Jacobian.
+            if (!predict) pole.verify(jac,b.size(),stats,true);
+            throw Error("E_HB_NEWTON", message);
+        };
         double error = norm(current.value,current.scale);
         for (int iter = 0; iter < 40; ++iter) {
             // A picoampere can drive a high-impedance node to volts. Check
@@ -358,8 +365,8 @@ struct Balance {
                 if (!fresh) break;
             }
             if (!progress && fresh)
-                throw Error("E_HB_NEWTON", "Harmonic balance stalled at iteration " +
-                            std::to_string(iter+1) + ". Check bias, drive and retained harmonics.");
+                stalled("Harmonic balance stalled at iteration " +
+                        std::to_string(iter+1) + ". Check bias, drive and retained harmonics.");
             // Preserve quadratic Newton convergence for large steps. Once
             // close, reuse the previous factorization while it contracts.
             fresh = !progress || (error > tol && (change > 1e-3 || error > .05*previous));
@@ -368,7 +375,7 @@ struct Balance {
                 error = norm(current.value,current.scale);
             }
         }
-        throw Error("E_HB_NEWTON", "Harmonic balance exhausted 40 Newton iterations.");
+        stalled("Harmonic balance exhausted 40 Newton iterations.");
     }
 };
 

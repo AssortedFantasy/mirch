@@ -159,6 +159,13 @@ cosine at π/2 and returned 1.63 × 10¹⁶ V for a 1 V drive. With 250 MHz
 and 1 ns, decimal conversion introduces a tiny detuning. For line
 phases within four machine epsilons in radians of a quadrant, Mirch
 also tests for singularity at the quadrant and can report `E_LINE_POLE`.
+Harmonic balance checks the loaded Jacobian after convergence, or the
+last Jacobian if Newton stalls after damping. In the latter case the
+diagnostic describes a singular linearization at that bias. A nonlinear
+load can still support a solution elsewhere. The [line checks](lines.py)
+compare an open line with a diode on an unrelated node against a line
+loaded by opposing diodes using a separate Fourier projection.
+
 The answer otherwise uses the original phase. In a reduced nonlinear
 solve the check applies to the passive interior and directly retained
 line stamps. It can miss a pole that depends on several interacting

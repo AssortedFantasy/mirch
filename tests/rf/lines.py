@@ -74,6 +74,25 @@ Rl out 0 50
         run(prefix+hb, 'E_LINE_POLE')
         close(run(prefix+"Rload b 0 100\n"+hb)['load'], 0.)
 
+    # A nonlinear load anchors the same line. With one retained tone,
+    # the odd load has no DC, and the quarter-wave line prescribes the
+    # peak sine component of its current. Project Shockley's law on an
+    # independent odd-size grid using the returned voltage.
+    y = run("""V1 a 0 tone(0 100u 250Meg 0)
+T1 a 0 b 0 z0=50 td=1n
+D1 b 0 d
+D2 0 b d
+.model d d is=1u
+.hb freq=250Meg harmonics=1
+.measure re v(b) real k=1
+.measure im v(b) imag k=1
+""")
+    close(y['re'], 0.)
+    vt = 300.15 * 1.380649e-23 / 1.602176634e-19
+    sine = (math.sin(math.tau*i/127) for i in range(127))
+    peak = 4e-6*math.fsum(s*math.sinh(-s*y['im']/vt) for s in sine)/127
+    close(peak, 100e-6/50)
+
     # Each saturated MOS draws beta/2*(.2 + .1*cos(t))^2. At each
     # harmonic, the source sees the sum of the two delayed currents.
     deck = (HERE / 'cancellation.cir').read_text()

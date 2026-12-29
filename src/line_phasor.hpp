@@ -25,7 +25,7 @@ inline long double flight_turns(double frequency, double delay) {
 // solution always uses the original phase.
 struct PoleCheck {
     vector<size_t> weak;
-    void verify(const Entries& matrix, int size, Stats& stats) const {
+    void verify(const Entries& matrix, int size, Stats& stats, bool stalled = false) const {
         if (weak.empty()) return;
         Entries cardinal = matrix;
         for (size_t i : weak) cardinal[i].value = 0;
@@ -35,6 +35,10 @@ struct PoleCheck {
             trial.solve(cardinal,zero,stats);
         } catch (const Error& e) {
             if (e.code != "E_SINGULAR") throw;
+            if (stalled)
+                throw Error("E_LINE_POLE", "Harmonic balance stalled. Moving a line phase by "
+                            "roundoff to a quarter-turn multiple makes the last Jacobian singular. "
+                            "Check losses, load and detuning.");
             throw Error("E_LINE_POLE", "A line phase within roundoff of a quarter-turn multiple "
                         "makes the system singular. Check losses, load and detuning.");
         }
