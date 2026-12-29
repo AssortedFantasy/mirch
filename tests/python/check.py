@@ -50,6 +50,10 @@ experiment forced {
             worker.kill()
             self.assertIsNotNone(worker.proc.returncode)
 
+    def test_builder(self):
+        import circuit
+        circuit.check(self, MIRCH)
+
     def test_discovery(self):
         # A deck directory's out/mirch cannot shadow the checkout.
         from mirch import _executable
