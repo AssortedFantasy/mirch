@@ -923,6 +923,7 @@ vector<CurrentNoise> osdi_noise(const Device& d, const Vec& bias, const DCNodes*
         // A descriptor may reuse the same label for distinct branches.
         result.push_back({d.name+"."+name+"["+std::to_string(k)+"]", std::move(paths),
                           [spectrum,k,sign](double hz) { return sign*spectrum->sample(k,hz); }});
+        result.back().frozen_orientation = sign;
     }
     return result;
 }

@@ -196,8 +196,8 @@ as predicted by 4kBT Rn × 0.5 / 1.01.
 The implementation uses local resistor temperatures and evaluates
 the built-in Level 1 MOS channel, basic diode shot, bipolar shot and
 [excess noise laws](../bench/noise/README.md) at each accepted stage.
-Selected compact devices and unknown or correlated laws fail explicitly,
-including when selected through `@all`. A single transposed stage sweep
+[Compact noise](#periodic-compact-spectra) requires explicit opt-in.
+Unknown laws fail even when selected through `@all`. A single transposed stage sweep
 weights all sources and bands. Increase K independently of the time
 resolution. Unrequested bands contribute nothing to the reported answer.
 
@@ -327,6 +327,49 @@ each incident frequency ν acquires a factor 1/(1 + (2πτν)²). In a
 answers at a 1 kHz offset differed by 40.48×. An independent small
 sinusoidal perturbation confirmed the attenuation. Check the chosen
 node and threshold, especially near a shallow slope or an extra edge.
+
+### Periodic compact spectra
+
+For BSIM4 and BSIM-CMG 111 noise, explicitly opt in to a **frozen-bias
+approximation**. It applies to `--pnoise`, `--phase-noise` and
+`--crossing-noise`. In Python add `frozen_compact_noise=True` to
+`.pss(...)`. The report records `compact_assumption="frozen_bias"`.
+A single named source excludes the noise of other devices while
+preserving their loading.
+
+```sh
+out/mirch pss models/bsim4/inverter.cir --period 4n --probe out \
+    --pnoise @all 10Meg 2 --frozen-compact-noise
+python3 bench/pss/compact_noise.py --mirch out/mirch --ring --show
+```
+
+Use the [BSIM4 build](models.md) for this example. On the mixed build
+add `--osdi out/models/bsimcmg.osdi` to the Python check. The solver
+samples the compact noise routine at each accepted stage and each
+absolute input frequency. All branches of one generator see the same
+excitation. Apply their complex weights coherently, conjugating the
+weights at negative input frequencies. Preserve the channel direction
+of the excess generator across drain reversal. Sum powers only across
+independent generators and bands. Device evaluation cost grows with K.
+
+This assumes the same generator identity, phase convention and
+instantaneous spectral factor around the orbit. A stationary model
+alone cannot establish these correlations in silicon. The model omits
+trap history and correlations between separate devices. An unknown
+source, a DC band or BSIM4 noise-only contacts absent from the
+transient topology block the result. The orbit itself must resolve
+every reversal. A forced BSIM4 drain crossing with an ideal current
+tap can still fail with `E_TIME_RESOLUTION`.
+
+The [mixer control](../bench/pss/compact_noise.py) compares individual
+bands, including BSIM4's correlated drain and gate path, to independent
+AC noise sweeps at 5 and 15 GHz. The 10 GHz mixer gives equal power
+weights 1/4 at signed inputs −5 and +15 GHz. The largest relative
+band-power difference was 6.21 × 10⁻⁸ for BSIM4 and 4.89 × 10⁻¹² for
+CMG 111. A [swept gate](../bench/pss/frozen.py) varies the source itself.
+These checks share the compact models. On the synthetic 2.483 GHz
+BSIM4 ring, K=8 and K=16 gave −77.57797 and −77.57783 dBc/Hz at 1 MHz
+offset. This tests sideband convergence for one model and phase choice.
 
 ## Challenge the phase
 

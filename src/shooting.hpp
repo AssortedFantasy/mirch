@@ -19,7 +19,7 @@ struct Shooting {
     int source = -1, probe = -1;
     double frequency = 0;
     int sidebands = 0;
-    bool noise = false, crossing_noise = false;
+    bool noise = false, crossing_noise = false, frozen_compact = false;
 };
 struct OrbitPoint {
     double time;
@@ -30,6 +30,7 @@ struct PeriodicNoise {
     vector<std::complex<double>> amplitudes;
     double psd, exponent;
     double coherent_bound = 0;
+    bool compact = false;
 };
 struct Orbit {
     double period = 0, residual = 0, correction = 0;

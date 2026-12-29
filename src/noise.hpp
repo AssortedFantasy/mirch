@@ -27,6 +27,9 @@ struct CurrentNoise {
     vector<NoiseBranch> branches;
     std::function<double(double)> psd;  // Hz -> one-sided A^2/Hz
     std::optional<NoiseModulation> modulation{};
+    // Relative polarity of a frozen compact fluctuation on bias reversal.
+    // Applies only across bias points. A single-bias PSD is unchanged.
+    double frozen_orientation = 1;
 };
 // Auto selects bidirectional shot noise for ideal n=1 Shockley diodes.
 enum class JunctionShot { Auto, Bidirectional, Net };

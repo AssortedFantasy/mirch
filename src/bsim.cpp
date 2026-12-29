@@ -491,6 +491,10 @@ vector<CurrentNoise> bsim_noise(const Device& d, const Vec& bias, const DCNodes*
         if (paths.empty()) continue;
         result.push_back({d.name+"."+s.name,std::move(paths),
                           [spectrum,k](double hz) { return spectrum->sample(k,hz).psd; }});
+        // Slot FLNOIZ (checked in revision.c) is stamped between the
+        // fixed D' and S' terminals in both channel directions.
+        if (k==9 && (d.kind==Kind::PMOS ? 1. : -1.)*(spectrum->volts[s.p]-spectrum->volts[s.n])>0)
+            result.back().frozen_orientation = -1;
     }
     return result;
 }

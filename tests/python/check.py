@@ -299,7 +299,11 @@ Vloop out fb 0
         with study(path, mirch=MIRCH, record=True) as base:
             with self.assertRaises(ValueError):
                 base.pss("1u", phase_noise=("@all", "1k", 2))
-            sample = base.pss(rise=("x", 0), warmup="7u", crossing_noise=("Rt", "5k", 2)).ask()
+            with self.assertRaises(ValueError):
+                base.pss(rise=("x", 0), warmup="7u", frozen_compact_noise=True)
+            sample = base.pss(rise=("x", 0), warmup="7u", crossing_noise=("Rt", "5k", 2),
+                              frozen_compact_noise=True).ask()
+            self.assertEqual(sample.row["phase_noise"]["compact_assumption"], "frozen_bias")
             self.assertEqual(sample.row["phase_noise"]["method"], "crossing_projection")
             case = base.pss(rise=("x", 0), warmup="7u", phase_noise=("@all", "1k", 2))
             row = case.ask().row

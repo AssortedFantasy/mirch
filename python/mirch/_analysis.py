@@ -25,7 +25,8 @@ def dc(source, start, stop, step, outer):
     return args
 
 
-def pss(period, rise, warmup, probe, wave, pac, pnoise, phase_noise=None, crossing_noise=None):
+def pss(period, rise, warmup, probe, wave, pac, pnoise, phase_noise=None, crossing_noise=None,
+        frozen_compact_noise=False):
     if (period is None) == (rise is None):
         raise ValueError("Select a drive period or a rising phase crossing")
     args = ["--pss"]
@@ -38,6 +39,12 @@ def pss(period, rise, warmup, probe, wave, pac, pnoise, phase_noise=None, crossi
         if probe is None:
             raise ValueError("Select a voltage probe for the waveform")
         args.append("--wave")
+    if type(frozen_compact_noise) is not bool:
+        raise ValueError("frozen_compact_noise must be a boolean")
+    if frozen_compact_noise:
+        if phase_noise is None and crossing_noise is None and pnoise is None:
+            raise ValueError("Frozen compact noise requires a periodic noise request")
+        args.append("--frozen-compact-noise")
     choices = (("--pac", pac), ("--pnoise", pnoise), ("--phase-noise", phase_noise),
                ("--crossing-noise", crossing_noise))
     if sum(spec is not None for _, spec in choices) > 1:
@@ -267,6 +274,9 @@ def _pss(row, args):
             if not bands(spec):
                 return False
         if key != "pac":
+            frozen = "--frozen-compact-noise" in args
+            if spec.get("compact_assumption") != ("frozen_bias" if frozen else None):
+                return False
             power_key = "phase_rad2_per_hz" if phase else "contribution_v2_per_hz"
             psd = spec[power_key]
             if not _number(psd) or psd < 0:
@@ -297,6 +307,8 @@ def _pss(row, args):
                 return False
             for item in spec["contributors"]:
                 power = item[power_key]
+                if "spectrum" in item and (not frozen or item["spectrum"] != "frozen_bias"):
+                    return False
                 if phase and item["unit"] != "rad/sqrt(Hz)":
                     return False
                 if not (_number(power) and power >= 0 and item["name"] and item["law"] and bands(item)):

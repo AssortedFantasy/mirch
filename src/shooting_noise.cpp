@@ -2,6 +2,9 @@
 #include "shooting_krylov.hpp"
 
 #include "device_plan.hpp"
+#ifdef MIRCH_BSIM4
+#include "../models/bsim4/bsim4.h"
+#endif
 #include "linear.hpp"
 #include "noise_devices.hpp"
 #include "storage.hpp"
@@ -20,6 +23,7 @@ struct Group {
     const Device& d;
     size_t first;
     size_t count;
+    bool compact;
 };
 
 // Integrate each independent process with its signed 1 Hz amplitude.
@@ -49,12 +53,68 @@ class PeriodicSources {
         }
     }
 
+    // A compact model gives a spectral factor at this bias. Retain the
+    // process identity around the cycle, and sum all paths of a shared
+    // generator before squaring. Frequency outside makes the compact
+    // model evaluate its entire source table only once per band.
+    template<class At>
+    void compact(const Group& group, const Vec& x, At at) {
+        string law;
+        auto list = device_noise(group.d,x,nullptr,c.opt.temp_c,p.frequency,law,JunctionShot::Auto);
+        if (list.size()!=group.count)
+            throw Error("E_PSS","Compact noise source count changed for " + group.d.name);
+        Vec peak(list.size());
+        for (int k=-p.sidebands; k<=p.sidebands; ++k) {
+            double f = p.frequency+k/o.period;
+            double hz = std::abs(f);
+            for (size_t i=0; i<list.size(); ++i) {
+                const auto& g = list[i];
+                auto& source = o.contributors[group.first+i];
+                if (g.name!=source.name)
+                    throw Error("E_PSS","Compact noise source changed for " + group.d.name);
+                double density = g.psd(hz);
+                if (!(density>=0 && std::isfinite(density)))
+                    throw Error("E_PSS","Invalid frozen compact spectrum for " + g.name);
+                Complex gain{};
+                for (const auto& path : g.branches) {
+                    auto w = path.weight_hz ? path.weight_hz(hz) : path.weight;
+                    gain += (at(path.negative)-at(path.positive))*(f<0 ? std::conj(w) : w);
+                }
+                gain *= g.frozen_orientation*std::sqrt(density);
+                peak[i] = std::max(peak[i],std::abs(gain));
+                source.amplitudes[k+p.sidebands] += gain*tones[k+p.sidebands];
+            }
+        }
+        for (size_t i=0; i<list.size(); ++i) o.contributors[group.first+i].coherent_bound += peak[i];
+    }
+
 public:
     PeriodicSources(const Circuit& c, const Shooting& p, Orbit& o)
         : c(c), p(p), o(o), tones(2*p.sidebands+1) {
         for (int j=0; j<int(c.devices.size()); ++j) {
             if (p.source>=0 && j!=p.source) continue;
             const auto& d = c.devices[j];
+            if ((d.kind==Kind::NMOS || d.kind==Kind::PMOS) &&
+                (d.model.level==54 || d.model.level==111)) {
+                if (!p.frozen_compact)
+                    throw Error("E_PSS",d.name + " needs --frozen-compact-noise to assume a "
+                                "common process identity across frozen bias spectra.");
+#ifdef MIRCH_BSIM4
+                if (d.bsim && mirch_bsim4_needs_noise_contacts(d.bsim.get()))
+                    throw Error("E_PSS",d.name + " needs extra BSIM4 noise contacts absent from this orbit.");
+#endif
+                for (int k=-p.sidebands; k<=p.sidebands; ++k)
+                    if (std::abs(p.frequency+k/o.period)<=16*std::numeric_limits<double>::epsilon()*p.frequency)
+                        throw Error("E_PSS",d.name + " compact spectra need nonzero input frequencies.");
+                size_t first = o.contributors.size();
+                string law;
+                for (const auto& g : device_noise(d,o.start,nullptr,c.opt.temp_c,p.frequency,law,JunctionShot::Auto))
+                    o.contributors.push_back({g.name,law,vector<Complex>(tones.size()),0,0,0,true});
+                if (first==o.contributors.size())
+                    throw Error("E_PSS",d.name + " has no independent compact noise generators.");
+                groups.push_back({d,first,o.contributors.size()-first,true});
+                continue;
+            }
             switch (d.kind) {
             case Kind::V: case Kind::I: case Kind::K: case Kind::L: case Kind::C:
             case Kind::G: case Kind::E: case Kind::F: case Kind::H:
@@ -72,7 +132,7 @@ public:
             sources(d,o.start,[&](const string& name,const string& law,int,int,double,NoiseModulation mod) {
                 o.contributors.push_back({name,law,vector<Complex>(tones.size()),0,mod.exponent});
             });
-            groups.push_back({d,first,o.contributors.size()-first});
+            groups.push_back({d,first,o.contributors.size()-first,false});
         }
         if (o.contributors.empty()) throw Error("E_PSS","No supported periodic noise source selected.");
     }
@@ -88,6 +148,10 @@ public:
             return j<0 ? Complex{} : Complex(adjoint[j],adjoint[c.size()+j]);
         };
         for (const auto& g : groups) {
+            if (g.compact) {
+                compact(g,x,at);
+                continue;
+            }
             size_t count = 0;
             sources(g.d,x,[&](const string& name,const string&,int a,int b,double psd, NoiseModulation mod) {
                 if (count>=g.count || o.contributors[g.first+count].name!=name ||
@@ -187,7 +251,7 @@ void fold_periodic_noise(const Circuit& c, const Shooting& p, Orbit& o, Vec term
     // cycles/s, multiply by 2π for rad/s and integrate at the offset.
     Complex scale = (p.phase<0 || p.crossing_noise) ? Complex(1) : Complex(0,-1/(o.period*p.frequency));
     for (auto& source : o.contributors) {
-        double peak = 0;
+        double peak = source.compact ? 1. : 0.;
         for (int k=-p.sidebands; k<=p.sidebands; ++k) {
             auto& gain = source.amplitudes[k+p.sidebands];
             if (source.exponent) {
@@ -225,7 +289,7 @@ bool noise_refinement(const Orbit& o, const vector<PeriodicNoise>& previous) {
     // near a drive harmonic can dominate the weighted total.
     for (size_t i=0; i<o.contributors.size(); ++i) {
         const auto& s = o.contributors[i];
-        if (!s.exponent) continue;
+        if (!s.exponent && !s.compact) continue;
         if (previous.empty()) {
             if (std::sqrt(s.psd)<1e-3*s.coherent_bound) return true;
             continue;
@@ -237,7 +301,7 @@ bool noise_refinement(const Orbit& o, const vector<PeriodicNoise>& previous) {
             delta += std::norm(s.amplitudes[j]-previous[i].amplitudes[j]);
         if (delta>1e-6*s.psd) {
             if (o.noise_refinements>=4)
-                throw Error("E_PSS",s.name + " flicker sidebands unresolved on four finer grids. "
+                throw Error("E_PSS",s.name + " noise sidebands unresolved on four finer grids. "
                             "Refine tran.maxstep or move the probe away from the drive harmonic.");
             return true;
         }

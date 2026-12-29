@@ -13,7 +13,7 @@ constexpr auto usage = R"(mirch pss DECK [NAME=VALUE ...] [--warmup TIME] [--pro
                 (--period TIME | --rise NODE LEVEL)
                 [--pac SOURCE HZ K | --pnoise DEVICE HZ K]
                 [--phase-noise DEVICE OFFSET K | --crossing-noise DEVICE OFFSET K]
-                [--record | --record-inputs]
+                [--frozen-compact-noise] [--record | --record-inputs]
 
   mirch pss examples/power/buck.cir --warmup 60u --period 2u --probe out
   mirch pss tests/transient/ring.cir --warmup 1n --rise a .9 --probe a
@@ -30,6 +30,8 @@ or @all for all supported thermal, shot and flicker sources.
 With --rise, --phase-noise projects those sources onto oscillator phase
 at a positive offset in Hz. Use --crossing-noise instead for the phase
 sampled at the rising threshold. Both assume small perturbations.
+For BSIM4 or CMG noise, --frozen-compact-noise assumes instantaneous
+stationary spectra modulate the same independent processes along the orbit.
 All use -K through K. Increase K and refine maxstep independently.
 For --stream, put --pss and the orbit options after the deck and edits.
 Set --record on the command line to include the exact analysis arguments.
@@ -87,6 +89,7 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
             << json(p.source<0 ? "@all" : c.devices[p.source].name)
             << (phase ? R"(,"offset_hz":)" : R"(,"frequency_hz":)") << p.frequency
             << power << o.output_psd;
+        if (p.frozen_compact) out << R"(,"compact_assumption":"frozen_bias")";
         if (phase) {
             if (p.crossing_noise)
                 out << R"(,"method":"crossing_projection","crossing_node":)" << json(c.names[p.phase])
@@ -109,6 +112,7 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
             if (i) out << ',';
             out << R"({"name":)" << json(source.name) << R"(,"law":)" << json(source.law)
                 << power << source.psd << R"(,"unit":)" << json(phase ? "rad/sqrt(Hz)" : "V/sqrt(Hz)");
+            if (source.compact) out << R"(,"spectrum":"frozen_bias")";
             if (source.exponent) out << R"(,"frequency_exponent":)" << source.exponent;
             bands(source.amplitudes);
             out << '}';
@@ -129,6 +133,7 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
 struct PssOptions {
     string period, warmup, phase, level, probe, source, frequency;
     bool wave = false, noise = false, phase_noise = false, crossing_noise = false;
+    bool frozen_compact = false;
     int sidebands = 0;
 
     bool option(const string& arg, auto take) {
@@ -139,6 +144,7 @@ struct PssOptions {
             return word;
         };
         if (arg=="--period" && period.empty()) period = next();
+        else if (arg=="--frozen-compact-noise" && !frozen_compact) frozen_compact = true;
         else if (arg=="--warmup" && warmup.empty()) warmup = next();
         else if (arg=="--rise" && phase.empty()) {
             phase = next();
@@ -171,7 +177,10 @@ struct PssOptions {
             throw Error("E_OPTION","Oscillator noise requires --rise NODE LEVEL.");
         if (!source.empty() && !phase_noise && (period.empty() || probe.empty()))
             throw Error("E_OPTION","--pac and --pnoise require --period and --probe NODE.");
+        if (frozen_compact && !noise)
+            throw Error("E_OPTION","--frozen-compact-noise requires a periodic noise analysis.");
         Shooting p;
+        p.frozen_compact = frozen_compact;
         if (!source.empty()) {
             if (!noise || source!="@all") p.source = data.device(source);
             p.frequency = data.quantity(frequency,mi::frequency_dim,"frequency");
