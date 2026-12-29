@@ -83,12 +83,34 @@ negative. For a library, use `include(path, section="tt")` or
 the card is added. Supply model options by keyword, using a dictionary
 for names like `**{"as": 0}`. Use `temperature(25)` for 25 °C.
 
+## Connect reusable blocks
+
+In a cascade of equal-resistor dividers the second stage loads the first. With a 1 V
+drive, the second tap is at `1 / (4 + r1/r2)` volts. Changing just
+the second instance from 10 kΩ to 1 kΩ lowers it from 244 to 200 mV.
+
+```python
+from mirch import Circuit
+
+half = Circuit().resistor("Ra", "hi", "tap", "{r}").resistor("Rb", "tap", "lo", "{r}")
+definition = half.as_subcircuit("half", ["hi", "tap", "lo"], r="1k")
+ladder = (Circuit().subcircuit(definition).voltage("V1", "in", 0, 1)
+          .instance("X1", ["in", "mid", 0], "half")
+          .instance("X2", ["mid", "out", 0], "half", r="10k")
+          .op().measure("tap", "v(out)"))
+with ladder.study() as design:
+    print(design.ask().value("tap", "V"))
+    print(design.edit("X2.r", "1k").ask().value("tap", "V"))
+```
+
 For a generated subcircuit, pass a complete native definition to
 `subcircuit`, then connect each instance in the declared pin order.
 For example, with a [channel](channel.py) called `trace`, use
 `c.subcircuit(trace.subckt("line")).instance("X1", ["near", "far", 0], "line")`.
 Here the three terminals belong to an RLGC ladder. Use absolute paths
 for any includes in generated text.
+
+## Check process libraries
 
 With a [model build](../../docs/models.md), the optional
 [inverter replay](../../tests/python/compact.py) compares Python wiring

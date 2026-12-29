@@ -65,11 +65,18 @@ def check(test, mirch):
         test.assertEqual(design.ask().value("y", "V"), 4)
     with test.assertRaises(ValueError):
         opened.op()
-    inline = (Circuit().subcircuit("* local tap\n.SUBCKT tap a b\nR1 a b 2k\n.ENDS tap\n")
-              .instance("X1", (1, 2), "tap").instance("X2", (2, 0), "tap")
-              .current("I1", 0, 1, "1m").op())
-    with inline.study(mirch=mirch) as design:
-        test.assertEqual(design.ask(y="v(1)").value("y", "V"), 4)
+    # A second nominal 2:1 divider loads the first. Vout = 1 / (4 + r1 / r2).
+    half = Circuit().resistor("Ra", "hi", "tap", "{r}").resistor("Rb", "tap", "lo", "{r}")
+    definition = half.as_subcircuit("half", ["hi", "tap", "lo"], r="1k")
+    ladder = (Circuit().subcircuit(definition).voltage("V1", "in", 0, 1)
+              .instance("X1", ["in", "mid", 0], "half")
+              .instance("X2", ["mid", "out", 0], "half", r="10k")
+              .op().measure("tap", "v(out)"))
+    with ladder.study(mirch=mirch) as design:
+        test.assertAlmostEqual(design.ask().value("tap", "V"), 10/41)
+        test.assertAlmostEqual(design.edit("X2.r", "1k").ask().value("tap", "V"), .2)
+    with test.assertRaises(ValueError):
+        half.as_subcircuit("half", "xyz")
     with test.assertRaises(ValueError):
         Circuit().subcircuit(".subckt broken a b\nR1 a b 1k")
 

@@ -36,6 +36,12 @@ def _node(node: Node) -> str:
     raise ValueError("Expected a node name or integer node number")
 
 
+def _pins(pins: Iterable[Node]) -> str:
+    if isinstance(pins, (str, bytes, bytearray)):
+        raise ValueError("Supply a sequence of pins")
+    return " ".join(map(_node, pins))
+
+
 def _value(value: Value) -> str:
     if isinstance(value, str):
         return _text(value)
@@ -98,8 +104,7 @@ class Circuit:
     def _device(self, prefix: str, name: str, pins: Iterable[Node], tail: str) -> Circuit:
         if not _name(name).upper().startswith(prefix):
             raise ValueError(f"Expected an instance name starting with {prefix}, got {name!r}")
-        terminals = " ".join(map(_node, pins))
-        return self._add(f"{name} {terminals} {tail}")
+        return self._add(f"{name} {_pins(pins)} {tail}")
 
     def voltage(self, name: str, p: Node, n: Node, value: Value = 0, *,
                 ac: Value | None = None) -> Circuit:
@@ -131,6 +136,13 @@ class Circuit:
             **options: Value) -> Circuit:
         return self._device("Q", name, (collector, base, emitter), _name(model) + _fields(options))
 
+    def as_subcircuit(self, name: str, pins: Iterable[Node], **defaults: Value) -> str:
+        """Export the present cards as one reusable native .subckt definition."""
+        if self._path is not None:
+            raise ValueError("Use include() for subcircuits defined in an existing file")
+        header = f".subckt {_name(name)} {_pins(pins)}{_fields(defaults)}"
+        return "\n".join((header, *self._cards, f".ends {name}", ""))
+
     def subcircuit(self, definition: str) -> Circuit:
         """Append a complete native .subckt block, e.g. a generated channel."""
         if not isinstance(definition, str) or "\0" in definition:
@@ -144,8 +156,6 @@ class Circuit:
 
     def instance(self, name: str, pins: Iterable[Node], subcircuit: str, **parameters: Value) -> Circuit:
         """Connect a subcircuit in its declaration's pin order."""
-        if isinstance(pins, str):
-            raise ValueError("Supply a sequence of pins")
         return self._device("X", name, pins, _name(subcircuit) + _fields(parameters))
 
     def behavioral(self, name: str, p: Node, n: Node, *,
