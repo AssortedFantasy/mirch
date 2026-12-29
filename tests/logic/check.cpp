@@ -3,6 +3,7 @@
 #include "logic/apertures.hpp"
 #include "logic/events.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 

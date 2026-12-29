@@ -4,6 +4,7 @@
 #include "mi_experiment.hpp"
 #include "simulate.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 

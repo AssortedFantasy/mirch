@@ -3,6 +3,7 @@
 #include "feed_tape.hpp"
 #include "feed_sweep.hpp"
 
+#include <algorithm>
 #include <cassert>
 
 using namespace mirch;

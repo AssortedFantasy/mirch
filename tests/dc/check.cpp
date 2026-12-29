@@ -1,5 +1,6 @@
 #include "channel_seed.hpp"
 
+#include <algorithm>
 #include <cassert>
 
 using namespace mirch;
