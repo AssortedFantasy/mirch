@@ -1,5 +1,6 @@
 #include "junction_diode.hpp"
 #include "nodal_linear.hpp"
+#include "wide_float.hpp"
 #include "csc.hpp"
 #include "stamp.hpp"
 #include "storage.hpp"
@@ -143,10 +144,10 @@ struct NodalLinear::Transform {
     vector<Copy> refresh_f, refresh_q;
 
     // Keep the independent original-coordinate check. Sort the indices
-    // once, then sum each coefficient in stamp order in long double.
+    // once, then collect duplicate stamps before forming row products.
     // Save the sums across resolve(), even if the caller has re-stamped.
     struct Term { int row, col; size_t index; };
-    struct Product { int col; long double value; };
+    struct Product { int col; detail::ProductSum value; };
     vector<Term> order;
     vector<Product> products;
     vector<size_t> starts;
@@ -239,13 +240,17 @@ struct NodalLinear::Transform {
         std::partial_sum(starts.begin(),starts.end(),starts.begin());
     }
 
-    long double coefficient(Sum sum, const System& s, double alpha) const {
-        long double value = 0;
-        for (size_t p=sum.first; p<sum.end; ++p) {
+    detail::ProductSum coefficient(Sum sum, const System& s, double alpha) const {
+        auto stamp = [&](size_t p) {
             size_t k = order[p].index;
-            value += k<s.df.size() ? s.df[k].value : alpha*s.dq[k-s.df.size()].value;
-        }
-        return value;
+            return k<s.df.size() ? s.df[k].value : alpha*s.dq[k-s.df.size()].value;
+        };
+        // A small shunt between opposing conductances can disappear
+        // even if every individual addition uses 113-bit precision.
+        detail::ProductSum value{stamp(sum.first)};
+        for (size_t p=sum.first+1; p<sum.end; ++p) value.add(stamp(p));
+        double hi = value.value();
+        return {hi,detail::add_tail(value.hi,value.lo,hi)};
     }
 
     bool update(const System& s, double alpha, size_t n) {
@@ -273,16 +278,44 @@ struct NodalLinear::Transform {
         for (size_t i=0; i<root.size(); ++i)
             if (root[i] != int(i)) solution[i] += solution[root[i]];
         for (int i=0; i<int(rhs.size()); ++i) {
+            auto check = [&](auto r, auto scale) {
+                if (!std::isfinite(scale) || !std::isfinite(r) || std::abs(r) > decltype(scale)(1e-10L)*scale)
+                    throw LinearFailure("E_BACKWARD", "Unresolved original balance after changing voltage coordinates", i);
+                if (scale) stats.worst_backward_error = std::max(stats.worst_backward_error,
+                                                                 double(std::abs(r)/scale));
+            };
+            if constexpr (detail::compensated_rows) {
+                auto terms = [&](auto add) {
+                    for (size_t p=starts[i]; p<starts[i+1]; ++p) {
+                        auto [col,c] = products[p];
+                        add(c.hi,solution[col],c.lo);
+                    }
+                };
+                detail::ProductSum dot{rhs[i]};
+                double scale = std::abs(rhs[i]);
+                terms([&](double a, double x, double tail) {
+                    double term = dot.product(-a,x);
+                    if (tail) term += dot.product(-tail,x);
+                    scale += std::abs(term);
+                });
+                if (detail::in_range(dot.value(),scale,1e-10)) {
+                    check(dot.value(),scale);
+                    continue;
+                }
+                if constexpr (detail::narrow_exponent) {
+                    auto row = detail::scaled_row(i,rhs[i],terms);
+                    check(row.residual,row.denominator);
+                    continue;
+                }
+            }
             long double residual = rhs[i], scale = std::abs(residual);
             for (size_t p=starts[i]; p<starts[i+1]; ++p) {
-                long double term = products[p].value*solution[products[p].col];
+                auto [col,c] = products[p];
+                long double term = (static_cast<long double>(c.hi)+c.lo)*solution[col];
                 residual -= term;
                 scale += std::abs(term);
             }
-            if (!std::isfinite(scale) || std::abs(residual) > 1e-10L*scale)
-                throw LinearFailure("E_BACKWARD", "Unresolved original balance after changing voltage coordinates", i);
-            if (scale) stats.worst_backward_error = std::max(stats.worst_backward_error,
-                                                             double(std::abs(residual)/scale));
+            check(residual,scale);
         }
         rhs.swap(solution);
     }

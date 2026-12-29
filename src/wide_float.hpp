@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -10,6 +11,16 @@ namespace mirch::detail {
 // x87 has an efficient extended accumulator. Elsewhere long double may
 // only have 53 bits, or need a helper call per operation (AArch64 Linux).
 constexpr bool compensated_rows = std::numeric_limits<long double>::digits != 64;
+
+constexpr bool narrow_exponent = std::numeric_limits<long double>::min_exponent >=
+                                 std::numeric_limits<double>::min_exponent;
+
+// Wide recheck near underflow, overflow and the acceptance boundary.
+// One ppm covers scale summation even at the 32-bit index limit.
+inline bool in_range(double r, double scale, double limit) {
+    return scale >= 0x1p-900 && std::isfinite(scale) &&
+           std::abs(std::abs(r)-scale*limit) > 1e-6*scale*limit;
+}
 
 // Knuth TwoSum. Assumes round-to-nearest and no fast-math reassociation.
 inline double add_tail(double a, double b, double sum) {
@@ -36,6 +47,41 @@ struct ProductSum {
 
     double value() const { return hi + lo; }
 };
+
+// A quarter quantum vanishes in a double product but can still
+// drive a representable correction through a small conductance.
+// Normalize the entire row before multiplying, even when every
+// product in the first pass rounded to zero, or the norm overflowed.
+struct ScaledRow { int row, shift; double residual, denominator; };
+
+template<class Terms>
+ScaledRow scaled_row(int i, double rhs, Terms terms) {
+    constexpr int empty = std::numeric_limits<int>::max();
+    int shift = rhs ? -std::ilogb(rhs) : empty;
+    bool valid = true;
+    terms([&](double a, double x, double tail = 0) {
+        if (!std::isfinite(a) || !std::isfinite(x) || !std::isfinite(tail)) valid = false;
+        else if (a && x) shift = std::min(shift,-std::ilogb(a)-std::ilogb(x));
+    });
+    if (!valid) return {i,0,0,std::numeric_limits<double>::infinity()};
+    if (shift == empty) return {i,0,0,0};
+    ProductSum sum{std::scalbn(rhs,shift)}, norm{std::abs(sum.hi)};
+    terms([&](double a, double x, double tail = 0) {
+        if (!a || !x) return;
+        int e;
+        double f = std::frexp(a,&e);
+        double y = std::scalbn(x,shift+e);
+        sum.product(-f,y);
+        norm.product(std::abs(f),std::abs(y));
+        // A normalized low word cannot change its coefficient's sign.
+        if (tail) {
+            double low = std::scalbn(tail,-e);
+            sum.product(-low,y);
+            norm.product(f < 0 ? -low : low,std::abs(y));
+        }
+    });
+    return {i,shift,sum.value(),norm.value()};
+}
 
 // After cancellation of directly prescribed drives, a third signal
 // can be smaller than the rounding error of the two-word dot. Keep

@@ -1170,10 +1170,8 @@ struct GuardedSolver {
     vector<long double> residual, denominator;
     // Only needed when long double has the exponent range of double.
     // Keep the usual unscaled arrays for pivot and correction heuristics.
-    static constexpr bool narrow = std::numeric_limits<long double>::min_exponent >=
-                                   std::numeric_limits<double>::min_exponent;
-    struct ScaledRow { int row, shift; double residual, denominator; };
-    vector<ScaledRow> scaled_rows;
+    static constexpr bool narrow = detail::narrow_exponent;
+    vector<detail::ScaledRow> scaled_rows;
     bool valid = false;
 
     // Follow homogeneous rows with one coefficient left. Inspect just
@@ -1239,33 +1237,6 @@ struct GuardedSolver {
         for (int j = 0; j < a.n; ++j) if (count[j] && !fixed[j]) solution[j] = 0;
     }
 
-    // A quarter quantum vanishes in a double product but can still
-    // drive a representable correction through a small conductance.
-    // Normalize the entire row before multiplying, even when every
-    // product in the first pass rounded to zero, or the norm overflowed.
-    ScaledRow scaled_row(int i, double rhs) const {
-        constexpr int empty = std::numeric_limits<int>::max();
-        int shift = rhs ? -std::ilogb(rhs) : empty;
-        for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
-            auto [j,k] = a.products[t];
-            if (a.values[k] && solution[j])
-                shift = std::min(shift,-std::ilogb(a.values[k])-std::ilogb(solution[j]));
-        }
-        if (shift == empty) return {i,0,0,0};
-        detail::ProductSum sum{std::scalbn(rhs,shift)};
-        detail::ProductSum norm{std::abs(sum.hi)};
-        for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
-            auto [j,k] = a.products[t];
-            if (!a.values[k] || !solution[j]) continue;
-            int e;
-            double f = std::frexp(a.values[k],&e);
-            double x = std::scalbn(solution[j],shift+e);
-            sum.product(-f,x);
-            norm.product(std::abs(f),std::abs(x));
-        }
-        return {i,shift,sum.value(),norm.value()};
-    }
-
     // Most solves need only the maximum. On crossing the requested limit,
     // restart from row zero and save every residual and denominator. With a
     // tighter target, try local corrections before restoring exact zeros.
@@ -1316,15 +1287,17 @@ struct GuardedSolver {
                     auto [j,k] = a.products[t];
                     scale += std::abs(sum.product(-a.values[k],solution[j]));
                 }
-                // Protect the exponent range and the acceptance boundary.
-                // Recheck a marginal row with a wide norm. 1 ppm covers
-                // scale summation even at the 32-bit index limit.
                 double r = sum.value();
-                if (scale >= 0x1p-900 && std::isfinite(scale) &&
-                    std::abs(std::abs(r)-scale*limit) > 1e-6*scale*limit) {
+                if (detail::in_range(r,scale,limit)) {
                     record(i,r,scale);
                 } else if constexpr (narrow) {
-                    auto row = scaled_row(i,b[i]);
+                    auto row = detail::scaled_row(i,b[i],[&](auto add) {
+                        for (int t = a.starts[i]; t < a.starts[i+1]; ++t) {
+                            auto [j,k] = a.products[t];
+                            add(a.values[k],solution[j]);
+                        }
+                    });
+                    if (!std::isfinite(row.denominator)) return infinity;
                     record(i,row.residual,row.denominator);
                     if constexpr (save) {
                         if (row.denominator) scaled_rows.push_back(row);

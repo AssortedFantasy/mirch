@@ -129,6 +129,35 @@ void late_singularity(int n) {
     }
 }
 
+void cancelling_stamps(int n) {
+    // The contact difference is 0 V. Two opposing controlled
+    // conductances leave just the middle shunt at node 1.
+    auto c = wire(n);
+    NodalLinear linear;
+    linear.prepare(c);
+    Stats stats;
+    System s;
+    s.df = {{0,0,1},{0,1,-1},{1,1,1e30},{1,1,1e-22},{1,1,-1e30}};
+    for (int i=2; i<n; ++i) s.df.push_back({i,i,1});
+    Vec x(n), rhs(n);
+    rhs[1] = 1e-22;
+    linear.solve(c,s,0,rhs,stats,x,0);
+    close(rhs[0],1);
+    close(rhs[1],1);
+    s.df[3].value = 1e-23; // Resolve must use the saved original row.
+    rhs.assign(n,0);
+    rhs[1] = -2e-22;
+    linear.resolve(rhs,stats);
+    close(rhs[0],-2);
+    close(rhs[1],-2);
+
+    rhs.assign(n,0);
+    rhs[1] = 3e-23;
+    linear.solve(c,s,0,rhs,stats,x,0);
+    close(rhs[0],3);
+    close(rhs[1],3);
+}
+
 void invalidation(int n) {
     auto c = wire(n);
     NodalLinear linear;
@@ -174,5 +203,6 @@ int main() {
         diode(n,true);
         late_singularity(n);
         invalidation(n);
+        cancelling_stamps(n);
     }
 }
