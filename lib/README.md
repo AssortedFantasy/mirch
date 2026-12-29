@@ -12,8 +12,13 @@ From the repository root run
 
 ```sh
 make -sj4 shared
-python3 lib/check.py
+make -sj4 check-shared
 ```
+
+This runs a [C consumer](check.c) against the public header and
+[Python probes](check.py) against the live library. No NumPy installation
+is required. When present, NumPy also verifies that waveform slices
+share memory and survive session close.
 
 The shared library follows the model selection of the ordinary build.
 Use `make -sj4 shared NATIVE=core` for the offline core or
