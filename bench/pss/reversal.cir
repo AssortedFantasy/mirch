@@ -1,0 +1,7 @@
+Vg g 0 .8
+Vd d 0 sin(0 .1 1Meg)
+M1 d g 0 0 n w=1u l=180n
+.model n nmos (level=54 version=4.8.3 vth0=.4 u0=.05 tnoimod=2 fnoimod=0 kf=1e-25)
+Hsense out 0 Vd 1k
+.tran to=1u maxstep=500p
+.end

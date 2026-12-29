@@ -48,3 +48,43 @@ relaxed to 0.1% for the 1 GHz null.
 These predictions use a specified modulation law. The static PSD of
 a physical transistor alone cannot determine its modulation phase.
 Repeat a noise decision under finer time grids and wider folding bands.
+
+## A transistor that changes bias through the cycle
+
+[The compact check](frozen.py) uses a separate path to the Fourier
+coefficients. Clamp all four transistor terminals, vary gate bias from
+0.55 to 1.05 V with a 1 MHz sine and read the drain supply current
+through a 1 kΩ transresistance. Compare periodic noise at 100 kHz
+against 64 stationary noise sweeps at uniformly spaced phases. Take
+the signed square root of each source power and compute its discrete
+Fourier coefficient at the required harmonic. All active paths to
+the observed terminal in these clamped examples have real gain.
+
+```sh
+python3 bench/pss/frozen.py --mirch out/mirch --json
+python3 bench/pss/frozen.py --mirch out/mirch --osdi out/models/bsimcmg.osdi --json
+```
+
+The first command requires [BSIM4](../../docs/models.md) and covers
+TNOIMOD 0 and 2. The second adds CMG 111. Swap drain and source pins
+in all three circuits. White channel current reverses direction in
+the reported transfer. Flicker follows the applied bias instead.
+The largest complex discrepancy was 0.027 ppm of the source vector
+norm over six cases. Both paths use the same static spectra. This
+checks propagation under the explicit frozen-noise assumption and
+cannot establish whether that assumption is physical.
+
+Swapping pins differs from reversing drain bias during an orbit.
+[This short deck](reversal.cir) keeps the gate at 0.8 V and sweeps the
+drain from −100 to +100 mV. Its ideal dependent source reads current
+without loading the circuit.
+
+```sh
+out/mirch pss bench/pss/reversal.cir --period 1u --probe out
+out/mirch bench/pss/reversal.cir --json
+```
+
+The original replay stopped near 0.5 µs with `E_TIME_RESOLUTION`
+before noise evaluation. Reducing the sensing gain from 1 kΩ to 1 Ω
+let the same orbit close. Any solution should preserve the underlying
+current and scale the sensed voltage with the gain.
