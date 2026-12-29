@@ -22,8 +22,12 @@ struct BsimTask : CompactTask<MirchBsim4, MIRCH_BSIM_MAX> {
         auto reverse = [&](const double* u) {
             return pmos ? u[drain] > u[source] : u[drain] < u[source];
         };
-        if (prediction->base && charge_ready && reverse(v) == reverse(bias) &&
-            extrapolate(pairs,v,s)) return;
+        if (prediction->base && charge_ready && reverse(v) == reverse(bias)) {
+            if (prior.ready && reverse(prior.v) != reverse(bias)) prior.ready = false;
+            // The stiff private network is sensitive to small
+            // departures from the previous direction.
+            if (extrapolate(pairs,v,s,n > 4 ? .125 : 1)) return;
+        } else age_history();
         charge_ready = false;
         const auto* e = mirch_bsim4_load(handle.get(), v);
         failed = !e;

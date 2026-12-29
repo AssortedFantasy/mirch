@@ -156,3 +156,57 @@ for deck in sorted(pathlib.Path(decks).glob("*.cir")):
         deck.with_suffix(f".{index}.json").write_text(json.dumps(row))
 PY
 ```
+
+## Directional prediction
+
+A changing supply can move every transistor in an idle cell. The
+[directional predictor](../../tests/transient/README.md#predicting-quiet-compact-devices)
+uses two physical points to predict the next Newton correction.
+The full device laws still decide acceptance. The extra per-task
+history uses three arrays of 11 doubles for BSIM4 or 14 for OSDI,
+plus two flags.
+
+Starting from `0d0c0a0` with the solver changes of `92b92b5` on both
+sides, compare tangent-only and directional BDF on one logical CPU.
+Two fresh CLI pairs ran in AB, BA order on shared x86-64 Linux.
+Mean wall time includes reading or generating each deck, launch on
+stdin, simulation and JSON decoding. CPU time tracked wall within
+0.01 s on each mean. Sibling load changed during the run. Peak
+child RSS across the adders was 16 MiB. A plan evaluation covers
+all devices. A prediction skips one device request and might
+replace an exact cache hit.
+
+| Adder | Plan evaluations | Predicted stamps | Mean wall s | Largest carry change fs |
+|---|---:|---:|---:|---:|
+| ASAP7 8-bit standard | 5418 → 5423 | 286738 → 380508 | 2.60 → 2.32 | 0.000015 |
+| ASAP7 16-bit standard | 10465 → 10470 | 1390498 → 1830200 | 14.96 → 13.56 | 0.00012 |
+| ASAP7 8-bit tight | 7645 → 7650 | 357572 → 486744 | 6.09 → 5.72 | 0.000003 |
+| FreePDK45 8-bit mode 000 | 9314 → 9430 | 552708 → 711910 | 2.71 → 2.21 | 0.00015 |
+| FreePDK45 8-bit mode 311 | 41227 → 37260 | 2892102 → 3267901 | 12.43 → 11.02 | 0.000015 |
+
+The FreePDK45 adder adds complementary operands and a rising carry.
+Both modes gave all ones before the edge and all zeros plus carry
+afterwards. Carry times differed from ngspice 47 by less than 1 fs.
+The equations are shared. This checks integration and event timing,
+not fabrication accuracy.
+
+The [ASAP7 bank](../../bench/asap7/BANK.md) retained every expected
+state and flipped the single weakened cell. Across three AB, BA pairs
+its median wall time fell from 1.29 to 1.27 s but its mean rose from
+1.37 to 1.46 s. A [bank of 1,024 parallel devices](plan.py) stayed
+at 49,152 predictions and rose from 19.0 to 20.4 ms. On that script's
+mixed-revision inverter chain the largest shifts were 0.117 fs,
+2.65 µV and 0.197 aC. There is no general speed or error guarantee.
+
+For the bulk trial use the same `cards` and `adder` functions as the
+following command and add `--generic --profile` to the simulator
+invocation for counts. The reference runs were separate from timing.
+
+```sh
+export MIRCH_THREADS=1
+python3 models/bsim4/networks.py out/mirch out/process/free45/process.lib \
+  --method bdf --mode 000 311 --ngspice out/references/bin/ngspice-47 --report
+python3 tests/linear/ripple.py --bits 8 16 --case timing --control std \
+  --method bdf --process out/process/asap7-corners --mirch out/mirch
+python3 bench/asap7/bank.py --columns 8 --mode full --profile --json
+```

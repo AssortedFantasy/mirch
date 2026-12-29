@@ -524,7 +524,9 @@ struct OsdiTask : CompactTask<OsdiDevice, node_count+1> {
             failure = nullptr;
             Voltages v{};
             for (int j = 1; j < n; ++j) v[j] = get(x,node[j]);
-            if (prediction->base && charge_ready && extrapolate(pairs,v.data(),s)) return;
+            if (prediction->base && charge_ready) {
+                if (extrapolate(pairs,v.data(),s)) return;
+            } else age_history();
             charge_ready = false;
             // The OSDI instance has permanent pointers into its last stamp.
             // Use the scalar evaluator so its cache always owns matching

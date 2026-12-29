@@ -53,7 +53,7 @@ struct DeviceOutput {
 #if defined(MIRCH_BSIM4) || defined(MIRCH_OSDI)
 struct CompactPrediction {
     const System* base = nullptr;
-    double radius = 0;
+    double radius = 0, smooth_radius = 0;
 };
 #endif
 
@@ -137,7 +137,7 @@ public:
     void evaluate(const Vec& x, double time, System& s, Vec* currents = nullptr) {
         evaluate(x,time,time,s,currents);
     }
-    // A non-null predictor permits a local linearization of compact
+    // A non-null predictor permits a local prediction of compact
     // devices from the previous physical stamp. Use only to form a
     // Newton correction. Re-evaluate without it before checking balance.
     // The base may be the output System itself.

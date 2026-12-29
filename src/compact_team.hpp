@@ -29,22 +29,93 @@ struct CompactTask {
     int n, node[Capacity];
     size_t df, dq, first;
     unsigned count;
-    double i[Capacity], q[Capacity];
+    double i[Capacity]{}, q[Capacity]{};
     const CompactPrediction* prediction;
     double bias[Capacity];
     long long predicted = 0;
     bool charge_ready = false;
 
+    // One more physical point lets us estimate curvature along a
+    // smooth trajectory without retaining a second pair of matrices.
+    struct History {
+        double v[Capacity], i[Capacity], q[Capacity];
+        bool ready = false, pending = false;
+    } prior;
+
+    // A predictor request at B records its physical base A, even when
+    // B needs the full law. Allow one verification at corrected C.
+    // The next request can use A and C. An extra solve forgets A.
+    void age_history() {
+        prior.ready = prior.pending;
+        prior.pending = false;
+    }
+
+    // For u = t*d, where d is the preceding displacement, the quadratic
+    // correction to the tangent at x is t² [F(x-d) - F(x) + G(x)d].
+    // For almost parallel steps bound the unresolved mixed term
+    // |u| |u - t*d|. Never amplify a short noisy step without limit.
+    double direction(const double* delta, double motion, double radius) const {
+        double dot = 0, norm = 0;
+        for (int j = 0; j < n; ++j) {
+            double step = bias[j]-prior.v[j];
+            if (std::abs(step) > 2*prediction->smooth_radius) return 0;
+            norm += step*step;
+            dot += step*delta[j];
+        }
+        if (!(dot > 0 && dot <= 4*norm)) return 0;
+        double t = dot/norm;
+        for (int j = 0; j < n; ++j)
+            if (motion*std::abs(delta[j]-t*(bias[j]-prior.v[j])) > radius*radius) return 0;
+        return t;
+    }
+
     // The caller may request this only for an intermediate correction.
     // Keep the physical model cache untouched. Include every private
     // unknown in the motion test, even when an external pin is tied.
     template<class Pair>
-    bool extrapolate(const vector<Pair>& pairs, const double* v, System& s) {
-        double delta[Capacity];
+    bool extrapolate(const vector<Pair>& pairs, const double* v, System& s, double scale = 1) {
+        double delta[Capacity], motion = 0;
         for (int j = 0; j < n; ++j) {
             delta[j] = v[j] - bias[j];
-            if (!(std::abs(delta[j]) <= prediction->radius)) return false;
+            if (!(std::abs(delta[j]) <= prediction->smooth_radius)) {
+                prior.ready = prior.pending = false;
+                return false;
+            }
+            motion = std::max(motion,std::abs(delta[j]));
         }
+
+        // A stationary in-place tangent is already complete. It
+        // supplies no direction for the following correction.
+        if (motion == 0 && &s == prediction->base) {
+            prior.ready = prior.pending = false;
+            ++predicted;
+            charge_ready = false;
+            return true;
+        }
+
+        // Remember the physical base even when changing direction
+        // prevents a prediction. Never remember predicted currents.
+        double radius = prediction->radius * (prior.ready ? scale : 1);
+        bool curve = motion > radius;
+        double t = curve && prior.ready ? direction(delta,motion,radius) : 0;
+        prior.ready = prior.pending = true;
+        if (t > 0) {
+            // Combine both G products into one pass, likewise for C.
+            for (int j = 0; j < n; ++j) {
+                delta[j] += t*t*(bias[j]-prior.v[j]);
+                double f = i[j], charge = q[j];
+                i[j] += t*t*(prior.i[j]-f);
+                q[j] += t*t*(prior.q[j]-charge);
+                prior.i[j] = f;
+                prior.q[j] = charge;
+            }
+        } else {
+            std::copy_n(i,n,prior.i);
+            std::copy_n(q,n,prior.q);
+        }
+        std::copy_n(bias,n,prior.v);
+        if (curve && t == 0) return false;
+
         const System& base = *prediction->base;
         for (unsigned j = 0; j < count; ++j) {
             const auto& pair = pairs[first+j];
@@ -56,6 +127,8 @@ struct CompactTask {
                 s.dq[dq+j].value = c;
             }
         }
+        if (curve) for (int j = 0; j < n; ++j)
+            if (!std::isfinite(i[j]) || !std::isfinite(q[j])) return false;
         ++predicted;
         charge_ready = false;
         return true;

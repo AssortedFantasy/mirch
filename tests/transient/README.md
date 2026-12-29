@@ -138,17 +138,34 @@ quiet transistors by small amounts. A four-worker diagnostic run saw
 exact hits on only 0.78% of CMG requests during the 4×4 trial. Can the
 solver save model calls while keeping physical acceptance tests?
 
-When the first SDIRK update is already too large for convergence, form
-its next correction with local tangents for slowly moving BSIM4,
-CMG 107, CMG 111 and PSP103VA devices, including mixed worker teams.
-For each device predict both F and Q from the **last physical**
-bias and its packed G and C matrices. Keep tied pins distinct until
-assembly. Every pin and private unknown must move by at most
-`min(10 µV, sqrt(100 µV × atol))`. This radius controls work only.
-On a smooth law the local remainder scales quadratically with motion.
-A slope change can defeat the predictor. In a trial on the four-cell
-column, expanding the cap and using 100 µV increased Newton iterations
-from 9,206 to 11,783, losing the benefit.
+When the first SDIRK update is already too large for convergence,
+the next correction can use a [local predictor](../../src/compact_team.hpp)
+for BSIM4, CMG 107, CMG 111 and PSP103VA, including mixed worker teams.
+[BDF](../bdf/README.md#predicting-quiet-devices) uses the same device code.
+Start with physical current F, charge Q and derivatives G, C at bias x.
+Keep tied pins distinct until assembly. Include every private unknown.
+
+The ordinary tangent radius is `r = min(10 µV, sqrt(100 µV × atol))`.
+A larger radius alone can erase the savings. On the ASAP7 8-bit
+adder at standard controls, widening from 1 to 10 µV raised BDF
+device evaluations from 5,418 to 6,436.
+
+For a proposed displacement u parallel to the preceding displacement d,
+write `u = t d`. The term `t² [F(x−d) − F(x) + G(x)d]` restores the
+directional curvature omitted by the tangent, exactly for a quadratic.
+The same construction applies to Q. Remember x, F and Q from the base
+of the preceding predictor request, even if that request itself needed
+the full law. Allow one physical verification between requests.
+No previous Jacobian is stored.
+
+Use the projection coefficient only for `0 < t ≤ 4`, with
+`max|u| × max|u − t d| ≤ r²` to limit the missing mixed term.
+For BSIM4 with private contacts, divide r by eight when history
+is available. This reduces extra Newton passes on stiff networks.
+The outer motion limit is `cbrt(25 mV × r²)` using the original r,
+a nominal cubic remainder scale. Limit the preceding displacement
+to twice that. These rules control work only. See the
+[paired trials](../../models/bsim4/workers.md#directional-prediction).
 
 SDIRK never checks convergence on a predicted stamp. The next iteration
 always stamps physical F, Q, G and C, including when the computed update

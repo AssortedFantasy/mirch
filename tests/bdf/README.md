@@ -414,7 +414,7 @@ affect the design.
 
 ### Predicting quiet devices
 
-The [compact tangent predictor](../transient/README.md#predicting-quiet-compact-devices)
+The [compact predictor](../transient/README.md#predicting-quiet-compact-devices)
 can form the first Newton correction when there are at least two
 accepted points after a restart. Both acceptance paths require a new
 physical stamp after that correction. Projection still uses the last

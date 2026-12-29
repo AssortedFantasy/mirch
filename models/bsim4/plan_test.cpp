@@ -133,6 +133,39 @@ void predictor(Circuit& c) {
     plan.evaluate(x,0,0,b,nullptr,nullptr,&b);
     check(plan.bsim_predictions()==122,"prediction after a failed stamp");
     physical(x);
+
+    // First move outside the tangent radius, then continue on the
+    // same line. A change of direction at a body contact must force
+    // a physical stamp even when the external pins keep moving.
+    auto z = x;
+    z[0] += 4e-5;
+    z[3] += 4e-5;
+    plan.evaluate(z,0,0,b,nullptr,nullptr,&b);
+    check(plan.bsim_predictions()==184,"no curvature from an unrelated trial");
+    plan.evaluate(z,0,b);
+    physical(z);
+    auto w = z;
+    w[0] += 4e-5;
+    w[3] += 4e-5;
+    w[body->bsim_start] += 4e-5;
+    plan.evaluate(w,0,0,b,nullptr,nullptr,&b);
+    check(plan.bsim_predictions()==247,"direction and private contact guards");
+    plan.evaluate(w,0,0,b,nullptr,nullptr,&b);
+    physical(w);
+
+    // M5 stays in its old orientation at the predictor, then the
+    // corrected solution crosses Vds=0. Its next trial moves further
+    // in the same direction. Never extrapolate across that old corner.
+    w[5] = .800002;
+    plan.evaluate(w,0,0,b,nullptr,nullptr,&b);
+    check(plan.bsim_predictions()==311,"small predictor before reversal");
+    w[5] = .79996;
+    plan.evaluate(w,0,b);
+    w[5] = .79992;
+    plan.evaluate(w,0,0,b,nullptr,nullptr,&b);
+    check(plan.bsim_predictions()==374,"direction crossed intrinsic channel reversal");
+    plan.evaluate(w,0,b);
+    physical(w);
 }
 
 void run(const Circuit& c, const string& first) {

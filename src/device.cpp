@@ -355,6 +355,9 @@ DevicePlan::DevicePlan(const Circuit& c) : circuit(c) {
     // This radius controls the work spent on initial Newton corrections
     // only. It cannot certify the error of an arbitrary compact law.
     prediction.radius = std::min(1e-5,std::sqrt(1e-4*c.opt.atol));
+    // Match nominal second and third order remainders on a 25 mV
+    // voltage scale. This is a work heuristic, never an error test.
+    prediction.smooth_radius = std::cbrt(.025*prediction.radius*prediction.radius);
 #endif
     program.reserve(c.devices.size());
     for (const auto& d : c.devices) {

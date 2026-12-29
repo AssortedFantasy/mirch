@@ -106,6 +106,44 @@ void predictor() {
     plan.evaluate(y,0,a);
     stamp(c,y,0,ref);
     compare(a,ref);
+
+    // Two equal steps outside the tangent radius. The direction of
+    // device 1 then changes at a private contact, while 0 keeps moving.
+    Vec z = y;
+    z[0] += 4e-5;
+    z[1] += 4e-5;
+    plan.evaluate(z,0,0,a,nullptr,nullptr,&a);
+    if (plan.osdi_predictions() != 45) throw Error("E_TEST","Expected two fresh CMG stamps");
+    plan.evaluate(z,0,b);
+    Vec w = z;
+    w[0] += 4e-5;
+    w[c.devices[1].osdi_start+3] += 4e-5;
+    plan.evaluate(w,0,0,a,nullptr,nullptr,&b);
+    if (plan.osdi_predictions() != 61) throw Error("E_TEST","Expected one directional CMG prediction");
+    stamp(c,w,0,ref);
+    auto closer = [&](int node, double estimate, double exact, double base, const Entries& jac) {
+        for (auto [r,k,d] : jac) if (r == node) base += d*(w[k]-z[k]);
+        return std::abs(estimate-exact) < .1*std::abs(base-exact);
+    };
+    int intrinsic = c.devices[0].osdi_start;
+    if (!closer(intrinsic,a.f[intrinsic],ref.f[intrinsic],b.f[intrinsic],b.df) ||
+        !closer(0,a.q[0],ref.q[0],b.q[0],b.dq))
+        throw Error("E_TEST","Directional CMG prediction missed curvature");
+    plan.evaluate(w,0,0,a,nullptr,nullptr,&a);
+    compare(a,ref);
+
+    // Device 0 turns back and device 1 turns through a right angle.
+    // Two full evaluations then break the chain of corrections.
+    w[0] -= 4e-5;
+    w[1] += 4e-5;
+    plan.evaluate(w,0,0,a,nullptr,nullptr,&a);
+    if (plan.osdi_predictions() != 76) throw Error("E_TEST","Predicted through a turn");
+    plan.evaluate(w,0,a);
+    plan.evaluate(w,0,a);
+    w[0] -= 4e-5;
+    w[1] += 4e-5;
+    plan.evaluate(w,0,0,a,nullptr,nullptr,&a);
+    if (plan.osdi_predictions() != 91) throw Error("E_TEST","Used an old CMG direction");
 }
 
 void interleave() {
