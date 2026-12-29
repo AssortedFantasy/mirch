@@ -431,6 +431,7 @@ class BDF {
     vector<int> constraints;
     bool nonlinear = false;
     DevicePlan plan;
+    std::unique_ptr<CompiledPlan> direct;
     std::unique_ptr<DCBalance> balance = DCBalance::currents(c);
     SlopeCorners corners{c};
     NodalLinear linear;
@@ -533,7 +534,10 @@ class BDF {
     void evaluate(double t, bool predict=false) {
         TransientTimer timer(profile ? &profile->device : nullptr);
         if (balance) balance->reset_nodes();
-        plan.evaluate(x,t,t,sys,&currents,balance.get(),predict ? &sys : nullptr);
+        // Keep individual stamps for predictors, current scales and
+        // weak-contact transforms even when linear solves use direct CSC.
+        if (direct) direct->evaluate_direct(x,t,t,sys,&currents,true,balance.get(),true);
+        else plan.evaluate(x,t,t,sys,&currents,balance.get(),predict ? &sys : nullptr);
         if (balance) balance->finish_nodes(sys.f);
         // Split out saturating flux as for fixed L. Only differences
         // enter the time stencil, its roundoff budget and the predictor.
@@ -1282,6 +1286,8 @@ public:
         }
         feedback();
         plan.split_storage();
+        if (use_compiled_plan(c))
+            direct = std::make_unique<CompiledPlan>(c,CompiledPlanOptions{.split_storage=true});
         linear.prepare(c,true);
     }
 
@@ -1418,7 +1424,8 @@ public:
                 interpolate_at(f,(time-past[0].t)/f.h);
                 {
                     TransientTimer timer(profile ? &profile->device : nullptr);
-                    plan.evaluate(dense,time,clipped);
+                    if (direct) direct->evaluate_direct(dense,time,time,clipped);
+                    else plan.evaluate(dense,time,clipped);
                 }
                 long double charge=0;
                 for (int n : m.nodes) charge-=m.sign*clipped.q[n];

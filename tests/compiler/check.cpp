@@ -720,6 +720,54 @@ M2 outn inn tail 0 n2 w=10u l=0.5u
     }
 }
 
+// BDF applies native C, L and MOS overlap capacitance to increments.
+// Mutual flux and nonlinear charge still belong to Q. A ramp with
+// equal endpoints has a fixed derivative but is not a native C.
+void test_split_storage() {
+    Circuit c = parse_inline(R"(
+V1 rail 0 1
+C1 rail a 2p
+C2 rail 0 c0=3p c1=3p t0=1u t1=2u
+C3 a 0 c0=4p vc1=.2 vc2=.3
+M1 b rail a 0 n w=1u l=.5u
+.model n nmos (vto=.4 kp=200u cgs=5p cgd=7p)
+L1 a 0 1m
+L2 b 0 4m
+K12 L1 L2 .5
+.tran to=3u
+.measure q i(V1) integral
+.end
+)", "mixed_storage");
+    assert(use_compiled_plan(c));
+    DevicePlan plan(c);
+    plan.split_storage();
+    CompiledPlan split(c, {.split_storage=true});
+    System full, raw, direct, clipped;
+    Vec x(c.size());
+    for (int t = 0; t < 13; ++t) {
+        double time = t * .5e-6;
+        for (int i = 0; i < c.size(); ++i) x[i] = .5*std::cos(.7*(i+t));
+        stamp(c, x, time, full);
+        plan.evaluate(x, time, raw);
+        split.evaluate_direct(x, time, time, direct, nullptr, true, nullptr, true);
+        split.evaluate_direct(x, time, time, clipped);
+        Vec reconstructed = direct.q;
+        plan.add_storage(x, reconstructed);
+        for (int i = 0; i < c.size(); ++i) {
+            close("split Q", direct.q[i], raw.q[i], 1e-26, 1e-13);
+            close("clipped Q", clipped.q[i], raw.q[i], 1e-26, 1e-13);
+            close("reconstructed Q", reconstructed[i], full.q[i], 1e-26, 1e-13);
+            for (int j = 0; j < c.size(); ++j) {
+                int slot = direct.csc->pattern->find_slot(i,j);
+                double d = slot < 0 ? 0 : direct.csc->dq_val[slot];
+                double expected = jac_entry(full.dq,i,j);
+                close("split CSC", d, expected, 1e-26, 1e-13);
+                close("split triplets", jac_entry(direct.dq,i,j), expected, 1e-26, 1e-13);
+            }
+        }
+    }
+}
+
 void test_constant_motion() {
     Circuit c = parse_inline(R"(
 V1 rail 0 1
@@ -951,6 +999,7 @@ int main() {
     test_sat_inductor();
     test_thermal_diode();
     test_constant_motion();
+    test_split_storage();
     test_rebind();
     test_ekv_circuits();
     test_comparator();

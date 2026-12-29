@@ -25,7 +25,8 @@ bool use_compiled_plan(const Circuit& c) {
     bool any = false;
     for (const auto& d : c.devices) {
         if ((d.kind == Kind::C || d.kind == Kind::L) && d.source.wave != Wave::DC) return false;
-        if (d.kind == Kind::OSDI) return false;
+        if (d.kind == Kind::OSDI || d.kind == Kind::Switch || d.kind == Kind::T ||
+            (d.kind == Kind::R && d.branch >= 0)) return false;
         if ((d.kind == Kind::NMOS || d.kind == Kind::PMOS) &&
             (d.model.level == 54 || d.model.uses_osdi())) return false;
         any |= bool(d.physics);
@@ -390,7 +391,7 @@ struct KernelGroup {
 };
 
 struct PassiveR { int p, n; double g, resistance; };
-struct PassiveC { int p, n; double c; };
+struct PassiveC { int p, n; double c; bool split; };
 struct PassiveL { int p, n, branch; double l; };
 struct PassiveV { int p, n, branch; double value; const Device* d; };
 struct PassiveI { int p, n; double value; const Device* d; };
@@ -587,9 +588,9 @@ struct CompiledPlan::Impl {
             ++cstats.ir_devices;
         };
 
-        auto fixed_cap = [&](int p, int n, double value) {
+        auto fixed_cap = [&](int p, int n, double value, bool split) {
             if (p == n || value == 0) return;
-            capacitors.push_back({p, n, value});
+            capacitors.push_back({p, n, value, split});
             push_pair(fixed_q_entries, p, n, p, n, value);
         };
         for (size_t idx = 0; idx < c.devices.size(); ++idx) {
@@ -614,7 +615,7 @@ struct CompiledPlan::Impl {
                 }
                 break;
             case Kind::C:
-                fixed_cap(p, n, d.value);
+                fixed_cap(p, n, d.value, opt.split_storage);
                 break;
             case Kind::K: {
                 auto [a,b] = d.windings;
@@ -685,7 +686,7 @@ struct CompiledPlan::Impl {
                         params.at(d.physics->model->temp_k_param) = c.opt.temp_c + 273.15;
                     enqueue_ir(idx, *d.physics->model, std::move(pins), std::move(params));
                 } else if (d.model.level == 1) {
-                    if (opt.compile_builtin_nonlinear) {
+                    if (opt.compile_builtin_nonlinear && !opt.split_storage) {
                         auto data = make_level1_mos_data(d, c.opt.temp_c);
                         enqueue_ir(idx, *data.model, std::move(data.resolved_pins), std::move(data.params));
                     } else {
@@ -710,7 +711,9 @@ struct CompiledPlan::Impl {
                     const auto& a = d.physics->params;
                     if (a.size() == d.physics->model->params.size() && a[0] == a[1] &&
                         a[0] > 0 && a[2] >= 0 && a[3] > a[2]) {
-                        fixed_cap(p, n, a[0]);
+                        // This remains a Physics device in the split plan.
+                        // Only native C is accounted for by add_storage().
+                        fixed_cap(p, n, a[0], false);
                         break;
                     }
                 }
@@ -932,6 +935,7 @@ struct CompiledPlan::Impl {
             opaque_tmp.f.assign(n, 0.0);
             opaque_tmp.q.assign(n, 0.0);
             DeviceOutput out(opaque_tmp, false);
+            out.split_storage = opt.split_storage;
             std::vector<std::pair<size_t, size_t>> f_ranges, q_ranges;
             for (auto& oe : opaques) {
                 size_t f0 = opaque_tmp.df.size(), q0 = opaque_tmp.dq.size();
@@ -1052,12 +1056,12 @@ struct CompiledPlan::Impl {
         }
         if (include_dq) {
             for (const auto& cap : capacitors)
-                flow_vec(sys.q, cap.p, cap.n, cap.c * (get(x, cap.p) - get(x, cap.n)));
+                if (!cap.split) flow_vec(sys.q, cap.p, cap.n, cap.c * (get(x, cap.p) - get(x, cap.n)));
         }
         for (const auto& l : inductors) {
             if (l.p != l.n) flow_current(sys.f, currents, balance, l.p, l.n, x[l.branch]);
             sys.f[l.branch] = get(x, l.p) - get(x, l.n);
-            if (include_dq) sys.q[l.branch] = -l.l * x[l.branch];
+            if (include_dq && !opt.split_storage) sys.q[l.branch] = -l.l * x[l.branch];
         }
         if (include_dq)
             for (auto [i,j,m] : mutual) sys.q[i] += m * x[j];
@@ -1212,6 +1216,7 @@ struct CompiledPlan::Impl {
             opaque_tmp.df.clear();
             opaque_tmp.dq.clear();
             DeviceOutput out(opaque_tmp, false);
+            out.split_storage = opt.split_storage;
             for (const auto& oe : opaques) {
                 size_t f0 = opaque_tmp.df.size(), q0 = opaque_tmp.dq.size();
                 stamp_one_opaque(*oe.d, x, out, currents);

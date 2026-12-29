@@ -86,6 +86,27 @@ def voltage_cap():
     run('-', stdin=ac.replace('vc2=.5', 'vc2=-.5'), error='E_RANGE')
 
 
+def clipped_charge():
+    # A ramp into fixed and voltage-dependent capacitors. The integrated
+    # source current is the negative change in charge, also inside a step.
+    def q(v):
+        return 4e-12 * v + 2e-12 * (v - .125 * v**2 + v**3 / 6)
+
+    for method in ["bdf", "trap"]:
+        deck = f"""Vdrive p 0 pwl(0 0 1u 2 2u 2)
+Cfixed p 0 3p
+Ceq p 0 c0=1p c1=1p t0=0 t1=1u
+Cpoly p 0 c0=2p vc1=-.25 vc2=.5
+.tran method={method} to=2u maxstep=13n rtol=1e-6
+.measure full i(Vdrive) integral
+.measure middle i(Vdrive) integral from=123.456n to=815.321n
+"""
+        row = run('-', stdin=deck)
+        assert row['stats']['method'] == method
+        close(row['results']['full']['value'], -q(2))
+        close(row['results']['middle']['value'], q(2*.123456) - q(2*.815321))
+
+
 def thermal():
     path = CASES / 'thermal.cir'
     hot = inspect('thermal')['Dhot']
@@ -145,5 +166,6 @@ experiment one {
 
 storage()
 voltage_cap()
+clipped_charge()
 thermal()
 channel()

@@ -35,6 +35,9 @@ struct CompiledPlanOptions {
     SimdBackend backend = SimdBackend::Auto;
     bool fold_dc_rails = false;
     bool compile_builtin_nonlinear = false; // Compile Level-1 MOS and Shockley D through Physics IR
+    // Pair with DevicePlan::split_storage. Preserve the entire Jacobian,
+    // but leave fixed C, self L and level-1 overlaps out of absolute Q.
+    bool split_storage = false;
 };
 
 // Circuit-Coupled Physics Compiler + Direct-to-CSC Assembler for one frozen Circuit.

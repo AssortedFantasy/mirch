@@ -321,6 +321,55 @@ prevent a projected transient or its adjoint. In particular, a moving capacitor 
 may require a projection at each stage. Check the reported solve and
 measurement status before using a result.
 
+## Simultaneous switching loads
+
+[Replay the fanout script](../bench/physics/fanout.py) with two binaries,
+one built at `0d0c0a0` and one with the compiled BDF and trapezoidal paths.
+
+```sh
+python3 bench/physics/fanout.py --method bdf out/before out/mirch
+python3 bench/physics/fanout.py --method trap out/before out/mirch
+python3 bench/physics/fanout.py --method sdirk2 out/before out/mirch
+```
+
+An ideal supply and input drive 43 triplets of EKV inverters. Each
+triplet has loads of 20, 21 and 22 fF. The first response crosses 0.9 V
+at 221.47 ps and the last at 225.49 ps. Changing the first load to 22 fF
+in the frozen deck should make the crossings coincide. Adding a 44th
+triplet to the original deck should scale total supply charge by 44/43
+and leave delays unchanged. The script checks these relations and
+compares every result between binaries to 30 ppm.
+
+Here are median wall seconds on a shared Ampere VM, one core per run,
+GCC 13 at `-O3`, with the original floating-point contraction defaults.
+Each process includes generation, parsing, three simulations and JSON
+consumption. The two binaries alternated order.
+
+| Method | Repetitions | Before | Compiled plan with NEON |
+| --- | ---: | ---: | ---: |
+| BDF | 3 | 3.658 | 0.469 |
+| Trapezoidal | 2 | 8.282 | 1.051 |
+| SDIRK2 | 3 | 11.748 | 10.540 |
+
+SDIRK2 already used compiled plans. BDF and trapezoidal integration
+previously set up and evaluated each physics device on every Newton
+iteration. A separate five-run comparison with the new BDF plan took
+0.504 s with scalar tiles and 0.472 s with NEON. Most of the improvement
+comes from reusing the model setup and batching. A replay with contraction
+disabled in the new build changed no reported value by more than
+8 × 10⁻¹¹ relative to the original binary. The largest child used
+13,840 KiB peak RSS in this replay. This is a consistency check for highly
+repeated devices. It does not validate EKV against silicon or predict
+speed on unrelated device families.
+
+BDF and trapezoidal integration keep the full charge Jacobian. They
+apply fixed capacitors, self-inductance and Level 1 overlap capacitance
+to state **differences** so small increments survive large DC offsets.
+Mutual flux and nonlinear storage remain in the absolute charge vector.
+The [mixed storage test](../tests/compiler/check.cpp) checks both
+representations, and the [clipped integral](../tests/compiler/check.py)
+checks source charge between two points inside steps.
+
 ## Cost of an unnecessary ramp
 
 ```sh

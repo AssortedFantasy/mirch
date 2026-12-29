@@ -5,6 +5,7 @@ Run from the repository root with one or more Mirch executables.
 import argparse
 import json
 import math
+import resource
 from pathlib import Path
 import statistics
 import subprocess
@@ -48,7 +49,7 @@ def run(exe, method, n):
             values.append(tuple(row["results"][key]["value"] for key in ("first", "last", "charge")))
         wall = time.perf_counter() - start
     first, last, q = values[0]
-    if not (0 < first < last < 1e-9 and q > 0):
+    if not (0 < first < last < 1e-9 and q > 0 and values[1][2] > 0):
         raise ValueError(values)
     check(values[1][:2], [last, last])
     check(values[2], [first, last, q * (n + 3) / n])
@@ -71,6 +72,7 @@ def main():
     if min(args.triplets, args.repeat) < 1:
         parser.error("positive triplet and repeat counts required")
     reference = None
+    max_rel_error = 0.0
     timings = {exe: [] for exe in args.executables}
     for i in range(args.repeat):
         for exe in args.executables[::(-1 if i % 2 else 1)]:
@@ -80,11 +82,15 @@ def main():
                 print(f"first/last [s], charge [C] for each request: {values}", flush=True)
             for actual, expected in zip(values, reference, strict=True):
                 check(actual, expected)
+                max_rel_error = max(max_rel_error, *(abs(a / b - 1)
+                                                     for a, b in zip(actual, expected, strict=True)))
             timings[exe].append((wall, device))
     for exe, times in timings.items():
         wall, device = zip(*times)
         print(f"{exe} {args.method} total wall {statistics.median(wall):.4f} s "
               f"[{min(wall):.4f}, {max(wall):.4f}], devices {statistics.median(device):.4f} s")
+    print(f"maximum relative difference from first run {max_rel_error:.3g}, "
+          f"largest child ru_maxrss {resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss}")
 
 
 if __name__ == "__main__":
