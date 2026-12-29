@@ -113,6 +113,41 @@ drive the mux select, NAND A, full-adder carry input and asynchronous-reset
 flip-flop. They use ideal sources at 700 mV and 25 °C. A change of process
 corner leaves the extracted parasitic values unchanged.
 
+## Check logic and global supplies across corners
+
+Use the all-corners project `$across` from above. Run with just RVT for
+a shorter check, or prepare the other three threshold options once.
+
+```sh
+for flavor in lvt slvt sram
+do
+    python3 examples/asap7/cells.py "$work/cells" "$across" --fetch --flavor "$flavor"
+done
+python3 bench/asap7/truth.py "$solver" "$across" --osdi "$across/process.osdi" \
+    --jobs 4 > "$work/logic.jsonl"
+python3 tests/hierarchy/asap7.py "$solver" "$across" --osdi "$across/process.osdi" \
+    --jobs 4 > "$work/supplies.jsonl"
+```
+
+The [logic check](../../bench/asap7/truth.py) derives Boolean predictions
+from the gate functions, drives 0 or 700 mV, and requires the DC output
+within 70 mV of its predicted rail. It exercises 169 combinational cells
+per threshold option, both views and three process corners. Each gate
+reuses its deck across input edits. Gates with up to five inputs see
+every combination. Larger gates see both uniform inputs and each single
+change from those states. Expect 48,960 vectors with four libraries.
+Add `--exhaustive` for all 190,272. To replay one five-input stack, add
+`--cell AND5x1_ASAP7_75t_SRAM --corner tt --view schematic` and check the
+alternating 01010 input. Logic levels alone cannot establish timing margins.
+
+The [transient check](../../tests/hierarchy/asap7.py) compares the shipped
+fixtures with nested instances using [global VDD](../../docs/hierarchy.md#global-supply-nets)
+and the full library. It requires identical edge times, peaks and signed
+supply charge. One case should have no crossings. The SS extracted flop
+in the SRAM threshold library keeps QN above 350 mV over the entire
+300 ps. A separate ngspice 47 replay with a 0.1 ps step cap found a
+minimum near 572 mV. Keep the stock stimuli for these checks.
+
 ## Compare against the original pin lists
 
 Use ngspice 47 with OSDI and Xyce 7.10.0 with ADMS CMG 107. For the
