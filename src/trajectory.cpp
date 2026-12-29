@@ -13,11 +13,9 @@
 #include "error.hpp"
 #include "storage.hpp"
 #include "transient_feedback.hpp"
+#include "trace.hpp"
 #include <algorithm>
-#include <cerrno>
 #include <cmath>
-#include <cstdio>
-#include <cstring>
 
 namespace mirch {
 namespace {
@@ -258,61 +256,16 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
 // Keep waveform recording downstream of accepted steps. A change to the
 // saved window or channel list must never alter the integration grid.
 class Trace {
-    const Circuit& circuit;
     const Meter& meter;
     const Request& request;
-    struct Close { void operator()(std::FILE* f) const { std::fclose(f); } };
-    std::unique_ptr<std::FILE, Close> file;
+    TraceFile file;
     double marker = infinity;
     Vec right;
-
-    void heading(const string& label) {
-        std::fputc(',',file.get());
-        if (label.find_first_of(",\"\r\n") == string::npos) {
-            std::fputs(label.c_str(),file.get());
-            return;
-        }
-        std::fputc('"',file.get());
-        for (char ch : label) {
-            if (ch == '"') std::fputc('"',file.get());
-            std::fputc(ch,file.get());
-        }
-        std::fputc('"',file.get());
-    }
-
-    void row(double t, const Vec& x) {
-        if (t < request.trace_from || t > request.trace_to) return;
-        std::fprintf(file.get(),"%.17g",t);
-        if (request.trace_probes.empty()) {
-            for (int i=0; i<int(x.size()); ++i) std::fprintf(file.get(),",%.17g",x[i]+circuit.offset(i));
-        } else {
-            for (int i : request.trace_probes)
-                std::fprintf(file.get(),",%.17g",x[i]);
-        }
-        std::fputc('\n',file.get());
-        if (std::ferror(file.get())) throw Error("E_IO", "Writing " + request.trace + " failed");
-    }
 public:
-    Trace(const Circuit& c, const Request& flags, const Meter& m) : circuit(c), meter(m), request(flags) {
-        if (request.trace.empty()) return;
-        // Do not truncate the input, even through a symlink or hard link.
-        file.reset(std::fopen(request.trace.c_str(),"wx"));
-        if (!file) throw Error("E_IO", request.trace + " " + std::strerror(errno));
-        std::fputs("time",file.get());
-        if (request.trace_probes.empty()) {
-            for (int k=0; k<c.size(); ++k)
-                heading(k < c.nodes ? "v(" + c.names[k] + ")" : c.names[k]);
-        } else {
-            for (int i : request.trace_probes) {
-                const auto& q = c.queries.at(i);
-                heading(q.name + "[" + q.signal_unit() + "]");
-            }
-        }
-        std::fputc('\n',file.get());
-    }
+    Trace(const Circuit& c, const Request& flags, const Meter& m) : meter(m), request(flags), file(c,flags) {}
     void jump(double t, const Vec& x) {
         if (!file) return;
-        // The meter sees the physical corner. Mark the right limit in CSV
+        // The meter sees the physical corner. Mark the right limit
         // only if there is room before the next accepted sample.
         marker = std::nextafter(t,infinity);
         if (marker >= request.trace_from && marker <= request.trace_to)
@@ -320,14 +273,11 @@ public:
     }
     void sample(double t, const Vec& x) {
         if (!file) return;
-        if (marker < t) row(marker,right);
+        if (marker < t) file.row(marker,right);
         marker = infinity;
-        row(t,request.trace_probes.empty() ? x : meter.signals());
+        file.row(t,request.trace_probes.empty() ? x : meter.signals());
     }
-    void finish() {
-        if (file && std::fclose(file.release()))
-            throw Error("E_IO", "Closing " + request.trace + " failed");
-    }
+    void finish() { file.finish(); }
 };
 } // namespace
 
@@ -376,7 +326,8 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
     else if (switches) switched_transient(*switches,sample,stats,jump,unresolved,flags.profile,
                                           mos.empty() ? nullptr : &mos);
     else transient(c,sample,stats,jump,unresolved,flags.profile,mos.empty() ? nullptr : &mos);
+    auto results = meter.finish();
     trace.finish();
-    return meter.finish();
+    return results;
 }
 } // namespace mirch

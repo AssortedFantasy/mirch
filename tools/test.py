@@ -244,7 +244,7 @@ COMPONENTS = {
     "stb stb_cli": "stb ac_band ac ports python",
     "sram": "bench/sram",
     "coil storage": "compiler transient magnetics current corner",
-    "trajectory": "trace smoke/trace record profile current bdf bdf_quality",
+    "trace trajectory": "trace smoke/trace record profile current bdf bdf_quality",
     "passive_input": "tempco thermistor parser",
     "temperature thermal_input": "thermal thermistor diode cli/gradients/ac bench/thermal-zero",
     "tolerance tolerance_bound tolerance_cli tolerance_net tolerance_sign": "tolerance",

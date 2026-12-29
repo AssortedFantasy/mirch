@@ -809,7 +809,7 @@ by default. For [reviewed inputs](../tools/import_spice/README.md#use-a-reviewed
 The native reader rejects `.print`, `.plot`, `.probe` and `.save`. The importer
 can translate simple `.print op` and `.print dc` requests and some AC probes.
 For a transient, choose the readings with `.measure` or `--ask` and request
-`--trace FILE` for a CSV of the simulated samples. Plot in the caller.
+`--trace FILE` for [CSV, SPICE raw or NumPy samples](../tests/trace/README.md).
 
 Numbers are finite decimal SI quantities with an optional exponent and
 one scale prefix. Write `1Meg` or `1e6` for a megohm and `1m` for a
@@ -970,9 +970,11 @@ snapshot. [Session semantics](stream.md) cover escaping and invalidation.
   circuit. Use `examples/million.cir` to compare the two representations.
 - `bias DECK [DEVICE]` solves the [DC operating point](bias.md) and shows
   node voltages, signed pin currents, charges and transistor slopes.
-- `--trace FILE` creates a new CSV file, with seconds followed by V and A
-  columns. It selects the ordinary transient integrator. Check the exit
-  status before consuming a trace, which may be partial on failure.
+- `--trace FILE` creates a new [transient waveform](../tests/trace/README.md).
+  Choose `.raw` for ngspice binary, `.npy` for a memory-mappable NumPy
+  array or any other suffix for CSV. The first column is time in seconds.
+  Tracing selects the ordinary transient integrator. Check the solve
+  status before consuming the file. CSV can be partial on failure.
   Repeat `--trace-probe NAME` to save just the **signals** behind named
   primitive measurements, in that order. For instance, trace the raw output
   voltage and source current through a portion of a rise with

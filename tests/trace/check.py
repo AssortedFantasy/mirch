@@ -1,7 +1,10 @@
 """Filtered traces must be exact projections of the ordinary accepted grid."""
+import ast
 import csv
 import json
+import math
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -60,3 +63,85 @@ with tempfile.TemporaryDirectory() as tmp:
     assert labels == ["time", "peak[A]", "feed[A]"]
     assert max(float(row[1]) for row in samples) == report["results"]["peak"]["value"]
     assert max(float(row[2]) for row in samples) > 0.003
+
+
+def read_npy(path, labels, n):
+    data = path.read_bytes()
+    assert data[:8] == b"\x93NUMPY\x01\0"
+    offset = 10 + int.from_bytes(data[8:10], "little")
+    assert offset % 64 == 0 and data[offset-1] == 10
+    header = ast.literal_eval(data[10:offset].decode("ascii"))
+    dtype = "<f8" if sys.byteorder == "little" else ">f8"
+    assert header == {"descr": [(name, dtype) for name in labels],
+                      "shape": (n,), "fortran_order": False}, header
+    return data[offset:]
+
+
+def read_raw(path, vectors, n):
+    header, binary = path.read_bytes().split(b"Binary:\n", 1)
+    fields, var = header.decode().split("Variables:\n")
+    info = dict(s.split(": ", 1) for s in fields.splitlines())
+    assert info["Plotname"] == "Transient Analysis" and info["Flags"] == "real"
+    assert int(info["No. Variables"]) == len(vectors) and int(info["No. Points"]) == n
+    assert var.splitlines() == [f"\t{i}\t{name}\t{unit}" for i, (name, unit) in enumerate(vectors)]
+    return binary
+
+
+def compare(directory, deck, vectors, *flags, stdin=None):
+    # Python's decimal conversion of CSV must reproduce every stored bit,
+    # including the extra right-limit sample immediately after a corner.
+    path = directory / "reference.csv"
+    baseline = record(*deck, *flags, "--trace", path, stdin=stdin)
+    labels, *samples = rows(path)
+    binary = b"".join(struct.pack(f"={len(labels)}d", *map(float, r)) for r in samples)
+    for suffix in ("npy", "raw"):
+        dest = path.with_suffix("." + suffix)
+        run = record(*deck, *flags, "--record", "--trace", dest, stdin=stdin)
+        assert run["record"]["request"]["trace_format"] == suffix
+        assert run["results"] == baseline["results"]
+        assert run["stats"]["steps"] == baseline["stats"]["steps"]
+        if suffix == "npy":
+            assert read_npy(dest, labels, len(samples)) == binary
+        else:
+            assert read_raw(dest, [("time", "time"), *vectors], len(samples)) == binary
+    return samples
+
+
+corner = """Vin src 0 pwl(0 0 1n 0 2n 1 3n 1)
+Vsense src out 0
+Cx out 0 1p
+.tran to=3n method=bdf
+.measure left i(Vsense) at=1n
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    vectors = [("v(src)", "voltage"), ("v(out)", "voltage"),
+               ("i(Vin)", "current"), ("i(Vsense)", "current")]
+    result = compare(root, ["-"], vectors, stdin=corner)
+    assert any(float(r[0]) == math.nextafter(1e-9, math.inf) for r in result)
+    for i, opts in enumerate([("1us", "2us"), ("1as", "2as")]):
+        sub = root / f"selection {i}"
+        sub.mkdir()
+        result = compare(sub, deck, [("i(charge_in)", "current"), ("v(high)", "voltage")],
+                         "--trace-window", *opts, "--trace-probe", "charge_in", "--trace-probe", "high")
+        assert bool(result) == (i == 0)
+    sub = root / "power"
+    sub.mkdir()
+    compare(sub, ["tests/power/driver.cir"], [("p(work)", "power")], "--trace-probe", "work")
+    for suffix in [".RAW", ".npy"]:
+        broken = root / ("failed" + suffix)
+        result = json.loads(record("-", "--trace", broken, code=1,
+                                   stdin=corner.replace("method=bdf", "method=bdf maxstep=1p maxsteps=2")))
+        assert result["error"]["code"] == "E_STEPS" and not broken.exists()
+        # An absent crossing with a completed solve leaves a useful trace.
+        result = json.loads(record("-", "--trace", broken, code=1,
+                                   stdin=corner + ".measure never v(out) rise=1 level=4\n"))
+        assert result["status"] == "incomplete" and broken.is_file()
+        data = broken.read_bytes()
+        assert data.startswith(b"Title:" if suffix == ".RAW" else b"\x93NUMPY")
+        alias = root / ("alias" + suffix)
+        alias.symlink_to(broken)
+        for dest in (broken, alias):
+            result = json.loads(record(*deck, "--trace", dest, code=1))
+            assert result["error"]["code"] == "E_IO" and dest.read_bytes() == data
+        assert not list(root.glob(".mirch-trace-*"))

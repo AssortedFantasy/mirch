@@ -135,8 +135,9 @@ inline constexpr auto run = R"(mirch run DECK [NAME=VALUE ...] [--experiment NAM
 
 Use - for stdin and --mi for checked input without a .mi suffix.
 --record includes build, sources and observations. --record-inputs gives
-just the source fingerprints. --trace FILE creates a new CSV and can
-change the solution method. Compare with --generic on both runs.
+just the source fingerprints. --trace FILE writes SPICE binary (.raw),
+NumPy (.npy) or CSV (other names) to a new file. Tracing can change the
+solution method. Compare with --generic on both runs.
 Use --trace-window START END and repeat --trace-probe NAME to save only
 the raw signals behind named measurements, on accepted samples in that interval.
 On a single-frequency AC deck, --ac dec|oct|lin N START STOP requests

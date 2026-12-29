@@ -3,6 +3,7 @@
 #include "stamp.hpp"
 #include "cli.hpp"
 #include "version.hpp"
+#include "trace.hpp"
 #include <iomanip>
 #include <sstream>
 #ifdef MIRCH_OSDI
@@ -42,6 +43,11 @@ string RunRecord::encode(const InputSpec& spec, const BoundCase& bound, const Re
         << ",\"experiment\":" << json(spec.experiment)
         << ",\"strategy\":" << json(strategies[int(request.strategy)])
         << ",\"reuse\":" << request.reuse << ",\"trace\":" << json(request.trace);
+    if (!request.trace.empty()) {
+        const auto format = trace_format(request.trace);
+        out << ",\"trace_format\":" << json(format == TraceFormat::Raw ? "raw" :
+                                           format == TraceFormat::Npy ? "npy" : "csv");
+    }
     auto array = [&](const char* name, const vector<string>& a) {
         out << ",\"" << name << "\":[";
         for (size_t i=0; i<a.size(); ++i) out << (i ? "," : "") << json(a[i]);
