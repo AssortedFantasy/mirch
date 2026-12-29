@@ -42,7 +42,7 @@ new trial still has to satisfy every acceptance test.
 In [the ramp test](check.py) a 1 mA/ns drive into 1 pF gives
 `v = (t/ns)² / 2`. Its maximum chord error is `(h/ns)² / 8`. Covering
 1 ns to 1 µV requires at least 354 steps. The predictor used 373 steps,
-down from 416 on `eb36492`. On all 16 transient decks below it reduced
+down from 416 with the fixed safety factor. On the 16 decks below it reduced
 accepted steps by a median 8.1%. Total rejections rose from 2,401 to
 2,500. This trades some interpolation margin for less work. In
 `differential/reference.cir` the error in the 120 ns sample increased
@@ -469,11 +469,12 @@ give 3.88612 mV at 50 ps and agree within 0.12 nV.
   zeros. Decide together for each connected component. An unrelated
   capacitor can still traverse its entire voltage range on a short step.
 - Apply the charge Jacobian at both ends to the stage displacement and
-  take the average. Require every contributing change to be within
-  `∛ε max(1, |x|)` in SI units. This screen reflects the cubic error
-  of trapezoidal integration on smooth charge. For SDIRK2 the two
-  directional derivatives must
-  agree within the smaller of 1 ppm and `√(0.001 rtol)` times the
+  take the average. Screen each contributing change at
+  `∛ε max(1, |x|)` in SI units, with an exception for
+  [common-mode translation](#a-floating-die-between-coupled-windings).
+  This reflects the cubic error of trapezoidal integration on smooth
+  charge. For SDIRK2 the two directional derivatives must agree
+  within the smaller of 1 ppm and `√(0.001 rtol)` times the
   sum of absolute terms.
 - Compare the average with the sampled charge difference within 64 ε
   times the charge operand scale. Include individual BSIM4 and CMG 107
@@ -645,11 +646,17 @@ ramp and checks that the three external currents sum to zero.
   apply the guarded curvature comparison below to its voltage.
 
 On `0d0c0a0` explicit SDIRK at `tran.rtol=2e-6 tran.atol=2e-9` failed
-at 0.645 ns, before any data transition. The complete 30 ns case took
-919,536 steps with the corrections. Disabling just the winding curvature
-comparison took 1,283,723 steps after raising the step cap. The minimum
-rail differences agreed within 0.3 nV. Both runs use the same physical
-models and integrator.
+at 0.645 ns, before any data transition. For the full 30 ns damped
+sequence, the winding curvature comparison reduced 1,283,723 steps
+to 919,536. The two rail minima agreed within 0.3 nV. The
+[trial predictor](#predicting-the-next-trial) reduced that to 827,675
+steps. The low-ESR sequence used 899,884 steps. Replay both with
+
+```bash
+for deck in bench/unfamiliar/04*/*_prbs.cir; do
+    out/mirch --generic --profile "$deck" tran.method=sdirk2 tran.rtol=2e-6 tran.atol=2e-9
+done
+```
 
 ## Quadratic motion in a feedback path
 
