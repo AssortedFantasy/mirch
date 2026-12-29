@@ -1,0 +1,29 @@
+* bsim4_am #1260 kind=ring
+.model nch nmos (level=54 version=4.8.3 vth0=0.461 u0=0.0350 rgatemod=1 rbodymod=1 rdsmod=1 rsh=10 rshg=8)
+.model pch pmos (level=54 version=4.8.3 vth0=-0.374 u0=0.0177 rgatemod=1 rbodymod=1 rdsmod=1 rsh=10 rshg=8)
+Vdd vdd 0 1.8
+Ikick n0 0 pulse(0 50u 0.5n 0.1n 0.1n 0.5n 100n)
+Mn0 n1 n0 0 0 nch w=1u l=0.18u
+Mp0 n1 n0 vdd vdd pch w=2u l=0.18u
+C0 n1 0 15f
+Mn1 n2 n1 0 0 nch w=1u l=0.18u
+Mp1 n2 n1 vdd vdd pch w=2u l=0.18u
+C1 n2 0 15f
+Mn2 n3 n2 0 0 nch w=1u l=0.18u
+Mp2 n3 n2 vdd vdd pch w=2u l=0.18u
+C2 n3 0 15f
+Mn3 n4 n3 0 0 nch w=1u l=0.18u
+Mp3 n4 n3 vdd vdd pch w=2u l=0.18u
+C3 n4 0 15f
+Mn4 n5 n4 0 0 nch w=1u l=0.18u
+Mp4 n5 n4 vdd vdd pch w=2u l=0.18u
+C4 n5 0 15f
+Mn5 n6 n5 0 0 nch w=1u l=0.18u
+Mp5 n6 n5 vdd vdd pch w=2u l=0.18u
+C5 n6 0 15f
+Mn6 n0 n6 0 0 nch w=1u l=0.18u
+Mp6 n0 n6 vdd vdd pch w=2u l=0.18u
+C6 n0 0 15f
+.tran to=30n maxstep=0.2n
+.measure vf v(n0) at=29n
+.end

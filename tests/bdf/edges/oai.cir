@@ -1,0 +1,17 @@
+* bsim4_stack #970 topo=oai stack=3
+.model nch nmos (level=54 version=4.8.3 vth0=0.475 u0=0.0341 rgatemod=3 rbodymod=1 rdsmod=1 rsh=50 rshg=2)
+.model pch pmos (level=54 version=4.8.3 vth0=-0.334 u0=0.0161 rgatemod=3 rbodymod=1 rdsmod=1 rsh=50 rshg=2)
+Vdd vdd 0 3.3
+Vin0 in0 0 pulse(3.3 0 2n 0.05n 0.05n 10n 25n)
+Vin1 in1 0 pulse(0 3.3 5n 0.3n 0.3n 4n 10n)
+Vin2 in2 0 pulse(0 3.3 1n 0.05n 0.05n 4n 10n)
+Mp0_0 out in0 vdd vdd pch w=8u l=0.5u
+Mp1_1 pb1_1 in1 vdd vdd pch w=8u l=0.5u
+Mp1_2 out in2 pb1_1 vdd pch w=0.5u l=0.5u
+Mn0_0 nmid in0 0 0 nch w=0.5u l=0.5u
+Mn1_1 out in1 nmid 0 nch w=2u l=0.5u
+Mn1_2 out in2 nmid 0 nch w=1u l=0.5u
+Cl out 0 5f
+.tran to=20n maxstep=0.2n
+.measure vf v(out) at=19n
+.end

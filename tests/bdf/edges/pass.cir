@@ -1,0 +1,27 @@
+* asap7_pass_domino #218 kind=tg_chain corner=ff
+.lib "../../../out/process/asap7-corners/process.lib" FF
+Vdd vdd 0 0.8
+Vin n0 0 pulse(0 0.8 20p 5p 5p 150p 320p)
+Vsel sel 0 pulse(0 0.8 40p 4p 4p 140p 300p)
+Mni selb sel 0 0 nmos_sram nfin=4
+Mpi selb sel vdd vdd pmos_slvt nfin=4
+Mtn0 n1 sel n0 0 nmos_sram nfin=2
+Mtp0 n1 selb n0 vdd pmos_slvt nfin=4
+Cn0 n1 0 1f
+Mtn1 n2 sel n1 0 nmos_sram nfin=4
+Mtp1 n2 selb n1 vdd pmos_slvt nfin=4
+Cn1 n2 0 0.2f
+Mtn2 n3 sel n2 0 nmos_sram nfin=8
+Mtp2 n3 selb n2 vdd pmos_slvt nfin=4
+Cn2 n3 0 1f
+Mtn3 n4 sel n3 0 nmos_sram nfin=4
+Mtp3 n4 selb n3 vdd pmos_slvt nfin=8
+Cn3 n4 0 1f
+Mtn4 n5 sel n4 0 nmos_sram nfin=8
+Mtp4 n5 selb n4 vdd pmos_slvt nfin=4
+Cn4 n5 0 1f
+Mn_o out n5 0 0 nmos_sram nfin=4
+Mp_o out n5 vdd vdd pmos_slvt nfin=4
+.tran to=350p maxstep=4p
+.measure vf v(out) at=340p
+.end

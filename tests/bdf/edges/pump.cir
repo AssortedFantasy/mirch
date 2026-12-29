@@ -1,0 +1,15 @@
+* asap7_analog #523 kind=charge_pump corner=ff
+.lib "../../../out/process/asap7-corners/process.lib" FF
+Vdd vdd 0 0.8
+Vclk1 c1 0 pulse(0 0.8 20p 5p 5p 50p 120p)
+Vclk2 c2 0 pulse(0.8 0 20p 5p 5p 50p 120p)
+M1 n1 vdd vdd 0 nmos_lvt nfin=8
+Cfly1 n1 c1 100f
+M2 n2 n1 n1 0 nmos_lvt nfin=8
+Cfly2 n2 c2 100f
+M3 out n2 n2 0 nmos_lvt nfin=8
+Cout out 0 200f
+Rload out 0 100k
+.tran to=600p maxstep=5p
+.measure vf v(out) at=580p
+.end

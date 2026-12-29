@@ -1,0 +1,19 @@
+* asap7_stack #3 topo=nor stack=4 corner=ff
+.lib "../../../out/process/asap7-corners/process.lib" FF
+Vdd vdd 0 0.7
+Vin0 in0 0 pulse(0 0.7 63p 5p 5p 200p 500p)
+Vin1 in1 0 pulse(0 0.7 18p 12p 12p 80p 200p)
+Vin2 in2 0 0.7
+Vin3 in3 0 pulse(0 0.7 32p 2p 2p 80p 200p)
+Mp0 sp0 in0 vdd vdd pmos_rvt nfin=1
+Mn0 out in0 0 0 nmos_lvt nfin=8
+Mp1 sp1 in1 sp0 vdd pmos_rvt nfin=6
+Mn1 out in1 0 0 nmos_rvt nfin=8
+Mp2 sp2 in2 sp1 vdd pmos_rvt nfin=3
+Mn2 out in2 0 0 nmos_slvt nfin=4
+Mp3 out in3 sp2 vdd pmos_slvt nfin=2
+Mn3 out in3 0 0 nmos_rvt nfin=8
+Cl out 0 1f
+.tran to=350p maxstep=4p
+.measure vf v(out) at=340p
+.end

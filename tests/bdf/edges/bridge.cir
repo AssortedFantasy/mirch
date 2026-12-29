@@ -1,0 +1,13 @@
+* bridge_rect #1535 rs=0.1 cjo=0 tt=5n
+.model d1 d is=1e-12 n=1.0 rs=0.1 cjo=0 tt=5n
+Vac a b sin(0 24 1k)
+Rgnd b 0 1Meg
+D1 a out d1
+D2 b out d1
+D3 0 a d1
+D4 0 b d1
+Cfilt out 0 1u
+Rload out 0 200
+.tran to=3m maxstep=20u
+.measure vo v(out) at=2.9m
+.end

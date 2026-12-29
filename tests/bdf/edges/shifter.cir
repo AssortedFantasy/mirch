@@ -1,0 +1,16 @@
+* asap7_seq #489 kind=level_shifter corner=ff
+.lib "../../../out/process/asap7-corners/process.lib" FF
+Vdd vdd 0 0.65
+Vddl vddl 0 0.5
+Vddh vddh 0 0.95
+Vin in 0 pulse(0 0.5 30p 8p 8p 140p 320p)
+Mni inb in 0 0 nmos_rvt nfin=4
+Mpi inb in vddl vddl pmos_sram nfin=4
+Mn1 outb in 0 0 nmos_rvt nfin=8
+Mn2 out inb 0 0 nmos_rvt nfin=4
+Mp1 outb out vddh vddh pmos_sram nfin=1
+Mp2 out outb vddh vddh pmos_sram nfin=2
+Cl out 0 2f
+.tran to=350p maxstep=4p
+.measure vf v(out) at=320p
+.end

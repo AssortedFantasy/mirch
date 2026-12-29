@@ -1,0 +1,15 @@
+* bsim4_sc_tg #1090 kind=sc_sh
+.model nch nmos (level=54 version=4.8.3 vth0=0.541 u0=0.0329 rgatemod=3 rbodymod=1 rdsmod=0 rsh=50 rshg=15)
+.model pch pmos (level=54 version=4.8.3 vth0=-0.508 u0=0.0283 rgatemod=3 rbodymod=1 rdsmod=0 rsh=50 rshg=15)
+Vdd vdd 0 2.5
+Vin in 0 sin(1.25 0.75 10Meg)
+Vphi phi 0 pulse(0 2.5 2n 0.1n 0.1n 10n 25n)
+Mni phib phi 0 0 nch w=2u l=0.18u
+Mpi phib phi vdd vdd pch w=4u l=0.18u
+Msw_n out phi in 0 nch w=4u l=0.18u
+Msw_p out phib in vdd pch w=8u l=0.18u
+Mdum_n out phib out 0 nch w=2u l=0.18u
+Chold out 0 200f
+.tran to=60n maxstep=0.5n
+.measure vf v(out) at=58n
+.end
