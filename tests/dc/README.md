@@ -89,6 +89,14 @@ drive that ramp in a transient.
 
 ## Two-source characteristic curves
 
+In a DC sweep, `ddt` contributes zero and `idt` retains its initial
+value at every point. At `f659a73` a compiled plan could retain a pointer
+to a temporary bias circuit after the first point. A 1 kΩ load with a
+parallel `25p*ddt(v(out))` current source could crash or give 0 V on
+every row of a 0 to 1 mA sweep. The sweep now owns the stationary
+equations until the last point. [The check](sweep.py) expects 0, 0.5
+and 1 V and tests a two-source grid through a transmission line.
+
 ```sh
 out/mirch run tests/dc/family.cir
 python3 tests/dc/sweep.py out/mirch

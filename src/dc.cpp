@@ -1877,9 +1877,11 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
           const EventCharge* arrival = nullptr) {
     // At events, reimpose the arriving charges and solve the new
     // algebraic state. The initial conditions only apply at startup.
-    if (!arrival) {
+    // A sweep owns its bias circuit for the entire workspace lifetime.
+    // Its compiled plan borrows device pointers across drive updates.
+    if (!arrival && !workspace) {
         if (auto bias = behavior_bias(c))
-            return solve(*bias,stats,given,tangent,refined,rates,measured,workspace,startup);
+            return solve(*bias,stats,given,tangent,refined,rates,measured,nullptr,startup);
     }
     Problem p(c, given, rates, arrival);
     p.workspace = workspace;
@@ -2123,6 +2125,9 @@ DCSeries dc_sweep(const Circuit& circuit, Stats& stats) {
     // solve or a later stream request cannot observe the last drive.
     Circuit c = dc_network(circuit);
     c.opt.analysis = Analysis::Op;
+    // Build stationary idt/ddt equations once, before taking any device
+    // references. The same circuit must receive every swept source edit.
+    if (auto bias = behavior_bias(c)) c = std::move(*bias);
     const auto& grid = c.sweep;
     auto& drive = c.devices.at(grid.inner.device);
     auto* outer = grid.outer.count ? &c.devices.at(grid.outer.device) : nullptr;

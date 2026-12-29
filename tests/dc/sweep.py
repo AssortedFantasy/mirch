@@ -10,6 +10,42 @@ LATCH = Path(__file__).with_name("latch.cir")
 FAMILY = Path(__file__).with_name("family.cir")
 
 
+def check_dynamic_sources(ask):
+    # At DC a differentiator is open and the integrator fixes mem at
+    # 0.25 V. Every source edit must reach the stationary equations.
+    for arg in ((), ("--generic",)):
+        for load in ("", "C1 out 0 1n"):
+            deck = f"""Iexc 0 out 1m
+Rload out 0 1k
+Bd out 0 I={{25p*ddt(v(out))}}
+{load}
+.dc Iexc 0 1m .5m
+.measure vo v(out)
+"""
+            points = ask(deck, *arg)["sweep"]["points"]
+            assert [p["results"]["vo"]["value"] for p in points] == [0., .5, 1.], points
+        # Mix the two state types, both drive directions and a lossless
+        # line whose DC equivalent shares the swept network.
+        deck = """Iexc 0 out 1m
+Vref ref 0 0
+Rbias out ref 1k
+Bi mem 0 V={idt(1e7*v(out,mem),.25)}
+Ri out mem 4k
+Bd out 0 I={25p*ddt(v(out))}
+T1 out 0 rx 0 z0=300 td=10n
+Rt rx 0 1k
+.dc Iexc 1m -1m -.5m Vref 0 1 .5
+.measure vo v(rx)
+.measure vi v(mem)
+"""
+        pts = ask(deck, *arg)["sweep"]["points"]
+        assert len(pts) == 15
+        for point in pts:
+            expected = (point["value"] + point["outer_value"]/1000 + .25/4000)/.00225
+            assert abs(point["results"]["vo"]["value"]-expected) < 1e-12, point
+            assert point["results"]["vi"]["value"] == .25, point
+
+
 def check_folds(ask):
     # x^3-x has turning points at ±1/sqrt(3), so either endpoint
     # beyond ±2/(3 sqrt(3)) has a unique root. At zero the history
@@ -265,6 +301,7 @@ def run(binary, reference=None):
 
     check_family(binary, ask, reference)
     check_folds(ask)
+    check_dynamic_sources(ask)
     check_stream_grid(binary)
 
     divider = """Vin p 0 5
