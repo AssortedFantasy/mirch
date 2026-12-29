@@ -1442,6 +1442,8 @@ bool behavior_seed(const Problem& p, Vec& x, Stats& stats) {
     return false;
 }
 
+constexpr double initial_shunt = 1e-3;
+
 void continuation(const Problem& p, Vec& x, Stats& stats, History& last_unshunted) {
     if (last_unshunted && last_unshunted->code == "E_DEVICE" && behavior_seed(p,x,stats)) return;
     if (p.contact_seed(x)) {
@@ -1453,7 +1455,7 @@ void continuation(const Problem& p, Vec& x, Stats& stats, History& last_unshunte
         }
     }
     x = p.seed;
-    double from = 1e-3;
+    double from = initial_shunt;
     attempt(p,x,stats,last_unshunted,"shunt",from);
     // Retain the usual targets, including the unshunted solve. A large
     // drop can switch many devices in a chain at once. Split a failed
@@ -1943,7 +1945,15 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
         } catch (const Error& e) {
             if (!retryable(e)) throw;
             if (startup && e.code == "E_SINGULAR" && loaded_stack(p,x,stats)) return x;
-            if (!source_seed(p,x,stats) && (e.code == "E_SINGULAR" || !supply_seed(p,x,stats))) throw;
+            if (!source_seed(p,x,stats) && (e.code == "E_SINGULAR" || !supply_seed(p,x,stats))) {
+                // After a failed shunt reduction, x still holds the last
+                // converged static bias. Let it move at full supply. Wait
+                // until both ramps fail to preserve their choice of root.
+                bool stalled = e.code == "E_CONVERGENCE" && e.dc &&
+                               e.dc->shunt < initial_shunt;
+                if (!stalled || p.given || p.mos.empty() ||
+                    !relax_bias(p,x,x,stats,last_unshunted)) throw;
+            }
         }
     }
     // Recheck each original KVL at the rounded solution. A large

@@ -183,6 +183,47 @@ MnFoot foot clk 0 0 nmos_rvt l=21n nfin=4
     assert abs(z["dyn"]-.7) < .001 and max(abs(z["out"]), abs(z["foot"])) < .001, z
 
 
+def check_shifter(solve):
+    def cell(lo, hi, fins):
+        return f"""Vlo lo 0 {lo}
+Vhi hi 0 {hi}
+Vin in 0 0
+MnInv inv in 0 0 nmos_rvt nfin=4
+MpInv inv in lo lo pmos_sram nfin=4
+Mn1 qb in 0 0 nmos_rvt nfin=8
+Mn2 q inv 0 0 nmos_rvt nfin={fins}
+Mp1 qb q hi hi pmos_sram nfin=1
+Mp2 q qb hi hi pmos_sram nfin=2
+.measure inv v(inv)
+.measure q v(q)
+.measure qb v(qb)
+.measure supply i(Vhi)
+"""
+
+    # Mn1 is off. The inverter enables Mn2, then Mp1 pulls qb high.
+    # Even the last successful static shunt draws far above leakage.
+    body = cell(.5, .95, 4)
+    z, _ = solve(body, corner="ff")
+    assert abs(z["inv"] - .5) < 1e-5 and abs(z["q"]) < 1e-6, z
+    assert abs(z["qb"] - .95) < 1e-5 and -1e-9 < z["supply"] < 0, z
+    for step in (-1e-4, 1e-4):
+        clamps = f'Vq q 0 {z["q"] + step}\nVqb qb 0 {z["qb"]}\n.measure clamp i(Vq)\n'
+        forced, _ = solve(body + clamps, corner="ff")
+        assert forced["clamp"] * step < 0, forced
+
+    # This one stalls on the last reduction, to zero conductance.
+    cold, _ = solve(cell(.42, .95, 3) + ".temp -40\n", corner="ff")
+    assert abs(cold["q"]) < 1e-6 and abs(cold["qb"] - .95) < 1e-5, cold
+
+    # With a weaker pull-down there are distinct roots. Retain the
+    # existing cold result and the low-current root reached via a hint.
+    weak = cell(.42, .7, 2) + ".temp -40\n"
+    cold, _ = solve(weak, corner="ff")
+    low, _ = solve(weak + ".nodeset v(q)=0 v(qb)=.7\n", corner="ff")
+    assert cold["q"] > .6 and cold["qb"] < .1 and cold["supply"] < -1e-5, cold
+    assert abs(low["q"]) < 1e-6 and abs(low["qb"] - .7) < 1e-5, low
+
+
 def check_feedback(solve, kit):
     # An ideal amplifier can drive *outside* the supply range. Check
     # feedback, two independent diode balances and the troublesome sign.
@@ -251,6 +292,7 @@ def main():
     bias = json.loads(report.stdout)
     assert 0 < bias["stats"]["dc_stack_update_V"] <= 1e-6, bias
     check_rails(solve)
+    check_shifter(solve)
     if args.free45:
         check_feedback(solve, args.free45)
 

@@ -720,3 +720,29 @@ pull-downs at −40 °C, opposite `.nodeset` hints give 700 mV and 174.5 mV
 on the same output. Even changing an initial guess can change the root.
 Use [prebias](../prebias/README.md) or a transient to investigate which
 state a specific startup selects.
+
+### Releasing a stalled bias at full supply
+
+The [compact check](compact.py) includes a 0.5 V to 0.95 V level shifter
+with unequal pull-down strengths. Run it with the ASAP7 all-corners kit.
+
+```sh
+python3 tests/dc/compact.py out/process/asap7-corners --mirch out/mirch-models
+```
+
+At zero input the inverter enables the four-fin pull-down on q, while
+the eight-fin one on qb is off. At `f2f8c27` the FF solve stalled at a
+2.986054 µS temporary shunt. If a MOS shunt reduction fails to converge
+and the source ramps also fail, retry the [moving anchor](#following-a-fold)
+from the **last converged shunted point**. This includes a failed reduction
+to zero. The same 128-trial bound and unshunted acceptance tests apply.
+At 27 °C this takes 5,405 Newton iterations including failed starts.
+The result is q = 62.44 nV, qb = 0.94999772 V with 0.468 nA drawn from
+the high rail. Clamping q 100 µV above and below its solution reverses
+the clamp current with qb fixed.
+
+Retrying earlier can change a previously solved root. With 0.42 V and
+0.7 V rails, two fins on the q pull-down and −40 °C, an early retry
+moved q from 619.45 mV to below 1 nV. Keeping this retry last preserves
+the cold result. A low q hint still finds the other root. Neither result
+predicts the state reached by a specific switching history.
