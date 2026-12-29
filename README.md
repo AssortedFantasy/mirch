@@ -55,13 +55,33 @@ out/mirch plot buck.npy --only 'v(out)' --only 'i(Lfilter)' -o buck.html
 Open `buck.html` offline. [Save SPICE raw or NumPy data](tests/trace/README.md)
 for another tool, or [export VCD](tools/vcd.md) for a logic viewer.
 
-## Work from Python
+## Differentiate a circuit from Python
 
-[Build a circuit](examples/python/circuit.md) or load an existing deck.
-Get a [Jacobian in SI units](docs/stream.md#read-a-jacobian-from-python)
-and [fit a filter with SciPy, PyTorch or JAX](examples/python/differentiable.md).
-The optional [native library](lib/README.md) puts the solver and waveform
-buffers in the calling process. The standard Python client runs a separate worker.
+Differentiate the time the output crosses 0.4 V. Mirch computes the
+[Jacobian](docs/stream.md#read-a-jacobian-from-python) during the transient.
+PyTorch reuses it in `backward()`. Run from the checkout with the
+[mixed BSIM4/FinFET build](docs/models.md) and `PYTHONPATH=python`.
+
+```python
+import torch
+from mirch import Differentiable
+
+with Differentiable("models/mixed/buffer.cir", ["Mfn.nfin", "Mbp.w"],
+                    {"output_rise": "s"}, osdi="out/models/bsimcmg.osdi") as sim:
+    x = torch.tensor([3.0, 2e-6], dtype=torch.float64, requires_grad=True)
+    rise = sim.torch(x)[0]
+    rise.backward()
+    fins, width = x.grad.tolist()
+    print(f"{rise.item()*1e12:.2f} ps, {fins*1e12:+.2f} ps/fin, {width*1e6:+.2f} ps/µm")
+    # 220.88 ps, +0.43 ps/fin, +23.45 ps/µm
+```
+
+A fourth fin on the receiver NMOS **slows the rising edge**. The extra
+gate capacitance loads the BSIM4 driver. The output crosses at 221.31 ps.
+
+You can also [build circuits in Python](examples/python/circuit.md),
+[fit parameters with SciPy, PyTorch or JAX](examples/python/differentiable.md)
+and load [`libmirch.so`](lib/README.md) for zero-copy NumPy waveforms.
 
 ## Examples
 
