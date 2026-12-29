@@ -1,0 +1,11 @@
+* The 159.15 Hz bias pole is much slower than the 159.15 kHz oscillator.
+Ikick 0 x pwl(0 0 .1u 2m .5u 2m .6u 0)
+Cx x 0 1n
+Cy y 0 1n
+Rz z 0 1Meg
+Cz z 0 1n
+Bx 0 x I={1m*((-1-V(z))*V(y)+(1-V(x)*V(x)-V(y)*V(y))*V(x))}
+By 0 y I={1m*(( 1+V(z))*V(x)+(1-V(x)*V(x)-V(y)*V(y))*V(y))}
+Btap tap 0 V={V(x)+1000*V(z)}
+.tran to=100u maxstep=10n rtol=1e-6 atol=1e-9
+.end
