@@ -1,6 +1,7 @@
 #include "junction_diode.hpp"
 #include "vswitch.hpp"
 #include "bias.hpp"
+#include "constitutive.hpp"
 #include "mos_probe.hpp"
 #include "switches.hpp"
 #include "error.hpp"
@@ -59,6 +60,7 @@ Layout layout(const Device& d) {
         const auto& law = *d.physics->model;
         if (continuous_switch(d)) return {"s",{"p","n","cp","cn"}};
         if (junction_diode(d)) return {"d",{"p","n"}};
+        if (d.physics->constitutive) return {d.branch >= 0 ? "flux_inductor" : "charge_cap",{"p","n"}};
         if (law.id == "thermal_case") return {law.id.c_str(),{}};
         if (d.physics->behavior) {
             Layout result{d.branch >= 0 ? "behavior_v" : "behavior_i", {}};
@@ -442,6 +444,18 @@ BiasPoint BiasSolution::read(size_t index) const {
         result.fields.push_back({"v",drop(0,1),"V"});
         if (pins.size()==4 && !(d.physics && d.physics->behavior))
             result.fields.push_back({"v2",drop(2,3),"V"});
+        if (original.physics && original.physics->constitutive) {
+            bool flux = original.branch >= 0;
+            auto [stored, slope] = constitutive_bias(original,flux ? x.at(original.branch) : drop(0,1));
+            if (flux) {
+                result.fields.push_back({"flux",stored,"Wb"});
+                result.fields.push_back({"l",slope,"H"});
+            } else {
+                result.terminals[0].q = stored;
+                result.terminals[1].q = -stored;
+                result.fields.push_back({"c",slope,"F"});
+            }
+        }
         if (d.physics && d.physics->model == &thermal_resistor_model()) {
             // At fixed body temperature this law is ohmic. The diagonal
             // gives G even at zero bias where V/I would be undefined.

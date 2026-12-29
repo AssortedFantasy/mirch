@@ -159,6 +159,12 @@ and V(a,b) is dΦ/dt. In DC the capacitor is open and the winding is a
 short. AC uses dQ/dV and dΦ/dI at bias. In `.tran init=given`, append
 `ic=` for initial volts or amperes, respectively. The default is zero.
 
+[Bias readout](bias.md) includes the signed terminal charges and
+differential capacitance `c`, or the flux linkage `flux` and differential
+inductance `l`. A constant added to Q or Φ changes the reported value
+but leaves the dynamics and integrated terminal work unchanged. Mirch
+removes explicit additive offsets from the equations before differencing.
+
 Write a smooth function of `x`, parameters and fixed temperature. The
 solver checks finite storage and positive differential slope at sampled
 biases. This cannot prove monotonicity between samples. Keep the law

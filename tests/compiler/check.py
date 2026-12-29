@@ -119,6 +119,20 @@ L1 a 0 FLUX={2u*(x+100*x**3)}
             close(row['results']['vphi']['value'], 2*math.pi*1e6*8e-6)
         result = run('sensitivity',p,'--wrt','scale','--json')['results']
         close(result['iq']['derivatives']['scale'], -2*math.pi*1e6*4)
+    # Absolute storage is a user convention. Retain it in bias readout.
+    # A constant *inside* a nonlinear expression affects the slope too.
+    bias = """Vdrive p 0 1
+Cstore p 0 Q={1n*(x+(x+2)^3+5)}
+Idrive a 0 .1
+Lstore a 0 Flux={2u*(x+x*x*x-4)}
+.op
+"""
+    points = run('bias','-','--json',stdin=bias)['devices']
+    close(points['Cstore']['terminals']['p']['q'], 33e-9)
+    close(points['Cstore']['terminals']['n']['q'], -33e-9)
+    close(points['Cstore']['c'], 28e-9)
+    close(points['Lstore']['flux'], -8.202e-6)
+    close(points['Lstore']['l'], 2.06e-6)
     # Supply offset cancels from the .ic voltages and the displacement.
     high = """Vref lo 0 400
 Icharge lo p pwl(0 0 .1u 1m)
@@ -130,8 +144,14 @@ Lstore a lo Flux={1u*x} ic=1
 .measure flux i(Lstore) at=1u
 .measure received i(Cstore) integral
 """
+    # Give charge and flux enormous fixed offsets. Subtraction of
+    # absolute stored quantities in binary64 would lose entire steps.
+    shifted = high.replace('x+0.1','1e15+x+0.1').replace('1u*x','1u*(x-1e15)')
     for method in ('sdirk2', 'bdf', 'trap'):
         row = run('-', 'tran.method='+method, stdin=high)['results']
+        shifted_row = run('-', 'tran.method='+method, stdin=shifted)['results']
+        for key in row:
+            close(row[key]['value'], shifted_row[key]['value'])
         x = row['final']['value']
         assert abs(x-.2 + .1*(math.tanh(x)-math.tanh(.2)) - .95) < 3e-6, row
         assert abs(row['flux']['value']-math.exp(-1)) < 3e-6, row
@@ -148,7 +168,7 @@ Cstore p lo Q={{1n*(.2*x+.8*tanh(x))}}
         for method in ('bdf', 'trap'):
             x = run('-', 'tran.method='+method, stdin=pulse)['results']['final']['value']
             assert abs(.2*x+.8*math.tanh(x)-.15) < 3e-7, (method, ref, x)
-    for bad in ['-x', 'x+time', 'x+v(a)', '1n', 'if(x>0,x,2*x)']:
+    for bad in ['-x', 'x+time', 'x+v(a)', '1n', 'if(x>0,x,2*x)', 'x+sqrt(-1)']:
         run('-',stdin=f"V1 p 0 1\nC1 p 0 Q={{{bad}}}\n.op\n.measure out v(p)\n",error='E_STORAGE')
     run('-',stdin=high.replace('init=given','init=op'),error='E_IC')
 
