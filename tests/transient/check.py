@@ -194,6 +194,23 @@ Rload b 0 10k
         assert "state test at b" in failure["message"] and "h=" in failure["message"], failure
 
 
+def smooth_controller():
+    # For v = (t/ns)^2/2 the chord error peaks at (h/ns)^2/8.
+    # A 1 uV interpolation budget requires at least 354 steps. A
+    # consistent local prediction lets this trajectory fit into 400.
+    deck = """Idrive 0 p pwl(0 0 1n 1m)
+C1 p 0 1p
+.tran to=1n maxstep=1n init=given method=sdirk2 rtol=1e-10 atol=1e-6 maxsteps=400
+.measure last v(p) at=1n
+"""
+    samples = range(1, 62)
+    deck += "".join(f".measure q{i} v(p) at={i/62}n\n" for i in samples)
+    result = run(deck)
+    close(result, "last", .5, 1e-13)
+    for i in samples:
+        close(result, f"q{i}", .5*(i/62)**2, 1e-6)
+
+
 def quadratic_feedback():
     # With the diode-connected MOS off, C x' = I gives x = 50 mV (t/ns)^2.
     # The control voltage starts from rest. Its relative slope change
@@ -855,6 +872,7 @@ if __name__ == "__main__":
         driven()
         quiet_feedback()
         contact_corner()
+        smooth_controller()
         quadratic_feedback()
         balanced_ramps()
         adjacent_knots()

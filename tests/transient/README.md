@@ -30,6 +30,31 @@ Rejected trials cannot reach the meter. The regression
 forces the first attempt to fail on RC and diode circuits, then replays
 the successful retry in isolation and compares every unknown exactly.
 
+## Predicting the next trial
+
+For a smooth arc expect the interpolation defect to scale with h². If
+the last step had normalized error e and proposed growth g, compare
+the next measured error against e g². Target 0.9 less this prediction
+miss, retaining the original 0.85² target whenever it is larger. Reset
+after retries, forced probes, discontinuities and held intervals. Each
+new trial still has to satisfy every acceptance test.
+
+In [the ramp test](check.py) a 1 mA/ns drive into 1 pF gives
+`v = (t/ns)² / 2`. Its maximum chord error is `(h/ns)² / 8`. Covering
+1 ns to 1 µV requires at least 354 steps. The predictor used 373 steps,
+down from 416 on `eb36492`. On all 16 transient decks below it reduced
+accepted steps by a median 8.1%. Total rejections rose from 2,401 to
+2,500. This trades some interpolation margin for less work. In
+`differential/reference.cir` the error in the 120 ns sample increased
+from 6.44 nV to 8.64 nV within a 10 nV absolute budget.
+
+```bash
+for deck in tests/{transient,differential,diode,charge}/*.cir bench/unfamiliar/03*/*.cir; do
+    grep -qi '^[.]tran ' "$deck" || continue
+    out/mirch --generic --profile "$deck" tran.method=sdirk2
+done
+```
+
 ## Micro-ohm links between capacitive nodes
 
 On a 1 V rail a single binary64 spacing across 1 µΩ is 222 pA. On

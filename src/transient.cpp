@@ -1661,6 +1661,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     bool restart = true, marker = false, right_pending = false;
     int retries = 0;
     int events = 0;
+    double predicted_error = 0;
     auto record_predictions = [&] {
 #ifdef MIRCH_BSIM4
         if (profile && solver.has_value())
@@ -1678,6 +1679,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         solver.emplace(c,stats,limits.projects(),charge,profile,t);
         if (jump) right_pending = true;
         else marker = true;
+        predicted_error = 0;
         restart = false; // the post-switch state already includes the right slopes
         retries = 0;
     };
@@ -1853,6 +1855,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (verify) verify(end,x);
         if (observer) step.observe(end, observer);
         ++stats.steps;
+        const bool smooth = !restart && !retries && !holding && probe_span == 0;
         if (profile) ++profile->accepted[step.dominant];
         retries = 0;
         t = end;
@@ -1863,7 +1866,15 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             jump_span = std::min(corner - t, t - previous_corner);
             previous_corner = t;
         }
-        double growth = error == 0 ? 5 : std::clamp(0.85 / std::sqrt(error), 0.5, 5.0);
+        // The interpolation defect scales as h² on a smooth arc.
+        // When that prediction held, reserve 10% plus the observed
+        // miss. Fall back to the usual safety factor after retries,
+        // corners and probes. This only proposes the next trial.
+        double target = 0.85*0.85;
+        if (smooth && predicted_error > 0)
+            target = std::max(target, 0.9 - std::abs(error-predicted_error));
+        double growth = error == 0 ? 5 : std::clamp(std::sqrt(target/error), 0.5, 5.0);
+        predicted_error = smooth ? error*growth*growth : 0;
         // A requested sample can be only one tick past a corner. Retry
         // the previously viable span with the usual error checks. Growing
         // from one tick can amplify roundoff in a biased storage variable.
