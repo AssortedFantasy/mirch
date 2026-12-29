@@ -98,6 +98,7 @@ double diode_step(const Device& d, double v) {
 // reusing a factor, and checks the original residual for every RHS.
 struct DCWorkspace {
     Vec previous;
+    bool screen_contacts = false;
     int point = 0, substeps = 0;
     NodalLinear linear;
     std::unique_ptr<CompiledPlan> plan;
@@ -120,8 +121,9 @@ struct Problem {
     bool midpoint = false; // retry for unresolved wide contact currents
     DCNodes* refined = nullptr;
     bool wide_result = false;
-    double rmin = infinity, rmax = 0;
+    double rmin = infinity;
     bool current_drive = false, controlled_drive = false;
+    bool screen_contacts = false;
     vector<std::pair<int,double>> driven;
     vector<const Device*> ic, inductors, diodes, bipolars, physics_devs, mos, contacts;
     vector<bool> fixed_current;
@@ -143,6 +145,7 @@ struct Problem {
         event = rates && std::any_of(c.devices.begin(), c.devices.end(), [](const Device& d) {
             return d.physics && d.physics->guarded;
         });
+        double rmax = 0;
         Forest network(c,given);
         vector<const Device*> caps;
         for (auto& d : c.devices) {
@@ -231,6 +234,7 @@ struct Problem {
             default: break;
             }
         }
+        screen_contacts = rmin < std::sqrt(std::numeric_limits<double>::epsilon()) * rmax;
         if (!caps.empty() || (arrival && !arrival->flows.empty())) {
             vector<Offset> sources;
             sources.reserve(c.nodes+1);
@@ -900,7 +904,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
     if (!p.given && !shunt) {
         // A controlled current can nearly cancel a passive conductance.
         // Rounding the individual currents can give a false zero residual.
-        dc = DCBalance::make(p.c,p.rmin,p.rmax,p.current_drive || p.controlled_drive);
+        dc = DCBalance::make(p.c,p.screen_contacts,p.current_drive || p.controlled_drive);
         if (dc) dc->refine_linear = p.controlled_drive;
     }
     // A tiny net conductance can amplify even an acceptable KCL error.
@@ -1797,6 +1801,24 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
         p.refined = refined ? refined : &preview;
         p.wide_result = refined != nullptr;
     }
+    if (workspace && workspace->screen_contacts) p.screen_contacts = true;
+    auto initial = [&](Vec& x, History& history) {
+        try {
+            attempt(p,x,stats,history,previous ? "previous" : "direct",0,previous || !p.nonlinear);
+        } catch (const Error& e) {
+            // An off transistor can be the only return, even when all
+            // wires have the same resistance. Let the Jacobian screen
+            // the groups before changing drives or adding shunts. Keep
+            // this basis on the rest of a sweep if it succeeds.
+            if (p.screen_contacts || p.contacts.empty() || p.mos.empty() ||
+                (e.code != "E_SINGULAR" && e.code != "E_CONVERGENCE" && e.code != "E_BACKWARD")) throw;
+            Problem retry = p;
+            retry.screen_contacts = true;
+            x = previous ? *previous : p.seed;
+            attempt(retry,x,stats,history,"contact",0);
+            if (workspace) workspace->screen_contacts = true;
+        }
+    };
     if (previous) {
         // The first point checked topology. Problem still rechecks ideal
         // constraints and refreshes the drive-dependent residual scales.
@@ -1804,7 +1826,7 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
         Vec trial = *previous;
         History history;
         try {
-            attempt(p,trial,stats,history,"previous",0);
+            initial(trial,history);
         } catch (const Error& e) {
             if (p.nonlinear && e.code == "E_CONVERGENCE" &&
                 retry_sweep(p,*previous,trial,stats,history)) return trial;
@@ -1828,8 +1850,7 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
     if (!given && p.nonlinear && !c.nodeset.empty()) nodeset_seed(p,x,stats);
     History last_unshunted;
     try {
-        if (!channel_bias(p,x,stats))
-            attempt(p,x,stats,last_unshunted,"direct",0,!p.nonlinear);
+        if (!channel_bias(p,x,stats)) initial(x,last_unshunted);
     } catch (const Error& err) {
         if (!p.nonlinear || !retryable(err)) throw;
         try {

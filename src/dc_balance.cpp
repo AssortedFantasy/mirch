@@ -24,10 +24,9 @@ std::unique_ptr<DCBalance> DCBalance::currents(const Circuit& c) {
     return sum;
 }
 
-std::unique_ptr<DCBalance> DCBalance::make(const Circuit& c, double rmin, double rmax, bool current_drive) {
+std::unique_ptr<DCBalance> DCBalance::make(const Circuit& c, bool contrast, bool current_drive) {
     // A weak return can hide in the diagonal of a much stronger wire.
     // Even a single current drive can be lost between opposing loads.
-    bool contrast = rmin < std::sqrt(std::numeric_limits<double>::epsilon()) * rmax;
     if (!contrast && !current_drive) return {};
     // Cuts require every device to contribute its terminal currents.
     // Preserve a small independent drive even on a mixed-model row.

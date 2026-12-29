@@ -30,7 +30,7 @@ public:
     void finish_nodes(Vec& f) const {
         for (size_t i=0; i<low.size(); ++i) f[i] += low[i];
     }
-    static std::unique_ptr<DCBalance> make(const Circuit&, double rmin, double rmax, bool current_drive);
+    static std::unique_ptr<DCBalance> make(const Circuit&, bool contrast, bool current_drive);
     void begin();
     void finish(System&);
     void solve(const System&, Vec& dx, Vec& rest, Stats&, class NodalLinear&, const Vec&) const;

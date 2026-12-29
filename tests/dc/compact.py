@@ -46,17 +46,33 @@ def check_stack(solve):
 
     # The wire carries less than a femtoamp at the slow corner. Its
     # tiny drop must survive common voltage jitter on the stack.
-    wired = STACK.replace("MN3 c ", "MN3 tap ") + """Ra c mid .21
-Rb mid tap .21
+    def wired(ohms, supply=.7):
+        stack = STACK.replace("MN3 c ", "MN3 tap ").replace("vdd 0 .7", f"vdd 0 {supply}")
+        return f""".options temp=-40
+{stack}Ra c mid {ohms}
+Rb mid tap {ohms}
 .measure ia i(Ra)
 .measure ib i(Rb)
 """
     for corner in ("ss", "tt", "ff"):
-        z, _ = solve(".options temp=-40\n" + wired, corner=corner)
+        z, _ = solve(wired(.21), corner=corner)
         assert 0 < z["c"] < z["b"] < z["a"] < .7, z
         assert 0 < z["ia"] < 1e-14, z
         assert abs(z["ia"] - z["ib"]) <= math.sqrt(sys.float_info.epsilon) * (
             abs(z["ia"]) + abs(z["ib"])), z
+
+    # Equal wire resistances conceal the contrast with the only
+    # return through an off device. Keep the same branch on a sweep.
+    points = solve(wired("10u"), sweep=".dc VDD .65 .75 .05")
+    assert len(points) == 3, points
+    for point in points:
+        z = {k: v["value"] for k, v in point["results"].items()}
+        assert 0 < z["c"] < z["b"] < z["a"] < .65 and z["ia"] > 0, z
+        assert math.isclose(z["ia"], z["ib"], rel_tol=3e-8), z
+        # A disconnected resistor must have no effect on the solution.
+        check, _ = solve(wired("10u", point["value"]) + "Rextra n 0 1g\n")
+        for node in "abc":
+            assert abs(check[node] - z[node]) < 2e-6, (point, check)
 
     # A differential amplifier makes even sub-microvolt motion matter.
     # Keep the full update check when a stack tap controls another device.
@@ -169,8 +185,8 @@ def main():
     if sha256(module.read_bytes()).hexdigest() != MODULE:
         raise ValueError("expected the pinned CMG 107 module")
 
-    def solve(body, *, strict=False, library=kit / "process.lib", corner="ss"):
-        deck = f'.lib "{library}" {corner}\n{body}.op\n.end\n'
+    def solve(body, *, strict=False, library=kit / "process.lib", corner="ss", sweep=""):
+        deck = f'.lib "{library}" {corner}\n{body}{sweep or ".op"}\n.end\n'
         proc = subprocess.run([args.mirch, "--osdi", module, "-"], input=deck, text=True,
                               capture_output=True, timeout=15)
         if not proc.stdout:
@@ -184,6 +200,8 @@ def main():
             return
         if proc.returncode or row["status"] != "ok":
             raise ValueError(row.get("error", proc.stderr))
+        if sweep:
+            return row["sweep"]["points"]
         return {k: v["value"] for k, v in row["results"].items()}, row["stats"]
 
     check_stack(solve)

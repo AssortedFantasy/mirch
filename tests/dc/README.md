@@ -638,7 +638,7 @@ An alternating 01010 input on a five-device nMOS pulldown leaves
 two conducting channels between off devices. In the fast SRAM corner
 at 25 °C, the lower channel sat near 48.58 mV with only 1.86 nV
 between its ends. Treating each end as moving alone overestimated the
-current change and stalled Newton at `90c377c`.
+current change and stalled Newton at `c1eb933`.
 
 For a CMG intrinsic drain or source current row i and its other end j,
 the projected current budget uses
@@ -648,6 +648,30 @@ Only private contacts on a single device can pair. Its actual intrinsic
 KCL residual must also stay within 10 aA. The test clamps one end of
 each pair at ±2 µV from the solution and requires a current sign reversal
 while the other end remains free.
+
+### A wire with no weaker resistor
+
+Replace both 0.21 Ω segments with 10 µΩ and sweep VDD from 0.65 V
+to 0.75 V. At `7e8bd12` the off-stack operating point failed, yet
+adding a completely disconnected 1 GΩ resistor made it work. The
+resistor ratio had determined whether Mirch looked for weak returns.
+Here a transistor provides that return.
+
+After an unresolved MOS bias, Mirch can also screen the Jacobian
+for weak contact groups when all the resistances are similar. It
+balances the group's external currents and solves for a common voltage
+and differential corrections. Successful screening carries into the
+next sweep point, starting at the previous bias. The test checks both
+wire currents and repeats each point with the disconnected resistor.
+
+The [ASAP7 cell generator](../../examples/asap7/cells.py) provides
+adder, flip-flop, mux and NAND decks. Take their extracted views at
+all four threshold flavors and three corners. Replace the transient
+by an operating point measuring supply current and run at 0.6, 0.7
+and 0.8 V and −40, 0, 25, 80 and 125 °C. All 720 solved. On one
+host the same experiment at `c1eb933` cost 3.14 s for two workers
+launching single-thread processes. Unconditional group screening
+cost 4.65 s, so ordinary successful solves skip this retry.
 
 ## When a temporary shunt stops helping
 
