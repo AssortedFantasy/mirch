@@ -600,6 +600,7 @@ class BDF {
     bool linear_limit(double t, double span, const Vec& drive, Forcing mode,
                       Vec& limit, Vec* rate=nullptr) {
         Vec prior(c.size());
+        int conflict=-1;
         double h = std::min(sine_steps.limit(t,maxstep),span)*1e-4;
         // This is an algebraic limit at t, not a transient step. A
         // stop or unrelated knot just past t can push even the first
@@ -647,28 +648,41 @@ class BDF {
                     for (int i=0; i<c.size(); ++i) (*rate)[i]=(16*rhs[i]-prior[i]/16)/(15*h);
                     return true;
                 }
+                // Preserve the full extrapolation in limit for the
+                // next convergence test. Apply the per-node zero
+                // threshold only to the proposed move.
+                Vec& candidate=prior;
                 bool changed = false;
                 for (int i=0; i<c.size(); ++i) {
-                    if (std::abs(limit[i]) <= .02*tol(i,x[i])) { limit[i]=0; continue; }
-                    changed=true;
+                    candidate[i]=std::abs(limit[i])<=.02*tol(i,x[i]) ? 0 : limit[i];
+                    changed |= candidate[i]!=0;
                 }
                 if (!changed) return false;
                 // An algebraic jump must conserve every stored charge
-                // and flux. A numerically flat extrapolation alone could
-                // come from a fast but finite mode on a very stiff net.
+                // and flux. When h still exceeds a fast RC time, the
+                // voltage lag can look constant over several refinements.
+                // Keep shrinking h before declaring a storage conflict.
                 Vec delta(c.size()), norm(c.size());
                 for (auto [i,j,v] : sys.dq) {
-                    delta[i]+=v*limit[j];
-                    norm[i]+=std::abs(v*limit[j]);
+                    delta[i]+=v*candidate[j];
+                    norm[i]+=std::abs(v*candidate[j]);
                 }
+                conflict=-1;
                 for (int i=0; i<c.size(); ++i) {
-                    if (!(std::abs(delta[i])<=64*eps*norm[i]))
-                        throw Error("E_STEP",method_label()+" algebraic projection would change storage at "+c.names[i]);
+                    if (!(std::abs(delta[i])<=64*eps*norm[i])) {
+                        conflict=i;
+                        break;
+                    }
                 }
-                return true;
+                if (conflict<0) {
+                    limit.swap(candidate);
+                    return true;
+                }
             }
             prior=rhs;
         }
+        if (conflict>=0)
+            throw Error("E_STEP",method_label()+" algebraic projection would change storage at "+c.names[conflict]);
         throw Error("E_STEP",method_label()+" could not resolve the algebraic jump at "+number(t)+" s.");
     }
 

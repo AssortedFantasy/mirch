@@ -87,6 +87,23 @@ charge and its Jacobian after each move. An unresolved limit, a change
 in storage or a changed storage Jacobian still fails the solve. This
 does not model impulses or a general change of storage coordinates.
 
+Successive extrapolations can agree while both still contain a fast
+RC transient. For a ramp of slope `b` behind a series resistance, the
+junction update is `b h²/(h + RC)`. When `h ≫ RC`, removing the linear
+term leaves an apparent jump of `−b RC`. If the proposed move would
+change storage, keep refining within the usual limit. Compare the full
+extrapolations and check storage on the actual move after dropping
+sub-tolerance components. This applies at slope changes and to smooth
+SIN current projection.
+
+In [the parallel capacitor check](check.py), a 1 pF capacitor sees
+the source directly and a 0.1 fF junction sees it through 1 kΩ.
+On `f2f8c27` both methods stopped with `E_STEP` at startup. With
+refinement the initial source current is 6.283 nA from the direct
+capacitor. The junction starts at zero current and stores −0.1 fC
+by the first negative peak. The test does not resolve the full 100 fs
+junction transient.
+
 A current ramp through a winding can move an entire floating BSIM4
 circuit. When all four pins of each transistor share an island connected
 by resistors, capacitors and fixed voltages, its private contacts can

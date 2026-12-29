@@ -280,6 +280,25 @@ Cload d base 1p
         check(row, "drop", 10e-6*ramp_current, 1e-17)
         check(row, "quiet", 0, 1e-12)
 
+# The direct capacitor draws C*dV/dt immediately. A junction behind
+# 1 kOhm starts at zero current and catches up in 100 fs. Its RC lag
+# looks like a voltage jump on the first few projection scales.
+parallel = """V1 in 0 sin(0 -1 1k)
+C1 in 0 1p
+D1 in 0 model
+.model model d(is=1e-30 cjo=0.1f m=0 rs=1k)
+.tran to=250u maxstep=30u
+.measure departing i(V1) at=1e-18
+.measure junction i(D1) integral
+"""
+for method in ("bdf", "trap"):
+    row = run(parallel, "tran.method="+method, method=method)
+    # At 1 as the junction contributes less than 7e-18 A. By the
+    # negative peak it has charged to -1 V, with negligible leakage.
+    check(row, "departing", 1e-12*math.tau*1e3, 1e-15)
+    check(row, "junction", -1e-16, 2e-20)
+
+
 # A 100 nH winding carrying +/-1 mA/ns imposes +/-100 mV, even
 # though the current and flux are continuous. The tangent of v^2 at
 # zero misses the whole 10 mV response, and at reversal predicts the
