@@ -54,7 +54,7 @@ jobs:
       - name: Verify executable identity and circuit workflows
         run: |
           status=0
-          for suite in version record mi behavior compiler tolerance skew ac_band stability four tf step study; do
+          for suite in version record mi behavior compiler tolerance skew ac_band stability four tf step study trace; do
             echo "::group::$suite"
             python3 "tests/$suite/check.py" out/mirch || status=1
             echo "::endgroup::"
@@ -64,6 +64,12 @@ jobs:
           out/mirch run examples/filter.mi --experiment charge || status=1
           out/mirch import examples/import_spice/sensor.cir || status=1
           exit "$status"
+      - name: Compare in-process and isolated Python sessions
+        if: github.event_name == 'push'
+        run: |
+          gmake -sj3 shared NATIVE=core
+          python3 lib/check.py
+          python3 tests/python/native_diff.py out/mirch out/libmirch.dylib
 
   # Exercise the optional pinned source download only on the main branch.
   apple-models:
