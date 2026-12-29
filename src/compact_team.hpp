@@ -204,6 +204,7 @@ struct CompactTeam {
 
     // Interleave small plans so repeating cells revisit the same private
     // caches instead of paying for each distinct bias in every lane.
+    static constexpr size_t min_devices = 16;
     static constexpr size_t full_team = 1024;
     static bool interleaved(size_t n) { return !compact_threads && n < full_team; }
     static unsigned lane(size_t i, size_t n, unsigned count) {
@@ -211,7 +212,7 @@ struct CompactTeam {
     }
 
     static unsigned width(const Circuit& c, size_t n) {
-        if (limit == 1 || c.opt.analysis != Analysis::Tran || n < 16) return 1;
+        if (limit == 1 || c.opt.analysis != Analysis::Tran || n < min_devices) return 1;
         unsigned cap = interleaved(n) ? std::min(4u,limit) : limit;
         if (compact_threads) cap = std::min(cap,compact_threads);
         if (cap == 1) return 1;
@@ -293,12 +294,16 @@ private:
     // so one descheduled dispatch cannot trigger the larger CPU budget.
     unsigned pending = 0, expensive = 0;
     size_t volume = 0;
+
+    // Once the average lane could qualify for its own team, expect
+    // enough work per lane to amortize a wakeup. Spend less time
+    // spinning while the caller factors the next matrix.
+    bool long_lanes(unsigned count) const { return volume >= min_devices * count; }
+
     void schedule(unsigned count, size_t devices) {
+        volume = devices;
         if (compact_threads || devices >= full_team) start_lanes(count);
-        else {
-            pending = count;
-            volume = devices;
-        }
+        else pending = count;
     }
 
     void start_lanes(unsigned count) {
@@ -315,7 +320,8 @@ private:
     void launch() {
         for (unsigned i = 1; i < lanes; ++i) {
             workers[i].thread = std::thread([this] {
-                const unsigned spins = partner || lanes > 4 ? 1024u : 4096u;
+                const unsigned spins = long_lanes(lanes) ? 512u :
+                                       (partner || lanes > 4 ? 1024u : 4096u);
                 for (;;) {
                     unsigned next;
                     for (unsigned spin = 0; (next = cursor.load(std::memory_order_relaxed)) == lanes; ++spin) {
@@ -361,8 +367,11 @@ public:
             serial(x,s);
             if (partner) partner(stop,x,s);
             wall += Clock::now() - begin;
-            if (++dispatches == 32) {
-                expensive = wall > std::chrono::nanoseconds(750*32*volume) ? expensive+1 : 0;
+            // Keep at least 512 devices per sample and require three
+            // consecutive expensive samples even on large active chains.
+            const unsigned window = long_lanes(pending) ? 16 : 32;
+            if (++dispatches == window) {
+                expensive = wall > std::chrono::nanoseconds(750*window*volume) ? expensive+1 : 0;
                 wall = {};
                 dispatches = 0;
                 if (expensive >= 3) {

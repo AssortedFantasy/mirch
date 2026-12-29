@@ -449,9 +449,11 @@ For transient plans of 16 through 1,023 devices, automatic scheduling
 interleaves devices across up to four lanes. Repeated cells can then hit
 the same private cache in different copies. Start serially and measure
 device evaluation time, excluding setup and the linear solve. Three
-consecutive windows of 32 evaluations above 750 ns per device on average
-start the workers. A single scheduling delay cannot trigger all three
-windows. The threshold is a heuristic and a busy host can still affect
+consecutive windows above 750 ns per device on average start the workers.
+Each window has 32 evaluations, or 16 when each lane would handle at least
+16 devices on average. For these [longer lanes](../osdi/README.md#activity-and-cpu-cost),
+workers also spin for fewer polls between evaluations before sleeping.
+A single scheduling delay cannot trigger all three windows. The threshold is a heuristic and a busy host can still affect
 the choice. Larger plans start up to eight lanes immediately. A
 [combined team](../mixed/README.md#worker-dispatch) measures both
 families together. Plans below 16 devices remain serial.

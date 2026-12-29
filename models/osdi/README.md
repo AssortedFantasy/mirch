@@ -361,22 +361,11 @@ the same CMG 111 module. Generate decks once, then rotate the three runs.
 
 ```sh
 python3 - <<'PYTHON'
-from models.osdi.plan import chain
+from models.osdi.activity import deck
 from pathlib import Path
-import re
-Path("out/active.cir").write_text(chain(96))
-Path("out/single.cir").write_text(chain(8))
-rows = chain(8).splitlines()
-copies = [row for row in rows if row.startswith(("V", ".model"))]
-for i in range(12):
-    for row in rows:
-        if not row.startswith(("M", "Cl")):
-            continue
-        name, pins = row.split(" ",1)
-        copies.append(f"{name}_{i} " + re.sub(r"\bn([1-8])\b",rf"n\1_{i}",pins))
-copies.extend(row.replace("n2)", "n2_0)") for row in rows
-              if row.startswith((".tran", ".measure supply", ".measure first", ".end")))
-Path("out/copies.cir").write_text("\n".join(copies)+"\n")
+Path("out/active.cir").write_text(deck("active", 96))
+Path("out/single.cir").write_text(deck("active", 8))
+Path("out/copies.cir").write_text(deck("copies", 96))
 PYTHON
 for deck in out/single.cir out/copies.cir out/active.cir; do
     /usr/bin/time -f '%e %U %S %M' "$old" --osdi "$OSDI" "$deck"
@@ -384,6 +373,44 @@ for deck in out/single.cir out/copies.cir out/active.cir; do
     /usr/bin/time -f '%e %U %S %M' "$new" --threads 1 --osdi "$OSDI" "$deck"
 done
 ```
+
+### Activity and CPU cost
+
+How soon should workers start, and how long should they spin between
+stamps? [activity.py](activity.py) compares the two circuits above, a
+bank with only one active chain and a bank with an extra 1 aF per copy
+index on every load. Each measures supply charge, so even the identical
+copies require the full solve. The active chain saves all stage voltages.
+Each run must match all results and non-timing statistics of its control.
+
+```sh
+for clients in 1 4; do
+    env -u MIRCH_THREADS python3 models/osdi/activity.py "$old" "$new" "$OSDI" \
+        --clients "$clients" --repeat 6 >"out/activity-$clients.jsonl"
+done
+```
+
+With at least 16 devices per lane on average, workers now sleep after
+512 polls and [automatic dispatch](../bsim4/README.md#worker-dispatch)
+samples shorter windows. The table sums wall and child CPU seconds
+over four cases, alternating the two builds. The control is `02fcbc4`.
+Each shared Linux VM used four vCPUs. Wall time includes deck generation,
+CLI launch and JSON decoding. CPU seconds sum all simultaneous children.
+
+| CPU | Repetitions | Clients | Wall s | CPU s |
+|---|---:|---:|---:|---:|
+| Zen 5 | 6 | 1 | 4.203 → 4.197 | 7.944 → 6.518 |
+| Zen 5 | 6 | 4 | 6.634 → 6.686 | 24.258 → 23.720 |
+| Neoverse V2 | 3 | 1 | 5.239 → 5.191 | 6.593 → 6.573 |
+| Neoverse V2 | 3 | 4 | 6.308 → 6.344 | 24.977 → 24.997 |
+
+The strongest result is less CPU time on Zen 5 with one client. Some
+individual solves got slower. Under contention the long chain's median
+went from 262 to 277 ms, while the mismatched bank went from 168 to
+164 ms. A separate three-repeat Zen 5 pass took 1.8% more wall and
+12.5% less CPU with one client. At `--stages 512` two repetitions took
+0.7% more wall and 5.9% less CPU. The timings do not establish a general
+latency improvement.
 
 ### When a worker wakes up late
 
