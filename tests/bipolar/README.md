@@ -172,3 +172,28 @@ the one above. Omit the reference paths to check Mirch alone.
 ```sh
 python3 tests/bipolar/area.py out/mirch --ngspice /path/to/ngspice-47 --xyce /path/to/Xyce-7.10.0
 ```
+
+## A fast edge at a biased mirror
+
+The [coupled mirror](cases/coupled.cir) replaces the two CMOS inverters
+in Neon's pulsed Wilson mirror with a 5 fF coupling capacitor. The
+[storage test](check.py) runs both polarities with BDF, trap and SDIRK2.
+The rising drive supplies 1.8 V in 80 ps. Since the only path is through
+the coupling capacitor, the signed source integral must equal
+5 fF × (ΔVout − 1.8 V). For PNP the result is −8.99359 fC. Reversing
+every drive and changing to NPN must reverse that sign.
+
+At `f659a73` BDF and trap both failed Newton at the first ramp. Subtracting
+two rounded transit charges can bury the increment and shrinking the step
+amplifies that noise as a current. Bipolar networks with charge now use
+the [checked tangent integral](../bdf/README.md#tight-compact-ramps)
+on short or stalled steps. Both ramp endpoints reached 1.15147 V and
+the rail recovered to 1.15019 V. For the first ramp, ngspice 47 Gear
+also gave 1.15147 V at 27 °C with a 0.2 ps ceiling and `reltol=1e-5`.
+At `reltol=1e-8` with tighter charge and voltage tolerances the reference
+could stall at a corner.
+
+A faster drive can still be expensive. Replacing both 80 ps ramps by
+10 ps and raising `maxsteps` to 120000 took about 71,000 BDF steps here.
+The displacement check can reject a whole charge group when even one
+voltage on its linear coupling capacitor moves too far in a step.

@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+from pathlib import Path
 import subprocess
 
 
@@ -61,7 +62,30 @@ def close(label, observed, expected, limit):
         raise ValueError(f"{label} observed {observed:.17g} expected {expected:.17g} ± {limit:g}")
 
 
+def check_coupling(exe):
+    source = (Path(__file__).parent / "cases/coupled.cir").read_text()
+    for polarity in (1, -1):
+        deck = source
+        if polarity < 0:
+            deck = deck.replace(" pnp ", " npn ").replace("1.8", "-1.8").replace("200u", "-200u")
+        for method in ("bdf", "trap", "sdirk2"):
+            proc = subprocess.run([exe, "-", "tran.method="+method], input=deck,
+                                  text=True, capture_output=True, timeout=10)
+            row = json.loads(proc.stdout)
+            if proc.returncode or row["status"] != "ok" or row["stats"]["method"] != method:
+                raise ValueError(f"{method} {deck} {row}")
+            v = {k: polarity*r["value"] for k, r in row["results"].items()}
+            close("mirror rail", v["init"], 1.15019, 5e-6)
+            close("first ramp", v["peak"], 1.15147, 5e-6)
+            close("next ramp", v["last"], v["peak"], 2e-7)
+            close("rail recovery", v["rail"], v["init"], 2e-7)
+            # Vin feeds only Ckick. The source current returns the
+            # negative change in capacitor charge over the first ramp.
+            close("coupling charge", v["area"], 5e-15*(v["peak"]-v["init"]-1.8), 1e-20)
+
+
 def main(exe, report):
+    check_coupling(exe)
     exact = [ALPHA*c + BETA*(TF+tr) for c, tr in PAIR]
     change = exact[1]-exact[0]
     if report:
