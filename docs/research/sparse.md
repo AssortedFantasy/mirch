@@ -29,3 +29,28 @@ Each single-shunt edit has rank one. Even the edit affecting only the last pivot
 Replay [multiplier activity](activity.md) and [coupled ladders](extraction.md). Measure update rank offline on small traces. Compare predicted and observed work across orderings. Freeze selection rules before testing unseen widths, step sizes and activity patterns. Reject stale answers or failed backward-error checks.
 
 If solves and factors take 20% of script time, even a 4× improvement there saves only 15% overall before overhead. Require a reproducible [whole-script gain](../experiments.md) at matched error. Compare engineering effort and time saved with the next largest bottleneck before expanding the winning method.
+
+## Can exact power-of-two scaling remove refinement?
+
+Consider one elimination with identical pivot rows and operations before
+and after scaling. Multiply row i by 2^rᵢ and column j by 2^cⱼ. At pivot
+k the multiplier picks up 2^(rᵢ−rₖ), and the pivot row entry picks up
+2^(rₖ+cⱼ). The product has the same factor 2^(rᵢ+cⱼ) as the entry it
+updates. Correct rounding commutes with this shift while the operands
+and results stay normal or zero. Induct over the remaining entries and
+the triangular solves, scaling the right side by the row factors and
+undoing the column scale on the solution. The original residual sees
+the same rounded answer.
+
+A local check on `92a4a83` used 80 trials each at n = 4, 80 and 400.
+Set the diagonal to one and populate the nearest two neighbors on each
+side with −(1 + k/1000)/64. For each row draw its right side first
+(u/1024) and then draw each off-diagonal k in ascending column order.
+Use successive outputs of one `std::mt19937_64(713)` modulo 1024 and
+1000 respectively. Solve each system with and without multiplying every
+row and its right side by 2^(30−|i mod 120−60|), indexing from zero.
+All 240 pairs produced identical solutions and reported backward errors.
+
+An equilibration experiment should report which pivots, operations or
+exponent limits changed. The [scaled pivot test](../../tests/linear/test.cpp)
+shows a case where a different pivot really does recover lost information.
