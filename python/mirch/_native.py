@@ -10,6 +10,7 @@ import threading
 import weakref
 
 from ._circuit import Circuit
+from ._vectors import real_vector
 
 
 class NativeError(RuntimeError):
@@ -32,7 +33,10 @@ def _library(path):
     names, doubles = ct.POINTER(char), ct.POINTER(ct.c_double)
 
     def bind(name, result, *args):
-        function = getattr(lib, "mirch_" + name)
+        try:
+            function = getattr(lib, "mirch_" + name)
+        except AttributeError as e:
+            raise NativeError("E_LIBRARY", f"Missing Mirch ABI symbol mirch_{name} in {path}.") from e
         function.argtypes, function.restype = args, result
         return function
 
@@ -81,7 +85,11 @@ def _release(lib, handle, pid):
         lib.mirch_close(handle)
 
 
-def _buffer(x):
+def _doubles(x):
+    return (ct.c_double * len(x)).from_buffer(x)
+
+
+def _inputs(x, size):
     """Borrow contiguous writable doubles. Copy arbitrary numeric sequences."""
     try:
         v = memoryview(x)
@@ -91,11 +99,14 @@ def _buffer(x):
         if v.ndim != 1:
             raise ValueError("Expected a one-dimensional parameter vector.")
         if v.format == "d" and v.c_contiguous and not v.readonly:
-            b = (ct.c_double * len(v)).from_buffer(v)
+            b = _doubles(v)
+            if len(b) != size:
+                raise ValueError(f"Expected {size} parameters, got {len(b)}.")
             if ct.addressof(b) % ct.alignment(ct.c_double) == 0:
                 return b
-    values = array("d", x)
-    return (ct.c_double * len(values)).from_buffer(values)
+    # Some arrays silently discard imaginary parts when cast to double.
+    # Apply the same real-scalar contract as the stream client first.
+    return _doubles(array("d", real_vector(x, size)))
 
 
 class NativeWaveform:
@@ -158,7 +169,11 @@ class NativeSession:
         self._cleanup = weakref.finalize(self, _release, lib, self._handle, self._pid)
         self.output_units = ()
         self.derivative_scope = ""
-        self._parameter_units()
+        try:
+            self._parameter_units()
+        except BaseException:
+            self.close()
+            raise
 
     def _parameter_units(self):
         self.parameter_units = tuple(self._lib.mirch_parameter_unit(self._handle, j).decode()
@@ -175,18 +190,16 @@ class NativeSession:
     def evaluate(self, x, *, jacobian=True):
         """Return an array of values and a row-major Jacobian array or None."""
         self._check_pid()
-        inputs = _buffer(x)
         n, m = len(self.parameters), len(self.outputs)
-        if len(inputs) != n:
-            raise ValueError(f"Expected {n} parameters, got {len(inputs)}.")
+        inputs = _inputs(x, n)
         values = array("d", [0.0]) * m
         matrix = array("d", [0.0]) * (m*n) if jacobian else None
         with self._lock:
             if not self._handle:
                 raise NativeError("E_SESSION", "Native session is closed.")
             lib = self._lib
-            if lib.mirch_eval(self._handle, n, inputs, m, _buffer(values),
-                              m*n if jacobian else 0, _buffer(matrix) if jacobian else None):
+            if lib.mirch_eval(self._handle, n, inputs, m, _doubles(values),
+                              m*n if jacobian else 0, _doubles(matrix) if jacobian and n else None):
                 raise _error(lib)
             self._parameter_units()
             self.output_units = tuple(lib.mirch_output_unit(self._handle, i).decode()
@@ -214,7 +227,7 @@ class NativeSession:
         if window is not None:
             start, stop = window
             bounds = (ct.c_double * 2)(start, stop)
-        inputs = _buffer(x)
+        inputs = _inputs(x, len(self.parameters))
         with self._lock:
             if not self._handle:
                 raise NativeError("E_SESSION", "Native session is closed.")

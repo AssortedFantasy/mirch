@@ -1,29 +1,12 @@
 """Ordered, unit-checked views of live Mirch sensitivities."""
 
 from contextlib import ExitStack, contextmanager
-from math import isfinite
 from os import getpid
 from pathlib import Path
 from typing import Mapping, Sequence
 
 from ._circuit import Circuit
-
-
-def _vector(x, size):
-    if isinstance(x, (str, bytes, Mapping)) or getattr(x, "ndim", 1) != 1:
-        raise ValueError(f"Expected a 1-D vector of {size} SI values")
-    values = tuple(x)
-    if len(values) != size:
-        raise ValueError(f"Expected {size} parameters, got {len(values)}")
-    if any(isinstance(v, (str, bytes, bool, complex)) or getattr(v, "ndim", 0)
-           or getattr(getattr(v, "dtype", None), "kind", "") in ("b", "c") for v in values):
-        raise ValueError("Expected real scalar parameters")
-    if getattr(x, "requires_grad", False):
-        raise ValueError("Use .torch(x) for a tensor that tracks gradients")
-    values = tuple(map(float, values))
-    if not all(map(isfinite, values)):
-        raise ValueError("Expected finite parameters")
-    return values
+from ._vectors import real_vector
 
 
 def _literal(value, unit):
@@ -182,16 +165,9 @@ class Differentiable:
         if self._evaluate is None or self._pid != getpid():
             raise RuntimeError("Use an open Differentiable session in the original process")
         self.derivative_scope = ()
-        # libmirch checks the size and finiteness of borrowed double buffers.
-        if self._native:
-            try:
-                view = memoryview(x)
-            except TypeError:
-                view = None
-            if view is None or view.format != "d" or view.ndim != 1:
-                x = _vector(x, len(self._parameters))
-        else:
-            x = _vector(x, len(self._parameters))
+        # The native client checks its vector before borrowing or copying it.
+        if not self._native:
+            x = real_vector(x, len(self._parameters))
         values, jacobian, self.derivative_scope = self._evaluate(x)
         return values, jacobian
 

@@ -49,7 +49,14 @@ def divider(folder):
         close(gradients, [3/9e6, 3/9e6, 3/9000, -6/9000])
         assert s.output_units == ("A", "V") and s.parameter_units == ("Ohm", "Ohm")
         fails(lambda: s.evaluate([2000, -1]))
-        fails(lambda: s.evaluate([math.nan, 1]), "E_ARGUMENT")
+        fails(lambda: s.evaluate(array("d", [math.nan, 1])), "E_ARGUMENT")
+        for bad in ([True, 1], [1+1j, 2], [math.nan, 1]):
+            try:
+                s.evaluate(bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"accepted {bad}")
         close(s.evaluate([1e3, 2e3], jacobian=False)[0], [-.001, 1])
         close(s.evaluate([2e3, 1e3])[1], gradients)
 
@@ -126,6 +133,14 @@ def waveform():
     except ImportError:
         pass
     else:
+        with NativeSession(ROOT / "examples/filter.mi", ["dut.r", "dut.c"],
+                           ["amplitude"], experiment="bandwidth") as f:
+            try:
+                f.evaluate(np.array([1e3 + 1e3j, 1e-9]))
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("discarded reactance from a complex-valued edit")
         matrix = np.asarray(wave.samples)
         assert np.shares_memory(matrix, np.asarray(v))
         assert not matrix.flags.writeable
@@ -135,6 +150,8 @@ def waveform():
         del v, current, time
         assert matrix[-1, 1] == output
     with NativeSession(ROOT / "tests/power/driver.cir", [], ["heat", "work"]) as f:
+        values, jac = f.evaluate([])
+        assert len(values)==2 and len(jac)==0
         wave = f.trace([])
         assert wave.units == ("s", "W", "W")
         close(wave.column("heat"), [.001]*wave.samples.shape[0])
