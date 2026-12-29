@@ -317,3 +317,19 @@ for sign, deck in ((1, limited), (-1, reverse)):
     unobserved = run(deck)
     close(unobserved, "out", sign*read(watched, "out"), 2e-9)
     close(unobserved, "ifinal", sign*read(watched, "ifinal"), 2e-7)
+
+# An internal current source moves charge between the plates but
+# contributes nothing to their summed KCL. Leakage changes 0.999 V
+# by less than 0.1 nV in 10 µs. The two return resistances set the
+# common voltage even though both currents are below 1 pA.
+for pins in ("x y", "y x"):
+    plate = run(f"""I1 y x pwl(0 0 20n .01)
+R1 x 0 1G
+R2 y 0 1T
+Cfly {pins} 100n
+.tran to=10u
+.measure x v(x) at=10u
+.measure y v(y) at=10u
+""")
+    close(plate, "x", .999/1001, 1e-9)
+    close(plate, "y", -.999*1000/1001, 1e-9)

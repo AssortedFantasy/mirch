@@ -25,6 +25,7 @@ class NodalLinear {
     std::unique_ptr<Transform> transform;
     struct Plate { int node, group; double alpha; };
     vector<Plate> flying;
+    bool sum_flying = false;
     double lower = 0, upper = infinity;
     void select_floating(int nodes, double alpha);
     bool screen = false;

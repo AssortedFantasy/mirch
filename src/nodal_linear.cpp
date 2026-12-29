@@ -155,10 +155,34 @@ struct NodalLinear::Transform {
     size_t split;
     double last_alpha;
     Vec solution;
+    vector<int> cuts;
+    Vec balance;
 
-    Transform(const System& s, double alpha, size_t n, const vector<int>& root)
+    void drive(const Vec& rhs, const vector<int>& root, const Vec& endpoint) {
+        solution = rhs;
+        if (cuts.empty()) return;
+        // No capacitor crosses a cut. Sum the first stage drive and
+        // keep the endpoint's static drive for resolve(), before the
+        // integrator adds large opposing capacitor currents to it.
+        balance.resize(root.size());
+        for (int r : cuts) balance[r] = -endpoint[r];
+        for (int i = 0; i < int(root.size()); ++i) if (root[i] != i) {
+            solution[root[i]] += rhs[i];
+            balance[root[i]] -= endpoint[i];
+        }
+    }
+
+    Transform(const System& s, double alpha, size_t n, const vector<int>& root, bool flying)
         : source(s.layout), starts(n+1), split(s.df.size()), last_alpha(alpha) {
         auto layout = std::make_shared<JacobianLayout>();
+        if (flying) {
+            vector<bool> seen(root.size());
+            for (int i = 0; i < int(root.size()); ++i)
+                if (root[i] != i && !seen[root[i]]) {
+                    cuts.push_back(root[i]);
+                    seen[root[i]] = true;
+                }
+        }
         auto expand = [&](const Entries& in, Entries& out, vector<Copy>& refresh,
                           vector<unsigned char>& fixed, const vector<unsigned char>& mask,
                           size_t offset) {
@@ -174,8 +198,15 @@ struct NodalLinear::Transform {
                     if (!fixed.back()) refresh.push_back({k,out.size()});
                     out.push_back({e.row,col,e.value});
                 };
-                append(e.col);
-                if (e.col < int(root.size()) && root[e.col] != e.col) append(root[e.col]);
+                auto emit = [&]() {
+                    append(e.col);
+                    if (e.col < int(root.size()) && root[e.col] != e.col) append(root[e.col]);
+                };
+                emit();
+                if (flying && e.row < int(root.size()) && root[e.row] != e.row) {
+                    e.row = root[e.row];
+                    emit();
+                }
             }
         };
         const vector<unsigned char> none;
@@ -392,7 +423,8 @@ void NodalLinear::prepare_floating(const Circuit& c) {
     if (group.empty()) return;
     Vec cap(c.nodes), path(c.nodes);
     for (const auto& d : c.devices) {
-        if (d.kind != Kind::C && d.kind != Kind::R) continue;
+        if (d.kind == Kind::V || d.kind == Kind::L || d.kind == Kind::K || d.kind == Kind::I) continue;
+        if (d.kind != Kind::C && d.kind != Kind::R) return;
         int p = d.pin[0] < 0 ? -1 : group[d.pin[0]];
         int n = d.pin[1] < 0 ? -1 : group[d.pin[1]];
         if (d.kind == Kind::C && p >= 0 && p == n) cap[p] += std::abs(d.value);
@@ -428,6 +460,7 @@ void NodalLinear::select_floating(int nodes, double alpha) {
         } else upper = std::min(upper,limit);
     }
     if (!changed) root.clear();
+    sum_flying = changed;
 }
 
 void NodalLinear::prepare(const Circuit& c, bool diode_cuts) {
@@ -519,8 +552,8 @@ void NodalLinear::solve(const Circuit& c, const System& input, double alpha, Vec
 
     const auto& stamps = unassembled();
     if (!transform || !transform->update(stamps,alpha,rhs.size()))
-        transform = std::make_unique<Transform>(stamps,alpha,rhs.size(),root);
-    transform->solution = rhs;
+        transform = std::make_unique<Transform>(stamps,alpha,rhs.size(),root,sum_flying);
+    transform->drive(rhs,root,stamps.f);
     factor.solve(transform->matrix,alpha,transform->solution,stats);
     transform->restore(root,rhs,stats);
     ready = true;
@@ -532,6 +565,7 @@ void NodalLinear::resolve(Vec& rhs, Stats& stats, const Vec* iterate) {
     ready = false;
     if (transform && !gauge) {
         transform->solution = rhs;
+        for (int r : transform->cuts) transform->solution[r] = transform->balance[r];
         factor.resolve(transform->solution,stats);
         transform->restore(root,rhs,stats);
     } else factor.resolve(rhs,stats);
