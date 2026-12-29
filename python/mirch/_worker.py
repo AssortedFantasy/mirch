@@ -269,7 +269,8 @@ def _validate_sweep(row, design, args):
     gradient = row.get("analysis") == "sensitivity" and "--sensitivity" in args
     ac = row.get("analysis") == "ac" or gradient
     outer = axis.get("outer")
-    if (row["stats"]["method"] != ("ac-sweep" if ac else "dc-sweep") or "results" in row
+    if (row["stats"]["method"] != ("ac-sweep" if ac else "dc-sweep")
+            or "results" in row and (not ac or gradient or row["solve"] != "ok")
             or not isinstance(points, list) or row["stats"]["points"] != len(points)
             or "--ac" in args and not ac or "--dc" in args and ac
             or "outer" in axis and (ac or not isinstance(outer, dict))):
@@ -315,6 +316,17 @@ def _validate_sweep(row, design, args):
         raise ValueError()
     complete = True
     units = _units(design)
+    # One AC band reduction is distinct from a phasor at every point.
+    # Only a completed solve can produce band results.
+    band = None
+    if ac and not gradient and design is not None:
+        band = {q["name"]: units.pop(q["name"]) for q in design["queries"] if "reduction" in q}
+        if row["solve"] == "ok" and bool(band) != ("results" in row):
+            raise WorkerError("AC band measurements differ from the record")
+    if "results" in row:
+        if not row["results"] or row["results"].keys() & points[0]["results"].keys():
+            raise ValueError()
+        complete = _validate_results(row["results"], band)
     for i, point in enumerate(points):
         check_point(i, point)
         if not ac:

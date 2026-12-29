@@ -298,6 +298,46 @@ R1 out 0 1k
             with self.assertRaises(WorkerError):
                 validate_reply(row, "1", str(deck), args, "bandwidth", True)
 
+    def test_band_observations(self):
+        from copy import deepcopy
+        from mirch._worker import validate_reply
+
+        path = Path("filter.cir").absolute()
+        path.write_text("""V1 in 0 ac 2
+R1 in out 1k
+C1 out 0 1n
+.ac dec 20 1k 1Meg
+.measure ac trace vdb(out)
+""")
+        for record in (False, True):
+            with study(path, mirch=MIRCH, record=record) as base:
+                query = dict(unity="when vdb(out)=0", phase="find vp(out) when vdb(out)=0")
+                a = base.ask(**query)
+                self.assertAlmostEqual(a.value("unity", "Hz") / (math.sqrt(3)/(math.tau*1e-6)), 1, delta=.001)
+                self.assertAlmostEqual(a.value("phase", "deg"), -60, delta=.03)
+                self.assertEqual(a.status("unity"), "ok")
+                self.assertGreater(next(a.sweep("Hz"))[1].value("trace", "dB"), 6)
+                with self.assertRaises(ValueError):
+                    a.value("trace", "dB")
+                b = base.edit("C1.c", "10n").ask(**query)
+                self.assertAlmostEqual(b.value("unity", "Hz"), a.value("unity", "Hz")/10)
+                with self.assertRaises(CaseError):
+                    base.ask(invalid="find vm(out) at=1")
+                m = base.ask(missing="when vm(out)=3")
+                self.assertEqual(m.status("missing"), "no_crossing_in_window")
+                self.assertEqual(base.ask(**query).value("phase", "deg"), a.value("phase", "deg"))
+                if record:
+                    args = [t for k, v in query.items() for t in ("--ask", f"{k} {v}")]
+                    validate_reply(a.row, a.row["case"], str(path), args, "", True)
+                    for change in ("unit", "missing"):
+                        row = deepcopy(a.row)
+                        if change == "missing":
+                            del row["results"]
+                        else:
+                            row["results"]["unity"]["unit"] = "V"
+                        with self.assertRaises(WorkerError):
+                            validate_reply(row, row["case"], str(path), args, "", True)
+
     def test_nested_sweep(self):
         from copy import deepcopy
         from mirch._worker import validate_reply

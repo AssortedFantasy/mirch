@@ -16,12 +16,19 @@ struct AcPoint {
     Results results;
 };
 
+struct BandObservation {
+    string status;
+    double value = 0, hz = 0, lo = 0, hi = 0;
+    int count = 0;
+};
+
 struct AcSeries {
     vector<AcPoint> points;
     Stability stability;
     std::optional<Error> failure;
     double failed_value = 0;
     int linearizations = 0;
+    vector<BandObservation> observations; // indexed like queries, empty if no reductions
 };
 
 // Evaluate one bound design in order. Stop at the first failed frequency.

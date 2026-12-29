@@ -187,3 +187,112 @@ for key, name, expected in [("Rload.r","y",.003), ("H1.gain","z",.001),
 [answer] = run(["sensitivity","--json","--wrt","F1.gain","-"],
                controlled.replace("POLY(1) Vs 0 3","Vs 3"))
 close(answer["sweep"]["points"][0]["results"]["y"]["derivatives"]["F1.gain"], 2.)
+
+# A 2 V drive into a one-pole low-pass reaches unity at sqrt(3) / RC
+# rad/s. The phase there is -60 degrees. Measure it on the same grid.
+bode = """Vin in 0 ac 2
+R1 in out 1k
+C1 out 0 1n
+.ac dec 200 1k 10Meg
+.meas ac gain MAX vdb(out)
+.meas ac ugbw WHEN vdb(out)=0
+.meas ac lag FIND vp(out) WHEN vdb(out)=0 fall=1
+.meas ac gain100 FIND v(out) mag AT=100k
+.meas ac drop FIND vr(in,out) AT=100k
+.meas ac imag FIND vi(out) AT=100k
+.meas ac current FIND im(R1) AT=100k
+.meas ac ampdb FIND idb(R1) AT=100k
+.meas ac angle FIND ip(R1) AT=100k
+.meas ac trace vdb(out)
+"""
+unity = math.sqrt(3)/(math.tau*1e-6)
+response = 2/(1+1j*math.tau*.1)
+for flags in ([], ["--generic"]):
+    [row] = run([*flags, "-"], bode)
+    assert set(row["sweep"]["points"][0]["results"]) == {"trace"}
+    r = row["results"]
+    close(r["gain"]["value"], 20*math.log10(2/math.hypot(1, math.tau*.001)))
+    assert r["gain"]["unit"] == "dB" and r["gain"]["at_hz"] == 1e3
+    crossing = r["ugbw"]
+    assert crossing["crossings"] == 1 and crossing["unit"] == "Hz"
+    assert crossing["bracket_hz"][0] < unity < crossing["bracket_hz"][1]
+    assert abs(crossing["value"] / unity - 1) < 1e-5
+    assert r["lag.when"] == crossing and r["lag"]["at_hz"] == crossing["value"]
+    assert abs(r["lag"]["value"] + 60) < .001
+    close(r["gain100"]["value"], abs(response))
+    close(r["imag"]["value"], response.imag)
+    current = (2-response)/1000
+    close(r["drop"]["value"], current.real*1000)
+    close(r["current"]["value"], abs(current))
+    close(r["ampdb"]["value"], 20*math.log10(abs(current)))
+    close(r["angle"]["value"], math.degrees(math.atan2(current.imag, current.real)))
+
+# Series RLC. At half power the magnitude of the reactance equals R.
+# There are two crossings separated by R/L rad/s.
+resonator = """V1 a 0 ac 1
+L1 a b 1m
+C1 b c 1m
+R1 c 0 1
+.ac dec 200 10 10k
+.meas ac width trig vm(c) val=.7071067811865476 rise=1 targ vm(c) val=.7071067811865476 fall=1
+.meas ac upper when vm(c)=.7071067811865476 cross=last
+.meas ac lower when v(c) mag=.7071067811865476 cross=1
+.meas ac none find vp(c) when vm(c)=.7071067811865476 cross=3
+.meas ac high max vm(c)
+.meas ac low min vm(c)
+.meas ac spread pp vm(c)
+"""
+[row] = run(["-"], resonator, ok=False)
+r = row["results"]
+assert row["status"] == "incomplete" and row["solve"] == "ok"
+assert r["none"]["status"] == "no_crossing_in_window" and "value" not in r["none"]
+assert all(r[name]["crossings"] == 2 for name in ("none.when", "lower", "upper"))
+assert r["width.trig"]["value"] == r["lower"]["value"]
+assert r["width"]["at_hz"] == r["upper"]["value"]
+assert abs(r["width"]["value"] * math.tau / 1000 - 1) < 3e-5
+close(r["spread"]["value"], r["high"]["value"]-r["low"]["value"])
+
+# A delay wraps the principal angle. Interpolating straight through zero
+# would invent a crossing. Also check clipped endpoints and the Hz mean.
+line = """V1 d 0 ac 1
+Rs d a 50
+T1 a 0 b 0 z0=50 td=1n
+Rl b 0 50
+.ac lin 4 200Meg 800Meg
+.meas ac trace vup(b)
+.meas ac bad when vp(b)=0
+.meas ac good when vup(b)=-180
+.meas ac turn find vp(b) at=500Meg
+.meas ac mean avg vup(b) from=250Meg to=600Meg
+.meas ac first max vup(b) from=250Meg
+"""
+[row] = run(["-"], line, ok=False)
+r = row["results"]
+assert r["bad"]["status"] == "phase_wrap" and "value" not in r["bad"]
+close(r["good"]["value"], 5e8)
+close(abs(r["turn"]["value"]), 180)
+close(r["mean"]["value"], -153)
+close(r["first"]["value"], -90)
+for p in row["sweep"]["points"]:
+    close(p["results"]["trace"]["value"], -360e-9*p["value"])
+
+[row] = run(["-"], rc + """.ac dec 1 1 50
+.meas ac end find vm(b) at=50
+.meas ac flat when vm(a)=1
+.meas ac zero min vdb(a,a)
+""", ok=False)
+for name, reason in (("end", "outside_sampled_band"), ("flat", "ambiguous_crossing"),
+                     ("zero", "undefined_db")):
+    assert row["results"][name]["status"] == reason and "value" not in row["results"][name]
+
+[failed] = run(["-"], tank+".meas ac peak max vm(a)", ok=False)
+assert failed["solve"] == "failed" and "results" not in failed and failed["sweep"]["failed_point"] == 2
+for bad in ("max vp(a) from=1 to=0", "find vdb(b) at=200", "when vm(b)=1 cross=0",
+            "when vm(b)=1 fall=1 rise=1", "rms vm(a)", "find vdb(a) when vm(b)=1 level=2"):
+    [row] = run(["-"], rc+".ac lin 3 1 100\n.meas ac test "+bad, ok=False)
+    assert row["status"] == "invalid", bad
+
+[sensitivity] = run(["sensitivity", "--json", "--wrt", "R1.r", "-"],
+                    rc+".ac freq=100k\n.meas ac db vdb(b)")
+slope = sensitivity["results"]["db"]["derivatives"]["R1.r"]
+close(slope, -20/math.log(10) * (math.tau*.1)**2 / (1+(math.tau*.1)**2) / 1000)

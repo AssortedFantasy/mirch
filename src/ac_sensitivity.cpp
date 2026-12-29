@@ -463,11 +463,12 @@ struct AcDesign {
         check(c.cascades.empty(), "Expected explicit devices for AC sensitivity.");
         check(!c.queries.empty(), "Request at least one measurement.");
         for (const auto& q : c.queries) {
+            check(q.band == Metric::Value, q.name + " is a band measurement. Request a phasor at each frequency for AC sensitivity.");
             check(q.device_current < 0, q.name + " needs an AC device current derivative. "
                   "Use a series 0 V source and probe its branch.");
             check(q.metric == Metric::Real || q.metric == Metric::Imag ||
-                  q.metric == Metric::Mag || q.metric == Metric::Phase,
-                  q.name + " needs real, imag, mag or phase in AC sensitivity.");
+                  q.metric == Metric::Mag || q.metric == Metric::Phase || q.metric == Metric::Decibels,
+                  q.name + " needs real, imag, mag, db or phase in AC sensitivity.");
         }
         available = !compact_geometry && !edit;
         bool any_shift = false;
@@ -889,6 +890,20 @@ Sensitivity evaluate_ac_sensitivity(const Circuit& c, AcSensitivityCache& cache,
         case Metric::Imag:
             wi = 1.0;
             break;
+        case Metric::Decibels: {
+            // d[20 log10 |v|] = 20/ln(10) Re[dv/v]. Scale both components
+            // before forming the squared norm.
+            double scale = std::max(std::abs(v.real()),std::abs(v.imag()));
+            Phasor normal = v/scale; // zero already returned undefined_db
+            Phasor w = (20/std::numbers::ln10/std::norm(normal)) * normal/scale;
+            if (!std::isfinite(w.real()) || !std::isfinite(w.imag())) {
+                result.status = "singular_magnitude";
+                continue;
+            }
+            wr = w.real();
+            wi = w.imag();
+            break;
+        }
         case Metric::Mag: {
             const double r = std::hypot(v.real(), v.imag());
             if (!(r > 0.0)) {

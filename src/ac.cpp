@@ -189,11 +189,19 @@ void stamp_ports(const Circuit& c, const vector<Segment>& ports, Entries& matrix
 } // namespace
 
 Result measure_phasor(Phasor value, const Query& q) {
-    Result result{unit(q)};
+    Result result{projection_unit(q)};
     switch (q.metric) {
     case Metric::Real: result.value = value.real(); break;
     case Metric::Imag: result.value = value.imag(); break;
     case Metric::Mag: result.value = std::abs(value); break;
+    case Metric::Decibels: {
+        // Scale first so even a subnormal phasor has the correct dB value.
+        double scale = std::max(std::abs(value.real()),std::abs(value.imag()));
+        if (scale == 0) result.status = "undefined_db";
+        else result.value = 20*(std::log10(scale) + std::log10(std::abs(value/scale)));
+        break;
+    }
+    case Metric::UnwrappedPhase: // anchored to the first point by ac_sweep
     case Metric::Phase:
         if (value == 0.0)
             result.status = "undefined_phase";

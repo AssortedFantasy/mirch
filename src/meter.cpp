@@ -138,6 +138,10 @@ double read_probe(const Circuit& c, const Query& q, const Vec& x, double t,
 }
 
 string unit(const Query& q) {
+    return q.frequency_crossing() ? "Hz" : projection_unit(q);
+}
+
+string projection_unit(const Query& q) {
     if (q.power) return q.metric == Metric::Integral ? "J" : q.metric == Metric::Deriv ? "W/s" : "W";
     switch (q.metric) {
     case Metric::Rise:
@@ -146,6 +150,8 @@ string unit(const Query& q) {
     case Metric::Settled: return "s";
     case Metric::Deriv: return q.current ? "A/s" : q.thermal ? "K/s" : "V/s";
     case Metric::Integral: return q.current ? "C" : q.thermal ? "K*s" : "V*s";
+    case Metric::Decibels: return "dB";
+    case Metric::UnwrappedPhase:
     case Metric::Phase: return "deg";
     default: return q.current ? "A" : q.thermal ? "K" : "V";
     }

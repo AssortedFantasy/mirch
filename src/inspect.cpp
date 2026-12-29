@@ -207,7 +207,7 @@ void experiment(const Circuit& c, std::ostream& out, const mi::Design* design, c
         << ",\"nodes\":" << c.nodes << ",\"queries\":[";
     static constexpr const char* metrics[] = {"value","rise","fall","min","max","integral",
                                                "real","imag","mag","phase","settled",
-                                               "avg","rms","pp","deriv","cross","find"};
+                                               "avg","rms","pp","deriv","cross","find","db","unwrapped"};
     bool first_query = true;
     for (size_t i=0; i<c.queries.size(); ++i) {
         if (!selected.all && !selected.queries.contains(i)) continue;
@@ -216,7 +216,21 @@ void experiment(const Circuit& c, std::ostream& out, const mi::Design* design, c
         first_query = false;
         out << "{\"name\":" << json(q.name) << ",\"probe\":" << json(q.probe)
             << ",\"metric\":" << json(metrics[int(q.metric)]) << ",\"unit\":" << json(unit(q));
-        if (c.opt.analysis == Analysis::Tran) {
+        if (q.band != Metric::Value) {
+            out << R"(,"reduction":)" << json(metrics[int(q.band)]);
+            if (q.when >= 0) out << R"(,"when":)" << json(c.queries.at(q.when).name);
+            if (q.band == Metric::Find) {
+                if (q.when < 0) out << R"(,"at_hz":)" << q.at;
+            } else {
+                out << R"(,"from_hz":)" << q.from;
+                if (q.to != infinity) out << R"(,"to_hz":)" << q.to;
+                if (q.frequency_crossing()) {
+                    out << R"(,"level":)" << q.level << R"(,"count":)";
+                    if (q.count < 0) out << R"("last")";
+                    else out << q.count;
+                }
+            }
+        } else if (c.opt.analysis == Analysis::Tran) {
             if (q.when >= 0) out << ",\"when\":" << json(c.queries.at(q.when).name);
             else if (q.point()) out << ",\"at\":" << q.at;
             else out << ",\"from\":" << q.from << ",\"to\":" << q.to;

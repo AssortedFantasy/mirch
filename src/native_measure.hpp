@@ -4,6 +4,18 @@
 
 namespace mirch::input {
 
+inline Metric phasor(View type) {
+    if (type.size() < 2 || (type[0] != 'v' && type[0] != 'i')) return Metric::Value;
+    const auto suffix = type.substr(1);
+    if (suffix == "db") return Metric::Decibels;
+    if (suffix == "m") return Metric::Mag;
+    if (suffix == "p") return Metric::Phase;
+    if (suffix == "up") return Metric::UnwrappedPhase;
+    if (suffix == "r") return Metric::Real;
+    if (suffix == "i") return Metric::Imag;
+    return Metric::Value;
+}
+
 inline Metric reduction(View mode) {
     if (mode == "min") return Metric::Min;
     if (mode == "max") return Metric::Max;
@@ -44,7 +56,7 @@ inline Measurement measurement(Cursor& in) {
         // 'tran' remains a legal result name in '.measure tran v(n) ...'.
         Cursor look = in;
         auto next = lower(look.word());
-        if (!((next == "v" || next == "i" || next == "p") && look.eat('(')) && next != "trig") {
+        if (!((next == "v" || next == "i" || next == "p" || phasor(next) != Metric::Value) && look.eat('(')) && next != "trig") {
             m.analysis = analysis;
             m.name = in.name();
         }
@@ -66,12 +78,16 @@ inline Measurement measurement(Cursor& in) {
     Cursor fields{probe.text.substr(end + 1)};
     while (!fields.empty()) {
         size_t size = probe.text.size() - fields.text.size();
-        if (lower(fields.word()) == (mode == "trig" ? "targ" : "when")) {
+        auto field = lower(fields.word());
+        if (field == (mode == "trig" ? "targ" : "when")) {
             if (fields.empty()) fail("expected a crossing probe", "E_MEASURE");
             m.first = probe.text.substr(0, size);
             m.target = fields.text;
             return m;
         }
+        // A native projection, e.g. FIND v(n) phase WHEN v(n) db=0.
+        if (field == "mag" || field == "db" || field == "phase" ||
+            field == "unwrapped" || field == "real" || field == "imag") continue;
         if (mode != "trig") break;
         fields.require('=');
         fields.field_value();

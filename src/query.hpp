@@ -48,7 +48,7 @@ struct Options {
     bool projected() const { return method == TranMethod::Bdf || method == TranMethod::Trap; }
 };
 enum class Metric { Value, Rise, Fall, Min, Max, Integral, Real, Imag, Mag, Phase, Settled,
-                    Avg, Rms, PeakToPeak, Deriv, Cross, Find };
+                    Avg, Rms, PeakToPeak, Deriv, Cross, Find, Decibels, UnwrappedPhase };
 struct Query {
     string name, probe;
     int index = -1, negative = -1; // x[index] - x[negative] for solved quantities, -1 for ground
@@ -63,6 +63,12 @@ struct Query {
     int current_copies = 1; // divide a synchronized stamp to observe one indexed copy
     int when = -1; // preceding primitive trigger for FIND/DERIV at a crossing
     bool power = false; // total electrical power entering device_current, watts
+    // On an AC band, metric selects a real projection of each phasor.
+    // A second operator can ask for a single observation of that curve.
+    Metric band = Metric::Value;
+    bool frequency_crossing() const {
+        return band == Metric::Rise || band == Metric::Fall || band == Metric::Cross;
+    }
     bool area() const { return metric == Metric::Integral || metric == Metric::Avg; }
     bool crossing() const { return metric == Metric::Rise || metric == Metric::Fall || metric == Metric::Cross; }
     bool point() const { return metric == Metric::Value || (metric == Metric::Deriv && when < 0); }
@@ -73,5 +79,6 @@ inline double read(const Vec& x, const Query& q) {
     return get(x,q.index) - get(x,q.negative);
 }
 string unit(const Query& q);
+string projection_unit(const Query& q);
 
 } // namespace mirch

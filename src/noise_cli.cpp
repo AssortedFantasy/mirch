@@ -160,7 +160,7 @@ int differences(const BoundCase& bound,const vector<std::array<string,3>>& args,
     const auto& c=bound.circuit();
     auto probe=[&](const string& name) {
         const auto& q=c.queries[bound.observation(name)];
-        if (q.metric!=Metric::Mag || q.current)
+        if (q.band!=Metric::Value || q.metric!=Metric::Mag || q.current)
             throw Error("E_NOISE_PROBE",name+" must be an AC voltage magnitude observation.");
         return q;
     };
@@ -276,7 +276,7 @@ struct NoiseOptions {
             request.observations.push_back(c.queries[i]);
         }
         for (const auto& q : request.observations.empty() ? c.queries : request.observations)
-            if (q.metric!=Metric::Mag)
+            if (q.band!=Metric::Value || q.metric!=Metric::Mag)
                 throw Error("E_NOISE_PROBE",q.name+" is not a magnitude. Use --observe NAME "
                             "to select a mag observation for noise.");
         for (const auto& [name,literal] : extra) {

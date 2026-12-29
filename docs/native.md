@@ -60,6 +60,9 @@ takes it from a parameter. Other uses of that parameter keep their own value.
 For a [frequency grid](stream.md#sweep-a-frequency), use `.ac dec 20 1k 1Meg`
 for 61 points, `.ac oct 4 1k 8k` for 13, or `.ac lin 11 1k 2k` for 11.
 The same phasor measurements apply at every point.
+For a [Bode measurement](../tests/ac_band/README.md), try
+`.meas ac peak max vdb(out)` or `.meas ac lag find vp(out) when vdb(out)=0`.
+Mirch reports phase in degrees.
 Voltage differences use `v(a,b)`. Windowed transient operations default
 to [TSTART, stop], with [TSTART](#transient-steps-and-initial-state)
 normally zero. Use fall=1 for the first falling edge.

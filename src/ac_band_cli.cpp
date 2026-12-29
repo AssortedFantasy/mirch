@@ -40,8 +40,14 @@ bool report_ac_sweep(const Circuit& c, const AcSeries& series, const Stats& s, d
                      const string& id, const string& mode, const string& record, bool human) {
     const auto& points = series.points;
     bool complete = !series.failure;
-    for (const auto& p : points)
-        for (const auto& r : p.results) if (r.status != "ok") complete = false;
+    for (size_t i=0; i<c.queries.size(); ++i) {
+        if (c.queries[i].band != Metric::Value) {
+            if (!series.failure && series.observations[i].status != "ok") complete = false;
+        } else {
+            for (const auto& p : points)
+                if (p.results[i].status != "ok") complete = false;
+        }
+    }
     if (series.failure)
         std::cerr << id << " " << series.failure->code << " AC point " << points.size()+1 << " at "
                   << std::setprecision(17) << series.failed_value << " Hz " << series.failure->what() << '\n';
@@ -49,12 +55,31 @@ bool report_ac_sweep(const Circuit& c, const AcSeries& series, const Stats& s, d
     if (human) {
         out << "AC " << c.opt.band.name() << " sweep  /  " << points.size() << " of "
             << c.opt.band.count << " points  /  equilibrium stability " << series.stability.status
-            << "\nfrequency (Hz)\tmethod";
-        for (const auto& q : c.queries) out << '\t' << q.name << " (" << unit(q) << ')';
-        out << std::setprecision(10);
-        for (const auto& p : points) {
+            << std::setprecision(10);
+        for (size_t i=0; i<series.observations.size(); ++i) {
+            const auto& q = c.queries[i];
+            if (q.band == Metric::Value) continue;
+            const auto& r = series.observations[i];
+            out << '\n' << q.name << "  ";
+            if (r.status != "ok") out << r.status;
+            else {
+                out << r.value << ' ' << unit(q);
+                if (r.hz && !q.frequency_crossing()) out << " at " << r.hz << " Hz";
+                if (r.lo < r.hi) out << "  [" << r.lo << ", " << r.hi << "] Hz";
+                if (r.count > 1) out << "  (" << r.count << " crossings)";
+            }
+        }
+        bool table = false;
+        for (const auto& q : c.queries) if (q.band == Metric::Value) {
+            if (!table) out << "\nfrequency (Hz)\tmethod";
+            table = true;
+            out << '\t' << q.name << " (" << unit(q) << ')';
+        }
+        if (table) for (const auto& p : points) {
             out << '\n' << p.value << '\t' << p.method;
-            for (const auto& r : p.results) {
+            for (size_t i=0; i<p.results.size(); ++i) {
+                if (c.queries[i].band != Metric::Value) continue;
+                const auto& r = p.results[i];
                 out << '\t';
                 if (r.status == "ok") out << r.value;
                 else out << r.status;
@@ -68,6 +93,27 @@ bool report_ac_sweep(const Circuit& c, const AcSeries& series, const Stats& s, d
         if (series.failure) out << R"(,"error":)" << json_error(*series.failure);
         if (!record.empty()) out << R"(,"record":)" << record;
         write_stability(out,series.stability);
+        if (!series.observations.empty()) {
+            out << R"(,"results":{)";
+            bool comma = false;
+            for (size_t i=0; i<series.observations.size(); ++i) {
+                const auto& q = c.queries[i];
+                if (q.band == Metric::Value) continue;
+                const auto& r = series.observations[i];
+                out << (comma ? "," : "") << json(q.name) << R"(:{"unit":)" << json(unit(q))
+                    << R"(,"status":)" << json(r.status);
+                if (r.status == "ok") {
+                    out << R"(,"value":)" << r.value;
+                    if (r.hz) out << R"(,"at_hz":)" << r.hz;
+                    if (r.lo < r.hi) out << R"(,"bracket_hz":[)" << r.lo << ',' << r.hi << ']';
+                }
+                if (q.frequency_crossing() && (r.status == "ok" || r.status == "no_crossing_in_window"))
+                    out << R"(,"crossings":)" << r.count;
+                out << '}';
+                comma = true;
+            }
+            out << '}';
+        }
         write_ac_axis(c.opt.band,out);
         if (series.failure)
             out << R"(,"failed_point":)" << points.size()+1 << R"(,"failed_value":)" << series.failed_value;

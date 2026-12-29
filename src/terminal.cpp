@@ -34,7 +34,7 @@ string engineering(double x, const string& unit, int digits) {
     if (x == 0) return "0 " + unit;
     // A prefix on a powered base unit is itself raised to that power.
     // Keep the decimal scale explicit for compound dimensions.
-    if (unit.find_first_of("^*/") != string::npos || unit == "deg" || std::abs(x)<1e-18 || std::abs(x)>=1e15)
+    if (unit.find_first_of("^*/") != string::npos || unit == "deg" || unit == "dB" || std::abs(x)<1e-18 || std::abs(x)>=1e15)
         return number(x,digits) + " " + unit;
     int group = std::clamp(int(std::floor(std::log10(std::abs(x))/3)),-6,4);
     double value = x/std::pow(1000.,group);
@@ -93,7 +93,17 @@ string question(const Query& q, const Circuit& c) {
                           q.metric == Metric::Min ? " minimum" : " maximum") + window;
     }
     string op = q.metric == Metric::Mag ? "magnitude" : q.metric == Metric::Phase ? "phase" :
+                q.metric == Metric::Decibels ? "dB" : q.metric == Metric::UnwrappedPhase ? "unwrapped phase" :
                 q.metric == Metric::Real ? "real" : "imaginary";
+    if (q.band == Metric::Find)
+        op += " at " + (q.when < 0 ? engineering(q.at,"Hz") : c.queries.at(q.when).name);
+    else if (q.frequency_crossing()) {
+        op += q.band == Metric::Rise ? " rise " : q.band == Metric::Fall ? " fall " : " crossing ";
+        op += (q.count < 0 ? "last" : std::to_string(q.count)) + " at " + number(q.level) + " " + projection_unit(q);
+        if (q.when >= 0) op += " minus " + c.queries.at(q.when).name;
+    } else if (q.band != Metric::Value)
+        op += q.band == Metric::Max ? " maximum" : q.band == Metric::Min ? " minimum" :
+              q.band == Metric::Avg ? " average" : " peak-to-peak";
     if (analysis == Analysis::HB)
         op += " (" + std::to_string(q.k) + "," + std::to_string(q.l) + ")";
     return q.probe + " " + op;
@@ -109,6 +119,8 @@ string describe(const Circuit& c) {
     if (c.opt.analysis == Analysis::Tran)
         return "Transient to " + coordinate(c.opt.stop) +
                (c.prebias.release_at_zero ? " from .ic" : c.prebias ? " from prebias" : c.opt.given ? " from initial conditions" : " from DC bias");
+    if (c.opt.analysis == Analysis::AC && c.opt.band.count)
+        return "Small signal from " + engineering(c.opt.band.start,"Hz") + " to " + engineering(c.opt.band.stop,"Hz");
     if (c.opt.analysis == Analysis::AC) return "Small signal at " + engineering(c.opt.freq,"Hz");
     return "Harmonic balance at " + engineering(c.opt.freq,"Hz") +
            (c.opt.freq2 ? " and " + engineering(c.opt.freq2,"Hz") : "");

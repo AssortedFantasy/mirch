@@ -56,7 +56,7 @@ class Answer:
             yield drive, Answer(data)
 
     def status(self, name: str) -> str:
-        if "sweep" in self.row:
+        if "sweep" in self.row and name not in self.row.get("results", {}):
             raise ValueError("Read each point with answer.sweep(unit)")
         if self.row.get("analysis") == "noise":
             return self.row["results"][name]["input_status"]
@@ -78,7 +78,7 @@ class Answer:
 
     def value(self, name: str, unit: str) -> float:
         """Require an available measurement in the given SI unit."""
-        if "sweep" in self.row:
+        if "sweep" in self.row and name not in self.row.get("results", {}):
             raise ValueError("Read each point with answer.sweep(unit)")
         if self.row.get("analysis") in ("bias", "noise", "scattering", "stb", "pss"):
             raise ValueError("This analysis returns a report. Read answer.row for its fields.")
@@ -310,7 +310,7 @@ def study(path: str | Path, *, mirch: str | Path | None = None, experiment: str 
             if row.get("analysis") in ("bias", "scattering", "noise", "stb", "pss"):
                 return Answer(row)
             sample = row["sweep"]["points"][0] if "sweep" in row else row
-            missing = (shared.keys() | extra.keys()) - sample["results"].keys()
+            missing = (shared.keys() | extra.keys()) - sample["results"].keys() - row.get("results", {}).keys()
             if missing:
                 raise WorkerError(f"missing measurement {min(missing)}")
             return Answer(row)

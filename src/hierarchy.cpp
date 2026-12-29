@@ -592,6 +592,7 @@ Map<Requests> requests(const Map<double>& overrides, const vector<Line>& queries
                 Cursor probe{body};
                 if (probe.empty()) continue;
                 auto type = lower(probe.word());
+                if (phasor(type) != Metric::Value) type.resize(1);
                 if (type != "v" && type != "i" && type != "p") continue;
                 probe.require('(');
                 collect(probe.name(), false);

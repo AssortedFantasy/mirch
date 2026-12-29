@@ -458,18 +458,74 @@ struct Observations {
         in.require(')');
     }
 
+    void band_query(Cursor& in, Query& q, View prefix, int when) {
+        const auto& b = c.opt.band;
+        if (!b.count)
+            fail("AC reduction requires a frequency grid. Use .ac lin, dec or oct", "E_MEASURE");
+        q.when = when;
+        if (prefix == "find") {
+            q.band = Metric::Find;
+            if (when >= 0) return;
+            Fields fields(in);
+            q.at = value(fields.take("at",true));
+            if (q.at < b.start || q.at > b.stop)
+                fail("AT outside AC sweep", "E_WINDOW");
+            fields.finish();
+            return;
+        }
+
+        View threshold;
+        if (prefix == "when") {
+            in.require('=');
+            threshold = in.field_value();
+        }
+        Fields fields(in);
+        if (prefix == "when" || prefix == "trig") {
+            if (prefix == "trig") threshold = fields.take("val",true);
+            q.level = value(threshold);
+            auto rise = fields.take("rise"), fall = fields.take("fall"), cross = fields.take("cross");
+            if (!rise.empty() + !fall.empty() + !cross.empty() > 1)
+                fail("choose one of rise, fall or cross", "E_MEASURE");
+            q.band = !rise.empty() ? Metric::Rise : !fall.empty() ? Metric::Fall : Metric::Cross;
+            auto index = !rise.empty() ? rise : !fall.empty() ? fall : cross;
+            if (!index.empty())
+                q.count = lower(index) == "last" ? -1 : count(value(index),"crossing count");
+        } else {
+            q.band = reduction(prefix);
+            if (q.band != Metric::Min && q.band != Metric::Max &&
+                q.band != Metric::PeakToPeak && q.band != Metric::Avg)
+                fail("AC supports MIN, MAX, PP, AVG, FIND, WHEN or TRIG/TARG", "E_MEASURE");
+        }
+        q.from = field(fields,"from",b.start);
+        q.to = field(fields,"to",infinity);
+        if (q.from < b.start || q.from > b.stop || q.to < q.from || (q.to != infinity && q.to > b.stop))
+            fail("expected AC start <= from <= to <= stop", "E_WINDOW");
+        fields.finish();
+    }
+
     void query(Cursor& in, Query& q, View prefix, int when) {
         auto type = lower(in.word());
+        if (c.opt.analysis == Analysis::AC) {
+            q.metric = phasor(type);
+            if (q.metric != Metric::Value) type.resize(1);
+        }
         bind_probe(in,q,type);
         if (c.opt.analysis == Analysis::Op || c.opt.analysis == Analysis::DC) return;
         if (c.opt.analysis == Analysis::AC || c.opt.analysis == Analysis::HB) {
-            auto mode = lower(in.word());
-            if (mode == "real") q.metric = Metric::Real;
-            else if (mode == "imag") q.metric = Metric::Imag;
-            else if (mode == "mag") q.metric = Metric::Mag;
-            else if (mode == "phase") q.metric = Metric::Phase;
-            else fail("expected real, imag, mag or phase");
-            if (c.opt.analysis == Analysis::HB) {
+            if (q.metric == Metric::Value) {
+                auto mode = lower(in.word());
+                if (mode == "real") q.metric = Metric::Real;
+                else if (mode == "imag") q.metric = Metric::Imag;
+                else if (mode == "mag") q.metric = Metric::Mag;
+                else if (mode == "phase") q.metric = Metric::Phase;
+                else if (c.opt.analysis == Analysis::HB) fail("expected real, imag, mag or phase");
+                else if (mode == "db") q.metric = Metric::Decibels;
+                else if (mode == "unwrapped") q.metric = Metric::UnwrappedPhase;
+                else fail("expected real, imag, mag, db, phase or unwrapped");
+            }
+            if (c.opt.analysis == Analysis::AC) {
+                if (!prefix.empty()) band_query(in,q,prefix,when);
+            } else {
                 Fields fields(in);
                 auto index = [&](View key, int limit) {
                     double x = field(fields, key, 0);
@@ -550,8 +606,8 @@ struct Observations {
             static constexpr View analyses[] = {"op","tran","ac","hb","dc"};
             if (!m.analysis.empty() && m.analysis != analyses[int(c.opt.analysis)])
                 fail(".measure " + m.analysis + " does not match this analysis", "E_MEASURE");
-            if (!m.mode.empty() && c.opt.analysis != Analysis::Tran)
-                fail(m.mode + " requires .tran", "E_MEASURE");
+            if (!m.mode.empty() && c.opt.analysis != Analysis::Tran && c.opt.analysis != Analysis::AC)
+                fail(m.mode + " requires .tran or .ac", "E_MEASURE");
             auto add = [&](string name, View body, View mode, int when = -1) {
                 reserve_name(name);
                 auto& q = queries.emplace_back();
@@ -560,6 +616,7 @@ struct Observations {
                 query(probe, q, mode, when);
                 validate_power(q);
                 probe.finish();
+                if (c.opt.analysis == Analysis::AC) return;
                 if (when >= 0) {
                     q.from = queries.at(when).from;
                     q.to = queries.at(when).to;
@@ -573,6 +630,10 @@ struct Observations {
             if (m.mode != "trig") {
                 add(name + ".when", m.target, "when");
                 return add(std::move(name), m.first, m.mode, i);
+            }
+            if (c.opt.analysis == Analysis::AC) {
+                add(name + ".trig",m.first,"trig");
+                return add(std::move(name),m.target,"trig",i);
             }
             reserve_name(name);
             add(name + ".trig", m.first, {});

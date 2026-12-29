@@ -143,6 +143,11 @@ nonzero for failures and incomplete measurements. `--record` and
 equal to its start. Port and spectral noise commands default to the
 deck grid when no separate frequencies are requested.
 
+[AC reductions](../tests/ac_band/README.md) on a native grid appear once
+in top-level `results` after a successful solve. Pointwise probes stay in
+`sweep.points[].results`. In Python, use `answer.value(name, unit)` for a
+reduction. The record marks each such query with its `reduction`.
+
 The general path reports one `stats.linearizations` per successful grid.
 A passive reduction can need zero. Every point has its own numerical
 solve. The single `stability` verdict concerns the common bias. A finite

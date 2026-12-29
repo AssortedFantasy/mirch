@@ -57,9 +57,12 @@ DCOverride::~DCOverride() {
 }
 
 void write_results(std::ostream& out, const Circuit& c, const Results& results, const vector<string>& methods) {
+    bool comma = false;
     for (size_t i=0; i<results.size(); ++i) {
+        if (c.queries[i].band != Metric::Value) continue; // reported once for the entire AC band
         const auto& r = results[i];
-        if (i) out << ',';
+        if (comma) out << ',';
+        comma = true;
         out << json(c.queries[i].name) << ":{\"unit\":" << json(r.unit)
             << ",\"status\":" << json(r.status);
         if (!methods.empty()) out << ",\"method\":" << json(methods[i]);

@@ -99,6 +99,9 @@ void BoundCase::require_primitive(const string& tool) const {
 
 void BoundCase::select_one(const string& tool, const std::optional<string>& name) {
     require_primitive(tool);
+    for (const auto& q : circuit().queries)
+        if (q.band != Metric::Value)
+            throw Error("E_PROBE",tool + " requires primitive observations. " + q.name + " is a band measurement.");
     if (!name) return;
     auto& queries = circuit().queries;
     auto probe = queries[observation(*name)];
