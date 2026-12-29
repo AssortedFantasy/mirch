@@ -587,7 +587,8 @@ class BDF {
     // the leading smooth O(s) motion and check convergence on refinement.
     // A static residual uses the same inverse without the factor s.
     enum class Forcing { Slope, Absolute, Residual };
-    bool linear_limit(double t, double span, const Vec& drive, Forcing mode, Vec& limit) {
+    bool linear_limit(double t, double span, const Vec& drive, Forcing mode,
+                      Vec& limit, Vec* rate=nullptr) {
         Vec prior(c.size());
         double h = std::min(sine_steps.limit(t,maxstep),span)*1e-4;
         // This is an algebraic limit at t, not a transient step. A
@@ -618,6 +619,15 @@ class BDF {
                 limit[i]=v;
             }
             if (converged) {
+                if (rate) {
+                    // The same extrapolation of (G + C/h) u = h b - F
+                    // gives G jump + C rate = -F. Keep the low bits of
+                    // algebraic jumps. A femtovolt on a contact auxiliary
+                    // can carry a resolvable current.
+                    rate->resize(c.size());
+                    for (int i=0; i<c.size(); ++i) (*rate)[i]=(16*rhs[i]-prior[i]/16)/(15*h);
+                    return true;
+                }
                 bool changed = false;
                 for (int i=0; i<c.size(); ++i) {
                     if (std::abs(limit[i]) <= .02*tol(i,x[i])) { limit[i]=0; continue; }
@@ -1146,6 +1156,49 @@ class BDF {
         }
     }
 
+    // The trapezoidal current recurrence can retain an alternating
+    // component even when Q is smooth. Decreasing h then preserves the
+    // oscillation and can drive the current predictor to a one-tick
+    // step. Recover instantaneous currents at fixed storage voltages.
+    // A failed recovery leaves the original rejection in force.
+    bool project_probe(double t, double span) {
+        Vec limit(c.size()), rate;
+        try {
+            if (!linear_limit(t,span,excitation(t,true),Forcing::Absolute,limit,&rate)) return false;
+        } catch (const Error& e) {
+            if (e.code=="E_STEP" || e.code=="E_SINGULAR" || e.code=="E_BACKWARD") return false;
+            throw;
+        }
+        // Only algebraic variables may move. Require every node
+        // correction to fit the ordinary algebraic zero test first.
+        for (int i=0; i<c.nodes; ++i)
+            if (!(std::abs(limit[i])<=.02*tol(i,x[i]))) return false;
+        // Explicit zero partials include contact auxiliaries. Freeze
+        // any column that contributes to charge at either endpoint.
+        for_each_dq(sys,[&](int, int j, double v) { if (v!=0) limit[j]=0; });
+        Vec before=x, stored=sys.q;
+        for (int i=0; i<c.size(); ++i) x[i]+=limit[i];
+        evaluate(t);
+        bool valid=sys.q==stored;
+        rhs=sys.f;
+        for_each_dq(sys,[&](int i, int j, double v) {
+            if (v!=0) {
+                valid &= limit[j]==0;
+                rhs[i]+=v*rate[j];
+            }
+        });
+        for (int i=0; i<c.size(); ++i) {
+            double budget = i<c.nodes ? .5*(1e-3*c.opt.atol+c.opt.rtol*(currents[i]+std::abs(sys.f[i])))
+                                      : .01*c.opt.atol+64*eps*scale[i];
+            valid &= std::isfinite(budget) && std::abs(rhs[i])<=budget;
+        }
+        if (!valid) {
+            x=std::move(before);
+            evaluate(t);
+        }
+        return valid;
+    }
+
     void prescribed_current(MosState& value) const {
         value.rate={};
         for (auto [i,j,v] : value.point.dq) value.rate[i]+=v*get(prescribed_rate,j);
@@ -1381,6 +1434,12 @@ public:
             auto pins=observations.terminals(x);
             auto readings=observations.values(end,x,sys,pins);
             double probe_error=observations.defect(f,past,readings);
+            if (probe_error>1 && error<=1 && f.trapezoid && !corners.supported() &&
+                prescribed_rate.empty() && compact_affine_drives(c) && project_probe(end,step_limit)) {
+                pins=observations.terminals(x);
+                readings=observations.values(end,x,sys,pins);
+                probe_error=observations.defect(f,past,readings);
+            }
             bool probe_limited=probe_error>error;
             error=std::max(error,probe_error);
             if (!std::isfinite(error)) throw Error("E_STEP","Nonfinite projected charge defect.");

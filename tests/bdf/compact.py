@@ -90,8 +90,8 @@ def main():
     if sha256(module.read_bytes()).hexdigest() != MODULE:
         raise ValueError("expected the pinned CMG 107 module")
 
-    def solve(deck, method):
-        netlist = f'.lib "{root}/process.lib" tt\n.temp 25\nVdd vdd 0 .7\n' + deck + ".end\n"
+    def solve(deck, method, temp=25):
+        netlist = f'.lib "{root}/process.lib" tt\n.temp {temp}\nVdd vdd 0 .7\n' + deck + ".end\n"
         settings = ["tran.method="+method]
         if method == "sdirk2":
             settings.append("tran.rtol=2e-6")
@@ -159,6 +159,14 @@ def main():
                 25e-12 < result["edge"] < 145e-12 and result["charge"] < 0):
             raise AssertionError(result)
     compare("bdf", sensed, {key: direct[key] for key in ("edge", "charge")})
+
+    # Trap can sustain alternating supply current on a smooth charge
+    # trajectory. At 27 C the measured rail could drive the timestep
+    # down to one clock tick in the middle of the input ramp.
+    ripple_load = ripple(True)
+    reference = solve(ripple_load, "bdf", temp=27)
+    result = solve(ripple_load, "trap", temp=27)
+    compare("trap", result, {key: reference[key] for key in ("edge", "charge")})
 
 
 if __name__ == "__main__":

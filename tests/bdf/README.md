@@ -593,6 +593,27 @@ The pump ended at 0.91603799 and 0.91603809 V. Mirch gave 40.747955 ps
 and 0.91603792 V. Refinement need not be monotonic. These comparisons
 test the numerical calculation with shared model assumptions.
 
+### Alternating branch current under trapezoidal integration
+
+At 27 °C the measured shunt in [compact.py](compact.py) exposed a
+different failure on `b036471`. The supply current alternated by about
+18 pA even as the step fell to one clock tick near 28.27 ps. Shrinking
+the step preserved that component of trap's algebraic recurrence.
+A converged voltage and charge trajectory alone did not resolve it.
+
+For affine drives and time-independent compact storage, a rejected
+current prediction can trigger the same two-scale linearization used
+for source corners. Extrapolate both the algebraic correction and the
+charge rate. Freeze all voltage columns contributing to storage,
+retain the low bits of algebraic contact drops, then re-evaluate the
+devices. Require identical stored charge, instantaneous KCL and the
+voltage equations. Retry the original current test. This does not
+damp a physical storage mode or authorize an unchecked current sample.
+
+At `rtol=1e-6` and `atol=1e-9`, BDF and trap now resolve the carry
+crossing at 55.511 ps and the delivered charge at 2.08381 fC in 150 ps.
+This tests consistency of two integrators with a shared device model.
+
 ### Stop just after a source corner
 
 The [gate corner check](../bdf_quality/check.py) ends a BSIM4 gate
