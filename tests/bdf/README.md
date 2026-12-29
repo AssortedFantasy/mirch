@@ -104,6 +104,16 @@ capacitor. The junction starts at zero current and stores −0.1 fC
 by the first negative peak. The test does not resolve the full 100 fs
 junction transient.
 
+An alternating trapezoidal current can persist when shortening the
+time step. If a smooth SIN projection fails its limit or linear solve,
+reject the trial and use backward Euler for the retry at a quarter
+step. Retain the last two accepted points for the state and current
+predictors. The new endpoint must pass Newton, defect, projection and
+probe checks. A second projection failure at this step propagates.
+The arriving state and measured history do not change. Startup and
+source slope changes still require their own right limits. JSON
+`stats.trap_restarts` counts accepted recovery steps when nonzero.
+
 A current ramp through a winding can move an entire floating BSIM4
 circuit. When all four pins of each transistor share an island connected
 by resistors, capacitors and fixed voltages, its private contacts can

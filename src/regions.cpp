@@ -63,6 +63,7 @@ void accumulate(RunStats& total, const Stats& s, int width) {
     total.largest = std::max(total.largest, width);
     total.steps += s.steps;
     total.rejected += s.rejected;
+    total.trap_restarts += s.trap_restarts;
     total.newton += s.newton;
     total.dc_shunts += s.dc_shunts;
     total.dc_stack_update = std::max(total.dc_stack_update,s.dc_stack_update);

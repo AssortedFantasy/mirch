@@ -251,6 +251,7 @@ bool report(const string& id, const Results& results, const Circuit& c, const Ru
             << ",\"peak_order\":" << s.bdf_peak_order
             << ",\"order_drops\":" << s.bdf_order_drops
             << ",\"scaled_residual\":" << s.bdf_scaled_residual;
+    if (s.trap_restarts) out << ",\"trap_restarts\":" << s.trap_restarts;
     if (!s.ac_references.empty()) {
         out << ",\"ac_references\":[";
         for (size_t i=0; i<s.ac_references.size(); ++i)

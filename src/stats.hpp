@@ -19,6 +19,7 @@ struct Stats {
     vector<int> dc_floating; // undetermined stack voltages in a measured operating point
     vector<int> ac_references; // one local voltage origin per floating AC component
     int bdf_order_limit = 0, bdf_peak_order = 0, bdf_order_drops = 0;
+    long long trap_restarts = 0;
     double bdf_scaled_residual = 0;
     Vec clamp_currents; // signed A from each prebiased node to ground at t=0
     vector<std::pair<string,double>> neutral_stack; // free node, V for zero initial net charge

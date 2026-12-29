@@ -1531,6 +1531,7 @@ public:
         double resume=0;
         int order_limit=stats.bdf_order_limit;
         int retries=0;
+        bool restart_trap=false;
         double prior=1;
         while (t<c.opt.stop) {
             if (stats.steps>=c.opt.maxsteps)
@@ -1547,7 +1548,7 @@ public:
             double end = t+h>=edge ? edge : t+(span<1.1*h ? span*.5 : h);
             if (!(end>t))
                 throw Error("E_TIME_RESOLUTION",method_label()+" cannot advance at "+number(t)+" s.");
-            Formula f(end,past,trap);
+            Formula f(end,past,trap && !restart_trap);
             try {
                 if (!holding) solve(end,f,!retries);
             } catch (const Error& e) {
@@ -1589,9 +1590,27 @@ public:
                     corners.project(end,x,sys,stats);
                     evaluate(end);
                 }
-            } else if (error<=1 && project_sine &&
-                       mixed_limit(end,std::min(step_limit,c.opt.stop),excitation(end,true),true))
-                evaluate(end);
+            } else if (error<=1 && project_sine) {
+                try {
+                    if (mixed_limit(end,std::min(step_limit,c.opt.stop),excitation(end,true),true))
+                        evaluate(end);
+                } catch (const Error& e) {
+                    if (!f.trapezoid || holding ||
+                        (e.code!="E_STEP" && e.code!="E_SINGULAR" && e.code!="E_BACKWARD")) throw;
+                    ++stats.rejected;
+                    if (profile) ++profile->other_solve_retries;
+                    if (++retries>=24 || t+f.h/4==t)
+                        throw Error(e.code,"At "+number(t)+" s with h="+number(f.h)+" s. "+e.what());
+                    // An alternating trap residual can outlast every
+                    // step cut. Retry once with backward Euler, keeping
+                    // two accepted points for the state and current
+                    // predictors. No source corner or jump is emitted.
+                    past.resize(2);
+                    restart_trap=true;
+                    h=.25*f.h;
+                    continue;
+                }
+            }
             if (error<=1 && !holding && !prescribed_rate.empty()) project_prescribed(end);
             auto pins=observations.terminals(x);
             auto readings=observations.values(end,x,sys,pins);
@@ -1702,6 +1721,7 @@ public:
             stats.bdf_peak_order=std::max(stats.bdf_peak_order,f.k);
             stats.bdf_scaled_residual=std::max(stats.bdf_scaled_residual,trial_residual);
             ++stats.steps;
+            if (std::exchange(restart_trap,false)) ++stats.trap_restarts;
             retries=0;
             t=end;
             if (t==edge && t<c.opt.stop) {
