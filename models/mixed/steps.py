@@ -7,7 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
-from check import WAVE, LIMITS, compare, wave
+from check import WAVE, LIMITS, compare, references
 
 
 def cases():
@@ -21,9 +21,10 @@ def reference(args, path):
     values = {}
     for name, text in cases().items():
         circuit = text.partition(".tran")[0]
-        coarse, fine = (wave(args, path, h, 27, circuit) for h in ("0.15p", "0.05p"))
-        compare(name + " Gear refinement", coarse, fine, LIMITS, .2)
-        values[name] = fine
+        try:
+            values[name] = references(args, path, 27, circuit)["ngspice_fine"]
+        except ValueError as error:
+            raise ValueError(f"{name} reference {error}") from error
     return values
 
 

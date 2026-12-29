@@ -48,9 +48,10 @@ make check-models NGBUILD="$NGBUILD" NGSOURCE="$NGSOURCE" OSDI="$OSDI" NGSPICE="
   the devices with two solvers. The references share the device equations.
   The maximum step, relative tolerance and voltage tolerance in Mirch
   progress from 1 ps, 1e-5, 10 nV through 500 fs, 5e-6, 5 nV to 250 fs,
-  1e-6, 1 nV. ngspice uses second-order Gear with 150 fs and 50 fs caps.
-  Each refinement must fit within 20% of the cross-solver limits of 0.1 ps
-  and 0.005 fC.
+  1e-6, 1 nV. ngspice uses second-order Gear with 150 fs and 50 fs caps
+  and a separate trapezoidal run capped at 25 fs. Each refinement and the
+  change of method must fit within 20% of the cross-solver limits of
+  0.1 ps and 0.005 fC. See the [temperature sweep](#temperature-sweep).
 
 ## Worker dispatch
 
@@ -179,7 +180,8 @@ buffer, widens Mbn from 1 to 1.1 µm, undoes that edit and inserts 220 Ω
 between the output and its load. It reads and checks all four rising
 and falling crossings and both signed supply charges on **each** circuit.
 Reference generation is separate. ngspice 47 Gear refines its maximum
-step from 150 to 50 fs. The two solvers share the device equations.
+step from 150 to 50 fs and must agree with the 25 fs trapezoidal run
+on each circuit. The two solvers share the device equations.
 
 | Four solves per process | Accepted / rejected | Newton iterations | Factorizations | Median wall s (range) | Median CPU s | Peak RSS KiB |
 |---|---:|---:|---:|---:|---:|---:|
@@ -259,17 +261,29 @@ is the difference between the first two crossings.
 | 27 | 192.822 | 220.877 | 561.720 | 598.697 | −9.1517 | −1.9130 |
 | 125 | 211.685 | 270.442 | 579.162 | 672.227 | −9.3267 | −2.0167 |
 
-Across the four temperatures, the largest baseline differences from
-the 50 fs ngspice run were 0.123 fs and 0.000097 fC, rounded up.
-The two ngspice grids differed by up to 0.918 fs. These differences
-measure agreement on this circuit. The `--report` output includes
-full-precision measurements and elapsed seconds for each transient
-subprocess including deck I/O and result parsing.
+With the original ngspice 47 truncation control, steps collapsed at
+PULSE corners on some builds. On x86-64 Milan, the 50 fs Gear run
+stalled at 130 ps at 125 °C and also failed at 25 °C. Reducing the
+cap to 25 fs still failed at 125 °C. The check now sets `trtol=100`
+on every transient reference. This relaxes the local truncation test
+while retaining the original Newton and charge tolerances. Explicit
+step caps and mandatory refinement and method comparisons bound the
+observed numerical differences. Any failed run fails the check.
 
-The previous ngspice grids failed at input ramp edges with “Timestep too
-small” on `vin#branch` at 480 ps (100 fs cap, −40 °C) and 130 ps
-(200 fs cap, 125 °C). The new grids keep ngspice tolerances unchanged
-across temperatures. At −40 °C Mirch initially cycled between two
+Across the four temperatures on two Linux x86-64 hosts, the largest
+differences in any crossing and either supply integral were as follows.
+The Milan run used Mirch `4ac2b1d`. The `--report` output includes all
+three reference measurements and elapsed seconds including deck I/O
+and result parsing.
+
+| Comparison | Crossing (fs) | Charge (aC) |
+|---|---:|---:|
+| Gear 150 vs 50 fs | 0.956 | 0.177 |
+| Gear 50 fs vs trapezoidal 25 fs | 0.097 | 0.129 |
+| Mirch baseline vs Gear 50 fs | 0.097 | 0.127 |
+| Mirch baseline vs trapezoidal 25 fs | 0.011 | 0.015 |
+
+At −40 °C Mirch initially cycled between two
 DC estimates about 250 mV apart at the receiver output. Halving a
 Newton update when it nearly reverses the preceding voltage step lets
 the cold operating point converge in 17 iterations.

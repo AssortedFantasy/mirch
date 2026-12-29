@@ -17,13 +17,18 @@ WAVE = HERE / "inverter.cir"
 LIMITS = dict(fall_time=1e-13, rise_time=1e-13, charge=5e-18, peak=5e-4, trough=5e-4)
 
 
-def run(path, cmd, ok=True):
+def run(path, cmd, ok=True, *, strict=False):
     # Batch ngspice can override OMP_NUM_THREADS during initialization.
     env = dict(os.environ, OMP_NUM_THREADS="1", OMP_THREAD_LIMIT="1", OPENBLAS_NUM_THREADS="1")
     result = subprocess.run(cmd, cwd=path, env=env,
                             capture_output=True, text=True, timeout=30)
     if result.returncode < 0 or ok != (result.returncode == 0):
         raise ValueError(f"{cmd} status {result.returncode} {result.stderr[:600]} {result.stdout[:600]}")
+    if strict:
+        # Batch ngspice may still produce partial data after a failed command.
+        for line in (result.stderr + "\n" + result.stdout).splitlines():
+            if re.search(r"(?i)\b(error|warning|aborted)\b|timestep too small", line):
+                raise ValueError(f"{cmd} reported {line[:600]}")
     return result.stdout
 
 
@@ -35,7 +40,7 @@ def solve(args, path, text, *overrides):
     return {k: v["value"] for k, v in result["results"].items()}
 
 
-def ngspice(args, path, text, commands):
+def ngspice(args, path, text, commands, *, strict=False):
     # Use a fixed local name. Paths from the command line never enter an
     # interpreter, even if an input path has whitespace or metacharacters.
     (path / "ng.cir").write_text(f"""BSIM-CMG 111.2.1
@@ -48,7 +53,7 @@ set numdgt=17
 .endc
 .end
 """)
-    return run(path, [args.ngspice, "-n", "-b", "ng.cir"])
+    return run(path, [args.ngspice, "-n", "-b", "ng.cir"], strict=strict)
 
 
 def xyce(args, path, text, suffix=".csv"):

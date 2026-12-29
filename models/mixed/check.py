@@ -82,18 +82,31 @@ def bias(args,path,temp):
             {k: 1e-9 if k.startswith(("mid","out")) else 1e-12 for k in ours})
 
 
-def wave(args,path,step,temp,circuit=CIRCUIT):
-    deck = (f".temp {temp}\n" + reference(circuit) + ".options method=gear maxord=2 reltol=1e-7 "
-            f"abstol=1e-13 vntol=1e-9 chgtol=1e-22\n.tran {step} 850p 0 {step}")
+def wave(args,path,step_fs,temp,circuit=CIRCUIT,method="gear"):
+    # Tight LTE control can collapse ngspice's timestep at PULSE corners
+    # even as the step ceiling is reduced. Use a fixed, explicit TRTOL
+    # and require agreement under both grid and method changes below.
+    deck = (f".temp {temp}\n" + reference(circuit)
+            + f".options method={method} maxord=2 trtol=100 reltol=1e-7 "
+            f"abstol=1e-13 vntol=1e-9 chgtol=1e-22\n.tran {step_fs}f 850p 0 {step_fs}f")
     data = path/"wave.dat"
     data.unlink(missing_ok=True)
-    ngspice(args,path,deck,"set wr_singlescale\nset wr_vecnames\nrun\nwrdata wave.dat "
-            + " ".join(PROBES.values()))
+    try:
+        ngspice(args,path,deck,"set wr_singlescale\nset wr_vecnames\nrun\nwrdata wave.dat "
+                + " ".join(PROBES.values()), strict=True)
+        return read_wave(data, step_fs)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        raise ValueError(f"ngspice {method} {step_fs} fs at {temp} C: {error}") from error
+
+
+def read_wave(data, step_fs):
     header, *lines = data.read_text().splitlines()
     rows = [list(map(float,line.split())) for line in lines]
-    if (header.lower().split() != ["time",*PROBES.values()] or not rows or rows[0][0] != 0
-            or not math.isclose(rows[-1][0],850e-12) or any(a[0]>=b[0] for a,b in pairwise(rows))):
-        raise ValueError("incomplete or unordered mixed reference")
+    if (header.lower().split() != ["time",*PROBES.values()] or not rows
+            or any(len(r) != 1+len(PROBES) or not all(map(math.isfinite,r)) for r in rows)
+            or rows[0][0] != 0 or abs(rows[-1][0]-850e-12) > 1e-21
+            or any(not 0 < b[0]-a[0] <= step_fs*1e-15+1e-21 for a,b in pairwise(rows))):
+        raise ValueError("incomplete, nonfinite, unordered or underresolved mixed reference")
     def edges(i):
         return [a[0]+(b[0]-a[0])*(0.4-a[i])/(b[i]-a[i]) for a,b in pairwise(rows)
                 if a[i] < 0.4 <= b[i] or a[i] > 0.4 >= b[i]]
@@ -101,8 +114,28 @@ def wave(args,path,step,temp,circuit=CIRCUIT):
         return math.fsum((b[0]-a[0])*(a[i]+b[i])/2 for a,b in pairwise(rows))
     fall,rise = edges(1)
     up,down = edges(2)
+    if not (rows[0][1] > .4 > rows[0][2] and rows[-1][1] > .4 > rows[-1][2]
+            and 100e-12 < fall < up < 480e-12 < rise < down):
+        raise ValueError("unexpected buffer polarity or edge order")
+    bulk, fin = charge(3), charge(4)
+    if not bulk < 0 or not fin < 0:
+        raise ValueError("unexpected signed supply charge")
     return dict(driver_fall=fall,driver_rise=rise,output_rise=up,output_fall=down,
-                bulk_charge=charge(3),fin_charge=charge(4))
+                bulk_charge=bulk,fin_charge=fin)
+
+
+def references(args, path, temp, circuit=CIRCUIT, elapsed=None):
+    # Every run must finish, including the separate integration method.
+    results = {}
+    for label, method, step_fs in (("ngspice", "gear", 150), ("ngspice_fine", "gear", 50),
+                                   ("ngspice_trap", "trap", 25)):
+        start = time.perf_counter()
+        results[label] = wave(args, path, step_fs, temp, circuit, method)
+        if elapsed is not None:
+            elapsed[label] = time.perf_counter() - start
+    compare("ngspice refinement", results["ngspice"], results["ngspice_fine"], LIMITS, .2)
+    compare("ngspice Gear vs trapezoidal", results["ngspice_fine"], results["ngspice_trap"], LIMITS, .2)
+    return results
 
 
 def charge_kink(args, path):
@@ -241,18 +274,15 @@ def transient(args,path,temp):
         delta = loaded["quiet"] - quiet
         if abs(delta + 1e-15) > 1e-19:
             raise ValueError(f"1 fA perturbation changed the bulk current by {delta:.17g} A")
-    # Keep ngspice tolerances fixed. Its 100 and 200 fs runs stall at
-    # different ramp edges at -40 and 125 C, so use 150 and 50 fs for all.
-    ng = measure("ngspice",wave,"0.15p",temp)
-    ng_fine = measure("ngspice_fine",wave,"0.05p",temp)
+    ref = references(args,path,temp,elapsed=elapsed)
     if args.report:
         print(json.dumps(dict(temp_c=temp,mirch=baseline,fine=fine,strict=strict,
-                              ngspice=ng,ngspice_fine=ng_fine,wall_s=elapsed)))
+                              **ref,wall_s=elapsed)))
     compare("Mirch refinement",baseline,fine,LIMITS,0.2)
     compare("Mirch tight refinement",fine,strict,LIMITS,0.2)
-    compare("ngspice refinement",ng,ng_fine,LIMITS,0.2)
-    compare("transient",baseline,ng_fine,LIMITS)
-    compare("tight transient",strict,ng_fine,LIMITS)
+    for label in ("ngspice_fine", "ngspice_trap"):
+        compare("transient vs " + label,baseline,ref[label],LIMITS)
+        compare("tight transient vs " + label,strict,ref[label],LIMITS)
 
 
 if __name__ == "__main__":
