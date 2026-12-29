@@ -1,6 +1,7 @@
 #include "behavior_events.hpp"
 #include "transient_feedback.hpp"
 #include "sine.hpp"
+#include "storage.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -14,7 +15,9 @@ void BehaviorLaw::operator()(PhysicsBuilder& b) const {
     spec.hoist_recip = false;
     vector<ExprId> roots{root};
     for (const auto& s : states) roots.push_back(initializing ? s.initial : s.input);
+    for (const auto& s : states) if (s.scale >= 0) roots.push_back(s.scale);
     auto values = graph.specialize_into(dst,spec,roots);
+    size_t next_scale = states.size()+1;
     Expr output(&dst,values[0]);
     for (size_t i = 0; i < states.size(); ++i) {
         int row = first_state + int(i);
@@ -22,7 +25,10 @@ void BehaviorLaw::operator()(PhysicsBuilder& b) const {
         // F(z,x) + dQ(z,x)/dt = 0. The integrator owns the history,
         // step retries and error control, including in feedback loops.
         if (initializing) b.add_F(row,z-u);
-        else if (states[i].differentiate) {
+        else if (states[i].scale >= 0) {
+            b.add_F(row,Expr(&dst,values[next_scale++])*z);
+            b.add_Q(row,-u);
+        } else if (states[i].differentiate) {
             b.add_F(row,z);
             if (!states[i].prescribed) b.add_Q(row,-u);
         } else {
@@ -46,8 +52,75 @@ double BehaviorRate::at(double t, bool right) const {
     return sign * source->right_slope(right ? t : std::nextafter(t,0.));
 }
 
+// Differentiate directly in the coordinate the integrator advances.
+// C(V) z = dQ(V)/dt and L(I) z = dPhi(I)/dt are equivalent to z = V'
+// and z = I' for positive differential storage. Discretizing the latter
+// separately can disagree with the storage stencil by O(h) in feedback.
+static void storage_rate(PhysicsModel& model, Vec& added, const Device& element,
+                         size_t i, bool reverse) {
+    auto& law = *model.build.target<BehaviorLaw>();
+    auto& state = law.states[i];
+    auto& storage = *element.physics->model;
+    PhysicsGraph primal;
+    PhysicsBuilder b(primal,storage.num_ports(),storage.params,storage.temp_k_param);
+    storage.build(b);
+    bool flux = flux_coil(element);
+    int row = flux ? 2 : 0;
+    Expr quantity(&primal,b.Q()[row]);
+    if (flux) quantity = -quantity;
+    auto slope = primal.diff_forward_var(row)[quantity.id()];
+    PhysicsGraph::Specialization spec;
+    spec.hoist_recip = false;
+    auto& input = law.graph.node(state.input);
+    if (flux) {
+        auto current = Expr(&law.graph,state.input);
+        spec.var_expr = {kInvalidExpr,kInvalidExpr,reverse ? (-current).id() : current.id()};
+    } else {
+        spec.var_remap = {law.graph.node(input.a).index,law.graph.node(input.b).index};
+        if (reverse) std::swap(spec.var_remap[0],spec.var_remap[1]);
+    }
+    spec.param_offset = int(model.params.size());
+    auto terms = primal.specialize_into(law.graph,spec,{quantity.id(),slope});
+    state.input = reverse ? (-Expr(&law.graph,terms[0])).id() : terms[0];
+    state.scale = terms[1];
+    auto suffix = " rate" + std::to_string(i);
+    model.id += suffix + (reverse ? "-" : "+") + storage.id;
+    for (auto param : storage.params) {
+        param.name = suffix + "." + param.name;
+        model.params.push_back(std::move(param));
+    }
+    added.insert(added.end(),element.physics->params.begin(),element.physics->params.end());
+}
+
+// A current control refers to a voltage source. At a two-terminal
+// junction, KCL supplies the signed series current of the flux coil.
+static const Device* series_coil(const Circuit& c, int branch, bool& reverse) {
+    if (c.has_parallel || !c.cascades.empty()) return nullptr;
+    for (const auto& sense : c.devices) if (sense.kind == Kind::V && sense.branch == branch) {
+        for (int i : {0,1}) {
+            int node = sense.pin[i];
+            if (node < 0) continue;
+            const Device* coil = nullptr;
+            for (const auto& d : c.devices) {
+                if (&d == &sense) continue;
+                if (std::find(d.pin.begin(),d.pin.end(),node) == d.pin.end() &&
+                    (!d.physics || std::find(d.physics->extra_pins.begin(),d.physics->extra_pins.end(),node)
+                                    == d.physics->extra_pins.end())) continue;
+                if (!flux_coil(d) || coil) {
+                    coil = nullptr;
+                    break;
+                }
+                coil = &d;
+                reverse = d.pin[i] == node;
+            }
+            if (coil) return coil;
+        }
+    }
+    return nullptr;
+}
+
 vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
-                                           std::unique_ptr<Circuit>& copy) {
+                                           std::unique_ptr<Circuit>& copy, Mode mode) {
     vector<BehaviorRate> rates;
     for (size_t k = 0; k < original.devices.size(); ++k) {
         const auto& d = original.devices[k];
@@ -56,6 +129,7 @@ vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
         auto law = data.model->build.target<BehaviorLaw>();
         if (!law) continue;
         std::shared_ptr<PhysicsModel> model;
+        Vec added;
         for (size_t i=0; i<law->states.size(); ++i) {
             const auto& s = law->states[i];
             if (!s.differentiate) continue;
@@ -74,8 +148,27 @@ vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
                     rate.source = &drive.source;
                     break;
                 }
-                if (!rate.source) continue;
+                if (!rate.source) {
+                    if (mode == Mode::Replay) continue;
+                    for (const auto& cap : original.devices) {
+                        if (!voltage_cap(cap)) continue;
+                        bool reverse = cap.pin[0] == q && cap.pin[1] == p;
+                        if (!reverse && (cap.pin[0] != p || cap.pin[1] != q)) continue;
+                        if (!model) model = std::make_shared<PhysicsModel>(*data.model);
+                        storage_rate(*model,added,cap,i,reverse);
+                        break;
+                    }
+                    continue;
+                }
+            } else if (n.op == IrOp::Var && n.index < law->first_state && mode != Mode::Replay) {
+                bool reverse = false;
+                if (auto coil = series_coil(original,data.resolved_pins[n.index],reverse)) {
+                    if (!model) model = std::make_shared<PhysicsModel>(*data.model);
+                    storage_rate(*model,added,*coil,i,reverse);
+                }
+                continue;
             } else if (n.op != IrOp::Time) continue;
+            if (mode == Mode::Multistep) continue;
             if (!model) model = std::make_shared<PhysicsModel>(*data.model);
             model->build.target<BehaviorLaw>()->states[i].prescribed = true;
             model->id += " rate" + std::to_string(i);
@@ -85,6 +178,7 @@ vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
         if (!copy) copy = std::make_unique<Circuit>(original);
         auto& binding = copy->devices[k].physics;
         binding = std::make_shared<PhysicsDeviceData>(*binding);
+        binding->params.insert(binding->params.end(),added.begin(),added.end());
         binding->behavior = model;
         binding->model = model.get();
     }

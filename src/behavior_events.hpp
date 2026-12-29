@@ -29,6 +29,7 @@ struct BehaviorLaw {
         ExprId input, initial;
         bool differentiate;
         bool prescribed = false;
+        ExprId scale = kInvalidExpr;
     };
     PhysicsGraph graph;
     vector<Boundary> boundaries;
@@ -54,7 +55,8 @@ struct BehaviorRate {
     const Source* source;
     int sign;
     double at(double t, bool right = false) const;
-    static vector<BehaviorRate> prepare(const Circuit&, std::unique_ptr<Circuit>&);
+    enum class Mode { Direct, Replay, Multistep };
+    static vector<BehaviorRate> prepare(const Circuit&, std::unique_ptr<Circuit>&, Mode);
 };
 
 // Partial derivatives of one behavioral voltage law. The time partial

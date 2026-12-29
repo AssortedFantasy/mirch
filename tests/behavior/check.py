@@ -647,3 +647,24 @@ for analysis, slope in [
                          capture_output=True, input=div + analysis, text=True, check=True)
     actual = json.loads(jac.stdout)["results"]["y"]["derivatives"]["R1.r"]
     assert math.isclose(actual, slope, rel_tol=1e-10), (analysis, actual, slope)
+
+# Independent charge and flux recovery. KCL gives dQ/dt = 1 mA * cmd
+# and KVL gives dPhi/dt = 1 V * cmd. Either derivative predicts cmd.
+# The constitutive functions are asymmetric to expose reversed inputs.
+for cap, meter, voltage, current in [
+        ("plate 0", "cmd winding", "v(plate)", "i(Vmeter)"),
+        ("0 plate", "winding cmd", "-v(plate)", "-i(Vmeter)")]:
+    sign = "-" if voltage.startswith("-") else ""
+    def f(x):
+        return f"(.2*({x})+.8*tanh({x})+.1*({x})^2)"
+    state = solve(f"""Vcmd cmd 0 pwl(0 0 .1u 1)
+Gdrive 0 plate cmd 0 1m
+Cstore {cap} Q={{1n*{f('x')}}}
+Vmeter {meter} 0
+Lstore winding 0 Flux={{1u*{f('x')}}}
+Berror err 0 V={{{sign}1u*ddt({f(voltage)})+1u*ddt({f(current)})-2*v(cmd)}}
+.tran to=.6u init=given maxstep=5n maxsteps=6000 rtol=1e-5 atol=1e-7
+.measure peak v(err) pp
+.measure last v(err) at=.6u
+""")
+    assert state["peak"] < 1e-8 and abs(state["last"]) < 1e-8, state

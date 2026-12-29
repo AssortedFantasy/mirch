@@ -1,5 +1,6 @@
 // Variable-step BDF on terminal charge, developed in lab/bdf.
 #include "bdf.hpp"
+#include "behavior_events.hpp"
 #include "bipolar.hpp"
 #include "compiled_plan.hpp"
 #include "stack_charge.hpp"
@@ -1665,6 +1666,7 @@ Results bdf(const Circuit& original, Meter& meter, const Sample& sample,
             x=prebias_start(*released,stats);
         } else x=original.opt.given ? initial(original,stats) : transient_bias(original,stats);
     }
+    BehaviorRate::prepare(original,released,BehaviorRate::Mode::Multistep);
     BDF step(released ? *released : original,stats,sample,jump,profile,mos);
     step.run(std::move(x));
     return step.finish(meter);

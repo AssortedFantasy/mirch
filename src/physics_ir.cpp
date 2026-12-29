@@ -748,7 +748,7 @@ std::vector<ExprId> PhysicsGraph::specialize_into(PhysicsGraph& dst,
                 spec.has_param_val[nd.index]) {
                 remap[i] = dst.constant(spec.param_val[nd.index]).id();
             } else {
-                remap[i] = dst.param(nd.index, nd.stage).id();
+                remap[i] = dst.param(nd.index + spec.param_offset, nd.stage).id();
             }
             break;
         case IrOp::Time:
@@ -758,6 +758,9 @@ std::vector<ExprId> PhysicsGraph::specialize_into(PhysicsGraph& dst,
             if (nd.index >= 0 && static_cast<size_t>(nd.index) < spec.var_is_const.size() &&
                 spec.var_is_const[nd.index]) {
                 remap[i] = dst.constant(spec.var_const[nd.index]).id();
+            } else if (nd.index >= 0 && static_cast<size_t>(nd.index) < spec.var_expr.size() &&
+                       spec.var_expr[nd.index] >= 0) {
+                remap[i] = spec.var_expr[nd.index];
             } else if (nd.index >= 0 && static_cast<size_t>(nd.index) < spec.var_remap.size()) {
                 remap[i] = dst.var(spec.var_remap[nd.index]).id();
             } else {

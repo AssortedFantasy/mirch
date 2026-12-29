@@ -1682,7 +1682,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (tangent && !stats.neutral_stack.empty())
             throw Error("E_SENSITIVITY","A floating stack start needs derivatives of the initial charge balance.");
     }
-    auto rates = BehaviorRate::prepare(original,released);
+    auto mode = switches || observer || tangent ? BehaviorRate::Mode::Replay : BehaviorRate::Mode::Direct;
+    auto rates = BehaviorRate::prepare(original,released,mode);
     if (!rates.empty() && (switches || observer || tangent))
         throw Error("E_OPTION","Prescribed ddt rates require a direct transient without switch projection.");
     if (BehaviorEvents::latched(original)) {

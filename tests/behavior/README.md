@@ -8,6 +8,27 @@ of one quadratic) predict a 15 pV·s integral. Charging a 1 µs RC for
 A table and an absolute-value limiter supply the same triangular
 pulse independently.
 
+## Behavioral state
+
+Try the [chirped oscillator, PI loop and charge monitor](../../examples/behavior/README.md).
+The regular check exercises bias, AC, transient and sensitivity. The
+optional `python3 tests/behavior/rates.py out/mirch --show` compares
+differentiated sensor outputs with analytic currents and integrated charge.
+
+A nonlinear capacitor has two predictions of its current, the time
+difference of charge and capacitance times the time difference of
+voltage. Those disagree by first order in step size. Feeding the residual
+back to the simulator as a measured voltage can force arbitrarily small
+steps. On the last circuit in `check.py`, the drive predicts the current
+through a capacitor and voltage across a flux coil independently.
+
+For a voltage across a nonlinear capacitor the solver can advance the rate
+in charge coordinates, `C(v)·z = dQ(v)/dt`. It does the same for current
+through a series voltage sensor and flux coil. Positive differential
+storage preserves the continuous equation. This applies to direct
+transient integration. Replay for derivatives and explicit switch
+networks keep the original rate equations.
+
 ## Behavioral math and event timing
 
 Run `python3 tests/behavior/check.py out/mirch --sweep` to include

@@ -247,11 +247,15 @@ public:
         // Param substitution: if present (has_param_val[p]), substitute Const(param_val[p]).
         std::vector<uint8_t> has_param_val;
         std::vector<double> param_val;
+        // Place an imported law's instance parameters after local slots.
+        int32_t param_offset = 0;
         // Var substitution:
         //   var_kind[v] == 0: keep live, remapped to var_target[v]
         //   var_kind[v] == 1: substitute constant var_const[v] (grounded pin or folded DC rail)
         std::vector<uint8_t> var_is_const;
         std::vector<int32_t> var_remap;
+        // If present, substitute a live input with this destination expression.
+        std::vector<ExprId> var_expr;
         std::vector<double> var_const;
         // Whether to hoist Div(a, b) with stage(b) <= Temperature into Mul(a, Div(1, b)).
         bool hoist_recip = true;
