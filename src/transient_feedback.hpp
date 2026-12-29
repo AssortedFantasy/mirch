@@ -35,7 +35,7 @@ class Feedback {
     vector<const Query*> sampled_charge;
     vector<Control> probes;
     vector<std::array<int,4>> compact_pins;
-    Vec port_motion;
+    Vec port_motion, port_bias;
     double prior_h = 0;
 
     void locate_controls();

@@ -25,7 +25,10 @@ Feedback::Feedback(const Circuit& circuit, bool linear_charge, bool sample_integ
     if (!linear_charge) {
         for (const auto& d : c.devices)
             if (d.model.level == 54 || d.model.uses_osdi()) compact_pins.push_back(d.pin);
-        if (!compact_pins.empty()) port_motion.resize(c.nodes);
+        if (!compact_pins.empty()) {
+            port_motion.resize(c.nodes);
+            port_bias.resize(c.nodes);
+        }
     }
     if (!linear_charge && sample_integrals) {
         for (const auto& q : c.queries)
@@ -218,6 +221,15 @@ double Feedback::check(const Trial& trial, double error) {
     constexpr double eps = std::numeric_limits<double>::epsilon();
     for (auto [i,k] : drivers) drive[i] = 0;
     for (auto [i,k] : drivers) drive[i] = std::max(drive[i], std::abs(forcing[k]));
+    // Use terminal differences here too. A gate near ground can
+    // share charge with a port at full supply. Translation of the
+    // entire device adds no gate bias.
+    std::fill(port_bias.begin(), port_bias.end(), 0);
+    for (auto [d,g,s,b] : compact_pins) if (g >= 0) {
+        double gate = x[g];
+        port_bias[g] = std::max({port_bias[g], std::abs(gate-get(x,d)),
+                                 std::abs(gate-get(x,s)), std::abs(gate-get(x,b))});
+    }
     // An L-stable step can damp even an unstable differential signal.
     // Check increments of the actual control voltage. A common ramp can
     // hide the entire excursion from independent per-node error checks.
@@ -292,8 +304,14 @@ double Feedback::check(const Trial& trial, double error) {
             // driven by much larger motion at a second terminal.
             // Preserve the tighter quiet-start test and the existing
             // five-percent absolute cap on this additional scale.
-            if (gate >= 0)
-                limit = std::max(limit, std::min(0.05*c.opt.atol, relative*swing));
+            if (gate >= 0 && !port_bias.empty()) {
+                // A reversal can be noise from rounding the other
+                // terminal charges. Require previous accepted motion
+                // before admitting this scale, even for tiny signals.
+                double scale = relative*swing;
+                if (swing > 0 && stored) scale = std::max(scale, eps*port_bias[gate]/relative);
+                limit = std::max(limit, std::min(0.05*c.opt.atol, scale));
+            }
             limit += std::min(c.opt.atol, 2*c.opt.rtol*swing +
                               0.5*std::sqrt(c.opt.rtol)*neighbor);
         }
@@ -340,7 +358,7 @@ void Feedback::commit(const Vec& first, const Vec& last, double h, bool at_corne
         // it. At uniform h this is a 7/8 decay per accepted step.
         double retention = mean_h ? 1 / (1 + h/mean_h/7) : 0;
         double motion = std::abs(b);
-        if (gate >= 0)
+        if (gate >= 0 && !port_motion.empty())
             motion = std::max(motion, port_motion[gate]);
         swing = retention*swing + motion;
         if (motion) mean_h += (h-mean_h)*(motion/swing);

@@ -313,6 +313,24 @@ Expect `E_TIME_RESOLUTION`. When subdivision runs out of retries or
 timestamps, the diagnostic reports the dominant test, scaled error
 and attempted step width. A state failure also names the unknown.
 
+## Short supply links in compact circuits
+
+Run `python3 tests/transient/contacts.py out/process/asap7-corners`
+with the optional all-corner kit. A 100 µΩ rail link joins the same
+two-branch KCL chain as its source. Account for the same displacement
+charge throughout that chain, in either orientation. Any tap ends the
+chain. Solve the CMG 107 internal contact-drop law on increments so a
+sub-ulp change in an absolute terminal bias cannot inject a fictitious
+current. Test the model's absolute residual on every candidate.
+
+On `0d0c0a0` the eight-bit launch stalled one time ulp after repeated
+step reductions at 20 ps. With the corrections the 7 mV input at
+20.1 ps gives 1.43 aC returned to the supply and a 1.66 nV rail rise.
+The regression compares both orientations with an ideal sensor. The
+full 250 ps run gave a 138.51006 ps carry delay at both 2e-6 / 2e-9
+and 1e-6 / 1e-9 relative / absolute controls. Agreement under refinement
+tests the numerical trajectory. The kit still needs separate validation.
+
 ## Displacement current near a breakpoint
 
 Two distinct knots can be just one representable time apart. Dividing a
@@ -470,6 +488,10 @@ step selection. Verify critical results by refinement.
   Common translation of all the terminals contributes zero. Apply the
   same `0.2 sqrt(rtol)` factor as for the trial displacement to this
   history, with a separate cap of 5% of the absolute voltage tolerance.
+  Once a gate has accepted motion, also account for charge roundoff on
+  the largest such local bias divided by the relative increment limit,
+  subject to the same 5% cap. This keeps a nearly grounded differential
+  from demanding resolution beyond a charged neighbor's precision.
   This is a local step-selection heuristic. The [mixed fabric](../../bench/unfamiliar/README.md)
   exercises the difference between an inactive gate and one driven
   through its other terminals. Tiny signals after a large local disturbance

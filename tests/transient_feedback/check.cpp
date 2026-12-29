@@ -142,6 +142,30 @@ void history() {
     assert(sampled.check({2,3,b,next,end,zero,true},0) == smooth);
 }
 
+void compact_roundoff() {
+    Circuit c;
+    c.names = {"gate", "source", "body"};
+    c.nodes = 3;
+    c.opt.rtol = 2e-6;
+    c.opt.atol = 2e-9;
+    auto d = element(Kind::NMOS,0,0,1,2);
+    d.model.level = 107;
+    c.devices = {d};
+    Feedback guard(c,false,false);
+    Vec zero(3), bias{0,0,1}, first{1e-14,0,0}, last{-1e-14,0,0};
+    // An active gate sees charge roundoff from the body bias. Keep
+    // quiet starts, common translations and resolvable reversals strict.
+    Feedback::Trial trial{1,2,bias,first,last,zero,true};
+    assert(guard.check(trial,0) > 1);
+    guard.commit(zero,Vec{1e-12,0,0},1,true);
+    assert(guard.check(trial,0) < 1);
+    Vec common(3,.1);
+    assert(guard.check({1,2,common,first,last,zero,true},0) > 1);
+    first[0] = 1e-10;
+    last[0] = -1e-10;
+    assert(guard.check(trial,0) > 1);
+}
+
 } // namespace
 
 int main() {
@@ -149,4 +173,5 @@ int main() {
     controllers();
     local_drive();
     history();
+    compact_roundoff();
 }

@@ -99,6 +99,8 @@ class Integrator {
 #ifdef MIRCH_OSDI
     vector<bool> cmg_contact_row;
     Vec contact_roundoff;
+    struct Contact { int pin, internal, drop; };
+    vector<Contact> cmg_contacts;
     bool can_repeat = false, quiet = false;
     double repeat_h = 0;
     Vec repeat_currents;
@@ -143,26 +145,29 @@ class Integrator {
 
     bool direct = use_compiled_plan(c);
 
-    // Across a degree-two junction between independent voltage sources,
+    // Across a degree-two junction between sources and lifted contacts,
     // KCL makes both currents identical up to sign. A series offset or
     // zero-volt sensor must see the same terminal charge as its driver.
     // Walk each chain once from each end, preserving branch orientations.
     void prepare_charge_ports() {
+        auto series = [](const Device& d) {
+            return d.kind == Kind::V || (d.kind == Kind::R && d.branch >= 0);
+        };
         bool floating = false;
         for (auto d : voltage_branches) {
             charge_ports.push_back({d->branch,{d->pin[0],d->pin[1]}});
-            floating |= d->kind == Kind::V && d->pin[0] >= 0 && d->pin[1] >= 0;
+            floating |= series(*d) && d->pin[0] >= 0 && d->pin[1] >= 0;
         }
         if (!floating) return;
         struct Link { int count = 0, branches[2]{}; };
         vector<Link> nodes(c.nodes);
         // Count even a sense pin as a tap. A chain must have a pure
-        // two-source KCL row at every internal node.
-        for (const auto& d : c.devices) if (d.kind != Kind::V)
+        // two-branch KCL row at every internal node.
+        for (const auto& d : c.devices) if (!series(d))
             for (int k : d.pin) if (k >= 0 && k < c.nodes) nodes[k].count = 3;
         for (size_t j = 0; j < voltage_branches.size(); ++j) {
             auto source = voltage_branches[j];
-            if (source->kind != Kind::V) continue;
+            if (!series(*source)) continue;
             for (int k : charge_ports[j].pin) if (k >= 0) {
                 auto& node = nodes[k];
                 if (node.count < 2) node.branches[node.count] = j;
@@ -172,7 +177,7 @@ class Integrator {
         auto interior = [&](int i) { return i >= 0 && nodes[i].count == 2; };
         for (size_t j = 0; j < voltage_branches.size(); ++j) {
             auto source = voltage_branches[j];
-            if (source->kind != Kind::V) continue;
+            if (!series(*source)) continue;
             for (int terminal : {0,1}) {
                 int start = source->pin[terminal];
                 if (interior(start)) continue;
@@ -447,6 +452,13 @@ class Integrator {
     // by O(1/h) times that rounding error. Still check absolute KVL on
     // every candidate so accumulated state drift cannot go undetected.
     void voltage_constraints(const Vec& dx, bool second, bool check) {
+#ifdef MIRCH_OSDI
+        // CMG107 represents each contact drop by a separate unknown.
+        // Solve dVdrop = dVpin - dVinternal but retain the model's own
+        // absolute residual for every acceptance test.
+        if (!check) for (auto [p,n,i] : cmg_contacts)
+            rhs[i] = (get(dx,p)-dx[n])-dx[i];
+#endif
         for (auto d : voltage_branches) {
             if (d->kind != Kind::R && (d->kind != Kind::V || d->source.wave == Wave::Sin)) continue;
             int i = d->branch;
@@ -823,6 +835,8 @@ public:
 #ifdef MIRCH_OSDI
                 if (d.model.level == 107 && d.osdi_count == 4) {
                     if (cmg_contact_row.empty()) cmg_contact_row.resize(c.size());
+                    cmg_contacts.push_back({d.pin[0], d.osdi_start, d.osdi_start+2});
+                    cmg_contacts.push_back({d.pin[2], d.osdi_start+1, d.osdi_start+3});
                     cmg_contact_row[d.osdi_start] = cmg_contact_row[d.osdi_start+1] = true;
                 }
 #endif
