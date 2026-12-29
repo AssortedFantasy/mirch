@@ -2,6 +2,7 @@
 
 #include "analysis.hpp"
 #include "dc.hpp"
+#include <span>
 
 namespace mirch {
 
@@ -40,6 +41,8 @@ public:
     bool update(Vec&, double t, Stats&);
 };
 
+void delayed_transient(const Circuit& network, std::span<const Device> histories, Switches* switches,
+                       const Sample&, Stats&, const Sample& jump, const UnresolvedSample&);
 void switched_transient(Switches&, const Sample&, Stats&, const Sample& jump,
                         const UnresolvedSample&, struct TransientProfile*, class MosSamples*);
 } // namespace mirch

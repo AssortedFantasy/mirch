@@ -1647,7 +1647,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                       const std::function<void(double,const Vec&,const Vec&)>& observer,
                       const Sample& jump, const UnresolvedSample& unresolved, InitialTangent* tangent,
                       StageCharge* charge = nullptr, Profile* profile = nullptr, Switches* switches = nullptr,
-                      const Vec* restart_state = nullptr, MosSamples* mos = nullptr) {
+                      const Vec* restart_state = nullptr, MosSamples* mos = nullptr,
+                      std::span<const Device> histories = {}) {
     if (original.opt.projected())
         throw Error("E_OPTION", "Projected methods require a direct transient run. "
                     "Use tran.method=auto for this workflow.");
@@ -1780,6 +1781,17 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             throw Error("E_TIME_RESOLUTION", "Cannot advance transient time at " + number(t) +
                         " s. Widen source edges or shorten the simulation.");
         }
+        // Distinct delayed paths can arrive only one ulp apart.
+        // Keep both knots, but don't propagate the clipped interval
+        // as a new bandwidth constraint down every subsequent line.
+        // A retry still discards the proposal. Physical steps, control
+        // crossings and the next history knot keep their usual checks.
+        double clipped = 0;
+        if (!retries && end == corner && h > end-t)
+            for (const auto& d : histories) if (d.source.next(t) == corner) {
+                clipped = h;
+                break;
+            }
         h = end - t;
         double jump_limit = restart ? std::max(c.opt.rtol * jump_span, 16 * eps * t) : 0;
         double error;
@@ -1937,7 +1949,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         // A requested sample can be only one tick past a corner. Retry
         // the previously viable span with the usual error checks. Growing
         // from one tick can amplify roundoff in a biased storage variable.
-        h = std::min(step.maxstep(t), std::max(h * growth,probe_span));
+        h = std::min(step.maxstep(t), std::max({h * growth,probe_span,clipped}));
         probe_span = 0;
         events = 0;
     }
@@ -1947,6 +1959,11 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
 void shooting_stages(const Circuit& c, const Vec& start, const Sample& sample,
                      const Sample& jump, const StageObserver& observe, Stats& stats) {
     integrate(c,sample,stats,observe,jump,{},nullptr,nullptr,nullptr,nullptr,&start);
+}
+
+void delayed_transient(const Circuit& network, std::span<const Device> histories, Switches* switches,
+                       const Sample& sample, Stats& stats, const Sample& jump, const UnresolvedSample& unresolved) {
+    integrate(network,sample,stats,{},jump,unresolved,nullptr,nullptr,nullptr,switches,nullptr,nullptr,histories);
 }
 
 void switched_transient(Switches& switches, const Sample& sample, Stats& stats,

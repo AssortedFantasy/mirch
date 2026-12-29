@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <span>
 
 namespace mirch {
 Circuit dc_network(const Circuit& c) {
@@ -286,10 +287,9 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                 throw Error("E_LINE", "Cannot propagate an unresolved port voltage change.");
         if (unresolved) unresolved(end,changes,mean);
     };
-    if (switches) {
-        switched_transient(*switches,accepted,stats,departing,uncertain,nullptr,nullptr);
-        switches->receive = {};
-    } else transient(network,accepted,stats,departing,uncertain);
+    auto histories = std::span(network.devices).subspan(start);
+    delayed_transient(network,histories,switches,accepted,stats,departing,uncertain);
+    if (switches) switches->receive = {};
     stats.method = matched.receiver < 0 ? "line-sdirk2" : "line-matched";
 }
 

@@ -200,6 +200,19 @@ Newton correction at either endpoint of a forced interval that could
 round to one timestamp in this run. It still checks for a real collapsed
 transition. This does not reduce the number of propagated corners.
 
+With 410.792 and 351.781 ps delays the same driver exposes a second
+cost. Two successive arrivals can be one floating-point tick apart.
+Growing a new time step from that tick adds many points. Each of these
+points can create several more delayed corners. Keep the incoming knots
+and retry the unclipped proposal after an accepted history corner.
+The next breakpoint, maximum step, error and residual checks still apply.
+
+On the second pair in `python3 tests/line/check.py out/mirch`, the change
+reduced accepted steps from 48,036 to 8,803. Both runs gave
+24.94993618 V·ps against the analytic 24.94993618 V·ps. The baseline
+was `a826527` plus `2a04353`. Delays with many distinct sums can still
+exhaust the step budget.
+
 ## Counting distant echoes
 
 Let q be the product of the source and load voltage reflection coefficients,

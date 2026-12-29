@@ -36,27 +36,27 @@ def check(data, name, target, tol=1e-12):
         raise ValueError(f"{name}: got {actual!r}, expected {target!r} ± {tol:g}")
 
 
-def simultaneous_arrivals():
+def simultaneous_arrivals(za, zb, ta, tb):
     # Both matched lines see identical launches. Their difference
     # integrates to the net launch drop times the flight-time skew.
-    answer = run("""Vdd power 0 1.2
+    answer = run(f"""Vdd power 0 1.2
 Rup power a 56
 Vgate gate 0 pwl(0 0 .2n 0 1.7n 1.2)
 .model sw nmos (level=1 vto=.3 kp=.15 lambda=0)
 M1 a gate 0 0 sw w=1u l=1u
-Ta a 0 ra 0 z0=50 td=410p
-Tb a 0 rb 0 z0=75 td=350p
-Ra ra 0 50
-Rb rb 0 75
-.tran to=2.3n maxstep=2p rtol=1e-6 atol=1e-9
+Ta a 0 ra 0 z0={za} td={ta}
+Tb a 0 rb 0 z0={zb} td={tb}
+Ra ra 0 {za}
+Rb rb 0 {zb}
+.tran to=2.3n maxstep=2p rtol=1e-6 atol=1e-9 maxsteps=24000
 .measure area v(ra,rb) integral from=0 to=2.3n
 """)
     current = 1.2 / 56
-    g = 1/56 + 1/50 + 1/75
+    g = 1/56 + 1/za + 1/zb
     # Initial cutoff and final triode with 0.9 V overdrive.
     a = g + .15*.9
     final = 2*current / (a + math.sqrt(a*a - 2*.15*current))
-    check(answer, "area", (current/g - final)*60e-12, 1e-17)
+    check(answer, "area", (current/g - final)*(ta-tb), 1e-17)
 
 
 def reflections():
@@ -851,7 +851,9 @@ Rl c 0 50
 if __name__ == "__main__":
     try:
         reflections()
-        simultaneous_arrivals()
+        simultaneous_arrivals(50, 75, 410e-12, 350e-12)
+        simultaneous_arrivals(109.54451150103322, 85.28028654224417,
+                              4.1079191812887455e-10, 3.5178118198675717e-10)
         splices()
         topology()
         dc_contact()
