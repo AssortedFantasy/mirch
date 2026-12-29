@@ -284,6 +284,21 @@ CX a b .5n
 
 
 def periodic():
+    # Over 8,000 nominal periods fit in the window, but there are only
+    # two intervals before stop. The second drive never starts. The
+    # difference y=a-b satisfies 2 y' + y = ramp during the last 1/8 s.
+    delayed = """Va src_a 0 pulse(0 1 8192 .125 .125 .25 1)
+Ra src_a a 1
+Ca a 0 1
+Vb src_b 0 pulse(0 1 8193 .125 .125 .25 1)
+Rb src_b b 1
+Cb b 0 1
+Cc a b .5
+.tran to=8192.125 maxsteps=1
+.measure late v(a,b) at=8192.125
+"""
+    check(run(delayed,method="coupled-pwl"),"late","V",1+16*math.expm1(-1/16),1e-14)
+
     deck="""Va in 0 PULSE(0 1 0 1 1 6 16)
 Vb sink 0 0
 Ra in a 1k

@@ -397,15 +397,24 @@ bool segmented(const Circuit& c, Grid& g, const Groups& groups,
         return true;
     };
     if (long_run()) return true;
+    // Count the actual union of drive knots before solving for any of
+    // them. A long train with different slews cannot use the periodic
+    // path. Do not spend thousands of modal solves discovering that it
+    // also exceeds the piece limit. Delayed or coincident knots count
+    // only when they start a distinct interval inside the window.
+    Vec knots{0};
+    while (knots.back()<c.opt.stop) {
+        if (knots.size()>4096) return false;
+        double start=knots.back(), end=c.opt.stop;
+        for (const auto* d:g.varying) end=std::min(end,d->source.next(start));
+        if (!(end>start)) return false;
+        knots.push_back(end);
+    }
     // Repeated pulse edges and proportional input patterns share a
     // single basis. Every ramp still advances the full pole history.
     std::map<Row,vector<Spectrum>> cache;
-    int pieces=0;
-    for (double start=0; start<c.opt.stop;) {
-        if (++pieces>4096) return false;
-        double end=c.opt.stop;
-        for (const auto* d:g.varying) end=std::min(end,d->source.next(start));
-        if (!(end>start)) return false;
+    for (size_t k=1; k<knots.size(); ++k) {
+        double start=knots[k-1], end=knots[k];
         Row key;
         Real scale=0;
         for (const auto* d:g.varying) {
@@ -434,7 +443,6 @@ bool segmented(const Circuit& c, Grid& g, const Groups& groups,
                 if (!timeline.record(i,state[p],start,end)) return false;
             ++p;
         }
-        start=end;
     }
     if (!timeline.finish(results)) return false;
     stats.method=g.delta ? "coupled-edit-pwl":"coupled-pwl";

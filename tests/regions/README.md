@@ -109,7 +109,14 @@ Unrelated schedules can use up to 4,096 finite ramps per source.
 Unsupported taps, ambiguous filtered arrivals and exhausted search
 budgets leave the original probe for a joint solve. Even a 1 aF
 coupling capacitor joins the two example regions. The joint solver
-hits the example's deliberate 30-step limit. Use `--generic` with
+hits the example's deliberate 30-step limit. Before advancing any
+finite ramps, the [coupled solver](../../src/extracted.cpp) now
+counts the union of actual breakpoints up to its 4,096-piece limit.
+On Linux AArch64, adding `Cc a b 1e-18` to this example changed
+from 12.9 s at `0d0c0a0` to 7 ms for the same step-limit diagnostic
+in a single-process replay. The previous path spent most of that time
+advancing modal histories it had to discard. This improves the cost
+of declining a long, skewed coupled train. Use `--generic` with
 a shorter experiment and a suitable step budget to compare trajectories.
 The tests also check a joint inductor jump and a failed unprobed
 circuit.
