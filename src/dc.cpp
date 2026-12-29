@@ -1,3 +1,4 @@
+#include "channel_seed.hpp"
 #include "junction_diode.hpp"
 #include "behavior_events.hpp"
 #include "event_charge.hpp"
@@ -1645,6 +1646,21 @@ bool retry_sweep(const Problem& p, const Vec& previous, Vec& x, Stats& stats, Hi
     return relax_bias(p,bias,x,stats,history);
 }
 
+// Give a determined switch-level guess a bounded trial on the original
+// equations. A bad guess must leave the direct and homotopy paths intact.
+bool channel_bias(const Problem& p, Vec& x, Stats& stats) {
+    if (p.given || p.mos.empty() || p.mos.front()->model.level == 1 ||
+        !channel_seed(p.c,x)) return false;
+    try {
+        newton(p,x,stats,0,false,2*trial_iterations);
+        return true;
+    } catch (const Error& e) {
+        if (!retryable(e)) throw;
+        x = p.seed;
+        return false;
+    }
+}
+
 // For a loaded gate the ordinary DC solve may determine every coordinate
 // except the off stack. Remove only those singular directions by fixing
 // their trial voltages. The auxiliary OP is never the transient start.
@@ -1738,7 +1754,8 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
     if (!given && p.nonlinear && !c.nodeset.empty()) nodeset_seed(p,x,stats);
     History last_unshunted;
     try {
-        attempt(p,x,stats,last_unshunted,"direct",0,!p.nonlinear);
+        if (!channel_bias(p,x,stats))
+            attempt(p,x,stats,last_unshunted,"direct",0,!p.nonlinear);
     } catch (const Error& err) {
         if (!p.nonlinear || !retryable(err)) throw;
         try {

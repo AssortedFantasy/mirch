@@ -4,6 +4,9 @@ Run `python3 tests/dc/check.py out/mirch` after building. The tests cover both
 input rails on a 1,024-stage level-1 chain, a conflicting drive, a floating
 drain, stiff resistors, and prescribed capacitor and inductor states.
 
+[Starting a carry chain](channel-seed.md) explains the compact-model
+Newton guess and compares all 256 starts of a 4×4 multiplier.
+
 ## Which equilibrium?
 
 ```sh
