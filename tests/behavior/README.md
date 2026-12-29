@@ -171,11 +171,19 @@ for `TABLE`, `ABS`, `URAMP`, `MIN`, `MAX` and a clipped sinusoidal clock.
 
 For the 1 µs RC tail in `check.py`, a predicted crossing can round to
 the same solved input for many clock ticks. Retry within the bracket
-before committing any such step. A harder case remains open. In that
-test replace 100 with 1.5 in the gain, .995 with .9995 in the law,
-add `Vref ref 0 2` and return both B1 and C2 to ref. Newton can still
-fail at 7.601 µs as a one-ULP voltage correction produces a large
-source-current correction. Keep this failure visible.
+before committing any such step. A floating 1 nF load returned to 2 V
+exposed a second failure at the 0.9995 V clamp (7.601 µs). On `24e5d0e`
+Newton repeatedly converted a 2.22 × 10⁻¹⁶ V rounding residual into a
+current correction proportional to 1/h. At short steps a latched voltage
+law with no explicit time dependence can use its tangent in increment
+coordinates when both motion and the difference from the stamped law are
+small enough. The full absolute voltage law still gates acceptance.
+
+Run `python3 tests/behavior/check.py out/mirch --sweep` for 432 RC
+variants among other checks. At 5 µs the 1.5× rising case should carry
+1.5 mA × exp(−5) through C2, then settle to 0.9995 V with −0.9995 nC
+drawn from the source. Changing the reference shifts neither the current
+nor the charge.
 
 A continuous IF can change slope while keeping the capacitor voltage.
 At the event, the departing equation replaces the already imposed voltage

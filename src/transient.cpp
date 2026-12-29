@@ -627,11 +627,41 @@ class Integrator {
         return gain;
     }
 
+    // During a knot search a floating voltage drive can move by less
+    // than an ulp of either plate. Correcting the rounded absolute KVL
+    // residual then produces a spurious C*ulp/h current on every Newton
+    // trial. Use the local law G*dx = 0 only for a roundoff-sized defect
+    // on the latched branch. Keep absolute KVL for every acceptance test.
+    struct LawStep { double residual = 0, motion = 0, scale = -1; };
+    vector<int> behavior_rows;
+    vector<LawStep> law_steps;
+    bool short_law = false;
+
+    void law_constraints(const Vec& dx) {
+        if (law_steps.empty()) law_steps.resize(c.size());
+        for (int i : behavior_rows) law_steps[i] = {0,0,0};
+        for_each_df(accepted,[&](int i,int j,double a) {
+            auto& row = law_steps[i];
+            if (row.scale < 0) return;
+            row.residual -= a*dx[j];
+            row.motion += std::abs(a*dx[j]);
+            row.scale += std::abs(a*state[j]);
+        });
+        for (int i : behavior_rows) {
+            const auto& row = law_steps[i];
+            double budget = 8*eps*row.scale;
+            if (std::isfinite(budget) && row.motion <= std::sqrt(eps)*row.scale &&
+                std::abs(accepted.f[i]) <= budget && std::abs(row.residual-rhs[i]) <= budget)
+                rhs[i] = row.residual;
+        }
+    }
+
     // Source and lifted contact KVL are linear in the *increment*.
     // Correcting a rounded Vp-Vn instead changes the capacitor currents
     // by O(1/h) times that rounding error. Still check absolute KVL on
     // every candidate so accumulated state drift cannot go undetected.
     void voltage_constraints(const Vec& dx, bool second, bool check) {
+        if (!check && short_law) law_constraints(dx);
 #ifdef MIRCH_OSDI
         // CMG107 represents each contact drop by a separate unknown.
         // Solve dVdrop = dVpin - dVinternal but retain the model's own
@@ -1033,6 +1063,9 @@ public:
             // Sampling an integer number of cycles can alias to a steady state.
             if (d.source.wave == Wave::Sin)
                 sine_steps.add(d.source,driven_storage(d) ? .03125 : .0625);
+            if (projects && d.branch >= 0 && d.physics && d.physics->behavior &&
+                d.physics->guarded && !d.physics->reads_time)
+                behavior_rows.push_back(d.branch);
             if (d.physics && d.physics->reads_time) {
                 if (d.branch < 0 || d.physics_count) clock_laws.push_back(&d);
                 // The time-dependent stamp path evaluates both SDIRK
@@ -1328,6 +1361,7 @@ public:
                 evaluate(x, t, t, accepted);
                 add_linear_tail(accepted,linear_tail);
             }
+            short_law = !behavior_rows.empty() && end-t <= std::sqrt(eps)*t;
             try_average = !linear_charge &&
                           (retry_average || short_storage_step(t,end-t,x));
             retry_average = false;

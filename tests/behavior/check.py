@@ -1,5 +1,6 @@
 """Bias, small-signal slopes and finite-slope PWM timing from independent equations."""
 
+import itertools
 import json
 import math
 import subprocess
@@ -360,6 +361,29 @@ C2 out 0 1n ic=0
 """)
 assert math.isclose(v["slope"], .1*math.exp(-5), rel_tol=1e-4), v
 assert math.isclose(v["charge"], -.995e-9, rel_tol=1e-4), v
+
+# Around the clamp at -ln(.0005) us, the next voltage increment can
+# disappear when added to the common mode. Changing either plate's bias
+# must preserve the signed charging current and the full charge transfer.
+tails = [(0, 1, 1.5, .9995, "300n"), (2, 1, 1.5, .9995, "300n"), (-2, -1, 1.5, .9995, "300n")]
+if "--sweep" in sys.argv:
+    tails = itertools.product((-100, -2, -1, 0, .01, 2, 10, 50), (-1, 1), (1.5, 4, 10),
+                              (.995, .999, .9995), ("300n", "1n", "100n"))
+for reference, sign, gain, level, step in tails:
+    v = solve(f"""Vin in 0 1
+Vref ref 0 {reference}
+R1 in x 1k
+C1 x 0 1n ic=0
+B1 out ref V={{{sign}*limit({gain}*(v(x)-{level})+{level},0,{level})}}
+C2 out ref 1n ic=0
+.tran to=8u init=given maxstep={step} maxsteps=10000
+.measure slope i(C2) at=5u
+.measure charge i(B1) integral
+.measure final v(out,ref) at=8u
+""")
+    assert math.isclose(v["slope"], sign*gain*.001*math.exp(-5), rel_tol=1e-4), v
+    assert math.isclose(v["charge"], -sign*level*1e-9, rel_tol=1e-4), v
+    assert math.isclose(v["final"], sign*level, abs_tol=1e-9), v
 
 # A phase probe helps locate the crossings but never changes the law.
 v = solve("""B1 out 0 V={limit(sin(2*pi*1e6*time),.1,.9)}
