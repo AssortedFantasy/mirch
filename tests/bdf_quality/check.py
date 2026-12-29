@@ -390,6 +390,19 @@ C1 out 0 .5p
     check(row, "full", -1e-12, 1e-24, "C")
 
 
+def fast_write(binary):
+    # Adding the current integral made trap fail on the second write
+    # despite a resolved voltage trajectory. Check the signed supply
+    # charge as well as the bit that survives the short access.
+    deck = Path(__file__).with_name("fast_write.cir").read_text()
+    for method in ("trap", "bdf"):
+        row = solve(binary, deck, method)
+        check(row, "before", -1.2, 1e-5, "V")
+        check(row, "during", -.74862, 1e-4, "V")
+        check(row, "after", -1.2, 1e-5, "V")
+        check(row, "supply", -42.8004e-15, 1e-17, "C")
+
+
 def compact_hold(binary):
     # The static 6T bias is unstable. Without a kick, constant X and Q
     # solve the transient exactly, even across the redundant 10 ps knot.
@@ -674,5 +687,6 @@ if __name__ == "__main__":
         compact(args.binary)
         compact_dispatch(args.binary)
         compact_feedback(args.binary)
+        fast_write(args.binary)
         compact_hold(args.binary)
         second_write(args.binary)

@@ -1,0 +1,27 @@
+* Short second SRAM access with a 100 fs wordline edge and 5 ohm bitline drivers
+Vdd d 0 1.2
+Vwl w 0 pwl(0 0 500p 0 505p 1.2 1500p 1.2 1505p 0
++ 3000p 0 3000.1p 1.2 3100.1p 1.2 3100.2p 0)
+Vbl bl 0 pwl(0 1.2 440p 1.2 470p 0 1750p 0 1800p 1.2
++ 2940p 1.2 2970p 1.2 3180.2p 1.2 3230.2p 1.2)
+Vbr blr 0 pwl(0 1.2 440p 1.2 470p 1.2 1750p 1.2 1800p 1.2
++ 2940p 1.2 2970p 0 3180.2p 0 3230.2p 1.2)
+Rbl bl b 5
+Rbr blr br 5
+Cbl b 0 50f
+Cbr br 0 50f
+Mpl q qb d d p w=2u l=180n nrd=1 nrs=1 ad=90f as=90f pd=2u ps=2u
+Mpr qb q d d p w=2u l=180n nrd=1 nrs=1 ad=90f as=90f pd=2u ps=2u
+Mnl q qb 0 0 n w=1u l=180n nrd=1 nrs=1 ad=90f as=90f pd=2u ps=2u
+Mnr qb q 0 0 n w=1u l=180n nrd=1 nrs=1 ad=90f as=90f pd=2u ps=2u
+Mal b w q 0 n w=0.6u l=180n nrd=1 nrs=1 ad=90f as=90f pd=2u ps=2u
+Mar br w qb 0 n w=0.6u l=180n nrd=1 nrs=1 ad=90f as=90f pd=2u ps=2u
+C1 q 0 1f
+C2 qb 0 1f
+.model n nmos (level=54 version=4.8.3 vth0=.35 u0=.05 rgatemod=3 rbodymod=1 rdsmod=0 rsh=5 rshg=7)
+.model p pmos (level=54 version=4.8.3 vth0=-.35 u0=.02 rgatemod=3 rbodymod=1 rdsmod=0 rsh=5 rshg=7)
+.tran to=3650p maxstep=5p maxsteps=80000
+.measure before v(q,qb) at=2850p
+.measure during v(q,qb) at=3100.1p
+.measure after v(q,qb) at=3640p
+.measure supply i(Vdd) integral

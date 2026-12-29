@@ -117,6 +117,16 @@ The arriving state and measured history do not change. Startup and
 source slope changes still require their own right limits. JSON
 `stats.trap_restarts` counts accepted recovery steps when nonzero.
 
+If only the measured current fails and the worst signal repeats on
+alternate samples, trap can use the same damped recovery within 16
+clock ticks of the last accepted time. This leaves room for two
+quarter-step cuts. In the [100 fs wordline case](../bdf_quality/fast_write.cir)
+the conduction current alternated by 41 pA down to one tick on
+`7cf6229`. With one restart, trap resolves the disturbance to −0.74862 V
+and the return to −1.2 V. The signed supply charge is −42.8004 fC.
+ngspice 47 Gear at relative tolerance 1e−5 and a 31.25 fs step ceiling
+gave −0.748615 V and −42.8005 fC.
+
 A current ramp through a winding can move an entire floating BSIM4
 circuit. When all four pins of each transistor share an island connected
 by resistors, capacitors and fixed voltages, its private contacts can

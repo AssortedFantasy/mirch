@@ -301,7 +301,9 @@ struct Observations {
         return out;
     }
 
-    double defect(const Formula& f, const std::deque<Point>& past, const vector<Port>& values) const {
+    double defect(const Formula& f, const std::deque<Point>& past, const vector<Port>& values,
+                  bool& alternating) const {
+        alternating=false;
         if (past.size()==1) return 0;
         double worst = 0;
         for (size_t i=0; i<signals.size(); ++i) {
@@ -311,7 +313,16 @@ struct Observations {
                 error -= f.pred[j]*(past[j].ports[i].current-a);
             double limit = 1e-3*c.opt.atol+c.opt.rtol*std::max(std::abs(a),std::abs(b));
             if (!std::isfinite(error)) throw Error("E_STEP","Nonfinite projected current prediction.");
-            worst = std::max(worst,std::abs(error)*f.local/limit);
+            double ratio=std::abs(error)*f.local/limit;
+            if (ratio>worst) {
+                worst=ratio;
+                // For the controlling signal, each parity repeats within
+                // tolerance while successive values disagree. A source
+                // corner clears the stencil, so it cannot straddle one.
+                alternating=ratio>1 && f.trapezoid && past.size()>=3 &&
+                    std::abs(a-b)>limit && std::abs(past[1].ports[i].current-b)<=limit &&
+                    std::abs(past[2].ports[i].current-a)<=limit;
+            }
         }
         return worst;
     }
@@ -1750,14 +1761,19 @@ public:
             if (error<=1 && !holding && !prescribed_rate.empty()) project_prescribed(end);
             auto pins=observations.terminals(x);
             auto readings=observations.values(end,x,sys,pins);
-            double probe_error=observations.defect(f,past,readings);
+            bool alternating;
+            double probe_error=observations.defect(f,past,readings,alternating);
             if (probe_error>1 && error<=1 && f.trapezoid && !corners.supported() &&
                 prescribed_rate.empty() && compact_affine_drives(c) && project_probe(end,step_limit)) {
                 pins=observations.terminals(x);
                 readings=observations.values(end,x,sys,pins);
-                probe_error=observations.defect(f,past,readings);
+                probe_error=observations.defect(f,past,readings,alternating);
             }
             bool probe_limited=probe_error>error;
+            // Trap can preserve a two-step current oscillation all the
+            // way to a one-tick rejection. With at most two quarter cuts
+            // left, use the usual damped restart for a probe-only failure.
+            bool ringing_probe=alternating && f.h<=16*tick && error<=1;
             error=std::max(error,probe_error);
             if (!std::isfinite(error)) throw Error("E_STEP","Nonfinite projected charge defect.");
             if (profile) {
@@ -1801,7 +1817,14 @@ public:
             if (error>1) {
                 report(probe_limited ? "current" : "projected",error);
                 ++stats.rejected;
-                if (++retries>=32 || std::nextafter(t,end)==end)
+                ++retries;
+                if (ringing_probe && retries<32) {
+                    past.resize(2);
+                    restart_trap=true;
+                    h=std::max(tick,.25*f.h);
+                    continue;
+                }
+                if (retries>=32 || std::nextafter(t,end)==end)
                     throw Error("E_STEP",method_label()+" defect "+number(error)+" at "+number(t)+
                                 " s with h="+number(f.h)+" s. Check slopes and tolerances.");
                 if (!(t+h<end)) h=std::nextafter(end,t)-t;
