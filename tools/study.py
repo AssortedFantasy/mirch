@@ -185,10 +185,19 @@ def restore(db, command, directory):
 def database(path, writing=False):
     # Hold the writer lock across compute, commits and worker restarts. SQLite
     # still lets another engineer inspect completed rows between transactions.
-    with path.open("rb") as lock:
+    # Darwin shares flock and POSIX byte locks. A whole-file lock blocks
+    # SQLite's own transaction locks there. Reserve byte zero instead,
+    # outside SQLite's locking range starting at 0x40000000. Keep both
+    # descriptors open until the end of the study, since closing either
+    # descriptor releases process-owned record locks.
+    use_record_lock = writing and sys.platform == "darwin"
+    with path.open("r+b" if use_record_lock else "rb") as lock:
         if writing:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if use_record_lock:
+                    fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB, 1)
+                else:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ValueError(f"{path} already has a study writer") from None
         # SQLite may need to recover a hot rollback journal even for a reader.

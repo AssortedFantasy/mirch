@@ -166,6 +166,8 @@ def interrupt(grouped=False):
             Path("allow").touch()
             await_condition(Path("sent").exists)
             assert "writer" in invoke("resume", db, "--mirch", FAKE, code=2).stderr
+            Path("alias.db").symlink_to(db)
+            assert "writer" in invoke("resume", "alias.db", "--mirch", FAKE, code=2).stderr
             first = show(db, *names)
             done = 2 if grouped else 1
             assert [row["status"] for row in first] == ["ok"] * done + ["pending"] * (len(names)-done)
