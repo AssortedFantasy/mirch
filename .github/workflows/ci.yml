@@ -67,8 +67,7 @@ jobs:
       - name: Compare in-process and isolated Python sessions
         if: github.event_name == 'push'
         run: |
-          gmake -sj3 shared NATIVE=core
-          python3 lib/check.py
+          gmake -sj3 check-shared NATIVE=core
           python3 tests/python/native_diff.py out/mirch out/libmirch.dylib
 
   # Exercise the optional pinned source download only on the main branch.
