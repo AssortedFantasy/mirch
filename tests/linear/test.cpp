@@ -911,6 +911,38 @@ void contact_blocks() {
     trial(9);
 }
 
+// A 1 A current enters each pin and leaves through another contact.
+// The net external drive is many decades smaller. A lost shunt or drive
+// can double the voltage or erase it with a tiny original row residual.
+void opposing_contacts(bool tied) {
+    constexpr int ports = 32, n = ports*5;
+    Linear solver;
+    Stats stats;
+    System sys;
+    sys.layout = std::make_shared<JacobianLayout>();
+    for (double h : {1., 1e-16, 1e-20}) {
+        sys.df.clear();
+        Vec b(n), want(n,1);
+        for (int k=0; k<ports; ++k) {
+            int i = ports+4*k;
+            for (int j=0; j<2; ++j) {
+                int u = i+j, v = u+2;
+                int pin = tied ? k : (k+j)%ports;
+                double g = tied ? 1 : 0;
+                sys.df.insert(sys.df.end(),{{u,u,g}, {u,i+1-j,-g}, {u,v,-1024},
+                                           {v,u,1}, {v,v,1}, {v,pin,-1}, {pin,v,1024}});
+                b[u] = j ? 1 : -1;
+                want[v] = b[v] = -b[u]/1024;
+            }
+            sys.df.push_back({k,k,h});
+            if (tied) sys.df.push_back({k,i,h});
+            b[k] = tied ? 2*h : h;
+        }
+        solver.solve(sys,1,b,stats);
+        compare(b,want);
+    }
+}
+
 void boundaries() {
     // Two 64-node chains share a dense bank of external pins. Separating
     // the bank leaves two leaves, each touching exactly 64 or 65 pins.
@@ -1002,6 +1034,8 @@ int main() try {
     islands();
     boundaries();
     contact_blocks();
+    opposing_contacts(false);
+    opposing_contacts(true);
     rail(50000);
 } catch (const std::exception& e) {
     std::cerr << "linear: " << e.what() << '\n';

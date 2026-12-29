@@ -3,6 +3,7 @@
 #include "diagnose.hpp"
 #include "stats.hpp"
 #include "system.hpp"
+#include "wide_float.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -123,7 +124,17 @@ class ContactSchur {
             double r = 1/det;
             inv[0][0] = d*r;  inv[0][1] = -x*r;
             inv[1][0] = -y*r; inv[1][1] = a*r;
-            for (int j=0; j<2; ++j) if (terminal[j] >= 0) {
+            // A tied terminal can add both channel rows into a small
+            // conductance H. Preserve H across their cancellation.
+            if (terminal[0] >= 0 && terminal[0] == terminal[1]) {
+                for (int j=0; j<2; ++j) {
+                    auto& l = L[j][terminal[0]];
+                    ProductSum sum{l};
+                    sum.add(M[0][j]);
+                    sum.add(M[1][j]);
+                    l = sum.value();
+                }
+            } else for (int j=0; j<2; ++j) if (terminal[j] >= 0) {
                 L[0][terminal[j]] += M[j][0];
                 L[1][terminal[j]] += M[j][1];
             }
@@ -144,16 +155,17 @@ class ContactSchur {
             return true;
         }
 
-        void forward(const Vec& rhs, Vec& reduced) {
+        void forward(const Vec& rhs, vector<ProductSum>& reduced) {
             double d0 = rhs[first+2]+resistance[0]*rhs[first];
             double d1 = rhs[first+3]+resistance[1]*rhs[first+1];
             z[0] = inv[0][0]*d0 + inv[0][1]*d1;
             z[1] = inv[1][0]*d0 + inv[1][1]*d1;
             for (int p=0; p<count; ++p) {
-                double y = -L[0][p]*z[0]-L[1][p]*z[1];
-                if (terminal[0] == p) y += rhs[first];
-                if (terminal[1] == p) y += rhs[first+1];
-                reduced[pins[p]] += y;
+                auto& sum = reduced[pins[p]];
+                sum.add(-L[0][p]*z[0]);
+                sum.add(-L[1][p]*z[1]);
+                if (terminal[0] == p) sum.add(rhs[first]);
+                if (terminal[1] == p) sum.add(rhs[first+1]);
             }
         }
 
@@ -177,6 +189,7 @@ class ContactSchur {
     vector<std::pair<int,int>> copy;
     vector<Fixed> fixed;
     Vec rhs, scale;
+    vector<ProductSum> drive;
     Matrix core;
     Sparse factor;
     bool fresh = true;
@@ -229,6 +242,7 @@ public:
             for (int p=0; p<b.count; ++p) for (int k=0; k<b.count; ++k)
                 b.scatter[p][k] = slot[b.scatter[p][k]];
         rhs.resize(external.size());
+        drive.resize(external.size());
         return true;
     }
 
@@ -258,8 +272,11 @@ public:
     }
 
     void apply(Vec& b) {
-        for (size_t i=0; i<external.size(); ++i) rhs[i] = b[external[i]];
-        for (auto& block : blocks) block.forward(b,rhs);
+        // Opposing contact currents can dwarf a pin's net drive.
+        // Even the full row residual can miss the lost differential.
+        for (size_t i=0; i<external.size(); ++i) drive[i] = {b[external[i]]};
+        for (auto& block : blocks) block.forward(b,drive);
+        for (size_t i=0; i<external.size(); ++i) rhs[i] = drive[i].value();
         factor.apply(rhs);
         for (auto& block : blocks) block.recover(b,rhs);
         for (size_t i=0; i<external.size(); ++i) b[external[i]] = rhs[i];
