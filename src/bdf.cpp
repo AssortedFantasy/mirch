@@ -1,5 +1,6 @@
 // Variable-step BDF on terminal charge, developed in lab/bdf.
 #include "bdf.hpp"
+#include "commutation.hpp"
 #include "behavior_events.hpp"
 #include "switches.hpp"
 #include "bipolar.hpp"
@@ -1540,7 +1541,7 @@ public:
 
     Vec flow() const { return trap || (controlled && nonlinear) ? sys.f : Vec{}; }
 
-    void run(Vec initial, Switches* switches) {
+    void run(Vec initial, Switches* switches, Meter& meter) {
         x=std::move(initial);
         verify=regeneration_check(c,stats);
         if (!mos.empty()) mos.start(c,x);
@@ -1579,9 +1580,21 @@ public:
             double end = t+h>=edge ? edge : t+(span<1.1*h ? span*.5 : h);
             if (!(end>t))
                 throw Error("E_TIME_RESOLUTION",method_label()+" cannot advance at "+number(t)+" s.");
+            bool subcycled=false;
+            if (end-t==tick && end<edge && !holding && !switches) {
+                Vec changes;
+                if (commutation_tick(c,past[0].x,t,end,stats,x,changes,&past[0].tail,&tail)) {
+                    subcycled=true;
+                    meter.unresolved(end,changes);
+                    evaluate(end);
+                    past.resize(1);
+                    charge_correction.clear();
+                    trial_residual=0;
+                }
+            }
             Formula f(end,past,trap && !restart_trap);
             try {
-                if (!holding) solve(end,f,!retries);
+                if (!holding && !subcycled) solve(end,f,!retries);
             } catch (const Error& e) {
                 if (e.code!="E_NEWTON" && e.code!="E_BACKWARD" && e.code!="E_NONFINITE" &&
                     e.code!="E_SINGULAR" && e.code!="E_DEVICE") throw;
@@ -1617,8 +1630,8 @@ public:
                 evaluate(end);
             }
             bool roundoff_limited=false;
-            double error=holding ? 0 : defect(f,roundoff_limited);
-            if (error<=1 && corners.projects()) {
+            double error=holding || subcycled ? 0 : defect(f,roundoff_limited);
+            if (error<=1 && !subcycled && corners.projects()) {
                 if (!projected) {
                     corners.project(end,x,sys,stats);
                     evaluate(end);
@@ -1768,6 +1781,12 @@ public:
                 pins=observations.terminals(x);
                 readings=observations.values(t,x,sys,pins);
             }
+            if (subcycled) {
+                past.clear();
+                start_flow=sys.f;
+                prior=1;
+                h=2*tick;
+            }
             past.push_front({end,x,sys.q,tail,std::move(readings),flow(),std::move(pins),std::move(charge_correction)});
             // Adjust only after acceptance. Discard older points so the
             // predictor, derivative and dense output all use the same order.
@@ -1808,7 +1827,7 @@ Results bdf(const Circuit& original, Meter& meter, const Sample& sample,
     auto rates = BehaviorRate::prepare(original,released,BehaviorRate::Mode::Direct);
     BDF step(released ? *released : original,stats,sample,jump,profile,mos,rates);
     if (switches && released) throw Error("E_OPTION","Prescribed ddt needs a direct transient without switches.");
-    step.run(std::move(x),switches);
+    step.run(std::move(x),switches,meter);
     return step.finish(meter);
 }
 } // namespace mirch

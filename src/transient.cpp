@@ -1,5 +1,6 @@
 #include "analysis.hpp"
 #include "junction_diode.hpp"
+#include "commutation.hpp"
 #include "bias_hold.hpp"
 #include "stack_charge.hpp"
 #include "shooting.hpp"
@@ -1906,6 +1907,23 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                 break;
             }
         h = end - t;
+        if (std::nextafter(t,end)==end && end<corner && !switches && !observer && !charge &&
+            !tangent && !restart_state && !holding && unresolved && !right_pending && histories.empty()) {
+            Vec trial,changes;
+            if (commutation_tick(c,x,t,end,stats,trial,changes)) {
+                unresolved(end,changes,{});
+                x.swap(trial);
+                step.invalidate_limit();
+                if (verify) verify(end,x);
+                sample(end,x);
+                t=end;
+                ++stats.steps;
+                retries=0;
+                restart=false;
+                h*=2;
+                continue;
+            }
+        }
         double jump_limit = restart ? std::max(c.opt.rtol * jump_span, 16 * eps * t) : 0;
         double error;
         try {

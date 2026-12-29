@@ -540,3 +540,42 @@ ac_and_reuse()
 floating()
 corners()
 degeneracy()
+
+
+def rectifier_commutation():
+    # At turn-off the bare secondary diode enters reverse saturation
+    # within one time tick. An apparent precise -100 V crossing would be
+    # spurious. The state on each side, however, remains measurable.
+    deck = """Vin vin 0 18
+Vpwm gate 0 pulse(0 5 1u 20n 20n 4u 10u)
+Lleak vin p1 1u
+Lp p1 sw 100u
+Ls sec 0 25u
+Kxf Lp Ls 0.98
+S1 sw 0 gate 0 vswmod
+Dsec sec out dsecmod
+Cout out 0 47u
+Rload out 0 3.3
+.model vswmod vswitch (ron=0.1 roff=1Meg von=4.5 voff=0.5)
+.model dsecmod d (is=10n n=1.05)
+.tran to=10u maxstep=100n maxsteps=20000
+.measure secondary i(Ls) at=6u
+.measure early v(out) at=6u
+.measure late v(out) at=10u
+.measure dot v(sec) at=6u
+.measure primary v(sw) at=6u
+.measure edge v(sec) fall=1 level=-100 from=5.02u
+"""
+    for method in ("bdf", "trap", "sdirk2"):
+        row = run(deck, f"tran.method={method}", incomplete=True)
+        assert row["results"]["edge"]["status"] == "uncertain_crossing", row
+        expect(row, secondary=1e-8, dot=0, primary=18)
+        # C dV/dt = -V/R - Is after the primary has settled.
+        early = row["results"]["early"]["value"]
+        late = row["results"]["late"]["value"]
+        assert 1.0754 < early < 1.0756, row
+        want = (early + 3.3e-8) * math.exp(-4e-6 / (3.3 * 47e-6)) - 3.3e-8
+        assert abs(late - want) < 1e-8, row
+
+
+rectifier_commutation()

@@ -240,3 +240,22 @@ circuit. Integrate its analytical step response over the input ramp
 and solve for extrema from the phase of the remaining sinusoid. The
 500 ps step ceiling spans many cycles on the fastest pair. The test
 requires retries and checks the samples and clipped extrema to 0.1 µV.
+
+### Winding commutation below one time tick
+
+A bare diode at the dotted secondary can lose its forward current faster
+than the spacing of adjacent time stamps. With no parallel capacitance,
+`Vd = n Vt log(1 + Id / Is)` changes abruptly near `Id = -Is`. In
+`rectifier_commutation`, the reverse excursion passes −100 V inside one
+tick. A crossing measurement reports `uncertain_crossing`. By 6 µs the
+primary switch node should have settled to 18 V and the secondary should
+carry the 10 nA reverse saturation current. Check the next 4 µs against
+the analytic discharge of 47 µF through 3.3 Ω with that leakage.
+
+BDF, trap and SDIRK2 can subdivide this tick in local time with backward
+Euler. The dispatch note records its use. Each refinement solves for
+increments including mutual flux. Accept only after the endpoint and
+interior excursion checks pass, then restart the multistep history.
+This recovery covers fixed RLC networks with piecewise affine drives,
+continuous switches and storage-free diodes. It does not model the
+winding's stray capacitance or a real diode's reverse recovery.
