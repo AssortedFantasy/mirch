@@ -68,8 +68,26 @@ def checked(root):
         assert run(deck, 0, *setup, *args, code=3)["error"]["code"] == error
 
 
+def tiny_divider(root):
+    # The squared voltage errors in the proof are subnormal on binary64.
+    # Check both directions against exact fractions, including every
+    # intermediate witness inequality, without rounding the target to a float.
+    path = root / "tiny.cir"
+    for sign in (-1, 1):
+        drive = sign * 2.0**-531
+        path.write_text(f"V1 s 0 {drive}\nR1 s x 1\nR2 x 0 2\n.op\n.measure out v(x)\n")
+        proof = root / f"tiny{sign}.json"
+        data = run(path, .125, "--witness", proof)
+        extrema = sorted([Fraction(drive)*14/23, Fraction(drive)*18/25])
+        for name, exact in zip(("minimum", "maximum"), extrema):
+            lo, hi = data[name]["lower"], data[name]["upper"]
+            assert lo <= exact <= hi and hi - lo < .01*abs(drive), data
+        replay(path, proof, "x")
+
+
 def check(root):
     checked(root)
+    tiny_divider(root)
     path = root / "input.cir"
     proof = root / "witness.json"
     path.write_text("""Va h 0 1.5

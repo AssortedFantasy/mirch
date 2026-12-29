@@ -3,17 +3,24 @@
 #include <algorithm>
 #include <cfenv>
 #include <cmath>
+#include <type_traits>
 
 namespace mirch::tolerance {
 namespace {
-using Real = long double;
+// Prefer extended range. The proof only requires an exact embedding of
+// binary64. A narrower accumulator can produce a wider enclosure or an
+// explicit range error, never a silent change to the decision threshold.
+using Real = std::conditional_t<(std::numeric_limits<long double>::digits > 53),
+                                long double, double>;
 
 // The certificate uses binary64 inputs exactly as read by the parser.
 // Widen each primitive operation. No libm functions enter the proof other
 // than nextafter, which returns the adjacent representable number.
 Real up(Real x) {
-    if (!std::isfinite(x)) throw Error("E_RANGE", "nonfinite tolerance enclosure");
-    return std::nextafter(x, Real(infinity));
+    Real y = std::nextafter(x, Real(infinity));
+    if (!std::isfinite(x) || !std::isfinite(y))
+        throw Error("E_RANGE", "nonfinite tolerance enclosure");
+    return y;
 }
 struct Interval {
     Real lo, hi;
@@ -28,7 +35,7 @@ struct Interval {
 
 Real penalty(Real r, Real delta, Interval flow, Interval drop) {
     // R = r(1 + delta) > 0. Account separately for each possible flow sign.
-    Real lo = -up(-r * -up(-1.L - delta)), hi = up(r * up(1.L + delta));
+    Real lo = -up(-r * -up(-Real(1) - delta)), hi = up(r * up(Real(1) + delta));
     if (!(lo > 0 && lo <= hi)) throw Error("E_RANGE", "unresolved positive resistance");
     Real neg = up(drop.hi + up(-flow.lo * (flow.lo < 0 ? hi : lo)));
     Real pos = up(up(flow.hi * (flow.hi > 0 ? hi : lo)) - drop.lo);
@@ -36,20 +43,26 @@ Real penalty(Real r, Real delta, Interval flow, Interval drop) {
     return up(up(m*m)/lo);
 }
 
+template<class T> bool gradual() {
+    // Probe actual instructions. nextafter alone can manufacture the
+    // correct bits while arithmetic flushes subnormal inputs or outputs.
+    volatile T normal = std::numeric_limits<T>::min();
+    volatile T half = normal / 2;
+    return std::numeric_limits<T>::is_iec559 && std::numeric_limits<T>::radix == 2 &&
+           half + half == normal && std::nextafter(T(0),T(1)) > 0;
+}
+
 void check_arithmetic() {
 #ifdef __FAST_MATH__
     throw Error("E_FP", "rebuild tolerance certification without fast math");
 #endif
-    if (!std::numeric_limits<Real>::is_iec559 || std::fegetround() != FE_TONEAREST ||
-        std::numeric_limits<Real>::max_exponent < 4096 ||
-        std::nextafter(Real(0), Real(1)) == 0)
-        throw Error("E_FP", "certification needs extended IEEE arithmetic rounded to nearest");
+    if (std::fegetround() != FE_TONEAREST || !gradual<double>() || !gradual<Real>())
+        throw Error("E_FP", "certification requires IEEE round-to-nearest and gradual underflow");
 }
 } // namespace
 
 Network::Network(const Circuit& c, double fraction, std::unordered_map<string,double> individual)
     : deck(c), n(c.nodes), rail(n+1), b(n+1), free_id(n+1,-1), parent(n+1,-1) {
-    check_arithmetic();
     if (c.opt.analysis != Analysis::Op || c.queries.size() != 1 ||
         c.queries[0].current || !c.cascades.empty())
         throw Error("E_TOLERANCE", "Use an operating point and one voltage measurement. Select it with --observe NAME.");
@@ -101,6 +114,8 @@ Network::Network(const Circuit& c, double fraction, std::unordered_map<string,do
     }
     if (!individual.empty())
         throw Error("E_TOLERANCE", "unknown resistor " + individual.begin()->first);
+
+    check_arithmetic();
 
     // Route all roundoff in a candidate current through a forest rooted in
     // fixed voltages. KCL is required only at free vertices.
@@ -166,7 +181,11 @@ double Network::bound(int s, const Proof& proof, const string* fixed) const {
         pending[next] = pending[next] + pending[*i];
     }
     Real base = up(Real(s)*v[p] - Real(s)*v[q]);
-    Real upper = up(base + up(sum/(4.L*proof.alpha)));
+    // This factor is an exact binary shift unless it overflows. An
+    // infinite denominator would silently zero the entire correction.
+    Real denominator = Real(4)*proof.alpha;
+    if (!std::isfinite(denominator)) throw Error("E_RANGE", "polarization scale overflow");
+    Real upper = up(base + up(sum/denominator));
     if (!(std::abs(upper) < std::numeric_limits<double>::max()))
         throw Error("E_RANGE", "certificate exceeds binary64 range");
     // One additional ulp also covers the round-tripped JSON decimal.
@@ -191,7 +210,7 @@ double Network::residual(const Vec& v, const Vec& d, bool adjoint) const {
         auto& e = edges[k];
         if (!e.active) continue;
         auto voltage = Interval(v[e.a]) - v[e.b];
-        Real low = -up(-e.r * -up(-1.L - d[k])), high = up(e.r * up(1.L + d[k]));
+        Real low = -up(-e.r * -up(-Real(1) - d[k])), high = up(e.r * up(Real(1) + d[k]));
         if (!(low > 0 && high >= low)) throw Error("E_RANGE", "invalid center resistance");
         Interval flow{-up(-voltage.lo / (voltage.lo >= 0 ? high : low)),
                        up(voltage.hi / (voltage.hi >= 0 ? low : high))};
