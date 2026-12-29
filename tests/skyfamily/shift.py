@@ -83,9 +83,31 @@ def mirch(project, args, section, low, mode, refine=None):
         command.extend(['initial_low=0V', 'initial_high=0V'])
     if refine:
         command.extend(['t.maxstep=5ps', 't.atol=100nV', f't.rtol={refine}'])
+    return measure(command)
+
+
+def native(project, args, section, low, mode):
+    # Include the entire pinned HD release, including unused tap and fill
+    # cells. Keep the transistor calls and all four terminals as published.
+    cache = args.cache/'hd'
+    _, files = skyhd.sources(args.cache)
+    includes = '\n'.join(f'.include "{cache/name}"' for name in sorted(files))
+    (project/'hd.inc').write_text(DECK.with_name('hd.inc').read_text())
+    deck = project/'shift.cir'
+    source = DECK.with_suffix('.cir').read_text().replace('process.lib tt', f'process.lib {section}')
+    source = '\n'.join(includes if line.startswith('.include ../skyhd-cache/') else line
+                       for line in source.splitlines())
+    deck.write_text(source+'\n')
+    command = [args.mirch, deck, f'low={low}']
+    if mode == 'ramp':
+        command.extend(['initial_low=0', 'initial_high=0'])
+    return measure(command)
+
+
+def measure(command):
     proc = subprocess.run(command, text=True, capture_output=True, timeout=60)
     row = json.loads(proc.stdout)
-    assert row['solve'] == 'ok', (section, low, mode, refine, proc.stderr[:300])
+    assert row['solve'] == 'ok', (command, proc.stderr[:300])
     result = {}
     for key, unit in UNITS.items():
         item = row['results'][key]
@@ -128,6 +150,9 @@ def test(args, work):
         raw = [reference(work, args, *case, step) for step in (.5, .25)]
         ours = [mirch(project, args, *case, refine) for refine in (None, '5e-5')]
         result = dict(section=section, low=low, mode=mode, raw=raw, mirch=ours)
+        if mode in ('original', 'ramp', 'dc_probe'):
+            result['native'] = native(project, args, *case)
+            compare(result['native'], ours[1])
         if args.tight and case == ('tt', 1.2, 'original'):
             # This case previously failed KCL just after the start of the
             # falling ramp, at the private body contact of X5.

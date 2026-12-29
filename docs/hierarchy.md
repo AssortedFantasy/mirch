@@ -45,7 +45,9 @@ override at 4 kΩ.
   scope. Each file must balance its own `.subckt` and `.ends` delimiters.
   Keep groups, analyses and measurements outside definitions. Calls and
   declarations each nest up to 64 levels. Unused definitions defer device
-  binding. Recursive calls and expansions above four million devices fail.
+  binding. Simulation decks may include unused layout-only cells with an
+  empty body. Instantiating one fails with `E_SUBCKT`. Recursive calls
+  and expansions above four million devices fail.
 - X arguments evaluate in the caller. Only declared header parameters can
   be supplied on an X line. Inside a definition, local `.param` aliases
   and header defaults see local names first. A **nested** definition can

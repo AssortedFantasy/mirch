@@ -234,6 +234,29 @@ file names and hashes against the same pin in both cases. The
 generated library includes the license, the source revision and the
 wrapper defaults used when converting geometry.
 
+### Run an unmodified SKY130 HD schematic
+
+For [native decks](hierarchy.md#global-supply-nets), use the original
+SPICE file with the [two MOS wrappers](../examples/mi/sky130/hd.inc)
+and the same resolved process cards. This [level shifter](../examples/mi/sky130/shift.cir)
+reads the high and low supply nets through a parent instance. The cache
+path is relative to that deck.
+
+```sh
+m=out/mirch
+"$m" pdk init sky130 out/shift-native --all-corners --cache out/skyhd-cache --fetch
+"$m" pdk cells out/shift-native --cache out/skyhd-cache --fetch > out/skyhd-cells.txt
+cp examples/mi/sky130/hd.inc examples/mi/sky130/shift.cir out/shift-native/
+"$m" run out/shift-native/shift.cir
+```
+
+Expect the 0.9 V crossings at about 1.305 ns and 4.226 ns. The wrappers
+apply the upstream micrometre scale once, so `w=650000u` becomes 650 nm.
+Use them only for these HD X calls with the published dimensions and
+layout defaults. Do not apply them to SI geometry. You can include the
+full library in a simulation. Unused empty tap and fill definitions
+are legal, and an attempt to simulate one reports `E_SUBCKT`.
+
 ## Bring your own electrical library
 
 When an existing library already uses supported SPICE cards, skip the

@@ -1,0 +1,28 @@
+* Use the unmodified SKY130 HD schematic with global supplies.
+.lib process.lib tt
+.include hd.inc
+.include ../skyhd-cache/hd/cells/lpflow_lsbuf_lh_isowell_tap/sky130_fd_sc_hd__lpflow_lsbuf_lh_isowell_tap_1.spice
+
+.global LOWLVPWR VPWR
+.param low=1 high=1.8 initial_low={low} initial_high={high}
+VsrcL LOWLVPWR 0 pwl(0 {initial_low} 500p {initial_low} 600p {low})
+VsrcH VPWR 0 pwl(0 {initial_high} 100p {high})
+Vdrive pin 0 pulse(0 {low} 1n 100p 100p 2n 10n)
+.subckt interface a y
+Xdut a LOWLVPWR 0 VPWR VPWR y sky130_fd_sc_hd__lpflow_lsbuf_lh_isowell_tap_1
+.ends
+Xshift pin shifted interface
+Cload shifted 0 10f
+
+.temp 25
+.tran to=6n maxstep=10p rtol=1e-4 atol=1u
+.measure initial v(shifted) at=0
+.measure before v(shifted) at=950p
+.measure feedback v(Xshift.Xdut.a_714_58#) at=950p
+.measure tr v(shifted) rise=1 level={high/2} from=950p
+.measure tf v(shifted) fall=1 level={high/2} from=950p
+.measure peak v(shifted) max from=950p
+.measure final v(shifted) at=6n
+.measure qh i(VsrcH) integral
+.measure ql i(VsrcL) integral
+.end

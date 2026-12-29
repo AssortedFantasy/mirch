@@ -285,6 +285,12 @@ R2 mid b 1k
 X1 rail 0 cell
 .op
 """
+    placeholder = ".subckt tap vdd gnd\n.ends tap\n"
+    run(placeholder + deck)
+    run(placeholder + "Xfill rail 0 tap\n" + deck, error="E_SUBCKT",
+        detail="empty .subckt tap")
+    run(placeholder.replace(".ends tap", ".ends other") + deck,
+        error="E_SUBCKT", detail="expected .ends tap")
     for src, bad, code in [
         ("a b r=", "a A r=", "E_SUBCKT"),
         ("a b r=", "a 0 r=", "E_SUBCKT"),

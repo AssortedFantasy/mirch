@@ -79,6 +79,12 @@ branch probes. For the reference, ngspice reads the original cell and
 transistor subcircuits with `.option scale=1u`. Mirch uses the generated
 library in SI units. Both engines share BSIM4 equations.
 
+The test also includes all 437 unmodified HD schematics together in the
+[native deck](shift.cir) with [global supplies](../../../docs/pdk.md#run-an-unmodified-sky130-hd-schematic).
+It compares the four unedited input pulses, ramp and default DC branch
+probe against the refined `.mi` results, including missing crossings and
+both supply integrals.
+
 Across those eight comparisons the first Mirch grid differed from the
 refined reference by at most 1.68 fs per crossing, 11 µV per voltage
 and 1.59 aC per supply integral. The limits are 1 ps, 1 mV and 100 aC,

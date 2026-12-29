@@ -359,8 +359,11 @@ struct Expansion {
                 if (!current) error("unmatched .ends");
                 if (!in.empty() && lower(in.name()) != current->name)
                     error("expected .ends " + current->name);
-                if (current->body.empty() && (!library ||
-                    (current->models.empty() && current->params.empty() && current->children.empty())))
+                // A physical library can contain layout-only filler or tap
+                // cells. Defer electrical validation until a call in simulation
+                // decks. Checked library indexing remains strict.
+                if (library && current->body.empty() && current->models.empty() &&
+                    current->params.empty() && current->children.empty())
                     error("empty .subckt " + current->name);
                 current = current->enclosing;
             } else if (token == ".model" && current) {
@@ -400,6 +403,9 @@ struct Expansion {
             auto it = declarations.find(name);
             if (it != declarations.end()) {
                 auto& def = *it->second;
+                if (def.body.empty())
+                    error("empty .subckt " + name + " at " + def.header.origin() +
+                          " has no electrical devices");
                 if (args.size() != def.ports.size())
                     error(name + " expects " + std::to_string(def.ports.size()) +
                           " ports, received " + std::to_string(args.size()));
