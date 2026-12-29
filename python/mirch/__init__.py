@@ -14,8 +14,10 @@ from ._executable import find_mirch
 from ._pool import Pool, prepare
 from ._worker import WorkerError, modules
 from ._corners import ProcessCorners
+from ._circuit import Circuit
 
-__all__ = ["study", "find_mirch", "ask_many", "Design", "Answer", "CaseError", "WorkerError", "ProcessCorners"]
+__all__ = ["study", "find_mirch", "ask_many", "Design", "Answer", "CaseError", "WorkerError", "ProcessCorners",
+           "Circuit"]
 
 
 class CaseError(RuntimeError):
@@ -255,7 +257,7 @@ def _snapshot(record, deck, generic, libraries):
 
 
 @contextmanager
-def study(path: str | Path, *, mirch: str | Path | None = None, experiment: str | None = None,
+def study(path: str | Path | Circuit, *, mirch: str | Path | None = None, experiment: str | None = None,
           probes: Mapping[str, str] | None = None,
           osdi: str | Path | Iterable[str | Path] | None = None,
           generic: bool = False, record: bool = False, timeout: float = 120,
@@ -267,6 +269,11 @@ def study(path: str | Path, *, mirch: str | Path | None = None, experiment: str 
     ask and final shutdown in seconds. Catch CaseError inside the context
     to try another edit. A WorkerError ends the study.
     """
+    if isinstance(path, Circuit):
+        with path.study(mirch=mirch, experiment=experiment, probes=probes, osdi=osdi, generic=generic,
+                        record=record, timeout=timeout, seed=seed) as design:
+            yield design
+        return
     if not (timeout > 0 and isfinite(timeout)):
         raise ValueError("Expected a finite positive timeout in seconds")
     deck = str(Path(path).absolute())
