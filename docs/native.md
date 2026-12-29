@@ -21,6 +21,15 @@ machine output, `--explain` for a method summary on stderr, or `--ask`
 for one more measurement. A [stream](stream.md) can issue different
 questions for each edit.
 
+For a quick reading, repeat `--ask` with just the probes, for example
+`--ask 'i(V1) at=1u' --ask 'v(out) at=1u'` on the circuit below. Each
+result key is the probe text with outer whitespace removed. Use
+`--ask 'load v(out) at=1u'` for a short key or a stable name across
+different sample times. Names must be distinct even ignoring case.
+In `--ask 'dc i(V1)'`, `dc` is the name. To specify the analysis too,
+write `--ask 'dc draw i(V1)'` on a DC sweep. Deck measurements always
+require names.
+
 Use `.lib "views.lib" typical` to select a named [process
 section](pdk.md#bring-your-own-electrical-library) or `.include "cards.inc"`
 to read the full file. Relative paths use the directory of the source

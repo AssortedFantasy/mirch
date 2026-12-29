@@ -222,8 +222,9 @@ Xbank rail leg
 .measure first i(Xbank[2].Xinner.D1)
 .measure last i(Xbank[3].Xinner.D1)
 """
-row = run(dcs, "--ask", "other i(Xbank[4].Xinner.D1)",
+row = run(dcs, "--ask", "other i(Xbank[4].Xinner.D1)", "--ask", "i(Xbank[1].Xinner.R1)",
           edits=["Xbank[2].Xinner.R1.r=2k", "Xbank[3].Xinner.R1.r=2k"])
+close(row, "i(Xbank[1].Xinner.R1)", .4/1e3)
 for name in ("first", "last", "other"):
     close(row, name, 1e-12*math.expm1(.4/(kq*300.15)))
 

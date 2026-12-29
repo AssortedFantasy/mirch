@@ -15,6 +15,10 @@ inline Metric reduction(View mode) {
     return Metric::Value;
 }
 
+inline bool analysis_name(View name) {
+    return name == "tran" || name == "ac" || name == "dc" || name == "op" || name == "hb";
+}
+
 // Split only the outer grammar. The hierarchy pass must see both probes
 // before it folds indexed banks, including an otherwise unobserved trigger.
 struct Measurement {
@@ -23,12 +27,20 @@ struct Measurement {
 };
 
 inline Measurement measurement(Cursor& in) {
-    in.word();
+    const bool request = in.word() == "--ask";
+    in.empty(); // Skip whitespace before the result name or probe.
+    auto body = in.text;
     Measurement m{};
     m.name = in.name();
+    if (request && in.eat('(')) {
+        // An unnamed probe starts with a call. Keep its full spelling
+        // (including time or reduction) as a stable result key on edits.
+        m.name = m.first = body.substr(0, body.find_last_not_of(" \t") + 1);
+        in.text = {};
+        return m;
+    }
     auto analysis = lower(m.name);
-    if (analysis == "tran" || analysis == "ac" || analysis == "dc" ||
-        analysis == "op" || analysis == "hb") {
+    if (analysis_name(analysis)) {
         // 'tran' remains a legal result name in '.measure tran v(n) ...'.
         Cursor look = in;
         auto next = lower(look.word());

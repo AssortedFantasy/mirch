@@ -87,7 +87,8 @@ Expect about 693 ns. Add R1.r=2k after the lone dash to double it.
 Line one is part of the circuit. Use --legacy for a SPICE title.
 Use --seed N for a repeatable sample of statistical parameters (e.g. agauss).
 For ngspice syntax, start with mirch import DECK to see what translates.
-Add --ask 'current i(V1) at=1u' to see negative current into the source.
+Add --ask 'i(V1) at=1u' --ask 'v(out) at=1u' to sample current and voltage.
+The probe text names each answer. To pick a name, use --ask 'load v(out) at=1u'.
 For a DC sweep, omit ic=0 and replace the analysis and measurement with
 .dc V1 0 1 0.1 and .measure sample v(out) on separate lines.
 For an AC sweep, omit ic=0, add ac 1 to V1 and use .ac dec 20 1k 1Meg

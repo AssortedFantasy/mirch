@@ -83,6 +83,28 @@ def read(*args, stdin=divider, **kwargs):
 for args in (("--legacy", "--json", "run", "-"), ("--json", "run", "--legacy", "-"),
              ("run", "-", "--legacy", "--json")):
     assert read(*args, "R1.r=3k")["results"]["y"]["value"] == .25
+# Names of bare probes preserve the requested spelling, including qualifiers.
+asks = ["i(R1)", "i(V1)", "  V(a, b)   ", "p(R2)"]
+row = read("--legacy", "-", "--record", *(v for ask in asks for v in ("--ask", ask)))
+assert row["record"]["request"]["asks"] == asks
+for name, value in {"y": .5, "i(R1)": 5e-4, "i(V1)": -5e-4, "V(a, b)": .5, "p(R2)": 2.5e-4}.items():
+    assert math.isclose(row["results"][name]["value"], value), row
+dupe = read("--legacy", "-", "--ask", "i(R1)", "--ask", " I(r1) ", code=1)
+assert dupe["error"]["code"] == "E_DUPLICATE"
+assert read("--legacy", "-", stdin=divider + ".measure i(R1)\n", code=1)["status"] == "invalid"
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp, "ask.cir")
+    path.write_text(divider.split("\n", 1)[1])
+    rows = f'''a "{path}" --ask "i(R1)"
+b - --ask "dc i(R1)"
+c - R1.r=3k --ask "v(b)"
+'''
+    stream = invoke("--stream", "--reuse", "--record", "--ask", "dc i(V1)", stdin=rows, code=1)
+    a, b, c = map(json.loads, stream.splitlines())
+    assert a["results"]["dc"]["value"] == -a["results"]["i(R1)"]["value"]
+    assert b["error"]["code"] == "E_DUPLICATE" and "omit the names" in b["error"]["message"]
+    assert c["results"]["v(b)"]["value"] == .25 and "i(R1)" not in c["results"]
+
 # Process option precedence, missing operands and width overflow.
 for value in ("", "-1", "0", "1.5", "2m", " 3", "+1", "4294967296"):
     assert not invoke("--threads", value, "--stream", code=2)

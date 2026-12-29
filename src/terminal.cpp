@@ -259,6 +259,9 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
         auto a = line.find_first_not_of(" \t");
         if (a==string::npos) continue;
         auto name = line.substr(a,line.find_first_of(" \t=",a)-a);
+        if (auto next = line.find_first_not_of(" \t",a+name.size());
+            name.find('(') != string::npos || (next != string::npos && line[next] == '('))
+            name = line.substr(a,line.find_last_not_of(" \t")-a+1);
         for (size_t i=0; i<c.queries.size(); ++i) requested[i] = requested[i] || c.queries[i].name == name;
     }
     size_t hidden = 0, shown = 0, unresolved = 0;
@@ -269,8 +272,8 @@ void show(const Circuit& c, const Results& results, const RunStats& s, double el
             if (!added && ++shown>20) { ++hidden; unresolved += !ok; continue; }
             const auto& q = c.queries[i];
             out << (ok ? "  " : "! ") << std::left << std::setw(int(width)+2) << q.name
-                << std::right << std::setw(17) << (ok ? engineering(r.value,r.unit,r.unit=="s" && q.count>10000 ? 14 : 7) : missing(r.status))
-                << "  " << question(q,c);
+                << std::right << std::setw(17) << (ok ? engineering(r.value,r.unit,r.unit=="s" && q.count>10000 ? 14 : 7) : missing(r.status));
+            if (auto detail = question(q,c); detail != q.name) out << "  " << detail;
             if (i < s.measured_by.size()) out << "  [" << s.measured_by[i] << ']';
             out << '\n';
         }

@@ -395,8 +395,14 @@ struct Observations {
     }
 
     void reserve_name(const string& name) {
-        if (!measures.insert(lower(name)).second)
-            fail("duplicate measurement " + name, "E_DUPLICATE");
+        auto key = lower(name);
+        if (!measures.insert(key).second) {
+            string message = "duplicate measurement " + name;
+            if (analysis_name(key))
+                message += ". " + name + " is the result name here. Choose distinct names or "
+                           "omit the names in --ask, e.g. --ask 'i(R1)' --ask 'i(R2)'.";
+            fail(message, "E_DUPLICATE");
+        }
     }
 
     void bind_probe(Cursor& in, Query& q, const string& type) {
@@ -2324,7 +2330,7 @@ struct Requests {
     void append(const vector<string>& bodies, size_t offset = 0) {
         for (const auto& body : bodies) {
             check_request(body);
-            auto& file = files.emplace_back("--ask", ".measure " + body, "");
+            auto& file = files.emplace_back("--ask", "--ask " + body, "");
             lines.push_back({&file, static_cast<int>(offset + files.size()), file.contents});
         }
     }
