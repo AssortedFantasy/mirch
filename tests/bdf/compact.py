@@ -11,13 +11,17 @@ from models.osdi.build107 import MODULE
 from tests.linear.adders import cell
 
 
-def comparator(reverse):
+def comparator(reverse, small_signal=None):
     # Swapping differential inputs swaps the falling side. The clock,
     # tail device, load, timing and total charge are otherwise unchanged.
     low, high = ("om", "op") if reverse else ("op", "om")
+    diff = .02 if small_signal is None else small_signal
+    offset = (-.5 if reverse else .5) * diff
+    observe = (f".measure edge v({low}) fall=1 level=.35" if small_signal is None else
+               f".measure early v({high},{low}) at=90p")
     return f"""Vclk clk 0 pulse(0 .7 20p 1p 1p 100p 250p)
-Vip ip 0 {'.49' if reverse else '.51'}
-Vim im 0 {'.51' if reverse else '.49'}
+Vip ip 0 {.5 + offset}
+Vim im 0 {.5 - offset}
 Mtail tail clk 0 0 nmos_rvt l=21n nfin=6
 Mip dp ip tail 0 nmos_rvt l=21n nfin=4
 Mim dm im tail 0 nmos_rvt l=21n nfin=4
@@ -34,7 +38,7 @@ Cm om 0 1f
 .tran to=200p maxstep=1p
 .measure high v({high}) at=110p
 .measure low v({low}) at=110p
-.measure edge v({low}) fall=1 level=.35
+{observe}
 .measure charge i(Vdd) integral
 """
 
@@ -127,6 +131,28 @@ def main():
         if not result["end"] > .7:
             raise AssertionError((method, result))
         compare(method, result, pump)
+
+    # During regeneration a sub-microvolt differential should grow
+    # with unchanged polarity. Before saturation, doubling that drive
+    # should nearly double the differential output for either polarity.
+    def regenerate(diff, reverse):
+        body = comparator(reverse, small_signal=diff)
+        result = solve(body.replace(".tran ", ".tran rtol=1e-5 atol=1e-8 "), "bdf")
+        late = result["high"] - result["low"]
+        if not (0 < result["early"] < late < .14 and result["charge"] < 0):
+            raise AssertionError(("regeneration", reverse, diff, result))
+        return result
+
+    def response(diff):
+        forward = regenerate(diff, False)
+        swapped = regenerate(diff, True)
+        compare(f"{diff:g} V input swap", swapped,
+                {key: forward[key] for key in ("low", "high", "charge")})
+        return forward["early"], swapped["early"]
+
+    for small, large in zip(response(5e-7), response(1e-6)):
+        if abs(large/small - 2) > .002:
+            raise AssertionError(("small-signal scaling", small, large))
 
     # A tight transient can get stuck taking attosecond steps when
     # just one terminal vetoes the charge increments. Check against the

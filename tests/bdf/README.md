@@ -542,6 +542,26 @@ pump reached 0.916038 V at 1 ns from 0.7 V. Against SDIRK2 at
 charges. All three methods share the underlying device laws. Agreement
 checks the time integration and leaves the device models unvalidated.
 
+What if neither output has reached a rail? The optional comparator
+check also drives 0.5 and 1 µV differential about a 0.5 V common mode.
+Swapping the inputs must swap the outputs. During early regeneration,
+doubling this small differential should double the response. With
+`00e080a`, BDF at `rtol=1e-5 atol=1e-8` gave 2.11025 and 4.22041 mV
+at 90 ps, growing to 33.8187 and 67.3829 mV at 110 ps. The signed
+output difference after exchanging sides agreed within 64 nV.
+Removing the directional predictor changed either output voltage
+at 110 ps by less than 0.11 µV.
+
+For the 1 µV case, ngspice 47 Gear gave 67.367–67.406 mV at 110 ps
+across both polarities and 10, 5 and 2.5 fs maximum steps. Use
+`comparator(reverse, small_signal=1e-6)` up to the transient line,
+the TT cards and OSDI translation from the
+[adder reference](../linear/ripple.py), 25 °C, 0.7 V supply, KLU,
+`maxord=2 reltol=1e-5 abstol=1e-12 vntol=1e-8 chgtol=1e-21`, and
+interpolate the differential voltage. Refinement was nonmonotone.
+The spread and the common device model limit this comparison.
+No mismatch or noise is included.
+
 The same compact test drives 11 + 00 through a two-bit ripple adder
 at 25 °C. Compare a direct supply with one behind a 100 µΩ shunt at
 `rtol=1e-6`, `atol=1e-9`. Both should change from carry low to
