@@ -396,9 +396,11 @@ Use one `.tf` per deck without `.measure`, `--ask`, `.parallel` or `.cascade`.
 
 At a bridge null, a tiny gain can change sign when one arm changes by a
 single representable resistance step. For passive DC networks with up to
-12 nodes and nine resistive edges, Mirch can recheck that difference with
-[weighted forest sums](../src/ac_null.cpp) before rounding. Capacitors
-open and inductors short at DC. This checks numerical balance only.
+12 nodes and 12 resistive edges, Mirch can recheck that difference with
+[weighted forest sums](../src/ac_null.cpp) before rounding. On larger
+resistive meshes, proportional divider arms can still prove a zero
+differential. Capacitors open and inductors short at DC.
+This checks numerical balance only.
 Include the actual resistor tolerances before assigning a trip polarity.
 
 For an independent numerical check, run

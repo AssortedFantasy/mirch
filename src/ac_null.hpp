@@ -13,7 +13,7 @@ class AcNull {
     double limit = -1;
     Phasor small(int, int, Phasor);
 public:
-    static constexpr int max_nodes = 12, max_edges = 9;
+    static constexpr int max_nodes = 12, max_edges = 9, max_dc_edges = 12;
     static constexpr double relative_limit = 1e-8;
     explicit AcNull(const Circuit& c) : c(c) {}
     // Empty unless the correction applies. One slot per device (log R,

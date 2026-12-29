@@ -63,6 +63,7 @@ double passive_gain(const Circuit& c, const Device& source, const Query& output,
     }
     if (a >= c.nodes || net(p) == net(n)) return gain;
     Circuit test;
+    test.opt.analysis = Analysis::TF;
     std::array<int,AcNull::max_nodes+1> remap;
     remap.fill(-2);
     remap[net(n)+1] = -1;
@@ -71,14 +72,14 @@ double passive_gain(const Circuit& c, const Device& source, const Query& output,
         if (k == -2) k = test.nodes++;
         return k;
     };
-    test.devices.reserve(std::min(c.devices.size(),size_t(AcNull::max_edges+1)));
+    test.devices.reserve(std::min(c.devices.size(),size_t(AcNull::max_dc_edges+1)));
     auto& drive = test.devices.emplace_back();
     drive.kind = Kind::V;
     drive.pin[0] = pin(p);
     drive.source.ac = 1;
     for (const auto& d : c.devices) if (d.kind == Kind::R) {
         if (net(d.pin[0]) == net(d.pin[1])) continue;
-        if (test.devices.size() > AcNull::max_edges) return gain; // unit drive plus R
+        if (test.devices.size() > AcNull::max_dc_edges) return gain; // unit drive plus R
         auto& r = test.devices.emplace_back();
         r.kind = Kind::R;
         r.pin[0] = pin(d.pin[0]);
@@ -92,25 +93,33 @@ double passive_gain(const Circuit& c, const Device& source, const Query& output,
     return ratio == base ? gain : ratio*scale;
 }
 
+struct Balance {
+    int anchor = -1;
+    vector<bool> inside;
+};
+
+bool nearby(double v, double ref) {
+    return std::abs(v-ref) <= 16*std::numeric_limits<double>::epsilon()*std::abs(ref);
+}
+
 // The load of a balanced bridge can contain many resistors. Even after
 // refinement, a one-bit voltage difference inside this idle mesh can
 // fail its local current balance. A common voltage satisfies every row
 // if all nonempty external rows are proportional. Test the *resistances*
 // exactly before proposing that voltage to the ordinary KCL check.
-bool balance(const Circuit& c, int a, int b, int bad, Vec& x, Vec& tail) {
-    if (bad < 0 || bad >= c.nodes || !c.cascades.empty()) return false;
+Balance balance(const Circuit& c, int a, int b, int seed, const Vec& x) {
+    if (seed < 0 || seed >= c.nodes || !c.cascades.empty()) return {};
     // Voltage proximity only selects candidates. It cannot prove balance.
     vector<bool> inside(c.nodes);
     for (int i=0; i<c.nodes; ++i)
-        inside[i] = i != a && i != b &&
-                    std::abs(x[i]-x[bad]) <= 16*std::numeric_limits<double>::epsilon()*std::abs(x[bad]);
+        inside[i] = i != a && i != b && nearby(x[i],x[seed]);
     for (const auto& d : c.devices) {
         if (d.kind == Kind::V || d.kind == Kind::L) {
             if (d.pin[0] >= 0) inside[d.pin[0]] = false;
             if (d.pin[1] >= 0) inside[d.pin[1]] = false;
-        } else if (d.kind != Kind::R && d.kind != Kind::I && d.kind != Kind::C) return false;
+        } else if (d.kind != Kind::R && d.kind != Kind::I && d.kind != Kind::C) return {};
     }
-    if (!inside[bad]) return false;
+    if (!inside[seed]) return {};
     vector<vector<std::pair<int,double>>> contacts(c.nodes);
     auto member = [&](int i) { return i >= 0 && inside[i]; };
     for (const auto& d : c.devices) if (d.kind == Kind::R) {
@@ -123,25 +132,21 @@ bool balance(const Circuit& c, int a, int b, int bad, Vec& x, Vec& tail) {
     for (int i=0; i<c.nodes; ++i) if (!contacts[i].empty()) {
         ++boundaries;
         auto& row = contacts[i];
-        if (row.size() < 2) return false;
+        if (row.size() < 2) return {};
         std::sort(row.begin(),row.end());
         if (anchor < 0) { anchor = i; continue; }
         const auto& ref = contacts[anchor];
-        if (ref.size() != row.size()) return false;
+        if (ref.size() != row.size()) return {};
         for (size_t k=0; k<row.size(); ++k) {
-            if (row[k].first != ref[k].first) return false;
+            if (row[k].first != ref[k].first) return {};
             detail::Expansion diff;
             if (!diff.product(row[k].second,ref[0].second) ||
                 !diff.product(-ref[k].second,row[0].second) || diff.value() != 0)
-                return false;
+                return {};
         }
     }
-    if (boundaries < 2) return false;
-    for (int i=0; i<c.nodes; ++i) if (inside[i]) {
-        x[i] = x[anchor];
-        if (!tail.empty()) tail[i] = tail[anchor];
-    }
-    return true;
+    if (boundaries < 2) return {};
+    return {anchor,std::move(inside)};
 }
 
 Results at_bias(const Circuit& c, const Vec& x, const DCNodes& wide, Stats& stats) {
@@ -171,14 +176,29 @@ Results at_bias(const Circuit& c, const Vec& x, const DCNodes& wide, Stats& stat
     AcDrives drives(c,jac.df,factor,true);
     auto solve = [&](int a, int b) {
         return drives.solve(rhs,stats,false,[&](int bad, Vec& hi, Vec& low) {
-            return balance(c,a,b,bad,hi,low);
+            auto group = balance(c,a,b,bad,hi);
+            int ref = group.anchor;
+            if (ref < 0) return false;
+            for (int i=0; i<c.nodes; ++i) if (group.inside[i]) {
+                hi[i] = hi[ref];
+                if (!low.empty()) low[i] = low[ref];
+            }
+            return true;
         });
     };
     auto tail = solve(p,n);
     auto drop = [&](int a, int b = -1) {
         return (get(rhs,a)-get(rhs,b)) + (tail.empty() ? 0 : get(tail,a)-get(tail,b));
     };
-    double gain = drop(output.index,output.negative);
+    int hi = output.index, lo = output.negative;
+    double gain = drop(hi,lo);
+    // A converged solution can retain a tiny differential even when
+    // both nodes share an exact potential. Use the same topology proof
+    // as the failed-row correction before reporting a signed transfer.
+    if (!output.current && hi >= 0 && lo >= 0 && gain && nearby(rhs[lo],rhs[hi])) {
+        auto group = balance(c,p,n,hi,rhs);
+        if (group.anchor >= 0 && group.inside[lo]) gain = 0;
+    }
     Result rin = resistance(voltage ? drop(source.branch) : drop(p,n),voltage);
 
     // For a voltage output inject a test ampere from negative to

@@ -52,8 +52,9 @@ Phasor quotient(const Pair& top, const Pair& bottom) {
 // admittances. Multiply every weight by the same product of all R first:
 // only omitted R and selected jωC remain. This retains the exact binary64
 // component values even when rounding 1/R or ωC would erase the signal.
-// At most C(9,4) = 126 subsets pass the edge count test, regardless of
-// topology. A larger or unsupported circuit keeps its ordinary answer.
+// At most C(9,4) = 126 subsets per AC point. A single DC transfer
+// has no sweep or complex weights, so allow C(12,6) = 924 subsets.
+// A larger or unsupported circuit keeps its ordinary answer.
 struct AcNull::Forests {
     static constexpr int nodes = max_nodes+1; // ground at zero
     struct Tree {
@@ -69,7 +70,7 @@ struct AcNull::Forests {
 
     bool build(const Circuit& c) {
         struct Edge { int p,n; double value; bool cap; unsigned id; };
-        std::array<Edge,max_edges> branches;
+        std::array<Edge,max_dc_edges> branches;
         std::array<bool,nodes> fixed{true};
         int free = c.nodes, count = 0;
         double omega = 2 * std::numbers::pi * c.opt.freq;
@@ -83,7 +84,7 @@ struct AcNull::Forests {
                 --free;
             } else if (d.kind == Kind::R || d.kind == Kind::C) {
                 if (a == b) continue;
-                if (count == max_edges) return false;
+                if (count == (c.opt.analysis == Analysis::TF ? max_dc_edges : max_edges)) return false;
                 branches[count++] = {a,b,d.value,d.kind == Kind::C,k};
             } else return false;
         }

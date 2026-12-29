@@ -168,6 +168,17 @@ R10 4 5 32
     rin = parallel(64, 64 + 1/16, 32 + 1/32)
     rout = parallel(64, wire, 4 + parallel(64, 1/16) + parallel(32, 1/32))
     check(run(deck), 0, rin, rout)
+    # On this second load the KCL residual already passes, yet rounded
+    # divider voltages used to yield a nonzero differential. A one-bit
+    # detuning breaks proportionality and must preserve its own sign.
+    second = ["R1.r=3", "R5.r=15", "R9.r=7.5"]
+    # Split the final load into three parallel paths. Beyond the
+    # forest budget, equal boundary rows still prove an idle bridge.
+    larger = deck.replace("R10 4 5 32", "R10 4 5 96\nR11 4 5 96\nR12 4 5 96")
+    assert run(larger, *second, "R2.r=1.5")["results"]["gain"]["value"] == 0
+    for arm in (1.5, math.nextafter(1.5, 0), math.nextafter(1.5, 2)):
+        gain = run(deck, *second, f"R2.r={arm}")["results"]["gain"]["value"]
+        assert (gain == 0 if arm == 1.5 else gain*(1.5-arm) > 0), (arm, gain)
     for r in (1/16 - 1/65536, 1/16 + 1/65536):
         gain = run(deck, f"R2.r={r}")["results"]["gain"]["value"]
         delta = 64/(64 + Fraction(r)) - Fraction(1024, 1025)
