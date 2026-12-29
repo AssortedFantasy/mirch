@@ -36,6 +36,23 @@ Use `--only` with one or more path fragments. Without `--ng-method`,
 ngspice runs Gear and trapezoidal integration. Use `--step-scale .25`
 to halve the reference step limit again. Mirch keeps the deck settings.
 
+Use `--jobs 4` to exercise independent decks concurrently. Use the
+default single job for timings. To compare machines, run the same
+selection with `--mirch` and `--out` on each, then bring the reports
+together and run
+
+```sh
+python3 bench/unfamiliar/compare_runs.py arm.json intel.json amd.json
+```
+
+The comparison checks deck digests, measurement sets, solver status,
+units, absent crossings and the design decisions. It reports the largest
+spread per unit and the individual values in argument order. A small
+spread can still hide a common model error. Use the independent
+predictions below. Executable and supplied OSDI digests in each new
+report distinguish different builds. Older reports lack units and
+input digests and need a fresh run.
+
 Successful checks are silent. A failed solve, malformed or partial
 reference, unexpected event status, or changed design outcome returns
 nonzero after trying all selected cases. A design can deliberately miss

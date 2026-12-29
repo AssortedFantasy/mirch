@@ -1,6 +1,8 @@
 """Check design decisions on public fixtures. Run from the repository root."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import cmath
 import json
 import math
@@ -89,6 +91,7 @@ def read_mirch(proc, measures, row):
             values[name] = m["value"]
         else:
             raise ValueError(f"{name} {m}")
+    row["units"] = {name: m["unit"] for name, m in results.items()}
     missing = None in values.values()
     if proc.returncode != int(missing) or report["status"] != ("incomplete" if missing else "ok"):
         raise ValueError("inconsistent Mirch exit or measurement status")
@@ -97,7 +100,7 @@ def read_mirch(proc, measures, row):
 
 def launch(cmd, root, row, timeout):
     timer = Path("/usr/bin/time")
-    if timer.exists():
+    if sys.platform.startswith("linux") and timer.exists():
         cmd = [timer, "-f", "%M", "-o", "rss", *cmd]
     with subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True, start_new_session=True) as child:
@@ -107,7 +110,7 @@ def launch(cmd, root, row, timeout):
             os.killpg(child.pid, signal.SIGKILL)
             child.communicate()
             raise ValueError(f"timeout after {timeout:g} s") from None
-    if timer.exists():
+    if sys.platform.startswith("linux") and timer.exists():
         last = (root / "rss").read_text().splitlines()
         if last and last[-1].isdigit():
             row["rss_kib"] = int(last[-1])
@@ -169,12 +172,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for tool in ("mirch", "osdi", "ngspice", "xyce"):
         parser.add_argument("--" + tool, type=lambda p: Path(p).resolve())
+    parser.add_argument("--jobs", type=int, default=1, help="concurrent decks (default 1 for timing)")
     parser.add_argument("--out", type=Path, help="full precision JSON")
     parser.add_argument("--only", nargs="+", help="substrings of public fixture paths")
     parser.add_argument("--ng-method", choices=["gear", "trap", "both"], default="both")
     parser.add_argument("--step-scale", type=float, default=.5, help="reference maxstep multiplier")
     parser.add_argument("--timeout", type=float, default=300, help="seconds per solver invocation (default 300)")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     if not (args.mirch or args.ngspice or args.xyce):
         parser.error("supply at least one of --mirch, --ngspice or --xyce")
     if any(x <= 0 or not math.isfinite(x) for x in (args.step_scale, args.timeout)):
@@ -188,9 +194,7 @@ def main():
             if not any(token in str(p.relative_to(HERE)) for p in paths):
                 parser.error(f"no fixture matches {token!r}")
         paths = [p for p in paths if any(t in str(p.relative_to(HERE)) for t in args.only)]
-    records = []
-    failed = False
-    for path in paths:
+    def run_deck(path):
         engines = []
         if args.mirch:
             engines.append("mirch")
@@ -210,13 +214,21 @@ def main():
             if "error" in row:
                 detail = row.get("diagnostic", "").splitlines()
                 print(path.name, engine, row["error"], *detail[:1], file=sys.stderr, flush=True)
-                failed = True
             elif engine != "mirch" and "mirch" in rows and "error" not in rows["mirch"]:
                 row["abs_diff_from_mirch"] = compare(rows["mirch"]["results"], row["results"])
-        records.append(dict(deck=str(path.relative_to(HERE)), engines=rows))
+        return dict(deck=str(path.relative_to(HERE)), sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                    engines=rows)
+
+    with ThreadPoolExecutor(max_workers=min(args.jobs, len(paths))) as pool:
+        records = list(pool.map(run_deck, paths))
+    failed = any("error" in row for r in records for row in r["engines"].values())
     if args.out:
-        args.out.write_text(json.dumps(dict(step_scale=args.step_scale, cases=records),
-                                        indent=2, allow_nan=False) + "\n")
+        report = dict(step_scale=args.step_scale, jobs=args.jobs, cases=records)
+        if args.mirch and args.mirch.is_file():
+            report["mirch_sha256"] = hashlib.sha256(args.mirch.read_bytes()).hexdigest()
+        if args.osdi and args.osdi.is_file():
+            report["osdi_sha256"] = hashlib.sha256(args.osdi.read_bytes()).hexdigest()
+        args.out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     return int(failed)
 
 

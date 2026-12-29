@@ -7,6 +7,7 @@ import runpy
 import subprocess
 import tempfile
 
+from compare_runs import spreads
 from reference import read_wave, scalar
 from run_suite import HERE, check_result, read_mirch
 
@@ -19,7 +20,30 @@ def reject(fn, *args):
     raise AssertionError(f"accepted bad {fn.__name__} input {args}")
 
 
+def comparison():
+    def report(t):
+        row = dict(rc=1, status="incomplete", solve="ok", meets_spec=False,
+                   results=dict(t_901=t, t_899=None), units=dict(t_899="s", t_901="s"))
+        return dict(cases=[dict(deck="01/ota_large_cc.cir", sha256="a"*64, engines=dict(mirch=row))])
+
+    a, b = report(41e-9), report(43e-9)
+    result = spreads([a, b])
+    assert result["readings"] == result["absent_crossings"] == 1
+    assert math.isclose(result["by_unit"]["s"]["spread"], 2e-9)
+    reject(spreads, [a, report(22e-9)])
+    for change in [dict(error="E_STEP"), dict(rc=0), dict(units=dict(t_899="s", t_901="Hz")),
+                   dict(results=dict(t_899=31e-9, t_901=43e-9))]:
+        bad = report(41e-9)
+        bad["cases"][0]["engines"]["mirch"].update(change)
+        reject(spreads, [a, bad])
+    b["cases"][0]["sha256"] = "b"*64
+    reject(spreads, [a, b])
+    reject(spreads, [a, dict(cases=[])])
+    reject(spreads, [a, dict(cases=a["cases"]*2)])
+
+
 def main():
+    comparison()
     fabric = HERE / "05_mixed_rc_fabric"
     generate = runpy.run_path(str(fabric / "generate.py"))["build_fabric"]
     for case, cc, fins in (("coupled", 4., 1), ("shielded", .6, 4)):
@@ -54,7 +78,7 @@ def main():
     assert not check_result("ota_large_cc", dict(t_901=41e-9, t_899=None))
     reject(check_result, "ota_base", dict(t_901=21e-9, t_899=None))
     missing = dict(status="incomplete", solve="ok",
-                   results={"t_899": {"status": "no_crossing_in_window"}})
+                   results={"t_899": {"status": "no_crossing_in_window", "unit": "s"}})
     proc = subprocess.CompletedProcess([], 1, json.dumps(missing))
     assert read_mirch(proc, ["t_899"], {}) == {"t_899": None}
     proc.returncode = 0
