@@ -131,6 +131,17 @@ class Circuit:
             **options: Value) -> Circuit:
         return self._device("Q", name, (collector, base, emitter), _name(model) + _fields(options))
 
+    def subcircuit(self, definition: str) -> Circuit:
+        """Append a complete native .subckt block, e.g. a generated channel."""
+        if not isinstance(definition, str) or "\0" in definition:
+            raise ValueError("Expected a SPICE subcircuit definition")
+        lines = [line.strip() for line in definition.splitlines()
+                 if line.strip() and not line.lstrip().startswith("*")]
+        if (not lines or lines[0].split()[0].lower() != ".subckt"
+                or lines[-1].split()[0].lower() != ".ends"):
+            raise ValueError("Expected a complete .subckt through .ends block")
+        return self._add(definition.rstrip())
+
     def instance(self, name: str, pins: Iterable[Node], subcircuit: str, **parameters: Value) -> Circuit:
         """Connect a subcircuit in its declaration's pin order."""
         if isinstance(pins, str):

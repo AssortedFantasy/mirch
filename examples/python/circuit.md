@@ -83,6 +83,13 @@ negative. For a library, use `include(path, section="tt")` or
 the card is added. Supply model options by keyword, using a dictionary
 for names like `**{"as": 0}`. Use `temperature(25)` for 25 °C.
 
+For a generated subcircuit, pass a complete native definition to
+`subcircuit`, then connect each instance in the declared pin order.
+For example, with a [channel](channel.py) called `trace`, use
+`c.subcircuit(trace.subckt("line")).instance("X1", ["near", "far", 0], "line")`.
+Here the three terminals belong to an RLGC ladder. Use absolute paths
+for any includes in generated text.
+
 With a [model build](../../docs/models.md), the optional
 [inverter replay](../../tests/python/compact.py) compares Python wiring
 against a [fresh process project](../../docs/pdk.md) at 5, 12 and 3 fF.

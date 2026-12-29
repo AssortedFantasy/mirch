@@ -65,6 +65,14 @@ def check(test, mirch):
         test.assertEqual(design.ask().value("y", "V"), 4)
     with test.assertRaises(ValueError):
         opened.op()
+    inline = (Circuit().subcircuit("* local tap\n.SUBCKT tap a b\nR1 a b 2k\n.ENDS tap\n")
+              .instance("X1", (1, 2), "tap").instance("X2", (2, 0), "tap")
+              .current("I1", 0, 1, "1m").op())
+    with inline.study(mirch=mirch) as design:
+        test.assertEqual(design.ask(y="v(1)").value("y", "V"), 4)
+    with test.assertRaises(ValueError):
+        Circuit().subcircuit(".subckt broken a b\nR1 a b 1k")
+
     with Circuit.from_file(test.deck).study(mirch=mirch, experiment="attached") as design:
         test.assertAlmostEqual(design.ask(source="mag(tone.v(src))").value("source", "V"), .7)
 
