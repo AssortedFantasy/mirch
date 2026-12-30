@@ -297,7 +297,8 @@ transient initialization set its output to `initial` (default zero).
 The initial expression may depend on parameters and temperature.
 `ddt(x)` starts at zero for a stationary prehistory. In AC, the dynamic
 gains are `1/(jω)` and `jω` at nonzero frequency. These equations are
-useful for feedback controllers and clocks.
+useful for feedback controllers and clocks. See also
+[behavioral sources in harmonic balance](../tests/rf/README.md#behavioral-sources).
 
 ```text
 Bpi drive 0 V={.5*v(ref,out) + idt(100k*v(ref,out))}
@@ -315,6 +316,26 @@ slopes for a directly sensed PWL, PULSE or SIN voltage. At a break
 measure just before or just after it to select the desired side.
 Set `maxstep` to resolve the fastest oscillation and check the answer
 with a smaller step.
+
+For a second derivative, put the two meters on separate sources.
+For example, a 1 V, 100 kHz sine gives a peak of 0.394784 V at the
+second meter and has the opposite sign there.
+
+```text
+Vin in 0 sin(0 1 100k)
+Bfirst slope 0 V={1u*ddt(v(in))}
+Bsecond out 0 V={1u*ddt(v(slope))}
+```
+
+In a direct transient, the first voltage law can use time, independent
+voltage drives and smooth time-only behavioral voltages. At startup
+the zero-time sample shows the stationary bias. The transient uses
+the finite right derivatives, with no impulse assigned at the origin.
+If a startup impulse would affect the application, model a smooth
+turn-on. After startup a jump in a twice-differentiated drive's slope
+raises `E_BEHAVIOR`, even if later terms could cancel it. A delayed
+undamped cosine starts at zero slope and can have a finite step in
+curvature. Literal `ddt(ddt(x))` remains unsupported.
 
 Power binds before a unary sign and chains to the left. Thus `-2^2`
 gives −4 and `2^3^2` gives 64. Parenthesize `2^(3^2)` for 512.

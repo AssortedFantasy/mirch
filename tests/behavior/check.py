@@ -1,5 +1,6 @@
 """Bias, small-signal slopes and finite-slope PWM timing from independent equations."""
 
+import cmath
 import itertools
 import json
 import math
@@ -752,6 +753,52 @@ for method in ("auto", "bdf", "trap", "sdirk2"):
     for i,t in enumerate(times):
         target = -.2*math.pi*math.sin(.2*math.pi*t)
         assert abs(trace[f"x{i}"] - target) < 1e-5, (method,t,target,trace[f"x{i}"])
+
+# A floating differential input, a clock and time itself contribute
+# three rates to the first meter. Work in microseconds.
+chained = """B2 out 0 V={1u*ddt(v(tap))}
+Eneg tap 0 first 0 -1
+B1 0 first V={1u*ddt(sqr(1+v(ref,wave))+.4*v(clk)+.1*sqr(1Meg*time))}
+Vref ref 0 2.5
+Vwave wave ref sin(2 1 100k 0 20k 120)
+Bclk clk 0 v={cos(2*pi*100k*time)}
+.tran to=4u maxstep=5n
+"""
+times = [.0001,.125,1.,2.5,4.]
+chained += "".join(f".measure x{i} v(out) at={t}u\n" for i,t in enumerate(times))
+chain = """Vin in 0 sin(0 1 100k 1u 0 90) ac 1
+B1 mid 0 V={1u*ddt(v(in))}
+B2 out 0 V={1u*ddt(v(mid))}
+"""
+w = math.tau*.1
+check(solve(chain+".op\n.measure dc v(out)"), dc=0)
+check(solve(chain+".ac freq=100k\n.measure gain v(out) real"), gain=-w*w)
+delay = chain + """.tran to=2u maxstep=10n
+.measure before v(out) at=.5u
+.measure after v(out) at=2u
+"""
+for method in ("auto", "bdf", "trap", "sdirk2"):
+    trace = solve(chained, "tran.method="+method)
+    for i,t in enumerate(times):
+        # Re(z) is the AC part of the damped sine. Its two time
+        # derivatives follow from multiplication by the complex pole.
+        pole = complex(-.02,w)
+        z = cmath.exp(pole*t + 1j*math.pi/6)
+        expected = 2*((pole*z).real**2 + (1+z.real)*(pole**2*z).real)
+        expected += .2 - .4*w*w*math.cos(w*t)
+        assert abs(trace[f"x{i}"]-expected)<1e-5, (method,t,trace[f"x{i}"],expected)
+    # A delayed cosine starts with zero slope and finite curvature.
+    # The first meter can stay continuous through the delay.
+    check(solve(delay, "tran.method="+method), before=0, after=-w*w*math.cos(w))
+    for source in ("sin(0 1 100k 1u)", "pwl(0 0 1u 1 2u 0)"):
+        broken = delay.replace("sin(0 1 100k 1u 0 90)", source)
+        assert "impulse" in solve(broken, "tran.method="+method, error="E_BEHAVIOR")
+# At this offset both signs of the first meter's 1 V contribution
+# round to the same value. The slope reversal still needs an impulse.
+solve(delay.replace("sin(0 1 100k 1u 0 90)", "pwl(0 0 1u 1 2u 0)").replace(
+    "mid 0 V={1u", "mid 0 V={1e16+1u"), error="E_BEHAVIOR")
+# A real capacitor still holds the arriving voltage of the first meter.
+solve("Cextra mid 0 1p\n" + delay.replace("1u 0 90", "0"), error="E_SINGULAR")
 
 # One side of the differentiated voltage has a prescribed slope and
 # the other side participates in feedback. Eliminating u gives

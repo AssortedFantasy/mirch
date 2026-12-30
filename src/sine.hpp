@@ -22,6 +22,9 @@ inline bool valid(const Vec& a) {
            peak <= std::numeric_limits<double>::max();
 }
 
+// Voltage and first two time derivatives on the active sinusoid.
+std::array<double,3> motion(const Source&, double t);
+
 // At the delay the voltage is continuous but the slope can jump. Project
 // the arriving endpoint before applying the new slope to the right limit.
 inline double arriving_slope(const Source& s, double t) {

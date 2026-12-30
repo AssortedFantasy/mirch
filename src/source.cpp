@@ -61,8 +61,8 @@ std::array<double, 5> corners(const Vec& a, double t) {
 
 // Reduce the input phase before converting to radians. In particular,
 // sin(180 degrees) must give exactly zero at bias even at high amplitude.
-template<bool derivative>
-double sinusoid(const Vec& a, double t) {
+template<unsigned order>
+auto sinusoid(const Vec& a, double t) {
     const long double age = std::max(0.L,static_cast<long double>(t)-sine::delay(a));
     const long double theta = sine::damping(a);
     const long double amplitude = theta ? a[1]*std::exp(-theta*age) : a[1];
@@ -71,23 +71,38 @@ double sinusoid(const Vec& a, double t) {
     const long double angle = sine::tau*(a[2]*age + phase/360);
     const bool odd = quadrant%2 != 0;
     const long double scale = (quadrant & 2) ? -amplitude : amplitude;
-    if constexpr (derivative) {
-        long double slope = sine::tau*a[2]*(odd ? -std::sin(angle) : std::cos(angle));
-        if (theta) slope -= theta*(odd ? std::cos(angle) : std::sin(angle));
-        return scale*slope;
+    auto value = [&] { return odd ? std::cos(angle) : std::sin(angle); };
+    if constexpr (order == 0) {
+        return double(a[0] + scale*value());
+    } else {
+        long double omega = sine::tau*a[2];
+        long double slope = omega*(odd ? -std::sin(angle) : std::cos(angle));
+        if constexpr (order == 1) {
+            if (theta) slope -= theta*value();
+            return double(scale*slope);
+        } else {
+            long double y = value();
+            // Differentiate the damped oscillation before adding the DC offset.
+            long double curvature = (theta*theta-omega*omega)*y - 2*theta*slope;
+            return std::array<double,3>{double(a[0]+scale*y), double(scale*(slope-theta*y)),
+                                        double(scale*curvature)};
+        }
     }
-    return a[0] + scale*(odd ? std::cos(angle) : std::sin(angle));
 }
 } // namespace
 
+std::array<double,3> sine::motion(const Source& s, double t) {
+    return sinusoid<2>(s.args,t);
+}
+
 double Source::sin_slope(double t) const {
     if (t < sine::delay(args)) return 0;
-    return sinusoid<true>(args,t);
+    return sinusoid<1>(args,t);
 }
 
 double Source::at(double t, double dc) const {
     if (wave == Wave::DC) return dc;
-    if (wave == Wave::Sin) return sinusoid<false>(args,t);
+    if (wave == Wave::Sin) return sinusoid<0>(args,t);
     if (wave == Wave::Tone || wave == Wave::Mix) {
         auto cosine = [t](double f, double phase) {
             return std::cos(2*std::numbers::pi*(f*t + std::remainder(phase,360.)/360));

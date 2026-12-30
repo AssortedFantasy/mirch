@@ -47,7 +47,7 @@ void BehaviorLaw::operator()(PhysicsBuilder& b) const {
 
 double BehaviorRate::at(double t, bool right) const {
     if (!right && !t) return 0; // stationary prehistory
-    if (clock) return sign * clock(t);
+    if (clock) return sign * clock(t,right);
     if (!source) return 1; // ddt(time)
     if (source->wave == Wave::Sin)
         return sign * (right ? source->sin_slope(t) : sine::arriving_slope(*source,t));
@@ -124,27 +124,23 @@ static const Device* series_coil(const Circuit& c, int branch, bool& reverse) {
 // Follow only exact differential copies. A hidden controller state can
 // read a copy of a measured voltage while the rest of the law still
 // uses the solved voltage. Stop at storage, feedback or a switching law.
-// A source depending solely on time has an analytic partial at every
-// stage, even when its voltage does not move by a representable bit.
-static bool voltage_rate(const Circuit& c, int& p, int& q, BehaviorRate& rate,
-                         BehaviorRate::Mode mode) {
+static const Device* voltage_drive(const Circuit& c, int& p, int& q, int& sign,
+                                   BehaviorRate::Mode mode) {
     vector<const Device*> seen;
     for (;;) {
         bool alias = false;
         for (const auto& d : c.devices) {
             if (d.branch < 0) continue;
-            if (d.pin[0]==p && d.pin[1]==q) rate.sign = 1;
-            else if (d.pin[0]==q && d.pin[1]==p) rate.sign = -1;
+            if (d.pin[0]==p && d.pin[1]==q) sign = 1;
+            else if (d.pin[0]==q && d.pin[1]==p) sign = -1;
             else continue;
-            if (d.kind==Kind::V && (d.source.wave==Wave::Sin ||
-                d.source.wave==Wave::PWL || d.source.wave==Wave::Pulse)) {
+            if (d.kind==Kind::V) {
                 // A copied drive can use its underlying voltage increments
                 // even when analytic rates are unavailable during replay
                 // or switch projection.
                 if ((mode==BehaviorRate::Mode::Adjoint || mode==BehaviorRate::Mode::Switched) &&
-                    !seen.empty()) return false;
-                rate.source = &d.source;
-                return true;
+                    !seen.empty()) return nullptr;
+                return &d;
             }
             if (mode==BehaviorRate::Mode::Replay) continue;
             if (d.kind==Kind::E && std::abs(d.value)==1) {
@@ -155,18 +151,8 @@ static bool voltage_rate(const Circuit& c, int& p, int& q, BehaviorRate& rate,
                 if (!d.physics || !d.physics->behavior || d.physics->guarded ||
                     !d.physics->current_inputs.empty()) continue;
                 auto law = d.physics->model->build.target<BehaviorLaw>();
-                if (!law || law->dynamic_condition || !law->states.empty()) continue;
-                if (law->branch==2) {
-                    if (mode==BehaviorRate::Mode::Adjoint || mode==BehaviorRate::Mode::Switched) continue;
-                    rate.clock = [&d, slope=BehaviorSlope(d)](double t) mutable {
-                        slope.evaluate(d,{},t);
-                        double v = slope.value[slope.clock];
-                        if (!std::isfinite(v))
-                            throw Error("E_DEVICE",d.name + " has nonfinite voltage slope.");
-                        return v;
-                    };
-                    return true;
-                }
+                if (!law || law->dynamic_condition) continue;
+                if (law->branch==2 || !law->states.empty()) return &d;
                 auto& g = law->graph;
                 const auto& root = g.node(law->root);
                 if (root.op!=IrOp::Sub || g.node(root.a).op!=IrOp::Var ||
@@ -174,16 +160,17 @@ static bool voltage_rate(const Circuit& c, int& p, int& q, BehaviorRate& rate,
                 p = d.physics->resolved_pins[g.node(root.a).index];
                 q = d.physics->resolved_pins[g.node(root.b).index];
             }
-            if (std::find(seen.begin(),seen.end(),&d)!=seen.end()) return false;
+            if (std::find(seen.begin(),seen.end(),&d)!=seen.end()) return nullptr;
             seen.push_back(&d);
-            if (rate.sign<0) std::swap(p,q);
+            if (sign<0) std::swap(p,q);
             alias = true;
             break;
         }
-        if (!alias) break;
+        if (!alias) return nullptr;
     }
-    return false;
 }
+
+static bool voltage_rate(const Circuit&, int& p, int& q, BehaviorRate&, BehaviorRate::Mode);
 
 // V(x) = V(p,q) is an algebraic identity. Differentiate the two
 // underlying voltage increments, before they are rounded to an absolute
@@ -346,6 +333,114 @@ static void evaluate_law(const PhysicsGraph& graph, const PhysicsDeviceData& dat
         }
         ++i;
     }
+}
+
+// A second meter must read the derivative of the first voltage law,
+// including the rates in its private coordinates. Differencing that
+// voltage would hold its stationary value at startup, even when the
+// first derivative has a different right limit. Propagate drivers
+// with known value, slope and curvature on each smooth interval.
+using Motion = std::array<double,3>;
+using Drive = std::function<Motion(double,bool)>;
+
+static Drive known_motion(const Circuit& c, int p, int q, bool differentiated) {
+    int sign;
+    auto d = voltage_drive(c,p,q,sign,BehaviorRate::Mode::Direct);
+    if (!d) return {};
+    if (d->kind==Kind::V) {
+        return [d,sign,differentiated](double t, bool right) {
+            const auto& s = d->source;
+            // Screen the primitive rate before adding a DC offset can
+            // hide an impulse. A curvature jump alone is a finite step.
+            if (differentiated && right && t>0) {
+                bool jump = s.wave==Wave::Sin ? t==sine::delay(s.args) && s.sin_slope(t)!=0 :
+                            s.right_slope(t)!=s.right_slope(std::nextafter(t,0.));
+                if (jump)
+                    throw Error("E_BEHAVIOR",d->name + " changes slope inside a chained ddt. "
+                                "Use a smooth source to avoid a derivative impulse.");
+            }
+            if (s.wave==Wave::Sin && (right ? t>=sine::delay(s.args) : t>sine::delay(s.args))) {
+                auto m = sine::motion(s,t);
+                if (sign<0) for (auto& v : m) v = -v;
+                return m;
+            }
+            double slope = s.right_slope(right ? t : std::nextafter(t,0.));
+            return Motion{sign*s.at(t,d->value),sign*slope,0.};
+        };
+    }
+    auto law = d->physics->model->build.target<BehaviorLaw>();
+    if (law->branch!=2) return {};
+    auto g = law->graph;
+    auto first = g.diff_forward_time()[law->root];
+    auto second = g.diff_forward_time()[first];
+    return [=,graph=std::move(g),scratch=Vec{}](double t, bool) mutable {
+        evaluate_law(graph,*d->physics,{},nullptr,t,scratch);
+        return Motion{sign*scratch[law->root],sign*scratch[first],sign*scratch[second]};
+    };
+}
+
+static bool voltage_rate(const Circuit& c, int& p, int& q, BehaviorRate& rate,
+                         BehaviorRate::Mode mode) {
+    auto d = voltage_drive(c,p,q,rate.sign,mode);
+    if (!d) return false;
+    if (d->kind==Kind::V) {
+        auto wave = d->source.wave;
+        if (wave!=Wave::Sin && wave!=Wave::PWL && wave!=Wave::Pulse) return false;
+        rate.source = &d->source;
+        return true;
+    }
+    if (mode!=BehaviorRate::Mode::Direct) return false;
+    auto law = d->physics->model->build.target<BehaviorLaw>();
+    // An ordinary time-only drive has no inputs and uses just the
+    // explicit time partial. An integrator needs the trajectory.
+    vector<int> inputs;
+    for (const auto& state : law->states) {
+        if (!state.differentiate) return false;
+        auto& n = law->graph.node(state.input);
+        if (n.op==IrOp::Time) inputs.push_back(-1);
+        else {
+            if (n.op!=IrOp::Sub) return false;
+            auto& a = law->graph.node(n.a);
+            auto& b = law->graph.node(n.b);
+            if (a.op!=IrOp::Var || b.op!=IrOp::Var || b.index!=a.index+1 ||
+                b.index>=law->first_state) return false;
+            inputs.push_back(a.index);
+        }
+    }
+    vector<Drive> drives;
+    auto data = *d->physics;
+    for (int i=2; i<law->first_state; i+=2) {
+        bool differentiated = std::ranges::find(inputs,i)!=inputs.end();
+        auto drive = known_motion(c,data.resolved_pins[i],data.resolved_pins[i+1],differentiated);
+        if (!drive) return false;
+        drives.push_back(std::move(drive));
+    }
+    // Evaluate the original partials on local differential pairs (v,0).
+    // This also works for overlapping inputs and a floating reference.
+    std::iota(data.resolved_pins.begin(),data.resolved_pins.end(),0);
+    rate.clock = [d,law,slope=BehaviorSlope(*d),data=std::move(data),inputs=std::move(inputs),
+                  drives=std::move(drives),x=Vec(law->branch),dx=Vec(law->branch),
+                  ddx=Vec(law->first_state)](double t, bool right) mutable {
+        for (int i=2; i<law->first_state; i+=2) {
+            auto m = drives[i/2-1](t,right);
+            x[i] = m[0];
+            dx[i] = m[1];
+            ddx[i] = m[2];
+        }
+        int j = law->first_state;
+        for (int i : inputs) {
+            x[j] = i<0 ? 1 : dx[i];
+            dx[j] = i<0 ? 0 : ddx[i];
+            ++j;
+        }
+        evaluate_law(slope.graph,data,x,nullptr,t,slope.value);
+        double v = slope.value[slope.clock];
+        for (int i=2; i<law->branch; ++i) v += slope.value[slope.partial[i-2]]*dx[i];
+        if (!std::isfinite(v))
+            throw Error("E_DEVICE",d->name + " has nonfinite voltage slope.");
+        return v;
+    };
+    return true;
 }
 
 bool BehaviorSlope::constrained(const Device& d, const std::function<bool(int,int)>& fixed) {

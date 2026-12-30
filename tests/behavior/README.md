@@ -19,6 +19,26 @@ controller's error instead can stall the solver near a turning point.
 Direct integration follows unity-gain differential copies down to their
 controls and evaluates the time partial of smooth time-only sources.
 
+Quetta case 03 on `e749ae1` failed with `E_SINGULAR` in all four
+method settings. The first meter must leave its stationary bias of
+zero and take the value 0.628319 V at the start of the sine. The
+second meter's implicit derivative held that voltage at zero during
+event projection. For two meters on prescribed voltages, direct
+integration now applies the chain rule to the first voltage law,
+using source slopes and curvatures for its inputs and private rates.
+A real capacitor across the first meter still holds its voltage.
+
+The [two meters](../../docs/native.md#behavioral-sources) give
+`−(2π·0.1)² sin(2π·100 kHz·t)` V. The predicted peak is 0.394784176 V.
+BDF measured 0.394781493 V and the other settings came within 27 nV.
+With `tran.rtol=1e-7 tran.atol=1e-10` all were within 5 nV.
+Run `python3 tests/behavior/check.py out/mirch` to check a squared
+damped sine on a floating input, a clock and explicit time together.
+A delayed cosine gives a finite step. Reversing a ramp requires an
+impulse even if a 10¹⁶ V offset hides the jump. The check conservatively
+rejects changes of the underlying slope. Deeper chains, feedback and
+guarded laws have no general analytic rate propagation.
+
 A switched buck converter checks the same identity across commutation.
 The inductor current continues through turn-off, so the output capacitor
 initially moves by less than one ulp of the error signal. On `7e7b02a`
