@@ -429,22 +429,32 @@ void SlopeCorners::Cutset::solve(double t, const Vec& forcing, Vec& x, Stats& st
 // the controls through resistor dividers and branch-current sensors.
 bool SlopeCorners::affine(const Circuit& c, vector<int>* mapping, bool shooting) {
     bool dependent = false, cap = false, ind = false, sine = false;
+    bool driven = false, current_law = false;
     for (const auto& d : c.devices) {
         if (d.model.relay || moving_storage(d)) return false;
         switch (d.kind) {
         case Kind::C: cap = true; break;
         case Kind::L: ind = true; break;
-        case Kind::I: case Kind::V: sine |= d.source.wave == Wave::Sin; break;
+        case Kind::I: case Kind::V:
+            sine |= d.source.wave == Wave::Sin;
+            driven |= d.source.wave != Wave::DC;
+            break;
         case Kind::R: break;
         case Kind::Physics:
             if (!d.physics->behavior || d.physics->reads_time || d.physics->guarded ||
                 d.physics_count || !physics_model_props(*d.physics->model).is_linear) return false;
             [[fallthrough]];
-        case Kind::G: case Kind::E: case Kind::H: case Kind::F: dependent = true; break;
+        case Kind::G: case Kind::E: case Kind::H: case Kind::F:
+            dependent = true;
+            current_law |= d.branch < 0;
+            break;
         default: return false;
         }
     }
-    if (!sine || !(cap || ind) || !(dependent || (shooting && ind))) return false;
+    // A continuous ramp through a current law can impose a winding
+    // voltage jump even without an independent current source.
+    if (!sine && !(driven && ind && current_law)) return false;
+    if (!(cap || ind) || !(dependent || (shooting && ind))) return false;
 
     Islands graph(c.nodes);
     for (const auto& d : c.devices) if (d.kind == Kind::C && d.value) graph.join(d);
@@ -462,19 +472,27 @@ bool SlopeCorners::affine(const Circuit& c, vector<int>* mapping, bool shooting)
     }
     auto components = island.groups();
     auto group = [&](int i) { return i<c.nodes ? components[i+1] : i; };
-    for (int i=0; i<c.nodes; ++i) shifted[i] = group(i) == i;
-    // Preserve all sensed currents and controlling voltage differences.
-    auto hold = [&](int i) { if (group(i)>=0) shifted[group(i)] = false; };
+    bool floating = false;
+    for (int i=0; i<c.nodes; ++i) {
+        shifted[i] = group(i) == i;
+        floating |= shifted[i];
+    }
+    // A differential control inside a translated island keeps its
+    // voltage. Behavioral laws bind each V(p,n) as a pair of pins too.
+    auto preserve = [&](int p, int n) {
+        int a = group(p), b = group(n);
+        if (a == b) return;
+        if (a >= 0) shifted[a] = false;
+        if (b >= 0) shifted[b] = false;
+    };
     for (const auto& d : c.devices) {
         if (d.control >= 0) shifted[d.control] = false;
-        if ((d.kind == Kind::G || d.kind == Kind::E) && group(d.pin[2]) != group(d.pin[3])) {
-            hold(d.pin[2]);
-            hold(d.pin[3]);
-        }
+        if (d.kind == Kind::G || d.kind == Kind::E) preserve(d.pin[2],d.pin[3]);
         if (d.physics) {
             for (auto [pin,branch] : d.physics->current_inputs) shifted[branch] = false;
-            for (int i=2; i<d.physics->model->num_external_ports(); ++i)
-                hold(d.physics->resolved_pins[i]);
+            const auto& pins = d.physics->resolved_pins;
+            for (int i=2; i+1<d.physics->model->num_external_ports(); i+=2)
+                preserve(pins[i],pins[i+1]);
         }
     }
     // A circulating correction can pass through several unsensed
@@ -485,8 +503,11 @@ bool SlopeCorners::affine(const Circuit& c, vector<int>* mapping, bool shooting)
     bool loop = false;
     for (const auto& d : c.devices)
         if (d.branch >= 0 && shifted[d.branch]) loop |= !graph.join(d);
-    if (!loop && std::none_of(shifted.begin(),shifted.begin()+c.nodes,[](bool b){ return b; }))
-        return false;
+    // A control sensing an absolute island voltage can block the
+    // rigid shift. Still solve the differentiated equations: singular
+    // constraints here must not fall through to a smooth interpolation
+    // across the unresolved jump.
+    if (!loop && !floating) return false;
     vector<int> root(c.size());
     for (int i=0; i<c.size(); ++i) root[i] = i<c.nodes ? graph.root(i+1)-1 : i;
     for (const auto& d : c.devices) if (d.kind == Kind::L) root[d.branch] = -1;
@@ -582,7 +603,7 @@ bool SlopeCorners::controlled(const Circuit& c, vector<int>* mapping) {
 
 void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_adjoint) {
     bool v = false, i = false, cap = false, ind = false, dependent = false;
-    bool junction = false, compact = false;
+    bool junction = false, compact = false, transconductance = false;
     for (const auto& d : c.devices) {
         switch (d.kind) {
         case Kind::E:
@@ -617,7 +638,8 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
             v |= moving_storage(d);
             break;
         case Kind::L: ind = true; i |= moving_storage(d); break;
-        case Kind::R: case Kind::D: case Kind::G: case Kind::K: break;
+        case Kind::G: transconductance = true; break;
+        case Kind::R: case Kind::D: case Kind::K: break;
         case Kind::NMOS: case Kind::PMOS:
 #ifdef MIRCH_OSDI
             if (d.model.level == 107 && d.osdi_count == 4) { compact = true; break; }
@@ -638,7 +660,10 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
                    (d.kind == Kind::I && d.source.wave != Wave::DC &&
                     d.source.wave != Wave::PWL && d.source.wave != Wave::Pulse);
         }))) return;
-    if (ind && i && (dependent || junction || !voltage_jumps(c))) return;
+    // A voltage ramp through G can force an island current. The
+    // passive projection is valid only when the G stays in one island.
+    if (ind && (i || (v && transconductance)) &&
+        (dependent || junction || !voltage_jumps(c))) return;
     if (mapping || junction || (cap && (v || dependent)))
         complete = capacitive.current_network(c,mapping,junction);
     else complete = true;

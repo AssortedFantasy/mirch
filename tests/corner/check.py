@@ -287,6 +287,52 @@ R2 loaded 0 628.3185307179587
         assert math.isclose(states[node]["max"], math.sqrt(2)*math.pi, rel_tol=1e-5), states
 
 
+def controlled_winding():
+    source = "V1 in 0 sin(0 1 100k)\n"
+    series = source + """G1 0 out in 0 10m
+R1 out tap 100
+L1 tap 0 1m
+R2 mon 0 1k
+"""
+    # The series drop is continuous even as both ends jump by 2*pi V.
+    # With a lost jump, interpolating the first step once gave 63 mV.
+    for monitor in ("E2 mon 0 out tap 1", "G2 0 mon out tap 1m",
+                    "B2 mon 0 V=v(out,tap)", "B2 0 mon I=1m*v(out,tap)"):
+        for method in ("auto", "bdf", "trap"):
+            check(series + monitor + f"""
+.tran to=100n method={method}
+.measure launch v(tap) at=1f
+.measure sensed v(mon) at=100n
+""", dict(launch=math.tau, sensed=math.sin(math.tau*.01)))
+
+    # An absolute monitor has to jump too. A rigid shift alone cannot
+    # project the affected controls. Never draw a chord to the first step.
+    for monitor in ("E2 mon 0 tap 0 1", "B2 mon 0 V=v(tap)"):
+        result = subprocess.run([EXE, "-"], capture_output=True, text=True,
+                                input=series + monitor + """
+.tran to=100n
+.measure launch v(tap) at=1f
+""")
+        error = json.loads(result.stdout)["error"]
+        assert result.returncode and error["code"] == "E_SINGULAR", result
+        assert "coupled algebraic jumps" in error["message"], error
+
+    winding = """G1 0 l in 0 10m
+L1 l 0 1m
+.tran to=100n
+.measure launch v(l) at=1f
+.measure rise v(l) rise=1 level=3
+.measure flux v(l) integral to=10f
+"""
+    for drive in ("pwl(0 0 1u 1)", "pulse(0 1 0 1u 1u 2u 5u)"):
+        check(f"V1 in 0 {drive}\n" + winding, dict(launch=10, rise=0, flux=1e-13))
+
+    # A remote diode excludes the affine projection. Flag the ambiguous
+    # samples, while the accepted stages still give the transferred flux.
+    check(source + "D1 in 0 m\n.model m d(is=1f)\n" + winding,
+          dict(flux=math.tau*1e-14), uncertain=dict(launch="unresolved_jump", rise="uncertain_crossing"))
+
+
 def unsupported():
     # The input across a resistor has no known derivative in the
     # capacitor graph. Keep the unresolved interval local to the probe.
@@ -467,6 +513,7 @@ if __name__ == "__main__":
     mixed()
     controlled_voltage()
     sinusoidal_constraints()
+    controlled_winding()
     unsupported()
     clipped_windows()
     continuous()

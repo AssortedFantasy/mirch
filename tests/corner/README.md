@@ -206,7 +206,20 @@ A series 100 Ω resistor translates with the winding terminal. The
 additional 1 V in quadrature gives 12.72453 V peak to peak for the
 pair. The solver contracts resistors and ideal voltage constraints
 when identifying these shared shifts. More general combinations
-of coupled algebraic jumps can still fail. This method requires fixed
+of coupled algebraic jumps can still fail. A differential monitor
+across the series resistor sees its unchanged drop. An absolute
+voltage monitor can require a second output jump and produce a
+singular constraint diagnostic. At `7d3234e` interpolation gave
+62.83 mV at 1 fs in place of the 6.283 V launch.
+
+The same controlled winding calculation accepts PWL and PULSE.
+A 1 V/µs ramp through 10 mS into 1 mH produces an immediate 10 V
+and 10⁻¹³ V·s in the first 10 fs. A remote nonlinear device can
+prevent this projection. The SDIRK check then requires an
+`unresolved_jump` at the point probe and `uncertain_crossing` for
+the affected threshold while retaining the flux integral.
+
+This method requires fixed
 uncoupled storage and affine, time-independent behavioral laws.
 Sensing a capacitor current through H and driving another capacitor
 can require a second differentiation. The regression checks for a
