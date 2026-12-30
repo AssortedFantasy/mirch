@@ -160,8 +160,8 @@ def _steps(training, reference):
     # log Z to reflection, delayed by twice the distance to that port.
     top = training[-1][0]
     length = -sum(cmath.phase(b[1]/a[1]) for (_, a), (_, b) in zip(training, training[1:]))
-    if length <= 0 or any((b[0]-a[0])/top*length >= math.pi
-                          for a, b in zip(training, training[1:])):
+    gap = max(b[0]-a[0] for a, b in zip(training, training[1:]))
+    if length <= 0 or gap/top*length >= math.pi:
         return
     rows = [(f/top, r) for f, r in training[1::max(1, len(training)//48)]]
     target = _components(v for _, (a, _, _, d) in rows for v in (a, d))
@@ -183,7 +183,9 @@ def _steps(training, reference):
                                      for cuts in combinations(range(1, count), k-1))
             z, t = _refine(rows, [math.exp(2*x) for x in weights] + phases)
             line = SteppedLine(tuple(x*reference for x in z), tuple(x/(math.tau*top) for x in t))
-            if all(0 < x < math.inf for x in (*line.ohms, *line.delays_s)):
+            # The nonlinear fit can change the initial total delay.
+            if (all(0 < x < math.inf for x in (*line.ohms, *line.delays_s))
+                    and gap*sum(line.delays_s) < .5):
                 yield line
         except (ArithmeticError, ValueError):
             continue

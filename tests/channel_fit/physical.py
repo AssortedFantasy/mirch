@@ -42,7 +42,7 @@ def _skin(s):
     return r, t, t, r
 
 
-def check(path, exe, write, ports, refuse):
+def check(path, exe, write, ports, refuse, run):
     for name, response, n, grid, low, high in (
             ("crystal", _crystal, 1, [0, *range(9900000, 10100001, 1000)], 9900500, 10099500),
             ("step", _line, 2, [i*10e6 for i in range(201)], 5e6, 1995e6)):
@@ -57,6 +57,19 @@ def check(path, exe, write, ports, refuse):
             expected = response(1j*math.tau*f)
             error = max(abs(x-y) for x, y in zip(expected, sum(row, [])))
             assert error < 1e-8, (f, error)
+        if n == 2:
+            # Flight takes 670 ps. Before the first echo, multiply the
+            # incident step by each junction's voltage transmission.
+            values = run(deck + """Vd d 0 pwl(0 0 50p 0 100p 2)
+Rs d n1 60
+Rl n2 0 60
+.tran to=900p maxstep=5p
+.measure before v(n2) at=710p
+.measure plateau v(n2) at=850p
+""")
+            expected = (2*65/125)*(2*30/95)*(2*90/120)*(2*60/150)
+            assert abs(values["before"]) < 1e-12
+            assert abs(values["plateau"]-expected) < 1e-9, values
         # Change only a withheld point to another passive measurement.
         write(path, grid, (60.,), lambda s: (0.,)*n**2 if s.imag == math.tau*grid[99] else response(s))
         refuse("withheld", fit_touchstone, path, **options)

@@ -1275,7 +1275,7 @@ Rl n2 0 50
 
 with TemporaryDirectory() as folder:
     path = Path(folder) / "wire.s2p"
-    physical.check(path, EXE, write, ports, refuse)
+    physical.check(path, EXE, write, ports, refuse, run)
     step = delayed(path)
     vna(path)
     ringing = resonance(path)

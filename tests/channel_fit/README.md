@@ -21,8 +21,10 @@ S errors were 5.84 × 10⁻¹³ and 7.08 × 10⁻¹⁴, respectively.
 The [regression](physical.py) changes both networks and uses a 60 Ω
 reference. It compares the emitted circuit at 200 other frequencies
 against the parallel admittance and an independent reflection series,
-respectively. Changing one withheld measurement to another passive
-value must stop synthesis. These tests cannot disambiguate propagation
+respectively. For the stepped line a transient also checks the 670 ps
+flight and first plateau against the product of voltage transmission
+factors. Changing one withheld measurement to another passive value
+must stop synthesis. These tests cannot disambiguate propagation
 times separated by one full turn at every sample.
 
 ## Skin loss and the first reflection
