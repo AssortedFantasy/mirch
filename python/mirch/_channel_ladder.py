@@ -1,8 +1,16 @@
-"""Identify a repeated series/shunt ladder from two or four scattering ports."""
+"""Identify a repeated series/shunt ladder from scattering ports."""
 
 from dataclasses import dataclass
 from itertools import permutations
 import math
+
+
+@dataclass(frozen=True)
+class Skin:
+    """A parallel RL branch inserted in series, in ohms and seconds."""
+
+    r: float
+    tau: float
 
 
 @dataclass(frozen=True)
@@ -13,11 +21,13 @@ class Section:
     l: float
     g: float
     c: float
+    skin: tuple[Skin, ...] = ()
 
     def scatter(self, hz, reference, count):
         # Cascade [1 Z; 0 1] [1 0; Y 1] with equal port references.
         s = 1j*math.tau*hz
-        z = (self.r + s*self.l)/reference
+        loss = sum(x.r*(s*x.tau)/(1+s*x.tau) for x in self.skin)
+        z = (self.r + s*self.l + loss)/reference
         y = (self.g + s*self.c)*reference
         a, b, c, d = 1, 0, 0, 1
         for _ in range(count):
@@ -34,6 +44,11 @@ class Section:
             if self.r:
                 yield f"R{key} {node} r{key} {self.r}"
                 node = f"r{key}"
+            for i, x in enumerate(self.skin):
+                link = f"s{key}_{i}"
+                yield f"R{link} {node} {link} {x.r}"
+                yield f"L{link} {node} {link} {x.r*x.tau}"
+                node = link
             yield f"L{key} {node} {dest} {self.l}"
             yield f"C{key} {dest} 0 {self.c}"
             if self.g:
@@ -41,7 +56,26 @@ class Section:
             node = dest
 
 
-def _section(samples, reference):
+def _skin(q, target, det, count):
+    # Fit Z = P(q)/D(q) after clearing both det(I-S) and D. For k
+    # parallel RL branches in series with RL, degrees are k+1 and k.
+    # Factor D, then fit again in the passive branch basis.
+    from .channel import _components, _factor, _solve
+
+    columns = [_components(y*x**i for x, y in zip(q, det)) for i in range(count+2)]
+    columns += [_components(-y*x**i for x, y in zip(q, target)) for i in range(1, count+1)]
+    rhs = _components(target)
+    times = _solve(_factor(columns), rhs)[-count:]
+    if count == 2:
+        a, b = times
+        tau = (a + math.sqrt(a*a-4*b))/2
+        times = (tau, b/tau)
+    branches = [_components(y*(x*t)/(1+x*t) for x, y in zip(q, det)) for t in times]
+    r, l, *resistances = _solve(_factor(columns[:2] + branches), rhs)
+    return max(r, 0.), l, zip(resistances, times)
+
+
+def _section(samples, reference, count=0):
     # Remove the first series branch. What remains is symmetric under
     # reversal, so Z11 - Z22 is exactly the removed impedance. Likewise
     # Y22 - Y11 is the last shunt admittance. Clear det(I +/- S) before
@@ -49,21 +83,28 @@ def _section(samples, reference):
     target = [2*(a-d) for _, (a, b, c, d) in samples]
     top = math.tau*samples[-1][0]
 
+    q = [1j*(f/samples[-1][0]) for f, _ in samples]
+
     def fit(sign):
         det = [(1+sign*a)*(1+sign*d)-b*c for _, (a, b, c, d) in samples]
+
+        if sign == -1 and count:
+            return _skin(q, target, det, count)
 
         def coefficient(column):
             return (math.fsum((x.conjugate()*y).real for x, y in zip(column, target))
                     / math.fsum(abs(x)**2 for x in column))
 
-        slope = coefficient([1j*(f/samples[-1][0])*x for (f, _), x in zip(samples, det)])
-        return max(coefficient(det), 0.), slope/top
+        slope = coefficient([x*y for x, y in zip(q, det)])
+        return max(coefficient(det), 0.), slope, ()
 
-    r, l = fit(-1)
-    g, c = fit(1)
-    part = Section(r*reference, l*reference, g/reference, c/reference)
+    r, l, branches = fit(-1)
+    g, c, _ = fit(1)
+    skin = tuple(Skin(a*reference, t/top) for a, t in branches)
+    part = Section(r*reference, l*reference/top, g/reference, c/reference/top, skin)
     if not (0 <= part.r < math.inf and 0 < part.l < math.inf and
             0 <= part.g < math.inf and 0 < part.c < math.inf and
+            all(0 < x.r < math.inf and 0 < x.r*x.tau < math.inf for x in skin) and
             (not part.g or 0 < 1/part.g < math.inf)):
         raise ValueError("No passive RLGC section")
     return part
@@ -138,6 +179,15 @@ def identify(training, ohms, limit):
     n = len(ohms)
     if n not in (2, 4) or len(set(ohms)) != 1:
         return None
+    for branches in range(3 if n == 2 else 1):
+        result = _modal(training, ohms, limit, branches)
+        if result is not None:
+            return result
+    return None
+
+
+def _modal(training, ohms, limit, branches):
+    n = len(ohms)
     lanes = n//2
     best = None
     for order in permutations(range(n)):
@@ -146,13 +196,13 @@ def identify(training, ohms, limit):
             continue  # Swapping both lanes gives the same physical circuit.
         try:
             modes = tuple(_section([(f, _project(data, ends, signs)) for f, data in training],
-                                   ohms[0]) for signs in _modes(lanes))
+                                   ohms[0], branches) for signs in _modes(lanes))
         except (ValueError, ArithmeticError):
             continue
         pins = tuple(tuple(i+1 for i in group) for group in ends)
         # More fitting frequencies than LC states per mode. Require
         # evidence for this repeated structure even at loose tolerances.
-        for k in range(1, min(65, (len(training)+1)//2)):
+        for k in range(1, min(64, (len(training)-1)//(2+branches))+1):
             ladder = RepeatedLadder(k, pins, modes)
             try:
                 peak = ladder.error(training, ohms, min(limit, 1e-8), "fit")

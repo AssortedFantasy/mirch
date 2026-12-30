@@ -581,6 +581,37 @@ def high_order(path):
     return worst
 
 
+def dispersive_ladder(path):
+    # Use a different circuit from the Foster expansion the fit emits.
+    # Two RL arms and a resistor sit in parallel after the series RL.
+    def reference(s):
+        loss = 1/(1/1.5 + 1/(.6+s*.9e-9) + 1/(2.8+s*.18e-9))
+        z = (.25+s*3.1e-9+loss)/45
+        y = (1/80000+s*1.6e-12)*45
+        a, b, c, d = 1, 0, 0, 1
+        for _ in range(11):
+            a, b, c, d = (1+z*y)*a+z*c, (1+z*y)*b+z*d, y*a+c, y*b+d
+        t = 2/(a+b+c+d)
+        return (a+b-c-d)*t/2, t, t, (d+b-c-a)*t/2
+
+    write(path, [1e6*10**(i/36) for i in range(145)], (45,), reference)
+    fit = fit_touchstone(path, mirch=EXE, ohms=(45,)*2, delays_s=(0,)*2,
+                         max_error=1e-8, dc="extrapolate")
+    assert fit.repeated_ladder.sections == 11 and fit.gain_bound == 1
+    part, = fit.repeated_ladder.modes
+    assert len(part.skin) == 2 and math.isclose(part.l, 3.1e-9)
+    assert math.isclose(part.r, .25+1/(1/1.5+1/.6+1/2.8))
+    assert math.isclose(part.r+sum(x.r for x in part.skin), .25+1.5)
+    assert abs(fit.dc_s[1][0]-reference(0)[1]) < 1e-11
+    deck = fit.subckt("model") + "Xc n1 0 n2 0 model\n"
+    worst = 0.
+    for f, data in ports(deck, fit.ohms, "--linear", "8Meg", "9993Meg", "91"):
+        wanted = reference(1j*math.tau*f)
+        worst = max(worst, *(abs(x-y) for x, y in zip(sum(data, []), wanted)))
+    assert worst < 1e-10, worst
+    return worst
+
+
 def repeated_ladders(path):
     # Two physical lines, negative magnetic coupling, shunt losses and
     # ports ordered near B, far A, near A, far B. Hiding one mismatch
@@ -917,6 +948,7 @@ with TemporaryDirectory() as folder:
     crossing(path.with_suffix(".s4p"))
     rotating_mode(path.with_suffix(".s4p"))
     repeated = repeated_ladders(path.with_suffix(".s4p"))
+    skin = dispersive_ladder(path)
     refusals(path)
     clamp = shunt(path)
     trace = identify_trace(path)
@@ -927,4 +959,5 @@ with TemporaryDirectory() as folder:
     if args.report:
         print(dict(max_midpoint_error=step[0], half_error_s=step[1],
                    split_and_pi=lines, clamp_error_v=clamp, resonance=ringing, mixed_modes=modes,
-                   trace=trace, passive=passive, edge=edge, high_order=high, narrow=narrow, repeated=repeated))
+                   trace=trace, passive=passive, edge=edge, high_order=high, narrow=narrow, repeated=repeated,
+                   skin=skin))

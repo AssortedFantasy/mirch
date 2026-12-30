@@ -379,6 +379,9 @@ extrapolated, automatic fitting can try a repeated series RL and shunt
 GC circuit. It supports equal-reference two-ports and symmetric pairs
 of lines with four ports. Every assignment of ports to ends is tested.
 The four-port model uses independent common and differential modes.
+Two-port sections can also have one or two parallel RL branches in
+series with the main winding. The JSON `skin` list gives each branch's
+resistance `r` and time constant `tau`. Its inductance is `r * tau`.
 Each mode must have more training frequencies than LC states. The
 search stops at 64 sections and requires maximum training error below
 or equal to both 10⁻⁸ and the requested limit. The usual withheld

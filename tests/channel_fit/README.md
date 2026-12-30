@@ -513,3 +513,29 @@ decks use Mirch, so shared simulator errors remain possible. A single
 changed resistor breaks the symmetry and the fit must refuse. Zeroing
 only the first withheld matrix must fail validation. A reversed
 seven-section two-port separately tests the inferred DC transmission.
+
+### Frequency-dependent series loss
+
+For a two-port ladder the difference of the driving impedances still
+isolates one series branch when its impedance varies with frequency.
+Fit this branch as a rational function with numerator degree one
+higher than the denominator. Multiply through by both the denominator
+and det(I − S) to obtain a linear least squares problem. For one or two
+distinct real negative poles, refit in the basis
+
+```text
+Z(s) = R + s L + Σ Rk s τk / (1 + s τk)
+```
+
+Each summand is a resistor Rk in parallel with an inductor Rk τk.
+Require positive branch values and count each added inductor against
+the training data budget. Passivity follows from the emitted circuit.
+These few poles cannot be expected to describe arbitrary measured losses.
+
+Replay `python3 tests/channel_fit/check.py out/mirch --report` and
+inspect `skin`. On base `afbe1b5` with the extension, the eleven-section
+check starts with a 1.5 Ω resistor in parallel with two series RL arms.
+The parallel network should contribute 1/(1/1.5 + 1/0.6 + 1/2.8) Ω at DC
+and 1.5 Ω in the high-frequency limit. The fitted circuit recovered
+both limits. Its complex S entries agreed with direct chain products
+within 5.85 × 10⁻¹⁵ on 91 extra frequencies.
