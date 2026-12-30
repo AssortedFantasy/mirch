@@ -126,7 +126,7 @@ Results periodic(const Circuit& c, Stats& stats) {
     for (int h = 0; h < basis.count(); ++h)
         rf::linear_matrix(s,basis,h,basis.start(h),equations.admittance,&equations.pole);
     Vec tail;
-    auto x = rf::steady(equations,rf::bias(c,stats),tail);
+    auto x = rf::gate_start(c,equations,rf::bias(c,stats),tail);
     return rf::measure(c,basis,x,tail);
 }
 } // namespace mirch

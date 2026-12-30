@@ -348,13 +348,14 @@ struct Balance {
             // residual on retained modes can coexist with a large omitted
             // gate current through a finite drive impedance.
             double energy = 0;
-            if (half && !panels.rule.empty() && loaded_gate[row.row])
+            if (half && loaded_gate[row.row])
                 for (int t = 0; t < n; ++t)
-                    energy += panels.rule[t].weight * std::norm(row.f[t]);
+                    energy += (panels.rule.empty() ? 1./n : panels.rule[t].weight) * std::norm(row.f[t]);
             row.transform(g,panels);
             if (energy > 1e-24) {
                 double kept = std::norm(row.f[0]);
-                for (int h = 1; h < b.count(); ++h) kept += 2*std::norm(row.f[h]);
+                for (int h = 1; h < b.count(); ++h)
+                    kept += 2*std::norm(row.f[g.index(b.modes[h].k,b.modes[h].l)]);
                 if (energy > 2*kept) half->unresolved_gate = row.row;
             }
             for (int h = 0; h < b.count(); ++h) {

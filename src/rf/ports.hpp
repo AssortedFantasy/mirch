@@ -1,6 +1,6 @@
 #pragma once
 
-#include "newton.hpp"
+#include "gate_seed.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -150,7 +150,7 @@ struct Ports {
         Vec op = bias(c,stats), initial;
         for (int i : kept) initial.push_back(op[i]);
         Vec low;
-        Vec x = steady(equations,std::move(initial),low);
+        Vec x = gate_start(c,equations,std::move(initial),low,kept);
         Vec y = std::move(response[p]);
         tail.assign(y.size(),0);
         for (int h = 0; h < full.count(); ++h)
