@@ -212,6 +212,26 @@ one plate and 1 TΩ on the other, 0.999 V across the capacitor implies
 about +0.998 mV and −0.998 V to ground. The test checks **both** plate
 voltages with either orientation of C.
 
+A behavioral switch can leave the same weak return without a winding.
+In Yocto 45 at `9b484b9` all three integrators reported a singular
+matrix just before the 10.2 ns clock edge. The 1 GΩ shunts were
+present. Switching to plate differences fixed BDF and trap. In SDIRK2
+the separate products of C/h with each plate motion still buried the
+net static current, leaving a spurious 12 nV feedback defect as the
+step shrank. For these networks, form the stored charge from the
+difference of the compensated increments first. Check the same Newton
+and endpoint balances. The original switched-capacitor MDAC now gives
+0.19995929 V at 28 ns with all three integrators.
+
+The two-switch reduction in [check.py](check.py) starts with a 1 pF
+capacitor sampled from 0.6 V via two 100 Ω switches, with 1 GΩ from
+each plate to ground. Both conductances ramp down linearly in 200 ps.
+Summing KCL at release gives Va + Vb = 0. The difference equation gives
+Va = 0.299999956135 V at release and 0.299999836135 V after 800 ps
+of decay through 2 GΩ. Reverse the capacitor and check each plate to
+1 nV with `python3 tests/switch/check.py out/mirch`. A purely behavioral
+off conductance without a passive return is outside this screen.
+
 The [synchronous buck](synchronous.cir) exercises a second precision
 limit. At switch closure the correction to a 10 mΩ contact drop
 can be smaller than one ulp of the 12 V rail. The local junction equation consumes the refined terminal

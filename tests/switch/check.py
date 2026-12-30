@@ -423,6 +423,37 @@ for method in ("bdf", "trap", "sdirk2"):
         close(row, "p", precharge+initial/math.e, 1e-5)
         close(row, "i", initial*(1-1/math.e)/5e5, 2e-11)
 
+# Two equal switches release a charged plate pair into equal 1 GΩ
+# returns. Check the common voltage as well as the differential charge.
+# With s = elapsed ramp fraction and w = 1 - (Va-Vb)/.6, the ramp
+# obeys w' + (1-s+leak) w = leak. Dropping exp(-leak*u) in its
+# final integral costs at most leak²/2 in w.
+release = """Vclock gate 0 pulse(1 0 10n .2n .2n 40n 60n)
+Vrail rail 0 .6
+Cs {pins} 1p
+Ra a 0 1G
+Rb b 0 1G
+Bsample a rail I=(v(a)-v(rail))*.01*v(gate)
+Breset b 0 I=v(b)*.01*v(gate)
+.tran to=11n method={method}
+.measure ap v(a) at=10.2n
+.measure bp v(b) at=10.2n
+.measure a v(a) at=11n
+.measure b v(b) at=11n
+"""
+leak = 1e-7
+loss = (leak/(1+leak)*math.exp(-.5-leak)
+        + leak*math.sqrt(math.pi/2)*math.erf(math.sqrt(.5)))
+plate = .3*(1-loss)
+held = plate * math.exp(-.8e-9/.002)
+for method in ("bdf", "trap", "sdirk2"):
+    for pins in ("a b", "b a"):
+        row = run(release.format(pins=pins, method=method))
+        close(row, "ap", plate, 1e-9)
+        close(row, "bp", -plate, 1e-9)
+        close(row, "a", held, 1e-9)
+        close(row, "b", -held, 1e-9)
+
 # At turn-on the secondary current is zero, hence its voltage is
 # zero too. The primary presents Lp*(1-k^2) to the series divider.
 # This fixes the junction voltage even though both currents are held.

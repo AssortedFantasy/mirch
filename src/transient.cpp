@@ -236,7 +236,7 @@ class Integrator {
     bool nonlinear = false, controlled = false;
     std::optional<sdirk::Feedback> feedback;
     DrivenCapacitor driven;
-    bool linear_charge = true;
+    bool linear_charge = true, plate_charge = false;
     bool time_varying_charge = false;
     vector<const Device*> coils;
     vector<double> extra_breaks;
@@ -1036,7 +1036,7 @@ class Integrator {
                bool polish = false) {
         if (!second) {
             differential.clear();
-            if (floating_cap && try_average) increment_tail.assign(c.size(),0);
+            if (floating_cap && (try_average || plate_charge)) increment_tail.assign(c.size(),0);
             else increment_tail.clear();
         }
         const double eval_t = (!second && time_varying_charge) ? (t + gamma * (end - t)) : end;
@@ -1077,7 +1077,7 @@ class Integrator {
         } else if (second) {
             dx = first;
             for (int i = 0; i < c.size(); ++i) rhs[i] = -sys.f[i];
-            if (linear_charge) {
+            if (linear_charge && !plate_charge) {
                 for_each_dq(sys, [&](int r, int col, double val) {
                     rhs[r] -= alpha * val * (first[col] - ratio * first[col]);
                 });
@@ -1181,7 +1181,7 @@ class Integrator {
                 if (check) scale[i] = std::abs(sys.f[i]);
             }
             if (!second) correct(rhs);
-            if (linear_charge) {
+            if (linear_charge && !plate_charge) {
                 for_each_dq(sys, [&](int r, int col, double val) {
                     double delta = dx[col] - (second ? ratio * first[col] : 0);
                     rhs[r] -= alpha * val * delta;
@@ -1192,6 +1192,7 @@ class Integrator {
                 // entire change under the bias of a uF coupling capacitor.
                 for (int i = 0; i < c.size(); ++i) delta_q[i] = sys.q[i] - accepted.q[i];
                 plan.add_storage(dx,delta_q);
+                if (plate_charge) plan.add_storage(increment_tail,delta_q);
                 if (try_average)
                     differential.apply(c,plan,accepted,sys,x,state,dx,delta_q,second,0,increment_tail);
                 for (auto d : coils) {
@@ -1300,7 +1301,7 @@ class Integrator {
                     polish = false;
                     continue;
                 }
-                if (!linear_charge && !second) stage_q.swap(delta_q);
+                if ((!linear_charge || plate_charge) && !second) stage_q.swap(delta_q);
                 return;
             }
             if (k == iterations) {
@@ -1495,6 +1496,16 @@ public:
         if (!nonlinear && (!direct || (!iterate_stages() && linear_tail.empty())))
             linear.prepare_floating(c,true);
         else if (nonlinear) linear.prepare_floating(c);
+        // C/h times the individual plate motions can bury the entire
+        // return current. Form C * (dx_p - dx_n) before scaling by 1/h,
+        // just as for fixed capacitors mixed with nonlinear storage.
+        // Keep the original linear charge tests and endpoint check.
+        if (nonlinear && linear_charge && linear.has_plates()) {
+            plate_charge = true;
+            delta_q.resize(c.size());
+            plan.split_storage();
+            if (direct) plan.compiled() = CompiledPlan(c,CompiledPlanOptions{.split_storage=true});
+        }
 #ifdef MIRCH_OSDI
         // A 107 terminal charge depends on state, regardless of how
         // independent sources drive it. Adding a zero-valued current
@@ -2160,7 +2171,7 @@ public:
         std::copy_n(sys.f.begin(), c.nodes, rhs.begin());
         driven.residual(rhs);
         std::fill(scale.begin(), scale.end(), 0);
-        if (linear_charge) {
+        if (linear_charge && !plate_charge) {
             for_each_dq(sys, [&](int r, int col, double val) {
                 if (r >= c.nodes) return;
                 double delta = last[col] - ratio * first[col];

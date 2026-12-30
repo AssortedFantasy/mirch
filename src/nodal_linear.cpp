@@ -483,10 +483,11 @@ NodalLinear::~NodalLinear() = default;
 void NodalLinear::prepare_floating(const Circuit& c, bool linear_sdirk) {
     if (cuts) return;
     linear_stages = linear_sdirk;
-    // Extend the basis to resistively returned tanks. A winding
-    // contributes a branch current, no direct shunt in the plate KCL.
+    // A winding has no direct shunt in the plate KCL. A behavioral
+    // current (e.g. a switch) can also leave only the passive return.
     if (!linear_stages && std::none_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
-        return d.kind == Kind::L;
+        return d.kind == Kind::L ||
+               (d.physics && d.physics->behavior && !d.physics_count && d.branch < 0);
     })) return;
     if (winding_storage_only(c) && weak_winding_return(c)) {
         // Sum KCL across each floating bus before eliminating its
@@ -504,7 +505,7 @@ void NodalLinear::prepare_floating(const Circuit& c, bool linear_sdirk) {
     vector<bool> nonlinear(c.nodes);
     for (const auto& d : c.devices) {
         if (d.kind == Kind::V || d.kind == Kind::L || d.kind == Kind::K || d.kind == Kind::I) continue;
-        // A stateless affine law contributes only to G. Keep all
+        // A stateless behavioral law contributes only to G. Keep all
         // its rows in the transformed system and the backward check.
         if (d.physics && d.physics->behavior && !d.physics_count) continue;
         // The channel stores no charge without overlap. The junction
