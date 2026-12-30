@@ -8,12 +8,13 @@ import sys
 solver = Path(sys.argv[1]).resolve()
 card = "level=54 version=4.8.3 rgatemod=3 rbodymod=1 rdsmod=1 rsh=17 rshg=8"
 nmos = f".model n nmos ({card} vth0=.38 u0=.05)"
+pmos = f".model p pmos ({card} vth0=-.38 u0=.025)"
 cell = f"""Vdd vdd 0 1.2
 Mpu1 q qb vdd vdd p w=1u l=180n nrd=1 nrs=1
 Mpd1 q qb 0 0 n w=.5u l=180n nrd=1 nrs=1
 Mpu2 qb q vdd vdd p w=1u l=180n nrd=1 nrs=1
 Mpd2 qb q 0 0 n w=.5u l=180n nrd=1 nrs=1
-.model p pmos ({card} vth0=-.38 u0=.025)
+{pmos}
 {nmos}
 """
 
@@ -27,6 +28,32 @@ def run(deck, *args, edits=()):
     if row.get("status", row.get("solve")) != "ok":
         raise AssertionError(row)
     return row
+
+
+def released_ring():
+    # In the rotating wave two inverters delay a rising edge by T/5.
+    # This holds even when an individual fall is faster than a rise.
+    deck = f"Vdd vdd 0 1.2\n{nmos}\n{pmos}\n"
+    for i in range(5):
+        j = (i+1) % 5
+        deck += f"""Mp{i} x{j} x{i} vdd vdd p w=1u l=180n nrd=1 nrs=1
+Mn{i} x{j} x{i} 0 0 n w=.5u l=180n nrd=1 nrs=1
+C{i} x{j} 0 5f
+"""
+    deck += """.ic v(x0)=0
+.tran to=4n
+.measure first v(x0) rise=3 level=.6
+.measure next v(x0) rise=4 level=.6
+.measure after v(x2) rise=3 level=.6
+"""
+    row = run(deck)
+    assert row["stats"]["method"] == "bdf" and row["stats"]["steps"] < 15000, row
+    ref = run(deck, edits=("tran.method=trap",))
+    a = {k: v["value"] for k, v in row["results"].items()}
+    period = a["next"] - a["first"]
+    assert 1e-9 < period < 1.5e-9 and abs(a["after"]-a["first"]-period/5) < 1e-14, a
+    for k in a:
+        assert abs(a[k]-ref["results"][k]["value"]) < 1e-14, (a, ref)
 
 
 def latch(sign, step):
@@ -245,6 +272,7 @@ def reversal():
                             rel_tol=1e-9), states
 
 
+released_ring()
 times = [latch(sign, step) for sign in (-1, 1) for step in (5, 1)]
 assert max(times)-min(times) < 1e-12, times
 mixed_bias()

@@ -255,6 +255,16 @@ and SIN. The rule is independent of device count and model uniformity.
 Buffers, dependent sources, smooth behavioral laws, junction diodes,
 bipolar devices and package inductors can share the same trajectory.
 
+Release of a DC clamp with `.ic` also counts as excitation for
+capacitively loaded BSIM4 CMOS with only fixed RC and independent
+sources. This excludes explicit storage initialization and a ramped
+`.prebias`. The [five-stage ring](../transient/compact_feedback.py)
+checks the two-inverter delay against one fifth of the period and
+cross-checks late edges with trapezoidal integration. A separate
+65 nm ring from Ronna case 14 took 195,330 SDIRK2 steps on `afbe1b5`
+and 11,279 automatic BDF steps for 5 ns. Its fifth rising crossing
+of 0.6 V was at 3.75891648 ns with BDF and 3.75891652 ns with SDIRK2.
+
 Outside CMOS, BDF also considers driven networks with fixed C, Cgs
 or Cgd and at least one of the following devices.
 

@@ -296,6 +296,16 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     }
     if (winding && current && !voltage && (nmos || pmos) && current_driven_tank(c))
         return choose(TranMethod::Bdf,"Current-excited MOS tank with junction storage.");
+    // Releasing a clamped DC bias also excites the storage. Limit
+    // autonomous operation to loaded BSIM4 CMOS with fixed RC, whose
+    // rapidly changing internal contact voltages need no interpolation
+    // between the projected BDF endpoints.
+    if (c.prebias.release_at_zero && nmos && pmos && storage && compact &&
+        std::ranges::all_of(c.devices, [](const Device& d) {
+            return d.kind == Kind::R || d.kind == Kind::C || d.kind == Kind::I ||
+                   d.kind == Kind::V || d.model.level == 54;
+        }))
+        return choose(TranMethod::Bdf,"Clamped bias release in a capacitively loaded BSIM4 CMOS network.");
     if (coupled && voltage && (nmos || pmos) && pulsed_mos_rectifier(c))
         return choose(TranMethod::Bdf,"Pulse-driven MOS converter with coupled windings and junction charge.");
     if (!c.prebias && c.opt.rtol <= 1e-4) {
