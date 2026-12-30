@@ -706,7 +706,33 @@ Istart 0 c pwl(0 0 10n 2m 50n 0)
     near(forced["period_s"], fast["period_s"], 1e-12)
 
 
+def gate_feedback():
+    # A saturated Newton correction can ask for a voltage jump across
+    # Cgs. Compare the same orbit and complex sidebands when ordinary
+    # warmup already gives an admissible starting point.
+    args = ("tests/pss/feedback_gate.cir", "--period", "5u", "--probe", "y",
+            "--pac", "Vin", "1k", "1", "--warmup")
+    row = run(*args, "400u")
+    near(row["stats"]["pulse_restart_s"], 25e-9, 1e-18)
+    states = row["states"]
+    near(states["ramp"]["start"], 0, 1e-12)
+    near(states["ramp"]["mean"], 2.525, 1e-10)
+    # Zero net flux, zero net charge on the compensator and insulated
+    # gate. The dc output must supply the load through the winding.
+    near(states["x"]["mean"], row["mean_v"], 1e-7)
+    near(states["u"]["mean"], 250-50*row["mean_v"], 1e-7)
+    near(states["i(Bg)"]["mean"], 0, 1e-10)
+    near(states["i(L1)"]["mean"], row["mean_v"]/10, 1e-7)
+    reference = run(*args, "20u")
+    assert "pulse_restart_s" not in reference["stats"]
+    near(row["mean_v"], reference["mean_v"], 2e-6)
+    for actual, expected in zip(row["pac"]["sidebands"], reference["pac"]["sidebands"], strict=True):
+        for component in ("re", "im"):
+            near(actual[component], expected[component], 2e-8)
+
+
 def main():
+    gate_feedback()
     automatic_warmup()
     startup_clamps()
     phase_motion()

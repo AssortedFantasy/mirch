@@ -17,6 +17,17 @@ If a driven first cycle closes with more than 1% of a correction tolerance
 and the remaining step budget covers another cycle at the observed cost,
 Mirch applies the correction once and checks closure again.
 
+A saturated feedback loop can predict a gate voltage incompatible
+with the charge held after a large Newton correction. If projection
+fails with `E_SWITCH` before the first stage of that trial, a circuit
+driven by a single undelayed voltage pulse can retry once. Solve bias
+at the midpoint of the final ramp, then follow its remaining half and
+low plateau to the original phase zero. `stats.pulse_restart_s` reports
+the duration of this additional seed calculation, which shares the
+step budget. All orbit and small-signal calculations retain the full
+pulse. This can find an orbit far from the startup trajectory.
+Check `contracting_power` before interpreting closure as settling.
+
 ```sh
 out/mirch pss examples/pss/pwm.cir --period 2u --probe out --wave
 out/mirch pss examples/power/buck.cir --period 2u --warmup 60u --probe out
@@ -689,3 +700,24 @@ behavioral time, node jumps outside the supported projections, some ideal algebr
 and damped SIN drives are unsupported. PULSE edges including
 the delay must fit within a cycle. Time derivatives across discontinuous
 device events and arbitrary oscillator phase noise remain open.
+
+## Gate feedback and periodic closure
+
+```sh
+out/mirch pss tests/pss/feedback_gate.cir --period 5u --warmup 400u --probe y --pac Vin 1k 1
+out/mirch pss tests/pss/feedback_gate.cir --period 5u --warmup 20u --probe y --pac Vin 1k 1
+```
+
+The longer warmup can leave the control saturated. A 25 ns pulse
+restart finds a 4.956484 V mean output. The shorter warmup reaches the
+same orbit directly. Zero net winding flux requires equal mean switch
+and load voltages. Zero net compensator charge requires the mean
+control to be 250 V minus 50 times the mean output. The test also
+compares the complex upper and lower sidebands to catch a phase shift.
+
+On the original consolidated 03.02 circuit with its feedback divider,
+the warmup stalled at 0.65 ns on `e0ede08`. With the pulse restart the
+5 µs orbit closes in five trials. Tightening both tolerances tenfold
+changes the 4.956484 V mean by 0.17 nV and the 9.35143 mV ripple by
+35 nV. The contraction check returns zero. A longer transient can give
+a substantially different average, as in the [startup check](../tests/bdf/README.md#smooth-floating-pwm-with-gate-capacitance).

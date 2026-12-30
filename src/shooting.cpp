@@ -768,6 +768,33 @@ bool integration_failure(const Error& e) {
            e.code=="E_TIME_RESOLUTION" || e.code=="E_BACKWARD" || e.code=="E_SINGULAR";
 }
 
+// A saturated feedback law can extrapolate a Newton correction to the
+// opposite rail while the overlap capacitor still holds the old Vgs.
+// Seed once from the middle of the last pulse ramp. At its midpoint,
+// DC bias can place the controller inside its active range. Integrate
+// the rest of the original ramp to phase zero to get consistent charge.
+bool pulse_restart(Circuit c, Orbit& o) {
+    if (c.opt.given || !o.stats.clamp_currents.empty() || o.pulse_restart) return false;
+    Device* drive = nullptr;
+    for (auto& d : c.devices) if (d.source.wave != Wave::DC) {
+        if (drive || d.kind != Kind::V || d.source.wave != Wave::Pulse) return false;
+        drive = &d;
+    }
+    if (!drive) return false;
+    auto& a = drive->source.args;
+    double ramp = .5*a[4];
+    if (a[2]!=0 || !(ramp>0) || !turns(o.period/a[6])) return false;
+    c.opt.stop = ramp + std::max(0.,a[6]-(a[3]+a[4]+a[5]));
+    c.queries.clear();
+    drive->source.wave = Wave::PWL;
+    a = {0,std::midpoint(a[0],a[1]),ramp,a[0]};
+    // Only this copy uses a local clock. Keep the original phase, pulse
+    // and device laws for every trial, tangent and periodic response.
+    transient(c,[&](double,const Vec& x) { o.start=x; },o.stats);
+    o.pulse_restart = c.opt.stop;
+    return true;
+}
+
 Vec trial(const Circuit& c, const Shooting& p, Orbit& o) {
     // A Newton update can move the state off its algebraic constraints.
     // A few tiny accepted steps need not resolve that mismatch. Save the
@@ -848,9 +875,11 @@ Orbit shoot(Circuit c, const Shooting& p) {
                 // junction outside its domain before even the first
                 // stage. Retry from the last finite seed along the same
                 // Newton direction, bounded as in phase continuation.
-                if (shorter.empty() || !o.steps.empty() || e.code!="E_DEVICE") throw;
-                o.start.swap(shorter);
-                ++o.continuations;
+                if (shorter.empty() || !o.steps.empty()) throw;
+                if (e.code=="E_DEVICE") {
+                    o.start.swap(shorter);
+                    ++o.continuations;
+                } else if (e.code!="E_SWITCH" || !pulse_restart(c,o)) throw;
                 drift = trial(c,p,o);
             }
             shorter.clear();
