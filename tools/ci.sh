@@ -7,13 +7,18 @@ mkdir -p out/ci
 
 check() {
     log=out/ci/$1.log
+    phase=$1
     shift
+    start=$(date +%s)
     "$@" >"$log" 2>&1 || {
         status=$?
         python3 tools/diagnostics.py "$log" || tail -n 4 "$log" >&2
         printf '\nFailed (%s) · replay from repo root · %s\nLog · %s\n' "$status" "$*" "$log" >&2
         exit "$status"
     }
+    if [ "${MIRCH_CI_TIMINGS:-0}" = 1 ]; then
+        printf '%-12s %ds\n' "$phase" "$(( $(date +%s) - start ))"
+    fi
 }
 
 check core make -s -j4 check

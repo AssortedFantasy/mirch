@@ -1,0 +1,34 @@
+name: Prepare compiler cache
+description: Reuse default Makefile compilations across checkouts on hosted runners
+runs:
+  using: composite
+  steps:
+    - name: Install ccache
+      shell: bash
+      run: |
+        if ! command -v ccache; then
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache
+          else
+            sudo apt-get -qq update
+            sudo apt-get -qq install -y --no-install-recommends ccache
+          fi
+        fi
+        echo "CCACHE_DIR=$RUNNER_TEMP/mirch-ccache" >> "$GITHUB_ENV"
+    # Save only successful main builds. PRs can read the base branch
+    # cache without pushing an archive for every merge revision.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.event_name == 'push'
+      with:
+        path: ${{ runner.temp }}/mirch-ccache
+        key: mirch-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+        restore-keys: mirch-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.event_name != 'push'
+      with:
+        path: ${{ runner.temp }}/mirch-ccache
+        key: mirch-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.sha }}
+        restore-keys: mirch-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
+    - name: Reset counters for this job
+      shell: bash
+      run: ccache --zero-stats

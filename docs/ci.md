@@ -10,16 +10,26 @@ downloads, private decks or auxiliary repositories are needed.
 tools/ci.sh
 ```
 
-Success is quiet. On failure the script prints the first part of the log
+Success is quiet unless you set `MIRCH_CI_TIMINGS=1` for phase times. On failure the script prints the first part of the log
 and the command to replay. Local logs and numerical reports go in
 `out/ci/`. Hosted runs upload no artifacts. For faster iteration, see
 [focused checks](../tools/testing.md).
 
-The [workflow](../.github/workflows/ci.yml) runs one **Mirch core** job
-on GitHub-hosted Ubuntu 24.04 with a 15-minute limit. It checks the
+The [workflow](../.github/workflows/ci.yml) runs **Mirch core** on Ubuntu 24.04
+x86-64 (15 minutes), Linux ARM64 and Apple Silicon core (20 minutes each).
+It checks the
 [proposed merge](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request),
 pushes to `main` and merge queue candidates. A new push to a PR cancels
-its earlier run.
+its earlier run. Main pushes also test the shared library on Apple Silicon
+and build BSIM4 in a separate Mac job.
+
+All four jobs [cache compiler outputs](../.github/actions/ccache/action.yml).
+Only a successful main job saves its ccache directory. Other runs can
+restore from main. Each job, OS and architecture has its own prefix.
+ccache checks compiler content, flags and dependencies before reuse.
+Every build still links and runs its checks. Compare the reported hits
+and misses alongside step times. For a cold rebuild bump the prefix
+version in the action or clear the entries in GitHub Actions.
 
 ## What a pass covers
 
@@ -35,7 +45,7 @@ its earlier run.
   impedance. The [current-sharing experiment](../bench/verify/sharing.md)
   checks whether a diode pair crosses a current limit from two initial loads.
 
-These checks omit external simulators, optional BSIM4 and OSDI builds and
+The offline Linux checks omit external simulators, BSIM4 and OSDI builds and
 foundry kits. Test affected configurations separately. A single shared-runner
 timing cannot establish a speedup.
 
@@ -45,13 +55,13 @@ Enable [private vulnerability reporting](https://docs.github.com/en/code-securit
 so that the [security policy](../SECURITY.md) has a private channel.
 
 1. In [Settings → Actions → General](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository),
-   allow the pinned `actions/checkout` action and require full commit SHAs.
+   allow the pinned `actions/checkout` and `actions/cache` actions and require full commit SHAs.
    Select read-only workflow permissions. Leave creation and approval of
    pull requests by Actions disabled. Require workflow approval for **all
    outside contributors**.
 2. Keep [public PRs on hosted runners](https://docs.github.com/en/actions/reference/security/secure-use).
    The job requests only `contents: read`, disables credential persistence
-   and uses no repository secrets or shared caches. Keep fork builds
+   and uses no repository secrets. Cache only public build inputs and outputs. Keep fork builds
    on `pull_request`.
    Never execute their code in a privileged `pull_request_target` workflow.
 3. After a successful run, add an active [branch ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
