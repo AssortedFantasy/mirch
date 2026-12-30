@@ -74,7 +74,7 @@ inline CheckedEdit native_edit(const BoundCase& data, const string& name, Experi
             return bind(d.source.ac, d.kind == Kind::I ? "A" : "V");
         break;
     case Kind::F: case Kind::H:
-        if (key == "gain" && (c.opt.analysis == Analysis::AC || c.opt.analysis == Analysis::Op))
+        if (key == "gain")
             return bind(d.value,d.kind == Kind::H ? "Ohm" : "1","value");
         break;
     case Kind::E: case Kind::G:

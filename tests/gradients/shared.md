@@ -19,7 +19,13 @@ path. The current stays the same and the slope falls to −111.111 µA per
 unit. Both predictions are checked by `python3 tests/gradients/shared.py out/mirch`.
 
 For direct substitutions in supported native DC and AC circuits,
-`derivative_scope.method` is `direct_adjoint`. The binder must identify
+`derivative_scope.method` is `direct_adjoint`. This also covers transient
+samples and integrals on linear RLC networks with fixed sources and
+operating-point initialization. The SDIRK2 adjoint holds the accepted grid
+fixed. A [coupled transformer](../magnetics/check.py) includes both the
+self-inductance and mutual-flux paths of a primary inductance edit.
+
+The binder must identify
 every use as a direct device substitution. The solver evaluates the
 circuit once and adds the signed contributions from all these fields.
 The same value at one operating point cannot prove that two fields

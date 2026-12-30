@@ -427,6 +427,57 @@ L2 s 0 4m
     run(deck, "sensitivity", "--json", error="E_SENSITIVITY")
 
 
+def sensitivity():
+    # The K card precedes both L cards. Even with zero induced
+    # voltage at k=0, dV/dk is nonzero. Flip the dot and the probe.
+    ramp = """V1 v 0 pwl(0 0 1u 1)
+K1 L1 L2 -.5
+R1 v p 10
+L1 p 0 10u
+L2 s 0 40u
+R2 s 0 100
+.tran to=1u maxstep=1n
+.measure flux v(s) integral
+.measure rev v(0,s) integral
+.measure tap v(s) at=700n
+"""
+    for k in (-.5,0,.5):
+        deck = ramp.replace("-.5",str(k))
+        adj = run(deck,"sensitivity","--json")
+        rows = adj["results"]
+        assert rows["tap"]["derivatives"]["K1.k"] > .5
+        for field, value in adj["parameters"].items():
+            h = .0005*(abs(value) or 1)
+            lo,hi = [run(deck,"--generic",f"{field}={value+sign*h:.17g}")["results"]
+                     for sign in (-1,1)]
+            for key in ("tap","flux"):
+                expected = (hi[key]["value"]-lo[key]["value"])/(2*h)
+                assert math.isclose(rows[key]["derivatives"][field],expected,rel_tol=.0002), (field,key,rows)
+            assert rows["rev"]["derivatives"][field] == -rows["flux"]["derivatives"][field]
+    run(ramp.replace("-.5","1"),"sensitivity","--json",error="E_SENSITIVITY")
+
+    # The default independent grids give inconsistent lp slopes at
+    # small offsets. Refine the grid for an independent, larger edit.
+    transformer = """.param lp=10u
+Vin in 0 sin(0 5 100k)
+Rs in n1 10
+L1 n1 0 {lp}
+L2 out 0 40u
+K12 L1 L2 .9
+Rload out 0 100
+C1 out 0 10n
+.tran to=25u
+.measure v_at v(out) at=17u
+"""
+    adj = run(transformer,"sensitivity","--json","--wrt","lp")
+    assert adj["derivative_scope"]["method"] == "direct_adjoint"
+    assert adj["derivative_scope"]["binding"]["field_derivatives"] == {"L1.value":1}
+    value = adj["results"]["v_at"]["derivatives"]["lp"]
+    fine = transformer.replace("25u","25u maxstep=250p rtol=1e-7")
+    lo,hi = [run(fine,"--generic",f"lp={x}u")["results"]["v_at"]["value"] for x in (9.99,10.01)]
+    assert math.isclose(value,(hi-lo)/2e-8,rel_tol=2e-5), (value,lo,hi)
+
+
 def degeneracy():
     # Rounding sqrt(2) before forming jwM can fake a nonzero leakage
     # pivot. Both branch currents are indeterminate even at a compatible
@@ -539,6 +590,7 @@ binding()
 ac_and_reuse()
 floating()
 corners()
+sensitivity()
 degeneracy()
 
 

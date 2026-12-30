@@ -26,16 +26,25 @@ namespace mirch {
 // additional expression anywhere must prevent this shortcut.
 vector<CheckedEdit> direct_parameters(const Circuit& c, const PreparedDeck& deck,
                                       const vector<ParameterProbe>& parameters) {
-    if (c.opt.analysis == Analysis::Tran || c.prebias ||
-        !c.nodeset.empty() || (c.opt.analysis != Analysis::Op && has_device_current(c))) return {};
+    const bool tran = c.opt.analysis == Analysis::Tran;
+    if (c.prebias || !c.nodeset.empty() || (c.opt.analysis != Analysis::Op && has_device_current(c))) return {};
+    // The SDIRK2 adjoint keeps the nominal grid fixed. Only take this
+    // shortcut for linear networks and observations it supports.
+    if (tran && (c.opt.given || c.opt.projected() ||
+        std::any_of(c.queries.begin(),c.queries.end(),[](const Query& q) {
+            return q.metric != Metric::Value && q.metric != Metric::Integral;
+        }))) return {};
     for (const auto& d : c.devices) {
         switch (d.kind) {
+        case Kind::K: case Kind::F: case Kind::H:
         case Kind::R: case Kind::L: case Kind::C:
-        case Kind::V: case Kind::I: case Kind::G: case Kind::E:
-        case Kind::NMOS: case Kind::PMOS: break;
+        case Kind::V: case Kind::I: case Kind::G: case Kind::E: break;
+        case Kind::NMOS: case Kind::PMOS:
+            if (tran) return {};
+            break;
         default: return {};
         }
-        if (d.source.wave != Wave::DC) return {};
+        if (d.source.wave != Wave::DC && !(tran && (d.kind == Kind::V || d.kind == Kind::I))) return {};
     }
     vector<CheckedEdit> result;
     for (const auto& p : parameters) {
@@ -45,6 +54,12 @@ vector<CheckedEdit> direct_parameters(const Circuit& c, const PreparedDeck& deck
         for (const auto& [i,key] : *sites) {
             const auto& d = c.devices.at(i);
             const bool dimension = mos_drain(d) && (key == "w" || key == "l");
+            if (d.source.wave != Wave::DC) return {};
+            if (key == "k" && d.kind == Kind::K) {
+                if (d.value != p.value) return {};
+                edit.fields.emplace(d.name+".k",1);
+                continue;
+            }
             if (dimension) {
                 if ((key == "w" ? d.w : d.l) != p.value) return {};
             } else {

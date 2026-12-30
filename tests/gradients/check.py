@@ -425,6 +425,32 @@ assert math.isclose(freq["derivatives"]["ac.freq"], -expected*math.pi**2/(1+math
 assert freq["derivatives"]["ac.freq"] == freq["frequency_derivative"]
 shared(sys.argv[1])
 
+# At t=tau, a ramp into a one-pole network has reached 1/e of
+# the DC response at the final drive. Both sources use the same
+# sensor, but the H output sees a divider before the capacitor.
+controlled = """V1 i 0 pwl(0 0 100n 1)
+Rin i a 100
+Vs a 0 0
+F1 0 f Vs 2
+Rf f 0 100
+Cf f 0 1n
+H1 h 0 Vs -200
+Rs h g 200
+Rg g 0 200
+Cg g 0 1n
+.tran to=100n maxstep=100p
+.measure vf v(f) at=100n
+.measure vg v(g) at=100n
+"""
+for output, field, gain, scale in (("vf","F1.gain",2,1), ("vg","H1.gain",-200,.005)):
+    answer = solve_deck(sys.argv[1],"sensitivity","--json","-",source=controlled)["results"][output]
+    assert math.isclose(answer["value"],gain*scale/math.e,rel_tol=2e-6), answer
+    assert math.isclose(answer["derivatives"]["Rin.r"],-gain*scale/(100*math.e),rel_tol=2e-6), answer
+    for edit in (gain, 0):
+        row = solve_deck(sys.argv[1],"sensitivity","--json","--wrt",field,"-",f"{field}={edit}",
+                         source=controlled)["results"][output]
+        assert math.isclose(row["derivatives"][field],scale/math.e,rel_tol=2e-6), row
+
 # For a unit step into a series RLC, the kth stationary capacitive
 # voltage is 1 - (-M)^k, M = exp(-pi*zeta/sqrt(1-zeta^2)).
 ringing = Path(__file__).with_name("ringing.cir")

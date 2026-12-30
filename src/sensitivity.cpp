@@ -5,6 +5,7 @@
 #include "analysis.hpp"
 #include "linear.hpp"
 #include "meter.hpp"
+#include "magnetics.hpp"
 #include "corner.hpp"
 #include "stamp.hpp"
 #include "ac_sensitivity.hpp"
@@ -34,6 +35,20 @@ struct Design {
     detail::ExperimentGradient experiment;
     struct Part { const Device* device; size_t column; };
     vector<Part> parts;
+    struct Mutual {
+        size_t k, la, lb;
+        int a, b; // winding branch rows
+        double m;
+        long double root;
+        // Both off-diagonal flux terms share M = k sqrt(La Lb).
+        // Keep k in SI coordinates, including at zero coupling.
+        void project(Vec& gradient, long double weight) const {
+            gradient[k] += root*weight;
+            gradient[la] += .5L*m*weight;
+            gradient[lb] += .5L*m*weight;
+        }
+    };
+    vector<Mutual> mutual;
     vector<detail::PhysicsPartials> physics;
     vector<int> coils;
     vector<bool> is_log;
@@ -53,6 +68,8 @@ struct Design {
                   q.metric == Metric::Rise || q.metric == Metric::Fall ||
                   q.metric == Metric::Min || q.metric == Metric::Max || q.metric == Metric::Settled,
                   q.name + " needs a sample, integral, extremum, settling time or directional crossing.");
+        std::map<int,size_t> inductors;
+        vector<Part> pairs;
         for (auto& d : c.devices) {
             size_t first = out.parameters.size();
             auto add = [&](const string& field, double value, bool log_coord = true) {
@@ -78,7 +95,12 @@ struct Design {
                 // edits project the physical derivative through their own map.
                 add("r", edit ? d.value : d.nominal_value());
                 break;
+            case Kind::K:
+                add("k",d.value,false);
+                pairs.push_back({&d,first});
+                continue;
             case Kind::C: case Kind::L:
+                if (d.kind == Kind::L) inductors.emplace(d.branch,first);
                 check(d.source.wave == Wave::DC, d.name + " has no single storage parameter.");
                 add(d.kind == Kind::C ? "c" : "l", edit ? d.value : d.nominal_value());
                 break;
@@ -121,8 +143,6 @@ struct Design {
                 }
                 throw Error("E_SENSITIVITY",d.name+" needs a prepared physics model.");
             case Kind::F: case Kind::H:
-                check(c.opt.analysis == Analysis::Op, "Unsupported transient device " + d.name);
-                [[fallthrough]];
             case Kind::V: case Kind::I: case Kind::E: case Kind::G:
                 // A checked edit may change an independent DC source or
                 // controlled gain. Use SI coordinates, even at zero bias.
@@ -147,6 +167,20 @@ struct Design {
             default: throw Error("E_SENSITIVITY", "Unsupported device " + d.name);
             }
             parts.push_back({&d,first});
+        }
+        // K may precede either L card. A singular energy matrix can
+        // gain a state after an arbitrarily small coupling edit.
+        if (!pairs.empty()) {
+            check(validate_couplings(c), "Coupling derivatives require a positive definite inductance matrix.");
+            for (auto [d,k] : pairs) {
+                auto [i,j] = d->windings;
+                const auto& a = c.devices[i];
+                const auto& b = c.devices[j];
+                long double root = std::sqrt(static_cast<long double>(a.value)) *
+                                   std::sqrt(static_cast<long double>(b.value));
+                mutual.push_back({k,inductors.at(a.branch),inductors.at(b.branch),
+                                  a.branch,b.branch,mutual_inductance(c,*d),root});
+            }
         }
         if (compact_geometry.value_or(true) || delvto) {
             using Field = detail::Geometry::Field;
@@ -298,13 +332,12 @@ Vec weights(const Circuit& c, const vector<Point>& points, const Query& q, Resul
     if (q.metric == Metric::Min || q.metric == Metric::Max) return extremum_weights(c,points,q,r);
     Vec w(points.size());
     if (r.flux_winding >= 0) {
-        // The meter used L*(i(to)-i(from)) at two accepted samples.
-        // Mutual inductors are rejected during parameter binding.
+        // The meter used the signed change in total flux linkage.
         const auto& d = c.devices[r.flux_winding];
-        const double l = q.index == d.pin[0] ? d.value : -d.value;
+        double sign = q.index == d.pin[0] ? 1 : -1;
         for (size_t i=0; i<points.size(); ++i) {
-            if (points[i].t == q.from) w[i] = -l;
-            if (points[i].t == q.to) w[i] = l;
+            if (points[i].t == q.from) w[i] = -sign;
+            if (points[i].t == q.to) w[i] = sign;
         }
         return w;
     }
@@ -409,6 +442,11 @@ class Reverse {
     void scatter(Vec& gradient, const Vec& x, const Vec& lambda, double alpha,
                  const Vec& cap_delta, const Vec* initial_currents = nullptr,
                  const detail::DcOutput& output = {}) {
+        if (alpha) for (const auto& m : design.mutual) {
+            long double cross = static_cast<long double>(lambda[m.a])*cap_delta[m.b]
+                              + static_cast<long double>(lambda[m.b])*cap_delta[m.a];
+            m.project(gradient,alpha*cross);
+        }
         size_t cap = 0, mos = 0;
         for (auto [d,k] : design.parts) {
             int p = d->pin[0], n = d->pin[1];
@@ -507,8 +545,16 @@ class Reverse {
                 const auto& q = c.queries[r.index];
                 detail::DcOutput output;
                 int winding = out.values[r.index].flux_winding;
-                if (winding >= 0) adj[c.devices[winding].branch] += r.weights[j];
-                else if (q.device_current >= 0) output = detail::dc_output(c,q,end.x,r.weights[j],adj);
+                if (winding >= 0) {
+                    if (r.weights[j]) {
+                        const auto& d = c.devices[winding];
+                        adj[d.branch] += d.value*r.weights[j];
+                        for (const auto& m : design.mutual) {
+                            if (m.a == d.branch) adj[m.b] += m.m*r.weights[j];
+                            if (m.b == d.branch) adj[m.a] += m.m*r.weights[j];
+                        }
+                    }
+                } else if (q.device_current >= 0) output = detail::dc_output(c,q,end.x,r.weights[j],adj);
                 else if (currents && r.weights[j] && q.current &&
                          !(q.metric == Metric::Value && q.at == 0) &&
                          currents->current_pullback(q.index,r.weights[j],sys,end.t,adj,lambda,slope,out.reverse)) {
@@ -608,11 +654,28 @@ public:
             if (w.empty()) continue;
             design.experiment.observation(i,points,c.queries[i],out.values[i]);
             out.gradients[i].assign(out.nominal.size(),0.);
-            // Direct derivative with respect to log L, before adding
-            // the endpoint current derivatives through the two solves.
-            if (int winding = out.values[i].flux_winding; winding >= 0)
+            // Differentiate the flux coefficients directly as well as
+            // the endpoint currents pulled back through the two solves.
+            if (int winding = out.values[i].flux_winding; winding >= 0) {
+                const auto& d = c.devices[winding];
+                const auto& q = c.queries[i];
+                auto at = [&](double t) -> const Vec& {
+                    return std::lower_bound(points.begin(),points.end(),t,
+                        [](const Point& p, double t){ return p.t < t; })->x;
+                };
+                const auto& from = at(q.from);
+                const auto& to = at(q.to);
+                auto delta = [&](int branch) {
+                    long double change = static_cast<long double>(to[branch])-from[branch];
+                    return d.pin[0] == q.index ? change : -change;
+                };
                 for (auto [part,column] : design.parts)
-                    if (part == &c.devices[winding]) out.gradients[i][column] += out.values[i].value;
+                    if (part == &d) out.gradients[i][column] += d.value*delta(d.branch);
+                for (const auto& m : design.mutual) {
+                    if (m.a == d.branch) m.project(out.gradients[i],delta(m.b));
+                    if (m.b == d.branch) m.project(out.gradients[i],delta(m.a));
+                }
+            }
             rows.push_back({i,std::move(w),{},{},false,vector<detail::Estimate>(design.geometry.size())});
             if (rows.size() == batch) {
                 block(points,tangent,rows);

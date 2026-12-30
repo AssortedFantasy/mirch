@@ -574,8 +574,10 @@ devices first and cannot silently capture a source in a parent instance.
 Inspection reports the resolved current in `control`. Both cards accept
 signed scalar gains or parameter references. Try `Hread.gain=1k`.
 Operating point, transient, AC and harmonic balance support these linear
-cards. DC and AC sensitivity accept F and H with `--wrt Fmirror.gain`
-or `--wrt Hread.gain`. Transient sensitivity rejects them.
+cards. DC, AC and SDIRK2 transient sensitivity accept F and H. Request
+the signed gain derivative with `--wrt Fmirror.gain` or `--wrt Hread.gain`.
+The sensor current is part of the solve, so edits upstream of the sensor
+also propagate to the output.
 
 Use `POLY(n)` for a weighted sum with a constant term. In this example
 the voltage follows the midpoint of two rails. The current is twice
@@ -894,8 +896,12 @@ added. A probe such as `v(s)` without a shared reference has status
 retain their separate solvability requirements.
 
 Use K for operating point, AC, transient or harmonic balance in native
-decks. Noise and DC or transient sensitivity reject K; AC sensitivity
-differentiates `K.k` and the mutual-inductance contribution to each winding `L`.
+decks. Noise rejects K. AC and SDIRK2 transient sensitivity differentiate
+`K.k` and the mutual-inductance contribution to each winding `L`, including
+voltage integrals evaluated from changes in flux linkage. The derivative
+with respect to `K.k` can be nonzero at zero coupling. DC and transient
+sensitivity require a positive definite inductance matrix. At DC the
+magnetic parameters have zero derivative for a unique bias solution.
 Specify winding resistance separately. This model omits saturation, hysteresis,
 remanence and core loss.
 
