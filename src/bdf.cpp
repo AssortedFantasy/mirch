@@ -545,6 +545,7 @@ class BDF {
     sine::Steps sine_steps;
     Vec breaks;
     vector<int> dynamic;
+    vector<bool> trap_endpoint;
 #ifdef MIRCH_BSIM4
     vector<std::pair<int,int>> bsim_contacts;
 #endif
@@ -1283,8 +1284,8 @@ class BDF {
         }
         {
             // Extrapolate nonlinear Q independently of x, including
-            // fixed storage. Keep the full projected response at every
-            // public node by cancelling the local factor at return.
+            // fixed storage. By default keep the full projected response
+            // by cancelling the local factor at return.
             for (int i=0; i<c.size(); ++i) {
                 rhs[i] = sys.q[i] - past[0].q[i];
                 if (!charge_correction.empty()) rhs[i]+=charge_correction[i];
@@ -1326,9 +1327,17 @@ class BDF {
                     for (int i=start; i<start+count; ++i) rhs[i]*=scale;
             }
 #endif
+            // On Q(t)=a*t^3 the raw trap residual is -a*h^2, while
+            // the quadratic predictor misses by a*h^3*r[1]*r[2].
+            // Our projected RHS includes 2/h. Convert it to an endpoint
+            // estimate before testing unobserved converter states. Never
+            // divide by more than the uniform-grid ratio. Keep the
+            // independent state test above even on a stiff trajectory.
+            double ratio = f.trapezoid && f.k==2 ? std::min(12.,2*f.r[1]*f.r[2]) : 1;
             for (int i : dynamic) {
                 double limit = allowance(i);
                 double response = std::abs(rhs[i])/(limit*f.local);
+                if (!trap_endpoint.empty() && trap_endpoint[i]) response /= ratio;
                 if (!std::isfinite(response)) throw Error("E_STEP","Nonfinite projected defect");
                 worst = std::max(worst,response);
             }
@@ -1718,8 +1727,20 @@ public:
         double t=0, edge=boundary(t);
         const bool mos_converter = !trap && !switches && !channels.empty() &&
                                    !windings.empty() && pulsed_mos_rectifier(c);
-        const bool converter = mos_converter || (switches && switches->rectifier()) ||
-                               (!switches && !windings.empty() && sine_rectifier(c));
+        const bool rectifier = !switches && (trap || !windings.empty()) && sine_rectifier(c);
+        const bool converter = mos_converter || (rectifier && !trap) || (switches && switches->rectifier());
+        if (trap && rectifier) {
+            // Device probes may depend on several internal voltages.
+            trap_endpoint.assign(c.size(),true);
+            for (const auto& q : c.queries) {
+                if (q.device_current>=0 || q.power) {
+                    trap_endpoint.clear();
+                    break;
+                }
+                if (q.index>=0) trap_endpoint[q.index]=false;
+                if (q.negative>=0) trap_endpoint[q.negative]=false;
+            }
+        }
         restart(t,edge,switches);
         auto initial_mos=observations.terminals(x);
         past.push_front({0,x,sys.q,tail,observations.values(0,x,sys,initial_mos),flow(),std::move(initial_mos)});

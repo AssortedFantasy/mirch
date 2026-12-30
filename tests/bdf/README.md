@@ -105,6 +105,26 @@ across the 47 µF load capacitor. Integrating the source less lead drops
 predicts the flux change on both sides to within 15 fV·s. This check
 alone cannot establish phase accuracy over many ringing cycles.
 
+For trapezoidal integration, consider an exact charge `Q = a t³`.
+The residual of `2 ΔQ/h + F(new) + F(old)` is `−a h²`. The quadratic
+extrapolation misses by `a h³ r₁ r₂`, where `r₁` and `r₂` are the
+distances from the new endpoint to the two older history points in
+units of h. The charge projection uses `2/h` times that miss. Divide
+its response by `min(12, 2 r₁ r₂)` to estimate the endpoint error,
+capping the divisor at its uniform-grid value. Use this estimate only
+for unmeasured states in the same sinusoidal filters. Keep the state
+predictor and the full projection for queried nodes. Power and derived
+current probes disable this estimate.
+
+The [8 MHz check](check.py) reverse biases the diode to isolate a
+nearly lossless winding mode. Neglecting the 1 mΩ lead, 1 TΩ shunt
+and reverse diode, a forced LC predicts 0.505490 V and 22.725 µA at
+400 ns. The switched PI proposal below missed the voltage by 308 µV
+in trap. Keeping the original PI proposal reduced this to 170 µV,
+and `tran.rtol=1e-6 tran.atol=1e-9` reduced it to 37 µV. The default
+BDF voltage differed by 9.5 µV. Changing the lead to 1 µΩ still
+causes `E_NEWTON` on all three integrators, also on `e749ae1`.
+
 ### Step proposals during rectifier ringing
 
 For scheduled switches with windings and a charge-storing rectifier,

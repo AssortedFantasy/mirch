@@ -126,14 +126,45 @@ Rl out 0 10
 .measure load v(out) integral
 .measure vo v(out) at=5u
 """
-row = run(delta, "tran.maxsteps=6000")
-r = {key: result["value"] for key, result in row["results"].items()}
-mutual = .98*math.sqrt(2e-3*1e-3)
-check(row, "vp", .5*r["qp"] + 2e-3*r["ip"] + mutual*r["is"], 2e-12)
-check(row, "vs", .1*r["qs"] + 1e-3*r["is"] + mutual*r["ip"], 2e-12)
-check(row, "feed", r["load"]/10 + 47e-6*r["vo"], 2e-13)
-check(row, "vo", .00052459454, 3e-9)
-check(row, "is", -.01400976, 1e-7)
+for method, steps in (("bdf", 6000), ("trap", 10000)):
+    edits = [] if method == "bdf" else [f"tran.method={method}"]
+    row = run(delta, f"tran.maxsteps={steps}", *edits, method=method)
+    r = {key: result["value"] for key, result in row["results"].items()}
+    mutual = .98*math.sqrt(2e-3*1e-3)
+    check(row, "vp", .5*r["qp"] + 2e-3*r["ip"] + mutual*r["is"], 2e-12)
+    check(row, "vs", .1*r["qs"] + 1e-3*r["is"] + mutual*r["ip"], 2e-12)
+    check(row, "feed", r["load"]/10 + 47e-6*r["vo"], 2e-13)
+    check(row, "vo", .00052459454, 3e-9)
+    check(row, "is", -.01400976, 1e-7)
+
+
+# Keep a fast ringing voltage and current in view. With a reverse-biased
+# diode, negligible lead loss and a 1 TΩ shunt, the secondary obeys
+# x'' + w0²*x = k*sqrt(Ls/Lp)*w0²*sin(w*t). Its initial slope is zero.
+ringing = """.model j d is=1e-18 rs=.2 cjo=1e-22
+Vin in 0 sin(0 1 8Meg)
+Rp in p 1m
+Voff off 0 20
+Lp p 0 2m
+Ls s 0 1m
+K1 Lp Ls .98
+D1 s off j
+R1 s 0 1T
+C1 s 0 2p
+.tran to=400n
+.measure vo v(s) at=400n
+.measure is i(Ls) at=400n
+"""
+w = 2*math.pi*8e6
+w0 = 1/math.sqrt(39.6e-6*2e-12)
+t = 400e-9
+scale = .98/math.sqrt(2)/(1-(w/w0)**2)
+v = scale*(math.sin(w*t) - w/w0*math.sin(w0*t))
+i = -2e-12*scale*w*(math.cos(w*t) - math.cos(w0*t))
+for method, volts, amps in (("bdf", 30e-6, 5e-9), ("trap", 230e-6, 75e-9)):
+    row = run(ringing, f"tran.method={method}", method=method)
+    check(row, "vo", v, volts)
+    check(row, "is", i, amps)
 
 
 # A quarter of two ticks can round back to the accepted time. Give the
