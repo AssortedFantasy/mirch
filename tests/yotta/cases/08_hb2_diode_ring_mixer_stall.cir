@@ -1,0 +1,18 @@
+* Z18B Diode Double-Balanced Ring Mixer 2-Tone HB
+.model d1 d is=1e-14 n=1.05 rs=5 cjo=0.2p tt=0.1n
+Vlo lo 0 tone(0 0.8 100Meg 0)
+Rlo lo lop 50
+Elo1 a 0 lop 0 0.5
+Elo2 b 0 lop 0 -0.5
+Vrf rf 0 tone(0 0.05 105Meg 0)
+Rrf rf c 50
+D1 a c d1
+D2 c b d1
+D3 b d d1
+D4 d a d1
+Rif d 0 50
+Cif d 0 50p
+.hb freq=100Meg harmonics=5 freq2=105Meg harmonics2=2 rtol=1e-6
+.measure vif_lo v(d) mag k=1 l=-1
+.measure vif_hi v(d) mag k=1 l=1
+.end

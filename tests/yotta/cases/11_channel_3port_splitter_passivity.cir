@@ -1,0 +1,9 @@
+* Z17D 3-Port LC Power Splitter
+L1 p1 p2 50n
+L2 p1 p3 50n
+C1 p1 0 10p
+C2 p2 0 10p
+C3 p3 0 10p
+Riso p2 p3 100
+.ac freq=1Meg
+.end

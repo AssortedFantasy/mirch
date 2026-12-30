@@ -1,0 +1,28 @@
+* Y20A Resonant LLC Half-Bridge with MOS1 Synchronous Rectifier
+.model n1 nmos level=1 vto=1.0 kp=2m lambda=0.01
+.model sw1 sw vt=0.5 vh=0.05 ron=0.2 roff=1e6
+.model d1 d is=1e-14 n=1.05 rs=0.2 cjo=2p tt=5n
+Vbus bus 0 48
+Vg1 g1 0 pulse(0 1 0 20n 20n 2.3u 5u)
+Vg2 g2 0 pulse(0 1 2.5u 20n 20n 2.3u 5u)
+Vs1 gs1 0 pulse(0 10 0 20n 20n 2.3u 5u)
+Vs2 gs2 0 pulse(0 10 2.5u 20n 20n 2.3u 5u)
+S1 bus hb g1 0 sw1
+S2 hb 0 g2 0 sw1
+Cr hb r1 47n
+Lr r1 p1 15u
+Lp p1 0 100u
+Ls1 s1 out 25u
+Ls2 out s2 25u
+K1 Lp Ls1 0.98
+K2 Lp Ls2 0.98
+K3 Ls1 Ls2 0.98
+Ms1 s1 gs1 0 0 n1 w=3000u l=1u
+Ms2 s2 gs2 0 0 n1 w=3000u l=1u
+Ds1 0 s1 d1
+Ds2 0 s2 d1
+Cout out 0 22u
+Rload out 0 5
+.tran to=60u
+.measure vo v(out) at=58u
+.end

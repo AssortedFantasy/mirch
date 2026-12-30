@@ -1,0 +1,17 @@
+* Z17E PID-Controlled PWM Buck Converter
+.model d1 d is=1e-14 n=1.05 rs=1 cjo=1p tt=2n
+.model sw1 sw vt=0.5 vh=0.05 ron=0.5 roff=1e6
+Vbus bus 0 12
+Vref ref 0 5.0
+Vsaw saw 0 pulse(0 1 0 4.9u 0.05u 0.01u 5u)
+Berr err 0 V=v(ref) - v(out)
+Bpid duty 0 V=limit(0.4 + 0.5*v(err) + 2e4*idt(v(err)) + 1e-6*ddt(v(err)), 0.05, 0.95)
+Bpwm pwm 0 V=tanh(30*(v(duty) - v(saw)))*0.5 + 0.5
+S1 bus sw pwm 0 sw1
+D1 0 sw d1
+L1 sw out 50u
+Cout out 0 22u
+Rload out 0 10
+.tran to=100u
+.measure vo v(out) at=95u
+.end

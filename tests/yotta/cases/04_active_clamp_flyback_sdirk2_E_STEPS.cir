@@ -1,0 +1,19 @@
+* Z17A Active-Clamp Flyback
+.model d1 d is=1e-14 n=1.05 rs=1 cjo=1p tt=2n
+.model sw1 sw vt=0.5 vh=0.05 ron=0.5 roff=1e6
+Vbus bus 0 48
+Vpwm1 p1 0 pulse(0 1 0 15n 15n 2.2u 5u)
+Vpwm2 p2 0 pulse(0 1 2.3u 15n 15n 2.5u 5u)
+Lp bus sw 100u
+Ls s1 0 25u
+K1 Lp Ls 0.97
+Smain sw 0 p1 0 sw1
+Sclamp sw cl p2 0 sw1
+Cclamp cl bus 100n
+Rclamp cl bus 10k
+D1 s1 out d1
+Cout out 0 22u
+Rload out 0 10
+.tran to=60u
+.measure vo v(out) at=58u
+.end

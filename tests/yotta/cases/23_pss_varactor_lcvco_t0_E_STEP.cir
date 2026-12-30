@@ -1,0 +1,20 @@
+* Y21D Varactor-Tuned MOS1 LC VCO PSS + Phase Noise
+.model n1 nmos level=1 vto=0.5 kp=200u lambda=0.05
+.model var d is=1e-14 n=1.05 rs=1 cjo=4p vj=0.7 m=0.5
+Vdd vdd 0 1.8
+Vtune vt 0 0.9
+L1 vdd op 10n
+L2 vdd on 10n
+R1 vdd op 2k
+R2 vdd on 2k
+D1 vt op var
+D2 vt on var
+M1 op on tail 0 n1 w=80u l=0.5u
+M2 on op tail 0 n1 w=80u l=0.5u
+Itail tail 0 2m
+Vkick k 0 pwl(0 0 0.2n 0.3 0.5n 0)
+Rkick k op 2k
+.tran to=30n
+.measure vmax max v(op) from=10n to=30n
+.measure vmin min v(op) from=10n to=30n
+.end

@@ -1,0 +1,15 @@
+* Y20B 2-BJT Latching SCR Phase-Controlled AC Dimmer
+.model npn1 npn is=1e-14 bf=80 vaf=80 cje=5p cjc=2p tf=50n
+.model pnp1 pnp is=1e-14 bf=40 vaf=60 cje=5p cjc=2p tf=100n
+Vac ac 0 sin(0 120 60)
+Vgate g 0 pulse(0 5 4m 10u 10u 200u 16.667m)
+Rg g b_n 200
+Rload ac l1 20
+Lload l1 anode 10m
+Qp c_p b_p anode pnp1
+Qn b_p b_n 0 npn1
+Rgk b_n 0 1k
+Rcp c_p b_n 10
+.tran to=20m
+.measure il max i(Lload) from=0 to=20m
+.end

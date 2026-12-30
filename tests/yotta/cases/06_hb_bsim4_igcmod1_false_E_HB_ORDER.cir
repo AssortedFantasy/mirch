@@ -1,0 +1,11 @@
+* Z17C BSIM4 igcmod=1 HB harmonics=31
+.model n4 nmos level=54 version=4.8.2 toxm=2.5n vth0=0.4 u0=350e-4 vsat=1.2e5 igcmod=1
+Vdd vdd 0 1.2
+Vin in 0 tone(0.65 0.15 1G 0)
+Rg in g 50
+Rd vdd d 500
+M1 d g 0 0 n4 w=10u l=0.1u nf=4
+Cload d 0 50f
+.hb freq=1G harmonics=31
+.measure vd1 v(d) mag k=1
+.end

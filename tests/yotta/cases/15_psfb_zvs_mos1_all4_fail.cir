@@ -1,0 +1,33 @@
+* Y20A Phase-Shifted Full-Bridge (PSFB) ZVS MOS1 Converter
+.model n1 nmos level=1 vto=1.0 kp=2m lambda=0.01
+.model d1 d is=1e-14 n=1.05 rs=0.2 cjo=2p tt=5n
+Vbus bus 0 48
+Va1 ga1 0 pulse(0 10 0 20n 20n 4.6u 10u)
+Va2 ga2 0 pulse(0 10 5u 20n 20n 4.6u 10u)
+Vb1 gb1 0 pulse(0 10 2u 20n 20n 4.6u 10u)
+Vb2 gb2 0 pulse(0 10 7u 20n 20n 4.6u 10u)
+M1 bus ga1 pa pa n1 w=3000u l=1u
+M2 pa ga2 0 0 n1 w=3000u l=1u
+M3 bus gb1 pb pb n1 w=3000u l=1u
+M4 pb gb2 0 0 n1 w=3000u l=1u
+D1 pa bus d1
+D2 0 pa d1
+D3 pb bus d1
+D4 0 pb d1
+Rbl_a pa 0 100Meg
+Rbl_b pb 0 100Meg
+Llk pa p1 5u
+Lp p1 pb 200u
+Ls1 s1 0 50u
+Ls2 0 s2 50u
+K1 Lp Ls1 0.98
+K2 Lp Ls2 0.98
+K3 Ls1 Ls2 0.98
+Ds1 s1 rect d1
+Ds2 s2 rect d1
+Lo rect out 40u
+Cout out 0 22u
+Rload out 0 5
+.tran to=60u
+.measure vo v(out) at=58u
+.end

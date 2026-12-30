@@ -1,0 +1,8 @@
+* Y21B Lossy 2-Port Transmission Line (TLine + series R + shunt G)
+R1 in n1 5
+T1 n1 0 n2 0 z0=50 td=150p
+R2 n2 out 5
+Rg1 n1 0 500
+Rg2 n2 0 500
+.ac dec 10 1k 1G
+.end

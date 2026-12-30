@@ -1,0 +1,8 @@
+* Z17D 5th-order LC Chebyshev Filter
+L1 in n1 100n
+C1 n1 0 50p
+L2 n1 n2 150n
+C2 n2 0 50p
+L3 n2 out 100n
+.ac freq=1Meg
+.end

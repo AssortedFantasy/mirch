@@ -1,0 +1,7 @@
+* Z17D High-Q RLC Notch
+R1 in out 10
+L1 out n1 1u
+C1 n1 0 1n
+R2 n1 0 1.5
+.ac freq=1Meg
+.end

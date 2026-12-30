@@ -1,0 +1,12 @@
+* Y19B Step-Recovery Diode (SRD) Comb .hb
+.model srd d is=1e-14 n=1.05 rs=1.0 cjo=2p tt=50n
+Vin in 0 tone(0 3 10Meg 0)
+Rs in n1 50
+L1 n1 n2 200n
+D1 n2 0 srd
+C1 n2 out 50p
+Rl out 0 50
+.hb freq=10Meg harmonics=15 rtol=1e-6
+.measure v1 v(out) mag k=1
+.measure v5 v(out) mag k=5
+.end

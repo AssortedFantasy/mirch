@@ -14,6 +14,8 @@ python3 tests/exa/replay.py out/mirch-models --case 18 --case 34
 
 Use `--timeout` to change the per-command hang guard. Times include the
 control runs. Keep the campaign off the default test path.
+The [Yotta replays](../yotta/README.md) cover the next set of converters,
+oscillators, harmonic balance, DC feedback and passive channels.
 
 ## What the checks mean
 

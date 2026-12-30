@@ -1,0 +1,19 @@
+* Z18C Flyback Converter with RCD Clamp & MOS1 Switch
+.model n1 nmos level=1 vto=1.0 kp=2m lambda=0.01
+.model d1 d is=1e-14 n=1.05 rs=0.5 cjo=2p tt=5n
+Vbus bus 0 24
+Vg g 0 pulse(0 10 0 20n 20n 2u 5u)
+Lp bus d 100u
+Ls 0 s 25u
+K1 Lp Ls 0.97
+M1 d g 0 0 n1 w=2000u l=1u
+Dcl d cl d1
+Rcl bus cl 2k
+Ccl bus cl 10n
+Ds s out d1
+Cout out 0 22u
+Rload out 0 10
+.tran to=60u
+.measure vo v(out) at=58u
+Cds d 0 50p
+.end

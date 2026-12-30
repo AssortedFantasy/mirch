@@ -1,0 +1,13 @@
+* Z18B BSIM4 igcmod=1 2-Tone HB
+.model n4 nmos level=54 version=4.8.2 toxm=2.5n vth0=0.4 u0=350e-4 vsat=1.2e5 igcmod=1
+Vdd vdd 0 1.2
+V1 in1 0 tone(0.65 0.05 1.0G 0)
+V2 in in1 tone(0 0.05 1.01G 0)
+Rg in g 50
+Rd vdd d 500
+M1 d g 0 0 n4 w=10u l=0.1u nf=4
+Cl d 0 50f
+.hb freq=1.0G harmonics=5 freq2=1.01G harmonics2=5 rtol=1e-6
+.measure fund v(d) mag k=1 l=0
+.measure im3 v(d) mag k=2 l=-1
+.end

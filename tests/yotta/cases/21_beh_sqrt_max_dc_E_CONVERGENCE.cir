@@ -1,0 +1,7 @@
+* Minimal 2-element behavioral DC convergence failure
+* Exact unique smooth fixed point: v(out) = -0.09 V (-0.3 * sqrt(0.09) = -0.09)
+B1 out 0 V=-0.3*sqrt(max(-v(out), 1e-6))
+R1 out 0 1k
+.op
+.measure vo v(out)
+.end
