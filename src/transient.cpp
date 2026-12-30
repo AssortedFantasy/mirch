@@ -1,5 +1,6 @@
 #include "analysis.hpp"
 #include "step_budget.hpp"
+#include "winding_kcl.hpp"
 #include "junction_diode.hpp"
 #include "commutation.hpp"
 #include "bias_hold.hpp"
@@ -118,6 +119,7 @@ class Integrator {
     Vec linear_tail, trial_tail;
     StageCharge* charge;
     const SlopeCorners* cutset = nullptr;
+    Entries branch_kcl = winding_branch_kcl(c);
     struct Threshold { const Query* query; Metric direction; double level; };
     vector<Threshold> crossings;
     bool solved_integrals = false;
@@ -890,6 +892,7 @@ class Integrator {
                 retain_history = true;
             }
             if (cutset) cutset->current_constraints(rhs,&dx,(second ? 1 : gamma)*(end-t));
+            if (try_average) winding_increments(branch_kcl,dx,rhs);
             // Modified Newton within this attempted step only. The two
             // stages have identical alpha. When Q depends explicitly on t,
             // never reuse a tangent across distinct stage times (t0 -> t1 -> t2).
