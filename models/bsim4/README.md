@@ -74,6 +74,10 @@ reaches 1 kS. It retains the original conductance and charge matrices.
 The residual sum at the same bias was below 10⁻¹⁸ A. The
 [adapter test](hidden.c) holds every terminal fixed, interchanges
 source and drain, and checks the sum with each gate resistance mode.
+A second bias sweep covers both polarities, two fingers, a multiplier
+of three and all combinations of body and series resistance modes
+0 and 1. All 64 combinations violated KCL at `e0ede08` and pass with
+the direct sum, including a one-bit change to the source or drain.
 Run `python3 models/bsim4/check.py out/bsim4.a`.
 
 At about 45.21 ns the drain is only 2.82 µV above the source.

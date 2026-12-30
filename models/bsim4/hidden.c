@@ -316,37 +316,53 @@ static void body_fold(void) {
 // In weak inversion one voltage bit can change gate current by nA.
 // Hold every terminal fixed and sum all independent currents. KCL
 // should scale with those currents, even at an enormous dI/dV.
-static void gate_partition(void) {
-    rev = 483;
+static void gate_partition(int loaded) {
+    double sign = pmos ? -1 : 1;
     double raw[] = {.7296563676294574, 1.1396058860485445, .72967156574937519};
+    if (loaded) {
+        // Scan log(|Vds|) at |Vg|=1.2 V. The peak shifts slightly with
+        // rdsmod. Hold intrinsic biases while moving the outer contacts.
+        raw[0] = sign*.73;
+        raw[1] = sign*1.2;
+        raw[2] = sign*(rd ? .73011892353469832 : .73011891235641146);
+    }
     for (rg = 0; rg <= 3; ++rg) for (reverse = 0; reverse <= 1; ++reverse) {
         MirchBsim4Param card[] = {
-            parameter(1, "vth0", .35), parameter(1, "u0", .045),
+            parameter(1, "vth0", sign*.35), parameter(1, "u0", .045),
             parameter(1, "toxm", 2.5e-9), parameter(1, "igcmod", 1),
             parameter(1, "rgatemod", rg), parameter(1, "rshg", 10),
-            parameter(1, "rsh", rg ? 17 : 0),
+            parameter(1, "rsh", loaded || rg ? 17 : 0), parameter(1, "igbmod", loaded),
+            parameter(1, "rbodymod", rb), parameter(1, "rdsmod", rd),
         };
-        MirchBsim4Param pins[] = {parameter(0, "nrd", 1), parameter(0, "nrs", 1)};
-        MirchBsim4 *d = mirch_bsim4_build(rev, 0, 120e-6, 180e-9, 27,
-                                         card, sizeof card/sizeof *card, pins, rg ? 2 : 0);
+        MirchBsim4Param pins[] = {parameter(0, "nrd", 1), parameter(0, "nrs", 1),
+                                 parameter(0, "m", 3), parameter(0, "nf", 2)};
+        MirchBsim4 *d = mirch_bsim4_build(rev, pmos, 120e-6, 180e-9, 27,
+                                         card, sizeof card/sizeof *card, pins, loaded ? 4 : rg ? 2 : 0);
         if (!d) fail("partition setup", 0, 0, 0, 1);
         double v[MIRCH_BSIM_MAX] = {raw[reverse ? 0 : 2], raw[1], raw[reverse ? 2 : 0]};
         int n = mirch_bsim4_nodes(d), gate = 1, low = reverse ? 0 : 2;
         for (int k = 4; k < n; ++k) {
             const char *s = mirch_bsim4_suffix(d,k);
+            if (strstr(s,"body")) continue;
             int pin = !strcmp(s,"drain") ? 0 : !strcmp(s,"source") ? 2 : 1;
             v[k] = v[pin];
+            if (loaded && !strcmp(s,"midgate")) v[k] -= .01;
             if (!strcmp(s,"gate")) gate = k;
             if (pin == (reverse ? 0 : 2)) low = k;
         }
-        if (rg) {
+        if (loaded) {
+            v[0] += .004;
+            if (rg) v[1] += .005;
+            v[2] -= .001;
+        } else if (rg) {
             v[0] += .001;
             v[1] -= .001;
             v[2] -= .002;
         }
         for (int step = 0; step < 2; ++step) {
             MirchBsim4Eval a = eval(d,v);
-            if (fabs(a.g[gate][low]) < 1e8) fail("partition slope", gate, low, a.g[gate][low], 3e8);
+            double limit = loaded ? 1e6 : 1e8;
+            if (fabs(a.g[gate][low]) < limit) fail("partition slope", gate, low, a.g[gate][low], limit);
             double sum = 0, norm = 0;
             for (int j = 0; j < n; ++j) {
                 sum += a.i[j];
@@ -360,7 +376,11 @@ static void gate_partition(void) {
 }
 
 int main(void) {
-    gate_partition();
+    rev = 483;
+    for (int loaded = 0; loaded <= 1; ++loaded)
+        for (pmos = 0; pmos <= loaded; ++pmos)
+            for (rd = 0; rd <= loaded; ++rd)
+                for (rb = 0; rb <= loaded; ++rb) gate_partition(loaded);
     body_fold();
     const int revisions[] = {45, 46, 47, 483};
     for (size_t r = 0; r < sizeof revisions/sizeof *revisions; ++r) {
