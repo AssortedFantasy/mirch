@@ -266,6 +266,33 @@ string bsim_stall_context(const Circuit& c, const Vec& x, int row) {
             v[k]=old;
             return eval;
         };
+        // In weak inversion computed PIGCD can change sign near
+        // Vdseff = 2*Vgsteff. Check actual neighboring evaluations,
+        // including the resistance on a private gate. A derivative
+        // alone does not establish that a voltage bit matters here.
+        if (d.bsim_gate_current && d.model.bsim_params &&
+            std::ranges::any_of(*d.model.bsim_params, [](const auto& p) {
+                return p.first=="igcmod" && p.second>0;
+            }) && std::ranges::none_of(*d.model.bsim_params, [](const auto& p) {
+                return p.first=="pigcd";
+            })) {
+            if (auto* base=sample(gate,0)) {
+                double current=base->i[gate];
+                double limit=.001*c.opt.atol + c.opt.rtol*std::abs(current);
+                for (int k : {drain,source}) for (double dir : {infinity,-infinity}) {
+                    double dv=std::nextafter(v[k],dir)-v[k];
+                    auto* next=sample(k,dv);
+                    if (!next || std::abs(next->i[gate]-current)<=limit) continue;
+                    note << " At the last accepted bias " << d.name
+                         << " has intrinsic Vds=" << v[drain]-v[source] << " V. Moving the intrinsic "
+                         << (k==drain ? "drain" : "source") << " by one voltage ulp (" << dv
+                         << " V) changes its BSIM4 gate equation by " << next->i[gate]-current
+                         << " A. Check the gate-current partition (computed PIGCD)."
+                            " Setting PIGCD explicitly changes the model.";
+                    return note.str();
+                }
+            }
+        }
         // At capMod=0 inversion onset, the two pieces can use different
         // effective bulk voltages. A kink alone still has bounded slopes.
         // Look for a resolved charge gap unchanged by a 10x smaller span

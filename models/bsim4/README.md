@@ -53,6 +53,27 @@ The adapter and external C model units use `-O3`. See the
 and the [charge counterexample](../../bench/compiler_jit/README.md) for a
 case where a small voltage change still requires a new stamp.
 
+## Gate-current resolution in weak inversion
+
+Run `python3 tests/transient/compact_feedback.py out/mirch-models`.
+The [one-switch example](../../tests/transient/compact_feedback.py)
+charges 200 fF from 0.6 V through a 120 µm NMOS. It reproduces the
+switched-capacitor integrator's Newton failure without an amplifier.
+With `igcmod=1` and no specified `pigcd`, the BSIM4 4.8.3 expression for
+the gate partition contains a factor
+`1 − Vdseff / (2 × (Vgsteff + 1e−20))`. In weak inversion both
+voltages can be microvolts. As the factor changes sign the exponential
+in the partition can change rapidly, even when the channel is nearly off.
+
+At about 45.21 ns the drain is only 2.82 µV above the source.
+Moving it by one binary64 voltage increment (1.11 × 10⁻¹⁶ V) can
+change gate current by several nA. After failed retries the diagnostic
+measures this change at the last accepted bias. It preserves the
+original equations and the Newton failure. The separate `pigcd=1`
+control gives 0.229479 V after 50 ns with BDF and 0.229480 V with
+trapezoidal integration. It cannot validate the original model.
+See also the [gate-current spectral checks](../../tests/rf/README.md#can-a-resolved-current-pulse-still-give-the-wrong-gain).
+
 ## Short ramps
 
 Run `python3 models/bsim4/circuits.py out/mirch-bsim4 "$NGSPICE"`.

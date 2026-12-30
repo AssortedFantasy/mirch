@@ -30,6 +30,30 @@ def run(deck, *args, edits=()):
     return row
 
 
+def gate_partition():
+    # One switch and a sample capacitor suffice to reach a subthreshold
+    # partition spike. An explicit, constant partition is a separate model.
+    deck = """.model n nmos level=54 version=4.8.3 vth0=.35 u0=.045 toxm=2.5n igcmod=1
+Vc cm 0 0.6
+Vg gate 0 pulse(0 1.2 0 1n 1n 44n 100n)
+M1 d gate cm 0 n w=120u l=180n
+C1 d 0 200f
+.ic v(d)=.58
+.tran to=50n method=bdf
+.measure end v(d) at=50n
+.end
+"""
+    trial = subprocess.run([solver, "-"], input=deck, text=True, capture_output=True, timeout=10)
+    error = json.loads(trial.stdout)["error"]
+    assert trial.returncode and error["code"] == "E_NEWTON", error
+    for detail in ("M1", "voltage ulp", "computed PIGCD", "changes the model"):
+        assert detail in error["message"], error
+    control = deck.replace("igcmod=1", "igcmod=1 pigcd=1")
+    voltage = run(control)["results"]["end"]["value"]
+    ref = run(control, edits=("tran.method=trap",))["results"]["end"]["value"]
+    assert .22 < voltage < .24 and abs(voltage-ref) < 5e-6, (voltage, ref)
+
+
 def loaded_bsim():
     # After the edge the MOS terminal capacitance is small compared
     # with the 5 pF load. Sample twice inside the hold interval so
@@ -376,6 +400,7 @@ def reversal():
                             rel_tol=1e-9), states
 
 
+gate_partition()
 loaded_bsim()
 released_ring()
 times = [latch(sign, step) for sign in (-1, 1) for step in (5, 1)]
