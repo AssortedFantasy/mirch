@@ -384,7 +384,9 @@ Use a smooth drive or model the output resistance. See the
 
 Stage samples and a quadratic estimate can miss multiple reversals of
 a nonlinear control. Refine `maxstep` below the fastest input feature
-to check the result. Explicit BDF rejects these event surfaces.
+to check the result. BDF supports continuous corners such as LIMIT for
+[unloaded PWM controllers](../tests/bdf/README.md#continuous-pwm-controllers)
+on coupled MOS converters. Other behavioral event surfaces still require SDIRK2.
 Transient sensitivity rejects switching predicates because it lacks
 an event-time derivative. HB excludes `time` and `I(Vline)` controls.
 Read the output branch with `i(Bcmp)` or `i(Ebuffer)`. To measure a

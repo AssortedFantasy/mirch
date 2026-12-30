@@ -728,6 +728,44 @@ all four runs were 3.66 fs for a bit, 11.53 µV for extrema, 0.52 µV
 for samples and 0.314 aC for rail charge. Halving the Gear grid alone
 moved a bit by up to 12.38 fs. Neither comparison tests model fidelity.
 
+## Continuous PWM controllers
+
+A pulse can reach a level-1 gate through a continuous network of
+grounded behavioral voltage sources. For coupled windings with a
+resistive load and diode storage behind positive series resistance,
+auto can select corrected BDF5 when every gate has such a path.
+The controller may read grounded capacitor voltages and independent
+DC or pulse drives. It can include integrals and continuous corners
+such as LIMIT. The signal paths between the behavioral sources must
+be acyclic. Gate overlap capacitance, other loads on a control output,
+discrete predicates, current inputs and derivatives rule this out.
+Use a DC start and `rtol` at most 1e−4.
+
+The dense polynomial supplies an interior sample for the same
+quadratic crossing search used by SDIRK2. Retry the shorter step,
+keeping the nonlinear and projected error checks. No slope jump needs
+to be applied to a capacitor on these unloaded outputs. The step
+controller targets one third of the projected allowance and limits
+smooth full-order growth to 1.125 to reduce repeated loss of the
+divided-difference correction.
+
+Run `python3 tests/bdf/check.py out/mirch`. Its flyback checks that
+the initial 0.6 V clamp releases and that integrating the error,
+including time spent clamped, gives the measured final duty command.
+The output at 6 µs agrees with SDIRK2 within 2 µV. A second check
+compares peak drain voltage within 0.5 mV.
+
+In Quetta case 07 at `e749ae1`, SDIRK2 spent a million steps on
+6.515 µs of a 100 µs startup. The original 12 V command keeps the
+controller on its 0.75 V clamp throughout. BDF gave 11.295951 V
+at 95 µs in 978,812 accepted steps. Lowering the reference to 8 V
+released the clamp and gave 13.727149 V. These are startup values.
+Check phase separately before relying on fast secondary ringing.
+With the original reference, tightening `rtol` and `atol` by 100×
+and allowing four million steps moved the output by 11 µV and the
+secondary minimum by 0.6 mV, but the instantaneous secondary voltage
+at 8 µs changed from −2.509 V to −2.265 V.
+
 ## Inductors and trapezoidal integration
 
 For a lightly loaded tank try `tran.method=trap`. One backward Euler

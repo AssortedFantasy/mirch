@@ -212,6 +212,9 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     if (request.specialized() && request.strategy != Strategy::Extract)
         return choose(TranMethod::Sdirk2,"Retained the requested strategy's general fallback.");
 
+    if (pwm_rectifier(c))
+        return choose(TranMethod::Bdf,"Continuous PWM gate controller with coupled windings and junction charge.");
+
     // Match excitation and storage once per region. Splitting parallel
     // channels must not change the method.
     bool nmos = false, pmos = false, compact = false, storage = false;

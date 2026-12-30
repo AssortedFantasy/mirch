@@ -863,3 +863,48 @@ for deck, method in ((gate, "sdirk2"), (gate.replace(".7\n", "sin(.7 1m 1Meg)\n"
     cgd = .5e-15/math.sqrt(1+(vc-.2)/.75)
     supply = .7 + (.001*math.sin(math.tau*1e6*25e-12) if "sin(" in deck else 0)
     check(trial, "ib", cgd/(cgd+12e-15)*(supply-vc)/1200, 1e-14)
+
+
+# A saturated PI controller comes off its upper clamp as the load charges.
+# Check the integrator against the independently metered error area, including
+# the interval on the clamp. Put the controller in reverse dependency order.
+pwm = """.model turn nmos level=1 kp=10m vto=1
+.model slow d rs=5 cjo=50p tt=1n
+Vcc cc 0 pulse(0 5 0 100n 100n 10u 20u)
+Vcycle saw 0 pulse(0 1 0 1.8u 100n 10n 2u)
+Vcmd set 0 160m
+Bdrive gate 0 V=2.5*(1+tanh(10*(v(duty)-v(saw))))
+Bpi duty 0 V=limit(.57+.2*v(error)+1k*idt(v(error)),.2,.6)
+Berr error 0 V=v(set)-v(load)
+L1 cc drain 50u
+L2 0 sec 12.5u
+Kcore L1 L2 .85
+M1 drain gate 0 0 turn w=100u l=1u
+C1 drain 0 1n
+R1 cc drain 1k
+D1 sec load slow
+C2 load 0 1u
+R2 load 0 20
+.tran to=6u
+.measure first v(duty) at=.5u
+.measure last v(duty) at=6u
+.measure area v(error) integral
+.measure peak v(drain) max
+.measure out v(load) at=6u
+"""
+response = run(pwm, "--profile")
+assert response["stats"]["profile"]["probe_retries"] > 0, response
+check(response, "first", .6, 1e-10)
+vout = response["results"]["out"]["value"]
+area = response["results"]["area"]["value"]
+check(response, "last", .57 + .2*(.16-vout) + 1e3*area, 2e-8)
+assert .45 < vout < .47, response
+reference = run(pwm, "tran.method=sdirk2", method="sdirk2")
+for metric, budget in [("out", 2e-6), ("peak", 5e-4), ("last", 1e-6)]:
+    check(response, metric, reference["results"][metric]["value"], budget)
+
+# An output capacitor or a discrete predicate can change the branch current
+# when the clamp switches. Keep these on the one-sided event solver.
+for outside in (pwm.replace("C2 load", "Cgate gate 0 1p\nC2 load"),
+                pwm.replace(".2*v(error)", "if(v(error)>0,.04,.01)")):
+    assert run(outside, "tran.method=bdf", status="failed") == "E_OPTION"

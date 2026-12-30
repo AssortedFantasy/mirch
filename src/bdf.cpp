@@ -84,6 +84,103 @@ bool pulsed_mos_rectifier(const Circuit& c) {
     return validate_couplings(c);
 }
 
+// A continuous voltage controller can drive an insulated gate from a
+// carrier and measured capacitor voltages. Its signal path must be
+// acyclic up to the electrical storage. This excludes regenerative
+// comparators, source currents and one-sided displacement currents.
+bool pwm_rectifier(const Circuit& c) {
+    if (c.prebias || c.opt.given || c.opt.rtol>1e-4) return false;
+    if (std::none_of(c.devices.begin(),c.devices.end(),
+                     [](const Device& d) { return d.physics && d.physics->behavior; })) return false;
+    bool coupled=false, load=false, storage=false, diode=false, channel=false;
+    vector<bool> input(c.nodes), pulse(c.nodes), driven(c.nodes), connected(c.nodes);
+    vector<const Device*> laws;
+    for (const auto& d : c.devices) {
+        auto [a,b,u,v]=d.pin;
+        if (d.kind!=Kind::V && d.source.wave!=Wave::DC) return false;
+        if (d.physics && d.physics->behavior) {
+            const auto& data=*d.physics;
+            auto law=data.model->build.target<BehaviorLaw>();
+            if (!law || d.branch<0 || b>=0 || a<0 || data.reads_time ||
+                !data.current_inputs.empty() || law->dynamic_condition || law->unlatched_condition)
+                return false;
+            for (const auto& state : law->states) if (state.differentiate) return false;
+            for (const auto& g : law->boundaries)
+                if (g.surface!=BehaviorLaw::Surface::Knot) return false;
+            if (driven[a]) return false;
+            driven[a]=true;
+            laws.push_back(&d);
+            continue;
+        }
+        if (junction_diode(d)) {
+            if (junction_storage(d)) {
+                if (!(junction_resistance(d,c.opt.temp_c+273.15)>0)) return false;
+                diode=true;
+            }
+        } else {
+            if (d.physics) return false;
+            switch (d.kind) {
+            case Kind::K: coupled=true; break;
+            case Kind::L: case Kind::D: break;
+            case Kind::R:
+                if (d.value<=0) return false;
+                load=true;
+                break;
+            case Kind::C:
+                if (d.value>0 && (a<0)!=(b<0)) {
+                    input[std::max(a,b)]=true;
+                    storage=true;
+                }
+                break;
+            case Kind::V:
+                if ((a<0)==(b<0)) return false;
+                input[std::max(a,b)]=true;
+                if (d.source.wave==Wave::Pulse) pulse[std::max(a,b)]=true;
+                else if (d.source.wave!=Wave::DC) return false;
+                break;
+            case Kind::NMOS: case Kind::PMOS:
+                if (d.model.level!=1 || d.model.cgs || d.model.cgd || b<0 || v!=u) return false;
+                channel=true;
+                b=u; // only the channel terminals load a controller output
+                break;
+            default: return false;
+            }
+        }
+        for (int i : {a,b}) if (i>=0) connected[i]=true;
+    }
+    if (!coupled || !storage || !load || !diode || !channel || laws.empty()) return false;
+    for (int i=0; i<c.nodes; ++i) if (driven[i] && connected[i]) return false;
+    // Topological sort of the unloaded signal paths. An independent
+    // carrier must reach every gate through these paths.
+    vector<vector<int>> users(c.nodes);
+    vector<int> degree(c.nodes), ready;
+    for (const auto* d : laws) {
+        int out=d->pin[0];
+        auto& data=*d->physics;
+        for (int j=2; j<data.model->num_external_ports(); ++j) {
+            int i=data.resolved_pins[j];
+            if (i<0) continue;
+            if (driven[i]) {
+                ++degree[out];
+                users[i].push_back(out);
+            } else if (!input[i]) return false;
+            else if (pulse[i]) pulse[out]=true;
+        }
+        if (!degree[out]) ready.push_back(out);
+    }
+    for (size_t k=0; k<ready.size(); ++k) {
+        int i=ready[k];
+        for (int j : users[i]) {
+            if (pulse[i]) pulse[j]=true;
+            if (!--degree[j]) ready.push_back(j);
+        }
+    }
+    if (ready.size()!=laws.size()) return false;
+    for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS)
+        if (!driven[d.pin[1]] || !pulse[d.pin[1]]) return false;
+    return validate_couplings(c);
+}
+
 namespace {
 constexpr double eps = std::numeric_limits<double>::epsilon();
 
@@ -539,6 +636,8 @@ class BDF {
     Observations observations{c};
     MosSamples& mos;
     const vector<BehaviorRate>& behavior_rates;
+    const bool pwm = c.opt.method!=TranMethod::Trap && pwm_rectifier(c);
+    BehaviorEvents behavior;
     bool pending_jump = false;
     bool implicit_rate = false;
     double maxstep = c.opt.maxstep;
@@ -1648,7 +1747,7 @@ public:
                 if (auto law=d.physics->model->build.target<BehaviorLaw>())
                     for (auto& state : law->states)
                         implicit_rate |= state.differentiate && !state.prescribed;
-            if (d.physics && d.physics->guarded)
+            if (d.physics && d.physics->guarded && !pwm)
                 throw Error("E_OPTION", d.name + " needs behavioral event location. Use tran.method=auto.");
             if (d.physics && !d.physics->current_inputs.empty()) {
                 controlled=true;
@@ -1734,8 +1833,9 @@ public:
         double t=0, edge=boundary(t);
         const bool mos_converter = !trap && !switches && !channels.empty() &&
                                    !windings.empty() && pulsed_mos_rectifier(c);
+        if (pwm) behavior.start(c,x,false);
         const bool rectifier = !switches && (trap || !windings.empty()) && sine_rectifier(c);
-        const bool converter = mos_converter || (rectifier && !trap) || (switches && switches->rectifier());
+        const bool converter = pwm || mos_converter || (rectifier && !trap) || (switches && switches->rectifier());
         if (trap && rectifier) {
             // Device probes may depend on several internal voltages.
             trap_endpoint.assign(c.size(),true);
@@ -1890,6 +1990,22 @@ public:
                 f.h<=std::max(16*tick,std::cbrt(eps)*std::min(span,step_limit));
             error=std::max(error,probe_error);
             if (!std::isfinite(error)) throw Error("E_STEP","Nonfinite projected charge defect.");
+            // Locate a continuous knee with the same guard interpolation
+            // as SDIRK. Dense output supplies only a candidate. Solve
+            // the clipped interval again and retain every defect test.
+            if (error<=1 && !behavior.empty()) {
+                interpolate_at(f,sdirk::gamma);
+                double event=behavior.boundary(past[0].x,dense,x,true,t,end,true);
+                if (event<end) {
+                    report("behavior");
+                    ++stats.rejected;
+                    if (profile) ++profile->probe_retries;
+                    if (++retries>80 || event<=t)
+                        throw Error("E_SWITCH","Cannot locate behavioral knot at "+number(t)+" s.");
+                    h=event-t;
+                    continue;
+                }
+            }
             auto test = probe_limited ? TransientProfile::Current :
                         error ? TransientProfile::Projected : TransientProfile::Zero;
             if (profile) {
@@ -1913,7 +2029,9 @@ public:
                     // With a pulsed MOS gate, leakage-L and junction-C
                     // ringing can persist for hundreds of cycles. Target
                     // 16 times less local error to limit phase drift.
-                    double scale = mos_converter ? 96 : converter ? 6 : 2;
+                    // For a continuous PWM controller use one third,
+                    // retaining the full projected test on every state.
+                    double scale = pwm ? 3 : mos_converter ? 96 : converter ? 6 : 2;
                     double pi;
                     if (trap && converter) {
                         // The full projected quadratic predictor misses
@@ -1926,7 +2044,10 @@ public:
                     } else if ((compact || converter) && f.k==5)
                         pi=std::pow(scale*error,-.9/6)*std::pow(scale*prior,.4/6);
                     else pi=.9*std::pow(error,-.7/(f.k+1))*std::pow(prior,.4/(f.k+1));
-                    factor=std::clamp(pi,.2,1.35);
+                    // Repeated rapid growth fades the divided-difference
+                    // correction. Slow the return to longer steps after
+                    // each knee in the nonlinear PWM waveform.
+                    factor=std::clamp(pi,.2,pwm ? 1.125 : 1.35);
                 }
                 // Contact-current and compact gate noise can keep the
                 // predictor above the PI target as h shrinks. Avoid
