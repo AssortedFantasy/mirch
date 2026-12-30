@@ -39,24 +39,37 @@ M1 d g 0 0 nch {model}
 Bmix out 0 V={V(d)*V(lo)}
 .tran to=1n maxstep=.02p rtol=1e-5 atol=1e-8
 """
+    probes = ["d", "out"]
+    if kind == "bsim4_tnoimod1":
+        # Extra source/drain nodes move both the gate contact and I(Vdd).
+        # Since Vdd is ideal and Rd=500, the tap has the same small-signal
+        # voltage as d for every transistor generator.
+        ramp += "Btap tap 0 V={500*I(Vdd)}\n"
+        probes.append("tap")
     worst = 0
-    for probe in ("d", "out"):
+    for probe in probes:
         cmd = ["pss", *flags, "--period", "100p", "--probe", probe, "--pnoise", "M1", "5G", "1"]
         run(mirch, cmd, ramp, "E_PSS")
         cmd.append("--frozen-compact-noise")
-        report = run(mirch, cmd, ramp)["pnoise"]
+        record = run(mirch, cmd, ramp)
+        if probe == "tap":
+            assert math.isclose(record["mean_v"], record["states"]["d"]["mean"]-.7, abs_tol=1e-9)
+            for terminal in ("drain", "source", "gate"):
+                assert f"@M1[{terminal}]" in record["states"]
+            cmd[cmd.index("--probe")+1] = "@M1[gate]"
+            assert run(mirch, cmd, ramp)["probe"] == "@M1[gate]"
+        report = record["pnoise"]
         assert report["compact_assumption"] == "frozen_bias"
         expected = {key for key in targets["5G"] if key.startswith("M1.")}
         if kind == "bsim4":
             assert targets["5G"]["M1.corl"] > 0
-            run(mirch, cmd, ramp.replace("tnoimod=2", "tnoimod=1"), "E_PSS")
         for source in report["contributors"]:
             name = source["name"]
             expected.remove(name)
             assert source["spectrum"] == "frozen_bias"
             for k, band in enumerate(source["sidebands"], -1):
                 hz = "15G" if k > 0 else "5G"
-                factor = float(k == 0) if probe == "d" else .25*abs(k)
+                factor = float(k == 0) if probe != "out" else .25*abs(k)
                 target = targets[hz][name] * factor
                 actual = band["re"]**2 + band["im"]**2
                 if target:
@@ -105,6 +118,9 @@ def main():
     args = parser.parse_args()
     bulk = "w=1u l=180n\n.model nch nmos (level=54 version=4.8.3 vth0=.4 u0=.05 tnoimod=2)"
     worst = {"bsim4": compare(args.mirch, bulk, [], "bsim4")}
+    name = "bsim4_tnoimod1"
+    contacts = bulk.replace("tnoimod=2", "tnoimod=1 rgatemod=1 rshg=10")
+    worst[name] = compare(args.mirch, contacts, [], name)
     if args.osdi:
         fin = "l=30n nfin=2\n.model nch nmos (level=111 rdsmod=2)"
         worst["cmg111"] = compare(args.mirch, fin, ["--osdi", args.osdi], "cmg111")

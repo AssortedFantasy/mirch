@@ -2,6 +2,7 @@
 
 #include "circuit.hpp"
 #include "error.hpp"
+#include "physics_models.hpp"
 
 namespace mirch {
 
@@ -22,6 +23,10 @@ inline void append_private_nodes(Circuit& c, const vector<string>& names) {
         }
 #endif
         if (d.control >= c.nodes) d.control += count;
+        if (d.physics && !d.physics->current_inputs.empty()) {
+            if (!d.physics.unique()) d.physics = std::make_shared<PhysicsDeviceData>(*d.physics);
+            for (auto& input : d.physics->current_inputs) input.second += count;
+        }
     }
     for (auto& q : c.queries) {
         if (q.index >= c.nodes) q.index += count;

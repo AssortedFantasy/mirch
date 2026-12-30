@@ -1,12 +1,13 @@
 #pragma once
 
 #include "noise.hpp"
+#include <initializer_list>
 
 namespace mirch {
 struct DCNodes;
 #ifdef MIRCH_BSIM4
 std::optional<std::pair<Circuit,NoiseRequest>>
-rebind_bsim_noise(const Circuit&, const NoiseRequest&);
+rebind_bsim_noise(const Circuit&, const NoiseRequest&, std::initializer_list<int*> probes = {});
 vector<CurrentNoise> bsim_noise(const Device&, const Vec&, const DCNodes*, double);
 string bsim_noise_law(const Device&);
 #endif

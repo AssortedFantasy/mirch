@@ -529,16 +529,25 @@ This assumes the same generator identity, phase convention and
 instantaneous spectral factor around the orbit. A stationary model
 alone cannot establish these correlations in silicon. The model omits
 trap history and correlations between separate devices. An unknown
-source, a DC band or BSIM4 noise-only contacts absent from the
-transient topology block the result. The orbit itself must resolve
+source or a DC input band blocks the result. The orbit must resolve
 every reversal. A forced BSIM4 drain crossing with an ideal current
 tap can still fail with `E_TIME_RESOLUTION`.
+
+With `--frozen-compact-noise`, BSIM4 TNOIMOD=1 can add private drain
+and source contacts just as in AC noise. Mirch rebuilds the circuit
+locally before warmup, so the orbit and noise transfer include those
+contacts. This can change the bias slightly from ordinary PSS. The
+BSIM4 4.8.3 evaluator warns that TNOIMOD=1 is unsupported and may be
+removed. When it substitutes 1000 S for a missing contact conductance,
+the calculation includes that substitution. Check stderr and the model
+card before relying on this option.
 
 The [mixer control](../bench/pss/compact_noise.py) compares individual
 bands, including BSIM4's correlated drain and gate path, to independent
 AC noise sweeps at 5 and 15 GHz. The 10 GHz mixer gives equal power
 weights 1/4 at signed inputs −5 and +15 GHz. The largest relative
-band-power difference was 6.21 × 10⁻⁸ for BSIM4, 5.13 × 10⁻⁸ for
+band-power difference was 6.21 × 10⁻⁸ for BSIM4 TNOIMOD=2,
+2.57 × 10⁻⁷ for TNOIMOD=1 with gate resistance, 5.13 × 10⁻⁸ for
 CMG 107 and 4.89 × 10⁻¹² for CMG 111.
 A [swept gate](../bench/pss/frozen.py) varies the source itself.
 These checks share the compact models. On the synthetic 2.483 GHz

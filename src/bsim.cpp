@@ -126,11 +126,11 @@ void validate_bsim(const Model& m) { card(m); }
 
 void prepare_bsim(Circuit& c) { prepare_bsim(c, nullptr); }
 
-static void prepare_bsim_impl(Circuit& c, BsimWorkspace* workspace, bool noise) {
+static vector<string> prepare_bsim_impl(Circuit& c, BsimWorkspace* workspace, bool noise) {
     auto build = noise ? mirch_bsim4_build_noise : mirch_bsim4_build;
     const size_t n = std::count_if(c.devices.begin(), c.devices.end(),
                                     [](const Device& d) { return d.model.level == 54; });
-    if (n == 0) return;
+    if (n == 0) return {};
     const unsigned lanes = BsimTeam::width(c,n);
     size_t ordinal = 0;
     auto lane = [&](size_t index) { return BsimTeam::lane(index,n,lanes); };
@@ -208,11 +208,11 @@ static void prepare_bsim_impl(Circuit& c, BsimWorkspace* workspace, bool noise) 
     }
     for (const auto& [key, local] : handles)
         mirch_bsim4_reserve(local.handle.get(), local.count);
-    append_private_nodes(c, names);
+    return names;
 }
 
 void prepare_bsim(Circuit& c, BsimWorkspace* workspace) {
-    prepare_bsim_impl(c, workspace, false);
+    append_private_nodes(c, prepare_bsim_impl(c, workspace, false));
 }
 
 [[noreturn]] static void load_error(const Device& d) {
@@ -533,10 +533,10 @@ void collect_bsim(const BsimTeam& team, size_t index, const Device& d,
 
 // b4set gives tnoiMod=1 two private contacts for noise analysis even
 // when ordinary AC has neither. Rebuild the BSIM block on a local copy
-// before DC. Keep the original indices for all requests by translating
-// them through existing contact names and the shift of the trailing rows.
+// before DC or shooting. Translate request indices and controls
+// through contact names and the shift of the trailing rows.
 std::optional<std::pair<Circuit,NoiseRequest>>
-rebind_bsim_noise(const Circuit& c, const NoiseRequest& req) {
+rebind_bsim_noise(const Circuit& c, const NoiseRequest& req, std::initializer_list<int*> probes) {
     if (req.model || std::ranges::none_of(c.devices, [](const Device& d) {
             return d.bsim && mirch_bsim4_needs_noise_contacts(d.bsim.get());
         })) return std::nullopt;
@@ -553,10 +553,12 @@ rebind_bsim_noise(const Circuit& c, const NoiseRequest& req) {
         d.bsim_start = -1;
         d.bsim_count = 0;
     }
-    prepare_bsim_impl(bound, nullptr, true);
-    int end = first + count, shift = bound.nodes - end;
-    if (shift <= 0 || c.size() > std::numeric_limits<int>::max() - shift)
+    auto names = prepare_bsim_impl(bound, nullptr, true);
+    if (names.size() <= size_t(count) ||
+        names.size()-count > size_t(std::numeric_limits<int>::max()-c.size()))
         throw Error("E_NOISE_MODEL", "Cannot allocate BSIM4 noise contacts");
+    int end = first + count, shift = int(names.size()) - count;
+    bound.names.insert(bound.names.end(), names.begin(), names.end());
     bound.names.insert(bound.names.end(), c.names.begin()+end, c.names.end());
     bound.nodes = c.nodes + shift;
     vector<int> mapped(count,-1);
@@ -584,12 +586,20 @@ rebind_bsim_noise(const Circuit& c, const NoiseRequest& req) {
         d.control = move(old.control);
 #ifdef MIRCH_OSDI
         if (d.osdi_count) d.osdi_start = move(old.osdi_start);
+        if (d.osdi_binding && !d.osdi_binding->flows.empty()) {
+            d.osdi_binding = std::make_shared<OsdiBinding>(*old.osdi_binding);
+            for (int& row : d.osdi_binding->flows) row = move(row);
+        }
 #endif
         if (d.physics_count) d.physics_start = move(old.physics_start);
+        if (d.physics && !d.physics->current_inputs.empty()) {
+            d.physics = std::make_shared<PhysicsDeviceData>(*old.physics);
+            for (auto& input : d.physics->current_inputs) input.second = move(input.second);
+        }
     }
     // Physics models cache resolved private and branch indices.
     prepare_physics(bound);
-    bound.queries = c.queries;
+    for (int* row : probes) *row = move(*row);
     for (auto* queries : {&bound.queries, &request.observations})
         for (auto& q : *queries) {
             q.index = move(q.index);

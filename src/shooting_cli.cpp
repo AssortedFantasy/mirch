@@ -1,5 +1,6 @@
 #include "shooting.hpp"
 #include "cli.hpp"
+#include "compact_noise.hpp"
 #include "analysis_record.hpp"
 
 #include <charconv>
@@ -208,8 +209,16 @@ struct PssOptions {
         }
         if (!probe.empty()) p.probe = node(probe);
         solving = true;
-        auto o = shoot(data.circuit(),p);
-        write_orbit(data.circuit(),p,o,wave,prefix);
+        const Circuit* circuit = &data.circuit();
+#ifdef MIRCH_BSIM4
+        // All stages, including warmup, must see the noise topology. Keep
+        // the extra contacts and their row numbers local to this request.
+        auto bound = p.frozen_compact ? rebind_bsim_noise(*circuit,{},{&p.probe,&p.phase})
+                                      : std::nullopt;
+        if (bound) circuit = &bound->first;
+#endif
+        auto o = shoot(*circuit,p);
+        write_orbit(*circuit,p,o,wave,prefix);
     }
 };
 } // namespace
