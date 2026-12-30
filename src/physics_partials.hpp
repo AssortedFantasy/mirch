@@ -6,6 +6,7 @@
 #include "device.hpp"
 #include "coil.hpp"
 #include <algorithm>
+#include <map>
 
 namespace mirch::detail {
 
@@ -14,6 +15,7 @@ namespace mirch::detail {
 class PhysicsPartials {
     const Device* owner;
     const AdjointKernel& kernel;
+    const AdjointKernel* projection = nullptr;
     vector<int> pins;
     Vec params;
     size_t first;
@@ -41,6 +43,35 @@ public:
             for (size_t i=0; i<kernel.diff_params.size(); ++i) fields.push_back(i);
     }
 
+    // Bind the nominal card *after* differentiation. The reverse sweep
+    // needs parameter gradients only. Temperature, selectors and card
+    // constants need not be interpreted at every stage of every step.
+    // Identical cards in this solve share one specialization.
+    using Cache = std::map<const AdjointKernel*,std::map<Vec,AdjointKernel>>;
+    void bind(Cache& cache) {
+        auto [it,fresh] = cache[&kernel].try_emplace(params);
+        auto& bound = it->second;
+        if (fresh) {
+            bound.num_ports = kernel.num_ports;
+            bound.diff_params = kernel.diff_params;
+            auto roots = kernel.out_grad_f_p;
+            roots.insert(roots.end(),kernel.out_grad_q_p.begin(),kernel.out_grad_q_p.end());
+            PhysicsGraph::Specialization spec;
+            spec.has_param_val.assign(params.size(),1);
+            spec.param_val = params;
+            spec.hoist_recip = false;
+            PhysicsGraph folded;
+            roots = kernel.graph.specialize_into(folded,spec,roots);
+            // Prune the inactive arms of now-constant conditionals.
+            spec.has_param_val.clear();
+            roots = folded.specialize_into(bound.graph,spec,roots);
+            auto split = roots.begin() + kernel.out_grad_f_p.size();
+            bound.out_grad_f_p.assign(roots.begin(),split);
+            bound.out_grad_q_p.assign(split,roots.end());
+        }
+        projection = &bound;
+    }
+
     // At an endpoint the next step contributes +gain * other^T dQ/dp.
     // At stage one the second stage makes the same contribution with
     // gain = ratio * alpha. Include it even when lambda is exactly zero.
@@ -54,7 +85,7 @@ public:
             q[i] = coil ? 0 : alpha*f[i] + (gain ? gain*get(other,pins[i]) : 0.);
             f[i] += out.direct(owner,i);
         }
-        kernel.evaluate(values,t,params,f,q,nullptr,nullptr,&df,&dq);
+        (projection ? *projection : kernel).evaluate(values,t,params,f,q,nullptr,nullptr,&df,&dq);
         // For saturated cores two absolute Q partials can be identical
         // even when their difference drives the entire response. Attach
         // each increment to its own stage, including the second stage's

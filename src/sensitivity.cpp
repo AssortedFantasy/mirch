@@ -882,6 +882,9 @@ Sensitivity sensitivity(const Circuit& c, bool directed, std::optional<bool> com
     }
     out.values = meter.finish();
     out.records = points.size();
+    detail::PhysicsPartials::Cache bindings;
+    if (points.size() >= 128)
+        for (auto& p : design.physics) p.bind(bindings);
     Reverse reverse(c, design);
     reverse.solve(points,tangent);
     design.experiment.complete(out);
