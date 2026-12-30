@@ -317,8 +317,16 @@ def malformed(deck):
     assert len(reports) == len(lines)
     for (declaration, code), report in zip(lines, reports):
         assert report["error"]["code"] == code and report["solve"] == "not_run", (declaration, report)
-    p = invoke("step", bad, "--json", code=1)
-    assert not p.stdout and "E_STEP_PLAN" in p.stderr and "Traceback" not in p.stderr
+    for args, code in [((bad,), "E_STEP_PLAN"), ((DIVIDER, "RLOAD=1"), "E_STEP_PLAN"),
+                       ((deck.with_name("missing file.cir"),), "E_IO")]:
+        plain = invoke("step", *args, code=1)
+        assert not plain.stdout and code in plain.stderr and "Traceback" not in plain.stderr
+        for mode in ("--json", "--record"):
+            p = invoke("step", mode, *args, code=1)
+            row = json.loads(p.stdout)
+            assert row["case"] == "plan" and row["solve"] == "not_run" and row["status"] == "invalid"
+            assert row["error"]["code"] == code and row["error"]["message"] in p.stderr, p
+            assert "step" not in row and "results" not in row, row
 
 
 with tempfile.TemporaryDirectory() as root:

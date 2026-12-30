@@ -67,8 +67,10 @@ same dialect, seed and added measurements.
 An invalid point, failed solve or incomplete measurement keeps its place
 in the sequence and causes a nonzero exit after the remaining cases.
 Check both the exit status and each case's `status`. A bad plan produces
-a diagnostic on stderr before any cases. A transport or internal error can
-stop a run early.
+a diagnostic on stderr before any cases. With `--json` or `--record`,
+a rejected plan also returns one line with `case` set to `"plan"`,
+`solve` set to `"not_run"`, an `error` object and no `step` coordinates.
+A transport or internal error can stop a run early.
 
 ### Check the crossover at each bias
 

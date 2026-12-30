@@ -25,6 +25,9 @@ has name `null` and needs no `--experiment`. A component library can list
 no experiments at all. Treat this as a view of the declarations. A typo
 in a component name or an invalid operating voltage can still pass the
 parser. Use `check` on each experiment before trusting the bindings.
+If reading or parsing fails, `outline --json` exits nonzero and returns
+the requested `path`, `status` set to `"invalid"` and an `error` object
+with `code` and `message`.
 
 ## Ask a small question
 

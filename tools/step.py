@@ -58,8 +58,7 @@ def coordinates(axes, edits):
             raise ValueError(f"duplicate edit or .step axis {name}. Replay one case with 'mirch run'.")
         taken.add(name)
     # Innermost axis first on disk. Keep duplicates, even for repeated points.
-    for point in itertools.product(*reversed(values)):
-        yield dict(zip(names, reversed(point)))
+    return (dict(zip(names, reversed(point))) for point in itertools.product(*reversed(values)))
 
 
 def reading(name, result):
@@ -118,6 +117,16 @@ def print_case(row, point, json_lines):
         print(f"{row['case']} {error['code']} {error['message']}", file=sys.stderr)
 
 
+def reject_plan(args, plan):
+    # A rejected plan has no coordinates. Preserve its stream identity
+    # so a script can distinguish it from a failed first combination.
+    if args.json or args.record:
+        print(json.dumps(plan, separators=(",", ":"), allow_nan=False))
+    error = plan["error"]
+    print(error["code"], error["message"], file=sys.stderr)
+    return 1
+
+
 def run(args):
     options = [args.binary, "--stream", "--reuse"]
     for flag in ("legacy", "generic", "record"):
@@ -141,14 +150,17 @@ def run(args):
             command = case + " " + arguments(path, fields) + "\n"
             return worker.batch([command], math.inf)[0]
 
-        plan = decode(ask("plan", args.deck, ["--step-plan"]))
-        if plan["status"] != "ok":
-            error = plan["error"]
-            print(error["code"], error["message"], file=sys.stderr)
-            return 1
-        if plan["case"] != "plan" or plan["solve"] != "not_run":
-            raise WorkerError("inconsistent .step plan reply")
-        for i, point in enumerate(coordinates(plan["axes"], args.edits), 1):
+        try:
+            plan = decode(ask("plan", args.deck, ["--step-plan"]))
+            if plan["case"] != "plan" or plan["solve"] != "not_run":
+                raise WorkerError("inconsistent .step plan reply")
+            if plan["status"] != "ok":
+                return reject_plan(args, plan)
+            points = coordinates(plan["axes"], args.edits)
+        except ValueError as exc:
+            return reject_plan(args, {"case": "plan", "solve": "not_run", "status": "invalid",
+                                      "error": {"code": "E_STEP_PLAN", "message": str(exc)}})
+        for i, point in enumerate(points, 1):
             case = str(i)
             fields = [*fixed, *(f"{name}={value}" for name, value in point.items())]
             row = reply(ask(case, "-", fields), case, "-", fields, "", args.record)

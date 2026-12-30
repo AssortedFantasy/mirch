@@ -139,6 +139,9 @@ int outline_cli(int argc, char** argv) {
         describe(mi::read_outline(path), path, machine);
     } catch (const Error& e) {
         std::cerr << e.code << ' ' << e.what() << '\n';
+        if (machine)
+            std::cout << "{\"path\":" << json(path) << R"(,"solve":"not_run","status":"invalid","error":)"
+                      << json_error(e) << "}\n";
         return 2;
     }
     return std::cout.flush() ? 0 : 1;

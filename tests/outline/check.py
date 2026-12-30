@@ -13,7 +13,14 @@ def outline(*args, stdin="", error=None):
     p = subprocess.run([mirch, "outline", *args], input=stdin, text=True,
                        timeout=5, capture_output=True)
     if error:
-        assert p.returncode == 2 and p.stderr.startswith(error) and not p.stdout, p
+        assert p.returncode == 2 and p.stderr.startswith(error), p
+        if "--json" in args and error != "E_OPTION":
+            row = json.loads(p.stdout)
+            assert row["status"] == "invalid" and row["solve"] == "not_run", row
+            assert row["error"]["code"] == error and row["error"]["message"] in p.stderr, row
+            assert "experiments" not in row, row
+            return row
+        assert not p.stdout, p
     else:
         assert not p.returncode and not p.stderr, p
         return json.loads(p.stdout) if "--json" in args else p.stdout
@@ -57,12 +64,15 @@ with tempfile.TemporaryDirectory() as directory:
     assert top["name"] is None and top["observations"] == ["bias"]
     assert top["parameters"] == [] and row["parameters"] == ["supply"]
     assert outline(root / "missing.mi", error="E_IO") is None
+    failure = outline("--json", root / 'no "kit".mi', error="E_IO")
+    assert failure["path"] == str(root / 'no "kit".mi')
 
 library = outline("-", "--json", stdin="component Pad(p) { net x }\n")
 assert library["components"][0]["name"] == "Pad" and not library["experiments"]
 outline("-", stdin="experiment test {}\nexperiment test {}\n", error="E_DUPLICATE")
 outline("-", stdin="a = op()\nexperiment test {}\n", error="E_EXPERIMENT")
 outline("-", "--json", stdin="experiment test {}\ncomponent Cell(p) {", error="E_SYNTAX")
+assert "'é'" in outline("-", "--json", stdin="net café", error="E_SYNTAX")["error"]["message"]
 outline(design, "--experiment", "charge", error="E_OPTION")
 outline("--json", error="E_OPTION")
 outline(design, "--json", "--json", error="E_OPTION")
