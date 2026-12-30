@@ -16,6 +16,7 @@ sys.path[:0] = [str(ROOT / "python"), str(ROOT / "examples/python"), str(ROOT)]
 from mirch.channel import fit_touchstone, rlgc
 from mirch.line_fit import fit_uniform_line
 import channel as example
+import physical
 from bench.line.check import Measure, execute
 from bench.refpaths import reference_bins
 
@@ -1233,6 +1234,7 @@ Rl n2 0 50
 
 with TemporaryDirectory() as folder:
     path = Path(folder) / "wire.s2p"
+    physical.check(path, EXE, write, ports, refuse)
     step = delayed(path)
     vna(path)
     ringing = resonance(path)

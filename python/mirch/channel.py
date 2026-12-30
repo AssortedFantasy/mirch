@@ -12,6 +12,7 @@ from typing import Iterable
 
 from ._channel_ladder import RepeatedLadder, identify as _identify_ladder
 from ._channel_loewner import Realization, identify as _realization
+from ._channel_physical import Resonator, SteppedLine, identify as _physical
 from ._channel_states import ReflectionMode, emit_chain, states as _states, two_port as _two_port
 
 
@@ -411,11 +412,15 @@ class Channel:
     repeated_ladder: RepeatedLadder | None = None
     reflection_modes: tuple[ReflectionMode, ReflectionMode] | None = None
     state_space: Realization | None = None
+    physical: Resonator | SteppedLine | None = None
 
     @property
     def dc_s(self) -> tuple[tuple[float, ...], ...]:
         """Real power-wave S at zero frequency, indexed by receiver then drive."""
         n = len(self.ohms)
+        if self.physical:
+            flat = tuple(x.real for x in self.physical.response(0., self.ohms[0]))
+            return tuple(flat[i:i+n] for i in range(0, len(flat), n))
         if self.state_space:
             flat = tuple(x.real for x in self.state_space.response(0.))
             return tuple(flat[i:i+n] for i in range(0, len(flat), n))
@@ -437,7 +442,7 @@ class Channel:
         pins = " ".join(f"p{i} n{i}" for i in range(1, n + 1))
         lines = [f".subckt {_name(name)} {pins}",
                  f"* Measured band {self.min_hz} to {self.max_hz} Hz, DC {self.dc_source}",
-                 "* Rational extension unverified outside measured band",
+                 "* Extension unverified outside measured band",
                  f"* Fit error {self.fit_error}, withheld {self.validation_error}, gain bound {self.gain_bound}"]
         if self.endpoint_constraints:
             low, high = self.endpoint_constraints
@@ -457,8 +462,9 @@ class Channel:
                 lines.append(f"T{i} {pair} v{i} 0 z0={z} td={delay}")
                 pair = f"v{i} 0"
             pairs.append(pair)
-        if self.repeated_ladder:
-            return "\n".join([*lines, *self.repeated_ladder.cards(pairs), ".ends", ""])
+        physical = self.physical or self.repeated_ladder
+        if physical:
+            return "\n".join([*lines, *physical.cards(pairs), ".ends", ""])
 
         for i, (z, pair) in enumerate(zip(self.ohms, pairs), 1):
             lines.extend([f"Gp{i} {pair} u{i} 0 {1/z}",
@@ -790,8 +796,10 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
                    resonance: str | tuple[float, float] | None = None,
                    order: int | None = None,
                    passivity_tol: float = 1e-12) -> Channel:
-    """Fit a passive rational extension using known port delays.
+    """Fit a passive extension using known port delays.
 
+    With measured DC, automatic fits can recover two motional arms
+    in a one-port or a cascade of up to three lossless lines.
     By default search for a passive fit from a common real pole through
     order 16 using training data. With extrapolated DC, equal-reference
     two-, four-, six- and eight-ports can also use a passive ladder. Supply
@@ -836,6 +844,13 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
         times, residues = (), ()
         direct, pole = _fit_resonance(training, anchor, resonance)
     elif time_constants_s is None:
+        if not start and (result := _physical(training, z, limit)) is not None:
+            physical, error = result
+            validation = _response_error(samples[1::2], lambda f: physical.response(f, z[0]),
+                                         limit, "withheld")
+            return Channel(z, delays, (), physical.direct(z[0]), (), samples[-1][0], error,
+                           validation, 1., samples[0][0], source, passivity_tol=tolerance,
+                           samples_over_default=excess, physical=physical)
         upper_gap = (len(samples) - start) % 2 == 0
         # On a narrow two-port sweep, nearly dependent powers of frequency
         # can hide the rank. Use symmetry if present, divided differences

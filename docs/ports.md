@@ -218,7 +218,9 @@ include file only after all checks pass. Keep the original S file.
 Use `--name` to choose the subcircuit name. Use ASCII letters, digits
 and underscores, starting with a letter or digit. A dot denotes hierarchy.
 
-The automatic search can fit a common real pole, shared denominators
+With measured DC the automatic search first checks for a
+[physical circuit](#measured-dc-and-physical-circuits).
+The automatic search can also fit a common real pole, shared denominators
 through order 16 and [shared states](#one-set-of-states-for-all-ports).
 For four or more ports and for asymmetric two-ports measured within
 one octave, it tries a repeated ladder and then shared states before
@@ -457,6 +459,30 @@ connections give a unit gain bound. The result is a possible circuit
 consistent with the samples. It cannot establish physical topology,
 propagation delay or out-of-band response. See the
 [recovery and reversal checks](../tests/channel_fit/README.md#recovering-a-repeated-section).
+
+### Measured DC and physical circuits
+
+With at least eleven training points including DC, automatic fitting
+can recover the following circuits. They use the usual two terminals
+per file port. Look for `physical` in the JSON. Positive passive
+components give a gain bound of one. Explicit `--order`, `--static`
+or pole choices skip this search.
+
+* For a one-port open at DC with positive frequencies spanning at most
+  one octave, try two series RLC arms in parallel with a shunt capacitor.
+  The fit factors the admittance near the measurement band so small
+  differences between the two resonant frequencies survive rounding.
+* For a reciprocal lossless two-port with equal references and a direct
+  connection at DC, try one to three cascaded lossless T lines.
+  Unwrapped transmission estimates the total delay. First reflections
+  from both ends seed a fit of impedances and delays using all reflections.
+
+Both require absolute complex S error at most 10⁻⁸ on training data
+as well as the requested tolerance. Every withheld entry still has to
+meet `--max-error`. Closely spaced resonances, unresolved reflections
+and delay aliases can mislead this search. Different delay choices may
+be indistinguishable on a uniform grid. Check the fitted parameters
+against independently known device values, line lengths and flight times.
 
 ### A long uniform line measured as a two-port
 

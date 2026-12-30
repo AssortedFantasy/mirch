@@ -9,6 +9,22 @@ python3 tests/channel_fit/check.py out/mirch --report
 PYTHONPATH=python python3 examples/python/channel.py out/mirch
 ```
 
+## Recovering two resonances and a stepped line
+
+On base `9b484b9`, the Yocto 32 and 33 sweeps passed sampled passivity
+but the automatic rational approximations failed gain certification.
+With the physical search the original one-port yielded a 5 pF shunt and
+20 Ω and 100 Ω motional arms. The original two-port yielded 50, 25 and
+75 Ω lines with delays of 200, 300 and 250 ps. Worst withheld absolute
+S errors were 5.84 × 10⁻¹³ and 7.08 × 10⁻¹⁴, respectively.
+
+The [regression](physical.py) changes both networks and uses a 60 Ω
+reference. It compares the emitted circuit at 200 other frequencies
+against the parallel admittance and an independent reflection series,
+respectively. Changing one withheld measurement to another passive
+value must stop synthesis. These tests cannot disambiguate propagation
+times separated by one full turn at every sample.
+
 ## Can the receiver switch before flight?
 
 Use a uniform 10 cm line with R = 50 Ω/m, L = 250 nH/m, G = 1 mS/m
