@@ -28,8 +28,27 @@ def gate_current(test):
         deck.write_text(measured.replace(*change))
         near(change[1], test.measure(deck)["v"], target, 2e-7)
     clamped = "Vd1 d1 0 .7\nVd2 d2 0 .7\nVtail tail 0 .075\n"
-    deck.write_text(measured.replace(".hb", clamped+".hb"))
-    near("fixed drain", test.measure(deck)["v"], 0, 1e-12)
+    # The voltage is prescribed even when the gate current pulses.
+    # Opposite phases on identical clamped devices cancel odd harmonics.
+    meters = "".join(f".measure {pin}{part} i(Vin{pin}) {part} k=1\n"
+                     for pin in ("p", "n") for part in ("real", "imag"))
+    fixed = measured.replace(".hb", clamped+".hb").replace(".end", meters+".end")
+    samples, currents = [], []
+    for analysis in (".hb", ".hb samples=64"):
+        deck.write_text(fixed.replace(".hb", analysis))
+        row = test.invoke("run", deck)
+        require(row["status"] == "ok", row)
+        samples.append(row["stats"]["hb_samples"])
+        y = {key: item["value"] for key, item in row["results"].items()}
+        near("fixed drain", y["v"], 0, 1e-12)
+        for part in ("real", "imag"):
+            near("common gate current", y["p"+part]+y["n"+part], 0, 1e-12)
+        currents.append(complex(y["preal"], y["pimag"]))
+    # Independent adaptive Simpson integration in tests/rf/gate_clamp.c.
+    target = complex(-95.302087114267, -107.324345075009)*1e-6
+    near("fundamental error (A)", abs(currents[0]-target), 0, 1e-12)
+    near("change on full quadrature (A)", abs(currents[0]-currents[1]), 0, 1e-12)
+    require(samples[0] < samples[1], samples)
 
     # TONE uses cosine phase. Use the unmodified gate partition for
     # both a transient Fourier integral and a closed periodic orbit.

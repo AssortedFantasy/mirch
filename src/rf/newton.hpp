@@ -96,7 +96,7 @@ struct Balance {
     // tunnel path. Sum external and private gate rows to cancel it.
     // Only a terminal shared exclusively by gates permits this sum.
     vector<vector<int>> gate_contacts;
-    bool gate_current = false;
+    bool gate_current = false, prescribed_gates = false;
     const vector<Surface> surfaces;
 
     Balance(const Circuit& active, const Basis& basis, const Vec& rhs, Stats& counters,
@@ -129,6 +129,7 @@ struct Balance {
                 if (fixed.find(gate+1) != 0) path = Gate::Loaded;
                 gates[row] = std::max(gates[row],path);
             }
+            prescribed_gates = std::find(gates.begin(),gates.end(),Gate::Loaded) == gates.end();
             if (active.opt.harmonics2) {
                 vector<bool> shared(b.n);
                 vector<std::pair<int,int>> contacts;
@@ -281,7 +282,7 @@ struct Balance {
         System s;
         // With a loaded gate the gate waveform itself changes with
         // the omitted current. Keep its conservative value-only mesh.
-        const bool prescribed = std::find(gates.begin(),gates.end(),Gate::Loaded) == gates.end();
+        const bool prescribed = prescribed_gates;
         Vec state(b.n), rate(b.n);
         auto sample = [&](double phase) {
             Complex z = std::polar(1.,phase);
@@ -342,7 +343,7 @@ struct Balance {
     void evaluate(const Grid& g, const Vec& x, const Vec& low, Residual& out,
                     Entries* jac = nullptr,
                     HalfGrids* half = nullptr, GatePower* stalled = nullptr) const {
-        const Panels panels(nonlinear.opt,b,g,x,surfaces,current_cuts(g,x));
+        const Panels panels(nonlinear.opt,b,g,x,surfaces,current_cuts(g,x),prescribed_gates);
         const int n = panels.rule.empty() ? g.size() : int(panels.rule.size());
         const int p = int(pins.size());
         const Strips strips(g,n,nonlinear.opt.harmonics,jac,half);

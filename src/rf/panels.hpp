@@ -127,7 +127,8 @@ struct Panels {
     int order, bins;
 
     Panels(const Options& opt, const Basis& b, const Grid& g, const Vec& x,
-           const vector<Surface>& surfaces, const Vec& extra = {}) : order(opt.harmonics), bins(g.a.n) {
+           const vector<Surface>& surfaces, const Vec& extra, bool prescribed)
+           : order(opt.harmonics), bins(g.a.n) {
         if (g.b.n != 1) return;
         Boundaries boundaries;
         for (auto [p,n,threshold] : surfaces) boundaries.add(b,x,p,n,threshold);
@@ -144,6 +145,16 @@ struct Panels {
         // the ratio between the base grid and each doubled-grid test.
         int initial = round_grid(std::max({16,4*order+1,opt.samples}));
         int count = std::max(4*order+1,(initial+11)/12);
+        // Slope cuts on a prescribed gate already locate narrow knees.
+        // Try a six-point rule only on that first adaptive mesh. Keep
+        // the full twelve points on each half-panel of the independent
+        // refinement, on loaded gates and for explicit sample counts.
+        constexpr double short_roots[] = {.23861918608319691,.6612093864662645,.932469514203152};
+        constexpr double short_weights[] = {.46791393457269104,.3607615730481386,.17132449237917036};
+        bool brief = prescribed && !extra.empty() && !opt.samples && bins == initial;
+        int pairs = brief ? 3 : 6;
+        const double* points = brief ? short_roots : roots;
+        const double* scale = brief ? short_weights : weights;
         for (size_t i = 1; i < cuts.size(); ++i) {
             double width = cuts[i] - cuts[i-1];
             // Refine even the narrowest adaptive panel. Increasing
@@ -151,14 +162,14 @@ struct Panels {
             int panels = extra.empty() ? int(std::ceil(count*(bins/initial)*(width/turn)))
                                        : int(std::ceil(count*(width/turn)))*(bins/initial);
             if (panels == 0) continue;
-            if (rule.size() + 12LL*panels > 1<<20)
+            if (rule.size() + 2LL*pairs*panels > 1<<20)
                 throw Error("E_HB_SIZE", "Too many HB quadrature panels.");
             double r = width/(2*panels);
             for (int k = 0; k < panels; ++k) {
                 double center = cuts[i-1]+(2*k+1)*r;
-                for (int j = 0; j < 6; ++j)
+                for (int j = 0; j < pairs; ++j)
                     for (int side : {-1,1})
-                        rule.push_back({std::polar(1.,center+side*r*roots[j]), r/turn*weights[j]});
+                        rule.push_back({std::polar(1.,center+side*r*points[j]), r/turn*scale[j]});
             }
         }
     }

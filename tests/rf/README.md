@@ -266,8 +266,11 @@ slope with respect to phase. It obtains this from the device Jacobian
 and the harmonic derivative of the terminal voltages. A 12.5% current
 bend or a 20% slope bend triggers a split. A sharp slope change can
 otherwise force repeated doubling of the whole grid. The Gauss rule
-integrates each interval and the independent refinement bisects even
-the narrowest panel. A pulse between all probes can still escape.
+uses six points per panel on the initial mesh when there are current
+cuts, the gates are prescribed and no sample count was requested.
+Loaded gates keep twelve points. The independent refinement bisects
+even the narrowest adaptive panel and always uses twelve points per
+half. A pulse between all probes can still escape.
 
 On both Gauss panels and one- or two-axis FFT grids, Mirch compares
 mean-square nonlinear conduction current at a gate node against its
@@ -289,6 +292,26 @@ gate current survives. The drain fundamental of the truncated solution
 was 0.500 V versus 1.594 V on a settled transient. Raising the order to
 63 captured just 8.25%. A 10 mV drive on the same devices passes the
 order check and agrees with the transient within 1 nV.
+
+The [clamped pair control](../quecto/replay.py) measures a nonzero
+gate current even with all four terminal voltages prescribed.
+Its fundamental should be the negative of the Fourier integral of
+gate conduction plus jω times the gate-charge coefficient. Reproduce
+the [adaptive Simpson integral](gate_clamp.c) directly from BSIM4.
+
+```sh
+cc tests/rf/gate_clamp.c out/bsim4.a -lm -o out/clamp
+out/clamp
+python3 tests/quecto/replay.py out/mirch-models --case 8
+```
+
+At order 15 the 20,965-sample result agrees with the direct integral
+(−95.302087 − j107.324345 µA peak) to 11 fA. Setting `samples=64`
+keeps the same starting grid density but uses the full rule throughout
+and takes 28,453 samples. The original unclamped deck still refuses
+the truncated result. A local CLI replay took 104 ms versus 171 ms
+at `e0ede08`. Applying the short rule to loaded gates caused Quetta
+10 to stall before its order check, so those retain the full rule.
 
 Two amplifier examples from the Exa gauntlet at base `fb42859` illustrate
 the difference. With a 1.109 V peak drive into the BJT amplifier (16),
