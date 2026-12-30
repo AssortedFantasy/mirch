@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 
 namespace mirch {
 namespace {
@@ -313,6 +314,84 @@ bool tie_islands(const Circuit& c, const Entries& matrix, const Vec& drive,
     return changed;
 }
 
+// Under a common drive, two *active* arms can have exactly the same
+// response. Propose equalities from matching rounded phasors, but prove
+// them from the raw equations before changing even a low word. If T
+// expands m distinct unknowns, nonsingularity of A implies rank(AT)=m.
+// If [AT,b] has just m distinct nonzero rows, b lies in the range of
+// AT. The unique solution therefore satisfies every proposed equality.
+template<int parts>
+bool tie_responses(const Entries& matrix, const Vec& drive, Vec& x, Vec& low,
+                   const vector<bool>& separate = {}) {
+    const int n = int(x.size());
+    vector<int> ref(n);
+    std::map<std::pair<double,double>,int> groups;
+    size_t columns = 0;
+    for (int i=0; i<n; i+=parts) {
+        auto key = std::pair{x[i],parts == 1 ? 0. : x[i+1]};
+        bool zero = true;
+        for (int k=0; k<parts; ++k) {
+            if (!std::isfinite(x[i+k]) || !std::isfinite(low[i+k]) || !std::isfinite(drive[i+k])) return false;
+            zero &= !x[i+k] && !low[i+k];
+        }
+        int j = i;
+        if (!zero && (separate.empty() || !separate[i/parts]))
+            j = groups.try_emplace(key,i).first->second;
+        if (!zero && j == i) columns += parts;
+        for (int k=0; k<parts; ++k) ref[i+k] = zero ? -1 : j+k;
+    }
+    // Count equal raw stamps and cancel exact opposites. Comparing a
+    // rounded coefficient sum could silently discard an asymmetric load.
+    using Row = std::map<std::pair<int,double>,int>;
+    vector<Row> rows(n);
+    for (auto [r,j,g] : matrix) if (g) {
+        if (!std::isfinite(g)) return false;
+        if (ref[j] < 0) continue;
+        auto key = std::pair{ref[j],std::abs(g)};
+        auto& count = rows[r][key];
+        count += g > 0 ? 1 : -1;
+        if (!count) rows[r].erase(key);
+    }
+    // A loaded divider can have a real drop below one ulp. If a
+    // proposed tie leaves only a shunt on a nonzero node, keep both
+    // ends independent to preserve their refined voltage difference.
+    if (separate.empty()) {
+        vector<bool> loaded(n), skip(n/parts);
+        for (int i=0; i<n; ++i) if (x[i] && !drive[i] && !rows[i].empty())
+            loaded[i] = std::all_of(rows[i].begin(),rows[i].end(),
+                                    [&](const auto& t) { return t.first.first == ref[i]; });
+        bool split = false;
+        for (auto [r,j,g] : matrix) if (g && loaded[r] && j != r && ref[r] == ref[j]) {
+            skip[j/parts] = skip[r/parts] = true;
+            split = true;
+        }
+        if (split) {
+            rows.clear();
+            return tie_responses<parts>(matrix,drive,x,low,skip);
+        }
+    }
+    std::set<Row> distinct;
+    for (int i=0; i<n; ++i) {
+        if (drive[i]) {
+            if (rows[i].empty()) return false;
+            rows[i][{-1,drive[i]}] = 1;
+        }
+        if (!rows[i].empty()) distinct.insert(std::move(rows[i]));
+    }
+    if (distinct.size() != columns) return false;
+    // A row with only one term also proves a zero current, e.g. a
+    // follower driving an unloaded RC section at zero frequency.
+    for (const auto& row : distinct) if (row.size() == 1) {
+        int j = row.begin()->first.first;
+        x[j] = low[j] = 0;
+    }
+    for (int i=0; i<n; ++i) if (ref[i] >= 0) {
+        x[i] = x[ref[i]];
+        low[i] = low[ref[i]];
+    }
+    return true;
+}
+
 // Verify the original, unassembled device equations including nonlinear and
 // private terminal rows. For terms at nearly the same voltage, subtract
 // voltages before multiplying. Summing the coefficient of the common
@@ -479,6 +558,10 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
         // unmodified branch residual test on every equation.
         if (pass == 4 &&
             tie_islands<parts>(c,matrix,drive,x,tail,16*std::numeric_limits<double>::epsilon())) {
+            bad = defect<parts>(c,matrix,x,tail,drive,rhs,false);
+            if (bad < 0) return tail;
+        }
+        if (pass == 4 && tie_responses<parts>(matrix,drive,x,tail)) {
             bad = defect<parts>(c,matrix,x,tail,drive,rhs,false);
             if (bad < 0) return tail;
         }

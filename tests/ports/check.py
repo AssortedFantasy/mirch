@@ -58,6 +58,27 @@ for sign in (1, -1):
         check(point["s"], [[0, delay], [delay, 0]])
         check(binary["s"], [[0,delay],[delay,0]])
 
+# u1 and u2 are Z0 times port current. With unit forward gain, u2
+# follows v2 exactly for a reverse drive and zero reverse transmission.
+# Even a sub-ulp reverse path must still reach the other end of the line.
+isolator = """T2 rx 0 v2 0 z0=50 td=.5n
+Gp1 tx 0 u1 0 .02
+Ru1 u1 0 1
+Gu1 0 u1 tx 0 1
+Gp2 v2 0 u2 0 .02
+Ru2 u2 0 1
+Gu2 0 u2 v2 0 1
+Gv u2 0 tx 0 1
+Gi u2 0 u1 0 1
+.ac freq=10Meg
+"""
+for reverse in (0, 1e-19, 1):
+    extra = f"Gvr u1 0 v2 0 {reverse}\nGir u1 0 u2 0 {reverse}\n" if reverse else ""
+    s = run(isolator + extra, *pair)["points"][0]["s"]
+    delay = cmath.exp(-1j*math.tau*10e6*.5e-9)
+    check(s, [[0, reverse*delay], [delay, 0]])
+    assert abs(complex(*s[0][1]) - reverse*delay) <= 1e-13*reverse, s
+
 # Different references meet through a series impedance. Check normalization
 # on both sides and on an out-of-order repeated frequency request.
 series = "Rlink tx rx 25\n.ac freq=1Meg\n"

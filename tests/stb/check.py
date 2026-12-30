@@ -164,6 +164,67 @@ Gn no 0 nf pf 1m
     assert failed["error"]["code"] == "E_SINGULAR", failed
 
 
+def equal_responses():
+    # The sense resistors have zero drop under common drive. The feedback
+    # inputs each have a 10k load. Add a transconductance across the
+    # probes to turn a zero return ratio into a twofold DC gain.
+    arms = """Rp po 0 10k
+Rn no 0 10k
+Cp po 0 1p
+Cn no 0 1p
+Rcp po cm 10k
+Rcn no cm 10k
+Gcp po 0 cm 0 1m
+Gcn no 0 cm 0 1m
+Vp po pf 0
+Vn no nf 0
+Rfp pf 0 10k
+Rfn nf 0 10k
+.ac freq=10
+"""
+    for gm in (0, .0024):
+        extra = f"Gp po 0 pf 0 {gm}\nGn no 0 nf 0 {gm}\n" if gm else ""
+        report = run(extra + arms, "--diff-probe", "Vp,Vn", "--common-mode")
+        assert report["dc_status"] == "ok"
+        assert report["polarity"] == ("negative" if gm else "indeterminate")
+        for point in report["points"]:
+            expected = gm / (.0012 + 2j*math.pi*point["hz"]*1e-12)
+            assert abs(complex(point["real"], point["imag"]) - expected) < 1e-13, point
+            if not gm:
+                assert point["phase_deg"] is None, point
+
+    # A buffered monitor has no effect on the loop. At this load its
+    # nonzero drop rounds away in the high words of the solution.
+    monitor = "Ebuf a 0 cm 0 1\nRtop a b 1\nRbottom b 0 1e19\n"
+    observed = run(arms + monitor, "--diff-probe", "Vp,Vn", "--common-mode")
+    assert all(p["mag"] < 1e-13 and p["phase_deg"] is None for p in observed["points"])
+
+    # Unloaded followers drive no current at DC. A load on the middle
+    # section halves the gain and changes its pole.
+    loop = """Vin in 0 ac 1
+G1 n1 0 fb in 1
+R1 n1 0 10
+C1 n1 0 15.9154943u
+E2 n2 0 n1 0 1
+R2 n2 y 1k
+C2 y 0 15.9154943n
+E3 n3 0 y 0 1
+R3 n3 out 1k
+C3 out 0 15.9154943n
+Vloop out fb 0
+.ac freq=1k
+"""
+    for load in (0, 1):
+        extra = "Rload y 0 1k\n" if load else ""
+        report = run(loop + extra, "--probe", "Vloop")
+        assert report["dc_status"] == "ok" and report["polarity"] == "negative", report
+        assert abs(report["dc_return_ratio"] - 10/(1+load)) < 1e-13, report
+        for point in report["points"]:
+            q = 2j*math.pi*point["hz"]*15.9154943e-6
+            expected = 10 / ((1+10*q)*(1+load+q)*(1+q))
+            assert abs(complex(point["real"], point["imag"]) - expected) < 1e-12, point
+
+
 def coupled_and_delayed():
     transformer = """V1 in 0 0
 E1 out 0 in fb 50
@@ -228,6 +289,7 @@ Rfb fb 0 50
 def test():
     coupled_and_delayed()
     recording()
+    equal_responses()
     cross_coupled()
     subprocess.run([sys.executable, ROOT / "bench/stb/check.py", "--mirch", MIRCH], check=True)
     probe = ("--probe", "Vloop")

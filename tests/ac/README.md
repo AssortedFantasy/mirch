@@ -184,6 +184,46 @@ of restored voltages for differential probes. A failed check gives
 `E_RESIDUAL`. This local test gives no global forward-error guarantee,
 especially near a pole or when the DC bias is itself inaccurate.
 
+### Equal responses under load
+
+At `9b484b9` the Yocto common-mode probe, three-pole loop and isolator
+(cases 16, 30 and 31) all exposed a relative residual of order one.
+Two active arms can have exactly equal outputs. A difference in their
+low words creates a spurious current into the common-mode sense node.
+An unloaded follower at DC can likewise have a spurious branch current
+of 10⁻⁴⁰ A. Adding a current floor would also hide a real weak response.
+
+After four failed corrections the solver can propose equalities between
+matching rounded phasors and omit exact zeros. Write the proposed solution
+as `x = Ty`, with one independent coordinate per group and component.
+For nonsingular `A` and `m` columns of `T`, `AT` has rank `m`. If
+`[AT,b]` has only `m` distinct nonzero rows, its rank is also `m`, so
+`ATy = b` is consistent. Mirch compares signed counts of identical raw
+stamps, keeping the drive in the comparison. An equation containing
+only one term then forces its unknown to zero. The solver rechecks
+every original equation at the unchanged tolerance.
+
+This sufficient test can miss equalities. A loaded divider can round
+both terminals to the same high word. When that would leave just a
+shunt on a nonzero node, the solver tries keeping those terminals
+separate. A buffered 1 Ω and 10¹⁹ Ω monitor works on the common-mode
+case. Raising the second resistance to 10²³ Ω still gave `E_RESIDUAL`
+in a 10 Hz to 1 GHz sweep with 80 points.
+
+Run `python3 tests/stb/check.py out/mirch` and
+`python3 tests/ports/check.py out/mirch` after `make`.
+The [loop tests](../stb/check.py) check zero common-mode return and a
+deliberate feedback path, then a DC return ratio of 10 that falls to
+5 under load. The [port tests](../ports/check.py) check a 0.5 ns line
+with unit forward gain at 10 MHz and reverse gains of 0, 10⁻¹⁹ and 1.
+The original isolator gave S21 = 0.9995065603657316 − j0.0314107590781283
+and S12 = 0, as expected from propagation in one direction. Across 301
+log-spaced points from 1 kHz to 2 GHz its largest absolute wave error
+was 7.34 × 10⁻¹⁶. The two original transconductance loops agreed with
+the three-pole transfer within 2 × 10⁻¹⁵ absolute across 201 points.
+The MOS common-mode probe found no resolved return through the probes.
+Its separate linear stability report still found two growing modes.
+
 ## Lossless lines
 
 Four-terminal `T1 a b c d z0=50 td=1n` devices propagate differential
