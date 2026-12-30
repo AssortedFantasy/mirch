@@ -38,6 +38,7 @@
 #include <cmath>
 #include <deque>
 #include <iomanip>
+#include <map>
 #include <numbers>
 #include <optional>
 #include <sstream>
@@ -46,11 +47,13 @@ namespace mirch {
 
 // Forced, dissipative converters with stored junction charge can ring
 // for hundreds of cycles between edges. Require an independent pulse
-// on every gate, excluding regenerative loops and free LC oscillators.
+// on every gate. A high-side driver can prescribe Vgs directly instead
+// of prescribing the gate potential relative to ground.
 bool pulsed_mos_rectifier(const Circuit& c) {
     if (c.prebias || c.opt.given || c.opt.rtol>1e-4) return false;
     bool coupled=false, storage=false, load=false, diode=false, channel=false;
     vector<bool> pulse(c.nodes);
+    std::map<std::pair<int,int>,bool> floating;
     for (const auto& d : c.devices) {
         if (junction_diode(d)) {
             diode |= junction_storage(d);
@@ -71,7 +74,11 @@ bool pulsed_mos_rectifier(const Circuit& c) {
             break;
         case Kind::V:
             if (d.source.wave==Wave::DC) continue;
-            if (d.source.wave!=Wave::Pulse || std::min(d.pin[0],d.pin[1])>=0) return false;
+            if (d.source.wave!=Wave::Pulse) return false;
+            if (std::min(d.pin[0],d.pin[1])>=0) {
+                floating[std::minmax(d.pin[0],d.pin[1])]=false;
+                continue;
+            }
             if (int gate=std::max(d.pin[0],d.pin[1]); gate>=0) pulse[gate]=true;
             continue;
         default: return false;
@@ -79,8 +86,16 @@ bool pulsed_mos_rectifier(const Circuit& c) {
         if (d.source.wave!=Wave::DC) return false;
     }
     if (!coupled || !storage || !load || !diode || !channel) return false;
-    for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS)
-        if (d.pin[1]<0 || !pulse[d.pin[1]]) return false;
+    for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {
+        const int gate=d.pin[1];
+        if (gate<0) return false;
+        auto drive=floating.find(std::minmax(gate,d.pin[2]));
+        if (drive!=floating.end()) drive->second=true;
+        else if (!pulse[gate]) return false;
+    }
+    // A pulse across another pair can be a winding excitation or part
+    // of a feedback loop. Check all floating drives in either orientation.
+    for (const auto& drive : floating) if (!drive.second) return false;
     return validate_couplings(c);
 }
 

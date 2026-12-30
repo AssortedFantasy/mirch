@@ -7,6 +7,7 @@ solver recovered -1.63398 fC. A small endpoint residual alone cannot
 bound error between samples. The DC gate oracle shares the device model.
 """
 import argparse
+import cmath
 import json
 import math
 from pathlib import Path
@@ -245,6 +246,54 @@ C1 cap 0 1n
         check(row, "vc", v, 50e-6, "V")
         check(row, "primary", i, 12e-6, "A")
         check(row, "secondary", -i, 12e-6, "A")
+
+
+def floating_drive(binary):
+    # Opposite windings and symmetric drive excite L*(1-k). Both MOS
+    # channels stay saturated when on, supplying I*(t/tr)^2 on the ramp
+    # and I thereafter. Convolve its derivative with the parallel RLC
+    # step response exp(-a*t)*sin(w*t)/(C*w). Recover i(L1) by KCL.
+    r, c, k, current = 2e4, 1e-9, .98, .1
+    a = 1/(2*r*c)
+    w = math.sqrt(1/(1e-6*(1-k)*c)-a*a)
+    p = complex(-a, w)
+    tr, end = 1/w, math.tau*200.125/w
+    z = 2*(cmath.exp(p*end)-(1+p*tr)*cmath.exp(p*(end-tr)))/(p*tr)**2
+    v = current*z.imag/(c*w)
+    i = current*(1-((p+2*a)*z).imag/w)
+    deck = f"""Vbus d 0 5
+V1 g1 s1 pulse(1 2 0 {tr} 1n 10u 20u)
+V2 s2 g2 pulse(-1 -2 0 {tr} 1n 10u 20u)
+.model n nmos level=1 vto=1 kp=.2
+M1 d g1 s1 s1 n w=1 l=1
+M2 d g2 s2 s2 n w=1 l=1
+L1 s1 0 1u
+L2 0 s2 1u
+K1 L1 L2 {k}
+C1 s1 0 {c}
+C2 s2 0 {c}
+R1 s1 0 {r}
+R2 s2 0 {r}
+D1 0 d dm
+.model dm d is=1p rs=.1 cjo=20p
+.tran to={end}
+.measure v v(s1) at={end}
+.measure i i(L1) at={end}
+.measure j i(L2) at={end}
+"""
+    row = execute(binary, deck)
+    if row["stats"]["method"] != "bdf":
+        raise AssertionError(row["stats"])
+    check(row, "v", v, 100e-6, "V")
+    check(row, "i", i, 12e-6, "A")
+    check(row, "j", -i, 12e-6, "A")
+
+    # A pulse referenced to the opposite winding no longer prescribes
+    # Vgs. Exercise this guard before the channels start to conduct.
+    cross = deck.replace("V1 g1 s1", "V1 g1 s2").replace(str(end), "1p")
+    row = execute(binary, cross)
+    if row["stats"]["method"] != "sdirk2":
+        raise AssertionError(row["stats"])
 
 
 def split_secondary(binary):
@@ -735,6 +784,7 @@ if __name__ == "__main__":
     winding(args.binary)
     coupled(args.binary)
     switched_windings(args.binary)
+    floating_drive(args.binary)
     split_secondary(args.binary)
     transformer(args.binary)
     quadrature(args.binary)
