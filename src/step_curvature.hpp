@@ -1,6 +1,7 @@
 #pragma once
 
 #include "junction_diode.hpp"
+#include "rectifier.hpp"
 #include "switches.hpp"
 #include "transient_feedback.hpp"
 
@@ -15,7 +16,7 @@ namespace mirch::sdirk {
 // Keep the original tests for controls and measurements.
 class EndpointError {
     vector<bool> interpolate;
-    Vec previous;
+    Vec previous, previous_q;
     double last_h = 0, guard = 0;
 public:
     bool active() const { return last_h > 0; }
@@ -38,7 +39,7 @@ public:
             }
         }
         if (!winding || !storage) return;
-        if (!switches) return;
+        if (!switches && !sine_rectifier(c)) return;
         // Derived measurements can depend on internal device variables.
         for (const auto& q : c.queries) if (q.device_current >= 0 || q.power) return;
         interpolate = switches ? switches->controls() : vector<bool>(c.size());
@@ -50,20 +51,21 @@ public:
             protect(q.negative);
         }
         previous.resize(c.size());
+        if (!switches) previous_q.resize(c.nodes);
         guard = std::cbrt(c.opt.rtol);
     }
 
+private:
     // For y'=Ay the signed SDIRK stage defect D = first - gamma*last
     // satisfies D/h² = (gamma² - gamma/2) y''(t+2 gamma h) + O(h²).
     // The endpoint error is (gamma²(3-2 gamma)-1/6) h³ y''' + O(h⁴).
     // Their coefficient ratio is -2/3. Difference consecutive curvature
     // estimates at their actual separation, in the same units as D.
-    double defect(double h, double delta, int i, int j = -1) const {
+    double estimate(double h, double delta, double prior) const {
         double full = std::abs(delta);
-        if (!active() || interpolate[i] || (j >= 0 && interpolate[j])) return full;
         double r = h/last_h;
         if (r > 2 || r < .5) return full;
-        double change = std::abs(delta-r*r*(previous[i]-get(previous,j)));
+        double change = std::abs(delta-r*r*prior);
         double endpoint = factor*(2./3)*change*r/(1+2*gamma*(r-1));
         // Curvature differences can cancel, particularly on a nonlinear
         // trajectory. Independently bound D at the h² scale of a cubic
@@ -72,9 +74,25 @@ public:
         return std::min(full,std::max(endpoint,guard*full));
     }
 
-    void commit(double h, const Vec& first, const Vec& last) {
+public:
+    double defect(double h, double delta, int i, int j = -1) const {
+        if (!active() || interpolate[i] || (j >= 0 && interpolate[j])) return std::abs(delta);
+        return estimate(h,delta,previous[i]-get(previous,j));
+    }
+
+    // Across a contact the branch current times Rs gives the drop.
+    // Estimate curvature in stored charge independently of the voltage
+    // coordinates. Keep the full tests outside the smooth rectifier path.
+    double contact(double h, int i, int j, double di, double dq, double amp, double charge) const {
+        if (!active() || previous_q.empty() || interpolate[i] || interpolate[j])
+            return std::max(std::abs(di)/amp,std::abs(dq)/charge);
+        return std::max(estimate(h,di,previous[i])/amp,estimate(h,dq,previous_q[j])/charge);
+    }
+
+    void commit(double h, const Vec& first, const Vec& last, const Vec& first_q, const Vec& last_q) {
         if (previous.empty()) return;
         last_h = h;
+        for (size_t i=0; i<previous_q.size(); ++i) previous_q[i] = first_q[i]-gamma*last_q[i];
         for (size_t i=0; i<first.size(); ++i) previous[i] = first[i]-gamma*last[i];
     }
 };

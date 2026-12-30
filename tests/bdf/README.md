@@ -116,13 +116,22 @@ for unmeasured states in the same sinusoidal filters. Keep the state
 predictor and the full projection for queried nodes. Power and derived
 current probes disable this estimate.
 
+For SDIRK2 the same filters can use the [curvature estimate](../switch/README.md#ringing-after-the-inductor-current-reaches-zero)
+between accepted endpoints. An unsampled contact also needs the change
+in curvature of its stored junction charge. Estimate this independently
+of its current and retain the conduction charge test. Controls and
+measured states still use the full interpolation test. The 5 µs bridge
+takes 12,166 steps with SDIRK2 and 8,731 with trap. Both match the
+BDF output within 2 nV.
+
 The [8 MHz check](check.py) reverse biases the diode to isolate a
 nearly lossless winding mode. Neglecting the 1 mΩ lead, 1 TΩ shunt
 and reverse diode, a forced LC predicts 0.505490 V and 22.725 µA at
 400 ns. The switched PI proposal below missed the voltage by 308 µV
 in trap. Keeping the original PI proposal reduced this to 170 µV,
 and `tran.rtol=1e-6 tran.atol=1e-9` reduced it to 37 µV. The default
-BDF voltage differed by 9.5 µV. Changing the lead to 1 µΩ still
+BDF and SDIRK2 voltages differed from the prediction by 9.5 µV and
+31 µV respectively. Changing the lead to 1 µΩ still
 causes `E_NEWTON` on all three integrators, also on `e749ae1`.
 
 ### Step proposals during rectifier ringing

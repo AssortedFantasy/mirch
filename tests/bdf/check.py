@@ -126,7 +126,7 @@ Rl out 0 10
 .measure load v(out) integral
 .measure vo v(out) at=5u
 """
-for method, steps in (("bdf", 6000), ("trap", 10000)):
+for method, steps in (("bdf", 6000), ("trap", 10000), ("sdirk2", 14000)):
     edits = [] if method == "bdf" else [f"tran.method={method}"]
     row = run(delta, f"tran.maxsteps={steps}", *edits, method=method)
     r = {key: result["value"] for key, result in row["results"].items()}
@@ -161,7 +161,8 @@ t = 400e-9
 scale = .98/math.sqrt(2)/(1-(w/w0)**2)
 v = scale*(math.sin(w*t) - w/w0*math.sin(w0*t))
 i = -2e-12*scale*w*(math.cos(w*t) - math.cos(w0*t))
-for method, volts, amps in (("bdf", 30e-6, 5e-9), ("trap", 230e-6, 75e-9)):
+for method, volts, amps in (("bdf", 30e-6, 5e-9), ("trap", 230e-6, 75e-9),
+                            ("sdirk2", 50e-6, 20e-9)):
     row = run(ringing, f"tran.method={method}", method=method)
     check(row, "vo", v, volts)
     check(row, "is", i, amps)

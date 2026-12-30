@@ -1713,9 +1713,10 @@ public:
                         double q = std::max(std::abs(accepted.q[j]),std::abs(sys.q[j]));
                         double budget = std::max(c.opt.rtol*q,junction_capacitance[j]*voltage);
                         if (budget > 0 && std::isfinite(budget)) {
-                            double dq = std::abs(stage_q[j]-gamma*delta_q[j]);
-                            check_state(i,dq/(factor*budget));
-                            check_state(i,defect/(factor*std::max(tol,voltage/r)));
+                            double dq = stage_q[j]-gamma*delta_q[j];
+                            double di = first[i]-gamma*last[i];
+                            check_state(i,endpoint.contact(end-t,i,j,di,dq,
+                                                         factor*std::max(tol,voltage/r),factor*budget));
                             // Retain a separate test on conduction J.
                             // SDIRK and trapezoid differ in transferred
                             // charge by h*(1-gamma)*(J1-lerp(J0,J2,gamma)).
@@ -1981,7 +1982,7 @@ public:
                 history_h = end - t;
             }
         }
-        endpoint.commit(at_corner ? 0 : end-t,first,last);
+        endpoint.commit(at_corner ? 0 : end-t,first,last,stage_q,delta_q);
         if (iterate_stages()) {
             add_linear_tail(sys,linear_tail);
             std::swap(accepted, sys);
