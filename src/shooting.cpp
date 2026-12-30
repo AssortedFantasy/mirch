@@ -250,11 +250,12 @@ Vec trajectory(const Circuit& c, Orbit& o, bool check_departure = false) {
     };
     auto observe = [&](double end, const Vec& last, const Vec& first) {
         // A failed restart can accept a few tiny steps and then stall.
-        // If the first step would round away on the next cycle, try a
-        // storage projection once before filling the tape at t ~ 0.
-        if (check_departure && o.steps.empty() && o.period+end==o.period) {
+        // The endpoint can advance one tick on the next cycle even
+        // when its first SDIRK stage rounds back to the start. Try a
+        // storage projection before replaying such a short stage.
+        if (check_departure && o.steps.empty() && o.period+sdirk::gamma*end==o.period) {
             ++o.stats.rejected;
-            throw Error("E_TIME_RESOLUTION","Oscillator restart cannot resolve its first step at the cycle period.");
+            throw Error("E_TIME_RESOLUTION","Oscillator restart cannot resolve its first stage at the cycle period.");
         }
         require((o.steps.size()+1)*c.size() <= tape_limit, "Orbit tape too large. Check period and tolerances.");
         const auto& x = !departure.empty() ? departure : o.steps.empty() ? o.start : o.steps.back().end;

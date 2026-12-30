@@ -136,7 +136,8 @@ accepted time of the previous cycle trial, Mirch retries once. It solves
 for instantaneous current balance at fixed charge and flux, as at a
 switch event. This also applies when no step succeeds after a Newton
 update or a crossing interpolation. An oscillator gets this retry if
-adding the first step to the cycle period leaves the time unchanged.
+adding the first SDIRK stage to the period leaves the time unchanged,
+even when the endpoint advances one tick.
 `stats.restart_projections` counts the retries. On a driven circuit,
 projecting every trial can prevent closure because the current after a
 PULSE corner may differ from the arriving current.
@@ -542,8 +543,16 @@ At the 0.7 V rise, `qp` was 0.33414 V. All four means were within
 transient to 140 ns and inspect its last full cycle for a check on
 branch selection. That gave 1.246567 ns, 0.65195 V peak to peak and
 0.33465 V at `qp`. This comparison shares the device models and
-integrator. Changing the phase node to `qp` at 0.7 V can still fail
-the linear backward error test.
+integrator.
+
+Changing the phase to `--rise qp .7` exposed an additional problem.
+On trial eight the first step lasted 2.10 × 10⁻²⁵ s, about one tick
+at the cycle period. The tangent replay on the local clock failed its
+backward error test. Adding the first stage duration to the period
+rounded back to the period. Using this as a warning of poor scaling
+triggered one restart projection.
+The resulting period was 1.246547411 ns. At the `qp` rise, `ip` was
+1.01972 V, consistent with the same rotation of the two tank voltages.
 
 Case 12 exceeded 35 s at `e749ae1`. The initial predicted log-period
 change was +19.62. Both seeds now fail the correction bound and the
