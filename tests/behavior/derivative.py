@@ -68,3 +68,29 @@ B1 0 m I={(5*ddt(v(x))+.1)*(tanh(5*v(x))-v(m))}
         values = solve(loaded, option)
         assert abs(values["first"]-first) < 1e-6, (option, values)
         assert abs(values["last"]+1.5*g) < 4e-5, (option, values)
+
+    # A unity copy can reverse either pair or ride on a moving reference.
+    # Shift tanh off center so using the wrong argument in its even
+    # derivative is visible independently of the sign of the rate.
+    for copy, voltage, sign in [
+            ("Ecopy tap 0 x 0 1", "v(tap)", 1),
+            ("Ecopy tap 0 0 x 1", "v(tap)", -1),
+            ("Ecopy ref tap x 0 1", "v(tap,ref)", -1),
+            ("Ecopy tap ref x 0 -1", "v(tap,ref)", -1),
+            ("Ecopy tap ref x 0 -1\nBswap 0 inv v=v(tap,ref)", "v(inv)", 1)]:
+        got = solve(f"""Vin in 0 pulse(0 5 0 10n 10n 500n 1u)
+Vref ref 0 pwl(0 3 500n 7)
+Bx x 0 v=idt(1Meg*v(in))
+{copy}
+By y 0 v=tanh(.25+{voltage})
+Bw w 0 v=ddt(v(y))
+Bz z 0 v=if(ddt(v(y)) < -1Meg,1,0)
+.tran to=400n rtol=1e-6 atol=1e-9
+.measure rate v(w) at=100n
+.measure early v(z) at=50n
+.measure late v(z) at=400n
+""")
+        # The ramp supplies the same area as 5 ns of the plateau.
+        target = sign*5e6/math.cosh(.25+sign*.475)**2
+        assert math.isclose(got["rate"], target, rel_tol=2e-6), (copy, got, target)
+        assert got["early"] == int(sign < 0) and got["late"] == 0, (copy, got)

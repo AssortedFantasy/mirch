@@ -244,15 +244,17 @@ static const Device* integrated_control(const Circuit& c, int& p, int& q, int& s
     if (!f || !f->physics || f->physics->reads_time) return nullptr;
     auto law = f->physics->model->build.target<BehaviorLaw>();
     if (!law || !law->states.empty() || law->first_state!=4) return nullptr;
-    int u=f->physics->resolved_pins[2], v=f->physics->resolved_pins[3];
-    int i=u, j=v, orientation;
+    int i=f->physics->resolved_pins[2], j=f->physics->resolved_pins[3], orientation;
     auto driver = voltage_drive(c,i,j,orientation,BehaviorRate::Mode::Direct);
     if (!driver || !driver->physics) return nullptr;
     auto inner = driver->physics->model->build.target<BehaviorLaw>();
     if (!inner || inner->states.size()!=1 || inner->states.front().differentiate) return nullptr;
     const auto& output = inner->graph.node(inner->root);
     if (output.op!=IrOp::Var || output.index!=inner->first_state) return nullptr;
-    p=u; q=v;
+    // Tap the held integral itself. Holding the output of a unity E
+    // instead duplicates its algebraic constraint at event projection.
+    // voltage_drive has already oriented the pair as the input of f.
+    p=i; q=j;
     return f;
 }
 

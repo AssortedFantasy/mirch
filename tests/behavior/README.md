@@ -105,6 +105,15 @@ control voltage was −56.308651 mV, within 1 nV of expanding the
 derivative in the input deck. This tests the implemented circuit. Its
 phase detectors have no connection to the charge pump.
 
+Yocto V8-02 on `9cc8025` hit `E_SINGULAR` when a unity-gain E source
+inverted the integral before a tanh stage. The meter now holds the
+integrator's voltage at projection, following the polarity through each
+copy. The 10 ns rise to 5 V gives `x = 0.475 V` at 100 ns. On the
+original deck the corrected meter read −4,022,161.46 V, within 0.11 V
+of `−5e6 / cosh(0.475)²`. [The regression](derivative.py) adds an offset inside
+tanh and moves the copy's reference. It checks both the rate and a
+comparator driven by the same derivative.
+
 On `fb42859`, releasing a clamp with a three-stage behavioral drive
 failed at a singular slope pivot. The `storage.py` cascade starts at
 0.5 V and integrates at 1 V/µs. Gains of two and three give 6 V/µs
