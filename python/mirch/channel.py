@@ -14,7 +14,10 @@ from ._channel_ladder import RepeatedLadder, identify as _identify_ladder
 from ._channel_states import ReflectionMode, emit_chain, states as _states, two_port as _two_port
 
 
-_MAX_ORDER = 12
+# Preserve the smaller modal, endpoint and passive ladder realizations
+# before considering more expensive shared denominators.
+_INITIAL_ORDER_LIMIT = 12
+_MAX_ORDER = 16
 _MAX_LOSS = 1e-7
 
 
@@ -27,7 +30,7 @@ def _quantity(value, name, *, zero=False):
 
 
 def _name(name):
-    if not isinstance(name, str) or not re.fullmatch("[a-zA-Z][a-zA-Z0-9_]*", name):
+    if not isinstance(name, str) or not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_]*", name):
         raise ValueError("Expected a subcircuit identifier")
     return name
 
@@ -594,7 +597,7 @@ def _narrow_model(training, anchor, limit, z, closest):
               for name, sign in (("open", 1.), ("short", -1.))]
     origins = [("anchor", anchor)] if anchor is not None else limits
     best = None
-    for order in range(2, min(len(training), _MAX_ORDER+1)):
+    for order in range(2, min(len(training), _INITIAL_ORDER_LIMIT+1)):
         for dc_name, dc in origins:
             for end_name, end in limits:
                 try:
@@ -616,12 +619,17 @@ def _narrow_model(training, anchor, limit, z, closest):
     return None
 
 
-def _default_model(training, anchor, limit, z, upper_gap):
+def _default_model(training, anchor, limit, z, upper_gap, *, previous_failure=None):
     # The first low-residual approximation can be active. Treat stability
     # and all-frequency gain as constraints while selecting the order.
-    fallback = fit_failure = certificate_failure = None
+    fallback = certificate_failure = None
+    # Keep the original diagnostic if higher orders are unresolved.
+    fit_failure = previous_failure
+    first, last = 1, _INITIAL_ORDER_LIMIT
+    if previous_failure is not None:
+        first, last = _INITIAL_ORDER_LIMIT+1, _MAX_ORDER
     closest = limit
-    for order in range(1, min(len(training), _MAX_ORDER+1)):
+    for order in range(first, min(len(training), last+1)):
         try:
             model = _candidate(training, anchor, order)
             error = _checked_error(training, model, limit, "fit")
@@ -650,7 +658,7 @@ def _default_model(training, anchor, limit, z, upper_gap):
         except ValueError:
             continue
         return model, error, bound, scale, None
-    if fallback is None:
+    if fallback is None and previous_failure is None:
         fallback = _narrow_model(training, anchor, limit, z, closest)
     if fallback is not None:
         return fallback
@@ -742,7 +750,7 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     """Fit a passive rational extension using known port delays.
 
     By default search for a passive fit from a common real pole through
-    order 12 using training data. With extrapolated DC, equal-reference
+    order 16 using training data. With extrapolated DC, equal-reference
     two-, four-, six- and eight-ports can also use a passive ladder. Supply
     stable time constants or pass () for a static scattering matrix.
     Symmetric narrow-band two-ports with equal references and
@@ -751,7 +759,7 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     dc="extrapolate" for a fitted DC.
     Instead of real poles, select one conjugate pair by resonance="fit"
     or provide (frequency_hz, quality_factor). To identify several real
-    and complex poles together, select order=1 through 12. No accuracy claim between
+    and complex poles together, select order=1 through 16. No accuracy claim between
     samples, outside the measured band or for a transient. passivity_tol
     applies only to measured positive-frequency samples. The fitted
     model and DC must still pass the default coherent gain check.
@@ -801,24 +809,24 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
         try:
             model, fit_error, bound, scale, endpoints = _default_model(
                 training, anchor, limit, z, upper_gap)
-        except ValueError:
+        except ValueError as failure:
             if modal is not None:
                 return validate_modes()
-            if anchor is not None:
-                raise
-            # A long chain can need many poles but few distinct elements.
-            result = _identify_ladder(training, z, limit)
-            if result is None:
-                raise
-            ladder, fit_error = result
-            validation = ladder.error(samples[1-start::2], z, limit, "withheld")
-            # Infinite frequency opens the first series L and shorts
-            # the last shunt C. Passive elements give unit gain bound.
-            direct = tuple((1. if i in ladder.ends[0] else -1.) if i == j else 0.
-                           for i in range(1, len(z)+1) for j in range(1, len(z)+1))
-            return Channel(z, delays, (), direct, (), samples[-1][0], fit_error,
-                           validation, 1., samples[0][0], source, passivity_tol=tolerance,
-                           samples_over_default=excess, repeated_ladder=ladder)
+            # A repeated ladder can reproduce the entire network with
+            # fewer states than a high-order chain on every drive.
+            result = _identify_ladder(training, z, limit) if anchor is None else None
+            if result is not None:
+                ladder, fit_error = result
+                validation = ladder.error(samples[1-start::2], z, limit, "withheld")
+                # Infinite frequency opens the first series L and shorts
+                # the last shunt C. Passive elements give unit gain bound.
+                direct = tuple((1. if i in ladder.ends[0] else -1.) if i == j else 0.
+                               for i in range(1, len(z)+1) for j in range(1, len(z)+1))
+                return Channel(z, delays, (), direct, (), samples[-1][0], fit_error,
+                               validation, 1., samples[0][0], source, passivity_tol=tolerance,
+                               samples_over_default=excess, repeated_ladder=ladder)
+            model, fit_error, bound, scale, endpoints = _default_model(
+                training, anchor, limit, z, upper_gap, previous_failure=failure)
         direct, residues, times, state_times = model
     else:
         times = tuple(_quantity(t, "time constant in seconds") for t in time_constants_s)

@@ -30,7 +30,7 @@ Check DC bias and flight time independently. See docs/ports.md.""",
     cli.add_argument("file", type=Path, metavar="FILE")
     cli.add_argument("-o", "--output", type=Path, metavar="NEW_FILE",
                      help="save an include file without replacing any existing file")
-    cli.add_argument("--name", default="channel", help="subcircuit identifier (default channel)")
+    cli.add_argument("--name", default="channel", help="subcircuit identifier starting with a letter or digit (default channel)")
     cli.add_argument("--ohms", type=float, nargs="+", required=True, metavar="Z",
                      help="file reference resistance at each port in order")
     cli.add_argument("--max-error", type=float, required=True, metavar="EPS",
@@ -46,8 +46,8 @@ Check DC bias and flight time independently. See docs/ports.md.""",
                       help="supply missing DC as a real S matrix, receiver rows")
     model = cli.add_mutually_exclusive_group()
     model.add_argument("--order", type=int, metavar="N",
-                       help="fix a common denominator order from 1 to 12 "
-                            "(automatic search up to 12 can also try repeated passive ladders)")
+                       help="fix a common denominator order from 1 to 16 "
+                            "(automatic search can also try repeated passive ladders)")
     model.add_argument("--time-constants-s", nargs="+", type=float, metavar="T",
                        help="fix positive real pole time constants in seconds")
     model.add_argument("--uniform-line", type=float, metavar="MAX_FLIGHT_S",

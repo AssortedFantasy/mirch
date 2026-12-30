@@ -212,10 +212,14 @@ fixtures before fitting and restore them with physical delay elements.
 Omit `-o` to print the deck, or combine `--json` and `-o` for fit data,
 pin order, error maxima and the DC matrix. The command creates a new
 include file only after all checks pass. Keep the original S file.
+Use `--name` to choose the subcircuit name. Use ASCII letters, digits
+and underscores, starting with a letter or digit.
 
 The automatic search can fit a common real pole and shared denominators
-through order 12. Each candidate must meet `--max-error`
-on the training grid, be stable and pass the all-frequency gain check.
+through order 16. It tries orders 1 to 12 first and preserves qualifying
+narrow-band fits and repeated ladders before trying larger shared
+denominators. Each candidate must meet `--max-error` on the training
+grid, be stable and pass the all-frequency gain check.
 A low-order approximation to a passive circuit can fail the gain check.
 When extrapolating DC, automatic selection can try a small uniform
 reduction of the fitted S matrix if the original training error is at
@@ -228,9 +232,10 @@ If the split reserves the highest frequency for validation, prefer the
 first qualifying order that can also predict the last two **training**
 frequencies when fitted without them. This helps detect poor extrapolation
 at a [sparse band edge](../tests/channel_fit/README.md#predicting-the-upper-band-edge).
-If no order passes that extra test, use the lowest qualifying order.
+If no order in that group passes the extra test, use the lowest
+qualifying order in the group.
 Only then check every withheld entry against `--max-error`. Failure
-stops synthesis. Use `--order N` to fix an order from 1 to 12. Extra
+stops synthesis. Use `--order N` to fix an order from 1 to 16. Extra
 poles can be unidentifiable even on exact data.
 
 For VNA data starting above DC, supply a JSON matrix with `--dc-s bias.json`
@@ -366,7 +371,7 @@ ceiling 1 + 10⁻¹², which may be loose. See the
 
 Use `order=3` to fit a real pole and a resonant pair together, or three
 real poles. The fitter identifies the common denominator directly, so
-repeated poles are allowed. Orders 1 through 12 require more fitting
+repeated poles are allowed. Orders 1 through 16 require more fitting
 frequencies than states per input. Supply measured or known DC whenever
 possible. Here is a four-port with a measured DC point.
 
@@ -378,17 +383,19 @@ Path("board.inc").write_text(board.subckt("board"))
 ```
 
 Each driven port adds up to four capacitor states in this example.
-Start with the lowest plausible order. An extra mode can make the
-denominator unidentifiable. Check an independent sweep and the actual
+Start with the lowest plausible order. In the
+[three-port diplexer](../tests/channel_fit/README.md#an-asymmetric-three-port-diplexer),
+order 14 fits the sampled band but violates passivity, order 15 passes
+and order 16 is unidentifiable. Check an independent sweep and the actual
 switching circuit. The [stability and passivity tests](../tests/channel_fit/README.md#several-modes-identified-together)
 cover the fitted model at all frequencies. They cannot establish the
 true response between samples or discover unmeasured delays.
 
 ### Repeated passive sections
 
-If no common denominator qualifies on the training grid and DC is
-extrapolated, automatic fitting can try a repeated series RL and shunt
-GC circuit. This requires equal references and two, four, six or
+If no common denominator through order 12 qualifies on the training grid
+and DC is extrapolated, automatic fitting can try a repeated series RL
+and shunt GC circuit. This requires equal references and two, four, six or
 eight ports. The search stops at 64 sections and requires more training
 frequencies than storage elements per trace or mode. The maximum training
 error must satisfy both 10⁻⁸ and the requested limit. The usual withheld

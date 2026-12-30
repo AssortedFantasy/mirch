@@ -288,8 +288,8 @@ On `e749ae1` the automatic search stopped at eight poles. A lossless
 ladder with five unequal series inductors and five unequal shunt
 capacitors generally needs ten. The `high_order` check multiplies the
 ten chain matrices independently and compares the exported circuit at
-151 new frequencies. The search now reaches order 12. Higher orders
-can still be ill-conditioned, particularly with sparse sampling.
+151 new frequencies. The initial search reaches order 12. Higher
+orders can still be ill-conditioned, particularly with sparse sampling.
 
 A nearly lossless fit can slightly exceed unit gain off grid. With
 unknown DC, try contracting a close fit first by √ε for binary64, then
@@ -300,6 +300,51 @@ uses transmission `g/(1 + s·2 ns)` with no reflection from 1 MHz to
 1 GHz. At g = 1 + 10⁻⁸ the automatic fit reports the reduction and
 the fixed order refuses. At g = 1 + 10⁻⁶ both the unscaled and allowed
 scaled candidates are active at DC and the automatic fit must refuse.
+
+### An asymmetric three-port diplexer
+
+Run `python3 tests/channel_fit/check.py out/mirch --report` and inspect
+`diplexer`. Quecto 05 has two different arms of three coupled tanks.
+Six inductor currents and nine independent node voltages give up to
+15 states. Series capacitors isolate all three ports at DC, predicting
+S(0) = I. The 200 samples from 200 MHz to 3 GHz exclude DC.
+
+On `8e1d370` the first candidate missed S11 by 0.503 at 214.07 MHz
+and automatic search stopped at order 12. The worst training error of
+order 12 was 0.04210. Order 14 meets the 0.02 budget at 0.004576, but
+S22 approaches −1.05966 at infinite frequency. Even a single input can
+then return more power than it receives. Order 15 passes the existing
+stability and coherent gain tests. An extra pole is unresolved.
+
+The [check](check.py) computes both arm matrices in units of 50 Ω.
+For each arm with chain matrix (A, B, C, D), set p = 1/(A+B),
+q = (A−B)/(A+B), y = (C+D)/(A+B). Given common voltage v and
+incident wave u at the far end, its outgoing wave is pv−qu and
+its input current is yv−2pu. Sum the input currents at the common
+node to solve for v. Change the second arm's three resistors from
+200 to 215 Ω and insert a 2 pF series capacitor followed by a 100 Ω
+shunt before the first arm to test a sixteenth independent state.
+
+Fit the resulting synthetic data at alternating frequencies and check
+all nine entries of the emitted circuits against the arm equations at
+601 additional frequencies from 200.5 MHz to 2.9995 GHz. Errors are
+absolute complex S differences. Replacing only the lowest withheld
+matrix with zero must fail validation.
+
+| Network | Order per input | Gain scale | Training | Withheld | Additional sweep |
+|---|---:|---:|---:|---:|---:|
+| Two arms | 15 | 1 | 3.60 × 10⁻¹³ | 4.32 × 10⁻¹³ | 1.84 × 10⁻¹³ |
+| Extra RC and changed losses | 16 | 0.9999999851 | 1.49 × 10⁻⁸ | 1.49 × 10⁻⁸ | 1.49 × 10⁻⁸ |
+
+Using `ports --touchstone` on the original circuit instead gave
+4.03 × 10⁻¹³ withheld and 2.23 × 10⁻¹³ on the additional sweep.
+For the variant, roundoff in the input changes whether a small
+[artificial loss](#when-eight-poles-are-insufficient) is needed.
+The certificate applies to the selected model. These results do not
+establish accuracy on noisy inputs, outside the band or in transient.
+The order-15 realization uses 45 capacitor states for three drives.
+Trying orders 13–16 after the existing narrow-band and passive ladder
+fits preserves smaller circuits such as the seven-section line below.
 
 ## Can a VNA sweep recover a resonance?
 

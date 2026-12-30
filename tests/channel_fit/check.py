@@ -334,7 +334,7 @@ C2 rx 0 1p
 """)
     error = max(abs(model[k]-v) for k, v in actual.items())
     assert error < 1e-6 and max(actual.values()) - min(actual.values()) > .4, (model, actual)
-    refuse("order", fit_touchstone, path, order=13, **options)
+    refuse("order", fit_touchstone, path, order=17, **options)
     refuse("Choose", fit_touchstone, path, order=2, resonance="fit", **options)
 
     # An entrywise amplitude test is insufficient. All sampled gains pass but
@@ -636,6 +636,73 @@ def high_order(path):
     write_gain(1+1e-6)
     refuse("gain exceeds", fit_touchstone, path, **options)
     return worst
+
+
+def diplexer(path):
+    # Normalized chain matrices for the two arms of Quecto 05. Changing
+    # the loss in the second arm and adding an RC section to the first
+    # gives a second network with one more independent capacitor voltage.
+    def response(s, extra):
+        def arm(caps, l, r, tanks, lead=False):
+            a, b, c, d = 1, 0, 0, 1
+            sections = [(1/(s*x*50e-12), 50*(1/r + 1/(s*l*1e-9) + s*y*1e-12))
+                        for x, y in zip(caps[:-1], tanks, strict=True)]
+            sections.append((1/(s*caps[-1]*50e-12), 0))
+            if lead:
+                sections.insert(0, (1/(s*2e-12*50), 50/100))
+            for z, y in sections:
+                b, d = a*z+b, c*z+d
+                a, c = a+b*y, c+d*y
+            return 1/(a+b), (a-b)/(a+b), (c+d)/(a+b)
+
+        x = arm((1.5, .8, .9, 1.8), 10, 250, (2, 2.3, 2.1), extra)
+        y = arm((.8, .45, .5, .9), 5, 215 if extra else 200, (1, 1.15, 1.05))
+        # For incident waves u and common voltage v, the outgoing
+        # waves are p*v - q*u. Sum both arm currents to find v.
+        p, q = (1, x[0], y[0]), (1, x[1], y[1])
+        scale = 2/(1+x[2]+y[2])
+        return tuple(scale*p[i]*p[j] - (q[i] if i == j else 0)
+                     for i in range(3) for j in range(3))
+
+    grid = [2e8+i*28e8/199 for i in range(200)]
+    options = dict(mirch=EXE, ohms=(50,)*3, delays_s=(0,)*3, max_error=.02, dc="extrapolate")
+    # Inspect rejected candidates separately from the public fit. Fourteen
+    # poles meet the sampled budget but the limiting |S22| exceeds one.
+    from mirch.channel import _candidate, _checked_error
+
+    training = [(f, response(1j*math.tau*f, False)) for f in grid[1::2]]
+    controls = {}
+    for order in (12, 14):
+        trial = _candidate(training, None, order)
+        controls[order] = (_checked_error(training, trial, math.inf, "fit"), trial[0][4])
+    assert controls[12][0] > .02 > controls[14][0] and controls[14][1] < -1, controls
+
+    results = []
+    for extra in (False, True):
+        write(path, grid, (50,), lambda s: response(s, extra))
+        if not extra:
+            refuse("gain exceeds", fit_touchstone, path, order=14, **options)
+            refuse("unresolved", fit_touchstone, path, order=16, **options)
+        fit = fit_touchstone(path, **options)
+        assert len(fit.state_times_s) == 15+extra and fit.gain_bound <= 1+1e-12
+        assert fit.dc_source == "extrapolated" and fit.endpoint_constraints is None
+        assert 1-1e-7 <= fit.gain_scale <= 1 and fit.validation_error < 2e-7
+        # Every port is behind a series capacitor at DC.
+        for i, row in enumerate(fit.dc_s):
+            for j, value in enumerate(row):
+                assert abs(value - (fit.gain_scale if i == j else 0)) < 1e-10
+        deck = fit.subckt("05_split") + "Xc n1 0 n2 0 n3 0 05_split\n"
+        worst = 0.
+        for f, matrix in ports(deck, fit.ohms, "--linear", "200.5Meg", "2999.5Meg", "601"):
+            ref = response(1j*math.tau*f, extra)
+            worst = max(worst, *(abs(x-y) for x, y in zip(sum(matrix, []), ref, strict=True)))
+        assert worst < 2e-7, worst
+        results.append((fit.fit_error, fit.validation_error, fit.gain_scale, worst))
+
+    # The lowest point was withheld. A passive replacement must still fail.
+    write(path, grid, (50,), lambda s: (0,)*9 if s.imag < math.tau*2.01e8 else response(s, False))
+    refuse("withheld", fit_touchstone, path, **options)
+    return controls, results
 
 
 def bus_energy(path):
@@ -1092,6 +1159,7 @@ with TemporaryDirectory() as folder:
     passive = passive_ladders(path)
     edge = automatic_order(path)
     high = high_order(path)
+    split = diplexer(path.with_suffix(".s3p"))
     symmetric = reflection_modes(path)
     narrow = narrow_sweeps(path)
     two_poles(path)
@@ -1112,4 +1180,4 @@ with TemporaryDirectory() as folder:
         print(dict(max_midpoint_error=step[0], half_error_s=step[1],
                    split_and_pi=lines, clamp_error_v=clamp, resonance=ringing, mixed_modes=modes,
                    trace=trace, passive=passive, edge=edge, high_order=high, narrow=narrow, repeated=repeated,
-                   skin=skin, bus=bus, symmetric=symmetric))
+                   skin=skin, bus=bus, symmetric=symmetric, diplexer=split))
