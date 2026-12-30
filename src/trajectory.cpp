@@ -278,6 +278,51 @@ bool smooth_gate_converter(const Circuit& c) {
     return true;
 }
 
+// A forced winding behind a weak shunt can spend the entire run
+// resolving the slope of its algebraic voltage. Identify fast RL modes
+// separately from current cutsets and active feedback. This only selects
+// an integrator. The shunt and the startup transient stay in the solve.
+bool fast_rl(const Circuit& c) {
+    auto shunt = [](const Device& d) {
+        return d.kind == Kind::G && d.value > 0 &&
+               d.pin[0] == d.pin[2] && d.pin[1] == d.pin[3];
+    };
+    NodeGroups rails(c.nodes+1), paths(c.nodes+1);
+    double frequency=0, inductance=0, conductance=0;
+    for (const auto& d : c.devices) {
+        int p=d.pin[0], n=d.pin[1];
+        switch (d.kind) {
+        case Kind::V: rails.join(p+1,n+1); paths.join(p+1,n+1); break;
+        case Kind::I: break;
+        case Kind::G:
+            if (!shunt(d)) break;
+            conductance+=d.value;
+            paths.join(p+1,n+1);
+            break;
+        case Kind::R:
+            if (d.value<=0) return false;
+            conductance+=1/d.value;
+            paths.join(p+1,n+1);
+            break;
+        case Kind::L: inductance+=d.value; break;
+        default: return false;
+        }
+        if (d.source.wave==Wave::DC) continue;
+        if (d.source.wave!=Wave::Sin || sine::delay(d.source.args) || sine::damping(d.source.args))
+            return false;
+        frequency=std::max(frequency,d.source.args[2]);
+    }
+    // Small omega*L/R compared with an order-two controller's step
+    // scale. Sum parallel conductances so splitting a load is neutral.
+    if (!(sine::tau*frequency*inductance*conductance < std::cbrt(c.opt.rtol))) return false;
+    for (const auto& d : c.devices) {
+        auto [p,n,u,v]=d.pin;
+        if (d.kind==Kind::G && !shunt(d) && rails.find(u+1)!=rails.find(v+1)) return false;
+        if (d.kind==Kind::L && paths.find(p+1)!=paths.find(n+1)) return false;
+    }
+    return true;
+}
+
 // Choose once, after exact and structural methods have declined. Eligibility
 // is a cost heuristic. A failed integration must reach
 // the caller with its own diagnostics, never restart on a different grid.
@@ -306,7 +351,7 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     bool nmos = false, pmos = false, compact = false, storage = false;
     bool voltage = false, current = false, winding = false;
     bool timed = false, sine = false, bipolar_or_jfet = false, analog = false;
-    bool extra_laws = false, diode_filter = true, coupled = false;
+    bool extra_laws = false, diode_filter = true, coupled = false, junction = false;
     bool bipolar_charge = false, bipolar_network = true, contacted = true;
     for (const auto& d : c.devices) {
         if (moving_storage(d))
@@ -315,6 +360,7 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
             return choose(TranMethod::Sdirk2,"Time-dependent or event-driven device equation.");
         timed |= d.physics && d.physics->reads_time;
         sine |= d.source.wave == Wave::Sin;
+        junction |= d.kind == Kind::D || junction_diode(d);
         // A sinusoidally voltage-driven diode filter has smooth forcing
         // and stiff junction storage. Exclude active devices, switching
         // edges and current drives that can constrain a winding slope.
@@ -408,6 +454,18 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     if (winding && (coupled || sine) && voltage && (nmos || pmos) && pulsed_mos_rectifier(c,true))
         return choose(TranMethod::Bdf,"Pulse-driven MOS converter with winding and junction storage.");
     if (!c.prebias && c.opt.rtol <= 1e-4) {
+        if (sine && winding && !storage && !coupled && fast_rl(c))
+            return choose(TranMethod::Bdf,"Fast resistively shunted winding with sinusoidal drive.");
+        // With no charge or flux each point is a static solve. Use BDF's
+        // variable-order interpolation on smooth drives. Keep timed,
+        // switched and controlled sources on their original paths.
+        if (sine && bipolar_network && (junction || bipolar_or_jfet) &&
+            !storage && !winding && !bipolar_charge && !analog &&
+            std::ranges::all_of(c.devices, [](const Device& d) {
+                return d.source.wave == Wave::DC ||
+                    (d.source.wave == Wave::Sin && !sine::delay(d.source.args));
+            }))
+            return choose(TranMethod::Bdf,"Sinusoidal drive of a memoryless junction network.");
         if ((voltage || current) && bipolar_network && bipolar_charge && (storage || winding)) {
             if (contacted)
                 return choose(TranMethod::Bdf,"Driven bipolar charge behind series contacts.");

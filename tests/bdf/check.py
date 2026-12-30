@@ -39,6 +39,38 @@ def check(row, key, expected, budget):
         raise AssertionError(f"{key} got {actual:.17g}, expected {expected:.17g} ± {budget}")
 
 
+# Quasistatic conduction. Clamp Vbc=0, including at the sine maximum.
+junction = """Vb b 0 sin(.55 .05 10k)
+Vc b c 0
+Q1 c b 0 qn
+.model qn npn(is=1f bf=100)
+.tran to=200u maxsteps=500
+.measure ic i(Vc) max
+"""
+thermal = 300.15*1.38064852e-23/1.6021766208e-19
+check(run(junction), "ic", 1e-15*math.expm1(.6/thermal), 1e-10)
+
+# A current-driven inductor with finite shunt resistance has a real
+# transient, even when the shunt carries very little of the AC load.
+# Check v(t) at one L/R as well as the late AC amplitude.
+for load in ("R1 out 0 100k", "R1 out 0 200k\nR2 out 0 200k", "G2 out 0 out 0 10u"):
+    rl = f"""V1 in 0 sin(0 1 100k)
+G1 0 out in 0 10m
+L1 out 0 1m
+{load}
+.tran to=50u maxsteps=20000
+.measure early v(out) at=10n
+.measure swing pp v(out) from=30u to=50u
+"""
+    w = math.tau*1e5
+    z = w*1e-8
+    scale = .01*w*1e-3
+    rc = run(rl)
+    check(rc, "early", scale*(math.cos(z)+z*math.sin(z)-math.exp(-1))/(1+z*z), 1e-4)
+    check(rc, "swing", 2*scale/math.hypot(1,z), 1e-4)
+    # Do not mistake a current cutset for a dissipative path.
+    run(rl.replace(load,"").replace("maxsteps=20000",""), method="sdirk2")
+
 # Rectifier with transit time storage and a smooth sine source.
 replay("bridge", EXE)
 

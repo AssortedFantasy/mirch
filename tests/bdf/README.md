@@ -15,6 +15,21 @@ out/mirch --profile tests/transient/ring.cir tran.method=bdf
 python3 tests/bdf/check.py out/mirch
 ```
 
+### Sinusoidal drive
+
+With no charge or flux in an R, diode and BJT circuit, each solution
+is a static bias. Automatic BDF uses its variable-order interpolant
+between those solves. The two-transistor example in consolidated 07.03
+took 128 steps, down from 4,022. Its minimum collector voltage changed
+by 8 µV. A finer BDF run put that minimum within 9 µV of both results.
+
+For linear RL networks, `fast_rl` compares the conservative cost estimate
+ω × ΣL × Σ(1/R) with the cubic step scale. It requires resistive or voltage
+return paths and excludes active feedback. It leaves every shunt in the
+equations. At 100 kHz and 1 mH in parallel with 100 kΩ, the [regression](check.py)
+checks both the first 10 ns time constant and the late amplitude. A
+current cutset still needs [instantaneous projection](../corner/README.md).
+
 The [original experiment](../../lab/bdf/README.md) describes the charge
 derivative, leading error estimates, PI controller and earlier failures.
 The production method uses the normal bias, explicit state and prebias
