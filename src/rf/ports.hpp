@@ -87,7 +87,7 @@ struct Ports {
             throw Error("E_HB_SIZE", "Reduce HB ports or harmonic orders for passive recovery.");
         vector<Vec> response(p+1,Vec(full.size()));
         Vec drive(small.size());
-        Balance equations(circuit,small,drive,stats);
+        Balance equations(circuit,small,drive,stats,c,port);
         Linear solver;
         Entries block;
         for (int h = 0; h < full.count(); ++h) {

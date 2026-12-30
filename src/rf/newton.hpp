@@ -5,6 +5,8 @@
 #include "physics_models.hpp"
 #include "panels.hpp"
 #include "../bias.hpp"
+#include "../device_plan.hpp"
+#include "../node_groups.hpp"
 #include <algorithm>
 #include <complex>
 #include <cmath>
@@ -79,15 +81,38 @@ struct Balance {
     Entries admittance;
     PoleCheck pole;
     vector<int> pins, reduced;
-    vector<bool> external;
+    vector<bool> external, loaded_gate;
+    bool gate_current = false;
     const vector<Surface> surfaces;
 
-    Balance(const Circuit& active, const Basis& basis, const Vec& rhs, Stats& counters)
+    Balance(const Circuit& active, const Basis& basis, const Vec& rhs, Stats& counters,
+            const Circuit& original, const vector<int>& port = {})
         : nonlinear(active), b(basis), drive(rhs), stats(counters),
           pins(terminals(active)), reduced(b.n,-1), surfaces(mos_surfaces(active)) {
         for (int i = 0; i < int(pins.size()); ++i) reduced[pins[i]] = i;
         if (b.size() > 2048 || pins.size() > 128)
             throw Error("E_HB_SIZE", "Reduce nonlinear harmonics or circuit size for dense mode coupling.");
+        loaded_gate.assign(b.n,false);
+#ifdef MIRCH_BSIM4
+        gate_current = std::any_of(active.devices.begin(),active.devices.end(),
+            [](const Device& d) { return d.bsim && d.bsim_gate_current; });
+        if (gate_current) {
+            // Only paths of ideal independent voltage sources to ground
+            // fix the voltage at omitted harmonics. A series ammeter or
+            // inductor also adds a branch current, but need not fix Vg.
+            // Trace the original network before mapping to reduced ports.
+            NodeGroups fixed(original.nodes+1);
+            for (const auto& d : original.devices)
+                if (d.kind == Kind::V) fixed.join(d.pin[0]+1,d.pin[1]+1);
+            for (const auto& d : original.devices) if (d.bsim && d.bsim_gate_current) {
+                int gate = bsim_intrinsic_pins(d)[1];
+                if (fixed.find(gate+1) != 0) loaded_gate[port.empty() ? gate : port[gate]] = true;
+            }
+        }
+#else
+        (void)original;
+        (void)port;
+#endif
     }
 
     // At a junction connected only to nonlinear devices the terminal
@@ -181,30 +206,13 @@ struct Balance {
         for (auto [p,n,threshold] : surfaces) check(p,n,threshold);
     }
 
-    bool loaded_gate(int node) const {
-#ifdef MIRCH_BSIM4
-        if (!std::any_of(nonlinear.devices.begin(),nonlinear.devices.end(),[&](const Device& d) {
-            return d.bsim && d.bsim_gate_current && d.pin[1] == node;
-        })) return false;
-        // A prescribed voltage can sustain current at unretained modes.
-        for (auto [r,k,a] : admittance)
-            if (r == node && k >= nonlinear.nodes && k < b.n && a != 0) return false;
-        return true;
-#else
-        (void)node;
-        return false;
-#endif
-    }
-
     // BSIM4 gate tunneling can give a narrow pulse with a steep knee.
     // A uniform grid can move that pulse between samples as the Newton
     // bias changes. Use the stamped current's departure from its secant
     // to locate bends. This is a mesh heuristic, never a stopping test.
     Vec current_cuts(const Grid& g, const Vec& x) const {
         Vec cuts;
-#ifdef MIRCH_BSIM4
-        if (g.b.n != 1 || std::none_of(nonlinear.devices.begin(),nonlinear.devices.end(),
-            [](const Device& d) { return d.bsim && d.bsim_gate_current; })) return cuts;
+        if (g.b.n != 1 || !gate_current) return cuts;
         System s;
         Vec state(b.n);
         auto sample = [&](double phase) {
@@ -246,10 +254,6 @@ struct Balance {
             }
             f.swap(h);
         }
-#else
-        (void)g;
-        (void)x;
-#endif
         return cuts;
     }
 
@@ -340,7 +344,7 @@ struct Balance {
             // residual on retained modes can coexist with a large omitted
             // gate current through a finite drive impedance.
             double energy = 0;
-            if (half && !panels.rule.empty() && loaded_gate(row.row))
+            if (half && !panels.rule.empty() && loaded_gate[row.row])
                 for (int t = 0; t < n; ++t)
                     energy += panels.rule[t].weight * std::norm(row.f[t]);
             row.transform(g,panels);

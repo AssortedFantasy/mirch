@@ -139,9 +139,12 @@ current at a gate node against its retained Fourier power, including
 DC. If the RMS exceeds 1 pA and over half the power is missing, it
 reports `E_HB_ORDER`. A large omitted current through the drive
 impedance can change the gate voltage and the answer at the fundamental.
-The check skips nodes with direct branch-current terms, including ideal
-voltage drives. It sees the combined nonlinear row at the external gate.
-It is a warning threshold for severe truncation, with no error bound.
+The check uses the combined nonlinear row at the intrinsic gate, including
+private gate nodes with `rgatemod`. It exempts a voltage prescribed by
+a path of independent voltage sources to ground. A 0 V sensor in series
+with a drive resistor leaves that impedance in place. Mirch traces the
+path before eliminating passive nodes. This is a heuristic for severe
+truncation, with no error bound.
 
 Two amplifier examples from the Exa gauntlet at base `fb42859` illustrate
 the difference. With a 1.109 V peak drive into the BJT amplifier (16),
@@ -153,7 +156,11 @@ from `.tran 5p 160n` and `.four 100Meg v(out)`.
 The BSIM4 amplifier (32) with a 50 Ω gate resistor and `igcmod=1`
 previously stalled during grid refinement. Adaptive integration alone
 gave 80.2865 mV at order 5 and 79.5702 mV at order 31. Both fail the
-current check. Replacing the cosine drive by a 90° sine with the same
+current check. Inserting a 0 V ammeter in either direction after the
+50 Ω resistor, adding a 1 nH series inductor or enabling gate resistance
+modes 1 through 3 still triggers the diagnostic at order 5. Reducing
+the drive to 15 mV lets the original and both ammeter variants solve
+at 5.22715 mV output. Replacing the cosine drive by a 90° sine with the same
 bias and amplitude and using `.tran 0.5p 8n` and `.four 1G v(d)`
 gave **230.921 mV**. Changing the phase to 0° or −90° moved that
 magnitude by less than 1 nV. A transient and a truncated periodic solve

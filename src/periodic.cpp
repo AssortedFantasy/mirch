@@ -120,7 +120,7 @@ Results periodic(const Circuit& c, Stats& stats) {
             }
         }
     }
-    rf::Balance equations(nonlinear,basis,rhs,stats);
+    rf::Balance equations(nonlinear,basis,rhs,stats,c);
     if ((s.df.size()+s.dq.size()+16*basis.lines.size())*basis.count() > 1000000)
         throw Error("E_HB_SIZE", "Reduce the number of harmonics or linear elements.");
     for (int h = 0; h < basis.count(); ++h)
