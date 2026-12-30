@@ -352,8 +352,10 @@ accuracy. Check those samples independently under refinement.
 Both stages can make the same algebraic correction when they start
 from a rounded DC solution. A last-bit difference in this correction
 can push the stage ratio just outside the decay interval. The transistor
-feedback test accepts equal increments within terminal roundoff when
-both fit inside the absolute tolerance. The state, chord and KCL tests
+feedback test accepts equal increments within terminal roundoff on the
+initial step for a transistor without intrinsic charge, provided both
+fit inside the absolute tolerance. Applying this at later steps disrupted
+the [injection-locked divider](../quetta/README.md) on orbit restart. The state, chord and KCL tests
 still apply. The [static check](check.py) compares four parallel BJTs
 with an area-scaled DC device, including a collector load and a periodic
 drive on an unrelated node.

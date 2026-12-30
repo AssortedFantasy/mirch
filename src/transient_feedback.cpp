@@ -328,7 +328,7 @@ double Feedback::check(const Trial& trial, double error) {
         // correct the same DC residual, with the second changing the
         // last bits of the rounded terminal voltages. Test this endpoint
         // with its own roundoff bound, never by relaxing a growing slope.
-        if (transistor && excursion <= absolute && std::abs(a-b) <= 8*eps*roundoff)
+        if (t == 0 && transistor && !stored && excursion <= absolute && std::abs(a-b) <= 8*eps*roundoff)
             continue;
         double limit = relative * excursion +
                        32 * eps * roundoff + 0.02 * c.opt.rtol * absolute;
