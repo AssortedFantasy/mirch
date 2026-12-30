@@ -1550,3 +1550,34 @@ give `io = i2 - i1`. Subtracting the coupled flux equations cancels
 the primary contribution and predicts `v1 + v2 = -0.025 v(Lo)` on
 the winding side of the contacts. The check enforces 10 fA and 1 nV
 respectively. This does not test phase error on long ringing tails.
+
+### Reverse saturation within a time tick
+
+With zero junction storage, a diode approaching reverse saturation
+has `Vj = n Vt log(1 + I/Is)`. Two secondary currents can exchange
+conduction within a single representable time interval. Endpoints
+from uniform backward Euler grids can disagree by volts while the
+output capacitor hardly moves.
+
+On a winding network with algebraic junction voltages, no MOS channel
+and affine source segments, bisect locally when a trial junction moves
+more than `4 mV / sqrt(n)` on an n-cell base grid, up to 16 bisections
+per cell. Bound trial moves into forward bias and check the undamped
+correction. Retry failed grids from the initial state. Compare complete
+endpoints on refinement and keep the existing test for interior
+excursions. Measurements requiring a missing interior sample can
+still report `unresolved_jump`. The largest base grid has 131,072
+cells. The work appears in the Newton and solve counts, outside the
+accepted outer step count.
+
+Run `python3 tests/bdf/check.py out/mirch`. At `9b484b9` BDF failed
+at 2.96 µs and SDIRK2 at 7.11 µs. The centre-tapped check now reaches
+8 µs with 2.62591 V on the load. The reverse winding current is −1 pA
+and the two integrated winding currents account for the load resistor
+and capacitor charge within 2 nC. Extending the 100 kHz drive to 200 µs
+gave 43.100048 V on BDF and 43.100106 V on SDIRK2. Both reported
+subnormal rows (`worst_backward_error = 1`) and millions of solves.
+The short check does not validate individual commutations over the
+full run. Adding 50 pF of depletion capacitance restores a fast
+electrical mode and disables this local integration. The 200 µs
+charged case still exceeds the default step limit.

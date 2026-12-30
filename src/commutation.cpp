@@ -67,12 +67,20 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
         return (i<c.nodes ? 1. : 1e-3)*c.opt.atol+c.opt.rtol*std::abs(x);
     };
     Vec previous, dx(c.size()), base, x(c.size()), rhs(c.size()), norm(c.size()), low(c.size());
+    vector<int> contacts;
+    if (!channel) for (const auto& d:c.devices)
+        if (junction_diode(d)) contacts.push_back(d.physics_start);
+    // A resolved series diode has a private, algebraic junction
+    // voltage. It can transfer several volts to the other winding
+    // inside the tick. Bisect locally on junction motion. Both
+    // refinements still integrate the complete circuit from start.
+    const bool adapt=!contacts.empty();
+    constexpr int subdivisions=65536, max_grid=131072;
     bool graded=false;
     for (int n=1;;n*=2) {
-        if (n>512) {
-            if (!channel || graded) break;
-            // Retry a failed endpoint comparison on nested grids
-            // of 64 to 512 substeps. Compare like grids only.
+        if (n>(adapt ? max_grid : 512)) {
+            if ((!adapt && !channel) || graded) break;
+            // Retry with endpoint grading. Compare like grids only.
             graded=true;
             previous.clear();
             n=64;
@@ -80,23 +88,32 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
         base=start;
         Vec lo=start, hi=start;
         Vec carry=start_tail ? *start_tail : Vec(c.size());
-        for (int k=1;k<=n;++k) {
+        // Tighten the motion scale too, so bisected intervals can
+        // refine even when shorter than a cell of both base grids.
+        const double voltage_step=.004/std::sqrt(n);
+        double u=0, h=1./n;
+        bool failed=false;
+        int attempts=0;
+        for (int k=1;k<=n;) {
+            if (++attempts>2*max_grid) return false;
             // A winding may reach zero current just before the end
             // of this tick. While the last backward-Euler step still
             // straddles that event, the algebraic voltage is an average
-            // of both sides. Grade the MOS grid toward its endpoint:
+            // of both sides. Grade the grid toward its endpoint:
             // u_k = 1 - (1 - k/n)^2 gives a final step of 1/n² tick.
-            double remaining=double(n-k)/n;
-            double alpha=n/(end-t);
+            double remaining=1-(u+h);
+            double alpha=1/(h*(end-t));
             if (graded) {
                 remaining*=remaining;
-                alpha*=double(n)/(2*(n-k)+1);
+                alpha/=2*(1-u)-h;
             }
             if (!std::isfinite(alpha)) return false;
             // Solve backward Euler in increments. L*di + M*dj is well
             // conditioned even when subtracting two absolute fluxes
             // would return zero. Include the tail of x in static KCL.
             std::fill(dx.begin(),dx.end(),0);
+            bool retry=false;
+            double prior=infinity;
             for (int it=0;;++it) {
                 ++stats.newton;
                 for (int i=0;i<c.size();++i) {
@@ -129,14 +146,45 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                     balanced &= std::abs(rhs[i])<=budget;
                     rhs[i]=-rhs[i];
                 }
-                linear.solve(c,s,alpha,rhs,stats,x,end);
+                if (adapt && balanced && prior<.1) break;
+                try {
+                    linear.solve(c,s,alpha,rhs,stats,x,end);
+                } catch (const Error& e) {
+                    if (e.code!="E_BACKWARD" || !adapt) throw;
+                    if (h*n<=1./subdivisions) failed=true;
+                    retry=true;
+                    break;
+                }
                 double update=0;
                 for (int i=0;i<c.size();++i)
                     update=std::max(update,std::abs(rhs[i])/tolerance(i,x[i]));
                 if (balanced && update<.1 && it) break;
-                if (it>=(channel ? 96 : 48)) return false;
+                prior=update;
+                if (it>=(channel ? 96 : 48)) {
+                    if (!adapt) return false;
+                    failed=true;
+                    break;
+                }
+                // Avoid an exponential overflow on a trial that
+                // swings from reverse bias into forward conduction.
+                // The full undamped correction sets convergence.
+                for (int i : contacts) {
+                    rhs[i]=std::min(rhs[i],std::max(.1,-x[i]));
+                }
                 for (int i=0;i<c.size();++i) dx[i]+=rhs[i];
             }
+            if (failed) break;
+            if (retry) { h*=.5; continue; }
+            if (adapt && h*n>1./subdivisions) {
+                bool refine=false;
+                for (int i : contacts) refine |= std::abs(dx[i])>voltage_step;
+                if (refine) { h*=.5; continue; }
+            }
+            // Dyadic fractions hit the grid exactly. After crossing
+            // the narrow knee, grow back toward the base grid.
+            u+=h;
+            if (u==double(k)/n) ++k;
+            h=std::min(2*h,double(k)/n-u);
             for (int i=0;i<c.size();++i) {
                 lo[i]=std::min(lo[i],x[i]);
                 hi[i]=std::max(hi[i],x[i]);
@@ -144,6 +192,7 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
             carry=low;
             base=x;
         }
+        if (failed) continue;
         if (n>=4 && !previous.empty()) {
             double error=0;
             for (int i=0;i<c.size();++i) {

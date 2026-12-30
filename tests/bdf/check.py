@@ -262,6 +262,38 @@ for method, steps in (("bdf", 6000), ("trap", 10000), ("sdirk2", 14000)):
     check(row, "is", -.01400976, 1e-7)
 
 
+# Reversing a centre-tapped secondary can commutate two uncharged
+# junctions within one time tick. At 8 us the lower diode is off.
+# Its current is -Is, while integrated KCL gives the load charge.
+secondary = """.model j d(is=1p n=1.1 rs=.05)
+Vsw sw 0 pulse(0 400 0 50n 50n 4.95u 10u)
+Cr sw n1 22n
+Lr n1 pri 35u
+Lm pri 0 150u
+La a 0 3.75u
+Lb 0 b 3.75u
+K1 Lm La .98
+K2 Lm Lb .98
+K3 La Lb .98
+Da a out j
+Db b out j
+Co out 0 100u
+Ro out 0 20
+.tran to=8u maxstep=20n
+.measure vo v(out) at=8u
+.measure area v(out) integral
+.measure qa i(La) integral
+.measure qb i(Lb) integral
+.measure off i(Lb) at=8u
+"""
+for method in ("bdf", "sdirk2"):
+    row = run(secondary, f"tran.method={method}", method=method)
+    r = {key: result["value"] for key, result in row["results"].items()}
+    check(row, "off", -1e-12, 1e-18)
+    check(row, "qb", r["qa"] + 100e-6*r["vo"] + r["area"]/20, 2e-9)
+    check(row, "vo", 2.62591, 2e-5)
+
+
 # A weak leakage mode rides on the sinusoid after the diode turns off.
 # One full input cycle gives zero applied volt-seconds. Check the
 # primary flux against its lead drop and charge into the parallel RC.
