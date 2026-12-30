@@ -591,7 +591,12 @@ def reflection_modes(path):
         return r*.9999**2, .9999*t, .9999*t, r
 
     write(path, crystal_grid, (50,), unbalanced)
-    refuse("fit", fit_touchstone, path, **options)
+    asymmetric = fit_touchstone(path, **options)
+    assert asymmetric.reflection_modes is None and asymmetric.state_space
+    deck = asymmetric.subckt("model") + "Xc n1 0 n2 0 model\n"
+    for f, matrix in ports(deck, asymmetric.ohms, "--linear", "9990125", "10029875", "160"):
+        ref = unbalanced(1j*math.tau*f)
+        assert max(abs(x-y) for x, y in zip(sum(matrix, []), ref)) < 1e-6
     write(path, crystal_grid, (50,), lambda s: (0,)*4 if s.imag < math.tau*9990100 else crystal(s))
     refuse("withheld", fit_touchstone, path, **options)
     return worst
@@ -886,8 +891,16 @@ Rfar n4 0 50
     assert transient < 5e-6 and actual["cross"] < -.05, (wanted, actual)
     measure(original, corrupt=True)
     refuse("withheld", fit_touchstone, path, **options)
-    measure(original.replace("ra2 1.2", "ra2 2.5"))
-    refuse("fit", fit_touchstone, path, **options)
+    changed = original.replace("ra2 1.2", "ra2 2.5")
+    measure(changed)
+    asymmetric = fit_touchstone(path, **options)
+    assert asymmetric.repeated_ladder is None and asymmetric.state_space
+    deck = asymmetric.subckt("model") + "Xc n1 0 n2 0 n3 0 n4 0 model\n"
+    wanted = ports(changed, asymmetric.ohms, *grid)
+    actual = ports(deck, asymmetric.ohms, *grid)
+    error_changed = max(abs(x-y) for (_, left), (_, right) in zip(wanted, actual, strict=True)
+                        for x, y in zip(sum(left, []), sum(right, [])))
+    assert error_changed < 1e-8, error_changed
     # A single line, reversed port order. At DC the seven resistors
     # are in series, so the two-port transmission is fixed independently.
     single = []
@@ -981,6 +994,74 @@ Rc n4 0 50
             for i, data in enumerate(row):
                 for j, value in enumerate(data):
                     assert abs(value-ref[4*i+j]) < 1e-12, (f, i, j, value)
+
+
+def shared_states(path):
+    # Unequal R-C-L arms meeting at a common hub. At each port eliminate
+    # the matched source and arm node, then solve just the hub KCL.
+    arms = [(13, 1.0e-12, 4.1e-9), (20, 1.5e-12, 6.3e-9),
+            (28, 1.3e-12, 4.9e-9), (21, 1.9e-12, 5.3e-9)]
+
+    def star(s):
+        b = [1/(s*l+(50+r)*(1+s*s*l*c)) for r, c, l in arms]
+        h = [x*(1+s*s*l*c) for x, (_, c, l) in zip(b, arms)]
+        hub = 1/67 + s*2.3e-12 + sum(x*(1+(50+r)*s*c) for x, (r, c, _) in zip(b, arms))
+        return tuple((1-100*h[i] if i == j else 0)+100*x*y/hub
+                     for i, x in enumerate(b) for j, y in enumerate(b))
+
+    grid = [i*25e6 for i in range(81)]
+    options = dict(mirch=EXE, ohms=(50,)*4, delays_s=(0,)*4, max_error=1e-8)
+    write(path, grid, (50,), star)
+    fit = fit_touchstone(path, **options)
+    # One state per independent L or C, shared across all four drives.
+    assert fit.state_space and len(fit.state_space.a) == 9
+    refuse("reserved for hierarchy", fit.subckt, "06.02_board")
+    assert fit.gain_bound <= 1+1e-12 and fit.gain_scale == 1.
+    assert max(abs(x-y) for x, y in zip(sum(fit.dc_s, ()), star(0))) < 1e-12
+    deck = fit.subckt("star") + "Xc n1 0 n2 0 n3 0 n4 0 star\n"
+    worst = 0.
+    for f, matrix in ports(deck, fit.ohms, "--linear", "12.5Meg", "1987.5Meg", "80"):
+        ref = star(1j*math.tau*f)
+        worst = max(worst, *(abs(x-y) for x, y in zip(sum(matrix, []), ref)))
+    assert worst < 1e-11, worst
+    physical = "Rh hub 0 67\nCh hub 0 2.3p\n" + "".join(
+        f"R{i} n{i} m{i} {r}\nC{i} m{i} 0 {c}\nL{i} m{i} hub {l}\n"
+        for i, (r, c, l) in enumerate(arms, 1))
+    drive = """Vd d 0 pwl(0 .3 .1n .3 .2n 1)
+Rs d n1 41
+R2load n2 0 75
+R3load n3 0 42
+R4load n4 0 60
+.tran to=2n maxstep=2p rtol=1e-5
+.measure bias v(n2) at=0
+.measure edge v(n3) at=.35n
+.measure tail v(n4) at=1.8n
+"""
+    target, result = run(physical+drive), run(deck+drive)
+    transient = max(abs(v-result[key]) for key, v in target.items())
+    assert transient < 5e-6, (target, result)
+    # The very first non-DC point is reserved. A passive replacement
+    # must not influence the selection or trigger a second fit.
+    write(path, grid, (50,), lambda s: (0,)*16 if 0 < s.imag < math.tau*40e6 else star(s))
+    refuse("withheld", fit_touchstone, path, **options)
+
+    # Challenge the storage certificate directly. A stable peak between
+    # samples has gain 1.1 only for coherent drive. The other response
+    # stays small everywhere on the axis despite a right-half-plane pole.
+    from mirch._channel_loewner import identify
+    from mirch._channel_storage import certify
+
+    def peak(q):
+        return .0055*q/(1+.01*q+q*q)
+
+    for transfer in (peak, lambda q: .01/(1-2*q)):
+        rows = [(f, (transfer(1j*f/512.5e6),)*4 + (0.,)*12) for f in grid[::2]]
+        assert all(2*abs(row[0]) < 1 for _, row in rows)
+        trial = identify(rows, 4, tuple(x.real for x in rows[0][1]))
+        assert max(abs(x-y) for f, row in rows
+                   for x, y in zip(row, trial.response(f))) < 1e-10
+        refuse("certify passivity", certify, trial)
+    return worst, transient
 
 
 def rotating_mode(path):
@@ -1164,6 +1245,7 @@ with TemporaryDirectory() as folder:
     narrow = narrow_sweeps(path)
     two_poles(path)
     crossing(path.with_suffix(".s4p"))
+    shared = shared_states(path.with_suffix(".s4p"))
     rotating_mode(path.with_suffix(".s4p"))
     repeated = repeated_ladders(path.with_suffix(".s4p"))
     skin = dispersive_ladder(path)
@@ -1180,4 +1262,4 @@ with TemporaryDirectory() as folder:
         print(dict(max_midpoint_error=step[0], half_error_s=step[1],
                    split_and_pi=lines, clamp_error_v=clamp, resonance=ringing, mixed_modes=modes,
                    trace=trace, passive=passive, edge=edge, high_order=high, narrow=narrow, repeated=repeated,
-                   skin=skin, bus=bus, symmetric=symmetric, diplexer=split))
+                   skin=skin, bus=bus, shared=shared, symmetric=symmetric, diplexer=split))

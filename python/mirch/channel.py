@@ -11,6 +11,7 @@ import subprocess
 from typing import Iterable
 
 from ._channel_ladder import RepeatedLadder, identify as _identify_ladder
+from ._channel_loewner import Realization, identify as _realization
 from ._channel_states import ReflectionMode, emit_chain, states as _states, two_port as _two_port
 
 
@@ -31,7 +32,8 @@ def _quantity(value, name, *, zero=False):
 
 def _name(name):
     if not isinstance(name, str) or not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_]*", name):
-        raise ValueError("Expected a subcircuit identifier")
+        raise ValueError("Expected a subcircuit identifier starting with a letter or digit. "
+                         "Use letters, digits and underscores. '.' is reserved for hierarchy.")
     return name
 
 
@@ -408,11 +410,15 @@ class Channel:
     gain_scale: float = 1.
     repeated_ladder: RepeatedLadder | None = None
     reflection_modes: tuple[ReflectionMode, ReflectionMode] | None = None
+    state_space: Realization | None = None
 
     @property
     def dc_s(self) -> tuple[tuple[float, ...], ...]:
         """Real power-wave S at zero frequency, indexed by receiver then drive."""
         n = len(self.ohms)
+        if self.state_space:
+            flat = tuple(x.real for x in self.state_space.response(0.))
+            return tuple(flat[i:i+n] for i in range(0, len(flat), n))
         if self.reflection_modes:
             flat = _two_port(*(mode.response(0.).real for mode in self.reflection_modes))
             return flat[:2], flat[2:]
@@ -463,6 +469,8 @@ class Channel:
                 mode.emit(lines, pairs, j)
             return "\n".join([*lines, ".ends", ""])
 
+        if self.state_space:
+            self.state_space.emit(lines, pairs)
         if self.state_times_s:
             for j, pair in enumerate(pairs, 1):
                 if not any(any(row[j-1::n]) for row in self.residues):
@@ -669,11 +677,7 @@ def _reflection_modes(training, z, limit, upper_gap):
     # A common denominator for S11 and S21 must include the poles
     # of both half circuits. Fit the reflections separately when
     # training resolves the exchange symmetry to high accuracy.
-    if len(z) != 2 or z[0] != z[1] or training[-1][0] > 2*training[0][0]:
-        return None
     tolerance = min(limit, 1e-7)
-    if any(max(abs(a-d), abs(b-c)) > 1e-12 for _, (a, b, c, d) in training):
-        return None
     fits = []
     try:
         for sign in (1, -1):
@@ -740,6 +744,45 @@ def _model_bound(direct, residues, times, state_times, z, pole=None):
     return bound
 
 
+def _shared_states(training, anchor, z, limit):
+    # A single state basis for all ports avoids high powers of frequency
+    # and one copy of every pole per input. Only accept close recovery.
+    if (not 2 <= len(z) <= 8 or len(set(z)) != 1 or len(training) < 6
+            or not 0 < 1/z[0] < math.inf):
+        return None
+    from ._channel_storage import certify
+
+    budget = min(limit, _MAX_LOSS)
+    try:
+        model = _realization(training, len(z), anchor)
+        error = _response_error(training, model.response, budget, "fit")
+        if anchor is not None:
+            _response_error([(0., anchor)], model.response, min(limit, 1e-12), "DC")
+        elif not all(math.isfinite(abs(v)) for v in model.response(0.)):
+            return None
+        direct_gain = _norm(model.direct)
+    except (ValueError, ArithmeticError):
+        return None
+
+    # Preserve measured and supplied DC. Use the same small insertion
+    # loss policy as for derivative chains, recertifying after rounding.
+    losses = (0.,) if anchor is not None else (0., math.sqrt(math.ulp(1.)), _MAX_LOSS)
+    for loss in losses:
+        scale = 1 - min(loss, .1*limit)
+        if direct_gain*scale <= 1+1e-12:
+            trial = model.scaled(scale) if loss else model
+            try:
+                bound = certify(trial)
+                if loss:
+                    error = _response_error(training, trial.response, limit, "fit")
+                return trial, error, bound, scale
+            except (ValueError, ArithmeticError):
+                pass
+        if loss >= .1*limit:
+            break
+    return None
+
+
 def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float],
                    delays_s: Iterable[float], max_error: float,
                    time_constants_s: Iterable[float] | None = None,
@@ -754,7 +797,9 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     two-, four-, six- and eight-ports can also use a passive ladder. Supply
     stable time constants or pass () for a static scattering matrix.
     Symmetric narrow-band two-ports with equal references and
-    extrapolated DC can use separate even and odd fits.
+    extrapolated DC can use separate even and odd fits. Automatic fits
+    on two to eight equal-reference ports may also recover up to 40
+    shared states by factoring frequency differences.
     For files starting above DC, supply a real DC matrix or opt into
     dc="extrapolate" for a fitted DC.
     Instead of real poles, select one conjugate pair by resonance="fit"
@@ -792,7 +837,16 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
         direct, pole = _fit_resonance(training, anchor, resonance)
     elif time_constants_s is None:
         upper_gap = (len(samples) - start) % 2 == 0
-        modal = _reflection_modes(training, z, limit, upper_gap) if anchor is None else None
+        # On a narrow two-port sweep, nearly dependent powers of frequency
+        # can hide the rank. Use symmetry if present, divided differences
+        # otherwise. Also avoid the per-transfer order sweep on many ports.
+        modal = None
+        prefer_shared = len(z) >= 4
+        if len(z) == 2 and z[0] == z[1] and training[-1][0] <= 2*training[0][0]:
+            prefer_shared = any(max(abs(a-d), abs(b-c)) > 1e-12
+                                for _, (a, b, c, d) in training)
+            if not prefer_shared and anchor is None:
+                modal = _reflection_modes(training, z, limit, upper_gap)
 
         def validate_modes():
             modes, fit_error, bound, scale = modal
@@ -802,16 +856,7 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
                            validation, bound, samples[0][0], source, passivity_tol=tolerance,
                            samples_over_default=excess, gain_scale=scale, reflection_modes=modes)
 
-        # Prefer two smaller certified fits on a symmetric narrow sweep.
-        # If they need added loss, try the common denominator first.
-        if modal is not None and modal[3] == 1.:
-            return validate_modes()
-        try:
-            model, fit_error, bound, scale, endpoints = _default_model(
-                training, anchor, limit, z, upper_gap)
-        except ValueError as failure:
-            if modal is not None:
-                return validate_modes()
+        def fit_ladder():
             # A repeated ladder can reproduce the entire network with
             # fewer states than a high-order chain on every drive.
             result = _identify_ladder(training, z, limit) if anchor is None else None
@@ -825,8 +870,41 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
                 return Channel(z, delays, (), direct, (), samples[-1][0], fit_error,
                                validation, 1., samples[0][0], source, passivity_tol=tolerance,
                                samples_over_default=excess, repeated_ladder=ladder)
+
+        def fit_shared():
+            result = _shared_states(training, anchor, z, limit)
+            if result is None:
+                return None
+            shared, error, bound, scale = result
+            validation = _response_error(samples[1-start::2], shared.response, limit, "withheld")
+            return Channel(z, delays, (), shared.direct, (), samples[-1][0], error,
+                           validation, bound, samples[0][0], source, passivity_tol=tolerance,
+                           samples_over_default=excess, gain_scale=scale, state_space=shared)
+
+        if prefer_shared:
+            structured = fit_ladder() or fit_shared()
+            if structured is not None:
+                return structured
+
+        # Prefer two smaller certified fits on a symmetric narrow sweep.
+        # If they need added loss, try the common denominator first.
+        if modal is not None and modal[3] == 1.:
+            return validate_modes()
+        try:
             model, fit_error, bound, scale, endpoints = _default_model(
-                training, anchor, limit, z, upper_gap, previous_failure=failure)
+                training, anchor, limit, z, upper_gap)
+        except ValueError as failure:
+            if modal is not None:
+                return validate_modes()
+            if not prefer_shared and (ladder := fit_ladder()) is not None:
+                return ladder
+            try:
+                model, fit_error, bound, scale, endpoints = _default_model(
+                    training, anchor, limit, z, upper_gap, previous_failure=failure)
+            except ValueError:
+                if not prefer_shared and (shared := fit_shared()) is not None:
+                    return shared
+                raise
         direct, residues, times, state_times = model
     else:
         times = tuple(_quantity(t, "time constant in seconds") for t in time_constants_s)

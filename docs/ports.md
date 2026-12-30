@@ -213,13 +213,16 @@ Omit `-o` to print the deck, or combine `--json` and `-o` for fit data,
 pin order, error maxima and the DC matrix. The command creates a new
 include file only after all checks pass. Keep the original S file.
 Use `--name` to choose the subcircuit name. Use ASCII letters, digits
-and underscores, starting with a letter or digit.
+and underscores, starting with a letter or digit. A dot denotes hierarchy.
 
-The automatic search can fit a common real pole and shared denominators
-through order 16. It tries orders 1 to 12 first and preserves qualifying
-narrow-band fits and repeated ladders before trying larger shared
-denominators. Each candidate must meet `--max-error` on the training
-grid, be stable and pass the all-frequency gain check.
+The automatic search can fit a common real pole, shared denominators
+through order 16 and [shared states](#one-set-of-states-for-all-ports).
+For four or more ports and for asymmetric two-ports measured within
+one octave, it tries a repeated ladder and then shared states before
+searching denominator orders. Otherwise it preserves smaller narrow-band
+fits and tries a repeated ladder after orders 1 to 12, then orders 13
+to 16 and finally shared states. Each candidate must meet `--max-error`
+on the training grid, be stable and pass the all-frequency gain check.
 A low-order approximation to a passive circuit can fail the gain check.
 When extrapolating DC, automatic selection can try a small uniform
 reduction of the fitted S matrix if the original training error is at
@@ -228,7 +231,8 @@ budget. Check `gain_scale` in the JSON or the subcircuit comment for
 this added loss. The scaled model must pass the same gain and error
 checks. A fixed order, measured DC or supplied DC precludes scaling.
 
-If the split reserves the highest frequency for validation, prefer the
+During a denominator order search, if the split reserves the highest
+frequency for validation, prefer the
 first qualifying order that can also predict the last two **training**
 frequencies when fitted without them. This helps detect poor extrapolation
 at a [sparse band edge](../tests/channel_fit/README.md#predicting-the-upper-band-edge).
@@ -391,10 +395,31 @@ switching circuit. The [stability and passivity tests](../tests/channel_fit/READ
 cover the fitted model at all frequencies. They cannot establish the
 true response between samples or discover unmeasured delays.
 
+### One set of states for all ports
+
+A channel with 30 storage elements and six ports may need only 30
+states total. Automatic fitting can use a low-rank matrix of frequency
+differences to identify up to 40 states shared by two to eight ports
+with equal reference resistances. The JSON field `state_space` gives the
+matrices `a`, `b`, `c`, row-major `direct` and the time `time_s` in
+seconds. For incident waves u and reflected waves y these encode
+
+```text
+time_s dx/dt = a x + b u
+           y = c x + direct u
+```
+
+This path needs a clear numerical rank and training error at most
+10⁻⁷ before any permitted gain reduction. Measurement noise, missing
+resonances and weakly excited modes can prevent recovery. A quadratic
+energy inequality checked with exact integers certifies stability and
+the coherent gain bound of the emitted coefficients. Check the
+[derivation and independent star circuit](../tests/channel_fit/README.md#shared-states-from-frequency-differences)
+for the distinction between the certificate and sampled accuracy.
+
 ### Repeated passive sections
 
-If no common denominator through order 12 qualifies on the training grid
-and DC is extrapolated, automatic fitting can try a repeated series RL
+When DC is extrapolated, automatic fitting can try a repeated series RL
 and shunt GC circuit. This requires equal references and two, four, six or
 eight ports. The search stops at 64 sections and requires more training
 frequencies than storage elements per trace or mode. The maximum training

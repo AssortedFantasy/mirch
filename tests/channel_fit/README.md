@@ -245,7 +245,9 @@ The quartz ports are open at DC. In the second circuit the input
 capacitors block DC, leaving an 8 MΩ shunt on each port. Expect
 reflection (8 MΩ − 50 Ω)/(8 MΩ + 50 Ω) and zero transmission before
 the reported 10⁻⁸ gain reduction. A matched attenuator on only one
-quartz port breaks the symmetry. Replacing only the first withheld
+quartz port breaks the symmetry. The general shared-state realization
+must then agree with the asymmetric circuit at 160 extra frequencies.
+Replacing only the first withheld
 matrix by zero must separately fail validation. A noisy measurement
 may hide symmetry, and narrow-band agreement cannot establish DC or
 accuracy between samples.
@@ -597,8 +599,9 @@ frequencies the emitted circuit missed the physical pair by at most
 3.16 × 10⁻¹⁵ in complex S. With a biased ramp and unequal loads,
 three DC and transient voltage samples agreed within 0.92 µV. Both
 decks use Mirch, so shared simulator errors remain possible. A single
-changed resistor breaks the symmetry and the fit must refuse. Zeroing
-only the first withheld matrix must fail validation. A reversed
+changed resistor breaks the symmetry. The new shared-state fit must
+capture that mismatch on the separate grid without using a repeated
+ladder. Zeroing only the first withheld matrix must fail validation. A reversed
 seven-section two-port separately tests the inferred DC transmission.
 
 ### Frequency-dependent series loss
@@ -666,3 +669,54 @@ frequencies within 3.77 × 10⁻¹⁵ in complex S. A 1.2 V bias through
 The bias and two switching samples, including −0.12918 V of crosstalk,
 agreed within 84 nV. Both circuits use Mirch. Changing just the lowest
 withheld matrix to zero must fail validation.
+
+
+### Shared states from frequency differences
+
+Run `python3 tests/channel_fit/check.py out/mirch --report` and inspect
+`shared`. Starting from `e0ede08`, challenge the fit with four unequal
+resistive, capacitive and inductive arms at a common hub. Expect nine
+states from four inductors, four shunt capacitors and the hub capacitor.
+The [check](check.py) eliminates each arm analytically, leaving one KCL
+equation for the hub. The resulting S matrix is diagonal plus a rank-one
+correction. On 80 extra midpoints the emitted nine-state circuit agreed
+with that formula to within 1.53 × 10⁻¹⁵ in complex S. Under unequal
+loads and a biased ramp the largest of three voltage differences from
+the actual RLC circuit was below 0.55 µV. Both transient runs used Mirch.
+
+Write q = sT with T chosen at the highest training frequency. If
+S(q) = D + C(qI−A)⁻¹B, then
+
+```text
+(S(p) − S(q)) / (p − q) = −C(pI−A)⁻¹ (qI−A)⁻¹ B.
+```
+
+Take alternating training points as p and q. Combine the rows for p
+and its conjugate to obtain a real state basis. With enough independent
+excitations, pivoted orthogonalization of those rows spans samples of
+X(q) = (qI−A)⁻¹B in unknown coordinates. Fit qX = AX + B and S = CX + D
+by least squares. A known DC sets D after the solve. Large sweeps use
+at most 320 divided by port count training frequencies for identification.
+Every training point counts toward the error test. We require the last
+accepted pivot to be at least 10⁻⁸ times the first and all remaining
+pivots at most 10⁻¹⁰ times the first. The rank is an estimate.
+
+For equal references the rounded voltage-wave gains and power-wave gains
+are identical. Search for a symmetric storage matrix P using a bilinear
+transform and doubling iterations on the discrete bounded-real Riccati
+equation. The iteration is only a way to propose P. Round P to a dyadic
+matrix and verify two strict inequalities on the original continuous
+model by fraction-free integer elimination. Require P positive definite
+and, for every nonzero state and input pair (x,u),
+
+```text
+g² uᵀu − (Cx+Du)ᵀ(Cx+Du) − 2 xᵀP(Ax+Bu) > 0.
+```
+
+For zero input this proves strict decay of xᵀPx. For sinusoidal drives
+the last term is T times the derivative of xᵀPx and averages to zero,
+bounding coherent gain by g = 1 + 10⁻¹². A failed search is inconclusive.
+The check rejects an unstable model with small frequency response and
+a narrow resonance at 512.5 MHz with peak coherent gain 1.1 missed by
+the grid. The certificate applies to this realization. Finite samples
+can still miss a physical resonance or a different DC limit.

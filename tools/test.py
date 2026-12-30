@@ -386,6 +386,7 @@ INPUTS = expand({
     "bench/verify/sensor_compare.py bench/verify/sharing.py": "bench/verify",
     "python/mirch/coupled.py": "coupled",
     "python/mirch/_channel_passivity.py python/mirch/_channel_ladder.py "
+    "python/mirch/_channel_loewner.py python/mirch/_channel_storage.py "
     "python/mirch/_channel_states.py python/mirch/_channel_bus.py": "channel_fit",
     "tools/fit_channel.py python/mirch/line_fit.py": "channel_fit",
     "python/mirch/channel.py": "channel_fit coupled",
