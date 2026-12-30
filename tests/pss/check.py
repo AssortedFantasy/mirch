@@ -759,6 +759,15 @@ C1 out 0 1u
     slow = run(*clock, deck=rc)
     near(slow["mean_v"], 0.5, 6e-9)
     assert slow["iterations"] > 1
+    # A failed second trial should report the previous cycle's measured
+    # drift (0.5 V * 1 us / 1000 s), distinct from its Newton correction.
+    limited = run(*clock, "tran.maxsteps=180", deck=rc, error="E_STEPS")
+    message = limited["error"]["message"]
+    assert "Shooting trial 2" in message and "In trial 1" in message, message
+    near(float(message.split("v(out) changed by ")[1].split()[0]), 5e-10, 1e-15)
+    near(float(message.split("Full Newton correction ")[1].split()[0]), .5, 1e-4)
+    early = run(*clock, "tran.maxsteps=80", deck=rc, error="E_STEPS")
+    assert "Newton correction" not in early["error"]["message"]
 
     # A real breakpoint can round away on the next cycle. Driven shooting
     # must keep the local time and leave a successful trial unprojected.

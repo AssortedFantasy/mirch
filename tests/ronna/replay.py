@@ -84,9 +84,11 @@ def check(i, replay):
         return code
     elif i == 28:
         code = invoke("pss", path, "--warmup", "500n", "--period", "100n", "--probe", "out",
-                      refusal=("E_PSS", "Driven shooting trial"))
-        transient = edited(".end", ".measure a v(out) at=500n\n.measure b v(out) at=600n\n.end")
+                      refusal=("E_PSS", "v(out) changed by"))
+        transient = edited(".tran to=1u", ".tran to=4u\n.measure a v(out) at=500n\n"
+                           ".measure b v(out) at=600n\n.measure c v(out) at=3u\n.measure d v(out) at=4u")
         near("cycle drift", transient["b"]-transient["a"], -.00265, .00003)
+        near("change over ten later cycles", transient["d"]-transient["c"], .148, .001)
         return code
     elif i in (7, 20):
         options = ("--warmup 15u --rise c 5.0 --probe c" if i == 7 else

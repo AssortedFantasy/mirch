@@ -183,6 +183,13 @@ fast transition. It does not establish instability or rule out an orbit.
 Compare the transient at equal drive phases and inspect the size of the
 reported correction before choosing another warmup.
 
+With `--period` and `--probe`, a step limit or stalled restart after
+a complete trial also reports that trial's step count, probe drift over
+the period and full Newton correction. The drift sums the unrounded
+SDIRK2 increments. The correction estimates how far to move the starting
+voltage and can be much larger. For the [Ronna op-amp](../tests/ronna/README.md#still-open)
+they are −2.65 mV and −1.41 V. A failed solve returns no orbit.
+
 In the [floating RC pair](../tests/pss/check.py), a 1 MHz current drive
 sets the differential voltage while two saturated MOSFETs constrain
 the common mode. At `e749ae1` the second trial stalled after one step

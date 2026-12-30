@@ -38,19 +38,38 @@ python3 tests/ronna/replay.py out/mirch --case 3 --case 5 --case 23
 
 ## Still open
 
-* **08** completes warmup but runs out of steps during shooting. A separate
-  transient loses about 3.96 µC from the 22 µF output between 200 and
-  210 µs. The full Newton update can put a diode junction hundreds of
-  volts forward. Shortening that update avoids the nonfinite evaluation
-  here. There is still no verified orbit or periodic AC response.
+* **08** spends 588,413 steps on warmup and 390,034 on the first period.
+  Only 21,553 remain for the second trial. The first trial loses 180.32 mV
+  at the output, consistent with the 3.96 µC lost by the 22 µF capacitor
+  in a separate transient between 200 and 210 µs. The full Newton update
+  of −3.56 V at the output would also drive the junction hundreds of volts
+  forward. Shortening the update avoids that device error. The orbit and
+  periodic AC response remain unverified.
 * **11–13** retain the two [gate-current harmonic diagnostics](../rf/README.md)
   and a failed oscillator phase search. The Quetta controls use explicit
   changes to the current model or observation window.
 * **28** moves about −2.65 mV between equal drive phases at 500 and 600 ns.
-  The unshifted Newton step would change the output by −1.41 V. The next
-  trial stalls within a femtosecond. [Shooting](../../docs/shooting.md)
-  now reports the work and progress instead of spending the full budget.
-  Neither a startup drift nor a failed correction rules out another orbit.
+  The full Newton step would change the output by −1.41 V. The next trial
+  stalls within a femtosecond. A longer transient reverses direction.
+  Between 3 and 4 µs (ten drive periods), the output rises by 147.91 mV
+  versus 147.95 mV with ngspice 47 Gear (100 ps ceiling, `reltol=1e-6`,
+  `vntol=1e-9`, `abstol=1e-12`). Both report contact conductance resets.
+
+### Does a quiet output imply a repeating cycle?
+
+Run `python3 tests/ronna/replay.py out/mirch-models --case 8 --case 28`
+for both [shooting diagnostics](../../docs/shooting.md#restarting-on-a-crossing)
+and the short transient controls. To check the flyback later, change
+its transient to `.tran to=2m maxsteps=20000000` and measure `v(out)`
+and `v(sw)` at 1800 and 1810 µs. On `e0ede08`, the output changed by
+−0.11 mV while the switch voltage fell 6.25 V. With `tran.rtol=2.5e-6`
+and `tran.atol=2.5e-9` the switch fell 4.21 V. The late switch voltage
+also depends on the method in ngspice 47. Gear saw less than 1 mV
+change versus 2.04 V for trapezoidal at a 1 ns ceiling with
+`reltol=1e-5 itl4=100`. Gear stopped at 110 µs with the tighter
+tolerances used for 28 and the default iteration limit. These startup
+observations establish neither a subharmonic nor the absence of a
+possibly unstable one-period solution.
 
 Default solves above use automatic dispatch. Explicit alternative methods
 can still reach the step limit. These are modeled circuit checks, with no

@@ -80,6 +80,7 @@ void validate(const Circuit& c, const Shooting& p) {
                 "An oscillator needs a phase node and positive warmup.");
     else
         require(p.period > 0 && std::isfinite(1/p.period), "Use a positive finite period.");
+    require(p.probe<c.nodes, "Invalid voltage probe.");
     if (p.source>=0 || p.noise) {
         if (p.phase>=0) {
             require(p.noise, "Periodic AC requires a driven orbit.");
@@ -818,6 +819,10 @@ Orbit shoot(Circuit c, const Shooting& p) {
     const double retry_time = startup ? std::min(startup->opt.stop,p.warmup+32*o.period) : p.warmup;
     double maxstep = c.opt.maxstep;
     vector<PeriodicNoise> previous;
+    // The next trajectory overwrites the stage tape, even on failure.
+    // Keep the observed drift separate from the undamped Newton step.
+    struct ProbeUpdate { size_t steps; double drift, correction; };
+    std::optional<ProbeUpdate> probe;
     Vec shorter;
     for (int iteration=1; iteration<=12; ++iteration) {
         o.iterations = iteration;
@@ -844,7 +849,9 @@ Orbit shoot(Circuit c, const Shooting& p) {
                 drift = trial(c,p,o);
             }
             shorter.clear();
+            const double change = p.probe<0 ? 0 : drift[p.probe];
             dx = correction(c,p,o,std::move(drift));
+            if (p.phase<0 && p.probe>=0) probe = {o.steps.size(),change,dx[p.probe]};
             if (o.residual<=1 && o.correction<=1) check_phase(c,p,o);
             // A large step can bounce between startup crossings without
             // reaching the DC solution or tripping the integrator. Give
@@ -853,9 +860,18 @@ Orbit shoot(Circuit c, const Shooting& p) {
                      o.correction>last_correction && o.correction*c.opt.rtol>1./3)
                 throw PhaseLoss("Oscillator Newton correction and drift both increased.");
         } catch (const Error& e) {
-            if (e.code=="E_STEPS")
-                throw Error(e.code,"Shooting trial " + std::to_string(iteration) + " began after " +
-                            std::to_string(prior_steps) + " accepted startup and trial steps. " + e.what(),e.dc);
+            if (e.code=="E_STEPS" || (probe && e.code=="E_PSS")) {
+                std::ostringstream message;
+                if (e.code=="E_STEPS")
+                    message << "Shooting trial " << iteration << " began after " << prior_steps
+                            << " accepted startup and trial steps. ";
+                message << e.what();
+                if (probe)
+                    message << " In trial " << iteration-1 << " (" << probe->steps << " steps over "
+                            << o.period << " s), v(" << c.names[p.probe] << ") changed by " << probe->drift
+                            << " V. Full Newton correction " << probe->correction << " V.";
+                throw Error(e.code,message.str(),e.dc);
+            }
             // Two crossings during growth can seed Newton in the basin
             // of the DC equilibrium or far from a physical period. Retry
             // once from the original startup, within both user budgets.
