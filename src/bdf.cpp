@@ -1,5 +1,6 @@
 // Variable-step BDF on terminal charge, developed in lab/bdf.
 #include "bdf.hpp"
+#include "step_budget.hpp"
 #include "commutation.hpp"
 #include "behavior_events.hpp"
 #include "switches.hpp"
@@ -1681,9 +1682,10 @@ public:
         bool restart_trap=false;
         BsimStall stall;
         double prior=1;
+        StepBudget budget;
         while (t<c.opt.stop) {
             if (stats.steps>=c.opt.maxsteps)
-                throw Error("E_STEPS",method_label()+" reached the step limit at "+number(t)+" s.");
+                throw Error("E_STEPS",budget.explain(c,stats,t,method_label()));
             double span=edge-t;
             double tick=std::nextafter(t,edge)-t;
             double step_limit=sine_steps.limit(t,maxstep);
@@ -1805,10 +1807,11 @@ public:
                 f.h<=std::max(16*tick,std::cbrt(eps)*std::min(span,step_limit));
             error=std::max(error,probe_error);
             if (!std::isfinite(error)) throw Error("E_STEP","Nonfinite projected charge defect.");
+            auto test = probe_limited ? TransientProfile::Current :
+                        error ? TransientProfile::Projected : TransientProfile::Zero;
             if (profile) {
                 auto& counts = error>1 ? profile->rejected : profile->accepted;
-                ++counts[probe_limited ? TransientProfile::Current :
-                    error ? TransientProfile::Projected : TransientProfile::Zero];
+                ++counts[test];
             }
             double factor=std::clamp(.85*std::pow(error,-1./(f.k+1)),.2,1.35);
             // The smooth error model is unreliable on a stiff contact
@@ -1922,6 +1925,7 @@ public:
             stats.bdf_peak_order=std::max(stats.bdf_peak_order,f.k);
             stats.bdf_scaled_residual=std::max(stats.bdf_scaled_residual,trial_residual);
             report("accepted",error);
+            if (StepBudget::near_limit(c,stats)) budget.accept(end-t,test);
             ++stats.steps;
             if (std::exchange(restart_trap,false)) ++stats.trap_restarts;
             retries=0;

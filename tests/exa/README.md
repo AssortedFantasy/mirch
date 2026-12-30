@@ -30,6 +30,11 @@ solver resolves one, replace its diagnostic check with electrical evidence.
   still well below the 70.63 V periodic mean. The check runs both SDIRK2
   and shooting. Case 35 tests explicit trap. Explicit SDIRK2 still runs
   into the step budget, as does trap if coupling rises from 0.95 to 0.97.
+  With `tran.maxsteps=6000000`, SDIRK2 took 3,677,820 and 4,330,542
+  steps respectively. At 95 µs its 6.848296 V and 5.855584 V outputs
+  differ by under 6 µV from BDF with `tran.rtol=1e-7 tran.atol=1e-10`.
+  Default trap differs by 159 µV at 0.95. Refining trap tenfold cut the
+  difference to 35 µV and used just over two million steps.
   A second pass on 28 checks the signed area across the 10 µH leakage
   inductance over eight switching periods. Sampled quadrature at
   `2f7c32f` gave +394 pV·s on auto and −1,317 pV·s on trap. The current

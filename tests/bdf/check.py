@@ -538,6 +538,27 @@ failure = subprocess.run([EXE, "-"], text=True, capture_output=True, timeout=5,
                          input=driven.replace("to=5n", "to=5n maxsteps=2"))
 error = json.loads(failure.stdout)["error"]
 assert failure.returncode and error["code"] == "E_STEPS" and "BDF" in error["message"], error
+assert "2 accepted," in error["message"] and "Last 2 accepted intervals" in error["message"]
+
+# Report accepted motion separately from rejected trials. A ramp into an
+# RC load has curvature at y even when the drive is exactly linear.
+limited = """V1 in 0 pwl(0 0 1n 1)
+R1 in y 1k
+C1 y 0 1p
+.tran to=5n maxsteps=80
+.measure final v(y) at=5n
+"""
+for method in ("bdf", "trap", "sdirk2"):
+    messages = []
+    for flags in ([], ["--profile"]):
+        p = subprocess.run([EXE, *flags, "-", "tran.method="+method], input=limited,
+                           text=True, capture_output=True, timeout=5)
+        err = json.loads(p.stdout)["error"]
+        assert p.returncode and err["code"] == "E_STEPS", err
+        messages.append(err["message"])
+    assert messages[0] == messages[1], messages
+    assert "80 accepted," in messages[0] and "Last 64 accepted intervals" in messages[0], messages
+    assert ("state test at y" if method == "sdirk2" else "projected test") in messages[0], messages
 
 # Direct voltage controls permit exact threshold location. A sensed
 # control or a delayed line still needs event or propagation history.

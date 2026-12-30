@@ -1,4 +1,5 @@
 #include "analysis.hpp"
+#include "step_budget.hpp"
 #include "junction_diode.hpp"
 #include "commutation.hpp"
 #include "bias_hold.hpp"
@@ -1563,15 +1564,16 @@ public:
         double error = 0;
         // Compare once per test family, outside the per-node reductions.
         // Ties belong to the first test that attained the final maximum.
-        // Without profiling only a rejected trial needs a test name.
-        double prior_error = profile ? 0 : 1;
+        // Track accepted tests only for profiling or near the step cap.
+        bool track = profile || StepBudget::near_limit(c,stats);
+        double prior_error = track ? 0 : 1;
         auto mark = [&](Profile::Test test) {
             if (error > prior_error) {
                 dominant = test;
                 prior_error = error;
             }
         };
-        if (profile) dominant = Profile::Zero;
+        if (track) dominant = Profile::Zero;
         auto check_state = [&](int i, double candidate) {
             if (candidate > error) {
                 error = candidate;
@@ -1999,10 +2001,10 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         restart = false; // the post-switch state already includes the right slopes
         retries = 0;
     };
+    StepBudget budget;
     while (t < c.opt.stop) {
         if (stats.steps >= c.opt.maxsteps)
-            throw Error("E_STEPS", "Transient step limit reached at " + number(t) +
-                        " s. Check tolerances, source intervals and maxstep.");
+            throw Error("E_STEPS", budget.explain(c,stats,t,"SDIRK2"));
         // At coincident source and switch events process the source slopes
         // first. A W control can jump here. Publish a single right limit.
         bool slope = restart && !retries && (restart_state && project_currents && !t
@@ -2061,6 +2063,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                 step.invalidate_limit();
                 if (verify) verify(end,x);
                 sample(end,x);
+                if (StepBudget::near_limit(c,stats)) budget.accept(end-t,Profile::Zero);
                 t=end;
                 ++stats.steps;
                 retries=0;
@@ -2230,6 +2233,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (verify) verify(end,x);
         if (observer) step.observe(end, observer);
         report("accepted",error);
+        if (StepBudget::near_limit(c,stats))
+            budget.accept(end-t,holding ? Profile::Zero : step.dominant,step.state_row);
         ++stats.steps;
         const bool smooth = !restart && !retries && !holding && probe_span == 0;
         if (profile) ++profile->accepted[step.dominant];

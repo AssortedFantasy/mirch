@@ -1411,7 +1411,11 @@ For the adaptive solver,
 (default 1,000,000), `rtol` defaults to 1e−5 and `atol` to 1e−8 V.
 Append `tran.maxsteps=10000` to a run to limit the work without editing
 the deck. On `E_STEPS`, compare the time reached with the end of the
-last input edge before increasing the limit.
+last input edge before increasing the limit. BDF, trap and SDIRK2 report
+accepted and rejected counts and the range of the last 64 accepted step
+sizes (or fewer for a smaller cap). The leading error test in this window
+can identify a fast state. A large value relative to other tests does
+not mean that the accepted step failed its tolerance.
 The branch current allowance in A is 0.001 times the voltage allowance.
 These controls guide local error. Check a critical measurement by
 refining both step size and tolerance. Analytical paths have no time grid.
