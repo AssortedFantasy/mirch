@@ -2091,7 +2091,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             bool exhausted = ++retries >= 24 || next == end;
             stall.check(c,x,t,h,exhausted,e);
             if (exhausted)
-                throw Error(e.code, "At " + number(t) + " s with h=" + number(h) + " s. " + e.what());
+                throw Error(e.code, "At " + number(t) + " s with h=" + number(h) + " s. " + e.what() +
+                            bsim_stall_context(c,x,-1));
             if (e.code == "E_NEWTON" && step.retry_storage(x)) continue;
             h = std::max(h * 0.25, next - t);
             continue;
@@ -2135,10 +2136,12 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             if (std::nextafter(t,end) == end)
                 throw Error("E_TIME_RESOLUTION", "Transient error test needs a time between " +
                             number(t) + " and " + number(end) + " s. " + step.failed_test(h,error) +
-                            " Widen source edges or shorten the run.");
+                            " Widen source edges or shorten the run." +
+                            bsim_stall_context(c,x,step.dominant==Profile::State ? step.state_row : -1));
             if (++retries >= 32)
                 throw Error("E_STEP", "Transient error test failed at " + number(t) +
-                            " s. " + step.failed_test(h,error) + " Check source slopes and tolerances.");
+                            " s. " + step.failed_test(h,error) + " Check source slopes and tolerances." +
+                            bsim_stall_context(c,x,step.dominant==Profile::State ? step.state_row : -1));
             // A post-corner algebraic displacement just above tolerance
             // can keep the same error as h shrinks. A quadratic controller
             // can then exhaust all retries before the short-step jump test.

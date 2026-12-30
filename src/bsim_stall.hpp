@@ -5,6 +5,12 @@
 
 namespace mirch {
 
+#ifdef MIRCH_BSIM4
+string bsim_stall_context(const Circuit&, const Vec&, int row);
+#else
+inline string bsim_stall_context(const Circuit&, const Vec&, int) { return {}; }
+#endif
+
 // A sequence of successful one-tick steps interspersed with Newton
 // failures can outlive the ordinary per-step retry counter.
 class BsimStall {

@@ -240,6 +240,91 @@ std::array<int,4> bsim_intrinsic_pins(const Device& d, vector<std::pair<int,int>
     return inner;
 }
 
+// Only after retries are exhausted. Inspect the device at the accepted
+// bias, independently of the failing Newton iterate or stage current.
+// Never use the samples to change Q, the integration grid or acceptance.
+string bsim_stall_context(const Circuit& c, const Vec& x, int row) {
+    std::ostringstream note;
+    note << std::setprecision(17);
+    for (const auto& d : c.devices) if (d.bsim) {
+        const auto pins = bsim_intrinsic_pins(d);
+        if (row >= 0 && row >= d.bsim_start && row < d.bsim_start+d.bsim_count) {
+            note << " At the last accepted bias " << d.name << " has intrinsic Vds="
+                 << get(x,pins[0])-get(x,pins[2]) << " V and Vgs="
+                 << get(x,pins[1])-get(x,pins[2]) << " V. Check the BSIM4 bias range.";
+            return note.str();
+        }
+        double v[MIRCH_BSIM_MAX]{};
+        for (int i=0; i<4; ++i) v[i]=get(x,d.pin[i]);
+        if (d.bsim_count) std::copy_n(x.begin()+d.bsim_start,d.bsim_count,v+4);
+        auto inner = [&](int k) { return pins[k]==d.pin[k] ? k : 4+pins[k]-d.bsim_start; };
+        const int gate=inner(1), drain=inner(0), source=inner(2);
+        auto sample = [&](int k, double h) {
+            double old=v[k];
+            v[k]+=h;
+            auto* eval=mirch_bsim4_load(d.bsim.get(),v);
+            v[k]=old;
+            return eval;
+        };
+        // At capMod=0 inversion onset, the two pieces can use different
+        // effective bulk voltages. A kink alone still has bounded slopes.
+        // Look for a resolved charge gap unchanged by a 10x smaller span
+        // and far above the displacement predicted by either tangent.
+        if (d.model.bsim_params && std::ranges::any_of(*d.model.bsim_params,
+                [](const auto& p) { return p.first=="capmod" && p.second==0; })) {
+            double gap=0;
+            for (double h : {1e-9,1e-10}) {
+                auto* plus=sample(gate,h);
+                if (!plus) break;
+                double q=plus->q[gate], cap=std::abs(plus->c[gate][gate]);
+                auto* minus=sample(gate,-h);
+                if (!minus) break;
+                double delta=q-minus->q[gate];
+                cap=std::max(cap,std::abs(minus->c[gate][gate]));
+                double scale=std::max(std::abs(q),std::abs(minus->q[gate]));
+                if (!(std::abs(delta)>32*2*h*cap && std::abs(delta)>1e-10*scale)) break;
+                if (gap && std::abs(delta-gap)<.05*std::abs(gap)) {
+                    note << " Near the last accepted bias " << d.name
+                         << " BSIM4 capMod=0 shows a possible gate charge discontinuity."
+                            " Sweeping only the intrinsic gate by +/-1 nV and +/-0.1 nV gives"
+                            " charge differences " << gap << " C and " << delta
+                         << " C. Check the charge model near inversion onset.";
+                    return note.str();
+                }
+                gap=delta;
+            }
+        }
+        // With three private D/G/S contacts, eliminate the two diffusion
+        // rates from their charge equations. The remaining coefficient
+        // multiplies the gate rate. A sign change nearby with a regular
+        // diffusion block is evidence of a local fold in the storage law.
+        if (d.bsim_count!=3 || drain<4 || source<4 || gate<4 ||
+            std::abs(v[drain]-v[source])<=1e-6) continue;
+        auto slope = [&](double h) {
+            auto* e=sample(drain,h);
+            if (!e) return infinity;
+            auto& a=e->c;
+            double p=a[drain][drain]*a[source][source];
+            double q=a[source][drain]*a[drain][source];
+            if (!(p-q>1e-6*(std::abs(p)+std::abs(q)))) return infinity;
+            double u=(a[source][source]*a[drain][gate]-a[drain][source]*a[source][gate])/(p-q);
+            double w=(a[drain][drain]*a[source][gate]-a[source][drain]*a[drain][gate])/(p-q);
+            return a[gate][gate]-a[gate][drain]*u-a[gate][source]*w;
+        };
+        double mid=slope(0), left=slope(-1e-6), right=slope(1e-6);
+        if (std::isfinite(left) && std::isfinite(right) && left*right<0 &&
+            std::abs(mid)<.1*std::min(std::abs(left),std::abs(right))) {
+            note << " At the last accepted bias " << d.name
+                 << " has a nearly singular BSIM4 private charge matrix. Eliminating the"
+                    " drain and source rates leaves a gate coefficient " << mid
+                 << " F. Shifting only intrinsic drain voltage by -1 and +1 uV gives "
+                 << left << " F and " << right << " F. Check forward body bias and charge fit.";
+            return note.str();
+        }
+    }
+    return {};
+}
+
 // Inspect only accepted voltages. At high forward body bias the BSIM4
 // charge law can have a negative partial slope on a resistively tied
 // body. The diagonal alone cannot establish instability of the DAE.

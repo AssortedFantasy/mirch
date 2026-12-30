@@ -1745,7 +1745,8 @@ public:
                 bool exhausted=++retries>=24 || f.h==tick;
                 stall.check(c,past.front().x,t,f.h,exhausted,e);
                 if (exhausted)
-                    throw Error(e.code,"At "+number(t)+" s with h="+number(f.h)+" s. "+e.what());
+                    throw Error(e.code,"At "+number(t)+" s with h="+number(f.h)+" s. "+e.what()+
+                                bsim_stall_context(c,past.front().x,-1));
                 h=.25*f.h;
                 continue;
             }

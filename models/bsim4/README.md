@@ -200,6 +200,51 @@ The report includes the original failed row. No charge or contact law
 is changed. A coarser step that skips the fast motion can mask the
 failure, so check sensitivity to the step grid and the model's bias range.
 
+### Charge diagnostics at an exhausted transient step
+
+Reproduce the four EXA failures on base `fb42859` with the same model
+build and cases. The diagnostics use the last accepted bias. They leave
+the equations, error codes and acceptance tests unchanged.
+
+```sh
+for i in 01 02 21 25; do
+    out/mirch-models run tests/exa/cases/"${i}"_*.cir --json
+done
+```
+
+In **01** the fast gate drive raises the PMOS drain to 2.992 V against a
+2.3 V body. Each of the three private contacts obeys a charge balance.
+Eliminating the drain and source rates leaves a gate coefficient of
+6.52 × 10⁻²¹ F at 263.883 ps with BDF. Moving only the intrinsic drain
+by −1 and +1 µV changes this coefficient to +5.99 and −5.98 aF.
+The nearly singular local matrix suggests a fold even though all three
+diagonal capacitances are positive. This check requires a regular
+diffusion block and cannot establish whether another trajectory exists.
+All three integrators fail here. With 800 ps edges the run completes.
+
+In **02** and **25** the `capMod=0` expressions for depletion and
+inversion can disagree at threshold. In ngspice 47 BSIM4.8.3, for
+negative effective body bias, the depletion expression uses the raw
+body bias while the threshold uses the effective one. A continuous
+piecewise smooth gate charge with bounded derivatives should give
+about a tenth the difference when the voltage span shrinks tenfold,
+even across a kink. Moving only the intrinsic gate by ±1 and ±0.1 nV
+gives −753.25 and −753.27 zC for the PMOS in 02 with BDF, and −21.50
+and −21.60 zC for the NMOS in 25 with SDIRK2. The diagnostic requires
+agreement within 5% and a gap over 32 times the larger endpoint slope
+times the span on both sweeps. This is evidence of a possible jump.
+Finite samples cannot rule out a sharp continuous transition between
+them. BDF completes 25 but completion alone does not resolve the gate
+current impulse. Changing both cards to `capMod=1` or `2` lets both
+cases finish and changes the model.
+
+In **21** the ideal amplifiers have gain 1000 and no output rails.
+At 10.448 ns, `Ms9` sees 888.05 V intrinsic drain to source and
+−11.15 V gate to source despite the 1.8 V supply. When the local
+error test stalls at a private node the report includes its device's
+intrinsic voltages. Check operating range and initial feedback bias.
+The step failure remains open.
+
 ## Transients with simultaneous gate, body and diffusion contacts
 
 Use [networks.py](networks.py) with a nominal [FreePDK45
