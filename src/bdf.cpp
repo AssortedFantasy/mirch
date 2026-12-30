@@ -499,6 +499,7 @@ class BDF {
     vector<const Device*> coils;
     bool trap = c.opt.method==TranMethod::Trap;
     vector<const Device*> channels;
+    vector<bool> commutating;
     Vec slopes, next_corner, voltage_rate;
     vector<const Device*> voltage;
     bool project_sine = false, nonlinear_sensor = false;
@@ -1047,6 +1048,12 @@ class BDF {
                 // Residual units are A for KCL and V for voltage constraints.
                 double floor = c.opt.atol * (i<c.nodes ? 1e-3 : 1);
                 double budget = .01*(floor + c.opt.rtol*std::abs(sys.f[i])) + roundoff;
+                // A residual below the usual absolute KCL tolerance
+                // can still reverse the winding current in the last
+                // ticks of channel conduction. Resolve its sign down to
+                // the rounding floor before the one-tick projection.
+                if (!commutating.empty() && commutating[i] && dynamic==0)
+                    budget=std::min(budget,.01*floor*std::sqrt(eps)+roundoff);
                 double kcl = infinity;
                 if (i<c.nodes) {
                     if (compact && update<=.1 && !differential(i) && std::abs(rhs[i])>budget) {
@@ -1579,6 +1586,16 @@ public:
                     maxstep = std::min(maxstep,.03125/d.source.args[2]);
                 if (d.source.wave!=Wave::Tone) drives.push_back(&d);
             }
+        }
+        if (!channels.empty()) {
+            vector<bool> terminal(c.size());
+            for (const Device* d : channels)
+                for (int i : {d->pin[0],d->pin[2]}) if (i>=0) terminal[i]=true;
+            for (const auto& d : c.devices) if (d.kind==Kind::L)
+                for (int i : {d.pin[0],d.pin[1]}) if (i>=0 && terminal[i]) {
+                    if (commutating.empty()) commutating.resize(c.size());
+                    commutating[i]=true;
+                }
         }
         if (trap) winding_kcl = algebraic_winding_nodes(c);
         sine_steps.spectrum(c.queries);

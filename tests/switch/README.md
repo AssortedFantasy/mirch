@@ -146,3 +146,12 @@ full coupled winding matrix recover the physical voltage. In the
 series divider test the unloaded secondary initially has zero voltage,
 so the primary contributes 1.5 mH and the 1 mH leakage coil gets 40%
 of the applied voltage. Reversing the primary keeps this division.
+
+For a level 1 MOS bridge with no channel storage, the current through
+a reverse channel can fall to zero inside one representable time tick.
+The switch node then becomes floating except for the inductor. BDF
+tightens the static KCL check on the shared channel and winding node
+and tries backward Euler substeps inside the tick. The same endpoint
+agreement and interior excursion checks used for diode commutation
+apply. The reduced bridge checks both zero residual current and zero
+voltage across the coil after turn-off.

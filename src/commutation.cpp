@@ -18,10 +18,15 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                       Stats& stats, Vec& finish, Vec& unresolved,
                       const Vec* start_tail, Vec* end_tail) {
     if (std::nextafter(t,end)!=end) return false;
-    bool winding=false, diode=false;
+    bool winding=false, diode=false, channel=false;
     Vec drive(c.size());
     for (const auto& d:c.devices) {
         if (continuous_switch(d)) continue;
+        if ((d.kind==Kind::NMOS || d.kind==Kind::PMOS) && d.model.level==1 &&
+            !d.physics && !d.model.cgs && !d.model.cgd) {
+            channel=true;
+            continue;
+        }
         if (d.kind==Kind::D || (junction_diode(d) && !junction_storage(d) && !junction_breakdown(d))) {
             diode=true;
             continue;
@@ -48,7 +53,7 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
         // In particular no hidden history, discrete events or nonlinear Q.
         return false;
     }
-    if (!winding || !diode) return false;
+    if (!winding || !(diode || channel)) return false;
 
     DevicePlan plan(c);
     plan.split_storage();
@@ -90,6 +95,12 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                 for (int i=0;i<c.size();++i) {
                     double budget=.01*((i<c.nodes ? 1e-3 : 1.)*c.opt.atol+c.opt.rtol*std::abs(s.f[i]))
                                   +64*std::numeric_limits<double>::epsilon()*norm[i];
+                    // In a floating dead-time interval the channel can
+                    // carry less than a tick's change in winding current.
+                    // Require the same tighter KCL as the entering step.
+                    if (channel && i<c.nodes)
+                        budget=std::min(budget,1e-5*c.opt.atol*std::sqrt(std::numeric_limits<double>::epsilon())
+                                       +64*std::numeric_limits<double>::epsilon()*norm[i]);
                     if (!std::isfinite(rhs[i]) || !std::isfinite(budget)) return false;
                     balanced &= std::abs(rhs[i])<=budget;
                     rhs[i]=-rhs[i];
@@ -99,7 +110,7 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                 for (int i=0;i<c.size();++i)
                     update=std::max(update,std::abs(rhs[i])/tolerance(i,x[i]));
                 if (balanced && update<.1 && it) break;
-                if (it>=48) return false;
+                if (it>=(channel ? 96 : 48)) return false;
                 for (int i=0;i<c.size();++i) dx[i]+=rhs[i];
             }
             for (int i=0;i<c.size();++i) {
@@ -123,7 +134,8 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                     if (std::abs(x[i]-start[i])>tolerance(i,x[i])) unresolved[i]=x[i]-start[i];
                 finish=x;
                 if (end_tail) *end_tail=low;
-                constexpr auto note=" Refined diode commutation inside one time tick with backward Euler.";
+                const char* note=channel ? " Refined MOS commutation inside one time tick with backward Euler."
+                                         : " Refined diode commutation inside one time tick with backward Euler.";
                 if (stats.dispatch.find(note)==string::npos) stats.dispatch+=note;
                 return true;
             }

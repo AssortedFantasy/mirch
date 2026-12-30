@@ -352,3 +352,22 @@ Rload s 0 1
 """
 for ends in ("m 0", "0 m"):
     close(run(series.replace("Lp m 0", "Lp "+ends)), "peak", (1-1e-6)*1.5/2.5, 1e-12)
+
+# With both gates off and no channel capacitance, inductive current
+# initially flows backwards through Mn. At extinction both channels
+# cut off, requiring zero current and hence zero winding voltage.
+dead = """.model nf nmos (level=1 vto=.5 kp=200u lambda=.02)
+.model pf pmos (level=1 vto=-.5 kp=100u lambda=.02)
+Va a 0 3
+Vb b 0 1.5
+Voff g 0 pwl(0 0 1n 3)
+Mp sw g a a pf w=200u l=1u
+Mn sw 0 0 0 nf w=100u l=1u
+L1 sw b 2u
+.tran to=200n method=bdf
+.measure vhold v(sw) at=200n
+.measure final i(L1) at=200n
+"""
+row = run(dead)
+close(row, "vhold", 1.5, 1e-10)
+close(row, "final", 0., 1e-15)
