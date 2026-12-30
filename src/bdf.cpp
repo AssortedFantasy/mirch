@@ -878,6 +878,7 @@ class BDF {
     Vec tail, low;
     bool refined_start = false;
     std::deque<Point> past;
+    Vec trial_rate, accepted_rate;
     Vec x, prediction, predicted_charge, history, rhs, currents, scale, dense, start_flow;
     struct Gate {
         int p,n;
@@ -1337,7 +1338,7 @@ class BDF {
             prediction[i]=e;
             x[i]=a.x[i]+e;
             tail[i] = 0;
-            history[i] = f.trapezoid ? a.flow[i] : q/f.h;
+            history[i] = f.trapezoid ? (accepted_rate.empty() ? a.flow[i] : -accepted_rate[i]) : q/f.h;
             dense[i] = v/f.h;
         }
         // In a storage-free row, F_old is exactly zero by KCL. Carrying
@@ -1431,6 +1432,7 @@ class BDF {
             double worst = 0;
             for (int i=0; i<c.size(); ++i) {
                 double dynamic = f.alpha*rhs[i] + history[i];
+                if (!trial_rate.empty()) trial_rate[i]=dynamic;
                 rhs[i] = -sys.f[i] - dynamic;
                 double q_error = differential(i) ? 0 : 64*eps*f.alpha*(std::abs(a.q[i])+std::abs(sys.q[i]));
                 double roundoff = 64*eps*scale[i] + q_error;
@@ -2099,6 +2101,18 @@ public:
             controlled=std::any_of(sensors.begin(),sensors.end(),[](bool b){return b;});
         }
         feedback();
+        // F + dQ/dt = 0 gives two equivalent histories for trap.
+        // In feedback circuits even a tiny Newton residual in F can
+        // alternate forever in an algebraic equation or a floating
+        // capacitor island. Keep the actual charge rates from the
+        // accepted step so those constraints have no spurious drive.
+        // Preserve F for the separate feedback predictor and for
+        // circuits whose endpoints may be projected after Newton.
+        if (trap && (controlled || !controls.empty()) && !compact &&
+            !corners.projects() && !project_sine) {
+            trial_rate.resize(c.size());
+            accepted_rate.resize(c.size());
+        }
         plan->split_storage();
         if (use_compiled_plan(c))
             direct = std::make_unique<CompiledPlan>(c,CompiledPlanOptions{.split_storage=true});
@@ -2457,6 +2471,7 @@ public:
             if (StepBudget::near_limit(c,stats)) budget.accept(end-t,test);
             if (grid && grid->record) grid->steps.emplace_back(end,edge);
             if (replay) ++grid->matched;
+            if (!trial_rate.empty()) trial_rate.swap(accepted_rate);
             ++stats.steps;
             if (std::exchange(restart_trap,false)) ++stats.trap_restarts;
             retries=0;

@@ -53,6 +53,58 @@ expected = ((math.e-1)*math.exp(19)-1)*1e-9
 check(run(growing), "signal", expected, 3e-5)
 check(run(growing, "tran.method=sdirk2", method="sdirk2"), "signal", expected, 3e-5)
 
+# Two integrating amplifiers feed a continuously variable switch. Its
+# closed control loop used to repeat a six-tick trap step at 5 ns.
+# Include both feedback resistor currents in the DAC load.
+for sign in (1, -1):
+    adc = f"""Vsig in 0 {sign*.25}
+Vclk clk 0 pulse(0 1 0 .5n .5n 4.5n 10n)
+Rin in a 10k
+Ra d a 10k
+Ca a x 100p ic=0
+Ex x 0 0 a 10k
+Rmid x b 10k
+Rb d b 5k
+Cb b y 100p ic=0
+Ey y 0 0 b 10k
+Bcmp q 0 v=tanh(50*v(y))
+Chold d 0 1p ic=0
+Bswitch d q i=(v(d)-v(q))*(1n+.01*v(clk))
+.tran to=10n init=given method=trap maxsteps=10000
+.measure track v(d) at=5n
+.measure decay v(d) at=9n
+"""
+    row = run(adc, method="trap")
+    check(row, "track", sign*126.24079986e-6, 1e-9)
+    check(row, "decay", sign*47.15902321e-6, 1e-9)
+
+
+# All three series capacitors float. Their current sum must vanish
+# even during limiting. Test the output floor and the accumulated
+# phase independently of the accepted step count.
+phase = """Eamp out 0 0 sense 35
+Rclip out lim 100
+Dpos lim 0 clip
+Dneg 0 lim clip
+.model clip d(is=1p n=1.5)
+Ca lim a 1n
+Ra a 0 10k
+Cb a b 1n
+Rb b 0 10k
+Cc b sense 1n
+Rc sense 0 10k
+Istart 0 sense pwl(0 0 1u 100u 2u 0)
+.tran to=1m maxstep=1u method=trap rtol=1e-4 atol=1e-7 maxsteps=20000
+.measure fifth v(out) rise=5 level=0
+.measure sixth v(out) rise=6 level=0
+.measure floor v(out) min
+"""
+row = run(phase, method="trap")
+check(row, "fifth", 699.738682e-6, 20e-9)
+check(row, "sixth", 855.912714e-6, 20e-9)
+check(row, "floor", -1.71984205, 1e-4)
+
+
 # Quasistatic conduction. Clamp Vbc=0, including at the sine maximum.
 junction = """Vb b 0 sin(.55 .05 10k)
 Vc b c 0

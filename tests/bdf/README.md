@@ -221,6 +221,45 @@ capacitor. The junction starts at zero current and stores −0.1 fC
 by the first negative peak. The test does not resolve the full 100 fs
 junction transient.
 
+### Trapezoidal history in feedback loops
+
+A converged endpoint satisfies `F + dQ/dt = 0` to Newton tolerance.
+Carrying `F` to the next step also carries its residual. An algebraic
+equation with no charge can then alternate between two small errors
+indefinitely. The same problem affects the sum of KCL across a floating
+capacitor chain. The feedback predictor can respond by shrinking the
+step all the way to one tick.
+
+For feedback circuits without compact models or post-Newton projection,
+trap retains the actual charge rate from the accepted Newton equation.
+The next step uses `2 ΔQ/h − rate_old`. This preserves zero rate in
+algebraic rows and equal and opposite capacitor contributions. The
+feedback predictor still reads actual `F`. A rejected trial cannot
+change the rate. Source corners start afresh with backward Euler.
+
+Two [checks](check.py) reproduce Yocto 44 and 25. On `9b484b9` the ADC
+stalled at a 4.96 × 10⁻²⁴ s step and the oscillator failed at 25.8 µs.
+For independent references integrate the following reduced equations
+by fourth-order Runge–Kutta, halving the step to check convergence.
+
+* For the ADC use ns, V and a 5 ps step. With amplifier outputs `x,y`,
+  DAC voltage `d` and clock `c`, the derivatives are
+  `x' = −(0.25+d+0.0002x)/1000.1`,
+  `y' = −(x+2d+0.0003y)/1000.1` and
+  `d' = (tanh(50y)−d)(10c+1e−6) − 0.1(3d+0.0001(x+2y))`.
+  The last term loads the DAC through both feedback resistors.
+  At 5 and 9 ns the reference is 126.240800 and 47.159023 µV.
+  Trap gives 126.240616 and 47.158871 µV in 2,669 steps.
+* For the oscillator use a 10 ns step. Integrate each 1 nF capacitor
+  drop from the sum of downstream resistor currents less the kick.
+  At each stage solve the scalar KCL for the chain's common voltage,
+  including the limiter current `2 pA × sinh(Vlim / (1.5 VT))`.
+  The fifth and sixth rising zero crossings are 699.738682 and
+  855.912714 µs. Trap gives 699.746462 and 855.922226 µs. This
+  checks accumulated phase over six cycles only.
+
+### Trapezoidal current recovery
+
 An alternating trapezoidal current can persist when shortening the
 time step. If a smooth SIN projection fails its limit or linear solve,
 reject the trial and use backward Euler for the retry at a quarter
