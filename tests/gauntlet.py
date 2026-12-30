@@ -65,17 +65,18 @@ class Replay:
         return fit
 
 
-def main(description, check, count, cmg):
+def main(description, check, count, cmg=None):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("mirch", type=Path)
-    parser.add_argument("--asap7", type=Path, help="local public CMG 107 all-corners directory")
+    if cmg is not None:
+        parser.add_argument("--asap7", type=Path, help="local public CMG 107 all-corners directory")
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=90)
     parser.add_argument("--case", type=int, action="append", choices=range(1, count+1))
     args = parser.parse_args()
     args.mirch = args.mirch.resolve()
     cases = sorted(set(args.case or range(1, count+1)))
-    if args.asap7:
+    if cmg is not None and args.asap7:
         args.asap7 = args.asap7.resolve()
     elif cmg in cases:
         if args.case:
@@ -98,5 +99,6 @@ def main(description, check, count, cmg):
         results = list(pool.map(replay, cases))
     errors = results.count("failed")
     refusals = sum(s.startswith("E_") for s in results)
-    print(f"{len(results)-errors-refusals} solved or fitted, {refusals} expected refusals, {errors} failed")
+    label = "refusal" if refusals == 1 else "refusals"
+    print(f"{len(results)-errors-refusals} solved or fitted, {refusals} expected {label}, {errors} failed")
     return int(errors != 0)
