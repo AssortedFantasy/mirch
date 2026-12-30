@@ -22,6 +22,7 @@
 #include "bsim_stall.hpp"
 #include "differential_charge.hpp"
 #include "wide_float.hpp"
+#include "magnetics.hpp"
 #include "meter.hpp"
 #include "nodal_linear.hpp"
 #include "node_groups.hpp"
@@ -41,6 +42,47 @@
 #include <sstream>
 
 namespace mirch {
+
+// Forced, dissipative converters with stored junction charge can ring
+// for hundreds of cycles between edges. Require an independent pulse
+// on every gate, excluding regenerative loops and free LC oscillators.
+bool pulsed_mos_rectifier(const Circuit& c) {
+    if (c.prebias || c.opt.given || c.opt.rtol>1e-4) return false;
+    bool coupled=false, storage=false, load=false, diode=false, channel=false;
+    vector<bool> pulse(c.nodes);
+    for (const auto& d : c.devices) {
+        if (junction_diode(d)) {
+            diode |= junction_storage(d);
+            continue;
+        }
+        if (d.physics) return false;
+        switch (d.kind) {
+        case Kind::K: coupled=true; break;
+        case Kind::C: storage |= d.value>0; break;
+        case Kind::R:
+            if (d.value<=0) return false;
+            load=true;
+            break;
+        case Kind::L: case Kind::D: break;
+        case Kind::NMOS: case Kind::PMOS:
+            if (d.model.level!=1 || (d.model.gamma && d.pin[3]!=d.pin[2])) return false;
+            channel=true;
+            break;
+        case Kind::V:
+            if (d.source.wave==Wave::DC) continue;
+            if (d.source.wave!=Wave::Pulse || std::min(d.pin[0],d.pin[1])>=0) return false;
+            if (int gate=std::max(d.pin[0],d.pin[1]); gate>=0) pulse[gate]=true;
+            continue;
+        default: return false;
+        }
+        if (d.source.wave!=Wave::DC) return false;
+    }
+    if (!coupled || !storage || !load || !diode || !channel) return false;
+    for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS)
+        if (d.pin[1]<0 || !pulse[d.pin[1]]) return false;
+    return validate_couplings(c);
+}
+
 namespace {
 constexpr double eps = std::numeric_limits<double>::epsilon();
 
@@ -1669,7 +1711,9 @@ public:
         if (!mos.empty()) mos.start(c,x);
         sample(0,x);
         double t=0, edge=boundary(t);
-        const bool converter = switches && switches->rectifier();
+        const bool mos_converter = !trap && !switches && !channels.empty() &&
+                                   !windings.empty() && pulsed_mos_rectifier(c);
+        const bool converter = mos_converter || (switches && switches->rectifier());
         restart(t,edge,switches);
         auto initial_mos=observations.terminals(x);
         past.push_front({0,x,sys.q,tail,observations.values(0,x,sys,initial_mos),flow(),std::move(initial_mos)});
@@ -1832,7 +1876,10 @@ public:
                     // a stronger response when the error rises.
                     // For corrected converter steps aim at one sixth
                     // to limit retries as ringing crosses zero.
-                    double scale = converter ? 6 : 2;
+                    // With a pulsed MOS gate, leakage-L and junction-C
+                    // ringing can persist for hundreds of cycles. Target
+                    // 16 times less local error to limit phase drift.
+                    double scale = mos_converter ? 96 : converter ? 6 : 2;
                     double pi;
                     if (trap && converter) {
                         // The full projected quadratic predictor misses

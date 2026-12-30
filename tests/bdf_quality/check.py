@@ -247,6 +247,61 @@ C1 cap 0 1n
         check(row, "secondary", -i, 12e-6, "A")
 
 
+def split_secondary(binary):
+    # Vbus imposes the same drive with and without the parallel MOS.
+    # At threshold the extra channel can force sub-fs trials. A rounded
+    # KCL residual at the common rectifier node looks like L*ulp(I)/h.
+    deck = """.model d1 d is=1e-14 n=1.05 rs=.2 cjo=2p tt=5n
+Rsrc p x .01
+M1 x g 0 0 n1 w=3000u l=1u
+.model n1 nmos level=1 vto=1 kp=2m lambda=.01
+Vg g 0 pulse(0 10 115n 10p 20n 2u 5u)
+Vbus x 0 pwl(0 0 200n 1)
+Lp p 0 200u
+Ls1 s1 0 50u
+Ls2 0 s2 50u
+K1 Lp Ls1 0.98
+K2 Lp Ls2 0.98
+K3 Ls1 Ls2 0.98
+Ds1 s1 rect d1
+Ds2 s2 rect d1
+Lo rect out 40u
+Vload out 0 0
+.tran to=200n
+.measure a v(s1) at=115.001n
+.measure b v(s2) at=115.001n
+.measure c v(rect,out) at=115.001n
+.measure i1 i(Ls1) at=115.001n
+.measure i2 i(Ls2) at=115.001n
+.measure io i(Lo) at=115.001n
+"""
+
+    def balance(row):
+        # With opposite winding directions io = i2 - i1. Subtracting
+        # the two winding equations cancels the primary flux, giving
+        # v1 + v2 = -Ls*(1-k)*dio/dt = -Ls*(1-k)*v(Lo)/Lo.
+        values = row["results"]
+        check(row, "io", values["i2"]["value"]-values["i1"]["value"], 1e-14, "A")
+        check(row, "a", -values["b"]["value"]-.025*values["c"]["value"], 1e-9, "V")
+
+    row = solve(binary, deck)
+    balance(row)
+    quiet = solve(binary, deck.replace("pulse(0 10", "pulse(0 .5"))
+    check(row, "a", quiet["results"]["a"]["value"], 1e-6, "V")
+
+    # Give the rectifier a loaded capacitor and prescribe both pulses.
+    # A series gate resistor leaves the insulated gate voltage unchanged
+    # but takes it outside the conservative auto-selection rule.
+    loaded = deck.replace("Vload out 0 0", "Cr out 0 1u\nRload out 0 5")
+    loaded = loaded.replace("pwl(0 0 200n 1)", "pulse(0 1 0 200n 200n 2u 5u)")
+    driven = execute(binary, loaded)
+    indirect = execute(binary, loaded.replace("Vg g ", "Rg gate g 100\nVg gate "))
+    if driven["stats"]["method"] != "bdf" or indirect["stats"]["method"] != "sdirk2":
+        raise AssertionError((driven["stats"], indirect["stats"]))
+    balance(driven)
+    check(driven, "a", indirect["results"]["a"]["value"], 5e-6, "V")
+
+
 def transformer(binary):
     # With a shorted primary, flux conservation gives Isense = 2 k Is
     # and Leff = Ls (1-k²). The nonlinear capacitor stores ∫v C(v) dv,
@@ -680,6 +735,7 @@ if __name__ == "__main__":
     winding(args.binary)
     coupled(args.binary)
     switched_windings(args.binary)
+    split_secondary(args.binary)
     transformer(args.binary)
     quadrature(args.binary)
     for method in ("bdf", "trap"):

@@ -290,6 +290,8 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         }
         return choose(TranMethod::Bdf,"Driven CMOS network with capacitive storage.");
     }
+    if (coupled && voltage && (nmos || pmos) && pulsed_mos_rectifier(c))
+        return choose(TranMethod::Bdf,"Pulse-driven MOS converter with coupled windings and junction charge.");
     if (!c.prebias && c.opt.rtol <= 1e-4) {
         if ((voltage || current) && bipolar_network && bipolar_charge && (storage || winding)) {
             if (contacted)
