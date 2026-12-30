@@ -2305,6 +2305,13 @@ public:
         const bool free_tank = !trap && !switches && !windings.empty() &&
                                !channels.empty() && current_driven_tank(c);
         const bool rectifier = !switches && (trap || !windings.empty()) && sine_rectifier(c);
+        // The quadratic comparison sees terminal motion. A slowly
+        // moving junction voltage can still transfer substantial
+        // diffusion charge (TT times an exponential current). Keep
+        // the regular winding test through carrier recovery.
+        const bool leakage = rectifier && !trap && std::ranges::none_of(c.devices,[&](const Device& d) {
+            return junction_diode(d) && junction_transit(d,c.opt.temp_c+273.15)>0;
+        });
         const bool converter = pwm || mos_converter || (rectifier && !trap) || (switches && switches->rectifier());
         if (trap && rectifier) {
             // Device probes may depend on several internal voltages.
@@ -2685,7 +2692,7 @@ public:
             // frequency range. Reconsider after a short block or at
             // the next corner. No new step bypasses the defect tests.
             if (past.size()==1) quadratic_steps=0;
-            if (rectifier && past.size()==7 && error>.02 && prefer_quadratic(f,error))
+            if (leakage && past.size()==7 && error>.02 && prefer_quadratic(f,error))
                 quadratic_steps=64;
             if (quadratic_steps) {
                 --quadratic_steps;
