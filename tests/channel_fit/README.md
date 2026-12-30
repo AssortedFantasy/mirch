@@ -171,6 +171,43 @@ Changing the first withheld sample on the transformer must fail
 validation. The high accuracy here depends on exact low-order synthetic
 measurements.
 
+### When the measurement spans less than one octave
+
+Run `python3 tests/channel_fit/check.py out/mirch --report` and inspect
+`narrow`. The [check](check.py) varies the losses, capacitances and grids
+from the Quetta examples that failed on `e749ae1`. Compare the emitted
+circuits against independent formulas on 600 new linear frequencies.
+
+| Synthetic two-port | Prediction | Worst absolute complex S error |
+|---|---|---:|
+| Two crystal arms, 9.94 to 10.06 MHz | Cascade two normalized series impedances around a shunt admittance | 1.01 × 10⁻⁷ |
+| Four coupled tanks, 910 to 1090 MHz | Replace the center capacitor by zero or twice its value for even or odd drives | 4.48 × 10⁻¹¹ |
+
+Only the tank example supplies DC. Its shunt inductors short both
+ports. In the crystal example, the assumed limits are open ports at DC
+and shorted ports at infinite frequency, before artificial loss.
+A narrow sweep cannot establish either limit.
+
+If ordinary fitting fails, fixing both limits removes two unknowns
+per numerator. For a denominator D with constant term one, set
+N₀ = S(0) and Nₙ = S(∞) Dₙ. Project out only the intermediate powers
+when fitting D. In the rounded derivative states the last coefficient
+of the response relative to DC is S(∞) − S(0). Subtract this contribution
+before refitting the remaining coefficients. The search compares
+training errors across the open and short alternatives and applies
+the same stability, coherent gain and withheld tests.
+
+A counterexample guards this fallback. Between two samples the even
+drive of a synthetic channel has gain 1.25 at 10.001 MHz. Each individual
+column has norm below one there. An order-four fit resolves the active
+mode to about 10⁻¹² training error. A passive order-two fit with open
+limits at both ends misses the measured entries by at most 0.020.
+At a 0.03 budget this could conceal the peak. Require an endpoint
+candidate's training error before scaling to match the best residual
+seen, allowing a floor of 10⁻⁷ for the small loss correction. This
+rejects that example. A different unmeasured peak can still evade
+detection. No sample-only method can exclude arbitrary hidden modes.
+
 ### Predicting the upper band edge
 
 Run `python3 tests/channel_fit/check.py out/mirch --report` and inspect

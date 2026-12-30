@@ -12,6 +12,7 @@ from typing import Iterable
 
 
 _MAX_ORDER = 12
+_MAX_LOSS = 1e-7
 
 
 def _quantity(value, name, *, zero=False):
@@ -543,7 +544,7 @@ def _contract(model, limit, z):
     # the fit grid. Try a small, explicit insertion loss. Recheck the
     # rounded model itself, including its gain between samples.
     direct, residues, times, states = model
-    for loss in (math.sqrt(math.ulp(1.)), 1e-7):
+    for loss in (math.sqrt(math.ulp(1.)), _MAX_LOSS):
         scale = 1 - min(loss, .1*limit)
         trial = (tuple(scale*x for x in direct),
                  tuple(tuple(scale*x for x in row) for row in residues),
@@ -563,13 +564,13 @@ def _certified(model, error, training, anchor, limit, z):
     except ValueError:
         # Preserve known DC. Only try contraction for a close fit
         # whose direct term is already within reach of unity gain.
-        if anchor is not None or error > 1e-7 or _norm(model[0]) > 1 + 1e-7:
+        if anchor is not None or error > _MAX_LOSS or _norm(model[0]) > 1 + _MAX_LOSS:
             raise
     model, bound, scale = _contract(model, limit, z)
     return model, _checked_error(training, model, limit, "fit"), bound, scale
 
 
-def _narrow_model(training, anchor, limit, z):
+def _narrow_model(training, anchor, limit, z, closest):
     # In a narrow sweep the samples may resolve the resonance but
     # leave the polynomial's constant and leading terms ill-conditioned.
     # Try common limiting networks (open or shorted ports). Compare
@@ -587,19 +588,27 @@ def _narrow_model(training, anchor, limit, z):
                 try:
                     states, direct, residues = _fit_states(training, dc, order, end)
                     model = direct, residues, (), states
-                    error = _checked_error(training, model, limit, "fit")
-                    model, error, bound, scale = _certified(model, error, training, anchor, limit, z)
+                    residual = _checked_error(training, model, limit, "fit")
+                    closest = min(closest, residual)
+                    model, error, bound, scale = _certified(
+                        model, residual, training, anchor, limit, z)
                 except ValueError:
                     continue
                 if best is None or error < best[1]:
                     best = model, error, bound, scale, (dc_name, end_name)
-    return best
+                    unscaled = residual
+    # A coarser endpoint fit can hide a gain peak resolved by an
+    # uncertified model. Compare before the small explicit loss.
+    if best is not None and unscaled <= max(closest, _MAX_LOSS):
+        return best
+    return None
 
 
 def _default_model(training, anchor, limit, z, upper_gap):
     # The first low-residual approximation can be active. Treat stability
     # and all-frequency gain as constraints while selecting the order.
     fallback = fit_failure = certificate_failure = None
+    closest = limit
     for order in range(1, min(len(training), _MAX_ORDER+1)):
         try:
             model = _candidate(training, anchor, order)
@@ -611,6 +620,7 @@ def _default_model(training, anchor, limit, z, upper_gap):
         try:
             model, error, bound, scale = _certified(model, error, training, anchor, limit, z)
         except ValueError as exc:
+            closest = min(closest, error)
             if certificate_failure is None:
                 certificate_failure = exc
             continue
@@ -629,7 +639,7 @@ def _default_model(training, anchor, limit, z, upper_gap):
             continue
         return model, error, bound, scale, None
     if fallback is None:
-        fallback = _narrow_model(training, anchor, limit, z)
+        fallback = _narrow_model(training, anchor, limit, z, closest)
     if fallback is not None:
         return fallback
     raise certificate_failure or fit_failure

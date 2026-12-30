@@ -308,8 +308,11 @@ also try open or shorted ports at DC and infinite frequency if the free
 fit fails. These constraints remove two poorly determined numerator
 coefficients per transfer. A supplied DC matrix always stays fixed.
 The JSON field `endpoint_constraints` and netlist comment give the
-assumed limits before any reported gain scaling. The same all-frequency
-passivity test and independent validation apply. These limits describe
+assumed limits before any reported gain scaling. A coarse approximation
+can [hide a gain peak](../tests/channel_fit/README.md#when-the-measurement-spans-less-than-one-octave).
+Before scaling, the constrained candidate must match the best training
+residual seen or reach 10⁻⁷. The same all-frequency passivity test
+and independent validation apply. These limits describe
 the rational model between the delays. They are assumptions about
 unmeasured frequencies.
 

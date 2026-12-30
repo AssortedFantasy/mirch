@@ -468,6 +468,78 @@ def automatic_order(path):
     return worst
 
 
+def narrow_sweeps(path):
+    # Two quartz-like series arms with parallel feedthrough capacitance
+    # and one shunt capacitor. Normalize the series Z and shunt Y by 50 Ω.
+    def crystal(s):
+        arm = 18 + .01*s + 1/(25.33e-15*s)
+        z = 1/(1/arm + s*4.5e-12)/50
+        y = s*33e-12*50
+        a = 1 + z*y
+        b = z*(1+a)
+        t = 2/(2*a+b+y)
+        r = (b-y)*t/2
+        return r, t, t, r
+
+    # Four coupled parallel tanks. In even and odd excitation the
+    # central coupling capacitor sees zero or twice the inner voltage.
+    def tanks(s):
+        y = 1/2700 + s*10e-12 + 1/(s*2.533e-9)
+
+        def mode(bridge):
+            load = y + bridge
+            admittance = y + 1/(1/load + 1/(s*.25e-12))
+            return (1-50*admittance)/(1+50*admittance)
+
+        even, odd = mode(0), mode(2*s*.22e-12)
+        r, t = (even+odd)/2, (even-odd)/2
+        return r, t, t, r
+
+    options = dict(mirch=EXE, ohms=(50, 50), delays_s=(0, 0), max_error=1e-6)
+    crystal_grid = [9.94e6+2e3*i for i in range(61)]
+    tanks_grid = [910e6+1.5e6*i for i in range(121)]
+    worst = []
+    for grid, source, dc, start, stop in (
+            (crystal_grid, crystal, "extrapolate", "9.9401Meg", "10.0599Meg"),
+            (tanks_grid, tanks, ((-1, 0), (0, -1)), "910.2Meg", "1089.8Meg")):
+        write(path, grid, (50,), source)
+        fit = fit_touchstone(path, dc=dc, **options)
+        assert fit.gain_bound <= 1+1e-12 and fit.validation_error < 1e-6
+        if dc == "extrapolate":
+            assert fit.endpoint_constraints == ("open", "short"), fit
+            assert "DC open, infinite frequency short" in fit.subckt("test")
+        else:
+            assert fit.dc_s == dc and fit.gain_scale == 1., fit
+        deck = fit.subckt("model") + "Xc n1 0 n2 0 model\n"
+        error = 0.
+        for f, matrix in ports(deck, fit.ohms, "--linear", start, stop, "600"):
+            ref = source(1j*math.tau*f)
+            error = max(error, *(abs(x-y) for x, y in zip(sum(matrix, []), ref)))
+        assert error < 1e-6, error
+        worst.append(error)
+
+    # Changing only the lowest (held-out) frequency must be detected.
+    write(path, crystal_grid, (50,), lambda s: (0,)*4 if s.imag < math.tau*9.941e6 else crystal(s))
+    refuse("withheld", fit_touchstone, path, dc="extrapolate", **options)
+
+    # Open at both ends of the frequency axis. Halfway between samples
+    # the even excitation has gain 1.25 while either column stays below 1.
+    def active(s):
+        q = s/(math.tau*10.001e6)
+        odd = (1+.05*q+q*q)/(1+.1*q+q*q)
+        even = odd * (1+2.5e-5*q+q*q)/(1+1e-5*q+q*q)
+        r, t = (even+odd)/2, (even-odd)/2
+        return r, t, t, r
+
+    r, t, _, _ = active(1j*math.tau*10.001e6)
+    assert abs(r+t) > 1.24 and abs(r)**2 + abs(t)**2 < 1
+    write(path, crystal_grid, (50,), active)
+    for limit in (1e-6, .03):
+        refuse("gain exceeds", fit_touchstone, path, dc="extrapolate",
+               **dict(options, max_error=limit))
+    return worst
+
+
 def high_order(path):
     # Five unequal LC sections have ten independent storage elements.
     # Cascade normalized series/shunt chain matrices, then convert to S.
@@ -763,6 +835,7 @@ with TemporaryDirectory() as folder:
     passive = passive_ladders(path)
     edge = automatic_order(path)
     high = high_order(path)
+    narrow = narrow_sweeps(path)
     two_poles(path)
     crossing(path.with_suffix(".s4p"))
     rotating_mode(path.with_suffix(".s4p"))
@@ -776,4 +849,4 @@ with TemporaryDirectory() as folder:
     if args.report:
         print(dict(max_midpoint_error=step[0], half_error_s=step[1],
                    split_and_pi=lines, clamp_error_v=clamp, resonance=ringing, mixed_modes=modes,
-                   trace=trace, passive=passive, edge=edge, high_order=high))
+                   trace=trace, passive=passive, edge=edge, high_order=high, narrow=narrow))
