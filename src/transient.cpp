@@ -265,7 +265,7 @@ class Integrator {
             if (wire(d) && d.pin[0]>=0 && d.pin[1]>=0) lead.join(d.pin[0],d.pin[1]);
         auto exclude = [&](int i) { if (i>=0 && i<c.nodes) driver[lead.find(i)] = -2; };
         for (const auto& d : c.devices) {
-            if (wire(d) || junction(d)) continue;
+            if (wire(d) || junction(d) || (d.kind == Kind::C && !driven_storage(d))) continue;
             if (d.kind == Kind::V && ((d.pin[0]<0) != (d.pin[1]<0))) {
                 int p = std::max(d.pin[0],d.pin[1]);
                 auto& root = driver[lead.find(p)];
@@ -303,6 +303,21 @@ class Integrator {
                 }
                 current_test[source[pin]] = Both;
                 (side ? negative_contacts : contact_charges).emplace_back(pin,d.physics_start);
+            }
+        }
+        // A coupling capacitor can be the only load on this lead.
+        // Sum its displacement current into the driver test too. The
+        // RC group excludes sensed currents and multiple sources.
+        for (const auto& d : c.devices) if (d.kind == Kind::C) {
+            for (int pin : {d.pin[0],d.pin[1]}) if (pin >= 0) {
+                int root = driver[lead.find(pin)];
+                if (root < 0 || pin == root) continue;
+                if (current_test.empty()) {
+                    current_test.resize(c.size());
+                    conduction.resize(c.size());
+                }
+                current_test[source[root]] = Both;
+                used[root] = true;
             }
         }
         for (int i = 0; i<c.nodes; ++i) {
@@ -1205,7 +1220,13 @@ public:
             prepare_charge_ports();
             if (!projects) prepare_current_tests();
             delta_q.resize(c.size());
-            if (!direct && !time_varying_charge) plan.split_storage();
+            // Apply fixed storage to the stage increments on both stamp
+            // paths. Subtracting absolute C*V in the compiled path can
+            // swamp the junction charge behind a coupling capacitor.
+            if (!time_varying_charge) {
+                plan.split_storage();
+                if (direct) plan.compiled() = CompiledPlan(c,CompiledPlanOptions{.split_storage=true});
+            }
         }
         // Coarse steps rarely save a refactor in the compact chain sweep.
         if (c.opt.rtol < .01 && !direct && !projects && !time_varying_charge && !linear_charge &&
