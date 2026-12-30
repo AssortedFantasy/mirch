@@ -30,6 +30,65 @@ def run(deck, *args, edits=()):
     return row
 
 
+def loaded_bsim():
+    # After the edge the MOS terminal capacitance is small compared
+    # with the 5 pF load. Sample twice inside the hold interval so
+    # charge injected at turn-off cancels from the decay ratio.
+    for p in (False, True):
+        deck = ("Vdd rail 0 1.8\n" if p else "") + f""".model sw {'pmos' if p else 'nmos'} level=54 version=4.8.3 vth0={-.38 if p else .38} u0=.04 toxe=2.5n
+Vin in 0 .7
+Vclk clk 0 pulse({'1.8 0' if p else '0 1.8'} 10n 5n 5n 450n 1u)
+M1 out clk in {'rail' if p else '0'} sw w=10u l=180n
+Cout out 0 5p
+Rout out 0 1meg
+.tran to=2u
+.measure on v(out) at=440n
+.measure early v(out) at=520n
+.measure late v(out) at=950n
+"""
+        row = run(deck)
+        assert row["stats"]["method"] == "bdf" and row["stats"]["steps"] < 2000, row
+        v = {k: a["value"] for k, a in row["results"].items()}
+        assert abs(v["on"]-.7) < .001, v
+        assert abs(v["late"]/v["early"] - math.exp(-430e-9/5e-6)) < .001, v
+        other = run(deck, edits=("tran.method=sdirk2",))
+        assert abs(other["results"]["late"]["value"] - v["late"]) < 2e-5, other
+
+    # Integrate the control voltage independently of the idt coordinate.
+    # Its area and the carrier cycles determine the unwrapped phase.
+    loop = """.model n nmos level=54 version=4.8.3 vth0=.42 u0=.038 igcmod=1 pigcd=1 rgatemod=3 rshg=10
+.model p pmos level=54 version=4.8.3 vth0=-.42 u0=.014 igcmod=1 pigcd=1 rgatemod=3 rshg=10
+Vdd vdd 0 1.2
+Vref ref 0 sin(0 1 10meg)
+Bphi phi 0 v = 2*3.14159265*(10meg*time + 4meg*idt(v(ctrl) - 0.6))
+Bdn dn 0 v = .6*(1+tanh(4*v(ref)*sin(v(phi))))
+Bup up 0 v = 1.2-v(dn)
+Mp ctrl up vdd vdd p w=10u l=180n
+Mn ctrl dn 0 0 n w=5u l=180n
+Rlf ctrl lf 2k
+C1 lf 0 100p
+C2 ctrl 0 10p
+.ic v(ctrl)=.3
+.tran to=300n
+.measure voltage v(ctrl) at=290n
+.measure area v(ctrl) integral
+.measure phase v(phi) at=300n
+.end
+"""
+    row = run(loop)
+    assert row["stats"]["method"] == "bdf" and row["stats"]["steps"] < 3000, row
+    v = {k: a["value"] for k, a in row["results"].items()}
+    phase = math.tau * (3 + 4e6*(v["area"] - .6*300e-9))
+    assert abs(phase-v["phase"]) < 2e-6, v
+    ref = run(loop, edits=("tran.method=trap",))
+    assert abs(v["voltage"]-ref["results"]["voltage"]["value"]) < 3e-6, v
+    # Direct behavioral drive of intrinsic charge can stall BDF's
+    # instantaneous sine projection. Check dispatch on a short prefix.
+    direct = loop.split(".tran")[0].replace("rgatemod=3", "rgatemod=0")
+    row = run(direct + ".tran to=20p\n.measure early v(ctrl) at=20p\n")
+    assert row["stats"]["method"] == "sdirk2", row
+
+
 def released_ring():
     # In the rotating wave two inverters delay a rising edge by T/5.
     # This holds even when an individual fall is faster than a rise.
@@ -317,6 +376,7 @@ def reversal():
                             rel_tol=1e-9), states
 
 
+loaded_bsim()
 released_ring()
 times = [latch(sign, step) for sign in (-1, 1) for step in (5, 1)]
 assert max(times)-min(times) < 1e-12, times

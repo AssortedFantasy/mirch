@@ -273,6 +273,26 @@ and SIN. The rule is independent of device count and model uniformity.
 Buffers, dependent sources, smooth behavioral laws, junction diodes,
 bipolar devices and package inductors can share the same trajectory.
 
+Two more fixed RC networks with BSIM4 and an explicit capacitor
+use BDF. A PULSE voltage can drive a single MOS polarity, including a
+switched-capacitor sampler with a linear voltage amplifier. A SIN
+voltage can drive CMOS with smooth time-dependent behavioral voltage
+sources, including `idt` feedback. The latter needs gate resistance
+on every MOS. Without it, projecting a sine slope through a behavioral
+voltage source directly onto gate charge failed at 7.97 ns on the
+[phase loop](../transient/compact_feedback.py). Both rules allow DC
+sources and linear voltage amplifiers. They exclude windings, moving
+storage and events in behavioral expressions.
+
+Run `python3 tests/transient/compact_feedback.py out/mirch-models`.
+It checks both polarities against RC decay and reconstructs unwrapped
+phase from the integral of the control voltage. On the full 3 µs
+charge-pump example, SDIRK2 took 185,570 steps at `e0ede08` and
+gave 0.394984595 V at 2.9 µs. BDF took 7,545 steps and gave
+0.394984644 V. The 30 µs two-phase sampler went from 348,289 to 43,092
+steps, with output at 29.5 µs changing from 0.868589756 to 0.868590740 V.
+These are method comparisons at default tolerances.
+
 Release of a DC clamp with `.ic` also counts as excitation for
 capacitively loaded BSIM4 CMOS with only fixed RC and independent
 sources. This excludes explicit storage initialization and a ramped
@@ -392,7 +412,7 @@ control and `rtol` at most 1e−5, automatic selection prefers BDF. Mutual
 inductance is allowed. The solver changes conductance only at accepted
 crossings, restores the storage constraints and restarts at order one.
 
-SDIRK2 still handles explicit state release, delayed lines, feedback or
+SDIRK2 still handles explicit state release, delayed lines, other
 time-dependent device laws and moving storage. A successful `--fold`
 quotient keeps its SDIRK2 trajectory. When the quotient declines, the
 ordinary automatic selection runs, including compact replica detection.

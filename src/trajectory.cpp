@@ -16,6 +16,7 @@
 #include "node_groups.hpp"
 #include "voltage_reference.hpp"
 #include "compiled_plan.hpp"
+#include "device_plan.hpp"
 #include "passive.hpp"
 #include "error.hpp"
 #include "storage.hpp"
@@ -183,6 +184,37 @@ bool resistive_voltage_drives(const Circuit& c) {
     return true;
 }
 
+// A buffered sampling capacitor can see both the clock edges and the much
+// slower feedback pole. Likewise, a sine-driven CMOS loop can include a
+// smooth behavioral phase integrator. Neither needs an event locator.
+// Keep this extension to loaded BSIM4 networks without magnetic storage.
+bool driven_bsim_rc(const Circuit& c, bool timed) {
+    return std::ranges::all_of(c.devices, [timed](const Device& d) {
+        switch (d.kind) {
+        case Kind::C: case Kind::R: case Kind::E: return true;
+        case Kind::I: return d.source.wave == Wave::DC;
+        case Kind::V:
+            return d.source.wave == Wave::DC || d.source.wave == (timed ? Wave::Sin : Wave::Pulse);
+        case Kind::NMOS: case Kind::PMOS:
+            // A behavioral voltage source directly on intrinsic charge can
+            // defeat the BDF algebraic projection at a smooth sine sample.
+#ifdef MIRCH_BSIM4
+            return d.bsim && (!timed || bsim_intrinsic_pins(d)[1] != d.pin[1]);
+#else
+            return false;
+#endif
+        case Kind::Physics: {
+            if (!timed || !d.physics || !d.physics->behavior || d.branch < 0 ||
+                !d.physics->current_inputs.empty()) return false;
+            const auto* law = d.physics->model->build.target<BehaviorLaw>();
+            return law && !law->unlatched_condition && !law->dynamic_condition &&
+                   std::ranges::none_of(law->states, &BehaviorLaw::State::differentiate);
+        }
+        default: return false;
+        }
+    });
+}
+
 // Choose once, after exact and structural methods have declined. Eligibility
 // is a cost heuristic. A failed integration must reach
 // the caller with its own diagnostics, never restart on a different grid.
@@ -210,14 +242,15 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     // channels must not change the method.
     bool nmos = false, pmos = false, compact = false, storage = false;
     bool voltage = false, current = false, winding = false;
-    bool sine = false, bipolar_or_jfet = false, analog = false;
+    bool timed = false, sine = false, bipolar_or_jfet = false, analog = false;
     bool extra_laws = false, diode_filter = true, coupled = false;
     bool bipolar_charge = false, bipolar_network = true, contacted = true;
     for (const auto& d : c.devices) {
         if (moving_storage(d))
             return choose(TranMethod::Sdirk2,"Time-dependent storage.");
-        if (d.physics && (d.physics->guarded || d.physics->reads_time))
+        if (d.physics && d.physics->guarded)
             return choose(TranMethod::Sdirk2,"Time-dependent or event-driven device equation.");
+        timed |= d.physics && d.physics->reads_time;
         sine |= d.source.wave == Wave::Sin;
         // A sinusoidally voltage-driven diode filter has smooth forcing
         // and stiff junction storage. Exclude active devices, switching
@@ -265,6 +298,12 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         default: break;
         }
     }
+    if (compact && storage && voltage && (timed ? nmos && pmos : nmos != pmos) &&
+        driven_bsim_rc(c,timed))
+        return choose(TranMethod::Bdf,timed ? "Sine-driven BSIM4 CMOS with smooth behavioral voltage drive."
+                                            : "Pulse-driven BSIM4 network with capacitive storage.");
+    if (timed)
+        return choose(TranMethod::Sdirk2,"Time-dependent or event-driven device equation.");
     if ((voltage || current) && nmos && pmos && (compact || storage)) {
         // Short-step compact charge increments are available in BDF.
         // Tightening either tolerance alone need not change methods.
