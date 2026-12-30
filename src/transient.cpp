@@ -217,7 +217,7 @@ class Integrator {
     vector<Port> charge_ports;
     enum CurrentTest { Ordinary, Conduction, Both };
     vector<CurrentTest> current_test;
-    Vec flow_defect, conduction;
+    Vec flow_defect, conduction, flow_roundoff;
     struct JunctionContact { int node = -1; double resistance = 0; };
     vector<JunctionContact> junction_contacts;
     Vec junction_capacitance;
@@ -1687,9 +1687,22 @@ public:
                     rhs = accepted.f;
                     scale = sys.f;
                     sum_contacts(rhs,f,scale);
+                    // A conducting switch can lose the last bits of Vds
+                    // as it crosses zero. Propagate voltage rounding to
+                    // the unmeasured source's conduction defect through
+                    // its local Jacobian. The two stage weights sum to
+                    // one, giving two samples' worth of roundoff.
+                    if (endpoint.prescribed()) {
+                        flow_roundoff.assign(c.size(),0);
+                        for_each_df(sys,[&](int i,int j,double g) {
+                            if (i < c.nodes && j < c.nodes) flow_roundoff[i] += std::abs(g*state[j]);
+                        });
+                    }
                     for (const auto& d : charge_ports) if (current_test[d.branch] != Ordinary) {
                         auto port = [&](const Vec& v) { return get(v,d.pin[0]) - get(v,d.pin[1]); };
                         int i = d.branch;
+                        if (!flow_roundoff.empty() && i >= c.nodes)
+                            flow_roundoff[i] = 2*eps*(get(flow_roundoff,d.pin[0])+get(flow_roundoff,d.pin[1]));
                         f[i] = port(f) - std::lerp(port(rhs),port(scale),gamma);
                         conduction[i] = std::max(std::abs(x[i] - port(rhs)),
                                                  std::abs(x[i] + last[i] - port(scale)));
@@ -1840,7 +1853,8 @@ public:
                             continue;
                         }
                     }
-                    check_state(i, endpoint.flow(end-t,i,flow) / (factor * limit));
+                    double allowance = endpoint.unobserved(i) ? flow_roundoff[i] : 0;
+                    check_state(i, endpoint.flow(end-t,i,flow) / (factor * limit + allowance));
                     if (current_test[i] == Conduction) continue;
                 }
                 tol += charge_floor[i];

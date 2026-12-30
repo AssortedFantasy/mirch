@@ -75,7 +75,10 @@ On base `afbe1b5` the 5 µs run used 10,721 accepted steps. With the
 prescribed gate drive, it uses 2,848 and gives 119.98799976 A before
 and 119.94521380 A after commutation. SDIRK2 estimates endpoint error
 on unmeasured states and on the conduction part of internal source
-currents. Measured quantities retain interpolation checks. The feedback
+currents. At a zero crossing the high conductance of a switch can
+amplify terminal voltage roundoff. For an unmeasured supply the local
+current Jacobian sets the roundoff term in the conduction check.
+Measured quantities retain interpolation checks. The feedback
 and endpoint changes leave the nonlinear current chord test in place.
 
 For a filter connected to the rest of the bridge only by windings and

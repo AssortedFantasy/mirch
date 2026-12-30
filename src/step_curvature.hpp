@@ -115,6 +115,8 @@ public:
     // An unobserved source behind a junction contact also carries
     // displacement current. Track curvature of conduction separately
     // to prevent a large resting charge from hiding a load change.
+    bool prescribed() const { return !prior_flow.empty(); }
+    bool unobserved(int i) const { return prescribed() && !interpolate[i]; }
     double flow(double h, int i, double d) {
         if (prior_flow.empty() || interpolate[i]) return std::abs(d);
         trial_flow[i] = d;
