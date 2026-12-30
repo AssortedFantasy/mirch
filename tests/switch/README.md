@@ -129,9 +129,9 @@ drop. Its internal junction voltage is already a difference.
 With finite series resistance and junction storage, an internal branch
 current can have a much larger SDIRK stage defect than the current seen
 by the load. For an unsensed, unmeasured branch use the junction KCL
-to separate conduction from displacement. Check conduction in amperes
-and retain the total current test with the existing charge allowance.
-A single grounded supply can use the same signed sum. Explicit current
+to separate conduction from displacement. Check the series drop,
+[stored charge and conduction quadrature](../diode/README.md#internal-contact-current).
+A single grounded supply can use the signed KCL sum. Explicit current
 queries, sensor currents and ideal contacts keep their regular tests.
 The test reverses the supply and both diodes and compares against a run
 that explicitly samples both terminal currents during commutation.

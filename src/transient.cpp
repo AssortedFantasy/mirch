@@ -144,6 +144,9 @@ class Integrator {
     enum CurrentTest { Ordinary, Conduction, Both };
     vector<CurrentTest> current_test;
     Vec flow_defect, conduction;
+    struct JunctionContact { int node = -1; double resistance = 0; };
+    vector<JunctionContact> junction_contacts;
+    Vec junction_capacitance;
     struct SenseVoltage { int node, pin, branch; double gain; bool crossed = false; };
     vector<SenseVoltage> senses;
     vector<bool> dynamic;
@@ -294,6 +297,10 @@ class Integrator {
             }
             charge_ports.push_back({d.branch,{-1,d.physics_start}});
             current_test[d.branch] = Both;
+            if (double r = junction_resistance(d,c.opt.temp_c+273.15); r > 0) {
+                if (junction_contacts.empty()) junction_contacts.resize(c.size());
+                junction_contacts[d.branch] = {d.physics_start,r};
+            }
             // Add the same signed KCL to a single grounded driver to
             // eliminate i there too, regardless of junction polarity.
             for (int side : {0,1}) {
@@ -1558,6 +1565,13 @@ public:
         } else if (!iterate_stages()) {
             linear_step(x, end, alpha);
         }
+        if (!junction_contacts.empty()) {
+            // A private junction row has exactly one charge derivative.
+            junction_capacitance.assign(c.nodes,0);
+            for_each_dq(sys,[&](int row, int col, double value) {
+                if (row == col && row < c.nodes) junction_capacitance[row] += value;
+            });
+        }
         exempted.clear();
         unresolved_ramps.clear();
         if (allow_jump) {
@@ -1625,6 +1639,27 @@ public:
                     double flow = std::abs(first[i] - gamma * last[i] - flow_defect[i]);
                     if (!std::isfinite(flow) || !std::isfinite(limit))
                         throw Error("E_NONFINITE", "Nonfinite current defect at " + c.names[i]);
+                    if (!junction_contacts.empty() && junction_contacts[i].resistance > 0) {
+                        // Here i is an unobserved algebraic copy of the
+                        // contact drop divided by Rs. Its displacement
+                        // term uses stage slopes, not point samples. Test
+                        // the drop in volts and Q as a storage state.
+                        auto [j,r] = junction_contacts[i];
+                        double voltage = tolerance(j,std::max(std::abs(x[j]),std::abs(state[j])));
+                        double q = std::max(std::abs(accepted.q[j]),std::abs(sys.q[j]));
+                        double budget = std::max(c.opt.rtol*q,junction_capacitance[j]*voltage);
+                        if (budget > 0 && std::isfinite(budget)) {
+                            double dq = std::abs(stage_q[j]-gamma*delta_q[j]);
+                            check_state(i,dq/(factor*budget));
+                            check_state(i,defect/(factor*std::max(tol,voltage/r)));
+                            // Retain a separate test on conduction J.
+                            // SDIRK and trapezoid differ in transferred
+                            // charge by h*(1-gamma)*(J1-lerp(J0,J2,gamma)).
+                            double area = budget/((1-gamma)*(end-t));
+                            check_state(i,flow/std::max(factor*limit,area));
+                            continue;
+                        }
+                    }
                     check_state(i, flow / (factor * limit));
                     if (current_test[i] == Conduction) continue;
                 }

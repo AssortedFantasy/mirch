@@ -258,3 +258,30 @@ bisection between zero and the drive magnitude. Then
 Starting at zero, RK4 at 5 and 2.5 µs with cubic Hermite integration of u
 agrees within 1 nV on the final 20 ms mean. The regression allows 12 µV
 on Mirch's adaptive grids and checks the terminal sum during blocking.
+
+## Internal contact current
+
+An SDIRK stage current includes a difference of charges divided by the
+stage duration. Testing its pointwise interpolation can demand very small
+steps even on a smooth sinusoid. With finite RS an internal junction
+current also equals the contact drop divided by RS. For an unsampled,
+unsensed contact SDIRK2 tests the drop on the junction voltage scale,
+retaining the ordinary current allowance when larger. It still tests the
+junction voltage and the stored charge increments independently.
+
+The charge scale is the larger of relative charge tolerance and the
+endpoint differential capacitance times the junction voltage tolerance.
+For conduction alone the method checks either its ordinary current
+budget or the difference between SDIRK and trapezoidal quadratures
+against this charge scale. No Newton, KCL or device equation changes.
+A probe of the terminal current retains the original sample test.
+
+Run `python3 tests/diode/check.py out/mirch`. The 1 MHz divider in
+`internal_contact` connects a 2 pF drive capacitor to a shunt load
+and a 2 pF junction behind 1 Ω. Its second-cycle gain is
+`sC / (sC + 1/R + sC/(1+sC RS))` to negligible leakage. At 1 kΩ
+this predicts 3.76872051 mV peak. The 1 Ω and 1 kΩ loads took
+362,514 and 57,774 steps at 7e7b02a. Both now finish under 15,000.
+The linear divider checks phase and amplitude. It cannot establish
+accuracy under reverse recovery. The [switch test](../switch/README.md#floating-plates-and-junction-contacts)
+compares observed and internal diode currents during commutation.

@@ -1240,6 +1240,8 @@ For a junction with storage, series loss or breakdown, try
 Probe `i(D1)` for total terminal current including displacement and
 `v(@D1[vj])` for the voltage across its intrinsic junction. These cards use
 a [separate junction equation](../tests/diode/README.md#stored-charge-and-breakdown).
+For a stored junction with finite RS, requesting its current can require
+more SDIRK2 steps than checking its [internal contact](../tests/diode/README.md#internal-contact-current).
 Start charged devices from DC or prebias. An explicit `rth` selects a
 different self-heating law with constant `cj0`, incompatible with these fields.
 

@@ -62,6 +62,26 @@ D1 p 0 d
         close(method+" charge balance", rows["q"]["value"], -rows["supply"]["value"])
 
 
+def internal_contact(run):
+    # At 1 MHz both initial natural modes have decayed by the second
+    # cycle. IS=1e-24 A and M=0 isolate a linear two-capacitor divider.
+    deck = """Vdrive in 0 sin(0 .3 1Meg)
+C1 in pad 2p
+R1 pad 0 1k
+D1 pad 0 dm
+.model dm d is=1e-24 m=0 cjo=2p rs=1
+.tran to=2u method=sdirk2 maxsteps=15000
+.measure v v(pad) at=1u
+.measure peak v(pad) max from=1u to=2u
+"""
+    s = 2j*math.pi*1e6*2e-12
+    for resistance in (1, 1000):
+        h = .3*s/(s+1/resistance+s/(1+s))
+        rows = run("-", f"R1.r={resistance}", text=deck)["results"]
+        close("divider phase", rows["v"]["value"], h.imag, 5e-6)
+        close("divider peak", rows["peak"]["value"], abs(h), 5e-6)
+
+
 def parallel_charge(run):
     # With RS=0 the diode current crosses zero as the ramp starts
     # discharging both capacitors. Raw SDIRK stages in the sensitivity
@@ -317,6 +337,7 @@ C1 hi 0 10p
 def check(run, reference):
     floating_returns(run)
     storage(run)
+    internal_contact(run)
     parallel_charge(run)
     driven_pair(run)
     optical(run)
