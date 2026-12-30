@@ -1,4 +1,7 @@
 #include "switches.hpp"
+#include "linear.hpp"
+#include "magnetics.hpp"
+#include "node_groups.hpp"
 #include "behavior_events.hpp"
 #include "simulate.hpp"
 #include "storage.hpp"
@@ -12,6 +15,89 @@
 #include <sstream>
 
 namespace mirch {
+
+namespace {
+// Holding every winding current removes the voltage reference of a
+// capacitor island fed only by windings. Its aggregate KCL is redundant.
+// Choose a temporary origin there and recover the physical common mode
+// from differentiated KCL and V = L i' after solving all other rows.
+Vec winding_event(Circuit& held, Stats& stats, Vec& rates, const Vec& left) {
+    NodeGroups islands(held.nodes+1);
+    for (const auto& d : held.devices) {
+        if (d.kind==Kind::C) islands.join(d.pin[0]+1,d.pin[1]+1);
+        else if (d.kind!=Kind::L && d.kind!=Kind::K) {
+            if (d.physics && !junction_diode(d)) return {};
+            for (int i : d.pin) if (i>=0 && i<held.nodes) islands.join(i+1,0);
+        }
+    }
+    const int size=held.size();
+    vector<int> row(held.nodes+1,-1);
+    for (const auto& d : held.devices) if (d.kind==Kind::L)
+        for (int i : {d.pin[0],d.pin[1]}) {
+            int root=islands.find(i+1);
+            if (root) row[root]=0;
+        }
+    for (int i=1; i<=held.nodes; ++i) if (row[i]>=0) {
+        row[i]=held.size()-size;
+        auto& ref=held.devices.emplace_back();
+        ref.name="winding reference at "+held.names[i-1];
+        ref.kind=Kind::V;
+        ref.pin[0]=i-1;
+        ref.branch=held.size();
+        held.names.push_back(ref.name);
+        rates.push_back(0);
+    }
+    if (held.size()==size) return {};
+    Vec start=left;
+    start.resize(held.size());
+    Vec x=initial_with_rates(held,stats,rates,start);
+    Vec rhs(held.size()-size);
+    for (int i=1; i<=held.nodes; ++i) row[i]=row[islands.find(i)];
+    // Keep the current slopes of the complete coupled group, including
+    // any winding with both ends outside the island.
+    NodeGroups group(held.devices.size());
+    for (const auto& d : held.devices) if (d.kind==Kind::K && d.value)
+        group.join(d.windings[0],d.windings[1]);
+    vector<bool> active(held.devices.size());
+    Vec scale(rhs.size());
+    for (int i=0; i<int(held.devices.size()); ++i) {
+        const auto& d=held.devices[i];
+        if (d.kind!=Kind::L) continue;
+        int a=row[d.pin[0]+1], b=row[d.pin[1]+1];
+        if (a==b) continue;
+        active[group.find(i)]=true;
+        for (int r : {a,b}) if (r>=0) scale[r]+=std::abs(x[d.branch]);
+    }
+    for (int i=0; i<int(rhs.size()); ++i)
+        if (!(std::abs(x[size+i]) <= 1e-3*held.opt.atol + held.opt.rtol*scale[i]))
+            throw Error("E_SWITCH",held.names[size+i]+" would require an impulse. Check winding currents.");
+    Entries matrix;
+    vector<int> slope(held.devices.size(),-1);
+    for (int i=0; i<int(held.devices.size()); ++i) {
+        const auto& d=held.devices[i];
+        if (d.kind!=Kind::L || !active[group.find(i)]) continue;
+        int j=slope[i]=int(rhs.size());
+        int p=d.pin[0], n=d.pin[1];
+        rhs.push_back(get(x,n)-get(x,p));
+        matrix.push_back({j,j,-d.value});
+        for (auto [r,sign] : {std::pair{row[p+1],1.},std::pair{row[n+1],-1.}}) if (r>=0) {
+            matrix.push_back({r,j,sign});
+            matrix.push_back({j,r,sign});
+        }
+    }
+    for (const auto& d : held.devices) if (d.kind==Kind::K && d.value) {
+        int i=slope[d.windings[0]], j=slope[d.windings[1]];
+        if (i<0) continue;
+        double m=mutual_inductance(held,d);
+        matrix.push_back({i,j,-m});
+        matrix.push_back({j,i,-m});
+    }
+    Linear{}.solve(matrix,rhs,stats);
+    for (int i=0; i<held.nodes; ++i) if (row[i+1]>=0) x[i]+=rhs[row[i+1]];
+    x.resize(size);
+    return x;
+}
+} // namespace
 
 // Re-impose the arriving storage state, with the new conductances,
 // while solving for free node voltages and all instantaneous currents.
@@ -68,7 +154,14 @@ Vec project_event(const Circuit& c, const Vec& left, double t, Stats& stats,
         d.pin = {-1,r.row,-1,-1};
         d.value = r.at(t,true);
     }
-    return initial_with_rates(held,stats,rates,left);
+    try {
+        return initial_with_rates(held,stats,rates,left);
+    } catch (const Error& e) {
+        if (e.code!="E_SINGULAR") throw;
+        Vec x=winding_event(held,stats,rates,left);
+        if (x.empty()) throw;
+        return x;
+    }
 }
 
 namespace {

@@ -137,3 +137,12 @@ The test reverses the supply and both diodes and compares against a run
 that explicitly samples both terminal currents during commutation.
 Adding those probes can still cost many more steps. Request them when
 the instantaneous current matters.
+
+At a switch event, a capacitor island connected only through linear
+windings can lose its common voltage when currents are held fixed.
+The event solve temporarily fixes one reference per island and checks
+that no extra current is required. Differentiated island KCL and the
+full coupled winding matrix recover the physical voltage. In the
+series divider test the unloaded secondary initially has zero voltage,
+so the primary contributes 1.5 mH and the 1 mH leakage coil gets 40%
+of the applied voltage. Reversing the primary keeps this division.

@@ -334,3 +334,21 @@ Cfly {pins} 100n
 """)
     close(plate, "x", .999/1001, 1e-9)
     close(plate, "y", -.999*1000/1001, 1e-9)
+
+# At turn-on the secondary current is zero, hence its voltage is
+# zero too. The primary presents Lp*(1-k^2) to the series divider.
+# This fixes the junction voltage even though both currents are held.
+series = """Vrail in 0 1
+Vg g 0 pulse(0 1 0 2u 1u 20u 40u)
+S1 in a g 0 pass
+.model pass SW(ron=1 roff=1Meg vt=0.5 vh=0)
+Lk a m 1m
+Lp m 0 2m
+Ls s 0 2m
+K1 Lp Ls .5
+Rload s 0 1
+.tran to=1.001u
+.measure peak max v(m)
+"""
+for ends in ("m 0", "0 m"):
+    close(run(series.replace("Lp m 0", "Lp "+ends)), "peak", (1-1e-6)*1.5/2.5, 1e-12)
