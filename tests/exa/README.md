@@ -67,6 +67,26 @@ solver resolves one, replace its diagnostic check with electrical evidence.
   derivative against centered BDF edits. See the [compact geometry
   checks](../gradients/compact.py) for 40.
 
+### Last tick of buck commutation
+
+Run `python3 tests/exa/replay.py out/mirch --case 3`. On `afbe1b5`
+the 20 Ω buck completed but changing the load to 19.9 Ω gave
+`E_STEP` at 456.47 ns. On `bb34272` the 20 Ω case failed at 556.87 ns.
+A final uniform backward Euler substep can still include both sides of
+the zero-current event after 512 subdivisions. The switch voltage then
+depends on the fraction of that interval spent conducting.
+
+After a failed uniform refinement, retry MOS commutation at local times
+`1 − (1 − k/n)²` within the same tick. The final step lasts `1/n²`
+of the tick. Compare consecutive graded grids, preserving the endpoint
+and interior excursion checks. A graded grid alone can miss an earlier
+event. On 19.9 Ω it failed at 104.83 ns. Keeping uniform refinement
+first resolves all three loads. At 560 ns both switches are off with
+zero winding current, so the voltage across the winding also vanishes.
+The 20 Ω output at 2 µs is 0.777920695 V, within 6 nV of `afbe1b5`.
+This calculation does not resolve the physical switching interval
+inside a clock tick.
+
 ## Six open cases
 
 | Cases | Evidence and separate controls |

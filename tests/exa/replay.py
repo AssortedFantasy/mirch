@@ -191,6 +191,18 @@ def check(args, i, work):
     near(results[name]["value"], target, 2e-5, 2e-4)
     if i in (13, 14, 31):
         require(row["stats"]["method"] == "bdf", row["stats"])
+    if i == 3:
+        # Both gates are off at 560 ns. Once the inductor current
+        # reaches zero there is no path through either bare channel.
+        # The departing voltage across the winding must vanish too.
+        control = work / "commutation.cir"
+        control.write_text(path.read_text().replace(".end", """.measure off i(L1) at=560n
+.measure drop v(sw,out) at=560n
+.end"""))
+        for load in (19.9, 20, 20.1):
+            meter = invoke("run", control, f"Rload.r={load}")["results"]
+            near(meter["off"]["value"], 0, 1e-12)
+            near(meter["drop"]["value"], 0, 1e-8)
     if i == 28:
         # Resolve the small signed remainder after eight switching periods.
         control = work / "flux.cir"

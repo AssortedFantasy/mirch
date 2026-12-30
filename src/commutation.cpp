@@ -65,13 +65,32 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
         return (i<c.nodes ? 1. : 1e-3)*c.opt.atol+c.opt.rtol*std::abs(x);
     };
     Vec previous, dx(c.size()), base, x(c.size()), rhs(c.size()), norm(c.size()), low(c.size());
-    for (int n=1;n<=512;n*=2) {
-        double alpha=n/(end-t);
-        if (!std::isfinite(alpha)) return false;
+    bool graded=false;
+    for (int n=1;;n*=2) {
+        if (n>512) {
+            if (!channel || graded) break;
+            // Retry a failed endpoint comparison on nested grids
+            // of 64 to 512 substeps. Compare like grids only.
+            graded=true;
+            previous.clear();
+            n=64;
+        }
         base=start;
         Vec lo=start, hi=start;
         Vec carry=start_tail ? *start_tail : Vec(c.size());
         for (int k=1;k<=n;++k) {
+            // A winding may reach zero current just before the end
+            // of this tick. While the last backward-Euler step still
+            // straddles that event, the algebraic voltage is an average
+            // of both sides. Grade the MOS grid toward its endpoint:
+            // u_k = 1 - (1 - k/n)^2 gives a final step of 1/n² tick.
+            double remaining=double(n-k)/n;
+            double alpha=n/(end-t);
+            if (graded) {
+                remaining*=remaining;
+                alpha*=double(n)/(2*(n-k)+1);
+            }
+            if (!std::isfinite(alpha)) return false;
             // Solve backward Euler in increments. L*di + M*dj is well
             // conditioned even when subtracting two absolute fluxes
             // would return zero. Include the tail of x in static KCL.
@@ -85,7 +104,7 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                     low[i]=(base[i]-(x[i]-high))+(add-high);
                 }
                 plan.evaluate(x,end,s);
-                for (int i=0;i<c.size();++i) rhs[i]=s.f[i]+drive[i]*(double(n-k)/n);
+                for (int i=0;i<c.size();++i) rhs[i]=s.f[i]+drive[i]*remaining;
                 std::fill(norm.begin(),norm.end(),0);
                 for (auto [i,j,g]:s.df) {
                     rhs[i]+=g*low[j];
@@ -121,7 +140,7 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
             carry=low;
             base=x;
         }
-        if (n>=4) {
+        if (n>=4 && !previous.empty()) {
             double error=0;
             for (int i=0;i<c.size();++i) {
                 // Do not hide a resolved interior excursion from extrema
