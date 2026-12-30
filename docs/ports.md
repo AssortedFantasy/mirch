@@ -298,10 +298,20 @@ print(assumed.min_hz, assumed.dc_source, assumed.dc_s)
 ```
 
 For a positive starting frequency, fit indices 1, 3, 5, … and withhold
-indices 0, 2, 4, … including the lowest frequency. Extrapolation solves
-for a free real intercept per transfer, subject to the same all-frequency
-passivity check. The generated subcircuit records the measured band and
-DC source. A supplied matrix cannot override a measured DC point.
+indices 0, 2, 4, … including the lowest frequency. Extrapolation first
+fits a free real intercept per transfer. The generated subcircuit records
+the measured band and DC source. A supplied matrix cannot override a
+measured DC point.
+
+On a training grid spanning at most one octave, the automatic search can
+also try open or shorted ports at DC and infinite frequency if the free
+fit fails. These constraints remove two poorly determined numerator
+coefficients per transfer. A supplied DC matrix always stays fixed.
+The JSON field `endpoint_constraints` and netlist comment give the
+assumed limits before any reported gain scaling. The same all-frequency
+passivity test and independent validation apply. These limits describe
+the rational model between the delays. They are assumptions about
+unmeasured frequencies.
 
 **DC is not identifiable from a finite band alone.** A through channel
 and an AC-coupled channel can agree within 0.002 from 10 MHz to 1 GHz,

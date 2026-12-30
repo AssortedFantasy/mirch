@@ -278,7 +278,7 @@ class Resonance:
         return low, q*low
 
 
-def _identify(samples, dc, order):
+def _identify(samples, dc, order, feedthrough=None):
     # Fit D(q) S = N(q) in normalized frequency q. Project away each
     # transfer's numerator before solving for the shared denominator.
     # Reweight by 1/|D| to avoid emphasizing the high end of the band.
@@ -295,14 +295,24 @@ def _identify(samples, dc, order):
         if not all(0 < x < math.inf for x in scales):
             raise ValueError("Unresolved polynomial basis on the fit grid")
         powers = [[z/scale for z in col] for scale, col in zip(scales, powers)]
-        qr = _factor([_components(col) for col in powers[0 if dc is None else 1:]])
+        # A fixed high-frequency limit F sets N_n = F D_n. Eliminate
+        # that numerator column too. The final denominator term
+        # then uses (F-S). Center the free columns on DC
+        # to resolve small deviations from full reflection.
+        start = 0 if dc is None else 1
+        stop = order if feedthrough is not None else order+1
+        qr = _factor([_components(col) for col in powers[start:stop]])
         target, columns = [], [[] for _ in range(order)]
         for i in range(len(samples[0][1])):
             y = [row[i] for _, row in samples]
             origin = 0. if dc is None else dc[i]
             target.extend(_project(_components(w*(z-origin) for w, z in zip(weights, y)), qr)[0])
-            for column, power in zip(columns, powers[1:]):
-                v = _components(-z*x for z, x in zip(y, power))
+            for k, (column, power) in enumerate(zip(columns, powers[1:]), 1):
+                if feedthrough is None:
+                    v = _components(-z*x for z, x in zip(y, power))
+                else:
+                    offset = feedthrough[i] if k == order else origin
+                    v = _components((offset-z)*x for z, x in zip(y, power))
                 column.extend(_project(v, qr)[0])
         d = [1., *(v/s for v, s in zip(_solve(_factor(columns), target), scales[1:]))]
         values = [abs(sum(c*x**k for k, c in enumerate(d))) for x in q]
@@ -326,17 +336,27 @@ def _states(f, times):
     return [v/denominator for v in values]
 
 
-def _fit_states(samples, dc, order):
-    d = _identify(samples, dc, order)
+def _fit_states(samples, dc, order, feedthrough=None):
+    d = _identify(samples, dc, order, feedthrough)
     times = tuple((b/a) / math.tau / samples[-1][0] for a, b in zip(d, d[1:]))
     if not all(0 < t < math.inf for t in times):
         raise ValueError("Unrepresentable fitted state time")
     # Refit each numerator with the actual rounded state times. At DC
     # x0 equals the incident drive, all higher states vanish.
     states = [_states(f, times)[1:] for f, _ in samples]
-    anchor, coefficients = _linear(samples, dc, [_components(x) for x in zip(*states)])
-    last = coefficients.pop()
-    direct = tuple(x + y for x, y in zip(anchor, last))
+    if feedthrough is None:
+        anchor, coefficients = _linear(samples, dc, [_components(x) for x in zip(*states)])
+        last = coefficients.pop()
+        direct = tuple(x + y for x, y in zip(anchor, last))
+    else:
+        # S = DC + sum b_k x_k. The last coefficient is known since
+        # only x_n survives at infinity. Subtract it before the refit.
+        direct = feedthrough
+        last = tuple(x-y for x, y in zip(direct, dc))
+        reduced = [(f, tuple((s-a)-b*x[-1] for s, a, b in zip(row, dc, last)))
+                   for (f, row), x in zip(samples, states)]
+        columns = [_components(x) for x in list(zip(*states))[:-1]]
+        _, coefficients = _linear(reduced, (0.,)*len(dc), columns)
     gains = [tuple(-x for x in last)]
     for row in coefficients:
         gains.append(tuple(x-y for x, y in zip(row, last)))
@@ -389,6 +409,7 @@ class Channel:
     state_times_s: tuple[float, ...] = ()
     passivity_tol: float = 1e-12
     samples_over_default: int = 0
+    endpoint_constraints: tuple[str, str] | None = None
     gain_scale: float = 1.
 
     @property
@@ -409,6 +430,9 @@ class Channel:
                  f"* Measured band {self.min_hz} to {self.max_hz} Hz, DC {self.dc_source}",
                  "* Rational extension unverified outside measured band",
                  f"* Fit error {self.fit_error}, withheld {self.validation_error}, gain bound {self.gain_bound}"]
+        if self.endpoint_constraints:
+            low, high = self.endpoint_constraints
+            lines.append(f"* Fit constraints before scaling, DC {low}, infinite frequency {high}")
         if self.gain_scale != 1.:
             lines.append(f"* Fitted scattering scaled by {self.gain_scale} before certification")
         if self.passivity_tol > 1e-12:
@@ -533,6 +557,45 @@ def _contract(model, limit, z):
     raise failure
 
 
+def _certified(model, error, training, anchor, limit, z):
+    try:
+        return model, error, _model_bound(*model, z), 1.
+    except ValueError:
+        # Preserve known DC. Only try contraction for a close fit
+        # whose direct term is already within reach of unity gain.
+        if anchor is not None or error > 1e-7 or _norm(model[0]) > 1 + 1e-7:
+            raise
+    model, bound, scale = _contract(model, limit, z)
+    return model, _checked_error(training, model, limit, "fit"), bound, scale
+
+
+def _narrow_model(training, anchor, limit, z):
+    # In a narrow sweep the samples may resolve the resonance but
+    # leave the polynomial's constant and leading terms ill-conditioned.
+    # Try common limiting networks (open or shorted ports). Compare
+    # training residuals only. Keep any independent DC anchor intact.
+    if training[-1][0] > 2*training[0][0]:
+        return None
+    n = len(z)
+    limits = [(name, tuple(sign if i == j else 0. for i in range(n) for j in range(n)))
+              for name, sign in (("open", 1.), ("short", -1.))]
+    origins = [("anchor", anchor)] if anchor is not None else limits
+    best = None
+    for order in range(2, min(len(training), _MAX_ORDER+1)):
+        for dc_name, dc in origins:
+            for end_name, end in limits:
+                try:
+                    states, direct, residues = _fit_states(training, dc, order, end)
+                    model = direct, residues, (), states
+                    error = _checked_error(training, model, limit, "fit")
+                    model, error, bound, scale = _certified(model, error, training, anchor, limit, z)
+                except ValueError:
+                    continue
+                if best is None or error < best[1]:
+                    best = model, error, bound, scale, (dc_name, end_name)
+    return best
+
+
 def _default_model(training, anchor, limit, z, upper_gap):
     # The first low-residual approximation can be active. Treat stability
     # and all-frequency gain as constraints while selecting the order.
@@ -545,23 +608,14 @@ def _default_model(training, anchor, limit, z, upper_gap):
             if fit_failure is None:
                 fit_failure = exc
             continue
-        scale = 1.
         try:
-            bound = _model_bound(*model, z)
+            model, error, bound, scale = _certified(model, error, training, anchor, limit, z)
         except ValueError as exc:
             if certificate_failure is None:
                 certificate_failure = exc
-            # Preserve known DC. Only try contraction for a close fit
-            # whose direct term is already within reach of unity gain.
-            if anchor is not None or error > 1e-7 or _norm(model[0]) > 1 + 1e-7:
-                continue
-            try:
-                model, bound, scale = _contract(model, limit, z)
-                error = _checked_error(training, model, limit, "fit")
-            except ValueError:
-                continue
+            continue
         if fallback is None:
-            fallback = model, error, bound, scale
+            fallback = model, error, bound, scale, None
         if not upper_gap or len(training) <= order + 2:
             break
         # A final extrapolation can be much worse than the training
@@ -573,7 +627,9 @@ def _default_model(training, anchor, limit, z, upper_gap):
             _checked_error(training[-2:], shorter, limit, "forecast")
         except ValueError:
             continue
-        return model, error, bound, scale
+        return model, error, bound, scale, None
+    if fallback is None:
+        fallback = _narrow_model(training, anchor, limit, z)
     if fallback is not None:
         return fallback
     raise certificate_failure or fit_failure
@@ -644,7 +700,7 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     # With a VNA gap, reserve the *lowest* measured frequency for validation.
     start = 0 if source == "measured" else 1
     training = samples[start::2]
-    pole, state_times, bound, scale = None, (), None, 1.
+    pole, state_times, bound, scale, endpoints = None, (), None, 1., None
     if order is not None:
         if type(order) is not int or not 1 <= order <= _MAX_ORDER:
             raise ValueError(f"Expected an integer order between 1 and {_MAX_ORDER}")
@@ -659,7 +715,7 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
         direct, pole = _fit_resonance(training, anchor, resonance)
     elif time_constants_s is None:
         upper_gap = (len(samples) - start) % 2 == 0
-        model, fit_error, bound, scale = _default_model(training, anchor, limit, z, upper_gap)
+        model, fit_error, bound, scale, endpoints = _default_model(training, anchor, limit, z, upper_gap)
         direct, residues, times, state_times = model
     else:
         times = tuple(_quantity(t, "time constant in seconds") for t in time_constants_s)
@@ -674,7 +730,7 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     validation_error = _checked_error(samples[1 - start::2], model, limit, "withheld", pole)
     return Channel(z, delays, times, direct, residues, samples[-1][0], fit_error,
                    validation_error, bound, samples[0][0], source, pole, state_times,
-                   tolerance, excess, scale)
+                   tolerance, excess, endpoint_constraints=endpoints, gain_scale=scale)
 
 
 def _scattering(a, b, c):
