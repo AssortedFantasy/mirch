@@ -101,6 +101,20 @@ void EventCharge::verify(const Circuit& c, const Vec& x) const {
             previous = d;
         }
         double right = snapshot.s.q[row];
+#ifdef MIRCH_OSDI
+        // As in DevicePlan::add_cmg107_charge_scale, CMG 107 derives
+        // one intrinsic charge by conservation (source and drain swap
+        // in reverse). Include its operands, even at a tiny net charge.
+        if (d->model.level == 107 && d->osdi_count == 4 &&
+            (row == d->osdi_start || row == d->osdi_start+1)) {
+            double total = 0;
+            for (int i : snapshot.rows) {
+                scale += std::abs(snapshot.s.q[i]);
+                total += snapshot.s.q[i];
+            }
+            scale += std::abs(total); // omitted ground
+        }
+#endif
         // A common-mode translation can cost a rounding unit at each
         // input. Bound its effect in coulombs with the terminal tangent.
         for (auto [i,j,g] : snapshot.s.dq)
