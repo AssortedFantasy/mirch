@@ -202,6 +202,10 @@ def identify(training, ohms, limit):
                 abs(b-c) < 1e-8 and abs(abs(a)**2+abs(c)**2-1) < 1e-8
                 for _, (a, b, c, _) in training):
             models = _steps(training, ref)
+        elif len(ohms) == 2 and all(max(abs(a-d), abs(b-c)) <= 1e-8
+                                    for _, (a, b, c, d) in training):
+            from ._channel_skin import identify as skin
+            return skin(training, ref, limit)
         else:
             return None
         for model in models:

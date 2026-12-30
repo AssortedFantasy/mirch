@@ -392,7 +392,7 @@ INPUTS = expand({
     "python/mirch/_channel_passivity.py python/mirch/_channel_ladder.py "
     "python/mirch/_channel_loewner.py python/mirch/_channel_storage.py "
     "python/mirch/_channel_states.py python/mirch/_channel_bus.py": "channel_fit",
-    "python/mirch/_channel_physical.py": "channel_fit",
+    "python/mirch/_channel_physical.py python/mirch/_channel_skin.py": "channel_fit",
     "tools/fit_channel.py python/mirch/line_fit.py": "channel_fit",
     "python/mirch/channel.py": "channel_fit coupled",
     "examples/python/channel.py tests/channel_fit/shunt.cir": "channel_fit",

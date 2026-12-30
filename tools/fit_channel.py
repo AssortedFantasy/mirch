@@ -38,7 +38,7 @@ Check DC bias and flight time independently. See docs/ports.md.""",
     cli.add_argument("--passivity-tol", type=float, default=1e-12, metavar="EPS",
                      help="allow measured positive-frequency gain up to 1+EPS, keeping DC and fit strict")
     cli.add_argument("--delays-s", type=float, nargs="+", metavar="SECONDS",
-                     help="one known fixture delay per port (default all zero)")
+                     help="one known matched fixture delay per port (default all zero)")
     bias = cli.add_mutually_exclusive_group()
     bias.add_argument("--dc", choices=["require", "extrapolate"], default="require",
                       help="require measured DC (default) or assume the fitted DC limit")

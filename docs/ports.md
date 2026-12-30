@@ -496,6 +496,29 @@ and delay aliases can mislead this search. Different delay choices may
 be indistinguishable on a uniform grid. Check the fitted parameters
 against independently known device values, line lengths and flight times.
 
+### A uniform line with skin effect
+
+Automatic fitting can also identify a reciprocal, end-symmetric
+two-port with equal references and measured DC whose series impedance
+follows R + jωL + K(1+j)√f and shunt admittance follows G + jωC.
+The first positive training frequency and every training-grid gap
+must each span less than half a turn of the inferred flight phase.
+Check for aliases against physical length and wave speed. For a bare
+line omit `--delays-s`. Each matched fixture delays its own reflection
+by twice the specified delay. Distributed skin loss can reflect a
+wave immediately even on a trace with a long through delay.
+
+The positive-frequency law must agree within 10⁻⁸ in absolute S on
+training data. The emitted circuit approximates the skin term with eight
+parallel RL branches in series per cell. It uses up to 256 cells,
+interleaved with lossless delays. Check `physical` for the flight
+time, section count and component values. Whole-line shunt leakage
+uses the DC estimate `dc_g_siemens`. Compare it with `band_g_siemens`
+from positive frequencies. Both estimates appear in the deck. The
+actual circuit must match DC within 10⁻¹² and meet `--max-error`
+on all training and withheld entries. Large fits can be expensive in
+transient. See the [trace checks](../tests/channel_fit/README.md#skin-loss-and-the-first-reflection).
+
 ### A long uniform line measured as a two-port
 
 A 500 ps line accumulates ten full phase turns by 20 GHz. A low-order

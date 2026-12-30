@@ -25,6 +25,38 @@ respectively. Changing one withheld measurement to another passive
 value must stop synthesis. These tests cannot disambiguate propagation
 times separated by one full turn at every sample.
 
+## Skin loss and the first reflection
+
+On base `9b484b9`, Yocto 20 reported failures fitting 5 cm and 20 cm
+traces through 20 GHz. Inverting the DC and 200 MHz chain matrices
+identifies 0.25 Ω, 17.5 nH and 7 pF for the shorter line plus
+(1+j)1.25 Ω at 100 MHz increasing as √f. The longer line scales each by
+four. Both sweeps have near-zero DC leakage while the positive-frequency
+data imply 5 µS and 20 µS. A literal jump in G at DC is inconsistent
+with a continuous extension. The passive fit preserves DC and includes
+the discrepancy in the reported errors.
+
+With `--ohms 50 50 --max-error .01` and no fixtures, the 32-cell
+and 128-cell fits gave worst withheld S errors of 0.00180 and 0.00134.
+Native `ports` compared against the inferred continuous line at 200
+midpoints from 50 MHz to 19.95 GHz gave 0.00182 and 0.00290 or less.
+The [regression](physical.py) changes the impedance, length, skin
+coefficient and leakage and checks the emitted network on a new grid.
+
+Yocto 20b requested 700 ps of matched fixture at each end. Removing
+those fixtures would advance each reflection by 1.4 ns. For a matched
+high-frequency impedance, the inferred skin law perturbs the near-end
+reflection by a term proportional to 1/√s as real s grows. This gives
+a response immediately after launch and rules out the assumed pure
+delay in reflection for that law. The samples alone cannot identify a
+unique causal extension. The original fixture request still fails.
+
+Transient cost remains a limitation. With 50 Ω terminations and a
+2 V ramp at 50–100 ps, the short-line output stayed at zero at 390 ps,
+10 ps before the expected first arrival. A run to 500 ps with 5 ps
+maximum step took 99,240 steps. The corresponding long-line run to
+1.55 ns exceeded a 15 s check.
+
 ## Can the receiver switch before flight?
 
 Use a uniform 10 cm line with R = 50 Ω/m, L = 250 nH/m, G = 1 mS/m

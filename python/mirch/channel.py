@@ -13,6 +13,7 @@ from typing import Iterable
 from ._channel_ladder import RepeatedLadder, identify as _identify_ladder
 from ._channel_loewner import Realization, identify as _realization
 from ._channel_physical import Resonator, SteppedLine, identify as _physical
+from ._channel_skin import SkinLine
 from ._channel_states import ReflectionMode, emit_chain, states as _states, two_port as _two_port
 
 
@@ -412,7 +413,7 @@ class Channel:
     repeated_ladder: RepeatedLadder | None = None
     reflection_modes: tuple[ReflectionMode, ReflectionMode] | None = None
     state_space: Realization | None = None
-    physical: Resonator | SteppedLine | None = None
+    physical: Resonator | SteppedLine | SkinLine | None = None
 
     @property
     def dc_s(self) -> tuple[tuple[float, ...], ...]:
@@ -800,7 +801,8 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     """Fit a passive extension using known port delays.
 
     With measured DC, automatic fits can recover two motional arms
-    in a one-port or a cascade of up to three lossless lines.
+    in a one-port, a cascade of up to three lossless lines, or a
+    uniform line with square-root conductor loss.
     By default search for a passive fit from a common real pole through
     order 16 using training data. With extrapolated DC, equal-reference
     two-, four-, six- and eight-ports can also use a passive ladder. Supply
@@ -922,7 +924,8 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
                     return shared
                 if any(delays):
                     raise ValueError(f"{exc}. Check port delays. Remove only matched fixtures. "
-                                     "Subtracting internal delays can advance reflections.") from exc
+                                     "Subtracting internal delays can advance reflections. Omit "
+                                     "fixture delays to fit a bare distributed line.") from exc
                 raise
         direct, residues, times, state_times = model
     else:
