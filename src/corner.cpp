@@ -418,9 +418,9 @@ void SlopeCorners::Cutset::solve(double t, const Vec& forcing, Vec& x, Stats& st
 // Write the affine DAE as Gx + Cx' = b. The columns of N span ker C:
 // one common mode per ungrounded capacitor component, one coordinate
 // per storage-free branch. Winding currents are storage coordinates.
-// For a zero column of N'GN the corresponding stage value can be a
-// weighted average. Examples are the current through an
-// amplifier clamping a capacitor and the voltage across a driven coil.
+// For directions in ker(N'GN) a stage value can be a weighted
+// average. Examples are the current through an amplifier clamping a
+// capacitor and the voltage across a driven coil.
 //
 // Replace that common-mode slope by a correction to the coordinate.
 // On storage rows solve C x' + G correction = -F. Replace the remaining
@@ -452,31 +452,45 @@ bool SlopeCorners::affine(const Circuit& c, vector<int>* mapping, bool shooting)
     for (int i=0; i<c.size(); ++i) root[i] = i<c.nodes ? graph.root(i+1)-1 : i;
     for (const auto& d : c.devices) if (d.kind == Kind::L) root[d.branch] = -1;
 
-    System sys;
-    stamp(c,Vec(c.size()),0,sys);
-    // Structural zeros only. Even a tiny shunt conductance must
-    // keep the corresponding terminal voltage in the DAE.
-    vector<bool> shifted(c.size());
-    for (int i=0; i<c.size(); ++i) shifted[i] = root[i] == i;
-    for (auto [i,j,g] : sys.df)
-        if (g && root[i]>=0 && root[j]>=0) shifted[root[j]] = false;
-    // A floating voltage branch has opposite incidences on its two
-    // terminals. They cancel in the component sum when C connects
-    // those terminals. A sensor can still read its current elsewhere.
+    // Opposite incidences of a voltage branch cancel in the component
+    // sum when C connects its terminals. For voltage shifts contract
+    // resistors and voltage constraints as well. A series R translates
+    // with a winding terminal, while even a tiny shunt prevents a jump.
     auto row = [&](int i) { return i<0 ? -1 : root[i]; };
-    for (const auto& d : c.devices)
-        if ((d.kind == Kind::V || d.kind == Kind::E || d.kind == Kind::H ||
-             behavioral_voltage(d)) && row(d.pin[0]) == row(d.pin[1])) shifted[d.branch] = true;
+    auto island = graph;
+    vector<bool> shifted(c.size());
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::R) island.join(d);
+        if (d.kind == Kind::V || d.kind == Kind::E || d.kind == Kind::H || behavioral_voltage(d)) {
+            island.join(d);
+            shifted[d.branch] = row(d.pin[0]) == row(d.pin[1]);
+        }
+    }
+    auto components = island.groups();
+    auto group = [&](int i) { return i<c.nodes ? components[i+1] : i; };
+    for (int i=0; i<c.nodes; ++i) shifted[i] = group(i) == i;
+    // Preserve all sensed currents and controlling voltage differences.
+    auto hold = [&](int i) { if (group(i)>=0) shifted[group(i)] = false; };
     for (const auto& d : c.devices) {
         if (d.control >= 0) shifted[d.control] = false;
-        if (d.physics) for (auto [pin,branch] : d.physics->current_inputs) shifted[branch] = false;
+        if ((d.kind == Kind::G || d.kind == Kind::E) && group(d.pin[2]) != group(d.pin[3])) {
+            hold(d.pin[2]);
+            hold(d.pin[3]);
+        }
+        if (d.physics) {
+            for (auto [pin,branch] : d.physics->current_inputs) shifted[branch] = false;
+            for (int i=2; i<d.physics->model->num_external_ports(); ++i)
+                hold(d.physics->resolved_pins[i]);
+        }
     }
     if (std::none_of(shifted.begin(),shifted.end(),[](bool b){ return b; })) return false;
 
+    System sys;
+    stamp(c,Vec(c.size()),0,sys);
     auto& net = capacitive;
     net.affine = true;
     net.rhs.resize(c.size());
-    auto shift = [&](int j) { return root[j]>=0 && shifted[root[j]] ? root[j] : -1; };
+    auto shift = [&](int j) { return group(j)>=0 && shifted[group(j)] ? group(j) : -1; };
     for (int i=0; i<c.size(); ++i) {
         if (root[i]!=i) net.balance.emplace_back(i,i);
         if (shift(i)>=0) net.outputs.emplace_back(shift(i),i);

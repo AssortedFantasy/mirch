@@ -235,6 +235,22 @@ C2 out 0 1n
     assert result.returncode and error["code"] == "E_SINGULAR", result
     assert "second derivative" in error["message"], error
 
+    # A series resistor translates with the coil. Its 1 V peak drop
+    # is in quadrature with the coil voltage. Include a C,V loop too.
+    series = sine + """C1 in 0 1n
+G1 0 out in 0 10m
+R1 out tap 100
+L1 tap 0 1m
+.tran to=10u
+.measure total pp v(out)
+.measure coil pp v(tap)
+.measure drop v(out,tap) at=2.5u
+"""
+    for method in ("auto", "bdf", "trap"):
+        check(series.replace(".tran", f".tran method={method}"),
+              dict(total=2*math.hypot(1, math.tau), coil=2*math.tau, drop=1), tolerance=1e-5)
+    orbit(series, "0", "out", math.tau)
+
     # At wRC = 1 the filtered control has sine phasor (1-j)/2.
     # A current driving a winding shunted by R = wL gives the same
     # voltage response. Only the unshunted node is algebraic.

@@ -195,8 +195,11 @@ change a branch current when the static constraints are insensitive
 to that coordinate. The same sparse matrix serves both stages, source
 corners, shooting restarts and the homogeneous orbit tangent.
 
-This extension detects individual unconstrained coordinates. It does
-not identify every linear combination of them. It requires fixed
+A series 100 Ω resistor translates with the winding terminal. The
+additional 1 V in quadrature gives 12.72453 V peak to peak for the
+pair. The solver contracts resistors and ideal voltage constraints
+when identifying these shared shifts. More general combinations
+of coupled algebraic jumps can still fail. This method requires fixed
 uncoupled storage and affine, time-independent behavioral laws.
 Sensing a capacitor current through H and driving another capacitor
 can require a second differentiation. The regression checks for a
