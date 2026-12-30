@@ -51,6 +51,8 @@ A scratch file needs no title, wrapper or terminator. Newlines separate
 statements, except inside parentheses. A semicolon also separates statements.
 Comments start with `#` or `//`. Names are case-sensitive and use ASCII
 letters, digits and underscores, starting with a letter or underscore.
+Use UTF-8 for quoted paths and unit symbols such as `Ω` and `µ`.
+Diagnostic columns count bytes starting at one.
 
 ## Keep the circuit, change the question
 

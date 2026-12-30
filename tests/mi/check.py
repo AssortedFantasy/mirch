@@ -61,6 +61,19 @@ for literal in ["1", "1f", "1m", "1n", "1FF", "1nV", "1mF+1V"]:
 assert "fF" in invalid("E_UNIT", "store.value=1f", text=SCRATCH)
 assert "expects F" in invalid("E_UNIT", "store.value=1", text=SCRATCH)
 
+# An illegal identifier must still yield decodable diagnostics on both pipes.
+for character in ("é", "−", "電", "🔌"):
+    message = invalid("E_SYNTAX", text="net caf" + character + "\n")
+    assert "-:1:8 " in message and f"'{character}'" in message, message
+for malformed in (b"net caf\xc3", b"net x\x80", b"net x\xed\xa0\x80", b"net x\xf4\x90\x80\x80",
+                  b'components p from "a\xff"', b"param p = 1\xe0\x80\x80", b"param p = 1[\xc0\x80]"):
+    process = subprocess.run([MIRCH, "run", "--mi", "--json", "-"], input=malformed, capture_output=True)
+    error = json.loads(process.stdout.decode())["error"]
+    assert process.returncode and error["code"] == "E_SYNTAX" and "UTF-8" in error["message"]
+    assert error["message"] in process.stderr.decode()
+data = run(text=SCRATCH.replace("1kOhm", "1kΩ").replace("1F", "1µF"))
+measured(data, "half", "s", .001 * math.log(2))
+
 # Binding precedence, lexical spelling, dimension algebra and closed endpoints.
 for expression in ["1kOhm * 1nF", "(1V / 1mA) * 1nF", "1us * (5 - 2^2)",
                    "1us * (5 + -2^2)", "1us * 2^3^2 / 512", "1MHz ^ -1", "2us - 1000ns",

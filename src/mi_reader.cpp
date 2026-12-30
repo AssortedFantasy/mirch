@@ -33,10 +33,32 @@ struct Token {
     throw Error("E_SYNTAX", at.location() + " " + message);
 }
 
+// Quoted paths and units may contain UTF-8. Keep each scalar intact in
+// diagnostics too, even where the grammar only permits ASCII identifiers.
+size_t utf8_width(View text) {
+    unsigned char first = text.front();
+    if (first < 0x80) return 1;
+    if (first < 0xc2 || first > 0xf4) return 0;
+    size_t n = first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+    if (text.size() < n) return 0;
+    for (size_t i = 1; i < n; ++i)
+        if ((text[i] & 0xc0) != 0x80) return 0;
+    // Exclude overlong encodings, surrogates and values above U+10FFFF.
+    unsigned char second = text[1];
+    if ((first == 0xe0 && second < 0xa0) || (first == 0xed && second >= 0xa0) ||
+        (first == 0xf0 && second < 0x90) || (first == 0xf4 && second >= 0x90)) return 0;
+    return n;
+}
+
 vector<Token> tokenize(const string& path, View text, size_t line) {
     vector<Token> tokens;
     size_t bol = 0;
     int depth = 0;
+    auto width = [&](size_t i) {
+        size_t n = utf8_width(text.substr(i));
+        if (!n) syntax({path,line,i-bol+1}, "invalid UTF-8 sequence");
+        return n;
+    };
     for (size_t i = 0; i < text.size();) {
         size_t start = i;
         auto emit = [&](Token::Type kind) {
@@ -56,7 +78,7 @@ vector<Token> tokenize(const string& path, View text, size_t line) {
             while (i < text.size() && text[i] != '"') {
                 if (static_cast<unsigned char>(text[i]) < 32)
                     syntax({path,line,start-bol+1}, "expected a single-line quoted name");
-                ++i;
+                i += width(i);
             }
             if (i == text.size()) syntax({path,line,start-bol+1}, "missing closing quote");
             ++i;
@@ -76,19 +98,22 @@ vector<Token> tokenize(const string& path, View text, size_t line) {
                 while (i < text.size() && digit(text[i])) ++i;
             }
             if (i < text.size() && text[i] == '[') {
-                auto end = text.find_first_of("]\n", i);
-                if (end == View::npos || text[end] != ']')
+                while (i < text.size() && text[i] != ']' && text[i] != '\n') i += width(i);
+                if (i == text.size() || text[i] != ']')
                     syntax({path,line,start-bol+1}, "expected ']' after compound unit");
-                i = end+1;
+                ++i;
             } else {
-                while (i < text.size() && (letter(text[i]) || static_cast<unsigned char>(text[i]) >= 128)) ++i;
+                while (i < text.size() && (letter(text[i]) || static_cast<unsigned char>(text[i]) >= 128))
+                    i += width(i);
             }
             emit(Token::Number);
         } else {
             if (c == '(') ++depth;
             if (c == ')' && depth > 0) --depth;
+            if (static_cast<unsigned char>(c) < 32 || c == 127)
+                syntax({path,line,start-bol+1}, "unexpected control character");
             if (View("(){}[]=;,.+-*/^").find(c) == View::npos)
-                syntax({path,line,start-bol+1}, "unexpected character '" + string(1,c) + "'");
+                syntax({path,line,start-bol+1}, "unexpected character '" + string(text.substr(start,width(start))) + "'");
             emit(Token::Symbol);
         }
     }
