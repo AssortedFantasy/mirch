@@ -318,6 +318,33 @@ Btap tap 0 V={V(x)+4*(V(x)*V(x)+V(y)*V(y)-1)}
     near(row["states"]["y"]["start"], -1, 1e-4)
 
 
+def slow_contraction():
+    # A 10 ms RC feeds an ideal gain of 20. The only nonzero column
+    # of the kth power has entries 1, 20 and 1/R times exp(-kT/RC).
+    # This amplifier closes long before that column has norm < 0.99.
+    deck = """V1 in 0 sin(0 1n 10Meg)
+R1 in x 10k
+C1 x 0 1u
+Eout out 0 x 0 20
+.tran to=1u
+"""
+    args = ("-", "--period", "100n", "--probe", "out", "--pnoise", "R1", "1k", "2")
+    row = run(*args, deck=deck)
+    threshold = 1e5*math.log(21.0001/.99)
+    assert row["contracting_power"]/2 < threshold < row["contracting_power"]
+    expected = 4*1.380649e-23*300.15*1e4*20**2/(1+(math.tau*1e3*.01)**2)
+    near(row["pnoise"]["contribution_v2_per_hz"], expected, 1e-7*expected)
+
+    # A quiet shunt has net conductance +/-10 nS. Its decay or growth
+    # per cycle is invisible at both the probe and the noise port.
+    hidden = "Rz z 0 100k\nCz z 0 1u\nGz 0 z z 0 9.99u\n"
+    quiet = run(*args, deck=hidden+deck)
+    assert quiet["contracting_power"] == 2**24  # exp(-k*1e-9) < 0.99
+    near(quiet["pnoise"]["contribution_v2_per_hz"], expected, 1e-7*expected)
+    bad = run(*args, deck=hidden.replace("9.99u", "10.01u")+deck, error="E_PSS")
+    assert "contraction" in bad["error"]["message"]
+
+
 def large_orbits():
     # All 150 state variables interact through a distributed RC filter.
     # Solve the ladder backwards from an open circuit with unit output.
@@ -550,6 +577,7 @@ def main():
     white_noise()
     flicker_noise()
     phase_noise()
+    slow_contraction()
     large_orbits()
     delayed_sine()
     capacitive_loop()

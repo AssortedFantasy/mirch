@@ -214,9 +214,23 @@ error and time resolution remain separate. A periodic solution may be
 unstable or coexist with other solutions. Try a second starting state
 and twice the specified drive period. For driven circuits a positive
 `contracting_power` means that power of the computed cycle Jacobian
-had 1-norm below 0.99. The direct solver checks powers of two through 65,536.
-Zero means unresolved, including plain autonomous shooting where phase
-is neutral. [Oscillator noise](#oscillator-phase-noise) checks transverse decay. This local numerical check cannot establish global stability.
+had 1-norm below 0.99. The direct solver checks powers of two through
+2³⁰ by repeated squaring. Each entry starts with a relative roundoff
+allowance for two tangent stages per step. Squaring propagates those
+allowances and adds dot-product roundoff before testing the norm. This
+is a local numerical check. Poorly conditioned stage solves or time
+discretization can still shift a nearly neutral mode. Zero means
+unresolved, including plain autonomous shooting where phase is neutral.
+[Oscillator noise](#oscillator-phase-noise) checks transverse decay.
+
+For example, the [slow amplifier regression](../tests/pss/check.py) drives
+a 10 ms RC at a period of 100 ns. Its ideal voltage gain of 20 makes the
+full state 1-norm after k cycles equal to 21.0001 exp(−k/100000).
+The first passing power of two is 524,288. This takes 19 matrix
+squarings without integrating additional cycles. At 1 kHz the output
+noise agrees with the filtered Johnson noise of the 10 kΩ resistor to
+within 10⁻⁷ relative error. Adding an undriven growing mode still blocks
+the noise calculation.
 
 When testing divide-by-two operation, specifying twice the drive period
 also admits a response that repeats every drive cycle. Use `--wave` to

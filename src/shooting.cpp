@@ -272,25 +272,44 @@ Vec trajectory(const Circuit& c, Orbit& o, bool check_departure = false) {
 }
 
 // A sufficient check on the computed monodromy, not an eigenvalue
-// estimate. An unresolved bound includes slow decay and neutral modes.
-int contracting_power(Columns matrix) {
-    int n = matrix.size();
-    for (int power=1; power<=65536; power*=2) {
+// estimate. Slow decay and transient amplification can need many cycles.
+// Keep squaring up to the largest power the result can represent. Carry
+// componentwise roundoff estimates through the repeated squarings.
+int contracting_power(Columns matrix, size_t steps) {
+    const int n = matrix.size();
+    const double pad = 4*(n+2)*std::numeric_limits<double>::epsilon();
+    // Reserve a dot product's worth of relative roundoff per tangent
+    // stage. This is a floor, not a bound on stage conditioning.
+    Columns error(n,Vec(n));
+    for (int j=0; j<n; ++j)
+        for (int i=0; i<n; ++i) error[j][i] = 2*steps*pad*std::abs(matrix[j][i]);
+    for (int exponent=0; ; ++exponent) {
         double norm = 0;
-        for (const auto& column : matrix) {
+        for (int j=0; j<n; ++j) {
             double sum = 0;
-            for (double x : column) sum += std::abs(x);
+            for (int i=0; i<n; ++i) sum += std::abs(matrix[j][i])+error[j][i];
             if (!std::isfinite(sum)) return 0;
             norm = std::max(norm,sum);
         }
-        if (norm<.99) return power;
-        Columns square(n,Vec(n));
-        for (int j=0; j<n; ++j)
-            for (int k=0; k<n; ++k) if (matrix[j][k]!=0)
-                for (int i=0; i<n; ++i) square[j][i] += matrix[j][k]*matrix[k][i];
+        if (norm*(1+pad)<.99) return 1<<exponent;
+        if (exponent==std::numeric_limits<int>::digits-1) return 0;
+        Columns square(n,Vec(n)), radius(n,Vec(n));
+        for (int j=0; j<n; ++j) {
+            for (int k=0; k<n; ++k) {
+                const double a = std::abs(matrix[j][k]), e = error[j][k];
+                if (a==0 && e==0) continue;
+                // Propagate |M| E + E |M| + E^2 and allow for rounding
+                // the n-term dot product as pad |M| |M|.
+                for (int i=0; i<n; ++i) {
+                    square[j][i] += matrix[j][k]*matrix[k][i];
+                    radius[j][i] += (a+e)*error[k][i] + (e+pad*a)*std::abs(matrix[k][i]);
+                }
+            }
+            for (double& r : radius[j]) r *= 1+pad;
+        }
         matrix.swap(square);
+        error.swap(radius);
     }
-    return 0;
 }
 
 // Noise requires a contraction check on *every* initial perturbation.
@@ -450,7 +469,8 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
                 if (a != 0) matrix.push_back({i,j,a});
             }
         if (p.phase>=0) matrix.push_back({n,p.phase,1});
-        if (p.phase<0 && o.residual<=1) o.contracting_power = contracting_power(std::move(flow.state));
+        if (p.phase<0 && o.residual<=1)
+            o.contracting_power = contracting_power(std::move(flow.state),o.steps.size());
         const auto size = matrix.size();
         return advance([&](double shift) {
             matrix.resize(size);
@@ -613,7 +633,7 @@ void phase_response(const Circuit& c, const Shooting& p, Orbit& o) {
     for (int j=0; j<n; ++j)
         for (int i=0; i<n; ++i)
             m[j][i] -= v[i]*w[j];
-    o.contracting_power = contracting_power(std::move(m));
+    o.contracting_power = contracting_power(std::move(m),o.steps.size());
     require(o.contracting_power>0,
             "Could not establish contraction transverse to oscillator phase.");
     if (!p.crossing_noise) {
