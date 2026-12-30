@@ -633,3 +633,25 @@ for method in ("bdf", "trap"):
     stored = turn_on.format(gate="Vg x g pwl(0 0 10n -10)\nCx x 0 50p")
     row = run(stored, overrides=(f"tran.method={method}",))
     close(row, "early", 0, 1e-8)
+
+# Yocto 52. Before the first edge, this parallel RLC has V(0)=1,
+# I_L(0)=0. In one time constant the inductor draws at most 1 µA,
+# perturbing exp(-1) by < 0.1 µV across the closed switch.
+shunted = """Vgate g 0 pulse(1 0 2n 1n 1n 5n 10n)
+S1 s 0 g 0 pass on
+.model pass sw(ron=.1 roff=1Meg vt=.5 vh=0)
+Csh 0 s 1n ic=-1
+L1 s 0 100u ic=0
+D1 0 s Dclamp
+.model Dclamp d(is=1e-16 rs=.2)
+.tran to=5n init=given
+.measure drop v(s) at=100p
+.measure after v(s) at=5n
+"""
+for circuit, method in ((shunted,"bdf"), (shunted.replace("rs=.2","rs=0"),"sdirk2")):
+    row = run(circuit)
+    assert row["stats"]["method"] == method
+    close(row, "drop", 0.36787944117, 2e-6)
+    # Opening at 2.5 ns allows the ~1 µA winding current to discharge
+    # the 1 nF capacitor by another 2.5 µV beyond its −0.1 µV drop.
+    close(row, "after", -2.6e-6, 1e-9)

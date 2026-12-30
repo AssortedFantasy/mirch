@@ -365,3 +365,18 @@ SDIRK2 startup still fails its state test at 1 ns. Setting λ to
 zero removes the channel output conductance in saturation. On this
 variant of the reduced circuit, BDF still exhausts the grid near
 threshold and trap fails Newton at the transition to triode.
+
+### Directly shunted switches
+
+For scheduled switches in a passive winding network with a contacted
+diode and a positive capacitor across every switch, auto can use BDF
+even with explicit initial energy. The capacitor preserves the switch
+voltage at each event. The subsequent on-resistance discharge can be
+much faster than the drive. The check compares the initial 100 ps decay
+and the released winding current against a parallel RLC calculation.
+
+Yocto 52 adds 1 nF across a 50 mΩ switch in a photovoltaic converter.
+SDIRK2 needed 1,169,156 steps for 4 ms with an increased budget. Its
+last 2 ms averaged 29.49819601 V. Auto took 96,337 BDF steps and gave
+29.49819667 V. Trap gave 29.49823700 V. The unshunted circuit retains
+its original selection.

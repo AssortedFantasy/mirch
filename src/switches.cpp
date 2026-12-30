@@ -7,6 +7,7 @@
 #include "storage.hpp"
 #include "junction_diode.hpp"
 #include <map>
+#include <set>
 #include "transient_feedback.hpp"
 
 #include <algorithm>
@@ -321,11 +322,12 @@ bool Switches::advance(double t, double& end) {
 // A winding and dissipative junction storage can exchange energy on a
 // much faster scale than the gate period. Exclude free tanks, active
 // feedback and arbitrary device laws from this integration policy.
-bool Switches::rectifier() const {
+bool Switches::rectifier(bool dispatch) const {
+    if (network.opt.rtol>1e-5) return false;
     if (std::none_of(prescribed.begin(), prescribed.end(), [](const Drive& d) {
             return d.device->source.wave != Wave::DC;
         })) return false;
-    bool winding=false, junction=false;
+    bool winding=false, junction=false, contacted=false;
     for (const auto& d : network.devices) {
         switch (d.kind) {
         case Kind::V: case Kind::I: case Kind::R: case Kind::C:
@@ -333,12 +335,31 @@ bool Switches::rectifier() const {
         case Kind::L: winding=true; break;
         case Kind::Physics:
             if (!junction_diode(d)) return false;
-            junction |= junction_storage(d) && junction_resistance(d,network.opt.temp_c+273.15)>0;
+            if (junction_resistance(d,network.opt.temp_c+273.15)>0) {
+                contacted=true;
+                junction |= junction_storage(d);
+            }
             break;
         default: return false;
         }
     }
-    return winding && junction && !network.opt.given && network.opt.rtol<=1e-5;
+    if (!winding) return false;
+    if (junction && !network.opt.given) return true;
+    // A shunt across every switch makes its voltage a continuous
+    // storage coordinate even at an ideal commutation. Resolve the
+    // initial energy and the rapid Ron*C decay with ordinary BDF.
+    // Keep the special high-order rectifier stencil out of this path.
+    if (!dispatch || !contacted) return false;
+    std::set<std::pair<int,int>> capacitors;
+    for (const auto& d : network.devices) {
+        if (d.kind==Kind::C && d.value>0 && d.pin[0]!=d.pin[1])
+            capacitors.insert(std::minmax(d.pin[0],d.pin[1]));
+        if (d.kind==Kind::I && d.source.wave!=Wave::DC) return false;
+    }
+    return std::ranges::all_of(gates,[&](const Gate& g) {
+        const auto& d=network.devices[g.index];
+        return capacitors.contains(std::minmax(d.pin[0],d.pin[1]));
+    });
 }
 
 Vec Switches::line_start(Circuit dc, Stats& stats) {

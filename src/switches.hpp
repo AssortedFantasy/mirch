@@ -37,7 +37,7 @@ public:
     // state-dependent event location. Advance only at accepted edges.
     bool affine_controls();
     bool advance(double t, double& end);
-    bool rectifier() const;
+    bool rectifier(bool dispatch = false) const;
     vector<bool> controls() const {
         vector<bool> result(network.size());
         for (const auto& g : gates) for (int i : {g.p,g.n}) if (i >= 0) result[i] = true;

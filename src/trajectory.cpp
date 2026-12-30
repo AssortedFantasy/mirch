@@ -667,9 +667,9 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
     bool scheduled = switches && !delayed && switches->affine_controls();
     auto method = integrator(c, flags, delayed, switches.has_value(), stats);
     if (scheduled && c.opt.method == TranMethod::Auto &&
-        flags.strategy != Strategy::Fold && switches->rectifier()) {
+        flags.strategy != Strategy::Fold && switches->rectifier(true)) {
         method = TranMethod::Bdf;
-        stats.dispatch = "Scheduled switches with winding and dissipative junction storage.";
+        stats.dispatch = "Scheduled switches with winding and junction or switch capacitance.";
     }
     if (centered) stats.dispatch += " Using local DC voltage references.";
     if (method == TranMethod::Bdf || method == TranMethod::Trap) {
