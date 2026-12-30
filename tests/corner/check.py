@@ -316,9 +316,9 @@ R2 b 0 100
         exact = dict(launch=.01*omega*.001*(1-k*k),
                      signed=secondary.real-secondary.imag*math.exp(-42.5e-6/tau),
                      last=primary.imag-mutual/.004*secondary.imag*math.exp(-50e-6/tau))
-        for method in ("auto", "bdf", "trap"):
+        for method in ("auto", "sdirk2", "bdf", "trap"):
             check(deck.replace(".tran", f".tran method={method}"), exact, tolerance=2e-5)
-        states = orbit(deck, "20u", "a", primary.imag)
+        states = orbit(deck, "0" if k < 0 else "20u", "a", primary.imag)
         for end in ("start", "end"):
             assert math.isclose(states["b"][end], secondary.imag, rel_tol=3e-6), states
 
@@ -348,10 +348,10 @@ E1 out 0 0 inv {gain}
 .measure end v(out) at={delay+2/freq}
 """
         exact = dict(launch=expected(tau), mid=expected(.4/freq), end=expected(2/freq))
-        for method in ("auto", "bdf", "trap"):
+        for method in ("auto", "sdirk2", "bdf", "trap"):
             check(deck.replace(".tran", f".tran method={method}"), exact, tolerance=2e-5)
         if not delay:
-            orbit(deck, "200u", "out", h.imag, period="100u")
+            orbit(deck, "200u" if rin else "0", "out", h.imag, period="100u")
         if rin == 100:
             # Swap the voltage source and series lead for a Norton drive.
             check(deck.replace(drive, "I1 0 x sin(0 10m 10k)\nRs x 0 100\n"),

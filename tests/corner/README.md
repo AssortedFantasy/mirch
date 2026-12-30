@@ -293,7 +293,12 @@ The same run took **2,309 steps**. The transformation applies on the
 linear two-solve path for `tau |s| < 0.1`. It leaves the homogeneous
 shooting tangent unchanged. Reverse parameter replay, stage-charge
 quadrature and switched or delayed-line solves keep their original
-stage equations. Replay with
+stage equations. A large DC offset can still erase increments when
+differencing a rounded input. Replacing `sin(0 1 10k)` with
+`sin(1Meg 1 10k)` in the lead-free circuit left the SDIRK2 amplitude
+within 2 ppm, but trap failed and BDF exhausted a 50,000-step budget.
+
+Replay with
 
 ```sh
 python3 tools/test.py -j3 cli/corner unit/transient_feedback
