@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from itertools import permutations
 import math
 
+from ._channel_bus import Bus, candidates
+
 
 @dataclass(frozen=True)
 class Skin:
@@ -124,13 +126,16 @@ def _project(row, ends, signs):
 
 @dataclass(frozen=True)
 class RepeatedLadder:
-    """Section count, one-based file ports at each end, and modal components."""
+    """Section count, one-based file ports at each end, and fitted components."""
 
     sections: int
     ends: tuple[tuple[int, ...], ...]
     modes: tuple[Section, ...]
+    bus: Bus | None = None
 
     def response(self, hz, ohms):
+        if self.bus:
+            return self.bus.response(hz, ohms, self.sections, self.ends)
         lanes = len(self.modes)
         n = 2*lanes
         out = [0j]*(n*n)
@@ -156,10 +161,13 @@ class RepeatedLadder:
         return peak
 
     def cards(self, pairs):
+        yield f"* Repeated RLGC ladder, {self.sections} sections, port groups {self.ends}"
+        if self.bus:
+            yield from self.bus.cards(pairs, self.sections, self.ends)
+            return
         # As in CoupledLine._transform, modal voltages are H v / m and
         # terminal currents H^T i. Total power equals m times modal
         # power, so the passive loads see unchanged port references.
-        yield f"* Repeated RLGC ladder, {self.sections} sections, port groups {self.ends}"
         for k, (part, signs) in enumerate(zip(self.modes, _modes(len(self.modes)))):
             for end, ports in enumerate(self.ends):
                 key = f"{k}_{end}"
@@ -175,14 +183,23 @@ class RepeatedLadder:
 
 
 def identify(training, ohms, limit):
-    """Try every end assignment. Require close agreement at all training points."""
+    """Require close agreement at all training points before returning a model."""
     n = len(ohms)
-    if n not in (2, 4) or len(set(ohms)) != 1:
+    if n not in (2, 4, 6, 8) or len(set(ohms)) != 1:
         return None
-    for branches in range(3 if n == 2 else 1):
-        result = _modal(training, ohms, limit, branches)
-        if result is not None:
-            return result
+    if n in (2, 4):
+        for branches in range(3 if n == 2 else 1):
+            result = _modal(training, ohms, limit, branches)
+            if result is not None:
+                return result
+    if n >= 4:
+        for pins, bus in candidates(training, ohms):
+            for k in range(1, min(64, (len(training)-1)//2)+1):
+                ladder = RepeatedLadder(k, pins, (), bus)
+                try:
+                    return ladder, ladder.error(training, ohms, min(limit, 1e-8), "fit")
+                except (ValueError, ArithmeticError):
+                    continue
     return None
 
 

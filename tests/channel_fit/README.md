@@ -539,3 +539,43 @@ The parallel network should contribute 1/(1/1.5 + 1/0.6 + 1/2.8) Ω at DC
 and 1.5 Ω in the high-frequency limit. The fitted circuit recovered
 both limits. Its complex S entries agreed with direct chain products
 within 5.85 × 10⁻¹⁵ on 91 extra frequencies.
+
+### Multiple coupled traces
+
+The reversal identities hold for entire blocks. Let N and F be the
+near and far sets of ports, with corresponding traces in matching
+order. In the complete short-circuit admittance matrix, YFF − YNN
+is the final shunt. If that shunt is half size, add a copy of this
+difference to YFF. Invert the resulting full admittance matrix. Then
+ZNN − ZFF gives the series block. Neither identity requires the
+capacitance and inductance matrices to share eigenvectors.
+
+Try both end weights. Estimate each element from the median of its
+values on the training grid. A small term can disappear in roundoff
+when taking differences, especially near singular matrix conversions.
+Drop normalized losses, magnetic couplings and relative mutual
+capacitances below 10⁻¹². Test all S entries in the original order
+after these choices. The emitted bus uses positive grounded and
+mutual capacitors, coupled windings and nonnegative losses. Unit-ratio
+ideal transformers preserve the differential port voltages and currents.
+
+It is insufficient to check each winding pair separately. Write the
+inductance matrix as D(I+K)D with D the diagonal of square roots of
+self inductances and K zero on the diagonal. Use integer Sylvester
+elimination on the binary64 values of I+K after subtracting 2⁻⁴⁰
+from each diagonal. A three-lane check sets all pair coefficients to
+−0.65. Every sampled matrix is contractive but the common-mode
+inductance is L(1 + 2k) = −0.3 L. Recovery must fail. Setting every
+coefficient to +0.65 gives positive energy despite the lack of
+diagonal dominance, and the check recovers this bus.
+
+Replay `python3 tests/channel_fit/check.py out/mirch --report` and
+inspect `bus`. On base `afbe1b5` with the extension the permuted
+three-trace example uses unequal RL and C, a half-size final shunt,
+both signs of magnetic coupling and one pair of capacitive neighbors.
+The emitted circuit agreed with the original on 79 additional
+frequencies within 3.77 × 10⁻¹⁵ in complex S. A 1.2 V bias through
+45 Ω and five 1.2 Ω sections into 120 Ω predicts 0.842105 V.
+The bias and two switching samples, including −0.12918 V of crosstalk,
+agreed within 84 nV. Both circuits use Mirch. Changing just the lowest
+withheld matrix to zero must fail validation.

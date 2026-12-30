@@ -376,22 +376,31 @@ true response between samples or discover unmeasured delays.
 
 If no common denominator qualifies on the training grid and DC is
 extrapolated, automatic fitting can try a repeated series RL and shunt
-GC circuit. It supports equal-reference two-ports and symmetric pairs
-of lines with four ports. Every assignment of ports to ends is tested.
-The four-port model uses independent common and differential modes.
-Two-port sections can also have one or two parallel RL branches in
-series with the main winding. The JSON `skin` list gives each branch's
-resistance `r` and time constant `tau`. Its inductance is `r * tau`.
-Each mode must have more training frequencies than LC states. The
-search stops at 64 sections and requires maximum training error below
-or equal to both 10⁻⁸ and the requested limit. The usual withheld
+GC circuit. This requires equal references and two, four, six or
+eight ports. The search stops at 64 sections and requires more training
+frequencies than storage elements per trace or mode. The maximum training
+error must satisfy both 10⁻⁸ and the requested limit. The usual withheld
 check runs once after selection.
 
-Inspect `repeated_ladder` in the JSON. It gives the count, one-based
-port groups and component values per section in SI units. For a pair,
-the modes are common then differential. The native subcircuit keeps
-the usual pin pairs. Passive elements and orthogonal modal
-combinations give a unit gain bound. The result is a possible circuit
+Inspect `repeated_ladder` in the JSON for the count, one-based port
+groups and component values per section in SI units.
+
+* For a single trace or an exchange-symmetric pair, the modal search
+  tries every assignment of ports to ends. A pair has common and
+  differential modes in that order. On a single trace the series path
+  can also include one or two parallel RL branches. The `skin` list
+  gives each branch's resistance `r` and time constant `tau`. Its
+  inductance is `r * tau`.
+* For two to four traces, the `bus` model allows unequal trace values,
+  magnetic couplings `k` and mutual capacitors `cm`. Trace order follows
+  the first port group. The final shunt can be full or half size
+  (`last_shunt`). The lowest training frequency must reveal the pairing
+  through dominant transmissions and the orientation through the shunt
+  susceptance. Singular open or short conversions can prevent recovery.
+
+The native subcircuit keeps the usual pin pairs. Passive elements,
+a positive definite inductance matrix and power-preserving port
+connections give a unit gain bound. The result is a possible circuit
 consistent with the samples. It cannot establish physical topology,
 propagation delay or out-of-band response. See the
 [recovery and reversal checks](../tests/channel_fit/README.md#recovering-a-repeated-section).

@@ -581,6 +581,98 @@ def high_order(path):
     return worst
 
 
+def bus_energy(path):
+    # All pairs satisfy |k|<1. In the common mode the inductor is
+    # L(1+2k), which can be negative even with contractive samples.
+    def mode(s, scale):
+        z = (2+s*scale*2e-9)/50
+        y = s*.75e-12*50
+        a, b, c, d = 1, 0, 0, 1
+        for _ in range(5):
+            a, b, c, d = (1+z*y)*a+z*c, (1+z*y)*b+z*d, y*a+c, y*b+d
+        t = 2/(a+b+c+d)
+        return (a+b-c-d)*t/2, t, t, (d+b-c-a)*t/2
+
+    def response(s):
+        common, other = mode(s, 1+2*k), mode(s, 1-k)
+        result = []
+        for i in range(6):
+            for j in range(6):
+                a = 2*(i//3)+j//3
+                result.append((common[a]-other[a])/3 + (other[a] if i%3 == j%3 else 0))
+        return result
+
+    for k in (.65, -.65):
+        write(path, [1e7*400**(j/40) for j in range(41)], (50,), response)
+        options = dict(mirch=EXE, ohms=(50,)*6, delays_s=(0,)*6, max_error=1e-8, dc="extrapolate")
+        if k > 0:
+            fit = fit_touchstone(path, **options)
+            assert math.isclose(fit.repeated_ladder.bus.k[0][2], k)
+        else:
+            refuse("fit", fit_touchstone, path, **options)
+
+
+def coupled_bus(path):
+    # Permute three unequal lanes. There is a capacitive link only
+    # between A and B, and negative magnetic coupling between B and C.
+    lines = []
+    for p in range(5):
+        end = p == 4
+        left = [f"x{i}_{p}" for i in range(3)] if p else ["n5", "n1", "n2"]
+        right = ["n3", "n6", "n4"] if end else [f"x{i}_{p+1}" for i in range(3)]
+        for i in range(3):
+            key = f"{p}_{i}"
+            lines.extend([f"R{key} {left[i]} r{key} {1.2+.3*i}",
+                          f"L{key} r{key} {right[i]} {1.2+.2*i}n",
+                          f"C{key} {right[i]} 0 {(.8+.1*i)*(.5 if end else 1)}p"])
+        lines.extend([f"Kab{p} L{p}_0 L{p}_1 .38", f"Kbc{p} L{p}_1 L{p}_2 -.25",
+                      f"Cm{p} {right[0]} {right[1]} {.09 if end else .18}p"])
+    original = "\n".join([*lines, ""])
+    options = dict(mirch=EXE, ohms=(55,)*6, delays_s=(0,)*6, max_error=1e-8, dc="extrapolate")
+    points = list(ports(original, options["ohms"], "--band", "15Meg", "6G", "41"))
+
+    def measure(corrupt=False):
+        with path.open("w") as out:
+            print("# Hz S RI R 55", file=out)
+            for i, (f, data) in enumerate(points):
+                row = [0]*36 if corrupt and i == 0 else sum(data, [])
+                print(f, *(v for z in row for v in (z.real, z.imag)), file=out)
+
+    measure()
+    fit = fit_touchstone(path, **options)
+    ladder = fit.repeated_ladder
+    assert fit.gain_bound == 1 and ladder.sections == 5 and ladder.bus.last_shunt == .5
+    assert ladder.ends == ((1, 2, 5), (6, 4, 3))
+    assert math.isclose(ladder.bus.k[0][1], -.25) and math.isclose(ladder.bus.cm[0][2], .18e-12)
+    assert abs(fit.dc_s[2][4]-110/(110+5*1.2)) < 1e-11 and abs(fit.dc_s[0][4]) < 1e-11
+    deck = fit.subckt("model") + "Xc n1 0 n2 0 n3 0 n4 0 n5 0 n6 0 model\n"
+    grid = "--linear", "19Meg", "5967Meg", "79"
+    wanted, actual = ports(original, fit.ohms, *grid), ports(deck, fit.ohms, *grid)
+    worst = max(abs(x-y) for (_, left), (_, right) in zip(wanted, actual, strict=True)
+                for x, y in zip(sum(left, []), sum(right, [])))
+    assert worst < 1e-10, worst
+
+    drive = """Vdrive d 0 pwl(0 1.2 .2n 1.2 .3n 2.1 1n 2.1 1.1n 0)
+Rs d n5 45
+Rl n3 0 120
+R1x n1 0 80
+R2x n2 0 92
+R4x n4 0 72
+R6x n6 0 65
+.tran to=2n maxstep=2p rtol=1e-5
+.measure dc v(n3) at=0
+.measure sample v(n3) at=.78n
+.measure cross v(n6) at=1.4n
+"""
+    wanted, actual = run(original+drive), run(deck+drive)
+    transient = max(abs(actual[key]-v) for key, v in wanted.items())
+    assert abs(actual["dc"]-1.2*120/(45+6+120)) < 1e-12
+    assert actual["cross"] < -.1 and transient < 5e-6, (wanted, actual)
+    measure(corrupt=True)
+    refuse("withheld", fit_touchstone, path, **options)
+    return worst, transient
+
+
 def dispersive_ladder(path):
     # Use a different circuit from the Foster expansion the fit emits.
     # Two RL arms and a resistor sit in parallel after the series RL.
@@ -949,6 +1041,8 @@ with TemporaryDirectory() as folder:
     rotating_mode(path.with_suffix(".s4p"))
     repeated = repeated_ladders(path.with_suffix(".s4p"))
     skin = dispersive_ladder(path)
+    bus = coupled_bus(path.with_suffix(".s6p"))
+    bus_energy(path.with_suffix(".s6p"))
     refusals(path)
     clamp = shunt(path)
     trace = identify_trace(path)
@@ -960,4 +1054,4 @@ with TemporaryDirectory() as folder:
         print(dict(max_midpoint_error=step[0], half_error_s=step[1],
                    split_and_pi=lines, clamp_error_v=clamp, resonance=ringing, mixed_modes=modes,
                    trace=trace, passive=passive, edge=edge, high_order=high, narrow=narrow, repeated=repeated,
-                   skin=skin))
+                   skin=skin, bus=bus))

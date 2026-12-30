@@ -698,7 +698,7 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
 
     By default search for a passive fit from a common real pole through
     order 12 using training data. With extrapolated DC, equal-reference
-    two- and four-ports can also use a passive repeated ladder. Supply
+    two-, four-, six- and eight-ports can also use a passive ladder. Supply
     stable time constants or pass () for a static scattering matrix.
     For files starting above DC, supply a real DC matrix or opt into
     dc="extrapolate" for a fitted DC.
