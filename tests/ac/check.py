@@ -280,6 +280,42 @@ Rp p 0 {load_r}"""
         close("nested sensor", phasor(network,omega,"i(V2)","A"), 0, 0)
 
 
+def bridged_pair():
+    # Equal series drives leave the bridge idle. For each arm the
+    # supernode equation is D*pf + g*(pf-nf) = -Y. Add an independent
+    # load to both inputs or a transconductance to just the N arm.
+    pair = """Vp po pf ac 1
+Vn no nf ac 1
+Rp po 0 1k
+Rn no 0 1k
+Cp po 0 1u
+Cn no 0 1u
+Gp po 0 pf 0 2m
+Gn no 0 nf 0 2m
+Rtail pf nf 500
+"""
+    y = 1e-3 + 1j*math.tau*1e-6
+    g = 1/500
+    for shunt, extra in ((0, 0), (1e-4, 0), (0, 1e-4)):
+        devices = pair
+        if shunt:
+            devices += "Rpd pf 0 10k\nRnd nf 0 10k\n"
+        if extra:
+            devices += f"Gextra no 0 nf 0 {extra}\n"
+        d = y + .002 + shunt
+        det = d*(d+2*g) + extra*(d+g)
+        pf = -y*(d+2*g+extra)/det
+        drop = -y*extra/det
+        current = g*drop + shunt*pf
+        for generic in (False, True):
+            def read(probe, unit="V"):
+                return phasor(devices, math.tau, probe, unit, generic=generic)
+            close("bridged output", read("v(po)"), 1+pf, 1e-13)
+            close("bridged feedback", read("v(pf)"), pf, 1e-13)
+            close("bridge drop", read("v(pf,nf)"), drop, 1e-13 if shunt else abs(drop)*1e-10)
+            close("sense current", read("i(Vp)", "A"), current, abs(current)*1e-10)
+
+
 def weak_returns():
     # With at most 1e-12 A of bias the change in junction temperature
     # and electrothermal feedback is negligible here. Each leg sees
@@ -753,6 +789,7 @@ if __name__ == "__main__":
         near_short()
         reciprocal_returns()
         ideal_bridges()
+        bridged_pair()
         weak_returns()
         resonance()
         controlled()

@@ -199,6 +199,27 @@ Rfn nf 0 10k
     observed = run(arms + monitor, "--diff-probe", "Vp,Vn", "--common-mode")
     assert all(p["mag"] < 1e-13 and p["phase_deg"] is None for p in observed["points"])
 
+    # In common mode a resistor between sense nodes carries no current,
+    # so each probe sees a single gm stage. In differential mode each
+    # input sees half the bridge resistance to virtual ground.
+    pair = """Vp po pf 0
+Vn no nf 0
+Rp po 0 1k
+Rn no 0 1k
+Cp po 0 1u
+Cn no 0 1u
+Gp po 0 pf 0 2m
+Gn no 0 nf 0 2m
+Rtail pf nf 500
+.ac freq=1k
+"""
+    for flags, load in ((["--common-mode"], 0), ([], 2/500)):
+        report = run(pair, "--diff-probe", "Vp,Vn", *flags)
+        assert abs(report["dc_return_ratio"] - .002/(.001+load)) < 1e-13, report
+        for point in report["points"]:
+            expected = .002/(.001 + load + 1j*math.tau*point["hz"]*1e-6)
+            assert abs(complex(point["real"], point["imag"]) - expected) < 1e-12, point
+
     # Unloaded followers drive no current at DC. A load on the middle
     # section halves the gain and changes its pole.
     loop = """Vin in 0 ac 1

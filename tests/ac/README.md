@@ -199,9 +199,22 @@ as `x = Ty`, with one independent coordinate per group and component.
 For nonsingular `A` and `m` columns of `T`, `AT` has rank `m`. If
 `[AT,b]` has only `m` distinct nonzero rows, its rank is also `m`, so
 `ATy = b` is consistent. Mirch compares signed counts of identical raw
-stamps, keeping the drive in the comparison. An equation containing
-only one term then forces its unknown to zero. The solver rechecks
+stamps, keeping the drive in the comparison. If an undriven equation
+under the proposed ties has only one term, also propose its unknown
+as zero **before** counting rows and columns. The solver rechecks
 every original equation at the unchanged tolerance.
+
+Yocto V8-05 exposed the importance of this order at `9cc8025`. For
+two matched stages with a 500 Ω bridge between feedback inputs,
+equal series drives imply zero bridge and probe currents. Retaining
+the two probe current symbols made identical output equations look
+different. Both AC paths and common-mode STB reported `E_RESIDUAL`.
+Run `python3 tools/test.py cli/ac cli/stb` to check the repair. At 1 Hz
+the 1 V drives now give 0.666665204507862 V output magnitude. The
+common-mode return ratio is 2 mS divided by the load admittance
+(1 mS + jω × 1 µF), giving 120° phase margin at 275.664447711 Hz.
+The differential test adds 4 mS to the denominator. A one-sided load
+in the AC test forces real current through the bridge.
 
 This sufficient test can miss equalities. A loaded divider can round
 both terminals to the same high word. When that would leave just a

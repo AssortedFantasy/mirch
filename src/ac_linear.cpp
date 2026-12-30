@@ -370,8 +370,19 @@ bool tie_responses(const Entries& matrix, const Vec& drive, Vec& x, Vec& low,
             return tie_responses<parts>(matrix,drive,x,low,skip);
         }
     }
+    // Equal voltages across a bridge can leave just one branch current
+    // in each terminal equation. Propose these coordinates as zeros too,
+    // before counting rows. Otherwise the two currents distinguish the
+    // output rows even though both must vanish under the proposed ties.
+    vector<bool> omit(n);
+    for (int i=0; i<n; ++i) if (!drive[i] && rows[i].size() == 1) {
+        int j = rows[i].begin()->first.first;
+        if (!omit[j]) --columns;
+        omit[j] = true;
+    }
     std::set<Row> distinct;
     for (int i=0; i<n; ++i) {
+        std::erase_if(rows[i], [&](const auto& item) { return omit[item.first.first]; });
         if (drive[i]) {
             if (rows[i].empty()) return false;
             rows[i][{-1,drive[i]}] = 1;
@@ -379,15 +390,9 @@ bool tie_responses(const Entries& matrix, const Vec& drive, Vec& x, Vec& low,
         if (!rows[i].empty()) distinct.insert(std::move(rows[i]));
     }
     if (distinct.size() != columns) return false;
-    // A row with only one term also proves a zero current, e.g. a
-    // follower driving an unloaded RC section at zero frequency.
-    for (const auto& row : distinct) if (row.size() == 1) {
-        int j = row.begin()->first.first;
-        x[j] = low[j] = 0;
-    }
     for (int i=0; i<n; ++i) if (ref[i] >= 0) {
-        x[i] = x[ref[i]];
-        low[i] = low[ref[i]];
+        x[i] = omit[ref[i]] ? 0 : x[ref[i]];
+        low[i] = omit[ref[i]] ? 0 : low[ref[i]];
     }
     return true;
 }
