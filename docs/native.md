@@ -1113,7 +1113,9 @@ Mirch uses the change in flux linkage when both window endpoints are
 accepted samples. This includes mutual inductance and respects probe
 polarity. It avoids subtracting nearly equal positive and negative pulse
 areas. Clipped windows, parallel windings and flux changes too small to
-resolve against the bias keep sampled quadrature.
+resolve against the bias keep sampled quadrature. A winding driven
+directly by piecewise-linear voltage sources also keeps quadrature.
+The trapezoids integrate the imposed voltage exactly between corners.
 
 Use `i(name)` for solved branches such as V, E, H or L. In `.op` and `.tran`
 you can also probe R, fixed C, voltage-dependent C, I, G, F, S, W and ordinary Shockley diodes directly.

@@ -315,6 +315,15 @@ void Meter::prepare_flux() {
         if (!unique) it->second = -1; // no arbitrary choice between parallel windings
     }
     if (winding.empty()) return;
+    // A path of piecewise-linear voltage sources prescribes the drop
+    // exactly between knots, even through a floating series ammeter.
+    // Its trapezoids can resolve a smaller remainder than a time-discrete
+    // current trajectory, especially after many alternating pulses.
+    NodeGroups prescribed(c.nodes+1);
+    for (const auto& d : c.devices)
+        if (d.kind == Kind::V && (d.source.wave == Wave::DC ||
+            d.source.wave == Wave::PWL || d.source.wave == Wave::Pulse))
+            prescribed.join(d.pin[0]+1,d.pin[1]+1);
     std::map<int,vector<FluxWindow::Term>> mutual;
     for (const auto& d : c.devices) if (d.kind == Kind::K) {
         auto [i,j] = d.windings;
@@ -328,6 +337,7 @@ void Meter::prepare_flux() {
         auto it = winding.find(std::minmax(q.index,q.negative));
         if (it == winding.end() || it->second < 0) continue;
         const auto& d = c.devices[it->second];
+        if (prescribed.find(d.pin[0]+1) == prescribed.find(d.pin[1]+1)) continue;
         auto& window = flux.emplace_back(FluxWindow{j,it->second,mutual[it->second]});
         window.terms.push_back({d.branch,d.value});
     }

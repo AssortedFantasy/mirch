@@ -679,22 +679,33 @@ K1 L1 L2 -0.25
 """)
     expect(coupled, a1=-.5e-6, a2=11.5e-6, a3=-11.5)
 
-    # A voltage source prescribes the exact area and zero d(area)/dL.
     # At 1 A bias each 1 fs step adds only 0.52 ulp of current. Rounding
     # every increment up makes the apparent voltage nearly twice too high.
-    biased = """V1 src 0 .115
-Vs src n 0
+    # The actual voltage is 0.115 exp(-t) V, t in seconds.
+    biased = """V1 src 0 1.115
+Rs src n 1
 L1 n 0 1 ic=1
 .tran to=1p maxstep=1f init=given
 .measure direct v(n) integral
-.measure indirect v(src) integral
 """
     for step in ("1f", "2f"):
         deck = biased.replace("maxstep=1f", "maxstep="+step)
-        for result in run(deck, "sensitivity", "--json")["results"].values():
-            assert math.isclose(result["value"], 1.15e-13, rel_tol=1e-12), result
-            assert abs(result["derivatives"]["L1.l"]) < 1e-25, result
-        expect(run(deck.replace("integral", "avg"), "tran.method=sdirk2"), direct=.115, indirect=.115)
+        result = run(deck, "sensitivity", "--json")["results"]["direct"]
+        assert math.isclose(result["value"], -.115*math.expm1(-1e-12), rel_tol=2e-12), result
+        assert math.isclose(result["derivatives"]["L1.l"], 5.75e-26, rel_tol=1e-5), result
+        expect(run(deck.replace("integral", "avg"), "tran.method=sdirk2"), direct=.115)
+
+    # Imposed voltage through an ammeter. Positive and negative lobes
+    # give a mean of 1/2 - (3/8)*1.3333333 = 12.5 nV.
+    imposed = """Vdrive src 0 pwl(0 0 .25p 1 .5p 1 .75p -1.3333333 1p -1.3333333)
+Vsense src n 0
+L1 n 0 1 ic=0
+.tran to=1p maxstep=2f init=given
+.measure direct v(n) avg
+.measure indirect v(src) avg
+"""
+    for method in ("bdf", "sdirk2", "trap"):
+        expect(run(imposed, "tran.method="+method), direct=12.5e-9, indirect=12.5e-9)
 
 
 rectifier_commutation()
