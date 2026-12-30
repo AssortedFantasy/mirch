@@ -1288,6 +1288,48 @@ for outside in (floating_pi.replace("Bdriver gate x", "Bdriver gate 0"),
     assert run(outside, "tran.method=bdf", status="failed") == "E_OPTION"
 
 
+# With no trigger the DC solution is constant, even on the unstable
+# middle branch of the comparator. A 1 mV input ramp selects a side.
+relay = """.model sw nmos vto=1.5 kp=50m lambda=.01 cgs=20p cgd=5p
+.model catch d is=1u n=1.1 rs=.05 cjo=10p
+Vin rail 0 12
+Vref ref 0 5
+Bcomp raw 0 v=.5+.5*tanh(50*(v(ref)-v(out)+.2*(v(q)-.5)))
+Rq raw q 1k
+Cq q 0 10p
+Bdriver gate x v=10*v(q)
+M1 rail gate x x sw w=500u l=1u
+D1 0 x catch
+L1 x out 10u
+C1 out 0 10u
+R1 out 0 5
+.tran to=200u maxstep=50n maxsteps=5000
+.measure start v(q) at=0
+.measure finish v(q) at=100n
+.measure first v(out) at=0
+.measure last v(out) at=200u
+"""
+direct = relay.replace("Rq raw q 1k\nCq q 0 10p\n", "").replace("Bcomp raw", "Bcomp q")
+for method in ("bdf", "trap", "sdirk2"):
+    for deck in (direct, relay):
+        row = run(deck, f"tran.method={method}", method=method)
+        bias = row["results"]["first"]["value"]
+        q = .5+.5*math.tanh(50*(5-bias+.2*(row["results"]["start"]["value"]-.5)))
+        check(row, "finish", q, 1e-12)
+        check(row, "last", bias, 1e-12)
+    if method != "sdirk2":
+        for level, target in ((5.001, 1.), (4.999, 0.)):
+            ramp = relay.replace("ref 0 5", f"ref 0 pwl(0 5 1n {level})")
+            ramp = ramp.replace("200u", "100n")
+            check(run(ramp, f"tran.method={method}", method=method), "finish", target, .01)
+        # The clock or integral alone can move the comparator, even
+        # when every independent source remains constant.
+        for signal in ("time", "idt(1)"):
+            ramp = relay.replace("Vref ref 0 5", f"Bref ref 0 v=5+10k*{signal}")
+            check(run(ramp.replace("200u", "100n"), f"tran.method={method}", method=method),
+                  "finish", 1., .01)
+
+
 # Reversing the kick interchanges the primary ends. Interchanging the
 # observations must preserve the envelope, including the late peak.
 royer = next((ROOT / "tests/ronna/cases").glob("04_*.cir")).read_text()

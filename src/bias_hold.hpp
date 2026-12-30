@@ -15,7 +15,7 @@ namespace mirch {
 // Their stored charge and flux stay constant at fixed DC bias.
 enum class CompactUse { Projection, Hold };
 inline bool compact_affine_drives(const Circuit& c, CompactUse use = CompactUse::Projection) {
-    bool compact = false;
+    bool compact = false, level1 = false, controller = false, dc_only = true;
     for (const auto& d : c.devices) {
         if (d.physics) {
             if (use != CompactUse::Hold || d.source.wave != Wave::DC) return false;
@@ -25,13 +25,17 @@ inline bool compact_affine_drives(const Circuit& c, CompactUse use = CompactUse:
             // A stateless voltage readout cannot initiate motion. Keep
             // clocked, guarded and integrating controls on normal steps.
             if (law.behavior && !law.reads_time && !law.guarded && law.current_inputs.empty()
-                && !law.model->num_internal_nodes()) continue;
+                && !law.model->num_internal_nodes()) {
+                controller |= d.branch >= 0;
+                continue;
+            }
             return false;
         }
         switch (d.kind) {
         case Kind::V: case Kind::I:
             if (d.source.wave == Wave::DC) continue;
             if (d.source.wave != Wave::PWL && d.source.wave != Wave::Pulse) return false;
+            dc_only = false;
             continue;
         case Kind::R: case Kind::C: break;
         case Kind::E: case Kind::G: case Kind::F: case Kind::H:
@@ -42,13 +46,17 @@ inline bool compact_affine_drives(const Circuit& c, CompactUse use = CompactUse:
         case Kind::NMOS: case Kind::PMOS:
             // Only the built-in MOS and time-independent compact adapters.
             if (d.model.level == -1) return false;
+            level1 |= d.model.level == 1;
             compact |= d.model.level == 54 || d.model.cmg() || d.model.psp();
             break;
         default: return false;
         }
         if (d.source.wave != Wave::DC) return false;
     }
-    return compact;
+    // A stateless MOS1 controller can have an unstable DC root.
+    // Admit only DC excitation here. Let any imposed perturbation,
+    // even a delayed one, run through the usual transient checks.
+    return compact || (dc_only && level1 && controller);
 }
 
 // An unperturbed DC solution is also a constant solution of F + dQ/dt = 0,

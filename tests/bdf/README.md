@@ -639,6 +639,21 @@ states, prebias, floating starts and general time-dependent devices
 are ineligible. This deterministic equilibrium omits
 the noise and mismatch that can determine retention in hardware.
 
+A stateless behavioral voltage controller with level-1 MOS and
+DC-only excitation can use the same residual certificate. In Yocto
+27 on `9b484b9`, BDF and trap stalled on an untriggered controller.
+Adding a 1 kΩ, 10 pF filter let BDF amplify roundoff into an oscillation
+averaging 5.088992 V. Neither circuit has a startup disturbance.
+All three integrators now give 4.950794646 V throughout the 200 µs
+window. This equilibrium says nothing about stability.
+
+Run `python3 tests/bdf/check.py out/mirch` to change the filtered
+controller reference by ±1 mV over 1 ns. At 100 ns BDF and trap give
+0.99989 V and 0.00660 V on the two branches. A behavioral clock or
+integrator moving the reference also ends the equilibrium assumption.
+Use BDF or trap for this perturbation test. SDIRK2 can still stall at
+the beginning of the reference ramp.
+
 During integration, the compact gate-drop defect compares against
 recent terminal motion and the displacement at which one voltage ulp
 uses the requested relative allowance. Multiply this latter scale by
