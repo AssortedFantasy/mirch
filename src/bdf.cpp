@@ -938,6 +938,36 @@ class BDF {
     };
     vector<Gate> controls;
     bool controlled = false;
+
+    // At a grounded inverting VCVS, the voltage across a
+    // feedback capacitor is (1+|gain|) times the input. Guard
+    // this stored difference directly. The output KCL fixes
+    // the source current, whose displacement noise grows as
+    // 1/h, even when both voltages are smooth. Keep sensed
+    // branch currents on their own tests.
+    void feedback_capacitors() {
+        std::map<std::pair<int,int>,bool> feedback_caps;
+        for (auto d : voltage) if (d->kind==Kind::E) {
+            auto [p,n,u,v]=d->pin;
+            if ((p<0)==(n<0) || (u<0)==(v<0)) continue;
+            double gain=(p<0)==(u<0) ? d->value : -d->value;
+            if (gain>=0) continue;
+            int out=std::max(p,n), in=std::max(u,v);
+            if (in!=out && sensors[in] && sensors[out])
+                feedback_caps.emplace(std::minmax(in,out),false);
+        }
+        if (!feedback_caps.empty()) for (const auto& d : c.devices)
+            if (d.kind==Kind::C && d.value>0 && !driven_storage(d)) {
+                auto it=feedback_caps.find(std::minmax(d.pin[0],d.pin[1]));
+                if (it!=feedback_caps.end()) it->second=true;
+            }
+        for (const auto& [pins,present] : feedback_caps) if (present) {
+            auto [a,b]=pins;
+            controls.emplace_back(a,b,nullptr);
+            sensors[a]=sensors[b]=false;
+        }
+    }
+
     // A structural return path through controlled channels. Capacitive
     // coupling and gate leakage still enter F, Q and both Jacobians.
     void feedback() {
@@ -2188,6 +2218,7 @@ public:
             }
             for (int i=0; i<c.nodes; ++i)
                 if (sensors[i] && guarded[ideal.find(i+1)]) sensors[i]=false;
+            if (compact) feedback_capacitors();
             controlled=std::any_of(sensors.begin(),sensors.end(),[](bool b){return b;});
         }
         feedback();

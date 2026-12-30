@@ -1062,3 +1062,38 @@ The same projection covers saturating coils. For
 a million steps. With the projection, the 300 ns regression checks both
 ramp directions, the arriving voltage at the reversal, and the integral
 `ΔΦ + R ∫i dt`.
+
+## Clocked charge transfer with a behavioral voltage driver
+
+Yocto 06 on `9b484b9` failed SDIRK2 at the first falling clock edge
+on i(Bcmp). A behavioral voltage driver tied directly to a BSIM4 terminal
+supplies both channel current and displacement current. Like an ideal
+voltage source it can have different one-sided derivatives. For an
+unobserved, unsensed branch, check the delivered charge together with
+the conduction defect. A measured branch keeps its original test.
+
+In BDF and trap the feedback check was tracking current in a grounded
+inverting VCVS with a capacitor between its input and output. Computing
+that current differentiates compact device charge noise. A smaller
+step makes the error larger. When both terminals are feedback controls
+in a compact circuit, check the predictor error of the actual capacitor
+voltage. With gain −A its magnitude is (1 + A) times the input magnitude.
+Both voltages still receive state, charge and Newton checks. Current
+controls retain their separate tests.
+
+Run `python3 tests/transient/compact_feedback.py out/mirch-models`.
+In `sample_transfer` the 1 pF sample falls from 0.287017 V to 0.275643 V
+at clock release. Compare against ngspice-47 at 450 and 480 ns and
+−0.0995123 V at the amplifier output at 800 ns. The reference used
+`.tran 100p 1u`, `.options reltol=1e-6 abstol=1e-13 vntol=1e-9` and
+`.nodeset v(sense)=0 v(out)=0 v(bucket)=0 v(drive)=0`. The test also
+checks the gain and the nonlinear voltage law at the same timestamp.
+
+The original 30 µs circuit averages +0.5 V from 10 to 30 µs in all
+three methods. The comparator and integrator both invert, so positive
+feedback can sustain saturation. The operating point matters. Mirch
+starts the integrator at +0.785 mV. With a zero nodeset on the internal
+nodes, ngspice-47 finds the same initial branch and mean. Without that
+hint it starts at +390 V and reports −0.5 V. The ideal amplifier has
+no supply rails. Agreement on one branch does not establish a unique
+operating point or functioning delta-sigma conversion.

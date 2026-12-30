@@ -610,9 +610,14 @@ class Integrator {
         if (!charge && !current_switch) prepare_gate_tests(sampled);
 #ifdef MIRCH_BSIM4
         auto start = contact_charges.size();
-        for (const auto& d : c.devices) if (d.model.level == 54)
-            bsim_intrinsic_pins(d, &contact_charges);
-        if (start == contact_charges.size()) return;
+        vector<bool> intrinsic;
+        for (const auto& d : c.devices) if (d.model.level == 54) {
+            auto pins = bsim_intrinsic_pins(d, &contact_charges);
+            if (intrinsic.empty()) intrinsic.resize(c.nodes);
+            for (int k=0; k<4; ++k)
+                if (pins[k] >= 0 && pins[k] == d.pin[k]) intrinsic[pins[k]] = true;
+        }
+        if (intrinsic.empty()) return;
         // A BSIM4 gate resistance can give the external source a fast
         // continuous current transient. Keep its original interpolation
         // test when sampled or sensed. Otherwise use the charge behind
@@ -626,16 +631,27 @@ class Integrator {
         // Its current through an unsampled compact contact includes
         // stage displacement. Use the summed charge there too. Never
         // extend the allowance to a measured or sensed driver.
-        if (charge || current_switch || contact_charges.size() == start) return;
+        if (charge || current_switch) return;
         vector<bool> contacted(c.nodes);
         for (size_t j=start; j<contact_charges.size(); ++j)
             contacted[contact_charges[j].first] = true;
         for (const auto& d : c.devices) {
             if (!d.physics || !d.physics->behavior || d.branch < 0 || sampled[d.branch]) continue;
             int p = d.pin[0], n = d.pin[1];
-            if ((p<0) == (n<0) || !contacted[std::max(p,n)]) continue;
+            if ((p<0) == (n<0)) continue;
+            int pin = std::max(p,n);
+            if (contacted[pin]) compact_driver = true;
+            else if (intrinsic[pin]) {
+                // With no series resistance the source carries the
+                // intrinsic displacement current directly. Retain an
+                // independent check on channel conduction.
+                if (current_test.empty()) {
+                    current_test.resize(c.size());
+                    conduction.resize(c.size());
+                }
+                current_test[d.branch] = Both;
+            } else continue;
             charge_ports.push_back({d.branch,{p,n}});
-            compact_driver = true;
         }
 #endif
     }

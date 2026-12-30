@@ -154,6 +154,36 @@ Rload y 0 500
                         short.replace("100Meg)", "100Meg 2p)")):
             assert run(control)["stats"]["method"] == "sdirk2", control
 
+def sample_transfer():
+    # A behavioral driver directly supplies channel and displacement
+    # current. The stored voltage is proportional to both control
+    # voltages. Reference transient from ngspice-47 (see README).
+    deck = """Vclk sample 0 pulse(0 1.8 0 10n 10n 450n 1u)
+Vclk2 hold 0 pulse(0 1.8 500n 10n 10n 450n 1u)
+.model sw nmos level=54 version=4.8.3 igcmod=0
+Blevel 0 drive V=.12*tanh(50*v(out))-.20
+M1 drive sample bucket 0 sw w=10u l=.5u
+M2 bucket hold sense 0 sw w=10u l=.5u
+Csample bucket 0 1p
+Eamp out 0 sense 0 -1000
+Cfb out sense 5p
+Rf sense out 10Meg
+.tran to=1u
+.measure level v(drive) at=800n
+.measure output v(out) at=800n
+.measure input v(sense) at=800n
+.measure storage v(bucket) at=450n
+.measure hold v(bucket) at=480n
+"""
+    for method in ("bdf", "trap", "sdirk2"):
+        row = run(deck, edits=("tran.method="+method,))
+        v = {k: a["value"] for k, a in row["results"].items()}
+        assert abs(v["output"] + .0995123) < 2e-6, v
+        assert abs(v["storage"] - .287017) < 2e-6, v
+        assert abs(v["hold"] - .275643) < 2e-6, v
+        assert abs(v["output"] + 1000*v["input"]) < 1e-10, v
+        assert abs(v["level"] + .12*math.tanh(50*v["output"]) - .2) < 1e-8, v
+
 
 def released_ring():
     # In the rotating wave two inverters delay a rising edge by T/5.
@@ -445,6 +475,8 @@ def reversal():
 gate_partition()
 loaded_bsim()
 prescribed_gates()
+
+sample_transfer()
 released_ring()
 times = [latch(sign, step) for sign in (-1, 1) for step in (5, 1)]
 assert max(times)-min(times) < 1e-12, times
