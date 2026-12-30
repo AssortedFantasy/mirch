@@ -1,5 +1,7 @@
 # Ronna V3 circuit replays
 
+The next campaign is [Quecto V3](../quecto/README.md).
+
 The external Ronna V3 campaign reported 29 cases against `afbe1b5`.
 On that revision 24 requests returned errors here, one sensitivity was
 incomplete and two transients or periodic solves exceeded a 45 s limit.
