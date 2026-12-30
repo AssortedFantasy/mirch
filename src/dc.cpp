@@ -113,6 +113,7 @@ struct DCWorkspace {
 struct Problem {
     const Circuit& c;
     bool nonlinear = false;
+    const Device* scalar_law = nullptr; // only nonlinear device, no private state
     bool given;
     int n;
     Vec seed;
@@ -157,6 +158,7 @@ struct Problem {
                 seed[d.branch] = d.ic;
             } else network.join(d, 0);
         };
+        int nonlinear_devices = 0;
         vector<const Device*> caps;
         for (auto& d : c.devices) {
             switch (d.kind) {
@@ -197,16 +199,16 @@ struct Problem {
                     throw Error("E_IC", d.origin + " " + d.name +
                                 " has internal charge without explicit initial data. Use a DC or prebias start.");
                 bipolars.push_back(&d);
-                nonlinear = true;
+                ++nonlinear_devices;
                 break;
             }
             case Kind::D:
                 diodes.push_back(&d);
-                nonlinear = true;
+                ++nonlinear_devices;
                 break;
             case Kind::NMOS:
             case Kind::PMOS:
-                nonlinear = true;
+                ++nonlinear_devices;
                 if (d.physics) physics_devs.push_back(&d);
                 mos.push_back(&d);
                 if (given && !arrival && (d.model.level != 1 || d.model.cgs || d.model.cgd))
@@ -215,7 +217,7 @@ struct Problem {
                 break;
             case Kind::OSDI:
                 if (given && !arrival) throw Error("E_IC",d.name + " requires DC or prebias initialization.");
-                nonlinear = true;
+                ++nonlinear_devices;
                 break;
             case Kind::Physics:
                 if (flux_coil(d)) { winding(d); break; }
@@ -225,7 +227,10 @@ struct Problem {
                 }
                 if (d.physics && d.physics->model) {
                     const auto& props = physics_model_props(*d.physics->model);
-                    if (!props.is_linear) nonlinear = true;
+                    if (!props.is_linear) {
+                        ++nonlinear_devices;
+                        if (d.physics->behavior && !d.physics_count) scalar_law = &d;
+                    }
                     if (given && !arrival && props.has_charge && (!junction_diode(d) || junction_storage(d)))
                         throw Error("E_IC", d.origin + " " + d.name +
                                     " has internal charge without explicit initial data. Use a DC or prebias start.");
@@ -237,6 +242,8 @@ struct Problem {
             default: break;
             }
         }
+        nonlinear = nonlinear_devices != 0;
+        if (nonlinear_devices != 1 || given) scalar_law = nullptr;
         screen_contacts = rmin < std::sqrt(std::numeric_limits<double>::epsilon()) * rmax;
         if (!caps.empty() || (arrival && !arrival->flows.empty())) {
             vector<Offset> sources;
@@ -674,6 +681,16 @@ double update_limit(const Problem& p, int i, double x) {
     return (i < p.c.nodes ? 1e-11 : 1e-13) + 1e-10*std::abs(x);
 }
 
+bool moving_output(const Device& d, const Vec& x, const Vec& dx, DCCheck* check = nullptr) {
+    int a = d.pin[0], b = d.pin[1];
+    double scale = std::max(std::abs(get(x,a)),std::abs(get(x,b)));
+    double limit = std::sqrt(std::numeric_limits<double>::epsilon())*scale;
+    double change = get(dx,a)-get(dx,b);
+    if (std::abs(change) <= limit) return false;
+    if (check) *check = {d.name,"output","V",change,limit,limit ? std::abs(change)/limit : infinity};
+    return true;
+}
+
 Residual worst(const Problem& p, const Vec& x, const System& s, Vec& scale) {
     scale.resize(p.n, 0);
     if (s.csc && s.csc->pattern) {
@@ -1000,8 +1017,33 @@ double feedback_trial(const Problem& p, const Vec& x, const Vec& dx,
         };
         double lo = 0, hi = step;
         double start = residual(lo), end = residual(hi);
-        if (!std::isfinite(start) || !std::isfinite(end) || !start ||
-            std::signbit(start) == std::signbit(end)) return half;
+        if (!std::isfinite(start) || !std::isfinite(end) || !start) return half;
+        if (std::signbit(start) == std::signbit(end)) {
+            // Positive feedback can drive Newton back across a clamp,
+            // with no root on the segment. For one static law in a
+            // linear network the other equations stay balanced along
+            // the extended line. Hold the law at its sampled value
+            // and solve just the remaining affine row for the next u.
+            if (step != 1 || d != p.scalar_law || !p.c.nodeset.empty() ||
+                (p.workspace && !p.workspace->previous.empty())) return half;
+            // For KCL subtract the source tangent before extending
+            // the line. Large u can magnify cancellation in the sum.
+            double offset = d->branch < 0 ? worst.physical-initial
+                                          : get(x,d->pin[0])-get(x,d->pin[1]);
+            double linear = d->branch < 0 ? -worst.physical-slope
+                                          : get(dx,d->pin[0])-get(dx,d->pin[1]);
+            if (!linear || !std::isfinite(linear)) return half;
+            double u = step;
+            for (int k=0; k<48; ++k) {
+                double target = (d->branch < 0 ? -sign : 1)*value(u);
+                double next = (target-offset)/linear;
+                if (!std::isfinite(next)) return half;
+                if (std::abs(next-u) <= 1e-10*std::abs(u))
+                    return next ? next : half;
+                u = next;
+            }
+            return half;
+        }
         double best = 0, error = std::abs(start);
         // At most 32 scalar law samples refine a bracket to a
         // fraction 2^-32 of the original step. This only seeds Newton.
@@ -1193,6 +1235,13 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
                 break;
             }
         }
+        // A small absolute correction can reverse a behavioral output,
+        // activating a different feedback branch on the next step.
+        // For a single nonlinear law, also resolve its output relative
+        // to the terminal scale before allowing a final correction.
+        bool unresolved = small && iteration && !shunt && p.scalar_law &&
+                          moving_output(*p.scalar_law,x,dx);
+        if (unresolved) small = false;
         // An algebraic feedback control can still move by hundreds of
         // femtovolts at a valid DC solution. Both transient stages then
         // see the same correction, independent of h. Apply one more
@@ -1223,11 +1272,8 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
             // An absolute tolerance can hide the whole output of a
             // nonlinear law after the controls have just settled. Try
             // this correction too, even at a standalone operating point.
-            bool law_moves = std::any_of(p.physics_devs.begin(),p.physics_devs.end(),[&](const Device* d) {
-                if (!d->physics->behavior) return false;
-                int a = d->pin[0], b = d->pin[1];
-                double scale = std::max(std::abs(get(x,a)),std::abs(get(x,b)));
-                return std::abs(get(dx,a)-get(dx,b)) > std::sqrt(std::numeric_limits<double>::epsilon())*scale;
+            bool law_moves = std::any_of(p.physics_devs.begin(),p.physics_devs.end(),[&](auto d) {
+                return d->physics->behavior && moving_output(*d,x,dx);
             });
             bool control_moves = p.c.opt.analysis == Analysis::Tran &&
                 std::any_of(p.c.devices.begin(),p.c.devices.end(),[&](const Device& d) {
@@ -1255,7 +1301,8 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
             detail = std::make_shared<DCFailure>();
             detail->failed_test = small ? "residual" : residual.scaled > 1 ? "both" : "update";
             detail->residual = residual_check(p,residual);
-            detail->update = update_check(p,x,dx);
+            if (unresolved) moving_output(*p.scalar_law,x,dx,&detail->update);
+            else detail->update = update_check(p,x,dx);
         }
         // Near a root, rounding the biases of many weakly coupled devices
         // can push a different node outside its update limit on every step.

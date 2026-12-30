@@ -641,6 +641,42 @@ norm = divider.replace("1.5","1p")
 observed = solve(norm + "B1 y 0 v={hypot(v(n),v(z))}\n.op\n.measure y v(y)")["y"]
 assert math.isclose(observed, math.sqrt(5)*1e-12/3, rel_tol=1e-10), observed
 
+# Positive feedback can put both Newton endpoints on the same side
+# of the root. With y=sign*v(out), y=a*sqrt(max(y,floor)) has exactly
+# one solution. The active and clamped candidates meet at a²=floor.
+for sign, source in itertools.product((-1, 1), ("B1 out 0 V=", "B1 0 out I=1m*")):
+    for gain, floor in ((.3,1e-6), (.3,1e-24), (3,1e-9), (.001,1e-12), (.001,1e-4)):
+        deck = f"""{source}({sign*gain}*sqrt(max({sign}*v(out),{floor})))
+R1 out 0 1k
+.op
+.measure vo v(out)
+"""
+        expected = sign*gain*max(gain,math.sqrt(floor))
+        actual = solve(deck)["vo"]
+        assert math.isclose(actual, expected, rel_tol=1e-9), (deck, actual, expected)
+
+# A different exponent also tests the linearization at the selected
+# root. Here y=0.3^(3/2) and dy=(dy+din)/3, so dy/din=1/2.
+cube = """Vin in 0 0 ac 1
+B1 y 0 V={0.3*pwr(max(v(y)+v(in),1e-6),1/3)}
+R1 y 0 1k
+"""
+check(solve(cube + ".op\n.measure q v(y)"), q=.3**1.5)
+check(solve(cube + ".ac freq=1k\n.measure q v(y) real"), q=.5)
+
+# x²−x+2 is strictly positive. The fixed-point trial must also give
+# up on a discontinuous law whose jump is below the voltage floor.
+for law in ("v(y)*v(y)+2", "1e-15*if(v(y)>0,-1,1)"):
+    solve(f"Bbad y 0 V={{{law}}}\nR1 y 0 1k\n.op\n.measure q v(y)", error="E_CONVERGENCE")
+
+# x³−x has three roots. Preserve the branch selected by a nodeset.
+for target in (-1, 0, 1):
+    check(solve(f"""B1 y 0 I={{1m*(v(y)*v(y)*v(y)-v(y))}}
+.nodeset v(y)={target}
+.op
+.measure q v(y)
+"""), q=target)
+
 # This sign reversal has no consistent root, even though the KVL
 # residual changes sign inside a Newton step.
 solve("""Bbad y 0 v={if(v(y)>0,-1,1)}

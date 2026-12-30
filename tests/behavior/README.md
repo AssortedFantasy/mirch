@@ -146,6 +146,33 @@ a logarithmic transconductance stage. The norm of the two tap voltages
 at 1 pV supply is 745.356 fV. A final Newton update can carry that
 entire signal even when an absolute tolerance already passes.
 
+## Clamped positive feedback
+
+Yotta case 21 sets `v(out) = -0.3*sqrt(max(-v(out),1e-6))`. The
+clamped candidate −300 µV violates the clamp. Squaring on the active
+branch leaves the unique solution −90 mV. On `7e7b02a` Newton cycles
+between −300 and +339.16 µV, including with a 1 mS shunt. The feedback
+residual has the same sign at both ends. With the floor reduced to
+`1e-24`, even +0.30 pV could pass the absolute tolerances.
+
+When one static behavioral law supplies the only nonlinearity, Mirch
+can sample it along the line of a reversing Newton step. Holding that
+value makes the remaining equation affine in the step multiplier.
+Repeating this scalar solve can reach beyond the segment. In this
+example, each pass halves the logarithmic error on the active branch.
+Mirch limits the trial to 48 samples and skips extrapolation for
+nodeset hints and warm sweep points. Every candidate still needs the
+full residual and undamped Newton checks. The output correction must
+also settle relative to its terminal voltages, even below 1 pV.
+
+Replay with `python3 tests/behavior/check.py out/mirch`. The original
+case now gives −90 mV in seven Newton solves. Checks cover both signs,
+voltage and current drives, the clamped root and the small-signal gain
+of a cube-root law. Fixed-point iteration can diverge. A quadratic
+without real roots and a 2 fV discontinuity without a consistent state
+must still fail. Circuits with several nonlinear devices keep the
+existing Newton and continuation paths.
+
 ## Loaded comparator
 
 Use the repository's 500 kHz converter with an ideal 5 V comparator
