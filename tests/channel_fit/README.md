@@ -137,12 +137,25 @@ the circle and power bounds reached only 1.155 on a rounded sample
 grid and the matrix subdivision check exhausted its budget.
 
 For one real pole, an inconclusive gain bound now falls back to
-the derivative state certificate. For two ports the exact polynomial
-test below uses Sylvester's criterion directly. The first diagonal
-entry and determinant of the Hermitian deficit must both be positive.
+the derivative state certificate. For up to four ports the exact
+polynomial test below uses Sylvester's criterion directly. For two ports,
+the first diagonal entry and determinant of the Hermitian deficit must both be positive.
 These are even scalar polynomials in frequency. Subdivide their
 Bernstein controls in squared frequency, retaining cancellation
 between the diagonal product and squared off-diagonal magnitude.
+
+In general each leading principal determinant must stay positive.
+Write the matrix in powers of q = jx with real coefficients and expand
+the determinants along their last rows, reusing minors. A principal
+determinant is real for every imaginary q, so odd powers cancel and
+q² can be replaced by −x². The number of column subsets grows
+exponentially. Above four ports the matrix test remains in use.
+
+The four-port check maps four inputs into one output with gains
+(1, 1, h, −h)/2, h = (1 − s·200 ps)/(1 + s·200 ps). The coherent
+gain is exactly unity, though its maximizing direction rotates.
+A separate resonant fixture reaches gain 1.1 between samples at
+505 MHz, while any three of its inputs give gain below 0.953.
 
 The [check](check.py) generates three independent chain matrices and
 tests the emitted subcircuits at 64 new frequencies from 3 to 997 MHz.

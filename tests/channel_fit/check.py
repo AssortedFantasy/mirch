@@ -496,6 +496,32 @@ Rc n4 0 50
                     assert abs(value-ref[4*i+j]) < 1e-12, (f, i, j, value)
 
 
+def rotating_mode(path):
+    # One received wave. Its unit-gain input direction changes with frequency
+    # because the last two inputs pass through an all-pass section.
+    def rotating(s):
+        q = s*200e-12
+        h = .5*(1-q)/(1+q)
+        return (.5, .5, h, -h) + (0,)*12
+
+    ohms = (45, 50, 55, 60)
+    options = dict(mirch=EXE, ohms=ohms, delays_s=(0,)*4, max_error=1e-10)
+    grid = [i*10e6 for i in range(101)]
+    write(path, grid, ohms, rotating)
+    model = fit_touchstone(path, order=1, **options)
+    assert model.gain_bound <= 1 + 1e-12 and model.validation_error < 1e-12
+
+    # At 505 MHz even the strongest three-port submatrix has gain
+    # 0.55*sqrt(3) < 1. Four simultaneous drives have gain 1.1.
+    def hidden(s):
+        q = s/(math.tau*505e6)
+        h = .0055*q/(1 + .01*q + q*q)
+        return (h,)*4 + (0,)*12
+
+    write(path, grid, ohms, hidden)
+    refuse("gain exceeds", fit_touchstone, path, order=2, **options)
+
+
 def refusals(path):
     options = dict(mirch=EXE, ohms=(50, 50), delays_s=(0, 0), max_error=1e-10)
     write(path, range(5), (50,), lambda s: (.6, .6, .6, .6))
@@ -645,6 +671,7 @@ with TemporaryDirectory() as folder:
     passive = passive_ladders(path)
     two_poles(path)
     crossing(path.with_suffix(".s4p"))
+    rotating_mode(path.with_suffix(".s4p"))
     refusals(path)
     clamp = shunt(path)
     trace = identify_trace(path)

@@ -1,6 +1,7 @@
 """All-frequency coherent gain test for a common real denominator."""
 
 from fractions import Fraction
+from itertools import combinations
 import math
 
 
@@ -116,22 +117,50 @@ def _certify(denominator, numerator, weights):
     """Return a certified upper gain bound or refuse an inconclusive model."""
     gain = 1 + 1e-12
     coefficients = _deficit(denominator, numerator, weights, gain)
-    if len(weights) == 2:
-        # A lossless drive direction may rotate with frequency. Certifying
-        # each matrix control near that nullspace takes tiny intervals.
-        # Apply Sylvester to the polynomial itself: P11 > 0 and
-        # P11 P22 - Re(P12)^2 - Im(P12)^2 > 0. Both are even in x,
-        # so certify scalar polynomials in x² on the nonnegative axis.
-        det = [0]*(2*len(coefficients)-1)
-        for i, a in enumerate(coefficients):
-            for j, b in enumerate(coefficients):
-                # Entries of the real block form [A -B; B A].
-                det[i+j] += a[0]*b[5] - a[1]*b[1] - a[3]*b[3]
-        _check([[c[0]] for c in coefficients[::2]], 1)
-        _check([[v] for v in det[::2]], 1)
+    if len(weights) <= 4:
+        _check_minors(coefficients, len(weights))
     else:
         _check(coefficients, 2*len(weights))
     return gain
+
+
+def _check_minors(coefficients, n):
+    # A lossless excitation can rotate with frequency. Matrix subdivision
+    # would then have to resolve its direction to near machine precision.
+    # Instead apply Sylvester to the polynomial itself. In q = jx the
+    # entries have real coefficients. Recover them from [A -B; B A],
+    # dividing by j^k and clearing the common dyadic denominator.
+    scale = max(v.denominator for row in coefficients for v in row)
+
+    def entry(i, j):
+        for k, row in enumerate(coefficients):
+            v = row[(i + (k % 2)*n)*2*n+j]
+            value = v.numerator * (scale // v.denominator)
+            yield -value if k % 4 >= 2 else value
+
+    # Expand the first r rows along the last row, sharing smaller minors
+    # across column subsets. Limit this exponential method to small ports.
+    minors = {(): [1]}
+    for r in range(1, n+1):
+        larger = {}
+        for cols in combinations(range(n), r):
+            det = [0]*(r*(len(coefficients)-1)+1)
+            for j, col in enumerate(cols):
+                sub = minors[cols[:j] + cols[j+1:]]
+                for k, a in enumerate(entry(r-1, col)):
+                    if not a:
+                        continue
+                    if (r-1+j) % 2:
+                        a = -a
+                    for h, b in enumerate(sub):
+                        det[k+h] += a*b
+            larger[cols] = det
+        minors = larger
+        # Every leading principal determinant is real on jx, hence even
+        # in q. Substitute q² = -x² and certify on x² in [0, infinity].
+        principal = minors[tuple(range(r))]
+        assert not any(principal[1::2])
+        _check([[-v if k % 2 else v] for k, v in enumerate(principal[::2])], 1)
 
 
 def _check(coefficients, size):
