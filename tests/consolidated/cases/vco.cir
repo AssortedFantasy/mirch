@@ -1,0 +1,22 @@
+* W44 BSIM4 rgatemod=3 Differential LC VCO with Nonlinear Q= Varactor (PSS + Phase Noise)
+.model n4 nmos level=54 version=4.8.2 vth0=0.35 u0=0.045 toxm=2.5e-9 rgatemod=3 igcmod=1 rshg=10 ngcon=1
+.model p4 pmos level=54 version=4.8.2 vth0=-0.35 u0=0.018 toxm=2.5e-9 rgatemod=3 igcmod=1 rshg=10 ngcon=1
+Vdd vdd 0 1.2
+Vtune tune 0 0.6
+Rl1 vdd l1m 2
+L1 l1m vp 4n
+Rl2 vdd l2m 2
+L2 l2m vn 4n
+R1 vdd vp 2k
+R2 vdd vn 2k
+Cfix vp vn 1.2p
+* Nonlinear voltage-dependent varactors
+Cvar1 vp tune 0.5p
+Cvar2 vn tune 0.5p
+Mn1 vp vn tail 0 n4 w=120u l=180n
+Mn2 vn vp tail 0 n4 w=120u l=180n
+Itail tail 0 6m
+.ic v(vp)=1.25 v(vn)=1.15
+.tran to=25n
+.measure vpp pp v(vp,vn) from=15n to=25n
+.end

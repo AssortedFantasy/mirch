@@ -1,0 +1,23 @@
+* W48 BSIM4 rgatemod=3 Switched-Capacitor Integrator (10MHz 2-phase clock, PSS + PAC)
+.model n4 nmos level=54 version=4.8.2 vth0=0.35 u0=0.045 toxm=2.5e-9 rgatemod=0 igcmod=1
+.model p4 pmos level=54 version=4.8.2 vth0=-0.35 u0=0.018 toxm=2.5e-9 rgatemod=0 igcmod=1
+Vdd vdd 0 1.2
+Vcm cm 0 0.6
+Vin in 0 0.65
+* 2-phase non-overlapping clocks (100ns period, 5ns non-overlap)
+Vphi1 phi1 0 pulse(0 1.2 0    1n 1n 44n 100n)
+Vphi2 phi2 0 pulse(0 1.2 50n  1n 1n 44n 100n)
+* Sampling switches (NMOS)
+M1 in  phi1 n1 0 n4 w=10u l=180n
+M2 n1  phi2 cm 0 n4 w=10u l=180n
+Cs n1 n2 200f
+M3 n2  phi1 cm 0 n4 w=10u l=180n
+M4 n2  phi2 vm 0 n4 w=10u l=180n
+* Integrating op-amp (VCVS + dominant pole + leaky feedback R for DC/periodic steady state)
+Eamp out cm cm vm 500
+Cf vm out 1p
+Rf vm out 2Meg
+Cl out 0 200f
+.tran to=2u
+.measure vout_end v(out) at=1.9u
+.end

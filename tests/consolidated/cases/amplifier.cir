@@ -1,0 +1,15 @@
+* W42 Class-E ZVS RF Power Amplifier (13.56MHz, BSIM4 rgatemod=3)
+.model n4 nmos level=54 version=4.8.2 vth0=0.35 u0=0.045 toxm=2.5e-9 rgatemod=3 igcmod=1 rshg=10 ngcon=1
+.model p4 pmos level=54 version=4.8.2 vth0=-0.35 u0=0.018 toxm=2.5e-9 rgatemod=3 igcmod=1 rshg=10 ngcon=1
+Vdd vdd 0 3.3
+Vg g 0 sin(0.6 0.6 13.56meg)
+Rg g gn 5
+Lchoke vdd d 2.2u
+Mn d gn 0 0 n4 w=2000u l=180n
+Cshunt d 0 470p
+Lser d n1 1.1u
+Cser n1 out 150p
+Rload out 0 50
+.tran to=3u
+.measure vout_pp pp v(out) from=2u to=3u
+.end

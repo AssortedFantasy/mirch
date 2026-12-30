@@ -1,0 +1,20 @@
+* R57B Wien-Bridge Diode-Stabilized Oscillator (~15.9kHz)
+.model d1 d(is=1e-14 n=1.05 cjo=2p)
+* Ideal-ish high-gain op-amp with single pole (A0=1e5, f_p=10Hz -> GBW=1MHz)
+Eamp a0 0 vp vn 1e5
+Rpole a0 out 1k
+Cpole out 0 15.9u
+* Wien bridge positive feedback (R=10k, C=1n -> f0 = 15.915kHz)
+R1 out n1 10k
+C1 n1 vp 1n
+R2 vp 0 10k
+C2 vp 0 1n
+* Negative feedback with soft diode amplitude limiting (gain = 1 + Rf/Rg; Rf=22k || D1/D2 -> starts > 3, settles at 3)
+Rg vn 0 10k
+Rf out vn 22k
+D1 out vn d1
+D2 vn out d1
+.ic v(vp)=0.1
+.tran to=2m
+.measure vpp pp v(out) from=1.5m to=2m
+.end

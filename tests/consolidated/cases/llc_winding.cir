@@ -1,0 +1,43 @@
+* W48 Half-Bridge LLC Resonant Converter with 3-Winding Center-Tapped Transformer + SR MOSFETs
+.model sw_p nmos(vto=2.0 kp=12 lambda=0.01)
+.model sw_s nmos(vto=1.5 kp=25 lambda=0.01)
+.model dfw  d(is=1e-9 rs=0.03 n=1.1 cjo=150p)
+Vdc vdc 0 400
+* 100kHz half-bridge gate drives (200ns deadtime)
+Vgh gh sw pulse(0 12 0    20n 20n 4.8u 10u)
+Vgl gl 0  pulse(0 12 5u   20n 20n 4.8u 10u)
+Mh vdc gh sw 0 sw_p w=200u l=1u
+Ml sw  gl 0  0 sw_p w=200u l=1u
+Dh sw  vdc dfw
+Dl 0   sw  dfw
+* Resonant tank (Lr=35u, Cr=72n -> fr~100kHz)
+Rsw sw 0 1Meg
+Lr sw n1 35u
+Cr n1 n2 72n
+* 3-winding center-tapped transformer (Np=20, Ns1=Ns2=1 -> Lp=160u, Ls1=Ls2=0.4u)
+Rlp n2 n2r 0.2
+Lp  n2r 0 160u
+Rls1 s1 s1r 0.02
+Ls1 s1r gnd_s 0.4u
+Rls2 s2 s2r 0.02
+Ls2 gnd_s s2r 0.4u
+K1 Lp Ls1 0.99
+K2 Lp Ls2 0.99
+K3 Ls1 Ls2 0.99
+* Secondary synchronous rectifiers + body diodes
+Vgs1 gs1 gnd_s pulse(0 10 0.2u 20n 20n 4.5u 10u)
+Vgs2 gs2 gnd_s pulse(0 10 5.2u 20n 20n 4.5u 10u)
+Ms1 s1 gs1 gnd_s gnd_s sw_s w=600u l=1u
+Ms2 s2 gs2 gnd_s gnd_s sw_s w=600u l=1u
+Ds1 gnd_s s1 dfw
+Ds2 gnd_s s2 dfw
+* Output rectifying diodes to vout (or full-wave CT: s1, s2 to vout, gnd_s ref)
+Do1 s1 vout dfw
+Do2 s2 vout dfw
+Cout vout gnd_s 220u
+Rload vout gnd_s 2.0
+Rgnd gnd_s 0 1Meg
+.ic v(vout)=10
+.tran to=200u
+.measure vout_avg avg v(vout,gnd_s) from=150u to=200u
+.end

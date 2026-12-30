@@ -1,5 +1,7 @@
 # Quecto V3 circuit replays
 
+The next campaign is the [consolidated replay](../consolidated/README.md).
+
 All eight reports reproduced on `8e1d370`. Seven requests now succeed.
 The eighth exposed a wrong answer in a successful solve. Its original
 harmonic-balance run now returns `E_HB_ORDER`. The same device model

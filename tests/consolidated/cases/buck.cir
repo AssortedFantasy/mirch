@@ -1,0 +1,25 @@
+* R60 Closed-Loop Buck Converter (12V -> 5V, 200kHz smooth PWM + Type-I integrator)
+.model sw_n nmos(vto=2.0 kp=2.0 lambda=0.01 cgs=50p cgd=20p)
+.model d1 d(is=1e-9 rs=0.05 cjo=30p)
+Vin vin 0 12
+Vref vref 0 2.5
+* Feedback divider (0.5x -> regulates out to 5.0V)
+Rf1 out fb 10k
+Rf2 fb 0 10k
+* Error amplifier + compensation (integrator)
+Berr err_i 0 V=100*(v(vref)-v(fb))
+Rcomp err_i comp 10k
+Ccomp comp 0 5n
+* 200kHz sawtooth carrier (0 to 5V)
+Vsaw saw 0 pulse(0 5 0 4.9u 0.05u 0.05u 5u)
+* Smooth PWM gate driver (high-side referenced to sw)
+Bgate gate sw V=5*(1+tanh(20*(v(comp)-v(saw))))
+M1 vin gate sw sw sw_n w=400u l=1u
+D1 0 sw d1
+L1 sw out 47u
+R1 sw out 1k
+C1 out 0 22u
+Rload out 0 10
+.tran to=600u
+.measure vout_avg avg v(out) from=500u to=600u
+.end
