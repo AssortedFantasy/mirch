@@ -682,7 +682,11 @@ equation for the hub. The resulting S matrix is diagonal plus a rank-one
 correction. On 80 extra midpoints the emitted nine-state circuit agreed
 with that formula to within 1.53 × 10⁻¹⁵ in complex S. Under unequal
 loads and a biased ramp the largest of three voltage differences from
-the actual RLC circuit was below 0.55 µV. Both transient runs used Mirch.
+the actual RLC circuit was below 0.56 µV. Both transient runs used Mirch.
+The fitted model took 56,286 SDIRK2 steps, 55,591 limited by its feedback
+check. Automatic BDF took 1,145. The check allows 5,000 steps for the fit.
+An [active control](../bdf/check.py) checks that the same method resolves
+exponential growth from a 1 nV ramp.
 
 Write q = sT with T chosen at the highest training frequency. If
 S(q) = D + C(qI−A)⁻¹B, then

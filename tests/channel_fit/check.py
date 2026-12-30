@@ -1037,7 +1037,8 @@ R4load n4 0 60
 .measure edge v(n3) at=.35n
 .measure tail v(n4) at=1.8n
 """
-    target, result = run(physical+drive), run(deck+drive)
+    target = run(physical+drive)
+    result = run(deck+drive.replace("to=2n", "to=2n maxsteps=5000"))
     transient = max(abs(v-result[key]) for key, v in target.items())
     assert transient < 5e-6, (target, result)
     # The very first non-DC point is reserved. A passive replacement

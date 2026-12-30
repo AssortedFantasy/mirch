@@ -39,6 +39,20 @@ def check(row, key, expected, budget):
         raise AssertionError(f"{key} got {actual:.17g}, expected {expected:.17g} ± {budget}")
 
 
+# Active G-C states can amplify a sub-atol ramp. In ns and nV,
+# x' = x + min(t,1). A single large implicit step can erase this seed.
+growing = """V1 a 0 pwl(0 0 1n 1n)
+R1 a b 1k
+G1 0 x b 0 1m
+G2 0 x x 0 1m
+C1 x 0 1p
+.tran to=20n maxstep=20n
+.measure signal v(x) at=20n
+"""
+expected = ((math.e-1)*math.exp(19)-1)*1e-9
+check(run(growing), "signal", expected, 3e-5)
+check(run(growing, "tran.method=sdirk2", method="sdirk2"), "signal", expected, 3e-5)
+
 # Quasistatic conduction. Clamp Vbc=0, including at the sine maximum.
 junction = """Vb b 0 sin(.55 .05 10k)
 Vc b c 0

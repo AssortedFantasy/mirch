@@ -417,6 +417,12 @@ the coherent gain bound of the emitted coefficients. Check the
 [derivation and independent star circuit](../tests/channel_fit/README.md#shared-states-from-frequency-differences)
 for the distinction between the certificate and sampled accuracy.
 
+For transient replay, set `maxstep` to resolve the fastest edge of
+interest. With a resistively isolated PWL or PULSE voltage drive, the
+linear model's grounded capacitor states can use automatic BDF at
+`rtol` ≤ 10⁻⁴. This avoids small steps near internal turning points.
+Adding nonlinear loads can change the selected method.
+
 ### Repeated passive sections
 
 When DC is extrapolated, automatic fitting can try a repeated series RL

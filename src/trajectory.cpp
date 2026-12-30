@@ -184,6 +184,40 @@ bool resistive_voltage_drives(const Circuit& c) {
     return true;
 }
 
+// Linear state-space models integrate sums of controlled currents into
+// independent grounded capacitors. Near each state's turning points the
+// SDIRK feedback check can dominate the entire grid. BDF projects the
+// feedback defect through the static Jacobian instead. Keep prescribed
+// slopes off the states and leave general RC interconnects alone.
+bool driven_integrators(const Circuit& c) {
+    if (!std::isfinite(c.opt.maxstep)) return false;
+    vector<bool> state(c.nodes+1);
+    for (const auto& d : c.devices) {
+        int p=d.pin[0], n=d.pin[1];
+        switch (d.kind) {
+        case Kind::C:
+            if ((p<0)==(n<0) || !(d.value>0)) return false;
+            state[std::max(p,n)+1]=true;
+            break;
+        case Kind::V:
+            if (d.source.wave!=Wave::DC && d.source.wave!=Wave::PWL &&
+                d.source.wave!=Wave::Pulse) return false;
+            break;
+        case Kind::G: case Kind::R: break;
+        default: return false;
+        }
+    }
+    bool coupled=false;
+    for (const auto& d : c.devices) {
+        auto [p,n,u,v]=d.pin;
+        if (!state[p+1] && !state[n+1]) continue;
+        if (d.kind==Kind::C) continue;
+        if (d.kind!=Kind::G) return false;
+        coupled |= d.value && (state[u+1] || state[v+1]);
+    }
+    return coupled && resistive_voltage_drives(c);
+}
+
 // A buffered sampling capacitor can see both the clock edges and the much
 // slower feedback pole. Likewise, a sine-driven CMOS loop can include a
 // smooth behavioral phase integrator. Neither needs an event locator.
@@ -349,7 +383,7 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     // Match excitation and storage once per region. Splitting parallel
     // channels must not change the method.
     bool nmos = false, pmos = false, compact = false, storage = false;
-    bool voltage = false, current = false, winding = false;
+    bool voltage = false, current = false, winding = false, transconductance = false;
     bool timed = false, sine = false, bipolar_or_jfet = false, analog = false;
     bool extra_laws = false, diode_filter = true, coupled = false, junction = false;
     bool bipolar_charge = false, bipolar_network = true, contacted = true;
@@ -380,6 +414,7 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         switch (d.kind) {
         case Kind::I: current |= d.source.wave != Wave::DC; break;
         case Kind::V: voltage |= d.source.wave != Wave::DC; break;
+        case Kind::G: transconductance |= d.value != 0; break;
         case Kind::L: winding = true; break;
         case Kind::C: storage |= d.value > 0; break;
         case Kind::NPN: case Kind::PNP:
@@ -454,6 +489,9 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     if (winding && (coupled || sine) && voltage && (nmos || pmos) && pulsed_mos_rectifier(c,true))
         return choose(TranMethod::Bdf,"Pulse-driven MOS converter with winding and junction storage.");
     if (!c.prebias && c.opt.rtol <= 1e-4) {
+        if (transconductance && voltage && storage && !winding && !current && !sine &&
+            driven_integrators(c))
+            return choose(TranMethod::Bdf,"Voltage-driven linear transconductance integrators.");
         if (sine && winding && !storage && !coupled && fast_rl(c))
             return choose(TranMethod::Bdf,"Fast resistively shunted winding with sinusoidal drive.");
         // With no charge or flux each point is a static solve. Use BDF's
