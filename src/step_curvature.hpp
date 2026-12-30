@@ -20,8 +20,7 @@ class EndpointError {
 public:
     bool active() const { return last_h > 0; }
 
-    void prepare(const Switches& switches) {
-        const auto& c = switches.network;
+    void prepare(const Circuit& c, const Switches* switches) {
         bool winding = false, storage = false;
         for (const auto& d : c.devices) {
             switch (d.kind) {
@@ -39,9 +38,10 @@ public:
             }
         }
         if (!winding || !storage) return;
+        if (!switches) return;
         // Derived measurements can depend on internal device variables.
         for (const auto& q : c.queries) if (q.device_current >= 0 || q.power) return;
-        interpolate = switches.controls();
+        interpolate = switches ? switches->controls() : vector<bool>(c.size());
         auto protect = [&](int i) { if (i >= 0) interpolate[i] = true; };
         for (const auto& d : c.devices) if (d.physics && d.physics->behavior)
             for (int i : d.physics->resolved_pins) protect(i);

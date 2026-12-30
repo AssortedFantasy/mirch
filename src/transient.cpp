@@ -2062,7 +2062,11 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     const bool sensor_projection = !limits.supported() && sensed_capacitor_loop(c);
     std::optional<Integrator> solver;
     solver.emplace(c,stats,limits.projects(),charge,profile,rates);
-    if (switches && !limits.projects() && histories.empty()) solver->endpoint.prepare(*switches);
+    auto prepare_endpoint = [&] {
+        if (!limits.projects() && histories.empty() && !observer && !tangent && !restart_state)
+            solver->endpoint.prepare(c,switches);
+    };
+    prepare_endpoint();
     auto verify = solver->has_feedback() ? regeneration_check(c,stats) : Sample{};
     if (solver->needs_projection_check() && !limits.supported()) check_open_motion(c);
     if (observer && limits.projects() && !replay_currents)
@@ -2108,7 +2112,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         // leaving a constant KVL correction as the next step shrinks.
         solver.emplace(c,stats,limits.projects(),charge,profile,rates,t,
                        knot ? solver->take_feedback() : std::nullopt);
-        if (switches && !limits.projects() && histories.empty()) solver->endpoint.prepare(*switches);
+        prepare_endpoint();
         if (jump) right_pending = true;
         else marker = true;
         predicted_error = 0;
