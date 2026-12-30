@@ -313,7 +313,54 @@ static void body_fold(void) {
     mirch_bsim4_destroy(d);
 }
 
+// In weak inversion one voltage bit can change gate current by nA.
+// Hold every terminal fixed and sum all independent currents. KCL
+// should scale with those currents, even at an enormous dI/dV.
+static void gate_partition(void) {
+    rev = 483;
+    double raw[] = {.7296563676294574, 1.1396058860485445, .72967156574937519};
+    for (rg = 0; rg <= 3; ++rg) for (reverse = 0; reverse <= 1; ++reverse) {
+        MirchBsim4Param card[] = {
+            parameter(1, "vth0", .35), parameter(1, "u0", .045),
+            parameter(1, "toxm", 2.5e-9), parameter(1, "igcmod", 1),
+            parameter(1, "rgatemod", rg), parameter(1, "rshg", 10),
+            parameter(1, "rsh", rg ? 17 : 0),
+        };
+        MirchBsim4Param pins[] = {parameter(0, "nrd", 1), parameter(0, "nrs", 1)};
+        MirchBsim4 *d = mirch_bsim4_build(rev, 0, 120e-6, 180e-9, 27,
+                                         card, sizeof card/sizeof *card, pins, rg ? 2 : 0);
+        if (!d) fail("partition setup", 0, 0, 0, 1);
+        double v[MIRCH_BSIM_MAX] = {raw[reverse ? 0 : 2], raw[1], raw[reverse ? 2 : 0]};
+        int n = mirch_bsim4_nodes(d), gate = 1, low = reverse ? 0 : 2;
+        for (int k = 4; k < n; ++k) {
+            const char *s = mirch_bsim4_suffix(d,k);
+            int pin = !strcmp(s,"drain") ? 0 : !strcmp(s,"source") ? 2 : 1;
+            v[k] = v[pin];
+            if (!strcmp(s,"gate")) gate = k;
+            if (pin == (reverse ? 0 : 2)) low = k;
+        }
+        if (rg) {
+            v[0] += .001;
+            v[1] -= .001;
+            v[2] -= .002;
+        }
+        for (int step = 0; step < 2; ++step) {
+            MirchBsim4Eval a = eval(d,v);
+            if (fabs(a.g[gate][low]) < 1e8) fail("partition slope", gate, low, a.g[gate][low], 3e8);
+            double sum = 0, norm = 0;
+            for (int j = 0; j < n; ++j) {
+                sum += a.i[j];
+                norm += fabs(a.i[j]);
+            }
+            if (fabs(sum) > 1e-15 + 32*DBL_EPSILON*norm) fail("partition KCL", gate, low, sum, 0);
+            v[low] = nextafter(v[low],1.);
+        }
+        mirch_bsim4_destroy(d);
+    }
+}
+
 int main(void) {
+    gate_partition();
     body_fold();
     const int revisions[] = {45, 46, 47, 483};
     for (size_t r = 0; r < sizeof revisions/sizeof *revisions; ++r) {

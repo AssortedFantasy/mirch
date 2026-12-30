@@ -283,10 +283,11 @@ static const MirchBsim4Eval *load_cached(MirchBsim4 *d, const double *v, MirchBs
     memset(d->rhs, 0, sizeof d->rhs);
     // A shared handle can be left at a different bias on a cache hit.
     // Keep the model readout in the same slot as its terminal stamp.
+    d->direct = 0;
     if (d->rev->load(d, e, &cache->points[slot])) return NULL;
     // Sweep mode stores the full charges and stamps a static Norton model.
     for (int j = 0; j < n; ++j) {
-        e->i[j] = -d->rhs[j+1];
+        double current = -d->rhs[j+1];
         for (int k = 0; k < n; ++k) {
             e->g[j][k] = d->matrix[j+1][k+1][0];
             if (!isfinite(e->g[j][k])) return NULL;
@@ -294,8 +295,10 @@ static const MirchBsim4Eval *load_cached(MirchBsim4 *d, const double *v, MirchBs
             // including the gmin junctions. Use the row voltage as the
             // reference. Otherwise a 0.1 ohm contact at 1.4 V subtracts
             // two rounded 14 A products to recover a much smaller current.
-            e->i[j] += e->g[j][k] * (v[k] - v[j]);
+            current += e->g[j][k] * (v[k] - v[j]);
         }
+        if (!isfinite(current)) return NULL;
+        if (!(d->direct & (1u << j))) e->i[j] = current;
         if (!isfinite(e->i[j]) || !isfinite(e->q[j])) return NULL;
     }
     // For a QS device the imaginary admittance at 1 rad/s is exactly dQ/dV.

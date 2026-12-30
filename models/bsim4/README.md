@@ -65,6 +65,17 @@ the gate partition contains a factor
 voltages can be microvolts. As the factor changes sign the exponential
 in the partition can change rapidly, even when the channel is nearly off.
 
+The Norton current reconstruction can itself lose precision here.
+At a reversed-channel bias from an LC oscillator, the sum of the
+four terminal currents of one transistor at `e0ede08` was 32.06 nA.
+The 4.8.3 adapter now sums the evaluator's D/G/S branch currents
+directly when a gate partition slope with respect to channel voltage
+reaches 1 kS. It retains the original conductance and charge matrices.
+The residual sum at the same bias was below 10⁻¹⁸ A. The
+[adapter test](hidden.c) holds every terminal fixed, interchanges
+source and drain, and checks the sum with each gate resistance mode.
+Run `python3 models/bsim4/check.py out/bsim4.a`.
+
 At about 45.21 ns the drain is only 2.82 µV above the source.
 Moving it by one binary64 voltage increment (1.11 × 10⁻¹⁶ V) can
 change gate current by several nA. After failed retries the diagnostic

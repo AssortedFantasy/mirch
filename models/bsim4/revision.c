@@ -151,6 +151,34 @@ static void junction(Unit *u, MirchBsim4Eval *e, int drain, double scale) {
     if (x->B(rbodyMod)) e->q[body-1] = scale * q;
 }
 
+#if MIRCH_BSIM_REV == 8
+// In subthreshold the gate-current partition can produce derivatives
+// of hundreds of megasiemens. G*v - rhs then loses nanoamps. Form
+// the same D/G/S currents directly from the evaluator's branch values.
+static void steep_gate(Unit *u, MirchBsim4Eval *e) {
+    const B(instance) *x = &u->instance;
+    const B(model) *m = &u->model;
+    // A 1 kS slope at a volt already costs about 0.2 pA per ulp.
+    if (!m->B(igcMod) || (fabs(x->B(gIgcdd)) < 1e3 && fabs(x->B(gIgcsd)) < 1e3)) return;
+    const double *v = u->d.v;
+    int d = x->B(dNodePrime), g = x->B(gNodePrime), s = x->B(sNodePrime);
+    int ge = x->B(rgateMod) == 3 ? x->B(gNodeMid) : x->B(gNodeExt);
+    double gd = m->B(rdsMod) ? x->B(gdtot) : x->B(drainConductance);
+    double gs = m->B(rdsMod) ? x->B(gstot) : x->B(sourceConductance);
+    double gg = x->B(rgateMod) == 1 ? x->B(grgeltd) : x->B(gcrg);
+    int forward = x->B(mode) >= 0;
+    double igd = x->B(Igd) + (forward ? x->B(Igcd) : x->B(Igcs));
+    double igs = x->B(Igs) + (forward ? x->B(Igcs) : x->B(Igcd));
+    double id = (forward ? x->B(cd)+x->B(csub) : -x->B(cd)) + x->B(Igidl) - x->B(cbd) - igd;
+    double is = (forward ? -x->B(cd) : x->B(cd)+x->B(csub)) + x->B(Igisl) - x->B(cbs) - igs;
+    double scale = x->B(mult_i) * x->B(m);
+    e->i[d-1] = scale * (m->B(type)*id + gd*(v[d]-v[x->B(dNode)]));
+    e->i[s-1] = scale * (m->B(type)*is + gs*(v[s]-v[x->B(sNode)]));
+    e->i[g-1] = scale * (m->B(type)*(igd+igs+x->B(Igb)) + gg*(v[g]-v[ge]));
+    u->d.direct = (1u << (d-1)) | (1u << (s-1)) | (1u << (g-1));
+}
+#endif
+
 static int load(MirchBsim4 *d, MirchBsim4Eval *e, MirchBsim4Point *point) {
     Unit *u = (Unit *)d;
     // The sign of the previous Vds selects a different subtraction order.
@@ -187,6 +215,9 @@ static int load(MirchBsim4 *d, MirchBsim4Eval *e, MirchBsim4Point *point) {
     if (x->B(rgateMod) == 3) e->q[x->B(gNodeMid)-1] = s * u->state[x->B(qgmid)];
     junction(u, e, 1, s);
     junction(u, e, 0, s);
+#if MIRCH_BSIM_REV == 8
+    steep_gate(u,e);
+#endif
     return 0;
 }
 

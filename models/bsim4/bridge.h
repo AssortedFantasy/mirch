@@ -42,6 +42,7 @@ struct MirchBsim4 {
     const struct Revision *rev;
     GENmodel *model;
     int nodes, gate_current, needs_contacts;
+    unsigned direct; // rows with a direct branch sum from the latest load
     MirchBsim4Source *capture;
     double *first_density;
     const char *suffix[LIMIT];
