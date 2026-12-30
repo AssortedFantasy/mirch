@@ -436,7 +436,10 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
         stats.dispatch += branched ?
             " Interpolated monotone waves within 40% of local voltage tolerance at line junctions and 10% elsewhere, numerical reversals within roundoff. Use --generic for full history." :
             " Interpolated monotone waves within 10% of local voltage tolerance and numerical reversals within roundoff. Use --generic for full history.";
-    stats.method = matched.receiver < 0 ? "line-sdirk2" : "line-matched";
+    // Explicit SDIRK2 still solves and reports both terminals. Only
+    // the reduced receiver with an unobserved return uses line-matched.
+    stats.method = matched.receiver < 0 || network.opt.method == TranMethod::Sdirk2
+        ? "line-sdirk2" : "line-matched";
 }
 
 struct Segment {

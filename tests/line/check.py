@@ -812,7 +812,8 @@ def matched_source():
 .measure drawn i(Vdrive) at=.55n
 """
         fast = run(short, "Rl.r="+str(r), "T1.td=10f", "tran.method=sdirk2")
-        assert fast["stats"]["method"] == "line-matched", fast
+        assert fast["stats"]["method"] == "line-sdirk2", fast
+        assert "exact launch" in fast["stats"]["dispatch"]
         check(fast, "near", (.5+rho*.4998)/2)
         check(fast, "far", (1+rho)*.4999/2)
         check(fast, "drawn", (rho*.4998-.5)/100)
