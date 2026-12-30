@@ -1006,30 +1006,12 @@ check(run(motor, "tran.method=trap", method="trap"), "end", values["end"], 1e-5)
 
 # A floating gate with overlap capacitance sees the derivative of
 # the feedback law. Check the compensator by integrating its own drive.
-regulated = """.model fet nmos vto=2 kp=2 lambda=.01 cgs=50p cgd=20p
-.model body d is=1n rs=.05 cjo=30p
-Vin in 0 12
-Vsaw ramp 0 pulse(0 5 0 4.9u 50n 50n 5u)
-Berr err 0 v=250-50*v(y)
-Rc err u 10k
-Cc u 0 5n
-Bg g x v=5*(1+tanh(20*(v(u)-v(ramp))))
-M1 in g x x fet w=400u l=1u
-D1 0 x body
-L1 x y 47u
-R1 x y 1k
-C1 y 0 22u
-Rload y 0 10
-.tran to=20u
-.measure first v(u) at=0
-.measure last v(u) at=20u
-.measure area v(err,u) integral
-.measure out v(y) at=20u
-"""
+regulated = (ROOT / "tests/pss/feedback_gate.cir").read_text().replace("to=500u", "to=20u")
 row = run(regulated)
 values = {key: item["value"] for key, item in row["results"].items()}
 check(row, "last", values["first"]+values["area"]/50e-6, 1e-5)
 check(run(regulated, "tran.method=trap", method="trap"), "out", values["out"], 1e-5)
+check(run(regulated, "tran.method=sdirk2", method="sdirk2"), "out", values["out"], 1e-5)
 
 
 # The command clips at 4/7 of the ramp. Integrating the missing

@@ -476,6 +476,47 @@ class Integrator {
         for (auto [parent,child] : supply_ties) ((fields[parent] += fields[child]),...);
     }
 
+    // A behavioral source driving only insulated level-1 gates carries
+    // precisely their displacement current. Use the usual charge defect
+    // at the gate, keeping the conduction test, terminal voltage tests
+    // and both physical KCL checks. The moving source pin can carry a
+    // much larger unrelated charge and must not enter the allowance.
+    void prepare_gate_tests(const vector<bool>& sampled) {
+        vector<const Device*> driver;
+        for (const auto& d : c.devices) {
+            if (!d.physics || !d.physics->behavior || d.branch<0 || sampled[d.branch] ||
+                d.physics->guarded || d.physics->reads_time || d.pin[0]<0 || d.physics_count) continue;
+            if (driver.empty()) driver.resize(c.nodes);
+            driver[d.pin[0]] = &d;
+        }
+        if (driver.empty()) return;
+        vector<bool> charged(c.nodes);
+        for (const auto& d : c.devices) {
+            for (int j=0; j<4; ++j) {
+                const int i = d.pin[j];
+                if (i<0 || i>=c.nodes || !driver[i] || (j==0 && driver[i]==&d)) continue;
+                if (j==1 && (d.kind==Kind::NMOS || d.kind==Kind::PMOS) && !d.physics &&
+                    d.model.level==1 && d.pin[2]==driver[i]->pin[1]) {
+                    if (d.model.cgs || d.model.cgd) charged[i] = true;
+                } else driver[i] = nullptr;
+            }
+            if (d.physics) for (int i : d.physics->extra_pins)
+                if (i>=0 && i<c.nodes) driver[i] = nullptr;
+#ifdef MIRCH_OSDI
+            if (d.osdi_binding) for (int i : d.osdi_binding->pins)
+                if (i>=0 && i<c.nodes) driver[i] = nullptr;
+#endif
+        }
+        for (int i=0; i<c.nodes; ++i) if (driver[i] && charged[i]) {
+            if (current_test.empty()) {
+                current_test.resize(c.size());
+                conduction.resize(c.size());
+            }
+            current_test[driver[i]->branch] = Both;
+            charge_ports.push_back({driver[i]->branch,{i,-1}});
+        }
+    }
+
     // A large stationary Q can hide a small changing conduction load
     // under the displacement allowance. Check the conductive component
     // independently for every observed grounded source current. A
@@ -543,6 +584,7 @@ class Integrator {
             current_switch |= d.model.relay && d.model.relay->current;
         }
         if (stored_contacts && !charge && !current_switch) prepare_junction_tests(sampled);
+        if (!charge && !current_switch) prepare_gate_tests(sampled);
 #ifdef MIRCH_BSIM4
         auto start = contact_charges.size();
         for (const auto& d : c.devices) if (d.model.level == 54)

@@ -1303,8 +1303,11 @@ to 9.853346 V and accepted intervals fell from 450,921 to 33,940.
 A level-1 gate driver can prescribe a smooth voltage relative to the
 moving source, including feedback through an RC compensator. Gate
 overlap charge then draws a displacement current. On the four-cycle
-buck in `check.py`, SDIRK2 collapses its step trying to interpolate
-the driver current after 0.65 ns. Auto can select projected BDF when
+buck in `check.py`, SDIRK2 at `e0ede08` collapsed its step trying to
+interpolate the driver current after 0.65 ns. For a driver connected
+only to insulated gates, SDIRK2 now checks an unsampled, unsensed
+current using the gate charge and a separate conduction test. It keeps
+the voltage tests and physical KCL at both stages. Auto can select projected BDF when
 every driver reads a grounded pulse, the voltage laws are smooth and
 stateless, each body is tied to its source and the circuit includes
 a winding, positive load, capacitor and contacted junction storage.
