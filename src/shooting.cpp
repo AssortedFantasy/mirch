@@ -375,8 +375,22 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
     // the phase constraint and period column intact. Always test closure
     // against the unshifted Newton step, even during continuation.
     auto advance = [&](auto solve) {
-        Vec step = solve(0.);
-        o.correction = scaled(step);
+        // At unit radial gain, I-dPhi has a null direction. Depending
+        // on rounding, its inverse can give a huge step or no step at
+        // all. Both may seed continuation while a resolved drift remains.
+        // Never certify an orbit with a failed unshifted solve.
+        auto attempt = [&](double shift) -> Vec {
+            try {
+                return solve(shift);
+            } catch (const Error& e) {
+                if (p.phase<0 || o.residual<=1) throw;
+                if (o.matrix_free ? !dynamic_cast<const shooting_detail::KrylovStall*>(&e)
+                                  : e.code!="E_SINGULAR") throw;
+                return {};
+            }
+        };
+        Vec step = attempt(0.);
+        o.correction = step.empty() ? infinity : scaled(step);
         if (p.phase<0 || o.correction<=1) return step;
         // Enter continuation when a correction exceeds the entire
         // scale of a state. Keep subsequent steps within a third of
@@ -384,7 +398,8 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
         constexpr double bound = 1./3;
         if (o.correction*c.opt.rtol <= (o.continuations ? bound : 1.)) return step;
         for (double shift=.125; shift<=16; shift*=1.5) {
-            step = solve(shift);
+            step = attempt(shift);
+            if (step.empty()) continue;
             if (scaled(step)*c.opt.rtol <= bound && std::abs(step[n])<=.25) {
                 ++o.continuations;
                 return step;
@@ -436,12 +451,12 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
             }
         if (p.phase>=0) matrix.push_back({n,p.phase,1});
         if (p.phase<0 && o.residual<=1) o.contracting_power = contracting_power(std::move(flow.state));
+        const auto size = matrix.size();
         return advance([&](double shift) {
-            auto size = matrix.size();
+            matrix.resize(size);
             if (shift) for (int i=0; i<n; ++i) matrix.push_back({i,i,shift});
             Vec step(dx);
             Linear().solve(matrix,step,o.stats);
-            matrix.resize(size);
             return step;
         });
     }

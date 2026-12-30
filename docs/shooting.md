@@ -119,7 +119,12 @@ tolerance divided by `rtol`. Log period has unit scale. A shifted
 step must fit a third of each scale and the 0.25 log-period step
 limit. Subsequent trials prefer the full Newton step once it fits
 the smaller bound. `stats.continuation_steps` counts shifted steps.
-Only the **unshifted** correction can establish closure.
+An unresolved pivot or stalled GMRES solve can also start continuation
+when the cycle drift exceeds tolerance. This matters near unit radial
+gain, where even a parts-per-million change in initial amplitude can
+determine whether the unshifted solve returns a finite step. Only a
+successful **unshifted** correction can establish closure. Driven solves
+and failures during trajectory evaluation keep their original errors.
 
 If the residual and correction both increase while a full step
 still exceeds a third of a state scale, the solver can retry from

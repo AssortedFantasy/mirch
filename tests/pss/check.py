@@ -277,11 +277,14 @@ def oscillator_continuation():
     # correction divides by 1-F'(r) even though the orbit is healthy.
     r2 = math.expm1(2/3)/math.expm1(2)
     start = 1/math.sqrt(1 + (1/r2-1)*math.exp(4))
-    for extra, solver in ((0, "direct"), (128, "gmres")):
+    # A one-ppm shift can turn an enormous Newton step into a stalled
+    # unshifted GMRES solve. Both starts need the same continuation.
+    for extra, solver, factor in ((0, "direct", 1), (128, "gmres", 1),
+                                  (128, "gmres", 1-1e-6)):
         # Pad with independent algebraic rows for the matrix-free solve.
         padding = "".join(f"R{i} pad{i} 0 1k\n" for i in range(extra))
         deck = f"""Cx x 0 1n
-Cy y 0 1n ic={-start}
+Cy y 0 1n ic={-start*factor}
 Bx 0 x I={{.001*(1-V(x)*V(x)-V(y)*V(y))*V(x)-.006283185307179586*V(y)}}
 By 0 y I={{.001*(1-V(x)*V(x)-V(y)*V(y))*V(y)+.006283185307179586*V(x)}}
 {padding}.tran to=2.25u init=given rtol=1e-5 atol=1e-7

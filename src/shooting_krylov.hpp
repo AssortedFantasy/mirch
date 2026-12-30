@@ -9,6 +9,12 @@
 
 namespace mirch::shooting_detail {
 
+// A finite cycle operator can lose rank during oscillator startup.
+// Distinguish that failure from errors evaluating the trajectory.
+struct KrylovStall : Error {
+    explicit KrylovStall(const string& why) : Error("E_PSS",why) {}
+};
+
 // Restarted GMRES for a square real operator. Both sides use the same
 // coordinate scales. A fresh application checks the true residual after
 // each restart, including early convergence and Arnoldi breakdowns.
@@ -58,8 +64,9 @@ Vec gmres(Vec b, const Vec& scale, Apply apply, int& products, double& worst) {
                 h[i+1][j] = cs[i]*b-sn[i]*a;
             }
             double diagonal = std::hypot(h[j][j],length);
-            if (!(diagonal>0 && std::isfinite(diagonal)))
-                throw Error("E_PSS","Singular periodic Krylov system. Check for neutral modes.");
+            if (!std::isfinite(diagonal)) throw Error("E_PSS","Nonfinite shooting Krylov diagonal.");
+            if (!diagonal)
+                throw KrylovStall("Singular periodic Krylov system. Check for neutral modes.");
             cs[j] = h[j][j]/diagonal;
             sn[j] = length/diagonal;
             h[j][j] = diagonal;
@@ -84,7 +91,7 @@ Vec gmres(Vec b, const Vec& scale, Apply apply, int& products, double& worst) {
             return x;
         }
     }
-    throw Error("E_PSS","Periodic GMRES missed its 1e-9 relative residual after four restarts. "
-                "Check near-neutral modes, bias and warmup.");
+    throw KrylovStall("Periodic GMRES missed its 1e-9 relative residual after four restarts. "
+                      "Check near-neutral modes, bias and warmup.");
 }
 } // namespace mirch::shooting_detail
