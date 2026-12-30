@@ -308,10 +308,33 @@ gave 0.394984595 V at 2.9 µs. BDF took 7,545 steps and gave
 steps, with output at 29.5 µs changing from 0.868589756 to 0.868590740 V.
 These are method comparisons at default tolerances.
 
+A single BSIM4 polarity can also use BDF under undelayed SIN voltage
+drive. Require an explicit capacitor, DC bias startup, independent
+voltages prescribing every gate, positive fixed RLC elements and
+`rtol` at most 1e−4. DC current sources are allowed. This path excludes
+`capMod=0` due to a possible charge discontinuity at inversion onset.
+The [gate test](../transient/compact_feedback.py) compares integrated
+load current with the series capacitor's change in charge, with and
+without a choke. It checks SDIRK2 selection for delayed drive,
+an unprescribed gate and `capMod=0`.
+
+On `9b484b9`, Yocto 14 (100 MHz Class E) and 21 (two-tone mixer)
+took 145,139 and 64,750 SDIRK2 steps. Automatic BDF took 21,932 and
+3,333 steps for 6.444615 V and 0.337472 V peak to peak. Tightening
+BDF to `rtol=1e-7 atol=1e-10` gave 6.444569 V and 0.337475 V.
+Refinement matters for close decisions.
+
 Release of a DC clamp with `.ic` also counts as excitation for
 capacitively loaded BSIM4 CMOS with only fixed RC and independent
-sources. This excludes explicit storage initialization and a ramped
-`.prebias`. The [five-stage ring](../transient/compact_feedback.py)
+sources. With DC-only supplies and `rtol` at most 1e−4, level-1 CMOS
+also qualifies. In [the latch check](check.py) from Yocto 55, the two
+inverters reinforce the initial state. After clamp release the only
+capacitor moves from 3.1 V to 3.3 V, transferring 10 pC through the
+feedback resistor. Swapping the clamp voltages reverses that charge.
+On `9b484b9` automatic SDIRK2 ran out of time resolution at 11.787 µs.
+Automatic BDF reached 20 µs in 4,051 steps. Both selection rules exclude
+explicit storage initialization and a ramped `.prebias`.
+The [five-stage ring](../transient/compact_feedback.py)
 checks the two-inverter delay against one fifth of the period and
 cross-checks late edges with trapezoidal integration. A separate
 65 nm ring from Ronna case 14 took 195,330 SDIRK2 steps on `afbe1b5`
@@ -431,7 +454,14 @@ SDIRK2 still handles explicit state release, delayed lines, other
 time-dependent device laws and moving storage. A successful `--fold`
 quotient keeps its SDIRK2 trajectory. When the quotient declines, the
 ordinary automatic selection runs, including compact replica detection.
-A declined `--extract` also permits the ordinary integrator choice. A prebias clamp alone does not count as an independent drive.
+When `--extract`, `--memory`, `--feed` or `--logic` declines, the
+ordinary integrator choice remains available. For the BSIM4 match
+line in Yocto 57, `--memory` took 4,296 SDIRK2 steps on `9b484b9`.
+All three MOS shortcuts now fall back to 415 BDF steps. The first
+miss crossed 0.6 V after 140.832 ps, within 1 fs of SDIRK2. Explicit
+integration methods remain incompatible with these shortcuts.
+
+A prebias clamp alone does not count as an independent drive.
 For compact circuits with windings, automatic selection compares
 `maxsteps × cbrt(rtol)` to `stop / maxstep`. A smaller left side
 favors SDIRK2. This estimates the step margin for a BDF2 winding

@@ -218,6 +218,51 @@ bool driven_integrators(const Circuit& c) {
     return coupled && resistive_voltage_drives(c);
 }
 
+// At inversion onset capMod=0 can have a finite charge gap.
+// Endpoint interpolation may skip it even on a smooth gate ramp.
+bool bsim_charge(const Device& d) {
+#ifdef MIRCH_BSIM4
+    return d.bsim && (!d.model.bsim_params || std::ranges::none_of(*d.model.bsim_params,
+        [](const auto& p) { return p.first=="capmod" && p.second==0; }));
+#else
+    (void)d;
+    return false;
+#endif
+}
+
+// Independent sine drives have a known slope everywhere after startup.
+// BDF can project their instantaneous displacement currents even without
+// a gate resistor. Exclude voltage feedback, current cutset excitation
+// and slope jumps. A series DC offset or ammeter leaves a gate prescribed.
+bool sine_bsim_gates(const Circuit& c) {
+    if (c.prebias || c.opt.rtol>1e-4) return false;
+    NodeGroups fixed(c.nodes+1);
+    for (const auto& d : c.devices) {
+        if (d.physics) return false;
+        switch (d.kind) {
+        case Kind::V:
+            if (d.source.wave!=Wave::DC &&
+                (d.source.wave!=Wave::Sin || sine::delay(d.source.args))) return false;
+            fixed.join(d.pin[0]+1,d.pin[1]+1);
+            break;
+        case Kind::I:
+            if (d.source.wave!=Wave::DC) return false;
+            break;
+        case Kind::C: case Kind::L: case Kind::R:
+            if (!(d.value>0)) return false;
+            break;
+        case Kind::NMOS: case Kind::PMOS:
+            if (!bsim_charge(d)) return false;
+            break;
+        default: return false;
+        }
+    }
+    for (const auto& d : c.devices)
+        if ((d.kind==Kind::NMOS || d.kind==Kind::PMOS) && fixed.find(d.pin[1]+1)!=0)
+            return false;
+    return true;
+}
+
 // A buffered sampling capacitor can see both the clock edges and the much
 // slower feedback pole. Likewise, a sine-driven CMOS loop can include a
 // smooth behavioral phase integrator. Neither needs an event locator.
@@ -233,11 +278,7 @@ bool driven_bsim_rc(const Circuit& c, bool timed) {
             // A behavioral voltage source directly on intrinsic charge can
             // defeat the BDF algebraic projection at a smooth sine sample.
 #ifdef MIRCH_BSIM4
-            // At inversion onset capMod=0 can have a finite charge
-            // gap. Endpoint interpolation may skip it on a clock ramp.
-            if (d.model.bsim_params && std::ranges::any_of(*d.model.bsim_params,
-                [](const auto& p) { return p.first=="capmod" && p.second==0; })) return false;
-            return d.bsim && (!timed || bsim_intrinsic_pins(d)[1] != d.pin[1]);
+            return bsim_charge(d) && (!timed || bsim_intrinsic_pins(d)[1] != d.pin[1]);
 #else
             return false;
 #endif
@@ -371,8 +412,10 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     if (switched) return choose(TranMethod::Sdirk2,"Latched switches require event localization.");
     if (c.opt.given)
         return choose(TranMethod::Sdirk2,"Explicit storage release can amplify tiny startup imbalances.");
-    if (request.specialized() && request.strategy != Strategy::Extract)
-        return choose(TranMethod::Sdirk2,"Retained the requested strategy's general fallback.");
+    // Declined trajectory shortcuts leave the original circuit intact.
+    // Only a successful fold passes a transformed circuit here.
+    if (request.strategy == Strategy::Fold)
+        return choose(TranMethod::Sdirk2,"Retained the folded circuit's trajectory.");
 
     if (pwm_rectifier(c))
         return choose(TranMethod::Bdf,"Continuous PWM gate controller with winding and junction storage.");
@@ -448,7 +491,8 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
                                             : "Pulse-driven BSIM4 network with capacitive storage.");
     if (timed)
         return choose(TranMethod::Sdirk2,"Time-dependent or event-driven device equation.");
-    if ((voltage || current) && nmos && pmos && (compact || storage)) {
+    const bool prescribed = compact && storage && voltage && sine && nmos != pmos && sine_bsim_gates(c);
+    if (prescribed || ((voltage || current) && nmos && pmos && (compact || storage))) {
         // Short-step compact charge increments are available in BDF.
         // Tightening either tolerance alone need not change methods.
         // An underdamped package can force BDF2 over many cycles.
@@ -465,22 +509,25 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
                 for (int pin : {d.pin[0],d.pin[1]}) if (pin >= 0 && sensors[pin])
                     return choose(TranMethod::Sdirk2,"Controlled winding feedback with compact charge.");
         }
+        if (prescribed)
+            return choose(TranMethod::Bdf,"Sinusoidal drive with prescribed BSIM4 gates and capacitive storage.");
         return choose(TranMethod::Bdf,"Driven CMOS network with capacitive storage.");
     }
     if (winding && voltage && extra_laws && (nmos || pmos) && smooth_gate_converter(c))
         return choose(TranMethod::Bdf,"Smooth pulse-controlled MOS gate with overlap and winding storage.");
     if (winding && current && !voltage && (nmos || pmos) && current_driven_tank(c))
         return choose(TranMethod::Bdf,"Current-excited MOS tank with junction storage.");
-    // Releasing a clamped DC bias also excites the storage. Limit
-    // autonomous operation to loaded BSIM4 CMOS with fixed RC, whose
-    // rapidly changing internal contact voltages need no interpolation
-    // between the projected BDF endpoints.
-    if (c.prebias.release_at_zero && nmos && pmos && storage && compact &&
-        std::ranges::all_of(c.devices, [](const Device& d) {
+    // Releasing a clamped DC bias also excites the storage. On fixed RC
+    // networks BDF projects the algebraic voltages at both endpoints.
+    // These can move independently of the voltage on a floating capacitor.
+    if (c.prebias.release_at_zero && nmos && pmos && storage &&
+        (compact || (!voltage && !current && c.opt.rtol<=1e-4)) &&
+        std::ranges::all_of(c.devices, [compact](const Device& d) {
             return d.kind == Kind::R || d.kind == Kind::C || d.kind == Kind::I ||
-                   d.kind == Kind::V || d.model.level == 54;
+                   d.kind == Kind::V || ((d.kind == Kind::NMOS || d.kind == Kind::PMOS) &&
+                                         d.model.level == (compact ? 54 : 1));
         }))
-        return choose(TranMethod::Bdf,"Clamped bias release in a capacitively loaded BSIM4 CMOS network.");
+        return choose(TranMethod::Bdf,"Clamped bias release in a capacitively loaded CMOS network.");
     // DC rails impose no slope changes after the clamp is removed.
     // Keep the driven bipolar path's charge and accuracy requirements.
     if (c.prebias.release_at_zero && !voltage && !current && !winding &&
@@ -613,7 +660,7 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
     bool scheduled = switches && !delayed && switches->affine_controls();
     auto method = integrator(c, flags, delayed, switches.has_value(), stats);
     if (scheduled && c.opt.method == TranMethod::Auto &&
-        (!flags.specialized() || flags.strategy == Strategy::Extract) && switches->rectifier()) {
+        flags.strategy != Strategy::Fold && switches->rectifier()) {
         method = TranMethod::Bdf;
         stats.dispatch = "Scheduled switches with winding and dissipative junction storage.";
     }

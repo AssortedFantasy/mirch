@@ -113,6 +113,48 @@ C2 ctrl 0 10p
     assert row["stats"]["method"] == "sdirk2", row
 
 
+def prescribed_gates():
+    # A DC offset separates one of the independent drives from the gate.
+    # With or without the choke, the load resistor is the sole discharge
+    # path of the series capacitor. Its integrated current is C * delta V.
+    for supply in ("Rfeed rail d 200", "Lfeed rail d 200n"):
+        deck = f"""Vdd rail 0 1.8
+Vrf rf 0 sin(0 .4 100Meg)
+Vbias g rf .8
+Vlo h 0 sin(.7 .15 20Meg)
+{supply}
+M1 d g 0 0 n w=10u l=.18u
+M2 d h 0 0 n w=5u l=.18u
+.model n nmos level=54 version=4.8.3 vth0=.4 u0=.04
+C1 d 0 2p
+C2 d y 1p
+Rload y 0 500
+.tran to=25n maxstep=50p
+.measure start v(d,y) at=0
+.measure end v(d,y) at=25n
+.measure charge i(Rload) integral
+.measure peak v(y) max
+"""
+        row = run(deck)
+        assert row["stats"]["method"] == "bdf", row
+        v = {k: a["value"] for k, a in row["results"].items()}
+        assert abs(v["charge"]-1e-12*(v["end"]-v["start"])) < 3e-16, v
+        other = run(deck, edits=("tran.method=sdirk2",))
+        assert other["stats"]["method"] == "sdirk2", other
+        assert abs(other["results"]["peak"]["value"]-v["peak"]) < 2e-4, v
+        # An unsupported shortcut must not disable this selection.
+        for flag in ("--memory", "--feed", "--logic"):
+            assert run(deck, flag)["results"] == row["results"]
+
+        # A short prefix checks the dispatch guards without traversing
+        # the possible capMod=0 charge discontinuity.
+        short = deck.partition(".tran")[0]+".tran to=5p\n.measure d v(d) at=5p\n"
+        for control in (short.replace("u0=.04", "u0=.04 capmod=0"),
+                        short.replace("Vbias g rf .8", "Rgate g rf 1k"),
+                        short.replace("100Meg)", "100Meg 2p)")):
+            assert run(control)["stats"]["method"] == "sdirk2", control
+
+
 def released_ring():
     # In the rotating wave two inverters delay a rising edge by T/5.
     # This holds even when an individual fall is faster than a rise.
@@ -402,6 +444,7 @@ def reversal():
 
 gate_partition()
 loaded_bsim()
+prescribed_gates()
 released_ring()
 times = [latch(sign, step) for sign in (-1, 1) for step in (5, 1)]
 assert max(times)-min(times) < 1e-12, times

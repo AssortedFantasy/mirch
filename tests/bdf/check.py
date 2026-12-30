@@ -600,6 +600,34 @@ check(row, "local", -2e-12*(1-math.nextafter(1, 0)), 1e-38)
 check(row, "release", 1, 0)
 
 
+# Two inverters with resistive feedback store one differential voltage.
+# At release the absolute gate voltage can jump, but C retains its bias.
+# Settling the low side to zero must transfer C * (3.3 - 3.1) through R.
+# Reversing every clamp complements all voltages and reverses that charge.
+for low, high, sign in ((.1, 3.2, 1), (3.2, .1, -1)):
+    latch = f"""Vdd vdd 0 3.3
+.model n nmos vto=.7 kp=200u lambda=.02
+.model p pmos vto=-.7 kp=100u lambda=.02
+Mp1 q g vdd vdd p w=40u l=1u
+Mn1 q g 0 0 n w=20u l=1u
+Mp2 y q vdd vdd p w=40u l=1u
+Mn2 y q 0 0 n w=20u l=1u
+R1 g y 10k
+C1 g q 50p
+.ic v(g)={low} v(q)={high} v(y)={low}
+.tran to=20u maxstep=5n rtol=1e-6 atol=1e-9
+.measure held v(q,g) at=0
+.measure end v(q,g) at=20u
+.measure bit v(q,y) at=20u
+.measure area i(R1) integral
+"""
+    row = run(latch)
+    check(row, "held", sign*3.1, 1e-12)
+    check(row, "end", sign*3.3, 1e-9)
+    check(row, "bit", sign*3.3, 1e-9)
+    check(row, "area", sign*1e-11, 2e-16)
+
+
 # Both channels are off. Their two constant Miller capacitors double
 # the load, making tau = 2 ns. A ramp ending at 1 ns leaves a deficit
 # 2*(1-exp(-.5)) which then decays exponentially. The high gate's
@@ -623,9 +651,9 @@ final = 1-deficit*math.exp(-2)
 # capacitance constant. Device count does not select a different solver.
 small = driven
 single = run(small)
-# Neither a passive extraction nor a symmetry quotient applies. The
-# ordinary CMOS charge path remains available after either decline.
-for strategy in ("--extract", "--fold"):
+# These shortcuts all decline. The CMOS charge path stays available
+# with the same Miller capacitance, step control and measurements.
+for strategy in ("--extract", "--fold", "--logic", "--memory", "--feed"):
     assert run(small, strategy)["results"] == single["results"]
     assert run(small, strategy, "tran.method=bdf", status="invalid") == "E_OPTION"
 driven = driven.replace("cgd=.5p", "cgd=15.625f")
