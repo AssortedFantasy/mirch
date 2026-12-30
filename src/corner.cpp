@@ -429,12 +429,13 @@ void SlopeCorners::Cutset::solve(double t, const Vec& forcing, Vec& x, Stats& st
 // the controls through resistor dividers and branch-current sensors.
 bool SlopeCorners::affine(const Circuit& c, vector<int>* mapping, bool shooting) {
     bool dependent = false, cap = false, ind = false, sine = false;
-    bool driven = false, current_law = false;
+    bool driven = false, current_law = false, magnetic = false;
     for (const auto& d : c.devices) {
         if (d.model.relay || moving_storage(d)) return false;
         switch (d.kind) {
         case Kind::C: cap = true; break;
         case Kind::L: ind = true; break;
+        case Kind::K: magnetic = true; break;
         case Kind::I: case Kind::V:
             sine |= d.source.wave == Wave::Sin;
             driven |= d.source.wave != Wave::DC;
@@ -455,6 +456,10 @@ bool SlopeCorners::affine(const Circuit& c, vector<int>* mapping, bool shooting)
     // voltage jump even without an independent current source.
     if (!sine && !(driven && ind && current_law)) return false;
     if (!(cap || ind) || !(dependent || (shooting && ind))) return false;
+
+    // The flux rows of dQ/dx include all mutual terms. A zero-flux
+    // direction, however, need not preserve each winding current.
+    if (magnetic && !validate_couplings(c)) return false;
 
     Islands graph(c.nodes);
     for (const auto& d : c.devices) if (d.kind == Kind::C && d.value) graph.join(d);
