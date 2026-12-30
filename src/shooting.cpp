@@ -33,6 +33,35 @@ bool turns(double n) {
     return n >= .5 && n < 1e9 && std::abs(n-std::round(n)) <= 16*std::numeric_limits<double>::epsilon()*n;
 }
 
+void check_period(const string& drive, double cycles, double period) {
+    if (turns(cycles)) return;
+    std::ostringstream message;
+    message.precision(std::numeric_limits<double>::max_digits10);
+    message << "--period spans " << cycles << " cycles of " << drive
+            << ". Use a whole number of cycles (1 to 999999999) of every drive.";
+    if (std::isfinite(period))
+        message << " For one cycle of " << drive << " use --period " << period
+                << " in .cir (append s in .mi).";
+    throw Error("E_PSS",message.str());
+}
+
+// If the pulse before the first actual rise would still be active at
+// warmup, its missing tail makes the first orbit nonperiodic. Allow
+// input rounding relative to a single period, even for long warmups.
+bool missing_tail(const Vec& a, long double until_rise) {
+    const long double duration = (long double)a[3]+a[5]+a[4];
+    return until_rise+duration > a[6]*(1+1e-15L);
+}
+
+// Warmup spans whole drive cycles. On the local orbit clock keep the
+// first pulse whose falling edge ends strictly after zero. Its rise can
+// start in the previous cycle. Source::at, next and right_slope then all
+// see the same tail, without moving or splitting any of its ramps.
+double orbit_delay(const Vec& a) {
+    const long double delay = std::fmod((long double)a[2],(long double)a[6]);
+    return missing_tail(a,delay) ? delay-a[6] : delay;
+}
+
 constexpr int direct_limit = 128;
 constexpr size_t tape_limit = 8000000;
 
@@ -83,11 +112,13 @@ void validate(const Circuit& c, const Shooting& p) {
         if (d.source.wave == Wave::Pulse) {
             require(!p.warmup || turns(p.warmup/p.period),
                     "Use a whole number of warmup cycles for PULSE " + d.name + ".");
-            require(turns(p.period/a[6]) && (a[2]+a[3]+a[4]+a[5]) <= a[6]*(1+1e-15),
-                    "PULSE " + d.name + " must fit and repeat over the specified period.");
+            check_period("PULSE " + d.name,p.period/a[6],a[6]);
+            require(!missing_tail(a,(long double)a[2]-p.warmup),
+                    "Increase --warmup by whole periods to include the first PULSE of " + d.name + ".");
         } else {
-            require(d.source.wave == Wave::Sin && turns(a[2]*p.period) && !sine::damping(a),
+            require(d.source.wave == Wave::Sin && !sine::damping(a),
                     "Use an undamped periodic SIN for " + d.name + ".");
+            check_period("SIN " + d.name,a[2]*p.period,1/a[2]);
             require(sine::delay(a) <= p.warmup, "Warm up through the SIN delay of " + d.name + ".");
         }
     }
@@ -129,6 +160,8 @@ Vec seed(Circuit& c, const Shooting& p, Orbit& o) {
         if (d.source.wave == Wave::PWL) {
             d.value = d.source.args.back();
             d.source = {};
+        } else if (d.source.wave == Wave::Pulse) {
+            d.source.args[2] = orbit_delay(d.source.args);
         } else if (d.source.wave == Wave::Sin) {
             auto& a = d.source.args;
             const long double age = (long double)p.warmup - sine::delay(a);

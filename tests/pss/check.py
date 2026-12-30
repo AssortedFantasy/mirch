@@ -92,6 +92,56 @@ repeat - --pss {rise}
     assert by_id["osc"]["wave_s_v"][0] == [0, 0]
 
 
+def delayed_pulse():
+    # 5 V times the plateau and both half-ramps gives 245 V us.
+    # The capacitor has zero net charge change, so both means are 2.45 V.
+    deck = """V1 in 0 pulse(0 5 60u 1u 1u 48u 100u)
+R1 in out 1k
+C1 out 0 10n
+.tran to=300u
+"""
+    args = ("-", "--period", "100u", "--probe", "out")
+    for delay, initial in (("60u", 5), ("50.5u", 2.5), ("199.5u", 2.5), ("40u", 0)):
+        row = run(*args, "--warmup", "200u", deck=deck.replace("60u", delay))
+        for end in ("start", "end"):
+            near(row["states"]["in"][end], initial, 1e-10)
+        near(row["states"]["in"]["mean"], 2.45, 1e-10)
+        near(row["mean_v"], 2.45, 1e-7)
+
+    # Direct capacitive loading also tests the slope on the wrapped
+    # falling edge. The drive absorbs C*5 V/us minus the load current.
+    direct = deck.replace("R1 in out", "R1 in 0").replace("C1 out", "C1 in").replace("60u", "50.5u")
+    row = run("-", "--period", "100u", "--warmup", "100u", deck=direct)
+    near(row["states"]["i(V1)"]["start"], .05-.0025, 1e-9)
+
+    # A cold start lacks the previous cycle's tail. A long initial
+    # delay can also put the first pulse beyond a whole warmup period.
+    bad = run(*args, deck=deck, error="E_PSS")
+    assert "--warmup" in bad["error"]["message"]
+    run(*args, "--warmup", "100u", deck=deck.replace("60u", "160u"), error="E_PSS")
+    row = run("-", "--period", "200u", "--warmup", "200u",
+              "--probe", "in", deck=deck.replace("60u", "160u"))
+    near(row["mean_v"], 2.45, 1e-10)
+    near(row["states"]["in"]["start"], 5, 1e-10)
+
+
+def rounded_period():
+    deck = """Vg in 0 sin(.6 .6 13.56Meg)
+R1 in 0 1k
+.tran to=3u
+"""
+    args = ("-", "--warmup", "1.5u", "--period")
+    bad = run(*args, "73.7463127n", deck=deck, error="E_PSS")
+    message = bad["error"]["message"]
+    assert "SIN Vg" in message and "1.000000000212" in message
+    period = message.rsplit("--period ", 1)[1].split()[0]
+    row = run(*args, period, deck=deck)
+    assert row["frequency_hz"] == 13.56e6
+    # The hint applies to one source. A second, incompatible tone
+    # must still prevent closure at this period.
+    run(*args, period, deck="V2 b 0 sin(0 1 1Meg)\n"+deck, error="E_PSS")
+
+
 def delayed_sine():
     # At the RC corner the sine response has gain 1/sqrt(2) and lags
     # 45 degrees. The orbit clock starts at the END of warmup.
@@ -610,6 +660,8 @@ def main():
     phase_noise()
     slow_contraction()
     large_orbits()
+    delayed_pulse()
+    rounded_period()
     delayed_sine()
     capacitive_loop()
     floating_pair()

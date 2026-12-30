@@ -25,8 +25,17 @@ out/mirch pss examples/pss/tank.cir --rise tank 0 --warmup 16n --probe tank
 ```
 
 * For a periodic drive, give a common period of all PULSE and SIN
-  sources. Warm up through the last PWL knot and every SIN delay.
-  Only PULSE needs an integer number of warmup periods. For an undamped
+  sources. A rounded period can miss an integer cycle count. For example,
+  a 13.56 MHz SIN spans 1.000000000212 cycles in 73.7463127 ns. Mirch
+  reports the mismatch and gives a full-precision period for that source
+  (here `--period 7.3746312684365786e-08` in a `.cir` command).
+* With PULSE, warm up for an integer number of the requested periods.
+  A pulse may extend across the orbit boundary if its first rise occurred
+  in time to supply that tail. For example, `pulse(0 5 60u 1u 1u 48u 100u)`
+  first returns low at 110 µs. At zero warmup the drive starts at 0 V
+  and ends at 5 V. With `--period 100u --warmup 100u`, the orbit starts
+  at 5 V and reaches 0 V after 10 µs.
+* Warm up through the last PWL knot and every SIN delay. For an undamped
   SIN, the orbit starts at the actual post-warmup phase. For example,
   1 MHz with 250 ns delay and 30° initial phase starts the orbit at
   −60° after 2 µs of warmup. Later cycles use each PWL's constant tail. For example,

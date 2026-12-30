@@ -20,7 +20,8 @@ constexpr auto usage = R"(mirch pss DECK [NAME=VALUE ...] [--warmup TIME] [--pro
 
 Use the transient experiment's devices, ICs, tolerances and step limits.
 Output JSON gives periodic states in SI. It replaces transient measurements.
-Warm up through all PWL knots and SIN delays. PULSE needs whole warmup periods.
+Warm up through all PWL knots and SIN delays. PULSE needs whole warmup
+periods. Include enough for any pulse in progress at the start of the orbit.
 With DC clamps, warm up past the .ic release or .prebias current ramp.
 For a free oscillator capture two rising edges after all startup stimuli.
 If a corrected trial fails or loses phase, one longer warmup may be tried
