@@ -56,6 +56,7 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
         << R"(,"solves":)" << o.stats.solves << R"(,"orbit_steps":)" << o.steps.size();
     if (o.warmup>p.warmup) out << R"(,"initial_warmup_s":)" << p.warmup;
     if (o.projections) out << R"(,"restart_projections":)" << o.projections;
+    if (o.continuations) out << R"(,"continuation_steps":)" << o.continuations;
     if (p.noise) out << R"(,"noise_refinements":)" << o.noise_refinements;
     inspect_prebias(c,out,&o.stats);
     out << R"(},"states":{)";

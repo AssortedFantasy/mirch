@@ -139,6 +139,7 @@ Vec seed(Circuit& c, const Shooting& p, Orbit& o) {
             "Need two rising crossings after startup. Increase --warmup or check the phase level." :
             "Need two rising crossings after startup. A .nodeset only guides DC. "
             "Try a PWL startup kick or increase --warmup.");
+    if (p.phase>=0) o.seed_age = (p.warmup-last)/o.period;
     return p.phase >= 0 ? crossing : start;
 }
 
@@ -363,6 +364,39 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
         o.residual = std::max(o.residual,std::abs(dx[n])/tol);
         scale[n] = c.opt.rtol;
     }
+    auto scaled = [&](const Vec& step) {
+        double norm = 0;
+        for (int i=0; i<m; ++i) norm = std::max(norm,std::abs(step[i])/scale[i]);
+        return norm;
+    };
+    // A positive shift in the state block gives a linearly implicit
+    // Euler step of size 1/shift along the drift Phi(x,T)-x. Leave
+    // the phase constraint and period column intact. Always test closure
+    // against the unshifted Newton step, even during continuation.
+    auto advance = [&](auto solve) {
+        Vec step = solve(0.);
+        o.correction = scaled(step);
+        if (p.phase<0 || o.correction<=1) return step;
+        // Enter continuation when a correction exceeds the entire
+        // scale of a state. Keep subsequent steps within a third of
+        // that scale until the full Newton step fits again.
+        constexpr double bound = 1./3;
+        if (o.correction*c.opt.rtol <= (o.continuations ? bound : 1.)) return step;
+        for (double shift=.125; shift<=16; shift*=1.5) {
+            step = solve(shift);
+            if (scaled(step)*c.opt.rtol <= bound && std::abs(step[n])<=.25) {
+                ++o.continuations;
+                return step;
+            }
+        }
+        string gap;
+        if (o.seed_age>1)
+            gap = " Warmup continued for " + std::to_string(o.seed_age) +
+                  " estimated periods after the last rising crossing.";
+        throw PhaseLoss("Cannot bound the oscillator correction on trial " + std::to_string(o.iterations) +
+                        ". Scaled Newton correction " + std::to_string(o.correction) + "." + gap +
+                        " Check for irregular crossings or increase --warmup.");
+    };
     // Border I - dPhi with the log-period derivative and phase constraint.
     auto skip = [](double,double,const Columns&){};
     if (o.matrix_free) {
@@ -370,7 +404,7 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
         // unknown as a relative time. GMRES applies the latter to both.
         double phase_scale = p.phase>=0 ? scale[n]/scale[p.phase] : 0;
         if (p.phase>=0) dx[n] *= phase_scale;
-        auto apply = [&](const Vec& x) {
+        auto apply = [&](const Vec& x, double shift) {
             Tangent flow(c,o.start,1,o.stats,&x);
             flow.replay(o,[&](int,double,const System& s,Vec& y) {
                 if (p.phase>=0)
@@ -379,10 +413,14 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
             limits.current_tangents(flow.sys,flow.state,o.stats);
             Vec y(x);
             for (int i=0; i<n; ++i) y[i] -= flow.state[0][i];
+            if (shift) for (int i=0; i<n; ++i) y[i] += shift*x[i];
             if (p.phase>=0) y[n] = phase_scale*x[p.phase];
             return y;
         };
-        dx = shooting_detail::gmres(std::move(dx),scale,apply,o.krylov_products,o.krylov_residual);
+        return advance([&](double shift) {
+            auto product = [&](const Vec& x) { return apply(x,shift); };
+            return shooting_detail::gmres(dx,scale,product,o.krylov_products,o.krylov_residual);
+        });
     } else {
         Tangent flow(c,o.start,m,o.stats);
         flow.replay(o,[](int,double,const System& s,Vec& y) {
@@ -396,12 +434,16 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
                 if (a != 0) matrix.push_back({i,j,a});
             }
         if (p.phase>=0) matrix.push_back({n,p.phase,1});
-        Linear().solve(matrix,dx,o.stats);
         if (p.phase<0 && o.residual<=1) o.contracting_power = contracting_power(std::move(flow.state));
+        return advance([&](double shift) {
+            auto size = matrix.size();
+            if (shift) for (int i=0; i<n; ++i) matrix.push_back({i,i,shift});
+            Vec step(dx);
+            Linear().solve(matrix,step,o.stats);
+            matrix.resize(size);
+            return step;
+        });
     }
-    o.correction = 0;
-    for (int i=0; i<m; ++i) o.correction = std::max(o.correction,std::abs(dx[i])/scale[i]);
-    return dx;
 }
 
 // For u(t) = exp(j 2pi f t) use a quasiperiodic boundary condition.
@@ -696,15 +738,23 @@ Orbit shoot(Circuit c, const Shooting& p) {
         if (p.source>=0 || p.noise)
             c.opt.maxstep = std::min(c.opt.maxstep,o.period/(256*(1+p.sidebands+p.frequency*o.period)));
         Vec dx;
+        bool can_retry = startup && retry_time>p.warmup && iteration<12 && !o.noise_refinements;
         try {
+            const double last_residual = o.residual, last_correction = o.correction;
             dx = correction(c,p,o,trial(c,p,o));
             if (o.residual<=1 && o.correction<=1) check_phase(c,p,o);
+            // A large step can bounce between startup crossings without
+            // reaching the DC solution or tripping the integrator. Give
+            // the later seed a chance if both closure tests deteriorate.
+            else if (can_retry && iteration>1 && !o.continuations && o.residual>last_residual &&
+                     o.correction>last_correction && o.correction*c.opt.rtol>1./3)
+                throw PhaseLoss("Oscillator Newton correction and drift both increased.");
         } catch (const Error& e) {
             // Two crossings during growth can seed Newton in the basin
             // of the DC equilibrium or far from a physical period. Retry
             // once from the original startup, within both user budgets.
-            if (!startup || retry_time<=p.warmup || iteration==1 || iteration==12 ||
-                o.noise_refinements || !(integration_failure(e) || dynamic_cast<const PhaseLoss*>(&e))) throw;
+            if (!can_retry || !(dynamic_cast<const PhaseLoss*>(&e) ||
+                                (iteration>1 && integration_failure(e)))) throw;
             o.steps.clear();
             c = std::move(*startup);
             startup.reset();

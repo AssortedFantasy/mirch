@@ -36,9 +36,10 @@ out/mirch pss examples/pss/tank.cir --rise tank 0 --warmup 16n --probe tank
   a rising departure, substantial swing through the level and one falling
   edge on the accepted samples.
 
-  Two crossings can occur while the amplitude is still growing. If a
-  corrected oscillator trial loses phase or fails numerically, Mirch
-  retries once from the original startup with up to 32 more estimated
+  Two crossings can occur while the amplitude is still growing. An
+  oscillator trial can lose phase, need an excessive correction or
+  fail numerically after a Newton step. Mirch can then retry once
+  from the original startup with up to 32 more estimated
   periods of warmup, capped at the transient stop time. The initial
   warmup must still capture two crossings. Both attempts share the step
   and Newton trial limits. On a retry, `stats.initial_warmup_s` gives the
@@ -98,6 +99,35 @@ step on its frozen grid, propagating charge variations through the
 actual device Jacobians. This includes transistor gate charge, branch
 flux and the time-varying operating point of smooth behavioral equations.
 One factorization per stage serves every active tangent column.
+
+### When the first cycle is still growing
+
+The [unit-circle regression](../tests/pss/check.py) has
+`dr/dt = r(1−r²)` and `dθ/dt = 2π` in microseconds. One turn maps the
+radius to `F(r) = er / √(1+(e²−1)r²)`. Start so that F′ is one at the
+second rising crossing. The radial Newton correction divides by
+`1−F′` even though the attracting orbit has radius 1. At `e749ae1`
+this case lost its rising phase. Both cycle solvers now recover a 1 µs
+period and 2 V peak-to-peak swing within 5 ps and 20 µV.
+
+When the full oscillator correction exceeds one state scale, Mirch
+tries `(1+σ)I − dΦ/dx` in place of the Newton state block. This steps
+along the predicted cycle drift, leaving the phase equation and
+period column intact. It starts with σ = 1/8 and multiplies by 1.5 up
+to a limit of 16. A state scale is its cycle peak plus the absolute
+tolerance divided by `rtol`. Log period has unit scale. A shifted
+step must fit a third of each scale and the 0.25 log-period step
+limit. Subsequent trials prefer the full Newton step once it fits
+the smaller bound. `stats.continuation_steps` counts shifted steps.
+Only the **unshifted** correction can establish closure.
+
+If the residual and correction both increase while a full step
+still exceeds a third of a state scale, the solver can retry from
+a longer warmup. An unbounded correction after all retries gives
+`E_PSS`. A long interval without a rise can indicate an old pair of
+startup edges. Inspect the transient before changing the phase level.
+
+### Restarting on a crossing
 
 Interpolating an oscillator crossing or taking a Newton step can violate
 a nonlinear device's algebraic constraints. A trial can take tiny steps
@@ -484,6 +514,48 @@ sixth rising crossing in that window by five. This gave 1.216483 ns
 and 1.48607 V, then 1.047833 ns and 1.84134 V. The 1.57 V swing at
 `ip` from 10 to 30 ns includes startup overshoot. Agreement here checks
 the circuit models in these decks, without establishing hardware accuracy.
+
+### Compact coupled tanks
+
+Quetta v2 cases 11 and 12 use two 10 nH windings per 2 pF
+differential tank. With no device loading the differential mode
+predicts `2π√(2LC) = 1.25664 ns`. Inductor volt-second balance requires
+each tank node to average the supply on any closed cycle.
+
+Run these in the reproducer directory with the mixed executable
+and the CMG 107 module. Case 11 also needs the ASAP7 TT card.
+
+```sh
+"$MIRCH" pss 11_pss_asap7_qvco_t0_E_SINGULAR.cir --osdi "$OSDI" \
+  --warmup 10n --rise ip .7 --probe ip --wave
+"$MIRCH" pss 12_pss_bsim4_igc_qvco_timeout.cir \
+  --warmup 10n --rise ip 1.2 --probe ip
+```
+
+At `e749ae1`, case 11 retried from 30 ns of startup and the Newton
+step proposed changing `qp` by −26.6 V. The next trajectory failed
+with a singular pivot at local time zero. Four continuation steps
+gave 1.2465474 ns and 0.651025 V peak to peak at `ip` in 11 trials.
+At the 0.7 V rise, `qp` was 0.33414 V. All four means were within
+3 nV of 0.7 V. Moving the level to 0.695 or 0.705 V or halving
+`tran.rtol` changed the period by under 1 fs. Extend the original
+transient to 140 ns and inspect its last full cycle for a check on
+branch selection. That gave 1.246567 ns, 0.65195 V peak to peak and
+0.33465 V at `qp`. This comparison shares the device models and
+integrator. Changing the phase node to `qp` at 0.7 V can still fail
+the linear backward error test.
+
+Case 12 exceeded 35 s at `e749ae1`. The initial predicted log-period
+change was +19.62. Both seeds now fail the correction bound and the
+solver returns `E_PSS`. In a 140 ns transient with 1 ps maximum step,
+the final rise through 1.2 V was at 19.65 ns. For ngspice 47, use
+`.tran 1p 140n 0 1p` and `.options reltol=1e-6 abstol=1e-11 vntol=1e-8`.
+The last rise was at 36.21 ns with Gear and 33.41 ns with trapezoidal
+integration. The startups disagree. None of these runs demonstrates
+a repeating cycle at the selected crossing, and they cannot exclude
+a different periodic solution.
+
+### Earlier comparisons
 
 Starting from `47fcc29`, one Linux x86-64 run with the first shooting solver
 took 5.32 s for nine cold processes including JSON consumption. Peak

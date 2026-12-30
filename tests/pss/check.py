@@ -270,6 +270,30 @@ R1 tank ref 500
     run(*args, deck=limited, error="E_PSS")
 
 
+def oscillator_continuation():
+    # In microseconds theta' = 2*pi, r' = r(1-r^2). After one turn,
+    # F(r) = e*r/sqrt(1 + (e^2-1)*r^2). Choose the initial radius so
+    # the second crossing lands where F'(r) = 1. The ordinary shooting
+    # correction divides by 1-F'(r) even though the orbit is healthy.
+    r2 = math.expm1(2/3)/math.expm1(2)
+    start = 1/math.sqrt(1 + (1/r2-1)*math.exp(4))
+    for extra, solver in ((0, "direct"), (128, "gmres")):
+        # Pad with independent algebraic rows for the matrix-free solve.
+        padding = "".join(f"R{i} pad{i} 0 1k\n" for i in range(extra))
+        deck = f"""Cx x 0 1n
+Cy y 0 1n ic={-start}
+Bx 0 x I={{.001*(1-V(x)*V(x)-V(y)*V(y))*V(x)-.006283185307179586*V(y)}}
+By 0 y I={{.001*(1-V(x)*V(x)-V(y)*V(y))*V(y)+.006283185307179586*V(x)}}
+{padding}.tran to=2.25u init=given rtol=1e-5 atol=1e-7
+"""
+        row = run("-", "--rise", "x", "0", "--warmup", "2.25u", "--probe", "x", deck=deck)
+        assert row["stats"]["cycle_solver"] == solver
+        assert 0 < row["stats"]["continuation_steps"] < row["iterations"]
+        near(row["period_s"], 1e-6, 5e-12)
+        near(row["ripple_pp_v"], 2, 2e-5)
+        near(row["states"]["y"]["start"], -1, 1e-5)
+
+
 def projected_phase():
     # In microseconds r' = r(1-r²), theta' = 2*pi. On the unit circle
     # tap = x, so its rising zero is (x,y) = (0,-1). Interpolating the
@@ -518,6 +542,7 @@ def phase_noise():
 def main():
     startup_clamps()
     phase_motion()
+    oscillator_continuation()
     projected_phase()
     white_noise()
     flicker_noise()
