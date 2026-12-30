@@ -251,7 +251,7 @@ COMPONENTS = {
     "coil storage constitutive commutation": "compiler transient magnetics current corner",
     "trace trajectory": "trace smoke/trace record profile current bdf bdf_quality",
     "passive_input": "tempco thermistor parser",
-    "temperature thermal_input": "thermal thermistor diode cli/gradients/ac bench/thermal-zero",
+    "temperature thermal_input": "thermal thermistor diode tempco step pss cli/gradients/ac bench/thermal-zero",
     "tolerance tolerance_bound tolerance_cli tolerance_net tolerance_sign": "tolerance",
 }
 # These checks exercise parts of a shared interface or an optional setup.

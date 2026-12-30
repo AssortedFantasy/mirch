@@ -42,7 +42,9 @@ static void snapshot() {
     assert(bind_program(source, {{"step.temperature", "300.15K"}}).circuit.opt.temp_c == 27);
     invalid({{"step.temperature", "27C"}}, {}, "E_UNIT");
     invalid({{"step.temperature", "0K"}}, {}, "E_RANGE");
-    invalid({{"tran.temperature", "298K"}}, {}, "E_MODEL");
+    const auto cold = bind_program(source, {{"tran.temperature", "298.15K"}}).circuit;
+    assert(cold.opt.temp_c == 25 && cold.devices[1].value == 1000);
+    verify();
     invalid({{"tran.temperature", "0K"}, {"step.temperature", "1K"}}, {}, "E_OVERRIDE");
     invalid(edit, {"x = at(step.v(out), 1s)"}, "E_WINDOW");
     invalid(edit, {"x = at(step.v(out), 10ns)", "bad("}, "E_SYNTAX");

@@ -28,7 +28,21 @@ def check(row, key, volts, tol=1e-12):
     assert math.isclose(result["value"], volts, rel_tol=tol, abs_tol=1e-14), (result, volts)
 
 
-def temperature():
+def temperature(deck):
+    # A resistor's thermal noise changes even when its nominal value
+    # has no thermal law. Record each ambient and keep the same DC gain.
+    fixed = """.step temp list -40 27 125
+V1 in 0 5
+R1 in tap 1k
+R2 tap 0 1k
+.op
+.measure out v(tap)
+"""
+    deck.write_text(fixed)
+    batch = rows("step", deck, "--record")
+    for row, t in zip(batch, [-40, 27, 125], strict=True):
+        assert row["step"]["temp"] == row["record"]["experiment"]["temp"] == t
+        check(row, "out", 2.5)
     assert invoke("step", "--help").stdout == invoke("--help", "step").stdout
     assert "tap=0.5 V" in invoke("step", DIVIDER).stdout
     migration, = rows("import", DIVIDER, "--json", code=1)
@@ -307,9 +321,9 @@ def malformed(deck):
     assert not p.stdout and "E_STEP_PLAN" in p.stderr and "Traceback" not in p.stderr
 
 
-temperature()
 with tempfile.TemporaryDirectory() as root:
     deck = Path(root) / "a & b.cir"
+    temperature(deck)
     grids(deck)
     selectors(deck)
     bandwidth(deck)

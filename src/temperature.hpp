@@ -21,10 +21,11 @@ inline void validate_temperature(const Circuit& c, const Options& opt, const str
             throw Error("E_MODEL", label + " " + d.origin + " " + d.name + " supports only 27 C");
         bool ntc = d.physics && d.physics->model == &thermal_resistor_model() &&
                    d.physics->params.at(d.physics->model->find_param("beta")) > 0;
-        // The noise analysis uses the AC deck. Johnson noise follows
-        // ambient temperature even when the resistance itself is fixed.
-        if (opt.analysis == Analysis::AC && d.kind == Kind::R && !d.model.noiseless &&
-            !d.model.basic().passive.fixed_temp) thermal = true;
+        // A fixed resistance can still be a thermal noise source.
+        // Bind ambient consistently for bias, time-domain and periodic
+        // runs. The noise request need not be known when binding.
+        if (d.kind == Kind::R && !d.model.noiseless && !d.model.basic().passive.fixed_temp)
+            thermal = true;
         if ((d.kind == Kind::R || d.kind == Kind::C) && d.model.basic_card) {
             const auto& p = d.model.basic().passive;
             thermal |= p.polynomial || p.exponential || (d.kind == Kind::R && p.dtemp);

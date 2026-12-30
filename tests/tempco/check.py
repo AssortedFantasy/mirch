@@ -156,6 +156,26 @@ V1 src 0 ac 1
         close(data["results"]["amp"]["derivatives"][field], slope*gain)
 
 
+def periodic_noise():
+    # One driven RC pole. A linear time-invariant circuit has no
+    # sideband conversion. Its output density is the Johnson spectrum
+    # times the squared transimpedance relative to DC.
+    for ambient in (-40, 27, 125):
+        for rise in (0, 12):
+            deck = f"""V1 in 0 sin(0 1u 1Meg)
+R1 in out 10k dtemp={rise}
+C1 out 0 1p
+.temp {ambient}
+.tran to=5u
+"""
+            data = run(deck, "pss", "--warmup", "2u", "--period", "1u", "--probe", "out",
+                       "--pnoise", "@all", "100k", "2", "--json")
+            johnson = 4*1.380649e-23*(ambient+rise+273.15)*1e4
+            expected = johnson/(1+(math.tau*1e5*1e4*1e-12)**2)
+            close(data["pnoise"]["contribution_v2_per_hz"], expected, 1e-8)
+    run(deck.replace("dtemp=12", "temp=25"), "--inspect", code="E_MODEL")
+
+
 def noise():
     native = """V1 src 0 ac 1
 R1 src tap 200
@@ -281,4 +301,5 @@ if __name__ == "__main__":
     coefficient_gradients()
     geometry()
     noise()
+    periodic_noise()
     stream()
