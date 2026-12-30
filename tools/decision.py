@@ -550,7 +550,16 @@ def main():
         else:
             path = Path(args.input)
             text = sys.stdin.read() if args.input == "-" else path.read_text()
-            plan = json.loads(text, object_pairs_hook=unique)
+            try:
+                plan = json.loads(text, object_pairs_hook=unique)
+            except json.JSONDecodeError as exc:
+                # Plans can have any extension. Only infer intent on a parse failure.
+                if (args.input != "-" and path.suffix.lower() != ".json"
+                        and not text.lstrip().startswith(("{", "["))):
+                    raise ValueError(cli.ALTERNATIVES) from exc
+                source = "stdin" if args.input == "-" else str(path)
+                raise ValueError(f"invalid JSON plan in {source} at line {exc.lineno}, "
+                                 f"column {exc.colno}: {exc.msg}") from exc
             root = path.parent
         pairs = [arg for pair in args.race for arg in ("--race", pair)]
         command = [*base, *([args.mode] if args.mode else []), *pairs, "--batch"]

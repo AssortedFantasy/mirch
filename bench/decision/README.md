@@ -23,6 +23,10 @@ This analysis accepts pairs of saved traces from any simulator.
 
 ## Asking about your own circuit
 
+Supply alternatives and a goal, or compare crossings with `--earlier`.
+Without comparison options the input is a [JSON plan](#explicit-refinement-plans).
+`--json` controls output and `--experiment` selects the experiment.
+
 - Use `--vary FIELD VALUE1 VALUE2 ...` to sweep one field. For a group of
   edits, use `--b Mn6.w=1.1u Mp6.w=1.87u` to compare against the unchanged
   deck. Optionally supply the first design with `--a NAME=VALUE ...`.

@@ -189,6 +189,7 @@ def test_direct(exe, root):
         assert proc.returncode == code, (proc.stdout, proc.stderr)
         return json.loads(proc.stdout)
 
+    assert "--vary" in run(code=2)["error"]
     edits = ("--vary", "C1.c", "1p", "2p")
     goals = ("--minimize", "when", "0.2fs", "--energy", "q", "V1", "1aJ")
     preferred = run(*edits, *goals)
@@ -399,6 +400,9 @@ def test_typed(exe):
         assert proc.returncode == code, (proc.stdout, proc.stderr)
         return json.loads(proc.stdout)
 
+    missing = run(code=2)
+    assert missing["status"] == "invalid" and missing["winner"] is None
+    assert all(flag in missing["error"] for flag in ("--vary", "--b", "--earlier"))
     result = run(*edits, "--ask", "HALF = at(step.v(out), 2us)",
                  "--ask", "end = crossings(step.v(out), rising=750mV).first",
                  "--ask", "duration = elapsed(half, end)", "--ask", "joules = delivered(drive, charge_in)",
@@ -528,6 +532,15 @@ def test_nested_sections(exe, root):
 
 
 def test_cli(exe, root, levels):
+    broken = root / "broken.json"
+    broken.write_text('{\n"cases": }')
+    for source in (broken, "-"):
+        proc = subprocess.run([exe, "compare", source, "--json"], input=broken.read_text(),
+                              capture_output=True, text=True, timeout=15)
+        assert proc.returncode == 2
+        error = json.loads(proc.stdout)["error"]
+        assert "JSON plan" in error and "line 2" in error and error in proc.stderr
+
     (root / "load.cir").write_text(
         "V1 in 0 1\nR1 in out 1k\nC1 out 0 1p ic=0\n.tran to=8n init=given\n"
         ".measure when v(out) rise=1 level=0.5\n.measure volt v(out) at=1n\n")

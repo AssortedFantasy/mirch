@@ -81,6 +81,10 @@ def edits(items):
     return {"set": values}
 
 
+ALTERNATIVES = ("for a deck, supply --vary or --b with a goal such as --minimize, "
+                "or use --earlier to compare crossings")
+
+
 def alternatives(args):
     if args.earlier:
         x, y, _ = args.earlier
@@ -94,7 +98,7 @@ def alternatives(args):
             raise ValueError("use --vary FIELD VALUE1 VALUE2 ... with distinct values, or --a and --b")
         return {f"{field}={v}": {"set": {field: v}} for v in values}
     if not args.b:
-        raise ValueError("supply --vary, --b, or --earlier")
+        raise ValueError(ALTERNATIVES)
     return {"A": edits(args.a or []), "B": edits(args.b)}
 
 
