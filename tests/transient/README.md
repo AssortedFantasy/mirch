@@ -691,6 +691,20 @@ step selection. Verify critical results by refinement.
   through its other terminals. Tiny signals after a large local disturbance
   can still be masked. These checks cannot certify stability. See the
   [differential ramp and latch cases](../../bench/analog/README.md).
+- A charge-storing bipolar base shares Qbe and Qbc. When both junctions
+  store charge, track accepted motion of the other junction in the same
+  device using the retention above. A nearly stationary Vbc can show
+  large fractional curvature while Vbe moves. Apply the compact model's
+  capped motion scale only to same-direction accelerating increments
+  after both junctions have moved, with comparable step sizes and no
+  intervening source corner. Keep each junction's own motion for all
+  other tests. The [direct check](../transient_feedback/check.cpp) covers
+  NPN and PNP controls, common translation, substrate motion and reversals.
+  This local estimate can still mask a small growing component after a
+  disturbance. In [Quecto's astable](../bdf/README.md#automatic-selection)
+  the pinned SDIRK2 solve went from one million steps at 97.67 µs to
+  169,530 steps for 200 µs. At `rtol=1e-7 atol=1e-10` the pinned method
+  still exhausted one million steps near 149 µs.
 - On DC-driven linear feedback with given ICs and one or two independent
   storage elements, a successful [modal decomposition](../../bench/analog/README.md)
   also permits a disagreement check during ordinary stepping. If a mode

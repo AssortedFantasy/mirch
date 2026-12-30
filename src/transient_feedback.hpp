@@ -25,6 +25,8 @@ class Feedback {
         int p, n;
         bool transistor, nonlinear_storage;
         int compact_gate = -1;
+        std::pair<int,int> companion{-1,-1};
+        double companion_motion = 0;
         double swing = 0, mean_h = 0;
         double prior_defect = 0, prior_rate = 0;
         bool winding = false;

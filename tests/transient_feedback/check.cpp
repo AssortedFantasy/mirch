@@ -1,5 +1,6 @@
 #include "transient_feedback.hpp"
 #include "feedback_graph.hpp"
+#include "bipolar.hpp"
 
 #include <cassert>
 #include <cmath>
@@ -168,6 +169,42 @@ void history() {
     assert(sampled.check({2,3,b,next,end,zero,true},0) == smooth);
 }
 
+void bipolar_motion() {
+    Circuit c;
+    c.names = {"base","collector","emitter","substrate"};
+    c.nodes = 4;
+    for (Kind kind : {Kind::NPN,Kind::PNP}) {
+        auto d = element(kind,1,0,2,3);
+        auto model = std::make_shared<Bipolar>();
+        model->cje = 2e-12;
+        model->cjc = 1e-12;
+        d.model.bipolar = model;
+        c.devices = {d};
+        Vec zero(4), first{0,1e-10,0,0}, last{0,1e-9,0,0};
+        Feedback::Trial trial{1,2,zero,first,last,zero,true};
+        auto check = [&](Vec previous, bool corner = false) {
+            Feedback guard(c,false,false);
+            Vec stage = previous;
+            for (double& x : stage) x *= sdirk::gamma;
+            guard.commit(stage,previous,1,corner);
+            return guard.check(trial,0);
+        };
+        // Vbc is already moving. Only Vbe motion from this same
+        // transistor can enter the coupled base-charge scale.
+        Vec moving{0,1e-9,1e-6,0};
+        assert(check(moving) < 1);
+        assert(check({0,0,1e-6,0}) > 1);
+        assert(check({0,1e-9,0,1e-6}) > 1);
+        assert(check({1e-6,1.001e-6,1e-6,0}) > 1);
+        assert(check(moving,true) > 1);
+        first[1] *= -1;
+        assert(check(moving) > 1);
+        first[1] *= -1;
+        model->cje = 0;
+        assert(check(moving) > 1);
+    }
+}
+
 void compact_roundoff() {
     Circuit c;
     c.names = {"gate", "source", "body"};
@@ -199,5 +236,6 @@ int main() {
     controllers();
     local_drive();
     history();
+    bipolar_motion();
     compact_roundoff();
 }

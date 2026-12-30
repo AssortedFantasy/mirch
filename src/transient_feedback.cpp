@@ -164,8 +164,9 @@ void Feedback::locate_controls() {
 
     auto order = feedback_components(adj);
     auto same = [&](int a, int b) { return variable(a) && variable(b) && order[a] == order[b]; };
-    auto guard = [&](int a, int b, bool transistor, bool stored = false, int gate = -1) {
-        if (a != b) probes.emplace_back(std::max(a,b), std::min(a,b), transistor, stored, gate);
+    auto guard = [&](int a, int b, bool transistor, bool stored = false, int gate = -1,
+                     std::pair<int,int> companion = {-1,-1}) {
+        if (a != b) probes.emplace_back(std::max(a,b), std::min(a,b), transistor, stored, gate, companion);
     };
     for (const auto& d : c.devices) {
         auto [p,n,u,v] = d.pin;
@@ -192,6 +193,13 @@ void Feedback::locate_controls() {
             // correction across a series contact can persist as h -> 0.
             if (d.model.level == 54) channel = bsim_intrinsic_pins(d);
 #endif
+            // Both junctions contribute to Qb. Only share motion within
+            // one device, and only when both junctions store charge.
+            if (auto m = d.model.bipolar.get(); m && (m->cje || m->tf) && (m->cjc || m->tr)) {
+                guard(n,p,true,true,-1,{n,u});
+                guard(n,u,true,true,-1,{n,p});
+                continue;
+            }
             guard(channel[1],channel[0],true,nonlinear_storage(d),gate);
             guard(channel[1],channel[2],true,nonlinear_storage(d),gate);
         }
@@ -304,7 +312,7 @@ double Feedback::check(const Trial& trial, double error) {
             integral_error = std::max(integral_error, change/tol);
         }
     }
-    for (const auto& [p,n,transistor,stored,gate,swing,mean_h,prior,rate,winding] : probes) {
+    for (const auto& [p,n,transistor,stored,gate,companion,motion_other,swing,mean_h,prior,rate,winding] : probes) {
         double a = get(first,p) - get(first,n);
         double b = get(last,p) - get(last,n);
         // For a stable real pole gamma <= a/b <= 1. MOS terminals
@@ -337,6 +345,11 @@ double Feedback::check(const Trial& trial, double error) {
             // Preserve the quiet-start check for sign reversals.
             double neighbor = 0;
             if (std::signbit(a) == std::signbit(b) && std::abs(a) < gamma * std::abs(b)) {
+                // Use the same capped terminal-motion scale as compact
+                // gates. Only an already moving junction with a comparable
+                // previous step can borrow its partner's displacement.
+                if (motion_other && swing && a != 0 && growth_limit > 0)
+                    limit = std::max(limit, std::min(0.05*c.opt.atol, relative*motion_other));
                 if (!drivers.empty()) neighbor = std::max(get(drive,p),get(drive,n));
                 // Nonlinear charge is differenced at rounded voltages.
                 // Below this displacement one rounding unit already
@@ -401,7 +414,7 @@ void Feedback::commit(const Vec& first, const Vec& last, double h, bool at_corne
         }
     }
     prior_h = at_corner ? 0 : h;
-    for (auto& [p,n,transistor,stored,gate,swing,mean_h,prior,rate,winding] : probes) {
+    for (auto& [p,n,transistor,stored,gate,companion,motion_other,swing,mean_h,prior,rate,winding] : probes) {
         double a = get(first,p)-get(first,n), b = get(last,p)-get(last,n);
         prior = a - gamma*b;
         rate = b - ratio*a; // Endpoint rate times gamma*h for a linear storage state.
@@ -412,6 +425,8 @@ void Feedback::commit(const Vec& first, const Vec& last, double h, bool at_corne
         double motion = std::abs(b);
         if (gate >= 0 && !port_motion.empty())
             motion = std::max(motion, port_motion[gate]);
+        if (companion.first >= 0)
+            motion_other = retention*motion_other + std::abs(get(last,companion.first)-get(last,companion.second));
         swing = retention*swing + motion;
         if (motion) mean_h += (h-mean_h)*(motion/swing);
     }
