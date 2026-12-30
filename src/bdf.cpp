@@ -812,7 +812,15 @@ vector<int> algebraic_trap_nodes(const Circuit& c) {
         if (d.osdi_binding) for (int i : d.osdi_binding->pins) exclude(i);
 #endif
     }
+    // The diode contact drop is always algebraic. Its private KCL
+    // stores charge only with depletion or transit time. Feeding a
+    // Newton residual back into either static equation alternates
+    // the current through an off-state bridge on every trap step.
     vector<int> rows;
+    for (const auto& d : c.devices) if (junction_diode(d)) {
+        rows.push_back(d.branch);
+        if (!junction_storage(d)) rows.push_back(d.physics_start);
+    }
     for (const auto& d : c.devices) if (candidate(d))
         for (int i : d.pin) if (i>=0 && i<c.nodes && !excluded[i]) {
             rows.push_back(i);

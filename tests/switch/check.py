@@ -505,3 +505,39 @@ close(detail, "after", read(row, "after"), 1e-7)
 loop = run(bridge.replace("v=.5+", "v=.5+1e-13*v(sw)+"), "--profile")
 assert loop["stats"]["profile"]["accepted"]["feedback"] > 0, loop
 close(loop, "after", read(row, "after"), 1e-7)
+
+# Two full bridges share an ideal turns ratio and have 1/8 cycle phase
+# shift. The trap test exercises the private series-contact equations.
+# On cycle four the nominal 60 us source corners are one double apart.
+dab = """.model relay sw(vt=2.5 vh=0 ron=.01 roff=1Meg)
+.model free d(rs=.01 is=1p)
+Lleak pa m 25u
+Lp m pb 20m
+Ls sa sb 20m
+Kps Lp Ls .999999
+Rref sb 0 100Meg
+.tran to=80u maxstep=100n
+.measure source avg i(Vp) from=60u to=80u
+.measure load avg i(Vs) from=60u to=80u
+"""
+for side, phase in (("p", 0), ("s", 2.5)):
+    dab += f"V{side} {side} 0 100\n"
+    for leg, shift in (("a", 0), ("b", 10)):
+        mid = side + leg
+        dab += f"Vg{mid} g{mid} 0 pulse(0 5 {phase+shift}u 20n 20n 9.96u 20u)\n"
+        opposite = side + ("b" if leg == "a" else "a")
+        dab += f"S{mid}h {side} {mid} g{mid} 0 relay\nD{mid}h {mid} {side} free\n"
+        dab += f"S{mid}l {mid} 0 g{opposite} 0 relay\nD{mid}l 0 {mid} free\n"
+
+# A 200 V difference across 25 uH for 2.5 us swings the current by
+# 20 A. During the 7.5 us plateau it delivers 10 A in the lossless limit.
+ideal = (200 * 2.5e-6 / 25e-6) / 2 * .75
+for method in ("bdf", "trap", "sdirk2"):
+    row = run(dab, overrides=(f"tran.method={method}", "tran.maxsteps=30000"))
+    close(row, "load", ideal, .1)
+    # The DC offset is still decaying, so energy can leave the windings.
+    close(row, "source", -read(row, "load"), .05)
+    if method == "bdf":
+        reference = read(row, "load")
+    else:
+        close(row, "load", reference, .0001)

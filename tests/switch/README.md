@@ -269,3 +269,23 @@ for the flying capacitor buck, and 0.209421336 A RMS for the series
 inverter. Both ideal circuits place over 500 kV across off-state paths.
 The shorter inverter test changes the resistances and checks cancellation
 between the two reference currents after commutation.
+
+### Adjacent pulse knots on a dual active bridge
+
+Run `python3 tools/test.py cli/switch`. On `9b484b9` the reduced
+Yocto 50 bridge exhausted 30,000 trapezoidal steps at 9.99186 µs
+and SDIRK2 failed the state test between adjacent timestamps near
+30 µs. The switch controls have 20 ns between threshold crossings
+even where the pulse *corners* coincide. Both corners remain scheduled.
+
+The two 100 V bridges oppose each other for 2.5 µs. Ignoring losses,
+magnetizing current and dead time, the 25 µH coil current then swings
+by 20 A. A 10 A plateau over 75% of each half cycle predicts 750 W.
+The fourth period still contains a decaying current offset. All three
+integrators deliver about 743.52 W, with a 10 mW agreement check.
+This checks switched power, without establishing steady state.
+
+The SDIRK2 stage enforces the series current constraint on increments
+during short steps even with linear storage. Trapezoidal integration
+keeps the previous current out of static diode contact and junction
+equations. A junction with stored charge retains its displacement term.

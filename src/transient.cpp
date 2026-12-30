@@ -1093,7 +1093,12 @@ class Integrator {
                 retain_history = true;
             }
             if (cutset) cutset->current_constraints(rhs,&dx,(second ? 1 : gamma)*(end-t));
-            if (try_average) winding_increments(branch_kcl,dx,rhs);
+            // Even with linear charge, two pulse knots can be one tick
+            // apart. An ulp of mismatch between series currents would
+            // drive their shared node by L*ulp(I)/h. Solve for changes,
+            // retaining the absolute KCL check below.
+            if (try_average || end-t <= std::sqrt(eps)*t)
+                winding_increments(branch_kcl,dx,rhs);
             if (!filters.empty()) filter_increments(dx);
             // Modified Newton within this attempted step only. The two
             // stages have identical alpha. When Q depends explicitly on t,
