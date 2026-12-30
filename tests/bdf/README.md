@@ -1300,3 +1300,16 @@ the change across 5 nF to within 10 µV. On consolidated 01.04 the
 500–600 µs output average was 4.695984 V, moving 1.3 µV with tenfold
 tighter tolerances. This startup average provides no evidence of a
 stable periodic solution.
+
+The continuous-knot BDF controller also accepts unloaded bridges
+whose gate commands follow an acyclic chain of static laws from
+DC, PWL and PULSE sources. The bridge test clips a rising reference
+at 0.7 V after 4/7 of its ramp. The resulting area must be 5.857143 µV·s.
+A capacitor across the high-side gate invalidates this selection.
+
+In consolidated 01.11, nominal BDF gave 5.383856 and 7.957197 V
+in the two output windows. Both moved less than 0.02 µV when
+tightening both tolerances tenfold. SDIRK2 at `e0ede08` agreed within
+9 µV and took 344,986 steps versus 187,788 now. The clock-driven LCL
+bridge of 01.10 stays on SDIRK2. Attempting the same stencil on that
+circuit with sine projection suppressed stalled Newton after 4.21 ns.

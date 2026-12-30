@@ -292,7 +292,7 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         return choose(TranMethod::Sdirk2,"Retained the requested strategy's general fallback.");
 
     if (pwm_rectifier(c))
-        return choose(TranMethod::Bdf,"Continuous PWM gate controller with coupled windings and junction charge.");
+        return choose(TranMethod::Bdf,"Continuous PWM gate controller with winding and junction storage.");
 
     if (driven_channels(c))
         return choose(TranMethod::Bdf,"Independent voltage controls on insulated MOS gates with LC filtering.");

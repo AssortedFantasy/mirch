@@ -1000,6 +1000,36 @@ check(row, "last", values["first"]+values["area"]/50e-6, 1e-5)
 check(run(regulated, "tran.method=trap", method="trap"), "out", values["out"], 1e-5)
 
 
+# The command clips at 4/7 of the ramp. Integrating the missing
+# triangle checks the internal controller knot as well as its endpoints.
+bridge_pwm = """.model sw nmos vto=1.5 kp=2
+.model fw d is=1n rs=.05 cjo=100p
+Vdc rail 0 24
+Vtri tri 0 pulse(0 1 0 2.45u 2.45u 50n 5u)
+Vref ref 0 pwl(0 .3 10u 1)
+Bcmd cmd 0 v=min(.7,v(ref))
+Bg1 g1 a v=5*(1+tanh(20*(v(cmd)-v(tri)-.05)))
+Bg2 g2 0 v=5*(1+tanh(20*(v(tri)-v(cmd)-.05)))
+M1 rail g1 a a sw w=400u l=1u
+M2 a g2 0 0 sw w=400u l=1u
+D1 a rail fw
+D2 0 a fw
+R1 a b 1
+L1 b c 100u
+C1 c 0 1u
+R2 c 0 20
+.tran to=10u
+.measure area v(cmd) integral
+.measure out v(c) at=10u
+"""
+row = run(bridge_pwm, "--profile")
+assert row["stats"]["profile"]["probe_retries"] > 0, row
+check(row, "area", 10e-6*(.7-.5*.4*(4/7)), 1e-14)
+check(run(bridge_pwm, "tran.method=sdirk2", method="sdirk2"), "out", row["results"]["out"]["value"], 2e-5)
+loaded = bridge_pwm.replace("C1 c", "Cg g1 a 10p\nC1 c")
+assert run(loaded, "tran.method=bdf", status="failed") == "E_OPTION"
+
+
 # A saturated PI controller comes off its upper clamp as the load charges.
 # Check the integrator against the independently metered error area, including
 # the interval on the clamp. Put the controller in reverse dependency order.

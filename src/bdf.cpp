@@ -13,6 +13,7 @@
 #include "level1_bias.hpp"
 #include "junction_diode.hpp"
 #include "prebias.hpp"
+#include "prescribed_bridge.hpp"
 #include "probe.hpp"
 #include "mos_steps.hpp"
 #include "corner.hpp"
@@ -152,6 +153,14 @@ bool pwm_rectifier(const Circuit& c) {
     if (c.prebias || c.opt.given || c.opt.rtol>1e-4) return false;
     if (std::none_of(c.devices.begin(),c.devices.end(),
                      [](const Device& d) { return d.physics && d.physics->behavior; })) return false;
+    // An acyclic chain driven only by affine voltage segments also
+    // admits the existing continuous-knot locator. With no gate load,
+    // crossing a knot changes no gate displacement current. Keep clock
+    // laws and SIN-driven winding filters on their own projection paths.
+    if (sdirk::prescribed_bridge(c) && std::all_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
+            return (!d.physics || !d.physics->reads_time) &&
+                (d.source.wave==Wave::DC || d.source.wave==Wave::Pulse || d.source.wave==Wave::PWL);
+        })) return true;
     bool coupled=false, load=false, storage=false, diode=false, channel=false;
     vector<bool> input(c.nodes), pulse(c.nodes), driven(c.nodes), connected(c.nodes);
     vector<const Device*> laws;
