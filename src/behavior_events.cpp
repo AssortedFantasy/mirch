@@ -560,10 +560,16 @@ static const BehaviorLaw* guards(const Device& d) {
 }
 
 bool BehaviorEvents::latched(const Circuit& c, bool knots) {
-    for (const auto& d : c.devices)
-        if (auto law = guards(d))
-            for (const auto& g : law->boundaries)
-                if (g.latched(knots)) return true;
+    for (const auto& d : c.devices) {
+        if (!d.physics || !d.physics->behavior) continue;
+        auto law = d.physics->model->build.target<BehaviorLaw>();
+        if (!law) continue;
+        // Replay can use continuous knots, but a raw truth test around
+        // one could still jump without a comparison surface to track.
+        if (!knots && law->unlatched_condition) return true;
+        for (const auto& g : law->boundaries)
+            if (g.latched(knots)) return true;
+    }
     return false;
 }
 

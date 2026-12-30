@@ -50,10 +50,10 @@ struct Expression {
     Vec values;
     View remaining;
     Map<int> inputs, differences;
-    string derived_ports;
+    string binding_id;
     bool reads_temperature = false;
     bool dynamic_condition = false, unlatched_condition = false;
-    vector<ExprId> comparisons;
+    vector<std::pair<ExprId,int>> comparisons;
     bool syntax_only = false;
     char storage = 0;
     bool pi_declared = false, voltage_output = false;
@@ -70,15 +70,66 @@ struct Expression {
         return ir_select(ir_abs(x) < infinity, result, x);
     }
 
-    void predicate(Expr condition) {
-        if (graph.node(condition.id()).stage < Stage::Time) return;
+    int predicate(Expr condition) {
+        if (graph.node(condition.id()).stage < Stage::Time) return -1;
         dynamic_condition = true;
-        if (std::find(comparisons.begin(),comparisons.end(),condition.id()) == comparisons.end())
-            unlatched_condition = true;
+        for (auto [test,boundary] : comparisons)
+            if (test == condition.id()) return boundary;
+        unlatched_condition = true;
+        return -1;
+    }
+
+    // At x = y the two arms can select x and y directly, or both
+    // vanish as multiples of the same difference. Check identities,
+    // never the size of the jump at a sampled solution. Literals and
+    // bound parameters occupy distinct slots even for equal values.
+    bool joins(const BehaviorLaw::Boundary& g, ExprId yes, ExprId no) const {
+        auto scalar = [&](ExprId i) -> std::optional<double> {
+            bool negative = graph.node(i).op == IrOp::Neg;
+            const auto& n = graph.node(negative ? graph.node(i).a : i);
+            if (n.op == IrOp::Const) return negative ? -n.value : n.value;
+            if (n.op == IrOp::Param && n.stage == Stage::Instance)
+                return negative ? -values[n.index] : values[n.index];
+            return {};
+        };
+        auto same = [&](ExprId a, ExprId b) {
+            return a == b || (scalar(a) && scalar(a) == scalar(b));
+        };
+        auto pair = [&](ExprId a, ExprId b) {
+            return (same(a,g.positive) && same(b,g.negative)) ||
+                   (same(b,g.positive) && same(a,g.negative));
+        };
+        ExprId zero = scalar(g.negative) == 0. ? g.positive :
+                      scalar(g.positive) == 0. ? g.negative : kInvalidExpr;
+        auto vanishes = [&](ExprId i) {
+            for (;;) {
+                if (i == zero || scalar(i) == 0.) return true;
+                const auto& n = graph.node(i);
+                if (n.op == IrOp::Sub) {
+                    // Negating a voltage drop swaps its two operands.
+                    if (pair(n.a,n.b)) return true;
+                    if (zero < 0) return false;
+                    const auto& z = graph.node(zero);
+                    return z.op == IrOp::Sub && n.a == z.b && n.b == z.a;
+                }
+                if (n.op == IrOp::Neg) i = n.a;
+                else if (n.op == IrOp::Mul && scalar(n.a)) i = n.b;
+                else if (n.op == IrOp::Mul && scalar(n.b)) i = n.a;
+                else return false;
+            }
+        };
+        return pair(yes,no) || (vanishes(yes) && vanishes(no));
     }
 
     Expr choose(Expr condition, Expr yes, Expr no) {
-        predicate(condition);
+        int i = predicate(condition);
+        if (i >= 0 && joins(boundaries[i],yes.id(),no.id())) {
+            // Keep the original comparison (including its equality
+            // convention) and the one-sided latch for slope projection.
+            boundaries[i].surface = BehaviorLaw::Surface::Knot;
+            // The proof can differ between instances of a shared law.
+            binding_id += " knot" + std::to_string(i);
+        }
         return checked(condition, ir_select(condition, yes, no));
     }
 
@@ -254,7 +305,9 @@ struct Expression {
 
     Expr compare(Expr x, Expr y, bool less, bool equal = false) {
         Expr test = less ? (equal ? x <= y : x < y) : (equal ? x >= y : x > y);
+        int boundary = -1;
         if (graph.node(test.id()).stage >= Stage::Time) {
+            boundary = int(boundaries.size());
             boundaries.push_back({less ? y.id() : x.id(),less ? x.id() : y.id(),int(values.size()),equal});
             auto region = latch();
             // Zero uses the exact original predicate for bias and AC.
@@ -262,7 +315,7 @@ struct Expression {
             test = ir_select(region,region > 0.,test);
         }
         auto result = checked(x, checked(y, test));
-        comparisons.push_back(result.id());
+        comparisons.emplace_back(result.id(),boundary);
         return result;
     }
 
@@ -532,7 +585,7 @@ struct Expression {
             // several differences. Keep its original binding intact.
             for (int pin : {i,-j}) {
                 law.ports.push_back({"in" + std::to_string(pins.size())});
-                derived_ports += " " + law.ports.back().name + "=" + law.ports[pin].name;
+                binding_id += " " + law.ports.back().name + "=" + law.ports[pin].name;
                 pins.push_back(pins[pin]);
             }
         }
@@ -567,7 +620,7 @@ struct Expression {
         while (in.eat('&')) {
             in.eat('&');
             x = choose(x, truth(comparison(depth)), graph.constant(0.));
-            comparisons.push_back(x.id());
+            comparisons.emplace_back(x.id(),-1);
         }
         return x;
     }
@@ -577,7 +630,7 @@ struct Expression {
         while (in.eat('|')) {
             in.eat('|');
             x = choose(x, graph.constant(1.), truth(conjunction(depth)));
-            comparisons.push_back(x.id());
+            comparisons.emplace_back(x.id(),-1);
         }
         if (!in.eat('?')) return x;
         Expr yes = expression(depth+1);
@@ -767,9 +820,8 @@ struct Expression {
         in.finish();
         if (syntax_only) return {};
         law.id += remaining;
-        // Which reference ports resolve to ground can vary by instance.
-        // Include the derived port map in the kernel identity.
-        law.id += derived_ports;
+        // Derived port bindings and continuous thresholds can vary by instance.
+        law.id += binding_id;
         ExprId q = !voltage && bindings->branch_charge ? branch_charge(result.id()) : kInvalidExpr;
         if (q>=0) return bind_storage(bindings,q,false);
         ExprId root = bind_states(result.id());

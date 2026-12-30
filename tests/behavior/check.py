@@ -7,6 +7,7 @@ import math
 import subprocess
 import sys
 
+from conditional import conditional
 from coupled import coupled
 from feedback import feedback
 from storage import storage
@@ -657,6 +658,7 @@ R1 out 0 1k
         actual = solve(deck)["vo"]
         assert math.isclose(actual, expected, rel_tol=1e-9), (deck, actual, expected)
 
+conditional(sys.argv[1])
 coupled(solve)
 
 # A different exponent also tests the linearization at the selected

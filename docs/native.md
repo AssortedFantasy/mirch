@@ -398,8 +398,16 @@ a nonlinear control. Refine `maxstep` below the fastest input feature
 to check the result. BDF supports continuous corners such as LIMIT for
 [unloaded PWM controllers](../tests/bdf/README.md#continuous-pwm-controllers)
 on coupled MOS converters. Other behavioral event surfaces still require SDIRK2.
-Transient sensitivity rejects switching predicates because it lacks
-an event-time derivative. HB excludes `time` and `I(Vline)` controls.
+
+Transient sensitivity treats some continuous `IF` and `?:` expressions
+as corners. For example, `IF(V(in)>0,V(in),.1*V(in))` has two slopes
+that meet at zero. Mirch checks for branches selecting the two compared
+operands or vanishing as constant multiples of their difference.
+The derivative uses the active branch on the accepted time grid.
+At an exact tie the comparison determines the slope, and a two-sided
+derivative may not exist. Refine `maxstep` when integrating across a
+corner. Other switching predicates still require an event-time derivative.
+HB excludes `time` and `I(Vline)` controls.
 Read the output branch with `i(Bcmp)` or `i(Ebuffer)`. To measure a
 behavioral current source, put a zero-volt V sensor in series.
 

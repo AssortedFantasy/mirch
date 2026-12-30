@@ -279,6 +279,21 @@ before ordinary timestep reduction gives 3.20237940 V minimum output
 and 2.56032820 A peak current. Refinement gives 3.20237904 V and
 2.56032817 A. Both runs keep the original feedback error checks.
 
+## Sensitivity across a continuous corner
+
+At `e0ede08`, transient sensitivity refused `IF(V(in)>0,V(in),.1*V(in))`.
+The [divider test](conditional.py) moves the threshold crossing by varying
+the input resistor. With time in µs the control is `t−0.75` V and its
+derivative is `(2.5−2t)/4000` V/Ω. The output derivative is 37.5 µV/Ω
+at 0.5 µs and −125 µV/Ω at 1.5 µs. Both values matched within 1 fV/Ω.
+
+The area derivative integrates those slopes over the two intervals.
+The moving boundary contributes zero because the arms meet. The exact
+result is −45.3125 pV·s/Ω. With `maxstep=1n` the fixed-grid adjoint gave
+−45.425 pV·s/Ω, improving to −45.32375 pV·s/Ω with `maxstep=.1n`.
+A second instance with a threshold displaced by 10⁻²⁴ V still has a
+jump and must fail. Run `python3 tests/behavior/check.py out/mirch`.
+
 ## Capacitive load
 
 Run `python3 tests/behavior/check.py out/mirch`. A 10 ns ramp drives

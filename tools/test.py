@@ -289,6 +289,7 @@ INPUTS = expand({
     "tests/bipolar/cases/amplifier.cir": "rf",
     "tests/cases/asymptote.cir": "smoke meter regions",
     "tests/cases/alias.cir tests/cases/alias-body.cir tests/cases/alias-small.cir tests/cases/alias-pmos.cir": "smoke",
+    "tests/behavior/conditional.py": "behavior",
     "tests/cases/coupled.cir tests/cases/diode.cir tests/cases/lc.cir": "smoke",
     "tests/cases/polynomial.cir tests/cases/pulse.cir": "smoke",
     "tests/charge/nand.cir tests/charge/read.cir tests/charge/star.cir tests/charge/weak.cir": "charge",
