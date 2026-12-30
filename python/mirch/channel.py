@@ -11,6 +11,7 @@ import subprocess
 from typing import Iterable
 
 from ._channel_ladder import RepeatedLadder, identify as _identify_ladder
+from ._channel_states import ReflectionMode, emit_chain, states as _states, two_port as _two_port
 
 
 _MAX_ORDER = 12
@@ -327,18 +328,6 @@ def _identify(samples, dc, order, feedthrough=None):
     return d
 
 
-def _states(f, times):
-    # x_k = (s T1)...(s Tk) x_0 and sum(x_0 ... x_n) = incident.
-    # Only x_0 ... x_(n-1) need state variables in the solver.
-    values = [1.]
-    for t in times:
-        values.append(values[-1] * (1j*math.tau*f*t))
-    denominator = sum(values)
-    if not 0 < abs(denominator) < math.inf:
-        raise ValueError("Unresolved denominator on the frequency grid")
-    return [v/denominator for v in values]
-
-
 def _fit_states(samples, dc, order, feedthrough=None):
     d = _identify(samples, dc, order, feedthrough)
     times = tuple((b/a) / math.tau / samples[-1][0] for a, b in zip(d, d[1:]))
@@ -415,11 +404,15 @@ class Channel:
     endpoint_constraints: tuple[str, str] | None = None
     gain_scale: float = 1.
     repeated_ladder: RepeatedLadder | None = None
+    reflection_modes: tuple[ReflectionMode, ReflectionMode] | None = None
 
     @property
     def dc_s(self) -> tuple[tuple[float, ...], ...]:
         """Real power-wave S at zero frequency, indexed by receiver then drive."""
         n = len(self.ohms)
+        if self.reflection_modes:
+            flat = _two_port(*(mode.response(0.).real for mode in self.reflection_modes))
+            return flat[:2], flat[2:]
         if self.repeated_ladder:
             flat = tuple(x.real for x in self.repeated_ladder.response(0., self.ohms[0]))
             return tuple(flat[i:i+n] for i in range(0, len(flat), n))
@@ -462,19 +455,16 @@ class Channel:
             lines.extend([f"Gp{i} {pair} u{i} 0 {1/z}",
                           f"Ru{i} u{i} 0 1", f"Gu{i} 0 u{i} {pair} 1"])
 
+        if self.reflection_modes:
+            for j, mode in enumerate(self.reflection_modes, 1):
+                mode.emit(lines, pairs, j)
+            return "\n".join([*lines, ".ends", ""])
+
         if self.state_times_s:
             for j, pair in enumerate(pairs, 1):
                 if not any(any(row[j-1::n]) for row in self.residues):
                     continue
-                # T_k dx_(k-1)/dt = x_k, ending the chain with
-                # x_n = V+u - sum(x_0 ... x_(n-1)). The state scaling
-                # avoids companion coefficients in powers of rad/s.
-                end = f"x{len(self.state_times_s)}_{j}"
-                for k, t in enumerate(self.state_times_s, 1):
-                    x = f"x{k}_{j}"
-                    lines.extend([f"C{x} {x} 0 {t}", f"Gd{x} {end} 0 {x} 0 1"])
-                    if x != end:
-                        lines.append(f"Gt{x} 0 {x} x{k+1}_{j} 0 1")
+                end = emit_chain(lines, self.state_times_s, j)
                 lines.extend([f"Gv{end} 0 {end} {pair} 1",
                               f"Gi{end} 0 {end} u{j} 0 1"])
 
@@ -520,24 +510,32 @@ class Channel:
         return "\n".join([*lines, ".ends", ""])
 
 
+def _response_error(samples, response, limit, kind):
+    peak = 0.
+    for f, data in samples:
+        for i, (target, value) in enumerate(zip(data, response(f), strict=True)):
+            error = abs(value - target)
+            if not error <= limit:
+                row, col = divmod(i, math.isqrt(len(data)))
+                raise ValueError(f"{kind} S[{row+1},{col+1}] error {error} at {f} Hz exceeds {limit}")
+            peak = max(peak, error)
+    return peak
+
+
 def _checked_error(samples, model, limit, kind, pole=None):
     direct, residues, times, state_times = model
-    peak = 0.
     terms = (pole.low, pole.band) if pole else residues
-    for f, data in samples:
+
+    def response(f):
         if state_times:
             state = _states(f, state_times)[:-1]
         elif pole:
             state = pole.states(f)
         else:
             state = [1 / (1 + 1j*math.tau*f*t) for t in times]
-        for i, (target, d, *rr) in enumerate(zip(data, direct, *terms)):
-            error = abs(d + sum(x*y for x, y in zip(rr, state)) - target)
-            if not error <= limit:
-                row, col = divmod(i, math.isqrt(len(direct)))
-                raise ValueError(f"{kind} S[{row+1},{col+1}] error {error} at {f} Hz exceeds {limit}")
-            peak = max(peak, error)
-    return peak
+        return (d + sum(x*y for x, y in zip(rr, state)) for d, *rr in zip(direct, *terms))
+
+    return _response_error(samples, response, limit, kind)
 
 
 def _candidate(samples, anchor, order):
@@ -549,16 +547,20 @@ def _candidate(samples, anchor, order):
     return direct, residues, (), state_times
 
 
+def _scaled(model, scale):
+    direct, residues, times, states = model
+    return (tuple(scale*x for x in direct),
+            tuple(tuple(scale*x for x in row) for row in residues),
+            times, states)
+
+
 def _contract(model, limit, z):
     # A nearly lossless approximation can be slightly active away from
     # the fit grid. Try a small, explicit insertion loss. Recheck the
     # rounded model itself, including its gain between samples.
-    direct, residues, times, states = model
     for loss in (math.sqrt(math.ulp(1.)), _MAX_LOSS):
         scale = 1 - min(loss, .1*limit)
-        trial = (tuple(scale*x for x in direct),
-                 tuple(tuple(scale*x for x in row) for row in residues),
-                 times, states)
+        trial = _scaled(model, scale)
         try:
             return trial, _model_bound(*trial, z), scale
         except ValueError as exc:
@@ -655,6 +657,49 @@ def _default_model(training, anchor, limit, z, upper_gap):
     raise certificate_failure or fit_failure
 
 
+def _reflection_modes(training, z, limit, upper_gap):
+    # A common denominator for S11 and S21 must include the poles
+    # of both half circuits. Fit the reflections separately when
+    # training resolves the exchange symmetry to high accuracy.
+    if len(z) != 2 or z[0] != z[1] or training[-1][0] > 2*training[0][0]:
+        return None
+    tolerance = min(limit, 1e-7)
+    if any(max(abs(a-d), abs(b-c)) > 1e-12 for _, (a, b, c, d) in training):
+        return None
+    fits = []
+    try:
+        for sign in (1, -1):
+            projected = [(f, ((a+d+sign*(b+c))/2,)) for f, (a, b, c, d) in training]
+            fits.append(_default_model(projected, None, tolerance, z[:1], upper_gap))
+
+        # Apply any explicit loss uniformly. If just one mode needed
+        # contraction, recertify the other after rounding its coefficients.
+        scale = min(fit[3] for fit in fits)
+        modes, bound = [], 0.
+        for model, _, gain, factor, endpoints in fits:
+            if factor != scale:
+                model = _scaled(model, scale/factor)
+                gain = _model_bound(*model, z[:1])
+            (direct,), residues, times, states = model
+            # A real pole is a one-state derivative chain.
+            modes.append(ReflectionMode(direct, tuple(row[0] for row in residues),
+                                        states or times, endpoints))
+            # H/sqrt(2) is orthogonal. The worst coherent gain over
+            # all incident waves is the larger modal reflection.
+            bound = max(bound, gain)
+        error = _mode_error(training, modes, tolerance, "fit")
+    except (ValueError, ArithmeticError):
+        return None
+    return tuple(modes), error, bound, scale
+
+
+def _mode_error(samples, modes, limit, kind):
+    def response(f):
+        return _two_port(*(mode.response(f) for mode in modes))
+
+    return _response_error(samples, response, limit, kind)
+
+
 def _state_bound(direct, residues, times, z):
     # Certify exactly the stored transconductances, after applying
     # per-port power normalization and rounding back to binary64.
@@ -700,6 +745,8 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     order 12 using training data. With extrapolated DC, equal-reference
     two-, four-, six- and eight-ports can also use a passive ladder. Supply
     stable time constants or pass () for a static scattering matrix.
+    Symmetric narrow-band two-ports with equal references and
+    extrapolated DC can use separate even and odd fits.
     For files starting above DC, supply a real DC matrix or opt into
     dc="extrapolate" for a fitted DC.
     Instead of real poles, select one conjugate pair by resonance="fit"
@@ -737,14 +784,30 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
         direct, pole = _fit_resonance(training, anchor, resonance)
     elif time_constants_s is None:
         upper_gap = (len(samples) - start) % 2 == 0
+        modal = _reflection_modes(training, z, limit, upper_gap) if anchor is None else None
+
+        def validate_modes():
+            modes, fit_error, bound, scale = modal
+            validation = _mode_error(samples[1-start::2], modes, limit, "withheld")
+            direct = _two_port(*(mode.direct for mode in modes))
+            return Channel(z, delays, (), direct, (), samples[-1][0], fit_error,
+                           validation, bound, samples[0][0], source, passivity_tol=tolerance,
+                           samples_over_default=excess, gain_scale=scale, reflection_modes=modes)
+
+        # Prefer two smaller certified fits on a symmetric narrow sweep.
+        # If they need added loss, try the common denominator first.
+        if modal is not None and modal[3] == 1.:
+            return validate_modes()
         try:
             model, fit_error, bound, scale, endpoints = _default_model(
                 training, anchor, limit, z, upper_gap)
         except ValueError:
+            if modal is not None:
+                return validate_modes()
+            if anchor is not None:
+                raise
             # A long chain can need many poles but few distinct elements.
-            # Only try this extension for a free DC intercept. Fit every
-            # element and choose the count before accessing withheld data.
-            result = _identify_ladder(training, z, limit) if anchor is None else None
+            result = _identify_ladder(training, z, limit)
             if result is None:
                 raise
             ladder, fit_error = result

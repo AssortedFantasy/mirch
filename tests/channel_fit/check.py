@@ -540,6 +540,63 @@ def narrow_sweeps(path):
     return worst
 
 
+def reflection_modes(path):
+    # Predict all entries directly from the full chain of normalized
+    # series and shunt elements, independently of the modal decomposition.
+    def cascade(series, shunts):
+        a, b, c, d = 1, 0, 0, 1
+        for z, y in zip(series, shunts, strict=True):
+            b, d = a*z+b, c*z+d
+            a, c = a+b*y, c+d*y
+        t = 2/(a+b+c+d)
+        r = (a+b-c-d)*t/2
+        return r, t, t, r
+
+    def crystal(s):
+        arm = 21 + .01*s + 1/(25.33e-15*s)
+        z = 1/(1/arm + s*3.3e-12)/50
+        return cascade([z]*4, [s*v*50e-12 for v in (31, 51, 31, 0)])
+
+    def tanks(s):
+        coupling = [0] + [1/(s*v*50e-12) for v in (2.2, .35, .22, .21, .22, .35, 2.2)]
+        loads = [50*(s*v*1e-12 + 1/4100 + 1/(s*11.5e-9)) for v in (0, 2, 2.1, 2.1, 2, 0)]
+        return cascade(coupling, [50/8e6, *loads, 50/8e6])
+
+    options = dict(mirch=EXE, ohms=(50, 50), delays_s=(0, 0), max_error=1e-6,
+                   dc="extrapolate")
+    crystal_grid = [9.99e6 + i*250 for i in range(161)]
+    tanks_grid = [700e6 + i*10e6 for i in range(61)]
+    worst = []
+    for source, grid, order, dc in ((crystal, crystal_grid, 5, 1.),
+                                    (tanks, tanks_grid, 7, (8e6-50)/(8e6+50))):
+        write(path, grid, (50,), source)
+        fit = fit_touchstone(path, **options)
+        assert fit.reflection_modes and fit.gain_bound <= 1+1e-12, fit
+        assert [len(mode.state_times_s) for mode in fit.reflection_modes] == [order]*2
+        assert fit.validation_error < 1e-7 and 1-1e-7 <= fit.gain_scale <= 1
+        assert abs(fit.dc_s[0][0] - dc*fit.gain_scale) < 1e-10
+        assert abs(fit.dc_s[0][1]) < 1e-10
+        deck = fit.subckt("model") + "Xc n1 0 n2 0 model\n"
+        error = 0.
+        for f, matrix in ports(deck, fit.ohms, "--linear", str(grid[0]+125),
+                               str(grid[-1]-125), "600"):
+            ref = source(1j*math.tau*f)
+            error = max(error, *(abs(x-y) for x, y in zip(sum(matrix, []), ref)))
+        assert error < 1e-7, error
+        worst.append(error)
+
+    # A passive attenuator on just one port destroys the symmetry.
+    def unbalanced(s):
+        r, t, _, _ = crystal(s)
+        return r*.9999**2, .9999*t, .9999*t, r
+
+    write(path, crystal_grid, (50,), unbalanced)
+    refuse("fit", fit_touchstone, path, **options)
+    write(path, crystal_grid, (50,), lambda s: (0,)*4 if s.imag < math.tau*9990100 else crystal(s))
+    refuse("withheld", fit_touchstone, path, **options)
+    return worst
+
+
 def high_order(path):
     # Five unequal LC sections have ten independent storage elements.
     # Cascade normalized series/shunt chain matrices, then convert to S.
@@ -1035,6 +1092,7 @@ with TemporaryDirectory() as folder:
     passive = passive_ladders(path)
     edge = automatic_order(path)
     high = high_order(path)
+    symmetric = reflection_modes(path)
     narrow = narrow_sweeps(path)
     two_poles(path)
     crossing(path.with_suffix(".s4p"))
@@ -1054,4 +1112,4 @@ with TemporaryDirectory() as folder:
         print(dict(max_midpoint_error=step[0], half_error_s=step[1],
                    split_and_pi=lines, clamp_error_v=clamp, resonance=ringing, mixed_modes=modes,
                    trace=trace, passive=passive, edge=edge, high_order=high, narrow=narrow, repeated=repeated,
-                   skin=skin, bus=bus))
+                   skin=skin, bus=bus, symmetric=symmetric))
