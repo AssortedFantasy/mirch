@@ -5,6 +5,7 @@ The external Yotta campaign found 24 synthetic circuits that failed at
 case 03 count. The original filenames record the reports, including
 some guesses about the cause. Use a [BSIM4 build](../../docs/models.md)
 for 06 and 07. The other cases run on the core build.
+The next campaign is [Quetta V2](../quetta/README.md).
 
 ```sh
 python3 tests/yotta/replay.py out/mirch-models --jobs 5

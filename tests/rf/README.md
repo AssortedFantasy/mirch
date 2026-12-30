@@ -271,7 +271,7 @@ the grid and current checks. Increase both orders for a tighter result.
 
 ### Does a concentrated transient spectrum justify a small voltage basis?
 
-The [Quetta](../quetta/) amplifier (10) and mixer (09) expose a different
+The [Quetta](../quetta/README.md) amplifier (10) and mixer (09) expose a different
 limit at `e749ae1`. For the amplifier, DC through order 9 carry 99.25%
 of the mean-square **source** current on the settled transient. This
 includes displacement current. The order-11 HB iterate that passed the
