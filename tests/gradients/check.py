@@ -582,6 +582,61 @@ for name, k in (("overshoot", 1), ("undershoot", 2)):
     assert math.isclose((hi["value"]-lo["value"])/.002, log_r, rel_tol=.0001)
 assert ring["inverted"]["derivatives"] == {k: -x for k,x in ring["overshoot"]["derivatives"].items()}
 
+# A peak-to-peak objective seeds the same reverse sweep with both signs.
+# The first crest and trough have different R, L and C derivatives.
+span = ringing_results("--ask", "span v(out) pp from=60n to=275n", gradient=True)["span"]
+assert span["value"] == ring["overshoot"]["value"] - ring["undershoot"]["value"]
+assert span["minimum_bracket"] == ring["undershoot"]["extremum_bracket"]
+assert span["maximum_bracket"] == ring["overshoot"]["extremum_bracket"]
+for key, actual in span["derivatives"].items():
+    expected = ring["overshoot"]["derivatives"][key] - ring["undershoot"]["derivatives"][key]
+    assert math.isclose(actual, expected, rel_tol=1e-9), (key, actual, expected)
+
+# Two cycles can have tied crests, tied troughs or both. A clipped
+# window can select an endpoint even inside the first accepted segment.
+pp = solve_deck(sys.argv[1], "sensitivity", "--json", "-", source="""V1 a 0 sin(0 1 1Meg)
+R1 a b 100
+R2 b 0 100
+.tran to=2u maxstep=1n
+.measure periodic v(b) pp
+.measure repeated_high v(b) pp from=113n to=1.4u
+.measure repeated_low v(b) pp from=315n to=1.9u
+.measure clipped v(b) pp from=113.33n to=450n
+.measure single v(b) pp from=113n to=937n
+.measure reverse v(0,b) pp from=113n to=937n
+""", ok=False)
+assert pp["solve"] == "ok" and pp["status"] == "incomplete"
+for key in ("periodic", "repeated_high", "repeated_low"):
+    assert pp["results"][key] == {"status": "ambiguous_extremum", "unit": "V"}, pp
+assert pp["results"]["clipped"]["status"] == "extremum_on_window_boundary", pp
+for key in ("single", "reverse"):
+    for field, exact in (("R1.r", -.005), ("R2.r", .005)):
+        assert math.isclose(pp["results"][key]["derivatives"][field], exact, rel_tol=1e-10), pp
+
+# The decaying startup transient separates both extrema in this
+# two-period window. V2' + R/L2 V2 = RM/L2 I1', with V2(0) = 0.
+loaded = solve_deck(sys.argv[1], "sensitivity", "--json", "-", source="""V1 in 0 sin(0 1 100k)
+G1 0 a in 0 10m
+L1 a 0 1m
+L2 b 0 4m
+K1 L1 L2 .8
+R2 b 0 100
+.tran to=50u
+.measure swing pp v(b) from=30u to=50u
+""")["results"]["swing"]
+
+
+def secondary(t):
+    w, rate, mutual = math.tau*1e5, 100/.004, .8*.002
+    z = complex(math.cos(w*t)-math.exp(-rate*t), math.sin(w*t))
+    return w*.01*rate*mutual*(z/(rate+1j*w)).real
+
+
+samples = [secondary(i*1e-9) for i in range(30000,50001)]
+expected = max(samples)-min(samples)
+assert math.isclose(loaded["value"], expected, rel_tol=1e-5), loaded
+assert math.isclose(loaded["derivatives"]["K1.k"], expected/.8, rel_tol=1e-5), loaded
+
 # Distinguish a repeated maximum, a source corner, a clipped peak and a
 # flat top from a failed solve. Another objective still has a valid slope.
 corners = """V1 a 0 pwl(0 0 1n 1 2n 0 3n 1 4n 0 5n 2 6n 2 7n 0)

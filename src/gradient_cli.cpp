@@ -87,6 +87,10 @@ static void write_gradient_results(std::ostream& out, const Circuit& c, const Se
             if (r.status == "ok")
                 out << ",\"extremum_bracket\":[" << r.sampling[0].begin << ',' << r.sampling[0].end << ']';
         }
+        if (c.queries[i].metric == Metric::PeakToPeak && r.status == "ok") {
+            out << ",\"minimum_bracket\":[" << r.sampling[0].begin << ',' << r.sampling[0].end << ']'
+                << ",\"maximum_bracket\":[" << r.sampling[1].begin << ',' << r.sampling[1].end << ']';
+        }
         if (r.status == "ok") {
             out << ",\"value\":" << r.value;
             auto emit = [&](const string& key, const Vec& row) {

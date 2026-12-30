@@ -67,8 +67,9 @@ struct Design {
         for (const auto& q : c.queries)
             check(q.metric == Metric::Value || q.metric == Metric::Integral ||
                   q.metric == Metric::Rise || q.metric == Metric::Fall ||
-                  q.metric == Metric::Min || q.metric == Metric::Max || q.metric == Metric::Settled,
-                  q.name + " needs a sample, integral, extremum, settling time or directional crossing.");
+                  q.metric == Metric::Min || q.metric == Metric::Max || q.metric == Metric::PeakToPeak ||
+                  q.metric == Metric::Settled,
+                  q.name + " needs a sample, integral, extremum, peak-to-peak, settling time or directional crossing.");
         std::map<int,size_t> inductors;
         vector<Part> pairs;
         for (auto& d : c.devices) {
@@ -393,27 +394,37 @@ bool stage_integral(const Point& p, const Query& q) {
 // winner its height derivative is exactly that knot's derivative on the
 // accepted grid. At a smooth stationary peak this approaches the envelope
 // derivative, since motion of the peak multiplies a zero time slope.
-Vec extremum_weights(const Circuit& c, const vector<Point>& points, const Query& q, Result& r) {
-    auto refuse = [&](const string& status) {
+std::optional<size_t> extremum_index(const Circuit& c, const vector<Point>& points, const Query& q,
+                                     Result& r, bool high) {
+    auto refuse = [&](const string& status) -> std::optional<size_t> {
         r.status = status;
-        return Vec{};
+        return {};
     };
-    double t = r.extremum_at;
+    // For PP, Meter keeps the first segment that attained each height.
+    // A unique interior winner can only be its right endpoint. A left
+    // endpoint has already competed, except at a clipped window start.
+    const bool swing = q.metric == Metric::PeakToPeak;
+    auto& span = r.sampling[swing && high];
+    double t = swing ? span.end : r.extremum_at;
     if (!(q.from < t && t < q.to)) return refuse("extremum_on_window_boundary");
     auto p = std::lower_bound(points.begin(),points.end(),t,
                               [](const auto& p, double t){return p.t < t;});
-    if (p == points.begin() || p == points.end() || p+1 == points.end() ||
-        p->t != t || read(p->x,q) != r.value) return refuse("unresolved_extremum");
+    if (p == points.begin() || p == points.end() || p+1 == points.end() || p->t != t)
+        return refuse("unresolved_extremum");
+    const double sign = high ? 1 : -1;
+    const double height = read(p->x,q);
+    if (!swing && height != r.value) return refuse("unresolved_extremum");
+    if (swing && span.begin <= q.from && sign*(height-read((p-1)->x,q)) <= 0)
+        return refuse("extremum_on_window_boundary");
 
     // Check clipped window endpoints too. A competing lobe inside the
     // requested error scale can exchange rank on the next refinement.
-    const double tol = c.opt.atol*(q.current ? 1e-3 : 1) + c.opt.rtol*std::abs(r.value);
-    const double sign = q.metric == Metric::Max ? 1 : -1;
+    const double tol = c.opt.atol*(q.current ? 1e-3 : 1) + c.opt.rtol*std::abs(height);
     bool near = false, seen = false, before = false, after = false;
     auto competing = [&](double time, double value) {
-        double gap = sign*(r.value-value);
+        double gap = sign*(height-value);
         if (time != t && gap <= 32*std::numeric_limits<double>::epsilon()*
-                                     std::max(std::abs(value),std::abs(r.value))) return true;
+                                     std::max(std::abs(value),std::abs(height))) return true;
         if (gap <= tol) {
             if (!near && seen) return true;
             near = seen = true;
@@ -441,18 +452,34 @@ Vec extremum_weights(const Circuit& c, const vector<Point>& points, const Query&
     for (const auto& d : c.devices)
         if (d.source.wave != Wave::DC && d.source.next((p-1)->t) == t)
             return refuse("nonsmooth_extremum");
-    r.sampling[0] = {(p-1)->t,(p+1)->t};
-    Vec w(points.size());
-    w[p-points.begin()] = 1;
-    return w;
+    span = {(p-1)->t,(p+1)->t};
+    return p-points.begin();
 }
 
 // Differentiate Meter's observation on the frozen accepted time grid.
 // Sign and selection were resolved in the forward run.
 Vec weights(const Circuit& c, const vector<Point>& points, const Query& q, Result& r) {
     if (r.status != "ok") return {};
-    if (q.metric == Metric::Min || q.metric == Metric::Max) return extremum_weights(c,points,q,r);
     Vec w(points.size());
+    if (q.metric == Metric::Min || q.metric == Metric::Max) {
+        auto i = extremum_index(c,points,q,r,q.metric == Metric::Max);
+        if (!i) return {};
+        w[*i] = 1;
+        return w;
+    }
+    if (q.metric == Metric::PeakToPeak) {
+        auto lo = extremum_index(c,points,q,r,false);
+        if (!lo) return {};
+        auto hi = extremum_index(c,points,q,r,true);
+        if (!hi) return {};
+        if (read(points[*hi].x,q) - read(points[*lo].x,q) != r.value) {
+            r.status = "unresolved_extremum";
+            return {};
+        }
+        w[*lo] = -1;
+        w[*hi] = 1;
+        return w;
+    }
     if (r.flux_winding >= 0) {
         // The meter used the signed change in total flux linkage.
         const auto& d = c.devices[r.flux_winding];
@@ -1047,7 +1074,8 @@ Sensitivity sensitivity(const Circuit& c, bool directed, std::optional<bool> com
     }
     if (directed && c.opt.analysis == Analysis::Tran) {
         for (const auto& q : c.queries)
-            check(q.metric != Metric::Min && q.metric != Metric::Max && q.metric != Metric::Settled,
+            check(q.metric != Metric::Min && q.metric != Metric::Max && q.metric != Metric::PeakToPeak &&
+                  q.metric != Metric::Settled,
                   q.name + " needs the general solver for this derivative. Retry without --feed.");
         FeedTape tape;
         check(feed_tape(c,out.values,out.forward,tape),

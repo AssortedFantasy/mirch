@@ -554,6 +554,16 @@ and competing excursions within the solver tolerance can yield
 `unresolved_extremum`. The case is incomplete and other valid rows
 retain their derivatives. These checks cannot exclude an unsampled peak.
 
+The general transient solver also accepts `pp`. Both the trough and
+crest must pass the same checks. The adjoint gives the trough weight
+−1 and the crest +1. JSON reports their neighboring sample times as
+`minimum_bracket` and `maximum_bracket`. Two periods of an ideal sine
+give competing peaks. A loaded winding can have a decaying startup
+transient that separates the winners even over two periods. On the
+[100 kHz example](../../tests/gradients/check.py) the predicted swing
+over 30 to 50 µs is 0.800100 V, proportional to k. Mirch gave 0.800096 V
+and 1.000120 V per unit k at k = 0.8.
+
 For the [1 V RLC step](../../tests/gradients/ringing.cir) with damping
 ratio ζ = R√(C/L)/2, the first maximum is 1 + exp(−πζ/√(1−ζ²)) volts.
 At 20 Ω, 1 µH and 1 nF this predicts 1.35091981 V and −20.41569 mV/Ω.
