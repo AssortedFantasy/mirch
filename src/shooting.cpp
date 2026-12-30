@@ -785,6 +785,7 @@ Orbit shoot(Circuit c, const Shooting& p) {
     const double retry_time = startup ? std::min(startup->opt.stop,p.warmup+32*o.period) : p.warmup;
     double maxstep = c.opt.maxstep;
     vector<PeriodicNoise> previous;
+    Vec shorter;
     for (int iteration=1; iteration<=12; ++iteration) {
         o.iterations = iteration;
         c.opt.stop = o.period;
@@ -793,9 +794,24 @@ Orbit shoot(Circuit c, const Shooting& p) {
             c.opt.maxstep = std::min(c.opt.maxstep,o.period/(256*(1+p.sidebands+p.frequency*o.period)));
         Vec dx;
         bool can_retry = startup && retry_time>p.warmup && iteration<12 && !o.noise_refinements;
+        const auto prior_steps = o.stats.steps;
         try {
             const double last_residual = o.residual, last_correction = o.correction;
-            dx = correction(c,p,o,trial(c,p,o));
+            Vec drift;
+            try {
+                drift = trial(c,p,o);
+            } catch (const Error& e) {
+                // An oversized shooting update can take an exponential
+                // junction outside its domain before even the first
+                // stage. Retry from the last finite seed along the same
+                // Newton direction, bounded as in phase continuation.
+                if (shorter.empty() || !o.steps.empty() || e.code!="E_DEVICE") throw;
+                o.start.swap(shorter);
+                ++o.continuations;
+                drift = trial(c,p,o);
+            }
+            shorter.clear();
+            dx = correction(c,p,o,std::move(drift));
             if (o.residual<=1 && o.correction<=1) check_phase(c,p,o);
             // A large step can bounce between startup crossings without
             // reaching the DC solution or tripping the integrator. Give
@@ -804,6 +820,9 @@ Orbit shoot(Circuit c, const Shooting& p) {
                      o.correction>last_correction && o.correction*c.opt.rtol>1./3)
                 throw PhaseLoss("Oscillator Newton correction and drift both increased.");
         } catch (const Error& e) {
+            if (e.code=="E_STEPS")
+                throw Error(e.code,"Shooting trial " + std::to_string(iteration) + " began after " +
+                            std::to_string(prior_steps) + " accepted startup and trial steps. " + e.what(),e.dc);
             // Two crossings during growth can seed Newton in the basin
             // of the DC equilibrium or far from a physical period. Retry
             // once from the original startup, within both user budgets.
@@ -818,6 +837,15 @@ Orbit shoot(Circuit c, const Shooting& p) {
             continue;
         }
         if (o.residual<=1 && o.correction<=1) {
+            // A settled BDF seed can meet tolerance but retain the
+            // offset between two discrete maps. Polish once on the
+            // orbit grid when the correction exceeds 1% of tolerance
+            // and another period fits at the observed cost.
+            if (iteration==1 && p.phase<0 && o.warmup_method=="bdf" && o.correction>.01 &&
+                o.stats.steps + o.steps.size() <= static_cast<size_t>(c.opt.maxsteps)) {
+                for (int i=0; i<c.size(); ++i) o.start[i] += dx[i];
+                continue;
+            }
             if (p.noise && p.phase>=0) phase_response(c,p,o);
             else if (p.source>=0 || p.noise) response(c,p,o);
             if (p.noise && noise_refinement(o,previous)) {
@@ -844,6 +872,11 @@ Orbit shoot(Circuit c, const Shooting& p) {
                 o.max[i] = o.mean[i] + std::abs(a[1]);
             }
             return o;
+        }
+        if (p.phase<0 && o.correction*c.opt.rtol>1) {
+            shorter = o.start;
+            const double damp = 1/(3*o.correction*c.opt.rtol);
+            for (int i=0; i<c.size(); ++i) shorter[i] += damp*dx[i];
         }
         for (int i=0; i<c.size(); ++i) o.start[i] += dx[i];
         if (p.phase>=0) {

@@ -11,7 +11,11 @@ integrator selection. `stats.warmup_method` reports `bdf` or `sdirk2`
 when a warmup runs. Set `tran.method=sdirk2` to force SDIRK2 throughout.
 Every orbit trial and tangent replay uses SDIRK2. Startup and all trials
 share the transient step limit. Different startup grids can seed different
-orbits when a circuit has several periodic solutions.
+orbits when a circuit has several periodic solutions. A settled BDF
+seed can also retain a small offset relative to the SDIRK2 orbit.
+If a driven first cycle closes with more than 1% of a correction tolerance
+and the remaining step budget covers another cycle at the observed cost,
+Mirch applies the correction once and checks closure again.
 
 ```sh
 out/mirch pss examples/pss/pwm.cir --period 2u --probe out --wave
@@ -153,6 +157,13 @@ even when the endpoint advances one tick.
 `stats.restart_projections` counts the retries. On a driven circuit,
 projecting every trial can prevent closure because the current after a
 PULSE corner may differ from the arriving current.
+
+If a driven Newton correction exceeds a whole state scale and the next
+trial hits a device evaluation error before accepting its first step,
+Mirch retries once along the same direction with a displacement of one
+third of a state scale. This counts toward `stats.continuation_steps`.
+The original closure tests still apply. A step-limit diagnostic reports
+the trial number and how many accepted steps preceded it.
 
 A driven Newton correction larger than a whole state scale can also
 leave the solver taking very short steps at startup. Mirch reports a
