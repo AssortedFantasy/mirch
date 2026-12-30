@@ -108,8 +108,10 @@ and the gain margin is withheld (`phase_status` is `unresolved`).
   sampled brackets. Narrow resonances, tangencies and multiple crossings
   between samples can be missed. Widen the band and refine the grid.
 * Repeat `--wrt` for individual physical fields such as `Cc.c`, `Rz.r`,
-  `Lpass.l`, `M1.w` or `M1.l`. The `phase_margin_gradient` entries are
-  degrees per SI unit, holding other fields fixed. A unique falling
+  `Lpass.l`, `K1.k`, `T1.z0`, `T1.td`, `M1.w` or `M1.l`. The
+  `phase_margin_gradient` entries are degrees per SI unit, holding other
+  fields fixed. For example, a lossless line gives derivatives in degrees
+  per ohm for `z0` and degrees per second for `td`. A unique falling
   crossover is required. For L = log T, the derivative in radians is
   Im Lp − Im Lf · Re Lp / Re Lf. The second term follows the moving unity
   crossing. Four real AC adjoint right-hand sides plus bias adjoints cover
@@ -117,6 +119,24 @@ and the gain margin is withheld (`phase_status` is `unresolved`).
   The AC sensitivity device restrictions apply. An unsupported derivative
   or unresolved slope is an error. A missing unique falling crossing leaves
   the gradient null.
+
+## Coupling and delay
+
+The [coupling and delay checks](../../tests/stb/check.py) cover two cases
+where `--wrt` returned `E_OPTION` at `e0ede08`. Both full sweeps now yield
+a null gradient. The transformer crosses unity twice, at 39.803 Hz and
+1.768 MHz. The matched 50 Ω line has constant return magnitude 50.
+
+* Starting the transformer sweep at 100 Hz isolates the falling crossing.
+  With k = 0.8 the slope is −1.97029° per unit of k. Reversing the
+  secondary and negating k preserves the margin and flips the slope.
+* Adding 2 nF across the line load gives T = 50 exp(−s td)/(1 + s 25 Ω C).
+  Unity occurs at 159.123 MHz, independent of delay. The predicted slope
+  −360 times the unity frequency agrees with the measured −57.2843°/ns.
+  Changing the line impedance to 75 Ω makes the crossing move with delay.
+
+The checks also compare the slopes to centered relative edits of 1e−5
+with fresh crossover solves.
 
 ## A zero common-mode return
 

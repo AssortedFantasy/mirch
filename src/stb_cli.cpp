@@ -22,7 +22,7 @@ constexpr auto usage =
     "       [--osdi FILE ...] [--seed INTEGER] [NAME=VALUE ...]\n"
     "Use a series 0 V source. Differential probes must point the same way.\n"
     "The logarithmic band includes both endpoints. T is positive for negative feedback.\n"
-    "Repeat --wrt for phase-margin derivatives, e.g. Cc.c Rz.r M1.w M1.l.";
+    "Repeat --wrt for phase-margin derivatives, e.g. Cc.c Rz.r L1.l K1.k T1.z0 T1.td M1.w M1.l.";
 
 string status(const vector<Crossing>& hits) {
     if (hits.empty()) return "none_in_band";
@@ -165,7 +165,8 @@ struct OptionsStb {
             const auto& d=c.devices.at(bound.device(field.substr(0,pos)));
             auto key=bound.key(field.substr(pos+1));
             if (!((d.kind==Kind::R && key=="r") || (d.kind==Kind::C && key=="c") ||
-                  (d.kind==Kind::L && key=="l") ||
+                  (d.kind==Kind::L && key=="l") || (d.kind==Kind::K && key=="k") ||
+                  (d.kind==Kind::T && (key=="z0" || key=="td")) ||
                   ((d.kind==Kind::NMOS || d.kind==Kind::PMOS) && (key=="w" || key=="l"))))
                 throw Error("E_OPTION","Expected a passive value or MOS geometry for --wrt "+field);
             if (!unique.insert(d.name+"."+key).second) throw Error("E_OPTION","Repeated --wrt "+field);

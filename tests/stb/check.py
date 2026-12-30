@@ -23,8 +23,9 @@ Iac 0 out 0 ac 123
 """
 
 
-def run(deck, *args, ok=True):
-    p = subprocess.run([MIRCH, "stb", "--json", "-", "--band", "1", "1Meg", "71", *args],
+def run(deck, *args, ok=True, deck_grid=False):
+    band = [] if deck_grid else ["--band", "1", "1Meg", "71"]
+    p = subprocess.run([MIRCH, "stb", "--json", "-", *band, *args],
                        input=deck, text=True, capture_output=True, timeout=10)
     assert (p.returncode == 0) == ok, (args, p.stderr, p.stdout[:200])
     row = json.loads(p.stdout)
@@ -163,14 +164,75 @@ Gn no 0 nf pf 1m
     assert failed["error"]["code"] == "E_SINGULAR", failed
 
 
+def coupled_and_delayed():
+    transformer = """V1 in 0 0
+E1 out 0 in fb 50
+R1 out p1 10
+L1 p1 0 1m
+L2 s1 0 1m
+K1 L1 L2 0.8
+Vloop s1 fb 0
+R2 fb 0 100
+.ac dec 20 10 10meg
+.end
+"""
+    line = """V1 in 0 0
+E1 out 0 in fb 100
+Ro out p1 50
+T1 p1 0 p2 0 z0=50 td=1n
+Vloop p2 fb 0
+Rfb fb 0 50
+.ac dec 20 1meg 1g
+.end
+"""
+    def loop(deck, *args, ok=True):
+        return run(deck, "--probe", "Vloop", *args, deck_grid=True, ok=ok)
+
+    # The transformer crosses twice. The matched line has constant gain 50.
+    for deck, field, status in ((transformer, "K1.k", "multiple"), (line, "T1.td", "none_in_band")):
+        r = loop(deck, "--wrt", field)
+        assert r["unity_status"] == status and r["phase_margin_gradient"] is None, r
+    for deck, field in ((transformer, "K1.td"), (line, "T1.k")):
+        assert loop(deck, "--wrt", field, ok=False)["error"]["code"] == "E_OPTION"
+
+    def check(deck, fields):
+        r = loop(deck, *(arg for field in fields for arg in ("--wrt", field)))
+        slopes = r["phase_margin_gradient"]
+        assert r["gradient_method"] == "coupled_adjoint" and list(slopes) == list(fields), r
+        for field, value in fields.items():
+            step = value * 1e-5
+            lo, hi = (loop(deck, f"{field}={value+d}")["phase_margin_deg"] for d in (-step, step))
+            fd = (hi-lo)/(2*step)
+            assert math.isclose(slopes[field], fd, rel_tol=1e-6), (field, slopes, fd)
+        return slopes
+
+    # At |T|=1, cos(arg T) = (R1 L2 + R2 L1)/(50 R2 M), M = k sqrt(L1 L2).
+    # Isolate the falling root. Reversing both k and a winding preserves T.
+    falling = transformer.replace("20 10 10meg", "20 100 10meg")
+    cos_phase = (10 + 100)/(50 * 100 * .8)
+    expected = -math.degrees(cos_phase/(.8 * math.sqrt(1-cos_phase**2)))
+    for k in (.8, -.8):
+        deck = falling if k > 0 else falling.replace("L2 s1 0", "L2 0 s1").replace("0.8", "-0.8")
+        slopes = check(deck, {"K1.k": k, "L1.l": 1e-3})
+        assert math.isclose(slopes["K1.k"], expected * .8/k, rel_tol=1e-9), slopes
+
+    # With a matched source and shunt C, T = 50 exp(-s td)/(1 + s 25 C).
+    # Mismatch the source as well so that changing td moves the crossing.
+    loaded = line.replace(".ac dec", "Cload fb 0 2n\n.ac dec")
+    slopes = check(loaded, {"T1.td": 1e-9, "T1.z0": 50})
+    unity = math.sqrt(50**2 - 1)/(2*math.pi*25*2e-9)
+    assert math.isclose(slopes["T1.td"], -360 * unity, rel_tol=1e-9), slopes
+    check(loaded.replace("z0=50", "z0=75"), {"T1.td": 1e-9, "T1.z0": 75})
+
+
 def test():
+    coupled_and_delayed()
     recording()
     cross_coupled()
     subprocess.run([sys.executable, ROOT / "bench/stb/check.py", "--mirch", MIRCH], check=True)
     probe = ("--probe", "Vloop")
     grid = BASE.replace(".ac freq=1k", ".ac dec 10 1 1Meg")
-    result = json.loads(subprocess.check_output([MIRCH, "stb", "--json", "-", *probe, "--wrt", "R1.r"],
-                                                input=grid, text=True))
+    result = run(grid, *probe, "--wrt", "R1.r", deck_grid=True)
     assert len(result["points"]) == 61 and abs(result["phase_margin_deg"] - 120) < 1e-7
     assert result["phase_margin_gradient"]["R1.r"] < 0
     assert run(grid, *probe, ok=False)["error"]["code"] == "E_STB_FREQ"
