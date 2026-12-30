@@ -19,6 +19,15 @@ controller's error instead can stall the solver near a turning point.
 Direct integration follows unity-gain differential copies down to their
 controls and evaluates the time partial of smooth time-only sources.
 
+A derivative of a voltage difference can combine a prescribed ramp
+and a solved feedback voltage. Direct SDIRK2 detects slope changes
+on a grounded drive after following voltage copies. It solves for
+the departing rates with the arriving storage held. The reduced RC
+test predicts 1 − exp(−0.5) V after a 1 µs ramp and checks that an
+extra capacitor across the jumping control voltage prevents a solve.
+General derivatives of nonlinear expressions can still require a
+smaller step or fail at a slope break.
+
 For transient sensitivity the forward stages also use the underlying
 increments of unity-gain voltage copies. On `3af5f2e` differentiating the
 rounded copy in the clipped PID loop could exhaust time resolution near
@@ -72,6 +81,18 @@ transient integration. Replay for derivatives and explicit switch
 networks keep the original rate equations.
 
 ## Behavioral math and event timing
+
+At a continuous clamp knee with projected capacitor current, the
+accepted point can sit a few ulps past the exact threshold. The next
+step then sees a small correction even as its duration tends to zero.
+SDIRK2 retains the recent control motion across such a knee and
+discards the old slope prediction. A discrete branch change resets both.
+
+An affine behavioral comparator can also drive a switch with a floating
+capacitor in the load. During short event probes the return conductance
+can disappear when added to C/h. The linear stages now use the same
+common and differential voltage coordinates as passive switch loads,
+including the backward check in the original coordinates.
 
 Run `python3 tests/behavior/check.py out/mirch --sweep` to include
 120 sine and cosine pulse trains, 36 chirps and 33 staircase integrals. The

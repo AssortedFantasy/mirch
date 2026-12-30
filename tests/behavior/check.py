@@ -714,6 +714,28 @@ for method in ("auto", "bdf", "trap", "sdirk2"):
         target = -.2*math.pi*math.sin(.2*math.pi*t)
         assert abs(trace[f"x{i}"] - target) < 1e-5, (method,t,target,trace[f"x{i}"])
 
+# One side of the differentiated voltage has a prescribed slope and
+# the other side participates in feedback. Eliminating u gives
+# 2 us * y' + y = 1 us * cmd'. At each command knee y stays continuous
+# and the control voltage changes by half the change in scaled slope.
+mixed = """Vcmd cmd 0 pwl(0 0 1u 0 2u 1 3u 1)
+Bder u 0 v={1u*ddt(v(cmd,y))}
+R1 u y 1k
+C1 y 0 1n
+.tran to=3u
+.measure ramp v(y) at=2u
+.measure hold v(y) at=3u
+.measure mid v(u) at=1.5u
+"""
+for body in (mixed, mixed.replace("u 0 v={1u*ddt(v(cmd,y))}", "0 u v={1u*ddt(v(y,cmd))}")):
+    trace = solve(body)
+    ramp = 1-math.exp(-.5)
+    assert abs(trace["ramp"]-ramp) < 1e-6, trace
+    assert abs(trace["hold"]-ramp*math.exp(-.5)) < 1e-6, trace
+    assert abs(trace["mid"]-(1-.5*math.exp(-.25))) < 2e-6, trace
+# A capacitor across the derivative drive would require an impulse.
+solve("Cextra u 0 1n\n"+mixed, error="E_SINGULAR")
+
 # Differentiating a voltage copy in closed loop must retain the tiny
 # motion near the plant's turning points. Independently eliminate the
 # derivative of y using C2's current from KCL.

@@ -218,7 +218,8 @@ static void tap_rate(PhysicsModel& model, size_t index) {
 }
 
 vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
-                                           std::unique_ptr<Circuit>& copy, Mode mode) {
+                                           std::unique_ptr<Circuit>& copy, Mode mode,
+                                           vector<BehaviorRate>* mixed) {
     vector<BehaviorRate> rates;
     for (size_t k = 0; k < original.devices.size(); ++k) {
         const auto& d = original.devices[k];
@@ -247,6 +248,16 @@ vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
                         taps.insert(taps.end(),{p,q});
                     }
                     if (mode==Mode::Adjoint) continue;
+                    // ddt(V(cmd,y)) must keep the solved rate of y
+                    // in the stage equations. A corner on cmd still
+                    // needs an instantaneous solve for the new rate.
+                    if (mixed) for (const auto& v : original.devices) {
+                        if (v.kind != Kind::V || v.source.wave == Wave::DC) continue;
+                        auto [u,w,cp,cn] = v.pin;
+                        if (w < 0) std::swap(u,w);
+                        if (u < 0 && w >= 0 && (w == p || w == q))
+                            mixed->push_back({rate.row,&v.source,1,{}});
+                    }
                     for (const auto& cap : original.devices) {
                         if (!voltage_cap(cap)) continue;
                         bool reverse = cap.pin[0] == q && cap.pin[1] == p;
@@ -569,13 +580,15 @@ double BehaviorEvents::boundary(const Vec& x, const Vec& first, const Vec& last,
     return target;
 }
 
-bool BehaviorEvents::depart() {
+bool BehaviorEvents::depart(bool& knot) {
+    knot = true;
     bool changed = false;
     for (auto& m : monitors) for (size_t j=0; j<m.start.size(); ++j) {
         const auto& g = m.law->boundaries[j];
         if (!g.latched(project_knots)) continue;
         double next = 0.;
         if (crossing(g,m.data->params,m.start[j],m.mid[j],m.end[j],0,1,&next) == 0) {
+            knot &= g.surface == BehaviorLaw::Surface::Knot;
             m.data->params[g.state()] = next;
             changed = true;
         }

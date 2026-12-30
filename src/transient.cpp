@@ -1102,7 +1102,8 @@ public:
     }
 
     Integrator(const Circuit& circuit, Stats& counters, bool projects, StageCharge* quadrature, Profile* timing,
-               const vector<BehaviorRate>& known_rates, double start = 0)
+               const vector<BehaviorRate>& known_rates, double start = 0,
+               std::optional<sdirk::Feedback> history = {})
         : c(circuit), stats(counters), profile(timing), first(c.size()), last(c.size()), rhs(c.size()),
           state(c.size()), forcing(c.size()), scale(c.size()), stage_q(c.size()),
           charge(quadrature), dynamic(c.size()), rates(known_rates) {
@@ -1236,14 +1237,21 @@ public:
             current_defect_history.resize(c.nodes);
             charge_defect_history.resize(c.nodes);
         }
-        if (nonlinear || controlled) {
+        if (history) {
+            feedback.emplace(std::move(*history));
+            feedback->restart();
+        } else if (nonlinear || controlled) {
             feedback.emplace(c, linear_charge, !quadrature && !projects);
             if (!feedback->active()) feedback.reset();
         }
         // Projection needs both stage states and their static residuals.
         nonlinear |= !diodes.empty() || projects;
         if (direct || !diodes.empty()) linear.prepare(c,true);
-        else if (!nonlinear) linear.prepare_floating(c);
+        // An affine behavioral control also takes the two-solve
+        // linear path. Its compiled stamp still needs the floating
+        // capacitor basis when an event probe shrinks the step.
+        if (!nonlinear && (!direct || (!iterate_stages() && linear_tail.empty())))
+            linear.prepare_floating(c);
 #ifdef MIRCH_OSDI
         // A 107 terminal charge depends on state, regardless of how
         // independent sources drive it. Adding a zero-valued current
@@ -1389,6 +1397,7 @@ public:
         return true;
     }
 
+    auto take_feedback() { return std::move(feedback); }
     bool has_feedback() const { return feedback.has_value(); }
     bool needs_projection_check() const { return time_varying_charge || !coils.empty(); }
 
@@ -1905,7 +1914,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     // original equation, including the partial of an editable unity gain.
     auto mode = tangent ? BehaviorRate::Mode::Adjoint :
                 switches || observer ? BehaviorRate::Mode::Replay : BehaviorRate::Mode::Direct;
-    auto rates = BehaviorRate::prepare(original,released,mode);
+    vector<BehaviorRate> mixed;
+    auto rates = BehaviorRate::prepare(original,released,mode,&mixed);
     if (!rates.empty() && (switches || observer || tangent))
         throw Error("E_OPTION","Prescribed ddt rates require a direct transient without switch projection.");
     if (BehaviorEvents::latched(original,!tangent && !observer)) {
@@ -1963,11 +1973,16 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
 #endif
     };
     auto project = [&] { return project_event(c,x,t,stats,rates); };
-    auto transition = [&] {
+    auto transition = [&](bool knot = false) {
         if (++events > 64)
             throw Error("E_SWITCH", "Repeated switching at " + number(t) + " s. Check hysteresis.");
         record_predictions();
-        solver.emplace(c,stats,limits.projects(),charge,profile,rates,t);
+        // Selecting a one-sided voltage slope rebuilds the device
+        // stamps. Keep the motion scale of the feedback controls. A
+        // held capacitor can arrive a few ulps beyond the exact knee,
+        // leaving a constant KVL correction as the next step shrinks.
+        solver.emplace(c,stats,limits.projects(),charge,profile,rates,t,
+                       knot ? solver->take_feedback() : std::nullopt);
         if (jump) right_pending = true;
         else marker = true;
         predicted_error = 0;
@@ -1982,9 +1997,9 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         // first. A W control can jump here. Publish a single right limit.
         bool slope = restart && !retries && (restart_state && project_currents && !t
             ? limits.restart_currents(x,stats) : limits.update(t,x,stats));
-        bool rate_jump = restart && !retries && std::any_of(rates.begin(),rates.end(),
-            [t](const auto& r) { return r.at(t) != r.at(t,true); });
-        if (rate_jump || (restart && !retries && sensor_projection && (t > 0 || !c.opt.given))) {
+        auto jumps = [t](const BehaviorRate& r) { return r.at(t) != r.at(t,true); };
+        if (restart && !retries && (std::ranges::any_of(rates,jumps) ||
+            ((sensor_projection || std::ranges::any_of(mixed,jumps)) && (t > 0 || !c.opt.given)))) {
             // A source driving a capacitor loop can change the current
             // read by I(V) instantaneously. A smooth trial would keep
             // bisecting toward the arriving limit at this same time.
@@ -2091,10 +2106,11 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                 ++stats.rejected;
                 if (profile) ++profile->probe_retries;
                 if (event == t) {
-                    if (!behavior.depart())
+                    bool knot;
+                    if (!behavior.depart(knot))
                         throw Error("E_SWITCH","Unresolved behavioral predicate at " + number(t) + " s.");
                     x = project();
-                    transition();
+                    transition(knot);
                 } else {
                     if (++retries > 80)
                         throw Error("E_SWITCH","Cannot locate behavioral event at " + number(t) + " s.");

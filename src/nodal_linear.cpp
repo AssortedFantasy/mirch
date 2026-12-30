@@ -459,6 +459,9 @@ void NodalLinear::prepare_floating(const Circuit& c) {
     Vec cap(c.nodes), path(c.nodes);
     for (const auto& d : c.devices) {
         if (d.kind == Kind::V || d.kind == Kind::L || d.kind == Kind::K || d.kind == Kind::I) continue;
+        // A stateless affine law contributes only to G. Keep all
+        // its rows in the transformed system and the backward check.
+        if (d.physics && d.physics->behavior && !d.physics_count) continue;
         if (d.kind != Kind::C && d.kind != Kind::R) return;
         int p = d.pin[0] < 0 ? -1 : group[d.pin[0]];
         int n = d.pin[1] < 0 ? -1 : group[d.pin[1]];

@@ -61,7 +61,8 @@ struct BehaviorRate {
     std::function<double(double)> clock;
     double at(double t, bool right = false) const;
     enum class Mode { Direct, Replay, Adjoint };
-    static vector<BehaviorRate> prepare(const Circuit&, std::unique_ptr<Circuit>&, Mode);
+    static vector<BehaviorRate> prepare(const Circuit&, std::unique_ptr<Circuit>&, Mode,
+                                        vector<BehaviorRate>* mixed = nullptr);
 };
 
 // Partial derivatives of one behavioral voltage law. The time partial
@@ -100,7 +101,7 @@ public:
     // A retry can expand a clipped probe, never past the original span.
     double boundary(const Vec& x, const Vec& first, const Vec& last,
                     bool absolute, double t, double end, bool accepted);
-    bool depart();
+    bool depart(bool& knot);
 };
 
 } // namespace mirch

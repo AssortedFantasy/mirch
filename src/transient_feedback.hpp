@@ -58,6 +58,9 @@ public:
         bool nonlinear;
     };
     double check(const Trial&, double error);
+    // A projected knot changes the local slope. Recent excursions
+    // remain meaningful, extrapolating curvature across it does not.
+    void restart() { prior_h = 0; }
     void commit(const Vec& first, const Vec& last, double h, bool at_corner);
 };
 
