@@ -186,6 +186,25 @@ general OSDI instances and additional compiled laws such as behavioral
 voltage sources. A winding also needs `rtol` at most 1e−4 and either
 a MOS channel or a diode network with junction charge, fixed RLC,
 DC supplies and one or more undelayed SIN voltage drives.
+The latter filter may include coupled windings if the normalized
+inductance matrix has full rank. The [series winding test](check.py)
+checks the voltage integral against (L1 + L2 + 2M) ΔI with both
+signs of M. Perfect coupling can impose an algebraic voltage ratio
+that BDF fails to project. For example, setting all three coupling
+coefficients of the 50 kHz rectifier to unity gave `E_STEP` at
+0.746 µs on `fb42859`. The automatic selector keeps SDIRK2 there.
+
+A separate rule at the same tolerance permits driven bipolar networks
+with fixed RLC, independent sources, optional diodes and no prebias.
+Require a capacitor or winding, at least one charge-storing BJT and
+positive RB, RC and RE with zero CJS on every BJT. These contacts
+separate the intrinsic charge from prescribed voltage slopes.
+The check uses a 1 µH winding, two 1 kΩ contacts and a linear
+1 pF base-emitter capacitance. Critical damping predicts 26.4241 µA
+after a 100 mV ramp lasting 1 ns. Automatic BDF gave 26.4241 µA.
+This heuristic does not establish accuracy for arbitrarily small
+contact resistances.
+
 A conduction-only diode with a load capacitor retains SDIRK2
 on its own. The [pad](../current/README.md) needs the same time grid
 when adding a direct current probe. BDF uses observed currents in the

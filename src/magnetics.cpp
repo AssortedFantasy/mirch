@@ -62,7 +62,7 @@ struct Row {
 // unlisted pair as zero. A PSD Schur complement has nonnegative diagonal
 // and |Kij| <= sqrt(Kii Kjj), including after its last positive pivot.
 // Work on the sparse graph, so independent transformers never share fill.
-void factor(const Circuit& c, bool solving, const Vec* initial) {
+bool factor(const Circuit& c, bool solving, const Vec* initial) {
     std::map<int,Row> rows;
     for (const auto& d : c.devices) if (d.kind == Kind::K) {
         auto [i,j] = d.windings;
@@ -75,7 +75,8 @@ void factor(const Circuit& c, bool solving, const Vec* initial) {
         mutual_inductance(c,d);
     }
 
-    if (rows.empty()) return;
+    if (rows.empty()) return true;
+    bool full_rank = true;
     vector<int> parent;
     auto root = [&](int i) {
         while (i != parent[i]) i = parent[i] = parent[parent[i]];
@@ -128,6 +129,7 @@ void factor(const Circuit& c, bool solving, const Vec* initial) {
         pivots.erase(pivots.begin());
         auto& r = rows.at(i);
         if (r.diagonal <= roundoff/2) {
+            full_rank = false;
             if (std::any_of(r.other.begin(),r.other.end(),
                     [](auto e) { return std::abs(e.second) > roundoff; })) indefinite(r,i);
             if (solving && !r.voltage.independent(basis))
@@ -156,11 +158,12 @@ void factor(const Circuit& c, bool solving, const Vec* initial) {
         }
         rows.erase(i);
     }
+    return full_rank;
 }
 } // namespace
 
-void validate_couplings(const Circuit& c) {
-    factor(c,false,nullptr);
+bool validate_couplings(const Circuit& c) {
+    return factor(c,false,nullptr);
 }
 
 void check_winding_constraints(const Circuit& c, const Vec* initial) {

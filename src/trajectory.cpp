@@ -6,6 +6,8 @@
 #include "analysis.hpp"
 #include "bdf.hpp"
 #include "junction_diode.hpp"
+#include "magnetics.hpp"
+#include "bipolar.hpp"
 #include "sine.hpp"
 #include "meter.hpp"
 #include "mos_steps.hpp"
@@ -193,7 +195,8 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     bool nmos = false, pmos = false, compact = false, storage = false;
     bool voltage = false, current = false, winding = false;
     bool sine = false, bipolar_or_jfet = false, analog = false;
-    bool extra_laws = false, diode_filter = true;
+    bool extra_laws = false, diode_filter = true, coupled = false;
+    bool contacted_bjt = false, bipolar_network = true;
     for (const auto& d : c.devices) {
         if (moving_storage(d))
             return choose(TranMethod::Sdirk2,"Time-dependent storage.");
@@ -203,8 +206,16 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         // A sinusoidally voltage-driven diode filter has smooth forcing
         // and stiff junction storage. Exclude active devices, switching
         // edges and current drives that can constrain a winding slope.
-        diode_filter &= d.kind == Kind::C || d.kind == Kind::L || d.kind == Kind::R ||
-                        d.kind == Kind::D || junction_diode(d) ||
+        bool passive = d.kind == Kind::C || d.kind == Kind::L || d.kind == Kind::R ||
+                       d.kind == Kind::D || junction_diode(d);
+        // Contacts put all intrinsic charge behind resistive drops. A
+        // prescribed voltage slope cannot directly force its derivative.
+        if (d.kind == Kind::NPN || d.kind == Kind::PNP) {
+            const auto& q = *d.model.bipolar;
+            bipolar_network &= q.rb && q.rc && q.re && !q.cjs;
+            contacted_bjt |= q.stores_charge();
+        } else bipolar_network &= passive || d.kind == Kind::I || d.kind == Kind::V;
+        diode_filter &= passive || d.kind == Kind::K ||
                         ((d.kind == Kind::V || d.kind == Kind::I) && d.source.wave == Wave::DC) ||
                         (d.kind == Kind::V && d.source.wave == Wave::Sin && !sine::delay(d.source.args));
         switch (d.kind) {
@@ -223,7 +234,8 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
             else if (d.physics && d.physics->behavior && d.branch < 0) analog = true;
             else extra_laws = true;
             break;
-        case Kind::K: case Kind::OSDI:
+        case Kind::K: coupled = true; break;
+        case Kind::OSDI:
             extra_laws = true;
             break;
         case Kind::NMOS: case Kind::PMOS:
@@ -255,8 +267,17 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         }
         return choose(TranMethod::Bdf,"Driven CMOS network with capacitive storage.");
     }
+    if (!c.prebias && c.opt.rtol <= 1e-4) {
+        if ((voltage || current) && bipolar_network && contacted_bjt && (storage || winding))
+            return choose(TranMethod::Bdf,"Driven bipolar charge behind series contacts.");
+        // A zero-flux mode imposes an algebraic voltage ratio, which
+        // can defeat the BDF endpoint projection even with smooth drive.
+        if (winding && storage && diode_filter && sine && analog &&
+            (!coupled || validate_couplings(c)))
+            return choose(TranMethod::Bdf,"Sinusoidal diode network with junction charge and LC filtering.");
+    }
     if ((voltage || current) && storage && (nmos || pmos || bipolar_or_jfet || analog)) {
-        if (c.prebias || extra_laws)
+        if (c.prebias || extra_laws || coupled)
             return choose(TranMethod::Sdirk2,"Prebias or additional device laws outside the CMOS path.");
         // A slope change can leave only one tick before the next
         // observation. Differencing two rounded depletion charges loses
@@ -264,8 +285,6 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         // endpoint projection in BDF, including at unrelated corners.
         if (bipolar_or_jfet && !sine)
             return choose(TranMethod::Sdirk2,"Bipolar or JFET charge without sinusoidal projection.");
-        if (winding && diode_filter && sine && c.opt.rtol <= 1e-4)
-            return choose(TranMethod::Bdf,"Sinusoidal diode network with junction charge and LC filtering.");
         // Loose controls can underresolve a conducting transition in a
         // switching converter. Retain SDIRK2 for other non-MOS LC modes.
         if (winding && (!(nmos || pmos) || c.opt.rtol > 1e-4))

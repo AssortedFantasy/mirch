@@ -19,7 +19,8 @@ inline double mutual_inductance(const Circuit& c, const Device& d) {
         throw Error("E_COUPLING",d.origin + " " + d.name + " mutual inductance outside numeric range.");
     return m;
 }
-void validate_couplings(const Circuit&);
+// Valid semidefinite matrices return false when a flux mode is absent.
+bool validate_couplings(const Circuit&);
 // DC treats every L as a short. AC without bias and given-state startup
 // can bypass that stronger topology check.
 void check_winding_constraints(const Circuit&, const Vec* initial = nullptr);

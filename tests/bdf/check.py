@@ -652,6 +652,52 @@ C1 x 0 .5p
         check(trial, name, .5*gain*(math.sin(u)-math.cos(u)+math.exp(-u)), 3e-7)
     check(trial, "peak", gain/math.sqrt(2), 3e-7)
 
+# The intrinsic base-emitter capacitance sees 2 kOhm through both
+# contacts. With L=1 uH this is critical damping at 1/ns. During
+# the voltage ramp the current is the second-order step response
+# times C*dV/dt. Subtract a delayed step after the ramp ends.
+contact = """Vin in 0 pwl(0 0 1n .1)
+L1 in x 1u
+Q1 0 x 0 q
+.model q npn(is=1e-30 cje=1p mje=0 rb=1k rc=50 re=1k)
+.tran to=4n
+.measure x v(x) at=1n
+.measure i i(L1) at=1n
+.measure late i(L1) at=4n
+"""
+def response(t):
+    return 1e-4 * (1 - (1+t)*math.exp(-t))
+
+
+trial = run(contact)
+check(trial, "i", response(1), 1e-10)
+check(trial, "late", response(4)-response(3), 1e-10)
+run(contact.replace("rb=1k", "rb=0"), method="sdirk2")
+run(contact, "tran.rtol=1e-3", method="sdirk2")
+
+# Series windings carry the same current. Their integrated voltage
+# must be (L1+L2+2M)*I regardless of diode conduction. Perfect
+# coupling adds a voltage constraint and keeps the previous path.
+coupled = """Vin in 0 sin(0 1 1Meg)
+R1 in x 5
+L1 x y 10u
+L2 y z 10u
+K1 L1 L2 .5
+D1 z 0 j
+.model j d is=1p rs=.2 cjo=1n
+C1 z 0 10n
+R2 z 0 1k
+.tran to=1u
+.measure phi v(x,z) integral
+.measure i i(L1) at=1u
+"""
+for k in (.5, -.5, 1):
+    trial = run(coupled.replace("L2 .5", f"L2 {k}"), method="bdf" if k != 1 else "sdirk2")
+    current = trial["results"]["i"]["value"]
+    assert current < -1e-3
+    check(trial, "phi", 20e-6*(1+k)*current, 5e-12)
+
+
 # The gate stays reverse biased. With the clock low the 10 MOhm
 # load discharges 1 nF plus Cgs=2 pF/sqrt(1 + 5 + Vout). Its value
 # moves by less than 0.02% over the measured 28 us. Reverse leakage
