@@ -136,6 +136,10 @@ def calculator(binary, deck):
     body = ".param x=3 _width=4\n" + "".join(
         f".param y{i}={expr}\nV{i} n{i} 0 {{y{i}}}\n" for i, expr in enumerate(scalars))
     assert [v["value"] for v in run(binary, deck, body + ".op\n")] == list(scalars.values())
+    legacy = "Legacy title\n.param y=limit(5,1,10)\nV1 n 0 {y}\n.op\n"
+    run(binary, deck, legacy, "--legacy", error="E_SYNTAX", detail="clamp(x,a,b)")
+    assert run(binary, deck, legacy.replace("limit", "clamp"), "--legacy")[0]["value"] == 5
+    run(binary, deck, legacy.replace("5,1,10", "5,10"), "--legacy", error="E_STOCHASTIC")
     for broken, code in [("1?2:3+", "E_PARAM"), ("0?abs(1,2):3", "E_PARAM"),
                          ("1?2:1kk", "E_SCALE"), ("1?2:1e+", "E_NUMBER"),
                          ("0?foo(1):1", "E_PARAM"), ("1?2", "E_SYNTAX"),

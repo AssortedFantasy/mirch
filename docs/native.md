@@ -928,7 +928,8 @@ device. With `--legacy`, the first line of the top file becomes a title and
 line or after whitespace outside quotes introduces a comment through the
 end of that physical line. This handles layout annotations like
 `R1 a b 1.5 $layer=M1`. A node named `n$1` keeps its full spelling.
-See also the [global port conflict check](hierarchy.md#global-supply-nets).
+See also the [global port conflict check](hierarchy.md#global-supply-nets)
+and the [three-argument limit check](#scalar-expressions-and-functions).
 Other syntax follows the native grammar.
 
 When a native wrapper starts with a device and includes a vendor library
@@ -1018,6 +1019,12 @@ Scalar functions include `abs`, `sqrt`, `min`, `max`, `hypot`, `exp`, natural
 `log` and `ln`, `log10`, trigonometric functions and `int` (truncate
 toward zero). Use `clamp(x,a,b)` or `limit(x,a,b)` for clipping between
 unordered bounds. Only two-argument `limit` requires a seed.
+
+`pwrs` and three-argument `limit` are native parameter extensions.
+ngspice 47 rejected `pwrs` and sampled `limit(5,1,10)` as `limit(5,10)`,
+giving 15 in a test where clipping gives 5. Mirch `--legacy` rejects
+three-argument parameter `limit` to flag this ambiguity. Use `clamp`
+for clipping in that mode.
 
 Declare `.func name(a,b) {expression}` globally, in an included model
 library or inside a [subcircuit](hierarchy.md#names-and-scope). Calls can

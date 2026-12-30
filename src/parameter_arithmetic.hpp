@@ -152,7 +152,7 @@ struct ParameterArithmetic {
     // Arity (and function identity) is checked identically in the
     // syntax-only pass and during evaluation, so a wrong-arity call
     // cannot be hidden behind an earlier stochastic failure.
-    static void check_arity(const string& name, const vector<double>& args) {
+    void check_arity(const string& name, const vector<double>& args) const {
         auto one = [&] {
             if (args.size() != 1)
                 fail("function '" + name + "' expects 1 argument", "E_PARAM");
@@ -162,6 +162,10 @@ struct ParameterArithmetic {
                 fail("function '" + name + "' expects 2 arguments", "E_SYNTAX");
         };
         if (name == "limit") {
+            // ngspice 47 samples using the first and last arguments.
+            if (evaluation.legacy && args.size() == 3)
+                fail("ambiguous three-argument limit in --legacy. Use clamp(x,a,b) for clipping "
+                     "or limit(nominal,variation) for sampling", "E_SYNTAX");
             if (args.size() != 2 && args.size() != 3)
                 fail("use limit(nominal,variation) for sampling or limit(x,a,b) for clipping", "E_SYNTAX");
             return;

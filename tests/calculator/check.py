@@ -160,6 +160,7 @@ if __name__ == "__main__":
     # ngspice 47 rejects the adjacent % call and the signed exponent
     # inside a call. Both have independent and unambiguous expected values.
     matrix(args.binary, [("{x-2}", 11), ("{(x-2)}", 1), ("hypot(3,4)", 5),
+                         ("limit(x,2,1)", 2), ("pwrs(-x,2)", -9),
                          ("twice(x)%twice(2)", 2), ("twice(2**-x)", .25)],
            ".param x-2=11\n")
     reused(args.binary)
