@@ -76,6 +76,7 @@ inline void subtract_matrix(const Entries& matrix, const Vec& x, const Vec& low,
 }
 
 struct Balance {
+    static constexpr int max_coefficients = 2048;
     const Circuit& nonlinear;
     const Basis& b;
     const Vec& drive;
@@ -95,7 +96,7 @@ struct Balance {
         : nonlinear(active), b(basis), drive(rhs), stats(counters),
           pins(terminals(active)), reduced(b.n,-1), surfaces(mos_surfaces(active)) {
         for (int i = 0; i < int(pins.size()); ++i) reduced[pins[i]] = i;
-        if (b.size() > 2048 || pins.size() > 128)
+        if (b.size() > max_coefficients || pins.size() > 128)
             throw Error("E_HB_SIZE", "Reduce nonlinear harmonics or circuit size for dense mode coupling.");
         states.prepare(active,b);
         gates.assign(b.n,Gate::None);

@@ -103,9 +103,12 @@ Results periodic(const Circuit& c, Stats& stats) {
         auto state = rf::direct(c,basis,s,rhs,tail,stats);
         return rf::measure(c,basis,state,tail);
     }
-    if (basis.n > 16 || basis.size() > 2048) {
+    // Even a modest reduction can bring all retained modes under the
+    // coupled solve limit. Otherwise reduce only a large linear interior.
+    const bool need_ports = basis.size() > rf::Balance::max_coefficients;
+    if (basis.n > 16 || need_ports) {
         rf::Ports ports(c,nonlinear);
-        if (!ports.kept.empty() && ports.interior.size() > ports.kept.size()) {
+        if (!ports.kept.empty() && (need_ports || ports.interior.size() > ports.kept.size())) {
             try {
                 Vec tail;
                 auto x = ports.solve(c,basis,s,rhs,tail,stats);
@@ -113,7 +116,7 @@ Results periodic(const Circuit& c, Stats& stats) {
             } catch (const Error& e) {
                 // The passive interior can be singular even when nonlinear
                 // terminals anchor the full system. Retry it without reduction.
-                if (basis.size() > 2048 ||
+                if (need_ports ||
                     (e.code != "E_SINGULAR" && e.code != "E_HB_PORT" && e.code != "E_HB_SIZE"))
                     throw;
                 ++stats.rejected;

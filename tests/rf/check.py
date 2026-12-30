@@ -484,6 +484,43 @@ Rdrive drive in 50
         close(reduced[key], full[key], 1e-12)
 
 
+def port_constraints():
+    # The full 8 * 17^2 system exceeds the coupled size limit, even
+    # though exactly half its unknowns can be eliminated. Each ideal
+    # path from ground to a terminal needs one current kept at DC.
+    # Reverse declaration order to swap retained and recovered currents.
+    paths = ['Vdd rail 0 2', 'Ld rail d 100n',
+             'V1 p 0 tone(.65 .1 100Meg 0)', 'V2 g p tone(0 .05 103Meg 0)']
+    # A final zero-volt ammeter can also close the path at two
+    # interior nodes. Its current is then the retained unknown.
+    split = [paths[0], 'Ld tap d 100n', *paths[2:], 'Vtap rail tap 0']
+    body = """
+M1 d g 0 0 nch w=1u l=1u
+.model nch nmos level=1 kp=.01 vto=.45
+.hb freq=100Meg harmonics=8 freq2=103Meg harmonics2=8
+.measure dc v(d) real
+.measure bias i(Vdd) real
+.measure feed i(Ld) real k=1 l=-1
+.measure rail i(Vdd) real k=1 l=-1
+.measure beat_real v(d) real k=1 l=-1
+.measure beat_imag v(d) imag k=1 l=-1
+.end
+"""
+    for order in (paths, reversed(paths), split):
+        y = run('\n'.join(order) + body, method='hb-ports')
+        # Saturated Id = .005 * (.2 + .1 cos(a) + .05 cos(b))^2.
+        # At signed frequency -3 MHz the drain sees -jwL times Id.
+        close(y['dc'], 2)
+        close(y['bias'], -.005*(.2**2+(.1**2+.05**2)/2))
+        close(y['feed'], 25e-6)
+        close(y['rail'], -25e-6)
+        close(phasor(y, 'beat'), 1j*math.tau*3e6*100e-9*25e-6)
+    deck = '\n'.join(paths) + body
+    run('Vshort d 0 2\n' + deck, 'E_SINGULAR')
+    # Four retained unknowns times 23^2 still exceeds the limit.
+    run(deck.replace('=8', '=11'), 'E_HB_SIZE')
+
+
 def physics():
     deck = (HERE / 'physics.cir').read_text()
     # A drain shunt has no AC current under the ideal DC clamp. Place
@@ -553,3 +590,4 @@ if __name__ == '__main__':
     recovery()
     amplifier()
     ports()
+    port_constraints()

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gate_seed.hpp"
+#include "../node_groups.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -16,11 +17,21 @@ struct Ports {
         for (int i = 0; i < int(kept.size()); ++i) port[kept[i]] = i;
         circuit.nodes = int(kept.size());
         auto known = [&](int i) { return i < 0 || port[i] >= 0; };
-        for (const auto& d : c.devices)
-            if (d.branch >= 0 && known(d.pin[0]) && known(d.pin[1])) {
+        // D sees every port voltage held fixed. At DC a path of ideal
+        // voltage sources and inductors between fixed nodes would then
+        // leave its through current undetermined. Keep the closing
+        // branch in Newton, even if one or both ends are interior.
+        NodeGroups fixed(c.nodes+1);
+        for (int i : kept) fixed.join(i+1,0);
+        for (const auto& d : c.devices) if (d.branch >= 0) {
+            bool retain = d.kind == Kind::V || d.kind == Kind::L
+                ? !fixed.join(d.pin[0]+1,d.pin[1]+1)
+                : known(d.pin[0]) && known(d.pin[1]);
+            if (retain) {
                 port[d.branch] = int(kept.size());
                 kept.push_back(d.branch);
             }
+        }
 #ifdef MIRCH_OSDI
         for (const auto& d : active.devices) if (d.osdi_binding) {
             for (int i : d.osdi_binding->flows) {
@@ -85,9 +96,9 @@ struct Ports {
         int p = small.n;
         if (1LL*(p+1)*full.size() > 12000000)
             throw Error("E_HB_SIZE", "Reduce HB ports or harmonic orders for passive recovery.");
-        vector<Vec> response(p+1,Vec(full.size()));
         Vec drive(small.size());
         Balance equations(circuit,small,drive,stats,c,port);
+        vector<Vec> response(p+1,Vec(full.size()));
         Linear solver;
         Entries block;
         for (int h = 0; h < full.count(); ++h) {

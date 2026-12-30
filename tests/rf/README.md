@@ -90,6 +90,42 @@ orders (7, 2). The number of grid points depends on the waveform.
   All 154,050 real coefficients reduce to 300 for the coupled solve.
   The full and reduced answers agree to 1e-12 in volts or amps.
 
+## Ideal supply paths in reduced HB
+
+Holding nonlinear port voltages fixed in the interior solve can create a
+spurious ideal voltage loop. At DC an inductor from a voltage rail to a
+port has a known voltage but an unknown current. Keep one branch current
+in Newton whenever a path of independent voltage sources and inductors
+closes between fixed nodes, including ground. Try reduction even when
+less than half the rows can be eliminated if the full system exceeds the
+2,048 coefficient limit. A real loop of ideal sources still fails.
+
+Run `python3 tools/test.py rf` for a square-law check. The saturated MOS
+in [port_constraints](check.py) draws 231.25 µA DC and 25 µA peak at
+the difference frequency. At −3 MHz a 100 nH series inductor gives
++j47.124 µV at the drain. The test checks both branch currents and that
+phasor after reversing the declaration order and inserting an ammeter.
+
+The [BiCMOS cascode](../ronna/cases/24_bicmos_cascode_hb2_E_SINGULAR.cir)
+failed with `E_SINGULAR` at `afbe1b5`. With the Vdd–Ld path handled,
+`out/mirch-models` reduces 19 × 121 coefficients to 10 × 121. Probe
+`v(d2)` at (1,0), (0,1), (2,−1) and (−1,2). The two carriers measure
+34.43208 and 34.09711 mV peak. The two third-order products measure
+4.72460 and 4.95994 µV peak. Changing both orders from 5 to 4 or 6
+moved each complex result by less than 22 fV.
+
+For a time-domain check, replace both `tone(b a f 0)` drives with
+`sin(b a f 0 0 90)` and select BSIM4 4.8.3 to match Mirch's version
+mapping. Both engines warn about the same source and drain conductance
+resets. In ngspice 47 use `.options interp reltol=1e-6 abstol=1e-12
+vntol=1e-9` and `.tran 0.25p 150n 50n 0.25p`. Project the 400,000
+uniform samples over the 100 ns beat period as twice the mean of
+V(d2) × exp(−j2πft). The four complex voltages differ from HB by at
+most 0.0019% relative. Doubling the step and output spacing to 0.5 ps
+moved them by up to 0.004%. An initial 0.5 ps run with tighter
+tolerances (1e-7, 1e-15 and 1e-10) failed near startup at Vb2.
+This checks reduction and finite-order balance on shared model laws.
+
 ## Behavioral sources
 
 For a cosine tone at 1 MHz, `100n*ddt(v(in))` leads the input by 90°
