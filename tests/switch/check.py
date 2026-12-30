@@ -541,3 +541,36 @@ for method in ("bdf", "trap", "sdirk2"):
         reference = read(row, "load")
     else:
         close(row, "load", reference, .0001)
+
+# A 1 nS neutral shunt carries roughly -0.1 uA between two 20 A
+# windings. The current residual of a rounded sample can move n by
+# microvolts, even when both stage increments are accurate.
+neutral = """Vrail rail 0 12
+Vneg neg 0 -11
+Vtri tri 0 pulse(-1 1 0 25u 25u 0 50u)
+Va ref 0 sin(0 .8 1k)
+Bg g 0 V=v(ref)-v(tri)
+.model sw SW(Vt=.05 Vh=.01 Ron=.1 Roff=11)
+S1 rail a g 0 sw
+Rb neg b 1
+La a n 1.6m
+Lb b n 1.6m
+Rn n 0 1G
+.tran to=20u maxstep=5u maxsteps=2000
+.measure trip v(a) fall=1 level=0
+.measure vn v(n) at=20u
+.measure ia i(La) at=20u
+.measure ib i(Lb) at=20u
+"""
+# On falling through 40 mV the series resistance goes from 1.1 to
+# 12 ohms. Neglecting the tiny shunt gives the series RL solution.
+trip = 12e-6
+for _ in range(16):
+    trip = (.96 + .8*math.sin(2*math.pi*1e3*trip))/8e4
+current = 23/12 + (23/1.1-23/12)*math.exp(-12*(20e-6-trip)/3.2e-3)
+for extra in ("", ".model clamp D(Is=1p Rs=.02)\nD1 a rail clamp\n"):
+    row = run(neutral + extra)
+    close(row, "trip", trip, 1e-14)
+    close(row, "ia", current, 2e-6)
+    close(row, "vn", .5-5*current, 1e-5)
+    close(row, "ib", 1e-9*read(row, "vn")-read(row, "ia"), 1e-12)

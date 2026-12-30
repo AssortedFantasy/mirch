@@ -137,12 +137,12 @@ class Integrator {
     Vec filter_tail;
     vector<int> filter_variables;
 
-    void prepare_filters() {
+    void prepare_filters(bool switched = false) {
         NodeGroups groups(c.nodes+1);
         for (const auto& d : c.devices) {
             int p = d.pin[0], n = d.pin[1];
             if (d.kind == Kind::L) continue;
-            if (d.kind == Kind::R && d.branch < 0) {
+            if (d.kind == Kind::R && d.branch < 0 && !d.model.relay) {
                 if (p >= 0 && n >= 0) groups.join(p+1,n+1);
                 continue;
             }
@@ -153,6 +153,9 @@ class Integrator {
             auto exclude = [&](int i) { if (i >= 0 && i < c.nodes) groups.join(0,i+1); };
             for (int i : d.pin) exclude(i);
             if (d.physics) for (int i : d.physics->resolved_pins) exclude(i);
+#ifdef MIRCH_OSDI
+            if (d.osdi_binding) for (int i : d.osdi_binding->pins) exclude(i);
+#endif
         }
         vector<int> index(c.nodes+1,-1);
         for (int i = 0; i < c.nodes; ++i) if (int root = groups.find(i+1)) {
@@ -171,12 +174,15 @@ class Integrator {
             }
         }
         std::erase_if(filters,[&](const Filter& f) {
-            bool winding = false, shunt = false;
+            // In a switched network retain only a neutral node with
+            // a fixed return and multiple current-carrying windings.
+            int windings = 0;
+            bool shunt = false;
             for (auto [i,v] : f.boundary) {
                 if (i < c.nodes) shunt = true;
-                else winding = true;
+                else ++windings;
             }
-            return !winding || !shunt;
+            return !windings || !shunt || (switched && (f.rows.size()!=1 || windings<2));
         });
         if (filters.empty()) return;
         filter_tail.resize(c.size());
@@ -622,7 +628,7 @@ class Integrator {
     // A rounded G+C/h can lose a nearly cancelled return. Recheck the
     // stage correction against the actual currents without classifying
     // the linear network as nonlinear in the feedback error controller.
-    bool iterate_stages() const { return nonlinear || (balance && balance->refine_linear); }
+    bool iterate_stages() const { return nonlinear || !filters.empty() || (balance && balance->refine_linear); }
 
     void evaluate(const Vec& x, double source_time, double physics_time, System& s,
                   Vec* currents = nullptr, const System* predictor = nullptr) {
@@ -1433,6 +1439,9 @@ public:
             linear_tail.resize(c.size());
             if (iterate_stages()) trial_tail.resize(c.size());
         }
+        if (!projects && linear_tail.empty() && std::any_of(c.devices.begin(),c.devices.end(),
+                [](const auto& d) { return bool(d.model.relay); }) && weak_winding_return(c))
+            prepare_filters(true);
         std::sort(extra_breaks.begin(), extra_breaks.end());
         if (!linear_charge) {
             prepare_charge_ports();
@@ -2087,7 +2096,10 @@ public:
         // Verify the actual terminal balance at the rounded endpoint.
         if (!nonlinear) {
             if (linear_tail.empty()) {
-                for (int i = 0; i < c.size(); ++i) state[i] = x[i] + last[i];
+                // Filter stages already included the low part of each
+                // winding current when rounding the candidate state.
+                if (filters.empty())
+                    for (int i = 0; i < c.size(); ++i) state[i] = x[i] + last[i];
                 for (auto [node,value] : prescribed) state[node] = value;
             } else update_linear(x,last,linear_tail,true);
             evaluate(state, end, end, sys, &currents);

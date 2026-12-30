@@ -289,3 +289,25 @@ The SDIRK2 stage enforces the series current constraint on increments
 during short steps even with linear storage. Trapezoidal integration
 keeps the previous current out of static diode contact and junction
 equations. A junction with stored charge retains its displacement term.
+
+## Switched windings with a weak neutral return
+
+In the two-winding check at the end of `check.py`, a 1 GΩ neutral
+return carries about −102 nA. Rounding either 20 A current by one ulp
+can move the inferred neutral voltage by 3.55 µV. This error survives
+a shorter step. For an isolated neutral with a fixed resistive return,
+SDIRK2 now balances the changes in winding and return currents. It
+retains the usual absolute residual and interpolation tests. This works
+on both linear segments and those with a conducting device elsewhere.
+
+The reference falls through the switch threshold at 12.803607 µs.
+Ignoring the leak gives a series RL circuit with 3.2 mH, stepping from
+1.1 Ω to 12 Ω. Its predicted current at 20 µs is 20.403406 A. The test
+checks this separately from KCL including the leak. Run
+`python3 tests/switch/check.py out/mirch`.
+
+On `9b484b9`, Yocto 53 stalled at 19.966572 µs on the neutral-voltage
+test. The 4 ms three-phase run now gives 257.019087 V RMS line-to-line
+on AB and 7.526222 A RMS in phase A. Tightening both tolerances fivefold
+moved these by less than 1 µV and 1 µA. The 325.85 V six-step control
+uses a different drive pattern and cannot predict the PWM result.
