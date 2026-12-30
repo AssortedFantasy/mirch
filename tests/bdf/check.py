@@ -1254,6 +1254,40 @@ for outside in (pwm.replace("C2 load", "Cgate gate 0 1p\nC2 load"),
                 pwm.replace(".2*v(error)", "if(v(error)>0,.04,.01)")):
     assert run(outside, "tran.method=bdf", status="failed") == "E_OPTION"
 
+# Here a smooth driver across gate and source carries displacement
+# current. A PI knee upstream must still split the integration step.
+floating_pi = """.model sw nmos vto=1.5 kp=50m lambda=.01 cgs=20p cgd=5p
+.model catch d is=1u n=1.1 rs=.05 cjo=10p
+Vin rail 0 12
+Vsaw saw 0 pulse(0 1 0 1.98u 10n 10n 2u)
+Berr err 0 v=11.8-v(out)
+Bpi cmd 0 v=limit(.25*v(err)+20k*idt(v(err)),.05,.95)
+Bdriver gate x v=5*(1+tanh(50*(v(cmd)-v(saw))))
+M1 rail gate x x sw w=500u l=1u
+D1 0 x catch
+L1 x out 10u
+C1 out 0 20u
+R1 out 0 5
+.tran to=8u maxstep=50n
+.measure start v(cmd) at=0
+.measure cmd v(cmd) at=8u
+.measure area v(err) integral
+.measure out v(out) at=8u
+"""
+row = run(floating_pi, "--profile")
+assert row["stats"]["profile"]["probe_retries"] > 0, row
+check(row, "start", .05, 1e-10)
+output = row["results"]["out"]["value"]
+area = row["results"]["area"]["value"]
+check(row, "cmd", .25*(11.8-output)+2e4*area, 2e-8)
+assert .17 < row["results"]["cmd"]["value"] < .19, row
+check(run(floating_pi, "tran.rtol=1e-6", "tran.atol=1e-9"), "out", output, 2e-6)
+for outside in (floating_pi.replace("Bdriver gate x", "Bdriver gate 0"),
+                floating_pi.replace("C1 out", "Rgate gate x 1Meg\nC1 out"),
+                floating_pi + ".measure peak i(Vin) max\n"):
+    assert run(outside, "tran.method=bdf", status="failed") == "E_OPTION"
+
+
 # Reversing the kick interchanges the primary ends. Interchanging the
 # observations must preserve the envelope, including the late peak.
 royer = next((ROOT / "tests/ronna/cases").glob("04_*.cir")).read_text()

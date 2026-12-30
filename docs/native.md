@@ -396,8 +396,10 @@ Use a smooth drive or model the output resistance. See the
 Stage samples and a quadratic estimate can miss multiple reversals of
 a nonlinear control. Refine `maxstep` below the fastest input feature
 to check the result. BDF supports continuous corners such as LIMIT for
-[unloaded PWM controllers](../tests/bdf/README.md#continuous-pwm-controllers)
-on coupled MOS converters. Other behavioral event surfaces still require SDIRK2.
+[PWM controllers](../tests/bdf/README.md#continuous-pwm-controllers)
+on coupled MOS converters with unloaded gates and on uncoupled
+converters with smooth gate drivers and voltage measurements.
+Other behavioral event surfaces still require SDIRK2.
 
 Transient sensitivity treats some continuous `IF` and `?:` expressions
 as corners. For example, `IF(V(in)>0,V(in),.1*V(in))` has two slopes

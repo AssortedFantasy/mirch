@@ -971,6 +971,25 @@ and allowing four million steps moved the output by 11 µV and the
 secondary minimum by 0.6 mV, but the instantaneous secondary voltage
 at 8 µs changed from −2.509 V to −2.265 V.
 
+### PWM with gate overlap charge
+
+For uncoupled windings, auto and BDF can also follow a continuous
+controller knee upstream of a smooth, stateless gate driver. Each
+driver must prescribe Vgs directly. Level-1 gate overlap capacitance
+can draw current, but extra gate loads, current or power measurements,
+and feeding a floating gate back to the controller exclude this path.
+A change of command slope can change displacement current instantly.
+The interpolation check in this case is for voltage measurements.
+
+In Yocto 28 on `9b484b9`, SDIRK2 needed 6,181,662 steps to reach
+200 µs. Projected BDF took 288,735. Its 160–200 µs average was
+2.066381 V, within 0.4 µV of SDIRK2. The 11.989 V initial output
+winds up the integrator against its lower limit. Do not use this
+startup average as a regulated output prediction. To exercise a knee,
+`check.py` instead sets an 11.8 V reference. At 8 µs the command
+has risen from 0.05 V to 0.178826 V. The test integrates the measured
+error to check the command independently, then tightens both tolerances.
+
 ## Inductors and trapezoidal integration
 
 For a lightly loaded tank try `tran.method=trap`. One backward Euler

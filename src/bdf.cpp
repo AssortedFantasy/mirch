@@ -178,22 +178,25 @@ bool pwm_rectifier(const Circuit& c) {
                 (d.source.wave==Wave::DC || d.source.wave==Wave::Pulse || d.source.wave==Wave::PWL);
         })) return true;
     bool coupled=false, load=false, storage=false, diode=false, channel=false;
-    vector<bool> input(c.nodes), pulse(c.nodes), driven(c.nodes), connected(c.nodes);
-    vector<const Device*> laws;
+    bool winding=false, overlap=false, knots=false;
+    vector<bool> input(c.nodes), pulse(c.nodes), connected(c.nodes), gate(c.nodes);
+    vector<const Device*> driven(c.nodes), laws;
     for (const auto& d : c.devices) {
         auto [a,b,u,v]=d.pin;
         if (d.kind!=Kind::V && d.source.wave!=Wave::DC) return false;
         if (d.physics && d.physics->behavior) {
             const auto& data=*d.physics;
             auto law=data.model->build.target<BehaviorLaw>();
-            if (!law || d.branch<0 || b>=0 || a<0 || data.reads_time ||
+            if (!law || d.branch<0 || a<0 || data.reads_time ||
                 !data.current_inputs.empty() || law->dynamic_condition || law->unlatched_condition)
                 return false;
             for (const auto& state : law->states) if (state.differentiate) return false;
             for (const auto& g : law->boundaries)
                 if (g.surface!=BehaviorLaw::Surface::Knot) return false;
             if (driven[a]) return false;
-            driven[a]=true;
+            if (b>=0) connected[b]=true;
+            knots |= !law->boundaries.empty();
+            driven[a]=&d;
             laws.push_back(&d);
             continue;
         }
@@ -206,7 +209,8 @@ bool pwm_rectifier(const Circuit& c) {
             if (d.physics) return false;
             switch (d.kind) {
             case Kind::K: coupled=true; break;
-            case Kind::L: case Kind::D: break;
+            case Kind::L: winding=true; break;
+            case Kind::D: break;
             case Kind::R:
                 if (d.value<=0) return false;
                 load=true;
@@ -224,8 +228,9 @@ bool pwm_rectifier(const Circuit& c) {
                 else if (d.source.wave!=Wave::DC) return false;
                 break;
             case Kind::NMOS: case Kind::PMOS:
-                if (d.model.level!=1 || d.model.cgs || d.model.cgd || b<0 || v!=u) return false;
-                channel=true;
+                if (d.model.level!=1 || b<0 || v!=u) return false;
+                channel=gate[b]=true;
+                overlap |= d.model.cgs || d.model.cgd;
                 b=u; // only the channel terminals load a controller output
                 break;
             default: return false;
@@ -233,8 +238,17 @@ bool pwm_rectifier(const Circuit& c) {
         }
         for (int i : {a,b}) if (i>=0) connected[i]=true;
     }
-    if (!coupled || !storage || !load || !diode || !channel || laws.empty()) return false;
-    for (int i=0; i<c.nodes; ++i) if (driven[i] && connected[i]) return false;
+    if (!storage || !load || !diode || !channel || laws.empty()) return false;
+    // A smooth source-referenced driver can charge its own gate.
+    // A knee upstream may still change the displacement current
+    // instantaneously. Keep current probes on the one-sided path.
+    if (coupled ? overlap : (!winding || !overlap || !knots)) return false;
+    if (overlap) for (const auto& q : c.queries)
+        if (q.current || q.power || q.device_current>=0) return false;
+    for (int i=0; i<c.nodes; ++i) if (driven[i]) {
+        if (connected[i]) return false;
+        if (driven[i]->pin[1]>=0 && (!overlap || !gate[i])) return false;
+    }
     // Topological sort of the unloaded signal paths. An independent
     // carrier must reach every gate through these paths.
     vector<vector<int>> users(c.nodes);
@@ -246,6 +260,7 @@ bool pwm_rectifier(const Circuit& c) {
             int i=data.resolved_pins[j];
             if (i<0) continue;
             if (driven[i]) {
+                if (driven[i]->pin[1]>=0) return false;
                 ++degree[out];
                 users[i].push_back(out);
             } else if (!input[i]) return false;
@@ -261,9 +276,13 @@ bool pwm_rectifier(const Circuit& c) {
         }
     }
     if (ready.size()!=laws.size()) return false;
-    for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS)
-        if (!driven[d.pin[1]] || !pulse[d.pin[1]]) return false;
-    return validate_couplings(c);
+    for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {
+        const auto* drive=driven[d.pin[1]];
+        if (!drive || !pulse[d.pin[1]]) return false;
+        if (overlap && (drive->pin[1]!=d.pin[2] || drive->physics->guarded ||
+                        drive->physics_count)) return false;
+    }
+    return !coupled || validate_couplings(c);
 }
 
 namespace {
