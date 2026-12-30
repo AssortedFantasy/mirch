@@ -99,14 +99,23 @@ actual device Jacobians. This includes transistor gate charge, branch
 flux and the time-varying operating point of smooth behavioral equations.
 One factorization per stage serves every active tangent column.
 
-On a driven trial, the Newton update can move the initial state off
-a nonlinear device's algebraic constraints. If the corrected state
-cannot take its first step, Mirch tries the same instantaneous solve
-used at switch events, holding charge and flux. This supplies a new
-initial guess. The full trajectory, closure and correction checks still
-apply. `stats.restart_projections` counts these retries when used.
-Projecting every trial can prevent closure because the source current
-just after a PULSE corner may differ from the arriving current.
+Interpolating an oscillator crossing or taking a Newton step can violate
+a nonlinear device's algebraic constraints. If this state cannot take its
+first step, Mirch tries the instantaneous solve used at switch events,
+holding charge and flux while restoring current balance. An oscillator
+also gets this retry when its first step is so short that adding it to
+the period leaves the time unchanged. Such a start can stall near zero
+even after accepting many steps. `stats.restart_projections` counts
+these retries. On a driven circuit, projecting every trial can prevent
+closure because the current after a PULSE corner may differ from the
+arriving current.
+
+The projection supplies a new initial guess. It can move the phase node
+off the chosen level. The [phase regression](../tests/pss/check.py)
+uses a 1 MHz unit-circle oscillator with a nonlinear feedback voltage
+`tap = x + 4(x² + y² − 1)`. Its rising zero must occur at (0, −1).
+At 0.97 V initial radius, one projection moved the tap by 6 mV. The
+phase equation brought it back within 100 nV.
 
 For a sine drive in a loop of fixed capacitors, including Level 1 MOS
 `cgs` and `cgd`, an ideal source current can depend on the instantaneous
@@ -147,6 +156,8 @@ Two tests must pass at or below 1.
   tolerance at its cycle peak. The absolute current tolerance is
   `atol / 1000`. Adding the unrounded increments protects slow modes
   whose drift disappears in a subtraction of rounded endpoints.
+  For oscillators this maximum also includes the starting phase voltage
+  error divided by the voltage tolerance at the requested level.
 * `scaled_correction` checks the predicted state correction against those
   same budgets, plus relative period correction against `rtol` for an
   oscillator. In [the slow RC test](../tests/pss/check.py), the very
@@ -438,6 +449,25 @@ python3 tools/test.py cli/pss
 python3 bench/pss/check.py --mirch out/mirch --json
 python3 tests/transient/ring.py out/mirch out/references/bin/ngspice-47 --report
 ```
+
+The [Yotta replays](../tests/yotta/README.md) include two oscillator
+starts that failed at 0 s on `7e7b02a`. Run
+`python3 tests/yotta/replay.py out/mirch --case 5 --case 23`. With
+10 ns of startup and a 1.8 V rising threshold the coupled tanks gave
+1.216483 ns and 1.48608 V peak to peak at `ip`. The varactor tank gave
+1.047832 ns and 1.84134 V at `op`. Each loaded inductor requires a
+mean output of 1.8 V by volt-second balance. Both cycles stayed within
+1 µV of this value. Moving the threshold to 1.6 or 2.1 V changed the
+period by less than 1 fs.
+
+For a separate transient check, keep the devices and kick, replace the
+experiment with `.tran 0.5p 200n 0 0.5p` and set
+`.options reltol=1e-6 abstol=1e-11 vntol=1e-8` in ngspice 42. Measure
+the swing from 190 to 200 ns and divide the time from the first to
+sixth rising crossing in that window by five. This gave 1.216483 ns
+and 1.48607 V, then 1.047833 ns and 1.84134 V. The 1.57 V swing at
+`ip` from 10 to 30 ns includes startup overshoot. Agreement here checks
+the circuit models in these decks, without establishing hardware accuracy.
 
 Starting from `47fcc29`, one Linux x86-64 run with the first shooting solver
 took 5.32 s for nine cold processes including JSON consumption. Peak

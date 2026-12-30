@@ -238,6 +238,27 @@ R1 tank ref 500
     run(*args, deck=limited, error="E_PSS")
 
 
+def projected_phase():
+    # In microseconds r' = r(1-r²), theta' = 2*pi. On the unit circle
+    # tap = x, so its rising zero is (x,y) = (0,-1). Interpolating the
+    # crossing or taking a Newton step can violate the nonlinear tap law.
+    # Restoring it at fixed capacitor charge can shift the phase by mV.
+    deck = """Cx x 0 1n ic=.97
+Cy y 0 1n
+Bx 0 x I={250u*(V(x)-V(tap))*V(x)-.006283185307179586*V(y)}
+By 0 y I={250u*(V(x)-V(tap))*V(y)+.006283185307179586*V(x)}
+Btap tap 0 V={V(x)+4*(V(x)*V(x)+V(y)*V(y)-1)}
+.tran to=2u init=given rtol=1e-4 atol=1e-7
+"""
+    row = run("-", "--rise", "tap", "0", "--warmup", "2u", "--probe", "tap", deck=deck)
+    assert row["stats"]["restart_projections"] > 0
+    near(row["period_s"], 1e-6, 1e-11)
+    near(row["ripple_pp_v"], 2, 1e-4)
+    near(row["states"]["tap"]["start"], 0, 1e-7)
+    near(row["states"]["x"]["start"], 0, 1e-4)
+    near(row["states"]["y"]["start"], -1, 1e-4)
+
+
 def large_orbits():
     # All 150 state variables interact through a distributed RC filter.
     # Solve the ladder backwards from an open circuit with unit output.
@@ -465,6 +486,7 @@ def phase_noise():
 def main():
     startup_clamps()
     phase_motion()
+    projected_phase()
     white_noise()
     flicker_noise()
     phase_noise()

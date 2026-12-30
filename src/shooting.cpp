@@ -210,7 +210,7 @@ struct Tangent {
     }
 };
 
-Vec trajectory(const Circuit& c, Orbit& o) {
+Vec trajectory(const Circuit& c, Orbit& o, bool check_departure = false) {
     o.steps.clear();
     o.min = o.max = o.start;
     o.mean.assign(c.size(),0);
@@ -248,6 +248,13 @@ Vec trajectory(const Circuit& c, Orbit& o) {
         }
     };
     auto observe = [&](double end, const Vec& last, const Vec& first) {
+        // A failed restart can accept a few tiny steps and then stall.
+        // If the first step would round away on the next cycle, try a
+        // storage projection once before filling the tape at t ~ 0.
+        if (check_departure && o.steps.empty() && o.period+end==o.period) {
+            ++o.stats.rejected;
+            throw Error("E_TIME_RESOLUTION","Oscillator restart cannot resolve its first step at the cycle period.");
+        }
         require((o.steps.size()+1)*c.size() <= tape_limit, "Orbit tape too large. Check period and tolerances.");
         const auto& x = !departure.empty() ? departure : o.steps.empty() ? o.start : o.steps.back().end;
         Vec stage(first);
@@ -348,7 +355,12 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
                 throw PhaseLoss("Oscillator phase at " + c.names[p.phase] + " collapsed to roundoff on trial " +
                     std::to_string(o.iterations) + ". Check the phase level or try a PWL startup kick.");
         }
+        // The storage projection may move an algebraic phase voltage.
+        // Test this constraint at the requested level, even if the cycle
+        // peak gives the same node a much looser closure tolerance.
         dx[n] = p.level-o.start[p.phase];
+        double tol = sdirk::tolerance(c,p.phase,std::abs(p.level));
+        o.residual = std::max(o.residual,std::abs(dx[n])/tol);
         scale[n] = c.opt.rtol;
     }
     // Border I - dPhi with the log-period derivative and phase constraint.
@@ -624,17 +636,24 @@ bool integration_failure(const Error& e) {
 
 Vec trial(const Circuit& c, const Shooting& p, Orbit& o) {
     try {
-        return trajectory(c,o);
+        return trajectory(c,o,p.phase>=0);
     } catch (const Error& e) {
-        if (p.phase>=0 || o.iterations==1 || !o.steps.empty() || !integration_failure(e)) throw;
+        if ((p.phase<0 && o.iterations==1) || !o.steps.empty() || !integration_failure(e)) throw;
+        // Neither interpolation at a warmup crossing nor a Newton
+        // correction preserves nonlinear algebraic constraints exactly.
+        // Hold charge and flux while solving instantaneous KCL. Project
+        // only failed starts since right-limit currents at a PULSE corner
+        // need not equal the arriving currents used for closure.
+        try {
+            o.start = project_event(c,o.start,0,o.stats);
+        } catch (const Error& projection) {
+            if (p.phase<0) throw;
+            // An unsupported projection must still allow the original
+            // integration failure to trigger a longer oscillator warmup.
+            throw Error(e.code,string(e.what()) + " Restart projection failed. " + projection.what(),e.dc);
+        }
+        ++o.projections;
     }
-    // Newton preserves nonlinear algebraic constraints only to first
-    // order. If the corrected drive state cannot take even one step,
-    // hold its charge and flux and solve the instantaneous KCL again.
-    // Project only failed starts. At a PULSE corner the right-limit
-    // current need not equal the arriving current used for closure.
-    o.start = project_event(c,o.start,0,o.stats);
-    ++o.projections;
     return trajectory(c,o);
 }
 
@@ -642,7 +661,8 @@ void check_phase(const Circuit& c, const Shooting& p, const Orbit& o) {
     int i = p.phase;
     if (i < 0) return;
     double threshold = 10*sdirk::tolerance(c,i,std::abs(p.level));
-    if (!(o.min[i]<p.level-threshold && o.max[i]>p.level+threshold && o.steps.front().end[i]>p.level))
+    if (!(o.min[i]<p.level-threshold && o.max[i]>p.level+threshold &&
+          o.steps.front().end[i]>std::max(p.level,o.start[i])))
         throw PhaseLoss("Oscillator lost its rising phase or collapsed to equilibrium.");
     int falls = 0;
     double prev = p.level;
