@@ -2,6 +2,7 @@
 #include "sine.hpp"
 #include <cmath>
 #include <numbers>
+#include <span>
 
 namespace mirch {
 namespace {
@@ -61,8 +62,8 @@ std::array<double, 5> corners(const Vec& a, double t) {
 
 // Reduce the input phase before converting to radians. In particular,
 // sin(180 degrees) must give exactly zero at bias even at high amplitude.
-template<unsigned order>
-auto sinusoid(const Vec& a, double t) {
+template<bool slope_only>
+double sinusoid(const Vec& a, double t, std::span<double> rates = {}) {
     const long double age = std::max(0.L,static_cast<long double>(t)-sine::delay(a));
     const long double theta = sine::damping(a);
     const long double amplitude = theta ? a[1]*std::exp(-theta*age) : a[1];
@@ -72,37 +73,43 @@ auto sinusoid(const Vec& a, double t) {
     const bool odd = quadrant%2 != 0;
     const long double scale = (quadrant & 2) ? -amplitude : amplitude;
     auto value = [&] { return odd ? std::cos(angle) : std::sin(angle); };
-    if constexpr (order == 0) {
-        return double(a[0] + scale*value());
-    } else {
-        long double omega = sine::tau*a[2];
-        long double slope = omega*(odd ? -std::sin(angle) : std::cos(angle));
-        if constexpr (order == 1) {
-            if (theta) slope -= theta*value();
-            return double(scale*slope);
-        } else {
-            long double y = value();
-            // Differentiate the damped oscillation before adding the DC offset.
-            long double curvature = (theta*theta-omega*omega)*y - 2*theta*slope;
-            return std::array<double,3>{double(a[0]+scale*y), double(scale*(slope-theta*y)),
-                                        double(scale*curvature)};
+    auto quadrature = [&] { return odd ? -std::sin(angle) : std::cos(angle); };
+    const long double omega = sine::tau*a[2];
+    if constexpr (slope_only) {
+        long double slope = omega*quadrature();
+        if (theta) slope -= theta*value();
+        return double(scale*slope);
+    }
+    long double y = value();
+    const double voltage = double(a[0]+scale*y);
+    if (!rates.empty()) {
+        // Each derivative multiplies x + iy by -theta + i*omega.
+        // Add the DC offset only to the voltage, even if it swamps
+        // the entire AC signal at double precision.
+        long double x = quadrature();
+        for (auto& rate : rates) {
+            auto next = omega*x - theta*y;
+            x = -theta*x - omega*y;
+            y = next;
+            rate = double(scale*y);
         }
     }
+    return voltage;
 }
 } // namespace
 
-std::array<double,3> sine::motion(const Source& s, double t) {
-    return sinusoid<2>(s.args,t);
+void sine::motion(const Source& s, double t, Vec& derivatives) {
+    derivatives[0] = sinusoid<false>(s.args,t,std::span(derivatives).subspan(1));
 }
 
 double Source::sin_slope(double t) const {
     if (t < sine::delay(args)) return 0;
-    return sinusoid<1>(args,t);
+    return sinusoid<true>(args,t);
 }
 
 double Source::at(double t, double dc) const {
     if (wave == Wave::DC) return dc;
-    if (wave == Wave::Sin) return sinusoid<0>(args,t);
+    if (wave == Wave::Sin) return sinusoid<false>(args,t);
     if (wave == Wave::Tone || wave == Wave::Mix) {
         auto cosine = [t](double f, double phase) {
             return std::cos(2*std::numbers::pi*(f*t + std::remainder(phase,360.)/360));

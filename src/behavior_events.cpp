@@ -7,6 +7,7 @@
 #include <cmath>
 #include <numbers>
 #include <numeric>
+#include <unordered_map>
 
 namespace mirch {
 
@@ -156,7 +157,10 @@ static const Device* voltage_drive(const Circuit& c, int& p, int& q, int& sign,
                 auto& g = law->graph;
                 const auto& root = g.node(law->root);
                 if (root.op!=IrOp::Sub || g.node(root.a).op!=IrOp::Var ||
-                    g.node(root.b).op!=IrOp::Var) continue;
+                    g.node(root.b).op!=IrOp::Var) {
+                    if (mode==BehaviorRate::Mode::Direct) return &d;
+                    continue;
+                }
                 p = d.physics->resolved_pins[g.node(root.a).index];
                 q = d.physics->resolved_pins[g.node(root.b).index];
             }
@@ -335,49 +339,135 @@ static void evaluate_law(const PhysicsGraph& graph, const PhysicsDeviceData& dat
     }
 }
 
-// A second meter must read the derivative of the first voltage law,
-// including the rates in its private coordinates. Differencing that
-// voltage would hold its stationary value at startup, even when the
-// first derivative has a different right limit. Propagate drivers
-// with known value, slope and curvature on each smooth interval.
-using Motion = std::array<double,3>;
-using Drive = std::function<Motion(double,bool)>;
-
-static Drive known_motion(const Circuit& c, int p, int q, bool differentiated) {
-    int sign;
-    auto d = voltage_drive(c,p,q,sign,BehaviorRate::Mode::Direct);
-    if (!d) return {};
-    if (d->kind==Kind::V) {
-        return [d,sign,differentiated](double t, bool right) {
+// A meter reading another meter needs one more derivative of each of
+// its rate inputs. Propagate the required order upstream, then import
+// each smooth voltage law with its local controls and private rate
+// coordinates bound to the corresponding derivatives. No differencing
+// across the jump from stationary bias to the initial right limit.
+struct VoltageMotion {
+    struct SourceMotion {
+        const Device* d;
+        Vec values;
+        void sample(double t, bool right) {
             const auto& s = d->source;
-            // Screen the primitive rate before adding a DC offset can
-            // hide an impulse. A curvature jump alone is a finite step.
-            if (differentiated && right && t>0) {
-                bool jump = s.wave==Wave::Sin ? t==sine::delay(s.args) && s.sin_slope(t)!=0 :
-                            s.right_slope(t)!=s.right_slope(std::nextafter(t,0.));
-                if (jump)
-                    throw Error("E_BEHAVIOR",d->name + " changes slope inside a chained ddt. "
-                                "Use a smooth source to avoid a derivative impulse.");
-            }
+            bool jump = false;
             if (s.wave==Wave::Sin && (right ? t>=sine::delay(s.args) : t>sine::delay(s.args))) {
-                auto m = sine::motion(s,t);
-                if (sign<0) for (auto& v : m) v = -v;
-                return m;
+                sine::motion(s,t,values);
+                // Before the delay every positive-order derivative is
+                // zero. The last requested derivative may itself step.
+                if (right && t>0 && t==sine::delay(s.args))
+                    jump = std::any_of(values.begin()+1,values.end()-1,[](double v) { return v!=0; });
+            } else {
+                values[0] = s.at(t,d->value);
+                auto left = std::nextafter(t,0.);
+                auto slope = s.right_slope(right ? t : left);
+                values[1] = double(slope);
+                std::fill(values.begin()+2,values.end(),0.);
+                jump = right && t>0 && values.size()>2 && slope!=s.right_slope(left);
             }
-            double slope = s.right_slope(right ? t : std::nextafter(t,0.));
-            return Motion{sign*s.at(t,d->value),sign*slope,0.};
-        };
-    }
-    auto law = d->physics->model->build.target<BehaviorLaw>();
-    if (law->branch!=2) return {};
-    auto g = law->graph;
-    auto first = g.diff_forward_time()[law->root];
-    auto second = g.diff_forward_time()[first];
-    return [=,graph=std::move(g),scratch=Vec{}](double t, bool) mutable {
-        evaluate_law(graph,*d->physics,{},nullptr,t,scratch);
-        return Motion{sign*scratch[law->root],sign*scratch[first],sign*scratch[second]};
+            // Screen the primitive before large offsets or cancellation
+            // in later laws can hide a required impulse.
+            if (jump)
+                throw Error("E_BEHAVIOR",d->name + " has a derivative jump inside a chained ddt. "
+                            "Use a smooth source to avoid a derivative impulse.");
+        }
     };
-}
+    PhysicsGraph graph;
+    PhysicsDeviceData data;
+    Vec x, scratch;
+    vector<SourceMotion> sources;
+    std::unordered_map<const Device*,vector<ExprId>> cache;
+
+    vector<ExprId> build(const Circuit& c, const Device& d, int order) {
+        auto [it,fresh] = cache.try_emplace(&d);
+        auto& result = it->second;
+        // A pending entry is a feedback loop. Leave it to the solver.
+        if (!fresh && (result.empty() || int(result.size())>order)) return result;
+        result.clear();
+        if (d.kind==Kind::V) {
+            sources.push_back({&d,Vec(order+1)});
+            for (int j=0; j<=order; ++j) result.push_back(graph.var(int(x.size())+j).id());
+            x.resize(x.size()+order+1);
+            return result;
+        }
+
+        const auto& law = *d.physics->model->build.target<BehaviorLaw>();
+        const int stride = law.branch;
+        PhysicsGraph::Specialization spec;
+        spec.hoist_recip = false;
+        spec.var_expr.assign(stride*(order+1),graph.constant(0.).id());
+        vector<int> state(law.first_state,-1);
+        int slot = law.first_state;
+        for (const auto& s : law.states) {
+            if (!s.differentiate) return {}; // idt needs the solved history
+            const auto& n = law.graph.node(s.input);
+            if (n.op==IrOp::Time) spec.var_expr[slot] = graph.constant(1.).id();
+            else {
+                if (n.op!=IrOp::Sub) return {};
+                const auto& a = law.graph.node(n.a);
+                const auto& b = law.graph.node(n.b);
+                if (a.op!=IrOp::Var || b.op!=IrOp::Var || b.index!=a.index+1 ||
+                    b.index>=law.first_state) return {};
+                state[a.index] = slot;
+            }
+            ++slot;
+        }
+        const auto& pins = d.physics->resolved_pins;
+        for (int i=2; i<law.first_state; i+=2) {
+            int p=pins[i], q=pins[i+1], sign;
+            auto drive = voltage_drive(c,p,q,sign,BehaviorRate::Mode::Direct);
+            if (!drive) return {};
+            auto v = build(c,*drive,order+(state[i]>=0));
+            if (v.empty()) return {};
+            if (sign<0) for (auto& id : v) id = (-Expr(&graph,id)).id();
+            // Use local (v,0) pairs even for overlapping, floating or
+            // reversed controls. The private rate starts one order later.
+            for (int j=0; j<=order; ++j) {
+                spec.var_expr[i+j*stride] = v[j];
+                if (state[i]>=0) spec.var_expr[state[i]+j*stride] = v[j+1];
+            }
+        }
+
+        // Differentiate just this law, so shared upstream expressions
+        // aren't differentiated again for each path through the circuit.
+        PhysicsGraph local;
+        PhysicsGraph::Specialization params;
+        params.hoist_recip = false;
+        params.param_val = d.physics->params;
+        params.has_param_val.assign(params.param_val.size(),1);
+        auto roots = law.graph.specialize_into(local,params,{law.root});
+        for (int j=0; j<order; ++j) {
+            if (local.size()>100000)
+                throw Error("E_RANGE",d.name + " has too many terms in a chained ddt.");
+            roots.push_back(local.diff_forward_time(stride)[roots.back()]);
+        }
+        return result = local.specialize_into(graph,spec,roots);
+    }
+
+    ExprId finish(ExprId rate) {
+        // Higher derivatives often depend on just one term per meter.
+        // Discard the intermediate series before evaluating at each stage.
+        cache.clear();
+        data.resolved_pins.resize(x.size());
+        std::iota(data.resolved_pins.begin(),data.resolved_pins.end(),0);
+        PhysicsGraph live;
+        PhysicsGraph::Specialization spec;
+        spec.hoist_recip = false;
+        auto root = graph.specialize_into(live,spec,{rate})[0];
+        graph = std::move(live);
+        return root;
+    }
+
+    double at(ExprId root, double t, bool right) {
+        auto start = x.begin();
+        for (auto& s : sources) {
+            s.sample(t,right);
+            start = std::copy(s.values.begin(),s.values.end(),start);
+        }
+        evaluate_law(graph,data,x,nullptr,t,scratch);
+        return scratch[root];
+    }
+};
 
 static bool voltage_rate(const Circuit& c, int& p, int& q, BehaviorRate& rate,
                          BehaviorRate::Mode mode) {
@@ -390,52 +480,12 @@ static bool voltage_rate(const Circuit& c, int& p, int& q, BehaviorRate& rate,
         return true;
     }
     if (mode!=BehaviorRate::Mode::Direct) return false;
-    auto law = d->physics->model->build.target<BehaviorLaw>();
-    // An ordinary time-only drive has no inputs and uses just the
-    // explicit time partial. An integrator needs the trajectory.
-    vector<int> inputs;
-    for (const auto& state : law->states) {
-        if (!state.differentiate) return false;
-        auto& n = law->graph.node(state.input);
-        if (n.op==IrOp::Time) inputs.push_back(-1);
-        else {
-            if (n.op!=IrOp::Sub) return false;
-            auto& a = law->graph.node(n.a);
-            auto& b = law->graph.node(n.b);
-            if (a.op!=IrOp::Var || b.op!=IrOp::Var || b.index!=a.index+1 ||
-                b.index>=law->first_state) return false;
-            inputs.push_back(a.index);
-        }
-    }
-    vector<Drive> drives;
-    auto data = *d->physics;
-    for (int i=2; i<law->first_state; i+=2) {
-        bool differentiated = std::ranges::find(inputs,i)!=inputs.end();
-        auto drive = known_motion(c,data.resolved_pins[i],data.resolved_pins[i+1],differentiated);
-        if (!drive) return false;
-        drives.push_back(std::move(drive));
-    }
-    // Evaluate the original partials on local differential pairs (v,0).
-    // This also works for overlapping inputs and a floating reference.
-    std::iota(data.resolved_pins.begin(),data.resolved_pins.end(),0);
-    rate.clock = [d,law,slope=BehaviorSlope(*d),data=std::move(data),inputs=std::move(inputs),
-                  drives=std::move(drives),x=Vec(law->branch),dx=Vec(law->branch),
-                  ddx=Vec(law->first_state)](double t, bool right) mutable {
-        for (int i=2; i<law->first_state; i+=2) {
-            auto m = drives[i/2-1](t,right);
-            x[i] = m[0];
-            dx[i] = m[1];
-            ddx[i] = m[2];
-        }
-        int j = law->first_state;
-        for (int i : inputs) {
-            x[j] = i<0 ? 1 : dx[i];
-            dx[j] = i<0 ? 0 : ddx[i];
-            ++j;
-        }
-        evaluate_law(slope.graph,data,x,nullptr,t,slope.value);
-        double v = slope.value[slope.clock];
-        for (int i=2; i<law->branch; ++i) v += slope.value[slope.partial[i-2]]*dx[i];
+    VoltageMotion motion;
+    auto roots = motion.build(c,*d,1);
+    if (roots.empty()) return false;
+    auto root = motion.finish(roots[1]);
+    rate.clock = [d,root,motion=std::move(motion)](double t, bool right) mutable {
+        double v = motion.at(root,t,right);
         if (!std::isfinite(v))
             throw Error("E_DEVICE",d->name + " has nonfinite voltage slope.");
         return v;

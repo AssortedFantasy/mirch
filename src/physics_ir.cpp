@@ -394,7 +394,7 @@ Expr exponent_slope(Expr x, Expr y, Expr value) {
 
 std::vector<ExprId> diff_forward_impl(PhysicsGraph& g,
                                       const std::function<bool(const IrNode&)>& is_target,
-                                      size_t n_orig) {
+                                      size_t n_orig, int32_t derivative_stride = 0) {
     const ExprId zero = g.constant(0.0).id();
     const ExprId one = g.constant(1.0).id();
     std::vector<ExprId> d(n_orig, zero);
@@ -405,6 +405,10 @@ std::vector<ExprId> diff_forward_impl(PhysicsGraph& g,
         const ExprId id = static_cast<ExprId>(i);
         if (is_target(node)) {
             d[i] = one;
+            continue;
+        }
+        if (derivative_stride && node.op == IrOp::Var) {
+            d[i] = g.var(node.index + derivative_stride).id();
             continue;
         }
         switch (node.op) {
@@ -542,10 +546,10 @@ std::vector<ExprId> PhysicsGraph::diff_forward_var(int32_t var_index) {
     }, size());
 }
 
-std::vector<ExprId> PhysicsGraph::diff_forward_time() {
+std::vector<ExprId> PhysicsGraph::diff_forward_time(int32_t derivative_stride) {
     return diff_forward_impl(*this, [](const IrNode& n) {
         return n.op == IrOp::Time;
-    }, size());
+    }, size(), derivative_stride);
 }
 
 std::vector<ExprId> PhysicsGraph::diff_forward_param(int32_t param_index) {

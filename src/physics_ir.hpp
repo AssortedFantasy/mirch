@@ -234,7 +234,9 @@ public:
     // Exact Symbolic Forward-Mode AD with respect to one leaf (Var, Time, or Param).
     // Returns a vector mapping every node id in [0, N_before) to its derivative ExprId.
     std::vector<ExprId> diff_forward_var(int32_t var_index);
-    std::vector<ExprId> diff_forward_time();
+    // A positive stride advances each live variable to its next time
+    // derivative in [v, v', v'', ...]. Otherwise hold variables fixed.
+    std::vector<ExprId> diff_forward_time(int32_t derivative_stride = 0);
     std::vector<ExprId> diff_forward_param(int32_t param_index);
 
     // Exact Symbolic Reverse-Mode AD (Adjoint / VJP) from weighted outputs.

@@ -800,6 +800,40 @@ solve(delay.replace("sin(0 1 100k 1u 0 90)", "pwl(0 0 1u 1 2u 0)").replace(
 # A real capacitor still holds the arriving voltage of the first meter.
 solve("Cextra mid 0 1p\n" + delay.replace("1u 0 90", "0"), error="E_SINGULAR")
 
+# A delayed cosine can step at the second meter. The third meter
+# would have to differentiate that very step, even under a large offset.
+third = delay.replace("B2 out 0 V={", "B3 z 0 V={1u*ddt(v(out))}\nB2 out 0 V={1e16+")
+# The squared input has a fundamental, a second harmonic and a
+# decaying envelope. For z = exp(p*t - i*pi/3), its value is
+# 1 + 2 Re(z) + Re(z**2)/2 + |z|**2/2 in units of 100 ns.
+pole = complex(-.01,w)
+z = cmath.exp(10*pole-1j*math.pi/3)
+meters = "".join(f"B{i} x{i} 0 V={{100n*ddt(v(x{i-1}))}}\n" for i in range(6,0,-1))
+meters += """.tran to=1u
+.measure third v(x3) at=1u
+.measure sixth v(x6) at=1u
+"""
+for method in ("auto", "bdf", "trap", "sdirk2"):
+    assert "impulse" in solve(third, "tran.method="+method, error="E_BEHAVIOR")
+    for source in ("Vin a 0 sin(1 1 1meg 0 100k 30)",
+                   "Bin a 0 V={1+exp(-100k*time)*sin(2*pi*1meg*time+pi/6)}"):
+        trace = solve(source+"\nBsq x0 0 V={sqr(v(a))}\n"+meters, "tran.method="+method)
+        for name,n in (("third",3),("sixth",6)):
+            target = 2*(pole**n*z).real + .5*((2*pole)**n*z*z).real
+            target += .5*(2*pole.real)**n * abs(z)**2
+            check(trace, **{name:target})
+
+# Neither input in a feedback loop is prescribed. In microseconds
+# x'' + x = t with x(0)=x'(0)=0, and y=-x'.
+loop = solve("""B1 x 0 v={1u*ddt(v(y))+1Meg*time}
+B2 y 0 v={-1u*ddt(v(x))}
+.tran to=1u maxstep=1n
+.measure x v(x) at=1u
+.measure y v(y) at=1u
+""")
+assert abs(loop["x"] - (1-math.sin(1))) < 1e-6, loop
+assert abs(loop["y"] - (math.cos(1)-1)) < 1e-6, loop
+
 # One side of the differentiated voltage has a prescribed slope and
 # the other side participates in feedback. Eliminating u gives
 # 2 us * y' + y = 1 us * cmd'. At each command knee y stays continuous

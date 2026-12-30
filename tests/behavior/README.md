@@ -36,8 +36,23 @@ Run `python3 tests/behavior/check.py out/mirch` to check a squared
 damped sine on a floating input, a clock and explicit time together.
 A delayed cosine gives a finite step. Reversing a ramp requires an
 impulse even if a 10¹⁶ V offset hides the jump. The check conservatively
-rejects changes of the underlying slope. Deeper chains, feedback and
-guarded laws have no general analytic rate propagation.
+rejects changes of the underlying slope.
+
+Ronna case 01 on `afbe1b5` reached the same initialization failure with
+a third meter. Each meter now requests the derivative order it needs
+from its inputs. For a 1 V, 1 MHz sine with three 100 ns factors, the
+third voltage is `−(0.2π)³ cos(2π·1 MHz·t)` V. The original sample at
+2.25 µs is a zero crossing. The default run returned 0.765 nV, and a
+run ending at 1 µs returned −0.248050213442399 V at the negative peak.
+
+The same [behavior checks](check.py) square a damped sine before six
+meters. The fundamental, second harmonic and decaying envelope predict
+−1.10011142836536 V at meter three and 0.605084919133256 V at meter six
+after 1 µs. All four method settings were within 5 fV for both SIN and
+an equivalent time expression. A delayed cosine must fail at meter three
+even when a large offset hides the curvature jump. Guarded laws and
+feedback still require the electrical trajectory. A two-meter loop checks
+that path against `x″ + x = t` with time in microseconds.
 
 A switched buck converter checks the same identity across commutation.
 The inductor current continues through turn-off, so the output capacitor
