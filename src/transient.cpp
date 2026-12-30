@@ -1928,11 +1928,20 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     // this is elimination of an algebraic identity. Reverse keeps the
     // original equation, including the partial of an editable unity gain.
     auto mode = tangent ? BehaviorRate::Mode::Adjoint :
-                switches || observer ? BehaviorRate::Mode::Replay : BehaviorRate::Mode::Direct;
+                observer || (switches && !histories.empty()) ? BehaviorRate::Mode::Replay :
+                switches ? BehaviorRate::Mode::Switched : BehaviorRate::Mode::Direct;
     vector<BehaviorRate> mixed;
     auto rates = BehaviorRate::prepare(original,released,mode,&mixed);
     if (!rates.empty() && (switches || observer || tangent))
         throw Error("E_OPTION","Prescribed ddt rates require a direct transient without switch projection.");
+    // A switched solve owns its circuit already. Install the rate taps
+    // there too, so an event and the following smooth stages see the
+    // same differentiated voltage. Keep the live latch resistances.
+    if (switches && released) {
+        for (size_t i=0; i<released->devices.size(); ++i)
+            switches->network.devices[i].physics = std::move(released->devices[i].physics);
+        released.reset();
+    }
     if (BehaviorEvents::latched(original,!tangent && !observer)) {
         if (observer || tangent)
             throw Error("E_SENSITIVITY","Behavioral predicates require an event-time derivative.");

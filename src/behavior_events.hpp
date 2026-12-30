@@ -60,7 +60,7 @@ struct BehaviorRate {
     int sign;
     std::function<double(double)> clock;
     double at(double t, bool right = false) const;
-    enum class Mode { Direct, Replay, Adjoint };
+    enum class Mode { Direct, Replay, Adjoint, Switched };
     static vector<BehaviorRate> prepare(const Circuit&, std::unique_ptr<Circuit>&, Mode,
                                         vector<BehaviorRate>* mixed = nullptr);
 };

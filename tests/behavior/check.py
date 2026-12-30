@@ -753,6 +753,32 @@ control = solve(pid.replace("ddt(v(err))", "(ddt(v(cmd))-1Meg*v(n1,y))"))
 for key, value in model.items():
     assert abs(value - control[key]) < 1e-5, (key,value,control[key])
 
+# At a switch edge the winding keeps its current and the capacitor
+# keeps its voltage. The copied error is initially stationary, then
+# moves by less than an ulp as the diode commutates. Check the slope
+# after turn-off directly against output KCL, in both orientations.
+switched = """.model d1 d is=1e-14 n=1.05 rs=1 cjo=1p tt=2n
+.model sw1 sw vt=.5 vh=.05 ron=.5 roff=1meg
+Vbus bus 0 12
+Vref ref 0 5
+Vgate gate 0 pulse(1 0 250n 20n 20n 2u 3u)
+Berr err 0 V=v(ref)-v(out)
+Brate slew 0 V=1u*ddt(v(err))
+S1 bus sw gate 0 sw1
+D1 0 sw d1
+L1 sw out 50u
+Cout out 0 22u
+Rload out 0 10
+.tran to=1u maxsteps=10000
+.measure vo v(out) at=.9u
+.measure amp i(L1) at=.9u
+.measure rate v(slew) at=.9u
+"""
+for copy in (switched, switched.replace("v(ref)-v(out)", "v(out,ref)").replace("1u*ddt", "-1u*ddt")):
+    result = solve(copy)
+    expected = (result["vo"]/10-result["amp"])/22
+    assert abs(result["rate"]-expected) < 1e-10 and expected > 0, (result,expected)
+
 # The same ramp through a copied feedback voltage must give the same
 # transient adjoint. Check the closed-loop partial against two cold runs.
 def rate_partial(body, field):

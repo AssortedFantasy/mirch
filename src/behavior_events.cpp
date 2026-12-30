@@ -138,9 +138,11 @@ static bool voltage_rate(const Circuit& c, int& p, int& q, BehaviorRate& rate,
             else continue;
             if (d.kind==Kind::V && (d.source.wave==Wave::Sin ||
                 d.source.wave==Wave::PWL || d.source.wave==Wave::Pulse)) {
-                // An alias can end on a prescribed drive. Keep the
-                // original ddt stencil for the adjoint in that case.
-                if (mode==BehaviorRate::Mode::Adjoint && !seen.empty()) return false;
+                // A copied drive can use its underlying voltage increments
+                // even when analytic rates are unavailable during replay
+                // or switch projection.
+                if ((mode==BehaviorRate::Mode::Adjoint || mode==BehaviorRate::Mode::Switched) &&
+                    !seen.empty()) return false;
                 rate.source = &d.source;
                 return true;
             }
@@ -155,7 +157,7 @@ static bool voltage_rate(const Circuit& c, int& p, int& q, BehaviorRate& rate,
                 auto law = d.physics->model->build.target<BehaviorLaw>();
                 if (!law || law->dynamic_condition || !law->states.empty()) continue;
                 if (law->branch==2) {
-                    if (mode==BehaviorRate::Mode::Adjoint) continue;
+                    if (mode==BehaviorRate::Mode::Adjoint || mode==BehaviorRate::Mode::Switched) continue;
                     rate.clock = [&d, slope=BehaviorSlope(d)](double t) mutable {
                         slope.evaluate(d,{},t);
                         double v = slope.value[slope.clock];
@@ -258,6 +260,7 @@ vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
                         if (u < 0 && w >= 0 && (w == p || w == q))
                             mixed->push_back({rate.row,&v.source,1,{}});
                     }
+                    if (mode==Mode::Switched) continue;
                     for (const auto& cap : original.devices) {
                         if (!voltage_cap(cap)) continue;
                         bool reverse = cap.pin[0] == q && cap.pin[1] == p;

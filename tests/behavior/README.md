@@ -19,6 +19,15 @@ controller's error instead can stall the solver near a turning point.
 Direct integration follows unity-gain differential copies down to their
 controls and evaluates the time partial of smooth time-only sources.
 
+A switched buck converter checks the same identity across commutation.
+The inductor current continues through turn-off, so the output capacitor
+initially moves by less than one ulp of the error signal. On `7e7b02a`
+the copied derivative exhausted 10,000 steps near 261 ns. The switched
+solver now differentiates the underlying voltage increments during
+integration and uses the same wiring during event projection. At 900 ns
+the meter reads 7.75067 mV. The test checks both polarities against
+`1 us * (Vout/Rload - IL) / Cout`.
+
 A derivative of a voltage difference can combine a prescribed ramp
 and a solved feedback voltage. Direct SDIRK2 detects slope changes
 on a grounded drive after following voltage copies. It solves for
