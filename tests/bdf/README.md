@@ -1282,3 +1282,21 @@ average. The 10 V clamp leaves only about 20 µV across that output.
 For 01.06, nominal and tighter motor neutral averages agree within 0.2 µV
 at 12.000059 V. For 07.01, the Zeta output average moved from 9.853344 V
 to 9.853346 V and accepted intervals fell from 450,921 to 33,940.
+
+## Smooth floating PWM with gate capacitance
+
+A level-1 gate driver can prescribe a smooth voltage relative to the
+moving source, including feedback through an RC compensator. Gate
+overlap charge then draws a displacement current. On the four-cycle
+buck in `check.py`, SDIRK2 collapses its step trying to interpolate
+the driver current after 0.65 ns. Auto can select projected BDF when
+every driver reads a grounded pulse, the voltage laws are smooth and
+stateless, each body is tied to its source and the circuit includes
+a winding, positive load, capacitor and contacted junction storage.
+Use a DC start and `rtol <= 1e-4`.
+
+The measured voltage integral across 10 kΩ divided by 50 µs predicts
+the change across 5 nF to within 10 µV. On consolidated 01.04 the
+500–600 µs output average was 4.695984 V, moving 1.3 µV with tenfold
+tighter tolerances. This startup average provides no evidence of a
+stable periodic solution.

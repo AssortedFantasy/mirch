@@ -215,6 +215,65 @@ bool driven_bsim_rc(const Circuit& c, bool timed) {
     });
 }
 
+// A smooth voltage law can directly prescribe Vgs even with gate
+// overlap charge. Avoid controlling the trajectory by interpolation of
+// the two SDIRK stage currents through that law. BDF projects the
+// charge defect instead. Keep discontinuities and sensed currents out.
+bool smooth_gate_converter(const Circuit& c) {
+    if (c.prebias || c.opt.rtol>1e-4) return false;
+    bool overlap=false, junction=false, load=false, capacitor=false;
+    vector<bool> pulse(c.nodes);
+    vector<const Device*> laws(c.nodes);
+    for (const auto& d : c.devices) {
+        auto [p,n,s,b] = d.pin;
+        if (d.physics && d.physics->behavior) {
+            auto law=d.physics->model->build.target<BehaviorLaw>();
+            if (!law || d.branch<0 || p<0 || laws[p] || d.physics->guarded || d.physics->reads_time ||
+                !d.physics->current_inputs.empty() || !law->states.empty()) return false;
+            laws[p]=&d;
+        } else if (junction_diode(d)) {
+            if (junction_storage(d)) {
+                if (!(junction_resistance(d,c.opt.temp_c+273.15)>0)) return false;
+                junction=true;
+            }
+        } else {
+            if (d.physics || (d.kind!=Kind::V && d.source.wave!=Wave::DC)) return false;
+            switch (d.kind) {
+            case Kind::V:
+                if (d.source.wave==Wave::DC) break;
+                if (d.source.wave!=Wave::Pulse || (p<0)==(n<0)) return false;
+                pulse[std::max(p,n)]=true;
+                break;
+            case Kind::R:
+                if (!(d.value>0)) return false;
+                load=true;
+                break;
+            case Kind::L: break;
+            case Kind::C: capacitor |= d.value>0; break;
+            case Kind::D: break;
+            case Kind::NMOS: case Kind::PMOS:
+                if (d.model.level!=1 || n<0 || s!=b) return false;
+                overlap |= d.model.cgs>0 || d.model.cgd>0;
+                break;
+            default: return false;
+            }
+        }
+    }
+    if (!overlap || !junction || !load || !capacitor) return false;
+    for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {
+        auto gate=laws[d.pin[1]];
+        if (!gate || gate->pin[1]!=d.pin[2]) return false;
+        const auto& law=*gate->physics;
+        bool carrier=false;
+        for (int j=2; j<law.model->num_external_ports(); ++j) {
+            int i=law.resolved_pins[j];
+            if (i>=0 && pulse[i]) carrier=true;
+        }
+        if (!carrier) return false;
+    }
+    return true;
+}
+
 // Choose once, after exact and structural methods have declined. Eligibility
 // is a cost heuristic. A failed integration must reach
 // the caller with its own diagnostics, never restart on a different grid.
@@ -323,6 +382,8 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         }
         return choose(TranMethod::Bdf,"Driven CMOS network with capacitive storage.");
     }
+    if (winding && voltage && extra_laws && (nmos || pmos) && smooth_gate_converter(c))
+        return choose(TranMethod::Bdf,"Smooth pulse-controlled MOS gate with overlap and winding storage.");
     if (winding && current && !voltage && (nmos || pmos) && current_driven_tank(c))
         return choose(TranMethod::Bdf,"Current-excited MOS tank with junction storage.");
     // Releasing a clamped DC bias also excites the storage. Limit
