@@ -71,6 +71,25 @@ def sensitivity():
     assert delay["results"]["middle"]["derivatives"] == {"T1.td":middle}
     impedance = run(edge,options=(*options,"--wrt","T1.z0"))
     assert math.isclose(impedance["results"]["knee"]["derivatives"]["T1.z0"],1/450,rel_tol=1e-8)
+    # Fixed relative delay offsets of 6.10 and 3.05 ps both miss the
+    # whole four-picosecond pulse and agree on a false zero derivative.
+    # At the zero crossing the launch slope is -1e12 V/s. Each return
+    # sees another two flights of delay and both reflection factors.
+    narrow = """Vdrive d 0 pwl(0 0 1p 0 2p 1 4p -1 5p 0)
+Rs d a 50
+T1 a 0 b 0 z0=50 td=100n
+Rl b 0 50
+.tran to=101n
+.measure middle v(b) at=1.00003e-7
+"""
+    delay = run(narrow,options=(*options,"--wrt","T1.td"))
+    assert math.isclose(delay["results"]["middle"]["derivatives"]["T1.td"],5e11,rel_tol=1e-8), delay
+    for sign in (-1,1):
+        check(run(narrow,f"T1.td={1e-7+sign*.25e-12:.17g}"),"middle",sign*.125,1e-10)
+    echo = narrow.replace("101n","301n").replace("1.00003","3.00003")
+    delay = run(echo,"Rs.r=100","Rl.r=100",options=(*options,"--wrt","T1.td"))
+    assert math.isclose(delay["results"]["middle"]["derivatives"]["T1.td"],4e12/27,rel_tol=1e-8), delay
+
     dynamic = run("C1 b 0 2p\n"+deck,options=options,status="failed")
     assert dynamic["error"]["code"] == "E_SENSITIVITY", dynamic
 

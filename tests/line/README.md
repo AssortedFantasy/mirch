@@ -40,8 +40,15 @@ R/E/G terminations and DC, PWL or PULSE drives. Dynamic terminations
 and measurements that select events require a different derivative.
 
 The JSON field `derivative_scope.method` is `centered_line`. Each field
-costs four additional forward solves at relative offsets ±1/16384 and
-±1/32768. Every solve reconstructs its own arrival times and reflections.
+costs four additional forward solves. The initial relative offsets are
+±1/16384 and ±1/32768. Delay offsets shrink to keep even repeated
+flights within a quarter of the nearest distinct waveform interval at
+a sample or integration boundary. The shortest launch ramp also limits
+the step. This matters for a 4 ps bipolar pulse arriving after 100 ns.
+Both original offsets would step over its zero crossing and incorrectly
+report a flat response. The [regression](check.py) checks the 5 × 10¹¹ V/s
+slope there and a second arrival after three flights. Every solve
+reconstructs its own arrival times and reflections.
 Mirch compares the two centered slopes and the one-sided slopes, then
 uses Richardson extrapolation. A strobe exactly on an arriving corner
 can have different left and right delay derivatives. Such an observation

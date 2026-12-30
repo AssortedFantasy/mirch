@@ -279,10 +279,14 @@ void line_gradients(const Circuit& c, Design& design) {
               (d.source.wave == Wave::DC || d.source.wave == Wave::PWL || d.source.wave == Wave::Pulse),
               d.name+" requires a delayed history derivative. Use linear R/E/G terminations and DC, PWL or PULSE drives.");
     Circuit trial = c;
+    Vec knots;
     auto solve = [&]() {
         Meter meter(trial);
         Stats work;
-        line(trial,[&](double t, const Vec& x){ meter.sample(t,x); },work,LineMode::Auto);
+        line(trial,[&](double t, const Vec& x) {
+            if (!out.line_runs) knots.push_back(t);
+            meter.sample(t,x);
+        },work,LineMode::Auto);
         check(work.method == "line-pwl","Expected piecewise-linear delayed waves.");
         ++out.line_runs;
         out.forward.method = work.method;
@@ -293,11 +297,50 @@ void line_gradients(const Circuit& c, Design& design) {
         return meter.finish();
     };
     out.values = solve();
+
+    // A sampled zero crossing can look flat if both radii step over
+    // the entire pulse. Limit the motion of every echo near each sample
+    // and integration endpoint. A path reaching time t can traverse
+    // this line at most t/(td-h) times. Keep the two sides of a knot
+    // distinct for the one-sided slope test, even at rounded arrivals.
+    double launch = infinity;
+    for (const auto& d : c.devices) {
+        const auto& args = d.source.args;
+        if (d.source.wave == Wave::PWL) {
+            for (size_t i=2; i<args.size(); i+=2) launch = std::min(launch,args[i]-args[i-2]);
+        } else if (d.source.wave == Wave::Pulse) {
+            launch = std::min({launch,args[3],args[4]});
+        }
+    }
+    auto delay_radius = [&](double td) {
+        const double outer = td*detail::compact_step;
+        double h = outer, latest = 0;
+        auto bound = [&](double t) {
+            if (t < td-outer) return;
+            latest = std::max(latest,t);
+            double gap = launch;
+            double rounding = 8*std::numeric_limits<double>::epsilon()*t;
+            auto left = std::lower_bound(knots.begin(),knots.end(),t-rounding);
+            auto right = std::upper_bound(knots.begin(),knots.end(),t+rounding);
+            if (left != knots.begin()) gap = std::min(gap,t-*std::prev(left));
+            if (right != knots.end()) gap = std::min(gap,*right-t);
+            h = std::min(h,.25*gap/std::ceil(t/(td-outer)));
+        };
+        for (const auto& q : c.queries) {
+            if (q.metric == Metric::Value) bound(q.at);
+            else { bound(q.from); bound(q.to); }
+        }
+        // A sub-tick movement can leave every perturbed sample unchanged.
+        check(h > 128*std::numeric_limits<double>::epsilon()*latest,
+              "The local line feature is too narrow to resolve a delay derivative.");
+        return 2*((td+h/2)-td);
+    };
     for (auto& row : out.gradients) row.resize(out.nominal.size());
     vector<stencil::Samples> samples(c.queries.size());
     auto column = [&](size_t k, double& field, const string& key, double scale = 1) {
         if (!out.edit.name.empty() && !out.edit.fields.contains(key)) return;
-        const double base = field, h = std::abs(base)*detail::compact_step;
+        const double base = field;
+        const double h = key.ends_with(".td") ? delay_radius(base) : std::abs(base)*detail::compact_step;
         check(base+h/2 != base && std::isfinite(std::abs(base)+h),
               key+" needs a representable nonzero nominal for a line stencil.");
         for (int arm : {0,1,3,4}) {
