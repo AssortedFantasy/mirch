@@ -846,10 +846,21 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         default: throw Error("E_TRACE", "Unexpected time-domain operation for " + q.name);
         }
     }
-    if (!jump) for (auto& w : flux) {
+    for (auto& w : flux) {
         const auto& q = circuit.queries[w.query];
-        if (t == q.from) for (auto& term : w.terms) term.start = x[term.branch];
-        if (t == q.to) for (auto& term : w.terms) term.end = x[term.branch];
+        if (t < q.from || t > q.to) continue;
+        double voltage = std::abs(read(x,q));
+        if (!jump) {
+            for (auto& term : w.terms) {
+                double current = x[term.branch];
+                if (t == q.from) term.start = current;
+                if (t == q.to) term.end = current;
+                w.current_scale += std::abs(static_cast<long double>(term.coefficient)*current);
+            }
+            if (t > q.from)
+                w.voltage_area += (t-begin)*std::midpoint(voltage,w.previous_voltage);
+        }
+        w.previous_voltage = voltage;
     }
     if (!jump) for (auto& s : series) {
         const auto& q = circuit.queries[s.query];
@@ -897,12 +908,15 @@ Results Meter::finish() const {
         // windows or unresolved subtraction on top of a large DC bias.
         if (result.status != "ok" || !std::isfinite(w.terms.front().start) ||
             !std::isfinite(w.terms.front().end)) continue;
-        long double delta = 0, scale = 0;
-        for (auto [branch,m,start,end] : w.terms) {
-            delta += m*(static_cast<long double>(end)-start);
-            scale += std::abs(static_cast<long double>(m))*std::max(std::abs(start),std::abs(end));
-        }
-        if (std::abs(delta) <= 64*std::numeric_limits<double>::epsilon()*scale) continue;
+        long double delta = 0;
+        for (auto& term : w.terms)
+            delta += term.coefficient*(static_cast<long double>(term.end)-term.start);
+        // Even a large endpoint difference can consist of thousands
+        // of one-ulp increments, all rounded in the same direction.
+        // Compare accumulated roundoff with both the net change and
+        // the unsigned volt-seconds available for cancellation.
+        long double noise = std::numeric_limits<double>::epsilon()*w.current_scale;
+        if (std::abs(delta) <= 64*noise || noise >= circuit.opt.rtol*w.voltage_area) continue;
         if (q.index != circuit.devices[w.winding].pin[0]) delta = -delta;
         double value = delta/(q.metric == Metric::Avg ? q.to-q.from : 1);
         if (!std::isfinite(value)) continue;

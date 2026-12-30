@@ -41,6 +41,8 @@ class Meter {
             double start = infinity, end = infinity;
         };
         vector<Term> terms;
+        long double current_scale = 0, voltage_area = 0;
+        double previous_voltage = 0;
     };
     vector<FluxWindow> flux;
     void prepare_flux();
