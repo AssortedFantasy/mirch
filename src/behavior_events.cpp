@@ -180,7 +180,8 @@ static bool voltage_rate(const Circuit&, int& p, int& q, BehaviorRate&, Behavior
 // underlying voltage increments, before they are rounded to an absolute
 // sample of V(x). Preserve the original control for the rest of the law.
 // Insert the taps before private states without changing the MNA layout.
-static void tap_rate(PhysicsModel& model, size_t index) {
+static void tap_rate(PhysicsModel& model, size_t index, Vec& added,
+                     const Device* transform = nullptr, int sign = 1) {
     auto& law = *model.build.target<BehaviorLaw>();
     const int first = law.first_state;
     PhysicsGraph::Specialization spec;
@@ -190,6 +191,31 @@ static void tap_rate(PhysicsModel& model, size_t index) {
     vector<ExprId> ids(law.graph.size());
     std::iota(ids.begin(),ids.end(),0);
     PhysicsGraph dst;
+    if (transform) {
+        // y = f(x) with x the voltage of an integrator. Store x' in
+        // the private rate slot and use f'(x) x' everywhere y' occurs,
+        // including guard surfaces. Differencing two saturated f values
+        // can otherwise turn a single voltage bit into a huge rate.
+        const auto& data = *transform->physics;
+        const auto& upstream = *data.model->build.target<BehaviorLaw>();
+        auto graph = upstream.graph;
+        auto slope = graph.diff_forward_var(2)[upstream.root];
+        PhysicsGraph::Specialization input;
+        input.hoist_recip = false;
+        input.var_remap = {0,1,first,first+1};
+        input.param_offset = int(model.params.size());
+        Expr gain(&dst,graph.specialize_into(dst,input,{slope})[0]);
+        const int z = first+int(index);
+        spec.var_expr.resize(z+1,kInvalidExpr);
+        spec.var_expr[z] = ((sign<0 ? -gain : gain)*dst.var(z+2)).id();
+        auto suffix = " chain" + std::to_string(index);
+        model.id += suffix + (sign<0 ? "-" : "+") + data.model->id;
+        for (auto param : data.model->params) {
+            param.name = suffix + "." + param.name;
+            model.params.push_back(std::move(param));
+        }
+        added.insert(added.end(),data.params.begin(),data.params.end());
+    }
     auto map = law.graph.specialize_into(dst,spec,ids);
     law.root = map[law.root];
     for (auto& s : law.states) {
@@ -208,6 +234,26 @@ static void tap_rate(PhysicsModel& model, size_t index) {
     model.id += " tap" + std::to_string(index);
     model.ports.insert(model.ports.begin()+first,
                        {{"tap"+std::to_string(first)},{"tap"+std::to_string(first+1)}});
+}
+
+// Only a continuous primitive may replace the differenced voltage.
+// No hidden time term, latched arm, or derivative of another rate.
+static const Device* integrated_control(const Circuit& c, int& p, int& q, int& sign) {
+    int a=p, b=q;
+    auto f = voltage_drive(c,a,b,sign,BehaviorRate::Mode::Direct);
+    if (!f || !f->physics || f->physics->reads_time) return nullptr;
+    auto law = f->physics->model->build.target<BehaviorLaw>();
+    if (!law || !law->states.empty() || law->first_state!=4) return nullptr;
+    int u=f->physics->resolved_pins[2], v=f->physics->resolved_pins[3];
+    int i=u, j=v, orientation;
+    auto driver = voltage_drive(c,i,j,orientation,BehaviorRate::Mode::Direct);
+    if (!driver || !driver->physics) return nullptr;
+    auto inner = driver->physics->model->build.target<BehaviorLaw>();
+    if (!inner || inner->states.size()!=1 || inner->states.front().differentiate) return nullptr;
+    const auto& output = inner->graph.node(inner->root);
+    if (output.op!=IrOp::Var || output.index!=inner->first_state) return nullptr;
+    p=u; q=v;
+    return f;
 }
 
 vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
@@ -235,9 +281,11 @@ vector<BehaviorRate> BehaviorRate::prepare(const Circuit& original,
                 const int a=p,b=q;
                 if (!voltage_rate(original,p,q,rate,mode)) {
                     if (mode == Mode::Replay) continue;
-                    if (a!=p || b!=q) {
+                    int sign=1;
+                    auto transform = mode==Mode::Adjoint ? nullptr : integrated_control(original,p,q,sign);
+                    if (transform || a!=p || b!=q) {
                         if (!model) model = std::make_shared<PhysicsModel>(*data.model);
-                        tap_rate(*model,i);
+                        tap_rate(*model,i,added,transform,sign);
                         taps.insert(taps.end(),{p,q});
                     }
                     if (mode==Mode::Adjoint) continue;

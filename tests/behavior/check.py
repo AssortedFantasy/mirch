@@ -756,6 +756,28 @@ for method in ("auto", "bdf", "trap", "sdirk2"):
         target = -.2*math.pi*math.sin(.2*math.pi*t)
         assert abs(trace[f"x{i}"] - target) < 1e-5, (method,t,target,trace[f"x{i}"])
 
+# Yocto 46. The phase is a solved integral. Near saturation the output
+# can be identical in both stages even while the phase is advancing.
+phase_meter = """.param gain=25
+Bph p 0 V=idt(10Meg)
+Bfb 0 fb V={.5*(1+tanh(gain*sin(2*pi*v(p))))}
+Bmeasure out 0 V={1n*ddt(v(0,fb))}
+.tran to=101n init=given maxstep=500p maxsteps=10000
+.measure y1 v(out) at=1n
+.measure y2 v(out) at=50n
+.measure y3 v(out) at=100n
+.measure area v(out) integral from=0 to=25n
+"""
+for method in ("sdirk2", "bdf", "trap"):
+    for polarity in (1, -1):
+        meter = phase_meter if polarity == 1 else phase_meter.replace("v(0,fb)", "v(fb)")
+        reading = solve(meter, "tran.method="+method)
+        for key, t in (("y1", 1), ("y2", 50), ("y3", 100)):
+            angle = math.tau*t/100
+            expected = polarity*math.pi/4*math.cos(angle)/math.cosh(25*math.sin(angle))**2
+            assert abs(reading[key]-expected) < 1e-5, (method, polarity, reading)
+        assert abs(reading["area"]-polarity*.5e-9) < 2e-15, reading
+
 # A floating differential input, a clock and time itself contribute
 # three rates to the first meter. Work in microseconds.
 chained = """B2 out 0 V={1u*ddt(v(tap))}

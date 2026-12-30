@@ -94,6 +94,17 @@ drive supplies its slope after the solver checks its voltage. This avoids
 a duplicate constraint, including with a shifted reference and reversed
 meter. Independent parallel voltage drives still fail the rank check.
 
+For a smooth, time-independent voltage law of one integrated voltage,
+direct transient meters apply the chain rule at each stage. The private
+rate coordinate follows the integrator, so a saturated output losing a
+voltage bit cannot turn that bit into a large rate. The 10 MHz test
+checks both orientations of a phase detector, including its π/4 V peak
+and the area under the first quarter-cycle. On `9b484b9` all three
+integrators failed. In the original Yocto 46 feedback loop the final
+control voltage was −56.308651 mV, within 1 nV of expanding the
+derivative in the input deck. This tests the implemented circuit. Its
+phase detectors have no connection to the charge pump.
+
 On `fb42859`, releasing a clamp with a three-stage behavioral drive
 failed at a singular slope pivot. The `storage.py` cascade starts at
 0.5 V and integrates at 1 V/µs. Gains of two and three give 6 V/µs
