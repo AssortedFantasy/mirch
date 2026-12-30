@@ -635,21 +635,25 @@ bool integration_failure(const Error& e) {
 }
 
 Vec trial(const Circuit& c, const Shooting& p, Orbit& o) {
+    // A Newton update can move the state off its algebraic constraints.
+    // A few tiny accepted steps need not resolve that mismatch. Save the
+    // last trial's first sample before trajectory replaces the tape.
+    const double previous_first = o.steps.empty() ? 0 : o.steps.front().time;
     try {
         return trajectory(c,o,p.phase>=0);
     } catch (const Error& e) {
-        if ((p.phase<0 && o.iterations==1) || !o.steps.empty() || !integration_failure(e)) throw;
-        // Neither interpolation at a warmup crossing nor a Newton
-        // correction preserves nonlinear algebraic constraints exactly.
+        if ((p.phase<0 && o.iterations==1) || !integration_failure(e)) throw;
+        if (!o.steps.empty() && o.steps.back().time>=previous_first) throw;
+        // A crossing interpolated during warmup can also miss KCL.
         // Hold charge and flux while solving instantaneous KCL. Project
         // only failed starts since right-limit currents at a PULSE corner
         // need not equal the arriving currents used for closure.
         try {
             o.start = project_event(c,o.start,0,o.stats);
         } catch (const Error& projection) {
-            if (p.phase<0) throw;
-            // An unsupported projection must still allow the original
-            // integration failure to trigger a longer oscillator warmup.
+            if (p.phase<0 && o.steps.empty()) throw;
+            // Preserve the failure after partial progress. On an oscillator
+            // it can still trigger a longer warmup.
             throw Error(e.code,string(e.what()) + " Restart projection failed. " + projection.what(),e.dc);
         }
         ++o.projections;

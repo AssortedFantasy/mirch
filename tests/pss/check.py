@@ -154,6 +154,38 @@ R1 out 0 100
         assert row["contracting_power"] > 0
 
 
+def floating_pair():
+    # The n node only sees the parallel RC and the sinusoidal current.
+    # At steady state d = Vp - Vn has phasor 1/(1 + j*w*R*C) in sine convention.
+    # Both MOSFETs saturate (|d| < Vto), and Ib through Rtail fixes Vtail.
+    # Their square-law currents sum to 1 mA, so the common mode must obey
+    # 2*(Vcm - 1.5)^2 + d^2/2 = 1. A linear Newton update misses that curve.
+    deck = """Iac n p sin(0 1m 1Meg)
+R1 p n 1k
+C1 p n 500p
+Ib 0 p 1m
+Rtail tail 0 1k
+.model pair nmos level=1 vto=.5 kp=200u
+M1 p n tail 0 pair w=10u l=1u
+M2 p p tail 0 pair w=10u l=1u
+.tran to=1u rtol=1e-4
+"""
+    # On the old solver both accepted a step before stalling. Only the
+    # smaller capacitor's first step rounded away at the cycle period.
+    for cap, rc in (("500p", .5e-6), ("3n", 3e-6)):
+        response = 1 / (1 + 1j*math.tau*1e6*rc)
+        d = response.imag
+        common = 1.5 + math.sqrt(.5 - d*d/4)
+        row = run("-", "--period", "1u", "--probe", "p", "C1.c="+cap, deck=deck)
+        states = row["states"]
+        for side in ("start", "end"):
+            near(states["p"][side], common + d/2, 5e-6)
+            near(states["n"][side], common - d/2, 5e-6)
+        for side in ("min", "max"):
+            near(states["tail"][side], 1, 1e-9)
+        near(row["ripple_pp_v"], abs(response), 3e-5)
+
+
 def startup_clamps():
     # At the RC corner Vout lags by 45 degrees. The clamp supplies 0.9 mA
     # at DC and must be absent from the repeating circuit and its tangent.
@@ -493,6 +525,7 @@ def main():
     large_orbits()
     delayed_sine()
     capacitive_loop()
+    floating_pair()
     records_and_stream()
     # Warmup projects the directly driven depletion current. Shooting
     # differentiates the raw stages, which must remain available to it.
@@ -529,6 +562,14 @@ C1 out 0 1u
     slow = run(*clock, deck=rc)
     near(slow["mean_v"], 0.5, 6e-9)
     assert slow["iterations"] > 1
+
+    # A real breakpoint can round away on the next cycle. Driven shooting
+    # must keep the local time and leave a successful trial unprojected.
+    delayed = rc.replace("pulse(0 1 0 ", "pulse(0 1 1e-23 ")
+    edge = run(*clock, "--wave", deck=delayed)
+    assert edge["iterations"] > 1 and not edge["stats"].get("restart_projections")
+    assert edge["wave_s_v"][1][0] == 1e-23
+    near(edge["mean_v"], .5, 1e-7)
 
     # A 10,000-Q series resonator has unit complex gain at resonance.
     # Orbit closure alone does not bound the phase error.

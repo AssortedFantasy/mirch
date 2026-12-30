@@ -100,15 +100,24 @@ flux and the time-varying operating point of smooth behavioral equations.
 One factorization per stage serves every active tangent column.
 
 Interpolating an oscillator crossing or taking a Newton step can violate
-a nonlinear device's algebraic constraints. If this state cannot take its
-first step, Mirch tries the instantaneous solve used at switch events,
-holding charge and flux while restoring current balance. An oscillator
-also gets this retry when its first step is so short that adding it to
-the period leaves the time unchanged. Such a start can stall near zero
-even after accepting many steps. `stats.restart_projections` counts
-these retries. On a driven circuit, projecting every trial can prevent
-closure because the current after a PULSE corner may differ from the
-arriving current.
+a nonlinear device's algebraic constraints. A trial can take tiny steps
+and then stall near zero. If integration fails before reaching the first
+accepted time of the previous cycle trial, Mirch retries once. It solves
+for instantaneous current balance at fixed charge and flux, as at a
+switch event. This also applies when no step succeeds after a Newton
+update or a crossing interpolation. An oscillator gets this retry if
+adding the first step to the cycle period leaves the time unchanged.
+`stats.restart_projections` counts the retries. On a driven circuit,
+projecting every trial can prevent closure because the current after a
+PULSE corner may differ from the arriving current.
+
+In the [floating RC pair](../tests/pss/check.py), a 1 MHz current drive
+sets the differential voltage while two saturated MOSFETs constrain
+the common mode. At `e749ae1` the second trial stalled after one step
+of 1.59 × 10⁻²⁴ s with 500 pF and 1.95 × 10⁻²² s with 3 nF. Only the
+first step size rounds away at 1 µs. After one projection, both starting
+voltages agreed with the RC phasor and square-law current balance to
+within 2 µV in both cases. Run `python3 tools/test.py cli/pss`.
 
 The projection supplies a new initial guess. It can move the phase node
 off the chosen level. The [phase regression](../tests/pss/check.py)
@@ -172,6 +181,13 @@ and twice the specified drive period. For driven circuits a positive
 had 1-norm below 0.99. The direct solver checks powers of two through 65,536.
 Zero means unresolved, including plain autonomous shooting where phase
 is neutral. [Oscillator noise](#oscillator-phase-noise) checks transverse decay. This local numerical check cannot establish global stability.
+
+When testing divide-by-two operation, specifying twice the drive period
+also admits a response that repeats every drive cycle. Use `--wave` to
+compare samples one drive cycle apart. In a symmetric differential
+divider, the outputs should exchange values over that interval. Check
+that their difference is appreciable and compare with a long transient
+from the same startup.
 
 ## Large orbits
 
