@@ -142,6 +142,7 @@ struct Balance {
     struct HalfGrids {
         Vec a, z;
         bool hidden_a = false, hidden_z = false;
+        int unresolved_gate = -1;
     };
 
     // A two-axis FFT can miss an entire region, even with conduction
@@ -180,10 +181,82 @@ struct Balance {
         for (auto [p,n,threshold] : surfaces) check(p,n,threshold);
     }
 
+    bool loaded_gate(int node) const {
+#ifdef MIRCH_BSIM4
+        if (!std::any_of(nonlinear.devices.begin(),nonlinear.devices.end(),[&](const Device& d) {
+            return d.bsim && d.bsim_gate_current && d.pin[1] == node;
+        })) return false;
+        // A prescribed voltage can sustain current at unretained modes.
+        for (auto [r,k,a] : admittance)
+            if (r == node && k >= nonlinear.nodes && k < b.n && a != 0) return false;
+        return true;
+#else
+        (void)node;
+        return false;
+#endif
+    }
+
+    // BSIM4 gate tunneling can give a narrow pulse with a steep knee.
+    // A uniform grid can move that pulse between samples as the Newton
+    // bias changes. Use the stamped current's departure from its secant
+    // to locate bends. This is a mesh heuristic, never a stopping test.
+    Vec current_cuts(const Grid& g, const Vec& x) const {
+        Vec cuts;
+#ifdef MIRCH_BSIM4
+        if (g.b.n != 1 || std::none_of(nonlinear.devices.begin(),nonlinear.devices.end(),
+            [](const Device& d) { return d.bsim && d.bsim_gate_current; })) return cuts;
+        System s;
+        Vec state(b.n);
+        auto sample = [&](double phase) {
+            Complex z = std::polar(1.,phase);
+            for (int i : pins) {
+                Complex v{};
+                for (int h = b.count()-1; h > 0; --h) v = (v+b.get(x,h,i))*z;
+                state[i] = x[i] + 2*v.real();
+            }
+            ++stats.hb_samples;
+            stamp(nonlinear,state,0,s);
+            return s.f;
+        };
+        auto refine = [&](auto&& self, double a, double z, const Vec& f, const Vec& h) -> void {
+            if (z-a < 1e-12) return;
+            double mid = (a+z)*.5;
+            Vec m = sample(mid);
+            for (int i : pins) {
+                // Ignore sub-pA bends when choosing the mesh.
+                double peak = std::max({5e-11,std::abs(f[i]),std::abs(h[i]),std::abs(m[i])});
+                if (std::abs(m[i]-.5*(f[i]+h[i])) < .02*peak) continue;
+                if (cuts.size() >= (1<<16)) throw Error("E_HB_SIZE", "Too many HB current panels.");
+                cuts.push_back(mid);
+                self(self,a,mid,f,m);
+                self(self,mid,z,m,h);
+                break;
+            }
+        };
+        int n = round_grid(std::max({16,4*nonlinear.opt.harmonics+1,nonlinear.opt.samples}));
+        Vec f = sample(0);
+        for (int k = 0; k < n; ++k) {
+            double a = turn*k/n, z = turn*(k+1)/n;
+            Vec h = sample(z);
+            auto before = cuts.size();
+            refine(refine,a,z,f,h);
+            if (cuts.size() != before) {
+                cuts.push_back(a);
+                cuts.push_back(z);
+            }
+            f.swap(h);
+        }
+#else
+        (void)g;
+        (void)x;
+#endif
+        return cuts;
+    }
+
     void evaluate(const Grid& g, const Vec& x, const Vec& low, Residual& out,
                     Entries* jac = nullptr,
                     HalfGrids* half = nullptr) const {
-        const Panels panels(nonlinear.opt,b,g,x,surfaces);
+        const Panels panels(nonlinear.opt,b,g,x,surfaces,current_cuts(g,x));
         const int n = panels.rule.empty() ? g.size() : int(panels.rule.size());
         const int p = int(pins.size());
         if (n > (1<<20) || 3LL*n*p > 8000000)
@@ -263,7 +336,19 @@ struct Balance {
         std::fill_n(scale.begin(),nonlinear.nodes,.001);
         for (auto& row : rows) {
             double peak = 0;
+            // Compare time and spectral mean square (Parseval). A tiny
+            // residual on retained modes can coexist with a large omitted
+            // gate current through a finite drive impedance.
+            double energy = 0;
+            if (half && !panels.rule.empty() && loaded_gate(row.row))
+                for (int t = 0; t < n; ++t)
+                    energy += panels.rule[t].weight * std::norm(row.f[t]);
             row.transform(g,panels);
+            if (energy > 1e-24) {
+                double kept = std::norm(row.f[0]);
+                for (int h = 1; h < b.count(); ++h) kept += 2*std::norm(row.f[h]);
+                if (energy > 2*kept) half->unresolved_gate = row.row;
+            }
             for (int h = 0; h < b.count(); ++h) {
                 auto m = b.modes[h];
                 auto v = row.value(g.index(m.k,m.l),m.omega);
@@ -328,7 +413,10 @@ struct Balance {
             throw Error("E_HB_NEWTON", message);
         };
         double error = norm(current.value,current.scale);
-        for (int iter = 0; iter < 40; ++iter) {
+        // An overdriven exponential junction can take many full Newton
+        // updates to return to the range of quadratic convergence.
+        constexpr int limit = 80;
+        for (int iter = 0; iter < limit; ++iter) {
             // A picoampere can drive a high-impedance node to volts. Check
             // the state correction even when the KCL residual is tiny.
             ++stats.newton;
@@ -375,7 +463,7 @@ struct Balance {
                 error = norm(current.value,current.scale);
             }
         }
-        stalled("Harmonic balance exhausted 40 Newton iterations.");
+        stalled("Harmonic balance exhausted " + std::to_string(limit) + " Newton iterations.");
     }
 };
 
@@ -449,6 +537,10 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
                 equations.evaluate(grid,x,low,trial,&jac);
                 equations.pole.verify(jac,equations.b.size(),equations.stats);
             }
+            if (half.unresolved_gate >= 0)
+                throw Error("E_HB_ORDER", c.names[half.unresolved_gate] +
+                            " has over half its squared gate current outside retained harmonics. "
+                            "Check a settled .tran with .four or increase harmonics.");
             equations.stats.method = "hb-newton";
             return x;
         }

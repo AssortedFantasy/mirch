@@ -71,7 +71,8 @@ orders (7, 2). The number of grid points depends on the waveform.
 * The nonlinear path starts with the linearized response to the full
   drive at the mean-drive operating point. If this overbiases a junction
   and the solve fails, Mirch retries from the operating point with damping
-  from the first step. It compensates linear sums and state updates, then
+  from the first step. Each attempt allows 80 iterations for overdriven
+  exponential junctions. It compensates linear sums and state updates, then
   evaluates currents F, charges Q and their analytic derivatives using
   the same device implementations as transient analysis. Each output
   mode h uses F[h] + jω[h]Q[h]. A Jacobian block couples h to m through
@@ -123,6 +124,40 @@ drain load in [the same test](regions.py), order 3 gives a 6.133 mA spur,
 below a 7 mA limit. Order 32 gives 7.4664 mA, within 31 nA of a direct
 quadratic load-line solution at 32,768 phases. The difference comes from
 omitted voltage harmonics. Raising only the quadrature density misses it.
+
+## Can a resolved current pulse still give the wrong gain?
+
+In one-tone BSIM4 circuits with gate current enabled, Mirch bisects
+phase intervals where a stamped current at the midpoint departs from
+its secant by at least 2% of the local peak and at least 1 pA. The
+existing Gauss rule integrates these intervals. The refinement test
+bisects even the narrowest resulting panel. This costs extra device
+evaluations and can still miss a pulse between all probes.
+
+For these panels, Mirch compares mean-square nonlinear conduction
+current at a gate node against its retained Fourier power, including
+DC. If the RMS exceeds 1 pA and over half the power is missing, it
+reports `E_HB_ORDER`. A large omitted current through the drive
+impedance can change the gate voltage and the answer at the fundamental.
+The check skips nodes with direct branch-current terms, including ideal
+voltage drives. It sees the combined nonlinear row at the external gate.
+It is a warning threshold for severe truncation, with no error bound.
+
+Two amplifier examples from the Exa gauntlet at base `fb42859` illustrate
+the difference. With a 1.109 V peak drive into the BJT amplifier (16),
+the first grid needed 46 Newton iterations. At order 11 the output
+fundamental and third harmonic were 3.25264 V and 1.05854 V peak.
+Order 31 gave 3.25397 V and 1.06673 V, close to 3.25403 V and 1.06674 V
+from `.tran 5p 160n` and `.four 100Meg v(out)`.
+
+The BSIM4 amplifier (32) with a 50 Ω gate resistor and `igcmod=1`
+previously stalled during grid refinement. Adaptive integration alone
+gave 80.2865 mV at order 5 and 79.5702 mV at order 31. Both fail the
+current check. Replacing the cosine drive by a 90° sine with the same
+bias and amplitude and using `.tran 0.5p 8n` and `.four 1G v(d)`
+gave **230.921 mV**. Changing the phase to 0° or −90° moved that
+magnitude by less than 1 nV. A transient and a truncated periodic solve
+need not reach the same trajectory. The discrepancy remains open.
 
 ## Does a local spur cancel at the supply?
 

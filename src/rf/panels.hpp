@@ -127,10 +127,11 @@ struct Panels {
     int order, bins;
 
     Panels(const Options& opt, const Basis& b, const Grid& g, const Vec& x,
-           const vector<Surface>& surfaces) : order(opt.harmonics), bins(g.a.n) {
+           const vector<Surface>& surfaces, const Vec& extra = {}) : order(opt.harmonics), bins(g.a.n) {
         if (g.b.n != 1) return;
         Boundaries boundaries;
         for (auto [p,n,threshold] : surfaces) boundaries.add(b,x,p,n,threshold);
+        boundaries.cuts.insert(boundaries.cuts.end(),extra.begin(),extra.end());
         if (boundaries.cuts.size() == 2) return;
         auto& cuts = boundaries.cuts;
         std::sort(cuts.begin(),cuts.end());
@@ -142,10 +143,13 @@ struct Panels {
         // An explicit samples request counts points, not panels. Preserve
         // the ratio between the base grid and each doubled-grid test.
         int initial = round_grid(std::max({16,4*order+1,opt.samples}));
-        int count = std::max(4*order+1,(initial+11)/12) * (bins/initial);
+        int count = std::max(4*order+1,(initial+11)/12);
         for (size_t i = 1; i < cuts.size(); ++i) {
             double width = cuts[i] - cuts[i-1];
-            int panels = int(std::ceil(count*(width/turn)));
+            // Refine even the narrowest adaptive panel. Increasing
+            // the global density alone could leave it unchanged.
+            int panels = extra.empty() ? int(std::ceil(count*(bins/initial)*(width/turn)))
+                                       : int(std::ceil(count*(width/turn)))*(bins/initial);
             if (panels == 0) continue;
             if (rule.size() + 12LL*panels > 1<<20)
                 throw Error("E_HB_SIZE", "Too many HB quadrature panels.");
