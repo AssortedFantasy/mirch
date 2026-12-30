@@ -984,6 +984,7 @@ class BDF {
         // At diode commutation a one-tick correction then looks like a
         // voltage spike of order L*residual/h between series windings.
         if (f.trapezoid) for (int i : algebraic_kcl) history[i]=0;
+        if (f.trapezoid) for (auto e : branch_kcl) history[e.row]=0;
         plan->add_storage(dense,history);
         differential.clear();
         charge_correction.clear();
@@ -1191,6 +1192,7 @@ class BDF {
             // rounded KVL residual divided by a small contact resistance
             // is not a current defect.
             for (int i : constraints) rhs[i]=0;
+            for (auto e : branch_kcl) rhs[e.row]=0;
             {
                 TransientTimer timer(profile ? &profile->linear : nullptr);
                 linear.resolve(rhs,stats);
