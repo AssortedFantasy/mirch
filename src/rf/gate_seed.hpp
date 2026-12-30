@@ -12,9 +12,9 @@ namespace mirch::rf {
 inline Vec gate_seed(const Circuit& original, Balance& equations, const Vec& dc,
                      const vector<int>& kept) {
     const auto& b = equations.b;
-    const auto& gates = equations.loaded_gate;
+    const auto& gates = equations.gates;
     if (!equations.gate_current || original.size() > 2048 ||
-        std::find(gates.begin(),gates.end(),true) == gates.end()) return {};
+        std::find(gates.begin(),gates.end(),Balance::Gate::Loaded) == gates.end()) return {};
     for (const auto& d : original.devices)
         if (d.kind == Kind::T || d.source.wave == Wave::Mix) return {};
     Circuit c = original;

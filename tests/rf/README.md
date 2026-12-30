@@ -269,6 +269,65 @@ Check the 1 GHz fundamental and 990 MHz intermodulation against bins
 The 5 × 5 basis still misses the fundamental by 1.3% despite passing
 the grid and current checks. Increase both orders for a tighter result.
 
+### Does a concentrated transient spectrum justify a small voltage basis?
+
+The [Quetta](../quetta/) amplifier (10) and mixer (09) expose a different
+limit at `e749ae1`. For the amplifier, DC through order 9 carry 99.25%
+of the mean-square **source** current on the settled transient. This
+includes displacement current. The order-11 HB iterate that passed the
+grid test had a 28.69 mV output fundamental. The transient gives 68.99 mV.
+The order check correctly refused that iterate. On its own trajectory,
+the retained modes include just 0.261% of the sampled mean-square **gate
+conduction** current, whose RMS is 22.57 µA.
+
+Mirch now reports this fraction and RMS at the gate with the largest
+omitted fraction. If Newton stalls, it can give the same information
+about the stalled iterate, including at ideal voltage drives. This does
+not change acceptance. At order 31 the amplifier still stalls with
+0.616% retained. In the mixer at orders (5,2) the stalled iterate
+retained 3.73% at an LO gate. These last two estimates use unconverged
+states and quadrature grids.
+
+Reproduce the voltage truncation experiment with NumPy, a C compiler and
+the same BSIM4 archive used by the executable.
+
+```sh
+python3 tests/rf/gate_projection.py out/mirch-models --report
+```
+
+The [check](gate_projection.py) interpolates the final cycle of a
+40 ns mixer transient or 8 ns amplifier transient. A separate [C
+probe](gate_probe.c) evaluates the same device law before and after
+discarding voltage modes outside the requested basis. At 50 MHz the
+difference of the two mixer drain currents, including jωQ, should cancel
+(1/(200 Ω) + jω·2 pF) times the differential voltage. At 1 GHz the
+amplifier gate currents should cancel the current into the 50 Ω resistor.
+
+| Circuit | External current, peak | KCL error, full trace | KCL error, projected voltages |
+|---|---:|---:|---:|
+| Mixer | 1.739 mA | 0.133 µA | 2.480 mA |
+| Amplifier | 0.509 mA | 0.013 µA | 0.684 mA |
+
+These are 0.05 ps quadrature results. At 0.1 ps the projected errors
+were 2.481 and 0.684 mA. The check requires less than 1 µA imbalance
+on the full trace and more than 100 µA after projection. This checks
+the transient branch independently of the HB solver. It cannot exclude
+other roots. In particular, two ngspice 47 Gear transients with 0.2 and
+0.1 ps maximum steps gave very different mixer IF amplitudes (51 mV and
+2.00 V). To repeat, replace the four TONE sources with cosine-phase
+SIN sources as in the check. Use `.option method=gear maxord=2 interp
+reltol=1e-5 abstol=1e-12 vntol=1e-8`, run `.tran STEP 40n 20n STEP`,
+and project `v(op,on)` at 50 MHz over the last 20 ns. Treat the Mirch
+transient's 345 mV as branch-specific.
+
+A control keeps gate current enabled and sets `pigcd=1` on each model,
+changing BSIM4's partition of gate current. Mixer IF at orders (5,2)
+and (9,3) is 50.278 and 50.308 mV, against 50.307 mV in transient.
+The amplifier gives 28.743 mV at orders 11 and 31 and in transient.
+This model edit isolates the sensitivity. Mirch never applies it
+automatically. Warm starts with extra samples and continuation in
+the initial KCL residual also stalled on the original models.
+
 ## Does a local spur cancel at the supply?
 
 Two saturated transistors each draw a 25 µA peak second harmonic.

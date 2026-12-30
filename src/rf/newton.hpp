@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <complex>
 #include <cmath>
+#include <sstream>
 
 namespace mirch::rf {
 // Accumulate only distinct device terminal pairs. A Fourier coefficient
@@ -82,8 +83,10 @@ struct Balance {
     Entries admittance;
     PoleCheck pole;
     vector<int> pins, reduced;
-    vector<bool> external, loaded_gate;
     BehavioralStates states;
+    vector<bool> external;
+    enum class Gate { None, Fixed, Loaded };
+    vector<Gate> gates;
     bool gate_current = false;
     const vector<Surface> surfaces;
 
@@ -95,7 +98,7 @@ struct Balance {
         if (b.size() > 2048 || pins.size() > 128)
             throw Error("E_HB_SIZE", "Reduce nonlinear harmonics or circuit size for dense mode coupling.");
         states.prepare(active,b);
-        loaded_gate.assign(b.n,false);
+        gates.assign(b.n,Gate::None);
 #ifdef MIRCH_BSIM4
         gate_current = std::any_of(active.devices.begin(),active.devices.end(),
             [](const Device& d) { return d.bsim && d.bsim_gate_current; });
@@ -109,7 +112,9 @@ struct Balance {
                 if (d.kind == Kind::V) fixed.join(d.pin[0]+1,d.pin[1]+1);
             for (const auto& d : original.devices) if (d.bsim && d.bsim_gate_current) {
                 int gate = bsim_intrinsic_pins(d)[1];
-                if (fixed.find(gate+1) != 0) loaded_gate[port.empty() ? gate : port[gate]] = true;
+                if (gate < 0) continue;
+                int row = port.empty() ? gate : port[gate];
+                gates[row] = fixed.find(gate+1) == 0 ? Gate::Fixed : Gate::Loaded;
             }
         }
 #else
@@ -167,10 +172,24 @@ struct Balance {
         return worst;
     }
 
+    struct GatePower {
+        int row = -1;
+        double rms = 0, fraction = 1;
+
+        string describe(const Circuit& c, bool stalled = false) const {
+            std::ostringstream out;
+            out << (stalled ? "At the stalled iterate, the" : "The")
+                << " retained modes including DC at " << c.names[row] << " capture "
+                << 100*fraction << "% of the sampled mean-square gate current ("
+                << rms << " A RMS, combined conduction at this node).";
+            return out.str();
+        }
+    };
+
     struct HalfGrids {
         Vec a, z;
         bool hidden_a = false, hidden_z = false;
-        int unresolved_gate = -1;
+        GatePower unresolved_gate;
     };
 
     // A two-axis FFT can miss an entire region, even with conduction
@@ -262,7 +281,7 @@ struct Balance {
 
     void evaluate(const Grid& g, const Vec& x, const Vec& low, Residual& out,
                     Entries* jac = nullptr,
-                    HalfGrids* half = nullptr) const {
+                    HalfGrids* half = nullptr, GatePower* stalled = nullptr) const {
         const Panels panels(nonlinear.opt,b,g,x,surfaces,current_cuts(g,x));
         const int n = panels.rule.empty() ? g.size() : int(panels.rule.size());
         const int p = int(pins.size());
@@ -353,15 +372,19 @@ struct Balance {
             // residual on retained modes can coexist with a large omitted
             // gate current through a finite drive impedance.
             double energy = 0;
-            if (half && loaded_gate[row.row])
+            GatePower* report = nullptr;
+            if (half && gates[row.row] == Gate::Loaded) report = &half->unresolved_gate;
+            if (stalled && gates[row.row] != Gate::None) report = stalled;
+            if (report)
                 for (int t = 0; t < n; ++t)
                     energy += (panels.rule.empty() ? 1./n : panels.rule[t].weight) * std::norm(row.f[t]);
             row.transform(g,panels);
-            if (energy > 1e-24) {
+            if (report && energy > 1e-24) {
                 double kept = std::norm(row.f[0]);
                 for (int h = 1; h < b.count(); ++h)
                     kept += 2*std::norm(row.f[g.index(b.modes[h].k,b.modes[h].l)]);
-                if (energy > 2*kept) half->unresolved_gate = row.row;
+                if (energy > 2*kept && kept/energy < report->fraction)
+                    *report = {row.row,std::sqrt(energy),kept/energy};
             }
             for (int h = 0; h < b.count(); ++h) {
                 auto m = b.modes[h];
@@ -439,6 +462,16 @@ struct Balance {
             // resolve the state correction. Allow the damped retry
             // before diagnosing the pole on the last loaded Jacobian.
             if (start != Start::Predict) pole.verify(jac,b.size(),stats,true);
+            // A stiff gate current can also leave a narrow pulse on an
+            // ideal drive. Report what the last iterate represents without
+            // classifying a failed Newton solve as an order error.
+            if (gate_current && start != Start::Predict) {
+                GatePower gate;
+                evaluate(grid,x,low,trial,nullptr,nullptr,&gate);
+                if (gate.row >= 0)
+                    throw Error("E_HB_NEWTON", message + " " + gate.describe(nonlinear,true) +
+                                " Check the gate-current model and compare a settled .tran with .four.");
+            }
             throw Error("E_HB_NEWTON", message);
         };
         double error = norm(current.value,current.scale);
@@ -599,9 +632,8 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
                 equations.evaluate(grid,x,low,trial,&jac);
                 equations.pole.verify(jac,equations.b.size(),equations.stats);
             }
-            if (half.unresolved_gate >= 0)
-                throw Error("E_HB_ORDER", c.names[half.unresolved_gate] +
-                            " has over half its squared gate current outside retained harmonics. "
+            if (half.unresolved_gate.row >= 0)
+                throw Error("E_HB_ORDER", half.unresolved_gate.describe(c) + " "
                             "Check a settled .tran with .four or increase harmonics.");
             equations.stats.method = "hb-newton";
             return x;
