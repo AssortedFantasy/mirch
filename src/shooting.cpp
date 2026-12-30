@@ -254,6 +254,15 @@ Vec trajectory(const Circuit& c, Orbit& o, bool check_departure, size_t previous
     // less than one average interval even at the full step budget.
     const double budget_interval = o.period / c.opt.maxsteps;
     const auto rejected = o.stats.rejected;
+    // The tangent differentiates the accepted grid. Near a driven
+    // solution, changing the final interval can move an algebraic
+    // current more than the Newton step. Propose these times again
+    // when the quadratic remainder is on the scale of the tolerance.
+    Vec grid;
+    if (previous_steps && o.correction*std::sqrt(c.opt.rtol)<=1) {
+        grid.reserve(o.steps.size());
+        for (const auto& step : o.steps) grid.push_back(step.time);
+    }
     o.steps.clear();
     o.min = o.max = o.start;
     o.mean.assign(c.size(),0);
@@ -323,7 +332,7 @@ Vec trajectory(const Circuit& c, Orbit& o, bool check_departure, size_t previous
         departure.clear();
         o.steps.push_back({end,std::move(stage),{}});
     };
-    shooting_stages(c,o.start,sample,jump,observe,o.stats);
+    shooting_stages(c,o.start,sample,jump,observe,o.stats,grid);
     return Vec(drift.begin(),drift.end());
 }
 
@@ -795,6 +804,60 @@ bool pulse_restart(Circuit c, Orbit& o) {
     return true;
 }
 
+// A fast ringing voltage can be extremely sensitive to a slow envelope
+// at phase zero, yet clamped for much of the cycle. If an oversized
+// correction leaves the device domain, try the end of the widest
+// accepted interval as a quieter shooting section. Only shift SIN
+// sources. PULSE would need one-sided constraints at the new section.
+struct SineRestart {
+    Vec state;
+    double offset = 0;
+    std::optional<Circuit> original;
+
+    void save(const Circuit& c, const Orbit& o) {
+        if (o.sine_restart) return;
+        for (const auto& d : c.devices)
+            if (d.source.wave!=Wave::DC && d.source.wave!=Wave::Sin) return;
+        double t=0, widest=0;
+        for (const auto& step : o.steps) {
+            if (step.time==o.period) break;
+            if (step.time-t>widest) {
+                widest=step.time-t;
+                offset=step.time;
+                state=step.end;
+            }
+            t=step.time;
+        }
+    }
+
+    void shift(Circuit& c, Orbit& o) {
+        original.emplace(c);
+        for (auto& d : c.devices) if (d.source.wave==Wave::Sin) {
+            auto& a=d.source.args;
+            a.resize(6);
+            a[5]=std::remainder(a[5],360.) + 360*std::remainder((long double)offset*a[2],1.L);
+        }
+        o.start=std::move(state);
+        o.sine_restart=offset;
+    }
+
+    // Interpolate only a seed. Certify a fresh cycle at the requested
+    // phase with the original source parameters and both closure tests.
+    void restore(Circuit& c, Orbit& o) {
+        const double target=o.period-offset;
+        auto right=std::lower_bound(o.steps.begin(),o.steps.end(),target,
+            [](const OrbitPoint& step,double t){return step.time<t;});
+        bool first=right==o.steps.begin();
+        const Vec& x=first ? o.start : (right-1)->end;
+        double t=first ? 0 : (right-1)->time;
+        double u=(target-t)/(right->time-t);
+        for (int i=0; i<c.size(); ++i) o.start[i]=std::lerp(x[i],right->end[i],u);
+        c=std::move(*original);
+        original.reset();
+        o.steps.clear();
+    }
+};
+
 Vec trial(const Circuit& c, const Shooting& p, Orbit& o) {
     // A Newton update can move the state off its algebraic constraints.
     // A few tiny accepted steps need not resolve that mismatch. Save the
@@ -855,7 +918,8 @@ Orbit shoot(Circuit c, const Shooting& p) {
     // Keep the observed drift separate from the undamped Newton step.
     struct ProbeUpdate { size_t steps; double drift, correction; };
     std::optional<ProbeUpdate> probe;
-    Vec shorter;
+    SineRestart sine;
+    Vec shorter, previous_start;
     for (int iteration=1; iteration<=12; ++iteration) {
         o.iterations = iteration;
         c.opt.stop = o.period;
@@ -873,20 +937,40 @@ Orbit shoot(Circuit c, const Shooting& p) {
             } catch (const Error& e) {
                 // An oversized shooting update can take an exponential
                 // junction outside its domain before even the first
-                // stage. Retry from the last finite seed along the same
-                // Newton direction, bounded as in phase continuation.
+                // stage. Try a quieter section for SIN or take a
+                // shorter step from the last finite seed.
                 if (shorter.empty() || !o.steps.empty()) throw;
                 if (e.code=="E_DEVICE") {
-                    o.start.swap(shorter);
+                    if (!sine.state.empty()) sine.shift(c,o);
+                    else o.start.swap(shorter);
                     ++o.continuations;
                 } else if (e.code!="E_SWITCH" || !pulse_restart(c,o)) throw;
+                previous_start.clear();
                 drift = trial(c,p,o);
             }
             shorter.clear();
+            sine.state.clear();
             const double change = p.probe<0 ? 0 : drift[p.probe];
             dx = correction(c,p,o,std::move(drift));
+            if (sine.original && std::max(o.residual,o.correction)<=std::max(1.,1/std::sqrt(c.opt.rtol))) {
+                sine.restore(c,o);
+                probe.reset();
+                previous_start.clear();
+                continue;
+            }
             if (p.phase<0 && p.probe>=0) probe = {o.steps.size(),change,dx[p.probe]};
             if (o.residual<=1 && o.correction<=1) check_phase(c,p,o);
+            // If a full driven update made both closure measures
+            // worse, try its midpoint once. Keep every trial in the
+            // ordinary Newton and step budgets.
+            else if (!previous_start.empty() && last_residual>1 &&
+                     o.residual>last_residual && o.correction>last_correction) {
+                for (int i=0; i<c.size(); ++i)
+                    o.start[i]=std::midpoint(previous_start[i],o.start[i]);
+                previous_start.clear();
+                ++o.continuations;
+                continue;
+            }
             // A large step can bounce between startup crossings without
             // reaching the DC solution or tripping the integrator. Give
             // the later seed a chance if both closure tests deteriorate.
@@ -920,6 +1004,7 @@ Orbit shoot(Circuit c, const Shooting& p) {
             continue;
         }
         if (o.residual<=1 && o.correction<=1) {
+            previous_start.clear();
             // A settled BDF seed can meet tolerance but retain the
             // offset between two discrete maps. Polish once on the
             // orbit grid when the correction exceeds 1% of tolerance
@@ -936,6 +1021,7 @@ Orbit shoot(Circuit c, const Shooting& p) {
                 // Refine even a mostly adaptive grid. Reclose the orbit
                 // from the previous periodic state, without a new warmup.
                 maxstep = .5*std::min(c.opt.maxstep,o.period/o.steps.size());
+                o.steps.clear(); // The new noise grid must be independent.
                 previous.clear();
                 previous.swap(o.contributors);
                 o.gains.clear();
@@ -956,7 +1042,9 @@ Orbit shoot(Circuit c, const Shooting& p) {
             }
             return o;
         }
+        if (p.phase<0) previous_start=o.start;
         if (p.phase<0 && o.correction*c.opt.rtol>1) {
+            sine.save(c,o);
             shorter = o.start;
             const double damp = 1/(3*o.correction*c.opt.rtol);
             for (int i=0; i<c.size(); ++i) shorter[i] += damp*dx[i];

@@ -2241,7 +2241,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                       const Sample& jump, const UnresolvedSample& unresolved, InitialTangent* tangent,
                       StageCharge* charge = nullptr, Profile* profile = nullptr, Switches* switches = nullptr,
                       const Vec* restart_state = nullptr, MosSamples* mos = nullptr,
-                      std::span<const Device> histories = {}) {
+                      std::span<const Device> histories = {}, std::span<const double> grid = {}) {
     if (original.opt.projected())
         throw Error("E_OPTION", "Projected methods require a direct transient run. "
                     "Use tran.method=auto for this workflow.");
@@ -2399,6 +2399,11 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         // Avoid leaving a tiny trailing interval immediately before an edge.
         double span = corner - t;
         double end = t+h >= corner ? corner : t + (span < 1.1*h ? 0.5*span : h);
+        // A shooting replay proposes the previous trial's accepted
+        // times. Preserve corner clipping, all error tests and retries.
+        while (!grid.empty() && grid.front()<=t) grid = grid.subspan(1);
+        if (!grid.empty() && !retries && grid.front()<=t+step.maxstep(t))
+            end = grid.front();
         end = std::min({end, corner, probe});
         probe = infinity;
         if (!(end > t)) {
@@ -2643,8 +2648,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
 }
 
 void shooting_stages(const Circuit& c, const Vec& start, const Sample& sample,
-                     const Sample& jump, const StageObserver& observe, Stats& stats) {
-    integrate(c,sample,stats,observe,jump,{},nullptr,nullptr,nullptr,nullptr,&start);
+                     const Sample& jump, const StageObserver& observe, Stats& stats, const Vec& grid) {
+    integrate(c,sample,stats,observe,jump,{},nullptr,nullptr,nullptr,nullptr,&start,nullptr,{},grid);
 }
 
 void delayed_transient(const Circuit& network, std::span<const Device> histories, Switches* switches,

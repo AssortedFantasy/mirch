@@ -8,7 +8,7 @@ namespace mirch {
 // Restart at the left boundary of a periodic orbit. The Newton iterate
 // supplies x and Q(x), including private device unknowns.
 using StageObserver = std::function<void(double,const Vec&,const Vec&)>;
-void shooting_stages(const Circuit&, const Vec&, const Sample&, const Sample&, const StageObserver&, Stats&);
+void shooting_stages(const Circuit&, const Vec&, const Sample&, const Sample&, const StageObserver&, Stats&, const Vec& grid = {});
 
 void shooting_warmup(const Circuit&, const Sample&, Stats&);
 
@@ -39,6 +39,7 @@ struct Orbit {
     double warmup = 0, seed_age = 0; // age of the last crossing in estimated periods
     string warmup_method;
     double pulse_restart = 0; // seconds of the carrier tail used to reseed
+    double sine_restart = 0; // temporary shooting section in seconds
     int iterations = 0, projections = 0, continuations = 0;
     bool matrix_free = false;
     int krylov_products = 0;

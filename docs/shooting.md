@@ -131,6 +131,13 @@ actual device Jacobians. This includes transistor gate charge, branch
 flux and the time-varying operating point of smooth behavioral equations.
 One factorization per stage serves every active tangent column.
 
+On a driven circuit, changing the final interval can change an
+algebraic source current enough to prevent closure. If a Newton update
+fits within `sqrt(rtol)` state scales, the next trial proposes the
+previous accepted times. It recomputes both stages and can reject or
+subdivide intervals under the usual tests. A noise refinement discards
+these proposals and builds an independent grid.
+
 ### When the first cycle is still growing
 
 The [unit-circle regression](../tests/pss/check.py) has
@@ -178,12 +185,23 @@ even when the endpoint advances one tick.
 projecting every trial can prevent closure because the current after a
 PULSE corner may differ from the arriving current.
 
-If a driven Newton correction exceeds a whole state scale and the next
-trial hits a device evaluation error before accepting its first step,
-Mirch retries once along the same direction with a displacement of one
-third of a state scale. This counts toward `stats.continuation_steps`.
-The original closure tests still apply. A step-limit diagnostic reports
-the trial number and how many accepted steps preceded it.
+If a driven Newton update increases both the residual and the full
+correction when the residual already exceeds tolerance, Mirch tries
+the midpoint of the update once. A correction exceeding a whole state
+scale can also cause a device evaluation error before the first step
+of the next trial. Mirch then retries with a displacement of one third
+of a state scale, with one exception for sinusoidal drives.
+
+When all active drives are SIN, Mirch can first move the shooting
+boundary to the end of the widest interior step. A ringing voltage
+may be clamped there. `stats.sine_restart_s` gives this temporary
+offset relative to the requested start. Once the drift and correction
+fit within `sqrt(rtol)` state scales, interpolation supplies a new seed
+at the **original phase**. Only a fresh cycle at that phase can pass
+the two closure tests or supply the response. This change of phase can
+happen once per solve. All retries count toward the same step and trial
+limits. `stats.continuation_steps` counts the midpoint, reduced and
+shifted updates.
 
 A driven Newton correction larger than a whole state scale can also
 leave the solver taking very short steps at startup. Mirch reports a
@@ -721,3 +739,41 @@ the warmup stalled at 0.65 ns on `e0ede08`. With the pulse restart the
 changes the 4.956484 V mean by 0.17 nV and the 9.35143 mV ripple by
 35 nV. The contraction check returns zero. A longer transient can give
 a substantially different average, as in the [startup check](../tests/bdf/README.md#smooth-floating-pwm-with-gate-capacitance).
+
+## Driven circuits with sensitive starting currents
+
+Run `python3 tests/pss/driven.py out/mirch` for the rectifiers or
+`python3 tests/pss/driven.py out/mirch-models --bsim4` to include the
+inverter. The three original cases took 22.8 s together on a shared CPU.
+These checks are opt-in.
+
+The Yocto reports 07, 08 and 26 at `9b484b9` exposed three different
+failures. The direct inverter alternated between final intervals of
+22.6 and 44.3 ps. The resulting 65 pA gate current change exceeded
+twice the closure tolerance. The bridge predicted an 83 V forward
+junction voltage during a ringing interval. Moving the boundary by
+79.4642 µs supplied a seed for two final trials at the requested zero
+crossing. The four-section multiplier's third trial worsened both
+closure tests. Trying half the update recovered convergence.
+
+| Circuit | PSS mean | Scaled residual / correction | ngspice 42 Gear mean |
+|---|---:|---:|---:|
+| 10 MHz CMOS inverter | 0.91161938 V | 1.41e-10 / 1.41e-10 | 0.911608 V |
+| 10 kHz transformer bridge | 6.31407725 V | 0.0315 / 0.0314 | 6.314084 V |
+| 100 kHz multiplier | 76.96256118 V | 0.0469 / 0.3266 | 76.96260 V |
+
+For the comparison use the same components and
+`.options method=gear reltol=1e-6 abstol=1e-12 vntol=1e-8`.
+Average the final cycle at 1 µs, 15 ms and 8 ms respectively, with
+output interval and step cap 10 ps for the inverter and 10 ns for the
+rectifiers. The multiplier's original transient ends at 500 µs during
+startup. Tightening both PSS tolerances fivefold changed its mean by
+70 µV. Starting the bridge at 625 µs instead of 600 µs moved its mean
+by 4 nV. Its ringing secondary voltage is much more phase sensitive.
+Agreement in the load average alone gives no bound on that waveform.
+
+Independent checks use zero net insulated gate charge and winding flux,
+and mean diode currents from capacitor charge balance. The tests also
+check the returned bridge phase. The 600 µs case needed 738,769 accepted
+steps across warmup and six trials. At 500,000 steps the fifth trial
+failed with `E_STEPS` and returned no orbit.
