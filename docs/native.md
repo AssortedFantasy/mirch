@@ -1467,7 +1467,9 @@ There is no device count threshold. The [selection rules](../tests/bdf/README.md
 retain SDIRK2 for certain winding modes and directly driven bipolar or
 JFET networks without a SIN drive outside CMOS. Bipolar networks can
 use BDF with current drive, resistively isolated voltage drive or
-series contacts on all transistors. Tightening either error tolerance on
+series contacts on all transistors. With only intrinsic BJT storage,
+resistors and independent DC or undelayed SIN drives, a sinusoidal
+input can also drive a junction directly. Tightening either error tolerance on
 a driven compact CMOS chain leaves it on BDF.
 Use `--explain` or inspect `stats.method` and `stats.dispatch` on a
 direct integration. Pin `method=sdirk2`, `method=bdf` or `method=trap` in

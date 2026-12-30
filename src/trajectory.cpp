@@ -9,7 +9,7 @@
 #include "rectifier.hpp"
 #include "junction_diode.hpp"
 #include "magnetics.hpp"
-#include "bipolar.hpp"
+#include "bipolar_drive.hpp"
 #include "sine.hpp"
 #include "meter.hpp"
 #include "mos_steps.hpp"
@@ -551,6 +551,10 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
                     (d.source.wave == Wave::Sin && !sine::delay(d.source.args));
             }))
             return choose(TranMethod::Bdf,"Sinusoidal drive of a memoryless junction network.");
+        // Prescribed sine slopes also allow instantaneous projection
+        // when intrinsic bipolar charge is the only storage.
+        if (sine && bipolar_charge && sinusoidal_bipolar(c))
+            return choose(TranMethod::Bdf,"Sinusoidal drive with intrinsic bipolar storage.");
         if ((voltage || current) && bipolar_network && bipolar_charge && (storage || winding)) {
             if (contacted)
                 return choose(TranMethod::Bdf,"Driven bipolar charge behind series contacts.");

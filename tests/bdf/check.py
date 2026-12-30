@@ -846,6 +846,49 @@ C1 x 0 .5p
         check(trial, name, .5*gain*(math.sin(u)-math.cos(u)+math.exp(-u)), 3e-7)
     check(trial, "peak", gain/math.sqrt(2), 3e-7)
 
+# Opposite offsets, two B-E junctions in parallel, and 1 pF total to
+# fixed collectors. In ns, y' + y = .1*cos(t). The input source sees
+# neither junction directly. Its current also supplies both Cbc.
+pair = """Vcc vcc 0 .2
+Vee vee 0 -.2
+Vin in 0 sin(0 .1 159154943.09189534)
+Vp bp in .03
+Vn in bn .03
+Q1 vcc bp y qn
+Q2 vee bn y qp
+R1 y 0 1k
+.model qn npn (is=1e-30 cje=.5p cjc=.5p mje=0 mjc=0)
+.model qp pnp (is=1e-30 cje=.5p cjc=.5p mje=0 mjc=0)
+.tran to=50n rtol=1e-5 atol=1e-8 maxsteps=20000
+.measure early v(y) at=1n
+.measure late v(y) at=50n
+"""
+
+
+def follower(t):
+    return .05*(math.sin(t)+math.cos(t)-math.exp(-t))
+
+
+for bias in ("Vp bp in .03", "Vp in bp -.03"):
+    deck = pair.replace("Vp bp in .03", bias)
+    for trial in (run(deck), run(deck, "tran.method=sdirk2", method="sdirk2")):
+        check(trial, "early", follower(1), 1e-6)
+        check(trial, "late", follower(50), 1e-6)
+    measured = run(deck + ".measure base i(Vin) at=1n\n")
+    check(measured, "base", -1e-3*(.1*math.cos(1)+follower(1)), 2e-9)
+
+orbit = json.loads(subprocess.check_output(
+    [EXE, "pss", "-", "--period", "6.283185307179586n", "--warmup", "30n", "--probe", "y"],
+    input=pair, text=True, timeout=8))
+assert abs(orbit["mean_v"]) < 1e-7 and abs(orbit["ripple_pp_v"]-.1*math.sqrt(2)) < 1e-6, orbit
+
+short = pair.split(".measure")[0].replace("to=50n", "to=.1n")
+for deck in (short.replace("159154943.09189534)", "159154943.09189534 .01n)"), short.replace("mje=0", "cjs=1f mje=0"),
+             short.replace("rtol=1e-5", "rtol=1e-3")):
+    run(deck, method="sdirk2")
+sampled = run(short + ".measure base i(Vin) at=.1n\n", "tran.method=sdirk2", method="sdirk2")
+check(sampled, "base", -1e-3*(.1*math.cos(.1)+follower(.1)), 2e-9)
+
 # The intrinsic base-emitter capacitance sees 2 kOhm through both
 # contacts. With L=1 uH this is critical damping at 1/ns. During
 # the voltage ramp the current is the second-order step response

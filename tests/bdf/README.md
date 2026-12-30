@@ -374,6 +374,31 @@ A direct voltage drive can force junction displacement current at a
 corner. This selection heuristic does not guarantee accuracy at arbitrarily
 small series resistances.
 
+With only resistors, independent DC or undelayed SIN drives, and
+intrinsic BJT storage (no CJS), SIN slopes allow BDF to project
+instantaneous current even without contact resistance. The same
+1e−4 relative tolerance ceiling applies to automatic selection.
+
+For SDIRK2, sum KCL through unsampled bias sources before testing
+the input current. Check conduction separately. Opposing base-emitter
+and base-collector charges can cancel, so also scale the unobserved
+displacement allowance by differential voltage tolerances times the
+off-diagonal charge Jacobian. For direct runs without current queries,
+estimate endpoint error on internal variables while retaining full
+interpolation checks on measured voltages. Explicit SDIRK2 can still
+need many small steps for point samples of the input current.
+
+Run `python3 tests/bdf/check.py out/mirch`. Its complementary
+pair drives 1 kΩ through 1 pF of base-emitter charge. With time in
+ns, `y' + y = 0.1 cos(t)` predicts 50.694692 mV at 1 ns and
+141.421356 mV peak to peak in steady state. On `9b484b9`, SDIRK2
+spent a million steps reaching 4.99 ns. Now BDF and SDIRK2 finish
+50 ns in 523 and 9,360 steps, giving 50.694230 and 50.694512 mV.
+SDIRK2 shooting gives 141.421370 mV peak to peak. This check uses
+linear junction capacitances. On the nonlinear Yocto 23 amplifier,
+the 10 MHz fundamental was 2.79677983 V with automatic BDF and
+2.79677971 V with SDIRK2, versus 2.79677984 V with tighter trap.
+
 DC-only bipolar RC networks also qualify after an `.ic` clamp
 release. Require fixed capacitive storage, the same junction and
 tolerance restrictions, and no winding. With no prescribed slope

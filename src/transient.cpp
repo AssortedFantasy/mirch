@@ -22,7 +22,7 @@
 #include "prebias.hpp"
 #include "dc.hpp"
 #include "dc_balance.hpp"
-#include "bipolar.hpp"
+#include "bipolar_drive.hpp"
 #include "nodal_linear.hpp"
 #include "profile.hpp"
 #include "switches.hpp"
@@ -222,12 +222,12 @@ class Integrator {
         ContactTest contact = ContactTest::None;
     };
     vector<Port> charge_ports;
-    enum CurrentTest { Ordinary, Conduction, Both };
+    enum CurrentTest { Ordinary, Conduction, Both, BipolarPort };
     vector<CurrentTest> current_test;
     Vec flow_defect, conduction, flow_roundoff;
     struct JunctionContact { int node = -1; double resistance = 0; };
     vector<JunctionContact> junction_contacts;
-    Vec junction_capacitance;
+    Vec junction_capacitance, bipolar_budget;
     struct SenseVoltage { int node, pin, branch; double gain; bool crossed = false; };
     vector<SenseVoltage> senses;
     vector<bool> dynamic;
@@ -328,7 +328,7 @@ class Integrator {
     // intermediate taps. For each unsampled source sum KCL over its
     // descendants. Child branch currents cancel, leaving exactly one
     // source current and the signed conduction and charge of the loads.
-    void prepare_supply_trees(const vector<bool>& sampled, vector<int>& source) {
+    void prepare_supply_trees(const vector<bool>& sampled, vector<int>* source = nullptr) {
         if (std::none_of(voltage_branches.begin(),voltage_branches.end(),[](auto d) {
                 return d->kind == Kind::V && d->pin[0] >= 0 && d->pin[1] >= 0;
             })) return;
@@ -337,6 +337,9 @@ class Integrator {
         for (const auto& d : c.devices)
             if (junction_diode(d) && junction_storage(d) && d.branch >= 0 && !sampled[d.branch])
                 for (int k : {d.pin[0],d.pin[1]}) if (k >= 0) loaded[k] = true;
+        if (!bipolar_budget.empty())
+            for (auto d : bipolars) if (nonlinear_storage(*d))
+                for (int k : {d->pin[0], d->pin[1], d->pin[2]}) if (k >= 0) loaded[k] = true;
         for (size_t j=0; j<voltage_branches.size(); ++j)
             for (int k : charge_ports[j].pin) if (k >= 0) incident[k].push_back(j);
         vector<std::pair<int,int>> tree;
@@ -371,7 +374,7 @@ class Integrator {
                 auto [node,edge] = *it;
                 if (!loaded[node]) continue;
                 auto& port = charge_ports[edge];
-                source[node] = port.branch;
+                if (source) (*source)[node] = port.branch;
                 int& parent = port.pin[port.pin[0] == node ? 1 : 0];
                 if (parent < 0) continue;
                 supply_ties.emplace_back(parent,node);
@@ -396,7 +399,7 @@ class Integrator {
             for (int k : {p,n}) if (k >= 0)
                 source[k] = (driver && source[k] == -1) ? d->branch : -2;
         }
-        prepare_supply_trees(sampled,source);
+        prepare_supply_trees(sampled,&source);
         // A passive resistive lead can put the junction one or more
         // nodes away from the drive. Sum KCL over a lead with a single
         // unobserved grounded driver. Internal resistor currents cancel.
@@ -592,6 +595,17 @@ class Integrator {
             current_switch |= d.model.relay && d.model.relay->current;
         }
         if (stored_contacts && !charge && !current_switch) prepare_junction_tests(sampled);
+        // An ideal bias source can put all the base charge one node
+        // away from the sine drive. Sum its subtree before separating
+        // conduction from displacement. Leave sampled currents alone.
+        if (!charge && !bipolars.empty() && sinusoidal_bipolar(c)) {
+            bipolar_budget.resize(c.nodes);
+            current_test.resize(c.size());
+            conduction.resize(c.size());
+            prepare_supply_trees(sampled);
+            for (const auto& d : charge_ports) if (!sampled[d.branch] &&
+                ((d.pin[0] < 0) != (d.pin[1] < 0))) current_test[d.branch] = BipolarPort;
+        }
         if (!charge && !current_switch) prepare_gate_tests(sampled);
 #ifdef MIRCH_BSIM4
         auto start = contact_charges.size();
@@ -1645,6 +1659,7 @@ public:
     sdirk::EndpointError endpoint;
 
     void prepare_endpoint(const Switches* switches) {
+        if (!switches && !bipolar_budget.empty()) return endpoint.prepare_smooth(c,true);
         if (switches || !compact_driver) return endpoint.prepare(c,switches);
         // Leave lifted contact drops, changing storage, event surfaces
         // and sensed currents on their original interpolation tests.
@@ -1659,7 +1674,7 @@ public:
                 return s.differentiate;
             })) return;
         }
-        endpoint.prepare_compact(c);
+        endpoint.prepare_smooth(c);
     }
 
     Profile::Test dominant = Profile::Zero;
@@ -1780,10 +1795,26 @@ public:
                 // the source. Keep both original KCLs for Newton and
                 // endpoint checks, even across a 1 mOhm contact.
                 sum_contacts(rhs,scale);
+                // Opposite B-C and B-E charges can cancel at the base.
+                // A vanishing net charge need not imply small capacitance.
+                // Use the differential voltage tolerances times the local
+                // charge Jacobian, only for unsampled source currents.
+                // Grounded terms without an off-diagonal retain |Q|.
+                if (!bipolar_budget.empty()) {
+                    std::fill(bipolar_budget.begin(),bipolar_budget.end(),0);
+                    for_each_dq(sys,[&](int row, int col, double value) {
+                        if (row != col)
+                            bipolar_budget[row] += std::abs(value) * tolerance(row,std::abs(state[row]-state[col]));
+                    });
+                    sum_contacts(bipolar_budget);
+                }
                 for (const auto& d : charge_ports) if (d.contact != ContactTest::Sample) {
                     for (int k : d.pin) {
                         double q = std::max(std::abs(get(rhs,k)), std::abs(get(scale,k)));
-                        charge_floor[d.branch] += 0.25 * c.opt.rtol * q / (end - t);
+                        double budget = c.opt.rtol*q;
+                        if (!current_test.empty() && current_test[d.branch] == BipolarPort)
+                            budget = std::max(budget,get(bipolar_budget,k));
+                        charge_floor[d.branch] += 0.25 * budget / (end - t);
                     }
                     // A large stationary Q can dwarf the charge delivered
                     // during the window. Also cap a sampled integral by a
