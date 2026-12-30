@@ -776,6 +776,52 @@ R1 out 0 50
               1e-22, "C")
 
 
+def trap_reversal(binary):
+    # A free RC node rules out the all-prescribed shortcut. The drain
+    # and gate are still clamped. Use static current and one-sided
+    # differences of terminal charge, independent of time integration.
+    dut = """.model n nmos (level=54 version=4.8.3 vth0=.32 u0=.05)
+M1 d g 0 0 n w=1.1u l=180n
+Vg g 0 1
+"""
+
+    def dc(v):
+        row = execute(binary, dut+f"Vd d 0 {v}\n.op\n", "bias", "--json")
+        return row["devices"]["M1"]["terminals"]["d"]
+
+    for sign, load, cap in ((1, "g", "maxstep=1p"), (-1, "d", "")):
+        def current(v):
+            dv = 1e-8
+            capacitance = (dc(v+dv)["q"]-dc(v-dv)["q"])/(2*dv)
+            # When the RC branch loads the drain, include its
+            # exponential approach to C times the ramp slope.
+            elapsed = 50e-12 + v/(sign*2e9)
+            if load == "d":
+                capacitance -= 1e-12*math.expm1(-elapsed/1e-9)
+            return -dc(v)["i"]-sign*2e9*capacitance
+
+        level = -sign*(6.5e-6 if load == "g" else 104e-6)
+        row = solve(binary, dut+f"""Vd d 0 pwl(0 {-sign*.1} 10p {-sign*.1} 110p {sign*.1})
+R1 {load} x 1k
+C1 x 0 1p
+.tran to=110p {cap} maxsteps=2000
+.measure before i(Vd) at=59.999p
+.measure after i(Vd) at=60.001p
+.measure high i(Vd) max from=59.999p to=60.001p
+.measure low i(Vd) min from=59.999p to=60.001p
+.measure edge i(Vd) fall=1 level={level} from=59.999p
+""", "trap")
+        ends = [current(v) for v in (-sign*2e-6, sign*2e-6)]
+        limits = ends + [current(v) for v in (-2e-8, 2e-8)]
+        budget = 1e-10 if load == "g" else 1e-9
+        check(row, "before", ends[0], budget, "A")
+        check(row, "after", ends[1], budget, "A")
+        check(row, "high", max(limits), budget, "A")
+        check(row, "low", min(limits), budget, "A")
+        # The bracket is at most cbrt(eps) times 1 ps or 50 ps.
+        check(row, "edge", 60e-12, 1e-17 if cap else 3.1e-16, "s")
+
+
 def compact_feedback(binary):
     decks = Path(__file__).resolve().parents[2] / "bench/unfamiliar"
     # The OTA changes direction after the 17.2 ns corner. A nearly
@@ -943,6 +989,7 @@ if __name__ == "__main__":
         gate_corner(args.binary)
         compact(args.binary)
         compact_dispatch(args.binary)
+        trap_reversal(args.binary)
         compact_feedback(args.binary)
         write_current(args.binary)
         compact_hold(args.binary)

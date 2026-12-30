@@ -349,6 +349,36 @@ python3 tests/bdf/check.py out/mirch
 python3 tests/bdf_quality/check.py out/mirch --compact  # BSIM4 build
 ```
 
+### A measured source current can jump at channel reversal
+
+In Yocto 41, asking for the peak supply current on a tri-state bus
+stopped trap at 533.258 ps on `9b484b9`. A BSIM4 channel reversed.
+Its [terminal charge](../../models/bsim4/README.md#at-a-sourcedrain-reversal)
+was continuous and its derivative changed discontinuously. A smooth
+current predictor kept shrinking the step across a 4.2 µA jump.
+
+On eligible compact RC circuits with affine drives, instantaneous
+source current probes now request the algebraic projection consistently.
+Mixing projected currents and the trapezoidal current recurrence could
+otherwise restart the oscillation. With no explicit step cap the stop
+time bounds the projection scale. If the projected current still fails
+the predictor on a short step, trap checks the split charge integral
+for a reversal, reconstructs the arriving current with the previous
+charge tangent at the new bias and checks the predictor on that side.
+Both limits must satisfy KCL at unchanged stored charge. Dense samples
+end on the arriving side and the outgoing value starts a fresh history.
+The jump is located to the width of that short step, under the same
+limit as alternating-current recovery above. This does not handle a
+simultaneous MOS terminal current request or direct CSC stamps.
+
+In the 480–620 ps window, trap reports +160.952636 and −157.892230 µA
+in 2,209 steps. With a 20 fs step ceiling, BDF gives +160.951608 and
+−157.894076 µA. Both use the same model. An independent
+[one-transistor check](../bdf_quality/check.py) computes current from DC
+conduction and nearby differences of static terminal charge. It checks
+both ramp directions, the extrema around the reversal and the threshold
+time with `python3 tests/bdf_quality/check.py out/mirch-models --compact`.
+
 ## Automatic selection
 
 After structural shortcuts, `method=auto` selects BDF for driven CMOS

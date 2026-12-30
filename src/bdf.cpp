@@ -1122,7 +1122,8 @@ class BDF {
     // A static residual uses the same inverse without the factor s.
     enum class Forcing { Slope, Absolute, Residual };
     bool linear_limit(double t, double span, const Vec& drive, Forcing mode,
-                      Vec& limit, Vec* rate=nullptr) {
+                      Vec& limit, Vec* rate=nullptr, const System* incoming=nullptr) {
+        const System& tangent=incoming ? *incoming : sys;
         Vec prior(c.size());
         // A rate tied to an algebraic voltage magnifies its KCL
         // rounding by 1/h in the slope limit. As for KVL below, keep
@@ -1156,7 +1157,7 @@ class BDF {
             }
             {
                 TransientTimer timer(profile ? &profile->linear : nullptr);
-                linear.solve(c,sys,1/h,rhs,stats,x,t,mode!=Forcing::Residual);
+                linear.solve(c,tangent,1/h,rhs,stats,x,t,mode!=Forcing::Residual);
             }
             bool converged = k>=2;
             for (int i=0; i<c.size(); ++i) {
@@ -1171,7 +1172,7 @@ class BDF {
                 // until omitting their extrapolated motion costs at most
                 // one tenth of the absolute current floor at each node.
                 Vec omitted(c.size()), loss(c.nodes);
-                for_each_dq(sys,[&](int, int j, double v) { if (v!=0) omitted[j]=limit[j]; });
+                for_each_dq(tangent,[&](int, int j, double v) { if (v!=0) omitted[j]=limit[j]; });
                 for (auto [i,j,v] : sys.df) if (i<c.nodes) loss[i]+=v*omitted[j];
                 for (double v : loss) converged &= std::abs(v)<=.1e-3*c.opt.atol;
             }
@@ -1979,10 +1980,10 @@ class BDF {
     // oscillation and can drive the current predictor to a one-tick
     // step. Recover instantaneous currents at fixed storage voltages.
     // A failed recovery leaves the original rejection in force.
-    bool project_probe(double t, double span) {
+    bool project_probe(double t, double span, const System* incoming=nullptr) {
         Vec limit(c.size()), rate;
         try {
-            if (!linear_limit(t,span,excitation(t,true),Forcing::Absolute,limit,&rate)) return false;
+            if (!linear_limit(t,span,excitation(t,true),Forcing::Absolute,limit,&rate,incoming)) return false;
         } catch (const Error& e) {
             if (e.code=="E_STEP" || e.code=="E_SINGULAR" || e.code=="E_BACKWARD") return false;
             throw;
@@ -1999,7 +2000,7 @@ class BDF {
         evaluate(t);
         bool valid=sys.q==stored;
         rhs=sys.f;
-        for_each_dq(sys,[&](int i, int j, double v) {
+        for_each_dq(incoming ? *incoming : sys,[&](int i, int j, double v) {
             if (v!=0) {
                 valid &= limit[j]==0;
                 rhs[i]+=v*rate[j];
@@ -2015,6 +2016,40 @@ class BDF {
             evaluate(t);
         }
         return valid;
+    }
+
+    // At an intrinsic BSIM4 reversal Q stays continuous while its
+    // tangent can jump. On a resolved short interval use the arriving
+    // tangent with the endpoint conduction stamp to recover the other
+    // one-sided source currents. Keep the departing solution unchanged.
+    // Require the checked split charge integral and the smooth current
+    // prediction on the arriving side. MOS terminal rates use a separate
+    // recurrence which has no two-sided projection here.
+    Vec reversal_limit(double end, double span, const Formula& f, double& error) {
+        if (!mos.empty() || !have_origin || sys.csc || origin.csc || differential.empty())
+            return {};
+        bool reversal=false;
+        for (int i=0; i<c.nodes; ++i) {
+            if (!differential(i)) return {};
+            reversal |= differential.reversal(i);
+        }
+        if (!reversal) return {};
+        System incoming=sys;
+        incoming.dq=origin.dq;
+        Vec departing=x, arriving;
+        if (project_probe(end,span,&incoming) &&
+            std::equal(x.begin(),x.begin()+c.nodes,departing.begin())) {
+            auto readings=observations.values(end,x,sys,{});
+            bool alternating;
+            double smooth=observations.defect(f,past,readings,alternating);
+            if (smooth<=1) {
+                arriving=x;
+                error=smooth;
+            }
+        }
+        x=std::move(departing);
+        evaluate(end);
+        return arriving;
     }
 
     void prescribed_current(MosState& value) const {
@@ -2304,6 +2339,15 @@ public:
         int order_limit=stats.bdf_order_limit;
         int retries=0;
         bool restart_trap=false;
+        // Switching between a projected endpoint and trap's alternating
+        // current recurrence can itself trigger repeated rejections.
+        // Use a consistent projection for instantaneous source currents.
+        const bool can_project=trap && !corners.supported() && prescribed_rate.empty() &&
+                               compact_affine_drives(c);
+        const bool instantaneous=can_project &&
+            std::any_of(c.queries.begin(),c.queries.end(),[](const auto& q) {
+                return q.current && !q.area() && q.index>=0;
+            });
         BsimStall stall;
         double prior=1;
         int quadratic_steps=0;
@@ -2431,11 +2475,16 @@ public:
             auto readings=observations.values(end,x,sys,pins);
             bool alternating;
             double probe_error=observations.defect(f,past,readings,alternating);
-            if (probe_error>1 && error<=1 && f.trapezoid && !corners.supported() &&
-                prescribed_rate.empty() && compact_affine_drives(c) && project_probe(end,step_limit)) {
+            Vec arrival;
+            bool short_step=f.h<=std::max(16*tick,std::cbrt(eps)*std::min(span,step_limit));
+            double projection_span=std::min(step_limit,c.opt.stop);
+            if (can_project && (instantaneous || probe_error>1) && error<=1 && f.trapezoid &&
+                project_probe(end,projection_span)) {
                 pins=observations.terminals(x,tail);
                 readings=observations.values(end,x,sys,pins);
                 probe_error=observations.defect(f,past,readings,alternating);
+                if (probe_error>1 && short_step)
+                    arrival=reversal_limit(end,projection_span,f,probe_error);
             }
             bool probe_limited=probe_error>error;
             // Trap can also settle into accepting alternating currents
@@ -2443,8 +2492,7 @@ public:
             // for a step whose normalized cubic term is below epsilon
             // on the allowed interval, or at most two quarter cuts from
             // exhaustion. Only propose a retry. Test the new step in full.
-            bool ringing_probe=alternating && error<=1 &&
-                f.h<=std::max(16*tick,std::cbrt(eps)*std::min(span,step_limit));
+            bool ringing_probe=alternating && error<=1 && short_step;
             error=std::max(error,probe_error);
             if (!std::isfinite(error)) throw Error("E_STEP","Nonfinite projected charge defect.");
             // Locate a continuous knee with the same guard interpolation
@@ -2592,8 +2640,15 @@ public:
                 return charge;
             });
             for (auto& gate : controls) gate.accepted(past[0].x,x,f.h);
+            // End dense output on the incoming side. The jump has zero
+            // duration and starts a fresh polynomial at fixed charge.
+            if (!arrival.empty()) x.swap(arrival);
             if (meter.needs_interior(end)) interpolate(f,end,pins);
             else sample(end,x);
+            if (!arrival.empty()) {
+                x.swap(arrival);
+                jump(end,x);
+            }
             stats.bdf_peak_order=std::max(stats.bdf_peak_order,f.k);
             stats.bdf_scaled_residual=std::max(stats.bdf_scaled_residual,trial_residual);
             report("accepted",error);
@@ -2615,11 +2670,11 @@ public:
                 pins=observations.terminals(x,tail);
                 readings=observations.values(t,x,sys,pins);
             }
-            if (subcycled) {
+            if (subcycled || !arrival.empty()) {
                 past.clear();
                 start_flow=sys.f;
                 prior=1;
-                h=2*tick;
+                if (subcycled) h=2*tick;
             }
             past.push_front({end,x,sys.q,tail,std::move(readings),flow(),std::move(pins),std::move(charge_correction)});
             // Adjust only after acceptance. Discard older points so the
