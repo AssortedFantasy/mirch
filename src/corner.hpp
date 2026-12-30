@@ -72,7 +72,13 @@ private:
     const Circuit& circuit;
     void passive(const Circuit&, vector<int>* mapping, bool stage_adjoint);
     bool given, complete = false, coupled = false;
-    bool affine(const Circuit&, vector<int>* mapping, bool shooting);
+    struct AffineAdjoint {
+        vector<int> root;
+        Linear transpose;
+        bool factored = false;
+    };
+    std::unique_ptr<AffineAdjoint> adjoint;
+    bool affine(const Circuit&, vector<int>* mapping, Use);
     bool controlled(const Circuit&, vector<int>* mapping);
     bool voltage_jumps(const Circuit&);
     SlopeCorners(const Circuit&, vector<int>* mapping, Use = Use::Transient);
@@ -99,9 +105,9 @@ public:
     const auto& projected_outputs() const { return capacitive.outputs; }
     void project_tangents(const System&, vector<Vec>&, Stats&);
     bool restart_outputs(Vec&, Stats&);
-    bool can_pull_back_currents() const;
-    bool current_pullback(int branch, double weight, const System&, double t,
-                          Vec& adj, Vec& lambda, Vec& slope, Stats&);
+    bool can_pull_back_outputs() const;
+    bool output_pullback(int positive, int negative, double weight, const System&, double t,
+                         Vec& adj, Vec& lambda, Vec& slope, Vec& differentiated, Stats&);
     void project_voltage_error(double t, const Vec& x, const System&, Vec& dx, Vec& df, Stats&);
     void project(double t, Vec& x, const System&, Stats&, const Vec* stage_f = nullptr);
 };

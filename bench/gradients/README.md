@@ -269,6 +269,26 @@ starts with the right-hand limit including displacement current.
 Projected current derivatives with delayed or piecewise drives,
 explicit initial states or moving capacitors remain unsupported.
 
+The same startup and drive restrictions apply to projected outputs in
+linear networks with E/G/F/H or affine behavioral sources. The
+[slope solve](../../src/corner.cpp) recovers capacitor-loop currents
+and the common voltage of current-driven winding terminals. Its
+transpose differentiates both the storage terms and the gains in
+differentiated KCL and voltage constraints. Mutual terms require a
+positive definite inductance matrix.
+
+The [regression](../../tests/gradients/check.py) checks the primary
+voltage just after launch with a resistively loaded secondary. With
+zero initial current the secondary voltage vanishes, so the primary
+sees L₁(1 − k²). At 10 mA peak, 10 kHz, L₁ = 1 mH and k = 0.8,
+the predicted launch voltage is 0.226195 V and its derivative is
+−1.00531 V per unit k. The DC sample gives zero for both. The check
+also compares a later differential voltage with the loaded winding's
+exponential transient and tests a three-amplifier gain derivative.
+At `9b484b9` the independent current drive stopped with `E_SENSITIVITY`
+and the amplifier with `E_TIME_RESOLUTION`. Replay with
+`python3 tools/test.py cli/gradients`.
+
 The adjoint computes a whole row of the objective Jacobian at once. After one forward simulation, the general solver traverses the trajectory in reverse for up to 16 measurements at a time. Each active measurement has its own right hand side. They share stage evaluations and matrix factors. The reported partials treat each resolved R, C, L, channel W and channel L as independent, even if a common name supplied the values. For a shared checked parameter, `--wrt` applies the chain rule to these independent partials. A fixed input voltage and fixed lumped capacitors stay fixed when W changes.
 
 **General path.** DC uses the transpose of the converged operating point Jacobian. The SDIRK2 path records accepted endpoints and both stage increments. Subtracting rounded endpoints can erase the derivative. For example, 10⁻¹⁹ A charging 1 F from 1 V for one second leaves the displayed voltage unchanged, but its derivative with respect to capacitance is −10⁻¹⁹ V/F. For step length h write α = 1/(γ h), r = (1−γ)/γ, and Aᵢ = ∂Fᵢ/∂x + αCᵢ where Cᵢ = ∂Q/∂x evaluated at stage i. Index 0 denotes the previous accepted state. Given the downstream adjoint z, solve

@@ -537,8 +537,8 @@ class Reverse {
     Vec terminals = Vec(4);
     Circuit channel;
     Vec drain, gm;
-    std::optional<SlopeCorners> currents;
-    Vec lambda, slope;
+    std::optional<SlopeCorners> outputs;
+    Vec lambda, slope, differentiated;
 
     // The level 1 channel current is proportional to W/L, even through
     // reversal. Reuse the production device equation on isolated terminals.
@@ -563,7 +563,7 @@ class Reverse {
 
     void scatter(Vec& gradient, const Vec& x, const Vec& lambda, double alpha,
                  const Vec& cap_delta, const Vec* initial_currents = nullptr,
-                 const detail::DcOutput& output = {}) {
+                 const detail::DcOutput& output = {}, bool rate = false) {
         if (alpha) for (const auto& m : design.mutual) {
             long double cross = static_cast<long double>(lambda[m.a])*cap_delta[m.b]
                               + static_cast<long double>(lambda[m.b])*cap_delta[m.a];
@@ -582,7 +582,7 @@ class Reverse {
             } else if (d->kind == Kind::L) {
                 if (alpha) gradient[k] += lambda[d->branch]*alpha*d->value*cap_delta[d->branch];
             } else if (d->kind == Kind::V || d->kind == Kind::I) {
-                gradient[k] += d->kind == Kind::V ? lambda[d->branch] : -flow;
+                if (!rate) gradient[k] += d->kind == Kind::V ? lambda[d->branch] : -flow;
             } else if (d->kind == Kind::E || d->kind == Kind::G) {
                 double control = get(x,d->pin[2]) - get(x,d->pin[3]);
                 gradient[k] += (d->kind == Kind::E ? lambda[d->branch] : -flow)*control;
@@ -677,12 +677,14 @@ class Reverse {
                         }
                     }
                 } else if (q.device_current >= 0) output = detail::dc_output(c,q,end.x,r.weights[j],adj);
-                else if (currents && r.weights[j] && q.current &&
-                         !(q.metric == Metric::Value && q.at == 0) &&
-                         currents->current_pullback(q.index,r.weights[j],sys,end.t,adj,lambda,slope,out.reverse)) {
-                    // Direct -lambda' dF and -lambda' dC v'. In this fixed
-                    // C,V graph only the linear capacitors have dC.
+                else if (outputs && r.weights[j] && !(q.metric == Metric::Value && q.at == 0) &&
+                         outputs->output_pullback(q.index,q.negative,r.weights[j],sys,end.t,
+                                                  adj,lambda,slope,differentiated,out.reverse)) {
                     scatter(out.gradients[r.index],end.x,lambda,1,slope);
+                    // The differentiated algebraic equations also read
+                    // resistor and controlled-source gains, but no DC terms.
+                    if (!differentiated.empty())
+                        scatter(out.gradients[r.index],slope,differentiated,0,{},nullptr,{},true);
                     for (auto& p : design.physics)
                         p.project(out.gradients[r.index],end.x,end.t,lambda,0,{},0,end.x,{},false);
                 } else {
@@ -763,10 +765,9 @@ public:
 
     void solve(const vector<Point>& points, const InitialTangent& tangent) {
         auto& out = design.out;
-        if (c.opt.analysis == Analysis::Tran && std::any_of(c.queries.begin(),c.queries.end(),
-            [](const Query& q){ return q.current; })) {
-            currents.emplace(c,SlopeCorners::Use::Adjoint);
-            if (!currents->can_pull_back_currents()) currents.reset();
+        if (c.opt.analysis == Analysis::Tran) {
+            outputs.emplace(c,SlopeCorners::Use::Adjoint);
+            if (!outputs->can_pull_back_outputs()) outputs.reset();
         }
         vector<Objective> rows;
         // Limit additional weight and state storage for large query lists.

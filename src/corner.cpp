@@ -194,18 +194,24 @@ SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping, Use use)
     // even without a time-varying independent current source.
     bool windings = use != Use::Adjoint && std::any_of(c.devices.begin(),c.devices.end(),
             [](const Device& d){ return d.kind == Kind::L; });
-    if (windings && affine(c,mapping,use == Use::Shooting)) {
+    // Retain stage quadrature at interior slope jumps. Smooth affine
+    // drives have a unique output derivative on the whole replay grid.
+    bool smooth = use == Use::Adjoint && !given &&
+        std::all_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
+            return d.source.wave == Wave::DC ||
+                   (d.source.wave == Wave::Sin && !sine::delay(d.source.args));
+        });
+    if ((windings || smooth) && affine(c,mapping,use)) {
         complete = coupled = true;
         return;
     }
     passive(c,mapping,stage_adjoint);
     if (!complete && !windings && use != Use::Adjoint &&
-        (controlled(c,mapping) || affine(c,mapping,false))) {
+        (controlled(c,mapping) || affine(c,mapping,Use::Transient))) {
         complete = coupled = true;
         return;
     }
-    // The stage adjoint differentiates its own jump quadrature. It
-    // does not yet include derivatives of a coupled boundary solve.
+    // Other stage adjoints differentiate their own jump quadrature.
     if (complete || mapping || stage_adjoint) return;
     // A current-driven inductive island or external voltage control
     // need not prevent instantaneous junction current reconstruction.
@@ -427,7 +433,7 @@ void SlopeCorners::Cutset::solve(double t, const Vec& forcing, Vec& x, Stats& st
 // rows by differentiated algebraic constraints N'G x' = N'b'. The
 // correction leaves both Cx and N'Gx unchanged. This also differentiates
 // the controls through resistor dividers and branch-current sensors.
-bool SlopeCorners::affine(const Circuit& c, vector<int>* mapping, bool shooting) {
+bool SlopeCorners::affine(const Circuit& c, vector<int>* mapping, Use use) {
     bool dependent = false, cap = false, ind = false, sine = false;
     bool driven = false, current_law = false, magnetic = false;
     for (const auto& d : c.devices) {
@@ -455,7 +461,7 @@ bool SlopeCorners::affine(const Circuit& c, vector<int>* mapping, bool shooting)
     // A continuous ramp through a current law can impose a winding
     // voltage jump even without an independent current source.
     if (!sine && !(driven && ind && current_law)) return false;
-    if (!(cap || ind) || !(dependent || (shooting && ind))) return false;
+    if (!(cap || ind) || !(dependent || (use != Use::Transient && ind))) return false;
 
     // The flux rows of dQ/dx include all mutual terms. A zero-flux
     // direction, however, need not preserve each winding current.
@@ -540,6 +546,10 @@ bool SlopeCorners::affine(const Circuit& c, vector<int>* mapping, bool shooting)
             int p = row(d.pin[1]), n = row(d.pin[0]);
             if (p!=n) net.input(d,p,n);
         }
+    }
+    if (use == Use::Adjoint) {
+        adjoint = std::make_unique<AffineAdjoint>();
+        adjoint->root = std::move(root);
     }
     if (mapping) {
         mapping->assign(c.nodes+1,-1);
@@ -1101,7 +1111,8 @@ void SlopeCorners::project_tangents(const System& sys, vector<Vec>& columns, Sta
 
 // Reverse replay needs a unique slope at each interior sample. Even
 // equal ramp-cap endpoints can acquire a time-dependent partial.
-bool SlopeCorners::can_pull_back_currents() const {
+bool SlopeCorners::can_pull_back_outputs() const {
+    if (adjoint) return true;
     return isolated_currents() && projects() && !given &&
            std::none_of(circuit.devices.begin(),circuit.devices.end(),[](const Device& d) {
                return ramp_cap(d) || (d.kind == Kind::V && d.source.wave != Wave::DC &&
@@ -1109,39 +1120,64 @@ bool SlopeCorners::can_pull_back_currents() const {
            });
 }
 
-// At fixed C, independent drives have a symmetric slope system
-// [ C  A ] [ v' ] = [ -F(x) ]
-// [ A' 0 ] [ di ]   [  e'   ]
-// where i + di is the observable current. The same factor solves the
-// transpose for a branch weight. The adjoint contribution is
-// -lambda' (F_x dx + F_p dp + dC v'). Source slopes are prescribed.
-bool SlopeCorners::current_pullback(int branch, double weight, const System& sys, double t,
-                                    Vec& adj, Vec& lambda, Vec& slope, Stats& stats) {
+// Reverse the instantaneous projection. A stored state x gives the
+// observed y = x + S delta. The projection matrix acts on [v', delta].
+// Its balance rows impose F(y) + C v' = 0, the remaining rows impose
+// N' (G v' - b') = 0. Pull S' w back through the transpose. This gives
+// -lambda' (G dx + dF(y) + dC v') - mu' dG v' in addition to w' dx.
+// DC parameters have zero time derivative. SIN slopes are prescribed.
+bool SlopeCorners::output_pullback(int positive, int negative, double weight,
+                                   const System& sys, double t, Vec& adj, Vec& lambda,
+                                   Vec& slope, Vec& differentiated, Stats& stats) {
     auto& net = capacitive;
     std::fill(net.rhs.begin(),net.rhs.end(),0);
-    for (auto [row,i] : net.outputs) if (i == branch) {
-        net.rhs[row] = weight;
+    for (auto [row,i] : net.outputs) {
+        if (i == positive) net.rhs[row] += weight;
+        if (i == negative) net.rhs[row] -= weight;
+    }
+    if (std::none_of(net.rhs.begin(),net.rhs.end(),[](double v) { return v != 0; }))
+        return false;
+    if (adjoint) {
+        if (!adjoint->factored) {
+            Entries transpose;
+            for (auto [i,j,v] : net.matrix) transpose.push_back({j,i,v});
+            adjoint->transpose.solve(transpose,net.rhs,stats);
+            adjoint->factored = true;
+        } else adjoint->transpose.resolve(net.rhs,stats);
+        differentiated.resize(circuit.size());
+        for (int i=0; i<circuit.size(); ++i)
+            differentiated[i] = get(net.rhs,adjoint->root[i]);
+    } else {
+        // The smaller fixed C,V system is symmetric.
         net.solve_slopes(t,{},stats);
-        lambda.assign(circuit.size(),0);
-        for (auto [r,n] : net.balance) lambda[n] = net.rhs[r];
-        for (auto [r,j,g] : sys.df) adj[j] -= lambda[r]*g;
-        // A' lambda = weight, so the explicit branch term cancels
-        // identically. No device reads a projected current here.
-        for (auto [r,k] : net.outputs) adj[k] = 0;
+    }
+    lambda.assign(circuit.size(),0);
+    for (auto [r,n] : net.balance) lambda[n] = net.rhs[r];
+    if (positive >= 0) adj[positive] += weight;
+    if (negative >= 0) adj[negative] -= weight;
+    for (auto [r,j,g] : sys.df) adj[j] -= lambda[r]*g;
+    // Corrected branch currents never enter a control or carry charge.
+    // The explicit branch term cancels exactly in the transpose solve.
+    for (auto [r,k] : net.outputs) if (k >= circuit.nodes) adj[k] = 0;
 
-        // Reconstruct slopes for the direct capacitance partials.
-        // The branch current in F may already be projected, which
-        // changes only di. The first interval departs on the right.
-        std::fill(net.rhs.begin(),net.rhs.end(),0);
-        for (auto [r,n] : net.balance) net.rhs[r] = -sys.f[n];
-        for (const auto& input : net.inputs)
-            net.rhs[input.plus] = input.d->source.sin_slope(t);
-        net.solve_slopes(t,{},stats);
+    // Reconstruct v' for storage and controlled-gain partials. The
+    // endpoint may already be projected, which changes only delta.
+    std::fill(net.rhs.begin(),net.rhs.end(),0);
+    for (auto [r,n] : net.balance) net.rhs[r] = -sys.f[n];
+    for (const auto& input : net.inputs) {
+        double rate = input.d->source.sin_slope(t);
+        if (input.plus >= 0) net.rhs[input.plus] += rate;
+        if (input.minus >= 0) net.rhs[input.minus] -= rate;
+    }
+    net.solve_slopes(t,{},stats);
+    if (adjoint) {
+        slope = net.rhs;
+        for (auto [r,k] : net.outputs) slope[r] = 0;
+    } else {
         slope.assign(circuit.size(),0);
         for (auto [r,n] : net.balance) slope[n] = net.rhs[r];
-        return true;
     }
-    return false;
+    return true;
 }
 
 // When the projection is unavailable, a capacitor with one free terminal

@@ -114,6 +114,109 @@ R1 in ref 1k
 
 projected_currents()
 
+
+def affine_outputs():
+    """Instantaneous currents and voltages on driven C loops and L cutsets."""
+    def solve(deck, *args):
+        return solve_deck(sys.argv[1], "sensitivity", "--json", "-", *args, source=deck)["results"]
+
+    def close(value, expected, atol=1e-14):
+        assert math.isclose(value, expected, rel_tol=3e-6, abs_tol=atol), (value, expected)
+
+    w = math.tau*1e4
+    for law, gain in (("E1 n 0 in 0 2", 2), ("B1 n 0 V=2*v(in)", 2), ("H1 n 0 V1 100", -1)):
+        branch = law[:2]
+        deck = f"""V1 in 0 sin(0 1 10k)
+R1 in 0 100
+{law}
+C1 n 0 1u
+R2 n 0 1k
+.tran to=25u rtol=1e-6
+.measure dc i({branch}) at=0
+.measure launch i({branch}) at=1e-17
+.measure charge i({branch}) integral
+.measure peak v(n) at=25u
+"""
+        row = solve(deck)
+        # At launch the branch supplies C v'. At a quarter cycle it
+        # has supplied C Δv plus the time integral of v/R.
+        close(row["dc"]["derivatives"]["C1.c"], 0)
+        close(row["launch"]["derivatives"]["C1.c"], -gain*w)
+        close(row["peak"]["value"], gain)
+        close(row["peak"]["derivatives"]["C1.c"], 0)
+        close(row["charge"]["value"], -gain*(1e-6+1/(1e3*w)))
+        close(row["charge"]["derivatives"]["C1.c"], -gain)
+        if branch == "H1":
+            close(row["launch"]["derivatives"]["R1.r"], gain*w*1e-6/100)
+            close(row["peak"]["derivatives"]["R1.r"], -gain/100)
+        if branch != "B1":
+            field = branch+".gain"
+            result = solve(deck, "--wrt", field)["launch"]
+            close(result["derivatives"][field], result["value"]/(100 if branch == "H1" else 2))
+
+    # Zero initial secondary current gives V2(0+) = 0. The primary
+    # therefore sees the leakage inductance L1 (1-k²). At finite time
+    # V2 solves V2' + R/L2 V2 = RM/L2 I1' with the same zero initial value.
+    for law in ("I1 0 a sin(0 10m 10k)", "G1 0 a in 0 10m", "F1 a 0 V1 1", "B1 0 a I=10m*v(in)"):
+        deck = f"""V1 in 0 sin(0 1 10k)
+R1 in 0 100
+{law}
+L1 a 0 1m
+L2 b 0 4m
+K1 L1 L2 .8
+R2 b 0 100
+.tran to=17u rtol=1e-6
+.measure dc v(a) at=0
+.measure launch v(a) at=1e-17
+.measure diff v(b,a) at=17u
+"""
+        row = solve(deck)
+        close(row["dc"]["derivatives"]["K1.k"], 0)
+        ramp = w*.01
+        close(row["launch"]["value"], ramp*.001*(1-.8**2))
+        close(row["launch"]["derivatives"]["K1.k"], -2*.8*.001*ramp)
+        close(row["launch"]["derivatives"]["L2.l"], 0, atol=1e-9)
+
+        def diff(k):
+            t, rate, m = 17e-6, 100/.004, k*.002
+            z = complex(math.cos(w*t)-math.exp(-rate*t), math.sin(w*t))
+            secondary = ramp*rate*m*(z/(rate+1j*w)).real
+            primary = .001*(1-k*k)*ramp*math.cos(w*t) + m/.004*secondary
+            return secondary-primary
+
+        close(row["diff"]["value"], diff(.8))
+        close(row["diff"]["derivatives"]["K1.k"], (diff(.80001)-diff(.79999))/2e-5)
+        if law.startswith("G"):
+            gain = solve(deck, "--wrt", "G1.gain")["diff"]
+            close(gain["derivatives"]["G1.gain"], diff(.8)/.01)
+
+    # With symmetric drives the first stage sees noise gain 1+2Rf/Rg.
+    # Finite open-loop gain A divides that gain by 1+gain/A and the
+    # unity difference stage by 1+2/A. Input capacitor currents are free.
+    amp = solve("""V1 p 0 sin(0 .1 10k)
+V2 m 0 sin(0 -.1 10k)
+Cp p 0 1n
+Cm m 0 1n
+E1 o1 0 p n1 1e5
+E2 o2 0 m n2 1e5
+Rf1 o1 n1 10k
+Rf2 o2 n2 10k
+Rg n1 n2 2k
+R1 o1 inv 10k
+R2 inv out 10k
+R3 o2 vp 10k
+R4 vp 0 10k
+E3 out 0 vp inv 1e5
+.tran to=25u
+.measure output v(out) at=25u
+""")["output"]
+    close(amp["value"], -.2*11/(1+11e-5)/(1+2e-5))
+    close(amp["derivatives"]["Rg.r"], .2*2e4/2e3**2/(1+11e-5)**2/(1+2e-5))
+    close(amp["derivatives"]["Cp.c"], 0)
+
+
+affine_outputs()
+
 # The ideal source's current drops to zero at 1 ns, but the buffer
 # precludes exact slope projection. No derivative of a fictitious ramp.
 corner = """V1 a 0 pwl(0 0 1n 1 2n 1)

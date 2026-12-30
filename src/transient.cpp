@@ -2253,11 +2253,11 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     if (solver->needs_projection_check() && !limits.supported()) check_open_motion(c);
     if (observer && limits.projects() && !replay_outputs)
         throw Error("E_SENSITIVITY", "This storage constraint needs an instantaneous algebraic output derivative.");
-    bool observed_current = false;
+    bool observed_output = false;
     if (tangent && replay_outputs)
         for (auto [row,i] : limits.projected_outputs()) for (const auto& q : c.queries)
-            observed_current |= q.index == i || q.negative == i;
-    if (observed_current && project_outputs && !limits.can_pull_back_currents())
+            observed_output |= q.index == i || q.negative == i;
+    if (observed_output && project_outputs && !limits.can_pull_back_outputs())
         throw Error("E_SENSITIVITY","Projected source current derivatives need fixed capacitors, "
                     "DC initialization and DC or undelayed SIN voltage drives.");
     if (mos) mos->start(c,x);
@@ -2321,9 +2321,9 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (switches && !retries && switches->update(x,t,stats)) transition();
         else if (slope) {
             solver->invalidate_limit();
-            if (tangent && (!replay_outputs || (observed_current && (!project_outputs || t != 0))))
+            if (tangent && (!replay_outputs || (observed_output && (!project_outputs || t != 0))))
                 throw Error("E_SENSITIVITY","Source slope change at " + number(t) + " s requires a one-sided derivative.");
-            if (jump && (!tangent || observed_current)) right_pending = true;
+            if (jump && (!tangent || observed_output)) right_pending = true;
             else if (!replay_outputs) marker = true;
         }
         auto& step = *solver;
