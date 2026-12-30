@@ -60,6 +60,7 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
     System s;
     NodalLinear linear;
     linear.prepare(c,true);
+    linear.prepare_floating(c);
     auto tolerance=[&](int i,double x) {
         return (i<c.nodes ? 1. : 1e-3)*c.opt.atol+c.opt.rtol*std::abs(x);
     };

@@ -267,3 +267,27 @@ no charge, KCL already specifies zero flow. Carrying even a few fA of
 residual into the next step produced false voltage spikes proportional
 to L/h. Reversing the primary and its coupling sign while reordering
 the declarations must preserve the output and both flux balances.
+
+### A resistor as the secondary reference
+
+The `secondary_return` check in [check.py](check.py) starts with an
+unreferenced secondary. Adding a single 1 MΩ resistor fixes the reference
+at zero volts. Summing all terminal currents on the secondary cancels
+internal flows and displacements. Mutual flux induces voltage without
+transferring charge across this cut. Keep the resistor and its sensor
+but use local ground on the other devices. A second return or an
+external capacitor invalidates this argument.
+
+With two 100 kΩ returns the reference must move by half the output
+voltage with opposite sign. A floating capacitor can still swamp
+the two returns in a short step. Solve for plate differences and
+summed KCL, retaining the original balance check. A level 1 MOS with
+no overlap capacitors contributes no storage. The junction model's
+charge acts on a private voltage and its terminal currents cancel.
+
+A 1 A/µs primary ramp induces 1 V through the 4 µH secondary into
+47 µF and 10 Ω. The damped step response at 10 µs is 0.252597292 V
+with one return and 0.252597203 V with two. At `afbe1b5` the single
+return case failed with `E_SINGULAR`. Run `python3 tools/test.py magnetics`
+to check both voltages within 4 µV across BDF, trap and SDIRK2, preserve
+the resistor current and reject the floating case.

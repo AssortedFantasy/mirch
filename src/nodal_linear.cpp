@@ -507,6 +507,11 @@ void NodalLinear::prepare_floating(const Circuit& c, bool linear_sdirk) {
         // A stateless affine law contributes only to G. Keep all
         // its rows in the transformed system and the backward check.
         if (d.physics && d.physics->behavior && !d.physics_count) continue;
+        // The channel stores no charge without overlap. The junction
+        // model puts all storage on a private differential voltage.
+        // Its external terminals contribute only the branch current.
+        if (junction_diode(d) || ((d.kind == Kind::NMOS || d.kind == Kind::PMOS) &&
+            d.model.level == 1 && !d.physics && !d.model.cgs && !d.model.cgd)) continue;
         // A nonlinear device elsewhere need not disqualify a tank.
         // Keep its own terminals out of the basis. A junction crossing
         // the group can carry charge and constrain the common voltage.

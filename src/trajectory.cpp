@@ -34,12 +34,12 @@ bool center_voltages(const Circuit& input, std::unique_ptr<Circuit>& work) {
     if (input.prebias || !input.nodeset.empty()) return false;
     bool drive = false, sensitive = false;
     for (const auto& d : input.devices) {
-        drive |= d.kind == Kind::V && d.source.wave == Wave::DC &&
+        drive |= (d.kind == Kind::V || d.kind == Kind::R) && d.source.wave == Wave::DC &&
                  (d.pin[0] < 0 || d.pin[1] < 0);
         sensitive |= ((d.kind == Kind::V || d.kind == Kind::I) && d.source.wave != Wave::DC &&
                       d.pin[0] >= 0 && d.pin[1] >= 0) ||
                      (mos_drain(d) && std::ranges::min(d.pin) >= 0) ||
-                     voltage_cap(d) || nonlinear_coil(d);
+                     d.kind == Kind::K || voltage_cap(d) || nonlinear_coil(d);
         if (drive && sensitive) break;
     }
     if (!drive || !sensitive) return false;
@@ -56,12 +56,10 @@ bool center_voltages(const Circuit& input, std::unique_ptr<Circuit>& work) {
         }
     }
     for (auto& d : work->devices) {
-        if (d.kind == Kind::V) {
-            d.value -= work->offset(d.pin[0],d.pin[1]);
-            if (d.pin[0] < 0 || d.pin[1] < 0) continue;
-        }
-        // An isolated return is local ground. Retain its defining zero
-        // source and unknowns so the sensor reads zero independently of
+        if (d.kind == Kind::V) d.value -= work->offset(d.pin[0],d.pin[1]);
+        if ((d.kind == Kind::V || d.kind == Kind::R) && (d.pin[0] < 0 || d.pin[1] < 0)) continue;
+        // An isolated return is local ground. Retain its resistor or
+        // voltage source so the sensor reads zero independently of
         // roundoff in currents that cancel across the whole subcircuit.
         if (!isolated.empty()) {
             for (int& pin : d.pin)

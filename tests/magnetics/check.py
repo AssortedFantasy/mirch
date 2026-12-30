@@ -711,3 +711,46 @@ L1 n 0 1 ic=0
 rectifier_commutation()
 winding_charge_history()
 voltage_area()
+
+
+def secondary_return():
+    # M = 1 uH, dIp/dt = 1 A/us. Hence the secondary sees a 1 V
+    # step through 4 uH. Neither a subthreshold insulated gate nor
+    # a junction in parallel with its ideal driver loads this port.
+    tank = """Ip 0 p pwl(0 0 10u 10)
+Lp p 0 1u
+Ls s ref 4u
+Kx Lp Ls .5
+Cout s ref 47u
+Rload s ref 10
+Vg g ref pulse(0 1 0 50n 50n 4u 10u)
+.model off nmos level=1 vto=2 kp=1
+Moff s g ref ref off
+Dg ref g cap
+.model cap d is=1e-14 rs=.1 cjo=100p
+.tran to=10u
+.measure vout v(s,ref) at=10u
+.measure vg v(ref) at=10u
+"""
+    run(tank, error="E_SINGULAR")
+    for two in (False, True):
+        # A sole reference resistor has exactly zero current. Two
+        # equal returns instead divide the voltage and load the tank.
+        returns = "Riso 0 ref 100k\nRother s 0 100k" if two else "Riso ref 0 1Meg"
+        deck = tank + returns + "\n.measure ir i(Riso) at=10u\n"
+        t, c = 10e-6, 47e-6
+        decay = (.1 + (1/200e3 if two else 0))/(2*c)
+        omega = math.sqrt(1/(4e-6*c)-decay**2)
+        target = 1-math.exp(-decay*t)*(math.cos(omega*t)+decay/omega*math.sin(omega*t))
+        for method in ("bdf", "trap", "sdirk2"):
+            data = run(deck, "tran.method="+method)
+            v = data["results"]["vout"]["value"]
+            assert abs(v-target) < 4e-6, (target, data)
+            if two:
+                assert abs(data["results"]["vg"]["value"]+v/2) < 2e-9, data
+                expect(data, ir=-data["results"]["vg"]["value"]/1e5)
+            else:
+                expect(data, vg=0, ir=0)
+
+
+secondary_return()

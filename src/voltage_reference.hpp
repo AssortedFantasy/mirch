@@ -8,7 +8,7 @@
 
 namespace mirch {
 
-// Find components tied to ground by exactly one ideal voltage source.
+// Find components tied to ground by one voltage source or resistor.
 // The DC seed may use its initial value. A trajectory needs a constant
 // reference so that derivatives of local and global voltages coincide.
 // Ground occupies slot zero in the connectivity forest.
@@ -18,11 +18,21 @@ inline Vec voltage_references(const Circuit& c, vector<bool>* isolated = nullptr
     for (const auto& d : c.devices) {
         int i = d.pin[0], j = d.pin[1];
         switch (d.kind) {
+        case Kind::K:
+            if (!trajectory) return {};
+            // Mutual flux transfers no net charge between windings.
+            break;
+        case Kind::R:
+            if (!trajectory) {
+                domains.join(i+1,j+1);
+                break;
+            }
+            [[fallthrough]];
         case Kind::V:
-            // Count grounded voltage sources after all joins.
+            // Count grounded references after all joins.
             if (i < 0 || j < 0) break;
             [[fallthrough]];
-        case Kind::R: case Kind::L: case Kind::I:
+        case Kind::L: case Kind::I:
             domains.join(i+1,j+1);
             break;
         case Kind::C:
@@ -66,16 +76,16 @@ inline Vec voltage_references(const Circuit& c, vector<bool>* isolated = nullptr
     // such as series voltage drops have no reference at all.
     Vec drive(c.nodes+1);
     vector<bool> seen(c.nodes+1), sole(c.nodes+1);
-    for (const auto& d : c.devices) if (d.kind == Kind::V) {
+    for (const auto& d : c.devices) if (d.kind == Kind::V || (trajectory && d.kind == Kind::R)) {
         int i = d.pin[0], j = d.pin[1];
         if (i >= 0 && j >= 0) continue;
         int root = domains.find(std::max(i,j)+1);
         if (!root) continue;
         sole[root] = !seen[root] && (!trajectory || d.source.wave == Wave::DC);
-        drive[root] = sole[root] ? (i < 0 ? -1 : 1)*d.source.at(0,d.value) : 0;
+        drive[root] = sole[root] && d.kind == Kind::V ? (i < 0 ? -1 : 1)*d.source.at(0,d.value) : 0;
         seen[root] = true;
     }
-    // A single grounding source also carries exactly zero current
+    // A single grounding element also carries exactly zero current
     // if no capacitor links this component to anything else. Sum all
     // KCL rows: every device current and displacement cancels internally.
     if (isolated) {
@@ -83,7 +93,7 @@ inline Vec voltage_references(const Circuit& c, vector<bool>* isolated = nullptr
             int a = domains.find(d.pin[0]+1), b = domains.find(d.pin[1]+1);
             if (a != b) sole[a] = sole[b] = false;
         }
-        for (const auto& d : c.devices) if (d.kind == Kind::V && d.source.wave == Wave::DC) {
+        for (const auto& d : c.devices) if ((d.kind == Kind::V || d.kind == Kind::R) && d.source.wave == Wave::DC) {
             int i = d.pin[0], j = d.pin[1];
             if (i >= 0 && j >= 0) continue;
             int pin = std::max(i,j), root = domains.find(pin+1);
