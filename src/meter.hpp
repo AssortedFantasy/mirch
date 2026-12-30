@@ -32,6 +32,18 @@ class Meter {
     };
     vector<SeriesCharge> series;
     void prepare_series();
+    struct FluxWindow {
+        size_t query;
+        int winding;
+        struct Term {
+            int branch;
+            double coefficient;
+            double start = infinity, end = infinity;
+        };
+        vector<Term> terms;
+    };
+    vector<FluxWindow> flux;
+    void prepare_flux();
     // A junction can have a linear voltage ramp and an exponential
     // current even when there is no error in either accepted state.
     struct Junction {

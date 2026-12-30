@@ -297,6 +297,17 @@ Vec weights(const Circuit& c, const vector<Point>& points, const Query& q, Resul
     if (r.status != "ok") return {};
     if (q.metric == Metric::Min || q.metric == Metric::Max) return extremum_weights(c,points,q,r);
     Vec w(points.size());
+    if (r.flux_winding >= 0) {
+        // The meter used L*(i(to)-i(from)) at two accepted samples.
+        // Mutual inductors are rejected during parameter binding.
+        const auto& d = c.devices[r.flux_winding];
+        const double l = q.index == d.pin[0] ? d.value : -d.value;
+        for (size_t i=0; i<points.size(); ++i) {
+            if (points[i].t == q.from) w[i] = -l;
+            if (points[i].t == q.to) w[i] = l;
+        }
+        return w;
+    }
     if (q.metric == Metric::Value && q.at == 0) {
         w[0] = 1;
         return w;
@@ -495,7 +506,9 @@ class Reverse {
                     for (auto e : sys.dq) adj[e.col] += next_alpha * e.value * r.first[e.row];
                 const auto& q = c.queries[r.index];
                 detail::DcOutput output;
-                if (q.device_current >= 0) output = detail::dc_output(c,q,end.x,r.weights[j],adj);
+                int winding = out.values[r.index].flux_winding;
+                if (winding >= 0) adj[c.devices[winding].branch] += r.weights[j];
+                else if (q.device_current >= 0) output = detail::dc_output(c,q,end.x,r.weights[j],adj);
                 else if (currents && r.weights[j] && q.current &&
                          !(q.metric == Metric::Value && q.at == 0) &&
                          currents->current_pullback(q.index,r.weights[j],sys,end.t,adj,lambda,slope,out.reverse)) {
@@ -509,7 +522,7 @@ class Reverse {
                     if (q.negative >= 0) adj[q.negative] -= r.weights[j];
                 }
                 double gain = r.active ? next_alpha : 0;
-                r.stage_weight = j && stage_integral(end,q) && end.t > q.from && end.t <= q.to
+                r.stage_weight = winding < 0 && j && stage_integral(end,q) && end.t > q.from && end.t <= q.to
                                ? (1-gamma)*(end.t-points[j-1].t) : 0;
                 r.active = r.stage_weight != 0 ||
                            std::any_of(adj.begin(),adj.end(),[](double v){ return v != 0; });
@@ -595,6 +608,11 @@ public:
             if (w.empty()) continue;
             design.experiment.observation(i,points,c.queries[i],out.values[i]);
             out.gradients[i].assign(out.nominal.size(),0.);
+            // Direct derivative with respect to log L, before adding
+            // the endpoint current derivatives through the two solves.
+            if (int winding = out.values[i].flux_winding; winding >= 0)
+                for (auto [part,column] : design.parts)
+                    if (part == &c.devices[winding]) out.gradients[i][column] += out.values[i].value;
             rows.push_back({i,std::move(w),{},{},false,vector<detail::Estimate>(design.geometry.size())});
             if (rows.size() == batch) {
                 block(points,tangent,rows);

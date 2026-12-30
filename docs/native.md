@@ -1108,6 +1108,13 @@ has units C. The voltage integral uses V·s. AC uses real drive amplitudes
 and exp(+jωt). Specify one frequency in Hz per case. A source with a
 waveform uses its time-zero value for DC.
 
+For a transient voltage integral or average across a single fixed winding,
+Mirch uses the change in flux linkage when both window endpoints are
+accepted samples. This includes mutual inductance and respects probe
+polarity. It avoids subtracting nearly equal positive and negative pulse
+areas. Clipped windows, parallel windings and flux changes too small to
+resolve against the bias keep sampled quadrature.
+
 Use `i(name)` for solved branches such as V, E, H or L. In `.op` and `.tran`
 you can also probe R, fixed C, voltage-dependent C, I, G, F, S, W and ordinary Shockley diodes directly.
 

@@ -637,5 +637,46 @@ L1 n 0 1m
         assert abs(row["results"][f"i{t}"]["value"] - (t - volts)*1e-3) < 1e-9, row
 
 
+def voltage_area():
+    # At T=L/R the 1 V ramp gives i(T)=1/(e R). Check the direct L
+    # derivative as well as the endpoint state part of the adjoint.
+    ramp = """V1 src 0 pwl(0 0 1u 1)
+R1 src n 1k
+L1 n 0 1m
+.tran to=1u maxstep=2n
+.measure flux v(n) integral
+.measure reverse v(0,n) integral
+.measure i1 i(L1) at=1u
+"""
+    values = run(ramp, "sensitivity", "--json")["results"]
+    for name, sign in (("flux", 1), ("reverse", -1)):
+        result = values[name]
+        assert math.isclose(result["value"], sign*1e-6/math.e, rel_tol=1e-6), result
+        assert math.isclose(result["value"], sign*1e-3*values["i1"]["value"], rel_tol=1e-12)
+        slope = sign*1e-3*(3/math.e - 1)
+        for key, expected in (("L1.l", slope), ("R1.r", -1e-6*slope)):
+            assert math.isclose(result["derivatives"][key], expected, rel_tol=5e-6), result
+
+    # A clipped window may need quadrature. Never use the entire ramp.
+    lo = .123456
+    clip = run(ramp + ".measure clip v(n) integral from=123.456n\n")
+    expected = 1e-6*(1/math.e - lo + 1 - math.exp(-lo))
+    assert math.isclose(clip["results"]["clip"]["value"], expected, rel_tol=2e-6), clip
+
+    # M = -0.5 mH. The induced term reverses the first winding's area.
+    coupled = run("""I1 0 a pwl(0 0 1u 1m)
+I2 0 b pwl(0 0 1u 3m)
+L1 a 0 1m
+L2 b 0 4m
+K1 L1 L2 -0.25
+.tran to=1u
+.measure a1 v(a) integral
+.measure a2 v(b) integral
+.measure a3 v(0,b) avg
+""")
+    expect(coupled, a1=-.5e-6, a2=11.5e-6, a3=-11.5)
+
+
 rectifier_commutation()
 winding_charge_history()
+voltage_area()

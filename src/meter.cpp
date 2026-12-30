@@ -1,4 +1,5 @@
 #include "meter.hpp"
+#include "magnetics.hpp"
 #include "harmonic_meter.hpp"
 #include "node_groups.hpp"
 #include "mos_probe.hpp"
@@ -297,6 +298,41 @@ void Meter::prepare_series() {
     }
 }
 
+// A small imbalance between large volt-second pulses can be lost to
+// interpolation even with compensated quadrature. With a fixed inductance
+// matrix, the area is the change of flux linkage, including mutual terms.
+void Meter::prepare_flux() {
+    const auto& c = circuit;
+    auto voltage = [](const Query& q) {
+        return q.area() && !q.current && !q.power && !q.thermal && q.index != q.negative;
+    };
+    if (c.opt.analysis != Analysis::Tran || std::none_of(c.queries.begin(),c.queries.end(),voltage)) return;
+    std::map<std::pair<int,int>,int> winding;
+    for (int i=0; i<int(c.devices.size()); ++i) {
+        const auto& d = c.devices[i];
+        if (d.kind != Kind::L || driven_storage(d)) continue;
+        auto [it,unique] = winding.emplace(std::minmax(d.pin[0],d.pin[1]),i);
+        if (!unique) it->second = -1; // no arbitrary choice between parallel windings
+    }
+    if (winding.empty()) return;
+    std::map<int,vector<FluxWindow::Term>> mutual;
+    for (const auto& d : c.devices) if (d.kind == Kind::K) {
+        auto [i,j] = d.windings;
+        double m = mutual_inductance(c,d);
+        mutual[i].push_back({c.devices[j].branch,m});
+        mutual[j].push_back({c.devices[i].branch,m});
+    }
+    for (size_t j=0; j<c.queries.size(); ++j) {
+        const auto& q = c.queries[j];
+        if (!voltage(q) || c.offset(q.index,q.negative)) continue;
+        auto it = winding.find(std::minmax(q.index,q.negative));
+        if (it == winding.end() || it->second < 0) continue;
+        const auto& d = c.devices[it->second];
+        auto& window = flux.emplace_back(FluxWindow{j,it->second,mutual[it->second]});
+        window.terms.push_back({d.branch,d.value});
+    }
+}
+
 vector<ContactDrop> contact_drops(const Circuit& c) {
     vector<ContactDrop> probes;
     // A floating zero-volt ammeter extends the same contact drop
@@ -387,6 +423,7 @@ Meter::Meter(const Circuit& c, Stats* stats, const vector<int>& trace)
         results.push_back(std::move(r));
     }
     prepare_series();
+    prepare_flux();
     for (auto& group : strobes)
         std::sort(group.queries.begin(),group.queries.end(),[&](size_t i, size_t j){
             return c.queries[i].at < c.queries[j].at;
@@ -809,6 +846,11 @@ void Meter::segment(double t, const Vec& x, bool jump, const Vec* mean_currents)
         default: throw Error("E_TRACE", "Unexpected time-domain operation for " + q.name);
         }
     }
+    if (!jump) for (auto& w : flux) {
+        const auto& q = circuit.queries[w.query];
+        if (t == q.from) for (auto& term : w.terms) term.start = x[term.branch];
+        if (t == q.to) for (auto& term : w.terms) term.end = x[term.branch];
+    }
     if (!jump) for (auto& s : series) {
         const auto& q = circuit.queries[s.query];
         if (t == q.from) s.start = x[s.node];
@@ -847,6 +889,27 @@ Results Meter::finish() const {
         if (!std::isfinite(value)) continue;
         out[s.query].value = value;
         out[s.query].sampling = {{{q.from,q.from},{q.to,q.to}}};
+    }
+    for (const auto& w : flux) {
+        auto& result = out[w.query];
+        const auto& q = circuit.queries[w.query];
+        // Use only actual endpoints. Keep sampled quadrature for clipped
+        // windows or unresolved subtraction on top of a large DC bias.
+        if (result.status != "ok" || !std::isfinite(w.terms.front().start) ||
+            !std::isfinite(w.terms.front().end)) continue;
+        long double delta = 0, scale = 0;
+        for (auto [branch,m,start,end] : w.terms) {
+            delta += m*(static_cast<long double>(end)-start);
+            scale += std::abs(static_cast<long double>(m))*std::max(std::abs(start),std::abs(end));
+        }
+        if (std::abs(delta) <= 64*std::numeric_limits<double>::epsilon()*scale) continue;
+        if (q.index != circuit.devices[w.winding].pin[0]) delta = -delta;
+        double value = delta/(q.metric == Metric::Avg ? q.to-q.from : 1);
+        if (!std::isfinite(value)) continue;
+        result.value = value;
+        result.sampling = {{{q.from,q.from},{q.to,q.to}}};
+        result.jump_quadratures = 0;
+        result.flux_winding = w.winding;
     }
     return out;
 }

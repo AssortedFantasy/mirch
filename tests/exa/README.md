@@ -30,6 +30,11 @@ solver resolves one, replace its diagnostic check with electrical evidence.
   still well below the 70.63 V periodic mean. The check runs both SDIRK2
   and shooting. Case 35 tests explicit trap. Explicit SDIRK2 still runs
   into the step budget, as does trap if coupling rises from 0.95 to 0.97.
+  A second pass on 28 checks the signed area across the 10 µH leakage
+  inductance over eight switching periods. Sampled quadrature at
+  `2f7c32f` gave +394 pV·s on auto and −1,317 pV·s on trap. The current
+  change gives +29.50 pV·s on both. The [winding tests](../magnetics/check.py)
+  also check an analytic ramp, its derivatives and signed mutual terms.
 - **08–10, 29–30, 36, 38** check [shooting](../../docs/shooting.md).
   In 08 the original driven command starts before a nonperiodic kick
   finishes. Keep that refusal and locate the autonomous orbit after

@@ -26,6 +26,7 @@ struct Result {
     int jump_quadratures = 0; // trapezoids replaced by complete SDIRK intervals
     double extremum_at = -1; // winning time in s on a sampled trajectory
     std::shared_ptr<const FourierSeries> spectrum{};
+    int flux_winding = -1; // voltage area read from endpoint currents, for adjoint replay
 };
 using Results = vector<Result>; // in query order
 

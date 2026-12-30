@@ -162,6 +162,20 @@ def check(args, i, work):
     near(results[name]["value"], target, 2e-5, 2e-4)
     if i in (13, 14, 31):
         require(row["stats"]["method"] == "bdf", row["stats"])
+    if i == 28:
+        # Resolve the small signed remainder after eight switching periods.
+        control = work / "flux.cir"
+        control.write_text(path.read_text().replace(".end", """.measure start i(Llk) at=0
+.measure final i(Llk) at=80u
+.measure phi v(p1,p1m) integral
+.measure reverse v(p1m,p1) avg
+.end"""))
+        for method in ("auto", "trap"):
+            meter = invoke("run", control, f"tran.method={method}")["results"]
+            area = 10e-6*(meter["final"]["value"] - meter["start"]["value"])
+            near(area, 29.50e-12, relative=.002)
+            near(meter["phi"]["value"], area, relative=1e-8)
+            near(meter["reverse"]["value"], -area/80e-6, relative=1e-8)
     if i == 34:
         pss = invoke("pss", path, "--warmup", "100u", "--period", "10u", "--probe", "b4")
         near(pss["states"]["b4"]["mean"], 70.63269, .005)
