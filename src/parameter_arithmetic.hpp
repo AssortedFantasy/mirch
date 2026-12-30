@@ -161,13 +161,18 @@ struct ParameterArithmetic {
             if (args.size() != 2)
                 fail("function '" + name + "' expects 2 arguments", "E_SYNTAX");
         };
+        if (name == "limit") {
+            if (args.size() != 2 && args.size() != 3)
+                fail("use limit(nominal,variation) for sampling or limit(x,a,b) for clipping", "E_SYNTAX");
+            return;
+        }
         if (is_stochastic_name(name)) {
             if (args.size() < 2)
                 fail("stochastic distribution function '" + name +
                      "' requires at least two arguments", "E_PARAM");
             if ((name == "agauss" || name == "gauss") && args.size() != 3)
                 fail("function '" + name + "' expects 3 arguments", "E_PARAM");
-            if (name == "unif" || name == "aunif" || name == "limit") two();
+            if (name == "unif" || name == "aunif") two();
             return;
         }
         if (name == "abs" || name == "sgn" || name == "sqrt" || name == "sqr" ||
@@ -176,7 +181,7 @@ struct ParameterArithmetic {
             name == "tan" || name == "asin" || name == "acos" || name == "sinh" ||
             name == "cosh" || name == "asinh" || name == "acosh" || name == "atanh" ||
             name == "int" || name == "floor" || name == "ceil") return one();
-        if (name == "atan2" || name == "pow" || name == "pwr" || name == "hypot") return two();
+        if (name == "atan2" || name == "pow" || name == "pwr" || name == "pwrs" || name == "hypot") return two();
         if (name == "clamp") {
             if (args.size() != 3) fail("function '" + name + "' expects 3 arguments", "E_PARAM");
             return;
@@ -191,6 +196,9 @@ struct ParameterArithmetic {
     double apply(const string& name, const vector<double>& args) {
         check_arity(name, args);
         if (syntax_only) return 0;
+        // Three-argument LIMIT is deterministic even in a seeded binding.
+        if (name == "clamp" || (name == "limit" && args.size() == 3))
+            return std::clamp(args[0], std::min(args[1], args[2]), std::max(args[1], args[2]));
         if (is_stochastic_name(name)) return checked(statistics::sample(name, args));
         if (name == "abs") { return checked(std::abs(args[0])); }
         if (name == "sgn") { return args[0] > 0 ? 1 : args[0] < 0 ? -1 : 0; }
@@ -244,13 +252,12 @@ struct ParameterArithmetic {
                 fail("pow of a negative base with a fractional exponent in parameter arithmetic", "E_PARAM");
             return checked(std::pow(args[0], args[1]));
         }
-        if (name == "pwr") {
-            // The reference simulator applies the power to the absolute
-            // base (pwr(-2,3) = 8, pwr(-2,0.5) = sqrt(2)).
-            return checked(std::pow(std::abs(args[0]), args[1]));
+        if (name == "pwr" || name == "pwrs") {
+            double magnitude = checked(std::pow(std::abs(args[0]), args[1]));
+            if (name == "pwr") return magnitude;
+            // PWRS(x,0) is sgn(x), including zero at the origin.
+            return args[0] < 0 ? -magnitude : args[0] > 0 ? magnitude : 0;
         }
-        if (name == "clamp")
-            return std::clamp(args[0], std::min(args[1], args[2]), std::max(args[1], args[2]));
         if (name == "min") {
             return checked(*std::min_element(args.begin(), args.end()));
         }

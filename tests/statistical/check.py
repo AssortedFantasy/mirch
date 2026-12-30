@@ -84,6 +84,7 @@ def inactive(deck):
             return values(call(deck, "--seed", "1"))
         assert evaluate(f"(0 ? {call_expr} : 0) + aunif(0,1)") == evaluate("aunif(0,1)")
         assert evaluate(f"{call_expr}-{call_expr}")["z"] != 0
+        assert evaluate(f"limit(-2,0,1)+{call_expr}") == evaluate(call_expr)
 
 
 def frozen(deck):

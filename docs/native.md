@@ -1009,13 +1009,15 @@ SPICE parameter powers use the **magnitude** of the base and group
 left to right, matching ngspice 47. Thus `(-2)^3` gives 8, `-2**2` gives
 −4, `2^-2` gives 0.25 and `2**3**2` gives 64. The remainder follows the
 dividend's sign, so `-5%2` gives −1. Use `pow(-2,3)` for the signed result
-−8. `pwr(-2,3)` gives 8. The [checked language](language.md) has its own
+−8. `pwr(-2,3)` gives 8. As in behavioral expressions, `pwrs(x,y)` gives
+`sgn(x)*pwr(x,y)`. Thus `pwrs(-4,.5)` gives −2 and `pwrs(0,0)` gives 0.
+The [checked language](language.md) has its own
 dimensional rules and groups chained powers from the right.
 
 Scalar functions include `abs`, `sqrt`, `min`, `max`, `hypot`, `exp`, natural
 `log` and `ln`, `log10`, trigonometric functions and `int` (truncate
-toward zero). Use `clamp(x,a,b)` for clipping between unordered bounds.
-Keep behavioral `LIMIT` separate from stochastic SPICE parameter calls.
+toward zero). Use `clamp(x,a,b)` or `limit(x,a,b)` for clipping between
+unordered bounds. Only two-argument `limit` requires a seed.
 
 Declare `.func name(a,b) {expression}` globally, in an included model
 library or inside a [subcircuit](hierarchy.md#names-and-scope). Calls can
@@ -1074,8 +1076,8 @@ held across a solve, including every point of a sweep.
 
 Z is standard normal and U uniform between −1 and 1. Use nonnegative
 absolute variations a, fractional variations r, and positive sigma counts
-k. Three-argument `limit` is rejected. Use a deterministic clamp for
-saturation. Other recognized distributions such as `bif` are unsupported.
+k. Three-argument `limit(x,a,b)` clips without consuming a sample.
+Other recognized distributions such as `bif` are unsupported.
 
 A named parameter captures its draw once. Local parameters, formal defaults
 and X assignments use the instance path. Direct calls in model or device

@@ -124,6 +124,9 @@ def calculator(binary, deck):
         assert [v["value"] for v in values] == [expected, 1]
 
     scalars = {"-2**2": -4, "2^-2": .25, "2^3**2": 64, "(-2)^3": 8,
+               "pwrs(-2,3)": -8, "PWRS(-4,.5)": -2, "pwrs(-2,2)": -4,
+               "pwrs(0,0)": 0, "pwrs(4,-.5)": .5, "0?pwrs(0,-1):1": 1,
+               "limit(5,1,10)": 5, "LIMIT(-4,3,2)": 2, "limit(9,1,x)": 3,
                "pow(-2,3)": -8, "-5.5%2": -1.5, "5%-2": 1, "{2}": 2,
                "!(x==2)": 1, "x==3&&x<=3": 1, "1||0&&0": 1, "x!=3": 0,
                "(x<>2)&&x>=3": 1, "0?1:0?2:3": 3, "0.1?1:0": 1,
@@ -137,6 +140,8 @@ def calculator(binary, deck):
                          ("1?2:1kk", "E_SCALE"), ("1?2:1e+", "E_NUMBER"),
                          ("0?foo(1):1", "E_PARAM"), ("1?2", "E_SYNTAX"),
                          ("1?1/0:3", "E_PARAM"), ("4%0", "E_PARAM"),
+                         ("1?2:limit(1,2,3,4)", "E_SYNTAX"), ("limit(1)", "E_SYNTAX"),
+                         ("pwrs(1)", "E_SYNTAX"), ("pwrs(0,-1)", "E_PARAM"),
                          ("1e300^2", "E_PARAM"), ("0^-1", "E_PARAM")]:
         run(binary, deck, f"V1 a 0 '{broken}'\n.op\n", error=code)
 
