@@ -1106,13 +1106,28 @@ A separate boost test compares BSIM4 output and inductor current to
 SDIRK2 with and without a gate resistor.
 
 On the Yocto unsnubbed boost, SEPIC, Ćuk and BSIM4 flyback, BDF
-took 422,183, 368,723, 377,568 and 806,108 steps. Tightening to
+took 422,183, 368,671, 378,987 and 806,108 steps. Tightening to
 `tran.rtol=5e-7 tran.atol=5e-10 tran.maxsteps=4000000` changed
 the reported output voltages by less than 2 µV. At 55 fast-node
 samples the largest shifts were 3.4, 1.0, 2.7 and 30 mV respectively
 (rounded up). Use `sw` for the first three and `sec` for the last,
 with `random.Random(700).sample(range(1, stop_us*10000), 55)` in
 100 ps units. These comparisons cannot bound global phase error.
+
+The resistor-fed SEPIC exposed a separate roundoff problem. Subtracting
+two compact terminal charges can lose bits in both endpoint sums. On
+small BDF displacements where both terminal tangents agree within one
+part per million of total motion, estimate both operand scales from
+the available terminal magnitudes when checking the tangent integral.
+The Newton, KCL and tangent-spread limits are unchanged. This is a
+roundoff estimate, not a bound on compact-model error.
+
+The four-element gate reduction in the same test failed at a 34 µs
+falling edge with a 6.78 × 10⁻²¹ s step at `9b484b9`. After 100 ps
+the drive has fallen to 4.975 V. BDF gives 4.98896423 V at the gate
+versus 4.98896383 V with SDIRK2. The full Yocto SEPIC with gate and
+winding resistance now takes 593,735 steps. Its output average is
+3.96664034 V versus 3.96664030 V with the tighter controls above.
 
 ### Floating MOS gates and nonlinear ringing
 

@@ -715,6 +715,20 @@ def second_write(binary):
 
 
 def compact_dispatch(binary):
+    # Reduce the gate turn-off of a resistor-driven SEPIC to the local
+    # driver and a fixed drain. At 34 us a charge subtraction drove
+    # Newton down to a single tick. The gate should trail the ramp.
+    gate = """Vg g0 0 pulse(5 0 34u 20n 20n 4u 10u)
+Rg g0 g 5
+Vd sw 0 1.70625
+M1 sw g 0 0 nch w=2000u l=.5u
+.model nch nmos level=54 version=4.8.2
+.tran maxstep=5u to=3.40001e-5
+.measure v v(g) at=3.40001e-5
+"""
+    # SDIRK2 gives 4.98896383 V, between the 4.975 V drive and 5 V.
+    check(solve(binary, gate), "v", 4.98896383, 2e-6, "V")
+
     # Compare direct and resistor-fed pulse drivers against SDIRK2.
     # Use each circuit's own reference since charging the gate takes time.
     for drive in ("V1 g 0", "Rg x g 5\nV1 x 0"):

@@ -186,6 +186,14 @@ void DifferentialCharge::apply(const Circuit& c, [[maybe_unused]] const DevicePl
             if (std::abs(delta_q[i]-average) <= roundoff/64)
                 change = std::max(change,variation*std::abs(average));
         }
+        // Both endpoint charges are formed from terminal sums. On a
+        // short BDF step with matching tangents, include the operand
+        // scale of the other endpoint as well. Approximate it with the
+        // available terminal magnitudes only on this small-motion path.
+        // Keep the tangent-spread, Newton and KCL limits unchanged.
+        if (alpha>0 && size_t(i)<operands.size() &&
+            std::abs(r.end-r.start)<=std::min(1e-6,relative)*r.motion)
+            roundoff += 64*eps*operands[i];
         if (!(r.small && std::isfinite(change) && std::isfinite(roundoff) &&
               (!second || choices[i].first) &&
               std::abs(r.end-r.start) <= change &&
