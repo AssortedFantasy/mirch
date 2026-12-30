@@ -52,6 +52,7 @@ public:
 
 struct Grid {
     Axis a, b;
+    bool panels = false, transpose = false;
     int size() const { return a.n * b.n; }
 };
 
@@ -67,8 +68,8 @@ public:
     // One-tone quadrature may use a nonuniform panel rule. It has
     // just one row and continues to use the original FFT bin numbers.
     const int width;
-    Strips(const Grid& grid, int samples, int h, bool slopes, bool half)
-        : g(grid), width(samples/grid.b.n) {
+    Strips(const Grid& grid, int row_width, int h, bool slopes, bool half)
+        : g(grid), width(row_width) {
         if (g.b.n == 1) return;
         offsets.resize(g.a.n,-1);
         auto keep = [&](int k) {
@@ -83,6 +84,11 @@ public:
             for (int k = 0; k <= h; ++k) keep(k+g.a.n/2);
     }
     int size() const { return width + int(bins.size())*g.b.n; }
+    // Public mode indices stay in the original tone order even when
+    // we split the second axis and sweep the first.
+    int mode(int k, int l) const {
+        return g.transpose ? index(l,k) : index(k,l);
+    }
     int index(int k, int l) const {
         if (bins.empty()) return k & (g.a.n-1);
         int offset = offsets[k & (g.a.n-1)];

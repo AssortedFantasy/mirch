@@ -272,7 +272,7 @@ checks a finer subdivision. It keeps the FFT if there are no cuts.
 Roundoff limits the resolution of nearly tangential contacts. Excessive
 subdivision reports `E_HB_ALIAS` or `E_HB_SIZE`.
 
-For two axes Mirch keeps the FFT and checks the sign of each surface
+For two axes Mirch starts with an FFT and checks the sign of each surface
 separately. If all samples are on one side but a curvature bound allows
 a crossing, it refines. A second hidden excursion on a surface already
 crossed elsewhere can still escape that check. Other device models and
@@ -283,6 +283,38 @@ drain load in [the same test](regions.py), order 3 gives a 6.133 mA spur,
 below a 7 mA limit. Order 32 gives 7.4664 mA, within 31 nA of a direct
 quadratic load-line solution at 32,768 phases. The difference comes from
 omitted voltage harmonics. Raising only the quadrature density misses it.
+
+## A switching mixer with two difficult phase integrals
+
+When only constant-threshold level-1 MOS devices are nonlinear and both
+FFT axes still need refinement at 64 or more phases each, Mirch can
+split the harder axis at region boundaries. At every phase of the outer
+FFT, its inverse transform gives all the inner Fourier coefficients.
+The one-axis crossing search and Gauss rule then apply to this row.
+Keep the signed mode frequencies in the original tone order, even when
+the second tone has the larger integration error. The independent check
+bisects each Gauss panel and doubles the FFT length. An explicit
+`samples` request keeps the uniform two-axis grid. The same sample and
+storage limits apply.
+
+At `9b484b9`, Yocto 24 exhausted the sample budget at orders (1,1).
+Integrating at switching boundaries resolves that projection, but it
+predicts just **10.343 mV** at the 1 MHz IF. Only 38.19% of the
+mean-square channel current survives. Mirch now applies the same
+[order check](#can-a-small-residual-hide-bjt-truncation) to free
+terminals in these two-tone MOS circuits and reports `E_HB_ORDER`
+at (1,1). The weak-LO control at (1,1) still returns 2.47179 mV.
+At full LO the IF reaches 23.82383 mV at (7,2), 23.97326 mV at (13,3)
+and 23.98125 mV at (17,3). Changing both drives to cosines in a 3 µs
+BDF transient gives 23.985319 mV over the last beat period at both
+20 and 10 ps maximum step, with `rtol=1e-6 atol=1e-9`.
+
+Run `python3 tools/test.py rf` for an independent [mixer check](regions.py).
+It drives the switch directly, allowing a scalar time-domain equation.
+Classical RK4 with 16,384 steps per beat gives 20.52319 + j16.78816 mV
+at 10 MHz. The (13,3) HB result is within 7 µV. Reversing the axes
+moves it by less than 1 pV. Neither agreement bounds the error of
+other harmonics or rules out a missed crossing between outer phases.
 
 ## Can a resolved current pulse still give the wrong gain?
 

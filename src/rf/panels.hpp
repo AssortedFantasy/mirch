@@ -90,15 +90,15 @@ class Boundaries {
 public:
     Vec cuts{0,turn};
 
-    void add(const Basis& b, const Vec& x, int p, int n, double threshold = 0) {
+    template<class Coefficient>
+    void add(int count, Coefficient get, int p, int n, double threshold) {
         if (p == n) return;
-        auto get = [&](int i, int h) { return i < 0 ? Complex{} : b.get(x,h,i); };
-        wave.resize(b.count());
+        wave.resize(count);
         wave[0] = get(p,0) - get(n,0) - threshold;
         double swing = 0;
         curvature = sixth = 0;
         int order = 0;
-        for (int h = 1; h < b.count(); ++h) {
+        for (int h = 1; h < count; ++h) {
             wave[h] = get(p,h) - get(n,h);
             if (wave[h] == 0.) continue;
             order = h;
@@ -131,10 +131,25 @@ struct Panels {
            : order(opt.harmonics), bins(g.a.n) {
         if (g.b.n != 1) return;
         Boundaries boundaries;
-        for (auto [p,n,threshold] : surfaces) boundaries.add(b,x,p,n,threshold);
+        auto get = [&](int i, int h) { return i < 0 ? Complex{} : b.get(x,h,i); };
+        for (auto [p,n,threshold] : surfaces) boundaries.add(b.count(),get,p,n,threshold);
         boundaries.cuts.insert(boundaries.cuts.end(),extra.begin(),extra.end());
         if (boundaries.cuts.size() == 2) return;
-        auto& cuts = boundaries.cuts;
+        build(boundaries.cuts,opt.samples,!extra.empty(),prescribed);
+    }
+
+    // At fixed second phase each surface is a one-dimensional
+    // trigonometric polynomial again. Its coefficients are the
+    // columns already synthesized by the second-axis inverse FFT.
+    template<class Coefficient>
+    Panels(int h, int size, const vector<Surface>& surfaces, Coefficient get)
+        : order(h), bins(size) {
+        Boundaries boundaries;
+        for (auto [p,n,threshold] : surfaces) boundaries.add(h+1,get,p,n,threshold);
+        build(boundaries.cuts,0,true,false);
+    }
+
+    void build(Vec& cuts, int samples, bool adaptive, bool prescribed) {
         std::sort(cuts.begin(),cuts.end());
         // Positive nodes and weights of the symmetric Gauss-Legendre rule.
         constexpr double roots[] = {.12523340851146892,.3678314989981802,.5873179542866175,
@@ -143,7 +158,7 @@ struct Panels {
                                       .1600783285433462,.1069393259953184,.04717533638651183};
         // An explicit samples request counts points, not panels. Preserve
         // the ratio between the base grid and each doubled-grid test.
-        int initial = round_grid(std::max({16,4*order+1,opt.samples}));
+        int initial = round_grid(std::max({16,4*order+1,samples}));
         int count = std::max(4*order+1,(initial+11)/12);
         // Slope cuts on a prescribed gate already locate narrow knees.
         // Try a six-point rule only on that first adaptive mesh. Keep
@@ -151,7 +166,7 @@ struct Panels {
         // refinement, on loaded gates and for explicit sample counts.
         constexpr double short_roots[] = {.23861918608319691,.6612093864662645,.932469514203152};
         constexpr double short_weights[] = {.46791393457269104,.3607615730481386,.17132449237917036};
-        bool brief = prescribed && !extra.empty() && !opt.samples && bins == initial;
+        bool brief = prescribed && adaptive && !samples && bins == initial;
         int pairs = brief ? 3 : 6;
         const double* points = brief ? short_roots : roots;
         const double* scale = brief ? short_weights : weights;
@@ -159,8 +174,8 @@ struct Panels {
             double width = cuts[i] - cuts[i-1];
             // Refine even the narrowest adaptive panel. Increasing
             // the global density alone could leave it unchanged.
-            int panels = extra.empty() ? int(std::ceil(count*(bins/initial)*(width/turn)))
-                                       : int(std::ceil(count*(width/turn)))*(bins/initial);
+            int panels = !adaptive ? int(std::ceil(count*(bins/initial)*(width/turn)))
+                                   : int(std::ceil(count*(width/turn)))*(bins/initial);
             if (panels == 0) continue;
             if (rule.size() + 2LL*pairs*panels > 1<<20)
                 throw Error("E_HB_SIZE", "Too many HB quadrature panels.");
@@ -174,29 +189,38 @@ struct Panels {
         }
     }
 
-    void synthesize(Spectrum& y) const {
-        Spectrum samples(rule.size());
+    // A two-tone strip reserves scratch space ahead of its columns.
+    // One-tone transforms need separate input and output buffers.
+    void synthesize(Spectrum& y, const Strips& strips, int row = -1) const {
+        Spectrum buffer(row < 0 ? rule.size() : 0);
+        auto& samples = row < 0 ? buffer : y;
         for (size_t t = 0; t < rule.size(); ++t) {
             Complex v{};
-            for (int h = order; h > 0; --h) v = (v+y[h])*rule[t].z;
-            samples[t] = y[0].real() + 2*v.real();
+            for (int h = order; h > 0; --h) v = (v+y[strips.index(h,row)])*rule[t].z;
+            samples[t] = y[strips.index(0,row)].real() + 2*v.real();
         }
-        y.swap(samples);
+        if (row < 0) y.swap(buffer);
     }
 
-    void project(Spectrum& y) const {
+    void project(Spectrum& y, const Strips& strips, int row = -1, bool slopes = true) const {
+        if (y.empty()) return;
         // Jacobian convolution needs modes through the sum of two orders.
-        Spectrum coeff(bins);
+        int limit = slopes ? 2*order : order;
+        Spectrum buffer(row < 0 ? bins : 0);
+        auto& coeff = row < 0 ? buffer : y;
         for (size_t t = 0; t < rule.size(); ++t) {
             Complex term = y[t].real()*rule[t].weight;
+            y[t] = 0;
+            if (term == 0.) continue;
             Complex z = std::conj(rule[t].z);
-            for (int h = 0; h <= 2*order; ++h) {
-                coeff[h] += term;
+            for (int h = 0; h <= limit; ++h) {
+                coeff[strips.index(h,row)] += term;
                 term *= z;
             }
         }
-        for (int h = 1; h <= 2*order; ++h) coeff[bins-h] = std::conj(coeff[h]);
-        y.swap(coeff);
+        for (int h = 1; h <= limit; ++h)
+            coeff[strips.index(-h,row)] = std::conj(coeff[strips.index(h,row)]);
+        if (row < 0) y.swap(buffer);
     }
 };
 } // namespace mirch::rf

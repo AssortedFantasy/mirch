@@ -4,6 +4,8 @@ import cmath
 import math
 from pathlib import Path
 
+from reference import settle
+
 HERE = Path(__file__).parent
 
 
@@ -112,3 +114,35 @@ M1 d g 0 0 n w=1u l=1u
     fine = phasor(run(loaded.replace('harmonics=3', 'harmonics=32')), 'third')
     assert abs(coarse) < .007 < target
     close(fine, target, 5e-8)
+
+    # A stronger LO and faster output pole require both axes to refine.
+    # Check the load differential equation directly over two beat periods.
+    # Reversing the axes also transposes the panel sweep and slope bins.
+    mixer = """Vrf in 0 tone(0 .1 110Meg 30)
+Vlo lo 0 tone(.9 .9 100Meg 0)
+M1 in lo out 0 nsw w=40u l=1u
+.model nsw nmos (level=1 vto=.4 kp=1m lambda=.05)
+R1 out 0 500
+C1 out 0 1p
+.hb freq=100Meg harmonics=1 freq2=110Meg harmonics2=1 rtol=1e-7
+.measure if_real v(out) real k=-1 l=1
+.measure if_imag v(out) imag k=-1 l=1
+.end
+"""
+    refusal = run(mixer, 'E_HB_ORDER')
+    assert 'MOS terminal' in refusal and 'at out capture' in refusal, refusal
+
+    def ode(t, v):
+        rf = .1*math.cos(math.tau*110e6*t+math.pi/6)
+        g = .5+.9*math.cos(math.tau*100e6*t)
+        current = .02*(max(0, g-v)**2-max(0, g-rf)**2)*(1+.05*abs(rf-v))
+        return (current-v/500)*1e12
+
+    target = settle(ode, 1e-7, 2, 16384, [1])[0]
+    close(target, settle(ode, 1e-7, 2, 8192, [1])[0], 2e-8)
+    axes = 'freq=100Meg harmonics=1 freq2=110Meg harmonics2=1'
+    fine = mixer.replace(axes, 'freq=100Meg harmonics=13 freq2=110Meg harmonics2=3')
+    reverse = mixer.replace(axes, 'freq=110Meg harmonics=3 freq2=100Meg harmonics2=13')
+    y = phasor(run(fine), 'if')
+    close(y, target, 7e-6)
+    close(y, phasor(run(reverse.replace('k=-1 l=1', 'k=1 l=-1')), 'if'), 1e-12)

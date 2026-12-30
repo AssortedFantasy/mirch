@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <complex>
 #include <cmath>
+#include <optional>
 #include <sstream>
 
 namespace mirch::rf {
@@ -28,7 +29,7 @@ struct Stream {
         auto analyze = [&](Spectrum& v) {
             if (panels.rule.empty()) strips.columns(v,true);
             else if (std::any_of(v.begin(),v.end(),[](Complex y) { return y != 0.; }))
-                panels.project(v);
+                panels.project(v,strips);
         };
         analyze(f);
         analyze(q);
@@ -98,8 +99,8 @@ struct Balance {
     vector<vector<int>> gate_contacts;
     bool gate_current = false, prescribed_gates = false;
     const vector<Surface> surfaces;
-    vector<bool> free_bipolar;
-    bool bipolar_current = false;
+    vector<bool> free_terminal;
+    bool bipolar_current = false, switched = false;
 
     Balance(const Circuit& active, const Basis& basis, const Vec& rhs, Stats& counters,
             const Circuit& original, const vector<int>& port = {})
@@ -110,10 +111,15 @@ struct Balance {
             throw Error("E_HB_SIZE", "Reduce nonlinear harmonics or circuit size for dense mode coupling.");
         states.prepare(active,b);
         gates.assign(b.n,Gate::None);
-        free_bipolar.assign(b.n,false);
+        free_terminal.assign(b.n,false);
         bipolar_current = !active.opt.harmonics2 &&
             std::any_of(active.devices.begin(),active.devices.end(),
                 [](const Device& d) { return d.kind == Kind::NPN || d.kind == Kind::PNP; });
+        switched = active.opt.harmonics2 && !surfaces.empty() &&
+            std::all_of(active.devices.begin(),active.devices.end(),[](const Device& d) {
+                return (d.kind == Kind::NMOS || d.kind == Kind::PMOS) &&
+                       d.model.level == 1 && d.model.gamma == 0;
+            });
         // At omitted frequencies an ideal voltage drive can absorb any
         // current without moving its terminal. Trace it before reduction.
         auto fixed_nodes = [&] {
@@ -122,12 +128,13 @@ struct Balance {
                 if (d.kind == Kind::V) fixed.join(d.pin[0]+1,d.pin[1]+1);
             return fixed;
         };
-        if (bipolar_current) {
+        if (bipolar_current || switched) {
             auto fixed = fixed_nodes();
             for (const auto& d : original.devices)
-                if (d.kind == Kind::NPN || d.kind == Kind::PNP)
+                if ((bipolar_current && (d.kind == Kind::NPN || d.kind == Kind::PNP)) ||
+                    (switched && (d.kind == Kind::NMOS || d.kind == Kind::PMOS)))
                     for (int pin : d.pin) if (fixed.find(pin+1))
-                        free_bipolar[port.empty() ? pin : port[pin]] = true;
+                        free_terminal[port.empty() ? pin : port[pin]] = true;
         }
 #ifdef MIRCH_BSIM4
         gate_current = std::any_of(active.devices.begin(),active.devices.end(),
@@ -195,8 +202,8 @@ struct Balance {
             for (int m = 0; m < b.count(); ++m) {
                 const auto& in = b.modes[m];
                 int k = b.real(m,d.col);
-                Complex a = d.value(g.index(out.k-in.k,out.l-in.l),out.omega);
-                Complex v = m ? d.value(g.index(out.k+in.k,out.l+in.l),out.omega) : 0.;
+                Complex a = d.value(g.mode(out.k-in.k,out.l-in.l),out.omega);
+                Complex v = m ? d.value(g.mode(out.k+in.k,out.l+in.l),out.omega) : 0.;
                 // Positive and negative input modes move as a conjugate pair.
                 // d/dRe = A+B, d/dIm = j(A-B). DC has no imaginary column.
                 jac.push_back({r,k,(a+v).real()});
@@ -226,14 +233,16 @@ struct Balance {
     struct TerminalPower {
         int row = -1;
         double rms = 0, fraction = 1;
-        bool contacts = false, bipolar = false;
+        bool contacts = false;
+        enum DeviceType { Gate, Bipolar, Channel } kind = Gate;
 
         string describe(const Circuit& c, bool stalled = false) const {
             std::ostringstream out;
             out << (stalled ? "At the stalled iterate, the" : "The")
                 << " retained modes including DC at " << c.names[row] << " capture "
                 << 100*fraction << "% of the sampled mean-square "
-                << (bipolar ? "current at a BJT terminal (" : "gate current (")
+                << (kind == Gate ? "gate current (" : kind == Bipolar ?
+                    "current at a BJT terminal (" : "current at a MOS terminal (")
                 << rms << " A RMS, combined conduction "
                 << (contacts ? "across the gate contacts" : "at this node") << ").";
             return out.str();
@@ -247,7 +256,7 @@ struct Balance {
         vector<TerminalPower> severe;
 
         void observe(TerminalPower power) {
-            if (power.fraction < .1) severe.push_back(power);
+            if (power.kind == TerminalPower::Gate && power.fraction < .1) severe.push_back(power);
             if (power.fraction < unresolved.fraction) unresolved = power;
         }
     };
@@ -272,6 +281,7 @@ struct Balance {
                 a += amplitude*m.k*m.k;
                 z += amplitude*m.l*m.l;
             }
+            if (grid.transpose) std::swap(a,z);
             a *= (turn/grid.a.n)*(turn/grid.a.n)/8;
             z *= (turn/grid.b.n)*(turn/grid.b.n)/8;
             double limit = hi <= 0 ? std::min(bias+swing,hi+a+z)
@@ -363,7 +373,14 @@ struct Balance {
         const Panels panels(nonlinear.opt,b,g,x,surfaces,current_cuts(g,x),prescribed_gates);
         const int n = panels.rule.empty() ? g.size() : int(panels.rule.size());
         const int p = int(pins.size());
-        const Strips strips(g,n,nonlinear.opt.harmonics,jac,half);
+        const int order = g.transpose ? nonlinear.opt.harmonics2 : nonlinear.opt.harmonics;
+        // One extra panel per cut and at most 2*order roots per surface.
+        int width = n/g.b.n;
+        if (g.panels) {
+            int refinement = g.a.n/round_grid(std::max(16,4*order+1));
+            width = int(std::min(1LL<<20,12LL*(4*order+1+2LL*order*int(surfaces.size()))*refinement));
+        }
+        const Strips strips(g,width,order,jac,half && !g.panels);
         const int storage = strips.size();
         if (n > (1<<20) || 3LL*storage*p > 8000000)
             throw Error("E_HB_SIZE", "HB sample grid too large. Reduce samples or harmonic orders.");
@@ -385,10 +402,10 @@ struct Balance {
                 Complex v = b.get(x,h,pins[d]);
                 if (v == 0.) continue;
                 if (m.l != 0) repeats[d] = false;
-                y[strips.index(m.k,m.l)] = v;
-                if (h) y[strips.index(-m.k,-m.l)] = std::conj(v);
+                y[strips.mode(m.k,m.l)] = v;
+                if (h) y[strips.mode(-m.k,-m.l)] = std::conj(v);
             }
-            if (!panels.rule.empty()) panels.synthesize(y);
+            if (!panels.rule.empty()) panels.synthesize(y,strips);
             else strips.columns(y,false);
             if (!states.rate[pins[d]]) rows.push_back({pins[d],-1,Spectrum(storage),Spectrum(storage)});
         }
@@ -415,12 +432,25 @@ struct Balance {
         };
         vector<Extrema> range(half && g.b.n > 1 ? surfaces.size() : 0);
         Vec energies(b.n), terminal_energy(half ? gate_contacts.size() : 0);
+        int samples = 0;
         for (int l = 0; l < g.b.n; ++l) {
-            // A pure first-axis drive has exactly the same row at every phase.
-            if (panels.rule.empty())
+            std::optional<Panels> arc;
+            if (g.panels) {
+                auto get = [&](int i, int k) {
+                    return i < 0 ? Complex{} : nodes[reduced[i]][strips.index(k,l)];
+                };
+                arc.emplace(order,g.a.n,surfaces,get);
+                samples += int(arc->rule.size());
+                if (samples > (1<<20) || int(arc->rule.size()) > strips.width)
+                    throw Error("E_HB_SIZE","HB switching panels exceed the phase budget.");
+                for (auto& y : nodes) arc->synthesize(y,strips,l);
+            } else if (panels.rule.empty()) {
+                // A pure first-axis drive has the same row at every phase.
                 for (int d = 0; d < p; ++d)
                     if (!l || !repeats[d]) strips.synthesize(nodes[d],l);
-            for (int t = 0; t < strips.width; ++t) {
+            }
+            int count = arc ? int(arc->rule.size()) : strips.width;
+            for (int t = 0; t < count; ++t) {
                 for (int d = 0; d < p; ++d) state[pins[d]] = nodes[d][t].real();
                 for (size_t j = 0; j < range.size(); ++j) {
                     auto [p,n,threshold] = surfaces[j];
@@ -430,12 +460,13 @@ struct Balance {
                 }
                 ++stats.hb_samples;
                 stamp(nonlinear,state,0,s,&currents);
-                double weight = panels.rule.empty() ? 1./n : panels.rule[t].weight;
+                double weight = arc ? arc->rule[t].weight/g.b.n :
+                                panels.rule.empty() ? 1./n : panels.rule[t].weight;
                 for (auto& row : rows) {
                     int i = row.row;
                     row.f[t] = s.f[i];
                     if (!states.integral[i]) row.q[t] = s.q[i];
-                    if ((half || stalled) && (gates[i] != Gate::None || free_bipolar[i]))
+                    if ((half || stalled) && (gates[i] != Gate::None || free_terminal[i]))
                         energies[i] += weight*std::norm(row.f[t]);
                     if (i < nonlinear.nodes)
                         cancelled[i] += weight*std::max(0.,currents[i]-std::abs(s.f[i]));
@@ -450,7 +481,14 @@ struct Balance {
                     accumulate(s.dq,t,true);
                 }
             }
-            if (panels.rule.empty()) {
+            if (arc) {
+                auto project = [&](Stream& d, bool slopes) {
+                    arc->project(d.f,strips,l,slopes);
+                    arc->project(d.q,strips,l,slopes);
+                };
+                for (auto& row : rows) project(row,false);
+                for (auto& d : derivatives) project(d,true);
+            } else if (panels.rule.empty()) {
                 for (auto& row : rows) row.project(strips,l);
                 for (auto& d : derivatives) d.project(strips,l);
             }
@@ -467,33 +505,38 @@ struct Balance {
             // current through a finite drive or return impedance.
             double energy = energies[row.row];
             Gate gate = gates[row.row];
-            bool bipolar = free_bipolar[row.row];
-            bool report = (half && (bipolar || gate == Gate::Loaded || gate == Gate::FreeReturn)) ||
-                          (stalled && (bipolar || gate != Gate::None));
+            bool terminal = free_terminal[row.row];
+            bool report = (half && (terminal || gate == Gate::Loaded || gate == Gate::FreeReturn)) ||
+                          (stalled && (terminal || gate != Gate::None));
             row.transform(strips,panels);
             if (report && energy > 1e-24) {
                 double kept = std::norm(row.f[strips.index(0,0)]);
                 for (int h = 1; h < b.count(); ++h)
-                    kept += 2*std::norm(row.f[strips.index(b.modes[h].k,b.modes[h].l)]);
-                // Flag a free BJT terminal if the RMS of the omitted
+                    kept += 2*std::norm(row.f[strips.mode(b.modes[h].k,b.modes[h].l)]);
+                // Flag a free BJT or MOS terminal if the RMS of the omitted
                 // conduction exceeds -3 dB relative to the retained current.
-                if (energy > (bipolar ? (stalled ? 1. : 1.5) : 2.)*kept) {
-                    TerminalPower power{row.row,std::sqrt(energy),kept/energy,false,bipolar};
+                double threshold = terminal ? 1.5 : 2.;
+                if (energy > (terminal && stalled ? 1. : threshold)*kept) {
+                    TerminalPower power{row.row,std::sqrt(energy),kept/energy};
+                    if (terminal) power.kind = switched ? TerminalPower::Channel : TerminalPower::Bipolar;
                     if (half) half->observe(power);
                     if (stalled && power.fraction < stalled->fraction) *stalled = power;
                 }
             }
             for (int h = 0; h < b.count(); ++h) {
                 auto m = b.modes[h];
-                auto v = row.value(strips.index(m.k,m.l),m.omega);
+                auto v = row.value(strips.mode(m.k,m.l),m.omega);
                 peak = std::max({peak,std::abs(v),std::abs(b.get(drive,h,row.row))});
                 b.add(residual,h,row.row,-v);
                 if (half && g.b.n > 1) {
                     // Downsampling by two folds exactly one Nyquist image
-                    // onto each retained mode. Retrieve both axis probes
-                    // from the fine FFT without further device evaluation.
-                    auto a = row.value(strips.index(m.k,m.l+g.b.n/2),m.omega);
-                    auto z = row.value(strips.index(m.k+g.a.n/2,m.l),m.omega);
+                    // onto each retained mode. Panel rows have no such
+                    // image. In that case half->z uses the full fine
+                    // residual, conservatively refining the outer FFT.
+                    int k = g.transpose ? m.l : m.k;
+                    int l = g.transpose ? m.k : m.l;
+                    auto a = row.value(strips.index(k,l+g.b.n/2),m.omega);
+                    auto z = g.panels ? Complex{} : row.value(strips.index(k+g.a.n/2,l),m.omega);
                     b.add(half->a,h,row.row,-(v+a));
                     b.add(half->z,h,row.row,-(v+z));
                 }
@@ -534,7 +577,7 @@ struct Balance {
                 double kept = 0;
                 for (auto m : b.modes) {
                     Complex sum{};
-                    int bin = strips.index(m.k,m.l);
+                    int bin = strips.mode(m.k,m.l);
                     for (int pin : group) sum += rows[index[pin]].f[bin];
                     kept += (m.k || m.l ? 2 : 1)*std::norm(sum);
                 }
@@ -585,10 +628,12 @@ struct Balance {
             if ((gate_current || bipolar_current) && start != Start::Predict) {
                 TerminalPower power;
                 evaluate(grid,x,low,trial,nullptr,nullptr,&power);
-                if (power.row >= 0)
-                    throw Error("E_HB_NEWTON", message + " " + power.describe(nonlinear,true) +
-                                (power.bipolar ? " Increase harmonics or compare a settled .tran with .four."
-                                            : " Check the gate-current model and compare a settled .tran with .four."));
+                if (power.row >= 0) {
+                    string advice = power.kind == TerminalPower::Bipolar
+                        ? " Increase harmonics or compare a settled .tran with .four."
+                        : " Check the gate-current model and compare a settled .tran with .four.";
+                    throw Error("E_HB_NEWTON", message + " " + power.describe(nonlinear,true) + advice);
+                }
             }
             throw Error("E_HB_NEWTON", message);
         };
@@ -709,9 +754,10 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
     Balance::Residual trial;
     Entries jac;
     Linear solve;
+    bool panels = false, transpose = false;
     vector<int> omissions;
     for (int iteration = 0; iteration < 12; ++iteration) {
-        Grid grid{Axis(a),Axis(z)};
+        Grid grid{Axis(a),Axis(z),panels,transpose};
         Vec seed;
         auto start = iteration ? Balance::Start::Refine : Balance::Start::Predict;
         if (!iteration) seed = x;
@@ -732,7 +778,7 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
         }
         // Test retained harmonics on an independent refinement. This checks
         // aliasing in nonlinear samples, not omitted Fourier coefficients.
-        Grid fine{Axis(2*a),Axis(z > 1 ? 2*z : 1)};
+        Grid fine{Axis(2*a),Axis(z > 1 ? 2*z : 1),panels,transpose};
         Balance::HalfGrids half;
         equations.evaluate(fine,x,low,trial,nullptr,&half);
         auto unresolved = [&](const Vec& residual, double limit) {
@@ -753,7 +799,7 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
             }
             if (half.unresolved.row >= 0)
                 throw Error("E_HB_ORDER", half.unresolved.describe(c) +
-                            (!half.unresolved.bipolar && equations.gates[half.unresolved.row] == Balance::Gate::FreeReturn
+                            (equations.gates[half.unresolved.row] == Balance::Gate::FreeReturn
                                 ? " The gate voltage is fixed but a return terminal can move." : "") +
                             " Check a settled .tran with .four or increase harmonics.");
             equations.stats.method = "hb-newton";
@@ -782,7 +828,17 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
             // side can remain smooth. Refine only offending axes if possible.
             bool need_a = half.hidden_a || unresolved(half.a,4*tol);
             bool need_z = half.hidden_z || unresolved(half.z,4*tol);
-            if (need_a != need_z) {
+            // If both axes keep refining, integrate the harder one
+            // between MOS region crossings at each outer FFT phase.
+            // Restart Newton at the current solution with a fresh Jacobian.
+            if (!panels && !c.opt.samples && equations.switched &&
+                a >= 64 && z >= 64 && need_a && need_z) {
+                transpose = equations.norm(half.a,trial.scale) < equations.norm(half.z,trial.scale);
+                panels = true;
+                if (transpose) std::swap(a,z);
+                a = init(transpose ? c.opt.harmonics2 : c.opt.harmonics);
+                jac.clear();
+            } else if (need_a != need_z) {
                 if (need_a) { a *= 2; trial.value.swap(half.a); }
                 else { z *= 2; trial.value.swap(half.z); }
             } else {
