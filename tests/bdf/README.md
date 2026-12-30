@@ -316,6 +316,33 @@ A direct voltage drive can force junction displacement current at a
 corner. This selection heuristic does not guarantee accuracy at arbitrarily
 small series resistances.
 
+DC-only bipolar RC networks also qualify after an `.ic` clamp
+release. Require fixed capacitive storage, the same junction and
+tolerance restrictions, and no winding. With no prescribed slope
+changes, series contacts are optional. A ramped prebias and explicit
+storage initialization stay on SDIRK2. The [check](check.py) releases
+a 100 mV clamp on 1 pF in parallel with a linear 1 pF base junction.
+After 2 ns through 1 kΩ the expected voltage is 100/e mV.
+
+Quecto cases 01 and 02 exhausted one million accepted steps on
+`8e1d370`. For this 5 V astable, charging each 1 nF coupling capacitor
+through 22 kΩ from about −4.2 V to 0.7 V suggests a period near
+2 × 22 µs × ln(9.2/4.3) ≈ 33 µs and a nearly rail-to-rail swing.
+
+```sh
+deck=tests/quecto/cases/01_bjt_astable_multivib_auto_esteps.cir
+out/mirch "$deck"
+out/mirch "$deck" tran.method=sdirk2
+out/mirch pss "$deck" --warmup 80u --rise c1 2.5 --probe c1
+```
+
+Automatic BDF gave 4.97053058 V in 4,485 steps. With BDF startup
+and [SDIRK2 shooting](../transient/README.md), the periodic solution
+gave 32.4765883 µs and 4.97053069 V in 56,121 steps. Raising only Rb1
+to 27 kΩ lengthened the period to 36.1187615 µs. At `rtol=1e-7`
+and `atol=1e-10` the periods were 32.4765885 and 36.1187755 µs.
+These comparisons test numerical consistency. The devices are synthetic.
+
 The [check](check.py) uses a 1 µH winding, two 1 kΩ contacts and a linear
 1 pF base-emitter capacitance. Critical damping predicts 26.4241 µA
 after a 100 mV ramp lasting 1 ns. Moving all 2 kΩ ahead of the winding

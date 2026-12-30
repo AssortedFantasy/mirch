@@ -818,6 +818,18 @@ for drive in ("Iin 0 b pwl(0 0 2n .1m)\nR1 0 b 1k\n", voltage + "R1 tap b 1k\n")
         check(trial, "late", .1*(1-(1-1/math.e)/math.e), 5e-7)
     run(drive + junction.replace("mje=0", "mje=0 cjs=1p"), method="sdirk2")
 
+# Releasing the same two capacitors from a DC clamp gives pure
+# exponential decay. A slope change or winding stays on SDIRK2.
+release = ".ic v(b)=.1\nR1 0 b 1k\n" + junction
+for method in ("auto", "sdirk2"):
+    trial = run(release, "tran.method="+method, method="bdf" if method == "auto" else method)
+    check(trial, "mid", .1/math.e, 5e-7)
+    check(trial, "late", .1/math.exp(2), 5e-7)
+run(release, "tran.rtol=1e-3", method="sdirk2")
+run(release.replace("mje=0", "mje=0 cjs=1p"), method="sdirk2")
+run(release.replace("R1 0 b", "L1 0 x 10n\nR1 x b"), method="sdirk2")
+run(voltage + "R2 tap b 1k\n" + release, method="sdirk2")
+
 # Follow the ideal sensor through either orientation. A direct or
 # capacitive connection still exposes junction charge to a corner.
 for sense in ("a tap", "tap a"):

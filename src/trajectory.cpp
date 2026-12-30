@@ -305,6 +305,11 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
                    d.kind == Kind::V || d.model.level == 54;
         }))
         return choose(TranMethod::Bdf,"Clamped bias release in a capacitively loaded BSIM4 CMOS network.");
+    // DC rails impose no slope changes after the clamp is removed.
+    // Keep the driven bipolar path's charge and accuracy requirements.
+    if (c.prebias.release_at_zero && !voltage && !current && !winding &&
+        bipolar_network && bipolar_charge && storage && c.opt.rtol <= 1e-4)
+        return choose(TranMethod::Bdf,"Clamped bias release in a bipolar RC network with junction charge.");
     if (coupled && voltage && (nmos || pmos) && pulsed_mos_rectifier(c))
         return choose(TranMethod::Bdf,"Pulse-driven MOS converter with coupled windings and junction charge.");
     if (!c.prebias && c.opt.rtol <= 1e-4) {
