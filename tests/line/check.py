@@ -612,6 +612,30 @@ C1 b 0 2p
 
 
 def monotone_history():
+    # Two matched 50 ohm branches present 25 ohms at the junction.
+    # The return is -1/3 of the incident wave. Each receiver sees
+    # 2/3 of the RC launch, after one more flight.
+    star = """V1 d 0 pwl(0 0 .1n 0 .2n 1)
+Rs d a 50
+Ca a 0 4p
+T1 a 0 h 0 z0=50 td=1n
+T2 h 0 b 0 z0=50 td=.3n
+T3 h 0 c 0 z0=50 td=.4n
+Rb b 0 50
+Rc c 0 50
+.tran to=2.5n
+.measure receive v(b) at=1.5n
+.measure return v(a) at=2.2n
+"""
+    # At ramp end (one time constant), launch = exp(-1)/2.
+    # The echo passes through that same RC filter again, giving
+    # half the integral of 1-(1+t)exp(-t) on [0,1].
+    for options in ((), ("--generic",)):
+        data = run(star, options=options)
+        check(data, "receive", math.exp(-1)/3, 2e-6)
+        check(data, "return", .5-(3/math.e-1)/6, 2e-6)
+        assert ("40%" in data["stats"]["dispatch"]) == (not options)
+
     # Before a return can reach a, the source sees 1 kΩ in parallel
     # with Z. At b the incident ramp response gains (1 + reflection).
     deck = """Idrive 0 a pulse(0 2m 20n 20n 20n 4u 10u)

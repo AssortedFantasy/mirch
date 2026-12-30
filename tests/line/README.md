@@ -250,6 +250,22 @@ candidate must reproduce each removed knot within
 `0.1 × (atol + rtol × |v + Zi|)` in volts. Both waveforms are piecewise
 linear, so the worst absolute interpolation difference occurs at a knot.
 
+For a grounded junction shared by at least three distinct lines, each
+arriving corner can force another step on every branch. Without latched
+switching, the factor above is 0.4 in both directions on the incident
+lines. This trades some local accuracy for fewer forced steps. The
+[star check](check.py) compares both settings (automatic and full history)
+against an RC launch and its filtered −1/3 reflection.
+
+On gauntlet case 17 (BSIM4 driving four unequal stubs), revision
+`fb42859` exhausted a million steps at 5.097 ns. With
+`tran.maxsteps=2000000` it took 1,489,172 steps to 6 ns and gave
+−90.525896 mV at end0. The larger interpolation allowance gave
+−90.526029 mV in 883,641 steps. Comparing both traces at the union
+of their sample times, the largest differences were 0.753 µV at end0
+and 4.18 µV at the hub. This compares two approximations. The full
+BSIM4 star has no analytic reference here.
+
 The integrator cannot change a segment once it has reached the start
 of that segment. Launches retain source corners, wavefronts and resolved
 extrema. A numerical reversal can force many new steps on a stub.

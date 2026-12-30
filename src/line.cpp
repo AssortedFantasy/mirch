@@ -256,6 +256,25 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
         fronts.erase(fronts.begin());
         return true;
     };
+    // At a multiway junction, one incident corner can generate a new
+    // corner on every branch. Spend more of the local interpolation
+    // budget there, in both directions, without an amplitude cutoff.
+    // Count distinct lines, not the two ends of a loop.
+    vector<int> fanout(network.nodes);
+    for (size_t j=0; j<dc.ports.size(); ++j) {
+        const auto& p = dc.ports[j];
+        if (p.n < 0 && p.p >= 0 && (!(j%2) || dc.ports[j-1].p != p.p || dc.ports[j-1].n >= 0))
+            ++fanout[p.p];
+    }
+    auto junction = [&](const Port& p) { return p.n < 0 && p.p >= 0 && fanout[p.p] >= 3; };
+    Vec allowance(dc.ports.size(),0.1);
+    bool branched = false;
+    if (!switches) for (size_t j=0; j<dc.ports.size(); ++j) {
+        if (junction(dc.ports[j]) || junction(dc.ports[j^1])) {
+            allowance[j] = 0.4;
+            branched = true;
+        }
+    }
     Vec voltage(dc.ports.size());
     vector<SlopeWindow> windows(dc.ports.size());
     bool compacted = false, pin_last = true;
@@ -313,7 +332,7 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
                 if (!generic && !pin_last && history.size() >= 4 &&
                     !fronts.contains(history[history.size()-2]) && !fronts.contains(history[history.size()-4]) &&
                     history[history.size()-4] > t && window.extend(history,arrival,out,
-                        0.1*(network.opt.atol/p.z + network.opt.rtol*std::abs(history.back())),p.z)) {
+                        allowance[j]*(network.opt.atol/p.z + network.opt.rtol*std::abs(history.back())),p.z)) {
                     compacted = true;
                     continue;
                 }
@@ -381,7 +400,9 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
     delayed_transient(network,histories,switches,accepted,stats,departing,uncertain);
     if (switches) switches->receive = {};
     if (compacted)
-        stats.dispatch += " Interpolated monotone waves within 10% of local voltage tolerance and numerical reversals within roundoff. Use --generic for full history.";
+        stats.dispatch += branched ?
+            " Interpolated monotone waves within 40% of local voltage tolerance at line junctions and 10% elsewhere, numerical reversals within roundoff. Use --generic for full history." :
+            " Interpolated monotone waves within 10% of local voltage tolerance and numerical reversals within roundoff. Use --generic for full history.";
     stats.method = matched.receiver < 0 ? "line-sdirk2" : "line-matched";
 }
 
