@@ -1331,3 +1331,21 @@ tightening both tolerances tenfold. SDIRK2 at `e0ede08` agreed within
 9 µV and took 344,986 steps versus 187,788 now. The clock-driven LCL
 bridge of 01.10 stays on SDIRK2. Attempting the same stencil on that
 circuit with sine projection suppressed stalled Newton after 4.21 ns.
+
+### Winding resistance in a floating secondary
+
+A centre-tapped rectifier can have one resistor in series with each
+secondary and still be connected to the rest of the network only by
+inductors. The group obeys a homogeneous linear KCL on voltage and
+current increments. Form those equations directly on tiny steps.
+A rounded absolute current balance otherwise drives a fictitious
+`L Δi/h` voltage. All terminal residuals still have to pass. A load,
+source or MOS connection to the group rules out this substitution.
+
+Run `python3 tests/bdf_quality/check.py out/mirch`. With 0.2 Ω per
+secondary, `9b484b9` exhausted BDF time resolution at 115.001 ns and
+trap at 59.25 ns. Both now reach 200 ns. Opposing secondary currents
+give `io = i2 - i1`. Subtracting the coupled flux equations cancels
+the primary contribution and predicts `v1 + v2 = -0.025 v(Lo)` on
+the winding side of the contacts. The check enforces 10 fA and 1 nV
+respectively. This does not test phase error on long ringing tails.

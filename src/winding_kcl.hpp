@@ -43,9 +43,10 @@ inline bool weak_winding_return(const Circuit& c) {
 }
 
 // A junction's internal charge is behind its branch current. A terminal
-// shared only by these branches and windings therefore has an exact
-// homogeneous KCL row, even with depletion and transit charge. Decline
-// other device laws with additional ports outside the fixed pin array.
+// shared only by these branches, fixed resistors and windings has a
+// homogeneous linear KCL row, even with depletion and transit charge.
+// Ground the groups touching a MOS terminal. A BSIM4 channel on a
+// separate primary does not alter the secondary KCL.
 inline Entries winding_branch_kcl(const Circuit& c) {
     if (std::none_of(c.devices.begin(),c.devices.end(),
                      [](const Device& d) { return d.kind==Kind::L; })) return {};
@@ -56,6 +57,10 @@ inline Entries winding_branch_kcl(const Circuit& c) {
     NodeGroups groups(c.nodes+1);
     for (const auto& d : c.devices) {
         if (d.kind==Kind::K) continue;
+        if (d.kind==Kind::R && !d.model.relay && d.value>0 && !d.physics) {
+            groups.join(d.pin[0]+1,d.pin[1]+1);
+            continue;
+        }
         if (d.kind==Kind::L || junction_diode(d)) {
             if (d.branch<c.nodes || d.branch>=c.size()) return {};
             if (d.kind!=Kind::L) groups.join(d.pin[0]+1,d.pin[1]+1);
@@ -64,7 +69,7 @@ inline Entries winding_branch_kcl(const Circuit& c) {
         if (d.physics) return {};
         switch (d.kind) {
         case Kind::NMOS: case Kind::PMOS:
-            if (d.model.level!=1) return {};
+            if (d.model.level!=1 && d.model.level!=54) return {};
             break;
         case Kind::V: case Kind::I: case Kind::R: case Kind::C: case Kind::D:
             break;
@@ -77,9 +82,16 @@ inline Entries winding_branch_kcl(const Circuit& c) {
         for (int i : {d.pin[0],d.pin[1]}) winding[groups.find(i+1)]=true;
     winding[0]=false;
     Entries kcl;
-    for (const auto& d : c.devices) if (d.kind==Kind::L || junction_diode(d))
-        for (int i=0; i<2; ++i) if (int pin=d.pin[i]; winding[groups.find(pin+1)])
-            kcl.push_back({pin,d.branch,i ? -1. : 1.});
+    for (const auto& d : c.devices) {
+        if (d.kind!=Kind::L && d.kind!=Kind::R && !junction_diode(d)) continue;
+        for (int i=0; i<2; ++i) if (int pin=d.pin[i]; winding[groups.find(pin+1)]) {
+            if (d.branch>=0) kcl.push_back({pin,d.branch,i ? -1. : 1.});
+            else {
+                kcl.push_back({pin,pin,1./d.value});
+                kcl.push_back({pin,d.pin[1-i],-1./d.value});
+            }
+        }
+    }
     return kcl;
 }
 

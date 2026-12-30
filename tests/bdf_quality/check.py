@@ -397,6 +397,12 @@ Vload out 0 0
 
     row = solve(binary, deck)
     balance(row)
+    # Series losses leave the same identity on the winding side of
+    # each resistor. The entire secondary still floats between coils.
+    lossy = deck.replace("Ds1 s1", "Ra s1 x1 .2\nDs1 x1").replace(
+        "Ds2 s2", "Rb s2 x2 .2\nDs2 x2")
+    for method in ("bdf", "trap"):
+        balance(solve(binary, lossy, method))
     quiet = solve(binary, deck.replace("pulse(0 10", "pulse(0 .5"))
     check(row, "a", quiet["results"]["a"]["value"], 1e-6, "V")
 
