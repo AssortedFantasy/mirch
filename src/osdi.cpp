@@ -751,6 +751,55 @@ static void osdi_bias(const Device& d, const Vec& x, const DCNodes* wide,
     } else for (unsigned j = 1; j <= n; ++j) v[j] = get(x,pin[j]);
 }
 
+// Can an entire CMG 107 D/G/S island follow an inductive voltage jump
+// with its body left behind? Check the *stamped* charges, including the
+// grounded body, on both sides. GIDL can be enabled yet many orders of
+// magnitude below one rounding unit of the terminal current. A resolved
+// substrate path, even at just one endpoint, invalidates this cutset.
+bool cmg107_shift(const Device& d, const Vec& left, const Vec& right) {
+    auto& m = *d.osdi;
+    constexpr double eps = std::numeric_limits<double>::epsilon();
+    constexpr int gate = 2, body = 4, drain = 5, source = 6;
+    const int count = terminals + d.osdi_count;
+    Voltages q{}, scale{}, current{};
+    for (auto x : {&left,&right}) {
+        std::array<int,node_count+1> pin{};
+        Voltages v{};
+        osdi_bias(d,*x,nullptr,pin,v);
+        const auto& s = m.evaluate(d,v,false);
+        auto c = [&](int i,int j) { return s.jac[m.indices[i][j]].c; };
+        // Two independent stored charges constrain both intrinsic
+        // differences. A missing rank can leave a gate free to jump.
+        double a = c(gate,gate)*c(drain,drain);
+        double b = c(gate,drain)*c(drain,gate);
+        if (!(std::abs(a-b) > 64*eps*(std::abs(a)+std::abs(b)))) return false;
+        double leakage = std::abs(s.currents[body]);
+        for (int j=1; j<=count; ++j) {
+            const auto& p = s.jac[m.indices[body][j]];
+            if (p.c != 0 || c(j,body) != 0) return false;
+            leakage += std::abs(p.g)*(1+std::abs(v[j]));
+        }
+        double flow = std::abs(s.currents[1])+std::abs(s.currents[3]);
+        if (!(leakage <= eps*flow) || s.charges[body] != 0) return false;
+        // A body-dependent contact resistance can change the external
+        // KCL even with the local drop fixed. Require identical flow.
+        for (int i : {1,3}) {
+            if (x == &left) current[i] = s.currents[i];
+            else if (!(std::abs(s.currents[i]-current[i]) <= 64*eps*flow)) return false;
+        }
+        for (int i=1; i<=count; ++i) {
+            // One intrinsic terminal charge is formed by conservation.
+            scale[i] += std::abs(s.charges[i]);
+            if (i == drain || i == source)
+                scale[i] += std::abs(s.charges[gate])+std::abs(s.charges[drain])+std::abs(s.charges[source]);
+            for (int j=1; j<=count; ++j) scale[i] += std::abs(c(i,j)*v[j]);
+            if (x == &left) q[i] = s.charges[i];
+            else if (!(std::abs(s.charges[i]-q[i]) <= 256*eps*scale[i])) return false;
+        }
+    }
+    return true;
+}
+
 // Group each solved electrical charge row once, after ideal shorts.
 // A module's QG/QD/QS/QB opvars need not be the stamped charges. For
 // example CMG 111 can report a nonzero QB even with BULKMOD disabled.

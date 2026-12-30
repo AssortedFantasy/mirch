@@ -501,6 +501,9 @@ void SlopeCorners::passive(const Circuit& c, vector<int>* mapping, bool stage_ad
         case Kind::L: ind = true; i |= moving_storage(d); break;
         case Kind::R: case Kind::D: case Kind::G: case Kind::K: break;
         case Kind::NMOS: case Kind::PMOS:
+#ifdef MIRCH_OSDI
+            if (d.model.level == 107 && d.osdi_count == 4) { compact = true; break; }
+#endif
             if (d.model.level == 54) { compact = true; break; }
             if (d.model.level != 1) return;
             cap |= d.model.cgs != 0 || d.model.cgd != 0;
@@ -635,9 +638,22 @@ bool SlopeCorners::voltage_jumps(const Circuit& c) {
     for (auto& d : c.devices)
         if (d.kind == Kind::R || d.kind == Kind::V) graph.join(d);
     capacitors(c, [&](int a, int b, double, const Device*) { graph.join(a,b); });
+#ifdef MIRCH_OSDI
+    // D/G/S can translate together if the intrinsic charges constrain
+    // their differences. DI and SI follow the island. The two contact
+    // drops are local differences, so they must not translate.
+    for (const auto& d : c.devices) if (d.model.level == 107) {
+        graph.join(d.pin[0],d.pin[1]);
+        graph.join(d.pin[0],d.pin[2]);
+        for (int i=0; i<d.osdi_count; ++i)
+            graph.join(osdi_local(d,i) ? -1 : d.pin[0],d.osdi_start+i);
+        check_shift.push_back(&d);
+    }
+#endif
     // A common shift preserves every terminal difference inside an
     // island. Do not assume this for a device spanning two islands.
     for (auto& d : c.devices) {
+        if (d.model.level == 107) continue; // body checked at each side of the jump
         int pins = d.kind == Kind::D ? 2 :
                    d.kind == Kind::NMOS || d.kind == Kind::PMOS || d.kind == Kind::G ? 4 : 0;
         for (int i = 1; i < pins; ++i)
@@ -648,6 +664,14 @@ bool SlopeCorners::voltage_jumps(const Circuit& c) {
         // follow the same shift, leaving every internal bias unchanged.
         for (int i=0; i<d.bsim_count; ++i) graph.join(d.pin[0],d.bsim_start+i);
 #endif
+    }
+    if (!check_shift.empty()) {
+        // Removing the body as an island edge must still leave each
+        // island anchored through windings. Otherwise the trial matrix
+        // is singular even though the full DAE can be well posed.
+        auto connected = graph;
+        for (const auto& d : c.devices) if (d.kind == Kind::L) connected.join(d);
+        for (int i=1; i<=c.nodes; ++i) if (connected.root(i)) return false;
     }
     auto& net = inductive;
     vector<int> node(c.nodes+1,-1);
@@ -712,7 +736,9 @@ bool SlopeCorners::voltage_jumps(const Circuit& c) {
         }
         if (d.kind == Kind::I) net.input(d,b,a);
     }
-    if (!net.inputs.empty() && !net.sinusoidal)
+    // A body path can become active between corners. Always retain
+    // the original, fully stamped stage KCL on a conditional cutset.
+    if (check_shift.empty() && !net.inputs.empty() && !net.sinusoidal)
         currents.prepare(c,graph.groups(),net.inputs);
     return true;
 }
@@ -989,6 +1015,16 @@ void check_open_motion(const Circuit& c) {
 
 bool SlopeCorners::update(double t, Vec& x, Stats& stats) {
     if (cutset) return cutset->update(t,x,stats);
+#ifdef MIRCH_OSDI
+    if (conditional()) {
+        Vec trial(x);
+        if (!inductive.update(circuit,t,given,trial,stats)) return false;
+        for (auto d : check_shift)
+            if (!cmg107_shift(*d,x,trial)) return false;
+        x.swap(trial);
+        return true;
+    }
+#endif
     bool i = capacitive.update(circuit,t,given,x,stats);
     bool v = inductive.update(circuit,t,given,x,stats);
     return i || v;

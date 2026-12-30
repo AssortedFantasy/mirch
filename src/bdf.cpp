@@ -1070,7 +1070,7 @@ class BDF {
         throw Error("E_STEP",method_label()+" nonlinear jump did not converge at "+number(t)+" s.");
     }
 
-    void restart(double t, double& edge, Switches* switches) {
+    double restart(double t, double& edge, Switches* switches) {
         bool switched = switches && switches->advance(t,edge);
         if (switched) {
             // The private R stamp is frozen within a step. Rebind both
@@ -1086,8 +1086,10 @@ class BDF {
         // An implicit derivative can jump at release even under a DC
         // drive, e.g. the frequency recovered from an integrator. The
         // startup limit must include the integrator's actual residual.
-        bool changed=corners.supported() ? corners.update(t,x,stats) :
-            !switched && mixed_limit(t,span,change,implicit_rate && !t);
+        bool changed=(corners.supported() || corners.conditional()) && corners.update(t,x,stats);
+        bool compact_jump = changed && corners.conditional();
+        if (!changed && !corners.supported() && !switched)
+            changed=mixed_limit(t,span,change,implicit_rate && !t);
         if (switched || std::any_of(behavior_rates.begin(),behavior_rates.end(),
                         [t](const auto& r){ return r.at(t) != r.at(t,true); })) {
             x = project_event(c,x,t,stats,behavior_rates);
@@ -1101,6 +1103,10 @@ class BDF {
         }
         start_flow = sys.f;
         past.clear();
+        // After resolving the jump, an O(rtol) trial amplifies charge
+        // subtraction noise through L/h. Try the quadratic scale of the
+        // first-step BE/trap defect, retaining every test and retry.
+        return span*(compact_jump ? std::sqrt(c.opt.rtol) : c.opt.rtol);
     }
 
     vector<DampingHint> limits;
@@ -2039,14 +2045,14 @@ public:
             for (const auto& d : c.devices) if (junction_diode(d) && junction_storage(d))
                 junction[d.physics_start]=true;
         }
-        restart(t,edge,switches);
+        double launch=restart(t,edge,switches);
         auto initial_mos=observations.terminals(x,tail);
         past.push_front({0,x,sys.q,tail,observations.values(0,x,sys,initial_mos),flow(),std::move(initial_mos)});
         // Carry constant X and Q through the ordinary probe, clipping
         // and measurement paths. End the hold at the first changing
         // drive, even if the resulting perturbation is sub-tolerance.
         bool holding=!switches && bias_hold(c,stats,sys,currents,&trial_residual);
-        double h=holding ? maxstep : std::min(sine_steps.limit(0,maxstep),edge*c.opt.rtol);
+        double h=holding ? maxstep : std::min(sine_steps.limit(0,maxstep),launch);
         // Resume from the previous viable scale after adjacent corners.
         // A growth request of 1.35 times one tick still rounds to one
         // tick, so carrying only that final interval can stall forever.
@@ -2355,9 +2361,8 @@ public:
             if (t==edge && t<c.opt.stop) {
                 edge=boundary(t);
                 holding=holding && bias_hold(c,stats,sys,currents,nullptr,t);
-                restart(t,edge,switches);
+                double start=restart(t,edge,switches);
                 h=std::max(h,resume);
-                double start=(edge-t)*c.opt.rtol;
                 resume=start<std::nextafter(t,edge)-t ? h : 0;
                 h=holding ? maxstep : std::min(h,start);
                 pins=observations.terminals(x,tail);

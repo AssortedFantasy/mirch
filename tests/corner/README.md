@@ -51,6 +51,56 @@ sources and level 1 channels with continuous terminal differences have
 no instantaneous change in their static current. For inductive jumps
 these devices must lie inside a contracted island for this shortcut.
 
+## A floating FinFET tank
+
+The Ronna 06 reproducer drives a cross-coupled CMG 107 pair from two
+2 nH windings. A 400 µA ideal tail and a current kick impose
+`Ia + Ib = 400 µA − Ikick` when body current is negligible. With
+`Lparallel = 1/(1/La + 1/Lb)`, differentiating gives
+
+```text
+Lparallel (Va/La + Vb/Lb) = Vrail + Lparallel dIkick/dt.
+```
+
+The 0.7 V rail and a triangular 200 µA kick predict **0.720 V** from
+0 to 10 ps, **0.695 V** from 10 to 50 ps and **0.700 V** thereafter.
+The differential 2 pF capacitor holds its voltage across each jump.
+The bare differential period is `2π sqrt((La + Lb) C)`, about 562 ps.
+This is a check on the small transient response. It does not establish
+sustained oscillation.
+
+At `afbe1b5` the first 100 SDIRK2 steps covered only 2.98e−20 s.
+The interpolation test treated the common shift as a change in stored
+state. Shrinking the interval eventually amplified charge roundoff.
+For a PWL or PULSE current ramp the [corner solver](../../src/corner.cpp)
+now tries translating drain, gate, source and both intrinsic contact
+potentials together, leaving the contact drops fixed. It checks the
+[device stamp](../../src/osdi.cpp) at both sides for two independent
+intrinsic charges, unchanged terminal charges and contact currents,
+zero body charge and negligible body leakage and conductance. The
+leakage budget is one machine epsilon times the sum of absolute drain
+and source currents, including a conductance test over at least 1 V.
+Failure leaves the original state for the ordinary solver. The stages
+always retain the full device equations. A resolved substrate path
+can still make a different circuit hard to advance.
+
+Run the [optional checks](cmg.py) with an [ASAP7 process](../../docs/pdk.md)
+prepared with `--all-corners` and the CMG 107 module.
+
+```sh
+MIRCH_THREADS=1 python3 tests/corner/cmg.py out/process/asap7-corners
+```
+
+The original 2 ns case took 1,850 accepted and five rejected SDIRK2
+steps. The positive output ranged from 0.6994289634 to 0.7005805577 V
+over the final nanosecond. At `rtol=1e-7 atol=1e-10`, rising differential
+crossings gave periods of 562.0920 ps (SDIRK2), 562.0931 ps (BDF)
+and 562.0924 ps (trapezoidal). All three use the same corner calculation.
+The test also changes one winding to 3 nH, reverses the kick and adds
+gate-to-body capacitance. The last change must suppress the jump.
+A separate ngspice 47 Gear 2 run with the same OSDI module and a
+0.1 ps maximum step stopped at 1 fs with a timestep error.
+
 ## A load step inside a feedback loop
 
 A 0.3 A load ramps to 1.5 A in 100 ns. Between the load and the

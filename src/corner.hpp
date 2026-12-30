@@ -65,6 +65,7 @@ class SlopeCorners {
     } currents;
     struct Cutset;
     std::unique_ptr<Cutset> cutset;
+    vector<const Device*> check_shift;
     const Circuit& circuit;
     void passive(const Circuit&, vector<int>* mapping, bool stage_adjoint);
     bool given, complete = false, coupled = false;
@@ -78,7 +79,8 @@ public:
     bool update(double t, Vec&, Stats&);
     bool fixes_current() const { return !currents.ramps.empty(); }
     void current_constraints(Vec& rhs, const Vec* dx, double dt) const;
-    bool supported() const { return complete; }
+    bool supported() const { return complete && check_shift.empty(); }
+    bool conditional() const { return complete && !check_shift.empty(); }
     bool projects() const { return capacitive.projects() || inductive.projects(); }
     bool projects_controls() const { return coupled && capacitive.projects(); }
     bool projects_voltage() const { return inductive.projects() || projects_controls(); }
