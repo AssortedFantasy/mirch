@@ -342,12 +342,28 @@ resistor's effect. At 100 kHz K=2 gives 8.20598 × 10⁻¹⁸ V²/Hz from Rn,
 as predicted by 4kBT Rn × 0.5 / 1.01.
 
 The implementation uses local resistor temperatures and evaluates
-the built-in Level 1 MOS channel, basic diode shot, bipolar shot and
-[excess noise laws](../bench/noise/README.md) at each accepted stage.
+the built-in Level 1 MOS and JFET channels, diode and bipolar shot
+sources and [excess noise laws](../bench/noise/README.md) at each accepted stage.
 [Compact noise](#periodic-compact-spectra) requires explicit opt-in.
 Unknown laws fail even when selected through `@all`. A single transposed stage sweep
 weights all sources and bands. Increase K independently of the time
 resolution. Unrequested bands contribute nothing to the reported answer.
+
+NJF and PJF use channel thermal power 4kBT × ⅔ × |gm| and omit gate
+shot noise. Diode shot and flicker use conduction at the internal
+junction voltage. Charging CJO or diffusion charge changes the transfer
+without adding shot noise. An ideal diode (N=1, no BV) includes both
+directions of flow even at equilibrium. Other cards use 2q|I|, which
+omits equilibrium fluctuations and avalanche excess. RS adds an
+independent thermal voltage in series. The same laws apply to phase
+and crossing noise.
+
+Run `python3 tests/pss/check.py out/mirch` to check these distinctions.
+A reverse-biased diode passes 10 fA of conduction and about 12.5 µA
+of peak charging current. Its 100 kHz shot contribution into 1 kΩ
+shunted by 10 pF is 3.204 × 10⁻²⁷ V²/Hz. A separate oscillator control
+puts a zero-biased junction with 1 kΩ differential resistance and a
+100 Ω contact on its tuning port. Their phase powers have ratio 10.
 
 ### Flicker near a drive harmonic
 

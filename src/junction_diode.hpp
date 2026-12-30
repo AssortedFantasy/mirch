@@ -18,6 +18,7 @@ DiodeData<double> junction_forward(const Device&, double kelvin);
 double junction_transit(const Device&, double kelvin);
 double junction_resistance(const Device&, double kelvin);
 bool junction_breakdown(const Device&);
+double junction_breakdown_current(const Device&, double kelvin, double v);
 bool junction_storage(const Device&);
 bool junction_depletion(const Device&);
 

@@ -157,7 +157,10 @@ vector<CurrentNoise> device_noise(const Device& d, const Vec& bias, const DCNode
             b = -1;
         }
         double v = wide ? wide->drop(a,b) : get(bias,a)-get(bias,b);
-        double current = extended ? bias.at(d.branch) : diode_current(is,v/scale);
+        // At a periodic stage the terminal current also carries dQ/dt.
+        // Shot and excess noise follow only conduction at the internal bias.
+        double current = diode_current(is,v/scale);
+        if (breakdown) current -= junction_breakdown_current(d,temp_c+273.15,v);
         if (shot == JunctionShot::Bidirectional) {
             // Independent Poisson streams Is*exp(V/Vt) and Is flow in
             // opposite directions on the same branch. Their independent

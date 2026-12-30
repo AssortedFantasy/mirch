@@ -46,6 +46,24 @@ Junction<double> adjusted(const Vec& params, double temp) {
     return adjust([&](Field key) { return params[key]; },temp);
 }
 
+// Same opposing exponential in the staged law and scalar noise evaluation.
+// Normalize at -BV and subtract the zero-bias value without cancellation.
+template<class T>
+T breakdown_current(T reverse, T bv, T a, T ibv, DiodeData<T> forward) {
+    auto expm1 = [](T x) {
+        if constexpr (std::is_same_v<T,double>) return std::expm1(x);
+        else return ir_expm1(x);
+    };
+    T gain = (ibv+forward.is*expm1(-bv/forward.scale))/(-expm1(-bv/a));
+    if constexpr (std::is_same_v<T,double>) {
+        return gain*(reverse > a ? std::exp((reverse-bv)/a)-std::exp(-bv/a)
+                                 : std::exp(-bv/a)*expm1(reverse/a));
+    } else {
+        return gain*ir_select(reverse > a, ir_exp((reverse-bv)/a)-ir_exp(-bv/a),
+                              ir_exp(-bv/a)*expm1(ir_min(reverse/a,1.)));
+    }
+}
+
 PhysicsModel make_junction_diode() {
     PhysicsModel m;
     m.id = "junction_diode";
@@ -71,17 +89,12 @@ PhysicsModel make_junction_diode() {
         Expr forward = ir_select(z < 700., sat*ir_expm1(ir_min(z,700.)),
                                  ir_exp(ir_max(z,0.)+ir_log(sat))-sat);
 
-        // Smooth opposing exponential. Normalize it at -BV and subtract
-        // its zero-bias value. Form BV+v before exponentiation, including
-        // for BV many thousands of thermal voltages from zero.
         Expr enabled = p(Bv) > 0.;
         Expr bv = ir_select(enabled,j.breakdown,1.);
         Expr reverse = ir_select(enabled,-v,0.);
         Expr a = ir_select(p(Nbv)>0.,p(Nbv)*b.vt(),scale);
-        Expr gain = (p(Ibv)+sat*ir_expm1(-bv/scale))/(-ir_expm1(-bv/a));
-        Expr delta = ir_select(reverse > a, ir_exp((reverse-bv)/a)-ir_exp(-bv/a),
-                               ir_exp(-bv/a)*ir_expm1(ir_min(reverse/a,1.)));
-        Expr current = forward - ir_select(enabled,gain*delta,0.);
+        Expr opposing = breakdown_current(reverse,bv,a,p(Ibv),j.forward);
+        Expr current = forward - ir_select(enabled,opposing,0.);
 
         // Integrate CJO*(1-v/phi)^(-M) up to FC*phi. Above the join,
         // continue C with its tangent, keeping Q, C and dC/dv continuous.
@@ -179,6 +192,13 @@ double junction_resistance(const Device& d, double temp) {
 
 bool junction_breakdown(const Device& d) {
     return d.physics->params[Bv] != 0;
+}
+
+double junction_breakdown_current(const Device& d, double temp, double v) {
+    const auto& p = d.physics->params;
+    auto j = adjusted(p,temp);
+    double a = p[Nbv] > 0 ? diode_scale(p[Nbv],temp) : j.forward.scale;
+    return breakdown_current(-v,j.breakdown,a,p[Ibv],j.forward);
 }
 
 bool junction_storage(const Device& d) {

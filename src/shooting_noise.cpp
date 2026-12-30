@@ -5,6 +5,7 @@
 #ifdef MIRCH_BSIM4
 #include "../models/bsim4/bsim4.h"
 #endif
+#include "junction_diode.hpp"
 #include "linear.hpp"
 #include "noise_devices.hpp"
 #include "storage.hpp"
@@ -125,6 +126,7 @@ public:
                 if (d.model.level==1) break;
                 [[fallthrough]];
             default:
+                if (junction_diode(d) || (d.physics && d.physics->model==&jfet_model())) break;
                 if (voltage_cap(d) || (d.physics && d.physics->behavior)) continue;
                 throw Error("E_PSS", d.name + " has no supported periodic noise law.");
             }

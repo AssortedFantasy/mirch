@@ -499,6 +499,63 @@ def white_noise():
     near(mixed["contribution_v2_per_hz"], expected, expected*1e-6)
 
 
+def periodic_devices():
+    # The ideal clamp and 1 kOhm transresistance make all transfers flat.
+    # JFET saturation gives gm = 2 mS * (1 + .5 sin) and the square root
+    # of drain current has only DC and +/-1 harmonics.
+    q = 1.602176634e-19
+    kt = 1.380649e-23*300.15
+    args = ("-", "--period", "1u", "--probe", "out", "--pnoise")
+    readout = """Hsense out 0 Vd 1k
+.tran to=2u maxstep=1n
+"""
+    for kind, sign in [("njf", 1), ("pjf", -1)]:
+        amp = f"""Vd d 0 {3*sign}
+Vg g 0 sin({-sign} .5 1Meg)
+J1 d g 0 j
+.model j {kind}(vto=-2 beta=1m cgd=1p kf=1e-17 af=1)
+"""
+        channel, flicker = run(*args, "J1", "100k", "5", deck=amp+readout)["pnoise"]["contributors"]
+        thermal = 4*kt*(2/3)*.002*1e6
+        expected = 1e-14*(1/1e5 + (1/9e5 + 1/1.1e6)/16)
+        near(channel["contribution_v2_per_hz"], thermal, thermal*1e-7)
+        near(flicker["contribution_v2_per_hz"], expected, expected*1e-7)
+    # Reverse saturation carries 10 fA conduction under a 12.5 uA peak
+    # displacement current. Neither shot nor flicker may see C*dV/dt.
+    diode = """Vd in 0 sin(-1 .2 1Meg)
+Rload in out 1k
+D1 out 0 j
+.model j d(is=1e-14 n=1.05 cjo=10p m=0 kf=1e-17 af=1)
+.tran to=2u maxstep=1n
+"""
+    shot, excess = run(*args, "D1", "100k", "2", deck=diode)["pnoise"]["contributors"]
+    gain2 = 1e6/(1+(math.tau*1e5*1e3*10e-12)**2)
+    near(shot["contribution_v2_per_hz"], 2*q*1e-14*gain2, 1e-34)
+    near(excess["contribution_v2_per_hz"], 1e-17*1e-14*gain2/1e5, 1e-37)
+    # At -BV the opposing exponential fixes net conduction to -IBV.
+    zener = """Vd d 0 -3
+Vclk clk 0 sin(0 1 1Meg)
+D1 d 0 j
+.model j d(is=1e-14 bv=3 ibv=1m nbv=1.4 tt=1n cjo=2p)
+"""
+    shot, = run(*args, "D1", "100k", "2", deck=zener+readout)["pnoise"]["contributors"]
+    assert "no_avalanche_excess" in shot["law"]
+    near(shot["contribution_v2_per_hz"], 2*q*1e-3*1e6, 1e-24)
+    # Hold the oscillator tuning port at 1 V with a zero-biased ideal
+    # junction in series with a contact. Phase senses the DC impedance
+    # Rs + 1/g, so the two thermal contributions are proportional to R.
+    phase = (ROOT/"examples/pss/phase.cir").read_text()
+    phase = phase[:phase.index("Ibias")] + f"""Vref ref 0 1
+D1 tune ref j
+.model j d(is={kt/q/1000:.17g} n=1 rs=100 cjo=1p)
+""" + phase[phase.index("Bx"):]
+    noise = run("-", "--rise", "x", "0", "--warmup", "7u", "--phase-noise",
+                "D1", "1k", "2", deck=phase)["phase_noise"]
+    for source, resistance in zip(noise["contributors"], (1000, 100), strict=True):
+        target = 4*kt*resistance*(1e6/(math.tau*1e3))**2
+        near(source["phase_rad2_per_hz"], target, target*1e-5)
+
+
 def flicker_noise():
     # Saturation gm times the 1 kohm transimpedance is 1 + 0.5 sin(wt).
     # Its squared Fourier coefficients are 1, 1/16, 1/16. The power law
@@ -656,6 +713,7 @@ def main():
     oscillator_continuation()
     projected_phase()
     white_noise()
+    periodic_devices()
     flicker_noise()
     phase_noise()
     slow_contraction()
