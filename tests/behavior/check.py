@@ -6,6 +6,7 @@ import math
 import subprocess
 import sys
 
+from coupled import coupled
 from feedback import feedback
 from storage import storage
 
@@ -654,6 +655,8 @@ R1 out 0 1k
         expected = sign*gain*max(gain,math.sqrt(floor))
         actual = solve(deck)["vo"]
         assert math.isclose(actual, expected, rel_tol=1e-9), (deck, actual, expected)
+
+coupled(solve)
 
 # A different exponent also tests the linearization at the selected
 # root. Here y=0.3^(3/2) and dy=(dy+din)/3, so dy/din=1/2.

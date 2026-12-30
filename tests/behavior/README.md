@@ -170,8 +170,36 @@ case now gives −90 mV in seven Newton solves. Checks cover both signs,
 voltage and current drives, the clamped root and the small-signal gain
 of a cube-root law. Fixed-point iteration can diverge. A quadratic
 without real roots and a 2 fV discontinuity without a consistent state
-must still fail. Circuits with several nonlinear devices keep the
-existing Newton and continuation paths.
+must still fail.
+
+## Coupled feedback
+
+Quetta v2 cases 01 and 02 replace the self-loop with two laws. At
+`e749ae1` both exhausted 100 Newton iterations even with a 1 mS shunt.
+For case 01 the increasing map of the voltage magnitudes forces equality,
+so the same −90 mV prediction holds on both nodes. Lowering the floor
+to `1e-24` made that revision report success at **+0.30 pV**. Both
+outputs must settle relative to their own terminal scales.
+
+In case 02 write `X = −v(x)` and `Y = −v(y)`. The offset forces
+`X ≥ 0.05`, hence both clamps are inactive. Eliminating `Y = 0.4√X`
+gives `(X−0.05)^4 / X = 0.000256`, strictly increasing on `X > 0.05`.
+The predicted and observed voltages agree at −125.249576 and
+−141.562467 mV.
+
+When Newton reverses and all nonlinearities are static behavioral
+sources, Mirch can hold their outputs and solve the remaining linear
+network. It resamples all drives together, reusing one factorization.
+Once successive drive values differ by at most 0.1% it resumes Newton
+with the original equations and checks. Both cases needed eight Newton
+solves and one extra factorization. A singular held network or failure
+to settle in 48 passes discards the trial. Predicates, nodeset hints
+and warm sweep points skip it.
+
+Replay [the coupled checks](coupled.py) with
+`python3 tests/behavior/check.py out/mirch`. They mix current and voltage
+drives, check small-signal gain, vary the floor, add a third source
+and a loaded divider, and require rejection of two inconsistent loops.
 
 ## Loaded comparator
 

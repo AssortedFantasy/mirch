@@ -113,7 +113,7 @@ struct DCWorkspace {
 struct Problem {
     const Circuit& c;
     bool nonlinear = false;
-    const Device* scalar_law = nullptr; // only nonlinear device, no private state
+    vector<const Device*> static_laws; // populated only if these are all nonlinearities
     bool given;
     int n;
     Vec seed;
@@ -229,7 +229,7 @@ struct Problem {
                     const auto& props = physics_model_props(*d.physics->model);
                     if (!props.is_linear) {
                         ++nonlinear_devices;
-                        if (d.physics->behavior && !d.physics_count) scalar_law = &d;
+                        if (d.physics->behavior && !d.physics_count) static_laws.push_back(&d);
                     }
                     if (given && !arrival && props.has_charge && (!junction_diode(d) || junction_storage(d)))
                         throw Error("E_IC", d.origin + " " + d.name +
@@ -243,7 +243,7 @@ struct Problem {
             }
         }
         nonlinear = nonlinear_devices != 0;
-        if (nonlinear_devices != 1 || given) scalar_law = nullptr;
+        if (given || int(static_laws.size()) != nonlinear_devices) static_laws.clear();
         screen_contacts = rmin < std::sqrt(std::numeric_limits<double>::epsilon()) * rmax;
         if (!caps.empty() || (arrival && !arrival->flows.empty())) {
             vector<Offset> sources;
@@ -1024,7 +1024,8 @@ double feedback_trial(const Problem& p, const Vec& x, const Vec& dx,
             // linear network the other equations stay balanced along
             // the extended line. Hold the law at its sampled value
             // and solve just the remaining affine row for the next u.
-            if (step != 1 || d != p.scalar_law || !p.c.nodeset.empty() ||
+            if (step != 1 || p.static_laws.size() != 1 || d != p.static_laws.front() ||
+                !p.c.nodeset.empty() ||
                 (p.workspace && !p.workspace->previous.empty())) return half;
             // For KCL subtract the source tangent before extending
             // the line. Large u can magnify cancellation in the sum.
@@ -1064,6 +1065,8 @@ double feedback_trial(const Problem& p, const Vec& x, const Vec& dx,
     return half;
 }
 
+bool coupled_trial(const Problem&, Vec&, Stats&);
+
 constexpr int normal_iterations = 100;
 
 void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
@@ -1086,7 +1089,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
     Vec scale, dx, previous, rest, model_scale;
     Vec before_polish;
     int balanced = 0, stalled = 0, corrections = 0;
-    bool allow_hold = true, held = false;
+    bool allow_hold = true, held = false, tried_coupled = false;
 #ifdef MIRCH_OSDI
     StackCheck stack;
 #endif
@@ -1237,11 +1240,15 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
         }
         // A small absolute correction can reverse a behavioral output,
         // activating a different feedback branch on the next step.
-        // For a single nonlinear law, also resolve its output relative
-        // to the terminal scale before allowing a final correction.
-        bool unresolved = small && iteration && !shunt && p.scalar_law &&
-                          moving_output(*p.scalar_law,x,dx);
-        if (unresolved) small = false;
+        // Check each static law against its own terminal scale, even
+        // if another law has a much larger output.
+        const Device* unresolved = nullptr;
+        if (small && iteration && !shunt) for (auto d : p.static_laws) {
+            if (!moving_output(*d,x,dx)) continue;
+            unresolved = d;
+            small = false;
+            break;
+        }
         // An algebraic feedback control can still move by hundreds of
         // femtovolts at a valid DC solution. Both transient stages then
         // see the same correction, independent of h. Apply one more
@@ -1301,7 +1308,7 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
             detail = std::make_shared<DCFailure>();
             detail->failed_test = small ? "residual" : residual.scaled > 1 ? "both" : "update";
             detail->residual = residual_check(p,residual);
-            if (unresolved) moving_output(*p.scalar_law,x,dx,&detail->update);
+            if (unresolved) moving_output(*unresolved,x,dx,&detail->update);
             else detail->update = update_check(p,x,dx);
         }
         // Near a root, rounding the biases of many weakly coupled devices
@@ -1309,7 +1316,9 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
         // After two balanced steps, hold settled voltages for this trial
         // only. Recompute every residual and the full Newton correction
         // before accepting. Leave compensated return solves intact.
-        held = allow_hold && balanced > 2 && rest.empty();
+        // A moving behavioral output can be below every absolute
+        // update limit. Holding it would erase the entire correction.
+        held = allow_hold && !unresolved && balanced > 2 && rest.empty();
         if (held) {
 #ifdef MIRCH_OSDI
             // Probe closer biases after repeated balanced reversals.
@@ -1389,8 +1398,19 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
                     step = std::max(step, std::abs(previous[i]));
                     progress = std::max(progress, std::abs(previous[i] + damping*dx[i]));
                 }
-                if (step > 0 && progress < 0.125*step)
+                if (step > 0 && progress < 0.125*step) {
+                    if (!tried_coupled && p.static_laws.size() > 1 && !shunt &&
+                        p.c.nodeset.empty() && work.previous.empty() && rest.empty() &&
+                        (!wide || wide->v.empty()) && iteration+1 < max_iterations) {
+                        tried_coupled = true;
+                        if (coupled_trial(p,x,stats)) {
+                            previous.clear();
+                            balanced = 0;
+                            continue;
+                        }
+                    }
                     damping = feedback_trial(p,x,dx,residual,damping);
+                }
             }
             previous.resize(p.c.nodes);
             for (int i=0; i<p.c.nodes; ++i) previous[i] = damping*dx[i];
@@ -1528,6 +1548,64 @@ bool retryable(const Error& e) {
            e.code == "E_DEVICE" || e.code == "E_BACKWARD" || e.code == "E_NONFINITE";
 }
 
+void hold_drive(Device& d) {
+    d.kind = d.branch < 0 ? Kind::I : Kind::V;
+    d.physics.reset();
+    d.pin[2] = d.pin[3] = -1;
+    d.value = 0.;
+}
+
+// With several feedback laws a root need not lie anywhere on the
+// Newton line. Freeze their values, solve the remaining affine network
+// and resample all drives together. Only the right hand side changes.
+// A singular frozen network or a divergent iteration loses this guess,
+// never the original Newton step.
+bool coupled_trial(const Problem& p, Vec& x, Stats& stats) {
+    Circuit held = p.c;
+    for (auto d : p.static_laws) {
+        const auto* law = d->physics->model->build.target<BehaviorLaw>();
+        if (!law || law->dynamic_condition || d->physics->resolved_pins.empty()) return false;
+        hold_drive(held.devices[d-p.c.devices.data()]);
+    }
+    Linear factor;
+    System affine;
+    Vec trial = x, rhs, scratch, distances, previous(p.static_laws.size());
+    try {
+        stamp(held,Vec(p.n),0,affine);
+        for (auto& f : affine.f) f = -f;
+        for (int k=0; k<48; ++k) {
+            rhs = affine.f;
+            bool settled = k != 0;
+            size_t i = 0;
+            for (auto d : p.static_laws) {
+                const auto& data = *d->physics;
+                auto law = data.model->build.target<BehaviorLaw>();
+                double value = law->sample(data,trial,nullptr,0,scratch,distances);
+                if (!std::isfinite(value)) return false;
+                // Stop early once the drive is close enough to try
+                // Newton. This is never a convergence test for DC.
+                settled &= std::abs(value-previous[i]) <= 1e-3*std::abs(value);
+                previous[i++] = value;
+                if (d->branch >= 0) rhs[d->branch] += value;
+                else if (d->pin[0] != d->pin[1]) {
+                    if (d->pin[0] >= 0) rhs[d->pin[0]] -= value;
+                    if (d->pin[1] >= 0) rhs[d->pin[1]] += value;
+                }
+            }
+            if (!k) factor.solve(affine.df,rhs,stats);
+            else factor.resolve(rhs,stats);
+            trial.swap(rhs);
+            if (settled) {
+                x.swap(trial);
+                return true;
+            }
+        }
+    } catch (const Error& e) {
+        if (!retryable(e)) throw;
+    }
+    return false;
+}
+
 // Preserve one physical failure if a later temporary shunt fails. A
 // successful return still requires a solve on the original equations.
 using History = std::shared_ptr<const DCFailure>;
@@ -1569,13 +1647,7 @@ bool behavior_seed(const Problem& p, Vec& x, Stats& stats) {
     }
     if (drivers.empty()) return false;
     Circuit held = p.c;
-    for (auto i : drivers) {
-        auto& d = held.devices[i];
-        d.kind = d.branch < 0 ? Kind::I : Kind::V;
-        d.physics.reset();
-        d.pin[2] = d.pin[3] = -1;
-        d.value = 0.;
-    }
+    for (auto i : drivers) hold_drive(held.devices[i]);
     Vec guess = p.seed, scratch, distances;
     for (size_t level=0; level<drivers.size() && level<8; ++level) {
         bool changed = false;
