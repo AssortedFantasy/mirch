@@ -339,8 +339,8 @@ node and threshold, especially near a shallow slope or an extra edge.
 
 ### Periodic compact spectra
 
-For BSIM4 and BSIM-CMG 111 noise, explicitly opt in to a **frozen-bias
-approximation**. It applies to `--pnoise`, `--phase-noise` and
+For BSIM4 and BSIM-CMG levels 107 and 111, explicitly opt in to a
+**frozen-bias approximation**. It applies to `--pnoise`, `--phase-noise` and
 `--crossing-noise`. In Python add `frozen_compact_noise=True` to
 `.pss(...)`. The report records `compact_assumption="frozen_bias"`.
 A single named source excludes the noise of other devices while
@@ -353,9 +353,11 @@ python3 bench/pss/compact_noise.py --mirch out/mirch --ring --show
 ```
 
 Use the [BSIM4 build](models.md) for this example. On the mixed build
-add `--osdi out/models/bsimcmg.osdi` to the Python check. The solver
-samples the compact noise routine at each accepted stage and each
-absolute input frequency. All branches of one generator see the same
+add `--osdi out/models/bsimcmg.osdi` for CMG 111 or
+`--cmg107 out/process/bsimcmg_107.osdi` for CMG 107 to the Python check.
+
+The solver samples the compact noise routine at each accepted stage
+and each absolute input frequency. All branches of one generator see the same
 excitation. Apply their complex weights coherently, conjugating the
 weights at negative input frequencies. Preserve the channel direction
 of the excess generator across drain reversal. Sum powers only across
@@ -374,8 +376,9 @@ The [mixer control](../bench/pss/compact_noise.py) compares individual
 bands, including BSIM4's correlated drain and gate path, to independent
 AC noise sweeps at 5 and 15 GHz. The 10 GHz mixer gives equal power
 weights 1/4 at signed inputs −5 and +15 GHz. The largest relative
-band-power difference was 6.21 × 10⁻⁸ for BSIM4 and 4.89 × 10⁻¹² for
-CMG 111. A [swept gate](../bench/pss/frozen.py) varies the source itself.
+band-power difference was 6.21 × 10⁻⁸ for BSIM4, 5.13 × 10⁻⁸ for
+CMG 107 and 4.89 × 10⁻¹² for CMG 111.
+A [swept gate](../bench/pss/frozen.py) varies the source itself.
 These checks share the compact models. On the synthetic 2.483 GHz
 BSIM4 ring, K=8 and K=16 gave −77.57797 and −77.57783 dBc/Hz at 1 MHz
 offset. This tests sideband convergence for one model and phase choice.

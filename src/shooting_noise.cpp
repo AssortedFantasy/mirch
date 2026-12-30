@@ -95,7 +95,7 @@ public:
             if (p.source>=0 && j!=p.source) continue;
             const auto& d = c.devices[j];
             if ((d.kind==Kind::NMOS || d.kind==Kind::PMOS) &&
-                (d.model.level==54 || d.model.level==111)) {
+                (d.model.level==54 || cmg_level(d.model.level))) {
                 if (!p.frozen_compact)
                     throw Error("E_PSS",d.name + " needs --frozen-compact-noise to assume a "
                                 "common process identity across frozen bias spectra.");

@@ -99,6 +99,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mirch", type=Path, default=Path("out/mirch"))
     parser.add_argument("--osdi", type=Path, help="also check the CMG 111 module")
+    parser.add_argument("--cmg107", type=Path, help="also check the CMG 107 OSDI module")
     parser.add_argument("--ring", action="store_true", help="also refine a free BSIM4 ring oscillator")
     parser.add_argument("--show", action="store_true")
     args = parser.parse_args()
@@ -107,6 +108,9 @@ def main():
     if args.osdi:
         fin = "l=30n nfin=2\n.model nch nmos (level=111 rdsmod=2)"
         worst["cmg111"] = compare(args.mirch, fin, ["--osdi", args.osdi], "cmg111")
+    if args.cmg107:
+        fin = "l=30n nfin=2\n.model nch nmos (level=107 rdsmod=0)"
+        worst["cmg107"] = compare(args.mirch, fin, ["--osdi", args.cmg107], "cmg107")
     report = dict(max_relative_band_power_error=worst)
     if args.ring:
         report["ring"] = ring(args.mirch)
