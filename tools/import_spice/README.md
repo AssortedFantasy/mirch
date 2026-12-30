@@ -272,6 +272,11 @@ startup-file configuration or dialect detection.
   A free parameter might resolve to a caller's local in ngspice and a
   global in Mirch. The planner blocks this ambiguity. Declare a formal
   and pass the intended value explicitly. Spell ground as `0`.
+  A formal port named `gnd` (any case) must connect to `0` in every
+  instance, including through wrapper ports. ngspice 47 treats `gnd` as
+  ground even when a caller supplies a different reference. Native
+  Mirch follows the caller's pin. For a local reference, rename the
+  formal and its uses to a name such as `return_pin` before import.
 - Top-level `.global VDD VSS` connects shared rails across nested calls,
   including supply blocks without pins. Probe a shared node as `v(VDD)`.
   A trailing `!` in `VDD!` is part of the name and implies no connection.

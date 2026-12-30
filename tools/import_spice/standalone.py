@@ -6,7 +6,7 @@ import re
 
 from .affine import V_SOURCE, polynomial
 from .grids import ac_grid, dc_grid
-from .values import IDENTIFIER, NAME, NODE, PATH, literal, positive, native_value
+from .values import IDENTIFIER, NAME, PATH, literal, positive, native_value
 
 
 def _render(token, value):
@@ -190,7 +190,7 @@ class Circuit:
             unit = {"R": "Ohm", "C": "F", "L": "H", "G": "S", "E": ""}[kind]
             converted = str(read(value, unit, kind in "RCL"))
         for pin in pins + inputs:
-            if not re.fullmatch(NODE, pin) or pin.lower() == "gnd":
+            if not scope.valid_pin(pin):
                 raise ValueError(f"unsupported node {pin!r}, spell ground as 0")
             self.nodes.setdefault(pin.lower(), pin)
         if kind in "VELH":

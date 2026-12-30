@@ -398,6 +398,43 @@ Rb y vss 1k
     refused(plan(source.replace("Ra VDD", ".global vdd\nRa VDD")))
 
 
+def ground_formal(binary):
+    # ngspice 47 fixes GND to 0 even with a 1.5 V actual pin. Native
+    # would follow that rail and shift the divider from 2 V to 2.5 V.
+    deck = """Reference pin
+.subckt div p out GND ratio=2
+Ra p out 1k
+Rb out gNd {1k*ratio}
+.ends
+V1 src 0 3
+Vref ref 0 1.5
+X1 src mid 0 div
+.op
+.print op v(mid)
+.end
+"""
+    outer = """.subckt wrap in out ret
+Xinner in out ret div
+.ends
+X1 src mid 0 wrap"""
+    nested = deck.replace("X1 src mid 0 div", outer)
+    for source in (deck, nested, nested.replace("ret", "gnd")):
+        value, = run(binary, plan(source)).values()
+        assert math.isclose(value, 2)
+        # Force both call sites through the same validated definition.
+        target = "wrap" if "wrap" in source else "div"
+        mismatch = plan(source.replace(".op", f"Xbad src other ref {target}\n.op"))
+        bad = [r for r in mismatch.statements if r.status == "blocked"]
+        assert len(bad) == 1 and "ground 0" in bad[0].detail and "ngspice" in bad[0].detail
+        refused(mismatch)
+    local = deck.replace("GND", "ret").replace("gNd", "ret").replace("mid 0", "mid ref")
+    value, = run(binary, plan(local)).values()
+    assert math.isclose(value, 2.5)
+    for old, new in (("src 0 3", "src gnd 3"), ("mid 0 div", "mid gnd div"),
+                     ("out GND", "out ret"), ("out GND", "out 0"), ("out GND", "gnd GND")):
+        refused(plan(deck.replace(old, new)))
+
+
 def pullup(binary):
     base = Path(__file__).parent
     # Both readings are on the exponential tail after the rail finishes
@@ -1125,6 +1162,7 @@ if __name__ == "__main__":
     libraries(sys.argv[1])
     scopes(sys.argv[1])
     global_nodes(sys.argv[1])
+    ground_formal(sys.argv[1])
     pullup(sys.argv[1])
     parameterized(sys.argv[1])
     arithmetic(sys.argv[1])

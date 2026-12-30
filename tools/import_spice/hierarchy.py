@@ -120,6 +120,9 @@ class Scope:
                 self.uses["{" + name + "}", None, False] = row
         row.mark("parameter", "mapped", card)
 
+    def valid_pin(self, pin):
+        return re.fullmatch(NODE, pin) and (pin.lower() != "gnd" or "gnd" in self.ports)
+
     def instance(self, row, code):
         head, args, card = _parts(code)
         if len(head) < 2 or any(not re.fullmatch(IDENTIFIER, s) for s in (head[0], head[-1])):
@@ -127,7 +130,7 @@ class Scope:
         name, *pins, target = head
         if name.lower() in self.calls:
             raise ValueError(f"duplicate instance {name}")
-        if any(not re.fullmatch(NODE, p) or p.lower() == "gnd" for p in pins):
+        if any(not self.valid_pin(p) for p in pins):
             raise ValueError("use simple node names and spell ground as 0")
         self.calls[name.lower()] = Call(row, pins, target, args)
         self.circuit.devices[name.lower()] = card
@@ -193,6 +196,10 @@ class Scope:
             rail = child.required_rails.get(port)
             if rail and actual != rail:
                 if actual not in self.ports or self.required_rails.setdefault(actual, rail) != rail:
+                    if rail == "0":
+                        raise ValueError(f"{call.target} needs {port} on ground 0, got {pin}. "
+                                         "ngspice treats gnd as ground. Rename the gnd formal and "
+                                         "its uses for a local reference")
                     raise ValueError(f"{call.target} needs {port} on global {rail}, got {pin}. "
                                      "Pass the shared rail or rename the global formal and its uses")
             ports[port] = actual
@@ -211,6 +218,10 @@ class Scope:
             return
         self.formal_units = {name: set() for name in self.formals}
         self.required_rails = {p: p for p in self.ports if p in root.global_nodes}
+        # ngspice rewrites GND to 0 even in a .subckt header. Keep the
+        # native formal only when every enclosing call wires it to 0.
+        if "gnd" in self.ports:
+            self.required_rails["gnd"] = "0"
         self.leaves = len(self.circuit.devices) - len(self.calls)
         for instance, call in self.calls.items():
             try:
@@ -283,7 +294,7 @@ class Hierarchy:
             if name.lower() in scope.definitions:
                 raise ValueError(f"duplicate .subckt {name}")
             if len(ports) != len(set(ports)) or any(
-                    p in ("0", "gnd") or not re.fullmatch(NODE, p) for p in ports):
+                    p == "0" or not re.fullmatch(NODE, p) for p in ports):
                 raise ValueError("use distinct formal ports. Ground 0 is implicit")
             if any(v.startswith("{") for v in defaults.values()):
                 raise ValueError("use literal header defaults. Pass references on the X line")
