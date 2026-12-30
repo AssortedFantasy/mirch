@@ -71,6 +71,22 @@ order to two.
   transient sensitivities cannot select BDF. The usual device probe and
   initialization restrictions apply. No automatic method substitution.
 
+### Roundoff at a storage-free inverter
+
+A level 1 MOSFET without overlap capacitances stores no charge. When
+every other element on the same node is also known to store no charge
+there, trap imposes instantaneous KCL. Retaining the preceding KCL
+residual in the trapezoidal sum makes that residual alternate. A gate
+with feedback can interpret this as unresolved motion.
+
+In a 10 MHz Pierce oscillator on `fb42859` the step collapsed to
+1.06e−22 s at 580.476 ns. With the instantaneous constraint, trap
+reached 10 µs without a recovery step. At 580.5 ns the inverter output
+was 1.650459228 V, within 3 nV of SDIRK2. Adding 50 fF of gate-drain
+capacitance to each device retains the full history and reduces the
+peak over 5–10 µs from 1.650639459 V to 1.650622030 V. BDF agrees
+within 7 nV on both peaks.
+
 ## Mixed-device corners
 
 For a source slope change `b`, extrapolate the response of

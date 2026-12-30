@@ -448,14 +448,22 @@ struct Ringing {
 // contains no dQ/dt unless another device stores charge there. A missing
 // dQ/dx row alone cannot certify this, e.g. Q(t) from a behavioral source.
 // Keep unknown device laws on the ordinary history path, including extra pins.
-vector<int> algebraic_winding_nodes(const Circuit& c) {
-    if (std::none_of(c.devices.begin(),c.devices.end(),[](const Device& d){
-        return d.kind==Kind::L;
-    })) return {};
+vector<int> algebraic_trap_nodes(const Circuit& c) {
+    // A level 1 channel stores only the two overlap charges. Without
+    // them an unloaded drain must satisfy instantaneous KCL. Feeding
+    // back even a rounded residual can excite the gate predictor.
+    auto candidate=[](const Device& d) {
+        return d.kind==Kind::L || (mos_drain(d) && d.model.level==1 &&
+            !d.physics && !d.model.uses_osdi() && !d.model.cgs && !d.model.cgd);
+    };
+    if (std::none_of(c.devices.begin(),c.devices.end(),candidate)) return {};
     vector<bool> excluded(c.nodes);
     auto exclude=[&](int i){ if (i>=0 && i<c.nodes) excluded[i]=true; };
     for (const auto& d : c.devices) {
         switch (d.kind) {
+        case Kind::NMOS: case Kind::PMOS:
+            if (candidate(d)) continue;
+            break;
         case Kind::L: case Kind::K: case Kind::I: case Kind::V: case Kind::R:
         case Kind::D: case Kind::E: case Kind::G: case Kind::F: case Kind::H: continue;
         default: break;
@@ -467,7 +475,7 @@ vector<int> algebraic_winding_nodes(const Circuit& c) {
 #endif
     }
     vector<int> rows;
-    for (const auto& d : c.devices) if (d.kind==Kind::L)
+    for (const auto& d : c.devices) if (candidate(d))
         for (int i : d.pin) if (i>=0 && i<c.nodes && !excluded[i]) {
             rows.push_back(i);
             excluded[i]=true;
@@ -507,7 +515,7 @@ class BDF {
     vector<bool> sensors;
     vector<const Device*> return_controls;
     vector<int> constraints;
-    vector<int> winding_kcl;
+    vector<int> algebraic_kcl;
     bool nonlinear = false;
     std::optional<DevicePlan> plan;
     std::unique_ptr<CompiledPlan> direct;
@@ -972,7 +980,7 @@ class BDF {
         // its roundoff into the next constraint alternates the residual.
         // At diode commutation a one-tick correction then looks like a
         // voltage spike of order L*residual/h between series windings.
-        if (f.trapezoid) for (int i : winding_kcl) history[i]=0;
+        if (f.trapezoid) for (int i : algebraic_kcl) history[i]=0;
         plan->add_storage(dense,history);
         differential.clear();
         charge_correction.clear();
@@ -1597,7 +1605,7 @@ public:
                     commutating[i]=true;
                 }
         }
-        if (trap) winding_kcl = algebraic_winding_nodes(c);
+        if (trap) algebraic_kcl = algebraic_trap_nodes(c);
         sine_steps.spectrum(c.queries);
         // n independent voltage sources forming a tree on n nodes
         // plus ground. This excludes free and private storage nodes.
