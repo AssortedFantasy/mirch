@@ -258,25 +258,37 @@ omitted voltage harmonics. Raising only the quadrature density misses it.
 
 ## Can a resolved current pulse still give the wrong gain?
 
-In one-tone BSIM4 circuits with gate current enabled, Mirch bisects
-phase intervals where a stamped current at the midpoint departs from
-its secant by at least 2% of the local peak and at least 1 pA. The
-existing Gauss rule integrates these intervals. The refinement test
-bisects even the narrowest resulting panel. This costs extra device
-evaluations and can still miss a pulse between all probes.
+In one-tone BSIM4 circuits with gate current enabled, Mirch checks
+the midpoint of a phase interval against the secant. A loaded gate
+keeps the conservative current test at 2% of local peak with a 1 pA
+floor. For prescribed gate voltages the test also looks at the current
+slope with respect to phase. It obtains this from the device Jacobian
+and the harmonic derivative of the terminal voltages. A 12.5% current
+bend or a 20% slope bend triggers a split. A sharp slope change can
+otherwise force repeated doubling of the whole grid. The Gauss rule
+integrates each interval and the independent refinement bisects even
+the narrowest panel. A pulse between all probes can still escape.
 
 On both Gauss panels and one- or two-axis FFT grids, Mirch compares
-mean-square nonlinear conduction
-current at a gate node against its retained Fourier power, including
-DC. If the RMS exceeds 1 pA and over half the power is missing, it
-reports `E_HB_ORDER`. A large omitted current through the drive
-impedance can change the gate voltage and the answer at the fundamental.
-The check uses the combined nonlinear row at the intrinsic gate, including
-private gate nodes with `rgatemod`. It exempts a voltage prescribed by
-a path of independent voltage sources to ground. A 0 V sensor in series
-with a drive resistor leaves that impedance in place. Mirch traces the
-path before eliminating passive nodes. This is a heuristic for severe
-truncation, with no error bound.
+mean-square nonlinear conduction current at a gate node against its
+retained Fourier power, including DC. If the RMS exceeds 1 pA and over
+half the power is missing, it reports `E_HB_ORDER` when a terminal can
+respond to that current. The check uses the combined nonlinear row at
+the intrinsic gate, including private gate nodes with `rgatemod`.
+A 0 V sensor in series with a drive resistor leaves that impedance in
+place. Mirch traces independent voltage sources to ground before
+eliminating passive nodes. A gate clamped by an ideal source is exempt
+only when the intrinsic return terminals are also clamped. The test
+needs an observable gate row and is a heuristic for severe truncation,
+with no error bound.
+
+The [Quecto differential pair](../quecto/README.md) shows why checking
+a stiff gate matters. The gate voltages are prescribed, but the drains
+and common source can move. At order 15 only 2.69% of the mean-square
+gate current survives. The drain fundamental of the truncated solution
+was 0.500 V versus 1.594 V on a settled transient. Raising the order to
+63 captured just 8.25%. A 10 mV drive on the same devices passes the
+order check and agrees with the transient within 1 nV.
 
 Two amplifier examples from the Exa gauntlet at base `fb42859` illustrate
 the difference. With a 1.109 V peak drive into the BJT amplifier (16),

@@ -1,0 +1,31 @@
+* W53 Lossy Asymmetric 3-Port 900MHz/1.8GHz Coupled-Resonator Diplexer (strictly passive)
+* Arm 1 (p1 -> p2, 900MHz 3-pole BPF)
+C1a p1 a1 1.5p
+La1 a1 0 10n
+Ra1 a1 0 250
+Ca1 a1 0 2.0p
+C12 a1 a2 0.8p
+La2 a2 0 10n
+Ra2 a2 0 250
+Ca2 a2 0 2.3p
+C23 a2 a3 0.9p
+La3 a3 0 10n
+Ra3 a3 0 250
+Ca3 a3 0 2.1p
+C1b a3 p2 1.8p
+* Arm 2 (p1 -> p3, 1.8GHz 3-pole BPF)
+C2a p1 b1 0.8p
+Lb1 b1 0 5n
+Rb1 b1 0 200
+Cb1 b1 0 1.0p
+C22 b1 b2 0.45p
+Lb2 b2 0 5n
+Rb2 b2 0 200
+Cb2 b2 0 1.15p
+C23b b2 b3 0.5p
+Lb3 b3 0 5n
+Rb3 b3 0 200
+Cb3 b3 0 1.05p
+C2b b3 p3 0.9p
+.ac lin 200 200meg 3g
+.end

@@ -1,0 +1,7 @@
+* W51 Thermal Noise .temp Scaling Oracle (pss --pnoise)
+.temp 125
+V1 in 0 sin(0 1u 1meg)
+R1 in out 10k
+C1 out 0 1p
+.tran to=5u
+.end

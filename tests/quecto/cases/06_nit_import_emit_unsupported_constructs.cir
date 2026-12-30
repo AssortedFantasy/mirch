@@ -1,0 +1,11 @@
+* Coupled transformer
+Vin in 0 sin(0 5 100k)
+Rs in n1 10
+L1 n1 0 10u
+L2 out 0 40u
+K12 L1 L2 0.9
+Rload out 0 100
+C1 out 0 10n
+.tran to=25u
+.measure v_at v(out) at=17u
+.end

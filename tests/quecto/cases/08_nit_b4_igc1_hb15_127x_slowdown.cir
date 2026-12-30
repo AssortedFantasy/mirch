@@ -1,0 +1,14 @@
+* W53 2-FET Diff Pair 1-Tone HB (harmonics=15, igc1)
+.model n4 nmos level=54 version=4.8.2 vth0=0.35 u0=0.045 toxm=2.5e-9 rgatemod=0 igcmod=1 rbodymod=0
+Vdd vdd 0 1.2
+Vinp inp 0 tone(0.6 0.15 1g 0)
+Vinn inn 0 tone(0.6 0.15 1g 180)
+Mn1 d1 inp tail 0 n4 w=40u l=180n
+Mn2 d2 inn tail 0 n4 w=40u l=180n
+Itail tail 0 2m
+Rd1 vdd d1 500
+Rd2 vdd d2 500
+Cd1 d1 0 100f
+Cd2 d2 0 100f
+.hb freq=1g harmonics=15
+.end

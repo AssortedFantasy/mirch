@@ -1,0 +1,26 @@
+* W43 BSIM4 rgatemod=3 Cascode LNA + Passive Switching Mixer (2-Tone HB)
+.model n4 nmos level=54 version=4.8.2 vth0=0.35 u0=0.045 toxm=2.5e-9 rgatemod=0 igcmod=0 rbodymod=1 rbpb=50 rbpd=50 rbps=50 rbdb=50 rbsb=50
+.model p4 pmos level=54 version=4.8.2 vth0=-0.35 u0=0.018 toxm=2.5e-9 rgatemod=0 igcmod=0 rbodymod=1 rbpb=50 rbpd=50 rbps=50 rbdb=50 rbsb=50
+Vdd vdd 0 1.2
+Vrf rf_in 0 tone(0.55 0.02 2.41g 0)
+Vlop lop 0 tone(0.6 0.35 2.4g 0)
+Vlon lon 0 tone(0.6 0.35 2.4g 180)
+Vcas vcas 0 1.0
+* Cascode LNA
+Mn_in mid rf_in 0 0 n4 w=80u l=180n
+Mn_cas lna_out vcas mid 0 n4 w=80u l=180n
+Lload vdd lna_out 4n
+Rload vdd lna_out 400
+Clna lna_out 0 0.8p
+* AC coupling to passive mixer
+Cac lna_out mix_in 5p
+Rbias mix_in 0 10k
+* Passive differential mixer switches
+Msw1 ifp lop mix_in 0 n4 w=40u l=180n
+Msw2 ifn lon mix_in 0 n4 w=40u l=180n
+Rifp ifp 0 1k
+Rifn ifn 0 1k
+Cifp ifp 0 5p
+Cifn ifn 0 5p
+.hb freq=2.4g harmonics=5 freq2=2.41g harmonics2=3
+.end

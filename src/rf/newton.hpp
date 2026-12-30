@@ -90,7 +90,7 @@ struct Balance {
     vector<int> pins, reduced;
     BehavioralStates states;
     vector<bool> external;
-    enum class Gate { None, Fixed, Loaded };
+    enum class Gate { None, Fixed, FreeReturn, Loaded };
     vector<Gate> gates;
     bool gate_current = false;
     const vector<Surface> surfaces;
@@ -109,17 +109,21 @@ struct Balance {
             [](const Device& d) { return d.bsim && d.bsim_gate_current; });
         if (gate_current) {
             // Only paths of ideal independent voltage sources to ground
-            // fix the voltage at omitted harmonics. A series ammeter or
-            // inductor also adds a branch current, but need not fix Vg.
+            // fix a voltage at omitted harmonics. A stiff gate drive
+            // alone cannot absorb the other end of a tunneling current.
             // Trace the original network before mapping to reduced ports.
             NodeGroups fixed(original.nodes+1);
             for (const auto& d : original.devices)
                 if (d.kind == Kind::V) fixed.join(d.pin[0]+1,d.pin[1]+1);
             for (const auto& d : original.devices) if (d.bsim && d.bsim_gate_current) {
-                int gate = bsim_intrinsic_pins(d)[1];
+                auto terminals = bsim_intrinsic_pins(d);
+                int gate = terminals[1];
                 if (gate < 0) continue;
                 int row = port.empty() ? gate : port[gate];
-                gates[row] = fixed.find(gate+1) == 0 ? Gate::Fixed : Gate::Loaded;
+                Gate path = Gate::Fixed;
+                for (int i : terminals) if (fixed.find(i+1) != 0) path = Gate::FreeReturn;
+                if (fixed.find(gate+1) != 0) path = Gate::Loaded;
+                gates[row] = std::max(gates[row],path);
             }
         }
 #else
@@ -234,23 +238,37 @@ struct Balance {
 
     // BSIM4 gate tunneling can give a narrow pulse with a steep knee.
     // A uniform grid can move that pulse between samples as the Newton
-    // bias changes. Use the stamped current's departure from its secant
-    // to locate bends. This is a mesh heuristic, never a stopping test.
+    // bias changes. Check the secant defect of both I and dI/dphase.
+    // A clipped exponential has a slope jump even when the value is
+    // almost linear on the panel. Localize that knee before increasing
+    // the entire grid. This heuristic only chooses quadrature nodes.
     Vec current_cuts(const Grid& g, const Vec& x) const {
         Vec cuts;
         if (g.b.n != 1 || !gate_current) return cuts;
         System s;
-        Vec state(b.n);
+        // With a loaded gate the gate waveform itself changes with
+        // the omitted current. Keep its conservative value-only mesh.
+        const bool prescribed = std::find(gates.begin(),gates.end(),Gate::Loaded) == gates.end();
+        Vec state(b.n), rate(b.n);
         auto sample = [&](double phase) {
             Complex z = std::polar(1.,phase);
             for (int i : pins) {
-                Complex v{};
-                for (int h = b.count()-1; h > 0; --h) v = (v+b.get(x,h,i))*z;
+                Complex v{}, dv{};
+                for (int h = b.count()-1; h > 0; --h) {
+                    Complex u = b.get(x,h,i);
+                    v = (v+u)*z;
+                    if (prescribed) dv = (dv+double(h)*u)*z;
+                }
                 state[i] = x[i] + 2*v.real();
+                rate[i] = -2*dv.imag();
             }
             ++stats.hb_samples;
             stamp(nonlinear,state,0,s);
-            return s.f;
+            if (!prescribed) return s.f;
+            Vec y = s.f;
+            y.resize(2*b.n);
+            for (auto [i,j,g] : s.df) y[b.n+i] += g*rate[j];
+            return y;
         };
         auto refine = [&](auto&& self, double a, double z, const Vec& f, const Vec& h) -> void {
             if (z-a < 1e-12) return;
@@ -259,7 +277,12 @@ struct Balance {
             for (int i : pins) {
                 // Ignore sub-pA bends when choosing the mesh.
                 double peak = std::max({5e-11,std::abs(f[i]),std::abs(h[i]),std::abs(m[i])});
-                if (std::abs(m[i]-.5*(f[i]+h[i])) < .02*peak) continue;
+                double bend = std::abs(m[i]-.5*(f[i]+h[i]));
+                if (prescribed) {
+                    double left = f[b.n+i], right = h[b.n+i], center = m[b.n+i];
+                    double slope = std::max({1e-12/(z-a),std::abs(left),std::abs(right),std::abs(center)});
+                    if (bend < .125*peak && std::abs(center-.5*(left+right)) < .2*slope) continue;
+                } else if (bend < .02*peak) continue;
                 if (cuts.size() >= (1<<16)) throw Error("E_HB_SIZE", "Too many HB current panels.");
                 cuts.push_back(mid);
                 self(self,a,mid,f,m);
@@ -385,10 +408,11 @@ struct Balance {
             double peak = 0;
             // Compare time and spectral mean square (Parseval). A tiny
             // residual on retained modes can coexist with a large omitted
-            // gate current through a finite drive impedance.
+            // gate current through a finite drive or return impedance.
             double energy = energies[row.row];
             GatePower* report = nullptr;
-            if (half && gates[row.row] == Gate::Loaded) report = &half->unresolved_gate;
+            if (half && (gates[row.row] == Gate::Loaded || gates[row.row] == Gate::FreeReturn))
+                report = &half->unresolved_gate;
             if (stalled && gates[row.row] != Gate::None) report = stalled;
             row.transform(strips,panels);
             if (report && energy > 1e-24) {
@@ -645,8 +669,10 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
                 equations.pole.verify(jac,equations.b.size(),equations.stats);
             }
             if (half.unresolved_gate.row >= 0)
-                throw Error("E_HB_ORDER", half.unresolved_gate.describe(c) + " "
-                            "Check a settled .tran with .four or increase harmonics.");
+                throw Error("E_HB_ORDER", half.unresolved_gate.describe(c) +
+                            (equations.gates[half.unresolved_gate.row] == Balance::Gate::FreeReturn
+                                ? " The gate voltage is fixed but a return terminal can move." : "") +
+                            " Check a settled .tran with .four or increase harmonics.");
             equations.stats.method = "hb-newton";
             return x;
         }
