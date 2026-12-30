@@ -41,6 +41,14 @@ drive supplies its slope after the solver checks its voltage. This avoids
 a duplicate constraint, including with a shifted reference and reversed
 meter. Independent parallel voltage drives still fail the rank check.
 
+On `fb42859`, releasing a clamp with a three-stage behavioral drive
+failed at a singular slope pivot. The `storage.py` cascade starts at
+0.5 V and integrates at 1 V/µs. Gains of two and three give 6 V/µs
+at a 1 nF load, so the driving source must deliver 6 mA at release.
+The check runs both declaration orders. Projection can propagate rates
+through smooth intermediate sources already at their demanded voltage.
+Guarded or jumping intermediates retain their algebraic equations.
+
 A self-controlled current `I={25p*ddt(v(p,n))}` on branch `p n`
 shares the constitutive charge path with `Q={25p*x}`. This requires a
 positive constant differential capacitance. Other controls, active

@@ -37,6 +37,22 @@ B1 sig 0 V={.6*sin(2*pi*123k*time)}
     for source in ("B1 drv 0 V={v(n)}", "E1 drv 0 n 0 1"):
         solve(source + "\n" + coil, error="E_STORAGE")
 
+    # A released clamp triggers projection. The intermediate outputs
+    # store no charge but their slopes set the current into the load.
+    stages = ["Bphi ph 0 v={idt(1Meg,.5)}", "Bmid mid 0 v={2*v(ph)}",
+              "Bload out 0 v={3*v(mid)}"]
+    for order in (stages, reversed(stages)):
+        result = solve("\n".join(order) + """
+C1 out 0 1n
+R1 r 0 1k
+.ic v(r)=1
+.tran to=1n
+.measure init i(Bload) at=0
+.measure final v(out) at=1n
+""")
+        assert math.isclose(result["init"], -.006, rel_tol=1e-10), result
+        assert math.isclose(result["final"], 3.006, rel_tol=1e-10), result
+
     # The inactive arm accumulates -0.5 us before the 1 us crossing.
     cap = """V1 in 0 PWL(0 0 2u 2)
 B1 out 0 V={%s}

@@ -135,7 +135,7 @@ struct Problem {
         double g, bias;
     };
     vector<Capacitor> dynamic;
-    vector<Device> charge_constraints;
+    vector<Device> charge_constraints, bridges;
 
     // A valid event projection can leave the same tiny algebraic
     // displacement at both stages, no matter how far h shrinks. Reuse
@@ -284,13 +284,58 @@ struct Problem {
             // and its controls are fixed, check its value and impose its
             // derivative on the slopes. EventCharge supplies idt rates.
             // Pure voltage-source loops still need the original rank test.
+            auto fixed = [&](int a,int b) { return network.find(a+1).root == network.find(b+1).root; };
+            bool cascade = false;
+            vector<const Device*> pending;
             for (auto d : physics_devs) {
                 if (!d->physics->behavior || d->branch < 0 || (d->physics_count && !arrival)) continue;
                 const auto& pins = d->physics->resolved_pins;
                 if (sources[pins[0]+1].root == sources[pins[1]+1].root) continue;
-                auto fixed = [&](int a,int b) { return network.find(a+1).root == network.find(b+1).root; };
-                if (fixed(pins[0],pins[1]) && BehaviorSlope::constrained(*d,fixed))
+                if (fixed(pins[0],pins[1])) {
+                    if (BehaviorSlope::constrained(*d,fixed)) {
+                        slope_laws.emplace_back(d,0);
+                        continue;
+                    }
+                    cascade = true;
+                }
+                if (arrival) pending.push_back(d);
+            }
+            // A smooth behavioral voltage driven by held differences
+            // may in turn control a loaded output through more sources.
+            // Carry the intermediate rates through KVL' in either deck
+            // order. Hold only voltages already satisfying their law on
+            // arrival. A jumping algebraic output needs its original KVL.
+            if (cascade) bridges.reserve(pending.size());
+            while (cascade && !pending.empty()) {
+                auto count = pending.size();
+                std::erase_if(pending,[&](const Device* d) {
+                    if (!BehaviorSlope::constrained(*d,fixed)) return false;
+                    const auto& pins = d->physics->resolved_pins;
+                    int p = pins[0], m = pins[1];
+                    if (!fixed(p,m)) {
+                        if (d->physics->guarded) return false;
+                        Vec scratch, distances;
+                        auto law = d->physics->model->build.target<BehaviorLaw>();
+                        double value = law->sample(*d->physics,arrival->left,nullptr,0,scratch,distances);
+                        double held = get(arrival->left,p)-get(arrival->left,m);
+                        double round = 64*std::numeric_limits<double>::epsilon()*(std::abs(value)+std::abs(held));
+                        if (!(std::abs(value-held) <= round)) return false;
+                        double cap = std::max(scale[network.find(p+1).root],scale[network.find(m+1).root]);
+                        int k = network.join(*d,held);
+                        scale[network.find(p+1).root] = cap ? cap : 1.;
+                        aux[k] = n++;
+                        auto& edge = bridges.emplace_back();
+                        edge.kind = Kind::C;
+                        edge.name = d->name;
+                        edge.origin = d->origin;
+                        edge.pin = {p,m,-1,-1};
+                        edge.ic = held;
+                        ic.push_back(&edge);
+                    }
                     slope_laws.emplace_back(d,0);
+                    return true;
+                });
+                if (count == pending.size()) break;
             }
             if (!slope_laws.empty())
                 prepare_slope_laws(network,sources,aux,scale,arrival);
