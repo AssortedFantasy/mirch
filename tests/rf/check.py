@@ -221,6 +221,32 @@ M2 s g 0 0 strong w=1u l=1u
             close(phasor(mixed, 'h1')/(-kp), mode(1), 1e-9)
 
 
+def balanced_junction():
+    # Equal junction voltages force equal branch currents at d = ref.
+    # The output follows a 1 nV common mode despite a much stronger LO.
+    y = run(""".model j d is=1e-14 n=1.05 rs=5 cjo=0.2p tt=0.1n
+Vlo lo 0 tone(0 0.8 100Meg 0)
+Vref ref 0 tone(0 1n 105Meg 0)
+Epos a ref lo 0 0.5
+Eneg b ref lo 0 -0.5
+D1 b d j
+D2 d a j
+Rload d ref 50
+Cload d ref 50p
+.hb freq=100Meg harmonics=5 freq2=105Meg harmonics2=2 rtol=1e-6
+.measure lo v(d) mag k=1
+.measure rf v(d) real l=1
+.measure iflow v(d) mag k=1 l=-1
+.measure ifhigh v(d) mag k=1 l=1
+.measure diode i(D1) mag k=1
+.end
+""")
+    assert y['diode'] > 50e-6, y
+    close(y['rf'], 1e-9, 1e-18)
+    for key in ('lo', 'iflow', 'ifhigh'):
+        close(y[key], 0., 1e-16)
+
+
 def junction():
     # At the internal node, equal forward currents imply
     # 2*u^2-u-exp(Vin/Vt)=0 with u=exp(Vmid/Vt).
@@ -404,6 +430,7 @@ if __name__ == '__main__':
     regions.check(run, phasor, close)
     lines.check(run, phasor, close)
     current_scale()
+    balanced_junction()
     junction()
     nonlinear()
     amplifier()

@@ -302,7 +302,7 @@ struct Balance {
         }
 
         System s;
-        Vec state(b.n);
+        Vec state(b.n), currents, cancelled(b.n);
         auto accumulate = [&](const Entries& entries, int sample, bool reactive) {
             for (auto [r,k,y] : entries) {
                 if (reduced[r] < 0 || reduced[k] < 0)
@@ -323,10 +323,14 @@ struct Balance {
         for (int t = 0; t < n; ++t) {
             for (int d = 0; d < p; ++d) state[pins[d]] = nodes[d][t].real();
             ++stats.hb_samples;
-            stamp(nonlinear,state,0,s);
-            for (int d = 0; d < p; ++d) {
-                rows[d].f[t] = s.f[pins[d]];
-                rows[d].q[t] = s.q[pins[d]];
+            stamp(nonlinear,state,0,s,&currents);
+            double weight = panels.rule.empty() ? 1./n : panels.rule[t].weight;
+            for (auto& row : rows) {
+                int i = row.row;
+                row.f[t] = s.f[i];
+                row.q[t] = s.q[i];
+                if (i < nonlinear.nodes)
+                    cancelled[i] += weight*std::max(0.,currents[i]-std::abs(s.f[i]));
             }
             if (jac) {
                 accumulate(s.df,t,false);
@@ -370,8 +374,16 @@ struct Balance {
             }
             // At either extreme bound the tolerated fraction of that
             // spectrum between 1e-4 and 0.1 times rtol (before refinement).
-            if (!std::isfinite(peak)) throw Error("E_HB_RANGE", "Nonfinite harmonic current.");
-            if (external[row.row] && peak > 0) scale[row.row] = std::clamp(.001,peak,1e3*peak);
+            if (!std::isfinite(peak) || !std::isfinite(cancelled[row.row]))
+                throw Error("E_HB_RANGE", "Nonfinite harmonic current.");
+            if (external[row.row] && peak > 0) {
+                // At a balanced terminal the entire net spectrum can be
+                // roundoff in opposing currents. Allow a few ulps of their
+                // local mean absolute sum, never of another node's drive.
+                double eps = std::numeric_limits<double>::epsilon();
+                double floor = 64*eps/std::max(64*eps,1e-4*nonlinear.opt.rtol);
+                scale[row.row] = std::max(std::clamp(.001,peak,1e3*peak),floor*cancelled[row.row]);
+            }
         }
         if (jac) {
             *jac = admittance;

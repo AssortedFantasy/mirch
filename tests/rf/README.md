@@ -244,12 +244,30 @@ current drive. At a junction of nonlinear devices alone, the net current
 is the residual itself and cannot supply a reference. For connected
 terminals let P be the largest magnitude among the retained two-sided
 coefficients of the nonlinear terminal current and the applied drive.
-For P > 0, clamp the 1 mA unit to the interval [P, 1000 P]. This keeps
-the doubled-grid KCL tolerance at most 0.8 × rtol × P even for weak
-currents. A branch correction uses the larger of 1 mA and that branch's
+For P > 0, clamp the 1 mA unit to the interval [P, 1000 P]. Before
+roundoff, this keeps the doubled-grid KCL tolerance at most
+0.8 × rtol × P even for weak currents. A branch correction uses the larger of 1 mA and that branch's
 largest coefficient. The line search keeps the units fixed while comparing
 steps. A spur far below the largest mode on the same terminal can still
 require tighter tolerances.
+
+At a balanced output even the largest coefficient can be cancellation
+noise. For each external node, average the sum of absolute stamped
+currents less the absolute net current over phase. Allow up to 64
+binary64 epsilons times this local cancellation in the Newton residual
+if the ordinary tolerance is smaller. Cap the extra scale at the
+cancellation itself. The state correction test stays in force.
+
+Yotta 08 at `7e7b02a` stalled at iteration 5. The two ideal controlled
+voltage sources fix opposite LO voltages, isolating the RF and output
+arms of the diode ring. At zero output the two output diodes have
+identical voltages and currents. Both requested products now measure
+zero. The [reduced check](check.py) moves the pair and load together
+by 1 nV at 105 MHz. The output tracks that signal with 51 µA peak
+flowing in each diode at 100 MHz. Adding a 100 Ω link from the RF
+node to the output in the original ring produced 0.436607 µV at
+5 MHz and 6.777876 µV at 205 MHz, matching a 400 ns transient with
+a 10 ps step and `.four 5Meg 41 v(d)` within 1 pV.
 
 The regression integrates the square-law current over its conducting arc
 and checks DC and all four complex harmonics. At `kp=89` the DC result
