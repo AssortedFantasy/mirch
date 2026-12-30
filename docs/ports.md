@@ -372,6 +372,27 @@ switching circuit. The [stability and passivity tests](../tests/channel_fit/READ
 cover the fitted model at all frequencies. They cannot establish the
 true response between samples or discover unmeasured delays.
 
+### Repeated passive sections
+
+If no common denominator qualifies on the training grid and DC is
+extrapolated, automatic fitting can try a repeated series RL and shunt
+GC circuit. It supports equal-reference two-ports and symmetric pairs
+of lines with four ports. Every assignment of ports to ends is tested.
+The four-port model uses independent common and differential modes.
+Each mode must have more training frequencies than LC states. The
+search stops at 64 sections and requires maximum training error below
+or equal to both 10⁻⁸ and the requested limit. The usual withheld
+check runs once after selection.
+
+Inspect `repeated_ladder` in the JSON. It gives the count, one-based
+port groups and component values per section in SI units. For a pair,
+the modes are common then differential. The native subcircuit keeps
+the usual pin pairs. Passive elements and orthogonal modal
+combinations give a unit gain bound. The result is a possible circuit
+consistent with the samples. It cannot establish physical topology,
+propagation delay or out-of-band response. See the
+[recovery and reversal checks](../tests/channel_fit/README.md#recovering-a-repeated-section).
+
 ### A long uniform line measured as a two-port
 
 A 500 ps line accumulates ten full phase turns by 20 GHz. A low-order

@@ -581,6 +581,83 @@ def high_order(path):
     return worst
 
 
+def repeated_ladders(path):
+    # Two physical lines, negative magnetic coupling, shunt losses and
+    # ports ordered near B, far A, near A, far B. Hiding one mismatch
+    # by fitting only common/differential diagonal blocks must fail.
+    lines = []
+    for k in range(6):
+        x, y = (f"a{k}", f"b{k}") if k else ("n3", "n1")
+        a, b = ("n2", "n4") if k == 5 else (f"a{k+1}", f"b{k+1}")
+        lines.extend([f"Ra{k} {x} ra{k} 1.2", f"La{k} ra{k} {a} 1.4n",
+                      f"Rb{k} {y} rb{k} 1.2", f"Lb{k} rb{k} {b} 1.4n",
+                      f"K{k} La{k} Lb{k} -.22", f"Ca{k} {a} 0 1.1p",
+                      f"Cb{k} {b} 0 1.1p", f"Cm{k} {a} {b} .17p",
+                      f"Rga{k} {a} 0 4500", f"Rgb{k} {b} 0 4500"])
+    original = "\n".join([*lines, ""])
+    options = dict(mirch=EXE, ohms=(65,)*4, delays_s=(0,)*4,
+                   max_error=1e-8, dc="extrapolate")
+
+    def measure(deck, corrupt=False):
+        points = list(ports(deck, options["ohms"], "--band", "10Meg", "8G", "65"))
+        with path.open("w") as out:
+            print("# Hz S RI R 65", file=out)
+            for i, (f, data) in enumerate(points):
+                row = [0]*len(data)**2 if corrupt and i == 0 else sum(data, [])
+                print(f, *(v for z in row for v in (z.real, z.imag)), file=out)
+
+    measure(original)
+    fit = fit_touchstone(path, **options)
+    ladder = fit.repeated_ladder
+    assert ladder.sections == 6 and ladder.ends == ((1, 3), (4, 2))
+    assert fit.gain_bound == 1 and max(fit.fit_error, fit.validation_error) < 1e-11
+    # Orthogonal modes see L(1 ± k) and C or C + 2 Cm.
+    for part, sign in zip(ladder.modes, (1, -1)):
+        assert math.isclose(part.l, 1.4e-9*(1-.22*sign))
+        assert math.isclose(part.c, 1.1e-12+(1-sign)*.17e-12)
+        assert math.isclose(part.r, 1.2) and math.isclose(part.g, 1/4500)
+    deck = fit.subckt("model") + "Xc n1 0 n2 0 n3 0 n4 0 model\n"
+    grid = "--linear", "11Meg", "7993Meg", "107"
+    wanted = ports(original, fit.ohms, *grid)
+    actual = ports(deck, fit.ohms, *grid)
+    error = max(abs(x-y) for (_, left), (_, right) in zip(wanted, actual, strict=True)
+                for x, y in zip(sum(left, []), sum(right, [])))
+    assert error < 1e-11, error
+
+    drive = """Vind d 0 pwl(0 1.2 .2n 1.2 .3n 2.1 1n 2.1 1.1n 0)
+Rs d n3 45
+Rl n2 0 115
+Rnear n1 0 80
+Rfar n4 0 50
+.tran to=2n maxstep=2p rtol=1e-5
+.measure dc v(n2) at=0
+.measure sample v(n2) at=.78n
+.measure cross v(n4) at=1.4n
+"""
+    wanted, actual = run(original+drive), run(deck+drive)
+    transient = max(abs(actual[key]-v) for key, v in wanted.items())
+    assert transient < 5e-6 and actual["cross"] < -.05, (wanted, actual)
+    measure(original, corrupt=True)
+    refuse("withheld", fit_touchstone, path, **options)
+    measure(original.replace("ra2 1.2", "ra2 2.5"))
+    refuse("fit", fit_touchstone, path, **options)
+    # A single line, reversed port order. At DC the seven resistors
+    # are in series, so the two-port transmission is fixed independently.
+    single = []
+    for k in range(7):
+        x = f"v{k}" if k else "n2"
+        y = f"v{k+1}" if k < 6 else "n1"
+        single.extend([f"R{k} {x} r{k} 1.5", f"L{k} r{k} {y} 3.2n", f"C{k} {y} 0 1.7p"])
+    path = path.with_suffix(".s2p")
+    options.update(ohms=(65, 65), delays_s=(0, 0))
+    measure("\n".join([*single, ""]))
+    fit = fit_touchstone(path, **options)
+    assert fit.repeated_ladder.sections == 7 and fit.repeated_ladder.ends == ((2,), (1,))
+    assert abs(fit.dc_s[1][0] - 130/(130+7*1.5)) < 1e-12
+    assert fit.direct == (-1., 0., 0., 1.)
+    return error, transient
+
+
 def two_poles(path):
     # Two cascaded low-pass sections require residues of opposite signs.
     # A triangle inequality on their magnitudes would reject a passive fit.
@@ -839,6 +916,7 @@ with TemporaryDirectory() as folder:
     two_poles(path)
     crossing(path.with_suffix(".s4p"))
     rotating_mode(path.with_suffix(".s4p"))
+    repeated = repeated_ladders(path.with_suffix(".s4p"))
     refusals(path)
     clamp = shunt(path)
     trace = identify_trace(path)
@@ -849,4 +927,4 @@ with TemporaryDirectory() as folder:
     if args.report:
         print(dict(max_midpoint_error=step[0], half_error_s=step[1],
                    split_and_pi=lines, clamp_error_v=clamp, resonance=ringing, mixed_modes=modes,
-                   trace=trace, passive=passive, edge=edge, high_order=high, narrow=narrow))
+                   trace=trace, passive=passive, edge=edge, high_order=high, narrow=narrow, repeated=repeated))

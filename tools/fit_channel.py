@@ -47,7 +47,7 @@ Check DC bias and flight time independently. See docs/ports.md.""",
     model = cli.add_mutually_exclusive_group()
     model.add_argument("--order", type=int, metavar="N",
                        help="fix a common denominator order from 1 to 12 "
-                            "(default searches for a passive fit up to order 12)")
+                            "(automatic search up to 12 can also try repeated passive ladders)")
     model.add_argument("--time-constants-s", nargs="+", type=float, metavar="T",
                        help="fix positive real pole time constants in seconds")
     model.add_argument("--uniform-line", type=float, metavar="MAX_FLIGHT_S",

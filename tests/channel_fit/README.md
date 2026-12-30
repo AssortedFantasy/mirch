@@ -467,3 +467,49 @@ passivity comes from positive elements. Sampled accuracy requires a
 separate check. The approach assumes constant integrated RLGC, preserves
 a nonzero wave front with split sections, and cannot recover a missing
 DC mode from a narrow window.
+
+### Recovering a repeated section
+
+A repeated series impedance Z followed by shunt admittance Y has
+two useful identities. Remove the first Z and the remaining circuit
+is symmetric under reversal. Its two open-circuit driving impedances
+are equal. Adding back Z changes only the first. Likewise, remove
+the last shunt and the remaining short-circuit driving admittances
+are equal. In units normalized to the reference, this gives
+
+```text
+Z = Z11 − Z22 = 2(S11 − S22) / det(I − S)
+Y = Y22 − Y11 = 2(S11 − S22) / det(I + S)
+```
+
+The section count cancels. Multiply through by the determinants
+before fitting to avoid inversions near an open or short. The
+resistive and reactive columns are orthogonal in the real least
+squares problem. Require positive L and C and constrain R and G
+to be nonnegative. Choose the count by cascading the resulting
+chain matrices and testing every entry in the original port order.
+A small training residual in a selected mode alone is insufficient.
+
+For two exchange-symmetric lanes, follow the
+[modal line model](../../python/mirch/coupled.py). Try every choice
+of ends. Let H have rows (1, 1) and (1, −1). The modal voltages are
+Hv/2. Terminal currents are Hᵀ times the modal currents. The total
+terminal power is twice the sum of the mode powers. The emitted
+circuit uses linear voltage and current sources for these maps and
+nonnegative passive elements in the modes. A trial using algebraic
+voltage-controlled current sources matched AC but stopped with
+`E_STEP` at zero on the biased transient below.
+
+Replay `python3 tests/channel_fit/check.py out/mirch --report` and
+inspect `repeated`. On simulator base `e749ae1` the six-section
+fixture has 1.4 nH windings with k = −0.22 and a 0.17 pF coupling
+capacitor between 1.1 pF shunts. Expect modal inductances of 1.092
+and 1.708 nH, and capacitances of 1.10 and 1.44 pF. Despite the
+permuted file ports the fit recovered both modes. Across 107 new
+frequencies the emitted circuit missed the physical pair by at most
+3.16 × 10⁻¹⁵ in complex S. With a biased ramp and unequal loads,
+three DC and transient voltage samples agreed within 0.92 µV. Both
+decks use Mirch, so shared simulator errors remain possible. A single
+changed resistor breaks the symmetry and the fit must refuse. Zeroing
+only the first withheld matrix must fail validation. A reversed
+seven-section two-port separately tests the inferred DC transmission.

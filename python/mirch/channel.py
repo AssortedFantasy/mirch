@@ -10,6 +10,8 @@ import re
 import subprocess
 from typing import Iterable
 
+from ._channel_ladder import RepeatedLadder, identify as _identify_ladder
+
 
 _MAX_ORDER = 12
 _MAX_LOSS = 1e-7
@@ -412,11 +414,15 @@ class Channel:
     samples_over_default: int = 0
     endpoint_constraints: tuple[str, str] | None = None
     gain_scale: float = 1.
+    repeated_ladder: RepeatedLadder | None = None
 
     @property
     def dc_s(self) -> tuple[tuple[float, ...], ...]:
         """Real power-wave S at zero frequency, indexed by receiver then drive."""
         n = len(self.ohms)
+        if self.repeated_ladder:
+            flat = tuple(x.real for x in self.repeated_ladder.response(0., self.ohms[0]))
+            return tuple(flat[i:i+n] for i in range(0, len(flat), n))
         terms = (self.resonance.low,) if self.resonance else self.residues
         if self.state_times_s:
             terms = terms[:1]
@@ -449,6 +455,10 @@ class Channel:
                 lines.append(f"T{i} {pair} v{i} 0 z0={z} td={delay}")
                 pair = f"v{i} 0"
             pairs.append(pair)
+        if self.repeated_ladder:
+            return "\n".join([*lines, *self.repeated_ladder.cards(pairs), ".ends", ""])
+
+        for i, (z, pair) in enumerate(zip(self.ohms, pairs), 1):
             lines.extend([f"Gp{i} {pair} u{i} 0 {1/z}",
                           f"Ru{i} u{i} 0 1", f"Gu{i} 0 u{i} {pair} 1"])
 
@@ -687,9 +697,11 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     """Fit a passive rational extension using known port delays.
 
     By default search for a passive fit from a common real pole through
-    order 12 using training data. Supply stable time constants or pass ()
-    for a static scattering matrix. For files starting above DC, explicitly
-    supply a real dc matrix or opt into dc="extrapolate" for a fitted DC.
+    order 12 using training data. With extrapolated DC, equal-reference
+    two- and four-ports can also use a passive repeated ladder. Supply
+    stable time constants or pass () for a static scattering matrix.
+    For files starting above DC, supply a real DC matrix or opt into
+    dc="extrapolate" for a fitted DC.
     Instead of real poles, select one conjugate pair by resonance="fit"
     or provide (frequency_hz, quality_factor). To identify several real
     and complex poles together, select order=1 through 12. No accuracy claim between
@@ -725,7 +737,25 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
         direct, pole = _fit_resonance(training, anchor, resonance)
     elif time_constants_s is None:
         upper_gap = (len(samples) - start) % 2 == 0
-        model, fit_error, bound, scale, endpoints = _default_model(training, anchor, limit, z, upper_gap)
+        try:
+            model, fit_error, bound, scale, endpoints = _default_model(
+                training, anchor, limit, z, upper_gap)
+        except ValueError:
+            # A long chain can need many poles but few distinct elements.
+            # Only try this extension for a free DC intercept. Fit every
+            # element and choose the count before accessing withheld data.
+            result = _identify_ladder(training, z, limit) if anchor is None else None
+            if result is None:
+                raise
+            ladder, fit_error = result
+            validation = ladder.error(samples[1-start::2], z, limit, "withheld")
+            # Infinite frequency opens the first series L and shorts
+            # the last shunt C. Passive elements give unit gain bound.
+            direct = tuple((1. if i in ladder.ends[0] else -1.) if i == j else 0.
+                           for i in range(1, len(z)+1) for j in range(1, len(z)+1))
+            return Channel(z, delays, (), direct, (), samples[-1][0], fit_error,
+                           validation, 1., samples[0][0], source, passivity_tol=tolerance,
+                           samples_over_default=excess, repeated_ladder=ladder)
         direct, residues, times, state_times = model
     else:
         times = tuple(_quantity(t, "time constant in seconds") for t in time_constants_s)
