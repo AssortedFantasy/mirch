@@ -16,6 +16,7 @@
 #include <numeric>
 #include <numbers>
 #include <optional>
+#include <sstream>
 
 namespace mirch {
 namespace {
@@ -212,7 +213,13 @@ struct Tangent {
     }
 };
 
-Vec trajectory(const Circuit& c, Orbit& o, bool check_departure = false) {
+Vec trajectory(const Circuit& c, Orbit& o, bool check_departure, size_t previous_steps) {
+    // A driven Newton step larger than a whole state scale can put a
+    // private contact far off its constraints. Count a stalled restart
+    // only after spending the previous whole period's work to cover
+    // less than one average interval even at the full step budget.
+    const double budget_interval = o.period / c.opt.maxsteps;
+    const auto rejected = o.stats.rejected;
     o.steps.clear();
     o.min = o.max = o.start;
     o.mean.assign(c.size(),0);
@@ -250,6 +257,15 @@ Vec trajectory(const Circuit& c, Orbit& o, bool check_departure = false) {
         }
     };
     auto observe = [&](double end, const Vec& last, const Vec& first) {
+        if (previous_steps && o.correction*c.opt.rtol>1 && end<budget_interval &&
+            o.steps.size()+1>=previous_steps && o.stats.rejected-rejected>=static_cast<long long>(previous_steps)) {
+            std::ostringstream message;
+            message << "Driven shooting trial " << o.iterations << " stalled at " << end
+                    << " s of " << o.period << " s after " << o.steps.size()+1 << " accepted and "
+                    << o.stats.rejected-rejected << " rejected intervals. The Newton step was " << o.correction*c.opt.rtol
+                    << " state scales. Inspect a longer transient for a slow envelope or subharmonics.";
+            throw Error("E_PSS",message.str());
+        }
         // A failed restart can accept a few tiny steps and then stall.
         // The endpoint can advance one tick on the next cycle even
         // when its first SDIRK stage rounds back to the start. Try a
@@ -717,9 +733,10 @@ Vec trial(const Circuit& c, const Shooting& p, Orbit& o) {
     // A Newton update can move the state off its algebraic constraints.
     // A few tiny accepted steps need not resolve that mismatch. Save the
     // last trial's first sample before trajectory replaces the tape.
+    const size_t driven_steps = p.phase<0 ? o.steps.size() : 0;
     const double previous_first = o.steps.empty() ? 0 : o.steps.front().time;
     try {
-        return trajectory(c,o,p.phase>=0);
+        return trajectory(c,o,p.phase>=0,driven_steps);
     } catch (const Error& e) {
         if ((p.phase<0 && o.iterations==1) || !integration_failure(e)) throw;
         if (!o.steps.empty() && o.steps.back().time>=previous_first) throw;
@@ -737,7 +754,7 @@ Vec trial(const Circuit& c, const Shooting& p, Orbit& o) {
         }
         ++o.projections;
     }
-    return trajectory(c,o);
+    return trajectory(c,o,false,driven_steps);
 }
 
 void check_phase(const Circuit& c, const Shooting& p, const Orbit& o) {

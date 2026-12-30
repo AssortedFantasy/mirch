@@ -154,6 +154,15 @@ even when the endpoint advances one tick.
 projecting every trial can prevent closure because the current after a
 PULSE corner may differ from the arriving current.
 
+A driven Newton correction larger than a whole state scale can also
+leave the solver taking very short steps at startup. Mirch reports a
+stalled trial with `E_PSS` when **both** its accepted and rejected
+interval counts reach the previous complete cycle's step count before
+covering even `period / maxsteps`. This work limit can reject a genuine
+fast transition. It does not establish instability or rule out an orbit.
+Compare the transient at equal drive phases and inspect the size of the
+reported correction before choosing another warmup.
+
 In the [floating RC pair](../tests/pss/check.py), a 1 MHz current drive
 sets the differential voltage while two saturated MOSFETs constrain
 the common mode. At `e749ae1` the second trial stalled after one step
