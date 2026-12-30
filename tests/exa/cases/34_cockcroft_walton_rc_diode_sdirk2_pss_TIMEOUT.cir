@@ -1,0 +1,26 @@
+* 34: Pure RC + Diode 4-stage Cockcroft-Walton voltage multiplier (ZERO inductors, ZERO switches)
+* auto (bdf) solves in 259ms (vo=45.1901V); trap solves in 700ms (vo=45.1902V).
+* Explicit sdirk2 AND driven `pss --warmup 100u --period 10u --probe b4` (shooting-sdirk2) time out (>15s).
+.model d1 d is=1e-14 n=1.05 rs=1 cjo=1p tt=2n
+Vin in 0 sin(0 10 100k)
+Rs in a0 2
+C1 a0 a1 100n
+D1 0 a1 d1
+D2 a1 b1 d1
+C2 0 b1 100n
+C3 a1 a2 100n
+D3 b1 a2 d1
+D4 a2 b2 d1
+C4 b1 b2 100n
+C5 a2 a3 100n
+D5 b2 a3 d1
+D6 a3 b3 d1
+C6 b2 b3 100n
+C7 a3 a4 100n
+D7 b3 a4 d1
+D8 a4 b4 d1
+C8 b3 b4 100n
+Rload b4 0 100k
+.tran to=200u
+.measure vo v(b4) at=195u
+.end

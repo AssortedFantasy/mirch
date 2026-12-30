@@ -1,0 +1,17 @@
+* 35: Coupled SEPIC DC-DC converter (K=0.95, S1, D1, Cc)
+* auto (bdf) solves cleanly, while trap and sdirk2 both crash with E_STEPS.
+.model d1 d is=1e-14 n=1.05 rs=1 cjo=1p tt=2n
+.model sw1 sw vt=0.5 vh=0.05 ron=0.5 roff=1e6
+Vin in 0 12
+Vpwm pwm 0 pulse(0 1 0 20n 20n 2.5u 5u)
+L1 in sw1 50u
+L2 sw2 0 50u
+K1 L1 L2 0.95
+S1 sw1 0 pwm 0 sw1
+Cc sw1 sw2 10u
+D1 sw2 out d1
+Cout out 0 22u
+Rload out 0 10
+.tran to=100u
+.measure vo v(out) at=95u
+.end

@@ -1,0 +1,13 @@
+* 39: Minimal 1-transistor BSIM4 rgatemod=1 (and rgatemod=2) .tf crash
+* With rgatemod=0 or rgatemod=3: .tf computes gain=-1.66911 and rout cleanly.
+* With rgatemod=1 or rgatemod=2: .tf crashes the entire solve with:
+*   E_RESIDUAL: DC small-signal balance unresolved at in. Check extreme admittance ratios.
+* (.ac and --noise on the exact same circuit pass.)
+.model n4 nmos level=54 version=4.8.2 toxm=2.5n vth0=0.4 u0=350e-4 vsat=1.2e5 rgatemod=1
+Vdd vdd 0 1.2
+Vin in 0 0.7
+Rg in g 1k
+Rd vdd d 1k
+M1 d g 0 0 n4 w=10u l=0.1u nf=4
+.tf v(d) Vin
+.end

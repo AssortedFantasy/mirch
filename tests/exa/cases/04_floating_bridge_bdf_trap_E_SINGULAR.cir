@@ -1,0 +1,18 @@
+* S11 Diode bridge cross-method diff 2
+
+.model d1 d (is=1e-13 n=1.1 rs=0.2 cjo=5p tt=2n)
+.model dpow d (is=1e-9 n=1.5 rs=0.05 cjo=80p tt=20n)
+.model dsch d (is=5e-7 n=1.05 rs=0.08 cjo=30p)
+
+Vac ac1 ac2 sin(0 12 1k)
+Rs ac1 a1 0.5
+D1 a1 vp dpow
+D2 ac2 vp dpow
+D3 vn a1 dpow
+D4 vn ac2 dpow
+Cbus vp vn 100u
+Rload vp vn 50
+Rgnd vn 0 100k
+.tran to=3m
+.measure v_end v(vp) at=3m
+.end

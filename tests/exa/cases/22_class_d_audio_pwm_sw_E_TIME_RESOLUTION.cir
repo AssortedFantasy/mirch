@@ -1,0 +1,19 @@
+* F08 Class-D Audio Fixed 0
+.model sw1 sw vt=0 vh=0.05 ron=0.1 roff=1e6
+Vbus bus 0 26.4
+Vaud aud 0 sin(0 0.7 19731)
+Vtri tri 0 pulse(-1 1 0 2.45u 2.45u 50n 5u)
+Bpwm pwm 0 V=v(aud)-v(tri)
+Bpwmn pwmn 0 V=v(tri)-v(aud)
+S1 bus p1 pwm 0 sw1
+S2 p1 0 pwmn 0 sw1
+S3 bus p2 pwmn 0 sw1
+S4 p2 0 pwm 0 sw1
+L1 p1 o1 22u
+L2 p2 o2 22u
+C1 o1 o2 1u
+Rspk o1 o2 8
+Rgnd o2 0 100k
+.tran to=150u
+.measure vo v(o1) at=150u
+.end

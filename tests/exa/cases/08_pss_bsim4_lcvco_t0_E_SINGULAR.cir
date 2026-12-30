@@ -1,0 +1,17 @@
+* S04 BSIM4 LC VCO PSS 0
+.model nch4 nmos (level=54 version=4.8.3 vth0=0.399 u0=0.0457 rgatemod=0 rbodymod=1 rdsmod=1 rsh=10 rshg=5)
+.model pch4 pmos (level=54 version=4.8.3 vth0=-0.453 u0=0.0153 rgatemod=0 rbodymod=1 rdsmod=1 rsh=10 rshg=5)
+Vdd vdd 0 1.8
+L1 vdd outp 5n
+L2 vdd outn 5n
+Rp vdd outp 1.5k
+Rn vdd outn 1.5k
+C1 outp outn 2p
+Mn1 outp outn tail 0 nch4 w=12u l=0.18u ad=6p as=6p pd=25.2u ps=25.2u
+Mn2 outn outp tail 0 nch4 w=12u l=0.18u ad=6p as=6p pd=25.2u ps=25.2u
+Itail tail 0 1.5m
+Vkick k 0 pwl(0 0 0.2n 0.3 0.6n 0)
+Rkick k outp 2k
+.tran to=30n
+.measure vo v(outp) at=30n
+.end

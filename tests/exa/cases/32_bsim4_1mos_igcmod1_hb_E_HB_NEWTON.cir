@@ -1,0 +1,14 @@
+* 32: Minimal 1-transistor BSIM4 igcmod=1 Harmonic Balance Newton stall
+* Without igcmod=1 (or with igbmod=1/capmod=1,2/rdsmod=1/rgatemod=1..3/rbodymod=1): .hb solves in 2.6-3.5ms.
+* Equivalent transient solves in 226ms; driven pss --period 1n solves in 161ms.
+* With igcmod=1: .hb stalls with E_HB_NEWTON at iteration 23 on a 0.15V drive.
+.model n4 nmos level=54 version=4.8.2 toxm=2.5n vth0=0.4 u0=350e-4 vsat=1.2e5 igcmod=1
+Vdd vdd 0 1.2
+Vin in 0 tone(0.65 0.15 1G 0)
+Rg in g 50
+Rd vdd d 500
+M1 d g 0 0 n4 w=10u l=0.1u nf=4
+Cload d 0 50f
+.hb freq=1G harmonics=5
+.measure vd1 v(d) mag k=1
+.end

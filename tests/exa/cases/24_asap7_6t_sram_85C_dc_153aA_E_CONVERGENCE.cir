@@ -1,0 +1,17 @@
+* A02 ASAP7 6T SRAM 14 tt T=85
+.include "asap7_tt.inc"
+.temp 85
+Vdd vdd 0 0.6
+Vwl wl 0 pulse(0 0.6 200p 20p 20p 400p 1n)
+Vbl bl 0 0.6
+Vblb blb 0 0
+Mpl1 q qb vdd vdd pmos_sram nfin=1
+Mnl1 q qb 0 0 nmos_sram nfin=2
+Mpl2 qb q vdd vdd pmos_sram nfin=1
+Mnl2 qb q 0 0 nmos_sram nfin=2
+Mpg1 bl wl q 0 nmos_sram nfin=1
+Mpg2 blb wl qb 0 nmos_sram nfin=1
+.ic v(q)=0.6 v(qb)=0
+.tran to=1n
+.measure vq v(q) at=0.8n
+.end

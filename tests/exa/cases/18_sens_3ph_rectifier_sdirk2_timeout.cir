@@ -1,0 +1,20 @@
+* 3-phase 6-pulse rectifier sensitivity
+.model dpow d is=1e-9 n=1.5 rs=0.05 cjo=100p
+Va va 0 sin(0 20 1k 0 0 0)
+Vb vb 0 sin(0 20 1k 0 0 120)
+Vc vc 0 sin(0 20 1k 0 0 240)
+Ra va a 0.2
+Rb vb b 0.2
+Rc vc c 0.2
+D1 a vp dpow
+D2 b vp dpow
+D3 c vp dpow
+D4 vn a dpow
+D5 vn b dpow
+D6 vn c dpow
+Cbus vp vn 200u
+Rload vp vn 20
+Rgnd vn 0 100k
+.tran to=5m
+.measure v_dc v(vp) at=5m
+.end

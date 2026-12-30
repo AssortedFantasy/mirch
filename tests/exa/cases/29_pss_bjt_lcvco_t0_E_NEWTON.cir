@@ -1,0 +1,17 @@
+* T2A BJT Cross-Coupled LC VCO 4
+.model qn npn (is=1e-15 bf=150 br=2 vaf=80 ikf=0.05 rb=50 rc=20 re=2 cje=0.5p cjc=0.3p tf=0.1n tr=5n)
+.model qp pnp (is=1e-15 bf=100 br=2 vaf=60 ikf=0.04 rb=60 rc=25 re=2 cje=0.6p cjc=0.4p tf=0.15n tr=6n)
+
+Vcc vcc 0 3.3
+L1 vcc outp 10n
+L2 vcc outn 10n
+R1 vcc outp 1k
+R2 vcc outn 1k
+C1 outp outn 2p
+Q1 outp outn tail qn
+Q2 outn outp tail qn
+Itail tail 0 2m
+Vkick k 0 pwl(0 0 0.2n 0.2 0.5n 0)
+Rkick k outp 2k
+.tran to=20n
+.end

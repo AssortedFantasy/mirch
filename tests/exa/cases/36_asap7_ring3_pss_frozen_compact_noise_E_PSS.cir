@@ -1,0 +1,22 @@
+* 36: 3-stage ASAP7 OSDI BSIM-CMG ring oscillator in pss --phase-noise --frozen-compact-noise
+* Plain `pss --osdi bsimcmg_107.osdi --warmup 1n --rise n1 0.35 --probe n1` SUCCEEDS.
+* Adding `--phase-noise @all 10Meg 5 --frozen-compact-noise` fails with:
+*   E_PSS: Mp1 has no supported periodic noise law.
+* Root cause: src/shooting_noise.cpp:97-98 checks (Kind::NMOS||Kind::PMOS) && (level==54||level==111),
+* missing OSDI BSIM-CMG (bsimcmg_107.osdi) despite `pss --help` advertising CMG support.
+.include "asap7_tt.inc"
+Vdd vdd 0 0.7
+Mp1 n2 n1 vdd vdd pmos_rvt nfin=4
+Mn1 n2 n1 0 0 nmos_rvt nfin=4
+C1 n2 0 10f
+Mp2 n3 n2 vdd vdd pmos_rvt nfin=4
+Mn2 n3 n2 0 0 nmos_rvt nfin=4
+C2 n3 0 10f
+Mp3 n1 n3 vdd vdd pmos_rvt nfin=4
+Mn3 n1 n3 0 0 nmos_rvt nfin=4
+C3 n1 0 10f
+Ikick 0 n1 pwl(0 0 5p 0.5m 20p 0)
+.tran to=3n
+.measure vmax max v(n1) from=1n to=3n
+.measure vmin min v(n1) from=1n to=3n
+.end

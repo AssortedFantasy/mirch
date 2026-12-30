@@ -1,0 +1,104 @@
+* G11 Fold 32x bsim4 2
+.model nch4 nmos (level=54 version=4.8.3 vth0=0.42 u0=0.045 rgatemod=1 rbodymod=1 rdsmod=1 capmod=2 acnqsmod=0 trnqsmod=0 rsh=10 rshg=5)
+.model pch4 pmos (level=54 version=4.8.3 vth0=-0.42 u0=0.018 rgatemod=1 rbodymod=1 rdsmod=1 capmod=2 acnqsmod=0 trnqsmod=0 rsh=10 rshg=5)
+Vdd vdd 0 1.8
+Vin in 0 pulse(0 1.8 0.2n 60p 60p 2n 4n)
+Mp0 o0 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn0 o0 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C0 o0 0 15f
+Mp1 o1 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn1 o1 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C1 o1 0 15f
+Mp2 o2 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn2 o2 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C2 o2 0 15f
+Mp3 o3 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn3 o3 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C3 o3 0 15f
+Mp4 o4 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn4 o4 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C4 o4 0 15f
+Mp5 o5 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn5 o5 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C5 o5 0 15f
+Mp6 o6 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn6 o6 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C6 o6 0 15f
+Mp7 o7 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn7 o7 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C7 o7 0 15f
+Mp8 o8 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn8 o8 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C8 o8 0 15f
+Mp9 o9 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn9 o9 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C9 o9 0 15f
+Mp10 o10 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn10 o10 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C10 o10 0 15f
+Mp11 o11 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn11 o11 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C11 o11 0 15f
+Mp12 o12 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn12 o12 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C12 o12 0 15f
+Mp13 o13 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn13 o13 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C13 o13 0 15f
+Mp14 o14 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn14 o14 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C14 o14 0 15f
+Mp15 o15 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn15 o15 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C15 o15 0 15f
+Mp16 o16 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn16 o16 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C16 o16 0 15f
+Mp17 o17 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn17 o17 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C17 o17 0 15f
+Mp18 o18 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn18 o18 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C18 o18 0 15f
+Mp19 o19 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn19 o19 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C19 o19 0 15f
+Mp20 o20 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn20 o20 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C20 o20 0 15f
+Mp21 o21 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn21 o21 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C21 o21 0 15f
+Mp22 o22 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn22 o22 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C22 o22 0 15f
+Mp23 o23 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn23 o23 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C23 o23 0 15f
+Mp24 o24 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn24 o24 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C24 o24 0 15f
+Mp25 o25 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn25 o25 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C25 o25 0 15f
+Mp26 o26 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn26 o26 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C26 o26 0 15f
+Mp27 o27 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn27 o27 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C27 o27 0 15f
+Mp28 o28 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn28 o28 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C28 o28 0 15f
+Mp29 o29 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn29 o29 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C29 o29 0 15f
+Mp30 o30 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn30 o30 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C30 o30 0 15f
+Mp31 o31 in vdd vdd pch4 w=4u l=0.18u ad=2p as=2p pd=9.2u ps=9.2u
+Mn31 o31 in 0 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C31 o31 0 15f
+.tran to=3n
+.measure val v(o0) at=3n
+.end

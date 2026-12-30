@@ -1,0 +1,15 @@
+* W9B ASAP7 Large-Swing LC VCO 0
+.include "asap7_tt.inc"
+Vdd vdd 0 0.7
+L1 vdd outp 2n
+L2 vdd outn 2n
+R1 vdd outp 4k
+R2 vdd outn 4k
+C1 outp outn 0.5p
+Mn1 outp outn tail 0 nmos_rvt nfin=24
+Mn2 outn outp tail 0 nmos_rvt nfin=24
+Itail tail 0 2m
+Vkick k 0 pwl(0 0 0.1n 0.2 0.2n 0)
+Rkick k outp 1k
+.tran to=10n
+.end

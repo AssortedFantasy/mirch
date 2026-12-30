@@ -1,0 +1,17 @@
+* G14 3-winding K iso k=0.5 d=1
+.model d1 d (is=1e-13 n=1.1 rs=0.2 cjo=5p tt=2n)
+Vin in 0 sin(0 20 50k)
+Rs in p1 0.5
+L1 p1 0 1m
+L2 s1 0 250u
+L3 0 s2 250u
+K12 L1 L2 0.5
+K13 L1 L3 0.5
+K23 L2 L3 0.5
+D1 s1 out d1
+D2 s2 out d1
+Cout out 0 22u
+Rload out 0 20
+.tran to=100u
+.measure val v(out) at=100u
+.end

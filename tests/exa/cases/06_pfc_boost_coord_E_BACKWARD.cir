@@ -1,0 +1,21 @@
+* S03 PFC Boost rectifier 5
+
+.model d1 d (is=1e-13 n=1.1 rs=0.2 cjo=5p tt=2n)
+.model dpow d (is=1e-9 n=1.5 rs=0.05 cjo=80p tt=20n)
+.model dsch d (is=5e-7 n=1.05 rs=0.08 cjo=30p)
+
+.model sw1 sw vt=2.5 vh=0.2 ron=0.1 roff=1e6
+Vac ac1 ac2 sin(0 24 500)
+D1 ac1 bus dpow
+D2 ac2 bus dpow
+D3 0 ac1 dpow
+D4 0 ac2 dpow
+Vpwm ctrl 0 pulse(0 5 1u 50n 50n 5u 10u)
+L1 bus sw 150u
+S1 sw 0 ctrl 0 sw1
+Db sw out dpow
+Cout out 0 100u
+Rload out 0 50
+.tran to=2m
+.measure vo v(out) at=2m
+.end

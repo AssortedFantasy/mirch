@@ -1,0 +1,11 @@
+* TERA NEW #21: Strictly passive 2-section RC ladder rejected by `mirch channel`
+* Repro:
+*   mirch ports 27_channel_passive_rc_ladder_passivity.cir --port p1,0,50 --port p2,0,50 --band 1 1G 30 --touchstone > /tmp/rc2.s2p
+*   mirch channel /tmp/rc2.s2p -o /tmp/rc2_fit.cir --name ch --ohms 50 50 --max-error 0.02 --dc extrapolate --json
+* Fails: channel: Cannot certify passivity, coherent wave gain bound 1.089 exceeds unity
+R1 p1 m1 25
+C1 m1 0 5p
+R2 m1 p2 25
+C2 p2 0 5p
+.ac freq=1Meg
+.end

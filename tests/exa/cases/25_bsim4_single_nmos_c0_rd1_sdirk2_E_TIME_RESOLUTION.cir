@@ -1,0 +1,12 @@
+* A01 BSIM4 sw cm=0 rb=0 rg=0 rd=1 nf=4 m=2 T=-40
+.model nch4 nmos (level=54 version=4.8.3 vth0=0.40 u0=0.045 acnqsmod=0 trnqsmod=0 capmod=0 rbodymod=0 rgatemod=0 rdsmod=1 rsh=10 rshg=5)
+.model pch4 pmos (level=54 version=4.8.3 vth0=-0.40 u0=0.020 acnqsmod=0 trnqsmod=0 capmod=0 rbodymod=0 rgatemod=0 rdsmod=1 rsh=10 rshg=5)
+.temp -40
+Vdd vdd 0 1.43
+Vin in 0 pulse(0 1.43 0.5n 0.1n 0.1n 2n 5n)
+Rd vdd out 1k
+M1 out in 0 0 nch4 w=5.37u l=0.5u nf=4 m=2 ad=2.69p as=2.69p pd=11.95u ps=11.95u
+Cl out 0 0.2p
+.tran to=4n
+.measure vo v(out) at=3n
+.end

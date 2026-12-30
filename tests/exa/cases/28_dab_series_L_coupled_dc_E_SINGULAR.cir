@@ -1,0 +1,24 @@
+* F08 DAB Series-L Matrix 0 has_r=False k=0.99
+.model sw1 sw vt=2.5 vh=0.2 ron=0.08 roff=1e6
+Vin in 0 48
+Vp1 gp1 0 pulse(0 5 0 20n 20n 4.8u 10u)
+Vp2 gp2 0 pulse(0 5 5u 20n 20n 4.8u 10u)
+Vs1 gs1 0 pulse(0 5 1.85u 20n 20n 4.8u 10u)
+Vs2 gs2 0 pulse(0 5 6.85u 20n 20n 4.8u 10u)
+Sp1 in p1 gp1 0 sw1
+Sp2 p1 0 gp2 0 sw1
+Sp3 in p2 gp2 0 sw1
+Sp4 p2 0 gp1 0 sw1
+Llk p1 p1m 10u
+Lp p1m p2 200u
+Ls s1 s2 200u
+K1 Lp Ls 0.99
+Ss1 out s1 gs1 0 sw1
+Ss2 s1 0 gs2 0 sw1
+Ss3 out s2 gs2 0 sw1
+Ss4 s2 0 gs1 0 sw1
+Cout out 0 47u
+Rload out 0 20
+.tran to=80u
+.measure vo v(out) at=80u
+.end

@@ -1,0 +1,29 @@
+* 33: Snubbered 3-winding isolated Forward Converter with tertiary reset winding
+* All 4 integrators (auto, bdf, trap, sdirk2) crash in 22-79ms at first switch-off (t=2.031us)
+* with E_CONVERGENCE (largest residual at i(Dr) = 7.4-9.7 A) despite RC snubbers on all 3 windings.
+.model d1 d is=1e-14 n=1.05 rs=1 cjo=1p tt=2n
+.model sw1 sw vt=0.5 vh=0.05 ron=0.5 roff=1e6
+Vbus bus 0 48
+Vpwm pwm 0 pulse(0 1 0 20n 20n 2u 5u)
+Lp bus psw 200u
+Lr 0 r1 200u
+Ls s1 0 50u
+K1 Lp Lr 0.98
+K2 Lp Ls 0.98
+K3 Lr Ls 0.98
+S1 psw 0 pwm 0 sw1
+Dr r1 bus d1
+D1 s1 dcat d1
+D2 0 dcat d1
+Lo dcat out 50u
+Cout out 0 22u
+Rload out 0 5
+Rsnub psw sn 200
+Csnub sn bus 1n
+Rsnub2 s1 sn2 200
+Csnub2 sn2 0 1n
+Rsnub3 r1 sn3 200
+Csnub3 sn3 bus 1n
+.tran to=100u
+.measure vo v(out) at=95u
+.end

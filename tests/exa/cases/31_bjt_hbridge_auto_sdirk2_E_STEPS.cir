@@ -1,0 +1,27 @@
+* 31: BJT H-Bridge driving inductive motor + flyback diodes
+* bdf solves in 274ms (vp=12.845973V), trap in 953ms (vp=12.845973V);
+* auto dispatches to sdirk2 and crashes E_STEPS at 41.6us (even with 100Meg bleed).
+.model qn npn is=1e-14 bf=100 br=2 vaf=50 cje=2p cjc=1p tf=0.3n tr=5n rb=20 rc=5 re=1
+.model d1 d is=1e-14 n=1.05 rs=0.5 cjo=2p tt=5n
+Vbus bus 0 12
+Va ga 0 pulse(0 5 0 20n 20n 4.5u 10u)
+Vb gb 0 pulse(0 5 5u 20n 20n 4.5u 10u)
+Rb1 ga b1 200
+Rb2 gb b2 200
+Rb3 gb b3 200
+Rb4 ga b4 200
+Q1 bus b1 p1 qn area=4
+Q2 p1 b2 0 qn area=4
+Q3 bus b3 p2 qn area=4
+Q4 p2 b4 0 qn area=4
+D1 p1 bus d1
+D2 0 p1 d1
+D3 p2 bus d1
+D4 0 p2 d1
+Lm p1 m1 100u
+Rm m1 p2 5
+Rbleed1 p1 0 100Meg
+Rbleed2 p2 0 100Meg
+.tran to=50u
+.measure vp v(p1) at=50u
+.end

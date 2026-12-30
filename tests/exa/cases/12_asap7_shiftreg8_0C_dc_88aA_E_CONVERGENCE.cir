@@ -1,0 +1,29 @@
+* G13 ASAP7 8-bit TG shift register 50
+.include "asap7_tt.inc"
+.temp 0
+.subckt inv a y vdd
+Mp y a vdd vdd pmos_rvt nfin=3
+Mn y a 0 0 nmos_rvt nfin=3
+.ends
+.subckt tglatch d q clk clkb vdd
+Mn d clk m 0 nmos_rvt nfin=2
+Mp d clkb m vdd pmos_rvt nfin=2
+Xi1 m qb vdd inv
+Xi2 qb q vdd inv
+Cm m 0 1f
+.ends
+Vdd vdd 0 0.763
+Vclk clk 0 pulse(0 0.763 50p 15p 15p 0.25n 0.5n)
+Xci clk clkb vdd inv
+Vd d0 0 pulse(0 0.763 20p 15p 15p 1.2n 2.4n)
+Xl0 d0 d1 clk clkb vdd tglatch
+Xl1 d1 d2 clkb clk vdd tglatch
+Xl2 d2 d3 clk clkb vdd tglatch
+Xl3 d3 d4 clkb clk vdd tglatch
+Xl4 d4 d5 clk clkb vdd tglatch
+Xl5 d5 d6 clkb clk vdd tglatch
+Xl6 d6 d7 clk clkb vdd tglatch
+Xl7 d7 d8 clkb clk vdd tglatch
+.tran to=3n
+.measure vd8 v(d8) at=3n
+.end

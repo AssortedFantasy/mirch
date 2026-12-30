@@ -318,7 +318,7 @@ string bsim_stall_context(const Circuit& c, const Vec& x, int row) {
                  << " has a nearly singular BSIM4 private charge matrix. Eliminating the"
                     " drain and source rates leaves a gate coefficient " << mid
                  << " F. Shifting only intrinsic drain voltage by -1 and +1 uV gives "
-                 << left << " F and " << right << " F. Check forward body bias and charge fit.";
+                 << left << " F and " << right << " F. Check body bias and charge fit.";
             return note.str();
         }
     }

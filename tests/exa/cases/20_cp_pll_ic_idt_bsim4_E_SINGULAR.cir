@@ -1,0 +1,22 @@
+* T01 Charge-Pump PLL 58
+.model nch4 nmos (level=54 version=4.8.3 vth0=0.426 u0=0.0484 rgatemod=0 rbodymod=1 rdsmod=0 rsh=10 rshg=5)
+.model pch4 pmos (level=54 version=4.8.3 vth0=-0.384 u0=0.0214 rgatemod=0 rbodymod=1 rdsmod=0 rsh=10 rshg=5)
+.temp 125
+Vdd vdd 0 1.8
+Vref ref 0 pulse(0 1.8 0 0.2n 0.2n 9.8n 20n)
+* Behavioral phase detector driving CP up/dn
+Bup up 0 V=1.8*0.5*(1+tanh(10*(v(ref)-v(vco_div))))
+Bdn dn 0 V=1.8*0.5*(1+tanh(10*(v(vco_div)-v(ref))))
+Mp_cp vctrl up vdd vdd pch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+Mn_cp vctrl dn 0 0 nch4 w=1u l=0.18u ad=0.5p as=0.5p pd=3.2u ps=3.2u
+Rlf vctrl nlf 5k
+Clf1 nlf 0 20p
+Clf2 vctrl 0 2p
+* Behavioral VCO driven by vctrl
+Bph ph 0 V=idt(2*3.14159265*(40e6 + 15e6*(v(vctrl)-0.9)), 0)
+Bvco vco_div 0 V=0.9 + 0.9*tanh(5*sin(v(ph)))
+Rl vco_div 0 10k
+.ic v(vctrl)=0.9
+.tran to=400n
+.measure vc v(vctrl) at=400n
+.end

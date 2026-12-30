@@ -1,0 +1,15 @@
+* A05 Behavioral PID ddt+idt+limit 4
+Vin ref 0 pulse(0 1 1u 0.1u 0.1u 20u 50u)
+Berr err 0 V=v(ref)-v(out)
+Bint yi 0 V=idt(1e5*v(err), 0)
+Bder yd 0 V=1e-6*ddt(v(err))
+Bctrl u 0 V=limit(5*v(err) + v(yi) + v(yd), -5, 5)
+R1 u n1 100
+L1 n1 n2 100u
+C1 n2 0 1u
+R2 n2 out 50
+C2 out 0 0.5u
+Rl out 0 1k
+.tran to=60u
+.measure vo v(out) at=40u
+.end

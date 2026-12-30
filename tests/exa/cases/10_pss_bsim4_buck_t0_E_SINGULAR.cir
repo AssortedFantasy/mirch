@@ -1,0 +1,16 @@
+* Clean BSIM4 Buck PSS E_SINGULAR reproducer (commit 29bf5f4)
+* Plain transient (`mirch-models -`) passes in ~3.84s.
+* `mirch-models pss - --warmup 1.5u --period 50n --probe out2` fails at t=0s, h=9.54e-31s with E_SINGULAR (unknown 11).
+.model pch4 pmos (level=54 version=4.8.3 vth0=-0.42 u0=0.018 rgatemod=1 rbodymod=1 rdsmod=1 rsh=10 rshg=5)
+.model d1 d is=1e-10 rs=0.05 cjo=20p
+Vin in 0 1.8
+Vpwm ctrl 0 pulse(0 1.8 0 1n 1n 25n 50n)
+Mp sw ctrl in in pch4 w=80u l=0.18u ad=40p as=40p pd=165u ps=165u
+D1 0 sw d1
+L1 sw out 2u
+Rser out out2 0.1
+Cout out2 0 200n
+Rload out2 0 20
+.tran to=2u
+.measure v_end v(out2) at=2u
+.end

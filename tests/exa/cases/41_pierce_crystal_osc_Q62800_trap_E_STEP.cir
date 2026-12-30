@@ -1,0 +1,22 @@
+* 41: 10 MHz Pierce Quartz Crystal Oscillator (Q = 62,800)
+* auto, bdf, and sdirk2 all solve cleanly.
+* Explicit `tran.method=trap` collapses to h=1.059e-22 s at t=580.5 ns with:
+*   E_STEP: Trapezoidal integration defect 1.14908
+.model n1 nmos level=1 vto=0.5 kp=200u lambda=0.05
+.model p1 pmos level=1 vto=-0.5 kp=100u lambda=0.05
+Vdd vdd 0 3.3
+Mp out in vdd vdd p1 w=40u l=0.5u
+Mn out in 0 0 n1 w=20u l=0.5u
+Rf out in 1Meg
+Rs out x1 500
+Lm x1 x2 10m
+Cm x2 x3 25.3303f
+Rm x3 in 10
+C0 x1 in 3p
+Cl1 x1 0 18p
+Cl2 in 0 18p
+Ikick 0 x1 pwl(0 0 1n 1m 5n 0)
+.tran to=10u
+.measure vmax max v(out) from=5u to=10u
+.measure vmin min v(out) from=5u to=10u
+.end

@@ -1,0 +1,23 @@
+* S08 Star 4-stub T-line 5
+.model nch4 nmos (level=54 version=4.8.3 vth0=0.437 u0=0.0388 rgatemod=0 rbodymod=0 rdsmod=0 rsh=10 rshg=5)
+.model pch4 pmos (level=54 version=4.8.3 vth0=-0.373 u0=0.0216 rgatemod=0 rbodymod=0 rdsmod=0 rsh=10 rshg=5)
+Vdd vdd 0 1.8
+Vin in 0 pulse(0 1.8 0.2n 40p 40p 2n 4n)
+Mp drv in vdd vdd pch4 w=20u l=0.18u ad=10p as=10p pd=41.2u ps=41.2u
+Mn drv in 0 0 nch4 w=10u l=0.18u ad=5p as=5p pd=21.2u ps=21.2u
+Tmain drv 0 hub 0 z0=50 td=0.247n
+Tst0 hub 0 end0 0 z0=75 td=0.543n
+R0 end0 0 1000
+C0 end0 0 0.2p
+Tst1 hub 0 end1 0 z0=35 td=0.156n
+R1 end1 0 50
+C1 end1 0 0.2p
+Tst2 hub 0 end2 0 z0=35 td=0.130n
+R2 end2 0 50
+C2 end2 0 0.2p
+Tst3 hub 0 end3 0 z0=50 td=0.390n
+R3 end3 0 100
+C3 end3 0 0.2p
+.tran to=6n
+.measure ve v(end0) at=6n
+.end

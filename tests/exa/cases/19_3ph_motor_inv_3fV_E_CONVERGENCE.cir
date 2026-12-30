@@ -1,0 +1,40 @@
+* T03 3-Phase Inverter + Motor Load 0
+
+.model d1 d (is=1e-13 n=1.1 rs=0.2 cjo=5p tt=2n)
+.model dpow d (is=1e-9 n=1.5 rs=0.04 cjo=80p tt=25n)
+.model desd d (is=1e-14 n=1.05 rs=1.5 cjo=0.15p tt=0.1n)
+
+.model sw1 sw vt=2.5 vh=0.2 ron=0.05 roff=1e6
+Vbus bus 0 48
+Va_h gah 0 pulse(0 5 0 20n 20n 4.5u 10u)
+Va_l gal 0 pulse(0 5 5u 20n 20n 4.5u 10u)
+Vb_h gbh 0 pulse(0 5 3.33u 20n 20n 4.5u 10u)
+Vb_l gbl 0 pulse(0 5 8.33u 20n 20n 4.5u 10u)
+Vc_h gch 0 pulse(0 5 6.67u 20n 20n 4.5u 10u)
+Vc_l gcl 0 pulse(0 5 1.67u 20n 20n 4.5u 10u)
+Sah bus pa gah 0 sw1
+Sal pa 0 gal 0 sw1
+Dah pa bus dpow
+Dal 0 pa dpow
+Sbh bus pb gbh 0 sw1
+Sbl pb 0 gbl 0 sw1
+Dbh pb bus dpow
+Dbl 0 pb dpow
+Sch bus pc gch 0 sw1
+Scl pc 0 gcl 0 sw1
+Dch pc bus dpow
+Dcl 0 pc dpow
+* Y-connected motor RL + sinusoidal back-EMF
+Ra pa ma 1.5
+La ma ea 500u
+Vea ea neu sin(0 10 200 0 0 0)
+Rb pb mb 1.5
+Lb mb eb 500u
+Veb eb neu sin(0 10 200 0 0 120)
+Rc pc mc 1.5
+Lc mc ec 500u
+Vec ec neu sin(0 10 200 0 0 240)
+Rneu neu 0 100k
+.tran to=80u
+.measure vneu v(neu) at=80u
+.end

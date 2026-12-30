@@ -1,0 +1,15 @@
+* G10 PSS MOS1 sync buck 0
+.model n1 nmos (level=1 vto=0.5 kp=200u lambda=0.02)
+.model p1 pmos (level=1 vto=-0.5 kp=100u lambda=0.02)
+Vin in 0 3.3
+Vgp gp 0 pulse(0 3.3 0 1n 1n 23n 50n)
+Vgn gn 0 pulse(0 3.3 25n 1n 1n 23n 50n)
+Mp sw gp in in p1 w=200u l=1u
+Mn sw gn 0 0 n1 w=100u l=1u
+L1 sw out 2u
+Rser out out2 0.1
+Cout out2 0 150n
+Rload out2 0 20
+.tran to=2u
+.measure vo v(out2) at=2u
+.end

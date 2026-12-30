@@ -1,0 +1,14 @@
+* 40: 2-transistor BSIM4 igcmod=1 inverter crashes `sensitivity --compact-geometry`
+* With capmod=2, rdsmod=1, rgatemod=2, or rbodymod=1: `sensitivity --compact-geometry` passes.
+* With igcmod=1: crashes with:
+*   E_SENSITIVITY: Mp.l has inconsistent projected derivatives for td. Retry with --no-compact-geometry.
+.model n4 nmos level=54 version=4.8.2 toxm=2.5n vth0=0.4 u0=350e-4 vsat=1.2e5 igcmod=1
+.model p4 pmos level=54 version=4.8.2 toxm=2.5n vth0=-0.4 u0=120e-4 vsat=1.0e5 igcmod=1
+Vdd vdd 0 1.2
+Vin in 0 pulse(0 1.2 0.2n 0.05n 0.05n 2n 5n)
+Mp out in vdd vdd p4 w=2u l=0.1u
+Mn out in 0 0 n4 w=1u l=0.1u
+Cload out 0 20f
+.tran to=3n
+.measure td v(out) fall=1 level=0.6
+.end

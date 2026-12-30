@@ -1,0 +1,15 @@
+* G10 PSS BSIM4 iso rb=0 rg=0 rd=1 L=1
+.model nch4 nmos (level=54 version=4.8.3 vth0=0.42 u0=0.045 rgatemod=0 rbodymod=0 rdsmod=1 capmod=2 acnqsmod=0 trnqsmod=0 rsh=10 rshg=5)
+.model pch4 pmos (level=54 version=4.8.3 vth0=-0.42 u0=0.018 rgatemod=0 rbodymod=0 rdsmod=1 capmod=2 acnqsmod=0 trnqsmod=0 rsh=10 rshg=5)
+Vin in 0 1.8
+Vgp gp 0 pulse(0 1.8 0 0.8n 0.8n 23n 50n)
+Vgn gn 0 pulse(0 1.8 25n 0.8n 0.8n 23n 50n)
+Mp sw gp in in pch4 w=40u l=0.18u ad=20p as=20p pd=81.2u ps=81.2u
+Mn sw gn 0 0 nch4 w=20u l=0.18u ad=10p as=10p pd=41.2u ps=41.2u
+L1 sw out 1.5u
+Rser out out2 0.1
+Cout out2 0 150n
+Rload out2 0 20
+.tran to=1.5u
+.measure vo v(out2) at=1.5u
+.end

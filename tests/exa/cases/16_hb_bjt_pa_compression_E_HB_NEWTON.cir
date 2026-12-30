@@ -1,0 +1,17 @@
+* S06 BJT PA HB 0
+
+.model npn1 npn (is=1e-15 bf=120 br=2 vaf=80 rb=50 rc=20 re=2 cje=0.4p cjc=0.25p tf=15p tr=2n)
+.model pnp1 pnp (is=1e-15 bf=80 br=2 vaf=60 rb=60 rc=25 re=2 cje=0.5p cjc=0.3p tf=25p tr=3n)
+
+Vcc vcc 0 5
+Vbias vb 0 0.72
+Vin in vb tone(0 1.109 100Meg 0)
+Rin in b 50
+Q1 c b 0 npn1
+Lc vcc c 100n
+Cc c out 100p
+Rl out 0 50
+.hb freq=100Meg harmonics=11
+.measure v1 v(out) mag k=1
+.measure v3 v(out) mag k=3
+.end

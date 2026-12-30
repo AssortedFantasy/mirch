@@ -1,0 +1,14 @@
+* P3 BSIM4 clean corner rg=0 rb=1 rd=1 cap=0 nf=2 w=2.0 l=0.35
+.model nch4 nmos (level=54 version=4.8.3 vth0=0.42 u0=0.045 rgatemod=0 rbodymod=1 rdsmod=1 capmod=0 acnqsmod=0 trnqsmod=0 rsh=10 rshg=5)
+.model pch4 pmos (level=54 version=4.8.3 vth0=-0.42 u0=0.018 rgatemod=0 rbodymod=1 rdsmod=1 capmod=0 acnqsmod=0 trnqsmod=0 rsh=10 rshg=5)
+Vdd vdd 0 1.8
+Vbn vbn 0 0.0
+Vbp vbp 0 2.3
+Vin in 0 pulse(0 1.8 0.2n 80p 80p 2n 4n)
+Mp1 mid in vdd vbp pch4 w=3u l=0.35u ad=1.5p as=1.5p pd=7.2u ps=7.2u nf=2
+Mn1 mid in 0 vbn nch4 w=2u l=0.35u ad=1p as=1p pd=5.2u ps=5.2u nf=2
+R1 mid out 200
+C1 out 0 50f
+.tran to=3n
+.measure vo v(out) at=3n
+.end

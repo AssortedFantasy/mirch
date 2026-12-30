@@ -1,0 +1,28 @@
+* S03 Half-bridge LLC resonant 1
+
+.model d1 d (is=1e-13 n=1.1 rs=0.2 cjo=5p tt=2n)
+.model dpow d (is=1e-9 n=1.5 rs=0.05 cjo=80p tt=20n)
+.model dsch d (is=5e-7 n=1.05 rs=0.08 cjo=30p)
+
+.model sw1 sw vt=2.5 vh=0.2 ron=0.1 roff=1e6
+Vin in 0 48
+Vg1 g1 0 pulse(0 5 0 20n 20n 4.211e-06 9.155e-06)
+Vg2 g2 0 pulse(0 5 4.577e-06 20n 20n 4.211e-06 9.155e-06)
+S1 in sw g1 0 sw1
+S2 sw 0 g2 0 sw1
+D1 sw in dpow
+D2 0 sw dpow
+Lr sw n1 20u
+Cr n1 p1 100n
+Lm p1 0 120u
+Ls s1 s2 30u
+K1 Lm Ls 0.99
+Db1 s1 out dpow
+Db2 s2 out dpow
+Db3 0 s1 dpow
+Db4 0 s2 dpow
+Cout out 0 47u
+Rload out 0 15
+.tran to=150u
+.measure vo v(out) at=150u
+.end

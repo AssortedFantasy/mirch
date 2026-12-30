@@ -128,3 +128,5 @@ and 11 move the Level 1 fixed gate capacitances to explicit capacitors.
 The models in 08 and 10 share BSIM4 device equations across simulators.
 For 03, 04 and 14 the reference integrates the reduced equations
 with RK4 at 1 ns and 250 ps.
+
+For the later 42-case campaign see [Exa replays](../exa/README.md).

@@ -1,0 +1,12 @@
+* 37: Strictly passive coupled transformer exported by `mirch ports --touchstone`
+* Rejected by `mirch channel --ohms 50 50 --max-error 0.05 --dc extrapolate` with:
+*   Cannot certify passivity, coherent wave gain bound 7.4939 exceeds unity
+* Also reproduces on passive RLC bandpass (1.184x) and asymmetric 50/75 Ohm RC ladder (1.164x).
+R1 in a 5
+L1 a 0 1u
+L2 b 0 1u
+K1 L1 L2 0.95
+R2 b out 5
+C1 out 0 5p
+.ac freq=1Meg
+.end

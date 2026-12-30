@@ -1,0 +1,44 @@
+* Exa 21 control with DC feedback and bounded amplifier outputs
+.model nch4 nmos (level=54 version=4.8.3 vth0=0.395 u0=0.0461 rgatemod=3 rbodymod=1 rdsmod=1 rsh=10 rshg=5)
+.model pch4 pmos (level=54 version=4.8.3 vth0=-0.395 u0=0.0182 rgatemod=3 rbodymod=1 rdsmod=1 rsh=10 rshg=5)
+.temp -40
+Vdd vdd 0 1.8
+Vcm vcm 0 0.9
+Vin in 0 sin(0.9 0.2 500k)
+Vph1 ph1 0 pulse(0 1.8 0 0.5n 0.5n 9n 20n)
+Vph2 ph2 0 pulse(0 1.8 10n 0.5n 0.5n 9n 20n)
+* Stage 1 SC input + feedback
+Ms1 in ph1 a1 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+Ms2 a1 ph2 vcm 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C1 a1 a2 1p
+Ms3 a2 ph1 vcm 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+Ms4 a2 ph2 vx1 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+Rfb1 vx1 o1 10meg
+Cf1 vx1 o1 4p
+B1 o10 vcm V={0.9*tanh((1000*(v(vcm)-v(vx1)))/0.9)}
+Ro1 o10 o1 1k
+Co1 o1 0 0.5p
+* Stage 2 SC
+Ms5 o1 ph1 b1 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+Ms6 b1 ph2 vcm 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+C2 b1 b2 1p
+Ms7 b2 ph1 vcm 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+Ms8 b2 ph2 vx2 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+Rfb2 vx2 o2 10meg
+Cf2 vx2 o2 4p
+B2 o20 vcm V={0.9*tanh((1000*(v(vcm)-v(vx2)))/0.9)}
+Ro2 o20 o2 1k
+Co2 o2 0 0.5p
+* Feedback from o2 to vx1
+Ms9 o2 ph2 c1 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+Ms10 c1 ph1 vcm 0 nch4 w=2u l=0.18u ad=1p as=1p pd=5.2u ps=5.2u
+Cfb c1 vx1 0.5p
+.tran to=200n
+.measure vo v(o2) at=200n
+.measure v1 v(o1) at=0
+.measure v2 v(o2) at=0
+.measure v20 v(o2) at=20n
+.measure v100 v(o2) at=100n
+.measure vx1 v(vx1) at=200n
+.measure vx2 v(vx2) at=200n
+.end
