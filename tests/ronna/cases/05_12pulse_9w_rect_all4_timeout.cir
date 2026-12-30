@@ -1,0 +1,55 @@
+* R30A 12-Pulse 3-Phase Y-Y + Y-Delta (9 Windings, 12 Diodes) Rectifier
+.model d1 d is=1e-12 n=1.1 rs=0.05 cjo=50p tt=20n
+Va pa 0 sin(0 100 1k 0 0 0)
+Vb pb 0 sin(0 100 1k 0 0 -120)
+Vc pc 0 sin(0 100 1k 0 0 120)
+Ra pa pa1 0.1
+Rb pb pb1 0.1
+Rc pc pc1 0.1
+Lpa pa1 0 10m
+Lpb pb1 0 10m
+Lpc pc1 0 10m
+* Secondary 1 (Y-connected)
+Ls1a ya 0 2.5m
+Ls1b yb 0 2.5m
+Ls1c yc 0 2.5m
+Rya ya ya1 0.1
+Ryb yb yb1 0.1
+Ryc yc yc1 0.1
+* Secondary 2 (Delta-connected with 0.1R winding R)
+Ls2a da1 da2 7.5m
+Rda da2 db1 0.1
+Ls2b db1 db2 7.5m
+Rdb db2 dc1 0.1
+Ls2c dc1 dc2 7.5m
+Rdc dc2 da1 0.1
+Rdgnd da1 0 100k
+* Magnetic coupling per core leg
+Ka1 Lpa Ls1a 0.99
+Ka2 Lpa Ls2a 0.99
+Ka3 Ls1a Ls2a 0.99
+Kb1 Lpb Ls1b 0.99
+Kb2 Lpb Ls2b 0.99
+Kb3 Ls1b Ls2b 0.99
+Kc1 Lpc Ls1c 0.99
+Kc2 Lpc Ls2c 0.99
+Kc3 Ls1c Ls2c 0.99
+* Bridge 1 (Y)
+Dy1p ya1 vp1 d1
+Dy2p yb1 vp1 d1
+Dy3p yc1 vp1 d1
+Dy1n 0 ya1 d1
+Dy2n 0 yb1 d1
+Dy3n 0 yc1 d1
+* Bridge 2 (Delta) stacked in series on vp1 -> vout
+Dd1p da1 vout d1
+Dd2p db1 vout d1
+Dd3p dc1 vout d1
+Dd1n vp1 da1 d1
+Dd2n vp1 db1 d1
+Dd3n vp1 dc1 d1
+Cbus vout 0 100u
+Rload vout 0 20
+.tran to=3m
+.measure vo v(vout) at=2.9m
+.end

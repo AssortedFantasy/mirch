@@ -1,0 +1,27 @@
+* R38 Active-Clamp Flyback Converter (2 MOS1 Primary + K=0.985 Transformer + Secondary Diode)
+.model sw nmos level=1 vto=2.0 kp=15 lambda=0.01
+.model dfast d is=1e-9 n=1.4 rs=0.05 cjo=100p tt=15n
+Vin vin 0 48
+* 100kHz complementary drive with 200ns deadtime
+Vg_m gm 0  pulse(0 12 0     30n 30n 4.2u 10u)
+Vg_c gc sw pulse(0 12 4.4u  30n 30n 5.4u 10u)
+* Main switch & active clamp switch + clamp capacitor
+Mm sw  gm 0   0   sw w=6m l=1u
+Mc clp gc sw  sw  sw w=4m l=1u
+Dm 0   sw  dfast
+Dc sw  clp dfast
+Cclamp vin clp 1u
+Rclamp vin clp 100k
+Csw sw 0 100p
+* Coupled flyback transformer (2:1, K=0.985)
+Lp vin p1 100u
+Rp p1  sw 0.1
+Ls s1  0  25u
+Ktx Lp Ls 0.985
+Rs s1  s2 0.05
+Dsec s2 out dfast
+Cout out 0 47u
+Rload out 0 12
+.tran to=300u
+.measure vout avg v(out) from=200u to=300u
+.end

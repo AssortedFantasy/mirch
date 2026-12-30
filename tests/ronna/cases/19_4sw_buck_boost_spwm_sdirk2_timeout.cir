@@ -1,0 +1,29 @@
+* R34 4-Switch Synchronous Buck-Boost Mode Transition (Vin ramps 24V -> 12V -> 8V, Vout ~12V)
+.model sw nmos level=1 vto=1.5 kp=20 lambda=0.01
+.model dfast d is=1e-9 n=1.3 rs=0.03 cjo=50p tt=10n
+Vin vin 0 pwl(0 24 200u 24 400u 8 600u 8)
+Vtri tri 0 pulse(0 1 0 4.95u 4.95u 0.05u 10u)
+Bd1 d1 0 v = min(0.92, max(0.2, 12.2 / max(v(vin), 4.0)))
+Bd2 d2 0 v = max(0.0, min(0.6, 1.0 - v(vin) / 12.5))
+Bg1 g1 sw1 v = 5 * (1 + tanh(50*(v(d1) - v(tri) - 0.03)))
+Bg2 g2 0   v = 5 * (1 + tanh(50*(v(tri) - v(d1) - 0.03)))
+Bg3 g3 0   v = 5 * (1 + tanh(50*(v(d2) - v(tri) - 0.03)))
+Bg4 g4 sw2 v = 5 * (1 + tanh(50*(v(tri) - v(d2) - 0.03)))
+M1 vin g1 sw1 sw1 sw w=5m l=1u
+M2 sw1 g2 0   0   sw w=5m l=1u
+D1 sw1 vin dfast
+D2 0   sw1 dfast
+Csw1 sw1 0 100p
+L1 sw1 sw2a 47u
+Rl sw2a sw2 0.05
+M3 sw2 g3 0   0   sw w=5m l=1u
+M4 vo  g4 sw2 sw2 sw w=5m l=1u
+D3 0   sw2 dfast
+D4 sw2 vo  dfast
+Csw2 sw2 0 100p
+Cout vo 0 47u
+Rload vo 0 12
+.tran to=600u
+.measure vo_buck avg v(vo) from=100u to=180u
+.measure vo_boost avg v(vo) from=500u to=590u
+.end

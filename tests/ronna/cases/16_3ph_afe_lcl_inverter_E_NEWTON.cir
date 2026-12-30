@@ -1,0 +1,64 @@
+* R34 3-Phase Active Front-End / Grid-Tie Inverter (6 MOS1 + 6 Diodes + 3-Phase LCL)
+.model sw nmos level=1 vto=2.0 kp=20 lambda=0.01
+.model dfast d is=1e-9 n=1.5 rs=0.05 cjo=200p tt=20n
+* DC Bus
+Vdc dcp 0 400
+Cbus dcp 0 220u
+* 3-Phase 1kHz Grid (balanced)
+Va ga 0 sin(0 120 1k 0 0 0)
+Vb gb 0 sin(0 120 1k 0 0 120)
+Vc gc 0 sin(0 120 1k 0 0 240)
+* 20kHz Carrier & 3-Phase SPWM
+Vtri tri 0 pulse(-1 1 0 24.9u 24.9u 0.1u 50u)
+Bma ma 0 v = 0.75 * sin(2*3.14159265*1e3*time)
+Bmb mb 0 v = 0.75 * sin(2*3.14159265*1e3*time - 2.0943951)
+Bmc mc 0 v = 0.75 * sin(2*3.14159265*1e3*time + 2.0943951)
+* Smooth gate drives with deadband (0.04)
+Bga_h gah swa v = 6 * (1 + tanh(40*(v(ma) - v(tri) - 0.04)))
+Bga_l gal 0   v = 6 * (1 + tanh(40*(v(tri) - v(ma) - 0.04)))
+Bgb_h gbh swb v = 6 * (1 + tanh(40*(v(mb) - v(tri) - 0.04)))
+Bgb_l gbl 0   v = 6 * (1 + tanh(40*(v(tri) - v(mb) - 0.04)))
+Bgc_h gch swc v = 6 * (1 + tanh(40*(v(mc) - v(tri) - 0.04)))
+Bgc_l gcl 0   v = 6 * (1 + tanh(40*(v(tri) - v(mc) - 0.04)))
+* Phase A Half-Bridge
+Mah dcp gah swa swa sw w=10m l=1u
+Mal swa gal 0   0   sw w=10m l=1u
+Dah swa dcp dfast
+Dal 0   swa dfast
+Csw_a swa 0 200p
+* Phase B Half-Bridge
+Mbh dcp gbh swb swb sw w=10m l=1u
+Mbl swb gbl 0   0   sw w=10m l=1u
+Dbh swb dcp dfast
+Dbl 0   swb dfast
+Csw_b swb 0 200p
+* Phase C Half-Bridge
+Mch dcp gch swc swc sw w=10m l=1u
+Mcl swc gcl 0   0   sw w=10m l=1u
+Dch swc dcp dfast
+Dcl 0   swc dfast
+Csw_c swc 0 200p
+* 3-Phase LCL Filter to Grid
+L1a swa fa 1m
+R1a fa fa1 0.2
+Ca  fa1 nstar 4.7u
+Rda fa1 nstar 2.0
+L2a fa1 ga 0.5m
+L1b swb fb 1m
+R1b fb fb1 0.2
+Cb  fb1 nstar 4.7u
+Rdb fb1 nstar 2.0
+L2b fb1 gb 0.5m
+L1c swc fc 1m
+R1c fc fc1 0.2
+Cc  fc1 nstar 4.7u
+Rdc fc1 nstar 2.0
+L2c fc1 gc 0.5m
+Rnstar nstar 0 100k
+Rba swa 0 100k
+Rbb swb 0 100k
+Rbc swc 0 100k
+.tran to=1.0m
+.measure ia_rms rms i(L2a) from=0.2m to=1.0m
+.measure vfa_pk max v(fa1) from=0.2m to=1.0m
+.end

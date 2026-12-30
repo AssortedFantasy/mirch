@@ -1,0 +1,22 @@
+* R29C 4-Pole Lossy Quartz Crystal Ladder Filter (10 MHz)
+Lm1 in x1a 10m
+Cm1 x1a x1b 25.33f
+Rm1 x1b n1 15
+C01 in n1 3p
+Cp1 n1 0 33p
+Lm2 n1 x2a 10m
+Cm2 x2a x2b 25.33f
+Rm2 x2b n2 15
+C02 n1 n2 3p
+Cp2 n2 0 47p
+Lm3 n2 x3a 10m
+Cm3 x3a x3b 25.33f
+Rm3 x3b n3 15
+C03 n2 n3 3p
+Cp3 n3 0 33p
+Lm4 n3 x4a 10m
+Cm4 x4a x4b 25.33f
+Rm4 x4b out 15
+C04 n3 out 3p
+.ac freq=10meg
+.end

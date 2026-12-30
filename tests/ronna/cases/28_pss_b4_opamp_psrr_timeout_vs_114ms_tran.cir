@@ -1,0 +1,26 @@
+* R39 BSIM4 rgatemod=3 Two-Stage Op-Amp Large-Signal PSRR (pss --pac)
+
+.model n4 nmos level=54 version=4.8.2 vth0=0.42 u0=0.038 toxm=2.2e-9 rdsw=180
++ igcmod=1 igbmod=1 rbodymod=1 rdsmod=1 rgatemod=3 rshg=10 ngcon=1 xrcrg1=12 xrcrg2=1
++ aigc=0.0136 bigc=0.00171 cigc=0.075 aigsd=0.0136 bigsd=0.00171 cigsd=0.075
++ nigc=1 poxedge=1 pigcd=1 ntox=1
+.model p4 pmos level=54 version=4.8.2 vth0=-0.42 u0=0.014 toxm=2.2e-9 rdsw=220
++ igcmod=1 igbmod=1 rbodymod=1 rdsmod=1 rgatemod=3 rshg=10 ngcon=1 xrcrg1=12 xrcrg2=1
++ aigc=0.0098 bigc=0.00075 cigc=0.03 aigsd=0.0098 bigsd=0.00075 cigsd=0.03
++ nigc=1 poxedge=1 pigcd=1 ntox=1
+
+Vdd vdd 0 sin(1.2 0.1 10meg)
+Vcm cm 0 0.6
+Mp1 n1 n1 vdd vdd p4 w=20u l=180n
+Mp2 n2 n1 vdd vdd p4 w=20u l=180n
+Mn1 n1 fb tail 0 n4 w=20u l=180n
+Mn2 n2 cm tail 0 n4 w=20u l=180n
+Itail tail 0 100u
+Mp3 out n2 vdd vdd p4 w=60u l=180n
+Mn3 out b3 0   0   n4 w=30u l=180n
+Vb3 b3 0 0.55
+Cc n2 out 2p
+Cl out 0 5p
+Rf out fb 1k
+.tran to=1u
+.end

@@ -1,0 +1,20 @@
+* R31C 2:1 Resonant Switched-Capacitor DC-DC Converter (4 MOS1 + Cfly)
+.model nmos_sw nmos level=1 vto=2.0 kp=10.0 lambda=0.01
+Vbus in 0 12
+Vg1 g1 mid1 pulse(0 12 0   20n 20n 4.8u 10u)
+Vg2 g2 out  pulse(0 12 5u  20n 20n 4.8u 10u)
+Vg3 g3 mid2 pulse(0 12 0   20n 20n 4.8u 10u)
+Vg4 g4 0    pulse(0 12 5u  20n 20n 4.8u 10u)
+M1 in   g1 mid1 mid1 nmos_sw w=1 l=1
+M2 mid1 g2 out  out  nmos_sw w=1 l=1
+M3 out  g3 mid2 mid2 nmos_sw w=1 l=1
+M4 mid2 g4 0    0    nmos_sw w=1 l=1
+Lres mid1 ctop 1u
+Cfly ctop mid2 4.7u
+Rbleed1 mid1 0 100k
+Rbleed2 mid2 0 100k
+Cout out 0 47u
+Rload out 0 5
+.tran to=150u
+.measure vo v(out) at=145u
+.end

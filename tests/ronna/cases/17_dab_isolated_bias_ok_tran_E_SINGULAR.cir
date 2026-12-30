@@ -1,0 +1,51 @@
+* R35 Dual-Active-Bridge (DAB) Isolated DC-DC Converter (8 MOS1 + K=0.98 Transformer + 30deg Phase Shift)
+.model sw nmos level=1 vto=2.0 kp=15 lambda=0.01
+.model dfast d is=1e-9 n=1.4 rs=0.05 cjo=100p tt=15n
+Vin vin 0 400
+* 100kHz (10u period), primary bridge 0 deg, secondary bridge delayed by 833n (30 deg)
+Vg1 g1 sw1 pulse(0 12 0     50n 50n 4.7u 10u)
+Vg2 g2 0   pulse(0 12 5u    50n 50n 4.7u 10u)
+Vg3 g3 sw2 pulse(0 12 5u    50n 50n 4.7u 10u)
+Vg4 g4 0   pulse(0 12 0     50n 50n 4.7u 10u)
+M1 vin g1 sw1 sw1 sw w=8m l=1u
+M2 sw1 g2 0   0   sw w=8m l=1u
+M3 vin g3 sw2 sw2 sw w=8m l=1u
+M4 sw2 g4 0   0   sw w=8m l=1u
+D1 sw1 vin dfast
+D2 0   sw1 dfast
+D3 sw2 vin dfast
+D4 0   sw2 dfast
+Csw1 sw1 0 100p
+Csw2 sw2 0 100p
+* Series energy-transfer inductor + K=0.98 transformer (DC-coupled with 10Meg bleed on secondary)
+Llk sw1 p1 40u
+Rlk p1  p2 0.2
+Lp  p2  sw2 400u
+Ls  s1  s2  400u
+Ktx Lp Ls 0.98
+Rs_s s1 s3 0.2
+* Secondary Full-Bridge (30 deg phase lag = 833ns)
+Vgs1 gs1 s3 pulse(0 12 833n  50n 50n 4.7u 10u)
+Vgs2 gs2 sg pulse(0 12 5833n 50n 50n 4.7u 10u)
+Vgs3 gs3 s2 pulse(0 12 5833n 50n 50n 4.7u 10u)
+Vgs4 gs4 sg pulse(0 12 833n  50n 50n 4.7u 10u)
+Ms1 vo gs1 s3 s3 sw w=8m l=1u
+Ms2 s3 gs2 sg sg sw w=8m l=1u
+Ms3 vo gs3 s2 s2 sw w=8m l=1u
+Ms4 s2 gs4 sg sg sw w=8m l=1u
+Ds1 s3 vo dfast
+Ds2 sg s3 dfast
+Ds3 s2 vo dfast
+Ds4 sg s2 dfast
+Csw3 s3 sg 100p
+Csw4 s2 sg 100p
+Riso sg 0 1Meg
+Cout vo sg 47u
+Rload vo sg 40
+Rb1 sw1 0 100k
+Rb2 sw2 0 100k
+Rb3 s2 sg 100k
+Rb4 s3 sg 100k
+.tran to=300u
+.measure vout avg v(vo,sg) from=200u to=300u
+.end

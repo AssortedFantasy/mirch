@@ -1,0 +1,15 @@
+* R31C ASAP7 OSDI LC VCO (short 2ns diagnostic)
+.include "asap7_tt.inc"
+Vdd vdd 0 0.7
+L1 vdd vp 2n
+L2 vdd vn 2n
+C1 vp vn 2p
+R1 vp vn 1k
+Mn1 vp vn tail 0 nmos_rvt nfin=16 l=20n
+Mn2 vn vp tail 0 nmos_rvt nfin=16 l=20n
+Itail tail 0 400u
+Ikick 0 vp pwl(0 0 10p 0.2m 50p 0)
+.tran to=2n
+.measure vp_max v(vp) max from=1n to=2n
+.measure vp_min v(vp) min from=1n to=2n
+.end

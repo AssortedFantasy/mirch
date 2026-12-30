@@ -1,0 +1,61 @@
+* R34 Resonant CLLC Bidirectional Isolated Converter (8 MOS1 + K=0.99 Transformer)
+.model sw nmos level=1 vto=2.0 kp=15 lambda=0.01
+.model dfast d is=1e-9 n=1.4 rs=0.05 cjo=100p tt=15n
+Vin vin 0 400
+* 100kHz 50% complementary drive with 200ns deadtime (period 10u)
+Vg1 g1 sw1 pulse(0 12 0    50n 50n 4.7u 10u)
+Vg2 g2 0   pulse(0 12 5u   50n 50n 4.7u 10u)
+Vg3 g3 sw2 pulse(0 12 5u   50n 50n 4.7u 10u)
+Vg4 g4 0   pulse(0 12 0    50n 50n 4.7u 10u)
+* Primary Full-Bridge
+M1 vin g1 sw1 sw1 sw w=8m l=1u
+M2 sw1 g2 0   0   sw w=8m l=1u
+M3 vin g3 sw2 sw2 sw w=8m l=1u
+M4 sw2 g4 0   0   sw w=8m l=1u
+D1 sw1 vin dfast
+D2 0   sw1 dfast
+D3 sw2 vin dfast
+D4 0   sw2 dfast
+Csw1 sw1 0 100p
+Csw2 sw2 0 100p
+* Primary Resonant Tank
+Cr1 sw1 p1 100n
+Lr1 p1 p2 25u
+Rp1 p2 p3 0.2
+* Coupled Isolation Transformer (1:1, K=0.99)
+Lp p3 sw2 200u
+Ls s1 s2  200u
+Ktx Lp Ls 0.99
+* Secondary Resonant Tank
+Ls2 s1 s3 25u
+Cs2 s3 s4 100n
+Rs2 s4 s5 0.2
+* Secondary Synchronous Rectifier Full-Bridge
+Vgs1 gs1 s5 pulse(0 12 0  50n 50n 4.7u 10u)
+Vgs2 gs2 sg pulse(0 12 5u 50n 50n 4.7u 10u)
+Vgs3 gs3 s2 pulse(0 12 5u 50n 50n 4.7u 10u)
+Vgs4 gs4 sg pulse(0 12 0  50n 50n 4.7u 10u)
+Ms1 vo gs1 s5 s5 sw w=8m l=1u
+Ms2 s5 gs2 sg sg sw w=8m l=1u
+Ms3 vo gs3 s2 s2 sw w=8m l=1u
+Ms4 s2 gs4 sg sg sw w=8m l=1u
+Ds1 s5 vo dfast
+Ds2 sg s5 dfast
+Ds3 s2 vo dfast
+Ds4 sg s2 dfast
+Csw3 s5 sg 100p
+Csw4 s2 sg 100p
+Riso sg 0 1Meg
+* Output Filter + Load
+Cout vo sg 47u
+Rload vo sg 50
+Rb1 sw1 0 100k
+Rb2 sw2 0 100k
+Rb3 p1 0 100k
+Rb4 s1 sg 100k
+Rb5 s2 sg 100k
+Rb6 s4 sg 100k
+Rb7 s5 sg 100k
+.tran to=300u
+.measure vout avg v(vo,sg) from=200u to=300u
+.end

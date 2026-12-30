@@ -244,7 +244,7 @@ COMPONENTS = {
     "skew skew_response": "skew",
     "shooting shooting_cli shooting_krylov": "pss rf transient python",
     "shooting_noise": "pss noise python",
-    "sine": "pulse native_tran import_sin mi_rf four",
+    "sine": "pulse native_tran import_sin mi_rf four behavior",
     "stack_charge": "stack_start dc prebias",
     "stb stb_cli": "stb ac_band ac ports python",
     "sram": "bench/sram",
@@ -266,7 +266,7 @@ SHARED = {
     "parser": "parser hierarchy sections current drain amplifier trig_targ import_spice model_scope calculator mi_wrappers",
     "query": "meter settled current trig_targ",
     "simulate": "smoke session trace current profile",
-    "source": "meter pulse smoke/events",
+    "source": "meter pulse smoke/events behavior",
     "bias_hold differential_charge transient transient_feedback": "transient settled gradients/analog current amplifier profile",
     "bsim bsim_team bsim_workspace compact_team compact_threads osdi osdi_input osdi_descriptor private_nodes geometry_bins geometry_partials":
         "model_library mi_device model_scope",
@@ -384,7 +384,8 @@ INPUTS = expand({
     "bench/verify/weak_ac.py": "bench/weak-ac bench/verify",
     "bench/verify/sensor_compare.py bench/verify/sharing.py": "bench/verify",
     "python/mirch/coupled.py": "coupled",
-    "python/mirch/_channel_passivity.py python/mirch/_channel_ladder.py": "channel_fit",
+    "python/mirch/_channel_passivity.py python/mirch/_channel_ladder.py "
+    "python/mirch/_channel_states.py python/mirch/_channel_bus.py": "channel_fit",
     "tools/fit_channel.py python/mirch/line_fit.py": "channel_fit",
     "python/mirch/channel.py": "channel_fit coupled",
     "examples/python/channel.py tests/channel_fit/shunt.cir": "channel_fit",

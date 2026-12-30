@@ -1,0 +1,28 @@
+* R34 6-Pole Lossy Coupled-Resonator 1GHz BPF
+C1 p1 n1 2.2p
+L1 n1 0  11.5n
+R1 n1 0  4500
+C12 n1 n2 0.35p
+L2 n2 0  11.5n
+C2 n2 0  2.0p
+R2 n2 0  4500
+C23 n2 n3 0.22p
+L3 n3 0  11.5n
+C3 n3 0  2.1p
+R3 n3 0  4500
+C34 n3 n4 0.19p
+L4 n4 0  11.5n
+C4 n4 0  2.1p
+R4 n4 0  4500
+C45 n4 n5 0.22p
+L5 n5 0  11.5n
+C5 n5 0  2.0p
+R5 n5 0  4500
+C56 n5 n6 0.35p
+L6 n6 0  11.5n
+C6 n6 p2 2.2p
+R6 n6 0  4500
+Rdc1 p1 0 10Meg
+Rdc2 p2 0 10Meg
+.ac lin 300 700meg 1300meg
+.end

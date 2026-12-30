@@ -1,0 +1,35 @@
+* R37 Half-Bridge Inductive Drive with Package Parasitic Inductances (Ld=10nH, Ls=5nH)
+.model sw nmos level=1 vto=2.0 kp=15 lambda=0.01
+.model dfast d is=1e-9 n=1.4 rs=0.05 cjo=150p tt=15n
+Vdc vdc 0 200
+* High-side package parasitics
+Ld_h vdc dh 10n
+Rd_h vdc dh 50
+Ls_h sh sw 5n
+Rs_h sh sw 20
+* Low-side package parasitics
+Ld_l sw dl 10n
+Rd_l sw dl 50
+Ls_l sl 0 5n
+Rs_l sl 0 20
+* Gate drives (50kHz, 20u period, 500ns deadtime)
+Vgh gh0 sh pulse(0 12 0     30n 30n 9.2u 20u)
+Rgh gh0 gh 5
+Vgl gl0 sl pulse(0 12 10u   30n 30n 9.2u 20u)
+Rgl gl0 gl 5
+* MOSFETs + Coss/Cgd + anti-parallel diodes
+Mh dh gh sh sh sw w=8m l=1u
+Ml dl gl sl sl sw w=8m l=1u
+Dh sh dh dfast
+Dl sl dl dfast
+Coss_h dh sh 150p
+Coss_l dl sl 150p
+Cgd_h  dh gh 30p
+Cgd_l  dl gl 30p
+* Inductive motor phase load
+Lload sw l1 200u
+Rload l1 0 10
+Rb_sw sw 0 100k
+.tran to=200u
+.measure il_avg avg i(Lload) from=100u to=200u
+.end

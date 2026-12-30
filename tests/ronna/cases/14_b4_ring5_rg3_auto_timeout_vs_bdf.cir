@@ -1,0 +1,30 @@
+* R35 BSIM4 rgatemod=3+igcmod=1 5-Stage Ring Oscillator (pss --phase-noise)
+
+.model n4 nmos level=54 version=4.8.2 vth0=0.42 u0=0.038 toxm=2.2e-9 rdsw=180
++ igcmod=1 igbmod=1 rbodymod=1 rdsmod=1 rgatemod=3 rshg=10 ngcon=1 xrcrg1=12 xrcrg2=1
++ aigc=0.0136 bigc=0.00171 cigc=0.075 aigsd=0.0136 bigsd=0.00171 cigsd=0.075
++ nigc=1 poxedge=1 pigcd=1 ntox=1
+.model p4 pmos level=54 version=4.8.2 vth0=-0.42 u0=0.014 toxm=2.2e-9 rdsw=220
++ igcmod=1 igbmod=1 rbodymod=1 rdsmod=1 rgatemod=3 rshg=10 ngcon=1 xrcrg1=12 xrcrg2=1
++ aigc=0.0098 bigc=0.00075 cigc=0.03 aigsd=0.0098 bigsd=0.00075 cigsd=0.03
++ nigc=1 poxedge=1 pigcd=1 ntox=1
+
+Vdd vdd 0 1.2
+Mp1 n2 n1 vdd vdd p4 w=4u l=65n
+Mn1 n2 n1 0   0   n4 w=2u l=65n
+Mp2 n3 n2 vdd vdd p4 w=4u l=65n
+Mn2 n3 n2 0   0   n4 w=2u l=65n
+Mp3 n4 n3 vdd vdd p4 w=4u l=65n
+Mn3 n4 n3 0   0   n4 w=2u l=65n
+Mp4 n5 n4 vdd vdd p4 w=4u l=65n
+Mn4 n5 n4 0   0   n4 w=2u l=65n
+Mp5 n1 n5 vdd vdd p4 w=4u l=65n
+Mn5 n1 n5 0   0   n4 w=2u l=65n
+C1 n1 0 10f
+C2 n2 0 10f
+C3 n3 0 10f
+C4 n4 0 10f
+C5 n5 0 10f
+.ic v(n1)=0
+.tran to=5n
+.end

@@ -1,0 +1,12 @@
+* R29B 3rd-Order Chained Smooth ddt() in .tran
+Vin in 0 sin(0 1 1meg)
+R0 in 0 1k
+B1 d1 0 V={1e-7*ddt(V(in))}
+R1 d1 0 1k
+B2 d2 0 V={1e-7*ddt(V(d1))}
+R2 d2 0 1k
+B3 d3 0 V={1e-7*ddt(V(d2))}
+R3 d3 0 1k
+.tran to=3u
+.measure vd3 v(d3) at=2.25u
+.end

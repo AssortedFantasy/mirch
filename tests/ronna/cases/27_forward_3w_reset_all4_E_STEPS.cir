@@ -1,0 +1,29 @@
+* R39 3-Winding Single-Switch Reset Forward Converter (48V -> 12V, 100kHz)
+.model sw nmos level=1 vto=2.0 kp=15 lambda=0.01
+.model dfast d is=1e-9 n=1.4 rs=0.05 cjo=100p tt=15n
+Vin vin 0 48
+Vg g 0 pulse(0 12 0 30n 30n 3.5u 10u)
+Msw sw g 0 0 sw w=8m l=1u
+Csw sw 0 100p
+* 3-winding transformer: Primary (100u), Reset (100u, inverted), Secondary (25u)
+Lp vin p1 100u
+Rp p1 sw 0.1
+Lr r1 0 100u
+Rr r1 r2 0.1
+Dr r2 vin dfast
+Ls s1 0 25u
+Rs s1 s2 0.05
+K12 Lp Lr 0.985
+K13 Lp Ls 0.985
+K23 Lr Ls 0.985
+* Secondary forward + freewheeling diodes + LC output filter
+Df s2 lx dfast
+Dfw 0 lx dfast
+Clx lx 0 100p
+Lout lx out1 47u
+Rlout out1 out 0.05
+Cout out 0 47u
+Rload out 0 6
+.tran to=300u
+.measure vout avg v(out) from=200u to=300u
+.end

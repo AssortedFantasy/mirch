@@ -1,0 +1,31 @@
+* R35 Analog Phase-Locked Loop (BSIM4 Charge Pump + 2nd-Order LPF + idt() VCO)
+
+.model n4 nmos level=54 version=4.8.2 vth0=0.42 u0=0.038 toxm=2.2e-9 rdsw=180
++ igcmod=1 igbmod=1 rbodymod=1 rdsmod=1 rgatemod=3 rshg=10 ngcon=1 xrcrg1=12 xrcrg2=1
++ aigc=0.0136 bigc=0.00171 cigc=0.075 aigsd=0.0136 bigsd=0.00171 cigsd=0.075
++ nigc=1 poxedge=1 pigcd=1 ntox=1
+.model p4 pmos level=54 version=4.8.2 vth0=-0.42 u0=0.014 toxm=2.2e-9 rdsw=220
++ igcmod=1 igbmod=1 rbodymod=1 rdsmod=1 rgatemod=3 rshg=10 ngcon=1 xrcrg1=12 xrcrg2=1
++ aigc=0.0098 bigc=0.00075 cigc=0.03 aigsd=0.0098 bigsd=0.00075 cigsd=0.03
++ nigc=1 poxedge=1 pigcd=1 ntox=1
+
+Vdd vdd 0 1.2
+* Reference 10MHz sine
+Vref ref 0 sin(0 1 10meg)
+* VCO: f0 = 10MHz, Kvco = 4MHz/V, centered at vctrl = 0.6V
+Bphi phi 0 v = 2*3.14159265*(10meg*time + 4meg*idt(v(vctrl) - 0.6))
+Bvco vco 0 v = sin(v(phi))
+* Analog multiplier phase detector -> up/dn gate drives for BSIM4 charge pump
+Bpd  pd  0 v = 0.6 + 0.4 * v(ref) * v(vco)
+Bup  up  0 v = 1.2 * (1 - 0.5*(1 + tanh(10*(v(pd) - 0.6))))
+Bdn  dn  0 v = 1.2 * (0.5*(1 + tanh(10*(v(pd) - 0.6))))
+* BSIM4 Charge Pump into 2nd-order passive loop filter
+Mp_cp vctrl up vdd vdd p4 w=10u l=180n
+Mn_cp vctrl dn 0   0   n4 w=5u  l=180n
+Rlf vctrl lf1 2k
+Clf1 lf1 0 100p
+Clf2 vctrl 0 10p
+.ic v(vctrl)=0.3
+.tran to=3u
+.measure vctrl_end v(vctrl) at=2.9u
+.end

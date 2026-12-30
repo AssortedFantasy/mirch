@@ -1,0 +1,15 @@
+* R34 Oracle: BJT CE Amp small-signal --noise vs pss --pnoise (zero LO limit)
+.model qn npn bf=100 is=1e-15 vaf=80 rb=50 rc=10 re=2 cje=0.4p cjc=0.2p tf=20p
+Vcc vcc 0 5.0
+Vlo lo 0 sin(0 1e-9 10meg)
+Rs lo b0 50
+Cblk b0 b 1u
+Rb1 vcc b 47k
+Rb2 b 0 10k
+Q1 c b e 0 qn
+Rc vcc c 1k
+Re e 0 200
+Ce e 0 1u
+Cl c 0 1p
+.tran to=1u
+.end

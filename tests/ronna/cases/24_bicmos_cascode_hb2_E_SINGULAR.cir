@@ -1,0 +1,25 @@
+* R38 BiCMOS (BJT + BSIM4 rgatemod=0) 2.4GHz Cascode LNA 2-Tone .hb
+
+.model n4 nmos level=54 version=4.8.2 vth0=0.42 u0=0.038 toxm=2.2e-9 rdsw=180
++ igcmod=1 igbmod=1 rbodymod=0 rdsmod=1 rgatemod=0 rshg=10 ngcon=1 xrcrg1=12 xrcrg2=1
++ aigc=0.0136 bigc=0.00171 cigc=0.075 aigsd=0.0136 bigsd=0.00171 cigsd=0.075
++ nigc=1 poxedge=1 pigcd=1 ntox=1
+.model p4 pmos level=54 version=4.8.2 vth0=-0.42 u0=0.014 toxm=2.2e-9 rdsw=220
++ igcmod=1 igbmod=1 rbodymod=0 rdsmod=1 rgatemod=0 rshg=10 ngcon=1 xrcrg1=12 xrcrg2=1
++ aigc=0.0098 bigc=0.00075 cigc=0.03 aigsd=0.0098 bigsd=0.00075 cigsd=0.03
++ nigc=1 poxedge=1 pigcd=1 ntox=1
+
+.model qn npn bf=120 is=1e-15 vaf=80 rb=15 rc=5 re=1 cje=0.3p cjc=0.15p tf=10p
+Vdd vdd 0 2.0
+V1 n1 0 tone(0.75 0.01 2.40g 0)
+V2 in n1 tone(0 0.01 2.41g 0)
+Rs in b 50
+Q1 mid b e 0 qn
+Le e 0 0.5n
+Vb2 b2 0 1.4
+Mn2 d2 b2 mid 0 n4 w=80u l=65n
+Ld vdd d2 2.2n
+Cd vdd d2 2.0p
+Rload vdd d2 100
+.hb freq=2.40g harmonics=5 freq2=2.41g harmonics2=5
+.end
