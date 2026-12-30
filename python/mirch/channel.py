@@ -760,7 +760,8 @@ def _shared_states(training, anchor, z, limit):
 
     budget = min(limit, _MAX_LOSS)
     try:
-        model = _realization(training, len(z), anchor)
+        model = _realization(training, len(z), anchor,
+                             fallback_damping=min(1e-10, .001*limit))
         error = _response_error(training, model.response, budget, "fit")
         if anchor is not None:
             _response_error([(0., anchor)], model.response, min(limit, 1e-12), "DC")
@@ -807,7 +808,7 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     Symmetric narrow-band two-ports with equal references and
     extrapolated DC can use separate even and odd fits. Automatic fits
     on two to eight equal-reference ports may also recover up to 40
-    shared states by factoring frequency differences.
+    shared states or approximate a distributed response with up to 80.
     For files starting above DC, supply a real DC matrix or opt into
     dc="extrapolate" for a fitted DC.
     Instead of real poles, select one conjugate pair by resonance="fit"
@@ -916,9 +917,12 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
             try:
                 model, fit_error, bound, scale, endpoints = _default_model(
                     training, anchor, limit, z, upper_gap, previous_failure=failure)
-            except ValueError:
+            except ValueError as exc:
                 if not prefer_shared and (shared := fit_shared()) is not None:
                     return shared
+                if any(delays):
+                    raise ValueError(f"{exc}. Check port delays. Remove only matched fixtures. "
+                                     "Subtracting internal delays can advance reflections.") from exc
                 raise
         direct, residues, times, state_times = model
     else:

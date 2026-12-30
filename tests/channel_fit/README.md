@@ -740,3 +740,45 @@ The check rejects an unstable model with small frequency response and
 a narrow resonance at 512.5 MHz with peak coherent gain 1.1 missed by
 the grid. The certificate applies to this realization. Finite samples
 can still miss a physical resonance or a different DC limit.
+
+### Distributed multiports
+
+A transmission line can have an infinite sequence of modes. Its
+frequency differences can decay smoothly through the rank threshold.
+When exact recovery fails to establish a rank, start the real basis
+with the output rows of S on the right training grid. For the
+unregularized equations this puts S in the span of X and favors D = 0.
+A freely extrapolated D can be active even with a tiny in-band error.
+Project the divided differences off these rows, then pivot as above
+until the residual row norms are at most 10⁻¹² times the first pivot.
+Refuse unresolved fits and stop at 80 total states.
+
+Approximation error near unit-gain modes can violate passivity. In the
+least squares fit use (1 − εq)X in place of X on the right hand side,
+keeping qX on the left. For exact data this realizes the substitution
+q → q/(1 + εq). On q = jx the new argument has real part
+εx²/(1 + ε²x²), which damps oscillations and leaves DC unchanged.
+Choose ε as the smaller of 10⁻¹⁰ and 0.001 times the allowed absolute S
+error. Reapply any DC anchor. The [integer storage test](../../python/mirch/_channel_storage.py)
+still checks the rounded matrices for stability and passivity at every
+frequency. Only a passing candidate reaches the withheld grid.
+
+Run `python3 tests/channel_fit/check.py out/mirch --report` and inspect
+`divider`. The three-port test connects two 69 Ω lines of 205 ps at the
+input, bridges the outputs with 110 Ω and pads each port with 2.5 Ω.
+At DC all three internal nodes coincide. The lossless common mode has
+unit gain. The prediction diagonalizes the output bridge using even and
+odd combinations and solves the remaining two-by-two system. Starting
+from `9b484b9`, the emitted circuit agreed with this calculation within
+7.96 × 10⁻⁹ in absolute complex S at 133 additional frequencies from
+101 MHz to 4.699 GHz. Incorrectly removing half the through delay from
+each port advances the immediate reflections and the fit is refused.
+
+The original Yocto reports 11–13 used a four-stub line, Wilkinson
+divider, rat-race and branch-line hybrids and a coupled pair. Without
+fixture removal these took 75, 34, 48, 40 and 40 states respectively.
+Against the original circuits on 203 additional linear frequencies per
+network, the largest absolute S discrepancy was 1.42 × 10⁻⁸. Those
+comparisons share the simulator. Dense state matrices can be expensive
+in transient. These frequency checks establish neither transient
+accuracy nor the correct extrapolation outside the sampled band.

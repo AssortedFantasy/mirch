@@ -13,6 +13,7 @@ class Realization:
     b: tuple[tuple[float, ...], ...]
     c: tuple[tuple[float, ...], ...]
     direct: tuple[float, ...]
+    damping: float = 0.
 
     def response(self, f):
         q = 1j * math.tau * f * self.time_s
@@ -42,6 +43,8 @@ class Realization:
     def emit(self, lines, pairs):
         # Same wave equations as the common-denominator model. Keep one
         # copy of each internal state for all incident and reflected ports.
+        if self.damping:
+            lines.append(f"* Distributed fit with normalized frequency damping {self.damping}")
         for i, (a, b) in enumerate(zip(self.a, self.b), 1):
             lines.append(f"Cx{i} x{i} 0 {self.time_s}")
             for j, v in enumerate(a, 1):
@@ -57,9 +60,10 @@ class Realization:
                     lines.append(f"Gc{i}_{j} u{i} 0 x{j} 0 {v}")
 
 
-def _basis(rows):
-    # Pivoted Gram-Schmidt on the divided differences. Resolve a gap
-    # between signal and numerical noise, refusing a full or ambiguous rank.
+def _basis(rows, *, compressed_limit=None):
+    # Pivoted Gram-Schmidt on divided differences. Look for a rank
+    # gap for exact recovery, a small residual for approximation.
+    # Refuse full rank in either case.
     from .channel import _dot
 
     basis = []
@@ -68,11 +72,16 @@ def _basis(rows):
         k = max(range(len(rows)), key=norms.__getitem__)
         if not basis:
             first = norms[k]
-        if norms[k] <= first*1e-20:
+            if not first:
+                break
+        if compressed_limit is not None:
+            if norms[k] <= first*1e-24:
+                return basis
+        elif norms[k] <= first*1e-20:
             if basis and previous >= first*1e-16:
                 return basis
             break
-        if len(basis) == 40:
+        if len(basis) == (compressed_limit or 40):
             break
         column = rows.pop(k)
         for q in basis:
@@ -88,8 +97,8 @@ def _basis(rows):
     raise ValueError("Unresolved Loewner rank")
 
 
-def identify(training, n, dc):
-    from .channel import _components, _factor, _solve
+def identify(training, n, dc, *, fallback_damping=0.):
+    from .channel import _components, _factor, _project, _solve
 
     # For S(q) = D+C(qI-A)^-1 B, each divided difference factors as
     # -C(pI-A)^-1 (qI-A)^-1 B. Its rows therefore span samples of the
@@ -115,22 +124,42 @@ def identify(training, n, dc):
                     even.append((x+w)/2)
                     odd.append((x-w)/2j)
             rows.extend((_components(even), _components(odd)))
-    states = _basis(rows)
+    outputs = [_components(v for _, z in right for v in z[i*n:(i+1)*n])
+               for i in range(n)]
+    damping = 0.
+    try:
+        states = _basis(rows.copy())
+    except ValueError:
+        if not fallback_damping:
+            raise
+        damping = fallback_damping
+        # A distributed response generally has no finite exact rank.
+        # Include S itself in the basis. This favors a strictly proper
+        # continuation instead of extrapolating a large direct term.
+        qr = _factor(outputs)
+        residuals = [_project(row, qr)[0] for row in rows]
+        states = [q for q, _ in qr] + _basis(residuals, compressed_limit=80-n)
     k = len(states)
     # Solve [qX; S] = [A B; C D] [X; I] in the original port order.
     inputs = [_components(float(i == j) for _ in right for j in range(n))
               for i in range(n)]
-    qr = _factor(states+inputs)
     fq = [q.imag for q, _ in right for _ in range(n)]
     targets = [_components(complex(-v*f, u*f)
                            for u, v, f in zip(x[::2], x[1::2], fq)) for x in states]
-    targets.extend(_components(v for _, z in right for v in z[i*n:(i+1)*n])
-                   for i in range(n))
+    if damping:
+        # If qX=AX+B and S=CX+D, fitting against (1-e q)X in place
+        # of X gives the realization of S(q/(1+e q)). The argument
+        # has a small positive real part on the nonzero imaginary axis
+        # and preserves DC. Still certify the rounded realization.
+        states = [[x-damping*y for x, y in zip(row, target)]
+                  for row, target in zip(states, targets)]
+    qr = _factor(states+inputs)
+    targets.extend(outputs)
     coefficients = [tuple(_solve(qr, y)) for y in targets]
     model = Realization(t, tuple(row[:k] for row in coefficients[:k]),
                         tuple(row[k:] for row in coefficients[:k]),
                         tuple(row[:k] for row in coefficients[k:]),
-                        tuple(v for row in coefficients[k:] for v in row[k:]))
+                        tuple(v for row in coefficients[k:] for v in row[k:]), damping)
     if dc is not None:
         dynamic = replace(model, direct=(0.,)*(n*n)).response(0.)
         model = replace(model, direct=tuple(x-y.real for x, y in zip(dc, dynamic)))

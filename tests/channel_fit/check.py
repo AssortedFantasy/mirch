@@ -997,6 +997,47 @@ Rc n4 0 50
                     assert abs(value-ref[4*i+j]) < 1e-12, (f, i, j, value)
 
 
+def distributed_divider(path):
+    # Two transmission lines meet at the input and a resistor bridges
+    # their far ends. Each port has its own series loss. Even and odd
+    # output excitations diagonalize the bridge. Invert I + (50+R)Y
+    # in this basis to independently predict all nine S parameters.
+    ohms = (50,)*3
+    r, z0, td, bridge = 52.5, 69., 205e-12, 110.
+
+    def divider(s):
+        if not s:
+            inv = (1/3,)*9
+        else:
+            y = r/(z0*cmath.sinh(s*td))
+            c = y*cmath.cosh(s*td)
+            a, d = 1+2*c, 1+c
+            det = a*d - 2*y*y
+            even, odd = a/det, 1/(d+2*r/bridge)
+            through, refl, cross = y/det, (even+odd)/2, (even-odd)/2
+            inv = (d/det, through, through, through, refl, cross, through, cross, refl)
+        return tuple((1-100/r if i%4 == 0 else 0)+100*x/r for i, x in enumerate(inv))
+
+    grid = [1e8*47**(i/100) for i in range(101)]
+    write(path, grid, (50,), divider)
+    dc = [divider(0)[i:i+3] for i in range(0, 9, 3)]
+    options = dict(mirch=EXE, ohms=ohms, dc=dc, max_error=.02)
+    fit = fit_touchstone(path, delays_s=(0,)*3, **options)
+    assert fit.state_space and fit.state_space.damping > 0
+    assert fit.gain_bound <= 1+1e-12 and fit.gain_scale == 1.
+    assert max(abs(x-y) for x, y in zip(sum(fit.dc_s, ()), divider(0))) < 1e-12
+    deck = fit.subckt("divider") + "Xc n1 0 n2 0 n3 0 divider\n"
+    worst = 0.
+    for f, matrix in ports(deck, ohms, "--linear", "101Meg", "4699Meg", "133"):
+        ref = divider(1j*math.tau*f)
+        worst = max(worst, *(abs(x-y) for x, y in zip(sum(matrix, []), ref)))
+    assert worst < 1e-6, worst
+    # Splitting the through delay equally between ports advances the
+    # prompt input reflection. It cannot describe matched fixtures.
+    refuse("matched fixtures", fit_touchstone, path, delays_s=(td/2,)*3, **options)
+    return worst
+
+
 def shared_states(path):
     # Unequal R-C-L arms meeting at a common hub. At each port eliminate
     # the matched source and arm node, then solve just the hub KCL.
@@ -1248,6 +1289,7 @@ with TemporaryDirectory() as folder:
     narrow = narrow_sweeps(path)
     two_poles(path)
     crossing(path.with_suffix(".s4p"))
+    divider = distributed_divider(path.with_suffix(".s3p"))
     shared = shared_states(path.with_suffix(".s4p"))
     rotating_mode(path.with_suffix(".s4p"))
     repeated = repeated_ladders(path.with_suffix(".s4p"))
@@ -1265,4 +1307,5 @@ with TemporaryDirectory() as folder:
         print(dict(max_midpoint_error=step[0], half_error_s=step[1],
                    split_and_pi=lines, clamp_error_v=clamp, resonance=ringing, mixed_modes=modes,
                    trace=trace, passive=passive, edge=edge, high_order=high, narrow=narrow, repeated=repeated,
-                   skin=skin, bus=bus, shared=shared, symmetric=symmetric, diplexer=split))
+                   skin=skin, bus=bus, shared=shared, divider=divider,
+                   symmetric=symmetric, diplexer=split))

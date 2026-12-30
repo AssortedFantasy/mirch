@@ -211,7 +211,11 @@ out/mirch channel board.s2p --ohms 50 50 --order 3 --max-error .002 -o board.inc
 Use `.include "board.inc"` and `Xlink tx 0 rx 0 channel`. The solver
 requires the same number of references as file ports. Pin pairs follow
 the file order. Use `--delays-s 5e-10 5e-10` to remove known 500 ps
-fixtures before fitting and restore them with physical delay elements.
+matched fixtures before fitting and restore them with physical delay
+elements. Each reflection is advanced by twice its port delay during
+fitting. A divider with a 250 ps path between ports can reflect
+immediately at its input. Subtracting 125 ps per port would make this
+reflection noncausal. Leave internal line delays in the measured data.
 Omit `-o` to print the deck, or combine `--json` and `-o` for fit data,
 pin order, error maxima and the DC matrix. The command creates a new
 include file only after all checks pass. Keep the original S file.
@@ -414,11 +418,19 @@ time_s dx/dt = a x + b u
            y = c x + direct u
 ```
 
-This path needs a clear numerical rank and training error at most
-10⁻⁷ before any permitted gain reduction. Measurement noise, missing
-resonances and weakly excited modes can prevent recovery. A quadratic
-energy inequality checked with exact integers certifies stability and
-the coherent gain bound of the emitted coefficients. Check the
+If the rank is unclear or larger than 40, the fitter can approximate
+a distributed response with up to 80 states. It includes the measured
+output waves in the state basis to discourage large high-frequency gain
+and adds a small amount of frequency-dependent damping that preserves
+DC. The include file and `state_space.damping` in JSON report the
+[normalized damping parameter](../tests/channel_fit/README.md#distributed-multiports).
+It is already included in the matrices. Either path requires training
+error at most 10⁻⁷ before any permitted uniform gain reduction.
+
+Measurement noise, missing resonances and weakly excited modes can
+prevent recovery. A quadratic energy inequality checked with exact
+integers certifies stability and the coherent gain bound of the emitted
+coefficients. Check the
 [derivation and independent star circuit](../tests/channel_fit/README.md#shared-states-from-frequency-differences)
 for the distinction between the certificate and sampled accuracy.
 
