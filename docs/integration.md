@@ -6,6 +6,8 @@ between two runs could still mislead a designer. They describe particular
 revisions and inputs. Recheck the relevant rows after changing a model,
 cache, solver or measurement.
 For CPU and toolchain changes, [compare the same design on several platforms](platforms.md).
+The [Yocto replay](../tests/yocto/README.md) groups 57 external reports
+by circuit and explains which answers still need a different experiment.
 
 ## From an existing circuit to a working comparison
 
