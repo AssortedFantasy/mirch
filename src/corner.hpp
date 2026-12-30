@@ -12,6 +12,9 @@ namespace mirch {
 // Reuse the two boundary problems for instantaneous algebraic outputs
 // when C, L or a source derivative varies. Static networks keep their cached factors.
 class SlopeCorners {
+public:
+    enum class Use { Transient, Adjoint, Shooting };
+private:
     friend class CapacitorCurrents;
     struct Drive {
         const Device* d;
@@ -42,13 +45,13 @@ class SlopeCorners {
         vector<Coil> coils;
         vector<std::pair<int,int>> outputs;
         Linear linear;
-        bool factored = false, sinusoidal = false;
+        bool factored = false, sinusoidal = false, affine = false;
         void input(const Device& d, int p, int n) {
             if (d.source.wave == Wave::DC) return;
             inputs.push_back({&d,p,n});
             sinusoidal |= d.source.wave == Wave::Sin;
         }
-        bool projects() const { return sinusoidal || !moving.empty() || !junctions.empty() || !laws.empty(); }
+        bool projects() const { return affine || sinusoidal || !moving.empty() || !junctions.empty() || !laws.empty(); }
         bool current_network(const Circuit&, vector<int>* mapping, bool junction, bool external = false);
         void solve_slopes(double t, const Vec& x, Stats&, bool jump = false);
         bool solve(double t, Vec& x, Stats&, const Vec* f = nullptr);
@@ -69,12 +72,13 @@ class SlopeCorners {
     const Circuit& circuit;
     void passive(const Circuit&, vector<int>* mapping, bool stage_adjoint);
     bool given, complete = false, coupled = false;
+    bool affine(const Circuit&, vector<int>* mapping, bool shooting);
     bool controlled(const Circuit&, vector<int>* mapping);
     bool voltage_jumps(const Circuit&);
-    SlopeCorners(const Circuit&, vector<int>* mapping, bool stage_adjoint = false);
+    SlopeCorners(const Circuit&, vector<int>* mapping, Use = Use::Transient);
 public:
-    explicit SlopeCorners(const Circuit& c, bool stage_adjoint = false)
-        : SlopeCorners(c,nullptr,stage_adjoint) {}
+    explicit SlopeCorners(const Circuit& c, Use use = Use::Transient)
+        : SlopeCorners(c,nullptr,use) {}
     ~SlopeCorners();
     bool update(double t, Vec&, Stats&);
     bool fixes_current() const { return !currents.ramps.empty(); }
@@ -91,9 +95,10 @@ public:
                !capacitive.outputs.empty() && capacitive.moving.empty() &&
                capacitive.junctions.empty() && capacitive.laws.empty();
     }
-    const auto& current_outputs() const { return capacitive.outputs; }
-    void current_tangents(const System&, vector<Vec>&, Stats&);
-    bool restart_currents(Vec&, Stats&);
+    bool replayable() const { return coupled || isolated_currents(); }
+    const auto& projected_outputs() const { return capacitive.outputs; }
+    void project_tangents(const System&, vector<Vec>&, Stats&);
+    bool restart_outputs(Vec&, Stats&);
     bool can_pull_back_currents() const;
     bool current_pullback(int branch, double weight, const System&, double t,
                           Vec& adj, Vec& lambda, Vec& slope, Stats&);

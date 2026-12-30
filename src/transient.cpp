@@ -1258,10 +1258,10 @@ public:
     }
 
     // After commit, observed_last holds the old state. Use projected
-    // increments only on algebraic currents, retaining the low bits of
+    // increments only on algebraic outputs, retaining the low bits of
     // every storage increment for shooting drift and adjoint replay.
-    void current_increments(const SlopeCorners& limits, const Vec& x) {
-        for (auto [row,i] : limits.current_outputs()) {
+    void projected_increments(const SlopeCorners& limits, const Vec& x) {
+        for (auto [row,i] : limits.projected_outputs()) {
             first[i] = observed_first[i] - observed_last[i];
             last[i] = x[i] - observed_last[i];
         }
@@ -2194,11 +2194,10 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     const Circuit& c = released ? *released : original;
     BehaviorEvents behavior;
     stats.method = charge ? "sdirk2-charge" : "sdirk2";
-    // Only an isolated ideal source current can change without changing
-    // any charge, flux, control or voltage in the stage equations.
-    SlopeCorners limits(c,tangent || observer);
-    const bool replay_currents = observer && (tangent || restart_state) && limits.isolated_currents();
-    const bool project_currents = replay_currents && limits.projects();
+    SlopeCorners limits(c,restart_state ? SlopeCorners::Use::Shooting :
+                          tangent || observer ? SlopeCorners::Use::Adjoint : SlopeCorners::Use::Transient);
+    const bool replay_outputs = observer && (tangent || restart_state) && limits.replayable();
+    const bool project_outputs = replay_outputs && limits.projects();
     behavior.start(c,x,limits.projects() && !tangent && !observer);
     const bool sensor_projection = !limits.supported() && sensed_capacitor_loop(c);
     std::optional<Integrator> solver;
@@ -2210,13 +2209,13 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     prepare_endpoint();
     auto verify = solver->has_feedback() ? regeneration_check(c,stats) : Sample{};
     if (solver->needs_projection_check() && !limits.supported()) check_open_motion(c);
-    if (observer && limits.projects() && !replay_currents)
+    if (observer && limits.projects() && !replay_outputs)
         throw Error("E_SENSITIVITY", "This storage constraint needs an instantaneous algebraic output derivative.");
     bool observed_current = false;
-    if (tangent && replay_currents)
-        for (auto [row,i] : limits.current_outputs()) for (const auto& q : c.queries)
+    if (tangent && replay_outputs)
+        for (auto [row,i] : limits.projected_outputs()) for (const auto& q : c.queries)
             observed_current |= q.index == i || q.negative == i;
-    if (observed_current && project_currents && !limits.can_pull_back_currents())
+    if (observed_current && project_outputs && !limits.can_pull_back_currents())
         throw Error("E_SENSITIVITY","Projected source current derivatives need fixed capacitors, "
                     "DC initialization and DC or undelayed SIN voltage drives.");
     if (mos) mos->start(c,x);
@@ -2266,8 +2265,8 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             throw Error("E_STEPS", budget.explain(c,stats,t,"SDIRK2"));
         // At coincident source and switch events process the source slopes
         // first. A W control can jump here. Publish a single right limit.
-        bool slope = restart && !retries && (restart_state && project_currents && !t
-            ? limits.restart_currents(x,stats) : limits.update(t,x,stats));
+        bool slope = restart && !retries && (restart_state && project_outputs && !t
+            ? limits.restart_outputs(x,stats) : limits.update(t,x,stats));
         auto jumps = [t](const BehaviorRate& r) { return r.at(t) != r.at(t,true); };
         if (restart && !retries && (std::ranges::any_of(rates,jumps) ||
             ((sensor_projection || std::ranges::any_of(mixed,jumps)) && (t > 0 || !c.opt.given)))) {
@@ -2280,10 +2279,10 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         if (switches && !retries && switches->update(x,t,stats)) transition();
         else if (slope) {
             solver->invalidate_limit();
-            if (tangent && (!replay_currents || (observed_current && (!project_currents || t != 0))))
+            if (tangent && (!replay_outputs || (observed_current && (!project_outputs || t != 0))))
                 throw Error("E_SENSITIVITY","Source slope change at " + number(t) + " s requires a one-sided derivative.");
             if (jump && (!tangent || observed_current)) right_pending = true;
-            else if (!replay_currents) marker = true;
+            else if (!replay_outputs) marker = true;
         }
         auto& step = *solver;
         if (holding && restart) holding = !slope && step.hold_start(x,t);
@@ -2487,7 +2486,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             marker = false;
         }
         if (!holding) step.commit(x, t, end, end == corner);
-        if (restart_state && project_currents) step.current_increments(limits,x);
+        if (restart_state && project_outputs) step.projected_increments(limits,x);
         if (mos) mos->commit();
         if (verify) verify(end,x);
         if (observer) step.observe(end, observer);

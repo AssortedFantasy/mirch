@@ -722,7 +722,7 @@ public:
         auto& out = design.out;
         if (c.opt.analysis == Analysis::Tran && std::any_of(c.queries.begin(),c.queries.end(),
             [](const Query& q){ return q.current; })) {
-            currents.emplace(c,true);
+            currents.emplace(c,SlopeCorners::Use::Adjoint);
             if (!currents->can_pull_back_currents()) currents.reset();
         }
         vector<Objective> rows;

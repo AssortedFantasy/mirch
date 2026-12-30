@@ -193,5 +193,7 @@ recovers the instantaneous current between corners. The original deck
 now takes 70 BDF, 360 trap or 1,831 SDIRK2 steps. The tests check KCL
 on all three methods, including a feedback resistor, a reversed sensor,
 a buffered transimpedance output and the one-sided limits at a PWL
-knot. A CCVS driving a capacitor
-directly may require a higher derivative and stays outside this solve.
+knot. The [sinusoidal constraint checks](../corner/README.md#sinusoidal-drive-through-a-controlled-source)
+also cover a CCVS driving a capacitor directly when the sensed current
+comes from a resistor. Sensing another displacement current can require
+a second derivative.

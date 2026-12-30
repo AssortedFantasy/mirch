@@ -164,9 +164,47 @@ At 1 GHz, a 1 V sine driving a 1 pF capacitor through a gain of two
 requires 12.56637 mA peak. Its instantaneous current vanishes a quarter
 cycle after launch even if an unrelated source introduces a corner there.
 
+## Sinusoidal drive through a controlled source
+
+A 100 kHz sine across 1 nF draws 628.318531 µA per volt of peak
+amplitude as it passes through zero. With a 100 Ω parallel load the
+source supplies 10 mA per volt at the voltage peak instead. In the
+dual circuit a 10 mA peak sine through 1 mH gives **2π V** at launch
+and **4π V** peak to peak. At `e0ede08` SDIRK2 ran out of representable
+time near the E or H branch current zero. G driving L stalled in Newton
+and BDF failed to recover the initial voltage. Even the independent
+I and L pair could fail shooting with `E_SENSITIVITY`.
+
+Run `python3 tools/test.py cli/corner` for all three transient methods
+and driven shooting. The original E, H and B voltage gains are 1, 2
+and 2. The 50 µs auto runs report 1.999994 V, 4.000000 V and 3.999999 V
+peak to peak, respectively. G, F, B and independent current drive give
+12.566370 V. The checks also compare signed point samples and both
+ends of a shooting cycle. Adding an RC control pole at the drive
+frequency gives the same steady voltage as shunting the directly
+driven coil with 628.318531 Ω. Both start at π V in steady state.
+Only the unshunted coil requires a voltage correction.
+
+For fixed linear RLC networks with SIN excitation, the
+[solver](../../src/corner.cpp) differentiates the storage-free equations,
+including resistive controls and current sensors. It keeps the original
+stage currents and voltages for charge and flux integration. To recover
+instantaneous samples it solves for slopes and algebraic corrections
+together. A correction can shift a capacitor component as a whole or
+change a branch current when the static constraints are insensitive
+to that coordinate. The same sparse matrix serves both stages, source
+corners, shooting restarts and the homogeneous orbit tangent.
+
+This extension detects individual unconstrained coordinates. It does
+not identify every linear combination of them. It requires fixed
+uncoupled storage and affine, time-independent behavioral laws.
+Sensing a capacitor current through H and driving another capacitor
+can require a second differentiation. The regression checks for a
+singular constraint diagnostic in that case.
+
 ## Unresolved observations
 
-The unsupported case inserts a resistive tap ahead of the buffer.
+The unsupported PWL-only case inserts a resistive tap ahead of the buffer.
 This control voltage has no prescribed slope in the capacitor graph. The SDIRK integrator permits
 an algebraic variable to jump in a short step after the breakpoint
 when the two stages agree to 0.1% of its increment. Nonlinear charge

@@ -186,10 +186,21 @@ struct SlopeCorners::Cutset {
 
 SlopeCorners::~SlopeCorners() = default;
 
-SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping, bool stage_adjoint)
+SlopeCorners::SlopeCorners(const Circuit& c, vector<int>* mapping, Use use)
     : circuit(c), given(c.opt.given) {
+    bool stage_adjoint = use != Use::Transient;
+    // Retain the smaller C,V projection and the coupled F/H solve
+    // where available. A G current driving L can require a projection
+    // even without a time-varying independent current source.
+    bool windings = use != Use::Adjoint && std::any_of(c.devices.begin(),c.devices.end(),
+            [](const Device& d){ return d.kind == Kind::L; });
+    if (windings && affine(c,mapping,use == Use::Shooting)) {
+        complete = coupled = true;
+        return;
+    }
     passive(c,mapping,stage_adjoint);
-    if (!complete && !stage_adjoint && controlled(c,mapping)) {
+    if (!complete && !windings && use != Use::Adjoint &&
+        (controlled(c,mapping) || affine(c,mapping,false))) {
         complete = coupled = true;
         return;
     }
@@ -404,6 +415,92 @@ void SlopeCorners::Cutset::solve(double t, const Vec& forcing, Vec& x, Stats& st
     throw Error("E_NEWTON","Failed to resolve the departing state.");
 }
 
+// Write the affine DAE as Gx + Cx' = b. The columns of N span ker C:
+// one common mode per ungrounded capacitor component, one coordinate
+// per storage-free branch. Winding currents are storage coordinates.
+// For a zero column of N'GN the corresponding stage value can be a
+// weighted average. Examples are the current through an
+// amplifier clamping a capacitor and the voltage across a driven coil.
+//
+// Replace that common-mode slope by a correction to the coordinate.
+// On storage rows solve C x' + G correction = -F. Replace the remaining
+// rows by differentiated algebraic constraints N'G x' = N'b'. The
+// correction leaves both Cx and N'Gx unchanged. This also differentiates
+// the controls through resistor dividers and branch-current sensors.
+bool SlopeCorners::affine(const Circuit& c, vector<int>* mapping, bool shooting) {
+    bool dependent = false, cap = false, ind = false, sine = false;
+    for (const auto& d : c.devices) {
+        if (d.model.relay || moving_storage(d)) return false;
+        switch (d.kind) {
+        case Kind::C: cap = true; break;
+        case Kind::L: ind = true; break;
+        case Kind::I: case Kind::V: sine |= d.source.wave == Wave::Sin; break;
+        case Kind::R: break;
+        case Kind::Physics:
+            if (!d.physics->behavior || d.physics->reads_time || d.physics->guarded ||
+                d.physics_count || !physics_model_props(*d.physics->model).is_linear) return false;
+            [[fallthrough]];
+        case Kind::G: case Kind::E: case Kind::H: case Kind::F: dependent = true; break;
+        default: return false;
+        }
+    }
+    if (!sine || !(cap || ind) || !(dependent || (shooting && ind))) return false;
+
+    Islands graph(c.nodes);
+    for (const auto& d : c.devices) if (d.kind == Kind::C && d.value) graph.join(d);
+    vector<int> root(c.size());
+    for (int i=0; i<c.size(); ++i) root[i] = i<c.nodes ? graph.root(i+1)-1 : i;
+    for (const auto& d : c.devices) if (d.kind == Kind::L) root[d.branch] = -1;
+
+    System sys;
+    stamp(c,Vec(c.size()),0,sys);
+    // Structural zeros only. Even a tiny shunt conductance must
+    // keep the corresponding terminal voltage in the DAE.
+    vector<bool> shifted(c.size());
+    for (int i=0; i<c.size(); ++i) shifted[i] = root[i] == i;
+    for (auto [i,j,g] : sys.df)
+        if (g && root[i]>=0 && root[j]>=0) shifted[root[j]] = false;
+    // A floating voltage branch has opposite incidences on its two
+    // terminals. They cancel in the component sum when C connects
+    // those terminals. A sensor can still read its current elsewhere.
+    auto row = [&](int i) { return i<0 ? -1 : root[i]; };
+    for (const auto& d : c.devices)
+        if ((d.kind == Kind::V || d.kind == Kind::E || d.kind == Kind::H ||
+             behavioral_voltage(d)) && row(d.pin[0]) == row(d.pin[1])) shifted[d.branch] = true;
+    for (const auto& d : c.devices) {
+        if (d.control >= 0) shifted[d.control] = false;
+        if (d.physics) for (auto [pin,branch] : d.physics->current_inputs) shifted[branch] = false;
+    }
+    if (std::none_of(shifted.begin(),shifted.end(),[](bool b){ return b; })) return false;
+
+    auto& net = capacitive;
+    net.affine = true;
+    net.rhs.resize(c.size());
+    auto shift = [&](int j) { return root[j]>=0 && shifted[root[j]] ? root[j] : -1; };
+    for (int i=0; i<c.size(); ++i) {
+        if (root[i]!=i) net.balance.emplace_back(i,i);
+        if (shift(i)>=0) net.outputs.emplace_back(shift(i),i);
+    }
+    for (auto [i,j,g] : sys.df) {
+        if (root[i]>=0 && !shifted[j]) net.matrix.push_back({root[i],j,g});
+        if (root[i]!=i && shift(j)>=0) net.matrix.push_back({i,shift(j),g});
+    }
+    for (auto [i,j,g] : sys.dq)
+        if (root[i]!=i && !shifted[j]) net.matrix.push_back({i,j,g});
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::V) net.input(d,d.branch,-1);
+        if (d.kind == Kind::I) {
+            int p = row(d.pin[1]), n = row(d.pin[0]);
+            if (p!=n) net.input(d,p,n);
+        }
+    }
+    if (mapping) {
+        mapping->assign(c.nodes+1,-1);
+        for (int i=0; i<c.nodes; ++i) if (!shifted[i]) (*mapping)[i+1] = i;
+    }
+    return true;
+}
+
 // A sensed voltage-source current can jump through a controlled law to
 // an algebraic voltage. Solve for both at once. Each C,V component has
 // one common-mode correction and relative slopes at all its other nodes.
@@ -615,7 +712,8 @@ void CapacitorCurrents::sample(const Circuit& c, const Vec& x, double begin, dou
             drive.slope = std::isfinite(drive.next) ?
                 (s.at(drive.next,0)-s.at(start,0))/(drive.next-start) : 0;
         }
-        net.rhs[drive.plus] = drive.slope;
+        if (drive.plus >= 0) net.rhs[drive.plus] += drive.slope;
+        if (drive.minus >= 0) net.rhs[drive.minus] -= drive.slope;
     }
     Stats temporary;
     Stats& work = stats ? *stats : temporary;
@@ -830,7 +928,14 @@ void SlopeCorners::Boundary::solve_slopes(double t, const Vec& x, Stats& stats, 
             for (size_t i=0; i<columns.size(); ++i) if (columns[i] >= 0)
                 matrix.push_back({row,columns[i],-slope.value[slope.partial[i]]});
         }
-        linear.solve(matrix,rhs,stats);
+        try {
+            linear.solve(matrix,rhs,stats);
+        } catch (const Error& e) {
+            if (!affine || e.code != "E_SINGULAR") throw;
+            throw Error(e.code, "Singular differentiated storage constraints. Check for an ideal "
+                        "controlled path requiring a second derivative or coupled algebraic jumps. " +
+                        string(e.what()));
+        }
         factored = moving.empty() && junctions.empty() && laws.empty();
     }
 }
@@ -914,23 +1019,27 @@ void SlopeCorners::project(double t, Vec& x, const System& sys, Stats& stats, co
     inductive.project(t,x,f,stats);
 }
 
-// Driven shooting starts with the previous period's arriving currents,
-// not a DC bias. Reconstruct the departing current absolutely, avoiding
-// a second copy of C*dV/dt at the start of every sinusoidal period.
-bool SlopeCorners::restart_currents(Vec& x, Stats& stats) {
+// A driven restart already includes the preceding period's arriving
+// currents and voltages. Reconstruct their departing values absolutely
+// so a sinusoidal slope contributes exactly once per period.
+bool SlopeCorners::restart_outputs(Vec& x, Stats& stats) {
     auto& net = capacitive;
     System sys;
     stamp(circuit,x,0,sys);
     std::fill(net.rhs.begin(),net.rhs.end(),0);
     for (auto [row,node] : net.balance) net.rhs[row] = -sys.f[node];
-    for (auto& drive : net.inputs) net.rhs[drive.plus] = drive.change(0);
+    for (auto& drive : net.inputs) {
+        double slope = drive.change(0);
+        if (drive.plus >= 0) net.rhs[drive.plus] += slope;
+        if (drive.minus >= 0) net.rhs[drive.minus] -= slope;
+    }
     return net.solve(0,x,stats,&sys.f);
 }
 
 // At fixed drive, perturbing the shooting state changes F and leaves
-// the prescribed source slopes and fixed capacitors unchanged.
-void SlopeCorners::current_tangents(const System& sys, vector<Vec>& columns, Stats& stats) {
-    if (!projects() || !isolated_currents()) return;
+// prescribed source slopes and the projection matrix unchanged.
+void SlopeCorners::project_tangents(const System& sys, vector<Vec>& columns, Stats& stats) {
+    if (!projects() || !replayable()) return;
     Vec df(circuit.size());
     for (auto& dx : columns) {
         std::fill(df.begin(),df.end(),0);

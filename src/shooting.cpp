@@ -272,17 +272,22 @@ Vec trajectory(const Circuit& c, Orbit& o, bool check_departure, size_t previous
         }
         t = end;
     };
-    // A PULSE slope change can jump an algebraic source current without
-    // changing a single capacitor voltage or inductor current. Keep the
-    // arriving endpoint for closure and depart from the updated current.
+    // A slope change can jump an algebraic current or voltage while
+    // preserving every storage coordinate. Keep the arriving endpoint
+    // for closure and start the next step with the departing values.
     Vec departure;
+    vector<bool> projected;
     auto jump = [&](double, const Vec& x) {
         const auto& before = o.steps.empty() ? o.start : o.steps.back().end;
-        for (int i=0; i<c.nodes; ++i)
-            require(x[i] == before[i], "Cannot differentiate a jumping node at an inductive cutset.");
-        for (const auto& d : c.devices)
-            if (d.branch>=0 && d.kind!=Kind::V)
-                require(x[d.branch] == before[d.branch], "Only an ideal voltage-source current can jump.");
+        if (projected.empty()) {
+            projected.resize(c.size());
+            SlopeCorners limits(c,SlopeCorners::Use::Shooting);
+            if (limits.replayable())
+                for (auto [row,i] : limits.projected_outputs()) projected[i] = true;
+            for (const auto& d : c.devices) if (d.kind == Kind::V) projected[d.branch] = true;
+        }
+        for (int i=0; i<c.size(); ++i) if (x[i] != before[i] && !projected[i])
+            throw Error("E_PSS","Cannot differentiate a jump at " + c.names[i] + ".");
         departure = x;
         for (int i=0; i<c.size(); ++i) {
             drift[i] += (long double)x[i]-before[i];
@@ -368,7 +373,7 @@ int contracting_power(Columns matrix, size_t steps) {
 // start is exactly zero, since only charge survives into the next stage.
 // For a failed power a single counterexample column ends that trial.
 int streamed_contraction(const Circuit& c, Orbit& o) {
-    SlopeCorners limits(c,true);
+    SlopeCorners limits(c,SlopeCorners::Use::Shooting);
     System sys;
     DevicePlan(c).evaluate(o.start,0,sys);
     const int n = c.size();
@@ -387,7 +392,7 @@ int streamed_contraction(const Circuit& c, Orbit& o) {
                 Tangent flow(c,o.start,columns,o.stats,&directions);
                 flow.replay(o,[](int,double,const System&,Vec&){},
                               [](double,double,const Columns&){});
-                limits.current_tangents(flow.sys,flow.state,o.stats);
+                limits.project_tangents(flow.sys,flow.state,o.stats);
                 for (int k=0; k<columns; ++k)
                     std::copy(flow.state[k].begin(),flow.state[k].end(),directions.begin()+k*n);
             }
@@ -403,7 +408,7 @@ int streamed_contraction(const Circuit& c, Orbit& o) {
 }
 
 Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
-    SlopeCorners limits(c,true);
+    SlopeCorners limits(c,SlopeCorners::Use::Shooting);
     const int n = c.size(), m = n + (p.phase>=0);
     dx.resize(m);
     Vec scale(m);
@@ -496,7 +501,7 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
                 if (p.phase>=0)
                     for (int i=0; i<n; ++i) y[i] -= s.f[i]*x[n];
             },skip);
-            limits.current_tangents(flow.sys,flow.state,o.stats);
+            limits.project_tangents(flow.sys,flow.state,o.stats);
             Vec y(x);
             for (int i=0; i<n; ++i) y[i] -= flow.state[0][i];
             if (shift) for (int i=0; i<n; ++i) y[i] += shift*x[i];
@@ -512,7 +517,7 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
         flow.replay(o,[](int,double,const System& s,Vec& y) {
             for (size_t i=0; i<y.size(); ++i) y[i] -= s.f[i];
         },skip);
-        limits.current_tangents(flow.sys,flow.state,o.stats);
+        limits.project_tangents(flow.sys,flow.state,o.stats);
         Entries matrix;
         for (int i=0; i<n; ++i)
             for (int j=0; j<m; ++j) {

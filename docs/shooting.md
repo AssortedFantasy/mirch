@@ -212,6 +212,13 @@ from KCL on restart and differentiates the same constraint for orbit
 closure. The [divider check](../tests/pss/check.py) compares current and
 voltage with their phasors at three different starting phases.
 
+For fixed linear circuits with SIN excitation, [controlled source
+checks](../tests/corner/README.md#sinusoidal-drive-through-a-controlled-source)
+include a source clamping a capacitor through a resistive control path
+and a current driving a winding directly. The restart recovers the
+instantaneous branch current or winding voltage. The orbit tangent
+uses the same differentiated equations with the drive held fixed.
+
 A DC equilibrium closes for any period. Before computing the period
 derivative on each autonomous trial, Mirch checks for motion. It stops
 with `E_PSS` if every sampled state range and accumulated drift fit
@@ -678,7 +685,7 @@ orbit. The direct solver handles up to 128 unknowns. The deck's `maxsteps`
 applies across warmup and all trials. PAC and PNoise allow 0–32 bands
 per side, with F at most 64/T. Use SDIRK2 and continuous device laws.
 Delayed lines, latched switches, moving storage, explicit
-behavioral time, jumping node voltages, some ideal algebraic constraints
+behavioral time, node jumps outside the supported projections, some ideal algebraic constraints
 and damped SIN drives are unsupported. PULSE edges including
 the delay must fit within a cycle. Time derivatives across discontinuous
 device events and arbitrary oscillator phase noise remain open.

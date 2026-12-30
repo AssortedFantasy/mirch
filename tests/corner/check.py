@@ -161,6 +161,97 @@ Vquiet q 0 pwl(0 0 .25n 0 .5n 0 1n 0)
           charge=0), abs_tol=2e-17)
 
 
+def sinusoidal_constraints():
+    # A peak-to-peak voltage alone cannot detect a bad displacement
+    # current or the wrong sign of a differentiated winding current.
+    sine = "V1 in 0 sin(0 1 100k)\n"
+    sense = "R1 in tap 100\nVs tap 0 0\n"
+    divider = "R1 in tap 100\nRb tap 0 100\n"
+    omega = math.tau * 100e3
+
+    def orbit(deck, warmup, signal, start):
+        result = subprocess.run([EXE, "pss", "-", "--period", "10u", "--warmup", warmup],
+                                capture_output=True, text=True, input=deck, timeout=10)
+        row = json.loads(result.stdout)
+        assert not result.returncode and row["status"] == "ok", (deck, row)
+        assert max(row["scaled_residual"], row["scaled_correction"]) <= 1, row
+        state = row["states"][signal]
+        for key in ("start", "end"):
+            assert math.isclose(state[key], start, rel_tol=3e-6), (deck, state, start)
+        return row["states"]
+
+    for control, law, gain in ((divider, "E1 out 0 tap 0 2", 1),
+                               (sense, "H1 out 0 Vs 200", 2),
+                               ("", "B1 out 0 V=2*v(in)", 2)):
+        source = f"i({law[:2]})"
+        deck = sine + control + law + f"""
+R2 out 0 100
+C2 out 0 1n
+.tran to=50u
+.measure vpp pp v(out) from=30u to=50u
+.measure supply {source} at=50u
+.measure stored i(C2) at=50u
+.measure peak {source} at=42.5u
+"""
+        displacement = gain * omega * 1e-9
+        for method in ("auto", "bdf", "trap"):
+            check(deck.replace(".tran", f".tran method={method}"),
+                  dict(vpp=2*gain, supply=-displacement, stored=displacement, peak=-gain/100),
+                  tolerance=1e-5)
+        orbit(deck, "20u", source, -displacement)
+
+    for drivers in (sine + "G1 0 out in 0 10m", sine + sense + "F1 0 out Vs 1",
+                    sine + "B1 0 out I=10m*v(in)", "I1 0 out sin(0 10m 100k)"):
+        deck = drivers + """
+L1 out 0 1m
+.tran to=50u
+.measure vpp pp v(out) from=30u to=50u
+.measure launch v(out) at=1f
+.measure reverse v(out) at=45u
+.measure peak i(L1) at=42.5u
+"""
+        voltage = omega * .01 * .001
+        for method in ("auto", "bdf", "trap"):
+            check(deck.replace(".tran", f".tran method={method}"),
+                  dict(vpp=2*voltage, launch=voltage, reverse=-voltage, peak=.01),
+                  tolerance=1e-5)
+        orbit(deck, "20u", "out", voltage)
+
+    # Branch incidence cancels within a floating capacitor component.
+    orbit(sine + divider + """E1 out ref tap 0 2
+C2 out ref 1n
+R2 ref 0 100
+.tran to=50u
+""", "0", "i(E1)", -omega*1e-9)
+
+    # A second differentiation would be needed to recover i(H1).
+    result = subprocess.run([EXE, "-"], capture_output=True, text=True, input=sine + """C1 in 0 1n
+H1 out 0 V1 100
+C2 out 0 1n
+.tran to=50u
+.measure peak i(H1) max
+""")
+    error = json.loads(result.stdout)["error"]
+    assert result.returncode and error["code"] == "E_SINGULAR", result
+    assert "second derivative" in error["message"], error
+
+    # At wRC = 1 the filtered control has sine phasor (1-j)/2.
+    # A current driving a winding shunted by R = wL gives the same
+    # voltage response. Only the unshunted node is algebraic.
+    states = orbit(sine + """R1 in tap 100
+C1 tap 0 15.9154943091895n
+G1 0 out tap 0 10m
+L1 out 0 1m
+G2 0 loaded in 0 10m
+L2 loaded 0 1m
+R2 loaded 0 628.3185307179587
+.tran to=50u
+""", "0", "out", math.pi)
+    for node in ("out", "loaded"):
+        assert math.isclose(states[node]["start"], math.pi, rel_tol=3e-6), states
+        assert math.isclose(states[node]["max"], math.sqrt(2)*math.pi, rel_tol=1e-5), states
+
+
 def unsupported():
     # The input across a resistor has no known derivative in the
     # capacitor graph. Keep the unresolved interval local to the probe.
@@ -340,6 +431,7 @@ if __name__ == "__main__":
     capacitor()
     mixed()
     controlled_voltage()
+    sinusoidal_constraints()
     unsupported()
     clipped_windows()
     continuous()
