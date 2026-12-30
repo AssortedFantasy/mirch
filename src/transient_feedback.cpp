@@ -1,5 +1,6 @@
 #include "transient_feedback.hpp"
 #include "feedback_graph.hpp"
+#include "prescribed_bridge.hpp"
 #include "bipolar.hpp"
 #include "compiled_plan.hpp"
 #include "device_plan.hpp"
@@ -18,6 +19,7 @@ bool nonlinear_storage(const Device& d) {
 
 Feedback::Feedback(const Circuit& circuit, bool linear_charge, bool sample_integrals)
     : c(circuit) {
+    if (prescribed_bridge(c)) return;
     locate_controls();
     if (!active()) return;
     if (!drivers.empty()) drive.resize(c.nodes);

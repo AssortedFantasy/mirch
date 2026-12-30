@@ -484,3 +484,24 @@ for method in ("bdf", "trap", "sdirk2"):
 # The second stage must still account for the weak common return.
 buck = next(cases.glob("04_*.cir")).read_text()
 close(run(buck, "run", "--json", overrides=("tran.method=sdirk2",)), "vo", .647235770146, 1e-5)
+
+# A high-side gate follows its source, but its Vgs is imposed by a
+# signal chain with no electrical feedback. At 1 us the conducting
+# channel is still fully enhanced. Solve its triode law against 0.2 ohm.
+bridge = (here / "prescribed.cir").read_text()
+row = run(bridge, "--profile")
+k = 5 * 1e-3 / 1e-6
+vds = 48 / (1 + 2*k + math.sqrt((1 + 2*k)**2 - 4*.1*k*24))
+close(row, "before", (24-vds)/.2, 1e-7)
+assert row["stats"]["steps"] < 6000, row
+assert row["stats"]["profile"]["accepted"]["feedback"] == 0, row
+# Measure both sides of the filter after commutation. All internal
+# capacitor and resistor currents cancel in the cut, down to its leak.
+detail = run(bridge, "--ask", "left find i(L1) at=5u", "--ask", "neutral find v(n) at=5u")
+close(detail, "left", read(detail, "after") + read(detail, "neutral")/1e5, 1e-10)
+close(detail, "after", read(row, "after"), 1e-7)
+# Even a weak explicit dependence on a channel voltage must restore
+# the regeneration check. The bias change here is negligible.
+loop = run(bridge.replace("v=.5+", "v=.5+1e-13*v(sw)+"), "--profile")
+assert loop["stats"]["profile"]["accepted"]["feedback"] > 0, loop
+close(loop, "after", read(row, "after"), 1e-7)

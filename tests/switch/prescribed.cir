@@ -1,0 +1,24 @@
+* Half bridge with a damped LC filter and a weakly grounded neutral
+.model ch nmos level=1 kp=5 vto=2
+.model catch d is=1n rs=.05 cjo=100p tt=5n
+Vbus bus 0 24
+Vtri tri 0 pulse(0 1 0 5u 5u .1u 11u)
+Bmod m 0 v=.5+.02*sin(2*3.14159265*1000*time)
+Bhi gate sw v=6*(1+tanh(40*(v(m)-v(tri)-.05)))
+Blo lo 0 v=6*(1+tanh(40*(v(tri)-v(m)-.05)))
+Mhi bus gate sw sw ch w=1m l=1u
+Mlo sw lo 0 0 ch w=1m l=1u
+Dlo 0 sw catch
+Dhi sw bus catch
+Csw sw 0 200p
+L1 sw a 1m
+R1 a b .2
+C1 b n 4.7u
+Rd b n 2
+Rn n 0 100k
+L2 b 0 .5m
+.tran to=5u
+.measure before find i(L2) at=1u
+.measure after find i(L2) at=5u
+.measure end_v find v(sw) at=5u
+.end

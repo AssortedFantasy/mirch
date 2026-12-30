@@ -639,7 +639,11 @@ In switched RLC networks with diode storage behind a series resistance,
 SDIRK2 can estimate [endpoint error](../tests/switch/README.md#ringing-after-the-inductor-current-reaches-zero)
 for internal states. Measurements and switch controls retain their
 interpolation tests. Add a measurement and refine tolerances to check
-the phase or peak of fast internal ringing.
+the phase or peak of fast internal ringing. The same estimate applies to
+[open-loop MOS1 bridges](../tests/switch/README.md#a-gate-that-follows-a-moving-source)
+with resistive junction contacts and insulated gates driven by static
+behavioral voltage laws from independent sources or time. A gate-to-source
+drive may float with its switch node.
 
 A [lossless line](../tests/line/README.md#switching-a-termination) can
 carry the wavefront launched by a switch, including reflected jumps.

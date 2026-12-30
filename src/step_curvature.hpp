@@ -2,6 +2,7 @@
 
 #include "junction_diode.hpp"
 #include "rectifier.hpp"
+#include "prescribed_bridge.hpp"
 #include "switches.hpp"
 #include "transient_feedback.hpp"
 
@@ -16,7 +17,7 @@ namespace mirch::sdirk {
 // Keep the original tests for controls and measurements.
 class EndpointError {
     vector<bool> interpolate;
-    Vec previous, previous_q;
+    Vec previous, previous_q, prior_flow, trial_flow;
     double last_h = 0, guard = 0;
 public:
     bool active() const { return last_h > 0; }
@@ -39,8 +40,10 @@ public:
 
     void prepare(const Circuit& c, const Switches* switches) {
         bool winding = false, storage = false;
+        bool bridge = !switches && prescribed_bridge(c);
         for (const auto& d : c.devices) {
             switch (d.kind) {
+            case Kind::NMOS: case Kind::PMOS: if (!bridge) return; break;
             case Kind::L: winding = true; break;
             case Kind::C: case Kind::K: case Kind::R: case Kind::V:
             case Kind::I: case Kind::D: break;
@@ -55,16 +58,20 @@ public:
             }
         }
         if (!winding || !storage) return;
-        if (!switches && !sine_rectifier(c)) return;
+        if (!switches && !sine_rectifier(c) && !bridge) return;
         // Derived measurements can depend on internal device variables.
         for (const auto& q : c.queries) if (q.device_current >= 0 || q.power) return;
         interpolate = switches ? switches->controls() : vector<bool>(c.size());
         auto protect = [&](int i) { if (i >= 0) interpolate[i] = true; };
-        for (const auto& d : c.devices) if (d.physics && d.physics->behavior)
+        for (const auto& d : c.devices) if (d.physics && d.physics->behavior && !bridge)
             for (int i : d.physics->resolved_pins) protect(i);
         for (const auto& q : c.queries) {
             protect(q.index);
             protect(q.negative);
+        }
+        if (bridge) {
+            prior_flow.resize(c.size());
+            trial_flow.resize(c.size());
         }
         previous.resize(c.size());
         if (!switches) previous_q.resize(c.nodes);
@@ -105,9 +112,19 @@ public:
         return std::max(estimate(h,di,previous[i])/amp,estimate(h,dq,previous_q[j])/charge);
     }
 
+    // An unobserved source behind a junction contact also carries
+    // displacement current. Track curvature of conduction separately
+    // to prevent a large resting charge from hiding a load change.
+    double flow(double h, int i, double d) {
+        if (prior_flow.empty() || interpolate[i]) return std::abs(d);
+        trial_flow[i] = d;
+        return active() ? estimate(h,d,prior_flow[i]) : std::abs(d);
+    }
+
     void commit(double h, const Vec& first, const Vec& last, const Vec& first_q, const Vec& last_q) {
         if (previous.empty()) return;
         last_h = h;
+        prior_flow.swap(trial_flow);
         for (size_t i=0; i<previous_q.size(); ++i) previous_q[i] = first_q[i]-gamma*last_q[i];
         for (size_t i=0; i<first.size(); ++i) previous[i] = first[i]-gamma*last[i];
     }

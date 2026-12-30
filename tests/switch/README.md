@@ -52,6 +52,40 @@ This is a local estimate. Long-lived ringing can accumulate phase error
 and shift a later commutation. If a decision depends on the ringing,
 measure the affected node and repeat at tighter tolerances.
 
+## A gate that follows a moving source
+
+The high-side gate in [prescribed.cir](prescribed.cir) moves with the
+switch node. Its gate-to-source voltage depends only on time and an
+independent triangular carrier. With no body effect or gate capacitance,
+the level-1 channel at fixed Vgs has nonnegative differential conductance
+in either direction. The solver checks this structure before treating
+the driver as independent. It follows the inputs of every behavioral
+voltage source to rule out feedback. Adding even a tiny voltage tap
+from the bridge restores the feedback test.
+
+Run `python3 tools/test.py cli/switch`. At 1 µs the gate is still at
+12 V relative to the source. With x the high-side drop in volts, the
+triode law and the 0.2 Ω path require
+`5000 (10 x − x²/2) = (24 − x)/0.2`. The small root predicts
+119.98799976 A. After commutation, summing KCL over the filter gives
+`I(L1) − I(L2) = V(n) / 100000`. The test checks this approximately
+−80 µA difference between two currents near 120 A.
+
+On base `afbe1b5` the 5 µs run used 10,721 accepted steps. With the
+prescribed gate drive, it uses 2,848 and gives 119.98799976 A before
+and 119.94521380 A after commutation. SDIRK2 estimates endpoint error
+on unmeasured states and on the conduction part of internal source
+currents. Measured quantities retain interpolation checks. The feedback
+and endpoint changes leave the nonlinear current chord test in place.
+
+For a filter connected to the rest of the bridge only by windings and
+resistive returns, Newton also balances the change in current across
+that boundary. It retains low bits of the accepted winding currents and
+shunt voltages. This avoids multiplying the rounding of a large current
+by a weak return resistance. The original KCL checks still apply to
+every node. This is a numerical test of an ideal model. A 24 V source
+driving a 0.2 Ω DC path can start with an unusually large current.
+
 ## Small-signal sign
 
 The [reference circuit](vswitch.cir) holds 1 V across a smooth VSWITCH.

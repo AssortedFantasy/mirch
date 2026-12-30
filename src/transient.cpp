@@ -123,6 +123,77 @@ class Integrator {
     StageCharge* charge;
     const SlopeCorners* cutset = nullptr;
     Entries branch_kcl = winding_branch_kcl(c);
+    // An RC filter with a weak neutral return can carry large winding
+    // currents. KCL summed over the filter cancels every internal branch.
+    // Correct its sum using changes from the accepted point, so one ulp
+    // of an absolute winding current cannot drive a fictitious neutral
+    // voltage. The original row residuals still decide convergence.
+    struct Filter {
+        vector<int> rows;
+        vector<std::pair<int,double>> boundary;
+    };
+    vector<Filter> filters;
+    Vec filter_tail;
+    vector<int> filter_variables;
+
+    void prepare_filters() {
+        NodeGroups groups(c.nodes+1);
+        for (const auto& d : c.devices) {
+            int p = d.pin[0], n = d.pin[1];
+            if (d.kind == Kind::L) continue;
+            if (d.kind == Kind::R && d.branch < 0) {
+                if (p >= 0 && n >= 0) groups.join(p+1,n+1);
+                continue;
+            }
+            if (d.kind == Kind::C) {
+                groups.join(p+1,n+1);
+                continue;
+            }
+            auto exclude = [&](int i) { if (i >= 0 && i < c.nodes) groups.join(0,i+1); };
+            for (int i : d.pin) exclude(i);
+            if (d.physics) for (int i : d.physics->resolved_pins) exclude(i);
+        }
+        vector<int> index(c.nodes+1,-1);
+        for (int i = 0; i < c.nodes; ++i) if (int root = groups.find(i+1)) {
+            if (index[root] < 0) {
+                index[root] = filters.size();
+                filters.emplace_back();
+            }
+            filters[index[root]].rows.push_back(i);
+        }
+        for (const auto& d : c.devices) if (d.kind == Kind::L || d.kind == Kind::R) {
+            for (int k : {0,1}) if (int root = groups.find(d.pin[k]+1)) {
+                if (root == groups.find(d.pin[1-k]+1)) continue;
+                auto& boundary = filters[index[root]].boundary;
+                if (d.kind == Kind::R) boundary.emplace_back(d.pin[k],1/d.value);
+                else boundary.emplace_back(d.branch,k ? -1. : 1.);
+            }
+        }
+        std::erase_if(filters,[&](const Filter& f) {
+            bool winding = false, shunt = false;
+            for (auto [i,v] : f.boundary) {
+                if (i < c.nodes) shunt = true;
+                else winding = true;
+            }
+            return !winding || !shunt;
+        });
+        if (filters.empty()) return;
+        filter_tail.resize(c.size());
+        vector<bool> seen(c.size());
+        for (const auto& f : filters) for (auto [j,v] : f.boundary) if (!seen[j]) {
+            seen[j] = true;
+            filter_variables.push_back(j);
+        }
+    }
+
+    void filter_increments(const Vec& dx) {
+        for (const auto& f : filters) {
+            long double sum = 0;
+            for (auto [j,v] : f.boundary) sum -= v*dx[j];
+            for (int i : f.rows) if (i != f.rows.front()) sum -= rhs[i];
+            rhs[f.rows.front()] = sum;
+        }
+    }
     struct Threshold { const Query* query; Metric direction; double level; };
     vector<Threshold> crossings;
     bool solved_integrals = false;
@@ -917,8 +988,11 @@ class Integrator {
             evaluate(state, end, eval_t, sys);
             for (int i = 0; i < c.size(); ++i) {
                 rhs[i] = -sys.f[i] - (second ? 0 : (1 - gamma) * forcing[i]);
-                double delta = sys.q[i] - accepted.q[i];
-                rhs[i] -= alpha * (delta - (second ? ratio * stage_q[i] : 0));
+                delta_q[i] = sys.q[i] - accepted.q[i];
+            }
+            if (second) plan.add_storage(first, delta_q);
+            for (int i = 0; i < c.size(); ++i) {
+                rhs[i] -= alpha * (delta_q[i] - (second ? ratio * stage_q[i] : 0));
             }
             // At the first stage the coil current is unchanged. At the
             // second, the first stage already computed the flux change.
@@ -978,6 +1052,7 @@ class Integrator {
             }
             if (cutset) cutset->current_constraints(rhs,&dx,(second ? 1 : gamma)*(end-t));
             if (try_average) winding_increments(branch_kcl,dx,rhs);
+            if (!filters.empty()) filter_increments(dx);
             // Modified Newton within this attempted step only. The two
             // stages have identical alpha. When Q depends explicitly on t,
             // never reuse a tangent across distinct stage times (t0 -> t1 -> t2).
@@ -1007,6 +1082,8 @@ class Integrator {
                 update = std::max(update, std::abs(rhs[i]) / tolerance(i, std::abs(state[i])));
                 state[i] = x[i] + dx[i];
             }
+            for (int i : filter_variables)
+                state[i] = (detail::DoubleDouble(x[i],filter_tail[i])+dx[i]).hi;
             // Keep the actual endpoint of a grounded ramp anchored to its
             // source. Thousands of rounded additions of exact increments
             // otherwise drift, especially on a falling ramp near zero.
@@ -1296,6 +1373,7 @@ public:
             cp.breakpoints(extra_breaks);
         }
         if (time_varying_charge) linear_charge = false;
+        if (floating_cap && !projects && sdirk::prescribed_bridge(c)) prepare_filters();
         // A floating differential port can amplify a single ulp of
         // common-mode voltage into an apparent step that persists for
         // every smaller h. Keep the tail for affine laws only.
@@ -1313,7 +1391,9 @@ public:
             // Apply fixed storage to the stage increments on both stamp
             // paths. Subtracting absolute C*V in the compiled path can
             // swamp the junction charge behind a coupling capacitor.
-            if (!time_varying_charge) {
+            // A clocked gate changes F at each stage but every native
+            // capacitor and winding on a prescribed bridge stays fixed.
+            if (!time_varying_charge || !filters.empty()) {
                 plan.split_storage();
                 if (direct) plan.compiled() = CompiledPlan(c,CompiledPlanOptions{.split_storage=true});
             }
@@ -1735,7 +1815,7 @@ public:
                     // change in current. Scale on conduction alone.
                     double limit = tolerance(i,conduction[i]) + 32*eps*
                         (std::abs(x[i]) + std::abs(first[i]) + std::abs(last[i]));
-                    double flow = std::abs(first[i] - gamma * last[i] - flow_defect[i]);
+                    double flow = first[i] - gamma * last[i] - flow_defect[i];
                     if (!std::isfinite(flow) || !std::isfinite(limit))
                         throw Error("E_NONFINITE", "Nonfinite current defect at " + c.names[i]);
                     if (!junction_contacts.empty() && junction_contacts[i].resistance > 0) {
@@ -1756,11 +1836,11 @@ public:
                             // SDIRK and trapezoid differ in transferred
                             // charge by h*(1-gamma)*(J1-lerp(J0,J2,gamma)).
                             double area = budget/((1-gamma)*(end-t));
-                            check_state(i,flow/std::max(factor*limit,area));
+                            check_state(i,std::abs(flow)/std::max(factor*limit,area));
                             continue;
                         }
                     }
-                    check_state(i, flow / (factor * limit));
+                    check_state(i, endpoint.flow(end-t,i,flow) / (factor * limit));
                     if (current_test[i] == Conduction) continue;
                 }
                 tol += charge_floor[i];
@@ -2018,6 +2098,10 @@ public:
             }
         }
         endpoint.commit(at_corner ? 0 : end-t,first,last,stage_q,delta_q);
+        // Carry the low word through accepted steps only. Otherwise
+        // rounding each update drifts off the filter constraint.
+        for (int i : filter_variables)
+            filter_tail[i] = (detail::DoubleDouble(x[i],filter_tail[i])+last[i]).lo;
         if (iterate_stages()) {
             add_linear_tail(sys,linear_tail);
             std::swap(accepted, sys);
