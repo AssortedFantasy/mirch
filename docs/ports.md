@@ -213,8 +213,8 @@ Omit `-o` to print the deck, or combine `--json` and `-o` for fit data,
 pin order, error maxima and the DC matrix. The command creates a new
 include file only after all checks pass. Keep the original S file.
 
-The default starts with one common real pole and can try shared
-denominators through order 12. Each candidate must meet `--max-error`
+The automatic search can fit a common real pole and shared denominators
+through order 12. Each candidate must meet `--max-error`
 on the training grid, be stable and pass the all-frequency gain check.
 A low-order approximation to a passive circuit can fail the gain check.
 When extrapolating DC, automatic selection can try a small uniform
@@ -315,6 +315,18 @@ residual seen or reach 10⁻⁷. The same all-frequency passivity test
 and independent validation apply. These limits describe
 the rational model between the delays. They are assumptions about
 unmeasured frequencies.
+
+For an equal-reference two-port spanning at most one octave of training
+data, automatic DC extrapolation can fit the
+[even and odd reflections](../tests/channel_fit/README.md#separate-poles-for-opposite-drives)
+independently. After removing known delays, the training data must have
+S11 = S22 and S12 = S21 to within 10⁻¹². Each mode can use up to 12
+poles. The modes and reconstructed matrix must meet the tighter of
+10⁻⁷ and `--max-error` on training data. Prefer these smaller fits
+if they need no gain reduction. Otherwise try the common denominator
+first. Check every withheld matrix entry against `--max-error` once.
+The JSON field `reflection_modes` gives the two sets of derivative
+states and endpoint assumptions in even, odd order.
 
 **DC is not identifiable from a finite band alone.** A through channel
 and an AC-coupled channel can agree within 0.002 from 10 MHz to 1 GHz,

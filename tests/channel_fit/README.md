@@ -208,6 +208,48 @@ seen, allowing a floor of 10⁻⁷ for the small loss correction. This
 rejects that example. A different unmeasured peak can still evade
 detection. No sample-only method can exclude arbitrary hidden modes.
 
+### Separate poles for opposite drives
+
+Ronna 10 and 21 exposed different limits of the shared denominator on
+`afbe1b5`. The four-arm quartz ladder has closely spaced resonances in
+a 40 kHz window around 10 MHz. The fit missed the training budget.
+The six-tank bandpass filter has fourteen independent storage states
+and no candidate through order twelve passed both fit and gain checks.
+
+Both networks are symmetric about their centers. Let H have rows
+(1, 1) and (1, −1). With equal references and the known fixture
+delays removed, H S Hᵀ / 2 is diagonal. Its entries are the reflections
+for equal and opposite drives. Identify each with the existing
+single-denominator solver. This separates nearly coincident poles
+of different modes and lets each mode use up to twelve states.
+
+The [emitted circuit](../../python/mirch/_channel_states.py) drives the
+two chains with H(V+ZI)/2 and combines their outputs with Hᵀ. The signs
+and halves are exact. Since H/√2 is orthogonal, the larger of the two
+all-frequency gain bounds covers every coherent two-port drive. Any
+loss correction applies to both modes. Certify the rounded gains and
+check the reconstructed four entries on training and withheld data.
+
+Run `python3 tests/channel_fit/check.py out/mirch --report` and inspect
+`symmetric`. The [check](check.py) changes the losses and capacitors,
+then multiplies the original chain matrices without splitting the
+circuit into modes. Compare the emitted subcircuits at 600 new
+frequencies in each band.
+
+| Circuit | Identified orders | Worst absolute complex S error |
+|---|---|---:|
+| Four 21 Ω quartz arms, 9.99 to 10.03 MHz | 5 and 5 | 1.52 × 10⁻⁹ |
+| Six 4.1 kΩ tanks, 700 to 1300 MHz | 7 and 7 | 9.84 × 10⁻⁹ |
+
+The quartz ports are open at DC. In the second circuit the input
+capacitors block DC, leaving an 8 MΩ shunt on each port. Expect
+reflection (8 MΩ − 50 Ω)/(8 MΩ + 50 Ω) and zero transmission before
+the reported 10⁻⁸ gain reduction. A matched attenuator on only one
+quartz port breaks the symmetry. Replacing only the first withheld
+matrix by zero must separately fail validation. A noisy measurement
+may hide symmetry, and narrow-band agreement cannot establish DC or
+accuracy between samples.
+
 ### Predicting the upper band edge
 
 Run `python3 tests/channel_fit/check.py out/mirch --report` and inspect
