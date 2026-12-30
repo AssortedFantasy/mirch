@@ -889,6 +889,13 @@ be driven relative to ground or its own source. Check both polarities.
 A drive referenced to the opposite winding can feed motion back into
 the gate and stays outside this rule.
 
+An uncoupled winding network with floating pulses can use the same
+BDF correction when each driver reaches its insulated gate through
+one series resistor. Require its own source as the pulse return and
+exclude other conducting paths at the gate and driver. All overlap
+and package capacitances remain in the solve. This selection changes
+the BDF order controller only.
+
 For these converters, a small amplitude loss can shift the resonant
 frequency through the diode capacitance. At full order use
 `0.99 clamp(2(s−5),0,1)` of `D6 − D5`, with the same step-growth taper
@@ -903,7 +910,12 @@ duration nor the remaining step budget enters this controller.
 Run `python3 tests/bdf_quality/check.py out/mirch`. Two source-referenced
 drivers excite opposite windings. The analytic linear response after
 200.125 periods exposes an 87 µV voltage error and a 5.5 µA current
-error. Move the diode capacitances onto the resonant nodes and compare
+error. Replacing the coupled pair with two independent leakage
+inductances and adding 5 Ω gate resistors leaves this prediction
+unchanged because the test gates draw no current. In a single leg on
+`afbe1b5` the order-two fallback took 106,605 steps and missed by
+28.47 mV. Corrected BDF5 takes 12,471 steps and misses by 87 µV.
+Move the diode capacitances onto the resonant nodes and compare
 with independent RK4 integration of the two-state circuit. Doubling the
 RK4 grid moved the voltage 0.16 µV. Starting from `da9d1c3`, BDF went
 from 15,803 to 10,015 steps. The voltage error increased from 41 to

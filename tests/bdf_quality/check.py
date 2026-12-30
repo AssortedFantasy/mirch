@@ -309,6 +309,17 @@ D1 0 d dm
     check(row, "i", i, 12e-6, "A")
     check(row, "j", -i, 12e-6, "A")
 
+    # Replace both windings by their leakage inductances and give
+    # each driver a series gate resistor. The insulated gates draw no
+    # current, so this uncoupled circuit must follow the same solution.
+    package = deck.replace(f"K1 L1 L2 {k}", "").replace(" 1u\n", " 20n\n")
+    package = package.replace("V1 g1 s1", "Rg1 g1 a 5\nV1 a s1")
+    package = package.replace("V2 s2 g2", "Rg2 b g2 5\nV2 s2 b")
+    row = execute(binary, package, edits=("tran.maxsteps=16000",))
+    check(row, "v", v, 125e-6, "V")
+    check(row, "i", i, 12e-6, "A")
+    check(row, "j", -i, 12e-6, "A")
+
     # Move both junctions onto the resonant nodes. Now the frequency
     # depends on amplitude. Integrate the independent two-state ODE
     # with RK4, splitting at the end of the ramp. The peak below 2 V

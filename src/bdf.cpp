@@ -45,6 +45,35 @@
 
 namespace mirch {
 
+// For uncoupled package leads, admit one series gate resistor
+// between each pulse and its insulated gate. The pulse must still
+// reference that channel's source. Keep gate capacitance and the
+// complete RLC network in both the circuit and the defect tests.
+static bool package_drives(const Circuit& c, std::map<std::pair<int,int>,bool>& floating) {
+    vector<int> lead(c.nodes,-1), count(c.nodes);
+    for (const auto& d : c.devices) {
+        auto [p,n,u,v]=d.pin;
+        if (d.kind==Kind::C || d.kind==Kind::K) continue;
+        if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {
+            for (int pin : {p,u,v}) if (pin>=0) ++count[pin];
+        } else {
+            for (int pin : {p,n}) if (pin>=0) ++count[pin];
+            if (d.kind==Kind::R && p>=0 && n>=0) {
+                lead[p]=n;
+                lead[n]=p;
+            }
+        }
+    }
+    for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {
+        int gate=d.pin[1], source=d.pin[2];
+        if (gate<0 || count[gate]!=1 || lead[gate]<0 || count[lead[gate]]!=2) return false;
+        auto drive=floating.find(std::minmax(lead[gate],source));
+        if (drive==floating.end()) return false;
+        drive->second=true;
+    }
+    return true;
+}
+
 // Forced, dissipative converters with stored junction charge can ring
 // for hundreds of cycles between edges. Require an independent pulse
 // on every gate. A high-side driver can prescribe Vgs directly instead
@@ -85,8 +114,11 @@ bool pulsed_mos_rectifier(const Circuit& c) {
         }
         if (d.source.wave!=Wave::DC) return false;
     }
-    if (!coupled || !storage || !load || !diode || !channel) return false;
-    for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {
+    if (!storage || !load || !diode || !channel) return false;
+    if (!coupled) {
+        if (std::any_of(pulse.begin(),pulse.end(),[](bool value){return value;}) ||
+            !package_drives(c,floating)) return false;
+    } else for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {
         const int gate=d.pin[1];
         if (gate<0) return false;
         auto drive=floating.find(std::minmax(gate,d.pin[2]));
@@ -96,7 +128,7 @@ bool pulsed_mos_rectifier(const Circuit& c) {
     // A pulse across another pair can be a winding excitation or part
     // of a feedback loop. Check all floating drives in either orientation.
     for (const auto& drive : floating) if (!drive.second) return false;
-    return validate_couplings(c);
+    return !coupled || validate_couplings(c);
 }
 
 // A continuous voltage controller can drive an insulated gate from a
