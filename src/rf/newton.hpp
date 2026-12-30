@@ -415,8 +415,9 @@ struct Balance {
     // On the initial grid we can instead start with the linearized
     // response to the full drive. Turning on a device may create a large
     // KCL error before the source currents catch up on the next step.
+    enum class Start { Predict, Damp, Refine };
     void newton(const Grid& grid, Vec& x, Vec& low, double tol, Entries& jac,
-                Linear& solve, Residual current, bool predict = false) const {
+                Linear& solve, Residual current, Start& start) const {
         Vec candidate(b.size()), candidate_low(b.size());
         Residual trial;
         bool fresh = jac.empty();
@@ -425,13 +426,13 @@ struct Balance {
             // A near-pole voltage can be so large that Newton cannot
             // resolve the state correction. Allow the damped retry
             // before diagnosing the pole on the last loaded Jacobian.
-            if (!predict) pole.verify(jac,b.size(),stats,true);
+            if (start != Start::Predict) pole.verify(jac,b.size(),stats,true);
             throw Error("E_HB_NEWTON", message);
         };
         double error = norm(current.value,current.scale);
         // An overdriven exponential junction can take many full Newton
         // updates to return to the range of quadratic convergence.
-        constexpr int limit = 80;
+        int limit = 80;
         for (int iter = 0; iter < limit; ++iter) {
             // A picoampere can drive a high-impedance node to volts. Check
             // the state correction even when the KCL residual is tiny.
@@ -441,6 +442,24 @@ struct Balance {
             if ((iter || !fresh || error == 0) && error <= tol && change <= tol) return;
             bool progress = false;
             double previous = error;
+            auto accept = [&](double alpha, double next) {
+                if (start == Start::Predict && !iter) {
+                    // Avoid iterating on a predictor whose roundoff alone
+                    // could dwarf the original imbalance.
+                    return next*std::numeric_limits<double>::epsilon() <= std::max(error,1.);
+                }
+                // Freeze both units and Jacobian during backtracking.
+                // With steep charge slopes a small voltage change can
+                // create a large high-frequency displacement current.
+                // On the damped restart compare J^-1 r in state units.
+                // Acceptance of the solution still checks both norms.
+                double contraction = 1-.001*alpha;
+                if (start != Start::Damp || !fresh || !iter)
+                    return norm(trial.value,current.scale) < contraction*error;
+                Vec step = trial.value;
+                solve.resolve(step,stats);
+                return correction(x,step) < contraction*change;
+            };
             for (double alpha = 1; alpha >= 1./4096; alpha *= .5) {
                 for (int i = 0; i < b.size(); ++i) {
                     double step = low[i] + alpha*current.value[i];
@@ -450,10 +469,7 @@ struct Balance {
                 try {
                     evaluate(grid,candidate,candidate_low,trial);
                     double next = norm(trial.value,trial.scale);
-                    // Freeze units during backtracking. Merely raising the
-                    // current scale must never count as residual reduction.
-                    if ((predict && !iter && alpha == 1) ||
-                        norm(trial.value,current.scale) < (1-.001*alpha)*error) {
+                    if (accept(alpha,next)) {
                         x.swap(candidate);
                         low.swap(candidate_low);
                         error = next;
@@ -464,6 +480,12 @@ struct Balance {
                 } catch (const Error& e) {
                     // A tentative diode bias can overflow on a full step.
                     if (e.code != "E_DEVICE" && e.code != "E_HB_RANGE") throw;
+                }
+                if (start == Start::Predict && !iter) {
+                    // Still at the DC point. Begin the retry here, using
+                    // the combined budget and the same first correction.
+                    start = Start::Damp;
+                    limit *= 2;
                 }
                 ++stats.rejected;
                 if (!fresh) break;
@@ -518,19 +540,22 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
     for (int iteration = 0; iteration < 12; ++iteration) {
         Grid grid{Axis(a),Axis(z)};
         Vec seed;
+        auto start = iteration ? Balance::Start::Refine : Balance::Start::Predict;
         if (!iteration) seed = x;
         try {
-            equations.newton(grid,x,low,tol,jac,solve,std::move(trial),!iteration);
+            equations.newton(grid,x,low,tol,jac,solve,std::move(trial),start);
         } catch (const Error& e) {
             // The linearized drive can overbias a junction. Retry from
             // the DC point with damping from the very first correction.
-            if (iteration || x == seed || (e.code != "E_HB_NEWTON" && e.code != "E_SINGULAR" &&
-                e.code != "E_NONFINITE" && e.code != "E_BACKWARD" && e.code != "E_HB_RANGE")) throw;
+            if (start != Balance::Start::Predict || x == seed ||
+                (e.code != "E_HB_NEWTON" && e.code != "E_SINGULAR" && e.code != "E_NONFINITE" &&
+                 e.code != "E_BACKWARD" && e.code != "E_HB_RANGE")) throw;
             ++equations.stats.rejected;
             x = std::move(seed);
             low.assign(x.size(),0);
             jac.clear();
-            equations.newton(grid,x,low,tol,jac,solve,{});
+            start = Balance::Start::Damp;
+            equations.newton(grid,x,low,tol,jac,solve,{},start);
         }
         // Test retained harmonics on an independent refinement. This checks
         // aliasing in nonlinear samples, not omitted Fourier coefficients.

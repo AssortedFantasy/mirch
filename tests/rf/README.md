@@ -71,8 +71,9 @@ orders (7, 2). The number of grid points depends on the waveform.
 * The nonlinear path starts with the linearized response to the full
   drive at the mean-drive operating point. If this overbiases a junction
   and the solve fails, Mirch retries from the operating point with damping
-  from the first step. Each attempt allows 80 iterations for overdriven
-  exponential junctions. It compensates linear sums and state updates, then
+  from the first step. The [damped retry](#stored-charge-and-strong-drive)
+  can begin immediately on an extreme prediction. Mirch compensates
+  linear sums and state updates, then
   evaluates currents F, charges Q and their analytic derivatives using
   the same device implementations as transient analysis. Each output
   mode h uses F[h] + jω[h]Q[h]. A Jacobian block couples h to m through
@@ -88,6 +89,44 @@ orders (7, 2). The number of grid points depends on the waveform.
   sections and probes an interior tap with an added AC current and load.
   All 154,050 real coefficients reduce to 300 for the coupled solve.
   The full and reduced answers agree to 1e-12 in volts or amps.
+
+## Stored charge and strong drive
+
+For a junction with transit time τ, a conduction current error at mode h
+also appears multiplied by jω[h]τ in the charge term. Backtracking on the
+largest raw residual can force tiny steps even when a voltage update
+would help. On the damped retry, after the first step and with a fresh
+Jacobian J, compare the size of J⁻¹r for the old and trial residuals.
+Both solves use the same factors and the same state units. Convergence
+still requires the physical residual and the state correction to pass,
+followed by the doubled-grid test.
+
+The initial prediction and the retry each allow 80 iterations. If the
+first full step overflows or its scaled residual times machine epsilon
+exceeds the larger of 1 and the initial residual norm, switch immediately
+to damping and use both budgets together. This is a starting heuristic.
+It cannot certify a unique or stable periodic orbit.
+
+Yotta 22 at `7e7b02a` exhausted both attempts. Its 3 V, 10 MHz source
+drives a junction with 50 ns transit time through 50 Ω and 200 nH.
+The first full prediction gave a scaled residual above 10³⁶.
+The requested order 15 now converges. The fifth harmonic is still
+0.33% below the settled transient.
+
+| Calculation | Fundamental peak (V) | Fifth peak (V) |
+| --- | ---: | ---: |
+| HB 15 | 0.276376994 | 0.175757924 |
+| HB 31 | 0.276248373 | 0.175696520 |
+| HB 63 | 0.276250175 | 0.176409498 |
+| HB 127 | 0.276250103 | 0.176342728 |
+| Transient 20 ps | 0.276250202 | 0.176344563 |
+| Transient 5 ps | 0.276250211 | 0.176344570 |
+
+For the transient, replace the tone by `sin(0 3 10Meg 0 0 90)`
+and use `.tran 5p 1u` and `.four 10Meg v(out)`. The nearby 2.8 V
+[check](check.py) also shifts the phase by 23° and reconstructs the
+output from the source current and the two linear impedances.
+Run `python3 tools/test.py rf` to repeat the checks.
 
 ## Would a 10 nA third harmonic limit pass?
 

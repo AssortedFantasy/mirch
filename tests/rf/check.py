@@ -334,6 +334,38 @@ R1 out 0 1t
     close(phasor(edited, 'spur'), final[2], 1e-10)
 
 
+def recovery():
+    # Large diffusion charge. A time shift must rotate the hth harmonic
+    # by h times the input phase. Independently recover output voltage
+    # from input current by applying KVL through the two linear sections.
+    deck = """.model j d is=1e-14 n=1.05 rs=1 cjo=2p tt=50n
+Vin in 0 tone(0 2.8 10Meg 0)
+Rs in a 50
+L1 a b 200n
+D1 b 0 j
+C1 b out 50p
+Rl out 0 50
+.hb freq=10Meg harmonics=31 rtol=1e-6
+"""
+    for h in (1, 5):
+        for key, probe in [('v', 'v(out)'), ('i', 'i(Vin)')]:
+            for part in ('real', 'imag'):
+                deck += f'.measure {key}{h}_{part} {probe} {part} k={h}\n'
+    deck += '.end\n'
+    y = run(deck)
+    shifted = run(deck.replace('10Meg 0)', '10Meg 23)'))
+    for h in (1, 5):
+        v = phasor(y, f'v{h}')
+        i = phasor(y, f'i{h}')
+        jw = 1j*math.tau*1e7*h
+        node = (2.8 if h == 1 else 0) + i*(50+jw*200e-9)
+        close(v, node*50/(50+1/(jw*50e-12)), 1e-10)
+        close(phasor(shifted, f'v{h}'), v*cmath.exp(1j*h*math.radians(23)), 1e-9)
+    # Settled .tran 20p 1u with .four 10Meg v(out), allowing for truncation.
+    close(abs(phasor(y, 'v1')), .26491701, 2e-5)
+    close(abs(phasor(y, 'v5')), .16096084, 3e-4)
+
+
 def amplifier():
     deck = (HERE.parent / 'bipolar/cases/amplifier.cir').read_text()
     ac = run(deck)
@@ -433,5 +465,6 @@ if __name__ == '__main__':
     balanced_junction()
     junction()
     nonlinear()
+    recovery()
     amplifier()
     ports()
