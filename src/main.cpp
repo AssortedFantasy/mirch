@@ -661,9 +661,13 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
                                     session ? session->mode() : "", gradient ? &record : nullptr);
         }
         Circuit compact;
+        const bool folded = flags.strategy == Strategy::Fold && !has_line(full) && quotient(full,compact);
+        // A declined quotient leaves the entire circuit available, including
+        // compact replicas with identical terminal voltage histories.
+        if (!folded && flags.strategy == Strategy::Fold && full.opt.method == TranMethod::Auto)
+            request.strategy = Strategy::Auto;
         const bool replicas = request.strategy == Strategy::Auto && request.trace.empty() &&
                               request.races.empty() && repeated_voltages(full,compact);
-        const bool folded = flags.strategy == Strategy::Fold && !has_line(full) && quotient(full,compact);
         Circuit& c = replicas || folded ? compact : full;
         RunStats stats;
         Results results;
@@ -674,6 +678,8 @@ bool run(const Flags& startup, const string& id, const vector<string>& args, Ses
             results = simulate(c, request, stats);
         else if (c.opt.analysis == Analysis::AC)
             stability = session->stability(c);
+        if (!folded && flags.strategy == Strategy::Fold)
+            stats.dispatch = "Fold unavailable. " + stats.dispatch;
         if (replicas) stats.dispatch += " Solved identical voltage-driven components once.";
         if (!full.derived.empty()) {
             append_derived(full.derived,c,results);

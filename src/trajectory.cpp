@@ -185,7 +185,7 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     if (switched) return choose(TranMethod::Sdirk2,"Latched switches require event localization.");
     if (c.opt.given)
         return choose(TranMethod::Sdirk2,"Explicit storage release can amplify tiny startup imbalances.");
-    if (request.specialized())
+    if (request.specialized() && request.strategy != Strategy::Extract)
         return choose(TranMethod::Sdirk2,"Retained the requested strategy's general fallback.");
 
     // Match excitation and storage once per region. Splitting parallel
@@ -340,7 +340,8 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
     };
     bool scheduled = switches && !delayed && switches->affine_controls();
     auto method = integrator(c, flags, delayed, switches.has_value(), stats);
-    if (scheduled && c.opt.method == TranMethod::Auto && !flags.specialized() && switches->rectifier()) {
+    if (scheduled && c.opt.method == TranMethod::Auto &&
+        (!flags.specialized() || flags.strategy == Strategy::Extract) && switches->rectifier()) {
         method = TranMethod::Bdf;
         stats.dispatch = "Scheduled switches with winding and dissipative junction storage.";
     }

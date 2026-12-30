@@ -221,8 +221,10 @@ inductance is allowed. The solver changes conductance only at accepted
 crossings, restores the storage constraints and restarts at order one.
 
 SDIRK2 still handles explicit state release, delayed lines, feedback or
-time-dependent device laws, moving storage and specialized fallback
-requests. A prebias clamp alone does not count as an independent drive.
+time-dependent device laws and moving storage. A successful `--fold`
+quotient keeps its SDIRK2 trajectory. When the quotient declines, the
+ordinary automatic selection runs, including compact replica detection.
+A declined `--extract` also permits the ordinary integrator choice. A prebias clamp alone does not count as an independent drive.
 For compact circuits with windings, automatic selection compares
 `maxsteps × cbrt(rtol)` to `stop / maxstep`. A smaller left side
 favors SDIRK2. This estimates the step margin for a BDF2 winding

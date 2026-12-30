@@ -478,6 +478,11 @@ final = 1-deficit*math.exp(-2)
 # capacitance constant. Device count does not select a different solver.
 small = driven
 single = run(small)
+# Neither a passive extraction nor a symmetry quotient applies. The
+# ordinary CMOS charge path remains available after either decline.
+for strategy in ("--extract", "--fold"):
+    assert run(small, strategy)["results"] == single["results"]
+    assert run(small, strategy, "tran.method=bdf", status="invalid") == "E_OPTION"
 driven = driven.replace("cgd=.5p", "cgd=15.625f")
 for line in ("Mn y 0 0 0 n", "Mp y rail rail rail p"):
     driven = driven.replace(line, "\n".join(line[:2]+str(i)+line[2:] for i in range(32)))
