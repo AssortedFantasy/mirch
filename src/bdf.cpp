@@ -979,6 +979,24 @@ class BDF {
     double tol(int i, double v) const {
         return (i<c.nodes ? c.opt.atol : 1e-3*c.opt.atol) + c.opt.rtol*std::abs(v);
     }
+
+    // A smooth trajectory has a much larger quadratic extrapolation
+    // miss than its fifth-order defect. The reverse can happen when a
+    // weak, stiff leakage mode excites the high-order recurrence. Check
+    // the quadratic on the same accepted points without another solve.
+    bool prefer_quadratic(const Formula& f, double error) const {
+        double r=f.r[1], s=f.r[2];
+        double w1=s/((1-r)*(s-r)), w2=r/((1-s)*(r-s));
+        for (int i : dynamic) {
+            auto change=[&](int k) {
+                return (past[k].x[i]-past[1].x[i])+(past[k].tail[i]-past[1].tail[i]);
+            };
+            double miss=change(0)-w1*change(2)-w2*change(3);
+            if (std::abs(miss)>=.5*error*tol(i,past[0].x[i])) return false;
+        }
+        return true;
+    }
+
     double boundary(double t) const {
         double end = c.opt.stop;
         for (auto d : drives) end = std::min(end, d->source.next(t));
@@ -2232,6 +2250,7 @@ public:
         bool restart_trap=false;
         BsimStall stall;
         double prior=1;
+        int quadratic_steps=0;
         bool replay = grid && !grid->record;
         StepBudget budget;
         while (t<c.opt.stop) {
@@ -2550,6 +2569,16 @@ public:
             // predictor, derivative and dense output all use the same order.
             bool ringing=false;
             for (auto& winding : windings) ringing |= winding.guard(past,c.opt.atol,converter);
+            // Give A-stable BDF2 time to grow through the unstable
+            // frequency range. Reconsider after a short block or at
+            // the next corner. No new step bypasses the defect tests.
+            if (past.size()==1) quadratic_steps=0;
+            if (rectifier && past.size()==7 && error>.02 && prefer_quadratic(f,error))
+                quadratic_steps=64;
+            if (quadratic_steps) {
+                --quadratic_steps;
+                ringing=true;
+            }
             if (ringing && order_limit>2) ++stats.bdf_order_drops;
             order_limit=ringing ? 2 : stats.bdf_order_limit;
             while (int(past.size())>order_limit+1) past.pop_back();

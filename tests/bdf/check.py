@@ -262,6 +262,35 @@ for method, steps in (("bdf", 6000), ("trap", 10000), ("sdirk2", 14000)):
     check(row, "is", -.01400976, 1e-7)
 
 
+# A weak leakage mode rides on the sinusoid after the diode turns off.
+# One full input cycle gives zero applied volt-seconds. Check the
+# primary flux against its lead drop and charge into the parallel RC.
+high_k = """Vin in 0 sin(0 20 100k)
+Rp in p .2
+Lp p 0 100u
+Ls s 0 25u
+K1 Lp Ls .9999
+D1 s out j
+.model j d(is=1u n=1.1 rs=.05 cjo=10p)
+C1 out 0 10u
+R1 out 0 20
+.tran to=10u maxstep=100n
+.measure ip i(Lp) at=10u
+.measure is i(Ls) at=10u
+.measure qp i(Lp) integral
+.measure qs i(Ls) integral
+.measure vo v(out) integral
+.measure end v(out) at=10u
+"""
+base = run(high_k, "tran.maxsteps=8000")
+r = {key: result["value"] for key, result in base["results"].items()}
+check(base, "qp", -(100e-6*r["ip"]+.9999*50e-6*r["is"])/.2, 1e-9)
+check(base, "qs", -10e-6*r["end"]-r["vo"]/20, 2e-10)
+tight = run(high_k, "tran.atol=5e-10", "tran.rtol=5e-7")
+check(tight, "end", r["end"], 4e-6)
+check(tight, "is", r["is"], 1e-10)
+
+
 # Keep a fast ringing voltage and current in view. With a reverse-biased
 # diode, negligible lead loss and a 1 TΩ shunt, the secondary obeys
 # x'' + w0²*x = k*sqrt(Ls/Lp)*w0²*sin(w*t). Its initial slope is zero.

@@ -167,6 +167,27 @@ BDF and SDIRK2 voltages differed from the prediction by 9.5 µV and
 31 µV respectively. Changing the lead to 1 µΩ still
 causes `E_NEWTON` on all three integrators, also on `e749ae1`.
 
+### When fifth-order extrapolation loses to a quadratic
+
+With a stiff leakage mode, the fifth-order recurrence can keep
+exciting tiny oscillations after the visible transient decays. For
+the sinusoidal filters above, compare the accepted normalized defect
+above 0.02 with the raw quadratic extrapolation miss at every dynamic
+variable. If the worst quadratic miss is less than half the defect,
+try A-stable BDF2 for up to 64 accepted steps before reconsidering
+high order. This is a cost heuristic. Preserve every subsequent
+state, projected charge, and residual check.
+
+Run `python3 tests/bdf/check.py out/mirch`. For 100 µH and 25 µH at
+k = 0.9999 the short-circuit secondary inductance is 5 nH. On
+`9b484b9` the first 10 µs took 68,457 steps. The same load now takes
+about 2,000. Check primary flux against the lead volt-seconds over
+one full sine period, and secondary charge against the load resistor
+and capacitor. Tightening both tolerances by 20× changes the output
+by 1.5 µV. At k = 0.99 the 80 µs run still costs about 531,000 steps.
+A fast periodic mode can be physical. Retain the separate 8 MHz
+phase and current test above.
+
 ### Step proposals during rectifier ringing
 
 For scheduled switches with windings and a charge-storing rectifier,
