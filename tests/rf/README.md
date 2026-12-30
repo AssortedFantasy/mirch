@@ -173,7 +173,8 @@ existing Gauss rule integrates these intervals. The refinement test
 bisects even the narrowest resulting panel. This costs extra device
 evaluations and can still miss a pulse between all probes.
 
-For these panels, Mirch compares mean-square nonlinear conduction
+On both Gauss panels and one- or two-axis FFT grids, Mirch compares
+mean-square nonlinear conduction
 current at a gate node against its retained Fourier power, including
 DC. If the RMS exceeds 1 pA and over half the power is missing, it
 reports `E_HB_ORDER`. A large omitted current through the drive
@@ -192,18 +193,49 @@ fundamental and third harmonic were 3.25264 V and 1.05854 V peak.
 Order 31 gave 3.25397 V and 1.06673 V, close to 3.25403 V and 1.06674 V
 from `.tran 5p 160n` and `.four 100Meg v(out)`.
 
-The BSIM4 amplifier (32) with a 50 Ω gate resistor and `igcmod=1`
-previously stalled during grid refinement. Adaptive integration alone
-gave 80.2865 mV at order 5 and 79.5702 mV at order 31. Both fail the
-current check. Inserting a 0 V ammeter in either direction after the
-50 Ω resistor, adding a 1 nH series inductor or enabling gate resistance
-modes 1 through 3 still triggers the diagnostic at order 5. Reducing
-the drive to 15 mV lets the original and both ammeter variants solve
-at 5.22715 mV output. Replacing the cosine drive by a 90° sine with the same
-bias and amplitude and using `.tran 0.5p 8n` and `.four 1G v(d)`
-gave **230.921 mV**. Changing the phase to 0° or −90° moved that
-magnitude by less than 1 nV. A transient and a truncated periodic solve
-need not reach the same trajectory. The discrepancy remains open.
+The BSIM4 amplifier (Exa 32, Yotta 06) has a 50 Ω gate resistor and
+`igcmod=1`. With a 150 mV drive the earlier DC start at `7e7b02a`
+produced 79.5702 mV at order 31 before the current check rejected it.
+A settled transient gives **230.921 mV**. A concentrated drain spectrum
+on the transient trajectory cannot rule out a narrow gate-current pulse
+on a different HB trajectory.
+
+For a loaded gate, [the initial guess](../../src/rf/gate_seed.hpp) now
+uses two SDIRK2 cycles at the faster fundamental. The first drive on
+each axis defines a zero crossing for startup. For two tones, sweep
+the slower phase through `2Hslow+1` equally spaced offsets. At every
+instant the slow phases form a uniform grid. Over the second cycle
+the fast phase covers one turn. Projecting the states with the actual
+frequencies and phase offsets gives an estimate of each signed mode
+without waiting for a beat. The transient uses `rtol=1e-3` and
+`atol=1e-6` only for this estimate. HB then solves at the requested
+settings and checks grid refinement and omitted current as usual.
+
+The warmup has a shared budget of 32,768 accepted steps, counted in
+`stats.steps`. Lines, MIX sources and systems above 2,048 unknowns skip
+it. A failed warmup can fall back to the DC start. Neither approach
+guarantees a unique or stable branch. A single warmup cycle can be too
+short, particularly on lightly damped circuits.
+
+Reproduce with `python3 tests/exa/replay.py out/mirch-models --case 32`.
+With `.tran 0.5p 8n` and `.four 1G 100 v(d) v(g)` the drain and gate
+fundamentals are 230.92072 and 120.12194 mV. Order 31 gives 230.92109
+and 120.12190 mV. Order 63 gives 230.92069 and 120.12194 mV. Order 5
+still reports `E_HB_ORDER`, including with a 0 V ammeter, 1 nH inductor
+or `rgatemod=1`.
+
+For two 50 mV tones at 1 and 1.01 GHz (Yotta 07), the DC start stalled.
+Check the 1 GHz fundamental and 990 MHz intermodulation against bins
+100 and 99 of `.four 10Meg 101 v(d) v(g)` after `.tran 2p 110n`.
+
+| Method | Drain at 1 GHz | Drain at 990 MHz | Gate at 1 GHz |
+|---|---:|---:|---:|
+| 5 × 5 | 3.03461 mV | 10.39537 mV | 48.05935 mV |
+| 9 × 9 | 3.07347 mV | 10.33620 mV | 48.06406 mV |
+| Transient | 3.07384 mV | 10.33505 mV | 48.06411 mV |
+
+The 5 × 5 basis still misses the fundamental by 1.3% despite passing
+the grid and current checks. Increase both orders for a tighter result.
 
 ## Does a local spur cancel at the supply?
 

@@ -35,19 +35,33 @@ inline Vec gate_seed(const Circuit& original, Balance& equations, const Vec& dc,
     o.stop = 2/fast;
     o.maxstep = 1/fast/count;
     if (!std::isfinite(o.stop) || !(o.maxstep > 0)) return {};
+    // Put the first drive on each axis at its rising zero crossing.
+    // A crest can bias the static startup on the far side of a gate
+    // current peak. Undo both time origins in the projection below.
+    auto origin = [&](double freq, int order) {
+        for (const auto& d : original.devices) if (d.source.wave == Wave::Tone) {
+            const auto& a = d.source.args;
+            int k = tone_order(a[2],freq,order);
+            if (k && a[1] != 0) return (-90-std::remainder(a[3],360.))/(360*k);
+        }
+        return 0.;
+    };
+    double first = origin(o.freq,o.harmonics), other = origin(o.freq2,o.harmonics2);
     Vec seed = dc;
     seed.resize(b.size());
     for (int shift = 0; shift < shifts; ++shift) {
         double offset = double(shift)/shifts;
+        double alpha = first + (second ? offset : 0);
+        double beta = other + (second ? 0 : offset);
         for (size_t j = 0; j < c.devices.size(); ++j) {
             const auto& s = original.devices[j].source;
             if (s.wave != Wave::Tone) continue;
             const auto& a = s.args;
-            int multiple = second ? tone_order(a[2],o.freq,o.harmonics)
-                                  : tone_order(a[2],o.freq2,o.harmonics2);
+            int k = tone_order(a[2],o.freq,o.harmonics);
+            int l = tone_order(a[2],o.freq2,o.harmonics2);
             auto& signal = c.devices[j].source;
             signal.wave = Wave::Sin;
-            signal.args = {a[0],a[1],a[2],0,0,90+std::remainder(a[3],360.)+360*multiple*offset};
+            signal.args = {a[0],a[1],a[2],0,0,90+std::remainder(a[3],360.)+360*(k*alpha+l*beta)};
         }
         Vec previous(b.n), state(b.n);
         double before = 0;
@@ -62,7 +76,7 @@ inline Vec gate_seed(const Circuit& original, Balance& equations, const Vec& dc,
                     state[i] = std::lerp(previous[i],value(x,i),u)-dc[i];
                 for (int h = 0; h < b.count(); ++h) {
                     auto m = b.modes[h];
-                    double phase = m.omega*time + turn*offset*(second ? m.k : m.l);
+                    double phase = m.omega*time + turn*(m.k*alpha+m.l*beta);
                     Complex weight = std::polar(1./(shifts*count),-phase);
                     for (int i = 0; i < b.n; ++i) b.add(seed,h,i,weight*state[i]);
                 }

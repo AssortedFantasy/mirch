@@ -120,14 +120,43 @@ def check(args, i, work):
             control = work / "gate.cir"
             text = path.read_text()
             for variant in (text.replace("Rg in g 50", "Rg in g2 50\nVsense g2 g 0"),
+                            text.replace("Rg in g 50", "Rg in g2 50\nLs g2 g 1n"),
                             text.replace("igcmod=1", "igcmod=1 rgatemod=1")):
                 control.write_text(variant)
                 refusal = invoke("run", control, code=1)
                 require(refusal["error"]["code"] == code, refusal)
             transient = text.split(".hb freq")[0].replace("tone(", "sin(").replace("1G 0)", "1G 0 0 90)")
-            control.write_text(transient + ".tran 0.5p 8n\n.four 1G v(d)\n.end\n")
-            first = invoke("run", control)["results"]["four.v(d)"]["harmonics"][0]
-            near(first["magnitude"], .230921, .0001)
+            control.write_text(transient + ".tran 0.5p 8n\n.four 1G 100 v(d) v(g)\n.end\n")
+            reference = invoke("run", control)["results"]
+            drain = reference["four.v(d)"]["harmonics"][0]["magnitude"]
+            gate = reference["four.v(g)"]["harmonics"][0]["magnitude"]
+            near(drain, .230921, 1e-6)
+            near(gate, .120122, 1e-6)
+            for order, tolerance in ((31, 5e-7), (63, 1e-7)):
+                deck = text.replace("harmonics=5", f"harmonics={order}")
+                control.write_text(deck.replace(".end", ".measure vg1 v(g) mag k=1\n.end"))
+                solved = invoke("run", control)["results"]
+                near(solved["vd1"]["value"], drain, tolerance)
+                near(solved["vg1"]["value"], gate, tolerance)
+
+            # Two 50 mV tones. The third-order product at 990 MHz has
+            # a larger drain response than the 1 GHz fundamental.
+            pair = text.split(".hb freq")[0].replace("Vin in 0 tone(0.65 0.15 1G 0)",
+                "V1 mid 0 tone(0.65 0.05 1G 0)\nV2 in mid tone(0 0.05 1.01G 0)")
+            time_deck = pair.replace("tone(", "sin(").replace("G 0)", "G 0 0 90)")
+            control.write_text(time_deck + ".tran 2p 110n\n.four 10Meg 101 v(d) v(g)\n.end\n")
+            reference = invoke("run", control)["results"]
+            for order, tolerance in ((5, 65e-6), (9, 2e-6)):
+                control.write_text(pair + f""".hb freq=1G harmonics={order} freq2=1.01G harmonics2={order} rtol=1e-6
+.measure fund v(d) mag k=1 l=0
+.measure im3 v(d) mag k=2 l=-1
+.measure gate v(g) mag k=1 l=0
+.end
+""")
+                solved = invoke("run", control)["results"]
+                for name, node, harmonic in (("fund", "d", 100), ("im3", "d", 99), ("gate", "g", 100)):
+                    peak = reference[f"four.v({node})"]["harmonics"][harmonic-1]["magnitude"]
+                    near(solved[name]["value"], peak, tolerance)
         return "unresolved " + code
     require(row["solve"] == "ok", row)
     if i in PERIOD:
