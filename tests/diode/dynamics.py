@@ -82,6 +82,36 @@ D1 pad 0 dm
         close("divider peak", rows["peak"]["value"], abs(h), 5e-6)
 
 
+def stacked_supply(run):
+    # The grounded supply fixes the tap at -0.5 V, the floating one
+    # sets top to 0 V. The 10 kΩ load prevents a series-chain reduction.
+    deck = """Vtop top mid .5
+Vbottom mid 0 -.5
+Rmid mid 0 10k
+I1 0 pad sin(0 .3m 1Meg)
+R1 pad 0 1k
+D1 pad top dm
+.model dm d is=1e-24 m=0 cjo=2p rs=1
+.tran to=2u method=sdirk2
+.measure v v(pad) at=1u
+.measure peak v(pad) max from=1u to=2u
+"""
+    s = 2j*math.pi*1e6*2e-12
+    h = .3e-3/(.001+s/(1+s))
+    reverse = deck.replace("top mid .5", "mid top -.5").replace("mid 0 -.5", "0 mid .5")
+    for sign, card in ((1, deck), (-1, reverse)):
+        rows = run("-", "tran.maxsteps=4000", text=card)["results"]
+        close("stacked phase", rows["v"]["value"], h.imag, 1e-5)
+        close("stacked peak", rows["peak"]["value"], abs(h), 5e-6)
+        # At a full drive period the input current vanishes. The upper
+        # supply carries -Vpad/R and the tap adds 50 µA to the return.
+        rows = run("-", text=card+""".measure upper i(Vtop) at=1u
+.measure lower i(Vbottom) at=1u
+""")["results"]
+        close("stacked upper", sign*rows["upper"]["value"], -h.imag/1000, 1e-5)
+        close("stacked lower", sign*rows["lower"]["value"], 50e-6-h.imag/1000, 1e-6)
+
+
 def parallel_charge(run):
     # With RS=0 the diode current crosses zero as the ramp starts
     # discharging both capacitors. Raw SDIRK stages in the sensitivity
@@ -338,6 +368,7 @@ def check(run, reference):
     floating_returns(run)
     storage(run)
     internal_contact(run)
+    stacked_supply(run)
     parallel_charge(run)
     driven_pair(run)
     optical(run)

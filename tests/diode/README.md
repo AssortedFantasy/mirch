@@ -285,3 +285,19 @@ this predicts 3.76872051 mV peak. The 1 Ω and 1 kΩ loads took
 The linear divider checks phase and amplitude. It cannot establish
 accuracy under reverse recovery. The [switch test](../switch/README.md#floating-plates-and-junction-contacts)
 compares observed and internal diode currents during commutation.
+
+### Stacked voltage supplies
+
+A loaded midpoint between ideal voltage sources breaks the series
+identity. For an unsampled tree of independent sources rooted at
+ground, sum each child's KCL into its parent after adding the signed
+junction charges. Internal source currents cancel. This changes only
+the conduction and displacement tests. It leaves the stage equations
+intact. Trees with a sensed or sampled source, other voltage branches
+or a prior series reduction keep the previous tests.
+
+In `stacked_supply` the upper source holds the diode return at 0 V.
+The lower source also feeds a 10 kΩ midpoint load. The linear RC
+transfer predicts −3.769315 mV at 1 µs. With either source orientation
+the internal calculation used 2,020 steps, compared with 10,233 when
+measuring both source currents. Those probes also check the 50 µA tap.

@@ -105,6 +105,7 @@ class Integrator {
 #ifdef MIRCH_BSIM4
     Vec charge_scale;
 #endif
+    vector<std::pair<int,int>> supply_ties;
     vector<std::pair<int,int>> negative_contacts;
     vector<std::pair<int,int>> contact_charges; // external pin and intrinsic node
 #ifdef MIRCH_OSDI
@@ -243,6 +244,63 @@ class Integrator {
         }
     }
 
+    // Grounded trees of independent voltage sources can have loaded
+    // intermediate taps. For each unsampled source sum KCL over its
+    // descendants. Child branch currents cancel, leaving exactly one
+    // source current and the signed conduction and charge of the loads.
+    void prepare_supply_trees(const vector<bool>& sampled, vector<int>& source) {
+        if (std::none_of(voltage_branches.begin(),voltage_branches.end(),[](auto d) {
+                return d->kind == Kind::V && d->pin[0] >= 0 && d->pin[1] >= 0;
+            })) return;
+        vector<vector<int>> incident(c.nodes);
+        vector<bool> seen(c.nodes), loaded(c.nodes);
+        for (const auto& d : c.devices)
+            if (junction_diode(d) && junction_storage(d) && d.branch >= 0 && !sampled[d.branch])
+                for (int k : {d.pin[0],d.pin[1]}) if (k >= 0) loaded[k] = true;
+        for (size_t j=0; j<voltage_branches.size(); ++j)
+            for (int k : charge_ports[j].pin) if (k >= 0) incident[k].push_back(j);
+        vector<std::pair<int,int>> tree;
+        for (size_t root=0; root<voltage_branches.size(); ++root) {
+            auto [p,n] = charge_ports[root].pin;
+            if ((p<0) == (n<0)) continue;
+            int start = std::max(p,n);
+            if (seen[start] || incident[start].size() == 1) continue;
+            seen[start] = true;
+            tree.assign(1,{start,root});
+            bool valid = true;
+            for (size_t j=0; j<tree.size(); ++j) {
+                auto [node,incoming] = tree[j];
+                auto d = voltage_branches[incoming];
+                auto pins = charge_ports[incoming].pin;
+                // Leave sampled, sensed and series-reduced paths alone.
+                if (d->kind != Kind::V || sampled[d->branch] ||
+                    d->pin[0] != pins[0] || d->pin[1] != pins[1]) valid = false;
+                for (int edge : incident[node]) if (edge != incoming) {
+                    auto [a,b] = charge_ports[edge].pin;
+                    int next = a == node ? b : a;
+                    if (next < 0 || seen[next]) { valid = false; continue; }
+                    seen[next] = true;
+                    tree.emplace_back(next,edge);
+                }
+            }
+            if (!valid) continue;
+            // Only change branches on paths from junction loads to
+            // ground. Fold each child's KCL into its parent before the
+            // parent contributes to the next sum.
+            for (auto it=tree.rbegin(); it!=tree.rend(); ++it) {
+                auto [node,edge] = *it;
+                if (!loaded[node]) continue;
+                auto& port = charge_ports[edge];
+                source[node] = port.branch;
+                int& parent = port.pin[port.pin[0] == node ? 1 : 0];
+                if (parent < 0) continue;
+                supply_ties.emplace_back(parent,node);
+                loaded[parent] = true;
+                parent = -1;
+            }
+        }
+    }
+
     // A raw stage displacement current comes from a charge difference
     // divided by h. Treating it as an instantaneous sample can collapse
     // h, even at RS = 0 when an adjoint needs the unprojected stages.
@@ -258,6 +316,7 @@ class Integrator {
             for (int k : {p,n}) if (k >= 0)
                 source[k] = (driver && source[k] == -1) ? d->branch : -2;
         }
+        prepare_supply_trees(sampled,source);
         // A passive resistive lead can put the junction one or more
         // nodes away from the drive. Sum KCL over a lead with a single
         // unobserved grounded driver. Internal resistor currents cancel.
@@ -316,6 +375,7 @@ class Integrator {
                 (side ? negative_contacts : contact_charges).emplace_back(pin,d.physics_start);
             }
         }
+        for (auto [parent,child] : supply_ties) current_test[source[parent]] = Both;
         // A coupling capacitor can be the only load on this lead.
         // Sum its displacement current into the driver test too. The
         // RC group excludes sensed currents and multiple sources.
@@ -341,6 +401,7 @@ class Integrator {
     void sum_contacts(Fields&... fields) const {
         for (auto [pin,inner] : contact_charges) ((fields[pin] += fields[inner]),...);
         for (auto [pin,inner] : negative_contacts) ((fields[pin] -= fields[inner]),...);
+        for (auto [parent,child] : supply_ties) ((fields[parent] += fields[child]),...);
     }
 
     // A large stationary Q can hide a small changing conduction load
