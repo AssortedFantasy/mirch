@@ -92,6 +92,10 @@ struct Balance {
     vector<bool> external;
     enum class Gate { None, Fixed, FreeReturn, Loaded };
     vector<Gate> gates;
+    // A series gate resistance may carry much more current than the
+    // tunnel path. Sum external and private gate rows to cancel it.
+    // Only a terminal shared exclusively by gates permits this sum.
+    vector<vector<int>> gate_contacts;
     bool gate_current = false;
     const vector<Surface> surfaces;
 
@@ -124,6 +128,27 @@ struct Balance {
                 for (int i : terminals) if (fixed.find(i+1) != 0) path = Gate::FreeReturn;
                 if (fixed.find(gate+1) != 0) path = Gate::Loaded;
                 gates[row] = std::max(gates[row],path);
+            }
+            if (active.opt.harmonics2) {
+                vector<bool> shared(b.n);
+                vector<std::pair<int,int>> contacts;
+                for (const auto& d : active.devices) {
+                    auto mark = [&](int i) { if (i >= 0) shared[i] = true; };
+                    for (int j = 0; j < 4; ++j)
+                        if (j != 1 || !d.bsim || !d.bsim_gate_current) mark(d.pin[j]);
+                    if (d.physics) for (int i : d.physics->extra_pins) mark(i);
+#ifdef MIRCH_OSDI
+                    if (d.osdi_binding) for (int i : d.osdi_binding->pins) mark(i);
+#endif
+                    if (d.bsim && d.bsim_gate_current) bsim_intrinsic_pins(d,&contacts);
+                }
+                vector<vector<int>> groups(b.n);
+                for (auto [pin,inner] : contacts)
+                    if (!shared[pin] && gates[pin] == Gate::None) groups[pin].push_back(inner);
+                for (int i : pins) if (!groups[i].empty()) {
+                    groups[i].push_back(i);
+                    gate_contacts.push_back(std::move(groups[i]));
+                }
             }
         }
 #else
@@ -184,13 +209,15 @@ struct Balance {
     struct GatePower {
         int row = -1;
         double rms = 0, fraction = 1;
+        bool contacts = false;
 
         string describe(const Circuit& c, bool stalled = false) const {
             std::ostringstream out;
             out << (stalled ? "At the stalled iterate, the" : "The")
                 << " retained modes including DC at " << c.names[row] << " capture "
                 << 100*fraction << "% of the sampled mean-square gate current ("
-                << rms << " A RMS, combined conduction at this node).";
+                << rms << " A RMS, combined conduction "
+                << (contacts ? "across the gate contacts" : "at this node") << ").";
             return out.str();
         }
     };
@@ -199,6 +226,12 @@ struct Balance {
         Vec a, z;
         bool hidden_a = false, hidden_z = false;
         GatePower unresolved_gate;
+        vector<GatePower> severe;
+
+        void observe(GatePower gate) {
+            if (gate.fraction < .1) severe.push_back(gate);
+            if (gate.fraction < unresolved_gate.fraction) unresolved_gate = gate;
+        }
     };
 
     struct Extrema { double lo = infinity, hi = -infinity; };
@@ -363,7 +396,7 @@ struct Balance {
             }
         };
         vector<Extrema> range(half && g.b.n > 1 ? surfaces.size() : 0);
-        Vec energies(b.n);
+        Vec energies(b.n), terminal_energy(half ? gate_contacts.size() : 0);
         for (int l = 0; l < g.b.n; ++l) {
             // A pure first-axis drive has exactly the same row at every phase.
             if (panels.rule.empty())
@@ -389,6 +422,11 @@ struct Balance {
                     if (i < nonlinear.nodes)
                         cancelled[i] += weight*std::max(0.,currents[i]-std::abs(s.f[i]));
                 }
+                for (size_t j = 0; j < terminal_energy.size(); ++j) {
+                    double sum = 0;
+                    for (int pin : gate_contacts[j]) sum += s.f[pin];
+                    terminal_energy[j] += weight*sum*sum;
+                }
                 if (jac) {
                     accumulate(s.df,t,false);
                     accumulate(s.dq,t,true);
@@ -410,17 +448,19 @@ struct Balance {
             // residual on retained modes can coexist with a large omitted
             // gate current through a finite drive or return impedance.
             double energy = energies[row.row];
-            GatePower* report = nullptr;
-            if (half && (gates[row.row] == Gate::Loaded || gates[row.row] == Gate::FreeReturn))
-                report = &half->unresolved_gate;
-            if (stalled && gates[row.row] != Gate::None) report = stalled;
+            Gate gate = gates[row.row];
+            bool report = (half && (gate == Gate::Loaded || gate == Gate::FreeReturn)) ||
+                          (stalled && gate != Gate::None);
             row.transform(strips,panels);
             if (report && energy > 1e-24) {
                 double kept = std::norm(row.f[strips.index(0,0)]);
                 for (int h = 1; h < b.count(); ++h)
                     kept += 2*std::norm(row.f[strips.index(b.modes[h].k,b.modes[h].l)]);
-                if (energy > 2*kept && kept/energy < report->fraction)
-                    *report = {row.row,std::sqrt(energy),kept/energy};
+                if (energy > 2*kept) {
+                    GatePower power{row.row,std::sqrt(energy),kept/energy};
+                    if (half) half->observe(power);
+                    if (stalled && power.fraction < stalled->fraction) *stalled = power;
+                }
             }
             for (int h = 0; h < b.count(); ++h) {
                 auto m = b.modes[h];
@@ -459,6 +499,26 @@ struct Balance {
             for (auto& d : derivatives) {
                 d.transform(strips,panels);
                 add_slope(d,strips,*jac);
+            }
+        }
+        if (!terminal_energy.empty()) {
+            // Linearity lets us reuse the transformed KCL rows. No
+            // extra transforms, samples or device evaluations are needed.
+            vector<int> index(b.n,-1);
+            for (int j = 0; j < int(rows.size()); ++j) index[rows[j].row] = j;
+            for (size_t j = 0; j < terminal_energy.size(); ++j) {
+                double energy = terminal_energy[j];
+                if (energy <= 1e-24) continue;
+                const auto& group = gate_contacts[j];
+                double kept = 0;
+                for (auto m : b.modes) {
+                    Complex sum{};
+                    int bin = strips.index(m.k,m.l);
+                    for (int pin : group) sum += rows[index[pin]].f[bin];
+                    kept += (m.k || m.l ? 2 : 1)*std::norm(sum);
+                }
+                if (energy > 2*kept)
+                    half->observe({group.back(),std::sqrt(energy),kept/energy,true});
             }
         }
         if (half && g.b.n > 1) coverage(g,x,range,*half);
@@ -627,6 +687,7 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
     Balance::Residual trial;
     Entries jac;
     Linear solve;
+    vector<int> omissions;
     for (int iteration = 0; iteration < 12; ++iteration) {
         Grid grid{Axis(a),Axis(z)};
         Vec seed;
@@ -676,6 +737,23 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
             equations.stats.method = "hb-newton";
             return x;
         }
+        // A single coarse grid can miss a pulse or pick up a spurious
+        // one. Require the same terminal to lose over 90% of its power
+        // on three consecutive independent probes of Newton solutions.
+        // The quadrature itself is still unresolved, so no estimate of
+        // the final spectrum is implied.
+        if (z > 1 && !half.severe.empty()) {
+            vector<int> next(equations.b.n);
+            for (auto gate : half.severe) {
+                next[gate.row] = omissions.empty() ? 1 : omissions[gate.row]+1;
+                if (next[gate.row] >= 3)
+                    throw Error("E_HB_ORDER",
+                        "On three successive finer two-tone grids the retained modes miss "
+                        "over 90% of the sampled gate-current power. Quadrature is still unresolved. " +
+                        gate.describe(c) + " Check a settled .tran with .four or increase harmonics.");
+            }
+            omissions.swap(next);
+        } else omissions.clear();
         if (z == 1) a *= 2;
         else {
             // A hard LO switch may require hundreds of phases but the RF

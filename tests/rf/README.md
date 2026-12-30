@@ -400,6 +400,39 @@ This model edit isolates the sensitivity. Mirch never applies it
 automatically. Warm starts with extra samples and continuation in
 the initial KCL residual also stalled on the original models.
 
+### Can a gate resistor hide a missing current pulse?
+
+The [two-tone LNA and mixer check](gate_mixer.py) enables gate current
+on the [Quecto 04 network](../quecto/README.md) without the body
+resistors. At 350 mV LO amplitude, three independent probes of Newton
+solutions on successively finer grids each lose more than 90% of
+the sampled mean-square gate current at the same LO terminal. Mirch
+now stops with `E_HB_ORDER` in this case. The diagnostic distinguishes
+the unresolved quadrature from a final spectrum. This is a conservative
+heuristic. More samples could change the branch or the power estimate.
+
+At `rgatemod=3` the intrinsic gate row includes a large series current.
+On the 256 × 128 probe it retains 99.42% of 92.06 µA RMS by power.
+Summing the external, midgate and intrinsic conduction rows cancels the
+series current. Only 0.513% of the resulting 4.584 µA RMS survives by
+power. Two-tone HB also applies the existing final order check to this
+sum at terminals used only by BSIM4 gates with tunneling enabled. The
+sum reuses the transformed KCL rows. Shared drains, other nonlinear
+terminals and mixed direct and private gate connections keep the
+individual row checks.
+
+Run `python3 tests/rf/gate_mixer.py out/mirch-models`. At `e0ede08`
+the original direct-gate case exceeded 90 s and the distributed gate
+stalled in Newton. The new refusals took 1.1 and 2.1 s respectively.
+No IF value is reported for either. Reducing only the LO drive to
+100 mV gives 992.168 and 76.754 µV peak at IFp. The two sides have
+opposite signs and advancing the LO by 90° rotates the signed
+(−1, 1) phasor by −90°. A transient check gives 992.185 and 76.741 µV
+with 1 ps and 2 ps maximum steps. Replace the cosine-phase TONE drives
+by SIN with 90° added to each phase and use `.tran 1p 150n` followed
+by `.four 10meg 5 v(ifp) v(ifn)`. The transient shares the model and
+still shows a small difference between the two sides.
+
 ## Does a local spur cancel at the supply?
 
 Two saturated transistors each draw a 25 µA peak second harmonic.
