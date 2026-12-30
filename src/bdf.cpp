@@ -845,6 +845,7 @@ class BDF {
     BehaviorEvents behavior;
     bool pending_jump = false;
     bool implicit_rate = false;
+    const vector<std::pair<int,int>> rate_inputs = BehaviorRate::voltage_inputs(c);
     double maxstep = c.opt.maxstep;
     sine::Steps sine_steps;
     Vec breaks;
@@ -1017,7 +1018,9 @@ class BDF {
                 if (d.kind==Kind::V) voltage_rate[d.branch]=slope;
                 slope-=std::exchange(slopes[i],slope);
             }
-            if (drive.empty() || (t==0 && c.opt.given)) continue;
+            // Given storage fixes the initial value, not the departing
+            // source slope needed by an implicit ddt at release.
+            if (drive.empty() || (t==0 && c.opt.given && !implicit_rate)) continue;
             if (d.kind==Kind::V) drive[d.branch]+=slope;
             else {
                 if (d.pin[0]>=0) drive[d.pin[0]]-=slope;
@@ -1036,6 +1039,17 @@ class BDF {
     bool linear_limit(double t, double span, const Vec& drive, Forcing mode,
                       Vec& limit, Vec* rate=nullptr) {
         Vec prior(c.size());
+        // A rate tied to an algebraic voltage magnifies its KCL
+        // rounding by 1/h in the slope limit. As for KVL below, keep
+        // the actual drive slope and omit only a roundoff residual.
+        // Rows with storage can have a real flow even at zero bias.
+        vector<int> balanced;
+        if (mode==Forcing::Absolute && implicit_rate) {
+            vector<bool> stored(c.nodes);
+            for_each_dq(sys,[&](int i,int,double) { if (i<c.nodes) stored[i]=true; });
+            for (int i=0; i<c.nodes; ++i)
+                if (!stored[i] && std::abs(sys.f[i])<=64*eps*currents[i]) balanced.push_back(i);
+        }
         int conflict=-1;
         double h = std::min(sine_steps.limit(t,maxstep),span)*1e-4;
         // This is an algebraic limit at t, not a transient step. A
@@ -1053,6 +1067,7 @@ class BDF {
                 // like impulsive drives when multiplied by 1/h.
                 for (int i=0; i<c.size(); ++i) rhs[i]-=sys.f[i];
                 for (int i : constraints) rhs[i]=h*drive[i];
+                for (int i : balanced) rhs[i]=h*drive[i];
             }
             {
                 TransientTimer timer(profile ? &profile->linear : nullptr);
@@ -1617,7 +1632,15 @@ class BDF {
         const auto& a = past[0].x;
         auto allowance = [&](int i) {
             double ref = std::max(std::abs(a[i]),std::abs(x[i]));
-            return tol(i,contact_scale.magnitude(i,a,x,ref));
+            double limit = tol(i,contact_scale.magnitude(i,a,x,ref));
+            // As in SDIRK2, an implicit rate internal to a current
+            // law can be checked by its integrated defect in volts.
+            if (!rate_inputs.empty()) {
+                auto [p,n]=rate_inputs[i];
+                if (p>=0 || n>=0)
+                    limit=std::max(limit,(c.opt.atol+c.opt.rtol*std::abs(get(a,p)-get(a,n)))/f.h);
+            }
+            return limit;
         };
         double worst = 0;
         // Compare increments before adding the common DC bias. Keep
@@ -1988,6 +2011,7 @@ public:
           scale(c.size()), dense(c.size()) {
         stats.method = trap ? "trap" : "bdf";
         stats.bdf_order_limit=trap ? 2 : 5;
+        bool behavioral_current=false;
         for (int i=0; i<c.nodes; ++i) dynamic.push_back(i);
         for (const Device& d : c.devices) {
             if (d.kind==Kind::C && d.pin[0]>=0 && d.pin[1]>=0) low.resize(c.size());
@@ -2027,9 +2051,11 @@ public:
             nonlinear |= mos_drain(d) || d.kind==Kind::D || d.kind==Kind::NPN ||
                          d.kind==Kind::PNP || d.physics!=nullptr;
             if (d.physics && d.physics->behavior)
-                if (auto law=d.physics->model->build.target<BehaviorLaw>())
+                if (auto law=d.physics->model->build.target<BehaviorLaw>()) {
+                    behavioral_current |= law->branch<0;
                     for (auto& state : law->states)
                         implicit_rate |= state.differentiate && !state.prescribed;
+                }
             if (d.physics && d.physics->guarded && !pwm)
                 throw Error("E_OPTION", d.name + " needs behavioral event location. Use tran.method=auto.");
             if (d.physics && !d.physics->current_inputs.empty()) {
@@ -2073,8 +2099,20 @@ public:
         next_corner.resize(drives.size());
         voltage_rate.resize(c.size());
         if (controlled && DrivenCapacitor{}.stable(c,stats)) controlled=false;
-        if (controlled) {
+        if (controlled || behavioral_current)
             sensors=sdirk::Feedback(c,false,false).controllers();
+        // A behavioral current law can amplify a tiny departure from
+        // saturation when its gain changes sign. Check the extrapolated
+        // capacitor displacement on a return path just as for a free
+        // gate. An algebraic winding voltage has no such state. Mixed
+        // controlled circuits already guard the net current below.
+        if (behavioral_current && !controlled) for (const auto& d : c.devices) {
+            if (!capacitor_device(d)) continue;
+            auto [p,n,u,v]=d.pin;
+            if ((p>=0 && sensors[p]) || (n>=0 && sensors[n]))
+                controls.emplace_back(p,n,nullptr);
+        }
+        if (controlled) {
             // A differential controller can have one prescribed pin.
             // KCL at that pin determines the source current, not a
             // voltage error that can regenerate through the loop. Keep

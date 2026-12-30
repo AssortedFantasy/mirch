@@ -432,3 +432,38 @@ and 480 more missed the 10⁻⁷ relative tolerance. With direct differences
 bound as differential controls all 9,000 passed. This checks DC bias.
 It cannot recover information already lost in a separately scaled term
 or in a time integration step.
+
+## Derivative feedback and a finite-time fold
+
+Run `python3 tests/behavior/check.py out/mirch`. The
+[derivative checks](derivative.py) use the Yocto 42 and 43 equations.
+With a prescribed sine, let u = 10 sin(2πt). Then
+
+    m' = (u' + 0.1)(tanh(u) − m).
+
+A small error near the positive peak grows by exp(20 − 0.05) before
+the negative peak. Integrating the forcing with the factor exp(u + 0.1t)
+gives 0.08205664 V at 1 s. On `9b484b9` BDF gave 0.042870 V and trap
+0.076322 V. Guarding the capacitor displacement in a feedback loop gives
+0.082035 V and 0.082058 V. Replacing the derivative by the exact cosine
+also needs this guard. It costs steps on other feedback circuits, too.
+
+With the 1 Ω feed and load current 0.5 V(x) + 0.2 m, let g = 5 V(x)
+and d = tanh(g) − m. KCL gives Vin = 0.3 g + 0.2 m. Differentiating gives
+
+    (0.3 + 0.2 d) g' = Vin' − 0.02 d.
+
+The test integrates this scalar equation to 0.5 s, where m = 0.11705783 V.
+Originally BDF and trap failed at release and SDIRK2 stopped near 0.248 s.
+The slope projection now includes the source at release and excludes
+algebraic KCL roundoff from the differentiated drive. A private stage
+rate in a smooth current law can also pass its interpolation test on
+the integrated voltage error. Terminal states and KCL remain checked.
+
+To locate the fold, continue with g as the independent variable and
+integrate dt/dg using the reciprocal equation, substituting
+m = 10 sin(2πt) − 1.5 g. At 0.5093548392 s, d reaches −1.5 while
+Vin' − 0.02 d is −12.51467 V/s. The time coordinate turns back.
+A 3 s run must fail on this branch. All methods now report a Newton
+failure near the fold at default tolerances. The solver does not classify
+the singularity itself.

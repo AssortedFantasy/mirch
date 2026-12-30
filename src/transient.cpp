@@ -231,6 +231,7 @@ class Integrator {
     struct SenseVoltage { int node, pin, branch; double gain; bool crossed = false; };
     vector<SenseVoltage> senses;
     vector<bool> dynamic;
+    const vector<std::pair<int,int>> rate_inputs = BehaviorRate::voltage_inputs(c);
     vector<int> exempted;
     vector<int> unresolved_ramps;
     bool nonlinear = false, controlled = false;
@@ -1149,7 +1150,15 @@ class Integrator {
                     dx[i] = sum.hi;
                     increment_tail[i] = sum.lo;
                 }
-                update = std::max(update, std::abs(rhs[i]) / tolerance(i, std::abs(state[i])));
+                double budget = tolerance(i,std::abs(state[i]));
+                if (!rate_inputs.empty()) {
+                    // KCL at a differentiated algebraic input fixes its
+                    // voltage only to roundoff. Division by the stage
+                    // length transfers that uncertainty to the rate.
+                    auto [p,n] = rate_inputs[i];
+                    budget += 64*eps*alpha*(std::abs(get(x,p))+std::abs(get(x,n)));
+                }
+                update = std::max(update, std::abs(rhs[i]) / budget);
                 state[i] = x[i] + dx[i];
             }
             for (int i : filter_variables)
@@ -1960,6 +1969,18 @@ public:
                     if (current_test[i] == Conduction) continue;
                 }
                 tol += charge_floor[i];
+            }
+            // An implicit ddt(V) inside a smooth current law is a
+            // stage rate. Even a quadratic voltage gives an O(h)
+            // interpolation defect in that private coordinate. Test
+            // its integrated defect in volts as well. Terminal states
+            // and physical KCL retain their own limits.
+            if (!rate_inputs.empty()) {
+                auto [p,n] = rate_inputs[i];
+                if (p >= 0 || n >= 0) {
+                    double drop = std::abs(get(x,p)-get(x,n));
+                    tol = std::max(tol,(c.opt.atol + c.opt.rtol*drop)/(end-t));
+                }
             }
             if (defect > factor*tol && can_report && std::nextafter(t,end) == end &&
                 ramp_junction(i,t,end)) {

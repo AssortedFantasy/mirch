@@ -541,6 +541,31 @@ static bool voltage_rate(const Circuit& c, int& p, int& q, BehaviorRate& rate,
     return true;
 }
 
+// Only private ddt(V) coordinates of smooth current laws can use
+// an integrated voltage allowance. Preserve direct rate tests for
+// prescribed rates, nonlinear charge, guards and voltage meters.
+vector<std::pair<int,int>> BehaviorRate::voltage_inputs(const Circuit& c) {
+    vector<std::pair<int,int>> inputs;
+    for (const auto& d : c.devices) {
+        if (!d.physics_count || !d.physics || !d.physics->behavior || d.branch >= 0 ||
+            d.physics->guarded || !d.physics->current_inputs.empty()) continue;
+        auto law = d.physics->model->build.target<BehaviorLaw>();
+        if (!law) continue;
+        const auto& g = law->graph;
+        const auto& pins = d.physics->resolved_pins;
+        for (int j = 0; j < int(law->states.size()); ++j) {
+            const auto& s = law->states[j];
+            if (!s.differentiate || s.prescribed || s.scale >= 0) continue;
+            const auto& n = g.node(s.input);
+            if (n.op != IrOp::Sub || g.node(n.a).op != IrOp::Var || g.node(n.b).op != IrOp::Var ||
+                g.node(n.a).index >= law->first_state || g.node(n.b).index >= law->first_state) continue;
+            if (inputs.empty()) inputs.resize(c.size(),{-1,-1});
+            inputs[d.physics_start+j] = {pins[g.node(n.a).index],pins[g.node(n.b).index]};
+        }
+    }
+    return inputs;
+}
+
 bool BehaviorSlope::constrained(const Device& d, const std::function<bool(int,int)>& fixed) {
     const auto& data = *d.physics;
     if (!data.current_inputs.empty()) return false;
