@@ -173,6 +173,28 @@ std::unique_ptr<Circuit> contact_currents(const Circuit& c) {
     return lifted;
 }
 
+// At a voltage corner only one representable interval may remain
+// to resolve junction displacement current. Keep this extension to
+// voltage drives with resistive loads. Follow ideal DC offsets and
+// ammeters, stopping at fixed supplies.
+bool resistive_voltage_drives(const Circuit& c) {
+    NodeGroups fixed(c.nodes+1);
+    for (const auto& d : c.devices)
+        if (d.kind == Kind::V && d.source.wave == Wave::DC)
+            fixed.join(d.pin[0]+1,d.pin[1]+1);
+    vector<bool> driven(c.nodes+1);
+    for (const auto& d : c.devices)
+        if (d.kind == Kind::V && d.source.wave != Wave::DC)
+            for (int i : {0,1}) driven[fixed.find(d.pin[i]+1)] = true;
+    driven[0] = false;
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::V || d.kind == Kind::I || d.kind == Kind::R) continue;
+        for (int pin : d.pin)
+            if (driven[fixed.find(pin+1)]) return false;
+    }
+    return true;
+}
+
 // Choose once, after exact and structural methods have declined. Eligibility
 // is a cost heuristic. A failed integration must reach
 // the caller with its own diagnostics, never restart on a different grid.
@@ -196,7 +218,7 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     bool voltage = false, current = false, winding = false;
     bool sine = false, bipolar_or_jfet = false, analog = false;
     bool extra_laws = false, diode_filter = true, coupled = false;
-    bool contacted_bjt = false, bipolar_network = true;
+    bool bipolar_charge = false, bipolar_network = true, contacted = true;
     for (const auto& d : c.devices) {
         if (moving_storage(d))
             return choose(TranMethod::Sdirk2,"Time-dependent storage.");
@@ -212,8 +234,9 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         // prescribed voltage slope cannot directly force its derivative.
         if (d.kind == Kind::NPN || d.kind == Kind::PNP) {
             const auto& q = *d.model.bipolar;
-            bipolar_network &= q.rb && q.rc && q.re && !q.cjs;
-            contacted_bjt |= q.stores_charge();
+            bipolar_network &= !q.cjs;
+            contacted &= q.rb && q.rc && q.re;
+            bipolar_charge |= q.stores_charge();
         } else bipolar_network &= passive || d.kind == Kind::I || d.kind == Kind::V;
         diode_filter &= passive || d.kind == Kind::K ||
                         ((d.kind == Kind::V || d.kind == Kind::I) && d.source.wave == Wave::DC) ||
@@ -268,8 +291,12 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         return choose(TranMethod::Bdf,"Driven CMOS network with capacitive storage.");
     }
     if (!c.prebias && c.opt.rtol <= 1e-4) {
-        if ((voltage || current) && bipolar_network && contacted_bjt && (storage || winding))
-            return choose(TranMethod::Bdf,"Driven bipolar charge behind series contacts.");
+        if ((voltage || current) && bipolar_network && bipolar_charge && (storage || winding)) {
+            if (contacted)
+                return choose(TranMethod::Bdf,"Driven bipolar charge behind series contacts.");
+            if (!voltage || resistive_voltage_drives(c))
+                return choose(TranMethod::Bdf,"Bipolar charge isolated from prescribed voltage slopes.");
+        }
         // A zero-flux mode imposes an algebraic voltage ratio, which
         // can defeat the BDF endpoint projection even with smooth drive.
         if (winding && storage && diode_filter && sine && analog &&

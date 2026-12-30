@@ -1392,9 +1392,10 @@ on eligible driven networks with capacitive storage. These include
 mixed-model CMOS, single-polarity level-1 MOS converters, rectifiers
 with junction storage, and some analog amplifiers and samplers.
 There is no device count threshold. The [selection rules](../tests/bdf/README.md#automatic-selection)
-retain SDIRK2 for certain winding modes and most bipolar or JFET networks
-without a SIN drive outside CMOS. Series contacts can isolate bipolar
-charge from voltage corners and permit BDF. Tightening either error tolerance on
+retain SDIRK2 for certain winding modes and directly driven bipolar or
+JFET networks without a SIN drive outside CMOS. Bipolar networks can
+use BDF with current drive, resistively isolated voltage drive or
+series contacts on all transistors. Tightening either error tolerance on
 a driven compact CMOS chain leaves it on BDF.
 Use `--explain` or inspect `stats.method` and `stats.dispatch` on a
 direct integration. Pin `method=sdirk2`, `method=bdf` or `method=trap` in

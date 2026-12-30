@@ -692,11 +692,41 @@ def response(t):
     return 1e-4 * (1 - (1+t)*math.exp(-t))
 
 
-trial = run(contact)
-check(trial, "i", response(1), 1e-10)
-check(trial, "late", response(4)-response(3), 1e-10)
+# The same 2 kOhm damping can sit outside the BJT. The zero-volt
+# sensor in series with the drive must not change eligibility.
+external = contact.replace(" rb=1k rc=50 re=1k", "").replace(
+    "L1 in x", "Vsense in tap 0\nR1 tap lead 2k\nL1 lead x")
+for deck in (contact, external):
+    trial = run(deck)
+    check(trial, "i", response(1), 1e-10)
+    check(trial, "late", response(4)-response(3), 1e-10)
+    run(deck, "tran.rtol=1e-3", method="sdirk2")
 run(contact.replace("rb=1k", "rb=0"), method="sdirk2")
-run(contact, "tran.rtol=1e-3", method="sdirk2")
+
+# Norton and Thevenin drives produce the same one-pole ramp with
+# tau = 1 kOhm * (1 + 1) pF = 2 ns and a 100 mV final value.
+junction = """C1 b 0 1p
+Q1 0 b 0 q
+.model q npn(is=1e-30 cje=1p mje=0)
+.tran to=4n
+.measure mid v(b) at=2n
+.measure late v(b) at=4n
+"""
+voltage = "Vin a 0 pwl(0 0 2n .1)\nVsense a tap 0\n"
+for drive in ("Iin 0 b pwl(0 0 2n .1m)\nR1 0 b 1k\n", voltage + "R1 tap b 1k\n"):
+    for method in ("auto", "bdf", "sdirk2", "trap"):
+        trial = run(drive + junction, "tran.method=" + method,
+                    method="bdf" if method == "auto" else method)
+        check(trial, "mid", .1/math.e, 5e-7)
+        check(trial, "late", .1*(1-(1-1/math.e)/math.e), 5e-7)
+    run(drive + junction.replace("mje=0", "mje=0 cjs=1p"), method="sdirk2")
+
+# Follow the ideal sensor through either orientation. A direct or
+# capacitive connection still exposes junction charge to a corner.
+for sense in ("a tap", "tap a"):
+    source = voltage.replace("a tap", sense)
+    run(source.replace("tap", "b") + junction, method="sdirk2")
+    run(source + "Ckick tap b 1p\nR1 0 b 1k\n" + junction, method="sdirk2")
 
 # Series windings carry the same current. Their integrated voltage
 # must be (L1+L2+2M)*I regardless of diode conduction. Perfect

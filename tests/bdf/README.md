@@ -231,13 +231,30 @@ coefficients of the 50 kHz rectifier to unity gave `E_STEP` at
 A separate rule at the same tolerance permits driven bipolar networks
 with fixed RLC, independent sources, optional diodes and no prebias.
 Require a capacitor or winding, at least one charge-storing BJT and
-positive RB, RC and RE with zero CJS on every BJT. These contacts
-separate the intrinsic charge from prescribed voltage slopes.
-The check uses a 1 µH winding, two 1 kΩ contacts and a linear
+zero CJS on every BJT. Positive RB, RC and RE on every device isolate
+intrinsic charge from prescribed voltage slopes. Without those contacts,
+permit current drive and voltage sources that drive only resistors.
+Follow ideal DC offsets and zero-volt sensors from each varying voltage
+source, excluding ground and nodes held at a fixed potential. A capacitor,
+winding, diode or transistor on a driven node rules out this extension.
+A direct voltage drive can force junction displacement current at a
+corner. This selection heuristic does not guarantee accuracy at arbitrarily
+small series resistances.
+
+The [check](check.py) uses a 1 µH winding, two 1 kΩ contacts and a linear
 1 pF base-emitter capacitance. Critical damping predicts 26.4241 µA
-after a 100 mV ramp lasting 1 ns. Automatic BDF gave 26.4241 µA.
-This heuristic does not establish accuracy for arbitrarily small
-contact resistances.
+after a 100 mV ramp lasting 1 ns. Moving all 2 kΩ ahead of the winding
+and removing the contact model gives the same prediction. Automatic BDF
+gave 26.4241 µA in both circuits. A separate Norton and Thévenin pair
+drives a 2 pF load through 1 kΩ for one time constant. Both gave
+36.7880 mV against 100/e mV.
+
+On `7e7b02a`, SDIRK2 exhausted one million accepted steps at 107.78 µs
+in a current-kicked bipolar astable and 9.576 ms in a two-transistor SCR.
+The extended automatic selection finished the 150 µs and 20 ms runs in
+4,175 and 667,593 BDF steps. The [Yotta replays](../yotta/replay.py)
+check late switching and conduction after gate release. Pinning SDIRK2
+retains the original limitation.
 
 A conduction-only diode with a load capacitor retains SDIRK2
 on its own. The [pad](../current/README.md) needs the same time grid

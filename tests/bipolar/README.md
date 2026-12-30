@@ -55,6 +55,8 @@ depletion and forward storage laws. The extra charge increments are common
 to both integrals. The test repeats that comparison with Early effect,
 high injection, modulated TF, nonlinear junction capacitances and two loads.
 
+The SDIRK2 experiment on `f176fa6` gave these results.
+
 | Setting | B minus A at 27 °C | Larger individual timing error |
 | --- | ---: | ---: |
 | Exact | −0.181652 ps | — |
@@ -65,6 +67,13 @@ high injection, modulated TF, nonlinear junction capacitances and two loads.
 The coarsest run passes a 20 ps budget for both measurements while
 choosing the wrong design. The test preserves this example without
 requiring a future solver to repeat the mistake.
+
+With [automatic BDF for current drive](../bdf/README.md#automatic-selection)
+the same check gave −0.172474 ps and −0.181271 ps at the two tighter
+settings. The larger individual timing errors were 0.440024 ps and
+0.073927 ps, respectively. On `7e7b02a` SDIRK2 gave 0.152956 ps and
+0.008429 ps. The default still resolves the ordering on this pair.
+Use a refinement check for tighter timing budgets.
 
 Now hold the **voltage** thresholds fixed and change temperature. The
 model changes VT and IS, hence H and L. The exact difference crosses zero
