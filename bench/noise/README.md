@@ -233,7 +233,9 @@ with older results, specify `nlev` in the model card in both tools.
 
 A positive model `kf` enables a separate `.1overf` source. Defaults are
 `kf=0 af=1`. For D, BJT and JFET use `KF × abs(I)^AF / f`, with junction,
-base and drain current respectively. For MOS1 the ngspice 47 conventions
+base and drain current respectively. A BJT uses its total base current.
+For equal current density an area-N device has N^(AF−1) times the flicker
+power of N independent unit devices. They agree for AF = 1. For MOS1 the ngspice 47 conventions
 are
 
 - `nlev=3` (default) or 2 uses `KF × gm² / (W × L × Cox × f^AF)`.
