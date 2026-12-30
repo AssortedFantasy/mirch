@@ -170,6 +170,7 @@ COMPONENTS = {
     "behavior_events": "behavior switch corner transient",
     "bias bias_cli": "bias drain prebias cli/gradients/ac",
     "bipolar bipolar_input": "bipolar prebias cli/gradients/ac",
+    "bipolar_drive": "bipolar bdf transient pss",
     "cascade cascade_input": "ac lab/cascade",
     "cli cli_help": "help terminal frontend",
     "cli_input cli_route": "frontend help record stream terminal pss stb",
