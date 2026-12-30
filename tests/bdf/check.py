@@ -104,6 +104,46 @@ check(row, "fifth", 699.738682e-6, 20e-9)
 check(row, "sixth", 855.912714e-6, 20e-9)
 check(row, "floor", -1.71984205, 1e-4)
 
+# Unit capacitor with a buffered voltage law. For ref=t, substituting
+# x=tanh(t^2) into x'=ctrl-x gives the exact departing trajectory.
+buffered = """Vref ref 0 pwl(0 0 1 1)
+Bamp ctrl 0 V=2*v(ref)*(1-v(x)*v(x))+tanh(v(ref)*v(ref))
+Rout ctrl x 1
+Cx x 0 1
+.tran to=1 maxstep=.05
+.measure final v(x) at=1
+"""
+for trial in (run(buffered), run(buffered.replace(" maxstep=.05", ""), method="sdirk2"),
+              run(buffered, "tran.rtol=1e-4", method="sdirk2")):
+    check(trial, "final", math.tanh(1), 2e-6)
+
+# Charge follows tanh(phase) because the difference obeys d'=-d.
+# Each pulse adds half a turn, the first ramp adds .05.
+phase = """Vref ref 0 pulse(0 1 0 .1 .1 .4 1)
+Bphi ph 0 V=idt(v(ref))
+Bclk clk 0 V=tanh(v(ph))
+Bcp 0 x I=(1-v(clk)*v(clk))*v(ref)+v(clk)-v(x)
+Cx x 0 1 ic=0
+.tran to=3 init=given
+.measure final v(x) at=3
+.measure early v(x) at=.1
+"""
+trial = run(phase)
+check(trial, "early", math.tanh(.05), 2e-6)
+check(trial, "final", math.tanh(1.5), 2e-6)
+run(phase.replace("v(clk)-v(x)", "v(clk)-v(x)+.1*tanh(ddt(v(x)))"), method="sdirk2")
+
+# Tiny differential over a 1 V common mode. d'=tanh(d), so sinh(d)
+# grows exponentially. A per-node tolerance can hide the entire seed.
+release = """Cx x 0 1 ic=1.0000000005
+Cy y 0 1 ic=.9999999995
+Bx 0 x I=.5*tanh(v(x)-v(y))
+By 0 y I=-.5*tanh(v(x)-v(y))
+.tran to=20 init=given
+.measure diff v(x,y) at=20
+"""
+seed = 1.0000000005 - .9999999995
+check(run(release), "diff", math.asinh(math.sinh(seed)*math.exp(20)), 5e-5)
 
 # Quasistatic conduction. Clamp Vbc=0, including at the sine maximum.
 junction = """Vb b 0 sin(.55 .05 10k)

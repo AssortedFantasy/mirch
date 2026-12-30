@@ -358,6 +358,30 @@ and SIN. The rule is independent of device count and model uniformity.
 Buffers, dependent sources, smooth behavioral laws, junction diodes,
 bipolar devices and package inductors can share the same trajectory.
 
+Smooth nonlinear behavioral feedback can also use BDF at the default
+relative tolerance or tighter. Require a grounded capacitor in the
+feedback path, positive fixed RC, grounded voltage drives off the
+capacitors and excitation by PWL, PULSE or a released capacitor IC.
+Behavioral currents must drive capacitor states. With voltage laws
+alone, require a finite maximum step and a DC bias start. This rule
+allows `idt` but excludes `ddt`, explicit clocks in the expression,
+sensed currents, switching predicates, moving storage and prebias.
+Other selection rules can still apply outside this class.
+
+The [check](check.py) exercises a buffered voltage law with response
+tanh(t²) and a charge pump whose output tracks the hyperbolic tangent
+of integrated pulse area. Explicit storage release also exercises
+the BDF feedback check on current-driven capacitors. With a 1 nV
+imbalance on 1 V and d′ = tanh(d), sinh(d) grows as exp(t). At
+20 s the expected 0.467904 V became 0.648818 V with explicit BDF
+on `9b484b9`. Checking regeneration gives 0.467917 V.
+
+On Yocto 56 with that check, the clock-recovery loop took 28,611
+steps instead of 452,860. At 3 µs it gave 0.414053404 V, within
+0.1 µV of trap at `rtol=1e-7 atol=1e-10`. On Yocto 15, the ninth
+rising zero crossing was at 905.1868 µs versus 905.1901 µs on the
+finer trap grid. Long-term oscillator phase still needs refinement.
+
 Two more fixed RC networks with BSIM4 and an explicit capacitor
 use BDF. A PULSE voltage can drive a single MOS polarity, including a
 switched-capacitor sampler with a linear voltage amplifier. A SIN

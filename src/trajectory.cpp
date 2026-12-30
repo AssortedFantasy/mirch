@@ -3,6 +3,7 @@
 #include "profile.hpp"
 #include "switches.hpp"
 #include "behavior_events.hpp"
+#include "behavioral_rc.hpp"
 #include <optional>
 #include "analysis.hpp"
 #include "bdf.hpp"
@@ -410,6 +411,8 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         return choose(c.opt.method,"Explicit transient method.");
     if (delayed) return choose(TranMethod::Sdirk2,"Delayed lines require propagation history.");
     if (switched) return choose(TranMethod::Sdirk2,"Latched switches require event localization.");
+    if (!request.specialized() && smooth_rc_feedback(c))
+        return choose(TranMethod::Bdf,"Smooth behavioral feedback with independent capacitor states.");
     if (c.opt.given)
         return choose(TranMethod::Sdirk2,"Explicit storage release can amplify tiny startup imbalances.");
     // Declined trajectory shortcuts leave the original circuit intact.
