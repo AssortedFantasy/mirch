@@ -219,11 +219,85 @@ prevent this projection. The SDIRK check then requires an
 `unresolved_jump` at the point probe and `uncertain_crossing` for
 the affected threshold while retaining the flux integral.
 
-This method requires fixed
-uncoupled storage and affine, time-independent behavioral laws.
-Sensing a capacitor current through H and driving another capacitor
-can require a second differentiation. The regression checks for a
-singular constraint diagnostic in that case.
+This method requires fixed storage and affine, time-independent
+behavioral laws. Sensing a capacitor current through H and driving
+another capacitor can require a second differentiation. The regression
+checks for a singular constraint diagnostic in that case.
+
+### Controlled drive through coupled windings
+
+The Yocto 03 circuit at `9b484b9` stalled in Newton for G, F and B
+current drive. An independent I source completed the transient but
+failed shooting. The [affine projection](../../src/corner.cpp) now
+keeps the full mutual flux Jacobian when the coupling matrix has
+full rank. A zero-flux mode can move winding currents while preserving
+flux, so rank-deficient couplings retain their previous path.
+
+Drive the 1 mH primary with a 10 mA peak, 100 kHz sine. Load the 4 mH
+secondary with 100 Ω. Since `i2 = −v2/R`, the winding equations give
+
+```text
+v2 + (L2/R) v2' = M i1'
+v1 = (L1 − M²/L2) i1' + (M/L2) v2.
+```
+
+For k = 0.8 the primary jumps to **2.26194671 V** while the secondary
+starts at zero. Its steady peak is **0.399683747 V**. The 40 µs load
+time constant still affects peaks in a window from 30 to 50 µs, where
+auto measured **0.80009638 V** peak to peak. The [check](check.py)
+uses signed samples including the decaying term, reverses the coupling
+to −0.6, and compares both ends of the shooting orbit to the phasors.
+
+## A differentiator with finite amplifier gain
+
+At `9b484b9`, Yocto 01 exhausted the BDF step budget after 10.9 ns.
+The SDIRK2 feedback test stalled near 501 ns. Even a 100 Ω input lead
+left SDIRK2 and trapezoidal integration unable to finish Yocto 02.
+The controlled input is tiny and its increments vanish near extrema.
+The extra test against regenerative growth can then demand an interval
+smaller than a clock tick.
+
+For `vout = −A vinv` with a feedback resistor Rf and a series Rin and C
+at the input, KCL gives
+
+```text
+tau = C (Rin + Rf/(1+A))
+H(s) = −A Rf C s / ((1+A) (1 + tau s)).
+```
+
+With A = 100,000, Rf = 10 kΩ, C = 1 nF and no input lead, the pole
+has a time constant of **99.999 ps**. A 1 V peak, 10 kHz drive predicts
+**1.256624495 V** peak to peak. The original 200 µs run gave
+1.256624408 V in auto, 1.256623096 V in BDF and 1.256624680 V in trap.
+The [check](check.py) also tests the launch at one time constant,
+10 Ω to 1 kΩ leads, a Norton equivalent, a delayed damped sine and
+shooting closure. The [polarity test](../transient_feedback/check.cpp)
+requires the guard to stay on for a growing pole and a singular DC gain.
+
+For a small fixed linear network with one capacitor, write its voltage
+as `aᵀx` and the circuit as `Gx + C a (aᵀx)' = b`. Let `z = aᵀG⁻¹`.
+The only possible time constant is `C z a`. The
+[solver](../../src/driven_capacitor.cpp) bounds the inverse residual of
+the stamped static matrix with outward rounding. If the resistance
+`z a` is positive after accounting for that error, the extra growth
+test is unnecessary. The ordinary state and balance tests remain.
+The screen is limited to SIN-driven networks of at most 32 unknowns
+and 64 devices with R, C, V, I and E/G/F/H sources.
+
+With only that change, SDIRK2 still needed 601,938 steps for Yocto 01.
+The problem was differencing the driven part of charge to recover a
+current. For a slow sine contribution `bₛ`, SDIRK2 now integrates
+`C (aᵀx − z bₛ)` and supplies the known derivative `C z bₛ'` at both
+stages. It also includes that derivative in the endpoint KCL check.
+The same run took **2,309 steps**. The transformation applies on the
+linear two-solve path for `tau |s| < 0.1`. It leaves the homogeneous
+shooting tangent unchanged. Reverse parameter replay, stage-charge
+quadrature and switched or delayed-line solves keep their original
+stage equations. Replay with
+
+```sh
+python3 tools/test.py -j3 cli/corner unit/transient_feedback
+```
 
 ## Unresolved observations
 

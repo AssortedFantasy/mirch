@@ -1,4 +1,5 @@
 """One-sided limits of passive and feedback networks at continuous source slope changes."""
+import cmath
 import csv
 import json
 import math
@@ -161,6 +162,18 @@ Vquiet q 0 pwl(0 0 .25n 0 .5n 0 1n 0)
           charge=0), abs_tol=2e-17)
 
 
+def orbit(deck, warmup, signal, start, period="10u"):
+    result = subprocess.run([EXE, "pss", "-", "--period", period, "--warmup", warmup],
+                            capture_output=True, text=True, input=deck, timeout=10)
+    row = json.loads(result.stdout)
+    assert not result.returncode and row["status"] == "ok", (deck, row)
+    assert max(row["scaled_residual"], row["scaled_correction"]) <= 1, row
+    state = row["states"][signal]
+    for key in ("start", "end"):
+        assert math.isclose(state[key], start, rel_tol=3e-6), (deck, state, start)
+    return row["states"]
+
+
 def sinusoidal_constraints():
     # A peak-to-peak voltage alone cannot detect a bad displacement
     # current or the wrong sign of a differentiated winding current.
@@ -168,17 +181,6 @@ def sinusoidal_constraints():
     sense = "R1 in tap 100\nVs tap 0 0\n"
     divider = "R1 in tap 100\nRb tap 0 100\n"
     omega = math.tau * 100e3
-
-    def orbit(deck, warmup, signal, start):
-        result = subprocess.run([EXE, "pss", "-", "--period", "10u", "--warmup", warmup],
-                                capture_output=True, text=True, input=deck, timeout=10)
-        row = json.loads(result.stdout)
-        assert not result.returncode and row["status"] == "ok", (deck, row)
-        assert max(row["scaled_residual"], row["scaled_correction"]) <= 1, row
-        state = row["states"][signal]
-        for key in ("start", "end"):
-            assert math.isclose(state[key], start, rel_tol=3e-6), (deck, state, start)
-        return row["states"]
 
     for control, law, gain in ((divider, "E1 out 0 tap 0 2", 1),
                                (sense, "H1 out 0 Vs 200", 2),
@@ -285,6 +287,79 @@ R2 loaded 0 628.3185307179587
     for node in ("out", "loaded"):
         assert math.isclose(states[node]["start"], math.pi, rel_tol=3e-6), states
         assert math.isclose(states[node]["max"], math.sqrt(2)*math.pi, rel_tol=1e-5), states
+
+
+def coupled_drive():
+    # i1 = .01*sin(wt). With secondary load R and winding dot at the
+    # measured terminal, i2 = -v2/R, so (1 + L2/R d/dt)v2 = M di1/dt.
+    # At launch v2 is zero, hence v1 sees the leakage L1 - M^2/L2.
+    voltage = "V1 in 0 sin(0 1 100k)\n"
+    omega = math.tau*1e5
+    tau = .004/100
+    for driver, k in ((voltage+"G1 0 a in 0 10m", .8),
+                      (voltage+"B1 0 a I=10m*v(in)", -.6),
+                      (voltage+"R1 in 0 100\nF1 a 0 V1 1", .8),
+                      ("I1 0 a sin(0 10m 100k)", .8)):
+        mutual = k*math.sqrt(.001*.004)
+        secondary = 1j*omega*.01*mutual/(1+1j*omega*tau)
+        primary = 1j*omega*(.01*.001-mutual*secondary/100)
+        deck = driver + f"""
+L1 a 0 1m
+L2 b 0 4m
+K1 L1 L2 {k}
+R2 b 0 100
+.tran to=50u
+.measure launch v(a) at=1f
+.measure signed v(b) at=42.5u
+.measure last v(a) at=50u
+"""
+        exact = dict(launch=.01*omega*.001*(1-k*k),
+                     signed=secondary.real-secondary.imag*math.exp(-42.5e-6/tau),
+                     last=primary.imag-mutual/.004*secondary.imag*math.exp(-50e-6/tau))
+        for method in ("auto", "bdf", "trap"):
+            check(deck.replace(".tran", f".tran method={method}"), exact, tolerance=2e-5)
+        states = orbit(deck, "20u", "a", primary.imag)
+        for end in ("start", "end"):
+            assert math.isclose(states["b"][end], secondary.imag, rel_tol=3e-6), states
+
+
+def differentiator():
+    # H(s) = -A Rf C s / ((1+A)(1+tau s)). The finite gain leaves a
+    # real pole even without Rin. The homogeneous term cancels H at t=0.
+    def circuit(rin, gain=1e5, rf=1e4, freq=1e4, delay=0, theta=0, phase=0):
+        tau = (rin+rf/(gain+1))*1e-9
+        s = complex(-theta, math.tau*freq)
+        h = -gain*rf*1e-9*s/(1+gain)/(1+tau*s)*cmath.exp(1j*math.radians(phase))
+
+        def expected(t):
+            return (h*(cmath.exp(s*t)-math.exp(-t/tau))).imag
+
+        drive = f"V1 in 0 sin(0 1 {freq} {delay} {theta} {phase})\n"
+        if rin:
+            drive += f"Rin in x {rin}\n"
+        cap = "x" if rin else "in"
+        pins = f"inv {cap}" if delay else f"{cap} inv"
+        deck = drive+f"""C1 {pins} 1n
+Rf inv out {rf}
+E1 out 0 0 inv {gain}
+.tran to={delay+2/freq} maxsteps=30000
+.measure launch v(out) at={delay+tau}
+.measure mid v(out) at={delay+.4/freq}
+.measure end v(out) at={delay+2/freq}
+"""
+        exact = dict(launch=expected(tau), mid=expected(.4/freq), end=expected(2/freq))
+        for method in ("auto", "bdf", "trap"):
+            check(deck.replace(".tran", f".tran method={method}"), exact, tolerance=2e-5)
+        if not delay:
+            orbit(deck, "200u", "out", h.imag, period="100u")
+        if rin == 100:
+            # Swap the voltage source and series lead for a Norton drive.
+            check(deck.replace(drive, "I1 0 x sin(0 10m 10k)\nRs x 0 100\n"),
+                  exact, tolerance=2e-5)
+
+    for rin in (0, 10, 100, 1000):
+        circuit(rin)
+    circuit(40, gain=5e4, rf=2000, freq=25000, delay=2e-6, theta=8000, phase=30)
 
 
 def controlled_winding():
@@ -513,6 +588,8 @@ if __name__ == "__main__":
     mixed()
     controlled_voltage()
     sinusoidal_constraints()
+    coupled_drive()
+    differentiator()
     controlled_winding()
     unsupported()
     clipped_windows()
