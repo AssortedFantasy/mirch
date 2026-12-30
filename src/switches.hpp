@@ -38,6 +38,11 @@ public:
     bool affine_controls();
     bool advance(double t, double& end);
     bool rectifier() const;
+    vector<bool> controls() const {
+        vector<bool> result(network.size());
+        for (const auto& g : gates) for (int i : {g.p,g.n}) if (i >= 0) result[i] = true;
+        return result;
+    }
 
     // A line's DC short is present only during the latch solve.
     Vec line_start(Circuit dc, Stats&);

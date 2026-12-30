@@ -27,6 +27,7 @@
 #include "switches.hpp"
 #include "behavior_events.hpp"
 #include "transient_feedback.hpp"
+#include "step_curvature.hpp"
 #include "contact_scale.hpp"
 #include "node_groups.hpp"
 
@@ -1424,6 +1425,7 @@ public:
         return end;
     }
 
+    sdirk::EndpointError endpoint;
     Profile::Test dominant = Profile::Zero;
     int state_row = -1;
     string failed_test(double h, double error, const Vec& x) const {
@@ -1672,7 +1674,7 @@ public:
                 error = std::max(error, 0.75); // stay on consecutive timestamps
                 continue;
             }
-            check_state(i, defect / (factor * tol));
+            check_state(i, endpoint.defect(end-t,first[i]-gamma*last[i],i) / (factor * tol));
         }
         // A weakly loaded G output can hide a large voltage error
         // inside a small KCL remainder. Project only algebraic rows.
@@ -1717,7 +1719,7 @@ public:
                 if (jump_n) exempted.push_back(n);
                 if (jump_p || jump_n) continue;
             }
-            error = std::max(error, defect / (factor * tol));
+            error = std::max(error, endpoint.defect(end-t,a-gamma*b,p,n) / (factor * tol));
         }
         mark(Profile::Difference);
         if (feedback) {
@@ -1918,6 +1920,7 @@ public:
                 history_h = end - t;
             }
         }
+        endpoint.commit(at_corner ? 0 : end-t,first,last);
         if (iterate_stages()) {
             add_linear_tail(sys,linear_tail);
             std::swap(accepted, sys);
@@ -1998,6 +2001,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     const bool sensor_projection = !limits.supported() && sensed_capacitor_loop(c);
     std::optional<Integrator> solver;
     solver.emplace(c,stats,limits.projects(),charge,profile,rates);
+    if (switches && !limits.projects() && histories.empty()) solver->endpoint.prepare(*switches);
     auto verify = solver->has_feedback() ? regeneration_check(c,stats) : Sample{};
     if (solver->needs_projection_check() && !limits.supported()) check_open_motion(c);
     if (observer && limits.projects() && !replay_currents)
@@ -2043,6 +2047,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         // leaving a constant KVL correction as the next step shrinks.
         solver.emplace(c,stats,limits.projects(),charge,profile,rates,t,
                        knot ? solver->take_feedback() : std::nullopt);
+        if (switches && !limits.projects() && histories.empty()) solver->endpoint.prepare(*switches);
         if (jump) right_pending = true;
         else marker = true;
         predicted_error = 0;
@@ -2302,8 +2307,16 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
         double target = 0.85*0.85;
         if (smooth && predicted_error > 0)
             target = std::max(target, 0.9 - std::abs(error-predicted_error));
-        double growth = error == 0 ? 5 : std::clamp(std::sqrt(target/error), 0.5, 5.0);
+        // A cubic estimate needs comparable consecutive steps. Keep
+        // smooth proposals within its history window to avoid oscillating
+        // between endpoint and straight-line error on every other trial.
+        double growth = 5;
+        if (error > 0) {
+            growth = step.endpoint.active() ? std::clamp(std::cbrt(target/error),.5,1.5)
+                                            : std::clamp(std::sqrt(target/error),.5,5.);
+        }
         predicted_error = smooth ? error*growth*growth : 0;
+        if (step.endpoint.active()) predicted_error *= growth;
         // A requested sample can be only one tick past a corner. Retry
         // the previously viable span with the usual error checks. Growing
         // from one tick can amplify roundoff in a biased storage variable.

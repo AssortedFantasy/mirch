@@ -1,0 +1,82 @@
+#pragma once
+
+#include "junction_diode.hpp"
+#include "switches.hpp"
+#include "transient_feedback.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace mirch::sdirk {
+
+// Between switch events an LC network can ring much faster than the
+// measured output. Estimate local endpoint error for internal variables
+// instead of requiring accurate straight-line interpolation of each.
+// Keep the original tests for controls and measurements.
+class EndpointError {
+    vector<bool> interpolate;
+    Vec previous;
+    double last_h = 0, guard = 0;
+public:
+    bool active() const { return last_h > 0; }
+
+    void prepare(const Switches& switches) {
+        const auto& c = switches.network;
+        bool winding = false, storage = false;
+        for (const auto& d : c.devices) {
+            switch (d.kind) {
+            case Kind::L: winding = true; break;
+            case Kind::C: case Kind::K: case Kind::R: case Kind::V:
+            case Kind::I: case Kind::D: break;
+            case Kind::Physics:
+                if (junction_diode(d)) {
+                    if (!junction_storage(d)) break;
+                    if (!junction_resistance(d,c.opt.temp_c+273.15)) return;
+                    storage = true;
+                } else if (!d.physics || !d.physics->behavior || d.branch < 0) return;
+                break;
+            default: return;
+            }
+        }
+        if (!winding || !storage) return;
+        // Derived measurements can depend on internal device variables.
+        for (const auto& q : c.queries) if (q.device_current >= 0 || q.power) return;
+        interpolate = switches.controls();
+        auto protect = [&](int i) { if (i >= 0) interpolate[i] = true; };
+        for (const auto& d : c.devices) if (d.physics && d.physics->behavior)
+            for (int i : d.physics->resolved_pins) protect(i);
+        for (const auto& q : c.queries) {
+            protect(q.index);
+            protect(q.negative);
+        }
+        previous.resize(c.size());
+        guard = std::cbrt(c.opt.rtol);
+    }
+
+    // For y'=Ay the signed SDIRK stage defect D = first - gamma*last
+    // satisfies D/h² = (gamma² - gamma/2) y''(t+2 gamma h) + O(h²).
+    // The endpoint error is (gamma²(3-2 gamma)-1/6) h³ y''' + O(h⁴).
+    // Their coefficient ratio is -2/3. Difference consecutive curvature
+    // estimates at their actual separation, in the same units as D.
+    double defect(double h, double delta, int i, int j = -1) const {
+        double full = std::abs(delta);
+        if (!active() || interpolate[i] || (j >= 0 && interpolate[j])) return full;
+        double r = h/last_h;
+        if (r > 2 || r < .5) return full;
+        double change = std::abs(delta-r*r*(previous[i]-get(previous,j)));
+        double endpoint = factor*(2./3)*change*r/(1+2*gamma*(r-1));
+        // Curvature differences can cancel, particularly on a nonlinear
+        // trajectory. Independently bound D at the h² scale of a cubic
+        // controller (h ~ cbrt(rtol)). An abrupt change or an unreliable
+        // estimate always has the original interpolation test available.
+        return std::min(full,std::max(endpoint,guard*full));
+    }
+
+    void commit(double h, const Vec& first, const Vec& last) {
+        if (previous.empty()) return;
+        last_h = h;
+        for (size_t i=0; i<first.size(); ++i) previous[i] = first[i]-gamma*last[i];
+    }
+};
+
+} // namespace mirch::sdirk

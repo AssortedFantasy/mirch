@@ -28,6 +28,30 @@ between both samples can escape detection. Tighten the step limit and
 repeat when a decision depends on a short pulse. No derivatives of
 discrete event times are computed.
 
+## Ringing after the inductor current reaches zero
+
+The 12 V buck in `check.py` starts with its switch closed. The catch
+diode has 1 pF of depletion capacitance at zero bias and 2 ns of transit
+time. Turn-off at 261 ns preserves the current in the 50 µH winding.
+When it runs out, the winding and diode ring fast enough to make
+linear interpolation of the switch voltage expensive. A refined run
+that measures both the winding current and switch voltage finds a
+33.22 V peak. Integrating the load and winding currents gives a second
+estimate for the 22 µF capacitor voltage, 11.246022 V after 6 µs.
+
+Run `python3 tests/switch/check.py out/mirch`. The output-only test
+requires agreement to 1 µV within 40,000 accepted steps. On `7e7b02a`
+it needed 64,449 steps. The SDIRK2 endpoint estimate uses changes in
+stage curvature to measure the leading cubic error on a locally linear
+trajectory. A separate bound on curvature guards against cancellation.
+Each source corner or switch transition discards that history. Measured
+states, gate controls and behavioral voltage sources keep the linear
+interpolation test. Derived device measurements disable the estimate.
+
+This is a local estimate. Long-lived ringing can accumulate phase error
+and shift a later commutation. If a decision depends on the ringing,
+measure the affected node and repeat at tighter tolerances.
+
 ## Small-signal sign
 
 The [reference circuit](vswitch.cir) holds 1 V across a smooth VSWITCH.

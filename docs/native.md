@@ -605,6 +605,12 @@ zero area to a current integral. As with other sampled waveforms, refine
 `maxstep` and tolerances if a control could cross and return between samples.
 See the [feedback oscillator checks](../tests/switch/README.md).
 
+In switched RLC networks with diode storage behind a series resistance,
+SDIRK2 can estimate [endpoint error](../tests/switch/README.md#ringing-after-the-inductor-current-reaches-zero)
+for internal states. Measurements and switch controls retain their
+interpolation tests. Add a measurement and refine tolerances to check
+the phase or peak of fast internal ringing.
+
 A [lossless line](../tests/line/README.md#switching-a-termination) can
 carry the wavefront launched by a switch, including reflected jumps.
 Prebias, moving storage, stage-charge quadrature and sensitivity

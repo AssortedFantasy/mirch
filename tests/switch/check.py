@@ -321,6 +321,32 @@ for sign, deck in ((1, limited), (-1, reverse)):
     close(unobserved, "out", sign*read(watched, "out"), 2e-9)
     close(unobserved, "ifinal", sign*read(watched, "ifinal"), 2e-7)
 
+# The diode's stored charge rings with the winding after the first
+# current zero. Estimate the output independently by integrating KCL on
+# a refined run which explicitly measures the winding and switch node.
+ringing = """.model d1 d is=1e-14 n=1.05 rs=1 cjo=1p tt=2n
+.model sw1 sw vt=.5 vh=.05 ron=.5 roff=1meg
+Vbus bus 0 12
+Vgate gate 0 pulse(1 0 250n 20n 20n 8u 10u)
+S1 bus sw gate 0 sw1
+D1 0 sw d1
+L1 sw out 50u
+Cout out 0 22u
+Rload out 0 10
+.tran to=6u method=sdirk2
+.measure vo v(out) at=6u
+"""
+output = run(ringing.replace(".tran ", ".tran maxsteps=40000 "))
+resolved = run(ringing.replace(".tran ", ".tran rtol=1e-6 ") + """.measure current i(L1) integral
+.measure load v(out) integral
+.measure swing v(sw) max
+""")
+assert read(resolved, "swing") > 30, resolved
+initial = 12*10/10.5
+expected = initial + (read(resolved, "current") - read(resolved, "load")/10)/22e-6
+close(resolved, "vo", expected, 1e-6)
+close(output, "vo", expected, 1e-6)
+
 # An internal current source moves charge between the plates but
 # contributes nothing to their summed KCL. Leakage changes 0.999 V
 # by less than 0.1 nV in 10 µs. The two return resistances set the
