@@ -75,9 +75,19 @@ def _branches(low, high, amplitude):
     # Require positive Foster residues, including after unit conversion.
     ratio = low/high
     grid = [(ratio/2)**(i/64) for i in range(65)]
-    poles = [ratio/10*(100/ratio)**(i/7) for i in range(8)]
+    n = 8
+    poles = [ratio/10*(100/ratio)**(i/(n-1)) for i in range(n)]
     cols = [_components(1j*math.sqrt(q)/(p+1j*q) for q in grid) for p in poles]
     weights = _solve(_factor(cols), _components(1+1j for _ in grid))
+    if not all(w > 0 for w in weights):
+        # On short spans the least-squares residues can change sign.
+        # For z = j*f/fmax, sqrt(2z) = (2*sqrt(2)/pi) ∫ z/(z+t²) dt
+        # from zero to infinity. Set t = a*tan(theta) and take positive
+        # midpoint weights. Center a² on the same log interval as the fit.
+        a = (ratio/2)**.25
+        angles = [math.pi*(i+.5)/(2*n) for i in range(n)]
+        poles = [(a*math.tan(x))**2 for x in angles]
+        weights = [math.sqrt(2)*a/n/math.cos(x)**2 for x in angles]
     return tuple(Skin(w*amplitude, 1/(math.tau*p*high)) for w, p in zip(weights, poles))
 
 

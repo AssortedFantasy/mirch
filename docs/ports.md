@@ -510,7 +510,9 @@ wave immediately even on a trace with a long through delay.
 
 The positive-frequency law must agree within 10⁻⁸ in absolute S on
 training data. The emitted circuit approximates the skin term with eight
-parallel RL branches in series per cell. It uses up to 256 cells,
+parallel RL branches in series per cell. If least squares gives a
+nonpositive branch resistance on a short sweep, positive integration
+weights supply a second approximation. Both use up to 256 cells
 interleaved with lossless delays. Check `physical` for the flight
 time, section count and component values. Whole-line shunt leakage
 uses the DC estimate `dc_g_siemens`. Compare it with `band_g_siemens`

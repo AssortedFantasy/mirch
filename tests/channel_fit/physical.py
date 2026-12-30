@@ -93,3 +93,44 @@ Rl n2 0 60
     refuse("matched", fit_touchstone, path, **dict(options, delays_s=(200e-12,)*2))
     write(path, grid, (60.,), lambda s: (0.,)*4 if s.imag == math.tau*grid[1] else _skin(s))
     refuse("withheld", fit_touchstone, path, **options)
+
+    # V8-21. A 500 ps line matched at high frequency still reflects
+    # immediately. Half its flight per port is not a matched fixture.
+    def trace(s):
+        if not s:
+            return 1/51, 50/51, 50/51, 1/51
+        z = 2 + s*25e-9 + cmath.sqrt(s/(math.pi*1e8))
+        y = s*10e-12
+        r, t = _propagation(cmath.sqrt(z/y), cmath.exp(-cmath.sqrt(z*y)), 50.)
+        return r, t, t, r
+
+    grid = [0, *(i*1e6 for i in range(100, 1001, 45))]
+    options = dict(mirch=exe, ohms=(50., 50.), max_error=.01)
+    write(path, grid, (50.,), trace)
+    fit = fit_touchstone(path, **options, delays_s=(0., 0.))
+    assert fit.physical and abs(fit.physical.flight_s-500e-12) < 1e-20
+    assert fit.gain_bound == 1. and all(b.r > 0 and b.tau > 0 for b in fit.physical.branches)
+    deck = fit.subckt("trace") + "Xfit n1 0 n2 0 trace\n"
+    for f, row in ports(deck, fit.ohms, "--linear", "102.25Meg", "997.75Meg", "200"):
+        expected = trace(1j*math.tau*f)
+        error = max(abs(x-y) for x, y in zip(expected, sum(row, [])))
+        assert error < .01, (f, error)
+    values = run(deck + """Vd d 0 pwl(0 0 50p 0 100p 2)
+Rs d n1 50
+Rl n2 0 50
+.tran to=750p maxstep=5p
+.measure before v(n2) at=540p
+.measure after v(n2) at=690p
+""")
+    assert abs(values["before"]) < 1e-12 and values["after"] > .8, values
+    refuse("matched", fit_touchstone, path, **options, delays_s=(250e-12,)*2)
+
+    # A sub-octave span with actual 40 ps and 130 ps matched fixtures.
+    def measured(s):
+        r, t, _, _ = trace(s)
+        h = t*cmath.exp(-s*170e-12)
+        return r*cmath.exp(-s*80e-12), h, h, r*cmath.exp(-s*260e-12)
+
+    write(path, [0, *(i*1e6 for i in range(500, 801, 15))], (50.,), measured)
+    fit = fit_touchstone(path, **options, delays_s=(40e-12, 130e-12))
+    assert fit.physical and abs(fit.physical.flight_s-500e-12) < 1e-20

@@ -59,6 +59,27 @@ Transient cost remains a limitation. With 50 Ω terminations and a
 maximum step took 99,240 steps. The corresponding long-line run to
 1.55 ns exceeded a 15 s check.
 
+### A single decade above DC
+
+Yocto V8-21 has 2 Ω, 25 nH, 10 pF and (1+j) Ω of skin loss at
+100 MHz, with DC and 21 measurements from 100 MHz to 1 GHz. On base
+`9cc8025` the least-squares skin fit needed a negative resistance.
+The automatic rational model met the 0.01 error budget with just
+0.000103 worst withheld error. Yet a 2 V ramp from 50 to 100 ps
+between 50 Ω terminations gave 344 mV at the receiver at 540 ps.
+The expected first arrival is 50 ps + √(LC) = 550 ps.
+
+If a branch weight is nonpositive, use the integral of z/(z+t²) from
+zero to infinity, equal to π√z/2 for z = jf/fmax. A tangent substitution
+and midpoint rule give eight terms with positive weights and negative
+real poles. The [check](physical.py) recovers 500 ps in two cells.
+Worst withheld S error is now 0.00435 or less. Against the continuum
+reflection series at 200 unseen frequencies, the emitted deck missed
+by at most 0.00439 and gave zero volts at 540 ps. The waveform beyond
+first arrival remains unverified. Removing 250 ps per port still
+advances reflections and fails. A separate 500–800 MHz sweep
+includes actual 40 ps and 130 ps fixtures and recovers the same flight.
+
 ## Can the receiver switch before flight?
 
 Use a uniform 10 cm line with R = 50 Ω/m, L = 250 nH/m, G = 1 mS/m
