@@ -550,11 +550,41 @@ Q1 c b e q
 """, {"collector": -sign*forward, "base": -sign*forward/100}, abs_tol=0)
 
 
+def reverse_bipolar(binary):
+    # With BR=1 and no Early effect, Ie/IS = r - f*(1+1/BF).
+    # Invert the normalized junction law on both sides of its cubic knee.
+    vt = 300.15*1.38064852e-23/1.6021766208e-19
+    knee = math.exp(-3)
+    r = knee*(3*vt/388)**3 - 1
+    for sign, kind in ((1, "npn"), (-1, "pnp")):
+        for beta, sat in ((5, 1e-14), (30, 1e-14), (100, 1e-12)):
+            circuit = f"""Vc c 0 {sign*400}
+Vb b 0 {sign*12}
+Q1 c b e q
+.model q {kind} (is={sat} bf={beta} re=.2)
+.op
+.measure base i(Vb)
+.measure collector i(Vc)
+.measure be v(b,e)
+"""
+            for load in (0, -1e-21, 1e-21):
+                f = (r + load/sat)*beta/(beta+1)
+                z = math.log1p(f) if 1+f >= knee else -3*(knee/(1+f))**(1/3)
+                run(binary, f"Iload e 0 {sign*load}\n" + circuit,
+                    {"base": -sign*sat*(r+f/beta), "collector": -sign*sat*(f-2*r),
+                     "be": sign*(z*vt+.2*load)}, abs_tol=0, rel_tol=1e-12)
+
+            # Even a wide voltage cannot resolve a 2e-32 V drop
+            # at 12 V to the prescribed current's relative tolerance.
+            run(binary, "Iload e 0 1e-31\n" + circuit, error="E_CONVERGENCE")
+
+
 def main(binary):
     stacks.run(binary)
     sweep.run(binary)
     small_sources(binary)
     transistor_contacts(binary)
+    reverse_bipolar(binary)
     weak_returns(binary)
     sub_ulp_drops(binary)
     transient_handoff(binary)

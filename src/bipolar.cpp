@@ -109,6 +109,30 @@ J depletion(J v, double cap, double potential, double grade, double knee) {
                 ". Check bipolar junction biases, area and model parameters.");
 }
 
+// On a refined DC pass, retain both reverse junction currents until
+// after subtraction. At an open emitter the transport and base flows
+// can cancel to much less than a single bit of either junction.
+using Wide = DCNodes::Wide;
+Wide reverse_expm1(Wide z) {
+    // expm1 on [-3,0]. Reduce to |r| <= 3/32, then use
+    // expm1(2r) = expm1(r) * (2 + expm1(r)) five times.
+    // The degree 19 truncation error is at most (3/32)^20 / 20!.
+    Wide r = z/32, y = r;
+    for (int k=19; k>=2; --k) y = r*(Wide(1)+y/k);
+    for (int k=0; k<5; ++k) y = y*(Wide(2)+y);
+    return y;
+}
+
+Wide reverse_junction(Wide voltage, double scale, double saturation) {
+    if (!saturation) return Wide(0);
+    if (double(voltage)/scale < -3) {
+        static const Wide knee = Wide(1)+reverse_expm1(Wide(-3));
+        Wide a = Wide(-3)*scale/voltage;
+        return Wide(saturation)*(a*a*a*knee-1);
+    }
+    return reverse_expm1(voltage/scale)*saturation;
+}
+
 template<class J>
 struct IntrinsicBipolar {
     J ic, ib, ie;
@@ -168,8 +192,19 @@ IntrinsicBipolar<J> eval_intrinsic(const Device& d, const Vec& x, const DCNodes*
         }
         qbe = qbe + J(m.tf)*storage;
     }
-    return {transport-ibr, ibf+ibr, J(0)-transport-ibf,
-            J(0)-qbc, qbe+qbc, J(0)-qbe};
+    J ic = transport-ibr, ib = ibf+ibr, ie = J(0)-transport-ibf;
+    if (wide && be.v <= 0 && bc.v <= 0) {
+        Wide vbe = wide->wide_drop(b,e)*sign, vbc = wide->wide_drop(b,c)*sign;
+        Wide f = reverse_junction(vbe,m.nf*m.vt,m.is);
+        Wide r = reverse_junction(vbc,m.nr*m.vt,m.is);
+        Wide bf = f/m.bf + reverse_junction(vbe,m.ne*m.vt,m.ise);
+        Wide br = r/m.br + reverse_junction(vbc,m.nc*m.vt,m.isc);
+        Wide t = (f-r)*inverse_charge.v;
+        ic.v = double(t-br);
+        ib.v = double(bf+br);
+        ie.v = double(-t-bf);
+    }
+    return {ic, ib, ie, J(0)-qbc, qbe+qbc, J(0)-qbe};
 }
 
 } // namespace

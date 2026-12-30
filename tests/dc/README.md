@@ -311,6 +311,28 @@ and prescribed-drive checks stay unchanged. [contacts.py](contacts.py)
 checks the supply current against the rail drop and repeats this with a
 BSIM4 package where the return current is independently observable.
 
+An open bipolar emitter can draw zero current even as the base
+and collector exchange 10 fA. In the 400 V cascode at `9b484b9`,
+separately rounded reverse junction currents left 2.465 × 10⁻³¹ A at
+the internal emitter of a 0.2 Ω contact. After wide refinement the
+[bipolar evaluator](../../src/bipolar.cpp) now retains both reverse
+junction currents through the terminal sums. It uses the same
+exponential and cubic laws. The derivatives and base-charge factor
+remain binary64. No residual threshold changes.
+
+For a 12 V base, let r and f be the collector and emitter junction
+currents divided by IS. With BR = 1, BF = 30 and no Early effect,
+an open emitter requires f = 30r/31. Inverting the cubic tail gives
+VBE = −89.67232427 mV. The cascode now agrees and draws 10.32258065 fA
+from its high rail. [The DC tests](check.py) replace the off MOSFET with
+a known load, reverse the polarity, and cross the exponential-to-cubic
+join by varying BF. They resolve ±10⁻²¹ A but reject an imposed 10⁻³¹ A
+that the contact drop cannot represent accurately. Very weak junctions
+can still leave an unresolved pivot, for example at BF = 30, IS = 10⁻¹⁷ A.
+Transient stamps still use binary64. In a stationary 1 ns BDF run of the
+cascode, VBE drifted by 138 nV at defaults and 30 pV at `rtol=1e-10`.
+The drift did not decrease monotonically with tighter tolerances.
+
 These local checks give no general forward-error guarantee. A weak
 current in a node with many large currents can still evade detection.
 

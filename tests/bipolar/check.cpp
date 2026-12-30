@@ -1,4 +1,5 @@
 #include "stamp.hpp"
+#include "dc.hpp"
 #include "system.hpp"
 #include "bipolar.hpp"
 #include "bipolar_input.hpp"
@@ -58,6 +59,15 @@ double partial(const Entries& jac, int row, int col) {
 void check(const Circuit& c, const Vec& x) {
     System s;
     stamp(c,x,0,s);
+    // At ordinary bias the refined and scalar paths must agree even
+    // with recombination, high injection and the substrate enabled.
+    DCNodes wide;
+    wide.v.assign(x.begin(),x.end());
+    Vec currents;
+    System refined;
+    stamp_refined(c,x,wide,refined,currents);
+    for (int i=0; i<c.nodes; ++i)
+        close("refined terminal current",refined.f[i],s.f[i],1e-14*currents[i]);
     for (auto y : {&s.f,&s.q}) {
         double norm = 0, sum = 0;
         for (double z : *y) {
