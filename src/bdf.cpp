@@ -1,5 +1,6 @@
 // Variable-step BDF on terminal charge, developed in lab/bdf.
 #include "bdf.hpp"
+#include "rectifier.hpp"
 #include "step_budget.hpp"
 #include "winding_kcl.hpp"
 #include "commutation.hpp"
@@ -1717,7 +1718,8 @@ public:
         double t=0, edge=boundary(t);
         const bool mos_converter = !trap && !switches && !channels.empty() &&
                                    !windings.empty() && pulsed_mos_rectifier(c);
-        const bool converter = mos_converter || (switches && switches->rectifier());
+        const bool converter = mos_converter || (switches && switches->rectifier()) ||
+                               (!switches && !windings.empty() && sine_rectifier(c));
         restart(t,edge,switches);
         auto initial_mos=observations.terminals(x);
         past.push_front({0,x,sys.q,tail,observations.values(0,x,sys,initial_mos),flow(),std::move(initial_mos)});

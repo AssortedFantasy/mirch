@@ -97,6 +97,45 @@ Rl out lo 50
         run(short, "tran.rtol=1e-3", method="sdirk2")
 
 
+# The balanced Y primary drives a closed delta. Phase a starts with zero
+# current on both sides. Integrate the source and line drops separately
+# from the winding probes to check both mutual fluxes and their signs.
+delta = ".model j d is=1e-14 n=1.05 rs=.2 cjo=2p tt=5n\n"
+for angle, pin, other in [(0, "a", "b"), (120, "b", "c"), (240, "c", "a")]:
+    delta += f"""V{pin} p{pin} 0 sin(0 20 10k 0 0 {angle})
+R{pin} p{pin} w{pin} .5
+Lp{pin} w{pin} 0 2m
+Ls{pin} {pin} r{pin} 1m
+Rs{pin} r{pin} {other} .1
+K{pin} Lp{pin} Ls{pin} .98
+Dp{pin} {pin} bus j
+Dn{pin} 0 {pin} j
+"""
+delta += """Rref a 0 1Meg
+Lo bus out 200u
+Co out 0 47u
+Rl out 0 10
+.tran to=5u
+.measure vp v(pa) integral
+.measure vs v(a,b) integral
+.measure qp i(Lpa) integral
+.measure qs i(Lsa) integral
+.measure ip i(Lpa) at=5u
+.measure is i(Lsa) at=5u
+.measure feed i(Lo) integral
+.measure load v(out) integral
+.measure vo v(out) at=5u
+"""
+row = run(delta, "tran.maxsteps=6000")
+r = {key: result["value"] for key, result in row["results"].items()}
+mutual = .98*math.sqrt(2e-3*1e-3)
+check(row, "vp", .5*r["qp"] + 2e-3*r["ip"] + mutual*r["is"], 2e-12)
+check(row, "vs", .1*r["qs"] + 1e-3*r["is"] + mutual*r["ip"], 2e-12)
+check(row, "feed", r["load"]/10 + 47e-6*r["vo"], 2e-13)
+check(row, "vo", .00052459454, 3e-9)
+check(row, "is", -.01400976, 1e-7)
+
+
 # A quarter of two ticks can round back to the accepted time. Give the
 # last interior timestamp a chance on solve failures as on defect failures.
 start = 1024.

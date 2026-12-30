@@ -87,6 +87,24 @@ capacitance to each device retains the full history and reduces the
 peak over 5–10 µs from 1.650639459 V to 1.650622030 V. BDF agrees
 within 7 nV on both peaks.
 
+### A sinusoidal transformer can ring between commutations
+
+The [Y–delta test](check.py) drives three pairs of windings at 10 kHz.
+Each 1 mH secondary presents 39.6 µH of leakage with its primary
+shorted. A 2 pF diode can excite MHz ringing even on this smooth drive.
+For a full-rank coupled filter with resistive leads, junction charge
+behind series resistance and only DC and undelayed sinusoidal voltage
+excitation, BDF now uses the [converter correction](#inductors-and-trapezoidal-integration)
+and its resolved-mode guard. The state and projected defect tests stay
+in place. Explicit storage release, prebias, active devices and loose
+controls (`rtol > 1e-4`) exclude this case.
+
+Run `python3 tests/bdf/check.py out/mirch`. At 5 µs the balanced bridge
+takes 2,555 steps compared with 9,895 on `e749ae1`. Both give 524.595 µV
+across the 47 µF load capacitor. Integrating the source less lead drops
+predicts the flux change on both sides to within 15 fV·s. This check
+alone cannot establish phase accuracy over many ringing cycles.
+
 ### Step proposals during rectifier ringing
 
 For scheduled switches with windings and a charge-storing rectifier,
