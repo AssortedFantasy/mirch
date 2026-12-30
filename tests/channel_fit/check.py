@@ -362,6 +362,62 @@ C2 rx 0 1p
     return worst, error
 
 
+def passive_ladders(path):
+    # Normalized chain matrix [A B; C D]/m at equal 50 ohm references.
+    # For reciprocal two-ports the two transmission coefficients coincide.
+    def scatter(a, b, c, d, m=1):
+        total = a+b+c+d
+        t = 2*m/total
+        return (a+b-c-d)/total, t, t, (-a+b-c+d)/total
+
+    def section(s):
+        y = 50*s*5e-12
+        return scatter(1+y, 1, y, 1)
+
+    def ladder(s):
+        # Square a section with 25 ohms series and 5 pF shunt.
+        y = 50*s*5e-12
+        a = 1+.5*y
+        return scatter(a*a+.5*y, .5*(a+1), y*(a+1), 1+.5*y)
+
+    def coupled(s):
+        # Windings with 5 ohms series loss, then a shunt on the output.
+        z, mutual, y = (5+s*1e-6)/50, s*.95e-6/50, 50*s*5e-12
+        det = z*z-mutual*mutual
+        return scatter(z+det*y, det, 1+z*y, z, mutual)
+
+    options = dict(mirch=EXE, ohms=(50, 50), delays_s=(0, 0), max_error=1e-10,
+                   dc="extrapolate")
+    worst = []
+    for order, response in enumerate((section, ladder, coupled), 1):
+        grid = [10**(3+i/8) for i in range(49)]
+        if order == 1:
+            grid.insert(0, 0.)
+        write(path, grid, (50,), response)
+        fit = fit_touchstone(path, **options)
+        assert fit.gain_bound <= 1 + 1e-12
+        if order == 1:
+            # The capacitor sees 50 ohms in parallel with 100 ohms.
+            assert abs(fit.time_constants_s[0]-5e-12*100/3) < 1e-22
+            explicit = fit_touchstone(path, order=1, **options)
+            assert explicit.validation_error < 1e-12
+            refuse("unresolved", fit_touchstone, path, order=2, **options)
+        else:
+            assert len(fit.state_times_s) == order
+        deck = fit.subckt("model") + "Xc n1 0 n2 0 model\n"
+        error = 0.
+        for f, matrix in ports(deck, fit.ohms, "--linear", "3Meg", "997Meg", "64"):
+            ref = response(1j*math.tau*f)
+            error = max(error, *(abs(z-ref[2*i+j]) for i, row in enumerate(matrix)
+                                 for j, z in enumerate(row)))
+        assert error < 1e-11, (order, error)
+        worst.append(error)
+    # Order selection must not adapt to a corrupted held-out sample.
+    write(path, grid, (50,), lambda s: (0, 0, 0, 0) if s.imag < 7e3 else coupled(s))
+    refuse("withheld", fit_touchstone, path, **options)
+    return worst
+
+
 def two_poles(path):
     # Two cascaded low-pass sections require residues of opposite signs.
     # A triangle inequality on their magnitudes would reject a passive fit.
@@ -586,6 +642,7 @@ with TemporaryDirectory() as folder:
     ringing = resonance(path)
     modes = mixed_modes(path)
     measurement_ripple(path)
+    passive = passive_ladders(path)
     two_poles(path)
     crossing(path.with_suffix(".s4p"))
     refusals(path)
@@ -598,4 +655,4 @@ with TemporaryDirectory() as folder:
     if args.report:
         print(dict(max_midpoint_error=step[0], half_error_s=step[1],
                    split_and_pi=lines, clamp_error_v=clamp, resonance=ringing, mixed_modes=modes,
-                   trace=trace))
+                   trace=trace, passive=passive))

@@ -127,6 +127,37 @@ Known delays are unitary at real frequencies. Gain bounds cover all
 coherent port drives. They do not establish that the measured network
 has the fitted delay or high-frequency response.
 
+### When the lossless excitation changes with frequency
+
+A 50 Ω series resistor and a 5 pF shunt capacitor between matched
+50 Ω ports give one pole at (50 Ω ∥ 100 Ω) × 5 pF = 166.667 ps.
+At any frequency, a coherent drive can null the resistor current.
+The required relative phase varies with frequency. On base `fb42859`,
+the circle and power bounds reached only 1.155 on a rounded sample
+grid and the matrix subdivision check exhausted its budget.
+
+For one real pole, an inconclusive gain bound now falls back to
+the derivative state certificate. For two ports the exact polynomial
+test below uses Sylvester's criterion directly. The first diagonal
+entry and determinant of the Hermitian deficit must both be positive.
+These are even scalar polynomials in frequency. Subdivide their
+Bernstein controls in squared frequency, retaining cancellation
+between the diagonal product and squared off-diagonal magnitude.
+
+The [check](check.py) generates three independent chain matrices and
+tests the emitted subcircuits at 64 new frequencies from 3 to 997 MHz.
+Run the command above with `--report` and inspect `passive`.
+
+| Circuit | Automatic order | Worst absolute complex S error |
+|---|---:|---:|
+| Series R and shunt C | 1 | 3.38 × 10⁻¹⁶ |
+| Two 25 Ω and 5 pF sections | 2 | 3.34 × 10⁻¹⁶ |
+| Coupled 1 µH windings, k = 0.95, 5 Ω per winding, 5 pF shunt | 3 | 3.06 × 10⁻¹⁵ |
+
+Only training errors guide the order search. Changing the first
+withheld sample on the transformer must fail validation. The high
+accuracy here depends on exact low-order synthetic measurements.
+
 ## Can a VNA sweep recover a resonance?
 
 Run `python3 tests/channel_fit/check.py out/mirch --report` from the root.

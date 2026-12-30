@@ -139,7 +139,8 @@ def _factor(columns):
         v, r = _project(col, qr)
         norm = math.sqrt(_dot(v, v))
         if not math.isfinite(norm) or norm <= 1e-10 * math.sqrt(len(v)/2):
-            raise ValueError("Time constants or DC are unresolved on the fit grid")
+            raise ValueError("Time constants or DC are unresolved on the fit grid. "
+                             "Try fewer poles or a wider frequency band.")
         qr.append(([x/norm for x in v], r + [norm]))
     return qr
 
@@ -478,6 +479,55 @@ class Channel:
         return "\n".join([*lines, ".ends", ""])
 
 
+def _errors(samples, direct, residues, times, state_times, pole=None):
+    terms = (pole.low, pole.band) if pole else residues
+    for f, data in samples:
+        if state_times:
+            state = _states(f, state_times)[:-1]
+        elif pole:
+            state = pole.states(f)
+        else:
+            state = [1 / (1 + 1j*math.tau*f*t) for t in times]
+        for i, (target, d, *rr) in enumerate(zip(data, direct, *terms)):
+            yield f, i, abs(d + sum(x*y for x, y in zip(rr, state)) - target)
+
+
+def _default_model(training, anchor, limit):
+    # Select solely on training residuals. Once a model meets that budget,
+    # a failed stability, passivity or withheld test is terminal.
+    times = _pole(training, anchor)
+    direct, residues = _fit(training, times, anchor)
+    state_times = ()
+    for order in range(2, min(len(training), 5)):
+        if all(err <= limit for _, _, err in
+               _errors(training, direct, residues, times, state_times)):
+            break
+        try:
+            state_times, direct, residues = _fit_states(training, anchor, order)
+        except ValueError:
+            # A lower-order approximation can lack a stable denominator.
+            # Keep the last fitted candidate for the final diagnostics.
+            continue
+        times = ()
+    return times, state_times, direct, residues
+
+
+def _state_bound(direct, residues, times, z):
+    # Certify exactly the stored transconductances, after applying
+    # per-port power normalization and rounding back to binary64.
+    from ._channel_passivity import certify_states
+
+    def voltage(matrix):
+        return tuple(_wave_gain(v, z[i//len(z)], z[i%len(z)]) if v else 0.
+                     for i, v in enumerate(matrix))
+
+    conductances = [1/x for x in z]
+    if not all(0 < g < math.inf for g in conductances):
+        raise ValueError("Unrepresentable reference conductance")
+    return certify_states(voltage(direct), [voltage(m) for m in residues],
+                          times, conductances)
+
+
 def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float],
                    delays_s: Iterable[float], max_error: float,
                    time_constants_s: Iterable[float] | None = None,
@@ -487,8 +537,9 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
                    passivity_tol: float = 1e-12) -> Channel:
     """Fit a passive rational extension using known port delays.
 
-    Infer one common real pole, supply stable time constants, or pass () for
-    a static scattering matrix. For files starting above DC, explicitly
+    By default try a common real pole, then orders 2 through 4 if the
+    training error is too large. Supply stable time constants or pass ()
+    for a static scattering matrix. For files starting above DC, explicitly
     supply a real dc matrix or opt into dc="extrapolate" for a fitted DC.
     Instead of real poles, select one conjugate pair by resonance="fit"
     or provide (frequency_hz, quality_factor). To identify several real
@@ -512,48 +563,40 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     training = samples[start::2]
     pole, state_times = None, ()
     if order is not None:
-        from ._channel_passivity import certify_states
         if type(order) is not int or not 1 <= order <= 8:
             raise ValueError("Expected an integer order between 1 and 8")
         if time_constants_s is not None or resonance is not None:
             raise ValueError("Choose order, real time constants or a resonant pair")
         state_times, direct, residues = _fit_states(training, anchor, order)
         times = ()
-        # Certify exactly the stored transconductances, after applying
-        # per-port power normalization and rounding back to binary64.
-        def voltage(matrix):
-            return tuple(_wave_gain(v, z[i//len(z)], z[i%len(z)]) if v else 0.
-                         for i, v in enumerate(matrix))
-        conductances = [1/x for x in z]
-        if not all(0 < g < math.inf for g in conductances):
-            raise ValueError("Unrepresentable reference conductance")
-        bound = certify_states(voltage(direct), [voltage(m) for m in residues],
-                               state_times, conductances)
     elif resonance is not None:
-        from ._channel_passivity import certify
         if time_constants_s is not None:
             raise ValueError("Choose either real time constants or a resonant pair")
         times, residues = (), ()
         direct, pole = _fit_resonance(training, anchor, resonance)
-        bound = certify(direct, pole.low, pole.band, pole.damping)
+    elif time_constants_s is None:
+        times, state_times, direct, residues = _default_model(training, anchor, limit)
     else:
-        times = (_pole(training, anchor) if time_constants_s is None else
-                 tuple(_quantity(t, "time constant in seconds") for t in time_constants_s))
+        times = tuple(_quantity(t, "time constant in seconds") for t in time_constants_s)
         if len(times) >= len(training) and not start:
             raise ValueError("Need more nonzero fitting frequencies for these time constants")
         direct, residues = _fit(training, times, anchor)
+
+    if pole:
+        from ._channel_passivity import certify
+        bound = certify(direct, pole.low, pole.band, pole.damping)
+    elif state_times:
+        bound = _state_bound(direct, residues, state_times, z)
+    else:
         bound = _gain(direct, residues, times)
+        if len(times) == 1 and bound > 1 + 1e-12:
+            # One RC state is also a derivative chain of length one.
+            bound = _state_bound(direct, residues, times, z)
     if not bound <= 1 + 1e-12:
         raise ValueError(f"Cannot certify passivity, coherent wave gain bound {bound} exceeds unity")
     errors = [0., 0.]
-    for index, (f, data) in enumerate(samples):
-        held = (index + start) % 2
-        state = pole.states(f) if pole else [1 / (1 + 1j*math.tau*f*t) for t in times]
-        if state_times:
-            state = _states(f, state_times)[:-1]
-        terms = (pole.low, pole.band) if pole else residues
-        for i, (target, d, *rr) in enumerate(zip(data, direct, *terms)):
-            error = abs(d + sum(x*y for x, y in zip(rr, state)) - target)
+    for held, grid in enumerate((training, samples[1 - start::2])):
+        for f, i, error in _errors(grid, direct, residues, times, state_times, pole):
             if not error <= limit:
                 kind = "withheld" if held else "fit"
                 row, col = divmod(i, len(z))

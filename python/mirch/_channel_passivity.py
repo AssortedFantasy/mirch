@@ -32,7 +32,7 @@ def _halves(vertices):
     return left, right[::-1]
 
 
-def _controls(denominator, numerator, weights, gain):
+def _deficit(denominator, numerator, weights, gain):
     # Test the power deficit gain² |d|² W - N* W N where S=N/d.
     # The nominal wave basis uses W=I. Voltage waves use the diagonal
     # conductance at each port, including the actual rounding of 1/Z.
@@ -61,6 +61,11 @@ def _controls(denominator, numerator, weights, gain):
                         row[i*2*n+j] += value
                         row[(i+n)*2*n+j+n] += value
 
+    return coefficients
+
+
+def _controls(coefficients):
+    degree = len(coefficients) - 1
     # Map x=t/(1-t) to [0,1]. Clear the dyadic and binomial
     # denominators in the Bernstein controls Ck / choose(degree,k).
     scale = max(v.denominator for row in coefficients for v in row)
@@ -110,8 +115,27 @@ def certify_states(direct, gains, times, conductances):
 def _certify(denominator, numerator, weights):
     """Return a certified upper gain bound or refuse an inconclusive model."""
     gain = 1 + 1e-12
-    size = 2*len(weights)
-    queue = [(_controls(denominator, numerator, weights, gain), 0)]
+    coefficients = _deficit(denominator, numerator, weights, gain)
+    if len(weights) == 2:
+        # A lossless drive direction may rotate with frequency. Certifying
+        # each matrix control near that nullspace takes tiny intervals.
+        # Apply Sylvester to the polynomial itself: P11 > 0 and
+        # P11 P22 - Re(P12)^2 - Im(P12)^2 > 0. Both are even in x,
+        # so certify scalar polynomials in x² on the nonnegative axis.
+        det = [0]*(2*len(coefficients)-1)
+        for i, a in enumerate(coefficients):
+            for j, b in enumerate(coefficients):
+                # Entries of the real block form [A -B; B A].
+                det[i+j] += a[0]*b[5] - a[1]*b[1] - a[3]*b[3]
+        _check([[c[0]] for c in coefficients[::2]], 1)
+        _check([[v] for v in det[::2]], 1)
+    else:
+        _check(coefficients, 2*len(weights))
+    return gain
+
+
+def _check(coefficients, size):
+    queue = [(_controls(coefficients), 0)]
     visits = 0
     while queue:
         controls, depth = queue.pop()
@@ -126,4 +150,3 @@ def _certify(denominator, numerator, weights):
         if depth == 64 or visits > 4096:
             raise ValueError("Cannot certify passivity within the subdivision budget")
         queue.extend((child, depth+1) for child in _halves(controls))
-    return gain

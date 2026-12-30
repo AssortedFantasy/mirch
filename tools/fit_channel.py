@@ -46,7 +46,8 @@ Check DC bias and flight time independently. See docs/ports.md.""",
                       help="supply missing DC as a real S matrix, receiver rows")
     model = cli.add_mutually_exclusive_group()
     model.add_argument("--order", type=int, metavar="N",
-                       help="fit a common denominator of order 1 to 8 including mixed modes (default estimates one real pole)")
+                       help="fix a common denominator order from 1 to 8 "
+                            "(default tries one real pole, then orders 2 to 4 as needed)")
     model.add_argument("--time-constants-s", nargs="+", type=float, metavar="T",
                        help="fix positive real pole time constants in seconds")
     model.add_argument("--uniform-line", type=float, metavar="MAX_FLIGHT_S",

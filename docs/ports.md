@@ -213,8 +213,14 @@ Omit `-o` to print the deck, or combine `--json` and `-o` for fit data,
 pin order, error maxima and the DC matrix. The command creates a new
 include file only after all checks pass. Keep the original S file.
 
-Without `--order` the default estimates one common real pole. For VNA
-data starting above DC, supply a JSON matrix with `--dc-s bias.json`
+The default starts with one common real pole. If the training error
+exceeds `--max-error`, Mirch tries shared denominators of orders 2, 3
+and 4 where the grid allows. The first model meeting the training
+budget must pass the stability, gain and withheld sample checks. A
+failure there stops synthesis. Use `--order N` to require a specific
+order from 1 to 8. Extra poles can be unidentifiable even on exact data.
+
+For VNA data starting above DC, supply a JSON matrix with `--dc-s bias.json`
 or explicitly opt into [extrapolation](#if-the-vna-starts-above-dc)
 with `--dc extrapolate`.
 
@@ -369,8 +375,8 @@ Compare the full measured channel after connecting reflections and loads.
 
 Supply the **file** power references and known delays, including zeros.
 Mirch checks every input matrix and removes the indicated port phases.
-The fitter holds measured or supplied DC fixed. By default it estimates
-one common real pole. Alternatively, supply
+The fitter holds measured or supplied DC fixed. To bypass automatic
+order selection, supply
 `time_constants_s=(25e-12, 100e-12)` for a chosen set of real poles.
 Use `time_constants_s=()` for frequency-independent scattering after
 delay removal. At least five strictly increasing samples are required.
