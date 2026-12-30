@@ -90,6 +90,30 @@ orders (7, 2). The number of grid points depends on the waveform.
   All 154,050 real coefficients reduce to 300 for the coupled solve.
   The full and reduced answers agree to 1e-12 in volts or amps.
 
+## Memory on a dense phase grid
+
+Two-tone Newton [sweeps one row](../../src/rf/fourier.hpp) of first-axis
+phases at a time. After stamping, only first-axis indices −2h through 2h
+can enter a slope convolution at order h. The refinement check instead
+keeps −h through h and the Nyquist images of 0 through h. The second FFT
+still uses all phases for each such index. Surface extrema and gate power
+accumulate before the row is reused. The limits remain 1,048,576 samples
+per evaluation and 8,000,000 complex slots for the sample arrays.
+
+Run `python3 tools/test.py rf` for the [large_grid test](check.py).
+At `8e1d370` this pair of triode MOS devices exceeded derivative storage
+on the first 512 × 512 grid. The product term
+β × 20 mV × 10 mV / 2 predicts opposite 1 µA peak mixing currents at
+1 MHz and zero at the common source. Both phasors agree within 1 aA.
+
+On Quecto 04, the four-device BSIM4 mixer with body resistance, the
+final 1024 × 256 refinement uses 338,688 slots for 21 nonlinear pins,
+down from 16,515,072. At (−1,1) the 10 MHz `ifp` voltage is
+929.963 + j1448.689 µV peak, opposite to `ifn`. Exchanging the two axes
+and measurement indices moved the phasor by less than 5 aV. Harmonic
+truncation remains a separate question. At RF order 2, increasing LO
+order from 5 to 7 moved the phasor by 1.33 µV.
+
 ## Ideal supply paths in reduced HB
 
 Holding nonlinear port voltages fixed in the interior solve can create a

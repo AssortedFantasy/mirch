@@ -92,7 +92,7 @@ inline Vec local_oscillator(double gain, int order, int samples) {
         Spectrum wave(n);
         for (int s = 0; s < n; ++s)
             wave[s] = std::tanh(gain * std::cos(turn*(s+0.5)/n));
-        Axis(n).apply(wave.data(), 1, true);
+        Axis(n).apply(wave.data(),true);
         Vec c(order+1);
         double worst = 0;
         for (int k = 1; k <= order; k += 2) {

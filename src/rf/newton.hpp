@@ -20,11 +20,15 @@ namespace mirch::rf {
 struct Stream {
     int row, col;
     Spectrum f, q;
-    void transform(const Grid& grid, const Panels& panels) {
+    void project(const Strips& strips, int phase) {
+        strips.project(f,phase);
+        strips.project(q,phase);
+    }
+    void transform(const Strips& strips, const Panels& panels) {
         auto analyze = [&](Spectrum& v) {
-            if (std::none_of(v.begin(),v.end(),[](Complex y) { return y != 0.; })) return;
-            if (panels.rule.empty()) grid.transform(v,true);
-            else panels.project(v);
+            if (panels.rule.empty()) strips.columns(v,true);
+            else if (std::any_of(v.begin(),v.end(),[](Complex y) { return y != 0.; }))
+                panels.project(v);
         };
         analyze(f);
         analyze(q);
@@ -138,7 +142,7 @@ struct Balance {
         for (int r = 0; r < b.size(); ++r) if (drive[r] != 0) mark(r);
     }
 
-    void add_slope(const Stream& d, const Grid& g, Entries& jac) const {
+    void add_slope(const Stream& d, const Strips& g, Entries& jac) const {
         for (int h = 0; h < b.count(); ++h) {
             const auto& out = b.modes[h];
             int r = b.real(h,d.row);
@@ -193,21 +197,17 @@ struct Balance {
         GatePower unresolved_gate;
     };
 
+    struct Extrema { double lo = infinity, hi = -infinity; };
+
     // A two-axis FFT can miss an entire region, even with conduction
     // everywhere. Check both signs of each switching surface separately.
     // Bilinear interpolation errs by at most sum(max|v''| * step^2/8).
-    void coverage(const Grid& grid, const Vec& x, const vector<Spectrum>& nodes,
+    void coverage(const Grid& grid, const Vec& x, const vector<Extrema>& range,
                   HalfGrids& test) const {
-        auto sample = [&](int i, int t) { return i < 0 ? 0. : nodes[reduced[i]][t].real(); };
         auto coeff = [&](int i, int h) { return i < 0 ? Complex{} : b.get(x,h,i); };
-        auto check = [&](int p, int n, double threshold) {
-            double lo = infinity, hi = -infinity;
-            for (int t = 0; t < grid.size(); ++t) {
-                double v = sample(p,t) - sample(n,t) - threshold;
-                lo = std::min(lo,v);
-                hi = std::max(hi,v);
-                if (lo < 0 && hi > 0) return;
-            }
+        auto check = [&](int p, int n, double threshold, Extrema limits) {
+            auto [lo,hi] = limits;
+            if (lo < 0 && hi > 0) return;
             double bias = (coeff(p,0)-coeff(n,0)).real()-threshold;
             double swing = 0, a = 0, z = 0;
             for (int h = 1; h < b.count(); ++h) {
@@ -226,7 +226,10 @@ struct Balance {
             if (a >= z) test.hidden_a = true;
             else test.hidden_z = true;
         };
-        for (auto [p,n,threshold] : surfaces) check(p,n,threshold);
+        for (size_t i = 0; i < range.size(); ++i) {
+            auto [p,n,threshold] = surfaces[i];
+            check(p,n,threshold,range[i]);
+        }
     }
 
     // BSIM4 gate tunneling can give a narrow pulse with a steep knee.
@@ -286,7 +289,9 @@ struct Balance {
         const Panels panels(nonlinear.opt,b,g,x,surfaces,current_cuts(g,x));
         const int n = panels.rule.empty() ? g.size() : int(panels.rule.size());
         const int p = int(pins.size());
-        if (n > (1<<20) || 3LL*n*p > 8000000)
+        const Strips strips(g,n,nonlinear.opt.harmonics,jac,half);
+        const int storage = strips.size();
+        if (n > (1<<20) || 3LL*storage*p > 8000000)
             throw Error("E_HB_SIZE", "HB sample grid too large. Reduce samples or harmonic orders.");
         auto& [residual,scale] = out;
         residual = drive;
@@ -295,34 +300,23 @@ struct Balance {
         subtract_matrix(states.matrix,x,low,residual,roundoff);
         for (int i = 0; i < b.size(); ++i) residual[i] += roundoff[i];
         if (half && g.b.n > 1) half->a = half->z = residual;
-        vector<Spectrum> nodes(p, Spectrum(n));
+        vector<Spectrum> nodes(p, Spectrum(storage));
+        vector<bool> repeats(p,true);
         vector<Stream> rows, derivatives;
         vector<int> offset(p*p, -1);
         for (int d = 0; d < p; ++d) {
             auto& y = nodes[d];
-            bool first = false, second = false;
             for (int h = 0; h < b.count(); ++h) {
                 auto m = b.modes[h];
                 Complex v = b.get(x,h,pins[d]);
                 if (v == 0.) continue;
-                first |= m.k != 0;
-                second |= m.l != 0;
-                y[g.index(m.k,m.l)] = v;
-                if (h) y[g.index(-m.k,-m.l)] = std::conj(v);
+                if (m.l != 0) repeats[d] = false;
+                y[strips.index(m.k,m.l)] = v;
+                if (h) y[strips.index(-m.k,-m.l)] = std::conj(v);
             }
-            // Preserve exact single-axis inputs without repeating identical FFTs.
-            if (!panels.rule.empty()) {
-                panels.synthesize(y);
-            } else if (!second) {
-                g.a.apply(y.data(),1,false);
-                for (int l = 1; l < g.b.n; ++l)
-                    std::copy_n(y.begin(),g.a.n,y.begin()+l*g.a.n);
-            } else if (!first) {
-                g.b.apply(y.data(),g.a.n,false);
-                for (int l = 0; l < g.b.n; ++l)
-                    std::fill_n(y.begin()+l*g.a.n,g.a.n,y[l*g.a.n]);
-            } else g.transform(y,false);
-            if (!states.rate[pins[d]]) rows.push_back({pins[d],-1,Spectrum(n),Spectrum(n)});
+            if (!panels.rule.empty()) panels.synthesize(y);
+            else strips.columns(y,false);
+            if (!states.rate[pins[d]]) rows.push_back({pins[d],-1,Spectrum(storage),Spectrum(storage)});
         }
 
         System s;
@@ -335,31 +329,51 @@ struct Balance {
                 int& pos = offset[reduced[r]*p+reduced[k]];
                 if (pos < 0) {
                     pos = int(derivatives.size());
-                    if ((3LL*p+2LL*(pos+1))*n > 8000000 ||
+                    if ((3LL*p+2LL*(pos+1))*storage > 8000000 ||
                         4LL*b.count()*b.count()*(pos+1) > 4000000)
                         throw Error("E_HB_SIZE", "HB derivative storage exceeded. Reduce harmonic orders.");
-                    derivatives.push_back({r,k,Spectrum(n),{}});
+                    derivatives.push_back({r,k,Spectrum(storage),{}});
                 }
                 auto& target = reactive ? derivatives[pos].q : derivatives[pos].f;
-                if (target.empty()) target.resize(n);
+                if (target.empty()) target.resize(storage);
                 target[sample] += y;
             }
         };
-        for (int t = 0; t < n; ++t) {
-            for (int d = 0; d < p; ++d) state[pins[d]] = nodes[d][t].real();
-            ++stats.hb_samples;
-            stamp(nonlinear,state,0,s,&currents);
-            double weight = panels.rule.empty() ? 1./n : panels.rule[t].weight;
-            for (auto& row : rows) {
-                int i = row.row;
-                row.f[t] = s.f[i];
-                if (!states.integral[i]) row.q[t] = s.q[i];
-                if (i < nonlinear.nodes)
-                    cancelled[i] += weight*std::max(0.,currents[i]-std::abs(s.f[i]));
+        vector<Extrema> range(half && g.b.n > 1 ? surfaces.size() : 0);
+        Vec energies(b.n);
+        for (int l = 0; l < g.b.n; ++l) {
+            // A pure first-axis drive has exactly the same row at every phase.
+            if (panels.rule.empty())
+                for (int d = 0; d < p; ++d)
+                    if (!l || !repeats[d]) strips.synthesize(nodes[d],l);
+            for (int t = 0; t < strips.width; ++t) {
+                for (int d = 0; d < p; ++d) state[pins[d]] = nodes[d][t].real();
+                for (size_t j = 0; j < range.size(); ++j) {
+                    auto [p,n,threshold] = surfaces[j];
+                    double value = get(state,p)-get(state,n)-threshold;
+                    range[j].lo = std::min(range[j].lo,value);
+                    range[j].hi = std::max(range[j].hi,value);
+                }
+                ++stats.hb_samples;
+                stamp(nonlinear,state,0,s,&currents);
+                double weight = panels.rule.empty() ? 1./n : panels.rule[t].weight;
+                for (auto& row : rows) {
+                    int i = row.row;
+                    row.f[t] = s.f[i];
+                    if (!states.integral[i]) row.q[t] = s.q[i];
+                    if ((half || stalled) && gates[i] != Gate::None)
+                        energies[i] += weight*std::norm(row.f[t]);
+                    if (i < nonlinear.nodes)
+                        cancelled[i] += weight*std::max(0.,currents[i]-std::abs(s.f[i]));
+                }
+                if (jac) {
+                    accumulate(s.df,t,false);
+                    accumulate(s.dq,t,true);
+                }
             }
-            if (jac) {
-                accumulate(s.df,t,false);
-                accumulate(s.dq,t,true);
+            if (panels.rule.empty()) {
+                for (auto& row : rows) row.project(strips,l);
+                for (auto& d : derivatives) d.project(strips,l);
             }
         }
         // Keep the 1 V / 1 mA references for voltage constraints and
@@ -372,32 +386,29 @@ struct Balance {
             // Compare time and spectral mean square (Parseval). A tiny
             // residual on retained modes can coexist with a large omitted
             // gate current through a finite drive impedance.
-            double energy = 0;
+            double energy = energies[row.row];
             GatePower* report = nullptr;
             if (half && gates[row.row] == Gate::Loaded) report = &half->unresolved_gate;
             if (stalled && gates[row.row] != Gate::None) report = stalled;
-            if (report)
-                for (int t = 0; t < n; ++t)
-                    energy += (panels.rule.empty() ? 1./n : panels.rule[t].weight) * std::norm(row.f[t]);
-            row.transform(g,panels);
+            row.transform(strips,panels);
             if (report && energy > 1e-24) {
-                double kept = std::norm(row.f[0]);
+                double kept = std::norm(row.f[strips.index(0,0)]);
                 for (int h = 1; h < b.count(); ++h)
-                    kept += 2*std::norm(row.f[g.index(b.modes[h].k,b.modes[h].l)]);
+                    kept += 2*std::norm(row.f[strips.index(b.modes[h].k,b.modes[h].l)]);
                 if (energy > 2*kept && kept/energy < report->fraction)
                     *report = {row.row,std::sqrt(energy),kept/energy};
             }
             for (int h = 0; h < b.count(); ++h) {
                 auto m = b.modes[h];
-                auto v = row.value(g.index(m.k,m.l),m.omega);
+                auto v = row.value(strips.index(m.k,m.l),m.omega);
                 peak = std::max({peak,std::abs(v),std::abs(b.get(drive,h,row.row))});
                 b.add(residual,h,row.row,-v);
                 if (half && g.b.n > 1) {
                     // Downsampling by two folds exactly one Nyquist image
                     // onto each retained mode. Retrieve both axis probes
                     // from the fine FFT without further device evaluation.
-                    auto a = row.value(g.index(m.k,m.l+g.b.n/2),m.omega);
-                    auto z = row.value(g.index(m.k+g.a.n/2,m.l),m.omega);
+                    auto a = row.value(strips.index(m.k,m.l+g.b.n/2),m.omega);
+                    auto z = row.value(strips.index(m.k+g.a.n/2,m.l),m.omega);
                     b.add(half->a,h,row.row,-(v+a));
                     b.add(half->z,h,row.row,-(v+z));
                 }
@@ -422,11 +433,11 @@ struct Balance {
             *jac = admittance;
             jac->insert(jac->end(),states.matrix.begin(),states.matrix.end());
             for (auto& d : derivatives) {
-                d.transform(g,panels);
-                add_slope(d,g,*jac);
+                d.transform(strips,panels);
+                add_slope(d,strips,*jac);
             }
         }
-        if (half && g.b.n > 1) coverage(g,x,nodes,*half);
+        if (half && g.b.n > 1) coverage(g,x,range,*half);
     }
 
     double correction(const Vec& x, const Vec& delta) const {

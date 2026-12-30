@@ -418,6 +418,34 @@ R1 out 0 1t
     close(phasor(edited, 'spur'), final[2], 1e-10)
 
 
+def large_grid():
+    # Two always-triode channels share their gate and grounded source.
+    # Opposed drains give opposite mixing currents with peak magnitude
+    # beta*Vd_ac*Vg_ac/2. The first Jacobian on this deliberately large
+    # grid exceeded the derivative budget with full 2-D transforms.
+    deck = """Vg g 0 tone(.65 .01 101Meg 30)
+Vd d 0 tone(.05 .02 100Meg -60)
+Vs s 0 0
+Ve e 0 tone(.05 .02 100Meg 120)
+M1 d g s 0 n w=10u l=1u
+M2 e g s 0 n w=10u l=1u
+.model n nmos (level=1 kp=1m vto=.4)
+.hb freq=100Meg harmonics=2 freq2=101Meg harmonics2=1 samples=512
+.measure if_real i(Vd) real k=-1 l=1
+.measure if_imag i(Vd) imag k=-1 l=1
+.measure other_real i(Ve) real k=-1 l=1
+.measure other_imag i(Ve) imag k=-1 l=1
+.measure tail i(Vs) mag k=-1 l=1
+.end
+"""
+    y = run(deck)
+    close(phasor(y, 'if'), -1e-6j, 1e-18)
+    close(phasor(y, 'other'), 1e-6j, 1e-18)
+    close(y['tail'], 0., 1e-18)
+    # A 2048 by 2048 grid still exceeds the per-evaluation sample limit.
+    run(deck.replace('samples=512', 'samples=2048'), 'E_HB_SIZE')
+
+
 def recovery():
     # Large diffusion charge. A time shift must rotate the hth harmonic
     # by h times the input phase. Independently recover output voltage
@@ -587,6 +615,7 @@ if __name__ == '__main__':
     balanced_junction()
     junction()
     nonlinear()
+    large_grid()
     recovery()
     amplifier()
     ports()

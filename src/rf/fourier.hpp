@@ -1,9 +1,11 @@
 #pragma once
 
+#include "error.hpp"
 #include "types.hpp"
-#include <complex>
+#include <algorithm>
 #include <bit>
 #include <cmath>
+#include <complex>
 #include <numbers>
 
 namespace mirch::rf {
@@ -29,33 +31,82 @@ public:
         for (int i = 0; i < n/2; ++i)
             root[i] = std::polar(1., -turn*i/n);
     }
-    void apply(Complex* x, int stride, bool analyze) const {
+    void apply(Complex* x, bool analyze) const {
         for (int i = 0; i < n; ++i)
-            if (i < reverse[i]) std::swap(x[i*stride], x[reverse[i]*stride]);
+            if (i < reverse[i]) std::swap(x[i], x[reverse[i]]);
         for (int w = 1; w < n; w *= 2) {
             for (int k = 0; k < w; ++k) {
                 Complex twiddle = root[k*(n/(2*w))];
                 if (!analyze) twiddle = std::conj(twiddle);
                 for (int i = k; i < n; i += 2*w) {
-                    Complex a = x[i*stride], b = x[(i+w)*stride]*twiddle;
-                    x[i*stride] = a + b;
-                    x[(i+w)*stride] = a - b;
+                    Complex a = x[i], b = x[i+w]*twiddle;
+                    x[i] = a + b;
+                    x[i+w] = a - b;
                 }
             }
         }
         if (analyze)
-            for (int i = 0; i < n; ++i) x[i*stride] /= n;
+            for (int i = 0; i < n; ++i) x[i] /= n;
     }
 };
 
 struct Grid {
     Axis a, b;
     int size() const { return a.n * b.n; }
-    int index(int k, int l) const { return (k & (a.n-1)) + a.n*(l & (b.n-1)); }
-    void transform(Spectrum& x, bool analyze) const {
-        for (int l = 0; l < b.n; ++l) a.apply(x.data() + l*a.n, 1, analyze);
-        if (b.n > 1)
-            for (int k = 0; k < a.n; ++k) b.apply(x.data() + k, a.n, analyze);
+};
+
+// Sweep the second phase one row at a time. A nodal waveform has no
+// first-axis bins outside [-h,h]. After stamping a row we need at most
+// [-2h,2h] for slope convolutions, plus a Nyquist image of each output
+// bin for the independent half-grid check. Keep those columns through
+// the second FFT and reuse the row for the next phase.
+class Strips {
+    const Grid& g;
+    vector<int> bins, offsets;
+public:
+    // One-tone quadrature may use a nonuniform panel rule. It has
+    // just one row and continues to use the original FFT bin numbers.
+    const int width;
+    Strips(const Grid& grid, int samples, int h, bool slopes, bool half)
+        : g(grid), width(samples/grid.b.n) {
+        if (g.b.n == 1) return;
+        offsets.resize(g.a.n,-1);
+        auto keep = [&](int k) {
+            int bin = k & (g.a.n-1);
+            offsets[bin] = size();
+            bins.push_back(bin);
+        };
+        int limit = slopes ? 2*h : h;
+        for (int k = -limit; k <= limit; ++k) keep(k);
+        // Output modes use the k >= 0 member of each conjugate pair.
+        if (half)
+            for (int k = 0; k <= h; ++k) keep(k+g.a.n/2);
+    }
+    int size() const { return width + int(bins.size())*g.b.n; }
+    int index(int k, int l) const {
+        if (bins.empty()) return k & (g.a.n-1);
+        int offset = offsets[k & (g.a.n-1)];
+        if (offset < 0) throw Error("E_HB_RANGE", "Missing first-axis FFT bin.");
+        return offset + (l & (g.b.n-1));
+    }
+    // Synthesis starts along the second axis. Analysis ends there.
+    void columns(Spectrum& y, bool analyze) const {
+        if (y.empty()) return;
+        for (int k : bins) g.b.apply(y.data()+offsets[k],analyze);
+    }
+    void synthesize(Spectrum& y, int row) const {
+        if (!bins.empty()) {
+            std::fill_n(y.begin(),width,0.);
+            for (int k : bins) y[k] = y[offsets[k]+row];
+        }
+        g.a.apply(y.data(),false);
+    }
+    void project(Spectrum& y, int row) const {
+        if (y.empty() || std::none_of(y.begin(),y.begin()+width,[](Complex v) { return v != 0.; }))
+            return;
+        g.a.apply(y.data(),true);
+        for (int k : bins) y[offsets[k]+row] = y[k];
+        if (!bins.empty()) std::fill_n(y.begin(),width,0.);
     }
 };
 } // namespace mirch::rf
