@@ -1074,6 +1074,7 @@ class BDF {
     System origin;
     bool have_origin = false;
     vector<const Device*> zero_rs;
+    vector<std::pair<const Device*,double>> series_contacts;
     bool compact = false, nonlinear_cap = false;
     Vec operands, charge_correction;
 #ifdef MIRCH_OSDI
@@ -1280,6 +1281,16 @@ class BDF {
                              d->kind==Kind::H ? d->value*dense[d->control] :
                              d->kind==Kind::R ? d->value*dense[i] : f.h*voltage_rate[i];
                 rhs[i]=drive-(get(dense,p)-get(dense,n));
+            }
+            // At a resistive junction an ulp lost in (Vp - Vn) - Vj
+            // can flip the branch correction by ulp/Rs on every retry.
+            // On stalls form the entire affine drop in two words,
+            // including the product remainder. Only replace the Newton
+            // drive. Acceptance still uses the original terminal stamp.
+            if (average && pass>=3) for (auto [d,r] : series_contacts) {
+                auto v=[&](int i){return detail::DoubleDouble(get(x,i),get(tail,i));};
+                auto drop=v(d->pin[0])-v(d->pin[1])-v(d->physics_start)-v(d->branch)*r;
+                rhs[d->branch]=-drop.hi;
             }
             // An ideal junction contact also fixes an affine voltage
             // difference. Repeatedly rounding its absolute drop injects
@@ -1776,7 +1787,9 @@ public:
             compact |= d.model.level==54 || d.model.uses_osdi();
             if (junction_diode(d) && junction_storage(d)) {
                 nonlinear_cap = true;
-                if (!junction_resistance(d,c.opt.temp_c+273.15)) zero_rs.push_back(&d);
+                if (double r=junction_resistance(d,c.opt.temp_c+273.15))
+                    series_contacts.emplace_back(&d,r);
+                else zero_rs.push_back(&d);
             }
             nonlinear_cap |= voltage_cap(d) || (d.model.bipolar && d.model.bipolar->stores_charge());
             if (mos_drain(d) && d.model.level==1 && !d.physics) channels.push_back(&d);

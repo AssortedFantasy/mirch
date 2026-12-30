@@ -131,6 +131,11 @@ def check(i, args, work):
         if i in (3, 4, 5):
             for method in ("bdf", "trap", "sdirk2"):
                 near(method, measure(path, "tran.method="+method)[key], target, budget)
+        if i == 6:
+            # On the second gate ramp, correcting the rounded Dd2
+            # voltage drop could fail even at a single tick.
+            fine = measure(path, "tran.rtol=1e-7", "tran.atol=1e-10", "tran.maxsteps=3000000")
+            near("refined forward output", fine[key], 1.292971732, 1e-6)
     return "solved"
 
 

@@ -59,7 +59,12 @@ Changing the reference to 8 V releases it. See the [PWM control](../bdf/README.m
 and [six-winding comparison](../bdf/README.md#a-sinusoidal-transformer-can-ring-between-commutations).
 The MOS converters close with auto and BDF. Explicit trap and SDIRK2
 still fail on those four decks. Refinement runs allow more steps.
-Case 06 still fails Newton at 100× tighter tolerances.
+At 100× tighter tolerances, case 06 stalled on the second gate ramp
+at 5.004461 µs. Rounding the difference of terminal voltages before
+subtracting the junction drop changed the Newton correction by more
+than its current allowance. For a stalled iteration Mirch now forms
+the contact voltage in two words and rechecks the original residual.
+The refined run took 1,865,619 steps and gave 1.292971732 V.
 
 The late secondary phase in 21 remains uncertain. At 20× tighter
 tolerances, moving the two 5 µs gate delays by −1, 0 and +1 ps gave
