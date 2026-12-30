@@ -1025,8 +1025,11 @@ class BDF {
         // its roundoff into the next constraint alternates the residual.
         // At diode commutation a one-tick correction then looks like a
         // voltage spike of order L*residual/h between series windings.
-        if (f.trapezoid) for (int i : algebraic_kcl) history[i]=0;
-        if (f.trapezoid) for (auto e : branch_kcl) history[e.row]=0;
+        if (f.trapezoid) {
+            for (int i : algebraic_kcl) history[i]=0;
+            for (auto e : branch_kcl) history[e.row]=0;
+            linear.balance_floating(history);
+        }
         plan->add_storage(dense,history);
         differential.clear();
         charge_correction.clear();

@@ -276,13 +276,19 @@ struct NodalLinear::Transform {
         return true;
     }
 
-    void restore(const vector<int>& root, Vec& rhs, Stats& stats) {
-        for (size_t i=0; i<root.size(); ++i)
-            if (root[i] != int(i)) solution[i] += solution[root[i]];
+    void verify(const Vec& rhs, Stats& stats, Vec* correction) const {
         for (int i=0; i<int(rhs.size()); ++i) {
-            auto check = [&](auto r, auto scale) {
-                if (!std::isfinite(scale) || !std::isfinite(r) || std::abs(r) > decltype(scale)(1e-10L)*scale)
+            auto check = [&](auto r, auto scale, int shift = 0) {
+                if (!std::isfinite(scale) || !std::isfinite(r))
                     throw LinearFailure("E_BACKWARD", "Unresolved original balance after changing voltage coordinates", i);
+                if (std::abs(r) > decltype(scale)(1e-10L)*scale) {
+                    double delta = std::scalbn(r,-shift);
+                    if (!correction || !delta || !std::isfinite(delta))
+                        throw LinearFailure("E_BACKWARD", "Unresolved original balance after changing voltage coordinates", i);
+                    if (correction->empty()) correction->resize(rhs.size());
+                    (*correction)[i] = delta;
+                    return;
+                }
                 if (scale) stats.worst_backward_error = std::max(stats.worst_backward_error,
                                                                  double(std::abs(r)/scale));
             };
@@ -306,7 +312,7 @@ struct NodalLinear::Transform {
                 }
                 if constexpr (detail::narrow_exponent) {
                     auto row = detail::scaled_row(i,rhs[i],terms);
-                    check(row.residual,row.denominator);
+                    check(row.residual,row.denominator,row.shift);
                     continue;
                 }
             }
@@ -318,6 +324,29 @@ struct NodalLinear::Transform {
                 scale += std::abs(term);
             }
             check(residual,scale);
+        }
+    }
+
+    void restore(const vector<int>& root, Vec& rhs, Stats& stats, Linear& factor) {
+        auto expand = [&](Vec& x) {
+            for (size_t i=0; i<root.size(); ++i)
+                if (root[i] != int(i)) x[i] += x[root[i]];
+        };
+        expand(solution);
+        // A quiet winding's voltage can be the difference of nearly
+        // opposite updates. Refine unresolved rows in the flying basis
+        // once, add in terminal coordinates, then require every original
+        // row to pass. Feeding back already balanced C/h terms can swamp
+        // a correction many orders below the common voltage.
+        Vec correction;
+        verify(rhs,stats,cuts.empty() ? nullptr : &correction);
+        if (!correction.empty()) {
+            for (size_t i=0; i<root.size(); ++i)
+                if (root[i] != int(i)) correction[root[i]] += correction[i];
+            factor.resolve(correction,stats);
+            expand(correction);
+            for (size_t i=0; i<solution.size(); ++i) solution[i] += correction[i];
+            verify(rhs,stats,nullptr);
         }
         rhs.swap(solution);
     }
@@ -463,7 +492,7 @@ void NodalLinear::prepare_floating(const Circuit& c, bool linear_sdirk) {
     })) return;
     auto group = contact_groups(c,true,ContactMode::Flying);
     if (group.empty()) return;
-    Vec cap(c.nodes), path(c.nodes);
+    Vec cap(c.nodes), path(c.nodes), conductance(c.nodes);
     vector<bool> nonlinear(c.nodes);
     for (const auto& d : c.devices) {
         if (d.kind == Kind::V || d.kind == Kind::L || d.kind == Kind::K || d.kind == Kind::I) continue;
@@ -488,21 +517,40 @@ void NodalLinear::prepare_floating(const Circuit& c, bool linear_sdirk) {
             // factor and check the actual conductance on every step.
             double r = std::abs(d.value);
             if (!linear_stages && d.model.relay) r = std::max(d.model.relay->ron,d.model.relay->roff);
-            if (p >= 0) path[p] += 1 / r;
-            if (n >= 0) path[n] += 1 / r;
+            for (int pin : {d.pin[0],d.pin[1]}) if (pin >= 0) {
+                path[group[pin]] += 1 / r;
+                conductance[pin] += 1 / r;
+            }
         }
+    }
+    // Replace the KCL row at the strongest resistive return. This
+    // keeps weak branch currents in their own equations, independent
+    // of which way a flying capacitor was drawn.
+    vector<int> anchor(c.nodes,-1);
+    for (int i = 0; i < c.nodes; ++i) {
+        int& a = anchor[group[i]];
+        if (a < 0 || conductance[i] > conductance[a]) a = i;
     }
     // Each capacitor contributes four entries. As for weak contacts,
     // change basis before cancellation costs half the significand.
     double threshold = 4 * std::sqrt(std::numeric_limits<double>::epsilon());
     for (int i = 0; i < c.nodes; ++i) {
         int r = group[i];
-        if (r == i || !cap[r]) continue;
+        if (anchor[r] == i || !cap[r]) continue;
         if (!linear_stages && (!path[r] || nonlinear[r])) continue;
         double alpha = path[r] / (threshold * cap[r]);
-        flying.push_back({i,r,alpha});
+        flying.push_back({i,anchor[r],alpha});
         upper = std::min(upper,alpha);
     }
+}
+
+// The static currents of an isolated capacitor group sum to zero.
+// Carrying a residual through the trapezoid recurrence would alternate
+// its sign, converting a tiny KCL imbalance into a voltage ripple on
+// a high-impedance return. Keep the independent differential rows.
+void NodalLinear::balance_floating(Vec& history) const {
+    for (auto plate : flying) history[plate.group] = 0;
+    for (auto plate : flying) history[plate.group] -= history[plate.node];
 }
 
 void NodalLinear::select_floating(int nodes, double alpha) {
@@ -631,7 +679,7 @@ void NodalLinear::solve(const Circuit& c, const System& input, double alpha, Vec
         transform->drive(rhs,root,linear_stages ? &stamps.f : nullptr);
         factor.solve(transform->matrix,alpha,transform->solution,stats);
     }
-    transform->restore(root,rhs,stats);
+    transform->restore(root,rhs,stats,factor);
     ready = true;
 }
 
@@ -645,7 +693,7 @@ void NodalLinear::resolve(Vec& rhs, Stats& stats, const Vec* iterate) {
             for (int r : transform->cuts) transform->solution[r] = transform->balance[r];
         } else transform->drive(rhs,root);
         factor.resolve(transform->solution,stats);
-        transform->restore(root,rhs,stats);
+        transform->restore(root,rhs,stats,factor);
     } else factor.resolve(rhs,stats);
     ready = true;
 }

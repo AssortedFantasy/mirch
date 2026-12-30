@@ -147,6 +147,16 @@ trap and iterative SDIRK2 can now use the same coordinates. Each Newton
 correction and each projected error test sums its own right hand side.
 Only the linear SDIRK2 shortcut reuses the known endpoint drive.
 
+In trapezoid history, set the group's total static current to zero
+before adding charge. A previous KCL remainder otherwise alternates
+sign at each step. In [Yotta 16](../yotta/README.md) this produced a
+12 nV oscillation through the weak switch return at 17.33 µs, even a
+single clock tick apart. Use the strongest resistive return as the
+common coordinate so reversing a capacitor preserves the weak rows.
+If restoring terminal voltages loses a nearly zero winding voltage,
+solve once more for the unresolved rows and add the correction in
+terminal coordinates. Check every original row again at the same limit.
+
 The tank test in [check.py](check.py) reduces the Yotta CLLC and LLC
 failures at `7e7b02a` to a single opening switch. Before opening,
 the 10 µF capacitor holds 1 MΩ / (1 MΩ + 1 Ω) times 1 V. Afterwards

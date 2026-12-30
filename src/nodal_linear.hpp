@@ -36,6 +36,7 @@ public:
     // The linear SDIRK shortcut reuses the endpoint's static drive.
     // Newton and defect corrections always supply a fresh right hand side.
     void prepare_floating(const Circuit&, bool linear_sdirk = false);
+    void balance_floating(Vec& history) const;
     void prepare(const Circuit&, bool diode_cuts = false);
     bool needs_stamps() const { return cuts || !root.empty(); }
     void solve(const Circuit&, const System&, double alpha, Vec& rhs,
