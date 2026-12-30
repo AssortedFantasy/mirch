@@ -1096,3 +1096,22 @@ as the charge equation helped, but left one failure at SS and 0 °C.
 Including the residual of the accepted contact voltage prevents that
 error from accumulating. Both methods then completed all 96 cases with
 the original absolute residual checks.
+
+## When a sine needs a derivative
+
+A loop of ideal voltage sources and capacitors can fix a capacitor
+voltage. Its source current then depends on the source slope. A cut
+containing only current sources and windings has the dual problem.
+When passive networks have neither structure and the coupled inductance
+has full rank, BDF and trap can omit repeated endpoint projections.
+The test first contracts positive capacitances, then checks that ideal
+voltage edges form a forest. Removing windings and current drives must
+leave every node connected to ground. A junction with positive series
+resistance isolates the internal storage. Only a positive depletion
+capacitance allows this test to count the series contact as a return.
+[Analytic controls](check.py) add each kind of constraint separately.
+
+On Ronna 05 the 12-pulse rectifier used 513,651 factorizations against
+4,755,879 at `afbe1b5`. At 2.9 ms the output changed by 0.61 µV to
+214.879951 V. Tightening both tolerances tenfold on the old path gave
+214.879902 V. ngspice Gear with a 5 ns step cap gave 214.8802 V.

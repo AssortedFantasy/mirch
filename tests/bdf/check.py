@@ -97,6 +97,32 @@ Rl out lo 50
         run(short, "tran.rtol=1e-3", method="sdirk2")
 
 
+# Parallel storage around an ideal source needs the exact slope, even
+# with a returned diode elsewhere. A current-driven winding cut needs
+# it too. Do not use an endpoint current difference on either network.
+sine = """.model s d is=1e-16 rs=1 cjo=2p
+Vdrive vin 0 sin(0 1 1meg)
+R1 vin a 100
+D1 a 0 s
+L1 a b 1u
+R2 b 0 100
+.tran to=1u
+.measure va v(a) at=1u
+"""
+for method in ("bdf", "trap"):
+    args = [f"tran.method={method}"]
+    row = run(sine, *args, method=method)
+    # With an independent resistive path, no extra vanishing-step
+    # solves should be needed on every accepted step.
+    assert row["stats"]["factors"] < 3*row["stats"]["steps"], row["stats"]
+    cap = "Cp vin 0 100p\n.measure input i(Vdrive) at=1u\n"
+    row = run(cap+sine, *args, method=method)
+    check(row, "input", row["results"]["va"]["value"]/100 - 2*math.pi*1e6*100e-12, 2e-9)
+    cut = "Ik 0 k sin(0 1m 1meg)\nLk k a 1u\n.measure vl v(k,a) at=1u\n"
+    row = run(cut+sine, *args, method=method)
+    check(row, "vl", 2*math.pi*1e6*1e-3*1e-6, 2e-8)
+
+
 # The balanced Y primary drives a closed delta. Phase a starts with zero
 # current on both sides. Integrate the source and line drops separately
 # from the winding probes to check both mutual fluxes and their signs.

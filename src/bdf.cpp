@@ -197,6 +197,51 @@ bool pwm_rectifier(const Circuit& c) {
 }
 
 namespace {
+// A source derivative can enter an algebraic unknown through a loop
+// of voltage sources and charge storage or a cut of current sources
+// and inductors. Prove both absent before skipping the repeated h→0
+// projection. Leave startup, Newton, LTE and endpoint KCL unchanged.
+bool regular_passive(const Circuit& c) {
+    NodeGroups cv(c.nodes+1), paths(c.nodes+1);
+    for (const auto& d : c.devices) {
+        bool path = false;
+        if (junction_diode(d)) {
+            // Positive contact resistance isolates private charge from
+            // the voltage graph. With Vj held, the incremental path is
+            // Rs alone. Do not rely on reverse conduction for grounding.
+            if (!(junction_resistance(d,c.opt.temp_c+273.15)>0)) return false;
+            path = junction_depletion(d);
+            // The private junction coordinate is already a storage
+            // voltage, not another floating external terminal.
+            if (d.physics_start>=0 && d.physics_start<c.nodes) paths.join(0,d.physics_start+1);
+        } else {
+            if (d.physics) return false;
+            switch (d.kind) {
+            case Kind::C:
+                if (d.value<0) return false;
+                if (d.value>0) {
+                    cv.join(d.pin[0]+1,d.pin[1]+1);
+                    path = true;
+                }
+                break;
+            case Kind::R:
+                if (!(d.value>0)) return false;
+                path = true;
+                break;
+            case Kind::V: path = true; break;
+            case Kind::I: case Kind::K: case Kind::D: break;
+            case Kind::L: if (!(d.value>0)) return false; break;
+            default: return false;
+            }
+        }
+        if (path) paths.join(d.pin[0]+1,d.pin[1]+1);
+    }
+    for (const auto& d : c.devices)
+        if (d.kind==Kind::V && !cv.join(d.pin[0]+1,d.pin[1]+1)) return false;
+    for (int i=1; i<=c.nodes; ++i) if (paths.find(i)!=0) return false;
+    return validate_couplings(c);
+}
+
 constexpr double eps = std::numeric_limits<double>::epsilon();
 
 string number(double x) {
@@ -1825,6 +1870,7 @@ public:
                 }
         }
         if (trap && !winding_only) algebraic_kcl = algebraic_trap_nodes(c);
+        if (project_sine && regular_passive(c)) project_sine=false;
         sine_steps.spectrum(c.queries);
         // n independent voltage sources forming a tree on n nodes
         // plus ground. This excludes free and private storage nodes.
