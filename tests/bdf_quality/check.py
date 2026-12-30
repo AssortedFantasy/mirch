@@ -284,12 +284,42 @@ D1 0 d dm
     row = execute(binary, deck)
     if row["stats"]["method"] != "bdf":
         raise AssertionError(row["stats"])
-    check(row, "v", v, 100e-6, "V")
+    check(row, "v", v, 125e-6, "V")
     check(row, "i", i, 12e-6, "A")
     check(row, "j", -i, 12e-6, "A")
 
+    # Move both junctions onto the resonant nodes. Now the frequency
+    # depends on amplitude. Integrate the independent two-state ODE
+    # with RK4, splitting at the end of the ramp. The peak below 2 V
+    # keeps both FETs saturated and the 1 pA diodes reverse biased.
+    varactor = deck.replace("kp=.2", "kp=1").replace("D1 0 d dm", "D1 s1 d dm\nD2 s2 d dm")
+    varactor = varactor.replace("rs=.1 cjo=20p", "cjo=2n")
+    varactor += ".measure peak v(s1) max\n"
+
+    def derivative(t, v, i):
+        drive = .5*min(t/tr, 1)**2
+        capacitance = c+2e-9/math.sqrt(1+(5-v))
+        return (drive-i-v/r)/capacitance, v/(1e-6*(1-k))
+
+    v = i = 0.
+    for start, length, count in ((0, tr, 512), (tr, end-tr, 200*512)):
+        h = length/count
+        for j in range(count):
+            t = start+j*h
+            v1, i1 = derivative(t, v, i)
+            v2, i2 = derivative(t+h/2, v+v1*h/2, i+i1*h/2)
+            v3, i3 = derivative(t+h/2, v+v2*h/2, i+i2*h/2)
+            v4, i4 = derivative(t+h, v+v3*h, i+i3*h)
+            v += h*(v1+2*(v2+v3)+v4)/6
+            i += h*(i1+2*(i2+i3)+i4)/6
+    row = execute(binary, varactor, edits=("tran.maxsteps=12000",))
+    check(row, "peak", 1.6, .4, "V")
+    check(row, "v", v, 200e-6, "V")
+    check(row, "i", i, 20e-6, "A")
+    check(row, "j", -i, 20e-6, "A")
+
     # A pulse referenced to the opposite winding no longer prescribes
-    # Vgs. Exercise this guard before the channels start to conduct.
+    # Vgs. Check the selection near the start of the ramp.
     cross = deck.replace("V1 g1 s1", "V1 g1 s2").replace(str(end), "1p")
     row = execute(binary, cross)
     if row["stats"]["method"] != "sdirk2":

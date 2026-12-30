@@ -853,6 +853,35 @@ Suppressing PI reductions when the defect is below 0.1 of budget got
 the first 100 mV separation at 17.72742 ns, within 0.12 ps of exponential
 growth. Every trial still has to pass the original error checks.
 
+### Floating MOS gates and nonlinear ringing
+
+A high-side gate can follow its source while an ideal pulse fixes
+`Vgs`. For the coupled level 1 MOS rectifier path, require each gate to
+be driven relative to ground or its own source. Check both polarities.
+A drive referenced to the opposite winding can feed motion back into
+the gate and stays outside this rule.
+
+For these converters, a small amplitude loss can shift the resonant
+frequency through the diode capacitance. At full order use
+`0.99 clamp(2(s−5),0,1)` of `D6 − D5`, with the same step-growth taper
+and BDF5 error tests as above. Slow both PI gains to 30% of those for
+the switched rectifier so that the correction varies less within
+a cycle. On each reverse-biased junction compare its tangent capacitance
+to the secant `ΔQ/ΔV`. For the largest relative discrepancy `d`, target
+`1/(6 + 90 min(d/0.02,1)^4)` of the allowed defect. This empirical
+choice recovers the old 1/96 target at 2% mismatch. Neither the requested
+duration nor the remaining step budget enters this controller.
+
+Run `python3 tests/bdf_quality/check.py out/mirch`. Two source-referenced
+drivers excite opposite windings. The analytic linear response after
+200.125 periods exposes an 87 µV voltage error and a 5.5 µA current
+error. Move the diode capacitances onto the resonant nodes and compare
+with independent RK4 integration of the two-state circuit. Doubling the
+RK4 grid moved the voltage 0.16 µV. Starting from `da9d1c3`, BDF went
+from 15,803 to 10,015 steps. The voltage error increased from 41 to
+103 µV and current error fell from 19.5 to 5.2 µA. Check both on long
+runs. A settled output alone cannot establish the phase of a winding.
+
 ## Last representable retry
 
 When a solve fails two clock ticks ahead, adding a quarter of the step

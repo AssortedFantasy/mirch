@@ -230,7 +230,7 @@ struct Formula {
 
     bool trapezoid;
 
-    Formula(double end, const std::deque<Point>& past, bool trap, bool converter)
+    Formula(double end, const std::deque<Point>& past, bool trap, bool converter, bool mos_converter)
         : trapezoid(trap && past.size()>1) {
         h = end - past[0].t;
         k = std::max(1,int(past.size())-1);
@@ -263,14 +263,18 @@ struct Formula {
         if (converter && !trapezoid && k==5) {
             // Blend BDF5 with its next divided difference on the same
             // history. For smooth ringing, BDF5 damps the amplitude by
-            // (w*h)^6/6 per uniform step. Cancel at most 7/8 of that
+            // (w*h)^6/6 per uniform step. Cancel part of that
             // leading term, retaining damping and the original defect
             // budget. On variable grids D6-D5 = (Q-Qpred)/(h*r[5]).
             // Fade it as step growth crowds the old stencil. For
             // sustained h_n/h_(n-1) >= 1.08 the span falls below
             // 5 h and even y'=0 can amplify parasitic modes without
             // this fade. Keep the uncorrected BDF5 error estimate.
-            double extra = .875*std::clamp(2*(r[5]-5.),0.,1.)/std::max(r[5],6.);
+            // A nearly lossless reverse junction is sensitive to small
+            // amplitude errors. Use 99% of the correction with a forced
+            // MOS gate, keeping the same taper on growing grids.
+            double span = r[5], taper = std::clamp(2*(span-5.),0.,1.);
+            double extra = mos_converter ? .99*taper/span : .875*taper/std::max(span,6.);
             alpha += extra/h;
             for (int j=1; j<=k; ++j) d[j] -= extra*pred[j];
             ++terms;
@@ -1559,6 +1563,26 @@ class BDF {
         return worst*f.local;
     }
 
+    // The resonant frequency of a winding and reverse-biased diode
+    // changes with amplitude. Compare endpoint capacitance with the
+    // secant of the same private Q(V) across this accepted step. A
+    // large difference warns of distortion even on a resolved swing.
+    // Tighten the PI target from 1/6 to 1/96 as that discrepancy
+    // approaches 2%. Keep the actual acceptance tests unchanged.
+    double rectifier_scale(const vector<bool>& junction) const {
+        double bend=0;
+        const auto& a=past.front();
+        for_each_dq(sys,[&](int i, int j, double cap) {
+            if (i!=j || !junction[i] || x[i]>=0 || cap<=0) return;
+            double dv=x[i]-a.x[i], dq=sys.q[i]-a.q[i];
+            double floor=64*eps*(std::abs(sys.q[i])+std::abs(a.q[i]));
+            if (std::abs(dv)>c.opt.atol && std::abs(dq)>floor)
+                bend=std::max(bend,std::abs(1-cap*dv/dq));
+        });
+        double ratio=std::min(bend/.02,1.);
+        return 6+90*ratio*ratio*ratio*ratio;
+    }
+
     // Interpolate x on the nodes of the degree-k charge polynomial.
     void interpolate_at(const Formula& f, double u) {
         dense = x;
@@ -1863,6 +1887,12 @@ public:
                 if (q.negative>=0) trap_endpoint[q.negative]=false;
             }
         }
+        vector<bool> junction;
+        if (mos_converter) {
+            junction.resize(c.size());
+            for (const auto& d : c.devices) if (junction_diode(d) && junction_storage(d))
+                junction[d.physics_start]=true;
+        }
         restart(t,edge,switches);
         auto initial_mos=observations.terminals(x);
         past.push_front({0,x,sys.q,tail,observations.values(0,x,sys,initial_mos),flow(),std::move(initial_mos)});
@@ -1908,7 +1938,7 @@ public:
                     trial_residual=0;
                 }
             }
-            Formula f(end,past,trap && !restart_trap,converter);
+            Formula f(end,past,trap && !restart_trap,converter,mos_converter);
             auto* log = profile ? profile->log : nullptr;
             if (log) log->trial = {};
             auto report = [&](std::string_view reason, double defect=0) {
@@ -2041,12 +2071,9 @@ public:
                     // a stronger response when the error rises.
                     // For corrected converter steps aim at one sixth
                     // to limit retries as ringing crosses zero.
-                    // With a pulsed MOS gate, leakage-L and junction-C
-                    // ringing can persist for hundreds of cycles. Target
-                    // 16 times less local error to limit phase drift.
                     // For a continuous PWM controller use one third,
                     // retaining the full projected test on every state.
-                    double scale = pwm ? 3 : mos_converter ? 96 : converter ? 6 : 2;
+                    double scale = pwm ? 3 : converter ? 6 : 2;
                     double pi;
                     if (trap && converter) {
                         // The full projected quadratic predictor misses
@@ -2056,6 +2083,11 @@ public:
                         // Aim at .85 on a smooth arc. Every proposed step
                         // still faces the full defect and residual tests.
                         pi=std::sqrt(.85/error)*std::pow(prior/.85,1./6);
+                    } else if (mos_converter && f.k==5) {
+                        // Slow both PI gains to avoid rapid changes of
+                        // stencil and correction weight through each cycle.
+                        scale=rectifier_scale(junction);
+                        pi=std::pow(scale*error,-.27/6)*std::pow(scale*prior,.12/6);
                     } else if ((compact || converter) && f.k==5)
                         pi=std::pow(scale*error,-.9/6)*std::pow(scale*prior,.4/6);
                     else pi=.9*std::pow(error,-.7/(f.k+1))*std::pow(prior,.4/(f.k+1));
