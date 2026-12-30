@@ -479,7 +479,9 @@ class Channel:
         return "\n".join([*lines, ".ends", ""])
 
 
-def _errors(samples, direct, residues, times, state_times, pole=None):
+def _checked_error(samples, model, limit, kind, pole=None):
+    direct, residues, times, state_times = model
+    peak = 0.
     terms = (pole.low, pole.band) if pole else residues
     for f, data in samples:
         if state_times:
@@ -489,27 +491,58 @@ def _errors(samples, direct, residues, times, state_times, pole=None):
         else:
             state = [1 / (1 + 1j*math.tau*f*t) for t in times]
         for i, (target, d, *rr) in enumerate(zip(data, direct, *terms)):
-            yield f, i, abs(d + sum(x*y for x, y in zip(rr, state)) - target)
+            error = abs(d + sum(x*y for x, y in zip(rr, state)) - target)
+            if not error <= limit:
+                row, col = divmod(i, math.isqrt(len(direct)))
+                raise ValueError(f"{kind} S[{row+1},{col+1}] error {error} at {f} Hz exceeds {limit}")
+            peak = max(peak, error)
+    return peak
 
 
-def _default_model(training, anchor, limit):
-    # Select solely on training residuals. Once a model meets that budget,
-    # a failed stability, passivity or withheld test is terminal.
-    times = _pole(training, anchor)
-    direct, residues = _fit(training, times, anchor)
-    state_times = ()
-    for order in range(2, min(len(training), 5)):
-        if all(err <= limit for _, _, err in
-               _errors(training, direct, residues, times, state_times)):
-            break
+def _candidate(samples, anchor, order):
+    if order == 1:
+        times = _pole(samples, anchor)
+        direct, residues = _fit(samples, times, anchor)
+        return direct, residues, times, ()
+    state_times, direct, residues = _fit_states(samples, anchor, order)
+    return direct, residues, (), state_times
+
+
+def _default_model(training, anchor, limit, z, upper_gap):
+    # The first low-residual approximation can be active. Treat stability
+    # and all-frequency gain as constraints while selecting the order.
+    fallback = fit_failure = certificate_failure = None
+    for order in range(1, min(len(training), 9)):
         try:
-            state_times, direct, residues = _fit_states(training, anchor, order)
-        except ValueError:
-            # A lower-order approximation can lack a stable denominator.
-            # Keep the last fitted candidate for the final diagnostics.
+            model = _candidate(training, anchor, order)
+            error = _checked_error(training, model, limit, "fit")
+        except ValueError as exc:
+            if fit_failure is None:
+                fit_failure = exc
             continue
-        times = ()
-    return times, state_times, direct, residues
+        try:
+            bound = _model_bound(*model, z)
+        except ValueError as exc:
+            if certificate_failure is None:
+                certificate_failure = exc
+            continue
+        if fallback is None:
+            fallback = model, error, bound
+        if not upper_gap or len(training) <= order + 2:
+            break
+        # A final extrapolation can be much worse than the training
+        # residual. Prefer an order that predicts the last two training
+        # points without seeing either. This is a selection heuristic,
+        # never a substitute for the single independent validation below.
+        try:
+            shorter = _candidate(training[:-2], anchor, order)
+            _checked_error(training[-2:], shorter, limit, "forecast")
+        except ValueError:
+            continue
+        return model, error, bound
+    if fallback is not None:
+        return fallback
+    raise certificate_failure or fit_failure
 
 
 def _state_bound(direct, residues, times, z):
@@ -528,6 +561,22 @@ def _state_bound(direct, residues, times, z):
                           times, conductances)
 
 
+def _model_bound(direct, residues, times, state_times, z, pole=None):
+    if pole:
+        from ._channel_passivity import certify
+        bound = certify(direct, pole.low, pole.band, pole.damping)
+    elif state_times:
+        bound = _state_bound(direct, residues, state_times, z)
+    else:
+        bound = _gain(direct, residues, times)
+        if len(times) == 1 and bound > 1 + 1e-12:
+            # One RC state is also a derivative chain of length one.
+            bound = _state_bound(direct, residues, times, z)
+    if not bound <= 1 + 1e-12:
+        raise ValueError(f"Cannot certify passivity, coherent wave gain bound {bound} exceeds unity")
+    return bound
+
+
 def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float],
                    delays_s: Iterable[float], max_error: float,
                    time_constants_s: Iterable[float] | None = None,
@@ -537,8 +586,8 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
                    passivity_tol: float = 1e-12) -> Channel:
     """Fit a passive rational extension using known port delays.
 
-    By default try a common real pole, then orders 2 through 4 if the
-    training error is too large. Supply stable time constants or pass ()
+    By default search for a passive fit from a common real pole through
+    order 8 using training data. Supply stable time constants or pass ()
     for a static scattering matrix. For files starting above DC, explicitly
     supply a real dc matrix or opt into dc="extrapolate" for a fitted DC.
     Instead of real poles, select one conjugate pair by resonance="fit"
@@ -561,7 +610,7 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     # With a VNA gap, reserve the *lowest* measured frequency for validation.
     start = 0 if source == "measured" else 1
     training = samples[start::2]
-    pole, state_times = None, ()
+    pole, state_times, bound = None, (), None
     if order is not None:
         if type(order) is not int or not 1 <= order <= 8:
             raise ValueError("Expected an integer order between 1 and 8")
@@ -575,35 +624,23 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
         times, residues = (), ()
         direct, pole = _fit_resonance(training, anchor, resonance)
     elif time_constants_s is None:
-        times, state_times, direct, residues = _default_model(training, anchor, limit)
+        upper_gap = (len(samples) - start) % 2 == 0
+        model, fit_error, bound = _default_model(training, anchor, limit, z, upper_gap)
+        direct, residues, times, state_times = model
     else:
         times = tuple(_quantity(t, "time constant in seconds") for t in time_constants_s)
         if len(times) >= len(training) and not start:
             raise ValueError("Need more nonzero fitting frequencies for these time constants")
         direct, residues = _fit(training, times, anchor)
 
-    if pole:
-        from ._channel_passivity import certify
-        bound = certify(direct, pole.low, pole.band, pole.damping)
-    elif state_times:
-        bound = _state_bound(direct, residues, state_times, z)
-    else:
-        bound = _gain(direct, residues, times)
-        if len(times) == 1 and bound > 1 + 1e-12:
-            # One RC state is also a derivative chain of length one.
-            bound = _state_bound(direct, residues, times, z)
-    if not bound <= 1 + 1e-12:
-        raise ValueError(f"Cannot certify passivity, coherent wave gain bound {bound} exceeds unity")
-    errors = [0., 0.]
-    for held, grid in enumerate((training, samples[1 - start::2])):
-        for f, i, error in _errors(grid, direct, residues, times, state_times, pole):
-            if not error <= limit:
-                kind = "withheld" if held else "fit"
-                row, col = divmod(i, len(z))
-                raise ValueError(f"{kind} S[{row+1},{col+1}] error {error} at {f} Hz exceeds {limit}")
-            errors[held] = max(errors[held], error)
-    return Channel(z, delays, times, direct, residues, samples[-1][0], *errors, bound,
-                   samples[0][0], source, pole, state_times, tolerance, excess)
+    model = direct, residues, times, state_times
+    if bound is None:
+        bound = _model_bound(*model, z, pole)
+        fit_error = _checked_error(training, model, limit, "fit", pole)
+    validation_error = _checked_error(samples[1 - start::2], model, limit, "withheld", pole)
+    return Channel(z, delays, times, direct, residues, samples[-1][0], fit_error,
+                   validation_error, bound, samples[0][0], source, pole, state_times,
+                   tolerance, excess)
 
 
 def _scattering(a, b, c):

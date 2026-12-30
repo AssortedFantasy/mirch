@@ -167,9 +167,41 @@ Run the command above with `--report` and inspect `passive`.
 | Two 25 Ω and 5 pF sections | 2 | 3.34 × 10⁻¹⁶ |
 | Coupled 1 µH windings, k = 0.95, 5 Ω per winding, 5 pF shunt | 3 | 3.06 × 10⁻¹⁵ |
 
-Only training errors guide the order search. Changing the first
-withheld sample on the transformer must fail validation. The high
-accuracy here depends on exact low-order synthetic measurements.
+Changing the first withheld sample on the transformer must fail
+validation. The high accuracy here depends on exact low-order synthetic
+measurements.
+
+### Predicting the upper band edge
+
+Run `python3 tests/channel_fit/check.py out/mirch --report` and inspect
+`edge`. These analytic fixtures reproduce two failure modes on
+`7e7b02a` exposed by the Yotta gauntlet.
+
+* A 10 Ω series resistor drives a shunt 1 µH inductor in series with
+  1.5 Ω ∥ 1 nF. On a 100 kHz to 100 MHz sweep the default real pole
+  comes within 0.000117 but has coherent gain above 1.00006 at infinity.
+  Fixed `--order 1` also fails the gain check. Order two recovers the
+  passive response within 10⁻¹².
+* A 150 ps matched line has a 5 Ω series resistor and 500 Ω shunt at
+  each end. At each 50 Ω interface the outside reflection is r =
+  0.01/2.21, the inside reflection is −r and transmission is t = 2/2.21.
+  With p = exp(−s·150 ps), sum the multiple reflections to obtain
+  S21 = t²p/(1 − r²p²) and S11 = r(1 − p S21).
+
+Sample the line at 51 logarithmic frequencies from 1 MHz to 5 GHz and
+set the error budget to 0.02. Training ends at 4.217 GHz. Order three
+misses the 5 GHz withheld point by 0.0413 despite training error below
+0.0056. Refitting without the final two training frequencies predicts
+those two points with worst error 0.239 for order three and 0.00188
+for order six. The automatic fit selects six. Its emitted subcircuit
+misses by at most 0.00201 on 151 separate linear frequencies from
+2 MHz to 4.999 GHz. Replacing just the 5 GHz measurement with order
+three's prediction makes fixed order three pass. The automatic fit
+still fails validation, guarding against retries on withheld data.
+
+The fitted transmission has a direct term near 0.306. The physical
+line has no response before 150 ps. This sampled agreement cannot
+validate the arrival time of an edge.
 
 ## Can a VNA sweep recover a resonance?
 

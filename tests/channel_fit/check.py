@@ -418,6 +418,56 @@ def passive_ladders(path):
     return worst
 
 
+def automatic_order(path):
+    options = dict(mirch=EXE, ohms=(50, 50), delays_s=(0, 0), max_error=.02,
+                   dc="extrapolate")
+
+    # Series 10 ohms, then a shunt inductor in series with a parallel RC.
+    # The one-pole approximation is close in band but active at infinity.
+    def shunt(s):
+        y = 50/(1e-6*s + 1/(1/1.5 + 1e-9*s))
+        t = 2/(2.2 + 1.2*y)
+        return (.2-.8*y)*t/2, t, t, (.2-1.2*y)*t/2
+
+    write(path, [1e5*10**(i/20) for i in range(61)], (50,), shunt)
+    refuse("gain exceeds", fit_touchstone, path, order=1, **options)
+    model = fit_touchstone(path, **options)
+    assert len(model.state_times_s) == 2 and model.validation_error < 1e-12
+
+    # 5 ohms series, 500 ohms shunt, a matched 150 ps flight, then
+    # the reversed attenuator. Sum the internal reflection series.
+    def cable(s):
+        p = cmath.exp(-150e-12*s)
+        r = .01/2.21
+        t = (2/2.21)**2*p/(1-(r*p)**2)
+        back = r*(1-t*p)
+        return back, t, t, back
+
+    grid = [1e6*5000**(i/50) for i in range(51)]
+    write(path, grid, (50,), cable)
+    refuse("withheld", fit_touchstone, path, order=3, **options)
+    model = fit_touchstone(path, **options)
+    assert model.fit_error < 1e-5 and model.validation_error < .003
+    deck = model.subckt("link") + "Xc n1 0 n2 0 link\n"
+    worst = 0.
+    for f, matrix in ports(deck, model.ohms, "--linear", "2Meg", "4999Meg", "151"):
+        ref = cable(1j*math.tau*f)
+        worst = max(worst, *(abs(z-ref[2*i+j]) for i, row in enumerate(matrix)
+                             for j, z in enumerate(row)))
+    assert worst < .003, worst
+
+    # Replace only the final withheld sample with order three's prediction.
+    # An order search that peeked or retried here could wrongly succeed.
+    low = fit_touchstone(path, order=3, **dict(options, max_error=.1))
+    deck = low.subckt("link") + "Xc n1 0 n2 0 link\n"
+    _, edge = next(ports(deck, low.ohms, "--freq", "5G"))
+    altered = tuple(z for row in edge for z in row)
+    write(path, grid, (50,), lambda s: altered if s.imag > math.tau*4.99e9 else cable(s))
+    fit_touchstone(path, order=3, **options)
+    refuse("withheld", fit_touchstone, path, **options)
+    return worst
+
+
 def two_poles(path):
     # Two cascaded low-pass sections require residues of opposite signs.
     # A triangle inequality on their magnitudes would reject a passive fit.
@@ -520,6 +570,7 @@ def rotating_mode(path):
 
     write(path, grid, ohms, hidden)
     refuse("gain exceeds", fit_touchstone, path, order=2, **options)
+    refuse("gain exceeds", fit_touchstone, path, **options)
 
 
 def refusals(path):
@@ -669,6 +720,7 @@ with TemporaryDirectory() as folder:
     modes = mixed_modes(path)
     measurement_ripple(path)
     passive = passive_ladders(path)
+    edge = automatic_order(path)
     two_poles(path)
     crossing(path.with_suffix(".s4p"))
     rotating_mode(path.with_suffix(".s4p"))
@@ -682,4 +734,4 @@ with TemporaryDirectory() as folder:
     if args.report:
         print(dict(max_midpoint_error=step[0], half_error_s=step[1],
                    split_and_pi=lines, clamp_error_v=clamp, resonance=ringing, mixed_modes=modes,
-                   trace=trace, passive=passive))
+                   trace=trace, passive=passive, edge=edge))

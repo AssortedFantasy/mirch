@@ -213,12 +213,19 @@ Omit `-o` to print the deck, or combine `--json` and `-o` for fit data,
 pin order, error maxima and the DC matrix. The command creates a new
 include file only after all checks pass. Keep the original S file.
 
-The default starts with one common real pole. If the training error
-exceeds `--max-error`, Mirch tries shared denominators of orders 2, 3
-and 4 where the grid allows. The first model meeting the training
-budget must pass the stability, gain and withheld sample checks. A
-failure there stops synthesis. Use `--order N` to require a specific
-order from 1 to 8. Extra poles can be unidentifiable even on exact data.
+The default starts with one common real pole and can try shared
+denominators through order 8. Each candidate must meet `--max-error`
+on the training grid, be stable and pass the all-frequency gain check.
+A low-order approximation to a passive circuit can fail the gain check.
+
+If the split reserves the highest frequency for validation, prefer the
+first qualifying order that can also predict the last two **training**
+frequencies when fitted without them. This helps detect poor extrapolation
+at a [sparse band edge](../tests/channel_fit/README.md#predicting-the-upper-band-edge).
+If no order passes that extra test, use the lowest qualifying order.
+Only then check every withheld entry against `--max-error`. Failure
+stops synthesis. Use `--order N` to fix an order from 1 to 8. Extra
+poles can be unidentifiable even on exact data.
 
 For VNA data starting above DC, supply a JSON matrix with `--dc-s bias.json`
 or explicitly opt into [extrapolation](#if-the-vna-starts-above-dc)
