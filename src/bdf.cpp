@@ -17,6 +17,7 @@
 #include "probe.hpp"
 #include "mos_steps.hpp"
 #include "corner.hpp"
+#include "driven_capacitor.hpp"
 #include "coil.hpp"
 #include "dc.hpp"
 #include "dc_balance.hpp"
@@ -2069,6 +2070,7 @@ public:
         slopes.resize(drives.size());
         next_corner.resize(drives.size());
         voltage_rate.resize(c.size());
+        if (controlled && DrivenCapacitor{}.stable(c,stats)) controlled=false;
         if (controlled) {
             sensors=sdirk::Feedback(c,false,false).controllers();
             // A differential controller can have one prescribed pin.

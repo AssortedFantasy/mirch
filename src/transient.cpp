@@ -15,6 +15,7 @@
 #include "wide_float.hpp"
 #include "compiled_plan.hpp"
 #include "corner.hpp"
+#include "driven_capacitor.hpp"
 #include "coil.hpp"
 #include "sine.hpp"
 #include "regeneration.hpp"
@@ -228,6 +229,7 @@ class Integrator {
     vector<int> unresolved_ramps;
     bool nonlinear = false, controlled = false;
     std::optional<sdirk::Feedback> feedback;
+    DrivenCapacitor driven;
     bool linear_charge = true;
     bool time_varying_charge = false;
     vector<const Device*> coils;
@@ -778,7 +780,7 @@ class Integrator {
 
     // For linear devices both stages can be solved in increments from a
     // single stamp. Avoid subtracting large, nearly identical charges.
-    void linear_step(const Vec& x, double end, double alpha) {
+    void linear_step(const Vec& x, double t, double end, double alpha) {
         evaluate(x, end, end, sys);
         add_linear_tail(sys,linear_tail);
         for (int i = 0; i < c.size(); ++i) {
@@ -794,6 +796,7 @@ class Integrator {
             first[i] = gamma * forcing[i];
         }
         correct(first);
+        if (driven.active()) driven.lift(first,last,t,end,alpha);
         if (cutset) cutset->current_constraints(first,nullptr,1/alpha);
         {
             Timer timer(profile ? &profile->linear : nullptr);
@@ -1458,7 +1461,7 @@ public:
             feedback->restart();
         } else if (nonlinear || controlled) {
             feedback.emplace(c, linear_charge, !quadrature && !projects);
-            if (!feedback->active()) feedback.reset();
+            if (!feedback->active() || driven.stable(c,stats)) feedback.reset();
         }
         // Projection needs both stage states and their static residuals.
         nonlinear |= !diodes.empty() || projects;
@@ -1614,6 +1617,7 @@ public:
         return true;
     }
 
+    void disable_lift() { driven = {}; }
     auto take_feedback() { return std::move(feedback); }
     bool has_feedback() const { return feedback.has_value(); }
     bool needs_projection_check() const { return time_varying_charge || !coils.empty(); }
@@ -1802,7 +1806,7 @@ public:
                 }
             }
         } else if (!iterate_stages()) {
-            linear_step(x, end, alpha);
+            linear_step(x, t, end, alpha);
         }
         if (!junction_contacts.empty()) {
             // A private junction row has exactly one charge derivative.
@@ -2111,6 +2115,7 @@ public:
         // Check rounded KCL in scratch storage so the endpoint remains
         // a pristine tangent for the next trial, including any retries.
         std::copy_n(sys.f.begin(), c.nodes, rhs.begin());
+        driven.residual(rhs);
         std::fill(scale.begin(), scale.end(), 0);
         if (linear_charge) {
             for_each_dq(sys, [&](int r, int col, double val) {
@@ -2250,6 +2255,10 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     std::optional<Integrator> solver;
     solver.emplace(c,stats,limits.projects(),charge,profile,rates);
     auto prepare_endpoint = [&] {
+        // The reverse replay needs parameter derivatives of the lift.
+        // Stage-charge quadrature requires unmodified stage equations.
+        if ((observer && !restart_state) || tangent || charge || switches || !histories.empty())
+            solver->disable_lift();
         if (!limits.projects() && histories.empty() && !observer && !tangent && !restart_state)
             solver->prepare_endpoint(switches);
     };

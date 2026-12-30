@@ -191,6 +191,7 @@ COMPONENTS = {
     "power": "power current drain trace scoreboard",
     "event_charge": "switch diode prebias corner bipolar",
     "corner": "corner current transient",
+    "driven_capacitor": "transient_feedback corner bdf",
     "stability stability_cli": "stability noise noise_samples ac bench/stability",
     "profile": "profile transient trace record",
     "transfer": "tf",

@@ -1,6 +1,7 @@
 #include "transient_feedback.hpp"
 #include "feedback_graph.hpp"
 #include "bipolar.hpp"
+#include "driven_capacitor.hpp"
 
 #include <cassert>
 #include <cmath>
@@ -89,6 +90,35 @@ void controllers() {
         c.devices.push_back(offset);
         assert(Feedback(c,true,false).active());
     }
+}
+
+void signed_resistance() {
+    Circuit c;
+    c.names = {"in", "inv", "out", "i(V1)", "i(E1)"};
+    c.nodes = 3;
+    auto source = element(Kind::V,0,-1);
+    source.branch = 3;
+    source.source.wave = Wave::Sin;
+    source.source.args = {0,1,1e4};
+    auto cap = element(Kind::C,0,1);
+    cap.value = 1e-9;
+    auto resistor = element(Kind::R,1,2);
+    resistor.value = 1e4;
+    auto amp = element(Kind::E,2,-1,-1,1);
+    amp.branch = 4;
+    amp.value = 1e5;
+    c.devices = {source,cap,resistor,amp};
+    Stats stats;
+    // Looking back from C, Rth = R/(1+A). Inverting the feedback
+    // changes its sign. At A=-1 the static problem is singular.
+    assert(DrivenCapacitor{}.stable(c,stats));
+    for (double gain : {-1e5,-1.}) {
+        c.devices.back().value = gain;
+        assert(!DrivenCapacitor{}.stable(c,stats));
+    }
+    c.devices.back() = amp;
+    c.devices.push_back(cap);
+    assert(!DrivenCapacitor{}.stable(c,stats));
 }
 
 void local_drive() {
@@ -234,6 +264,7 @@ void compact_roundoff() {
 int main() {
     reachability();
     controllers();
+    signed_resistance();
     local_drive();
     history();
     bipolar_motion();
