@@ -2,6 +2,7 @@
 
 #include "circuit.hpp"
 #include "junction_diode.hpp"
+#include "node_groups.hpp"
 #include "system.hpp"
 #include <algorithm>
 
@@ -14,11 +15,16 @@ namespace mirch {
 inline Entries winding_branch_kcl(const Circuit& c) {
     if (std::none_of(c.devices.begin(),c.devices.end(),
                      [](const Device& d) { return d.kind==Kind::L; })) return {};
-    vector<bool> eligible(c.nodes,true);
+    // Only an entire floating group has a winding-current constraint.
+    // A rectifier tied to a source can correct a real incoming KCL
+    // error via that source. Enforcing zero increments at its bus would
+    // freeze the error as the junctions turn off.
+    NodeGroups groups(c.nodes+1);
     for (const auto& d : c.devices) {
         if (d.kind==Kind::K) continue;
         if (d.kind==Kind::L || junction_diode(d)) {
             if (d.branch<c.nodes || d.branch>=c.size()) return {};
+            if (d.kind!=Kind::L) groups.join(d.pin[0]+1,d.pin[1]+1);
             continue;
         }
         if (d.physics) return {};
@@ -30,11 +36,15 @@ inline Entries winding_branch_kcl(const Circuit& c) {
             break;
         default: return {};
         }
-        for (int pin : d.pin) if (pin>=0 && pin<c.nodes) eligible[pin]=false;
+        for (int pin : d.pin) if (pin>=0 && pin<c.nodes) groups.join(pin+1,0);
     }
+    vector<bool> winding(c.nodes+1);
+    for (const auto& d : c.devices) if (d.kind==Kind::L)
+        for (int i : {d.pin[0],d.pin[1]}) winding[groups.find(i+1)]=true;
+    winding[0]=false;
     Entries kcl;
     for (const auto& d : c.devices) if (d.kind==Kind::L || junction_diode(d))
-        for (int i=0; i<2; ++i) if (int pin=d.pin[i]; pin>=0 && pin<c.nodes && eligible[pin])
+        for (int i=0; i<2; ++i) if (int pin=d.pin[i]; winding[groups.find(pin+1)])
             kcl.push_back({pin,d.branch,i ? -1. : 1.});
     return kcl;
 }
