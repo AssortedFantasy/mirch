@@ -224,6 +224,25 @@ R2 ref 0 100
 .tran to=50u
 """, "0", "i(E1)", -omega*1e-9)
 
+    # Neither voltage branch closes the loop alone. The series sensor
+    # must follow i(C1) with either orientation, independent of C2.
+    for extra, sensor, sign in (("C2 in 0 1p", "Vs out p 0", 1), ("", "Vs p out 0", -1)):
+        series_sensor = sine + f"""E1 out 0 in 0 2
+{sensor}
+C1 p 0 1n
+R2 in l 100
+L1 l 0 1m
+{extra}
+.tran to=10u
+.measure launch i(Vs) at=1f
+.measure driver i(E1) at=10u
+"""
+        current = 2e-9*omega
+        for method in ("auto", "sdirk2", "bdf", "trap"):
+            check(series_sensor.replace(".tran", f".tran method={method}"),
+                  dict(launch=sign*current, driver=-current), tolerance=1e-10)
+        orbit(series_sensor, "0", "i(Vs)", sign*current)
+
     # A second differentiation would be needed to recover i(H1).
     result = subprocess.run([EXE, "-"], capture_output=True, text=True, input=sine + """C1 in 0 1n
 H1 out 0 V1 100

@@ -448,22 +448,16 @@ bool SlopeCorners::affine(const Circuit& c, vector<int>* mapping, bool shooting)
 
     Islands graph(c.nodes);
     for (const auto& d : c.devices) if (d.kind == Kind::C && d.value) graph.join(d);
-    vector<int> root(c.size());
-    for (int i=0; i<c.size(); ++i) root[i] = i<c.nodes ? graph.root(i+1)-1 : i;
-    for (const auto& d : c.devices) if (d.kind == Kind::L) root[d.branch] = -1;
-
-    // Opposite incidences of a voltage branch cancel in the component
-    // sum when C connects its terminals. For voltage shifts contract
-    // resistors and voltage constraints as well. A series R translates
-    // with a winding terminal, while even a tiny shunt prevents a jump.
-    auto row = [&](int i) { return i<0 ? -1 : root[i]; };
+    // For voltage shifts contract resistors and voltage constraints.
+    // A series R translates with a winding terminal, while even a tiny
+    // shunt prevents a jump.
     auto island = graph;
     vector<bool> shifted(c.size());
     for (const auto& d : c.devices) {
         if (d.kind == Kind::R) island.join(d);
         if (d.kind == Kind::V || d.kind == Kind::E || d.kind == Kind::H || behavioral_voltage(d)) {
             island.join(d);
-            shifted[d.branch] = row(d.pin[0]) == row(d.pin[1]);
+            shifted[d.branch] = true;
         }
     }
     auto components = island.groups();
@@ -483,7 +477,20 @@ bool SlopeCorners::affine(const Circuit& c, vector<int>* mapping, bool shooting)
                 hold(d.physics->resolved_pins[i]);
         }
     }
-    if (std::none_of(shifted.begin(),shifted.end(),[](bool b){ return b; })) return false;
+    // A circulating correction can pass through several unsensed
+    // voltage branches in series. Sum differentiated KCL over each
+    // whole C,V component to cancel the unknown branch-current slopes.
+    // Every other node keeps its own KCL, which fixes the signs and
+    // magnitudes of the branch corrections without a dense cycle basis.
+    bool loop = false;
+    for (const auto& d : c.devices)
+        if (d.branch >= 0 && shifted[d.branch]) loop |= !graph.join(d);
+    if (!loop && std::none_of(shifted.begin(),shifted.begin()+c.nodes,[](bool b){ return b; }))
+        return false;
+    vector<int> root(c.size());
+    for (int i=0; i<c.size(); ++i) root[i] = i<c.nodes ? graph.root(i+1)-1 : i;
+    for (const auto& d : c.devices) if (d.kind == Kind::L) root[d.branch] = -1;
+    auto row = [&](int i) { return i<0 ? -1 : root[i]; };
 
     System sys;
     stamp(c,Vec(c.size()),0,sys);

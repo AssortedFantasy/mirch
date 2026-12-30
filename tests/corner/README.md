@@ -195,6 +195,13 @@ change a branch current when the static constraints are insensitive
 to that coordinate. The same sparse matrix serves both stages, source
 corners, shooting restarts and the homogeneous orbit tangent.
 
+At `ffb58ce` adding a 1 pF input capacitor to the E buffer with a
+series 0 V output probe made the slope system singular. Neither
+voltage branch alone closes the output capacitor loop. Summing
+differentiated KCL over the full component cancels both unknown
+branch-current derivatives. The measured launch current is
+1.2566370614 mA, with opposite sign for a reversed probe.
+
 A series 100 Ω resistor translates with the winding terminal. The
 additional 1 V in quadrature gives 12.72453 V peak to peak for the
 pair. The solver contracts resistors and ideal voltage constraints
