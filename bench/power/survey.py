@@ -74,7 +74,9 @@ def check(deck, params, values):
         x, y = doubler(**params)
         errors.update(fly_V=v["fly"] - x, out_V=v["out"] - y)
     else:
-        errors.update(flux_Vs=v["flux"] - 10e-6*(v["ifinal"] - v["istart"]))
+        # v(sw,out) can use the same endpoint currents as our control.
+        area = v["switch_area"] - v["load_area"]
+        errors.update(flux_Vs=area - 10e-6*(v["ifinal"] - v["istart"]))
     return errors
 
 

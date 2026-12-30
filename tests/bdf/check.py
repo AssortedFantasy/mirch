@@ -65,12 +65,14 @@ Rl out lo 50
 .measure load i(Rl) integral
 .measure first i(Lf) at=0
 .measure last i(Lf) at=1m
-.measure flux v(bus,out) integral
+.measure bus_area v(bus) integral
+.measure out_area v(out) integral
 """
     row = run(bridge, *flags)
     data = {key: value["value"] for key, value in row["results"].items()}
     check(row, "stop", data["start"] + (data["feed"]-data["load"])/47e-6, 1e-3)
-    check(row, "last", data["first"] + data["flux"]/2e-3, 1e-3)
+    # Integrate the two legs separately to stay independent of L*di.
+    check(row, "last", data["first"] + (data["bus_area"]-data["out_area"])/2e-3, 1e-3)
     assert 25 < data["stop"] < 35
     if not flags and count == 3:
         # Splitting the resistive leads and reversing each source leaves

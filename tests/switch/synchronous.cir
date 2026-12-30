@@ -20,6 +20,8 @@ Rload out 0 1
 .measure cap i(Cout) integral
 .measure peak i(Lcoil) max
 .measure flux v(sw,out) integral
+.measure switch_area v(sw) integral
+.measure load_area v(out) integral
 .measure istart i(Lcoil) at=0
 .measure ifinal i(Lcoil) at={stop}
 .end

@@ -244,7 +244,9 @@ KCL. The remaining two capacitor voltages follow an affine system with
 two real poles. The script propagates those modes analytically, including
 finite leakage during dead time. It allows 3 µV per voltage. On both
 decks it compares integrated feed minus load to C ΔV within 20 pC.
-The buck also needs ∫Vcoil dt = L ΔI within 20 pV·s. These startup
+The buck also needs ∫Vcoil dt = L ΔI within 20 pV·s. Integrate the
+two terminal voltages separately so the measurement stays independent
+of a winding probe that already uses the endpoint currents. These startup
 checks require positive load delivery. They do not measure efficiency
 at steady state.
 

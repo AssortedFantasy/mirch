@@ -587,7 +587,8 @@ Rload out 0 3.3
 .measure leak i(Lleak) at=5.0325u
 .measure prim i(Lp) at=5.0325u
 .measure vp v(vin,sw) integral to=4u
-.measure vs v(sec) integral to=4u
+.measure rectifier v(sec,out) integral to=4u
+.measure load v(out) integral to=4u
 .measure ip i(Lp) at=4u
 .measure isec i(Ls) at=4u
 .measure ip0 i(Lp) at=0
@@ -609,7 +610,9 @@ Rload out 0 3.3
             dp = sign * (z["ip"] - z["ip0"])
             ds = z["isec"] - z["is0"]
             assert abs(101e-6 * dp + m * ds - z["vp"]) < 3e-10, z
-            assert abs(25e-6 * ds + m * dp - z["vs"]) < 3e-10, z
+            # Take the secondary path through the diode and the load,
+            # independent of flux linkage inferred from winding currents.
+            assert abs(25e-6 * ds + m * dp - z["rectifier"] - z["load"]) < 3e-10, z
             # Eliminate both current slopes at turn-off to predict V(p1).
             l_eff = 100e-6 - m*m / 25e-6
             split = (l_eff*vin + 1e-6 * (z["drain"] + m/25e-6 * z["sense"])) / (l_eff + 1e-6)

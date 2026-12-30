@@ -289,7 +289,9 @@ dt = 235e-9
 coil = 12/1.01 * (1 - math.exp(-damping*dt) *
                   (math.cos(omega*dt) - damping/omega*math.sin(omega*dt)))
 close(buck, "rising", coil, 2e-7)
-close(buck, "flux", 10e-6*(read(buck, "ifinal") - read(buck, "istart")), 1e-12)
+# The winding integral itself can use endpoint currents. The two legs
+# separately still measure the switching waveform by quadrature.
+close(buck, "flux", read(buck, "switch_area") - read(buck, "load_area"), 1e-12)
 close(buck, "feed", read(buck, "load") + 10e-6*(read(buck, "out") - read(buck, "start")), 1e-12)
 
 # The two phases leave both ends of Cfly isolated except for 1 GΩ
