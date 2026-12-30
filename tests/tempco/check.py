@@ -11,8 +11,8 @@ import tempfile
 BINARY = Path(sys.argv[1] if len(sys.argv) > 1 else "out/mirch").resolve()
 
 
-def run(deck, *args, code=None):
-    cmd = [BINARY, *args, "-"]
+def run(deck, *args, code=None, edits=()):
+    cmd = [BINARY, *args, "-", *edits]
     result = subprocess.run(cmd, input=deck, text=True, capture_output=True, timeout=10)
     data = json.loads(result.stdout)
     if code is not None:
@@ -273,13 +273,21 @@ Cb pad 0 1n film
 
 
 def stream():
+    # An ambient edit binds through the normal temperature laws. A user
+    # parameter named temp still edits only that parameter.
+    part = "R1 a 0 1k tnom=25 tc1=1m\n.op\n"
+    for prefix in ("", ".temp -40\n", ".options temp=25\n"):
+        close(run(prefix+part, "--inspect", edits=["TeMp=125"])["devices"][0]["value"], 1100)
+    param = ".param temp=1k\n.temp 25\n"+part.replace("1k", "{temp}")
+    close(run(param, "--inspect", edits=["temp=250"])["devices"][0]["value"], 250)
     circuit = FILTER+"""V1 src 0 ac 1
 .ac freq=100k
 .measure amp v(out) mag
 """
     edits = ["", "base=2k", "R1.r=3k", "C1.c=3n", "R1.tc1=2m", "R1.tc2=0",
              "C1.dtemp=12", "C1.tnom=-40", "ambient=-40", "slope=-.1",
-             "slope=2m", "slope=2m ac.freq=80k", "ambient=25", ""]
+             "slope=2m", "slope=2m ac.freq=80k", "ambient=25", "temp=25", "temp=-274",
+             "temp=-40 ac.freq=80k", ""]
     with tempfile.TemporaryDirectory() as path:
         deck = Path(path)/"filter.cir"
         deck.write_text(circuit)
@@ -288,7 +296,7 @@ def stream():
                                  capture_output=True, timeout=10)
         assert process.returncode == 1, process.stdout
         for row, edit in zip(map(json.loads, process.stdout.splitlines()), edits, strict=True):
-            if edit == "slope=-.1":
+            if edit in ("slope=-.1", "temp=-274"):
                 assert row["error"]["code"] == "E_RANGE"
                 continue
             fresh = subprocess.check_output([BINARY, deck, *edit.split()], text=True, timeout=5)

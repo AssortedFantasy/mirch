@@ -24,6 +24,11 @@ and measures the most negative supply current. The source delivers current
 when `i(Vdd)` is negative. Neither the edits nor the extra question carry over
 to `undo`.
 
+For native SPICE decks, `hot - temp=125` sets the operating temperature
+to 125 °C for that case, overriding `.temp` or `.options temp`. An explicit
+`.param temp` or `.step temp` keeps its original binding. Use
+[`tran.temperature`](language.md#reading-a-binding) for a checked `.mi` experiment.
+
 A different probe can change the solution method. Even within SDIRK2,
 a new differential voltage can change the accepted steps. Request the same
 measurements on both designs before interpreting a close difference. For a

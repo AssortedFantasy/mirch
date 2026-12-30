@@ -2257,6 +2257,12 @@ struct Binding : CardBinding {
             validate_temperature(c, c.opt, settings.ambient->origin() + " .options temp");
         }
         for (auto& line : deck.temperatures) line.parse([&](Cursor& in) { temperature(in); });
+        // Declared parameters (including .step temp) retain their meaning.
+        // Resolve the ambient before binding any temperature-dependent law.
+        if (!params.contains("temp") && overrides.contains("temp")) {
+            c.opt.temp_c = replace("temp", c.opt.temp_c);
+            validate_temperature(c, c.opt, "temp override");
+        }
         if (!deck.cascades.empty()) {
             if (!deck.groups.empty() || elements.hierarchy)
                 fail(deck.cascades.front().origin() + " use .cascade in a flat deck without .parallel", "E_CASCADE");
