@@ -1,0 +1,10 @@
+* Quetta V2 #17: Smooth Behavioral ddt() + tanh() Feedback Stalls .hb Newton (E_HB_NEWTON)
+* Settled .tran converges cleanly in 303 ms to +/-0.81946 V.
+Vin in 0 tone(0 1 1meg 0)
+R1 in x 1k
+C1 x 0 100p
+B1 y 0 V={0.5*tanh(2*V(x)) + 1e-7*ddt(V(x))}
+R2 y x 5k
+.hb freq=1meg harmonics=7
+.measure vy1 v(y) mag k=1
+.end

@@ -1,0 +1,8 @@
+* Quetta V2 #18: Open-Loop Linear Behavioral idt() Crashes .hb with Raw E_SINGULAR
+Vin in 0 tone(0 1 1meg 0)
+R1 in 0 1k
+B1 y 0 V={1e6*idt(V(in), 0)}
+R2 y 0 1k
+.hb freq=1meg harmonics=3
+.measure vy1 v(y) mag k=1
+.end

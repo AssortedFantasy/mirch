@@ -1,0 +1,12 @@
+* Q22D 9th-Order Passive Chebyshev Lowpass LC Filter (fc ~ 150 MHz)
+C1 in 0 20p
+L1 in n1 70n
+C2 n1 0 38p
+L2 n1 n2 82n
+C3 n2 0 42p
+L3 n2 n3 82n
+C4 n3 0 38p
+L4 n3 out 70n
+C5 out 0 20p
+.ac dec 10 1Meg 1G
+.end

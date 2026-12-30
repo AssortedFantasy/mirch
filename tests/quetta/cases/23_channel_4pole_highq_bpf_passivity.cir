@@ -1,0 +1,18 @@
+* Q27C 4-Pole High-Q Passive Bandpass Filter
+C1 p1 0 10p
+L1 p1 0 2.533n
+R1 p1 0 3k
+Cm12 p1 n2 0.25p
+C2 n2 0 10p
+L2 n2 0 2.533n
+R2 n2 0 3k
+Cm23 n2 n3 0.20p
+C3 n3 0 10p
+L3 n3 0 2.533n
+R3 n3 0 3k
+Cm34 n3 p2 0.25p
+C4 p2 0 10p
+L4 p2 0 2.533n
+R4 p2 0 3k
+.ac freq=1g
+.end

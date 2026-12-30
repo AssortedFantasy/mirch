@@ -1,0 +1,9 @@
+* Q22A Asymmetric 2-Variable Coupled Behavioral DC Root
+B1 x 0 V=-0.2*sqrt(max(-v(y), 1e-6)) - 0.05
+B2 y 0 V=-0.4*sqrt(max(-v(x), 1e-6))
+R1 x 0 1k
+R2 y 0 1k
+.op
+.measure vx v(x)
+.measure vy v(y)
+.end

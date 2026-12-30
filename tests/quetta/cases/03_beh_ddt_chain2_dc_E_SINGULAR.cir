@@ -1,0 +1,9 @@
+* Q23A Chained 2nd-Order Behavioral ddt(ddt()) Driven by Smooth Sine
+Vin in 0 sin(0 1 100k)
+B1 n1 0 V=1e-6*ddt(v(in))
+B2 out 0 V=1e-6*ddt(v(n1))
+R1 n1 0 1k
+R2 out 0 1k
+.tran to=30u
+.measure vo max v(out) from=10u to=30u
+.end

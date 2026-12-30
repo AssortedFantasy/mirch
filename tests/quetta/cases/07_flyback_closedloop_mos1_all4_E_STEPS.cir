@@ -1,0 +1,23 @@
+* Q23A Closed-Loop PI-Controlled PWM Flyback with MOS1 Switch
+.model n1 nmos level=1 vto=1.0 kp=2m lambda=0.01
+.model d1 d is=1e-14 n=1.05 rs=0.3 cjo=2p tt=5n
+Vbus bus 0 pulse(0 24 0 1u 1u 1 2)
+Vref ref 0 12
+Vsaw saw 0 pulse(0 1 0 4.9u 0.05u 0.01u 5u)
+Berr err 0 V=v(ref) - v(out)
+Bpi duty 0 V=limit(0.4 + 0.05*v(err) + 500*idt(v(err)), 0.1, 0.75)
+Bgate g 0 V=10*(0.5 + 0.5*tanh(25*(v(duty) - v(saw))))
+Lp bus d 100u
+Ls 0 s 25u
+K1 Lp Ls 0.97
+M1 d g 0 0 n1 w=2000u l=1u
+Cds d 0 50p
+Dcl d cl d1
+Rcl bus cl 2k
+Ccl bus cl 10n
+Ds s out d1
+Cout out 0 22u
+Rload out 0 10
+.tran to=100u
+.measure vo v(out) at=95u
+.end

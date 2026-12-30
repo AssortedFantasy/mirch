@@ -1,0 +1,9 @@
+* Q22A Coupled 2-Variable Behavioral DC Root (exact x=y=-0.09 V)
+B1 x 0 V=-0.3*sqrt(max(-v(y), 1e-6))
+B2 y 0 V=-0.3*sqrt(max(-v(x), 1e-6))
+R1 x 0 1k
+R2 y 0 1k
+.op
+.measure vx v(x)
+.measure vy v(y)
+.end

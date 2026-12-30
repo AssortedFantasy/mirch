@@ -11,8 +11,8 @@ exe = Path(sys.argv[1]).resolve()
 here = Path(__file__).resolve().parent
 
 
-def run(deck, *args, error=None, incomplete=False):
-    p = subprocess.run([exe, *args, "-"], input=deck, text=True, capture_output=True, timeout=15)
+def run(deck, *args, error=None, incomplete=False, overrides=()):
+    p = subprocess.run([exe, *args, "-", *overrides], input=deck, text=True, capture_output=True, timeout=15)
     row = json.loads(p.stdout)
     if error:
         assert p.returncode and row["error"]["code"] == error, (p.stderr, row, deck)
@@ -475,7 +475,7 @@ stack = stack.replace("ron=0.1", "ron=0.2").replace("10Meg", "100Meg") + """
 .end
 """
 for method in ("bdf", "trap", "sdirk2"):
-    row = run(stack, "run", "--json", f"tran.method={method}")
+    row = run(stack, "run", "--json", overrides=(f"tran.method={method}",))
     close(row, "bus", 24, 1e-10)
     close(row, "first", -read(row, "other"), 1e-10)
     close(row, "ib", 23.8847e-6, 1e-9)
@@ -483,4 +483,4 @@ for method in ("bdf", "trap", "sdirk2"):
 # One transistor-equivalent switch conducts into another open switch.
 # The second stage must still account for the weak common return.
 buck = next(cases.glob("04_*.cir")).read_text()
-close(run(buck, "run", "--json", "tran.method=sdirk2"), "vo", .647235770146, 1e-5)
+close(run(buck, "run", "--json", overrides=("tran.method=sdirk2",)), "vo", .647235770146, 1e-5)

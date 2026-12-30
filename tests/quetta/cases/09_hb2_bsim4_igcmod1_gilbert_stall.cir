@@ -1,0 +1,21 @@
+* Q22C BSIM4 igcmod=1 Gilbert Cell Mixer 2-Tone .hb
+.model n4 nmos level=54 version=4.8.2 toxm=2.5n vth0=0.4 u0=350e-4 vsat=1.2e5 igcmod=1
+Vdd vdd 0 1.2
+Vrfp rfp 0 tone(0.6 0.03 1.05G 0)
+Vrfn rfn 0 tone(0.6 -0.03 1.05G 0)
+Vlop lop 0 tone(0.9 0.2 1.0G 0)
+Vlon lon 0 tone(0.9 -0.2 1.0G 0)
+Itail tail 0 2m
+M1 s1 rfp tail 0 n4 w=20u l=0.1u
+M2 s2 rfn tail 0 n4 w=20u l=0.1u
+M3 op lop s1 0 n4 w=20u l=0.1u
+M4 on lon s1 0 n4 w=20u l=0.1u
+M5 on lop s2 0 n4 w=20u l=0.1u
+M6 op lon s2 0 n4 w=20u l=0.1u
+Rp vdd op 200
+Rn vdd on 200
+Cp op 0 2p
+Cn on 0 2p
+.hb freq=1.0G harmonics=5 freq2=1.05G harmonics2=2 rtol=1e-6
+.measure vif v(op,on) mag k=-1 l=1
+.end

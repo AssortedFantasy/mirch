@@ -1,0 +1,33 @@
+* Q23A 6-Winding 3-Phase Y-Delta Transformer + 6-Diode Bridge Rectifier
+.model d1 d is=1e-14 n=1.05 rs=0.2 cjo=2p tt=5n
+Va pa 0 sin(0 20 10k 0 0 0)
+Vb pb 0 sin(0 20 10k 0 0 120)
+Vc pc 0 sin(0 20 10k 0 0 240)
+Ra pa p1 0.5
+Rb pb p2 0.5
+Rc pc p3 0.5
+Lpa p1 0 2m
+Lpb p2 0 2m
+Lpc p3 0 2m
+Lsa sa sa1 1m
+Rsa sa1 sb 0.1
+Lsb sb sb1 1m
+Rsb sb1 sc 0.1
+Lsc sc sc1 1m
+Rsc sc1 sa 0.1
+Ka Lpa Lsa 0.98
+Kb Lpb Lsb 0.98
+Kc Lpc Lsc 0.98
+Rbl sa 0 1Meg
+D1 sa out d1
+D2 sb out d1
+D3 sc out d1
+D4 0 sa d1
+D5 0 sb d1
+D6 0 sc d1
+Lo out outf 200u
+Cout outf 0 47u
+Rload outf 0 10
+.tran to=300u
+.measure vo v(outf) at=290u
+.end

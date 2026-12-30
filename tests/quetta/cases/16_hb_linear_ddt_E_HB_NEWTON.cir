@@ -1,0 +1,9 @@
+* Quetta V2 #16: Open-Loop Linear Behavioral ddt() Stalls .hb Newton (E_HB_NEWTON)
+* Analytical solution: y(t) = 1e-7 * d/dt(sin(2*pi*1e6*t)) = 0.628319 * cos(2*pi*1e6*t)
+Vin in 0 tone(0 1 1meg 0)
+R1 in 0 1k
+B1 y 0 V={1e-7*ddt(V(in))}
+R2 y 0 1k
+.hb freq=1meg harmonics=3
+.measure vy1 v(y) mag k=1
+.end

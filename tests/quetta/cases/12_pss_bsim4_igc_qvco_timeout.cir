@@ -1,0 +1,29 @@
+* Q23B BSIM4 igcmod=1 Quadrature Dual LC VCO (QVCO) PSS + Phase Noise
+.model n4 nmos level=54 version=4.8.2 toxm=2.5n vth0=0.4 u0=350e-4 vsat=1.2e5 igcmod=1
+Vdd vdd 0 1.2
+L1 vdd ip 10n
+L2 vdd in 10n
+R1 vdd ip 2k
+R2 vdd in 2k
+C1 ip in 2p
+M1 ip in ti 0 n4 w=20u l=0.1u nf=4
+M2 in ip ti 0 n4 w=20u l=0.1u nf=4
+Mc1 ip qp ti 0 n4 w=6u l=0.1u nf=2
+Mc2 in qn ti 0 n4 w=6u l=0.1u nf=2
+Iti ti 0 1.5m
+L3 vdd qp 10n
+L4 vdd qn 10n
+R3 vdd qp 2k
+R4 vdd qn 2k
+C2 qp qn 2p
+M3 qp qn tq 0 n4 w=20u l=0.1u nf=4
+M4 qn qp tq 0 n4 w=20u l=0.1u nf=4
+Mc3 qp in tq 0 n4 w=6u l=0.1u nf=2
+Mc4 qn ip tq 0 n4 w=6u l=0.1u nf=2
+Itq tq 0 1.5m
+Vkick k 0 pwl(0 0 0.2n 0.2 0.5n 0)
+Rkick k ip 2k
+.tran to=30n
+.measure vmax max v(ip) from=10n to=30n
+.measure vmin min v(ip) from=10n to=30n
+.end

@@ -1,0 +1,29 @@
+* Q28 Current-Doubler Isolated Full-Bridge Converter (MOS1 + K=0.98)
+.model nmos_sw nmos level=1 vto=2.0 kp=5.0 lambda=0.01
+.model dfast d is=1e-12 n=1.1 rs=0.05 cjo=50p tt=20n
+Vbus in 0 48
+Vg1 g1 pa pulse(0 12 0 30n 30n 4u 10u)
+Vg2 g2 0  pulse(0 12 5u 30n 30n 4u 10u)
+Vg3 g3 pb pulse(0 12 5u 30n 30n 4u 10u)
+Vg4 g4 0  pulse(0 12 0 30n 30n 4u 10u)
+M1 in g1 pa pa nmos_sw w=1 l=1
+M2 pa g2 0  0  nmos_sw w=1 l=1
+M3 in g3 pb pb nmos_sw w=1 l=1
+M4 pb g4 0  0  nmos_sw w=1 l=1
+Rpa pa 0 100k
+Rpb pb 0 100k
+Cpa pa 0 100p
+Cpb pb 0 100p
+Lp pa pb 200u
+Rls sa sa1 0.05
+Ls sa1 sb 50u
+K1 Lp Ls 0.98
+D1 0 sa dfast
+D2 0 sb dfast
+Lo1 sa out 33u
+Lo2 sb out 33u
+Cout out 0 47u
+Rload out 0 5
+.tran to=150u
+.measure vo v(out) at=145u
+.end

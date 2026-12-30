@@ -1,0 +1,19 @@
+* Q22D 6-Port 3-Lane Coupled Bus (Passive)
+L1 p1 p4 10n
+L2 p2 p5 10n
+L3 p3 p6 10n
+K12 L1 L2 0.25
+K23 L2 L3 0.25
+K13 L1 L3 0.08
+C1 p1 0 1p
+C2 p2 0 1p
+C3 p3 0 1p
+C4 p4 0 1p
+C5 p5 0 1p
+C6 p6 0 1p
+Cm12 p1 p2 0.3p
+Cm23 p2 p3 0.3p
+Cm45 p4 p5 0.3p
+Cm56 p5 p6 0.3p
+.ac dec 10 1Meg 2G
+.end

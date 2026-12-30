@@ -1,0 +1,12 @@
+* Q22D 2-Pole Quartz Crystal Bandpass Ladder Filter (10 MHz)
+Lm1 in m1 10m
+Cm1 m1 m2 25.33f
+Rm1 m2 n1 15
+C01 in n1 4p
+Cs n1 0 30p
+Lm2 n1 m3 10m
+Cm2 m3 m4 25.33f
+Rm2 m4 out 15
+C02 n1 out 4p
+.ac lin 61 9.95Meg 10.05Meg
+.end

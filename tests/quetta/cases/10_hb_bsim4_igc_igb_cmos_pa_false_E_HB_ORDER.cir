@@ -1,0 +1,13 @@
+* Q22C Complementary CMOS BSIM4 igcmod=1 igbmod=1 Class-AB PA .hb
+.model n4 nmos level=54 version=4.8.2 toxm=2.5n vth0=0.4 u0=350e-4 vsat=1.2e5 igcmod=1 igbmod=1
+.model p4 pmos level=54 version=4.8.2 toxm=2.5n vth0=-0.4 u0=120e-4 vsat=1.0e5 igcmod=1 igbmod=1
+Vdd vdd 0 1.2
+Vin in 0 tone(0.6 0.2 1G 0)
+Rg in g 50
+Mp out g vdd vdd p4 w=20u l=0.1u nf=4
+Mn out g 0 0 n4 w=10u l=0.1u nf=4
+Rl out 0 200
+Cl out 0 50f
+.hb freq=1G harmonics=11 rtol=1e-6
+.measure v1 v(out) mag k=1
+.end

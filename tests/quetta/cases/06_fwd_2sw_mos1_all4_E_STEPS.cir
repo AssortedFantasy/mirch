@@ -1,0 +1,22 @@
+* Q23A 2-Switch Forward Converter with Demag Diodes + MOS1 + K=0.98
+.model n1 nmos level=1 vto=1.0 kp=2m lambda=0.01
+.model d1 d is=1e-14 n=1.05 rs=0.2 cjo=2p tt=5n
+Vbus bus 0 48
+Vg g 0 pulse(0 12 0 20n 20n 2u 5u)
+M1 bus g p1 p1 n1 w=3000u l=1u
+M2 p2 g 0 0 n1 w=3000u l=1u
+Dd1 0 p1 d1
+Dd2 p2 bus d1
+Rbl1 p1 0 100Meg
+Rbl2 p2 0 100Meg
+Lp p1 p2 100u
+Ls s1 0 25u
+K1 Lp Ls 0.98
+Df s1 sw d1
+Dfw 0 sw d1
+Lo sw out 40u
+Cout out 0 22u
+Rload out 0 5
+.tran to=60u
+.measure vo v(out) at=58u
+.end

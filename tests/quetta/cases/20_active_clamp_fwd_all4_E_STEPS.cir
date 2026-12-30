@@ -1,0 +1,22 @@
+* Q27E Active-Clamp Forward Converter (MOS1 + Clamp Cap + K=0.98)
+.model nmos_sw nmos level=1 vto=2.0 kp=5.0 lambda=0.01
+.model dfast d is=1e-12 n=1.1 rs=0.05 cjo=50p tt=20n
+Vbus bus 0 48
+Vgm gm 0 pulse(0 12 0 30n 30n 4u 10u)
+Vgc gc sw pulse(0 12 4.3u 30n 30n 5.4u 10u)
+Lp bus sw 200u
+Mmain sw gm 0 0 nmos_sw w=1 l=1
+Csw sw 0 100p
+Mclamp clp gc sw sw nmos_sw w=0.5 l=1
+Cclamp bus clp 470n
+Rclamp clp bus 100k
+Ls s1 0 50u
+K1 Lp Ls 0.98
+D1 s1 rect dfast
+D2 0 rect dfast
+Lout rect out 33u
+Cout out 0 47u
+Rload out 0 5
+.tran to=150u
+.measure vo v(out) at=145u
+.end

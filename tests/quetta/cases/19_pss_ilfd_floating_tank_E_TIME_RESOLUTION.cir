@@ -1,0 +1,14 @@
+* Q27D MOS1 Injection-Locked Frequency Divider (2 GHz -> 1 GHz)
+.model n1 nmos level=1 vto=0.5 kp=200u lambda=0.02
+Vdd vdd 0 1.8
+L1 vdd vp 5n
+L2 vdd vn 5n
+C1 vp vn 2.533p
+R1 vp vn 1k
+Mn1 vp vn tail 0 n1 w=40u l=1u
+Mn2 vn vp tail 0 n1 w=40u l=1u
+Vinj inj 0 sin(0.9 0.35 2g)
+Mtail tail inj 0 0 n1 w=60u l=1u
+Ikick 0 vp pwl(0 0 10p 1m 100p 0)
+.tran to=80n
+.end
