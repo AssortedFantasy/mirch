@@ -15,6 +15,16 @@ out/mirch --profile tests/transient/ring.cir tran.method=bdf
 python3 tests/bdf/check.py out/mirch
 ```
 
+### Scheduled samples
+
+When an untraced transient asks only for point samples, BDF and trap
+skip interior interpolation on steps without a sample. They still
+deliver every accepted endpoint and jump to the meter. A step containing
+a request uses the full dense grid, preserving both the sample value
+and its bracket. Traces, shooting warmup and continuous measurements
+still receive every point. Compare the point-only and average requests
+with `python3 tests/bdf_quality/check.py out/mirch`.
+
 ### Sinusoidal drive
 
 With no charge or flux in an R, diode and BJT circuit, each solution

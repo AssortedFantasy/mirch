@@ -122,6 +122,27 @@ D1 d 0 junction
     check(row, "clamp", area, 1e-4*area, "C")
 
 
+def scheduled_samples(binary):
+    # A continuous measurement forces all dense samples. The point-only
+    # path must retain the same brackets through corners and at stop.
+    deck = """Vin in 0 pulse(0 1 1n 100p 100p 1n 3n)
+R1 in out 1k
+C1 out 0 1p
+.tran to=6n
+.measure end v(out) at=6n
+.measure mid v(out) at=4.123n
+.measure corner v(in) at=1.1n
+.measure start v(in) at=0
+"""
+    for method in ("bdf", "trap"):
+        points = solve(binary, deck, method)
+        dense = solve(binary, deck+".measure mean v(out) avg\n", method)
+        for key, item in points["results"].items():
+            if (item != dense["results"][key] or
+                    points["stats"]["sampling"][key] != dense["stats"]["sampling"][key]):
+                raise AssertionError((key, points, dense))
+
+
 def trap_latch(binary):
     # The initial differential is so small that the predictor defect
     # rounds to exactly zero on some steps. PI must still make progress.
@@ -891,6 +912,7 @@ if __name__ == "__main__":
     sensed_rail(args.binary)
     crossover(args.binary)
     diode(args.binary)
+    scheduled_samples(args.binary)
     trap_latch(args.binary)
     winding(args.binary)
     coupled(args.binary)

@@ -2555,7 +2555,8 @@ public:
                 return charge;
             });
             for (auto& gate : controls) gate.accepted(past[0].x,x,f.h);
-            interpolate(f,end,pins);
+            if (meter.needs_interior(end)) interpolate(f,end,pins);
+            else sample(end,x);
             stats.bdf_peak_order=std::max(stats.bdf_peak_order,f.k);
             stats.bdf_scaled_residual=std::max(stats.bdf_scaled_residual,trial_residual);
             report("accepted",error);

@@ -672,6 +672,7 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
     if (method == TranMethod::Bdf || method == TranMethod::Trap) {
         if (switches && !scheduled)
             throw Error("E_OPTION", "BDF and trap need PWL, PULSE or DC voltage drives directly across switch controls.");
+        if (!flags.tracing()) meter.sole_consumer();
         auto results = bdf(c,meter,sample,jump,stats,flags.profile,mos,
                            switches ? &*switches : nullptr,flags.bdf_grid);
         if (stats.method != method_name(method))

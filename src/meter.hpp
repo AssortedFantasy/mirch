@@ -91,12 +91,24 @@ class Meter {
     vector<size_t> continuous;
     Results results;
     double time = -1;
+    bool sparse = false;
     void segment(double t, const Vec&, bool jump, const Vec* mean_currents = nullptr);
 public:
     explicit Meter(const Circuit&, struct Stats* = nullptr, const vector<int>& trace = {});
     ~Meter();
     void observe(const MosSamples& samples) { mos = &samples; }
     // Optional stage means replace trapezoids for complete branch-current integrals.
+    // When the meter is the sole consumer, intermediate samples of
+    // a step with no scheduled point cannot change any point result.
+    // Keep each endpoint, including the left side of every jump.
+    void sole_consumer() { sparse = continuous.empty(); }
+    bool needs_interior(double end) const {
+        if (!sparse) return true;
+        for (const auto& g : strobes)
+            if (g.next < g.queries.size() && circuit.queries[g.queries[g.next]].at <= end)
+                return true;
+        return false;
+    }
     void sample(double t, const Vec& x, const Vec* mean_currents = nullptr);
     void jump(double t, const Vec& right);
     void unresolved(double end, const Vec& exempted, const Vec& mean = {});
