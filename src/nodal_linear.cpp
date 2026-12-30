@@ -163,18 +163,18 @@ struct NodalLinear::Transform {
     vector<int> cuts;
     Vec balance;
 
-    void drive(const Vec& rhs, const vector<int>& root, const Vec& endpoint) {
+    void drive(const Vec& rhs, const vector<int>& root, const Vec* endpoint = nullptr) {
         solution = rhs;
         if (cuts.empty()) return;
-        // No capacitor crosses a cut. Sum the first stage drive and
-        // keep the endpoint's static drive for resolve(), before the
-        // integrator adds large opposing capacitor currents to it.
+        for (int i = 0; i < int(root.size()); ++i)
+            if (root[i] != i) solution[root[i]] += rhs[i];
+        // Only the linear SDIRK shortcut knows the second drive here.
+        // Preserve its static sum before adding opposing C*dV currents.
+        if (!endpoint) return;
         balance.resize(root.size());
-        for (int r : cuts) balance[r] = -endpoint[r];
-        for (int i = 0; i < int(root.size()); ++i) if (root[i] != i) {
-            solution[root[i]] += rhs[i];
-            balance[root[i]] -= endpoint[i];
-        }
+        for (int r : cuts) balance[r] = -(*endpoint)[r];
+        for (int i = 0; i < int(root.size()); ++i)
+            if (root[i] != i) balance[root[i]] -= (*endpoint)[i];
     }
 
     Transform(const System& s, double alpha, size_t n, const vector<int>& root, bool flying)
@@ -450,25 +450,46 @@ NodalLinear::~NodalLinear() = default;
 // even when the solver happens to find a pivot with good backward error.
 // The switch network is fixed between events. Predict which islands are
 // at risk once, keeping source-clamped plates in the grounded component.
-void NodalLinear::prepare_floating(const Circuit& c) {
+void NodalLinear::prepare_floating(const Circuit& c, bool linear_sdirk) {
+    if (cuts) return;
+    linear_stages = linear_sdirk;
+    // Extend the basis to resistively returned tanks. A winding
+    // contributes a branch current, no direct shunt in the plate KCL.
+    if (!linear_stages && std::none_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
+        return d.kind == Kind::L;
+    })) return;
     if (std::none_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
         return d.kind == Kind::C && d.pin[0] >= 0 && d.pin[1] >= 0;
     })) return;
     auto group = contact_groups(c,true,ContactMode::Flying);
     if (group.empty()) return;
     Vec cap(c.nodes), path(c.nodes);
+    vector<bool> nonlinear(c.nodes);
     for (const auto& d : c.devices) {
         if (d.kind == Kind::V || d.kind == Kind::L || d.kind == Kind::K || d.kind == Kind::I) continue;
         // A stateless affine law contributes only to G. Keep all
         // its rows in the transformed system and the backward check.
         if (d.physics && d.physics->behavior && !d.physics_count) continue;
+        // A nonlinear device elsewhere need not disqualify a tank.
+        // Keep its own terminals out of the basis. A junction crossing
+        // the group can carry charge and constrain the common voltage.
+        if (!linear_stages && (d.kind == Kind::D || junction_diode(d) ||
+            ((d.kind == Kind::NMOS || d.kind == Kind::PMOS) && d.model.level == 1))) {
+            for (int pin : d.pin) if (pin >= 0 && pin < c.nodes) nonlinear[group[pin]] = true;
+            continue;
+        }
         if (d.kind != Kind::C && d.kind != Kind::R) return;
         int p = d.pin[0] < 0 ? -1 : group[d.pin[0]];
         int n = d.pin[1] < 0 ? -1 : group[d.pin[1]];
         if (d.kind == Kind::C && p >= 0 && p == n) cap[p] += std::abs(d.value);
         if (d.kind == Kind::R && d.branch < 0 && p != n) {
-            if (p >= 0) path[p] += 1 / std::abs(d.value);
-            if (n >= 0) path[n] += 1 / std::abs(d.value);
+            // A multistep solve keeps its plan for choosing coordinates
+            // across events. Screen for the weakest switch return, but
+            // factor and check the actual conductance on every step.
+            double r = std::abs(d.value);
+            if (!linear_stages && d.model.relay) r = std::max(d.model.relay->ron,d.model.relay->roff);
+            if (p >= 0) path[p] += 1 / r;
+            if (n >= 0) path[n] += 1 / r;
         }
     }
     // Each capacitor contributes four entries. As for weak contacts,
@@ -477,6 +498,7 @@ void NodalLinear::prepare_floating(const Circuit& c) {
     for (int i = 0; i < c.nodes; ++i) {
         int r = group[i];
         if (r == i || !cap[r]) continue;
+        if (!linear_stages && (!path[r] || nonlinear[r])) continue;
         double alpha = path[r] / (threshold * cap[r]);
         flying.push_back({i,r,alpha});
         upper = std::min(upper,alpha);
@@ -570,11 +592,14 @@ void NodalLinear::solve(const Circuit& c, const System& input, double alpha, Vec
         if (raw.f.empty()) stamp(c,state,time,raw);
         return raw;
     };
-    if (alpha < lower || alpha >= upper) select_floating(c.nodes,alpha);
     if (screen) {
         screen = false;
         select_weak_contacts(root,unassembled(),alpha);
     }
+    // Retain any selected weak contact basis. Otherwise switch to
+    // plate differences only while the companion conductance warrants it.
+    if ((alpha < lower || alpha >= upper) && (sum_flying || root.empty()))
+        select_floating(c.nodes,alpha);
     if (root.empty()) {
         try {
             if (alpha == 0 && !s.csc) factor.solve(s.df,rhs,stats);
@@ -591,7 +616,7 @@ void NodalLinear::solve(const Circuit& c, const System& input, double alpha, Vec
     const auto& stamps = unassembled();
     if (!transform || !transform->update(stamps,alpha,rhs.size()))
         transform = std::make_unique<Transform>(stamps,alpha,rhs.size(),root,sum_flying);
-    transform->drive(rhs,root,stamps.f);
+    transform->drive(rhs,root,linear_stages ? &stamps.f : nullptr);
     try {
         factor.solve(transform->matrix,alpha,transform->solution,stats);
     } catch (const LinearFailure& e) {
@@ -603,7 +628,7 @@ void NodalLinear::solve(const Circuit& c, const System& input, double alpha, Vec
         if (expanded.empty() || expanded == root) throw;
         root = std::move(expanded);
         transform = std::make_unique<Transform>(stamps,alpha,rhs.size(),root,false);
-        transform->drive(rhs,root,stamps.f);
+        transform->drive(rhs,root,linear_stages ? &stamps.f : nullptr);
         factor.solve(transform->matrix,alpha,transform->solution,stats);
     }
     transform->restore(root,rhs,stats);
@@ -615,8 +640,10 @@ void NodalLinear::resolve(Vec& rhs, Stats& stats, const Vec* iterate) {
     if (!ready) throw Error("E_LINEAR","no compatible matrix for repeated nodal solve");
     ready = false;
     if (transform && !gauge) {
-        transform->solution = rhs;
-        for (int r : transform->cuts) transform->solution[r] = transform->balance[r];
+        if (linear_stages) {
+            transform->solution = rhs;
+            for (int r : transform->cuts) transform->solution[r] = transform->balance[r];
+        } else transform->drive(rhs,root);
         factor.resolve(transform->solution,stats);
         transform->restore(root,rhs,stats);
     } else factor.resolve(rhs,stats);

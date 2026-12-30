@@ -1701,6 +1701,7 @@ public:
         if (use_compiled_plan(c))
             direct = std::make_unique<CompiledPlan>(c,CompiledPlanOptions{.split_storage=true});
         linear.prepare(c,true);
+        linear.prepare_floating(c);
     }
 
     Vec flow() const { return trap || (controlled && nonlinear) ? sys.f : Vec{}; }

@@ -371,6 +371,31 @@ for method in ("bdf", "sdirk2", "trap"):
         close(row, "vup", read(row, "mid") + rise, 1e-8)
         close(row, "i1", read(row, "i2"), 1e-13)
 
+# At opening, both 1 Meg contacts leave a 0.5 V Thevenin drive.
+# During L/R = 20 ps, even 1 uA changes the 10 uF drop by only 2 pV.
+# The diode loads an ideal gate, forcing Newton without changing the tank.
+tank = """V1 in 0 1
+Vg g 0 pwl(0 1 2n 0)
+S1 in p g 0 pass
+.model pass SW(ron=1 roff=1Meg vt=0.5 vh=0)
+R1 p 0 1Meg
+C1 {pins} 10u
+L1 r 0 10u
+D1 0 g d1
+.model d1 D(is=1e-14 rs=1 cjo=1p tt=1n)
+.tran to=1.02n method={method}
+.measure p v(p) at=1.02n
+.measure r v(r) at=1.02n
+.measure i i(L1) at=1.02n
+"""
+precharge = 1e6/(1e6+1)
+initial = .5-precharge
+for method in ("bdf", "trap", "sdirk2"):
+    for pins in ("p r", "r p"):
+        row = run(tank.format(pins=pins, method=method))
+        close(row, "r", initial/math.e, 1e-5)
+        close(row, "p", precharge+initial/math.e, 1e-5)
+        close(row, "i", initial*(1-1/math.e)/5e5, 2e-11)
 
 # At turn-on the secondary current is zero, hence its voltage is
 # zero too. The primary presents Lp*(1-k^2) to the series divider.

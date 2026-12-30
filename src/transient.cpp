@@ -1262,7 +1262,8 @@ public:
         // linear path. Its compiled stamp still needs the floating
         // capacitor basis when an event probe shrinks the step.
         if (!nonlinear && (!direct || (!iterate_stages() && linear_tail.empty())))
-            linear.prepare_floating(c);
+            linear.prepare_floating(c,true);
+        else if (nonlinear) linear.prepare_floating(c);
 #ifdef MIRCH_OSDI
         // A 107 terminal charge depends on state, regardless of how
         // independent sources drive it. Adding a zero-valued current

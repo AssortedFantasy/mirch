@@ -116,6 +116,26 @@ conductance threatens half the significand. The summed KCL for each
 group excludes internal displacement currents. Both solves still get
 an independent check against the original rows.
 
+The same cancellation can occur in a resonant tank even when other
+parts of the circuit contain diodes or Level 1 MOS devices. On a
+resistively returned capacitor group away from those terminals, BDF,
+trap and iterative SDIRK2 can now use the same coordinates. Each Newton
+correction and each projected error test sums its own right hand side.
+Only the linear SDIRK2 shortcut reuses the known endpoint drive.
+
+The tank test in [check.py](check.py) reduces the Yotta CLLC and LLC
+failures at `7e7b02a` to a single opening switch. Before opening,
+the 10 µF capacitor holds 1 MΩ / (1 MΩ + 1 Ω) times 1 V. Afterwards
+the winding sees the 0.5 V divider minus that voltage, with a 500 kΩ
+series resistance. After 20 ps, one L/R time constant, predict
+−0.18393935 V across the 10 µH winding. Capacitor motion contributes
+less than 2 pV. The original BDF and trap runs failed Newton and SDIRK2
+reported a nonfinite solution. The corrected values were −0.18393942 V,
+−0.18393331 V and −0.18393917 V respectively. Reverse C and check
+both plates and winding current with `python3 tools/test.py cli/switch`.
+This test leaves nonlinear junctions on the gate. A junction on a plate
+can carry its own displacement current and is excluded from the new basis.
+
 A separate current drive puts 99.9 nC on 100 nF. With a 1 GΩ return on
 one plate and 1 TΩ on the other, 0.999 V across the capacitor implies
 about +0.998 mV and −0.998 V to ground. The test checks **both** plate

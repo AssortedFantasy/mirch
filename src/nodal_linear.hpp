@@ -25,7 +25,7 @@ class NodalLinear {
     std::unique_ptr<Transform> transform;
     struct Plate { int node, group; double alpha; };
     vector<Plate> flying;
-    bool sum_flying = false;
+    bool sum_flying = false, linear_stages = false;
     double lower = 0, upper = infinity;
     void select_floating(int nodes, double alpha);
     bool screen = false;
@@ -33,7 +33,9 @@ class NodalLinear {
 public:
     NodalLinear();
     ~NodalLinear();
-    void prepare_floating(const Circuit&);
+    // The linear SDIRK shortcut reuses the endpoint's static drive.
+    // Newton and defect corrections always supply a fresh right hand side.
+    void prepare_floating(const Circuit&, bool linear_sdirk = false);
     void prepare(const Circuit&, bool diode_cuts = false);
     bool needs_stamps() const { return cuts || !root.empty(); }
     void solve(const Circuit&, const System&, double alpha, Vec& rhs,
