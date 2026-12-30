@@ -569,7 +569,38 @@ def phase_noise():
     near(results[0], results[1], .002*results[0])
 
 
+def automatic_warmup():
+    # A grounded common-base Colpitts stage. At closure the mean winding
+    # voltage vanishes. The capacitive divider predicts the tank frequency
+    # to a few percent before transistor loading and junction charge.
+    deck = """.model q npn bf=150 is=1e-15 vaf=80 rb=10 cje=1p cjc=.5p tf=20p
+Vcc rail 0 5
+Rtop rail b 15k
+Rbase b 0 10k
+Cb b 0 10n
+Re e 0 1k
+Lt rail c 1u
+Cce c e 100p
+Ce e 0 220p
+Rloss rail c 2k
+Qa c b e 0 q
+Istart 0 c pwl(0 0 10n 2m 50n 0)
+.tran to=2u
+.measure later v(c) at=2u
+"""
+    args = ("-", "--warmup", "1u", "--rise", "c", "5", "--probe", "c")
+    fast = run(*args, "tran.maxsteps=80000", deck=deck)
+    assert fast["stats"]["warmup_method"] == "bdf"
+    near(fast["mean_v"], 5, 1e-6)
+    near(fast["period_s"], math.tau*math.sqrt(1e-6*100e-12*220/320), 2e-9)
+    run(*args, "tran.maxsteps=16000", deck=deck, error="E_STEPS")
+    forced = run(*args, "tran.method=sdirk2", deck=deck)
+    assert forced["stats"]["warmup_method"] == "sdirk2"
+    near(forced["period_s"], fast["period_s"], 1e-12)
+
+
 def main():
+    automatic_warmup()
     startup_clamps()
     phase_motion()
     oscillator_continuation()

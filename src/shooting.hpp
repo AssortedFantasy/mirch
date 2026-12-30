@@ -10,6 +10,8 @@ namespace mirch {
 using StageObserver = std::function<void(double,const Vec&,const Vec&)>;
 void shooting_stages(const Circuit&, const Vec&, const Sample&, const Sample&, const StageObserver&, Stats&);
 
+void shooting_warmup(const Circuit&, const Sample&, Stats&);
+
 struct Shooting {
     double period = 0, warmup = 0;
     int phase = -1;
@@ -35,6 +37,7 @@ struct PeriodicNoise {
 struct Orbit {
     double period = 0, residual = 0, correction = 0;
     double warmup = 0, seed_age = 0; // age of the last crossing in estimated periods
+    string warmup_method;
     int iterations = 0, projections = 0, continuations = 0;
     bool matrix_free = false;
     int krylov_products = 0;

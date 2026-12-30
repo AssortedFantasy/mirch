@@ -106,7 +106,7 @@ Vec seed(Circuit& c, const Shooting& p, Orbit& o) {
     }
     double prev = 0, last = -1;
     Vec start, crossing;
-    transient(c,[&](double t,const Vec& x) {
+    shooting_warmup(c,[&](double t,const Vec& x) {
         int i = p.phase;
         if (i>=0 && prev>=after && !start.empty() && start[i]<p.level && x[i]>=p.level) {
             const double u = (p.level-start[i])/(x[i]-start[i]);
@@ -120,6 +120,7 @@ Vec seed(Circuit& c, const Shooting& p, Orbit& o) {
         prev = t;
         start = x;
     },o.stats);
+    o.warmup_method = o.stats.method;
     c.prebias = {}; // The orbit and its derivatives start on the released circuit.
     // Continue each drive on the local orbit clock. Reducing turns and
     // degrees separately preserves a small offset beside a large phase.

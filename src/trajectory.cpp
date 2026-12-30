@@ -1,4 +1,5 @@
 #include "simulate.hpp"
+#include "shooting.hpp"
 #include "profile.hpp"
 #include "switches.hpp"
 #include "behavior_events.hpp"
@@ -364,6 +365,19 @@ public:
     void finish() { file.finish(); }
 };
 } // namespace
+
+// The seed needs all the shooting coordinates. Skip transient reductions
+// and centering, and keep one step budget for startup and orbit trials.
+void shooting_warmup(const Circuit& input, const Sample& sample, Stats& stats) {
+    if (integrator(input,{},false,false,stats) == TranMethod::Bdf) {
+        Circuit c = input;
+        c.queries.clear(); // Transient measurements may extend beyond warmup.
+        Meter meter(c,&stats);
+        MosSamples mos(c);
+        bdf(c,meter,[&](double t,const Vec& x) { meter.sample(t,x); sample(t,x); },
+            [&](double t,const Vec& x) { meter.jump(t,x); },stats,nullptr,mos);
+    } else transient(input,sample,stats);
+}
 
 Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool delayed, bool generic) {
     auto lifted = delayed ? nullptr : contact_currents(input);

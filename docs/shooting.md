@@ -6,6 +6,13 @@ step limits. It replaces the experiment's measurements with periodic
 state summaries. For startup overshoot, load steps or recovery time, keep
 running the ordinary transient.
 
+With `tran.method=auto`, the warmup uses the ordinary transient
+integrator selection. `stats.warmup_method` reports `bdf` or `sdirk2`
+when a warmup runs. Set `tran.method=sdirk2` to force SDIRK2 throughout.
+Every orbit trial and tangent replay uses SDIRK2. Startup and all trials
+share the transient step limit. Different startup grids can seed different
+orbits when a circuit has several periodic solutions.
+
 ```sh
 out/mirch pss examples/pss/pwm.cir --period 2u --probe out --wave
 out/mirch pss examples/power/buck.cir --period 2u --warmup 60u --probe out
