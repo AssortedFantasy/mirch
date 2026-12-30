@@ -3,6 +3,7 @@
 #include "rectifier.hpp"
 #include "step_budget.hpp"
 #include "winding_kcl.hpp"
+#include "driven_overdrive.hpp"
 #include "commutation.hpp"
 #include "behavior_events.hpp"
 #include "switches.hpp"
@@ -903,6 +904,7 @@ class BDF {
     const bool winding_only = winding_storage_only(c);
     vector<int> algebraic_kcl;
     Entries branch_kcl = winding_branch_kcl(c);
+    DrivenOverdrive gate_bias{c};
     bool nonlinear = false;
     std::optional<DevicePlan> plan;
     std::unique_ptr<CompiledPlan> direct;
@@ -1049,6 +1051,7 @@ class BDF {
     double boundary(double t) const {
         double end = c.opt.stop;
         for (auto d : drives) end = std::min(end, d->source.next(t));
+        if (trap) end=gate_bias.boundary(t,end);
         auto next = std::upper_bound(breaks.begin(),breaks.end(),t);
         return next==breaks.end() ? end : std::min(end,*next);
     }
@@ -1526,6 +1529,7 @@ class BDF {
                 for (auto d : channels)
                     refine_channel(*d,x,tail,sys.f,currents,&refined);
             }
+            bool near_cutoff=gate_bias.correct(x,sys.f,&currents,a.t,f.h,pass>=3 ? &tail : nullptr);
             double worst = 0;
             for (int i=0; i<c.size(); ++i) {
                 double dynamic = f.alpha*rhs[i] + history[i];
@@ -1636,7 +1640,9 @@ class BDF {
             if (average) winding_increments(branch_kcl,dense,rhs);
             // Never accept the extrapolation without a correction.
             // A sub-tolerance initial seed can drive a full swing.
-            if (pass > 0 && worst <= 1 && update <= .1) {
+            // At cutoff a sub-tolerance current can move the floating
+            // node by volts. Test the new correction before accepting.
+            if (pass > 0 && worst <= 1 && update <= .1 && !near_cutoff) {
                 trial_residual = worst;
                 return;
             }

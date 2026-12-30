@@ -1,4 +1,5 @@
 #include "error.hpp"
+#include "driven_overdrive.hpp"
 #include "sine.hpp"
 #include <cmath>
 #include <numbers>
@@ -134,6 +135,24 @@ double Source::at(double t, double dc) const {
     if (t <= down) return args[1];
     if (t < low) return ramp(t,down,low,args[1],args[0]);
     return args[0];
+}
+
+double affine_overdrive(const Device& v, double t, double target, double dt) {
+    using detail::DoubleDouble;
+    const auto& args=v.source.args;
+    auto value=[&](double left,double right,double a,double b) {
+        DoubleDouble s=(DoubleDouble(b)-a)/(DoubleDouble(right)-left);
+        return double((DoubleDouble(a)-target)+s*(DoubleDouble(t)-left+dt));
+    };
+    if (v.source.wave==Wave::PWL) {
+        auto i=upper(args,t);
+        if (i && i<args.size()) return value(args[i-2],args[i],args[i-1],args[i+1]);
+    } else if (t>=args[2]) {
+        auto [begin,high,down,low,end]=corners(args,t);
+        if (t<high) return value(begin,high,args[0],args[1]);
+        if (t>=down && t<low) return value(down,low,args[1],args[0]);
+    }
+    return v.source.at(t,v.value)-target;
 }
 
 long double Source::right_slope(double t) const {

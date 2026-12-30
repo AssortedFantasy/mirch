@@ -605,3 +605,31 @@ for extra in ("", ".model clamp D(Is=1p Rs=.02)\nD1 a rail clamp\n"):
     close(row, "ia", current, 2e-6)
     close(row, "vn", .5-5*current, 1e-5)
     close(row, "ib", 1e-9*read(row, "vn")-read(row, "ia"), 1e-12)
+
+
+# At 1 as after cutoff Vov is 1 nV. The first term of L dI/dt
+# is 10 uH * 500 A/V² * 1 nV * 1 V/ns * (1 + .01 * 12 V).
+turn_on = """.model pass nmos level=1 kp=10 vto=1 lambda=.01
+Vrail rail 0 12
+{gate}
+Mpass rail g x x pass w=50u l=1u
+Lstore x z 10u
+Cload z 0 10u
+Rload z 0 6
+.tran to=10n
+.measure early v(x) at=1.000000001n
+.measure final i(Lstore) at=10n
+"""
+for method in ("bdf", "trap"):
+    for drive in ("Vg g x pulse(0 10 0 10n 10n 1u 2u)", "Vg x g pwl(0 0 10n -10)"):
+        row = run(turn_on.format(gate=drive), overrides=(f"tran.method={method}",))
+        close(row, "early", .00559958, 1e-7)
+        # The remaining 9 ns sustain nearly 12 V across 10 uH.
+        close(row, "final", 12 * 9e-9 / 10e-6, 1e-7)
+    mirror = turn_on.replace("nmos", "pmos").replace("vto=1", "vto=-1").replace("0 12", "0 -12")
+    row = run(mirror.format(gate="Vg g x pwl(0 0 10n -10)"), overrides=(f"tran.method={method}",))
+    close(row, "early", -.00559958, 1e-7)
+    # A real switching capacitance takes the initial channel current.
+    stored = turn_on.format(gate="Vg x g pwl(0 0 10n -10)\nCx x 0 50p")
+    row = run(stored, overrides=(f"tran.method={method}",))
+    close(row, "early", 0, 1e-8)

@@ -331,3 +331,37 @@ test. The 4 ms three-phase run now gives 257.019087 V RMS line-to-line
 on AB and 7.526222 A RMS in phase A. Tightening both tolerances fivefold
 moved these by less than 1 µV and 1 µA. The 325.85 V six-step control
 uses a different drive pattern and cannot predict the PWM result.
+
+### High-side MOS1 turn-on without switching capacitance
+
+The Yocto 17 reduction in `python3 tools/test.py cli/switch` drives
+a floating gate at 1 V/ns through a 1 V threshold, with 12 V on
+the drain and 10 µH on the source. On `9b484b9` a synchronous buck
+using that stage exhausted the time grid at 1 ns. Test a pulse and
+a reversed PWL voltage source on the reduced circuit. A mirrored
+PMOS stage checks the opposite polarity.
+
+For time τ above threshold, overdrive is rτ and saturation current
+is β(rτ)²(1 + λ(12 − Vx))/2. Initially the load is at zero and
+Vx = L dI/dt. Write A = Lβr² and B = 1 + 12λ. The first two terms
+give Vx = ABτ − 1.5λA²Bτ². At 1 as this predicts **5.59958 mV**,
+within 10 nV of both BDF and trapezoidal results. With a 50 pF
+capacitor on the same node the initial voltage instead grows as τ³.
+These tiny times test the ideal equations. A real MOSFET stores charge.
+
+When the winding terminal has no explicit capacitor and a PULSE or
+PWL source imposes Vgs, evaluate the small difference from Vto before
+rounding the terminal voltages. Use this only for forward operation
+near threshold on Level 1 channels without body effect or overlap
+storage, and require agreement with the solved Vgs to rounding error.
+Check the latest Newton correction even at tiny channel currents.
+Trap also splits its history at cutoff so a crossing step cannot
+carry a stale winding voltage into the next interval.
+
+Replaying the full buck to 200 µs gives 5.434882 V with BDF and
+5.434879 V with trap. Shooting after a 120 µs BDF warmup closes
+in two iterations, with a mean of 5.999775 V over 2 µs. Explicit
+SDIRK2 startup still fails its state test at 1 ns. Setting λ to
+zero removes the channel output conductance in saturation. On this
+variant of the reduced circuit, BDF still exhausts the grid near
+threshold and trap fails Newton at the transition to triode.

@@ -1,4 +1,5 @@
 #include "commutation.hpp"
+#include "driven_overdrive.hpp"
 #include "device_plan.hpp"
 #include "junction_diode.hpp"
 #include "nodal_linear.hpp"
@@ -56,6 +57,7 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
     if (!winding || !(diode || channel)) return false;
 
     DevicePlan plan(c);
+    DrivenOverdrive gate_bias(c);
     plan.split_storage();
     System s;
     NodalLinear linear;
@@ -110,6 +112,8 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                     rhs[i]+=g*low[j];
                     norm[i]+=std::abs(g*x[j]);
                 }
+                DrivenOverdrive::Tick tick{s.f,drive,remaining};
+                gate_bias.correct(x,rhs,nullptr,t,(end-t)*(1-remaining),nullptr,&tick);
                 for (auto [i,j,v]:s.dq) rhs[i]+=alpha*v*dx[j];
                 bool balanced=true;
                 for (int i=0;i<c.size();++i) {
