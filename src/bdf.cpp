@@ -1824,9 +1824,18 @@ public:
                     // For corrected converter steps aim at one sixth
                     // to limit retries as ringing crosses zero.
                     double scale = converter ? 6 : 2;
-                    double pi = (compact || converter) && f.k==5 ?
-                        std::pow(scale*error,-.9/6)*std::pow(scale*prior,.4/6) :
-                        .9*std::pow(error,-.7/(f.k+1))*std::pow(prior,.4/(f.k+1));
+                    double pi;
+                    if (trap && converter) {
+                        // The full projected quadratic predictor misses
+                        // by O(h*(h+h1)*(h+h1+h2)). Near uniform spacing
+                        // its log slope in the new step alone is 11/6.
+                        // Use gain 1/2 now and 1/3 on sustained error.
+                        // Aim at .85 on a smooth arc. Every proposed step
+                        // still faces the full defect and residual tests.
+                        pi=std::sqrt(.85/error)*std::pow(prior/.85,1./6);
+                    } else if ((compact || converter) && f.k==5)
+                        pi=std::pow(scale*error,-.9/6)*std::pow(scale*prior,.4/6);
+                    else pi=.9*std::pow(error,-.7/(f.k+1))*std::pow(prior,.4/(f.k+1));
                     factor=std::clamp(pi,.2,1.35);
                 }
                 // Contact-current and compact gate noise can keep the

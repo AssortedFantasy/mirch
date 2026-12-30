@@ -87,6 +87,24 @@ capacitance to each device retains the full history and reduces the
 peak over 5–10 µs from 1.650639459 V to 1.650622030 V. BDF agrees
 within 7 nV on both peaks.
 
+### Step proposals during rectifier ringing
+
+For scheduled switches with windings and a charge-storing rectifier,
+trap targets a normalized projected defect of 0.85 after a smooth
+full-order step. The previous PI controller settled near 0.35.
+For three equally spaced historical points the leading predictor
+error varies as the product of the new endpoint's distances to
+those points. Varying only the new step near uniform spacing gives
+a logarithmic slope of 1 + 1/2 + 1/3. Scaling all steps together
+gives 3. The updated controller uses gains of 1/2 and 1/3 for
+immediate and sustained errors. Trial acceptance is unchanged.
+
+On `fb42859` a coupled SEPIC reached the million-step limit at
+89.675 µs. Trap now reaches 100 µs in 955,666 accepted steps with
+41,111 retries. The output at 95 µs is 6.848449 V. Setting
+`tran.rtol=2.5e-6 tran.maxsteps=3000000` gives 6.848354 V in
+1,499,591 steps. These local checks cannot bound global phase error.
+
 ## Mixed-device corners
 
 For a source slope change `b`, extrapolate the response of
