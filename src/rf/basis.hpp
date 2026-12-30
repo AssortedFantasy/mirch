@@ -173,8 +173,7 @@ inline Vec drive(const Circuit& c, const Basis& b) {
     return rhs;
 }
 
-inline void linear_matrix(const System& sys, const Basis& b, int h, int offset, Entries& a,
-                          PoleCheck* pole = nullptr) {
+inline void linear_terms(const System& sys, const Basis& b, int h, int offset, Entries& a) {
     bool dc = h == 0;
     const auto& m = b.modes[h];
     for (auto [r,k,g] : sys.df) {
@@ -193,6 +192,13 @@ inline void linear_matrix(const System& sys, const Basis& b, int h, int offset, 
             a.push_back({offset+2*r+1,offset+2*k,y});
         }
     }
+}
+
+inline void linear_matrix(const System& sys, const Basis& b, int h, int offset, Entries& a,
+                          PoleCheck* pole = nullptr) {
+    linear_terms(sys,b,h,offset,a);
+    bool dc = h == 0;
+    const auto& m = b.modes[h];
     int next = b.n - 2*int(b.lines.size());
     for (auto [d,first,second] : b.lines) {
         line_phasor(*d,next,next+1,m.k*first+m.l*second,{a,offset,dc,pole});

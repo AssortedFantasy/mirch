@@ -3,6 +3,7 @@
 #include "analysis.hpp"
 #include "stamp.hpp"
 #include "physics_models.hpp"
+#include "behavior_states.hpp"
 #include "panels.hpp"
 #include "../bias.hpp"
 #include "../device_plan.hpp"
@@ -82,6 +83,7 @@ struct Balance {
     PoleCheck pole;
     vector<int> pins, reduced;
     vector<bool> external, loaded_gate;
+    BehavioralStates states;
     bool gate_current = false;
     const vector<Surface> surfaces;
 
@@ -92,6 +94,7 @@ struct Balance {
         for (int i = 0; i < int(pins.size()); ++i) reduced[pins[i]] = i;
         if (b.size() > 2048 || pins.size() > 128)
             throw Error("E_HB_SIZE", "Reduce nonlinear harmonics or circuit size for dense mode coupling.");
+        states.prepare(active,b);
         loaded_gate.assign(b.n,false);
 #ifdef MIRCH_BSIM4
         gate_current = std::any_of(active.devices.begin(),active.devices.end(),
@@ -269,6 +272,7 @@ struct Balance {
         residual = drive;
         Vec roundoff(b.size());
         subtract_matrix(admittance,x,low,residual,roundoff);
+        subtract_matrix(states.matrix,x,low,residual,roundoff);
         for (int i = 0; i < b.size(); ++i) residual[i] += roundoff[i];
         if (half && g.b.n > 1) half->a = half->z = residual;
         vector<Spectrum> nodes(p, Spectrum(n));
@@ -298,13 +302,14 @@ struct Balance {
                 for (int l = 0; l < g.b.n; ++l)
                     std::fill_n(y.begin()+l*g.a.n,g.a.n,y[l*g.a.n]);
             } else g.transform(y,false);
-            rows.push_back({pins[d],-1,Spectrum(n),Spectrum(n)});
+            if (!states.rate[pins[d]]) rows.push_back({pins[d],-1,Spectrum(n),Spectrum(n)});
         }
 
         System s;
         Vec state(b.n), currents, cancelled(b.n);
         auto accumulate = [&](const Entries& entries, int sample, bool reactive) {
             for (auto [r,k,y] : entries) {
+                if (states.rate[r] || (reactive && states.integral[r])) continue;
                 if (reduced[r] < 0 || reduced[k] < 0)
                     throw Error("E_HB_DEVICE", "Unknown nonlinear terminal in harmonic Jacobian.");
                 int& pos = offset[reduced[r]*p+reduced[k]];
@@ -328,7 +333,7 @@ struct Balance {
             for (auto& row : rows) {
                 int i = row.row;
                 row.f[t] = s.f[i];
-                row.q[t] = s.q[i];
+                if (!states.integral[i]) row.q[t] = s.q[i];
                 if (i < nonlinear.nodes)
                     cancelled[i] += weight*std::max(0.,currents[i]-std::abs(s.f[i]));
             }
@@ -377,7 +382,10 @@ struct Balance {
             // spectrum between 1e-4 and 0.1 times rtol (before refinement).
             if (!std::isfinite(peak) || !std::isfinite(cancelled[row.row]))
                 throw Error("E_HB_RANGE", "Nonfinite harmonic current.");
-            if (external[row.row] && peak > 0) {
+            // The integrand sets the units of this private equation.
+            // A gain inside idt can make its input millions of V/s.
+            if (states.integral[row.row]) scale[row.row] = std::max(.001,peak);
+            else if (external[row.row] && peak > 0) {
                 // At a balanced terminal the entire net spectrum can be
                 // roundoff in opposing currents. Allow a few ulps of their
                 // local mean absolute sum, never of another node's drive.
@@ -388,6 +396,7 @@ struct Balance {
         }
         if (jac) {
             *jac = admittance;
+            jac->insert(jac->end(),states.matrix.begin(),states.matrix.end());
             for (auto& d : derivatives) {
                 d.transform(g,panels);
                 add_slope(d,g,*jac);
@@ -401,12 +410,14 @@ struct Balance {
         for (int i = 0; i < b.n; ++i) {
             double peak = 0, step = 0;
             for (int h = 0; h < b.count(); ++h) {
-                if (i >= nonlinear.nodes) peak = std::max(peak,std::abs(b.get(x,h,i)));
+                if (i >= nonlinear.nodes || states.rate[i]) peak = std::max(peak,std::abs(b.get(x,h,i)));
                 double change = std::abs(b.get(delta,h,i));
                 if (!std::isfinite(change)) throw Error("E_HB_RANGE", "Nonfinite harmonic correction.");
                 step = std::max(step,change);
             }
-            double unit = i < nonlinear.nodes ? 1. : std::max(.001,peak);
+            // Compare a private rate in its own units. An ulp of a
+            // MHz rate can already exceed the absolute voltage target.
+            double unit = std::max(i < nonlinear.nodes ? 1. : .001,peak);
             worst = std::max(worst,step/unit);
         }
         return worst;
@@ -438,7 +449,16 @@ struct Balance {
             // A picoampere can drive a high-impedance node to volts. Check
             // the state correction even when the KCL residual is tiny.
             ++stats.newton;
-            solve.solve(jac,current.value,stats);
+            try {
+                solve.solve(jac,current.value,stats);
+            } catch (const Error& e) {
+                if (e.code == "E_SINGULAR" && (!iter || start != Start::Predict) &&
+                    states.singular_mean(jac,b.size(),stats))
+                    throw Error("E_ANALYSIS", "HB cannot resolve the DC balance of idt(). "
+                                "Each input must have zero mean and feedback must determine "
+                                "the integration constant. Use .tran to impose an initial value.");
+                throw;
+            }
             double change = correction(x,current.value);
             if ((iter || !fresh || error == 0) && error <= tol && change <= tol) return;
             bool progress = false;

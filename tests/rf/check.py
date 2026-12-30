@@ -110,6 +110,90 @@ def mixing():
     run(deck.replace('mix(10m 101Meg 30 100Meg -60 16)', 'pwl(0 0 1 1)'), 'E_ANALYSIS')
 
 
+def behavioral():
+    readout = """.measure y_real v(y) real k=1
+.measure y_imag v(y) imag k=1
+.measure dc v(y) real
+.end
+"""
+    # TONE is a cosine. A rate leads by 90 degrees and has zero DC,
+    # even when synthesizing the input would round away its entire swing.
+    source = """Vin in 0 tone(0 1 1Meg 0)
+B1 y 0 V={100n*ddt(v(in))}
+R2 y 0 1k
+.hb freq=1Meg harmonics=3
+""" + readout
+    for bias in (0, 1e17):
+        y = run(source.replace('tone(0 ', f'tone({bias} '))
+        close(phasor(y, 'y'), .1j*math.tau)
+        close(y['dc'], 0.)
+
+    # The stored difference mode has negative physical frequency.
+    # Insert a passive interior ahead of all nonlinear coordinates.
+    ladder = ''.join(f'Rw{i} p{i} 0 1k\n' for i in range(24))
+    mix = source.replace('tone(0 1 1Meg 0)', 'mix(2 1Meg 20 1.1Meg -10 0)')
+    mix = mix.replace('harmonics=3', 'harmonics=1 freq2=1.1Meg harmonics2=1')
+    for prefix, method in [('', 'hb-newton'), (ladder, 'hb-ports')]:
+        for l in (-1, 1):
+            y = run(prefix + mix.replace('k=1', f'k=1 l={l}'), method=method)
+            expected = .1j*math.tau*(1 + 1.1*l)*cmath.exp(1j*math.radians(20-10*l))
+            close(phasor(y, 'y'), expected)
+
+    # KCL at x after substituting the output law leaves an 80 pF
+    # effective capacitance. Integrate this scalar ODE in phase by RK4.
+    feedback = """Vin in 0 tone(0 1 1Meg 0)
+R1 in x 1k
+C1 x 0 100p
+B1 y 0 V={.5*tanh(2*v(x)) + 100n*ddt(v(x))}
+R2 y x 5k
+.hb freq=1Meg harmonics=7
+""" + readout
+
+    def slope(theta, x):
+        return (math.cos(theta) - 1.2*x + .1*math.tanh(2*x))/(.08*math.tau)
+
+    n = 4096
+    step = math.tau/n
+    x = 0.
+    samples = []
+    for i in range(5*n):
+        theta = (i % n)*step
+        a = slope(theta, x)
+        if i >= 4*n:
+            samples.append(.5*math.tanh(2*x) + .1*math.tau*a)
+        b = slope(theta + step/2, x + step*a/2)
+        c = slope(theta + step/2, x + step*b/2)
+        d = slope(theta + step, x + step*c)
+        x += step*(a + 2*b + 2*c + d)/6
+    fundamental = 2/n*sum(v*cmath.exp(-1j*i*step) for i, v in enumerate(samples))
+    close(max(samples), .819463, 1e-6)
+    close(phasor(run(feedback), 'y'), fundamental, 3e-7)
+    fine = feedback.replace('harmonics=7', 'harmonics=15 rtol=1e-8')
+    close(phasor(run(fine), 'y'), fundamental, 3e-12)
+
+    # Open loop either leaves a free integration constant or has no
+    # periodic solution. A closed loop determines the mean regardless
+    # of the transient initial condition or where the gain is applied.
+    integral = source.replace('100n*ddt(v(in))', '1e6*idt(v(in),0)')
+    for bias in (0, .75):
+        deck = integral.replace('tone(0 ', f'tone({bias} ')
+        run(deck, 'E_ANALYSIS')
+        for law in ('1e6*idt(v(in,y),2u)', 'idt(1e6*v(in,y),2)'):
+            loop = deck.replace('1e6*idt(v(in),0)', law)
+            y = run(loop)
+            close(y['dc'], bias)
+            close(phasor(y, 'y'), 1/(1+1j*math.tau))
+    # Squaring the tone generates both DC and a second harmonic.
+    squared = integral.replace('1e6*idt(v(in),0)', 'idt(1e6*(v(in)*v(in)-v(y)),2)')
+    y = run(squared.replace('k=1', 'k=2'))
+    close(y['dc'], .5)
+    close(phasor(y, 'y'), .5/(1+2j*math.tau))
+    # The DC integrator equation is well posed. An unrelated ideal
+    # quarter-wave pole must still receive its own diagnosis.
+    pole = 'Vs a 0 tone(0 1 1 0)\nT1 a 0 z 0 z0=50 td=.25\n'
+    run(pole + loop.replace('1Meg', '1'), 'E_SINGULAR')
+
+
 def coherent_drives():
     # The second and third tones share a 1 MHz period. The relative phases
     # are meaningful and must remain coherent after superposition.
@@ -456,6 +540,7 @@ if __name__ == '__main__':
     resonance()
     tiny_drop()
     mixing()
+    behavioral()
     coherent_drives()
     coherent_null()
     cutoff()

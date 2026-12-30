@@ -90,6 +90,38 @@ orders (7, 2). The number of grid points depends on the waveform.
   All 154,050 real coefficients reduce to 300 for the coupled solve.
   The full and reduced answers agree to 1e-12 in volts or amps.
 
+## Behavioral sources
+
+For a cosine tone at 1 MHz, `100n*ddt(v(in))` leads the input by 90°
+and has zero DC. At 1 V peak the fundamental is **+j 0.628318531 V**.
+The parser applies the chain rule to a nonlinear expression. HB puts
+each primitive rate equation `z − jωu = 0` directly in the linear part
+of the Fourier solve, using the signed frequency of each mode. Two
+separate FFTs of the rate and voltage had left roundoff proportional
+to frequency in the residual. This stalled Newton on Quetta v2 cases
+16 and 17 at `e749ae1`. The [check](check.py) also adds a DC offset
+large enough to hide the entire swing in a binary64 time sample.
+
+For case 17 a 1 kΩ drive feeds 100 pF at x, with 5 kΩ feedback from
+`y = 0.5 tanh(2x) + 100 ns dx/dt`. Substitution into KCL gives
+`80 pF dx/dt = (Vin − 1.2x + 0.1 tanh(2x)) / 1 kΩ`. Integrating this
+scalar equation separately gives a **0.819463 V waveform peak** at y
+and a **0.748083095 V fundamental**. Orders 7 and 15 give 0.748083239 V
+and 0.748083095 V for the fundamental. Raise the order to check the
+effect of omitted modes.
+
+For `idt(u, initial)`, every nonzero mode obeys `jωz = u`. At DC this
+requires **zero mean input**. Feedback must determine the integration
+constant. The transient initial value provides a bias guess only.
+For example, `B1 y 0 V={idt(1Meg*v(in,y),2)}` tracks the input mean
+and has gain `1/(1+jω/1Meg)`. The open-loop `idt(v(in),0)` of case 18
+has a free constant for a pure cosine and drifts for a biased cosine.
+If replacing the integral DC equations restores a singular Jacobian's
+rank, HB reports `E_ANALYSIS`. Use `.tran` to ask for a trajectory from
+a specified initial state.
+
+Run `python3 tools/test.py rf` to repeat the checks.
+
 ## Stored charge and strong drive
 
 For a junction with transit time τ, a conduction current error at mode h
@@ -321,6 +353,12 @@ roundoff, this keeps the doubled-grid KCL tolerance at most
 largest coefficient. The line search keeps the units fixed while comparing
 steps. A spur far below the largest mode on the same terminal can still
 require tighter tolerances.
+
+The private [behavioral state](#behavioral-sources) equations have
+their own units. A rate correction uses the larger of 1 and its largest
+coefficient magnitude. An integral residual uses the larger of 0.001
+and the largest integrand coefficient magnitude. Moving a large gain
+inside the integral can otherwise make roundoff alone exceed the target.
 
 At a balanced output even the largest coefficient can be cancellation
 noise. For each external node, average the sum of absolute stamped
