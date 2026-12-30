@@ -98,6 +98,8 @@ struct Balance {
     vector<vector<int>> gate_contacts;
     bool gate_current = false, prescribed_gates = false;
     const vector<Surface> surfaces;
+    vector<bool> free_bipolar;
+    bool bipolar_current = false;
 
     Balance(const Circuit& active, const Basis& basis, const Vec& rhs, Stats& counters,
             const Circuit& original, const vector<int>& port = {})
@@ -108,6 +110,25 @@ struct Balance {
             throw Error("E_HB_SIZE", "Reduce nonlinear harmonics or circuit size for dense mode coupling.");
         states.prepare(active,b);
         gates.assign(b.n,Gate::None);
+        free_bipolar.assign(b.n,false);
+        bipolar_current = !active.opt.harmonics2 &&
+            std::any_of(active.devices.begin(),active.devices.end(),
+                [](const Device& d) { return d.kind == Kind::NPN || d.kind == Kind::PNP; });
+        // At omitted frequencies an ideal voltage drive can absorb any
+        // current without moving its terminal. Trace it before reduction.
+        auto fixed_nodes = [&] {
+            NodeGroups fixed(original.nodes+1);
+            for (const auto& d : original.devices)
+                if (d.kind == Kind::V) fixed.join(d.pin[0]+1,d.pin[1]+1);
+            return fixed;
+        };
+        if (bipolar_current) {
+            auto fixed = fixed_nodes();
+            for (const auto& d : original.devices)
+                if (d.kind == Kind::NPN || d.kind == Kind::PNP)
+                    for (int pin : d.pin) if (fixed.find(pin+1))
+                        free_bipolar[port.empty() ? pin : port[pin]] = true;
+        }
 #ifdef MIRCH_BSIM4
         gate_current = std::any_of(active.devices.begin(),active.devices.end(),
             [](const Device& d) { return d.bsim && d.bsim_gate_current; });
@@ -116,9 +137,7 @@ struct Balance {
             // fix a voltage at omitted harmonics. A stiff gate drive
             // alone cannot absorb the other end of a tunneling current.
             // Trace the original network before mapping to reduced ports.
-            NodeGroups fixed(original.nodes+1);
-            for (const auto& d : original.devices)
-                if (d.kind == Kind::V) fixed.join(d.pin[0]+1,d.pin[1]+1);
+            auto fixed = fixed_nodes();
             for (const auto& d : original.devices) if (d.bsim && d.bsim_gate_current) {
                 auto terminals = bsim_intrinsic_pins(d);
                 int gate = terminals[1];
@@ -152,9 +171,6 @@ struct Balance {
                 }
             }
         }
-#else
-        (void)original;
-        (void)port;
 #endif
     }
 
@@ -207,16 +223,17 @@ struct Balance {
         return worst;
     }
 
-    struct GatePower {
+    struct TerminalPower {
         int row = -1;
         double rms = 0, fraction = 1;
-        bool contacts = false;
+        bool contacts = false, bipolar = false;
 
         string describe(const Circuit& c, bool stalled = false) const {
             std::ostringstream out;
             out << (stalled ? "At the stalled iterate, the" : "The")
                 << " retained modes including DC at " << c.names[row] << " capture "
-                << 100*fraction << "% of the sampled mean-square gate current ("
+                << 100*fraction << "% of the sampled mean-square "
+                << (bipolar ? "current at a BJT terminal (" : "gate current (")
                 << rms << " A RMS, combined conduction "
                 << (contacts ? "across the gate contacts" : "at this node") << ").";
             return out.str();
@@ -226,12 +243,12 @@ struct Balance {
     struct HalfGrids {
         Vec a, z;
         bool hidden_a = false, hidden_z = false;
-        GatePower unresolved_gate;
-        vector<GatePower> severe;
+        TerminalPower unresolved;
+        vector<TerminalPower> severe;
 
-        void observe(GatePower gate) {
-            if (gate.fraction < .1) severe.push_back(gate);
-            if (gate.fraction < unresolved_gate.fraction) unresolved_gate = gate;
+        void observe(TerminalPower power) {
+            if (power.fraction < .1) severe.push_back(power);
+            if (power.fraction < unresolved.fraction) unresolved = power;
         }
     };
 
@@ -342,7 +359,7 @@ struct Balance {
 
     void evaluate(const Grid& g, const Vec& x, const Vec& low, Residual& out,
                     Entries* jac = nullptr,
-                    HalfGrids* half = nullptr, GatePower* stalled = nullptr) const {
+                    HalfGrids* half = nullptr, TerminalPower* stalled = nullptr) const {
         const Panels panels(nonlinear.opt,b,g,x,surfaces,current_cuts(g,x),prescribed_gates);
         const int n = panels.rule.empty() ? g.size() : int(panels.rule.size());
         const int p = int(pins.size());
@@ -418,7 +435,7 @@ struct Balance {
                     int i = row.row;
                     row.f[t] = s.f[i];
                     if (!states.integral[i]) row.q[t] = s.q[i];
-                    if ((half || stalled) && gates[i] != Gate::None)
+                    if ((half || stalled) && (gates[i] != Gate::None || free_bipolar[i]))
                         energies[i] += weight*std::norm(row.f[t]);
                     if (i < nonlinear.nodes)
                         cancelled[i] += weight*std::max(0.,currents[i]-std::abs(s.f[i]));
@@ -447,18 +464,21 @@ struct Balance {
             double peak = 0;
             // Compare time and spectral mean square (Parseval). A tiny
             // residual on retained modes can coexist with a large omitted
-            // gate current through a finite drive or return impedance.
+            // current through a finite drive or return impedance.
             double energy = energies[row.row];
             Gate gate = gates[row.row];
-            bool report = (half && (gate == Gate::Loaded || gate == Gate::FreeReturn)) ||
-                          (stalled && gate != Gate::None);
+            bool bipolar = free_bipolar[row.row];
+            bool report = (half && (bipolar || gate == Gate::Loaded || gate == Gate::FreeReturn)) ||
+                          (stalled && (bipolar || gate != Gate::None));
             row.transform(strips,panels);
             if (report && energy > 1e-24) {
                 double kept = std::norm(row.f[strips.index(0,0)]);
                 for (int h = 1; h < b.count(); ++h)
                     kept += 2*std::norm(row.f[strips.index(b.modes[h].k,b.modes[h].l)]);
-                if (energy > 2*kept) {
-                    GatePower power{row.row,std::sqrt(energy),kept/energy};
+                // Flag a free BJT terminal if the RMS of the omitted
+                // conduction exceeds -3 dB relative to the retained current.
+                if (energy > (bipolar ? (stalled ? 1. : 1.5) : 2.)*kept) {
+                    TerminalPower power{row.row,std::sqrt(energy),kept/energy,false,bipolar};
                     if (half) half->observe(power);
                     if (stalled && power.fraction < stalled->fraction) *stalled = power;
                 }
@@ -562,12 +582,13 @@ struct Balance {
             // A stiff gate current can also leave a narrow pulse on an
             // ideal drive. Report what the last iterate represents without
             // classifying a failed Newton solve as an order error.
-            if (gate_current && start != Start::Predict) {
-                GatePower gate;
-                evaluate(grid,x,low,trial,nullptr,nullptr,&gate);
-                if (gate.row >= 0)
-                    throw Error("E_HB_NEWTON", message + " " + gate.describe(nonlinear,true) +
-                                " Check the gate-current model and compare a settled .tran with .four.");
+            if ((gate_current || bipolar_current) && start != Start::Predict) {
+                TerminalPower power;
+                evaluate(grid,x,low,trial,nullptr,nullptr,&power);
+                if (power.row >= 0)
+                    throw Error("E_HB_NEWTON", message + " " + power.describe(nonlinear,true) +
+                                (power.bipolar ? " Increase harmonics or compare a settled .tran with .four."
+                                            : " Check the gate-current model and compare a settled .tran with .four."));
             }
             throw Error("E_HB_NEWTON", message);
         };
@@ -730,9 +751,9 @@ inline Vec steady(Balance& equations, Vec x, Vec& low) {
                 equations.evaluate(grid,x,low,trial,&jac);
                 equations.pole.verify(jac,equations.b.size(),equations.stats);
             }
-            if (half.unresolved_gate.row >= 0)
-                throw Error("E_HB_ORDER", half.unresolved_gate.describe(c) +
-                            (equations.gates[half.unresolved_gate.row] == Balance::Gate::FreeReturn
+            if (half.unresolved.row >= 0)
+                throw Error("E_HB_ORDER", half.unresolved.describe(c) +
+                            (!half.unresolved.bipolar && equations.gates[half.unresolved.row] == Balance::Gate::FreeReturn
                                 ? " The gate voltage is fixed but a return terminal can move." : "") +
                             " Check a settled .tran with .four or increase harmonics.");
             equations.stats.method = "hb-newton";

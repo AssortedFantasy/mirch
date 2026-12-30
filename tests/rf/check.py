@@ -19,7 +19,7 @@ def run(deck, fail=None, method=None):
     result = json.loads(cmd.stdout)
     if fail:
         assert cmd.returncode and result['error']['code'] == fail, (deck, result)
-        return
+        return result['error']['message']
     assert cmd.returncode == 0 and result['status'] == 'ok', (deck, result)
     if method:
         assert result['stats']['method'] == method, result
@@ -488,6 +488,40 @@ def amplifier():
         close(y[key]*1e6, ac[key], abs(ac[key])*1e-6)
 
 
+def bipolar_order():
+    # With no charge or Early effect, each phase solves one scalar
+    # monotone load line. Its base current is (Ic - Is)/bf - Is.
+    deck = """Vcc c 0 5
+Vin in 0 tone(.35 .37 10Meg 0)
+Rb in b 1
+Q1 c b 0 q
+.model q npn (bf=100 is=1e-15)
+.hb freq=10Meg harmonics=1 rtol=1e-7
+.measure h1 i(Vcc) mag k=1
+.end
+"""
+    vt = 300.15*1.38064852e-23/1.6021766208e-19
+    def reference(r):
+        samples = 1024
+        def term(k):
+            u = math.cos(math.tau*k/samples)
+            bias = v = .35+.37*u
+            for _ in range(8):
+                ic = 1e-15*math.exp(v/vt)
+                v = bias-r*((ic-1e-15)/100-1e-15)
+            return ic*u
+        return 2*math.fsum(map(term, range(samples)))/samples
+
+    # A passive ladder forces port reduction without changing the drive.
+    ladder = ''.join(f'R{i} x{i} c 1k\n' for i in range(20))
+    for prefix in ('', ladder):
+        message = run(prefix+deck, 'E_HB_ORDER')
+        assert 'at b capture' in message and 'BJT terminal' in message, message
+        close(run(prefix+deck.replace('harmonics=1 ', 'harmonics=15 '))['h1'], reference(1), 1e-11)
+        # An ammeter puts the base on an ideal voltage constraint.
+        close(run(prefix+deck.replace('Rb in b 1', 'Vb in b 0'))['h1'], reference(0), 1e-14)
+
+
 def ports():
     # Resistor subdivision changes the matrix size without changing the
     # impedance, internal tap, excitation or branch currents. Include a
@@ -618,5 +652,6 @@ if __name__ == '__main__':
     large_grid()
     recovery()
     amplifier()
+    bipolar_order()
     ports()
     port_constraints()

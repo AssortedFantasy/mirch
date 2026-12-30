@@ -220,6 +220,34 @@ and use `.tran 5p 1u` and `.four 10Meg v(out)`. The nearby 2.8 V
 output from the source current and the two linear impedances.
 Run `python3 tools/test.py rf` to repeat the checks.
 
+## Can a small residual hide BJT truncation?
+
+For one-tone HB, Mirch checks the sampled mean-square nonlinear
+conduction current at each BJT terminal that can move. It compares this
+with the sum of retained squared Fourier coefficients, counting both signs
+and DC. If the RMS exceeds 1 pA and the omitted power exceeds half the
+retained power, HB reports `E_HB_ORDER`. This flags large omitted currents
+even after the quadrature converges. A stalled Newton solve still returns
+`E_HB_NEWTON` and can report a fraction for the last iterate.
+
+This is a heuristic. A low impedance may suppress the voltage response
+even when the omitted current is large. A resonance can do the opposite.
+The check sums nonlinear conduction at a node and excludes displacement
+current. It exempts ideal independent voltage paths to ground. The
+[bipolar_order test](check.py) replaces a 1 Ω base drive with an ammeter,
+checks both full and reduced equations and compares the collector
+fundamental to a scalar exponential load line at 1,024 phases.
+Run `python3 tools/test.py rf`.
+
+At `9b484b9` the Yocto 22 Class-F PA returned 1.58733, 1.84354 and
+1.64387 V peak at orders 11, 21 and 31. Those solutions retain only
+29.89%, 44.42% and 54.71% of the mean-square base current. Order 15
+stalls. Raising the order to 127, 159 and 193 gives 1.664595, 1.664673
+and 1.664683 V. The supplied transient gave 1.670352 V. Extending it to
+30 µs with `tran.method=bdf`, `rtol=1e-6 atol=1e-9 maxsteps=3000000`
+and maximum steps of 100 and 50 ps gives 1.66467536 and 1.66467513 V.
+These calculations share the same BJT model.
+
 ## Would a 10 nA third harmonic limit pass?
 
 The [transistor](triode.cir) **conducts throughout the cycle**. Its drain
