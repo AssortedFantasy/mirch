@@ -129,6 +129,36 @@ void late_singularity(int n) {
     }
 }
 
+void mixed_returns() {
+    // A source or winding with only branch currents in both KCL rows
+    // already has a difference equation. No nodal terms can cancel.
+    System branch;
+    branch.df = {{0,2,1},{1,2,-1},{2,0,1},{2,1,-1}};
+    vector<int> group{0,0};
+    select_weak_contacts(group,branch,1);
+    assert(group.empty());
+
+    // The first wire has a nonlinear weak return. On the second wire
+    // a grounded resistor hides under C/h. Both need a common column,
+    // though only the first belongs to a floating contact group.
+    auto c = wire(4);
+    c.devices[1].pin[1] = 3;
+    c.devices[2].value = 1e24;
+    System s;
+    s.df = {{0,0,1},{0,1,-1},{1,0,-1},{1,1,1},{1,1,1e-24},
+            {2,2,1},{2,3,-1},{3,2,-1},{3,3,1},{3,3,1e-24}};
+    s.dq = {{2,2,1},{2,3,-1},{3,2,-1},{3,3,1}};
+    NodalLinear linear;
+    linear.prepare(c);
+    Stats stats;
+    Vec x(4), rhs{1e-24,0,-2e-24,0};
+    linear.solve(c,s,1e10,rhs,stats,x,0);
+    for (int i=0; i<4; ++i) close(rhs[i],i < 2 ? 1 : -2);
+    rhs = {0,-3e-24,0,4e-24};
+    linear.resolve(rhs,stats);
+    for (int i=0; i<4; ++i) close(rhs[i],i < 2 ? -3 : 4);
+}
+
 void compiled_shunt() {
     Circuit c;
     c.nodes = 1;
@@ -223,6 +253,7 @@ void invalidation(int n) {
 
 int main() {
     compiled_shunt();
+    mixed_returns();
     for (int n : {2,24}) {
         diode(n,false);
         diode(n,true);

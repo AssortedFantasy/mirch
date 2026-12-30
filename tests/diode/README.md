@@ -201,6 +201,14 @@ voltage at one node and differences from that voltage as unknowns. The
 common column sums the individual device stamps before assembly. Opposite
 contact contributions cancel and the weak return survives. A failed pivot
 can also trigger a retry, including groups grounded by a weak resistor.
+This retry remains available when another group already uses differences.
+For example, a floating bridge input can require a common column while
+the output capacitor hides the only path to ground on a short step.
+If KCL within a group depends entirely on branch currents, its nodal
+voltage block contains no entries to cancel. The screen leaves these
+voltages alone to preserve small junction signals. The
+[mixed return test](../nodal_linear/check.cpp) checks this screen and
+two simultaneous weak returns with a second right hand side.
 Both the transformed and original equations must pass the linear error
 check. Thermal resistance sets a temperature reference only.
 

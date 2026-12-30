@@ -127,7 +127,11 @@ void select_weak_contacts(vector<int>& root, const System& s, double alpha) {
     bool change = false;
     const double threshold = std::sqrt(std::numeric_limits<double>::epsilon());
     for (int i=0; i<n; ++i) {
-        if (anchor[root[i]] > threshold * total[root[i]]) root[i] = i;
+        // An island whose KCL contains only branch currents (e.g. a
+        // winding between series junctions) has no voltage stamps to
+        // cancel. Forming absolute voltages from its differences can
+        // instead lose accuracy in the external junction equations.
+        if (!total[root[i]] || anchor[root[i]] > threshold * total[root[i]]) root[i] = i;
         change |= root[i] != i;
     }
     if (!change) root.clear();
@@ -585,7 +589,20 @@ void NodalLinear::solve(const Circuit& c, const System& input, double alpha, Vec
     if (!transform || !transform->update(stamps,alpha,rhs.size()))
         transform = std::make_unique<Transform>(stamps,alpha,rhs.size(),root,sum_flying);
     transform->drive(rhs,root,stamps.f);
-    factor.solve(transform->matrix,alpha,transform->solution,stats);
+    try {
+        factor.solve(transform->matrix,alpha,transform->solution,stats);
+    } catch (const LinearFailure& e) {
+        // The screened groups can protect a floating input and still
+        // miss a grounded output whose leakage disappears under C/h.
+        // Try the same broader contact basis as a late singularity.
+        if (e.code != "E_SINGULAR" || sum_flying) throw;
+        auto expanded = contact_groups(c,false);
+        if (expanded.empty() || expanded == root) throw;
+        root = std::move(expanded);
+        transform = std::make_unique<Transform>(stamps,alpha,rhs.size(),root,false);
+        transform->drive(rhs,root,stamps.f);
+        factor.solve(transform->matrix,alpha,transform->solution,stats);
+    }
     transform->restore(root,rhs,stats);
     ready = true;
 }
