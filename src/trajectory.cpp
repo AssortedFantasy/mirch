@@ -199,6 +199,10 @@ bool driven_bsim_rc(const Circuit& c, bool timed) {
             // A behavioral voltage source directly on intrinsic charge can
             // defeat the BDF algebraic projection at a smooth sine sample.
 #ifdef MIRCH_BSIM4
+            // At inversion onset capMod=0 can have a finite charge
+            // gap. Endpoint interpolation may skip it on a clock ramp.
+            if (d.model.bsim_params && std::ranges::any_of(*d.model.bsim_params,
+                [](const auto& p) { return p.first=="capmod" && p.second==0; })) return false;
             return d.bsim && (!timed || bsim_intrinsic_pins(d)[1] != d.pin[1]);
 #else
             return false;
