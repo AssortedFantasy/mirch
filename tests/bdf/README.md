@@ -1228,3 +1228,37 @@ observation tests still apply. This argument covers the interpolating
 chord and cannot certify arbitrary sub-tick motion. Run
 `python3 tools/test.py bdf` to check −1.06 A at the supply for the 1 Ω
 load and 60 mA channel, and retain the refusal without the load.
+
+## Isolated secondary at clamp release and motor back EMF
+
+For a converter with independent gate pulses, positive resistances,
+level-1 channels and junction storage behind contacts, auto can also
+select ordinary projected BDF with an immediate `.ic` release on coupled
+windings or undelayed sinusoidal back EMF on a winding load. Junctions
+alone can supply the electric storage in the latter case. The existing
+full-rank and `rtol <= 1e-4` checks still apply. These extensions leave
+the corrected fifth-order stencil off.
+
+An absolute voltage clamp grounds the secondary during bias. After
+release, sum KCL over the island. If its only remaining connection is
+one resistor to ground, that current must be zero even during switching.
+Translate the whole island before projecting the released state, retaining
+private junction drops and the original clamp current. A capacitor across
+the isolation barrier invalidates the argument.
+
+Run `python3 tests/bdf/check.py out/mirch`. With 10 Ω across the load,
+1 kΩ under the return and a 10 V clamp, expect 99.009901 mV on the
+output capacitor. Adding 1 µF to ground holds the return initially at
+9.900990 V and gives it a 1 ms decay. The test integrates the secondary
+voltage against self and mutual flux. A separate pulse-driven leg uses
+one full sinusoidal cycle to eliminate the back EMF from volt-second
+balance.
+
+On consolidated case 01.08 at `e0ede08`, all three time integrators
+stalled by 204 ns. Automatic BDF now averages 24.09346 V over 150–200 µs.
+Tightening both tolerances tenfold gives 24.09753 V, close to trap at
+24.09721 V. Allow for several mV of integration error in the default
+average. The 10 V clamp leaves only about 20 µV across that output.
+For 01.06, nominal and tighter motor neutral averages agree within 0.2 µV
+at 12.000059 V. For 07.01, the Zeta output average moved from 9.853344 V
+to 9.853346 V and accepted intervals fell from 450,921 to 33,940.

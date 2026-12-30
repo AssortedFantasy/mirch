@@ -1,6 +1,7 @@
 #pragma once
 
 #include "circuit.hpp"
+#include "compiled_plan.hpp"
 #include "junction_diode.hpp"
 #include "node_groups.hpp"
 #include "stamp.hpp"
@@ -12,7 +13,8 @@ namespace mirch {
 // The DC seed may use its initial value. A trajectory needs a constant
 // reference so that derivatives of local and global voltages coincide.
 // Ground occupies slot zero in the connectivity forest.
-inline Vec voltage_references(const Circuit& c, vector<bool>* isolated = nullptr) {
+inline Vec voltage_references(const Circuit& c, vector<bool>* isolated = nullptr,
+                              const Vec* clamped = nullptr) {
     bool trajectory = isolated != nullptr;
     NodeGroups domains(c.nodes+1);
     for (const auto& d : c.devices) {
@@ -89,6 +91,10 @@ inline Vec voltage_references(const Circuit& c, vector<bool>* isolated = nullptr
     // if no capacitor links this component to anything else. Sum all
     // KCL rows: every device current and displacement cancels internally.
     if (isolated) {
+        // A released clamp can leave an entire island at a large common
+        // voltage. Translate the clamped state only for isolated returns
+        // whose physical right limit is zero. Other domains stay global.
+        if (clamped) std::fill(drive.begin(),drive.end(),0);
         for (const auto& d : c.devices) if (d.kind == Kind::C) {
             int a = domains.find(d.pin[0]+1), b = domains.find(d.pin[1]+1);
             if (a != b) sole[a] = sole[b] = false;
@@ -98,6 +104,10 @@ inline Vec voltage_references(const Circuit& c, vector<bool>* isolated = nullptr
             if (i >= 0 && j >= 0) continue;
             int pin = std::max(i,j), root = domains.find(pin+1);
             if (!root || !sole[root]) continue;
+            if (clamped) {
+                if (d.kind == Kind::V && d.value) continue;
+                drive[root] = (*clamped)[pin];
+            }
             if (isolated->empty()) isolated->resize(c.nodes);
             (*isolated)[pin] = true;
         }
@@ -110,6 +120,24 @@ inline Vec voltage_references(const Circuit& c, vector<bool>* isolated = nullptr
         reference[i] = dc;
     }
     return reference;
+}
+
+// Keep the sole grounding element so its reported voltage and current
+// remain available. All other devices use the exact local ground.
+inline void ground_isolated_returns(Circuit& c, const vector<bool>& isolated) {
+    if (isolated.empty()) return;
+    for (auto& d : c.devices) {
+        if ((d.kind == Kind::V || d.kind == Kind::R) && (d.pin[0] < 0 || d.pin[1] < 0)) continue;
+        bool changed = false;
+        for (int& pin : d.pin) if (pin >= 0 && isolated[pin]) {
+            pin = -1;
+            changed = true;
+        }
+        if (changed && d.physics) {
+            d.physics = std::make_shared<PhysicsDeviceData>(*d.physics);
+            resolve_physics_pins(d,d.physics->resolved_pins);
+        }
+    }
 }
 
 } // namespace mirch

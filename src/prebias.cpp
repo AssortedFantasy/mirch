@@ -2,6 +2,7 @@
 #include "error.hpp"
 #include "analysis.hpp"
 #include "switches.hpp"
+#include "voltage_reference.hpp"
 #include <cmath>
 
 namespace mirch {
@@ -37,6 +38,13 @@ Vec prebias_start(Circuit& c, Stats& stats) {
         c.devices.resize(first);
         c.names.resize(n);
         x.resize(n);
+        // Discover isolated returns only after removing the clamps.
+        // Shift every node in each island by the same amount before
+        // holding the capacitor drops. Private junction drops stay put.
+        vector<bool> isolated;
+        auto offsets = voltage_references(c,&isolated,&x);
+        for (size_t i=0; i<offsets.size(); ++i) x[i] -= offsets[i];
+        ground_isolated_returns(c,isolated);
         return project_event(c,x,0,stats);
     }
     for (auto i = first; i < c.devices.size(); ++i) {

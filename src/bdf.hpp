@@ -7,7 +7,7 @@ class Meter;
 struct TransientProfile;
 
 // Shared eligibility for auto selection and the corrected BDF5 stencil.
-bool pulsed_mos_rectifier(const Circuit&);
+bool pulsed_mos_rectifier(const Circuit&, bool dispatch = false);
 bool pwm_rectifier(const Circuit&);
 
 // Keep only nominal step endpoints and the next scheduled corner. A

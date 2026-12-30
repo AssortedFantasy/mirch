@@ -56,21 +56,9 @@ bool center_voltages(const Circuit& input, std::unique_ptr<Circuit>& work) {
             work->terminal_origin[q.device_current] = v;
         }
     }
-    for (auto& d : work->devices) {
+    for (auto& d : work->devices)
         if (d.kind == Kind::V) d.value -= work->offset(d.pin[0],d.pin[1]);
-        if ((d.kind == Kind::V || d.kind == Kind::R) && (d.pin[0] < 0 || d.pin[1] < 0)) continue;
-        // An isolated return is local ground. Retain its resistor or
-        // voltage source so the sensor reads zero independently of
-        // roundoff in currents that cancel across the whole subcircuit.
-        if (!isolated.empty()) {
-            for (int& pin : d.pin)
-                if (pin >= 0 && isolated[pin]) pin = -1;
-            if (d.physics) {
-                d.physics = std::make_shared<PhysicsDeviceData>(*d.physics);
-                resolve_physics_pins(d,d.physics->resolved_pins);
-            }
-        }
-    }
+    ground_isolated_returns(*work,isolated);
     return true;
 }
 
@@ -310,8 +298,8 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     if (c.prebias.release_at_zero && !voltage && !current && !winding &&
         bipolar_network && bipolar_charge && storage && c.opt.rtol <= 1e-4)
         return choose(TranMethod::Bdf,"Clamped bias release in a bipolar RC network with junction charge.");
-    if (coupled && voltage && (nmos || pmos) && pulsed_mos_rectifier(c))
-        return choose(TranMethod::Bdf,"Pulse-driven MOS converter with coupled windings and junction charge.");
+    if (winding && (coupled || sine) && voltage && (nmos || pmos) && pulsed_mos_rectifier(c,true))
+        return choose(TranMethod::Bdf,"Pulse-driven MOS converter with winding and junction storage.");
     if (!c.prebias && c.opt.rtol <= 1e-4) {
         if ((voltage || current) && bipolar_network && bipolar_charge && (storage || winding)) {
             if (contacted)

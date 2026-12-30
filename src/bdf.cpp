@@ -78,14 +78,20 @@ static bool package_drives(const Circuit& c, std::map<std::pair<int,int>,bool>& 
 // for hundreds of cycles between edges. Require an independent pulse
 // on every gate. A high-side driver can prescribe Vgs directly instead
 // of prescribing the gate potential relative to ground.
-bool pulsed_mos_rectifier(const Circuit& c) {
-    if (c.prebias || c.opt.given || c.opt.rtol>1e-4) return false;
+bool pulsed_mos_rectifier(const Circuit& c, bool dispatch) {
+    // Use ordinary projected BDF after an .ic release or with sinusoidal
+    // back EMF. Keep the corrected fifth-order stencil restricted to the
+    // original DC-started, pulse-only converters.
+    if ((c.prebias && !(dispatch && c.prebias.release_at_zero)) || c.opt.given || c.opt.rtol>1e-4)
+        return false;
+    bool sine=false, contacted=true;
     bool coupled=false, storage=false, load=false, diode=false, channel=false;
     vector<bool> pulse(c.nodes);
     std::map<std::pair<int,int>,bool> floating;
     for (const auto& d : c.devices) {
         if (junction_diode(d)) {
             diode |= junction_storage(d);
+            if (junction_storage(d) && !(junction_resistance(d,c.opt.temp_c+273.15)>0)) contacted=false;
             continue;
         }
         if (d.physics) return false;
@@ -103,6 +109,10 @@ bool pulsed_mos_rectifier(const Circuit& c) {
             break;
         case Kind::V:
             if (d.source.wave==Wave::DC) continue;
+            if (dispatch && d.source.wave==Wave::Sin && !sine::delay(d.source.args)) {
+                sine=true;
+                continue;
+            }
             if (d.source.wave!=Wave::Pulse) return false;
             if (std::min(d.pin[0],d.pin[1])>=0) {
                 floating[std::minmax(d.pin[0],d.pin[1])]=false;
@@ -114,8 +124,11 @@ bool pulsed_mos_rectifier(const Circuit& c) {
         }
         if (d.source.wave!=Wave::DC) return false;
     }
-    if (!storage || !load || !diode || !channel) return false;
-    if (!coupled) {
+    // Without an external capacitor, the contacted junctions provide
+    // the only electric storage in a pulse-driven winding bridge.
+    if ((!storage && !sine) || !load || !diode || !channel) return false;
+    if ((c.prebias || sine) && !contacted) return false;
+    if (!coupled && !sine) {
         if (std::any_of(pulse.begin(),pulse.end(),[](bool value){return value;}) ||
             !package_drives(c,floating)) return false;
     } else for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {

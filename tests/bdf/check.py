@@ -903,6 +903,75 @@ for deck, method in ((gate, "sdirk2"), (gate.replace(".7\n", "sin(.7 1m 1Meg)\n"
     check(trial, "ib", cgd/(cgd+12e-15)*(supply-vc)/1200, 1e-14)
 
 
+# Clamp the output to absolute ground while its return floats on a
+# resistor. On release only differential storage survives. Integrating
+# the secondary voltage must also recover both contributions to flux.
+isolated = """.model sw nmos vto=1 kp=.5
+.model rect d is=1e-16 rs=.05 cjo=60p
+Vs in 0 12
+Vg gate drain pulse(0 5 10n 20n 20n .4u 1u)
+M1 in gate drain 0 sw w=100u l=1u
+D1 0 drain rect
+Lp drain 0 10u
+Ls sec ret 2.5u
+K12 Lp Ls .9
+D2 sec out rect
+C2 out ret 20u
+R2 out ret 10
+Rref ret 0 1k
+.ic v(out)=10
+.tran to=3u
+.measure drop v(out,ret) at=0
+.measure ref max v(ret)
+.measure refmin min v(ret)
+.measure ip0 i(Lp) at=0
+.measure ip i(Lp) at=3u
+.measure is0 i(Ls) at=0
+.measure isec i(Ls) at=3u
+.measure area v(sec) integral
+.measure vo v(out,ret) at=3u
+"""
+row = run(isolated)
+values = {key: item["value"] for key, item in row["results"].items()}
+check(row, "drop", 10*10/1010, 1e-11)
+check(row, "ref", 0, 1e-14)
+check(row, "refmin", 0, 1e-14)
+flux = 2.5e-6*(values["isec"]-values["is0"]) + .9*5e-6*(values["ip"]-values["ip0"])
+check(row, "area", flux, 1e-9)
+check(run(isolated, "tran.method=sdirk2", method="sdirk2"), "vo", values["vo"], 3e-6)
+# A capacitor to ground defeats the isolation proof. The output drop
+# stays the same and the return follows its own 1 ms RC decay.
+probe = run(isolated.replace(".ic", "Cprobe ret 0 1u\n.ic"))
+check(probe, "ref", 10*1000/1010, 1e-10)
+check(probe, "refmin", (10*1000/1010)*math.exp(-.003), 1e-6)
+check(probe, "vo", values["vo"], 3e-6)
+
+# Over a full back-EMF cycle the sine contributes zero volt-seconds.
+# Measure the switch node and the resistive drop independently of L*di.
+motor = """.model sw nmos vto=1.5 kp=2
+.model fw d is=1n rs=.05 cjo=100p
+Vdc rail 0 24
+Vgh g1 a pulse(0 10 0 100n 100n 2u 5u)
+Vgl g2 0 pulse(0 10 2.5u 100n 100n 2u 5u)
+M1 rail g1 a 0 sw w=400u l=1u
+M2 a g2 0 0 sw w=400u l=1u
+D1 a rail fw
+D2 0 a fw
+R1 a b 1
+L1 b c 100u
+Vemf c 0 sin(0 3 100k)
+.tran to=10u
+.measure start i(L1) at=0
+.measure end i(L1) at=10u
+.measure area v(a) integral
+.measure charge i(L1) integral
+"""
+row = run(motor)
+values = {key: item["value"] for key, item in row["results"].items()}
+check(row, "end", values["start"] + (values["area"]-values["charge"])/100e-6, 1e-5)
+check(run(motor, "tran.method=trap", method="trap"), "end", values["end"], 1e-5)
+
+
 # A saturated PI controller comes off its upper clamp as the load charges.
 # Check the integrator against the independently metered error area, including
 # the interval on the clamp. Put the controller in reverse dependency order.
