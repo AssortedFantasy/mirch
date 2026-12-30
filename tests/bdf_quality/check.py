@@ -248,6 +248,27 @@ C1 cap 0 1n
         check(row, "secondary", -i, 12e-6, "A")
 
 
+def moving_channel(binary):
+    # A 600 kS channel on a moving rail sees a triangular current.
+    # C/g = 33 as, so lag at the steepest ramp is below 0.14 fA.
+    # A single voltage ulp at 100 V instead costs 8.5 nA in KCL.
+    for sign, model in ((1, "nmos"), (-1, "pmos")):
+        deck = f"""Vrail b 0 pwl(0 100 2u 102)
+Vg g b {sign*12}
+I1 b d pwl(0 0 1u 2u 2u -2u)
+C1 d b 20p
+M1 d g b b sw w=4m l=1u
+.model sw {model} level=1 vto={sign*2} kp=15
+.tran to=2u maxsteps=500
+.measure forward i(M1) at=1u
+.measure backward i(M1) at=2u
+"""
+        for method in ("bdf", "trap"):
+            row = solve(binary, deck, method)
+            check(row, "forward", 2e-6, 5e-12, "A")
+            check(row, "backward", -2e-6, 5e-12, "A")
+
+
 def floating_drive(binary):
     # Opposite windings and symmetric drive excite L*(1-k). Both MOS
     # channels stay saturated when on, supplying I*(t/tr)^2 on the ramp
@@ -814,6 +835,7 @@ if __name__ == "__main__":
     winding(args.binary)
     coupled(args.binary)
     switched_windings(args.binary)
+    moving_channel(args.binary)
     floating_drive(args.binary)
     split_secondary(args.binary)
     transformer(args.binary)

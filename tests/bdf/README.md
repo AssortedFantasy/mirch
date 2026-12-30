@@ -87,6 +87,24 @@ capacitance to each device retains the full history and reduces the
 peak over 5–10 µs from 1.650639459 V to 1.650622030 V. BDF agrees
 within 7 nV on both peaks.
 
+### A conducting channel on a moving supply
+
+On `afbe1b5` the [moving-channel test](../bdf_quality/check.py) reached
+one million BDF steps at 2.73 ps of a 2 µs ramp. At 100 V a binary64
+voltage increment is 14.2 fV. The 600 kS channel converts it into
+8.53 nA, exceeding the residual allowance even when the underlying
+current is smooth. Shrinking the step never improves that voltage grid.
+
+On stalled BDF and trap Newton iterations, evaluate the level-1 current
+law on the compensated terminal differences. Apply the correction with
+opposite signs at source and drain before the original KCL tests.
+Use the same differences in the channel current probe. The 20 pF
+capacitor across the channel has a 33 as time constant. At 4 A/s the
+predicted lag is below 0.14 fA. Run `python3 tests/bdf_quality/check.py
+out/mirch` to check both polarities and current reversal. BDF now
+recovers ±2 µA in 70 steps, trap in 91 steps, both within 5 pA.
+Individual absolute node voltages still round to binary64.
+
 ### A sinusoidal transformer can ring between commutations
 
 The [Y–delta test](check.py) drives three pairs of windings at 10 kHz.

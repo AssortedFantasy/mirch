@@ -472,10 +472,17 @@ struct Observations {
         }
     }
 
-    vector<MosState> terminals(const Vec& x) const {
+    vector<MosState> terminals(const Vec& x, const Vec& tail) const {
         vector<MosState> out;
         out.reserve(transistors.size());
-        for (auto* d : transistors) out.push_back({mos_point(c,*d,x)});
+        for (auto* d : transistors) {
+            auto& point=out.emplace_back(MosState{mos_point(c,*d,x)}).point;
+            if (d->model.level==1 && !d->physics) {
+                double id=level1_channel(*d,level1_bias(*d,x,nullptr,&tail)).current;
+                point.f[0]=id;
+                point.f[2]=-id;
+            }
+        }
         return out;
     }
 
@@ -1266,6 +1273,29 @@ class BDF {
                 scale[i] = f.alpha*std::abs(rhs[i]) + std::abs(history[i]);
             }
             for (auto [i,j,v] : sys.df) scale[i] += std::abs(v*x[j]);
+            // A strongly conducting floating MOS channel can span only a
+            // few voltage ulps. Re-evaluate its actual I(V) with the
+            // same compensated terminal differences used for storage.
+            // Refine the current scale as well as the physical KCL test.
+            Vec refined;
+            if (pass>=3 && !channels.empty()) {
+                refined.resize(c.nodes);
+                for (auto d : channels) {
+                    auto bias=level1_bias(*d,x);
+                    auto precise=level1_bias(*d,x,nullptr,&tail);
+                    double old=level1_channel(*d,bias).current;
+                    double next=level1_channel(*d,precise).current;
+                    if (old==next) continue;
+                    auto update_pin=[&](int pin,double delta){
+                        if (pin<0) return;
+                        sys.f[pin]+=delta;
+                        refined[pin]+=delta;
+                        currents[pin]+=std::abs(next)-std::abs(old);
+                    };
+                    update_pin(d->pin[0],next-old);
+                    update_pin(d->pin[2],old-next);
+                }
+            }
             double worst = 0;
             for (int i=0; i<c.size(); ++i) {
                 double dynamic = f.alpha*rhs[i] + history[i];
@@ -1309,9 +1339,12 @@ class BDF {
             // the same linearization needs them too. An ulp across a
             // 1 mOhm contact is enough to stall an otherwise converged
             // supply-current update. Change only the correction RHS,
-            // preserving both physical tests above on the rounded state.
-            if (average && pass>0)
+            // preserving both physical tests above. Undo the MOS current
+            // correction here so that J*tail accounts for it just once.
+            if (average && pass>0) {
+                for (int i=0; i<int(refined.size()); ++i) rhs[i]+=refined[i];
                 for (auto [i,j,v] : sys.df) rhs[i]-=v*tail[j];
+            }
             // A one-tick step at high bias can have identical rounded
             // endpoint voltages while charging a capacitor. Apply KVL to
             // the increments as well as checking the absolute residual
@@ -1398,7 +1431,7 @@ class BDF {
             // A fixed C or L can have a large DC offset and a physical
             // displacement smaller than one ulp on a short step. Keep
             // that displacement in the storage term and its history.
-            // Static terminal currents still use the rounded endpoint.
+            // On stalls the channel drop uses both parts of this sum.
             for (int i=0; i<c.size(); ++i) {
                 double a=x[i], b=gain*rhs[i]+tail[i], sum=a+b;
                 tail[i]=std::abs(a)>=std::abs(b) ? (a-sum)+b : (b-sum)+a;
@@ -1955,7 +1988,7 @@ public:
                 junction[d.physics_start]=true;
         }
         restart(t,edge,switches);
-        auto initial_mos=observations.terminals(x);
+        auto initial_mos=observations.terminals(x,tail);
         past.push_front({0,x,sys.q,tail,observations.values(0,x,sys,initial_mos),flow(),std::move(initial_mos)});
         // Carry constant X and Q through the ordinary probe, clipping
         // and measurement paths. End the hold at the first changing
@@ -2091,13 +2124,13 @@ public:
                 }
             }
             if (error<=1 && !holding && !prescribed_rate.empty()) project_prescribed(end);
-            auto pins=observations.terminals(x);
+            auto pins=observations.terminals(x,tail);
             auto readings=observations.values(end,x,sys,pins);
             bool alternating;
             double probe_error=observations.defect(f,past,readings,alternating);
             if (probe_error>1 && error<=1 && f.trapezoid && !corners.supported() &&
                 prescribed_rate.empty() && compact_affine_drives(c) && project_probe(end,step_limit)) {
-                pins=observations.terminals(x);
+                pins=observations.terminals(x,tail);
                 readings=observations.values(end,x,sys,pins);
                 probe_error=observations.defect(f,past,readings,alternating);
             }
@@ -2275,7 +2308,7 @@ public:
                 double start=(edge-t)*c.opt.rtol;
                 resume=start<std::nextafter(t,edge)-t ? h : 0;
                 h=holding ? maxstep : std::min(h,start);
-                pins=observations.terminals(x);
+                pins=observations.terminals(x,tail);
                 readings=observations.values(t,x,sys,pins);
             }
             if (subcycled) {

@@ -82,26 +82,15 @@ void mos(DeviceOutput& s, Vec* currents, const Device& d, const Vec& x,
     if (drain == source) return;
 
     // Transform to an n-channel device with nonnegative internal Vds.
-    const double sign = d.kind == Kind::NMOS ? 1 : -1;
-    const auto [v, over, body_factor, threshold] = level1_bias(d,x,wide);
+    const auto bias = level1_bias(d,x,wide);
+    const auto [i, gm, gds] = level1_channel(d,bias);
+    const auto [v, over, body_factor, threshold] = bias;
     const double dir = v < 0 ? -1 : 1;
-    const double vd = std::abs(v);
-
-    double i = 0, gm = 0, gds = 0;
-    if (over > 0) {
-        const double beta = m.kp * (d.w / d.l);
-        const double channel = std::min(vd, over);
-        const double unmodulated = beta * channel * (over - 0.5 * channel);
-        const double modulation = 1 + m.lambda * vd;
-        i = unmodulated * modulation;
-        gm = beta * channel * modulation;
-        gds = beta * (over - channel) * modulation + m.lambda * unmodulated;
-    }
     const double gmb = gm * body_factor;
     const double gs = -(gds + gm + gmb);
     if (!std::isfinite(i) || !std::isfinite(gs) || !std::isfinite(over)) invalid(d);
     // Use physical pin order even at cutoff to preserve the matrix pattern.
-    current(s, currents, drain, source, sign * dir * i, dc);
+    current(s, currents, drain, source, i, dc);
     slope(s.df, drain, source, drain, v < 0 ? -gs : gds);
     slope(s.df, drain, source, gate, dir * gm);
     slope(s.df, drain, source, source, v < 0 ? -gds : gs);

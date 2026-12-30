@@ -11,11 +11,16 @@ struct Level1Bias {
 };
 
 // N-channel coordinates. The active source changes on reversal.
-inline Level1Bias level1_bias(const Device& d, const Vec& x, const DCNodes* wide = nullptr) {
+inline Level1Bias level1_bias(const Device& d, const Vec& x, const DCNodes* wide = nullptr,
+                              const Vec* tail = nullptr) {
     const auto [drain, gate, source, body] = d.pin;
     const auto& m = d.model;
     const double sign = d.kind == Kind::NMOS ? 1 : -1;
     auto drop = [&](int a, int b) {
+        if (tail) {
+            auto v = [&](int i){ return detail::DoubleDouble(get(x,i),get(*tail,i)); };
+            return double(v(a)-v(b));
+        }
         return wide ? wide->drop(a,b) : get(x,a)-get(x,b);
     };
     const double v = sign * drop(drain,source);
@@ -37,6 +42,31 @@ inline Level1Bias level1_bias(const Device& d, const Vec& x, const DCNodes* wide
         }
     }
     return {v, over - shift, body_factor, sign*m.vto + shift};
+}
+
+struct Level1Channel {
+    double current, gm, gds;
+};
+
+// Current in card orientation. The slopes refer to the active source.
+inline Level1Channel level1_channel(const Device& d, Level1Bias bias) {
+    const auto& m = d.model;
+    const double sign = d.kind == Kind::NMOS ? 1 : -1;
+    const double v = bias.vds, over = bias.over;
+    const double dir = v < 0 ? -1 : 1;
+    const double vd = std::abs(v);
+
+    double i = 0, gm = 0, gds = 0;
+    if (over > 0) {
+        const double beta = m.kp * (d.w / d.l);
+        const double channel = std::min(vd, over);
+        const double unmodulated = beta * channel * (over - 0.5 * channel);
+        const double modulation = 1 + m.lambda * vd;
+        i = unmodulated * modulation;
+        gm = beta * channel * modulation;
+        gds = beta * (over - channel) * modulation + m.lambda * unmodulated;
+    }
+    return {sign * dir * i, gm, gds};
 }
 
 } // namespace mirch
