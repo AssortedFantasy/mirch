@@ -325,14 +325,42 @@ binary64 and a 5.42 fA grid even with a 64-bit significand. In the
 recovers the required 0.1 fV. An extracted ASAP7 NAND, full adder and
 flip-flop reproduced this failure at private interconnect nodes.
 
-An adaptive transient must still start at binary64 voltages. If the DC
-solve needed refinement, the solver re-evaluates the rounded state at
-time zero. Its KCL limit is `0.5 (0.001 atol + rtol Σ|I|)` in amperes
+If the DC solve needed refinement, the solver re-evaluates the
+binary64 projection at time zero, including for the temporary voltage
+sources in a clamped `.ic` or `.prebias` start. Its KCL limit is `0.5 (0.001 atol + rtol Σ|I|)` in amperes
 with no charge allowance. Each voltage equation must meet `atol`. The
 10 pA test with two parallel 20 µΩ contacts accepts startup at
 1 µV but rejects it at 1 pV with `E_RESIDUAL`. A single 10 µΩ link
 can retain its branch current and now passes at 1 pV, measuring
 10 pA and 0.1 fV. Both require the original unshunted DC checks.
+
+### Compensated channel currents at startup
+
+On `e0ede08`, a 48 V supply feeding 4.8 TΩ through a 48 kS level 1
+MOSFET delivered 10 pA at DC. The 0.208 fV channel drop vanished when
+both nodes rounded to 48 V. The resulting imbalance exceeded the 5 pA
+startup limit. BDF and trap now retry a failed projection with the
+second voltage word already used by their channel and charge updates.
+They check all rows again and report ±10 pA for the two polarities
+at time zero and 1 ns. Other device currents still use the rounded
+stamp. Ordinary voltage samples still have binary64 resolution.
+SDIRK2 retains its startup refusal for this example.
+
+Automatic selection can use BDF for LC networks with smooth insulated
+gate drives depending only on ground-referenced voltage sources.
+Each gate must be unloaded and referenced to its own source. With
+no body effect or overlap capacitance, eliminating each such leaf
+leaves a monotone channel with prescribed gate overdrive. The same
+capacitor-loop and winding-cut checks as for passive networks apply
+even with every channel off. This rules out derivative jumps from
+the source slopes and avoids repeated sinusoidal projection. Adding
+a gate capacitor invalidates the test.
+
+Run `python3 tests/dc/check.py out/mirch-models` to check both polarities,
+the loaded gate and a clamped 10 V divider. A 20 mΩ return in the
+divider left a 20.85 fA DC residual before refinement. The capacitor
+now starts at 20.0199599 µV and discharges through 2 Ω. The rounded
+state is still rejected when the transient budget is 1.5 fA.
 
 ## Compact supply contacts during a transient
 

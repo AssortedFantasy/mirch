@@ -203,6 +203,9 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
     if (pwm_rectifier(c))
         return choose(TranMethod::Bdf,"Continuous PWM gate controller with coupled windings and junction charge.");
 
+    if (driven_channels(c))
+        return choose(TranMethod::Bdf,"Independent voltage controls on insulated MOS gates with LC filtering.");
+
     // Match excitation and storage once per region. Splitting parallel
     // channels must not change the method.
     bool nmos = false, pmos = false, compact = false, storage = false;

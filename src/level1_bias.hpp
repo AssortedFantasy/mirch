@@ -69,4 +69,23 @@ inline Level1Channel level1_channel(const Device& d, Level1Bias bias) {
     return {sign * dir * i, gm, gds};
 }
 
+// Replace just the Level 1 conduction term of a binary64 stamp.
+// Use the same two-word channel law at DC handoff and in BDF Newton.
+// The Jacobian stays at the leading word. Its product with the tail
+// must not count this correction twice in the Newton right hand side.
+inline void refine_channel(const Device& d, const Vec& x, const Vec& tail,
+                           Vec& flow, Vec& currents, Vec* correction = nullptr) {
+    double old = level1_channel(d,level1_bias(d,x)).current;
+    double next = level1_channel(d,level1_bias(d,x,nullptr,&tail)).current;
+    if (old==next) return;
+    auto update = [&](int pin, double delta) {
+        if (pin<0) return;
+        flow[pin] += delta;
+        currents[pin] += std::abs(next)-std::abs(old);
+        if (correction) (*correction)[pin] += delta;
+    };
+    update(d.pin[0],next-old);
+    update(d.pin[2],old-next);
+}
+
 } // namespace mirch

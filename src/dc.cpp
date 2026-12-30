@@ -26,6 +26,7 @@
 #include <cmath>
 #include <numeric>
 #include <sstream>
+#include <tuple>
 
 namespace mirch {
 namespace {
@@ -2279,33 +2280,45 @@ Vec op_refined(const Circuit& c, Stats& stats, DCNodes& wide) {
     return solve(c,stats,false,nullptr,&wide);
 }
 
-Vec transient_bias(const Circuit& c, Stats& stats) {
-    if (auto bias = behavior_bias(c)) return transient_bias(*bias,stats);
+Vec transient_bias(const Circuit& c, Stats& stats, Vec* channel_tail) {
+    if (auto bias = behavior_bias(c)) return transient_bias(*bias,stats,channel_tail);
     DCNodes wide;
-    Vec x = solve(c,stats,false,nullptr,&wide,nullptr,false,nullptr,true);
+    Vec x = solve(c,stats,false,nullptr,&wide,nullptr,false,nullptr,!c.prebias);
     if (wide.v.empty()) return x;
-    // Newton met the original DC limits on the wide voltages. The
-    // integrator starts from their binary64 projections. Re-evaluate
-    // those exact values at t=0 and require the same physical endpoint
-    // budget as for accepted steps, with no charge-roundoff allowance.
+    // Re-evaluate the actual transient state at t=0. Only BDF and
+    // trap can retain a second word for Level 1 channel conduction.
+    // First try the ordinary projection. If it fails, repeat every
+    // row test, with the same limits and no charge allowance.
     System s;
     Vec currents;
     stamp(c,x,0,s,&currents);
-    for (int i=0; i<c.size(); ++i) {
-        bool amps = i < c.nodes;
-        double limit = amps ? 0.5 * (1e-3*c.opt.atol + c.opt.rtol*currents[i]) : c.opt.atol;
-        if (!std::isfinite(limit) || !(std::abs(s.f[i]) <= limit)) {
-            const char* unit = is_thermal_node(c,i) ? "W" : amps ? "A" : "V";
-            auto dc = std::make_shared<DCFailure>();
-            dc->code = "E_RESIDUAL";
-            dc->stage = "rounding";
-            dc->failed_test = "residual";
-            double ratio = limit > 0 && std::isfinite(limit) ? std::abs(s.f[i])/limit : infinity;
-            dc->residual = {c.names[i],"equation",unit,s.f[i],limit,ratio};
-            throw Error(dc->code, "Rounding the initial bias leaves " +
-                diagnostic::quantity(s.f[i],unit) + " at " + c.names[i] + ", limit " +
-                diagnostic::quantity(limit,unit) + ". Check small voltage differences and conditioning.", dc);
+    auto failed_row = [&]() -> std::pair<int,double> {
+        for (int i=0; i<c.size(); ++i) {
+            double limit = i<c.nodes ? 0.5*(1e-3*c.opt.atol+c.opt.rtol*currents[i]) : c.opt.atol;
+            if (!std::isfinite(limit) || !(std::abs(s.f[i]) <= limit)) return {i,limit};
         }
+        return {-1,0};
+    };
+    auto [i,limit] = failed_row();
+    if (channel_tail && i>=0) {
+        channel_tail->assign(c.size(),0.);
+        for (int j=0; j<c.nodes; ++j) (*channel_tail)[j] = double(wide.v[j]-x[j]);
+        for (const auto& d : c.devices)
+            if ((d.kind==Kind::NMOS || d.kind==Kind::PMOS) && d.model.level==1 && !d.physics)
+                refine_channel(d,x,*channel_tail,s.f,currents);
+        std::tie(i,limit) = failed_row();
+    }
+    if (i>=0) {
+        const char* unit = is_thermal_node(c,i) ? "W" : i<c.nodes ? "A" : "V";
+        auto dc = std::make_shared<DCFailure>();
+        dc->code = "E_RESIDUAL";
+        dc->stage = "rounding";
+        dc->failed_test = "residual";
+        double ratio = limit > 0 && std::isfinite(limit) ? std::abs(s.f[i])/limit : infinity;
+        dc->residual = {c.names[i],"equation",unit,s.f[i],limit,ratio};
+        throw Error(dc->code, "Rounding the initial bias leaves " +
+            diagnostic::quantity(s.f[i],unit) + " at " + c.names[i] + ", limit " +
+            diagnostic::quantity(limit,unit) + ". Check small voltage differences and conditioning.", dc);
     }
     return x;
 }

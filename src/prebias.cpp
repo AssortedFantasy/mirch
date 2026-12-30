@@ -1,6 +1,6 @@
 #include "prebias.hpp"
 #include "error.hpp"
-#include "analysis.hpp"
+#include "dc.hpp"
 #include "switches.hpp"
 #include "voltage_reference.hpp"
 #include <cmath>
@@ -30,7 +30,7 @@ Vec prebias_start(Circuit& c, Stats& stats) {
     // Use the actual OP, including private device nodes. Solving another
     // OP after releasing the voltage constraints can select a different
     // equilibrium, even at exactly the same current.
-    Vec x = op(c, stats);
+    Vec x = transient_bias(c,stats);
     stats.clamp_currents.assign(x.begin()+n, x.end());
     if (c.prebias.release_at_zero) {
         // A clamped DC branch current need not be the released current.

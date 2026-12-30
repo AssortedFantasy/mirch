@@ -246,7 +246,7 @@ namespace {
 // of voltage sources and charge storage or a cut of current sources
 // and inductors. Prove both absent before skipping the repeated h→0
 // projection. Leave startup, Newton, LTE and endpoint KCL unchanged.
-bool regular_passive(const Circuit& c) {
+bool regular_passive(const Circuit& c, bool gates = false) {
     NodeGroups cv(c.nodes+1), paths(c.nodes+1);
     for (const auto& d : c.devices) {
         bool path = false;
@@ -260,6 +260,14 @@ bool regular_passive(const Circuit& c) {
             // voltage, not another floating external terminal.
             if (d.physics_start>=0 && d.physics_start<c.nodes) paths.join(0,d.physics_start+1);
         } else {
+            // In driven_channels each insulated gate is an unloaded
+            // voltage leaf. Ignore the channel as a grounding path:
+            // the same proof must hold even in complete cutoff.
+            if (gates && (d.kind==Kind::NMOS || d.kind==Kind::PMOS)) continue;
+            if (gates && d.physics && d.physics->behavior) {
+                paths.join(d.pin[0]+1,d.pin[1]+1);
+                continue;
+            }
             if (d.physics) return false;
             switch (d.kind) {
             case Kind::C:
@@ -287,6 +295,68 @@ bool regular_passive(const Circuit& c) {
     return validate_couplings(c);
 }
 
+} // namespace
+
+// A smooth controller of independent voltages prescribes Vgs directly.
+// Eliminating an unloaded gate leaves a monotone two-terminal channel,
+// even on reversal. No source derivative enters its current. Keep the
+// capacitive-loop and winding-cut checks for the remaining network.
+bool driven_channels(const Circuit& c) {
+    if (c.prebias || c.opt.given || c.opt.rtol>1e-4 ||
+        std::none_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
+            return d.physics && d.physics->behavior;
+        })) return false;
+    vector<int> reference(c.nodes,-2);
+    vector<bool> prescribed(c.nodes), varying(c.nodes), connected(c.nodes), gate(c.nodes);
+    bool driven=false, winding=false, storage=false;
+    for (const auto& d : c.devices) {
+        auto [a,b,u,v]=d.pin;
+        if (d.physics && d.physics->behavior) {
+            const auto& data=*d.physics;
+            auto law=data.model->build.target<BehaviorLaw>();
+            if (!law || d.branch<0 || a<0 || reference[a]!=-2 || data.reads_time ||
+                data.guarded || law->dynamic_condition || law->unlatched_condition ||
+                !data.current_inputs.empty() || !law->states.empty()) return false;
+            reference[a]=b;
+            if (b>=0) connected[b]=true;
+            continue;
+        }
+        if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {
+            if (b<0 || d.physics || d.model.level!=1 || d.model.gamma ||
+                d.model.cgs || d.model.cgd) return false;
+            gate[b]=true;
+            b=u;
+        } else if (d.kind==Kind::V) {
+            if ((a<0)==(b<0)) return false;
+            if (d.source.wave!=Wave::DC && d.source.wave!=Wave::Sin &&
+                d.source.wave!=Wave::Pulse && d.source.wave!=Wave::PWL) return false;
+            prescribed[std::max(a,b)]=true;
+            varying[std::max(a,b)]=d.source.wave!=Wave::DC;
+        } else if (d.source.wave!=Wave::DC) return false;
+        winding |= d.kind==Kind::L;
+        storage |= d.kind==Kind::C && d.value>0;
+        for (int i : {a,b}) if (i>=0) connected[i]=true;
+    }
+    if (!winding || !storage) return false;
+    for (const auto& d : c.devices) {
+        if ((d.kind==Kind::NMOS || d.kind==Kind::PMOS) && reference[d.pin[1]]!=d.pin[2])
+            return false;
+        if (d.physics && d.physics->behavior) {
+            int out=d.pin[0];
+            if (connected[out] || !gate[out]) return false;
+            auto& data=*d.physics;
+            for (int j=2; j<data.model->num_external_ports(); ++j) {
+                int i=data.resolved_pins[j];
+                if (i<0) continue;
+                if (!prescribed[i]) return false;
+                driven |= varying[i];
+            }
+        }
+    }
+    return driven && regular_passive(c,true);
+}
+
+namespace {
 constexpr double eps = std::numeric_limits<double>::epsilon();
 
 string number(double x) {
@@ -788,6 +858,7 @@ class BDF {
     NodalLinear linear;
     System sys, clipped;
     Vec tail, low;
+    bool refined_start = false;
     std::deque<Point> past;
     Vec x, prediction, predicted_charge, history, rhs, currents, scale, dense, start_flow;
     struct Gate {
@@ -1095,7 +1166,11 @@ class BDF {
             charge_correction.clear();
         }
         double span=edge-t;
-        if (t==0) evaluate(t);
+        if (t==0) {
+            evaluate(t);
+            if (refined_start) for (auto d : channels)
+                refine_channel(*d,x,tail,sys.f,currents);
+        }
         Vec change=excitation(t,false);
         // An implicit derivative can jump at release even under a DC
         // drive, e.g. the frequency recovered from an integrator. The
@@ -1332,21 +1407,8 @@ class BDF {
             Vec refined;
             if (pass>=3 && !channels.empty()) {
                 refined.resize(c.nodes);
-                for (auto d : channels) {
-                    auto bias=level1_bias(*d,x);
-                    auto precise=level1_bias(*d,x,nullptr,&tail);
-                    double old=level1_channel(*d,bias).current;
-                    double next=level1_channel(*d,precise).current;
-                    if (old==next) continue;
-                    auto update_pin=[&](int pin,double delta){
-                        if (pin<0) return;
-                        sys.f[pin]+=delta;
-                        refined[pin]+=delta;
-                        currents[pin]+=std::abs(next)-std::abs(old);
-                    };
-                    update_pin(d->pin[0],next-old);
-                    update_pin(d->pin[2],old-next);
-                }
+                for (auto d : channels)
+                    refine_channel(*d,x,tail,sys.f,currents,&refined);
             }
             double worst = 0;
             for (int i=0; i<c.size(); ++i) {
@@ -1428,10 +1490,9 @@ class BDF {
             // preserving the absolute KVL test above.
             if (average) for (auto d : zero_rs) {
                 rhs[d->branch]=dense[d->physics_start]-(get(dense,d->pin[0])-get(dense,d->pin[1]));
-                // A DC bias has no compensated tail. Once stepping,
-                // remove any accumulated KVL drift using both parts of
-                // the accepted state, never a rounded terminal drop.
-                if (a.t>0) {
+                // Remove drift using both parts of a compensated
+                // accepted state, never a rounded terminal drop.
+                if (a.t>0 || refined_start) {
                     auto v=[&](int i){return detail::DoubleDouble(get(a.x,i),get(a.tail,i));};
                     auto drift=v(d->pin[0])-v(d->pin[1])-v(d->physics_start);
                     rhs[d->branch]-=drift.hi;
@@ -1975,7 +2036,7 @@ public:
                 }
         }
         if (trap && !winding_only) algebraic_kcl = algebraic_trap_nodes(c);
-        if (project_sine && regular_passive(c)) project_sine=false;
+        if (project_sine && (regular_passive(c) || driven_channels(c))) project_sine=false;
         sine_steps.spectrum(c.queries);
         // n independent voltage sources forming a tree on n nodes
         // plus ground. This excludes free and private storage nodes.
@@ -2028,10 +2089,19 @@ public:
 
     Vec flow() const { return trap || (controlled && nonlinear) ? sys.f : Vec{}; }
 
-    void run(Vec initial, Switches* switches, Meter& meter, BdfGrid* grid) {
+    void run(Vec initial, Switches* switches, Meter& meter, BdfGrid* grid, Vec initial_tail) {
+        refined_start=!initial_tail.empty();
+        if (refined_start) tail=std::move(initial_tail);
         x=std::move(initial);
         verify=regeneration_check(c,stats);
-        if (!mos.empty()) mos.start(c,x);
+        if (!mos.empty()) {
+            mos.start(c,x);
+            if (refined_start) {
+                auto points=observations.terminals(x,tail);
+                for (size_t i=0; i<points.size(); ++i)
+                    mos.projected(*observations.transistors[i],points[i].point.f);
+            }
+        }
         sample(0,x);
         double t=0, edge=boundary(t);
         const bool mos_converter = !trap && !switches && !channels.empty() &&
@@ -2417,19 +2487,19 @@ Results bdf(const Circuit& original, Meter& meter, const Sample& sample,
             const Sample& jump, Stats& stats, TransientProfile* profile, MosSamples& mos,
             Switches* switches, BdfGrid* grid) {
     std::unique_ptr<Circuit> released;
-    Vec x;
+    Vec x, initial_tail;
     {
         TransientTimer timer(profile ? &profile->initial : nullptr);
         if (switches) x=switches->start(stats);
         else if (original.prebias) {
             released=std::make_unique<Circuit>(original);
             x=prebias_start(*released,stats);
-        } else x=original.opt.given ? initial(original,stats) : transient_bias(original,stats);
+        } else x=original.opt.given ? initial(original,stats) : transient_bias(original,stats,&initial_tail);
     }
     auto rates = BehaviorRate::prepare(original,released,BehaviorRate::Mode::Direct);
     BDF step(released ? *released : original,stats,sample,jump,profile,mos,rates);
     if (switches && released) throw Error("E_OPTION","Prescribed ddt needs a direct transient without switches.");
-    step.run(std::move(x),switches,meter,grid);
+    step.run(std::move(x),switches,meter,grid,std::move(initial_tail));
     return step.finish(meter);
 }
 } // namespace mirch

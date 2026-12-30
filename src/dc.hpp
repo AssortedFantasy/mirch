@@ -32,7 +32,7 @@ struct DCNodes {
 // Return a private DC network when behavioral IC rows replace
 // dynamic storage, or nullptr if the original stamps already apply.
 std::unique_ptr<Circuit> behavior_bias(const Circuit&);
-Vec transient_bias(const Circuit&, Stats&);
+Vec transient_bias(const Circuit&, Stats&, Vec* channel_tail = nullptr);
 // Frozen switch event with right-hand voltage-source slopes indexed by branch.
 Vec initial_with_rates(const Circuit&, Stats&, const Vec&, const Vec& left);
 Vec op_refined(const Circuit&, Stats&, DCNodes&);

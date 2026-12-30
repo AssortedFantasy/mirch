@@ -210,6 +210,71 @@ C1 out 0 2f
     run(binary, load.replace("1024", "1e24"), error="E_CONVERGENCE")
 
 
+def transient_handoff(binary):
+    # Vds = 10 pA / 48 kS is smaller than one ulp of either endpoint.
+    # Both the channel probe and the supply must carry the load at t=0.
+    for sign, model in ((1, "nmos"), (-1, "pmos")):
+        deck = f""".model sw {model}(vto={sign*2} kp=15)
+Vdd rail 0 {sign*48}
+Vg gate out {sign*10}
+Msw rail gate out 0 sw w=400u l=1u
+Rload out 0 4.8T
+Cload out 0 1p
+.tran to=1n method=METHOD
+.measure start i(Msw) at=0
+.measure supply i(Vdd) at=0
+.measure end i(Msw) at=1n
+"""
+        current = sign*1e-11
+        for method in ("bdf", "trap"):
+            run(binary, deck.replace("METHOD", method),
+                {"start": current, "supply": -current, "end": current}, abs_tol=1e-21)
+        # An integrator without compensated channel drops must still refuse.
+        run(binary, deck.replace("METHOD", "sdirk2"), error="E_RESIDUAL")
+
+    # A voltage-controlled floating gate drives two 10 pA loads in
+    # parallel at DC. Loading the controller defeats the leaf proof.
+    floating = """.model sw nmos(vto=2 kp=15)
+Vdd rail 0 48
+Vref ref 0 sin(0 0.5 1k)
+Vtri tri 0 pulse(-1 1 0 1u 1u 1n 3u)
+Bgate gate top v={5*(1+tanh(12*(v(ref)-v(tri))))}
+Msw rail gate top 0 sw w=400u l=1u
+Rbleed top 0 4.8T
+L1 top out 1u
+C1 out 0 1p
+Rload out 0 4.8T
+.tran to=1n
+.measure start i(Msw) at=0
+.measure supply i(Vdd) at=0
+.measure end i(Msw) at=1n
+"""
+    stats = run(binary, floating, {"start": 2e-11, "supply": -2e-11, "end": 2e-11},
+                rel_tol=1e-6, abs_tol=0)
+    assert stats["method"] == "bdf"
+    run(binary, "Cgate gate top 2p\n"+floating, error="E_RESIDUAL")
+
+    # The 10 V clamp drives two return paths. On release the
+    # differential voltage decays through 2 ohm alone.
+    clamp = """Rload cl g 2
+Rreturn g 0 1Meg
+Rg g s .02
+Rtap s 0 1G
+Cstore cl g 220u
+.ic v(cl)=10
+.tran to=1u
+.measure start v(cl,g) at=0
+.measure end v(cl,g) at=1u
+"""
+    g = 1e-6 + 1/(1e9+.02)
+    amps = 10*g/(1+2*g)
+    stats = run(binary, clamp, {"start": 2*amps, "end": 2*amps*math.exp(-1/440)})
+    assert math.isclose(stats["ic"]["clamps"][0]["amps_to_ground"], -amps, rel_tol=1e-10)
+    error = run(binary, clamp.replace("to=1u", "to=1u atol=1e-12 rtol=1e-7"),
+                error="E_RESIDUAL")
+    assert error["dc"]["stage"] == "rounding"
+
+
 def small_sources(binary):
     # No prescribed current. The 70 aA load and series sensor agreed
     # while the 10 microohm contact reported zero current and zero drop.
@@ -463,6 +528,7 @@ def main(binary):
     transistor_contacts(binary)
     weak_returns(binary)
     sub_ulp_drops(binary)
+    transient_handoff(binary)
     differential_steps(binary)
     junction_seed(binary)
     for drive, modulation in [(0, 0), (1.8, 0.04)]:
