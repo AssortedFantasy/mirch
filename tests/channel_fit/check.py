@@ -334,7 +334,7 @@ C2 rx 0 1p
 """)
     error = max(abs(model[k]-v) for k, v in actual.items())
     assert error < 1e-6 and max(actual.values()) - min(actual.values()) > .4, (model, actual)
-    refuse("order", fit_touchstone, path, order=9, **options)
+    refuse("order", fit_touchstone, path, order=13, **options)
     refuse("Choose", fit_touchstone, path, order=2, resonance="fit", **options)
 
     # An entrywise amplitude test is insufficient. All sampled gains pass but
@@ -465,6 +465,47 @@ def automatic_order(path):
     write(path, grid, (50,), lambda s: altered if s.imag > math.tau*4.99e9 else cable(s))
     fit_touchstone(path, order=3, **options)
     refuse("withheld", fit_touchstone, path, **options)
+    return worst
+
+
+def high_order(path):
+    # Five unequal LC sections have ten independent storage elements.
+    # Cascade normalized series/shunt chain matrices, then convert to S.
+    def response(s):
+        a, b, c, d = 1, 0, 0, 1
+        for k in range(5):
+            z, y = s*(.55+.1*k)*1e-9, s*(.5+.15*k)*1e-9
+            b, d = a*z+b, c*z+d
+            a, c = a+b*y, c+d*y
+        t = 2/(a+b+c+d)
+        return (a+b-c-d)*t/2, t, t, (b+d-c-a)*t/2
+
+    grid = [1e6*1000**(i/120) for i in range(121)]
+    options = dict(mirch=EXE, ohms=(50, 50), delays_s=(0, 0), max_error=1e-6,
+                   dc="extrapolate")
+    write(path, grid, (50,), response)
+    fit = fit_touchstone(path, **options)
+    assert len(fit.state_times_s) == 10 and fit.gain_bound <= 1 + 1e-12
+    deck = fit.subckt("model") + "Xc n1 0 n2 0 model\n"
+    worst = 0.
+    for f, matrix in ports(deck, fit.ohms, "--linear", "2Meg", "999Meg", "151"):
+        ref = response(1j*math.tau*f)
+        worst = max(worst, *(abs(x-y) for x, y in zip(sum(matrix, []), ref)))
+    assert worst < 1e-6, worst
+
+    # All measured gains pass. A slight excess below the band can be
+    # traded for a reported loss, but explicit fits must still refuse it.
+    def write_gain(gain):
+        write(path, grid, (50,), lambda s: (0, gain/(1+s*2e-9), gain/(1+s*2e-9), 0))
+
+    write_gain(1+1e-8)
+    refuse("gain exceeds", fit_touchstone, path, order=1, **options)
+    fit = fit_touchstone(path, **options)
+    assert 1-1e-7 <= fit.gain_scale < 1 and str(fit.gain_scale) in fit.subckt("model")
+    assert fit.gain_bound <= 1+1e-12 and 0 < fit.dc_s[0][1] <= 1
+    assert 1e-8 < fit.fit_error < 1e-7 and 1e-8 < fit.validation_error < 1e-7
+    write_gain(1+1e-6)
+    refuse("gain exceeds", fit_touchstone, path, **options)
     return worst
 
 
@@ -721,6 +762,7 @@ with TemporaryDirectory() as folder:
     measurement_ripple(path)
     passive = passive_ladders(path)
     edge = automatic_order(path)
+    high = high_order(path)
     two_poles(path)
     crossing(path.with_suffix(".s4p"))
     rotating_mode(path.with_suffix(".s4p"))
@@ -734,4 +776,4 @@ with TemporaryDirectory() as folder:
     if args.report:
         print(dict(max_midpoint_error=step[0], half_error_s=step[1],
                    split_and_pi=lines, clamp_error_v=clamp, resonance=ringing, mixed_modes=modes,
-                   trace=trace, passive=passive, edge=edge))
+                   trace=trace, passive=passive, edge=edge, high_order=high))

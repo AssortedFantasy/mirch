@@ -203,6 +203,25 @@ The fitted transmission has a direct term near 0.306. The physical
 line has no response before 150 ps. This sampled agreement cannot
 validate the arrival time of an edge.
 
+### When eight poles are insufficient
+
+On `e749ae1` the automatic search stopped at eight poles. A lossless
+ladder with five unequal series inductors and five unequal shunt
+capacitors generally needs ten. The `high_order` check multiplies the
+ten chain matrices independently and compares the exported circuit at
+151 new frequencies. The search now reaches order 12. Higher orders
+can still be ill-conditioned, particularly with sparse sampling.
+
+A nearly lossless fit can slightly exceed unit gain off grid. With
+unknown DC, try contracting a close fit first by √ε for binary64, then
+by 10⁻⁷, capping each at one tenth of the requested error. This adds a
+small **artificial loss**. Recheck the actual rounded coefficients
+over all frequencies and measure errors after contraction. The test
+uses transmission `g/(1 + s·2 ns)` with no reflection from 1 MHz to
+1 GHz. At g = 1 + 10⁻⁸ the automatic fit reports the reduction and
+the fixed order refuses. At g = 1 + 10⁻⁶ both the unscaled and allowed
+scaled candidates are active at DC and the automatic fit must refuse.
+
 ## Can a VNA sweep recover a resonance?
 
 Run `python3 tests/channel_fit/check.py out/mirch --report` from the root.

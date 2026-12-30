@@ -214,9 +214,15 @@ pin order, error maxima and the DC matrix. The command creates a new
 include file only after all checks pass. Keep the original S file.
 
 The default starts with one common real pole and can try shared
-denominators through order 8. Each candidate must meet `--max-error`
+denominators through order 12. Each candidate must meet `--max-error`
 on the training grid, be stable and pass the all-frequency gain check.
 A low-order approximation to a passive circuit can fail the gain check.
+When extrapolating DC, automatic selection can try a small uniform
+reduction of the fitted S matrix if the original training error is at
+most 10⁻⁷. The reduction is limited to 10⁻⁷ and one tenth of the error
+budget. Check `gain_scale` in the JSON or the subcircuit comment for
+this added loss. The scaled model must pass the same gain and error
+checks. A fixed order, measured DC or supplied DC precludes scaling.
 
 If the split reserves the highest frequency for validation, prefer the
 first qualifying order that can also predict the last two **training**
@@ -224,7 +230,7 @@ frequencies when fitted without them. This helps detect poor extrapolation
 at a [sparse band edge](../tests/channel_fit/README.md#predicting-the-upper-band-edge).
 If no order passes that extra test, use the lowest qualifying order.
 Only then check every withheld entry against `--max-error`. Failure
-stops synthesis. Use `--order N` to fix an order from 1 to 8. Extra
+stops synthesis. Use `--order N` to fix an order from 1 to 12. Extra
 poles can be unidentifiable even on exact data.
 
 For VNA data starting above DC, supply a JSON matrix with `--dc-s bias.json`
@@ -335,7 +341,7 @@ ceiling 1 + 10⁻¹², which may be loose. See the
 
 Use `order=3` to fit a real pole and a resonant pair together, or three
 real poles. The fitter identifies the common denominator directly, so
-repeated poles are allowed. Orders 1 through 8 require more fitting
+repeated poles are allowed. Orders 1 through 12 require more fitting
 frequencies than states per input. Supply measured or known DC whenever
 possible. Here is a four-port with a measured DC point.
 

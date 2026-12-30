@@ -11,6 +11,9 @@ import subprocess
 from typing import Iterable
 
 
+_MAX_ORDER = 12
+
+
 def _quantity(value, name, *, zero=False):
     if (isinstance(value, bool) or not isinstance(value, (float, int)) or
             not math.isfinite(value) or value < 0 or (not zero and value == 0)):
@@ -386,6 +389,7 @@ class Channel:
     state_times_s: tuple[float, ...] = ()
     passivity_tol: float = 1e-12
     samples_over_default: int = 0
+    gain_scale: float = 1.
 
     @property
     def dc_s(self) -> tuple[tuple[float, ...], ...]:
@@ -405,6 +409,8 @@ class Channel:
                  f"* Measured band {self.min_hz} to {self.max_hz} Hz, DC {self.dc_source}",
                  "* Rational extension unverified outside measured band",
                  f"* Fit error {self.fit_error}, withheld {self.validation_error}, gain bound {self.gain_bound}"]
+        if self.gain_scale != 1.:
+            lines.append(f"* Fitted scattering scaled by {self.gain_scale} before certification")
         if self.passivity_tol > 1e-12:
             lines.append(f"* Input gain tolerance {self.passivity_tol}, "
                          f"samples over default {self.samples_over_default}")
@@ -508,11 +514,30 @@ def _candidate(samples, anchor, order):
     return direct, residues, (), state_times
 
 
+def _contract(model, limit, z):
+    # A nearly lossless approximation can be slightly active away from
+    # the fit grid. Try a small, explicit insertion loss. Recheck the
+    # rounded model itself, including its gain between samples.
+    direct, residues, times, states = model
+    for loss in (math.sqrt(math.ulp(1.)), 1e-7):
+        scale = 1 - min(loss, .1*limit)
+        trial = (tuple(scale*x for x in direct),
+                 tuple(tuple(scale*x for x in row) for row in residues),
+                 times, states)
+        try:
+            return trial, _model_bound(*trial, z), scale
+        except ValueError as exc:
+            failure = exc
+        if loss >= .1*limit:
+            break
+    raise failure
+
+
 def _default_model(training, anchor, limit, z, upper_gap):
     # The first low-residual approximation can be active. Treat stability
     # and all-frequency gain as constraints while selecting the order.
     fallback = fit_failure = certificate_failure = None
-    for order in range(1, min(len(training), 9)):
+    for order in range(1, min(len(training), _MAX_ORDER+1)):
         try:
             model = _candidate(training, anchor, order)
             error = _checked_error(training, model, limit, "fit")
@@ -520,14 +545,23 @@ def _default_model(training, anchor, limit, z, upper_gap):
             if fit_failure is None:
                 fit_failure = exc
             continue
+        scale = 1.
         try:
             bound = _model_bound(*model, z)
         except ValueError as exc:
             if certificate_failure is None:
                 certificate_failure = exc
-            continue
+            # Preserve known DC. Only try contraction for a close fit
+            # whose direct term is already within reach of unity gain.
+            if anchor is not None or error > 1e-7 or _norm(model[0]) > 1 + 1e-7:
+                continue
+            try:
+                model, bound, scale = _contract(model, limit, z)
+                error = _checked_error(training, model, limit, "fit")
+            except ValueError:
+                continue
         if fallback is None:
-            fallback = model, error, bound
+            fallback = model, error, bound, scale
         if not upper_gap or len(training) <= order + 2:
             break
         # A final extrapolation can be much worse than the training
@@ -539,7 +573,7 @@ def _default_model(training, anchor, limit, z, upper_gap):
             _checked_error(training[-2:], shorter, limit, "forecast")
         except ValueError:
             continue
-        return model, error, bound
+        return model, error, bound, scale
     if fallback is not None:
         return fallback
     raise certificate_failure or fit_failure
@@ -587,12 +621,12 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     """Fit a passive rational extension using known port delays.
 
     By default search for a passive fit from a common real pole through
-    order 8 using training data. Supply stable time constants or pass ()
+    order 12 using training data. Supply stable time constants or pass ()
     for a static scattering matrix. For files starting above DC, explicitly
     supply a real dc matrix or opt into dc="extrapolate" for a fitted DC.
     Instead of real poles, select one conjugate pair by resonance="fit"
     or provide (frequency_hz, quality_factor). To identify several real
-    and complex poles together, select order=1 through 8. No accuracy claim between
+    and complex poles together, select order=1 through 12. No accuracy claim between
     samples, outside the measured band or for a transient. passivity_tol
     applies only to measured positive-frequency samples. The fitted
     model and DC must still pass the default coherent gain check.
@@ -610,10 +644,10 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     # With a VNA gap, reserve the *lowest* measured frequency for validation.
     start = 0 if source == "measured" else 1
     training = samples[start::2]
-    pole, state_times, bound = None, (), None
+    pole, state_times, bound, scale = None, (), None, 1.
     if order is not None:
-        if type(order) is not int or not 1 <= order <= 8:
-            raise ValueError("Expected an integer order between 1 and 8")
+        if type(order) is not int or not 1 <= order <= _MAX_ORDER:
+            raise ValueError(f"Expected an integer order between 1 and {_MAX_ORDER}")
         if time_constants_s is not None or resonance is not None:
             raise ValueError("Choose order, real time constants or a resonant pair")
         state_times, direct, residues = _fit_states(training, anchor, order)
@@ -625,7 +659,7 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
         direct, pole = _fit_resonance(training, anchor, resonance)
     elif time_constants_s is None:
         upper_gap = (len(samples) - start) % 2 == 0
-        model, fit_error, bound = _default_model(training, anchor, limit, z, upper_gap)
+        model, fit_error, bound, scale = _default_model(training, anchor, limit, z, upper_gap)
         direct, residues, times, state_times = model
     else:
         times = tuple(_quantity(t, "time constant in seconds") for t in time_constants_s)
@@ -640,7 +674,7 @@ def fit_touchstone(path: str | Path, *, mirch: str | Path, ohms: Iterable[float]
     validation_error = _checked_error(samples[1 - start::2], model, limit, "withheld", pole)
     return Channel(z, delays, times, direct, residues, samples[-1][0], fit_error,
                    validation_error, bound, samples[0][0], source, pole, state_times,
-                   tolerance, excess)
+                   tolerance, excess, scale)
 
 
 def _scattering(a, b, c):
