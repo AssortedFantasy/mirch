@@ -1,0 +1,28 @@
+* W41 Asymmetric 6-Pole 1GHz Impedance-Transforming BPF (S11 != S22)
+C1 p1 n1 3.5p
+L1 n1 0  11.5n
+R1 n1 0  4500
+C12 n1 n2 0.40p
+L2 n2 0  11.5n
+C2 n2 0  1.8p
+R2 n2 0  4500
+C23 n2 n3 0.25p
+L3 n3 0  11.5n
+C3 n3 0  2.2p
+R3 n3 0  4500
+C34 n3 n4 0.18p
+L4 n4 0  11.5n
+C4 n4 0  2.1p
+R4 n4 0  4500
+C45 n4 n5 0.20p
+L5 n5 0  11.5n
+C5 n5 0  2.3p
+R5 n5 0  4500
+C56 n5 n6 0.28p
+L6 n6 0  11.5n
+C6 n6 p2 1.2p
+R6 n6 0  4500
+Rdc1 p1 0 10Meg
+Rdc2 p2 0 10Meg
+.ac lin 300 700meg 1300meg
+.end

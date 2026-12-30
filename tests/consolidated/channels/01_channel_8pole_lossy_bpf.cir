@@ -1,0 +1,36 @@
+* R56A 8-pole asymmetric lossy coupled-resonator BPF
+R1 p1 n1 2
+L1 n1 0 10n
+C1 n1 0 25.3p
+Rloss1 n1 0 800
+Cc12 n1 n2 4.5p
+L2 n2 0 10.5n
+C2 n2 0 24.1p
+Rloss2 n2 0 850
+Cc23 n2 n3 3.2p
+L3 n3 0 9.8n
+C3 n3 0 25.8p
+Rloss3 n3 0 750
+Cc34 n3 n4 2.8p
+L4 n4 0 10.2n
+C4 n4 0 24.8p
+Rloss4 n4 0 900
+Cc45 n4 n5 2.7p
+L5 n5 0 9.9n
+C5 n5 0 25.6p
+Rloss5 n5 0 820
+Cc56 n5 n6 3.1p
+L6 n6 0 10.4n
+C6 n6 0 24.3p
+Rloss6 n6 0 780
+Cc67 n6 n7 4.2p
+L7 n7 0 9.7n
+C7 n7 0 26.1p
+Rloss7 n7 0 860
+Cc78 n7 n8 5.0p
+L8 n8 0 10.1n
+C8 n8 0 25.0p
+Rloss8 n8 0 700
+R2 n8 p2 3
+.ac dec 60 50meg 1g
+.end

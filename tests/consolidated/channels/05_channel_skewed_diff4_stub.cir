@@ -1,0 +1,53 @@
+* W43 4-Port Skewed Differential Stripline with Asymmetric Via Stub
+* Lane P (p1 -> p2): 6 sections + via stub at section 3
+Rp0 p1 pm0 0.4
+Lp0 pm0 a1 1.8n
+Cp0 a1 0 0.7p
+Rp1 a1 pm1 0.4
+Lp1 pm1 a2 1.8n
+Cp1 a2 0 0.7p
+Rp2 a2 pm2 0.4
+Lp2 pm2 a3 1.8n
+Cp2 a3 0 0.7p
+* Asymmetric via stub on lane P at node a3 (open-ended resonant stub ~3.5GHz)
+Lstub a3 st1 2.2n
+Rstub st1 st2 0.2
+Cstub st2 0 0.9p
+Rp3 a3 pm3 0.4
+Lp3 pm3 a4 1.8n
+Cp3 a4 0 0.7p
+Rp4 a4 pm4 0.4
+Lp4 pm4 a5 1.8n
+Cp4 a5 0 0.7p
+Rp5 a5 pm5 0.4
+Lp5 pm5 p2 1.8n
+Cp5 p2 0 0.7p
+* Lane N (p3 -> p4): 5 sections (skewed shorter, no via stub)
+Rn0 p3 nm0 0.4
+Ln0 nm0 b1 1.8n
+Cn0 b1 0 0.7p
+Rn1 b1 nm1 0.4
+Ln1 nm1 b2 1.8n
+Cn1 b2 0 0.7p
+Rn2 b2 nm2 0.4
+Ln2 nm2 b3 1.8n
+Cn2 b3 0 0.7p
+Rn3 b3 nm3 0.4
+Ln3 nm3 b4 1.8n
+Cn3 b4 0 0.7p
+Rn4 b4 nm4 0.4
+Ln4 nm4 p4 1.8n
+Cn4 p4 0 0.7p
+* Differential coupling between lanes
+Km0 Lp0 Ln0 0.22
+Km1 Lp1 Ln1 0.22
+Km2 Lp2 Ln2 0.22
+Km3 Lp3 Ln3 0.22
+Km4 Lp4 Ln4 0.22
+Cc0 a1 b1 0.25p
+Cc1 a2 b2 0.25p
+Cc2 a3 b3 0.25p
+Cc3 a4 b4 0.25p
+Cc4 a5 p4 0.25p
+.ac lin 150 50meg 8g
+.end

@@ -1,0 +1,28 @@
+* W40 Asymmetric 4-Pole 10MHz Quartz Crystal Ladder (S11 != S22, strictly passive)
+* Series crystal 1 (slightly detuned & asymmetric shunt caps)
+R1  p1 n1a 18
+L1  n1a n1b 12.6m
+C1  n1b n1 20.1f
+Cp1 p1 n1 4.5p
+Cs1 n1 0 55p
+* Series crystal 2
+R2  n1 n2a 24
+L2  n2a n2b 12.6m
+C2  n2b n2 20.08f
+Cp2 n1 n2 4.5p
+Cs2 n2 0 95p
+* Series crystal 3
+R3  n2 n3a 22
+L3  n3a n3b 12.6m
+C3  n3b n3 20.12f
+Cp3 n2 n3 4.5p
+Cs3 n3 0 70p
+* Series crystal 4 (different motional R & shunt cap -> S11 != S22)
+R4  n3 n4a 35
+L4  n4a n4b 12.6m
+C4  n4b p2 20.06f
+Cp4 n3 p2 4.5p
+Rdc1 p1 0 10Meg
+Rdc2 p2 0 10Meg
+.ac lin 161 9.99meg 10.03meg
+.end

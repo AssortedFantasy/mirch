@@ -1,0 +1,19 @@
+* W48 Wideband 5-Decade Lossy PDN (100 Hz to 100 MHz, strictly passive with loss margin)
+Rvrm p1 v1 0.5
+Lvrm v1 n1 450n
+Rblk n1 b1 0.2
+Lblk b1 b2 15n
+Cblk b2 0 470u
+Rpl1 n1 m0 0.05
+Lpl1 m0 n2 3.5n
+Rcer n2 c1 0.05
+Lcer c1 c2 1.2n
+Ccer c2 0 10u
+Rpl2 n2 d0 0.05
+Lpl2 d0 p2 0.8n
+Rmlc p2 d1 0.08
+Lmlc d1 d2 0.35n
+Cmlc d2 0 100n
+Rload p2 0 10
+.ac dec 40 100 100meg
+.end

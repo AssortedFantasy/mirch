@@ -1,0 +1,11 @@
+* 2-port asymmetric lossy star
+Rs1 p1 n1 15
+L1 n1 hub 4n
+C1 n1 0 1.2p
+Rs2 p2 n2 22
+L2 n2 hub 5.5n
+C2 n2 0 1.5p
+Rhub hub 0 80
+Chub hub 0 2p
+.ac dec 20 10meg 2g
+.end
