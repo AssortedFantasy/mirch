@@ -340,18 +340,19 @@ struct Formula {
         if (converter && !trapezoid && k==5) {
             // Blend BDF5 with its next divided difference on the same
             // history. For smooth ringing, BDF5 damps the amplitude by
-            // (w*h)^6/6 per uniform step. Cancel part of that
-            // leading term, retaining damping and the original defect
-            // budget. On variable grids D6-D5 = (Q-Qpred)/(h*r[5]).
+            // (w*h)^6/6 per uniform step. Reduce or cancel this
+            // leading term, retaining the original defect budget.
+            // On variable grids D6-D5 = (Q-Qpred)/(h*r[5]).
             // Fade it as step growth crowds the old stencil. For
             // sustained h_n/h_(n-1) >= 1.08 the span falls below
             // 5 h and even y'=0 can amplify parasitic modes without
             // this fade. Keep the uncorrected BDF5 error estimate.
             // A nearly lossless reverse junction is sensitive to small
-            // amplitude errors. Use 99% of the correction with a forced
-            // MOS gate, keeping the same taper on growing grids.
+            // amplitude errors. With forced MOS gates cancel the entire
+            // leading term on a uniform grid. Keep the growth taper
+            // and the winding frequency guard on the corrected steps.
             double span = r[5], taper = std::clamp(2*(span-5.),0.,1.);
-            double extra = mos_converter ? .99*taper/span : .875*taper/std::max(span,6.);
+            double extra = mos_converter ? taper/span : .875*taper/std::max(span,6.);
             alpha += extra/h;
             for (int j=1; j<=k; ++j) d[j] -= extra*pred[j];
             ++terms;
@@ -678,8 +679,8 @@ struct Ringing {
         // release threshold prevents BDF2's shorter steps from immediately
         // undoing the change. Tiny phase advances are well resolved.
         // For a forced, dissipative converter, allow resolved BDF5
-        // oscillations. The leading damping term is retained and
-        // reduced by the extra divided difference. BDF3/4 can amplify
+        // oscillations. The extra divided difference reduces or
+        // cancels the leading damping term. BDF3/4 can amplify
         // the pole, so keep the conservative threshold during startup.
         double trigger = converter && points.size()>=6 ? .25 : .04;
         if (w*h > (t<until ? .001 : trigger) && std::abs(w-previous) < .15*w)
@@ -1715,7 +1716,7 @@ class BDF {
     // secant of the same private Q(V) across this accepted step. A
     // large difference warns of distortion even on a resolved swing.
     // Tighten the PI target from 1/6 to 1/96 as that discrepancy
-    // approaches 2%. Keep the actual acceptance tests unchanged.
+    // approaches 4%. Keep the actual acceptance tests unchanged.
     double rectifier_scale(const vector<bool>& junction) const {
         double bend=0;
         const auto& a=past.front();
@@ -1726,7 +1727,7 @@ class BDF {
             if (std::abs(dv)>c.opt.atol && std::abs(dq)>floor)
                 bend=std::max(bend,std::abs(1-cap*dv/dq));
         });
-        double ratio=std::min(bend/.02,1.);
+        double ratio=std::min(bend/.04,1.);
         return 6+90*ratio*ratio*ratio*ratio;
     }
 

@@ -893,34 +893,51 @@ An uncoupled winding network with floating pulses can use the same
 BDF correction when each driver reaches its insulated gate through
 one series resistor. Require its own source as the pulse return and
 exclude other conducting paths at the gate and driver. All overlap
-and package capacitances remain in the solve. This selection changes
-the BDF order controller only.
+and package capacitances remain in the solve. This selection is local
+to BDF. The automatic integrator selection stays the same.
 
 For these converters, a small amplitude loss can shift the resonant
 frequency through the diode capacitance. At full order use
-`0.99 clamp(2(s−5),0,1)` of `D6 − D5`, with the same step-growth taper
+`clamp(2(s−5),0,1)` of `D6 − D5`, with the same step-growth taper
 and BDF5 error tests as above. Slow both PI gains to 30% of those for
 the switched rectifier so that the correction varies less within
 a cycle. On each reverse-biased junction compare its tangent capacitance
 to the secant `ΔQ/ΔV`. For the largest relative discrepancy `d`, target
-`1/(6 + 90 min(d/0.02,1)^4)` of the allowed defect. This empirical
-choice recovers the old 1/96 target at 2% mismatch. Neither the requested
+`1/(6 + 90 min(d/0.04,1)^4)` of the allowed defect. This empirical
+choice recovers the 1/96 target at 4% mismatch. Neither the requested
 duration nor the remaining step budget enters this controller.
 
 Run `python3 tests/bdf_quality/check.py out/mirch`. Two source-referenced
 drivers excite opposite windings. The analytic linear response after
-200.125 periods exposes an 87 µV voltage error and a 5.5 µA current
+200.125 periods exposes an 89 µV voltage error and a 3.4 µA current
 error. Replacing the coupled pair with two independent leakage
 inductances and adding 5 Ω gate resistors leaves this prediction
 unchanged because the test gates draw no current. In a single leg on
 `afbe1b5` the order-two fallback took 106,605 steps and missed by
-28.47 mV. Corrected BDF5 takes 12,471 steps and misses by 87 µV.
+28.47 mV. Corrected BDF5 takes 12,471 steps and misses by 89 µV.
 Move the diode capacitances onto the resonant nodes and compare
 with independent RK4 integration of the two-state circuit. Doubling the
-RK4 grid moved the voltage 0.16 µV. Starting from `da9d1c3`, BDF went
-from 15,803 to 10,015 steps. The voltage error increased from 41 to
-103 µV and current error fell from 19.5 to 5.2 µA. Check both on long
-runs. A settled output alone cannot establish the phase of a winding.
+RK4 grid moved the voltage 0.16 µV. The earlier 99% correction with
+a 2% discrepancy threshold took 10,015 steps, with errors of 103 µV
+and 5.2 µA. The full tapered correction takes 9,994 steps, with errors
+of 96 µV and 0.12 µA.
+
+Why change both settings? On the Ronna three-winding forward converter
+the old proposal took 1,062,465 steps to reach 300 µs with an increased
+step cap. Raising only the discrepancy threshold to 4% gave 987,697
+steps but shifted a sampled secondary voltage by 2.32 V versus a 20×
+refinement of the original method. Restoring the full divided
+difference gave 987,637 steps and a 0.28 V shift. Against its own 20×
+refinement, the output average over the last 100 µs differs by 0.87 µV
+while the worst of 55 secondary samples differs by 0.30 V. Samples
+use `random.Random(700).sample(range(1, 3000000), 55)` in 100 ps units.
+Use `tran.rtol=5e-7 tran.atol=5e-10 tran.maxsteps=3000000` to refine.
+This comparison guided tuning. It cannot establish the winding phase.
+
+For separate circuits run `python3 tests/quetta/ringing.py out/mirch
+--case q06 --case q20 --case q21`. The largest sampled differences
+were 22 mV, 113 mV and 22.48 V respectively. The large late-phase
+uncertainty in the current doubler persists.
 
 ## Last representable retry
 
