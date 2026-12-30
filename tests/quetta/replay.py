@@ -1,12 +1,10 @@
 """Replay the 23 Quetta V2 reports. Count refusals separately from solves."""
-import argparse
-from concurrent.futures import ThreadPoolExecutor
-import json
 import math
 from pathlib import Path
-import subprocess
-import tempfile
-import time
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from gauntlet import main, near, require
 
 CASES = Path(__file__).resolve().parent / "cases"
 BANDS = {13: (6, "--band 1Meg 2G 31"), 14: (2, "--band 1Meg 1G 61"),
@@ -22,59 +20,20 @@ EXPECTED = {
 }
 
 
-def require(ok, message):
-    if not ok:
-        raise ValueError(str(message)[:500])
-
-
-def near(label, value, target, budget):
-    require(math.isclose(value, target, rel_tol=0, abs_tol=budget),
-            f"{label} got {value}, expected {target} ± {budget}")
-
-
-def check(i, args, work):
+def check(i, replay):
     path, = CASES.glob(f"{i:02d}_*.cir")
-
-    def invoke(*cmd, raw=False, refusal=None):
-        p = subprocess.run([args.mirch, *cmd, *([] if raw else ["--json"])],
-                           cwd=work, text=True, capture_output=True, timeout=args.timeout)
-        if refusal:
-            code, message = refusal
-            row = json.loads(p.stdout)
-            require(p.returncode > 0 and row["solve"] == "failed" and
-                    row["error"]["code"] == code and message in row["error"]["message"], row)
-            return code
-        require(p.returncode == 0, p.stderr or p.stdout)
-        return p.stdout if raw else json.loads(p.stdout)
-
-    def measure(deck, *flags):
-        row = invoke("run", deck, *flags)
-        require(row["solve"] == "ok" and row["status"] == "ok", row)
-        values = {}
-        for name, result in row["results"].items():
-            require(result["status"] == "ok", result)
-            values[name] = result["value"]
-        return values
-
+    measure, invoke = replay.measure, replay.invoke
     if i in BANDS:
         n, band = BANDS[i]
         pins = ["in", "out"] if i in (14, 15) else [f"p{j+1}" for j in range(n)]
-        ports = [a for pin in pins for a in ("--port", pin+",0,50")]
-        data = work / f"fixture.s{n}p"
-        data.write_text(invoke("ports", path, *ports, *band.split(), "--touchstone", raw=True))
-        fit = invoke("channel", data, "--ohms", *(["50"]*n),
-                     "--max-error", ".03" if i < 20 else ".02", "--dc", "extrapolate")
-        require(0 <= fit["gain_bound"] <= 1+fit["passivity_tol"], fit["gain_bound"])
-        require(1-2e-8 <= fit["gain_scale"] <= 1, fit["gain_scale"])
-        for key in ("fit_error", "validation_error"):
-            require(0 <= fit[key] < 5e-8, (key, fit[key]))
+        fit = replay.fit(path, pins, band, ".03" if i < 20 else ".02")
         if i == 22:
             # At DC each lane contains eight 0.5 ohm resistors in series.
             near("S21(0)", fit["dc_s"][0][1], 100/104, 1e-9)
             near("cross coupling at DC", fit["dc_s"][0][2], 0, 1e-9)
         return "fit"
 
-    control = work / "control.cir"
+    control = replay.work / "control.cir"
     if i in (9, 10):
         code = "E_HB_NEWTON" if i == 9 else "E_HB_ORDER"
         invoke("run", path, refusal=(code, "sampled mean-square gate current"))
@@ -99,10 +58,7 @@ def check(i, args, work):
     if i in (11, 19):
         if i == 11:
             # Use only the local public TT section. Keep the original deck verbatim.
-            lib = (args.asap7 / "process.lib").read_text()
-            (work / "asap7_tt.inc").write_text(lib.split(".lib TT\n")[1].split(".endl")[0])
-            (work / path.name).write_bytes(path.read_bytes())
-            row = invoke("pss", work / path.name, "--osdi", args.asap7 / "process.osdi",
+            row = invoke("pss", *replay.with_tt(path),
                          "--warmup", "10n", "--rise", "ip", ".7", "--probe", "ip")
             period, swing, bias, pins = 1.2465474, .651025, .7, ("ip", "in", "qp", "qn")
             near("quadrature at rising edge", row["states"]["qp"]["start"], .334139, .001)
@@ -139,42 +95,5 @@ def check(i, args, work):
     return "solved"
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mirch", type=Path)
-    parser.add_argument("--asap7", type=Path, help="local public CMG 107 all-corners directory")
-    parser.add_argument("--jobs", type=int, default=2)
-    parser.add_argument("--timeout", type=float, default=90)
-    parser.add_argument("--case", type=int, action="append", choices=range(1, 24))
-    args = parser.parse_args()
-    args.mirch = args.mirch.resolve()
-    cases = sorted(set(args.case or range(1, 24)))
-    if args.asap7:
-        args.asap7 = args.asap7.resolve()
-    elif 11 in cases:
-        if args.case:
-            parser.error("Case 11 requires --asap7")
-        print("Skipping 11 without --asap7")
-        cases.remove(11)
-
-    def replay(i):
-        start = time.monotonic()
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                result = check(i, args, Path(tmp))
-        except (ValueError, IndexError, KeyError, TypeError, OSError, subprocess.TimeoutExpired) as exc:
-            print(f"{i:02d} FAIL {exc}", flush=True)
-            return "failed"
-        print(f"{i:02d} {result} {time.monotonic()-start:.2f}s", flush=True)
-        return result
-
-    with ThreadPoolExecutor(args.jobs) as pool:
-        results = list(pool.map(replay, cases))
-    errors = results.count("failed")
-    refusals = sum(s.startswith("E_") for s in results)
-    print(f"{len(results)-errors-refusals} solved or fitted, {refusals} expected refusals, {errors} failed")
-    return int(errors != 0)
-
-
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(__doc__, check, 23, cmg=11))
