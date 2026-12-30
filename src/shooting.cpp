@@ -929,6 +929,7 @@ Orbit shoot(Circuit c, const Shooting& p) {
         Vec dx;
         bool can_retry = startup && retry_time>p.warmup && iteration<12 && !o.noise_refinements;
         const auto prior_steps = o.stats.steps;
+        const int prior_shifts = o.continuations;
         try {
             const double last_residual = o.residual, last_correction = o.correction;
             Vec drift;
@@ -971,11 +972,12 @@ Orbit shoot(Circuit c, const Shooting& p) {
                 ++o.continuations;
                 continue;
             }
-            // A large step can bounce between startup crossings without
-            // reaching the DC solution or tripping the integrator. Give
-            // the later seed a chance if both closure tests deteriorate.
-            else if (can_retry && iteration>1 && !o.continuations && o.residual>last_residual &&
-                     o.correction>last_correction && o.correction*c.opt.rtol>1./3)
+            // A growing orbit can worsen both tests briefly. Give
+            // continuation three steps (each bounded by a third of
+            // a state scale) before acting on renewed deterioration.
+            else if (can_retry && iteration>1 && (!o.continuations || prior_shifts>=3) &&
+                     o.residual>last_residual && o.correction>last_correction &&
+                     o.correction*c.opt.rtol>1./3)
                 throw PhaseLoss("Oscillator Newton correction and drift both increased.");
         } catch (const Error& e) {
             if (e.code=="E_STEPS" || (probe && e.code=="E_PSS")) {
@@ -996,6 +998,7 @@ Orbit shoot(Circuit c, const Shooting& p) {
             if (!can_retry || !(dynamic_cast<const PhaseLoss*>(&e) ||
                                 (iteration>1 && integration_failure(e)))) throw;
             o.steps.clear();
+            o.continuations = prior_shifts; // Discard the unapplied update.
             c = std::move(*startup);
             startup.reset();
             Shooting retry = p;

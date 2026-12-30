@@ -347,6 +347,31 @@ By 0 y I={{.001*(1-V(x)*V(x)-V(y)*V(y))*V(y)+.006283185307179586*V(x)}}
         near(row["states"]["y"]["start"], -1, 1e-5)
 
 
+def continuation_warmup():
+    # A 1 us start needs a later seed even after shifted updates.
+    # At 1.55 us two setbacks are temporary. Replaying startup there
+    # would exhaust a budget that suffices for ordinary continuation.
+    deck = (ROOT / "tests/pss/colpitts.cir").read_text()
+    args = ("-", "--rise", "c", "5", "--probe", "c", "--warmup")
+    retry = run(*args, "1u", deck=deck)
+    near(retry["stats"]["initial_warmup_s"], 1e-6, 1e-20)
+    assert 4e-6 < retry["warmup_s"] < 4.1e-6
+    assert 0 < retry["stats"]["continuation_steps"] < retry["iterations"] <= 12
+    direct = run(*args, "1.55u", "tran.maxsteps=70000", deck=deck)
+    assert "initial_warmup_s" not in direct["stats"]
+    for row in (retry, direct):
+        # Winding volt-second balance and a separate ngspice 42 transient.
+        near(row["mean_v"], 5, 2e-6)
+        near(row["period_s"], 96.1795e-9, 1e-12)
+        near(row["ripple_pp_v"], 12.13526, 3e-4)
+
+    # Both attempts share the step budget. Setting stop to warmup
+    # disables the retry, leaving the original twelve-trial limit.
+    run(*args, "1u", "tran.maxsteps=110000", deck=deck, error="E_STEPS")
+    limited = run(*args, "1u", deck=deck.replace("to=10u", "to=1u"), error="E_PSS")
+    assert "12 periods" in limited["error"]["message"]
+
+
 def projected_phase():
     # In microseconds r' = r(1-r²), theta' = 2*pi. On the unit circle
     # tap = x, so its rising zero is (x,y) = (0,-1). Interpolating the
@@ -737,6 +762,7 @@ def main():
     startup_clamps()
     phase_motion()
     oscillator_continuation()
+    continuation_warmup()
     projected_phase()
     white_noise()
     periodic_devices()

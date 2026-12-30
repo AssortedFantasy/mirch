@@ -1,0 +1,13 @@
+* Common-base Colpitts with a slow base bias transient
+Vcc rail 0 5
+Vbias v 0 .88
+Rb v b 8.2k
+Cb b 0 100p
+Re e 0 1k
+Lt rail c 1u
+Cce c e 470p
+Ce e 0 470p
+.model q npn bf=100 is=1e-15 vaf=100
+Qa c b e q
+Istart c 0 pwl(0 0 1n 5m 20n 5m 21n 0)
+.tran to=10u maxstep=1n

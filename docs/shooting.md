@@ -166,9 +166,28 @@ and failures during trajectory evaluation keep their original errors.
 
 If the residual and correction both increase while a full step
 still exceeds a third of a state scale, the solver can retry from
-a longer warmup. An unbounded correction after all retries gives
+a longer warmup. A growing oscillation can briefly worsen both tests.
+Once continuation begins, Mirch allows three shifted steps before
+using this trigger again. The count excludes any update discarded
+to restart. An unbounded correction after all retries gives
 `E_PSS`. A long interval without a rise can indicate an old pair of
 startup edges. Inspect the transient before changing the phase level.
+
+In the [Colpitts test](../tests/pss/colpitts.cir), a 1 µs warmup
+exhausted all 12 trials at `9cc8025` because the first shift disabled
+this trigger. Run `out/mirch pss tests/pss/colpitts.cir --warmup 1u
+--rise c 5 --probe c`. Three shifted steps and a retry from 4.077 µs
+now give 96.17967 ns and 12.13532 V peak to peak in six total trials.
+The collector averages 5 V within 1 µV as required by inductor
+volt-second balance. With `--warmup 1.55u tran.maxsteps=70000` the first
+two shifted steps worsen both tests, then the orbit closes without a
+retry. An immediate restart would exhaust this budget.
+
+For a separate check in ngspice 42 use `.tran 10p 12u 10u 10p` and
+`.options reltol=1e-7 abstol=1e-12 vntol=1e-9`. Measuring ten cycles
+between the first and eleventh 5 V rises after 10 µs gave 96.1795 ns
+per cycle. The swing over the last microsecond was 12.13526 V.
+This checks the simulated orbit with the same transistor parameters.
 
 ### Restarting on a crossing
 
