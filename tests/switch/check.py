@@ -364,10 +364,11 @@ Voff g 0 pwl(0 0 1n 3)
 Mp sw g a a pf w=200u l=1u
 Mn sw 0 0 0 nf w=100u l=1u
 L1 sw b 2u
-.tran to=200n method=bdf
+.tran to=200n method={method}
 .measure vhold v(sw) at=200n
 .measure final i(L1) at=200n
 """
-row = run(dead)
-close(row, "vhold", 1.5, 1e-10)
-close(row, "final", 0., 1e-15)
+for method in ("bdf", "trap"):
+    row = run(dead.format(method=method))
+    close(row, "vhold", 1.5, 1e-10)
+    close(row, "final", 0., 1e-15)
