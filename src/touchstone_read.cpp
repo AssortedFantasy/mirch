@@ -219,8 +219,14 @@ struct Reader {
                 fields.push_back(number(pop(line)));
             // Version 2 counts fields regardless of line breaks. Version 1
             // starts each frequency on a new line, with no split pairs.
-            if (!version && (!line.empty() || fields.size()%2 || (n <= 2 && fields.size() != width)))
-                invalid("Malformed Touchstone 1.x record. Noise data is unsupported.");
+            // Also accept wrapped 1.x two-ports. Each continuation has
+            // an even field count, so a five-field noise row cannot fit.
+            if (!version) {
+                if (!line.empty())
+                    invalid("Extra fields in Touchstone 1.x record. Start each frequency on a new line.");
+                if (fields.size()%2 || (n <= 2 && fields.empty()))
+                    invalid("Expected complete S parameter pairs on each Touchstone 1.x data line.");
+            }
             if (fields.size() == width) finish_matrix();
         }
     }
@@ -268,9 +274,9 @@ struct Reader {
     }
 
     Touchstone finish() {
+        if (data.hz.size() != data.samples.size()) invalid("Truncated S matrix.");
         if (!option || !network || data.samples.empty()) invalid("Missing network data.");
         if (version && !end) invalid("Missing [End].");
-        if (data.hz.size() != data.samples.size()) invalid("Truncated S matrix.");
         if (version && count != data.hz.size()) invalid("Frequency count disagrees with [Number of Frequencies].");
         if (data.ohms.empty()) data.ohms.assign(n,z);
         return std::move(data);

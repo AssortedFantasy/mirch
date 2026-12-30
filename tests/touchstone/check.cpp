@@ -50,6 +50,11 @@ static void import_checks() {
     assert(v1.at(1e9) == vector<Phasor>({0,0,-.25,0}));
     assert(v1.at(2e9) == v1.samples[1]);
 
+    // Wrapping can vary by frequency, but preserves the 1.x pair order.
+    auto wrapped = read("# R 50 75\n0 0 0 .25 -180 ! forward\n .5 90 0 0\n"
+                        "2 0 0\n .25 +180\n ! reverse\n .5 -90 0 0\n");
+    assert(wrapped.hz == v1.hz && wrapped.samples == v1.samples);
+
     auto v2 = read("[Version] 2.1\n# MHz s dB R 25\n[Number of Ports] 2\n"
                    "[Two-Port Data Order] 12_21\n[Number of Frequencies] 1\n"
                    "[Reference] 80\n 60\n[Network Data]\n"
@@ -79,6 +84,11 @@ static void import_checks() {
             assert(e.code == code && string(e.what()).starts_with("fixture.s2p:"));
         }
     };
+    bad("# Hz S RI\n1 0 0 .1\n0 .5 0 0 0\n"); // split pair
+    bad("# Hz S RI\n1 0 0 .1 0\n .5 0\n");     // truncated continuation
+    bad("# Hz S RI\n1 0 0 .1 0\n2 0 0 .1 0 0 0 0 0\n"); // next frequency
+    bad("# Hz S RI\n2 0 0 .1 0 0 0 0 0\n1 .1 .2 30 .1\n"); // noise
+    bad("# Hz S RI\n1 0 0 .1 0 0 0 0 0\n2 .1 .2 30 .1\n3 .2 .2 30 .1\n");
     // Each column returns only 72% power. Coherent drives return 144%.
     bad("# Hz S RI\n1 .6 0 0 .6 .6 0 0 .6\n", "E_TOUCHSTONE_PASSIVITY");
     bad("# Hz S RI\n0 0 0 1.02 0 1.02 0 0 0\n", "E_TOUCHSTONE_PASSIVITY");

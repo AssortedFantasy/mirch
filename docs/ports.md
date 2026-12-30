@@ -128,8 +128,11 @@ Use single-ended S data with constant positive real references. Mirch reads
 1.x `.sNp` and versioned 2.0/2.1 files, including Full, Lower and Upper
 matrices. The option line supports Hz, kHz, MHz, GHz and RI, MA or DB
 pairs with angles in degrees. An empty `#` selects GHz, S, MA and 50 Ω.
-Two-port files use S11 S21 S12 S22 in 1.x. Versioned two-ports must
-declare `[Two-Port Data Order]`. Larger matrices use receiver rows.
+Two-port files use S11 S21 S12 S22 in 1.x. The standard puts all four
+pairs on one line. Mirch also accepts line breaks between complete
+pairs. Keep the first pair with its frequency and start each frequency
+on a new line. Versioned two-ports must declare `[Two-Port Data Order]`.
+Larger matrices use receiver rows.
 Noise records, mixed-mode order, information blocks and other parameter
 types are unsupported.
 
