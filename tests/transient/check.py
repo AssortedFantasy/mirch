@@ -28,6 +28,32 @@ def close(result, key, target, budget):
         raise AssertionError(f"{key} got {got:.17g}, expected {target:.17g} ± {budget:.5g}")
 
 
+def static_stage_agreement():
+    # One emitter area split across four branches. Both SDIRK stages
+    # correct the same rounded DC bias. Also try a loaded collector,
+    # an unrelated rail capacitance and the shooting replay.
+    for contacts in ("", "rb=40 rc=20 re=8"):
+        devices = f""".model qn npn(is=1e-15 bf=100 {contacts})
+Vcc vcc 0 5
+Vin in 0 .72
+Rb in b 1k
+Rc vcc c 1k
+"""
+        parallel = "".join(f"Q{i} c b 0 qn\n" for i in range(4))
+        dc = run(devices + "Q0 c b 0 qn area=4\n.op\n.measure bias v(c)\n")
+        expected = dc["results"]["bias"]["value"]
+        for load in ("", "Cx vcc 0 1p", "Cx c 0 1p"):
+            deck = devices + parallel + load + "\n.tran to=3u method=sdirk2\n"
+            for generic in (False, True):
+                row = run(deck + ".measure collector v(c) at=3u\n", generic=generic)
+                close(row, "collector", expected, 1e-8)
+        drive = "Vdrive dummy 0 sin(0 1u 1Meg)\nRd dummy 0 1k\n"
+        report = json.loads(subprocess.check_output(
+            [MIRCH, "pss", "-", "--warmup", "1u", "--period", "1u", "--probe", "c", "--json"],
+            input=devices + parallel + drive + ".tran to=3u\n", text=True, timeout=8))
+        assert abs(report["mean_v"] - expected) < 1e-8 and report["ripple_pp_v"] < 1e-8, report
+
+
 def differential(generic=True):
     # In both cases d' = d/(1 ns) through |d|=0.1. The latch stays
     # exponential only while all channels remain saturated (|d| <= VTO).
@@ -865,6 +891,7 @@ if __name__ == "__main__":
         polynomial_events()
         saturating_flux()
         moving_storage()
+        static_stage_agreement()
         differential()
         differential(generic=False)
         high_side()

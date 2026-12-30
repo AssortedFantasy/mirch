@@ -324,6 +324,12 @@ double Feedback::check(const Trial& trial, double error) {
         double roundoff = std::abs(get(x,p)) + std::abs(get(x,n)) +
                           std::abs(get(last,p)) + std::abs(get(last,n));
         double absolute = tolerance(c,p,0);
+        // The algebraic limit of decay is a == b. Both stages can
+        // correct the same DC residual, with the second changing the
+        // last bits of the rounded terminal voltages. Test this endpoint
+        // with its own roundoff bound, never by relaxing a growing slope.
+        if (transistor && excursion <= absolute && std::abs(a-b) <= 8*eps*roundoff)
+            continue;
         double limit = relative * excursion +
                        32 * eps * roundoff + 0.02 * c.opt.rtol * absolute;
         if (!transistor) {

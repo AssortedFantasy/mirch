@@ -347,6 +347,17 @@ analytic value by about 0.012%. The terminal charge allowance controls
 local displacement error. It does not guarantee pointwise current
 accuracy. Check those samples independently under refinement.
 
+## Static transistor bias
+
+Both stages can make the same algebraic correction when they start
+from a rounded DC solution. A last-bit difference in this correction
+can push the stage ratio just outside the decay interval. The transistor
+feedback test accepts equal increments within terminal roundoff when
+both fit inside the absolute tolerance. The state, chord and KCL tests
+still apply. The [static check](check.py) compares four parallel BJTs
+with an area-scaled DC device, including a collector load and a periodic
+drive on an unrelated node.
+
 ## DC bias and BSIM4 latch feedback
 
 Run `python3 tests/transient/compact_feedback.py out/mirch-bsim4`.
