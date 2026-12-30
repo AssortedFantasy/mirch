@@ -11,7 +11,7 @@ python3 tests/yotta/replay.py out/mirch-models --jobs 5
 python3 tests/yotta/replay.py out/mirch --case 1 --case 3 --case 16
 ```
 
-The runner replays the [input decks](cases) with the reported method
+The [runner](replay.py) replays each deck with the reported method
 and default step budget. It builds Touchstone files in private temporary
 directories. Some checks run additional measurements, variants or tighter
 tolerances. Keep this campaign off the default test path. The timings
