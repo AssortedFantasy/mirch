@@ -4,6 +4,7 @@ All 23 reports from the external Quetta V2 campaign reproduced on
 `e749ae1`. The filenames preserve the original diagnoses. Some of those
 diagnoses failed an independent check. On the updated build 14 circuits
 solve, five channels fit and four requests return diagnostics.
+The next campaign is [Ronna V3](../ronna/README.md).
 
 Use a [model build](../../docs/models.md) for the BSIM4 cases and the
 [public ASAP7 process](../../docs/pdk.md) for 11. Without `--asap7` the

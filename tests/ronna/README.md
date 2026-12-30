@@ -1,0 +1,55 @@
+# Ronna V3 circuit replays
+
+The external Ronna V3 campaign reported 29 cases against `afbe1b5`.
+On that revision 24 requests returned errors here, one sensitivity was
+incomplete and two transients or periodic solves exceeded a 45 s limit.
+The rectifier (05) completed in 18.6 s and the ring (14) in 9.8 s.
+Their original cutoff was 10 s. Filenames preserve the reports.
+
+The [opt-in replay](replay.py) now checks 18 numerical solutions, six
+channel fits and five outstanding diagnostics. It reuses the identical
+[Quetta](../quetta/README.md) decks for 11–13. Use a [BSIM4 build](../../docs/models.md)
+and the [public ASAP7 process](../../docs/pdk.md) for the full run.
+Omit `--asap7` to skip 06. Controls and temporary model sections stay in
+temporary directories. Times include the controls.
+
+```sh
+MIRCH_THREADS=1 python3 tests/ronna/replay.py out/mirch-models --asap7 out/process/asap7-corners --jobs 4
+python3 tests/ronna/replay.py out/mirch --case 3 --case 5 --case 23
+```
+
+## What the checks measure
+
+| Cases | Evidence and limits |
+|---|---|
+| 01 | The third scaled derivative of a sine vanishes at 2.25 µs. Move the endpoint to 2 µs to check the sign and peak −(0.2π)³ V. [Smooth derivative chains](../behavior/README.md) can still overflow at high order. |
+| 02 | The [width derivative](../gradients/shared.md) is −241321.88 V/m. Cold runs with ±1 nm width edits and a 125 fs step ceiling give −241322.09 V/m. Replaying time proposals still requires each perturbed solve to accept them. |
+| 03, 17, 18 | The resonant divider and isolated bridges give 5.62584, 29.62877 and 209.73956 V. Tighter BDF gives 5.62542, 29.62877 and 209.73943 V. Reversing the return and changing 1 MΩ to 1 kΩ leaves both isolated outputs unchanged. Trapezoidal at default tolerance differs by 65 mV on 18. |
+| 04, 05 | [Tank and bridge checks](../bdf/README.md) reverse the kick and test when the circuit needs an endpoint derivative. The late tank peak is 157.763 V versus 157.752 V at 100× refinement. The 12-pulse output is 214.87995 V versus 214.8802 V with ngspice Gear. |
+| 06 | The initial current ramp causes a common voltage shift. [Three methods](../corner/cmg.py) give 562.09 ps for the loaded TT period versus 561.99 ps for the bare LC. The 2 ns run cannot establish sustained oscillation. |
+| 07, 20 | The Colpitts collector averages 5 V by volt-second balance at 52.04652 ns per cycle. In the AC-coupled amplifier a slow stable mode needs a contraction check at power 262144. Output noise agrees with stationary analysis at 1.03893 × 10⁻¹⁵ V²/Hz. |
+| 09, 10, 21–23, 29 | Check [withheld frequencies and passivity](../channel_fit/README.md) plus DC transmission, crosstalk or reflection from the circuit. Additional shifted-frequency checks against the original circuits gave worst complex S errors below 7 × 10⁻¹⁵ on the lines and 3 × 10⁻⁹ on the filters. These checks share a simulator. |
+| 14, 15 | The fifth rising edge at 0.6 V is 3.75891648 ns versus 3.75891706 ns in ngspice Gear. The PLL control voltage is 394.984595 mV at 2.9 µs. Replacing the integrator with a driven 1 F capacitor in ngspice gives 394.984598 mV. This sample cannot establish lock. |
+| 16, 19 | Halving relative tolerance on the inverter changes the 100.529 V peak by 0.12 mV or less. Fourfold refinement on the buck-boost circuit changes the two output averages by less than 6 µV. |
+| 24 | The two-tone cascode originally had no measurements. The replay also measures 2.40 and 2.41 GHz and the 2.39 and 2.42 GHz products. The latter are 4.72460 and 4.95994 µV versus 4.72456 and 4.95988 µV from an ngspice transient at 0.25 ps over 50–150 ns. Both engines report conductance resets. |
+| 25–27 | [BDF winding checks](../bdf/README.md) compare averages to 20× refinement. Switching detail is harder. At 55 sampled times on 27 the secondary can move 0.30 V even when the average changes by less than 1 µV. Its reset winding is labeled inverted but wired in phase. In the first 30 µs reversing only that winding changes the modeled switch peak from 1727 V to 604 V. The replay keeps the supplied polarity. |
+
+## Still open
+
+* **08** completes warmup but runs out of steps during shooting. A separate
+  transient loses about 3.96 µC from the 22 µF output between 200 and
+  210 µs. The full Newton update can put a diode junction hundreds of
+  volts forward. Shortening that update avoids the nonfinite evaluation
+  here. There is still no verified orbit or periodic AC response.
+* **11–13** retain the two [gate-current harmonic diagnostics](../rf/README.md)
+  and a failed oscillator phase search. The Quetta controls use explicit
+  changes to the current model or observation window.
+* **28** moves about −2.65 mV between equal drive phases at 500 and 600 ns.
+  The unshifted Newton step would change the output by −1.41 V. The next
+  trial stalls within a femtosecond. [Shooting](../../docs/shooting.md)
+  now reports the work and progress instead of spending the full budget.
+  Neither a startup drift nor a failed correction rules out another orbit.
+
+Default solves above use automatic dispatch. Explicit alternative methods
+can still reach the step limit. These are modeled circuit checks, with no
+bench measurements.
