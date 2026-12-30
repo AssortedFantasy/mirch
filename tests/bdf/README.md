@@ -1115,3 +1115,14 @@ On Ronna 05 the 12-pulse rectifier used 513,651 factorizations against
 4,755,879 at `afbe1b5`. At 2.9 ms the output changed by 0.61 µV to
 214.879951 V. Tightening both tolerances tenfold on the old path gave
 214.879902 V. ngspice Gear with a 5 ns step cap gave 214.8802 V.
+
+### Current-excited tanks
+
+On Ronna 04, SDIRK2 exhausted a million steps at 89.30 µs. BDF reached
+150 µs but dropped order 22 times, with a late peak of 157.615 V. At
+100× tighter tolerances BDF and trapezoidal gave 157.752 and 157.753 V.
+The current-driven MOS tank path uses BDF with a smaller step controller
+target at order five to limit phase drift. All acceptance and winding
+guards still apply. The default now gives 157.763 V in 41,979 steps.
+The test exchanges the kick and observation ends. Explicit trapezoidal at
+default tolerances remains less accurate here (158.795 V).

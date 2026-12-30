@@ -934,3 +934,12 @@ for metric, budget in [("out", 2e-6), ("peak", 5e-4), ("last", 1e-6)]:
 for outside in (pwm.replace("C2 load", "Cgate gate 0 1p\nC2 load"),
                 pwm.replace(".2*v(error)", "if(v(error)>0,.04,.01)")):
     assert run(outside, "tran.method=bdf", status="failed") == "E_OPTION"
+
+# Reversing the kick interchanges the primary ends. Interchanging the
+# observations must preserve the envelope, including the late peak.
+royer = next((ROOT / "tests/ronna/cases").glob("04_*.cir")).read_text()
+for deck in (royer, royer.replace("0 d1 pwl", "0 d2 pwl").replace("v(d1)", "v(d2)")):
+    row = run(deck)
+    check(row, "vd1_max", 157.752, .04)
+    check(row, "vd1_min", 6.319, .001)
+    assert row["stats"]["steps"] < 70000, row["stats"]

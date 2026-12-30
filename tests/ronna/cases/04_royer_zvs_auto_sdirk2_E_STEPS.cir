@@ -1,0 +1,27 @@
+* R32B Self-Oscillating Royer / Mazilli ZVS Push-Pull Converter (MOS1 + K=0.98)
+.model nmos_sw nmos level=1 vto=2.0 kp=2.0 lambda=0.01
+.model dfast d is=1e-12 n=1.1 rs=0.1 cjo=30p tt=10n
+Vbus in 0 12
+Lchoke in ct 200u
+Lp1 ct d1 50u
+Lp2 d2 ct 50u
+Ls s1 0 50u
+K1 Lp1 Lp2 0.98
+K2 Lp1 Ls 0.98
+K3 Lp2 Ls 0.98
+Ctank d1 d2 100n
+Cd1 d1 0 200p
+Cd2 d2 0 200p
+* Cross-coupled gate bias with pull-up resistors and fast discharge diodes
+Rgu1 in g1 1k
+Rgu2 in g2 1k
+Dg1 g1 d2 dfast
+Dg2 g2 d1 dfast
+M1 d1 g1 0 0 nmos_sw w=1 l=1
+M2 d2 g2 0 0 nmos_sw w=1 l=1
+Rload s1 0 20
+Ikick 0 d1 pwl(0 0 1u 50m 2u 0)
+.tran to=150u
+.measure vd1_max v(d1) max from=100u to=150u
+.measure vd1_min v(d1) min from=100u to=150u
+.end

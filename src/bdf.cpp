@@ -1932,6 +1932,8 @@ public:
         const bool mos_converter = !trap && !switches && !channels.empty() &&
                                    !windings.empty() && pulsed_mos_rectifier(c);
         if (pwm) behavior.start(c,x,false);
+        const bool free_tank = !trap && !switches && !windings.empty() &&
+                               !channels.empty() && current_driven_tank(c);
         const bool rectifier = !switches && (trap || !windings.empty()) && sine_rectifier(c);
         const bool converter = pwm || mos_converter || (rectifier && !trap) || (switches && switches->rectifier());
         if (trap && rectifier) {
@@ -2134,7 +2136,12 @@ public:
                     // retaining the full projected test on every state.
                     double scale = pwm ? 3 : converter ? 6 : 2;
                     double pi;
-                    if (trap && converter) {
+                    // Free oscillations accumulate phase error. A smaller
+                    // full-order target also prevents repeated drops to
+                    // the more dissipative order-two winding fallback.
+                    if (free_tank && f.k==5) {
+                        pi=std::pow(128*error,-.9/6)*std::pow(128*prior,.4/6);
+                    } else if (trap && converter) {
                         // The full projected quadratic predictor misses
                         // by O(h*(h+h1)*(h+h1+h2)). Near uniform spacing
                         // its log slope in the new step alone is 11/6.
