@@ -400,6 +400,12 @@ conductance gives `zero_conductance` without a value. The row is
 `incomplete` and retains the other results. A singular bias or linear
 system fails the solve.
 
+An unloaded, insulated BSIM4 gate draws no DC current even with
+distributed gate resistance. For `rgatemod=3`, the transfer calculation
+keeps the two series conductances separate at the gate midpoint to
+avoid a spurious leakage path. A proposed common voltage on an idle
+gate network must pass the original current balance check.
+
 Try `out/mirch run tests/tf/amplifier.cir Vin.dc=.5`. Changing the gate
 bias from 0.8 V to 0.5 V reduces the common-source gain magnitude from
 4 to 1. The [checks](../tests/tf/check.py) also compare this derivative

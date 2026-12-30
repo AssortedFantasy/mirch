@@ -3,6 +3,11 @@
 #include "stamp.hpp"
 #include "switches.hpp"
 #include "wide_float.hpp"
+#ifdef MIRCH_BSIM4
+#include "../models/bsim4/bsim4.h"
+#include <map>
+#include <string_view>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -149,6 +154,36 @@ Balance balance(const Circuit& c, int a, int b, int seed, const Vec& x) {
     return {anchor,std::move(inside)};
 }
 
+#ifdef MIRCH_BSIM4
+// With rgatemod=3 the private midpoint diagonal is a rounded sum
+// of two series conductances. One lost bit looks like a DC gate leak.
+// Restore the two separate terms only for a pure series row whose
+// original diagonal is exactly that rounded sum.
+void split_midgate(const Circuit& c, Entries& matrix) {
+    struct Row { int diagonal = -1, count = 0; double g[2]{}; };
+    std::map<int,Row> rows;
+    for (const auto& d : c.devices) if (d.bsim_count && !d.bsim_gate_current && d.pin[1] >= 0)
+        for (int j=0; j<d.bsim_count; ++j)
+            if (std::string_view(mirch_bsim4_suffix(d.bsim.get(),j+4)) == "midgate")
+                rows.try_emplace(d.bsim_start+j);
+    if (rows.empty()) return;
+    for (size_t i=0; i<matrix.size(); ++i) {
+        auto [r,j,v] = matrix[i];
+        auto it = rows.find(r);
+        if (it == rows.end() || !v) continue;
+        auto& row = it->second;
+        if (r == j && row.diagonal < 0) row.diagonal = i;
+        else if (r != j && v < 0 && row.count < 2) row.g[row.count++] = -v;
+        else rows.erase(it);
+    }
+    for (const auto& [r,row] : rows)
+        if (row.diagonal >= 0 && row.count == 2 && matrix[row.diagonal].value == row.g[0]+row.g[1]) {
+            matrix[row.diagonal].value = row.g[0];
+            matrix.push_back({r,r,row.g[1]});
+        }
+}
+#endif
+
 Results at_bias(const Circuit& c, const Vec& x, const DCNodes& wide, Stats& stats) {
     const auto& source = c.devices.at(c.opt.tf_source);
     const auto& output = c.queries.at(0);
@@ -171,6 +206,9 @@ Results at_bias(const Circuit& c, const Vec& x, const DCNodes& wide, Stats& stat
     }
     // Check both drives against the individual device stamps. Preserve
     // the low parts for drops that vanish if both ends round to one rail.
+#ifdef MIRCH_BSIM4
+    split_midgate(c,jac.df);
+#endif
     retain_ac_reciprocals(c,jac);
     Linear factor;
     AcDrives drives(c,jac.df,factor,true);

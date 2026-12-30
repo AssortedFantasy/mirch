@@ -250,28 +250,32 @@ bool tie_idle(const Circuit& c, const Vec& drive, Vec& x, Vec& tail) {
 // If a connected set of such rows has just one outside node, all internal
 // phasors can equal that node's. Retain its low part too. A tiny external
 // drive or a second boundary invalidates this argument. Recheck every row.
+template<int parts>
 bool tie_islands(const Circuit& c, const Entries& matrix, const Vec& drive,
                  Vec& x, Vec& low, double relative=0) {
     if (low.empty()) return false;
-    struct Row { Sum sum[2][2]; bool external = false; };
-    auto peak = [&](int i) { return std::max(std::abs(x[2*i]),std::abs(x[2*i+1])); };
+    struct Row { Sum sum[parts][parts]; bool external = false; };
+    auto peak = [&](int i) {
+        if constexpr (parts == 1) return std::abs(x[i]);
+        else return std::max(std::abs(x[2*i]),std::abs(x[2*i+1]));
+    };
     vector<Row> rows(c.nodes);
-    for (auto [r,j,g] : matrix) if (g && r/2 < c.nodes) {
-        auto& row = rows[r/2];
-        if (j/2 >= c.nodes ||
-            std::abs(peak(r/2)-peak(j/2)) > relative*peak(r/2))
+    for (auto [r,j,g] : matrix) if (g && r/parts < c.nodes) {
+        auto& row = rows[r/parts];
+        if (j/parts >= c.nodes ||
+            std::abs(peak(r/parts)-peak(j/parts)) > relative*peak(r/parts))
             row.external = true;
-        else row.sum[r%2][j%2].add(g);
+        else row.sum[r%parts][j%parts].add(g);
     }
     for (int i = 0; i < c.nodes; ++i) {
         auto& row = rows[i];
-        row.external |= drive[2*i] || drive[2*i+1];
+        row.external |= drive[parts*i] || (parts == 2 && drive[2*i+1]);
         for (auto& part : row.sum) for (auto& coefficient : part)
             row.external |= coefficient.value() != 0;
     }
     NodeGroups groups(c.nodes);
     for (auto [r,j,g] : matrix)
-        if (g && r/2 < c.nodes && !rows[r/2].external) groups.join(r/2,j/2);
+        if (g && r/parts < c.nodes && !rows[r/parts].external) groups.join(r/parts,j/parts);
     vector<int> anchor(c.nodes, -1);
     for (int i = 0; i < c.nodes; ++i) if (rows[i].external) {
         auto& ref = anchor[groups.find(i)];
@@ -281,10 +285,29 @@ bool tie_islands(const Circuit& c, const Entries& matrix, const Vec& drive,
     for (int i = 0; i < c.nodes; ++i) {
         int ref = anchor[groups.find(i)];
         if (ref < 0 || ref == i) continue;
-        for (int k : {0,1}) {
-            changed |= x[2*i+k] != x[2*ref+k] || low[2*i+k] != low[2*ref+k];
-            x[2*i+k] = x[2*ref+k];
-            low[2*i+k] = low[2*ref+k];
+        for (int k=0; k<parts; ++k) {
+            changed |= x[parts*i+k] != x[parts*ref+k] || low[parts*i+k] != low[parts*ref+k];
+            x[parts*i+k] = x[parts*ref+k];
+            low[parts*i+k] = low[parts*ref+k];
+        }
+    }
+    // At DC an insulated gate may be driven through several contacts,
+    // including private compact-model nodes. If the only remaining term
+    // at the anchor is one branch current, that current must be zero.
+    // Require the raw voltage coefficients to cancel in the same island.
+    if constexpr (parts == 1) {
+        vector<int> branch(c.nodes,-1);
+        vector<Sum> net(c.nodes);
+        for (auto [r,j,g] : matrix) if (g && r < c.nodes && anchor[groups.find(r)] == r) {
+            if (j >= c.nodes) branch[r] = branch[r] == -1 ? j : -2;
+            else if (groups.find(r) != groups.find(j)) branch[r] = -2;
+            else net[r].add(g);
+        }
+        for (int i=0; i<c.nodes; ++i) {
+            int j = branch[i];
+            if (j < 0 || drive[i] || net[i].value() != 0) continue;
+            changed |= x[j] != 0 || low[j] != 0;
+            x[j] = low[j] = 0;
         }
     }
     return changed;
@@ -446,7 +469,7 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
             bad = defect<parts>(c,matrix,x,tail,drive,rhs,false);
             if (bad < 0) return tail;
         }
-        if (pass == 4 && parts == 2 && tie_islands(c,matrix,drive,x,tail)) {
+        if (pass == 4 && tie_islands<parts>(c,matrix,drive,x,tail)) {
             bad = defect<parts>(c,matrix,x,tail,drive,rhs,false);
             if (bad < 0) return tail;
         }
@@ -454,8 +477,8 @@ Vec solve_component(const Circuit& c, const Entries& matrix, Linear& factor, Vec
         // boundary by one rounded bit even after refinement (OPA1611).
         // Propose the wider group only on failure, and require the same
         // unmodified branch residual test on every equation.
-        if (pass == 4 && parts == 2 &&
-            tie_islands(c,matrix,drive,x,tail,16*std::numeric_limits<double>::epsilon())) {
+        if (pass == 4 &&
+            tie_islands<parts>(c,matrix,drive,x,tail,16*std::numeric_limits<double>::epsilon())) {
             bad = defect<parts>(c,matrix,x,tail,drive,rhs,false);
             if (bad < 0) return tail;
         }

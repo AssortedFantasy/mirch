@@ -526,6 +526,31 @@ M1 drain gate 0 0 n w=1u l=150n
     assert "compact AC" in bad["error"]["message"]
 
 
+def check_gate_contacts(args):
+    # An insulated gate draws no DC current through any number of
+    # contacts. A shunt on the outer pin makes the input a divider.
+    for shunt, expected in (("", None), ("Rx g 0 1meg", 1001000)):
+        for mode in range(4):
+            deck = f"""Vs rail 0 1.2
+Vg x 0 .7
+Rs x g 1k
+{shunt}
+Rl rail y 1k
+Mamp y g 0 0 ch w=10u l=100n nf=4
+.model ch nmos level=54 version=4.8.3 rgatemod={mode} vth0=.4 toxm=2.5n u0=.035 vsat=120k
+.tf v(y) Vg
+"""
+            result = run(args,deck,"run","--json",fail=expected is None)["results"]
+            if expected is None:
+                assert result["rin"]["status"] == "zero_conductance", result
+            else:
+                assert math.isclose(result["rin"]["value"],expected,rel_tol=1e-10), result
+            if mode == 0:
+                reference = result
+            for name in ("gain","rout"):
+                assert math.isclose(result[name]["value"],reference[name]["value"],rel_tol=1e-10), result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mirch", type=Path)
@@ -540,6 +565,7 @@ def main():
         check_compact_ac(args, path)
         check_reversal(args, path)
         check_extrema(args)
+        check_gate_contacts(args)
 
 
 if __name__ == "__main__":
