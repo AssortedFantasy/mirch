@@ -211,6 +211,15 @@ enforces these conditions, including the nonlinear bias solve.
   1/3 V crossing at 551 ps. Streaming both histories exhausted the
   64-step budget at 64 ps. Both methods are checked against the same
   charged-clamp calculation above.
+
+  With explicit `tran.method=sdirk2`, a grounded resistor R at the far
+  end of an otherwise isolated linear link also gives the exact return.
+  Delay the launch by two flights and multiply by (R − Z)/(R + Z).
+  The matched source absorbs that return. Both ends and source current
+  remain observable, even in a trace. The Yocto 34 pulse through a
+  10 fs link took 111 steps to 10 ns with a 100 ps cap. On `9b484b9`
+  a million steps reached only 9.50 ns. The [line test](check.py)
+  checks positive and negative echoes and stops partway through a ramp.
 * **line-periodic** answers measurements on the grounded source, series
   resistor, line and resistive load topology above with one PULSE source.
   The line may have multiple equal-impedance, ground-referenced sections.

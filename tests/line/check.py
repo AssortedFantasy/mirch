@@ -801,6 +801,29 @@ Bsum z 0 V={idt(if((v(b)>.25)&(time<1.75n),v(b)/1n,0),.25)}
 
 
 def matched_source():
+    # A tiny delay need not constrain SDIRK stages when the matched
+    # source absorbs the only return. Keep both histories observable,
+    # including the final partial ramp and a negative reflection.
+    for r in (25, 50, 100):
+        rho = (r-50)/(r+50)
+        short = RAMP + """.tran to=1n maxstep=10p maxsteps=200
+.measure near v(a) at=.55n
+.measure far v(b) at=.55n
+.measure drawn i(Vdrive) at=.55n
+"""
+        fast = run(short, "Rl.r="+str(r), "T1.td=10f", "tran.method=sdirk2")
+        assert fast["stats"]["method"] == "line-matched", fast
+        check(fast, "near", (.5+rho*.4998)/2)
+        check(fast, "far", (1+rho)*.4999/2)
+        check(fast, "drawn", (rho*.4998-.5)/100)
+    mid = run(RAMP+".tran to=.55n\n.measure near v(a) at=.55n\n",
+              "T1.td=1p", "tran.method=sdirk2")
+    check(mid, "near", (.5+.48/3)/2)
+    for load in ("Rs.r=50.0001", "Rl.r=100"):
+        extra = "Rtap b 0 100\n" if load.startswith("Rl") else ""
+        mismatch = run(extra+short, load, "T1.td=10f", "tran.method=sdirk2", status="failed")
+        assert mismatch["error"]["code"] == "E_STEPS", mismatch
+
     # A billion flights, but no observable return. The far side sees a
     # retarded Thevenin source through 50 ohms. The linear B load is
     # equivalent to a 100 ohm resistor.

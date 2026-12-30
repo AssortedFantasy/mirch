@@ -96,21 +96,39 @@ bool same_voltage(double a, double b) {
 struct Launch {
     int receiver = -1;
     Vec current;
+    Vec reflected;
 };
+
+// A grounded resistor sends back a constant fraction of the incident
+// wave. Reject any other port connection, including control taps. The
+// returning Norton history is then known even for a full trace.
+std::optional<double> reflection(const Circuit& c, const Port& load) {
+    if (load.n >= 0 || load.p < 0) return {};
+    const Device* resistor = nullptr;
+    for (const auto& d : c.devices) {
+        if (d.kind == Kind::T || std::ranges::find(d.pin,load.p) == d.pin.end()) continue;
+        if (resistor || d.kind != Kind::R || std::min(d.pin[0],d.pin[1]) >= 0 || d.value <= 0)
+            return {};
+        resistor = &d;
+    }
+    if (!resistor || !std::isfinite(resistor->value + load.z)) return {};
+    return (resistor->value - load.z)/(resistor->value + load.z);
+}
 
 // At a grounded ideal source behind exactly Z, 2v - a = Vdrive.
 // A return can change only the near voltage and source current. If
 // neither feeds a probe or equation, the receiver's Norton drive is
 // known for the entire run. Keep the DC injection at the unused end
 // so bias checks still cover the physical network.
-Launch matched_launch(const Circuit& c, const Bias& dc) {
-    if (dc.ports.size() != 2 || c.queries.empty()) return {};
+Launch matched_launch(const Circuit& c, const Bias& dc, bool full) {
+    if (dc.ports.size() != 2 || (!full && c.queries.empty())) return {};
     // Removing the flight-time cap could miss a short response such
     // as a narrow peak in a nonlinear function of a voltage ramp.
     // Lift it only when each source segment gives an affine solution.
-    if (c.opt.maxstep > dc.ports.front().delay) {
+    if (full || c.opt.maxstep > dc.ports.front().delay) {
         for (const auto& d : c.devices) {
             if (d.physics) {
+                if (full) return {};
                 const auto& law = physics_model_props(*d.physics->model);
                 if (!law.is_linear || law.has_charge || d.physics->guarded) return {};
             } else if (d.kind != Kind::R && d.kind != Kind::I && d.kind != Kind::V &&
@@ -152,11 +170,18 @@ Launch matched_launch(const Circuit& c, const Bias& dc) {
             return false;
         };
         if (std::any_of(c.devices.begin(),c.devices.end(),touched)) continue;
-        if (std::any_of(c.queries.begin(),c.queries.end(),[&](const Query& q) {
+        if (!full && std::any_of(c.queries.begin(),c.queries.end(),[&](const Query& q) {
             return q.device_current >= 0 || hidden(q.index) || hidden(q.negative);
         })) continue;
         auto input = [&](double t) { return drive->source.at(t,drive->value)/p.z; };
-        Launch launch{1-j,{0,input(0)}};
+        Launch launch{1-j,{0,input(0)},{}};
+        double rho = 0;
+        if (full) {
+            auto r = reflection(c,other);
+            if (!r) continue;
+            rho = *r;
+            launch.reflected = {0,rho*input(0)};
+        }
         auto& wave = launch.current;
         for (double t=0; std::isfinite(t); t=drive->source.next(t)) {
             t = std::min(t,c.opt.stop);
@@ -169,6 +194,13 @@ Launch matched_launch(const Circuit& c, const Bias& dc) {
             if (!std::isfinite(current)) return {};
             wave.push_back(arrival);
             wave.push_back(current);
+            if (rho != 0) {
+                double echo = arrival+p.delay;
+                auto& back = launch.reflected;
+                if (!std::isfinite(echo) || echo <= arrival || echo <= back[back.size()-2]) return {};
+                back.push_back(echo);
+                back.push_back(rho*current);
+            }
             if (arrival >= c.opt.stop) break;
         }
         return launch;
@@ -229,6 +261,7 @@ void delayed(Circuit& network, const Bias& dc, const Sample& sample, Stats& stat
         d.pin = {p.n,p.p,-1,-1};
         d.source.wave = Wave::PWL;
         if (int(j) == matched.receiver) d.source.args = std::move(matched.current);
+        else if (!matched.reflected.empty()) d.source.args = std::move(matched.reflected);
         else d.source.args = {0,p.bias/p.z};
         network.devices.push_back(std::move(d));
     }
@@ -676,9 +709,13 @@ void line(const Circuit& c, const Sample& sample, Stats& stats, LineMode mode,
     Launch matched;
     // A trace can expose an otherwise unobserved return at the source.
     // It still permits bounded interpolation of the incoming waves.
-    if (mode == LineMode::Auto && compiled && !clocked && !smooth_drive && !switches)
-        matched = matched_launch(c,dc);
-    if (matched.receiver >= 0)
+    if (!clocked && !smooth_drive && !switches) {
+        if (mode == LineMode::Auto && compiled) matched = matched_launch(c,dc,false);
+        else if (c.opt.method == TranMethod::Sdirk2) matched = matched_launch(c,dc,true);
+    }
+    if (!matched.reflected.empty())
+        stats.dispatch = "SDIRK2 with exact launch and reflected waves at a matched source.";
+    else if (matched.receiver >= 0)
         stats.dispatch = "A matched source absorbs all unobserved returns. Delay its waveform directly.";
     delayed(network,dc,sample,stats,jump,unresolved,std::move(matched),switches,generic);
 }
