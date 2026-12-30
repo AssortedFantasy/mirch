@@ -1037,6 +1037,33 @@ Suppressing PI reductions when the defect is below 0.1 of budget got
 the first 100 mV separation at 17.72742 ns, within 0.12 ps of exponential
 growth. Every trial still has to pass the original error checks.
 
+### Grounded MOS gates and nonlinear ringing
+
+Winding coupling is unnecessary for a pulse-driven switch to excite a
+long train of oscillations. The same corrected BDF5 formula described
+below also covers level 1 and BSIM4 channels with grounded source
+and bulk, ground-referenced pulse drives, a load, external capacitance
+and junction storage behind positive contact resistance. Each gate is
+directly driven. With BSIM4 each driver can instead have one series resistor. The circuit
+starts from DC. The order guard and all charge tests remain active.
+
+Run `python3 tests/bdf_quality/check.py out/mirch-models --compact`.
+For a saturated channel sinking a quadratic current ramp into 20 nH
+and 1 nF, the analytic drain voltage after 200.125 periods is
+4.955706 V. At `9b484b9` ordinary BDF took 76,278 steps and gave
+5.014766 V. Corrected BDF took 11,328 steps and gave 4.955918 V.
+A separate boost test compares BSIM4 output and inductor current to
+SDIRK2 with and without a gate resistor.
+
+On the Yocto unsnubbed boost, SEPIC, Ćuk and BSIM4 flyback, BDF
+took 422,183, 368,723, 377,568 and 806,108 steps. Tightening to
+`tran.rtol=5e-7 tran.atol=5e-10 tran.maxsteps=4000000` changed
+the reported output voltages by less than 2 µV. At 55 fast-node
+samples the largest shifts were 3.4, 1.0, 2.7 and 30 mV respectively
+(rounded up). Use `sw` for the first three and `sec` for the last,
+with `random.Random(700).sample(range(1, stop_us*10000), 55)` in
+100 ps units. These comparisons cannot bound global phase error.
+
 ### Floating MOS gates and nonlinear ringing
 
 A high-side gate can follow its source while an ideal pulse fixes

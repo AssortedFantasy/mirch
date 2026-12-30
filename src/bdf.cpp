@@ -47,11 +47,12 @@
 
 namespace mirch {
 
-// For uncoupled package leads, admit one series gate resistor
+// For a source-referenced gate, admit one series gate resistor
 // between each pulse and its insulated gate. The pulse must still
 // reference that channel's source. Keep gate capacitance and the
 // complete RLC network in both the circuit and the defect tests.
-static bool package_drives(const Circuit& c, std::map<std::pair<int,int>,bool>& floating) {
+static bool package_drives(const Circuit& c, std::map<std::pair<int,int>,bool>& floating,
+                           const vector<bool>& pulse) {
     vector<int> lead(c.nodes,-1), count(c.nodes);
     for (const auto& d : c.devices) {
         auto [p,n,u,v]=d.pin;
@@ -69,6 +70,7 @@ static bool package_drives(const Circuit& c, std::map<std::pair<int,int>,bool>& 
     for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {
         int gate=d.pin[1], source=d.pin[2];
         if (gate<0 || count[gate]!=1 || lead[gate]<0 || count[lead[gate]]!=2) return false;
+        if (source<0 && pulse[lead[gate]]) continue;
         auto drive=floating.find(std::minmax(lead[gate],source));
         if (drive==floating.end()) return false;
         drive->second=true;
@@ -86,7 +88,7 @@ bool pulsed_mos_rectifier(const Circuit& c, bool dispatch) {
     // original DC-started, pulse-only converters.
     if ((c.prebias && !(dispatch && c.prebias.release_at_zero)) || c.opt.given || c.opt.rtol>1e-4)
         return false;
-    bool sine=false, contacted=true;
+    bool sine=false, contacted=true, compact=false, grounded=true;
     bool coupled=false, storage=false, load=false, diode=false, channel=false;
     vector<bool> pulse(c.nodes);
     std::map<std::pair<int,int>,bool> floating;
@@ -106,7 +108,9 @@ bool pulsed_mos_rectifier(const Circuit& c, bool dispatch) {
             break;
         case Kind::L: case Kind::D: break;
         case Kind::NMOS: case Kind::PMOS:
-            if (d.model.level!=1 || (d.model.gamma && d.pin[3]!=d.pin[2])) return false;
+            if (d.model.level==54) compact=true;
+            else if (d.model.level!=1 || (d.model.gamma && d.pin[3]!=d.pin[2])) return false;
+            grounded &= d.pin[2]<0 && d.pin[3]<0;
             channel=true;
             break;
         case Kind::V:
@@ -130,9 +134,20 @@ bool pulsed_mos_rectifier(const Circuit& c, bool dispatch) {
     // the only electric storage in a pulse-driven winding bridge.
     if ((!storage && !sine) || !load || !diode || !channel) return false;
     if ((c.prebias || sine) && !contacted) return false;
-    if (!coupled && !sine) {
-        if (std::any_of(pulse.begin(),pulse.end(),[](bool value){return value;}) ||
-            !package_drives(c,floating)) return false;
+    // A grounded pulse can drive a grounded-source switch with or
+    // without winding coupling. Include BSIM4 with its body tied to
+    // the source. Retain compact charge and the gate lead in Newton
+    // and the defect tests, even when the driver is ideal.
+    bool grounded_drive=grounded && floating.empty() && !sine && !c.prebias && contacted;
+    if (compact && !grounded_drive) return false;
+    if (grounded_drive) {
+        bool direct=true;
+        for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS)
+            direct &= d.pin[1]>=0 && pulse[d.pin[1]];
+        if (!direct && (!compact || !package_drives(c,floating,pulse))) return false;
+    } else if (!coupled && !sine) {
+        if (dispatch || std::any_of(pulse.begin(),pulse.end(),[](bool value){return value;}) ||
+            !package_drives(c,floating,pulse)) return false;
     } else for (const auto& d : c.devices) if (d.kind==Kind::NMOS || d.kind==Kind::PMOS) {
         const int gate=d.pin[1];
         if (gate<0) return false;
@@ -2175,7 +2190,7 @@ public:
         }
         sample(0,x);
         double t=0, edge=boundary(t);
-        const bool mos_converter = !trap && !switches && !channels.empty() &&
+        const bool mos_converter = !trap && !switches && (!channels.empty() || compact) &&
                                    !windings.empty() && pulsed_mos_rectifier(c);
         if (pwm) behavior.start(c,x,false);
         const bool free_tank = !trap && !switches && !windings.empty() &&

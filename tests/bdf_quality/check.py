@@ -320,6 +320,26 @@ D1 0 d dm
     check(row, "i", i, 12e-6, "A")
     check(row, "j", -i, 12e-6, "A")
 
+    # Turn the current source upside down. A grounded-source channel
+    # sinks the same pulse into a single leakage inductance returned
+    # to 5 V. After 200.125 periods even modest phase error is visible.
+    grounded = f"""Vbus d 0 5
+V1 g 0 pulse(1 2 0 {tr} 1n 10u 20u)
+.model n nmos level=1 vto=1 kp=.2
+M1 s g 0 0 n w=1 l=1
+L1 d s 20n
+C1 s 0 {c}
+R1 s d {r}
+D1 0 d dm
+.model dm d is=1p rs=.1 cjo=20p
+.tran to={end} maxsteps=16000
+.measure v v(s) at={end}
+.measure i i(L1) at={end}
+"""
+    row = execute(binary, grounded)
+    check(row, "v", 5-v, 300e-6, "V")
+    check(row, "i", i, 35e-6, "A")
+
     # Move both junctions onto the resonant nodes. Now the frequency
     # depends on amplitude. Integrate the independent two-state ODE
     # with RK4, splitting at the end of the ramp. The peak below 2 V
@@ -674,6 +694,29 @@ def second_write(binary):
 
 
 def compact_dispatch(binary):
+    # Compare direct and resistor-fed pulse drivers against SDIRK2.
+    # Use each circuit's own reference since charging the gate takes time.
+    for drive in ("V1 g 0", "Rg x g 5\nV1 x 0"):
+        deck = f"""Vbus d 0 2.5
+{drive} pulse(0 3.3 0 5n 5n 990n 2u)
+.model n nmos level=54 version=4.8.3 vth0=.475 u0=.05
+M1 s g 0 0 n w=500u l=.5u
+L1 d s 10u
+D1 s out dm
+.model dm d is=1u n=1.1 rs=.05 cjo=10p
+C1 out 0 10u
+R1 out 0 50
+.tran to=1900n maxstep=50n
+.measure out v(out) at=1900n
+.measure peak i(L1) at=990n
+"""
+        row = execute(binary, deck)
+        if row["stats"]["method"] != "bdf":
+            raise AssertionError(row["stats"])
+        ref = execute(binary, deck, edits=("tran.method=sdirk2",))
+        check(row, "out", ref["results"]["out"]["value"], 5e-6, "V")
+        check(row, "peak", ref["results"]["peak"]["value"], 5e-6, "A")
+
     # The six-stage chain has a 6000-step budget. Tightening either
     # control used to select SDIRK2. Tight atol then exhausted the budget.
     # Check propagation against ngspice 47 Gear at 0.1 ps maxstep,
