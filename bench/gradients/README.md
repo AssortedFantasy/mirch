@@ -11,6 +11,9 @@ and derivatives of the named observations they use. For a checked design,
 `--wrt NAME` follows a single named override through all its uses.
 In a native deck, `--wrt R1.r`, `--wrt Mn1.w` or `--wrt ac.freq`
 selects one resolved coordinate. Device lookup is case insensitive.
+Use `--wrt` with a [top-level native parameter](../../tests/gradients/shared.md)
+to follow its full binding. Transient perturbations can reuse the nominal
+BDF step times while checking each circuit independently.
 Constant sources use `.dc`, AC excitation amplitudes use `.ac` and
 controlled E and G sources use `.gain`. F and H accept `.gain` in DC
 and AC. A selected edit requests only the compact geometry stencils

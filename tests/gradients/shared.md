@@ -73,6 +73,43 @@ the same card, yet an intermediate edit to 1.0000100005 fails with
 dimensions. The box can be conservative for correlated width and length
 changes, and an unsampled excursion outside it can still escape detection.
 
+## Why reuse a transient grid?
+
+When automatic dispatch chooses BDF for a native parameter, the nominal
+solve saves each accepted endpoint and its next scheduled corner. Each
+perturbed circuit solves its own bias and proposes those same step times.
+A changed corner, incompatible startup or step limit, or rejected trial
+returns that circuit to adaptive stepping. Every trial retains the ordinary
+error and convergence checks. Only the endpoint and corner times are
+stored, two doubles per nominal step.
+
+In `derivative_scope`, `nominal_steps` counts accepted nominal steps.
+`matched_steps` sums the accepted prefixes across all four perturbations.
+Even full agreement on the grid can preserve a common discretization
+error. Check the slope with smaller steps and separate finite edits.
+
+At `afbe1b5`, Ronna case 02 took 294 BDF steps in each solve but had
+different interpolation brackets at 140 ps. The one-sided slopes split
+by 0.508% of the fine centered slope. Replay matches all 1,176 perturbed
+steps and gives −241321.88 V/m. For an independent numerical check, set
+the NMOS width to 1999 and 2001 nm in ordinary forward runs. The slopes
+at 125 and 62.5 fs step ceilings are −241322.09 and −241322.16 V/m.
+They use the same BSIM4 equations. The [core test](shared.py) also
+checks a level 1 transistor against the exact RC response to its
+quadratic drain-current ramp and requires an unresolved slope at a
+moving sample on a pulse corner.
+
+```sh
+python3 tests/gradients/shared.py out/mirch
+deck=tests/ronna/cases/02_sens_b4_rg3_param_inconsistent_slopes.cir
+out/mirch-models sensitivity "$deck" --wrt wn --json
+for step in 125f 62.5f; do
+    for width in 1999n 2001n; do
+        out/mirch-models --generic "$deck" "Mn.w=$width" "tran.maxstep=$step"
+    done
+done
+```
+
 ## How small a change can a transient resolve?
 
 In the [mixed buffer](../mi_device/buffer.mi), changing the bulk driver

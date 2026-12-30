@@ -26,6 +26,7 @@ struct Request {
     // In-process alternative to a file. Each callback borrows one
     // physical row, excluding time, in the same order as the CSV fields.
     std::function<void(double,const Vec&)> trace_sink;
+    struct BdfGrid* bdf_grid = nullptr; // optional step proposals for parameter stencils
     bool tracing() const { return !trace.empty() || bool(trace_sink); }
     bool specialized() const { return strategy != Strategy::Auto && strategy != Strategy::Generic; }
 };

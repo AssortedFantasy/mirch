@@ -122,8 +122,54 @@ C1 a 0 'scale + 0.00006103515625'
             assert len(list(base.ask().sweep("Hz"))) == 3
 
 
+def transient_grid(exe):
+    # In saturation the channel draws scale*125 uA times the square
+    # of a unit ramp from 60 to 70 ps. The 40 ps RC convolves this
+    # waveform with an exponential, then settles for 70 ps.
+    deck = """.param scale=1
+Vdd vdd 0 2
+Vg in 0 pulse(0 1 50p 20p 20p 400p 1n)
+.model nch nmos level=1 vto=.5 kp=1m lambda=0
+M1 out in 0 0 nch w={1u*scale} l=1u
+R1 vdd out 1k
+Cl out 0 40f
+.tran to=300p
+.measure vo v(out) at=140p
+"""
+    flags = ["sensitivity", "--json", "--wrt", "scale", "-"]
+    row = run(exe, *flags, source=deck)
+    scope = row["derivative_scope"]
+    assert row["method"] == "bdf" and scope["matched_steps"] == 4*scope["nominal_steps"]
+    vo = row["results"]["vo"]
+    ratio = 40/10
+    remaining = 2*ratio - 2*ratio**2*(1-math.exp(-1/ratio))
+    slope = -.125*(1-remaining*math.exp(-70/40))
+    assert math.isclose(vo["derivatives"]["scale"], slope, rel_tol=2e-5), vo
+    assert vo["value"] == run(exe, "--generic", "-", source=deck)["results"]["vo"]["value"]
+
+    # Moving the strobe across the pulse start gives different one-sided
+    # slopes. The shared grid must preserve the kink and the other answer.
+    kink = run(exe, *flags, source=deck+".measure edge v(in) at='50p*scale'", ok=False)
+    assert kink["results"]["edge"] == {"status":"inconsistent_parameter_slopes", "unit":"V"}
+    assert kink["results"]["vo"] == vo
+
+    # Changing the first corner disables replay from the first step.
+    moving = deck.replace("50p", "'50p*scale'")
+    row = run(exe, *flags, source=moving)
+    assert row["derivative_scope"]["matched_steps"] == 0
+    expected = slope + .125*remaining*math.exp(-70/40)*50/40
+    assert math.isclose(row["results"]["vo"]["derivatives"]["scale"], expected, rel_tol=.001)
+
+    # The outer negative arm shrinks the time constant by a factor of
+    # 42.67. It must reject a nominal step and exhaust a nominal budget.
+    stiff = deck.replace("40f", "'40f*(1+16000*(scale - 1))'")
+    bad = run(exe, *flags, f'tran.maxsteps={scope["nominal_steps"]}', source=stiff, ok=False)
+    assert bad["error"]["code"] == "E_STEPS" and "parameter stencil" in bad["error"]["message"]
+
+
 def shared(exe):
     ac_grid(exe)
+    transient_grid(exe)
     pair = """.param scale=1
 V1 supply 0 1
 R1 supply mid {1k/scale}

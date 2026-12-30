@@ -403,7 +403,8 @@ Results integrate(const Circuit& input, const Request& flags, Stats& stats, bool
     if (method == TranMethod::Bdf || method == TranMethod::Trap) {
         if (switches && !scheduled)
             throw Error("E_OPTION", "BDF and trap need PWL, PULSE or DC voltage drives directly across switch controls.");
-        auto results = bdf(c,meter,sample,jump,stats,flags.profile,mos,switches ? &*switches : nullptr);
+        auto results = bdf(c,meter,sample,jump,stats,flags.profile,mos,
+                           switches ? &*switches : nullptr,flags.bdf_grid);
         if (stats.method != method_name(method))
             throw Error("E_OPTION", "Requested transient method unavailable.");
         trace.finish();

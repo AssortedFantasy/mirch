@@ -10,7 +10,16 @@ struct TransientProfile;
 bool pulsed_mos_rectifier(const Circuit&);
 bool pwm_rectifier(const Circuit&);
 
+// Keep only nominal step endpoints and the next scheduled corner. A
+// perturbed solve may reject a proposal and resume adaptive stepping.
+struct BdfGrid {
+    vector<std::pair<double,double>> steps;
+    bool record = true;
+    size_t matched = 0;
+};
+
 // The meter and trace share accepted, dense-output and right-limit samples.
 // For constrained branch integrals BDF also uses terminal charge differences.
-Results bdf(const Circuit&, Meter&, const Sample&, const Sample& jump, Stats&, TransientProfile*, class MosSamples&, class Switches* = nullptr);
+Results bdf(const Circuit&, Meter&, const Sample&, const Sample& jump, Stats&, TransientProfile*, class MosSamples&,
+            class Switches* = nullptr, BdfGrid* = nullptr);
 } // namespace mirch

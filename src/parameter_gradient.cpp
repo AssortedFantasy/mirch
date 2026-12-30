@@ -2,6 +2,7 @@
 #include "ac_gradient_grid.hpp"
 #include "cli.hpp"
 #include "ac_band.hpp"
+#include "bdf.hpp"
 #include "deck_source.hpp"
 #include "geometry_domain.hpp"
 #include "gradient_cli.hpp"
@@ -225,6 +226,9 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
     RunStats work;
     Request request;
     request.strategy = Strategy::Generic;
+    BdfGrid grid;
+    if (center.opt.analysis == Analysis::Tran) request.bdf_grid = &grid;
+    size_t shared_steps = 0;
     for (int k : {2,0,1,3,4}) {
         try {
             std::ostringstream literal;
@@ -251,7 +255,10 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
                 series = ac_sweep(c,stats,true);
                 linearizations += series.linearizations;
             } else {
+                grid.record = k==2;
+                grid.matched = 0;
                 auto results = simulate(c,request,stats);
+                shared_steps += grid.matched;
                 series.points.push_back({0,stats.method,stats.newton,std::move(results)});
             }
             work.steps += stats.steps;
@@ -330,11 +337,15 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
                   << std::setprecision(17) << failed_hz << " Hz " << failure->what() << '\n';
     std::ostringstream out;
     out << std::setprecision(17);
-    if (human || verbose)
-        (human ? out : static_cast<std::ostream&>(std::cerr))
-            << "Total numerical derivative with respect to " << name << " at " << p.value
-            << (band.count ? ". Five independent sweeps" : ". Five independent solves")
+    if (human || verbose) {
+        auto& info = human ? static_cast<std::ostream&>(out) : std::cerr;
+        info << "Total numerical derivative with respect to " << name << " at " << p.value
+            << (band.count ? ". Five independent sweeps" : ". Five solves")
             << " with steps " << h << " and " << h/2 << ".\n";
+        if (!grid.steps.empty())
+            info << "Matched " << shared_steps << " of " << 4*grid.steps.size()
+                 << " nominal BDF endpoints across four perturbations.\n";
+    }
     if (!human) {
         out << "{\"case\":" << json(id) << ",\"solve\":" << json(failure?"failed":"ok")
             << ",\"status\":" << json(failure?"failed":ok?"ok":"incomplete")
@@ -347,8 +358,10 @@ bool parameter_gradient(const InputSpec& in, BoundCase& data, const string& id, 
         if (!elaboration.empty()) out << R"(,"elaboration":)" << json(elaboration);
         out << ",\"parameters\":{" << json(name) << ':' << p.value
             << "},\"derivative_scope\":{\"parameter\":\"native_parameter\","
-               "\"method\":\"centered_rebind\",\"forward_runs\":5,\"outer_step\":" << h
-            << ",\"binding\":{\"name\":" << json(name) << ",\"field_derivatives\":{";
+               "\"method\":\"centered_rebind\",\"forward_runs\":5,\"outer_step\":" << h;
+        if (!grid.steps.empty())
+            out << ",\"nominal_steps\":" << grid.steps.size() << ",\"matched_steps\":" << shared_steps;
+        out << ",\"binding\":{\"name\":" << json(name) << ",\"field_derivatives\":{";
         bool comma = false;
         for (const auto& [key,value] : fields) {
             out << (comma ? "," : "") << json(key) << ':' << value;

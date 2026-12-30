@@ -1923,7 +1923,7 @@ public:
 
     Vec flow() const { return trap || (controlled && nonlinear) ? sys.f : Vec{}; }
 
-    void run(Vec initial, Switches* switches, Meter& meter) {
+    void run(Vec initial, Switches* switches, Meter& meter, BdfGrid* grid) {
         x=std::move(initial);
         verify=regeneration_check(c,stats);
         if (!mos.empty()) mos.start(c,x);
@@ -1971,6 +1971,7 @@ public:
         bool restart_trap=false;
         BsimStall stall;
         double prior=1;
+        bool replay = grid && !grid->record;
         StepBudget budget;
         while (t<c.opt.stop) {
             if (stats.steps>=c.opt.maxsteps)
@@ -1985,6 +1986,20 @@ public:
             if (proposal>h && unresolved_ramps(h)) h=proposal;
             h=std::clamp(h,tick,step_limit);
             double end = t+h>=edge ? edge : t+(span<1.1*h ? span*.5 : h);
+            // A moving interpolation bracket can swamp a finite
+            // difference. Propose the nominal endpoint on a matching
+            // prefix. Respect the current corner, source limits and
+            // startup scale. Any rejection ends replay on this arm.
+            if (replay && (retries || grid->matched==grid->steps.size())) replay=false;
+            if (replay) {
+                const auto [target,corner] = grid->steps[grid->matched];
+                replay = corner==edge && target<=t+step_limit &&
+                         (past.size()>1 || target<=end);
+                if (replay) {
+                    end=target;
+                    h=target-t;
+                }
+            }
             if (!(end>t))
                 throw Error("E_TIME_RESOLUTION",method_label()+" cannot advance at "+number(t)+" s.");
             bool subcycled=false;
@@ -2246,6 +2261,8 @@ public:
             stats.bdf_scaled_residual=std::max(stats.bdf_scaled_residual,trial_residual);
             report("accepted",error);
             if (StepBudget::near_limit(c,stats)) budget.accept(end-t,test);
+            if (grid && grid->record) grid->steps.emplace_back(end,edge);
+            if (replay) ++grid->matched;
             ++stats.steps;
             if (std::exchange(restart_trap,false)) ++stats.trap_restarts;
             retries=0;
@@ -2293,7 +2310,8 @@ public:
 } // namespace
 
 Results bdf(const Circuit& original, Meter& meter, const Sample& sample,
-            const Sample& jump, Stats& stats, TransientProfile* profile, MosSamples& mos, Switches* switches) {
+            const Sample& jump, Stats& stats, TransientProfile* profile, MosSamples& mos,
+            Switches* switches, BdfGrid* grid) {
     std::unique_ptr<Circuit> released;
     Vec x;
     {
@@ -2307,7 +2325,7 @@ Results bdf(const Circuit& original, Meter& meter, const Sample& sample,
     auto rates = BehaviorRate::prepare(original,released,BehaviorRate::Mode::Direct);
     BDF step(released ? *released : original,stats,sample,jump,profile,mos,rates);
     if (switches && released) throw Error("E_OPTION","Prescribed ddt needs a direct transient without switches.");
-    step.run(std::move(x),switches,meter);
+    step.run(std::move(x),switches,meter,grid);
     return step.finish(meter);
 }
 } // namespace mirch
