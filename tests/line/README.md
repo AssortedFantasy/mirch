@@ -30,6 +30,32 @@ experiment](../../lab/channel/network.md) reads a circuit through
 `inspect`, bounds reflections over arbitrary words and emits the
 worst witnesses as native transient decks.
 
+## Transient sensitivities
+
+For fixed samples and integrals of voltages or solved branch currents,
+`mirch sensitivity --json` reports partial derivatives for the resistors,
+line impedances and flight times. Use `--wrt T1.td` for one field. This
+requires the `line-pwl` solver with `method=auto`, operating-point startup,
+R/E/G terminations and DC, PWL or PULSE drives. Dynamic terminations
+and measurements that select events require a different derivative.
+
+The JSON field `derivative_scope.method` is `centered_line`. Each field
+costs four additional forward solves at relative offsets ±1/16384 and
+±1/32768. Every solve reconstructs its own arrival times and reflections.
+Mirch compares the two centered slopes and the one-sided slopes, then
+uses Richardson extrapolation. A strobe exactly on an arriving corner
+can have different left and right delay derivatives. Such an observation
+gets `inconsistent_parameter_slopes` and no gradient. Other observations
+remain available. The check is empirical. Finite offsets can miss short
+features. Confirm the result with the actual circuit edit.
+
+In the [line test](check.py), a 50 Ω source feeds a 100 Ω receiver through
+a 50 Ω line. After one flight and before the next echo, a 1 V step gives
+`2 Z Rl / ((Rs + Z)(Rl + Z))`, or 2/3 V. Its derivative with respect to
+Z is 1/450 V/Ω. The matched source absorbs the reflection. Changing Z
+also changes the source match, so after three flights the derivative
+from the new echo cancels the first arrival's impedance derivative.
+
 ## Bias-dependent loads
 
 Operating point and AC support [time-invariant compiled laws](../../docs/physics-ir.md).

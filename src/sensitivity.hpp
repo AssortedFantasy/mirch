@@ -30,6 +30,7 @@ struct Sensitivity {
     void check_projection(size_t result, const string& observation) const;
     Stats forward, reverse;
     size_t records = 0;
+    size_t line_runs = 0; // nominal and all perturbations for exact PWL line solves
 };
 
 // Default to available geometry. An explicit true requires every requested

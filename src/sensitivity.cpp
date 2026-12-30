@@ -6,6 +6,7 @@
 #include "linear.hpp"
 #include "meter.hpp"
 #include "magnetics.hpp"
+#include "parameter_stencil.hpp"
 #include "corner.hpp"
 #include "stamp.hpp"
 #include "ac_sensitivity.hpp"
@@ -52,7 +53,7 @@ struct Design {
     vector<detail::PhysicsPartials> physics;
     vector<int> coils;
     vector<bool> is_log;
-    bool has_tv_charge = false;
+    bool has_tv_charge = false, lines = false;
     vector<detail::Geometry> geometry;
     const bool delvto, available;
     Design(const Circuit& c, std::optional<bool> compact_geometry, const CheckedEdit* edit, bool delvto)
@@ -94,6 +95,12 @@ struct Design {
                 // At fixed temperature d log(Xeff) = d log(Xnom). Checked
                 // edits project the physical derivative through their own map.
                 add("r", edit ? d.value : d.nominal_value());
+                break;
+            case Kind::T:
+                check(c.opt.analysis == Analysis::Tran, d.name+" needs transient or AC sensitivity.");
+                lines = true;
+                add("z0",d.value);
+                add("td",d.td);
                 break;
             case Kind::K:
                 add("k",d.value,false);
@@ -255,6 +262,78 @@ struct Design {
         out.gradients.resize(c.queries.size());
     }
 };
+
+// Flight-time edits move the entire event calendar, including echoes.
+// Regenerate it on each arm, even if the nominal line is exactly matched
+// and the perturbed reflection has no counterpart on the nominal grid.
+void line_gradients(const Circuit& c, Design& design) {
+    auto& out = design.out;
+    check(c.opt.method == TranMethod::Auto && !c.opt.given && out.links.empty(),
+          "Transient line derivatives need method=auto, init=op and fixed measurements.");
+    for (const auto& q : c.queries)
+        check(q.metric == Metric::Value || q.metric == Metric::Integral,
+              q.name+" needs a fixed sample or integral for transient line derivatives.");
+    for (const auto& d : c.devices)
+        check((d.kind == Kind::R || d.kind == Kind::E || d.kind == Kind::G ||
+               d.kind == Kind::T || d.kind == Kind::V || d.kind == Kind::I) &&
+              (d.source.wave == Wave::DC || d.source.wave == Wave::PWL || d.source.wave == Wave::Pulse),
+              d.name+" requires a delayed history derivative. Use linear R/E/G terminations and DC, PWL or PULSE drives.");
+    Circuit trial = c;
+    auto solve = [&]() {
+        Meter meter(trial);
+        Stats work;
+        line(trial,[&](double t, const Vec& x){ meter.sample(t,x); },work,LineMode::Auto);
+        check(work.method == "line-pwl","Expected piecewise-linear delayed waves.");
+        ++out.line_runs;
+        out.forward.method = work.method;
+        out.forward.steps += work.steps;
+        out.forward.newton += work.newton;
+        out.forward.solves += work.solves;
+        out.forward.factors += work.factors;
+        return meter.finish();
+    };
+    out.values = solve();
+    for (auto& row : out.gradients) row.resize(out.nominal.size());
+    vector<stencil::Samples> samples(c.queries.size());
+    auto column = [&](size_t k, double& field, const string& key, double scale = 1) {
+        if (!out.edit.name.empty() && !out.edit.fields.contains(key)) return;
+        const double base = field, h = std::abs(base)*detail::compact_step;
+        check(base+h/2 != base && std::isfinite(std::abs(base)+h),
+              key+" needs a representable nonzero nominal for a line stencil.");
+        for (int arm : {0,1,3,4}) {
+            field = base+(arm-2)*(h/2);
+            auto values = solve();
+            for (size_t i=0; i<values.size(); ++i) {
+                auto& result = out.values[i];
+                if (result.status == "ok" && values[i].status != "ok")
+                    result.status = "stencil_"+values[i].status;
+                samples[i][arm] = values[i].value;
+            }
+        }
+        field = base;
+        for (size_t i=0; i<samples.size(); ++i) {
+            auto& r = out.values[i];
+            if (r.status != "ok") continue;
+            samples[i][2] = r.value;
+            auto g = stencil::slope(samples[i],h);
+            if (!g.resolved || !std::isfinite(g.value*scale)) r.status = "inconsistent_parameter_slopes";
+            else out.gradients[i][k] = g.value*scale;
+        }
+    };
+    for (auto [part,k] : design.parts) {
+        auto& d = trial.devices.at(part-c.devices.data());
+        if (d.kind == Kind::T) {
+            column(k,d.value,d.name+".z0");
+            column(k+1,d.td,d.name+".td");
+        } else {
+            double scale = d.kind == Kind::R ? d.value/out.nominal[k] : 1;
+            column(k,d.value,d.name+".value",scale);
+        }
+    }
+    for (size_t i=0; i<out.values.size(); ++i)
+        if (out.values[i].status != "ok") out.gradients[i].clear();
+    design.experiment.complete(out);
+}
 
 struct Point {
     double t;
@@ -917,6 +996,11 @@ Sensitivity sensitivity(const Circuit& c, bool directed, std::optional<bool> com
     auto& out = design.out;
     InitialTangent tangent;
     design.experiment.bind(c,links,out,directed,tangent);
+    if (design.lines) {
+        check(!directed,"Transmission lines require general sensitivity. Omit --feed.");
+        line_gradients(c,design);
+        return std::move(out);
+    }
     if (directed && c.opt.analysis == Analysis::Tran) {
         for (const auto& q : c.queries)
             check(q.metric != Metric::Min && q.metric != Metric::Max && q.metric != Metric::Settled,

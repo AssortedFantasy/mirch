@@ -1154,6 +1154,9 @@ snapshot. [Session semantics](stream.md) cover escaping and invalidation.
   JSON for omitted fields or use `--compact-geometry` to require them.
   `--no-compact-geometry` skips compact dimensions. For transient
   `max` and `min`, refine the time grid around a unique interior winner.
+  [Piecewise-linear transmission lines](../tests/line/README.md#transient-sensitivities)
+  use numerical perturbations for fixed transient samples and integrals.
+  Request one flight-time derivative with `--wrt T1.td`.
   `compare` evaluates [constraints and tradeoffs](../bench/decision/README.md).
   The [evidence index](evidence.md) links to noise, skew, fault, tolerance
   and disturbance analyses with their own input restrictions.

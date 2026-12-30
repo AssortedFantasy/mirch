@@ -151,6 +151,9 @@ static bool report(const Circuit& c, const Sensitivity& s, const string& id,
     }
     const bool compact_bias = compact && c.opt.analysis == Analysis::AC;
     if (human) {
+        if (s.line_runs)
+            std::cout << "Numerical derivatives from " << s.line_runs
+                      << " piecewise-linear line solves. Each edit recomputes all wave arrivals.\n";
         if (compact_bias)
             std::cout << "Compact AC uses numerical bias derivatives of local current and charge Jacobians.\n";
         if (!shifts.empty())
@@ -185,6 +188,8 @@ static bool report(const Circuit& c, const Sensitivity& s, const string& id,
                     std::cout << "Unlinked fields, temperature and frequency stay fixed.\n";
                 else
                     std::cout << "Unlinked fields, AC drive, temperature and frequency stay fixed.\n";
+            } else if (s.line_runs) {
+                std::cout << "Unlinked fields and temperature stay fixed.\n";
             } else {
                 std::cout << "Unlinked fields, temperature, event selection and time grid stay fixed.\n";
             }
@@ -193,6 +198,7 @@ static bool report(const Circuit& c, const Sensitivity& s, const string& id,
                       << (delvto ? " (+1 mV for delvto)" : "") << "  /  " << s.forward.method
                       << (c.opt.analysis == Analysis::AC
                               ? "\nOther device fields, AC drive, temperature and frequency stay fixed.\n"
+                              : s.line_runs ? "\nOther device fields, stimulus and temperature stay fixed.\n"
                               : "\nOther device fields, stimulus, temperature, event selection and time grid stay fixed.\n");
         }
         if (s.links.empty()) {
@@ -271,6 +277,7 @@ static bool report(const Circuit& c, const Sensitivity& s, const string& id,
     out << ",\"derivative_scope\":{\"parameter\":"
         << json(native_parameter ? "native_parameter" : !s.checked ? "resolved_device_field"
                 : selected ? "checked_binding" : "checked_device_field");
+    if (s.line_runs) out << R"(,"method":"centered_line","forward_runs":)" << s.line_runs;
     if (native_parameter) out << R"(,"method":"direct_adjoint","forward_runs":1)";
     if (selected && (s.checked || native_parameter)) {
         out << ",\"binding\":{\"name\":" << json(s.edit.name) << ",\"unit\":" << json(s.edit.unit)
@@ -290,6 +297,9 @@ static bool report(const Circuit& c, const Sensitivity& s, const string& id,
                                            : "\"other_device_fields\",\"stimulus\",")
         << (c.opt.analysis == Analysis::AC
                 ? "\"temperature\",\"unlinked_frequency\"]"
+                : s.line_runs
+                ? "\"temperature\",\"solver_controls\",\"unlinked_initial_values\","
+                  "\"unlinked_sample_times\",\"unlinked_window_limits\"]"
                 : "\"temperature\","
                   "\"solver_controls\",\"event_selection\",\"accepted_time_grid\","
                   "\"unlinked_initial_values\",\"unlinked_crossing_thresholds\","

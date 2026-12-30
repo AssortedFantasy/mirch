@@ -15,8 +15,8 @@ Use `--wrt` with a [top-level native parameter](../../tests/gradients/shared.md)
 to follow its full binding. Transient perturbations can reuse the nominal
 BDF step times while checking each circuit independently.
 Constant sources use `.dc`, AC excitation amplitudes use `.ac` and
-controlled E and G sources use `.gain`. F and H accept `.gain` in DC
-and AC. A selected edit requests only the compact geometry stencils
+controlled E, G, F and H sources use `.gain` in DC, AC and SDIRK2
+transients. A selected edit requests only the compact geometry stencils
 on its path. For DC, [device current and absorbed power](../../tests/current_adjoint/README.md)
 include the direct response to the edit even under an ideal voltage clamp.
 
@@ -292,6 +292,11 @@ Explicit initial conditions hold capacitor voltages and inductor currents fixed 
 **Directed path.** `--feed` asks for an inverter forest with a single monotone full-swing PWL ramp, level 1 complementary pairs with bodies tied to sources, grounded capacitors, ideal input and supply, and no gate charge. It supports voltage samples, directional voltage crossings and full-window source-current integrals. A gate retains its four RK4 stage voltages only over active intervals. The reverse pass accumulates contributions from every fanout at the corresponding parent stages. Event times use the derivative of the slope-limited cubic Hermite interpolant. A constant extension after a gate retires still depends on its terminal voltage. The implementation declines unsupported topologies or oversized trajectories.
 
 Both paths differentiate the selected numerical trajectory at fixed accepted times. Step selection, changes of event identity, motion across model discontinuities and transitions between solution branches are outside that derivative. A near-tangent event can be arbitrarily sensitive. Refine the grid and test perturbations before relying on an optimization. The general path stores O(steps × unknowns) doubles. The directed path stores O(active gate intervals), with a four-million-record limit. Neither path currently checkpoints the reverse solve.
+
+For [piecewise-linear transmission line transients](../../tests/line/README.md#transient-sensitivities),
+a separate numerical method recomputes wave arrivals for each edit to
+a resistor, line impedance or delay. Look for `centered_line` in
+`derivative_scope.method` and check `forward_runs`.
 
 ## How does the bias change an AC measurement?
 

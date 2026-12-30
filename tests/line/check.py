@@ -36,6 +36,45 @@ def check(data, name, target, tol=1e-12):
         raise ValueError(f"{name}: got {actual!r}, expected {target!r} ± {tol:g}")
 
 
+def sensitivity():
+    deck = RAMP + """.tran to=4n
+.measure middle v(b) at=1.55n
+.measure first v(b) at=2n
+.measure later v(b) at=4n
+.measure area v(b) integral to=2n
+"""
+    options = ("sensitivity","--json")
+    row = run(deck,options=options)
+    scope = row["derivative_scope"]
+    assert scope["method"] == "centered_line" and scope["forward_runs"] == 17, row
+    assert "accepted_time_grid" not in scope["fixed"]
+    # First arrival is 2 Z Rl / ((Rs + Z)(Rl + Z)). The round trip
+    # scales that by the product of load and source reflection factors.
+    # At Rs = Z the echo vanishes but its derivative cancels the Z slope.
+    check(row,"first",2/3)
+    first = row["results"]["first"]["derivatives"]
+    for key, expected in (("Rs.r",-1/150),("Rl.r",1/450),("T1.z0",1/450),("T1.td",0)):
+        assert math.isclose(first[key], expected, abs_tol=1e-11), first
+    assert abs(row["results"]["later"]["derivatives"]["T1.z0"]) < 1e-11, row
+    middle = row["results"]["middle"]["derivatives"]["T1.td"]
+    assert math.isclose(middle,-2/3e-10,rel_tol=1e-8), middle
+    area = row["results"]["area"]["derivatives"]["T1.td"]
+    assert math.isclose(area,-2/3,rel_tol=1e-8), area
+
+    # Moving the delay across a sampled knee gives distinct one-sided
+    # slopes. A fixed-delay impedance edit at that same time is smooth.
+    edge = deck + ".measure knee v(b) at=1.6n\n"
+    delay = run(edge,options=(*options,"--wrt","T1.td"),status="incomplete")
+    assert delay["derivative_scope"]["forward_runs"] == 5, delay
+    assert delay["results"]["knee"]["status"] == "inconsistent_parameter_slopes", delay
+    assert "derivatives" not in delay["results"]["knee"]
+    assert delay["results"]["middle"]["derivatives"] == {"T1.td":middle}
+    impedance = run(edge,options=(*options,"--wrt","T1.z0"))
+    assert math.isclose(impedance["results"]["knee"]["derivatives"]["T1.z0"],1/450,rel_tol=1e-8)
+    dynamic = run("C1 b 0 2p\n"+deck,options=options,status="failed")
+    assert dynamic["error"]["code"] == "E_SENSITIVITY", dynamic
+
+
 def simultaneous_arrivals(za, zb, ta, tb):
     # Both matched lines see identical launches. Their difference
     # integrates to the net launch drop times the flight-time skew.
@@ -1032,6 +1071,7 @@ Rl c 0 50
 if __name__ == "__main__":
     try:
         reflections()
+        sensitivity()
         coincident_samples()
         simultaneous_arrivals(50, 75, 410e-12, 350e-12)
         simultaneous_arrivals(109.54451150103322, 85.28028654224417,
