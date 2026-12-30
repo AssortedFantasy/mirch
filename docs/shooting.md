@@ -35,6 +35,16 @@ out/mirch pss examples/pss/tank.cir --rise tank 0 --warmup 16n --probe tank
   Choose a level crossed once in each direction. The solver checks for
   a rising departure, substantial swing through the level and one falling
   edge on the accepted samples.
+
+  Two crossings can occur while the amplitude is still growing. If a
+  corrected oscillator trial loses phase or fails numerically, Mirch
+  retries once from the original startup with up to 32 more estimated
+  periods of warmup, capped at the transient stop time. The initial
+  warmup must still capture two crossings. Both attempts share the step
+  and Newton trial limits. On a retry, `stats.initial_warmup_s` gives the
+  requested duration and `warmup_s` gives the duration that supplied
+  the new seed. Set the transient stop time equal to the requested warmup
+  to disable this retry.
 * Commands emit JSON. Use `solve` first. On success, `states` gives each
   unknown's start and end, sampled min/max and a two-stage quadrature
   mean in SI. For a node driven directly by a grounded ideal SIN voltage
@@ -89,6 +99,15 @@ actual device Jacobians. This includes transistor gate charge, branch
 flux and the time-varying operating point of smooth behavioral equations.
 One factorization per stage serves every active tangent column.
 
+On a driven trial, the Newton update can move the initial state off
+a nonlinear device's algebraic constraints. If the corrected state
+cannot take its first step, Mirch tries the same instantaneous solve
+used at switch events, holding charge and flux. This supplies a new
+initial guess. The full trajectory, closure and correction checks still
+apply. `stats.restart_projections` counts these retries when used.
+Projecting every trial can prevent closure because the source current
+just after a PULSE corner may differ from the arriving current.
+
 For a sine drive in a loop of fixed capacitors, including Level 1 MOS
 `cgs` and `cgd`, an ideal source current can depend on the instantaneous
 drive slope. If this current feeds no device law, shooting recomputes it
@@ -112,7 +131,14 @@ than ten voltage tolerances on each side of the phase level. In the
 trials. Conversely, the biased passive tank in that test has plenty of
 crossings during warmup but loses energy at `(Vtank − Vref)² / R`.
 At `23a2f1d` it exhausted all 12 trials. The motion check stopped it
-on trial two. Run `python3 tools/test.py cli/pss` for both cases.
+on trial two.
+
+The same check reduces the cubic tank kick from 8 mA to 500 µA. The
+16 ns seed converges toward DC, which fails the phase check. Extending
+startup to 100 ns recovers a 6.28713 ns cycle at 2.30952 V peak to peak.
+The weak damping and power balance estimates below predict 6.28711 ns
+and 2.30940 V. With the transient capped at 16 ns the same command
+still fails safely. Run `python3 tools/test.py cli/pss` for these cases.
 
 Two tests must pass at or below 1.
 

@@ -225,6 +225,18 @@ R1 tank ref 500
     near(row["period_s"], math.tau*1e-9*(1+.1**2/16), 3e-14)
     near(row["ripple_pp_v"], 4e-6/math.sqrt(3), 1e-9)
 
+    # With a weaker kick the same Newton iteration heads toward DC.
+    # The growing transient reaches the periodic branch before 100 ns.
+    weak = tank.replace("5m", "500u")
+    args = ("-", "--rise", "tank", "0", "--warmup", "16n", "--probe", "tank")
+    row = run(*args, deck=weak)
+    near(row["period_s"], math.tau*1e-9*(1+.1**2/16), 3e-14)
+    near(row["ripple_pp_v"], 4/math.sqrt(3), 1e-3)
+    near(row["stats"]["initial_warmup_s"], 16e-9, 1e-21)
+    near(row["warmup_s"], 100e-9, 1e-21)
+    limited = weak.replace("to=100n", "to=16n")
+    run(*args, deck=limited, error="E_PSS")
+
 
 def large_orbits():
     # All 150 state variables interact through a distributed RC filter.

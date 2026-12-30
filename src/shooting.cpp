@@ -8,12 +8,14 @@
 #include "sine.hpp"
 #include "shooting_krylov.hpp"
 #include "shooting_noise.hpp"
+#include "switches.hpp"
 #include "transient_feedback.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <numeric>
 #include <numbers>
+#include <optional>
 
 namespace mirch {
 namespace {
@@ -21,6 +23,10 @@ namespace {
 void require(bool ok, const string& why) {
     if (!ok) throw Error("E_PSS",why);
 }
+
+struct PhaseLoss : Error {
+    explicit PhaseLoss(const string& why) : Error("E_PSS",why) {}
+};
 
 bool turns(double n) {
     return n >= .5 && n < 1e9 && std::abs(n-std::round(n)) <= 16*std::numeric_limits<double>::epsilon()*n;
@@ -338,8 +344,8 @@ Vec correction(const Circuit& c, const Shooting& p, Orbit& o, Vec dx) {
         if (!motion && o.residual<=1) {
             double roundoff = 64*std::numeric_limits<double>::epsilon() *
                               (std::abs(p.level)+c.opt.atol/c.opt.rtol);
-            require(o.max[p.phase]-o.min[p.phase] > roundoff,
-                    "Oscillator phase at " + c.names[p.phase] + " collapsed to roundoff on trial " +
+            if (!(o.max[p.phase]-o.min[p.phase] > roundoff))
+                throw PhaseLoss("Oscillator phase at " + c.names[p.phase] + " collapsed to roundoff on trial " +
                     std::to_string(o.iterations) + ". Check the phase level or try a PWL startup kick.");
         }
         dx[n] = p.level-o.start[p.phase];
@@ -611,12 +617,33 @@ void response(const Circuit& c, const Shooting& p, Orbit& o) {
     require(std::isfinite(o.output_psd), "Periodic noise exceeds representable range.");
 }
 
+bool integration_failure(const Error& e) {
+    return e.code=="E_NEWTON" || e.code=="E_NONFINITE" || e.code=="E_STEP" ||
+           e.code=="E_TIME_RESOLUTION" || e.code=="E_BACKWARD" || e.code=="E_SINGULAR";
+}
+
+Vec trial(const Circuit& c, const Shooting& p, Orbit& o) {
+    try {
+        return trajectory(c,o);
+    } catch (const Error& e) {
+        if (p.phase>=0 || o.iterations==1 || !o.steps.empty() || !integration_failure(e)) throw;
+    }
+    // Newton preserves nonlinear algebraic constraints only to first
+    // order. If the corrected drive state cannot take even one step,
+    // hold its charge and flux and solve the instantaneous KCL again.
+    // Project only failed starts. At a PULSE corner the right-limit
+    // current need not equal the arriving current used for closure.
+    o.start = project_event(c,o.start,0,o.stats);
+    ++o.projections;
+    return trajectory(c,o);
+}
+
 void check_phase(const Circuit& c, const Shooting& p, const Orbit& o) {
     int i = p.phase;
     if (i < 0) return;
     double threshold = 10*sdirk::tolerance(c,i,std::abs(p.level));
-    require(o.min[i]<p.level-threshold && o.max[i]>p.level+threshold &&
-            o.steps.front().end[i]>p.level, "Oscillator lost its rising phase or collapsed to equilibrium.");
+    if (!(o.min[i]<p.level-threshold && o.max[i]>p.level+threshold && o.steps.front().end[i]>p.level))
+        throw PhaseLoss("Oscillator lost its rising phase or collapsed to equilibrium.");
     int falls = 0;
     double prev = p.level;
     for (const auto& step : o.steps) {
@@ -631,7 +658,11 @@ Orbit shoot(Circuit c, const Shooting& p) {
     validate(c,p);
     Orbit o;
     o.matrix_free = c.size()>direct_limit;
+    std::optional<Circuit> startup;
+    if (p.phase>=0 && p.warmup<c.opt.stop) startup.emplace(c);
     o.start = seed(c,p,o);
+    o.warmup = p.warmup;
+    const double retry_time = startup ? std::min(startup->opt.stop,p.warmup+32*o.period) : p.warmup;
     double maxstep = c.opt.maxstep;
     vector<PeriodicNoise> previous;
     for (int iteration=1; iteration<=12; ++iteration) {
@@ -640,9 +671,25 @@ Orbit shoot(Circuit c, const Shooting& p) {
         c.opt.maxstep = std::min(maxstep,o.period/128);
         if (p.source>=0 || p.noise)
             c.opt.maxstep = std::min(c.opt.maxstep,o.period/(256*(1+p.sidebands+p.frequency*o.period)));
-        auto dx = correction(c,p,o,trajectory(c,o));
+        Vec dx;
+        try {
+            dx = correction(c,p,o,trial(c,p,o));
+            if (o.residual<=1 && o.correction<=1) check_phase(c,p,o);
+        } catch (const Error& e) {
+            // Two crossings during growth can seed Newton in the basin
+            // of the DC equilibrium or far from a physical period. Retry
+            // once from the original startup, within both user budgets.
+            if (!startup || retry_time<=p.warmup || iteration==1 || iteration==12 ||
+                o.noise_refinements || !(integration_failure(e) || dynamic_cast<const PhaseLoss*>(&e))) throw;
+            o.steps.clear();
+            c = std::move(*startup);
+            startup.reset();
+            Shooting retry = p;
+            retry.warmup = o.warmup = retry_time;
+            o.start = seed(c,retry,o);
+            continue;
+        }
         if (o.residual<=1 && o.correction<=1) {
-            check_phase(c,p,o);
             if (p.noise && p.phase>=0) phase_response(c,p,o);
             else if (p.source>=0 || p.noise) response(c,p,o);
             if (p.noise && noise_refinement(o,previous)) {

@@ -23,6 +23,8 @@ Output JSON gives periodic states in SI. It replaces transient measurements.
 Warm up through all PWL knots and SIN delays. PULSE needs whole warmup periods.
 With DC clamps, warm up past the .ic release or .prebias current ramp.
 For a free oscillator capture two rising edges after all startup stimuli.
+If a corrected trial fails or loses phase, one longer warmup may be tried
+within the transient window. warmup_s reports the successful seed time.
 --wave includes accepted time and probe voltage pairs for the final cycle.
 With --period and --probe, --pac outputs complex gains to HZ + k / T.
 --pnoise folds noise sources from HZ + k / T into HZ. Give a device
@@ -44,7 +46,7 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
         << R"("analysis":"pss","status":"ok","solve":"ok","method":"shooting-sdirk2","mode":)"
         << json(p.phase>=0 ? "autonomous" : "driven")
         << R"(,"period_s":)" << o.period << R"(,"frequency_hz":)" << 1/o.period
-        << R"(,"warmup_s":)" << p.warmup << R"(,"iterations":)" << o.iterations
+        << R"(,"warmup_s":)" << o.warmup << R"(,"iterations":)" << o.iterations
         << R"(,"contracting_power":)" << o.contracting_power
         << R"(,"scaled_residual":)" << o.residual << R"(,"scaled_correction":)" << o.correction
         << R"(,"stats":{"steps":)" << o.stats.steps << R"(,"rejected":)" << o.stats.rejected
@@ -52,6 +54,8 @@ void write_orbit(const Circuit& c, const Shooting& p, const Orbit& o, bool wave,
         << R"(,"krylov_products":)" << o.krylov_products
         << R"(,"krylov_max_relative_residual":)" << o.krylov_residual
         << R"(,"solves":)" << o.stats.solves << R"(,"orbit_steps":)" << o.steps.size();
+    if (o.warmup>p.warmup) out << R"(,"initial_warmup_s":)" << p.warmup;
+    if (o.projections) out << R"(,"restart_projections":)" << o.projections;
     if (p.noise) out << R"(,"noise_refinements":)" << o.noise_refinements;
     inspect_prebias(c,out,&o.stats);
     out << R"(},"states":{)";
