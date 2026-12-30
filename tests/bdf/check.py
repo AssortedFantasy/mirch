@@ -673,11 +673,11 @@ C1 g q 50p
 .measure bit v(q,y) at=20u
 .measure area i(R1) integral
 """
-    row = run(latch)
-    check(row, "held", sign*3.1, 1e-12)
-    check(row, "end", sign*3.3, 1e-9)
-    check(row, "bit", sign*3.3, 1e-9)
-    check(row, "area", sign*1e-11, 2e-16)
+    for row in (run(latch), run(latch, "tran.method=trap", method="trap")):
+        check(row, "held", sign*3.1, 1e-12)
+        check(row, "end", sign*3.3, 1e-9)
+        check(row, "bit", sign*3.3, 1e-9)
+        check(row, "area", sign*1e-11, 2e-16)
 
 
 # Both channels are off. Their two constant Miller capacitors double
