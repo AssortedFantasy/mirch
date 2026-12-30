@@ -143,6 +143,28 @@ def check_pass_grid(solve):
         assert 0 < z["gate"] < rail and .7*rail < z["out"] <= rail and z["supply"] < 0, (case, z)
 
 
+def check_weak_gate(solve):
+    # One unclocked pass gate feeds a nearly rail-biased inverter.
+    body = """.temp 0
+Vdd vdd 0 .763
+Mni clkb 0 0 0 nmos_rvt nfin=3
+Mpi clkb 0 vdd vdd pmos_rvt nfin=3
+Mtn 0 0 m 0 nmos_rvt nfin=2
+Mtp 0 clkb m vdd pmos_rvt nfin=2
+Mno out m 0 0 nmos_rvt nfin=3
+Mpo out m vdd vdd pmos_rvt nfin=3
+.measure gate v(m)
+.measure out v(out)
+"""
+    z, stats = solve(body, corner="tt")
+    assert 0 < z["gate"] < .01 and .762 < z["out"] <= .763, z
+    assert 0 < stats["dc_stack_update_V"] < 2e-9, stats
+    for dv in (-2e-9, 2e-9):
+        forced, _ = solve(body + f"Vfix m 0 {z['gate'] + dv}\n.measure clamp i(Vfix)\n",
+                          corner="tt")
+        assert forced["clamp"] * dv < 0, (z, forced)
+
+
 def check_pass_chain(solve):
     # Both channels are off. The last tap also drives a live inverter.
     # Holding its output still during a gate correction can break KCL.
@@ -310,6 +332,7 @@ def main():
     check_stack(solve)
     check_conducting_pair(solve)
     check_pass_chain(solve)
+    check_weak_gate(solve)
     if args.pass_grid:
         check_pass_grid(solve)
     probe = f'.lib "{kit}/process.lib" ss\n.options temp=-40\n{STACK}.op\n.end\n'

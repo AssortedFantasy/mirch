@@ -136,6 +136,7 @@ struct Problem {
     };
     vector<Capacitor> dynamic;
     vector<Device> charge_constraints, bridges;
+    const Vec* left = nullptr;
 
     // A valid event projection can leave the same tiny algebraic
     // displacement at both stages, no matter how far h shrinks. Reuse
@@ -256,6 +257,7 @@ struct Problem {
             // capacitors share one voltage forest. Duplicate constraints
             // do not introduce duplicate rates or duplicate KCL rows.
             if (arrival) {
+                left = &arrival->left;
                 charge_constraints.reserve(std::min(size_t(c.nodes),arrival->flows.size()));
                 for (auto [row,p,m,g,device] : arrival->flows) {
                     if (network.find(p+1).root == network.find(m+1).root) continue;
@@ -269,14 +271,6 @@ struct Problem {
                     aux[k] = n++;
                     ic.push_back(&d);
                 }
-                for (const auto& f : arrival->flows) {
-                    auto& s = scale[network.find(f.p+1).root];
-                    s = std::max(s,std::abs(f.slope));
-                }
-            }
-            for (auto d : caps) {
-                auto& s = scale[network.find(d->pin[0]+1).root];
-                s = std::max(s, initial_cap(*d));
             }
             // Find redundant voltage rows only after joining ALL stored
             // differences. For example, ddt(V(out)) holds the arriving
@@ -337,20 +331,56 @@ struct Problem {
                 });
                 if (count == pending.size()) break;
             }
+            // Normalize rates coupled by a difference together. A source
+            // tree without a free rate (usually ground) cannot couple
+            // them. Otherwise a bulk capacitor can amplify a junction's
+            // roundoff by Cbulk/Cj in the auxiliary update test. Preserve
+            // the common normalization for coupled behavioral slope laws.
+            bool split = arrival && slope_laws.empty();
+            vector<int> groups(split ? c.nodes+1 : 0);
+            std::iota(groups.begin(),groups.end(),0);
+            auto group = [&](int i) {
+                int root = sources[i+1].root;
+                while (groups[root]!=root) {
+                    groups[root] = groups[groups[root]];
+                    root = groups[root];
+                }
+                return root;
+            };
+            auto link = [&](int i,int j) {
+                if (aux[sources[i+1].root] >= 0 && aux[sources[j+1].root] >= 0)
+                    groups[group(i)] = group(j);
+            };
+            if (split) {
+                for (auto d : caps) link(d->pin[0],d->pin[1]);
+                for (const auto& f : arrival->flows) link(f.p,f.m);
+            }
+            auto index = [&](int p,int m) {
+                if (!split) return network.find(p+1).root;
+                return group(aux[sources[p+1].root] >= 0 ? p : m);
+            };
+            if (arrival) for (const auto& f : arrival->flows) {
+                auto& s = scale[index(f.p,f.m)];
+                s = std::max(s,std::abs(f.slope));
+            }
+            for (auto d : caps) {
+                auto& s = scale[index(d->pin[0],d->pin[1])];
+                s = std::max(s, initial_cap(*d));
+            }
             if (!slope_laws.empty())
                 prepare_slope_laws(network,sources,aux,scale,arrival);
             for (auto d : caps) {
                 int p = d->pin[0], m = d->pin[1];
                 auto a = sources[p+1], b = sources[m+1];
                 const double c0 = initial_cap(*d);
-                double g = c0 / scale[network.find(p+1).root];
+                double g = c0 / scale[index(p,m)];
                 // At an imposed v(0), Q' = C v' + C' v(0).
                 double bias = c0*(a.rate-b.rate) + storage_rate(*d,0)*d->ic;
                 dynamic.push_back({p, m, aux[a.root], aux[b.root], g, bias});
             }
             if (arrival) for (auto [row,p,m,g,device] : arrival->flows) {
                 auto a = sources[p+1], b = sources[m+1];
-                double coefficient = g/scale[network.find(p+1).root];
+                double coefficient = g/scale[index(p,m)];
                 if (coefficient == 0 || !std::isfinite(coefficient))
                     throw Error("E_SWITCH",device->name + " unresolved differential charge scale.");
                 dynamic.push_back({row,-1,aux[a.root],aux[b.root],coefficient,g*(a.rate-b.rate)});
@@ -522,7 +552,11 @@ struct Problem {
             int k = c.size();
             for (auto d : ic) {
                 int p = d->pin[0], m = d->pin[1];
-                s.f[k] = get(x,p) - get(x,m) - d->ic;
+                // Reimpose the arriving differences without rounding
+                // their offsets a second time at high common mode.
+                if (left && k >= n-static_cast<int>(charge_constraints.size()))
+                    s.f[k] = (get(x,p)-get(*left,p)) - (get(x,m)-get(*left,m));
+                else s.f[k] = get(x,p) - get(x,m) - d->ic;
                 if (p >= 0) s.df.push_back({k,p,1});
                 if (m >= 0) s.df.push_back({k,m,-1});
                 ++k;
@@ -766,6 +800,7 @@ bool affine_channel(const Device& d, const Vec& x, const Vec& dx) {
 struct StackCheck {
     vector<unsigned char> signs;
     int trials = 0, consecutive = 0;
+    Vec positive, negative;
 
     double check(const Problem& p, const Vec& x, const Vec& dx, const System& s, int balanced) {
         constexpr double amps = 1e-17; // 1% of the smallest KCL budget
@@ -778,8 +813,12 @@ struct StackCheck {
         // corrections and a direction reversal on each unsettled node.
         // Keep checking original KCL, drive and linear-solve limits.
         if (balanced == 3) trials = 0;
-        if (!trials) signs.assign(n,0);
-        bool crossed = true;
+        if (!trials) {
+            signs.assign(n,0);
+            positive.assign(n,-infinity);
+            negative.assign(n,infinity);
+        }
+        bool crossed = true, bracketed = true;
         for (int i=0; i<p.n; ++i) if (moving(i)) {
             if (i >= n || std::abs(dx[i]) > 1e-6) {
                 trials = 0;
@@ -787,11 +826,15 @@ struct StackCheck {
             }
             signs[i] |= dx[i] > 0 ? 1 : 2;
             crossed &= signs[i] == 3;
+            if (dx[i] > 0) positive[i] = x[i];
+            else negative[i] = x[i];
+            double gap = negative[i]-positive[i];
+            bracketed &= gap > 0 && gap <= update_limit(p,i,x[i]);
             peak = std::max(peak,std::abs(dx[i]));
         }
         if (++trials < 5 || !crossed) return 0;
         // Only allow weak drain/source stacks, possibly wired through
-        // resistors. Exclude gate and body controls, imposed drives, and
+        // resistors. Exclude body controls, imposed drives, and
         // all local auxiliary drops. A small net conductance obtained by
         // cancellation in a controlled circuit is not sufficient.
         vector<bool> intrinsic(n);
@@ -825,8 +868,15 @@ struct StackCheck {
                     stack |= moving(d.pin[0]) || moving(d.pin[2]);
                     break;
                 }
-                if (d.model.level != 107 || d.osdi_count != 4 ||
-                    moving(d.pin[1]) || moving(d.pin[3])) return 0;
+                if (d.model.level != 107 || d.osdi_count != 4 || moving(d.pin[3])) return 0;
+                // An off transmission gate can drive a CMG gate. Require
+                // opposing full corrections pointing inward within one
+                // ordinary update limit. Include the gate derivative in
+                // the intrinsic current bounds below.
+                if (moving(d.pin[1])) {
+                    if (!bracketed) return 0;
+                    intrinsic[d.pin[1]] = true;
+                }
                 // Module::check_mos verifies di, si, ddrop, sdrop.
                 for (int k=0; k<2; ++k) {
                     int i = d.osdi_start+k;
@@ -1214,6 +1264,17 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
         // before accepting. Leave compensated return solves intact.
         held = allow_hold && balanced > 2 && rest.empty();
         if (held) {
+#ifdef MIRCH_OSDI
+            // Probe closer biases after repeated balanced reversals.
+            // StackCheck always sees the original undamped correction.
+            if (stack.trials >= 10 && stack.trials < 50 && !p.given && !p.mos.empty()) {
+                for (int i=0; i<p.c.nodes; ++i) {
+                    double limit = update_limit(p,i,x[i]);
+                    if (std::abs(dx[i]) > limit)
+                        damping = std::min(damping,0.5*limit/std::abs(dx[i]));
+                }
+            }
+#endif
             for (int i=0; i<p.c.nodes; ++i)
                 if (std::abs(dx[i]) <= update_limit(p,i,x[i])) dx[i] = 0;
         }

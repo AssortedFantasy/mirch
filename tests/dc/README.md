@@ -574,12 +574,21 @@ limited to drain/source stacks and resistive connections in CMG 107
 and PSP networks with independent sources and capacitors. The projected change
 due to these voltages must stay within 10 aA per intrinsic current row
 (sum of absolute Jacobian contributions) and per affected resistor.
-Gate, body, contact drop, source and branch updates retain their ordinary
+A CMG 107 stack tap driving another gate must additionally show inward
+corrections at two voltages separated by at most the ordinary update
+limit on **each** unsettled node. The current bounds include the gate
+derivatives. Newton probes nearby voltages only on balanced trials.
+Body, PSP gate, contact drop, source and branch updates retain their ordinary
 checks. All KCL, drive and Jacobian checks remain in force. An actual
 floating node still fails. `stats.dc_stack_update_V` records the largest
 accepted unshunted exception in volts. It is **not** a forward error
 bound. Use a voltage clamp or a tighter device model before relying on
 a microvolt difference at these nodes.
+
+The TT pass gate at 0 °C and 0.763 V stalled on `fb42859`. In the
+reduced clamp test the gate settles near 4.631116 mV. Clamping it
+2 nV below and above this point gives +0.293 aA and −0.306 aA.
+Opposing corrections in a coupled circuit cannot prove a unique root.
 
 At −40 °C and 0.7 V the top tap settled at 39.71963 mV. Replacing
 every tap by a voltage clamp removes the weak unknowns. Forcing just
