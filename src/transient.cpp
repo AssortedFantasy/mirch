@@ -2166,7 +2166,14 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
                 switches ? BehaviorRate::Mode::Switched : BehaviorRate::Mode::Direct;
     vector<BehaviorRate> mixed;
     auto rates = BehaviorRate::prepare(original,released,mode,&mixed);
-    if (!rates.empty() && (switches || observer || tangent))
+    if (!rates.empty() && (observer || tangent)) {
+        const auto& state = original.names.at(rates.front().row);
+        throw Error(restart_state ? "E_PSS" : "E_SENSITIVITY",
+                    string(restart_state ? "PSS" : "Transient sensitivity") +
+                    " cannot replay the prescribed ddt rate at " + state +
+                    ". Use a direct transient for the waveform.");
+    }
+    if (!rates.empty() && switches)
         throw Error("E_OPTION","Prescribed ddt rates require a direct transient without switch projection.");
     // A switched solve owns its circuit already. Install the rate taps
     // there too, so an event and the following smooth stages see the

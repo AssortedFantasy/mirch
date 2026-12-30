@@ -899,6 +899,26 @@ for copy in (switched, switched.replace("v(ref)-v(out)", "v(out,ref)").replace("
     expected = (result["vo"]/10-result["amp"])/22
     assert abs(result["rate"]-expected) < 1e-10 and expected > 0, (result,expected)
 
+# A 10 kHz sine gives a 0.2*pi V peak after differentiation and
+# scaling. Both replay paths must identify the unsupported meter even
+# in a circuit with no switches.
+prescribed = """V1 in 0 sin(0 1 10k)
+Bmeter out 0 V=1e-5*ddt(v(in))
+R1 out 0 1k
+.tran to=300u
+.measure vo v(out) at=200u
+"""
+assert abs(solve(prescribed)["vo"]-.2*math.pi) < 1e-5
+for analysis, args, code in (("pss", ["--period", "100u", "--warmup", "100u"], "E_PSS"),
+                             ("sensitivity", [], "E_SENSITIVITY")):
+    result = subprocess.run([sys.argv[1], analysis, "-", "--json", *args],
+                            input=prescribed, capture_output=True, text=True, timeout=10)
+    row = json.loads(result.stdout)
+    assert result.returncode and row["error"]["code"] == code, row
+    msg = row["error"]["message"].lower()
+    assert all(term in msg for term in (analysis, "ddt", "bmeter", "direct transient")), row
+    assert "switch" not in msg, row
+
 # The same ramp through a copied feedback voltage must give the same
 # transient adjoint. Check the closed-loop partial against two cold runs.
 def rate_partial(body, field):

@@ -315,6 +315,9 @@ require an impulse. Comparisons and staircase operations inside `ddt`
 are rejected. SDIRK2, BDF and trapezoidal integration use one-sided
 slopes for a directly sensed PWL, PULSE or SIN voltage. At a break
 measure just before or just after it to select the desired side.
+PSS and transient sensitivity cannot replay these prescribed rates.
+For the waveform run a direct transient. Rates of solved voltages,
+such as an RC filter output, use separate equations.
 Set `maxstep` to resolve the fastest oscillation and check the answer
 with a smaller step.
 
