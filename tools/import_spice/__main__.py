@@ -61,7 +61,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--text", action="store_true", help="print the inventory as text (default)")
     mode.add_argument("--json", action="store_true", help="print the complete inventory as JSON")
-    mode.add_argument("--emit", metavar="JOB", help="write one ready job or LIB for native definitions to stdout")
+    mode.add_argument("--emit", metavar="JOB",
+                      help="write a ready job by ID, run for a single job, or LIB for definitions to stdout")
     args = parser.parse_args()
     if args.follow_includes and args.deck == "-":
         parser.error("--follow-includes needs a deck path. Use --include NAME=FILE with standard input.")

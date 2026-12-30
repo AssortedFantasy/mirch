@@ -239,6 +239,15 @@ class Scope:
             if control.lower() not in self.circuit.branches:
                 row.status = "blocked"
                 row.detail = f"expected an independent voltage source named {control} in this scope"
+        for pair, (row, coefficient) in self.circuit.couplings.items():
+            try:
+                for name in pair:
+                    if name not in self.circuit.branches:
+                        raise ValueError(f"expected a linear inductor named {name} in this scope")
+                if not -1 <= self.number(coefficient, "", False, root, ()) <= 1:
+                    raise ValueError("expected a signed coupling coefficient in [-1, 1]")
+            except ValueError as exc:
+                row.status, row.detail = "blocked", str(exc)
         for (token, unit, required), row in self.uses.items():
             try:
                 self.number(token, unit, required, root, ())

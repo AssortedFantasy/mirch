@@ -10,7 +10,8 @@ python3 -m tools.import_spice examples/import_spice/sensor.cir --emit J1
 
 The first command shows the title, intended standalone analyses, line numbers,
 original statements and proposed interpretations. The second prints a native
-deck. Nothing in the input runs. By default the reader opens only the named file
+deck. With exactly one standalone job, `--emit run` also selects it. Nothing
+in the input runs. By default the reader opens only the named file
 (or standard input with `-`) and any files **you** supply with
 [`--include`](#inspect-a-part-or-package). It never searches directories
 for missing names, invokes ngspice, runs a shell command, or
@@ -244,6 +245,12 @@ startup-file configuration or dialect detection.
   Sources accept ordinary DC, real AC, SIN, PULSE and a strictly increasing
   PWL starting at zero. A leading DC value must match the waveform at zero.
   Review explicit DC with a phase-shifted sine separately.
+- `K12 L1 L2 0.9` couples two distinct linear inductors in the same scope.
+  Either winding can appear later in the file. The first pin of each winding
+  is dotted. Reversing one winding reverses the induced voltage. Each pair
+  can occur once, with a signed coefficient in [−1, 1]. The planner checks
+  declared values. Use `mirch check` on the emitted deck to validate actual
+  instance parameters and the full magnetic energy matrix.
 - `SIN(offset amplitude Hz [delay [damping [phase_deg]]])` uses seconds
   and inverse seconds. Direct voltage crossings of a damped sine require
   review because each extremum changes. For
@@ -325,6 +332,11 @@ startup-file configuration or dialect detection.
   interpolation can differ from ngspice. There is no promise of a uniformly
   sampled trace. A transient without scalar observations needs a separate
   recording or observation request.
+- A partly migrated deck can use `.tran to=stop [maxstep=step] [init=op]`
+  and `.measure name v(out) at=time`. The latter goes through the same
+  checks as `.measure tran name FIND v(out) AT=time`. With no positional
+  step, omitted PULSE edges follow native defaults (`maxstep` or `stop/50`).
+  Keep the title line and ngspice scales when using these spellings.
 - `.four 1k v(out) i(Vdrive)` binds to a single transient job. Use a
   literal frequency, one or more voltage or V-source current probes,
   and at least one complete period. The [native projection](../../docs/native.md#harmonics-and-distortion)
@@ -347,6 +359,11 @@ startup-file configuration or dialect detection.
 
 The [offline checks](../../tests/import_spice/check.py) compare native results
 with circuit equations and try incomplete and side-effecting inputs.
+For example, `python3 tools/test.py import_spice` checks a transformer
+with a 10 µH primary and an open 40 µH secondary at k = 0.9.
+The mutual inductance is 18 µH, so a
+primary ramp of 1 A in 10 µs induces 1.8 V. Reversing the secondary gives
+−1.8 V. Setting k to zero gives 0 V.
 
 The optional [ngspice 47 replay](../../tests/import_spice/reference.py) also
 checks a delayed damped sine and a short pulse into voltage dividers. With

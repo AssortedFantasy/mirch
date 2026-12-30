@@ -126,6 +126,7 @@ class Circuit:
     contacts: dict = field(default_factory=dict)
     children: dict = field(default_factory=dict)
     controls: list = field(default_factory=list)
+    couplings: dict = field(default_factory=dict)
     model_refs: list = field(default_factory=list)
 
     def add(self, row, line, scope):
@@ -135,10 +136,23 @@ class Circuit:
         kind = name[0].upper()
         if kind in ("M", "Q"):
             raise ValueError("verify the model equations, parameters and temperature before porting this device")
-        if not re.fullmatch(IDENTIFIER, name) or kind not in "RCLVIGEFHDJ":
-            raise ValueError("only R C L V I G E F H D J and static voltage gain A devices with simple names translate")
+        if not re.fullmatch(IDENTIFIER, name) or kind not in "RCLKVIGEFHDJ":
+            raise ValueError("only R C L K V I G E F H D J and static voltage gain A devices with simple names translate")
         if name.lower() in self.devices:
             raise ValueError(f"duplicate device {name}")
+        if kind == "K":
+            # Windings are local device references. Do not add them as nodes.
+            if len(words) != 4 or any(not re.fullmatch(IDENTIFIER, w) or w[0].lower() != "l"
+                                      for w in words[1:3]):
+                raise ValueError("use Kname Lfirst Lsecond coefficient")
+            _, first, second, coefficient = words
+            pair = tuple(sorted((first.lower(), second.lower())))
+            if pair[0] == pair[1] or pair in self.couplings:
+                raise ValueError("expected a unique pair of distinct windings")
+            factor = read(coefficient, "")
+            self.couplings[pair] = row, coefficient
+            self.devices[name.lower()] = f"{name} {first} {second} {factor}"
+            return self.devices[name.lower()]
         poly = kind in "GEFH" and re.match(r"poly\s*\(", " ".join(words[3:5]), re.I)
         count = 4 if kind in "GE" and not poly else 3 if kind == "J" else 2
         parts = line.split(None, count + 1)
@@ -254,6 +268,16 @@ def analysis(words, nominal, rows, circuit):
     if command.lower() == ".tran":
         if args and args[-1].lower() == "uic":
             raise ValueError("UIC skips bias. Verify every initial condition and native init=given consistency.")
+        if args and args[0].lower().startswith("to="):
+            fields = _fields(args)
+            if fields.keys() - {"to", "maxstep", "init"} or fields.get("init", "op").lower() != "op":
+                raise ValueError("use .tran to=stop [maxstep=step] [init=op]")
+            stop = nominal(fields["to"], "s", True)
+            card = ".tran to=" + _render(fields["to"], stop)
+            if "maxstep" in fields:
+                cap = fields["maxstep"]
+                card += " maxstep=" + _render(cap, nominal(cap, "s", True))
+            return card + " init=op", stop
         if not 2 <= len(args) <= 4:
             raise ValueError("use .tran step stop [0 [maxstep]] with ordinary bias initialization")
         step, stop = (nominal(t, "s", True) for t in args[:2])

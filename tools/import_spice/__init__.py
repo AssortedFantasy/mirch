@@ -42,7 +42,7 @@ class Plan:
             if job_id not in (None, "LIB"):
                 raise ValueError("use --emit LIB for a library with no analysis")
             return self.fragment
-        if job_id is None and len(self.jobs) == 1:
+        if job_id in (None, "run") and len(self.jobs) == 1:
             return self.jobs[0].native
         for job in self.jobs:
             if job.id == job_id:
@@ -104,6 +104,10 @@ def _classify(row, hierarchy, jobs, pending, models):
 def _output(row, scope, jobs, specs, warnings):
     words = re.sub(r"\s*=\s*", "=", compact(_code(row))).split()
     directive = words[0].lower()
+    if (directive in (".meas", ".measure") and len(words) == 4
+            and "." + words[1].lower() not in _ANALYSES and words[3].lower().startswith("at=")):
+        # Route native point samples through the same probe and bounds checks.
+        words = [directive, "tran", words[1], "find", *words[2:]]
     if directive == ".probe":
         if len(jobs) != 1 or jobs[0].analysis != "ac":
             raise ValueError("bind .probe to one standalone AC job before migration")
@@ -257,7 +261,11 @@ def _plan(text, library, inputs, strip_control):
         try:
             specs[job.id] = analysis(words, hierarchy.root.nominal, rows, circuit)
             row.mark("analysis", "mapped", specs[job.id][0])
-            if job.analysis == "tran":
+            if job.analysis == "tran" and words[1].lower().startswith("to="):
+                # No positional TSTEP. Preserve native PULSE defaults.
+                warnings.append(f"Line {row.location()} uses native .tran syntax. "
+                                "The importer still consumes a title and uses ngspice scales.")
+            elif job.analysis == "tran":
                 step = native_value(words[1])
                 for device in rows:
                     if device.kind == "device" and device.status == "mapped":

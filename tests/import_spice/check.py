@@ -33,6 +33,55 @@ def refused(project):
     raise AssertionError(asdict(project))
 
 
+def couplings(binary):
+    deck = """Open secondary
+I1 0 p pwl(0 0 10u 1)
+K12 l1 L2 900m
+L1 p 0 10u
+L2 out 0 40u
+.tran to=12u
+.measure sample v(out) at=5u
+.end
+"""
+    # M = 18 uH, dI/dt = 100 kA/s. Reversing either sign flips the dot voltage.
+    project = plan(deck)
+    assert project.native("run") == project.native("J1")
+    assert math.isclose(run(binary, project, "run")["sample"], 1.8)
+    assert math.isclose(run(binary, plan(deck.replace("out 0", "0 out")))["sample"], -1.8)
+    spice = deck.replace("to=12u", "10n 12u").replace("sample v", "tran sample find v")
+    assert math.isclose(run(binary, plan(spice.replace("900m", "-.9")))["sample"], -1.8)
+    assert math.isclose(run(binary, plan(spice.replace("900m", "0")))["sample"], 0, abs_tol=1e-12)
+    for old, new in [("l1 L2", "l1 L1"), ("l1 L2", "l1 L3"), ("l1 L2", "I1 L2"),
+                     ("900m", "900m extra"), ("900m", "1.001"), ("900m", "{missing}"),
+                     ("900m", ".9\nK21 l2 L1 .8"), ("to=12u", "to=0"), ("at=5u", "at=13u"),
+                     ("to=12u", "to=12u init=given"), ("sample v", "tran v"), ("v(out)", "v(l1)")]:
+        refused(plan(deck.replace(old, new)))
+
+    ac = """Local winding names in two transformers
+.subckt pair p s params: factor=0.9
+K12 l1 l2 {factor}
+L1 p 0 10u
+L2 s 0 40u
+.ends pair
+I1 0 a ac 1
+I2 0 b ac 1
+Xa a upper pair
+Xb b lower pair factor=-0.75
+.ac lin 1 100k 100k
+.end
+"""
+    results = run(binary, plan(ac))
+    assert math.isclose(results["node_upper_imag"], math.tau * 1e5 * 18e-6)
+    assert math.isclose(results["node_lower_imag"], -math.tau * 1e5 * 15e-6)
+    refused(plan(ac.replace("factor=0.9", "factor=-1.1")))
+    refused(plan(ac.replace("l1 l2", "l1 l3").replace("I1 0", "L3 orphan 0 1u\nI1 0")))
+    # A job alias must not guess among analyses or evaluate scripts.
+    for source in (deck.replace(".end", ".op\n.end"), deck.replace(".end", ".control\nrun\n.endc\n.end")):
+        p = subprocess.run([binary, "import", "-", "--emit", "run"], text=True, input=source,
+                           capture_output=True, timeout=5)
+        assert p.returncode == 1 and not p.stdout and "No deck emitted" in p.stderr, p
+
+
 def standalone(binary):
     project = plan("""RC gain
 V1 a 0 DC 0.3 AC 1 ; small signal
@@ -911,6 +960,7 @@ R2 out 0 1k
 
 def stimuli(binary):
     for source in (SHORT_PULSE, SHORT_PULSE.replace("pulse(0 1 10n)", "pulse 0 1 10n"),
+                   SHORT_PULSE.replace("4n 100n 0 .1n", "to=100n maxstep=4n init=op"),
                    SHORT_PULSE.replace("0 .1n", ""), SHORT_PULSE.replace("10n)", "10n 4n)")):
         results = run(binary, plan(source))
         # Rise time follows TSTEP, even if the step cap shrinks to TMAX or STOP/50.
@@ -1063,6 +1113,7 @@ run
 
 if __name__ == "__main__":
     inert()
+    couplings(sys.argv[1])
     migration(sys.argv[1])
     dc_sweeps(sys.argv[1])
     ac_sweeps(sys.argv[1])
