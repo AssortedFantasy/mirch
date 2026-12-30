@@ -40,6 +40,8 @@ class Feedback {
     vector<std::array<int,4>> compact_pins;
     Vec port_motion, port_bias;
     double prior_h = 0;
+    int limiting_p = -1, limiting_n = -1;
+    double limiting_error = 0;
 
     void locate_controls();
 
@@ -58,6 +60,8 @@ public:
         bool nonlinear;
     };
     double check(const Trial&, double error);
+    // A later test can outrank this control in the same trial.
+    const Device* limiting_vcvs(double error) const;
     // A projected knot changes the local slope. Recent excursions
     // remain meaningful, extrapolating curvature across it does not.
     void restart() { prior_h = 0; }

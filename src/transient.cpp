@@ -1414,11 +1414,21 @@ public:
 
     Profile::Test dominant = Profile::Zero;
     int state_row = -1;
-    string failed_test(double h, double error) const {
+    string failed_test(double h, double error, const Vec& x) const {
         string test = string(Profile::names[dominant]) + " test";
         if (dominant == Profile::State && state_row >= 0) test += " at " + c.names[state_row];
-        return "The " + test + " has scaled error " + number(error) +
-               " with h=" + number(h) + " s.";
+        string message = "The " + test + " has scaled error " + number(error) +
+                         " with h=" + number(h) + " s.";
+        if (dominant == Profile::Feedback && feedback) {
+            if (auto d = feedback->limiting_vcvs(error)) {
+                auto [p,n,u,v] = d->pin;
+                message += " At the last accepted point " + d->name +
+                           " has differential input " + number(get(x,u)-get(x,v)) +
+                           " V and output " + number(get(x,p)-get(x,n)) +
+                           " V. Check feedback polarity and output limits on the ideal source.";
+            }
+        }
+        return message;
     }
 
     double attempt(const Vec& x, double t, double end, bool polish, bool allow_jump,
@@ -2135,12 +2145,12 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
             }
             if (std::nextafter(t,end) == end)
                 throw Error("E_TIME_RESOLUTION", "Transient error test needs a time between " +
-                            number(t) + " and " + number(end) + " s. " + step.failed_test(h,error) +
+                            number(t) + " and " + number(end) + " s. " + step.failed_test(h,error,x) +
                             " Widen source edges or shorten the run." +
                             bsim_stall_context(c,x,step.dominant==Profile::State ? step.state_row : -1));
             if (++retries >= 32)
                 throw Error("E_STEP", "Transient error test failed at " + number(t) +
-                            " s. " + step.failed_test(h,error) + " Check source slopes and tolerances." +
+                            " s. " + step.failed_test(h,error,x) + " Check source slopes and tolerances." +
                             bsim_stall_context(c,x,step.dominant==Profile::State ? step.state_row : -1));
             // A post-corner algebraic displacement just above tolerance
             // can keep the same error as h shrinks. A quadratic controller

@@ -236,7 +236,16 @@ vector<bool> Feedback::controllers() const {
     return controller;
 }
 
+const Device* Feedback::limiting_vcvs(double error) const {
+    if (limiting_error != error) return nullptr;
+    for (auto d : coupled)
+        if (std::max(d->pin[2],d->pin[3]) == limiting_p &&
+            std::min(d->pin[2],d->pin[3]) == limiting_n) return d;
+    return nullptr;
+}
+
 double Feedback::check(const Trial& trial, double error) {
+    limiting_error = 0;
     const auto& [t,end,x,first,last,forcing,nonlinear] = trial;
     constexpr double eps = std::numeric_limits<double>::epsilon();
     for (auto [i,k] : drivers) drive[i] = 0;
@@ -364,7 +373,14 @@ double Feedback::check(const Trial& trial, double error) {
                 guard = std::min(guard, std::max(curvature_error,integral_error));
             }
         }
-        error = std::max(error, guard);
+        if (guard > error) {
+            error = guard;
+            if (guard > 1 && !coupled.empty()) {
+                limiting_error = guard;
+                limiting_p = p;
+                limiting_n = n;
+            }
+        }
     }
     return error;
 }
