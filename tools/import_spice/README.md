@@ -283,6 +283,12 @@ startup-file configuration or dialect detection.
   A formal named `VDD` must resolve to that rail in every instance. For a
   local supply, rename the formal and its uses to avoid a dialect-dependent
   connection.
+- A wrapper port can inherit a ground or global rail requirement from a
+  nested call. If the wrapper has no active instance, the importer lists
+  the required connections in JSON `warnings` and on stderr with `--emit`.
+  This also applies to library definitions. A compatible wrapper stays
+  available for reuse. An actual conflicting connection blocks emission,
+  even inside an unused definition.
 - Diodes and [level 1 NJF and PJF](../../docs/native.md#local-models-and-junction-fets)
   use global or local model cards. A nested definition sees its enclosing
   declarations. Separate calls can have distinct local parameters. A model

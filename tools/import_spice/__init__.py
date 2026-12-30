@@ -230,7 +230,7 @@ def _plan(text, library, inputs, strip_control):
         issues.append(f"Unused include bindings: {sorted(inputs.unused)!r}. Match literal .include names.")
     if hierarchy.current.name:
         issues.append(f"Expected .ends {hierarchy.current.name} before .end.")
-    hierarchy.validate()
+    warnings.extend(hierarchy.validate())
     private = set()
     for row in rows:
         if row.kind == "device" and _code(row).lower().startswith("a"):

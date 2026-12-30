@@ -435,6 +435,40 @@ X1 src mid 0 wrap"""
         refused(plan(deck.replace(old, new)))
 
 
+def unused_rails(binary):
+    for formal, rail, binding, expected in [("GND", "0", "ground 0", -.006),
+                                             ("VSS", "vss", "global vss", -.005)]:
+        definitions = f""".global VSS
+.subckt wrap p ret
+X1 p ret inner
+.ends
+.subckt inner a {formal}
+R1 a {formal} 1k
+.ends
+"""
+        deck = f"""Unconnected wrapper
+{definitions}V1 src 0 3
+V2 vss 0 1
+R1 src 0 1k
+.op
+.end
+"""
+        # At present only R1 draws current. Connecting the wrapper later
+        # adds 3 mA to ground or 2 mA to VSS at 1 V.
+        project = plan(deck)
+        assert math.isclose(run(binary, project)["branch_V1"], -.003)
+        for report in (project, plan(definitions, library=True)):
+            assert report.status == "ready" and len(report.warnings) == 2
+            assert any(".subckt wrap " in w and f"ret to {binding}" in w for w in report.warnings)
+        emitted = subprocess.run([binary, "import", "--emit", "run", "-"], input=deck,
+                                 capture_output=True, check=True, text=True, timeout=5)
+        assert emitted.stdout == project.native() and all(w in emitted.stderr for w in project.warnings)
+        wired = plan(deck.replace(".op", f"Xtop src {rail} wrap\n.op"))
+        assert not wired.warnings and math.isclose(run(binary, wired)["branch_V1"], expected)
+        refused(plan(deck.replace(".op", "Xtop src src wrap\n.op")))
+        refused(plan(deck.replace("X1 p ret", "X1 p private")))
+
+
 def pullup(binary):
     base = Path(__file__).parent
     # Both readings are on the exponential tail after the rail finishes
@@ -1163,6 +1197,7 @@ if __name__ == "__main__":
     scopes(sys.argv[1])
     global_nodes(sys.argv[1])
     ground_formal(sys.argv[1])
+    unused_rails(sys.argv[1])
     pullup(sys.argv[1])
     parameterized(sys.argv[1])
     arithmetic(sys.argv[1])

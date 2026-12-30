@@ -64,6 +64,7 @@ class Scope:
     ports: list[str] = field(default_factory=list)
     parameters: dict = field(default_factory=dict)
     parent: "Scope | None" = field(default=None, repr=False)
+    declaration: str = ""
     definitions: dict = field(default_factory=dict)
     models: dict = field(default_factory=dict)
     model_limits: list = field(default_factory=list)
@@ -298,7 +299,7 @@ class Hierarchy:
                 raise ValueError("use distinct formal ports. Ground 0 is implicit")
             if any(v.startswith("{") for v in defaults.values()):
                 raise ValueError("use literal header defaults. Pass references on the X line")
-            self.current = scope.definitions[name.lower()] = Scope(name, ports, defaults, scope)
+            self.current = scope.definitions[name.lower()] = Scope(name, ports, defaults, scope, row.location())
             self.scopes.append(self.current)
             row.mark("subcircuit", "mapped", card)
         elif command == ".ends":
@@ -322,5 +323,15 @@ class Hierarchy:
 
     def validate(self):
         self.root.validate(self.root)
-        for scope in self.scopes:
+        # Capture reachability before checking the rest. An unused wrapper
+        # can itself call another unused definition, in either source order.
+        unused = [scope for scope in self.scopes if not scope.checked]
+        warnings = []
+        for scope in unused:
             scope.validate(self.root, (scope,))
+            if scope.required_rails:
+                bindings = [f"{port} to ground 0 (gnd)" if rail == "0" else f"{port} to global {rail}"
+                            for port, rail in scope.required_rails.items()]
+                warnings.append(f"Line {scope.declaration} .subckt {scope.name} has no active instance. "
+                                f"To match ngspice, connect {', '.join(bindings)} in every call.")
+        return warnings
