@@ -943,3 +943,21 @@ for deck in (royer, royer.replace("0 d1 pwl", "0 d2 pwl").replace("v(d1)", "v(d2
     check(row, "vd1_max", 157.752, .04)
     check(row, "vd1_min", 6.319, .001)
     assert row["stats"]["steps"] < 70000, row["stats"]
+
+# One tick at 100 us already takes the channel past the absolute
+# turn-on guard. At a 1 mV overdrive it supplies 60 mA on top of 1 A.
+# Removing the resistor leaves no independent current scale.
+knee = """Vd d 0 1
+Rfeed d 0 1
+Vg g 0 pulse(0 2.001 100u .1p 1p 2n 200u)
+.model nf nmos level=1 kp=15 vto=2
+M1 d g 0 0 nf l=1u w=8m
+Cload d 0 10p
+.tran to=100.001u
+.measure supply i(Vd) at=100.001u
+"""
+for method in ("bdf", "trap"):
+    option = "tran.method="+method
+    check(run(knee, option, method=method), "supply", -1.06, 1e-10)
+    quiet = knee.replace("Rfeed d 0 1\n", "")
+    assert run(quiet, option, status="failed", method=method) == "E_STEP"

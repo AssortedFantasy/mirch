@@ -1678,7 +1678,27 @@ class BDF {
             if ((u>0)==(v>0)) continue;
             double beta=d->model.kp*d->w/d->l;
             double scale=std::sqrt(2e-3*c.opt.atol/beta);
-            worst=std::max(worst,std::max(u,v)/(scale*f.local));
+            double peak=std::max(u,v);
+            // On adjacent timestamps the first conducting sample can
+            // already exceed the absolute current floor. With no body
+            // effect or reversal, overdrive is affine on the chord.
+            // Bound its entire channel current by the saturation law
+            // including modulation. Require it to fit within 1% of the
+            // relative KCL allowance at *both* terminals, excluding the
+            // channel itself. State and charge defects still apply.
+            if (peak>scale && !d->model.gamma && f.h==std::nextafter(past[0].t,infinity)-past[0].t) {
+                int p=d->pin[0], n=d->pin[2];
+                auto drop=[&](const Vec& y) { return get(y,p)-get(y,n); };
+                if (std::signbit(drop(a))==std::signbit(drop(x))) {
+                    double bias=std::max(std::abs(drop(a)),std::abs(drop(x)));
+                    double amp=.5*beta*peak*peak*(1+d->model.lambda*bias);
+                    double limit=infinity;
+                    for (int i : {p,n}) if (i>=0)
+                        limit=std::min(limit,.01*c.opt.rtol*(currents[i]-amp));
+                    if (amp<=limit) continue;
+                }
+            }
+            worst=std::max(worst,peak/(scale*f.local));
         }
         roundoff_limited=roundoff_error>0 && roundoff_error==worst;
         return worst*f.local;

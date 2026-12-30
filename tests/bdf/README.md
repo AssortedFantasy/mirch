@@ -1166,3 +1166,21 @@ target at order five to limit phase drift. All acceptance and winding
 guards still apply. The default now gives 157.763 V in 41,979 steps.
 The test exchanges the kick and observation ends. Explicit trapezoidal at
 default tolerances remains less accurate here (158.795 V).
+
+### Turn-on between adjacent timestamps
+
+A 100 fs gate rise starting at 100 µs can move a level 1 channel
+from cutoff past the 10 pA absolute guard in one representable time
+tick. At `afbe1b5` the `knee` case in [check.py](check.py) stopped with
+`E_STEP`. With no body effect and unchanged drain polarity, the
+interpolated overdrive is affine. The largest positive overdrive and
+largest absolute drain voltage bound the channel current along this
+chord by the saturation formula including channel length modulation.
+
+On a single tick, BDF and trap also accept this guard if the bound
+fits in 1% of each terminal's relative current budget after subtracting
+the bound from its sum of current magnitudes. Newton, charge and
+observation tests still apply. This argument covers the interpolating
+chord and cannot certify arbitrary sub-tick motion. Run
+`python3 tools/test.py bdf` to check −1.06 A at the supply for the 1 Ω
+load and 60 mA channel, and retain the refusal without the load.
