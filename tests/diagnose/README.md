@@ -104,8 +104,9 @@ adds the following fields.
   can interrupt Newton before a complete check. For a linear solve
   failure, look for `pivot` (an unknown) or `equation` (a row) when
   the solver can name it.
-* At stage `rounding`, Newton already converged but the initial bias
-  lost too much precision for [transient startup](../dc/README.md).
+* At stage `rounding`, Newton already converged but rounding the
+  bias, specified initial state or switch event lost too much precision
+  for [transient integration](../dc/README.md).
   `residual` gives the first failed equation at the rounded voltages.
   That check requires no more Newton solves.
 * Each check gives the worst `ratio` (absolute value divided by limit),

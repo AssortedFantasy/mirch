@@ -334,6 +334,18 @@ with no charge allowance. Each voltage equation must meet `atol`. The
 can retain its branch current and now passes at 1 pV, measuring
 10 pA and 0.1 fV. Both require the original unshunted DC checks.
 
+The same check applies to `init=given` and switch events. Include
+capacitor slope currents in KCL and test held winding currents against
+`0.001 atol`. At `9b484b9` a 6 V capacitor feeding a 1 MΩ load through
+a closed 50 mΩ switch failed initialization with a 2.92 fA imbalance.
+With zero initial winding current, the divider predicts
+6 × 10⁶ / (10⁶ + 0.05) = 5.999999700000015 V. The
+[DC checks](check.py) now recover that voltage for both polarities
+and reject the rounded state at `atol=1e-12 rtol=1e-12`. For the
+original four-switch buck converter, BDF, trap and SDIRK2 measured
+5.88635440 to 5.88635451 V over 1.5 to 2 ms. Removing the initial
+conditions changed the average to 5.890825 V over the same window.
+
 ### Compensated channel currents at startup
 
 On `e0ede08`, a 48 V supply feeding 4.8 TΩ through a 48 kS level 1

@@ -274,6 +274,35 @@ Cstore cl g 220u
                 error="E_RESIDUAL")
     assert error["dc"]["stage"] == "rounding"
 
+    # At startup the winding holds zero current. The closed switch then
+    # feeds only Roff. A rounded 300 nV drop leaves ~2.92 fA of imbalance.
+    for initial in (-6, 6):
+        start = f"""Vg gate 0 5
+.model sw sw(vt=2.5 ron=.05 roff=1e6)
+S1 a out gate 0 sw
+Roff a 0 1Meg
+C1 out 0 47u ic={initial}
+Rload out 0 10
+L1 a 0 47u
+.tran to=5n init=given
+.measure tap v(a) at=0
+.measure start v(out) at=0
+.measure winding i(L1) at=0
+.measure load i(Roff) at=0
+"""
+        tap = initial * 1e6/(1e6+.05)
+        for method in ("sdirk2", "bdf", "trap"):
+            run(binary, start.replace("to=5n", f"to=5n method={method}"),
+                {"tap": tap, "start": initial, "winding": 0, "load": tap/1e6}, abs_tol=0)
+        error = run(binary, start.replace("to=5n", "to=5n rtol=1e-12 atol=1e-12"),
+                    error="E_RESIDUAL")
+        dc = error["dc"]
+        assert (dc["phase"], dc["stage"]) == ("initialization", "rounding"), dc
+        check = dc["residual"]
+        assert (check["name"], check["unit"]) == ("a", "A"), dc
+        assert math.isclose(check["value"], (tap-initial)*20+tap*1e-6), dc
+        assert math.isclose(check["limit"], .5*(1e-15+2e-12*abs(tap)*1e-6)), dc
+
 
 def small_sources(binary):
     # No prescribed current. The 70 aA load and series sensor agreed

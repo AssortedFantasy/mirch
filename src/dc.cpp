@@ -734,6 +734,20 @@ DCCheck residual_check(const Problem& p, Residual r) {
     return {row_name(p,r.row),kind,unit,r.physical,r.limit,r.scaled};
 }
 
+[[noreturn]] void rounding_failure(bool given, const string& state, const string& name,
+                                    const char* unit, double value, double limit) {
+    auto dc = std::make_shared<DCFailure>();
+    dc->code = "E_RESIDUAL";
+    dc->given = given;
+    dc->stage = "rounding";
+    dc->failed_test = "residual";
+    double ratio = limit > 0 && std::isfinite(limit) ? std::abs(value)/limit : infinity;
+    dc->residual = {name,"equation",unit,value,limit,ratio};
+    throw Error(dc->code, "Rounding the " + state + " leaves " +
+        diagnostic::quantity(value,unit) + " at " + name + ", limit " +
+        diagnostic::quantity(limit,unit) + ". Check small voltage differences and conditioning.", dc);
+}
+
 // Only revisit the last rejected correction. A large residual need not
 // belong to the variable that prevented the update test from passing.
 DCCheck update_check(const Problem& p, const Vec& x, const Vec& dx) {
@@ -2214,21 +2228,23 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
         if (!(std::abs(actual-demand) <= voltage_limit(std::abs(actual)+std::abs(demand))))
             throw Error("E_RESIDUAL",d->name + " cannot preserve its voltage at the rounded initial state.");
     }
-    if (rates && refined && !refined->v.empty()) {
-        // An event projection can need a wider voltage difference across
-        // a contact. Recheck the rounded right limit, including all C
+    if (given && refined && !refined->v.empty()) {
+        // Both stored initial conditions and event projections can need
+        // wider contact drops. Check the rounded state, including all C
         // slope currents, against the ordinary transient endpoint budget.
         p.refined = nullptr;
         System rounded;
         Vec currents;
         p.evaluate(x,rounded,0,currents);
         for (int i=0; i<p.n; ++i) {
+            bool held = i < c.size() && !p.fixed_current.empty() && p.fixed_current[i];
             double limit = i < c.nodes ? 0.5*(1e-3*c.opt.atol + c.opt.rtol*currents[i]) :
-                i < c.size() && !p.fixed_current.empty() && p.fixed_current[i] ?
-                1e-3*c.opt.atol : c.opt.atol;
-            if (!std::isfinite(limit) || !(std::abs(rounded.f[i]) <= limit))
-                throw Error("E_RESIDUAL","Rounding the switch event leaves an unresolved balance at " +
-                            row_name(p,i) + ". Check voltage differences and conditioning.");
+                           held ? 1e-3*c.opt.atol : c.opt.atol;
+            if (!std::isfinite(limit) || !(std::abs(rounded.f[i]) <= limit)) {
+                const char* unit = is_thermal_node(c,i) ? "W" : i < c.nodes || held ? "A" : "V";
+                rounding_failure(true,rates ? "switch event" : "initial state",
+                                 row_name(p,i),unit,rounded.f[i],limit);
+            }
         }
     }
     if (tangent) {
@@ -2310,15 +2326,7 @@ Vec transient_bias(const Circuit& c, Stats& stats, Vec* channel_tail) {
     }
     if (i>=0) {
         const char* unit = is_thermal_node(c,i) ? "W" : i<c.nodes ? "A" : "V";
-        auto dc = std::make_shared<DCFailure>();
-        dc->code = "E_RESIDUAL";
-        dc->stage = "rounding";
-        dc->failed_test = "residual";
-        double ratio = limit > 0 && std::isfinite(limit) ? std::abs(s.f[i])/limit : infinity;
-        dc->residual = {c.names[i],"equation",unit,s.f[i],limit,ratio};
-        throw Error(dc->code, "Rounding the initial bias leaves " +
-            diagnostic::quantity(s.f[i],unit) + " at " + c.names[i] + ", limit " +
-            diagnostic::quantity(limit,unit) + ". Check small voltage differences and conditioning.", dc);
+        rounding_failure(false,"initial bias",c.names[i],unit,s.f[i],limit);
     }
     return x;
 }
@@ -2439,7 +2447,8 @@ Vec initial_with_rates(const Circuit& c, Stats& stats, const Vec& rates, const V
     return x;
 }
 Vec initial(const Circuit& c, Stats& stats, InitialTangent* tangent) {
-    auto x = solve(c, stats, true, tangent);
+    DCNodes wide;
+    auto x = solve(c, stats, true, tangent, &wide);
     check_winding_constraints(c,&x);
     return x;
 }
