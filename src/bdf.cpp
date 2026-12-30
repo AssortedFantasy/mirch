@@ -1,6 +1,7 @@
 // Variable-step BDF on terminal charge, developed in lab/bdf.
 #include "bdf.hpp"
 #include "step_budget.hpp"
+#include "winding_kcl.hpp"
 #include "commutation.hpp"
 #include "behavior_events.hpp"
 #include "switches.hpp"
@@ -517,6 +518,7 @@ class BDF {
     vector<const Device*> return_controls;
     vector<int> constraints;
     vector<int> algebraic_kcl;
+    Entries branch_kcl = winding_branch_kcl(c);
     bool nonlinear = false;
     std::optional<DevicePlan> plan;
     std::unique_ptr<CompiledPlan> direct;
@@ -1139,6 +1141,7 @@ class BDF {
             // Rounding the island sum first creates a spurious L*ulp(I)/h
             // common-mode drive across the compact body network.
             if (compact && corners.fixes_current()) corners.current_constraints(rhs,&dense,f.h);
+            if (average) winding_increments(branch_kcl,dense,rhs);
             // Never accept the extrapolation without a correction.
             // A sub-tolerance initial seed can drive a full swing.
             if (pass > 0 && worst <= 1 && update <= .1) {
