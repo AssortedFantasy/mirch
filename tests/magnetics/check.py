@@ -492,6 +492,22 @@ V2 s 0 ac 1
 """
     run(forced, error="E_SINGULAR")
     run(forced.replace("V2 s", "R2 y s 1\nV2 y"))
+    # An ideal behavioral voltage law also permits a circulating
+    # current. Sensing the primary current instead fixes it at zero:
+    # v(s) = v(p) = 10 V requires i(V1) = 0, so L2 takes the full ramp.
+    driven = """V1 p 0 10
+B2 s 0 V={10}
+L1 p 0 1m
+L2 s 0 1m
+K1 L1 L2 1
+.tran to=5u init=given
+.measure primary i(L1) at=5u
+.measure secondary i(L2) at=5u
+"""
+    for source in ("B2 s 0 V={10}", "V2 s 0 10"):
+        data = run(driven.replace("B2 s 0 V={10}", source), error="E_SINGULAR")
+        assert "zero-flux current loop" in data["error"]["message"], data
+    expect(run(driven.replace("{10}", "{10+10*i(V1)}")), primary=0, secondary=.05)
     # Each ideal pair is well posed on its own. Identical ratios permit
     # a common circulating mode. Different ratios constrain both voltages.
     parallel = """L1 p 0 1m

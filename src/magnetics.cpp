@@ -1,4 +1,5 @@
 #include "magnetics.hpp"
+#include "physics_models.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -89,9 +90,13 @@ bool factor(const Circuit& c, bool solving, const Vec* initial) {
         // A circulating current through a sensed branch changes other
         // equations. Only contract paths whose current is unobserved.
         std::set<int> sensed;
-        for (const auto& d : c.devices) if (d.control >= 0 && d.value) sensed.insert(d.control);
         for (const auto& d : c.devices) {
-            if (d.kind != Kind::V && d.kind != Kind::E && d.kind != Kind::H) continue;
+            if (d.control >= 0 && d.value) sensed.insert(d.control);
+            if (d.physics) for (auto [port,branch] : d.physics->current_inputs) sensed.insert(branch);
+        }
+        for (const auto& d : c.devices) {
+            bool voltage_law = d.physics && d.physics->behavior && d.branch >= 0;
+            if (d.kind != Kind::V && d.kind != Kind::E && d.kind != Kind::H && !voltage_law) continue;
             if (sensed.contains(d.branch)) continue;
             int p = root(d.pin[0]+1), n = root(d.pin[1]+1);
             parent[std::max(p,n)] = std::min(p,n);

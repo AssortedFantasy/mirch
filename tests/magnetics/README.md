@@ -112,7 +112,11 @@ The solver now propagates terminal incidences through the energy
 factorization. Dependent null rows after contracting ideal voltage sources
 mean a zero-flux current could circulate without changing KCL. The solver
 returns `E_SINGULAR` even if the excitation satisfies the voltage ratio.
-The check also finds loops shared by two separate transformers.
+The check also finds loops shared by two separate transformers and
+includes behavioral voltage sources. It leaves sensed branches uncontracted.
+For equal 1 mH windings, driving one with 10 V and the other with
+`10+10*i(V1)` V forces the first source current to zero. Starting at zero
+current, the second winding then carries 50 mA at 5 µs.
 
 ## Why the corner solve needs both windings
 
