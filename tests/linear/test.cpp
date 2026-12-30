@@ -49,6 +49,23 @@ void pad(Entries& a, int from, int n) {
     for (int k = from; k < n; ++k) a.push_back({k,k,1});
 }
 
+void prescribed_tail(int n) {
+    // Two fixed inputs, a saturated output slope, and an active load.
+    // Reusing the pattern must respect a changed pivot and a cancellation.
+    Entries a{{0,0,1},{1,1,1},{2,0,1e-22},{2,1,-2e-22},{2,2,1},{3,2,1e22},{3,3,1}};
+    pad(a,4,n);
+    Linear solver;
+    Stats stats;
+    Vec b(n);
+    b[0] = b[1] = 1;
+    solve(solver,stats,a,b,{1,1,1e-22,-1});
+    a[4].value = -2;
+    solve(solver,stats,a,b,{1,1,-5e-23,.5});
+    a[4].value = 1;
+    a[2].value = 2e-22;
+    solve(solver,stats,a,b,{1,1,0,0});
+}
+
 void pivots(int n) {
     Entries a{{0,0,2},{1,0,1},{0,1,1},{1,1,1}};
     pad(a, 2, n);
@@ -1016,6 +1033,7 @@ int main() try {
         subnormal(n);
         isolated_scales(n);
         prescribed_products(n);
+        prescribed_tail(n);
     }
     for (int n : {3, 16, 17, 50, 135}) manufactured(n);
     for (int n : {4, 10, 16, 17, 80}) {

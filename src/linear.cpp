@@ -49,7 +49,23 @@ struct Matrix {
     vector<std::pair<int,int>> pattern;
     vector<int> col, row, begin, stamps;
     struct Fixed { int row, col, slot; };
-    vector<Fixed> constraints;
+    vector<Fixed> constraints, driven;
+    // After singleton substitution a row such as a smooth PWM gate
+    // law may have just one unknown left. Cache these rows structurally
+    // and check their pivot again on each numeric factorization.
+    void driven_rows() {
+        driven.clear();
+        if (constraints.size() < 2) return;
+        vector<bool> fixed(n);
+        for (auto e : constraints) fixed[e.col] = true;
+        for (int i = 0; i < n; ++i) {
+            if (starts[i+1]-starts[i] < 3) continue;
+            int free = 0, pivot = -1;
+            for (int k = starts[i]; k < starts[i+1]; ++k)
+                if (!fixed[products[k].col]) { pivot = k; ++free; }
+            if (free == 1) driven.push_back({i,products[pivot].col,products[pivot].slot});
+        }
+    }
     // The row view shares every coefficient with the CSC. It preserves
     // ascending column order and keeps both residual sums in registers.
     struct Product { int col, slot; };
@@ -91,6 +107,7 @@ struct Matrix {
         products.resize(pat.products.size());
         for (size_t i = 0; i < pat.products.size(); ++i)
             products[i] = {pat.products[i].col, pat.products[i].slot};
+        driven_rows();
         dynamic.resize(pat.dynamic.size());
         for (size_t i = 0; i < pat.dynamic.size(); ++i)
             dynamic[i] = {pat.dynamic[i].slot, pat.dynamic[i].col};
@@ -212,6 +229,7 @@ struct Matrix {
         for (int j = 0; j < n; ++j)
             for (int t = col[j]; t < col[j+1]; ++t)
                 products[pos[row[t]]++] = {j,t};
+        driven_rows();
         variable_columns.clear();
         if (!a.layout()) {
             for (size_t k = 0; k < a.size(); ++k) {
@@ -1256,6 +1274,21 @@ struct GuardedSolver {
         // refinement passes. Recheck adjoining KCL after this correction.
         for (auto [i,j,t] : a.constraints)
             solution[j] = b[i] / a.values[t];
+        for (auto [i,j,t] : a.driven) if (std::abs(a.values[t]) == 1) {
+            // In a saturated tanh tail the prescribed correction can be
+            // tiny. Restore it before the full audit to avoid refining
+            // the entire network on an already determined variable.
+            // Keep the solved value if large inputs nearly cancel.
+            long double sum = b[i], magnitude = std::abs(sum);
+            for (int k = a.starts[i]; k < a.starts[i+1]; ++k) {
+                auto [col,slot] = a.products[k];
+                if (col == j) continue;
+                long double term = static_cast<long double>(a.values[slot]) * solution[col];
+                sum -= term;
+                magnitude += std::abs(term);
+            }
+            if (magnitude <= 16*std::abs(sum)) solution[j] = sum*a.values[t];
+        }
         for (double value : solution)
             if (!std::isfinite(value)) return infinity;
         if constexpr (save) {
