@@ -561,6 +561,7 @@ class BDF {
     vector<bool> sensors;
     vector<const Device*> return_controls;
     vector<int> constraints;
+    const bool winding_only = winding_storage_only(c);
     vector<int> algebraic_kcl;
     Entries branch_kcl = winding_branch_kcl(c);
     bool nonlinear = false;
@@ -1028,7 +1029,10 @@ class BDF {
         // At diode commutation a one-tick correction then looks like a
         // voltage spike of order L*residual/h between series windings.
         if (f.trapezoid) {
-            for (int i : algebraic_kcl) history[i]=0;
+            if (winding_only) {
+                std::fill_n(history.begin(),c.nodes,0.);
+                for (int i : constraints) history[i]=0;
+            } else for (int i : algebraic_kcl) history[i]=0;
             for (auto e : branch_kcl) history[e.row]=0;
             linear.balance_floating(history);
         }
@@ -1148,7 +1152,10 @@ class BDF {
             // endpoint voltages while charging a capacitor. Apply KVL to
             // the increments as well as checking the absolute residual
             // above. Only the affine constraints have known increments.
-            for (auto d : voltage) {
+            // In a winding-only network a held-current projection may
+            // round KVL at a large common voltage. With no nodal storage
+            // absolute KVL safely removes the offset as that voltage falls.
+            if (!winding_only) for (auto d : voltage) {
                 auto [p,n,u,v]=d->pin;
                 int i=d->branch;
                 double drive=d->kind==Kind::E ? d->value*(get(dense,u)-get(dense,v)) :
@@ -1666,7 +1673,7 @@ public:
                     commutating[i]=true;
                 }
         }
-        if (trap) algebraic_kcl = algebraic_trap_nodes(c);
+        if (trap && !winding_only) algebraic_kcl = algebraic_trap_nodes(c);
         sine_steps.spectrum(c.queries);
         // n independent voltage sources forming a tree on n nodes
         // plus ground. This excludes free and private storage nodes.

@@ -52,6 +52,27 @@ std::unique_ptr<DCBalance> DCBalance::make(const Circuit& c, bool contrast, bool
     return dc;
 }
 
+// The winding network was screened across all switch states. The
+// instantaneous Jacobian alone can miss cancellation on commutation.
+std::unique_ptr<DCBalance> DCBalance::held_windings(const Circuit& c) {
+    auto dc = node_sums(c.nodes);
+    dc->group = contact_groups(c,false,ContactMode::AC);
+    dc->set_roots();
+    return dc;
+}
+
+void DCBalance::set_roots() {
+    vector<bool> used(group.size());
+    for (size_t i=0; i<group.size(); ++i) {
+        int k = group[i];
+        if (k != int(i) && !used[k]) {
+            roots.push_back(k);
+            used[k] = true;
+        }
+    }
+    if (!roots.empty()) factor = std::make_unique<Linear>();
+}
+
 void DCBalance::begin() {
     reset_nodes();
     external.assign(group.size(),0);
@@ -64,15 +85,7 @@ void DCBalance::finish(System& s) {
     if (screen) {
         select_weak_contacts(group,s,0);
         screen = false;
-        vector<bool> used(group.size());
-        for (size_t i=0; i<group.size(); ++i) {
-            int k = group[i];
-            if (k != int(i) && !used[k]) {
-                roots.push_back(k);
-                used[k] = true;
-            }
-        }
-        if (!roots.empty()) factor = std::make_unique<Linear>();
+        set_roots();
     }
     for (int k : roots) external[k] += tail[k];
 }

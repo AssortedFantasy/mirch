@@ -17,6 +17,7 @@ private:
     Vec low, tail;
     std::unique_ptr<Linear> factor;
     bool screen = false;
+    void set_roots();
     static std::unique_ptr<DCBalance> node_sums(int nodes);
 
 public:
@@ -31,6 +32,7 @@ public:
         for (size_t i=0; i<low.size(); ++i) f[i] += low[i];
     }
     static std::unique_ptr<DCBalance> make(const Circuit&, bool contrast, bool current_drive);
+    static std::unique_ptr<DCBalance> held_windings(const Circuit&);
     void begin();
     void finish(System&);
     void solve(const System&, Vec& dx, Vec& rest, Stats&, class NodalLinear&, const Vec&) const;

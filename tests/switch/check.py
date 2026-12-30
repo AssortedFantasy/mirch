@@ -460,3 +460,27 @@ for method in ("bdf", "trap"):
     row = run(dead.format(method=method))
     close(row, "vhold", 1.5, 1e-10)
     close(row, "final", 0., 1e-15)
+
+# Interrupt the load current, then reclose one stack with only microvolts
+# of common-mode movement. Summed KCL requires b1n + b2n = 0 regardless
+# of the individual bridge currents. Recheck the bus after the excursion.
+cases = here.parent / "quetta" / "cases"
+stack = next(cases.glob("05_*.cir")).read_text().split(".tran")[0]
+stack = stack.replace("ron=0.1", "ron=0.2").replace("10Meg", "100Meg") + """
+.tran to=6u
+.measure ib i(Lload) at=5.1u
+.measure first v(b1n) at=5.1u
+.measure other v(b2n) at=5.1u
+.measure bus v(b1p,b1n) at=5.1u
+.end
+"""
+for method in ("bdf", "trap", "sdirk2"):
+    row = run(stack, "run", "--json", f"tran.method={method}")
+    close(row, "bus", 24, 1e-10)
+    close(row, "first", -read(row, "other"), 1e-10)
+    close(row, "ib", 23.8847e-6, 1e-9)
+
+# One transistor-equivalent switch conducts into another open switch.
+# The second stage must still account for the weak common return.
+buck = next(cases.glob("04_*.cir")).read_text()
+close(run(buck, "run", "--json", "tran.method=sdirk2"), "vo", .647235770146, 1e-5)

@@ -1,3 +1,4 @@
+#include "winding_kcl.hpp"
 #include "junction_diode.hpp"
 #include "nodal_linear.hpp"
 #include "wide_float.hpp"
@@ -487,6 +488,13 @@ void NodalLinear::prepare_floating(const Circuit& c, bool linear_sdirk) {
     if (!linear_stages && std::none_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
         return d.kind == Kind::L;
     })) return;
+    if (winding_storage_only(c) && weak_winding_return(c)) {
+        // Sum KCL across each floating bus before eliminating its
+        // contacts. Only a winding branch row has a dynamic term.
+        root = contact_groups(c,false,ContactMode::AC);
+        sum_flying = !root.empty();
+        return;
+    }
     if (std::none_of(c.devices.begin(),c.devices.end(),[](const Device& d) {
         return d.kind == Kind::C && d.pin[0] >= 0 && d.pin[1] >= 0;
     })) return;
@@ -512,11 +520,11 @@ void NodalLinear::prepare_floating(const Circuit& c, bool linear_sdirk) {
         int n = d.pin[1] < 0 ? -1 : group[d.pin[1]];
         if (d.kind == Kind::C && p >= 0 && p == n) cap[p] += std::abs(d.value);
         if (d.kind == Kind::R && d.branch < 0 && p != n) {
-            // A multistep solve keeps its plan for choosing coordinates
-            // across events. Screen for the weakest switch return, but
+            // Even a closed switch can lead to an open return further
+            // along a chain. Screen for the weakest switch path, but
             // factor and check the actual conductance on every step.
             double r = std::abs(d.value);
-            if (!linear_stages && d.model.relay) r = std::max(d.model.relay->ron,d.model.relay->roff);
+            if (d.model.relay) r = std::max(d.model.relay->ron,d.model.relay->roff);
             for (int pin : {d.pin[0],d.pin[1]}) if (pin >= 0) {
                 path[group[pin]] += 1 / r;
                 conductance[pin] += 1 / r;

@@ -1,3 +1,4 @@
+#include "winding_kcl.hpp"
 #include "channel_seed.hpp"
 #include "junction_diode.hpp"
 #include "behavior_events.hpp"
@@ -1077,7 +1078,11 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
     auto& linear = work.linear;
     if (!p.diodes.empty() || !p.physics_devs.empty()) linear.prepare(p.c,!shunt);
     std::unique_ptr<DCBalance> dc;
-    if (!p.given && !shunt) {
+    if (p.given && !shunt && winding_storage_only(p.c) && weak_winding_return(p.c)) {
+        // Holding inductor branch currents replaces only branch rows.
+        // All terminal flows still participate in the summed KCL.
+        dc = DCBalance::held_windings(p.c);
+    } else if (!p.given && !shunt) {
         // A controlled current can nearly cancel a passive conductance.
         // Rounding the individual currents can give a false zero residual.
         dc = DCBalance::make(p.c,p.screen_contacts,p.current_drive || p.controlled_drive);

@@ -5,8 +5,42 @@
 #include "node_groups.hpp"
 #include "system.hpp"
 #include <algorithm>
+#include <cmath>
 
 namespace mirch {
+
+// Only winding currents store history. Every nodal balance and every
+// independent voltage constraint must hold instantaneously, including
+// at a change of switch state.
+inline bool winding_storage_only(const Circuit& c) {
+    bool winding = false;
+    for (const auto& d : c.devices) {
+        if (d.physics) return false;
+        switch (d.kind) {
+        case Kind::L: winding = true; break;
+        case Kind::R: case Kind::V: case Kind::I: case Kind::K: break;
+        default: return false;
+        }
+    }
+    return winding;
+}
+
+// Screen against the full switching range. A weak reference can
+// become the only return when a winding commutates. Reserve two
+// thirds of the significand for the next step's error estimate.
+inline bool weak_winding_return(const Circuit& c) {
+    double lo = infinity, hi = 0;
+    for (const auto& d : c.devices) if (d.kind == Kind::R) {
+        if (d.model.relay) {
+            lo = std::min(lo,d.model.relay->ron);
+            hi = std::max(hi,d.model.relay->roff);
+        } else {
+            lo = std::min(lo,std::abs(d.value));
+            hi = std::max(hi,std::abs(d.value));
+        }
+    }
+    return lo < std::cbrt(std::numeric_limits<double>::epsilon()) * hi;
+}
 
 // A junction's internal charge is behind its branch current. A terminal
 // shared only by these branches and windings therefore has an exact

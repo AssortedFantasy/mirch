@@ -212,3 +212,23 @@ channel and winding node and try backward Euler substeps inside the tick. The sa
 agreement and interior excursion checks used for diode commutation
 apply. The reduced bridge checks both zero residual current and zero
 voltage across the coil after turn-off.
+
+## Floating buses
+
+A closed switch can feed another open switch. A short step can then
+bury the common return of a flying capacitor in its companion conductance.
+Screen the whole switch range when deciding whether to solve for plate
+differences. Keep the actual resistances and check the original rows.
+
+When windings are the only storage, the nodal balances hold at each
+instant. At a switch, hold the winding currents and accumulate the net
+current crossing a weakly returned bus before rounding its internal
+flows together. During stepping solve in bus and difference coordinates.
+Reapply absolute voltage constraints after a large excursion so the
+rounded difference at the old common voltage does not survive the step.
+
+The [independent calculation](../quetta/switched.py) gives 0.647235770 V
+for the flying capacitor buck, and 0.209421336 A RMS for the series
+inverter. Both ideal circuits place over 500 kV across off-state paths.
+The shorter inverter test changes the resistances and checks cancellation
+between the two reference currents after commutation.
