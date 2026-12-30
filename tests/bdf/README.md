@@ -279,6 +279,22 @@ algebraic rows and equal and opposite capacitor contributions. The
 feedback predictor still reads actual `F`. A rejected trial cannot
 change the rate. Source corners start afresh with backward Euler.
 
+The [Schmitt check](check.py) covers Yocto V8-13. At the 10 µs
+turnaround on `9cc8025`, a 1.38 nV residual in the behavioral voltage
+law appeared as a 0.69 nA defect across 1 Ω even at the shortest step.
+The law's algebraic row now contributes zero to both trap history and
+the restart comparison. Its Newton test and any separate storage rows
+remain active. The Thevenin and Norton forms both give 3.30 V at 10 µs.
+
+For an independent timing check let `u` be input volts and `y` output
+volts. With time in ps, `p = (10u + y)/11` and
+`y' = 1.65 (1 + tanh(200 (p − 1.65))) − y + (u − y)/110000`.
+Start RK4 at 5.45 µs on the low branch with `y = 0` and
+`u = 3.3e−7 t`. The 1.65 V crossing is at 5,451,893.61 ps with a
+0.1 ps step and 5,451,893.60 ps at 0.02 ps. Symmetry gives the falling
+edge 10 µs later. Both trap forms agree within 2 ps. Run
+`python3 tests/bdf/check.py out/mirch`.
+
 Two [checks](check.py) reproduce Yocto 44 and 25. On `9b484b9` the ADC
 stalled at a 4.96 × 10⁻²⁴ s step and the oscillator failed at 25.8 µs.
 For independent references integrate the following reduced equations

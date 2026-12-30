@@ -935,7 +935,7 @@ class BDF {
     Vec prescribed_rate;
     vector<bool> sensors;
     vector<const Device*> return_controls;
-    vector<int> constraints;
+    vector<int> constraints, behavior_constraints;
     const bool winding_only = winding_storage_only(c);
     vector<int> algebraic_kcl;
     Entries branch_kcl = winding_branch_kcl(c);
@@ -1487,6 +1487,7 @@ class BDF {
                 std::fill_n(history.begin(),c.nodes,0.);
                 for (int i : constraints) history[i]=0;
             } else for (int i : algebraic_kcl) history[i]=0;
+            for (int i : behavior_constraints) history[i]=0;
             for (auto e : branch_kcl) history[e.row]=0;
             linear.balance_floating(history);
         }
@@ -1727,6 +1728,7 @@ class BDF {
             // rounded KVL residual divided by a small contact resistance
             // is not a current defect.
             for (int i : constraints) rhs[i]=0;
+            for (int i : behavior_constraints) rhs[i]=0;
             for (auto e : branch_kcl) rhs[e.row]=0;
             driven_kcl.clear(rhs);
             {
@@ -2214,6 +2216,11 @@ public:
             if (d.physics && d.physics->behavior)
                 if (auto law=d.physics->model->build.target<BehaviorLaw>()) {
                     behavioral_current |= law->branch<0;
+                    // B voltage outputs impose algebraic KVL. Even an
+                    // idt or ddt has its storage on a separate state row.
+                    // Keep the KVL residual out of trap history and the
+                    // restart defect, while checking it in every solve.
+                    if (d.branch>=0) behavior_constraints.push_back(d.branch);
                     for (auto& state : law->states)
                         implicit_rate |= state.differentiate && !state.prescribed;
                 }

@@ -79,6 +79,27 @@ Bswitch d q i=(v(d)-v(q))*(1n+.01*v(clk))
     check(row, "decay", sign*47.15902321e-6, 1e-9)
 
 
+# A 1 ps output pole with positive feedback. The Thevenin voltage
+# constraint carries no storage, even at the input slope reversal.
+# Compare both forms to the scalar RC equation in the README.
+for drive, pins in (("Bcmp raw 0 V=", "raw out"), ("Bcmp 0 out I=", "out 0")):
+    row = run(f"""Vref ref 0 1.65
+Vin in 0 pwl(0 0 10u 3.3 20u 0)
+Rin in vp 10k
+Rf out vp 100k
+{drive}1.65+1.65*tanh((v(vp)-v(ref))*200)
+Rout {pins} 1
+Cout out 0 1p
+.tran to=20u maxstep=50n rtol=1e-4 atol=1e-7 method=trap
+.measure high v(out) at=10u
+.measure up v(out) rise=1 level=1.65
+.measure down v(out) fall=1 level=1.65
+""", method="trap")
+    check(row, "high", 3.3, 1e-8)
+    check(row, "up", 5.4518936e-6, 2e-12)
+    check(row, "down", 15.4518936e-6, 2e-12)
+
+
 # All three series capacitors float. Their current sum must vanish
 # even during limiting. Test the output floor and the accumulated
 # phase independently of the accepted step count.
