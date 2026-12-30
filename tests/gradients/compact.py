@@ -551,6 +551,29 @@ Mamp y g 0 0 ch w=10u l=100n nf=4
                 assert math.isclose(result[name]["value"],reference[name]["value"],rel_tol=1e-10), result
 
 
+def check_gate_tunneling(args):
+    # Check the reverse sweep against independent geometry edits with
+    # fresh adaptive grids. End just beyond the measured crossing.
+    deck = """Vcc r 0 1.2
+Vg x 0 pulse(0 1.2 200p 50p 50p 2n 5n)
+Mp y x r r p w=2u l=100n
+Mn y x 0 0 n w=1u l=100n
+.model n nmos level=54 version=4.8.3 vth0=.4 toxm=2.5n u0=.035 vsat=120k igcmod=1
+.model p pmos level=54 version=4.8.3 vth0=-.4 toxm=2.5n u0=.012 vsat=100k igcmod=1
+C1 y 0 20f
+.tran to=400p maxstep=.1p rtol=1e-6 atol=1e-9
+.measure edge v(y) fall=1 level=.6
+"""
+    grad = run(args,deck,"sensitivity","--compact-geometry","--json")
+    for key in ("Mp.l","Mp.w","Mn.l","Mn.w"):
+        x = grad["parameters"][key]
+        values = [run(args,deck,"run","--json",edit=(f"{key}={x*f:.17g}",))["results"]["edge"]["value"]
+                  for f in (.998,1.002)]
+        ref = (values[1]-values[0])/(.004*x)
+        actual = grad["results"]["edge"]["derivatives"][key]
+        assert math.isclose(actual,ref,rel_tol=.005), (key,actual,ref)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mirch", type=Path)
@@ -566,6 +589,7 @@ def main():
         check_reversal(args, path)
         check_extrema(args)
         check_gate_contacts(args)
+        check_gate_tunneling(args)
 
 
 if __name__ == "__main__":

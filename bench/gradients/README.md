@@ -411,7 +411,15 @@ Named edits require every contributing field. An unsupported named
 direction, an empty result set or a failed coupled solve remains an error.
 
 At each recorded bias Mirch evaluates isolated copies of a device at
-fractional edits of ±1/16384 and ±1/32768. It uses the finer centered
+fractional edits of ±1/16384 and ±1/32768. For transient BSIM4 width
+and length with gate tunneling enabled the steps are 64 times smaller.
+During overshoot, a PMOS with reversed drain bias can traverse a sharp
+current transition within the usual stencil. The full bin check still
+applies. Smaller steps can amplify roundoff, so check a proposed edit
+with a fresh solve. The [mixed-model tests](../../tests/gradients/compact.py)
+compare all four inverter sizing slopes with ±0.2% edits.
+
+Mirch uses the finer centered
 slope of both F and Q. The stage charge changes are Q₁ − Q₀ and
 Q₂ − Q₀ − r(Q₁ − Q₀). Thus a terminal held at a fixed voltage still
 contributes when geometry changes its stored charge.

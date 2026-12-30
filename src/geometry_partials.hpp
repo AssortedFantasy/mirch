@@ -31,7 +31,7 @@ struct Estimate {
 // keep private mutable scratch, so evaluations are serial. External pins
 // stay distinct even when tied. Projection back to KCL sums them later.
 class Geometry {
-    static constexpr double step = compact_step;
+    double step = compact_step;
     const Device* owner;
     string name;
     bool descriptor = false;
@@ -96,6 +96,12 @@ public:
             // The exact and automatic references can share a setup.
             // Check every binding, even on a stencil cache hit.
             if (width || field == Field::Length) check_bin(d, width, !width);
+            // Gate tunneling can vary sharply with geometry, especially
+            // during source/drain reversal. Keep the full bin check and
+            // both consistency tests, sampling closer to the bias point.
+            if (d.bsim_gate_current && (width || field == Field::Length) &&
+                c.opt.analysis == Analysis::Tran)
+                step /= 64;
             handle = d.bsim.get();
             start = d.bsim_start;
             count = d.bsim_count;
@@ -237,7 +243,7 @@ public:
     }
 
     // AC also differentiates the two local Jacobians at a fixed DC bias.
-    static constexpr double ac_step() { return step; }
+    double ac_step() const { return step; }
     const auto& ac_samples(const Vec& x, const DCNodes* wide) {
         Vec currents;
         for (int k=0; k<5; ++k) {
