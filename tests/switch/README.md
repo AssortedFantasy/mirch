@@ -138,8 +138,11 @@ that explicitly samples both terminal currents during commutation.
 Adding those probes can still cost many more steps. Request them when
 the instantaneous current matters.
 
-At a switch event, a capacitor island connected only through linear
-windings can lose its common voltage when currents are held fixed.
+At a switch event, a network connected only through linear windings
+can lose its common voltage when currents are held fixed. Internal
+resistors, independent voltage sources, capacitors and junctions all
+preserve their drops under a common shift. The private junction voltage
+is itself a difference. It must stay fixed.
 The event solve temporarily fixes one reference per island and checks
 that no extra current is required. Differentiated island KCL and the
 full coupled winding matrix recover the physical voltage. In the

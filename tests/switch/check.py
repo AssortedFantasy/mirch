@@ -337,6 +337,41 @@ Cfly {pins} 100n
     close(plate, "x", .999/1001, 1e-9)
     close(plate, "y", -.999*1000/1001, 1e-9)
 
+# At turn-on, the contact, diode and 1 kΩ resistor carry the arriving
+# current. Their drops remain fixed. The two winding voltages divide
+# the source change 1:2 even though the middle network has no reference
+# while the winding currents are held.
+floating = """Vrail in 0 1
+Vg g 0 pulse(0 1 0 2u 1u 20u 40u)
+S1 in a g 0 pass
+.model pass SW(ron=1 roff=1Meg vt=0.5 vh=0)
+Lk a m 1m
+D1 m n j
+.model j d(is=1p rs=2 cjo=1p tt=1n)
+Vprobe n r 0
+R1 r u 1k
+Lp u 0 2m
+.tran to=1.001u
+.measure t0 v(u) at=1u
+.measure pre v(a) at=1u
+.measure launch v(u) at=1.000000001u
+.measure vup v(m) at=1.000000001u
+.measure current i(Lp) at=0
+.measure mid v(m) at=1u
+.measure i1 i(Lk) at=1.001u
+.measure i2 i(Lp) at=1.001u
+"""
+for method in ("bdf", "sdirk2", "trap"):
+    for probe in (True, False):
+        deck = floating if probe else floating.replace("Vprobe n r 0\nR1 r", "R1 n")
+        row = run(deck.replace(".tran ", f".tran method={method} "))
+        rise = (1 - read(row, "current") - read(row, "pre")) * 2/3
+        close(row, "t0", 0, 1e-10)
+        close(row, "launch", rise, 1e-8)
+        close(row, "vup", read(row, "mid") + rise, 1e-8)
+        close(row, "i1", read(row, "i2"), 1e-13)
+
+
 # At turn-on the secondary current is zero, hence its voltage is
 # zero too. The primary presents Lp*(1-k^2) to the series divider.
 # This fixes the junction voltage even though both currents are held.

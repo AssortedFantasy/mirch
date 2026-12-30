@@ -18,15 +18,19 @@ namespace mirch {
 
 namespace {
 // Holding every winding current removes the voltage reference of a
-// capacitor island fed only by windings. Its aggregate KCL is redundant.
+// two-terminal network fed only by windings. Its aggregate KCL is redundant.
 // Choose a temporary origin there and recover the physical common mode
 // from differentiated KCL and V = L i' after solving all other rows.
 Vec winding_event(Circuit& held, Stats& stats, Vec& rates, const Vec& left) {
     NodeGroups islands(held.nodes+1);
     for (const auto& d : held.devices) {
-        if (d.kind==Kind::C) islands.join(d.pin[0]+1,d.pin[1]+1);
+        // Internal branch currents cancel when summing KCL, including
+        // diode displacement current. A junction's private vj is a
+        // difference, not a terminal to shift with the common mode.
+        if (d.kind==Kind::C || d.kind==Kind::R || d.kind==Kind::V ||
+            d.kind==Kind::D || junction_diode(d)) islands.join(d.pin[0]+1,d.pin[1]+1);
         else if (d.kind!=Kind::L && d.kind!=Kind::K) {
-            if (d.physics && !junction_diode(d)) return {};
+            if (d.physics) return {};
             for (int i : d.pin) if (i>=0 && i<held.nodes) islands.join(i+1,0);
         }
     }
