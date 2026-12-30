@@ -11,7 +11,8 @@ For a new installation use `python3 tools/models.py bsim4 --fetch`
 on Linux or [Apple Silicon](../../docs/models.md#apple-silicon). Run
 `python3 models/bsim4/portable.py out/mirch` for an offline check.
 It sets matched mirror voltages, compares a DC slope to AC gain,
-checks noise for all four revisions and tests terminal charge balance.
+checks noise for all four revisions, measures [junction capacitance](#fingers-and-parallel-copies)
+and tests terminal charge balance.
 
 To build manually from a configured ngspice 47 tree, set `NGBUILD` to the directory containing
 the unpacked source in `src/` and its out-of-tree configuration in `build/`.
@@ -407,6 +408,46 @@ No deck can supply executable code to this adapter. External source and
 generated libraries stay outside version control. Review the upstream
 file headers, `B4TERMS_OF_USE` and ngspice notices before redistributing
 a linked build.
+
+### Fingers and parallel copies
+
+Use `w=4u nf=4` for one 4 µm device with four fingers. Use `w=1u m=4`
+for four parallel copies of a 1 µm device. Native and checked MOS inputs
+leave omitted `ad`, `as`, `pd` and `ps` for BSIM4 to derive from the layout.
+An explicit zero overrides that calculation.
+
+Consider the 4.8.3 defaults in ngspice 47 (`b4set.c` and `b4geo.c`).
+With `geomod=0 min=0` the four fingers share diffusions in the order
+S–D–S–D–S. Both outer ends belong to the source. With zero DMCG and
+DMCI the bottom areas vanish. Each outer end and each gate edge
+contributes 1 µm of sidewall at 0.5 fF/µm at zero bias. Each terminal
+has four gate edges. The parallel copies also have four outer ends
+per terminal.
+
+| Geometry at 180 nm gate length | Drain junction | Source junction |
+|---|---:|---:|
+| `w=4u nf=4` | 2 fF | 3 fF |
+| `w=4u nf=4 min=1` | 3 fF | 2 fF |
+| `w=1u m=4` | 4 fF | 4 fF |
+| `w=4u nf=4 ad=0 as=0 pd=0 ps=0` | 2 fF | 2 fF |
+
+Run `python3 models/bsim4/portable.py out/mirch-bsim4`. The [check](portable.py)
+drives the bulk at 1 GHz, subtracts the current with junction capacitance
+densities disabled and divides the remaining imaginary current by
+`2πf` for a 1 V drive. It also tests nonzero diffusion lengths and
+matched explicit geometry. With the default `permod=1`, positive input
+perimeters include the gate edges.
+
+To reproduce the phase difference in Yocto case 37, ground source and
+bulk, connect the drain through 500 Ω to 1.2 V and drive the gate at
+0.7 V DC with 1 V AC. Use `l=180n` and an NMOS card with `level=54
+version=4.8.2 vth0=0.35 toxe=2.5n u0=0.04`. At `9b484b9` the 1 GHz drain
+phase was 177.031707° with four fingers and 176.756808° with four
+independent 1 µm devices.
+Specifying 1.2 µm² area and 6 µm perimeter per terminal in total gave
+176.821573° for both. Mirch and ngspice 47 agreed at this precision.
+They share the device equations. Actual layout dimensions and process
+cards determine whether those synthetic geometries apply.
 
 ## Stationary device noise
 

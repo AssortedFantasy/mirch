@@ -10,6 +10,62 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
+def junctions(ask, cwd):
+    # A 1 V AC drive on the bulk at zero bias gives Im(I) = omega*C
+    # at each grounded sense source. Subtract the intrinsic response
+    # using the same device with its junction capacitance densities off.
+    card = ".model nch nmos (level=54 version=4.8.3{})\n"
+    off = " cjs=0 cjd=0 cjsws=0 cjswd=0 cjswgs=0 cjswgd=0"
+    native = """Vb b 0 0 ac 1
+Vd d 0 0
+Vs s 0 0
+M1 d 0 s b nch l=180n {geometry}
+.ac freq=1g
+.measure drain i(Vd) imag
+.measure source i(Vs) imag
+"""
+
+    def probe(geometry, drain, source, model=""):
+        deck = native.format(geometry=geometry)
+        full = ask(card.format(model) + deck)["results"]
+        intrinsic = ask(card.format(model + off) + deck)["results"]
+        for terminal, expected in (("drain", drain), ("source", source)):
+            current = full[terminal]["value"] - intrinsic[terminal]["value"]
+            ff = current / (2 * math.pi * 1e9) * 1e15
+            assert math.isclose(ff, expected, rel_tol=1e-10), (geometry, model, terminal, ff, expected)
+        return full
+
+    # At 1 um per finger each gate edge or isolated outer end
+    # contributes 0.5 fF. Zero DMCG and DMCI leave no bottom area.
+    folded = probe("w=4u nf=4", 2, 3)
+    probe("w=4u nf=4 min=1", 3, 2)
+    probe("w=3u nf=3", 2, 2)
+    probe("w=1u m=4", 4, 4)
+    probe("w=4u nf=4 ad=0 as=0 pd=0 ps=0", 2, 2)
+    # PERMOD=1 includes the gate edge. Add 0.5 fF per um².
+    probe("w=4u nf=4 ad=1.2p as=1.2p pd=6u ps=6u", 3.6, 3.6)
+    probe("w=1u m=4 ad=0.3p as=0.3p pd=1.5u ps=1.5u", 3.6, 3.6)
+    # Two shared drains 0.2 um long. One shared source plus two
+    # isolated 0.3 um ends give 0.8 um² and 3.6 um of outer wall.
+    probe("w=4u nf=4", 2.6, 4.2, " dmcg=100n dmci=200n")
+
+    # Importing the card into a checked MOS must preserve omitted fields.
+    lib = cwd.resolve() / "geometry.lib"
+    lib.write_text(card.format(""))
+    checked = f'''models fab from {json.dumps(str(lib), ensure_ascii=False)}
+net d, s, b
+body = V(b, 0, 0V, ac=1V)
+vd = V(d, 0, 0V)
+vs = V(s, 0, 0V)
+fet = MOS(d=d, g=0, s=s, b=b, model=fab.nch, w=4um, nf=4, l=180nm)
+tone = ac(freq=1GHz)
+drain = imag(tone.i(vd.p))
+source = imag(tone.i(vs.p))
+'''
+    actual = ask(checked, "--mi")["results"]
+    assert actual == folded, (actual, folded)
+
+
 def check(solver, cwd):
     def ask(deck, *options):
         command = [solver, *options, "-"]
@@ -21,6 +77,7 @@ def check(solver, cwd):
         assert row["status"] == "ok", row
         return row
 
+    junctions(ask, cwd)
     mirror = (HERE/"mirror.cir").read_text()
     for version in ("4.5.0", "4.6.5", "4.7.0", "4.8.3"):
         deck = mirror.replace("level=54", f"level=54 version={version}")

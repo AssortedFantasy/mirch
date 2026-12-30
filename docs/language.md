@@ -242,6 +242,8 @@ The [switch example](../examples/mi/wrappers/bias.mi) puts two independently
 sized switches on the same gate drive. Its [SPICE definition](../examples/mi/wrappers/switch.inc)
 divides the drawn width between identical fingers before selecting the
 BSIM4 card. One MOS with multiplier `m=fingers` represents the parallel copies.
+BSIM4's own [`nf` parameter](../models/bsim4/README.md#fingers-and-parallel-copies)
+uses the total device width and can model shared diffusions.
 
 ```text
 components fab from "devices.lib" section typical units(total=1m, fingers=1)
