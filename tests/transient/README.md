@@ -406,6 +406,41 @@ test. Sampled and sensed branch currents therefore retain their external
 interpolation test. The regression checks agreement within 20 pA at
 that point and 10⁻²⁰ C on the integral.
 
+### Behavioral gate drivers
+
+A grounded behavioral voltage source can also supply displacement
+current through BSIM4 contacts. For an unmeasured and unsensed branch
+SDIRK2 includes the charge behind those contacts in the local current
+allowance. In fixed RC networks with BSIM4 and smooth behavioral voltage
+sources, it estimates endpoint error on unobserved variables from
+[successive stage defects](../../src/step_curvature.hpp). Both pins of
+a voltage measurement retain their full interpolation tests. The
+regeneration guard, static current chord tests and Newton equations
+are unchanged. Current probes, lifted contact resistors, switches,
+guarded laws and `ddt` exclude this endpoint estimate. An earlier
+unrestricted trial missed a 100 µΩ contact drop by 0.021% at one
+time constant in [the independent RC test](compact_feedback.py).
+
+The same script drives a loaded gate and a 10 ns RC filter from an
+ideal 10 MHz sine using `idt`. The filter starts at the sine offset,
+so the response includes a decaying exponential. At 79 ns the exact
+answer is 116.223356 mV. The run took 1,786 steps and gave
+116.224112 mV. Tightening both tolerances tenfold gave 116.223373 mV.
+A separate current query checks against the low-frequency gate charge
+derivative plus the filter current.
+
+Ronna case 15 reached one million steps at 1.744 µs on `afbe1b5`.
+Including contact charge alone completed 3 µs in 333,690 steps.
+With endpoint control it took 185,570 steps. At 2.9 µs the control
+voltage was 394.984595 mV, changing by 1.1 nV on tenfold refinement.
+For a separate ngspice 42 Gear check, replace the VCO correction
+`4meg*idt(v(vctrl)-0.6)` by the voltage on a 1 F capacitor starting
+at zero, driven with `4meg*(v(vctrl)-0.6)` A. At 10 ps maximum step
+and `reltol=1e-6` this gave 394.984598 mV. Halving the filter
+resistance gave 397.647143 mV in Mirch and 397.647146 mV in ngspice.
+Both engines reset source and drain conductance to 1,000 S. These
+comparisons check a transient sample and do not establish phase lock.
+
 ## Quiet algebraic feedback at startup
 
 An algebraic control can still move by more than the feedback guard's

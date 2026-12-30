@@ -107,6 +107,7 @@ class Integrator {
 #endif
     vector<std::pair<int,int>> supply_ties;
     vector<std::pair<int,int>> negative_contacts;
+    bool compact_driver = false;
     vector<std::pair<int,int>> contact_charges; // external pin and intrinsic node
 #ifdef MIRCH_OSDI
     vector<bool> cmg_contact_row;
@@ -485,6 +486,21 @@ class Integrator {
         auto remove = std::remove_if(contact_charges.begin()+start, contact_charges.end(),
                                      [&](auto pair) { return sampled[pair.first]; });
         contact_charges.erase(remove, contact_charges.end());
+        // A grounded behavioral voltage driver has the same KCL as V.
+        // Its current through an unsampled compact contact includes
+        // stage displacement. Use the summed charge there too. Never
+        // extend the allowance to a measured or sensed driver.
+        if (charge || current_switch || contact_charges.size() == start) return;
+        vector<bool> contacted(c.nodes);
+        for (size_t j=start; j<contact_charges.size(); ++j)
+            contacted[contact_charges[j].first] = true;
+        for (const auto& d : c.devices) {
+            if (!d.physics || !d.physics->behavior || d.branch < 0 || sampled[d.branch]) continue;
+            int p = d.pin[0], n = d.pin[1];
+            if ((p<0) == (n<0) || !contacted[std::max(p,n)]) continue;
+            charge_ports.push_back({d.branch,{p,n}});
+            compact_driver = true;
+        }
 #endif
     }
 
@@ -1487,6 +1503,25 @@ public:
     }
 
     sdirk::EndpointError endpoint;
+
+    void prepare_endpoint(const Switches* switches) {
+        if (switches || !compact_driver) return endpoint.prepare(c,switches);
+        // Leave lifted contact drops, changing storage, event surfaces
+        // and sensed currents on their original interpolation tests.
+        for (const auto& d : c.devices) {
+            if (d.model.level == 54 || d.kind == Kind::I || d.kind == Kind::V ||
+                (d.kind == Kind::R && d.branch < 0) ||
+                (d.kind == Kind::C && !driven_storage(d))) continue;
+            if (!d.physics || !d.physics->behavior || d.branch < 0 ||
+                d.physics->guarded || !d.physics->current_inputs.empty()) return;
+            auto law = d.physics->model->build.target<BehaviorLaw>();
+            if (!law || std::ranges::any_of(law->states, [](const auto& s) {
+                return s.differentiate;
+            })) return;
+        }
+        endpoint.prepare_compact(c);
+    }
+
     Profile::Test dominant = Profile::Zero;
     int state_row = -1;
     string failed_test(double h, double error, const Vec& x) const {
@@ -2065,7 +2100,7 @@ static void integrate(const Circuit& original, const Sample& sample, Stats& stat
     solver.emplace(c,stats,limits.projects(),charge,profile,rates);
     auto prepare_endpoint = [&] {
         if (!limits.projects() && histories.empty() && !observer && !tangent && !restart_state)
-            solver->endpoint.prepare(c,switches);
+            solver->prepare_endpoint(switches);
     };
     prepare_endpoint();
     auto verify = solver->has_feedback() ? regeneration_check(c,stats) : Sample{};

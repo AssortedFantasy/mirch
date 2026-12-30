@@ -21,6 +21,22 @@ class EndpointError {
 public:
     bool active() const { return last_h > 0; }
 
+    // Smooth voltage laws driving compact contacts can have high
+    // curvature even when only the filtered load voltage is queried.
+    // Preserve interpolation on both terminals of every measurement.
+    // Regeneration and nonlinear chord checks are independent of this.
+    void prepare_compact(const Circuit& c) {
+        for (const auto& q : c.queries)
+            if (q.current || q.power || q.device_current >= 0) return;
+        interpolate.resize(c.size());
+        for (const auto& q : c.queries) {
+            if (q.index >= 0) interpolate[q.index] = true;
+            if (q.negative >= 0) interpolate[q.negative] = true;
+        }
+        previous.resize(c.size());
+        guard = std::cbrt(c.opt.rtol);
+    }
+
     void prepare(const Circuit& c, const Switches* switches) {
         bool winding = false, storage = false;
         for (const auto& d : c.devices) {

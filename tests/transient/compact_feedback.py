@@ -181,6 +181,51 @@ Mn d g 0 0 n w=.5u l=180n nrd=1 nrs=1
     assert abs(currents[0]+5.11278e-7) < 2e-11 and abs(currents[0]-currents[1]) < 2e-11, currents
 
 
+def behavioral_gate():
+    # A 10 MHz ideal voltage drive feeds a 10 ns low-pass in parallel
+    # with a loaded gate. The low-pass voltage is independent of gate Q.
+    device = f"""Vd d 0 1.2
+Mn d g 0 0 n w=5u l=180n nrd=1 nrs=1
+{nmos}
+"""
+    w = 2*math.pi*1e7
+    tau = 1e-8
+    k = w*tau
+
+    def filtered(t):
+        return .6 + .6*(math.sin(w*t)-k*math.cos(w*t)+k*math.exp(-t/tau))/(1+k*k)
+
+    def driver(pins="g 0", drive=".6+.6"):
+        return device + f"""Vbias vb 0 .5
+Bphase phi 0 v=6.283185307179586*(8meg*time + 4meg*idt(v(vb)))
+Bdrive {pins} v={drive}*sin(v(phi))
+R1 g out 1G
+C1 out 0 1e-17
+.tran to=100n method=sdirk2
+.measure filtered v(out) at=79n
+"""
+    for deck in (driver(), driver("0 g", "-.6-.6")):
+        for edits, tol in (((), 2e-6), (("tran.rtol=1e-6", "tran.atol=1e-9"), 2e-7)):
+            row = run(deck, edits=edits)
+            if not edits:
+                assert row["stats"]["steps"] < 3000, row
+            assert abs(row["results"]["filtered"]["value"] - filtered(79e-9)) < tol, row
+
+    # Reading the driver current restores the ordinary branch test.
+    # Away from a corner compare to the low-frequency prediction
+    # -Cgg*dVg/dt - I(filter), estimating Cgg by two independent biases.
+    def stored(v):
+        point = run(device + f"Vg g 0 {v}\n.op\n", "bias", "--json")["devices"]["Mn"]
+        return sum(point["internal"][f"@Mn[{pin}]"]["q"] for pin in ("gate", "midgate"))
+
+    t, dv = 47e-9, 1e-4
+    g = .6+.6*math.sin(w*t)
+    cap = (stored(g+dv)-stored(g-dv))/(2*dv)
+    estimate = -cap*w*.6*math.cos(w*t) - (g-filtered(t))/1e9
+    row = run(driver() + ".measure seen i(Bdrive) at=47n\n")
+    assert math.isclose(row["results"]["seen"]["value"], estimate, rel_tol=5e-5), row
+
+
 def contact_samples():
     # The separate biased device enables compact contact handling.
     # The linear RC path has an independent exact current. A 1 V
@@ -278,6 +323,7 @@ assert max(times)-min(times) < 1e-12, times
 mixed_bias()
 access()
 gate()
+behavioral_gate()
 floating_package(.4)
 floating_package(0)
 contact_samples()
