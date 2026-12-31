@@ -36,18 +36,34 @@ See the
 
 ### Scheduled samples
 
-When an untraced transient asks only for point samples, BDF and trap
-skip interior interpolation on steps without a sample. They still
-deliver every accepted endpoint and jump to the meter. A step containing
-a request uses the full dense grid for sampling brackets. For direct
-node voltages, voltage differences, branch currents and projected MOS
-drain currents, evaluate the step polynomial at the requested instant.
-The [series ammeter test](../drain/check.py) compares both readings. Linear interpolation between grid
-points had discarded the higher orders. At 99 ns on a 0–2 V ramp over
-100 ns, a 0.05 V³ current law now draws 0.3881196 A within 0.5 nA.
-The corresponding charge-law test checks dQ/dt separately. Traces,
-shooting warmup and continuous measurements still receive every point. Compare the point-only and average requests
-with `python3 tests/bdf_quality/check.py out/mirch`.
+For point samples, follow the bracket and the value separately.
+
+1. [Trajectory selection](../../src/trajectory.cpp) calls `Meter::sole_consumer`
+   for BDF and trap without tracing. If there are no continuous measurements,
+   [`needs_interior`](../../src/meter.hpp) skips the interior grid on steps
+   without a pending sample. The meter still sees every endpoint and jump.
+   On a step with a request it uses the full grid for the sampling bracket.
+   Tracing, shooting warmup and continuous measurements keep the full grid.
+2. In [`Observations`](../../src/bdf.cpp), `schedule` selects eligible
+   node voltages, voltage differences, branch currents and projected MOS
+   drain currents. On each accepted step, `points` evaluates the polynomial
+   at the requested instant. A request at a jump takes the incoming value.
+3. After `meter.finish()`, `observations.finish(results)` replaces those
+   point values and keeps their brackets. SDIRK's
+   [`EndpointError`](../../src/step_curvature.hpp) controls step error
+   separately.
+
+Compare point-only and average requests in
+[`scheduled_samples`](../bdf_quality/check.py). Linear interpolation
+between grid points had discarded the higher orders. At 99 ns on a
+0–2 V ramp over 100 ns, a 0.05 V³ current law now draws 0.3881196 A
+within 0.5 nA. The charge-law test checks dQ/dt separately. The
+[series ammeter test](../drain/check.py) compares the projected MOS
+current with an explicit branch.
+
+```sh
+python3 tools/test.py cli/bdf_quality cli/drain
+```
 
 ### Sinusoidal drive
 

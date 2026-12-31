@@ -348,7 +348,13 @@ A measurement name is unique ignoring case. Its spelling in the output
 matches the deck. The crossing number counts arrivals of the requested
 direction inside the closed window, starting at one. The
 [sampled meter](../tests/meter/README.md) linearly interpolates accepted
-points and integrates clipped segments. For a sampled minimum or maximum,
+points and integrates clipped segments. For eligible BDF and trap
+[point requests](../tests/bdf/README.md#scheduled-samples), the meter
+supplies the sampling bracket and the solver evaluates the accepted
+step polynomial at the requested time. Interpolating a saved trace
+linearly can give a different value.
+
+For a sampled minimum or maximum,
 JSON `stats.extremum_at` gives the earliest winning time in seconds and
 `stats.sampling` gives its interpolation interval. A trace starting exactly at the
 level has no incoming edge there. Analytical methods instead locate edges

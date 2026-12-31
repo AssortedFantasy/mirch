@@ -123,8 +123,8 @@ D1 d 0 junction
 
 
 def scheduled_samples(binary):
-    # A continuous measurement forces all dense samples. The point-only
-    # path must retain the same brackets through corners and at stop.
+    # Point samples must retain their values and brackets through corners
+    # and at stop when an average forces the full dense grid.
     deck = """Vin in 0 pulse(0 1 1n 100p 100p 1n 3n)
 R1 in out 1k
 C1 out 0 1p
