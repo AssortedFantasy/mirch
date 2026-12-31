@@ -33,6 +33,12 @@ Inspect the requested voltages with `--inspect`, `--record` or
 
 ## Transient steps and initial state
 
+SDIRK2 compensates the rounding of an internal stage time on a sine
+drive. In a high-gain loop the tiny voltage error near a late zero
+crossing can otherwise look like a current that grows as the step
+shrinks. The [feedback regression](../tests/transient/check.py) compares
+the positive and negative peaks with the closed-loop transfer function.
+
 Both native and `--legacy` decks accept
 `.tran TSTEP TSTOP [TSTART [TMAX]] [UIC]`. All times are in seconds.
 For example, `.tran 10n 5u 1u 2n` starts integration at zero, saves from

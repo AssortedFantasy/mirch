@@ -28,6 +28,24 @@ def close(result, key, target, budget):
         raise AssertionError(f"{key} got {got:.17g}, expected {target:.17g} ± {budget:.5g}")
 
 
+def late_sine():
+    # An ideal feedback amplifier has gain A/(1+A+sRC). At late
+    # zero crossings a rounded SDIRK stage time used to exhaust h.
+    deck = """Vin in 0 sin(0 0.1 10k)
+Eamp err 0 in out 1e4
+R1 err out 1k
+Cp out 0 1.5915u
+Cload out 0 100p
+.tran to=0.5m method=sdirk2 maxstep=1u rtol=1e-5 atol=1e-8
+.measure peak v(out) max from=0.3m
+.measure bottom v(out) min from=0.3m
+"""
+    expected = 1000 / math.hypot(10001, 2*math.pi*1e4*1e3*1.5916e-6)
+    row = run(deck)
+    close(row, "peak", expected, 1e-8)
+    close(row, "bottom", -expected, 1e-8)
+
+
 def driven_capacitors():
     # Eliminate the upper resistor. The tap sees a ramp scaled by
     # k - R*g*(1-k) and a single RC pole. The buffer supplies both
@@ -1047,6 +1065,7 @@ if __name__ == "__main__":
         polynomial_events()
         saturating_flux()
         moving_storage()
+        late_sine()
         driven_capacitors()
         biased_sine()
         point_current()

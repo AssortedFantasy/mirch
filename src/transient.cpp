@@ -791,7 +791,16 @@ class Integrator {
             double before = d->source.at(start, d->value);
             double diff = d->source.at(end, d->value) - before;
             if (d->source.wave == Wave::Sin) {
-                double delta = (d->source.at(start + gamma*(end-start),0)-before) - gamma*diff;
+                const double stage = start + gamma*(end-start);
+                double delta = (d->source.at(stage,0)-before) - gamma*diff;
+                // The SDIRK tableau uses gamma*h even when adding it to
+                // start rounds to an endpoint. A high gain can turn that
+                // time error into an apparent storage current proportional
+                // to 1/h. The interval arriving at a delay is still flat.
+                if (start >= sine::delay(d->source.args)) {
+                    const double tail = std::fma(gamma,end-start,-(stage-start));
+                    if (tail) delta += tail*d->source.sin_slope(stage);
+                }
                 if (d->kind == Kind::V) curvature.emplace_back(d->branch,delta);
                 else {
                     if (d->pin[0] >= 0) curvature.emplace_back(d->pin[0],-delta);
