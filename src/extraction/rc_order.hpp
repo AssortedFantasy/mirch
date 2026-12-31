@@ -1,5 +1,6 @@
 #pragma once
 #include "ac_stars.hpp"
+#include "extraction/rc_separator.hpp"
 
 namespace mirch::extraction::rc {
 
@@ -27,7 +28,7 @@ struct Ordering {
         original=edges.size();
     }
 
-    bool eliminate(int n) {
+    bool eliminate(int n,bool partition=false) {
         vector<vector<int>> rows(n);
         for (size_t s=n;s<original;++s) {
             auto [i,j,g,c]=edges[s];
@@ -41,10 +42,20 @@ struct Ordering {
         constexpr int limit=1536;
         vector<int> head(limit+1,-1), prev(n,-1), next(n,-1), bound(n), marked(n,-1);
         vector<bool> retired(n);
-        int least=limit;
+        vector<int> priority;
+        vector<vector<int>> waiting;
+        if (partition) {
+            Separators cuts(rows);
+            if (!cuts.last) return false;
+            priority=std::move(cuts.level);
+            waiting.resize(cuts.last+1);
+            for (int i=0;i<n;++i) waiting[priority[i]].push_back(i);
+        }
+        int stage=0,least=limit;
+        auto pending=[&](int i){return partition && priority[i]>stage;};
         auto offer=[&](int i,int d) {
             bound[i]=d;
-            if (d>limit) return;
+            if (d>limit || pending(i)) return;
             prev[i]=-1;
             next[i]=head[d];
             if (head[d]>=0) prev[head[d]]=i;
@@ -53,7 +64,7 @@ struct Ordering {
         };
         auto unlink=[&](int i) {
             int d=bound[i];
-            if (d>limit) return;
+            if (d>limit || pending(i)) return;
             if (prev[i]<0) head[d]=next[i];
             else next[prev[i]]=next[i];
             if (next[i]>=0) prev[next[i]]=prev[i];
@@ -63,8 +74,13 @@ struct Ordering {
         // as sum(degree^2). Bound each independently, including
         // on sparse graphs with a small, dense core.
         vector<int> neighbors;
-        size_t work=0;
+        size_t work=0, released=partition ? waiting[0].size() : size_t(n);
         while (order.size()<size_t(n)) {
+            while (order.size()==released) {
+                ++stage;
+                for (int i:waiting[stage]) offer(i,bound[i]);
+                released+=waiting[stage].size();
+            }
             while (least<=limit && head[least]<0) ++least;
             if (least>limit) return false;
             int i=head[least];
@@ -112,7 +128,14 @@ struct Ordering {
 
     template<class Stamp> bool arrange(int n,Stamp stamp) {
         pattern(n,stamp);
-        if (!eliminate(n)) return false;
+        // A local choice can turn a narrow strip into an expensive
+        // dense front. Try a nested dissection before declining the
+        // factor. The two orders pay the same storage and work caps.
+        if (!eliminate(n)) {
+            order.clear();
+            neighbor.clear();
+            if (!eliminate(n,true)) return false;
+        }
         // Only original edges carry g and c. Fill entries share
         // one zero slot. Keep rows sorted by pivot rank so numeric
         // assembly can walk each contributing suffix in order.

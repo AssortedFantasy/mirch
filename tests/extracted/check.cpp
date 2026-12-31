@@ -6,6 +6,7 @@
 #include "extraction/rc_snapshot.hpp"
 
 #include <bit>
+#include <bitset>
 #include <cassert>
 
 #include <cstdio>
@@ -150,6 +151,45 @@ static void ordering(unsigned seed) {
     assert(!live);
 }
 
+// Force the separator order on a modest, permuted mesh. Include a
+// disconnected component too small to have any delayed vertices.
+// Rebuild the resulting graph literally, checking each clique.
+static void dissection() {
+    constexpr int n=48*48+8;
+    std::vector<std::bitset<n>> graph(n);
+    rc::Ordering plan;
+    plan.pattern(n,[&](auto add) {
+        auto join=[&](int a,int b) {
+            a=71*a%n;
+            b=71*b%n;
+            graph[a].set(b);
+            graph[b].set(a);
+            add(a,b);
+        };
+        for (int i=0;i<n-8;++i) {
+            if (i>=48) join(i,i-48);
+            if (i%48) join(i,i-1);
+        }
+        for (int i=n-7;i<n;++i) join(i,i-1);
+    });
+    assert(plan.eliminate(n,true));
+    std::bitset<n> live;
+    live.set();
+    for (auto [first,_,count]:plan.order) {
+        int i=plan.neighbor[first];
+        assert(live.test(i));
+        live.reset(i);
+        auto adjacent=graph[i]&live;
+        assert(adjacent.count()==size_t(count-1));
+        for (int k=1;k<count;++k) {
+            int j=plan.neighbor[first+k];
+            assert(adjacent.test(j));
+            graph[j]|=adjacent;
+        }
+    }
+    assert(live.none());
+}
+
 int main(int argc,char** argv) {
     int trials=argc==2 ? std::atoi(argv[1]):64;
     for (int seed=0; seed<trials; ++seed) {
@@ -167,6 +207,7 @@ int main(int argc,char** argv) {
         for (int i=1;i<4096;++i) add(0,i);
     }));
     assert(fan.spokes.size()==8191);
+    dissection();
 
     // A transient has no compression error left at infinite age.
     // Do not forget an independent uncertainty passed to finish().
