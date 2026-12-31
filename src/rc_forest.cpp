@@ -4,6 +4,7 @@
 #include "analysis.hpp"
 #include "extraction/rc_projection.hpp"
 #include "extraction/rc_bound.hpp"
+#include "extraction/rc_boundary.hpp"
 #include "extraction/rc_plates.hpp"
 #include "extraction/timeline.hpp"
 #include "node_groups.hpp"
@@ -91,6 +92,8 @@ struct Forest {
         // A prescribed voltage separates the two sides for voltage
         // observations only. Never split a capacitor between free nodes.
         NodeGroups sets(tree.size());
+        rc::Boundary boundary(tree.size());
+        for (int i:order) boundary.pin[i]=true;
         struct Arc { int other; Real g; };
         vector<vector<Arc>> edges(tree.size());
         for (const auto& d : c.devices) {
@@ -103,6 +106,7 @@ struct Forest {
                 continue;
             }
             if (!fixed(a) && !fixed(b)) sets.join(a,b);
+            else boundary.pin[fixed(a) ? b : a]=true;
             if (d.kind==Kind::R) {
                 double g=1/d.value;
                 if (!std::isfinite(g)) return false;
@@ -112,7 +116,7 @@ struct Forest {
         }
         // Reach every free node from a fixed voltage. A second
         // route, including a competing supply, needs the mesh factor.
-        vector<bool> loops(tree.size());
+        vector<std::pair<int,int>> extra;
         for (size_t k=0; k<order.size(); ++k) {
             int p=order[k];
             for (auto [i,g] : edges[p]) {
@@ -124,7 +128,7 @@ struct Forest {
                     order.push_back(i);
                 }
                 if (t.parent!=p) {
-                    loops[fixed(i) ? p : i]=true;
+                    if (fixed(i) || i<p) extra.emplace_back(p,i);
                     continue;
                 }
                 t.g+=g; // parallel conductances
@@ -132,6 +136,7 @@ struct Forest {
             }
         }
         if (order.size()!=tree.size()) return false;
+        edges.clear();
         for (const auto& q : c.queries) {
             if (q.current || q.power || q.thermal || q.index>=ground || q.negative>=ground ||
                 (q.metric!=Metric::Value && q.metric!=Metric::Rise && q.metric!=Metric::Fall &&
@@ -140,7 +145,18 @@ struct Forest {
                 return false;
             int a=node(q.index), b=node(q.negative);
             if (!fixed(a) && !fixed(b)) sets.join(a,b);
+            boundary.pin[a]=boundary.pin[b]=true;
         }
+        // Test the whole circuit for a DC return before trimming.
+        // A coupling capacitor, including a grounded shunt, may turn
+        // an otherwise invisible branch into a real load.
+        boundary.trim([&](auto connect) {
+            for (const auto& d:c.devices) if (d.kind==Kind::C || d.kind==Kind::R) {
+                int a=node(d.pin[0]), b=node(d.pin[1]);
+                if (!fixed(a) && !fixed(b)) connect(a,b);
+            }
+        });
+        auto kept=[&](int i) { return boundary.port[i]==i; };
         vector<int> region(tree.size(),-1);
         int prescribed=-1;
         for (size_t k=0; k<c.queries.size(); ++k) {
@@ -157,10 +173,13 @@ struct Forest {
             }
             regions[id].probes[{node(q.index),node(q.negative)}].push_back(k);
         }
+        for (auto [p,i]:extra) if (kept(p) && kept(i)) {
+            int id=region[sets.find(fixed(i) ? p : i)];
+            if (id>=0) regions[id].meshed=meshed=true;
+        }
         for (int i : order) {
             int id=region[sets.find(i)];
-            if (id<0) continue;
-            if (loops[i]) regions[id].meshed=meshed=true;
+            if (id<0 || !kept(i)) continue;
             auto& nodes=regions[id].nodes;
             if (nodes.size()>=32768) return false; // bound projection workspace
             if (nodes.size()>=direct_limit) large=true;
@@ -170,6 +189,7 @@ struct Forest {
         }
         for (const auto& d : c.devices) if (d.kind==Kind::C || (meshed && d.kind==Kind::R)) {
             int a=node(d.pin[0]), b=node(d.pin[1]);
+            if (!kept(a) || !kept(b)) continue;
             if (fixed(a)) std::swap(a,b);
             int id=region[sets.find(a)];
             if (id<0) continue;
@@ -186,7 +206,8 @@ struct Forest {
         // No return path through an ideal current source can feed a
         // voltage change back into the other component.
         if (currents) for (const auto& d:c.devices) if (d.kind==Kind::I) {
-            int a=node(d.pin[0]), b=node(d.pin[1]);
+            int a=boundary.port[node(d.pin[0])], b=boundary.port[node(d.pin[1])];
+            if (a==b) continue;
             int x=region[sets.find(a)], y=region[sets.find(b)];
             if (x>=0) regions[x].loads.push_back({tree[a].local,x==y ? tree[b].local : -1,&d});
             if (y>=0 && x!=y) regions[y].loads.push_back({-1,tree[b].local,&d});

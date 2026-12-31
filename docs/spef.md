@@ -301,6 +301,13 @@ directly. Zero timesteps means Mirch evaluated a continuous response.
 In JSON, `stats.active_states` counts the free wire nodes retained.
 Check `stats.method` to see which calculation ran.
 
+A floating RC branch attached at just one junction can be skipped for
+voltage measurements outside it. Any imposed current still flows through
+the junction. A ground capacitor counts as a second connection, as does
+a coupling back into another wire. Asking for an internal voltage
+[retains the path to that probe](../bench/spef/README.md#isolate-work-behind-an-ideal-driver).
+Mirch checks every DC return before applying this rule.
+
 - `rc-forest` diagonalizes up to 48 nodes per measured component.
   Automatic selection requires an unobserved region on these small
   trees, except for settling queries and capacitors tied directly to

@@ -216,7 +216,8 @@ Cx x 0 1f
         for drive in ("0", "ag"):
             deck = ["Va 0 ag pwl(0 0 10p 0 20p -1)", "Cs 0 ag 2p",
                     f"R1 {drive} y 1k", "Cx ag y 50f"]
-            deck += [f"Rtap{j} tap{j} y 1k" for j in range(count)]
+            deck += [f"Rtap{j} tap{j} tap{j+1} 1k" for j in range(count-1)]
+            deck.append(f"Rend tap{count-1} y 1k")
             if drive == "0":
                 deck.append("Cy 0 y 100f")
             deck += [".tran to=400p", ".measure early v(y) at=15p",
@@ -321,13 +322,58 @@ Cf a b 1f
     loop = "Rxa a r 1.911\nRxb r b 1.292\nRxy r x 2.711\n"
     for extra, solver in (("", "rc-forest"), (loop, "rc-mesh")):
         for taps in (0, 46):
-            pad = "".join(f"Rtap{i} x t{i} 1k\n" for i in range(taps))
+            pad = ""
+            if taps:
+                pad = "".join(f"Rtap{i} t{i} t{i+1} 1k\n" for i in range(taps-1))
+                pad += f"Rend t{taps-1} a 1k\n"
+            pad += f".measure port v({'t0' if taps else 'a'}) at=0\n"
             for pin in ("x", "a"):
                 row = solve(bridge.replace("Is 0 x", "Is 0 "+pin)+extra+pad, "--extract")
                 method = ("rc-mesh-krylov" if extra else "rc-krylov") if taps else solver
                 assert row["stats"]["method"] == method, row
                 check(row["results"], "ramp", "V", value, 1e-12)
                 check(row["results"], "hold", "V", (value-1e-5)*math.exp(-2)+1e-5, 1e-12)
+
+    # The other ports of a floating loop need no simulation if only
+    # the hub is probed. Even an imbalanced bridge cannot change the
+    # crossing. A single extra grounded capacitor invalidates the cut.
+    forks = ["Rhub x 0 1e15", "Is 0 x pwl(0 0 1 1e-20)", "Vag ag 0 pwl(0 0 1 1)",
+             "Cx ag x 1f", ".tran to=3", ".measure ramp v(x) at=1",
+             ".measure cross v(x) rise=1 level=.632122"]
+    for i in range(24):
+        forks += [f"Ra{i} x a{i} {1+.1*i}", f"Rb{i} x b{i} {2+.01*i}", f"Cf{i} a{i} b{i} 1f",
+                  f"Iab{i} b{i} a{i} pwl(0 0 1 1)", f"Rm{i} a{i} b{i} {1+.14*i}"]
+    row = solve("\n".join(forks)+"\n")
+    assert row["stats"]["active_states"] == 1
+    check(row["results"], "ramp", "V", value, 1e-12)
+    check(row["results"], "cross", "s", .99999391763315282, 1e-12)
+
+    # Currents incident on single-port components move to the port,
+    # including nested blocks. Inter-block currents still transfer.
+    net = """R1 x 0 1k
+R2 y 0 3k
+Rx x a 2k
+Ry y b 4k
+Cx x 0 1p
+Cy y 0 1p
+Ra a c 1k
+Rb a d 1k
+Rc c d 1k
+Cc c d 2p
+I1 c b 1m
+I2 0 d 2m
+.tran to=50n
+.measure x v(x) at=0
+.measure y v(y) at=0
+.measure d v(x,y) at=35n
+"""
+    for add, states in (("", 2), ("Cg c 0 10f\n", 5),
+                        ("Cback c b 10f\n", 6), (".measure tap v(d) at=0\n", 5)):
+        row = solve(net+add, "--extract")
+        assert row["stats"]["active_states"] == states, row
+        for name, want in (("x", 1.), ("y", 3.), ("d", -2.)):
+            check(row["results"], name, "V", want, 1e-11)
+    assert solve(net.replace("Rx x", "Rx open"), "--extract", success=False)["error"]["code"] == "E_SINGULAR"
 
     # Monitor both a known rail and its drop without adding the
     # other supply branches to the solve. An independent input pad
@@ -415,8 +461,9 @@ Iload y 0 pulse(1m 11m 10p 1p 1p 100p 1n)
     # excursion near 10 ps is (1-exp(-1))*Cc/Ca, above the threshold.
     # Empty pole sets still carry the full residual uncertainty.
     tiny = "Va a 0 pwl(0 0 10p 1)\nRa a x 1k\nCa x 0 10f\nRy y 0 1k\nCc x y 1e-29\n"
-    tiny += "".join(f"R{i} tap{i} x 1k\n" for i in range(47))
-    tiny += ".tran to=100p\n.measure event v(y) rise=1 level=1e-16\n"
+    tiny += "".join(f"R{i} tap{i} tap{i+1} 1k\n" for i in range(46))
+    tiny += "Rend tap46 x 1k\n.tran to=100p\n.measure event v(y) rise=1 level=1e-16\n"
+    tiny += ".measure port v(tap0) at=0\n"
     row = solve(tiny, success=False)
     assert row["results"]["event"]["status"] == "uncertain_crossing", row
 
@@ -429,7 +476,8 @@ Iload y 0 pulse(1m 11m 10p 1p 1p 100p 1n)
                   f"R{i} a{i} x{i} 1k", f"C{i} x{i} 0 5f"]
         if i:
             train.append(f"Cm{i} x{i} x{i-1} 10f")
-    train += [f"Rt{i} t{i} x0 1k" for i in range(44)]
+    train += [f"Rt{i} t{i} t{i+1} 1k" for i in range(43)]
+    train += ["Rend t43 x0 1k", ".measure quiet v(t0) at=0"]
     train += [".tran to=960p"] + [f".measure p{i} v(x{i}) at=905p" for i in range(5)]
     row = solve("\n".join(train)+"\n")
     assert row["stats"]["method"] == "rc-krylov", row["stats"]
@@ -506,7 +554,9 @@ Cm y z 50f
     # Move each drive from its resistive arm to one 50 fF plate. The
     # hub still sees 1 pF and 100 ohm. xf,yf form a floating capacitive
     # island with no plate injection, and must not need a C inverse.
-    plates = ["Ch h 0 500f", "Rxf h xf 30", "Ryf h yf 30", "Cf xf yf 40f"]
+    # Attach it at two distinct, symmetry-related taps so neither
+    # terminal can be removed as an unobserved one-port.
+    plates = ["Ch h 0 500f", "Rxf e0_6 xf 30", "Ryf e1_6 yf 30", "Cf xf yf 40f"]
     for line in star[2:]:
         if line.startswith("Rs") and line.split()[0].endswith("_0"):
             head, supply, *tail = line.split()

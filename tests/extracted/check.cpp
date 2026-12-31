@@ -1,6 +1,7 @@
 #include "analysis.hpp"
 #include "extraction/residual.hpp"
 #include "extraction/rc_bound.hpp"
+#include "extraction/rc_boundary.hpp"
 #include "extraction/rc_metric.hpp"
 
 #include <cassert>
@@ -79,9 +80,45 @@ static bool compare(int seed) {
 }
 
 
+// On small graphs we can afford to enumerate every simple path
+// between terminals. The union is exactly the retained node set.
+static void boundary(unsigned seed) {
+    std::mt19937 rng(seed);
+    int n=2+int(rng()%7);
+    rc::Boundary cut(n);
+    std::vector<std::vector<int>> adjacent(n);
+    cut.pin[0]=true;
+    auto link=[&](int i,int j) {
+        adjacent[i].push_back(j);
+        adjacent[j].push_back(i);
+    };
+    for (int i=1; i<n; ++i) {
+        cut.pin[i]=rng()%3==0;
+        link(i,rng()%i);
+        for (int j=0; j<i; ++j) if (rng()%7==0) link(i,j);
+    }
+    cut.trim([&](auto add) {
+        for (int i=0; i<n; ++i) for (int j:adjacent[i]) if (i<j) add(i,j);
+    });
+    unsigned kept=0;
+    auto visit=[&](auto&& self,int i,unsigned mask)->void {
+        mask|=1u<<i;
+        if (cut.pin[i]) kept|=mask;
+        for (int j:adjacent[i]) if (!(mask>>j&1)) self(self,j,mask);
+    };
+    for (int i=0; i<n; ++i) if (cut.pin[i]) visit(visit,i,0);
+    for (int i=0; i<n; ++i) {
+        assert((cut.port[i]==i)==bool(kept>>i&1));
+        assert(kept>>cut.port[i]&1);
+        if (cut.port[i]!=i)
+            for (int j:adjacent[i]) assert(cut.port[j]==cut.port[i]);
+    }
+}
+
 int main(int argc,char** argv) {
     int trials=argc==2 ? std::atoi(argv[1]):64;
     for (int seed=0; seed<trials; ++seed) {
+        boundary(seed);
         if (!compare(seed)) {
             std::fprintf(stderr,"replay seed %d with out/check-extracted %d\n",seed,seed+1);
             return 1;

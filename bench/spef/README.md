@@ -189,10 +189,25 @@ An ideal voltage source fixes its rail independently of the current
 drawn by other trees. Remove that boundary when finding connected
 components, **keeping every coupling capacitor** between free nodes.
 Check all the resistive paths to ground or a prescribed rail, even in
-components with no voltage observation. One coupling to an otherwise
-unobserved tree brings that whole tree into the computation. A source
-current request or floating island declines this method. Resistive loops
-use [mesh coordinates](#check-a-distributed-supply-and-return).
+components with no voltage observation. A source current request or
+missing DC return declines this method. Resistive loops use
+[mesh coordinates](#check-a-distributed-supply-and-return).
+
+Then find [articulation points](../../src/extraction/rc_boundary.hpp)
+on the full R+C graph. A passive block that touches the measured network
+at only one junction has zero net terminal current except for imposed
+current sources. Sum KCL inside it to transfer each injection through
+that junction, including current between two different blocks. Retain
+all paths between probes and connections to fixed voltages, including
+grounded capacitors. The [graph test](../../tests/extracted/check.cpp)
+also finds this set by enumerating simple paths on small random graphs.
+
+For example, [24 asymmetric current loops](../../tests/extracted/forest.py)
+on a common 1 PΩ return leave one observed node of 49. With one ramping
+capacitor plate, the crossing of 0.632122 V is at 0.999993917633153 s.
+On Linux x86-64, `89e2d24` fell back to time stepping and missed the
+crossing. With the cut, Mirch gives 0.999993917633153 s. An observation
+inside a loop would require solving that loop too.
 
 Inside each measured component, let B accumulate drops along the tree
 with an edge weight of √R. For y in these coordinates the voltage is
