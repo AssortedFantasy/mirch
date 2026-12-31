@@ -94,10 +94,10 @@ Scaled units(View text) {
     }
 }
 
-#if LDBL_MANT_DIG == DBL_MANT_DIG
-// On Apple Silicon long double has no extra bits. Keep a second word
-// during expression evaluation only. Widening the window by even one
-// ulp would also admit a genuinely late sample.
+#if LDBL_MANT_DIG == DBL_MANT_DIG || defined(__MINGW32__)
+// On Apple Silicon long double has no extra bits. MinGW libstdc++
+// can parse a long double through binary64 even with x87 arithmetic.
+// Widening the window by even one ulp would admit a genuinely late sample.
 using Guard = detail::DoubleDouble;
 
 // Reconstruct the low word without changing the correctly rounded
@@ -219,9 +219,10 @@ Quantity parse_quantity(std::string_view literal) {
     // Scale the exact decimal before rounding. 1000ns and 1us must denote
     // the very same endpoint, even inside a closed measurement window.
     auto unit = units(suffix);
+    const auto scale = static_cast<long long>(power) + unit.exponent;
     string decimal(significand);
     decimal += 'e';
-    decimal += std::to_string(static_cast<long long>(power) + unit.exponent);
+    decimal += std::to_string(scale);
     double x;
     auto end = decimal.data() + decimal.size();
     auto [p, ec] = std::from_chars(decimal.data(), end, x);
@@ -230,7 +231,9 @@ Quantity parse_quantity(std::string_view literal) {
     // Parse the binary64 value directly above, avoiding double rounding
     // of exact literals. Subsequent operations use a wider conversion.
 #if LDBL_MANT_DIG == DBL_MANT_DIG
-    return {x, unit.dim, x, literal_tail(significand,static_cast<long long>(power)+unit.exponent,x)};
+    return {x, unit.dim, x, literal_tail(significand,scale,x)};
+#elif defined(__MINGW32__)
+    return {x, unit.dim, static_cast<long double>(x) + literal_tail(significand,scale,x)};
 #else
     long double wide;
     auto extra = std::from_chars(decimal.data(), end, wide);

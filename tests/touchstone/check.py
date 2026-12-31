@@ -192,6 +192,9 @@ with tempfile.TemporaryDirectory() as tmp:
     check(row["points"][0], [[.1 + .05*4j/5]])
     cable.write_text("# Hz S RI\n1 0 0 nan 0 0 0 0 0\n")
     measure(*pinout, "--network-active", *matched, reject="E_TOUCHSTONE")
+    # A DOS end-of-file character must not hide an invalid later sample.
+    cable.write_bytes(b"# Hz S RI\r\n1 0 0 1 0 1 0 0 0\r\n\x1a\r\n2 0 0 nan 0 0 0 0 0\r\n")
+    measure(*pinout, *matched, reject="E_TOUCHSTONE")
     # Even finite active RI inputs can overflow after a 45 degree rotation.
     huge = Path(tmp)/"huge.s1p"
     huge.write_text("# Hz S RI\n0 1.7e308 1.7e308\n2 1.7e308 -1.7e308\n")

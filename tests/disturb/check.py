@@ -299,7 +299,7 @@ Cin out drive 1f
     # Removing an unanchored or contradictory DC group would conceal a failed solve.
     bad = run(binary, victim + "Cfloat victim 0 1f\n", "victim", ok=False)
     assert bad["solve"] == "failed", bad
-    for watches in ("", "bad", "q Q"):
+    for watches in ("", "bad", "q Q", "q\n\x1a\nbad"):
         bad = run(binary, victim, watches, ok=False)
         assert bad["solve"] == "not_run" and bad["error"]["code"] == "E_WATCH"
     stuck = run(binary, "Rq q 0 1k\nCq q 0 1f\n.tran to=10n\n", "q")

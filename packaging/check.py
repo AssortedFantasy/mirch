@@ -91,6 +91,18 @@ def check(work):
         half = 120e-9 + 1e-6 * math.log(-2 * math.expm1(-0.02) / 0.02)
         assert math.isclose(answer["results"]["half"]["value"], half, rel_tol=1e-5), answer
 
+    # Keep arithmetic endpoints closed across platform decimal readers.
+    # A rounded binary64 1nF multiplied by 1kOhm can land one ulp late.
+    rc_step = """net src, out
+drive = V(src, 0, 1V)
+feed = R(src, out, 1kOhm)
+store = C(out, 0, 1nF)
+step = tran(stop=1000ns, start=discharged)
+sample = at(step.v(out), 1kOhm * 1nF)
+"""
+    sample = json.loads(run(binary, "run", "--mi", "-", "--json", stdin=rc_step))["results"]["sample"]
+    assert math.isclose(sample["value"], -math.expm1(-1), rel_tol=1e-12), sample
+
     # Record input bytes exactly, even through CRT text-mode defaults.
     crlf = work / "deck with spaces.cir"
     include = work / "resistors.inc"

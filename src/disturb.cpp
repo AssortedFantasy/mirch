@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -75,7 +76,7 @@ struct Probe {
 };
 
 vector<Probe> watches(const BoundCase& data, const string& file) {
-    std::ifstream in(file);
+    std::ifstream in(std::filesystem::path(file), std::ios::binary);
     if (!in) throw Error("E_WATCH", "Cannot open watch list " + file);
     const auto& c = data.circuit();
     vector<bool> seen(c.nodes);

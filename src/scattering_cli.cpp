@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -106,7 +107,7 @@ struct PortCase {
         const auto& path = file.path;
         const auto& mapping = file.pins;
         const auto& delays = file.delays;
-        std::ifstream in(path);
+        std::ifstream in(std::filesystem::path(path), std::ios::binary);
         if (!in) throw Error("E_TOUCHSTONE","Could not open " + path);
         WaveNetwork net{read_touchstone(in,path,file.tolerance),{},{}};
         const size_t count = net.data.ohms.size();
