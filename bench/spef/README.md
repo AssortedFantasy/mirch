@@ -31,6 +31,21 @@ changed the three crossings by less than 0.016 fs and the peak by
 0.34 µV. Both methods use the same imported network. These timings
 depend on the chosen drivers, loads, slew and boundary conditions.
 
+## Was it reasonable to cut those five capacitors?
+
+Repeat the pair command with `--full` to include all 288 nets, driving
+the other 286 low through 500 Ω each. The largest observed crossing
+change was 0.208 fs. The quiet peak changed by 0.14 µV, smaller than the
+change with refinement. This checks the decision for quiet surroundings.
+It gives no bound on simultaneous switching elsewhere.
+
+As another control, ngspice 42 Gear on the emitted two-net circuit gave
+19.7663, 22.3095 and 27.6508 ps. Use `.tran 0.005p 200p 0 0.005p` with
+`reltol=1e-8 vntol=1e-10 abstol=1e-16` and measure the first rising 0.5 V
+crossing. Increasing the step ceiling to 0.02 ps kept those displayed
+crossings and moved the quiet peak from 194.0669 to 194.0672 mV.
+This checks integration independently but shares the extracted topology.
+
 ## Drive the entire network
 
 ```sh
