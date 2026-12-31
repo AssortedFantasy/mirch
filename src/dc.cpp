@@ -2136,6 +2136,48 @@ bool channel_bias(const Problem& p, Vec& x, Stats& stats) {
     }
 }
 
+// At a loaded gate Newton can converge just inside conduction at the
+// boundary of a whole interval of zero-current stack solutions. Probe
+// for an interior witness without changing any exterior coordinate.
+void check_cutoff_boundary(const Problem& p, Vec& x, Stats& stats) {
+    if (p.mos.size()<2 || !p.c.nodeset.empty() || (p.refined && !p.refined->v.empty())) return;
+    Vec trial;
+    for (auto d : p.mos) {
+        if (d->model.level!=1 || d->model.gamma) continue;
+        auto b=level1_bias(*d,x);
+        const int i=d->pin[b.vds<0 ? 0 : 2];
+        if (i<0 || b.over<0) continue;
+        const double step=std::sqrt(std::numeric_limits<double>::epsilon())*
+                          std::max(std::abs(x[i]),std::abs(b.threshold));
+        if (b.over>=step) continue;
+        if (trial.empty()) trial=x;
+        trial[i]=x[i]+(d->kind==Kind::NMOS ? step : -step);
+    }
+    if (trial.empty()) return;
+    auto free=stack_candidates(p.c,trial);
+    std::erase_if(free,[&](int i){ return trial[i]==x[i]; });
+    if (free.empty()) return;
+    Vec candidate=x;
+    for (int i : free) candidate[i]=trial[i];
+    if (outside_cutoff(p.c,candidate,free)) return;
+    // Require isolated pairs without storage. Do not replace a successful
+    // bias with a different charge assumption or another DC root.
+    try {
+        AlgebraicStacks pairs(p.c,free);
+    } catch (const Error& e) {
+        if (e.code=="E_SINGULAR") return;
+        throw;
+    }
+    System s;
+    Vec currents;
+    stamp(p.c,candidate,0,s,&currents);
+    for (auto [i,j,q] : s.dq)
+        if (i<p.c.nodes && candidate[i]!=x[i] && q) return;
+    if (worst(p,candidate,s,currents).scaled>1) return;
+    neutral_stack_start(p.c,candidate,free,s,stats);
+    x.swap(candidate);
+}
+
 // For a loaded gate the ordinary DC solve may determine every coordinate
 // except the off stack. Remove only those singular directions by fixing
 // their trial voltages. The auxiliary OP is never the transient start.
@@ -2303,6 +2345,7 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
             }
         }
     }
+    if (startup) check_cutoff_boundary(p,x,stats);
     // Recheck each original KVL at the rounded solution. A large
     // common mode can obscure a control difference or alter a guard.
     for (auto [d,bias] : p.slope_laws) {

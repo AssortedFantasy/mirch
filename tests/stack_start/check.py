@@ -78,6 +78,28 @@ run(ideal+".measure hidden v(hi,mid) at=0\n", error="E_SINGULAR")
 with tempfile.TemporaryDirectory() as path:
     run(ideal, "--trace", str(Path(path)/"all.csv"), error="E_SINGULAR")
 
+# A loaded pull-up leaves the upper channel just at threshold after
+# Newton. A witness above 1.35 V turns both channels strictly off.
+loaded = """.model n nmos level=1 vto=.45 kp=200u lambda=.04
+.model p pmos level=1 vto=-.45 kp=100u lambda=.04
+Vdd dd 0 1.8
+Mp y 0 dd dd p w=2u l=180n
+Mtop y dd x 0 n w=2u l=180n
+Mbottom x 0 0 0 n w=2u l=180n
+Cy y 0 5f
+Rload y 0 100k
+.tran to=1n maxstep=5p
+.measure out v(y) at=.8n
+"""
+for r in (5000, 100000):
+    row = run(loaded, f"Rload.r={r}")
+    assert row["stats"]["dc_floating"] == ["x"]
+    y = row["results"]["out"]["value"]
+    u = 1.8-y
+    assert y > 1.35 and abs(y/r-100e-6*(2/.18)*u*(1.35-.5*u)*(1+.04*u)) < 1e-12
+run(loaded+".measure tap v(x) at=0\n", error="E_SINGULAR")
+
+
 # In two equal series devices at VGS=VDS=1.8 V across the pair, the
 # lower device operates in triode while the upper is saturated. Equal
 # current gives I=beta*(VDD-VT)^2/4. Complement all gates for pMOS.

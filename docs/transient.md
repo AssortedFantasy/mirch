@@ -62,7 +62,9 @@ For an [ideal pair without midpoint storage](../tests/stack_start/README.md#no-m
 Mirch can still calculate the output. It solves the midpoint current
 balance at each trial. `stats.dc_floating` names the nodes with an
 undetermined starting voltage and `stats.stack_gauge` records the
-convention. An explicit midpoint voltage measurement or all-node trace
+convention. Even when a loaded gate converges at the edge of cutoff,
+Mirch checks for an interval of zero-current solutions with the external
+voltages held fixed. An explicit midpoint voltage measurement or all-node trace
 requires a physical model that determines the voltage.
 
 With `init=given`,
