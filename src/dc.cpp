@@ -1119,7 +1119,10 @@ void newton(const Problem& p, Vec& x, Stats& stats, double shunt, bool diagnose,
 #ifdef MIRCH_OSDI
     StackCheck stack;
 #endif
-    const bool direct = (use_compiled_plan(p.c) && shunt == 0 && !p.given && p.inductors.empty() && p.dynamic.empty());
+    // DC cuts need individual terminal flows and unmerged Jacobian
+    // stamps. The compiled scatter can merge or omit these contributions.
+    const bool direct = !(dc && dc->has_groups()) && use_compiled_plan(p.c) &&
+                        shunt == 0 && !p.given && p.inductors.empty() && p.dynamic.empty();
     auto& plan = work.plan;
     if (direct) {
         if (plan) plan->refresh_drives();
@@ -2161,12 +2164,16 @@ Vec solve(const Circuit& c, Stats& stats, bool given, InitialTangent* tangent = 
         try {
             attempt(p,x,stats,history,previous ? "previous" : "direct",0,previous || !p.nonlinear);
         } catch (const Error& e) {
-            // An off transistor can be the only return, even when all
-            // wires have the same resistance. Let the Jacobian screen
-            // the groups before changing drives or adding shunts. Keep
+            // A transistor or a controlled source can be the only
+            // return, even when all wires have the same resistance.
+            // Screen with the Jacobian before adding shunts. Keep
             // this basis on the rest of a sweep if it succeeds.
-            if (p.screen_contacts || p.contacts.empty() || p.mos.empty() ||
+            if (p.screen_contacts || p.contacts.empty() ||
                 (e.code != "E_SINGULAR" && e.code != "E_CONVERGENCE" && e.code != "E_BACKWARD")) throw;
+            bool controlled = p.controlled_drive ||
+                std::any_of(p.physics_devs.begin(),p.physics_devs.end(),
+                            [](auto d) { return bool(d->physics->behavior); });
+            if (p.mos.empty() && (given || !c.nodeset.empty() || !controlled)) throw;
             Problem retry = p;
             retry.screen_contacts = true;
             x = previous ? *previous : p.seed;

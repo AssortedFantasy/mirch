@@ -33,6 +33,7 @@ public:
     }
     static std::unique_ptr<DCBalance> make(const Circuit&, bool contrast, bool current_drive);
     static std::unique_ptr<DCBalance> held_windings(const Circuit&);
+    bool has_groups() const { return !group.empty(); }
     void begin();
     void finish(System&);
     void solve(const System&, Vec& dx, Vec& rest, Stats&, class NodalLinear&, const Vec&) const;

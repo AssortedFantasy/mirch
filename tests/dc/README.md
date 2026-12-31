@@ -212,7 +212,16 @@ device. The low part of each restored node update survives in the wider
 [DC voltages](#small-voltage-drops-on-high-rails).
 
 This path covers the unshunted DC equations for R, C, L, K, V, I, E,
-G, F, H, ordinary diodes, Level 1 MOS, BSIM4 and OSDI MOS cards.
+G, F, H, behavioral sources, ordinary diodes, Level 1 MOS, BSIM4
+and OSDI MOS cards. A behavioral source contributes its output flow
+once, including when the positive terminal is grounded. The solver
+uses individual device stamps for the cut. At `d643c49`, replacing
+a 1 nS G source by the equivalent B source in parallel with 1 GΩ
+left 201 pA of imbalance. A 1 µA load now gives −500 V at the return
+and −1 pV across the 1 µΩ wire. A controlled source can also be the
+only return, so a failed solve can trigger screening even without
+a large resistor ratio.
+
 Compact devices contribute each terminal current before summing tied
 pins. Generic OSDI N devices remain outside the cut transformation.
 A nonzero current drive also

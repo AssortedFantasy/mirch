@@ -1,5 +1,6 @@
 #include "dc_balance.hpp"
 #include "nodal_linear.hpp"
+#include "physics_models.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -38,6 +39,9 @@ std::unique_ptr<DCBalance> DCBalance::make(const Circuit& c, bool contrast, bool
         case Kind::D: case Kind::F: case Kind::H: break;
         case Kind::NMOS: case Kind::PMOS:
             if (!d.physics && (d.model.level == 1 || d.model.level == 54 || d.model.uses_osdi())) break;
+            return current_drive ? node_sums(c.nodes) : nullptr;
+        case Kind::Physics:
+            if (d.physics && d.physics->behavior) break;
             [[fallthrough]];
         default: return current_drive ? node_sums(c.nodes) : nullptr;
         }

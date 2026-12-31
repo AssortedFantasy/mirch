@@ -1561,6 +1561,13 @@ void stamp_physics_device(const Device& d, double temp_c, const Vec& x, double t
     for (const auto& o : kernel.out_f) {
         int r = pins[o.row];
         double v = read_out(o);
+        // Both forms of BehaviorLaw stamp a single branch on ports
+        // 0 and 1. Keep that flow paired so a current internal to a
+        // contact group never enters its external sum or scale.
+        if (s.balance && data->behavior && o.row < 2) {
+            if (o.row == 0) flow_current(s.f,currents,s.balance,pins[0],pins[1],v);
+            continue;
+        }
         if (parent >= 0) {
             if (r == d.physics_start) v += heat;
             if (r == parent) v -= heat;

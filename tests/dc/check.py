@@ -422,6 +422,22 @@ Cb b 0 1p
 .measure end v(b) at=1n
 """, {"initial": v, "end": -v}, abs_tol=0)
 
+    # A 1 uA load returns through 2 nS total at -500 V. The cubic
+    # has the same unique operating point and a different slope.
+    # A floating 1 V source instead gives b + (b-1) = -1000 V.
+    for load, bias in (("Rret b 0 1G\nB1 b 0 I=1n*V(b)", -500),
+                       ("Rret b 0 1G\nB1 0 b I=-4e-15*V(b)*V(b)*V(b)", -500),
+                       ("Rret b 0 1G\nB1 b ref V=1\nR2 ref 0 1G", -499.5),
+                       ("B1 b 0 I=2n*V(b)", -500),
+                       ("G1 b 0 b 0 2n", -500)):
+        run(binary, f"""I1 a 0 1u
+Rwire a b 1u
+{load}
+.op
+.measure bias v(b)
+.measure drop v(a,b)
+""", {"bias": bias, "drop": -1e-12}, abs_tol=0)
+
     # Change both arms of the return, insert an ammeter and read the
     # shunt with a differential amplifier. From the two return currents,
     # Va + Vb/2 = 100 mV and I_shunt = 1 A + Vb / (2 TOhm).
