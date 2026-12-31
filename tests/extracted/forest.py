@@ -89,8 +89,15 @@ def forest(binary, check):
     check(obs["results"], "first", "s", ref["results"]["first"]["value"], 1e-16)
     broken = solve(deck.replace("Rx a", "Rx open"), success=False)
     assert broken["error"]["code"] == "E_SINGULAR"
-    loop = solve(deck.replace("Rx a x 2.3k", "Rx a x 2.3k\nRextra x b 1k"))
-    assert loop["stats"]["method"] != "rc-forest"
+    loop_body = deck.replace("Rx a x 2.3k", "Rx a x 2.3k\nRextra x b 1k")
+    loop = solve(loop_body)
+    # X has two known supplies but shares no free node with a probe.
+    assert loop["stats"]["method"] == "rc-forest" and loop["results"] == values
+    observed = loop_body.replace(".end", ".measure divider v(x) at=35p\n.end")
+    mesh = solve(observed, "--extract")
+    assert mesh["stats"]["method"] == "rc-mesh", mesh
+    ref = solve(observed, "tran.method=bdf", "tran.rtol=1e-8", "tran.atol=1e-11")
+    check(mesh["results"], "divider", "V", ref["results"]["divider"]["value"], 2e-7)
     # A supply-current measurement spans all branches on the shared rail.
     load = solve(deck.replace(".end", ".measure rail i(Va) at=15p\n.end"))
     assert load["stats"]["method"] != "rc-forest"
@@ -161,6 +168,19 @@ Cx x 0 1f
         assert row["results"]["event"]["status"] == "no_crossing_in_window", row
         assert row["results"]["end"]["value"] == 2.0-1.9
 
+    # A tiny launch skew changes the slopes, but after both PWL
+    # sources arrive their DC difference vanishes. Accumulating the
+    # rounded widths instead gave a definite band violation at 2 ms.
+    skew = ["Va a0 0 pwl(0 0 1m 1)", "Vb b0 0 pwl(0 0 10p 0 1m 1)"]
+    for side in "ab":
+        for k in range(1,26):
+            skew.extend([f"R{side}{k} {side}{k} {side}{k-1} 1k", f"C{side}{k} {side}{k} 0 100f"])
+    skew += [".tran to=2m", ".measure gap v(a25,b25) at=2m",
+             ".measure held v(a25,b25) settled lower=-1e-17 upper=1e-17 from=1.9m"]
+    row = solve("\n".join(skew)+"\n", "--extract")
+    check(row["results"], "gap", "V", 0., 1e-18)
+    check(row["results"], "held", "s", .0019, 1e-17)
+
     # The query opens far after an abrupt but resolved input. The
     # finite ramp leaves a difference of two aged ramp errors. Counting
     # them at their individual peaks sent this line to time integration.
@@ -173,6 +193,13 @@ Cx x 0 1f
     row = solve("\n".join(line)+"\n", "--extract")
     assert row["stats"]["method"] == "rc-krylov", row["stats"]
     check(row["results"], "start", "V", 0., 1e-12)
+    # A much sharper edge after the last sample changes neither the
+    # selected method nor any prior observation, including t=0.
+    later = "\n".join(line).replace("1.01p 1)", "1.01p 1 44.99999n 1 45n 0)")+"\n"
+    replay = solve(later, "--extract")
+    assert replay["stats"]["method"] == "rc-krylov" and replay["results"] == row["results"]
+    initial = solve("\n".join(line[:-3]+[line[-2]])+"\n", "--extract")
+    check(initial["results"], "start", "V", 0., 1e-12)
     for name, t in (("end", 40000), ("mid", 25000)):
         terms = []
         for k in range(n):
@@ -181,6 +208,61 @@ Cx x 0 1f
             factor = 2*math.sin(n*angle)/((2*n+1)*math.tan(angle/2))
             terms.append(factor*math.exp(-rate*(t-1.01))*(-math.expm1(-rate*.01))/(rate*.01))
         check(row["results"], name, "V", 1-math.fsum(terms), 2e-10)
+
+    # A prescribed far plate injects C*dV/dt. The taps make C
+    # singular without changing the analytic one-pole response. Include
+    # a separate fixed-to-fixed capacitor that draws source current.
+    for count, method in ((1, "rc-forest"), (57, "rc-krylov")):
+        for drive in ("0", "ag"):
+            deck = ["Va 0 ag pwl(0 0 10p 0 20p -1)", "Cs 0 ag 2p",
+                    f"R1 {drive} y 1k", "Cx ag y 50f"]
+            deck += [f"Rtap{j} tap{j} y 1k" for j in range(count)]
+            if drive == "0":
+                deck.append("Cy 0 y 100f")
+            deck += [".tran to=400p", ".measure early v(y) at=15p",
+                     ".measure high v(tap0) at=20p", ".measure late v(y) at=170p"]
+            body = "\n".join(deck)+"\n"
+            row = solve(body)
+            if drive == "0":
+                assert row["stats"]["method"] == method, row["stats"]
+                sample = -5*math.expm1(-5/150)
+                peak = -5*math.expm1(-10/150)
+                tail = peak/math.e
+            else:
+                # Common drive follows exactly, including algebraic taps.
+                assert row["stats"]["steps"] == 0
+                sample, peak, tail = .5, 1, 1
+            for key, value in (("early", sample), ("high", peak), ("late", tail)):
+                check(row["results"], key, "V", value, 1e-10)
+            if count==1:
+                current = solve(body+".measure src i(Va) at=15p\n")
+                assert current["stats"]["method"] not in ("rc-forest", "rc-krylov")
+                # The 2 pF fixed capacitor alone draws 200 mA.
+                assert abs(current["results"]["src"]["value"]) >= .2-1e-9
+
+    # Bridge driven through two series 500 ohm resistors per arm.
+    # By symmetry no current traverses the bridge resistor, even with
+    # a very small resistance connecting the arm midpoints. Each
+    # arm is 1 kOhm, feeding 200 fF through their parallel combination.
+    for via in ("1u", "100", "1g"):
+        bridge = f"""Va a 0 pwl(0 0 10p 1)
+Ra a x 500
+Rb a z 500
+Rvia z x {via}
+Rc x y 500
+Rd y z 500
+Cy y 0 200f
+.tran to=200p
+.measure edge v(y) rise=1 level=.5
+.measure arm v(x,z) at=20p
+.measure branch v(x) at=70p
+"""
+        row = solve(bridge, "--extract")
+        assert row["stats"]["method"]=="rc-mesh"
+        deficit = -10*math.expm1(-.1)
+        check(row["results"], "arm", "V", 0., 1e-10)
+        check(row["results"], "branch", "V", 1-.5*deficit*math.exp(-.6), 1e-10)
+        check(row["results"], "edge", "s", (10+100*math.log(2*deficit))*1e-12, 1e-20)
 
     # A 191-pin bus with independently timed launches at opposite ends.
     # Grounded conductances are identical (some split between two vias).

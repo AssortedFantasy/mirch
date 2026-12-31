@@ -37,13 +37,16 @@ struct Resistance {
 struct Region {
     vector<int> nodes; // parents before children
     vector<rc::Cap> caps;
+    bool meshed = false;
+    vector<rc::Wire> wires; // populated only for mesh regions
+    vector<std::pair<size_t,int>> plates; // capacitor index and prescribed far node
     std::map<std::pair<int,int>,vector<size_t>> probes;
 };
 
 constexpr int direct_limit=48;
 
 struct Forest {
-    bool large=false;
+    bool large=false, meshed=false;
     vector<Resistance> tree;
     vector<Region> regions;
     int active = 0, free = 0;
@@ -88,17 +91,23 @@ struct Forest {
         for (const auto& d : c.devices) {
             if (d.kind==Kind::V) continue;
             int a=node(d.pin[0]), b=node(d.pin[1]);
-            if (fixed(a) && fixed(b)) return false;
+            // A passive element entirely between prescribed nodes
+            // changes only source currents, excluded below.
+            if (fixed(a) && fixed(b)) {
+                if (d.kind==Kind::R && !std::isfinite(1/d.value)) return false;
+                continue;
+            }
             if (!fixed(a) && !fixed(b)) sets.join(a,b);
             if (d.kind==Kind::R) {
                 double g=1/d.value;
                 if (!std::isfinite(g)) return false;
                 edges[a].push_back({b,g});
                 edges[b].push_back({a,g});
-            } else if (tree[a].drive || tree[b].drive) return false;
+            }
         }
-        // Check even unobserved islands. A floating component, loop or
-        // competing supply goes back to the ordinary circuit solver.
+        // Reach every free node from a fixed voltage. A second
+        // route, including a competing supply, needs the mesh factor.
+        vector<bool> loops(tree.size());
         for (size_t k=0; k<order.size(); ++k) {
             int p=order[k];
             for (auto [i,g] : edges[p]) {
@@ -109,7 +118,10 @@ struct Forest {
                     t.rail=tree[p].rail;
                     order.push_back(i);
                 }
-                if (t.parent!=p) return false;
+                if (t.parent!=p) {
+                    loops[fixed(i) ? p : i]=true;
+                    continue;
+                }
                 t.g+=g; // parallel conductances
                 if (!std::isfinite(double(t.g))) return false;
             }
@@ -139,6 +151,7 @@ struct Forest {
         for (int i : order) {
             int id=region[sets.find(i)];
             if (id<0) continue;
+            if (loops[i]) regions[id].meshed=meshed=true;
             auto& nodes=regions[id].nodes;
             if (nodes.size()>=32768) return false; // bound projection workspace
             if (nodes.size()>=direct_limit) large=true;
@@ -146,13 +159,22 @@ struct Forest {
             nodes.push_back(i);
             ++active;
         }
-        if (!requested && active==free && !large) return false;
-        for (const auto& d : c.devices) if (d.kind==Kind::C) {
-            int a=std::max(d.pin[0],d.pin[1]), b=node(std::min(d.pin[0],d.pin[1]));
+        for (const auto& d : c.devices) if (d.kind==Kind::C || (meshed && d.kind==Kind::R)) {
+            int a=node(d.pin[0]), b=node(d.pin[1]);
+            if (fixed(a)) std::swap(a,b);
             int id=region[sets.find(a)];
-            if (id>=0) regions[id].caps.push_back({tree[a].local,tree[b].local,d.value});
+            if (id<0) continue;
+            auto& r=regions[id];
+            if (d.kind==Kind::R) {
+                if (r.meshed)
+                    r.wires.push_back({tree[a].local,tree[b].local,fixed(b) ? b : -1,1/d.value});
+                continue;
+            }
+            if (tree[b].drive) r.plates.emplace_back(r.caps.size(),b);
+            r.caps.push_back({tree[a].local,tree[b].local,d.value});
         }
-        return true;
+        return requested || active<free || large ||
+               std::any_of(regions.begin(),regions.end(),[](const auto& r) { return !r.plates.empty(); });
     }
 };
 
@@ -177,14 +199,19 @@ struct Modes : rc::Metric {
         return x;
     }
 
-    Row mass(const Row& v) const {
+    Row mass(const Row& v,const Row& plates={}) const {
         Row z(n);
-        Metric::mass(v,z);
+        Metric::mass(v,z,plates.empty() ? nullptr : plates.data());
         return z;
     }
 
     bool decompose() {
-        for (int i=0; i<n; ++i) {
+        if (group.meshed) {
+            mesh=std::make_unique<rc::Mesh>();
+            if (!mesh->build(n,group.wires,path)) return false;
+            for (const auto& w:group.wires)
+                if (w.rail>=0 && tree[w.rail].drive) sources.push_back(w.rail);
+        } else for (int i=0; i<n; ++i) {
             const auto& t=tree[group.nodes[i]];
             parent[i]=tree[t.parent].local;
             rail[i]=t.rail;
@@ -192,6 +219,7 @@ struct Modes : rc::Metric {
             path[i]=1/t.g+(parent[i]<0 ? 0 : path[parent[i]]);
             if (parent[i]<0 && tree[t.rail].drive) sources.push_back(t.rail);
         }
+        for (auto [_,s]:group.plates) sources.push_back(s);
         std::sort(sources.begin(),sources.end());
         sources.erase(std::unique(sources.begin(),sources.end()),sources.end());
         if (n>direct_limit) return true;
@@ -221,21 +249,37 @@ struct Modes : rc::Metric {
         return true;
     }
 
+    // For a unit ramp the DC path in drop coordinates is drive*t.
+    // Prescribed plates inject h = B^T sum(C_plate * V_plate') at
+    // the free terminals. The lag behind the DC path is forced by
+    // J=M*drive-h. Project J, without inverting a possibly singular M.
+    // A zero mode contributes no lag. Any unrepresented forcing remains
+    // in the full-space residual, including a numerically tiny pole.
+    struct Input {
+        Row drive, plates, lag;
+        const Row& seed() const { return plates.empty() ? drive : lag; }
+
+        Real amplitude(const Row& u,Real t) const {
+            if (plates.empty()) return dot(drive,u);
+            return t>0 ? dot(lag,u)/t : 0;
+        }
+    };
+
     // Evaluate a reduced trajectory in the full equations. For a unit
     // unbounded ramp the residual is
-    //   M (drive - sum a_k u_k) + sum a_k (M u_k-tau_k u_k) (1-exp(-t/tau_k)).
+    //   M (drive - sum a_k u_k) - h + sum a_k (M u_k-tau_k u_k) (1-exp(-t/tau_k)).
     // This includes all missing directions, inexact shifted solves,
     // approximate eigenvectors and modes clamped to zero. A finite
     // ramp costs at most twice the bound divided by the ramp width.
-    bool project(const Row& drive,Row& amplitude,rc::Bound& error) {
+    bool project(const Input& input,Row& amplitude,rc::Bound& error) {
         rc::Projection proposal;
-        if (!proposal.build(*this,drive)) return false;
+        if (!proposal.build(*this,input.seed())) return false;
         tau=std::move(proposal.tau);
         const int m=int(tau.size());
         volts.resize(m);
         amplitude.resize(m);
         Matrix residual(m);
-        Row missing=drive;
+        Row missing=input.drive;
         int axis=0;
         Real largest=0;
         // The longest accumulation chain in the two tree sweeps.
@@ -244,13 +288,16 @@ struct Modes : rc::Metric {
             ++additions[a];
             if (b>=0) ++additions[b];
         }
-        for (int p:parent) if (p>=0) ++additions[p];
-        for (int i=0; i<n; ++i)
-            additions[i]+=4+(parent[i]<0 ? 0 : additions[parent[i]]);
+        if (mesh) mesh->depth(additions);
+        else {
+            for (int p:parent) if (p>=0) ++additions[p];
+            for (int i=0; i<n; ++i)
+                additions[i]+=4+(parent[i]<0 ? 0 : additions[parent[i]]);
+        }
         Real rounding=eps*(12+*std::max_element(additions.begin(),additions.end()));
         for (int k=0; k<m; ++k) {
             Row u=proposal.lift(k);
-            amplitude[k]=dot(u,drive);
+            amplitude[k]=input.amplitude(u,tau[k]);
             volts[k]=voltage(u);
             auto& r=residual[k];
             r=mass(volts[k]);
@@ -268,7 +315,7 @@ struct Modes : rc::Metric {
                 axis=k;
             }
         }
-        error.add(norm(mass(voltage(missing))));
+        error.add(norm(mass(voltage(missing),input.plates)));
         if (largest>0) {
             Row direction=residual[axis], beta(m);
             for (Real& x:direction) x/=largest;
@@ -287,8 +334,33 @@ struct Modes : rc::Metric {
         return std::isfinite(error.value) && std::isfinite(error.slope);
     }
 
-    Real dc(int i, double t) const {
-        return i<0 ? 0 : tree[rail[i]].voltage(rail[i],t);
+    // The conductance term at a driven terminal is g*V. For a
+    // resistor mesh the DC profile need not equal any single rail.
+    template<class F> void bias(F voltage_at,Row& step,Row& drive) const {
+        if (mesh) {
+            for (const auto& w:group.wires)
+                if (w.rail>=0) drive[w.a]+=w.g*voltage_at(w.rail);
+            mesh->transpose(mesh->base,drive);
+            mesh->voltage(mesh->base,drive,step);
+        } else for (int i=0; i<n; ++i) {
+            step[i]=parent[i]>=0 ? step[parent[i]] : voltage_at(rail[i]);
+            if (parent[i]<0) drive[i]=step[i]/root_r[i];
+        }
+    }
+
+    std::map<double,Row> plateaus;
+    Real dc(int a,int b,size_t probe,double t) {
+        auto at=[&](int s){return tree[s].voltage(s,t);};
+        if (!mesh) return at(rail[a])-(b<0 ? 0 : at(rail[b]));
+        auto [it,fresh]=plateaus.try_emplace(t);
+        if (fresh) {
+            Row step(n),drive(n);
+            bias(at,step,drive);
+            for (const auto& [pins,_]:group.probes)
+                it->second.push_back(step[tree[pins.first].local]-
+                    (pins.second<0 ? 0 : step[tree[pins.second].local]));
+        }
+        return it->second[probe];
     }
 
     // One spectrum per distinct input direction. Store weights only at
@@ -301,22 +373,56 @@ struct Modes : rc::Metric {
     };
     struct Segment { double start,end; int block; Real scale; };
 
-    bool response(const Row& step,Block& block) {
-        Row drive(n), amplitude(n);
-        for (int i=0; i<n; ++i)
-            if (parent[i]<0) drive[i]=step[i]/root_r[i];
+    bool response(const Row& direction,Block& block) {
+        auto change=[&](int s) -> Real {
+            if (!tree[s].drive) return 0;
+            auto pos=std::lower_bound(sources.begin(),sources.end(),s);
+            return direction[pos-sources.begin()];
+        };
+        Row step(n), amplitude(n);
+        Input input{Row(n),{},{}};
+        bias(change,step,input.drive);
+        for (auto [k,s]:group.plates) if (Real v=change(s)) {
+            if (input.plates.empty()) input.plates.resize(caps.size());
+            input.plates[k]=v;
+        }
+        if (!input.plates.empty()) {
+            // If both ends move together on every capacitor the DC
+            // path already solves the transient. There is no Krylov
+            // starting vector in that case.
+            bool common=true;
+            for (size_t k=0; k<caps.size(); ++k) {
+                const auto& e=caps[k];
+                if (step[e.a]!=(e.b<0 ? input.plates[k] : step[e.b])) {
+                    common=false;
+                    break;
+                }
+            }
+            if (common) {
+                for (const auto& [pins,_]:group.probes)
+                    block.weights.push_back({step[tree[pins.first].local]-
+                        (pins.second<0 ? 0 : step[tree[pins.second].local])});
+                return true;
+            }
+            input.lag=mass(step,input.plates);
+            Row scale=step, ports=input.plates, z(n);
+            for (auto& v:scale) v=std::abs(v);
+            for (auto& v:ports) v=std::abs(v);
+            Metric::mass<true>(scale,z,ports.data());
+            block.error.add(eps*(8*n+4*caps.size())*norm(z));
+        }
         if (n>direct_limit) {
-            if (!project(drive,amplitude,block.error)) return false;
+            if (!project(input,amplitude,block.error)) return false;
         } else {
             // Direct modes. Bound each scalar response by its unit DC
             // gain, including instantaneous algebraic feedthrough.
-            Row missing=drive;
+            Row missing=input.drive;
             for (int k=0; k<n; ++k) {
-                amplitude[k]=dot(q[k],drive);
+                amplitude[k]=input.amplitude(q[k],tau[k]);
                 for (int j=0; j<n; ++j) missing[j]-=amplitude[k]*q[k][j];
                 block.error.value+=std::abs(amplitude[k])*defect[k];
             }
-            block.error.value+=norm(mass(voltage(missing)));
+            block.error.value+=norm(mass(voltage(missing),input.plates));
         }
         block.poles=tau;
         for (const auto& [pins,_] : group.probes) {
@@ -334,9 +440,22 @@ struct Modes : rc::Metric {
         vector<Segment> segments;
         vector<Block> blocks;
         std::map<Row,int> patterns;
-        for (double start=0; start<c.opt.stop;) {
+        auto horizon=[&](const vector<size_t>& indices) {
+            double end=0;
+            for (size_t j:indices) {
+                const auto& q=c.queries[j];
+                end=std::max(end,q.metric==mirch::Metric::Value ? q.at : q.to);
+            }
+            return end;
+        };
+        // No later source change can affect a completed observation.
+        // Validate the schedule through stop in bind(), but do not build
+        // projections for unused future edges.
+        double stop=0;
+        for (const auto& [_,indices]:group.probes) stop=std::max(stop,horizon(indices));
+        for (double start=0; start<stop;) {
             if (segments.size()>=256) return false;
-            double end=c.opt.stop;
+            double end=stop;
             for (int s:sources) end=std::min(end,tree[s].drive->source.next(start));
             if (!(end>start)) return false;
             // Differencing rounded absolute voltages at unrelated knots
@@ -354,15 +473,7 @@ struct Modes : rc::Metric {
                 if (fresh) {
                     size_t cost=std::min(n,rc::max_order)*group.probes.size()*patterns.size();
                     if (cost>4000000 || (n>direct_limit && patterns.size()>4)) return false;
-                    Row step(n);
-                    for (int i=0; i<n; ++i) {
-                        if (parent[i]>=0) step[i]=step[parent[i]];
-                        else if (tree[rail[i]].drive) {
-                            auto pos=std::lower_bound(sources.begin(),sources.end(),rail[i]);
-                            step[i]=it->first[pos-sources.begin()];
-                        }
-                    }
-                    if (!response(step,blocks.emplace_back())) return false;
+                    if (!response(it->first,blocks.emplace_back())) return false;
                     if (n>direct_limit) order=std::max(order,int(tau.size()));
                 }
             }
@@ -370,12 +481,20 @@ struct Modes : rc::Metric {
             start=end;
         }
 
+        if (mesh && group.probes.size()*(1+segments.size())>4000000) return false;
         size_t p=0;
         for (const auto& [pins,indices] : group.probes) {
             int a=tree[pins.first].local, b=pins.second<0 ? -1 : tree[pins.second].local;
             Real gain=std::sqrt(path[a])+(b<0 ? 0 : std::sqrt(path[b]));
             Spectrum state;
-            state.constant=dc(a,0)-dc(b,0);
+            state.constant=dc(a,b,p,0);
+            const double last=horizon(indices);
+            if (last==0) {
+                for (size_t j:indices)
+                    if (!timeline.record(j,state,0,0)) return false;
+                ++p;
+                continue;
+            }
             vector<Spectrum> changes(blocks.size());
             for (size_t j=0; j<blocks.size(); ++j) {
                 const auto& z=blocks[j];
@@ -390,8 +509,12 @@ struct Modes : rc::Metric {
                 if (!change.finish(initial)) return false;
             }
             for (auto [start,end,id,scale]:segments) {
+                if (start>=last) break;
                 Real width=Real(end)-start;
                 state.advance(id<0 ? nullptr : &changes[id],scale*width,width);
+                // Recover the exact static baseline on a plateau. Only
+                // the decaying terms depend on the route taken to it.
+                if (id<0) state.constant=dc(a,b,p,start);
                 if (id>=0) {
                     const auto& err=blocks[id].error;
                     Real factor=gain*std::abs(scale);
@@ -427,9 +550,11 @@ bool forest(const Circuit& c, Results& results, Stats& stats, bool requested) {
     for (auto& group : top.regions)
         if (!Modes(group,top.tree).run(c,timeline,order)) return false;
     if (!timeline.finish(results)) return false;
-    stats.method=order ? "rc-krylov" : "rc-forest";
+    stats.method=top.meshed ? (order ? "rc-mesh-krylov" : "rc-mesh") :
+                              (order ? "rc-krylov" : "rc-forest");
     stats.active_states=top.active;
-    stats.dispatch="Passive RC trees behind ideal drives. Retained "+
+    stats.dispatch=string(top.meshed ? "Passive RC meshes" : "Passive RC trees")+
+                   " behind ideal drives. Retained "+
                    std::to_string(top.active)+" of "+std::to_string(top.free)+" free nodes.";
     if (order) stats.dispatch+=" Checked up to "+std::to_string(order)+" projected modes per input.";
     return true;

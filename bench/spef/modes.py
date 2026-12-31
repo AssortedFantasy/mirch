@@ -16,6 +16,7 @@ def test(seed):
     c = np.zeros((n,n))
     deck = ["V1 src 0 pulse(0 1 10p 10p 10p 2n 5n)"]
     drive = np.zeros(n)
+    plates = np.zeros(n)
     for i in range(n):
         r = 10 ** rng.uniform(-3, .3)
         shunt = 10 ** rng.uniform(-2, 1.3)
@@ -41,13 +42,35 @@ def test(seed):
             c[j,i] -= link
             deck.append(f"Cm{i} n{i} n{j} {link*1e-15}")
 
-    # Transform C v' + G v = drive * ramp(t) to independent decay modes.
+    if args.mesh:
+        # Keep both improvements independent. The second root is
+        # resistively terminated, so DC output is no longer a copy
+        # of the input. Add chords at multiple depths.
+        for i in [1, *rng.sample(range(2,n), (n-2)//4)]:
+            j = rng.randrange(i)
+            r = 10 ** rng.uniform(-3, .3)
+            deck.append(f"Rx{i} n{i} n{j} {r*1e3}")
+            g[i,i] += 1/r
+            g[j,j] += 1/r
+            g[i,j] -= 1/r
+            g[j,i] -= 1/r
+    if args.plates:
+        deck.append("V2 0 ext pwl(0 0 10p 0 20p .75)")
+        for i in rng.sample(range(n), n//3+1):
+            value = 10 ** rng.uniform(-2, 1.4)
+            shunt = rng.choice(("src", "ext"))
+            c[i,i] += value
+            plates[i] += value*(1 if shunt == "src" else -.75)
+            deck.append(f"Cx{i} {shunt} n{i} {value*1e-15}")
+
+    # Transform C v' + G v = drive * ramp + plates * ramp' to scalar modes.
     l = np.linalg.cholesky(c)
     li = np.linalg.inv(l)
     rate, basis = np.linalg.eigh(li @ g @ li.T)
     assert rate.min() > 0
     modes = li.T @ basis
     steady = modes.T @ drive / rate
+    injection = modes.T @ plates
     assert np.max(np.abs(modes @ steady - np.linalg.solve(g, drive))) < 1e-6
 
     deck.append(".tran to=200p")
@@ -56,7 +79,8 @@ def test(seed):
         width = min(t - 10, 10)
         x = width*rate
         # Error left over from a unit ramp, followed by free decay.
-        v = modes @ (steady * (width/10) * (1+np.expm1(-x)/x*np.exp(-rate*(t-10-width))))
+        lag = -np.expm1(-x)/x*np.exp(-rate*(t-10-width))
+        v = modes @ ((width/10)*(steady*(1-lag)+injection*lag))
         for node in range(0, n, args.stride):
             name = f"e{node}t{t}"
             deck.append(f".measure {name} v(n{node}) at={t}p")
@@ -79,6 +103,8 @@ def test(seed):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("mirch", type=Path)
+    cli.add_argument("--mesh", action="store_true", help="add resistive chords and a load")
+    cli.add_argument("--plates", action="store_true", help="add prescribed capacitor plates")
     cli.add_argument("--count", type=int, default=128)
     cli.add_argument("--jobs", type=int, default=1)
     cli.add_argument("--nodes", type=int, nargs=2, metavar=("MIN", "MAX"), default=(3, 20))

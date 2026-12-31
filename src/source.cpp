@@ -158,7 +158,7 @@ detail::DoubleDouble affine_overdrive(const Device& v, double t, double target, 
 Source::Ramp Source::right_ramp(double t) const {
     if (wave == Wave::DC) return {};
     auto span = [](double a, double b, double left, double right) {
-        return Ramp{static_cast<long double>(b)-a,right-left};
+        return Ramp{static_cast<long double>(b)-a,static_cast<long double>(right)-left};
     };
     if (wave == Wave::PWL) {
         const size_t i = upper(args,t);

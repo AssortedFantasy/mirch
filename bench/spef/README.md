@@ -282,3 +282,70 @@ By symmetry the transverse mode gives each tap a capacitance of
 `Cg + 4 Cc`. The independent check sums the longitudinal sine modes of
 a ladder with one driven and one open end, convolved with a 10 ps ramp.
 Each transient checks all four endpoints. The default checks ten solves.
+
+### Measurements on the generated buses
+
+On Linux x86-64, the 40,000 nets above had 1.68 million R and C
+records. Direct reading, 1,000 queries and ten transients took 9.96 s
+and peaked at 1,047 MiB. Building the snapshot once cost 20.4 s and
+29 MiB. From a new process the indexed work took 0.88 s and 24 MiB.
+These are single wall times with warm filesystem pages. Retaining an
+already loaded in-memory design is cheaper per query.
+
+At revision 7222648, 65,536 banks of 16 segments held 14,680,064
+records, including 2,097,152 mirrors. Generating the 508 MiB input took
+3.82 s. Building a 529 MiB snapshot took 173 s and 60 MiB. In a new
+process, 4,096 queries with 64 solves took 4.49 s at 25 MiB. The largest
+endpoint discrepancy was 1.34e-15 V. The memory figures are peak RSS.
+Temporary storage for ownership and coupling joins is additional.
+
+### A wide bus and a long line are different problems
+
+For a single very long bus, try the min column with one query.
+
+```sh
+python3 bench/spef/scale.py generate out/long.spef --banks 1 --segments 4096
+python3 bench/spef/scale.py check out/long.spef --corner min --queries 1
+```
+
+A finite ramp leaves the difference of two ramp errors. When every
+remaining observation starts well after the ramp, use the integral of
+the existing slope bound between their ages. For age a after a ramp
+of duration w, integrating B/t costs B log(1 + w/a). Keep the uniform
+bound through the ramp and whenever it is smaller. The
+[256-section regression](../../tests/extracted/forest.py) also changes
+a future edge after the last sample.
+
+At 4,096 segments per line the script took 93.15 s on the d943491 path,
+returning a 0.96 µV discrepancy via SDIRK2. The baseline experiment
+recorded the result even past the check's 0.1 µV threshold. Revision
+7222648 took 1.13 s including text parsing and gave 1.17e-14 V error
+via `rc-krylov`. At 8,192 segments it finished in 2.43 s. The previous
+run exceeded 180 s. These single observations include concurrent load.
+An independent ARM64 execution of the indexed checks covered 1, 7, 12,
+24, 96, 512, 1,024, 2,048, 4,096 and 8,192 segments at each of min, typ
+and max. Across 90 transients the largest difference was 1.78e-14 V.
+All are linear resistor and capacitor tests with prescribed drives.
+
+### Driven capacitor plates
+
+```sh
+OPENBLAS_NUM_THREADS=1 python3 bench/spef/modes.py out/mirch --jobs 8 --nodes 3 140 --plates --methods extract sdirk2 --count 256
+```
+
+A prescribed plate contributes both to the diagonal capacitance of
+its free neighbor and to the forcing through C dV/dt. For an unbounded
+unit ramp and DC response d in drop coordinates, write M = Bᵀ C B and
+h for the transformed injection. The lag is forced by M d − h. Resolve
+each positive mode of that vector and test its residual with the full
+terminal charges, including the prescribed plates. Zero modes need no
+inverse. If all capacitor drops stay fixed, the DC trajectory already
+solves the transient.
+
+For 128,443 samples of 256 random networks, the largest absolute
+differences against a dense capacitance factorization were 23.2 pV for
+85 direct solves, 82.9 pV for 171 projections and 3.29 µV for 256
+explicit SDIRK2 solves. This checks terminal voltage, including sign,
+during and after the ramp. The independent calculation uses binary64
+and has its own conditioning error. In particular it cannot establish
+picovolt accuracy relative to the physical layout.
