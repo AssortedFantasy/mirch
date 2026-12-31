@@ -969,3 +969,50 @@ C1 out 0 10n
 
 bare_switch()
 bare_rectifier()
+
+
+def push_pull():
+    # Grounded channels drive tightly coupled split windings. At 9.03595 us
+    # M1 has 25 mV overdrive falling at 0.5 V/ns and M2 is off. The two
+    # secondary voltages eliminate both unknown secondary current slopes.
+    deck = """Vrail rail 0 24
+.model sw nmos level=1 vto=2 kp=10
+.model catch d is=1n n=1.5 rs=.05
+Ra rail a .05
+Rb rail b .05
+La a p 100u
+Lb b q 100u
+Ls u 0 100u
+Lt 0 v 100u
+Kab La Lb .998
+Kas La Ls .995
+Kat La Lt .995
+Kbs Lb Ls .995
+Kbt Lb Lt .995
+Kst Ls Lt .998
+Ma p ga 0 0 sw w=1m l=1u
+Mb q gb 0 0 sw w=1m l=1u
+Va ga 0 pulse(0 10 1u 20n 20n 8u 20u)
+Vb gb 0 pulse(0 10 11u 20n 20n 8u 20u)
+Da u bus catch
+Db v bus catch
+Lf bus out 50u
+Co out 0 47u
+Ro out 0 10
+.tran to=12u maxstep=50n
+.measure primary v(a,p) at=9.03595u
+.measure current i(La) at=9.03595u
+.measure secondary v(u,v) at=9.03595u
+.measure off v(q) at=9.03595u
+.measure last v(out) at=12u
+"""
+    for method in ("auto", "trap"):
+        data = run(deck, f"tran.method={method}")
+        y = {name: item["value"] for name, item in data["results"].items()}
+        assert y["off"] > 0 and abs(y["current"]-3.125) < 1e-6, y
+        leakage = 100e-6*(1 - 2*.995**2/1.998)
+        assert abs(y["primary"] - .995/1.998*y["secondary"] - leakage*(-1.25e11)) < .01, y
+        assert abs(y["last"]-.530023) < 2e-6, y
+
+
+push_pull()

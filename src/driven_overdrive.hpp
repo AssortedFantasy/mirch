@@ -19,7 +19,7 @@ class DrivenOverdrive {
         double sign;
     };
     vector<Control> controls;
-    bool charged=false, unshunted=false;
+    bool constrained=false, unshunted=false, bare=false;
     struct ClampedWinding {
         const Device *mos, *gate, *coil;
     };
@@ -54,6 +54,7 @@ public:
         }
         for (const auto& d : c.devices) if (d.kind==Kind::C)
             for (int i : {d.pin[0],d.pin[1]}) if (i>=0) winding[i]=false;
+        bool drain_drive=false;
         // Both a source follower and a common-source switch can feed
         // an unshunted winding. The gate source fixes Vgs in either
         // case. The gate itself must be unloaded for the path count.
@@ -68,6 +69,7 @@ public:
                 if (v->pin[0]==g && v->pin[1]==b) controls.push_back({&d,v,1});
                 else if (v->pin[1]==g && v->pin[0]==b) controls.push_back({&d,v,-1});
                 else continue;
+                drain_drive |= drain && b<0 && paths[g]==1;
                 unshunted |= g>=0 && paths[g]==1 && (drain || (follower && paths[b]==3));
             }
         }
@@ -75,10 +77,17 @@ public:
         // vanishes quadratically at cutoff. Restart there if the only
         // return for the winding is this channel and its gate driver.
         // Keep a shunted modulated bridge on its usual controller.
-        charged=(unshunted || std::any_of(controls.begin(),controls.end(),[](const Control& x) {
+        constrained=(unshunted || std::any_of(controls.begin(),controls.end(),[](const Control& x) {
             return !x.mos->model.lambda;
         })) && std::any_of(c.devices.begin(),c.devices.end(),
             [](const Device& d){ return junction_diode(d) && junction_storage(d); });
+        // Without junction storage a reverse-biased contact can still
+        // clamp a coupled winding current at -Is. The opposite winding
+        // sees the same prescribed-current knee as a charged bridge.
+        bare=drain_drive && !constrained &&
+             std::any_of(c.devices.begin(),c.devices.end(),[](const Device& d){ return d.kind==Kind::K; }) &&
+             std::any_of(c.devices.begin(),c.devices.end(),junction_diode);
+        constrained |= bare;
         // In a floating gate loop with a bare catch diode, reverse
         // saturation leaves the channel as the only winding drive.
         // Keep the ordinary path for a shunt or a second winding.
@@ -98,10 +107,11 @@ public:
             }
             if (eligible && coil && diode) clamped.push_back({d,v,coil});
         }
-        charged |= !clamped.empty();
+        constrained |= !clamped.empty();
     }
-    bool charged_winding() const { return charged; }
-    bool unshunted_winding() const { return charged && unshunted; }
+    bool bare_rectifier() const { return bare; }
+    bool constrained_winding() const { return constrained; }
+    bool unshunted_winding() const { return constrained && unshunted; }
     bool clamped_winding() const { return !clamped.empty(); }
 
     // A terminal residual well below the current tolerance can
@@ -200,7 +210,7 @@ public:
             // below zero on the first conducting tick. Keep using
             // the prescribed value on both sides of cutoff.
             double threshold=std::cbrt(eps)*scale;
-            bool near_saturation=charged && bias.vds>=.5*bias.over && bias.over>=-threshold;
+            bool near_saturation=constrained && bias.vds>=.5*bias.over && bias.over>=-threshold;
             if (bias.vds<0 || (!near_saturation && std::abs(bias.over)>threshold)) continue;
             auto exact=(d->kind==Kind::NMOS ? s : -s)*affine_overdrive(*v,t,s*d->model.vto,dt);
             double over=double(exact);
@@ -231,7 +241,7 @@ public:
             }
             // Remove the gate contribution to G*tail. BDF may also
             // have replaced the channel current with a refined stamp.
-            if (charged) {
+            if (constrained) {
                 auto leading=level1_bias(*d,x);
                 auto raw=level1_channel(*d,leading);
                 if (leading.vds<0) raw.gm=-raw.gm;

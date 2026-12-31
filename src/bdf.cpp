@@ -133,7 +133,11 @@ bool pulsed_mos_rectifier(const Circuit& c, bool dispatch) {
     }
     // Without an external capacitor, the contacted junctions provide
     // the only electric storage in a pulse-driven winding bridge.
-    if ((!storage && !sine) || !load || !diode || !channel) return false;
+    if ((!storage && !sine) || !load || !channel) return false;
+    // The uncharged bridge needs the gate-driven restart at cutoff,
+    // but does not use the junction-charge controller.
+    if (!diode && !(dispatch && coupled && !compact && !sine && !c.prebias &&
+                    grounded && DrivenOverdrive(c).bare_rectifier())) return false;
     if ((c.prebias || sine) && !contacted) return false;
     // A grounded pulse can drive a grounded-source switch with or
     // without winding coupling. Include BSIM4 with its body tied to
@@ -1184,7 +1188,7 @@ class BDF {
     double boundary(double t) const {
         double end = c.opt.stop;
         for (auto d : drives) end = std::min(end, d->source.next(t));
-        if (trap || gate_bias.charged_winding()) end=gate_bias.boundary(t,end);
+        if (trap || gate_bias.constrained_winding()) end=gate_bias.boundary(t,end);
         auto next = std::upper_bound(breaks.begin(),breaks.end(),t);
         return next==breaks.end() ? end : std::min(end,*next);
     }
@@ -1654,7 +1658,7 @@ class BDF {
             // ulp. At a biased bipolar junction even a modest ramp
             // can put the change in transit charge below one ulp of Q.
             // Apply the same checked tangent integral as for MOS.
-            if ((compact || nonlinear_cap) && !average &&
+            if ((compact || nonlinear_cap || gate_bias.bare_rectifier()) && !average &&
                 (pass==3 || f.h<=std::cbrt(eps)*a.t)) {
                 if (!have_origin) {
                     if (fresh && pass==0) std::swap(sys,origin);
@@ -1820,7 +1824,8 @@ class BDF {
             // Rounding the island sum first creates a spurious L*ulp(I)/h
             // common-mode drive across the compact body network.
             if (compact && corners.fixes_current()) corners.current_constraints(rhs,&dense,f.h);
-            if (average) branch_kcl.increments(dense,rhs);
+            if (gate_bias.bare_rectifier()) branch_kcl.balance(x,tail,rhs);
+            else if (average) branch_kcl.increments(dense,rhs);
             driven_kcl.apply(rhs,&dense,a.t,f.h);
             // Never accept the extrapolation without a correction.
             // A sub-tolerance initial seed can drive a full swing.
@@ -1833,7 +1838,7 @@ class BDF {
             {
                 TransientTimer timer(profile ? &profile->linear : nullptr);
                 // Retain modified Newton only while both tests improve.
-                if (near_cutoff && gate_bias.charged_winding()) {
+                if (near_cutoff && gate_bias.constrained_winding()) {
                     System reduced=sys;
                     gate_bias.eliminate(reduced,rhs);
                     linear.solve(c,reduced,f.alpha,rhs,stats,x,end);
@@ -1880,7 +1885,7 @@ class BDF {
             for (auto d : behavior_constraints) rhs[d->branch]=0;
             branch_kcl.clear_rows(rhs);
             driven_kcl.clear(rhs);
-            if (gate_bias.charged_winding()) for (int i : algebraic_kcl) rhs[i]=0;
+            if (gate_bias.constrained_winding()) for (int i : algebraic_kcl) rhs[i]=0;
             {
                 TransientTimer timer(profile ? &profile->linear : nullptr);
                 linear.resolve(rhs,stats);
@@ -1910,7 +1915,7 @@ class BDF {
             // average winding voltage, so even an arbitrarily short
             // next step sees half the first voltage swing as a defect.
             // Leave room for both that error and the predictor.
-            return gate_bias.charged_winding() ? 8*worst : worst;
+            return gate_bias.constrained_winding() ? 8*worst : worst;
         }
         const auto& a = past[0].x;
         auto allowance = [&](int i) {
@@ -2395,7 +2400,7 @@ public:
                     commutating[i]=true;
                 }
         }
-        if ((trap || gate_bias.charged_winding()) && !winding_only) algebraic_kcl = algebraic_trap_nodes(c);
+        if ((trap || gate_bias.constrained_winding()) && !winding_only) algebraic_kcl = algebraic_trap_nodes(c);
         if (project_sine && (regular_passive(c) || driven_channels(c))) project_sine=false;
         sine_steps.spectrum(c.queries);
         if (!corners.supported()) check_open_motion(c);
@@ -2870,7 +2875,7 @@ public:
                 // a quadratic current exactly even on an uneven grid.
                 // Keep the full predictor and all acceptance tests.
                 if (f.trapezoid && f.k==2 && !probe_limited && short_step &&
-                    gate_bias.charged_winding() && retries<32) {
+                    gate_bias.constrained_winding() && retries<32) {
                     restart_trap=true;
                     h=f.h;
                     continue;
@@ -2996,7 +3001,7 @@ public:
                 prior=1;
                 if (subcycled) h=2*tick;
             }
-            previous_tick=subcycled && gate_bias.charged_winding();
+            previous_tick=subcycled && gate_bias.constrained_winding();
             past.push_front({end,x,sys.q,tail,std::move(readings),flow(),std::move(pins),std::move(charge_correction)});
             // Adjust only after acceptance. Discard older points so the
             // predictor, derivative and dense output all use the same order.
@@ -3014,7 +3019,7 @@ public:
             }
             // After a commutation, a nearly prescribed winding
             // current amplifies high-order history noise through L/h.
-            if (gate_bias.charged_winding() && f.h<std::sqrt(eps)*t) ringing=true;
+            if (gate_bias.constrained_winding() && f.h<std::sqrt(eps)*t) ringing=true;
             if (ringing && order_limit>2) ++stats.bdf_order_drops;
             order_limit=ringing ? 2 : stats.bdf_order_limit;
             while (int(past.size())>order_limit+1) past.pop_back();

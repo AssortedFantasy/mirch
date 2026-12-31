@@ -554,7 +554,7 @@ TranMethod integrator(const Circuit& c, const Request& request, bool delayed, bo
         bipolar_network && bipolar_charge && storage && c.opt.rtol <= 1e-4)
         return choose(TranMethod::Bdf,"Clamped bias release in a bipolar RC network with junction charge.");
     if (winding && voltage && (nmos || pmos) && pulsed_mos_rectifier(c,true))
-        return choose(TranMethod::Bdf,"Pulse-driven MOS converter with winding and junction storage.");
+        return choose(TranMethod::Bdf,"Pulse-driven MOS converter with rectifying junctions and winding storage.");
     if (!c.prebias && c.opt.rtol <= 1e-4) {
         if (transconductance && voltage && storage && !winding && !current && !sine &&
             driven_integrators(c))

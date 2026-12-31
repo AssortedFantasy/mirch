@@ -1,4 +1,5 @@
 #include "commutation.hpp"
+#include "winding_kcl.hpp"
 #include "transient_feedback.hpp"
 #include "sine.hpp"
 #include "differential_charge.hpp"
@@ -71,7 +72,13 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
     if ((tape && !sine) || (sine && (channel || storage))) return false;
 
     DrivenOverdrive gate_bias(c);
-    if (storage && !gate_bias.charged_winding()) return false;
+    if (storage && !gate_bias.constrained_winding()) return false;
+    const bool bare=gate_bias.bare_rectifier();
+    auto cuts=bare ? winding_branch_kcl(c) : WindingKCL{};
+    struct Contact { int voltage, current; DiodeData<double> law; };
+    vector<Contact> reverse;
+    if (bare) for (const auto& d:c.devices) if (junction_diode(d))
+        reverse.push_back({d.physics_start,d.branch,junction_forward(d,c.opt.temp_c+273.15)});
     DevicePlan plan(c);
     DifferentialCharge diff;
     System source;
@@ -97,9 +104,12 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
     constexpr int subdivisions=65536, max_grid=131072;
 
     Vec dx1, first;
-    bool graded=false;
+    // A contact crossing into reverse saturation may require
+    // smaller local intervals even with no stored charge.
+    const int grid_limit=adapt ? max_grid : bare ? 8192 : 512;
+    bool graded=bare;
     for (int n=1;;n*=2) {
-        if (n>(adapt ? max_grid : 512)) {
+        if (n>grid_limit) {
             if ((!adapt && !channel) || graded) break;
             // Retry with endpoint grading. Compare like grids only.
             graded=true;
@@ -155,6 +165,11 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                     }
                     plan.evaluate(x,end,s);
                     for (int i=0;i<c.size();++i) rhs[i]=s.f[i]+drive[i]*remaining;
+                    // In reverse bias the small remaining distance
+                    // to -Is sets the diode voltage. Subtract the two
+                    // large currents before adding the exponential.
+                    for (auto [j,i,law] : reverse) if (x[j]<-law.scale)
+                        rhs[j]=std::fma(law.is,std::exp(x[j]/law.scale),-(law.is+x[i]));
                     std::fill(norm.begin(),norm.end(),0);
                     for (auto [i,j,g]:s.df) {
                         rhs[i]+=g*low[j];
@@ -188,8 +203,9 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                         rhs[i]=-rhs[i];
                     }
                     if (adapt && balanced && prior<.1) break;
+                    cuts.balance(x,low,rhs);
                     try {
-                        if (gate_bias.charged_winding() && constrained) {
+                        if (gate_bias.constrained_winding() && constrained) {
                             System reduced=s;
                             gate_bias.eliminate(reduced,rhs);
                             linear.solve(c,reduced,alpha,rhs,stats,x,end);
@@ -213,6 +229,10 @@ bool commutation_tick(const Circuit& c, const Vec& start, double t, double end,
                     // Avoid an exponential overflow on a trial that
                     // swings from reverse bias into forward conduction.
                     // The full undamped correction sets convergence.
+                    for (const auto& d : reverse) {
+                        int i=d.voltage;
+                        rhs[i]=std::min(rhs[i],std::max(.1,-x[i]));
+                    }
                     for (int i : contacts) {
                         rhs[i]=std::min(rhs[i],std::max(.1,-x[i]));
                     }

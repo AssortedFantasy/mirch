@@ -57,6 +57,19 @@ struct WindingKCL {
         for (auto [i,j] : internal) rhs[i]-=rhs[j];
         for (auto [i,j,v] : boundary) rhs[i]-=v*dx[j];
     }
+    // A winding tied to an uncharged diode can go from amperes
+    // to reverse leakage in a tick. Freezing even a tiny current
+    // imbalance across that transition gives L * imbalance / h
+    // volts. Restore the absolute cut balance using both words.
+    vector<detail::DoubleDouble> sum;
+    void balance(const Vec& x, const Vec& low, Vec& rhs) {
+        if (boundary.empty()) return;
+        sum.resize(rhs.size());
+        for (auto e : boundary) sum[e.row]={};
+        for (auto [i,j,v] : boundary) sum[i]+=v*detail::DoubleDouble(x[j],low[j]);
+        for (auto e : boundary) rhs[e.row]=-sum[e.row].hi;
+        for (auto [i,j] : internal) rhs[i]-=rhs[j];
+    }
     void clear_rows(Vec& rhs) const {
         for (auto e : boundary) rhs[e.row]=0;
         for (auto [i,j] : internal) rhs[j]=0;

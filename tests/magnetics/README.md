@@ -363,3 +363,28 @@ the load current of 11.9195223 mA, and both winding voltages integrate
 to zero within 10 nV of mean voltage. After 40 µs, a separate BDF
 transient gives 5.68981352 V, within 30 nV of the orbit start. Neither
 test resolves the physical switching time within one clock increment.
+
+### Zepto Z1-10 · Push-pull turn-off
+
+Run `python3 tests/magnetics/check.py out/mirch`. With no snubber,
+overlap, channel-length modulation or breakdown, the gate can impose
+the entire primary current. At 9.03595 µs the channel law gives 3.125 A
+and −125 GA/s. Eliminate both secondary rates using the sum of their
+oriented voltages. The remaining primary voltage is
+(100 µH × (1 − 2 × 0.995² / 1.998) × (−125 GA/s) = −112299.80 V).
+The check allows 10 mV on that difference. This ideal switch can
+produce megavolt peaks. Extrapolating them to hardware would require
+a different device and parasitic model.
+
+At `d643c49` the 200 µs deck spent 20,000 steps near the first
+threshold at 1.004 µs. Restoring the two-word absolute winding
+current balance also matters on turn-off. A frozen mismatch would
+produce a spurious voltage proportional to L/h on the next tick.
+Near reverse saturation we recover the small diode current above
+−Is before forming the correction. The local subdivisions still
+check interior excursions as well as endpoint agreement.
+
+Auto and BDF reach 43.94115 V with the default budget. The 20,000-step
+cap remains too small. The short regression checks both auto and trap
+through the opposite drive. Explicit trap still fails later on the
+long deck and SDIRK2 can stall at the initial threshold.
